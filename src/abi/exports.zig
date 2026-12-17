@@ -947,6 +947,18 @@ export fn zembed_job_answers(job: *Job, out: *Buf) i32 {
     return written(&writer, out);
 }
 
+/// Keeps a backend's late answer to a request it answered `Pending`. `op` carries the
+/// backend's place in bits 8 and up, as the host callback received it. An answer that no
+/// pending request awaits fails with `UnknownCall`.
+export fn zembed_backend_answer(handle: *Handle, op: u32, path: Str, arg: Str, code: u32, reply: Str) i32 {
+    const place = op >> 8;
+    const remote = for (handle.box.remotes.items) |remote| {
+        if (remote.index == place) break remote;
+    } else return comptime index("UnknownCall");
+    remote.answer(op & 0xff, path.slice(), arg.slice(), code, reply.slice()) catch |err| return status(err);
+    return 0;
+}
+
 /// Writes the libraries this build's image links as a JSON list of `lib` names.
 export fn zembed_libraries(out: *Buf) i32 {
     var writer = Io.Writer.Allocating.init(gpa);

@@ -6,11 +6,15 @@
 //! `backend` code, and any other value reads as a storage failure. Bits 8 and up of the
 //! operation hold the backend's index: 0 for `backend`, or its place in the fs tool's `mounts`.
 //!
-//! A host whose backend answers later replies `Pending` and awaits the answer. The volume call
-//! fails with `Pending`, and the owner retries the same request once the host holds the answer.
-//! After the first `Pending`, the remote records each answer of an operation and replays them
-//! in order on the retry, so a retry never repeats a call the host answered. A sync backend
-//! records nothing.
+//! A host whose backend answers later replies `Pending`, then passes the answer to
+//! `zembed_backend_answer`. The volume call fails with `Pending`, and the host retries the same
+//! request once its answers land. The remote keeps each late answer in its table and serves
+//! the retry from it, so the host never sees a request twice. A read, list, stat or version
+//! answer serves every later request until a change reaches the host. A change answer serves
+//! one request. A change that reaches the host drops every answer, and an answer to a request
+//! made before that change is ignored. After the first `Pending`, the remote also records each
+//! answer of an operation and replays them in order on the retry. A sync backend records
+//! nothing.
 const std = @import("std");
 const abi = @import("abi");
 const sdk = @import("sdk");
@@ -37,8 +41,14 @@ pub const Sink = struct {
     }
 };
 
-/// One answered call of the current operation.
+/// One answered call of the current operation, or one late answer in the table.
 const Record = struct { op: u32, path: []u8, arg: []u8, code: u32, reply: []u8 };
+
+/// A request the host answered `Pending`, with the change count when it left.
+const Asked = struct { op: u32, path: []u8, arg: []u8, changes: u64 };
+
+/// Late answers the table keeps at most, oldest dropped first.
+pub const max_answers = 1024;
 
 /// The host's callback and context. It outlives the sandbox that borrows it.
 pub const Remote = struct {
@@ -54,6 +64,13 @@ pub const Remote = struct {
     cursor: u32 = 0,
     /// Whether the volume call in flight reached the host.
     touched: bool = false,
+    /// Late answers by request, oldest first, and the requests still awaiting one.
+    answers: std.ArrayList(Record) = .empty,
+    asked: std.ArrayList(Asked) = .empty,
+    /// Changes that reached the host. An answer to an older request is stale.
+    changes: u64 = 0,
+    /// Guards `answers`, `asked` and `changes`, which a host thread can reach mid-step.
+    lock: std.atomic.Mutex = .unlocked,
 
     /// The volume backend that forwards each operation to the host.
     pub fn backend(self: *Remote) Filesystem.Backend {
@@ -75,6 +92,91 @@ pub const Remote = struct {
     pub fn deinit(self: *Remote) void {
         self.forget(0);
         self.records.deinit(self.gpa);
+        for (self.answers.items) |record| free(self.gpa, record);
+        self.answers.deinit(self.gpa);
+        for (self.asked.items) |asked| {
+            self.gpa.free(asked.path);
+            self.gpa.free(asked.arg);
+        }
+        self.asked.deinit(self.gpa);
+    }
+
+    fn free(gpa: Allocator, record: Record) void {
+        gpa.free(record.path);
+        gpa.free(record.arg);
+        gpa.free(record.reply);
+    }
+
+    fn acquire(self: *Remote) void {
+        while (!self.lock.tryLock()) std.atomic.spinLoopHint();
+    }
+
+    pub const AnswerError = error{ UnknownCall, OutOfMemory };
+
+    /// Keeps the host's late answer to `op` on `path` with `arg`. An answer to a request that
+    /// never pended fails with `UnknownCall`. One whose request a change outdated is dropped.
+    pub fn answer(self: *Remote, op: u32, path: []const u8, arg: []const u8, code: u32, reply: []const u8) AnswerError!void {
+        assert(op < 1 << 8);
+        self.acquire();
+        defer self.lock.unlock();
+        const index = for (self.asked.items, 0..) |asked, i| {
+            if (asked.op == op and std.mem.eql(u8, asked.path, path) and std.mem.eql(u8, asked.arg, arg)) break i;
+        } else return error.UnknownCall;
+        const asked = self.asked.swapRemove(index);
+        defer self.gpa.free(asked.path);
+        defer self.gpa.free(asked.arg);
+        if (asked.changes != self.changes) return;
+        try self.answers.ensureUnusedCapacity(self.gpa, 1);
+        const owned_reply = try self.gpa.dupe(u8, reply);
+        errdefer self.gpa.free(owned_reply);
+        const owned_path = try self.gpa.dupe(u8, path);
+        errdefer self.gpa.free(owned_path);
+        const owned_arg = try self.gpa.dupe(u8, arg);
+        if (self.answers.items.len == max_answers) free(self.gpa, self.answers.orderedRemove(0));
+        self.answers.appendAssumeCapacity(.{ .op = op, .path = owned_path, .arg = owned_arg, .code = code, .reply = owned_reply });
+        assert(self.answers.items.len <= max_answers);
+    }
+
+    fn change(op: u32) bool {
+        return op == abi.backend_op.write or op == abi.backend_op.mkdir or
+            op == abi.backend_op.remove or op == abi.backend_op.rename;
+    }
+
+    // The table's answer to this request, moved into `sink`. A change answer serves once.
+    fn kept(self: *Remote, op: u32, path: []const u8, arg: []const u8, sink: *Sink) ?u32 {
+        self.acquire();
+        defer self.lock.unlock();
+        const index = for (self.answers.items, 0..) |record, i| {
+            if (record.op == op and std.mem.eql(u8, record.path, path) and std.mem.eql(u8, record.arg, arg)) break i;
+        } else return null;
+        const record = self.answers.items[index];
+        sink.bytes.appendSlice(self.gpa, record.reply) catch return abi.backend.storage;
+        if (change(op)) free(self.gpa, self.answers.orderedRemove(index));
+        return record.code;
+    }
+
+    // A change reaches the host, so every kept answer and every awaited one goes stale.
+    fn changed(self: *Remote) void {
+        self.acquire();
+        defer self.lock.unlock();
+        self.changes += 1;
+        for (self.answers.items) |record| free(self.gpa, record);
+        self.answers.clearRetainingCapacity();
+        assert(self.answers.items.len == 0);
+    }
+
+    // Notes a request the host answered `Pending`, once, so its answer can land.
+    fn ask(self: *Remote, op: u32, path: []const u8, arg: []const u8) Allocator.Error!void {
+        self.acquire();
+        defer self.lock.unlock();
+        for (self.asked.items) |asked| {
+            if (asked.op == op and std.mem.eql(u8, asked.path, path) and std.mem.eql(u8, asked.arg, arg)) return;
+        }
+        try self.asked.ensureUnusedCapacity(self.gpa, 1);
+        const owned_path = try self.gpa.dupe(u8, path);
+        errdefer self.gpa.free(owned_path);
+        const owned_arg = try self.gpa.dupe(u8, arg);
+        self.asked.appendAssumeCapacity(.{ .op = op, .path = owned_path, .arg = owned_arg, .changes = self.changes });
     }
 
     fn forget(self: *Remote, from: u32) void {
@@ -118,10 +220,14 @@ pub const Remote = struct {
             self.forget(self.cursor);
         }
         self.touched = true;
-        const tagged = op | self.index << 8;
-        const code = self.call(self.context, tagged, path.ptr, @intCast(path.len), arg.ptr, @intCast(arg.len), sink);
+        const code = self.kept(op, path, arg, sink) orelse code: {
+            if (change(op)) self.changed();
+            const tagged = op | self.index << 8;
+            break :code self.call(self.context, tagged, path.ptr, @intCast(path.len), arg.ptr, @intCast(arg.len), sink);
+        };
         if (code == abi.backend.pending) {
             self.recording = true;
+            self.ask(op, path, arg) catch return error.Storage;
             return error.Pending;
         }
         if (self.recording) self.keep(op, path, arg, code, sink.bytes.items) catch return error.Storage;

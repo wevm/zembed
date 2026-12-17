@@ -134,4 +134,5 @@ public enum Bounds {
   public static let maxBodyBytes: UInt64 = 1_048_576
   public static let maxRunName: UInt64 = 255
   public static let maxPythonArgv: UInt64 = 15
+  public static let maxBackendRetries: UInt64 = 64
 }

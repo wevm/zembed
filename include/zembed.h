@@ -163,6 +163,7 @@
 #define ZEMBED_MAX_BODY_BYTES 1048576ull
 #define ZEMBED_MAX_RUN_NAME 255ull
 #define ZEMBED_MAX_PYTHON_ARGV 15ull
+#define ZEMBED_MAX_BACKEND_RETRIES 64ull
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -250,6 +251,9 @@ int32_t zembed_job_answers(zembed_job *job, zembed_buf *out);
 void zembed_job_release(zembed_job *job);
 int32_t zembed_images_build(zembed_str scripts, zembed_buf *out);
 int32_t zembed_images_check(zembed_str image);
+// Keeps a backend's late answer to a request it answered Pending. `op` holds the place
+// in bits 8 and up, as the callback received it. An unawaited answer fails UnknownCall.
+int32_t zembed_backend_answer(zembed_sandbox *sandbox, uint32_t op, zembed_str path, zembed_str arg, uint32_t code, zembed_str reply);
 // The JSON list of the libraries this build's image links, by their `lib` names.
 int32_t zembed_libraries(zembed_buf *out);
 void zembed_free(zembed_buf buf);

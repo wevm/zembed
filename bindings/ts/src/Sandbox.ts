@@ -1652,15 +1652,10 @@ const failures: Readonly<Record<string, number>> = {
   EXDEV: Abi.backendReplies.crossDevice,
 }
 
-/** The answers of fs backends that returned promises, by call. */
+/** The answers fs backends still owe. The core keeps each one once it lands. */
 type Loads = {
-  /**
-   * Each settled answer, oldest first. A read, list or stat answer serves every later call
-   * until the next change through a backend. A change's answer serves one call.
-   */
-  answers: Map<string, { arg: Uint8Array; reply: Core.Backend }>
-  /** Counts changes. An answer that lands after a change may be stale, so it drops. */
-  generation: number
+  /** Passes a late answer to the core, once the sandbox exists. */
+  answer?: (op: number, name: string, arg: Uint8Array, reply: Core.Backend) => void
   /** Waits until every answer a backend owes has landed. */
   wait(): Promise<void>
   waiting: Set<Promise<void>>
@@ -1668,8 +1663,6 @@ type Loads = {
 
 function loads(): Loads {
   const state: Loads = {
-    answers: new Map(),
-    generation: 0,
     async wait() {
       while (state.waiting.size) await Promise.all(state.waiting)
     },
@@ -1678,39 +1671,23 @@ function loads(): Loads {
   return state
 }
 
-const changes: ReadonlySet<number> = new Set([
-  Abi.backendOps.write,
-  Abi.backendOps.mkdir,
-  Abi.backendOps.remove,
-  Abi.backendOps.rename,
-])
-
 // Retries a file call the core refused with `pending` once the answers it waits on land.
 async function pended<T>(machine: Machine, run: () => Promise<T>): Promise<T> {
   for (let tries = 0; ; tries++) {
     try {
       return await run()
     } catch (error) {
-      if (!(error instanceof HostError) || error.code !== 'pending' || tries === 64) throw error
+      if (!(error instanceof HostError) || error.code !== 'pending') throw error
+      if (tries === Abi.bounds.maxBackendRetries) throw error
       await machine.loads.wait()
     }
   }
 }
 
-// A backend that returns a promise answers `pending`. The core retries the operation after
-// the answer lands, and replays the calls before it, so each call runs once.
+// A backend that returns a promise answers `pending`, and its answer goes to the core when it
+// lands. The core serves the retry from its table, so each backend call runs once.
 function serve(backend: Backend, state: Loads, tagged: number, name: string, arg: Uint8Array) {
   const op = tagged & 0xff
-  const key = `${tagged}\0${name}\0${arg.length}`
-  const kept = state.answers.get(key)
-  if (kept && kept.arg.length === arg.length && kept.arg.every((byte, i) => byte === arg[i])) {
-    if (changes.has(op)) state.answers.delete(key)
-    return kept.reply
-  }
-  if (changes.has(op)) {
-    state.generation++
-    state.answers.clear()
-  }
   let value: unknown
   try {
     value = dispatch(backend, op, name, arg)
@@ -1718,18 +1695,14 @@ function serve(backend: Backend, state: Loads, tagged: number, name: string, arg
     return refusal(error)
   }
   if (!(value instanceof Promise)) return reply(op, value)
-  const generation = state.generation
   const copy = arg.slice()
   const settled: Promise<void> = value.then(
-    (result) => keep(reply(op, result)),
-    (error) => keep(refusal(error)),
+    (result) => land(reply(op, result)),
+    (error) => land(refusal(error)),
   )
-  function keep(answer: Core.Backend) {
+  function land(answer: Core.Backend) {
     state.waiting.delete(settled)
-    if (state.generation !== generation) return
-    // At most 1,024 answers stay, and the oldest drops first.
-    if (state.answers.size === 1024) state.answers.delete(state.answers.keys().next().value!)
-    state.answers.set(key, { arg: copy, reply: answer })
+    state.answer?.(tagged, name, copy, answer)
   }
   state.waiting.add(settled)
   return { code: Abi.backendReplies.pending }
@@ -2019,6 +1992,14 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     transport: net?.transport,
   }
   const handle = wrap(machine, owner.handle, machine.controller.signal)
+  // A closed sandbox drops answers that land later.
+  pending.answer = (op, name, arg, answer) => {
+    if (!instance) return
+    const { code, reply = new Uint8Array() } = answer
+    instance.with([name, arg, reply], (path, bytes, data) =>
+      instance!.exports.zembed_backend_answer(handle.raw, op, path, bytes, code, data),
+    )
+  }
   const root = view(handle)
   // Calls admitted before the close finish first, and later calls refuse.
   async function close() {

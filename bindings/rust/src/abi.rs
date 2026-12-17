@@ -148,6 +148,7 @@ pub(crate) mod bounds {
     pub(crate) const MAX_BODY_BYTES: u64 = 1_048_576;
     pub(crate) const MAX_RUN_NAME: u64 = 255;
     pub(crate) const MAX_PYTHON_ARGV: u64 = 15;
+    pub(crate) const MAX_BACKEND_RETRIES: u64 = 64;
 }
 
 /// The error a private volume or shell status names, or `None` when it succeeds.

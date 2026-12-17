@@ -174,5 +174,7 @@
         .{ .name = "max_body_bytes", .value = 1048576 },
         .{ .name = "max_run_name", .value = 255 },
         .{ .name = "max_python_argv", .value = 15 },
+        // Times a host retries a file call whose backend answered `Pending`.
+        .{ .name = "max_backend_retries", .value = 64 },
     },
 }

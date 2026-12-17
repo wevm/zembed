@@ -120,6 +120,7 @@ export const bounds = {
   maxBodyBytes: 1048576,
   maxRunName: 255,
   maxPythonArgv: 15,
+  maxBackendRetries: 64,
 } as const
 
 /** Libraries a JavaScript tool selects. */

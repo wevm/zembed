@@ -126,6 +126,7 @@ pub const bounds = struct {
     pub const max_body_bytes: u64 = 1_048_576;
     pub const max_run_name: u64 = 255;
     pub const max_python_argv: u64 = 15;
+    pub const max_backend_retries: u64 = 64;
 };
 
 /// Libraries a JavaScript tool selects.
