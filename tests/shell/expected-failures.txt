@@ -77,7 +77,6 @@ oils/vars-special/15 stdout
 brush/brush/completion/0 stdout
 brush/brush/completion/1 status,stdout
 brush/brush/external_commands/11 stdout
-brush/compat/arguments/77 stdout
 brush/compat/arguments/94 stdout
 brush/compat/arithmetic/36 stdout
 brush/compat/arithmetic/42 status,stdout

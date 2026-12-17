@@ -1364,7 +1364,13 @@ fn listOptions(sh: *Shell, plus: bool) Error!void {
 pub fn listInvocation(sh: *Shell, shell_options: bool, plus: bool) Error!void {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(shopt_names.len > 0);
-    if (!shell_options) return listOptions(sh, plus);
+    if (!shell_options) {
+        // Before startup ends, line editing reads as on, as bash's no_line_editing starts 0.
+        const emacs = sh.env.options.emacs;
+        defer sh.env.options.emacs = emacs;
+        if (!sh.env.options.vi) sh.env.options.emacs = true;
+        return listOptions(sh, plus);
+    }
     for (shopt_names) |name| try shoptLine(sh, name, shoptGet(sh, name), plus);
 }
 
