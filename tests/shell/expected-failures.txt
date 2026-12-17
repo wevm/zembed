@@ -1,5 +1,4 @@
 oils/alias/24 status,stdout
-oils/append/11 stdout
 oils/arg-parse/1 stdout
 oils/arg-parse/2 stdout
 oils/arith/40 status,stdout
@@ -8,9 +7,6 @@ oils/arith/70 status,stdout
 oils/arith-context/6 status,stdout
 oils/arith-context/15 stdout
 oils/array/5 status,stdout
-oils/array/27 stdout
-oils/array/28 stdout
-oils/array/32 stdout
 oils/array/73 status
 oils/array-assign/4 stdout
 oils/array-assoc/30 stdout
@@ -38,10 +34,8 @@ oils/ble-unset/2 stdout
 oils/ble-unset/3 stdout
 oils/ble-unset/4 stdout
 oils/brace-expansion/14 stdout
-oils/bugs/5 status,stdout
 oils/bugs/19 stdout,files
 oils/bugs/21 stdout,files
-oils/bugs/28 stdout
 oils/builtin-bash/0 stdout
 oils/builtin-bash/1 stdout,files
 oils/builtin-bracket/27 stdout
@@ -102,7 +96,6 @@ oils/for-expr/2 status,stdout
 oils/for-expr/6 status
 oils/func-parsing/9 status
 oils/func-parsing/10 status
-oils/glob/15 stdout
 oils/glob/31 stdout
 oils/glob/32 stdout,files
 oils/glob/35 files
@@ -329,7 +322,6 @@ brush/compat/patterns/filename_expansion/18 status,stdout
 brush/compat/patterns/filename_expansion/34 stdout
 brush/compat/patterns/filename_expansion/37 stdout
 brush/compat/patterns/filename_expansion/45 stdout
-brush/compat/patterns/patterns/8 stdout
 brush/compat/pipeline/3 stdout
 brush/compat/pipeline/8 stdout
 brush/compat/process/0 status,stdout
@@ -382,7 +374,6 @@ utils/diff/side/3 stdout
 utils/expr/gen/2 stdout
 utils/fd/basic/10 stdout
 utils/fd/basic/11 stdout
-utils/fd/basic/15 files
 utils/fd/basic/26 stdout
 utils/fd/basic/28 files
 utils/fd/basic/29 stdout

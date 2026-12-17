@@ -187,7 +187,9 @@ fn bracket(
         const lo = decode(text, lo_at);
         i = lo_at + lo.len;
         var hi = lo.c;
-        if (i + 1 < text.len and text[i] == '-' and text[i + 1] != ']') {
+        // A quoted `-` stands for itself, so `[C\-D]` holds three characters.
+        const dash_quoted = quoted != null and i < text.len and quoted.?[i];
+        if (i + 1 < text.len and text[i] == '-' and text[i + 1] != ']' and !dash_quoted) {
             var hi_at = i + 1;
             if (text[hi_at] == '\\' and hi_at + 1 < text.len) hi_at += 1;
             const h = decode(text, hi_at);

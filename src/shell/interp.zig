@@ -3099,7 +3099,11 @@ pub const Shell = struct {
         assert(sh.timeout_count <= max_timeouts);
         if (std.mem.eql(u8, path, "/dev/null")) return "";
         // An endless device reads as its first MiB, which every bounded reader stops within.
-        if (std.mem.eql(u8, path, "/dev/zero")) return a.alloc(u8, 1 << 20) catch |e| e;
+        if (std.mem.eql(u8, path, "/dev/zero")) {
+            const zeros = a.alloc(u8, 1 << 20) catch |e| return e;
+            @memset(zeros, 0);
+            return zeros;
+        }
         if (devFd(path)) |fd| {
             if (fd >= max_fd) return error.NotFound;
             assert(fd < max_fd);
@@ -3669,8 +3673,15 @@ pub const Shell = struct {
         }
         const value_raw = raw[eq + 1 ..];
         assert(value_raw.len <= raw.len);
-        const array = key == null and value_raw.len >= 2 and value_raw[0] == '(' and
+        const parens = value_raw.len >= 2 and value_raw[0] == '(' and
             value_raw[value_raw.len - 1] == ')';
+        if (parens and key != null) {
+            sh.report("{s}[{s}]: cannot assign list to array member", .{ name, key.? });
+            return error.Readonly;
+        }
+        // An array before a command reaches its environment as the text, as assign_in_env
+        // passes it.
+        const array = parens and !mode.exported;
         if (array) {
             try sh.arrayAssign(subs, name, value_raw[1 .. value_raw.len - 1], append);
         } else {
@@ -3865,7 +3876,8 @@ pub const Shell = struct {
             const subs = sh.execAt(index).subs.items;
             if (sh.env.options.xtrace) try sh.traceAssign(subs, w.raw);
             sh.assignWord(subs, w.raw, .{}) catch |e| switch (e) {
-                error.Readonly => return error.Discard,
+                // POSIX ends a non-interactive shell after an assignment error.
+                error.Readonly => return if (sh.env.options.posix) error.Fatal else error.Discard,
                 else => |err| return err,
             };
         }
