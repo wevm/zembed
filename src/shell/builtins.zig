@@ -3732,10 +3732,14 @@ fn caller(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         fail(sh, "caller", "{s}: invalid number", .{argv[1]});
         return 2;
     } else 0;
+    // Without an operand, bash prints NULL for a missing BASH_SOURCE element.
+    if (argv.len == 1 and stack.len > 0) {
+        const file = if (stack.len > 1) stack[1].file else "NULL";
+        try sh.print(1, "{d} {s}\n", .{ stack[0].line, file });
+        return 0;
+    }
     if (n + 1 >= stack.len) return 1;
-    if (argv.len > 1) {
-        try sh.print(1, "{d} {s} {s}\n", .{ stack[n].line, stack[n + 1].name, stack[n + 1].file });
-    } else try sh.print(1, "{d} {s}\n", .{ stack[n].line, stack[n + 1].file });
+    try sh.print(1, "{d} {s} {s}\n", .{ stack[n].line, stack[n + 1].name, stack[n + 1].file });
     return 0;
 }
 
