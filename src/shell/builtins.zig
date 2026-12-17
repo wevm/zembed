@@ -1232,20 +1232,31 @@ fn unset(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     var status: u8 = 0;
     for (argv[i..]) |name| {
         if (mode == 'f') {
-            if (sh.env.functions.fetchRemove(name)) |e| sh.gpa.free(e.key);
+            status |= unsetFunction(sh, name);
             continue;
         }
         // Plain unset falls back to a function, so a name that is no variable name is no error.
         if (mode == 0 and !validUnsetName(name)) {
-            if (sh.env.functions.fetchRemove(name)) |e| sh.gpa.free(e.key);
+            status |= unsetFunction(sh, name);
             continue;
         }
         status |= try unsetVar(sh, name, mode == 'n');
-        if (mode == 0 and sh.env.vars.get(name) == null) {
-            if (sh.env.functions.fetchRemove(name)) |e| sh.gpa.free(e.key);
-        }
+        if (mode == 0 and sh.env.vars.get(name) == null) status |= unsetFunction(sh, name);
     }
     return status;
+}
+
+/// Removes a function unless `readonly -f` marked it. Returns the status.
+fn unsetFunction(sh: *Shell, name: Bytes) u8 {
+    assert(name.len <= max_len);
+    assert(sh.frames.items.len <= interp.max_frames);
+    const f = sh.env.functions.get(name) orelse return 0;
+    if (f.readonly) {
+        fail(sh, "unset", "{s}: cannot unset: readonly function", .{name});
+        return 1;
+    }
+    if (sh.env.functions.fetchRemove(name)) |e| sh.gpa.free(e.key);
+    return 0;
 }
 
 /// Whether plain `unset` treats `raw` as a variable: a name, with or without a subscript.
@@ -2350,7 +2361,9 @@ fn declareFunctions(sh: *Shell, builtin: Bytes, names: []const Bytes, at: Attrs)
     var status: u8 = 0;
     for (list.items) |name| {
         const f = sh.env.functions.getPtr(name) orelse {
-            if (eql(builtin, "export")) fail(sh, builtin, "{s}: not a function", .{name});
+            if (eql(builtin, "export") or eql(builtin, "readonly")) {
+                fail(sh, builtin, "{s}: not a function", .{name});
+            }
             status = 1;
             continue;
         };
@@ -2359,6 +2372,7 @@ fn declareFunctions(sh: *Shell, builtin: Bytes, names: []const Bytes, at: Attrs)
             if (at.off.exported) f.exported = false;
             if (at.on.trace) f.trace = true;
             if (at.off.trace) f.trace = false;
+            if (at.on.readonly) f.readonly = true;
         } else if (mode == 'F' and names.len > 0 and !at.print) {
             // Under extdebug, bash's declare -F adds the line and file of the definition.
             if (!shoptGet(sh, "extdebug")) try sh.print(1, "{s}\n", .{name});

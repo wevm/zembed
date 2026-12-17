@@ -107,7 +107,6 @@ brush/compat/builtins/pwd/2 stdout
 brush/compat/builtins/pwd/3 stdout
 brush/compat/builtins/read/79 stdout
 brush/compat/builtins/read/83 stdout
-brush/compat/builtins/readonly/8 stdout
 brush/compat/builtins/shopt/8 stdout
 brush/compat/builtins/shopt/10 stdout
 brush/compat/builtins/suspend/0 stdout

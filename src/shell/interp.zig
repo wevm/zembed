@@ -217,6 +217,8 @@ pub const Function = struct {
     exported: bool = false,
     /// `declare -ft`: the function inherits the DEBUG and RETURN traps.
     trace: bool = false,
+    /// `readonly -f`: no definition replaces the function and unset keeps it.
+    readonly: bool = false,
 };
 
 /// Trap slots: EXIT is 0, signals take their numbers, and the shell's own conditions follow.
@@ -3561,6 +3563,12 @@ pub const Shell = struct {
                 return sh.push(.{ .list = .{ .cmds = body } });
             },
             .function => |f| {
+                const old = sh.env.functions.get(f.name);
+                if (old != null and old.?.readonly) {
+                    sh.report("{s}: readonly function", .{f.name});
+                    sh.status = 1;
+                    return sh.pop();
+                }
                 try sh.define(f.name, try sh.withDocs(f.body, f.source));
                 sh.status = 0;
                 return sh.pop();
