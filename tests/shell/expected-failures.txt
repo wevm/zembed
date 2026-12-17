@@ -160,8 +160,6 @@ brush/compat/builtins/history/67 stdout
 brush/compat/builtins/jobs/12 status,stdout
 brush/compat/builtins/kill/9 stdout
 brush/compat/builtins/kill/11 stdout
-brush/compat/builtins/let/4 stdout
-brush/compat/builtins/let/6 stdout
 brush/compat/builtins/local/3 stdout
 brush/compat/builtins/pushd_popd_dirs/17 stdout
 brush/compat/builtins/pwd/2 stdout

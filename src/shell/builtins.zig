@@ -2895,12 +2895,14 @@ fn builtinFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
 fn let(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    if (argv.len < 2) {
+    // A first `--` ends the options, which let otherwise reads as an expression.
+    const exprs = if (argv.len > 1 and eql(argv[1], "--")) argv[2..] else argv[1..];
+    if (exprs.len == 0) {
         fail(sh, "let", "expression expected", .{});
         return 1;
     }
     var v: i64 = 0;
-    for (argv[1..]) |expr| {
+    for (exprs) |expr| {
         sh.arith_label = "let";
         v = sh.arith(sh.alloc(), expr) catch |e| switch (e) {
             error.Discard, error.Expansion => return 1,
