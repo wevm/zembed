@@ -1,8 +1,8 @@
 # Manual cells
 
-A manual cell stops at each tool call and lets the harness settle it by hand. A harness uses one to approve calls, route them elsewhere or save a [snapshot](#snapshots) before answering. [Exec and spawn](#exec-spawn) compares it with `exec`.
+A manual cell runs until it needs an answer from the harness. JavaScript, shell and Python share one loop for approvals, checkpoints and recovery.
 
-`sandbox.js.spawn(source, options?)` starts a standalone cell. `session.spawn(source, options?)` starts a manual turn in a [session](#sessions). Both run until the first stop and return a live cell synchronously.
+`sandbox.js.spawn`, `sandbox.sh.spawn` and `sandbox.py.spawn` take source and optional inputs. Each returns a live cell at its first stop. `session.spawn` starts a manual JavaScript turn in a [session](#sessions).
 
 **`resolve` and `reject` run no tool automatically.** The guest's `tools` proxy turns each call into a pending request, even for a registered tool. `tools.market.price(input)` creates a call named `market.price`. To let the sandbox answer its own tools, drive the cell with [`for await`](#manual).
 
@@ -10,7 +10,7 @@ Inspect `cell.state` after every step. `events` lists the new effects since the 
 
 |Status|Meaning|Next action|
 |---|---|---|
-|`waiting`|The guest awaits a call in `pending`.|Call `resolve` or `reject` for one call, or take a snapshot.|
+|`waiting`|The guest awaits a call in `pending`.|Answer a call, or save a checkpoint after `next()` yields.|
 |`paused`|A [slice](#slices) ended. A pause carries no events.|Call `proceed()`, or take a snapshot.|
 |`ok`|The module finished.|Read the final events and close the cell.|
 |`failed`|The guest threw or failed to parse.|Read `error.message` and close the cell.|
@@ -157,7 +157,7 @@ The guest catches the error, emits `CRM offline` and ends with `ok`. An uncaught
 
 **`for await` runs the sandbox's own tools and returns only the harness's calls.** The loop proceeds through pauses, runs each registered action, file call and nested `tools.js.exec`, and fires timers. It stops only when every pending call belongs to the harness. Each step is a call to `next()`: TypeScript, Rust and Swift await `cell.next()`, and Zig calls it in a `while` loop. TypeScript's `for await` calls it for each pass.
 
-**A snapshot in the loop body is always clean.** Supplied calls run only inside the loop, never between passes, so a checkpoint holds no half-done tool. A snapshot taken while a supplied call runs throws `busy`. Zig and Rust return only after the work settles, so their snapshots cannot see it.
+**Save a checkpoint at a wait from the loop.** The sandbox finishes its own calls before it yields. A raw `snapshot()` copies the VM alone. `checkpoint()` also keeps the result so far, remaining budgets, timer policy and unread answers.
 
 **Answer at least one call in each pass.** A pass that answers nothing fails with `unanswered`, `error.Unanswered` or `Error::Unanswered`, and closes the cell. Leaving the loop early also closes it. Once the loop ends, `cell.result` holds the status and output that `exec` returns. Rust and Swift read it with `cell.result()`, and every read returns it again. Zig takes it once with `cell.result(diagnostics)`.
 
@@ -242,6 +242,245 @@ precondition(run.output == [.text("picnic is on")])
 ```
 
 Each program prints `picnic is on` after one pass. The [TypeScript](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/loop.ts), [Zig](https://github.com/wevm/zembed/blob/main/examples/loop.zig), [Rust](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/loop.rs) and [Swift](https://github.com/wevm/zembed/blob/main/bindings/swift/Examples/Loop/main.swift) examples run it.
+
+**Resume an order when its freight quote arrives.** The checkpoint keeps the subtotal and the unanswered request together.
+
+```ts
+// Save the order before requesting freight.
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+using order = sandbox.js.spawn(`
+  const subtotal = 48
+  return subtotal + await tools.freight('Lisbon')`)
+
+const { id } = (await order.next())!.pending[0]!
+const checkpoint = await order.checkpoint() // [!code highlight]
+
+// [!code highlight:4]
+using resumed = sandbox.js.restore({
+  checkpoint,
+  replies: [{ id, value: 7 }],
+})
+await resumed.next()
+
+const result = resumed.result
+if (result?.status === 'ok') console.log(result.value) // 55
+```
+
+```zig
+// Save the order before requesting freight.
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
+defer sandbox.deinit();
+const id, const checkpoint = save: {
+    var order = try sandbox.js.spawn(
+        \\const subtotal = 48
+        \\return subtotal + await tools.freight('Lisbon')
+    , .{});
+    defer order.deinit();
+    const wait = (try order.next()).?;
+    break :save .{ wait.pending[0].id, try order.checkpoint() }; // [!code highlight]
+};
+defer init.gpa.free(checkpoint);
+
+// [!code highlight:3]
+var resumed = try sandbox.js.restoreCheckpoint(checkpoint, &.{
+    .{ .resolve = .{ .id = id, .value = "7" } },
+});
+defer resumed.deinit();
+_ = try resumed.next();
+
+var result = try resumed.result(null);
+defer result.deinit();
+try std.testing.expectEqualStrings("55", result.value.?);
+```
+
+```rust
+// Save the order before requesting freight.
+use zembed::{Reply, Sandbox, json};
+
+let sandbox = Sandbox::new()?;
+let (id, checkpoint) = {
+    let mut order = sandbox.js.spawn(
+        "const subtotal = 48
+         return subtotal + await tools.freight('Lisbon')",
+    )?;
+    let wait = order.next().await?.ok_or("missing wait")?;
+    let id = wait.pending.first().ok_or("missing quote")?.id();
+    (id, order.checkpoint()?) // [!code highlight]
+};
+
+// [!code highlight:8]
+let mut resumed = sandbox.js.restore_checkpoint(
+    &checkpoint,
+    &[Reply::Resolve {
+        id,
+        value: json!(7),
+        now: None,
+    }],
+)?;
+resumed.next().await?;
+
+let result = resumed.result().ok_or("missing order")??;
+assert_eq!(result.value, Some(json!(55)));
+```
+
+```swift
+// Save the order before requesting freight.
+import Zembed
+
+let sandbox = try await Sandbox.create()
+let id: UInt32
+let checkpoint: [UInt8]
+do {
+  let order = try sandbox.js.spawn("""
+    const subtotal = 48
+    return subtotal + await tools.freight('Lisbon')
+    """)
+  id = try await order.next()!.pending[0].id
+  checkpoint = try order.checkpoint() // [!code highlight]
+}
+
+// [!code highlight:3]
+let resumed = try sandbox.js.restore(
+  checkpoint: checkpoint, replies: [.resolve(id, 7)]
+)
+_ = try await resumed.next()
+
+let result = try resumed.result()!.get()
+precondition(result.value == 55)
+```
+
+The first `next()` delivers the quote, and the order totals `55`. Without replies, `next()` returns the original calls without repeating earlier events.
+
+**Keep delivery order.** Restore checks every reply against the saved wait before installing files or running the guest. A duplicate or unknown ID fails with `unknown-call`. A partial list leaves the other calls open. An earlier reply can win `Promise.race` even with a higher ID.
+
+**Keep the checkpoint with the Brain.** Authenticate the bytes against the tenant and run. The checksum detects damage only. Send a Hand the authorized request and operation ID. Record each reply before settlement, in delivery order. If a send has no known outcome, reconcile it before another send.
+
+**Restore into a fresh sandbox.** Without a store, a checkpoint includes the private files and edits over pinned read-only mounts. Create the same tools, grants and mounts without seed files. Restore refuses a different live workspace, mount version or tool declaration with `stale-snapshot`.
+
+With a store, first restore the sandbox. The checkpoint names its committed roots. A later write can invalidate the wait. Restore never rolls back a committed file. See [recovery](#recovery) for the two commit models.
+
+**Check the stop before saving.** Capture outside a yielded wait fails with `not-paused`. Outstanding work returns `busy`. Sessions, writable backends and unversioned mounts cannot checkpoint. The record must fit in 8 MiB. Damaged bytes return `invalid-snapshot`.
+
+**Quote a parcel without sharing the order.** The shell starts Python, and the harness sees only the freight request for Lisbon.
+
+```ts
+// Quote the destination without passing the carrier the order.
+import { Sandbox } from 'zembed'
+import { python, sh } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({
+  tools: [sh(), python()],
+})
+using order = sandbox.sh.spawn(`
+  python -c 'print(48 + int(tools.freight("Lisbon")))'`)
+
+for await (const state of order) {
+  const call = state.pending[0]!
+  if (
+    call.type === 'tool' &&
+    call.name === 'freight' &&
+    call.input === 'Lisbon'
+  )
+    order.resolve({ id: call.id, value: '7' }) // [!code highlight]
+  else order.reject({ id: call.id, message: 'No quote' })
+}
+
+console.log(order.result?.value?.stdout.trim()) // 55
+```
+
+```zig
+// Quote the destination without passing the carrier the order.
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .tools = &.{ sdk.sh(), sdk.python() },
+});
+defer sandbox.deinit();
+var order = try sandbox.sh.spawn(
+    \\python -c 'print(48 + int(tools.freight("Lisbon")))'
+, .{});
+defer order.deinit();
+
+while (try order.next()) |state| {
+    const call = state.pending[0];
+    if (std.mem.eql(u8, call.tool, "freight") and
+        std.mem.eql(u8, call.input, "\"Lisbon\""))
+    {
+        try order.resolve(.{ .id = call.id, .value = "\"7\"" }); // [!code highlight]
+    } else try order.reject(.{ .id = call.id, .message = "No quote" });
+}
+
+var result = try order.result(null);
+defer result.deinit();
+try std.testing.expectEqualStrings(
+    \\{"exitCode":0,"stderr":"","stdout":"55\n"}
+, result.value.?);
+```
+
+```rust
+// Quote the destination without passing the carrier the order.
+use zembed::{Call, Sandbox, sandbox};
+
+let sandbox = Sandbox::create(
+    sandbox::Create::default()
+        .tools(vec![sandbox::sh(), sandbox::python()]),
+)?;
+let mut order = sandbox.sh.spawn(
+    r#"python -c 'print(48 + int(tools.freight("Lisbon")))'"#,
+)?;
+
+while let Some(state) = order.next().await? {
+    let call = state.pending.first().ok_or("missing quote")?;
+    let id = call.id();
+    if matches!(call, Call::Tool { tool, input, .. }
+        if tool == "freight" && input == "Lisbon")
+    {
+        order.resolve(id, "7")?; // [!code highlight]
+    } else {
+        order.reject(id, "No quote")?;
+    }
+}
+
+let result = order.result().ok_or("missing order")??;
+assert_eq!(
+    result.value.as_ref().and_then(|v| v.get("stdout")),
+    Some(&zembed::json!("55\n"))
+);
+```
+
+```swift
+// Quote the destination without passing the carrier the order.
+import Zembed
+
+let sandbox = try await Sandbox.create(Create(tools: [sh(), python()]))
+let order = try sandbox.sh.spawn("""
+  python -c 'print(48 + int(tools.freight("Lisbon")))'
+  """)
+
+while let state = try await order.next() {
+  let call = state.pending[0]
+  if case .tool(let id, "freight", .string("Lisbon"), _) = call {
+    try order.resolve(id, "7") // [!code highlight]
+  } else {
+    try order.reject(call.id, "No quote")
+  }
+}
+
+let result = try order.result()!.get()
+precondition(result.value?["stdout"] == "55\n")
+```
+
+Python adds the quote to the subtotal and the shell prints `55`.
+
+**Save the outer cell.** A JavaScript child can call `tools.sh.exec(source)` and wait for a Python tool inside a pipeline. The outer `next()` returns the tool request. Restore the outer JavaScript cell, even when Python owns the request.
+
+The checkpoint keeps each JavaScript realm, its output and its remaining fuel. Siblings can use the same local call ID. Answer only the distinct IDs in the outer `pending` list, in delivery order. Partial replies leave the other IDs intact.
+
+Shell and Python rebuild local variables from the start of the script on each answer. They reuse earlier file observations and replies without repeating writes or calls. Long scripts with many waits cost more to resume.
+
+**Exchange edits at a live wait.** On a [read-only mount](#backends), the Brain can select files from `sandbox.fs.changes('/repo')` for a Hand. Apply approved edits with `sandbox.fs.apply('/repo', edits)` before answering the call. The next command reads the edits. The Hand never needs the sandbox.
+
+After restore, apply edits with the original `version` before the first reply. Use a dedicated sandbox for that cell. A different base fails with `mismatch`. Discard the sandbox if an edit fails partway. Preload files that require asynchronous reads. Manual scripts refuse a store or a writable backend.
 
 **Pass `timers: 'manual'` to own time.** Each timer then stays in `pending` for the harness to fire with `resolve({ id })`. Zig passes `.timers = .manual`, Rust `SpawnOptions::default().timers(Timers::Manual)` and Swift `SpawnOptions(timers: .manual)`. The default `auto` fires timers inside the loop.
 
@@ -335,7 +574,17 @@ Each program checks that the replay publishes the same note and prints `1.4.0 tj
 
 A replay checks each call the run makes against the stored answer. A different name or input, a missing call, or a run that ends first fails with `diverged`, `error.Diverged` or `Error::Diverged`. No tool or timer runs during the replay. Answers without `deterministic` fail with `invalid-limit`.
 
-A [sync tool](#custom-tools) call records an answer with `sync: true`, in order with the others. Its call has id 0 and the name `tool.action`, and a failure records the message `Tool failed`. A replay returns the stored reply without running the tool. Synchronous file reads and crypto bytes record no answer.
+A [sync tool](#custom-tools) call records an answer with `sync: true`, in order with the others. Its call has id 0 and the name `tool.action`, and a failure records the message `Tool failed`. A replay returns the stored reply without running the tool.
+
+Node file calls record `fs.sync` answers. Replay returns the original file data and skips writes. Protect the answers like the files. Crypto bytes draw from the seed.
+
+A completed `tools.js.exec` contributes its result to the parent's answers. Keep the `js.leaf` entries with it. They reserve the child's call IDs so later requests retain their original IDs.
+
+Save the outer checkpoint while a JavaScript child waits. Replay rejects a `js.leaf` entry without its child's result as `diverged`.
+
+With a TypeScript store, `next()` waits for synchronous file writes to commit. Until then, `state`, `snapshot()`, `takeAnswers()` and reads of the report from `resolve`, `reject` or `proceed` throw `busy`.
+
+If publication fails, `next()` throws before it runs another tool or returns success. `cell.result` stays `undefined`. If the host skips `next()`, `sandbox.close()` reports the deferred failure.
 
 **Clock reads record answers too.** The `Date` and `performance.now()` reads between two other answers form one answer with the call `{ type: 'clock' }`. Its value lists `[milliseconds, count]` readings: a reading of the sandbox's clock and the number of reads in a row that returned it. A replay returns the readings to the same reads in order. A read at another point, or another number of reads, fails with `diverged`.
 

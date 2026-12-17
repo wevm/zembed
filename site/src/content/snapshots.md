@@ -1,6 +1,6 @@
 # Snapshots and restore
 
-A snapshot copies a paused or waiting cell into bytes that a harness can store and resume later, in another process or on another host. The harness can answer a call long after the original cell closed.
+For ordinary recovery, save a [checkpoint](#manual) at a wait from `next()`. It keeps the pending calls, output, limits and workspace identity together. A raw snapshot copies one JavaScript realm. It cannot represent a live JavaScript, shell or Python child.
 
 `cell.snapshot()` returns the bytes for a standalone cell or a manual turn. `session.snapshot()` also works while the session is idle. The snapshot keeps pending promises, variables, the stack, the [context](#inputs) and the remaining fuel budget. It stays valid after the original cell closes.
 

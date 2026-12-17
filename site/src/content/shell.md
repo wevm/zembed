@@ -1,8 +1,16 @@
 # Shell
 
-The shell runs scripts on the sandbox's [private files](#files) with its own parser and utilities. No command ever reaches a host program.
+The shell runs scripts on the sandbox's [private files](#files) with its own parser and utilities. The shell never starts a host program.
 
-Register it with `sh()` from `zembed/tools`. Zig passes `sdk.sh()`, Rust passes `sandbox::sh()`, and Swift passes `sh()`. The tool installs the namespace `sh` and adds `sh` to `capabilities.languages`. Scripts are a host feature: a JavaScript guest cannot reach `sandbox.sh`.
+Register it with `sh()` from `zembed/tools`. Zig passes `sdk.sh()`, Rust passes `sandbox::sh()`, and Swift passes `sh()`. The tool installs the namespace `sh` and adds `sh` to `capabilities.languages`.
+
+**Choose who handles unknown commands.** `sh.exec()` returns status 127. A [manual cell](#manual) from `sh.spawn()` checks each command when it runs. The loop runs registered actions and yields `sh.command` for the rest. A skipped branch requests nothing.
+
+The request holds `argv`, `cwd`, exported `env` and `stdin`. Authorize the operation before forwarding any data. Resolve with `{ status, stdout?, stderr? }` and an integer status from 0 to 255. Rejection writes the message to stderr and returns 127.
+
+With `2>&1`, the shell writes the reply's stderr before stdout. To preserve interleaved output, merge the streams at the runner and return the bytes as one stdout string.
+
+Pipes, redirects, substitutions and `||` consume the reply as command output and status. With `python()` installed, `python -c` runs in the sandbox. A standalone manual JavaScript cell can start the same script with `tools.sh.exec(source)`.
 
 **Example: count the errors in a log.** The pipeline keeps the error lines of a log, sorts them into a file and counts them.
 
@@ -81,7 +89,7 @@ The shell implements bash's grammar, expansions, builtins and options, and utili
 
 The shell's `git` writes a real `.git` directory whose object names match git's. It serves the commands agents run, such as `status`, `diff`, `log`, `commit`, and `push` to a repository on the volume.
 
-**Failures follow bash.** A command fails as it fails in bash. An unknown command such as `cargo` prints `sh: line 1: cargo: command not found` and exits 127, and an open quote ends the script with status 2. A path outside the view's grants fails with `Permission denied`, and the script goes on.
+**Failures follow bash.** In `sh.exec()`, `cargo` prints `sh: line 1: cargo: command not found` and exits 127. An open quote ends the script with status 2. A path outside the view's grants fails with `Permission denied`, and the script goes on.
 
 **Grants and limits.** A script uses the grants of the view that runs it. `fs` in the view's [tools](#scopes) grants it the view's file roots, and without `fs` a script keeps its utilities but names no file. A view without `sh` refuses every script with `denied`.
 
@@ -91,4 +99,4 @@ The shell needs a sandbox without a [store](#persistence). Creating one with bot
 
 > **No host programs**
 >
-> Every command is a builtin or one of the shell's own utilities, so a script never starts a process on the host.
+> An unknown command can request a reply. Only the harness can decide to run a host process.

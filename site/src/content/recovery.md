@@ -1,11 +1,34 @@
 # Recovery
 
-A harness can survive a worker crash between a tool call and its answer. A [snapshot](#snapshots) describes the cell, but only the application knows whether an external effect finished, so it keeps a durable journal beside each snapshot.
+A [checkpoint](#manual) preserves a standalone cell at a wait from `next()`. The Brain keeps a durable journal beside it. Only the journal or the external service can confirm whether a Hand finished the work.
 
-1. **Record intent before dispatch.** Write the tenant, run, call ID, operation and input, with the matching snapshot, before starting the effect.
-2. **Commit the reply before delivery.** Store the reply or error before passing it to the cell. Save the next snapshot with its journal position.
-3. **Match the pending call at recovery.** Restore the snapshot and find each pending call in the journal. Deliver a recorded outcome once.
-4. **Never rerun a call because restore failed.** If intent exists without an outcome, report the uncertainty and reconcile with the external system first.
+1. **Record intent.** Commit the checkpoint, journal position and authorized requests in one transaction. Check the previous generation to exclude competing workers. Scope each call ID to its tenant and run.
+2. **Release the cell.** Close the cell and sandbox. Send a Hand only its request and stable operation ID. A Hand never needs the checkpoint, conversation or sandbox.
+3. **Record the outcome.** Match the operation ID and input before accepting a reply. If the outcome is unknown, reconcile with the service. Never retry solely because a reply went missing.
+4. **Resume the outer cell.** Pass the checkpoint and recorded replies in delivery order. The first `next()` continues the guest. Commit the next wait or final result before retiring the previous generation.
+
+**One commit for the Brain.** Without a store, `checkpoint()` captures the private tree and edits over pinned read-only mounts. Restore into a fresh sandbox with the same grants, tools and mount versions. Omit seed files. A crash before the next commit discards unpublished edits.
+
+**Separate commits with a store.** Suppose a guest appends a line and the Brain crashes before the next checkpoint. The old checkpoint now fails with `stale-snapshot`. Check the committed file before recovery. Restarting the source could append the line twice.
+
+**Protect effects between waits.** A registered action runs automatically and can run again after a crash. A synchronous action can even run before a file write in the same step commits. Reserve these actions for pure work or services that deduplicate requests.
+
+For other effects, leave the request for the Brain. Authenticate checkpoints and replies against the tenant, run and generation. The checkpoint checksum detects damage only.
+
+The [coding agent](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/brain.ts) leaves both `model.edit` and `ci.test` for the Brain. It commits each wait and its request to the same SQLite record. The test runner receives one source file, the base revision and an operation ID.
+
+**Recover by tenant and run ID.** Supply the source only for a new run. The [journal](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/support/Journal.ts) checks the base revision, the record signature and the current generation before it advances.
+
+| Last commit | Next step |
+| --- | --- |
+| `ready` | Claim the request. Only the worker that wins the claim can send it. |
+| `claimed` | Look up the provider's receipt. Without a matching outcome, stop with `uncertain`. |
+| `answered` | Restore a fresh sandbox and deliver the recorded reply. Never send the request again. |
+| Final result | Return it without opening a sandbox. |
+
+Each provider needs a durable claim and receipt under the same operation ID. Authenticate both connections. Keep keys outside the databases. A signature detects changes to a record. It cannot detect rollback of the entire database or hide its contents.
+
+**Sessions use [snapshots](#snapshots).** A session snapshot keeps the JavaScript realm. The host must also preserve its grants, workspace and results.
 
 **Example: deliver a recorded refusal after restore.** The first worker saves a session while a refund call is pending. A replacement worker restores it and delivers the recorded refusal without calling the payment service again.
 
@@ -90,4 +113,4 @@ The guest does not catch the refusal, so the turn ends with `failed`. The exampl
 
 > **Application contract**
 >
-> The application owns external call records, tenant identity and snapshot authentication. Zembed guarantees only that a restore never dispatches a pending call again.
+> A checkpoint preserves the wait. Only the Hand or its service can deduplicate an external effect after a lost reply.

@@ -13,7 +13,7 @@ The table compares the promise methods with [Node 26.13.1](https://nodejs.org/do
 |`lchmod`, `lchown`|Follow the link and change its target. `lutimes` sets the times of the link itself.|
 |`glob`, `opendir`, `statfs`, `watch`, `mkdtempDisposable`|Absent. Call `tools.fs.glob` for pattern matches.|
 
-Paths follow the [virtual filesystem](#files) rules: relative paths start at `cwd`, and nothing outside `/work` exists. In TypeScript, a sandbox with a [store](#persistence) refuses Node file calls, so scripts there use `tools.fs`.
+Paths follow the [virtual filesystem](#files) rules. Relative paths start at `cwd`. With a TypeScript [store](#persistence), a [manual cell](#manual) waits for writes to commit at `next()`. A deterministic replay reads the original answers without repeating the writes.
 
 **Example: read through Node, write through the tool.** The host seeds a price. The script reads it with `node:fs/promises` and saves a total with `tools.fs`.
 

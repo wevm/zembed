@@ -4,6 +4,10 @@ Python runs sources on the sandbox's [private files](#files) with Zembed's own i
 
 Register it with `python()` from `zembed/tools`. Zig passes `sdk.python()`, Rust passes `sandbox::python()`, and Swift passes `python()`. The tool installs the namespace `py` and adds `py` to `capabilities.languages`. JavaScript guests run Python through `tools.py.exec`.
 
+**Wait for a tool.** `sandbox.py.spawn(source, { stdin, argv })` starts a [manual cell](#manual). In this mode, `tools.freight("Lisbon")` requests a text reply. A rejection raises `RuntimeError`. The loop runs registered actions such as `tools.freight.quote("Lisbon")` before it yields.
+
+`sandbox.py.restore({ checkpoint })` resumes a Python wait. For Python inside shell or JavaScript, restore the outer cell instead. The result carries `exitCode`, `stdout` and `stderr` in `value`.
+
 **Example: total an order.** The source reads a CSV file, writes the total to a new file and prints it.
 
 ```ts

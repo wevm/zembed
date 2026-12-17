@@ -6,7 +6,7 @@ The TypeScript SDK runs the sandbox on WebAssembly. It has no runtime dependenci
 |---|---|
 |`zembed`|`Sandbox`, with JavaScript and the filesystem installed by default, and `Errors`|
 |`zembed/lite`|The same `Sandbox`, which installs only the tools passed in|
-|`zembed/tools`|`javascript()`, `fs()` and `tool()`|
+|`zembed/tools`|`javascript()`, `fs()`, `sh()`, `python()`, `network()` and `tool()`|
 |`zembed/stores`|`memory()` and `sqlite()`|
 
 **WebAssembly modules.** The package ships the sandbox core that the Rust and Swift SDKs link, one module per library, Intl choice and interpreter choice. A sandbox loads only the module its tools select, on demand. `javascript()` picks `zembed-core.wasm`, `zembed-core-web.wasm` or `zembed-core-node.wasm` from `lib`.
@@ -45,6 +45,40 @@ console.log(result.output, sandbox.capabilities.permissions)
 ```
 
 The run prints `42`. The lite sandbox has no filesystem, so `permissions` is `undefined`.
+
+**Collect an edit for review.** A [read-only mount](#backends) keeps the original price list intact and records the new total separately.
+
+```ts
+// Collect the edited paths and the version they came from.
+import { Sandbox } from 'zembed'
+import { fs } from 'zembed/tools'
+
+const contents = new TextEncoder().encode('Prices\n')
+await using sandbox = await Sandbox.create({
+  tools: [
+    fs({
+      mounts: {
+        '/repo': {
+          list: () => [{ name: 'README.md', type: 'file' }],
+          read: () => contents,
+          stat: (path) =>
+            path === '/'
+              ? { size: 0, type: 'directory' }
+              : { size: contents.length, type: 'file' },
+          version: 'c0ffee',
+        },
+      },
+    }),
+  ],
+})
+
+await sandbox.fs.appendFile('/repo/README.md', 'Total: 42\n')
+const changes = await sandbox.fs.changes('/repo') // [!code highlight]
+console.log(Object.keys(changes.files), changes.version)
+// [ '/README.md' ] c0ffee
+```
+
+The review covers only `README.md` at `c0ffee`.
 
 **Releases.** Each verified push to `main` publishes the TypeScript, Zig and Rust SDKs together. The Swift package builds from the same commit. The [changelog](https://github.com/wevm/zembed/blob/main/CHANGELOG.md) lists each change with an example.
 

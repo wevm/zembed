@@ -102,7 +102,7 @@ print(result.value!) // 42
 
 ### Let the harness answer calls
 
-`spawn` returns a cell. The loop runs the tools the sandbox supplies and yields only the calls the harness owns. A [snapshot](https://zembed.sh/docs/snapshots) taken in the loop body never holds half-done work.
+`spawn` returns a cell. The loop runs the tools the sandbox supplies and yields only the calls the harness owns. JavaScript, shell and Python share this loop.
 
 ```ts
 import { Sandbox } from 'zembed'
@@ -113,7 +113,7 @@ await using sandbox = await Sandbox.create({
 })
 
 // The sandbox runs `weather`. Only `approve` reaches the harness.
-const cell = sandbox.js.spawn(`
+using cell = sandbox.js.spawn(`
   const ok = await tools.approve({ sky: await tools.weather.today() })
   text(ok ? 'picnic is on' : 'stay in')`)
 for await (const state of cell)
@@ -122,7 +122,59 @@ for await (const state of cell)
 console.log(cell.result)
 ```
 
-The [manual cells guide](https://zembed.sh/docs/manual) covers deterministic cells, replay from answers and snapshots.
+### Resume a pending order
+
+At a wait from `next()`, the Brain saves the checkpoint and the authorized request together. A Hand receives only the request and its operation ID. The Brain records the reply before it resumes the cell.
+
+```ts
+// Save the wait before sending the freight request.
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+using order = sandbox.js.spawn(`
+  const subtotal = 48
+  return subtotal + await tools.freight('Lisbon')`)
+
+const { id } = (await order.next())!.pending[0]!
+const checkpoint = await order.checkpoint()
+
+// A new Brain process needs only the checkpoint and recorded replies.
+await using next = await Sandbox.create()
+using resumed = next.js.restore({ checkpoint, replies: [{ id, value: 7 }] })
+await resumed.next()
+
+const result = resumed.result
+if (result?.status === 'ok') console.log(result.value) // 55
+```
+
+Without a store, the checkpoint carries private files and edits over pinned read-only mounts. With a store, restore requires the same committed workspace. Authenticate the checkpoint before restore. The [recovery guide](https://zembed.sh/docs/recovery) covers missing replies and stale workspaces.
+
+The [coding agent](bindings/ts/examples/brain.ts) journals both model edits and test runs. The Brain keeps the sandbox and sends the test runner one file, the base revision and an operation ID. After a crash, the [journal](bindings/ts/examples/support/Journal.ts) looks up a missing receipt before it resumes the cell.
+
+### Answer a call inside a script
+
+The shell runs Python. Only the destination leaves the script for a quote. The same loop can save the entire wait with `order.checkpoint()`.
+
+```ts
+// Quote the destination without passing the carrier the order.
+import { Sandbox } from 'zembed'
+import { python, sh } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({ tools: [sh(), python()] })
+using order = sandbox.sh.spawn(`
+  python -c 'print(48 + int(tools.freight("Lisbon")))'`)
+
+for await (const state of order) {
+  const call = state.pending[0]!
+  if (call.type === 'tool' && call.name === 'freight' && call.input === 'Lisbon')
+    order.resolve({ id: call.id, value: '7' })
+  else order.reject({ id: call.id, message: 'No quote' })
+}
+
+console.log(order.result?.value?.stdout.trim()) // 55
+```
+
+`sh.exec()` still returns status 127 for an unknown command. `sh.spawn()` yields `sh.command` when the shell reaches one. [Shell](https://zembed.sh/docs/shell) describes the request and reply.
 
 ## Installation
 

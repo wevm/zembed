@@ -178,15 +178,13 @@ precondition(total == "4200")
 
 `glob` finds `report/total.txt`, and the host reads `4200` from it. The file stays until the sandbox closes, or longer with a [store](#persistence).
 
-## Metadata
-
-Each file and directory keeps Node's `Stats` fields: `mode`, `nlink`, `uid`, `gid`, `atimeMs`, `mtimeMs`, `ctimeMs` and `birthtimeMs`. The [shell](#shell), `tools.fs` and Node `fs` read the same values, so `ls -l`, `test -x` and `stat` agree.
+**Metadata.** Each file and directory keeps Node's `Stats` fields: `mode`, `nlink`, `uid`, `gid`, `atimeMs`, `mtimeMs`, `ctimeMs` and `birthtimeMs`. The [shell](#shell), `tools.fs` and Node `fs` read the same values, so `ls -l`, `test -x` and `stat` agree.
 
 A write stamps `mtimeMs` and `ctimeMs` from the sandbox's [clock](#clocks). A deterministic cell stamps its own clock, so a replay writes the same times. Reads leave `atimeMs` unchanged. `chown` stores the ids and enforces no ownership.
 
 `symlink(target, path)` stores the target as bytes. Every call except `lstat`, `lutimes`, `readlink`, `unlink` and `rename` follows links, at most 40 in a row, and then fails with `loop`. Each link followed needs the read or write grant for its target too, so a link never leaves a grant or `/work`. `link(path, dest)` adds a second name for the same bytes and metadata.
 
-A [store](#persistence) and a snapshot keep all of it. A [backend](#backends) keeps no metadata and reports defaults.
+A [store](#persistence) preserves private files and metadata. A [checkpoint](#manual) records the committed roots or, without a store, copies the private files. A [backend](#backends) keeps no metadata and reports defaults.
 
 **Example: mark a script executable and link to it.**
 

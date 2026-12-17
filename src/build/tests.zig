@@ -149,6 +149,9 @@ fn hosts(b: *Build, wasm_opt: []const u8, prebuilt: ?[]const u8, toolchain: *Ste
     const net_crash = command(b, &.{ "node", "tests/sdk/net-crash.ts" });
     net_crash.step.dependOn(&build.step);
     cuts.dependOn(&net_crash.step);
+    const brain = command(b, &.{ "node", "--import", "./bindings/ts/scripts/resolve.ts", "tests/sdk/brain-crash.ts" });
+    brain.step.dependOn(&build.step);
+    cuts.dependOn(&brain.step);
     const recovery = command(b, &.{ "node", "tests/sdk/store.ts" });
     recovery.step.dependOn(&build.step);
     recovery.step.dependOn(&b.top_level_steps.get("sdk-store").?.step);

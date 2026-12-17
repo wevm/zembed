@@ -22,7 +22,9 @@ A backend answers seven calls on paths relative to its root, `/work` by default.
 
 A path reaches the mount whose path is its longest whole-segment prefix, so `/repos/app` never serves `/repos/application`. No path falls through to another mount. A mount point appears in its parent's listing, and a directory above the mounts lists only what leads to a grant.
 
-A rename or a link across two mounts fails with `cross-device` (`EXDEV` in the guest) before either side changes. A file copy reads one side and writes the other. Removing or renaming a mount point fails with `busy` (`EBUSY`). Creation rejects `mounts` with `backend` or a store.
+A rename or a link across two mounts fails with `cross-device` (`EXDEV` in the guest) before either side changes. A file copy reads one side and writes the other. Removing or renaming a mount point fails with `busy` (`EBUSY`).
+
+Creation rejects `mounts` with `backend`. A store accepts only read-only mounts and saves their private edits. Shell and Python require a sandbox without a store.
 
 A refusal names its reason. TypeScript throws an error whose `code` is `ENOENT`, `EEXIST`, `ENOTDIR`, `EISDIR`, `ENOTEMPTY`, `EACCES`, `EXDEV` or `EBUSY`, and a guest call rejects with the same `code`. Zig returns the matching `Failure` error, and Rust the matching `Failure` variant. Any other failure reports `storage`, and the sandbox never retries a failed call.
 
@@ -32,35 +34,7 @@ A file moves by copy. A directory the backend holds cannot move and fails with `
 
 `sandbox.fs.changes(mount)` returns the edits: `files` with their bytes, `directories` the backend lacks, `deleted` paths and the backend's `version`. `sandbox.fs.apply(mount, changes)` sets edits the same way, such as the files another machine changed. It removes the deleted paths first, then makes the directories and writes the files. Zig names them `fs.changes` and `fs.apply`, and Rust `fs.changes` and `fs.apply`.
 
-```ts
-// Edit a pinned repository, then read the edits back.
-import { Sandbox } from 'zembed'
-import { fs } from 'zembed/tools'
-
-const files = new Map([['/README.md', 'Prices\n']])
-await using sandbox = await Sandbox.create({
-  tools: [
-    fs({
-      mounts: {
-        '/repo': {
-          list: () => [{ name: 'README.md', type: 'file' }],
-          read: (path) => new TextEncoder().encode(files.get(path)),
-          stat: (path) =>
-            path === '/'
-              ? { size: 0, type: 'directory' }
-              : { size: files.get(path)!.length, type: 'file' },
-          version: 'c0ffee',
-        },
-      },
-    }),
-  ],
-})
-
-await sandbox.fs.appendFile('/repo/README.md', 'Total: 42\n')
-const changes = await sandbox.fs.changes('/repo') // [!code highlight]
-console.log(Object.keys(changes.files), changes.version)
-// [ '/README.md' ] c0ffee
-```
+The [TypeScript SDK example](#typescript-sdk) extracts one edit and the repository version. A [checkpoint](#manual) can keep edits over a read-only mount with a stable, nonempty version. Restore requires that same version. With a version in the edits, `apply` rejects a different base before the first write.
 
 **Later answers.** A backend may answer after a wait, as a database or a remote API would. A TypeScript backend returns a promise, a Rust backend returns `Answer::Later` from `Backend::call`, and a Swift backend conforms to `AsyncBackend`. The host API, guest `tools.fs` and `node:fs/promises` wait for the answer. The sandbox keeps each answer, so each backend call runs once.
 
