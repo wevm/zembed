@@ -132,3 +132,25 @@ let readLog = LiveRequest(id: "read", path: "/w/log", op: .read)
   saved.binding = false
   #expect(Live.decide(saved) == .rejectBinding)
 }
+
+/// A worker with only `execute`, which records each epoch it receives.
+actor Plain: LiveWorker {
+  var epochs: [UInt32] = []
+
+  func execute(epoch: UInt32, _ request: LiveRequest) async throws -> LiveReply {
+    epochs.append(epoch)
+    return LiveReply(bytes: [65], revision: 1)
+  }
+}
+
+@Test func liveWorkersWithOnlyExecuteTakeTheCoresEpochs() async throws {
+  let worker = Plain()
+  let sandbox = try await Sandbox.create(
+    Create(tools: [fs(mounts: ["/w": live(binding: original, maxBytes: 16, worker: worker)])]))
+  let old = try await sandbox.fs.claim("/w")
+  let current = try await sandbox.fs.claim("/w")
+  await #expect(throws: HostError.fenced) { try await old.execute(readLog) }
+  _ = try await current.execute(readLog)
+  _ = try await sandbox.fs.claim("/w").execute(readLog)
+  #expect(await worker.epochs == [2, 3])
+}

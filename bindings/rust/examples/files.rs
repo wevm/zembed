@@ -6,7 +6,7 @@ use std::{
     task::{Context, Poll, Wake},
     thread::{self, Thread},
 };
-use zembed::sandbox::files::live::{self, Binding, Grants, Op, Reply, Request, Worker};
+use zembed::sandbox::files::live::{self, Binding, Op, Reply, Request, Worker};
 use zembed::{Sandbox, sandbox};
 
 fn main() -> Result<(), sandbox::HostError> {
@@ -95,14 +95,6 @@ async fn github() -> Result<(), sandbox::HostError> {
 struct Notes(std::sync::Mutex<(Reply, Vec<(String, Reply)>)>);
 
 impl Worker for Notes {
-    fn binding(&self) -> live::Answer<Binding> {
-        live::Answer::Now(Ok(notes()))
-    }
-
-    fn claim(&self, _: &Binding, _: Grants) -> live::Answer<u32> {
-        live::Answer::Now(Ok(1))
-    }
-
     fn execute(&self, _: u32, request: &Request) -> live::Answer<Reply> {
         let mut state = self
             .0
@@ -116,15 +108,6 @@ impl Worker for Notes {
         log.revision += 1;
         saved.push((request.id.clone(), log.clone()));
         live::Answer::Now(Ok(log.clone()))
-    }
-}
-
-fn notes() -> Binding {
-    Binding {
-        tenant: "team".into(),
-        provider: "local".into(),
-        workspace: "notes".into(),
-        incarnation: "1".into(),
     }
 }
 
@@ -146,7 +129,16 @@ async fn notes_log() -> Result<(), sandbox::HostError> {
         sandbox::FsOptions {
             mounts: vec![(
                 "/notes".into(),
-                Arc::new(zembed::backends::live(notes(), 1024, worker)),
+                Arc::new(zembed::backends::live(
+                    Binding {
+                        tenant: "team".into(),
+                        provider: "local".into(),
+                        workspace: "notes".into(),
+                        incarnation: "1".into(),
+                    },
+                    1024,
+                    worker,
+                )),
             )],
             ..Default::default()
         }

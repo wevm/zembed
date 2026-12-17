@@ -143,12 +143,22 @@ public enum LiveError: Error, Sendable, Equatable {
 /// The host's adapter to a live mount's authoritative journal. Throw a `LiveError`, such as
 /// `.fenced` or `.conflict`, and the caller receives the matching `HostError`.
 public protocol LiveWorker: Sendable {
-  /// The identity on the current connection.
+  /// The identity on the current connection. The default throws `LiveError.unsupported`, and
+  /// the core then skips the identity check.
   func binding() async throws -> LiveBinding
   /// Verifies the binding and grants, fences every older epoch and returns a positive epoch.
+  /// The default throws `LiveError.unsupported`, and the core then issues epochs and fences
+  /// older sessions of this sandbox itself.
   func claim(_ expected: LiveBinding, grants: LiveGrants) async throws -> UInt32
   /// Checks the epoch, binding and grants within the effect's transaction.
   func execute(epoch: UInt32, _ request: LiveRequest) async throws -> LiveReply
+}
+
+extension LiveWorker {
+  public func binding() async throws -> LiveBinding { throw LiveError.unsupported }
+  public func claim(_ expected: LiveBinding, grants: LiveGrants) async throws -> UInt32 {
+    throw LiveError.unsupported
+  }
 }
 
 /// A live mount for `fs`. Guest calls never reach it, and only `Files.claim` reaches its

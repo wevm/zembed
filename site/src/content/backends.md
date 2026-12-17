@@ -50,6 +50,8 @@ TypeScript sends each request through `fetch`, which defaults to the global one.
 
 Only the host reaches the worker, through `sandbox.fs.claim(mount)`. A claim asks for the view's read and write rights on the mount and fences every older session with a new epoch. Each effect reads, appends or replaces one file and carries a caller-stable ID. A retry of the same request returns the saved reply at its original position, and a changed request under that ID fails with `conflict`.
 
+A worker needs only `execute`. Without `binding`, the core skips the identity check. Without `claim`, the core issues each epoch and fences an older session before its effect reaches the worker, so fencing holds within one sandbox. A worker shared by several sandboxes or processes implements `claim` to fence across them.
+
 The core checks the binding before and after each worker call, so a worker that reports another workspace never delivers its reply. It also rejects paths outside the mount, `.` and `..` components, and bodies past `maxBytes`, at most 16 MiB. `Live.decide` returns the decision a worker applies within its transaction, as the core computes it in every SDK.
 
 **Example: append to a notes log.** The host claims `/notes`, and the append reaches the worker, which returns the file.
@@ -60,23 +62,20 @@ import { Sandbox } from 'zembed'
 import { live } from 'zembed/backends'
 import { fs } from 'zembed/tools'
 
-const binding = {
-  incarnation: '1',
-  provider: 'local',
-  tenant: 'team',
-  workspace: 'notes',
-}
 let log = new Uint8Array()
 await using sandbox = await Sandbox.create({
   tools: [
     fs({
       mounts: {
         '/notes': live({
-          binding,
+          binding: {
+            incarnation: '1',
+            provider: 'local',
+            tenant: 'team',
+            workspace: 'notes',
+          },
           maxBytes: 1024,
           worker: {
-            binding: () => binding,
-            claim: () => 1,
             execute: (_, request) => {
               log = new Uint8Array([...log, ...request.bytes])
               return { bytes: log, revision: 2 }
@@ -101,28 +100,7 @@ console.log(new TextDecoder().decode(reply.bytes)) // Paid invoice 42
 ```zig
 // Append to a notes log that an outside worker owns.
 const live = sdk.live;
-const notes: live.Binding = .{
-    .tenant = "team",
-    .provider = "local",
-    .workspace = "notes",
-    .incarnation = "1",
-};
 const Log = struct {
-    fn binding(
-        _: ?*anyopaque,
-        _: std.mem.Allocator,
-    ) live.Error!live.Binding {
-        return notes;
-    }
-
-    fn claim(
-        _: ?*anyopaque,
-        _: live.Binding,
-        _: live.Grants,
-    ) live.Error!u32 {
-        return 1;
-    }
-
     // The log holds only this append, so the reply returns it.
     fn execute(
         _: ?*anyopaque,
@@ -136,13 +114,14 @@ const Log = struct {
 };
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/notes", .live = .{
-        .binding = notes,
-        .max_bytes = 1024,
-        .worker = .{
-            .binding = Log.binding,
-            .claim = Log.claim,
-            .execute = Log.execute,
+        .binding = .{
+            .tenant = "team",
+            .provider = "local",
+            .workspace = "notes",
+            .incarnation = "1",
         },
+        .max_bytes = 1024,
+        .worker = .{ .execute = Log.execute },
     } }} })},
 });
 defer sandbox.deinit();
@@ -161,27 +140,12 @@ std.debug.print("{s}\n", .{reply.bytes}); // Paid invoice 42
 // Append to a notes log that an outside worker owns.
 use std::sync::{Arc, Mutex};
 use zembed::sandbox::files::live::{
-    Answer, Binding, Grants, Op, Reply, Request, Worker,
+    Answer, Binding, Op, Reply, Request, Worker,
 };
-
-fn notes() -> Binding {
-    Binding {
-        tenant: "team".into(),
-        provider: "local".into(),
-        workspace: "notes".into(),
-        incarnation: "1".into(),
-    }
-}
 
 struct Log(Mutex<Vec<u8>>);
 
 impl Worker for Log {
-    fn binding(&self) -> Answer<Binding> {
-        Answer::Now(Ok(notes()))
-    }
-    fn claim(&self, _: &Binding, _: Grants) -> Answer<u32> {
-        Answer::Now(Ok(1))
-    }
     fn execute(&self, _: u32, request: &Request) -> Answer<Reply> {
         let mut log = self.0.lock().unwrap();
         log.extend_from_slice(&request.bytes);
@@ -196,7 +160,12 @@ let sandbox = Sandbox::with_tool(sandbox::FsOptions {
     mounts: vec![(
         "/notes".into(),
         Arc::new(zembed::backends::live(
-            notes(),
+            Binding {
+                tenant: "team".into(),
+                provider: "local".into(),
+                workspace: "notes".into(),
+                incarnation: "1".into(),
+            },
             1024,
             Log(Mutex::default()),
         )),
@@ -221,17 +190,9 @@ println!("{}", String::from_utf8_lossy(&reply.bytes)); // Paid invoice 42
 // Append to a notes log that an outside worker owns.
 import Zembed
 
-let notes = LiveBinding(
-  tenant: "team", provider: "local", workspace: "notes",
-  incarnation: "1")
-
 actor Log: LiveWorker {
   var bytes: [UInt8] = []
 
-  func binding() async throws -> LiveBinding { notes }
-  func claim(
-    _ expected: LiveBinding, grants: LiveGrants
-  ) async throws -> UInt32 { 1 }
   func execute(
     epoch: UInt32, _ request: LiveRequest
   ) async throws -> LiveReply {
@@ -242,7 +203,11 @@ actor Log: LiveWorker {
 
 let sandbox = try await Sandbox.with(
   fs(mounts: [
-    "/notes": live(binding: notes, maxBytes: 1024, worker: Log())
+    "/notes": live(
+      binding: LiveBinding(
+        tenant: "team", provider: "local", workspace: "notes",
+        incarnation: "1"),
+      maxBytes: 1024, worker: Log())
   ]))
 
 let session = try await sandbox.fs.claim("/notes") // [!code highlight]

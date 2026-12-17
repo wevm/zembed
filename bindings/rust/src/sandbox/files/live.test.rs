@@ -323,6 +323,51 @@ fn awaits_a_worker_that_answers_later_and_runs_each_effect_once() -> Result<(), 
     Ok(())
 }
 
+/// A worker with only `execute`, which records each epoch it receives.
+#[derive(Clone, Default)]
+struct Plain(Arc<Mutex<Vec<u32>>>);
+
+impl live::Worker for Plain {
+    fn execute(&self, epoch: u32, _: &Request) -> Answer<live::Reply> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(epoch);
+        Answer::Now(Ok(live::Reply {
+            bytes: b"A".to_vec(),
+            revision: 1,
+        }))
+    }
+}
+
+#[test]
+fn issues_epochs_and_fences_in_the_core_for_a_worker_with_only_execute() -> Result<(), HostError> {
+    let worker = Plain::default();
+    let owner = Sandbox::create(sandbox::Create {
+        tools: vec![
+            sandbox::FsOptions {
+                mounts: vec![(
+                    "/w".into(),
+                    Arc::new(backends::live(binding(), 16, worker.clone())),
+                )],
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    })?;
+    let old = owner.fs.claim("/w").block()?;
+    let current = owner.fs.claim("/w").block()?;
+    assert_eq!(old.execute(&read()).block(), Err(HostError::Fenced));
+    current.execute(&read()).block()?;
+    owner.fs.claim("/w").block()?.execute(&read()).block()?;
+    assert_eq!(
+        *worker.0.lock().unwrap_or_else(PoisonError::into_inner),
+        [2, 3]
+    );
+    Ok(())
+}
+
 #[test]
 fn decides_each_journal_entry_in_the_core() {
     let fresh = Observation {

@@ -208,6 +208,23 @@ describe('claim', () => {
     await expect(session.bulk([read])).rejects.toMatchObject({ code: 'closed' })
     await expect(Live.decide({ ...decided, record: 'gone' as never })).rejects.toThrow(TypeError)
   })
+
+  test('issues epochs and fences in the core for a worker with only execute', async () => {
+    const epochs: number[] = []
+    const worker: Live.Worker = {
+      execute: (epoch) => (epochs.push(epoch), { bytes: encoder.encode('A'), revision: 1 }),
+    }
+    await using box = await Sandbox.create({
+      tools: [fs({ mounts: { '/w': live({ binding, maxBytes: 16, worker }) } })],
+    })
+    const old = await box.fs.claim('/w')
+    const current = await box.fs.claim('/w')
+    await expect(old.execute(read)).rejects.toMatchObject({ code: 'fenced' })
+    expect(epochs).toStrictEqual([])
+    await current.execute(read)
+    await (await box.fs.claim('/w')).execute(read)
+    expect(epochs).toStrictEqual([2, 3])
+  })
 })
 
 describe('decide', () => {

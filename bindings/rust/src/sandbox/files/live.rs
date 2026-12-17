@@ -175,12 +175,19 @@ pub enum Answer<T> {
     Later(Later<T>),
 }
 
-/// The host's adapter to a live mount's authoritative journal.
+/// The host's adapter to a live mount's authoritative journal. Only `execute` is required.
 pub trait Worker: Send + Sync {
-    /// The identity on the current connection.
-    fn binding(&self) -> Answer<Binding>;
-    /// Verify the binding and grants, fence every older epoch and return a positive epoch.
-    fn claim(&self, expected: &Binding, grants: Grants) -> Answer<u32>;
+    /// The identity on the current connection. The default answers
+    /// [`Refusal::Unsupported`], and the core then skips the identity check.
+    fn binding(&self) -> Answer<Binding> {
+        Answer::Now(Err(Refusal::Unsupported))
+    }
+    /// Verify the binding and grants, fence every older epoch and return a positive epoch. The
+    /// default answers [`Refusal::Unsupported`], and the core then issues epochs and fences
+    /// older sessions of this sandbox itself.
+    fn claim(&self, _expected: &Binding, _grants: Grants) -> Answer<u32> {
+        Answer::Now(Err(Refusal::Unsupported))
+    }
     /// Check the epoch, binding and grants within the effect's transaction.
     fn execute(&self, epoch: u32, request: &Request) -> Answer<Reply>;
 }

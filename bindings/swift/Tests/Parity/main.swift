@@ -495,9 +495,29 @@ func liveMount() async throws {
   let session = try await reader.fs.claim("/w")
   let denied = await code { try await session.execute(append("e", "E")) }
   let calls = await journal.calls.joined(separator: ",")
+  // A worker with only `execute` takes the core's epochs, and the core fences the old session.
+  let epochs = ParityPlain()
+  let plain = try await Sandbox.create(
+    Create(tools: [fs(mounts: ["/x": live(binding: ParityJournal.identity, maxBytes: 16, worker: epochs)])]))
+  let old = try await plain.fs.claim("/x")
+  let current = try await plain.fs.claim("/x")
+  let atX = LiveRequest(id: "x", path: "/x/log", op: .append)
+  let core = await code { try await old.execute(atX) }
+  _ = try await current.execute(atX)
+  let seen = await epochs.epochs.map(String.init).joined(separator: ",")
   write(
     "guest:\(try firstText(guest.output))|first:\(one)|stale:\(stale)|fenced:\(fenced)|bulk:\(bulk)"
-      + "|reused:\(reused)|reader:\(denied)|calls:\(calls)")
+      + "|reused:\(reused)|reader:\(denied)|calls:\(calls)|core:\(core),\(seen)")
+}
+
+/// A live worker with only `execute`, which records each epoch it receives.
+actor ParityPlain: LiveWorker {
+  var epochs: [UInt32] = []
+
+  func execute(epoch: UInt32, _ request: LiveRequest) async throws -> LiveReply {
+    epochs.append(epoch)
+    return LiveReply(bytes: [65], revision: 1)
+  }
 }
 
 func busy() async throws {

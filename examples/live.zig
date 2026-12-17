@@ -74,6 +74,7 @@ pub fn main(init: std.process.Init) !void {
     worker.transaction_binding = true;
     try restrictions(&box, arena);
     try schedules(init, arena);
+    try defaults(init, arena);
     box.close();
     try fails(error.Closed, current.execute(arena, read));
     var line: [80]u8 = undefined;
@@ -101,6 +102,65 @@ fn restrictions(box: *sdk.Sandbox, arena: std.mem.Allocator) !void {
     invalid.bytes = "0123456789abcdefg";
     try fails(error.Limit, (try box.fs.claim("/w")).execute(arena, invalid));
 }
+
+// A worker with only `execute`, or one that answers `binding` and `claim` with `Unsupported`,
+// takes the core's epochs. The core fences the older session before its effect reaches the
+// worker, and asks each refusing hook once.
+fn defaults(init: std.process.Init, arena: std.mem.Allocator) !void {
+    for ([_]bool{ false, true }) |refusing| {
+        var worker: Plain = .{};
+        var adapter: L.Worker = .{ .context = &worker, .execute = Plain.execute };
+        if (refusing) {
+            adapter.binding = Plain.binding;
+            adapter.claim = Plain.claim;
+        }
+        var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+            .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/w", .live = .{
+                .binding = original,
+                .max_bytes = 16,
+                .worker = adapter,
+            } }} })},
+        });
+        defer box.deinit();
+        const old = try box.fs.claim("/w");
+        const current = try box.fs.claim("/w");
+        try fails(error.Fenced, old.execute(arena, read));
+        try expect(worker.epochs.len == 0);
+        _ = try current.execute(arena, read);
+        _ = try (try box.fs.claim("/w")).execute(arena, read);
+        try std.testing.expectEqualSlices(u32, &.{ 2, 3 }, worker.epochs.slice());
+        try expect(worker.refusals == @as(u32, if (refusing) 2 else 0));
+    }
+}
+
+const Plain = struct {
+    epochs: struct {
+        items: [4]u32 = undefined,
+        len: u32 = 0,
+        fn slice(self: *const @This()) []const u32 {
+            return self.items[0..self.len];
+        }
+    } = .{},
+    refusals: u32 = 0,
+
+    fn binding(context: ?*anyopaque, _: std.mem.Allocator) L.Error!L.Binding {
+        @as(*Plain, @ptrCast(@alignCast(context.?))).refusals += 1;
+        return error.Unsupported;
+    }
+
+    fn claim(context: ?*anyopaque, _: L.Binding, _: L.Grants) L.Error!u32 {
+        @as(*Plain, @ptrCast(@alignCast(context.?))).refusals += 1;
+        return error.Unsupported;
+    }
+
+    fn execute(context: ?*anyopaque, _: std.mem.Allocator, epoch: u32, _: L.Request) L.Error!L.Reply {
+        const self: *Plain = @ptrCast(@alignCast(context.?));
+        if (self.epochs.len == self.epochs.items.len) return error.Limit;
+        self.epochs.items[self.epochs.len] = epoch;
+        self.epochs.len += 1;
+        return .{ .bytes = "A", .revision = 1 };
+    }
+};
 
 // Place a peer before lookup, during the blob wait or after commit. Lose each delivery prefix.
 fn schedules(init: std.process.Init, arena: std.mem.Allocator) !void {

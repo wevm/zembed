@@ -52,17 +52,14 @@ console.log((await mounted.fs.changes('/repo')).version === commit)
 // with the same ID returns the saved reply instead of appending twice.
 const saved = new Map<string, { bytes: Uint8Array; revision: number }>()
 let log = { bytes: new TextEncoder().encode('started\n'), revision: 1 }
-const binding = { incarnation: '1', provider: 'local', tenant: 'team', workspace: 'notes' }
 await using shared = await Sandbox.create({
   tools: [
     fs({
       mounts: {
         '/notes': live({
-          binding,
+          binding: { incarnation: '1', provider: 'local', tenant: 'team', workspace: 'notes' },
           maxBytes: 1024,
           worker: {
-            binding: () => binding,
-            claim: () => 1,
             execute: (_, request) => {
               const prior = saved.get(request.id)
               if (prior) return prior

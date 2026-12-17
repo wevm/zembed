@@ -67,10 +67,13 @@ export type Reply = {
  * other throw reports `unavailable`.
  */
 export type Worker = {
-  /** The identity on the current connection. */
-  binding(): Binding | Promise<Binding>
-  /** Verify the binding and grants, fence every older epoch and return a positive epoch. */
-  claim(expected: Binding, grants: Grants): number | Promise<number>
+  /** The identity on the current connection. Without it, the core skips the identity check. */
+  binding?: (() => Binding | Promise<Binding>) | undefined
+  /**
+   * Verify the binding and grants, fence every older epoch and return a positive epoch.
+   * Without it, the core issues epochs and fences older sessions of this sandbox itself.
+   */
+  claim?: ((expected: Binding, grants: Grants) => number | Promise<number>) | undefined
   /** Check the epoch, binding and grants within the effect's transaction. */
   execute(epoch: number, request: Request): Reply | Promise<Reply>
 }

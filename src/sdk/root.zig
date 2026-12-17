@@ -3558,7 +3558,7 @@ pub const Sandbox = struct {
         /// The last work token any run of this sandbox issued (006-host-abi H3).
         tokens: u64 = 0,
 
-        const Lived = struct { path: []const u8, live: live.Live };
+        const Lived = struct { path: []const u8, live: live.Live, state: live.State = .{} };
 
         const Overlaid = struct {
             path: []const u8,
@@ -4993,7 +4993,7 @@ pub const Sandbox = struct {
             const item = &owner.lives.items[index];
             var scratch: Arena = .init(owner.allocator);
             defer scratch.deinit();
-            const result = live.claim(self.gate(), item.path, &item.live, scratch.allocator());
+            const result = live.claim(self.gate(), item.path, &item.live, &item.state, scratch.allocator());
             if (item.live.worker.attempt) |hook| hook(item.live.worker.context, if (result) |_| false else |err| err == error.Pending);
             return .{ .files = self.*, .index = index, .epoch = try result };
         }
@@ -5026,10 +5026,10 @@ pub const Sandbox = struct {
                 return result;
             }
 
-            fn run(self: LiveSession, arena: Allocator, item: *const Shared.Lived, requests: []const live.Request) live.Error![]live.Reply {
+            fn run(self: LiveSession, arena: Allocator, item: *Shared.Lived, requests: []const live.Request) live.Error![]live.Reply {
                 const replies = try arena.alloc(live.Reply, requests.len);
                 for (requests, replies) |request, *reply| {
-                    reply.* = try live.execute(self.files.gate(), item.path, &item.live, self.epoch, arena, request);
+                    reply.* = try live.execute(self.files.gate(), item.path, &item.live, &item.state, self.epoch, arena, request);
                 }
                 return replies;
             }

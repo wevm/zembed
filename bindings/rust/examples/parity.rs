@@ -1037,10 +1037,68 @@ fn live(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
         _ => "none".into(),
     };
     let calls = journal.lock().calls.join(",");
+    // A worker with only `execute` takes the core's epochs, and the core fences the old session.
+    let epochs = Plain::default();
+    let plain = Sandbox::create(sandbox::Create {
+        tools: vec![
+            sandbox::FsOptions {
+                mounts: vec![(
+                    "/x".into(),
+                    Arc::new(zembed::backends::live(
+                        journal_binding(),
+                        16,
+                        epochs.clone(),
+                    )),
+                )],
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    })?;
+    let old = block(plain.fs.claim("/x"))?;
+    let current = block(plain.fs.claim("/x"))?;
+    let at_x = || Request {
+        path: "/x/log".into(),
+        ..append("x", "")
+    };
+    let core = code(block(old.execute(&at_x())));
+    block(current.execute(&at_x()))?;
+    let seen = epochs
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
     let line = format!(
         "guest:{text}|first:{one}|stale:{stale}|fenced:{fenced}|bulk:{bulk}|reused:{reused}\
-         |reader:{denied}|calls:{calls}"
+         |reader:{denied}|calls:{calls}|core:{core},{seen}"
     );
     out.write_all(line.as_bytes())?;
     Ok(())
+}
+
+/// A live worker with only `execute`, which records each epoch it receives.
+#[derive(Clone, Default)]
+struct Plain(std::sync::Arc<std::sync::Mutex<Vec<u32>>>);
+
+impl sandbox::files::live::Worker for Plain {
+    fn execute(
+        &self,
+        epoch: u32,
+        _: &sandbox::files::live::Request,
+    ) -> sandbox::files::live::Answer<sandbox::files::live::Reply> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(epoch);
+        sandbox::files::live::Answer::Later(Box::pin(async {
+            Ok(sandbox::files::live::Reply {
+                bytes: b"A".to_vec(),
+                revision: 1,
+            })
+        }))
+    }
 }

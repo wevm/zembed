@@ -1918,8 +1918,13 @@ function dispatch(backend: Backend, op: number, name: string, arg: Uint8Array): 
 // as its four parts, each ending in a zero byte, and numbers as little-endian u32s.
 function work(worker: Live.Worker, op: number, name: string, arg: Uint8Array) {
   const view = new DataView(arg.buffer, arg.byteOffset, arg.byteLength)
-  if (op === Abi.backendOps.binding) return worker.binding()
+  // A worker without `binding` or `claim` answers `unsupported`, and the core supplies both.
+  const absent = () => {
+    throw Object.assign(new Error('unsupported'), { code: 'unsupported' })
+  }
+  if (op === Abi.backendOps.binding) return worker.binding ? worker.binding() : absent()
   if (op === Abi.backendOps.claim) {
+    if (!worker.claim) return absent()
     const [tenant, provider, workspace, incarnation] = new TextDecoder()
       .decode(arg.subarray(6))
       .split('\0') as [string, string, string, string]

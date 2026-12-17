@@ -587,16 +587,31 @@ fn live(init: std.process.Init) !void {
     const reused = code(second.execute(arena, append("b", "D")));
     const reader = try box.scope(.{ .permissions = .{ .read = &.{"/w"}, .write = &.{} } });
     const denied = code((try reader.fs.claim("/w")).execute(arena, append("e", "E")));
+    // A worker with only `execute` takes the core's epochs, and the core fences the old session.
+    var epochs: Plain = .{};
+    var plain = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/x", .live = .{
+            .binding = Journal.binding,
+            .max_bytes = 16,
+            .worker = .{ .context = &epochs, .execute = Plain.execute },
+        } }} })},
+    });
+    defer plain.deinit();
+    const old = try plain.fs.claim("/x");
+    const current = try plain.fs.claim("/x");
+    const at_x: L.Request = .{ .id = "x", .path = "/x/log", .op = .append };
+    const core = code(old.execute(arena, at_x));
+    _ = try current.execute(arena, at_x);
     const text = if (guest.output.len > 0 and guest.output[0] == .text) guest.output[0].text else "none";
     var buffer: [1024]u8 = undefined;
     const line = try std.fmt.bufPrint(
         &buffer,
         "guest:{s}|first:{s}@{d}|stale:{s}|fenced:{s}|bulk:{s}@{d},{s}@{d}|reused:{s}" ++
-            "|reader:{s}|calls:{s}",
+            "|reader:{s}|calls:{s}|core:{s},{d}",
         .{
             text,          one.bytes,           one.revision,  stale,            fenced,
             bulk[0].bytes, bulk[0].revision,    bulk[1].bytes, bulk[1].revision, reused,
-            denied,        journal.calls.items,
+            denied,        journal.calls.items, core,          epochs.epoch,
         },
     );
     try std.Io.File.stdout().writeStreamingAll(init.io, line);
@@ -612,3 +627,15 @@ fn code(result: sdk.live.Error!sdk.live.Reply) []const u8 {
     };
     return "none";
 }
+
+// A live worker with only `execute`, which keeps the one epoch its effect received.
+const Plain = struct {
+    epoch: u32 = 0,
+
+    fn execute(context: ?*anyopaque, _: std.mem.Allocator, epoch: u32, _: sdk.live.Request) sdk.live.Error!sdk.live.Reply {
+        const self: *Plain = @ptrCast(@alignCast(context.?));
+        if (self.epoch != 0) return error.Conflict;
+        self.epoch = epoch;
+        return .{ .bytes = "A", .revision = 1 };
+    }
+};

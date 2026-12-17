@@ -6,6 +6,11 @@
 //! The core checks the view's grants, the request and the worker's binding before and after
 //! each call, and checks each reply. The worker checks its own authority and the epoch within
 //! its transaction, as `decide` describes. Guest calls never reach a live mount.
+//!
+//! A worker may leave out `binding` and `claim`, or answer either with `Unsupported`. Without
+//! `binding`, the core skips the identity check. Without `claim`, the core issues each epoch
+//! and fences an older session before its effect reaches the worker, which then fences only
+//! within one sandbox. The core keeps each answer in the mount's `State`.
 const std = @import("std");
 const files = @import("files");
 const core = files.live;
@@ -103,10 +108,12 @@ pub const Reply = struct { bytes: Bytes, revision: u32 };
 /// The host's adapter to the authoritative journal. The context outlives the sandbox.
 pub const Worker = struct {
     context: ?*anyopaque = null,
-    /// The identity on the current connection, allocated in the arena.
-    binding: *const fn (?*anyopaque, Allocator) Error!Binding,
+    /// The identity on the current connection, allocated in the arena. Without it, the core
+    /// skips the identity check.
+    binding: ?*const fn (?*anyopaque, Allocator) Error!Binding = null,
     /// Verifies the binding and grants, fences every older epoch and returns a positive epoch.
-    claim: *const fn (?*anyopaque, Binding, Grants) Error!u32,
+    /// Without it, the core issues epochs and fences older sessions itself.
+    claim: ?*const fn (?*anyopaque, Binding, Grants) Error!u32 = null,
     /// Checks the epoch, binding and grants within the effect's transaction. The reply's
     /// bytes live in the arena.
     execute: *const fn (?*anyopaque, Allocator, u32, Request) Error!Reply,
@@ -135,6 +142,15 @@ pub const Live = struct {
     }
 };
 
+/// What the core learned about one live mount's worker, and the last epoch it saw.
+pub const State = struct {
+    epoch: u32 = 0,
+    /// The worker has no `binding`, or answered it with `Unsupported`.
+    no_binding: bool = false,
+    /// The worker has no `claim`, or answered it with `Unsupported`.
+    no_claim: bool = false,
+};
+
 /// The claiming view, checked at every step. `check` fails with `Closed` once the view or the
 /// sandbox closes, with `Denied` once it lacks the fs tool, and returns its rights on a path.
 pub const Gate = struct {
@@ -143,24 +159,43 @@ pub const Gate = struct {
 };
 
 // The view still reads the mount, and the worker still reports the expected binding.
-fn verify(gate: Gate, mount: Bytes, live: *const Live, arena: Allocator) Error!core.Rights {
+fn verify(gate: Gate, mount: Bytes, live: *const Live, state: *State, arena: Allocator) Error!core.Rights {
     const rights = try gate.check(gate.context, mount);
     if (!rights.read) return error.Denied;
     const w = live.worker;
-    const current = try w.binding(w.context, arena);
+    const hook = w.binding orelse return rights;
+    if (state.no_binding) return rights;
+    const current = hook(w.context, arena) catch |err| {
+        if (err != error.Unsupported) return err;
+        state.no_binding = true;
+        return rights;
+    };
     if (!live.binding.matches(current)) return error.Denied;
     return rights;
 }
 
 /// Claims the mount at `mount` for the view and returns the new epoch.
-pub fn claim(gate: Gate, mount: Bytes, live: *const Live, arena: Allocator) Error!u32 {
-    const rights = try verify(gate, mount, live, arena);
+pub fn claim(gate: Gate, mount: Bytes, live: *const Live, state: *State, arena: Allocator) Error!u32 {
+    const rights = try verify(gate, mount, live, state, arena);
     const w = live.worker;
     const grants: Grants = .{ .read = rights.read, .write = rights.write, .max_bytes = live.max_bytes };
-    const epoch = try w.claim(w.context, live.binding, grants);
-    _ = try verify(gate, mount, live, arena);
-    if (epoch == 0) return error.Invalid;
     assert(grants.max_bytes <= max_bytes);
+    const worker_epoch: ?u32 = if (state.no_claim) null else if (w.claim) |hook|
+        hook(w.context, live.binding, grants) catch |err| switch (err) {
+            error.Unsupported => null,
+            else => return err,
+        }
+    else
+        null;
+    _ = try verify(gate, mount, live, state, arena);
+    if (worker_epoch == null) state.no_claim = true;
+    // The core's epochs continue past the last epoch the worker issued, and never wrap.
+    const epoch = worker_epoch orelse if (state.epoch == std.math.maxInt(u32))
+        return error.Limit
+    else
+        state.epoch + 1;
+    if (epoch == 0) return error.Invalid;
+    state.epoch = epoch;
     return epoch;
 }
 
@@ -169,12 +204,15 @@ pub fn execute(
     gate: Gate,
     mount: Bytes,
     live: *const Live,
+    state: *State,
     epoch: u32,
     arena: Allocator,
     request: Request,
 ) Error!Reply {
     assert(epoch != 0);
-    _ = try verify(gate, mount, live, arena);
+    _ = try verify(gate, mount, live, state, arena);
+    // A worker without claims cannot fence, so the core fences on its behalf.
+    if (state.no_claim and epoch != state.epoch) return error.Fenced;
     if (request.id.len == 0 or !std.unicode.utf8ValidateSlice(request.id)) return error.Invalid;
     if (request.expected_revision == 0) return error.Invalid;
     if (request.bytes.len > live.max_bytes) return error.Limit;
@@ -196,7 +234,7 @@ pub fn execute(
     inner.path = request.path[mount.len..];
     const w = live.worker;
     const reply = try w.execute(w.context, arena, epoch, inner);
-    _ = try verify(gate, mount, live, arena);
+    _ = try verify(gate, mount, live, state, arena);
     if (reply.bytes.len > live.max_bytes) return error.Limit;
     if (reply.revision == 0) return error.Invalid;
     return reply;

@@ -21,6 +21,8 @@ A live mount sits in `fs({ mounts })` beside backends, so one routing rule appli
 
 Creation claims nothing. A claim compares tenant, provider, workspace and incarnation against the worker's binding before and after the worker advances the epoch. A revision change alone does not change identity. A worker must reject exhausted epochs without wrapping.
 
+A worker needs only `execute`. A worker without `binding`, or one that answers it with `Unsupported`, skips the identity check. A worker without `claim` takes the core's epochs: the core counts past the last epoch it saw, refuses an exhausted counter with `Limit`, and fails an older session's effect with `Fenced` before it reaches the worker. That fencing holds within one sandbox. The core keeps each `Unsupported` answer per mount, so it asks each hook at most once.
+
 The claiming view's own permissions grant the mount. A read needs a read grant on the file. An append or a replacement needs read and write grants, since its reply holds the file's bytes. A view without the fs tool claims nothing. A scope only narrows permissions, and the mount's byte cap never grows.
 
 The [guard](../../../src/files/live.zig) accepts canonical UTF-8 paths below the mount point, up to 4096 bytes. It rejects empty, dot and parent components, NUL and backslash. A positive cap up to 16 MiB bounds each request body and reply. Only a replacement takes a positive expected revision. The worker receives each path below the mount point, so `/w/log` reaches it as `/log`.

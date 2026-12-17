@@ -698,14 +698,26 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   const reused = await code(second.execute(append('b', 'D')))
   const reader = box.scope({ permissions: { read: ['/w'], write: [] } })
   const denied = await code((await reader.fs.claim('/w')).execute(append('e', 'E')))
+  // A worker with only `execute` takes the core's epochs, and the core fences the old session.
+  const epochs: number[] = []
+  await using plain = await Sandbox.create({
+    tools: [fs({ mounts: { '/x': live({ binding, maxBytes: 16, worker: {
+      execute: async (at: number) => (epochs.push(at), { bytes: new Uint8Array([65]), revision: 1 }),
+    } }) } })],
+  })
+  const old = await plain.fs.claim('/x')
+  const current = await plain.fs.claim('/x')
+  const core = await code(old.execute({ ...append('x', ''), path: '/x/log' }))
+  await current.execute({ ...append('x', ''), path: '/x/log' })
   const text = guest.output[0]?.type === 'text' ? guest.output[0].text : 'none'
   const line = `guest:${text}|first:${one}|stale:${stale}|fenced:${fenced}|bulk:${bulk}` +
-    `|reused:${reused}|reader:${denied}|calls:${calls.join(',')}`
+    `|reused:${reused}|reader:${denied}|calls:${calls.join(',')}|core:${core},${epochs.join(',')}`
   assert.equal(
     line,
     'guest:Denied|first:AB@2|stale:conflict|fenced:fenced|bulk:ABC@3,AB@2|reused:conflict' +
       '|reader:denied|calls:claim true true 16,append b /log,replace stale /log,' +
-      'claim true true 16,append b /log,append c /log,append b /log,append b /log,claim true false 16',
+      'claim true true 16,append b /log,append c /log,append b /log,append b /log,claim true false 16' +
+      '|core:fenced,2',
   )
   for (const path of [rust, zig, ...(swift ? [swift] : [])])
     assert.equal(child.execFileSync(path, ['--live'], { encoding: 'utf8', input: '' }), line, path)
