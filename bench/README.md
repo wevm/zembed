@@ -133,6 +133,23 @@ PSS counts shared pages once. In a separate Wasm run with 512 cells, Node used 1
 
 [Runner output](measurements.txt) · [Fleet and compiler probes](METHOD.md#other-measurements)
 
+### Shell and Python replays stay linear in their answers
+
+| Interpreter | Answers | Replay (ms) | Per answer (µs) |
+| :--- | ---: | ---: | ---: |
+| sh | 32 | 10.755 | 336.1 |
+| sh | 64 | 14.443 | 225.7 |
+| sh | 128 | 15.840 | 123.7 |
+| sh | 256 | 21.545 | 84.2 |
+| py | 32 | 29.289 | 915.3 |
+| py | 64 | 35.323 | 551.9 |
+| py | 128 | 35.877 | 280.3 |
+| py | 256 | 36.349 | 142.0 |
+
+Each row records a script that waits on n host calls in turn, then replays it from its n answers in one pass. A pass costs about 10 ms in the shell and 29 ms in Python.
+
+Previously each answer reran the script from the start, and 256 shell answers took 3,857 ms. Each figure is a median of 5 ReleaseSafe runs on a 4-vCPU orb (`zig build bench-replay -Doptimize=ReleaseSafe`).
+
 ## Private filesystem
 
 The benchmark uses one writer and a warm in-memory file at `/work/log` with zembed `6161d51`.

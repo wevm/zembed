@@ -476,7 +476,7 @@ Python adds the quote to the subtotal and the shell prints `55`.
 
 The checkpoint keeps each JavaScript realm, its output and its remaining fuel. Siblings can use the same local call ID. Answer only the distinct IDs in the outer `pending` list, in delivery order. Partial replies leave the other IDs intact.
 
-Shell and Python rebuild local variables from the start of the script on each answer. They reuse earlier file observations and replies without repeating writes or calls. Long scripts with many waits cost more to resume.
+Shell and Python rebuild local variables from the start of the script on each live answer. They reuse earlier file observations and replies without repeating writes or calls. A restore consumes its recorded answers in one pass, so 256 answers resume in about 22 ms.
 
 **Exchange edits at a live wait.** On a [read-only mount](#backends), the Brain can select files from `sandbox.fs.changes('/repo')` for a Hand. Keep that record as the Hand's base. Apply the Hand's reply with `sandbox.fs.apply('/repo', edits, { base })` before answering the call. The next command reads the edits.
 

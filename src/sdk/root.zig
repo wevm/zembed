@@ -1608,12 +1608,44 @@ const Script = struct {
             }
             if (cell.next_leaf - 0x80000000 >= max_pending) return error.Limit;
             if (input.len > max_bytes) return error.Limit;
+            if (try f.replayed(kind, name, input)) |reply| return reply;
             const call: Call = .{ .id = cell.next_leaf, .tool = name, .input = input };
             cell.next_leaf += 1;
             try cell.remember(call);
             s.leaf = cell.calls.items[cell.calls.items.len - 1];
             s.kind = kind;
             return null;
+        }
+
+        // A replay answers the script's next leaf within the same pass, so n answers cost one
+        // pass instead of n passes that each rerun the script from the start. Only a script
+        // without a JavaScript parent takes this path, since a parent's clock moves with `now`.
+        fn replayed(f: *Frame, kind: script.Kind, name: []const u8, input: []const u8) script.Error!?script.Reply {
+            const cell = f.cell;
+            if (cell.raw != null) return null;
+            const tape = cell.tape orelse return null;
+            if (tape.cursor == tape.replay.len) return null;
+            const recorded = tape.replay[tape.cursor];
+            if (recorded.sync or recorded.clock.len != 0 or recorded.now != null) return null;
+            if (recorded.call.id != cell.next_leaf) return null;
+            const gpa = cell.runtime.allocator;
+            const made: Call = .{ .id = cell.next_leaf, .tool = name, .input = input };
+            if (!(Cell.sameCall(gpa, made, recorded.call) catch return error.Diverged)) return error.Diverged;
+            const arena = cell.scratch.allocator();
+            const reply: script.Reply = if (recorded.message) |message| .{
+                .value = try std.json.Stringify.valueAlloc(arena, message, .{}),
+                .failed = true,
+            } else .{ .value = recorded.value };
+            f.s.kind = kind;
+            if (!reply.failed) Cell.checkScript(f.s, reply.value) catch return error.Diverged;
+            try tape.keep(recorded);
+            tape.cursor += 1;
+            cell.next_leaf += 1;
+            cell.settled += 1;
+            try f.s.append(keyOf(kind, name, input), reply);
+            f.cursor += 1;
+            assert(f.cursor == f.s.history.items.len);
+            return reply;
         }
 
         fn record(ctx: *anyopaque, reply: script.Reply) script.Error!void {

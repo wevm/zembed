@@ -418,6 +418,16 @@ pub fn build(b: *std.Build) void {
         &b.addRunArtifact(file_bench).step,
     );
 
+    const replay_bench = b.addExecutable(.{ .name = "bench-replay", .root_module = b.createModule(.{
+        .root_source_file = b.path("bench/replay.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "sdk", .module = sdk }},
+    }) });
+    b.step("bench-replay", "Time shell and Python replays from their answers").dependOn(
+        &b.addRunArtifact(replay_bench).step,
+    );
+
     // Each program in examples/, built against the public modules and run.
     const examples = b.step("examples", "Build and run each example");
     for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "store", "inputs", "images", "network", "deterministic", "loop", "checkpoint", "replay", "declarations", "shell", "python", "shipping", "live" }) |name| {
