@@ -4329,8 +4329,12 @@ pub const Shell = struct {
         const decl = rest[@min(lead, rest.len)..];
         const declaration = decl.len > 0 and builtins.declaration_names.has(decl[0].raw) and
             !sh.env.functions.contains(decl[0].raw);
-        const aliased = rest.len > 0 and std.mem.eql(u8, rest[0].raw, "alias") and
-            !sh.env.functions.contains("alias");
+        // A function named as a declaration builtin still finds its compound operands
+        // assigned, as the parser marked them, and receives their names.
+        const shadowed = lead == 0 and decl.len > 0 and
+            builtins.declaration_names.has(decl[0].raw) and !declaration;
+        const aliased = shadowed or (rest.len > 0 and std.mem.eql(u8, rest[0].raw, "alias") and
+            !sh.env.functions.contains("alias"));
         const operands = if (aliased) try sh.aliasArrays(x.subs.items, rest) else rest;
         const argv = if (declaration) try std.mem.concat(sh.alloc(), Bytes, &.{
             try expand.argFields(sh, sh.alloc(), x.subs.items, rest[0..lead]),
