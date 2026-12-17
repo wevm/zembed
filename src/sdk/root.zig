@@ -25,6 +25,9 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Arena = std.heap.ArenaAllocator;
 const max_pending = 256;
+// The VM issues low IDs. Scripts and nested realms share the upper range in each cell.
+const first_leaf = 0x80000000;
+const leaf_end = first_leaf + max_pending;
 const max_output = 16 << 20;
 /// The largest JSON context one cell accepts, in bytes.
 const max_context = 1 << 20;
@@ -1475,17 +1478,15 @@ const Script = struct {
     language: script.Language,
     parent: ?u32,
     input: []const u8,
-    history: std.ArrayList(Effect) = .empty,
-    bytes: u32 = 0,
+    observations: script.Journal = .{ .remaining = max_bytes },
     leaf: Call = undefined,
     kind: script.Kind = undefined,
 
-    const Effect = struct { key: stores.Digest, reply: script.Reply };
     const Saved = struct {
         language: script.Language,
         parent: ?u32,
         input: []const u8,
-        history: []const Effect,
+        history: []const script.Journal.Effect,
         leaf: Call,
         kind: script.Kind,
     };
@@ -1513,7 +1514,7 @@ const Script = struct {
             .language = s.language,
             .parent = s.parent,
             .input = s.input,
-            .history = s.history.items,
+            .history = s.observations.history(),
             .leaf = s.leaf,
             .kind = s.kind,
         };
@@ -1521,7 +1522,7 @@ const Script = struct {
 
     fn restore(cell: *Cell, saved: Saved) Error!void {
         if (saved.kind == .file or saved.leaf.timer_ms != null) return error.InvalidSnapshot;
-        if (saved.leaf.id < 0x80000000) return error.InvalidSnapshot;
+        if (saved.leaf.id < first_leaf) return error.InvalidSnapshot;
         if (!try std.json.validate(cell.runtime.allocator, saved.leaf.input)) return error.InvalidSnapshot;
         if (saved.leaf.id >= cell.next_leaf or cell.find(saved.leaf.id) != null)
             return error.InvalidSnapshot;
@@ -1533,10 +1534,8 @@ const Script = struct {
             cell.remove(index);
         } else if (cell.raw != null) return error.InvalidSnapshot;
         const s = try create(cell, saved.language, saved.parent, saved.input);
-        for (saved.history) |effect| try s.append(effect.key, effect.reply);
-        try cell.remember(saved.leaf);
-        s.leaf = cell.calls.items[cell.calls.items.len - 1];
-        s.kind = saved.kind;
+        for (saved.history) |effect| try s.observations.append(s.arena.allocator(), effect);
+        try s.wait(cell, saved.kind, saved.leaf);
         cell.current.pending = cell.calls.items;
     }
 
@@ -1547,32 +1546,24 @@ const Script = struct {
         return null;
     }
 
-    fn append(s: *Script, key: stores.Digest, reply: script.Reply) script.Error!void {
-        // Charge the digest, flag and wire length, independent of native pointer size.
-        const cost = @sizeOf(stores.Digest) + 1 + 4 + reply.value.len;
-        if (cost > max_bytes - s.bytes) return error.Limit;
-        const arena = s.arena.allocator();
-        try s.history.append(arena, .{ .key = key, .reply = .{
-            .value = try arena.dupe(u8, reply.value),
-            .failed = reply.failed,
-        } });
-        s.bytes += @intCast(cost);
+    fn wait(s: *Script, cell: *Cell, kind: script.Kind, call: Call) Allocator.Error!void {
+        assert(kind != .file);
+        try cell.remember(call);
+        s.leaf = cell.calls.items[cell.calls.items.len - 1];
+        s.kind = kind;
+        assert(s.leaf.id == call.id);
     }
 
-    fn keyOf(kind: script.Kind, name: []const u8, input: []const u8) stores.Digest {
-        var hash = std.crypto.hash.sha2.Sha256.init(.{});
-        hash.update(@tagName(kind));
-        hash.update(name);
-        hash.update(&.{0});
-        hash.update(input);
-        return hash.finalResult();
+    fn observe(s: *Script, kind: script.Kind, call: Call, reply: script.Reply) script.Error!void {
+        try s.observations.append(s.arena.allocator(), .{
+            .key = kind.key(call.tool, call.input),
+            .reply = reply,
+        });
     }
 
     const Frame = struct {
         cell: *Cell,
         s: *Script,
-        cursor: u32 = 0,
-        key: stores.Digest = undefined,
         file: Call = undefined,
 
         fn registered(ctx: *anyopaque, name: []const u8) bool {
@@ -1583,75 +1574,63 @@ const Script = struct {
             return route == .custom;
         }
 
-        fn request(ctx: *anyopaque, kind: script.Kind, name: []const u8, input: []const u8) script.Error!?script.Reply {
+        fn issue(
+            ctx: *anyopaque,
+            kind: script.Kind,
+            name: []const u8,
+            input: []const u8,
+        ) script.Error!?script.Reply {
             const f: *Frame = @ptrCast(@alignCast(ctx));
-            const s = f.s;
             const cell = f.cell;
-            const key = keyOf(kind, name, input);
-            if (f.cursor < s.history.items.len) {
-                const effect = s.history.items[f.cursor];
-                if (!std.mem.eql(u8, &key, &effect.key)) return error.Diverged;
-                f.cursor += 1;
-                return effect.reply;
-            }
-            if (kind == .file) {
-                f.key = key;
-                f.file = .{ .id = 0, .tool = name, .input = try cell.scratch.allocator().dupe(u8, input) };
-                if (cell.tape) |tape| if (tape.replay.len != 0) {
-                    const answer = tape.syncReply(cell.runtime.allocator, f.file) catch return error.Diverged;
-                    const reply = std.json.parseFromSliceLeaky(script.Reply, cell.scratch.allocator(), answer.value, .{}) catch return error.Diverged;
-                    try s.append(key, reply);
-                    f.cursor += 1;
-                    return reply;
-                };
+            if (kind != .file) {
+                if (input.len > max_bytes) return error.Limit;
+                const call: Call = .{ .id = try cell.newLeaf(), .tool = name, .input = input };
+                if (try f.replayed(kind, call)) |reply| return reply;
+                try f.s.wait(cell, kind, call);
                 return null;
             }
-            if (cell.next_leaf - 0x80000000 >= max_pending) return error.Limit;
-            if (input.len > max_bytes) return error.Limit;
-            if (try f.replayed(kind, name, input)) |reply| return reply;
-            const call: Call = .{ .id = cell.next_leaf, .tool = name, .input = input };
-            cell.next_leaf += 1;
-            try cell.remember(call);
-            s.leaf = cell.calls.items[cell.calls.items.len - 1];
-            s.kind = kind;
-            return null;
+            f.file = .{ .id = 0, .tool = name, .input = input };
+            const tape = cell.tape orelse return null;
+            if (tape.replay.len == 0) return null;
+            const saved = tape.syncReply(cell.runtime.allocator, f.file) catch
+                return error.Diverged;
+            const scratch = cell.scratch.allocator();
+            const parse = std.json.parseFromSliceLeaky;
+            const reply = parse(script.Reply, scratch, saved.value, .{}) catch
+                return error.Diverged;
+            try f.s.observe(.file, f.file, reply);
+            return reply;
         }
 
-        // A replay answers the script's next leaf within the same pass, so n answers cost one
-        // pass instead of n passes that each rerun the script from the start. Only a script
-        // without a JavaScript parent takes this path, since a parent's clock moves with `now`.
-        fn replayed(f: *Frame, kind: script.Kind, name: []const u8, input: []const u8) script.Error!?script.Reply {
+        // A standalone script can consume consecutive answers in one pass. A JavaScript
+        // parent needs the scheduler to advance its clock and settle sibling calls in order.
+        fn replayed(f: *Frame, kind: script.Kind, call: Call) script.Error!?script.Reply {
             const cell = f.cell;
             if (cell.raw != null) return null;
             const tape = cell.tape orelse return null;
             if (tape.cursor == tape.replay.len) return null;
             const recorded = tape.replay[tape.cursor];
             if (recorded.sync or recorded.clock.len != 0 or recorded.now != null) return null;
-            if (recorded.call.id != cell.next_leaf) return null;
+            if (recorded.call.id != call.id) return null;
             const gpa = cell.runtime.allocator;
-            const made: Call = .{ .id = cell.next_leaf, .tool = name, .input = input };
-            if (!(Cell.sameCall(gpa, made, recorded.call) catch return error.Diverged)) return error.Diverged;
+            if (!(Cell.sameCall(gpa, call, recorded.call) catch return error.Diverged))
+                return error.Diverged;
             const arena = cell.scratch.allocator();
             const reply: script.Reply = if (recorded.message) |message| .{
                 .value = try std.json.Stringify.valueAlloc(arena, message, .{}),
                 .failed = true,
             } else .{ .value = recorded.value };
-            f.s.kind = kind;
-            if (!reply.failed) Cell.checkScript(f.s, reply.value) catch return error.Diverged;
+            if (!reply.failed) kind.validate(gpa, reply.value) catch return error.Diverged;
             try tape.keep(recorded);
             tape.cursor += 1;
-            cell.next_leaf += 1;
             cell.settled += 1;
-            try f.s.append(keyOf(kind, name, input), reply);
-            f.cursor += 1;
-            assert(f.cursor == f.s.history.items.len);
+            try f.s.observe(kind, call, reply);
             return reply;
         }
 
         fn record(ctx: *anyopaque, reply: script.Reply) script.Error!void {
             const f: *Frame = @ptrCast(@alignCast(ctx));
-            try f.s.append(f.key, reply);
-            f.cursor += 1;
+            try f.s.observe(.file, f.file, reply);
             if (f.cell.tape) |tape| {
                 const gpa = f.cell.runtime.allocator;
                 const bytes = try std.json.Stringify.valueAlloc(gpa, reply, .{});
@@ -1692,13 +1671,13 @@ const Script = struct {
             .fuel = limits.fuel,
             .memory = limits.memory_bytes,
             .py = Sandbox.contains(policy.grants.languages, "py"),
+            .unread = s.observations.history(),
             .context = &frame,
-            .request = Frame.request,
+            .issue = Frame.issue,
             .record = Frame.record,
             .registered = Frame.registered,
         };
         const result = try pass.run(s.language, input);
-        if (frame.cursor != s.history.items.len) return error.Diverged;
         if (result) |value| return try cell.scratch.allocator().dupe(u8, value);
         return null;
     }
@@ -1869,7 +1848,7 @@ const Checkpoint = struct {
         if (saved.calls > max_pending or saved.bytes > 64 << 20 or saved.remaining > max_output)
             return error.InvalidSnapshot;
         if (saved.settled > std.math.maxInt(u32)) return error.InvalidSnapshot;
-        if (saved.next_leaf < 0x80000000 or saved.next_leaf > 0x80000000 + max_pending)
+        if (saved.next_leaf < first_leaf or saved.next_leaf > leaf_end)
             return error.InvalidSnapshot;
         if (saved.pending.len > max_pending or saved.scripts.len > saved.pending.len)
             return error.InvalidSnapshot;
@@ -1945,7 +1924,7 @@ pub const Cell = struct {
     runtime: CellContext,
     raw: ?backend.Cell = null,
     scripts: std.ArrayList(*Script) = .empty,
-    next_leaf: u32 = 0x80000000,
+    next_leaf: u32 = first_leaf,
     /// The run's ID, which starts every operation ID of the call tree. The cell owns it.
     run_id: []const u8 = "",
     poisoned: bool = false,
@@ -2136,9 +2115,8 @@ pub const Cell = struct {
                     if (!try std.json.validate(arena, item.value)) return error.InvalidJson;
                     if (has_scripts) {
                         const target = loop.target(id);
-                        for (target.node.cell.scripts.items) |s| {
-                            if (s.leaf.id == target.id) try checkScript(s, item.value);
-                        }
+                        if (target.node.cell.scriptAt(target.id)) |s|
+                            try s.kind.validate(cell.runtime.allocator, item.value);
                     }
                     copy.* = .{ .resolve = .{
                         .id = id,
@@ -2292,6 +2270,15 @@ pub const Cell = struct {
         assert(tape.cursor == answers.len);
     }
 
+    fn newLeaf(cell: *Cell) error{Limit}!u32 {
+        const id = cell.next_leaf;
+        assert(id >= first_leaf);
+        if (id >= leaf_end) return error.Limit;
+        cell.next_leaf += 1;
+        assert(cell.next_leaf <= leaf_end);
+        return id;
+    }
+
     // A completed child replays as one js.exec result. Reserve the IDs its leaves took
     // between sibling answers. Without that result only a checkpoint can resume the child.
     fn replayLeaf(cell: *Cell, answer: Answered) Error!void {
@@ -2299,13 +2286,13 @@ pub const Cell = struct {
         const id = std.fmt.parseInt(u32, answer.call.input, 10) catch return error.Diverged;
         const index = cell.find(id) orelse return error.Diverged;
         if (!std.mem.eql(u8, cell.calls.items[index].tool, "js.exec")) return error.Diverged;
-        if (answer.call.id != 0 or cell.next_leaf - 0x80000000 >= max_pending) return error.Diverged;
+        if (answer.call.id != 0) return error.Diverged;
         for (tape.replay[tape.cursor + 1 ..]) |later| {
             if (later.call.id == id and !later.sync) break;
         } else return error.Diverged;
+        _ = cell.newLeaf() catch return error.Diverged;
         try tape.keep(answer);
         tape.cursor += 1;
-        cell.next_leaf += 1;
     }
 
     fn sameCall(gpa: std.mem.Allocator, call: Call, recorded: Call) Error!bool {
@@ -2686,8 +2673,34 @@ pub const Cell = struct {
             return .{ .node = loop.machine.root(), .id = id };
         }
 
-        // Each realm numbers calls independently. Publish only leaves, with a stable ID
-        // from the root's sequence, even if another sibling finishes between two waits.
+        // A child keeps its ID across sibling waits. Restore must find the saved mapping.
+        fn childId(root: *Cell, to: Target, restoring: bool) Error!u32 {
+            const node = to.node;
+            assert(node.parent != null);
+            for (node.links.items) |link| {
+                if (link.local != to.id) continue;
+                if (link.id < first_leaf or link.id >= root.next_leaf) return error.InvalidSnapshot;
+                return link.id;
+            }
+            if (restoring) return error.InvalidSnapshot;
+            const id = try root.newLeaf();
+            if (root.tape) |tape| {
+                // Replay sees only the outermost js.exec, even for a grandchild's call.
+                var child = node;
+                while (child.parent.?.parent != null) child = child.parent.?;
+                var buf: [10]u8 = undefined;
+                const input = std.fmt.bufPrint(&buf, "{d}", .{child.call}) catch unreachable;
+                try tape.keep(.{ .sync = true, .call = .{
+                    .id = 0,
+                    .tool = "js.leaf",
+                    .input = input,
+                } });
+            }
+            try node.links.append(root.runtime.allocator, .{ .local = to.id, .id = id });
+            return id;
+        }
+
+        // Publish only leaves. A nested call hides the parent that waits for it.
         fn expose(loop: *Loop, restoring: bool) Error!void {
             const m = &loop.machine;
             const root = m.root().cell;
@@ -2701,25 +2714,10 @@ pub const Cell = struct {
                     var leaf = call;
                     if (node.parent != null) {
                         count += 1;
-                        leaf.id = for (node.links.items) |link| {
-                            if (link.local == call.id) break link.id;
-                        } else id: {
-                            if (restoring) return error.InvalidSnapshot;
-                            if (root.next_leaf - 0x80000000 >= max_pending) return error.Limit;
-                            if (root.tape) |tape| {
-                                var child = node;
-                                while (child.parent.?.parent != null) child = child.parent.?;
-                                var buf: [10]u8 = undefined;
-                                const input = std.fmt.bufPrint(&buf, "{d}", .{child.call}) catch unreachable;
-                                try tape.keep(.{ .sync = true, .call = .{ .id = 0, .tool = "js.leaf", .input = input } });
-                            }
-                            const id = root.next_leaf;
-                            root.next_leaf += 1;
-                            try node.links.append(gpa, .{ .local = call.id, .id = id });
-                            break :id id;
-                        };
-                        if (leaf.id < 0x80000000 or leaf.id >= root.next_leaf) return error.InvalidSnapshot;
-                        for (loop.pending.items) |other| if (other.id == leaf.id) return error.InvalidSnapshot;
+                        leaf.id = try childId(root, .{ .node = node, .id = call.id }, restoring);
+                        for (loop.pending.items) |other| {
+                            if (other.id == leaf.id) return error.InvalidSnapshot;
+                        }
                     }
                     if (loop.pending.items.len == max_pending) return error.Limit;
                     try loop.pending.append(gpa, leaf);
@@ -2823,15 +2821,9 @@ pub const Cell = struct {
         }
     };
 
-    fn checkScript(s: *Script, value: []const u8) Error!void {
-        var arena = Arena.init(s.arena.child_allocator);
-        defer arena.deinit();
-        const parse = std.json.parseFromSliceLeaky;
-        switch (s.kind) {
-            .text => _ = parse([]const u8, arena.allocator(), value, .{}) catch return error.InvalidJson,
-            .command => _ = parse(script.Command, arena.allocator(), value, .{}) catch return error.InvalidJson,
-            .file => unreachable,
-        }
+    fn scriptAt(cell: *const Cell, id: u32) ?*Script {
+        for (cell.scripts.items) |s| if (s.leaf.id == id) return s;
+        return null;
     }
 
     fn settle(cell: *Cell, id: u32, value: []const u8, failed: bool, now: ?f64) Error!void {
@@ -2893,10 +2885,9 @@ pub const Cell = struct {
         errdefer if (cell.tape) |tape| {
             if (cell.settled == before) _ = tape.answers.orderedRemove(at);
         };
-        if (has_scripts) for (cell.scripts.items) |s| {
-            if (s.leaf.id != id) continue;
-            if (!failed) try checkScript(s, value);
-            try s.append(Script.keyOf(s.kind, s.leaf.tool, s.leaf.input), .{ .value = value, .failed = failed });
+        if (has_scripts) if (cell.scriptAt(id)) |s| {
+            if (!failed) try s.kind.validate(cell.runtime.allocator, value);
+            try s.observe(s.kind, s.leaf, .{ .value = value, .failed = failed });
             try cell.consume(index);
             if (now) |time| if (cell.raw) |*raw| raw.advance(time);
             return cell.runScript(s);
@@ -6646,7 +6637,7 @@ pub const Sandbox = struct {
                     try m.issue(node, id, .timer, .{ .timer = delay });
                     continue;
                 }
-                if (owner and cell.manual and cell.raw != null and id < 0x80000000) {
+                if (owner and cell.manual and cell.raw != null and id < first_leaf) {
                     if (Script.languageOf(call)) |lang| {
                         if (contains(job.policy.grants.languages, @tagName(lang))) {
                             if (!job.charge(call.input.len, true)) {
@@ -6660,7 +6651,7 @@ pub const Sandbox = struct {
                 const route = job.action(call) orelse {
                     // A child cannot route a withheld grant to the Brain as a new tool.
                     if (owner and node.parent != null and (m.root().job.action(call) != null or
-                        (Script.languageOf(call) != null and call.id < 0x80000000)))
+                        (Script.languageOf(call) != null and call.id < first_leaf)))
                     {
                         job.stop = .{ .denied = call.tool };
                         return m.end(node);

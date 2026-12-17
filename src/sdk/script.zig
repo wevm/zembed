@@ -6,28 +6,85 @@ const volume = @import("files");
 const shell = @import("shell");
 const python = @import("python.zig");
 const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
+const Digest = volume.storage.Digest;
 const Writer = std.Io.Writer;
 
 pub const Language = enum { sh, py };
-pub const Kind = enum { command, text, file };
 pub const Request = struct { source: Bytes, stdin: Bytes = "", argv: []const Bytes = &.{} };
 pub const Reply = struct { value: Bytes, failed: bool = false };
-pub const Command = struct { status: u8, stderr: Bytes = "", stdout: Bytes = "" };
+const Command = struct { status: u8, stderr: Bytes = "", stdout: Bytes = "" };
 pub const Error = error{ OutOfMemory, Limit, InvalidJson, Unsupported, Diverged, Closed, Storage };
 
+pub const Kind = enum {
+    command,
+    text,
+    file,
+
+    /// Include the reply format so a shell command cannot replay as a Python tool.
+    pub fn key(kind: Kind, name: Bytes, input: Bytes) Digest {
+        var hash = std.crypto.hash.sha2.Sha256.init(.{});
+        hash.update(@tagName(kind));
+        hash.update(name);
+        hash.update(&.{0});
+        hash.update(input);
+        return hash.finalResult();
+    }
+
+    /// Reject a malformed resolution before the caller consumes any pending call.
+    pub fn validate(kind: Kind, gpa: Allocator, value: Bytes) Error!void {
+        var scratch = std.heap.ArenaAllocator.init(gpa);
+        defer scratch.deinit();
+        const arena = scratch.allocator();
+        const parse = std.json.parseFromSliceLeaky;
+        switch (kind) {
+            .text => _ = parse(Bytes, arena, value, .{}) catch return error.InvalidJson,
+            .command => _ = parse(Command, arena, value, .{}) catch return error.InvalidJson,
+            .file => unreachable,
+        }
+    }
+};
+
+/// A script keeps its observations across passes, even after the host takes the cell's answers.
+pub const Journal = struct {
+    remaining: u32,
+    entries: std.ArrayList(Effect) = .empty,
+
+    pub const Effect = struct { key: Digest, reply: Reply };
+
+    /// The checkpoint and the next pass borrow this prefix until the next append.
+    pub fn history(j: *const Journal) []const Effect {
+        return j.entries.items;
+    }
+
+    /// Copy both live and restored observations into the script's arena.
+    pub fn append(j: *Journal, arena: Allocator, effect: Effect) Error!void {
+        // Charge the digest, flag and wire length, independent of native pointer size.
+        const cost = @sizeOf(Digest) + 1 + 4 + effect.reply.value.len;
+        if (cost > j.remaining) return error.Limit;
+        var owned = effect;
+        owned.reply.value = try arena.dupe(u8, effect.reply.value);
+        try j.entries.append(arena, owned);
+        j.remaining -= @intCast(cost);
+    }
+};
+
 pub const Pass = struct {
-    gpa: std.mem.Allocator,
-    arena: std.mem.Allocator,
+    gpa: Allocator,
+    arena: Allocator,
     tree: ?*volume.Volume,
     access: volume.Access,
     fuel: u64,
     memory: u32,
     py: bool,
+    unread: []const Journal.Effect,
     context: *anyopaque,
-    request: *const fn (*anyopaque, Kind, Bytes, Bytes) Error!?Reply,
+    issue: *const fn (*anyopaque, Kind, Bytes, Bytes) Error!?Reply,
     record: *const fn (*anyopaque, Reply) Error!void,
     registered: *const fn (*anyopaque, Bytes) bool,
+    // The volume's `after` hook borrows the quoted digest from `before`.
+    file_input: [2 + 2 * @sizeOf(Digest)]u8 = undefined,
     stopped: bool = false,
     failure: ?Error = null,
 
@@ -67,8 +124,19 @@ pub const Pass = struct {
         };
     }
 
+    // Only the prefix from the start of this pass can replay. New observations belong
+    // to the next pass, so a fresh write cannot become the answer to the next read.
+    fn request(p: *Pass, kind: Kind, name: Bytes, input: Bytes) Error!?Reply {
+        if (p.unread.len == 0) return p.issue(p.context, kind, name, input);
+        const effect = p.unread[0];
+        if (!std.mem.eql(u8, &kind.key(name, input), &effect.key)) return error.Diverged;
+        p.unread = p.unread[1..];
+        return effect.reply;
+    }
+
     fn finish(p: *Pass, status: u8, stdout: Bytes, stderr: Bytes) Error!?Bytes {
         if (p.failure) |err| return err;
+        if (p.unread.len != 0) return error.Diverged;
         if (p.stopped) return null;
         return try std.json.Stringify.valueAlloc(p.arena, .{
             .exitCode = status,
@@ -105,7 +173,7 @@ pub const Pass = struct {
             p.stop(error.OutOfMemory);
             return null;
         };
-        const answer = p.request(p.context, .text, name, input) catch |err| {
+        const answer = p.request(.text, name, input) catch |err| {
             p.stop(err);
             return null;
         } orelse {
@@ -156,7 +224,7 @@ pub const Pass = struct {
         }
         try w.writeAll("}}");
         const route = if (p.registered(p.context, name)) name else "sh.command";
-        const reply = try p.request(p.context, .command, route, data.written()) orelse {
+        const reply = try p.request(.command, route, data.written()) orelse {
             p.stop(null);
             return 0;
         };
@@ -185,7 +253,8 @@ pub const Pass = struct {
             return error.OutOfMemory;
         };
         const digest = std.fmt.bytesToHex(volume.storage.digest(bytes), .lower);
-        const answer = p.request(p.context, .file, "script.fs", "\"" ++ digest ++ "\"") catch |failure| {
+        p.file_input = ("\"" ++ digest ++ "\"").*;
+        const answer = p.request(.file, "script.fs", &p.file_input) catch |failure| {
             p.stop(failure);
             return error.Busy;
         } orelse return null;
