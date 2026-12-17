@@ -81,7 +81,7 @@ jobs:
     if: needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
-      group: verify-core-${{ matrix.lib }}-${{ matrix.intl }}-${{ github.ref }}
+      group: verify-core-${{ matrix.lib }}-${{ matrix.intl }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -119,7 +119,7 @@ jobs:
     if: needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
-      group: verify-SDKs-${{ github.ref }}
+      group: verify-SDKs-${{ github.event_name == 'push' && github.run_id || github.ref }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
 
@@ -148,6 +148,10 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/core-wasm
           pattern: core-wasm-*
+
+      # Parallel Cargo steps would each install the pinned toolchain and race in rustup.
+      - name: Install Rust
+        run: rustup toolchain install
 
       # Leave slots for rustup and Cargo while pnpm and both library builds run.
       - name: Run tests
