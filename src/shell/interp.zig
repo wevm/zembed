@@ -3146,7 +3146,8 @@ pub const Shell = struct {
         assert(p.k >= 2);
         const unread = in.data.len -| in.pos;
         const writer = p.statuses.items.len - 2;
-        if (unread <= 64 << 10 or p.statuses.items[writer] != 0) return;
+        if (p.statuses.items[writer] != 0) return;
+        if (unread <= 64 << 10 and !sh.leftEarly(p, in)) return;
         const words = switch (p.cmds[p.k - 2].kind) {
             .simple => |w| w,
             else => return,
@@ -3155,6 +3156,34 @@ pub const Shell = struct {
         const trap = sh.env.traps[13];
         if (sh.ignores(13) or (trap != null and trap.?.len == 0)) return;
         p.statuses.items[writer] = 141;
+    }
+
+    /// Whether the reader ended before its writer wrote: a reader that reads nothing and
+    /// runs no program, after a program, which takes longer to start, or after a builtin
+    /// whose output fills a 4 KiB stdio buffer. bash 5.3 shows 141 for 20 of 20 runs of
+    /// `seq 1 100 | x=1` and `printf '%s\n' {0..1000} | true`, and 0 for `echo hi | true`.
+    fn leftEarly(sh: *const Shell, p: *const Pipeline, in: *const In) bool {
+        assert(p.k >= 2);
+        assert(in.pos <= in.data.len);
+        if (in.pos != 0 or in.data.len == 0) return false;
+        const reader = switch (p.cmds[p.k - 1].kind) {
+            .simple => |w| w,
+            else => return false,
+        };
+        for (reader) |w| {
+            const eq = std.mem.findScalar(u8, w.raw, '=') orelse w.raw.len;
+            if (eq < w.raw.len and syntax.assignment(w.raw[0 .. eq + 1])) continue;
+            if (!std.mem.eql(u8, w.raw, "true") and !std.mem.eql(u8, w.raw, ":")) return false;
+            break;
+        }
+        const writer = switch (p.cmds[p.k - 2].kind) {
+            .simple => |w| w,
+            else => return false,
+        };
+        if (writer.len == 0) return false;
+        const name = writer[0].raw;
+        return in.data.len >= 4096 or (!builtins.isBuiltin(name) and
+            !sh.env.functions.contains(name));
     }
 
     fn stepPipeline(sh: *Shell, index: u32) Error!void {
