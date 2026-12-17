@@ -1732,6 +1732,9 @@ pub const Parser = struct {
             const pattern = std.mem.eql(u8, last, "==") or std.mem.eql(u8, last, "=") or
                 std.mem.eql(u8, last, "!=");
             const end = try condEnd(src, i, regex, lex.extglob or pattern);
+            if (regex and std.mem.findScalar(u8, ";&<>", src[i]) != null) {
+                return p.fail(.{ .tag = .word, .text = src[i..end], .line = lex.line });
+            }
             const op = for ([_]Bytes{ "&&", "||", "(", ")", "!" }) |o| {
                 if (std.mem.eql(u8, src[i..end], o)) break true;
             } else false;
@@ -1848,6 +1851,12 @@ fn condEnd(src: Bytes, start: u32, regex: bool, extglob: bool) Error!u32 {
             continue;
         }
         if (regex) {
+            // Outside a group, `;`, `&`, `<` and `>` stay operators, which end the regex.
+            if (depth == 0 and std.mem.findScalar(u8, ";&<>", ch) != null) {
+                if (i > start) break;
+                const angles = std.mem.startsWith(u8, src[i..], "<>");
+                return start + @as(u32, if (angles) 2 else 1);
+            }
             if (ch == '(') depth += 1;
             if (ch == ')') {
                 if (depth == 0) break;
