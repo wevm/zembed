@@ -78,7 +78,6 @@ brush/brush/completion/0 stdout
 brush/brush/completion/1 status,stdout
 brush/brush/external_commands/11 stdout
 brush/compat/arithmetic/36 stdout
-brush/compat/arithmetic/42 status,stdout
 brush/compat/arrays/46 stdout
 brush/compat/arrays/52 stdout
 brush/compat/background_jobs/16 status

@@ -1564,12 +1564,16 @@ pub const Parser = struct {
         assert(p.lex.line > 0);
         if (b.kind == .case_items) return null;
         const src = p.lex.src;
-        if (tok.start + 1 < src.len and src[tok.start + 1] == '(') {
-            if (close(src, tok.start, .{ .kind = .arith }, 2)) |end| {
+        // A backslash-newline may stand between the two parentheses, and inside.
+        if (opEnd(src, tok.start, "((")) |past| {
+            const second = past - 1;
+            if (close(src, second - 1, .{ .kind = .arith }, 2)) |end| {
                 p.lex.countLines(p.lex.i, end);
                 p.lex.i = end;
+                const raw = src[second + 1 .. end - 2];
+                const text = try std.mem.replaceOwned(u8, p.arena, raw, "\\\n", "");
                 b.pending = .{
-                    .kind = .{ .arith = src[tok.start + 2 .. end - 2] },
+                    .kind = .{ .arith = text },
                     .line = tok.line,
                     .negate = b.negate,
                     .time = b.time,
