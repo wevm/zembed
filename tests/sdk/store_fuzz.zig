@@ -31,14 +31,15 @@ fn exercise(_: void, smith: *testing.Smith) anyerror!void { // tidy: vtable
         .new_text = "B",
         .request = .{ .stream = "a", .sequence = 1 },
     });
-    // The store transfers ownership of each allocation. ZFS1 places the root at byte 72.
+    // The store transfers ownership of each allocation. ZFS2 places the root at byte 64,
+    // after the tag, binding, machine, generation and revision.
     // DIR4 holds the tag, 44 bytes of root metadata, then /work/log's path, count and leaf.
     const v = store.vtable;
     const ctx = store.context;
     const head = (try v.load(ctx, gpa, "default")).?;
     defer gpa.free(head.bytes);
     const bytes = @constCast(head.bytes);
-    const dir = try v.readBlock(ctx, gpa, "default", bytes[72..104].*);
+    const dir = try v.readBlock(ctx, gpa, "default", bytes[64..96].*);
     defer gpa.free(dir);
     const leaf = try v.readBlock(ctx, gpa, "default", dir[65..97].*);
     defer gpa.free(leaf);
@@ -50,8 +51,8 @@ fn exercise(_: void, smith: *testing.Smith) anyerror!void { // tidy: vtable
     Sha.hash(index, @constCast(dir[65..97]), .{});
     const index_key = dir[65..97].*;
     const catalog = if (level == 1) damage(@constCast(dir), change) else dir;
-    Sha.hash(catalog, bytes[72..104], .{});
-    const catalog_key = bytes[72..104].*;
+    Sha.hash(catalog, bytes[64..96], .{});
+    const catalog_key = bytes[64..96].*;
     const body = bytes[0 .. bytes.len - 32];
     const data = if (level == 0) damage(body, change) else body;
     Mac.create(bytes[data.len..][0..32], data, &store.key);
