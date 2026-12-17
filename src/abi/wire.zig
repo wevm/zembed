@@ -62,7 +62,8 @@ const CreateJson = struct {
     restore: bool = false,
 };
 
-fn decode(arena: Allocator, text: []const u8) error{ InvalidJson, OutOfMemory }![]u8 {
+/// Decodes a base64 byte string into `arena`.
+pub fn decode(arena: Allocator, text: []const u8) error{ InvalidJson, OutOfMemory }![]u8 {
     const decoder = std.base64.standard.Decoder;
     const size = decoder.calcSizeForSlice(text) catch return error.InvalidJson;
     const data = try arena.alloc(u8, size);

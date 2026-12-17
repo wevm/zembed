@@ -132,6 +132,10 @@
         .{ .name = "Invoke" },
         .{ .name = "Capabilities", .kind = .field },
         .{ .name = "Store", .kind = .type },
+        // Network receipts live in a store, which the Swift SDK does not take yet. Swift's
+        // `net` grant would match a `Net` field, so the calls stand for the namespace.
+        .{ .name = "Uncertain", .missing = .{"swift"} },
+        .{ .name = "Reconcile", .missing = .{"swift"} },
     },
     // Defaults and bounds, by their Rust and Zig names.
     .bounds = .{

@@ -441,6 +441,39 @@ export fn zembed_sandbox_fs(handle: *Handle, action: Str, input: Str, out: *Buf)
     return written(&writer, out);
 }
 
+/// The owner's network receipts. `uncertain` writes the lost hops as a JSON array, and
+/// `reconcile` settles one from `{id, reply}`, where `reply` is `{status, body, location?}`
+/// with a base64 body, or null when the request never left. A view refuses with `Denied`.
+export fn zembed_sandbox_net(handle: *Handle, action: Str, input: Str, out: *Buf) i32 {
+    if (handle.view != null) return comptime index("Denied");
+    var arena = Arena.init(gpa);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    const net = handle.box.sandbox.net;
+    var writer = Io.Writer.Allocating.init(gpa);
+    defer writer.deinit();
+    if (std.mem.eql(u8, action.slice(), "uncertain")) {
+        const list = net.uncertain(scratch) catch |err| return status(err);
+        std.json.Stringify.value(list, .{ .emit_null_optional_fields = false }, &writer.writer) catch
+            return comptime index("OutOfMemory");
+        return written(&writer, out);
+    }
+    if (!std.mem.eql(u8, action.slice(), "reconcile")) return comptime index("Unsupported");
+    const Json = struct {
+        id: []const u8,
+        reply: ?struct { status: u16, body: []const u8 = "", location: ?[]const u8 = null },
+    };
+    const json = std.json.parseFromSliceLeaky(Json, scratch, input.slice(), .{}) catch
+        return comptime index("InvalidJson");
+    const reply: ?Sandbox.Net.Reply = if (json.reply) |r| .{
+        .status = r.status,
+        .location = r.location,
+        .body = wire.decode(scratch, r.body) catch return comptime index("InvalidJson"),
+    } else null;
+    net.reconcile(json.id, reply) catch |err| return status(err);
+    return written(&writer, out);
+}
+
 export fn zembed_sandbox_fs_bytes(handle: *Handle, action: Str, input: Str, data: Str, out: *Buf) i32 {
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();

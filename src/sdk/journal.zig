@@ -1,32 +1,66 @@
-//! Keep network receipts in the sandbox's store beside its private files. A hop is claimed
-//! before the transport sends it and finished after the reply arrives, so a rerun returns
-//! saved replies and never resends a hop whose reply was lost. The records match
-//! `bindings/ts/src/internal/Journal.ts`, so every host reads every other host's receipts.
+//! Keep network receipts in the sandbox's stored head beside its private files
+//! (specs/core/007-takeover). A hop is claimed before the transport sends it and finished after
+//! the reply arrives, so a rerun returns saved replies and never resends a hop whose reply was
+//! lost. Each claim and reply commits through the owner's head and token, so a takeover fences
+//! an earlier owner's receipts as it fences its files (G1). `src/files/takeover.zig` decides.
+//!
+//! The head holds 32 chain roots. Each entry is a JSON block that names the previous entry of
+//! its chain, newest first. An entry written before the journal joined the head lives under the
+//! store ID `"\x00net:" ++ hex(sha256(machine))`, and so does every entry it names.
 const std = @import("std");
 const stores = @import("stores.zig");
 const storage = @import("files").storage;
+const takeover = @import("files").takeover;
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Mac = std.crypto.auth.hmac.sha2.HmacSha256;
 const Bytes = []const u8;
+const Owner = stores.Owner;
 
-/// The head holds 32 hash chains, so 32 SHA-256 roots fit in a 4 KiB head.
-const buckets = 32;
-/// Each machine journals at most this many hops.
-pub const ceiling: u32 = 4096;
+/// Each machine journals at most this many claims.
+pub const ceiling = storage.journal_ceiling;
 /// A hex body of 1 MiB plus room for the status and location.
 const max_block = (2 << 20) + (64 << 10);
 
-/// The effect a hop belongs to: the run's name, its fetch call and its hop.
+/// The effect a hop belongs to: the run's name, its fetch call and its hop. The effect ID
+/// hashes the first three and never an owner generation, so a new owner finds the receipt.
 pub const Effect = struct { run: Bytes, sequence: u32, hop: u8, url: Bytes };
 /// One hop's reply. A saved reply's slices live in the claim's arena.
 pub const Outcome = struct { status: u16, location: ?Bytes = null, body: Bytes = "" };
-/// A claim either lets the hop go out once, returns the saved reply or refuses the hop.
-pub const Claim = union(enum) { fresh, saved: Outcome, conflict, limit, uncertain };
+/// A claim lets the hop go out once, returns the saved reply or refuses the hop. A fenced
+/// owner lost the head to a newer one, so the hop never left.
+pub const Claim = union(enum) { fresh, saved: Outcome, conflict, limit, uncertain, fenced };
+/// A hop whose reply a fenced owner lost. Only the owner's host can settle it.
+pub const Uncertain = struct {
+    /// The stable effect ID, 64 lowercase hex digits.
+    id: Bytes,
+    /// The run name, fetch call and hop, absent from receipts older than the unified head.
+    run: ?Bytes = null,
+    sequence: ?u32 = null,
+    hop: ?u8 = null,
+    url: ?Bytes = null,
+    /// The generation of the owner that claimed it.
+    generation: takeover.Generation,
+};
 
-const Head = struct { buckets: [buckets]?Bytes, ceiling: u32, id: Bytes, used: u32 };
-const Entry = struct { key: Bytes, outcome: ?Bytes, plan: Bytes, previous: ?Bytes };
+const Entry = struct {
+    key: Bytes,
+    outcome: ?Bytes = null,
+    plan: Bytes,
+    previous: ?Bytes = null,
+    /// The writer: the claimant for a claim. Legacy entries hold the first generation.
+    generation: takeover.Generation = 1,
+    /// Whether `previous` names an entry under the legacy journal's store ID.
+    legacy: bool = false,
+    released: bool = false,
+    run: ?Bytes = null,
+    sequence: ?u32 = null,
+    hop: ?u8 = null,
+    url: ?Bytes = null,
+};
 const Saved = struct { body: Bytes, location: ?Bytes, status: u16 };
+/// The newest entry of an effect and the store ID it came from.
+const Found = struct { entry: Entry, id: Bytes };
 const Hex = [64]u8;
 
 /// Run names exclude control characters, so the key text has one reading.
@@ -42,142 +76,276 @@ fn hex(digest: storage.Digest) Hex {
     return std.fmt.bytesToHex(digest, .lower);
 }
 
-// A name stored in a head or row outlives the expression that computed it.
+// A name stored in a head or entry outlives the expression that computed it.
 fn named(arena: Allocator, digest: storage.Digest) ![]const u8 {
     const text = hex(digest);
     return arena.dupe(u8, &text);
 }
 
-/// Claim one hop before it goes out. Store failures and contention read as uncertain.
-pub fn claim(store: *stores.Store, machine: Bytes, arena: Allocator, effect: Effect) Claim {
-    assert(valid(effect.run));
-    return update(store, machine, arena, effect, null) catch .uncertain;
+fn identity(arena: Allocator, effect: Effect) !storage.Digest {
+    const text = try arena.print("{s}\n{d}\n{d}", .{ effect.run, effect.sequence, effect.hop });
+    return storage.digest(text);
 }
 
-/// Save one hop's reply. False means the receipt may be lost, so the hop stays uncertain.
-pub fn finish(store: *stores.Store, machine: Bytes, arena: Allocator, effect: Effect, outcome: Outcome) bool {
+/// Claims one hop before it goes out. Store failures read as uncertain.
+pub fn claim(owner: *Owner, arena: Allocator, effect: Effect) Claim {
+    assert(valid(effect.run));
+    assert(effect.url.len != 0);
+    return claimHop(owner, arena, effect) catch |err| switch (err) {
+        error.OwnershipLost => .fenced,
+        else => .uncertain,
+    };
+}
+
+/// Saves one hop's reply. False means the receipt may be lost, so the hop stays uncertain.
+pub fn finish(owner: *Owner, arena: Allocator, effect: Effect, outcome: Outcome) bool {
     assert(valid(effect.run));
     assert(outcome.body.len <= 1 << 20);
-    const text = std.json.Stringify.valueAlloc(arena, Saved{
-        .body = hexAlloc(arena, outcome.body) catch return false,
-        .location = outcome.location,
-        .status = outcome.status,
-    }, .{}) catch return false;
-    const result = update(store, machine, arena, effect, text) catch return false;
-    return result == .fresh;
+    finishHop(owner, arena, effect, outcome) catch return false;
+    return true;
 }
 
-fn hexAlloc(arena: Allocator, bytes: Bytes) ![]u8 {
-    const out = try arena.alloc(u8, 2 * bytes.len);
-    const digits = "0123456789abcdef";
-    for (bytes, 0..) |byte, i| {
-        out[2 * i] = digits[byte >> 4];
-        out[2 * i + 1] = digits[byte & 15];
+fn claimHop(owner: *Owner, arena: Allocator, effect: Effect) !Claim {
+    try owner.current();
+    const key = try identity(arena, effect);
+    const name = hex(key);
+    const plan = hex(storage.digest(effect.url));
+    const chain: u8 = key[0] % storage.chains;
+    const found = try find(owner, arena, chain, &name);
+    switch (takeover.claim(receipt(found, &plan))) {
+        .fresh => {},
+        .saved => return .{ .saved = try savedOutcome(owner, arena, found.?) },
+        .conflict => return .conflict,
+        .uncertain => return .uncertain,
     }
-    assert(out.len == 2 * bytes.len);
-    return out;
+    if (owner.image.hops >= ceiling) return .limit;
+    const entry = try link(owner, arena, chain, .{
+        .key = &name,
+        .outcome = null,
+        .plan = &plan,
+        .previous = null,
+        .run = effect.run,
+        .sequence = effect.sequence,
+        .hop = effect.hop,
+        .url = effect.url,
+    });
+    try owner.image.note(chain, entry, null, true);
+    // Only a fresh commit sends. A lost reply or a takeover keeps the hop at home.
+    try owner.publish();
+    return .fresh;
 }
 
-// The MAC binds the count and the chain roots to this machine. Blocks verify by digest.
-fn open(store: *stores.Store, arena: Allocator, id: Bytes, prior: stores.Store.Head) !Head {
+fn finishHop(owner: *Owner, arena: Allocator, effect: Effect, outcome: Outcome) !void {
+    try owner.current();
+    const key = try identity(arena, effect);
+    const name = hex(key);
+    const plan = hex(storage.digest(effect.url));
+    const chain: u8 = key[0] % storage.chains;
+    const found = try find(owner, arena, chain, &name);
+    if (!takeover.finish(receipt(found, &plan), owner.image.generation)) return error.Uncertain;
+    const text = try savedText(arena, outcome);
+    const entry = try link(owner, arena, chain, .{
+        .key = &name,
+        .outcome = try named(arena, storage.digest(text)),
+        .plan = &plan,
+        .previous = null,
+    });
+    try owner.image.note(chain, entry, text, false);
+    try owner.publish();
+}
+
+/// Lists the hops whose claimant a takeover fenced before their reply was saved, newest
+/// first in each chain. The live owner's own claims are absent: they may still finish.
+pub fn uncertain(owner: *Owner, arena: Allocator) stores.Error![]const Uncertain {
+    const mine = owner.image.generation;
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    var out: std.ArrayList(Uncertain) = .empty;
+    for (0..storage.chains) |chain| {
+        var cursor = owner.image.roots[chain];
+        var id = storeId(owner, arena, chain) catch return error.OutOfMemory;
+        var left = 3 * @as(u64, owner.image.hops) + 1;
+        while (cursor) |digest| : (left -= 1) {
+            if (left == 0) return error.Corrupt;
+            const row = try entryAt(owner, arena, id, digest);
+            if (!(try seen.getOrPut(arena, row.key)).found_existing) {
+                const open = row.outcome == null and !row.released;
+                if (open and row.generation < mine) try out.append(arena, .{
+                    .id = row.key,
+                    .run = row.run,
+                    .sequence = row.sequence,
+                    .hop = row.hop,
+                    .url = row.url,
+                    .generation = row.generation,
+                });
+            }
+            if (row.legacy) id = legacyId(owner, arena) catch return error.OutOfMemory;
+            cursor = if (row.previous) |text| try parseDigest(text) else null;
+        }
+    }
+    assert(out.items.len <= owner.image.hops);
+    return out.items;
+}
+
+/// Settles one uncertain hop from evidence the host found outside the sandbox. A reply saves
+/// it for every rerun. Null records that the request never left, so the next run may send it.
+/// Refuses a hop that is unknown (`NotFound`), already settled (`AlreadyExists`) or claimed by
+/// this owner, which may still finish it (`Denied`, G5).
+pub fn reconcile(owner: *Owner, arena: Allocator, id: Bytes, outcome: ?Outcome) stores.Error!void {
+    var key: storage.Digest = undefined;
+    if (id.len != 64) return error.Unsupported;
+    _ = std.fmt.hexToBytes(&key, id) catch return error.Unsupported;
+    const name = hex(key);
+    if (!std.mem.eql(u8, &name, id)) return error.Unsupported;
+    if (outcome) |reply| if (reply.body.len > 1 << 20) return error.Limit;
+    try owner.current();
+    const chain: u8 = key[0] % storage.chains;
+    const found = try find(owner, arena, chain, &name) orelse return error.NotFound;
+    switch (takeover.reconcile(receipt(found, found.entry.plan), owner.image.generation)) {
+        .accepted => {},
+        .missing => return error.NotFound,
+        .settled => return error.AlreadyExists,
+        .live => return error.Denied,
+    }
+    const text = if (outcome) |reply| try savedText(arena, reply) else null;
+    const entry = try link(owner, arena, chain, .{
+        .key = &name,
+        .outcome = if (text) |data| try named(arena, storage.digest(data)) else null,
+        .plan = found.entry.plan,
+        .previous = null,
+        .released = text == null,
+    });
+    try owner.image.note(chain, entry, text, false);
+    try owner.publish();
+}
+
+/// Takes the receipts of a legacy journal into a claimed head that predates it. Runs after a
+/// restore and before the claim publishes, so the first commit of the new owner holds them.
+pub fn adopt(owner: *Owner, arena: Allocator) stores.Error!void {
+    if (!owner.image.migrate) return;
+    const id = try legacyId(owner, arena);
+    const store = owner.store;
+    const loaded = load: {
+        if (!store.lock.tryLock()) return error.Storage;
+        defer store.lock.unlock();
+        break :load try store.vtable.load(store.context, arena, id);
+    };
+    const prior = loaded orelse return owner.image.adopt(@splat(null), 0);
     if (prior.bytes.len <= 32 or prior.bytes.len > storage.max_head) return error.Corrupt;
     const data = prior.bytes[32..];
     var mac: storage.Digest = undefined;
     Mac.create(&mac, data, &store.key);
     if (!std.crypto.timing_safe.eql(storage.Digest, mac, prior.bytes[0..32].*)) return error.Corrupt;
-    const state = try std.json.parseFromSliceLeaky(Head, arena, data, .{});
+    const Legacy = struct { buckets: [storage.chains]?Bytes, ceiling: u32, id: Bytes, used: u32 };
+    const state = std.json.parseFromSliceLeaky(Legacy, arena, data, .{}) catch return error.Corrupt;
     if (!std.mem.eql(u8, state.id, id) or state.used > state.ceiling) return error.Corrupt;
-    return state;
+    var roots: [storage.chains]?storage.Digest = undefined;
+    for (&roots, state.buckets) |*root, bucket| {
+        root.* = if (bucket) |text| try parseDigest(text) else null;
+    }
+    try owner.image.adopt(roots, state.used);
 }
 
-fn read(store: *stores.Store, arena: Allocator, id: Bytes, name: Bytes) !Bytes {
+fn receipt(found: ?Found, plan: Bytes) ?takeover.Receipt {
+    const row = (found orelse return null).entry;
+    return .{
+        .matches = std.mem.eql(u8, row.plan, plan),
+        .saved = row.outcome != null,
+        .released = row.released,
+        .claimant = row.generation,
+    };
+}
+
+// Completes an entry as the new root of its chain, in this owner's generation.
+fn link(owner: *Owner, arena: Allocator, chain: u8, entry: Entry) ![]const u8 {
+    assert(entry.previous == null);
+    assert(chain < storage.chains);
+    var row = entry;
+    row.generation = owner.image.generation;
+    row.legacy = owner.image.legacy >> @intCast(chain) & 1 != 0;
+    if (owner.image.roots[chain]) |root| row.previous = try named(arena, root);
+    return std.json.Stringify.valueAlloc(arena, row, .{ .emit_null_optional_fields = false });
+}
+
+fn savedText(arena: Allocator, outcome: Outcome) ![]const u8 {
+    const body = try arena.alloc(u8, 2 * outcome.body.len);
+    const digits = "0123456789abcdef";
+    for (outcome.body, 0..) |byte, i| {
+        body[2 * i] = digits[byte >> 4];
+        body[2 * i + 1] = digits[byte & 15];
+    }
+    assert(body.len == 2 * outcome.body.len);
+    return std.json.Stringify.valueAlloc(arena, Saved{
+        .body = body,
+        .location = outcome.location,
+        .status = outcome.status,
+    }, .{});
+}
+
+fn parseDigest(text: Bytes) stores.Error!storage.Digest {
     var key: storage.Digest = undefined;
-    if (name.len != 64) return error.Corrupt;
-    _ = try std.fmt.hexToBytes(&key, name);
+    if (text.len != 64) return error.Corrupt;
+    _ = std.fmt.hexToBytes(&key, text) catch return error.Corrupt;
+    return key;
+}
+
+fn legacyId(owner: *const Owner, arena: Allocator) ![]const u8 {
+    const machine = hex(storage.digest(owner.id));
+    return arena.print("\x00net:{s}", .{&machine});
+}
+
+// The store ID of a chain's root: the machine's own, or the legacy journal's.
+fn storeId(owner: *const Owner, arena: Allocator, chain: usize) ![]const u8 {
+    assert(chain < storage.chains);
+    if (owner.image.legacy >> @intCast(chain) & 1 != 0) return legacyId(owner, arena);
+    return owner.id;
+}
+
+// Every store call holds the store's lock. A file commit holds it only for its own exchange.
+fn read(owner: *Owner, arena: Allocator, id: Bytes, key: storage.Digest) stores.Error!Bytes {
+    const store = owner.store;
+    var spins: u32 = 0;
+    while (!store.lock.tryLock()) : (spins += 1) {
+        if (spins == 1 << 20) return error.Storage;
+        std.atomic.spinLoopHint();
+    }
+    defer store.lock.unlock();
     const bytes = try store.vtable.readBlock(store.context, arena, id, key);
     if (bytes.len > max_block or !std.mem.eql(u8, &storage.digest(bytes), &key)) return error.Corrupt;
     return bytes;
 }
 
-fn savedOutcome(store: *stores.Store, arena: Allocator, id: Bytes, name: Bytes) !Outcome {
-    const text = try read(store, arena, id, name);
-    const saved = try std.json.parseFromSliceLeaky(Saved, arena, text, .{});
+fn entryAt(owner: *Owner, arena: Allocator, id: Bytes, key: storage.Digest) stores.Error!Entry {
+    const bytes = try read(owner, arena, id, key);
+    const options: std.json.ParseOptions = .{};
+    const row = std.json.parseFromSliceLeaky(Entry, arena, bytes, options) catch |err|
+        return if (err == error.OutOfMemory) error.OutOfMemory else error.Corrupt;
+    // Receipts come from the store, so they are checked before any decision asserts on them.
+    const generation_ok = row.generation != 0 and row.generation <= owner.image.generation;
+    if (!generation_ok or (row.outcome != null and row.released)) return error.Corrupt;
+    return row;
+}
+
+fn savedOutcome(owner: *Owner, arena: Allocator, found: Found) stores.Error!Outcome {
+    const text = try read(owner, arena, found.id, try parseDigest(found.entry.outcome.?));
+    const saved = std.json.parseFromSliceLeaky(Saved, arena, text, .{}) catch |err|
+        return if (err == error.OutOfMemory) error.OutOfMemory else error.Corrupt;
     if (saved.body.len % 2 != 0) return error.Corrupt;
     const body = try arena.alloc(u8, saved.body.len / 2);
-    _ = try std.fmt.hexToBytes(body, saved.body);
+    _ = std.fmt.hexToBytes(body, saved.body) catch return error.Corrupt;
     return .{ .status = saved.status, .location = saved.location, .body = body };
 }
 
-// Each charged hop adds one claim and at most one finish to its chain, newest first.
-fn find(store: *stores.Store, arena: Allocator, id: Bytes, state: Head, index: u8, name: Bytes) !?Entry {
-    var cursor = state.buckets[index];
-    var left = 2 * @as(u64, state.used);
+// Each claim adds one entry to its chain, and a reply or a settlement at most one more.
+fn find(owner: *Owner, arena: Allocator, chain: u8, name: Bytes) stores.Error!?Found {
+    var cursor = owner.image.roots[chain];
+    var id = storeId(owner, arena, chain) catch return error.OutOfMemory;
+    var left = 3 * @as(u64, owner.image.hops) + 1;
     while (cursor) |digest| : (left -= 1) {
         if (left == 0) return error.Corrupt;
-        const row = try std.json.parseFromSliceLeaky(Entry, arena, try read(store, arena, id, digest), .{});
-        if (std.mem.eql(u8, row.key, name)) return row;
-        cursor = row.previous;
+        const row = try entryAt(owner, arena, id, digest);
+        if (std.mem.eql(u8, row.key, name)) return .{ .entry = row, .id = id };
+        if (row.legacy) id = legacyId(owner, arena) catch return error.OutOfMemory;
+        cursor = if (row.previous) |text| try parseDigest(text) else null;
     }
     return null;
-}
-
-fn update(store: *stores.Store, machine: Bytes, arena: Allocator, effect: Effect, outcome: ?Bytes) !Claim {
-    const owner = hex(storage.digest(machine));
-    const id = try arena.print("\x00net:{s}", .{&owner});
-    const identity = storage.digest(try arena.print("{s}\n{d}\n{d}", .{ effect.run, effect.sequence, effect.hop }));
-    const name = hex(identity);
-    const plan = hex(storage.digest(effect.url));
-    const index: u8 = identity[0] % buckets;
-    // A file commit holds the same lock only for its own exchange, so wait for it briefly.
-    var spins: u32 = 0;
-    while (!store.lock.tryLock()) : (spins += 1) {
-        if (spins == 1 << 20) return .uncertain;
-        std.atomic.spinLoopHint();
-    }
-    defer store.lock.unlock();
-    var attempts = 2 * @as(u64, ceiling) + 1;
-    while (attempts != 0) : (attempts -= 1) {
-        const loaded = try store.vtable.load(store.context, arena, id);
-        var state: Head = if (loaded) |prior| try open(store, arena, id, prior) else .{
-            .buckets = @splat(null),
-            .ceiling = ceiling,
-            .id = id,
-            .used = 0,
-        };
-        const previous = state.buckets[index];
-        if (try find(store, arena, id, state, index, &name)) |row| {
-            if (!std.mem.eql(u8, row.plan, &plan)) return .conflict;
-            if (row.outcome) |saved| return .{ .saved = try savedOutcome(store, arena, id, saved) };
-            // A claim without a reply means the hop may have gone out. Never send it again.
-            if (outcome == null) return .uncertain;
-        } else if (outcome != null) return .uncertain;
-        if (outcome == null) {
-            if (state.used >= @min(ceiling, state.ceiling)) return .limit;
-            state.used += 1;
-        }
-        var blocks: [2]storage.Block = undefined;
-        if (outcome) |data| blocks[1] = .{ .digest = storage.digest(data), .data = data };
-        const entry = try std.json.Stringify.valueAlloc(arena, Entry{
-            .key = &name,
-            .outcome = if (outcome != null) try named(arena, blocks[1].digest) else null,
-            .plan = &plan,
-            .previous = previous,
-        }, .{});
-        blocks[0] = .{ .digest = storage.digest(entry), .data = entry };
-        state.buckets[index] = try named(arena, blocks[0].digest);
-        var head: [storage.max_head]u8 = undefined;
-        var writer = std.Io.Writer.fixed(head[32..]);
-        try std.json.Stringify.value(state, .{}, &writer);
-        Mac.create(head[0..32], writer.buffered(), &store.key);
-        const batch = blocks[0..if (outcome != null) 2 else 1];
-        const token = if (loaded) |prior| prior.token else 0;
-        const sealed = head[0 .. 32 + writer.buffered().len];
-        switch (try store.vtable.compareExchange(store.context, id, token, sealed, batch)) {
-            // Even an identical replay belongs to the original writer. Only a new commit sends.
-            .stored => |next| return if (next == 0 or next == token) .uncertain else .fresh,
-            .conflict => continue,
-            .replayed, .uncertain => return .uncertain,
-        }
-    }
-    return .uncertain;
 }

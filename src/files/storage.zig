@@ -1,7 +1,11 @@
 //! Private publication, specs/core/005-store. One exclusive working volume per owner.
 //! Only an acknowledged proposal can serve reads. A failed owner must reopen from storage.
+//! The head also holds the owner generation and the roots of the network receipt journal,
+//! so one exchange fences files, edit receipts and network receipts together
+//! (specs/core/007-takeover G1).
 const std = @import("std");
 const fs = @import("volume.zig");
+const takeover = @import("takeover.zig");
 const File = @import("blocks.zig").File;
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
@@ -26,7 +30,13 @@ pub const max_batch = 256;
 // The catalog contains at most 4 MiB of names and one leaf per live page.
 pub const max_block = 5 << 20;
 const fanout = 32;
-const magic = "ZFS1";
+const magic = "ZFS2";
+/// Heads before the journal joined them. A new owner reads one and writes the current magic.
+const legacy_magic = "ZFS1";
+/// The journal hashes each effect into one of 32 chains, so 32 roots fit in the head.
+pub const chains = 32;
+/// Each machine journals at most this many claims.
+pub const journal_ceiling: u32 = 4096;
 const Ref = [40]u8;
 const Page = struct { ref: Ref, address: [*]const u8 };
 const Leaf = struct { ref: Ref, end: u32 };
@@ -130,12 +140,22 @@ pub const Image = struct {
     gpa: Allocator,
     key: Digest,
     machine: [16]u8,
-    epoch: [16]u8,
+    /// This owner's generation: 1 at creation, and one above the stored head after a claim.
+    generation: takeover.Generation = 1,
     binding: Digest,
     cwd: Bytes,
     root: Digest = undefined,
+    /// The revision the last seal recorded, which a journal entry seals again.
+    revision: u32 = 0,
     slots: [32]Slot = undefined,
     used: u32 = 0,
+    /// The journal: its count of claims and the newest entry of each chain.
+    hops: u32 = 0,
+    roots: [chains]?Digest = @splat(null),
+    /// Chains whose root an older owner wrote under the legacy journal's own store ID.
+    legacy: u32 = 0,
+    /// Whether the claimed head predates the journal, so its receipts need adopting.
+    migrate: bool = false,
     indexes: std.ArrayList(Index) = .empty,
     catalog: std.ArrayList(u8) = .empty,
     leaves: std.ArrayList(u8) = .empty,
@@ -157,7 +177,6 @@ pub const Image = struct {
             .gpa = gpa,
             .key = key,
             .machine = nonce,
-            .epoch = nonce,
             .binding = hashParts(&.{ id, access.cwd, access.read, access.write }),
             .cwd = try gpa.dupe(u8, access.cwd),
         };
@@ -312,9 +331,15 @@ pub const Image = struct {
     }
 
     pub fn seal(self: *Image, revision: u32) void {
-        comptime assert(4 + 32 + 16 + 16 + 4 + 32 + 32 * 76 + 32 <= max_head);
+        comptime assert(4 + 32 + 16 + 8 + 4 + 32 + 12 + chains * 32 + 32 * 76 + 32 <= max_head);
+        assert(self.legacy & ~self.present() == 0);
+        assert(self.hops <= journal_ceiling);
+        self.revision = revision;
         var out = std.Io.Writer.fixed(&self.envelope);
-        out.writeAll(magic ++ self.binding ++ self.machine ++ self.epoch ++ le(revision) ++ self.root) catch unreachable;
+        const generation: [8]u8 = @bitCast(std.mem.nativeToLittle(u64, self.generation));
+        out.writeAll(magic ++ self.binding ++ self.machine ++ generation ++ le(revision) ++ self.root) catch unreachable;
+        out.writeAll(&(le(self.hops) ++ le(self.present()) ++ le(self.legacy))) catch unreachable;
+        for (self.roots) |root| if (root) |key| out.writeAll(&key) catch unreachable;
         for (self.slots[0..self.used]) |s| {
             const slot = s.stream ++ s.input ++ le(s.sequence) ++ le(@backingInt(s.status)) ++ le(s.revision);
             out.writeAll(&slot) catch unreachable;
@@ -323,6 +348,59 @@ pub const Image = struct {
         Mac.create(&mac, out.buffered(), &self.key);
         out.writeAll(&mac) catch unreachable;
         self.pending = @intCast(out.buffered().len);
+    }
+
+    fn present(self: *const Image) u32 {
+        var bits: u32 = 0;
+        for (self.roots, 0..) |root, i| {
+            if (root != null) bits |= @as(u32, 1) << @intCast(i);
+        }
+        assert(@popCount(bits) <= chains);
+        return bits;
+    }
+
+    // The journal follows the root: the claim count, a bit per chain that has a root, the
+    // bits of chains rooted in the legacy journal, then each root in chain order.
+    fn readJournal(self: *Image, r: *Reader, stored: takeover.Generation) Error!void {
+        assert(stored < self.generation);
+        self.hops = try r.int();
+        const bits = try r.int();
+        self.legacy = try r.int();
+        if (self.hops > journal_ceiling or self.legacy & ~bits != 0) return error.Corrupt;
+        // Every claim adds at most one entry to its chain before a reply or settlement.
+        if (self.hops == 0 and bits != 0) return error.Corrupt;
+        for (&self.roots, 0..) |*root, i| {
+            root.* = if (bits >> @intCast(i) & 1 != 0) try r.read(32) else null;
+        }
+        assert(self.present() == bits);
+    }
+
+    /// Stages one journal entry, and the outcome block it names, as the new root of `chain`.
+    /// The owner publishes both with the next head. Entries and outcomes borrow until then.
+    pub fn note(self: *Image, chain: u8, entry: Bytes, outcome: ?Bytes, claims: bool) Error!void {
+        if (self.pending != 0 or self.need != null) return error.OwnershipLost;
+        assert(self.batch.items.len == 0);
+        assert(chain < chains);
+        if (claims and self.hops >= journal_ceiling) return error.Limit;
+        errdefer self.batch.clearRetainingCapacity();
+        if (outcome) |data| _ = try self.add(data);
+        self.roots[chain] = try self.add(entry);
+        self.legacy &= ~(@as(u32, 1) << @intCast(chain));
+        if (claims) self.hops += 1;
+        self.seal(self.revision);
+    }
+
+    /// Takes the roots of a journal that an older owner kept under its own store ID. Its
+    /// entries keep naming each other there, so the reader switches IDs at those roots.
+    pub fn adopt(self: *Image, roots: [chains]?Digest, hops: u32) Error!void {
+        assert(self.migrate);
+        assert(self.pending != 0);
+        if (hops > journal_ceiling) return error.Corrupt;
+        self.roots = roots;
+        self.legacy = self.present();
+        self.hops = hops;
+        self.migrate = false;
+        self.seal(self.revision);
     }
 
     pub fn accept(self: *Image) void {
@@ -338,12 +416,22 @@ pub const Image = struct {
         var mac: Digest = undefined;
         Mac.create(&mac, r.rest, &self.key);
         if (!std.crypto.timing_safe.eql(Digest, mac, head[r.rest.len..][0..32].*)) return error.Corrupt;
-        if (!std.mem.eql(u8, &try r.read(4), magic)) return error.Corrupt;
+        const tag = try r.read(4);
+        const old = std.mem.eql(u8, &tag, legacy_magic);
+        if (!old and !std.mem.eql(u8, &tag, magic)) return error.Corrupt;
         if (!std.mem.eql(u8, &try r.read(32), &self.binding)) return error.Denied;
         self.machine = try r.read(16);
-        if (std.mem.eql(u8, &try r.read(16), &self.epoch)) return error.Corrupt;
+        // A legacy head held a random owner epoch. It counts as the first generation.
+        const stored: takeover.Generation = if (old) blk: {
+            _ = try r.read(16);
+            break :blk 1;
+        } else std.mem.readInt(u64, &try r.read(8), .little);
+        if (stored == 0) return error.Corrupt;
+        self.generation = takeover.successor(stored) orelse return error.Limit;
+        self.migrate = old;
         self.target_revision = try r.int();
         self.root = try r.read(32);
+        if (!old) try self.readJournal(&r, stored);
         while (r.rest.len != 0) {
             if (self.used == self.slots.len) return error.Corrupt;
             const stream = try r.read(32);

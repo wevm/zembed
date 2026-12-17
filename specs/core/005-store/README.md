@@ -2,8 +2,8 @@
 
 **`Sandbox.Store` persists immutable blocks and atomically selects one machine head.**
 
-The SDK restores private files and guarded edit receipts. Jobs, live mounts, browser persistence
-and external effects remain proposals. JavaScript starts fresh after `Sandbox.restore`.
+The SDK restores private files, guarded edit receipts and network receipts. Jobs, live mounts
+and browser persistence remain proposals. JavaScript starts fresh after `Sandbox.restore`.
 
 ## Motivation
 
@@ -115,8 +115,9 @@ Serialize reads and swaps of one head in real time. Return owned copies. Callers
 bytes stable until completion. Never retain a borrowed Wasm view across a yield.
 
 Use raw 32-byte SHA-256 digests for blocks. The [private file codec](../../../src/files/storage.zig)
-authenticates the `ZFS1` head with HMAC-SHA256. It binds the ID, directory, file grants,
-incarnation, owner epoch, revision, catalog digest and receipts under the tenant key.
+authenticates the `ZFS2` head with HMAC-SHA256. It binds the ID, directory, file grants,
+incarnation, owner generation, revision, catalog digest, edit receipts and the roots of the
+[network receipt journal](../007-takeover/README.md) under the tenant key.
 
 Limit a head to 4 KiB and a batch to 256 blocks. A `DIR1` catalog maps names to `IDX1` leaves.
 Each leaf references up to 32 pieces. Verify every block, byte length and newline count before
@@ -133,7 +134,7 @@ with missing data. Never hold the writer lock across guest work, callbacks or re
 | --- | --- |
 | Volume incarnation | Creation of a distinct private tree, even under the same name in another store |
 | Published revision | Each visible mutation, even a return to earlier bytes |
-| Owner epoch | Each claim, including takeover after driver loss |
+| Owner generation | Each claim, including takeover after driver loss |
 | Store token | Every successful exchange, even a checkpoint or a recorded conflict |
 
 A checkpoint alone cannot invalidate a reviewed edit. Never use a process address or a

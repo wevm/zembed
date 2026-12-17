@@ -26,12 +26,13 @@ function open(dir: string, cut?: Cut) {
   let commits = 0
   return {
     db,
-    // The second journal commit saves the reply. Dying there hides it from the guest.
+    // Receipts commit on the machine's own head: creation, the claim, then the reply. Dying
+    // right after the reply commits hides it from the guest.
     store: {
       ...store,
       async compareExchange(options: Parameters<typeof store.compareExchange>[0]) {
         const result = await store.compareExchange(options)
-        if (options.id.startsWith('\0net:') && result.status === 'stored' && ++commits === 2)
+        if (options.id === 'default' && result.status === 'stored' && ++commits === 3)
           if (cut === 'receipt') process.kill(process.pid, 'SIGKILL')
         return result
       },

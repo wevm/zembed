@@ -62,6 +62,7 @@ export type Exports = {
   zembed_sandbox_release(view: number): void
   zembed_sandbox_declarations(view: number, out: number): number
   zembed_sandbox_fs(view: number, action: number, input: number, out: number): number
+  zembed_sandbox_net(sandbox: number, action: number, input: number, out: number): number
   zembed_sandbox_fs_bytes(
     view: number,
     action: number,

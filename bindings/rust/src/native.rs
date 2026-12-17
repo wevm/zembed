@@ -100,6 +100,7 @@ unsafe extern "C" {
     fn zembed_sandbox_release(view: *mut c_void);
     fn zembed_sandbox_declarations(view: *mut c_void, out: *mut Buf) -> i32;
     fn zembed_sandbox_fs(view: *mut c_void, action: Str, input: Str, out: *mut Buf) -> i32;
+    fn zembed_sandbox_net(sandbox: *mut c_void, action: Str, input: Str, out: *mut Buf) -> i32;
     fn zembed_sandbox_fs_bytes(
         view: *mut c_void,
         action: Str,
@@ -617,6 +618,21 @@ impl Handle {
         });
         check(code)?;
         Ok(json(&out))
+    }
+
+    /// Run one action on the owner's network receipts and return its raw JSON reply.
+    pub(crate) fn net(&self, action: &str, input: &str) -> Result<Vec<u8>, HostError> {
+        // SAFETY: The handle is live, and both strings outlive the call.
+        let (code, out) = filled(|out| unsafe {
+            zembed_sandbox_net(
+                self.ptr(),
+                Str::of(action.as_bytes()),
+                Str::of(input.as_bytes()),
+                out,
+            )
+        });
+        check(code)?;
+        Ok(out)
     }
 
     /// Write `data` raw for `writeFile` and `appendFile`, or return a `readFile`'s raw bytes.

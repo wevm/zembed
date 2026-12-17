@@ -25,12 +25,14 @@ expectTypeOf(os).not.toHaveProperty('fs')
 await using disk = await Lite.create({ tools: [fs()] })
 expectTypeOf(disk).not.toHaveProperty('js')
 await using both = await Sandbox.create()
-// A transport takes the shape of fetch. Guest fetch is the only caller, so no host namespace.
+// A transport takes the shape of fetch. Guest fetch is the only caller, so the host's `net`
+// holds receipts and no fetch.
 await using online = await Sandbox.create({
   permissions: { net: ['api.example.org'] },
   tools: [network({ transport: fetch }), tool({ name: 'market', actions: { price: () => 21 } })],
 })
-expectTypeOf(online).not.toHaveProperty('net')
+expectTypeOf(online.net).not.toHaveProperty('fetch')
+expectTypeOf(online.net.uncertain()).toEqualTypeOf<Promise<readonly Sandbox.Net.Uncertain[]>>()
 expectTypeOf(await online.market.price()).toEqualTypeOf<number>()
 // @ts-expect-error A network registration needs a transport.
 network({})

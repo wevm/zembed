@@ -26,6 +26,11 @@ pub fn main(init: std.process.Init) !void {
     var again = try sandbox.js.exec(job, .{ .id = "quote-1" });
     defer again.deinit();
     std.debug.assert(sent == 1);
+
+    // Only a reply an earlier owner lost waits for reconciliation, and this store holds none.
+    var arena: std.heap.ArenaAllocator = .init(init.gpa);
+    defer arena.deinit();
+    std.debug.assert((try sandbox.net.uncertain(arena.allocator())).len == 0);
 }
 
 // A local transport. A real one sends the request with an HTTP client.

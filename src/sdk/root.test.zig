@@ -369,16 +369,20 @@ test "network: saves each hop of a named run and never resends a lost reply" {
     var again = try first.js.exec(source, .{ .id = "job-1" });
     defer again.deinit();
     try expectEqualStrings("21,Uncertain", again.output[0].text);
-    first.deinit();
-    // The receipts live in the store, so a new owner after takeover reads the same ones.
+    // The receipts live in the head, so a new owner after takeover reads the same ones.
     var second = try Sandbox.restore(gpa, io, options);
     defer second.deinit();
+    // The takeover fences the first owner's receipts with its files: neither commits again.
+    const price = "text(await tools.net.fetch({ url: 'https://api.example.org/price' }).catch((e) => e.message))";
+    var fenced = try first.js.exec(price, .{ .id = "job-2" });
+    defer fenced.deinit();
+    try expectEqualStrings("OwnershipLost", fenced.output[0].text);
+    try expectError(error.OwnershipLost, first.fs.writeFile(.{ .path = "n", .data = "1" }));
+    first.deinit();
     var restored = try second.js.exec(source, .{ .id = "job-1" });
     defer restored.deinit();
     try expectEqualStrings("21,Uncertain", restored.output[0].text);
     try expectEqualStrings(all ++ all, site.sent.items);
-    // The same call position with another URL is a conflict, never a saved reply.
-    const price = "text(await tools.net.fetch({ url: 'https://api.example.org/price' }).catch((e) => e.message))";
     var other = try second.js.exec(price, .{ .id = "job-1" });
     defer other.deinit();
     try expectEqualStrings("Conflict", other.output[0].text);
@@ -387,6 +391,76 @@ test "network: saves each hop of a named run and never resends a lost reply" {
     var volatile_box = try Sandbox.create(gpa, io, .{ .tools = options.tools });
     defer volatile_box.deinit();
     try expectExecError(error.Unsupported, volatile_box.js.exec(price, .{ .id = "job-1" }));
+    try expectError(error.Unsupported, volatile_box.net.uncertain(gpa));
+}
+
+// The effect ID is the hex SHA-256 of the run name, the fetch call and the hop, one per line.
+fn effectId(text: []const u8) [64]u8 {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(text, &digest, .{});
+    return std.fmt.bytesToHex(digest, .lower);
+}
+
+test "network: a new owner settles a lost reply only from evidence, never by resending" {
+    var site: Site = .{};
+    defer site.sent.deinit(gpa);
+    var store = try sdk.stores.memory(gpa, io);
+    defer store.deinit();
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const options: Sandbox.Create = .{
+        .store = &store,
+        .permissions = .{ .net = &.{"api.example.org"} },
+        .tools = &.{sdk.network(.{ .context = &site, .send = Site.send })},
+    };
+    const source = "text(await tools.net.fetch({ url: 'https://api.example.org/lost' })" ++
+        ".then((r) => r.body, (e) => e.message))";
+    var first = try Sandbox.create(gpa, io, options);
+    try host.expectRun(first.js, source, "Tool failed");
+    var lost = try first.js.exec(source, .{ .id = "job-1" });
+    defer lost.deinit();
+    try expectEqualStrings("Tool failed", lost.output[0].text);
+    // The live owner may still finish its own claim, so it neither lists nor settles it.
+    const job1 = effectId("job-1\n0\n0");
+    try expectEqual(0, (try first.net.uncertain(arena.allocator())).len);
+    try expectError(error.Denied, first.net.reconcile(&job1, null));
+    first.deinit();
+
+    var second = try Sandbox.restore(gpa, io, options);
+    const listed = try second.net.uncertain(arena.allocator());
+    try expectEqual(1, listed.len);
+    try expectEqualStrings(&job1, listed[0].id);
+    try expectEqualStrings("job-1", listed[0].run.?);
+    try expectEqual(0, listed[0].sequence.?);
+    try expectEqual(0, listed[0].hop.?);
+    try expectEqualStrings("https://api.example.org/lost", listed[0].url.?);
+    try expectEqual(1, listed[0].generation);
+    try expectError(error.NotFound, second.net.reconcile(&effectId("job-1\n1\n0"), null));
+    try expectError(error.Unsupported, second.net.reconcile("job-1", null));
+    // The provider's own record of the reply settles the hop, so a rerun reads it.
+    try second.net.reconcile(&job1, .{ .status = 200, .body = "34" });
+    try expectError(error.AlreadyExists, second.net.reconcile(&job1, null));
+    try host.expectRun(second.js, source, "Tool failed");
+    var settled = try second.js.exec(source, .{ .id = "job-1" });
+    defer settled.deinit();
+    try expectEqualStrings("34", settled.output[0].text);
+    var job3 = try second.js.exec(source, .{ .id = "job-3" });
+    defer job3.deinit();
+    second.deinit();
+
+    // Evidence that a request never left releases it, and only then may a run send it again.
+    var third = try Sandbox.restore(gpa, io, options);
+    defer third.deinit();
+    const left = try third.net.uncertain(arena.allocator());
+    try expectEqual(1, left.len);
+    try expectEqual(2, left[0].generation);
+    try third.net.reconcile(&effectId("job-3\n0\n0"), null);
+    try expectEqual(0, (try third.net.uncertain(arena.allocator())).len);
+    var again = try third.js.exec(source, .{ .id = "job-3" });
+    defer again.deinit();
+    try expectEqualStrings("Tool failed", again.output[0].text);
+    const one = "https://api.example.org/lost\n";
+    try expectEqualStrings(one ++ one ++ one ++ one ++ one, site.sent.items);
 }
 
 const Quote = struct {

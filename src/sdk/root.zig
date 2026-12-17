@@ -2460,9 +2460,53 @@ pub const Sandbox = struct {
     js: *const JavaScript,
     fs: Files,
     sh: Shell,
+    /// The network receipts of named runs on a stored sandbox (specs/core/007-takeover).
+    net: Net,
     capabilities: Capabilities,
 
     const Names = []const []const u8;
+
+    /// Only the owner holds receipts. A scoped view or a guest can neither list nor settle one.
+    pub const Net = struct {
+        owner: *Shared,
+
+        /// A provider's reply, as `reconcile` takes it.
+        pub const Reply = journal.Outcome;
+        /// A hop whose reply an earlier owner lost.
+        pub const Uncertain = journal.Uncertain;
+
+        /// Lists the hops whose reply an owner lost before a takeover fenced it. The slices
+        /// live in `arena`. Fails with `Unsupported` without a store and a network tool.
+        pub fn uncertain(self: Net, arena: Allocator) Admission![]const Uncertain {
+            const shared = self.owner;
+            shared.mutex.lockUncancelable(shared.io);
+            defer shared.mutex.unlock(shared.io);
+            const owner = try self.stored();
+            const list = try journal.uncertain(owner, arena);
+            assert(list.len <= journal.ceiling);
+            return list;
+        }
+
+        /// Settles the uncertain hop `id` from evidence outside the sandbox: the provider's
+        /// reply, or null when the request never reached it, so the next run may send it.
+        /// Never settles a hop this owner claimed, since it may still finish (`Denied`).
+        pub fn reconcile(self: Net, id: []const u8, reply: ?Reply) Admission!void {
+            const shared = self.owner;
+            shared.mutex.lockUncancelable(shared.io);
+            defer shared.mutex.unlock(shared.io);
+            const owner = try self.stored();
+            var scratch: Arena = .init(shared.allocator);
+            defer scratch.deinit();
+            try journal.reconcile(owner, scratch.allocator(), id, reply);
+        }
+
+        fn stored(self: Net) Admission!*stores.Owner {
+            const shared = self.owner;
+            if (shared.closed.isSet()) return error.Closed;
+            if (shared.network == null) return error.Unsupported;
+            return shared.stored orelse error.Unsupported;
+        }
+    };
     pub const Store = stores.Store;
     const Admission = Error || volume.storage.Error;
     const Shared = struct {
@@ -2933,6 +2977,9 @@ pub const Sandbox = struct {
                     .write = if (filesNamed(options.permissions)) |p| try Policy.roots(&write, p.write orelse &.{}) else "/work",
                 }, &shared.tree.?, claim);
                 shared.identity = shared.stored.?.image.machine;
+                var scratch: Arena = .init(gpa);
+                defer scratch.deinit();
+                try journal.adopt(shared.stored.?, scratch.allocator());
             }
         }
         const root_path: []const u8 = if (shared.tree) |tree| tree.root else "/work";
@@ -2964,6 +3011,7 @@ pub const Sandbox = struct {
             .js = &shared.js,
             .fs = root.fs,
             .sh = root.sh,
+            .net = .{ .owner = shared },
             .capabilities = root.capabilities,
             .owner = shared,
         };
@@ -4294,7 +4342,7 @@ pub const Sandbox = struct {
             return .{ .message = if (std.mem.eql(u8, name, "Denied")) "Denied" else "Tool failed" };
         }
 
-        const Receipts = struct { store: *stores.Store, machine: []const u8, run: []const u8, sequence: u32 };
+        const Receipts = struct { owner: *stores.Owner, run: []const u8, sequence: u32 };
 
         // A named run on a stored sandbox numbers its fetch calls across the call tree.
         fn receipts(self: *Job) ?Receipts {
@@ -4306,7 +4354,7 @@ pub const Sandbox = struct {
             const owner = shared.stored orelse return null;
             defer meter.fetches += 1;
             assert(journal.valid(name));
-            return .{ .store = owner.store, .machine = owner.id, .run = name, .sequence = meter.fetches };
+            return .{ .owner = owner, .run = name, .sequence = meter.fetches };
         }
 
         const Request = struct {
@@ -5054,7 +5102,14 @@ pub const Sandbox = struct {
                     try m.issue(node, id, .{ .fetch = state }, .{ .fetch = state.url });
                     return false;
                 };
-                const saved = switch (journal.claim(r.store, r.machine, scratch, effect(state))) {
+                // The sandbox's lock orders receipt commits with file commits on one head.
+                const claimed = claimed: {
+                    const shared = m.shared;
+                    shared.mutex.lockUncancelable(shared.io);
+                    defer shared.mutex.unlock(shared.io);
+                    break :claimed journal.claim(r.owner, scratch, effect(state));
+                };
+                const saved = switch (claimed) {
                     .fresh => {
                         try m.issue(node, id, .{ .fetch = state }, .{ .fetch = state.url });
                         return false;
@@ -5063,6 +5118,8 @@ pub const Sandbox = struct {
                     .conflict => return m.fetched(node, id, state, .{ .message = "Conflict" }),
                     .limit => return m.fetched(node, id, state, .{ .message = "Limit" }),
                     .uncertain => return m.fetched(node, id, state, .{ .message = "Uncertain" }),
+                    // A newer owner claimed the head, so this hop never left.
+                    .fenced => return m.fetched(node, id, state, .{ .message = "OwnershipLost" }),
                 };
                 if (try m.follow(state, saved)) |final| return m.fetched(node, id, state, final);
             }
@@ -5112,10 +5169,16 @@ pub const Sandbox = struct {
                 .location = if (moved) try scratch.dupe(u8, response.location) else null,
                 .body = if (moved) "" else try scratch.dupe(u8, response.body),
             };
-            if (state.record) |r| if (!journal.finish(r.store, r.machine, scratch, effect(state), outcome)) {
-                _ = try m.fetched(node, id, state, .{ .message = "Uncertain" });
-                return;
-            };
+            if (state.record) |r| {
+                const shared = m.shared;
+                shared.mutex.lockUncancelable(shared.io);
+                const saved = journal.finish(r.owner, scratch, effect(state), outcome);
+                shared.mutex.unlock(shared.io);
+                if (!saved) {
+                    _ = try m.fetched(node, id, state, .{ .message = "Uncertain" });
+                    return;
+                }
+            }
             if (try m.follow(state, outcome)) |final| {
                 _ = try m.fetched(node, id, state, final);
                 return;

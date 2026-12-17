@@ -331,6 +331,8 @@ const result = await sandbox.js.exec(
 console.log(result.output)
 ```
 
+With a store, a named run saves each reply. A new owner fences the old one and settles a lost reply with `sandbox.net.reconcile`.
+
 Guides: [network](https://zembed.sh/docs/network)
 
 ### Shell

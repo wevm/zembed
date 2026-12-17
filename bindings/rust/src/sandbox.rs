@@ -756,6 +756,75 @@ pub struct Sandbox {
     pub js: JavaScript,
 }
 
+/// The owner's network receipts. A hop is claimed before it leaves and saved when its reply
+/// lands, so a rerun of a named run never sends it twice. A hop whose owner died between the
+/// two stays uncertain until the host settles it from the provider's own records.
+pub struct Net<'a> {
+    handle: &'a Handle,
+}
+
+/// A hop whose reply an earlier owner lost.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct Uncertain {
+    /// The stable effect ID: hex SHA-256 of the run name, fetch call and hop.
+    pub id: String,
+    /// The run name. Receipts an older SDK wrote lack it and the fields below.
+    pub run: Option<String>,
+    /// The fetch call's position in the run, from 0.
+    pub sequence: Option<u32>,
+    /// The fetch call's hop: 0 for the request, then one per redirect.
+    pub hop: Option<u8>,
+    /// The URL of the hop.
+    pub url: Option<String>,
+    /// The generation of the owner that claimed it. Each takeover raises it by one.
+    pub generation: u64,
+}
+
+/// A provider's reply, as [`Net::reconcile`] takes it. A redirect carries its location.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reply {
+    /// The HTTP status.
+    pub status: u16,
+    /// At most 1 MiB.
+    pub body: Vec<u8>,
+    /// The redirect target.
+    pub location: Option<String>,
+}
+
+impl Net<'_> {
+    /// List the hops whose reply an owner lost before a newer owner took over. The live
+    /// owner's own claims are absent, since they may still finish.
+    ///
+    /// # Errors
+    /// Returns [`HostError::Unsupported`] without a store and the `net` tool.
+    pub fn uncertain(&self) -> Result<Vec<Uncertain>, HostError> {
+        let bytes = self.handle.net("uncertain", "")?;
+        serde_json::from_slice(&bytes).map_err(|_| HostError::Corrupt)
+    }
+
+    /// Settle one uncertain hop: pass the provider's reply, or `None` when the request never
+    /// reached it, so the next run may send it.
+    ///
+    /// # Errors
+    /// Returns [`HostError::NotFound`] for an unknown hop, [`HostError::AlreadyExists`] for a
+    /// settled one and [`HostError::Denied`] for a hop this owner claimed.
+    pub fn reconcile(&self, id: &str, reply: Option<&Reply>) -> Result<(), HostError> {
+        let reply = reply.map(|reply| {
+            let mut json = serde_json::json!({
+                "status": reply.status,
+                "body": crate::base64(&reply.body),
+            });
+            if let Some(location) = &reply.location {
+                crate::set(&mut json, "location", location.clone());
+            }
+            json
+        });
+        let input = serde_json::json!({ "id": id, "reply": reply });
+        self.handle.net("reconcile", &input.to_string())?;
+        Ok(())
+    }
+}
+
 /// The machine's JavaScript tool. Views only borrow its isolated execution API.
 pub struct JavaScript {
     pub(crate) view: View,
@@ -862,6 +931,13 @@ impl Sandbox {
             id,
             js: JavaScript { view },
         })
+    }
+
+    /// The owner's network receipts of named runs. Only the owner holds them.
+    pub fn net(&self) -> Net<'_> {
+        Net {
+            handle: &self.js.view.handle,
+        }
     }
 
     /// Invalidate every view and wake all pending runs.

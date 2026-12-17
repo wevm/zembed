@@ -1181,6 +1181,52 @@ describe('exec', () => {
     await expect(volatile.js.exec('text(1)', { id: 'job-1' })).rejects.toThrow(unsupported)
     for (const id of ['', 'a\nb', 'x'.repeat(256)])
       await expect(second.js.exec('text(1)', { id })).rejects.toThrow(unsupported)
+    await expect(volatile.net.uncertain()).rejects.toThrow(unsupported)
+  })
+
+  test('fences the old owner and settles a lost reply only from evidence', async () => {
+    const store = memory()
+    const sent: string[] = []
+    const tools = [
+      javascript({ lib: ['web'] }),
+      network({
+        async transport(request) {
+          sent.push(new URL(request.url).pathname)
+          throw new Error('connection reset')
+        },
+      }),
+    ]
+    const options = { permissions: { net: ['api.example.org'] }, store, tools }
+    const run = async (sandbox: Sandbox.Sandbox, id: string) =>
+      (
+        await sandbox.js.exec(
+          `text(await fetch('https://api.example.org/lost').then((r) => r.text(), (e) => e.cause.message))`,
+          { id },
+        )
+      ).output
+    // The effect ID is the hex SHA-256 of the run name, the fetch call and the hop.
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('job-1\n0\n0'))
+    const id = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+    await using first = await Sandbox.create(options)
+    expect(await run(first, 'job-1')).toStrictEqual([{ text: 'Tool failed', type: 'text' }])
+    // The live owner may still finish its own claim, so it neither lists nor settles it.
+    expect(await first.net.uncertain()).toStrictEqual([])
+    await expect(first.net.reconcile(id, null)).rejects.toThrow(new Sandbox.HostError('denied'))
+    await using second = await Sandbox.restore(options)
+    // The takeover fences the first owner's receipts together with its files.
+    expect(await run(first, 'job-2')).toStrictEqual([{ text: 'OwnershipLost', type: 'text' }])
+    await expect(first.fs.writeFile('n', '1')).rejects.toThrow(
+      new Sandbox.HostError('ownership-lost'),
+    )
+    expect(await second.net.uncertain()).toStrictEqual([
+      { generation: 1, hop: 0, id, run: 'job-1', sequence: 0, url: 'https://api.example.org/lost' },
+    ])
+    await second.net.reconcile(id, { body: '34', status: 200 })
+    await expect(second.net.reconcile(id, null)).rejects.toThrow(
+      new Sandbox.HostError('already-exists'),
+    )
+    expect(await run(second, 'job-1')).toStrictEqual([{ text: '34', type: 'text' }])
+    expect(sent).toStrictEqual(['/lost'])
   })
 
   test('stops a run whose report exceeds 16 MiB at an output limit', async () => {

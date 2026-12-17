@@ -242,6 +242,18 @@ precondition(result.output == [.text("21")])
 
 The second owner prints `21` from the store, and the transport counts one request.
 
+**A new owner fences the old one.** Each owner of a store takes a higher generation when it opens. An older owner that claims or saves a hop after a newer owner opened the store stops with `OwnershipLost`, and its transport sends nothing.
+
+**A new owner settles a lost reply from evidence.** The application checks the remote host, then records what it found. A rerun returns the recorded reply, or sends the hop again after `null`.
+
+|Call|Effect|
+|---|---|
+|`sandbox.net.uncertain()`|Lists older owners' claims without a reply, with the name, position, hop and URL.|
+|`sandbox.net.reconcile(id, reply)`|Saves the reply the host confirms.|
+|`sandbox.net.reconcile(id, null)`|Releases a request that never arrived.|
+
+The live owner cannot settle its own claim (`Denied`). Rust calls them through `sandbox.net()`. Swift has no stores yet.
+
 > **A transport carries authority**
 >
 > The transport runs with the host's authority. The sandbox checks the URL, but the transport decides which headers, proxies and certificates a request uses.

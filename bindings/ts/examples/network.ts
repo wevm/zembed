@@ -25,3 +25,6 @@ console.log(result.output) // [{ type: 'text', text: '42' }]
 // A rerun under the same name reads the saved reply from the store.
 await sandbox.js.exec(job, { id: 'quote-1' })
 console.log(sent) // 1
+
+// Only a reply an earlier owner lost waits for reconciliation, and this store holds none.
+console.log(await sandbox.net.uncertain()) // []

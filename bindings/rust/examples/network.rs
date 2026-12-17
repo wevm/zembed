@@ -58,6 +58,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     // A rerun under the same name reads the saved reply from the store.
     block_on(sandbox.js.exec_with(job, named()))?;
     assert_eq!(sent.load(Ordering::Relaxed), 1);
+
+    // Only a reply an earlier owner lost waits for reconciliation, and this store holds none.
+    assert_eq!(sandbox.net().uncertain()?.len(), 0);
     Ok(())
 }
 

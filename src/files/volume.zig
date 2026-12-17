@@ -4,6 +4,7 @@
 const std = @import("std");
 const blocks = @import("blocks.zig");
 pub const storage = @import("storage.zig");
+pub const takeover = @import("takeover.zig");
 const wasm = @import("builtin").cpu.arch.isWasm();
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;

@@ -193,3 +193,72 @@ fn a_named_run_saves_each_hop_and_never_resends_a_lost_reply()
     ));
     Ok(())
 }
+
+#[test]
+fn a_takeover_fences_the_old_owner_and_evidence_settles_a_lost_reply()
+-> Result<(), Box<dyn std::error::Error>> {
+    let store = sandbox::Store::memory()?;
+    let sent = Arc::new(Mutex::new(0));
+    let options = || {
+        let log = Arc::clone(&sent);
+        sandbox::Create {
+            store: Some(store.clone()),
+            permissions: Some(net(&["api.example.org"])),
+            tools: vec![sandbox::network(move |_: Request| {
+                *log.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+                std::future::ready(Err("Tool failed".into()))
+            })],
+            ..Default::default()
+        }
+    };
+    let run = |sandbox: &Sandbox, id: &str| {
+        let source = "text(await tools.net.fetch({ url: 'https://api.example.org/lost' })
+            .then((r) => r.body, (e) => e.message))";
+        wait(
+            sandbox
+                .js
+                .exec_with(source, sandbox::Exec::default().id(id)),
+        )
+        .map(|r| r.output)
+    };
+    let text = |value: &str| vec![Output::Text(value.into())];
+    let first = Sandbox::create(options())?;
+    assert_eq!(run(&first, "job-1")?, text("Tool failed"));
+    assert_eq!(first.net().uncertain()?, Vec::new());
+    let second = Sandbox::restore(options())?;
+    // The takeover fences the first owner's receipts together with its files.
+    assert_eq!(run(&first, "job-2")?, text("OwnershipLost"));
+    let lost = second.net().uncertain()?;
+    let [hop] = lost.as_slice() else {
+        return Err(format!("expected one uncertain hop, found {lost:?}").into());
+    };
+    assert_eq!(
+        *hop,
+        sandbox::Uncertain {
+            id: hop.id.clone(),
+            run: Some("job-1".into()),
+            sequence: Some(0),
+            hop: Some(0),
+            url: Some("https://api.example.org/lost".into()),
+            generation: 1,
+        }
+    );
+    let zero = "0".repeat(64);
+    assert_eq!(
+        second.net().reconcile(&zero, None),
+        Err(HostError::NotFound)
+    );
+    let reply = sandbox::Reply {
+        status: 200,
+        body: b"34".to_vec(),
+        location: None,
+    };
+    second.net().reconcile(&hop.id, Some(&reply))?;
+    assert_eq!(
+        second.net().reconcile(&hop.id, None),
+        Err(HostError::AlreadyExists)
+    );
+    assert_eq!(run(&second, "job-1")?, text("34"));
+    assert_eq!(*sent.lock().unwrap_or_else(PoisonError::into_inner), 1);
+    Ok(())
+}

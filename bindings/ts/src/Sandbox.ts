@@ -79,7 +79,78 @@ export type Sandbox<name extends Name = Default, custom extends Tool = never> = 
   close(): Promise<void>
   /** The stored sandbox name, absent on a volatile sandbox. */
   readonly id?: string
+  /** The network receipts of named runs. Each call throws `unsupported` without a store. */
+  readonly net: Net
 } & Pick<{ readonly js: Cells }, Extract<name, 'js'>>
+
+/**
+ * The owner's network receipts. A hop is claimed before it leaves and saved when its reply
+ * lands, so a rerun of a named run never sends it twice. A hop whose owner died between the
+ * two stays uncertain until the host settles it from the provider's own records.
+ */
+export type Net = {
+  /**
+   * List the hops whose reply an owner lost before a newer owner took over. The live owner's
+   * own claims are absent, since they may still finish.
+   * @example
+   * ```ts
+   * // List what an earlier owner left unsettled.
+   * import { Sandbox } from 'zembed'
+   * import { memory } from 'zembed/stores'
+   * import { network } from 'zembed/tools'
+   *
+   * const store = memory()
+   * await (await Sandbox.create({ store, tools: [network({ transport: fetch })] })).close()
+   * await using sandbox = await Sandbox.restore({ store, tools: [network({ transport: fetch })] })
+   * console.log(await sandbox.net.uncertain()) // []
+   * ```
+   */
+  uncertain(): Promise<readonly Net.Uncertain[]>
+  /**
+   * Settle one uncertain hop: pass the provider's reply, or `null` when the request never
+   * reached it, so the next run may send it. Throws `not-found` for an unknown hop,
+   * `already-exists` for a settled one and `denied` for a hop this owner claimed.
+   * @example
+   * ```ts
+   * // Save the reply the provider recorded for a lost hop.
+   * import { Sandbox } from 'zembed'
+   * import { memory } from 'zembed/stores'
+   * import { network } from 'zembed/tools'
+   *
+   * const store = memory()
+   * await using sandbox = await Sandbox.create({ store, tools: [network({ transport: fetch })] })
+   * for (const hop of await sandbox.net.uncertain())
+   *   await sandbox.net.reconcile(hop.id, { body: '21', status: 200 })
+   * ```
+   */
+  reconcile(id: string, reply: Net.Reply | null): Promise<void>
+}
+
+/** Network receipt types. */
+export declare namespace Net {
+  /** A hop whose reply an earlier owner lost. */
+  type Uncertain = {
+    /** The generation of the owner that claimed it. Each takeover raises it by one. */
+    readonly generation: number
+    /** The fetch call's hop: 0 for the request, then one per redirect. */
+    readonly hop?: number
+    /** The stable effect ID: hex SHA-256 of the run name, fetch call and hop. */
+    readonly id: string
+    /** The run name. Receipts an older SDK wrote lack it and the fields below. */
+    readonly run?: string
+    /** The fetch call's position in the run, from 0. */
+    readonly sequence?: number
+    /** The URL of the hop. */
+    readonly url?: string
+  }
+  /** A provider's reply. A redirect carries its location. */
+  type Reply = {
+    /** At most 1 MiB. @default '' */
+    body?: Uint8Array | string
+    location?: string
+    status: number
+  }
+}
 
 /** The outcome of a run. A guest parent receives the same JSON from `js.exec`. */
 export type Result = Cell.Result
@@ -813,30 +884,77 @@ function javascript(handle: Handle): Namespaces['js'] {
 }
 
 // A named run reads its journal during steps, so every block of the journal enters the cache.
+// The head holds the journal's roots after its fixed fields (`seal` in src/files/storage.zig):
+// the claim count, a bit per chain with a root, a bit per legacy root, then each root.
 async function journal(machine: Machine) {
   const { store } = machine
-  const id = machine.heads[1]
+  const id = machine.heads[0]
   if (!store || !id) throw new HostError('unsupported')
+  const legacy = `\0net:${await hex(id)}`
   await store.serial(async () => {
     await store.refresh(id)
-    const loaded = store.head(id)
-    if (!loaded) return
-    const state = JSON.parse(new TextDecoder().decode(loaded.subarray(32))) as {
-      buckets: (string | null)[]
-    }
-    for (const bucket of state.buckets) {
-      let cursor = bucket
-      for (let left = 2 * 4096; cursor && left > 0; left--) {
-        const entry = await block(store, id, cursor)
-        const row = JSON.parse(new TextDecoder().decode(entry)) as {
-          outcome: string | null
-          previous: string | null
+    const head = store.head(id)
+    if (!head || new TextDecoder().decode(head.subarray(0, 4)) !== 'ZFS2') return
+    const view = new DataView(head.buffer, head.byteOffset, head.byteLength)
+    const hops = view.getUint32(96, true)
+    const present = view.getUint32(100, true)
+    const old = view.getUint32(104, true)
+    let at = 108
+    for (let chain = 0; chain < 32; chain++) {
+      if (!((present >>> chain) & 1)) continue
+      let where = (old >>> chain) & 1 ? legacy : id
+      let cursor: string | undefined = hexOf(head.subarray(at, (at += 32)))
+      for (let left = 3 * hops + 1; cursor && left > 0; left--) {
+        const row = JSON.parse(new TextDecoder().decode(await block(store, where, cursor))) as {
+          legacy?: boolean
+          outcome?: string | null
+          previous?: string | null
         }
-        if (row.outcome) await block(store, id, row.outcome)
-        cursor = row.previous
+        if (row.outcome) await block(store, where, row.outcome)
+        if (row.legacy) where = legacy
+        cursor = row.previous ?? undefined
       }
     }
   })
+}
+
+function hexOf(bytes: Uint8Array) {
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function receipts(machine: Machine, handle: Handle): Net {
+  async function run(action: string, input: Json) {
+    live(handle)
+    await journal(machine)
+    const { core } = machine
+    const { bytes, status } = await call(machine, () =>
+      core.with([action, JSON.stringify(input)], (name, text) =>
+        core.buffer((out) => core.exports.zembed_sandbox_net(handle.raw, name, text, out)),
+      ),
+    )
+    check(status)
+    return bytes
+  }
+  return {
+    async reconcile(id, reply) {
+      if (typeof id !== 'string') throw new HostError('unsupported')
+      if (reply !== null && (!reply || typeof reply.status !== 'number'))
+        throw new HostError('unsupported')
+      const body = typeof reply?.body === 'string' ? encoder.encode(reply.body) : reply?.body
+      if (body !== undefined && !(body instanceof Uint8Array)) throw new HostError('unsupported')
+      await run('reconcile', {
+        id,
+        reply: reply && {
+          body: base64(body ?? new Uint8Array()),
+          ...(reply.location === undefined ? {} : { location: reply.location }),
+          status: reply.status,
+        },
+      })
+    },
+    async uncertain() {
+      return Object.freeze(decode(await run('uncertain', null)) as Net.Uncertain[])
+    },
+  }
 }
 
 async function block(store: External.Driver, id: string, name: string) {
@@ -1662,13 +1780,15 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     (custom.some((tool) => tool.sync) ? 8 : 0) |
     (backend ? 16 : 0)
   let driver = store && External.open(instance, store)
-  const heads = id === undefined ? [] : [id, `\0net:${await hex(id)}`]
+  const heads = id === undefined ? [] : [id]
+  // A restore of a head older than the journal adopts the legacy journal's head once.
+  const legacy = id === undefined ? [] : [`\0net:${await hex(id)}`]
   const owner = await (async (core: Core.Instance, driver: External.Driver | undefined) => {
     if (!driver)
       return core.handle((out) =>
         core.with([json], (text) => core.exports.zembed_wasm_open(text, 1, flags, 0, out)),
       )
-    await driver.refresh(...heads)
+    await driver.refresh(...heads, ...legacy)
     // A restore reads each block it misses, then opens again.
     while (true) {
       const opened = core.handle((out) =>
@@ -1716,6 +1836,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     [Symbol.asyncDispose]: close,
     close,
     ...(root.js && { js: { ...root.js, ...cells(handle) } }),
+    net: receipts(machine, handle),
   }
 }
 
