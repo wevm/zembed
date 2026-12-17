@@ -49,9 +49,6 @@ oils/glob/31 stdout
 oils/glob/32 stdout,files
 oils/glob/35 files
 oils/glob/36 files
-oils/globstar/1 stdout
-oils/globstar/2 stdout
-oils/globstar/3 stdout
 oils/interactive/10 status,stdout,files
 oils/interactive/15 stdout
 oils/introspect/8 status,stdout
@@ -196,9 +193,6 @@ brush/compat/options/shopt-failglob/6 status,stdout
 brush/compat/options/shopt-login_shell/0 status
 brush/compat/options/shopt-login_shell/2 status
 brush/compat/path_search/3 status,stdout,files
-brush/compat/patterns/filename_expansion/34 stdout
-brush/compat/patterns/filename_expansion/37 stdout
-brush/compat/patterns/filename_expansion/45 stdout
 brush/compat/pipeline/3 stdout
 brush/compat/pipeline/8 stdout
 brush/compat/process/0 status,stdout

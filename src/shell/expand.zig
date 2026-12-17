@@ -1747,10 +1747,17 @@ fn pathnames(e: *Expander, f: Field) Error!?[]const Bytes {
             continue;
         }
         const opts = e.sh.env.options;
-        if (comp.len == 0 or !glob.special(comp, q[i..end], opts.extglob)) {
+        const star2 = opts.globstar and std.mem.eql(u8, comp, "**") and !q[i] and !q[i + 1];
+        if (star2) {
+            check = false;
+            paths = try globstar(e, paths.items, last);
+        } else if (comp.len == 0 or !glob.special(comp, q[i..end], opts.extglob)) {
+            // A backslash an expansion left quotes the next character of a pattern word.
+            const lit = try unescape(a, comp, q[i..end]);
             for (paths.items) |*p| {
                 const ends = p.*.len > 0 and p.*[p.*.len - 1] == '/';
-                p.* = try join(a, p.*, comp, !last or (comp.len == 0 and !ends));
+                const slash = !last or (comp.len == 0 and !ends and p.*.len > 0);
+                p.* = try join(a, p.*, lit, slash);
             }
             check = true;
         } else {
@@ -1848,8 +1855,58 @@ fn join(a: Allocator, base: Bytes, comp: Bytes, slash: bool) Error!Bytes {
 fn existing(e: *Expander, paths: []const Bytes) Error!std.ArrayList(Bytes) {
     assert(paths.len <= max_len);
     var o: std.ArrayList(Bytes) = .empty;
-    for (paths) |p| if (e.sh.exists(e.a, p)) try o.append(e.a, p);
+    // A dangling symbolic link exists as a directory entry, as bash's glob checks with lstat.
+    for (paths) |p| {
+        if (p.len == 0) continue;
+        if (e.sh.exists(e.a, p) or e.sh.lstat(e.a, p) != null) try o.append(e.a, p);
+    }
     assert(o.items.len <= paths.len);
+    return o;
+}
+
+/// Returns `comp` without the unquoted backslashes in it, each of which keeps the next byte.
+fn unescape(a: Allocator, comp: Bytes, q: []const bool) Error!Bytes {
+    assert(q.len >= comp.len);
+    assert(comp.len <= max_len);
+    if (std.mem.findScalar(u8, comp, '\\') == null) return comp;
+    var out: std.ArrayList(u8) = .empty;
+    var i: u32 = 0;
+    while (i < comp.len) : (i += 1) {
+        if (comp[i] == '\\' and !q[i] and i + 1 < comp.len) i += 1;
+        try out.append(a, comp[i]);
+    }
+    return out.items;
+}
+
+/// The most directories a `**` component walks.
+const max_globstar = 1 << 16;
+
+/// Expands a `**` component under globstar: each path and every directory below it, or as
+/// the last component, every file and directory below each path (bash's glob_vector with
+/// GX_ALLDIRS). Hidden names stay out without dotglob.
+fn globstar(e: *Expander, dirs: []const Bytes, last: bool) Error!std.ArrayList(Bytes) {
+    assert(dirs.len <= max_len);
+    assert(e.tasks.items.len <= max_tasks);
+    const a = e.a;
+    const dotglob = e.sh.env.options.dotglob or ignoreSpec(e).len > 0;
+    var o: std.ArrayList(Bytes) = .empty;
+    var work: std.ArrayList(Bytes) = .empty;
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    for (dirs) |d| if (!(try seen.getOrPut(a, d)).found_existing) try work.append(a, d);
+    var k: u32 = 0;
+    while (k < work.items.len and k < max_globstar) : (k += 1) {
+        const dir = work.items[k];
+        if (!last or (dir.len > 0 and k < dirs.len)) try o.append(a, dir);
+        for (try e.sh.listDir(a, dir)) |name| {
+            if (name[0] == '.' and !dotglob) continue;
+            const path = try join(a, dir, name, false);
+            if (last) try o.append(a, path);
+            if (!e.sh.isDir(a, path)) continue;
+            const sub = try join(a, dir, name, true);
+            if (!(try seen.getOrPut(a, sub)).found_existing) try work.append(a, sub);
+        }
+    }
+    assert(k <= work.items.len);
     return o;
 }
 
