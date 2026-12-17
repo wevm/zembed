@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const interp = @import("interp.zig");
 const builtins = @import("builtins.zig");
+const scan = @import("scan.zig");
 const Shell = interp.Shell;
 const Error = interp.Error;
 
@@ -564,21 +565,26 @@ pub fn sort(sh: *Shell, argv: []const Bytes) Error!u8 {
             try sh.write(2, text);
             return 2;
         };
+        try lines.ensureUnusedCapacity(a, scan.count(data, term) + 1);
         var it = std.mem.splitScalar(u8, data, term);
         while (it.next()) |line| {
             if (it.index == null and line.len == 0) break;
-            try lines.append(a, line);
+            lines.appendAssumeCapacity(line);
         }
     }
     var ctx: Ctx = .{ .a = a, .o = &o };
     assert(o.files.items.len > 0);
     if (o.check != 0) return check(sh, &ctx, lines.items);
-    std.mem.sort(Bytes, lines.items, &ctx, Ctx.less);
-    var out: std.ArrayList(u8) = .empty;
+    if (!try sortDecorated(a, lines.items, &o)) std.mem.sort(Bytes, lines.items, &ctx, Ctx.less);
+    var total: usize = lines.items.len;
+    for (lines.items) |line| total += line.len;
+    const raw = a.rawAlloc(@max(total, 1), .@"1", @returnAddress()) orelse
+        return error.OutOfMemory;
+    var out: std.ArrayList(u8) = .initBuffer(raw[0..total]);
     for (lines.items, 0..) |line, k| {
         if (o.unique and k > 0 and ctx.compare(lines.items[k - 1], line) == 0) continue;
-        try out.appendSlice(a, line);
-        try out.append(a, term);
+        out.appendSliceAssumeCapacity(line);
+        out.appendAssumeCapacity(term);
     }
     if (o.output) |path| {
         sh.writePath(
@@ -590,6 +596,106 @@ pub fn sort(sh: *Shell, argv: []const Bytes) Error!u8 {
     }
     try sh.write(1, out.items);
     return 0;
+}
+
+/// A line's sort key computed once, beside the line's index: its number under `-n`, or else
+/// its first eight bytes, big-endian. Sixteen bytes, so a radix pass moves little memory.
+const Ranked = extern struct {
+    rank: u64,
+    index: u32,
+    pad: u32 = 0,
+
+    fn less(lines: []const Bytes, x: Ranked, y: Ranked) bool {
+        if (x.rank != y.rank) return x.rank < y.rank;
+        return std.mem.order(u8, lines[x.index], lines[y.index]) == .lt;
+    }
+};
+
+comptime {
+    assert(@sizeOf(Ranked) == 16);
+    assert(@sizeOf(Bytes) <= @sizeOf(Ranked));
+}
+
+/// The bits of `v` as an integer in the same order. Zero of either sign maps to one value,
+/// as the numeric comparison holds them equal.
+fn numberRank(v: f64) u64 {
+    const bits: u64 = @bitCast(if (v == 0) 0.0 else v);
+    const sign: u64 = 1 << 63;
+    return if (bits & sign != 0) ~bits else bits | sign;
+}
+
+/// The first eight bytes of `line`, big-endian, with zeros past its end.
+fn headRank(line: Bytes) u64 {
+    var bytes: [8]u8 = @splat(0);
+    const n = @min(line.len, 8);
+    @memcpy(bytes[0..n], line[0..n]);
+    return std.mem.readInt(u64, &bytes, .big);
+}
+
+/// Sorts `items` by `rank` with a stable radix sort over its bytes, through `scratch`, then
+/// each run of one rank by `Ranked.less`. A byte that every rank shares costs no pass.
+fn radixSort(lines: []const Bytes, items: []Ranked, scratch: []Ranked) void {
+    assert(items.len == scratch.len);
+    assert(items.len == lines.len);
+    var counts: [8][256]u32 = @splat(@splat(0));
+    for (items) |d| inline for (0..8) |b| {
+        counts[b][@as(u8, @truncate(d.rank >> (b * 8)))] += 1;
+    };
+    var src = items;
+    var dst = scratch;
+    for (0..8) |b| {
+        const shift: u6 = @intCast(b * 8);
+        if (std.mem.findScalar(u32, &counts[b], @intCast(items.len)) != null) continue;
+        var at: [256]u32 = undefined;
+        var sum: u32 = 0;
+        for (&at, counts[b]) |*slot, n| {
+            slot.* = sum;
+            sum += n;
+        }
+        for (src) |d| {
+            const digit: u8 = @truncate(d.rank >> shift);
+            dst[at[digit]] = d;
+            at[digit] += 1;
+        }
+        std.mem.swap([]Ranked, &src, &dst);
+    }
+    if (src.ptr != items.ptr) @memcpy(items, src);
+    var start: usize = 0;
+    while (start < items.len) {
+        var end = start + 1;
+        while (end < items.len and items[end].rank == items[start].rank) end += 1;
+        if (end - start > 1) std.sort.pdq(Ranked, items[start..end], lines, Ranked.less);
+        start = end;
+    }
+}
+
+/// Sorts `lines` without keys by bytes, or by number with `-n`, with each key computed once
+/// and an unstable sort. Returns false when the options need `Ctx.compare`. Ties left to the
+/// unstable sort are equal lines, and `-r` reverses the whole order, as the full comparison
+/// with its last resort does.
+fn sortDecorated(a: Allocator, lines: []Bytes, o: *const Options) Allocator.Error!bool {
+    assert(lines.len <= max_len);
+    const g = o.global;
+    if (o.keys.items.len != 0 or g.general or g.human or g.month or g.version) return false;
+    if (g.random or g.dictionary or g.fold or g.printable) return false;
+    // Lines of equal number differ in bytes, and `-s` and `-u` keep their input order.
+    if (g.numeric and (o.stable or o.unique)) return false;
+    const n = lines.len;
+    // A raw buffer skips the fill that safe builds write over every new allocation.
+    const raw = a.rawAlloc(n * 2 * @sizeOf(Ranked), .of(Ranked), @returnAddress()) orelse
+        return error.OutOfMemory;
+    const all: []Ranked = @as([*]Ranked, @ptrCast(@alignCast(raw)))[0 .. n * 2];
+    const items = all[0..n];
+    for (lines, items, 0..) |line, *d, k| d.* = .{
+        .rank = if (g.numeric) numberRank(numeric(line)) else headRank(line),
+        .index = @intCast(k),
+    };
+    radixSort(lines, items, all[n..]);
+    // The scratch half holds the lines in their new order, then they move back.
+    const sorted: []Bytes = @as([*]Bytes, @ptrCast(all[n..].ptr))[0..n];
+    for (items, 0..) |d, k| sorted[if (g.reverse) n - 1 - k else k] = lines[d.index];
+    @memcpy(lines, sorted);
+    return true;
 }
 
 fn check(sh: *Shell, ctx: *Ctx, lines: []const Bytes) Error!u8 {
