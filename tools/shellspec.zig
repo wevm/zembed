@@ -1112,6 +1112,10 @@ fn runCase(gpa: Allocator, arena: Allocator, c: Case, repo: []const CaseFile) !O
     for ([_]Bytes{ case_dir, home_default, bin_dir, tmp_dir }) |dir| {
         _ = try volume.apply(access, .{ .op = .mkdir, .path = dir, .whole = true });
     }
+    // Oils' read_from_fd.py prints each descriptor it names, which a shell script can read.
+    const reader = bin_dir ++ "/read_from_fd.py";
+    try seed(&volume, reader, "for fd in \"$@\"; do printf '%s: ' \"$fd\"; cat <&\"$fd\"; done\n");
+    _ = try volume.apply(access, .{ .op = .chmod, .path = reader, .start = 0o755 });
     const home = if (c.home_dir) |h| try resolve(arena, h) else home_default;
     if (c.tmp) _ = try volume.apply(access, .{ .op = .mkdir, .path = case_dir ++ "/_tmp" });
     for (c.files) |f| {

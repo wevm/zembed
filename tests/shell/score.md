@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7867/8246 (95.4%). Stderr also matches in 7521.
+Matches bash 5.3: 7871/8246 (95.4%). Stderr also matches in 7525.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,7 +8,7 @@ Matches bash 5.3: 7867/8246 (95.4%). Stderr also matches in 7521.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2564 | 2732 | 93.8% | 2402 |
+| oils | 2568 | 2732 | 93.9% | 2406 |
 | brush | 3478 | 3645 | 95.4% | 3334 |
 | agent | 729 | 736 | 99.0% | 727 |
 | utils | 1096 | 1133 | 96.7% | 1058 |
@@ -17,7 +17,7 @@ Matches bash 5.3: 7867/8246 (95.4%). Stderr also matches in 7521.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6640 | 6937 | 95.7% | 6376 |
+| language | 6644 | 6937 | 95.7% | 6380 |
 | process | 312 | 347 | 89.9% | 296 |
 | interactive | 492 | 524 | 93.8% | 431 |
 | filesystem | 264 | 274 | 96.3% | 259 |
@@ -48,7 +48,6 @@ Matches bash 5.3: 7867/8246 (95.4%). Stderr also matches in 7521.
 | oils/builtin-vars | 37 | 41 | 90.2% | 37 |
 | oils/errexit-osh | 31 | 35 | 88.5% | 27 |
 | oils/glob | 35 | 39 | 89.7% | 35 |
-| oils/here-doc | 32 | 36 | 88.8% | 31 |
 | oils/vars-special | 36 | 40 | 90.0% | 35 |
 | brush/compat/builtins/cd | 14 | 17 | 82.3% | 13 |
 | brush/compat/builtins/exit | 15 | 18 | 83.3% | 14 |
@@ -308,6 +307,7 @@ Matches bash 5.3: 7867/8246 (95.4%). Stderr also matches in 7521.
 | oils/fatal-errors | 5 | 5 | 100.0% | 5 |
 | oils/glob-bash | 8 | 8 | 100.0% | 8 |
 | oils/globignore | 18 | 18 | 100.0% | 18 |
+| oils/here-doc | 36 | 36 | 100.0% | 35 |
 | oils/history-expand | 1 | 1 | 100.0% | 0 |
 | oils/if_ | 5 | 5 | 100.0% | 5 |
 | oils/known-differences | 2 | 2 | 100.0% | 2 |

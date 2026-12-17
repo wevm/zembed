@@ -101,10 +101,6 @@ oils/glob/36 files
 oils/globstar/1 stdout
 oils/globstar/2 stdout
 oils/globstar/3 stdout
-oils/here-doc/3 status,stdout
-oils/here-doc/4 status,stdout
-oils/here-doc/32 stdout
-oils/here-doc/33 stdout
 oils/interactive/10 status,stdout,files
 oils/interactive/15 stdout
 oils/introspect/1 stdout
