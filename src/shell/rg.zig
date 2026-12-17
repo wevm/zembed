@@ -71,6 +71,18 @@ const Options = struct {
     type_list: bool = false,
     separator: Bytes = "--",
     no_config: bool = false,
+    /// `--json`: one JSON message per line, as ripgrep's JSON printer writes them.
+    json: bool = false,
+};
+
+/// The counts a `--json` end or summary message reports.
+const JsonStats = struct {
+    printed: u64 = 0,
+    searched: u64 = 0,
+    lines: u64 = 0,
+    matches: u64 = 0,
+    searches: u64 = 0,
+    with_match: u64 = 0,
 };
 
 const Glob = struct { text: Bytes, fold: bool };
@@ -93,6 +105,11 @@ const State = struct {
     searched: u32 = 0,
     globs: []const Rule = &.{},
     scratch: std.heap.ArenaAllocator,
+    /// `--json`: the target's input and whether its begin message went out.
+    json_data: Bytes = "",
+    json_begun: bool = false,
+    json_file: JsonStats = .{},
+    json_total: JsonStats = .{},
 };
 
 const Rule = struct { re: regex.Regex, negate: bool, glob: bool };
@@ -158,7 +175,7 @@ fn flag(o: *Options, name: Bytes) bool {
         },
         .{ .n = "passthru", .f = "passthru" },       .{ .n = "null-data", .f = "null_data" },
         .{ .n = "type-list", .f = "type_list" },     .{ .n = "no-config", .f = "no_config" },
-        .{ .n = "count", .f = "count" },
+        .{ .n = "count", .f = "count" },             .{ .n = "json", .f = "json" },
     };
     inline for (bools) |b| if (eql(u8, name, b.n)) {
         @field(o, b.f) = true;
@@ -1071,6 +1088,7 @@ fn printLine(st: *State, t: Target, number_: u64, line: Bytes, hit: bool) Error!
     assert(st.status <= 2);
     assert(st.sh.frames.items.len <= interp.max_frames);
     const o = st.o;
+    if (o.json) return jsonLine(st, t, number_, line, hit);
     const a = st.scratch.allocator();
     const sep: u8 = if (hit) ':' else '-';
     const term: u8 = if (o.null_data) 0 else '\n';
@@ -1186,7 +1204,8 @@ fn searchLines(st: *State, t: Target, data: Bytes, print: bool) Error!Counts {
         if (!print) continue;
         if (found or o.passthru) {
             const first = if (before.items.len > 0) before.items[0].n else it.n;
-            if (context and st.printed and (last == null or first > last.? + 1)) {
+            const gap = last == null or first > last.? + 1;
+            if (context and st.printed and gap and !o.json) {
                 try put(st, o.separator);
                 try put(st, "\n");
             }
@@ -1267,6 +1286,7 @@ fn searchTarget(st: *State, t: Target) Error!void {
     const o = st.o;
     const data = if (t.path) |p| sh.readPath(st.a, p) catch return else sh.takeInput();
     st.searched += 1;
+    if (o.json) return jsonTarget(st, t, data);
     const nul = if (o.text or o.null_data) null else std.mem.findScalar(u8, data, 0);
     if (nul != null and !t.explicit and !o.binary) return;
     const lines_only = o.count or o.count_matches or o.list or o.without or o.quiet or nul != null;
@@ -1315,6 +1335,136 @@ fn searchTarget(st: *State, t: Target) Error!void {
         try put(st, try st.a.print("{d}\n", .{if (o.count_matches) r.hits else r.lines}));
     }
     if (o.without) st.status = if (r.lines == 0) 0 else st.status;
+}
+
+/// Searches one target for `--json`: a begin message before its first line, a message per
+/// line, and an end message with its counts.
+fn jsonTarget(st: *State, t: Target, data: Bytes) Error!void {
+    assert(st.o.json);
+    assert(data.len <= max_len);
+    st.json_data = data;
+    st.json_begun = false;
+    st.json_file = .{ .searched = data.len, .searches = 1 };
+    const r = try searchLines(st, t, data, true);
+    st.json_file.lines = r.lines;
+    if (r.lines > 0) {
+        st.status = 0;
+        st.json_file.with_match = 1;
+    }
+    const f = st.json_file;
+    if (st.json_begun) {
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(st.a, "{\"type\":\"end\",\"data\":{\"path\":");
+        try jsonData(st.a, &out, t.shown);
+        try out.print(st.a, ",\"binary_offset\":null,\"stats\":{{\"elapsed\":{s},", .{elapsed});
+        try out.print(st.a, "\"searches\":1,\"searches_with_match\":{d},", .{f.with_match});
+        const sizes = "\"bytes_searched\":{d},\"bytes_printed\":{d},";
+        try out.print(st.a, sizes, .{ f.searched, f.printed });
+        const counts = "\"matched_lines\":{d},\"matches\":{d}}}}}}}\n";
+        try out.print(st.a, counts, .{ f.lines, f.matches });
+        try put(st, out.items);
+    }
+    const total = &st.json_total;
+    total.printed += f.printed;
+    total.searched += f.searched;
+    total.lines += f.lines;
+    total.matches += f.matches;
+    total.searches += 1;
+    total.with_match += f.with_match;
+}
+
+/// The elapsed time a `--json` message reports. The sandbox's clock does not advance.
+const elapsed = "{\"secs\":0,\"nanos\":0,\"human\":\"0.000000s\"}";
+
+/// Writes one line as a `--json` match or context message.
+fn jsonLine(st: *State, t: Target, n: u64, line: Bytes, hit: bool) Error!void {
+    assert(st.o.json);
+    assert(line.len <= max_len);
+    const a = st.a;
+    var out: std.ArrayList(u8) = .empty;
+    if (!st.json_begun) {
+        st.json_begun = true;
+        try out.appendSlice(a, "{\"type\":\"begin\",\"data\":{\"path\":");
+        try jsonData(a, &out, t.shown);
+        try out.appendSlice(a, "}}\n");
+    }
+    const at = @intFromPtr(line.ptr) - @intFromPtr(st.json_data.ptr);
+    const ends = at + line.len < st.json_data.len;
+    const kind: Bytes = if (hit) "match" else "context";
+    try out.print(a, "{{\"type\":\"{s}\",\"data\":{{\"path\":", .{kind});
+    try jsonData(a, &out, t.shown);
+    try out.appendSlice(a, ",\"lines\":");
+    try jsonData(a, &out, st.json_data[at .. at + line.len + @intFromBool(ends)]);
+    if (st.o.number orelse true) {
+        try out.print(a, ",\"line_number\":{d}", .{n});
+    } else try out.appendSlice(a, ",\"line_number\":null");
+    try out.print(a, ",\"absolute_offset\":{d},\"submatches\":[", .{at});
+    if (hit and !st.o.invert) try jsonMatches(st, &out, line);
+    try out.appendSlice(a, "]}}\n");
+    st.json_file.printed += out.items.len;
+    try put(st, out.items);
+}
+
+/// Writes the submatches of a matching line, each with its replacement under `-r`.
+fn jsonMatches(st: *State, out: *std.ArrayList(u8), line: Bytes) Error!void {
+    assert(st.o.json);
+    assert(line.len <= max_len);
+    const found = try matches(st, line);
+    for (found, 0..) |caps, k| {
+        const m = caps[0].?;
+        if (k > 0) try out.append(st.a, ',');
+        try out.appendSlice(st.a, "{\"match\":");
+        try jsonData(st.a, out, line[m.start..m.end]);
+        if (st.o.replace != null) {
+            var r: std.ArrayList(u8) = .empty;
+            try expand(st, &r, line, caps);
+            try out.appendSlice(st.a, ",\"replacement\":");
+            try jsonData(st.a, out, r.items);
+        }
+        try out.print(st.a, ",\"start\":{d},\"end\":{d}}}", .{ m.start, m.end });
+    }
+    st.json_file.matches += found.len;
+}
+
+/// Writes bytes as ripgrep's JSON data object: `text` when they are UTF-8, else `bytes` in
+/// base64.
+fn jsonData(a: Allocator, out: *std.ArrayList(u8), bytes: Bytes) Error!void {
+    assert(bytes.len <= max_len);
+    if (!std.unicode.utf8ValidateSlice(bytes)) {
+        const enc = std.base64.standard.Encoder;
+        const buf = try a.alloc(u8, enc.calcSize(bytes.len));
+        try out.print(a, "{{\"bytes\":\"{s}\"}}", .{enc.encode(buf, bytes)});
+        return;
+    }
+    try out.appendSlice(a, "{\"text\":\"");
+    for (bytes) |c| switch (c) {
+        '"' => try out.appendSlice(a, "\\\""),
+        '\\' => try out.appendSlice(a, "\\\\"),
+        '\n' => try out.appendSlice(a, "\\n"),
+        '\r' => try out.appendSlice(a, "\\r"),
+        '\t' => try out.appendSlice(a, "\\t"),
+        8 => try out.appendSlice(a, "\\b"),
+        12 => try out.appendSlice(a, "\\f"),
+        0...7, 11, 14...31 => try out.print(a, "\\u{x:0>4}", .{c}),
+        else => try out.append(a, c),
+    };
+    try out.appendSlice(a, "\"}");
+}
+
+/// Writes the `--json` summary message with the counts of every target.
+fn jsonSummary(st: *State) Error!void {
+    assert(st.o.json);
+    assert(st.json_total.searches <= st.searched);
+    const f = st.json_total;
+    var out: std.ArrayList(u8) = .empty;
+    try out.print(st.a, "{{\"data\":{{\"elapsed_total\":{s},\"stats\":{{", .{elapsed});
+    const sizes = "\"bytes_printed\":{d},\"bytes_searched\":{d},";
+    try out.print(st.a, sizes, .{ f.printed, f.searched });
+    try out.print(st.a, "\"elapsed\":{s},\"matched_lines\":{d},", .{ elapsed, f.lines });
+    try out.print(st.a, "\"matches\":{d},\"searches\":{d},", .{ f.matches, f.searches });
+    const tail = "\"searches_with_match\":{d}}}}},\"type\":\"summary\"}}\n";
+    try out.print(st.a, tail, .{f.with_match});
+    try put(st, out.items);
 }
 
 /// Joins the continued lines of the type table, one type per line.
@@ -1411,6 +1561,7 @@ pub fn rg(sh: *Shell, argv: []const Bytes) Error!u8 {
         if (o.quiet and st.status == 0) return 0;
         if (!flush(&st)) return 0;
     }
+    if (o.json) try jsonSummary(&st);
     _ = flush(&st);
     if (st.searched == 0 and !st.errored and o.paths.items.len == 0) {
         say(sh, "rg: No files were searched, which means ripgrep probably applied a " ++

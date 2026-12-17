@@ -136,9 +136,6 @@ utils/fd/basic/28 files
 utils/fd/basic/29 stdout
 utils/rg/basic/31 files
 utils/rg/basic/32 stdout
-utils/rg/basic/34 stdout
-utils/rg/basic/35 stdout
-utils/rg/basic/36 stdout
 utils/sed/fuzz/2 stdout
 utils/shell/fuzz/11 stdout
 utils/shell/fuzz/12 stdout,files
