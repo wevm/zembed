@@ -116,6 +116,28 @@ const max_nameref_depth = 8;
 /// The children a CHLD trap runs for at most, before the oldest merge as signals merge.
 const max_chld = 1024;
 
+/// The /etc/passwd of the Debian container the goldens were recorded in: base-passwd's
+/// users and the recording user, which `compgen -A user` lists in this order.
+pub const etc_passwd = "root:x:0:0:root:/root:/bin/bash\n" ++
+    "daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n" ++
+    "bin:x:2:2:bin:/bin:/usr/sbin/nologin\n" ++
+    "sys:x:3:3:sys:/dev:/usr/sbin/nologin\n" ++
+    "sync:x:4:65534:sync:/bin:/bin/sync\n" ++
+    "games:x:5:60:games:/usr/games:/usr/sbin/nologin\n" ++
+    "man:x:6:12:man:/var/cache/man:/usr/sbin/nologin\n" ++
+    "lp:x:7:7:lp:/var/spool/lpd:/usr/sbin/nologin\n" ++
+    "mail:x:8:8:mail:/var/mail:/usr/sbin/nologin\n" ++
+    "news:x:9:9:news:/var/spool/news:/usr/sbin/nologin\n" ++
+    "uucp:x:10:10:uucp:/var/spool/uucp:/usr/sbin/nologin\n" ++
+    "proxy:x:13:13:proxy:/bin:/usr/sbin/nologin\n" ++
+    "www-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\n" ++
+    "backup:x:34:34:backup:/var/backups:/usr/sbin/nologin\n" ++
+    "list:x:38:38:Mailing List Manager:/var/list:/usr/sbin/nologin\n" ++
+    "irc:x:39:39:ircd:/run/ircd:/usr/sbin/nologin\n" ++
+    "_apt:x:42:65534::/nonexistent:/usr/sbin/nologin\n" ++
+    "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n" ++
+    "spec:x:1000:1000::/home/spec:/bin/sh\n";
+
 /// The bytes a pipe holds before its writer receives SIGPIPE.
 const pipe_limit = 1 << 20;
 
@@ -1078,7 +1100,7 @@ pub const Shell = struct {
         const tree = sh.tree orelse return null;
         const full = sh.resolve(a, path) catch return null;
         const fixed = [_]Bytes{ "/", "/dev", "/dev/null", "/dev/full", "/tmp", "/usr", "/bin" };
-        const system = for (fixed ++ [_]Bytes{"/usr/bin"}) |p| {
+        const system = for (fixed ++ [_]Bytes{ "/usr/bin", "/etc", "/etc/passwd" }) |p| {
             if (std.mem.eql(u8, full, p)) break true;
         } else false;
         if (system or sh.systemUtility(full)) return sh.stat(a, full);
@@ -1134,7 +1156,7 @@ pub const Shell = struct {
         const tree = sh.tree orelse return null;
         const full = sh.resolve(a, path) catch return null;
         // The system directories exist outside the volume, as on the machine bash ran on.
-        const system = [_]Bytes{ "/", "/dev", "/tmp", "/usr", "/bin", "/usr/bin" };
+        const system = [_]Bytes{ "/", "/dev", "/tmp", "/usr", "/bin", "/usr/bin", "/etc" };
         for (system) |dir| if (std.mem.eql(u8, full, dir)) {
             const sticky: u32 = if (std.mem.eql(u8, dir, "/tmp")) 0o1777 else 0o755;
             const mode = files.mode_directory | sticky;
@@ -1142,6 +1164,9 @@ pub const Shell = struct {
         };
         // Each utility the shell provides is an executable file in /bin and /usr/bin.
         if (sh.systemUtility(full)) return .{ .meta = .{ .mode = 0o100755, .nlink = 1 } };
+        if (std.mem.eql(u8, full, "/etc/passwd")) {
+            return .{ .count = etc_passwd.len, .meta = .{ .mode = 0o100644, .nlink = 1 } };
+        }
         if (std.mem.eql(u8, full, "/dev/null") or std.mem.eql(u8, full, "/dev/full")) return .{};
         var reply = tree.apply(sh.access_(), .{ .op = .stat, .path = full }) catch return null;
         // The directory that stands for `/tmp` shows /tmp's sticky mode.
@@ -3788,6 +3813,7 @@ pub const Shell = struct {
         assert(sh.timeout_count <= max_timeouts);
         if (std.mem.eql(u8, path, "/dev/null")) return "";
         if (std.mem.startsWith(u8, path, "/proc/")) return procfs.read(sh, a, path);
+        if (std.mem.eql(u8, path, "/etc/passwd")) return etc_passwd;
         // An endless device reads as a little more than a pipe holds, which every bounded
         // reader stops within and which raises SIGPIPE in a writer whose reader stops.
         const random = std.mem.eql(u8, path, "/dev/urandom") or

@@ -895,6 +895,11 @@ fn actionItems(sh: *Shell, name: Bytes, word: Bytes) Error![]const Bytes {
     } else if (eql(u8, name, "command")) {
         try commands(sh, word, &out);
         return out.items;
+    } else if (eql(u8, name, "user")) {
+        // getpwent reads the users in the file's order, which bash keeps.
+        var lines = std.mem.tokenizeScalar(u8, interp.etc_passwd, '\n');
+        while (lines.next()) |line| try out.append(a, line[0..std.mem.findScalar(u8, line, ':').?]);
+        return out.items;
     }
     return sorted(out.items);
 }
