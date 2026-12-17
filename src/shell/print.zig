@@ -114,8 +114,7 @@ const Printer = struct {
 pub fn function(a: Allocator, name: Bytes, body: *const Command) Allocator.Error!Bytes {
     assert(name.len <= max_len);
     var p: Printer = .{ .a = a };
-    const plain = syntax.isName(name);
-    try p.text(if (plain) "" else "function ");
+    // bash prints a top-level function without the keyword, whatever its name.
     try p.text(name);
     try p.text(" () \n{ \n");
     p.indentation = 4;

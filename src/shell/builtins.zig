@@ -1234,7 +1234,10 @@ fn unset(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             continue;
         }
         // Plain unset falls back to a function, so a name that is no variable name is no error.
-        if (mode == 0 and !validUnsetName(name)) continue;
+        if (mode == 0 and !validUnsetName(name)) {
+            if (sh.env.functions.fetchRemove(name)) |e| sh.gpa.free(e.key);
+            continue;
+        }
         status |= try unsetVar(sh, name, mode == 'n');
         if (mode == 0 and sh.env.vars.get(name) == null) {
             if (sh.env.functions.fetchRemove(name)) |e| sh.gpa.free(e.key);
