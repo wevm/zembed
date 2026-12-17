@@ -102,7 +102,6 @@ brush/compat/compound_cmds/coproc/51 stdout
 brush/compat/compound_cmds/subshell/1 status,stdout
 brush/compat/errors/66 stdout
 brush/compat/extended_tests/11 stdout
-brush/compat/extended_tests/15 stdout
 brush/compat/functions/15 status,stdout
 brush/compat/here/31 stdout
 brush/compat/here/72 status,stdout

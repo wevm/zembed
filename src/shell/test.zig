@@ -139,10 +139,12 @@ fn optionSet(sh: *Shell, name: Bytes) bool {
     assert(sh.timeout_count <= interp.max_timeouts);
     const o = sh.env.options;
     inline for (.{
-        "errexit", "nounset", "xtrace", "pipefail",    "noglob",  "noclobber", "allexport",
-        "verbose", "noexec",  "posix",  "braceexpand", "hashall", "errtrace",  "functrace",
+        "errexit", "nounset", "xtrace",   "pipefail",    "noglob",     "noclobber", "allexport",
+        "verbose", "noexec",  "posix",    "braceexpand", "hashall",    "errtrace",  "functrace",
+        "keyword", "onecmd",  "physical", "notify",      "privileged", "monitor",   "histexpand",
+        "history", "emacs",   "vi",
     }) |field| if (eql(name, field)) return @field(o, field);
-    return false;
+    return eql(name, "interactive-comments");
 }
 
 fn isSet(sh: *Shell, raw: Bytes) Error!bool {
