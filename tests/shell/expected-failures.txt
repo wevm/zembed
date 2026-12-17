@@ -230,5 +230,4 @@ utils/shell/fuzz/12 stdout,files
 utils/sort/gen/4 stdout
 utils/tac/fuzz/0 stdout
 utils/tail/fuzz/0 stdout
-utils/tail/gen/4 stdout
 utils/tr/gen/0 stdout

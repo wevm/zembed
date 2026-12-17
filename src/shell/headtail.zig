@@ -187,11 +187,28 @@ fn short(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes, used: *bool) Error!?
     return null;
 }
 
+/// Whether tail's obsolete `-N` or `+N` stands where GNU's parse_obsolete_option takes it:
+/// alone, before one operand, or before `--` and at most one operand.
+fn obsoleteFits(argv: []const Bytes) bool {
+    assert(argv.len >= 2);
+    assert(argv[1].len >= 2);
+    if (argv.len == 2) return true;
+    const next = argv[2];
+    if (argv.len == 3 and !(next.len > 1 and next[0] == '-')) return true;
+    return argv.len <= 4 and std.mem.eql(u8, next, "--");
+}
+
 fn parse(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
     assert(argv.len > 0);
     assert(sh.frames.items.len <= interp.max_frames);
     var i: u32 = 1;
     if (argv.len > 1 and old(o, argv[1])) i = 2;
+    if (i == 2 and o.tail and !obsoleteFits(argv)) {
+        // GNU tail reads `-N` as a digit option past the obsolete form's argument count.
+        const digit = argv[1][1];
+        try sh.print(2, "tail: option used in invalid context -- {c}\n", .{digit});
+        return 1;
+    }
     var done = false;
     while (i < argv.len) : (i += 1) {
         const arg = argv[i];
