@@ -854,6 +854,24 @@ fn topSplit(arg: Bytes, sep: u8) ?u32 {
     return null;
 }
 
+/// The `:` that ends a substring's offset, past each `:` that closes a `?` of a conditional
+/// expression in it, as bash's skiparith reads `${s: a ? b : c : 1}`.
+fn sliceSplit(arg: Bytes) ?u32 {
+    assert(arg.len <= max_len);
+    var pending: u32 = 0;
+    var j: u32 = 0;
+    while (j < arg.len) {
+        if (arg[j] == '?') pending += 1;
+        if (arg[j] == ':') {
+            if (pending == 0) return j;
+            pending -= 1;
+        }
+        j = syntax.skipOne(arg, j, false) catch return null;
+    }
+    assert(j >= arg.len);
+    return null;
+}
+
 fn parseSpec(inner: Bytes) ?Spec {
     assert(inner.len <= max_len);
     var s: Spec = .{ .name = "", .text = inner };
@@ -919,7 +937,7 @@ fn operator(spec: Spec, rest: Bytes) ?Spec {
     } else if (std.mem.eql(u8, s.op, ":")) {
         // bash refuses `${s:}`, a substring with no offset at all.
         if (s.arg.len == 0) return null;
-        if (topSplit(s.arg, ':')) |colon| {
+        if (sliceSplit(s.arg)) |colon| {
             s.arg2 = s.arg[colon + 1 ..];
             s.arg = s.arg[0..colon];
         }

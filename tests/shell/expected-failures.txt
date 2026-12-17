@@ -1,5 +1,4 @@
 oils/alias/24 status,stdout
-oils/arith-context/6 status,stdout
 oils/array/5 status,stdout
 oils/background/13 stdout
 oils/builtin-bash/0 stdout
