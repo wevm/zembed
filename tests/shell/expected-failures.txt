@@ -38,9 +38,7 @@ oils/posix/10 stdout
 oils/prompt/0 files
 oils/redirect/27 stdout,files
 oils/sh-options/9 stdout
-oils/sh-usage/15 stdout
 oils/sh-usage/16 stdout,files
-oils/var-op-patsub/19 stdout
 oils/var-op-patsub/23 stdout
 oils/var-sub/1 stdout
 oils/vars-special/4 stdout

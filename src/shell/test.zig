@@ -502,7 +502,10 @@ fn binaryCond(
         assert(trace.items.len > 0);
         const q = try a.alloc(bool, f.bytes.items.len);
         for (f.flags.items, q) |flag, *b| b.* = flag & expand.quoted != 0;
-        const pat = try glob.compile(a, f.bytes.items, q, true);
+        const pat = try glob.compileIn(a, f.bytes.items, q, .{
+            .extglob = true,
+            .bytes = expand.globMode(sh).bytes,
+        });
         const hit = try glob.matches(a, pat, l, sh.env.options.nocasematch);
         return if (eql(op, "!=")) !hit else hit;
     }

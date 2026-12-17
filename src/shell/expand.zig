@@ -1232,20 +1232,22 @@ fn simpleOp(e: *Expander, spec: Spec, v: Val, key: ?Bytes) Error!Val {
     return mapList(e, v, transform, letter);
 }
 
-/// Counts the UTF-8 characters of `s`, each invalid byte as one.
-/// Whether LC_ALL, LC_CTYPE or LANG, the first one set and not empty, names the C or POSIX
-/// locale, where bash counts bytes instead of UTF-8 characters.
+/// Whether LC_ALL, LC_CTYPE or LANG, the first one set and not empty, names a locale that is
+/// not UTF-8, where bash reads bytes instead of UTF-8 characters. With none set the locale
+/// is C.
 fn byteLocale(sh: *Shell) bool {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     for ([_]Bytes{ "LC_ALL", "LC_CTYPE", "LANG" }) |name| {
         const v = sh.scalar(name) orelse continue;
         if (v.len == 0) continue;
-        return std.mem.eql(u8, v, "C") or std.mem.eql(u8, v, "POSIX");
+        return std.ascii.findIgnoreCase(v, "utf-8") == null and
+            std.ascii.findIgnoreCase(v, "utf8") == null;
     }
-    return false;
+    return true;
 }
 
+/// Counts the UTF-8 characters of `s`, each invalid byte as one.
 pub fn chars(s: Bytes) u32 {
     assert(s.len <= max_len);
     var n: u32 = 0;
@@ -1375,7 +1377,7 @@ fn compiled(e: *Expander, index: u32) Error!glob.Pattern {
     const f = try bld(e, index).joined(e.a);
     const q = try e.a.alloc(bool, f.bytes.items.len);
     for (f.flags.items, q) |flag, *b| b.* = flag & quoted != 0;
-    return glob.compile(e.a, f.bytes.items, q, e.sh.env.options.extglob);
+    return glob.compileIn(e.a, f.bytes.items, q, globMode(e.sh));
 }
 
 fn finishPattern(e: *Expander, index: u32) Error!void {
@@ -2033,7 +2035,7 @@ fn pathMatch(e: *Expander, spec: Bytes, path: Bytes) Error!bool {
     var ni = std.mem.splitScalar(u8, path, '/');
     while (pi.next()) |p| {
         const n = ni.next() orelse return false;
-        const pat = try glob.compile(e.a, p, null, opts.extglob);
+        const pat = try glob.compileIn(e.a, p, null, globMode(e.sh));
         if (!try glob.matches(e.a, pat, n, opts.nocaseglob)) return false;
     }
     return true;
@@ -2115,7 +2117,7 @@ fn matchDir(
     const a = e.a;
     const opts = e.sh.env.options;
     var o: std.ArrayList(Bytes) = .empty;
-    const pat = try glob.compile(a, comp, q, opts.extglob);
+    const pat = try glob.compileIn(a, comp, q, globMode(e.sh));
     const dot = comp[0] == '.' and !q[0];
     // With globskipdots off, a pattern that starts with a dot also matches `.` and `..`.
     const dots: []const Bytes = if (dot and !opts.globskipdots) &.{ ".", ".." } else &.{};
@@ -2266,5 +2268,12 @@ pub fn pattern(sh: *Shell, a: Allocator, subs: []const interp.Sub, raw: Bytes) E
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     const f = try field(sh, a, subs, raw, .{ .mode = .pattern });
-    return glob.compile(a, f.bytes.items, try quotedOf(a, f), sh.env.options.extglob);
+    return glob.compileIn(a, f.bytes.items, try quotedOf(a, f), globMode(sh));
+}
+
+/// How the shell's patterns read their text: `extglob`, and bytes outside a UTF-8 locale.
+pub fn globMode(sh: *Shell) glob.Mode {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
+    return .{ .extglob = sh.env.options.extglob, .bytes = byteLocale(sh) };
 }

@@ -18,9 +18,11 @@ pub const Error = error{ OutOfMemory, Limit };
 /// One decoded character: a code point, or 0x110000 plus an invalid byte.
 const Char = u32;
 
-fn decode(s: Bytes, i: u32) struct { c: Char, len: u32 } {
+/// Decodes the character at `i`. In a byte locale each byte is one character.
+fn decode(s: Bytes, i: u32, bytes: bool) struct { c: Char, len: u32 } {
     assert(s.len <= max_len);
     assert(i < s.len);
+    if (bytes and s[i] >= 0x80) return .{ .c = 0x110000 + @as(Char, s[i]), .len = 1 };
     const n = std.unicode.utf8ByteSequenceLength(s[i]) catch return .{
         .c = 0x110000 + @as(Char, s[i]),
         .len = 1,
@@ -53,6 +55,16 @@ pub const Pattern = struct {
     start: u32,
     /// The pattern has no special characters: it matches only `text`.
     literal: ?Bytes,
+    /// Characters are bytes, as in the C locale, instead of UTF-8 sequences.
+    bytes: bool = false,
+};
+
+/// How a pattern reads its text.
+pub const Mode = struct {
+    /// The `extglob` forms are special.
+    extglob: bool = false,
+    /// Characters are bytes, as in the C locale.
+    bytes: bool = false,
 };
 
 /// Reports whether the pattern has an unquoted special character.
@@ -87,7 +99,7 @@ fn tokenize(
     arena: Allocator,
     text: Bytes,
     quoted: ?[]const bool,
-    extglob: bool,
+    mode: Mode,
     classes: *std.ArrayList(Class),
 ) Error![]Tok {
     assert(text.len <= max_len);
@@ -98,14 +110,14 @@ fn tokenize(
         const q = quoted != null and quoted.?[i];
         const c = text[i];
         if (!q and c == '\\' and i + 1 < text.len) {
-            const d = decode(text, i + 1);
+            const d = decode(text, i + 1, mode.bytes);
             try out.append(arena, .{ .char = d.c });
             assert(out.items.len > 0);
             assert(out.items.len > 0);
             i += 1 + d.len;
             continue;
         }
-        if (!q and extglob and i + 1 < text.len and text[i + 1] == '(' and std.mem.findScalar(
+        if (!q and mode.extglob and i + 1 < text.len and text[i + 1] == '(' and std.mem.findScalar(
             u8,
             "?*+@!",
             c,
@@ -127,14 +139,14 @@ fn tokenize(
             continue;
         }
         if (!q and c == '[') {
-            if (try bracket(arena, text, quoted, i)) |b| {
+            if (try bracket(arena, text, quoted, i, mode.bytes)) |b| {
                 try classes.append(arena, b.class);
                 try out.append(arena, .{ .class = @intCast(classes.items.len - 1) });
                 i = b.end;
                 continue;
             }
         }
-        const d = decode(text, i);
+        const d = decode(text, i, mode.bytes);
         try out.append(arena, .{ .char = d.c });
         i += d.len;
     }
@@ -153,6 +165,7 @@ fn bracket(
     text: Bytes,
     quoted: ?[]const bool,
     start: u32,
+    bytes: bool,
 ) Error!?struct { class: Class, end: u32 } {
     assert(text.len <= max_len);
     var i = start + 1;
@@ -184,7 +197,7 @@ fn bracket(
         }
         var lo_at = i;
         if (!q and text[i] == '\\' and i + 1 < text.len) lo_at = i + 1;
-        const lo = decode(text, lo_at);
+        const lo = decode(text, lo_at, bytes);
         i = lo_at + lo.len;
         var hi = lo.c;
         // A quoted `-` stands for itself, so `[C\-D]` holds three characters.
@@ -192,7 +205,7 @@ fn bracket(
         if (i + 1 < text.len and text[i] == '-' and text[i + 1] != ']' and !dash_quoted) {
             var hi_at = i + 1;
             if (text[hi_at] == '\\' and hi_at + 1 < text.len) hi_at += 1;
-            const h = decode(text, hi_at);
+            const h = decode(text, hi_at, bytes);
             hi = h.c;
             i = hi_at + h.len;
         }
@@ -300,13 +313,21 @@ const Frag = struct { start: u32, outs: std.ArrayList(u32) };
 /// Compiles a pattern. `quoted` marks characters that match only themselves.
 pub fn compile(arena: Allocator, text: Bytes, quoted: ?[]const bool, extglob: bool) Error!Pattern {
     assert(text.len <= max_len);
+    assert(quoted == null or quoted.?.len <= max_len);
+    return compileIn(arena, text, quoted, .{ .extglob = extglob });
+}
+
+/// Compiles a pattern that reads its text as `mode` says.
+pub fn compileIn(arena: Allocator, text: Bytes, quoted: ?[]const bool, mode: Mode) Error!Pattern {
+    assert(text.len <= max_len);
+    const extglob = mode.extglob;
     if (!special(text, quoted, extglob) and std.mem.findScalar(u8, text, '\\') == null) {
         return .{ .states = &.{}, .classes = &.{}, .start = 0, .literal = text };
     }
     var classes: std.ArrayList(Class) = .empty;
     // An extended group that does not close leaves the pattern's characters plain.
-    const toks = tokenize(arena, text, quoted, extglob, &classes) catch |e| switch (e) {
-        error.Limit => try tokenize(arena, text, quoted, false, &classes),
+    const toks = tokenize(arena, text, quoted, mode, &classes) catch |e| switch (e) {
+        error.Limit => try tokenize(arena, text, quoted, .{ .bytes = mode.bytes }, &classes),
         else => return e,
     };
     const post = try postfix(arena, toks);
@@ -324,6 +345,7 @@ pub fn compile(arena: Allocator, text: Bytes, quoted: ?[]const bool, extglob: bo
         .classes = classes.items,
         .start = whole.start,
         .literal = null,
+        .bytes = mode.bytes,
     };
 }
 
@@ -518,7 +540,7 @@ const Run = struct {
             );
             if (i >= r.s.len) break;
             assert(i < r.s.len);
-            i += decode(r.s, i).len;
+            i += decode(r.s, i, r.p.bytes).len;
         }
     }
 
@@ -559,7 +581,7 @@ const Run = struct {
             try r.joinLater(&cur, pos, ends);
             if (pos >= r.s.len) break;
             if (cur.list.items.len == 0 and r.later.items.len == 0) break;
-            const d = decode(r.s, pos);
+            const d = decode(r.s, pos, r.p.bytes);
             nxt.reset();
             const npos = pos + d.len;
             for (cur.list.items) |id| if (r.accepts(id, d.c)) try r.close(
