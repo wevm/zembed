@@ -1958,6 +1958,12 @@ fn declare(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         return 2;
     }
     if (eql(name, "export")) if (try exportOptions(sh, argv)) |status| return status;
+    // bash refuses `local` outside a function before it reads the options.
+    const in_func = sh.inFunction();
+    if (eql(name, "local") and !in_func) {
+        fail(sh, name, "can only be used in a function", .{});
+        return 1;
+    }
     const start = parseAttrs(sh, name, argv[1..], &at) orelse {
         sh.usage("{s}: usage: {s}", .{ name, declareUsage(name) });
         return 2;
@@ -1971,11 +1977,6 @@ fn declare(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     }
     const args = argv[1 + start ..];
     assert(args.len <= argv.len);
-    const in_func = sh.inFunction();
-    if (eql(name, "local") and !in_func) {
-        fail(sh, name, "can only be used in a function", .{});
-        return 1;
-    }
     const local = (eql(name, "local") and !at.global) or ((eql(
         name,
         "declare",
