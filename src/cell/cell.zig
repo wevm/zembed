@@ -1226,6 +1226,12 @@ pub const Cell = struct {
         assert(engine.extra_roots[1] != .undefined);
         if (value == .undefined) return null;
         const f = cell.zcMethod("result") orelse return cell.fail(.memory);
+        // The finished run cannot pause, so its value spends the overdraft past the slice, as a
+        // match does. A sliced run then spends what an unsliced one does.
+        const allowed = cell.left();
+        engine.fuel = allowed;
+        engine.fuel_overdraft = 0;
+        assert(cell.left() == allowed);
         return switch (js.call(engine, f, engine.extra_roots[1], &.{value})) {
             .value => null,
             .threw => |e| cell.failWith(e),
