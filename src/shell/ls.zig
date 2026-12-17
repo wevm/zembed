@@ -233,6 +233,8 @@ fn run(sh: *Shell, o: *const Options, names: []const Bytes) Error!u8 {
     var dirs: std.ArrayList(Item) = .empty;
     for (names) |name| {
         const item = (try operand(sh, o, name)) orelse {
+            // A removed working directory still opens as an empty one.
+            if (std.mem.eql(u8, name, ".")) continue;
             try sh.print(2, "ls: cannot access '{s}': No such file or directory\n", .{name});
             status = 2;
             continue;

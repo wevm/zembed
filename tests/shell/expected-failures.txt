@@ -94,7 +94,6 @@ brush/compat/signals/40 stdout
 brush/compat/signals/49 status,stdout,files
 brush/compat/signals/50 status,stdout,files
 brush/compat/signals/51 status,stdout,files
-brush/compat/simple_commands/5 status
 brush/compat/special_parameters/8 status,stdout
 brush/compat/special_parameters/34 stdout
 brush/compat/well_known_vars/1 stdout
