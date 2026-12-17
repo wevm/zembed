@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8022/8246 (97.2%). Stderr also matches in 7684.
+Matches bash 5.3: 8028/8246 (97.3%). Stderr also matches in 7690.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,7 +8,7 @@ Matches bash 5.3: 8022/8246 (97.2%). Stderr also matches in 7684.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2648 | 2732 | 96.9% | 2487 |
+| oils | 2654 | 2732 | 97.1% | 2493 |
 | brush | 3531 | 3645 | 96.8% | 3394 |
 | agent | 733 | 736 | 99.5% | 731 |
 | utils | 1110 | 1133 | 97.9% | 1072 |
@@ -17,7 +17,7 @@ Matches bash 5.3: 8022/8246 (97.2%). Stderr also matches in 7684.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6760 | 6937 | 97.4% | 6506 |
+| language | 6766 | 6937 | 97.5% | 6512 |
 | process | 317 | 347 | 91.3% | 301 |
 | interactive | 508 | 524 | 96.9% | 445 |
 | filesystem | 273 | 274 | 99.6% | 268 |
@@ -68,7 +68,6 @@ Matches bash 5.3: 8022/8246 (97.2%). Stderr also matches in 7684.
 | brush/compat/redirection | 46 | 48 | 95.8% | 43 |
 | brush/compat/special_parameters | 37 | 39 | 94.8% | 37 |
 | brush/compat/well_known_vars | 28 | 30 | 93.3% | 28 |
-| oils/arg-parse | 1 | 3 | 33.3% | 1 |
 | oils/arith-context | 14 | 16 | 87.5% | 14 |
 | oils/array | 76 | 78 | 97.4% | 70 |
 | oils/array-literal | 17 | 19 | 89.4% | 16 |
@@ -120,6 +119,7 @@ Matches bash 5.3: 8022/8246 (97.2%). Stderr also matches in 7684.
 | brush/compat/simple_commands | 9 | 10 | 90.0% | 9 |
 | brush/compat/status | 11 | 12 | 91.6% | 9 |
 | oils/alias | 47 | 48 | 97.9% | 43 |
+| oils/arg-parse | 2 | 3 | 66.6% | 2 |
 | oils/array-assign | 10 | 11 | 90.9% | 10 |
 | oils/array-assoc | 41 | 42 | 97.6% | 41 |
 | oils/array-sparse | 39 | 40 | 97.5% | 33 |
@@ -135,17 +135,12 @@ Matches bash 5.3: 8022/8246 (97.2%). Stderr also matches in 7684.
 | oils/builtin-vars | 40 | 41 | 97.5% | 40 |
 | oils/command_ | 15 | 16 | 93.7% | 15 |
 | oils/divergence | 3 | 4 | 75.0% | 3 |
-| oils/extglob-match | 28 | 29 | 96.5% | 28 |
 | oils/for-expr | 8 | 9 | 88.8% | 8 |
 | oils/introspect | 12 | 13 | 92.3% | 12 |
-| oils/loop | 28 | 29 | 96.5% | 28 |
 | oils/parse-errors | 26 | 27 | 96.2% | 22 |
 | oils/posix | 13 | 14 | 92.8% | 13 |
 | oils/prompt | 32 | 33 | 96.9% | 30 |
-| oils/tilde | 13 | 14 | 92.8% | 13 |
 | oils/toysh-posix | 22 | 23 | 95.6% | 22 |
-| oils/var-op-len | 8 | 9 | 88.8% | 8 |
-| oils/var-op-slice | 21 | 22 | 95.4% | 21 |
 | oils/var-sub | 5 | 6 | 83.3% | 4 |
 | utils/awk/fuzz | 1 | 2 | 50.0% | 0 |
 | utils/base64/basic | 15 | 16 | 93.7% | 14 |
@@ -287,6 +282,7 @@ Matches bash 5.3: 8022/8246 (97.2%). Stderr also matches in 7684.
 | oils/exit-status | 11 | 11 | 100.0% | 11 |
 | oils/explore-parsing | 5 | 5 | 100.0% | 4 |
 | oils/extglob-files | 23 | 23 | 100.0% | 23 |
+| oils/extglob-match | 29 | 29 | 100.0% | 29 |
 | oils/fatal-errors | 5 | 5 | 100.0% | 5 |
 | oils/glob-bash | 8 | 8 | 100.0% | 8 |
 | oils/globignore | 18 | 18 | 100.0% | 18 |
@@ -296,6 +292,7 @@ Matches bash 5.3: 8022/8246 (97.2%). Stderr also matches in 7684.
 | oils/if_ | 5 | 5 | 100.0% | 5 |
 | oils/known-differences | 2 | 2 | 100.0% | 2 |
 | oils/let | 2 | 2 | 100.0% | 2 |
+| oils/loop | 29 | 29 | 100.0% | 29 |
 | oils/nix-idioms | 6 | 6 | 100.0% | 6 |
 | oils/nocasematch-match | 6 | 6 | 100.0% | 6 |
 | oils/nul-bytes | 16 | 16 | 100.0% | 16 |
@@ -311,10 +308,13 @@ Matches bash 5.3: 8022/8246 (97.2%). Stderr also matches in 7684.
 | oils/smoke | 18 | 18 | 100.0% | 18 |
 | oils/subshell | 2 | 2 | 100.0% | 2 |
 | oils/temp-binding | 4 | 4 | 100.0% | 4 |
+| oils/tilde | 14 | 14 | 100.0% | 14 |
 | oils/toysh | 8 | 8 | 100.0% | 8 |
 | oils/type-compat | 7 | 7 | 100.0% | 7 |
 | oils/unicode | 7 | 7 | 100.0% | 7 |
 | oils/var-num | 7 | 7 | 100.0% | 6 |
+| oils/var-op-len | 9 | 9 | 100.0% | 9 |
+| oils/var-op-slice | 22 | 22 | 100.0% | 22 |
 | oils/var-op-strip | 29 | 29 | 100.0% | 29 |
 | oils/var-op-test | 37 | 37 | 100.0% | 36 |
 | oils/var-sub-quote | 41 | 41 | 100.0% | 40 |

@@ -1629,7 +1629,12 @@ pub const Parser = struct {
                 b.coproc = null;
                 return null;
             }
-            const end = try condEnd(src, i, regex);
+            // The right side of `==`, `=` or `!=` is a pattern, whose `!(` is a word.
+            const n = out.items.len;
+            const last: Bytes = if (n > 0) out.items[n - 1].word.raw else "";
+            const pattern = std.mem.eql(u8, last, "==") or std.mem.eql(u8, last, "=") or
+                std.mem.eql(u8, last, "!=");
+            const end = try condEnd(src, i, regex, lex.extglob or pattern);
             const op = for ([_]Bytes{ "&&", "||", "(", ")", "!" }) |o| {
                 if (std.mem.eql(u8, src[i..end], o)) break true;
             } else false;
@@ -1721,8 +1726,12 @@ fn badCond(tokens: []const CondToken, breaks: []const bool, closing_break: bool)
 
 /// Returns the end of one token inside `[[ ]]`. After `=~`, parentheses and `|` belong to
 /// the regular expression until a blank at depth zero.
-fn condEnd(src: Bytes, start: u32, regex: bool) Error!u32 {
+fn condEnd(src: Bytes, start: u32, regex: bool, extglob: bool) Error!u32 {
     assert(src.len <= max_len);
+    // Without extglob, `!(` at a token's start reads as negation before a group, where the
+    // other extended patterns stay words, as bash 5.3's cond lexer reads them.
+    const bang = start + 1 < src.len and src[start] == '!' and src[start + 1] == '(';
+    if (!regex and !extglob and bang) return start + 1;
     if (std.mem.startsWith(
         u8,
         src[start..],
