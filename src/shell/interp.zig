@@ -912,7 +912,10 @@ pub const Shell = struct {
             return .{ .whole = true, .meta = .{ .mode = mode, .nlink = 2 } };
         };
         if (std.mem.eql(u8, full, "/dev/null") or std.mem.eql(u8, full, "/dev/full")) return .{};
-        return tree.apply(sh.access_(), .{ .op = .stat, .path = full }) catch null;
+        var reply = tree.apply(sh.access_(), .{ .op = .stat, .path = full }) catch return null;
+        // The directory that stands for `/tmp` shows /tmp's sticky mode.
+        if (sh.tmp.len > 0 and std.mem.eql(u8, full, sh.tmp)) reply.meta.mode |= 0o1777;
+        return reply;
     }
 
     pub fn exists(sh: *Shell, a: Allocator, path: Bytes) bool {

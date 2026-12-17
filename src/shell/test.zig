@@ -49,8 +49,8 @@ pub fn isBinary(op: Bytes) bool {
     return binary_ops.has(op);
 }
 
-/// Evaluates a unary file or string test.
-pub fn unary(sh: *Shell, op: Bytes, arg: Bytes) Error!bool {
+/// Evaluates a unary file or string test for the command `name`, which messages carry.
+pub fn unary(sh: *Shell, name: Bytes, op: Bytes, arg: Bytes) Error!bool {
     assert(sh.frames.items.len <= interp.max_frames);
     const a = sh.alloc();
     assert(op.len == 2);
@@ -63,7 +63,14 @@ pub fn unary(sh: *Shell, op: Bytes, arg: Bytes) Error!bool {
             const v = sh.env.vars.get(arg) orelse return false;
             return v.attrs.nameref and !v.attrs.unset;
         },
-        't' => return false,
+        't' => {
+            // No descriptor is a terminal, and the operand must name one (test.c).
+            _ = std.fmt.parseInt(i64, std.mem.trim(u8, arg, " \t\n"), 10) catch {
+                sh.report("{s}: {s}: integer expected", .{ name, arg });
+                return error.Bad;
+            };
+            return false;
+        },
         else => {},
     }
     // A file test of the empty string names no file.
@@ -248,7 +255,7 @@ fn posix2(sh: *Shell, name: Bytes, first: Bytes, second: Bytes) Error!bool {
     assert(first.len <= max_len);
     assert(second.len <= max_len);
     if (eql(first, "!")) return second.len == 0;
-    if (isUnary(first)) return unary(sh, first, second);
+    if (isUnary(first)) return unary(sh, name, first, second);
     sh.report("{s}: {s}: unary operator expected", .{ name, first });
     return error.Bad;
 }
@@ -366,7 +373,7 @@ fn general(sh: *Shell, name: Bytes, args: []const Bytes) Error!bool {
             try m.value(try binary(sh, args[i + 1], arg, args[i + 2], name));
             i += 3;
         } else if (rest >= 2 and isUnary(arg)) {
-            try m.value(try unary(sh, arg, args[i + 1]));
+            try m.value(try unary(sh, name, arg, args[i + 1]));
             i += 2;
         } else {
             if (rest >= 2 and !eql(
@@ -433,7 +440,7 @@ pub fn condition(sh: *Shell, subs: []const interp.Sub, tokens: []const syntax.Co
         if (operand and isUnary(raw)) {
             const arg = try expand.string(sh, a, subs, tokens[i + 1].word.raw, .{});
             try trace.appendSlice(a, &.{ raw, arg });
-            try m.value(unary(sh, raw, arg) catch return 2);
+            try m.value(unary(sh, "[[", raw, arg) catch return 2);
             i += 2;
         } else if (rest >= 3 and !tokens[i + 1].op and isBinary(tokens[i + 1].word.raw)) {
             const op = tokens[i + 1].word.raw;

@@ -19,8 +19,6 @@ oils/brace-expansion/14 stdout
 oils/bugs/19 stdout,files
 oils/bugs/21 stdout,files
 oils/builtin-bash/0 stdout
-oils/builtin-bracket/27 stdout
-oils/builtin-bracket/30 stdout
 oils/builtin-bracket/31 files
 oils/builtin-cd/23 stdout
 oils/builtin-completion/25 status,stdout
