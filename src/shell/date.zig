@@ -559,10 +559,12 @@ fn parseString(a: Allocator, input: Bytes, p: *Parsed) Error!bool {
         if (calendar(p, w)) continue;
         if (std.mem.indexOfScalar(u8, w, ':') != null or isMeridian(lw)) {
             if (!clockTime(p, w)) return false;
-            if (next.len > 0) if (numericZone(next)) |off| {
+            if (meridianWord(p, next)) {
+                i += 1;
+            } else if (numericZone(next)) |off| {
                 p.off = off;
                 i += 1;
-            };
+            }
             continue;
         }
         if (zone_names.get(w)) |off| {
@@ -604,6 +606,17 @@ fn parseString(a: Allocator, input: Bytes, p: *Parsed) Error!bool {
         }
         return false;
     }
+    return true;
+}
+
+/// Applies a meridian that follows the time as its own word, as in `12:00 AM`.
+fn meridianWord(p: *Parsed, word: Bytes) bool {
+    assert(word.len <= max_len);
+    if (!eql(word, "am") and !eql(word, "pm")) return false;
+    const h = p.hour orelse return false;
+    if (h > 12) return false;
+    assert(h <= 12);
+    p.hour = @mod(h, 12) + @as(i64, if (word[0] == 'p') 12 else 0);
     return true;
 }
 
