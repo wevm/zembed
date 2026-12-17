@@ -514,6 +514,8 @@ jobs:
       - name: Run Uphill
         uses: wevm/uphill@v0.0.14
         env:
+          # The Rust pack runs `cargo doc`, which needs no core library (bindings/rust/build.rs).
+          DOCS_RS: '1'
           # Both revisions run the same workloads and Node host against their own engines.
           METRIC_DRIVER: ${{ runner.temp }}/programs/${{ github.sha }}/bin/cell-metrics
           METRIC_SAMPLES: ${{ runner.temp }}/samples

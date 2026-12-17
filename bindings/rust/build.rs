@@ -12,14 +12,19 @@ fn main() -> io::Result<()> {
         let root = std::fs::canonicalize("../..")?;
         return writeln!(io::stdout(), "cargo:root={}", root.display());
     }
-    // Clippy checks without linking, so it needs no core library, which takes about 2.5
-    // minutes to build on two cores. A later build without Clippy reruns this script.
-    writeln!(
-        io::stdout(),
-        "cargo:rerun-if-env-changed=RUSTC_WORKSPACE_WRAPPER"
-    )?;
+    // Clippy and rustdoc link nothing, so they need no core library, which takes about 2.5
+    // minutes to build on two cores. Cargo runs this script for `cargo doc` too and cannot
+    // name the command, so a docs-only run sets `DOCS_RS`, as docs.rs does. A later build
+    // without either reruns this script.
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "cargo:rerun-if-env-changed=RUSTC_WORKSPACE_WRAPPER")?;
+    writeln!(stdout, "cargo:rerun-if-env-changed=DOCS_RS")?;
+    drop(stdout);
     let wrapper = env::var_os("RUSTC_WORKSPACE_WRAPPER").map(PathBuf::from);
     if wrapper.is_some_and(|w| w.file_stem().is_some_and(|stem| stem == "clippy-driver")) {
+        return Ok(());
+    }
+    if env::var_os("DOCS_RS").is_some() {
         return Ok(());
     }
     let mut zig = Command::new("zig");
