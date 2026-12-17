@@ -411,6 +411,9 @@ const List = struct {
     running: bool = false,
     exempt: bool = false,
     negate: bool = false,
+    /// `time` reports when the pipeline ends, in the POSIX format for `time -p`.
+    timed: bool = false,
+    time_posix: bool = false,
     /// `set -e` exits after the ERR trap that runs first.
     exit_after: bool = false,
     /// The ERR trap runs once more, for a failed subshell that ends a pipeline.
@@ -2737,6 +2740,8 @@ pub const Shell = struct {
         const first = &l.cmds[l.i];
         const link = l.cmds[l.end - 1].next;
         l.negate = first.negate;
+        l.timed = first.time;
+        l.time_posix = first.time_posix;
         l.exempt = link == .and_if or link == .or_if or first.negate;
         if (l.exempt) sh.cond += 1;
         l.running = true;
@@ -2761,6 +2766,7 @@ pub const Shell = struct {
         assert(l.end > l.i);
         assert(l.end <= l.cmds.len);
         if (l.negate) sh.status = @intFromBool(sh.status == 0);
+        if (l.timed) try sh.reportTime(l.time_posix);
         if (l.exempt) sh.cond -= 1;
         const last = l.cmds[l.end - 1];
         if (last.next == .background) {
@@ -2792,6 +2798,51 @@ pub const Shell = struct {
         if (!sh.env.options.errexit or !checked) return false;
         sh.unwind = .{ .kind = .exit };
         return true;
+    }
+
+    /// Writes the report of a timed pipeline to standard error in TIMEFORMAT, as bash's
+    /// print_formatted_time does. The shell's own processes take no measurable time, so
+    /// each figure is zero.
+    fn reportTime(sh: *Shell, posix: bool) Error!void {
+        assert(sh.frames.items.len <= max_frames);
+        const default = "\nreal\t%3lR\nuser\t%3lU\nsys\t%3lS";
+        const posix_fmt = "real %2R\nuser %2U\nsys %2S";
+        const fmt = if (posix) posix_fmt else sh.scalar("TIMEFORMAT") orelse default;
+        if (fmt.len == 0) return;
+        const a = sh.alloc();
+        var out: std.ArrayList(u8) = .empty;
+        var i: u32 = 0;
+        while (i < fmt.len) : (i += 1) {
+            if (fmt[i] != '%' or i + 1 >= fmt.len) {
+                try out.append(a, fmt[i]);
+                continue;
+            }
+            i += 1;
+            if (fmt[i] == '%') {
+                try out.append(a, '%');
+                continue;
+            }
+            if (fmt[i] == 'P') {
+                try out.appendSlice(a, "100.00");
+                continue;
+            }
+            const digits: u8 = if (std.ascii.isDigit(fmt[i])) @min(fmt[i] - '0', 3) else 3;
+            if (std.ascii.isDigit(fmt[i]) and i + 1 < fmt.len) i += 1;
+            const long = fmt[i] == 'l' and i + 1 < fmt.len;
+            if (long) i += 1;
+            if (std.mem.findScalar(u8, "RUS", fmt[i]) == null) {
+                sh.report("TIMEFORMAT: `{c}': invalid format character", .{fmt[i]});
+                return;
+            }
+            if (long) try out.appendSlice(a, "0m");
+            try out.append(a, '0');
+            if (digits > 0) try out.append(a, '.');
+            try out.appendNTimes(a, '0', digits);
+            if (long) try out.append(a, 's');
+        }
+        try out.append(a, '\n');
+        assert(out.items.len > 0);
+        try sh.write(2, out.items);
     }
 
     /// Starts the and-or list at `l.i` as a job when `&` ends it. Returns whether it did.

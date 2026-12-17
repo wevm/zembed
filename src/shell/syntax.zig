@@ -83,6 +83,8 @@ pub const Command = struct {
     negate: bool = false,
     /// `time` before the pipeline this command starts.
     time: bool = false,
+    /// `time -p`, which reports in the POSIX format.
+    time_posix: bool = false,
     /// The name of the coprocess this command runs as, after `coproc`.
     coproc: ?Bytes = null,
     line: u32,
@@ -855,6 +857,7 @@ const Block = struct {
     need: bool = false,
     negate: bool = false,
     time: bool = false,
+    time_posix: bool = false,
     coproc: ?Bytes = null,
     clauses: std.ArrayList(Clause) = .empty,
     cond: []const Command = &.{},
@@ -1051,10 +1054,12 @@ pub const Parser = struct {
             .line = line,
             .negate = b.negate,
             .time = b.time,
+            .time_posix = b.time_posix,
             .coproc = b.coproc,
         };
         b.negate = false;
         b.time = false;
+        b.time_posix = false;
         b.coproc = null;
     }
 
@@ -1126,6 +1131,16 @@ pub const Parser = struct {
         assert(p.lex.i <= p.lex.src.len);
         const b = p.top();
         assert(b.pending == null);
+        // `time` with no pipeline times a null command, as bash's parser allows.
+        const ends = switch (tok.tag) {
+            .newline, .eof, .semi, .amp, .and_if, .or_if => true,
+            else => false,
+        };
+        if (b.time and ends and !b.building) {
+            b.building = true;
+            try p.finishSimple(b);
+            return p.after(tok);
+        }
         switch (tok.tag) {
             .newline => {
                 if (b.kind == .root and !b.need) return try b.list.toOwnedSlice(p.arena);
@@ -1175,6 +1190,10 @@ pub const Parser = struct {
         }
         if (std.mem.eql(u8, t, "time")) {
             b.time = true;
+            return null;
+        }
+        if (std.mem.eql(u8, t, "-p") and b.time and !b.time_posix and !b.building) {
+            b.time_posix = true;
             return null;
         }
         if (std.mem.eql(u8, t, "coproc") and b.coproc == null) {
@@ -1385,10 +1404,12 @@ pub const Parser = struct {
             .line = line,
             .negate = parent.negate,
             .time = parent.time,
+            .time_posix = parent.time_posix,
             .coproc = parent.coproc,
         };
         parent.negate = false;
         parent.time = false;
+        parent.time_posix = false;
         parent.coproc = null;
         return null;
     }
@@ -1468,10 +1489,12 @@ pub const Parser = struct {
                     .line = tok.line,
                     .negate = b.negate,
                     .time = b.time,
+                    .time_posix = b.time_posix,
                     .coproc = b.coproc,
                 };
                 b.negate = false;
                 b.time = false;
+                b.time_posix = false;
                 b.coproc = null;
                 return null;
             } else |_| {}
@@ -1597,10 +1620,12 @@ pub const Parser = struct {
                     .line = tok.line,
                     .negate = b.negate,
                     .time = b.time,
+                    .time_posix = b.time_posix,
                     .coproc = b.coproc,
                 };
                 b.negate = false;
                 b.time = false;
+                b.time_posix = false;
                 b.coproc = null;
                 return null;
             }

@@ -219,10 +219,6 @@ brush/compat/word_expansion/params/65 stdout
 brush/compat/word_expansion/tilde/3 stdout
 brush/compat/word_expansion/tilde/6 stdout
 agent/procs/20 stdout
-agent/procs/61 stdout
-agent/procs/62 stdout
-agent/procs/63 stdout
-agent/procs/64 stdout
 agent/text/50 stdout
 agent/text/52 stdout
 utils/awk/fuzz/0 stdout
