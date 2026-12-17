@@ -1,5 +1,1249 @@
 # Changelog
 
+## 0.27.2
+
+### Features
+
+- Added the python() tool on the shared volume in every SDK.
+
+  ```ts
+  import { Sandbox } from 'zembed'
+  import { python } from 'zembed/tools'
+
+  await using sandbox = await Sandbox.create({ tools: [python()] })
+  const result = await sandbox.py.exec('print(sum(n * n for n in range(1, 11)))')
+  console.log(result.stdout) // '385\n'
+  ```
+
+### Fixes
+
+- Refused a source that is not UTF-8.
+
+## 0.27.1
+
+### Features
+
+- Stated /bin, /usr/bin and their utilities.
+- Read slash dates in date and touch -d.
+- Named the file in a syntax error of an interactive shell's source.
+- Assigned compound operands for a function named as declare.
+- Kept the last simple command's line for a failed redirect.
+- Removed a subscript's quotes and refused a scalar element.
+- Set PIPESTATUS when a blocked wait returns.
+- Started a nested shell with underscore from its environment.
+- Split a declaration's compound operand by the IFS before it.
+- Gave the RETURN trap the status from before return.
+- Counted function lines from the definition when interactive.
+- Reported /bin and /usr/bin as directories when run.
+- Sorted glob matches in en_US collation order.
+- Refused an operator in a compound assignment and read on.
+- Expanded aliases in the words of a for clause.
+- Read no comments inside an extended pattern.
+- Stepped over a double dollar inside a command substitution.
+
+## 0.27.0
+
+### Breaking changes
+
+- Moved tool checks, cell state, busy snapshots and ids into the core.
+
+  ```diff
+  -let run = cell.result().unwrap(); // later reads returned None
+  +let run = cell.result().unwrap(); // every read returns the outcome
+  ```
+
+- Reached parity with the Rust and TypeScript SDKs.
+
+  ```diff
+  -print(commit.rawValue) // committed
+  -precondition(commit == .committed)
+  +print(commit) // committed
+  +precondition(commit.isCommitted)
+  ```
+
+## 0.26.0
+
+### Breaking changes
+
+- Kept JSON key order and JavaScript number text in the Swift and Rust SDKs.
+
+  ```diff
+  -case .object(let fields): fields["price"]  // [String: Json]
+  +case .object(let fields): fields["price"]  // JsonObject, keys in insertion order
+  -RunError::Failed { error, output, logs, stored: Stored::new() }
+  +RunError::Failed { error, output, logs, stored: Box::default() }
+  ```
+
+## 0.25.14
+
+### Features
+
+- Found the shell itself where PATH names its directory.
+- Ignored SIGQUIT in every shell and SIGTERM in a nested one.
+- Delivered a group signal to the shell a subshell runs in.
+- Ignored SIGTERM and SIGQUIT in an interactive shell.
+- Passed a program's path as underscore in its environment.
+- Kept a dollar before a quote in a compgen word list.
+- Dropped the dollar of a quote in arithmetic text.
+- Set HISTFILE and emacs in an interactive shell.
+- Kept the command number across blank lines.
+- Set login_shell for --login and -l.
+- Expanded a declaration operand's subscript a second time.
+- Reported a command path component past NAME_MAX.
+- Found a special builtin before a function in POSIX mode.
+- Dropped a printf %()T result of 128 bytes or more.
+- Ran /bin/echo with GNU echo's options.
+- Refused a second directory in pushd.
+- Ended a substring offset after its conditional colons.
+- Refused an element operand in readonly.
+- Searched CDPATH for a relative cd operand.
+- Kept command substitutions in brace-expanded words.
+- Dropped imported prompts in a non-interactive shell.
+- Refused a ( right after a complete command.
+- Treated a lone [ as no pattern.
+- Ended a double-quoted string at its quote inside $[.
+- Listed a removed working directory as empty in ls.
+- Exited after one command under set -t.
+- Ended only the command on a fatal redirection error of a program.
+- Refused a function named as a special builtin in POSIX mode.
+- Failed pwd -P in a removed working directory.
+- Passed declaration words through command in POSIX mode.
+- Expanded compgen -W words with command substitutions.
+- Matched patterns by bytes outside a UTF-8 locale.
+- Gave the ERR trap the line of the failed command.
+- Tested and read /dev/fd paths of open descriptors.
+
+## 0.25.13
+
+### Features
+
+- Added a Python interpreter in src/python.
+
+## 0.25.12
+
+### Features
+
+- Published Zembed.xcframework and resolved the Swift package by version.
+
+  ```swift
+  .package(url: "https://github.com/wevm/zembed", from: "0.25.1")
+  ```
+
+## 0.25.11
+
+### Features
+
+- Opened SQLite stores and settled lost network replies.
+- Fenced store takeovers and settled lost network replies from evidence.
+
+### Fixes
+
+- Read the ZFS2 root offset in the store fuzz test.
+
+## 0.25.10
+
+### Features
+
+- Kept the status from before a trap for a bare exit.
+- Expanded a subscript read from a string at run time.
+- Read $(( and (( closed by ) ) as a nested subshell.
+- Refused a function name with an expansion or a quote.
+- Reported glibc regcomp errors for a bad =~ repetition.
+- Printed rg results as JSON lines with --json.
+- Colored diff output with --color=always.
+- Decoded a $'...' here-document delimiter.
+- Took any word as a coprocess name and checked it when it runs.
+- Unset a coprocess's variables when the shell reaps it.
+- Gave the top shell pid 1 as its parent.
+- Expanded "${u[@]@a}" of an unset name to no word.
+- Changed the case of non-ASCII letters in ${x^} ${x,} and ${x~}.
+- Refused a negative index past the start in unset.
+- Ended a [[ =~ ]] regex at ; & < and > outside a group.
+- Refused an unsubscripted element among subscripted ones in an assoc literal.
+- Refused an empty subscript in an array assignment.
+- Kept the low five bits of any character after \c in $'...'.
+- Read a parameter name after backslash-newlines that follow $.
+- Refused a hard link from a file to itself in ln.
+- Read a meridian after a time as its own word in date -d.
+- Refused a nameref with the integer attribute and a value.
+- Put a nameref's target in a command's environment.
+- Ran a lone ! as a negated null command and inverted once per .
+- Read every set -o option in [[ -o ]] and test -o.
+- Wrote a host program's stderr before its stdout.
+- Wrote through a <> descriptor at the offset its reads reached.
+- Split tac's records at a -s separator and before it with -b.
+- Read signed decimal types and lined widths in od.
+- Ran stream filters over each file operand.
+- Refused a constant division by zero when awk compiles.
+
+## 0.25.9
+
+### Fixes
+
+- Gave the unprinted timer in the timers test 60 s.
+
+## 0.25.8
+
+### Features
+
+- Expanded DIRSTACK as the working directory and the directory stack.
+- Skipped the current line in fc only when history holds it.
+- Assigned an alias operand's compound value as an array.
+- Unset @ and * subscripts as bash 5.3 does for each kind of variable.
+- Printed NULL for a missing source file in caller without an operand.
+- Checked read's names as it assigns them and each -u as it parses it.
+- Matched bash's operand checks in suspend, times, enable, shopt and wait.
+
+## 0.25.7
+
+### Features
+
+- Listed a hashed path first in type -P -a.
+- Refused local outside a function before reading its options.
+- Accepted -- in exit and refused logout outside a login shell.
+- Kept a function that readonly -f marks.
+
+## 0.25.6
+
+### Features
+
+- Refused an empty subscript and named the whole string in bad substitutions.
+- Appended to an associative element with [k]+= in a compound assignment.
+- Joined a backslash-newline between the parentheses of (( )).
+- Listed a program's $"..." strings with bash -D.
+- Listed emacs as on in bash -o at startup.
+- Passed exported functions to a nested shell.
+- Gave a subshell one status in PIPESTATUS.
+- Read no echo options in POSIX mode with xpg_echo.
+- Split on carriage return, vertical tab and formed feed as IFS whitespace.
+
+## 0.25.5
+
+### Features
+
+- Exported only names that set -a assigns whole.
+- Joined a backslash-newline inside an operator.
+- Unset a function whose name is no variable name.
+- Dropped the line after an extra operand to return and shift.
+- Parsed command substitutions when the word that holds them is read.
+- Let a command substitution's SIGINT end the shell that reads it.
+
+## 0.25.4
+
+### Features
+
+- Read !( in [[ ]] as negation when extglob is off.
+- Counted bytes in a length expansion under the C locale.
+- Expanded tildes after colons in an assignment's operands.
+- Refused a substring expansion with no offset.
+- Refused break and continued with more than one argument.
+
+## 0.25.3
+
+### Features
+
+- Matched one UTF-8 character with sed's dot in a UTF-8 locale.
+- Took sed's separate in-place suffix after clustered switches.
+- Honoured sed's M flag in addresses and substitutions.
+- Matched back-references in grep, sed and the other regex users.
+- Showed each file's modification time in diff headers.
+
+## 0.25.2
+
+### Features
+
+- Ended tr's options at its first operand.
+- Refused a second operand to sort -c.
+- Refused tail's obsolete -N form beside other options.
+- Read no more of a pipe than head -c prints.
+- Reported unclosed expansions in a here-document as bash does.
+- Made a nameref an array when declare assigns one of its elements.
+
+## 0.25.1
+
+### Features
+
+- Expanded braces after an escaped dollar sign.
+- Let an expanded backslash quote & and backslash in a replacement.
+- Counted a computed scalar as one element under [@].
+- Expanded directory stack tildes and ended a tilde prefix at a colon.
+- Kept SHELLOPTS and BASHOPTS readonly and carried them to nested shells.
+
+## 0.25.0
+
+### Features
+
+- Tested quoted star forms and indirect arrays for null as bash does.
+
+- Started a nested shell with $? at zero.
+
+- Ran each element of a PROMPT_COMMAND array in turn.
+
+- Timed a pipeline with the time keyword and time -p.
+
+- Kept symbolic links as their own entries in fd and rg walks.
+
+- Stamped history entries with HISTTIMEFORMAT and dropped the line on extra arguments.
+
+- Let quotes inside ${...} quote within double quotes.
+
+- Made readonly -a NAME without a value a plain readonly name.
+
+- Rejected an unknown name in shopt -o -p.
+
+- Gave read's last variable one field without its delimiter.
+
+- Expanded ** under globstar, match dangling links, and unescape pattern words.
+
+- Showed /tmp's sticky bit and checked test -t's operand.
+
+- Accepted a closing reserved word right after a compound command.
+
+- Kept set -e from ending the shell on a compound command's ignored failure.
+
+- Left FUNCNAME empty outside functions and expanded empty stacks to no fields.
+
+- Passed file bytes through the core raw.
+
+- Started suffix matches on a character boundary in UTF-8 text.
+
+- Expanded the directory compgen lists and listed only executables in PATH.
+
+- Opened a compound command's redirections before its words expand.
+
+- Took a for loop's body in braces.
+
+- Ended let's options at a first --.
+
+- Read unset variables, conditionals and quoted keys in arithmetic as bash does.
+
+- Answered help -s and NAME --help with bash's synopses.
+
+- Found $BASH as a command and printed SHELLOPTS with declare -p.
+
+- Enforced ulimit -n on redirections and refused raised hard limits.
+
+- Dropped the line after exit with too many arguments.
+
+- Stopped reading commands from standard input once it closes.
+
+- Went on with the next line of eval and source text after a discard.
+
+- Stepped a manual cell with next.
+
+  ```ts
+  const cell = sandbox.js.spawn(source)
+  for (let state = await cell.next(); state; state = await cell.next())
+    for (const call of state.pending) cell.resolve({ id: call.id, value: true })
+  ```
+
+- Provided pwd, test and [ in /bin and /usr/bin.
+
+- Searched PATH for source files and rejected eval options.
+
+- Ended eval and source after a discarded line, and exited on readonly under set -e.
+
+- Scoped assignments before commands as bash's temporary environment.
+
+- Ended a function's source before a case item's ;;.
+
+- Called a function whose name holds a slash.
+
+- Cleared set -e in command substitutions without inherit_errexit.
+
+- Sent 1>&FILE to a file and opened descriptors up to 255.
+
+- Refused export and readonly through a nameref to an element.
+
+- Listed options for bash -o and -O and honoured -r at invocation.
+
+- Expanded a tilde in arguments that read as assignments.
+
+- Read builtin's own options and hid builtins enable -n turned off.
+
+- Read getopts' own options and kept its scanner per process.
+
+- Lexed extended patterns only under extglob and read a[ ] as index 0.
+
+- Refused lists for array members and read /dev/zero as zeros.
+
+- Printed local, readonly -p and declared -F as bash 5.3 does.
+
+- Parsed for names, NAME=( words and ${x////c} as bash does.
+
+- Ran the CHLD trap once for each child that ends.
+
+- Stopped and continued jobs under job control.
+
+- Ran nested shells from stdin, as bash names them, and exec -c, -l and paths.
+
+- Split compgen -W words outside quotes and substitutions.
+
+### Fixes
+
+- Let a finished run's value spend the overdraft past its slice.
+- Matched bash and GNU tools where differential runs disagreed.
+- Kept the host adapter off a custom esnext image with a module loader.
+- Reported a replay's held values at its first stop.
+
+### Breaking changes
+
+- Compiled each core module once and made prefetch warm the cache.
+
+  ```diff
+  -const module = await Sandbox.prefetch({ tools: [javascript({ lib: ['web'] })] })
+  -await using sandbox = await Sandbox.create({ tools: [javascript({ lib: ['web'], module })] })
+  +await Sandbox.prefetch({ tools: [javascript({ lib: ['web'] })] })
+  +await using sandbox = await Sandbox.create({ tools: [javascript({ lib: ['web'] })] })
+  ```
+
+- Ran the TypeScript SDK on the sandbox core's wasm.
+
+  ```diff
+  -const module = await WebAssembly.compile(await readFile(resolve('zembed/zembed-cell-ts.wasm')))
+  -await using sandbox = await Sandbox.create({ tools: [javascript({ module, typescript: true })] })
+  +const module = await Sandbox.prefetch({ tools: [javascript()] })
+  +await using sandbox = await Sandbox.create({ tools: [javascript({ module })] })
+  ```
+
+## 0.24.0
+
+### Features
+
+- Matched bash's well-known variables and --version/--help.
+- Ran >(cmd) on what its command wrote and refused writes to a read end.
+- Kept readline's keymaps for the bind builtin.
+- Completed the C ABI for the Rust SDK.
+- Saved the session's history lines as bash counts them.
+- Ran the RETURN, ERR and DEBUG traps where bash runs them.
+- Read kill's options as bash's kill.def reads them.
+- Kept the here-documents of a function definition in its source.
+- Set LINENO in an arithmetic for header and $_ after a compound declaration.
+- Listed every match for type -a and preferred executable files in PATH.
+- Toggled case with bash's ${x~} and ${x~~} expansions.
+- Quoted the word of a double-quoted ${...} as bash's Q_DOLBRACE does.
+- Ran break and continued in bash's order of checks.
+- Assigned before redirecting a bare assignment and ran past readonly prefixes.
+- Added file backends, keyed stores and imaged checks to the C ABI.
+- Joined unquoted $@ and $* with a non-blank IFS character before splitting.
+- Invoked an action through the C ABI and Swift.
+- Kept the field of a quoted empty string where splitting finds it.
+- Read a here-document body after the line of its command substitution.
+- Read export's options and -n as bash's export.def does.
+- Searched PATH and the hash table as bash's findcmd.c does.
+- Expanded a simple command's words before its redirections.
+- Gave local -I and -g bash's meanings and kept values under declare -i.
+- Added BSD md5 as a tool with -c, -s, -q, -r and -p.
+- Reported basename and dirname usage errors as GNU does.
+- Counted with a wc tool that takes several files and a total.
+- Searched PATH for executable files in which, with -a and -s.
+- Removed directories with GNU rmdir's -p, -v and messages.
+- Numbered lines with an nl tool as GNU nl does.
+- Printed the names printenv finds and take -0.
+- Ran uniq, head and tailed as tools with GNU's options.
+- Added stores and capabilities to the C ABI and Swift.
+- Moved rm to a tool with GNU's checks and messages.
+- Translated with a tr tool as GNU tr does, on UTF-8 characters.
+- Merged files with a paste tool as GNU paste does.
+- Colored grep output and reported its pattern errors as GNU grep does.
+- Read printf integers as bash's strtoimax and strtoumax do.
+- Resolved indirect expansions under operators as bash does.
+- Evaluated array subscripts and associative slices as bash does.
+- Read blanks inside an assignment's subscript as bash does.
+- Removed quotes from associative subscripts as bash does.
+- Split default operands, multibyte IFS and null-IFS key lists as bash does.
+- Matched bash 5.3's complete, compopt and compgen edge cases.
+- Scoped the ERR trap to callers and honour BASH_XTRACEFD.
+- Expanded @K, @k and @A of one value or a whole array as bash does.
+- Ran bash 5.3's ${ cmd; } and ${| cmd; } in the shell itself.
+- Read $(< FILE) and backquote escapes as bash does.
+- Ran sed's escapes, e, R, F and -l as GNU sed does.
+- Ran ERR and DEBUG traps and kept their state as bash does.
+- Resolved cd and pwd logically or physically as bash does.
+- Set a symbolic link's own times with lutimes and touch -h.
+- Parsed alias options and expanded aliases where bash's parser does.
+- Followed namerefs to elements and stopped at bash's depth as bash does.
+- Parsed mapfile's options and ran its callback as bash does.
+- Checked read's counts, timeouts and descriptors as bash does.
+- Ported bash's getopts scanner.
+- Refused writes to /dev/full as a full disk does.
+- Ran pushd, popd and dirs as bash's directory stack.
+- Showed /usr as a system directory with directory modes.
+- Rejected an array value outside an assignment's place.
+- Rejected contradicting declare options and assigned expanded operands.
+- Ran compgen's -F function and -C command.
+- Listed associative array keys in bash's hash order.
+- Parsed set's options as bash does and added restricted mode.
+- Set $_ when a command ends.
+- Read modes, times and links in find.
+- Ran seq and cut as shell commands with GNU's options and errors.
+- Ended strings at a NUL byte and printed several od formats.
+- Dropped GLOBIGNORE matches from pathname expansion.
+- Took symbolic modes in umask and longed options in head and tail.
+- Checked and wrote checksums for several files with md5sum, sha*sum and shasum.
+- Counted array substrings by index and treated empty arrays as unset for + and -.
+
+### Fixes
+
+- Refused a null range and an enum index in guest file requests.
+- Expanded ${name[@]} of a missing variable to no words.
+
+### Breaking changes
+
+- Recorded clock reads in a deterministic cell's answers.
+
+  ```ts
+  const first = sandbox.js.spawn(source, { deterministic })
+  const note = first.resolve({ id: 1, value: '1.4.0' }).pending[0]?.input
+  const answers = first.takeAnswers()
+  ```
+
+  ```diff
+   match call {
+       Call::Tool { .. } => tool(),
+       Call::Timer { .. } => timer(),
+  +    Call::Clock => (),
+   }
+  ```
+
+- Drove the Rust SDK through the sandbox core's C ABI.
+
+  ```diff
+  -let read = owner.invoke("fs.readText", json!({ "path": "price" })).await?;
+  +let read = owner.fs.read_text("price", None)?;
+  ```
+
+## 0.23.2
+
+### Features
+
+- Forwarded declarations through command and reported hashed paths in type.
+- Ended a POSIX shell on special builtin errors and dropped lines on expansion errors.
+
+## 0.23.1
+
+### Features
+
+- Skipped commands from the DEBUG trap under extdebug and fill BASH_ARGV.
+- Checked each SDK's public surface against the contract.
+- Kept a hash table of command paths and ran hashed names from it.
+- Added the Swift SDK on the sandbox core's C ABI.
+- Computed SHELLOPTS, BASHOPTS, SRANDOM and other well-known variables.
+- Added date with GNU date strings, BSD adjustments and time zones.
+- Ran PROMPT_COMMAND and counted commands for \# in prompts.
+- Exported the sandbox core as a C ABI.
+- Ran background jobs, coprocesses and named pipes in a process scheduler.
+
+### Fixes
+
+- Added fs.rmdir.
+
+## 0.23.0
+
+### Features
+
+- Added the host ABI model.
+- Generated shared codes and bounds from one contract.
+- Added cp, mv, du and mktemp on the volume's metadata.
+- Added file metadata utilities on the volume's modes, times and links.
+- Added function attributes and declare's attribute filters.
+- Added git with git's object names, index and refs.
+
+### Fixes
+
+- Traced the shell corpus on a Debug build and dropped the S1 selectors.
+
+### Breaking changes
+
+- Ran the sh tool on the interpreter the conformance suite scores.
+
+## 0.22.0
+
+### Features
+
+- Reserved guest file reply buffers without filling them.
+
+- Took TypeScript actions inline as { description, input, run } and drop action().
+
+  ```ts
+  await using sandbox = await Sandbox.create({
+    tools: [
+      tool({
+        name: 'market',
+        actions: {
+          quote: {
+            description: 'Returns the price of `units` units in cents.',
+            input: z.object({ units: z.number().int() }),
+            run: (input) => input.units * 21,
+          },
+        },
+      }),
+    ],
+  })
+  ```
+
+- Stored modes, times, symlinks and links in the volume.
+
+  ```ts
+  await sandbox.fs.chmod('run.sh', 0o755)
+  await sandbox.fs.symlink('run.sh', 'latest')
+  console.log((await sandbox.fs.stat('latest')).mode.toString(8)) // 100755
+  ```
+
+- Added GNU sort and grep's binary, -P, -d and filter rules.
+
+- Added rg, fd and catted flags over a shared ignore-aware walk.
+
+- Added jq as jq 1.7.1 behaves.
+
+- Added coproc, ${var@P} prompt expansion, egrep and fgrep.
+
+- Added awk as gawk 5.3 behaves.
+
+- Added diff and printed functions as declare -f shows them.
+
+- Checked [[ ]] grammar, end case items at esac, and fixed here-docs and printf.
+
+- Added find, xargs, timeout, env, tee, comm and cmp.
+
+- Added grep, sed, and programmable completion tools.
+
+- Added interactive input, the history list, fc, and bash's invocation options.
+
+- Repaired arithmetic subscripts and ternaries, and added PATH search and namerefs.
+
+- Ran functions, aliases, traps and the call stack like bash.
+
+- Added an interpreter of frames and ran the conformance suite on it.
+
+- Vendored the bash 5.3 conformance corpus and added the sh tool.
+
+- Passed snapshot read errors through restore and mapped thaw's result without a branch.
+
+### Fixes
+
+- Gated the rust guest metadata test on the node feature.
+- Repaired the file metadata change on bare wasm, ts clocks, store fuzz and coverage.
+- Killed a stalled conformance worker's process group and gave each start its own file.
+- Gave the shell chapter its margin note and bold section leads.
+- Kept idle manual and restored cells waiting, and restored their stores.
+
+### Breaking changes
+
+- Returned script values and added console logs and Codex's output helpers.
+
+- Declared a sandbox's tools in TypeScript from their schemas.
+
+  ```ts
+  const quote = action({
+    description: 'Returns the price of `units` units in cents.',
+    input: z.object({ units: z.number().int() }),
+    run: (input) => input.units * 21,
+  })
+  await using sandbox = await Sandbox.create({ tools: [tool({ name: 'market', actions: { quote } })] })
+  console.log(await sandbox.declarations())
+  ```
+
+  ```diff
+  -tool({ name: 'declarations', actions: { list } })
+  +tool({ name: 'catalog', actions: { list } })
+  ```
+
+## 0.21.5
+
+### Features
+
+- Fired timers in a fresh exec.
+
+  ```ts
+  const result = await sandbox.js.exec(`
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    text('retrying')
+  `)
+  ```
+
+## 0.21.4
+
+### Fixes
+
+- Recorded sync tool answers in deterministic replay.
+
+## 0.21.3
+
+- Opened the network receipts section with a bold sentence.
+- Added the exec and spawned chapter as the second JavaScript page.
+
+## 0.21.2
+
+- Added cells and the exec and spawned comparison to the concepts page.
+- Centered the readme on the sandbox and moved guides to the docs.
+
+## 0.21.1
+
+### Features
+
+- Replayed a deterministic cell from its answers and named stale snapshots.
+
+## 0.21.0
+
+### Fixes
+
+- Restored the djs sandbox.test.ts path in the TypeScript migration check.
+
+### Breaking changes
+
+- Removed the guest sandbox global and keep tools.
+
+## 0.20.1
+
+### Features
+
+- Ran supplied tools in a cell's loop and returned only the host's calls.
+
+## 0.20.0
+
+### Features
+
+- Added deterministic cells that repeat with the same answers.
+
+### Breaking changes
+
+- Replaced language with typescript and erased types by default in cells and turns.
+
+## 0.19.1
+
+### Features
+
+- Kept network receipts in the store and never resend a lost reply.
+
+  ```ts
+  import { Sandbox } from 'zembed'
+  import { memory } from 'zembed/stores'
+  import { javascript, network } from 'zembed/tools'
+
+  await using sandbox = await Sandbox.create({
+    permissions: { net: ['api.example.org'] },
+    store: memory(),
+    tools: [javascript({ lib: ['web'] }), network({ transport: fetch })],
+  })
+  // A rerun under the same name reads saved replies and never resends a lost one.
+  await sandbox.js.exec(`await fetch('https://api.example.org/price')`, { id: 'quote-1' })
+  ```
+
+### Fixes
+
+- Kept a run's output when its step budget ends under a full heap.
+
+## 0.19.0
+
+### Breaking changes
+
+- Required a registered transport for guest fetch.
+
+  ```ts
+  import { Sandbox } from 'zembed'
+  import { javascript, network } from 'zembed/tools'
+
+  await using sandbox = await Sandbox.create({
+    permissions: { net: ['api.example.org'] },
+    tools: [javascript({ lib: ['web'] }), network({ transport: fetch })],
+  })
+  await sandbox.js.exec(`text(await (await fetch('https://api.example.org/price')).text())`)
+  ```
+
+## 0.18.1
+
+### Fixes
+
+- Set bold text in IBM Plex Sans Medium.
+
+## 0.18.0
+
+### Fixes
+
+- Agreed on output limits, heap limits, fuel-stop output and guest tool errors.
+
+### Breaking changes
+
+- Typed action inputs with Standard Schema, serde and std.json.
+
+  ```ts
+  import { Sandbox } from 'zembed'
+  import { action, tool } from 'zembed/tools'
+  import { z } from 'zod'
+
+  const quote = action({ input: z.number().int(), run: (units) => units * 21 })
+  await using sandbox = await Sandbox.create({ tools: [tool({ name: 'market', actions: { quote } })] })
+  ```
+
+- Drew Math.random from the random byte source when number is omitted.
+
+  ```ts
+  import { Sandbox } from 'zembed'
+
+  await using sandbox = await Sandbox.create({
+    random: { bytes: (length) => crypto.getRandomValues(new Uint8Array(length)) },
+  })
+  ```
+
+## 0.17.1
+
+### Features
+
+- Built zembed:cell and the zembed namespace on first import.
+
+  ```ts
+  import { Sandbox } from 'zembed'
+
+  await using sandbox = await Sandbox.create()
+  const cell = sandbox.js.spawn(`import * as cell from 'zembed:cell'
+    text(cell.context.root)`, { context: { root: '/' } })
+  ```
+
+## 0.17.0
+
+### Breaking changes
+
+- Built and validated runtime images in every SDK.
+
+  ```ts
+  const image = await Image.build({
+    scripts: [`globalThis.money = (cents) => '$' + (cents / 100).toFixed(2)`],
+  })
+  await using sandbox = await Sandbox.create({ tools: [javascript({ image })] })
+  ```
+
+  ```diff
+  -javascript({ image: customModule })
+  +javascript({ module: customModule })
+  ```
+
+## 0.16.1
+
+### Features
+
+- Let guest js.exec pass bytes to its child.
+
+  ```ts
+  const result = await sandbox.js.exec(`
+    const child = await sandbox.js.exec(
+      "import * as cell from 'zembed:cell'; text(cell.bytes.take('data').length)",
+      { bytes: { data: new Uint8Array([1, 2, 3]) } })
+  `)
+  ```
+
+## 0.16.0
+
+### Features
+
+- Answered synchronous tool actions without await.
+
+  ```ts
+  import { Sandbox } from 'zembed'
+  import { javascript, tool } from 'zembed/tools'
+
+  const bytes = tool({ name: 'bytes', sync: true, actions: { put: () => 0 } })
+  await using sandbox = await Sandbox.create({ tools: [javascript({ lib: ['web'] }), bytes] })
+  await sandbox.js.exec(`text(sandbox.bytes.put('a'))`)
+  ```
+
+- Let guest js.exec pass context and forward child messages.
+
+  ```ts
+  const result = await sandbox.js.exec(`
+    const child = await sandbox.js.exec(
+      "import * as cell from 'zembed:cell'; cell.emit('child', cell.context)",
+      { context: { k: 1 } })
+  `, { onEvent: (event) => console.log(event) })
+  ```
+
+- Showed a storage backend at a chosen root with fs({ backend, root }).
+
+  ```ts
+  import { Sandbox } from 'zembed'
+  import { fs, javascript } from 'zembed/tools'
+
+  await using sandbox = await Sandbox.create({
+    tools: [javascript({ lib: ['node'] }), fs({ backend: storage, root: '/project' })],
+  })
+  await sandbox.js.exec(`require('node:fs').writeFileSync('out', process.cwd())`)
+  ```
+
+- Passed context and bytes to fresh js.exec and observed its events.
+
+  ```ts
+  await sandbox.js.exec(`import * as cell from 'zembed:cell'
+    cell.emit('progress', { length: cell.bytes.take('input').length })`, {
+    bytes: { input: new Uint8Array([1, 2, 3]) },
+    onEvent: (event) => console.log(event),
+  })
+  ```
+
+- Passed bounded single-use bytes to one cell.
+
+  ```ts
+  const cell = sandbox.js.spawn(
+    `import * as cell from 'zembed:cell'; text(cell.bytes.take('input').length)`,
+    { bytes: { input: new Uint8Array([1, 2, 3]) } },
+  )
+  ```
+
+- Loaded the Intl and Temporal image through javascript({ lib }).
+
+- Sent ordered one-way messages with cell.emit.
+
+  ```ts
+  const cell = sandbox.js.spawn(`import * as cell from 'zembed:cell'
+    cell.emit('progress', { step: 1 })`)
+  console.log(cell.state.events) // [{ type: 'message', name: 'progress', data: { step: 1 } }]
+  ```
+
+- Entered untrapped proxy targets directly and shared tool action handlers (#16).
+
+- Attached immutable JSON context to one cell through zembed:cell.
+
+  ```ts
+  const cell = sandbox.js.spawn(
+    `import * as cell from 'zembed:cell'
+    text(cell.context.user + ' has ' + cell.context.items.length + ' items')`,
+    { context: { items: [1, 2], user: 'Ada' } },
+  )
+  ```
+
+### Breaking changes
+
+- Removed javascript sandbox providers, exchange and per-cell grants.
+
+  ```ts
+  import { Sandbox } from 'zembed'
+  import { fs, javascript, tool } from 'zembed/tools'
+
+  await using sandbox = await Sandbox.create({
+    tools: [
+      fs({ backend, root: '/project' }),
+      javascript({ lib: ['node'] }),
+      tool({ name: 'bytes', sync: true, actions: { put: (data) => store(data) } }),
+    ],
+  })
+  ```
+
+- Replaced the private tree with a host storage backend in fs.
+
+  ```ts
+  import { Sandbox } from 'zembed'
+  import { fs, javascript } from 'zembed/tools'
+
+  await using sandbox = await Sandbox.create({
+    tools: [javascript({ lib: ['node'] }), fs({ backend: storage })],
+  })
+  await sandbox.js.exec(`require('node:fs').writeFileSync('total', '42')`)
+  ```
+
+- Moved net.allow to permissions.net and kept file roots on env or net scopes.
+
+  ```ts
+  await using box = await Sandbox.create({
+    permissions: { net: ['api.example.org'] },
+    tools: [javascript({ lib: ['web'] })],
+  })
+  const offline = box.scope({ permissions: { net: [] } })
+  ```
+
+## 0.15.0
+
+### Breaking changes
+
+- Took env values on Sandbox.create and narrowed them with permissions.env.
+
+  ```ts
+  await using box = await Sandbox.create({
+    env: { HOME: '/home/agent', TOKEN: 'secret' },
+    tools: [javascript({ lib: ['node'] })],
+  })
+  const view = box.scope({ permissions: { env: ['HOME'] } })
+  await view.js.exec('text(process.env.TOKEN ?? "hidden")')
+  ```
+
+## 0.14.0
+
+### Breaking changes
+
+- Read clock and random sources in every run.
+
+  ```ts
+  const sandbox = await Sandbox.create({
+    clock: { monotonic: () => 0, wall: () => 1234 },
+    random: { bytes: (n) => new Uint8Array(n), number: () => 0.25 },
+  })
+  ```
+
+## 0.13.1
+
+### Features
+
+- Built sim mutants Debug and reused the ReleaseSafe sim unpatched.
+
+## 0.13.0
+
+### Breaking changes
+
+- Replaced Os with Sandbox, share one filesystem and unified run results (#15).
+
+  ```ts
+  const result = await sandbox.js.exec(`
+    const child = await sandbox.js.exec('await sandbox.fs.writeFile("price.txt", "21")')
+    if (child.status !== 'ok') throw new Error(child.status)
+    text(2 * Number(await sandbox.fs.readFile('price.txt', 'utf8')))
+  `)
+  ```
+
+  ```diff
+  -if (result.status === 'exited') use(result.output)
+  -if (result.status === 'failed') log(result.reason)
+  +if (result.status === 'ok') use(result.output)
+  +if (result.status === 'failed') log(result.error.message)
+  +if (result.status === 'denied') log(result.tool)
+  ```
+
+  ```diff
+  -await sandbox.fs.readText({ path: 'log' })
+  -await sandbox.fs.writeText({ path: 'log', text: 'b' })
+  +await sandbox.fs.readFile('log', 'utf8')
+  +await sandbox.fs.writeFile('log', 'b')
+  ```
+
+## 0.12.1
+
+- Included feature examples and migrations in release notes.
+
+## 0.12.0
+
+### Features
+
+- Compiled tuple reports only for Rust hosts.
+- Reused Rust Wasm modules and defered the guest decoder.
+
+### Breaking changes
+
+- Separated OS permissions from host providers.
+
+## 0.11.1
+
+### Features
+
+- Defered optional image scripts until the cell calls them.
+
+## 0.11.0
+
+### Features
+
+- Merged private file storage with the shared cell budgets.
+- Skipped repeated prefix comparisons in Wasm file edits.
+
+### Breaking changes
+
+- Persisted private files and guarded edits across owners.
+
+## 0.10.0
+
+### Breaking changes
+
+- Expanded script, realm and module support and added Intl and Temporal images.
+
+## 0.9.1
+
+### Features
+
+- Registered tools with ordinary closures.
+
+## 0.9.0
+
+### Breaking changes
+
+- Installed all programs by default, add lite and simplify Rust calls.
+
+## 0.8.0
+
+### Features
+
+- Added named session event listeners across the SDKs.
+- Replaced listen with named session subscriptions.
+- Added session event listeners to the three SDKs.
+
+### Breaking changes
+
+- Added a private filesystem to Os in Zig, Rust and TypeScript.
+
+## 0.7.5
+
+- Added the searchable zembed user manual.
+- Illustrated research and document rejected optimizations.
+
+## 0.7.4
+
+- Recovered register window experiments and researched for 24 chapters.
+- Named the problems and results in 17 research papers.
+
+## 0.7.3
+
+- Ran Verify through native Zig test groups.
+
+## 0.7.2
+
+- Led each research paper with the design and its tradeoffs.
+
+## 0.7.1
+
+- Exercised Code Mode recovery across seeded process kills.
+- Led the Code Mode overview with snapshot recovery.
+- Separated the Code Mode script from harness setup.
+- Removed the filesystem API comparison from the README.
+- Defined the programs and compared the filesystem proposal with agentOS.
+- Bound guarded edits to the file range and volume revision.
+
+## 0.7.0
+
+### Breaking changes
+
+- Made Os the sole SDK entry point for JavaScript.
+
+## 0.6.7
+
+### Features
+
+- Defined the Os contracts and ran scoped JavaScript in Zig, Rust and TypeScript (#12).
+
+## 0.6.6
+
+- Added prior art to the spec template.
+
+## 0.6.5
+
+### Features
+
+- Set native and Wasm wall time and peak RSS targets (#11).
+
+## 0.6.4
+
+### Features
+
+- Tracked peak RSS and walled time for every native and Wasm workload (#10).
+
+## 0.6.3
+
+- Separated PR source checks from Uphill timings (#9).
+
+## 0.6.2
+
+- Built Uphill tools for baseline x86-64 (#8).
+
+## 0.6.1
+
+### Features
+
+- Tracked native and Wasm workloads and bundled sizes in Uphill (#7).
+
+## 0.6.0
+
+### Breaking changes
+
+- Added persistent sessions and rename run and started to exec and spawn (#6).
+
+## 0.5.1
+
+### Fixes
+
+- Validated Unicode hosts and kept Web iterators live.
+- Encoded opaque path spaces and exposed POSIX imports and timer promises.
+
+## 0.5.0
+
+### Breaking changes
+
+- Added web and node images and runtime sandbox grants.
+
+## 0.4.3
+
+### Features
+
+- Exposed native SHA-256 to trusted setup scripts.
+- Supported large host bundles and built-in imports.
+
+## 0.4.2
+
+### Features
+
+- Built custom JavaScript images for native and Wasm cells.
+
+## 0.4.1
+
+### Features
+
+- Accelerated numeric loops in freestanding Wasm cells.
+- Supported bare Wasm in the Rust SDK.
+
+## 0.4.0
+
+### Features
+
+- Reduced array writes and traced leaf cells without a stack entry.
+
+### Fixes
+
+- Trimmed macOS release I/O and exercised computed super in type parity.
+
+### Breaking changes
+
+- Passed the pinned Test262 active suite.
+
+## 0.3.0
+
+### Breaking changes
+
+- Renamed remaining engine references to zembed.
+
+## 0.2.1
+
+- Canceled superseded main checks and serialize SDK releases (#3).
+
+## 0.2.0
+
+### Features
+
+- Reused space before live typed array stores.
+- Refreshed Code Mode measurements and overlaid engine comparisons.
+
+### Breaking changes
+
+- Reported omitted tool arguments directly to SDK hosts.
+
+## 0.1.0
+
+### Breaking changes
+
+- Reused Rust cell buffers and streamline ordered SDK reports.
+
+## 0.0.1
+
+### Features
+
+- Batched byte stores and reused the previous large buffer footprint.
+- Fused strided byte sums within the current fuel slice.
+- Added Zig, TypeScript and Rust cell SDKs.
+- Kept numeric typed array access in fast dispatch.
+- Collected before large buffers and limited growth for rotating objects.
+- Skipped repeated type probes in comparison chains.
+- Batched snapshot hash links in groups of eight.
+- Folded exact series and accelerated byte and JSON array sums.
+- Extended type erasure and gated compiler parity.
+- Compiled erasable TypeScript in opt-in modules.
+- Reused prepared modules across changes to session state.
+- Reused compiled modules and accelerated loops and tool waits.
+
+### Fixes
+
+- Retained the adopted promise across await retries.
+
 ## Initial engine
 
 - Added the JavaScript engine, its cell, and their verification suites.
