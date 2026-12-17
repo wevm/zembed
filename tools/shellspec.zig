@@ -1248,8 +1248,12 @@ fn snapshot(arena: Allocator, volume: *files.Volume, c: Case, home: Bytes) !Byte
     }
     std.mem.sort(Found, found.items, {}, lessFound);
     var out: std.ArrayList(u8) = .empty;
+    var listed: u32 = 0;
     for (found.items) |f| {
         if (kept(c, f)) continue;
+        // The recorder lists 200 entries at most, in this order: no golden holds more.
+        if (listed == max_entries) break;
+        listed += 1;
         if (f.other) {
             try out.print(arena, "--- other {s}\n", .{f.path});
         } else if (f.link) {
@@ -1268,6 +1272,9 @@ fn snapshot(arena: Allocator, volume: *files.Volume, c: Case, home: Bytes) !Byte
     }
     return out.items;
 }
+
+/// The most file entries a golden lists.
+const max_entries = 200;
 
 fn kept(c: Case, f: Found) bool {
     assert(c.script.len <= max_len);
