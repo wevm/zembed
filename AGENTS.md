@@ -26,6 +26,7 @@ zig build abi                      # each SDK's codes, names and bounds from src
 zig build trace                    # every law has an invariant, a mutation, and a test
 zig build wasm                     # the engine's cell for JavaScript hosts through wasm-opt -Oz
 zig build core-wasm                # the sandbox core's modules for the TypeScript SDK
+zig build core-wasm -Dcore-lib=web -Dcore-intl=true   # one CI job's modules, which -Dcore-wasm=DIR stages
 zig build bench-files -Doptimize=ReleaseSafe   # warm private file operations through the Zig SDK
 zig build budget                   # the sizes of zembed-cell and the wasm against bench/budgets.zon
 zig build spec lab -Dtla2tools=$JAR -Djava=$(which java)   # TLC verdict tables and the lab walks

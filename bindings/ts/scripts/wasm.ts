@@ -8,9 +8,16 @@ import * as Fs from 'node:fs/promises'
 
 const root = new URL('../../../', import.meta.url)
 const optimizer = process.env.WASM_OPT
+// CI builds the modules in one job per library and stages them from ZEMBED_CORE_WASM.
+const prebuilt = process.env.ZEMBED_CORE_WASM
 Child.execFileSync(
   process.env.ZIG ?? 'zig',
-  ['build', 'ts-wasm', ...(optimizer ? [`-Dwasm-opt=${optimizer}`] : [])],
+  [
+    'build',
+    'ts-wasm',
+    ...(optimizer ? [`-Dwasm-opt=${optimizer}`] : []),
+    ...(prebuilt ? [`-Dcore-wasm=${prebuilt}`] : []),
+  ],
   { cwd: root, stdio: 'inherit' },
 )
 

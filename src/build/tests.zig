@@ -6,11 +6,11 @@ const ts = "bindings/ts";
 const store = "specs/core/005-store/dst";
 const oracles = ".zig-cache/oracles";
 
-pub fn groups(b: *Build, wasm_opt: []const u8) void {
+pub fn groups(b: *Build, wasm_opt: []const u8, prebuilt: ?[]const u8) void {
     // Let rustup install the pinned toolchain once before parallel Cargo commands start.
     const toolchain = command(b, &.{ "rustc", "--version" });
     rust(b, &toolchain.step);
-    hosts(b, wasm_opt, &toolchain.step);
+    hosts(b, wasm_opt, prebuilt, &toolchain.step);
     group(b, "test:zig:checks", "Compile tools and check examples, style and laws", &.{
         "check-tools", "examples", "tidy", "trace",
     });
@@ -96,7 +96,7 @@ fn rust(b: *Build, toolchain: *Step) void {
     b.step("test:rust:wasm", "Run the Rust cell and private files on Wasm").dependOn(&wasm.step);
 }
 
-fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
+fn hosts(b: *Build, wasm_opt: []const u8, prebuilt: ?[]const u8, toolchain: *Step) void {
     const install = command(b, &.{ "pnpm", "install", "--frozen-lockfile" });
     install.setCwd(b.path(ts));
     // `pnpm build` runs `zig build ts-wasm` itself, which finds every image this graph built.
@@ -104,6 +104,7 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     build.setCwd(b.path(ts));
     build.setEnvironmentVariable("ZIG", b.graph.zig_exe);
     build.setEnvironmentVariable("WASM_OPT", wasm_opt);
+    if (prebuilt) |dir| build.setEnvironmentVariable("ZEMBED_CORE_WASM", dir);
     build.step.dependOn(&install.step);
     build.step.dependOn(&command(b, &.{ "node", ts ++ "/scripts/version.ts" }).step);
     for ([_][]const u8{ "install", "ts-wasm" }) |key| {

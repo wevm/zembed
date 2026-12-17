@@ -225,6 +225,7 @@ pub fn build(b: *std.Build) void {
 
     // The TypeScript package stages the core modules below, from one graph.
     const ts_wasm = b.step("ts-wasm", "Build every Wasm module the TypeScript package stages");
+    const prebuilt = b.option([]const u8, "core-wasm", "Stage core modules from this directory");
     const intl_budget = b.step("budget-intl", "Check the Intl and Temporal core module against bench/budgets.zon");
     // The default core module, its shell variant and its Intl variant, which `budget` checks.
     var core_wasm_paths: [3]?std.Build.LazyPath = .{ null, null, null };
@@ -282,6 +283,9 @@ pub fn build(b: *std.Build) void {
         });
         const core_wasm_step = b.step("core-wasm", "Build the sandbox core's modules for JavaScript hosts");
         ts_wasm.dependOn(core_wasm_step);
+        // CI builds each library's modules in its own job, and the SDK jobs stage them.
+        const only = b.option(Library, "core-lib", "Build only this library's core modules");
+        const only_intl = b.option(bool, "core-intl", "Build only the core modules with or without Intl");
         for ([_]Selection{
             .{ .lib = .esnext },
             .{ .lib = .web },
@@ -290,6 +294,8 @@ pub fn build(b: *std.Build) void {
             .{ .lib = .web, .intl = true },
             .{ .lib = .node, .intl = true },
         }) |other| {
+            if (only) |kept| if (other.lib != kept) continue;
+            if (only_intl) |kept| if (other.intl != kept) continue;
             const other_images = if (other.lib == selection.lib and other.intl == selection.intl)
                 images
             else
@@ -300,34 +306,17 @@ pub fn build(b: *std.Build) void {
                     if (other.intl) "-intl" else "",
                     if (with_shell) "-sh" else "",
                 });
-                const core_wasm_lib = coreLibrary(b, wasm_core_target, .small, other_images.compressed, abi_module, false, with_shell, true);
-                const core_wasm = b.addExecutable(.{ .name = name, .root_module = core_wasm_lib.root_module });
-                core_wasm.entry = .disabled;
-                core_wasm.rdynamic = true;
-                core_wasm.stack_size = 16 << 20;
-                core_wasm.root_module.single_threaded = true;
-                core_wasm.root_module.unwind_tables = .none;
-                const run = b.addSystemCommand(&.{
-                    wasm_opt,                          "-Oz",                     "--converge",                        "--strip-debug",
-                    "--strip-producers",               "--enable-simd",           "--enable-bulk-memory",              "--enable-sign-ext",
-                    "--enable-mutable-globals",        "--enable-extended-const", "--enable-nontrapping-float-to-int", "--enable-multivalue",
-                    "--enable-call-indirect-overlong",
-                });
-                run.addArtifactArg(core_wasm);
-                run.addArg("-o");
                 const file = b.fmt("{s}.wasm", .{name});
-                // The packer compresses the data segments, which the start function expands.
-                const packed_module = b.addRunArtifact(pack);
-                packed_module.addArg(b.fmt("{d}", .{core_wasm.stack_size.?}));
-                packed_module.addFileArg(run.addOutputFileArg(file));
-                const output = packed_module.addOutputFileArg(file);
+                const output = if (prebuilt) |dir|
+                    std.Build.LazyPath{ .cwd_relative = b.pathJoin(&.{ dir, file }) }
+                else
+                    coreWasm(b, wasm_core_target, wasm_opt, pack, other_images.compressed, abi_module, name, with_shell);
                 core_wasm_step.dependOn(&b.addInstallFileWithDir(output, .{ .custom = "core-wasm" }, file).step);
                 if (other.lib == .esnext and !other.intl) core_wasm_paths[@intFromBool(with_shell)] = output;
                 if (other.lib == .esnext and other.intl and !with_shell) core_wasm_paths[2] = output;
             }
         }
     }
-
     const check = b.step("check", "Compile everything, run nothing");
     // The examples and simulation already compile their own programs in CI.
     const tools = b.step("check-tools", "Compile the cell, test262 runner and labs");
@@ -1075,7 +1064,7 @@ pub fn build(b: *std.Build) void {
     const verify = b.step("verify", "Compile everything and run the integration checks");
     for ([_]*std.Build.Step{ check, hosts, native_tests, examples, jsdiff, sim_step, tidy, trace, wasm_step, budget }) |s| verify.dependOn(s);
     tests.coverage(b, coverage, devTool(b, "coverage", "tools/coverage.zig", &.{}));
-    tests.groups(b, wasm_opt);
+    tests.groups(b, wasm_opt, prebuilt);
 }
 
 /// The cell on the engine for `target`, with the realm image it restores.
@@ -1328,6 +1317,40 @@ const swift_targets = [_]struct { name: []const u8, query: std.Target.Query }{
 
 /// The sandbox core's static C library for `target`, in its own module graph so the engine
 /// compiles for that target.
+/// One core module for JavaScript hosts: the freestanding reactor through `wasm-opt -Oz`, with
+/// its data segments packed for the start function to expand.
+fn coreWasm(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    wasm_opt: []const u8,
+    pack: *std.Build.Step.Compile,
+    realm: *std.Build.Module,
+    abi: *std.Build.Module,
+    name: []const u8,
+    with_shell: bool,
+) std.Build.LazyPath {
+    const lib = coreLibrary(b, target, .small, realm, abi, false, with_shell, true);
+    const core_wasm = b.addExecutable(.{ .name = name, .root_module = lib.root_module });
+    core_wasm.entry = .disabled;
+    core_wasm.rdynamic = true;
+    core_wasm.stack_size = 16 << 20;
+    core_wasm.root_module.single_threaded = true;
+    core_wasm.root_module.unwind_tables = .none;
+    const run = b.addSystemCommand(&.{
+        wasm_opt,                          "-Oz",                     "--converge",                        "--strip-debug",
+        "--strip-producers",               "--enable-simd",           "--enable-bulk-memory",              "--enable-sign-ext",
+        "--enable-mutable-globals",        "--enable-extended-const", "--enable-nontrapping-float-to-int", "--enable-multivalue",
+        "--enable-call-indirect-overlong",
+    });
+    run.addArtifactArg(core_wasm);
+    run.addArg("-o");
+    const file = b.fmt("{s}.wasm", .{name});
+    const packed_module = b.addRunArtifact(pack);
+    packed_module.addArg(b.fmt("{d}", .{core_wasm.stack_size.?}));
+    packed_module.addFileArg(run.addOutputFileArg(file));
+    return packed_module.addOutputFileArg(file);
+}
+
 fn coreLibrary(
     b: *std.Build,
     target: std.Build.ResolvedTarget,

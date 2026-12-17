@@ -66,11 +66,94 @@ jobs:
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.changed == 'true'
-    needs: [changes, coverage, sdk, shell, swift, test262, verify]
+    needs: [changes, core, coverage, sdk, sdks, shell, swift, test262, verify]
     permissions:
       contents: write
       id-token: write
     uses: ./.github/workflows/release.yml
+
+  # The core modules the TypeScript SDK stages: two per library and Intl choice, built in
+  # parallel jobs that the SDKs and Swift jobs download instead of building all twelve.
+  core:
+    name: Core modules (${{ matrix.lib }}${{ matrix.intl && ', Intl' || '' }})
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
+    concurrency:
+      cancel-in-progress: true
+      group: verify-core-${{ matrix.lib }}-${{ matrix.intl }}-${{ github.ref }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        intl: [false, true]
+        lib: [esnext, web, node]
+    timeout-minutes: 10
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: core
+
+      - name: Build modules
+        run: |
+          export PATH="$(dirname "$ZIG"):$PATH"
+          zig build core-wasm -Dcore-lib=${{ matrix.lib }} -Dcore-intl=${{ matrix.intl }} \
+            -Dwasm-opt="$WASM_OPT" --error-style minimal
+
+      - name: Upload modules
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-wasm-${{ matrix.lib }}-${{ matrix.intl }}
+          path: zig-out/core-wasm
+          retention-days: 1
+
+  # The TypeScript SDK and the suites that run every SDK, on the core modules above.
+  sdks:
+    name: SDKs
+    needs: [changes, core]
+    if: needs.changes.outputs.changed == 'true'
+    concurrency:
+      cancel-in-progress: true
+      group: verify-SDKs-${{ github.ref }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: SDKs
+
+      - name: Install pnpm
+        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        with:
+          package_json_file: bindings/ts/package.json
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Download modules
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: ${{ runner.temp }}/core-wasm
+          pattern: core-wasm-*
+
+      # Leave slots for rustup and Cargo while pnpm and both library builds run.
+      - name: Run tests
+        run: |
+          export PATH="$(dirname "$ZIG"):$PATH"
+          zig build test:sdk -j8 -Dcore-wasm="$RUNNER_TEMP/core-wasm" -Dwasm-opt="$WASM_OPT" \
+            --error-style minimal
 
   sdk:
     name: ${{ matrix.name }}
@@ -84,12 +167,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Leave slots for rustup and Cargo while both image builders and pnpm run.
-          - { name: SDKs, group: 'test:sdk', jobs: 8 }
           - { name: Rust, group: 'test:rust', jobs: 4 }
           - { name: TypeScript compiler, group: 'test:ts:conformance', jobs: 4 }
-    # A full rebuild of the twelve core modules the TypeScript SDK stages takes about 10 minutes.
-    timeout-minutes: 20
+    timeout-minutes: 10
 
     steps:
       - name: Clone repository
@@ -111,12 +191,6 @@ jobs:
             sha256sum -c -
           tar xzf llvm-cov.tar.gz -C "$HOME/.cargo/bin"
 
-      - name: Install pnpm
-        if: matrix.name == 'SDKs'
-        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
-        with:
-          package_json_file: bindings/ts/package.json
-
       - name: Install Node
         uses: actions/setup-node@v4
         with:
@@ -127,20 +201,11 @@ jobs:
           export PATH="$(dirname "$ZIG"):$PATH"
           zig build ${{ matrix.group }} -j${{ matrix.jobs }} -Dwasm-opt="$WASM_OPT" --error-style minimal
 
-      # The Swift job runs the SDK suite against this TypeScript build.
-      - name: Upload TypeScript build
-        if: matrix.name == 'SDKs'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ts-dist
-          path: bindings/ts/dist
-          retention-days: 1
-
   # The Swift SDK on macOS: the xcframework from `zig build swift`, its tests and examples, the
   # SDK suite with a Swift worker beside the TypeScript, Zig and Rust ones, and an iOS build.
   swift:
     name: Swift
-    needs: [changes, sdk]
+    needs: [changes, core]
     if: needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
@@ -162,11 +227,26 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Download TypeScript build
+      - name: Install pnpm
+        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        with:
+          package_json_file: bindings/ts/package.json
+
+      - name: Download modules
         uses: actions/download-artifact@v4
         with:
-          name: ts-dist
-          path: bindings/ts/dist
+          merge-multiple: true
+          path: ${{ runner.temp }}/core-wasm
+          pattern: core-wasm-*
+
+      # The SDK suite's TypeScript worker runs this package build on the downloaded modules.
+      - name: Build TypeScript
+        working-directory: bindings/ts
+        env:
+          ZEMBED_CORE_WASM: ${{ runner.temp }}/core-wasm
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
 
       - name: Build workers
         run: |
