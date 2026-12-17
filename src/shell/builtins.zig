@@ -300,8 +300,10 @@ fn echo(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     const a = sh.alloc();
     var newline = true;
     var decode = sh.env.options.xpg_echo;
+    // bash's echo reads no options in POSIX mode with xpg_echo, as POSIX's echo does.
+    const options = !(decode and sh.env.options.posix);
     var i: u32 = 1;
-    while (i < argv.len) : (i += 1) {
+    while (options and i < argv.len) : (i += 1) {
         const arg = argv[i];
         if (arg.len < 2 or arg[0] != '-' or std.mem.findNone(u8, arg[1..], "neE") != null) break;
         for (arg[1..]) |c| switch (c) {
