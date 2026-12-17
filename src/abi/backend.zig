@@ -284,6 +284,7 @@ pub const Remote = struct {
             abi.backend.denied => error.Denied,
             abi.backend.cross_device => error.CrossDevice,
             abi.backend.busy => error.Busy,
+            abi.backend.invalid_path => error.InvalidPath,
             else => error.Storage,
         };
     }

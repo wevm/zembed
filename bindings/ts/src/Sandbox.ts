@@ -1661,6 +1661,7 @@ const failures: Readonly<Record<string, number>> = {
   EACCES: Abi.backendReplies.denied,
   EBUSY: Abi.backendReplies.busy,
   EEXIST: Abi.backendReplies.exists,
+  EINVAL: Abi.backendReplies.invalidPath,
   EISDIR: Abi.backendReplies.isDirectory,
   ENOENT: Abi.backendReplies.notFound,
   ENOTDIR: Abi.backendReplies.notDirectory,

@@ -250,6 +250,11 @@ describe('shared volume', () => {
     // A backend's own EXDEV and EBUSY reach the guest by name.
     app.failNext = 'EBUSY'
     await expect(box.fs.writeFile('b.ts', 'B')).rejects.toMatchObject({ code: 'busy' })
+    // A backend whose host cannot store a name refuses it with EINVAL.
+    app.failNext = 'EINVAL'
+    await expect(box.fs.writeFile('b\\c.ts', 'B')).rejects.toMatchObject({
+      code: 'invalid-path',
+    })
   })
 
   test('keeps edits to a read-only backend in the private tree', async () => {
@@ -812,10 +817,13 @@ describe('scope', () => {
     ).rejects.toThrow(new Sandbox.HostError('invalid-path'))
     await using os = await Sandbox.create({ tools: [fs()] })
     expect('js' in os).toBe(false)
-    for (const path of ['', 'a\0b', 'x//y', 'x/./y', 'x\\y'])
+    for (const path of ['', 'a\0b', 'x//y', 'x/./y'])
       await expect(os.fs.writeText(path, 'x')).rejects.toThrow(
         new Sandbox.HostError('invalid-path'),
       )
+    // A private name may hold a backslash, as a POSIX file name may.
+    await os.fs.writeText('x\\y', 'x')
+    expect((await os.fs.readText('x\\y')).text).toBe('x')
     await expect(os.fs.appendFile('missing/log', 'x')).rejects.toThrow(
       new Sandbox.HostError('not-found'),
     )

@@ -124,6 +124,7 @@ pub const Status = enum(u32) { ok, conflict, no_match, ambiguous };
 pub const Kind = enum(u8) { file, directory };
 pub const Stat = struct { kind: Kind, size: u64 = 0 };
 /// `Storage` reports any other backend failure. The volume never retries a failed call.
+/// `InvalidPath` reports a name the backend's host cannot store, such as a backslash.
 pub const Failure = error{
     NotFound,
     Exists,
@@ -135,6 +136,7 @@ pub const Failure = error{
     CrossDevice,
     Busy,
     Pending,
+    InvalidPath,
 };
 
 /// Names that one `list` call collects. The volume frees them after the call.
@@ -287,7 +289,7 @@ fn canonical(root: Bytes, path: Bytes) Error!void {
     if (!std.mem.startsWith(u8, path, root)) return error.Denied;
     if (path.len == root.len) return;
     if (path[root.len] != '/') return error.Denied;
-    if (std.mem.findAny(u8, path, "\x00\\") != null) return error.InvalidPath;
+    if (std.mem.findAny(u8, path, "\x00") != null) return error.InvalidPath;
     var parts = std.mem.splitScalar(u8, path[root.len + 1 ..], '/');
     while (parts.next()) |part| {
         if (std.mem.eql(u8, part, "..")) return error.Denied;
@@ -1405,6 +1407,7 @@ pub const Volume = struct {
             error.CrossDevice => error.CrossDevice,
             error.Busy => error.Busy,
             error.Pending => error.Pending,
+            error.InvalidPath => error.InvalidPath,
         };
     }
 

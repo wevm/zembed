@@ -59,6 +59,7 @@ pub(crate) mod backend {
     pub(crate) const CROSS_DEVICE: u32 = 8;
     pub(crate) const BUSY: u32 = 9;
     pub(crate) const PENDING: u32 = 10;
+    pub(crate) const INVALID_PATH: u32 = 11;
 }
 
 /// A cell's stop after a step.

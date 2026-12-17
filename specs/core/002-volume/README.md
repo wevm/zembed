@@ -18,7 +18,8 @@ The rest of this chapter also describes proposed mounts, search and patches.
 
 Seed absolute paths with `files` at creation. Seeds create their parent directories. Other
 writes require an existing parent. Relative names start at `cwd`, which defaults to `/work`.
-Reject dot components, empty components, backslashes and NUL.
+Reject dot components, empty components and NUL. A name may hold a backslash, as a POSIX name
+may. A backend refuses a name its host cannot store with `InvalidPath`.
 
 Omit `permissions` to inherit both grants, initially `/work`. An explicit object grants only
 its `read` and `write` roots. A guarded write requires both. A scope cannot expand either.

@@ -22,6 +22,8 @@ public enum BackendError: Error, Sendable, Equatable {
   case crossDevice
   /// The path is in use and cannot move or go.
   case busy
+  /// The storage cannot hold the name, such as one with a backslash.
+  case invalidPath
 
   var code: UInt32 {
     switch self {
@@ -34,6 +36,7 @@ public enum BackendError: Error, Sendable, Equatable {
     case .storage: UInt32(ZEMBED_BACKEND_STORAGE)
     case .crossDevice: UInt32(ZEMBED_BACKEND_CROSS_DEVICE)
     case .busy: UInt32(ZEMBED_BACKEND_BUSY)
+    case .invalidPath: UInt32(ZEMBED_BACKEND_INVALID_PATH)
     }
   }
 }

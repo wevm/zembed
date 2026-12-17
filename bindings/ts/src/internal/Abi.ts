@@ -85,6 +85,7 @@ export const backendReplies = {
   crossDevice: 8,
   busy: 9,
   pending: 10,
+  invalidPath: 11,
 } as const
 
 /** A cell's stop after a step. */

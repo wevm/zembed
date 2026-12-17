@@ -85,6 +85,7 @@ pub const backend = struct {
     pub const cross_device: u32 = 8;
     pub const busy: u32 = 9;
     pub const pending: u32 = 10;
+    pub const invalid_path: u32 = 11;
 };
 
 /// A cell's stop after a step.

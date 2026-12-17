@@ -424,7 +424,7 @@ const Adapter = struct {
     fn valid(path: []const u8) bool {
         if (eql(path, "/")) return true;
         if (path.len == 0 or path[0] != '/') return false;
-        if (std.mem.findAny(u8, path, "\x00\\") != null) return false;
+        if (std.mem.findAny(u8, path, "\x00") != null) return false;
         var parts = std.mem.splitScalar(u8, path[1..], '/');
         while (parts.next()) |part| {
             if (part.len == 0 or eql(part, ".") or eql(part, "..")) return false;

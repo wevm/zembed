@@ -50,9 +50,10 @@
     .backend_ops = .{ "Read", "Write", "List", "Stat", "Mkdir", "Remove", "Rename", "Version", "Fetch" },
     // Replies of a host fs backend (`Failure` in src/files/volume.zig). Code 0 succeeds.
     // `Pending` means the host awaits the answer, and the core retries the operation later.
+    // `InvalidPath` refuses a name the backend's host cannot store.
     .backend_failures = .{
         "Ok",     "NotFound", "Exists",      "NotDirectory", "IsDirectory", "NotEmpty",
-        "Denied", "Storage",  "CrossDevice", "Busy",         "Pending",
+        "Denied", "Storage",  "CrossDevice", "Busy",         "Pending",     "InvalidPath",
     },
     // A cell's stop after a step (`State` in src/cell/cell.zig).
     .states = .{ "Waiting", "Ok", "Failed", "Paused" },

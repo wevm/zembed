@@ -169,7 +169,7 @@ pub const Overlay = struct {
 
     fn valid(path: Bytes) error{InvalidPath}!void {
         if (path.len < 2 or path.len > volume.max_path or path[0] != '/') return error.InvalidPath;
-        if (std.mem.findAny(u8, path, "\x00\\") != null) return error.InvalidPath;
+        if (std.mem.findAny(u8, path, "\x00") != null) return error.InvalidPath;
         var parts = std.mem.splitScalar(u8, path[1..], '/');
         while (parts.next()) |part| {
             if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, ".."))

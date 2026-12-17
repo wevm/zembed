@@ -395,6 +395,7 @@ const fn failure(failure: Failure) -> u32 {
         Failure::Storage => reply::STORAGE,
         Failure::CrossDevice => reply::CROSS_DEVICE,
         Failure::Busy => reply::BUSY,
+        Failure::InvalidPath => reply::INVALID_PATH,
     }
 }
 

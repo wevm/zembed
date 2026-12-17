@@ -7,8 +7,9 @@
  * synchronous, or returns a promise that a guest's asynchronous file calls and the host's file
  * calls wait on. A synchronous Node call on a path whose answer has not landed fails with
  * `EAGAIN` before any effect. Throw an error whose `code` is `ENOENT`, `EEXIST`, `ENOTDIR`,
- * `EISDIR`, `ENOTEMPTY`, `EACCES`, `EXDEV` or `EBUSY`. A guest reads the same code. Any other
- * throw reports `storage`. A backend stores no metadata: `stat` reports mode `0o100644` or
+ * `EISDIR`, `ENOTEMPTY`, `EACCES`, `EXDEV` or `EBUSY`, and a guest reads the same code. Throw
+ * `EINVAL` for a name the host cannot store, which reports `invalid-path`. Any other throw
+ * reports `storage`. A backend stores no metadata: `stat` reports mode `0o100644` or
  * `0o040755`, owner 0 and every time at the sandbox's clock, and `chmod`, `chown`, `utimes`,
  * `symlink` and `link` throw `unsupported`.
  */

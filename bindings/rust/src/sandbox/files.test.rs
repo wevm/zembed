@@ -1376,13 +1376,16 @@ fn malformed_paths_seeds_and_roots_fail_before_changes() -> Result<(), sandbox::
         Err(HostError::InvalidPath)
     ));
     let os = seeded(vec![])?;
-    for path in ["", "a\0b", "x//y", "x/./y", "x\\y"] {
+    for path in ["", "a\0b", "x//y", "x/./y"] {
         assert_eq!(
             os.fs.write_text(Target::Path(path), "x").block(),
             Err(HostError::InvalidPath),
             "{path:?}"
         );
     }
+    // A private name may hold a backslash, as a POSIX file name may.
+    os.fs.write_text(Target::Path("x\\y"), "x").block()?;
+    assert_eq!(os.fs.read_text("x\\y", None).block()?.text, "x");
     assert_eq!(
         os.fs.append_file(b"missing/log", b"x").block(),
         Err(HostError::NotFound)
@@ -1559,6 +1562,7 @@ fn backend_refusals_keep_their_kind() -> Result<(), sandbox::HostError> {
         Failure::Storage => HostError::Storage,
         Failure::CrossDevice => HostError::CrossDevice,
         Failure::Busy => HostError::Busy,
+        Failure::InvalidPath => HostError::InvalidPath,
     };
     for failure in [
         Failure::NotFound,
@@ -1570,6 +1574,7 @@ fn backend_refusals_keep_their_kind() -> Result<(), sandbox::HostError> {
         Failure::Storage,
         Failure::CrossDevice,
         Failure::Busy,
+        Failure::InvalidPath,
     ] {
         let present = serve(file, failure)?;
         assert_eq!(present.fs.read_file(b"x", None).block(), Err(kind(failure)));

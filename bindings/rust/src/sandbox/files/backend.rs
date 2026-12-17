@@ -27,6 +27,8 @@ pub enum Failure {
     CrossDevice,
     /// The path is in use and cannot move or go.
     Busy,
+    /// The storage cannot hold the name, such as one with a backslash.
+    InvalidPath,
 }
 
 /// What a path names.
