@@ -40,9 +40,7 @@ brush/compat/background_jobs/20 refused hang
 brush/compat/basic/6 stdout
 brush/compat/builtins/command/9 status,stdout
 brush/compat/builtins/compgen/35 stdout
-brush/compat/builtins/declare/85 stdout
 brush/compat/builtins/declare/98 stdout
-brush/compat/builtins/declare/112 stdout
 brush/compat/builtins/declare/144 stdout
 brush/compat/builtins/export/22 stdout
 brush/compat/builtins/jobs/12 status,stdout

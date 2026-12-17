@@ -2266,6 +2266,8 @@ fn declareOne(
         const mode: Shell.AssignMode = .{
             .value = if (compound) null else value,
             .direct = v.attrs.nameref,
+            .again = true,
+            .expanded = if (decl) |d| d.quoted else !raw,
         };
         sh.assignWord(subs, word, mode) catch |e| switch (e) {
             error.Readonly => return 1,

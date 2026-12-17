@@ -4015,6 +4015,10 @@ pub const Shell = struct {
         value: ?Bytes = null,
         /// Whether a nameref itself receives the value, as `declare -n ref=name` sets it.
         direct: bool = false,
+        /// The subscript expands once more, as a declaration builtin parses its operand again.
+        again: bool = false,
+        /// The operand expanded already, so the subscript expands only the second time.
+        expanded: bool = false,
     };
 
     /// The variable an assignment before a command sets: a nameref puts its target in the
@@ -4028,6 +4032,40 @@ pub const Shell = struct {
         return if (r.key == null) r.name else name;
     }
 
+    /// The name of `NAME[KEY]` and its expanded key, or a null key for a plain name. The key
+    /// of a declaration operand expands a second time.
+    fn elementKey(
+        sh: *Shell,
+        subs: []const Sub,
+        name: Bytes,
+        mode: AssignMode,
+    ) Error!struct { name: Bytes, key: ?Bytes } {
+        assert(sh.frames.items.len <= max_frames);
+        assert(name.len > 0);
+        if (name[name.len - 1] != ']') return .{ .name = name, .key = null };
+        const a = sh.alloc();
+        const open = std.mem.findScalar(u8, name, '[').?;
+        // An indexed subscript expands as in double quotes, so `a['2']` keeps its quotes
+        // for arithmetic to reject, as bash does.
+        const stored = sh.env.vars.get(sh.target(name[0..open]));
+        const assoc = stored != null and stored.?.value == .assoc;
+        const sub_mode: expand.Mode = if (assoc) .string else .arith;
+        const sub = name[open + 1 .. name.len - 1];
+        if (sub.len == 0) {
+            sh.report("{s}: bad array subscript", .{name});
+            return error.Readonly;
+        }
+        // A declaration builtin's operand loses its quotes as a word before the builtin
+        // expands its subscript.
+        const first_mode: expand.Mode = if (mode.again) .string else sub_mode;
+        const first = if (mode.expanded)
+            sub
+        else
+            try expand.string(sh, a, subs, sub, .{ .mode = first_mode });
+        const key = if (mode.again) try sh.runtimeString(a, first, sub_mode) else first;
+        return .{ .name = name[0..open], .key = key };
+    }
+
     /// Performs one `name=value`, `name+=value`, `name[key]=value` or `name=(...)`.
     pub fn assignWord(sh: *Shell, subs: []const Sub, raw: Bytes, mode: AssignMode) Error!void {
         assert(sh.frames.items.len <= max_frames);
@@ -4037,22 +4075,9 @@ pub const Shell = struct {
         var name = raw[0..eq];
         const append = name[name.len - 1] == '+';
         if (append) name = name[0 .. name.len - 1];
-        var key: ?Bytes = null;
-        if (name[name.len - 1] == ']') {
-            const open = std.mem.findScalar(u8, name, '[').?;
-            // An indexed subscript expands as in double quotes, so `a['2']` keeps its quotes
-            // for arithmetic to reject, as bash does.
-            const stored = sh.env.vars.get(sh.target(name[0..open]));
-            const assoc = stored != null and stored.?.value == .assoc;
-            const sub_mode: expand.Mode = if (assoc) .string else .arith;
-            const sub = name[open + 1 .. name.len - 1];
-            if (sub.len == 0) {
-                sh.report("{s}: bad array subscript", .{name});
-                return error.Readonly;
-            }
-            key = try expand.string(sh, a, subs, sub, .{ .mode = sub_mode });
-            name = name[0..open];
-        }
+        const split = try sh.elementKey(subs, name, mode);
+        name = split.name;
+        const key = split.key;
         if (mode.local and key == null) name = sh.tempTarget(name);
         // `NAME+=VALUE` before a command appends to the value outside, as bash's
         // assign_in_env reads it, with arithmetic for an integer variable.
