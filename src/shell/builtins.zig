@@ -2545,7 +2545,8 @@ fn kindOf(sh: *Shell, name: Bytes, functions: bool) Kind {
     if (sh.env.options.expand_aliases and sh.env.aliases.contains(name)) return .alias;
     if (keywords.has(name)) return .keyword;
     if (functions and sh.env.functions.contains(name)) return .function;
-    if (isBuiltin(name)) return .builtin;
+    // A builtin that `enable -n` turned off is not found, as bash's find_shell_builtin skips it.
+    if (isBuiltin(name) and !completion.disabled(sh, name)) return .builtin;
     if (commandPath(sh, name) != null) return .file;
     return .none;
 }
@@ -2777,13 +2778,25 @@ fn forwardDecl(sh: *Shell, argv: []const Bytes) Error!void {
 fn builtinFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    if (argv.len < 2) return 0;
-    if (!isBuiltin(argv[1])) {
-        fail(sh, "builtin", "{s}: not a shell builtin", .{argv[1]});
+    var rest = argv[1..];
+    // bash's no_options: `--` ends the options, --help prints the synopsis, any other fails.
+    if (rest.len > 0 and eql(rest[0], "--help")) {
+        try sh.write(1, "builtin: builtin [shell-builtin [arg ...]]\n");
+        return 2;
+    }
+    if (rest.len > 0 and eql(rest[0], "--")) rest = rest[1..];
+    if (rest.len > 0 and rest[0].len > 1 and rest[0][0] == '-' and rest.ptr == argv[1..].ptr) {
+        fail(sh, "builtin", "{s}: invalid option", .{rest[0][0..2]});
+        sh.usage("builtin: usage: builtin [shell-builtin [arg ...]]", .{});
+        return 2;
+    }
+    if (rest.len == 0) return 0;
+    if (!isBuiltin(rest[0]) or completion.disabled(sh, rest[0])) {
+        fail(sh, "builtin", "{s}: not a shell builtin", .{rest[0]});
         return 1;
     }
-    try forwardDecl(sh, argv[1..]);
-    try sh.dispatch(index, argv[1..], .{ .functions = false });
+    try forwardDecl(sh, rest);
+    try sh.dispatch(index, rest, .{ .functions = false });
     return null;
 }
 
