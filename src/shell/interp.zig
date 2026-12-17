@@ -5326,7 +5326,12 @@ pub const Shell = struct {
     /// prompt, records history, and reads its startup file first.
     fn startInteractive(sh: *Shell, l: Launch) Error!void {
         assert(sh.frames.items.len <= max_frames);
-        if (!l.options.interactive) return;
+        if (!l.options.interactive) {
+            // A non-interactive bash drops the prompts it imported (shell.c, main).
+            sh.env.vars.remove("PS1");
+            sh.env.vars.remove("PS2");
+            return;
+        }
         const top = sh.topFrame();
         assert(top.kind == .program);
         top.kind.program.prompts = !l.mode_c and !l.script;
