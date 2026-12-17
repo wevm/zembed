@@ -435,6 +435,20 @@ pub fn skipOne(src: Bytes, i: u32, in_dquote: bool) Error!u32 {
 
 /// Returns the index past a balanced `(...)` that opens at `src[i]`, scanning quotes and
 /// substitutions inside it.
+/// Where operator `text` ends when it starts at `start`, with any backslash-newline between
+/// its characters removed, as bash's shell_getc joins lines before it reads a token.
+fn opEnd(src: Bytes, start: u32, text: Bytes) ?u32 {
+    assert(text.len > 0);
+    assert(start <= src.len);
+    var i = start;
+    for (text, 0..) |c, k| {
+        while (k > 0 and i + 1 < src.len and src[i] == '\\' and src[i + 1] == '\n') i += 2;
+        if (i >= src.len or src[i] != c) return null;
+        i += 1;
+    }
+    return i;
+}
+
 /// The most command substitutions one word's check holds at once.
 const max_subs = 64;
 
@@ -593,9 +607,10 @@ pub const Lexer = struct {
         }
         if (try self.redirectPrefix()) |tok| return tok;
         for (operators) |o| {
-            if (!std.mem.startsWith(u8, self.src[start..], o.text)) continue;
+            const end = opEnd(self.src, start, o.text) orelse continue;
             if (o.tag == .redirect and (o.op == .read or o.op == .write) and self.process()) break;
-            self.i += @intCast(o.text.len);
+            self.countLines(start, end);
+            self.i = end;
             return .{ .tag = o.tag, .text = o.text, .line = line, .op = o.op, .strip = o.strip };
         }
         var end = try self.wordEnd(start);
