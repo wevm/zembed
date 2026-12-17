@@ -2004,6 +2004,10 @@ fn declareOne(
             return 1;
         };
         _ = if (at.inherit) try sh.env.vars.inherit(name) else try sh.env.vars.local(name);
+    } else if (local) {
+        // A local over an assignment before a command in the same scope makes it a plain
+        // local, which unset leaves unset.
+        sh.env.vars.markTemp(name, false);
     }
     // bash's `declare -g` reaches past a local, but an element assignment stays on it.
     const swapped = at.global and !local and subscripted == null and

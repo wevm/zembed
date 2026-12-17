@@ -3709,7 +3709,8 @@ pub const Shell = struct {
                 integer = old.attrs.integer;
             }
             if (append and key == null) prev = try sh.current(a, name, null);
-            _ = try sh.env.vars.local(name);
+            assert(mode.exported);
+            try sh.env.vars.bindTemp(name);
         }
         const value_raw = raw[eq + 1 ..];
         assert(value_raw.len <= raw.len);
@@ -3947,7 +3948,7 @@ pub const Shell = struct {
         else
             argv[argv.len - 1];
         if (assigns.len > 0) {
-            sh.env.vars.enter();
+            sh.env.vars.enterTemp();
             sh.execAt(index).scoped = true;
             for (assigns) |w| {
                 // A command's environment takes no array element (bash's assign_in_env).
@@ -4367,7 +4368,10 @@ pub const Shell = struct {
     fn callFunction(sh: *Shell, index: u32, f: Function, argv: []const Bytes) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
-        _ = index;
+        // Assignments before the call share the function's scope, unlike those before an
+        // `eval` that calls it (bash's push_func_var).
+        const merge = index < sh.frames.items.len and
+            sh.frames.items[index].kind == .exec and sh.execAt(index).scoped;
         var positional: std.ArrayList([]u8) = .empty;
         errdefer {
             for (positional.items) |p| sh.gpa.free(p);
@@ -4390,6 +4394,7 @@ pub const Shell = struct {
         if (!sh.env.options.errtrace) sh.env.traps[trap_err] = null;
         if (!keep_return) sh.env.traps[trap_return] = null;
         sh.env.positional = positional;
+        if (merge) sh.env.vars.mergeTemp();
         sh.env.vars.enter();
         sh.loops = 0;
         try sh.push(.{ .exec = .{ .cmd = f.body } });

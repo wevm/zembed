@@ -8,6 +8,8 @@ const std = @import("std");
 const assert = std.debug.assert;
 /// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
 const max_len = std.math.maxInt(u32);
+/// The deepest scope whose kind the store records, past which a scope reads as a call.
+const max_temp_depth = 1024;
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 
@@ -43,7 +45,15 @@ pub const Var = struct {
     attrs: Attrs = .{},
 };
 
-const Saved = struct { name: []u8, previous: ?Var, depth: u32 };
+/// A binding that a local shadowed. `temp` marks an assignment before a command, and
+/// `merged` one before a function call, which bash keeps in the function's scope.
+const Saved = struct {
+    name: []u8,
+    previous: ?Var,
+    depth: u32,
+    temp: bool = false,
+    merged: bool = false,
+};
 
 pub const Store = struct {
     gpa: Allocator,
@@ -52,6 +62,8 @@ pub const Store = struct {
     saved: std.ArrayList(Saved) = .empty,
     /// The number of function calls in progress.
     depth: u32 = 0,
+    /// The depths that hold assignments before a command rather than a function's locals.
+    temps: std.StaticBitSet(max_temp_depth) = .empty,
 
     pub fn get(self: *const Store, name: Bytes) ?*Var {
         assert(self.saved.items.len <= max_len);
@@ -241,7 +253,9 @@ pub const Store = struct {
         const entry = self.map.fetchRemove(name) orelse return;
         var v = entry.value;
         self.freeValue(&v.value);
-        if (self.isLocal(name)) {
+        // Unset of an assignment before a command shows the binding it covered, where unset
+        // of a local leaves the name unset in the local's scope (bash's unbind_variable).
+        if (self.isLocal(name) and !self.tempOuter(name)) {
             const key = entry.key;
             self.map.putAssumeCapacity(
                 key,
@@ -250,6 +264,58 @@ pub const Store = struct {
             return;
         }
         self.gpa.free(entry.key);
+        // A local of a calling function goes, so the binding it shadowed shows again, as
+        // bash's unset reaches a previous scope's variable. An assignment before the call
+        // shares the function's scope and goes with it.
+        var depth: ?u32 = null;
+        var i = self.saved.items.len;
+        while (i > 0) {
+            i -= 1;
+            const at = self.saved.items[i];
+            if (!std.mem.eql(u8, at.name, name)) continue;
+            if (depth) |d| if (!at.merged or at.depth + 1 != d) return;
+            const s = self.saved.orderedRemove(i);
+            depth = s.depth;
+            if (self.map.fetchRemove(name)) |e| {
+                var shown = e.value;
+                self.freeValue(&shown.value);
+                self.gpa.free(e.key);
+            }
+            if (s.previous) |p| {
+                self.map.putAssumeCapacity(s.name, p);
+            } else self.gpa.free(s.name);
+        }
+    }
+
+    /// Marks the assignments before a function call as part of the function's scope, as
+    /// the call starts.
+    pub fn mergeTemp(self: *Store) void {
+        assert(self.saved.items.len <= max_len);
+        var i = self.saved.items.len;
+        while (i > 0) {
+            i -= 1;
+            const s = &self.saved.items[i];
+            if (s.depth != self.depth) break;
+            if (s.temp) s.merged = true;
+        }
+        assert(i <= self.saved.items.len);
+    }
+
+    /// Marks the local `name` as an assignment before a command, or as a plain local when
+    /// `temp` is false.
+    pub fn markTemp(self: *Store, name: Bytes, temp: bool) void {
+        assert(self.saved.items.len > 0);
+        assert(self.depth > 0);
+        var i = self.saved.items.len;
+        while (i > 0) {
+            i -= 1;
+            const s = &self.saved.items[i];
+            if (s.depth != self.depth) return;
+            if (!std.mem.eql(u8, s.name, name)) continue;
+            s.temp = temp;
+            s.merged = s.merged and temp;
+            return;
+        }
     }
 
     /// Reports whether `name` is local to the function call in progress.
@@ -271,6 +337,55 @@ pub const Store = struct {
     pub fn local(self: *Store, name: Bytes) Error!*Var {
         assert(name.len <= max_len);
         assert(self.depth > 0);
+        // A local shadowing an assignment before the call takes its value, as bash's
+        // make_local_variable reads the temporary environment.
+        if (!self.isLocal(name) and self.tempOuter(name)) return self.inherit(name);
+        const home = self.homeDepth(name);
+        if (home == self.depth) return self.bind(name);
+        // A local made under `NAME=VALUE eval` belongs to the function, past the eval's
+        // assignments.
+        const key = try self.gpa.dupe(u8, name);
+        assert(key.len == name.len);
+        errdefer self.gpa.free(key);
+        var at: usize = self.saved.items.len;
+        while (at > 0 and self.saved.items[at - 1].depth > home) at -= 1;
+        try self.saved.insert(self.gpa, at, .{ .name = key, .previous = null, .depth = home });
+        const entry = self.map.fetchRemove(name);
+        if (entry) |e| self.gpa.free(e.key);
+        self.saved.items[at].previous = if (entry) |e| e.value else null;
+        const v = try self.ensure(name);
+        if (entry) |e| v.attrs.exported = e.value.attrs.exported;
+        return v;
+    }
+
+    /// Binds `name` as an assignment before a command, in the scope the command opened.
+    pub fn bindTemp(self: *Store, name: Bytes) Error!void {
+        assert(name.len <= max_len);
+        assert(self.depth > 0);
+        _ = if (!self.isLocal(name) and self.tempOuter(name))
+            try self.inherit(name)
+        else
+            try self.bind(name);
+        self.markTemp(name, true);
+    }
+
+    /// Returns the depth a new local of `name` binds at: the innermost function's, unless
+    /// a scope of assignments above it already holds the name.
+    fn homeDepth(self: *const Store, name: Bytes) u32 {
+        assert(self.depth > 0);
+        assert(name.len <= max_len);
+        var d = self.depth;
+        while (d > 1 and d < max_temp_depth and self.temps.isSet(d)) d -= 1;
+        for (self.saved.items) |s| {
+            if (s.depth > d and std.mem.eql(u8, s.name, name)) return self.depth;
+        }
+        return d;
+    }
+
+    /// Makes `name` local to the current call with a new, unset binding.
+    fn bind(self: *Store, name: Bytes) Error!*Var {
+        assert(name.len <= max_len);
+        assert(self.depth > 0);
         if (self.isLocal(name)) return self.ensure(name);
         const key = try self.gpa.dupe(u8, name);
         assert(key.len == name.len);
@@ -288,13 +403,26 @@ pub const Store = struct {
         return v;
     }
 
+    /// Whether the binding of `name` in effect comes from an assignment before a command.
+    fn tempOuter(self: *const Store, name: Bytes) bool {
+        assert(name.len <= max_len);
+        assert(self.depth > 0);
+        var i = self.saved.items.len;
+        while (i > 0) {
+            i -= 1;
+            const s = self.saved.items[i];
+            if (std.mem.eql(u8, s.name, name)) return s.temp;
+        }
+        return false;
+    }
+
     /// Makes `name` local, as `local -I` does: the new binding copies the value and
     /// attributes of the one it shadows.
     pub fn inherit(self: *Store, name: Bytes) Error!*Var {
         assert(name.len <= max_len);
         assert(self.depth > 0);
         const fresh = !self.isLocal(name);
-        const v = try self.local(name);
+        const v = try self.bind(name);
         if (!fresh) return v;
         assert(self.saved.items.len > 0);
         const prev = self.saved.items[self.saved.items.len - 1].previous orelse return v;
@@ -328,6 +456,14 @@ pub const Store = struct {
         assert(self.saved.items.len <= max_len);
         self.depth += 1;
         assert(self.depth > 0);
+        if (self.depth < max_temp_depth) self.temps.unset(self.depth);
+    }
+
+    /// Starts a scope for the assignments before a command.
+    pub fn enterTemp(self: *Store) void {
+        self.enter();
+        assert(self.depth > 0);
+        if (self.depth < max_temp_depth) self.temps.set(self.depth);
     }
 
     /// Ends the innermost call and restores every binding its locals shadowed.
@@ -355,7 +491,7 @@ pub const Store = struct {
     pub fn clone(self: *const Store, gpa: Allocator) Error!Store {
         assert(self.saved.items.len <= max_len);
         assert(self.map.count() <= max_len);
-        var out: Store = .{ .gpa = gpa, .depth = self.depth };
+        var out: Store = .{ .gpa = gpa, .depth = self.depth, .temps = self.temps };
         errdefer out.deinit();
         var it = self.map.iterator();
         while (it.next()) |e| {
@@ -369,7 +505,16 @@ pub const Store = struct {
                 .value = try copyValue(gpa, p.value),
                 .attrs = p.attrs,
             } else null;
-            try out.saved.append(gpa, .{ .name = name, .previous = prev, .depth = s.depth });
+            try out.saved.append(
+                gpa,
+                .{
+                    .name = name,
+                    .previous = prev,
+                    .depth = s.depth,
+                    .temp = s.temp,
+                    .merged = s.merged,
+                },
+            );
         }
         return out;
     }

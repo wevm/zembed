@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7871/8246 (95.4%). Stderr also matches in 7525.
+Matches bash 5.3: 7901/8246 (95.8%). Stderr also matches in 7555.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 7871/8246 (95.4%). Stderr also matches in 7525.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2568 | 2732 | 93.9% | 2406 |
-| brush | 3478 | 3645 | 95.4% | 3334 |
+| oils | 2591 | 2732 | 94.8% | 2429 |
+| brush | 3485 | 3645 | 95.6% | 3341 |
 | agent | 729 | 736 | 99.0% | 727 |
 | utils | 1096 | 1133 | 96.7% | 1058 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 7871/8246 (95.4%). Stderr also matches in 7525.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6644 | 6937 | 95.7% | 6380 |
+| language | 6674 | 6937 | 96.2% | 6410 |
 | process | 312 | 347 | 89.9% | 296 |
 | interactive | 492 | 524 | 93.8% | 431 |
 | filesystem | 264 | 274 | 96.3% | 259 |
@@ -34,36 +34,27 @@ Matches bash 5.3: 7871/8246 (95.4%). Stderr also matches in 7525.
 | brush/compat/builtins/declare | 151 | 156 | 96.7% | 151 |
 | brush/compat/errors | 77 | 82 | 93.9% | 73 |
 | brush/compat/here | 82 | 87 | 94.2% | 67 |
-| oils/ble-features | 4 | 9 | 44.4% | 4 |
-| oils/ble-idioms | 21 | 26 | 80.7% | 21 |
 | utils/fd/basic | 25 | 30 | 83.3% | 25 |
 | brush/brush/help | 0 | 4 | 0.0% | 0 |
 | brush/compat/callstack | 45 | 49 | 91.8% | 44 |
 | brush/compat/interactive | 8 | 12 | 66.6% | 8 |
-| oils/ble-unset | 1 | 5 | 20.0% | 1 |
 | oils/builtin-eval-source | 19 | 23 | 82.6% | 15 |
 | oils/builtin-process | 20 | 24 | 83.3% | 19 |
 | oils/builtin-read | 60 | 64 | 93.7% | 58 |
 | oils/builtin-type-bash | 27 | 31 | 87.0% | 27 |
-| oils/builtin-vars | 37 | 41 | 90.2% | 37 |
-| oils/errexit-osh | 31 | 35 | 88.5% | 27 |
 | oils/glob | 35 | 39 | 89.7% | 35 |
 | oils/vars-special | 36 | 40 | 90.0% | 35 |
 | brush/compat/builtins/cd | 14 | 17 | 82.3% | 13 |
 | brush/compat/builtins/exit | 15 | 18 | 83.3% | 14 |
 | brush/compat/builtins/history | 64 | 67 | 95.5% | 60 |
 | brush/compat/builtins/let | 4 | 7 | 57.1% | 4 |
-| brush/compat/builtins/unset | 17 | 20 | 85.0% | 16 |
 | brush/compat/compound_cmds/arithmetic_for | 23 | 26 | 88.4% | 19 |
-| brush/compat/functions | 21 | 24 | 87.5% | 21 |
-| brush/compat/options/inherit-errexit | 7 | 10 | 70.0% | 7 |
-| brush/compat/options/set-e | 156 | 159 | 98.1% | 151 |
 | brush/compat/patterns/filename_expansion | 43 | 46 | 93.4% | 42 |
 | brush/compat/word_expansion/command_substitution | 55 | 58 | 94.8% | 49 |
 | oils/arith | 71 | 74 | 95.9% | 67 |
-| oils/assign | 45 | 48 | 93.7% | 44 |
 | oils/builtin-bracket | 49 | 52 | 94.2% | 48 |
 | oils/builtin-completion | 48 | 51 | 94.1% | 45 |
+| oils/builtin-vars | 38 | 41 | 92.6% | 38 |
 | oils/dparen | 12 | 15 | 80.0% | 12 |
 | oils/errexit | 33 | 36 | 91.6% | 30 |
 | oils/globstar | 2 | 5 | 40.0% | 2 |
@@ -93,8 +84,10 @@ Matches bash 5.3: 7871/8246 (95.4%). Stderr also matches in 7525.
 | brush/compat/builtins/shift | 3 | 5 | 60.0% | 3 |
 | brush/compat/builtins/shopt | 5 | 7 | 71.4% | 5 |
 | brush/compat/builtins/suspend | 0 | 2 | 0.0% | 0 |
+| brush/compat/builtins/unset | 18 | 20 | 90.0% | 17 |
 | brush/compat/compound_cmds/coproc | 49 | 51 | 96.0% | 49 |
 | brush/compat/extended_tests | 80 | 82 | 97.5% | 62 |
+| brush/compat/functions | 22 | 24 | 91.6% | 22 |
 | brush/compat/line_continuation | 5 | 7 | 71.4% | 5 |
 | brush/compat/nameref | 228 | 230 | 99.1% | 226 |
 | brush/compat/options/functrace | 22 | 24 | 91.6% | 22 |
@@ -110,6 +103,7 @@ Matches bash 5.3: 7871/8246 (95.4%). Stderr also matches in 7525.
 | oils/arith-context | 14 | 16 | 87.5% | 14 |
 | oils/array | 76 | 78 | 97.4% | 70 |
 | oils/array-literal | 17 | 19 | 89.4% | 16 |
+| oils/assign | 46 | 48 | 95.8% | 45 |
 | oils/background | 22 | 24 | 91.6% | 22 |
 | oils/bugs | 26 | 28 | 92.8% | 24 |
 | oils/builtin-bash | 11 | 13 | 84.6% | 11 |
@@ -127,7 +121,6 @@ Matches bash 5.3: 7871/8246 (95.4%). Stderr also matches in 7525.
 | oils/redirect | 37 | 39 | 94.8% | 31 |
 | oils/regex | 35 | 37 | 94.5% | 31 |
 | oils/sh-usage | 21 | 23 | 91.3% | 15 |
-| oils/temp-binding | 2 | 4 | 50.0% | 2 |
 | oils/var-op-bash | 25 | 27 | 92.5% | 25 |
 | oils/var-op-patsub | 26 | 28 | 92.8% | 26 |
 | oils/var-ref | 29 | 31 | 93.5% | 28 |
@@ -154,6 +147,7 @@ Matches bash 5.3: 7871/8246 (95.4%). Stderr also matches in 7525.
 | brush/compat/compound_cmds/subshell | 8 | 9 | 88.8% | 8 |
 | brush/compat/ifs | 96 | 97 | 98.9% | 96 |
 | brush/compat/options/set-a | 0 | 1 | 0.0% | 0 |
+| brush/compat/options/set-e | 158 | 159 | 99.3% | 153 |
 | brush/compat/options/set-t | 0 | 1 | 0.0% | 0 |
 | brush/compat/options/set-u | 68 | 69 | 98.5% | 65 |
 | brush/compat/options/shopt-failglob | 11 | 12 | 91.6% | 11 |
@@ -173,7 +167,6 @@ Matches bash 5.3: 7871/8246 (95.4%). Stderr also matches in 7525.
 | oils/builtin-misc | 6 | 7 | 85.7% | 4 |
 | oils/builtin-printf | 62 | 63 | 98.4% | 62 |
 | oils/builtin-special | 11 | 12 | 91.6% | 11 |
-| oils/command-parsing | 4 | 5 | 80.0% | 4 |
 | oils/command_ | 15 | 16 | 93.7% | 15 |
 | oils/dbracket | 48 | 49 | 97.9% | 39 |
 | oils/divergence | 3 | 4 | 75.0% | 3 |
@@ -262,6 +255,7 @@ Matches bash 5.3: 7871/8246 (95.4%). Stderr also matches in 7525.
 | brush/compat/options/default | 2 | 2 | 100.0% | 2 |
 | brush/compat/options/errtrace | 20 | 20 | 100.0% | 20 |
 | brush/compat/options/extdebug | 24 | 24 | 100.0% | 24 |
+| brush/compat/options/inherit-errexit | 10 | 10 | 100.0% | 10 |
 | brush/compat/options/set-B | 1 | 1 | 100.0% | 1 |
 | brush/compat/options/set-C | 1 | 1 | 100.0% | 1 |
 | brush/compat/options/set-n | 1 | 1 | 100.0% | 1 |
@@ -281,6 +275,9 @@ Matches bash 5.3: 7871/8246 (95.4%). Stderr also matches in 7525.
 | oils/array-compat | 12 | 12 | 100.0% | 12 |
 | oils/assign-dialects | 4 | 4 | 100.0% | 4 |
 | oils/assign-extended | 39 | 39 | 100.0% | 39 |
+| oils/ble-features | 9 | 9 | 100.0% | 9 |
+| oils/ble-idioms | 26 | 26 | 100.0% | 26 |
+| oils/ble-unset | 5 | 5 | 100.0% | 5 |
 | oils/blog1 | 9 | 9 | 100.0% | 9 |
 | oils/blog2 | 8 | 8 | 100.0% | 7 |
 | oils/bool-parse | 8 | 8 | 100.0% | 7 |
@@ -298,9 +295,11 @@ Matches bash 5.3: 7871/8246 (95.4%). Stderr also matches in 7525.
 | oils/builtin-type | 6 | 6 | 100.0% | 6 |
 | oils/builtin-umask | 24 | 24 | 100.0% | 24 |
 | oils/case_ | 13 | 13 | 100.0% | 13 |
+| oils/command-parsing | 5 | 5 | 100.0% | 5 |
 | oils/command-sub | 30 | 30 | 100.0% | 29 |
 | oils/comments | 2 | 2 | 100.0% | 2 |
 | oils/empty-bodies | 3 | 3 | 100.0% | 3 |
+| oils/errexit-osh | 35 | 35 | 100.0% | 31 |
 | oils/exit-status | 11 | 11 | 100.0% | 11 |
 | oils/explore-parsing | 5 | 5 | 100.0% | 4 |
 | oils/extglob-files | 23 | 23 | 100.0% | 23 |
@@ -324,6 +323,7 @@ Matches bash 5.3: 7871/8246 (95.4%). Stderr also matches in 7525.
 | oils/sh-func | 12 | 12 | 100.0% | 12 |
 | oils/smoke | 18 | 18 | 100.0% | 18 |
 | oils/subshell | 2 | 2 | 100.0% | 2 |
+| oils/temp-binding | 4 | 4 | 100.0% | 4 |
 | oils/toysh | 8 | 8 | 100.0% | 8 |
 | oils/type-compat | 7 | 7 | 100.0% | 7 |
 | oils/unicode | 7 | 7 | 100.0% | 7 |
