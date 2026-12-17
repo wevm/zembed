@@ -1308,9 +1308,12 @@ fn removeSuffix(
 ) Error!Bytes {
     assert(s.len <= max_len);
     const n: u32 = @intCast(s.len);
+    // A suffix starts on a character, so `?` never matches the tail of a UTF-8 sequence.
+    const valid = std.unicode.utf8ValidateSlice(s);
     var k: u32 = 0;
     while (k <= n) : (k += 1) {
         const from = if (longest) k else n - k;
+        if (valid and from < n and s[from] & 0xc0 == 0x80) continue;
         if (try matchesFrom(a, pat, s, from, nocase)) return s[0..from];
     }
     return s;

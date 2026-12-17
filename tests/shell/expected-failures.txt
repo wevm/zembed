@@ -95,8 +95,6 @@ oils/var-op-len/8 stdout
 oils/var-op-patsub/19 stdout
 oils/var-op-patsub/23 stdout
 oils/var-op-slice/20 stdout
-oils/var-op-strip/10 stdout
-oils/var-op-strip/24 stdout
 oils/var-op-strip/26 status,stdout
 oils/var-op-test/22 stdout
 oils/var-op-test/33 stdout

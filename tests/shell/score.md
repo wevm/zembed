@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7934/8246 (96.2%). Stderr also matches in 7593.
+Matches bash 5.3: 7956/8246 (96.4%). Stderr also matches in 7613.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 7934/8246 (96.2%). Stderr also matches in 7593.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2608 | 2732 | 95.4% | 2447 |
-| brush | 3501 | 3645 | 96.0% | 3361 |
+| oils | 2621 | 2732 | 95.9% | 2458 |
+| brush | 3510 | 3645 | 96.2% | 3370 |
 | agent | 729 | 736 | 99.0% | 727 |
 | utils | 1096 | 1133 | 96.7% | 1058 |
 
@@ -17,9 +17,9 @@ Matches bash 5.3: 7934/8246 (96.2%). Stderr also matches in 7593.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6690 | 6937 | 96.4% | 6431 |
+| language | 6709 | 6937 | 96.7% | 6448 |
 | process | 317 | 347 | 91.3% | 301 |
-| interactive | 498 | 524 | 95.0% | 437 |
+| interactive | 501 | 524 | 95.6% | 440 |
 | filesystem | 269 | 274 | 98.1% | 264 |
 | external | 160 | 164 | 97.5% | 160 |
 
@@ -30,7 +30,6 @@ Matches bash 5.3: 7934/8246 (96.2%). Stderr also matches in 7593.
 | brush/compat/signals | 38 | 52 | 73.0% | 34 |
 | utils/rg/basic | 31 | 37 | 83.7% | 31 |
 | agent/procs | 60 | 65 | 92.3% | 60 |
-| brush/compat/builtins/compgen | 69 | 74 | 93.2% | 68 |
 | brush/compat/builtins/declare | 151 | 156 | 96.7% | 151 |
 | brush/compat/here | 82 | 87 | 94.2% | 67 |
 | utils/fd/basic | 25 | 30 | 83.3% | 25 |
@@ -39,21 +38,15 @@ Matches bash 5.3: 7934/8246 (96.2%). Stderr also matches in 7593.
 | oils/builtin-read | 60 | 64 | 93.7% | 58 |
 | oils/glob | 35 | 39 | 89.7% | 35 |
 | brush/compat/builtins/history | 64 | 67 | 95.5% | 60 |
-| brush/compat/builtins/let | 4 | 7 | 57.1% | 4 |
-| brush/compat/compound_cmds/arithmetic_for | 23 | 26 | 88.4% | 19 |
 | brush/compat/patterns/filename_expansion | 43 | 46 | 93.4% | 42 |
 | brush/compat/word_expansion/command_substitution | 55 | 58 | 94.8% | 49 |
-| oils/arith | 71 | 74 | 95.9% | 67 |
 | oils/builtin-bracket | 49 | 52 | 94.2% | 48 |
 | oils/builtin-completion | 48 | 51 | 94.1% | 45 |
-| oils/dparen | 12 | 15 | 80.0% | 12 |
-| oils/errexit | 33 | 36 | 91.6% | 30 |
+| oils/errexit | 33 | 36 | 91.6% | 28 |
 | oils/globstar | 2 | 5 | 40.0% | 2 |
 | oils/introspect | 10 | 13 | 76.9% | 10 |
-| oils/redir-order | 2 | 5 | 40.0% | 2 |
 | oils/sh-options | 36 | 39 | 92.3% | 35 |
 | oils/sh-options-bash | 6 | 9 | 66.6% | 5 |
-| oils/var-op-strip | 26 | 29 | 89.6% | 26 |
 | oils/var-op-test | 34 | 37 | 91.8% | 33 |
 | oils/whitespace | 2 | 5 | 40.0% | 2 |
 | utils/sed/regex | 15 | 18 | 83.3% | 15 |
@@ -65,6 +58,7 @@ Matches bash 5.3: 7934/8246 (96.2%). Stderr also matches in 7593.
 | brush/compat/arrays | 52 | 54 | 96.2% | 50 |
 | brush/compat/background_jobs | 19 | 21 | 90.4% | 19 |
 | brush/compat/builtins/command | 44 | 46 | 95.6% | 44 |
+| brush/compat/builtins/compgen | 72 | 74 | 97.2% | 71 |
 | brush/compat/builtins/enable | 5 | 7 | 71.4% | 5 |
 | brush/compat/builtins/exit | 16 | 18 | 88.8% | 15 |
 | brush/compat/builtins/fc | 29 | 31 | 93.5% | 27 |
@@ -77,7 +71,7 @@ Matches bash 5.3: 7934/8246 (96.2%). Stderr also matches in 7593.
 | brush/compat/builtins/suspend | 0 | 2 | 0.0% | 0 |
 | brush/compat/builtins/unset | 18 | 20 | 90.0% | 17 |
 | brush/compat/compound_cmds/coproc | 49 | 51 | 96.0% | 49 |
-| brush/compat/extended_tests | 80 | 82 | 97.5% | 62 |
+| brush/compat/extended_tests | 80 | 82 | 97.5% | 63 |
 | brush/compat/functions | 22 | 24 | 91.6% | 22 |
 | brush/compat/line_continuation | 5 | 7 | 71.4% | 5 |
 | brush/compat/nameref | 228 | 230 | 99.1% | 226 |
@@ -100,7 +94,6 @@ Matches bash 5.3: 7934/8246 (96.2%). Stderr also matches in 7593.
 | oils/builtin-trap | 36 | 38 | 94.7% | 33 |
 | oils/builtin-trap-err | 21 | 23 | 91.3% | 21 |
 | oils/command-sub-ksh | 2 | 4 | 50.0% | 2 |
-| oils/for-expr | 7 | 9 | 77.7% | 7 |
 | oils/func-parsing | 13 | 15 | 86.6% | 11 |
 | oils/interactive | 15 | 17 | 88.2% | 0 |
 | oils/nameref | 30 | 32 | 93.7% | 29 |
@@ -134,12 +127,12 @@ Matches bash 5.3: 7934/8246 (96.2%). Stderr also matches in 7593.
 | brush/compat/builtins/type | 26 | 27 | 96.2% | 26 |
 | brush/compat/builtins/wait | 16 | 17 | 94.1% | 16 |
 | brush/compat/compound_cmds/subshell | 8 | 9 | 88.8% | 8 |
-| brush/compat/errors | 81 | 82 | 98.7% | 77 |
+| brush/compat/errors | 81 | 82 | 98.7% | 75 |
 | brush/compat/ifs | 96 | 97 | 98.9% | 96 |
 | brush/compat/options/set-a | 0 | 1 | 0.0% | 0 |
 | brush/compat/options/set-e | 158 | 159 | 99.3% | 153 |
 | brush/compat/options/set-t | 0 | 1 | 0.0% | 0 |
-| brush/compat/options/set-u | 68 | 69 | 98.5% | 65 |
+| brush/compat/options/set-u | 68 | 69 | 98.5% | 66 |
 | brush/compat/options/shopt-failglob | 11 | 12 | 91.6% | 11 |
 | brush/compat/path_search | 15 | 16 | 93.7% | 15 |
 | brush/compat/process | 0 | 1 | 0.0% | 0 |
@@ -160,9 +153,9 @@ Matches bash 5.3: 7934/8246 (96.2%). Stderr also matches in 7593.
 | oils/builtin-special | 11 | 12 | 91.6% | 11 |
 | oils/builtin-vars | 40 | 41 | 97.5% | 40 |
 | oils/command_ | 15 | 16 | 93.7% | 15 |
-| oils/dbracket | 48 | 49 | 97.9% | 39 |
 | oils/divergence | 3 | 4 | 75.0% | 3 |
 | oils/extglob-match | 28 | 29 | 96.5% | 28 |
+| oils/for-expr | 8 | 9 | 88.8% | 8 |
 | oils/loop | 28 | 29 | 96.5% | 28 |
 | oils/posix | 13 | 14 | 92.8% | 13 |
 | oils/prompt | 32 | 33 | 96.9% | 30 |
@@ -170,6 +163,7 @@ Matches bash 5.3: 7934/8246 (96.2%). Stderr also matches in 7593.
 | oils/toysh-posix | 22 | 23 | 95.6% | 22 |
 | oils/var-op-len | 8 | 9 | 88.8% | 8 |
 | oils/var-op-slice | 21 | 22 | 95.4% | 21 |
+| oils/var-op-strip | 28 | 29 | 96.5% | 28 |
 | oils/var-sub | 5 | 6 | 83.3% | 4 |
 | utils/awk/fuzz | 1 | 2 | 50.0% | 0 |
 | utils/base64/basic | 15 | 16 | 93.7% | 14 |
@@ -227,6 +221,7 @@ Matches bash 5.3: 7934/8246 (96.2%). Stderr also matches in 7593.
 | brush/compat/builtins/getopts | 50 | 50 | 100.0% | 50 |
 | brush/compat/builtins/hash | 22 | 22 | 100.0% | 22 |
 | brush/compat/builtins/help | 5 | 5 | 100.0% | 5 |
+| brush/compat/builtins/let | 7 | 7 | 100.0% | 7 |
 | brush/compat/builtins/mapfile | 41 | 41 | 100.0% | 41 |
 | brush/compat/builtins/printf | 83 | 83 | 100.0% | 82 |
 | brush/compat/builtins/ps4 | 2 | 2 | 100.0% | 1 |
@@ -239,6 +234,7 @@ Matches bash 5.3: 7934/8246 (96.2%). Stderr also matches in 7593.
 | brush/compat/builtins/unalias | 3 | 3 | 100.0% | 3 |
 | brush/compat/complete_commands | 3 | 3 | 100.0% | 3 |
 | brush/compat/compound_cmds/arithmetic | 3 | 3 | 100.0% | 3 |
+| brush/compat/compound_cmds/arithmetic_for | 26 | 26 | 100.0% | 22 |
 | brush/compat/compound_cmds/brace | 1 | 1 | 100.0% | 1 |
 | brush/compat/compound_cmds/case | 17 | 17 | 100.0% | 17 |
 | brush/compat/compound_cmds/for | 34 | 34 | 100.0% | 34 |
@@ -267,6 +263,7 @@ Matches bash 5.3: 7934/8246 (96.2%). Stderr also matches in 7593.
 | brush/compat/word_expansion/quotes | 7 | 7 | 100.0% | 7 |
 | brush/compat/word_expansion/vars | 10 | 10 | 100.0% | 10 |
 | oils/append | 20 | 20 | 100.0% | 20 |
+| oils/arith | 74 | 74 | 100.0% | 71 |
 | oils/arith-dynamic | 4 | 4 | 100.0% | 4 |
 | oils/array-basic | 5 | 5 | 100.0% | 5 |
 | oils/array-compat | 12 | 12 | 100.0% | 12 |
@@ -298,6 +295,8 @@ Matches bash 5.3: 7934/8246 (96.2%). Stderr also matches in 7593.
 | oils/command-parsing | 5 | 5 | 100.0% | 5 |
 | oils/command-sub | 30 | 30 | 100.0% | 29 |
 | oils/comments | 2 | 2 | 100.0% | 2 |
+| oils/dbracket | 49 | 49 | 100.0% | 40 |
+| oils/dparen | 15 | 15 | 100.0% | 15 |
 | oils/empty-bodies | 3 | 3 | 100.0% | 3 |
 | oils/errexit-osh | 35 | 35 | 100.0% | 31 |
 | oils/exit-status | 11 | 11 | 100.0% | 11 |
@@ -317,8 +316,9 @@ Matches bash 5.3: 7934/8246 (96.2%). Stderr also matches in 7593.
 | oils/osh-bugs | 4 | 4 | 100.0% | 1 |
 | oils/print-source-code | 4 | 4 | 100.0% | 4 |
 | oils/process-sub | 9 | 9 | 100.0% | 8 |
+| oils/redir-order | 5 | 5 | 100.0% | 5 |
 | oils/redirect-command | 23 | 23 | 100.0% | 23 |
-| oils/redirect-multi | 13 | 13 | 100.0% | 12 |
+| oils/redirect-multi | 13 | 13 | 100.0% | 11 |
 | oils/serialize | 10 | 10 | 100.0% | 10 |
 | oils/sh-func | 12 | 12 | 100.0% | 12 |
 | oils/smoke | 18 | 18 | 100.0% | 18 |
