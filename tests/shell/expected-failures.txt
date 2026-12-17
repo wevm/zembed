@@ -1,4 +1,3 @@
-oils/builtin-bash/0 stdout
 oils/builtin-read/45 stdout,files
 oils/builtin-read/48 stdout
 oils/glob/32 stdout,files

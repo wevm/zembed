@@ -1280,7 +1280,7 @@ fn simpleOp(e: *Expander, spec: Spec, v: Val, key: ?Bytes) Error!Val {
 /// Whether LC_ALL, LC_CTYPE or LANG, the first one set and not empty, names a locale that is
 /// not UTF-8, where bash reads bytes instead of UTF-8 characters. With none set the locale
 /// is C.
-fn byteLocale(sh: *Shell) bool {
+pub fn byteLocale(sh: *Shell) bool {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     for ([_]Bytes{ "LC_ALL", "LC_CTYPE", "LANG" }) |name| {

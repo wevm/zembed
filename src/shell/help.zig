@@ -1,13 +1,15 @@
 //! The `help` builtin: bash 5.3's `builtins/help.def` for the matching and the messages, and
 //! its `shell_builtins` table for the topics, in that order, with their synopses.
 //!
-//! Only the synopses are here. bash's long help texts are not, so `help NAME` and `help -d`
-//! print the synopsis line alone, and `help` with no pattern prints nothing.
+//! The synopses are here, and of bash's long help texts only `help`'s own, so `help NAME`
+//! prints the synopsis line alone for the other topics.
 const std = @import("std");
 const assert = std.debug.assert;
 const interp = @import("interp.zig");
 const glob = @import("glob.zig");
 const builtins = @import("builtins.zig");
+const expand = @import("expand.zig");
+const completion = @import("complete.zig");
 const Bytes = []const u8;
 const Shell = interp.Shell;
 const Error = interp.Error;
@@ -135,11 +137,48 @@ const topics = [_]struct { Bytes, Bytes }{
     .{ "{ ... }", "{ COMMANDS ; }" },
 };
 
+/// The long help texts present, each line of which `help NAME` indents by four spaces.
+const long_docs = [_]struct { Bytes, Bytes }{
+    .{
+        "help",
+        "Display information about builtin commands.\n" ++
+            "\n" ++
+            "Displays brief summaries of builtin commands.  If PATTERN is\n" ++
+            "specified, gives detailed help on all commands matching PATTERN,\n" ++
+            "otherwise the list of help topics is printed.\n" ++
+            "\n" ++
+            "Options:\n" ++
+            "  -d\toutput short description for each topic\n" ++
+            "  -m\tdisplay usage in pseudo-manpage format\n" ++
+            "  -s\toutput only a short usage synopsis for each topic matching\n" ++
+            "\t\tPATTERN\n" ++
+            "\n" ++
+            "Arguments:\n" ++
+            "  PATTERN\tPattern specifying a help topic\n" ++
+            "\n" ++
+            "Exit Status:\n" ++
+            "Returns success unless PATTERN is not found or an invalid option is given.",
+    },
+};
+
+/// The text before the table that `help` with no pattern prints (show_builtin_command_help).
+const table_head =
+    \\These shell commands are defined internally.  Type `help' to see this list.
+    \\Type `help name' to find out more about the function `name'.
+    \\Use `info bash' to find out more about the shell in general.
+    \\Use `man -k' or `info' to find out more about commands not in this list.
+    \\
+    \\A star (*) next to a name means that the command is disabled.
+    \\
+    \\
+;
+
 /// The `help` builtin.
 pub fn help(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var args = argv[1..];
+    var short = false;
     for (0..argv.len) |_| {
         if (args.len == 0 or args[0].len < 2 or args[0][0] != '-') break;
         if (std.mem.eql(u8, args[0], "--")) {
@@ -151,9 +190,13 @@ pub fn help(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             sh.usage("help: usage: help [-dms] [pattern ...]", .{});
             return 2;
         };
+        if (std.mem.findAny(u8, args[0][1..], "ds") != null) short = true;
         args = args[1..];
     }
-    if (args.len == 0) return 0;
+    if (args.len == 0) {
+        try table(sh);
+        return 0;
+    }
     const a = sh.alloc();
     if (glob.special(args[0], null, true)) {
         const plural: Bytes = if (args.len > 1) "s" else "";
@@ -162,7 +205,7 @@ pub fn help(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     }
     var found = false;
     for (args) |pattern| {
-        if (try show(sh, pattern)) found = true;
+        if (try show(sh, pattern, short)) found = true;
     }
     if (found) return 0;
     const last = args[args.len - 1];
@@ -173,7 +216,7 @@ pub fn help(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
 
 /// Prints the topics `pattern` names: exact or pattern matches, or else prefix matches.
 /// Returns whether any matched.
-fn show(sh: *Shell, pattern: Bytes) Error!bool {
+fn show(sh: *Shell, pattern: Bytes, short: bool) Error!bool {
     assert(pattern.len <= std.math.maxInt(u32));
     assert(topics.len > 0);
     const a = sh.alloc();
@@ -182,16 +225,93 @@ fn show(sh: *Shell, pattern: Bytes) Error!bool {
     for (topics) |t| {
         const exact = std.mem.eql(u8, pattern, t[0]);
         if (!exact and !try glob.matches(a, compiled, t[0], false)) continue;
-        try sh.print(1, "{s}: {s}\n", .{ t[0], t[1] });
+        try topic(sh, t, short);
         found = true;
     }
     if (found) return true;
     for (topics) |t| {
         if (!std.mem.startsWith(u8, t[0], pattern)) continue;
-        try sh.print(1, "{s}: {s}\n", .{ t[0], t[1] });
+        try topic(sh, t, short);
         found = true;
     }
     return found;
+}
+
+/// Prints a topic's synopsis and, unless `short`, its long text, as show_longdoc indents it.
+fn topic(sh: *Shell, t: struct { Bytes, Bytes }, short: bool) Error!void {
+    assert(t[0].len > 0);
+    assert(t[1].len > 0);
+    try sh.print(1, "{s}: {s}\n", .{ t[0], t[1] });
+    if (short) return;
+    const doc = for (long_docs) |d| {
+        if (std.mem.eql(u8, d[0], t[0])) break d[1];
+    } else return;
+    var it = std.mem.splitScalar(u8, doc, '\n');
+    while (it.next()) |line| try sh.print(1, "    {s}\n", .{line});
+}
+
+/// Prints the version line and every topic's synopsis in two columns, as bash's
+/// show_builtin_command_help lays them out, with a star before a disabled builtin.
+fn table(sh: *Shell) Error!void {
+    assert(topics.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    try sh.print(1, "{s}\n{s}", .{ interp.version_line, table_head });
+    var width: u32 = 80;
+    if (sh.scalar("COLUMNS")) |v| {
+        const n = std.fmt.parseInt(i32, std.mem.trim(u8, v, " "), 10) catch 0;
+        if (n > 0) width = @intCast(n);
+    }
+    width = @min(width / 2, 128);
+    if (width <= 3) width = 40;
+    const wide = !expand.byteLocale(sh);
+    const height: u32 = (topics.len + 1) / 2;
+    const a = sh.alloc();
+    for (0..height) |row| {
+        const i: u32 = @intCast(row);
+        var line: std.ArrayList(u8) = .empty;
+        const last = i * 2 >= topics.len or i + height >= topics.len;
+        const first = try cell(sh, &line, topics[i], .{ .width = width, .wide = wide });
+        if (!last) {
+            try line.appendNTimes(a, ' ', width -| first);
+            const t = topics[i + height];
+            _ = try cell(sh, &line, t, .{ .width = width, .wide = wide, .second = true });
+        }
+        try sh.print(1, "{s}\n", .{line.items});
+    }
+}
+
+const Cell = struct { width: u32, wide: bool, second: bool = false };
+
+/// Appends a topic's synopsis, cut to the column with a `>` as dispcolumn and wdispcolumn
+/// cut it, and returns the columns it counts for the padding after it.
+fn cell(sh: *Shell, line: *std.ArrayList(u8), t: struct { Bytes, Bytes }, c: Cell) Error!u32 {
+    assert(c.width > 3);
+    assert(t[1].len > 0);
+    const a = sh.alloc();
+    try line.append(a, if (completion.disabled(sh, t[0])) '*' else ' ');
+    const doc = t[1];
+    if (!c.wide) {
+        // dispcolumn copies width - 2 bytes, then sets the last kept one to `>`.
+        const keep = if (c.second) c.width - 3 else c.width - 2;
+        if (doc.len + 1 < keep) {
+            try line.appendSlice(a, doc);
+            return @intCast(doc.len + 1);
+        }
+        try line.appendSlice(a, doc[0 .. keep - 1]);
+        try line.append(a, '>');
+        return keep + 1;
+    }
+    // wdispcolumn keeps at most width - 2 characters and marks a cut one with `>`.
+    const chars: u32 = @intCast(@min(doc.len, c.width - 2));
+    const cols = chars + 1;
+    if (cols < c.width - 2) {
+        try line.appendSlice(a, doc);
+        return @intCast(doc.len + 1);
+    }
+    const cut = if (c.second) chars - 1 else chars;
+    try line.appendSlice(a, doc[0 .. cut - 1]);
+    try line.append(a, '>');
+    return cols;
 }
 
 /// Answers `NAME --help` for a builtin that reads options, as bash's builtin_help does:

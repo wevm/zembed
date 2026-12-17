@@ -83,8 +83,11 @@ const long_options = std.StaticStringMap(void).initComptime(.{
 /// tests/shell were recorded on.
 const machine = "aarch64-unknown-linux-gnu";
 
+/// The first line of `bash --version` (version.c, show_shell_version).
+pub const version_line = "GNU bash, version 5.3.9(1)-release (" ++ machine ++ ")";
+
 /// What `bash --version` prints (version.c, show_shell_version).
-const version_text = "GNU bash, version 5.3.9(1)-release (" ++ machine ++ ")\n" ++
+const version_text = version_line ++ "\n" ++
     "Copyright (C) 2025 Free Software Foundation, Inc.\n" ++
     "License GPLv3+: GNU GPL version 3 or later <http://gnu.org/licenses/gpl.html>\n\n" ++
     "This is free software; you are free to change and redistribute it.\n" ++
