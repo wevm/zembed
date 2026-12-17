@@ -142,6 +142,8 @@ fn hosts(b: *Build, wasm_opt: []const u8, prebuilt: ?[]const u8, toolchain: *Ste
     b.step("test:sdk:conformance", "Check admission and snapshots across three SDKs").dependOn(&parity.step);
     const crash = command(b, &.{ "node", "tests/sdk/crash.ts" });
     crash.step.dependOn(&build.step);
+    // The script builds a Rust example, so rustup must not install the toolchain beside it.
+    crash.step.dependOn(toolchain);
     const cuts = b.step("test:crash", "Recover Code Mode calls, private edits and fetch hops across process kills");
     cuts.dependOn(&crash.step);
     const net_crash = command(b, &.{ "node", "tests/sdk/net-crash.ts" });
