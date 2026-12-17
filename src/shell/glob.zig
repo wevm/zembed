@@ -71,10 +71,14 @@ pub const Mode = struct {
 pub fn special(text: Bytes, quoted: ?[]const bool, extglob: bool) bool {
     assert(text.len <= max_len);
     var i: u32 = 0;
+    // A `[` makes a pattern only with a `]` after it, as bash's glob_pattern_p reads it.
+    var open = false;
     while (i < text.len) : (i += 1) {
         if (quoted != null and quoted.?[i]) continue;
         switch (text[i]) {
-            '*', '?', '[' => return true,
+            '*', '?' => return true,
+            '[' => open = true,
+            ']' => if (open) return true,
             '\\' => i += 1,
             '+', '@', '!' => if (extglob and i + 1 < text.len and text[i + 1] == '(') return true,
             else => {},

@@ -71,7 +71,6 @@ brush/compat/here/72 status,stdout
 brush/compat/here/82 stdout
 brush/compat/line_continuation/3 status,stdout
 brush/compat/options/functrace/11 stdout
-brush/compat/options/shopt-failglob/6 status,stdout
 brush/compat/options/shopt-login_shell/0 status
 brush/compat/options/shopt-login_shell/2 status
 brush/compat/path_search/3 status,stdout,files
