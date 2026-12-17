@@ -100,18 +100,18 @@ final class Memory: Backend, @unchecked Sendable {
   }
   let sandbox = try Sandbox.create(
     Create(tools: [javascript(), fs(mounts: ["/repos/app": app, "/repos/app/docs": docs])], cwd: "/repos/app"))
-  #expect(try sandbox.fs.readFile("a.ts", encoding: "utf8") == "A")
-  try sandbox.fs.writeFile("docs/guide.md", "D")
+  #expect(try await sandbox.fs.readFile("a.ts", encoding: "utf8") == "A")
+  try await sandbox.fs.writeFile("docs/guide.md", "D")
   #expect(docs.text("/guide.md") == "D")
-  #expect(try sandbox.fs.readdir("/repos/app") == ["a.ts", "docs"])
-  #expect(try sandbox.fs.readdir("/") == ["repos", "work"])
+  #expect(try await sandbox.fs.readdir("/repos/app") == ["a.ts", "docs"])
+  #expect(try await sandbox.fs.readdir("/") == ["repos", "work"])
   // A rename across mounts fails before either side changes. A copy reads and writes.
-  #expect(throws: HostError.crossDevice) { try sandbox.fs.rename("a.ts", to: "/work/a.ts") }
-  try sandbox.fs.copyFile("docs/guide.md", to: "/work/guide.md")
-  #expect(try sandbox.fs.readFile("/work/guide.md", encoding: "utf8") == "D")
-  #expect(throws: HostError.busy) { try sandbox.fs.rm("docs", recursive: true) }
+  await #expect(throws: HostError.crossDevice) { try await sandbox.fs.rename("a.ts", to: "/work/a.ts") }
+  try await sandbox.fs.copyFile("docs/guide.md", to: "/work/guide.md")
+  #expect(try await sandbox.fs.readFile("/work/guide.md", encoding: "utf8") == "D")
+  await #expect(throws: HostError.busy) { try await sandbox.fs.rm("docs", recursive: true) }
   // `/repos/app` never serves `/repos/application`, and no path falls through.
-  #expect(throws: HostError.denied) { try sandbox.fs.writeFile("/repos/application", "x") }
+  await #expect(throws: HostError.denied) { try await sandbox.fs.writeFile("/repos/application", "x") }
   #expect(app.paths == ["/a.ts"])
   let run = try await sandbox.js.exec(
     """
@@ -124,50 +124,123 @@ final class Memory: Backend, @unchecked Sendable {
   #expect(run.output == [.text("EXDEV,EBUSY")])
 }
 
-@Test func readOnlyMountsKeepEditsInThePrivateTree() throws {
+/// A backend that answers each request after a wait, and logs each request it receives.
+final class Remote: AsyncBackend, @unchecked Sendable {
+  let files: Memory
+  private let lock = NSLock()
+  private var log: [String] = []
+
+  init(_ files: Memory) { self.files = files }
+
+  var calls: [String] { lock.withLock { log } }
+  func clear() { lock.withLock { log.removeAll() } }
+
+  func load(_ request: BackendRequest) async throws -> BackendReply {
+    let call: String
+    switch request {
+    case .read(let path): call = "read \(path)"
+    case .write(let path, _): call = "write \(path)"
+    case .list(let path): call = "list \(path)"
+    case .stat(let path): call = "stat \(path)"
+    case .mkdir(let path): call = "mkdir \(path)"
+    case .remove(let path): call = "remove \(path)"
+    case .rename(let path, _): call = "rename \(path)"
+    case .version: call = "version"
+    }
+    lock.withLock { log.append(call) }
+    try await Task.sleep(nanoseconds: 1_000_000)
+    if request == .stat("/locked") { throw BackendError.busy }
+    switch request {
+    case .read(let path): return .data(try files.read(path))
+    case .write(let path, let data): try files.write(path, data)
+    case .list(let path): return .entries(try files.list(path))
+    case .stat(let path): return .stat(try files.stat(path))
+    case .mkdir(let path): try files.mkdir(path)
+    case .remove(let path): try files.remove(path)
+    case .rename(let path, let target): try files.rename(path, to: target)
+    case .version: return .version(nil)
+    }
+    return .done
+  }
+}
+
+@Test func asyncBackendsRunEachCallOnce() async throws {
+  let remote = Remote(Memory(["/a.ts": "A", "/c.ts": "C", "/d.ts": "D"]))
+  let node = Library.node.linked
+  let sandbox = try Sandbox.create(
+    Create(tools: [javascript(JavaScriptOptions(lib: node ? [.node] : [])), fs(mounts: ["/repo": remote])], cwd: "/repo"))
+  #expect(try await sandbox.fs.readFile("a.ts", encoding: "utf8") == "A")
+  remote.clear()
+  try await sandbox.fs.writeFile("b.ts", "B")
+  #expect(remote.calls.filter { $0 == "write /b.ts" }.count == 1)
+  #expect(Set(remote.calls).count == remote.calls.count)
+  #expect(remote.files.text("/b.ts") == "B")
+  // A guest's async call waits for the answer.
+  let read = try await sandbox.js.exec("text(await tools.fs.readFile('c.ts', 'utf8'))")
+  #expect(read.output == [.text("C")])
+  if node {
+    // A loaded answer serves sync calls until the next change. A sync call on an unloaded
+    // path fails before any effect.
+    let run = try await sandbox.js.exec(
+      """
+      const node = require('node:fs')
+      const out = [node.readFileSync('c.ts', 'utf8')]
+      for (const call of [() => node.readFileSync('d.ts', 'utf8'), () => node.mkdirSync('e')])
+        try { call() } catch (e) { out.push(e.code) }
+      text(out.join())
+      """)
+    #expect(run.output == [.text("C,EAGAIN,EAGAIN")])
+    #expect(!remote.files.paths.contains("/e"))
+  }
+  #expect(remote.calls.filter { $0 == "read /c.ts" }.count == 1)
+  // A refusal that lands later reports its code, as one at once does.
+  await #expect(throws: HostError.busy) { try await sandbox.fs.stat("locked") }
+}
+
+@Test func readOnlyMountsKeepEditsInThePrivateTree() async throws {
   let repo = Memory(["/a.ts": "A", "/old.ts": "O", "/docs/guide.md": "G"], readOnly: true, version: "c0ffee")
   let sandbox = try Sandbox.create(Create(tools: [fs(mounts: ["/repo": repo])], cwd: "/repo"))
-  try sandbox.fs.writeFile("a.ts", "B")
-  try sandbox.fs.rm("old.ts")
-  try sandbox.fs.mkdir("new")
-  try sandbox.fs.rename("docs/guide.md", to: "new/guide.md")
+  try await sandbox.fs.writeFile("a.ts", "B")
+  try await sandbox.fs.rm("old.ts")
+  try await sandbox.fs.mkdir("new")
+  try await sandbox.fs.rename("docs/guide.md", to: "new/guide.md")
   // A directory the backend holds cannot move, as in Linux overlayfs.
-  #expect(throws: HostError.crossDevice) { try sandbox.fs.rename("docs", to: "manual") }
+  await #expect(throws: HostError.crossDevice) { try await sandbox.fs.rename("docs", to: "manual") }
   #expect(repo.text("/a.ts") == "A")
   #expect(repo.text("/docs/guide.md") == "G")
-  #expect(try sandbox.fs.readFile("a.ts", encoding: "utf8") == "B")
-  #expect(try sandbox.fs.readdir(".") == ["a.ts", "docs", "new"])
-  #expect(throws: HostError.notFound) { try sandbox.fs.readFile("old.ts") }
-  let changes = try sandbox.fs.changes("/repo")
+  #expect(try await sandbox.fs.readFile("a.ts", encoding: "utf8") == "B")
+  #expect(try await sandbox.fs.readdir(".") == ["a.ts", "docs", "new"])
+  await #expect(throws: HostError.notFound) { try await sandbox.fs.readFile("old.ts") }
+  let changes = try await sandbox.fs.changes("/repo")
   #expect(
     changes
       == Changes(
         deleted: ["/docs/guide.md", "/old.ts"], directories: ["/new"],
         files: ["/a.ts": Array("B".utf8), "/new/guide.md": Array("G".utf8)], version: "c0ffee"))
-  #expect(throws: HostError.notFound) { try sandbox.fs.changes("/work") }
+  await #expect(throws: HostError.notFound) { try await sandbox.fs.changes("/work") }
 
   // Another sandbox over the same backend reaches the same view by applying the edits.
   let copy = try Sandbox.create(Create(tools: [fs(mounts: ["/repo": repo])]))
-  try copy.fs.apply("/repo", changes)
-  #expect(try copy.fs.readdir("/repo/docs") == [])
-  #expect(try copy.fs.readFile("/repo/new/guide.md", encoding: "utf8") == "G")
+  try await copy.fs.apply("/repo", changes)
+  #expect(try await copy.fs.readdir("/repo/docs") == [])
+  #expect(try await copy.fs.readFile("/repo/new/guide.md", encoding: "utf8") == "G")
   let reader = try copy.scope(Scope(permissions: Permissions(read: ["/repo"], write: [])))
-  #expect(throws: HostError.denied) { try reader.fs.apply("/repo", changes) }
-  #expect(throws: HostError.invalidPath) { try copy.fs.apply("/repo", Changes(deleted: ["/"])) }
+  await #expect(throws: HostError.denied) { try await reader.fs.apply("/repo", changes) }
+  await #expect(throws: HostError.invalidPath) { try await copy.fs.apply("/repo", Changes(deleted: ["/"])) }
 }
 
-@Test func aStoreKeepsAReadOnlyMountsEdits() throws {
+@Test func aStoreKeepsAReadOnlyMountsEdits() async throws {
   let repo = Memory(["/a.ts": "A", "/old.ts": "O"], readOnly: true)
   let store = try Store.memory()
   let options = Create(store: store, tools: [fs(mounts: ["/repo": repo])])
   do {
     let first = try Sandbox.create(options)
-    try first.fs.writeFile("/repo/a.ts", "kept")
-    try first.fs.rm("/repo/old.ts")
+    try await first.fs.writeFile("/repo/a.ts", "kept")
+    try await first.fs.rm("/repo/old.ts")
     first.close()
   }
   let next = try Sandbox.restore(options)
-  #expect(try next.fs.readFile("/repo/a.ts", encoding: "utf8") == "kept")
-  #expect(throws: HostError.notFound) { try next.fs.access("/repo/old.ts") }
+  #expect(try await next.fs.readFile("/repo/a.ts", encoding: "utf8") == "kept")
+  await #expect(throws: HostError.notFound) { try await next.fs.access("/repo/old.ts") }
   #expect(repo.text("/a.ts") == "A")
 }

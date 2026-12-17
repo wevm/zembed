@@ -126,18 +126,18 @@ let sandbox = try Sandbox.create(
   Create(
     store: store, files: [("/work/status.md", Array("draft".utf8))]))
 
-let file = try sandbox.fs.readText("status.md").file
+let file = try await sandbox.fs.readText("status.md").file
 let request = EditRequest(stream: "review", sequence: 1)
-_ = try sandbox.fs.edit(
+_ = try await sandbox.fs.edit(
   file, oldText: "draft", newText: "final", request: request)
 
 // [!code highlight:4]
 let next = try Sandbox.restore(Create(store: store))
-try next.fs.appendFile("status.md", " (approved)")
-let retry = try next.fs.edit(
+try await next.fs.appendFile("status.md", " (approved)")
+let retry = try await next.fs.edit(
   file, oldText: "draft", newText: "final", request: request)
 
-let text = try next.fs.readText("status.md").text
+let text = try await next.fs.readText("status.md").text
 print(retry, text) // committed final (approved)
 ```
 
@@ -244,7 +244,7 @@ let sandbox =
     Create(store: store, files: [("/work/status", Array("ready".utf8))]))
   : try Sandbox.restore(Create(store: store)) // [!code highlight]
 
-print(try sandbox.fs.readText("status").text) // ready
+print(try await sandbox.fs.readText("status").text) // ready
 ```
 
 Both stores keep old blocks, so long-lived SQLite sandboxes need disk monitoring. Run synchronous database calls off the main event loop.

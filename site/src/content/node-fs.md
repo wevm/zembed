@@ -105,7 +105,7 @@ _ = try await sandbox.js.exec(
   await tools.fs.writeFile('total', String(2 * Number(price)))
   """)
 
-let total = try sandbox.fs.readFile("total")
+let total = try await sandbox.fs.readFile("total")
 precondition(total == Array("42".utf8))
 ```
 

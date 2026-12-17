@@ -63,6 +63,13 @@ enum Driver {
         try await Task.sleep(nanoseconds: delay * 1_000_000)
         return (token, "{\"fired\":true}")
       }
+    // A load settles as a timer once every answer a backend owes has landed.
+    case "load":
+      let loads = handle.shared.host.loads
+      group.addTask {
+        await loads.loaded()
+        return (token, "{\"fired\":true}")
+      }
     case "fetch":
       let url = item["url"]?.string ?? ""
       let transport = handle.shared.transport

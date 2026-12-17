@@ -68,7 +68,7 @@ let sandbox = try Sandbox.create(
   ]))
 
 // [!code highlight:2]
-let result = try sandbox.sh.exec(
+let result = try await sandbox.sh.exec(
   "grep ERROR app.log | sort > errors.txt; wc -l < errors.txt")
 precondition(result.stdout == "2\n")
 ```

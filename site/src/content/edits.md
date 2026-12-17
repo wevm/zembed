@@ -94,13 +94,13 @@ assert!(matches!(
 // An observation stays valid until its own file changes.
 let sandbox = try Sandbox.create()
 let fs = sandbox.fs
-_ = try fs.writeText("price.txt", "21")
-let read = try fs.readText("price.txt")
-_ = try fs.writeText("notes.txt", "unrelated")
+_ = try await fs.writeText("price.txt", "21")
+let read = try await fs.readText("price.txt")
+_ = try await fs.writeText("notes.txt", "unrelated")
 
 // [!code highlight:2]
-let first = try fs.edit(read.file, oldText: "21", newText: "24")
-let second = try fs.edit(read.file, oldText: "24", newText: "30")
+let first = try await fs.edit(read.file, oldText: "21", newText: "24")
+let second = try await fs.edit(read.file, oldText: "24", newText: "30")
 print(first, second) // committed conflict
 ```
 

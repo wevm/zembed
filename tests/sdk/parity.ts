@@ -471,6 +471,62 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   process.stdout.write(`Differential (${count}): core rules for results, ids, tools and snapshots.\n`)
 }
 
+// A backend that answers later reaches the core's answer table, so every SDK sends the
+// backend the same requests in the same order, and each write runs once. The host's call,
+// the guest's call and a refusal that lands later each wait for their answer.
+{
+  const files = new Map([['/a.ts', 'A'], ['/c.ts', 'C']])
+  const calls: string[] = []
+  const later = async <T>(call: string, answer: () => T) => {
+    calls.push(call)
+    await new Promise((resolve) => setTimeout(resolve, 1))
+    return answer()
+  }
+  const missing = () => {
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+  }
+  const backend = {
+    list: (path: string) => later(`list ${path}`, () =>
+      [...files.keys()].map((name) => ({ name: name.slice(1), type: 'file' as const }))),
+    mkdir: (path: string) => later(`mkdir ${path}`, missing),
+    read: (path: string) => later(`read ${path}`, () =>
+      new TextEncoder().encode(files.get(path) ?? missing())),
+    remove: (path: string) => later(`remove ${path}`, missing),
+    rename: (path: string) => later(`rename ${path}`, missing),
+    stat: (path: string) => later(`stat ${path}`, () => {
+      if (path === '/') return { size: 0, type: 'directory' as const }
+      if (path === '/locked') throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+      return { size: (files.get(path) ?? missing()).length, type: 'file' as const }
+    }),
+    write: (path: string, data: Uint8Array) => later(`write ${path}`, () =>
+      void files.set(path, new TextDecoder().decode(data))),
+  }
+  await using box = await Sandbox.create({
+    cwd: '/repo',
+    tools: [javascript(), fs({ mounts: { '/repo': backend } })],
+  })
+  const read = await box.fs.readFile('a.ts', 'utf8')
+  await box.fs.writeFile('b.ts', 'B')
+  const guest = await box.js.exec(
+    "text(await tools.fs.readFile('b.ts', 'utf8') + await tools.fs.readFile('c.ts', 'utf8'))",
+  )
+  const text = guest.output[0]?.type === 'text' ? guest.output[0].text : 'none'
+  const locked = await box.fs.stat('locked').then(
+    () => 'none',
+    (error: { code: string }) => error.code,
+  )
+  assert.equal(calls.filter((call) => call === 'write /b.ts').length, 1)
+  const line = `a:${read}|guest:${text}|locked:${locked}|calls:${calls.join(',')}`
+  assert.match(line, /^a:A\|guest:BC\|locked:busy\|calls:/)
+  for (const path of [rust, ...(swift ? [swift] : [])])
+    assert.equal(
+      child.execFileSync(path, ['--async-backend'], { encoding: 'utf8', input: '' }),
+      line,
+      path,
+    )
+  process.stdout.write(`Differential (${count}): a backend that answers later.\n`)
+}
+
 // A fresh run takes context and bytes, and its messages reach only the event hook.
 // A guest child takes context from its parent, and its messages reach the same hook in order.
 // A fresh run and a guest child fire timers.

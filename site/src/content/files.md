@@ -84,9 +84,9 @@ println!("{} {}", todo.text, String::from_utf8_lossy(&path));
 // Relative paths start in /work.
 let sandbox = try Sandbox.create()
 
-_ = try sandbox.fs.writeText("todo.txt", "ship v2") // [!code highlight]
-let todo = try sandbox.fs.readText("todo.txt")
-let path = try sandbox.fs.realpath("todo.txt") // [!code highlight]
+_ = try await sandbox.fs.writeText("todo.txt", "ship v2") // [!code highlight]
+let todo = try await sandbox.fs.readText("todo.txt")
+let path = try await sandbox.fs.realpath("todo.txt") // [!code highlight]
 
 print(todo.text, path) // ship v2 /work/todo.txt
 ```
@@ -171,8 +171,8 @@ _ = try await sandbox.js.exec(
   await tools.fs.writeFile('report/total.txt', String(cents))
   """)
 
-let matches = try sandbox.fs.glob("**/*.txt")
-let total = try sandbox.fs.readFile(matches[0], encoding: "utf8")
+let matches = try await sandbox.fs.glob("**/*.txt")
+let total = try await sandbox.fs.readFile(matches[0], encoding: "utf8")
 precondition(total == "4200")
 ```
 
@@ -246,11 +246,11 @@ println!("{:o} {} {:?}", stat.mode, stat.mtime_ms, link.kind);
 let sandbox = try Sandbox.create(
   Create(files: [("/work/run.sh", Array("echo hi".utf8))]))
 
-try sandbox.fs.chmod("run.sh", mode: 0o755) // [!code highlight]
-try sandbox.fs.utimes("run.sh", atime: 0, mtime: 1)
-try sandbox.fs.symlink("run.sh", path: "latest") // [!code highlight]
-let stat = try sandbox.fs.stat("latest")
-let link = try sandbox.fs.lstat("latest")
+try await sandbox.fs.chmod("run.sh", mode: 0o755) // [!code highlight]
+try await sandbox.fs.utimes("run.sh", atime: 0, mtime: 1)
+try await sandbox.fs.symlink("run.sh", path: "latest") // [!code highlight]
+let stat = try await sandbox.fs.stat("latest")
+let link = try await sandbox.fs.lstat("latest")
 
 print(String(stat.mode, radix: 8), Int(stat.mtimeMs), link.type)
 // 100755 1000 symlink

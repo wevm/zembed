@@ -181,43 +181,47 @@ public struct Files: Sendable {
 
   /// Runs one call in the guest's JSON form, such as `stat` with `{"path": "a"}`.
   @discardableResult
-  public func call(_ action: String, _ input: Json) throws -> Json {
-    let bytes = try Core.with(action) { name in
-      try Core.with(input.text) { text in try Core.buffer { zembed_sandbox_fs(handle.raw, name, text, $0) } }
+  public func call(_ action: String, _ input: Json) async throws -> Json {
+    let bytes = try await handle.pended {
+      try Core.with(action) { name in
+        try Core.with(input.text) { text in try Core.buffer { zembed_sandbox_fs(handle.raw, name, text, $0) } }
+      }
     }
     return Json(parsing: Data(bytes)) ?? .null
   }
 
   /// File bytes cross the core raw: a write's payload beside its options, a read's reply as is.
-  private func bytes(_ action: String, _ input: Json, _ data: [UInt8]) throws -> [UInt8] {
-    try Core.with(action) { name in
-      try Core.with(input.text) { text in
-        try Core.with(data) { raw in
-          try Core.buffer { zembed_sandbox_fs_bytes(handle.raw, name, text, raw, $0) }
+  private func bytes(_ action: String, _ input: Json, _ data: [UInt8]) async throws -> [UInt8] {
+    try await handle.pended {
+      try Core.with(action) { name in
+        try Core.with(input.text) { text in
+          try Core.with(data) { raw in
+            try Core.buffer { zembed_sandbox_fs_bytes(handle.raw, name, text, raw, $0) }
+          }
         }
       }
     }
   }
 
   /// Reads the whole file, or up to `length` bytes at `offset`.
-  public func readFile(_ path: String, offset: UInt64? = nil, length: UInt32? = nil) throws -> [UInt8] {
+  public func readFile(_ path: String, offset: UInt64? = nil, length: UInt32? = nil) async throws -> [UInt8] {
     var input: JsonObject = ["path": .string(path), "encoding": "buffer"]
     if offset != nil || length != nil {
       input["range"] = ["offset": .number(Double(offset ?? 0)), "length": .number(Double(length ?? UInt32.max))]
     }
-    return try bytes("readFile", .object(input), [])
+    return try await bytes("readFile", .object(input), [])
   }
 
   /// Reads a whole file as UTF-8.
-  public func readFile(_ path: String, encoding: String) throws -> String {
-    try call("readFile", ["path": .string(path), "encoding": .string(encoding)]).string ?? ""
+  public func readFile(_ path: String, encoding: String) async throws -> String {
+    try await call("readFile", ["path": .string(path), "encoding": .string(encoding)]).string ?? ""
   }
 
   /// Reads a window of lines with the observation that `edit` and `writeText` check.
-  public func readText(_ path: String, startLine: UInt32 = 1, lineCount: UInt32? = nil) throws -> TextWindow {
+  public func readText(_ path: String, startLine: UInt32 = 1, lineCount: UInt32? = nil) async throws -> TextWindow {
     var input: JsonObject = ["path": .string(path), "startLine": .number(Double(startLine))]
     if let lineCount { input["lineCount"] = .number(Double(lineCount)) }
-    return TextWindow(try call("readText", .object(input)))
+    return TextWindow(try await call("readText", .object(input)))
   }
 
   /// Replaces `oldText` in the observed file, unless it changed since the observation.
@@ -225,138 +229,138 @@ public struct Files: Sendable {
   public func edit(
     _ file: Observation, oldText: String, newText: String, replaceAll: Bool = false,
     request: EditRequest? = nil
-  ) throws -> Commit {
+  ) async throws -> Commit {
     var input: JsonObject = [
       "file": file.json, "oldText": .string(oldText), "newText": .string(newText), "replaceAll": .bool(replaceAll),
     ]
     if let request {
       input["request"] = ["stream": .string(request.stream), "sequence": .number(Double(request.sequence))]
     }
-    return Commit(try call("edit", .object(input)))
+    return Commit(try await call("edit", .object(input)))
   }
 
   /// Replaces the observed file's text, unless it changed since the observation.
-  public func writeText(_ file: Observation, _ text: String) throws -> Commit {
-    Commit(try call("writeText", ["file": file.json, "text": .string(text)]))
+  public func writeText(_ file: Observation, _ text: String) async throws -> Commit {
+    Commit(try await call("writeText", ["file": file.json, "text": .string(text)]))
   }
 
   /// Writes a path's text without an observation.
-  public func writeText(_ path: String, _ text: String) throws -> Commit {
-    Commit(try call("writeText", ["path": .string(path), "text": .string(text)]))
+  public func writeText(_ path: String, _ text: String) async throws -> Commit {
+    Commit(try await call("writeText", ["path": .string(path), "text": .string(text)]))
   }
 
   /// Creates or replaces a file. `create` returns `conflict` for an existing file.
   @discardableResult
-  public func writeFile(_ path: String, _ text: String, mode: WriteMode = .upsert) throws -> Commit {
-    try writeFile(path, bytes: Array(text.utf8), mode: mode)
+  public func writeFile(_ path: String, _ text: String, mode: WriteMode = .upsert) async throws -> Commit {
+    try await writeFile(path, bytes: Array(text.utf8), mode: mode)
   }
 
   @discardableResult
-  public func writeFile(_ path: String, bytes: [UInt8], mode: WriteMode = .upsert) throws -> Commit {
-    let reply = try self.bytes("writeFile", ["path": .string(path), "mode": .string(mode.rawValue)], bytes)
+  public func writeFile(_ path: String, bytes: [UInt8], mode: WriteMode = .upsert) async throws -> Commit {
+    let reply = try await self.bytes("writeFile", ["path": .string(path), "mode": .string(mode.rawValue)], bytes)
     return Commit(Json(parsing: Data(reply)) ?? .null)
   }
 
   /// Appends at the end of a file, creating a missing file under an existing directory.
   @discardableResult
-  public func appendFile(_ path: String, _ text: String) throws -> Commit {
-    try appendFile(path, bytes: Array(text.utf8))
+  public func appendFile(_ path: String, _ text: String) async throws -> Commit {
+    try await appendFile(path, bytes: Array(text.utf8))
   }
 
   @discardableResult
-  public func appendFile(_ path: String, bytes: [UInt8]) throws -> Commit {
-    Commit(Json(parsing: Data(try self.bytes("appendFile", ["path": .string(path)], bytes))) ?? .null)
+  public func appendFile(_ path: String, bytes: [UInt8]) async throws -> Commit {
+    Commit(Json(parsing: Data(try await self.bytes("appendFile", ["path": .string(path)], bytes))) ?? .null)
   }
 
-  public func stat(_ path: String) throws -> Stat { Stat(try call("stat", ["path": .string(path)])) }
-  public func lstat(_ path: String) throws -> Stat { Stat(try call("lstat", ["path": .string(path)])) }
-  public func access(_ path: String) throws { try call("access", ["path": .string(path)]) }
-  public func realpath(_ path: String) throws -> String { try call("realpath", ["path": .string(path)]).string ?? "" }
-  public func mkdtemp(_ prefix: String) throws -> String { try call("mkdtemp", ["path": .string(prefix)]).string ?? "" }
-  public func readlink(_ path: String) throws -> String { try call("readlink", ["path": .string(path)]).string ?? "" }
+  public func stat(_ path: String) async throws -> Stat { Stat(try await call("stat", ["path": .string(path)])) }
+  public func lstat(_ path: String) async throws -> Stat { Stat(try await call("lstat", ["path": .string(path)])) }
+  public func access(_ path: String) async throws { try await call("access", ["path": .string(path)]) }
+  public func realpath(_ path: String) async throws -> String { try await call("realpath", ["path": .string(path)]).string ?? "" }
+  public func mkdtemp(_ prefix: String) async throws -> String { try await call("mkdtemp", ["path": .string(prefix)]).string ?? "" }
+  public func readlink(_ path: String) async throws -> String { try await call("readlink", ["path": .string(path)]).string ?? "" }
 
-  public func readdir(_ path: String) throws -> [String] {
-    (try call("readdir", ["path": .string(path)]).array ?? []).compactMap(\.string)
+  public func readdir(_ path: String) async throws -> [String] {
+    (try await call("readdir", ["path": .string(path)]).array ?? []).compactMap(\.string)
   }
 
   /// Lists a directory with each entry's type, as Node's `withFileTypes` does.
-  public func readdirWithFileTypes(_ path: String) throws -> [Dirent] {
-    (try call("readdir", ["path": .string(path), "withFileTypes": true]).array ?? []).map { entry in
+  public func readdirWithFileTypes(_ path: String) async throws -> [Dirent] {
+    (try await call("readdir", ["path": .string(path), "withFileTypes": true]).array ?? []).map { entry in
       Dirent(name: entry["name"]?.string ?? "", type: Stat.Kind(rawValue: entry["type"]?.string ?? "") ?? .file)
     }
   }
 
-  public func glob(_ pattern: String) throws -> [String] {
-    (try call("glob", ["path": .string(pattern)]).array ?? []).compactMap(\.string)
+  public func glob(_ pattern: String) async throws -> [String] {
+    (try await call("glob", ["path": .string(pattern)]).array ?? []).compactMap(\.string)
   }
 
-  public func mkdir(_ path: String, recursive: Bool = false) throws {
-    try call("mkdir", ["path": .string(path), "recursive": .bool(recursive)])
+  public func mkdir(_ path: String, recursive: Bool = false) async throws {
+    try await call("mkdir", ["path": .string(path), "recursive": .bool(recursive)])
   }
 
-  public func rm(_ path: String, recursive: Bool = false, force: Bool = false) throws {
-    try call("rm", ["path": .string(path), "recursive": .bool(recursive), "force": .bool(force)])
+  public func rm(_ path: String, recursive: Bool = false, force: Bool = false) async throws {
+    try await call("rm", ["path": .string(path), "recursive": .bool(recursive), "force": .bool(force)])
   }
 
-  public func rmdir(_ path: String, recursive: Bool = false) throws {
-    try call("rmdir", ["path": .string(path), "recursive": .bool(recursive)])
+  public func rmdir(_ path: String, recursive: Bool = false) async throws {
+    try await call("rmdir", ["path": .string(path), "recursive": .bool(recursive)])
   }
-  public func unlink(_ path: String) throws { try call("unlink", ["path": .string(path)]) }
+  public func unlink(_ path: String) async throws { try await call("unlink", ["path": .string(path)]) }
 
-  public func rename(_ from: String, to: String) throws {
-    try call("rename", ["path": .string(from), "dest": .string(to)])
+  public func rename(_ from: String, to: String) async throws {
+    try await call("rename", ["path": .string(from), "dest": .string(to)])
   }
 
   /// Copies one file. `exclusive` refuses to replace the destination.
-  public func copyFile(_ path: String, to dest: String, exclusive: Bool = false) throws {
-    try call("copyFile", ["path": .string(path), "dest": .string(dest), "exclusive": .bool(exclusive)])
+  public func copyFile(_ path: String, to dest: String, exclusive: Bool = false) async throws {
+    try await call("copyFile", ["path": .string(path), "dest": .string(dest), "exclusive": .bool(exclusive)])
   }
 
   /// Copies a file or, with `recursive`, a directory tree. `force` allows replacement.
   /// Copies `path` to `dest`. An option left nil takes the core's default, as Node's `cp`
   /// does: `recursive` false and `force` true.
-  public func cp(_ path: String, to dest: String, recursive: Bool? = nil, force: Bool? = nil) throws {
+  public func cp(_ path: String, to dest: String, recursive: Bool? = nil, force: Bool? = nil) async throws {
     var input: JsonObject = ["path": .string(path), "dest": .string(dest)]
     if let recursive { input["recursive"] = .bool(recursive) }
     if let force { input["force"] = .bool(force) }
-    try call("cp", .object(input))
+    try await call("cp", .object(input))
   }
 
-  public func truncate(_ path: String, length: UInt64 = 0) throws {
-    try call("truncate", ["path": .string(path), "length": .number(Double(length))])
+  public func truncate(_ path: String, length: UInt64 = 0) async throws {
+    try await call("truncate", ["path": .string(path), "length": .number(Double(length))])
   }
 
-  public func chmod(_ path: String, mode: UInt32) throws {
-    try call("chmod", ["path": .string(path), "mode": .number(Double(mode))])
+  public func chmod(_ path: String, mode: UInt32) async throws {
+    try await call("chmod", ["path": .string(path), "mode": .number(Double(mode))])
   }
 
-  public func chown(_ path: String, uid: UInt32, gid: UInt32) throws {
-    try call("chown", ["path": .string(path), "uid": .number(Double(uid)), "gid": .number(Double(gid))])
+  public func chown(_ path: String, uid: UInt32, gid: UInt32) async throws {
+    try await call("chown", ["path": .string(path), "uid": .number(Double(uid)), "gid": .number(Double(gid))])
   }
 
   /// Sets access and modification times in seconds, as Node's numeric times count.
-  public func utimes(_ path: String, atime: Double, mtime: Double) throws {
-    try call("utimes", ["path": .string(path), "atime": .number(atime), "mtime": .number(mtime)])
+  public func utimes(_ path: String, atime: Double, mtime: Double) async throws {
+    try await call("utimes", ["path": .string(path), "atime": .number(atime), "mtime": .number(mtime)])
   }
 
   /// Sets the times of a final symbolic link itself, as Node's `lutimes` does.
-  public func lutimes(_ path: String, atime: Double, mtime: Double) throws {
-    try call("lutimes", ["path": .string(path), "atime": .number(atime), "mtime": .number(mtime)])
+  public func lutimes(_ path: String, atime: Double, mtime: Double) async throws {
+    try await call("lutimes", ["path": .string(path), "atime": .number(atime), "mtime": .number(mtime)])
   }
 
-  public func symlink(_ target: String, path: String) throws {
-    try call("symlink", ["target": .string(target), "path": .string(path)])
+  public func symlink(_ target: String, path: String) async throws {
+    try await call("symlink", ["target": .string(target), "path": .string(path)])
   }
 
-  public func link(_ existing: String, path: String) throws {
-    try call("link", ["path": .string(existing), "dest": .string(path)])
+  public func link(_ existing: String, path: String) async throws {
+    try await call("link", ["path": .string(existing), "dest": .string(path)])
   }
 
   /// The edits to the read-only backend at `mount`, which the sandbox keeps in its private
   /// tree. Throws `HostError.notFound` for a path that names no read-only mount, and
   /// `HostError.denied` without a read grant on it.
-  public func changes(_ mount: String) throws -> Changes {
-    let reply = try call("changes", ["path": .string(mount)])
+  public func changes(_ mount: String) async throws -> Changes {
+    let reply = try await call("changes", ["path": .string(mount)])
     let names = { (key: String) in (reply[key]?.array ?? []).compactMap(\.string) }
     var files: [String: [UInt8]] = [:]
     for file in reply["files"]?.array ?? [] {
@@ -372,8 +376,8 @@ public struct Files: Sendable {
   /// Edits the read-only mount at `mount` as `changes` describes: removes each deleted path,
   /// makes each directory, then writes each file. The backend never changes. Throws
   /// `HostError.denied` without a write grant on the mount.
-  public func apply(_ mount: String, _ changes: Changes) throws {
-    try call(
+  public func apply(_ mount: String, _ changes: Changes) async throws {
+    try await call(
       "apply",
       [
         "path": .string(mount),

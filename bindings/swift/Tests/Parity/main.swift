@@ -196,7 +196,7 @@ func admission(_ sandbox: Sandbox, _ source: String, _ script: String) async thr
       throw ParityError("unexpected limit \(limit) \(output)")
     }
   }
-  guard try sandbox.fs.writeText("partial", "ok").isCommitted else { throw ParityError("expected a commit") }
+  guard try await sandbox.fs.writeText("partial", "ok").isCommitted else { throw ParityError("expected a commit") }
 }
 
 // The shared declaration case of tests/sdk/parity.ts: two custom tools and a network grant.
@@ -309,6 +309,55 @@ func rules() async throws {
 // A snapshot taken while the host still runs one of the cell's calls fails as busy.
 final class CellBox: @unchecked Sendable { var cell: Cell? }
 
+/// Files that answer each request after a wait and log each request, as parity.ts's do.
+final class Later: AsyncBackend, @unchecked Sendable {
+  private let lock = NSLock()
+  private var files: [String: [UInt8]] = ["/a.ts": Array("A".utf8), "/c.ts": Array("C".utf8)]
+  private var log: [String] = []
+
+  var calls: [String] { lock.withLock { log } }
+
+  func load(_ request: BackendRequest) async throws -> BackendReply {
+    let (call, result): (String, Result<BackendReply, BackendError>) = lock.withLock {
+      switch request {
+      case .read(let path):
+        return ("read \(path)", files[path].map { .success(.data($0)) } ?? .failure(.notFound))
+      case .write(let path, let data):
+        files[path] = data
+        return ("write \(path)", .success(.done))
+      case .list(let path):
+        let entries = files.keys.sorted().map { BackendEntry(name: String($0.dropFirst()), kind: .file) }
+        return ("list \(path)", .success(.entries(entries)))
+      case .stat(let path):
+        if path == "/" { return ("stat /", .success(.stat(BackendStat(kind: .directory)))) }
+        if path == "/locked" { return ("stat /locked", .failure(.busy)) }
+        let stat = files[path].map { BackendReply.stat(BackendStat(kind: .file, size: UInt64($0.count))) }
+        return ("stat \(path)", stat.map { .success($0) } ?? .failure(.notFound))
+      case .mkdir(let path): return ("mkdir \(path)", .failure(.notFound))
+      case .remove(let path): return ("remove \(path)", .failure(.notFound))
+      case .rename(let path, _): return ("rename \(path)", .failure(.notFound))
+      case .version: return ("version", .success(.version(nil)))
+      }
+    }
+    lock.withLock { log.append(call) }
+    try await Task.sleep(nanoseconds: 1_000_000)
+    return try result.get()
+  }
+}
+
+func asyncBackend() async throws {
+  let later = Later()
+  let sandbox = try Sandbox.create(Create(tools: [javascript(), fs(mounts: ["/repo": later])], cwd: "/repo"))
+  let read = try await sandbox.fs.readFile("a.ts", encoding: "utf8")
+  try await sandbox.fs.writeFile("b.ts", "B")
+  let guest = try await sandbox.js.exec(
+    "text(await tools.fs.readFile('b.ts', 'utf8') + await tools.fs.readFile('c.ts', 'utf8'))")
+  let text = try firstText(guest.output)
+  var locked = "none"
+  do { _ = try await sandbox.fs.stat("locked") } catch HostError.busy { locked = "busy" }
+  write("a:\(read)|guest:\(text)|locked:\(locked)|calls:\(later.calls.joined(separator: ","))")
+}
+
 func busy() async throws {
   let box = CellBox()
   let line = Line()
@@ -345,8 +394,9 @@ case "--python":
   // Python reads and writes the seeded file with `x` on stdin.
   let sandbox = try Sandbox.create(
     Create(tools: [fs(), python()], files: [("/work/data.txt", Array("3\n4\n".utf8))]))
-  let result = try sandbox.py.exec(rest.first ?? "", stdin: "x")
+  let result = try await sandbox.py.exec(rest.first ?? "", stdin: "x")
   write("\(result.exitCode)|\(result.stdout)|\(result.stderr)")
+case "--async-backend": try await asyncBackend()
 default:
   let sandbox = try Sandbox.create()
   guard let second = rest.first else { throw ParityError("missing slice") }

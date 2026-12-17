@@ -87,10 +87,10 @@ assert_eq!(
 // Install only the filesystem from the lite entry point.
 let sandbox = try Sandbox.createLite(Create(tools: [fs()])) // [!code highlight]
 
-_ = try sandbox.fs.writeText("todo.txt", "ship docs")
+_ = try await sandbox.fs.writeText("todo.txt", "ship docs")
 
 let languages = try sandbox.capabilities().languages
-let todo = try sandbox.fs.readFile("todo.txt")
+let todo = try await sandbox.fs.readFile("todo.txt")
 precondition(languages.isEmpty && todo == Array("ship docs".utf8))
 ```
 
@@ -197,7 +197,7 @@ _ = try await sandbox.js.exec(
   require('node:fs').writeFileSync('price.txt', String(price))
   """)
 
-let price = try sandbox.fs.readFile("price.txt")
+let price = try await sandbox.fs.readFile("price.txt")
 precondition(price == Array("21".utf8))
 ```
 

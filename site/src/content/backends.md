@@ -62,9 +62,9 @@ console.log(Object.keys(changes.files), changes.version)
 // [ '/README.md' ] c0ffee
 ```
 
-**Promises.** A TypeScript backend may return a promise from any call, as a database or a remote API would. The host API, guest `tools.fs` and `node:fs/promises` wait for the answer. A retried operation replays the answers it already holds, so each backend call runs once.
+**Later answers.** A backend may answer after a wait, as a database or a remote API would. A TypeScript backend returns a promise, a Rust backend returns `Answer::Later` from `Backend::call`, and a Swift backend conforms to `AsyncBackend`. The host API, guest `tools.fs` and `node:fs/promises` wait for the answer. The sandbox keeps each answer, so each backend call runs once.
 
-A synchronous Node call such as `readFileSync` cannot wait. On a path whose answer has not landed, it throws `EAGAIN` before any effect, and the backend loads the answer meanwhile. A read, list or stat answer then serves later calls, synchronous ones too, until the next change through a backend. Zig and Rust backends answer synchronously.
+A synchronous Node call such as `readFileSync` cannot wait. On a path whose answer has not landed, it throws `EAGAIN` before any effect, and the backend loads the answer meanwhile. A read, list or stat answer then serves later calls, synchronous ones too, until the next change through a backend. Zig backends answer synchronously.
 
 **Metadata.** A backend keeps no [metadata](#files). `stat` and `lstat` report mode `0o100644` for a file and `0o040755` for a directory, owner and group 0, and every time at the sandbox clock. `chmod`, `chown`, `utimes`, `symlink` and `link` fail with `unsupported`, and `readlink` with `invalid-path`.
 
@@ -530,7 +530,7 @@ _ = try await sandbox.js.exec(
 let total = "/report/total.txt"
 precondition(storage[total] == .some(Array("4200".utf8))) // [!code highlight]
 storage[total] = .some(Array("3900".utf8))
-let reread = try sandbox.fs.readFile("report/total.txt", encoding: "utf8")
+let reread = try await sandbox.fs.readFile("report/total.txt", encoding: "utf8")
 precondition(reread == "3900")
 ```
 

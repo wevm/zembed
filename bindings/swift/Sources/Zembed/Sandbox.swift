@@ -241,6 +241,8 @@ final class HostBox: @unchecked Sendable {
   let random: Random?
   /// The fs tool's `backend`, or its mounts in order.
   let backends: [any Backend]
+  /// The answers async backends still owe.
+  let loads = Loads()
   /// The last synchronous reply, which the core copies before the next call.
   var reply: [UInt8] = []
 
@@ -290,7 +292,7 @@ final class HostBox: @unchecked Sendable {
             bytes: UnsafeBufferPointer(start: path, count: Int(pathLength)), encoding: .utf8)
         else { return UInt32(ZEMBED_BACKEND_STORAGE) }
         let bytes = arg.map { Array(UnsafeBufferPointer(start: $0, count: Int(argLength))) } ?? []
-        return serve(box.backends, op: op, path: name, arg: bytes, sink: sink)
+        return serve(box.backends, loads: box.loads, op: op, path: name, arg: bytes, sink: sink)
       }
     }
     host.sync_tool = { context, name, input, reply in
@@ -376,7 +378,24 @@ final class Handle: @unchecked Sendable {
     self.store = store
   }
 
-  deinit { zembed_sandbox_release(raw) }
+  deinit {
+    // An answer that lands after the owner goes finds no sandbox.
+    if owner == nil { shared.host.loads.close() }
+    zembed_sandbox_release(raw)
+  }
+
+  /// Runs `call` again, up to the bound, while it waits on backend answers.
+  func pended<T>(_ call: () throws -> T) async throws -> T {
+    var tries: UInt64 = 0
+    while true {
+      do {
+        return try call()
+      } catch HostError.pending where tries < Bounds.maxBackendRetries {
+        tries += 1
+        await shared.host.loads.loaded()
+      }
+    }
+  }
 }
 
 /// An embeddable JavaScript sandbox with scoped tools and limits.
@@ -428,6 +447,7 @@ public final class Sandbox: @unchecked Sendable {
     }
     try Core.check(status)
     handle = Handle(raw: raw!, shared: shared, owner: nil, store: options.store)
+    shared.host.loads.open(raw!)
     js = JavaScript(handle: handle)
     fs = Files(handle: handle)
     sh = Shell(handle: handle)
@@ -528,9 +548,9 @@ public struct Shell: Sendable {
   let handle: Handle
 
   /// Runs `source` to its end as `sh -c` runs it.
-  public func exec(_ source: String) throws -> ShellResult {
-    let bytes = try Core.with(source) { text in
-      try Core.buffer { zembed_sandbox_sh(handle.raw, text, $0) }
+  public func exec(_ source: String) async throws -> ShellResult {
+    let bytes = try await handle.pended {
+      try Core.with(source) { text in try Core.buffer { zembed_sandbox_sh(handle.raw, text, $0) } }
     }
     let json = Json(parsing: Data(bytes)) ?? .null
     return ShellResult(
@@ -554,11 +574,13 @@ public struct Python: Sendable {
 
   /// Runs `source` to its end as `python -c` runs it. `stdin` is the text `sys.stdin` reads,
   /// and `argv` follows `-c` in `sys.argv`, at most 15 entries.
-  public func exec(_ source: String, stdin: String = "", argv: [String] = []) throws -> PythonResult {
+  public func exec(_ source: String, stdin: String = "", argv: [String] = []) async throws -> PythonResult {
     let options = Json.object(["stdin": .string(stdin), "argv": .array(argv.map { .string($0) })]).text
-    let bytes = try Core.with(source) { text in
-      try Core.with(options) { input in
-        try Core.buffer { zembed_sandbox_py(handle.raw, text, input, $0) }
+    let bytes = try await handle.pended {
+      try Core.with(source) { text in
+        try Core.with(options) { input in
+          try Core.buffer { zembed_sandbox_py(handle.raw, text, input, $0) }
+        }
       }
     }
     let json = Json(parsing: Data(bytes)) ?? .null

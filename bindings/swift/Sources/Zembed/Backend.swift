@@ -65,7 +65,7 @@ public struct BackendStat: Sendable, Equatable {
 /// Host storage that replaces the private tree for `fs`, guest `tools.fs` and Node `fs`, or
 /// serves one mount beside it. Paths are absolute below the root or the mount point, so
 /// `/work/src/a` arrives as `/src/a` and the root as `/`. Calls are synchronous, since the core
-/// calls them during its step.
+/// calls them during its step. Storage that needs a wait conforms to `AsyncBackend` instead.
 ///
 /// A backend that leaves out `write`, `mkdir`, `remove` and `rename` and reports `isReadOnly`
 /// stays read-only: the sandbox keeps every edit in its private tree, and `Files.changes`
@@ -123,53 +123,177 @@ public struct Changes: Sendable, Equatable {
   }
 }
 
+/// One request the sandbox makes of a backend.
+public enum BackendRequest: Sendable, Equatable {
+  case read(String)
+  case write(String, [UInt8])
+  case list(String)
+  case stat(String)
+  case mkdir(String)
+  case remove(String)
+  case rename(String, to: String)
+  case version
+}
+
+/// A backend's answer to one `BackendRequest`, of the kind the request names.
+public enum BackendReply: Sendable, Equatable {
+  /// A file's bytes, for `read`.
+  case data([UInt8])
+  /// A directory's entries, for `list`.
+  case entries([BackendEntry])
+  /// A path's description, for `stat`.
+  case stat(BackendStat)
+  /// The revision, for `version`.
+  case version(String?)
+  /// A change took effect.
+  case done
+}
+
+/// A backend whose storage needs a wait, such as a network call. The sandbox awaits each
+/// `load` and keeps its answer in the core, so each request reaches the backend once. A guest's
+/// synchronous Node call on a request still waiting throws `EAGAIN` before any effect.
+public protocol AsyncBackend: Backend {
+  /// Answers one request, or throws a `BackendError`.
+  func load(_ request: BackendRequest) async throws -> BackendReply
+}
+
+extension AsyncBackend {
+  public func read(_ path: String) throws -> [UInt8] { throw BackendError.storage }
+  public func list(_ path: String) throws -> [BackendEntry] { throw BackendError.storage }
+  public func stat(_ path: String) throws -> BackendStat { throw BackendError.storage }
+}
+
 // Serves one backend call from the core. Bits 8 and up of `op` name the backend: `backend`, or
 // a mount in order. A reply's bytes go into `sink`, which the core lends for this call alone.
+// An `AsyncBackend` answers `Pending`, and `loads` passes its answer to the core once it lands.
 func serve(
-  _ backends: [any Backend], op: UInt32, path: String, arg: [UInt8],
+  _ backends: [any Backend], loads: Loads, op: UInt32, path: String, arg: [UInt8],
   sink: OpaquePointer?
 ) -> UInt32 {
   let index = Int(op >> 8)
   guard index < backends.count else { return UInt32(ZEMBED_BACKEND_STORAGE) }
   let backend = backends[index]
-  func written(_ data: [UInt8]) -> UInt32 {
-    guard let length = UInt32(exactly: data.count) else { return UInt32(ZEMBED_BACKEND_STORAGE) }
-    if data.isEmpty { return UInt32(ZEMBED_BACKEND_OK) }
-    guard let out = zembed_sink_reserve(sink, length) else { return UInt32(ZEMBED_BACKEND_STORAGE) }
-    data.withUnsafeBufferPointer { out.update(from: $0.baseAddress!, count: data.count) }
-    return UInt32(ZEMBED_BACKEND_OK)
+  let request: BackendRequest
+  switch op & 0xff {
+  case UInt32(ZEMBED_BACKEND_OP_READ): request = .read(path)
+  case UInt32(ZEMBED_BACKEND_OP_WRITE): request = .write(path, arg)
+  case UInt32(ZEMBED_BACKEND_OP_LIST): request = .list(path)
+  case UInt32(ZEMBED_BACKEND_OP_STAT): request = .stat(path)
+  case UInt32(ZEMBED_BACKEND_OP_MKDIR): request = .mkdir(path)
+  case UInt32(ZEMBED_BACKEND_OP_REMOVE): request = .remove(path)
+  case UInt32(ZEMBED_BACKEND_OP_RENAME):
+    guard let target = String(bytes: arg, encoding: .utf8) else { return UInt32(ZEMBED_BACKEND_STORAGE) }
+    request = .rename(path, to: target)
+  case UInt32(ZEMBED_BACKEND_OP_VERSION): request = .version
+  default: return UInt32(ZEMBED_BACKEND_STORAGE)
   }
-  do {
-    switch op & 0xff {
-    case UInt32(ZEMBED_BACKEND_OP_READ): return written(try backend.read(path))
-    case UInt32(ZEMBED_BACKEND_OP_LIST):
-      var out: [UInt8] = []
-      for entry in try backend.list(path) {
-        out.append(entry.kind == .directory ? 1 : 0)
-        out += Array(entry.name.utf8)
-        out.append(0)
-      }
-      return written(out)
-    case UInt32(ZEMBED_BACKEND_OP_STAT):
-      let stat = try backend.stat(path)
-      var out: [UInt8] = [stat.kind == .directory ? 1 : 0]
-      withUnsafeBytes(of: stat.size.littleEndian) { out += $0 }
-      return written(out)
-    case UInt32(ZEMBED_BACKEND_OP_WRITE): try backend.write(path, arg)
-    case UInt32(ZEMBED_BACKEND_OP_MKDIR): try backend.mkdir(path)
-    case UInt32(ZEMBED_BACKEND_OP_REMOVE): try backend.remove(path)
-    case UInt32(ZEMBED_BACKEND_OP_RENAME):
-      guard let target = String(bytes: arg, encoding: .utf8) else { return UInt32(ZEMBED_BACKEND_STORAGE) }
-      try backend.rename(path, to: target)
-    case UInt32(ZEMBED_BACKEND_OP_VERSION):
-      guard let version = backend.version else { return UInt32(ZEMBED_BACKEND_NOT_FOUND) }
-      return written(Array(version.utf8))
-    default: return UInt32(ZEMBED_BACKEND_STORAGE)
+  if let remote = backend as? any AsyncBackend {
+    loads.start(op: op, path: path, arg: arg) { try await remote.load(request) }
+    return UInt32(ZEMBED_BACKEND_PENDING)
+  }
+  let (code, data) = encode(op & 0xff, Result { try answer(backend, request) })
+  if code == UInt32(ZEMBED_BACKEND_OK), !data.isEmpty {
+    guard let out = zembed_sink_reserve(sink, UInt32(data.count)) else { return UInt32(ZEMBED_BACKEND_STORAGE) }
+    data.withUnsafeBufferPointer { out.update(from: $0.baseAddress!, count: data.count) }
+  }
+  return code
+}
+
+// Answers a request through a synchronous backend's methods.
+func answer(_ backend: any Backend, _ request: BackendRequest) throws -> BackendReply {
+  switch request {
+  case .read(let path): return .data(try backend.read(path))
+  case .write(let path, let data): try backend.write(path, data)
+  case .list(let path): return .entries(try backend.list(path))
+  case .stat(let path): return .stat(try backend.stat(path))
+  case .mkdir(let path): try backend.mkdir(path)
+  case .remove(let path): try backend.remove(path)
+  case .rename(let path, let target): try backend.rename(path, to: target)
+  case .version: return .version(backend.version)
+  }
+  return .done
+}
+
+// The reply code and bytes the core reads for one answer to `op`. An answer of another kind
+// than the request names, or a thrown error other than `BackendError`, reads as storage.
+func encode(_ op: UInt32, _ result: Result<BackendReply, any Error>) -> (UInt32, [UInt8]) {
+  let reply: BackendReply
+  switch result {
+  case .success(let value): reply = value
+  case .failure(let error as BackendError): return (error.code, [])
+  case .failure: return (UInt32(ZEMBED_BACKEND_STORAGE), [])
+  }
+  let ok = UInt32(ZEMBED_BACKEND_OK)
+  switch (op, reply) {
+  case (UInt32(ZEMBED_BACKEND_OP_READ), .data(let data)): return (ok, data)
+  case (UInt32(ZEMBED_BACKEND_OP_LIST), .entries(let entries)):
+    var out: [UInt8] = []
+    for entry in entries {
+      out.append(entry.kind == .directory ? 1 : 0)
+      out += Array(entry.name.utf8)
+      out.append(0)
     }
-    return UInt32(ZEMBED_BACKEND_OK)
-  } catch let error as BackendError {
-    return error.code
-  } catch {
-    return UInt32(ZEMBED_BACKEND_STORAGE)
+    return (ok, out)
+  case (UInt32(ZEMBED_BACKEND_OP_STAT), .stat(let stat)):
+    var out: [UInt8] = [stat.kind == .directory ? 1 : 0]
+    withUnsafeBytes(of: stat.size.littleEndian) { out += $0 }
+    return (ok, out)
+  case (UInt32(ZEMBED_BACKEND_OP_VERSION), .version(nil)): return (UInt32(ZEMBED_BACKEND_NOT_FOUND), [])
+  case (UInt32(ZEMBED_BACKEND_OP_VERSION), .version(let version?)): return (ok, Array(version.utf8))
+  case (UInt32(ZEMBED_BACKEND_OP_WRITE), .done), (UInt32(ZEMBED_BACKEND_OP_MKDIR), .done),
+    (UInt32(ZEMBED_BACKEND_OP_REMOVE), .done), (UInt32(ZEMBED_BACKEND_OP_RENAME), .done):
+    return (ok, [])
+  default: return (UInt32(ZEMBED_BACKEND_STORAGE), [])
+  }
+}
+
+/// The requests async backends still owe. Each answer goes to the core when it lands, and a
+/// closed sandbox drops it.
+final class Loads: @unchecked Sendable {
+  private struct Key: Hashable {
+    var op: UInt32
+    var path: String
+    var arg: [UInt8]
+  }
+
+  private let lock = NSLock()
+  private var tasks: [Key: Task<Void, Never>] = [:]
+  /// The owner handle once the sandbox opens, and nil once it goes.
+  private var owner: OpaquePointer?
+
+  func open(_ owner: OpaquePointer) { lock.withLock { self.owner = owner } }
+  func close() { lock.withLock { owner = nil } }
+
+  // Starts one load. A request the core asks again while its answer is owed stays one call.
+  func start(op: UInt32, path: String, arg: [UInt8], _ load: @escaping @Sendable () async throws -> BackendReply) {
+    let key = Key(op: op, path: path, arg: arg)
+    lock.lock()
+    defer { lock.unlock() }
+    guard tasks[key] == nil else { return }
+    tasks[key] = Task {
+      let result: Result<BackendReply, any Error>
+      do { result = .success(try await load()) } catch { result = .failure(error) }
+      let (code, data) = encode(op & 0xff, result)
+      // The answer lands under the lock, so a waiter that sees no load left retries after
+      // every answer reached the core.
+      lock.withLock {
+        tasks[key] = nil
+        guard let owner else { return }
+        _ = Core.with(path) { name in
+          Core.with(arg) { bytes in
+            Core.with(data) { reply in zembed_backend_answer(owner, op, name, bytes, code, reply) }
+          }
+        }
+      }
+    }
+  }
+
+  /// Waits until every answer a backend owes has landed.
+  func loaded() async {
+    while true {
+      let pending = lock.withLock { Array(tasks.values) }
+      if pending.isEmpty { return }
+      for task in pending { await task.value }
+    }
   }
 }

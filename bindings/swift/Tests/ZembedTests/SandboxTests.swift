@@ -46,7 +46,7 @@ final class Recorder: @unchecked Sendable {
   _ = await waits.next()
   sandbox.close()
   await #expect(throws: (any Error).self) { try await run.value }
-  #expect(throws: HostError.closed) { try sandbox.fs.readdir(".") }
+  await #expect(throws: HostError.closed) { try await sandbox.fs.readdir(".") }
 }
 
 @Test func cancellingTheTaskCancelsTheRun() async throws {
@@ -67,7 +67,7 @@ final class Recorder: @unchecked Sendable {
         tool("ledger").action("total") { invocation, input in
           #expect(invocation.name == "ledger.total")
           #expect(input == ["file": "prices.txt"])
-          let text = try invocation.sandbox.fs.readFile("prices.txt", encoding: "utf8")
+          let text = try await invocation.sandbox.fs.readFile("prices.txt", encoding: "utf8")
           return .number(text.split(separator: ",").compactMap { Double($0) }.reduce(0, +))
         },
       ],
@@ -117,8 +117,8 @@ final class Recorder: @unchecked Sendable {
   await #expect(throws: HostError.closed) { try await view.js.exec("1") }
   #expect(try await sibling.js.exec("2").value == 2)
   // A view without fs cannot read files, and the owner still can.
-  #expect(throws: HostError.denied) { try sibling.scope(Scope(tools: ["js"])).fs.readdir(".") }
-  #expect(try sandbox.fs.readdir(".") == [])
+  await #expect(throws: HostError.denied) { try await sibling.scope(Scope(tools: ["js"])).fs.readdir(".") }
+  #expect(try await sandbox.fs.readdir(".") == [])
 }
 
 @Test func manualTimersStayPendingForTheHost() async throws {
@@ -137,22 +137,22 @@ final class Recorder: @unchecked Sendable {
 @Test func aStoreKeepsFilesAcrossRestore() async throws {
   let store = try Store.memory()
   let first = try Sandbox.create(Create(store: store, tools: [javascript(), fs()]))
-  try first.fs.writeFile("notes.txt", "kept")
+  try await first.fs.writeFile("notes.txt", "kept")
   first.close()
   let second = try Sandbox.restore(Create(store: store, tools: [javascript(), fs()]))
-  #expect(try second.fs.readFile("notes.txt", encoding: "utf8") == "kept")
+  #expect(try await second.fs.readFile("notes.txt", encoding: "utf8") == "kept")
   let other = try Sandbox.create(Create(store: store, id: "other", tools: [javascript(), fs()]))
-  #expect(throws: (any Error).self) { try other.fs.readFile("notes.txt", encoding: "utf8") }
+  await #expect(throws: (any Error).self) { try await other.fs.readFile("notes.txt", encoding: "utf8") }
 }
 
 @Test func fileBytesCrossTheCoreRaw() async throws {
   let sandbox = try Sandbox.createLite(Create(tools: [fs()]))
   // Invalid UTF-8 and every byte value survive a write, an append and a read.
   let bytes: [UInt8] = Array(0...255) + [0xff, 0xfe]
-  try sandbox.fs.writeFile("blob", bytes: bytes)
-  try sandbox.fs.appendFile("blob", bytes: [0xc3])
-  #expect(try sandbox.fs.readFile("blob") == bytes + [0xc3])
-  #expect(try sandbox.fs.stat("blob").size == 259)
+  try await sandbox.fs.writeFile("blob", bytes: bytes)
+  try await sandbox.fs.appendFile("blob", bytes: [0xc3])
+  #expect(try await sandbox.fs.readFile("blob") == bytes + [0xc3])
+  #expect(try await sandbox.fs.stat("blob").size == 259)
 }
 
 @Test func capabilitiesReportTheViewsGrants() async throws {
@@ -237,11 +237,11 @@ final class Counter: @unchecked Sendable {
   defer { try? FileManager.default.removeItem(atPath: path) }
   let key = [UInt8](repeating: 7, count: 32)
   let first = try Sandbox.create(Create(store: try Store.sqlite(path: path, key: key), tools: [fs()]))
-  try first.fs.writeFile("notes.txt", "kept")
+  try await first.fs.writeFile("notes.txt", "kept")
   first.close()
   // A second store on the same file stands for a new process.
   let second = try Sandbox.restore(Create(store: try Store.sqlite(path: path, key: key), tools: [fs()]))
-  #expect(try second.fs.readFile("notes.txt", encoding: "utf8") == "kept")
+  #expect(try await second.fs.readFile("notes.txt", encoding: "utf8") == "kept")
   second.close()
   let wrong = [UInt8](repeating: 8, count: 32)
   #expect(throws: HostError.corrupt) {
@@ -324,12 +324,12 @@ final class MemoryBackend: Backend, @unchecked Sendable {
   #expect(memory.paths.allSatisfy { !$0.hasPrefix("/work") })
   // A write the storage makes outside the sandbox reaches the next read.
   memory.set("/seed", Array("outside".utf8))
-  #expect(try owner.fs.readFile("seed", encoding: "utf8") == "outside")
-  #expect(throws: HostError.notFound) { try owner.fs.readFile("missing") }
+  #expect(try await owner.fs.readFile("seed", encoding: "utf8") == "outside")
+  await #expect(throws: HostError.notFound) { try await owner.fs.readFile("missing") }
   let moved = MemoryBackend()
   let repo = try Sandbox.create(Create(tools: [javascript(), fs(root: "/project", backend: moved)]))
   #expect(try repo.capabilities().cwd == "/project")
-  try repo.fs.writeFile("/project/out", "ok")
+  try await repo.fs.writeFile("/project/out", "ok")
   #expect(moved["/out"] == .some(Array("ok".utf8)))
 }
 
@@ -366,30 +366,30 @@ final class MemoryBackend: Backend, @unchecked Sendable {
 
 @Test func filesReturnCommitsRangesTypesAndCopies() async throws {
   let sandbox = try Sandbox.createLite(Create(tools: [fs()], files: [("/work/a.txt", Array("0123456789".utf8))]))
-  #expect(try sandbox.fs.readFile("a.txt", offset: 2, length: 3) == Array("234".utf8))
-  guard case .committed(let paths, let version) = try sandbox.fs.writeFile("b.txt", "B") else {
+  #expect(try await sandbox.fs.readFile("a.txt", offset: 2, length: 3) == Array("234".utf8))
+  guard case .committed(let paths, let version) = try await sandbox.fs.writeFile("b.txt", "B") else {
     throw HostError.failed
   }
   #expect(paths == ["/work/b.txt"])
-  #expect(try sandbox.fs.writeFile("b.txt", "C", mode: .create) == .conflict)
-  let appended = try sandbox.fs.appendFile("b.txt", "D")
+  #expect(try await sandbox.fs.writeFile("b.txt", "C", mode: .create) == .conflict)
+  let appended = try await sandbox.fs.appendFile("b.txt", "D")
   guard case .committed(_, let after) = appended else { throw HostError.failed }
   #expect(after.revision > version.revision)
   #expect(after.incarnation == version.incarnation)
   #expect("\(appended)" == "committed")
-  try sandbox.fs.mkdir("dir/sub", recursive: true)
-  try sandbox.fs.cp("dir", to: "copy", recursive: true)
-  #expect(try sandbox.fs.readdirWithFileTypes("copy") == [Dirent(name: "sub", type: .directory)])
-  #expect(throws: HostError.exists) { try sandbox.fs.copyFile("a.txt", to: "b.txt", exclusive: true) }
-  try sandbox.fs.rmdir("copy", recursive: true)
-  #expect(throws: HostError.notFound) { try sandbox.fs.stat("copy") }
+  try await sandbox.fs.mkdir("dir/sub", recursive: true)
+  try await sandbox.fs.cp("dir", to: "copy", recursive: true)
+  #expect(try await sandbox.fs.readdirWithFileTypes("copy") == [Dirent(name: "sub", type: .directory)])
+  await #expect(throws: HostError.exists) { try await sandbox.fs.copyFile("a.txt", to: "b.txt", exclusive: true) }
+  try await sandbox.fs.rmdir("copy", recursive: true)
+  await #expect(throws: HostError.notFound) { try await sandbox.fs.stat("copy") }
   // An observation survives a round trip through its Codable form.
-  let window = try sandbox.fs.readText("b.txt")
+  let window = try await sandbox.fs.readText("b.txt")
   let saved = try JSONEncoder().encode(window.file)
   let restored = try JSONDecoder().decode(Observation.self, from: saved)
   #expect(restored == window.file)
-  #expect(try sandbox.fs.edit(restored, oldText: "BD", newText: "ok").isCommitted)
-  #expect(try sandbox.fs.writeText(restored, "stale") == .conflict)
+  #expect(try await sandbox.fs.edit(restored, oldText: "BD", newText: "ok").isCommitted)
+  #expect(try await sandbox.fs.writeText(restored, "stale") == .conflict)
 }
 
 struct Quote: Decodable, Sendable { let units: Int }

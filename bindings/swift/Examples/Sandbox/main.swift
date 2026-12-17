@@ -17,6 +17,6 @@ print(run.value!)
 
 view.revoke()
 do {
-  _ = try view.fs.readText("price")
+  _ = try await view.fs.readText("price")
   fatalError("expected a closed view")
 } catch HostError.closed {}
