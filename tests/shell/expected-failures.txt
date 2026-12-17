@@ -17,7 +17,6 @@ oils/builtin-read/45 stdout,files
 oils/builtin-read/48 stdout
 oils/builtin-read/63 stdout
 oils/builtin-special/10 stdout
-oils/builtin-trap-err/15 stdout
 oils/builtin-trap-err/18 stdout
 oils/builtin-vars/32 stdout
 oils/command-sub-ksh/1 status,stdout

@@ -2928,6 +2928,8 @@ pub const Shell = struct {
             if (last.kind == .subshell and piped) l.err_again = sh.status;
             l.i = l.end;
             l.exit_after = sh.env.options.errexit;
+            // The trap reads the failed command's line, as a function call restores its own.
+            if (last.kind == .simple) sh.line = last.line;
             try sh.pushErr(trap);
             return true;
         };
