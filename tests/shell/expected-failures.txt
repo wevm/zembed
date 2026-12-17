@@ -11,7 +11,6 @@ oils/array-literal/6 stdout
 oils/array-literal/7 stdout
 oils/array-sparse/11 status
 oils/assign/8 status,stdout
-oils/assign/45 stdout
 oils/assign-deferred/3 stdout
 oils/background/5 status
 oils/background/13 stdout

@@ -2040,6 +2040,11 @@ fn declareOne(
     const eq = if (raw) Shell.assignEq(arg) else literal;
     var name = if (eq) |e| arg[0..e] else arg;
     if (name.len > 0 and name[name.len - 1] == '+') name = name[0 .. name.len - 1];
+    // `readonly -a NAME` with no value makes a new NAME readonly, not an array (bash 5.3).
+    if (eql(builtin, "readonly") and eq == null and sh.env.vars.get(name) == null) {
+        at.on.indexed = false;
+        at.on.assoc = false;
+    }
     const empty_sub = std.mem.find(u8, arg, "[]") != null and std.mem.findScalar(u8, arg, '[') ==
         std.mem.find(u8, arg, "[]");
     const subscripted: ?u32 = if (std.mem.findScalar(u8, name, '[')) |k| @intCast(k) else null;
