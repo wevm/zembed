@@ -5244,7 +5244,7 @@ pub const Shell = struct {
             's' => f.from_stdin = true,
             'i' => sh.env.options.interactive = true,
             'r' => sh.env.options.restricted = arg[0] == '-',
-            'l' => {},
+            'l' => builtins.shoptSet(sh, "login_shell", arg[0] == '-'),
             'D' => {
                 f.dump = true;
                 sh.env.options.noexec = true;
@@ -5279,6 +5279,7 @@ pub const Shell = struct {
         }
         if (std.mem.eql(u8, long, "posix")) sh.env.options.posix = true;
         if (std.mem.eql(u8, long, "norc")) f.norc = true;
+        if (std.mem.eql(u8, long, "login")) builtins.shoptSet(sh, "login_shell", true);
         const takes = std.mem.eql(u8, long, "rcfile") or std.mem.eql(u8, long, "init-file");
         if (takes and i.* + 1 >= args.len) {
             const text = try sh.alloc().print(
