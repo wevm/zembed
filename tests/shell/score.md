@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8211/8244 (99.5%). Stderr also matches in 7866.
+Matches bash 5.3: 8213/8244 (99.6%). Stderr also matches in 7868.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -11,13 +11,13 @@ Matches bash 5.3: 8211/8244 (99.5%). Stderr also matches in 7866.
 | oils | 2718 | 2730 | 99.5% | 2550 |
 | brush | 3631 | 3645 | 99.6% | 3493 |
 | agent | 736 | 736 | 100.0% | 734 |
-| utils | 1126 | 1133 | 99.3% | 1089 |
+| utils | 1128 | 1133 | 99.5% | 1091 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6912 | 6937 | 99.6% | 6655 |
+| language | 6914 | 6937 | 99.6% | 6657 |
 | process | 342 | 347 | 98.5% | 323 |
 | interactive | 520 | 522 | 99.6% | 456 |
 | filesystem | 273 | 274 | 99.6% | 268 |
@@ -46,9 +46,7 @@ Matches bash 5.3: 8211/8244 (99.5%). Stderr also matches in 7866.
 | oils/introspect | 12 | 13 | 92.3% | 12 |
 | oils/sh-usage | 22 | 23 | 95.6% | 16 |
 | utils/base64/basic | 15 | 16 | 93.7% | 15 |
-| utils/expr/gen | 5 | 6 | 83.3% | 0 |
 | utils/rg/basic | 36 | 37 | 97.2% | 36 |
-| utils/sed/fuzz | 2 | 3 | 66.6% | 0 |
 | utils/tail/fuzz | 0 | 1 | 0.0% | 0 |
 | agent/cd-chains | 16 | 16 | 100.0% | 16 |
 | agent/control | 25 | 25 | 100.0% | 25 |
@@ -342,6 +340,7 @@ Matches bash 5.3: 8211/8244 (99.5%). Stderr also matches in 7866.
 | utils/du/basic | 10 | 10 | 100.0% | 10 |
 | utils/env/basic | 8 | 8 | 100.0% | 7 |
 | utils/env/flags | 4 | 4 | 100.0% | 4 |
+| utils/expr/gen | 6 | 6 | 100.0% | 1 |
 | utils/find/basic | 47 | 47 | 100.0% | 47 |
 | utils/fold/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/grep/basic | 35 | 35 | 100.0% | 35 |
@@ -374,6 +373,7 @@ Matches bash 5.3: 8211/8244 (99.5%). Stderr also matches in 7866.
 | utils/sed/errors | 15 | 15 | 100.0% | 6 |
 | utils/sed/escapes | 7 | 7 | 100.0% | 7 |
 | utils/sed/exec | 7 | 7 | 100.0% | 7 |
+| utils/sed/fuzz | 3 | 3 | 100.0% | 1 |
 | utils/sed/options | 23 | 23 | 100.0% | 23 |
 | utils/sed/regex | 18 | 18 | 100.0% | 18 |
 | utils/seq/basic | 27 | 27 | 100.0% | 27 |

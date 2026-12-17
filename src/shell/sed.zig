@@ -458,6 +458,14 @@ fn textArg(p: *Parser) Error!Bytes {
     if (p.peek() == '\\') {
         p.i += 1;
         if (p.peek() == '\n') p.i += 1;
+        // GNU's read_text takes a second backslash as the text's first byte and ends the
+        // text at the newline after it, so the text is one newline and the next line is a
+        // command.
+        const lone = p.peek() == '\\' and p.i + 1 < p.src.len and p.src[p.i + 1] == '\n';
+        if (lone and p.src[p.i - 1] == '\\') {
+            p.i += 1;
+            return "";
+        }
     }
     var out: std.ArrayList(u8) = .empty;
     while (p.i < p.src.len) : (p.i += 1) {
