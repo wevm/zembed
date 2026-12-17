@@ -150,7 +150,6 @@ brush/compat/extended_tests/15 stdout
 brush/compat/functions/9 status,stdout
 brush/compat/functions/15 status,stdout
 brush/compat/here/31 stdout
-brush/compat/here/57 stdout
 brush/compat/here/72 status,stdout
 brush/compat/here/82 stdout
 brush/compat/here/84 stdout

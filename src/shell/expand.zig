@@ -433,6 +433,7 @@ fn dollar(e: *Expander, index: u32) Error!bool {
     }
     if (n == '(' or n == '{') return dollarOpen(e, index);
     if (n == '[') close: {
+        if (std.mem.findScalar(u8, raw[i..], ']') == null) return unclosed(e, "`]'", raw);
         const end = syntax.skipOne(raw, @intCast(i), false) catch break :close;
         if (end <= i + 2 or raw[end - 1] != ']') break :close;
         const close = end - 1;
@@ -472,7 +473,12 @@ fn dollarOpen(e: *Expander, index: u32) Error!bool {
     const raw = t.raw;
     const i = t.i;
     const dq = t.base or t.dq;
-    const end = syntax.skipOne(raw, i, dq) catch return badSub(e, raw[i..]);
+    const end = syntax.skipOne(raw, i, dq) catch {
+        // bash names the whole string it expanded, as in a here-document's body.
+        if (raw[i + 1] == '{') return badSub(e, raw);
+        if (raw.len > i + 2 and raw[i + 2] == '(') return unclosed(e, "`)'", raw);
+        return badSub(e, raw[i..]);
+    };
     t.i = end;
     if (raw[i + 1] == '(') {
         const is_arith = raw.len > i + 2 and raw[i + 2] == '(' and end >= i + 5 and
@@ -502,6 +508,14 @@ fn dollarOpen(e: *Expander, index: u32) Error!bool {
     const spec = parseSpec(inner) orelse return badSub(e, raw[i..end]);
     try e.push(.{ .param = .{ .spec = spec, .out = t.out, .dq = dq } });
     return true;
+}
+
+/// Reports an expansion with no closing delimiter, as bash's string extractors do.
+fn unclosed(e: *Expander, close: Bytes, text: Bytes) Error {
+    assert(close.len > 0);
+    assert(text.len <= max_len);
+    e.sh.report("bad substitution: no closing {s} in {s}", .{ close, text });
+    return error.Expansion;
 }
 
 fn badSub(e: *Expander, text: Bytes) Error {
@@ -608,7 +622,8 @@ fn heredocChar(e: *Expander, index: u32) Error!bool {
             return dollar(e, index);
         },
         '`' => {
-            const end = try syntax.skipOne(raw, i, true);
+            const end = syntax.skipOne(raw, i, true) catch
+                return unclosed(e, "\"`\"", raw[i..]);
             try emitSub(e, t.out, raw[i..end], true);
             t.i = end;
             return false;
