@@ -60,7 +60,7 @@ const table = std.StaticStringMap(Builtin).initComptime(.{
     .{ "kill", kill },          .{ "enable", enableFn },      .{ "caller", caller },
     .{ "dirs", dirstack.dirs }, .{ "pushd", dirstack.pushd }, .{ "popd", dirstack.popd },
     .{ "help", helpFn },        .{ "history", historyFn },    .{ "ulimit", ulimitFn },
-    .{ "disown", jobs.disown }, .{ "suspend", colon },        .{ "fc", fcFn },
+    .{ "disown", jobs.disown }, .{ "suspend", suspendFn },    .{ "fc", fcFn },
     .{ "bind", bind.builtin },  .{ "compgen", compgenFn },    .{ "complete", completeFn },
     .{ "compopt", compoptFn },  .{ "logout", logout },        .{ "fg", jobs.foreground },
     .{ "bg", jobs.foreground },
@@ -1721,6 +1721,10 @@ fn shopt(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     var set_and_unset = false;
     var i: u32 = 1;
     while (i < argv.len and argv[i].len > 1 and argv[i][0] == '-') : (i += 1) {
+        if (eql(argv[i], "--")) {
+            i += 1;
+            break;
+        }
         for (argv[i][1..]) |c| switch (c) {
             's', 'u' => {
                 if (mode != 0 and mode != c) set_and_unset = true;
@@ -1805,7 +1809,7 @@ fn shoptO(sh: *Shell, names: []const Bytes, mode: u8, quiet: bool, print: bool) 
         if (quiet) continue;
         if (print) {
             try sh.print(1, "set {s}o {s}\n", .{ if (on) "-" else "+", name });
-        } else try sh.print(1, "{s:<15}\t{s}\n", .{ name, if (on) "on" else "off" });
+        } else try sh.print(1, "{s:<20}\t{s}\n", .{ name, if (on) "on" else "off" });
     }
     return status;
 }
@@ -3525,7 +3529,48 @@ fn lowerLevel(sh: *Shell) Error!void {
 fn times(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
+    const opt = argv.len > 1 and argv[1].len > 1 and argv[1][0] == '-';
+    if (opt and !eql(argv[1], "--")) {
+        fail(sh, "times", "{s}: invalid option", .{argv[1][0..2]});
+        sh.usage("times: usage: times", .{});
+        return 2;
+    }
     try sh.write(1, "0m0.000s 0m0.000s\n0m0.000s 0m0.000s\n");
+    return 0;
+}
+
+/// `suspend`, which a shell without job control refuses unless `-f` forces it, as bash's
+/// suspend_builtin does. The sandbox has no process group to stop, so a forced suspend returns.
+fn suspendFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
+    assert(argv.len > 0);
+    assert(index < sh.frames.items.len);
+    var args = argv[1..];
+    var force = false;
+    for (0..argv.len) |_| {
+        if (args.len == 0 or args[0].len < 2 or args[0][0] != '-') break;
+        const word = args[0];
+        args = args[1..];
+        if (eql(word, "--")) break;
+        for (word[1..]) |c| {
+            if (c == 'f') {
+                force = true;
+                continue;
+            }
+            fail(sh, "suspend", "-{c}: invalid option", .{c});
+            sh.usage("suspend: usage: suspend [-f]", .{});
+            return 2;
+        }
+    }
+    if (args.len > 0) return tooMany(sh, "suspend");
+    if (force) return 0;
+    if (!sh.env.options.monitor) {
+        fail(sh, "suspend", "cannot suspend: no job control", .{});
+        return 1;
+    }
+    if (shoptGet(sh, "login_shell")) {
+        fail(sh, "suspend", "cannot suspend a login shell", .{});
+        return 1;
+    }
     return 0;
 }
 

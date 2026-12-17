@@ -985,7 +985,7 @@ pub fn wait(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     var status: u8 = 0;
     for (o.rest) |arg| {
         const pid = try target(sh, "wait", arg) orelse {
-            status = if (arg.len > 0 and arg[0] == '%') 127 else 2;
+            status = if (arg.len > 0 and arg[0] == '%') 127 else 1;
             continue;
         };
         const c = find(k, pid);

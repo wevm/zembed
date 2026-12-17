@@ -922,12 +922,18 @@ pub fn enable(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(index < sh.frames.items.len);
     var off = false;
     var all = false;
+    var special = false;
     var i: u32 = 1;
     while (i < argv.len and argv[i].len > 1 and argv[i][0] == '-') : (i += 1) {
+        if (std.mem.eql(u8, argv[i], "--")) {
+            i += 1;
+            break;
+        }
         for (argv[i][1..]) |c| switch (c) {
             'n' => off = true,
             'a' => all = true,
-            'p', 's' => {},
+            's' => special = true,
+            'p' => {},
             else => {
                 sh.report("enable: -{c}: invalid option", .{c});
                 sh.usage("enable: usage: enable [-a] [-dnps] [-f filename] [name ...]", .{});
@@ -939,6 +945,7 @@ pub fn enable(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         for (builtin_names) |b| {
             const is_off = disabled(sh, b);
             if (!all and is_off != off) continue;
+            if (special and !builtins.isSpecial(b)) continue;
             const lead: Bytes = if (is_off) "enable -n" else "enable";
             try sh.print(1, "{s} {s}\n", .{ lead, b });
         }
