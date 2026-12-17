@@ -3287,6 +3287,19 @@ pub const Shell = struct {
         return if (sh.isDir(a, full[0..slash])) err else error.NotFound;
     }
 
+    /// Reports whether opening `path` fails, since open(2) takes the lowest free descriptor,
+    /// which `ulimit -n` bounds.
+    fn fdsFull(sh: *Shell, path: Bytes) bool {
+        assert(sh.frames.items.len <= max_frames);
+        const lowest: u32 = for (sh.env.fds, 0..) |o, k| {
+            if (o == null) break @intCast(k);
+        } else max_fd;
+        assert(lowest <= max_fd);
+        if (lowest < sh.env.limits.soft[ulimits.nofile]) return false;
+        sh.report("{s}: Too many open files", .{path});
+        return true;
+    }
+
     fn openPath(sh: *Shell, index: u32, fd: u32, op: syntax.RedirectOp, path: Bytes) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
@@ -3295,6 +3308,7 @@ pub const Shell = struct {
             sh.report("{s}: restricted: cannot redirect output", .{path});
             return error.Redirect;
         }
+        if (sh.fdsFull(path)) return error.Redirect;
         if (devFd(path)) |from| {
             if (from >= max_fd or sh.env.fds[from] == null) {
                 sh.report("{s}: No such file or directory", .{path});

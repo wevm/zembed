@@ -124,6 +124,9 @@ pub const resources = [_]Resource{
 
 pub const count = resources.len;
 
+/// The index of the open files limit, `-n`.
+pub const nofile: u32 = index('n').?;
+
 /// The soft and hard limits of a process.
 pub const Limits = struct {
     soft: [count]u64 = defaults(),
@@ -271,7 +274,20 @@ fn set(sh: *Shell, limits: *Limits, p: Parsed, res: u32, text: Bytes) Error!bool
             sh.report("ulimit: {s}: invalid number", .{text});
             return false;
         };
+    // bash scales a size to bytes and refuses a value that overflows (ulimit.def).
+    const unit = resources[res].unit;
+    const scaled = std.mem.eql(u8, unit, "kbytes") or std.mem.eql(u8, unit, "blocks");
+    if (scaled and value != unlimited and @mulWithOverflow(value, @as(u64, 1024))[1] == 1) {
+        sh.report("ulimit: {s}: limit out of range", .{text});
+        return false;
+    }
     const both = !p.soft and !p.hard;
+    if ((p.hard or both) and value > limits.hard[res]) {
+        sh.report("ulimit: {s}: cannot modify limit: Operation not permitted", .{
+            resources[res].label,
+        });
+        return false;
+    }
     if ((p.soft or both) and value > limits.hard[res] and !(p.hard or both)) {
         sh.report("ulimit: {s}: cannot modify limit: Invalid argument", .{
             resources[res].label,

@@ -33,9 +33,6 @@ oils/builtin-completion/40 stdout
 oils/builtin-dirs/16 stdout
 oils/builtin-misc/1 stdout
 oils/builtin-printf/51 stdout
-oils/builtin-process/20 stdout
-oils/builtin-process/24 stdout
-oils/builtin-process/25 stdout
 oils/builtin-read/45 stdout,files
 oils/builtin-read/48 stdout
 oils/builtin-read/61 stdout
