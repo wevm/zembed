@@ -1093,10 +1093,14 @@ fn parseArgs(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
             continue;
         }
         const next: ?Bytes = if (i + 1 < argv.len) argv[i + 1] else null;
-        // psh's D016 takes BSD's `-i ''` and `-i .bak` when a script follows the suffix.
-        if (std.mem.eql(u8, arg, "-i") and i + 2 < argv.len) {
+        // psh's D016 takes BSD's `-i ''` and `-i .bak` when a script follows the suffix,
+        // also after switches in the same word, as `-Ei ''`.
+        const switches = arg.len >= 2 and arg[0] == '-' and arg[arg.len - 1] == 'i' and
+            std.mem.findNone(u8, arg[1 .. arg.len - 1], "nErsuz") == null;
+        if (switches and i + 2 < argv.len) {
             const word = next.?;
             if (word.len == 0 or word[0] == '.') {
+                if (arg.len > 2) _ = (try option(sh, o, arg[0 .. arg.len - 1], null)).?;
                 o.in_place = word;
                 i += 1;
                 continue;
