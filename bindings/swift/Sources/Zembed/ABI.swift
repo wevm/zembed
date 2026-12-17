@@ -46,6 +46,8 @@ public enum HostError: Error, Equatable, Sendable {
   case imageSetup(String)
   /// An invoked action failed with this message.
   case action(String)
+  /// A snapshot ran while `next` drove the cell, as TypeScript's `busy` reports.
+  case busy
 }
 
 /// The error a C ABI status names, or nil when it succeeds.

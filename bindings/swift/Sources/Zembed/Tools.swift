@@ -60,11 +60,24 @@ public struct JavaScriptOptions: Sendable {
   public var lib: [Library] = []
   /// A runtime image from `Images.build`, which every cell restores.
   public var image: [UInt8]? = nil
+  /// Ceilings for manual cells and sessions, which their own options can only lower.
+  public var memoryBytes: UInt64? = nil
+  public var maxChecks: UInt64? = nil
+  public var slice: UInt64? = nil
+  /// The most room for new `store` writes, in bytes.
+  public var storageBytes: UInt32? = nil
 
-  public init(typescript: Bool = true, lib: [Library] = [], image: [UInt8]? = nil) {
+  public init(
+    typescript: Bool = true, lib: [Library] = [], image: [UInt8]? = nil, memoryBytes: UInt64? = nil,
+    maxChecks: UInt64? = nil, slice: UInt64? = nil, storageBytes: UInt32? = nil
+  ) {
     self.typescript = typescript
     self.lib = lib
     self.image = image
+    self.memoryBytes = memoryBytes
+    self.maxChecks = maxChecks
+    self.slice = slice
+    self.storageBytes = storageBytes
   }
 }
 
@@ -80,7 +93,7 @@ struct ActionSpec: Sendable {
 public struct Tool: Sendable {
   enum Kind: Sendable {
     case javascript(JavaScriptOptions)
-    case fs(root: String)
+    case fs(root: String?, backend: (any Backend)?)
     case sh
     case network(Transport)
     case custom(name: String, actions: [ActionSpec], sync: Bool)
@@ -89,22 +102,55 @@ public struct Tool: Sendable {
   var kind: Kind
 
   /// Adds an action that guests await. `schema` is JSON Schema text, whose key order the
-  /// declarations keep. The handler runs concurrently with other actions.
+  /// declarations keep. The handler runs concurrently with other actions. Creation throws
+  /// `unsupported` for schema text that is not JSON and for a tool that mixes sync actions.
   public func action(
     _ name: String, description: String = "", schema: String? = nil, _ handler: @escaping ActionHandler
   ) -> Tool {
-    guard case .custom(let tool, var actions, _) = kind else { return self }
-    actions.append(ActionSpec(name: name, description: description, schema: schema, handler: handler))
-    return Tool(kind: .custom(name: tool, actions: actions, sync: false))
+    adding(ActionSpec(name: name, description: description, schema: schema, handler: handler))
+  }
+
+  /// Adds an action whose input decodes into `T` first. A mismatch rejects the guest's call with
+  /// `Invalid input: ...` before the handler runs.
+  public func action<T: Decodable & Sendable>(
+    _ name: String, description: String = "", schema: String? = nil,
+    _ handler: @escaping @Sendable (Invocation, T) async throws -> Json
+  ) -> Tool {
+    action(name, description: description, schema: schema) { call, input in
+      try await handler(call, try decode(input))
+    }
   }
 
   /// Adds an action that guests call without `await`. Guests need a web or Node image.
   public func syncAction(
     _ name: String, description: String = "", schema: String? = nil, _ handler: @escaping SyncHandler
   ) -> Tool {
+    adding(ActionSpec(name: name, description: description, schema: schema, sync: handler))
+  }
+
+  /// Adds a synchronous action whose input decodes into `T`, as `action` decodes it.
+  public func syncAction<T: Decodable & Sendable>(
+    _ name: String, description: String = "", schema: String? = nil,
+    _ handler: @escaping @Sendable (T) throws -> Json
+  ) -> Tool {
+    syncAction(name, description: description, schema: schema) { input in try handler(try decode(input)) }
+  }
+
+  private func adding(_ spec: ActionSpec) -> Tool {
     guard case .custom(let tool, var actions, _) = kind else { return self }
-    actions.append(ActionSpec(name: name, description: description, schema: schema, sync: handler))
-    return Tool(kind: .custom(name: tool, actions: actions, sync: true))
+    actions.append(spec)
+    return Tool(kind: .custom(name: tool, actions: actions, sync: actions.contains { $0.sync != nil }))
+  }
+
+  /// Rejects what Rust's installation rejects: a custom tool without actions, one that mixes
+  /// sync and async actions, and schema text that is not JSON.
+  func check() throws {
+    guard case .custom(_, let actions, let sync) = kind else { return }
+    if actions.isEmpty { throw HostError.unsupported }
+    if sync && actions.contains(where: { $0.sync == nil }) { throw HostError.unsupported }
+    for action in actions {
+      if let schema = action.schema, Json(parsing: schema) == nil { throw HostError.unsupported }
+    }
   }
 
   var json: Json {
@@ -115,8 +161,17 @@ public struct Tool: Sendable {
         "lib": .array(options.lib.map { .string($0.rawValue) }),
       ]
       if let image = options.image { fields["image"] = .string(Base64.encode(image)) }
+      var limits: JsonObject = [:]
+      if let memoryBytes = options.memoryBytes { limits["memoryBytes"] = .number(Double(memoryBytes)) }
+      if let maxChecks = options.maxChecks { limits["maxChecks"] = .number(Double(maxChecks)) }
+      if let slice = options.slice { limits["slice"] = .number(Double(slice)) }
+      fields["limits"] = .object(limits)
+      if let storageBytes = options.storageBytes { fields["storageBytes"] = .number(Double(storageBytes)) }
       return .object(fields)
-    case .fs(let root): return ["type": "fs", "root": .string(root)]
+    case .fs(let root, let backend):
+      var fields: JsonObject = ["type": "fs", "backend": .bool(backend != nil)]
+      if let root { fields["root"] = .string(root) }
+      return .object(fields)
     case .sh: return ["type": "sh"]
     case .network: return ["type": "network"]
     case .custom(let name, let actions, let sync):
@@ -133,14 +188,28 @@ public struct Tool: Sendable {
   }
 }
 
+extension Library {
+  /// Whether this build links the library, so creation with it succeeds. The xcframework
+  /// links the libraries `zig build swift -Dlib` selects.
+  public var linked: Bool {
+    guard let probe = try? Sandbox.create(Create(tools: [javascript(JavaScriptOptions(lib: [self]))])) else {
+      return false
+    }
+    probe.close()
+    return true
+  }
+}
+
 /// The JavaScript tool, which runs guest code.
 public func javascript(_ options: JavaScriptOptions = JavaScriptOptions()) -> Tool {
   Tool(kind: .javascript(options))
 }
 
-/// Private files at `root`, which guests reach as `tools.fs`.
-public func fs(root: String = "/work") -> Tool {
-  Tool(kind: .fs(root: root))
+/// Private files, which guests reach as `tools.fs`. A `backend` replaces the private tree and
+/// appears at `root`, `/work` by default. Creation throws `unsupported` for a backend with a
+/// store and for a root without a backend.
+public func fs(root: String? = nil, backend: (any Backend)? = nil) -> Tool {
+  Tool(kind: .fs(root: root, backend: backend))
 }
 
 /// The shell, which runs scripts on the private files.
@@ -156,6 +225,15 @@ public func network(_ transport: @escaping Transport) -> Tool {
 /// A custom tool. Add its actions with `action` and `syncAction`.
 public func tool(_ name: String) -> Tool {
   Tool(kind: .custom(name: name, actions: [], sync: false))
+}
+
+// Reads a guest's argument into `T`, or rejects the call as Rust's serde parse does.
+func decode<T: Decodable>(_ input: Json) throws -> T {
+  do {
+    return try JSONDecoder().decode(T.self, from: Data(input.text.utf8))
+  } catch {
+    throw ToolError("Invalid input: \(error)")
+  }
 }
 
 enum Base64 {

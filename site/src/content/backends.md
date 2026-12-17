@@ -2,7 +2,7 @@
 
 A backend keeps the virtual filesystem in host storage instead of the sandbox's in-memory tree. A harness can point an agent at a real project directory, a database or an object store. Every file call then reads and writes that storage directly.
 
-Pass the backend to the `fs` tool: `fs({ backend })` in TypeScript, `sdk.fs(.{ .backend = ... })` in Zig and `sandbox::FsOptions { backend }` in Rust. Swift has no backends yet. The host API, guest `tools.fs` and the [Node library](#node-fs) then read the same bytes. A change the storage makes outside the sandbox reaches the next read, since the sandbox keeps no copy.
+Pass the backend to the `fs` tool: `fs({ backend })` in TypeScript, `sdk.fs(.{ .backend = ... })` in Zig `sandbox::FsOptions { backend }` in Rust and `fs(backend:)` in Swift. The host API, guest `tools.fs` and the [Node library](#node-fs) then read the same bytes. A change the storage makes outside the sandbox reaches the next read, since the sandbox keeps no copy.
 
 A backend answers seven synchronous calls on paths relative to its root, `/work` by default. The sandbox sends `/work/src/a` as `/src/a` and the root as `/`. The root must stat as a directory. The sandbox builds every other operation, such as `cp`, `glob` and guarded edits, from these calls.
 
@@ -405,8 +405,71 @@ assert_eq!(sandbox.fs.read_file_utf8(b"report/total.txt")?, "3900");
 ```
 
 ```swift
-// Swift has no custom fs backends yet: /work stays in memory.
-let sandbox = try Sandbox.create()
+// Keep the files in a dictionary. A nil value marks a directory.
+final class Memory: Backend, @unchecked Sendable {
+  private let lock = NSLock()
+  private var items: [String: [UInt8]?] = [:]
+
+  subscript(path: String) -> [UInt8]?? {
+    get { lock.withLock { items[path] } }
+    set { lock.withLock { items[path] = newValue } }
+  }
+
+  func read(_ path: String) throws -> [UInt8] {
+    guard let item = self[path] else { throw BackendFailure.notFound }
+    guard let data = item else { throw BackendFailure.isDirectory }
+    return data
+  }
+
+  func write(_ path: String, _ data: [UInt8]) throws {
+    self[path] = .some(data)
+  }
+
+  func list(_ path: String) throws -> [BackendEntry] {
+    let prefix = path == "/" ? "/" : path + "/"
+    return lock.withLock {
+      items.compactMap { key, value in
+        let name = key.dropFirst(prefix.count)
+        guard key.hasPrefix(prefix), !name.isEmpty,
+          !name.contains("/")
+        else { return nil }
+        return BackendEntry(
+          name: String(name),
+          kind: value == nil ? .directory : .file)
+      }
+    }
+  }
+
+  func stat(_ path: String) throws -> BackendStat {
+    if path == "/" { return BackendStat(kind: .directory) }
+    guard let item = self[path] else { throw BackendFailure.notFound }
+    guard let data = item else { return BackendStat(kind: .directory) }
+    return BackendStat(kind: .file, size: UInt64(data.count))
+  }
+
+  func mkdir(_ path: String) throws {
+    if self[path] != nil { throw BackendFailure.exists }
+    self[path] = .some(nil)
+  }
+
+  func remove(_ path: String) throws {
+    guard self[path] != nil else { throw BackendFailure.notFound }
+    self[path] = nil
+  }
+
+  func rename(_ path: String, to target: String) throws {
+    lock.withLock {
+      for key in items.keys
+      where key == path || key.hasPrefix(path + "/") {
+        let moved = target + key.dropFirst(path.count)
+        items[moved] = items.removeValue(forKey: key)!
+      }
+    }
+  }
+}
+
+let storage = Memory()
+let sandbox = try Sandbox.with(fs(backend: storage)) // [!code highlight]
 
 _ = try await sandbox.js.exec(
   """
@@ -415,11 +478,11 @@ _ = try await sandbox.js.exec(
   await tools.fs.writeFile('report/total.txt', String(cents))
   """)
 
-let total = "report/total.txt"
-let written = try sandbox.fs.readFile(total, encoding: "utf8")
-precondition(written == "4200") // [!code highlight]
-try sandbox.fs.writeFile(total, "3900")
-print(try sandbox.fs.readFile(total, encoding: "utf8")) // 3900
+let total = "/report/total.txt"
+precondition(storage[total] == .some(Array("4200".utf8))) // [!code highlight]
+storage[total] = .some(Array("3900".utf8))
+let reread = try sandbox.fs.readFile("report/total.txt", encoding: "utf8")
+precondition(reread == "3900")
 ```
 
 The storage holds `4200` under `/report/total.txt`, with no `/work` prefix. After the storage writes `3900` itself, the host's next read returns `3900`.

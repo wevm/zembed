@@ -70,11 +70,10 @@ println!("{}", json!(saved)); // {"currency":"EUR","invoices":42}
 
 ```swift
 // Seed two keys, change one, and merge the turn's writes.
-// Swift sessions take no stored seed yet, so a turn writes both.
-let session = try sandbox.js.session.create()
-let seed = try await session.exec(
-  "store('currency', 'EUR'); store('invoices', 41)")
-var saved = seed.stored
+var saved: [String: Json] = ["currency": "EUR", "invoices": 41]
+// [!code highlight:2]
+let session = try sandbox.js.session.create(
+  SessionOptions(stored: saved))
 
 let turn = try await session.exec(
   "store('invoices', load('invoices') + 1)")

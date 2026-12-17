@@ -14,17 +14,17 @@ By default the files live in an in-memory tree that the sandbox owns, and they l
 
 |Operation|TypeScript|Zig|Rust|Swift|
 |---|---|---|---|---|
-|Read bytes|`readFile(path)`|`readFile(.{ .path, .buffer })`|`read_file(path, range)`|`readFile(path)`|
+|Read bytes|`readFile(path)`|`readFile(.{ .path, .buffer })`|`read_file(path, range)`|`readFile(path, offset:, length:)`|
 |Read text lines|`readText(path)`|`readText(.{ .path, .buffer })`|`read_text(path, lines)`|`readText(path, startLine:, lineCount:)`|
-|Write bytes|`writeFile(path, data)`|`writeFile(.{ .path, .data })`|`write_file(path, data, mode)`|`writeFile(path, text, mode:)`|
+|Write bytes|`writeFile(path, data)`|`writeFile(.{ .path, .data })`|`write_file(path, data, mode)`|`writeFile(path, bytes:, mode:)`|
 |Create or replace text|`writeText(path or file, text)`|`writeText(.{ .target, .text })`|`write_text(target, text)`|`writeText(path or file, text)`|
 |Append|`appendFile(path, data)`|`appendFile(.{ .path, .data })`|`append_file(path, data)`|`appendFile(path, text)`|
 |[Guarded edit](#edits)|`edit(file, { oldText, newText })`|`edit(.{ .file, .old_text, .new_text })`|`edit(file, old, new, all)`|`edit(file, oldText:, newText:)`|
 |Inspect|`stat`, `access`, `realpath`|`stat`, `access`, `realpath`|`stat`, `access`, `realpath`|`stat`, `access`, `realpath`|
 |Metadata|`lstat`, `chmod`, `chown`, `utimes`, `lutimes`|The same|The same|The same|
 |Links|`symlink`, `readlink`, `link`|The same|The same|The same|
-|List|`readdir`, `glob`|`readdir`, `readdirWithFileTypes`, `glob`|`readdir`, `readdir_with_file_types`, `glob`|`readdir`, `glob`|
-|Change the tree|`mkdir`, `mkdtemp`, `rename`, `copyFile`, `cp`, `rm`, `unlink`, `truncate`|The same, plus `rmdir`|The same in snake case, plus `rmdir`|The same without `cp`, plus `rmdir`|
+|List|`readdir`, `glob`|`readdir`, `readdirWithFileTypes`, `glob`|`readdir`, `readdir_with_file_types`, `glob`|`readdir`, `readdirWithFileTypes`, `glob`|
+|Change the tree|`mkdir`, `mkdtemp`, `rename`, `copyFile`, `cp`, `rm`, `unlink`, `truncate`|The same, plus `rmdir`|The same in snake case, plus `rmdir`|The same, plus `rmdir`|
 
 `glob` matches paths within the view. A `*` matches characters within one path component and `?` matches one character. A whole-component `**` matches any number of directories, as in `**/*.txt`.
 

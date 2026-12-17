@@ -475,7 +475,8 @@ fn writeSwift(out: *Writer, c: Contract) Writer.Error!void {
     for (c.statuses[1..]) |name| try out.print("  case {f}\n", .{cased(name, .camel)});
     try out.writeAll("  /// Image setup failed. The text holds the setup error's name and message.\n");
     try out.writeAll("  case imageSetup(String)\n");
-    try out.writeAll("  /// An invoked action failed with this message.\n  case action(String)\n}\n\n");
+    try out.writeAll("  /// An invoked action failed with this message.\n  case action(String)\n");
+    try out.writeAll("  /// A snapshot ran while `next` drove the cell, as TypeScript's `busy` reports.\n  case busy\n}\n\n");
     try out.writeAll("/// The error a C ABI status names, or nil when it succeeds.\nfunc hostError(_ status: Int32) -> HostError? {\n  switch status {\n  case 0: return nil\n");
     for (c.statuses[1..], 1..) |name, i| try out.print("  case {d}: return .{f}\n", .{ i, cased(name, .camel) });
     try out.writeAll("  default: return .other\n  }\n}\n\n");

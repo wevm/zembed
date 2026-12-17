@@ -196,7 +196,7 @@ func admission(_ sandbox: Sandbox, _ source: String, _ script: String) async thr
       throw ParityError("unexpected limit \(limit) \(output)")
     }
   }
-  guard try sandbox.fs.writeText("partial", "ok") == .committed else { throw ParityError("expected a commit") }
+  guard try sandbox.fs.writeText("partial", "ok").isCommitted else { throw ParityError("expected a commit") }
 }
 
 // The shared declaration case of tests/sdk/parity.ts: two custom tools and a network grant.

@@ -247,7 +247,205 @@ final class Counter: @unchecked Sendable {
   #expect(throws: HostError.corrupt) {
     try Sandbox.restore(Create(store: try Store.sqlite(path: path, key: wrong), tools: [fs()]))
   }
-  #expect(throws: HostError.invalidJson) { try Store.sqlite(path: path, key: [1]) }
+  #expect(throws: HostError.unsupported) { try Store.sqlite(path: path, key: [1]) }
+}
+
+/// A backend in memory. A nil value marks a directory.
+final class MemoryBackend: Backend, @unchecked Sendable {
+  private let lock = NSLock()
+  private var items: [String: [UInt8]?] = [:]
+
+  subscript(path: String) -> [UInt8]?? { lock.withLock { items[path] } }
+  func set(_ path: String, _ data: [UInt8]) { lock.withLock { items[path] = .some(data) } }
+  var paths: [String] { lock.withLock { Array(items.keys) } }
+
+  private func parent(_ path: String) -> String {
+    guard let slash = path.lastIndex(of: "/"), slash != path.startIndex else { return "/" }
+    return String(path[..<slash])
+  }
+
+  func read(_ path: String) throws -> [UInt8] {
+    switch self[path] {
+    case .some(.some(let data)): return data
+    case .some(.none): throw BackendFailure.isDirectory
+    case .none: throw BackendFailure.notFound
+    }
+  }
+  func write(_ path: String, _ data: [UInt8]) throws { set(path, data) }
+  func list(_ path: String) throws -> [BackendEntry] {
+    lock.withLock {
+      items.filter { $0.key != "/" && parent($0.key) == path }.map { key, value in
+        BackendEntry(
+          name: String(key[key.index(after: key.lastIndex(of: "/")!)...]),
+          kind: value == nil ? .directory : .file)
+      }
+    }
+  }
+  func stat(_ path: String) throws -> BackendStat {
+    if path == "/" { return BackendStat(kind: .directory) }
+    switch self[path] {
+    case .some(.some(let data)): return BackendStat(kind: .file, size: UInt64(data.count))
+    case .some(.none): return BackendStat(kind: .directory)
+    case .none: throw BackendFailure.notFound
+    }
+  }
+  func mkdir(_ path: String) throws { lock.withLock { items[path] = .some(nil) } }
+  func remove(_ path: String) throws { _ = lock.withLock { items.removeValue(forKey: path) } }
+  func rename(_ path: String, to target: String) throws {
+    lock.withLock {
+      for key in items.keys where key == path || key.hasPrefix(path + "/") {
+        items[target + key.dropFirst(path.count)] = items.removeValue(forKey: key)!
+      }
+    }
+  }
+}
+
+@Test func aBackendReplacesThePrivateTree() async throws {
+  let memory = MemoryBackend()
+  #expect(throws: HostError.unsupported) {
+    try Sandbox.create(Create(store: try Store.memory(), tools: [fs(backend: memory)]))
+  }
+  #expect(throws: HostError.unsupported) { try Sandbox.create(Create(tools: [fs(root: "/project")])) }
+  let owner = try Sandbox.create(
+    Create(tools: [javascript(), fs(backend: memory)], files: [("/work/seed", Array("21".utf8))]))
+  #expect(memory["/seed"] == .some(Array("21".utf8)))
+  let run = try await owner.js.exec(
+    """
+    await tools.fs.mkdir('src/docs', { recursive: true })
+    const seed = await tools.fs.readFile('seed', 'utf8')
+    await tools.fs.writeFile('src/a', String(2 * Number(seed)))
+    await tools.fs.rename('src/a', 'src/b')
+    text(JSON.stringify(await tools.fs.readdir('src', { withFileTypes: true })))
+    """)
+  #expect(run.output == [.text(#"[{"name":"b","type":"file"},{"name":"docs","type":"directory"}]"#)])
+  // The guest's writes live in the backend under paths relative to /work.
+  #expect(memory["/src/b"] == .some(Array("42".utf8)))
+  #expect(memory["/src/docs"] == .some(nil))
+  #expect(memory.paths.allSatisfy { !$0.hasPrefix("/work") })
+  // A write the storage makes outside the sandbox reaches the next read.
+  memory.set("/seed", Array("outside".utf8))
+  #expect(try owner.fs.readFile("seed", encoding: "utf8") == "outside")
+  #expect(throws: HostError.notFound) { try owner.fs.readFile("missing") }
+  let moved = MemoryBackend()
+  let repo = try Sandbox.create(Create(tools: [javascript(), fs(root: "/project", backend: moved)]))
+  #expect(try repo.capabilities().cwd == "/project")
+  try repo.fs.writeFile("/project/out", "ok")
+  #expect(moved["/out"] == .some(Array("ok".utf8)))
+}
+
+@Test func imagesValidateWhatTheyBuild() async throws {
+  let image = try Images.build(["globalThis.rate = 21"], memoryBytes: 8 << 20)
+  try Images.validate(image)
+  var damaged = image
+  damaged[damaged.count / 2] ^= 0xff
+  #expect(throws: HostError.invalidImage) { try Images.validate(damaged) }
+  #expect(throws: HostError.invalidImage) { try Images.validate(Array(image.prefix(64))) }
+  #expect(throws: HostError.limit) { try Images.build([], memoryBytes: 1 << 20) }
+  let sandbox = try Sandbox.create(Create(tools: [javascript(JavaScriptOptions(image: image))]))
+  #expect(try await sandbox.js.exec("text(2 * rate)").output == [.text("42")])
+}
+
+@Test func sessionsAndCellsStartFromAStoredSeed() async throws {
+  let sandbox = try Sandbox.create()
+  let session = try sandbox.js.session.create(
+    SessionOptions(stored: ["currency": "EUR", "invoices": 41], maxChecks: 50))
+  let turn = try await session.exec("store('invoices', load('invoices') + 1); text(load('currency'))")
+  #expect(turn.output == [.text("EUR")])
+  #expect(turn.stored == ["invoices": 42])
+  // The session's ceiling bounds every turn.
+  await #expect(throws: RunError.self) { try await session.exec("for (;;) {}") }
+  let cell = try sandbox.js.spawn("text(String(load('n') * 2))", SpawnOptions(stored: ["n": 21]))
+  while try await cell.next() != nil {}
+  guard case .success(let run) = cell.result() else { throw HostError.failed }
+  #expect(run.output == [.text("42")])
+  // A write past the room fails the run.
+  let tight = try sandbox.js.spawn("store('big', 'x'.repeat(4096))", SpawnOptions(storageBytes: 1024))
+  while try await tight.next() != nil {}
+  guard case .failure = tight.result() else { throw HostError.failed }
+}
+
+@Test func filesReturnCommitsRangesTypesAndCopies() async throws {
+  let sandbox = try Sandbox.createLite(Create(tools: [fs()], files: [("/work/a.txt", Array("0123456789".utf8))]))
+  #expect(try sandbox.fs.readFile("a.txt", offset: 2, length: 3) == Array("234".utf8))
+  guard case .committed(let paths, let version) = try sandbox.fs.writeFile("b.txt", "B") else {
+    throw HostError.failed
+  }
+  #expect(paths == ["/work/b.txt"])
+  #expect(try sandbox.fs.writeFile("b.txt", "C", mode: .create) == .conflict)
+  let appended = try sandbox.fs.appendFile("b.txt", "D")
+  guard case .committed(_, let after) = appended else { throw HostError.failed }
+  #expect(after.revision > version.revision)
+  #expect(after.incarnation == version.incarnation)
+  #expect("\(appended)" == "committed")
+  try sandbox.fs.mkdir("dir/sub", recursive: true)
+  try sandbox.fs.cp("dir", to: "copy", recursive: true)
+  #expect(try sandbox.fs.readdirWithFileTypes("copy") == [Dirent(name: "sub", type: .directory)])
+  #expect(throws: HostError.exists) { try sandbox.fs.copyFile("a.txt", to: "b.txt", exclusive: true) }
+  try sandbox.fs.rmdir("copy", recursive: true)
+  #expect(throws: HostError.notFound) { try sandbox.fs.stat("copy") }
+  // An observation survives a round trip through its Codable form.
+  let window = try sandbox.fs.readText("b.txt")
+  let saved = try JSONEncoder().encode(window.file)
+  let restored = try JSONDecoder().decode(Observation.self, from: saved)
+  #expect(restored == window.file)
+  #expect(try sandbox.fs.edit(restored, oldText: "BD", newText: "ok").isCommitted)
+  #expect(try sandbox.fs.writeText(restored, "stale") == .conflict)
+}
+
+struct Quote: Decodable, Sendable { let units: Int }
+
+@Test func actionsDecodeTheirInputAndInstallationChecksTools() async throws {
+  let sandbox = try Sandbox.create(
+    Create(tools: [
+      javascript(),
+      tool("market").action("price", schema: #"{"type":"object"}"#) { (_, quote: Quote) in
+        .number(Double(quote.units * 21))
+      },
+    ]))
+  #expect(try await sandbox.invoke("market.price", ["units": 2]) == 42)
+  await #expect(throws: HostError.self) { try await sandbox.invoke("market.price", ["units": "two"]) }
+  let rejected = try await sandbox.js.exec(
+    "text(await tools.market.price({ units: 'two' }).catch((e) => e.message.split(':')[0]))")
+  #expect(rejected.output == [.text("Invalid input")])
+  #expect(sandbox.id == nil)
+  let stored = try Sandbox.create(Create(store: try Store.memory(), id: "job"))
+  #expect(stored.id == "job")
+  #expect(throws: HostError.unsupported) { try Sandbox.create(Create(tools: [tool("empty")])) }
+  #expect(throws: HostError.unsupported) {
+    try Sandbox.create(Create(tools: [tool("bad").action("a", schema: "{") { _, _ in .null }]))
+  }
+  #expect(throws: HostError.unsupported) {
+    try Sandbox.create(
+      Create(tools: [tool("mixed").action("a") { _, _ in .null }.syncAction("b") { _ in .null }]))
+  }
+  #expect(Library.esnext.linked)
+}
+
+@Test func aCellKeepsTheStateNextReturnedAndRefusesABusySnapshot() async throws {
+  let gate = Counter()
+  let sandbox = try Sandbox.create(
+    Create(tools: [
+      javascript(),
+      tool("slow").action("get") { _, _ in
+        gate.add()
+        try await Task.sleep(for: .milliseconds(200))
+        return 9
+      },
+    ]))
+  let cell = try sandbox.js.spawn("text('a'); const n = await tools.slow.get(); text(String(n)); await tools.host()")
+  async let step = cell.next()
+  while gate.value == 0 { try await Task.sleep(for: .milliseconds(5)) }
+  #expect(throws: HostError.busy) { try cell.snapshot() }
+  let state = try await step
+  #expect(state?.pending.count == 1)
+  #expect(cell.state == state)
+  _ = try cell.snapshot()
+  let session = try sandbox.js.session.create()
+  let seen = Recorder()
+  let subscription = session.on(.all) { seen.add($0) }
+  _ = try await session.exec("text('x'); console.log('y')")
+  #expect(seen.events.count == 2)
+  _ = subscription
 }
 
 @Test func jsonKeepsKeyOrderAndJavaScriptNumbers() throws {

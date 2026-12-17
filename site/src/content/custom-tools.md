@@ -11,9 +11,9 @@ A handler runs with the host's authority, outside the sandbox. Its input is JSON
 |TypeScript|`{ input, run }` with any [Standard Schema](https://standardschema.dev), such as Zod|`input` and an `Invocation` with `id`, `sandbox` and `signal`|`throw new Errors.ActionError(message)`|
 |Zig|`sdk.action(Input, run)`, parsed by `std.json`|`context`, `io`, an `Invocation` and the parsed `Input`|`.{ .message = ... }`|
 |Rust|Any `Deserialize` type, parsed by serde|An `Invocation` with `id` and `sandbox`, then the input|`Err(ActionError)`|
-|Swift|`Json`, read by the handler|An `Invocation` with `id` and `sandbox`, then the input|`throw ToolError(message)`|
+|Swift|Any `Decodable` type, decoded by `JSONDecoder`|An `Invocation` with `id` and `sandbox`, then the input|`throw ToolError(message)`|
 
-A mismatch rejects the call with the parser's message: the schema's issues in TypeScript, `Invalid input: ` and serde's message in Rust, and `Invalid input: ` and the parse error's name in Zig. An untyped handler receives raw JSON: a plain function in TypeScript, `zembed::Value` in Rust, and `Invocation.input` in Zig.
+A mismatch rejects the call with the parser's message: the schema's issues in TypeScript, `Invalid input: ` and serde's message in Rust, `Invalid input: ` and the decoding error in Swift, and `Invalid input: ` and the parse error's name in Zig. An untyped handler receives raw JSON: a plain function in TypeScript, `zembed::Value` in Rust, `Json` in Swift, and `Invocation.input` in Zig.
 
 The invocation's `sandbox` is a scoped view with the caller's grants, not the owner. It expires when the handler returns. TypeScript's `signal` aborts when the caller stops or the action returns. Zig handlers observe cancellation through `io`, and Rust drops the handler's future.
 
