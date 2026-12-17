@@ -166,7 +166,9 @@ const Session = struct { box: *Box, session: sdk.Session };
 const Job = struct {
     box: *Box,
     arena: Arena,
-    kind: union(enum) { steps: *sdk.Steps, cell: sdk.Cell, turn: sdk.Turn, invoke: Invoke },
+    kind: union(enum) { steps: *sdk.Steps, cell: sdk.Cell, turn: sdk.Turn, invoke: Invoke, finished },
+    /// A shell or Python run, whose result is the cell's value.
+    exec: bool = false,
     events: Io.Writer.Allocating,
     count: u32 = 0,
     /// The last step stopped at `idle`, so `zembed_job_state` reports that pass with its
@@ -177,7 +179,7 @@ const Job = struct {
 
     fn cell(job: *Job) sdk.Error!*sdk.Cell {
         return switch (job.kind) {
-            .steps, .invoke => error.NotPaused,
+            .steps, .invoke, .finished => error.NotPaused,
             .cell => |*c| c,
             .turn => |t| t.cell(),
         };
@@ -532,41 +534,83 @@ export fn zembed_sandbox_fs_bytes(handle: *Handle, action: Str, input: Str, data
     return written(&writer, out);
 }
 
-export fn zembed_sandbox_sh(handle: *Handle, source: Str, out: *Buf) i32 {
-    var result = handle.shell().exec(source.slice()) catch |err| return status(err);
-    defer result.deinit();
-    var writer = Io.Writer.Allocating.init(gpa);
-    defer writer.deinit();
-    std.json.Stringify.value(.{
-        .exitCode = result.exit_code,
-        .stderr = result.stderr,
-        .stdout = result.stdout,
-    }, .{}, &writer.writer) catch return comptime index("OutOfMemory");
-    return written(&writer, out);
+/// A job the host drives with `zembed_job_step`. Its result is `{exitCode, stderr, stdout}`.
+/// A read of an unloaded lazy file reports a `load`, and the run continues once it settles.
+export fn zembed_sandbox_sh(handle: *Handle, source: Str, out: *?*Job) i32 {
+    out.* = null;
+    const job = newJob(handle.box) catch return comptime index("OutOfMemory");
+    const started = handle.shell().start(source.slice()) catch |err| {
+        dropJob(job);
+        return status(err);
+    };
+    if (started) |cell| {
+        job.kind = .{ .cell = cell };
+        job.exec = true;
+    } else {
+        var result = handle.shell().run(source.slice()) catch |err| {
+            dropJob(job);
+            return status(err);
+        };
+        defer result.deinit();
+        finish(job, result) catch |err| {
+            dropJob(job);
+            return status(err);
+        };
+    }
+    out.* = job;
+    return 0;
 }
 
-/// `options` is `{"stdin":string,"argv":[string]}` with both fields optional, or empty.
-export fn zembed_sandbox_py(handle: *Handle, source: Str, options: Str, out: *Buf) i32 {
-    var arena = std.heap.ArenaAllocator.init(gpa);
-    defer arena.deinit();
+/// `options` is `{"stdin":string,"argv":[string]}` with both fields optional, or empty. The
+/// job runs as `zembed_sandbox_sh` describes.
+export fn zembed_sandbox_py(handle: *Handle, source: Str, options: Str, out: *?*Job) i32 {
+    out.* = null;
+    const job = newJob(handle.box) catch return comptime index("OutOfMemory");
     const Options = struct { stdin: []const u8 = "", argv: []const []const u8 = &.{} };
     const parsed: Options = if (options.slice().len == 0) .{} else std.json.parseFromSliceLeaky(
         Options,
-        arena.allocator(),
+        job.arena.allocator(),
         options.slice(),
         .{ .ignore_unknown_fields = true },
-    ) catch return comptime index("InvalidJson");
-    var result = handle.python().exec(source.slice(), .{ .stdin = parsed.stdin, .argv = parsed.argv }) catch |err|
+    ) catch {
+        dropJob(job);
+        return comptime index("InvalidJson");
+    };
+    const input: Sandbox.Python.Input = .{ .stdin = parsed.stdin, .argv = parsed.argv };
+    const started = handle.python().start(source.slice(), input) catch |err| {
+        dropJob(job);
         return status(err);
-    defer result.deinit();
-    var writer = Io.Writer.Allocating.init(gpa);
-    defer writer.deinit();
-    std.json.Stringify.value(.{
-        .exitCode = result.exit_code,
-        .stderr = result.stderr,
-        .stdout = result.stdout,
-    }, .{}, &writer.writer) catch return comptime index("OutOfMemory");
-    return written(&writer, out);
+    };
+    if (started) |cell| {
+        job.kind = .{ .cell = cell };
+        job.exec = true;
+    } else {
+        var result = handle.python().run(source.slice(), input) catch |err| {
+            dropJob(job);
+            return status(err);
+        };
+        defer result.deinit();
+        finish(job, result) catch |err| {
+            dropJob(job);
+            return status(err);
+        };
+    }
+    out.* = job;
+    return 0;
+}
+
+// A run that finished at once keeps its result for the first step.
+fn finish(job: *Job, result: Sandbox.Shell.Result) error{OutOfMemory}!void {
+    job.kind = .finished;
+    job.result = try streamsJson(job, result.exit_code, result.stdout, result.stderr);
+}
+
+fn streamsJson(job: *Job, code: u8, stdout: []const u8, stderr: []const u8) error{OutOfMemory}![]const u8 {
+    return std.json.Stringify.valueAlloc(job.arena.allocator(), .{
+        .exitCode = code,
+        .stderr = stderr,
+        .stdout = stdout,
+    }, .{});
 }
 
 fn newJob(box: *Box) error{OutOfMemory}!*Job {
@@ -802,6 +846,7 @@ export fn zembed_job_release(job: *Job) void {
         .steps => |steps| steps.deinit(),
         .cell => |*cell| cell.deinit(),
         .turn => |*turn| turn.deinit(),
+        .finished => {},
     }
     dropJob(job);
 }
@@ -867,6 +912,8 @@ fn step(job: *Job, out: *Io.Writer) !void {
     job.events.clearRetainingCapacity();
     job.count = 0;
     try out.writeByte(']');
+    // A shell or Python run has no host calls, so it never idles.
+    if (progress == .idle and job.exec) return error.Unsupported;
     if (progress == .idle and job.kind != .steps) {
         job.idle = true;
         try out.writeAll(",\"state\":");
@@ -876,7 +923,10 @@ fn step(job: *Job, out: *Io.Writer) !void {
         var result = Io.Writer.Allocating.init(job.arena.allocator());
         switch (job.kind) {
             .steps => |steps| try steps.writeResult(&result.writer),
-            else => try (try job.cell()).writeResult(&result.writer),
+            else => if (job.exec) {
+                const streams = (try job.cell()).streams orelse return error.Unsupported;
+                try result.writer.writeAll(try streamsJson(job, streams.status, streams.stdout, streams.stderr));
+            } else try (try job.cell()).writeResult(&result.writer),
         }
         job.result = result.written();
         try out.print(",\"result\":{s}", .{job.result.?});
@@ -977,7 +1027,7 @@ export fn zembed_job_snapshot(job: *Job, out: *Buf) i32 {
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
     const cell: *sdk.Cell = switch (job.kind) {
-        .steps, .invoke => return comptime index("NotPaused"),
+        .steps, .invoke, .finished => return comptime index("NotPaused"),
         .cell => |*cell| cell,
         .turn => |turn| turn.cell() catch return comptime index("SessionUnavailable"),
     };

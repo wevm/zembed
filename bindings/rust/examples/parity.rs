@@ -47,6 +47,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--async-backend") {
         return async_backend(&mut out);
     }
+    if source.as_deref() == Some("--lazy-script") {
+        return lazy_script(&mut out);
+    }
     if source.as_deref() == Some("--live") {
         return live(&mut out);
     }
@@ -572,9 +575,15 @@ fn declarations(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> 
 struct Later {
     files: std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
     calls: std::sync::Mutex<Vec<String>>,
+    /// Keeps writes in the sandbox's private tree, as a backend without write methods does.
+    read_only: bool,
 }
 
 impl sandbox::files::backend::Backend for Later {
+    fn read_only(&self) -> bool {
+        self.read_only
+    }
+
     fn call(&self, request: &sandbox::files::backend::Request) -> sandbox::files::backend::Answer {
         use sandbox::files::backend::{Answer, Entry, Failure, Kind, Reply, Request, Stat};
         let mut files = self
@@ -797,6 +806,61 @@ fn async_backend(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>>
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .join(",");
     write!(out, "a:{read}|guest:{text}|locked:{locked}|calls:{calls}")?;
+    Ok(())
+}
+
+fn lazy_script(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let later = std::sync::Arc::new(Later {
+        read_only: true,
+        ..Later::default()
+    });
+    for (path, text) in [("/a.ts", "A"), ("/c.ts", "C")] {
+        later
+            .files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(path.into(), text.into());
+    }
+    let backend: std::sync::Arc<dyn sandbox::files::backend::Backend> = later.clone();
+    let sandbox = Sandbox::create(sandbox::Create {
+        cwd: Some("/repo".into()),
+        tools: vec![
+            sandbox::sh(),
+            sandbox::python(),
+            sandbox::FsOptions {
+                mounts: vec![("/repo".into(), backend)],
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..sandbox::Create::default()
+    })?;
+    let shell = block(
+        sandbox
+            .sh
+            .exec("echo sh >> /work/log; cat a.ts; nosuch; echo $? >> /work/log"),
+    )?;
+    let py = block(sandbox.py.exec(
+        "open('/work/log', 'a').write('py\\n')\nprint(open('c.ts').read() + input(), end='')",
+        &sandbox::PythonOptions::default().stdin("!"),
+    ))?;
+    let log = block(sandbox.fs.read_file_utf8(b"/work/log"))?;
+    let calls = later
+        .calls
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .join(",");
+    let flat = |text: &str| text.replace('\n', "/");
+    write!(
+        out,
+        "sh:{}:{}:{}|py:{}:{}|log:{}|calls:{calls}",
+        shell.exit_code,
+        flat(&shell.stdout),
+        flat(&shell.stderr),
+        py.exit_code,
+        flat(&py.stdout),
+        flat(&log),
+    )?;
     Ok(())
 }
 

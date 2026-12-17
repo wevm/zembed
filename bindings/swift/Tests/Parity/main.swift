@@ -340,6 +340,11 @@ final class CellBox: @unchecked Sendable { var cell: Cell? }
 /// Files that answer each request after a wait and log each request, as parity.ts's do.
 final class Later: AsyncBackend, @unchecked Sendable {
   private let lock = NSLock()
+  /// Keeps writes in the sandbox's private tree, as a backend without write methods does.
+  let isReadOnly: Bool
+
+  init(readOnly: Bool = false) { isReadOnly = readOnly }
+
   private var files: [String: [UInt8]] = ["/a.ts": Array("A".utf8), "/c.ts": Array("C".utf8)]
   private var log: [String] = []
 
@@ -385,6 +390,20 @@ func asyncBackend() async throws {
   var locked = "none"
   do { _ = try await sandbox.fs.stat("locked") } catch HostError.busy { locked = "busy" }
   write("a:\(read)|guest:\(text)|locked:\(locked)|calls:\(later.calls.joined(separator: ","))")
+}
+
+func lazyScript() async throws {
+  let later = Later(readOnly: true)
+  let sandbox = try await Sandbox.create(
+    Create(tools: [sh(), python(), fs(mounts: ["/repo": later])], cwd: "/repo"))
+  let shell = try await sandbox.sh.exec("echo sh >> /work/log; cat a.ts; nosuch; echo $? >> /work/log")
+  let py = try await sandbox.py.exec(
+    "open('/work/log', 'a').write('py\\n')\nprint(open('c.ts').read() + input(), end='')", stdin: "!")
+  let log = try await sandbox.fs.readFile("/work/log", encoding: "utf8")
+  let flat = { (text: String) in text.replacingOccurrences(of: "\n", with: "/") }
+  write(
+    "sh:\(shell.exitCode):\(flat(shell.stdout)):\(flat(shell.stderr))|py:\(py.exitCode):\(flat(py.stdout))"
+      + "|log:\(flat(log))|calls:\(later.calls.joined(separator: ","))")
 }
 
 /// The shared handoff case's backend: one file `/main` at "A", revision "A", read-only.
@@ -627,6 +646,7 @@ case "--python":
   let result = try await sandbox.py.exec(rest.first ?? "", stdin: "x")
   write("\(result.exitCode)|\(result.stdout)|\(result.stderr)")
 case "--async-backend": try await asyncBackend()
+case "--lazy-script": try await lazyScript()
 case "--github": try await githubRepository()
 case "--live": try await liveMount()
 case "--handoff": try await handoff()

@@ -111,8 +111,13 @@ unsafe extern "C" {
         data: Str,
         out: *mut Buf,
     ) -> i32;
-    fn zembed_sandbox_sh(view: *mut c_void, source: Str, out: *mut Buf) -> i32;
-    fn zembed_sandbox_py(view: *mut c_void, source: Str, options: Str, out: *mut Buf) -> i32;
+    fn zembed_sandbox_sh(view: *mut c_void, source: Str, out: *mut *mut c_void) -> i32;
+    fn zembed_sandbox_py(
+        view: *mut c_void,
+        source: Str,
+        options: Str,
+        out: *mut *mut c_void,
+    ) -> i32;
     fn zembed_sandbox_exec(
         view: *mut c_void,
         source: Str,
@@ -1070,36 +1075,36 @@ impl Handle {
         Ok(out)
     }
 
-    pub(crate) async fn sh(&self, source: &str) -> Result<Value, HostError> {
-        self.pended(|| self.sh_now(source)).await
+    /// A job that `run::drive` runs to `{exitCode, stderr, stdout}`. It reports a load
+    /// while a lazy file's answers are still owed.
+    pub(crate) async fn sh(&self, source: &str) -> Result<Job, HostError> {
+        self.pended(|| {
+            let _steps = self.owner.lock();
+            // SAFETY: The handle is live, and the source outlives the call.
+            self.job(|out| unsafe {
+                zembed_sandbox_sh(self.ptr(), Str::of(source.as_bytes()), out)
+            })
+            .map_err(|code| host_error(code).unwrap_or(HostError::Unsupported))
+        })
+        .await
     }
 
-    fn sh_now(&self, source: &str) -> Result<Value, HostError> {
-        let _steps = self.owner.lock();
-        // SAFETY: The handle is live, and the source outlives the call.
-        let (code, out) =
-            filled(|out| unsafe { zembed_sandbox_sh(self.ptr(), Str::of(source.as_bytes()), out) });
-        check(code)?;
-        Ok(json(&out))
-    }
-
-    pub(crate) async fn py(&self, source: &str, options: &str) -> Result<Value, HostError> {
-        self.pended(|| self.py_now(source, options)).await
-    }
-
-    fn py_now(&self, source: &str, options: &str) -> Result<Value, HostError> {
-        let _steps = self.owner.lock();
-        // SAFETY: The handle is live, and the source and options outlive the call.
-        let (code, out) = filled(|out| unsafe {
-            zembed_sandbox_py(
-                self.ptr(),
-                Str::of(source.as_bytes()),
-                Str::of(options.as_bytes()),
-                out,
-            )
-        });
-        check(code)?;
-        Ok(json(&out))
+    /// A Python job, as [`Handle::sh`] describes.
+    pub(crate) async fn py(&self, source: &str, options: &str) -> Result<Job, HostError> {
+        self.pended(|| {
+            let _steps = self.owner.lock();
+            // SAFETY: The handle is live, and the source and options outlive the call.
+            self.job(|out| unsafe {
+                zembed_sandbox_py(
+                    self.ptr(),
+                    Str::of(source.as_bytes()),
+                    Str::of(options.as_bytes()),
+                    out,
+                )
+            })
+            .map_err(|code| host_error(code).unwrap_or(HostError::Unsupported))
+        })
+        .await
     }
 
     fn job(&self, call: impl FnOnce(*mut *mut c_void) -> i32) -> Result<Job, i32> {

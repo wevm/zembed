@@ -1141,13 +1141,9 @@ function shell(handle: Handle): Namespaces['sh'] {
       live(handle)
       if (typeof source !== 'string') throw new HostError('invalid-text')
       const { core } = handle.machine
-      const { bytes, status } = await call(handle.machine, () =>
-        core.with([source], (text) =>
-          core.buffer((out) => core.exports.zembed_sandbox_sh(handle.raw, text, out)),
-        ),
+      return script<ShellTypes.Result>(handle, (out) =>
+        core.with([source], (text) => core.exports.zembed_sandbox_sh(handle.raw, text, out)),
       )
-      check(status)
-      return decode(bytes) as ShellTypes.Result
     },
   }
 }
@@ -1160,14 +1156,25 @@ function python(handle: Handle): Namespaces['py'] {
       keys(options, ['argv', 'stdin'])
       const { core } = handle.machine
       const json = JSON.stringify({ argv: options.argv, stdin: options.stdin })
-      const { bytes, status } = await call(handle.machine, () =>
+      return script<PythonTypes.Result>(handle, (out) =>
         core.with([source, json], (text, input) =>
-          core.buffer((out) => core.exports.zembed_sandbox_py(handle.raw, text, input, out)),
+          core.exports.zembed_sandbox_py(handle.raw, text, input, out),
         ),
       )
-      check(status)
-      return decode(bytes) as PythonTypes.Result
     },
+  }
+}
+
+// A shell or Python job reports a load while a lazy file's answers are still owed.
+async function script<result>(handle: Handle, start: (out: number) => number) {
+  const { machine } = handle
+  const job = await call(machine, () => jobOf(handle, start))
+  try {
+    const stop = await drive(handle, job, { signal: handle.signal })
+    if (!stop || !('done' in stop)) throw new HostError('closed')
+    return stop.done as result
+  } finally {
+    machine.core.exports.zembed_job_release(job)
   }
 }
 

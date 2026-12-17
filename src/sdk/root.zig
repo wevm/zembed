@@ -1592,6 +1592,7 @@ const Script = struct {
             f.file = .{ .id = 0, .tool = name, .input = input };
             const tape = cell.tape orelse return null;
             if (tape.replay.len == 0) return null;
+            try f.loaded(input);
             const saved = tape.syncReply(cell.runtime.allocator, f.file) catch
                 return error.Diverged;
             const scratch = cell.scratch.allocator();
@@ -1600,6 +1601,24 @@ const Script = struct {
                 return error.Diverged;
             try f.s.observe(.file, f.file, reply);
             return reply;
+        }
+
+        // Load waits precede the observation they waited for, on the tape as in the history.
+        // One operation can wait more than once, as a stat and then a read land. A replay
+        // consumes each recorded load as a leaf without loading, then the observation.
+        fn loaded(f: *Frame, input: []const u8) script.Error!void {
+            const cell = f.cell;
+            const tape = cell.tape orelse return;
+            // Each wait took one leaf, so the waits never outnumber the script's leaves.
+            for (0..max_pending) |_| {
+                if (tape.cursor == tape.replay.len) return;
+                const recorded = tape.replay[tape.cursor];
+                if (recorded.sync or !std.mem.eql(u8, recorded.call.tool, "fs.load")) return;
+                if (!std.mem.eql(u8, recorded.call.input, input)) return error.Diverged;
+                const call: Call = .{ .id = try cell.newLeaf(), .tool = "fs.load", .input = input };
+                _ = try f.replayed(.load, call) orelse return error.Diverged;
+            }
+            return error.Limit;
         }
 
         // A standalone script can consume consecutive answers in one pass. A JavaScript
@@ -1678,8 +1697,14 @@ const Script = struct {
             .registered = Frame.registered,
         };
         const result = try pass.run(s.language, input);
-        if (result) |value| return try cell.scratch.allocator().dupe(u8, value);
-        return null;
+        const value = result orelse return null;
+        const kept = cell.scratch.allocator();
+        if (pass.streams) |streams| cell.streams = .{
+            .status = streams.status,
+            .stdout = try kept.dupe(u8, streams.stdout),
+            .stderr = try kept.dupe(u8, streams.stderr),
+        };
+        return try kept.dupe(u8, value);
     }
 };
 
@@ -1949,8 +1974,15 @@ pub const Cell = struct {
     timers: Timers = .auto,
     /// Only a deterministic cell records, since only its run repeats from the same answers.
     tape: ?*Tape = null,
+    /// A finished `exec` script's status and streams, in the scratch arena.
+    streams: ?script.Streams = null,
 
     fn spawnScript(runtime: CellContext, source: []const u8, options: ScriptOptions) Error!Cell {
+        const request: script.Request = .{ .source = source, .stdin = options.stdin, .argv = options.argv };
+        return spawnRequest(runtime, request, options);
+    }
+
+    fn spawnRequest(runtime: CellContext, request: script.Request, options: ScriptOptions) Error!Cell {
         if (!has_scripts) return error.Unsupported;
         try runtime.check();
         if (options.answers.len != 0 and options.deterministic == null) return error.Limit;
@@ -1963,11 +1995,7 @@ pub const Cell = struct {
                 return error.Limit;
             (try cell.record()).replay = options.answers;
         }
-        const input = try std.json.Stringify.valueAlloc(gpa, script.Request{
-            .source = source,
-            .stdin = options.stdin,
-            .argv = options.argv,
-        }, .{});
+        const input = try std.json.Stringify.valueAlloc(gpa, request, .{ .emit_null_optional_fields = false });
         defer gpa.free(input);
         const s = try Script.create(&cell, runtime.interpreter.?, null, input);
         try cell.runScript(s);
@@ -4589,6 +4617,33 @@ pub const Sandbox = struct {
             return .{ .allocator = shared.allocator, .shared = shared, .policy = b.policy.?, .interpreter = lang };
         }
 
+        /// A cell that runs `request` as `exec` does, when a lazy file can make the run wait.
+        /// The cell journals each file operation, so a pass after a load repeats none of them.
+        /// Null when no mount can wait: the caller runs the script at once, with no journal.
+        fn waiting(self: Link, lang: script.Language, request: script.Request) Admission!?Cell {
+            assert(request.exec == true);
+            if (!has_scripts) return null;
+            const runtime: CellContext = runtime: {
+                const b = self.branch();
+                const shared = b.shared;
+                shared.mutex.lockUncancelable(shared.io);
+                defer shared.mutex.unlock(shared.io);
+                if (!self.valid()) return error.Closed;
+                const p = b.policy.?;
+                if (p.closedLocked()) return error.Closed;
+                if (!contains(p.grants.languages, @tagName(lang))) return error.Denied;
+                if (!p.files) return null;
+                const tree = &(shared.tree orelse return null);
+                // Only read-only mounts wait, and a writable backend would publish effects
+                // outside the journal.
+                if (!tree.private or shared.overlays.items.len == 0) return null;
+                if (tree.mounts.items.len != shared.overlays.items.len) return null;
+                break :runtime .{ .allocator = shared.allocator, .shared = shared, .policy = p, .interpreter = lang };
+            };
+            assert(runtime.interpreter != null);
+            return try Cell.spawnRequest(runtime, request, .{});
+        }
+
         fn branch(self: Link) *Branch {
             return @ptrCast(@alignCast(self.ptr));
         }
@@ -4813,22 +4868,32 @@ pub const Sandbox = struct {
 
         pub const ScriptError = Admission || error{Syntax};
         /// A finished script. Both streams borrow from the result until deinit.
-        pub const Result = struct {
-            exit_code: u8,
-            stdout: []const u8,
-            stderr: []const u8,
-            execution: shell.Execution,
+        pub const Result = sdk_python.Execution;
 
-            pub fn deinit(self: *Result) void {
-                self.execution.deinit();
-                self.* = undefined;
-            }
-        };
+        /// A cell that runs `source` as `exec` does, for a host that runs the cell's work
+        /// itself: a load once a lazy file's answers land. Null when no mount can wait, and
+        /// `exec` then finishes at once. The caller owns the cell.
+        pub fn start(self: Shell, source: []const u8) Admission!?Cell {
+            return self.link.waiting(.sh, .{ .source = source, .exec = true });
+        }
 
         /// Run `source` to its end as `sh -c` runs it. A failed command, an unknown one and
         /// a denied path end with bash's message and status, as bash 5.3 reports them.
-        /// Holds the owner's lock for the whole script.
+        /// A read of an unloaded file of a lazy mount waits until its answers land, and the
+        /// run continues without repeating a file operation. Otherwise it holds the owner's
+        /// lock for the whole script.
         pub fn exec(self: Shell, source: []const u8) ScriptError!Result {
+            if (try self.start(source)) |started| {
+                var cell = started;
+                defer cell.deinit();
+                return finished(self.link.branch().shared.allocator, &cell);
+            }
+            return self.run(source);
+        }
+
+        /// Run `source` at once with no journal, as `exec` does when `start` returns null. A
+        /// read of an unloaded lazy file fails with an I/O error.
+        pub fn run(self: Shell, source: []const u8) ScriptError!Result {
             const b = self.link.branch();
             const owner = b.shared;
             owner.mutex.lockUncancelable(owner.io);
@@ -4847,16 +4912,41 @@ pub const Sandbox = struct {
                 .fuel = limits.fuel,
                 .memory = limits.memory_bytes,
             });
-            errdefer execution.deinit();
+            defer execution.deinit();
             assert(execution.stdout.len <= execution.storage.bytes.len);
-            return .{
-                .exit_code = execution.exit_code,
+            return ownStreams(owner.allocator, .{
+                .status = execution.exit_code,
                 .stdout = execution.stdout,
                 .stderr = execution.stderr,
-                .execution = execution,
-            };
+            });
         }
     };
+
+    /// Copies both streams into one buffer the result owns.
+    fn ownStreams(gpa: Allocator, streams: script.Streams) error{OutOfMemory}!sdk_python.Execution {
+        const bytes = try gpa.alloc(u8, streams.stdout.len + streams.stderr.len);
+        @memcpy(bytes[0..streams.stdout.len], streams.stdout);
+        @memcpy(bytes[streams.stdout.len..], streams.stderr);
+        assert(bytes.len >= streams.stdout.len);
+        return .{
+            .exit_code = streams.status,
+            .stdout = bytes[0..streams.stdout.len],
+            .stderr = bytes[streams.stdout.len..],
+            .bytes = bytes,
+            .allocator = gpa,
+        };
+    }
+
+    /// Runs an `exec` cell to its end. Its only calls are loads, which the loop runs.
+    fn finished(gpa: Allocator, cell: *Cell) Admission!sdk_python.Execution {
+        const state = cell.next() catch |err| return switch (err) {
+            error.Canceled => error.Closed,
+            error.Unanswered => error.Unsupported,
+            else => |failure| failure,
+        };
+        if (state != null) return error.Unsupported;
+        return ownStreams(gpa, cell.streams orelse return error.Unsupported);
+    }
 
     /// Sources run on the view's private files, with its file grants, fuel and memory.
     pub const Python = struct {
@@ -4881,10 +4971,33 @@ pub const Sandbox = struct {
         /// A finished run. Both streams borrow from the result until deinit.
         pub const Result = sdk_python.Execution;
 
+        /// A cell that runs `source` as `exec` does, as `Shell.start` describes. The caller
+        /// owns the cell.
+        pub fn start(self: Python, source: []const u8, options: Input) Admission!?Cell {
+            if (options.argv.len > sdk_python.max_argv) return error.Unsupported;
+            return self.link.waiting(.py, .{
+                .source = source,
+                .stdin = options.stdin,
+                .argv = options.argv,
+                .exec = true,
+            });
+        }
+
         /// Run `source` to its end as `python -c` runs it. An uncaught exception prints its
-        /// traceback to stderr and ends with status 1. The owner's lock is released between
-        /// slices of fuel, so `close` ends a long run with `error.Closed`.
+        /// traceback to stderr and ends with status 1. A read of an unloaded file of a lazy
+        /// mount waits as `Shell.exec` describes. Otherwise the owner's lock is released
+        /// between slices of fuel, so `close` ends a long run with `error.Closed`.
         pub fn exec(self: Python, source: []const u8, options: Input) Admission!Result {
+            if (try self.start(source, options)) |started| {
+                var cell = started;
+                defer cell.deinit();
+                return finished(self.link.branch().shared.allocator, &cell);
+            }
+            return self.run(source, options);
+        }
+
+        /// Run `source` at once with no journal, as `Shell.run` describes.
+        pub fn run(self: Python, source: []const u8, options: Input) Admission!Result {
             const b = self.link.branch();
             const owner = b.shared;
             owner.mutex.lockUncancelable(owner.io);

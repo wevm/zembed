@@ -587,6 +587,56 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   process.stdout.write(`Differential (${count}): a backend that answers later.\n`)
 }
 
+// The shell and Python wait on a read-only backend that answers later, and every SDK sends it
+// the same requests. A write before the read lands once, though the run repeats after a load.
+{
+  const files = new Map([['/a.ts', 'A'], ['/c.ts', 'C']])
+  const calls: string[] = []
+  const later = async <T>(call: string, answer: () => T) => {
+    calls.push(call)
+    await new Promise((resolve) => setTimeout(resolve, 1))
+    return answer()
+  }
+  const missing = () => {
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+  }
+  const backend = {
+    list: (path: string) => later(`list ${path}`, () =>
+      [...files.keys()].map((name) => ({ name: name.slice(1), type: 'file' as const }))),
+    read: (path: string) => later(`read ${path}`, () =>
+      new TextEncoder().encode(files.get(path) ?? missing())),
+    stat: (path: string) => later(`stat ${path}`, () => {
+      if (path === '/') return { size: 0, type: 'directory' as const }
+      return { size: (files.get(path) ?? missing()).length, type: 'file' as const }
+    }),
+  }
+  await using box = await Sandbox.create({
+    cwd: '/repo',
+    tools: [sh(), python(), fs({ mounts: { '/repo': backend } })],
+  })
+  const shell = await box.sh.exec('echo sh >> /work/log; cat a.ts; nosuch; echo $? >> /work/log')
+  const py = await box.py.exec(
+    "open('/work/log', 'a').write('py\\n')\nprint(open('c.ts').read() + input(), end='')",
+    { stdin: '!' },
+  )
+  const log = await box.fs.readFile('/work/log', 'utf8')
+  const flat = (text: string) => text.replaceAll('\n', '/')
+  const line = [
+    `sh:${shell.exitCode}:${flat(shell.stdout)}:${flat(shell.stderr)}`,
+    `py:${py.exitCode}:${flat(py.stdout)}`,
+    `log:${flat(log)}`,
+    `calls:${calls.join(',')}`,
+  ].join('|')
+  assert.match(line, /^sh:0:A:sh: line 1: nosuch: command not found\/\|py:0:C!\|log:sh\/127\/py\/\|/)
+  for (const path of [rust, ...(swift ? [swift] : [])])
+    assert.equal(
+      child.execFileSync(path, ['--lazy-script'], { encoding: 'utf8', input: '' }),
+      line,
+      path,
+    )
+  process.stdout.write(`Differential (${count}): a shell and Python that wait on lazy files.\n`)
+}
+
 // A GitHub repository pins its commit, loads its tree and preloads at an async create in every
 // SDK, through the same requests in the same order. The replies are written by hand from
 // GitHub's REST and raw APIs, with blob SHAs from `git hash-object`.

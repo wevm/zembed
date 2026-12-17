@@ -42,6 +42,10 @@ The [TypeScript SDK example](#typescript-sdk) extracts one edit and the reposito
 
 **Later answers.** A backend may answer after a wait, as a database or a remote API would. A TypeScript backend returns a promise, a Rust backend returns `Answer::Later` from `Backend::call`, and a Swift backend conforms to `AsyncBackend`. The host API, guest `tools.fs` and `node:fs/promises` wait for the answer. The sandbox keeps each answer, so each backend call runs once.
 
+The shell and Python wait on a read-only mount too, in `exec` and `spawn`. After a load, the script starts again and takes each earlier file operation from its journal, so no write repeats.
+
+A spawned cell's answers record each wait, so a replay never loads the file again. A writable backend keeps no journal, so a script fails an unloaded read there with an I/O error.
+
 A synchronous Node call such as `readFileSync` cannot wait. On a path whose answer has not landed, it throws `EAGAIN` before any effect, and the backend loads the answer meanwhile. A read, list or stat answer then serves later calls, synchronous ones too, until the next change through a backend. Zig backends answer synchronously.
 
 **GitHub repositories.** `github({ owner, repo, ref, token, preload, fetch })` from `zembed/backends` mounts a repository read-only. The core pins the ref's commit and loads the file list with one recursive Git Trees call. Each file loads on its first read from that commit, checked against its blob SHA. `changes` reports the commit as `version`.

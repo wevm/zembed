@@ -560,10 +560,9 @@ public struct Shell: Sendable {
 
   /// Runs `source` to its end as `sh -c` runs it.
   public func exec(_ source: String) async throws -> ShellResult {
-    let bytes = try await handle.pended {
-      try Core.with(source) { text in try Core.buffer { zembed_sandbox_sh(handle.raw, text, $0) } }
+    let json = try await Script.run(handle) { job in
+      Core.with(source) { text in zembed_sandbox_sh(handle.raw, text, &job) }
     }
-    let json = Json(parsing: Data(bytes)) ?? .null
     return ShellResult(
       exitCode: UInt8(json["exitCode"]?.number ?? 0), stdout: json["stdout"]?.string ?? "",
       stderr: json["stderr"]?.string ?? "")
@@ -587,14 +586,11 @@ public struct Python: Sendable {
   /// and `argv` follows `-c` in `sys.argv`, at most 15 entries.
   public func exec(_ source: String, stdin: String = "", argv: [String] = []) async throws -> PythonResult {
     let options = Json.object(["stdin": .string(stdin), "argv": .array(argv.map { .string($0) })]).text
-    let bytes = try await handle.pended {
-      try Core.with(source) { text in
-        try Core.with(options) { input in
-          try Core.buffer { zembed_sandbox_py(handle.raw, text, input, $0) }
-        }
+    let json = try await Script.run(handle) { job in
+      Core.with(source) { text in
+        Core.with(options) { input in zembed_sandbox_py(handle.raw, text, input, &job) }
       }
     }
-    let json = Json(parsing: Data(bytes)) ?? .null
     return PythonResult(
       exitCode: UInt8(json["exitCode"]?.number ?? 0), stdout: json["stdout"]?.string ?? "",
       stderr: json["stderr"]?.string ?? "")
@@ -671,6 +667,28 @@ public struct Net: Sendable {
         try Core.buffer { zembed_sandbox_net(handle.raw, action, input, $0) }
       }
     }
+  }
+}
+
+enum Script {
+  /// Runs a shell or Python job to `{exitCode, stderr, stdout}`. Its only work is the loads
+  /// of lazy files, which the driver settles once their answers land.
+  static func run(_ handle: Handle, _ start: (inout OpaquePointer?) -> Int32) async throws -> Json {
+    let job: OpaquePointer = try await handle.pended {
+      var job: OpaquePointer?
+      let status = start(&job)
+      if let error = hostError(status) { throw error }
+      return job!
+    }
+    defer { zembed_job_release(job) }
+    let stop: Driver.Stop
+    do {
+      stop = try await Driver.run(job, handle: handle, onEvent: nil)
+    } catch RunError.cancelled {
+      throw HostError.closed
+    }
+    guard case .done(let result) = stop else { throw HostError.unsupported }
+    return result
   }
 }
 

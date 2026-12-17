@@ -12,8 +12,18 @@ const Digest = volume.storage.Digest;
 const Writer = std.Io.Writer;
 
 pub const Language = enum { sh, py };
-pub const Request = struct { source: Bytes, stdin: Bytes = "", argv: []const Bytes = &.{} };
+pub const Request = struct {
+    source: Bytes,
+    stdin: Bytes = "",
+    argv: []const Bytes = &.{},
+    /// Runs as `sh.exec` and `py.exec` do: an unknown command fails as in bash, and Python
+    /// has no tools, so the only calls are the loads a lazy file waits on. Null leaves the
+    /// field out of a spawned run's saved request.
+    exec: ?bool = null,
+};
 pub const Reply = struct { value: Bytes, failed: bool = false };
+/// A finished `exec` run's status and streams, which its caller reads without parsing JSON.
+pub const Streams = struct { status: u8, stdout: Bytes, stderr: Bytes };
 const Command = struct { status: u8, stderr: Bytes = "", stdout: Bytes = "" };
 pub const Error = error{ OutOfMemory, Limit, InvalidJson, Unsupported, Diverged, Closed, Storage };
 
@@ -21,6 +31,8 @@ pub const Kind = enum {
     command,
     text,
     file,
+    /// A wait on an unloaded file of a lazy mount, keyed by the file operation's digest.
+    load,
 
     /// Include the reply format so a shell command cannot replay as a Python tool.
     pub fn key(kind: Kind, name: Bytes, input: Bytes) Digest {
@@ -41,6 +53,7 @@ pub const Kind = enum {
         switch (kind) {
             .text => _ = parse(Bytes, arena, value, .{}) catch return error.InvalidJson,
             .command => _ = parse(Command, arena, value, .{}) catch return error.InvalidJson,
+            .load => if (!std.mem.eql(u8, value, "null")) return error.InvalidJson,
             .file => unreachable,
         }
     }
@@ -87,9 +100,14 @@ pub const Pass = struct {
     file_input: [2 + 2 * @sizeOf(Digest)]u8 = undefined,
     stopped: bool = false,
     failure: ?Error = null,
+    /// Set from the request, as `Request.exec` describes.
+    exec: bool = false,
+    /// An `exec` run's result once it ends, in the arena.
+    streams: ?Streams = null,
 
     pub fn run(p: *Pass, language: Language, input: Request) Error!?Bytes {
         if (input.argv.len > python.max_argv) return error.Unsupported;
+        p.exec = input.exec orelse false;
         if (p.tree) |tree| {
             assert(tree.private);
             assert(tree.trace == null);
@@ -127,6 +145,12 @@ pub const Pass = struct {
     // Only the prefix from the start of this pass can replay. New observations belong
     // to the next pass, so a fresh write cannot become the answer to the next read.
     fn request(p: *Pass, kind: Kind, name: Bytes, input: Bytes) Error!?Reply {
+        // The loads an operation waited on precede its observation, and the operation now
+        // runs past them.
+        if (kind == .file) {
+            const load = Kind.load.key("fs.load", input);
+            while (p.unread.len != 0 and std.mem.eql(u8, &p.unread[0].key, &load)) p.unread = p.unread[1..];
+        }
         if (p.unread.len == 0) return p.issue(p.context, kind, name, input);
         const effect = p.unread[0];
         if (!std.mem.eql(u8, &kind.key(name, input), &effect.key)) return error.Diverged;
@@ -138,6 +162,11 @@ pub const Pass = struct {
         if (p.failure) |err| return err;
         if (p.unread.len != 0) return error.Diverged;
         if (p.stopped) return null;
+        if (p.exec) p.streams = .{
+            .status = status,
+            .stdout = try p.arena.dupe(u8, stdout),
+            .stderr = try p.arena.dupe(u8, stderr),
+        };
         return try std.json.Stringify.valueAlloc(p.arena, .{
             .exitCode = status,
             .stderr = stderr,
@@ -162,7 +191,7 @@ pub const Pass = struct {
             .access = access,
             .fuel = p.fuel,
             .memory = p.memory,
-            .tools = .{ .context = p, .call = tool },
+            .tools = if (p.exec) null else .{ .context = p, .call = tool },
         });
     }
 
@@ -190,6 +219,8 @@ pub const Pass = struct {
     fn command(ctx: ?*anyopaque, call: shell.Call, out: *Writer, err: *Writer) ?u8 {
         const p: *Pass = @ptrCast(@alignCast(ctx.?));
         if (p.stopped) return 0;
+        // The shell then reports the unknown command as bash does.
+        if (p.exec) return null;
         return p.execute(call, out, err) catch |failure| {
             p.stop(if (failure == error.WriteFailed) error.Limit else @errorCast(failure));
             return 0;
@@ -277,7 +308,13 @@ pub const Pass = struct {
         // An offline mount cannot become a recorded missing file or a successful fallback.
         if (result) |_| {} else |err| switch (err) {
             error.Storage => return p.stop(error.Storage),
-            error.Pending => return p.stop(error.Unsupported),
+            // An unloaded file of a lazy mount waits on a load, as a JavaScript read does. The
+            // pass stops before the observation, and the next pass repeats the operation.
+            error.Pending => {
+                const early = p.request(.load, "fs.load", &p.file_input) catch |failure|
+                    return p.stop(failure);
+                return p.stop(if (early == null) null else error.Diverged);
+            },
             error.OutOfMemory => return p.stop(error.OutOfMemory),
             else => {},
         }

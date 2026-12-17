@@ -385,6 +385,11 @@ test "node: commits synchronous writes to a stored volume" {
 const Memory = struct {
     entries: std.StringArrayHashMapUnmanaged([]const u8) = .empty,
     offline: bool = false,
+    /// Reads and stats below the root that answer `Pending` first, as a lazy backend does
+    /// before its answer lands.
+    pending: u32 = 0,
+    /// Every read and every stat below the root, including the ones that answer `Pending`.
+    calls: u32 = 0,
     const directory = "\x00dir";
 
     fn get(ctx: ?*anyopaque) *Memory {
@@ -410,7 +415,13 @@ const Memory = struct {
     }
 
     fn read(ctx: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Sandbox.Filesystem.Failure!void {
-        const value = get(ctx).entries.get(path) orelse return error.NotFound;
+        const self = get(ctx);
+        self.calls += 1;
+        if (self.pending > 0) {
+            self.pending -= 1;
+            return error.Pending;
+        }
+        const value = self.entries.get(path) orelse return error.NotFound;
         if (value.ptr == directory.ptr) return error.IsDirectory;
         out.writeAll(value) catch return error.Storage;
     }
@@ -431,6 +442,11 @@ const Memory = struct {
     fn stat(ctx: ?*anyopaque, path: []const u8) Sandbox.Filesystem.Failure!Sandbox.Filesystem.Stat {
         const self = get(ctx);
         if (self.offline) return error.Storage;
+        if (!std.mem.eql(u8, path, "/")) self.calls += 1;
+        if (self.pending > 0 and !std.mem.eql(u8, path, "/")) {
+            self.pending -= 1;
+            return error.Pending;
+        }
         if (std.mem.eql(u8, path, "/")) return .{ .kind = .directory };
         const value = self.entries.get(path) orelse return error.NotFound;
         if (value.ptr == directory.ptr) return .{ .kind = .directory };
@@ -746,6 +762,97 @@ fn readOnly(memory: *Memory, comptime version: []const u8) Sandbox.Filesystem.Ba
 
 fn readBack(box: *Sandbox, path: []const u8, buf: []u8) []const u8 {
     return box.fs.readFile(.{ .path = path, .buffer = buf }) catch |err| @errorName(err);
+}
+
+test "lazy files: a script waits on an unloaded file, and a replay never loads it again" {
+    var repo: Memory = .{};
+    defer repo.deinit();
+    try repo.put("/a.txt", "lazy\n");
+    const mounts: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = mounts }) },
+        .cwd = "/repo",
+    });
+    defer box.deinit();
+    const seed: sdk.Deterministic = .{ .seed = 3, .started_at = 0 };
+    const cases = [_]struct { shell: bool, source: []const u8, value: []const u8 }{
+        .{ .shell = true, .source = "cat a.txt; echo after >> /work/log", .value =
+        \\{"exitCode":0,"stderr":"","stdout":"lazy\n"}
+        },
+        .{ .shell = false, .source = "print(open('a.txt').read(), end='')", .value =
+        \\{"exitCode":0,"stderr":"","stdout":"lazy\n"}
+        },
+    };
+    for (cases) |case| {
+        // The first three backend calls answer Pending, twice for one stat. The script waits
+        // on each, then reads the landed answers.
+        repo.pending = 3;
+        repo.calls = 0;
+        var cell = if (case.shell)
+            try box.sh.spawn(case.source, .{ .deterministic = seed })
+        else
+            try box.py.spawn(case.source, .{ .deterministic = seed });
+        defer cell.deinit();
+        try expect(try cell.next() == null);
+        try expectEqualStrings(case.value, cell.state().value.?);
+        try expectEqual(0, repo.pending);
+        var answers = cell.takeAnswers();
+        defer answers.deinit();
+        // A fresh sandbox whose backend never answers replays the run from its answers.
+        var other: Memory = .{};
+        defer other.deinit();
+        try other.put("/a.txt", "lazy\n");
+        other.pending = std.math.maxInt(u32);
+        const replayed: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&other, "A") }};
+        var next = try Sandbox.create(gpa, io, .{
+            .tools = &.{ sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = replayed }) },
+            .cwd = "/repo",
+        });
+        defer next.deinit();
+        var replay = if (case.shell)
+            try next.sh.spawn(case.source, .{ .deterministic = seed, .answers = answers.items })
+        else
+            try next.py.spawn(case.source, .{ .deterministic = seed, .answers = answers.items });
+        defer replay.deinit();
+        try expect(try replay.next() == null);
+        try expectEqualStrings(case.value, replay.state().value.?);
+        try expectEqual(0, other.calls);
+    }
+    var buf: [16]u8 = undefined;
+    try expectEqualStrings("after\n", readBack(&box, "/work/log", &buf));
+}
+
+test "lazy files: exec waits on an unloaded file and repeats no write" {
+    var repo: Memory = .{};
+    defer repo.deinit();
+    try repo.put("/a.txt", "lazy\n");
+    const mounts: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = mounts }) },
+        .cwd = "/repo",
+    });
+    defer box.deinit();
+    // Each pass after a load runs the script again from its start. A write before the read
+    // lands once, since the second pass takes it from the journal.
+    repo.pending = 3;
+    var sh = try box.sh.exec("echo before >> /work/log; cat a.txt; nosuch; echo $? >> /work/log");
+    defer sh.deinit();
+    try expectEqual(0, sh.exit_code);
+    try expectEqualStrings("lazy\n", sh.stdout);
+    try expectEqualStrings("sh: line 1: nosuch: command not found\n", sh.stderr);
+    try expectEqual(0, repo.pending);
+    var buf: [32]u8 = undefined;
+    try expectEqualStrings("before\n127\n", readBack(&box, "/work/log", &buf));
+    repo.pending = 2;
+    var py = try box.py.exec(
+        \\open('/work/py', 'a').write('x')
+        \\print(open('a.txt').read() + input(), end='')
+    , .{ .stdin = "!" });
+    defer py.deinit();
+    try expectEqual(0, py.exit_code);
+    try expectEqualStrings("lazy\n!", py.stdout);
+    try expectEqual(0, repo.pending);
+    try expectEqualStrings("x", readBack(&box, "/work/py", &buf));
 }
 
 test "apply: merges a Hand's edits against its base, all or none" {

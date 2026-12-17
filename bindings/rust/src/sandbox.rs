@@ -4,7 +4,7 @@ pub mod files;
 pub use crate::native::Store;
 use crate::{
     ActionError, Error, Run, RunError, Value,
-    native::{Handle, Host, Owner},
+    native::{Handle, Host, Job, Owner},
     run::{self, Stop},
 };
 use serde::de::DeserializeOwned;
@@ -1231,7 +1231,7 @@ impl Shell {
     /// Returns [`HostError::Denied`] without `sh` in the view, [`HostError::Syntax`] for
     /// malformed source and [`HostError::Closed`] after close.
     pub async fn exec(&self, source: &str) -> Result<ShellResult, HostError> {
-        let result = self.handle.sh(source).await?;
+        let result = finish(&self.handle.sh(source).await?, &self.shared).await?;
         Ok(ShellResult {
             exit_code: result
                 .get("exitCode")
@@ -1335,7 +1335,8 @@ impl Python {
         options: &PythonOptions,
     ) -> Result<PythonResult, HostError> {
         let input = serde_json::json!({ "stdin": options.stdin, "argv": options.argv });
-        let result = self.handle.py(source, &input.to_string()).await?;
+        let job = self.handle.py(source, &input.to_string()).await?;
+        let result = finish(&job, &self.shared).await?;
         Ok(PythonResult {
             exit_code: result
                 .get("exitCode")
@@ -1353,6 +1354,16 @@ impl Python {
                 .unwrap_or_default()
                 .into(),
         })
+    }
+}
+
+/// Runs a shell or Python job to its result. Its only work is the loads of lazy files.
+async fn finish(job: &Job, shared: &Arc<Shared>) -> Result<Value, HostError> {
+    match run::drive(job, shared, |_| (), None).await {
+        Ok(Stop::Done(result)) => Ok(result),
+        Ok(Stop::Idle) => Err(HostError::Unsupported),
+        Err(RunError::Host(error)) => Err(error),
+        Err(_) => Err(HostError::Closed),
     }
 }
 
