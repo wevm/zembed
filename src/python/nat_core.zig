@@ -317,7 +317,13 @@ fn objectClass(vm: *Vm, a: Args) Err!Value {
 fn objectSizeof(vm: *Vm, a: Args) Err!Value {
     const self = a.at(0);
     if (!self.isRef()) return Value.small(24).?;
-    return Value.small(vm.heap.header(self.asRef()).size).?;
+    const hd = vm.heap.header(self.asRef());
+    // A string view reports the size of the string it equals, whatever buffer it shares.
+    if (hd.link != 0) {
+        const flat = @sizeOf(heap_mod.Str) + vm.heap.str(self.asRef()).len;
+        return Value.small(std.mem.alignForward(u32, flat, 8)).?;
+    }
+    return Value.small(hd.size).?;
 }
 
 // type

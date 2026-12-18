@@ -793,6 +793,28 @@ test "py: inline attributes keep their order when an instance takes a dict" {
     , "");
 }
 
+test "py: repeated concatenation keeps every string it made" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Each `s += t` past 64 bytes appends to a shared buffer. Two strings that extend one
+    // kept prefix must not overwrite each other, and a collection must keep the buffer. The
+    // output is CPython 3.15's.
+    try expectPython(box.py,
+        \\import gc
+        \\s = ""
+        \\keep = []
+        \\for i in range(300):
+        \\    s += "ab" if i % 7 else "é"
+        \\    if i % 100 == 99:
+        \\        keep.append(s)
+        \\fork_x = keep[1] + "x"
+        \\fork_y = keep[1] + "y"
+        \\gc.collect()
+        \\print(len(s), s[-4:], s.count("abé"), [len(k) for k in keep], fork_x[-2:], fork_y[-2:])
+        \\print(fork_x == keep[1][:] + "x", hash(fork_x) == hash(keep[1][:] + "x"), (s + "") is s)
+    , 0, "557 abab 42 [185, 371, 557] bx by\nTrue True True\n", "");
+}
+
 test "py: close ends a run between slices" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();

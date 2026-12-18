@@ -613,7 +613,7 @@ pub fn nativeBinary(vm: *Vm, op: BinOp, a0: Value, b0: Value) Err!?Value {
     const ka = kindOf(vm, a);
     const kb = kindOf(vm, b);
     if (ka == .str) {
-        if (op == .add and kb == .str) return try text.join(vm, &.{ a, b });
+        if (op == .add and kb == .str) return try text.concat(vm, a, b);
         if (op == .mul) if (intArg(vm, b)) |n| return try seq.repeatStr(vm, a, n);
         if (op == .mod) return null;
         return null;

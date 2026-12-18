@@ -1469,7 +1469,7 @@ pub const Vm = struct {
         hp.top = at + size;
         const w = vm.words() + (at >> 3);
         const hd: *heap_mod.Header = @ptrCast(w);
-        hd.* = .{ .kind = .frame, .mark = 0, .flags = 0, .size = size, .cls = vm.roots.classes[@backingInt(Cls.frame)], .forward = 0, .id = 0, .pad = 0 };
+        hd.* = .{ .kind = .frame, .mark = 0, .flags = 0, .size = size, .cls = vm.roots.classes[@backingInt(Cls.frame)], .forward = 0, .id = 0, .link = 0 };
         const v: [*]Value = @ptrCast(w + @sizeOf(heap_mod.Header) / 8);
         assert(lay.stack_base <= count);
         v[0..F.head].* = .{

@@ -169,7 +169,8 @@ pub const Kind = enum(u8) {
 /// The first 24 bytes of every cell. `size` counts the header and is a multiple of 8. `cls`
 /// is the offset of the cell's class, or 0 for a backing store. `forward` belongs to the
 /// collector. `id` is the cell's identity, assigned on first use, which survives the moves
-/// of a collection.
+/// of a collection. `link` is 0 except in a string view, where it names the buffer cell
+/// that holds the view's bytes, and the collector traces and moves it.
 pub const Header = extern struct {
     kind: Kind,
     mark: u8,
@@ -178,14 +179,17 @@ pub const Header = extern struct {
     cls: u32,
     forward: u32,
     id: u32,
-    pad: u32,
+    link: u32,
 };
 
 comptime {
     assert(@sizeOf(Header) == 24);
 }
 
-/// A string: UTF-8 bytes, their count, the count of code points and the cached hash.
+/// A string: UTF-8 bytes, their count, the count of code points and the cached hash. The
+/// bytes follow the cell, except in a view, whose `header.link` names a raw buffer cell.
+/// A view holds the first `len` bytes of its buffer. Repeated concatenation appends to the
+/// buffer's free tail and makes a new view, so no view's bytes ever change.
 pub const Str = extern struct {
     header: Header,
     len: u32,
@@ -211,6 +215,8 @@ pub const Big = extern struct {
 comptime {
     assert(@sizeOf(Str) == 40);
     assert(@sizeOf(Raw) == 40);
+    // A view reads its buffer's bytes at the offset where a string's own bytes start.
+    assert(@sizeOf(Raw) == @sizeOf(Str));
     assert(@sizeOf(Big) == 32);
 }
 
@@ -340,7 +346,7 @@ pub const Heap = struct {
         }
         const offset = h.top;
         h.top += rounded;
-        h.header(offset).* = .{ .kind = kind_, .mark = 0, .flags = 0, .size = rounded, .cls = cls, .forward = 0, .id = 0, .pad = 0 };
+        h.header(offset).* = .{ .kind = kind_, .mark = 0, .flags = 0, .size = rounded, .cls = cls, .forward = 0, .id = 0, .link = 0 };
         assert(h.top <= h.bytes.len);
         return offset;
     }
@@ -358,7 +364,7 @@ pub const Heap = struct {
         }
         const offset = h.top;
         h.top += rounded;
-        h.header(offset).* = .{ .kind = kind_, .mark = 0, .flags = 0, .size = rounded, .cls = cls, .forward = 0, .id = 0, .pad = 0 };
+        h.header(offset).* = .{ .kind = kind_, .mark = 0, .flags = 0, .size = rounded, .cls = cls, .forward = 0, .id = 0, .link = 0 };
         assert(h.top <= h.bytes.len);
         return offset;
     }
@@ -405,7 +411,8 @@ pub const Heap = struct {
     /// The UTF-8 text of a string cell. It moves at the next collection.
     pub inline fn text(h: *const Heap, offset: u32) []u8 {
         const s = h.str(offset);
-        return h.bytes[offset + @sizeOf(Str) ..][0..s.len];
+        const base = if (s.header.link == 0) offset else s.header.link;
+        return h.bytes[base + @sizeOf(Str) ..][0..s.len];
     }
 
     pub inline fn raw(h: *const Heap, offset: u32) *Raw {

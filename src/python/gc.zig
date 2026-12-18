@@ -37,6 +37,7 @@ const Marker = struct {
     /// Recorded slots at the end of `stack`, each the byte offset of an old value that refers
     /// to a young cell, with `weak_slot` set for a weak cell's referent. With `class_slot`
     /// set, it is an old cell whose class is young, as `__class__` assignment can leave it.
+    /// With `link_slot` set, it is an old string view whose buffer is young.
     slots: u32 = 0,
     /// A slot found no room, so the fix pass reads every old cell instead.
     slots_lost: bool = false,
@@ -56,7 +57,7 @@ const Marker = struct {
 
     fn record(m: *Marker, slot: u32, tag: u32) void {
         assert(slot % 8 == 0);
-        assert(tag <= class_slot);
+        assert(tag <= link_slot);
         // Slots take at most half the stack, so marking keeps room to make progress.
         if (m.len + m.slots == m.stack.len or m.slots >= m.stack.len / 2) {
             m.slots_lost = true;
@@ -74,6 +75,8 @@ const Marker = struct {
     fn scan(m: *Marker, offset: u32) void {
         const hd = m.heap.header(offset);
         m.mark(hd.cls);
+        // A string view keeps its buffer, and every other cell's link is 0.
+        m.mark(hd.link);
         if (!hd.kind.traced() or hd.kind == .weakcell) return;
         const all = m.heap.values(offset);
         for (all[0..liveCount(hd, all)]) |v| m.markValue(v);
@@ -119,6 +122,7 @@ fn liveCount(hd: *const heap_mod.Header, all: []const Value) usize {
 
 const weak_slot: u32 = 1;
 const class_slot: u32 = 2;
+const link_slot: u32 = 4;
 
 /// The outcome of the sweep. Every cell below `fixed` is live and keeps its offset, so a
 /// reference below it needs no lookup, and the slide starts there. The passes start at
@@ -237,6 +241,11 @@ fn scanOld(h: *Heap, m: *Marker) u32 {
             m.mark(hd.cls);
             m.record(off, class_slot);
         }
+        // A string view's buffer can be younger than the view.
+        if (hd.link >= m.floor) {
+            m.mark(hd.link);
+            m.record(off, link_slot);
+        }
         if (hd.kind.traced()) {
             const all = h.values(off);
             const live = liveCount(hd, all);
@@ -261,11 +270,17 @@ fn scanOld(h: *Heap, m: *Marker) u32 {
 fn fixSlots(p: *const Plan, m: *const Marker) void {
     const h = p.heap;
     for (m.stack[m.stack.len - m.slots ..]) |slot| {
-        const at = slot & ~(weak_slot | class_slot);
+        const at = slot & ~(weak_slot | class_slot | link_slot);
         if (slot & class_slot != 0) {
             const hd = h.header(at);
             assert(hd.cls >= p.start);
             hd.cls = forward(p, hd.cls);
+            continue;
+        }
+        if (slot & link_slot != 0) {
+            const hd = h.header(at);
+            assert(hd.link >= p.start);
+            hd.link = forward(p, hd.link);
             continue;
         }
         const v: *Value = @ptrCast(@alignCast(&h.bytes[at]));
@@ -284,6 +299,7 @@ fn fixOld(p: *const Plan) void {
     while (off < p.start) {
         const hd = h.header(off);
         if (hd.cls >= p.start) hd.cls = forward(p, hd.cls);
+        if (hd.link >= p.start) hd.link = forward(p, hd.link);
         if (hd.kind.traced()) {
             const all = h.values(off);
             const live = liveCount(hd, all);
@@ -386,6 +402,7 @@ fn fixReferences(p: *const Plan) void {
             continue;
         }
         if (hd.cls != 0) hd.cls = forward(p, hd.cls);
+        if (hd.link != 0) hd.link = forward(p, hd.link);
         if (hd.kind == .weakcell) clearDead(p, off);
         if (hd.kind.traced()) {
             const all = h.values(off);
@@ -513,6 +530,8 @@ pub fn verify(vm: *Vm) bool {
     while (off < h.top) : (off += h.header(off).size) {
         const hd = h.header(off);
         if (hd.cls != 0 and !inHeap(h, hd.cls)) return false;
+        if (hd.link != 0 and (hd.kind != .str or !inHeap(h, hd.link))) return false;
+        if (hd.link != 0 and h.kind(hd.link) != .raw) return false;
         if (!hd.kind.traced()) continue;
         for (h.values(off)) |v| if (v.isRef() and !inHeap(h, v.asRef())) return false;
     }

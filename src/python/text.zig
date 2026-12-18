@@ -211,6 +211,60 @@ pub fn join(vm: *Vm, items: []const Value) Err!Value {
     return .ref(cell);
 }
 
+/// The shortest result of `+` that starts a view over a growable buffer. Shorter results
+/// copy, since a copy of a few dozen bytes costs less than a buffer and a view.
+const view_min: usize = 64;
+
+/// `a + b` for two strings, with CPython's results: an empty operand returns the other one
+/// when that one is an exact `str`. A long result is a view whose buffer has room to grow.
+/// When `a` is a view that ends where its buffer's bytes end, `b` goes into the buffer's
+/// free tail and a new view covers both, so a loop of `s += t` copies each byte about
+/// twice instead of once per step. Bytes already in a buffer never change.
+pub fn concat(vm: *Vm, a: Value, b: Value) Err!Value {
+    const a_bytes = slice(vm, a);
+    const b_bytes = slice(vm, b);
+    if (b_bytes.len == 0 and isExactStr(vm, a)) return a;
+    if (a_bytes.len == 0 and isExactStr(vm, b)) return b;
+    const total = a_bytes.len + b_bytes.len;
+    if (total < view_min or !isExactStr(vm, a)) return join(vm, &.{ a, b });
+    if (total > std.math.maxInt(u32) / 2) return join(vm, &.{ a, b });
+    const chars = len(vm, a) + len(vm, b);
+    const buffer = vm.heap.header(a.asRef()).link;
+    if (buffer != 0) {
+        const r = vm.heap.raw(buffer);
+        const room = vm.heap.header(buffer).size - @sizeOf(heap_mod.Raw);
+        if (r.len == a_bytes.len and room - r.len >= b_bytes.len) {
+            // The view is the last allocation, so the buffer changes only after it succeeds.
+            const view = try newView(vm, buffer, @intCast(total), chars);
+            const at = vm.heap.data(buffer).ptr + a_bytes.len;
+            @memcpy(at[0..b_bytes.len], b_bytes);
+            vm.heap.raw(buffer).len = @intCast(total);
+            return view;
+        }
+    }
+    const fresh = try vm.heap.newRaw(.raw, 0, @intCast(total * 2));
+    const view = try newView(vm, fresh, @intCast(total), chars);
+    const out = vm.heap.data(fresh);
+    @memcpy(out[0..a_bytes.len], a_bytes);
+    @memcpy(out[a_bytes.len..total], b_bytes);
+    vm.heap.raw(fresh).len = @intCast(total);
+    assert(vm.heap.text(view.asRef()).len == total);
+    return view;
+}
+
+/// A string view of the first `n` bytes of `buffer`, which the caller fills.
+fn newView(vm: *Vm, buffer: u32, n: u32, chars: u32) Err!Value {
+    assert(vm.heap.kind(buffer) == .raw);
+    assert(chars <= n);
+    const cell = try vm.heap.alloc(.str, vm.class(.str), @sizeOf(heap_mod.Str));
+    const s = vm.heap.str(cell);
+    s.header.link = buffer;
+    s.len = n;
+    s.chars = chars;
+    s.hash = 0;
+    return .ref(cell);
+}
+
 // Hashing.
 
 const SipHash = struct {
