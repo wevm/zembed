@@ -102,7 +102,7 @@ print(result.value!) // 42
 
 ## Installation
 
-The SDKs share one [release](https://github.com/wevm/zembed/releases). The [TypeScript example](bindings/ts/examples/hello.ts) uses `await using` (Node.js 24+). [Zig](examples/hello.zig), [Rust](bindings/rust/examples/sandbox.rs) and [Swift](bindings/swift/Examples/Sandbox/main.swift) require Zig 0.17.1 on `PATH`. Swift needs Xcode 16 on macOS 14 or iOS 17.
+The SDKs share one [release](https://github.com/wevm/zembed/releases). The [TypeScript example](bindings/ts/examples/hello.ts) uses `await using` (Node.js 24+). [Zig](examples/hello.zig) requires Zig 0.17.1 on `PATH`. [Rust](bindings/rust/examples/sandbox.rs) at a release tag and [Swift](bindings/swift/Examples/Sandbox/main.swift) link the release's prebuilt core. Swift needs Xcode 16 on macOS 14 or iOS 17.
 
 ```sh
 # TypeScript.

@@ -2,9 +2,9 @@
 
 Install one SDK, create a sandbox and run a script. The script calls `text` to send its answer back to the application.
 
-The SDKs share one release. TypeScript needs Node.js 23.6 or later, and Node.js 24 for `await using`. The Zig and Rust SDKs build the engine with Zig 0.17.1, so Zig must be on `PATH`.
+The SDKs share one release. TypeScript needs Node.js 23.6 or later, and Node.js 24 for `await using`. The Zig SDK builds the engine with Zig 0.17.1, so Zig must be on `PATH`.
 
-Swift needs Swift 6 and Xcode 16. Each release ships `Zembed.xcframework`, so Swift needs no Zig.
+Swift needs Swift 6 and Xcode 16. Each release ships `Zembed.xcframework`, so Swift needs no Zig. The Rust crate of a tagged release links a [prebuilt core](#rust-sdk) for Linux, macOS and Windows, so Rust needs no Zig either.
 
 ```sh
 # TypeScript.
@@ -13,8 +13,8 @@ npm install zembed
 # Zig. Then import its `sdk` module into the executable.
 zig fetch --save git+https://github.com/wevm/zembed.git
 
-# Rust.
-cargo add --git https://github.com/wevm/zembed zembed
+# Rust, with the tag of the latest release.
+cargo add --git https://github.com/wevm/zembed --tag v0.34.1 zembed
 
 # Swift. Add the package to Package.swift, then depend on its
 # Zembed product.
