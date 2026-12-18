@@ -7,6 +7,7 @@ Python implementation of the io module.
 
 import os
 import abc
+import _native
 import codecs
 import errno
 import stat
@@ -557,13 +558,14 @@ class IOBase(metaclass=abc.ABCMeta):
         """
         if hint is None or hint <= 0:
             return list(self)
+        # CPython's C module stops after the line that passes the hint, unlike _pyio.
         n = 0
         lines = []
         for line in self:
             lines.append(line)
-            n += len(line)
-            if n >= hint:
+            if len(line) > hint - n:
                 break
+            n += len(line)
         return lines
 
     def writelines(self, lines):
@@ -2066,11 +2068,20 @@ class TextIOWrapper(TextIOBase):
     # which calls close()
     _buffer = None
 
+    # The fast state of a read-only UTF-8 file over a FileIO, which `_fast_enter` builds:
+    # [data, pos, mode, iterating, base, ascii, chars], as `nat_io.zig` reads it. Lines, readline
+    # and read then come from the rest of the file's bytes, read once and checked as UTF-8.
+    _fast = None
+    # Set when this file cannot take the fast state, until a reconfigure.
+    _fast_no = False
+
     # The write_through argument has no effect here since this
     # implementation always writes through.  The argument is present only
     # so that the signature can match the signature of the C version.
     def __init__(self, buffer, encoding=None, errors=None, newline=None,
                  line_buffering=False, write_through=False):
+        # The first inline attribute, which the natives find first.
+        self._fast = None
         self._check_newline(newline)
         encoding = text_encoding(encoding)
 
@@ -2219,6 +2230,8 @@ class TextIOWrapper(TextIOBase):
         if write_through is None:
             write_through = self.write_through
 
+        self._fast_leave()
+        self._fast_no = False
         self.flush()
         self._configure(encoding, errors, newline,
                         line_buffering, write_through)
@@ -2237,8 +2250,13 @@ class TextIOWrapper(TextIOBase):
     def flush(self):
         self.buffer.flush()
         self._telling = self._seekable
+        if self._fast is not None:
+            self._fast[3] = 0
 
     def close(self):
+        if self._fast is not None:
+            self._fast[2] = -1
+            self._fast = None
         if self.buffer is not None and not self.closed:
             try:
                 self.flush()
@@ -2391,9 +2409,12 @@ class TextIOWrapper(TextIOBase):
     def tell(self):
         if not self._seekable:
             raise UnsupportedOperation("underlying stream is not seekable")
-        if not self._telling:
+        if not self._telling or (self._fast is not None and self._fast[3]):
             raise OSError("telling position disabled by next() call")
         self.flush()
+        if self._fast is not None:
+            # UTF-8 keeps no decoder state between characters, so the cookie is a position.
+            return self._fast[4] + self._fast[1]
         position = self.buffer.tell()
         decoder = self._decoder
         if decoder is None or self._snapshot is None:
@@ -2496,12 +2517,15 @@ class TextIOWrapper(TextIOBase):
     def detach(self):
         if self.buffer is None:
             raise ValueError("buffer is already detached")
+        self._fast_leave()
         self.flush()
         buffer = self._buffer
         self._buffer = None
         return buffer
 
     def seek(self, cookie, whence=0):
+        self._fast_leave()
+
         def _reset_encoder(position):
             """Reset the encoder (merely useful for proper BOM handling)"""
             try:
@@ -2587,6 +2611,8 @@ class TextIOWrapper(TextIOBase):
                 raise TypeError(f"{size!r} is not an integer")
             else:
                 size = size_index()
+        if self._fast is not None or self._fast_enter():
+            return _native.io_text_read(self._fast, size)
         decoder = self._decoder or self._get_decoder()
         if size < 0:
             chunk = self.buffer.read()
@@ -2608,7 +2634,12 @@ class TextIOWrapper(TextIOBase):
                 result += self._get_decoded_chars(size - len(result))
             return result
 
-    def __next__(self):
+    __next__ = _native.io_text_next
+
+    def _next_slow(self):
+        # The native `__next__` calls this when the file has no fast state.
+        if self._fast is None and self._fast_enter():
+            return self.__next__()
         self._telling = False
         line = self.readline()
         if not line:
@@ -2617,7 +2648,76 @@ class TextIOWrapper(TextIOBase):
             raise StopIteration
         return line
 
+    def _fast_enter(self):
+        """Read the rest of a plain UTF-8 file into the fast state, and report success."""
+        if self._fast_no or self.closed:
+            return False
+        buffer = self._buffer
+        if (type(self) is not TextIOWrapper or type(buffer) is not BufferedReader
+                or type(buffer.raw) is not FileIO or buffer.raw._writable
+                or codecs.lookup(self._encoding).name != "utf-8"):
+            self._fast_no = True
+            return False
+        decoder = self._decoder or self._get_decoder()
+        if (self._decoded_chars_used != len(self._decoded_chars)
+                or decoder.getstate() != (b"", 0)):
+            return False
+        base = buffer.tell()
+        data = buffer.read()
+        ascii = _native.io_utf8_check(data)
+        if ascii < 0:
+            buffer.seek(base)
+            self._fast_no = True
+            return False
+        if self._readtranslate:
+            mode = 0
+        elif self._readuniversal:
+            mode = 1
+        else:
+            mode = ("\n", "\r", "\r\n").index(self._readnl) + 2
+        self._set_decoded_chars('')
+        self._snapshot = None
+        self._fast = [data, 0, mode, 0, base, ascii, 0]
+        return True
+
+    def _fast_seen(self):
+        # The newlines a decoder would have seen: it decodes 8192-byte chunks ahead.
+        st = self._fast
+        end = min(len(st[0]), max(8192, -(-st[1] // 8192) * 8192))
+        chunk = st[0][:end]
+        if chunk.endswith(b"\r") and st[1] < len(st[0]):
+            # The decoder holds a final '\r' until it reads on.
+            chunk = chunk[:-1]
+        crlf = chunk.count(b"\r\n")
+        cr = chunk.count(b"\r") - crlf
+        lf = chunk.count(b"\n") - crlf
+        return (lf and 1) | (cr and 2) | (crlf and 4)
+
+    def _fast_leave(self):
+        # Return the buffer to the fast state's position, so the decoder reads on from it.
+        st = self._fast
+        if st is None:
+            return
+        if self._readuniversal and self._decoder is not None:
+            self._decoder.seennl |= self._fast_seen()
+        # A csv reader may hold the list: its mode tells the reader to look again.
+        st[2] = -1
+        self._fast = None
+        if st[3]:
+            self._telling = False
+        self._buffer.seek(st[4] + st[1])
+        self._set_decoded_chars('')
+        self._snapshot = None
+
     def readline(self, size=None):
+        if self._fast is not None:
+            if size is None:
+                return _native.io_text_readline(self._fast, -1)
+            try:
+                size_index = size.__index__
+            except AttributeError:
+                raise TypeError(f"{size!r} is not an integer")
+            return _native.io_text_readline(self._fast, size_index())
         if self.closed:
             raise ValueError("read from closed file")
         if size is None:
@@ -2629,6 +2729,8 @@ class TextIOWrapper(TextIOBase):
                 raise TypeError(f"{size!r} is not an integer")
             else:
                 size = size_index()
+        if self._fast_enter():
+            return _native.io_text_readline(self._fast, size)
 
         # Grab all the decoded text (we will rewind any extra bits later).
         line = self._get_decoded_chars()
@@ -2712,7 +2814,11 @@ class TextIOWrapper(TextIOBase):
 
     @property
     def newlines(self):
-        return self._decoder.newlines if self._decoder else None
+        if self._fast is not None and self._readuniversal:
+            return (None, "\n", "\r", ("\r", "\n"), "\r\n", ("\n", "\r\n"), ("\r", "\r\n"),
+                    ("\r", "\n", "\r\n"))[self._decoder.seennl | self._fast_seen()]
+        # A decoder without newline translation reports None, as CPython's C module does.
+        return getattr(self._decoder, "newlines", None) if self._decoder else None
 
     def _dealloc_warn(self, source):
         if dealloc_warn := getattr(self.buffer, "_dealloc_warn", None):

@@ -1416,8 +1416,32 @@ pub fn next(vm: *Vm, it: Value) Err!Outcome {
         if (f) |m| if (m.isRef() and vm.heap.kind(m.asRef()) == .function) {
             return call_mod.prepare(vm, m, it, &.{}, .none);
         };
+        if (f) |m| if (isNativeMethod(vm, m)) return nativeMethodNext(vm, m, it);
     }
     return vm.preludeCall("_next", &.{it});
+}
+
+/// Whether `m` is an unbound native method, as a library class takes one from `_native`.
+fn isNativeMethod(vm: *Vm, m: Value) bool {
+    if (!m.isRef()) return false;
+    if (vm.heap.kind(m.asRef()) != .native) return false;
+    if (vm.heap.field(m.asRef(), 1).* != .empty) return false;
+    return object.classOf(vm, m) == vm.class(.method_descriptor);
+}
+
+/// Runs the native `__next__` method `m` of the instance `it` in the loop's frame. A
+/// StopIteration it raises ends the loop, as CPython's `tp_iternext` ends one, so the loop
+/// reads it as the end and clears it. A native that needs Python returns its tail call.
+fn nativeMethodNext(vm: *Vm, m: Value, it: Value) Err!Outcome {
+    assert(isNativeMethod(vm, m));
+    assert(it.isRef());
+    return call_mod.prepare(vm, m, it, &.{}, .none) catch |err| {
+        if (err == error.Raise and object.isInstance(vm, vm.roots.exc, vm.class(.StopIteration))) {
+            vm.roots.exc = .none;
+            return .{ .value = .empty };
+        }
+        return err;
+    };
 }
 
 /// Advances a native iterator. Returns `.empty` at its end, or null for an iterator whose

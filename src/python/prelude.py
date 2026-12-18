@@ -4551,6 +4551,8 @@ def _abspath(p):
 
 class _File:
     def __init__(self, path, mode, binary, encoding, errors, newline):
+        # The first inline attribute, which the natives find first.
+        self._fast = None
         self.name = path
         self.mode = mode
         self._binary = binary
@@ -4579,8 +4581,35 @@ class _File:
             else:
                 _fs(_native.file_write(self._full, b"", False), path)
                 data = b""
-        self._data = data if binary else self._decode(data)
-        self._pos = 0
+        self._fast = [data if binary else self._decode(data), 0, self._mode_of(), 0, 0, 0, 0]
+
+    # `_fast` holds [data, byte position, newline mode, iterating, 0, 0, position], which
+    # `nat_io.zig` reads: text files read lines, `readline` and `read` natively. A byte
+    # position of -1 tells the natives that Python moved the position.
+    _NEWLINES = {None: 0, "": 1, "\n": 2, "\r": 3, "\r\n": 4}
+
+    def _mode_of(self):
+        if self._binary or not self._readable or self._closed:
+            return -1
+        return self._NEWLINES.get(self._newline, -1)
+
+    @property
+    def _data(self):
+        return self._fast[0]
+
+    @_data.setter
+    def _data(self, data):
+        self._fast[0] = data
+        self._fast[1] = -1
+
+    @property
+    def _pos(self):
+        return self._fast[6]
+
+    @_pos.setter
+    def _pos(self, pos):
+        self._fast[6] = pos
+        self._fast[1] = -1
 
     def _decode(self, data):
         s = data.decode(self._encoding, self._errors)
@@ -4631,6 +4660,8 @@ class _File:
 
     def read(self, size=-1):
         self._check_read()
+        if self._fast[2] >= 0:
+            return _native.io_text_read(self._fast, -1 if size is None else size)
         if size is None or size < 0:
             r = self._data[self._pos:]
         else:
@@ -4650,6 +4681,8 @@ class _File:
 
     def readline(self, size=-1):
         self._check_read()
+        if self._fast[2] >= 0:
+            return _native.io_text_readline(self._fast, -1 if size is None else size)
         nl = b"\n" if self._binary else "\n"
         i = self._data.find(nl, self._pos)
         end = len(self._data) if i < 0 else i + 1
@@ -4660,22 +4693,27 @@ class _File:
         return r
 
     def readlines(self, hint=-1):
+        # CPython stops after the line that passes the hint.
+        self._check_read()
+        if hint is None or hint <= 0:
+            return list(self)
         out = []
         total = 0
-        while True:
-            line = self.readline()
-            if not line:
-                return out
+        for line in self:
             out.append(line)
-            total += len(line)
-            if 0 < hint <= total:
+            if len(line) > hint - total:
                 return out
+            total += len(line)
+        return out
 
     def __iter__(self):
         self._check()
         return self
 
-    def __next__(self):
+    __next__ = _native.io_text_next
+
+    def _next_slow(self):
+        # The native `__next__` calls this for a binary or closed file.
         line = self.readline()
         if not line:
             raise StopIteration
@@ -4748,6 +4786,7 @@ class _File:
     def close(self):
         if not self._closed:
             self._closed = True
+            self._fast[2] = -1
 
     def __enter__(self):
         self._check()
@@ -4785,8 +4824,7 @@ class _VirtualFile(_File):
         self._writable = not program and ("w" in mode or "a" in mode or "x" in mode or "+" in mode)
         self._append = "a" in mode
         self._closed = False
-        self._data = b"" if binary else ""
-        self._pos = 0
+        self._fast = [b"" if binary else "", 0, -1, 0, 0, 0, 0]
 
     def write(self, s):
         self._check_write()

@@ -10,6 +10,7 @@ const vm_mod = @import("vm.zig");
 const heap_mod = @import("heap.zig");
 const natives = @import("natives.zig");
 const text = @import("text.zig");
+const nat_io = @import("nat_io.zig");
 const seq = @import("seq.zig");
 const coll = @import("coll.zig");
 const object = @import("object.zig");
@@ -958,6 +959,12 @@ pub fn decodeBytes(vm: *Vm, data: []const u8, codec: Builtin, errors: []const u8
             if (be) kind = if (kind == .utf16le) .utf16be else .utf32be;
         }
     }
+    // Valid UTF-8 is its own text, so it becomes a string at once, for the fuel `decode`
+    // charges.
+    if (kind == .utf8) if (nat_io.utf8Kind(data)) |ascii| {
+        try vm.charge(data.len / 8 + 1);
+        return try text.newSub(vm, data, ascii);
+    };
     var out = Buf.init(vm);
     defer out.deinit();
     const r = try decode(vm, kind, data, start, true, handlerOf(errors), &out);

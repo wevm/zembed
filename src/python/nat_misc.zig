@@ -725,7 +725,11 @@ fn descriptorRepr(vm: *Vm, a: Args) Err!Value {
     const e = natives.all[@intCast(vm.heap.field(a.at(0).asRef(), 0).asSmall())];
     var b = text.Buf.init(vm);
     defer b.deinit();
-    try b.print("<method '{s}' of '{s}' objects>", .{ e.name, object.className(vm, vm.class(e.owner.class)) });
+    const owner = if (e.owner == .class)
+        object.className(vm, vm.class(e.owner.class))
+    else
+        "object";
+    try b.print("<method '{s}' of '{s}' objects>", .{ e.name, owner });
     return b.toStr();
 }
 
@@ -733,13 +737,18 @@ fn descriptorQualname(vm: *Vm, a: Args) Err!Value {
     const e = natives.all[@intCast(vm.heap.field(a.at(0).asRef(), 0).asSmall())];
     var b = text.Buf.init(vm);
     defer b.deinit();
-    try b.print("{s}.{s}", .{ object.className(vm, vm.class(e.owner.class)), e.name });
+    const owner = if (e.owner == .class)
+        object.className(vm, vm.class(e.owner.class))
+    else
+        "object";
+    try b.print("{s}.{s}", .{ owner, e.name });
     return b.toStr();
 }
 
 fn descriptorObjclass(vm: *Vm, a: Args) Err!Value {
     const e = natives.all[@intCast(vm.heap.field(a.at(0).asRef(), 0).asSmall())];
-    assert(e.owner == .class);
+    // A method of the `_native` module belongs to no builtin class and reports `object`.
+    if (e.owner != .class) return .ref(vm.class(.object));
     return .ref(vm.class(e.owner.class));
 }
 

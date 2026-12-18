@@ -407,6 +407,10 @@ pub const Name = enum(u8) {
     __del__,
     __import__,
     __build_class__,
+    /// The fast state list of a text file, and the Python `__next__` that a native
+    /// `__next__` falls back on (`nat_io.zig`).
+    _fast,
+    _next_slow,
 };
 
 pub const name_count = @typeInfo(Name).@"enum".field_names.len;

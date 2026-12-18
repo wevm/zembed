@@ -231,7 +231,9 @@ fn newModule(vm: *Vm, name: []const u8, d: u32) Err!Value {
 
 fn nativeCell(vm: *Vm, index: usize, name: Value) Err!Value {
     const e = natives.all[index];
-    const cls: Cls = if (e.owner == .class and e.kind == .method) .method_descriptor else .builtin_function;
+    // A method of the `_native` module binds as a class's method does, so a library class can
+    // take it as an attribute.
+    const cls: Cls = if (e.kind == .method) .method_descriptor else .builtin_function;
     const n = try vm.heap.allocValues(.native, vm.class(cls), 3, .none);
     vm.heap.field(n, 0).* = Value.small(index).?;
     vm.heap.field(n, 1).* = .empty;
