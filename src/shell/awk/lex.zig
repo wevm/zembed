@@ -432,6 +432,61 @@ pub fn prefixNumber(s: Bytes) f64 {
     return std.fmt.parseFloat(f64, s[start..i]) catch 0;
 }
 
+/// The number a whole string reads as, apart from surrounding blanks, or null when it does
+/// not look numeric, in one pass. It accepts what `looksNumeric` accepts and returns what
+/// `prefixNumber` returns. A mantissa of 15 digits or fewer with at most 22 decimals and no
+/// exponent divides by an exact power of ten, which rounds once, as the full parse does
+/// (W. Clinger, "How to Read Floating Point Numbers Accurately", 1990).
+pub fn wholeNumber(s: Bytes) ?f64 {
+    assert(s.len <= max_len);
+    const t = std.mem.trim(u8, s, " \t\n");
+    assert(t.len <= s.len);
+    if (t.len == 0) return null;
+    var i: u32 = 0;
+    const negative = t[0] == '-';
+    if (t[0] == '+' or t[0] == '-') i = 1;
+    var mantissa: u64 = 0;
+    var count: u32 = 0;
+    var places: u32 = 0;
+    while (i < t.len and std.ascii.isDigit(t[i])) : (i += 1) {
+        if (mantissa != 0 or t[i] != '0') count += 1;
+        mantissa = mantissa *% 10 +% (t[i] - '0');
+    }
+    var digits = i > @intFromBool(t[0] == '+' or t[0] == '-');
+    if (i < t.len and t[i] == '.') {
+        i += 1;
+        while (i < t.len and std.ascii.isDigit(t[i])) : (i += 1) {
+            digits = true;
+            if (mantissa != 0 or t[i] != '0') count += 1;
+            mantissa = mantissa *% 10 +% (t[i] - '0');
+            places += 1;
+        }
+    }
+    if (!digits) return null;
+    var exponent = false;
+    if (i < t.len and (t[i] == 'e' or t[i] == 'E')) {
+        i += 1;
+        if (i < t.len and (t[i] == '+' or t[i] == '-')) i += 1;
+        if (i >= t.len or !std.ascii.isDigit(t[i])) return null;
+        while (i < t.len and std.ascii.isDigit(t[i])) i += 1;
+        exponent = true;
+    }
+    if (i != t.len) return null;
+    if (exponent or count > 15 or places > 22) return std.fmt.parseFloat(f64, t) catch 0;
+    const powers = comptime blk: {
+        var p: [23]f64 = undefined;
+        // Each product up to 10^22 is exact in a double.
+        var power: f64 = 1;
+        for (&p) |*x| {
+            x.* = power;
+            power *= 10;
+        }
+        break :blk p;
+    };
+    const magnitude = @as(f64, @floatFromInt(mantissa)) / powers[places];
+    return if (negative) -magnitude else magnitude;
+}
+
 /// Whether a whole string, apart from surrounding blanks, reads as a number, so input
 /// that holds it compares as a number.
 pub fn looksNumeric(s: Bytes) bool {

@@ -29,8 +29,8 @@ pub const Value = struct {
     /// A string from input: a strnum when it looks numeric.
     pub fn input(s: Bytes) Value {
         assert(s.len <= max_len);
-        if (lex.looksNumeric(s)) return .{ .tag = .strnum, .s = s, .n = lex.prefixNumber(s) };
-        return .{ .tag = .str, .s = s };
+        const n = lex.wholeNumber(s) orelse return .{ .tag = .str, .s = s };
+        return .{ .tag = .strnum, .s = s, .n = n };
     }
 
     pub fn toNum(v: Value) f64 {
