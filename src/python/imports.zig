@@ -26,7 +26,7 @@ const C = vm_mod.C;
 const F = vm_mod.F;
 
 /// Library modules written in Python and built into the machine, from `lib/<name>.py`.
-const library_names = [_][]const u8{ "select", "_posixsubprocess", "_socket", "_ast", "_bisect", "_blake2", "_codecs", "_codecs_cn", "_codecs_hk", "_codecs_iso2022", "_codecs_jp", "_codecs_kr", "_codecs_tw", "_collections", "_contextvars", "_csv", "_datetime", "_heapq", "_imp", "_io", "_json", "_md5", "_multibytecodec", "_opcode", "_operator", "_pickle", "_random", "_sha1", "_sha2", "_sha3", "_signal", "_sre", "_string", "_struct", "_sysconfigdata__linux_x86_64-linux-gnu", "_thread", "_tokenize", "_types", "_typing", "_warnings", "_weakref", "array", "atexit", "binascii", "collections", "errno", "faulthandler", "gc", "heapq", "io", "itertools", "hashlib", "marshal", "math", "os", "posix", "posixpath", "platform", "pyexpat", "random", "resource", "string", "string.templatelib", "termios", "struct", "time", "types", "unicodedata", "zlib" };
+const library_names = [_][]const u8{ "select", "_posixsubprocess", "_socket", "_ast", "_bisect", "_blake2", "_codecs", "_codecs_cn", "_codecs_hk", "_codecs_iso2022", "_codecs_jp", "_codecs_kr", "_codecs_tw", "_collections", "_contextvars", "_csv", "_datetime", "_heapq", "_imp", "_io", "_json", "_md5", "_multibytecodec", "_opcode", "_operator", "_pickle", "_random", "_sha1", "_sha2", "_sha3", "_signal", "_sre", "_string", "_struct", "_sysconfigdata__linux_x86_64-linux-gnu", "_thread", "_tokenize", "_types", "_typing", "_warnings", "_weakref", "array", "atexit", "binascii", "collections", "errno", "faulthandler", "gc", "heapq", "io", "itertools", "hashlib", "marshal", "math", "os", "posix", "posixpath", "platform", "pyexpat", "random", "resource", "string", "string.templatelib", "termios", "struct", "time", "types", "unicodedata", "zlib", "json", "json.decoder", "json.encoder", "json.scanner", "re", "re._casefix", "re._compiler", "re._constants", "re._parser" };
 
 const library = blk: {
     var out: [library_names.len]struct { name: []const u8, source: []const u8 } = undefined;
@@ -385,6 +385,9 @@ pub fn importStep(vm: *Vm, a: natives.Args) Err!Value {
     if (found.path.len > 0) try coll.dictSet(vm, d, vm.name(.__file__), try text.newStr(vm, found.path));
     if (found.portions != .none) {
         try coll.dictSet(vm, d, vm.name(.__path__), found.portions);
+    } else if (found.package and found.path.len == 0) {
+        // A library package finds its submodules among the library modules, along no directory.
+        try coll.dictSet(vm, d, vm.name(.__path__), try coll.newList(vm, &.{}));
     } else if (found.package) {
         const dir = std.fs.path.dirnamePosix(found.path) orelse "";
         const p = try coll.newList(vm, &.{try text.newStr(vm, dir)});
@@ -467,13 +470,23 @@ fn find(vm: *Vm, name: []const u8) Err!?Found {
     } else false;
     if (stand_in) if (try findOnPath(vm, name)) |found| return found;
     inline for (library) |lib| {
-        if (std.mem.eql(u8, lib.name, name)) return .{ .source = lib.source, .path = "", .package = false, .owned = false };
+        if (std.mem.eql(u8, lib.name, name)) return .{ .source = lib.source, .path = "", .package = comptime isPackage(lib.name), .owned = false };
     }
     return findOnPath(vm, name);
 }
 
+/// Whether the library module `name` is a package: another library module extends its name.
+fn isPackage(comptime name: []const u8) bool {
+    @setEvalBranchQuota(100_000);
+    comptime assert(name.len > 0);
+    for (library_names) |n| {
+        if (n.len > name.len and n[name.len] == '.' and std.mem.startsWith(u8, n, name)) return true;
+    }
+    return false;
+}
+
 /// Library modules that stand in for CPython's pure-Python modules of the same name.
-const stand_ins = [_][]const u8{ "collections", "hashlib", "heapq", "io", "os", "platform", "posixpath", "random", "string", "struct", "types" };
+const stand_ins = [_][]const u8{ "collections", "hashlib", "heapq", "io", "os", "platform", "posixpath", "random", "string", "struct", "types", "json", "json.decoder", "json.encoder", "json.scanner", "re", "re._casefix", "re._compiler", "re._constants", "re._parser" };
 
 fn findOnPath(vm: *Vm, name: []const u8) Err!?Found {
     const files = vm.files orelse return null;

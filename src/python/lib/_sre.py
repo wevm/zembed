@@ -190,7 +190,7 @@ class Pattern:
         return self._exec(string, pos, endpos, 2)
 
     def findall(self, string, pos=0, endpos=_MAXSIZE):
-        data = self._prep(string)
+        data = _sliceable(self._prep(string))
         pos, endpos = _bounds(len(data), pos, endpos)
         empty = "" if isinstance(data, str) else b""
         out = []
@@ -199,11 +199,11 @@ class Pattern:
         groups = self._groups
         for t in _native.sre_all(self._packed, data, pos, endpos, 0):
             if groups == 0:
-                out.append(_cut(data, t[0], t[1]))
+                out.append(data[t[0]:t[1]])
             elif groups == 1:
-                out.append(empty if t[3] < 0 else _cut(data, t[3], t[4]))
+                out.append(empty if t[3] < 0 else data[t[3]:t[4]])
             else:
-                out.append(tuple(empty if t[1 + 2 * g] < 0 else _cut(data, t[1 + 2 * g], t[2 + 2 * g])
+                out.append(tuple(empty if t[1 + 2 * g] < 0 else data[t[1 + 2 * g]:t[2 + 2 * g]]
                                  for g in range(1, groups + 1)))
         return out
 
@@ -224,19 +224,19 @@ class Pattern:
         return s
 
     def split(self, string, maxsplit=0):
-        data = self._prep(string)
+        data = _sliceable(self._prep(string))
         maxsplit = _int(maxsplit)
         found = [] if maxsplit < 0 else _native.sre_all(self._packed, data, 0, _MAXSIZE, maxsplit)
         out = []
         last = 0
         groups = self._groups
         for t in found:
-            out.append(_cut(data, last, t[0]))
+            out.append(data[last:t[0]])
             for g in range(1, groups + 1):
                 s = t[1 + 2 * g]
-                out.append(None if s < 0 else _cut(data, s, t[2 + 2 * g]))
+                out.append(None if s < 0 else data[s:t[2 + 2 * g]])
             last = t[1]
-        out.append(_cut(data, last, len(data)))
+        out.append(data[last:])
         return out
 
     def _subx(self, repl, string, count):
@@ -258,7 +258,7 @@ class Pattern:
                     kind = 1
                 else:
                     repl = tmpl._literal
-        data = self._prep(string)
+        data = _sliceable(self._prep(string))
         count = _int(count)
         found = [] if count < 0 else _native.sre_all(self._packed, data, 0, _MAXSIZE, count)
         n = len(data)
@@ -266,7 +266,7 @@ class Pattern:
         i = 0
         for t in found:
             if i < t[0]:
-                parts.append(_cut(data, i, t[0]))
+                parts.append(data[i:t[0]])
             if kind == 0:
                 item = repl
             elif kind == 1:
@@ -277,7 +277,7 @@ class Pattern:
                 parts.append(item)
             i = t[1]
         if i < n:
-            parts.append(_cut(data, i, n))
+            parts.append(data[i:])
         joiner = "" if isinstance(data, str) else b""
         if not parts:
             return joiner, len(found)
@@ -349,6 +349,11 @@ class Pattern:
     __class_getitem__ = classmethod(_generic_alias)
 
 
+def _sliceable(data):
+    # A bytearray subject yields bytes pieces, so a loop that slices it copies it to bytes once.
+    return bytes(data) if isinstance(data, bytearray) else data
+
+
 def _cut(data, start, end):
     if isinstance(data, bytearray):
         return bytes(data[start:end])
@@ -362,6 +367,8 @@ class Match:
         raise TypeError("cannot create 're.Match' instances")
 
     def _index(self, g):
+        if type(g) is int and 0 <= g and 2 * g + 2 <= len(self._spans):
+            return g
         if isinstance(g, int) or hasattr(type(g), "__index__"):
             i = _int(g)
         else:
@@ -379,7 +386,10 @@ class Match:
         s = self._spans[2 * i]
         if s < 0:
             return default
-        return _cut(self._data, s, self._spans[2 * i + 1])
+        data = self._data
+        if isinstance(data, bytearray):
+            return bytes(data[s:self._spans[2 * i + 1]])
+        return data[s:self._spans[2 * i + 1]]
 
     def group(self, *args):
         if not args:
@@ -487,6 +497,8 @@ class SRE_Scanner:
 
     def match(self):
         return self._step(0)
+
+    prefixmatch = match
 
     def search(self):
         return self._step(2)

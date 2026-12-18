@@ -260,8 +260,8 @@ class make_encoder:
                         % key.__class__.__name__)
 
     def __call__(self, obj, current_indent_level):
-        import operator
-        level = operator.index(current_indent_level)
+        # A range converts the level through `__index__` and raises CPython's TypeError.
+        level = range(current_indent_level).stop
         chunks = []
         # Each frame is [kind, object, items, index, level, marker, in_value, key].
         frames = []
