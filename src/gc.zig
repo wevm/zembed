@@ -36,11 +36,12 @@ const unmarked: u8 = 0;
 const marked: u8 = 1;
 const traced: u8 = 2;
 
-const Mode = enum { mark, update, check };
+const Mode = enum { mark, update, check, taint };
 
 /// At image build time, partition a compact heap by reachability from code and strings.
-/// Refuse a builtin whose constants would pull mutable identity into the shared prefix.
-pub fn partitionImage(vm: *Vm, scratch: []u8) void {
+/// Returns how many reached cells stay mutable because they reach an object, which the
+/// linked images refuse.
+pub fn partitionImage(vm: *Vm, scratch: []u8) u32 {
     const heap = &vm.heap;
     assert(vm.pinned == 0);
     assert(scratch.len == heap.top);
@@ -51,6 +52,7 @@ pub fn partitionImage(vm: *Vm, scratch: []u8) void {
         if (kind == .code or kind == .string) ref(&ctx, &at);
     }
     finish(&ctx);
+    const mutable = demoteMutable(&ctx);
     var next: u32 = 16;
     // Keep like payloads inside the image codec's 64 KiB search window. Code follows
     // its raw line tables so the image filter can delta encode their positions.
@@ -58,7 +60,6 @@ pub fn partitionImage(vm: *Vm, scratch: []u8) void {
         at = 16;
         while (at < heap.top) : (at += heap.header(at).size) {
             const h = heap.header(at);
-            if (h.mark == traced and h.kind == .object) @panic("mutable builtin constant");
             if ((if (h.mark == traced) h.kind else heap_mod.Kind.object) != group) continue;
             h.forward = next;
             next += h.size;
@@ -78,6 +79,7 @@ pub fn partitionImage(vm: *Vm, scratch: []u8) void {
     }
     @memcpy(heap.bytes[0..heap.top], scratch);
     assert(verify(vm));
+    return mutable;
 }
 
 const Ctx = struct {
@@ -221,7 +223,42 @@ fn ref(ctx: *Ctx, at: *u32) void {
             const ok = at.* % 16 == 0 and at.* >= 16 and at.* < heap.top and cellStart(ctx, at.*);
             if (!ok) ctx.bad += 1;
         },
+        .taint => if (heap.header(at.*).mark != traced) {
+            ctx.bad += 1;
+        },
     }
+}
+
+/// Unmarks each object that code reaches, such as a tagged template's site, then each traced
+/// cell that refers to an unmarked one, directly or through others. No collection traces the
+/// frozen region, so a frozen cell must never refer to a mutable one. Returns the count.
+fn demoteMutable(ctx: *Ctx) u32 {
+    assert(ctx.mode == .mark);
+    assert(ctx.top == 0);
+    const heap = &ctx.vm.heap;
+    ctx.mode = .taint;
+    defer ctx.mode = .mark;
+    var changed = true;
+    var passes: u32 = 0;
+    var count: u32 = 0;
+    // Every pass but the last unmarks a cell, so the passes stay within the cell count.
+    while (changed) : (passes += 1) {
+        assert(passes <= heap.top / 16);
+        changed = false;
+        var at: u32 = 16;
+        while (at < heap.top) : (at += heap.header(at).size) {
+            const h = heap.header(at);
+            if (h.mark != traced) continue;
+            ctx.bad = 0;
+            if (h.kind != .object) fields(ctx, at);
+            if (h.kind != .object and ctx.bad == 0) continue;
+            h.mark = unmarked;
+            changed = true;
+            count += 1;
+        }
+    }
+    ctx.bad = 0;
+    return count;
 }
 
 /// Traces every marked cell, rescanning the heap after the mark stack overflowed.

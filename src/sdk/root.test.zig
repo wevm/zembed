@@ -2200,14 +2200,15 @@ test "exec: runs nested guests through the guest wire and validates their option
 
 test "exec: nests guests on a runtime image within the default memory" {
     // The image's code and strings stay shared, so a nested realm fits the 64 MiB tree on Intl.
-    const messages = "globalThis.messages = { de: 'Hallo', fr: 'Bonjour' };";
+    // A tagged template's site is an object constant, which keeps its code mutable.
+    const hello = "globalThis.hello = () => String.raw`Hallo`;";
     const money = "globalThis.money = new Intl.NumberFormat('de-DE', { currency: 'EUR' });";
-    const script = if (config.intl) messages ++ money else messages;
+    const script = if (config.intl) hello ++ money else hello;
     const image = try sdk.images.build(gpa, .{ .scripts = &.{script} });
     defer gpa.free(image);
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .image = image })} });
     defer box.deinit();
-    const value = "text(messages.de + JSON.stringify(await tools.js.exec('2*21')))";
+    const value = "text(hello() + JSON.stringify(await tools.js.exec('2*21')))";
     try host.expectRun(box.js, value, "Hallo{\"status\":\"ok\",\"output\":[],\"logs\":[],\"stored\":{},\"value\":42}");
 }
 

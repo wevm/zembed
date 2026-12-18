@@ -77,7 +77,8 @@ pub fn main(init: std.process.Init) !void {
     js.gc.collect(engine);
     const scratch = try gpa.alloc(u8, engine.heap.top);
     defer gpa.free(scratch);
-    js.gc.partitionImage(engine, scratch);
+    // A builtin constant must not pull mutable identity into the shared prefix.
+    if (js.gc.partitionImage(engine, scratch) != 0) return error.MutableBuiltinConstant;
     for ([_]bool{ false, true }, args[1..3]) |stored, path| {
         var out: std.Io.Writer.Allocating = .init(gpa);
         defer out.deinit();

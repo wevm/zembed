@@ -900,7 +900,8 @@ fn libraries_match_the_linked_image() -> Result<(), Box<dyn std::error::Error>> 
 #[test]
 fn a_runtime_image_nests_within_the_default_memory() -> Result<(), Box<dyn std::error::Error>> {
     // A runtime image freezes its code and strings too, so a nested Intl realm fits 64 MiB.
-    let mut script = String::from("globalThis.messages = { de: 'Hallo', fr: 'Bonjour' };");
+    // A tagged template's site is an object constant, which keeps its code mutable.
+    let mut script = String::from("globalThis.hello = () => String.raw`Hallo`;");
     if cfg!(feature = "intl") {
         script.push_str("globalThis.money = new Intl.NumberFormat('de-DE', { currency: 'EUR' });");
     }
@@ -915,7 +916,7 @@ fn a_runtime_image_nests_within_the_default_memory() -> Result<(), Box<dyn std::
     let run = wait(
         owner
             .js
-            .exec("text(messages.de); return (await tools.js.exec('2*21')).value"),
+            .exec("text(hello()); return (await tools.js.exec('2*21')).value"),
     )?;
     assert_eq!(run.output, [Output::Text("Hallo".into())]);
     assert_eq!(run.value, Some(json!(42)));

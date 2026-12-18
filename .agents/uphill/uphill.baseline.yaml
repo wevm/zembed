@@ -344,4 +344,4 @@ shells:
 
 wasm:
   js-bytes: { baseline: 869806B, target: 780000B }
-  ts-bytes: { baseline: 889477B, target: 796000B }
+  ts-bytes: { baseline: 890328B, target: 796000B }

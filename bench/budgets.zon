@@ -12,8 +12,9 @@
     // Thaw's checks of realm fields, saved realm records, queued jobs and natives took it from
     // 867,878 to 869,777 bytes, and the typed cell from 887,549 to 889,448.
     .wasm_bytes = 870_000,
-    // Only the typed cell builds runtime images (`zcc_image_build`).
-    .typed_wasm_bytes = 890_000,
+    // Only the typed cell builds runtime images (`zcc_image_build`). Freezing a runtime
+    // image's code and strings (`gc.partitionImage`) took it from 889,477 to 890,328 bytes.
+    .typed_wasm_bytes = 891_000,
     // The esnext core module with Intl and Temporal, which the TypeScript SDK loads only on
     // request. Its realm holds 50 MiB of heap, with the English date patterns already parsed.
     // The whole sandbox core around the realm took it from 7,051,486 to 7,441,889 bytes. The
