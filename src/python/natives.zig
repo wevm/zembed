@@ -27,6 +27,7 @@ const nat_zlib = @import("nat_zlib.zig");
 const nat_ast = @import("nat_ast.zig");
 const nat_array = @import("nat_array.zig");
 const nat_io = @import("nat_io.zig");
+const nat_csv = @import("nat_csv.zig");
 const slots = @import("slots.zig");
 
 const Vm = vm_mod.Vm;
@@ -71,7 +72,7 @@ pub fn atLeast(e: Entry, min: u8) Entry {
     return out;
 }
 
-pub const all = nat_core.entries ++ nat_num.entries ++ nat_str.entries ++ nat_coll.entries ++ nat_misc.entries ++ nat_lib.entries ++ nat_sre.entries ++ nat_codecs.entries ++ nat_ucd.entries ++ nat_hash.entries ++ nat_bin.entries ++ nat_struct.entries ++ nat_rand.entries ++ nat_zlib.entries ++ nat_ast.entries ++ nat_array.entries ++ nat_io.entries ++ slots.entries;
+pub const all = nat_core.entries ++ nat_num.entries ++ nat_str.entries ++ nat_coll.entries ++ nat_misc.entries ++ nat_lib.entries ++ nat_sre.entries ++ nat_codecs.entries ++ nat_ucd.entries ++ nat_hash.entries ++ nat_bin.entries ++ nat_struct.entries ++ nat_rand.entries ++ nat_zlib.entries ++ nat_ast.entries ++ nat_array.entries ++ nat_io.entries ++ nat_csv.entries ++ slots.entries;
 
 pub const count = all.len;
 

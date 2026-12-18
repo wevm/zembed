@@ -876,6 +876,26 @@ test "py: set operators compare keys through their __eq__" {
     , 0, "2 1 1 1 2\nTrue True False 1\n", "");
 }
 
+test "py: csv reads a quoted field across lines of a file opened with newline=''" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // The record keeps the field's \r\n and counts both of its lines, and strict mode refuses
+    // a character after a closing quote, as CPython 3.15 printed.
+    try expectPython(box.py,
+        \\import csv
+        \\open('t.csv', 'w', newline='').write('id,note\r\n1,"two\r\nlines, ""quoted"""\r\n2,\r\n')
+        \\with open('t.csv', newline='') as f:
+        \\    r = csv.reader(f)
+        \\    for row in r:
+        \\        print(r.line_num, row)
+        \\try:
+        \\    next(csv.reader(['"a"b'], strict=True))
+        \\except csv.Error as e:
+        \\    print(e)
+    , 0, "1 ['id', 'note']\n3 ['1', 'two\\r\\nlines, \"quoted\"']\n4 ['2', '']\n" ++
+        "',' expected after '\"'\n", "");
+}
+
 test "py: operators, hashes, properties and generators enter Python frames directly" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

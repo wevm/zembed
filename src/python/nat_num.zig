@@ -677,7 +677,7 @@ fn floatNew(vm: *Vm, a: Args) Err!Value {
     return vm.preludeTail("_float_slow", &.{ .ref(cls), x0 });
 }
 
-fn floatFromText(vm: *Vm, x: Value) Err!Value {
+pub fn floatFromText(vm: *Vm, x: Value) Err!Value {
     const s: []const u8 = if (text.isStr(vm, x)) text.slice(vm, x) else seq.bytesOf(vm, x);
     const ascii = try asciiDigits(vm, s, text.isStr(vm, x));
     defer if (ascii.owned) vm.gpa.free(ascii.text);
