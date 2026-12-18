@@ -151,8 +151,11 @@ jobs:
           path: ${{ runner.temp }}/core-wasm
           pattern: core-wasm-*
 
-      # Leave slots for rustup and Cargo while pnpm and both library builds run.
+      # Leave slots for rustup and Cargo while pnpm and both library builds run. Cargo builds
+      # Debug cores here, and Release's crate jobs run programs on the ReleaseSafe ones.
       - name: Run tests
+        env:
+          ZEMBED_CORE_OPTIMIZE: Debug
         run: |
           export PATH="$(dirname "$ZIG"):$PATH"
           zig build test:sdk -j8 -Dcore-wasm="$RUNNER_TEMP/core-wasm" -Dwasm-opt="$WASM_OPT" \
@@ -184,9 +187,9 @@ jobs:
         with:
           cache: ${{ matrix.name }}
 
-      # Rustup installs the pinned toolchain beside the Intl core build, in about 100 s.
+      # Rustup installs the pinned toolchain in about 100 s.
       - name: Cache Rust
-        if: matrix.group == 'test:rust:intl'
+        if: startsWith(matrix.group, 'test:rust')
         uses: actions/cache@v4
         with:
           key: rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
@@ -210,7 +213,10 @@ jobs:
         with:
           node-version: '24'
 
+      # Cargo builds Debug cores, which compile in seconds where ReleaseSafe takes minutes.
       - name: Run tests
+        env:
+          ZEMBED_CORE_OPTIMIZE: Debug
         run: |
           export PATH="$(dirname "$ZIG"):$PATH"
           zig build ${{ matrix.group }} -j${{ matrix.jobs }} -Dwasm-opt="$WASM_OPT" --error-style minimal
