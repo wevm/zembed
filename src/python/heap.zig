@@ -282,9 +282,12 @@ pub const Heap = struct {
         return .{ .bytes = buffer, .top = first, .limit = @intCast(@min(buffer.len, initial_limit)) };
     }
 
-    /// The first limit, and the least room a collection leaves above the live cells.
-    const initial_limit = 16 << 20;
-    const least_room = 8 << 20;
+    /// The first limit, and the least room a collection leaves above the live cells. The
+    /// prelude leaves about 2 MB live, so a small script touches about 6 MB of the arena. A
+    /// collection's cost follows its live cells and the cells allocated since the last one,
+    /// so a smaller room adds collections of small heaps at little cost.
+    const initial_limit = 4 << 20;
+    const least_room = 4 << 20;
 
     /// After a collection, allow growth to twice the live bytes, with at least `least_room`
     /// and the last refused allocation's size of room above them.
@@ -301,6 +304,16 @@ pub const Heap = struct {
     /// zeroed, so a traced cell starts with every field as float zero, which callers then
     /// set before any collection reads them.
     pub fn alloc(h: *Heap, kind_: Kind, cls: u32, size: u32) Error!u32 {
+        const offset = try h.bump(kind_, cls, size);
+        const hd = h.header(offset);
+        @memset(h.bytes[offset + @sizeOf(Header) ..][0 .. hd.size - @sizeOf(Header)], 0);
+        assert(hd.size >= size);
+        return offset;
+    }
+
+    /// Allocates a cell of `size` bytes with its header set and its payload as the arena
+    /// left it, for a caller that writes every payload byte before the next allocation.
+    fn bump(h: *Heap, kind_: Kind, cls: u32, size: u32) Error!u32 {
         assert(size >= @sizeOf(Header));
         const rounded = std.mem.alignForward(u32, size, 8);
         if (h.top > h.limit or rounded > h.limit - h.top) {
@@ -309,8 +322,6 @@ pub const Heap = struct {
         }
         const offset = h.top;
         h.top += rounded;
-        const cell = h.bytes[offset..][0..rounded];
-        @memset(cell[@sizeOf(Header)..], 0);
         h.header(offset).* = .{ .kind = kind_, .mark = 0, .flags = 0, .size = rounded, .cls = cls, .forward = 0, .id = 0, .pad = 0 };
         assert(h.top <= h.bytes.len);
         return offset;
@@ -338,7 +349,7 @@ pub const Heap = struct {
     pub fn allocValues(h: *Heap, kind_: Kind, cls: u32, count: u32, fill: Value) Error!u32 {
         assert(kind_.traced());
         if (count > (std.math.maxInt(u32) - 64) / 8) return error.NeedGc;
-        const offset = try h.alloc(kind_, cls, @sizeOf(Header) + count * 8);
+        const offset = try h.bump(kind_, cls, @sizeOf(Header) + count * 8);
         @memset(h.values(offset), fill);
         return offset;
     }
@@ -405,7 +416,10 @@ pub const Heap = struct {
     /// Allocates a string cell holding `bytes`, which must be valid UTF-8.
     pub fn newStr(h: *Heap, cls: u32, bytes: []const u8, chars: u32) Error!u32 {
         assert(bytes.len <= std.math.maxInt(u32) - 64);
-        const offset = try h.alloc(.str, cls, @intCast(@sizeOf(Str) + bytes.len));
+        const offset = try h.bump(.str, cls, @intCast(@sizeOf(Str) + bytes.len));
+        // The text overwrites the payload, and the last word holds the zero padding.
+        const end = offset + h.header(offset).size;
+        @memset(h.bytes[end - 8 .. end], 0);
         const s = h.str(offset);
         s.len = @intCast(bytes.len);
         s.chars = chars;

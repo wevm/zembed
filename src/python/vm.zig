@@ -761,8 +761,9 @@ pub const Vm = struct {
             if (vm.alarm_at != 0 and vm.fuel <= vm.alarm_at) vm.alarm();
             if (vm.final_len != 0 and !vm.unwinding) vm.finalize();
             const outcome = if (vm.unwinding) blk: {
+                const before = vm.fuel;
                 vm.fuel -= 1;
-                break :blk vm.unwind();
+                break :blk vm.unwind() catch |err| refund(vm, err, before);
             } else if (vm.tracing()) vm.traceStep() else blk: {
                 // An alarm that could not ring yet retries after one instruction.
                 const stop = @max(floor, @max(vm.preempt_at, vm.alarm_at));
@@ -867,6 +868,17 @@ pub const Vm = struct {
     fn limit(vm: *Vm, which: Limit) Stop {
         vm.done = .{ .status = 1, .limited = which };
         return .{ .done = vm.done.? };
+    }
+
+    /// Return `err` from an instruction that started with `before` units of fuel. An
+    /// instruction that needs a collection runs again from its start, so it gets back the
+    /// fuel it charged: fuel then counts the program's work alone, the same whatever the heap
+    /// size and wherever collections fall.
+    fn refund(vm: *Vm, err: Err, before: u64) Err {
+        assert(vm.fuel <= before);
+        if (err == error.NeedGc) vm.fuel = before;
+        assert(vm.fuel <= before);
+        return err;
     }
 
     /// Collect, and report whether the next attempt can succeed.
@@ -1055,7 +1067,9 @@ pub const Vm = struct {
             const frame = vm.roots.frame;
             r.save(vm);
             vm.fuel = fuel - 1;
-            try vm.exec(frame, r.codeOff(), op, @truncate(w >> 32), r.pc, r.pc + code.inst_size);
+            vm.exec(frame, r.codeOff(), op, @truncate(w >> 32), r.pc, r.pc + code.inst_size) catch |err| {
+                return refund(vm, err, fuel);
+            };
             fuel = vm.fuel;
             vm.retry_after_gc = false;
             if (vm.done != null or vm.unwinding or vm.throw_into != .none) return;
@@ -1670,8 +1684,9 @@ pub const Vm = struct {
 
     /// One instruction through `step`, charged as the run loop charges it.
     fn step1(vm: *Vm) Err!void {
+        const before = vm.fuel;
         vm.fuel -= 1;
-        return vm.step();
+        vm.step() catch |err| return refund(vm, err, before);
     }
 
     /// One instruction of the current frame.
