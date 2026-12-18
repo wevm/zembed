@@ -262,6 +262,17 @@ pub const Heap = struct {
     wanted: u32 = 0,
     /// The last identity handed out.
     ids: u32 = 0,
+    /// The cells below `old` survived two collections, so a minor collection reads them as
+    /// roots and leaves them in place (`gc.zig`). The cells between `old` and `aged` survived
+    /// one. Cells above `aged` are newer than the last collection.
+    old: u32 = first,
+    aged: u32 = first,
+    /// The free bytes the last full collection left, and whether old cells have filled half
+    /// of them, so the next collection is a full one.
+    room: u32 = 0,
+    full_due: bool = false,
+    /// The last collection was a minor one.
+    minor: bool = false,
 
     /// The cell's identity, assigned on first use.
     pub fn identity(h: *Heap, offset: u32) u32 {
@@ -302,12 +313,19 @@ pub const Heap = struct {
 
     /// Allocates a cell of `size` bytes, header included, rounded up to 8. The payload is
     /// zeroed, so a traced cell starts with every field as float zero, which callers then
-    /// set before any collection reads them.
+    /// set before any collection reads them. A string's text is the caller's to write before
+    /// the next allocation, so only its fields and its last word, which holds the padding,
+    /// start zeroed.
     pub fn alloc(h: *Heap, kind_: Kind, cls: u32, size: u32) Error!u32 {
         const offset = try h.bump(kind_, cls, size);
         const hd = h.header(offset);
-        @memset(h.bytes[offset + @sizeOf(Header) ..][0 .. hd.size - @sizeOf(Header)], 0);
         assert(hd.size >= size);
+        if (kind_ == .str) {
+            @memset(h.bytes[offset + hd.size - 8 ..][0..8], 0);
+            @memset(h.bytes[offset + @sizeOf(Header) ..][0 .. @sizeOf(Str) - @sizeOf(Header)], 0);
+            return offset;
+        }
+        @memset(h.bytes[offset + @sizeOf(Header) ..][0 .. hd.size - @sizeOf(Header)], 0);
         return offset;
     }
 
@@ -416,10 +434,7 @@ pub const Heap = struct {
     /// Allocates a string cell holding `bytes`, which must be valid UTF-8.
     pub fn newStr(h: *Heap, cls: u32, bytes: []const u8, chars: u32) Error!u32 {
         assert(bytes.len <= std.math.maxInt(u32) - 64);
-        const offset = try h.bump(.str, cls, @intCast(@sizeOf(Str) + bytes.len));
-        // The text overwrites the payload, and the last word holds the zero padding.
-        const end = offset + h.header(offset).size;
-        @memset(h.bytes[end - 8 .. end], 0);
+        const offset = try h.alloc(.str, cls, @intCast(@sizeOf(Str) + bytes.len));
         const s = h.str(offset);
         s.len = @intCast(bytes.len);
         s.chars = chars;

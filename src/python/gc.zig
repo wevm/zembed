@@ -4,6 +4,14 @@
 //!
 //! Only the first pass, the sweep, reads every cell. It links each run of dead cells to the
 //! live cell after it, so the later passes read live cells and one header per run of garbage.
+//!
+//! A minor collection treats the cells below `Heap.old` as live roots that keep their
+//! offsets. It reads them once in heap order, marks the young cells they refer to and records
+//! those slots, then marks, sweeps and slides only the young cells. A cell becomes old when it
+//! survives its second collection, so a temporary that is live at one collection dies young.
+//! A full collection runs when a retry follows a collection, when `gc.collect()` asks for
+//! one, and when old cells fill half the room the last full collection left, so an old cell
+//! that dies lives at most until the next full collection.
 const std = @import("std");
 const assert = std.debug.assert;
 const vm_mod = @import("vm.zig");
@@ -17,23 +25,46 @@ const Vm = vm_mod.Vm;
 const Value = heap_mod.Value;
 const Heap = heap_mod.Heap;
 
+/// The mark stack grows up from the start of `stack`, and the slots a minor collection
+/// records grow down from its end.
 const Marker = struct {
     heap: *Heap,
     stack: []u32,
+    /// Cells below it are old: a minor collection neither marks nor moves them.
+    floor: u32 = Heap.first,
     len: u32 = 0,
     overflow: bool = false,
+    /// Recorded slots at the end of `stack`, each the byte offset of an old value that refers
+    /// to a young cell, with `weak_slot` set for a weak cell's referent. With `class_slot`
+    /// set, it is an old cell whose class is young, as `__class__` assignment can leave it.
+    slots: u32 = 0,
+    /// A slot found no room, so the fix pass reads every old cell instead.
+    slots_lost: bool = false,
 
     fn mark(m: *Marker, offset: u32) void {
-        if (offset == 0) return;
+        if (offset < m.floor) return;
         const hd = m.heap.header(offset);
         if (hd.mark != 0) return;
         hd.mark = 1;
-        if (m.len == m.stack.len) {
+        if (m.len + m.slots == m.stack.len) {
             m.overflow = true;
             return;
         }
         m.stack[m.len] = offset;
         m.len += 1;
+    }
+
+    fn record(m: *Marker, slot: u32, tag: u32) void {
+        assert(slot % 8 == 0);
+        assert(tag <= class_slot);
+        // Slots take at most half the stack, so marking keeps room to make progress.
+        if (m.len + m.slots == m.stack.len or m.slots >= m.stack.len / 2) {
+            m.slots_lost = true;
+            return;
+        }
+        m.slots += 1;
+        m.stack[m.stack.len - m.slots] = slot | tag;
+        assert(m.len + m.slots <= m.stack.len);
     }
 
     fn markValue(m: *Marker, v: Value) void {
@@ -45,9 +76,7 @@ const Marker = struct {
         m.mark(hd.cls);
         if (!hd.kind.traced() or hd.kind == .weakcell) return;
         const all = m.heap.values(offset);
-        // A frame's slots above its stack pointer hold popped values, which are garbage.
-        const live = if (hd.kind == .frame) all[0..@intCast(all[vm_mod.F.sp].asSmall())] else all;
-        for (live) |v| m.markValue(v);
+        for (all[0..liveCount(hd, all)]) |v| m.markValue(v);
     }
 
     fn drain(m: *Marker) void {
@@ -78,11 +107,29 @@ fn markRootValue(m: *Marker, v: *Value) void {
     m.markValue(v.*);
 }
 
+/// The count of a traced cell's values that hold live data. A frame's slots above its stack
+/// pointer hold popped values, which are garbage.
+fn liveCount(hd: *const heap_mod.Header, all: []const Value) usize {
+    assert(hd.kind.traced());
+    if (hd.kind != .frame) return all.len;
+    const sp: usize = @intCast(all[vm_mod.F.sp].asSmall());
+    assert(sp <= all.len);
+    return sp;
+}
+
+const weak_slot: u32 = 1;
+const class_slot: u32 = 2;
+
 /// The outcome of the sweep. Every cell below `fixed` is live and keeps its offset, so a
-/// reference below it needs no lookup, and the slide starts there.
+/// reference below it needs no lookup, and the slide starts there. The passes start at
+/// `start`, the first young cell.
 const Plan = struct {
     heap: *Heap,
+    start: u32,
     to: u32,
+    /// The new offset of the first cell allocated after the last collection: the cells below
+    /// it have survived two collections and become old.
+    old: u32,
     fixed: u32,
     skips: bool,
 };
@@ -120,29 +167,136 @@ inline fn skipDead(h: *const Heap, off: u32, skips: bool) u32 {
     return next;
 }
 
+/// Collect at an allocation failure. `pressure` asks for a full collection: a retry that
+/// failed after a collection, or a call of `gc.collect()`.
+pub fn collectFor(vm: *Vm, pressure: bool) void {
+    const h = &vm.heap;
+    // A minor collection cannot make room for an allocation of half the room.
+    if (pressure or h.full_due or h.old <= Heap.first or h.wanted > h.room / 2) return collect(vm);
+    collectCells(vm, true);
+    h.minor = true;
+    // A minor collection that left too little room for the refused allocation gives way to a
+    // full one, so the retry finds the room that a full collection alone leaves.
+    if (h.free() < h.wanted) return collect(vm);
+    h.wanted = 0;
+    // Survivors that fill half the room of the last full collection call for the next one.
+    h.full_due = h.free() < h.room / 2;
+    assert(h.old <= h.top);
+}
+
+/// A full collection, which moves and frees every cell.
 pub fn collect(vm: *Vm) void {
+    const h = &vm.heap;
+    collectCells(vm, false);
+    h.minor = false;
+    h.old = h.top;
+    h.relimit();
+    h.room = h.free();
+    h.full_due = false;
+    assert(h.old == h.top);
+}
+
+fn collectCells(vm: *Vm, minor: bool) void {
     const h = &vm.heap;
     // Cells move, so cached class lookups name stale offsets.
     vm.attr_epoch +%= 1;
     vm.move_epoch +%= 1;
     vm.tail_frame = 0;
     var m: Marker = .{ .heap = h, .stack = vm.marks };
+    if (minor) m.floor = scanOld(h, &m);
     eachRoot(vm, &m, markRoot, markRootValue);
     markAll(h, &m);
     var plan = sweep(vm, &m);
     // A resurrection can mark cells the sweep passed as dead, so offsets are assigned again
     // and the later passes walk every cell.
-    if (!plan.skips) plan.to = assignForward(h);
+    if (!plan.skips) plan.to = assignForward(h, plan.start);
+    if (minor and m.slots_lost) fixOld(&plan) else fixSlots(&plan, &m);
     fixReferences(&plan);
     eachRoot(vm, &plan, fixRoot, fixRootValue);
     const old_top = h.top;
     slide(&plan);
     h.top = plan.to;
+    h.old = plan.old;
+    h.aged = plan.to;
     assert(h.top <= old_top);
-    h.relimit();
     // Lookups during the collection cached offsets from before the slide.
     vm.attr_epoch +%= 1;
     vm.move_epoch +%= 1;
+}
+
+/// Read each old cell once as a root: mark the young cells it refers to and record their
+/// slots. A weak cell's referent is recorded, not marked. Popped frame slots are emptied, as
+/// the fix pass empties them in a full collection. Returns the first young offset, which a
+/// cell allocated over a reclaimed frame can push past `Heap.old`.
+fn scanOld(h: *Heap, m: *Marker) u32 {
+    m.floor = h.old;
+    var off: u32 = Heap.first;
+    while (off < m.floor and off < h.top) {
+        const hd = h.header(off);
+        if (hd.cls >= m.floor) {
+            m.mark(hd.cls);
+            m.record(off, class_slot);
+        }
+        if (hd.kind.traced()) {
+            const all = h.values(off);
+            const live = liveCount(hd, all);
+            @memset(all[live..], .empty);
+            const weak = hd.kind == .weakcell;
+            for (all[0..live], 0..) |v, i| {
+                if (!v.isRef() or v.asRef() < m.floor) continue;
+                if (!weak) m.mark(v.asRef());
+                const slot = off + @sizeOf(heap_mod.Header) + @as(u32, @intCast(i)) * 8;
+                m.record(slot, if (weak) weak_slot else 0);
+            }
+        }
+        off += hd.size;
+    }
+    assert(off >= Heap.first);
+    assert(off <= h.top);
+    return off;
+}
+
+/// Point each recorded old slot at its young referent's new offset, or clear a weak one
+/// whose referent died.
+fn fixSlots(p: *const Plan, m: *const Marker) void {
+    const h = p.heap;
+    for (m.stack[m.stack.len - m.slots ..]) |slot| {
+        const at = slot & ~(weak_slot | class_slot);
+        if (slot & class_slot != 0) {
+            const hd = h.header(at);
+            assert(hd.cls >= p.start);
+            hd.cls = forward(p, hd.cls);
+            continue;
+        }
+        const v: *Value = @ptrCast(@alignCast(&h.bytes[at]));
+        const target = v.asRef();
+        assert(target >= p.start);
+        if (slot & weak_slot != 0 and h.header(target).mark == 0) {
+            v.* = .none;
+        } else v.* = .ref(forward(p, target));
+    }
+}
+
+/// Fix every young reference of the old cells, when the recorded slots overflowed.
+fn fixOld(p: *const Plan) void {
+    const h = p.heap;
+    var off: u32 = Heap.first;
+    while (off < p.start) {
+        const hd = h.header(off);
+        if (hd.cls >= p.start) hd.cls = forward(p, hd.cls);
+        if (hd.kind.traced()) {
+            const all = h.values(off);
+            const live = liveCount(hd, all);
+            const weak = hd.kind == .weakcell;
+            for (all[0..live]) |*v| if (v.isRef() and v.asRef() >= p.start) {
+                if (weak and h.header(v.asRef()).mark == 0) {
+                    v.* = .none;
+                } else v.* = .ref(forward(p, v.asRef()));
+            };
+        }
+        off += hd.size;
+    }
+    assert(off == p.start);
 }
 
 /// Walk every cell once in heap order: queue each unreachable object that needs a finalizer
@@ -151,13 +305,16 @@ pub fn collect(vm: *Vm) void {
 /// later collection.
 fn sweep(vm: *Vm, m: *Marker) Plan {
     const h = &vm.heap;
+    const start = m.floor;
     var finder: Finder = .{};
     var resurrected = false;
-    var to: u32 = Heap.first;
+    var to: u32 = start;
     var run: u32 = 0;
     var fixed: ?u32 = null;
-    var off: u32 = Heap.first;
+    var old: ?u32 = null;
+    var off: u32 = start;
     while (off < h.top) {
+        if (old == null and off >= h.aged) old = to;
         const hd = h.header(off);
         const size = hd.size;
         assert(size >= @sizeOf(heap_mod.Header));
@@ -183,14 +340,26 @@ fn sweep(vm: *Vm, m: *Marker) Plan {
     if (run != 0) h.header(run).forward = h.top;
     assert(off == h.top);
     assert(to <= h.top);
-    if (resurrected) return .{ .heap = h, .to = to, .fixed = Heap.first, .skips = false };
-    return .{ .heap = h, .to = to, .fixed = fixed orelse h.top, .skips = true };
+    // Offsets change when a resurrection assigns them again, so no cell becomes old then.
+    var plan: Plan = .{
+        .heap = h,
+        .start = start,
+        .to = to,
+        .old = start,
+        .fixed = start,
+        .skips = false,
+    };
+    if (resurrected) return plan;
+    plan.old = old orelse to;
+    plan.fixed = fixed orelse h.top;
+    plan.skips = true;
+    return plan;
 }
 
-/// Assign new offsets in heap order to the marked cells, and return the new top.
-fn assignForward(h: *Heap) u32 {
-    var to: u32 = Heap.first;
-    var off: u32 = Heap.first;
+/// Assign new offsets in heap order to the marked cells from `start`, and return the new top.
+fn assignForward(h: *Heap, start: u32) u32 {
+    var to: u32 = start;
+    var off: u32 = start;
     while (off < h.top) {
         const hd = h.header(off);
         if (hd.mark != 0) {
@@ -209,7 +378,7 @@ fn assignForward(h: *Heap) u32 {
 /// so its mark clears here and the slide skips it.
 fn fixReferences(p: *const Plan) void {
     const h = p.heap;
-    var off: u32 = Heap.first;
+    var off: u32 = p.start;
     while (off < h.top) {
         const hd = h.header(off);
         if (hd.mark == 0) {
@@ -220,7 +389,7 @@ fn fixReferences(p: *const Plan) void {
         if (hd.kind == .weakcell) clearDead(p, off);
         if (hd.kind.traced()) {
             const all = h.values(off);
-            const live: usize = if (hd.kind == .frame) @intCast(all[vm_mod.F.sp].asSmall()) else all.len;
+            const live = liveCount(hd, all);
             for (all[0..live]) |*v| if (v.isRef()) {
                 v.* = .ref(forward(p, v.asRef()));
             };
@@ -265,7 +434,7 @@ fn markAll(h: *Heap, m: *Marker) void {
     var rounds: u32 = 0;
     while (m.overflow and rounds < 1 << 20) : (rounds += 1) {
         m.overflow = false;
-        var off: u32 = Heap.first;
+        var off: u32 = m.floor;
         while (off < h.top) : (off += h.header(off).size) {
             if (h.header(off).mark != 0) {
                 m.scan(off);

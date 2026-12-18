@@ -885,10 +885,12 @@ pub const Vm = struct {
     fn collect(vm: *Vm) bool {
         const before = vm.heap.free();
         const before_limit = vm.heap.limit;
-        gc.collect(vm);
+        const after_minor = vm.heap.minor;
+        gc.collectFor(vm, vm.retry_after_gc or vm.gc_requested);
         vm.collections += 1;
         const after = vm.heap.free();
-        if (vm.retry_after_gc) {
+        // A retry that failed after a minor collection gets a full one at the same limit.
+        if (vm.retry_after_gc and !after_minor) {
             // A retry that failed right after a collection needs more than the heap holds.
             if (after <= before + 64 or before_limit == vm.heap.bytes.len) {
                 vm.retry_after_gc = false;
