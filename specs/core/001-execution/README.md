@@ -104,9 +104,9 @@ Do not use a late reply to resume a different call or infer that retry is safe.
 
 ### Limits
 
-Fresh runs accept exact positive fuel, initially 10,000,000,000 units. `memoryBytes` bounds
-the guest heap, initially 64 MiB and at least 2 MiB. Neither limit bounds host memory or
-elapsed time. A wait or slice does not replenish fuel.
+Fresh runs accept exact positive fuel, initially 100,000,000 units and at most 10,000,000,000.
+`memoryBytes` bounds the guest heap, initially 64 MiB and at least 2 MiB. Neither limit bounds
+host memory or elapsed time. A wait or slice does not replenish fuel.
 
 Manual cells and sessions round down to intervals of 10,000 fuel and require at least 20,000.
 [JavaScript limits](../../javascript/032-sandbox/README.md#account-for-limits) describe the conversion.
