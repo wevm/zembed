@@ -50,5 +50,7 @@
     // The interpreter core's quick paths (inline immediate arithmetic, quick calls with
     // defaults and cells, class instantiation, method sites and direct native calls) took it
     // to 4,205,833 bytes, with one dispatch site in Wasm instead of threaded dispatch.
+    // Inline instance attributes under shared class keys, with slot, inline and method places
+    // at attribute sites, took it from 4,197,426 to 4,202,878 bytes (5,452 bytes).
     .core_py_wasm_bytes = 4_210_000,
 }

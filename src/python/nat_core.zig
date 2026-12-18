@@ -266,8 +266,11 @@ fn objectDelattr(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "__delattr__", 2, 2);
     const self = a.at(0);
     const key = a.at(1);
-    const found = try object.instanceDelete(vm, self, key) orelse return vm.raiseFmt(.AttributeError, "'{s}' object has no attribute '{s}'", .{ object.typeName(vm, self), text.slice(vm, key) });
-    if (!found) return vm.raiseFmt(.AttributeError, "'{s}' object has no attribute '{s}'", .{ object.typeName(vm, self), text.slice(vm, key) });
+    const fmt = "'{s}' object has no attribute '{s}'";
+    const shown = .{ object.typeName(vm, self), text.slice(vm, key) };
+    const found = try object.instanceDelete(vm, self, key) orelse
+        return vm.raiseFmt(.AttributeError, fmt, shown);
+    if (!found) return vm.raiseFmt(.AttributeError, fmt, shown);
     return .none;
 }
 

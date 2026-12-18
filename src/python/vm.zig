@@ -2347,7 +2347,14 @@ pub const Vm = struct {
     /// which the receiver's class leaves it unshadowed: the key's place among the shared keys,
     /// or their count when the key is not one of them. Only instances leave a site, and a
     /// lookup that ran Python leaves none, which `epoch` from before it detects.
-    fn rememberMethod(vm: *Vm, receiver: Value, key: Value, method: Value, site: Site, epoch: u64) void {
+    fn rememberMethod(
+        vm: *Vm,
+        receiver: Value,
+        key: Value,
+        method: Value,
+        site: Site,
+        epoch: u64,
+    ) void {
         if (!receiver.isRef() or vm.cellHeader(refOf(receiver)).kind != .instance) return;
         const cls = vm.cellHeader(refOf(receiver)).cls;
         const keys = object.sharedKeys(vm, cls);

@@ -168,12 +168,12 @@ fn lookupMro(vm: *Vm, cls: u32, key: Value) Err!?Value {
 const max_inline: u32 = 30;
 
 /// The index of an instance's first inline value: after its dict cell and its slot cells.
-pub inline fn inlineBase(vm: *const Vm, cls: u32) u32 {
+pub fn inlineBase(vm: *const Vm, cls: u32) u32 {
     return 1 + slots.slotCount(vm, cls);
 }
 
 /// The attribute count of an instance whose attributes are inline, or null.
-pub inline fn inlineCount(vm: *const Vm, off: u32) ?u32 {
+pub fn inlineCount(vm: *const Vm, off: u32) ?u32 {
     if (vm.heap.kind(off) != .instance) return null;
     const f0 = vm.heap.field(off, 0).*;
     if (!f0.isSmall()) return null;
@@ -660,61 +660,54 @@ fn lookupAttr(vm: *Vm, obj: Value, key: Value, hooked: bool) Err!Outcome {
 /// An attribute through `super`: the receiver type's MRO after the start class.
 pub fn superGetAttr(vm: *Vm, sup: Value, key: Value) Err!Outcome {
     const f = vm.heap.values(sup.asRef());
-    const start = f[0];
     const obj = f[1];
     const obj_type = f[2];
-    if (obj_type != .none and !std.mem.eql(u8, text.slice(vm, key), "__class__")) {
-        const order = mro(vm, obj_type.asRef());
-        var i: usize = 0;
-        while (i < order.len and order[i] != start) : (i += 1) {}
-        i += 1;
-        while (i < order.len) : (i += 1) {
-            const c = mro(vm, obj_type.asRef())[i].asRef();
-            if (try coll.dictGet(vm, vm.heap.field(c, K.dict).asRef(), key)) |a| {
-                if (!a.isRef()) return .{ .value = a };
-                // A class receiver binds class methods to itself and leaves functions plain.
-                if (obj == obj_type) {
-                    return switch (vm.heap.kind(a.asRef())) {
-                        .classmethod => .{ .value = try bindAny(vm, vm.heap.field(a.asRef(), 0).*, obj) },
-                        .staticmethod => .{ .value = vm.heap.field(a.asRef(), 0).* },
-                        else => if (try hasGet(vm, a)) vm.preludeCall("_descr_get", &.{ a, .none, obj }) else .{ .value = a },
-                    };
-                }
-                return bind(vm, a, obj, obj_type.asRef());
-            }
+    if (try superFind(vm, sup, key)) |a| {
+        if (!a.isRef()) return .{ .value = a };
+        // A class receiver binds class methods to itself and leaves functions plain.
+        if (obj == obj_type) {
+            return switch (vm.heap.kind(a.asRef())) {
+                .classmethod => .{ .value = try bindAny(vm, vm.heap.field(a.asRef(), 0).*, obj) },
+                .staticmethod => .{ .value = vm.heap.field(a.asRef(), 0).* },
+                else => if (try hasGet(vm, a)) vm.preludeCall("_descr_get", &.{ a, .none, obj }) else .{ .value = a },
+            };
         }
+        return bind(vm, a, obj, obj_type.asRef());
     }
     const cls = classOf(vm, sup);
     if (try lookupClass(vm, cls, key)) |a| return bind(vm, a, sup, cls);
     return vm.raiseFmt(.AttributeError, "'super' object has no attribute '{s}'", .{text.slice(vm, key)});
 }
 
-/// The function and receiver for `load_method` on a super object bound to an instance, when
-/// the first class after the start class that defines `key` holds a method function. Null
-/// sends the lookup through `superGetAttr`, which would bind the same pair.
-pub fn superMethod(vm: *Vm, sup: Value, key: Value) Err!?[2]Value {
-    assert(isKind(vm, sup, .super));
+/// The attribute `key` of the first class after the start class in the receiver type's
+/// order, or null. A super object without a receiver, and `__class__`, find nothing there.
+fn superFind(vm: *Vm, sup: Value, key: Value) Err!?Value {
     const f = vm.heap.values(sup.asRef());
     const start = f[0];
-    const obj = f[1];
     const obj_type = f[2];
-    if (obj_type == .none or obj == obj_type) return null;
-    // The interned name stands for every interned `__class__`, and other keys compare text.
-    if (key == vm.name(.__class__)) return null;
-    const interned = text.isExactStr(vm, key) and
-        vm.heap.header(key.asRef()).flags & heap_mod.interned != 0;
-    if (!interned and std.mem.eql(u8, text.slice(vm, key), "__class__")) return null;
+    assert(isKind(vm, sup, .super));
+    if (obj_type == .none or std.mem.eql(u8, text.slice(vm, key), "__class__")) return null;
     const order = mro(vm, obj_type.asRef());
-    const from = (std.mem.indexOfScalar(Value, order, start) orelse order.len) + 1;
-    var i: usize = from;
-    while (i < order.len) : (i += 1) {
+    var i: usize = (std.mem.indexOfScalar(Value, order, start) orelse order.len) + 1;
+    while (i < mro(vm, obj_type.asRef()).len) : (i += 1) {
         const c = mro(vm, obj_type.asRef())[i].asRef();
-        const a = try coll.dictGet(vm, vm.heap.field(c, K.dict).asRef(), key) orelse continue;
-        if (!isMethodFunction(vm, a)) return null;
-        return .{ a, obj };
+        if (try coll.dictGet(vm, vm.heap.field(c, K.dict).asRef(), key)) |a| return a;
     }
-    assert(i == order.len or from > order.len);
+    assert(i >= order.len);
     return null;
+}
+
+/// The function and receiver for `load_method` on a super object bound to an instance, when
+/// the attribute `superFind` finds is a method function. Null sends the lookup through
+/// `superGetAttr`, which would bind the same pair.
+pub fn superMethod(vm: *Vm, sup: Value, key: Value) Err!?[2]Value {
+    const f = vm.heap.values(sup.asRef());
+    const obj = f[1];
+    if (obj == f[2]) return null;
+    const a = try superFind(vm, sup, key) orelse return null;
+    if (!isMethodFunction(vm, a)) return null;
+    assert(obj != .none);
+    return .{ a, obj };
 }
 
 fn attributeError(vm: *Vm, obj: Value, key: Value) Err {
