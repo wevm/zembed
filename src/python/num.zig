@@ -465,8 +465,10 @@ pub fn hashFloat(x: f64) i64 {
 
 /// Decimal digits of an integer, without a sign, into `b`. Raises ValueError past the limit.
 pub fn writeDecimal(vm: *Vm, b: *text.Buf, v: Value) Err!void {
+    var short: [20]u8 = undefined;
     if (v.isSmall()) {
-        return b.print("{d}", .{@abs(v.asSmall())});
+        const m: u64 = @abs(v.asSmall());
+        return b.add(short[0..std.fmt.printInt(&short, m, 10, .lower, .{})]);
     }
     var buf: Small = undefined;
     const i = view(vm, v, &buf).?;
@@ -474,7 +476,7 @@ pub fn writeDecimal(vm: *Vm, b: *text.Buf, v: Value) Err!void {
     if (n <= 2) {
         var m: u64 = i.mag[0];
         if (n > 1) m |= @as(u64, i.mag[1]) << 32;
-        return b.print("{d}", .{m});
+        return b.add(short[0..std.fmt.printInt(&short, m, 10, .lower, .{})]);
     }
     // 2^32 < 10^9.633, so each limb adds at most 10 digits.
     if (@as(u64, n) * 32 * 30103 / 100000 > max_str_digits + 1) {
@@ -772,10 +774,10 @@ fn writeFixed(b: *text.Buf, d: []const u8, p: u32, alternate: bool) Err!void {
 }
 
 /// The digits of round-half-even(ax * 10^s) for a positive finite float, as `roundScaled`
-/// computes them, when the exact product fits 128 bits: s at most 19 and a binary exponent
-/// from -119 to 10. Otherwise null. The mantissa has 53 bits and 10^19 fewer than 64, so
+/// computes them, when the exact product fits 128 bits and the result 64: s at most 19 and
+/// a binary exponent from -119 to 10. Otherwise null. The mantissa has 53 bits and 10^19 fewer than 64, so
 /// the product has at most 117 bits, and a shift of 10 more stays below 128.
-fn roundScaledSmall(ax: f64, s: u32, out: *[40]u8) ?[]const u8 {
+fn roundScaledSmall(ax: f64, s: u32, out: *[20]u8) ?[]const u8 {
     assert(ax > 0);
     if (s > 19) return null;
     const bits: u64 = @bitCast(ax);
@@ -795,15 +797,9 @@ fn roundScaledSmall(ax: f64, s: u32, out: *[40]u8) ?[]const u8 {
         const half = @as(u128, 1) << (k - 1);
         if (rem > half or (rem == half and q & 1 == 1)) q += 1;
     }
-    var pos: usize = out.len;
-    while (true) {
-        pos -= 1;
-        out[pos] = '0' + @as(u8, @intCast(q % 10));
-        q /= 10;
-        if (q == 0) break;
-    }
-    assert(pos < out.len);
-    return out[pos..];
+    // A result past 64 bits takes the exact path, which keeps 128-bit division out.
+    const digits = std.math.cast(u64, q) orelse return null;
+    return out[0..std.fmt.printInt(out, digits, 10, .lower, .{})];
 }
 
 fn freeDigits(vm: *Vm, d: []u8) void {
@@ -831,7 +827,7 @@ fn formatAbs(vm: *Vm, b: *text.Buf, ax: f64, kind: u8, precision: ?usize, altern
                 if (p > 0 or alternate) try b.byte('.');
                 try b.repeat('0', p);
             } else {
-                var small: [40]u8 = undefined;
+                var small: [20]u8 = undefined;
                 if (roundScaledSmall(v, p, &small)) |d| {
                     try writeFixed(b, d, p, alternate);
                 } else {

@@ -52,5 +52,8 @@
     // to 4,205,833 bytes, with one dispatch site in Wasm instead of threaded dispatch.
     // Inline instance attributes under shared class keys, with slot, inline and method places
     // at attribute sites, took it from 4,197,426 to 4,202,878 bytes (5,452 bytes).
+    // String views for repeated concatenation, one-pass case mapping, counted split and
+    // replace, inline formatting buffers and exact fixed-point rounding add 10,187 bytes:
+    // 4,202,933.
     .core_py_wasm_bytes = 4_210_000,
 }

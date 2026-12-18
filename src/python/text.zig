@@ -456,11 +456,10 @@ pub const Buf = struct {
         try b.add(tmp[0..n]);
     }
 
+    /// Formats onto the end. The list moves to the scratch allocator first, since printing
+    /// grows it through the allocator. Hot paths write their digits with `add` instead.
     pub fn print(b: *Buf, comptime fmt: []const u8, args: anytype) Err!void {
-        var tmp: [128]u8 = undefined;
-        if (std.fmt.bufPrint(&tmp, fmt, args)) |short| return b.add(short) else |_| {}
         try b.reserve(small_len + 1);
-        // The text is longer than `tmp`, so the list is on the scratch allocator by now.
         assert(!b.onSmall());
         b.list.print(b.vm.gpa, fmt, args) catch return b.vm.raiseMsg(.MemoryError, "");
     }
