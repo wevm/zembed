@@ -564,6 +564,26 @@ fn expectPython(view: Sandbox.Python, source: []const u8, code: u8, stdout: []co
     try expectEqual(code, result.exit_code);
 }
 
+test "py: a nested interpreter spends its parent's fuel and memory" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    const view = try box.scope(.{ .limits = .{ .fuel = 5_000_000, .memory_bytes = 32 << 20 } });
+    // Each start pays for the realm image it copies, so the loop ends on the parent's fuel.
+    try expectError(error.Limit, view.py.exec(
+        \\import _native, sys
+        \\for i in range(1000):
+        \\    _native.run_python([sys.executable, '-c', 'pass'], '/work', [], b'', False, [])
+    , .{}));
+    // The child's heap is the part of its parent's above the parent's live cells.
+    try expectPython(view.py,
+        \\import _native, sys
+        \\keep = bytes(16 << 20)
+        \\child = 'x = bytes(20 << 20)'
+        \\r = _native.run_python([sys.executable, '-c', child], '/work', [], b'', False, [])
+        \\print(r[0], r[2].splitlines()[-1].decode())
+    , 0, "1 MemoryError\n", "");
+}
+
 test "py: runs on the files JavaScript and the shell see" {
     var box = try Sandbox.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() },

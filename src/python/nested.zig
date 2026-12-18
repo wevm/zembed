@@ -24,6 +24,8 @@ const max_nest: u8 = 4;
 /// The most fuel a child spends after its prelude. A child runs inside one call of its
 /// parent, where no alarm interrupts it, so a child that never ends stops here as if killed.
 const child_fuel: u64 = 100_000_000;
+/// The smallest arena a child starts in. Its realm image alone takes about a megabyte.
+const min_heap: usize = 1 << 20;
 
 /// What the command line asks the child to run.
 const Command = struct {
@@ -126,7 +128,12 @@ pub fn runPython(vm: *Vm, a: Args) Err!Value {
         error.OutOfMemory => return error.NeedGc,
         error.Usage => return outcome(vm, 2, "", "Argument expected for the option\n"),
     };
-    const memory_len = vm.heap.bytes.len;
+    // The child's heap comes out of the parent's budget: the arena above the parent's live
+    // cells. Each level then holds less, so a chain of `max_nest` runs stays within the
+    // memory the outermost run was given.
+    assert(vm.heap.top <= vm.heap.bytes.len);
+    const memory_len = (vm.heap.bytes.len - vm.heap.top) & ~@as(usize, 7);
+    if (memory_len < min_heap) return vm.raiseMsg(.MemoryError, "");
     const raw = vm.gpa.rawAlloc(memory_len, .@"8", @returnAddress()) orelse return vm.raiseMsg(.MemoryError, "");
     const memory: []align(8) u8 = @alignCast(raw[0..memory_len]);
     defer vm.gpa.rawFree(memory, .@"8", @returnAddress());
@@ -161,6 +168,7 @@ pub fn runPython(vm: *Vm, a: Args) Err!Value {
     const status = run(vm, child, gpa, cmd, path) catch |err| switch (err) {
         error.OutOfMemory => return vm.raiseMsg(.MemoryError, ""),
         error.PreludeFailed => return vm.raiseMsg(.OSError, "the nested interpreter failed to start"),
+        error.Limit => return error.Limit,
     };
     return outcome(vm, status, child.stdout.items, child.stderr.items);
 }
@@ -174,9 +182,14 @@ fn outcome(vm: *Vm, status: i64, out: []const u8, err: []const u8) Err!Value {
 
 /// Starts the child's prelude and command, runs it on the parent's fuel, and returns its exit
 /// status. A child that runs out of fuel ends as if killed, with status -9.
-fn run(vm: *Vm, child: *Vm, gpa: std.mem.Allocator, cmd: Command, path: []const []const u8) error{ OutOfMemory, PreludeFailed }!i64 {
+/// The parent pays for the child's start as for the work of copying its realm image: one unit
+/// per 8 bytes of the heap the start leaves, on top of every unit the child spends.
+fn run(vm: *Vm, child: *Vm, gpa: std.mem.Allocator, cmd: Command, path: []const []const u8) error{ OutOfMemory, PreludeFailed, Limit }!i64 {
     try image.start(child);
+    const started = image.prelude_fuel -| child.fuel;
+    vm.charge(started + child.heap.top / 8) catch return error.Limit;
     child.fuel = @min(vm.fuel, child_fuel);
+    const before = child.fuel;
     const source = try sourceOf(child, gpa, cmd);
     const filename = switch (cmd.kind) {
         .code => "<string>",
@@ -203,7 +216,6 @@ fn run(vm: *Vm, child: *Vm, gpa: std.mem.Allocator, cmd: Command, path: []const 
         };
         break;
     }
-    const before = child.fuel;
     const status: i64 = while (true) {
         switch (child.run(child.fuel)) {
             .paused => {},
