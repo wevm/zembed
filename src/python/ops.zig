@@ -498,12 +498,63 @@ fn stage(comptime n: u8) [1]Value {
     return .{Value.small(n).?};
 }
 
+/// The `arg` of a `first` frame: whether the operator compares, its operator, whether it is
+/// inplace, and the protocol's stage.
+pub fn firstArg(compares: bool, op: u8, inplace: bool, at_stage: u8) u32 {
+    assert(op < 16);
+    assert(at_stage <= 3);
+    return @as(u32, @intFromBool(compares)) << 8 | @as(u32, at_stage) << 5 |
+        @as(u32, @intFromBool(inplace)) << 4 | op;
+}
+
+/// The frame of the prelude's `_binary` or `_compare` that resumes the protocol of `a op b`
+/// after the stage a `first` frame with operand `arg` ran, when its method returned
+/// NotImplemented, as `_binary_first` and `_compare_first` resume it.
+pub fn resumeFirst(vm: *Vm, arg: u32, a: Value, b: Value) Err!u32 {
+    assert(arg < 512);
+    const op = Value.small(arg & 15).?;
+    const at_stage = Value.small(arg >> 5 & 3).?;
+    const outcome = if (arg >> 8 != 0)
+        try vm.preludeCall("_compare", &.{ a, b, op, at_stage })
+    else
+        try vm.preludeCall("_binary", &.{ a, b, op, .boolean(arg & 16 != 0), at_stage });
+    assert(outcome == .frame);
+    return outcome.frame;
+}
+
+/// The hash a `__hash__` result `r` gives when it is an exact int, as CPython's
+/// `slot_tp_hash` takes it: the value when it fits a machine word, else the int's own hash,
+/// with -1 replaced by -2. Returns null for any other result, which the prelude's
+/// `_hash_result` checks.
+pub fn hashResult(vm: *Vm, r: Value) Err!?Value {
+    if (r.isSmall()) return if (r.asSmall() == -1) Value.small(-2).? else r;
+    if (!r.isRef() or vm.heap.kind(r.asRef()) != .bigint) return null;
+    // An exact int that fits a machine word is its own hash, and -1 is small.
+    const word = num.toI64(vm, r);
+    if (word != null and vm.heap.header(r.asRef()).cls == vm.class(.int)) return r;
+    const h = word orelse try hashOf(vm, r) orelse unreachable;
+    assert(h != -1 or num.toI64(vm, r) != null);
+    return try num.fromI64(vm, if (h == -1) -2 else h);
+}
+
 /// Calls the prelude helper `helper` as `helper(f, x, y, *rest)` for the call `f(x, y)` it
-/// makes first, when `f` is a plain method. Returns null when `f` binds in another way.
+/// makes first, when `f` is a plain method. A Python function runs with no helper frame,
+/// in a `first` frame. Returns null when `f` binds in another way.
 fn firstCall(vm: *Vm, helper: []const u8, call: [3]Value, rest: []const Value) Err!?Outcome {
     if (!plainDunder(vm, call[0])) return null;
     assert(rest.len >= 4);
     assert(rest.len <= 5);
+    if (vm.heap.kind(call[0].asRef()) == .function) {
+        const outcome = try call_mod.prepare(vm, call[0], .empty, call[1..], .none);
+        if (outcome != .frame) return outcome;
+        const compares = rest.len == 4;
+        const op: u8 = @intCast(rest[2].asSmall());
+        const inplace = !compares and rest[3] == .true;
+        const at_stage: u8 = @intCast(rest[rest.len - 1].asSmall());
+        vm.setFrameInt(outcome.frame, vm_mod.F.mode, @backingInt(vm_mod.Mode.first));
+        vm.setFrameInt(outcome.frame, vm_mod.F.arg, firstArg(compares, op, inplace, at_stage));
+        return outcome;
+    }
     var args: [8]Value = undefined;
     @memcpy(args[0..3], &call);
     @memcpy(args[3..][0..rest.len], rest);

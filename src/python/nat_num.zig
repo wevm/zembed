@@ -274,12 +274,7 @@ pub fn boxAs(vm: *Vm, cls: u32, v: Value) Err!Value {
 /// own hash, with -1 replaced by -2. Returns None for any other result.
 fn hashInt(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "hash_int", 1, 1);
-    const r = a.at(0);
-    if (r.isSmall()) return if (r.asSmall() == -1) Value.small(-2).? else r;
-    if (!r.isRef() or vm.heap.kind(r.asRef()) != .bigint) return .none;
-    const h = num.toI64(vm, r) orelse try ops.hashOf(vm, r) orelse unreachable;
-    assert(h != -1 or num.toI64(vm, r) != null);
-    return num.fromI64(vm, if (h == -1) -2 else h);
+    return try ops.hashResult(vm, a.at(0)) orelse .none;
 }
 
 fn box(vm: *Vm, a: Args) Err!Value {

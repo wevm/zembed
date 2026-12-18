@@ -94,6 +94,7 @@ pub const entries = [_]Entry{
     .{ .owner = .builtins, .name = "issubclass", .func = issubclass, .kind = .function },
     .{ .owner = .builtins, .name = "id", .func = id, .kind = .function },
     .{ .owner = .builtins, .name = "hash", .func = hash, .kind = .function },
+    .{ .owner = .native, .name = "hash_call", .func = hashCall, .kind = .function },
     .{ .owner = .builtins, .name = "callable", .func = callable, .kind = .function },
     .{ .owner = .builtins, .name = "getattr", .func = getattr, .kind = .function },
     .{ .owner = .builtins, .name = "setattr", .func = setattr, .kind = .function },
@@ -678,7 +679,29 @@ fn id(vm: *Vm, a: Args) Err!Value {
 fn hash(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "hash", 1, 1);
     if (try ops.hashOf(vm, a.at(0))) |h| return num.fromI64(vm, h);
-    return vm.preludeTail("_hash", &.{a.at(0)});
+    return vm.preludeTail("_hash_slow", &.{a.at(0)});
+}
+
+/// The prelude's `_hash(v)`: the hash `hashOf` computes, or a call of the class's `__hash__`
+/// when it is a Python function, in a `hash` frame that pushes the hash of its result, as
+/// `_hash_slow` computes it. Any other `__hash__` takes `_hash_slow`. Only prelude code calls
+/// it, through call instructions, which keep the frame's mode.
+fn hashCall(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "_hash", 1, 1);
+    const v = a.at(0);
+    if (try ops.hashOf(vm, v)) |h| return num.fromI64(vm, h);
+    const f = try object.lookupClass(vm, object.classOf(vm, v), vm.name(.__hash__)) orelse .none;
+    if (f.isRef() and vm.heap.kind(f.asRef()) == .function) {
+        const outcome = try call_mod.prepare(vm, f, .empty, &.{v}, .none);
+        if (outcome == .frame) {
+            vm.setFrameInt(outcome.frame, F.mode, @backingInt(vm_mod.Mode.hash));
+            vm.tail_frame = outcome.frame;
+            return error.TailCall;
+        }
+        assert(outcome == .value);
+        return vm.preludeTail("_hash_result", &.{outcome.value});
+    }
+    return vm.preludeTail("_hash_slow", &.{v});
 }
 
 fn callable(vm: *Vm, a: Args) Err!Value {

@@ -18,6 +18,7 @@ const text = @import("text.zig");
 const coll = @import("coll.zig");
 const imports = @import("imports.zig");
 const num_fast = @import("num_fast.zig");
+const num = @import("num.zig");
 const natives = @import("natives.zig");
 const seq_mod = @import("seq.zig");
 
@@ -212,6 +213,16 @@ pub const Mode = enum(u8) {
     /// A trace function that reports an event at one instruction: drop the result and
     /// continue at `arg`.
     jump,
+    /// The first dunder a binary operator or comparison calls, entered with no prelude frame
+    /// between. The caller keeps both operands on its stack. A result other than
+    /// NotImplemented replaces them, and NotImplemented resumes the protocol in the prelude's
+    /// `_binary` or `_compare` after the stage `arg` names (`ops.firstArg`). The operator
+    /// charges its own fuel and the method its instructions, with no helper's instructions
+    /// between, whether `quickDunder` or `exec` enters the frame.
+    first,
+    /// A `__hash__` call from the prelude's `_hash`: push the hash of the result. The call
+    /// charges one unit as a native and the method its instructions.
+    hash,
 };
 
 /// Code object fields.
@@ -543,6 +554,21 @@ pub const in_builtins = std.math.maxInt(u32);
 /// The static key cache's entries, a power of two.
 pub const static_key_len = 64;
 
+/// The class call sites `quickNew` remembers, a power of two.
+pub const new_site_len = 64;
+
+/// A class call site that `quickNew` ran: the class, which a quick call may instantiate with
+/// `object.__new__`, and its `__init__`, a Python function. An entry holds while its epoch
+/// equals `attr_epoch`, which class dict changes and collections advance, so a hit skips the
+/// class's lookups.
+pub const NewSite = struct {
+    epoch: u64 = 0,
+    code: u32 = 0,
+    pc: u32 = 0,
+    cls: u32 = 0,
+    init: Value = .empty,
+};
+
 /// The interned string of a key with static storage, such as a prelude helper's name, found
 /// by the key's address, and where the prelude dict holds that name, or `unknown_at`. An
 /// entry holds while its epoch equals `move_epoch`, since collections move both cells.
@@ -644,6 +670,9 @@ pub const Vm = struct {
     method_sites: [method_site_len]MethodSite = @splat(.{}),
     /// Interned static keys by address, which hold while their epoch equals `move_epoch`.
     static_keys: [static_key_len]StaticKey = @splat(.{}),
+    /// Class calls by code and program counter, which hold while their epoch equals
+    /// `attr_epoch`.
+    new_sites: [new_site_len]NewSite = @splat(.{}),
     move_epoch: u64 = 1,
     /// Force a collection before every Nth allocation retry, for the simulation.
     gc_stress: u32 = 0,
@@ -1100,9 +1129,11 @@ pub const Vm = struct {
             if (exit == stop_code and fuel <= floor) break;
             const w = word(r.bytes, r.pc);
             const op: Op = @fromBackingInt(@as(u8, @truncate(w)));
-            // The quick handler stays small, so the dunder entry runs here, where a handler
-            // that found no number left the instruction. It charges what the handler would.
-            if (exit == dunder_code and vm.quickDunderOf(&r, op, @truncate(w >> 32))) {
+            // The quick handlers stay small, so an operator's dunder entry, which a handler
+            // that found no number leaves, and the frame entries of `quickFrame` run here, out
+            // of line. Each charges what its handler would.
+            const framed = exit == dunder_code or (exit == slow_code and frames(op));
+            if (framed and @call(.never_inline, quickExit, .{ vm, &r, exit, w })) {
                 fuel -= costOf(op);
                 continue;
             }
@@ -1150,6 +1181,16 @@ pub const Vm = struct {
     /// Whether an instruction that `quick` declines may enter a Python class's method.
     fn dunders(op: Op) bool {
         return op == .binary_op or op == .inplace_op or op == .compare_op;
+    }
+
+    /// Run the instruction word `w` that left the threaded loop with `exit`: an operator's
+    /// dunder entry or one of `quickFrame`. Returns false and changes nothing otherwise.
+    fn quickExit(vm: *Vm, r: *Regs, exit: u8, w: u64) bool {
+        assert(exit == dunder_code or exit == slow_code);
+        const op: Op = @fromBackingInt(@as(u8, @truncate(w)));
+        const arg: u32 = @truncate(w >> 32);
+        if (exit == dunder_code) return vm.quickDunderOf(r, op, arg);
+        return vm.quickFrame(r, op, arg);
     }
 
     /// `quickDunder` for the instruction `op` with operand `arg` at the program counter.
@@ -1568,16 +1609,14 @@ pub const Vm = struct {
     /// `natives.call` charges, or 0 to leave the call to `exec`.
     fn quickNew(vm: *Vm, r: *Regs, base: u32, next: u32) u8 {
         const cls = refOf(r.vals[base]);
-        if (cls == vm.class(.type) or vm.cellHeader(cls).cls != vm.class(.type)) return 0;
-        const lay = object.layout(vm, cls);
-        if (object.layoutKind(vm, cls) != .instance or lay & abstract_class != 0) return 0;
-        const new0 = (object.lookupClass(vm, cls, vm.name(.__new__)) catch return 0) orelse return 0;
-        if (!new0.isRef()) return 0;
-        const new = if (vm.cellHeader(refOf(new0)).kind == .staticmethod) vm.cellValues(refOf(new0))[0] else new0;
-        if (!new.isRef() or vm.cellHeader(refOf(new)).kind != .native) return 0;
-        if (!natives.isObjectNew(@intCast(num_fast.smallOf(vm.cellValues(refOf(new))[0]) orelse return 0))) return 0;
-        const init = (object.lookupClass(vm, cls, vm.name(.__init__)) catch return 0) orelse return 0;
-        if (!init.isRef() or vm.cellHeader(refOf(init)).kind != .function) return 0;
+        const c = r.codeOff();
+        const site = vm.newSite(c, r.pc);
+        const hit = site.epoch == vm.attr_epoch and site.code == c and site.pc == r.pc;
+        const cached: ?Value = if (hit and site.cls == cls) site.init else null;
+        const init = cached orelse vm.newInit(cls, c, r.pc) orelse return 0;
+        assert(init.isRef());
+        // A class's own class changes without a class dict change, so a hit checks it again.
+        if (vm.cellHeader(cls).cls != vm.class(.type)) return 0;
         const saved_top = vm.heap.top;
         const instance = object.newInstance(vm, cls) catch return 0;
         r.vals[base] = instance;
@@ -1592,6 +1631,35 @@ pub const Vm = struct {
         return 2;
     }
 
+    fn newSite(vm: *Vm, c: u32, pc: u32) *NewSite {
+        const at = ((c *% 0x85EBCA77) ^ (pc *% 0xC2B2AE35)) >> 16 & (new_site_len - 1);
+        return &vm.new_sites[at];
+    }
+
+    /// The `__init__` of `cls` when `quickNew` may call the class: a plain class of `type`
+    /// with instance layout, `object.__new__` and a Python `__init__`. Remembers the class
+    /// for the call site at `pc`. The lookups run no Python, so the epoch read first holds.
+    fn newInit(vm: *Vm, cls: u32, c: u32, pc: u32) ?Value {
+        const epoch = vm.attr_epoch;
+        if (cls == vm.class(.type) or vm.cellHeader(cls).cls != vm.class(.type)) return null;
+        const lay = object.layout(vm, cls);
+        if (object.layoutKind(vm, cls) != .instance or lay & abstract_class != 0) return null;
+        const new0 = object.lookupClass(vm, cls, vm.name(.__new__)) catch return null;
+        const new1 = new0 orelse return null;
+        if (!new1.isRef()) return null;
+        const static = vm.cellHeader(refOf(new1)).kind == .staticmethod;
+        const new = if (static) vm.cellValues(refOf(new1))[0] else new1;
+        if (!new.isRef() or vm.cellHeader(refOf(new)).kind != .native) return null;
+        const index = num_fast.smallOf(vm.cellValues(refOf(new))[0]) orelse return null;
+        if (!natives.isObjectNew(@intCast(index))) return null;
+        const init0 = object.lookupClass(vm, cls, vm.name(.__init__)) catch return null;
+        const init = init0 orelse return null;
+        if (!init.isRef() or vm.cellHeader(refOf(init)).kind != .function) return null;
+        if (vm.attr_epoch != epoch) return init;
+        vm.newSite(c, pc).* = .{ .epoch = epoch, .code = c, .pc = pc, .cls = cls, .init = init };
+        return init;
+    }
+
     /// A quick call: the caller's stack drops to `base`, the callee takes `args`, which lie
     /// above `base` or outside the stack, and the caller resumes at `next`.
     const CallSite = struct { base: u32, next: u32, args: []const Value };
@@ -1599,7 +1667,7 @@ pub const Vm = struct {
     /// Enter function `func` with the arguments of `site`, which leaves the caller's stack at
     /// `site.base`, or return false and change nothing.
     fn quickEnter(vm: *Vm, r: *Regs, func: u32, site: CallSite) bool {
-        assert(site.base < r.s);
+        assert(site.base <= r.s);
         const args = site.args;
         const nargs: u32 = @intCast(args.len);
         const fv = vm.cellValues(func);
@@ -1646,8 +1714,8 @@ pub const Vm = struct {
 
     /// A binary operator, inplace operator or comparison on two instances of one Python
     /// class, entered as `ops.binaryFirst` and `ops.compareFirst` enter it when the method
-    /// they call first is a plain function: a frame of the prelude's `_binary_first` or
-    /// `_compare_first`, which calls the method. Returns false and changes nothing otherwise.
+    /// they call first is a plain function: the method's own frame in mode `first`, above the
+    /// operands it leaves on the stack. Returns false and changes nothing otherwise.
     fn quickDunder(vm: *Vm, r: *Regs, comptime op: Op, arg: u32, next: u32) bool {
         assert(op == .binary_op or op == .inplace_op or op == .compare_op);
         const a = r.vals[r.s - 2];
@@ -1656,34 +1724,29 @@ pub const Vm = struct {
         const cls = vm.cellHeader(refOf(a)).cls;
         if (vm.cellHeader(refOf(a)).kind != .instance or vm.cellHeader(refOf(b)).cls != cls) return false;
         if (object.isBuiltinClass(vm, cls)) return false;
-        var args: [8]Value = .{ .none, a, b, a, b, num_fast.makeSmall(arg).?, .false, .none };
-        const n: u32 = if (op == .compare_op) 7 else 8;
-        if (op == .compare_op) {
-            const o: code.CmpOp = @fromBackingInt(@as(u8, @intCast(arg)));
-            args[0] = vm.plainMethod(cls, vm.name(ops.cmp_names[@backingInt(o)][0])) orelse return false;
-            args[6] = comptime Value.small(2).?;
-        } else {
-            const o: code.BinOp = @fromBackingInt(@as(u8, @intCast(arg)));
-            const names = ops.bin_names[@backingInt(o)];
+        const o: u8 = @intCast(arg);
+        const f, const first = if (op == .compare_op) blk: {
+            const names = ops.cmp_names[o];
+            const f = vm.plainMethod(cls, vm.name(names[0])) orelse return false;
+            break :blk .{ f, ops.firstArg(true, o, false, 2) };
+        } else blk: {
+            const names = ops.bin_names[o];
             // An inplace method comes first, and a class without one takes stage 3 as well.
             const fi = if (op == .inplace_op) vm.classAttr(cls, names[2]) orelse return false else Value.none;
             if (fi != .none) {
                 if (!fi.isRef() or vm.cellHeader(refOf(fi)).kind != .function) return false;
-                args[0] = fi;
-                args[6] = .true;
-                args[7] = comptime Value.small(1).?;
-            } else {
-                const key = vm.staticName(names[0]) catch return false;
-                args[0] = vm.plainMethod(cls, key) orelse return false;
-                args[6] = .boolean(op == .inplace_op);
-                args[7] = comptime Value.small(3).?;
+                break :blk .{ fi, ops.firstArg(false, o, true, 1) };
             }
-        }
-        const helper_name = if (op == .compare_op) "_compare_first" else "_binary_first";
-        const helper = vm.preludeValue(helper_name) catch return false;
-        if (!helper.isRef() or vm.cellHeader(refOf(helper)).kind != .function) return false;
-        const site: CallSite = .{ .base = r.s - 2, .next = next, .args = args[0..n] };
-        return vm.quickEnter(r, refOf(helper), site);
+            const key = vm.staticName(names[0]) catch return false;
+            const f = vm.plainMethod(cls, key) orelse return false;
+            break :blk .{ f, ops.firstArg(false, o, op == .inplace_op, 3) };
+        };
+        const args = [2]Value{ a, b };
+        const site: CallSite = .{ .base = r.s, .next = next, .args = &args };
+        if (!vm.quickEnter(r, refOf(f), site)) return false;
+        r.vals[F.mode] = comptime Value.small(@backingInt(Mode.first)).?;
+        r.vals[F.arg] = Value.small(first).?;
+        return true;
     }
 
     /// The class attribute `name` of `cls`, `.none` when the class lacks it or holds None, as
@@ -1779,11 +1842,29 @@ pub const Vm = struct {
         const filled = lay.locals_base + args.len + defaults.len;
         assert(F.head <= lay.locals_base);
         assert(filled <= lay.stack_base);
-        @memset(v[F.head..lay.locals_base], .empty);
-        @memcpy(v[lay.locals_base..][0..args.len], args);
-        @memcpy(v[lay.locals_base + args.len ..][0..defaults.len], defaults);
-        @memset(v[filled..lay.stack_base], .empty);
+        fillEmpty(v[F.head..lay.locals_base]);
+        copyValues(v[lay.locals_base..][0..args.len], args);
+        copyValues(v[lay.locals_base + args.len ..][0..defaults.len], defaults);
+        fillEmpty(v[filled..lay.stack_base]);
         return at;
+    }
+
+    /// `@memcpy` of a few values, which a call makes for each frame, with the common lengths
+    /// copied inline instead of through the library routine.
+    inline fn copyValues(dst: []Value, src: []const Value) void {
+        assert(dst.len == src.len);
+        switch (src.len) {
+            inline 0...4 => |n| dst[0..n].* = src[0..n].*,
+            else => @memcpy(dst, src),
+        }
+    }
+
+    /// `@memset` of a few values to `empty`, as `copyValues` copies them.
+    inline fn fillEmpty(dst: []Value) void {
+        switch (dst.len) {
+            inline 0...4 => |n| dst[0..n].* = @splat(.empty),
+            else => @memset(dst, .empty),
+        }
     }
 
     /// The reference to the cell at `off`, as `Value.ref` builds it.
@@ -1811,13 +1892,12 @@ pub const Vm = struct {
         const frame = vm.roots.frame;
         const v = r.vals;
         if (v[F.gen] != .none) return false;
-        // An `__init__` frame returns its instance, and `deliver` raises for any value but
-        // None, so such a return takes the slow path.
-        const result = switch (v[F.mode]) {
-            comptime Value.small(@backingInt(Mode.call)).? => value,
-            comptime Value.small(@backingInt(Mode.init)).? => if (value == .none) v[F.extra] else return false,
-            else => return false,
-        };
+        // A plain call pushes its result, and other modes take `returnResult`.
+        var pop: u32 = 0;
+        const result = if (v[F.mode] == comptime Value.small(@backingInt(Mode.call)).?)
+            value
+        else
+            @call(.never_inline, returnResult, .{ vm, v, value, &pop }) orelse return false;
         const back = v[F.back];
         if (back == .none) return false;
         v[F.back] = .none;
@@ -1825,7 +1905,175 @@ pub const Vm = struct {
         vm.depth -= 1;
         vm.reclaimTop(frame, v);
         r.* = Regs.load(vm);
+        assert(r.s >= pop);
+        r.s -= pop;
         r.vals[r.s] = result;
+        r.s += 1;
+        return true;
+    }
+
+    /// The value a quick return of a frame in a mode other than `call` pushes, with the caller
+    /// values it replaces in `pop`, or null for the slow path. An `__init__` frame returns its
+    /// instance, and `deliver` raises for any value but None. A `first` frame's result
+    /// replaces the operands, and NotImplemented resumes the protocol in `deliver`. A `hash`
+    /// frame pushes the hash of a result that is its own hash.
+    fn returnResult(vm: *Vm, v: []const Value, value: Value, pop: *u32) ?Value {
+        assert(pop.* == 0);
+        assert(v[F.gen] == .none);
+        switch (v[F.mode]) {
+            comptime Value.small(@backingInt(Mode.init)).? => {
+                return if (value == .none) v[F.extra] else null;
+            },
+            comptime Value.small(@backingInt(Mode.first)).? => {
+                if (value == .not_implemented) return null;
+                pop.* = 2;
+                return value;
+            },
+            comptime Value.small(@backingInt(Mode.hash)).? => {
+                if (value.isSmall()) {
+                    const minus_one = comptime Value.small(-1).?;
+                    return if (value == minus_one) comptime Value.small(-2).? else value;
+                }
+                // An exact int that fits a machine word is its own hash, as `ops.hashResult`
+                // returns it.
+                if (!value.isRef() or vm.cellHeader(refOf(value)).kind != .bigint) return null;
+                if (vm.cellHeader(refOf(value)).cls != vm.class(.int)) return null;
+                if (num.toI64(vm, value) == null) return null;
+                return value;
+            },
+            else => return null,
+        }
+    }
+
+    /// Whether `quickFrame` may run an instruction that `quick` left to `exec`.
+    inline fn frames(op: Op) bool {
+        return op == .for_iter or op == .send or op == .yield_value or op == .load_attr;
+    }
+
+    /// Run a `for_iter` over a generator, a `send`, a `yield` or a property read that enters
+    /// or leaves a frame, as `exec` runs it, or return false and change nothing.
+    fn quickFrame(vm: *Vm, r: *Regs, op: Op, arg: u32) bool {
+        assert(vm.throw_into == .none);
+        assert(frames(op));
+        const next = r.pc + code.inst_size;
+        return switch (op) {
+            .for_iter => vm.quickForGen(r, arg, next),
+            .send => vm.quickSend(r, arg, next),
+            .yield_value => vm.quickYield(r, next),
+            .load_attr => vm.quickProperty(r, next),
+            else => unreachable,
+        };
+    }
+
+    /// A `load_attr` that its site found answered by a property: the getter's frame with
+    /// the object as its argument, as `object.getAttr` prepares it and charges the
+    /// instruction's second unit. Returns false and changes nothing otherwise.
+    fn quickProperty(vm: *Vm, r: *Regs, next: u32) bool {
+        const c = r.codeOff();
+        const e = vm.attrSite(c, r.pc);
+        if (e.epoch != vm.attr_epoch or e.code != c or e.pc != r.pc) return false;
+        if (e.where != .property) return false;
+        const obj = r.vals[r.s - 1];
+        if (!obj.isRef() or vm.depth >= max_depth) return false;
+        const hd = vm.cellHeader(refOf(obj));
+        if (hd.kind != .instance or hd.cls != e.cls) return false;
+        // The property's getter is read at each hit, since `property.__init__` may run again.
+        const fget = vm.cellValues(refOf(e.key))[0];
+        if (!fget.isRef() or vm.cellHeader(refOf(fget)).kind != .function) return false;
+        const args = [1]Value{obj};
+        return vm.quickEnter(r, refOf(fget), .{ .base = r.s - 1, .next = next, .args = &args });
+    }
+
+    /// A `for_iter` over an exact generator, resumed as `forIter` resumes it through
+    /// `ops.next`, which charges the instruction's second unit. Returns false and changes
+    /// nothing otherwise.
+    fn quickForGen(vm: *Vm, r: *Regs, target: u32, next: u32) bool {
+        const it = r.vals[r.s - 1];
+        if (!it.isRef() or vm.cellHeader(refOf(it)).kind != .generator) return false;
+        if (vm.cellHeader(refOf(it)).cls != vm.class(.generator)) return false;
+        const how: Resume = .{
+            .value = .none,
+            .mode = .iternext,
+            .target = target,
+            .pop = 0,
+            .next = next,
+        };
+        return vm.quickResume(r, refOf(it), how);
+    }
+
+    /// A `send` into a generator, as `call.send` resumes it. Returns false and changes
+    /// nothing otherwise.
+    fn quickSend(vm: *Vm, r: *Regs, target: u32, next: u32) bool {
+        const it = r.vals[r.s - 2];
+        if (!it.isRef() or vm.cellHeader(refOf(it)).kind != .generator) return false;
+        const value = r.vals[r.s - 1];
+        const how: Resume = .{
+            .value = value,
+            .mode = .send,
+            .target = target,
+            .pop = 1,
+            .next = next,
+        };
+        return vm.quickResume(r, refOf(it), how);
+    }
+
+    /// How a quick resume enters a generator: the value it sends, the mode and target of the
+    /// generator's frame, and the values the caller pops before it resumes at `next`.
+    const Resume = struct { value: Value, mode: Mode, target: u32, pop: u32, next: u32 };
+
+    /// Resume generator `g`, as `call.resumeGen` and `enter` do. A generator that is running
+    /// or closed, refuses the value, or suspended inside a block, whose exception state
+    /// `call.enterExcState` moves, takes the slow path. Returns false and changes nothing
+    /// then.
+    fn quickResume(vm: *Vm, r: *Regs, g: u32, how: Resume) bool {
+        assert(how.pop <= 1);
+        assert(vm.throw_into == .none);
+        const gv = vm.cellValues(g);
+        const state = gv[call_mod.G.state].asSmall();
+        if (state != call_mod.created and state != call_mod.suspended) return false;
+        if (state == call_mod.created and how.value != .none) return false;
+        const frame = refOf(gv[call_mod.G.frame]);
+        const fv = vm.cellValues(frame);
+        if (fv[F.bp] != comptime Value.small(0).?) return false;
+        r.s -= how.pop;
+        r.pc = how.next;
+        r.save(vm);
+        if (state != call_mod.created) {
+            const s: u32 = @intCast(fv[F.sp].asSmall());
+            fv[s] = how.value;
+            fv[F.sp] = Value.small(s + 1).?;
+        }
+        gv[call_mod.G.state] = comptime Value.small(call_mod.running).?;
+        fv[F.mode] = Value.small(@backingInt(how.mode)).?;
+        fv[F.arg] = Value.small(how.target).?;
+        fv[F.back] = makeRef(vm.roots.frame);
+        vm.roots.frame = frame;
+        vm.depth += 1;
+        r.* = Regs.load(vm);
+        return true;
+    }
+
+    /// A `yield` from a generator frame outside any block, as `call.yieldValue` suspends
+    /// it. Returns false and changes nothing otherwise.
+    fn quickYield(vm: *Vm, r: *Regs, next: u32) bool {
+        const v = r.vals;
+        const gen = v[F.gen];
+        const back = v[F.back];
+        if (gen == .none or back == .none) return false;
+        if (v[F.bp] != comptime Value.small(0).?) return false;
+        const frame = vm.roots.frame;
+        r.s -= 1;
+        const value = v[r.s];
+        r.pc = next;
+        r.save(vm);
+        vm.cellValues(refOf(gen))[call_mod.G.state] = comptime Value.small(call_mod.suspended).?;
+        // A resumed generator reports a new call and a new return to tracing.
+        vm.heap.header(frame).flags &= ~(heap_mod.traced_call | heap_mod.traced_ret);
+        v[F.back] = .none;
+        vm.roots.frame = refOf(back);
+        vm.depth -= 1;
+        r.* = Regs.load(vm);
+        r.vals[r.s] = value;
         r.s += 1;
         return true;
     }
@@ -2399,6 +2647,12 @@ pub const Vm = struct {
             .value => |v| vm.push1(pop, v, next),
             .none => vm.commit(pop, &.{}, next),
             .frame => |f| {
+                // An operator's `first` frame leaves its operands to the frame's return.
+                if (vm.frameInt(f, F.mode) == @backingInt(Mode.first)) {
+                    assert(pop == 2);
+                    vm.commit(0, &.{}, next);
+                    return vm.enter(f, .first, vm.frameInt(f, F.arg));
+                }
                 vm.commit(pop, &.{}, next);
                 vm.enter(f, vm.preparedMode(f), 0);
             },
@@ -2428,7 +2682,10 @@ pub const Vm = struct {
     /// keep theirs, and any other call pushes its result.
     pub fn preparedMode(vm: *Vm, f: u32) Mode {
         const mode: Mode = @fromBackingInt(@as(u8, @intCast(vm.frameInt(f, F.mode))));
-        return if (mode == .init or mode == .gen_call or mode == .import) mode else .call;
+        return switch (mode) {
+            .init, .gen_call, .import, .hash => mode,
+            else => .call,
+        };
     }
 
     /// Prepare a native's tail call as an outcome. Natives may chain a few.
@@ -2727,6 +2984,8 @@ pub const Vm = struct {
             if (coll.entries(vm, globals)[at * 3 + 1] != key) return;
             entry.at = at;
         } else {
+            // A deleted global that `coll.reusesTail` may restore leaves the count as it is.
+            if (coll.tailHolds(vm, globals, key)) return;
             const bat = try coll.dictIndex(vm, globals, vm.name(.__builtins__)) orelse return;
             const bd = builtinsDict(vm, coll.entries(vm, globals)[bat * 3 + 2]);
             if (bd == 0 or vm.heap.header(bd).cls != vm.class(.dict)) return;
@@ -2778,6 +3037,8 @@ pub const Vm = struct {
                 if (entries[e.at * 3 + 1] != e.key) return null;
                 return entries[e.at * 3 + 2];
             },
+            // A getter runs in its own frame, which `quickProperty` enters.
+            .property => return null,
         }
     }
 
@@ -2785,7 +3046,25 @@ pub const Vm = struct {
     /// answers it. The lookups allocate nothing, so the epoch read first still holds.
     fn rememberAttr(vm: *Vm, obj: Value, key: Value, c: u32, pc: u32) Err!void {
         const epoch = vm.attr_epoch;
-        const plain = try object.plainInstanceAttr(vm, obj, key) orelse return;
+        const plain = try object.plainInstanceAttr(vm, obj, key) orelse {
+            // A live property site keeps its class, so a site that reads several classes
+            // does not look each one up again.
+            const site = vm.attrSite(c, pc);
+            const live = site.epoch == epoch and site.code == c and site.pc == pc;
+            if (live and site.where == .property) return;
+            const prop = try object.plainProperty(vm, obj, key) orelse return;
+            if (vm.attr_epoch != epoch) return;
+            const cls = vm.cellHeader(refOf(obj)).cls;
+            site.* = .{
+                .epoch = epoch,
+                .code = c,
+                .pc = pc,
+                .key = prop,
+                .cls = cls,
+                .where = .property,
+            };
+            return;
+        };
         if (vm.attr_epoch != epoch) return;
         vm.attrSite(c, pc).* = .{
             .epoch = epoch,
@@ -2829,6 +3108,7 @@ pub const Vm = struct {
                 if (entries[e.at * 3 + 1] != e.key) return null;
                 return &entries[e.at * 3 + 2];
             },
+            .property => return null,
         }
     }
 
@@ -3451,6 +3731,7 @@ pub const Vm = struct {
             vm.done = .{ .status = if (mode == .report) vm.report_status else 0 };
             return;
         }
+        if (mode == .first or mode == .hash) return vm.deliverProtocol(frame, mode, value);
         const extra = vm.heap.field(frame, F.extra).*;
         const arg = vm.frameInt(frame, F.arg);
         vm.heap.field(frame, F.back).* = .none;
@@ -3472,8 +3753,42 @@ pub const Vm = struct {
             },
             .negate => vm.pushResult(.boolean(value != .true)),
             .jump => vm.setFrameInt(vm.roots.frame, F.pc, arg),
-            .top, .report => unreachable,
+            .top, .report, .first, .hash => unreachable,
         }
+    }
+
+    /// Pop a `first` or `hash` frame. Its result completes the operation, or a prelude
+    /// helper resumes it. The helper's frame exists before the pop, so a collection retries
+    /// the return whole.
+    fn deliverProtocol(vm: *Vm, frame: u32, mode: Mode, value: Value) Err!void {
+        assert(mode == .first or mode == .hash);
+        const back = vm.heap.field(frame, F.back).*;
+        assert(back != .none);
+        const caller = back.asRef();
+        const pop: u32 = if (mode == .first) 2 else 0;
+        var result = value;
+        var helper: u32 = 0;
+        if (mode == .first) {
+            if (value == .not_implemented) {
+                const s = vm.frameInt(caller, F.sp);
+                const cv = vm.frameValues(caller);
+                const arg = vm.frameInt(frame, F.arg);
+                helper = try ops.resumeFirst(vm, arg, cv[s - 2], cv[s - 1]);
+            }
+        } else if (try ops.hashResult(vm, value)) |hv| {
+            result = hv;
+        } else {
+            const outcome = try vm.preludeCall("_hash_result", &.{value});
+            assert(outcome == .frame);
+            helper = outcome.frame;
+        }
+        vm.heap.field(frame, F.back).* = .none;
+        vm.roots.frame = caller;
+        vm.depth -= 1;
+        vm.reclaim(frame);
+        vm.setFrameInt(caller, F.sp, vm.sp() - pop);
+        if (helper != 0) return vm.enter(helper, .call, 0);
+        vm.pushResult(result);
     }
 
     /// Return a popped frame's cell to the heap when it is the newest cell and nothing refers

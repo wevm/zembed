@@ -219,6 +219,23 @@ fn probeFree(table: []u32, hash_in: i64) u32 {
     return @intCast(i);
 }
 
+/// The slot a new key takes: the first free or deleted slot along its probe sequence, as
+/// CPython's `find_empty_slot` reuses dummies. A delete and insert of one key, as `del e`
+/// after `except ... as e` runs, then leave the chains no longer.
+fn probeInsert(table: []u32, hash_in: i64) u32 {
+    assert(table.len != 0);
+    assert(std.math.isPowerOfTwo(table.len));
+    const hash = fold(hash_in);
+    const mask: u64 = table.len - 1;
+    var perturb: u64 = @bitCast(hash);
+    var i: u64 = perturb & mask;
+    while (table[@intCast(i)] != 0 and table[@intCast(i)] != deleted) {
+        perturb >>= 5;
+        i = (i * 5 + perturb + 1) & mask;
+    }
+    return @intCast(i);
+}
+
 /// Find the entry for `key` with `hash`, or null. Keys compare natively.
 fn find(vm: *Vm, d: u32, key: Value, hash_in: i64) Err!?u32 {
     const hash = fold(hash_in);
@@ -335,9 +352,7 @@ pub fn dictDeleteHashed(vm: *Vm, d: u32, key: Value, hash_in: i64) Err!bool {
     const at = try find(vm, d, key, hash) orelse return false;
     const slot = slotOf(vm, d, at, hash);
     slots(vm, d)[slot] = deleted;
-    const e = entries(vm, d);
-    e[at * 3 + 1] = .empty;
-    e[at * 3 + 2] = .none;
+    clearEntry(vm, entries(vm, d), at);
     vm.heap.field(d, D.used).* = Value.small(dictLen(vm, d) - 1).?;
     return true;
 }
@@ -373,6 +388,7 @@ pub fn dictSetHashed(vm: *Vm, d: u32, key: Value, value: Value, hash_in: i64) Er
         entries(vm, d)[at * 3 + 2] = value;
         return;
     }
+    if (reusesTail(vm, d, key, value, hash)) return;
     var count = dictCount(vm, d);
     const cap: u32 = @intCast(entries(vm, d).len / 3);
     if (count == cap) {
@@ -383,10 +399,48 @@ pub fn dictSetHashed(vm: *Vm, d: u32, key: Value, value: Value, hash_in: i64) Er
     e[count * 3] = Value.small(hash).?;
     e[count * 3 + 1] = key;
     e[count * 3 + 2] = value;
-    const slot = probeFree(slots(vm, d), hash);
+    const slot = probeInsert(slots(vm, d), hash);
     slots(vm, d)[slot] = count + 1;
     vm.heap.field(d, D.count).* = Value.small(count + 1).?;
     vm.heap.field(d, D.used).* = Value.small(dictLen(vm, d) + 1).?;
+}
+
+/// Store `key`, absent from the dict, in the last entry when a delete of the same string left
+/// it, as `del e` after `except ... as e` and the next `e` do. The entry keeps its number,
+/// so the entries array does not fill and caches of the other entries hold. The count stays,
+/// which `Vm.cachedBuiltin` reads as no new key: the key returns to its old entry, and
+/// `Vm.rememberGlobal` records no builtin that such an entry names.
+fn reusesTail(vm: *Vm, d: u32, key: Value, value: Value, hash: i64) bool {
+    const count = dictCount(vm, d);
+    if (count == 0 or !text.isExactStr(vm, key)) return false;
+    const e = entries(vm, d);
+    const t = (count - 1) * 3;
+    if (e[t + 1] != .empty or e[t + 2] != key or e[t].asSmall() != hash) return false;
+    e[t + 1] = key;
+    e[t + 2] = value;
+    const slot = probeInsert(slots(vm, d), hash);
+    slots(vm, d)[slot] = count;
+    vm.heap.field(d, D.used).* = Value.small(dictLen(vm, d) + 1).?;
+    assert(dictLen(vm, d) <= count);
+    return true;
+}
+
+/// Whether the last entry is a deleted `key` that `reusesTail` may restore.
+pub fn tailHolds(vm: *const Vm, d: u32, key: Value) bool {
+    const count = dictCount(vm, d);
+    if (count == 0) return false;
+    const e = entries(vm, d);
+    return e[(count - 1) * 3 + 1] == .empty and e[(count - 1) * 3 + 2] == key;
+}
+
+/// Clears the deleted entry `at`. An exact string key stays in its value field, so
+/// `reusesTail` can restore the entry. Strings have no finalizers, and other keys go at
+/// once, as CPython drops them.
+fn clearEntry(vm: *const Vm, e: []Value, at: u32) void {
+    const key = e[at * 3 + 1];
+    assert(key != .empty);
+    e[at * 3 + 1] = .empty;
+    e[at * 3 + 2] = if (text.isExactStr(vm, key)) key else .none;
 }
 
 pub fn dictSet(vm: *Vm, d: u32, key: Value, value: Value) Err!void {
@@ -401,9 +455,7 @@ pub fn dictDelete(vm: *Vm, d: u32, key: Value) Err!bool {
     const at = try find(vm, d, key, hash) orelse return false;
     const slot = slotOf(vm, d, at, hash);
     slots(vm, d)[slot] = deleted;
-    const e = entries(vm, d);
-    e[at * 3 + 1] = .empty;
-    e[at * 3 + 2] = .none;
+    clearEntry(vm, entries(vm, d), at);
     vm.heap.field(d, D.used).* = Value.small(dictLen(vm, d) - 1).?;
     return true;
 }

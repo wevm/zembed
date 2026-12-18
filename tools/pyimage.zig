@@ -36,7 +36,7 @@ const skipped = [_][]const u8{
     "heap",      "marks",      "gpa",          "files",       "tools",        "host",
     "stdin",     "cwd",        "argv",         "env",         "stdout",       "stderr",
     "ucd_table", "attr_cache", "global_cache", "attr_sites",  "method_sites", "extra_roots",
-    "path_buf",  "repr_stack", "final_queue",  "trace_event", "static_keys",
+    "path_buf",  "repr_stack", "final_queue",  "trace_event", "static_keys",  "new_sites",
 };
 
 pub fn main(init: std.process.Init) !void {

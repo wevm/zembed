@@ -559,7 +559,8 @@ pub const Plain = struct {
 };
 
 /// Where a plain attribute lives: an instance dict entry, an inline value, or a slot cell.
-pub const Where = enum(u8) { dict, values, slot };
+/// A `property` site records a class's property, whose getter a read calls.
+pub const Where = enum(u8) { dict, values, slot, property };
 
 /// The inline value or slot cell that holds `obj.key`, or null to look in the dict.
 fn plainCell(vm: *Vm, obj: Value, key: Value, attr: ?Value) ?Plain {
@@ -594,6 +595,24 @@ pub fn plainInstanceAttr(vm: *Vm, obj: Value, key: Value) Err!?Plain {
     const at = try coll.dictIndex(vm, d, key) orelse return null;
     if (coll.entries(vm, d)[at * 3 + 1] != key) return null;
     return .{ .cls = cls, .at = at };
+}
+
+/// The property that answers `obj.key` by calling its getter, a Python function, as
+/// `getAttr` reaches it through `lookupAttr` and `bind`: an instance of a Python class with
+/// no Python `__getattribute__` or `__getattr__`. Null otherwise. The answer depends on the
+/// class alone, since a data descriptor wins over the instance dict, and holds while
+/// `vm.attr_epoch` stands.
+pub fn plainProperty(vm: *Vm, obj: Value, key: Value) Err!?Value {
+    if (!obj.isRef() or vm.heap.kind(obj.asRef()) != .instance) return null;
+    const cls = classOf(vm, obj);
+    if (isBuiltinClass(vm, cls)) return null;
+    const ga = try lookupClass(vm, cls, vm.name(.__getattribute__));
+    if (ga) |g| if (!isKind(vm, g, .native)) return null;
+    if (try lookupClass(vm, cls, vm.name(.__getattr__)) != null) return null;
+    const attr = try lookupClass(vm, cls, key) orelse return null;
+    if (!isKind(vm, attr, .property)) return null;
+    if (!isKind(vm, vm.heap.field(attr.asRef(), 0).*, .function)) return null;
+    return attr;
 }
 
 /// Where `obj.key = value` lands when attribute assignment writes an existing entry of the

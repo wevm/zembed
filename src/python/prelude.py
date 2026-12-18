@@ -457,11 +457,16 @@ def _str_slow(cls, x):
     return str.__new__(cls, r)
 
 
-def _hash(v):
+def _hash_slow(v):
+    # `_hash` (`_native.hash_call`) calls a Python `__hash__` itself and leaves the rest here.
     f = _lookup(type(v), "__hash__", _MISSING)
     if f is None or f is _MISSING:
         raise TypeError("unhashable type: '%s'" % _tname(v))
     r = f(v) if type(f) is _function_type else _call_dunder(f, v)
+    return _hash_result(r)
+
+
+def _hash_result(r):
     h = _native.hash_int(r)
     if h is not None:
         return h
@@ -2921,6 +2926,7 @@ def _sys_exception():
 _B = _native.builtins
 sys = _native.sys
 _lookup = _native.lookup
+_hash = _native.hash_call
 _MISSING = object()
 len = len
 repr = repr

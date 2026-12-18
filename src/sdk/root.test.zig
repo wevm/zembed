@@ -839,6 +839,63 @@ test "py: set operators compare keys through their __eq__" {
     , 0, "2 1 1 1 2\nTrue True False 1\n", "");
 }
 
+test "py: operators, hashes, properties and generators enter Python frames directly" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Each dunder runs in its own frame with no prelude frame between. NotImplemented
+    // resumes the protocol, a hash result converts as `slot_tp_hash` converts it, a property
+    // getter and a generator resume run without `exec`, and a deleted global shadows its
+    // builtin again when restored. CPython 3.14 printed each line.
+    try expectPython(box.py,
+        \\class V:
+        \\    def __init__(s, v): s.v = v
+        \\    def __add__(s, o): return NotImplemented if s.v < 0 else V(s.v + o.v)
+        \\    def __iadd__(s, o): return NotImplemented if o.v == 9 else V(s.v - o.v)
+        \\    def __radd__(s, o): return 'radd'
+        \\    def __eq__(s, o): return NotImplemented if s.v == 7 else s.v == o.v
+        \\    def __hash__(s): return {0: -1, 1: 2**64, 2: True}.get(s.v, s.v)
+        \\    @property
+        \\    def twice(s): return s.v * 2
+        \\class W(V):
+        \\    def __radd__(s, o): return 'W.radd'
+        \\a = V(5); a += V(9); b = V(5); b += V(2)
+        \\print((V(1) + V(2)).v, V(1) + W(2), a.v, b.v, V(7) == V(7), V(7) != V(7), V(3).twice)
+        \\print([hash(V(i)) for i in range(4)], len({V(0), V(0), V(1), V(2), V(2)}))
+        \\for r in (None, 1.5):
+        \\    V.__hash__ = lambda s, r=r: r
+        \\    try: hash(V(4))
+        \\    except TypeError as e: print(e)
+        \\try: V(-1) + V(1)
+        \\except TypeError as e: print(e)
+        \\def gen(n):
+        \\    for i in range(n):
+        \\        x = yield i
+        \\        if x: yield -x
+        \\def chain():
+        \\    r = yield from gen(3)
+        \\    return r
+        \\g = chain()
+        \\print(next(g), g.send(10), list(g), sum(x for x in gen(5) if x & 1))
+        \\len = lambda x: 'own'
+        \\for i in range(3):
+        \\    t = len([1])
+        \\    del len
+        \\    print(t, len([1, 2]))
+        \\    len = lambda x: 'own'
+    , 0,
+        \\3 W.radd 14 3 False True 6
+        \\[-2, 8, 1, 3] 3
+        \\__hash__ method should return an integer
+        \\__hash__ method should return an integer
+        \\unsupported operand type(s) for +: 'V' and 'V'
+        \\0 -10 [1, 2] 4
+        \\own 2
+        \\own 2
+        \\own 2
+        \\
+    , "");
+}
+
 test "py: inline attributes keep their order when an instance takes a dict" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
