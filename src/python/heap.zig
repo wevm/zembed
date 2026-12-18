@@ -279,6 +279,12 @@ pub const Heap = struct {
     full_due: bool = false,
     /// The last collection was a minor one.
     minor: bool = false,
+    /// Frames that returned with cells above them, so `top` could not drop below them, kept
+    /// by size for the next frame of that size. Nothing refers to them, and a collection,
+    /// which frees them, empties the table.
+    frames: [frame_slots]u32 = @splat(0),
+
+    pub const frame_slots = 16;
 
     /// The cell's identity, assigned on first use.
     pub fn identity(h: *Heap, offset: u32) u32 {
@@ -358,6 +364,7 @@ pub const Heap = struct {
         assert(kind_ == .frame);
         assert(count <= (std.math.maxInt(u32) - 64) / 8);
         const rounded: u32 = @sizeOf(Header) + count * 8;
+        if (h.takeFrame(rounded, cls)) |offset| return offset;
         if (h.top > h.limit or rounded > h.limit - h.top) {
             h.wanted = rounded;
             return error.NeedGc;
@@ -366,6 +373,28 @@ pub const Heap = struct {
         h.top += rounded;
         h.header(offset).* = .{ .kind = kind_, .mark = 0, .flags = 0, .size = rounded, .cls = cls, .forward = 0, .id = 0, .link = 0 };
         assert(h.top <= h.bytes.len);
+        return offset;
+    }
+
+    /// Keeps the frame at `offset`, which returned and which nothing refers to, for the next
+    /// frame of its size. It lies below `top`, so no later drop of `top` passes it.
+    pub fn keepFrame(h: *Heap, offset: u32) void {
+        const hd = h.header(offset);
+        assert(hd.kind == .frame);
+        assert(offset + hd.size < h.top);
+        h.frames[(hd.size >> 3) % frame_slots] = offset;
+    }
+
+    /// A kept frame of `size` bytes with its header reset as `allocUninit` sets it, or null.
+    pub inline fn takeFrame(h: *Heap, size: u32, cls: u32) ?u32 {
+        const slot = &h.frames[(size >> 3) % frame_slots];
+        const offset = slot.*;
+        if (offset == 0) return null;
+        const hd = h.header(offset);
+        assert(hd.kind == .frame);
+        if (hd.size != size) return null;
+        slot.* = 0;
+        hd.* = .{ .kind = .frame, .mark = 0, .flags = 0, .size = size, .cls = cls, .forward = 0, .id = 0, .link = 0 };
         return offset;
     }
 

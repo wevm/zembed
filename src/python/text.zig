@@ -17,23 +17,26 @@ const Err = vm_mod.Err;
 const Outcome = Vm.Outcome;
 const Args = call_mod.Args;
 
-/// The string cell of a `str` or of an instance of a subclass.
-pub fn cellOf(vm: *const Vm, v: Value) ?u32 {
-    if (!v.isRef()) return null;
+/// The string cell of a `str` or of an instance of a subclass, or 0 for any other value.
+/// Offset 0 holds no cell, and a plain integer returns without a stack round trip, which an
+/// optional result costs in a hot caller.
+pub fn cellOf(vm: *const Vm, v: Value) u32 {
+    if (!v.isRef()) return 0;
     const off = v.asRef();
+    assert(off != 0);
     return switch (vm.heap.kind(off)) {
         .str => off,
         .boxed => {
             const inner = vm.heap.field(off, 0).*;
             if (inner.isRef() and vm.heap.kind(inner.asRef()) == .str) return inner.asRef();
-            return null;
+            return 0;
         },
-        else => null,
+        else => 0,
     };
 }
 
 pub fn isStr(vm: *const Vm, v: Value) bool {
-    return cellOf(vm, v) != null;
+    return cellOf(vm, v) != 0;
 }
 
 /// True for a `str` itself, not a subclass.
@@ -43,13 +46,15 @@ pub fn isExactStr(vm: *const Vm, v: Value) bool {
 
 /// The UTF-8 bytes of a string. They move at the next collection.
 pub fn slice(vm: *const Vm, v: Value) []const u8 {
-    const off = cellOf(vm, v) orelse return "";
+    const off = cellOf(vm, v);
+    if (off == 0) return "";
     return vm.heap.text(off);
 }
 
 /// The count of code points.
 pub fn len(vm: *const Vm, v: Value) u32 {
-    const off = cellOf(vm, v).?;
+    const off = cellOf(vm, v);
+    assert(off != 0);
     return vm.heap.str(off).chars;
 }
 
@@ -225,7 +230,7 @@ pub fn join(vm: *Vm, items: []const Value) Err!Value {
     var total: usize = 0;
     var chars: usize = 0;
     for (items) |it| {
-        const st = vm.heap.str(cellOf(vm, it).?);
+        const st = vm.heap.str(cellOf(vm, it));
         total += st.len;
         chars += st.chars;
     }
@@ -235,7 +240,7 @@ pub fn join(vm: *Vm, items: []const Value) Err!Value {
     const out = vm.heap.text(cell);
     var at: usize = 0;
     for (items) |it| {
-        const b = vm.heap.text(cellOf(vm, it).?);
+        const b = vm.heap.text(cellOf(vm, it));
         @memcpy(out[at .. at + b.len], b);
         at += b.len;
     }

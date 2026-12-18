@@ -271,17 +271,28 @@ pub fn sliceIndices(vm: *Vm, slice_off: u32, n: usize) Err!Range {
     const f = vm.heap.values(slice_off);
     const step = try sliceBound(vm, f[2]) orelse 1;
     if (step == 0) return vm.raiseMsg(.ValueError, "slice step cannot be zero");
+    const start = try sliceBound(vm, f[0]);
+    const stop = try sliceBound(vm, f[1]);
+    return adjustIndices(start, stop, step, n);
+}
+
+/// The indices of a slice with bounds `start` and `stop`, null for None, and a step that is
+/// not zero, over `n` items. Each bound lies within half the i64 range, as `sliceBound`
+/// clamps it, so no sum overflows.
+pub fn adjustIndices(start_bound: ?i64, stop_bound: ?i64, step: i64, n: usize) Range {
+    assert(step != 0);
+    assert(n <= std.math.maxInt(i64));
     const length: i64 = @intCast(n);
     var start: i64 = undefined;
     var stop: i64 = undefined;
-    if (try sliceBound(vm, f[0])) |s| {
+    if (start_bound) |s| {
         start = s;
         if (start < 0) {
             start += length;
             if (start < 0) start = if (step < 0) -1 else 0;
         } else if (start >= length) start = if (step < 0) length - 1 else length;
     } else start = if (step < 0) length - 1 else 0;
-    if (try sliceBound(vm, f[1])) |s| {
+    if (stop_bound) |s| {
         stop = s;
         if (stop < 0) {
             stop += length;

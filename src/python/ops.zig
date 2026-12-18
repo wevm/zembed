@@ -435,7 +435,7 @@ fn callSpecial(vm: *Vm, o: Value, name: vm_mod.Name, args: []const Value) Err!?O
 
 /// The special methods of each binary operator in `BinOp` order, as the prelude's `_BIN`
 /// names them: the method, the reflected method and the inplace method.
-const bin_names = [_][3][]const u8{
+pub const bin_names = [_][3][]const u8{
     .{ "__add__", "__radd__", "__iadd__" },
     .{ "__sub__", "__rsub__", "__isub__" },
     .{ "__mul__", "__rmul__", "__imul__" },
@@ -472,14 +472,14 @@ fn binaryFirst(vm: *Vm, op: BinOp, a: Value, b: Value, inplace: bool) Err!?Outco
     const ta = object.classOf(vm, a);
     const tb = object.classOf(vm, b);
     if (inplace) {
-        const fi = try object.lookupClass(vm, ta, try text.intern(vm, names[2]));
+        const fi = try object.lookupClass(vm, ta, try vm.staticName(names[2]));
         const rest = [_]Value{ a, b, Value.small(@backingInt(op)).?, .true, Value.small(1).? };
         if (usable(fi)) |f| return firstCall(vm, "_binary_first", .{ f, a, b }, &rest);
     }
-    const fa = try object.lookupClass(vm, ta, try text.intern(vm, names[0]));
+    const fa = try object.lookupClass(vm, ta, try vm.staticName(names[0]));
     var fb: ?Value = null;
     if (tb != ta) {
-        const rname = try text.intern(vm, names[1]);
+        const rname = try vm.staticName(names[1]);
         fb = try object.lookupClass(vm, tb, rname);
         if (fb) |x| if (try object.lookupClass(vm, ta, rname)) |y| if (x == y) {
             fb = null;
@@ -1030,7 +1030,7 @@ pub fn compare(vm: *Vm, op: CmpOp, a: Value, b: Value) Err!Outcome {
 
 /// The special methods of each comparison in `CmpOp` order and their reflections, as the
 /// prelude's `_CMP` names them.
-const cmp_names = [_][2]vm_mod.Name{
+pub const cmp_names = [_][2]vm_mod.Name{
     .{ .__lt__, .__gt__ },
     .{ .__le__, .__ge__ },
     .{ .__eq__, .__eq__ },

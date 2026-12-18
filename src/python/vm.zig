@@ -19,6 +19,7 @@ const coll = @import("coll.zig");
 const imports = @import("imports.zig");
 const num_fast = @import("num_fast.zig");
 const natives = @import("natives.zig");
+const seq_mod = @import("seq.zig");
 
 pub const Value = heap_mod.Value;
 pub const Heap = heap_mod.Heap;
@@ -534,6 +535,23 @@ pub const GlobalEntry = struct {
 
 pub const in_builtins = std.math.maxInt(u32);
 
+/// The static key cache's entries, a power of two.
+pub const static_key_len = 64;
+
+/// The interned string of a key with static storage, such as a prelude helper's name, found
+/// by the key's address, and where the prelude dict holds that name, or `unknown_at`. An
+/// entry holds while its epoch equals `move_epoch`, since collections move both cells.
+pub const StaticKey = struct {
+    epoch: u64 = 0,
+    ptr: u64 = 0,
+    len: u32 = 0,
+    name: Value = .empty,
+    entries: u32 = 0,
+    at: u32 = unknown_at,
+
+    pub const unknown_at = std.math.maxInt(u32);
+};
+
 pub const attr_site_len = 512;
 
 /// Where a `load_attr` or `store_attr` instruction last found an instance attribute: the
@@ -619,6 +637,8 @@ pub const Vm = struct {
     /// Method loads by code and program counter, which hold while their epoch equals
     /// `attr_epoch`.
     method_sites: [method_site_len]MethodSite = @splat(.{}),
+    /// Interned static keys by address, which hold while their epoch equals `move_epoch`.
+    static_keys: [static_key_len]StaticKey = @splat(.{}),
     move_epoch: u64 = 1,
     /// Force a collection before every Nth allocation retry, for the simulation.
     gc_stress: u32 = 0,
@@ -858,7 +878,11 @@ pub const Vm = struct {
 
     /// Enter a call of `function()` that drops its result, and report whether it started.
     fn interrupt(vm: *Vm, function: Value) bool {
-        const outcome = call_mod.prepare(vm, function, .empty, &.{}, .none) catch return false;
+        const outcome = call_mod.prepare(vm, function, .empty, &.{}, .none) catch {
+            // A tail call that never runs leaves no frame for a later one to enter.
+            vm.tail_frame = 0;
+            return false;
+        };
         switch (outcome) {
             .frame => |f| vm.enter(f, .discard, 0),
             else => {},
@@ -1055,9 +1079,12 @@ pub const Vm = struct {
                     if (comptime o >= op_count) unreachable;
                     const op: Op = comptime @fromBackingInt(o);
                     if (comptime !hasQuick(op)) break :sw slow_code;
-                    const charged = vm.quick(op, &r, arg);
-                    if (charged == 0) break :sw slow_code;
-                    assert(charged <= max_cost);
+                    // An instruction fused with the next runs both only when the fuel covers
+                    // both, so the slice ends where it ends when each runs alone.
+                    const room = if (comptime fuses(op)) fuel > fast_floor + max_fused - 1 else false;
+                    const charged = vm.quick(op, &r, arg, room);
+                    if (charged == 0) break :sw if (comptime dunders(op)) dunder_code else slow_code;
+                    assert(charged <= max_fused);
                     fuel -= charged;
                     if (comptime threaded) continue :sw fetch(&r, fuel, fast_floor, &arg);
                     break :sw next_code;
@@ -1067,6 +1094,12 @@ pub const Vm = struct {
             if (exit == stop_code and fuel <= floor) break;
             const w = word(r.bytes, r.pc);
             const op: Op = @fromBackingInt(@as(u8, @truncate(w)));
+            // The quick handler stays small, so the dunder entry runs here, where a handler
+            // that found no number left the instruction. It charges what the handler would.
+            if (exit == dunder_code and vm.quickDunderOf(&r, op, @truncate(w >> 32))) {
+                fuel -= costOf(op);
+                continue;
+            }
             const frame = vm.roots.frame;
             r.save(vm);
             vm.fuel = fuel - 1;
@@ -1094,6 +1127,25 @@ pub const Vm = struct {
     /// The quick instruction finished and the loop dispatches the next from its top, as
     /// WebAssembly builds do instead of threading.
     const next_code: u8 = 0xFD;
+    /// A binary operator or comparison found no numbers, so `quickDunderOf` tries it next.
+    const dunder_code: u8 = 0xFC;
+
+    /// Whether an instruction that `quick` declines may enter a Python class's method.
+    fn dunders(op: Op) bool {
+        return op == .binary_op or op == .inplace_op or op == .compare_op;
+    }
+
+    /// `quickDunder` for the instruction `op` with operand `arg` at the program counter.
+    fn quickDunderOf(vm: *Vm, r: *Regs, op: Op, arg: u32) bool {
+        assert(dunders(op));
+        const next = r.pc + code.inst_size;
+        return switch (op) {
+            .binary_op => vm.quickDunder(r, .binary_op, arg, next),
+            .inplace_op => vm.quickDunder(r, .inplace_op, arg, next),
+            .compare_op => vm.quickDunder(r, .compare_op, arg, next),
+            else => unreachable,
+        };
+    }
 
     /// Whether each handler dispatches the next instruction itself. Threading suits native
     /// branch predictors, while in WebAssembly every dispatch site is a 256-entry `br_table`,
@@ -1106,7 +1158,7 @@ pub const Vm = struct {
     const op_count = @typeInfo(Op).@"enum".field_names.len;
 
     comptime {
-        assert(op_count < next_code);
+        assert(op_count < dunder_code);
     }
 
     /// The instruction word at `pc`.
@@ -1144,7 +1196,7 @@ pub const Vm = struct {
     /// Whether `quick` handles some cases of the instruction.
     fn hasQuick(op: Op) bool {
         return switch (op) {
-            .nop, .pop_top, .copy, .swap, .load_const, .load_fast, .store_fast, .load_deref, .store_deref, .jump, .store_attr, .load_attr, .load_name, .store_name, .store_global, .load_global, .pop_jump_if_false, .pop_jump_if_true, .pop_jump_if_none, .pop_jump_if_not_none, .is_op, .binary_op, .inplace_op, .compare_op, .unary_op, .binary_subscr, .store_subscr, .for_iter, .call, .call_method, .return_value, .return_const, .load_method => true,
+            .nop, .pop_top, .copy, .swap, .load_const, .load_fast, .store_fast, .load_deref, .store_deref, .jump, .store_attr, .load_attr, .load_name, .store_name, .store_global, .load_global, .pop_jump_if_false, .pop_jump_if_true, .pop_jump_if_none, .pop_jump_if_not_none, .is_op, .binary_op, .inplace_op, .compare_op, .unary_op, .binary_subscr, .store_subscr, .build_slice, .for_iter, .call, .call_method, .return_value, .return_const, .load_method => true,
             else => false,
         };
     }
@@ -1152,13 +1204,14 @@ pub const Vm = struct {
     /// Run one instruction that `hasQuick` names and return the fuel it charges, or return 0
     /// and change nothing, which leaves it to `exec`. A call and a return move the registers
     /// to the other frame.
-    inline fn quick(vm: *Vm, comptime op: Op, r: *Regs, arg: u32) u8 {
+    inline fn quick(vm: *Vm, comptime op: Op, r: *Regs, arg: u32, room: bool) u8 {
         const next = r.pc + code.inst_size;
         const cost: u8 = comptime @intCast(costOf(op));
         switch (op) {
             .call, .call_method => return vm.quickCall(r, arg, op == .call_method, next),
             .return_value => return if (vm.quickReturn(r, r.vals[r.s - 1])) cost else 0,
             .return_const => return if (vm.quickReturn(r, r.consts[arg])) cost else 0,
+            .build_slice => return if (room) vm.quickSlice(r, arg) else 0,
             .load_method => {
                 const charged = @call(hot_call, quickMethod, .{ vm, r });
                 if (charged != 0) r.pc = next;
@@ -1321,6 +1374,148 @@ pub const Vm = struct {
         return @intCast(at);
     }
 
+    /// The fuel of a `build_slice` that `quickSlice` runs with the subscript after it: one
+    /// unit for the slice, and two for the subscript, as `exec` and `ops` charge them.
+    const fused_slice_cost: u8 = 3;
+
+    /// The most fuel a quick instruction and one it fuses with charge together.
+    const max_fused: u64 = @max(max_cost, fused_slice_cost);
+
+    /// Whether `quick` may run the instruction together with the next one.
+    fn fuses(op: Op) bool {
+        return op == .build_slice;
+    }
+
+    /// A `build_slice` whose next instruction reads a slice of an exact list or tuple, or
+    /// assigns an exact list or tuple to a slice of an exact list, run as both instructions
+    /// with no slice object. Returns the fuel charged, or 0 to leave both to `exec`, which
+    /// also takes bounds other than small ints and None, a zero step, aliasing and growth.
+    fn quickSlice(vm: *Vm, r: *Regs, argc: u32) u8 {
+        assert(argc == 2 or argc == 3);
+        const after = r.pc + code.inst_size;
+        if (after + code.inst_size > r.bytes.len) return 0;
+        const next_op = r.bytes[after];
+        const parts = r.vals[r.s - argc .. r.s];
+        const bounds = quickBounds(parts) orelse return 0;
+        if (next_op == @backingInt(Op.binary_subscr)) {
+            const out = vm.quickSliceGet(r.vals[r.s - argc - 1], bounds) orelse return 0;
+            r.s -= argc;
+            r.vals[r.s - 1] = out;
+        } else if (next_op == @backingInt(Op.store_subscr)) {
+            const target = r.vals[r.s - argc - 1];
+            if (!vm.quickSliceSet(target, r.vals[r.s - argc - 2], bounds)) return 0;
+            r.s -= argc + 2;
+        } else return 0;
+        r.pc = after + code.inst_size;
+        return fused_slice_cost;
+    }
+
+    /// The bounds of a slice whose start, stop and step are small ints or None.
+    const SliceBounds = struct { start: ?i64, stop: ?i64, step: i64 };
+
+    /// The bounds `parts` hold, or null when one is neither a small int nor None, or the step
+    /// is 0. A small int lies within the range `seq.sliceBound` clamps to, so it needs no clamp.
+    fn quickBounds(parts: []const Value) ?SliceBounds {
+        assert(parts.len >= 2);
+        assert(parts.len <= 3);
+        var out: [3]?i64 = .{ null, null, null };
+        for (parts, 0..) |p, i| {
+            if (p == .none) continue;
+            if (!p.isSmall()) return null;
+            out[i] = p.asSmall();
+        }
+        const by = out[2] orelse 1;
+        if (by == 0) return null;
+        return .{ .start = out[0], .stop = out[1], .step = by };
+    }
+
+    /// `o[slice]` for an exact list or tuple, as `seq.nativeGetItem` builds it, or null for
+    /// another receiver or a heap that needs a collection.
+    fn quickSliceGet(vm: *Vm, o: Value, b: SliceBounds) ?Value {
+        if (!o.isRef()) return null;
+        const off = refOf(o);
+        const cls = vm.cellHeader(off).cls;
+        const is_list = cls == vm.class(.list);
+        if (!is_list and cls != vm.class(.tuple)) return null;
+        const src = if (is_list) vm.listValues(off) else vm.tupleValues(off);
+        const range = seq_mod.adjustIndices(b.start, b.stop, b.step, src.len);
+        const n: u32 = @intCast(range.len);
+        if (!is_list) {
+            // A whole exact tuple is itself, and an empty one is shared, as the slow path has it.
+            if (range.step == 1 and range.len == src.len) return o;
+            if (n == 0) return null;
+        }
+        const saved_top = vm.heap.top;
+        const kind: heap_mod.Kind = if (is_list) .array else .tuple;
+        // A list's array takes the room `seq.sliceSeq` reserves, so a later append fits as
+        // it fits there.
+        const capacity = if (is_list) coll.grownCapacity(n) else n;
+        if (capacity < n) return null;
+        const items: Value = if (n == 0) .none else blk: {
+            const a = vm.heap.allocValues(kind, if (is_list) 0 else cls, capacity, .none) catch return null;
+            break :blk makeRef(a);
+        };
+        if (n != 0) {
+            const dst = vm.cellValues(refOf(items));
+            var at = range.start;
+            for (dst[0..n]) |*d| {
+                d.* = src[@intCast(at)];
+                at += range.step;
+            }
+        }
+        if (!is_list) return items;
+        const l = vm.heap.allocValues(.list, cls, 2, .none) catch {
+            vm.heap.top = saved_top;
+            return null;
+        };
+        const lv = vm.cellValues(l);
+        lv[coll.L.len] = num_fast.makeSmall(n).?;
+        lv[coll.L.items] = items;
+        return makeRef(l);
+    }
+
+    /// `l[slice] = v` for an exact list `l` and an exact list or tuple `v` that is not `l`,
+    /// as `seq.listSetSlice` assigns it, when the list's array holds the result. Returns
+    /// false and changes nothing otherwise, which leaves growth and errors to the slow path.
+    fn quickSliceSet(vm: *Vm, l: Value, v: Value, b: SliceBounds) bool {
+        if (!l.isRef() or !v.isRef() or l == v) return false;
+        const lo = refOf(l);
+        if (vm.cellHeader(lo).cls != vm.class(.list)) return false;
+        const vo = refOf(v);
+        const vcls = vm.cellHeader(vo).cls;
+        if (vcls != vm.class(.list) and vcls != vm.class(.tuple)) return false;
+        const src = if (vcls == vm.class(.list)) vm.listValues(vo) else vm.tupleValues(vo);
+        const lv = vm.cellValues(lo);
+        const n: u32 = @intCast(lv[coll.L.len].asSmall());
+        const range = seq_mod.adjustIndices(b.start, b.stop, b.step, n);
+        const m: u32 = @intCast(src.len);
+        if (m == 0 and n == 0) return true;
+        if (lv[coll.L.items] == .none) return false;
+        const arr = vm.cellValues(refOf(lv[coll.L.items]));
+        // Two lists never share an array, so `src` and `arr` do not overlap.
+        assert(src.len == 0 or src.ptr != arr.ptr);
+        if (range.step != 1) {
+            if (m != range.len) return false;
+            var at = range.start;
+            for (src) |x| {
+                arr[@intCast(at)] = x;
+                at += range.step;
+            }
+            return true;
+        }
+        const lo_at: u32 = @intCast(range.start);
+        const hi_at: u32 = @intCast(@max(range.start, range.stop));
+        const new_len = n - (hi_at - lo_at) + m;
+        if (new_len > arr.len) return false;
+        if (m > hi_at - lo_at) {
+            std.mem.copyBackwards(Value, arr[lo_at + m .. new_len], arr[hi_at..n]);
+        } else if (m < hi_at - lo_at) std.mem.copyForwards(Value, arr[lo_at + m .. new_len], arr[hi_at..n]);
+        @memcpy(arr[lo_at .. lo_at + m], src);
+        if (new_len < n) @memset(arr[new_len..n], .none);
+        lv[coll.L.len] = num_fast.makeSmall(new_len).?;
+        return true;
+    }
+
     /// Enter a plain function called with at most its positional parameters, or a plain
     /// class, or return 0 and change nothing. `call_method` keeps the receiver beside the
     /// arguments, so both forms pass one contiguous slice. Returns the fuel charged.
@@ -1330,7 +1525,10 @@ pub const Vm = struct {
         if (!callee.isRef() or vm.depth >= max_depth) return 0;
         const first = if (method and r.vals[base + 1] == .empty) base + 2 else base + 1;
         switch (vm.cellHeader(refOf(callee)).kind) {
-            .function => return if (vm.quickEnter(r, refOf(callee), .{ .base = base, .first = first, .next = next })) 1 else 0,
+            .function => {
+                const site: CallSite = .{ .base = base, .next = next, .args = r.vals[first..r.s] };
+                return if (vm.quickEnter(r, refOf(callee), site)) 1 else 0;
+            },
             .class => return if (!method) vm.quickNew(r, base, next) else 0,
             else => return 0,
         }
@@ -1356,7 +1554,7 @@ pub const Vm = struct {
         const saved_top = vm.heap.top;
         const instance = object.newInstance(vm, cls) catch return 0;
         r.vals[base] = instance;
-        if (!vm.quickEnter(r, refOf(init), .{ .base = base, .first = base, .next = next })) {
+        if (!vm.quickEnter(r, refOf(init), .{ .base = base, .next = next, .args = r.vals[base..r.s] })) {
             vm.heap.top = saved_top;
             r.vals[base] = .ref(cls);
             return 0;
@@ -1367,16 +1565,16 @@ pub const Vm = struct {
         return 2;
     }
 
-    /// The stack of a quick call: the callee at `base`, the arguments from `first` to the
-    /// top, and the instruction the caller resumes at.
-    const CallSite = struct { base: u32, first: u32, next: u32 };
+    /// A quick call: the caller's stack drops to `base`, the callee takes `args`, which lie
+    /// above `base` or outside the stack, and the caller resumes at `next`.
+    const CallSite = struct { base: u32, next: u32, args: []const Value };
 
     /// Enter function `func` with the arguments of `site`, which leaves the caller's stack at
     /// `site.base`, or return false and change nothing.
     fn quickEnter(vm: *Vm, r: *Regs, func: u32, site: CallSite) bool {
-        const first = site.first;
-        assert(site.base <= first);
-        const nargs = r.s - first;
+        assert(site.base < r.s);
+        const args = site.args;
+        const nargs: u32 = @intCast(args.len);
         const fv = vm.cellValues(func);
         // A `__code__` assignment stores any value, so the kind of the code is checked.
         const code_value = fv[Fn.code_];
@@ -1396,13 +1594,11 @@ pub const Vm = struct {
             vm.heap.top = saved_top;
             return false;
         };
-        const frame = vm.pushFrame(c, lay, fv[Fn.globals]) orelse {
+        const frame = vm.pushFrame(c, lay, fv[Fn.globals], args, defaults) orelse {
             vm.heap.top = saved_top;
             return false;
         };
         const v = vm.cellValues(frame);
-        @memcpy(v[lay.locals_base..][0..nargs], r.vals[first..r.s]);
-        @memcpy(v[lay.locals_base + nargs ..][0..defaults.len], defaults);
         if (lay.ncells != 0) vm.quickCells(cv, v, lay, cells[0..lay.ncells]);
         const closure = fv[Fn.closure];
         if (closure != .none) {
@@ -1419,6 +1615,64 @@ pub const Vm = struct {
         vm.depth += 1;
         r.* = Regs.of(vm, cv, v);
         return true;
+    }
+
+    /// A binary operator, inplace operator or comparison on two instances of one Python
+    /// class, entered as `ops.binaryFirst` and `ops.compareFirst` enter it when the method
+    /// they call first is a plain function: a frame of the prelude's `_binary_first` or
+    /// `_compare_first`, which calls the method. Returns false and changes nothing otherwise.
+    fn quickDunder(vm: *Vm, r: *Regs, comptime op: Op, arg: u32, next: u32) bool {
+        assert(op == .binary_op or op == .inplace_op or op == .compare_op);
+        const a = r.vals[r.s - 2];
+        const b = r.vals[r.s - 1];
+        if (!a.isRef() or !b.isRef() or vm.depth >= max_depth) return false;
+        const cls = vm.cellHeader(refOf(a)).cls;
+        if (vm.cellHeader(refOf(a)).kind != .instance or vm.cellHeader(refOf(b)).cls != cls) return false;
+        if (object.isBuiltinClass(vm, cls)) return false;
+        var args: [8]Value = .{ .none, a, b, a, b, num_fast.makeSmall(arg).?, .false, .none };
+        const n: u32 = if (op == .compare_op) 7 else 8;
+        if (op == .compare_op) {
+            const o: code.CmpOp = @fromBackingInt(@as(u8, @intCast(arg)));
+            args[0] = vm.plainMethod(cls, vm.name(ops.cmp_names[@backingInt(o)][0])) orelse return false;
+            args[6] = comptime Value.small(2).?;
+        } else {
+            const o: code.BinOp = @fromBackingInt(@as(u8, @intCast(arg)));
+            const names = ops.bin_names[@backingInt(o)];
+            // An inplace method comes first, and a class without one takes stage 3 as well.
+            const fi = if (op == .inplace_op) vm.classAttr(cls, names[2]) orelse return false else Value.none;
+            if (fi != .none) {
+                if (!fi.isRef() or vm.cellHeader(refOf(fi)).kind != .function) return false;
+                args[0] = fi;
+                args[6] = .true;
+                args[7] = comptime Value.small(1).?;
+            } else {
+                const key = vm.staticName(names[0]) catch return false;
+                args[0] = vm.plainMethod(cls, key) orelse return false;
+                args[6] = .boolean(op == .inplace_op);
+                args[7] = comptime Value.small(3).?;
+            }
+        }
+        const helper_name = if (op == .compare_op) "_compare_first" else "_binary_first";
+        const helper = vm.preludeValue(helper_name) catch return false;
+        if (!helper.isRef() or vm.cellHeader(refOf(helper)).kind != .function) return false;
+        const site: CallSite = .{ .base = r.s - 2, .next = next, .args = args[0..n] };
+        return vm.quickEnter(r, refOf(helper), site);
+    }
+
+    /// The class attribute `name` of `cls`, `.none` when the class lacks it or holds None, as
+    /// `ops.usable` reads it, or null when the lookup fails.
+    fn classAttr(vm: *Vm, cls: u32, name_text: []const u8) ?Value {
+        const key = vm.staticName(name_text) catch return null;
+        const found = object.lookupClass(vm, cls, key) catch return null;
+        return found orelse .none;
+    }
+
+    /// The class attribute `key` of `cls` when it is a plain function, else null.
+    fn plainMethod(vm: *Vm, cls: u32, key: Value) ?Value {
+        const f = (object.lookupClass(vm, cls, key) catch return null) orelse return null;
+        if (!f.isRef() or vm.cellHeader(refOf(f)).kind != .function) return null;
+        assert(f != .none);
+        return f;
     }
 
     /// The most cell variables a quick call creates. A function with more takes `call`.
@@ -1457,20 +1711,25 @@ pub const Vm = struct {
         }
     }
 
-    /// A frame for a quick call, as `call.newFrame` builds it with mode `call`, or null when
-    /// the heap needs a collection, which the slow path then runs.
-    inline fn pushFrame(vm: *Vm, c: u32, lay: *const code.Layout, globals: Value) ?u32 {
+    /// A frame for a quick call with its parameters bound to `args` and then `defaults`, as
+    /// `call.newFrame` and `call.bind` build it with mode `call`, or null when the heap needs
+    /// a collection, which the slow path then runs.
+    inline fn pushFrame(vm: *Vm, c: u32, lay: *const code.Layout, globals: Value, args: []const Value, defaults: []const Value) ?u32 {
         const hp = &vm.heap;
-        const at = hp.top;
         const end = hp.limit;
         const count = lay.frame_size;
         const size: u32 = @sizeOf(heap_mod.Header) + count * 8;
-        if (at > end or size > end - at) return null;
+        const cls = vm.roots.classes[@backingInt(Cls.frame)];
+        const at = hp.takeFrame(size, cls) orelse blk: {
+            const bumped = hp.top;
+            if (bumped > end or size > end - bumped) return null;
+            hp.top = bumped + size;
+            const hd: *heap_mod.Header = @ptrCast(vm.words() + (bumped >> 3));
+            hd.* = .{ .kind = .frame, .mark = 0, .flags = 0, .size = size, .cls = cls, .forward = 0, .id = 0, .link = 0 };
+            break :blk bumped;
+        };
         assert(at % 8 == 0);
-        hp.top = at + size;
         const w = vm.words() + (at >> 3);
-        const hd: *heap_mod.Header = @ptrCast(w);
-        hd.* = .{ .kind = .frame, .mark = 0, .flags = 0, .size = size, .cls = vm.roots.classes[@backingInt(Cls.frame)], .forward = 0, .id = 0, .link = 0 };
         const v: [*]Value = @ptrCast(w + @sizeOf(heap_mod.Header) / 8);
         assert(lay.stack_base <= count);
         v[0..F.head].* = .{
@@ -1488,7 +1747,15 @@ pub const Vm = struct {
             comptime Value.small(at_resume).?,
             comptime Value.small(0).?,
         };
-        @memset(v[F.head..lay.stack_base], .empty);
+        // The parameters take the arguments and then the defaults, and every other value
+        // below the stack starts empty.
+        const filled = lay.locals_base + args.len + defaults.len;
+        assert(F.head <= lay.locals_base);
+        assert(filled <= lay.stack_base);
+        @memset(v[F.head..lay.locals_base], .empty);
+        @memcpy(v[lay.locals_base..][0..args.len], args);
+        @memcpy(v[lay.locals_base + args.len ..][0..defaults.len], defaults);
+        @memset(v[filled..lay.stack_base], .empty);
         return at;
     }
 
@@ -1502,12 +1769,14 @@ pub const Vm = struct {
     /// `reclaim` for a frame whose values the caller holds.
     inline fn reclaimTop(vm: *Vm, frame: u32, v: []const Value) void {
         const size: u32 = @intCast(@sizeOf(heap_mod.Header) + v.len * 8);
-        if (frame + size != vm.heap.top or vm.tail_frame != 0) return;
+        if (vm.tail_frame != 0) return;
         const hd: *const heap_mod.Header = @ptrCast(@alignCast(vm.heap.bytes[frame..][0..@sizeOf(heap_mod.Header)]));
         assert(hd.kind == .frame);
         if (hd.flags & heap_mod.escaped != 0 or hd.id != 0) return;
         assert(v[F.gen] == .none);
-        vm.heap.top = frame;
+        if (frame + size == vm.heap.top) {
+            vm.heap.top = frame;
+        } else vm.heap.keepFrame(frame);
     }
 
     /// Return to a caller that pushes the result, or return false and change nothing.
@@ -2084,13 +2353,14 @@ pub const Vm = struct {
 
     /// Prepare a native's tail call as an outcome. Natives may chain a few.
     pub fn prepareTail(vm: *Vm) Err!Outcome {
-        if (vm.tail_frame != 0) {
-            const f = vm.tail_frame;
-            vm.tail_frame = 0;
-            return .{ .frame = f };
-        }
         var rounds: u32 = 0;
         while (rounds < 16) : (rounds += 1) {
+            // A native's tail call may prepare its frame itself, as `preludeTail` does.
+            if (vm.tail_frame != 0) {
+                const f = vm.tail_frame;
+                vm.tail_frame = 0;
+                return .{ .frame = f };
+            }
             const callee = vm.roots.tail_callee;
             const args = vm.roots.tail_args;
             const kwargs = vm.roots.tail_kwargs;
@@ -2129,8 +2399,43 @@ pub const Vm = struct {
     }
 
     pub fn preludeValue(vm: *Vm, key: []const u8) Err!Value {
-        const k = try text.intern(vm, key);
-        return try coll.dictGet(vm, vm.roots.prelude, k) orelse vm.raiseFmt(.SystemError, "prelude helper {s} missing", .{key});
+        const e = try vm.staticKey(key);
+        assert(e.epoch == vm.move_epoch);
+        const p = vm.roots.prelude;
+        if (e.at != StaticKey.unknown_at and vm.cellValues(p)[coll.D.entries] == makeRef(e.entries)) {
+            const g = vm.cellValues(e.entries);
+            const at = e.at * 3;
+            if (at + 2 < g.len and g[at + 1] == e.name) return g[at + 2];
+        }
+        const at = try coll.dictIndex(vm, p, e.name) orelse return vm.raiseFmt(.SystemError, "prelude helper {s} missing", .{key});
+        const g = coll.entries(vm, p);
+        // Only an entry that holds the interned name itself is remembered, so a hit needs
+        // no hash or comparison of bytes. The lookup allocates nothing, so the epoch holds.
+        if (g[at * 3 + 1] == e.name) {
+            e.entries = refOf(vm.cellValues(p)[coll.D.entries]);
+            e.at = at;
+        }
+        return g[at * 3 + 2];
+    }
+
+    /// The cache entry of `key`, which names a string with static storage, such as a
+    /// literal, so its address identifies its bytes. The entry holds the interned string.
+    pub fn staticKey(vm: *Vm, key: []const u8) Err!*StaticKey {
+        const ptr: u64 = @intFromPtr(key.ptr);
+        const slot = (ptr *% 0x9E3779B97F4A7C15) >> 58;
+        comptime assert(static_key_len == 64);
+        const e = &vm.static_keys[@intCast(slot)];
+        if (e.epoch == vm.move_epoch and e.ptr == ptr and e.len == key.len) return e;
+        const interned = try text.intern(vm, key);
+        // Interning allocates at most, and only a collection between instructions moves cells.
+        e.* = .{ .epoch = vm.move_epoch, .ptr = ptr, .len = @intCast(key.len), .name = interned };
+        assert(e.name.isRef());
+        return e;
+    }
+
+    /// The interned string of `key`, which names a string with static storage.
+    pub fn staticName(vm: *Vm, key: []const u8) Err!Value {
+        return (try vm.staticKey(key)).name;
     }
 
     /// Call a prelude helper as an outcome.
@@ -2142,6 +2447,18 @@ pub const Vm = struct {
     /// Raise a tail call to a prelude helper from a native.
     pub fn preludeTail(vm: *Vm, key: []const u8, args: []const Value) Err {
         const f = vm.preludeValue(key) catch |err| return err;
+        // A plain function's frame is built here, as `prepareTail` would build it from the
+        // tuple `tailCall` stores, so the call allocates no tuple.
+        if (f.isRef() and vm.heap.kind(f.asRef()) == .function) {
+            const c = vm.heap.field(f.asRef(), Fn.code_).*;
+            const lazy = code.flags.generator | code.flags.coroutine | code.flags.async_generator;
+            if (c.isRef() and vm.heap.kind(c.asRef()) == .code and vm.codeInt(c.asRef(), C.flags) & lazy == 0) {
+                const outcome = call_mod.prepare(vm, f, .empty, args, .none) catch |err| return err;
+                assert(outcome == .frame);
+                vm.tail_frame = outcome.frame;
+                return error.TailCall;
+            }
+        }
         return vm.tailCall(f, args, .none);
     }
 
@@ -2381,7 +2698,11 @@ pub const Vm = struct {
         site: Site,
         epoch: u64,
     ) void {
-        if (!receiver.isRef() or vm.cellHeader(refOf(receiver)).kind != .instance) return;
+        if (!receiver.isRef()) return;
+        if (vm.cellHeader(refOf(receiver)).kind != .instance) {
+            vm.rememberBuiltinMethod(receiver, key, method, site, epoch);
+            return;
+        }
         const cls = vm.cellHeader(refOf(receiver)).cls;
         const keys = object.sharedKeys(vm, cls);
         var unshadowed: u32 = @intCast(keys.len);
@@ -2399,6 +2720,33 @@ pub const Vm = struct {
             .key = key,
             .owner = cls,
             .at = unshadowed,
+            .method = method,
+        };
+    }
+
+    /// The `at` of a method site whose receiver is a container of an exact builtin class.
+    const builtin_at = std.math.maxInt(u32);
+
+    /// Record a method of a str, bytes, tuple, list, dict, set or frozenset of the exact
+    /// builtin class. Such a receiver has no attributes of its own to shadow the method.
+    fn rememberBuiltinMethod(vm: *Vm, receiver: Value, key: Value, method: Value, site: Site, epoch: u64) void {
+        const hd = vm.cellHeader(refOf(receiver));
+        assert(hd.kind != .instance);
+        const plain = switch (hd.kind) {
+            .str, .bytes, .tuple, .list, .dict, .set, .frozenset => object.isBuiltinClass(vm, hd.cls),
+            else => false,
+        };
+        if (!plain or hd.flags & heap_mod.has_dict != 0) return;
+        if (!text.isExactStr(vm, key)) return;
+        if (vm.cellHeader(refOf(key)).flags & heap_mod.interned == 0) return;
+        if (vm.attr_epoch != epoch) return;
+        vm.methodSite(site.code, site.pc).* = .{
+            .epoch = epoch,
+            .code = site.code,
+            .pc = site.pc,
+            .key = key,
+            .owner = hd.cls,
+            .at = builtin_at,
             .method = method,
         };
     }
@@ -2555,7 +2903,16 @@ pub const Vm = struct {
             r.s += 1;
             return 2;
         }
-        if (hd.kind != .instance or hd.cls != e.owner) return 0;
+        if (hd.cls != e.owner) return 0;
+        if (hd.kind != .instance) {
+            // A builtin receiver of the recorded class, as `rememberBuiltinMethod` admits it.
+            if (e.at != builtin_at or hd.flags & heap_mod.has_dict != 0) return 0;
+            r.vals[r.s - 1] = e.method;
+            r.vals[r.s] = recv;
+            r.s += 1;
+            return 1;
+        }
+        if (e.at == builtin_at) return 0;
         // An inline instance with no more attributes than the site allows cannot shadow the
         // method. An instance whose attributes moved to a dict takes the slow path.
         const count = rv[0];
@@ -2948,8 +3305,9 @@ pub const Vm = struct {
         const hd = vm.heap.header(frame);
         assert(hd.kind == .frame);
         if (hd.flags & heap_mod.escaped != 0 or hd.id != 0) return;
-        if (frame + hd.size != vm.heap.top) return;
         if (vm.heap.field(frame, F.gen).* != .none) return;
+        // A frame below other cells waits for the next frame of its size.
+        if (frame + hd.size != vm.heap.top) return vm.heap.keepFrame(frame);
         vm.heap.top = frame;
     }
 

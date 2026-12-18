@@ -206,6 +206,8 @@ fn collectCells(vm: *Vm, minor: bool) void {
     vm.attr_epoch +%= 1;
     vm.move_epoch +%= 1;
     vm.tail_frame = 0;
+    // The kept frames are garbage, which this collection frees or, below `old`, keeps dead.
+    h.frames = @splat(0);
     var m: Marker = .{ .heap = h, .stack = vm.marks };
     if (minor) m.floor = scanOld(h, &m);
     eachRoot(vm, &m, markRoot, markRootValue);

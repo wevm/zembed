@@ -250,7 +250,7 @@ fn strJoin(vm: *Vm, a: Args) Err!Value {
     var total: usize = sep_bytes.len * (n - 1);
     var chars: usize = text.len(vm, sep) * (n - 1);
     for (items) |item| {
-        const st = vm.heap.str(text.cellOf(vm, item).?);
+        const st = vm.heap.str(text.cellOf(vm, item));
         total += st.len;
         chars += st.chars;
     }
@@ -646,6 +646,17 @@ fn strCount(vm: *Vm, a: Args) Err!Value {
 }
 
 fn affix(vm: *Vm, a: Args, name: []const u8, end: bool) Err!Value {
+    // One string prefix or suffix and no bounds, the common call, reads each cell once.
+    if (a.count() == 2 and a.names.len == 0) {
+        const sc = text.cellOf(vm, a.at(0));
+        const wc = text.cellOf(vm, a.at(1));
+        if (sc != 0 and wc != 0) {
+            const bytes = vm.heap.text(sc);
+            const p = vm.heap.text(wc);
+            if (end) return .boolean(std.mem.endsWith(u8, bytes, p));
+            return .boolean(std.mem.startsWith(u8, bytes, p));
+        }
+    }
     const v = try self(vm, a, name);
     try natives.methodArity(vm, a, name, 1, 3);
     const want = a.at(1);
