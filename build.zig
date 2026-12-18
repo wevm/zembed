@@ -413,6 +413,22 @@ pub fn build(b: *std.Build) void {
     b.step("fuzz-checkpoint", "Fuzz manual cell recovery").dependOn(&b.addRunArtifact(checkpoint_fuzz).step);
     corpora.dependOn(&b.addRunArtifact(checkpoint_fuzz).step);
 
+    // Each release's committed checkpoints, which this build resumes or refuses by the reason
+    // their header names (specs/core/010-versioning).
+    const checkpoints = b.addExecutable(.{ .name = "checkpoints", .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/checkpoints/check.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "sdk", .module = sdk }},
+    }) });
+    const thaw = parallel(b.addRunArtifact(checkpoints));
+    thaw.setCwd(b.path("."));
+    thaw.addArg("tests/checkpoints");
+    if (b.option(bool, "checkpoints-write", "Write this build's checkpoint fixtures for its spec version") orelse false)
+        thaw.addArg("--write");
+    b.step("checkpoints", "Resume or refuse each release's committed checkpoints").dependOn(&thaw.step);
+    corpora.dependOn(&thaw.step);
+
     const file_bench = b.addExecutable(.{ .name = "bench-files", .root_module = b.createModule(.{
         .root_source_file = b.path("bench/files.zig"),
         .target = target,
