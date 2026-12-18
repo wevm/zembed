@@ -2,12 +2,12 @@
 
 Limits bound how much work and memory one run may use. Set them on the sandbox, lower them on a [view](#scopes), and lower them again for a single run.
 
-|Limit|Counts|Default and ceiling|
-|---|---|---|
-|`fuel`|Interpreter work, including setup|10 billion units|
-|`memoryBytes`|The guest heap|64 MiB, at least 2 MiB|
+|Limit|Counts|Default|Ceiling|
+|---|---|---|---|
+|`fuel`|Interpreter work, including setup|100 million units|10 billion units|
+|`memoryBytes`|The guest heap|64 MiB|64 MiB, at least 2 MiB|
 
-Fuel counts what the interpreter does, not elapsed time. A slow host tool costs no fuel, so use [cancellation](#cancellation) to bound time. The defaults are also the upper bounds, and a scope can only lower them.
+Fuel counts what the interpreter does, not elapsed time. A slow host tool costs no fuel, so use [cancellation](#cancellation) to bound time. A sandbox may raise its fuel up to the ceiling, and a scope can only lower what its sandbox grants.
 
 Every run also has fixed caps. A run and the actions and nested runs it starts make at most 256 action calls, nest at most 16 levels and exchange at most 64 MiB of JSON. A run emits at most 16 MiB of output. Reaching a cap stops the run with `limited` and names `operations` or `outputBytes`.
 

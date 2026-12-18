@@ -168,7 +168,8 @@ pub(crate) mod bounds {
     pub(crate) const MEMORY_BYTES: u64 = 67_108_864;
     pub(crate) const MIN_MEMORY_BYTES: u64 = 2_097_152;
     pub(crate) const MAX_CHECKS: u64 = 1_000_000;
-    pub(crate) const FUEL: u64 = 10_000_000_000;
+    pub(crate) const FUEL: u64 = 100_000_000;
+    pub(crate) const MAX_FUEL: u64 = 10_000_000_000;
     pub(crate) const FUEL_PER_CHECK: u64 = 10_000;
     pub(crate) const SESSION_SLICE: u64 = 10_000;
     pub(crate) const MAX_PENDING: u64 = 256;

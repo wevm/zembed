@@ -32,7 +32,7 @@ uv run --with matplotlib==3.11.2 python bench/shells/plot.py > bench/shells.md
 
 The psh pin matches the conformance corpus in [`tests/shell`](../../tests/shell/README.md). Native bash, dash and psh run GNU coreutils, grep 3.11, sed 4.9, gawk 5.2.1, jq 1.7, ripgrep 14.1.0 and git 2.55.0 from Debian 13. Native psh runs its own utilities and starts git as a process.
 
-The sandboxed shells run at their defaults, except that just-bash's command, loop, iteration and work counts rise to 2^31 − 1 and its call depth to 10,000, so no workload reaches them. Zembed's TypeScript SDK refuses limits above its defaults: 10 billion fuel and a 64 MiB heap. The Zig host uses the same defaults.
+The sandboxed shells run at their defaults, except that just-bash's command, loop, iteration and work counts rise to 2^31 − 1 and its call depth to 10,000, so no workload reaches them. Zembed runs at the SDK's ceilings, 10 billion fuel and a 64 MiB heap, on both the TypeScript and Zig hosts.
 
 ## Provenance
 

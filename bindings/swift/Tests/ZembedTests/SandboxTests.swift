@@ -165,6 +165,12 @@ final class Recorder: @unchecked Sendable {
   let narrowed = try view.capabilities()
   #expect(narrowed.fuel == 5_000)
   #expect(narrowed.tools == ["ledger"])
+  // A sandbox grants 100 million units of fuel unless its host raises them to 10 billion.
+  let plain = try await Sandbox.create(Create())
+  #expect(try plain.capabilities().fuel == 100_000_000)
+  #expect(throws: HostError.limit) { try plain.scope(Scope(fuel: 100_000_001)) }
+  let busy = try await Sandbox.create(Create(fuel: 10_000_000_000))
+  #expect(try busy.capabilities().fuel == 10_000_000_000)
 }
 
 @Test func invokeRunsAnActionThroughItsInvocationView() async throws {

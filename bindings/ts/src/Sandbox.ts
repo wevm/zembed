@@ -76,7 +76,8 @@ export type Limits = {
   /**
    * Positive fuel units, including prelude setup. Fresh runs take exact fuel.
    * Cells and sessions require at least 20,000 and round down to multiples of 10,000.
-   * @default 10000000000
+   * A sandbox grants at most 10,000,000,000.
+   * @default 100000000
    */
   fuel?: number
   /** Guest heap in bytes, at least 2 MiB to fit all three built-in images. @default 67108864 */
@@ -2130,7 +2131,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
       id.includes('\0'))
   )
     throw new HostError('unsupported')
-  ceiling(options.limits, { fuel: Abi.bounds.fuel, memoryBytes: Abi.bounds.memoryBytes })
+  ceiling(options.limits, { fuel: Abi.bounds.maxFuel, memoryBytes: Abi.bounds.memoryBytes })
   if (
     (claim && options.files !== undefined) ||
     (!store && (claim || 'id' in options || 'store' in options))

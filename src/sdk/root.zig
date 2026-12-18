@@ -4140,7 +4140,7 @@ pub const Sandbox = struct {
         /// File grants borrow the owner's storage. Both fields are null without fs.
         cwd: ?[]const u8 = null,
         permissions: ?Roots = null,
-        limits: struct { fuel: u64 = 10_000_000_000, memory_bytes: u32 = 64 << 20 } = .{},
+        limits: struct { fuel: u64 = abi.bounds.fuel, memory_bytes: u32 = 64 << 20 } = .{},
         /// Variable names that Node runs read from `process.env`.
         env: Names = &.{},
         /// Hostnames that guest `fetch` may reach.
@@ -4473,10 +4473,15 @@ pub const Sandbox = struct {
                 .tools = names,
                 .env = try environment(shared, options.env),
                 .net = try hosts(shared, allowed),
+                // A host may grant up to `max_fuel`. Without its own fuel a run takes `fuel`.
+                .limits = .{ .fuel = abi.bounds.max_fuel },
             },
         };
         const root = try ceiling.view(.{
-            .limits = options.limits,
+            .limits = .{
+                .fuel = options.limits.fuel orelse abi.bounds.fuel,
+                .memory_bytes = options.limits.memory_bytes,
+            },
             .cwd = options.cwd,
             .permissions = options.permissions,
         });

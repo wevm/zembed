@@ -9,7 +9,7 @@ import * as nodeFs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-const limits = { fuel: 10_000_000_000, memoryBytes: 64 << 20 }
+const limits = { fuel: 100_000_000, memoryBytes: 64 << 20 }
 const defaultFiles = {
   cwd: '/work',
   env: [],
@@ -173,6 +173,9 @@ describe('create', () => {
       { memoryBytes: (64 << 20) + 1 },
     ])
       await expect(Sandbox.create({ limits })).rejects.toThrow(new Sandbox.HostError('limit'))
+    // The default grants 100 million units, and a host may grant up to 10 billion.
+    await using busy = await Sandbox.create({ limits: { fuel: 10_000_000_000 } })
+    expect(busy.capabilities.limits.fuel).toBe(10_000_000_000)
     await expect(
       // @ts-expect-error Restore never seeds files.
       Sandbox.restore({ files: { '/work/a': 'A' }, store: memory() }),
@@ -217,9 +220,8 @@ describe('scope', () => {
     expect(() => box.scope({ permissions: { env: ['HOME'] } })).toThrow(
       new Sandbox.HostError('denied'),
     )
-    expect(() => box.scope({ limits: { fuel: 10_000_000_001 } })).toThrow(
-      new Sandbox.HostError('limit'),
-    )
+    for (const fuel of [100_000_001, 10_000_000_001])
+      expect(() => box.scope({ limits: { fuel } })).toThrow(new Sandbox.HostError('limit'))
     const view = box.scope({ permissions: { env: ['B'] } })
     expect(view.capabilities.env).toStrictEqual(['B'])
     expect(await view.js.exec('text(process.env.A + process.env.B)')).toStrictEqual({

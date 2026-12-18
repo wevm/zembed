@@ -23,7 +23,7 @@ test {
     _ = @import("sqlite.test.zig");
 }
 
-const default_limits = .{ .fuel = 10_000_000_000, .memory_bytes = 64 << 20 };
+const default_limits = .{ .fuel = 100_000_000, .memory_bytes = 64 << 20 };
 
 fn expectDefaults(capabilities: Sandbox.Capabilities) !void {
     try expectEqualStrings("/work", capabilities.cwd.?);
@@ -59,6 +59,18 @@ test "create: shares default tools with guests without widening views" {
         try expectError(error.Denied, disabled.scope(.{ .tools = &.{"fs"} }));
         try expectExecError(error.Denied, disabled.js.exec("text(1)", .{}));
     }
+}
+
+test "create: grants 100 million units of fuel unless the host raises it to 10 billion" {
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    try expectEqual(100_000_000, box.capabilities.limits.fuel);
+    try expectError(error.Limit, box.scope(.{ .limits = .{ .fuel = 100_000_001 } }));
+    var busy = try Sandbox.create(gpa, io, .{ .limits = .{ .fuel = 10_000_000_000 } });
+    defer busy.deinit();
+    try expectEqual(10_000_000_000, busy.capabilities.limits.fuel);
+    const over: Sandbox.Create = .{ .limits = .{ .fuel = 10_000_000_001 } };
+    try expectError(error.Limit, Sandbox.create(gpa, io, over));
 }
 
 test "create: lite installs only the named tools" {
@@ -191,7 +203,7 @@ test "create: adds Intl and Temporal to the image that links them" {
         \\text([date.format(0), new Intl.NumberFormat('de-DE').format(1234.5),
         \\  Temporal.PlainDate.from('2026-12-31').add({ days: 1 }).toString(),
         \\  require('node:path').join('a', 'b')].join('|'))
-    , .{ .limits = .{ .fuel = 1_000_000_000 } });
+    , .{});
     defer run.deinit();
     try host.expectOnly(run, "January 1, 1970|1.234,5|2027-01-01|a/b");
 }

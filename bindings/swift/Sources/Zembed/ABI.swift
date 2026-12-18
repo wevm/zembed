@@ -155,7 +155,8 @@ public enum Bounds {
   public static let memoryBytes: UInt64 = 67_108_864
   public static let minMemoryBytes: UInt64 = 2_097_152
   public static let maxChecks: UInt64 = 1_000_000
-  public static let fuel: UInt64 = 10_000_000_000
+  public static let fuel: UInt64 = 100_000_000
+  public static let maxFuel: UInt64 = 10_000_000_000
   public static let fuelPerCheck: UInt64 = 10_000
   public static let sessionSlice: UInt64 = 10_000
   public static let maxPending: UInt64 = 256

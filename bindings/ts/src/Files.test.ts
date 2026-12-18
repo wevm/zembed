@@ -923,7 +923,7 @@ describe('scope', () => {
       net: [],
       languages: ['js'],
       tools: [],
-      limits: { fuel: 10_000_000_000, memoryBytes: 64 << 20 },
+      limits: { fuel: 100_000_000, memoryBytes: 64 << 20 },
       permissions: { read: ['/work/src'], write: ['/work/src'] },
     })
     const view = os.scope({ permissions: { read: ['/work/src/x'] }, tools: ['fs'] })

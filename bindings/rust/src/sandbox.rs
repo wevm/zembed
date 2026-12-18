@@ -301,8 +301,9 @@ pub fn javascript() -> Tool {
 /// Per-run ceilings. An omitted field inherits its parent ceiling.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Positive fuel units including setup. Defaults to ten billion. Manual cells and
-    /// sessions need at least 20,000 and round down to multiples of 10,000.
+    /// Positive fuel units including setup. A sandbox defaults to 100 million and grants at
+    /// most ten billion. Manual cells and sessions need at least 20,000 and round down to
+    /// multiples of 10,000.
     pub fuel: Option<u64>,
     /// Guest heap bytes, between 2 and 64 MiB to fit all three built-in images.
     pub memory_bytes: Option<u32>,

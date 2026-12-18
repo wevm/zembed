@@ -3,8 +3,8 @@
 //! bench-shell-host DIR SCRIPT REPORT [RUNS]
 //!
 //! Each run creates a sandbox with `sh()` whose private files hold every file below DIR under
-//! `/work`, then runs SCRIPT with `sandbox.sh.exec` at the SDK's default limits, which are also
-//! its ceilings. DIR `-` seeds no files. The first run's stdout and stderr go to this process's,
+//! `/work`, then runs SCRIPT with `sandbox.sh.exec` at the SDK's ceilings: 10 billion fuel and
+//! a 64 MiB heap. DIR `-` seeds no files. The first run's stdout and stderr go to this process's,
 //! and its status becomes the exit code. REPORT receives one line per run: the nanoseconds of
 //! creation and of the script. The runner times the process and discards stderr.
 const std = @import("std");
@@ -37,6 +37,7 @@ pub fn main(init: std.process.Init) !void {
         // The allocator `zembed-cell` ships with, not the checking one ReleaseSafe hands `main`.
         var sandbox = try sdk.Sandbox.create(std.heap.smp_allocator, io, .{
             .files = seeds,
+            .limits = .{ .fuel = 10_000_000_000 },
             .tools = &.{sdk.sh()},
         });
         defer sandbox.deinit();

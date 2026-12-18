@@ -42,7 +42,8 @@ async function opener(name) {
     return async () => {
       const sandbox = await Sandbox.create({
         files: Object.fromEntries(files),
-        // The default fuel and 64 MiB heap are also the SDK's ceilings.
+        // The SDK's ceilings: 10 billion fuel, and the default 64 MiB heap.
+        limits: { fuel: 10_000_000_000 },
         tools: [sh()],
       })
       return {

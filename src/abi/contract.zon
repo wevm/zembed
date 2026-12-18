@@ -191,7 +191,9 @@
         .{ .name = "memory_bytes", .value = 67108864 },
         .{ .name = "min_memory_bytes", .value = 2097152 },
         .{ .name = "max_checks", .value = 1000000 },
-        .{ .name = "fuel", .value = 10000000000 },
+        // The fuel a sandbox grants when its host names none, and the most a host may grant.
+        .{ .name = "fuel", .value = 100000000 },
+        .{ .name = "max_fuel", .value = 10000000000 },
         .{ .name = "fuel_per_check", .value = 10000 },
         .{ .name = "session_slice", .value = 10000 },
         .{ .name = "max_pending", .value = 256 },

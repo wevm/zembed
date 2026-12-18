@@ -129,15 +129,14 @@ describe('exec', () => {
   })
 
   test('lets timers run between slices and stops at close', async () => {
+    // The default fuel lasts seconds, so a run that held the host fires no timer first.
     const box = await Sandbox.create({ tools: [sh()] })
-    // The fuel lasts seconds, so a run that held the host fires no timer before its end.
-    const busy = box.scope({ limits: { fuel: 100_000_000 } })
     let ticks = 0
     const ticker = setInterval(() => {
       ticks += 1
       if (ticks === 3) void box.close()
     }, 1)
-    const failure = await busy.sh.exec('while :; do :; done').catch((error: unknown) => error)
+    const failure = await box.sh.exec('while :; do :; done').catch((error: unknown) => error)
     clearInterval(ticker)
     expect(failure).toMatchObject({ code: 'closed' })
     expect(ticks).toBeGreaterThanOrEqual(3)

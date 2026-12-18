@@ -468,7 +468,7 @@ fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
             env: vec![],
             net: vec![],
             limits: sandbox::Limits {
-                fuel: Some(10_000_000_000),
+                fuel: Some(100_000_000),
                 memory_bytes: Some(64 << 20)
             },
             languages: vec!["js".into()],
@@ -1217,9 +1217,25 @@ fn creation_and_scopes_reject_invalid_ceilings_and_names() -> Result<(), Box<dyn
             },
             ..Default::default()
         },
+        sandbox::Create {
+            limits: sandbox::Limits {
+                fuel: Some(10_000_000_001),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
     ] {
         assert!(matches!(Sandbox::create(options), Err(HostError::Limit)));
     }
+    // A sandbox grants 100 million units of fuel unless its host raises them to 10 billion.
+    let busy = Sandbox::create(sandbox::Create {
+        limits: sandbox::Limits {
+            fuel: Some(10_000_000_000),
+            ..Default::default()
+        },
+        ..Default::default()
+    })?;
+    assert_eq!(busy.capabilities().limits.fuel, Some(10_000_000_000));
     let starved = Sandbox::create(sandbox::Create {
         limits: sandbox::Limits {
             fuel: Some(10_000),
