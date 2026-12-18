@@ -276,11 +276,37 @@ const Volume = struct {
 
 const Run = struct { status: u8, stdout: Bytes, stderr: Bytes };
 
+/// A case's host: entropy from a stream seeded by the case's id, so a case draws the same
+/// bytes on every run, as CPython's cases draw fresh ones from the system. The clocks read as
+/// a machine without a host reads them: the wall clock 0, the others 1 µs more per read.
+const CaseHost = struct {
+    rng: std.Random.DefaultPrng,
+    ticks: i64 = 0,
+
+    fn self(context: *anyopaque) *CaseHost {
+        return @ptrCast(@alignCast(context));
+    }
+
+    fn clock(context: *anyopaque, which: python.Clock) i64 {
+        if (which == .realtime) return 0;
+        const h = self(context);
+        h.ticks += std.time.ns_per_us;
+        assert(h.ticks > 0);
+        return h.ticks;
+    }
+
+    fn entropy(context: *anyopaque, out: []u8) bool {
+        self(context).rng.random().bytes(out);
+        return true;
+    }
+};
+
 /// Runs one case in a fresh machine. The output borrows from `arena`.
 fn runCase(gpa: Allocator, arena: Allocator, vol: *Volume, case: Case, memory: []align(8) u8, marks: []u32) !Run {
     vol.reset();
     const path = try arena.print("/work/{s}/{s}", .{ case.suite, case.name });
     const source = vol.lookup(path) orelse return error.MissingCase;
+    var host: CaseHost = .{ .rng = .init(std.hash.Wyhash.hash(0, case.id)) };
     const machine = try gpa.create(python.Machine);
     defer gpa.destroy(machine);
     try machine.init(.{
@@ -291,6 +317,7 @@ fn runCase(gpa: Allocator, arena: Allocator, vol: *Volume, case: Case, memory: [
         .files = vol.files(),
         .argv = &.{case.name},
         .cwd = try arena.print("/work/{s}", .{case.suite}),
+        .host = .{ .context = &host, .clock = CaseHost.clock, .entropy = CaseHost.entropy },
     });
     defer machine.deinit();
     try machine.start(source, case.name);

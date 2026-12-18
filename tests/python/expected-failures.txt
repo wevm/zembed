@@ -18,7 +18,7 @@ basics/bytes_add_array.py	status 1, want 0: TypeError: unsupported operand type(
 basics/bytes_add_endian.py	status 1, want 0: TypeError: unsupported operand type(s) for +: 'bytes' and 'array'
 basics/bytes_compare_array.py	status 1, want 0: TypeError: a bytes-like object is required, not 'array'
 basics/bytes_strip.py	stdout differs at line 11
-basics/class_descriptor.py	status 1, want 0: AttributeError: 'Main' object has no attribute 'Forward' and no __dict__ for setting new attributes
+basics/class_descriptor.py	status 1, want 0: AttributeError: 'Main' object has no attribute 'Forward'
 basics/class_setname_hazard.py	status 1, want 0: KeyError: 'desc_sib'
 basics/class_setname_hazard_rand.py	stdout differs at line 1
 basics/class_super.py	stdout differs at line 3
@@ -95,10 +95,6 @@ extmod/asyncio_wait_for_fwd.py	stdout differs at line 1
 extmod/asyncio_wait_for_linked_task.py	stdout differs at line 1
 extmod/asyncio_wait_for_timeout_race.py	stdout differs at line 1
 extmod/asyncio_wait_task.py	stdout differs at line 1
-extmod/hashlib_final.py	stdout differs at line 1
-extmod/hashlib_md5.py	stdout differs at line 1
-extmod/hashlib_sha1.py	stdout differs at line 1
-extmod/hashlib_sha256.py	stdout differs at line 1
 extmod/json_dump.py	stdout differs at line 1
 extmod/json_dump_iobase.py	stdout differs at line 1
 extmod/json_dump_separators.py	stdout differs at line 1
@@ -112,15 +108,6 @@ extmod/json_loads.py	stdout differs at line 1
 extmod/json_loads_bytes.py	stdout differs at line 1
 extmod/json_loads_float.py	stdout differs at line 1
 extmod/json_loads_int_64.py	stdout differs at line 1
-extmod/marshal_basic.py	status 1, want 0: TypeError: cannot convert 'NoneType' object to bytes
-extmod/marshal_fun_nested.py	status 1, want 0: TypeError: cannot convert 'NoneType' object to bytes
-extmod/marshal_stress.py	status 1, want 0: TypeError: cannot convert 'NoneType' object to bytes
-extmod/os_urandom.py	status 1, want 0: NotImplementedError: os.urandom is not available in the sandbox
-extmod/platform_basic.py	stdout differs at line 1
-extmod/random_basic.py	stdout differs at line 1
-extmod/random_extra.py	stdout differs at line 1
-extmod/random_extra_float.py	stdout differs at line 1
-extmod/random_seed_default.py	stdout differs at line 1
 extmod/re1.py	stdout differs at line 1
 extmod/re_debug.py	stdout differs at line 1
 extmod/re_error.py	stdout differs at line 1
@@ -140,7 +127,6 @@ extmod/re_sub_unmatched.py	stdout differs at line 1
 float/cmath_dunder.py	stdout differs at line 1
 float/cmath_fun.py	stdout differs at line 1
 float/cmath_fun_special.py	stdout differs at line 1
-float/float_format_accuracy.py	stdout differs at line 1
 float/math_domain.py	stdout differs at line 228
 float/math_domain_python311.py	stdout differs at line 1
 float/math_domain_special.py	stdout differs at line 55

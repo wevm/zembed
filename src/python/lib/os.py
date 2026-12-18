@@ -215,8 +215,13 @@ def cpu_count():
     return 1
 
 
-def urandom(n):
-    raise NotImplementedError("os.urandom is not available in the sandbox")
+def urandom(size, /):
+    """Return a bytes object containing random bytes suitable for cryptographic use."""
+    # The host supplies the entropy, so the machine reads none of its own.
+    data = _native.urandom(size)
+    if data is None:
+        raise NotImplementedError("os.urandom needs entropy, which this host does not supply")
+    return data
 
 
 def system(command):

@@ -4,7 +4,7 @@
 a repeated object, and `loads` reads both. A code object is written in this interpreter's own
 layout, as type `c` with an HMAC-SHA256 tag under a key drawn when the module loads, and
 `loads` accepts only code whose tag matches. So code round-trips within one run, and bytes
-from elsewhere cannot forge bytecode."""
+from elsewhere cannot forge bytecode. A host that supplies no entropy leaves the key zero."""
 
 import _native
 
@@ -31,7 +31,8 @@ def _tag(payload):
     return _sha2.sha256(bytes(b ^ 0x5C for b in _KEY) + inner).digest()
 
 
-_KEY = bytes(_native.urandom(64)) if hasattr(_native, "urandom") else bytes(64)
+# Without the host's entropy, the key is zero, as the machine's other unseeded state is.
+_KEY = _native.urandom(64) or bytes(64)
 
 
 def _dump(out, v, ver, depth, allow_code=True):
