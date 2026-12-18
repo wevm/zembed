@@ -1334,6 +1334,29 @@ test "py: asyncio orders wakeups, cancellations and timeouts as CPython does" {
     , "");
 }
 
+test "py: csv reads and writes rows and warnings records a deprecation" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A quoted field keeps its comma, QUOTE_NONNUMERIC quotes strings and None, and the
+    // deprecated `__version__` reaches `warnings`. CPython 3.15 printed this output.
+    try expectPython(box.py,
+        \\import csv, io, warnings
+        \\rows = list(csv.DictReader(io.StringIO('city,qty\nLisbon,3\n"Porto, PT",4\n')))
+        \\print(rows, sum(int(r['qty']) for r in rows))
+        \\out = io.StringIO()
+        \\csv.writer(out, quoting=csv.QUOTE_NONNUMERIC).writerow(['a,b', 2, None])
+        \\print(repr(out.getvalue()))
+        \\with warnings.catch_warnings(record=True) as seen:
+        \\    warnings.simplefilter('always')
+        \\    csv.__version__
+        \\print(seen[0].category.__name__, seen[0].message)
+    , 0,
+        \\[{'city': 'Lisbon', 'qty': '3'}, {'city': 'Porto, PT', 'qty': '4'}] 7
+        \\'"a,b",2,""\r\n'
+        \\DeprecationWarning '__version__' is deprecated and slated for removal in Python 3.20
+    ++ "\n", "");
+}
+
 test "py: close ends a run between slices" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();

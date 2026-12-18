@@ -82,6 +82,7 @@
     // throw delegation and direct dunder, hash, getter and generator frames take it to
     // 4,652,500 bytes, and the corpus to 818/821. `sh.inspect` took it to 4,669,660 bytes in
     // CI, and the overlay's metadata and directory redirects, as in the core module above, to
-    // 4,693,210. CPython 3.15's help() texts and `py.command` took it to 4,696,302.
-    .core_py_wasm_bytes = 4_699_000,
+    // 4,693,210. CPython 3.15's help() texts and `py.command` took it to 4,696,302. The library
+    // modules csv, warnings, _py_warnings and linecache (CPython 3.15's sources) add 23,184.
+    .core_py_wasm_bytes = 4_722_000,
 }
