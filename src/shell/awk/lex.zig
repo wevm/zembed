@@ -432,6 +432,13 @@ pub fn prefixNumber(s: Bytes) f64 {
     return std.fmt.parseFloat(f64, s[start..i]) catch 0;
 }
 
+/// The bytes that `wholeNumber` accepts first.
+const number_start = blk: {
+    var table: [256]bool = @splat(false);
+    for ("0123456789+-. \t\n") |c| table[c] = true;
+    break :blk table;
+};
+
 /// The number a whole string reads as, apart from surrounding blanks, or null when it does
 /// not look numeric, in one pass. It accepts what `looksNumeric` accepts and returns what
 /// `prefixNumber` returns. A mantissa of 15 digits or fewer with at most 22 decimals and no
@@ -439,6 +446,8 @@ pub fn prefixNumber(s: Bytes) f64 {
 /// (W. Clinger, "How to Read Floating Point Numbers Accurately", 1990).
 pub fn wholeNumber(s: Bytes) ?f64 {
     assert(s.len <= max_len);
+    // A number opens with a blank, a sign, a digit or a point, and most text fields do not.
+    if (s.len > 0 and !number_start[s[0]]) return null;
     const t = std.mem.trim(u8, s, " \t\n");
     assert(t.len <= s.len);
     if (t.len == 0) return null;

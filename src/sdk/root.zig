@@ -4967,7 +4967,11 @@ pub const Sandbox = struct {
 
     /// Copies both streams into one buffer the result owns.
     fn ownStreams(gpa: Allocator, streams: script.Streams) error{OutOfMemory}!sdk_python.Execution {
-        const bytes = try gpa.alloc(u8, streams.stdout.len + streams.stderr.len);
+        // A raw allocation skips the fill that the copy below would overwrite.
+        const total = streams.stdout.len + streams.stderr.len;
+        const raw = if (total == 0) null else gpa.rawAlloc(total, .@"1", @returnAddress());
+        if (total > 0 and raw == null) return error.OutOfMemory;
+        const bytes: []u8 = if (raw) |ptr| ptr[0..total] else &.{};
         @memcpy(bytes[0..streams.stdout.len], streams.stdout);
         @memcpy(bytes[streams.stdout.len..], streams.stderr);
         assert(bytes.len >= streams.stdout.len);

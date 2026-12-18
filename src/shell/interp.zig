@@ -2418,7 +2418,7 @@ pub const Shell = struct {
         assert(sh.next_fd >= 10);
         assert(sh.timeout_count <= max_timeouts);
         if (i.shared) return;
-        sh.gpa.free(i.data);
+        if (i.data.len > 0) unreserve(sh.gpa, @constCast(i.data));
         sh.gpa.destroy(i);
     }
 
@@ -4009,10 +4009,13 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const in = try sh.gpa.create(In);
-        in.* = .{ .data = sh.gpa.dupe(u8, data) catch |e| {
+        // A raw copy skips the fill of a buffer that the copy overwrites at once.
+        const copy = if (data.len == 0) "" else reserve(sh.gpa, data.len) catch |e| {
             sh.gpa.destroy(in);
             return e;
-        } };
+        };
+        if (data.len > 0) @memcpy(@constCast(copy), data);
+        in.* = .{ .data = copy };
         _ = try sh.own(index, .{ .in = in });
         return in;
     }

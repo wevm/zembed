@@ -11,6 +11,7 @@ const assert = std.debug.assert;
 /// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
 const max_len = std.math.maxInt(u32);
 const Bytes = []const u8;
+const Allocator = std.mem.Allocator;
 const interp = @import("../interp.zig");
 const code = @import("code.zig");
 const value = @import("value.zig");
@@ -34,7 +35,12 @@ pub const Stream = struct {
     status: u8 = 0,
 };
 
-pub const SplitOptions = struct { fs: Bytes, paragraph: bool = false };
+pub const SplitOptions = struct {
+    fs: Bytes,
+    paragraph: bool = false,
+    /// Where `out` grows, when it outlives the record. Null selects the record's scratch.
+    list: ?Allocator = null,
+};
 
 /// Splits `s` into fields as FS `fs` does: a single space splits on runs of blanks, an
 /// empty FS into characters, another single character on itself, and a longer FS is a
@@ -42,14 +48,15 @@ pub const SplitOptions = struct { fs: Bytes, paragraph: bool = false };
 pub fn split(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes, options: SplitOptions) Error!void {
     assert(s.len <= max_len);
     const fs = options.fs;
-    if (std.mem.eql(u8, fs, " ")) return blanks(vm, out, s);
+    const la = options.list orelse vm.a;
+    if (std.mem.eql(u8, fs, " ")) return blanks(la, out, s);
     if (s.len == 0) return;
     assert(s.len != 0);
     if (fs.len == 0) {
         var i: u32 = 0;
         while (i < s.len) {
             const len = @min(std.unicode.utf8ByteSequenceLength(s[i]) catch 1, s.len - i);
-            try out.append(vm.a, s[i .. i + len]);
+            try out.append(la, s[i .. i + len]);
             i += len;
         }
         return;
@@ -57,10 +64,10 @@ pub fn split(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes, options: SplitOption
     if (fs.len == 1 and fs[0] != '\\') {
         var start: u32 = 0;
         for (s, 0..) |c, i| if (c == fs[0] or (options.paragraph and c == '\n')) {
-            try out.append(vm.a, s[start..i]);
+            try out.append(la, s[start..i]);
             start = @intCast(i + 1);
         };
-        try out.append(vm.a, s[start..]);
+        try out.append(la, s[start..]);
         return;
     }
     const src = if (options.paragraph)
@@ -76,15 +83,15 @@ pub fn split(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes, options: SplitOption
             from = m.start + 1;
             continue;
         }
-        try out.append(vm.a, s[start..m.start]);
+        try out.append(la, s[start..m.start]);
         start = m.end;
         from = m.end;
     }
-    try out.append(vm.a, s[start..]);
+    try out.append(la, s[start..]);
     assert(out.items.len > 0);
 }
 
-fn blanks(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes) Error!void {
+fn blanks(la: Allocator, out: *std.ArrayList(Bytes), s: Bytes) Error!void {
     assert(s.len <= max_len);
     var i: u32 = 0;
     while (i < s.len) {
@@ -92,7 +99,7 @@ fn blanks(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes) Error!void {
         if (i >= s.len) break;
         const start = i;
         while (i < s.len and !isBlank(s[i])) i += 1;
-        try out.append(vm.a, s[start..i]);
+        try out.append(la, s[start..i]);
     }
     assert(i <= s.len);
 }
@@ -350,24 +357,28 @@ pub fn print(vm: *Vm, inst: code.Inst) Error!void {
     assert(vm.stack.items.len >= n);
     const items = vm.stack.items[vm.stack.items.len - n ..];
     assert(items.len <= vm.stack.items.len);
-    const vals = try vm.a.alloc(Value, n);
-    for (items, vals) |item, *v| v.* = try vm.deref(item);
-    vm.stack.shrinkRetainingCapacity(vm.stack.items.len - n);
-    var text: std.ArrayList(u8) = .empty;
     if (inst.op == .printf) {
+        const vals = try vm.a.alloc(Value, n);
+        for (items, vals) |item, *v| v.* = try vm.deref(item);
+        vm.stack.shrinkRetainingCapacity(vm.stack.items.len - n);
         const fmt = try vm.toStr(vals[0]);
         const conv = try vm.special(slot.convfmt);
-        try text.appendSlice(vm.a, try format.sprintf(vm.a, fmt, vals[1..], .{ .convfmt = conv }));
-    } else {
-        const ofmt = try vm.special(slot.ofmt);
-        const ofs = try vm.special(slot.ofs);
-        if (n == 0) try text.appendSlice(vm.a, vm.record);
-        for (vals, 0..) |v, k| {
-            if (k > 0) try text.appendSlice(vm.a, ofs);
-            try text.appendSlice(vm.a, try value.toStr(vm.a, v, ofmt));
-        }
-        try text.appendSlice(vm.a, try vm.special(slot.ors));
+        const text = try format.sprintf(vm.a, fmt, vals[1..], .{ .convfmt = conv });
+        return emit(vm, redirect, dest, text);
     }
+    // The line buffer keeps its capacity in `keep`, so a print allocates only to convert a
+    // number. Each item converts as it is read, in the order the statement names them.
+    const ofmt = try vm.special(slot.ofmt);
+    const ofs = try vm.special(slot.ofs);
+    const text = &vm.line;
+    text.items.len = 0;
+    if (n == 0) try text.appendSlice(vm.keep, vm.record);
+    for (items, 0..) |item, k| {
+        if (k > 0) try text.appendSlice(vm.keep, ofs);
+        try text.appendSlice(vm.keep, try value.toStr(vm.a, try vm.deref(item), ofmt));
+    }
+    try text.appendSlice(vm.keep, try vm.special(slot.ors));
+    vm.stack.shrinkRetainingCapacity(vm.stack.items.len - n);
     try emit(vm, redirect, dest, text.items);
 }
 

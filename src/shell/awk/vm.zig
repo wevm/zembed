@@ -70,6 +70,10 @@ pub const Vm = struct {
     fields: std.ArrayList(Value) = .empty,
     split_done: bool = true,
     record_fs: Bytes = " ",
+    /// The fields of the record as `ensureSplit` cuts them, reused by every record.
+    parts: std.ArrayList(Bytes) = .empty,
+    /// The text `print` builds, reused by every statement.
+    line: std.ArrayList(u8) = .empty,
     ranges: []bool,
     cache: std.StringHashMapUnmanaged(regex.Regex) = .empty,
     statics: []?regex.Regex,
@@ -113,6 +117,10 @@ pub const Vm = struct {
         assert(vm.stack.items.len <= 1 << 20);
         assert(s < vm.globals.len);
         if (s == slot.nf) return vm.setNf(v.toNum());
+        // Each record sets RT, mostly to the text it held, which needs no new copy.
+        const c = vm.globals[s];
+        if (c == .val and c.val.tag == v.tag and c.val.n == v.n and std.mem.eql(u8, c.val.s, v.s))
+            return;
         vm.globals[s] = .{ .val = try vm.persist(v) };
     }
 
@@ -381,19 +389,26 @@ pub const Vm = struct {
         vm.record = s;
         vm.split_done = false;
         vm.record_fs = try vm.special(slot.fs);
-        vm.fields.clearRetainingCapacity();
+        // Setting the length skips the fill of the old fields in safe builds.
+        vm.fields.items.len = 0;
     }
 
     pub fn ensureSplit(vm: *Vm) Error!void {
         assert(vm.stack.items.len <= 1 << 20);
         if (vm.split_done) return;
         vm.split_done = true;
-        vm.fields.clearRetainingCapacity();
+        vm.fields.items.len = 0;
         const paragraph = (try vm.special(slot.rs)).len == 0;
-        var parts: std.ArrayList(Bytes) = .empty;
-        try io.split(vm, &parts, vm.record, .{ .fs = vm.record_fs, .paragraph = paragraph });
-        for (parts.items) |s| try vm.fields.append(vm.keep, Value.input(s));
-        assert(vm.fields.items.len == parts.items.len);
+        // The lists keep their capacity in `keep`, so a record allocates nothing to split.
+        vm.parts.items.len = 0;
+        try io.split(vm, &vm.parts, vm.record, .{
+            .fs = vm.record_fs,
+            .paragraph = paragraph,
+            .list = vm.keep,
+        });
+        try vm.fields.ensureTotalCapacity(vm.keep, vm.parts.items.len);
+        for (vm.parts.items) |s| vm.fields.appendAssumeCapacity(Value.input(s));
+        assert(vm.fields.items.len == vm.parts.items.len);
     }
 
     pub fn getField(vm: *Vm, i: u32) Error!Value {

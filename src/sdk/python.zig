@@ -61,7 +61,8 @@ pub const Execution = struct {
     allocator: Allocator,
 
     pub fn deinit(self: *Execution) void {
-        self.allocator.free(self.bytes);
+        // A raw free skips the fill of the whole output in safe builds.
+        if (self.bytes.len > 0) self.allocator.rawFree(self.bytes, .@"1", @returnAddress());
         self.* = undefined;
     }
 };
