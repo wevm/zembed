@@ -238,8 +238,28 @@ const scan_special = blk: {
 
 fn scan(src: Bytes, start: u32, first: Context, skip: u32) Error!Scan {
     assert(src.len <= max_len);
-    // Safe builds fill the 5 KB stack on every call. Every slot is written before it is read.
+    assert(start <= src.len);
+    // Safe builds fill a stack declared undefined, and most constructs nest a few levels, so
+    // a small stack serves first and the full 5 KB one only past it.
+    var small: [8]Context = undefined;
+    return scanIn(src, start, first, skip, &small) catch |e| switch (e) {
+        error.Limit => scanDeep(src, start, first, skip),
+        else => e,
+    };
+}
+
+fn scanDeep(src: Bytes, start: u32, first: Context, skip: u32) Error!Scan {
+    assert(src.len <= max_len);
+    assert(start <= src.len);
     var stack: [max_depth]Context = undefined;
+    return scanIn(src, start, first, skip, &stack);
+}
+
+/// Scans as `close` does, on `stack`. Every slot is written before it is read.
+fn scanIn(src: Bytes, start: u32, first: Context, skip: u32, stack: []Context) Error!Scan {
+    assert(src.len <= max_len);
+    assert(stack.len > 0);
+    assert(stack.len <= max_depth);
     stack[0] = first;
     var depth: u32 = 1;
     var fell = false;
@@ -266,7 +286,7 @@ fn scan(src: Bytes, start: u32, first: Context, skip: u32) Error!Scan {
                 i = n;
             },
             .push => |p| {
-                if (depth == max_depth) return error.Limit;
+                if (depth == stack.len) return error.Limit;
                 stack[depth] = p.ctx;
                 depth += 1;
                 i += p.len;

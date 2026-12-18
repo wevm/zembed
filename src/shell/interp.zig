@@ -1395,6 +1395,9 @@ pub const Shell = struct {
         circular: bool = false,
         /// Whether the chain passes more namerefs than bash's NAMEREF_MAX.
         deep: bool = false,
+        /// The variable `name` names, when the chain ends on one. It holds until the map's
+        /// keys change.
+        v: ?*vars.Var = null,
     };
 
     /// Reports a chain of namerefs that never reaches a variable.
@@ -1414,10 +1417,11 @@ pub const Shell = struct {
         for (0..max_refs) |k| {
             seen[k] = n;
             const v = sh.env.vars.get(n) orelse return .{ .name = n };
-            if (!v.attrs.nameref or v.value != .scalar or v.attrs.unset) return .{ .name = n };
+            const plain = !v.attrs.nameref or v.value != .scalar or v.attrs.unset;
+            if (plain) return .{ .name = n, .v = v };
             if (k >= max_nameref_depth) return .{ .name = n, .deep = true };
             const next = v.value.scalar;
-            if (next.len == 0) return .{ .name = n };
+            if (next.len == 0) return .{ .name = n, .v = v };
             for (seen[0 .. k + 1]) |old| {
                 if (std.mem.eql(u8, old, next)) return .{ .name = n, .circular = true };
             }
@@ -1522,7 +1526,8 @@ pub const Shell = struct {
         const star = all and key.?[0] == '*';
         // A subscript on a nameref to an element names a variable called `arr[2][@]`.
         if (ref.key != null) return .{ .array = all, .star = star };
-        const v = sh.env.vars.get(n) orelse return .{ .array = all, .star = star };
+        // Nothing since `resolveRef` changed the map's keys.
+        const v = ref.v orelse return .{ .array = all, .star = star };
         if (all) return .{
             .list = try elementList(a, v),
             .set = true,
@@ -1579,6 +1584,8 @@ pub const Shell = struct {
     fn dynamic(sh: *Shell, a: Allocator, name: Bytes, key: ?Bytes) expand.Error!?expand.Val {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
+        // Every dynamic name starts with a capital letter.
+        if (name.len == 0 or name[0] < 'A' or name[0] > 'Z') return null;
         const eql = std.mem.eql;
         if (sh.env.vars.get(name)) |v| if (!v.attrs.unset and !eql(u8, name, "LINENO")) {
             const stack = eql(u8, name, "FUNCNAME") or eql(u8, name, "BASH_SOURCE") or
@@ -1914,14 +1921,16 @@ pub const Shell = struct {
             sh.report("{s}: readonly variable", .{n});
             return error.Readonly;
         }
-        if (sh.env.vars.get(n)) |old| if (old.attrs.readonly) {
+        // One lookup serves the checks below, before any arithmetic can change the map.
+        const found = sh.env.vars.get(n);
+        if (found) |old| if (old.attrs.readonly) {
             sh.report("{s}: readonly variable", .{n});
             return error.Readonly;
         };
         if (std.mem.eql(u8, n, "PATH")) sh.env.hashed.clear(sh.gpa);
         var value = options.value;
-        const attrs: vars.Attrs = if (sh.env.vars.get(n)) |old| old.attrs else .{};
-        const assoc = attrs.assoc or (if (sh.env.vars.get(n)) |old| old.value == .assoc else false);
+        const attrs: vars.Attrs = if (found) |old| old.attrs else .{};
+        const assoc = attrs.assoc or (if (found) |old| old.value == .assoc else false);
         // `a[i++]+=x` reads and writes one element, so its subscript runs once.
         if (options.append and !assoc) if (options.key) |k| {
             if (!std.mem.eql(u8, k, "@") and !std.mem.eql(u8, k, "*")) {
@@ -1946,7 +1955,9 @@ pub const Shell = struct {
             }
             value = copy;
         }
-        const v = try sh.env.vars.ensure(n);
+        // Without arithmetic since the lookup above, its entry still holds.
+        const kept = if (attrs.integer or options.append) null else found;
+        const v = kept orelse try sh.env.vars.ensure(n);
         // bash's allexport marks a variable that a name assigns, never through an element.
         if (sh.env.options.allexport and options.key == null) v.attrs.exported = true;
         if (!options.getopts and std.mem.eql(u8, n, "OPTIND")) sh.env.getopt.reset(value);

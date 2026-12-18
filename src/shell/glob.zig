@@ -57,7 +57,29 @@ pub const Pattern = struct {
     literal: ?Bytes,
     /// Characters are bytes, as in the C locale, instead of UTF-8 sequences.
     bytes: bool = false,
+    /// The pattern is `*` and then ASCII literal text, or that text and then `*`, which
+    /// `endsOf` matches without the automaton.
+    star: ?Star = null,
 };
+
+/// A literal and a `*` before it (`lead`) or after it.
+pub const Star = struct { lit: Bytes, lead: bool };
+
+/// The `Star` that `text` is, if any.
+fn starOf(text: Bytes, quoted: ?[]const bool, extglob: bool) ?Star {
+    assert(text.len <= max_len);
+    if (text.len < 2) return null;
+    const lead = text[0] == '*' and (if (quoted) |q| !q[0] else true);
+    const last = text.len - 1;
+    const trail = text[last] == '*' and (if (quoted) |q| !q[last] else true);
+    if (lead == trail) return null;
+    const lit = if (lead) text[1..] else text[0..last];
+    const lit_quoted = if (quoted) |q| (if (lead) q[1..] else q[0..last]) else null;
+    if (special(lit, lit_quoted, extglob)) return null;
+    for (lit) |c| if (c >= 0x80 or c == '\\' or c == '(' or c == ')' or c == '|') return null;
+    assert(lit.len > 0);
+    return .{ .lit = lit, .lead = lead };
+}
 
 /// How a pattern reads its text.
 pub const Mode = struct {
@@ -350,6 +372,7 @@ pub fn compileIn(arena: Allocator, text: Bytes, quoted: ?[]const bool, mode: Mod
         .start = whole.start,
         .literal = null,
         .bytes = mode.bytes,
+        .star = starOf(text, quoted, extglob),
     };
 }
 
@@ -633,6 +656,10 @@ pub fn endsOf(
         for (lit, rest[0..lit.len]) |a, b| if (!sameChar(a, b, nocase)) return;
         return out.append(arena, from + @as(u32, @intCast(lit.len)));
     }
+    // In ASCII text every byte is a character, so a star's ends are where its literal is.
+    if (p.star) |st| if (p.bytes or for (s[from..]) |c| {
+        if (c >= 0x80) break false;
+    } else true) return starEnds(arena, st, s, from, nocase, out);
     var r: Run = .{ .arena = arena, .p = p, .s = s, .nocase = nocase, .inner = false };
     try r.simulate(p.start, from, out);
 }
@@ -717,6 +744,36 @@ fn simpleStep(text: Bytes, p: u32, c: u8, nocase: bool) ?struct { ok: bool, len:
     if (k >= text.len) return null;
     assert(text[k] == ']');
     return .{ .ok = hit != negate, .len = k + 1 - p };
+}
+
+/// The ends of the matches of `st` in `s` that start at `from`: after each occurrence of
+/// the literal for `*LIT`, and anywhere past a leading literal for `LIT*`.
+fn starEnds(
+    arena: Allocator,
+    st: Star,
+    s: Bytes,
+    from: u32,
+    nocase: bool,
+    out: *std.ArrayList(u32),
+) Error!void {
+    assert(from <= s.len);
+    assert(st.lit.len > 0);
+    const n: u32 = @intCast(s.len);
+    const len: u32 = @intCast(st.lit.len);
+    if (n - from < len) return;
+    if (!st.lead) {
+        for (st.lit, s[from..][0..len]) |a, b| if (!sameChar(a, b, nocase)) return;
+        try out.ensureUnusedCapacity(arena, n - from - len + 1);
+        for (from + len..n + 1) |e| out.appendAssumeCapacity(@intCast(e));
+        return;
+    }
+    var e = from + len;
+    while (e <= n) : (e += 1) {
+        const same = for (st.lit, s[e - len .. e]) |a, b| {
+            if (!sameChar(a, b, nocase)) break false;
+        } else true;
+        if (same) try out.append(arena, e);
+    }
 }
 
 /// Reports whether the pattern matches all of `s`.
