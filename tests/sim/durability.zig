@@ -500,6 +500,10 @@ fn raw(sim: *Sim) !void {
     const wait = (try cell.next()) orelse return error.NoWait;
     const call = wait.pending[0];
     sim.note("journaled {s}, restored call names \"{s}\"", .{ operation, call.operation_id });
+    // A raw restore's call and its call events carry no operation ID, not a fresh one.
+    if (call.operation_id.len != 0) sim.note("raw restore named its call", .{});
+    for (wait.events) |event| if (event == .call and event.call.operation_id.len != 0)
+        return error.RawEventNamed;
     const id = if (call.operation_id.len == 0) operation else call.operation_id;
     _ = try sim.hand.execute(id, "build", .{});
     try cell.resolve(.{ .id = call.id, .value = "\"ok\"" });

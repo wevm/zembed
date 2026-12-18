@@ -2886,7 +2886,9 @@ pub const Cell = struct {
                 var copied = try copy(scratch, event);
                 if (copied == .call and copied.call.timer_ms == null)
                     copied.call.operation_id = try loop.machine.operation(scratch, loop.machine.root(), copied.call.id);
-                assert(copied != .call or copied.call.timer_ms != null or copied.call.operation_id.len != 0);
+                // Only a raw restore's unnamed run issues calls with an empty operation ID.
+                if (copied == .call and copied.call.timer_ms == null and copied.call.operation_id.len == 0)
+                    assert(loop.machine.root().cell.unnamed);
                 try loop.events.append(scratch, copied);
                 // A manual cell's messages reach its host and charge nothing.
                 if (event == .message) continue;
