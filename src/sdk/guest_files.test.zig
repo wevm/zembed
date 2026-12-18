@@ -826,9 +826,11 @@ test "lazy files: exec waits on an unloaded file and repeats no write" {
     var repo: Memory = .{};
     defer repo.deinit();
     try repo.put("/a.txt", "lazy\n");
+    try repo.put("/b.txt", "nested\n");
+    try repo.put("/c.txt", "manual\n");
     const mounts: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
     var box = try Sandbox.create(gpa, io, .{
-        .tools = &.{ sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = mounts }) },
+        .tools = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = mounts }) },
         .cwd = "/repo",
     });
     defer box.deinit();
@@ -853,6 +855,31 @@ test "lazy files: exec waits on an unloaded file and repeats no write" {
     try expectEqualStrings("lazy\n!", py.stdout);
     try expectEqual(0, repo.pending);
     try expectEqualStrings("x", readBack(&box, "/work/py", &buf));
+    // A guest's `tools.py.exec` in an automatic run waits too, and its write lands once.
+    repo.pending = 2;
+    var run = try box.js.exec(
+        \\const r = await tools.py.exec("open('/work/js', 'a').write('y')\nprint(open('b.txt').read(), end='')")
+        \\text(r.stdout)
+    , .{});
+    defer run.deinit();
+    try expectEqualStrings("nested\n", run.output[0].text);
+    try expectEqual(0, repo.pending);
+    try expectEqualStrings("y", readBack(&box, "/work/js", &buf));
+    // A nested script out of fuel rejects its call, as one without lazy mounts does.
+    var spent = try box.js.exec(
+        \\try { await tools.py.exec('while True: pass') } catch (e) { text(e.message) }
+    , .{ .limits = .{ .fuel = 2_000_000 } });
+    defer spent.deinit();
+    try expectEqualStrings("Tool failed", spent.output[0].text);
+    // A manual cell's nested `tools.sh.exec` waits as a cell's own call.
+    repo.pending = 2;
+    var cell = try box.js.spawn("text((await tools.sh.exec('cat c.txt')).stdout)", .{});
+    defer cell.deinit();
+    try expect(try cell.next() == null);
+    var manual = try cell.result(null);
+    defer manual.deinit();
+    try expectEqualStrings("manual\n", manual.output[0].text);
+    try expectEqual(0, repo.pending);
 }
 
 test "apply: merges a Hand's edits against its base, all or none" {

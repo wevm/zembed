@@ -395,14 +395,18 @@ func asyncBackend() async throws {
 func lazyScript() async throws {
   let later = Later(readOnly: true)
   let sandbox = try await Sandbox.create(
-    Create(tools: [sh(), python(), fs(mounts: ["/repo": later])], cwd: "/repo"))
+    Create(tools: [javascript(), sh(), python(), fs(mounts: ["/repo": later])], cwd: "/repo"))
   let shell = try await sandbox.sh.exec("echo sh >> /work/log; cat a.ts; nosuch; echo $? >> /work/log")
+  // A guest's nested Python waits on the unloaded file as the host's does.
+  let guest = try await sandbox.js.exec(
+    #"text((await tools.py.exec("print(open('c.ts').read(), end='')")).stdout)"#)
+  let text = try firstText(guest.output)
   let py = try await sandbox.py.exec(
     "open('/work/log', 'a').write('py\\n')\nprint(open('c.ts').read() + input(), end='')", stdin: "!")
   let log = try await sandbox.fs.readFile("/work/log", encoding: "utf8")
   let flat = { (text: String) in text.replacingOccurrences(of: "\n", with: "/") }
   write(
-    "sh:\(shell.exitCode):\(flat(shell.stdout)):\(flat(shell.stderr))|py:\(py.exitCode):\(flat(py.stdout))"
+    "sh:\(shell.exitCode):\(flat(shell.stdout)):\(flat(shell.stderr))|guest:\(text)|py:\(py.exitCode):\(flat(py.stdout))"
       + "|log:\(flat(log))|calls:\(later.calls.joined(separator: ","))")
 }
 

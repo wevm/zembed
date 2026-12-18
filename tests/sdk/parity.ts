@@ -587,8 +587,8 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   process.stdout.write(`Differential (${count}): a backend that answers later.\n`)
 }
 
-// The shell and Python wait on a read-only backend that answers later, and every SDK sends it
-// the same requests. A write before the read lands once, though the run repeats after a load.
+// The shell, Python and a guest's nested Python wait on a read-only backend that answers later,
+// and every SDK sends it the same requests. A write before the read lands once, though the run repeats after a load.
 {
   const files = new Map([['/a.ts', 'A'], ['/c.ts', 'C']])
   const calls: string[] = []
@@ -612,9 +612,14 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   }
   await using box = await Sandbox.create({
     cwd: '/repo',
-    tools: [sh(), python(), fs({ mounts: { '/repo': backend } })],
+    tools: [javascript(), sh(), python(), fs({ mounts: { '/repo': backend } })],
   })
   const shell = await box.sh.exec('echo sh >> /work/log; cat a.ts; nosuch; echo $? >> /work/log')
+  // A guest's nested Python waits on the unloaded file as the host's does.
+  const guest = await box.js.exec(
+    `text((await tools.py.exec("print(open('c.ts').read(), end='')")).stdout)`,
+  )
+  const text = guest.output[0]?.type === 'text' ? guest.output[0].text : 'none'
   const py = await box.py.exec(
     "open('/work/log', 'a').write('py\\n')\nprint(open('c.ts').read() + input(), end='')",
     { stdin: '!' },
@@ -623,18 +628,19 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   const flat = (text: string) => text.replaceAll('\n', '/')
   const line = [
     `sh:${shell.exitCode}:${flat(shell.stdout)}:${flat(shell.stderr)}`,
+    `guest:${text}`,
     `py:${py.exitCode}:${flat(py.stdout)}`,
     `log:${flat(log)}`,
     `calls:${calls.join(',')}`,
   ].join('|')
-  assert.match(line, /^sh:0:A:sh: line 1: nosuch: command not found\/\|py:0:C!\|log:sh\/127\/py\/\|/)
+  assert.match(line, /^sh:0:A:sh: line 1: nosuch: command not found\/\|guest:C\|py:0:C!\|log:sh\/127\/py\/\|/)
   for (const path of [rust, ...(swift ? [swift] : [])])
     assert.equal(
       child.execFileSync(path, ['--lazy-script'], { encoding: 'utf8', input: '' }),
       line,
       path,
     )
-  process.stdout.write(`Differential (${count}): a shell and Python that wait on lazy files.\n`)
+  process.stdout.write(`Differential (${count}): a shell, Python and a guest's Python that wait on lazy files.\n`)
 }
 
 // A GitHub repository pins its commit, loads its tree and preloads at an async create in every

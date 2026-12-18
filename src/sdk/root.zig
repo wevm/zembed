@@ -1667,10 +1667,12 @@ const Script = struct {
         var scratch = Arena.init(runtime.allocator);
         defer scratch.deinit();
         const parse = std.json.parseFromSliceLeaky;
-        const input: script.Request = if (s.language == .sh and s.parent != null)
+        var input: script.Request = if (s.language == .sh and s.parent != null)
             .{ .source = parse([]const u8, scratch.allocator(), s.input, .{}) catch return error.InvalidJson }
         else
             parse(script.Request, scratch.allocator(), s.input, .{}) catch return error.InvalidJson;
+        // An automatic run's script yields no call to a host, so it runs as `exec` does.
+        if (!cell.manual) input.exec = true;
         var frame: Frame = .{ .cell = cell, .s = s };
         shared.mutex.lockUncancelable(shared.io);
         defer shared.mutex.unlock(shared.io);
@@ -2023,7 +2025,17 @@ pub const Cell = struct {
         errdefer cell.poisoned = true;
         _ = cell.scratch.reset(.retain_capacity);
         cell.current = .{ .status = .waiting };
-        const streams = try s.run(cell) orelse {
+        // An automatic run's script rejects its call as `Job.python` does, not the run.
+        const refused = !cell.manual and s.parent != null;
+        var failed = false;
+        const ran = s.run(cell) catch |err| switch (err) {
+            error.Limit, error.Unsupported => if (refused) failure: {
+                failed = true;
+                break :failure "\"Tool failed\"";
+            } else return err,
+            else => return err,
+        };
+        const streams = ran orelse {
             const events = try cell.scratch.allocator().alloc(Event, 1);
             events[0] = .{ .call = s.leaf };
             cell.current = .{ .status = .waiting, .pending = cell.calls.items, .events = events };
@@ -2035,7 +2047,7 @@ pub const Cell = struct {
         _ = cell.scripts.orderedRemove(at);
         s.destroy();
         if (parent) |id| {
-            try cell.update(try cell.raw.?.resolve(id, streams, false));
+            try cell.update(try cell.raw.?.resolve(id, streams, failed));
         } else {
             cell.current = .{ .status = .ok, .value = streams };
             cell.steps += 1;
@@ -3882,6 +3894,16 @@ pub const Sandbox = struct {
                 if (run.policy.closedLocked()) run.wake.set(self.io);
             }
         }
+
+        /// True when a script of `p` can wait on a lazy file. Only read-only mounts wait,
+        /// since a writable backend would publish effects outside the journal. The caller
+        /// holds the lock.
+        fn lazy(self: *const Shared, p: *const Policy) bool {
+            if (!p.files) return false;
+            const tree = &(self.tree orelse return false);
+            if (!tree.private or self.overlays.items.len == 0) return false;
+            return tree.mounts.items.len == self.overlays.items.len;
+        }
     };
 
     pub const Tool = union(enum) {
@@ -4658,12 +4680,7 @@ pub const Sandbox = struct {
                 const p = b.policy.?;
                 if (p.closedLocked()) return error.Closed;
                 if (!contains(p.grants.languages, @tagName(lang))) return error.Denied;
-                if (!p.files) return null;
-                const tree = &(shared.tree orelse return null);
-                // Only read-only mounts wait, and a writable backend would publish effects
-                // outside the journal.
-                if (!tree.private or shared.overlays.items.len == 0) return null;
-                if (tree.mounts.items.len != shared.overlays.items.len) return null;
+                if (!shared.lazy(p)) return null;
                 break :runtime .{ .allocator = shared.allocator, .shared = shared, .policy = p, .interpreter = lang };
             };
             assert(runtime.interpreter != null);
@@ -6254,7 +6271,8 @@ pub const Sandbox = struct {
         }
 
         /// `py.exec` from a guest: `{source, stdin?, argv?}` in, and `{exitCode, stdout, stderr}`
-        /// out, as `Sandbox.Python.exec` runs it with the job's view.
+        /// out, as `Sandbox.Python.run` runs it with the job's view. When a lazy file can make
+        /// the script wait, `Machine.dispatch` enters it in the calling cell instead.
         fn python(self: *Job, input: []const u8) ![]const u8 {
             const gpa = self.shared.allocator;
             var arena = Arena.init(gpa);
@@ -6810,7 +6828,11 @@ pub const Sandbox = struct {
                         break :blk true;
                     },
                     .exec => try m.spawn(node, call, null),
-                    .python => try m.python(node, call),
+                    .python => blk: {
+                        // The script enters the cell, so its loads wait as the cell's calls.
+                        if (has_scripts and m.lazy(job)) return cell.enter(index, .py);
+                        break :blk try m.python(node, call);
+                    },
                     .net => try m.fetch(node, call),
                     .custom => |handler| try m.tool(node, call, handler),
                 };
@@ -6851,6 +6873,14 @@ pub const Sandbox = struct {
             };
             try m.answer(node, call.id, result);
             return true;
+        }
+
+        fn lazy(m: *Machine, job: *Job) bool {
+            const shared = m.shared;
+            shared.mutex.lockUncancelable(shared.io);
+            defer shared.mutex.unlock(shared.io);
+            assert(job.shared == shared);
+            return shared.lazy(job.policy);
         }
 
         fn python(m: *Machine, node: *Node, call: Call) (Error || Io.Cancelable)!bool {

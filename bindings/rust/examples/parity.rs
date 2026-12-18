@@ -825,6 +825,7 @@ fn lazy_script(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::create(sandbox::Create {
         cwd: Some("/repo".into()),
         tools: vec![
+            sandbox::javascript(),
             sandbox::sh(),
             sandbox::python(),
             sandbox::FsOptions {
@@ -840,6 +841,15 @@ fn lazy_script(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
             .sh
             .exec("echo sh >> /work/log; cat a.ts; nosuch; echo $? >> /work/log"),
     )?;
+    // A guest's nested Python waits on the unloaded file as the host's does.
+    let guest = block(
+        sandbox
+            .js
+            .exec("text((await tools.py.exec(\"print(open('c.ts').read(), end='')\")).stdout)"),
+    )?;
+    let Some(Output::Text(text)) = guest.output.first() else {
+        return Err("expected text".into());
+    };
     let py = block(sandbox.py.exec(
         "open('/work/log', 'a').write('py\\n')\nprint(open('c.ts').read() + input(), end='')",
         &sandbox::PythonOptions::default().stdin("!"),
@@ -853,7 +863,7 @@ fn lazy_script(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let flat = |text: &str| text.replace('\n', "/");
     write!(
         out,
-        "sh:{}:{}:{}|py:{}:{}|log:{}|calls:{calls}",
+        "sh:{}:{}:{}|guest:{text}|py:{}:{}|log:{}|calls:{calls}",
         shell.exit_code,
         flat(&shell.stdout),
         flat(&shell.stderr),
