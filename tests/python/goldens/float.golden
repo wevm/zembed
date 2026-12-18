@@ -602,7 +602,7 @@ True
 True
 2
 (-2+1j)
-/tmp/tmphvbqnkd6/float/complex1_micropython.py:7: DeprecationWarning: complex() argument 'imag' must be a real number, not complex
+/tmp/tmp0rj5l91x/float/complex1_micropython.py:7: DeprecationWarning: complex() argument 'imag' must be a real number, not complex
 @@ float/complex_dunder.py status=0 out=45 err=0 flaky=0
 (1+0j)
 (10+1j)

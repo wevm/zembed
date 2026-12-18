@@ -1340,9 +1340,8 @@ ValueError
 AssertionError
 @@ extmod/select_poll_register_error.py status=1 out=0 err=62 flaky=0
 TypeError: argument must be an int, or have a fileno() method.
-@@ extmod/select_poll_udp.py status=0 out=5 err=0 flaky=0
-SKIP
-
+@@ extmod/select_poll_udp.py status=0 out=0 err=2 flaky=1
+OK
 @@ extmod/socket_badconstructor.py status=0 out=30 err=0 flaky=0
 TypeError
 TypeError
@@ -1355,7 +1354,7 @@ True
 @@ extmod/socket_tcp_basic.py status=0 out=15 err=0 flaky=0
 ENOTCONN: True
 
-@@ extmod/socket_udp_nonblock.py status=0 out=5 err=0 flaky=1
+@@ extmod/socket_udp_nonblock.py status=0 out=5 err=0 flaky=0
 SKIP
 
 @@ extmod/ssl_basic.py status=1 out=0 err=59 flaky=0

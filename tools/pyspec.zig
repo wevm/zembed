@@ -1,7 +1,7 @@
 //! Runs the Python conformance corpus on Zembed's Python: `zig build test:python:conformance`.
 //!
 //! `tests/python/micropython` vendors MicroPython's tests (README.md there names the source
-//! and license), and `tests/python/goldens` holds what CPython 3.14.7 printed for each case.
+//! and license), and `tests/python/goldens` holds what CPython 3.15.0rc2 printed for each case.
 //! Each case runs in a fresh machine whose files are the case's suite directory under
 //! `/work/<suite>`, with an empty stdin, as the recorder ran CPython in a fresh copy of that
 //! directory. A case passes when its exit status and stdout equal the golden. The last line of
@@ -9,7 +9,7 @@
 //!
 //! `tests/python/groups.txt` names the cases left out, each with its reason: cases CPython
 //! skips, cases whose CPython output is not reproducible, and cases that need what a sandbox
-//! never offers. Every other case counts toward the headline, "matches CPython 3.14: N/M".
+//! never offers. Every other case counts toward the headline, "matches CPython 3.15: N/M".
 //! Workers run the cases in child processes, so a crash fails one case and the run goes on.
 //! `tests/python/expected-failures.txt` lists every failing case. The run fails when a case
 //! outside the list fails or a listed case passes. `--update` rewrites the list and
@@ -604,7 +604,7 @@ fn report(io: std.Io, arena: Allocator, cases: []const Case, counted: []const u3
         pass += @intFromBool(results[index].pass);
         stderr_pass += @intFromBool(results[index].pass and results[index].stderr);
     }
-    std.debug.print("matches CPython 3.14: {d}/{d} ({d} with the same exception line)\n", .{ pass, counted.len, stderr_pass });
+    std.debug.print("matches CPython 3.15: {d}/{d} ({d} with the same exception line)\n", .{ pass, counted.len, stderr_pass });
     const expected_path = try std.fs.path.join(arena, &.{ options.root, "expected-failures.txt" });
     const whole = options.only.len == 0 and options.shards == 1;
     if (options.update) {
@@ -649,7 +649,7 @@ fn writeScore(io: std.Io, arena: Allocator, cases: []const Case, counted: []cons
         pass += @intFromBool(results[index].pass);
         stderr_pass += @intFromBool(results[index].pass and results[index].stderr);
     }
-    try text.print(arena, "# Python conformance score\n\nMatches CPython 3.14: {d}/{d}. The exception line also matches in {d}.\n\n", .{ pass, counted.len, stderr_pass });
+    try text.print(arena, "# Python conformance score\n\nMatches CPython 3.15: {d}/{d}. The exception line also matches in {d}.\n\n", .{ pass, counted.len, stderr_pass });
     try text.appendSlice(arena, "| Suite | Passing | Cases |\n| --- | ---: | ---: |\n");
     var suite: Bytes = "";
     var suite_pass: u32 = 0;

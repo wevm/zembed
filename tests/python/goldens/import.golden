@@ -37,7 +37,7 @@ False
 21
 
 @@ import/import_file.py status=0 out=36 err=0 flaky=1
-/tmp/tmpchn59855/import/import1b.py
+/tmp/tmpkmy6op23/import/import1b.py
 
 @@ import/import_long_dyn.py status=0 out=0 err=0 flaky=0
 

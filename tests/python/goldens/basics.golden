@@ -165,8 +165,8 @@ b'\xff\xff\xff\xff\xff\xff\xff\xff'
 
 @@ basics/array_limits_intbig.py status=0 out=0 err=2 flaky=0
 OK
-@@ basics/array_micropython.py status=1 out=0 err=77 flaky=0
-ValueError: bad typecode (must be b, B, u, w, h, H, i, I, l, L, q, Q, f or d)
+@@ basics/array_micropython.py status=1 out=0 err=88 flaky=0
+ValueError: bad typecode (must be b, B, u, w, h, H, i, I, l, L, q, Q, e, f, d, Zf or Zd)
 @@ basics/assign1.py status=0 out=12 err=0 flaky=0
 1
 2 2
@@ -720,9 +720,9 @@ True
 True
 
 @@ basics/builtin_help.py status=1 out=16630 err=50 flaky=0
-Welcome to Python 3.14's help utility! If this is your first time using
+Welcome to Python 3.15's help utility! If this is your first time using
 Python, you should definitely check out the tutorial at
-https://docs.python.org/3.14/tutorial/.
+https://docs.python.org/3.15/tutorial/.
 
 Enter the name of any module, keyword, or topic to get help on writing
 Python programs and using Python modules.  To get a list of available
@@ -4993,28 +4993,28 @@ TypeError
 @@ basics/fun_code_colines.py status=0 out=376 err=0 flaky=0
 f1
 line 3 start: 0
-line 3 end: 2
-line 4 start: 2
-line 4 end: 18
-line 5 start: 18
-line 5 end: 34
-line 20 start: 34
-line 20 end: 50
-line 21 start: 50
-line 21 end: 602
-line 30 start: 602
-line 30 end: 1154
-line 60 start: 1154
-line 60 end: 1706
+line 3 end: 4
+line 4 start: 4
+line 4 end: 20
+line 5 start: 20
+line 5 end: 36
+line 20 start: 36
+line 20 end: 52
+line 21 start: 52
+line 21 end: 604
+line 30 start: 604
+line 30 end: 1156
+line 60 start: 1156
+line 60 end: 1708
 f2
 line 62 start: 0
-line 62 end: 2
-line 63 start: 2
-line 63 end: 18
-line 64 start: 18
-line 64 end: 34
-line 65 start: 34
-line 65 end: 50
+line 62 end: 4
+line 63 start: 4
+line 63 end: 20
+line 64 start: 20
+line 64 end: 36
+line 65 start: 36
+line 65 end: 52
 
 @@ basics/fun_code_full.py status=0 out=81 err=0 flaky=0
 <class 'bytes'>
@@ -5027,8 +5027,8 @@ True
 0
 non-contiguous
 
-@@ basics/fun_code_lnotab.py status=0 out=0 err=14 flaky=0
-OK (skipped=1)
+@@ basics/fun_code_lnotab.py status=1 out=0 err=28 flaky=0
+FAILED (errors=1, skipped=1)
 @@ basics/fun_defargs.py status=0 out=62 err=0 flaky=0
 5
 10
@@ -14132,7 +14132,7 @@ SyntaxError: unexpected EOF while parsing
 2
 SyntaxError
 3.1
-3 14
+3 15
 IndexError('foo')
 
 @@ basics/python36.py status=0 out=24 err=0 flaky=0
@@ -17102,7 +17102,7 @@ ValueError
 {:,}    >-23,456,789,012,345,678,901,234,567<
 {:,}    >-3,456,789,012,345,678,901,234,567<
 
-@@ basics/string_format_modulo.py status=0 out=281 err=0 flaky=0
+@@ basics/string_format_modulo.py status=1 out=168 err=69 flaky=0
 %
 =1=
 =1=2=
@@ -17132,18 +17132,7 @@ TypeError
 TypeError
 bar
 {'foo': 1} 1 1
-TypeError
-KeyError
-TypeError
-TypeError
-TypeError
-ValueError
-TypeError
-ValueError
-TypeError
-ValueError
-ValueError
-
+ValueError: format requires a parenthesised mapping key at position 8
 @@ basics/string_format_modulo_int.py status=0 out=331 err=0 flaky=0
 10
 +10

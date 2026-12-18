@@ -1,5 +1,6 @@
 # Cases left out of the score, each with its reason. Every other case counts.
 # Format: id<TAB>reason.
+basics/fun_code_colines.py	prints CPython's own bytecode offsets, which co_lines can match only by faking CPython's instruction sizes
 extmod/select_ipoll.py	needs host sockets, which a sandbox never opens
 extmod/select_poll_basic.py	needs host sockets, which a sandbox never opens
 extmod/select_poll_custom.py	needs host sockets, which a sandbox never opens

@@ -189,7 +189,7 @@ AttributeError: 'function' object has no attribute 'X'
 None None
 
 @@ misc/sys_settrace_cov.py status=0 out=107 err=0 flaky=1
-FRAME <frame at 0x7f38101f6740, file '/tmp/tmp0mtpyas3/misc/sys_settrace_cov.py', line 16, code f>
+FRAME <frame at 0x7f6603ff6a40, file '/tmp/tmp40zox2sh/misc/sys_settrace_cov.py', line 16, code f>
 LASTI 0
 
 @@ misc/sys_settrace_features.py status=0 out=45355 err=0 flaky=0
