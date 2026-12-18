@@ -351,6 +351,34 @@ const Splitter = struct {
     }
 };
 
+/// The count of words in ASCII `bytes` split at whitespace: the bytes that are not
+/// whitespace and follow whitespace or the start, counted 64 at a time.
+fn countWords(bytes: []const u8) u32 {
+    const V = @Vector(64, u8);
+    var n: u32 = 0;
+    // Bit 0 holds whether the byte before the block is whitespace, as the start counts.
+    var before: u64 = 1;
+    var i: usize = 0;
+    while (i + 64 <= bytes.len) : (i += 64) {
+        const x: V = bytes[i..][0..64].*;
+        // Whitespace is the space, 0x09 to 0x0D and 0x1C to 0x1F, as `ascii_space` lists it.
+        const blank: u64 = @bitCast(x == @as(V, @splat(' ')));
+        const controls: u64 = @bitCast(x -% @as(V, @splat(0x09)) < @as(V, @splat(5)));
+        const separators: u64 = @bitCast(x -% @as(V, @splat(0x1C)) < @as(V, @splat(4)));
+        const space = blank | controls | separators;
+        n += @popCount(~space & ((space << 1) | before));
+        before = space >> 63;
+    }
+    var prev = before == 1;
+    for (bytes[i..]) |c| {
+        const now = ascii_space[c];
+        if (prev and !now) n += 1;
+        prev = now;
+    }
+    assert(n <= bytes.len);
+    return n;
+}
+
 /// The byte length of the whitespace code point at `i`, or 0 when it is not whitespace.
 fn spaceAt(bytes: []const u8, i: usize) usize {
     const b = bytes[i];
@@ -377,13 +405,16 @@ fn strSplit(vm: *Vm, a: Args) Err!Value {
     // The heap moves only between instructions, so these bytes stay put while pieces
     // allocate. A collection retries the whole call.
     const bytes = text.slice(vm, v);
-    var counter: Splitter = .{ .bytes = bytes, .sep = sep_text, .maxsplit = maxsplit };
-    var n: u32 = 0;
-    while (counter.next()) |_| n += 1;
+    const ascii = bytes.len == text.len(vm, v);
+    const n: u32 = if (ascii and sep_text == null and maxsplit < 0) countWords(bytes) else blk: {
+        var counter: Splitter = .{ .bytes = bytes, .sep = sep_text, .maxsplit = maxsplit };
+        var count: u32 = 0;
+        while (counter.next()) |_| count += 1;
+        break :blk count;
+    };
     const out = try coll.newList(vm, &.{});
     if (n == 0) return out;
     try coll.listReserve(vm, out.asRef(), n);
-    const ascii = bytes.len == text.len(vm, v);
     const items = vm.heap.values(vm.heap.field(out.asRef(), coll.L.items).asRef());
     var sp: Splitter = .{ .bytes = bytes, .sep = sep_text, .maxsplit = maxsplit };
     var k: u32 = 0;

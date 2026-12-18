@@ -64,7 +64,7 @@ pub fn newList(vm: *Vm, items: []const Value) Err!Value {
 
 /// The capacity `listReserve` gives an array that must hold `need` items, which is less than
 /// `need` only past the largest array the heap holds.
-pub fn grownCapacity(need: u32) u32 {
+pub inline fn grownCapacity(need: u32) u32 {
     const grown: u32 = @intCast(@min(@as(u64, need) + (need >> 3) + (if (need < 9) @as(u64, 3) else 6), std.math.maxInt(u32) / 16));
     assert(grown <= std.math.maxInt(u32) / 16);
     return grown;
