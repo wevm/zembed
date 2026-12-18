@@ -855,6 +855,7 @@ fn pow(vm: *Vm, a: Args) Err!Value {
 
 fn round(vm: *Vm, a: Args) Err!Value {
     try natives.keywords(vm, a, "round", &.{ "number", "ndigits" });
+    if (a.count() > 2) return vm.typeError("round() takes at most 2 arguments ({d} given)", .{a.count()});
     const x = natives.opt(vm, a, 0, "number", .empty);
     if (x == .empty) return vm.typeError("round() missing required argument 'number' (pos 1)", .{});
     const nd = natives.opt(vm, a, 1, "ndigits", .none);

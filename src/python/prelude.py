@@ -2819,7 +2819,20 @@ def _bytes_fromhex(cls, s):
     return cls(bytes(out))
 
 
-def _sys_exit(code=None):
+def _exec_buffer(src, g, l, is_eval):
+    if not isinstance(src, memoryview):
+        raise TypeError("%s() arg 1 must be a string, bytes or code object" % ("eval" if is_eval else "exec"))
+    if is_eval:
+        return eval(src.tobytes(), g, l)
+    return exec(src.tobytes(), g, l)
+
+
+def _sys_exit(code=None, /):
+    # The status becomes the exception's arguments as CPython's `PyErr_SetObject` builds them.
+    if code is None:
+        raise SystemExit
+    if type(code) is tuple:
+        raise SystemExit(*code)
     raise SystemExit(code)
 
 
@@ -4103,9 +4116,18 @@ class _TextIO:
     def __exit__(self, *a):
         pass
 
+    def __repr__(self):
+        mode = "r" if self._fd == 0 else "w"
+        return "<_io.TextIOWrapper name=%r mode=%r encoding=%r>" % (self.name, mode, self.encoding)
+
     @property
     def buffer(self):
         return _BinaryOut(self._fd)
+
+
+# The standard streams show as CPython's `_io.TextIOWrapper`.
+_TextIO.__name__ = _TextIO.__qualname__ = "TextIOWrapper"
+_TextIO.__module__ = "_io"
 
 
 class _BinaryOut:

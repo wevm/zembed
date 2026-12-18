@@ -873,6 +873,10 @@ fn execOrEval(vm: *Vm, a: Args, is_eval: bool) Err!Value {
         }
     }
     if (!(g.isRef() and vm.heap.kind(g.asRef()) == .dict)) return vm.typeError("{s}() globals must be a dict, not {s}", .{ name, object.typeName(vm, g) });
+    // The locals must be a mapping, a class with `__getitem__`, as `PyMapping_Check` decides.
+    if (l != .none and try object.lookupClass(vm, object.classOf(vm, l), vm.name(.__getitem__)) == null) {
+        return vm.typeError("locals must be a mapping", .{});
+    }
     if (try coll.dictGet(vm, g.asRef(), vm.name(.__builtins__)) == null) {
         try coll.dictSet(vm, g.asRef(), vm.name(.__builtins__), try coll.dictGet(vm, vm.roots.modules, try text.intern(vm, "builtins")) orelse .none);
     }
@@ -881,7 +885,9 @@ fn execOrEval(vm: *Vm, a: Args, is_eval: bool) Err!Value {
         code_obj = src.asRef();
     } else {
         const source: []const u8 = if (text.isStr(vm, src)) text.slice(vm, src) else if (src.isRef() and (vm.heap.kind(src.asRef()) == .bytes or vm.heap.kind(src.asRef()) == .bytearray)) seq.bytesOf(vm, src) else {
-            return vm.typeError("{s}() arg 1 must be a string, bytes or code object", .{name});
+            // A memoryview reaches the compiler as the bytes it views, and the prelude refuses
+            // any other source.
+            return vm.preludeTail("_exec_buffer", &.{ src, g, l, .boolean(is_eval) });
         };
         const trimmed = if (is_eval) std.mem.trimStart(u8, source, " \t") else source;
         code_obj = try imports.compileSource(vm, trimmed, if (is_eval) "<string>" else "<string>", is_eval);
