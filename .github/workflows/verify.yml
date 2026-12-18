@@ -184,6 +184,16 @@ jobs:
         with:
           cache: ${{ matrix.name }}
 
+      # Rustup installs the pinned toolchain beside the Intl core build, in about 100 s.
+      - name: Cache Rust
+        if: matrix.group == 'test:rust:intl'
+        uses: actions/cache@v4
+        with:
+          key: rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
+          path: |
+            ~/.rustup/toolchains
+            ~/.rustup/update-hashes
+
       # The Rust suite checks coverage with cargo-llvm-cov, pinned by sha256.
       - name: Install cargo-llvm-cov
         if: matrix.name == 'Rust'

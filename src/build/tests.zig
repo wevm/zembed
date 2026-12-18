@@ -107,10 +107,12 @@ fn rust(b: *Build, toolchain: *Step) void {
     // The job runs nothing beside it, so the harness may print which test failed.
     intl.stdio = .inherit;
     intl.step.dependOn(toolchain);
+    // A ReleaseSafe Intl core took 5m20s of the job on two cores, and a Debug one 105 s cold.
+    intl.setEnvironmentVariable("ZEMBED_CORE_OPTIMIZE", "Debug");
     // The same build as `build.rs`, which then hits the cache, runs while rustup installs.
     const core = command(b, &.{
-        "zig",        "build",          "core",                   "-Dintl=true",
-        "-Dlib=node", "-Dcpu=baseline", "-Doptimize=ReleaseSafe",
+        "zig",        "build",          "core",             "-Dintl=true",
+        "-Dlib=node", "-Dcpu=baseline", "-Doptimize=Debug",
     });
     intl.step.dependOn(&core.step);
     b.step("test:rust:intl", "Run the Rust tests on the Node image with Intl").dependOn(&intl.step);
