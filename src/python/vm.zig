@@ -874,6 +874,44 @@ pub const Vm = struct {
 
     /// The current frame's state in registers: its bytecode, values, constants and locals,
     /// with its program counter and stack pointer.
+    /// The values of the traced cell at `off`, an offset read from a live reference. The hot
+    /// loop reads cells through it instead of `Heap.values`, whose consistency assertions
+    /// reload the heap's bounds after every store. Indexing the slice still checks bounds.
+    inline fn cellValues(vm: *const Vm, off: u32) []Value {
+        const at: usize = off;
+        const hd: *const heap_mod.Header = @ptrCast(@alignCast(vm.heap.bytes[at..][0..@sizeOf(heap_mod.Header)]));
+        const n = (hd.size - @sizeOf(heap_mod.Header)) / 8;
+        const base: [*]Value = @ptrCast(@alignCast(vm.heap.bytes.ptr + at + @sizeOf(heap_mod.Header)));
+        return base[0..n];
+    }
+
+    /// The header of the cell at `off`, read as `cellValues` reads.
+    inline fn cellHeader(vm: *const Vm, off: u32) *const heap_mod.Header {
+        const at: usize = off;
+        return @ptrCast(@alignCast(vm.heap.bytes[at..][0..@sizeOf(heap_mod.Header)]));
+    }
+
+    /// The items of the exact list at `off`, as `coll.listItems` reads them.
+    inline fn listValues(vm: *const Vm, off: u32) []Value {
+        const lv = vm.cellValues(off);
+        const n: usize = @intCast(lv[coll.L.len].asSmall());
+        if (n == 0) return &.{};
+        return vm.cellValues(lv[coll.L.items].asRef())[0..n];
+    }
+
+    /// The bytes of the raw cell at `off`, read as `cellValues` reads values.
+    inline fn cellBytes(vm: *const Vm, off: u32) []const u8 {
+        const at: usize = off;
+        const r: *const heap_mod.Raw = @ptrCast(@alignCast(vm.heap.bytes[at..][0..@sizeOf(heap_mod.Raw)]));
+        return vm.heap.bytes[at + @sizeOf(heap_mod.Raw) ..][0..r.len];
+    }
+
+    /// The layout of code `c`, read as `cellBytes` reads.
+    inline fn codeLayout(vm: *const Vm, cv: []const Value) *const code.Layout {
+        const bytes = vm.cellBytes(cv[C.layout].asRef());
+        return @ptrCast(@alignCast(bytes[0..@sizeOf(code.Layout)]));
+    }
+
     const Regs = struct {
         frame: u32,
         code: u32,
@@ -887,24 +925,26 @@ pub const Vm = struct {
         inline fn load(vm: *Vm) Regs {
             const frame = vm.roots.frame;
             assert(frame != 0);
-            const vals = vm.frameValues(frame);
+            const vals = vm.cellValues(frame);
             const c = vals[F.code_].asRef();
-            var r = of(vm, frame, c, vm.layoutOf(c), vals);
+            const cv = vm.cellValues(c);
+            var r = of(vm, frame, c, cv, vals);
             r.pc = @intCast(vals[F.pc].asSmall());
             r.s = @intCast(vals[F.sp].asSmall());
             return r;
         }
 
         /// The registers of a frame of code `c` that has not run.
-        inline fn of(vm: *Vm, frame: u32, c: u32, lay: *const code.Layout, vals: []Value) Regs {
-            const cv = vm.heap.values(c);
+        inline fn of(vm: *Vm, frame: u32, c: u32, cv: []const Value, vals: []Value) Regs {
             assert(cv.len == C.count);
+            const lay = vm.codeLayout(cv);
+            assert(lay.frame_size <= vals.len);
             return .{
                 .frame = frame,
                 .code = c,
-                .bytes = vm.heap.data(cv[C.bytecode].asRef()),
+                .bytes = vm.cellBytes(cv[C.bytecode].asRef()),
                 .vals = vals,
-                .consts = object.tupleItems(vm, cv[C.consts].asRef()),
+                .consts = vm.cellValues(cv[C.consts].asRef()),
                 .locals = vals[lay.locals_base..],
                 .pc = 0,
                 .s = lay.stack_base,
@@ -912,8 +952,9 @@ pub const Vm = struct {
         }
 
         inline fn save(r: *const Regs, vm: *Vm) void {
-            vm.setFrameInt(r.frame, F.pc, r.pc);
-            vm.setFrameInt(r.frame, F.sp, r.s);
+            _ = vm;
+            r.vals[F.pc] = Value.small(r.pc).?;
+            r.vals[F.sp] = Value.small(r.s).?;
         }
     };
 
@@ -1068,22 +1109,18 @@ pub const Vm = struct {
                 vals[r.s - 1] = v;
             },
             .load_name => {
-                if (!vm.namesAreGlobals(r.frame)) return null;
-                const globals = vm.heap.field(r.frame, F.globals).asRef();
-                vals[r.s] = vm.cachedGlobal(globals, r.code, r.pc) orelse return null;
+                if (!namesAreGlobalsIn(vals)) return null;
+                vals[r.s] = vm.cachedGlobal(vals[F.globals].asRef(), r.code, r.pc) orelse return null;
                 r.s += 1;
             },
             .store_name, .store_global => {
-                if (op == .store_name and !vm.namesAreGlobals(r.frame)) return null;
-                const globals = vm.heap.field(r.frame, F.globals).asRef();
-                const slot = vm.cachedSlot(globals, r.code, r.pc) orelse return null;
+                if (op == .store_name and !namesAreGlobalsIn(vals)) return null;
+                const slot = vm.cachedSlot(vals[F.globals].asRef(), r.code, r.pc) orelse return null;
                 r.s -= 1;
                 slot.* = vals[r.s];
             },
             .load_global => {
-                const globals = vm.heap.field(r.frame, F.globals).asRef();
-                const v = vm.cachedGlobal(globals, r.code, r.pc) orelse return null;
-                vals[r.s] = v;
+                vals[r.s] = vm.cachedGlobal(vals[F.globals].asRef(), r.code, r.pc) orelse return null;
                 r.s += 1;
             },
             .pop_jump_if_false, .pop_jump_if_true => {
@@ -1149,9 +1186,9 @@ pub const Vm = struct {
     fn quickItems(vm: *Vm, o: Value, tuples: bool) ?[]Value {
         if (!o.isRef()) return null;
         const off = o.asRef();
-        const cls = vm.heap.header(off).cls;
-        if (cls == vm.class(.list)) return coll.listItems(vm, off);
-        if (tuples and cls == vm.class(.tuple)) return object.tupleItems(vm, off);
+        const cls = vm.cellHeader(off).cls;
+        if (cls == vm.class(.list)) return vm.listValues(off);
+        if (tuples and cls == vm.class(.tuple)) return vm.cellValues(off);
         return null;
     }
 
@@ -1173,31 +1210,70 @@ pub const Vm = struct {
     fn quickCall(vm: *Vm, r: *Regs, argc: u32, method: bool, next: u32) bool {
         const base = r.s - argc - 1 - @intFromBool(method);
         const callee = r.vals[base];
-        if (!callee.isRef() or vm.heap.kind(callee.asRef()) != .function) return false;
+        if (!callee.isRef() or vm.cellHeader(callee.asRef()).kind != .function) return false;
         if (vm.depth >= max_depth) return false;
         const first = if (method and r.vals[base + 1] == .empty) base + 2 else base + 1;
         const nargs = r.s - first;
-        const fv = vm.heap.values(callee.asRef());
+        const fv = vm.cellValues(callee.asRef());
         const c = fv[Fn.code_].asRef();
-        const lay = vm.layoutOf(c);
+        const cv = vm.cellValues(c);
+        const lay = vm.codeLayout(cv);
         const slow = code.flags.varargs | code.flags.varkeywords | code.flags.generator |
             code.flags.coroutine | code.flags.async_generator;
         if (lay.flags & slow != 0) return false;
         if (lay.argcount != nargs or lay.kwonly != 0 or lay.ncells != 0) return false;
-        const frame = call_mod.newFrame(vm, c, fv[Fn.globals].asRef(), .none) catch return false;
-        const v = vm.heap.values(frame);
+        const frame = vm.pushFrame(c, lay, fv[Fn.globals]) orelse return false;
+        const v = vm.cellValues(frame);
         @memcpy(v[lay.locals_base..][0..nargs], r.vals[first..r.s]);
         const closure = fv[Fn.closure];
         if (closure != .none) {
-            const cells = object.tupleItems(vm, closure.asRef());
+            const cells = vm.cellValues(closure.asRef());
             @memcpy(v[lay.cells_base..][0..cells.len], cells);
         }
         r.pc = next;
         r.s = base;
         r.save(vm);
-        vm.enter(frame, .call, 0);
-        r.* = Regs.of(vm, frame, c, lay, v);
+        // As `enter` links a call frame, with no generator exception to deliver.
+        assert(vm.throw_into == .none);
+        v[F.back] = .ref(r.frame);
+        vm.roots.frame = frame;
+        vm.depth += 1;
+        r.* = Regs.of(vm, frame, c, cv, v);
         return true;
+    }
+
+    /// A frame for a quick call, as `call.newFrame` builds it with mode `call`, or null when
+    /// the heap needs a collection, which the slow path then runs.
+    inline fn pushFrame(vm: *Vm, c: u32, lay: *const code.Layout, globals: Value) ?u32 {
+        const hp = &vm.heap;
+        const size: u32 = @sizeOf(heap_mod.Header) + lay.frame_size * 8;
+        if (hp.top > hp.limit or size > hp.limit - hp.top) return null;
+        const frame = hp.top;
+        hp.top += size;
+        const hd: *heap_mod.Header = @ptrCast(@alignCast(hp.bytes[frame..][0..@sizeOf(heap_mod.Header)]));
+        hd.* = .{ .kind = .frame, .mark = 0, .flags = 0, .size = size, .cls = vm.roots.classes[@backingInt(Cls.frame)], .forward = 0, .id = 0, .pad = 0 };
+        const v = vm.cellValues(frame);
+        assert(v.len == lay.frame_size);
+        v[0..F.head].* = .{
+            .ref(c),                                   globals,      .none, .none,
+            comptime Value.small(0).?,                 Value.small(lay.stack_base).?,
+            comptime Value.small(0).?,                 comptime Value.small(@backingInt(Mode.call)).?,
+            comptime Value.small(0).?,                 .none,        .none,
+            comptime Value.small(at_resume).?,         comptime Value.small(0).?,
+        };
+        @memset(v[F.head..lay.stack_base], .empty);
+        return frame;
+    }
+
+    /// `reclaim` for a frame whose values the caller holds.
+    inline fn reclaimTop(vm: *Vm, frame: u32, v: []const Value) void {
+        const size: u32 = @intCast(@sizeOf(heap_mod.Header) + v.len * 8);
+        if (frame + size != vm.heap.top or vm.tail_frame != 0) return;
+        const hd: *const heap_mod.Header = @ptrCast(@alignCast(vm.heap.bytes[frame..][0..@sizeOf(heap_mod.Header)]));
+        assert(hd.kind == .frame);
+        if (hd.flags & heap_mod.escaped != 0 or hd.id != 0) return;
+        assert(v[F.gen] == .none);
+        vm.heap.top = frame;
     }
 
     /// Return to a caller that pushes the result, or return false and change nothing.
@@ -1211,7 +1287,7 @@ pub const Vm = struct {
         v[F.back] = .none;
         vm.roots.frame = back.asRef();
         vm.depth -= 1;
-        vm.reclaim(frame);
+        vm.reclaimTop(frame, v);
         r.* = Regs.load(vm);
         r.vals[r.s] = value;
         r.s += 1;
@@ -1237,9 +1313,10 @@ pub const Vm = struct {
     fn quickNext(vm: *Vm, it: Value) ?Value {
         if (!it.isRef()) return null;
         const off = it.asRef();
-        if (vm.heap.kind(off) != .iterator) return null;
-        const cls = vm.heap.header(off).cls;
-        const f = vm.heap.values(off);
+        const hd = vm.cellHeader(off);
+        if (hd.kind != .iterator) return null;
+        const cls = hd.cls;
+        const f = vm.cellValues(off);
         if (cls == vm.class(.range_iterator)) {
             const cur = f[ops.I.index].asSmall();
             const stop = f[ops.I.stop].asSmall();
@@ -1251,7 +1328,7 @@ pub const Vm = struct {
         if (cls != vm.class(.list_iterator)) return null;
         const src = f[ops.I.source];
         if (src == .none) return .empty;
-        const items = coll.listItems(vm, src.asRef());
+        const items = vm.listValues(src.asRef());
         const i: u32 = @intCast(f[ops.I.index].asSmall());
         if (i >= items.len) {
             f[ops.I.source] = .none;
@@ -1839,50 +1916,53 @@ pub const Vm = struct {
         return &vm.global_cache[at];
     }
 
-    /// The value a `load_global` at `pc` found before, when its entry still holds `key`.
-    fn cachedGlobal(vm: *Vm, globals: u32, c: u32, pc: u32) ?Value {
+    /// The value a `load_global` at `pc` found before, when its entry still holds `key`. The
+    /// epoch proves no collection moved the cells the entry names, and the dict's entries
+    /// field proves the dict kept the array the entry indexes.
+    inline fn cachedGlobal(vm: *Vm, globals: u32, c: u32, pc: u32) ?Value {
         const e = vm.globalEntry(c, pc);
-        const key = e.key;
         if (e.epoch != vm.move_epoch or e.code != c or e.pc != pc or e.globals != globals) return null;
-        const ge = vm.heap.field(globals, coll.D.entries).*;
-        if (ge == .none or ge.asRef() != e.entries) return null;
-        const g = vm.heap.values(e.entries);
+        const gv = vm.cellValues(globals);
+        if (gv[coll.D.entries] != Value.ref(e.entries)) return null;
+        const g = vm.cellValues(e.entries);
         if (e.at != in_builtins) {
-            assert(e.at * 3 + 2 < g.len);
-            if (g[e.at * 3 + 1] != key) return null;
-            return g[e.at * 3 + 2];
+            const at = e.at * 3;
+            if (at + 2 >= g.len or g[at + 1] != e.key) return null;
+            return g[at + 2];
         }
-        // A builtin holds while no global was added and `__builtins__` names the same dict.
-        if (coll.dictCount(vm, globals) != e.count) return null;
-        assert(e.builtins_at * 3 + 2 < g.len);
-        if (g[e.builtins_at * 3 + 1] != vm.name(.__builtins__)) return null;
-        if (builtinsDict(vm, g[e.builtins_at * 3 + 2]) != e.builtins) return null;
-        const be = vm.heap.field(e.builtins, coll.D.entries).*;
-        if (be == .none or be.asRef() != e.builtins_entries) return null;
-        const b = vm.heap.values(e.builtins_entries);
-        assert(e.builtin_at * 3 + 2 < b.len);
-        if (b[e.builtin_at * 3 + 1] != key) return null;
-        return b[e.builtin_at * 3 + 2];
+        return vm.cachedBuiltin(e, gv, g);
+    }
+
+    /// A builtin holds while no global was added and `__builtins__` names the same dict.
+    fn cachedBuiltin(vm: *Vm, e: *const GlobalEntry, gv: []const Value, g: []const Value) ?Value {
+        if (gv[coll.D.count] != Value.small(e.count).?) return null;
+        const bat = e.builtins_at * 3;
+        if (bat + 2 >= g.len or g[bat + 1] != vm.name(.__builtins__)) return null;
+        if (builtinsDict(vm, g[bat + 2]) != e.builtins) return null;
+        if (vm.cellValues(e.builtins)[coll.D.entries] != Value.ref(e.builtins_entries)) return null;
+        const b = vm.cellValues(e.builtins_entries);
+        const at = e.builtin_at * 3;
+        if (at + 2 >= b.len or b[at + 1] != e.key) return null;
+        return b[at + 2];
     }
 
     /// The value slot a store at `pc` wrote before, when the globals still hold its key there.
-    fn cachedSlot(vm: *Vm, globals: u32, c: u32, pc: u32) ?*Value {
+    inline fn cachedSlot(vm: *Vm, globals: u32, c: u32, pc: u32) ?*Value {
         const e = vm.globalEntry(c, pc);
         if (e.epoch != vm.move_epoch or e.code != c or e.pc != pc or e.globals != globals) return null;
         if (e.at == in_builtins) return null;
-        const ge = vm.heap.field(globals, coll.D.entries).*;
-        if (ge == .none or ge.asRef() != e.entries) return null;
-        const g = vm.heap.values(e.entries);
-        assert(e.at * 3 + 2 < g.len);
-        if (g[e.at * 3 + 1] != e.key) return null;
-        return &g[e.at * 3 + 2];
+        if (vm.cellValues(globals)[coll.D.entries] != Value.ref(e.entries)) return null;
+        const g = vm.cellValues(e.entries);
+        const at = e.at * 3;
+        if (at + 2 >= g.len or g[at + 1] != e.key) return null;
+        return &g[at + 2];
     }
 
     /// Whether a frame's names dict is its globals, as in module code, where `load_name` and
     /// `store_name` act as `load_global` and `store_global`.
-    fn namesAreGlobals(vm: *Vm, frame: u32) bool {
-        const l = vm.heap.field(frame, F.locals).*;
-        return !l.isRef() or l == vm.heap.field(frame, F.globals).*;
+    inline fn namesAreGlobalsIn(frame_values: []const Value) bool {
+        const l = frame_values[F.locals];
+        return !l.isRef() or l == frame_values[F.globals];
     }
 
     /// The dict a `__builtins__` value names: a module's dict or the dict itself, else 0.
@@ -1930,19 +2010,26 @@ pub const Vm = struct {
 
     /// The instance attribute a `load_attr` at `pc` read before, when the object has the same
     /// class, no class dict changed, and its dict holds the same key at the same position.
-    fn cachedAttr(vm: *Vm, obj: Value, c: u32, pc: u32) ?Value {
+    inline fn cachedAttr(vm: *Vm, obj: Value, c: u32, pc: u32) ?Value {
         const e = vm.attrSite(c, pc);
         if (e.epoch != vm.attr_epoch or e.code != c or e.pc != pc) return null;
-        if (!obj.isRef()) return null;
-        const off = obj.asRef();
-        const hd = vm.heap.header(off);
-        if (hd.kind != .instance or hd.cls != e.cls) return null;
-        const d = vm.heap.field(off, 0).*;
-        if (!d.isRef() or vm.heap.kind(d.asRef()) != .dict) return null;
-        const entries = coll.entries(vm, d.asRef());
+        const entries = vm.instanceEntries(obj, e.cls) orelse return null;
         if (e.at * 3 + 2 >= entries.len) return null;
         if (entries[e.at * 3 + 1] != e.key) return null;
         return entries[e.at * 3 + 2];
+    }
+
+    /// The entries of the instance dict of `obj` when it is an instance of class `cls`.
+    inline fn instanceEntries(vm: *Vm, obj: Value, cls: u32) ?[]Value {
+        if (!obj.isRef()) return null;
+        const off = obj.asRef();
+        const hd = vm.cellHeader(off);
+        if (hd.kind != .instance or hd.cls != cls) return null;
+        const d = vm.cellValues(off)[0];
+        if (!d.isRef() or vm.cellHeader(d.asRef()).kind != .dict) return null;
+        const ev = vm.cellValues(d.asRef())[coll.D.entries];
+        if (ev == .none) return &.{};
+        return vm.cellValues(ev.asRef());
     }
 
     /// Record where `obj.key` lives for the `load_attr` at `pc`, when the instance dict
@@ -1956,16 +2043,10 @@ pub const Vm = struct {
 
     /// The value slot of the instance attribute a `store_attr` at `pc` wrote before, when the
     /// object has the same class, no class dict changed, and its dict holds the same key there.
-    fn cachedStore(vm: *Vm, obj: Value, c: u32, pc: u32) ?*Value {
+    inline fn cachedStore(vm: *Vm, obj: Value, c: u32, pc: u32) ?*Value {
         const e = vm.attrSite(c, pc);
         if (e.epoch != vm.attr_epoch or e.code != c or e.pc != pc) return null;
-        if (!obj.isRef()) return null;
-        const off = obj.asRef();
-        const hd = vm.heap.header(off);
-        if (hd.kind != .instance or hd.cls != e.cls) return null;
-        const d = vm.heap.field(off, 0).*;
-        if (!d.isRef() or vm.heap.kind(d.asRef()) != .dict) return null;
-        const entries = coll.entries(vm, d.asRef());
+        const entries = vm.instanceEntries(obj, e.cls) orelse return null;
         if (e.at * 3 + 2 >= entries.len) return null;
         if (entries[e.at * 3 + 1] != e.key) return null;
         return &entries[e.at * 3 + 2];
