@@ -142,6 +142,7 @@ pub fn materialize(vm: *Vm, unit: *const compiler.Unit, filename: Value, depth: 
     const cells_base: u32 = locals_base + @as(u32, @intCast(unit.varnames.len));
     const ncells: u32 = @intCast(unit.cellvars.len);
     const stack_base = cells_base + ncells + @as(u32, @intCast(unit.freevars.len));
+    _ = code.bindLocals(vm.heap.data(bc), locals_base);
     const lay: code.Layout = .{
         .locals_base = locals_base,
         .cells_base = cells_base,

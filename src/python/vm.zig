@@ -875,21 +875,30 @@ pub const Vm = struct {
 
     /// The current frame's state in registers: its bytecode, values, constants and locals,
     /// with its program counter and stack pointer.
-    /// The values of the traced cell at `off`, an offset read from a live reference. The hot
-    /// loop reads cells through it instead of `Heap.values`, whose consistency assertions
-    /// reload the heap's bounds after every store. Indexing the slice still checks bounds.
-    inline fn cellValues(vm: *const Vm, off: u32) []Value {
-        const at: usize = off;
-        const hd: *const heap_mod.Header = @ptrCast(@alignCast(vm.heap.bytes[at..][0..@sizeOf(heap_mod.Header)]));
-        const n = (hd.size - @sizeOf(heap_mod.Header)) / 8;
-        const base: [*]Value = @ptrCast(@alignCast(vm.heap.bytes.ptr + at + @sizeOf(heap_mod.Header)));
-        return base[0..n];
+    /// The arena as 8-byte words. A cell offset is a multiple of 8, so `off >> 3` indexes the
+    /// cell's first word. The hot loop reads cells through the accessors below instead of
+    /// `Heap.values`, whose consistency assertions reload the heap's bounds after every store.
+    /// They rely on the heap's invariant that a live reference names a whole cell in the arena.
+    inline fn words(vm: *const Vm) [*]u64 {
+        return @ptrCast(vm.heap.bytes.ptr);
     }
 
-    /// The header of the cell at `off`, read as `cellValues` reads.
+    /// The offset a reference names, for a value its field's invariant makes a reference.
+    inline fn refOf(v: Value) u32 {
+        return @truncate(@backingInt(v));
+    }
+
+    /// The header of the cell at `off`, an offset read from a live reference.
     inline fn cellHeader(vm: *const Vm, off: u32) *const heap_mod.Header {
-        const at: usize = off;
-        return @ptrCast(@alignCast(vm.heap.bytes[at..][0..@sizeOf(heap_mod.Header)]));
+        return @ptrCast(&vm.words()[off >> 3]);
+    }
+
+    /// The values of the traced cell at `off`. Indexing the slice checks its bounds.
+    inline fn cellValues(vm: *const Vm, off: u32) []Value {
+        const w = vm.words() + (off >> 3);
+        const hd: *const heap_mod.Header = @ptrCast(w);
+        const base: [*]Value = @ptrCast(w + @sizeOf(heap_mod.Header) / 8);
+        return base[0 .. (hd.size >> 3) - @sizeOf(heap_mod.Header) / 8];
     }
 
     /// The items of the exact list at `off`, as `coll.listItems` reads them.
@@ -897,29 +906,35 @@ pub const Vm = struct {
         const lv = vm.cellValues(off);
         const n: usize = @intCast(lv[coll.L.len].asSmall());
         if (n == 0) return &.{};
-        return vm.cellValues(lv[coll.L.items].asRef())[0..n];
+        return vm.cellValues(refOf(lv[coll.L.items]))[0..n];
     }
 
-    /// The bytes of the raw cell at `off`, read as `cellValues` reads values.
+    /// The bytes of the raw cell at `off`.
     inline fn cellBytes(vm: *const Vm, off: u32) []const u8 {
-        const at: usize = off;
-        const r: *const heap_mod.Raw = @ptrCast(@alignCast(vm.heap.bytes[at..][0..@sizeOf(heap_mod.Raw)]));
-        return vm.heap.bytes[at + @sizeOf(heap_mod.Raw) ..][0..r.len];
+        const w = vm.words() + (off >> 3);
+        const r: *const heap_mod.Raw = @ptrCast(w);
+        const base: [*]const u8 = @ptrCast(w + @sizeOf(heap_mod.Raw) / 8);
+        return base[0..r.len];
     }
 
-    /// The layout of code `c`, read as `cellBytes` reads.
+    /// The layout of a code object whose values are `cv`.
     inline fn codeLayout(vm: *const Vm, cv: []const Value) *const code.Layout {
-        const bytes = vm.cellBytes(cv[C.layout].asRef());
-        return @ptrCast(@alignCast(bytes[0..@sizeOf(code.Layout)]));
+        const w = vm.words() + (refOf(cv[C.layout]) >> 3);
+        return @ptrCast(w + @sizeOf(heap_mod.Raw) / 8);
     }
 
+    comptime {
+        assert(@sizeOf(heap_mod.Header) % 8 == 0);
+        assert(@sizeOf(heap_mod.Raw) % 8 == 0);
+        assert(@alignOf(code.Layout) <= 8);
+    }
+
+    /// The registers of the frame that runs, `roots.frame`. They hold no offsets, since a
+    /// local variable instruction indexes `vals` directly, so the loop keeps fewer values live.
     const Regs = struct {
-        frame: u32,
-        code: u32,
         bytes: []const u8,
         vals: []Value,
         consts: []const Value,
-        locals: []Value,
         pc: u32,
         s: u32,
 
@@ -927,29 +942,30 @@ pub const Vm = struct {
             const frame = vm.roots.frame;
             assert(frame != 0);
             const vals = vm.cellValues(frame);
-            const c = vals[F.code_].asRef();
-            const cv = vm.cellValues(c);
-            var r = of(vm, frame, c, cv, vals);
+            const cv = vm.cellValues(refOf(vals[F.code_]));
+            var r = of(vm, cv, vals);
             r.pc = @intCast(vals[F.pc].asSmall());
             r.s = @intCast(vals[F.sp].asSmall());
             return r;
         }
 
-        /// The registers of a frame of code `c` that has not run.
-        inline fn of(vm: *Vm, frame: u32, c: u32, cv: []const Value, vals: []Value) Regs {
+        /// The registers of a frame that has not run, whose code has the values `cv`.
+        inline fn of(vm: *Vm, cv: []const Value, vals: []Value) Regs {
             assert(cv.len == C.count);
             const lay = vm.codeLayout(cv);
             assert(lay.frame_size <= vals.len);
             return .{
-                .frame = frame,
-                .code = c,
-                .bytes = vm.cellBytes(cv[C.bytecode].asRef()),
+                .bytes = vm.cellBytes(refOf(cv[C.bytecode])),
                 .vals = vals,
-                .consts = vm.cellValues(cv[C.consts].asRef()),
-                .locals = vals[lay.locals_base..],
+                .consts = vm.cellValues(refOf(cv[C.consts])),
                 .pc = 0,
                 .s = lay.stack_base,
             };
+        }
+
+        /// The frame's code object.
+        inline fn codeOff(r: *const Regs) u32 {
+            return refOf(r.vals[F.code_]);
         }
 
         inline fn save(r: *const Regs, vm: *Vm) void {
@@ -974,35 +990,42 @@ pub const Vm = struct {
         // The registers and the fuel stay in locals, which the compiler keeps in machine
         // registers. Each goes back to the Vm before an instruction runs through `exec` and
         // when the loop ends, so the slow path and the caller see the same state.
+        // Above `fast_floor` the fuel covers the cost of any instruction, so a quick one needs
+        // no check of its own. The last unit, when the slice may spend it, goes to `exec`,
+        // which charges what a quick instruction charges.
+        const fast_floor = @max(floor, max_cost - 1);
         var r = Regs.load(vm);
         var fuel = vm.fuel;
-        var arg: u32 = 0;
-        sw: switch (fetch(&r, fuel, floor, &arg)) {
-            stop_code => {},
-            slow_code => {
-                const w = word(r.bytes, r.pc);
-                const op: Op = @fromBackingInt(@as(u8, @truncate(w)));
-                r.save(vm);
-                vm.fuel = fuel - 1;
-                try vm.exec(r.frame, r.code, op, @truncate(w >> 32), r.pc, r.pc + code.inst_size);
-                fuel = vm.fuel;
-                vm.retry_after_gc = false;
-                if (vm.done != null or vm.unwinding or vm.throw_into != .none) return;
-                if (vm.switch_pending or vm.trace_set) return;
-                if (vm.roots.frame == r.frame) {
-                    r.pc = vm.frameInt(r.frame, F.pc);
-                    r.s = vm.frameInt(r.frame, F.sp);
-                } else r = Regs.load(vm);
-                continue :sw fetch(&r, fuel, floor, &arg);
-            },
-            inline else => |o| {
-                if (comptime o >= op_count) unreachable;
-                const op: Op = comptime @fromBackingInt(o);
-                if (comptime !hasQuick(op)) continue :sw slow_code;
-                if (!vm.quick(op, &r, arg)) continue :sw slow_code;
-                fuel -= comptime costOf(op);
-                continue :sw fetch(&r, fuel, floor, &arg);
-            },
+        while (true) {
+            // The threaded loop runs quick instructions, and calls nothing on its own, so the
+            // registers stay in machine registers. It leaves for `exec` and the slice's end.
+            var arg: u32 = 0;
+            const exit: u8 = sw: switch (fetch(&r, fuel, fast_floor, &arg)) {
+                stop_code, slow_code => |o| break :sw o,
+                inline else => |o| {
+                    if (comptime o >= op_count) unreachable;
+                    const op: Op = comptime @fromBackingInt(o);
+                    if (comptime !hasQuick(op)) break :sw slow_code;
+                    if (!vm.quick(op, &r, arg)) break :sw slow_code;
+                    fuel -= comptime costOf(op);
+                    continue :sw fetch(&r, fuel, fast_floor, &arg);
+                },
+            };
+            if (exit == stop_code and fuel <= floor) break;
+            const w = word(r.bytes, r.pc);
+            const op: Op = @fromBackingInt(@as(u8, @truncate(w)));
+            const frame = vm.roots.frame;
+            r.save(vm);
+            vm.fuel = fuel - 1;
+            try vm.exec(frame, r.codeOff(), op, @truncate(w >> 32), r.pc, r.pc + code.inst_size);
+            fuel = vm.fuel;
+            vm.retry_after_gc = false;
+            if (vm.done != null or vm.unwinding or vm.throw_into != .none) return;
+            if (vm.switch_pending or vm.trace_set) return;
+            if (vm.roots.frame == frame) {
+                r.pc = vm.frameInt(frame, F.pc);
+                r.s = vm.frameInt(frame, F.sp);
+            } else r = Regs.load(vm);
         }
         vm.fuel = fuel;
         r.save(vm);
@@ -1025,15 +1048,13 @@ pub const Vm = struct {
         return std.mem.readInt(u64, bytes[pc..][0..code.inst_size], .little);
     }
 
-    /// The dispatch code of the instruction at the program counter, with its operand in `arg`:
-    /// `stop_code` when the slice ended, and `slow_code` when its fuel exceeds what is left.
+    /// The dispatch code of the instruction at the program counter, with its operand in `arg`,
+    /// or `stop_code` when the fuel fell to `floor`.
     inline fn fetch(r: *const Regs, fuel: u64, floor: u64, arg: *u32) u8 {
         if (fuel <= floor) return stop_code;
         const w = word(r.bytes, r.pc);
-        const o: u8 = @truncate(w);
-        if (fuel < cost_table[o]) return slow_code;
         arg.* = @truncate(w >> 32);
-        return o;
+        return @truncate(w);
     }
 
     /// The fuel an instruction charges when it runs in the loop.
@@ -1046,10 +1067,11 @@ pub const Vm = struct {
         };
     }
 
-    const cost_table: [256]u8 = blk: {
-        var table: [256]u8 = @splat(1);
-        for (std.enums.values(Op)) |op| table[@backingInt(op)] = costOf(op);
-        break :blk table;
+    /// The most fuel any instruction charges in the loop.
+    const max_cost: u64 = blk: {
+        var most: u64 = 0;
+        for (std.enums.values(Op)) |op| most = @max(most, costOf(op));
+        break :blk most;
     };
 
     /// Whether `quick` handles some cases of the instruction.
@@ -1092,38 +1114,38 @@ pub const Vm = struct {
                 r.s += 1;
             },
             .load_fast => {
-                const v = r.locals[arg];
+                const v = vals[arg];
                 if (v == .empty) return null;
                 vals[r.s] = v;
                 r.s += 1;
             },
             .store_fast => {
                 r.s -= 1;
-                r.locals[arg] = vals[r.s];
+                vals[arg] = vals[r.s];
             },
             .jump => return arg,
             .store_attr => {
-                const slot = vm.cachedStore(vals[r.s - 1], r.code, r.pc) orelse return null;
+                const slot = vm.cachedStore(vals[r.s - 1], r.codeOff(), r.pc) orelse return null;
                 slot.* = vals[r.s - 2];
                 r.s -= 2;
             },
             .load_attr => {
-                const v = vm.cachedAttr(vals[r.s - 1], r.code, r.pc) orelse return null;
+                const v = vm.cachedAttr(vals[r.s - 1], r.codeOff(), r.pc) orelse return null;
                 vals[r.s - 1] = v;
             },
             .load_name => {
                 if (!namesAreGlobalsIn(vals)) return null;
-                vals[r.s] = vm.cachedGlobal(vals[F.globals].asRef(), r.code, r.pc) orelse return null;
+                vals[r.s] = vm.cachedGlobal(refOf(vals[F.globals]), r.codeOff(), r.pc) orelse return null;
                 r.s += 1;
             },
             .store_name, .store_global => {
                 if (op == .store_name and !namesAreGlobalsIn(vals)) return null;
-                const slot = vm.cachedSlot(vals[F.globals].asRef(), r.code, r.pc) orelse return null;
+                const slot = vm.cachedSlot(refOf(vals[F.globals]), r.codeOff(), r.pc) orelse return null;
                 r.s -= 1;
                 slot.* = vals[r.s];
             },
             .load_global => {
-                vals[r.s] = vm.cachedGlobal(vals[F.globals].asRef(), r.code, r.pc) orelse return null;
+                vals[r.s] = vm.cachedGlobal(refOf(vals[F.globals]), r.codeOff(), r.pc) orelse return null;
                 r.s += 1;
             },
             .pop_jump_if_false, .pop_jump_if_true => {
@@ -1192,7 +1214,7 @@ pub const Vm = struct {
     /// that needs no `__getitem__` or `__setitem__` lookup. Subclasses take the slow path.
     fn quickItems(vm: *Vm, o: Value, tuples: bool) ?[]Value {
         if (!o.isRef()) return null;
-        const off = o.asRef();
+        const off = refOf(o);
         const cls = vm.cellHeader(off).cls;
         if (cls == vm.class(.list)) return vm.listValues(off);
         if (tuples and cls == vm.class(.tuple)) return vm.cellValues(off);
@@ -1217,12 +1239,15 @@ pub const Vm = struct {
     fn quickCall(vm: *Vm, r: *Regs, argc: u32, method: bool, next: u32) bool {
         const base = r.s - argc - 1 - @intFromBool(method);
         const callee = r.vals[base];
-        if (!callee.isRef() or vm.cellHeader(callee.asRef()).kind != .function) return false;
+        if (!callee.isRef() or vm.cellHeader(refOf(callee)).kind != .function) return false;
         if (vm.depth >= max_depth) return false;
         const first = if (method and r.vals[base + 1] == .empty) base + 2 else base + 1;
         const nargs = r.s - first;
-        const fv = vm.cellValues(callee.asRef());
-        const c = fv[Fn.code_].asRef();
+        const fv = vm.cellValues(refOf(callee));
+        // A `__code__` assignment stores any value, so the kind of the code is checked.
+        const code_value = fv[Fn.code_];
+        if (!code_value.isRef() or vm.cellHeader(refOf(code_value)).kind != .code) return false;
+        const c = refOf(code_value);
         const cv = vm.cellValues(c);
         const lay = vm.codeLayout(cv);
         const slow = code.flags.varargs | code.flags.varkeywords | code.flags.generator |
@@ -1234,7 +1259,7 @@ pub const Vm = struct {
         @memcpy(v[lay.locals_base..][0..nargs], r.vals[first..r.s]);
         const closure = fv[Fn.closure];
         if (closure != .none) {
-            const cells = vm.cellValues(closure.asRef());
+            const cells = vm.cellValues(refOf(closure));
             @memcpy(v[lay.cells_base..][0..cells.len], cells);
         }
         r.pc = next;
@@ -1242,10 +1267,10 @@ pub const Vm = struct {
         r.save(vm);
         // As `enter` links a call frame, with no generator exception to deliver.
         assert(vm.throw_into == .none);
-        v[F.back] = .ref(r.frame);
+        v[F.back] = makeRef(vm.roots.frame);
         vm.roots.frame = frame;
         vm.depth += 1;
-        r.* = Regs.of(vm, frame, c, cv, v);
+        r.* = Regs.of(vm, cv, v);
         return true;
     }
 
@@ -1253,24 +1278,35 @@ pub const Vm = struct {
     /// the heap needs a collection, which the slow path then runs.
     inline fn pushFrame(vm: *Vm, c: u32, lay: *const code.Layout, globals: Value) ?u32 {
         const hp = &vm.heap;
-        const size: u32 = @sizeOf(heap_mod.Header) + lay.frame_size * 8;
-        if (hp.top > hp.limit or size > hp.limit - hp.top) return null;
-        const frame = hp.top;
-        hp.top += size;
-        const hd: *heap_mod.Header = @ptrCast(@alignCast(hp.bytes[frame..][0..@sizeOf(heap_mod.Header)]));
+        const at = hp.top;
+        const end = hp.limit;
+        const count = lay.frame_size;
+        const size: u32 = @sizeOf(heap_mod.Header) + count * 8;
+        if (at > end or size > end - at) return null;
+        assert(at % 8 == 0);
+        hp.top = at + size;
+        const w = vm.words() + (at >> 3);
+        const hd: *heap_mod.Header = @ptrCast(w);
         hd.* = .{ .kind = .frame, .mark = 0, .flags = 0, .size = size, .cls = vm.roots.classes[@backingInt(Cls.frame)], .forward = 0, .id = 0, .pad = 0 };
-        const v = vm.cellValues(frame);
-        assert(v.len == lay.frame_size);
+        const v: [*]Value = @ptrCast(w + @sizeOf(heap_mod.Header) / 8);
+        assert(lay.stack_base <= count);
         v[0..F.head].* = .{
-            .ref(c),                                   globals,      .none, .none,
-            comptime Value.small(0).?,                 Value.small(lay.stack_base).?,
+            makeRef(c),                                globals,      .none, .none,
+            comptime Value.small(0).?,                 num_fast.makeSmall(lay.stack_base).?,
             comptime Value.small(0).?,                 comptime Value.small(@backingInt(Mode.call)).?,
             comptime Value.small(0).?,                 .none,        .none,
             comptime Value.small(at_resume).?,         comptime Value.small(0).?,
         };
         @memset(v[F.head..lay.stack_base], .empty);
-        return frame;
+        return at;
     }
+
+    /// The reference to the cell at `off`, as `Value.ref` builds it.
+    inline fn makeRef(off: u32) Value {
+        return @fromBackingInt(ref_bits | off);
+    }
+
+    const ref_bits: u64 = @backingInt(Value.ref(8)) - 8;
 
     /// `reclaim` for a frame whose values the caller holds.
     inline fn reclaimTop(vm: *Vm, frame: u32, v: []const Value) void {
@@ -1285,14 +1321,14 @@ pub const Vm = struct {
 
     /// Return to a caller that pushes the result, or return false and change nothing.
     fn quickReturn(vm: *Vm, r: *Regs, value: Value) bool {
-        const frame = r.frame;
+        const frame = vm.roots.frame;
         const v = r.vals;
         if (v[F.gen] != .none) return false;
         if (v[F.mode] != comptime Value.small(@backingInt(Mode.call)).?) return false;
         const back = v[F.back];
         if (back == .none) return false;
         v[F.back] = .none;
-        vm.roots.frame = back.asRef();
+        vm.roots.frame = refOf(back);
         vm.depth -= 1;
         vm.reclaimTop(frame, v);
         r.* = Regs.load(vm);
@@ -1311,7 +1347,7 @@ pub const Vm = struct {
     /// iterator.
     fn quickNext(vm: *Vm, it: Value) ?Value {
         if (!it.isRef()) return null;
-        const off = it.asRef();
+        const off = refOf(it);
         const hd = vm.cellHeader(off);
         if (hd.kind != .iterator) return null;
         const cls = hd.cls;
@@ -1327,7 +1363,7 @@ pub const Vm = struct {
         if (cls != vm.class(.list_iterator)) return null;
         const src = f[ops.I.source];
         if (src == .none) return .empty;
-        const items = vm.listValues(src.asRef());
+        const items = vm.listValues(refOf(src));
         const i: u32 = @intCast(f[ops.I.index].asSmall());
         if (i >= items.len) {
             f[ops.I.source] = .none;
@@ -1520,8 +1556,11 @@ pub const Vm = struct {
         vm.commit(pop, &.{value}, next);
     }
 
+    /// The local of a local variable instruction, whose operand indexes the frame's values.
     fn local(vm: *Vm, frame: u32, c: u32, index: u32) *Value {
-        return vm.heap.field(frame, vm.localsBase(c) + index);
+        assert(index >= vm.localsBase(c));
+        assert(index < vm.cellsBase(c));
+        return vm.heap.field(frame, index);
     }
 
     fn cellAt(vm: *Vm, frame: u32, c: u32, index: u32) u32 {
@@ -2447,8 +2486,9 @@ pub const Vm = struct {
         return vm.throw(e);
     }
 
+    /// The UnboundLocalError of a local variable instruction, whose operand is `index`.
     fn unboundLocal(vm: *Vm, c: u32, index: u32) Err {
-        const n = object.tupleItems(vm, vm.heap.field(c, C.varnames).asRef())[index];
+        const n = object.tupleItems(vm, vm.heap.field(c, C.varnames).asRef())[index - vm.localsBase(c)];
         return vm.raiseFmt(.UnboundLocalError, "cannot access local variable '{s}' where it is not associated with a value", .{text.slice(vm, n)});
     }
 

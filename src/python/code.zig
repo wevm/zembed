@@ -13,6 +13,8 @@ pub const Op = enum(u8) {
     /// Swap the top with the item `arg` places down.
     swap,
     load_const,
+    /// The local variable instructions name the variable by its index in the frame's values,
+    /// which `bindLocals` sets when the code object is built.
     load_fast,
     store_fast,
     delete_fast,
@@ -202,6 +204,28 @@ pub const flags = struct {
     /// A module or exec body, whose names live in a dict.
     pub const module: u32 = 1 << 17;
 };
+
+/// Rewrites the operand of each local variable instruction from the variable's index to its
+/// index in the frame's values, `locals_base` past the variable's, as a code object is built.
+/// The loop then reads a local with one index and no base. Returns the instructions bound.
+pub fn bindLocals(bytes: []u8, locals_base: u32) u32 {
+    assert(bytes.len % inst_size == 0);
+    var bound: u32 = 0;
+    var pc: u32 = 0;
+    while (pc < bytes.len) : (pc += inst_size) {
+        const op: Op = @fromBackingInt(bytes[pc]);
+        switch (op) {
+            .load_fast, .store_fast, .delete_fast => {
+                const at = bytes[pc + arg_offset ..][0..4];
+                std.mem.writeInt(u32, at, std.mem.readInt(u32, at, .little) + locals_base, .little);
+                bound += 1;
+            },
+            else => {},
+        }
+    }
+    assert(pc == bytes.len);
+    return bound;
+}
 
 /// The bytes of one instruction word.
 pub const inst_size: u32 = 8;
