@@ -793,6 +793,7 @@ const Compiler = struct {
                 try c.op0(.pop_top);
             },
             .assign => |a| {
+                if (try c.swapAssign(a.targets, a.value)) return;
                 try c.expr(a.value);
                 for (a.targets, 0..) |t, i| {
                     if (i + 1 < a.targets.len) try c.emit(.copy, 1);
@@ -933,6 +934,29 @@ const Compiler = struct {
             .starred => return c.fail("starred assignment target must be in a list or tuple", t.line),
             else => return c.fail("cannot assign to expression", t.line),
         }
+    }
+
+    /// Compiles `a, b = x, y` and `a, b, c = x, y, z` with the values on the stack and a
+    /// `swap`, as CPython does, instead of building and unpacking a tuple. The values are
+    /// all evaluated before the first store, as with the tuple. Returns false for any other
+    /// assignment.
+    fn swapAssign(c: *Compiler, targets: []*Expr, value: *Expr) Error!bool {
+        if (targets.len != 1) return false;
+        const names = switch (targets[0].kind) {
+            .tuple, .list => |items| items,
+            else => return false,
+        };
+        const values = switch (value.kind) {
+            .tuple => |items| items,
+            else => return false,
+        };
+        if (names.len != values.len or names.len < 2 or names.len > 3) return false;
+        for (names) |t| if (t.kind == .starred) return false;
+        for (values) |v| if (v.kind == .starred) return false;
+        for (values) |v| try c.expr(v);
+        try c.emit(.swap, @intCast(values.len));
+        for (names) |t| try c.store(t);
+        return true;
     }
 
     fn unpack(c: *Compiler, items: []*Expr, line: u32) Error!void {
