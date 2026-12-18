@@ -9,6 +9,8 @@ Limits bound how much work and memory one run may use. Set them on the sandbox, 
 
 Fuel counts what the interpreter does, not elapsed time. A slow host tool costs no fuel, so use [cancellation](#cancellation) to bound time. A sandbox may raise its fuel up to the ceiling, and a scope can only lower what its sandbox grants.
 
+A checkpoint restores only in a sandbox with the grants that saved it, fuel included. To restore a checkpoint saved under the former default, create the sandbox with 10 billion units of fuel.
+
 Every run also has fixed caps. A run and the actions and nested runs it starts make at most 256 action calls, nest at most 16 levels and exchange at most 64 MiB of JSON. A run emits at most 16 MiB of output. Reaching a cap stops the run with `limited` and names `operations` or `outputBytes`.
 
 Fresh runs take an exact positive fuel count. Manual cells and sessions need at least 20,000 fuel and round the ceiling down to whole 10,000-unit intervals. A [slice](#slices) decides when the host regains control within that budget.
