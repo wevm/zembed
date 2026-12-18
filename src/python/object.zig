@@ -927,6 +927,9 @@ pub fn delAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
             if (fdel == .none) return vm.raiseFmt(.AttributeError, "property '{s}' of '{s}' object has no deleter", .{ text.slice(vm, key), typeName(vm, obj) });
             return discard(try call_mod.prepare(vm, fdel, .empty, &.{obj}, .none));
         };
+        if (try lookupClass(vm, cls, key)) |attr| if (try isDataDescriptor(vm, attr)) {
+            return discard(try vm.preludeCall("_descr_delete", &.{ attr, obj }));
+        };
     }
     if (isClass(vm, obj) and isBuiltinClass(vm, obj.asRef())) {
         return vm.typeError("cannot delete '{s}' attribute of immutable type '{s}'", .{ text.slice(vm, key), className(vm, obj.asRef()) });

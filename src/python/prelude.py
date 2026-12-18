@@ -80,9 +80,8 @@ def _class_hooks(cls):
 
 
 def _class_hooks_kw(cls, kw):
-    d = _native.class_dict(cls)
-    for k in list(d):
-        v = d[k]
+    # CPython's `type_new_set_names` walks a copy, so a hook may change the class dict.
+    for k, v in list(_native.class_dict(cls).items()):
         f = _lookup(type(v), "__set_name__", _MISSING)
         if f is not _MISSING:
             try:
@@ -764,6 +763,9 @@ def _gen_throw_value(g, typ, val):
         exc = typ(*val)
     else:
         exc = typ(val)
+    if not isinstance(exc, BaseException):
+        raise TypeError("calling %r should have returned an instance of BaseException, not %s"
+                        % (typ, _tname(exc)))
     return g.throw(exc)
 
 
@@ -1004,19 +1006,21 @@ def _repr_container(v):
 
 
 def _repr_items(v):
+    # A subclass's `__iter__` and `__getitem__` do not change the repr of its items.
     if isinstance(v, list):
-        return "[" + ", ".join([repr(x) for x in v]) + "]"
+        return "[" + ", ".join([repr(x) for x in list.__iter__(v)]) + "]"
     if isinstance(v, tuple):
         if len(v) == 1:
-            return "(" + repr(v[0]) + ",)"
-        return "(" + ", ".join([repr(x) for x in v]) + ")"
+            return "(" + repr(tuple.__getitem__(v, 0)) + ",)"
+        return "(" + ", ".join([repr(x) for x in tuple.__iter__(v)]) + ")"
     if isinstance(v, dict):
-        return "{" + ", ".join([repr(k) + ": " + repr(v[k]) for k in v]) + "}"
+        return "{" + ", ".join([repr(k) + ": " + repr(x) for k, x in dict.items(v)]) + "}"
     if isinstance(v, (set, frozenset)):
         name = _tname(v)
         if not v:
             return name + "()"
-        body = "{" + ", ".join([repr(x) for x in v]) + "}"
+        it = set.__iter__(v) if isinstance(v, set) else frozenset.__iter__(v)
+        body = "{" + ", ".join([repr(x) for x in it]) + "}"
         if type(v) is set:
             return body
         return name + "(" + body + ")"
@@ -1029,6 +1033,11 @@ def _repr_items(v):
 def _list_extend(l, it):
     for x in it:
         list.append(l, x)
+
+
+def _list_iadd(l, it):
+    _list_extend(l, it)
+    return l
 
 
 def _list_remove(l, x, start):
@@ -2721,6 +2730,9 @@ def _bytes_back(r, cls):
 _BYTE_NEEDLE = ("find", "rfind", "index", "rindex", "count")
 
 
+_STRIPS = frozenset(("strip", "lstrip", "rstrip"))
+
+
 def _bytes_method(name):
     def method(self, *args, **kwargs):
         cls = bytearray if isinstance(self, bytearray) else bytes
@@ -2736,7 +2748,17 @@ def _bytes_method(name):
             kwargs[k] = _bytes_arg(kwargs[k])
         return _bytes_back(getattr(s, name)(*args, **kwargs), cls)
     method.__name__ = name
-    return method
+    if name not in _STRIPS:
+        return method
+
+    def strip(self, *args, **kwargs):
+        # CPython's strip methods return an exact bytes object itself when nothing strips.
+        r = method(self, *args, **kwargs)
+        if type(self) is bytes and len(r) == len(self):
+            return self
+        return r
+    strip.__name__ = name
+    return strip
 
 
 def _bytes_join(self, items):
@@ -4196,6 +4218,18 @@ for _t in (type({}.keys()), type({}.items())):
 _native.class_dict_set(slice, "__repr__", _slice_repr)
 
 
+def _super_repr(s):
+    # CPython's `super_repr` names the start class and the receiver's class by `tp_name`.
+    t = s.__thisclass__.__name__
+    c = s.__self_class__
+    if c is None:
+        return "<super: <class '%s'>, NULL>" % t
+    return "<super: <class '%s'>, <%s object>>" % (t, c.__name__)
+
+
+_native.class_dict_set(super, "__repr__", _super_repr)
+
+
 def _code_repr(c):
     return '<code object %s at %#x, file "%s", line %d>' % (
         c.co_name, id(c), c.co_filename, c.co_firstlineno)
@@ -4344,6 +4378,8 @@ def _ba_copy(b):
 
 
 def _ba_iadd(b, other):
+    if other is b:
+        raise BufferError("Existing exports of data: object cannot be re-sized")
     b.extend(_bytes_items(other) if not isinstance(other, (bytes, bytearray)) else other)
     return b
 

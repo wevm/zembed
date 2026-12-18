@@ -520,6 +520,8 @@ pub fn binary(vm: *Vm, op: BinOp, a: Value, b: Value, inplace: bool) Err!Outcome
         if (pythonSets(vm, a, b)) return vm.preludeCall("_set_binop", &.{ a, b, Value.small(@backingInt(op)).?, .boolean(inplace) });
         if (inplace) {
             if (try inplaceNative(vm, op, a, b)) |r| return .{ .value = r };
+            // `list += x` extends the list by any iterable, as `list.__iadd__` does.
+            if (op == .add and kindOf(vm, a) == .list) return vm.preludeCall("_list_iadd", &.{ a, b });
         }
         if (try nativeBinary(vm, op, a, b)) |r| return .{ .value = r };
         const python = kindOf(vm, a) == .instance or kindOf(vm, b) == .instance or
@@ -693,6 +695,9 @@ fn inplaceNative(vm: *Vm, op: BinOp, a: Value, b: Value) Err!?Value {
     if (ka == .bytearray and op == .add) {
         const kb = kindOf(vm, b) orelse return null;
         if (kb != .bytes and kb != .bytearray) return null;
+        // CPython exports the right operand's buffer before it resizes the left, so
+        // `b += b` finds its own export.
+        if (a == b) return vm.raiseMsg(.BufferError, "Existing exports of data: object cannot be re-sized");
         try seq.bytearrayExtend(vm, a.asRef(), b);
         return a;
     }

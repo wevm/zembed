@@ -230,7 +230,11 @@ fn objectNe(vm: *Vm, a: Args) Err!Value {
     const cls = object.classOf(vm, self);
     const eq = try object.lookupClass(vm, cls, vm.name(.__eq__));
     if (eq) |e| if (e.isRef() and vm.heap.kind(e.asRef()) == .function) return vm.preludeTail("_ne_from_eq", &.{ self, other });
-    if (try ops.eqNative(vm, self, other)) |r| return .boolean(!r);
+    // A class whose own `__ne__` answers the reflected call must see NotImplemented, so a
+    // native equality test settles the comparison only when that method is native.
+    const other_ne = try object.lookupClass(vm, object.classOf(vm, other), vm.name(.__ne__));
+    const plain = if (other_ne) |f| f.isRef() and vm.heap.kind(f.asRef()) == .native else true;
+    if (plain) if (try ops.eqNative(vm, self, other)) |r| return .boolean(!r);
     return if (self == other) .false else .not_implemented;
 }
 

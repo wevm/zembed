@@ -172,6 +172,7 @@ fn strArg(vm: *Vm, v: Value, what: []const u8) Err![]const u8 {
 fn strNew(vm: *Vm, a: Args) Err!Value {
     const cls = a.at(0);
     if (!object.isClass(vm, cls) or !object.isSubclass(vm, cls.asRef(), vm.class(.str))) return vm.typeError("str.__new__(X): X is not a subtype of str", .{});
+    if (a.count() > 4) return vm.typeError("str() takes at most 3 arguments ({d} given)", .{a.count() - 1});
     var x: Value = if (a.count() > 1) a.at(1) else .empty;
     var encoding: Value = if (a.count() > 2) a.at(2) else .empty;
     var errors: Value = if (a.count() > 3) a.at(3) else .empty;
@@ -1200,6 +1201,7 @@ fn bytesDecode(vm: *Vm, a: Args) Err!Value {
 fn bytesNew(vm: *Vm, a: Args) Err!Value {
     const cls = a.at(0);
     if (a.count() == 1 and a.names.len == 0) return nat_num.boxAs(vm, cls.asRef(), try seq.newBytes(vm, ""));
+    if (a.count() > 4) return vm.typeError("bytes() takes at most 3 arguments ({d} given)", .{a.count() - 1});
     const x = natives.opt(vm, a, 1, "source", .empty);
     const enc = natives.opt(vm, a, 2, "encoding", .none);
     const errors = natives.opt(vm, a, 3, "errors", .none);

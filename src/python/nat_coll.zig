@@ -419,7 +419,10 @@ fn listExtend(vm: *Vm, a: Args) Err!Value {
 }
 
 fn listIadd(vm: *Vm, a: Args) Err!Value {
-    _ = try listExtend(vm, a);
+    const l = try listSelf(vm, a, "__iadd__");
+    try natives.methodArity(vm, a, "__iadd__", 1, 1);
+    if (try coll.fastItems(vm, a.at(1)) == null) return vm.preludeTail("_list_iadd", &.{ a.at(0), a.at(1) });
+    _ = try coll.listExtendValue(vm, .ref(l), a.at(1));
     return a.at(0);
 }
 

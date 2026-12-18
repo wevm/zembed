@@ -581,6 +581,8 @@ pub fn asciiEscape(vm: *Vm, s: []const u8) Err!Value {
 
 pub const Spec = struct {
     fill: u21 = ' ',
+    /// Whether the spec names a fill, which a `0` before the width then keeps.
+    fill_set: bool = false,
     alignment: u8 = 0,
     sign: u8 = 0,
     no_neg_zero: bool = false,
@@ -602,6 +604,7 @@ pub fn parseSpec(vm: *Vm, spec: []const u8) Err!Spec {
         const first = nextCp(spec, &j);
         if (j < spec.len and std.mem.indexOfScalar(u8, "<>=^", spec[j]) != null) {
             s.fill = first;
+            s.fill_set = true;
             s.alignment = spec[j];
             i = j + 1;
         } else if (std.mem.indexOfScalar(u8, "<>=^", spec[0]) != null) {
@@ -700,7 +703,7 @@ pub fn formatStr(vm: *Vm, s: []const u8, spec_text: []const u8) Err!Value {
     var b = Buf.init(vm);
     defer b.deinit();
     var sp = spec;
-    if (spec.zero and spec.alignment == 0) {
+    if (spec.zero and !spec.fill_set) {
         sp.fill = '0';
     }
     try pad(&b, sp, body, '<');

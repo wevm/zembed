@@ -1027,10 +1027,9 @@ fn writeNumber(vm: *Vm, b: *text.Buf, spec: text.Spec, negative: bool, prefix: [
     };
     var fill = spec.fill;
     var alignment = spec.alignment;
-    if (spec.zero and spec.alignment == 0) {
-        fill = '0';
-        alignment = '=';
-    }
+    // A `0` before the width fills with zeros unless the spec names a fill, as in Python 3.10.
+    if (spec.zero and !spec.fill_set) fill = '0';
+    if (spec.zero and spec.alignment == 0) alignment = '=';
     if (alignment == 0) alignment = '>';
     // Split the integer digits from the rest, for grouping.
     const by_four = spec.kind == 'b' or spec.kind == 'o' or spec.kind == 'x' or spec.kind == 'X';
