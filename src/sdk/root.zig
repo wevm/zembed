@@ -1715,6 +1715,7 @@ const Script = struct {
             .issue = Frame.issue,
             .record = Frame.record,
             .registered = Frame.registered,
+            .spawned = s.parent == null,
         };
         const result = try pass.run(s.language, input);
         const value = result orelse return null;
@@ -5228,7 +5229,11 @@ pub const Sandbox = struct {
     pub const Python = struct {
         link: Link,
 
-        /// Python calls tools by name and exchanges text. The caller owns the cell.
+        /// Python calls tools by name and exchanges text. Before any guest code runs, a source
+        /// whose imports name a module the machine lacks, such as `numpy`, yields the whole
+        /// script as `py.command` with `source`, `argv`, `stdin`, `cwd` and `modules`. The
+        /// reply `{status, stdout, stderr}` becomes the result. A rejection runs the source in
+        /// the cell, which then raises ModuleNotFoundError. The caller owns the cell.
         pub fn spawn(self: Python, source: []const u8, options: ScriptOptions) Error!Cell {
             return Cell.spawnScript(try self.link.interpreter(.py), source, options);
         }

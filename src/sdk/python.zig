@@ -169,6 +169,18 @@ pub const Running = struct {
         };
     }
 
+    /// The top-level modules that the imports of `source` name and the machine cannot import,
+    /// in `arena`, before any slice runs. Null when a lookup waits on an unloaded file of a
+    /// lazy mount, since the scan cannot then decide.
+    pub fn missing(self: *Running, arena: Allocator, source: []const u8) Error!?[]const []const u8 {
+        assert(self.result == null);
+        self.bridge.pended = false;
+        const names = try self.machine.missingModules(arena, source);
+        assert(self.result == null);
+        if (self.bridge.pended) return null;
+        return names;
+    }
+
     /// Frees the run, ended or not.
     pub fn destroy(self: *Running) void {
         const gpa = self.gpa;
@@ -185,6 +197,8 @@ const Bridge = struct {
     tree: ?*volume.Volume,
     access: volume.Access,
     time: i64,
+    /// Set when an operation waits on an unloaded file of a lazy mount.
+    pended: bool = false,
 
     fn files(self: *Bridge) python.Files {
         assert(self.tree != null);
@@ -209,7 +223,10 @@ const Bridge = struct {
     fn apply(self: *Bridge, request: volume.Request) python.FileError!volume.Reply {
         var stamped = request;
         stamped.time = self.time;
-        return self.tree.?.apply(self.access, stamped) catch |err| return mapError(err);
+        return self.tree.?.apply(self.access, stamped) catch |err| {
+            if (err == error.Pending) self.pended = true;
+            return mapError(err);
+        };
     }
 
     fn read(context: *anyopaque, path: []const u8, out: *std.ArrayList(u8), gpa: Allocator) python.FileError!void {

@@ -2484,6 +2484,141 @@ test "manual scripts: restore a Python tool through shell and JavaScript" {
     try expect(try replay.next() == null);
 }
 
+test "py.command: a manual cell yields a script whose import the machine lacks" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // The scan reaches the import in a function and the one a ValueError handler guards.
+    // Neither `json` nor `os.path` escalates, and no guest code runs before the call.
+    const source =
+        \\import json, os.path
+        \\from pandas import DataFrame
+        \\try:
+        \\    import numpy as np
+        \\except ValueError:
+        \\    np = None
+        \\def plot():
+        \\    import matplotlib.pyplot as plt
+        \\open('log', 'a').write('ran\n')
+        \\print(DataFrame({'price': [7.5]}))
+    ;
+    const seed: sdk.Deterministic = .{ .seed = 3, .started_at = 0 };
+    var cell = try box.py.spawn(source, .{ .deterministic = seed, .argv = &.{"prices.csv"} });
+    defer cell.deinit();
+    const call = (try cell.next()).?.pending[0];
+    try expectEqualStrings("py.command", call.tool);
+    const input = try std.json.Stringify.valueAlloc(gpa, .{
+        .source = source,
+        .argv = &[_][]const u8{"prices.csv"},
+        .stdin = "",
+        .cwd = "/work",
+        .modules = &[_][]const u8{ "pandas", "numpy", "matplotlib" },
+    }, .{});
+    defer gpa.free(input);
+    try expectEqualStrings(input, call.input);
+    try expectError(error.InvalidJson, cell.resolve(.{ .id = call.id, .value = "\"7.5\"" }));
+    // A checkpoint taken while the call waits resumes it on a new cell.
+    const saved = try cell.checkpoint();
+    defer gpa.free(saved);
+    var resumed = try box.py.restoreCheckpoint(saved, &.{});
+    defer resumed.deinit();
+    const again = (try resumed.next()).?.pending[0];
+    try expectEqualStrings(call.input, again.input);
+    try resumed.resolve(.{ .id = again.id, .value =
+        \\{"status":0,"stdout":"   price\n0    7.5\n"}
+    });
+    try expect(try resumed.next() == null);
+    var result = try resumed.result(null);
+    defer result.deinit();
+    try expectEqualStrings(
+        \\{"exitCode":0,"stderr":"","stdout":"   price\n0    7.5\n"}
+    , result.value.?);
+    // A replay with the answer finishes without a second call.
+    var answers = resumed.takeAnswers();
+    defer answers.deinit();
+    var replay = try box.py.spawn(source, .{
+        .deterministic = seed,
+        .argv = &.{"prices.csv"},
+        .answers = answers.items,
+        .id = "replay-1",
+    });
+    defer replay.deinit();
+    try expect(try replay.next() == null);
+    try expectEqualStrings(result.value.?, replay.state().value.?);
+    var buf: [8]u8 = undefined;
+    try expectError(error.NotFound, box.fs.readFile(.{ .path = "log", .buffer = &buf }));
+}
+
+test "py.command: a caught import and a module on the volume run in the cell" {
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.fs(.{}), sdk.python() },
+        .files = &.{
+            .{ .path = "/work/utils.py", .data = "def total(xs):\n    return sum(xs)\n" },
+            .{ .path = "/work/report/__init__.py", .data = "title = 'Q3'\n" },
+        },
+    });
+    defer box.deinit();
+    const source =
+        \\try:
+        \\    import ujson as json
+        \\except ImportError:
+        \\    import json
+        \\try:
+        \\    from numpy import mean
+        \\except (ValueError, ModuleNotFoundError):
+        \\    mean = None
+        \\try:
+        \\    import orjson
+        \\except:
+        \\    orjson = None
+        \\import utils
+        \\from report import title
+        \\print(title, json.dumps(utils.total([1, 2])), mean, orjson)
+    ;
+    var cell = try box.py.spawn(source, .{});
+    defer cell.deinit();
+    try expect(try cell.next() == null);
+    var result = try cell.result(null);
+    defer result.deinit();
+    try expectEqualStrings(
+        \\{"exitCode":0,"stderr":"","stdout":"Q3 3 None None\n"}
+    , result.value.?);
+}
+
+test "py.command: exec raises ModuleNotFoundError and a declined call runs the script" {
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.fs(.{}), sdk.sh(), sdk.python() },
+    });
+    defer box.deinit();
+    var run = try box.py.exec("import numpy", .{});
+    defer run.deinit();
+    try expectEqual(1, run.exit_code);
+    try expectEqualStrings(
+        \\Traceback (most recent call last):
+        \\  File "<string>", line 1, in <module>
+        \\ModuleNotFoundError: No module named 'numpy'
+        \\
+    , run.stderr);
+    // A manual shell cell runs `python3 -c` in the cell, as `sh.exec` does.
+    var shell = try box.sh.spawn("python3 -c 'import numpy' 2>/dev/null; echo $?", .{});
+    defer shell.deinit();
+    try expect(try shell.next() == null);
+    try expectEqualStrings(
+        \\{"exitCode":0,"stderr":"","stdout":"1\n"}
+    , shell.state().value.?);
+    var cell = try box.py.spawn("print('local')\nimport numpy", .{});
+    defer cell.deinit();
+    const call = (try cell.next()).?.pending[0];
+    try expectEqualStrings("py.command", call.tool);
+    try cell.reject(.{ .id = call.id, .message = "no hand" });
+    try expect(try cell.next() == null);
+    var result = try cell.result(null);
+    defer result.deinit();
+    const expected = "{\"exitCode\":1,\"stderr\":\"" ++
+        "Traceback (most recent call last):\\n  File \\\"<string>\\\", line 2, in <module>\\n" ++
+        "ModuleNotFoundError: No module named 'numpy'\\n\",\"stdout\":\"local\\n\"}";
+    try expectEqualStrings(expected, result.value.?);
+}
+
 test "checkpoint: preserve child realms, sibling reply order and the parent wait" {
     if (config.intl) return error.SkipZigTest;
     var box = try Sandbox.create(gpa, io, .{});

@@ -17,6 +17,9 @@ const seq = @import("seq.zig");
 const compiler = @import("compiler.zig");
 const ast = @import("ast.zig");
 const natives = @import("natives.zig");
+const parser = @import("parser.zig");
+
+const Allocator = std.mem.Allocator;
 
 const Vm = vm_mod.Vm;
 const Value = heap_mod.Value;
@@ -482,6 +485,131 @@ fn find(vm: *Vm, name: []const u8) Err!?Found {
         if (std.mem.eql(u8, lib.name, name)) return .{ .source = lib.source, .path = "", .package = comptime isPackage(lib.name), .owned = false };
     }
     return findOnPath(vm, name);
+}
+
+/// Whether the machine can import the top-level module `name`: `sys.modules` holds it, or
+/// `find` finds it among the library modules or along `sys.path`.
+pub fn importable(vm: *Vm, name: []const u8) Err!bool {
+    assert(name.len > 0);
+    assert(std.mem.indexOfScalar(u8, name, '.') == null);
+    if (try loaded(vm, name) != null) return true;
+    const found = try find(vm, name) orelse return false;
+    if (found.owned) vm.gpa.free(found.source);
+    return true;
+}
+
+/// A statement list the scan of `imported` has yet to finish, and whether a `try` around it
+/// catches a failed import.
+const Unscanned = struct { stmts: []const *ast.Stmt, next: usize = 0, guarded: bool };
+
+/// The top-level modules that the absolute import statements of `source` name at any depth,
+/// in source order without repeats, in `arena`. An import inside a `try` whose handlers catch
+/// ImportError stays out. A source that does not parse names none: its run reports the error.
+pub fn imported(arena: Allocator, source: []const u8) error{OutOfMemory}![]const []const u8 {
+    var p = parser.Parser.init(arena, source);
+    p.begin() catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else &.{};
+    const tree = p.module() catch |err|
+        return if (err == error.OutOfMemory) error.OutOfMemory else &.{};
+    var names: std.ArrayList([]const u8) = .empty;
+    var stack: std.ArrayList(Unscanned) = .empty;
+    try stack.append(arena, .{ .stmts = tree.body, .guarded = false });
+    // Each turn pops a finished list or consumes one statement, so the loop ends.
+    while (stack.items.len > 0) {
+        const top = &stack.items[stack.items.len - 1];
+        if (top.next == top.stmts.len) {
+            _ = stack.pop();
+            continue;
+        }
+        const s = top.stmts[top.next];
+        top.next += 1;
+        const guarded = top.guarded;
+        switch (s.kind) {
+            .import => |aliases| if (!guarded) for (aliases) |alias| {
+                try addModule(arena, &names, alias.name);
+            },
+            .import_from => |from| if (!guarded and from.level == 0) if (from.module) |module| {
+                try addModule(arena, &names, module);
+            },
+            else => try nested(arena, &stack, s, guarded),
+        }
+    }
+    assert(stack.items.len == 0);
+    assert(names.items.len <= source.len);
+    return names.items;
+}
+
+/// Pushes the statement lists inside `s`, the last first, so the first list scans next.
+fn nested(
+    arena: Allocator,
+    stack: *std.ArrayList(Unscanned),
+    s: *const ast.Stmt,
+    guarded: bool,
+) error{OutOfMemory}!void {
+    const before = stack.items.len;
+    switch (s.kind) {
+        .function => |f| try stack.append(arena, .{ .stmts = f.body, .guarded = guarded }),
+        .class => |c| try stack.append(arena, .{ .stmts = c.body, .guarded = guarded }),
+        .with => |w| try stack.append(arena, .{ .stmts = w.body, .guarded = guarded }),
+        inline .@"if", .@"while", .@"for" => |b| {
+            try stack.append(arena, .{ .stmts = b.else_body, .guarded = guarded });
+            try stack.append(arena, .{ .stmts = b.body, .guarded = guarded });
+        },
+        .@"try" => |t| {
+            try stack.append(arena, .{ .stmts = t.final, .guarded = guarded });
+            try stack.append(arena, .{ .stmts = t.else_body, .guarded = guarded });
+            var i = t.handlers.len;
+            while (i > 0) : (i -= 1) {
+                try stack.append(arena, .{ .stmts = t.handlers[i - 1].body, .guarded = guarded });
+            }
+            const catches = guarded or for (t.handlers) |h| {
+                if (catchesImport(h)) break true;
+            } else false;
+            try stack.append(arena, .{ .stmts = t.body, .guarded = catches });
+        },
+        .match => |m| {
+            var i = m.cases.len;
+            while (i > 0) : (i -= 1) {
+                try stack.append(arena, .{ .stmts = m.cases[i - 1].body, .guarded = guarded });
+            }
+        },
+        else => {},
+    }
+    assert(stack.items.len >= before);
+}
+
+/// Whether the handler catches a failed import: a bare `except`, or one that names
+/// ImportError, ModuleNotFoundError, Exception or BaseException, alone or in a tuple.
+fn catchesImport(h: ast.Handler) bool {
+    const caught = h.type orelse return true;
+    const items: []const *ast.Expr = switch (caught.kind) {
+        .tuple => |items| items,
+        else => (&caught)[0..1],
+    };
+    const names = [_][]const u8{
+        "ImportError", "ModuleNotFoundError", "Exception", "BaseException",
+    };
+    for (items) |item| {
+        const name = switch (item.kind) {
+            .name => |n| n,
+            else => continue,
+        };
+        for (names) |n| if (std.mem.eql(u8, n, name)) return true;
+    }
+    assert(items.len > 0 or caught.kind == .tuple);
+    return false;
+}
+
+/// Appends the top-level module of the dotted `module` unless `names` holds it already.
+fn addModule(
+    arena: Allocator,
+    names: *std.ArrayList([]const u8),
+    module: []const u8,
+) error{OutOfMemory}!void {
+    assert(module.len > 0);
+    const top = module[0 .. std.mem.indexOfScalar(u8, module, '.') orelse module.len];
+    assert(top.len > 0);
+    for (names.items) |name| if (std.mem.eql(u8, name, top)) return;
+    try names.append(arena, top);
 }
 
 /// Whether the library module `name` is a package: another library module extends its name.

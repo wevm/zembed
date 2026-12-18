@@ -104,6 +104,9 @@ pub const Pass = struct {
     exec: bool = false,
     /// An `exec` run's result once it ends, in the arena.
     streams: ?Streams = null,
+    /// The root script of a cell, which `py.spawn` starts. Outside `exec`, its imports of
+    /// modules the machine lacks yield the whole script as `py.command`.
+    spawned: bool = false,
 
     pub fn run(p: *Pass, language: Language, input: Request) Error!?Bytes {
         if (input.argv.len > python.max_argv) return error.Unsupported;
@@ -134,11 +137,7 @@ pub const Pass = struct {
                 defer result.deinit();
                 break :blk p.finish(result.exit_code, result.stdout, result.stderr);
             },
-            .py => if (comptime python.available) blk: {
-                var result = try p.runPython(input, p.access.cwd);
-                defer result.deinit();
-                break :blk p.finish(result.exit_code, result.stdout, result.stderr);
-            } else error.Unsupported,
+            .py => if (comptime python.available) p.runScript(input) else error.Unsupported,
         };
     }
 
@@ -179,11 +178,69 @@ pub const Pass = struct {
         p.stopped = true;
     }
 
+    fn runScript(p: *Pass, input: Request) Error!?Bytes {
+        const running = try python.Running.create(p.gpa, p.invocation(input, p.access.cwd));
+        defer running.destroy();
+        if (p.spawned and !p.exec) {
+            if (try p.escalate(running, input)) |reply|
+                return p.finish(reply.status, reply.stdout, reply.stderr);
+            // The call waits for its reply, which the next pass replays.
+            if (p.stopped) return p.finish(0, "", "");
+        }
+        while (!running.advance()) {}
+        assert(running.result != null);
+        var result = try running.finish();
+        defer result.deinit();
+        return p.finish(result.exit_code, result.stdout, result.stderr);
+    }
+
+    // Yields the whole script as `py.command` when an import names a module the machine
+    // cannot import, before any guest code runs. Returns the reply, or null to run the
+    // script here, as after a declined call, which then raises ModuleNotFoundError.
+    fn escalate(p: *Pass, running: *python.Running, input: Request) Error!?Command {
+        assert(p.spawned);
+        assert(!p.stopped);
+        // No request precedes the scan, so the whole history is unread.
+        const first = p.unread.len == 0;
+        // The lookups read the volume outside the journal, so the pass records the same
+        // observations as before the scan existed.
+        const trace = if (p.tree) |tree| tree.trace else null;
+        if (p.tree) |tree| tree.trace = null;
+        const scanned = running.missing(p.arena, input.source);
+        if (p.tree) |tree| tree.trace = trace;
+        const modules = try scanned orelse return null;
+        if (modules.len == 0) return null;
+        const data = try std.json.Stringify.valueAlloc(p.arena, .{
+            .source = input.source,
+            .argv = input.argv,
+            .stdin = input.stdin,
+            .cwd = p.access.cwd,
+            .modules = modules,
+        }, .{});
+        // Only a cell's first pass yields. A later pass replays the call only when it opens
+        // the journal, so a wait saved before the scan existed resumes without it.
+        const key = Kind.command.key("py.command", data);
+        if (!first and !std.mem.eql(u8, &p.unread[0].key, &key)) return null;
+        const reply = try p.request(.command, "py.command", data) orelse {
+            p.stop(null);
+            return null;
+        };
+        if (reply.failed) return null;
+        return std.json.parseFromSliceLeaky(Command, p.arena, reply.value, .{}) catch
+            error.InvalidJson;
+    }
+
     fn runPython(p: *Pass, input: Request, cwd: Bytes) Error!python.Execution {
         if (input.argv.len > python.max_argv) return error.Unsupported;
+        return python.run(p.gpa, p.invocation(input, cwd));
+    }
+
+    fn invocation(p: *Pass, input: Request, cwd: Bytes) python.Invocation {
+        assert(input.argv.len <= python.max_argv);
         var access = p.access;
         access.cwd = cwd;
-        return python.run(p.gpa, .{
+        assert(access.cwd.len == cwd.len);
+        return .{
             .source = input.source,
             .stdin = input.stdin,
             .argv = input.argv,
@@ -192,7 +249,7 @@ pub const Pass = struct {
             .fuel = p.fuel,
             .memory = p.memory,
             .tools = if (p.exec) null else .{ .context = p, .call = tool },
-        });
+        };
     }
 
     fn tool(ctx: *anyopaque, name: Bytes, arg: ?Bytes, failed: *bool) ?Bytes {

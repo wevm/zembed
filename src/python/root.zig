@@ -10,6 +10,7 @@ const coll = @import("coll.zig");
 const text = @import("text.zig");
 const gc = @import("gc.zig");
 const image = @import("image.zig");
+const imports = @import("imports.zig");
 
 pub const Options = vm_mod.Options;
 pub const Stop = vm_mod.Stop;
@@ -120,6 +121,43 @@ pub const Machine = struct {
         const dir = std.fs.path.dirnamePosix(filename) orelse "";
         const path = try coll.newList(vm, &.{try text.newStr(vm, if (dir.len == 0) vm.cwd else dir)});
         try coll.dictSet(vm, vm.roots.sys, try text.intern(vm, "path"), path);
+    }
+
+    /// The top-level modules that the import statements of `source` name and the machine
+    /// cannot import, as `imports.imported` and `imports.importable` decide, in `arena`. Call
+    /// it after `start`, which sets `sys.path`, and before `run`.
+    pub fn missingModules(
+        m: *Machine,
+        arena: std.mem.Allocator,
+        source: []const u8,
+    ) error{OutOfMemory}![]const []const u8 {
+        const names = try imports.imported(arena, source);
+        var missing: std.ArrayList([]const u8) = .empty;
+        for (names) |name| if (!m.importable(name)) try missing.append(arena, name);
+        assert(missing.items.len <= names.len);
+        assert(m.vm.roots.exc == .none);
+        return missing.items;
+    }
+
+    // A lookup that raises counts as importable, so the run reports the failure itself.
+    fn importable(m: *Machine, name: []const u8) bool {
+        const vm = &m.vm;
+        var tries: u32 = 0;
+        while (tries < 2) : (tries += 1) {
+            return imports.importable(vm, name) catch |err| switch (err) {
+                error.NeedGc => {
+                    gc.collect(vm);
+                    continue;
+                },
+                error.Raise => {
+                    vm.roots.exc = .none;
+                    return true;
+                },
+                else => return true,
+            };
+        }
+        assert(tries == 2);
+        return true;
     }
 
     /// Run up to `slice` units of fuel.
