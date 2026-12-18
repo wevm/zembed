@@ -559,9 +559,16 @@ pub const Vm = struct {
     fn joinSubs(vm: *Vm, n: u32) Error!Bytes {
         assert(n > 0);
         assert(vm.stack.items.len >= n);
+        const items = vm.stack.items[vm.stack.items.len - n ..];
+        // One subscript is its own key. Records and fields are slices of input that no
+        // later record overwrites, so the key outlives the statement without a copy.
+        if (n == 1) {
+            const only = try vm.key(try vm.deref(items[0]));
+            vm.stack.shrinkRetainingCapacity(vm.stack.items.len - 1);
+            return only;
+        }
         const sep = try vm.special(slot.subsep);
         var out: std.ArrayList(u8) = .empty;
-        const items = vm.stack.items[vm.stack.items.len - n ..];
         for (items, 0..) |item, k| {
             if (k > 0) try out.appendSlice(vm.a, sep);
             try out.appendSlice(vm.a, try vm.key(try vm.deref(item)));

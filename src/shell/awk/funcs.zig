@@ -147,8 +147,6 @@ fn splitFn(vm: *Vm, args: []const Item) Error!Value {
     if (args.len < 2) return vm.fatal("split: requires at least two arguments", .{});
     const s = try argStr(vm, args, 0);
     const arr = try vm.arrayOf(args[1]);
-    arr.clearRetainingCapacity();
-    assert(arr.count() == 0);
     var parts: std.ArrayList(Bytes) = .empty;
     if (args.len > 2 and args[2] == .re) {
         try splitRegex(vm, &parts, s, try vm.staticRegex(args[2].re));
@@ -156,8 +154,44 @@ fn splitFn(vm: *Vm, args: []const Item) Error!Value {
         const fs = if (args.len > 2) try argStr(vm, args, 2) else try vm.special(slot.fs);
         try io.split(vm, &parts, s, .{ .fs = fs });
     }
-    for (parts.items, 1..) |p, k| try vm.putElem(arr, try vm.a.print("{d}", .{k}), Value.input(p));
+    try fillSplit(vm, arr, parts.items);
     return num(@floatFromInt(parts.items.len));
+}
+
+/// The decimal names of the indexes below `index_names.len`, which `split` stores as keys
+/// without a copy.
+const index_names = blk: {
+    @setEvalBranchQuota(200_000);
+    var names: [256][]const u8 = undefined;
+    for (&names, 0..) |*name, k| name.* = std.fmt.comptimePrint("{d}", .{k});
+    break :blk names;
+};
+
+/// Sets `arr` to `parts` under the keys 1 to n. An array that holds only an earlier split's
+/// keys, in order, keeps its entries and overwrites their values, so a split per record
+/// copies no keys and rehashes nothing.
+fn fillSplit(vm: *Vm, arr: *vmod.Array, parts: []const Bytes) Error!void {
+    assert(parts.len <= max_len);
+    assert(arr.count() <= max_len);
+    const keys = arr.keys();
+    const reuse = keys.len < index_names.len and for (keys, 1..) |key, k| {
+        if (key.ptr != index_names[k].ptr) break false;
+    } else true;
+    if (!reuse) arr.clearRetainingCapacity();
+    const kept = @min(arr.count(), parts.len);
+    for (arr.values()[0..kept], parts[0..kept]) |*entry, p| entry.* = try vm.persist(Value.input(p));
+    if (arr.count() > parts.len) arr.shrinkRetainingCapacity(parts.len);
+    for (parts[kept..], kept + 1..) |p, k| {
+        if (k >= index_names.len) {
+            try vm.putElem(arr, try vm.a.print("{d}", .{k}), Value.input(p));
+            continue;
+        }
+        const g = try arr.getOrPut(vm.keep, index_names[k]);
+        assert(!g.found_existing);
+        g.key_ptr.* = index_names[k];
+        g.value_ptr.* = try vm.persist(Value.input(p));
+    }
+    assert(arr.count() == parts.len);
 }
 
 fn splitRegex(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes, re: regex.Regex) Error!void {
