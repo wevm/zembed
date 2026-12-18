@@ -477,7 +477,7 @@ pub fn build(b: *std.Build) void {
 
     // Each program in examples/, built against the public modules and run.
     const examples = b.step("examples", "Build and run each example");
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "store", "inputs", "images", "network", "deterministic", "loop", "checkpoint", "upgrade", "replay", "declarations", "shell", "inspect", "python", "shipping", "live", "pandas" }) |name| {
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "store", "inputs", "images", "network", "deterministic", "loop", "checkpoint", "upgrade", "replay", "declarations", "shell", "inspect", "python", "shipping", "live", "pandas", "persist" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
@@ -1253,11 +1253,12 @@ pub fn build(b: *std.Build) void {
     }
 
     // The durable handoff simulation (tests/sim/durability.zig): two Brain steps with a kill
-    // at each boundary, over JavaScript, shell and Python cells and a stored JavaScript Brain,
-    // a stored apply, a raw restore, nested IDs and a replay. Its seeds cover every schedule,
+    // at each boundary, over JavaScript, shell and Python cells in memory or a store, a stored
+    // apply, a raw restore, nested IDs, a replay, and stored scripts killed at their commits
+    // and between slices or fenced by a takeover. Its seeds cover every schedule,
     // and the durability packet's planted bugs name `sim-durability`.
     {
-        const seeds: u64 = 62;
+        const seeds: u64 = 98;
         const backend = jsCellModule(b, b.graph.host, sim_mode, realm_stored);
         const files = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig"), .target = b.graph.host, .optimize = sim_mode });
         const durable_sdk = b.createModule(.{

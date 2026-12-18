@@ -870,6 +870,17 @@ const CellContext = struct {
         }
     }
 
+    // A script writes the private tree outside `apply`. Its edits since the last head publish
+    // in one swap before its result, wait or checkpoint leaves the sandbox, and a fenced owner
+    // fails here with `OwnershipLost` (009-durability D1, D2, D3). The caller holds the lock.
+    fn commit(shared: *Sandbox.Shared) Error!void {
+        const stored = shared.stored orelse return;
+        stored.sync(&shared.tree.?) catch |err| switch (err) {
+            error.OwnershipLost, error.Uncertain, error.Corrupt, error.OutOfMemory, error.Limit => |e| return e,
+            else => return error.Storage,
+        };
+    }
+
     fn current(store: *stores.Owner) Error!void {
         store.current() catch |err| switch (err) {
             error.OwnershipLost, error.Uncertain, error.Corrupt, error.OutOfMemory => |e| return e,
@@ -1718,6 +1729,8 @@ const Script = struct {
             .spawned = s.parent == null,
         };
         const result = try pass.run(s.language, input);
+        // The script's edits commit before its wait or result reaches the host.
+        try CellContext.commit(shared);
         const value = result orelse return null;
         const kept = cell.scratch.allocator();
         if (pass.streams) |streams| cell.streams = .{
@@ -1797,7 +1810,10 @@ const Checkpoint = struct {
         if (shared.tree) |*tree| {
             if (!tree.private or tree.mounts.items.len != shared.overlays.items.len)
                 return error.Unsupported;
-            if (shared.stored) |owner| try storedRoot(out, owner);
+            if (shared.stored) |owner| {
+                try CellContext.commit(shared);
+                try storedRoot(out, owner);
+            }
             for (shared.overlays.items, 0..) |item, index| {
                 checkpoint_wire.string(out, item.path) catch return error.OutOfMemory;
                 defer Sandbox.Files.attempted(item.overlay, false);
@@ -4388,8 +4404,6 @@ pub const Sandbox = struct {
             const lower = m.backend orelse continue;
             if (lower.write != null) return error.Unsupported;
         };
-        // A stored volume publishes each commit through its owner, which a script would bypass.
-        if ((has_shell or has_python) and options.store != null) return error.Unsupported;
         if (external == null and !std.mem.eql(u8, fs_root, "/work")) return error.Unsupported;
         const javascript_options = js orelse JavaScriptOptions{};
         for (javascript_options.lib) |name| if (!linked(name)) return error.Unsupported;
@@ -5075,7 +5089,6 @@ pub const Sandbox = struct {
             const p = b.policy.?;
             if (p.closedLocked()) return error.Closed;
             if (!contains(p.grants.languages, "sh")) return error.Denied;
-            assert(owner.stored == null);
             const files = p.files and owner.tree != null;
             const limits = p.grants.limits;
             const running = try shell.Running.create(owner.allocator, .{
@@ -5162,6 +5175,7 @@ pub const Sandbox = struct {
             switch (self.run) {
                 .sh => |running| {
                     if (!running.advance(shell_steps)) return null;
+                    try CellContext.commit(owner);
                     var execution = try running.finish();
                     defer execution.deinit();
                     assert(execution.stdout.len <= execution.storage.bytes.len);
@@ -5173,6 +5187,7 @@ pub const Sandbox = struct {
                 },
                 .py => |running| if (comptime sdk_python.available) {
                     if (!running.advance()) return null;
+                    try CellContext.commit(owner);
                     return try running.finish();
                 } else unreachable,
             }
@@ -5298,7 +5313,6 @@ pub const Sandbox = struct {
             const p = b.policy.?;
             if (p.closedLocked()) return error.Closed;
             if (!contains(p.grants.languages, "py")) return error.Denied;
-            assert(owner.stored == null);
             const limits = p.grants.limits;
             const files = p.files and owner.tree != null;
             const running = if (comptime !sdk_python.available) unreachable else try sdk_python.Running.create(owner.allocator, .{

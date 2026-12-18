@@ -16,6 +16,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len == 2 and std.mem.eql(u8, args[1], "--live")) return live(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--handoff")) return handoff(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--mount-metadata")) return mountMetadata(init);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--stored-scripts")) return storedScripts(init);
     var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
     if (args.len == 3 and std.mem.eql(u8, args[1], "--nested")) {
@@ -908,6 +909,53 @@ const Tree = struct {
         return .{ .context = self, .read = read, .list = list, .stat = stat, .version = version };
     }
 };
+
+// Shell and Python commit to a store without a checkpoint, a takeover fences the old owner,
+// and a shell wait resumes in the new owner under its journaled operation ID.
+fn storedScripts(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    var store = try sdk.stores.memory(init.gpa, init.io);
+    defer store.deinit();
+    const tools: []const sdk.Sandbox.Tool = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{}) };
+    var old = try sdk.Sandbox.create(init.gpa, init.io, .{ .store = &store, .tools = tools });
+    defer old.deinit();
+    var appended = try old.sh.exec("printf 120 >> n");
+    appended.deinit();
+    var added = try old.py.exec("v = int(open('n').read())\nopen('n', 'w').write(str(v + 8))", .{});
+    added.deinit();
+    var order = try old.sh.spawn("printf A >> log; hand build; cat n log", .{ .id = "turn-1" });
+    defer order.deinit();
+    const wait = (try order.next()) orelse return error.Unexpected;
+    const operation = try arena.dupe(u8, wait.pending[0].operation_id);
+    const checkpoint = try order.checkpoint();
+    defer init.gpa.free(checkpoint);
+    // The old owner dies at the pending action without closing.
+    var next = try sdk.Sandbox.restore(init.gpa, init.io, .{ .store = &store, .tools = tools });
+    defer next.deinit();
+    var read = try next.js.exec("text(await tools.fs.readFile('n', 'utf8'))", .{});
+    defer read.deinit();
+    if (read.output.len == 0 or read.output[0] != .text) return error.Unexpected;
+    const fenced = if (old.sh.exec("printf 9 >> n")) |result| blk: {
+        var late = result;
+        late.deinit();
+        break :blk false;
+    } else |err| err == error.OwnershipLost;
+    var resumed = try next.sh.restoreCheckpoint(checkpoint, &.{});
+    defer resumed.deinit();
+    const again = ((try resumed.next()) orelse return error.Unexpected).pending[0];
+    const same = std.mem.eql(u8, again.operation_id, operation);
+    try resumed.resolve(.{ .id = again.id, .value = "{\"status\":0,\"stdout\":\"built\\n\"}" });
+    if (try resumed.next() != null) return error.Unexpected;
+    const Result = struct { exitCode: u8, stdout: []const u8 };
+    const parse = std.json.parseFromSliceLeaky;
+    const options: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
+    const result = try parse(Result, arena, resumed.state().value orelse "", options);
+    const stdout = try std.mem.replaceOwned(u8, arena, result.stdout, "\n", "/");
+    const line = try arena.print("n:{s}|fenced:{}|operation:{s}|same:{}|result:{d}:{s}", .{
+        read.output[0].text, fenced, operation, same, result.exitCode, stdout,
+    });
+    try std.Io.File.stdout().writeStreamingAll(init.io, line);
+}
 
 // An `apply` outcome as every SDK's case prints it: status, paths, then the revision.
 fn shown(applied: sdk.Sandbox.Files.Applied) Shown {

@@ -50,6 +50,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--async-backend") {
         return async_backend(&mut out);
     }
+    if source.as_deref() == Some("--stored-scripts") {
+        return stored_scripts(&mut out);
+    }
     if source.as_deref() == Some("--lazy-script") {
         return lazy_script(&mut out);
     }
@@ -896,6 +899,82 @@ fn async_backend(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>>
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .join(",");
     write!(out, "a:{read}|guest:{text}|locked:{locked}|calls:{calls}")?;
+    Ok(())
+}
+
+// Shell and Python commit to a store without a checkpoint, a takeover fences the old owner,
+// and a shell wait resumes in the new owner under its journaled operation ID.
+fn stored_scripts(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let store = sandbox::Store::memory()?;
+    let create = || sandbox::Create {
+        store: Some(store.clone()),
+        tools: vec![
+            sandbox::javascript(),
+            sandbox::sh(),
+            sandbox::python(),
+            sandbox::fs(),
+        ],
+        ..sandbox::Create::default()
+    };
+    let old = Sandbox::create(create())?;
+    block(old.sh.exec("printf 120 >> n"))?;
+    block(old.py.exec(
+        "v = int(open('n').read())\nopen('n', 'w').write(str(v + 8))",
+        &sandbox::PythonOptions::default(),
+    ))?;
+    let mut order = old.sh.spawn_with(
+        "printf A >> log; hand build; cat n log",
+        sandbox::ScriptOptions {
+            id: Some("turn-1".into()),
+            ..sandbox::ScriptOptions::default()
+        },
+    )?;
+    let wait = block(order.next())?.ok_or("missing wait")?;
+    let Some(Call::Tool { operation_id, .. }) = wait.pending.first() else {
+        return Err("expected one command".into());
+    };
+    let operation = operation_id.clone();
+    let checkpoint = order.checkpoint()?;
+    // The old owner dies at the pending action without closing.
+    let next = Sandbox::restore(create())?;
+    let read = block(next.js.exec("text(await tools.fs.readFile('n', 'utf8'))"))?;
+    let Some(Output::Text(n)) = read.output.first() else {
+        return Err("expected text".into());
+    };
+    let fenced = matches!(
+        block(old.sh.exec("printf 9 >> n")),
+        Err(sandbox::HostError::OwnershipLost)
+    );
+    let mut resumed = next.sh.restore_checkpoint(&checkpoint, &[])?;
+    let again = block(resumed.next())?.ok_or("missing wait")?;
+    let Some(Call::Tool {
+        id, operation_id, ..
+    }) = again.pending.first()
+    else {
+        return Err("expected one command".into());
+    };
+    let same = *operation_id == operation;
+    let id = *id;
+    resumed.resolve(id, json!({"status": 0, "stdout": "built\n"}))?;
+    assert!(block(resumed.next())?.is_none());
+    let result = resumed
+        .result()
+        .ok_or("no result")??
+        .value
+        .ok_or("no value")?;
+    let code = result
+        .get("exitCode")
+        .and_then(zembed::Value::as_u64)
+        .ok_or("no exit code")?;
+    let stdout = result
+        .get("stdout")
+        .and_then(zembed::Value::as_str)
+        .ok_or("no stdout")?
+        .replace('\n', "/");
+    write!(
+        out,
+        "n:{n}|fenced:{fenced}|operation:{operation}|same:{same}|result:{code}:{stdout}"
+    )?;
     Ok(())
 }
 

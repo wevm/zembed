@@ -235,8 +235,8 @@ export type Shell = {
 
 /**
  * Install the shell and its utilities, such as `sort`, `grep`, `sed`, `awk` and `jq`. A script
- * reaches files only with `fs` in its view and never runs a host program. Creation rejects
- * `sh` with a store.
+ * reaches files only with `fs` in its view and never runs a host program. With a store, a
+ * script's edits commit in one swap before its result or wait reaches the host.
  * @example
  * ```ts
  * import { Sandbox } from 'zembed'
@@ -258,7 +258,7 @@ export type Python = {
 /**
  * Install Python. `open` and `os` reach files only with `fs` in its view, through the files the
  * host, JavaScript and the shell see, and no source reaches the host. Guests run it through
- * `tools.py.exec`. Creation rejects `python()` with a store.
+ * `tools.py.exec`. With a store, a source's edits commit as the shell's do.
  * @example
  * ```ts
  * import { Sandbox } from 'zembed'

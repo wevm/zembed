@@ -108,7 +108,7 @@ The interpreter covers the language through `match`, generators, `async` and f-s
 
 Each source charges the view's fuel and holds at most the view's memory. A source that exhausts either fails with `limit`, and closing the sandbox ends a run between slices with `closed`.
 
-Python needs a sandbox without a [store](#persistence). Creating one with both fails with `unsupported`.
+**On a store.** With a [store](#persistence), a source's edits commit as a shell script's do, before its result or wait reaches the host.
 
 **Escalate C extensions to the harness.** numpy, pandas and matplotlib are C extensions, which Zembed's interpreter cannot load. A [manual cell](#manual) from `py.spawn()` scans the source's imports before any guest code runs.
 

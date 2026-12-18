@@ -1693,7 +1693,7 @@ fn shell_reports_failed_commands_as_bash_does() -> Result<(), sandbox::HostError
 }
 
 #[test]
-fn shell_installs_alone_and_refuses_a_store() -> Result<(), sandbox::HostError> {
+fn shell_installs_alone_and_commits_to_a_store() -> Result<(), sandbox::HostError> {
     let owner = Sandbox::create_lite(sandbox::Create::default().tools(vec![sandbox::sh()]))?;
     assert_eq!(owner.capabilities().languages, ["sh"]);
     assert_eq!(script(&owner, "seq 3 | wc -l")?.stdout, "3\n");
@@ -1704,13 +1704,21 @@ fn shell_installs_alone_and_refuses_a_store() -> Result<(), sandbox::HostError> 
     let declarations = owner.declarations()?;
     assert!(declarations.contains("  sh: {"));
     assert!(!declarations.contains("  js: {"));
-    // A stored volume publishes through its owner, which a script would bypass.
-    let stored = Sandbox::create(sandbox::Create {
-        store: Some(sandbox::Store::memory()?),
-        tools: vec![sandbox::sh()],
+    // A script's edits commit before its result returns, so a new owner reads them.
+    let store = sandbox::Store::memory()?;
+    let create = || sandbox::Create {
+        store: Some(store.clone()),
+        tools: vec![sandbox::sh(), sandbox::fs()],
         ..Default::default()
-    });
-    assert!(matches!(stored, Err(sandbox::HostError::Unsupported)));
+    };
+    let stored = Sandbox::create(create())?;
+    script(&stored, "printf 120 > build")?;
+    let next = Sandbox::restore(create())?;
+    assert_eq!(script(&next, "cat build")?.stdout, "120");
+    assert_eq!(
+        script(&stored, "printf 9 > build").err(),
+        Some(sandbox::HostError::OwnershipLost)
+    );
     Ok(())
 }
 

@@ -450,6 +450,38 @@ func lazyScript() async throws {
       + "|log:\(flat(log))|calls:\(later.calls.joined(separator: ","))")
 }
 
+// Shell and Python commit to a store without a checkpoint, a takeover fences the old owner,
+// and a shell wait resumes in the new owner under its journaled operation ID.
+func storedScripts() async throws {
+  let store = try Store.memory()
+  let tools = [javascript(), sh(), python(), fs()]
+  let old = try await Sandbox.create(Create(store: store, tools: tools))
+  _ = try await old.sh.exec("printf 120 >> n")
+  _ = try await old.py.exec("v = int(open('n').read())\nopen('n', 'w').write(str(v + 8))")
+  let order = try old.sh.spawn("printf A >> log; hand build; cat n log", ScriptOptions(id: "turn-1"))
+  guard let wait = try await order.next(), case .tool(_, _, _, _, let operation) = wait.pending.first
+  else { throw ParityError("expected one command") }
+  let checkpoint = try order.checkpoint()
+  // The old owner dies at the pending action without closing.
+  let next = try await Sandbox.restore(Create(store: store, tools: tools))
+  let n = try firstText(try await next.js.exec("text(await tools.fs.readFile('n', 'utf8'))").output)
+  var fenced = false
+  do {
+    _ = try await old.sh.exec("printf 9 >> n")
+  } catch HostError.ownershipLost {
+    fenced = true
+  }
+  let resumed = try next.sh.restore(checkpoint: checkpoint)
+  guard let again = try await resumed.next(), case .tool(let id, _, _, _, let resumedId) = again.pending.first
+  else { throw ParityError("expected one command") }
+  try resumed.resolve(id, ["status": 0, "stdout": "built\n"])
+  guard try await resumed.next() == nil, let value = try resumed.result()?.get().value,
+    let code = value["exitCode"]?.number, let stdout = value["stdout"]?.string
+  else { throw ParityError("expected a result") }
+  let flat = stdout.replacingOccurrences(of: "\n", with: "/")
+  write("n:\(n)|fenced:\(fenced)|operation:\(operation)|same:\(resumedId == operation)|result:\(Int(code)):\(flat)")
+}
+
 /// The shared handoff case's backend: one file `/main` at "A", revision "A", read-only.
 struct Pinned: Backend {
   func read(_ path: String) throws -> [UInt8] {
@@ -770,6 +802,7 @@ case "--github": try await githubRepository()
 case "--live": try await liveMount()
 case "--handoff": try await handoff()
 case "--mount-metadata": try await mountMetadata()
+case "--stored-scripts": try await storedScripts()
 default:
   let sandbox = try await Sandbox.create()
   guard let second = rest.first else { throw ParityError("missing slice") }

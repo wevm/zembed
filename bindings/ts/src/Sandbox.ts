@@ -2181,8 +2181,6 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   if (counted !== tools.length) throw new HostError('unsupported')
   if (sh) keys(sh, ['name'])
   if (py) keys(py, ['name'])
-  // A stored volume publishes each commit through its owner, which a script would bypass.
-  if ((sh || py) && store) throw new HostError('unsupported')
   if (net) keys(net, ['name', 'transport'])
   if (net && typeof net.transport !== 'function') throw new HostError('unsupported')
   const allowed = hosts(options.permissions?.net)

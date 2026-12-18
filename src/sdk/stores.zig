@@ -3,6 +3,7 @@ const std = @import("std");
 const fs = @import("files");
 const storage = fs.storage;
 const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
 const Bytes = []const u8;
 pub const Digest = storage.Digest;
 pub const Block = storage.Block;
@@ -116,7 +117,21 @@ pub const Owner = struct {
         image.accept();
     }
 
+    /// Publishes every edit a script made to `tree` since the last head in one swap, so a
+    /// kill leaves all of them or none (009-durability D3). The caller holds the file lock
+    /// and calls this before a script's result, wait or checkpoint leaves the sandbox (D2).
+    pub fn sync(self: *Owner, tree: *fs.Volume) Error!void {
+        if (tree.revision == self.image.revision) return;
+        assert(tree.revision > self.image.revision);
+        try self.current();
+        try self.image.create(tree);
+        assert(self.image.revision == tree.revision);
+        try self.publish();
+    }
+
     pub fn apply(self: *Owner, tree: *fs.Volume, access: fs.Access, r: fs.Request, req: ?storage.Request) Error!fs.Reply {
+        // A script between slices may have left edits that this commit must carry whole.
+        try self.sync(tree);
         try self.current();
         const result = try self.image.apply(tree, access, r, req);
         try self.publish();

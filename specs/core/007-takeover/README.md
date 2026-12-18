@@ -3,8 +3,9 @@
 **One stored head holds a machine's private files, edit receipts and network receipts, and each claim of it raises an owner generation.**
 
 The [durable store](../005-store/README.md) selects the head by compare and exchange. This
-chapter covers what that head records about owners and effects. Shell checkpoints and the
-invocation tree join the same head later.
+chapter covers what that head records about owners and effects. Shell and Python scripts
+commit through the same head, so one token fences them too
+([009](../009-durability/README.md#scripts-on-a-store)). The invocation tree joins it later.
 
 ## Motivation
 

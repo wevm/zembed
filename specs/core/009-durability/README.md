@@ -69,14 +69,39 @@ An entry the Hand made again under its own deletion, as `rm -r d; mkdir d` leave
 differs from a plain entry, and the apply removes and hides the old path before it makes the
 new one, so the backend's entries below it stay deleted.
 
+### Scripts on a store
+
+A shell or Python script writes the private tree directly, one file operation at a time. A
+commit per operation would rewrite the catalog each time, so a script that writes n files
+would store O(n²) bytes. The owner instead publishes every edit since the last head in one
+swap at each point where the script's work leaves the sandbox:
+
+```text
+ script: printf 120 >> n; hand build; ...
+   edit n (tree only, revision 7, head at 6)
+   [kill: nothing committed, n unchanged]
+   wait on `hand build` -> one swap, head at 7 -> call reaches the Brain
+   [kill: n holds 120, the Brain journals the call]
+```
+
+The boundaries are a script's result, its wait on a call, a checkpoint, and any `fs` call,
+including a read, since each one shows the script's edits outside. A run between slices
+commits nothing, so a kill there loses every edit since the last boundary and the Brain runs
+the step again from its journal. A fenced owner's swap fails with `OwnershipLost` before the
+result or call leaves, so it neither commits nor issues a call.
+
+A checkpoint binds the committed root, and its journaled replies never repeat a write. A
+restore in a new owner therefore resumes a shell or Python wait over the stored files. A
+Brain killed before it journals a step runs that step again over the files the store kept.
+
 ## Laws and invariants
 
 D1 to D4 constrain one Brain step under kills at each boundary. They assume a journal and a
 Hand receipt table that survive a kill, and they make no progress guarantee.
 
-- **D1. A Hand runs each operation at most once across kills and takeovers.** Inv `Once`. Mutation `spec:rekey`, `code:fresh_run_id`, `code:raw_named`, `code:slash_run_id`, `code:answers_unnamed`. Test `sim:durability`.
-- **D2. A reported step is durable with its files, and its checkpoint resumes over them.** Inv `Durable`. Mutation `spec:early`, `code:apply_unpublished`, `code:landed_refused`, `code:landed_any`. Test `sim:durability`.
-- **D3. A kill during an apply leaves the old files or the new files.** Inv `Whole`. Mutation `spec:split`, `code:apply_per_edit`. Test `sim:durability`.
+- **D1. A Hand runs each operation at most once across kills and takeovers.** Inv `Once`. Mutation `spec:rekey`, `code:fresh_run_id`, `code:raw_named`, `code:slash_run_id`, `code:answers_unnamed`, `code:script_reclaimed`. Test `sim:durability`.
+- **D2. A reported step is durable with its files, and its checkpoint resumes over them.** Inv `Durable`. Mutation `spec:early`, `code:apply_unpublished`, `code:landed_refused`, `code:landed_any`, `code:script_unpublished`, `code:exec_unpublished`. Test `sim:durability`.
+- **D3. A kill during an apply or a script leaves the old files or the new files.** Inv `Whole`. Mutation `spec:split`, `code:apply_per_edit`, `code:script_sliced`. Test `sim:durability`.
 - **D4. An apply keeps a Brain edit made after the Hand's base, and every Hand edit.** Inv `Kept`. Mutation `spec:blind`, `code:merge_blind`, `code:merge_opaque`. Test `sim:durability`.
 
 ## Alternatives
@@ -86,6 +111,11 @@ counter per process lost, since a takeover restarts it.
 
 Applying file by file with a rollback log lost to one staged copy and one head swap. The swap
 costs one copy of the overlay's upper volume and needs no recovery step.
+
+A commit per script operation lost to one swap per boundary. Per operation, a kill would keep
+a prefix of the script that the Brain then runs again, so an append would land twice. Refusing
+a store for scripts lost because Nanocode and Zeptos run shell, Python and JavaScript over one
+durable tree. Each swap encodes the whole private tree, as a JavaScript `rm` already does.
 
 ## Verification
 
@@ -101,12 +131,14 @@ Four faults violate their laws, and two witnesses reach a resend after a kill an
 after a kill.
 
 [`tests/sim/durability.zig`](../../../tests/sim/durability.zig) drives the Zig SDK through
-all 62 schedules. JavaScript, shell and Python cells wait on two Hand calls, and a JavaScript
-Brain also keeps its files in a store. Each cell is killed at one of six boundaries in either step,
-or not at all. Six more schedules kill a stored apply after it returns or during its commit,
-restore a raw snapshot, resume a nested child's call beside an action's calls, and replay
-answers with and without the run's `id`. The model checks one step without a store, so the
-resume over a landed apply rests on the simulation alone. Each code mutation fails the
+all 98 schedules. JavaScript, shell and Python cells wait on two Hand calls, with their files
+in memory or in a store, and each appends to the private tree before its first wait. Each cell
+is killed at one of six boundaries in either step, or not at all. Fourteen more schedules kill
+a stored apply after it returns or during its commit, restore a raw snapshot, resume a nested
+child's call beside an action's calls, and replay answers with and without the run's `id`.
+For shell and Python they also kill a script's commit at its wait, kill an `exec` between
+slices and rerun it, and run a fenced owner's script. The model checks one step without a
+store, so the resume over a landed apply and the script commits rest on the simulation alone. Each code mutation fails the
 simulation, which `zig build mutants -Dpackets=durability` requires.
 
 ```sh

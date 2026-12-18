@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs in the code that names operations, applies a Hand's edits and resumes a stored checkpoint, each against a law of specs/core/009-durability/README.md. tests/sim/durability.zig, which the sim-durability step runs, must catch each one. tools/mutate.zig applies one at a time to a copy of the tree and requires a failure.",
+  "about": "Planted bugs in the code that names operations, applies a Hand's edits, commits a script's edits and resumes a stored checkpoint, each against a law of specs/core/009-durability/README.md. tests/sim/durability.zig, which the sim-durability step runs, must catch each one. tools/mutate.zig applies one at a time to a copy of the tree and requires a failure.",
   "file": "src/files/overlay.zig",
   "code": [
     {
@@ -43,6 +43,16 @@
       ]
     },
     {
+      "id": "script_reclaimed",
+      "breaks": "D1",
+      "file": "src/sdk/stores.zig",
+      "find": "        assert(tree.revision > self.image.revision);\n        try self.current();",
+      "replace": "        assert(tree.revision > self.image.revision);\n        const head = try self.store.vtable.load(self.store.context, self.image.gpa, self.id) orelse return error.OwnershipLost;\n        self.image.gpa.free(head.bytes);\n        self.token = head.token;",
+      "check": [
+        "sim-durability"
+      ]
+    },
+    {
       "id": "apply_unpublished",
       "breaks": "D2",
       "file": "src/sdk/root.zig",
@@ -73,10 +83,40 @@
       ]
     },
     {
+      "id": "script_unpublished",
+      "breaks": "D2",
+      "file": "src/sdk/root.zig",
+      "find": "        try CellContext.commit(shared);\n        const value = result orelse return null;",
+      "replace": "        const value = result orelse return null;",
+      "check": [
+        "sim-durability"
+      ]
+    },
+    {
+      "id": "exec_unpublished",
+      "breaks": "D2",
+      "file": "src/sdk/root.zig",
+      "find": "                    if (!running.advance(shell_steps)) return null;\n                    try CellContext.commit(owner);\n",
+      "replace": "                    if (!running.advance(shell_steps)) return null;\n",
+      "check": [
+        "sim-durability"
+      ]
+    },
+    {
       "id": "apply_per_edit",
       "breaks": "D3",
       "find": "        const commit = self.commit;\n        self.commit = null;",
       "replace": "        const commit = self.commit;\n        self.commit = commit;",
+      "check": [
+        "sim-durability"
+      ]
+    },
+    {
+      "id": "script_sliced",
+      "breaks": "D3",
+      "file": "src/sdk/root.zig",
+      "find": "                    if (!running.advance(shell_steps)) return null;\n                    try CellContext.commit(owner);",
+      "replace": "                    try CellContext.commit(owner);\n                    if (!running.advance(shell_steps)) return null;",
       "check": [
         "sim-durability"
       ]
@@ -93,8 +133,8 @@
     {
       "id": "merge_opaque",
       "breaks": "D4",
-      "find": "            if (next != .lower and !next.hides()) continue;",
-      "replace": "            if (next != .lower and next != .gone) continue;",
+      "find": "        if (next.kind != .lower and !next.hides()) {",
+      "replace": "        if (next.kind != .lower and next.kind != .gone) {",
       "check": [
         "sim-durability"
       ]

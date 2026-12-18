@@ -24,7 +24,7 @@ A path reaches the mount whose path is its longest whole-segment prefix, so `/re
 
 A rename or a link across two mounts fails with `cross-device` (`EXDEV` in the guest) before either side changes. A file copy reads one side and writes the other. Removing or renaming a mount point fails with `busy` (`EBUSY`).
 
-Creation rejects `mounts` with `backend`. A store accepts only read-only mounts and saves their private edits. Shell and Python require a sandbox without a store.
+Creation rejects `mounts` with `backend`. A store accepts only read-only mounts and saves their private edits.
 
 A refusal names its reason. TypeScript throws an error whose `code` is `ENOENT`, `EEXIST`, `ENOTDIR`, `EISDIR`, `ENOTEMPTY`, `EACCES`, `EXDEV` or `EBUSY`, and a guest call rejects with the same `code`. Zig returns the matching `Failure` error, and Rust the matching `Failure` variant. Any other failure reports `storage`, and the sandbox never retries a failed call.
 

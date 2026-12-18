@@ -2,7 +2,8 @@
 //! files with the in-process memory store.
 const std = @import("std");
 const sdk = @import("sdk");
-const repeat = @import("test_host.zig").repeat;
+const host = @import("test_host.zig");
+const repeat = host.repeat;
 const testing = std.testing;
 const gpa = testing.allocator;
 const io = testing.io;
@@ -142,4 +143,65 @@ test "memory: preserves the suffix across leaf splits and tail extension" {
     const end = try next.fs.readText(.{ .path = "log", .start_line = (1 << 17) + 2, .buffer = buffer });
     try expectEqualStrings("!!!!!!!!!!", end.text);
     try expectEqual(1, end.line_count);
+}
+
+const tools: []const Sandbox.Tool = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() };
+
+test "memory: shell and Python edits survive the loss of their owner without a checkpoint" {
+    var store = try sdk.stores.memory(gpa, io);
+    defer store.deinit();
+    var box = try Sandbox.create(gpa, io, .{ .store = &store, .tools = tools });
+    defer box.deinit();
+    var appended = try box.sh.exec("printf 120 >> n");
+    appended.deinit();
+    var added = try box.py.exec("v = int(open('n').read())\nopen('n', 'w').write(str(v + 8))", .{});
+    try expectEqual(0, added.exit_code);
+    added.deinit();
+    // The owner dies at a pending action, with no checkpoint taken.
+    var cell = try box.js.spawn("await tools.hand.run('build')", .{ .id = "turn-1" });
+    try expect(try cell.next() != null);
+    cell.deinit();
+    var next = try Sandbox.restore(gpa, io, .{ .store = &store, .tools = tools });
+    defer next.deinit();
+    try host.expectRun(next.js, "text(await tools.fs.readFile('n', 'utf8'))", "128");
+    // The fenced owner's scripts commit nothing (009-durability D1).
+    try expectError(error.OwnershipLost, box.sh.exec("printf 9 >> n"));
+    try expectError(error.OwnershipLost, box.py.exec("open('n', 'a').write('9')", .{}));
+    var cat = try next.sh.exec("cat n");
+    defer cat.deinit();
+    try expectEqualStrings("128", cat.stdout);
+}
+
+test "memory: a shell checkpoint resumes in the stored sandbox without repeating its append" {
+    var store = try sdk.stores.memory(gpa, io);
+    defer store.deinit();
+    const source = "printf A >> log; hand build; cat log";
+    var operation: [64]u8 = undefined;
+    var named: []const u8 = "";
+    const saved = first: {
+        var box = try Sandbox.create(gpa, io, .{ .store = &store, .tools = tools });
+        defer box.deinit();
+        var cell = try box.sh.spawn(source, .{ .id = "turn-1" });
+        defer cell.deinit();
+        const wait = (try cell.next()) orelse return error.NoWait;
+        const id = wait.pending[0].operation_id;
+        try expect(std.mem.startsWith(u8, id, "turn-1/"));
+        named = operation[0..id.len];
+        @memcpy(operation[0..id.len], id);
+        break :first try cell.checkpoint();
+    };
+    defer gpa.free(saved);
+    var next = try Sandbox.restore(gpa, io, .{ .store = &store, .tools = tools });
+    defer next.deinit();
+    var cell = try next.sh.restoreCheckpoint(saved, &.{});
+    defer cell.deinit();
+    const wait = (try cell.next()) orelse return error.NoWait;
+    // The restored wait names the journaled operation, so the Hand answers from its receipt.
+    try expectEqualStrings(named, wait.pending[0].operation_id);
+    try cell.resolve(.{ .id = wait.pending[0].id, .value = "{\"status\":0,\"stdout\":\"built\\n\"}" });
+    try expect(try cell.next() == null);
+    try expectEqualStrings(
+        "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"built\\nA\"}",
+        cell.state().value orelse "",
+    );
 }

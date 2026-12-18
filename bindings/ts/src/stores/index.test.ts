@@ -5,7 +5,7 @@ import * as Path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Sandbox } from 'zembed'
 import { Sandbox as Lite } from 'zembed/lite'
-import { fs, javascript, tool } from 'zembed/tools'
+import { fs, javascript, python, sh, tool } from 'zembed/tools'
 import { memory, sqlite } from 'zembed/stores'
 
 // The two latest heads witness a retry. Any other stale token reports an uncertain outcome.
@@ -108,6 +108,35 @@ describe('memory', () => {
     const bytes = await next.fs.readFile('log')
     expect(new TextDecoder().decode(bytes)).toBe(`A${'X'.repeat(10)}\n${tail}${'!'.repeat(10)}`)
     expect((await next.fs.readText('log', { startLine: 270_002 })).text).toBe('!!!!!!!!!!')
+  })
+
+  test('keeps shell and Python edits past a lost owner and resumes a shell wait once', async () => {
+    const store = memory()
+    const tools = [javascript(), sh(), python(), fs()]
+    await using os = await Sandbox.create({ store, tools })
+    await os.sh.exec('printf 120 >> n')
+    await os.py.exec("v = int(open('n').read())\nopen('n', 'w').write(str(v + 8))")
+    using order = os.sh.spawn('printf A >> log; hand build; cat n log', { id: 'turn-1' })
+    const wait = await order.next()
+    const checkpoint = await order.checkpoint()
+
+    // The owner dies at the pending action without closing.
+    await using next = await Sandbox.restore({ store, tools })
+    const read = await next.js.exec("text(await tools.fs.readFile('n', 'utf8'))")
+    expect(read.output).toStrictEqual([{ text: '128', type: 'text' }])
+    await expect(os.sh.exec('printf 9 >> n')).rejects.toMatchObject({ code: 'ownership-lost' })
+    using resumed = next.sh.restore({ checkpoint })
+    const first = wait?.pending[0]
+    const again = (await resumed.next())?.pending[0]
+    if (first?.type !== 'tool' || again?.type !== 'tool') throw new Error('Expected commands.')
+    expect(again.operationId).toBe(first.operationId)
+    resumed.resolve({ id: again.id, value: { status: 0, stdout: 'built\n' } })
+    expect(await resumed.next()).toBeUndefined()
+    expect(resumed.result?.value).toStrictEqual({
+      exitCode: 0,
+      stderr: '',
+      stdout: 'built\n128A',
+    })
   })
 
   test('publishes from the expected token and witnesses only the last two heads', async () => {

@@ -595,10 +595,6 @@ test "sh: reports failed commands as bash does" {
     defer gpa.free(text);
     try expect(std.mem.find(u8, text, "  sh: {") != null);
     try expect(std.mem.find(u8, text, "  js: {") == null);
-    // A stored volume publishes through its owner, which a script would bypass.
-    var store = try sdk.stores.memory(gpa, io);
-    defer store.deinit();
-    try expectError(error.Unsupported, Sandbox.create(gpa, io, .{ .store = &store, .tools = &.{sdk.sh()} }));
 }
 
 fn expectPython(view: Sandbox.Python, source: []const u8, code: u8, stdout: []const u8, stderr: []const u8) !void {
@@ -732,10 +728,6 @@ test "py: checks file grants at each call" {
     defer gpa.free(text);
     try expect(std.mem.find(u8, text, "  py: {") != null);
     try expect(std.mem.find(u8, text, "  js: {") == null);
-    // A stored volume publishes through its owner, which a source would bypass.
-    var store = try sdk.stores.memory(gpa, io);
-    defer store.deinit();
-    try expectError(error.Unsupported, Sandbox.create(gpa, io, .{ .store = &store, .tools = &.{sdk.python()} }));
 }
 
 test "py: guests run Python with their own view" {

@@ -5,7 +5,6 @@
 import { Sandbox } from 'zembed'
 import { Sandbox as Lite } from 'zembed/lite'
 import { fs, javascript, sh, tool } from 'zembed/tools'
-import { memory } from 'zembed/stores'
 
 describe('spawn', () => {
   test('pipes the registered quote into a pending command exactly once across restore', async () => {
@@ -186,7 +185,7 @@ describe('exec', () => {
 })
 
 describe('create', () => {
-  test('installs alone and refuses a store', async () => {
+  test('installs alone', async () => {
     await using box = await Lite.create({ tools: [sh()] })
     expect(box).not.toHaveProperty('fs')
     expect(box.capabilities.languages).toStrictEqual(['sh'])
@@ -195,9 +194,5 @@ describe('create', () => {
     expect(declarations).not.toContain('  js: {')
     expect((await box.sh.exec('seq 3 | wc -l')).stdout).toBe('3\n')
     expect((await box.sh.exec('cat x')).stderr).toBe('cat: x: Permission denied\n')
-    // A stored volume publishes through its owner, which a script would bypass.
-    await expect(Sandbox.create({ store: memory(), tools: [sh()] })).rejects.toMatchObject({
-      code: 'unsupported',
-    })
   })
 })

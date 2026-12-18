@@ -241,13 +241,14 @@ public func fs(root: String? = nil, backend: (any Backend)? = nil, mounts: [Stri
   return Tool(kind: .fs(root: root, backend: backend, mounts: ordered))
 }
 
-/// The shell, which runs scripts on the private files.
+/// The shell, which runs scripts on the private files. With a store, a script's edits commit in
+/// one swap before its result or wait reaches the host.
 public func sh() -> Tool {
   Tool(kind: .sh)
 }
 
 /// Python, which runs sources on the private files and serves guests as `tools.py.exec`.
-/// Creation rejects it with a store.
+/// With a store, a source's edits commit as the shell's do.
 public func python() -> Tool {
   Tool(kind: .py)
 }

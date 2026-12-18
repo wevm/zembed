@@ -5,7 +5,6 @@
 import { Sandbox } from 'zembed'
 import { Sandbox as Lite } from 'zembed/lite'
 import { fs, javascript, python, sh } from 'zembed/tools'
-import { memory } from 'zembed/stores'
 
 const code = (promise: Promise<unknown>) =>
   promise.then(
@@ -150,15 +149,11 @@ describe('spawn', () => {
 })
 
 describe('create', () => {
-  test('installs alone and refuses a store', async () => {
+  test('installs alone', async () => {
     await using box = await Lite.create({ tools: [python()] })
     expect(box).not.toHaveProperty('fs')
     expect(box.capabilities.languages).toStrictEqual(['py'])
     expect(await box.declarations()).toContain('  py: {')
     expect((await box.py.exec('print(6 * 7)')).stdout).toBe('42\n')
-    // A stored volume publishes through its owner, which a source would bypass.
-    await expect(Sandbox.create({ store: memory(), tools: [python()] })).rejects.toMatchObject({
-      code: 'unsupported',
-    })
   })
 })

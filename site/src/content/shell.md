@@ -182,7 +182,7 @@ The report lists both commands, and `runnable` is false, so the harness sends th
 
 Each script charges the view's fuel and holds at most the view's memory, half of it as scratch.
 
-The shell needs a sandbox without a [store](#persistence). Creating one with both fails with `unsupported`.
+**On a store.** With a [store](#persistence), a script's edits commit in one swap before its result or wait reaches the host. A new owner reads them without a checkpoint, and a takeover fails the old owner's next script with `ownership-lost`.
 
 > **No host programs**
 >

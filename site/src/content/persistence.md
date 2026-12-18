@@ -1,6 +1,6 @@
 # Persistence
 
-A store keeps the virtual filesystem and the results of guarded edits after the owner closes. Without one, closing the owner discards the files. A store never gives a script access to host files.
+A store keeps the virtual filesystem, including what shell and Python scripts write, and the results of guarded edits after the owner closes. Without one, closing the owner discards the files. A store never gives a script access to host files.
 
 |Store|What survives|Use it to|
 |---|---|---|
@@ -142,6 +142,121 @@ print(retry, text) // committed final (approved)
 ```
 
 The retry returns `committed` at the original version, and the file holds `final (approved)`. After the claim, the first owner's file calls fail with `ownership-lost`.
+
+**Example: keep script edits after a crash.** The shell writes a build number and Python raises it. The first owner never checkpoints, and a new owner's JavaScript reads the result.
+
+```ts
+// Keep shell and Python edits, then read them from a new owner.
+import { Sandbox } from 'zembed'
+import { memory } from 'zembed/stores'
+import { fs, javascript, python, sh } from 'zembed/tools'
+
+const store = memory()
+const tools = [javascript(), sh(), python(), fs()]
+await using sandbox = await Sandbox.create({ store, tools })
+// [!code highlight:4]
+await sandbox.sh.exec('printf 120 > build')
+await sandbox.py.exec(`n = int(open('build').read())
+open('build', 'w').write(str(n + 8))`)
+
+await using next = await Sandbox.restore({ store, tools })
+const run = await next.js.exec(
+  "text(await tools.fs.readFile('build', 'utf8'))",
+)
+console.log(run.output) // [{ type: 'text', text: '128' }]
+```
+
+```zig
+// Keep shell and Python edits, then read them from a new owner.
+var store = try sdk.stores.memory(init.gpa, init.io);
+defer store.deinit();
+const tools: []const sdk.Sandbox.Tool = &.{
+    sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{}),
+};
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .store = &store,
+    .tools = tools,
+});
+defer sandbox.deinit();
+// [!code highlight:7]
+var shell = try sandbox.sh.exec("printf 120 > build");
+shell.deinit();
+var python = try sandbox.py.exec(
+    \\n = int(open('build').read())
+    \\open('build', 'w').write(str(n + 8))
+, .{});
+python.deinit();
+
+var next = try sdk.Sandbox.restore(init.gpa, init.io, .{
+    .store = &store,
+    .tools = tools,
+});
+defer next.deinit();
+var run = try next.js.exec(
+    "text(await tools.fs.readFile('build', 'utf8'))",
+    .{},
+);
+defer run.deinit();
+std.debug.print("{s}\n", .{run.output[0].text}); // 128
+```
+
+```rust
+// Keep shell and Python edits, then read them from a new owner.
+let store = sandbox::Store::memory()?;
+let create = || sandbox::Create {
+    store: Some(store.clone()),
+    ..sandbox::Create::default().tools(vec![
+        sandbox::javascript(),
+        sandbox::sh(),
+        sandbox::python(),
+        sandbox::fs(),
+    ])
+};
+let sandbox = Sandbox::create(create())?;
+// [!code highlight:5]
+sandbox.sh.exec("printf 120 > build").await?;
+let options = sandbox::PythonOptions::default();
+let source = "n = int(open('build').read())
+open('build', 'w').write(str(n + 8))";
+sandbox.py.exec(source, &options).await?;
+
+let next = Sandbox::restore(create())?;
+let run = next
+    .js
+    .exec("text(await tools.fs.readFile('build', 'utf8'))")
+    .await?;
+let Some(Output::Text(build)) = run.output.first() else {
+    return Err("expected text".into());
+};
+writeln!(io::stdout(), "{build}")?; // 128
+```
+
+```swift
+// Keep shell and Python edits, then read them from a new owner.
+let store = try Store.memory()
+let tools = [javascript(), sh(), python(), fs()]
+let sandbox = try await Sandbox.create(
+  Create(store: store, tools: tools))
+// [!code highlight:5]
+_ = try await sandbox.sh.exec("printf 120 > build")
+_ = try await sandbox.py.exec("""
+  n = int(open('build').read())
+  open('build', 'w').write(str(n + 8))
+  """)
+
+let next = try await Sandbox.restore(
+  Create(store: store, tools: tools))
+let run = try await next.js.exec(
+  "text(await tools.fs.readFile('build', 'utf8'))")
+guard case .text(let build) = run.output.first else {
+  preconditionFailure("no text")
+}
+print(build) // 128
+```
+
+The new owner reads `128`. Each script's edits commit in one swap before its result, its wait on a call or a checkpoint reaches the host, and any `fs` call commits them first too. A crash between those points loses the script's unreported edits whole, never part of one.
+
+A checkpoint of a shell or Python wait binds the stored files, so `sandbox.sh.restore({ checkpoint })` on a new owner resumes the wait without repeating a write. A takeover fails the old owner's next script with `ownership-lost` before it commits or issues a call. Follow [Recovery](#recovery) to journal each wait.
 
 **Retry rules.** Save the file reference, the edit and the request before sending. Start each stream at sequence 1, and save the result before advancing it. The sandbox keeps the latest receipt for each of up to 32 streams. Plain writes and appends have no receipt.
 

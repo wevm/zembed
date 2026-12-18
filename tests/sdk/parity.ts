@@ -693,6 +693,47 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   process.stdout.write(`Differential (${count}): a shell, Python and a guest's scripts that wait on lazy files.\n`)
 }
 
+// Shell and Python share one stored tree with JavaScript. Each script's edits commit before
+// its result or wait leaves, so a new owner reads them with no checkpoint, the takeover fences
+// the old owner's next script, and a shell wait resumes once under its journaled operation ID.
+// A script's call takes the first leaf number, 2^31.
+{
+  const store = memory()
+  const tools = [javascript(), sh(), python(), fs()]
+  await using old = await Sandbox.create({ store, tools })
+  await old.sh.exec('printf 120 >> n')
+  await old.py.exec("v = int(open('n').read())\nopen('n', 'w').write(str(v + 8))")
+  using order = old.sh.spawn('printf A >> log; hand build; cat n log', { id: 'turn-1' })
+  const first = (await order.next())?.pending[0]
+  const operation = first?.type === 'tool' ? first.operationId : 'none'
+  const checkpoint = await order.checkpoint()
+  // The old owner dies at the pending action without closing.
+  await using next = await Sandbox.restore({ store, tools })
+  const read = await next.js.exec("text(await tools.fs.readFile('n', 'utf8'))")
+  const n = read.output[0]?.type === 'text' ? read.output[0].text : 'none'
+  const fenced = await old.sh.exec('printf 9 >> n').then(
+    () => false,
+    (error: { code?: string }) => error.code === 'ownership-lost',
+  )
+  using resumed = next.sh.restore({ checkpoint })
+  const again = (await resumed.next())?.pending[0]
+  if (again?.type !== 'tool') throw new Error('Expected a command.')
+  resumed.resolve({ id: again.id, value: { status: 0, stdout: 'built\n' } })
+  assert.equal(await resumed.next(), undefined)
+  const same = again.operationId === operation
+  const { exitCode, stdout } = resumed.result?.value as { exitCode: number; stdout: string }
+  const result = `${exitCode}:${stdout.replaceAll('\n', '/')}`
+  const line = `n:${n}|fenced:${fenced}|operation:${operation}|same:${same}|result:${result}`
+  assert.equal(line, 'n:128|fenced:true|operation:turn-1/2147483648|same:true|result:0:built/128A')
+  for (const path of [rust, zig, ...(swift ? [swift] : [])])
+    assert.equal(
+      child.execFileSync(path, ['--stored-scripts'], { encoding: 'utf8', input: '' }),
+      line,
+      path,
+    )
+  process.stdout.write(`Differential (${count}): shell and Python on a store across owners.\n`)
+}
+
 // A GitHub repository pins its commit, loads its tree and preloads at an async create in every
 // SDK, through the same requests in the same order. The replies are written by hand from
 // GitHub's REST and raw APIs, with blob SHAs from `git hash-object`.

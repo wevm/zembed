@@ -1,19 +1,24 @@
 //! A simulation of Brain steps across the sandbox boundary (specs/core/009-durability),
 //! through the public Zig SDK. Each cell seed picks a JavaScript, shell or Python cell that
-//! waits on two Hand calls, kept in memory or, for JavaScript, in a store, a step and a
-//! kill at that step: between checkpoint and journal commit, before dispatch, after send, after
-//! reply, after apply, or after resolve and before the journal records the next step. A kill
-//! drops the Brain's sandbox and cell. The journal, the store and the Hand's receipts survive,
-//! and a fresh owner resumes from the journal. Six more seeds kill a stored apply after it
+//! waits on two Hand calls, kept in memory or in a store, a step and a kill at that step:
+//! between checkpoint and journal commit, before dispatch, after send, after reply, after
+//! apply, or after resolve and before the journal records the next step. A kill drops the
+//! Brain's sandbox and cell. The journal, the store and the Hand's receipts survive, and a
+//! fresh owner resumes from the journal. Fourteen more seeds kill a stored apply after it
 //! returns and during its store commit, restore a raw snapshot, resume a nested child's call
-//! beside an action's calls, and replay a run's answers with and without its ID.
+//! beside an action's calls, and replay a run's answers with and without its ID. For shell and
+//! Python they kill a stored script's commit at its wait, kill an `exec` between slices, and
+//! run a script on an owner a takeover fenced.
 //!
 //! Every schedule must end as the model says:
 //! - The Hand runs each operation once. It keys receipts on the operation ID the resumed call
 //!   carries, and a receipt answers only the request that made it (D1).
 //! - A stored apply that returned `committed` survives the kill with both files, and a stored
 //!   Brain resumes its journaled checkpoint after that apply, only once it repeats (D2).
-//! - A stored apply killed during its commit leaves both files or neither (D3).
+//! - A stored apply killed during its commit leaves both files or neither, and so does a
+//!   script killed during its commit or between slices (D3).
+//! - A stored script's wait or result that reached the Brain is durable with the script's
+//!   edits (D2), and a fenced owner's script commits nothing (D1).
 //! - The result keeps the Brain's edit made after the Hand's base, and lands the Hand's
 //!   edits, the deletion of a directory it made again included (D4).
 //!
@@ -34,17 +39,34 @@ const Cut = enum { checkpoint, dispatch, send, reply, apply, resolve, none };
 /// Where the Brain keeps its files: in memory, which a checkpoint carries, or in a store.
 const Keep = enum { memory, stored };
 
-/// Each Brain the cell schedules cover. A store refuses shell and Python cells.
+/// Each Brain the cell schedules cover.
 const Brain = struct { language: Language, keep: Keep };
 const brains = [_]Brain{
     .{ .language = .js, .keep = .memory },
     .{ .language = .sh, .keep = .memory },
     .{ .language = .py, .keep = .memory },
     .{ .language = .js, .keep = .stored },
+    .{ .language = .sh, .keep = .stored },
+    .{ .language = .py, .keep = .stored },
 };
 
 /// The schedules after the cell schedules.
-const Extra = enum { stored_killed, stored_committed, raw, nested, replay_named, replay_unnamed };
+const Extra = enum {
+    stored_killed,
+    stored_committed,
+    raw,
+    nested,
+    replay_named,
+    replay_unnamed,
+    sh_wait_killed,
+    sh_wait_committed,
+    py_wait_killed,
+    py_wait_committed,
+    sh_slice_killed,
+    py_slice_killed,
+    sh_stale,
+    py_stale,
+};
 
 /// Each cell waits on one Hand call per step.
 const steps = 2;
@@ -171,6 +193,10 @@ const Totals = struct {
     redelivered: u32 = 0,
     landed: u32 = 0,
     stored: [2]u32 = @splat(0),
+    /// Script waits killed during their commit, and those that reached the Brain.
+    scripts: [2]u32 = @splat(0),
+    slices: u32 = 0,
+    fenced: u32 = 0,
     extras: u32 = 0,
 };
 
@@ -193,17 +219,26 @@ const Sim = struct {
         return switch (sim.language) {
             .js =>
             \\await tools.fs.writeFile('/repo/notes', 'brain')
+            \\await tools.fs.appendFile('/work/log', 'w')
             \\const a = await tools.hand.run('build')
             \\const b = await tools.hand.run('test')
             \\const read = (path) => tools.fs.readFile('/repo/' + path, 'utf8')
-            \\return [a, b, await read('r1'), await read('r2'), await read('notes'), await read('d/n')].join(',')
+            \\const log = await tools.fs.readFile('/work/log', 'utf8')
+            \\return [a, b, await read('r1'), await read('r2'), await read('notes'), await read('d/n'), log].join(',')
             ,
-            .sh => "echo brain > notes; hand build; hand test; cat r1 r2 notes d/n",
+            // The append to the private /work tree commits at the first wait, and a resumed
+            // script never repeats it.
+            .sh =>
+            \\echo brain > /repo/notes; printf w >> /work/log; hand build; hand test
+            \\cd /repo; cat r1 r2 notes d/n /work/log
+            ,
             .py =>
-            \\open('notes', 'w').write('brain')
+            \\open('/repo/notes', 'w').write('brain')
+            \\open('/work/log', 'a').write('w')
             \\a = tools.hand('build')
             \\b = tools.hand('test')
-            \\print(a + b + open('r1').read() + open('r2').read() + open('notes').read() + open('d/n').read())
+            \\read = lambda path: open('/repo/' + path).read()
+            \\print(a + b + read('r1') + read('r2') + read('notes') + read('d/n') + open('/work/log').read())
             ,
         };
     }
@@ -216,11 +251,18 @@ const Sim = struct {
         };
     }
 
-    fn expected(sim: *const Sim) []const u8 {
+    /// The result, whose log holds a second `w` when a stored Brain ran the first step again:
+    /// it died before journaling the step, and the store kept the step's committed append.
+    fn expected(sim: *const Sim, again: bool) []const u8 {
+        if (again) return switch (sim.language) {
+            .js => "\"ok,ok,1,2,brain,n,ww\"",
+            .sh => "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"ok\\nok\\n12brain\\nnww\"}",
+            .py => "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"okok12brainnww\\n\"}",
+        };
         return switch (sim.language) {
-            .js => "\"ok,ok,1,2,brain,n\"",
-            .sh => "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"ok\\nok\\n12brain\\nn\"}",
-            .py => "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"okok12brainn\\n\"}",
+            .js => "\"ok,ok,1,2,brain,n,w\"",
+            .sh => "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"ok\\nok\\n12brain\\nnw\"}",
+            .py => "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"okok12brainnw\\n\"}",
         };
     }
 
@@ -246,9 +288,9 @@ const Sim = struct {
             .tools = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = Pinned.mounts }) },
             .cwd = "/repo",
         });
-        const tools: []const Sandbox.Tool = &.{ sdk.javascript(.{}), sdk.fs(.{ .mounts = Pinned.mounts }) };
-        // A store's owner keeps the default working directory, so the JavaScript source names
-        // absolute paths.
+        const tools: []const Sandbox.Tool = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = Pinned.mounts }) };
+        // A store's owner keeps the default working directory, so each source names absolute
+        // paths.
         if (sim.journal.created) return Sandbox.restore(sim.gpa, sim.io, .{ .store = store, .tools = tools });
         const box = try Sandbox.create(sim.gpa, sim.io, .{ .store = store, .tools = tools });
         sim.journal.created = true;
@@ -369,7 +411,9 @@ fn cells(sim: *Sim, cut: Cut, at: u32) !void {
         else => return err,
     };
     const done = sim.journal.done orelse return error.NotDone;
-    if (!std.mem.eql(u8, done, sim.expected())) {
+    // Any other kill resumes a journaled checkpoint, which never repeats the append.
+    const again = sim.keep == .stored and cut == .checkpoint and at == 0;
+    if (!std.mem.eql(u8, done, sim.expected(again))) {
         sim.note("result {s}", .{done});
         return error.WrongResult;
     }
@@ -634,6 +678,160 @@ fn replay(sim: *Sim, named: bool) !void {
     if (!std.mem.eql(u8, cell.state().value orelse "", "\"ab\"")) return error.WrongResult;
 }
 
+/// The tools of a stored script's owner. A read-only mount makes `exec` run as a manual cell,
+/// which checks the head before each step.
+const script_tools: []const Sandbox.Tool = &.{ sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = Pinned.mounts }) };
+/// Without a mount `exec` runs in slices, so only its commit fences a stale owner.
+const plain_tools: []const Sandbox.Tool = &.{ sdk.sh(), sdk.python(), sdk.fs(.{}) };
+
+fn exists(box: *Sandbox, path: []const u8) !bool {
+    var buffer: [8]u8 = undefined;
+    _ = box.fs.readFile(.{ .path = path, .buffer = &buffer }) catch |err| {
+        if (err == error.NotFound) return false;
+        return err;
+    };
+    return true;
+}
+
+fn exec(box: *Sandbox, language: Language, source: []const u8) !Sandbox.Shell.Result {
+    return switch (language) {
+        .sh => box.sh.exec(source),
+        .py => box.py.exec(source, .{}),
+        .js => unreachable,
+    };
+}
+
+/// A stored script writes two private files and waits on the Hand. Its commit at the wait is
+/// refused (`room` 0, a kill during the commit) or lands (`room` 1), and the owner dies with
+/// no checkpoint. A fresh owner holds both files or neither (D3), and both once the wait
+/// reached the Brain (D2).
+fn scriptWait(sim: *Sim, language: Language, key: [32]u8, room: u32) !void {
+    var memory = try sdk.stores.memoryWithKey(sim.gpa, key);
+    defer memory.deinit();
+    var gate: Gate = .{ .inner = &memory };
+    var store = gate.store();
+    const exposed = owner: {
+        var box = try Sandbox.create(sim.gpa, sim.io, .{ .store = &store, .tools = script_tools });
+        defer box.deinit();
+        gate.allowed = gate.swaps + room;
+        // The first pass runs at spawn, so its commit can refuse there or at `next`.
+        const spawned = switch (language) {
+            .sh => box.sh.spawn("printf A > /work/a; printf B > /work/b; hand build", .{ .id = "turn-1" }),
+            .py => box.py.spawn(
+                \\open('/work/a', 'w').write('A')
+                \\open('/work/b', 'w').write('B')
+                \\tools.hand('build')
+            , .{ .id = "turn-1" }),
+            .js => unreachable,
+        };
+        var cell = spawned catch |err| {
+            if (err != error.Storage) return err;
+            break :owner false;
+        };
+        defer cell.deinit();
+        const wait = cell.next() catch |err| {
+            if (err != error.Storage) return err;
+            break :owner false;
+        } orelse return error.NoWait;
+        _ = try sim.hand.execute(wait.pending[0].operation_id, "build", .{});
+        break :owner true;
+    };
+    gate.allowed = std.math.maxInt(u32);
+    var next = try Sandbox.restore(sim.gpa, sim.io, .{ .store = &store, .tools = script_tools });
+    defer next.deinit();
+    const a = try exists(&next, "/work/a");
+    const b = try exists(&next, "/work/b");
+    sim.note("{t} wait {s}: a {}, b {}", .{ language, if (exposed) "reached the Brain" else "killed", a, b });
+    if (a != b) return error.HalfApplied;
+    if (exposed and !a) return error.EarlyAcknowledgment;
+    if (!exposed and a) return error.UnreportedCommit;
+    if (exposed != (room != 0)) return error.UnrefusedCommit;
+    sim.totals.scripts[@intFromBool(exposed)] += 1;
+}
+
+/// A stored `exec` appends `A`, runs past several slices, then appends `B`. Its owner dies
+/// between slices, and a fresh owner runs the script again, as the Brain's journal says. No
+/// slice commits alone, so the log ends `AB` with no repeated append (D3). The rerun's
+/// result is durable once it returns, though its owner dies at once (D2).
+fn sliceKilled(sim: *Sim, language: Language, key: [32]u8) !void {
+    const source = switch (language) {
+        .sh => "printf A >> /work/log; i=0; while [ $i -lt 40000 ]; do i=$((i+1)); done; printf B >> /work/log",
+        .py =>
+        \\open('/work/log', 'a').write('A')
+        \\for i in range(3000000): pass
+        \\open('/work/log', 'a').write('B')
+        ,
+        .js => unreachable,
+    };
+    var store = try sdk.stores.memoryWithKey(sim.gpa, key);
+    defer store.deinit();
+    const slices = 3;
+    {
+        var box = try Sandbox.create(sim.gpa, sim.io, .{ .store = &store, .tools = plain_tools });
+        defer box.deinit();
+        var stepping = switch (language) {
+            .sh => try box.sh.begin(source),
+            .py => try box.py.begin(source, .{}),
+            .js => unreachable,
+        };
+        defer stepping.deinit();
+        for (0..slices) |_| if (try stepping.step()) |ended| {
+            var result = ended;
+            result.deinit();
+            return error.ShortScript;
+        };
+    }
+    {
+        var next = try Sandbox.restore(sim.gpa, sim.io, .{ .store = &store, .tools = plain_tools });
+        defer next.deinit();
+        if (try exists(&next, "/work/log")) return error.HalfApplied;
+        // The rerun's result reaches the Brain, and its owner dies before any other call (D2).
+        var rerun = try exec(&next, language, source);
+        rerun.deinit();
+    }
+    var last = try Sandbox.restore(sim.gpa, sim.io, .{ .store = &store, .tools = plain_tools });
+    defer last.deinit();
+    var buffer: [8]u8 = undefined;
+    const log = last.fs.readFile(.{ .path = "/work/log", .buffer = &buffer }) catch |err| {
+        if (err == error.NotFound) return error.EarlyAcknowledgment;
+        return err;
+    };
+    sim.note("{t} killed after {d} slices, rerun log {s}", .{ language, slices, log });
+    if (!std.mem.eql(u8, log, "AB")) return error.RepeatedAppend;
+    sim.totals.slices += 1;
+}
+
+/// A takeover fences the first owner while it still runs. Its next `exec` commits nothing and
+/// so leaves no effect behind, and the new owner keeps committing (D1).
+fn stale(sim: *Sim, language: Language, key: [32]u8) !void {
+    var store = try sdk.stores.memoryWithKey(sim.gpa, key);
+    defer store.deinit();
+    var old = try Sandbox.create(sim.gpa, sim.io, .{ .store = &store, .tools = plain_tools });
+    defer old.deinit();
+    var next = try Sandbox.restore(sim.gpa, sim.io, .{ .store = &store, .tools = plain_tools });
+    defer next.deinit();
+    const append = switch (language) {
+        .sh => "printf S >> /work/log",
+        .py => "open('/work/log', 'a').write('S')",
+        .js => unreachable,
+    };
+    if (exec(&old, language, append)) |committed| {
+        var result = committed;
+        result.deinit();
+        return error.StaleCommitted;
+    } else |err| if (err != error.OwnershipLost) return err;
+    const mine = switch (language) {
+        .sh => "printf N >> /work/log; cat /work/log",
+        .py => "open('/work/log', 'a').write('N')\nprint(open('/work/log').read(), end='')",
+        .js => unreachable,
+    };
+    var result = try exec(&next, language, mine);
+    defer result.deinit();
+    sim.note("{t} fenced owner refused, new owner reads {s}", .{ language, result.stdout });
+    if (!std.mem.eql(u8, result.stdout, "N")) return error.StaleEdit;
+    sim.totals.fenced += 1;
+}
+
 fn extra(sim: *Sim, which: Extra, key: [32]u8) !void {
     sim.note("{t}", .{which});
     sim.totals.extras += 1;
@@ -644,6 +842,14 @@ fn extra(sim: *Sim, which: Extra, key: [32]u8) !void {
         .nested => nested(sim),
         .replay_named => replay(sim, true),
         .replay_unnamed => replay(sim, false),
+        .sh_wait_killed => scriptWait(sim, .sh, key, 0),
+        .sh_wait_committed => scriptWait(sim, .sh, key, 1),
+        .py_wait_killed => scriptWait(sim, .py, key, 0),
+        .py_wait_committed => scriptWait(sim, .py, key, 1),
+        .sh_slice_killed => sliceKilled(sim, .sh, key),
+        .py_slice_killed => sliceKilled(sim, .py, key),
+        .sh_stale => stale(sim, .sh, key),
+        .py_stale => stale(sim, .py, key),
     };
 }
 
@@ -698,10 +904,11 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print("durability sim: {d} seeds from {d}: js {d}, sh {d}, py {d}; memory {d}, stored {d}; " ++
         "killed at checkpoint {d}, dispatch {d}, send {d}, reply {d}, apply {d}, resolve {d}, uncut {d}; " ++
         "{d} resumed, {d} replies redelivered, {d} landed applies repeated; stored applies killed {d}, " ++
-        "committed {d}; {d} other schedules\n", .{
-        count,       first,     t.languages[0], t.languages[1], t.languages[2], t.keeps[0],
-        t.keeps[1],  t.cuts[0], t.cuts[1],      t.cuts[2],      t.cuts[3],      t.cuts[4],
-        t.cuts[5],   t.cuts[6], t.resumed,      t.redelivered,  t.landed,       t.stored[0],
-        t.stored[1], t.extras,
+        "committed {d}; script waits killed {d}, reached {d}; {d} scripts killed between slices; " ++
+        "{d} fenced scripts; {d} other schedules\n", .{
+        count,       first,        t.languages[0], t.languages[1], t.languages[2], t.keeps[0],
+        t.keeps[1],  t.cuts[0],    t.cuts[1],      t.cuts[2],      t.cuts[3],      t.cuts[4],
+        t.cuts[5],   t.cuts[6],    t.resumed,      t.redelivered,  t.landed,       t.stored[0],
+        t.stored[1], t.scripts[0], t.scripts[1],   t.slices,       t.fenced,       t.extras,
     });
 }
