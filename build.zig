@@ -295,7 +295,9 @@ pub fn build(b: *std.Build) void {
     // xcframework's headers instead of over its `include/module.modulemap`.
     _ = swift_headers.addCopyFile(b.path("include/zembed.h"), "CZembed/zembed.h");
     _ = swift_headers.add("CZembed/module.modulemap", "module CZembed {\n  header \"zembed.h\"\n  link \"zembedcore\"\n  link \"sqlite3\"\n  export *\n}\n");
-    const swift_xcframework = b.addSystemCommand(&.{ "xcodebuild", "-create-xcframework" });
+    // xcodebuild refuses an existing output, which a restored cache can hold when the step reruns.
+    const swift_xcframework = b.addSystemCommand(&.{ "/bin/sh", "-c", "out=$1; shift; rm -rf \"$out\"; exec xcodebuild -create-xcframework \"$@\" -output \"$out\"", "xcframework" });
+    const xcframework_dir = swift_xcframework.addOutputDirectoryArg("Zembed.xcframework");
     // An xcframework holds one library per platform, so both macOS architectures share one.
     const swift_macos = b.addSystemCommand(&.{ "lipo", "-create", "-output" });
     const swift_macos_lib = swift_macos.addOutputFileArg("libzembedcore.a");
@@ -340,8 +342,6 @@ pub fn build(b: *std.Build) void {
         swift_xcframework.addArg("-headers");
         swift_xcframework.addDirectoryArg(swift_headers.getDirectory());
     }
-    swift_xcframework.addArg("-output");
-    const xcframework_dir = swift_xcframework.addOutputDirectoryArg("Zembed.xcframework");
     if (b.graph.host.result.os.tag == .macos) swift_step.dependOn(&b.addInstallDirectory(.{
         .source_dir = xcframework_dir,
         .install_dir = .{ .custom = "swift" },
