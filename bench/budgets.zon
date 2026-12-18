@@ -47,18 +47,13 @@
     // and a pyexpat port. The embedded Python sources pack to 242,991 bytes of that. Rebased onto
     // main's later cell changes the same commit packs to 4,183,954 bytes, and the global, name
     // and attribute caches, the native sum and the virtual files add 8,792 bytes: 4,192,746.
-    // The interpreter core's quick paths (inline immediate arithmetic, quick calls with
-    // defaults and cells, class instantiation, method sites and direct native calls) took it
-    // to 4,205,833 bytes, with one dispatch site in Wasm instead of threaded dispatch.
-    // Inline instance attributes under shared class keys, with slot, inline and method places
-    // at attribute sites, took it from 4,197,426 to 4,202,878 bytes (5,452 bytes).
-    // String views for repeated concatenation, one-pass case mapping, counted split and
-    // replace, inline formatting buffers and exact fixed-point rounding add 10,187 bytes:
-    // 4,202,933.
-    // The native enumerate, Counter counting, tuple sorts and heaps, min and max, and the
-    // native dunder dispatch add 16,977 bytes: 4,209,723.
-    // The Python startup image took it to 4,407,134 bytes: 1,291,776 bytes of heap pack to
-    // about 311,000 in place of the prelude's 65,000, and a machine starts in 5 ms instead of
-    // 56 ms under Node, since it copies the heap instead of running the prelude.
-    .core_py_wasm_bytes = 4_420_000,
+    // Six performance changes, each measured alone against that 4,192,746 (or 4,197,426 in a
+    // checkout with main's later cell changes), add these bytes: the interpreter core's quick
+    // paths 13,087, inline instance attributes 5,452, the collector's sweep and minor
+    // collections 6,282, string views and one-pass str methods 10,187, native enumerate,
+    // Counter, tuple sorts, heaps and dunder dispatch 16,977, and the startup image, whose
+    // 1,291,776 heap bytes pack to about 311,000 in place of the prelude's 65,000, 214,388.
+    // Together they measure 4,467,753 bytes. A machine then starts in 5 ms instead of 56 ms
+    // under Node, and the benchmark workloads run 2.85 times faster (geometric mean).
+    .core_py_wasm_bytes = 4_475_000,
 }
