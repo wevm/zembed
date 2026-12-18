@@ -632,11 +632,11 @@ fn headRank(line: Bytes) u64 {
     return std.mem.readInt(u64, &bytes, .big);
 }
 
-/// Sorts `items` by `rank` with a stable radix sort over its bytes, through `scratch`, then
-/// each run of one rank by `Ranked.less`. A byte that every rank shares costs no pass.
-fn radixSort(lines: []const Bytes, items: []Ranked, scratch: []Ranked) void {
+/// Sorts `items` by `rank` with a stable radix sort over its bytes, through `scratch`. A
+/// byte that every rank shares costs no pass.
+fn radixPass(items: []Ranked, scratch: []Ranked) void {
     assert(items.len == scratch.len);
-    assert(items.len == lines.len);
+    assert(items.len <= max_len);
     var counts: [8][256]u32 = @splat(@splat(0));
     for (items) |d| inline for (0..8) |b| {
         counts[b][@as(u8, @truncate(d.rank >> (b * 8)))] += 1;
@@ -660,13 +660,62 @@ fn radixSort(lines: []const Bytes, items: []Ranked, scratch: []Ranked) void {
         std.mem.swap([]Ranked, &src, &dst);
     }
     if (src.ptr != items.ptr) @memcpy(items, src);
-    var start: usize = 0;
-    while (start < items.len) {
-        var end = start + 1;
-        while (end < items.len and items[end].rank == items[start].rank) end += 1;
-        if (end - start > 1) std.sort.pdq(Ranked, items[start..end], lines, Ranked.less);
-        start = end;
+}
+
+/// A run of `items` whose lines share their first `offset` bytes.
+const Run = struct { start: u32, end: u32, offset: u32 };
+
+/// Sorts `items` by `rank`, then each run of one rank. Under `bytes`, a large run whose
+/// lines go on ranks again by its next eight bytes, as a most significant digit radix sort
+/// does. Other runs take `Ranked.less`.
+fn radixSort(
+    a: Allocator,
+    lines: []const Bytes,
+    items: []Ranked,
+    scratch: []Ranked,
+    bytes: bool,
+) Allocator.Error!void {
+    assert(items.len == scratch.len);
+    assert(items.len == lines.len);
+    radixPass(items, scratch);
+    var todo: std.ArrayList(Run) = .empty;
+    try todo.append(a, .{ .start = 0, .end = @intCast(items.len), .offset = 0 });
+    // Each run pushed is part of one pushed before it, eight bytes deeper.
+    const bound = @as(u64, items.len) * (max_len / 8 + 1) + 1;
+    var popped: u64 = 0;
+    while (todo.pop()) |r| : (popped += 1) {
+        assert(popped < bound);
+        var start = r.start;
+        while (start < r.end) {
+            var end = start + 1;
+            while (end < r.end and items[end].rank == items[start].rank) end += 1;
+            const run = items[start..end];
+            const offset = r.offset + 8;
+            if (run.len < 2) {
+                start = end;
+                continue;
+            }
+            if (!bytes or run.len < 32 or ended(lines, run, offset)) {
+                std.sort.pdq(Ranked, run, lines, Ranked.less);
+            } else {
+                for (run) |*d| {
+                    const line = lines[d.index];
+                    d.rank = headRank(line[@min(offset, line.len)..]);
+                }
+                radixPass(run, scratch[start..end]);
+                try todo.append(a, .{ .start = start, .end = end, .offset = offset });
+            }
+            start = end;
+        }
     }
+}
+
+/// Whether every line of `run` ends within its first `offset` bytes.
+fn ended(lines: []const Bytes, run: []const Ranked, offset: u32) bool {
+    assert(run.len > 0);
+    assert(offset > 0);
+    for (run) |d| if (lines[d.index].len > offset) return false;
+    return true;
 }
 
 /// Sorts `lines` without keys by bytes, or by number with `-n`, with each key computed once
@@ -690,7 +739,7 @@ fn sortDecorated(a: Allocator, lines: []Bytes, o: *const Options) Allocator.Erro
         .rank = if (g.numeric) numberRank(numeric(line)) else headRank(line),
         .index = @intCast(k),
     };
-    radixSort(lines, items, all[n..]);
+    try radixSort(a, lines, items, all[n..], !g.numeric);
     // The scratch half holds the lines in their new order, then they move back.
     const sorted: []Bytes = @as([*]Bytes, @ptrCast(all[n..].ptr))[0..n];
     for (items, 0..) |d, k| sorted[if (g.reverse) n - 1 - k else k] = lines[d.index];
