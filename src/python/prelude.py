@@ -6621,7 +6621,37 @@ def _code_replace(self, /, *args, **kw):
                                 new["co_names"], new["co_varnames"])
 
 
+def _code_lnotab(self, /):
+    # The deprecated line table: pairs of offset and line increments, as CPython derives
+    # them from `co_lines`.
+    out = bytearray()
+    prev_off = 0
+    prev_line = self.co_firstlineno
+    for start, end, line in _native.code_lines(self):
+        if line is None:
+            continue
+        bdelta = start - prev_off
+        ldelta = line - prev_line
+        while bdelta > 255:
+            out += bytes((255, 0))
+            bdelta -= 255
+        while ldelta > 127:
+            out += bytes((bdelta, 127))
+            bdelta = 0
+            ldelta -= 127
+        while ldelta < -128:
+            out += bytes((bdelta, 128))
+            bdelta = 0
+            ldelta += 128
+        if bdelta or ldelta:
+            out += bytes((bdelta, ldelta & 255))
+        prev_off = start
+        prev_line = line
+    return bytes(out)
+
+
 _native.class_dict_set(_code_type, "co_lines", _code_lines)
+_native.class_dict_set(_code_type, "co_lnotab", property(_code_lnotab))
 _native.class_dict_set(_code_type, "co_positions", _code_positions)
 _native.class_dict_set(_code_type, "replace", _code_replace)
 _native.class_dict_set(_code_type, "__replace__", _code_replace)

@@ -16,7 +16,7 @@ _registry = {}
 
 def _immortal(ob):
     t = type(ob)
-    if t in (int, float, bool, type(None), str, tuple, bytes) and t is not ob:
+    if t in (int, float, bool, type(None), str, tuple, bytes, type(...), type(NotImplemented)) and t is not ob:
         return True
     return not _native.weakrefable(t)
 

@@ -2416,10 +2416,16 @@ pub const Vm = struct {
             const args = vm.roots.tail_args;
             const kwargs = vm.roots.tail_kwargs;
             const items = if (args == .none) &[_]Value{} else object.tupleItems(vm, args.asRef());
-            return call_mod.prepare(vm, callee, .empty, items, kwargs) catch |err| switch (err) {
+            const outcome = call_mod.prepare(vm, callee, .empty, items, kwargs) catch |err| switch (err) {
                 error.TailCall => continue,
                 else => return err,
             };
+            // The roots keep no argument alive past its call, so a weak reference to it dies
+            // when the caller lets it go, as CPython's reference counts free it.
+            vm.roots.tail_callee = .none;
+            vm.roots.tail_args = .none;
+            vm.roots.tail_kwargs = .none;
+            return outcome;
         }
         return vm.raiseMsg(.RecursionError, "native tail calls nest too deeply");
     }
