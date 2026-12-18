@@ -39,6 +39,8 @@
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
     // sockets, tracing, nested interpreters for subprocess, CJK codec tables (73,754 bytes)
-    // and a pyexpat port. The embedded Python sources pack to 242,991 bytes of that.
-    .core_py_wasm_bytes = 4_150_000,
+    // and a pyexpat port. The embedded Python sources pack to 242,991 bytes of that. Rebased onto
+    // main's later cell changes the same commit packs to 4,183,954 bytes, and the global, name
+    // and attribute caches, the native sum and the virtual files add 8,792 bytes: 4,192,746.
+    .core_py_wasm_bytes = 4_200_000,
 }
