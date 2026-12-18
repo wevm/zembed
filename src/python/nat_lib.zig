@@ -304,6 +304,8 @@ fn math1(vm: *Vm, a: Args) Err!Value {
             break :blk std.math.gamma(f64, x);
         },
         .lgamma => blk: {
+            // Both infinities have an infinite log gamma, as CPython's `m_lgamma` returns.
+            if (std.math.isInf(x)) break :blk std.math.inf(f64);
             if (x == @floor(x) and x <= 0) return domain(vm);
             break :blk std.math.lgamma(f64, x);
         },
@@ -327,14 +329,15 @@ fn math2(vm: *Vm, a: Args) Err!Value {
     const r: f64 = switch (op) {
         .atan2 => std.math.atan2(x, y),
         .pow => blk: {
-            if (x == 0 and y < 0) return domain(vm);
+            // `0.0 ** -inf` is inf, as Python 3.11's `math.pow` returns.
+            if (x == 0 and y < 0 and std.math.isFinite(y)) return domain(vm);
             if (x < 0 and y != @floor(y) and std.math.isFinite(y)) return domain(vm);
             break :blk std.math.pow(f64, x, y);
         },
         .fmod => blk: {
-            if (std.math.isInf(x) or y == 0) {
-                if (!std.math.isNan(y)) return domain(vm);
-            }
+            // A NaN operand gives NaN without an error, as CPython's `m_fmod` rules.
+            const nan_in = std.math.isNan(x) or std.math.isNan(y);
+            if ((std.math.isInf(x) or y == 0) and !nan_in) return domain(vm);
             if (std.math.isInf(y) and std.math.isFinite(x)) break :blk x;
             break :blk @rem(x, y);
         },
