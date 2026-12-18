@@ -6,8 +6,8 @@
 //! source reports a non-empty message on a line between 1 and the source's line count plus 1,
 //! where LF, CRLF and a lone CR each end a line, as CPython's tokenizer counts them.
 //! The oracle for `run` adds no leaked allocation (`std.testing.allocator`), a run that ends
-//! within its fuel, a heap the collector verifies afterwards, and a traceback on stderr for
-//! every status 1 that ends with output there.
+//! within its fuel and within `hang_ns` of wall time, a heap the collector verifies
+//! afterwards, and a traceback on stderr for every status 1 that ends with output there.
 //!
 //! `zig build test-corpora` runs each committed corpus (`tests/python/fuzz/<target>.txt`) once.
 //! `zig build fuzz-python -Dpython-fuzz=NAME --fuzz=N` builds a binary of one target and
@@ -24,6 +24,9 @@ const max_input = 8 << 10;
 const fuel = 2_000_000;
 const heap_bytes = 8 << 20;
 const mark_slots = 1 << 14;
+/// The wall time a run may take. Work inside one instruction, such as a product of big
+/// integers, charges fuel for its size, so a run within its fuel ends well before this.
+const hang_ns: i96 = 10 * std.time.ns_per_s;
 
 const Target = struct {
     name: Bytes,
@@ -73,11 +76,14 @@ fn runOne(input: Bytes) anyerror!void { // tidy: vtable
     defer gpa.destroy(machine);
     try machine.init(.{ .memory = memory, .marks = marks, .gpa = gpa, .fuel = fuel });
     defer machine.deinit();
+    const started = std.Io.Clock.awake.now(testing.io);
     try machine.start(input, "<fuzz>");
     const result = switch (machine.run(fuel + 1)) {
         .done => |r| r,
         .paused => return error.RunPastFuel,
     };
+    const took = started.durationTo(std.Io.Clock.awake.now(testing.io));
+    if (took.nanoseconds > hang_ns) return error.RunPastWallTime;
     try testing.expect(machine.verify());
     if (result.limited != null) return;
     const stderr = machine.stderr();

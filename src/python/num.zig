@@ -18,8 +18,22 @@ const Err = vm_mod.Err;
 /// The largest count of decimal digits `int` and `str` convert, as CPython's default limit.
 pub const max_str_digits = 4300;
 
-/// The longest integer in bits the machine builds. A larger result raises MemoryError.
-const max_bits: u64 = 1 << 32;
+/// The longest integer in bits the machine builds, 2 MiB of limbs. A larger result raises
+/// MemoryError, as a JavaScript BigInt past its own bound throws a RangeError.
+const max_bits: u64 = 1 << 24;
+
+/// Charges fuel for limb work that runs inside one instruction: one unit per 8 products of
+/// 64-bit limbs in a multiplication or division, and one per 32 limbs a linear pass touches.
+/// A schoolbook product of two 125,000-limb numbers then costs about 2 billion units.
+fn chargeLimbs(vm: *Vm, products: u64) Err!void {
+    assert(products <= max_bits * max_bits);
+    try vm.charge(products / 8);
+}
+
+fn chargeLinear(vm: *Vm, limbs: u64) Err!void {
+    assert(limbs <= std.math.maxInt(u32));
+    try vm.charge(limbs / 32);
+}
 
 /// An integer as a sign and a magnitude. The magnitude may point into the heap.
 pub const Int = struct {
@@ -156,6 +170,7 @@ pub fn fromMag(vm: *Vm, mag: []const u64, negative: bool) Err!Value {
 // Arithmetic on views. Each builds its result in a fresh cell and returns it normalized.
 
 pub fn add(vm: *Vm, a: Int, b: Int) Err!Value {
+    try chargeLinear(vm, @max(a.mag.len, b.mag.len));
     if (a.neg == b.neg) {
         const off = try newMagUninit(vm, @max(a.mag.len, b.mag.len) + 1, a.neg);
         big.add(vm.heap.limbs(off), a.mag, b.mag);
@@ -178,6 +193,8 @@ pub fn mul(vm: *Vm, a: Int, b: Int) Err!Value {
     const na = big.trimmed(a.mag);
     const nb = big.trimmed(b.mag);
     if (na == 0 or nb == 0) return Value.small(0).?;
+    if (@as(u64, na) + nb > max_bits / big.limb_bits) return vm.raiseMsg(.MemoryError, "");
+    try chargeLimbs(vm, @as(u64, na) * nb);
     const off = try newMagUninit(vm, na + nb, a.neg != b.neg);
     big.mul(vm.heap.limbs(off), a.mag[0..na], b.mag[0..nb]);
     return finish(vm, off);
@@ -224,6 +241,7 @@ fn floorDivmod(vm: *Vm, a: Int, b: Int, keep: Keep) Err!DivMod {
     const nb = big.trimmed(b.mag);
     assert(nb > 0);
     const qn = if (na >= nb) na - nb + 1 else 1;
+    try chargeLimbs(vm, @as(u64, qn) * nb + na);
     const q = if (keep != .r) try newMagUninit(vm, qn + 1, a.neg != b.neg) else 0;
     const r = if (keep != .q) try newMagUninit(vm, nb + 1, b.neg) else 0;
     // Scratch holds the results the caller drops, then algorithm D's working copies.
@@ -255,6 +273,7 @@ pub fn neg(vm: *Vm, a: Int) Err!Value {
 pub fn shl(vm: *Vm, a: Int, n: u64) Err!Value {
     if (a.isZero()) return Value.small(0).?;
     if (n > max_bits or big.bitLen(a.mag) + n > max_bits) return vm.raiseMsg(.MemoryError, "");
+    try chargeLinear(vm, a.mag.len + n / big.limb_bits);
     const off = try newMagUninit(vm, a.mag.len + @as(usize, @intCast(n / big.limb_bits)) + 1, a.neg);
     big.shl(vm.heap.limbs(off), a.mag, n);
     return finish(vm, off);
@@ -263,6 +282,7 @@ pub fn shl(vm: *Vm, a: Int, n: u64) Err!Value {
 /// `a >> n` for n >= 0, rounding toward negative infinity.
 pub fn shr(vm: *Vm, a: Int, n: u64) Err!Value {
     if (n >= big.bitLen(a.mag)) return Value.small(@as(i64, if (a.neg and !a.isZero()) -1 else 0)).?;
+    try chargeLinear(vm, a.mag.len);
     const off = try newMagUninit(vm, a.mag.len, a.neg);
     const lost = big.shr(vm.heap.limbs(off), a.mag, n);
     if (a.neg and lost) _ = big.mulAddSmall(vm.heap.limbs(off), 1, 1);
@@ -274,6 +294,7 @@ pub const BitOp = enum { @"and", @"or", xor };
 /// Bitwise operations on two's complement forms of any width.
 pub fn bitwise(vm: *Vm, op: BitOp, a: Int, b: Int) Err!Value {
     const n = @max(big.trimmed(a.mag), big.trimmed(b.mag)) + 1;
+    try chargeLinear(vm, n);
     const off = try newMagUninit(vm, n, false);
     const out = vm.heap.limbs(off);
     var ca: u1 = 1;
@@ -383,6 +404,7 @@ pub fn trueDiv(vm: *Vm, a: Int, b: Int) Err!f64 {
     } else b.mag;
     const nn = big.trimmed(numer);
     const dn = big.trimmed(denom);
+    try chargeLimbs(vm, @as(u64, nn - dn + 1) * dn + nn);
     const qcell = try vm.heap.newRaw(.raw, 0, @intCast((nn + 2) * 8));
     const rcell = try vm.heap.newRaw(.raw, 0, @intCast((dn + 1) * 8));
     const scell = try vm.heap.newRaw(.raw, 0, @intCast((nn + dn + 2) * 8));

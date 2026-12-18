@@ -751,3 +751,12 @@ print(g.throw(GeneratorExit(), None))
 g = gen()
 print(next(g))
 print(g.throw(GeneratorExit, GeneratorExit(123)))
+%%
+# A product of big integers charges fuel for its limbs, so a huge power stops on its fuel.
+x = 3 ** (10 ** 7)
+%%
+# An integer past the bit bound raises MemoryError.
+try:
+    1 << (1 << 25)
+except MemoryError:
+    print("bound")
