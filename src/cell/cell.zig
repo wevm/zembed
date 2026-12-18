@@ -1365,14 +1365,10 @@ pub const Cell = struct {
             .idle, .running => false,
         };
         if (!consistent) return error.InvalidSnapshot;
+        if (!cell.rootsValid()) return error.InvalidSnapshot;
         if (session) {
             const vm = cell.vm;
-            const root = vm.extra_roots[3];
-            if (cell.run.phase == .failed or !root.isObject() or vm.obj(root).class != .array)
-                return error.InvalidSnapshot;
-            const slot = vm.elements(root);
-            if (slot.len != 14 or !slot[12].isObject() or vm.obj(slot[12]).class != .map)
-                return error.InvalidSnapshot;
+            if (cell.run.phase == .failed) return error.InvalidSnapshot;
             if (cell.run.phase == .done and (vm.fp != 0 or vm.job_head != vm.job_len or cell.hasCalls()))
                 return error.InvalidSnapshot;
         }
@@ -1391,6 +1387,23 @@ pub const Cell = struct {
         cell.vm.compile_gpa = scratch;
         cell.vm.image_script = image_script;
         return cell;
+    }
+
+    /// Whether the cell's roots in a thawed engine hold what the cell reads from them: the
+    /// run's value once its module returned, the `__zc` object, no value in flight, and the
+    /// prelude's slot array of 14 entries with its waiter map, whose fast call settles a
+    /// promise.
+    fn rootsValid(cell: *const Cell) bool {
+        const vm = cell.vm;
+        const roots = vm.extra_roots;
+        const in_module = cell.run.phase == .paused and cell.run.stage == .module;
+        if (!roots[0].isObject() and !(in_module and roots[0] == .undefined)) return false;
+        if (!roots[1].isObject() or roots[2] != .undefined) return false;
+        if (!roots[3].isObject() or vm.obj(roots[3]).class != .array) return false;
+        const slot = vm.elements(roots[3]);
+        if (slot.len != 14 or !slot[12].isObject() or vm.obj(slot[12]).class != .map) return false;
+        if (slot[0] == .undefined) return true;
+        return slot[3].isObject() and vm.obj(slot[3]).class == .promise;
     }
 
     /// Settles nested call `id` with the JSON value `json` and runs the cell until it finishes
@@ -1462,13 +1475,15 @@ pub const Cell = struct {
                 js.gc.collect(engine);
                 continue;
             };
-            return js.vm.getProp(engine, engine.extra_roots[1], k) catch |err| switch (err) {
+            const f = js.vm.getProp(engine, engine.extra_roots[1], k) catch |err| switch (err) {
                 error.NeedGc => {
                     js.gc.collect(engine);
                     continue;
                 },
-                error.Throw, error.NeedJs => null,
+                error.Throw, error.NeedJs => return null,
             };
+            // A thawed `__zc` comes from outside, so its method may be any value.
+            return if (js.vm.isCallable(engine, f)) f else null;
         }
         return null;
     }

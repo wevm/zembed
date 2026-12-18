@@ -41,6 +41,7 @@ zig build test:zig:coverage -Dtest262-coverage=DIR   # kcov line floors for src/
 zig build test:js -Dtest262-kcov   # test262 under kcov, its report in zig-out/coverage/test262
 zig build test262 -Dtest262=PATH   # test262 over djs's active set, against tests/test262/zembed-failures.txt
 zig build fuzz-snapshot --fuzz=10K # search the snapshot reader past its checksum
+zig build fuzz-thaw --fuzz=10K     # thaw forged cell snapshots and run them
 zig build fuzz-store --fuzz=10K    # search private file recovery past its authentication tag
 zig build fuzz-shell -Dshell-fuzz=awk --fuzz=100K   # search one of the shell's parsers, one binary per target
 zig build unicode -Ducd=DIR        # src/unicode.bin from the Unicode 17.0.0 database files in DIR

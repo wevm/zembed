@@ -835,6 +835,17 @@ pub fn build(b: *std.Build) void {
     b.step("fuzz-typescript", "Fuzz type erasure through a cell").dependOn(&type_corpus.step);
     corpora.dependOn(&type_corpus.step);
 
+    // Forged cell snapshots with a fresh checksum, thawed and continued (tests/thaw_fuzz.zig).
+    const thaw_fuzz = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/thaw_fuzz.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .imports = &.{ .{ .name = "cell", .module = host_cell }, .{ .name = "js", .module = host_js } },
+    }) });
+    const thaw_corpus = b.addRunArtifact(thaw_fuzz);
+    b.step("fuzz-thaw", "Fuzz thawing forged cell snapshots: zig build fuzz-thaw --fuzz[=N]").dependOn(&thaw_corpus.step);
+    corpora.dependOn(&thaw_corpus.step);
+
     // Tidy: layering, banned APIs, prose, and formatting.
     const tidy_run = parallel(b.addRunArtifact(devTool(b, "tidy", "tools/tidy.zig", &.{})));
     tidy_run.setCwd(b.path("."));

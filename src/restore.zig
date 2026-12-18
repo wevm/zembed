@@ -1,10 +1,12 @@
-//! Validate register programs and resume points after gc.verify checks cell boundaries.
+//! Validate register programs, resume points and the roots a run reads by kind (the realm, its
+//! records, the job queue and natives) after gc.verify checks cell boundaries.
 //! The window stream serves as a certificate: every edge must agree with its destination.
 const std = @import("std");
 const bc = @import("bytecode.zig");
 const heap = @import("heap.zig");
 const regs = @import("registers.zig");
 const vm_mod = @import("vm.zig");
+const builtins = @import("builtins.zig");
 const invalid = std.math.maxInt(u32);
 
 fn raw(h: *heap.Heap, at: u32, kind: heap.RawKind) bool {
@@ -196,8 +198,90 @@ fn activation(h: *heap.Heap, o: *const heap.Object) bool {
     return true;
 }
 
+/// Whether realm field `name` names a cell of its kind, or 0 where the field may be empty.
+/// Symbols and interned keys are string cells, the realm records raw value cells, the host's
+/// function and the module loader callable objects, and every other field an object.
+fn realmField(h: *heap.Heap, comptime name: []const u8, at: u32) bool {
+    const eql = std.mem.eql;
+    if (at == 0) return comptime !eql(u8, name, "js") and !eql(u8, name, "global");
+    const head = h.header(at);
+    const symbol = comptime std.mem.startsWith(u8, name, "sym_") and !eql(u8, name, "sym_registry");
+    if (symbol) return head.kind == .string and head.flags & heap.symbol_flag != 0;
+    const key = comptime std.mem.startsWith(u8, name, "str_") or std.mem.startsWith(u8, name, "result_");
+    if (key) return head.kind == .string and head.flags & heap.symbol_flag == 0;
+    if (comptime eql(u8, name, "primary") or eql(u8, name, "active")) return realmRecord(h, at);
+    if (head.kind != .object) return false;
+    if (comptime eql(u8, name, "host") or eql(u8, name, "modules")) {
+        const class = h.obj(at).class;
+        return class == .closure or class == .native;
+    }
+    return true;
+}
+
+/// Whether `at` is a raw value cell that holds every realm field, as `Vm.realmStorage` makes.
+fn realmRecord(h: *heap.Heap, at: u32) bool {
+    const fields = @typeInfo(vm_mod.Realm).@"struct".field_names.len;
+    return raw(h, at, .values) and h.header(at).size - 16 >= fields * 8;
+}
+
+/// Whether a realm, active or saved in a record, names cells of each field's kind. A record's
+/// slots hold each field as an object value or undefined (`Vm.saveRealm`).
+fn realmValid(h: *heap.Heap, realm: *const vm_mod.Realm) bool {
+    if (realm.active != 0 and realm.primary == 0) return false;
+    inline for (@typeInfo(vm_mod.Realm).@"struct".field_names) |name| {
+        if (!realmField(h, name, @field(realm, name))) return false;
+    }
+    inline for (.{ realm.primary, realm.active }) |record| if (record != 0) {
+        const slots = h.raw(heap.Value, record);
+        inline for (@typeInfo(vm_mod.Realm).@"struct".field_names, 0..) |name, i| {
+            const v = slots[i];
+            if (v != .undefined and !v.isObject()) return false;
+            if (!realmField(h, name, if (v == .undefined) 0 else v.payload())) return false;
+        }
+    };
+    return true;
+}
+
+/// Whether queued job `j` holds what `promise.runJob` reads for its tag: a promise to settle
+/// for tags 0, 1, 4 and 5 unless a handler runs, and a suspended frame for tags 2 and 3.
+fn jobValid(h: *heap.Heap, j: *const [4]heap.Value) bool {
+    if (!j[3].isNumber()) return false;
+    const tag = j[3].asNumber();
+    if (!(tag >= 0 and tag <= 5 and @trunc(tag) == tag)) return false;
+    const promise = j[2].isObject() and h.obj(j[2].payload()).class == .promise;
+    return switch (@as(u8, @intFromFloat(tag))) {
+        // A handler that cannot run settles the promise with the value itself.
+        0, 1 => if (callable(h, j[0])) promise or !j[2].isObject() else promise,
+        2, 3 => j[2].isObject() and h.obj(j[2].payload()).class == .activation,
+        4 => promise and j[0].isObject(),
+        else => promise,
+    };
+}
+
+fn callable(h: *heap.Heap, v: heap.Value) bool {
+    if (!v.isObject()) return false;
+    const o = h.obj(v.payload());
+    return o.class == .closure or o.class == .native or (o.class == .proxy and o.c != 0);
+}
+
+/// Whether the job queue is empty, or a raw value cell holds each queued job's four slots.
+fn jobsValid(vm: *vm_mod.Vm) bool {
+    const h = &vm.heap;
+    if (vm.job_head > vm.job_len) return false;
+    if (vm.jobs == 0) return vm.job_len == 0;
+    if (!raw(h, vm.jobs, .values)) return false;
+    if (@as(u64, vm.job_len) * 32 > h.header(vm.jobs).size - 16) return false;
+    const queue = h.raw(heap.Value, vm.jobs);
+    var i = vm.job_head;
+    while (i < vm.job_len) : (i += 1) {
+        if (!jobValid(h, queue[i * 4 ..][0..4])) return false;
+    }
+    return true;
+}
+
 pub fn valid(vm: *vm_mod.Vm, index: []const u32, rest: u32) bool {
     const h = &vm.heap;
+    if (!jobsValid(vm) or !realmValid(h, &vm.realm)) return false;
     var cursor = rest;
     var pos: u32 = 0;
     while (pos < index.len or cursor < h.top) {
@@ -211,6 +295,10 @@ pub fn valid(vm: *vm_mod.Vm, index: []const u32, rest: u32) bool {
             .object => {
                 const o = h.obj(at);
                 if (o.class == .activation and !activation(h, o)) return false;
+                if (o.class == .native) {
+                    if (o.a >= builtins.table.len) return false;
+                    if (o.pad2 != 0 and !realmRecord(h, o.pad2)) return false;
+                }
                 if (o.class == .closure) {
                     if (o.a == 0 or h.header(o.a).kind != .code or !raw(h, o.b, .values)) return false;
                     if (o.c < h.code(o.a).ncaps or o.c > h.raw(heap.Value, o.b).len) return false;

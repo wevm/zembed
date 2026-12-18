@@ -2463,7 +2463,8 @@ pub const Cell = struct {
 
     /// Copy the last clean wait, including the accumulated result and unread answers. The
     /// caller owns the bytes and frees them with the sandbox allocator. Authenticate them
-    /// with the run's identity before restore. The checksum detects damage, not substitution.
+    /// with the run's identity before restore. The checksum detects damage, not substitution,
+    /// and restore's checks refuse known forgeries without proving a forged heap sound.
     pub fn checkpoint(cell: *Cell) Error![]u8 {
         try cell.runtime.check();
         if (cell.closed()) return error.Closed;

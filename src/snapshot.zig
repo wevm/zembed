@@ -14,10 +14,12 @@
 //! with the same header, then LZ77 (`lz.zig`): a run's objects repeat their shape, so their
 //! differences repeat. 20,000 small objects wrote 4,286,421 bytes raw and about 450 KB coded.
 //!
-//! A snapshot comes back from outside the process, so `read` trusts none of it: the bytes end
-//! in a Wyhash of the rest, the restored realm must hash as the writer's did, every count and
-//! offset is checked against the buffers, and the heap must pass `gc.verify` before any
-//! instruction runs on it.
+//! A snapshot comes back from outside the process. Its Wyhash is unkeyed, so it detects damage
+//! but anyone can forge a snapshot with a fresh one. Before any instruction runs, `read` checks
+//! each count and offset against the buffers and the heap with `gc.verify`. `restore.valid`
+//! then checks the realm's fields, the job queue, natives, programs and resume points. These
+//! checks refuse the forgeries the fuzz targets found, but they do not prove every invariant of
+//! a forged heap, so a host authenticates a snapshot it did not write.
 //!
 //! What it leaves out, since no run reads it between instructions: the collector's mark stack,
 //! the regular expression scratch, the dispatch cache, and the native call state, which is
@@ -222,7 +224,9 @@ const Decoder = struct {
         } else d.expand(vm.heap.bytes, at, h);
         if (h.kind == .code or (h.kind == .object and h.size >= @sizeOf(heap_mod.Object) and
             (vm.heap.bytes[at + 16] == @backingInt(heap_mod.Class.activation) or
-                vm.heap.bytes[at + 16] == @backingInt(heap_mod.Class.closure))))
+                vm.heap.bytes[at + 16] == @backingInt(heap_mod.Class.closure) or
+                (at >= vm.heap.frozen and
+                    vm.heap.bytes[at + 16] == @backingInt(heap_mod.Class.native)))))
         {
             if (d.count < d.index.len) {
                 d.index[d.count] = at;
