@@ -110,15 +110,15 @@ const Mt = struct {
     }
 };
 
-/// The key words of a seed: the limbs of a non-negative int, or the little-endian words of a
-/// bytes object.
+/// The key words of a seed: the 32-bit halves of a non-negative int's limbs up to its highest
+/// nonzero half, or the little-endian words of a bytes object.
 const Key = union(enum) {
-    limbs: []const u32,
+    limbs: []const u64,
     bytes: []const u8,
 
     fn len(k: Key) u32 {
         const n: u32 = switch (k) {
-            .limbs => |l| @intCast(l.len),
+            .limbs => |l| @intCast((bigint.bitLen(l) + 31) / 32),
             .bytes => |b| @intCast(b.len / 4),
         };
         assert(n <= std.math.maxInt(u32));
@@ -131,7 +131,7 @@ const Key = union(enum) {
         assert(j < k.len());
         assert(k != .bytes or k.bytes.len < 4 or j * 4 + 4 <= k.bytes.len);
         return switch (k) {
-            .limbs => |l| if (l.len == 0) 0 else l[j],
+            .limbs => |l| if (l.len == 0) 0 else @truncate(l[j / 2] >> @intCast(32 * (j % 2))),
             .bytes => |b| if (b.len < 4) 0 else std.mem.readInt(u32, b[j * 4 ..][0..4], .little),
         };
     }
@@ -227,17 +227,18 @@ fn mtGetrandbits(vm: *Vm, a: Args) Err!Value {
     if (words_u64 > std.math.maxInt(u32) / 8) return vm.raiseMsg(.MemoryError, "");
     const words: u32 = @intCast(words_u64);
     try vm.charge(words / 8 + 1);
-    const off = try vm.heap.newBig(vm.class(.int), words, false);
+    const off = try vm.heap.newBig(vm.class(.int), (words + 1) / 2, false);
     const limbs = vm.heap.limbs(off);
+    @memset(limbs, 0);
     var left = k;
-    for (limbs) |*l| {
+    for (0..words) |j| {
         var r = mt.next();
         if (left < 32) r >>= @intCast(32 - left);
-        l.* = r;
+        limbs[j / 2] |= @as(u64, r) << @intCast(32 * (j % 2));
         left -|= 32;
     }
     assert(left == 0);
-    assert(limbs.len == words);
+    assert(limbs.len * 2 >= words);
     return num.finish(vm, off);
 }
 

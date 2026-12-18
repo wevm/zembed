@@ -518,10 +518,7 @@ fn bitsFloat(vm: *Vm, a: Args) Err!Value {
     var buf: num.Small = undefined;
     const i = num.view(vm, a.at(0), &buf) orelse return vm.typeError("bits must be an int", .{});
     var u: u64 = 0;
-    for (i.mag, 0..) |limb, k| {
-        if (k >= 2) break;
-        u |= @as(u64, limb) << @intCast(32 * k);
-    }
+    if (i.mag.len > 0) u = i.mag[0];
     if (i.neg) u = 0 -% u;
     return switch (size.asSmall()) {
         2 => .float(@as(f16, @bitCast(@as(u16, @truncate(u))))),

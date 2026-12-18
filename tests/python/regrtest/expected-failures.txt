@@ -8566,7 +8566,6 @@ test.test_logging.TimedRotatingFileHandlerTest.test_rollover
 test.test_logging.TimedRotatingFileHandlerTest.test_rollover_at_midnight
 test.test_logging.TimedRotatingFileHandlerTest.test_rollover_at_weekday
 test.test_long.LongTest.test__format__
-test.test_long.LongTest.test_correctly_rounded_true_division
 test.test_long.LongTest.test_from_bytes
 test.test_long.LongTest.test_logs
 test.test_long.LongTest.test_long

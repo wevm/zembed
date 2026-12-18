@@ -1,5 +1,5 @@
 //! Numbers: integers of any size, floats and their conversions, all with CPython's results.
-//! An integer is an immediate up to 44 bits or a cell of `u32` limbs, so arithmetic takes a
+//! An integer is an immediate up to 44 bits or a cell of `u64` limbs, so arithmetic takes a
 //! fast path on immediates and builds a cell only when the result needs one. Division floors,
 //! true division and conversion to float round correctly, and float repr is the shortest
 //! string that reads back as the same float.
@@ -24,7 +24,7 @@ const max_bits: u64 = 1 << 32;
 /// An integer as a sign and a magnitude. The magnitude may point into the heap.
 pub const Int = struct {
     neg: bool,
-    mag: []const u32,
+    mag: []const u64,
 
     fn isZero(i: Int) bool {
         return big.trimmed(i.mag) == 0;
@@ -32,7 +32,7 @@ pub const Int = struct {
 };
 
 /// A scratch buffer for the magnitude of an immediate.
-pub const Small = [2]u32;
+pub const Small = [1]u64;
 
 fn unbox(vm: *const Vm, v: Value) Value {
     if (v.isRef() and vm.heap.kind(v.asRef()) == .boxed) return vm.heap.field(v.asRef(), 0).*;
@@ -60,15 +60,12 @@ pub fn view(vm: *const Vm, v0: Value, buf: *Small) ?Int {
     const v = unbox(vm, v0);
     if (v.isBool()) {
         buf[0] = @intFromBool(v == .true);
-        buf[1] = 0;
         return .{ .neg = false, .mag = buf[0..1] };
     }
     if (v.isSmall()) {
         const i = v.asSmall();
-        const m: u64 = @abs(i);
-        buf[0] = @truncate(m);
-        buf[1] = @truncate(m >> 32);
-        return .{ .neg = i < 0, .mag = buf[0..2] };
+        buf[0] = @abs(i);
+        return .{ .neg = i < 0, .mag = buf[0..1] };
     }
     if (v.isRef() and vm.heap.kind(v.asRef()) == .bigint) {
         return .{ .neg = vm.heap.big(v.asRef()).negative != 0, .mag = vm.heap.limbs(v.asRef()) };
@@ -84,10 +81,8 @@ pub fn toI64(vm: *const Vm, v0: Value) ?i64 {
     var buf: Small = undefined;
     const i = view(vm, v, &buf) orelse return null;
     const n = big.trimmed(i.mag);
-    if (n > 2) return null;
-    var m: u64 = 0;
-    if (n > 0) m = i.mag[0];
-    if (n > 1) m |= @as(u64, i.mag[1]) << 32;
+    if (n > 1) return null;
+    const m: u64 = if (n > 0) i.mag[0] else 0;
     if (i.neg) {
         if (m > @as(u64, 1) << 63) return null;
         return @bitCast(0 -% m);
@@ -99,28 +94,24 @@ pub fn toI64(vm: *const Vm, v0: Value) ?i64 {
 pub fn fromI64(vm: *Vm, i: i64) Err!Value {
     if (Value.small(i)) |v| return v;
     const m: u64 = @abs(i);
-    const off = try vm.heap.newBig(vm.class(.int), 2, i < 0);
-    const l = vm.heap.limbs(off);
-    l[0] = @truncate(m);
-    l[1] = @truncate(m >> 32);
+    const off = try vm.heap.newBig(vm.class(.int), 1, i < 0);
+    vm.heap.limbs(off)[0] = m;
     return finish(vm, off);
 }
 
 pub fn fromU64(vm: *Vm, m: u64) Err!Value {
     if (m <= @as(u64, @intCast(heap_mod.max_small))) return Value.small(m).?;
-    const off = try vm.heap.newBig(vm.class(.int), 2, false);
-    const l = vm.heap.limbs(off);
-    l[0] = @truncate(m);
-    l[1] = @truncate(m >> 32);
+    const off = try vm.heap.newBig(vm.class(.int), 1, false);
+    vm.heap.limbs(off)[0] = m;
     return finish(vm, off);
 }
 
 pub fn fromI128(vm: *Vm, i: i128) Err!Value {
     if (i >= std.math.minInt(i64) and i <= std.math.maxInt(i64)) return fromI64(vm, @intCast(i));
     const m: u128 = @abs(i);
-    const off = try vm.heap.newBig(vm.class(.int), 4, i < 0);
+    const off = try vm.heap.newBig(vm.class(.int), 2, i < 0);
     const l = vm.heap.limbs(off);
-    for (0..4) |k| l[k] = @truncate(m >> @intCast(32 * k));
+    for (0..2) |k| l[k] = @truncate(m >> @intCast(64 * k));
     return finish(vm, off);
 }
 
@@ -130,10 +121,8 @@ pub fn finish(vm: *Vm, off: u32) Value {
     const n = big.trimmed(vm.heap.limbs(off));
     b.len = n;
     if (n == 0) return Value.small(0).?;
-    if (n <= 2) {
-        const l = vm.heap.limbs(off);
-        var m: u64 = l[0];
-        if (n > 1) m |= @as(u64, l[1]) << 32;
+    if (n == 1) {
+        const m: u64 = vm.heap.limbs(off)[0];
         if (m <= @as(u64, @intCast(heap_mod.max_small))) {
             const i: i64 = @intCast(m);
             return Value.small(if (b.negative != 0) -i else i).?;
@@ -143,12 +132,21 @@ pub fn finish(vm: *Vm, off: u32) Value {
 }
 
 fn newMag(vm: *Vm, count: usize, negative: bool) Err!u32 {
-    if (count > max_bits / 32) return vm.raiseMsg(.MemoryError, "");
+    if (count > max_bits / big.limb_bits) return vm.raiseMsg(.MemoryError, "");
     return vm.heap.newBig(vm.class(.int), @intCast(@max(count, 1)), negative);
 }
 
+/// A cell of `count` limbs that the caller fills completely before the next allocation.
+fn newMagUninit(vm: *Vm, count: usize, negative: bool) Err!u32 {
+    if (count > max_bits / big.limb_bits) return vm.raiseMsg(.MemoryError, "");
+    const n: u32 = @intCast(@max(count, 1));
+    const off = try vm.heap.newBigUninit(vm.class(.int), n, negative);
+    assert(vm.heap.limbs(off).len == n);
+    return off;
+}
+
 /// A copy of `mag` with sign `neg`.
-pub fn fromMag(vm: *Vm, mag: []const u32, negative: bool) Err!Value {
+pub fn fromMag(vm: *Vm, mag: []const u64, negative: bool) Err!Value {
     const n = big.trimmed(mag);
     const off = try newMag(vm, n, negative);
     @memcpy(vm.heap.limbs(off)[0..n], mag[0..n]);
@@ -159,7 +157,7 @@ pub fn fromMag(vm: *Vm, mag: []const u32, negative: bool) Err!Value {
 
 pub fn add(vm: *Vm, a: Int, b: Int) Err!Value {
     if (a.neg == b.neg) {
-        const off = try newMag(vm, @max(a.mag.len, b.mag.len) + 1, a.neg);
+        const off = try newMagUninit(vm, @max(a.mag.len, b.mag.len) + 1, a.neg);
         big.add(vm.heap.limbs(off), a.mag, b.mag);
         return finish(vm, off);
     }
@@ -167,7 +165,7 @@ pub fn add(vm: *Vm, a: Int, b: Int) Err!Value {
     if (order == .eq) return Value.small(0).?;
     const larger = if (order == .gt) a else b;
     const smaller = if (order == .gt) b else a;
-    const off = try newMag(vm, larger.mag.len, larger.neg);
+    const off = try newMagUninit(vm, larger.mag.len, larger.neg);
     big.sub(vm.heap.limbs(off), larger.mag, smaller.mag);
     return finish(vm, off);
 }
@@ -180,42 +178,73 @@ pub fn mul(vm: *Vm, a: Int, b: Int) Err!Value {
     const na = big.trimmed(a.mag);
     const nb = big.trimmed(b.mag);
     if (na == 0 or nb == 0) return Value.small(0).?;
-    const off = try newMag(vm, na + nb, a.neg != b.neg);
+    const off = try newMagUninit(vm, na + nb, a.neg != b.neg);
     big.mul(vm.heap.limbs(off), a.mag[0..na], b.mag[0..nb]);
     return finish(vm, off);
 }
 
 pub const DivMod = struct { q: Value, r: Value };
 
+/// The results of a floor division that the caller keeps. The others go to scratch limbs.
+const Keep = enum { q, r, both };
+
 /// Floor division and modulo. The divisor must be nonzero.
 pub fn divmod(vm: *Vm, a: Int, b: Int) Err!DivMod {
+    return floorDivmod(vm, a, b, .both);
+}
+
+/// `a // b`. The divisor must be nonzero.
+pub fn floorDiv(vm: *Vm, a: Int, b: Int) Err!Value {
+    return (try floorDivmod(vm, a, b, .q)).q;
+}
+
+/// `a % b` with the sign of `b`. The divisor must be nonzero.
+pub fn mod(vm: *Vm, a: Int, b: Int) Err!Value {
+    return (try floorDivmod(vm, a, b, .r)).r;
+}
+
+/// Limbs in the free space above the heap's top, or in a fresh raw cell when the space is too
+/// small. They stay valid until the next allocation, which may reuse their bytes.
+fn scratchLimbs(vm: *Vm, count: usize) Err![]u64 {
+    const bytes = count * 8;
+    if (bytes <= vm.heap.free()) {
+        assert(vm.heap.top % 8 == 0);
+        const p: [*]u64 = @ptrCast(@alignCast(&vm.heap.bytes[vm.heap.top]));
+        return p[0..count];
+    }
+    if (bytes > std.math.maxInt(u32) - 64) return vm.raiseMsg(.MemoryError, "");
+    const off = try vm.heap.newRaw(.raw, 0, @intCast(bytes));
+    const out = limbsOfRaw(vm, off);
+    assert(out.len == count);
+    return out;
+}
+
+fn floorDivmod(vm: *Vm, a: Int, b: Int, keep: Keep) Err!DivMod {
     const na = big.trimmed(a.mag);
     const nb = big.trimmed(b.mag);
     assert(nb > 0);
     const qn = if (na >= nb) na - nb + 1 else 1;
-    const q = try newMag(vm, qn + 1, false);
-    const r = try newMag(vm, nb + 1, false);
-    const scratch = try vm.heap.newRaw(.raw, 0, @intCast((na + nb + 2) * 4));
-    const sbytes = vm.heap.data(scratch);
-    const s: [*]u32 = @ptrCast(@alignCast(sbytes.ptr));
-    const ql = vm.heap.limbs(q);
-    const rl = vm.heap.limbs(r);
-    big.divmod(ql[0..qn], rl[0..nb], a.mag[0..na], b.mag[0..nb], s[0 .. na + nb + 2]);
+    const q = if (keep != .r) try newMagUninit(vm, qn + 1, a.neg != b.neg) else 0;
+    const r = if (keep != .q) try newMagUninit(vm, nb + 1, b.neg) else 0;
+    // Scratch holds the results the caller drops, then algorithm D's working copies.
+    const s = try scratchLimbs(vm, qn + nb + na + nb + 3);
+    const ql = if (q != 0) vm.heap.limbs(q) else s[0 .. qn + 1];
+    const rl = if (r != 0) vm.heap.limbs(r) else s[qn + 1 ..][0 .. nb + 1];
+    const work = s[qn + nb + 2 ..];
+    big.divmod(ql[0..qn], rl[0..nb], a.mag[0..na], b.mag[0..nb], work);
     ql[qn] = 0;
     rl[nb] = 0;
-    const rem_zero = big.trimmed(rl) == 0;
-    if (a.neg != b.neg and !rem_zero) {
+    if (a.neg != b.neg and big.trimmed(rl) != 0) {
         // Round toward negative infinity: q + 1, and the remainder is |b| - r.
         _ = big.mulAddSmall(ql, 1, 1);
-        const diff = try vm.heap.newRaw(.raw, 0, @intCast((nb + 1) * 4));
-        const dbytes = vm.heap.data(diff);
-        const d: [*]u32 = @ptrCast(@alignCast(dbytes.ptr));
-        big.sub(d[0..nb], b.mag[0..nb], rl[0..nb]);
-        @memcpy(rl[0..nb], d[0..nb]);
+        big.sub(work[0..nb], b.mag[0..nb], rl[0..nb]);
+        @memcpy(rl[0..nb], work[0..nb]);
     }
-    vm.heap.big(q).negative = @intFromBool(a.neg != b.neg);
-    vm.heap.big(r).negative = @intFromBool(b.neg);
-    return .{ .q = finish(vm, q), .r = finish(vm, r) };
+    const zero = Value.small(0).?;
+    return .{
+        .q = if (q != 0) finish(vm, q) else zero,
+        .r = if (r != 0) finish(vm, r) else zero,
+    };
 }
 
 pub fn neg(vm: *Vm, a: Int) Err!Value {
@@ -226,7 +255,7 @@ pub fn neg(vm: *Vm, a: Int) Err!Value {
 pub fn shl(vm: *Vm, a: Int, n: u64) Err!Value {
     if (a.isZero()) return Value.small(0).?;
     if (n > max_bits or big.bitLen(a.mag) + n > max_bits) return vm.raiseMsg(.MemoryError, "");
-    const off = try newMag(vm, a.mag.len + @as(usize, @intCast(n / 32)) + 1, a.neg);
+    const off = try newMagUninit(vm, a.mag.len + @as(usize, @intCast(n / big.limb_bits)) + 1, a.neg);
     big.shl(vm.heap.limbs(off), a.mag, n);
     return finish(vm, off);
 }
@@ -234,7 +263,7 @@ pub fn shl(vm: *Vm, a: Int, n: u64) Err!Value {
 /// `a >> n` for n >= 0, rounding toward negative infinity.
 pub fn shr(vm: *Vm, a: Int, n: u64) Err!Value {
     if (n >= big.bitLen(a.mag)) return Value.small(@as(i64, if (a.neg and !a.isZero()) -1 else 0)).?;
-    const off = try newMag(vm, a.mag.len, a.neg);
+    const off = try newMagUninit(vm, a.mag.len, a.neg);
     const lost = big.shr(vm.heap.limbs(off), a.mag, n);
     if (a.neg and lost) _ = big.mulAddSmall(vm.heap.limbs(off), 1, 1);
     return finish(vm, off);
@@ -245,11 +274,11 @@ pub const BitOp = enum { @"and", @"or", xor };
 /// Bitwise operations on two's complement forms of any width.
 pub fn bitwise(vm: *Vm, op: BitOp, a: Int, b: Int) Err!Value {
     const n = @max(big.trimmed(a.mag), big.trimmed(b.mag)) + 1;
-    const off = try newMag(vm, n, false);
+    const off = try newMagUninit(vm, n, false);
     const out = vm.heap.limbs(off);
-    var ca: u64 = 1;
-    var cb: u64 = 1;
-    var cr: u64 = 1;
+    var ca: u1 = 1;
+    var cb: u1 = 1;
+    var cr: u1 = 1;
     var i: usize = 0;
     // Compute the result in two's complement, then convert it back to sign and magnitude.
     var res_neg = false;
@@ -262,30 +291,30 @@ pub fn bitwise(vm: *Vm, op: BitOp, a: Int, b: Int) Err!Value {
             .xor => x ^ y,
         };
     }
-    res_neg = out[n - 1] & 0x8000_0000 != 0;
+    res_neg = out[n - 1] >> 63 != 0;
     if (res_neg) {
         i = 0;
         while (i < n) : (i += 1) {
-            const t = @as(u64, ~out[i]) + cr;
-            out[i] = @truncate(t);
-            cr = t >> 32;
+            const t = @addWithOverflow(~out[i], cr);
+            out[i] = t[0];
+            cr = t[1];
         }
     }
     vm.heap.big(off).negative = @intFromBool(res_neg);
     return finish(vm, off);
 }
 
-fn twos(a: Int, i: usize, carry: *u64) u32 {
-    const limb: u32 = if (i < a.mag.len) a.mag[i] else 0;
+fn twos(a: Int, i: usize, carry: *u1) u64 {
+    const limb: u64 = if (i < a.mag.len) a.mag[i] else 0;
     if (!a.neg) return limb;
-    const t = @as(u64, ~limb) + carry.*;
-    carry.* = t >> 32;
-    return @truncate(t);
+    const t = @addWithOverflow(~limb, carry.*);
+    carry.* = t[1];
+    return t[0];
 }
 
 pub fn invert(vm: *Vm, a: Int) Err!Value {
     // ~a == -(a + 1)
-    const one = [_]u32{1};
+    const one = [_]u64{1};
     const sum = try add(vm, a, .{ .neg = false, .mag = &one });
     var buf: Small = undefined;
     const s = view(vm, sum, &buf).?;
@@ -331,7 +360,8 @@ pub fn trueDiv(vm: *Vm, a: Int, b: Int) Err!f64 {
     const na = big.bitLen(a.mag);
     const nb = big.bitLen(b.mag);
     assert(nb > 0);
-    const negative = (a.neg != b.neg) and na != 0;
+    // A zero dividend keeps the sign of the quotient, as 0 / -5 == -0.0 in CPython.
+    const negative = a.neg != b.neg;
     if (na == 0) return if (negative) -0.0 else 0.0;
     if (na <= 53 and nb <= 53) {
         const x = big.toFloat(a.mag) / big.toFloat(b.mag);
@@ -339,29 +369,28 @@ pub fn trueDiv(vm: *Vm, a: Int, b: Int) Err!f64 {
     }
     // Scale so the quotient has 55 or 56 bits, divide, and keep a sticky bit.
     const shift: i64 = 55 - (@as(i64, @intCast(na)) - @as(i64, @intCast(nb)));
-    const num_mag = if (shift > 0) try vm.heap.newRaw(.raw, 0, @intCast((a.mag.len + @as(usize, @intCast(shift)) / 32 + 2) * 4)) else 0;
-    const den_mag = if (shift < 0) try vm.heap.newRaw(.raw, 0, @intCast((b.mag.len + @as(usize, @intCast(-shift)) / 32 + 2) * 4)) else 0;
-    const numer: []const u32 = if (shift > 0) blk: {
+    const num_mag = if (shift > 0) try vm.heap.newRaw(.raw, 0, @intCast((a.mag.len + @as(usize, @intCast(shift)) / 64 + 2) * 8)) else 0;
+    const den_mag = if (shift < 0) try vm.heap.newRaw(.raw, 0, @intCast((b.mag.len + @as(usize, @intCast(-shift)) / 64 + 2) * 8)) else 0;
+    const numer: []const u64 = if (shift > 0) blk: {
         const s = limbsOfRaw(vm, num_mag);
         big.shl(s, a.mag, @intCast(shift));
         break :blk s;
     } else a.mag;
-    const denom: []const u32 = if (shift < 0) blk: {
+    const denom: []const u64 = if (shift < 0) blk: {
         const s = limbsOfRaw(vm, den_mag);
         big.shl(s, b.mag, @intCast(-shift));
         break :blk s;
     } else b.mag;
     const nn = big.trimmed(numer);
     const dn = big.trimmed(denom);
-    const qcell = try vm.heap.newRaw(.raw, 0, @intCast((nn + 2) * 4));
-    const rcell = try vm.heap.newRaw(.raw, 0, @intCast((dn + 1) * 4));
-    const scell = try vm.heap.newRaw(.raw, 0, @intCast((nn + dn + 2) * 4));
+    const qcell = try vm.heap.newRaw(.raw, 0, @intCast((nn + 2) * 8));
+    const rcell = try vm.heap.newRaw(.raw, 0, @intCast((dn + 1) * 8));
+    const scell = try vm.heap.newRaw(.raw, 0, @intCast((nn + dn + 2) * 8));
     const q = limbsOfRaw(vm, qcell);
     const r = limbsOfRaw(vm, rcell);
     big.divmod(q[0 .. nn - dn + 1], r[0..dn], numer[0..nn], denom[0..dn], limbsOfRaw(vm, scell));
     const sticky = big.trimmed(r) != 0;
-    var qv: u64 = q[0];
-    if (q.len > 1) qv |= @as(u64, q[1]) << 32;
+    const qv: u64 = q[0];
     const qbits: i64 = 64 - @clz(qv);
     // The value is qv * 2^-shift. Its leading bit has exponent qbits - 1 - shift.
     const lead = qbits - 1 - shift;
@@ -380,10 +409,10 @@ pub fn trueDiv(vm: *Vm, a: Int, b: Int) Err!f64 {
     return if (negative) -x else x;
 }
 
-fn limbsOfRaw(vm: *Vm, off: u32) []u32 {
+fn limbsOfRaw(vm: *Vm, off: u32) []u64 {
     const bytes = vm.heap.data(off);
-    const p: [*]u32 = @ptrCast(@alignCast(bytes.ptr));
-    return p[0 .. bytes.len / 4];
+    const p: [*]u64 = @ptrCast(@alignCast(bytes.ptr));
+    return p[0 .. bytes.len / 8];
 }
 
 /// The integer as a float, correctly rounded. Raises OverflowError when it is too large.
@@ -406,7 +435,7 @@ pub fn fromFloat(vm: *Vm, x: f64) Err!Value {
     const exp: i64 = @as(i64, @intCast((bits >> 52) & 0x7ff)) - 1075;
     const mant: u64 = (bits & ((1 << 52) - 1)) | (1 << 52);
     assert(exp > 0);
-    const m = [_]u32{ @truncate(mant), @truncate(mant >> 32) };
+    const m = [_]u64{mant};
     return shl(vm, .{ .neg = t < 0, .mag = &m }, @intCast(exp));
 }
 
@@ -425,7 +454,7 @@ pub fn hashInt(vm: *const Vm, v: Value) i64 {
     var k = big.trimmed(iv.mag);
     while (k > 0) {
         k -= 1;
-        h = ((h << 32) | iv.mag[k]) % p;
+        h = ((h << 64) | iv.mag[k]) % p;
     }
     const s: i64 = @intCast(h);
     const r = if (iv.neg) -s else s;
@@ -473,21 +502,20 @@ pub fn writeDecimal(vm: *Vm, b: *text.Buf, v: Value) Err!void {
     var buf: Small = undefined;
     const i = view(vm, v, &buf).?;
     const n = big.trimmed(i.mag);
-    if (n <= 2) {
-        var m: u64 = i.mag[0];
-        if (n > 1) m |= @as(u64, i.mag[1]) << 32;
+    if (n <= 1) {
+        const m: u64 = i.mag[0];
         return b.add(short[0..std.fmt.printInt(&short, m, 10, .lower, .{})]);
     }
-    // 2^32 < 10^9.633, so each limb adds at most 10 digits.
-    if (@as(u64, n) * 32 * 30103 / 100000 > max_str_digits + 1) {
+    // 2^64 < 10^19.27, so each limb adds at most 20 digits.
+    if (@as(u64, n) * 64 * 30103 / 100000 > max_str_digits + 1) {
         if (big.bitLen(i.mag) * 30103 / 100000 > max_str_digits) {
             return vm.raiseMsg(.ValueError, "Exceeds the limit (4300 digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit");
         }
     }
-    const work = vm.gpa.alloc(u32, n) catch return vm.raiseMsg(.MemoryError, "");
+    const work = vm.gpa.alloc(u64, n) catch return vm.raiseMsg(.MemoryError, "");
     defer vm.gpa.free(work);
     @memcpy(work, i.mag[0..n]);
-    const out = vm.gpa.alloc(u8, n * 10 + 1) catch return vm.raiseMsg(.MemoryError, "");
+    const out = vm.gpa.alloc(u8, n * 20 + 1) catch return vm.raiseMsg(.MemoryError, "");
     defer vm.gpa.free(out);
     const digits = big.toDecimal(out, work);
     if (digits.len > max_str_digits) return vm.raiseMsg(.ValueError, "Exceeds the limit (4300 digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit");
@@ -581,21 +609,37 @@ pub fn parseInt(vm: *Vm, s0: []const u8, base0: u32) Err!?Value {
         return vm.raiseFmt(.ValueError, "Exceeds the limit (4300 digits) for integer string conversion: value has {d} digits; use sys.set_int_max_str_digits() to increase the limit", .{digits});
     }
     // Accumulate into a cell sized for the digits: each digit adds at most 6 bits.
-    const limbs = digits * 6 / 32 + 2;
+    const limbs = digits * 6 / 64 + 2;
     const off = try newMag(vm, limbs, negative);
     const l = vm.heap.limbs(off);
     @memset(l, 0);
     var used: usize = 1;
+    // Gather digits into one limb while base^k fits, then fold the chunk in with one pass.
+    var chunk: u64 = 0;
+    var scale: u64 = 1;
     for (s) |c| {
         if (c == '_') continue;
         const d: u32 = std.fmt.charToDigit(c, 36) catch unreachable;
-        const carry = big.mulAddSmall(l[0..used], base, d);
-        if (carry != 0) {
-            l[used] = carry;
-            used += 1;
+        if (scale > std.math.maxInt(u64) / @as(u64, base)) {
+            used = foldChunk(l, used, scale, chunk);
+            chunk = 0;
+            scale = 1;
         }
+        chunk = chunk * base + d;
+        scale *= base;
     }
+    _ = foldChunk(l, used, scale, chunk);
     return finish(vm, off);
+}
+
+/// l = l * scale + chunk over the `used` low limbs. Returns the new count of used limbs.
+fn foldChunk(l: []u64, used: usize, scale: u64, chunk: u64) usize {
+    assert(used < l.len);
+    assert(chunk < scale);
+    const carry = big.mulAddSmall(l[0..used], scale, chunk);
+    if (carry == 0) return used;
+    l[used] = carry;
+    return used + 1;
 }
 
 // Float text.
@@ -685,22 +729,22 @@ fn roundScaled(vm: *Vm, ax: f64, s: i32) Err![]u8 {
         e = raw_exp - 1075;
     }
     const gpa = vm.gpa;
-    var numer: std.ArrayList(u32) = .empty;
+    var numer: std.ArrayList(u64) = .empty;
     defer numer.deinit(gpa);
-    var denom: std.ArrayList(u32) = .empty;
+    var denom: std.ArrayList(u64) = .empty;
     defer denom.deinit(gpa);
-    numer.appendSlice(gpa, &.{ @truncate(mant), @truncate(mant >> 32) }) catch return vm.raiseMsg(.MemoryError, "");
+    numer.append(gpa, mant) catch return vm.raiseMsg(.MemoryError, "");
     denom.append(gpa, 1) catch return vm.raiseMsg(.MemoryError, "");
     if (s > 0) try mulPow10(vm, &numer, @intCast(s)) else if (s < 0) try mulPow10(vm, &denom, @intCast(-s));
     if (e > 0) try shlNat(vm, &numer, @intCast(e)) else if (e < 0) try shlNat(vm, &denom, @intCast(-e));
     const nn = big.trimmed(numer.items);
     const dn = big.trimmed(denom.items);
     const qlen = if (nn >= dn) nn - dn + 1 else 1;
-    const q = gpa.alloc(u32, qlen + 1) catch return vm.raiseMsg(.MemoryError, "");
+    const q = gpa.alloc(u64, qlen + 1) catch return vm.raiseMsg(.MemoryError, "");
     defer gpa.free(q);
-    const r = gpa.alloc(u32, dn + 1) catch return vm.raiseMsg(.MemoryError, "");
+    const r = gpa.alloc(u64, dn + 1) catch return vm.raiseMsg(.MemoryError, "");
     defer gpa.free(r);
-    const scratch = gpa.alloc(u32, nn + dn + 2) catch return vm.raiseMsg(.MemoryError, "");
+    const scratch = gpa.alloc(u64, nn + dn + 2) catch return vm.raiseMsg(.MemoryError, "");
     defer gpa.free(scratch);
     @memset(q, 0);
     @memset(r, 0);
@@ -709,28 +753,28 @@ fn roundScaled(vm: *Vm, ax: f64, s: i32) Err![]u8 {
     _ = big.mulAddSmall(r, 2, 0);
     const order = big.cmp(r, denom.items[0..dn]);
     if (order == .gt or (order == .eq and q[0] & 1 == 1)) _ = big.mulAddSmall(q, 1, 1);
-    const out = gpa.alloc(u8, (qlen + 1) * 10 + 1) catch return vm.raiseMsg(.MemoryError, "");
+    const out = gpa.alloc(u8, (qlen + 1) * 20 + 1) catch return vm.raiseMsg(.MemoryError, "");
     defer gpa.free(out);
     const digits = big.toDecimal(out, q);
     return gpa.dupe(u8, digits) catch return vm.raiseMsg(.MemoryError, "");
 }
 
-fn mulPow10(vm: *Vm, n: *std.ArrayList(u32), count: u32) Err!void {
+fn mulPow10(vm: *Vm, n: *std.ArrayList(u64), count: u32) Err!void {
     var left = count;
     while (left > 0) {
-        const step: u32 = @min(left, 9);
-        const f = std.math.pow(u32, 10, step);
+        const step: u32 = @min(left, 19);
+        const f = std.math.pow(u64, 10, step);
         const carry = big.mulAddSmall(n.items, f, 0);
         if (carry != 0) n.append(vm.gpa, carry) catch return vm.raiseMsg(.MemoryError, "");
         left -= step;
     }
 }
 
-fn shlNat(vm: *Vm, n: *std.ArrayList(u32), count: u32) Err!void {
-    const extra = count / 32 + 1;
+fn shlNat(vm: *Vm, n: *std.ArrayList(u64), count: u32) Err!void {
+    const extra = count / 64 + 1;
     const old = n.items.len;
     n.appendNTimes(vm.gpa, 0, extra) catch return vm.raiseMsg(.MemoryError, "");
-    const tmp = vm.gpa.alloc(u32, old + extra) catch return vm.raiseMsg(.MemoryError, "");
+    const tmp = vm.gpa.alloc(u64, old + extra) catch return vm.raiseMsg(.MemoryError, "");
     defer vm.gpa.free(tmp);
     big.shl(tmp, n.items[0..old], count);
     @memcpy(n.items, tmp);

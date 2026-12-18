@@ -493,7 +493,7 @@ fn intRound(vm: *Vm, a: Args) Err!Value {
     const q_odd = num.view(vm, q, &bq).?.mag[0] & 1 == 1;
     if (order == .gt or (order == .eq and q_odd)) {
         var b5: num.Small = undefined;
-        const one_v = [_]u32{1};
+        const one_v = [_]u64{1};
         q = try num.add(vm, num.view(vm, q, &b5).?, .{ .neg = false, .mag = &one_v });
     }
     var b6: num.Small = undefined;
@@ -541,10 +541,10 @@ fn toBytes(vm: *Vm, a: Args) Err!Value {
     // Two's complement bytes, least significant first, then the overflow check.
     var carry: u16 = 1;
     var k: usize = 0;
-    const mag_bytes = big.trimmed(i.mag) * 4;
+    const mag_bytes = big.trimmed(i.mag) * 8;
     while (k < n) : (k += 1) {
-        const limb: u32 = if (k / 4 < i.mag.len) i.mag[k / 4] else 0;
-        var byte: u8 = @truncate(limb >> @intCast((k % 4) * 8));
+        const limb: u64 = if (k / 8 < i.mag.len) i.mag[k / 8] else 0;
+        var byte: u8 = @truncate(limb >> @intCast((k % 8) * 8));
         if (i.neg) {
             const t: u16 = @as(u16, ~byte) + carry;
             byte = @truncate(t);
@@ -556,8 +556,8 @@ fn toBytes(vm: *Vm, a: Args) Err!Value {
     var overflow = false;
     var kk = n;
     while (kk < mag_bytes) : (kk += 1) {
-        const limb: u32 = i.mag[kk / 4];
-        if (@as(u8, @truncate(limb >> @intCast((kk % 4) * 8))) != 0) {
+        const limb: u64 = i.mag[kk / 8];
+        if (@as(u8, @truncate(limb >> @intCast((kk % 8) * 8))) != 0) {
             if (!(i.neg and kk == n)) overflow = true;
         }
     }
@@ -585,29 +585,29 @@ fn fromBytes(vm: *Vm, a: Args) Err!Value {
     }
     const data = seq.bytesOf(vm, src);
     const n = data.len;
-    const off = try vm.heap.newBig(vm.class(.int), @intCast(n / 4 + 2), false);
+    const off = try vm.heap.newBig(vm.class(.int), @intCast(n / 8 + 2), false);
     const l = vm.heap.limbs(off);
     @memset(l, 0);
     const d = seq.bytesOf(vm, src);
     for (0..n) |k| {
         const byte = d[if (little) k else n - 1 - k];
-        l[k / 4] |= @as(u32, byte) << @intCast((k % 4) * 8);
+        l[k / 8] |= @as(u64, byte) << @intCast((k % 8) * 8);
     }
     const negative = signed and n > 0 and d[if (little) n - 1 else 0] & 0x80 != 0;
     if (negative) {
         // Subtract 2^(8n): the magnitude is 2^(8n) - value.
-        var carry: u64 = 1;
+        var carry: u1 = 1;
         for (l, 0..) |*x, k| {
-            if (k * 4 >= n) {
+            if (k * 8 >= n) {
                 x.* = 0;
                 continue;
             }
-            const t = @as(u64, ~x.*) + carry;
-            x.* = @truncate(t);
-            carry = t >> 32;
-            if ((k + 1) * 4 > n) {
-                const keep: u5 = @intCast((n - k * 4) * 8);
-                x.* &= (@as(u32, 1) << keep) -% 1;
+            const t = @addWithOverflow(~x.*, carry);
+            x.* = t[0];
+            carry = t[1];
+            if ((k + 1) * 8 > n) {
+                const keep: u6 = @intCast((n - k * 8) * 8);
+                x.* &= (@as(u64, 1) << keep) -% 1;
             }
         }
         vm.heap.big(off).negative = 1;
@@ -744,7 +744,7 @@ fn floatRatio(vm: *Vm, a: Args) Err!Value {
     if (e > 0) {
         numer = try num.shl(vm, num.view(vm, numer, &bn).?, @intCast(e));
     } else if (e < 0) {
-        const one_v = [_]u32{1};
+        const one_v = [_]u64{1};
         denom = try num.shl(vm, .{ .neg = false, .mag = &one_v }, @intCast(-e));
     }
     return object.newTuple(vm, &.{ numer, denom });

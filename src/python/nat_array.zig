@@ -237,10 +237,10 @@ fn intOf(vm: *Vm, v: Value) ?i128 {
     const n = bigint.trimmed(i.mag);
     assert(n <= i.mag.len);
     const limit: i128 = 1 << 96;
-    if (n > 3) return if (i.neg) -limit else limit;
+    if (n > 2) return if (i.neg) -limit else limit;
     var mag: u128 = 0;
-    for (0..n) |k| mag |= @as(u128, i.mag[k]) << @intCast(32 * k);
-    assert(mag < 1 << 96);
+    for (0..n) |k| mag |= @as(u128, i.mag[k]) << @intCast(64 * k);
+    if (mag > 1 << 96) return if (i.neg) -limit else limit;
     const m: i128 = @intCast(mag);
     return if (i.neg) -m else m;
 }

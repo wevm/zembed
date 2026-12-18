@@ -205,7 +205,7 @@ pub const Raw = extern struct {
     hash: i64,
 };
 
-/// An integer outside the immediate range: `len` little-endian `u32` limbs with no high zero.
+/// An integer outside the immediate range: `len` little-endian `u64` limbs with no high zero.
 pub const Big = extern struct {
     header: Header,
     len: u32,
@@ -446,9 +446,9 @@ pub const Heap = struct {
         return @ptrCast(@alignCast(&h.bytes[offset]));
     }
 
-    pub fn limbs(h: *const Heap, offset: u32) []u32 {
+    pub fn limbs(h: *const Heap, offset: u32) []u64 {
         const b = h.big(offset);
-        const base: [*]u32 = @ptrCast(@alignCast(&h.bytes[offset + @sizeOf(Big)]));
+        const base: [*]u64 = @ptrCast(@alignCast(&h.bytes[offset + @sizeOf(Big)]));
         return base[0..b.len];
     }
 
@@ -475,8 +475,20 @@ pub const Heap = struct {
 
     /// Allocates an integer cell of `count` limbs, zeroed, for the caller to fill and trim.
     pub fn newBig(h: *Heap, cls: u32, count: u32, negative: bool) Error!u32 {
-        assert(count <= std.math.maxInt(u32) / 8);
-        const offset = try h.alloc(.bigint, cls, @sizeOf(Big) + count * 4);
+        assert(count <= std.math.maxInt(u32) / 16);
+        const offset = try h.alloc(.bigint, cls, @sizeOf(Big) + count * 8);
+        const b = h.big(offset);
+        b.len = count;
+        b.negative = @intFromBool(negative);
+        return offset;
+    }
+
+    /// Allocates an integer cell of `count` limbs without zeroing them, for a caller that
+    /// writes every limb before the next allocation. A collection never reads the limbs.
+    pub fn newBigUninit(h: *Heap, cls: u32, count: u32, negative: bool) Error!u32 {
+        assert(count <= std.math.maxInt(u32) / 16);
+        const offset = try h.bump(.bigint, cls, @sizeOf(Big) + count * 8);
+        assert(h.header(offset).size == @sizeOf(Big) + count * 8);
         const b = h.big(offset);
         b.len = count;
         b.negative = @intFromBool(negative);

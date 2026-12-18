@@ -245,12 +245,10 @@ fn intOf(vm: *Vm, v: Value) ?IntVal {
     var small: num.Small = undefined;
     const i = num.view(vm, v, &small) orelse return null;
     const n = bigint.trimmed(i.mag);
-    var mag: u64 = 0;
-    if (n > 0) mag = i.mag[0];
-    if (n > 1) mag |= @as(u64, i.mag[1]) << 32;
+    const mag: u64 = if (n > 0) i.mag[0] else 0;
     assert(n <= i.mag.len);
-    assert(n > 2 or (@as(u128, mag) >> 64) == 0);
-    return .{ .neg = i.neg and (n > 0), .mag = mag, .wide = n > 2 };
+    assert(n > 0 or mag == 0);
+    return .{ .neg = i.neg and (n > 0), .mag = mag, .wide = n > 1 };
 }
 
 /// The bits of `iv` in two's complement when it lies in the range of a `size`-byte integer,

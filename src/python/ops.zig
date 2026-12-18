@@ -769,8 +769,8 @@ fn numBinary(vm: *Vm, op: BinOp, a: Value, b: Value) Err!?Value {
         .mul => return try num.mul(vm, x, y),
         .floordiv, .mod => {
             if (num.toI64(vm, b) == 0) return vm.raiseMsg(.ZeroDivisionError, "division by zero");
-            const dm = try num.divmod(vm, x, y);
-            return if (op == .floordiv) dm.q else dm.r;
+            if (op == .floordiv) return try num.floorDiv(vm, x, y);
+            return try num.mod(vm, x, y);
         },
         .truediv => {
             if (num.toI64(vm, b) == 0) return vm.raiseMsg(.ZeroDivisionError, "division by zero");

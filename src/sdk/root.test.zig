@@ -973,6 +973,48 @@ test "py: dunder protocols and Counter call methods as CPython does" {
     ++ "\n", "");
 }
 
+test "py: big integers keep CPython's results on 64-bit limbs" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Divisors with all-ones and high-bit limbs reach algorithm D's corrections, and each sign
+    // pair floors. A seed of 101 bits takes four 32-bit key words, as CPython splits it, and
+    // getrandbits fills limbs from 32-bit words. CPython 3.14 printed this output.
+    try expectPython(box.py,
+        \\a = (1 << 192) - 1
+        \\b = (1 << 128) - (1 << 64) + 1
+        \\for x, y in ((a, b), (-a, b), (a, -b), (-a, -b)):
+        \\    print(*divmod(x, y))
+        \\print(3**200 // 7**50)
+        \\print(-(3**200) % 7**50, (2**130 + 1) // 2**65, 10**40 // -(2**64 - 1))
+        \\x = 2**64 * 3 + 5
+        \\print(x * x * x - 1)
+        \\print((x << 100) >> 37, -x >> 3, ~x, x & -(2**70), x ^ -x)
+        \\print(str(7**300)[:30], str(-(2**130)), int("123456789" * 5) % 1000003)
+        \\print(int("-" + "f" * 30, 16), hash(2**100), hash(-(2**64)), 0 / -(2**70))
+        \\print(2**200 / 3**100, float(2**64 - 1), (2**80 + 3).to_bytes(12, "little").hex())
+        \\print(int.from_bytes(b"\xff" * 9, "big", signed=True), (2**100 - 1).bit_count())
+        \\print(round(2**70 + 2**60, -18))
+        \\import _random
+        \\g = _random.Random(2**100 + 7)
+        \\print(g.getrandbits(100), g.getrandbits(64), g.getrandbits(33), g.random())
+    , 0,
+        \\18446744073709551616 340282366920938463444927863358058659839
+        \\-18446744073709551617 2
+        \\-18446744073709551617 -2
+        \\18446744073709551616 -340282366920938463444927863358058659839
+        \\147689269781346654697366079240021362541982658661987020
+        \\755410807900735363553565675570880206995228 36893488147419103232 -542101086242752217034
+        \\169481746855440380669504433960933685806469686420402289508476
+        \\510423550381407695241178771331926196224 -6917529027641081857 -55340232221128654854 0 -2
+        \\338385702007491040936883121913 -1361129467683753853853498429727072845824 515497
+        \\-1329227995784915872903807060280344575 549755813888 -8 -0.0
+        \\3117982410207.942 1.8446744073709552e+19 030000000000000000000100
+        \\-1 100
+        \\1182000000000000000000
+        \\659714289339529211156401075212 6461569250279683806 7417509224 0.45461192411481055
+    ++ "\n", "");
+}
+
 test "py: close ends a run between slices" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
