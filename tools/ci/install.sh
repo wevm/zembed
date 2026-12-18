@@ -41,8 +41,11 @@ tar -xJf "$dest/zig.tar.xz" -C "$dest"
 curl -fsSL --retry 3 --retry-all-errors -o "$dest/binaryen.tar.gz" "https://github.com/WebAssembly/binaryen/releases/download/version_133/$binaryen_name.tar.gz"
 [ "$(sum "$dest/binaryen.tar.gz")" = "$binaryen_sha" ] || { echo "binaryen sha256 mismatch" >&2; exit 1; }
 tar -xzf "$dest/binaryen.tar.gz" -C "$dest"
-if [ -n "$tla_token" ]; then
-  curl -fsSL --retry 3 --retry-all-errors -H "Authorization: Bearer $tla_token" -H "Accept: application/octet-stream" -o "$dest/tla2tools.jar" https://api.github.com/repos/wevm/zembed/releases/assets/868378119
+# Dozens of parallel release jobs can trip the API's secondary rate limit with one token. The
+# public download serves the same jar, and the sha256 check below covers both.
+if [ -n "$tla_token" ] &&
+  curl -fsSL --retry 3 --retry-all-errors -H "Authorization: Bearer $tla_token" -H "Accept: application/octet-stream" -o "$dest/tla2tools.jar" https://api.github.com/repos/wevm/zembed/releases/assets/868378119; then
+  :
 else
   curl -fsSL --retry 3 --retry-all-errors -o "$dest/tla2tools.jar" https://github.com/wevm/zembed/releases/download/tla2tools-1.8.0-67f9575c/tla2tools.jar
 fi
