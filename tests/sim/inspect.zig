@@ -99,9 +99,11 @@ fn seed(volume: *files.Volume) !void {
     try put(volume, "/work/bin/build", "echo build\n", 0o755);
 }
 
-fn invocation(volume: *files.Volume, script: Bytes) shell.Invocation {
+/// The invocation of `sh -c` with `argv`, which the caller owns for the run's lifetime.
+fn invocation(volume: *files.Volume, argv: *const [2]Bytes) shell.Invocation {
+    assert(std.mem.eql(u8, argv[0], "-c"));
     return .{
-        .argv = &.{ "-c", script },
+        .argv = argv,
         .name = "bash",
         .tree = volume,
         .access = access,
@@ -358,14 +360,15 @@ fn check(a: std.mem.Allocator, case: Case, totals: *Totals) !void {
         var volume = files.Volume.init(gpa);
         defer volume.deinit();
         try seed(&volume);
-        var inspection = try shell.inspect(gpa, invocation(&volume, case.script), case.script, .{
+        const argv = [2]Bytes{ "-c", case.script };
+        var inspection = try shell.inspect(gpa, invocation(&volume, &argv), case.script, .{
             .registered = registered,
         });
         defer inspection.deinit();
         reached_arena = a;
         defer reached_arena = null;
         reached = .empty;
-        var result = try shell.process(gpa, invocation(&volume, case.script));
+        var result = try shell.process(gpa, invocation(&volume, &argv));
         defer result.deinit();
         const report = inspection.report;
         totals.reached += reached.items.len;
@@ -484,7 +487,8 @@ fn show(gpa: std.mem.Allocator, script: Bytes) !void {
     var volume = files.Volume.init(gpa);
     defer volume.deinit();
     try seed(&volume);
-    var inspection = try shell.inspect(gpa, invocation(&volume, script), script, .{
+    const argv = [2]Bytes{ "-c", script };
+    var inspection = try shell.inspect(gpa, invocation(&volume, &argv), script, .{
         .registered = registered,
     });
     defer inspection.deinit();
@@ -494,7 +498,7 @@ fn show(gpa: std.mem.Allocator, script: Bytes) !void {
     reached_arena = a;
     defer reached_arena = null;
     reached = .empty;
-    var result = try shell.process(gpa, invocation(&volume, script));
+    var result = try shell.process(gpa, invocation(&volume, &argv));
     defer result.deinit();
     for (reached.items) |r| {
         const args = std.json.fmt(r.args, .{});
