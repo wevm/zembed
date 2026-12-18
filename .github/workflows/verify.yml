@@ -171,6 +171,7 @@ jobs:
       matrix:
         include:
           - { name: Rust, group: 'test:rust', jobs: 4 }
+          - { name: 'Rust (node, Intl)', group: 'test:rust:intl', jobs: 2 }
           - { name: TypeScript compiler, group: 'test:ts:conformance', jobs: 4 }
     timeout-minutes: 10
 

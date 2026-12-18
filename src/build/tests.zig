@@ -40,7 +40,7 @@ pub fn groups(b: *Build, wasm_opt: []const u8, prebuilt: ?[]const u8) void {
     });
     group(b, "test:wasm", "Check Zig and Rust Wasm hosts", &.{ "test:zig:wasm", "test:rust:wasm" });
     group(b, "test", "Run every Verify suite", &.{
-        "test:zig", "test:rust", "test:sdk", "test:ts:conformance", "test:js",
+        "test:zig", "test:rust", "test:rust:intl", "test:sdk", "test:ts:conformance", "test:js",
     });
 }
 
@@ -91,6 +91,29 @@ fn rust(b: *Build, toolchain: *Step) void {
     native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", "images" }).step);
     native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", "pandas" }).step);
     for (native.dependencies.items) |check| check.dependOn(toolchain);
+    // Intl's frozen image is most of its realm, so this run checks what nested realms charge.
+    // One test target keeps the job under 5 minutes. The skipped tests give a run 2 to 4 MiB of
+    // heap, below the Intl realm.
+    const intl = command(b, &.{
+        "cargo",     "test",
+        "--locked",  "--features",
+        "node,intl", "--test",
+        "sandbox",   "--",
+        "--skip",    "child_validation_precedes_guest_effects",
+        "--skip",    "guest_js_exec_returns_the_wire_form",
+        "--skip",    "handler_runs_narrow_their_children",
+        "--skip",    "machine_limits_differ_from_guest_errors",
+    });
+    // The job runs nothing beside it, so the harness may print which test failed.
+    intl.stdio = .inherit;
+    intl.step.dependOn(toolchain);
+    // The same build as `build.rs`, which then hits the cache, runs while rustup installs.
+    const core = command(b, &.{
+        "zig",        "build",          "core",                   "-Dintl=true",
+        "-Dlib=node", "-Dcpu=baseline", "-Doptimize=ReleaseSafe",
+    });
+    intl.step.dependOn(&core.step);
+    b.step("test:rust:intl", "Run the Rust tests on the Node image with Intl").dependOn(&intl.step);
     build.step.dependOn(&install.step);
     const wasm = command(b, &.{ "node", "tests/sdk/rust.ts" });
     wasm.step.dependOn(&build.step);
