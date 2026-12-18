@@ -2399,11 +2399,50 @@ pub const Vm = struct {
         vm.roots.frame = frame;
         vm.depth += 1;
         if (vm.throw_into != .none) {
+            vm.delegateThrow();
             // The loop unwinds next, from the resumed frame.
             vm.roots.exc = vm.throw_into;
             vm.throw_into = .none;
             vm.reraise = false;
             vm.unwinding = true;
+        }
+    }
+
+    /// A thrown exception enters the innermost generator of a `yield from` or `await` chain,
+    /// as CPython's `throw` calls the delegate's `throw`. Each resumed frame suspended at its
+    /// delegation loop stands past its `send`, as the `send` that resumes the delegate leaves
+    /// it, so the delegate's return, exception or yield reaches it as from that `send`. A
+    /// delegate that is not a suspended generator takes the exception in the delegating frame.
+    fn delegateThrow(vm: *Vm) void {
+        // A GeneratorExit stays in the frame, since `close` closes the delegate first.
+        if (object.isInstance(vm, vm.throw_into, vm.class(.GeneratorExit))) return;
+        var rounds: u32 = 0;
+        while (rounds < max_depth and vm.depth + 1 < max_depth) : (rounds += 1) {
+            const frame = vm.roots.frame;
+            if (vm.heap.field(frame, F.gen).* == .none) return;
+            const bytes = vm.heap.data(vm.heap.field(vm.codeOf(frame), C.bytecode).asRef());
+            const pc = vm.frameInt(frame, F.pc);
+            const jump: u8 = @backingInt(code.Op.jump);
+            if (pc + code.Op.jump.size() > bytes.len or bytes[pc] != jump) return;
+            const at = code.readArg(bytes, pc);
+            if (at >= bytes.len or bytes[at] != @backingInt(code.Op.send)) return;
+            const sp_now = vm.frameInt(frame, F.sp);
+            if (sp_now < 1) return;
+            assert(sp_now <= vm.frameValues(frame).len);
+            const it = vm.frameValues(frame)[sp_now - 1];
+            if (!it.isRef() or vm.heap.kind(it.asRef()) != .generator) return;
+            const g = it.asRef();
+            if (vm.heap.field(g, call_mod.G.state).asSmall() != call_mod.suspended) return;
+            const inner = vm.heap.field(g, call_mod.G.frame).asRef();
+            assert(inner != frame);
+            vm.setFrameInt(frame, F.pc, at + code.Op.send.size());
+            vm.heap.field(g, call_mod.G.state).* = Value.small(call_mod.running).?;
+            call_mod.enterExcState(vm, g, inner);
+            vm.heap.field(inner, F.back).* = .ref(frame);
+            vm.setFrameInt(inner, F.mode, @backingInt(Mode.send));
+            vm.setFrameInt(inner, F.arg, code.readArg(bytes, at));
+            vm.roots.frame = inner;
+            vm.depth += 1;
         }
     }
 

@@ -18,11 +18,8 @@ basics/class_super.py	stdout differs at line 3
 basics/fun_code_colines.py	stdout differs at line 3
 basics/fun_code_lnotab.py	status 1, want 0: FAILED (errors=1, skipped=1)
 basics/fun_error.py	stdout differs at line 7
-basics/gen_yield_from_close.py	stdout differs at line 7
-basics/gen_yield_from_throw.py	status 1, want 0: ValueError
 basics/gen_yield_from_throw2.py	stdout differs at line 2
 basics/gen_yield_from_throw3.py	status 1, want 0: TypeError: exceptions must derive from BaseException
-basics/gen_yield_from_throw_multi_arg.py	status 1, want 0: ValueError
 basics/generator_pep479.py	status 0, want 1: 
 basics/int_big_error.py	status 1, want 0: RecursionError: maximum recursion depth exceeded
 basics/io_buffered_writer.py	status 0, want 1: 

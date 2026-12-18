@@ -745,8 +745,22 @@ def _gen_close(g):
         return None
     if state == 2:
         raise ValueError("generator already executing")
+    # The delegate of a `yield from` or `await` closes first, and an exception its close
+    # raises enters the generator in place of GeneratorExit, as CPython's `gen_close` does.
+    exc = GeneratorExit
+    yf = g.cr_await if type(g) is _coroutine_type else g.gi_yieldfrom
+    if yf is not None:
+        try:
+            close = yf.close
+        except AttributeError:
+            close = None
+        if close is not None:
+            try:
+                close()
+            except BaseException as e:
+                exc = e
     try:
-        g.throw(GeneratorExit)
+        g.throw(exc)
     except GeneratorExit:
         return None
     except StopIteration as e:

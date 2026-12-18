@@ -147,6 +147,7 @@ pub const entries = [_]Entry{
     prop(.coroutine, "cr_running", genRunning),
     prop(.coroutine, "cr_frame", genFrame),
     prop(.coroutine, "cr_code", genCode),
+    prop(.coroutine, "cr_await", genYieldfrom),
     m(.async_generator, "__repr__", genRepr),
     m(.async_generator, "_send", genSend),
     m(.async_generator, "_throw", genThrow),

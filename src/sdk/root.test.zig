@@ -1015,6 +1015,40 @@ test "py: big integers keep CPython's results on 64-bit limbs" {
     ++ "\n", "");
 }
 
+test "py: throw enters the innermost await and return awaits __aexit__" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The thrown KeyError runs the inner coroutine's `finally` before the outer `except`,
+    // and the return awaits `__aexit__`, as CPython 3.14 and 3.15 printed.
+    try expectPython(box.py,
+        \\class Wait:
+        \\    def __await__(self):
+        \\        yield self
+        \\class CM:
+        \\    async def __aenter__(self): return self
+        \\    async def __aexit__(self, *exc): print('exit', exc[0])
+        \\async def inner(log):
+        \\    try:
+        \\        await Wait()
+        \\    finally:
+        \\        log.append('inner finally')
+        \\async def outer(log):
+        \\    try:
+        \\        await inner(log)
+        \\    except KeyError:
+        \\        log.append('outer caught')
+        \\    async with CM():
+        \\        return 'done'
+        \\log = []
+        \\c = outer(log)
+        \\c.send(None)
+        \\try:
+        \\    c.throw(KeyError())
+        \\except StopIteration as e:
+        \\    print(e.value, log)
+    , 0, "exit None\ndone ['inner finally', 'outer caught']\n", "");
+}
+
 test "py: close ends a run between slices" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
