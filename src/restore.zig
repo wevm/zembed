@@ -2,6 +2,7 @@
 //! records, the job queue and natives) after gc.verify checks cell boundaries.
 //! The window stream serves as a certificate: every edge must agree with its destination.
 const std = @import("std");
+const assert = std.debug.assert;
 const bc = @import("bytecode.zig");
 const heap = @import("heap.zig");
 const regs = @import("registers.zig");
@@ -198,47 +199,78 @@ fn activation(h: *heap.Heap, o: *const heap.Object) bool {
     return true;
 }
 
-/// Whether realm field `name` names a cell of its kind, or 0 where the field may be empty.
-/// Symbols and interned keys are string cells, the realm records raw value cells, the host's
-/// function and the module loader callable objects, and every other field an object.
-fn realmField(h: *heap.Heap, comptime name: []const u8, at: u32) bool {
+/// What a realm field names: an object, a symbol or interned key string, a realm record, a
+/// callable object, or an object that must be set.
+const FieldKind = enum(u8) { object, symbol, key, record, callable, required };
+
+const realm_names = @typeInfo(vm_mod.Realm).@"struct".field_names;
+
+/// Each realm field's kind and byte offset, in declaration order, which a record's slots
+/// follow. A table keeps one loop in the binary in place of code per field.
+const realm_fields = fields: {
+    @setEvalBranchQuota(realm_names.len * 200);
     const eql = std.mem.eql;
-    if (at == 0) return comptime !eql(u8, name, "js") and !eql(u8, name, "global");
-    const head = h.header(at);
-    const symbol = comptime std.mem.startsWith(u8, name, "sym_") and !eql(u8, name, "sym_registry");
-    if (symbol) return head.kind == .string and head.flags & heap.symbol_flag != 0;
-    const key = comptime std.mem.startsWith(u8, name, "str_") or std.mem.startsWith(u8, name, "result_");
-    if (key) return head.kind == .string and head.flags & heap.symbol_flag == 0;
-    if (comptime eql(u8, name, "primary") or eql(u8, name, "active")) return realmRecord(h, at);
-    if (head.kind != .object) return false;
-    if (comptime eql(u8, name, "host") or eql(u8, name, "modules")) {
-        const class = h.obj(at).class;
-        return class == .closure or class == .native;
+    const starts = std.mem.startsWith;
+    var table: [realm_names.len]struct { kind: FieldKind, offset: u32 } = undefined;
+    for (realm_names, &table) |name, *entry| {
+        assert(@FieldType(vm_mod.Realm, name) == u32);
+        const kind: FieldKind = if (starts(u8, name, "sym_") and !eql(u8, name, "sym_registry"))
+            .symbol
+        else if (starts(u8, name, "str_") or starts(u8, name, "result_"))
+            .key
+        else if (eql(u8, name, "primary") or eql(u8, name, "active"))
+            .record
+        else if (eql(u8, name, "host") or eql(u8, name, "modules"))
+            .callable
+        else if (eql(u8, name, "js") or eql(u8, name, "global"))
+            .required
+        else
+            .object;
+        entry.* = .{ .kind = kind, .offset = @offsetOf(vm_mod.Realm, name) };
     }
-    return true;
+    break :fields table;
+};
+
+/// Whether a realm field of `kind` names a cell of that kind, or 0 where it may be empty.
+fn realmField(h: *heap.Heap, kind: FieldKind, at: u32) bool {
+    if (at == 0) return kind != .required;
+    const head = h.header(at);
+    switch (kind) {
+        .symbol => return head.kind == .string and head.flags & heap.symbol_flag != 0,
+        .key => return head.kind == .string and head.flags & heap.symbol_flag == 0,
+        .record => return realmRecord(h, at),
+        .object, .required => return head.kind == .object,
+        .callable => {
+            if (head.kind != .object) return false;
+            const class = h.obj(at).class;
+            return class == .closure or class == .native;
+        },
+    }
 }
 
 /// Whether `at` is a raw value cell that holds every realm field, as `Vm.realmStorage` makes.
 fn realmRecord(h: *heap.Heap, at: u32) bool {
-    const fields = @typeInfo(vm_mod.Realm).@"struct".field_names.len;
-    return raw(h, at, .values) and h.header(at).size - 16 >= fields * 8;
+    return raw(h, at, .values) and h.header(at).size - 16 >= realm_names.len * 8;
 }
 
 /// Whether a realm, active or saved in a record, names cells of each field's kind. A record's
 /// slots hold each field as an object value or undefined (`Vm.saveRealm`).
 fn realmValid(h: *heap.Heap, realm: *const vm_mod.Realm) bool {
     if (realm.active != 0 and realm.primary == 0) return false;
-    inline for (@typeInfo(vm_mod.Realm).@"struct".field_names) |name| {
-        if (!realmField(h, name, @field(realm, name))) return false;
+    const bytes = std.mem.asBytes(realm);
+    for (realm_fields) |field| {
+        const at = std.mem.readInt(u32, bytes[field.offset..][0..4], .native);
+        if (!realmField(h, field.kind, at)) return false;
     }
-    inline for (.{ realm.primary, realm.active }) |record| if (record != 0) {
+    for ([2]u32{ realm.primary, realm.active }) |record| {
+        if (record == 0) continue;
         const slots = h.raw(heap.Value, record);
-        inline for (@typeInfo(vm_mod.Realm).@"struct".field_names, 0..) |name, i| {
-            const v = slots[i];
+        assert(slots.len >= realm_fields.len);
+        for (realm_fields, slots[0..realm_fields.len]) |field, v| {
             if (v != .undefined and !v.isObject()) return false;
-            if (!realmField(h, name, if (v == .undefined) 0 else v.payload())) return false;
+            if (!realmField(h, field.kind, if (v == .undefined) 0 else v.payload())) return false;
         }
-    };
+    }
     return true;
 }
 

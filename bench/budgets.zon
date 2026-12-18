@@ -9,7 +9,9 @@
     .cell_bytes = 2_442_000,
     // Both cells carry realm creation and script evaluation. Locale images remain optional.
     // Return values, console and Codex's output helpers took it from 863,759 to 866,976 bytes.
-    .wasm_bytes = 868_000,
+    // Thaw's checks of realm fields, saved realm records, queued jobs and natives took it from
+    // 867,878 to 869,777 bytes, and the typed cell from 887,549 to 889,448.
+    .wasm_bytes = 870_000,
     // Only the typed cell builds runtime images (`zcc_image_build`).
     .typed_wasm_bytes = 890_000,
     // The esnext core module with Intl and Temporal, which the TypeScript SDK loads only on
@@ -43,8 +45,8 @@
     // keys and number fast path, and the name index took it from 2,874,577 to 2,902,539 bytes.
     // The direct matchers for case, star and plain glob patterns, writes in place into
     // captures, the single-threaded arena and the multi-pass sort took it from 2,906,538 to
-    // 2,914,545 bytes.
-    .core_sh_wasm_bytes = 2_920_000,
+    // 2,914,545 bytes. Thaw's root checks took it from 2,918,911 to 2,920,513 bytes.
+    .core_sh_wasm_bytes = 2_922_000,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
