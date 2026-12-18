@@ -448,7 +448,8 @@ const Program = struct {
     arena: *std.heap.ArenaAllocator,
     /// The parser's scratch for command lists, which `arena`'s tree never points into.
     scratch: *std.heap.ArenaAllocator,
-    parser: syntax.Parser,
+    /// On the heap, so a frame stays the size of the largest other kind.
+    parser: *syntax.Parser,
     /// The text as given. Alias expansion replaces the parser's copy, which the arena holds.
     src: Bytes,
     kind: enum { main, eval, source, sub, trap },
@@ -2158,6 +2159,7 @@ pub const Shell = struct {
                     sh.gpa.free(p.pipestatus);
                 }
                 p.parser.release();
+                sh.gpa.destroy(p.parser);
                 p.arena.deinit();
                 sh.gpa.destroy(p.arena);
                 p.scratch.deinit();
@@ -2893,7 +2895,12 @@ pub const Shell = struct {
             return e;
         };
         scratch.* = .init(sh.gpa);
-        var parser = syntax.Parser.init(arena.allocator(), src);
+        const parser = sh.gpa.create(syntax.Parser) catch |e| {
+            sh.gpa.destroy(scratch);
+            sh.gpa.destroy(arena);
+            return e;
+        };
+        parser.* = syntax.Parser.init(arena.allocator(), src);
         parser.scratch = scratch;
         parser.gpa = sh.gpa;
         if (kind != .main and kind != .source) parser.lex.line = @max(sh.line, 1);
@@ -2904,6 +2911,7 @@ pub const Shell = struct {
             .kind = kind,
             .src = src,
         } }) catch |e| {
+            sh.gpa.destroy(parser);
             arena.deinit();
             sh.gpa.destroy(arena);
             scratch.deinit();
@@ -2959,6 +2967,7 @@ pub const Shell = struct {
         // `set -t` ends the shell after it reads and runs one command (bash's onecmd).
         if (p.started and p.kind == .main and sh.env.options.onecmd) return sh.endProgram();
         if (p.started and p.parser.lex.src.ptr == p.src.ptr) {
+            p.parser.dropGiven();
             _ = p.arena.reset(.retain_capacity);
             p.parser.blocks = .empty;
             p.parser.lex.pending = .empty;
@@ -3293,10 +3302,14 @@ pub const Shell = struct {
                 const nl = std.mem.findScalarPos(u8, src, offset, '\n') orelse src.len;
                 offset = @intCast(@min(nl + 1, src.len));
             }
+            // Commands that ran may still be referenced, so their buffers stay until `pop`.
+            const given = p.parser.given;
+            p.parser.given = .empty;
             p.parser.release();
-            p.parser = syntax.Parser.init(p.arena.allocator(), src);
+            p.parser.* = syntax.Parser.init(p.arena.allocator(), src);
             p.parser.scratch = p.scratch;
             p.parser.gpa = sh.gpa;
+            p.parser.given = given;
             p.parser.lex.i = @intCast(offset);
             p.parser.lex.line = f.line + 1;
             return;
@@ -4855,6 +4868,12 @@ pub const Shell = struct {
     fn bindLast(sh: *Shell, value: Bytes) void {
         assert(sh.frames.items.len <= max_frames);
         assert(value.len <= std.math.maxInt(u32));
+        // A plain `$_` takes the value with the one lookup that clears its export.
+        if (sh.env.vars.get("_")) |v| if (plainScalar(sh, v)) {
+            sh.env.vars.setScalar(v, value) catch return;
+            v.attrs.exported = false;
+            return;
+        };
         sh.setPlain("_", value) catch return;
         if (sh.env.vars.get("_")) |v| v.attrs.exported = false;
     }
@@ -4864,15 +4883,21 @@ pub const Shell = struct {
     fn setPlain(sh: *Shell, name: Bytes, value: Bytes) SetError!void {
         assert(name.len > 0);
         assert(!std.mem.eql(u8, name, "PATH"));
-        if (sh.env.vars.get(name)) |v| {
-            const t = v.attrs;
-            const guarded = t.readonly or t.integer or t.lower or t.upper or t.capitalize;
-            const shaped = t.nameref or t.indexed or t.assoc or v.value != .scalar;
-            if (!guarded and !shaped and !sh.env.options.allexport) {
-                return sh.env.vars.setScalar(v, value);
-            }
-        }
+        if (sh.env.vars.get(name)) |v| if (plainScalar(sh, v)) {
+            return sh.env.vars.setScalar(v, value);
+        };
         return sh.setVar(name, .{ .value = value });
+    }
+
+    /// Reports whether `v` is a scalar without an attribute that changes or guards its
+    /// value, so `setScalar` sets it as `setVar` would.
+    fn plainScalar(sh: *const Shell, v: *const vars.Var) bool {
+        assert(sh.frames.items.len <= max_frames);
+        const t = v.attrs;
+        const guarded = t.readonly or t.integer or t.lower or t.upper or t.capitalize;
+        const shaped = t.nameref or t.indexed or t.assoc or v.value != .scalar;
+        assert(v.value != .scalar or v.value.scalar.len <= max_len);
+        return !guarded and !shaped and !sh.env.options.allexport;
     }
 
     /// The last argument of a declaration command as `$_` reads it: an assignment's value
@@ -5680,21 +5705,21 @@ pub const Shell = struct {
         // next command reuses without a map or a fill. Otherwise they come from the heap for
         // the call, so a job's small scratch runs a utility as the shell's does.
         const out_len = @min(size, 32 << 20);
+        const err_len = 64 << 10;
         const scratch_len = @min(size * 2 + (4 << 20), 64 << 20);
-        const local = a.rawAlloc(out_len + scratch_len, .@"1", @returnAddress());
-        const both = if (local) |ptr| ptr[0 .. out_len + scratch_len] else try reserve(
-            sh.gpa,
-            out_len + scratch_len,
-        );
-        defer if (local == null) unreserve(sh.gpa, both);
-        const out_buf = both[0..out_len];
-        const scratch = both[out_len..];
+        const total = out_len + err_len + scratch_len;
+        const local = a.rawAlloc(total, .@"1", @returnAddress());
+        const all = if (local) |ptr| ptr[0..total] else try reserve(sh.gpa, total);
+        defer if (local == null) unreserve(sh.gpa, all);
+        const out_buf = all[0..out_len];
+        const err_buf = all[out_len..][0..err_len];
+        const scratch = all[out_len + err_len ..];
         const result = utils.runStream(name, .{
             .args = args,
             .stdin = stdin,
             .input_name = input_name,
             .stdout = out_buf,
-            .stderr = try a.alloc(u8, 64 << 10),
+            .stderr = err_buf,
             .scratch = scratch,
             .files = entries,
             .env = try sh.programEnv(a),
@@ -6588,7 +6613,8 @@ pub const Shell = struct {
         };
         // A trap's own commands leave BASH_COMMAND naming the command that ran the trap.
         if (sh.trap_depth == 0) {
-            const v = try sh.env.vars.ensure("BASH_COMMAND");
+            const v = sh.env.vars.get("BASH_COMMAND") orelse
+                try sh.env.vars.ensure("BASH_COMMAND");
             try sh.env.vars.setScalar(v, text);
         }
         sh.line = sh.commandLine(cmd.line);

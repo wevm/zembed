@@ -126,7 +126,10 @@ pub const Space = struct {
 
     fn take(self: *Space) Error!*Page {
         if (self.free == null) {
-            const slab = try self.gpa.create(Slab);
+            // Safe builds would fill the whole slab, touching pages no file holds yet.
+            const raw = self.gpa.rawAlloc(@sizeOf(Slab), .of(Slab), @returnAddress()) orelse
+                return error.OutOfMemory;
+            const slab: *Slab = @ptrCast(@alignCast(raw));
             slab.next = self.slabs;
             self.slabs = slab;
             for (&slab.headers, 0..) |*p, i| {
@@ -154,7 +157,8 @@ pub const Space = struct {
     pub fn deinit(self: *Space) void {
         while (self.slabs) |slab| {
             self.slabs = slab.next;
-            self.gpa.destroy(slab);
+            const raw: [*]u8 = @ptrCast(slab);
+            self.gpa.rawFree(raw[0..@sizeOf(Slab)], .of(Slab), @returnAddress());
         }
         self.scratch.deinit(self.gpa);
     }

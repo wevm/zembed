@@ -165,6 +165,11 @@ pub const Store = struct {
     /// Replaces the value of `v` with a copy of `text`, keeping its attributes.
     pub fn setScalar(self: *Store, v: *Var, text: Bytes) Error!void {
         assert(text.len <= max_len);
+        // A loop sets `$_` and BASH_COMMAND to the same text each pass, which keeps its buffer.
+        if (v.value == .scalar and std.mem.eql(u8, v.value.scalar, text)) {
+            v.attrs.unset = false;
+            return;
+        }
         // A value that fits the old buffer's size class reuses it, unless the new text lies
         // in that buffer, whose tail a shrink may overwrite.
         if (v.value == .scalar and text.len > 0) {

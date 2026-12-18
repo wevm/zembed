@@ -2422,6 +2422,22 @@ pub fn argFields(
     return wordsFields(sh, a, subs, words, true);
 }
 
+/// The bytes that may start a quote, an escape, an expansion, a pattern or a tilde prefix.
+/// Control bytes count too, so a word of the others is its own field byte for byte.
+const not_literal = blk: {
+    var table: [256]bool = @splat(false);
+    for (0..0x20) |c| table[c] = true;
+    for ("\\\"'`$~*?[]{}()\x7f") |c| table[c] = true;
+    break :blk table;
+};
+
+/// Reports whether `raw` holds no byte of `not_literal`.
+fn literal(raw: Bytes) bool {
+    assert(raw.len <= max_len);
+    for (raw) |c| if (not_literal[c]) return false;
+    return raw.len > 0;
+}
+
 fn wordsFields(
     sh: *Shell,
     a: Allocator,
@@ -2435,6 +2451,11 @@ fn wordsFields(
     var o: std.ArrayList(Bytes) = .empty;
     try o.ensureTotalCapacity(a, words.len);
     for (words) |*w| {
+        // A word of plain bytes expands to one field of itself, with nothing to split or match.
+        if (literal(w.raw)) {
+            try o.append(a, w.raw);
+            continue;
+        }
         // A word without a brace expands to itself, so it skips the brace lists.
         const brace = std.mem.findScalar(u8, w.raw, '{') != null;
         const expands = sh.env.options.braceexpand and brace;

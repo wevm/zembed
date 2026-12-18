@@ -39,10 +39,11 @@ pub const Builtin = *const fn (*Shell, u32, []const Bytes) Error!?u8;
 pub const Tool = *const fn (*Shell, []const Bytes) Error!u8;
 
 const hash = @import("hash.zig").hash;
+const name_map = @import("names.zig");
 const umask = @import("umask.zig").umask;
 const getopts = @import("getopts.zig").getopts;
 
-const table = std.StaticStringMap(Builtin).initComptime(.{
+const table = name_map.Map(Builtin, .{
     .{ ":", colon },            .{ "true", colon },           .{ "false", falseFn },
     .{ "echo", echo },          .{ "printf", printf },        .{ "exit", exit },
     .{ "return", returnFn },    .{ "break", breakFn },        .{ "continue", continueFn },
@@ -67,7 +68,7 @@ const table = std.StaticStringMap(Builtin).initComptime(.{
 });
 
 /// Builtins whose assignment arguments expand as assignments do.
-pub const declaration_names = std.StaticStringMap(void).initComptime(.{
+pub const declaration_names = name_map.Map(void, .{
     .{"declare"}, .{"typeset"}, .{"local"}, .{"export"}, .{"readonly"},
 });
 

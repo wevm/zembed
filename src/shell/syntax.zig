@@ -8,6 +8,7 @@
 //! complete command, so a later syntax error lets earlier commands run, as bash does.
 //! Every loop is bounded by the input length or a fixed nesting depth, with no recursion.
 const std = @import("std");
+const name_map = @import("names.zig");
 const assert = std.debug.assert;
 /// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
 const max_len = std.math.maxInt(u32);
@@ -497,6 +498,8 @@ fn dollarBreak(word: Bytes) ?u32 {
 fn strandedDoc(src: Bytes, start: u32, end: u32) ?Move {
     assert(start <= end);
     assert(end <= src.len);
+    // The here-document's operator precedes the substitution's `)`, inside the word.
+    if (std.mem.find(u8, src[start..end], "<<") == null) return null;
     // Safe builds would fill the 5 KB stack on every call. Every slot is written before
     // it is read.
     var stack: [max_depth]Context = init: {
@@ -986,10 +989,7 @@ fn compoundAllowed(before: []const Word, text: Bytes) bool {
     for (before) |w| {
         const eq = std.mem.findScalar(u8, w.raw, '=') orelse w.raw.len;
         if (eq < w.raw.len and assignment(w.raw[0 .. eq + 1])) continue;
-        for (declaration_builtins) |name| {
-            if (std.mem.eql(u8, w.raw, name)) return true;
-        }
-        return false;
+        return declaration_builtins.has(w.raw);
     }
     return true;
 }
@@ -1007,10 +1007,14 @@ fn commandPosition(b: *const Block) bool {
     return true;
 }
 
+/// The fewest commands of a root list that `takeList` returns in its own buffer.
+const give_min = 1024;
+
 /// The builtins whose arguments bash's parser reads as assignments (PST_ASSIGNOK).
-const declaration_builtins = [_]Bytes{
-    "alias", "declare", "eval", "export", "let", "local", "readonly", "typeset",
-};
+const declaration_builtins = name_map.Map(void, .{
+    .{"alias"}, .{"declare"}, .{"eval"},     .{"export"},
+    .{"let"},   .{"local"},   .{"readonly"}, .{"typeset"},
+});
 
 /// Whether the command that `b` builds names a declaration builtin first, whose arguments
 /// may assign arrays.
@@ -1020,10 +1024,7 @@ fn declares(b: *const Block) bool {
     for (b.words.items) |w| {
         const eq = std.mem.findScalar(u8, w.raw, '=');
         if (eq) |k| if (assignment(w.raw[0 .. k + 1])) continue;
-        for (declaration_builtins) |name| {
-            if (std.mem.eql(u8, w.raw, name)) return true;
-        }
-        return false;
+        return declaration_builtins.has(w.raw);
     }
     return false;
 }
@@ -1154,6 +1155,9 @@ pub const Parser = struct {
     /// The root list's buffer in `gpa` between calls to `next`. The parser owns it here, so
     /// an owner that resets `arena`, and with it `blocks`, keeps it.
     root: std.ArrayList(Command) = .empty,
+    /// Root buffers in `gpa` that `takeList` returned whole instead of copying, which
+    /// `dropGiven` frees with the arena that holds the rest of their commands.
+    given: std.ArrayList([]Command) = .empty,
 
     pub fn init(arena: Allocator, src: Bytes) Parser {
         assert(src.len <= max_len);
@@ -1216,19 +1220,55 @@ pub const Parser = struct {
     fn takeList(p: *Parser, b: *Block) Error![]const Command {
         assert(b.list.items.len <= max_len);
         if (p.scratch == null and p.gpa == null) return b.list.toOwnedSlice(p.arena);
-        const out = try p.arena.dupe(Command, b.list.items);
-        // The root block keeps its buffer, which `next` returns to `root`.
-        if (b.kind == .root and p.gpa != null) b.list.clearRetainingCapacity() else b.list = .empty;
+        // A long root list leaves its buffer to the program instead of a copy of it.
+        if (b.kind == .root and p.gpa != null and b.list.items.len >= give_min) {
+            try p.given.append(p.arena, b.list.allocatedSlice());
+            const whole = b.list.items;
+            b.list = .empty;
+            return whole;
+        }
+        const out = try copy(Command, p.arena, b.list.items);
+        // The root block keeps its buffer, which `next` returns to `root`. Setting the length
+        // skips the fill of every cleared command in safe builds.
+        if (b.kind == .root and p.gpa != null) b.list.items.len = 0 else b.list = .empty;
         assert(out.len <= max_len);
         return out;
+    }
+
+    /// A copy of `items` in `arena`. Safe builds would fill the copy with 0xaa before the
+    /// copy overwrites it, once per command for the root list.
+    fn copy(comptime T: type, arena: Allocator, items: []const T) Error![]T {
+        assert(items.len <= max_len);
+        if (items.len == 0) return &.{};
+        const raw = arena.rawAlloc(items.len * @sizeOf(T), .of(T), @returnAddress()) orelse
+            return error.OutOfMemory;
+        const out = @as([*]T, @ptrCast(@alignCast(raw)))[0..items.len];
+        @memcpy(out, items);
+        assert(out.len == items.len);
+        return out;
+    }
+
+    /// Frees the root buffers that `takeList` returned whole. Their commands die with the
+    /// arena, so its owner calls this before it resets the arena.
+    pub fn dropGiven(p: *Parser) void {
+        assert(p.given.items.len <= max_len);
+        const gpa = p.gpa orelse return;
+        for (p.given.items) |g| {
+            gpa.rawFree(std.mem.sliceAsBytes(g), .of(Command), @returnAddress());
+        }
+        p.given = .empty;
+        assert(p.given.items.len == 0);
     }
 
     /// Frees the root list's buffer in `gpa`.
     pub fn release(p: *Parser) void {
         assert(p.blocks.items.len <= max_len);
         const gpa = p.gpa orelse return;
-        p.root.deinit(gpa);
+        // A raw free skips the fill of the whole buffer in safe builds.
+        const buf = p.root.allocatedSlice();
+        if (buf.len > 0) gpa.rawFree(std.mem.sliceAsBytes(buf), .of(Command), @returnAddress());
         p.root = .empty;
+        p.dropGiven();
         assert(p.root.capacity == 0);
     }
 
@@ -1243,8 +1283,8 @@ pub const Parser = struct {
     fn takeWords(p: *Parser, b: *Block) Error![]const Word {
         assert(b.words.items.len <= max_len);
         if (p.scratch == null) return b.words.toOwnedSlice(p.arena);
-        const out = try p.arena.dupe(Word, b.words.items);
-        b.words.clearRetainingCapacity();
+        const out = try copy(Word, p.arena, b.words.items);
+        b.words.items.len = 0;
         assert(out.len <= max_len);
         return out;
     }
@@ -1257,7 +1297,7 @@ pub const Parser = struct {
         // No block outlives a complete command, so its lists' memory is free again.
         if (p.scratch) |sc| _ = sc.reset(.retain_capacity);
         var root = p.root;
-        root.clearRetainingCapacity();
+        root.items.len = 0;
         p.root = .empty;
         p.blocks.clearRetainingCapacity();
         p.blocks.append(p.arena, .{ .kind = .root, .line = p.lex.line, .list = root }) catch |e| {
@@ -1290,6 +1330,8 @@ pub const Parser = struct {
     fn checkSubs(p: *Parser, tok: Token) Error!void {
         assert(tok.tag == .word);
         assert(!p.nested);
+        // Only `$(` opens a substitution that `subsOf` reports.
+        if (std.mem.find(u8, tok.text, "$(") == null) return;
         // Safe builds would fill the 1 KB buffer for every word. Slots are read only below `n`.
         var todo: [max_subs]Bytes = init: {
             @setRuntimeSafety(false);
@@ -1675,7 +1717,7 @@ pub const Parser = struct {
     }
 
     /// The words `startWord` treats apart from a simple command's first word.
-    const command_words = std.StaticStringMap(void).initComptime(.{
+    const command_words = name_map.Map(void, .{
         .{"!"},     .{"time"},  .{"-p"},  .{"coproc"}, .{"}"},    .{"then"},     .{"elif"},
         .{"else"},  .{"fi"},    .{"do"},  .{"done"},   .{"esac"}, .{"{"},        .{"if"},
         .{"while"}, .{"until"}, .{"for"}, .{"select"}, .{"case"}, .{"function"}, .{"[["},
