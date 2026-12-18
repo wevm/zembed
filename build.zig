@@ -695,10 +695,17 @@ pub fn build(b: *std.Build) void {
     // Run the Python conformance corpus (tests/python) against its CPython 3.14 goldens, and
     // check the outcome against tests/python/expected-failures.txt (tools/pyspec.zig).
     {
+        // The coverage job merges this report with the Debug SDK traces by line, so a kcov run
+        // builds Python Debug with LLVM line tables, as the shell corpus does.
+        const py_kcov = b.option(bool, "python-kcov", "Run Python conformance workers under kcov") orelse false;
         const spec_exe = hostTool(b, "pyspec", "tools/pyspec.zig", &.{
-            .{ .name = "python", .module = pythonModule(b, b.graph.host, .ReleaseSafe) },
+            .{ .name = "python", .module = pythonModule(b, b.graph.host, if (py_kcov) .Debug else .ReleaseSafe) },
         });
         spec_exe.root_module.link_libc = true;
+        if (py_kcov) {
+            spec_exe.root_module.optimize = .Debug;
+            spec_exe.use_llvm = true;
+        }
         tools.dependOn(&spec_exe.step);
         const spec_run = b.addRunArtifact(spec_exe);
         spec_run.setCwd(b.path("."));
@@ -708,7 +715,16 @@ pub fn build(b: *std.Build) void {
         if (b.option([]const u8, "python-only", "Run the Python cases whose id starts with PREFIX")) |prefix| spec_run.addArgs(&.{ "--only", prefix });
         if (b.option([]const u8, "python-jobs", "Python conformance workers (default 2)")) |jobs| spec_run.addArgs(&.{ "--jobs", jobs });
         if (b.option([]const u8, "python-shard", "Run one shard of the Python cases: K/N")) |shard| spec_run.addArgs(&.{ "--shard", shard });
-        b.step("test:python:conformance", "Run the Python cases against CPython 3.14 goldens").dependOn(&spec_run.step);
+        var py_report: ?*std.Build.Step = null;
+        if (py_kcov) {
+            spec_run.addArg("--kcov");
+            py_report = &b.addInstallDirectory(.{
+                .source_dir = spec_run.addOutputDirectoryArg("python-kcov").path(b, "all"),
+                .install_dir = .prefix,
+                .install_subdir = "coverage/python",
+            }).step;
+        }
+        b.step("test:python:conformance", "Run the Python cases against CPython 3.14 goldens").dependOn(py_report orelse &spec_run.step);
         const case_run = b.addRunArtifact(spec_exe);
         case_run.setCwd(b.path("."));
         case_run.has_side_effects = true;

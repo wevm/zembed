@@ -632,7 +632,7 @@ jobs:
           path: zig-out/coverage/shell
           retention-days: 1
 
-  # The Python corpus against its CPython 3.14 goldens, in shards as test262 runs.
+  # The Python corpus against its CPython 3.14 goldens, in shards under kcov, as test262 runs.
   python:
     name: Python conformance (${{ matrix.shard }}/2)
     needs: changes
@@ -658,11 +658,24 @@ jobs:
         with:
           cache: python
 
+      - name: Install kcov
+        if: needs.changes.outputs.changed == 'true'
+        uses: ./.github/actions/kcov
+
+      # Each worker runs under its own kcov, and the coverage job merges the shard's report.
       - name: Run tests
         if: needs.changes.outputs.changed == 'true'
         run: |
           "$ZIG" build test:python:conformance -Dpython-shard=${{ matrix.shard }}/2 \
-            -Dpython-jobs=2 --error-style minimal
+            -Dpython-jobs=2 -Dpython-kcov --error-style minimal
+
+      - name: Upload coverage
+        if: needs.changes.outputs.changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-coverage-${{ matrix.shard }}
+          path: zig-out/coverage/python
+          retention-days: 1
 
   # The Zig SDK suites, the simulation and module graphs under kcov, beside the other shards.
   zig-coverage:
@@ -697,10 +710,11 @@ jobs:
           path: zig-out/coverage/zig
           retention-days: 1
 
-  # Line coverage of src from the Zig SDK suites, the simulation, module graphs, test262 and the shell corpus.
+  # Line coverage of src from the Zig SDK suites, the simulation, module graphs, test262, and the
+  # shell and Python corpora.
   coverage:
     name: Zig coverage
-    needs: [changes, shell, test262, zig-coverage]
+    needs: [changes, python, shell, test262, zig-coverage]
     if: needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
@@ -732,6 +746,12 @@ jobs:
           path: ${{ runner.temp }}/shell
           pattern: shell-coverage-*
 
+      - name: Download Python coverage
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/python
+          pattern: python-coverage-*
+
       - name: Download Zig coverage
         uses: actions/download-artifact@v4
         with:
@@ -741,7 +761,8 @@ jobs:
       - name: Check coverage
         run: |
           shards=()
-          for dir in "$RUNNER_TEMP"/test262/*/ "$RUNNER_TEMP"/shell/*/; do
+          for dir in "$RUNNER_TEMP"/test262/*/ "$RUNNER_TEMP"/shell/*/ \
+            "$RUNNER_TEMP"/python/*/; do
             shards+=("-Dtest262-coverage=$dir")
           done
           "$ZIG" build test:zig:coverage -j4 "${shards[@]}" -Dzig-coverage="$RUNNER_TEMP/zig" \

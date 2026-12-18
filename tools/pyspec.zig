@@ -15,7 +15,11 @@
 //! outside the list fails or a listed case passes. `--update` rewrites the list and
 //! `tests/python/score.md`, the recorded score.
 //!
-//! pyspec ROOT [--update] [--only PREFIX] [--jobs N] [--shard K/N]
+//! `--kcov DIR` starts each worker under kcov, which writes its share's line coverage of `src`
+//! to `DIR/worker-K`, and merges them into `DIR/all`. kcov follows no exec, so the parent cannot
+//! trace its workers.
+//!
+//! pyspec ROOT [--update] [--only PREFIX] [--jobs N] [--shard K/N] [--kcov DIR]
 //! pyspec --worker ROOT LIST OUT
 //! pyspec --case ROOT ID
 const std = @import("std");
@@ -30,8 +34,10 @@ const max_len = std.math.maxInt(u32);
 const heap_bytes = 64 << 20;
 const mark_slots = 1 << 16;
 const case_fuel = 400_000_000;
-/// A worker that writes nothing for this many polls of 100 ms is hung.
+/// A worker that writes nothing for this many polls of 100 ms is hung: 30 s, or 300 s under
+/// kcov, which traces every line a case runs.
 const stall_ticks = 300;
+const stall_ticks_kcov = 3000;
 
 const Case = struct {
     id: Bytes,
@@ -377,9 +383,10 @@ const Share = struct {
     starts: u32 = 0,
     size: u64 = 0,
     stalled: u32 = 0,
+    limit: u32 = stall_ticks,
 };
 
-fn startWorker(io: std.Io, arena: Allocator, self_path: Bytes, root: Bytes, work: Bytes, s: *Share) !void {
+fn startWorker(io: std.Io, arena: Allocator, options: Options, work: Bytes, s: *Share) !void {
     assert(s.done < s.ids.len);
     var text: std.ArrayList(u8) = .empty;
     for (s.ids[s.done..]) |id| try text.print(arena, "{d}\n", .{id});
@@ -387,10 +394,43 @@ fn startWorker(io: std.Io, arena: Allocator, self_path: Bytes, root: Bytes, work
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = s.list, .data = text.items });
     s.out = try arena.print("{s}/out-{d}-{d}", .{ work, s.index, s.starts });
     s.starts += 1;
-    const child = try std.process.spawn(io, .{ .argv = &.{ self_path, "--worker", root, s.list, s.out }, .pgid = 0 });
+    var argv: std.ArrayList(Bytes) = .empty;
+    // kcov follows no exec, so each worker runs under its own kcov, which a restart extends.
+    if (options.kcov.len != 0) {
+        const src = try std.Io.Dir.cwd().realPathFileAlloc(io, "src", arena);
+        try argv.appendSlice(arena, &.{
+            "kcov",
+            try arena.print("--include-path={s}", .{src}),
+            "--exclude-pattern=.test.zig,test_host.zig",
+            try arena.print("{s}/worker-{d}", .{ options.kcov, s.index }),
+        });
+    }
+    try argv.appendSlice(arena, &.{ options.self, "--worker", options.root, s.list, s.out });
+    assert(argv.items.len >= 5);
+    // Its own process group, so a kill reaches the worker under kcov as well as kcov.
+    const child = try std.process.spawn(io, .{ .argv = argv.items, .pgid = 0 });
     s.pid = child.id.?;
+    assert(s.pid > 0);
     s.size = 0;
     s.stalled = 0;
+    s.limit = if (options.kcov.len != 0) stall_ticks_kcov else stall_ticks;
+}
+
+/// Merges the workers' kcov reports into `DIR/all`, which the coverage job merges again.
+fn mergeCoverage(io: std.Io, arena: Allocator, options: Options, jobs: u32) !void {
+    assert(options.kcov.len != 0);
+    var argv: std.ArrayList(Bytes) = .empty;
+    try argv.appendSlice(arena, &.{ "kcov", "--merge", try arena.print("{s}/all", .{options.kcov}) });
+    var k: u32 = 0;
+    while (k < jobs) : (k += 1) {
+        const dir = try arena.print("{s}/worker-{d}", .{ options.kcov, k });
+        std.Io.Dir.cwd().access(io, dir, .{}) catch continue;
+        try argv.append(arena, dir);
+    }
+    assert(argv.items.len >= 3);
+    if (argv.items.len == 3) return error.NoCoverage;
+    const result = try std.process.run(arena, io, .{ .argv = argv.items });
+    if (!result.term.success()) return error.CoverageMergeFailed;
 }
 
 /// Returns why a worker ended, or null while it runs and makes progress.
@@ -408,7 +448,7 @@ fn poll(io: std.Io, s: *Share) ?Bytes {
         return null;
     }
     s.stalled += 1;
-    if (s.stalled < stall_ticks) return null;
+    if (s.stalled < s.limit) return null;
     std.posix.kill(-s.pid, .KILL) catch {};
     _ = std.c.waitpid(s.pid, &status, 0);
     s.pid = 0;
@@ -434,7 +474,10 @@ fn collect(io: std.Io, arena: Allocator, s: *Share, results: []Result, reason: B
 }
 
 const Options = struct {
+    self: Bytes,
     root: Bytes,
+    /// The directory of each worker's kcov report, or empty to run workers directly.
+    kcov: Bytes = "",
     update: bool = false,
     only: Bytes = "",
     jobs: u32 = 2,
@@ -452,7 +495,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len >= 5 and std.mem.eql(u8, args[1], "--worker")) return worker(io, gpa, args[2], args[3], args[4]);
     if (args.len >= 4 and std.mem.eql(u8, args[1], "--case")) return showCase(io, gpa, arena, args[2], args[3]);
     if (args.len < 2) return error.Usage;
-    var options: Options = .{ .root = args[1] };
+    var options: Options = .{ .self = args[0], .root = args[1] };
     var i: usize = 2;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -464,6 +507,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, a, "--jobs") and i + 1 < args.len) {
             i += 1;
             options.jobs = try std.fmt.parseInt(u32, args[i], 10);
+        } else if (std.mem.eql(u8, a, "--kcov") and i + 1 < args.len) {
+            i += 1;
+            options.kcov = args[i];
         } else if (std.mem.eql(u8, a, "--shard") and i + 1 < args.len) {
             i += 1;
             const slash = std.mem.indexOfScalar(u8, args[i], '/') orelse return error.Usage;
@@ -472,10 +518,10 @@ pub fn main(init: std.process.Init) !void {
         } else return error.Usage;
     }
     if (options.jobs == 0 or options.shards == 0 or options.shard >= options.shards) return error.Usage;
-    try conform(io, arena, args[0], options);
+    try conform(io, arena, options);
 }
 
-fn conform(io: std.Io, arena: Allocator, self_path: Bytes, options: Options) !void {
+fn conform(io: std.Io, arena: Allocator, options: Options) !void {
     const cases = try loadCases(io, arena, options.root);
     const groups = try loadGroups(io, arena, options.root);
     var counted: std.ArrayList(u32) = .empty;
@@ -506,7 +552,7 @@ fn conform(io: std.Io, arena: Allocator, self_path: Bytes, options: Options) !vo
         var j = k;
         while (j < counted.items.len) : (j += jobs) try ids.append(arena, counted.items[j]);
         s.* = .{ .index = @intCast(k), .ids = ids.items };
-        if (s.ids.len > 0) try startWorker(io, arena, self_path, options.root, work, s);
+        if (s.ids.len > 0) try startWorker(io, arena, options, work, s);
     }
     var running: u32 = 0;
     for (shares) |s| running += @intFromBool(s.pid != 0);
@@ -516,10 +562,11 @@ fn conform(io: std.Io, arena: Allocator, self_path: Bytes, options: Options) !vo
             if (s.pid == 0) continue;
             const reason = poll(io, s) orelse continue;
             try collect(io, arena, s, results, reason);
-            if (s.done < s.ids.len) try startWorker(io, arena, self_path, options.root, work, s) else running -= 1;
+            if (s.done < s.ids.len) try startWorker(io, arena, options, work, s) else running -= 1;
         }
     }
     std.Io.Dir.cwd().deleteTree(io, work) catch {};
+    if (options.kcov.len != 0) try mergeCoverage(io, arena, options, jobs);
     try report(io, arena, cases, counted.items, results, options);
 }
 
