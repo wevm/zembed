@@ -221,16 +221,25 @@ jobs:
           export PATH="$(dirname "$ZIG"):$PATH"
           zig build ${{ matrix.group }} -j${{ matrix.jobs }} -Dwasm-opt="$WASM_OPT" --error-style minimal
 
-  # The Swift SDK on macOS: the xcframework from `zig build swift`, its tests and examples, the
-  # SDK suite with a Swift worker beside the TypeScript, Zig and Rust ones, and an iOS build.
+  # The Swift SDK on macOS in three parts: its tests and examples, the SDK suite with a Swift
+  # worker beside the TypeScript, Zig and Rust ones, and an iOS build. Each part builds Debug
+  # libraries for only the targets it runs. Release builds and checks the ReleaseSafe
+  # xcframework it ships.
   swift:
-    name: Swift
+    name: Swift (${{ matrix.part.name }})
     needs: [changes, core]
     if: needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
-      group: verify-swift-${{ github.event_name == 'push' && github.run_id || github.ref }}
+      group: verify-swift-${{ matrix.part.name }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
     runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - { name: tests, targets: macos-arm64 }
+          - { name: parity, targets: macos-arm64 }
+          - { name: iOS, targets: 'macos-x86_64,ios-arm64,ios-arm64-simulator' }
     timeout-minutes: 10
 
     steps:
@@ -240,65 +249,28 @@ jobs:
       - name: Install tools
         uses: ./.github/actions/tools
         with:
-          cache: swift
+          cache: swift-${{ matrix.part.name }}
 
       # The project cache holds the Debug libraries and realm images, which most pushes leave
       # unchanged. Each run saves under its own key and restores the newest earlier one.
       - name: Restore build caches
         uses: actions/cache/restore@v4
         with:
-          key: swift-build-${{ runner.os }}-${{ github.sha }}
+          key: swift-build-${{ matrix.part.name }}-${{ runner.os }}-${{ github.sha }}
           path: |
             .zig-cache
             bindings/swift/.build
             target
-          restore-keys: swift-build-${{ runner.os }}-
+          restore-keys: swift-build-${{ matrix.part.name }}-${{ runner.os }}-
 
-      - name: Cache Rust
-        uses: actions/cache@v4
-        with:
-          key: rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
-          path: |
-            ~/.rustup/toolchains
-            ~/.rustup/update-hashes
-
-      - name: Install Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Install pnpm
-        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
-        with:
-          package_json_file: bindings/ts/package.json
-
-      - name: Download modules
-        uses: actions/download-artifact@v4
-        with:
-          merge-multiple: true
-          path: ${{ runner.temp }}/core-wasm
-          pattern: core-wasm-*
-
-      # The SDK suite's TypeScript worker runs this package build on the downloaded modules.
-      - name: Build TypeScript
-        working-directory: bindings/ts
-        env:
-          ZEMBED_CORE_WASM: ${{ runner.temp }}/core-wasm
+      - name: Build libraries
+        if: matrix.part.name != 'parity'
         run: |
-          pnpm install --frozen-lockfile
-          pnpm build
-
-      # Debug libraries compile in a fraction of ReleaseSafe's time. Release builds and checks
-      # the ReleaseSafe xcframework it ships.
-      - name: Build workers
-        env:
-          ZEMBED_CORE_OPTIMIZE: Debug
-        run: |
-          export PATH="$(dirname "$ZIG"):$PATH"
-          zig build swift sdk-parity -j3 -Dswift-optimize=debug --error-style minimal
-          cargo build --locked --example parity
+          "$ZIG" build swift -j3 -Dswift-optimize=debug -Dswift-target=${{ matrix.part.targets }} \
+            --error-style minimal
 
       - name: Run tests
+        if: matrix.part.name == 'tests'
         working-directory: bindings/swift
         run: |
           swift build
@@ -309,22 +281,79 @@ jobs:
             .build/debug/$example > /dev/null
           done
 
+      - name: Cache Rust
+        if: matrix.part.name == 'parity'
+        uses: actions/cache@v4
+        with:
+          key: rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
+          path: |
+            ~/.rustup/toolchains
+            ~/.rustup/update-hashes
+
+      - name: Install Node
+        if: matrix.part.name == 'parity'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install pnpm
+        if: matrix.part.name == 'parity'
+        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        with:
+          package_json_file: bindings/ts/package.json
+
+      - name: Download modules
+        if: matrix.part.name == 'parity'
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: ${{ runner.temp }}/core-wasm
+          pattern: core-wasm-*
+
+      # The SDK suite's TypeScript worker runs this package build on the downloaded modules.
+      - name: Build TypeScript
+        if: matrix.part.name == 'parity'
+        working-directory: bindings/ts
+        env:
+          ZEMBED_CORE_WASM: ${{ runner.temp }}/core-wasm
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      # Cargo builds the Rust worker's Debug core while Zig builds the Swift library and the Zig
+      # worker, so the three compiles share the runner's cores.
+      - name: Build workers
+        if: matrix.part.name == 'parity'
+        env:
+          ZEMBED_CORE_OPTIMIZE: Debug
+        run: |
+          export PATH="$(dirname "$ZIG"):$PATH"
+          cargo build --locked --example parity &
+          cargo=$!
+          zig build swift sdk-parity -j3 -Dswift-optimize=debug -Dswift-target=macos-arm64 \
+            --error-style minimal
+          wait "$cargo"
+          swift build --package-path bindings/swift --product Parity
+
       - name: Compare SDKs
+        if: matrix.part.name == 'parity'
         env:
           ZEMBED_SWIFT_PARITY: bindings/swift/.build/debug/Parity
         run: node tests/sdk/parity.ts
 
       - name: Build for iOS
+        if: matrix.part.name == 'iOS'
         working-directory: bindings/swift
         run: xcodebuild build -quiet -scheme Zembed -destination 'generic/platform=iOS Simulator'
 
-      # Old entries stay in the restored caches, so a cache past 4 GB starts over.
+      # Old entries stay in the restored caches, so a cache past 2 GB starts over.
       - name: Trim build caches
         if: github.event_name != 'workflow_dispatch'
         run: |
+          mkdir -p bindings/swift/.build target
           du -sh .zig-cache bindings/swift/.build target
           kib=$(du -sk .zig-cache bindings/swift/.build target | awk '{ n += $1 } END { print n }')
-          if (( kib > 4194304 )); then
+          if (( kib > 2097152 )); then
             rm -rf .zig-cache bindings/swift/.build target
             mkdir .zig-cache
           fi
@@ -333,7 +362,7 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         uses: actions/cache/save@v4
         with:
-          key: swift-build-${{ runner.os }}-${{ github.sha }}
+          key: swift-build-${{ matrix.part.name }}-${{ runner.os }}-${{ github.sha }}
           path: |
             .zig-cache
             bindings/swift/.build

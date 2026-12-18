@@ -239,7 +239,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: swift-library-${{ matrix.target }}
-          path: out/swift
+          path: out/swift/${{ matrix.target }}
           retention-days: 1
 
   # The xcframework from those libraries, which the Cell example links and runs before the
@@ -262,12 +262,14 @@ jobs:
       - name: Download libraries
         uses: actions/download-artifact@v4
         with:
-          merge-multiple: true
           path: ${{ runner.temp }}/swift
           pattern: swift-library-*
 
       - name: Pack xcframework
         run: |
+          for dir in "$RUNNER_TEMP"/swift/swift-library-*; do
+            mv "$dir" "$RUNNER_TEMP/swift/${dir##*/swift-library-}"
+          done
           "$ZIG" build swift -Dswift-libs="$RUNNER_TEMP/swift" --error-style minimal
           ditto -c -k --sequesterRsrc --keepParent zig-out/swift/Zembed.xcframework \
             Zembed.xcframework.zip
