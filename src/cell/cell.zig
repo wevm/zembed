@@ -519,6 +519,7 @@ pub const Cell = struct {
     session: bool = false,
     fuel: u64,
     tree: ?*Tree = null,
+    /// Heap bytes above the frozen image that the tree charges this cell.
     held: u64 = 0,
     /// A fresh run from `openIsolated`, which may share the trusted setup within a Wasm instance.
     isolated: bool = false,
@@ -536,7 +537,9 @@ pub const Cell = struct {
     pub const Limit = enum(u8) { none, fuel, memory };
 
     /// Each suspended caller lends fuel to its children. All live heaps count against
-    /// every enclosing ceiling. A worker owns a reference until its last cell closes.
+    /// every enclosing ceiling, except their frozen image, which every cell shares: Linux
+    /// maps it unwritten and other targets read it from the template. A worker owns a
+    /// reference until its last cell closes.
     pub const Tree = struct {
         references: std.atomic.Value(u32) = .init(1),
         parent: ?*Tree = null,
@@ -611,8 +614,17 @@ pub const Cell = struct {
         if (cell.run.phase != .waiting) return error.UnknownCall;
         const tree = try Tree.create(cell.memory.len, cell.left(), cell.limits.image);
         cell.tree = tree;
-        cell.held = tree.resize(0, cell.vm.heap.top +| js.heap.reserve);
+        cell.held = tree.resize(0, cell.used());
         return tree;
+    }
+
+    // The bytes the tree charges a stopped cell: its private heap and the collector's
+    // emergency reserve, without the frozen image below `frozen`.
+    fn used(cell: *const Cell) u64 {
+        const heap = &cell.vm.heap;
+        assert(heap.frozen <= heap.top);
+        assert(heap.top <= cell.memory.len);
+        return heap.top - heap.frozen +| js.heap.reserve;
     }
 
     /// Rejoin a waiting child to its private, unpublished tree. Its loan already came out
@@ -627,7 +639,7 @@ pub const Cell = struct {
         tree.root = parent.root;
         tree.depth = parent.depth + 1;
         cell.tree = tree;
-        const required = cell.vm.heap.top +| js.heap.reserve;
+        const required = cell.used();
         cell.held = tree.resize(0, required);
         if (cell.held != required) return error.InvalidSnapshot;
     }
@@ -646,24 +658,26 @@ pub const Cell = struct {
         parent.lock();
         tree.fuel = @min(fuel, parent.fuel / 2);
         parent.fuel -= tree.fuel;
-        const size = tree.resize(0, memory);
+        const lent = tree.resize(0, memory);
         parent.unlock();
         errdefer {
             parent.lock();
-            _ = tree.resize(size, 0);
+            _ = tree.resize(lent, 0);
             parent.unlock();
         }
         if (tree.fuel == 0) return error.NoFuel;
-        if (size < 2 << 20) return error.OutOfMemory;
-        var cell = try openIsolated(size, tree.fuel, tree.image);
-        cell.tree = tree;
-        cell.held = size;
+        var cell = try openIsolated(memory, tree.fuel, tree.image);
+        errdefer cell.close();
+        // The restored realm must fit what the enclosing ceilings lent, frozen image aside.
+        if (lent < cell.used()) return error.OutOfMemory;
+        cell.held = lent;
         // Wasm starts the cell synchronously. Native workers can interleave here.
         if (!is_wasm) {
             parent.lock();
-            cell.held = tree.resize(size, cell.vm.heap.top +| js.heap.reserve);
+            cell.held = tree.resize(lent, cell.used());
             parent.unlock();
         }
+        cell.tree = tree;
         return cell;
     }
 
@@ -682,14 +696,15 @@ pub const Cell = struct {
     fn enter(cell: *Cell) u64 {
         const tree = cell.tree orelse return 0;
         tree.acquireSlice();
+        const heap = &cell.vm.heap;
         tree.lock();
-        cell.held = tree.resize(cell.held, cell.memory.len);
+        cell.held = tree.resize(cell.held, cell.memory.len - heap.frozen);
         const fuel = tree.fuel;
         tree.fuel = 0;
         tree.unlock();
-        const heap = &cell.vm.heap;
-        heap.bytes = cell.memory[0..@intCast(cell.held)];
-        heap.limit = @intCast(cell.held - js.heap.reserve);
+        const end = heap.frozen + cell.held;
+        heap.bytes = cell.memory[0..@intCast(end)];
+        heap.limit = @intCast(end - js.heap.reserve);
         assert(heap.top <= heap.limit);
         cell.vm.fuel = fuel;
         cell.vm.fuel_overdraft = 0;
@@ -703,7 +718,7 @@ pub const Cell = struct {
         heap.bytes = cell.memory;
         heap.limit = @intCast(cell.memory.len - js.heap.reserve);
         tree.lock();
-        cell.held = tree.resize(cell.held, heap.top +| js.heap.reserve);
+        cell.held = tree.resize(cell.held, cell.used());
         tree.fuel += @min(lent, cell.left());
         tree.unlock();
         tree.releaseSlice();

@@ -59,6 +59,12 @@ final class Recorder: @unchecked Sendable {
   #expect(try await sandbox.js.exec("1 + 1").value == 2)
 }
 
+@Test func aGuestReadsANestedRunsValueOnTheLinkedImage() async throws {
+  // A nested realm shares its parent's frozen image, so even Node with Intl fits it.
+  let sandbox = try await Sandbox.create()
+  #expect(try await sandbox.js.exec("return (await tools.js.exec('2*21')).value").value == 42)
+}
+
 @Test func anActionReadsFilesThroughItsInvocationView() async throws {
   let sandbox = try await Sandbox.create(
     Create(

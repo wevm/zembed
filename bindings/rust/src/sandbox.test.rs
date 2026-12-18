@@ -891,6 +891,9 @@ fn libraries_match_the_linked_image() -> Result<(), Box<dyn std::error::Error>> 
         let output = wait(node.js.exec("text(typeof require + typeof fetch)"))?.output;
         assert_eq!(output, [Output::Text("functionfunction".into())]);
     }
+    // A nested realm shares its parent's frozen image, so even Node with Intl fits it.
+    let nested = wait(esnext.js.exec("return (await tools.js.exec('2*21')).value"))?;
+    assert_eq!(nested.value, Some(json!(42)));
     Ok(())
 }
 

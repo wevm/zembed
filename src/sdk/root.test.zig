@@ -1945,8 +1945,7 @@ test "exec: each run starts with fresh globals and fires timers" {
     const source = "text([typeof x, Date.now() > 1.7e12, performance.now() < 1e4]); globalThis.x = 1";
     for (0..2) |_| try host.expectRun(box.js, source, "[\"undefined\",true,true]");
     // A fresh run and its nested run fire timers. The run ends once no promise remains pending,
-    // so the 60 s timer never prints, however slow the host runs, as under kcov. A parent and a
-    // child Intl realm exceed their 64 MiB tree.
+    // so the 60 s timer never prints, however slow the host runs, as under kcov.
     const timers =
         \\setTimeout(() => text('late'), 60_000)
         \\await new Promise((resolve) => setTimeout(resolve, 1))
@@ -1954,7 +1953,7 @@ test "exec: each run starts with fresh globals and fires timers" {
         \\  "await new Promise((resolve) => setTimeout(resolve, 1)); text('nested')")
         \\text('fired:' + (child.output[0]?.text ?? child.limit))
     ;
-    try host.expectRun(box.js, timers, if (config.intl) "fired:memoryBytes" else "fired:nested");
+    try host.expectRun(box.js, timers, "fired:nested");
     var diag = sdk.Diagnostics.init(gpa);
     defer diag.deinit();
     try expectExecError(error.Denied, box.js.exec(
@@ -2015,10 +2014,9 @@ test "exec: every run reads the sandbox clock and random sources" {
     var turn = try session.exec(source, .{});
     defer turn.deinit();
     try host.expectOnly(turn, want);
-    // A parent and a child Intl realm exceed the 64 MiB tree that they share.
     const nested = "const child = await tools.js.exec(" ++
         "'text([Date.now(), Math.random()])'); text(child.output[0]?.text ?? child.limit)";
-    try host.expectRun(box.js, nested, if (config.intl) "memoryBytes" else "[111,0.25]");
+    try host.expectRun(box.js, nested, "[111,0.25]");
     // Without a number source, bytes 1..8 split as little-endian 0x04030201 >> 5 and
     // 0x08070605 >> 6, over 2^53.
     var drawn = try Sandbox.create(gpa, io, .{ .random = .{ .bytes = fixed.counting } });
@@ -2118,8 +2116,6 @@ test "exec: stops at the cumulative action limit before dispatching a partial ba
 }
 
 test "exec: runs nested guests through the guest wire and validates their options" {
-    // A parent and a child Intl realm exceed the 64 MiB tree that they share.
-    if (config.intl) return error.SkipZigTest;
     var counter: host.Counter = .{};
     var box = try Sandbox.create(gpa, io, .{
         .files = &.{.{ .path = "/work/a", .data = "ok" }},
@@ -2135,6 +2131,9 @@ test "exec: runs nested guests through the guest wire and validates their option
     const source = "globalThis.outer = 1; text(JSON.stringify(await tools.js.exec(" ++
         "\"" ++ child ++ "\")))";
     try host.expectRun(box.js, source, receipt);
+    // Parent and child share the frozen image, so a nested Intl realm fits the 64 MiB tree.
+    const value = "text(JSON.stringify(await tools.js.exec('2*21')))";
+    try host.expectRun(box.js, value, "{\"status\":\"ok\",\"output\":[],\"logs\":[],\"stored\":{},\"value\":42}");
     const denied = "{\"status\":\"denied\",\"tool\":\"fs.readText\",\"output\":[{\"type\":" ++
         "\"text\",\"text\":\"undefined\"}],\"logs\":[],\"stored\":{}}";
     const narrow = "text(JSON.stringify(await tools.js.exec(\"" ++ child ++ "\", {tools: ['js']})))";
@@ -2142,7 +2141,8 @@ test "exec: runs nested guests through the guest wire and validates their option
     const limited = "text(JSON.stringify(await tools.js.exec('for(;;){}', {limits: {fuel: 1}})))";
     try host.expectRun(box.js, limited, "{\"status\":\"limited\",\"limit\":\"fuel\",\"output\":[],\"logs\":[],\"stored\":{}}");
     const memory = "text((await tools.js.exec('text(1)', {limits: {memoryBytes: 2097152}})).status)";
-    try host.expectRun(box.js, memory, "ok");
+    // A child's own heap holds its whole image, and the Intl realm alone exceeds 2 MiB.
+    try host.expectRun(box.js, memory, if (config.intl) "limited" else "ok");
     const failed = "text(JSON.stringify(await tools.js.exec('throw 1')))";
     try host.expectRun(box.js, failed, "{\"status\":\"failed\",\"error\":{\"message\":\"1\"},\"output\":[],\"logs\":[],\"stored\":{}}");
     var diag = sdk.Diagnostics.init(gpa);
@@ -2207,8 +2207,8 @@ test "exec: charges every nested action level, including calls back into JavaScr
     try expectEqualStrings("\"Failed\"", (try box.invoke(.{ .name = "bridge.enter", .input = failed })).value);
     // Each level of guest and handler takes one level of depth.
     const deep = "text(await tools.bridge.enter('text(await tools.bridge.enter(\\'text(7)\\'))'))";
-    // Three Intl realms exceed the 64 MiB tree that they share.
-    try host.expectRun(box.js, deep, if (config.intl) "memory_bytes" else "7");
+    // Three realms share their frozen image, so three Intl realms fit the 64 MiB tree.
+    try host.expectRun(box.js, deep, "7");
 }
 
 test "exec: bounds output across reports and keeps messages out of the result" {
@@ -2310,8 +2310,7 @@ test "exec: returns a top-level return's value, or else the last expression's" {
     }));
     try expectEqual(sdk.Limit.output_bytes, diag.limit.?);
     try expectEqual(15, diag.output.len);
-    // A nested run's value reaches its parent as JSON. Two Intl realms exceed the shared tree.
-    if (config.intl) return;
+    // A nested run's value reaches its parent as JSON.
     try host.expectRun(box.js, "const c = await tools.js.exec('[6 * 7]'); text(c.value[0])", "42");
 }
 
@@ -2655,7 +2654,6 @@ test "py.command: exec raises ModuleNotFoundError and a declined call runs the s
 }
 
 test "checkpoint: preserve child realms, sibling reply order and the parent wait" {
-    if (config.intl) return error.SkipZigTest;
     var box = try Sandbox.create(gpa, io, .{});
     defer box.deinit();
     const source =
@@ -4062,12 +4060,9 @@ test "operation ids: the run's id, then each enclosing call number, stable acros
         \\await tools.ops.nest()
     , .{ .id = "turn-7" });
     defer run.deinit();
-    // A Node or Intl child realm exceeds the parent's 64 MiB tree and never calls.
-    const big = config.node or config.intl;
-    try expectEqual(@as(u32, if (big) 4 else 5), ops.count.load(.monotonic));
-    for ([_][]const u8{ "turn-7/1", "turn-7/3", "turn-7/3/1", "turn-7/3/2" }) |id|
+    try expectEqual(5, ops.count.load(.monotonic));
+    for ([_][]const u8{ "turn-7/1", "turn-7/2/1", "turn-7/3", "turn-7/3/1", "turn-7/3/2" }) |id|
         try expect(ops.has(id));
-    try expect(big or ops.has("turn-7/2/1"));
     // Manual pending calls: a root call and a child's call keep their lineage after a restore.
     const source =
         \\await Promise.all([tools.inspect('root'), tools.js.exec("return await tools.inspect('A')")])
