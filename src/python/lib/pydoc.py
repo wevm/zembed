@@ -37,9 +37,9 @@ _hidden = {'__author__', '__builtins__', '__cached__', '__credits__', '__date__'
            '__path__', '__qualname__', '__slots__', '__version__', '__static_attributes__',
            '__firstlineno__', '__annotate_func__', '__annotations_cache__'}
 
-# The help texts and the builtins' docstrings come from CPython 3.14, so the help utility and
-# its links name that version, whatever `sys.version_info` reports.
-_docs_version = '3.14'
+# The help texts and the builtins' docstrings come from CPython 3.15, the version
+# `sys.version_info` reports, so the help utility and its links name it.
+_docs_version = '3.15'
 
 # The marker of a parameter without a default.
 _empty = object()

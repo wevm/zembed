@@ -1,9 +1,9 @@
 """Write `src/python/docs.bin`, the docstrings and text signatures of the builtins, from
-CPython 3.14.
+CPython 3.15.
 
 Run it from the repository root with the oracle interpreter:
 
-    ~/.local/bin/python3.14 tools/gen_docs.py
+    ~/.local/bin/python3.15 tools/gen_docs.py
 
 The script reads each class and function of the `builtins` module, and the classes of
 `None`, `NotImplemented` and `...`. A class contributes a
@@ -20,7 +20,7 @@ import builtins
 import sys
 import zlib
 
-assert sys.version_info[:2] == (3, 14), "run with the CPython 3.14 oracle"
+assert sys.version_info[:2] == (3, 15), "run with the CPython 3.15 oracle"
 
 MEMBER_TYPES = {
     "method_descriptor", "wrapper_descriptor", "classmethod_descriptor",
