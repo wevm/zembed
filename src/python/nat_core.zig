@@ -814,6 +814,8 @@ fn eval(vm: *Vm, a: Args) Err!Value {
 
 /// `PyCF_ONLY_AST`: return the tree, not code.
 const only_ast: i64 = 0x400;
+/// `PyCF_ALLOW_TOP_LEVEL_AWAIT`.
+const top_level_await: i64 = 0x2000;
 
 fn compile(vm: *Vm, a: Args) Err!Value {
     try natives.keywords(vm, a, "compile", &.{ "source", "filename", "mode", "flags", "dont_inherit", "optimize", "_feature_version", "module" });
@@ -844,7 +846,7 @@ fn compile(vm: *Vm, a: Args) Err!Value {
     };
     if (std.mem.indexOfScalar(u8, source, 0) != null) return vm.raiseMsg(.SyntaxError, "source code string cannot contain null bytes");
     const trimmed = if (m == .eval) std.mem.trimStart(u8, source, " \t") else source;
-    return .ref(try imports.compileMode(vm, trimmed, fname, m));
+    return .ref(try imports.compileMode(vm, trimmed, fname, m, flags & top_level_await != 0));
 }
 
 /// Tail-calls the prelude's `_ast_compile` with the arguments of `compile`.

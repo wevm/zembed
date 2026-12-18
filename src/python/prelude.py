@@ -5502,7 +5502,9 @@ class Template:
 
     __slots__ = ("strings", "interpolations")
 
-    def __new__(cls, *args):
+    def __new__(cls, *args, **kwargs):
+        if kwargs:
+            raise TypeError("Template.__new__ only accepts *args arguments")
         strings = []
         interpolations = []
         last_str = False

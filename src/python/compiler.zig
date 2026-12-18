@@ -57,12 +57,19 @@ pub const Unit = struct {
 
 pub const Error = error{ SyntaxError, IndentationError, OutOfMemory };
 
-pub const Failure = struct { message: []const u8 = "", line: u32 = 0, indentation: bool = false };
+pub const Failure = struct {
+    message: []const u8 = "",
+    line: u32 = 0,
+    indentation: bool = false,
+    /// An input: the module may await at its top level, as `PyCF_ALLOW_TOP_LEVEL_AWAIT` allows.
+    top_await: bool = false,
+};
 
 /// Parses and compiles `source` as a module. On a syntax error `failure` holds the message.
 pub fn compileModule(gpa: Allocator, source: []const u8, failure: *Failure) Error!*Unit {
     try checkEncoding(gpa, source, failure);
-    var p = parser_mod.Parser.init(gpa, source) catch |err| return fromParser(err, null, failure);
+    var p = parser_mod.Parser.init(gpa, source);
+    p.begin() catch |err| return fromParser(err, &p, failure);
     const tree = p.module() catch |err| return fromParser(err, &p, failure);
     return compileTree(gpa, tree, failure);
 }
@@ -71,7 +78,8 @@ pub fn compileModule(gpa: Allocator, source: []const u8, failure: *Failure) Erro
 /// its value to `sys.displayhook`, as an interactive prompt does.
 pub fn compileInteractive(gpa: Allocator, source: []const u8, failure: *Failure) Error!*Unit {
     try checkEncoding(gpa, source, failure);
-    var p = parser_mod.Parser.init(gpa, source) catch |err| return fromParser(err, null, failure);
+    var p = parser_mod.Parser.init(gpa, source);
+    p.begin() catch |err| return fromParser(err, &p, failure);
     const tree = p.module() catch |err| return fromParser(err, &p, failure);
     singleStatement(&p, tree.body) catch |err| return fromParser(err, &p, failure);
     try displayHooks(gpa, tree);
@@ -121,9 +129,22 @@ fn lineOffset(source: []const u8, line: u32) u32 {
     return i;
 }
 
-/// Passes the value of each top-level expression statement to `sys.displayhook`.
+/// Passes the value of each expression statement outside a function or class body to
+/// `sys.displayhook`, as CPython's interactive mode compiles it, compound bodies included.
 fn displayHooks(gpa: Allocator, tree: ast.Module) Error!void {
-    for (tree.body) |s| switch (s.kind) {
+    var work: std.ArrayList([]*Stmt) = .empty;
+    try work.append(gpa, tree.body);
+    assert(work.items.len == 1);
+    while (work.pop()) |body| for (body) |s| switch (s.kind) {
+        .@"if" => |x| try work.appendSlice(gpa, &.{ x.body, x.else_body }),
+        .@"while" => |x| try work.appendSlice(gpa, &.{ x.body, x.else_body }),
+        .@"for" => |x| try work.appendSlice(gpa, &.{ x.body, x.else_body }),
+        .with => |x| try work.append(gpa, x.body),
+        .@"try" => |x| {
+            try work.appendSlice(gpa, &.{ x.body, x.else_body, x.final });
+            for (x.handlers) |h| try work.append(gpa, h.body);
+        },
+        .match => |x| for (x.cases) |case| try work.append(gpa, case.body),
         .expr => |e| {
             const import = try newExpr(gpa, e.line, .{ .name = "__import__" });
             const sys = try newExpr(gpa, e.line, .{ .constant = .{ .str = "sys" } });
@@ -142,7 +163,8 @@ pub const AstMode = enum { exec, eval, single, func_type };
 /// lowers. An eval source keeps its leading spaces, which CPython's parser refuses.
 pub fn parseForAst(gpa: Allocator, source: []const u8, mode: AstMode, failure: *Failure) Error!astencode.Root {
     try checkEncoding(gpa, source, failure);
-    var p = parser_mod.Parser.init(gpa, source) catch |err| return fromParser(err, null, failure);
+    var p = parser_mod.Parser.init(gpa, source);
+    p.begin() catch |err| return fromParser(err, &p, failure);
     p.ast_mode = true;
     return parseRoot(&p, mode) catch |err| return fromParser(err, &p, failure);
 }
@@ -233,7 +255,8 @@ fn lowerTemplate(gpa: Allocator, e: *const Expr, parts: []const ast.FString) Err
 /// Compiles an expression for `eval`.
 pub fn compileEval(gpa: Allocator, source: []const u8, failure: *Failure) Error!*Unit {
     try checkEncoding(gpa, source, failure);
-    var p = parser_mod.Parser.init(gpa, source) catch |err| return fromParser(err, null, failure);
+    var p = parser_mod.Parser.init(gpa, source);
+    p.begin() catch |err| return fromParser(err, &p, failure);
     while (p.tok.kind == .newline or p.tok.kind == .indent) {
         p.tok = p.lex.next() catch |err| return fromParser(err, &p, failure);
     }
@@ -353,6 +376,20 @@ const Compiler = struct {
     in_class_name: []const u8 = "",
     /// The expression nesting being compiled, bounded by `ast.max_nest`.
     nest: u32 = 0,
+
+    /// Whether `await`, `async for` and `async with` may appear here: in an async function, or
+    /// at the top level of a module compiled with `PyCF_ALLOW_TOP_LEVEL_AWAIT`.
+    fn awaitAllowed(c: *const Compiler) bool {
+        if (c.unit.flags & (code.flags.coroutine | code.flags.async_generator) != 0) return true;
+        return c.scope.kind == .module and c.failure.top_await;
+    }
+
+    /// Refuses an `async for` or `async with` where `awaitAllowed` fails, as CPython does.
+    fn asyncStmt(c: *Compiler, what: []const u8, line: u32) Error!void {
+        assert(what.len > 0);
+        if (c.awaitAllowed()) return;
+        return c.fail(if (std.mem.eql(u8, what, "for")) "'async for' outside async function" else "'async with' outside async function", line);
+    }
 
     fn fail(c: *Compiler, text: []const u8, line: u32) Error {
         if (c.failure.message.len == 0) c.failure.* = .{ .message = text, .line = line };
@@ -835,8 +872,14 @@ const Compiler = struct {
             .@"continue" => try c.continueStmt(s.line),
             .@"if" => |i| try c.ifStmt(i.cond, i.body, i.else_body),
             .@"while" => |w| try c.whileStmt(w.cond, w.body, w.else_body),
-            .@"for" => |f| try c.forStmt(f),
-            .with => |w| try c.withStmt(w.items, w.body, w.is_async, 0),
+            .@"for" => |f| {
+                if (f.is_async) try c.asyncStmt("for", s.line);
+                try c.forStmt(f);
+            },
+            .with => |w| {
+                if (w.is_async) try c.asyncStmt("with", s.line);
+                try c.withStmt(w.items, w.body, w.is_async, 0);
+            },
             .raise => |r| {
                 var n: u32 = 0;
                 if (r.exc) |e| {
@@ -1931,8 +1974,10 @@ const Compiler = struct {
                 c.depth -= 1;
             },
             .await => |v| {
-                if (c.unit.flags & (code.flags.coroutine | code.flags.async_generator) == 0 and c.scope.kind != .module)
-                    return c.fail("'await' outside async function", e.line);
+                if (!c.awaitAllowed()) {
+                    const outside = c.scope.kind == .module or c.scope.kind == .class;
+                    return c.fail(if (outside) "'await' outside function" else "'await' outside async function", e.line);
+                }
                 try c.expr(v);
                 try c.awaitTop();
             },
@@ -2191,8 +2236,8 @@ const Compiler = struct {
         // An awaiting list, set or dict comprehension needs an async function, another
         // comprehension, or top-level await around it, as CPython's compiler requires.
         const enclosing_async = c.unit.flags & (code.flags.coroutine | code.flags.async_generator) != 0;
-        if (scope.coroutine and !is_gen and !enclosing_async and
-            c.scope.kind != .comprehension and c.scope.kind != .module)
+        if (scope.coroutine and !is_gen and !enclosing_async and c.scope.kind != .comprehension and
+            !(c.scope.kind == .module and c.failure.top_await))
             return c.fail("asynchronous comprehension outside of an asynchronous function", e.line);
         if (is_gen) unit.flags |= if (scope.coroutine) code.flags.async_generator else code.flags.generator;
         if (!is_gen and scope.coroutine) unit.flags |= code.flags.coroutine;

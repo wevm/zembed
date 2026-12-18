@@ -80,7 +80,7 @@ pub const Lexer = struct {
         if (l.at_line_start and l.depth == 0) {
             if (try l.indentation()) |t| return t;
         }
-        l.skipSpace();
+        try l.skipSpace();
         if (l.pos >= l.src.len) return l.finish();
         const c = l.src[l.pos];
         if (c == '\n' or c == '\r') {
@@ -121,7 +121,7 @@ pub const Lexer = struct {
         return l.token(.end, l.pos);
     }
 
-    fn skipSpace(l: *Lexer) void {
+    fn skipSpace(l: *Lexer) Error!void {
         while (l.pos < l.src.len) {
             const c = l.src[l.pos];
             if (c == ' ' or c == '\t' or c == '\x0c') {
@@ -133,6 +133,11 @@ pub const Lexer = struct {
                 l.newlineChars();
                 l.line += 1;
                 l.line_start = l.pos;
+                // A continuation must continue into more source, as CPython's tokenizer requires.
+                if (l.pos >= l.src.len) return l.fail("unexpected EOF while parsing");
+            } else if (c == '\\' and l.pos + 1 == l.src.len) {
+                // A source ends in a newline, so a final backslash continues past the end.
+                return l.fail("unexpected EOF while parsing");
             } else break;
         }
     }
@@ -211,7 +216,33 @@ pub const Lexer = struct {
         const word = l.src[start..l.pos];
         const q = l.peekByte(0);
         if ((q == '"' or q == '\'') and word.len <= 3 and isPrefix(word)) return l.string(start);
+        if (q == '"' or q == '\'') if (incompatible(word)) |message| return l.fail(message);
         return l.token(.name, start);
+    }
+
+    /// The error for prefix letters that cannot combine before a quote, as CPython's
+    /// `maybe_raise_syntax_error_for_string_prefixes` names the first such pair.
+    fn incompatible(word: []const u8) ?[]const u8 {
+        if (word.len < 2 or word.len > 5) return null;
+        var seen: [26]bool = @splat(false);
+        for (word) |c| {
+            const lower = std.ascii.toLower(c);
+            if (std.mem.indexOfScalar(u8, "rbfut", lower) == null) return null;
+            if (seen[lower - 'a']) return null;
+            seen[lower - 'a'] = true;
+        }
+        const pairs = [_][2]u8{ .{ 'u', 'b' }, .{ 'u', 'r' }, .{ 'u', 'f' }, .{ 'u', 't' }, .{ 'b', 'f' }, .{ 'b', 't' }, .{ 'f', 't' } };
+        const messages = [_][]const u8{
+            "'u' and 'b' prefixes are incompatible", "'u' and 'r' prefixes are incompatible",
+            "'u' and 'f' prefixes are incompatible", "'u' and 't' prefixes are incompatible",
+            "'b' and 'f' prefixes are incompatible", "'b' and 't' prefixes are incompatible",
+            "'f' and 't' prefixes are incompatible",
+        };
+        for (pairs, messages) |pair, message| {
+            if (seen[pair[0] - 'a'] and seen[pair[1] - 'a']) return message;
+        }
+        assert(word.len >= 2);
+        return null;
     }
 
     fn isPrefix(word: []const u8) bool {
@@ -238,10 +269,10 @@ pub const Lexer = struct {
     fn string(l: *Lexer, start: u32) Error!Token {
         const prefix = l.src[start..l.pos];
         var raw = false;
-        var fmt = false;
+        var kind: u8 = 0;
         for (prefix) |c| switch (std.ascii.toLower(c)) {
             'r' => raw = true,
-            'f', 't' => fmt = true,
+            'f', 't' => kind = std.ascii.toLower(c),
             else => {},
         };
         const q = l.src[l.pos];
@@ -249,7 +280,7 @@ pub const Lexer = struct {
         const line = l.line;
         const col = start - l.line_start;
         l.pos += if (triple) 3 else 1;
-        try l.stringBody(q, triple, raw, fmt);
+        try l.stringBody(q, triple, raw, kind);
         // A string that spans lines starts where its prefix does, as CPython's token does.
         var t = l.token(.string, start);
         t.line = line;
@@ -259,7 +290,10 @@ pub const Lexer = struct {
         return t;
     }
 
-    fn stringBody(l: *Lexer, q: u8, triple: bool, raw: bool, fmt: bool) Error!void {
+    /// Scans a string body to its closing quotes. `kind` is the `f` or `t` of a formatted
+    /// string, or 0.
+    fn stringBody(l: *Lexer, q: u8, triple: bool, raw: bool, kind: u8) Error!void {
+        const fmt = kind != 0;
         var braces: u32 = 0;
         // Brackets open in the outermost field's expression, and whether its spec began.
         var brackets: u32 = 0;
@@ -280,8 +314,19 @@ pub const Lexer = struct {
                 // A string nested in a replacement field.
                 const inner_triple = l.peekByte(1) == c and l.peekByte(2) == c;
                 l.pos += if (inner_triple) 3 else 1;
-                try l.stringBody(c, inner_triple, false, false);
+                l.stringBody(c, inner_triple, false, 0) catch |err| {
+                    // An unterminated string that opens with the outer quotes means the field
+                    // lacks its `}`, as CPython's tokenizer reports.
+                    if (c == q and inner_triple == triple and std.mem.startsWith(u8, l.message, "unterminated")) {
+                        l.message = if (kind == 't') "t-string: expecting '}'" else "f-string: expecting '}'";
+                    }
+                    return err;
+                };
                 continue;
+            }
+            if (braces > 0 and !spec and c == '\\' and l.peekByte(1) != '\n' and l.peekByte(1) != '\r') {
+                // A backslash in a field's expression continues a line or fails, as in code.
+                return l.fail("unexpected character after line continuation character");
             }
             if (c == q and braces == 0) {
                 if (!triple) {
@@ -369,10 +414,21 @@ pub const Lexer = struct {
         }
         const j = l.peekByte(0);
         if (j == 'j' or j == 'J') l.pos += 1;
-        if (isNameChar(l.peekByte(0))) {
+        if (isNameChar(l.peekByte(0)) and !l.keywordFollows()) {
             return l.fail("invalid decimal literal");
         }
         return l.token(.number, start);
+    }
+
+    /// Whether a keyword that valid code may place after a number starts at the cursor, as
+    /// in `1if x else 0`. CPython's `verify_end_of_number` accepts these with a warning.
+    fn keywordFollows(l: *const Lexer) bool {
+        assert(l.pos < l.src.len);
+        const rest = l.src[l.pos..];
+        const words = [_][]const u8{ "and", "else", "for", "if", "in", "is", "or", "not" };
+        for (words) |w| if (std.mem.startsWith(u8, rest, w)) return true;
+        assert(rest.len > 0);
+        return false;
     }
 
     fn digits(l: *Lexer) void {

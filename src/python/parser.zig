@@ -52,10 +52,16 @@ pub const Parser = struct {
     /// A node's start: the line and column of its first token.
     pub const Pos = struct { line: u32, col: u32 };
 
-    pub fn init(gpa: Allocator, src: []const u8) Error!Parser {
-        var p: Parser = .{ .gpa = gpa, .lex = .init(src), .tok = undefined };
+    /// A parser of `src`, which `begin` readies by reading the first token.
+    pub fn init(gpa: Allocator, src: []const u8) Parser {
+        return .{ .gpa = gpa, .lex = .init(src), .tok = .{ .kind = .end, .text = "", .line = 1, .col = 0 } };
+    }
+
+    /// Reads the first token. A failure keeps the lexer's message for `message`.
+    pub fn begin(p: *Parser) Error!void {
+        assert(p.lex.pos == 0);
         p.tok = try p.lex.next();
-        return p;
+        assert(p.tok.line >= 1);
     }
 
     pub fn message(p: *const Parser) []const u8 {
@@ -180,7 +186,10 @@ pub const Parser = struct {
                 _ = try p.advance();
                 continue;
             }
-            if (p.tok.kind == .indent) return p.fail("unexpected indent");
+            if (p.tok.kind == .indent) {
+                p.fail("unexpected indent") catch {};
+                return error.IndentationError;
+            }
             try p.statement(&body);
         }
         return .{ .body = body.items };
@@ -1419,7 +1428,7 @@ pub const Parser = struct {
                 joined = true;
                 try p.fstring(lit, t, &parts, &pending);
             } else {
-                strings.decode(p.gpa, lit, &pending.text) catch |err| return p.literalError(err, t.line);
+                strings.decode(p.gpa, lit, &pending.text) catch |err| return p.literalError(err, t.line, lit.body);
                 pending.mark(at(t), .{ .line = t.end_line, .col = t.end_col });
             }
         }
@@ -1449,10 +1458,14 @@ pub const Parser = struct {
         return p.new(line, .{ .template = parts.items });
     }
 
-    fn literalError(p: *Parser, err: strings.Error, line: u32) Error {
+    fn literalError(p: *Parser, err: strings.Error, line: u32, body: []const u8) Error {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         if (p.lex.message.len == 0) {
             p.lex.message = strings.message(err);
+            if (err == error.BadCodePoint) if (strings.badCodePointAt(body)) |offset| {
+                const fmt = "(unicode error) 'unicodeescape' codec can't decode bytes in position {d}-{d}: illegal Unicode character";
+                p.lex.message = try p.gpa.print(fmt, .{ offset, offset + 9 });
+            };
             p.lex.error_line = line;
         }
         return error.SyntaxError;
@@ -1500,7 +1513,7 @@ pub const Parser = struct {
     fn flushLiteral(p: *Parser, lit: strings.Literal, t: Token, chunk: []const u8, pending: *Pending) Error!void {
         var piece = lit;
         piece.body = chunk;
-        strings.decode(p.gpa, piece, &pending.text) catch |err| return p.literalError(err, t.line);
+        strings.decode(p.gpa, piece, &pending.text) catch |err| return p.literalError(err, t.line, chunk);
         if (chunk.len != 0) pending.mark(posIn(t, chunk.ptr), posIn(t, chunk.ptr + chunk.len));
     }
 
@@ -1532,14 +1545,15 @@ pub const Parser = struct {
             src = trimmed[0 .. trimmed.len - 1];
         }
         try p.flushPending(pending, parts);
-        if (std.mem.trim(u8, src, " \t\n").len == 0) return p.fail("f-string: valid expression required before '}'");
+        if (std.mem.trim(u8, src, " \t\n").len == 0) {
+            const close_line = posIn(t, body.ptr + end.close).line;
+            return p.failAt("f-string: valid expression required before '}'", close_line);
+        }
         const value = try p.subExpression(src, posIn(t, src.ptr));
         var conversion: u8 = 0;
         var j = expr_end;
         if (body[j] == '!') {
-            conversion = body[j + 1];
-            if (std.mem.indexOfScalar(u8, "sra", conversion) == null) return p.fail("f-string: invalid conversion character");
-            j += 2;
+            j = try p.conversionOf(body, j, &conversion);
         }
         var spec: ?*Expr = null;
         if (body[j] == ':') {
@@ -1566,6 +1580,35 @@ pub const Parser = struct {
         return end.close + 1;
     }
 
+    /// Reads the conversion after the `!` at `j` into `conversion`, and returns the index of
+    /// the `:` or `}` after it, past spaces, with CPython's messages for what else follows.
+    fn conversionOf(p: *Parser, body: []const u8, j: u32, conversion: *u8) Error!u32 {
+        assert(body[j] == '!');
+        conversion.* = body[j + 1];
+        if (std.mem.indexOfScalar(u8, "sra", conversion.*) == null) {
+            if (conversion.* == ':' or conversion.* == '}') return p.fail("f-string: missing conversion character");
+            const fmt = "f-string: invalid conversion character '{c}': expected 's', 'r', or 'a'";
+            return p.fail(try p.gpa.print(fmt, .{conversion.*}));
+        }
+        var k = j + 2;
+        while (k < body.len and (body[k] == ' ' or body[k] == '\t' or body[k] == '\x0c')) k += 1;
+        assert(k < body.len);
+        const c = body[k];
+        if (c == ':' or c == '}') return k;
+        if (c < 0x20 and c != '\n' and c != '\r') {
+            return p.fail(try p.gpa.print("invalid non-printable character U+{X:0>4}", .{c}));
+        }
+        return p.fail("f-string: expecting ':' or '}'");
+    }
+
+    /// Fails with `text` at `line`, a line inside a string token that spans lines.
+    fn failAt(p: *Parser, text: []const u8, line: u32) Error {
+        assert(line >= 1);
+        const err = p.fail(text);
+        p.lex.error_line = line;
+        return err;
+    }
+
     /// Parses the expression `src` of a replacement field, which starts at `start`.
     fn subExpression(p: *Parser, src: []const u8, start: Pos) Error!*Expr {
         // Spaces after the parenthesis put the expression at its column. The space after it
@@ -1586,12 +1629,24 @@ pub const Parser = struct {
         const e = sub.starExpressions() catch |err| {
             if (p.lex.message.len == 0) {
                 p.lex.message = if (sub.lex.message.len != 0) sub.lex.message else if (p.template) "t-string: invalid syntax" else "f-string: invalid syntax";
+                // Two expressions side by side inside the field's parentheses read as a missing
+                // comma, as CPython's `invalid_expression` rule reports.
+                if (std.mem.eql(u8, p.lex.message, "invalid syntax") and startsExpression(sub.tok)) {
+                    p.lex.message = "invalid syntax. Perhaps you forgot a comma?";
+                }
                 p.lex.error_line = start.line;
             }
             return err;
         };
         if (sub.tok.kind != .end and sub.tok.kind != .newline) return p.fail("f-string: invalid syntax");
         return e;
+    }
+
+    /// Whether `t` can start an expression after another one.
+    fn startsExpression(t: Token) bool {
+        if (t.kind == .name or t.kind == .number or t.kind == .string) return true;
+        if (t.kind != .op or t.text.len != 1) return false;
+        return std.mem.indexOfScalar(u8, "([{", t.text[0]) != null;
     }
 
     fn matchStmt(p: *Parser) Error!?*Stmt {

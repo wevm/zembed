@@ -16,7 +16,7 @@ pub const Literal = struct {
     body: []const u8,
 };
 
-pub const Error = error{ OutOfMemory, BadEscape, NonAscii, BadName };
+pub const Error = error{ OutOfMemory, BadEscape, NonAscii, BadName, BadCodePoint };
 
 pub fn message(err: Error) []const u8 {
     return switch (err) {
@@ -24,7 +24,22 @@ pub fn message(err: Error) []const u8 {
         error.BadEscape => "(unicode error) 'unicodeescape' codec can't decode bytes: truncated escape",
         error.NonAscii => "bytes can only contain ASCII literal characters",
         error.BadName => "(unicode error) 'unicodeescape' codec can't decode bytes: unknown Unicode character name",
+        error.BadCodePoint => "(unicode error) 'unicodeescape' codec can't decode bytes: illegal Unicode character",
     };
+}
+
+/// The offset in `body` of the first `\U` escape past U+10FFFF, which `BadCodePoint` reports
+/// with its position as CPython's codec does.
+pub fn badCodePointAt(body: []const u8) ?u32 {
+    assert(body.len <= std.math.maxInt(u32));
+    var i: u32 = 0;
+    while (i + 1 < body.len) : (i += 1) {
+        if (body[i] != '\\') continue;
+        if (body[i + 1] == 'U' and (hexValue(body, i + 2, 8) catch 0) > 0x10FFFF) return i;
+        i += 1;
+    }
+    assert(i <= body.len);
+    return null;
 }
 
 /// Splits a string token into its prefix flags and body.
@@ -146,7 +161,7 @@ fn escape(gpa: Allocator, lit: Literal, s: []const u8, i: u32, out: *std.ArrayLi
     if (!lit.bytes and (c == 'u' or c == 'U')) {
         const count: u32 = if (c == 'u') 4 else 8;
         const v = try hexValue(s, i + 1, count);
-        if (v > 0x10FFFF) return error.BadEscape;
+        if (v > 0x10FFFF) return error.BadCodePoint;
         try encode(gpa, out, @intCast(v));
         return i + 1 + count;
     }
@@ -211,6 +226,11 @@ pub fn fieldEnd(body: []const u8, start: u32) ?FieldEnd {
                 },
                 else => {},
             }
+        } else if (c == '{' and spec_depth == 0 and i + 1 < body.len and body[i + 1] == '{') {
+            // A doubled brace in a spec is a literal brace, and a single `}` still ends the
+            // field, as CPython's tokenizer reads a format spec.
+            i += 2;
+            continue;
         } else if (c == '{') {
             spec_depth += 1;
         } else if (c == '}') {

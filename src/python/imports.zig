@@ -36,17 +36,18 @@ const library = blk: {
 
 /// Compile `source` into a code object on the heap. A syntax error raises SyntaxError.
 pub fn compileSource(vm: *Vm, source: []const u8, filename: []const u8, eval: bool) Err!u32 {
-    return compileMode(vm, source, filename, if (eval) .eval else .exec);
+    return compileMode(vm, source, filename, if (eval) .eval else .exec, false);
 }
 
 /// The modes of `compile`.
 pub const Mode = enum { exec, eval, single };
 
-/// Compile `source` in `mode` into a code object on the heap.
-pub fn compileMode(vm: *Vm, source: []const u8, filename: []const u8, mode: Mode) Err!u32 {
+/// Compile `source` in `mode` into a code object on the heap. `top_await` lets the module
+/// await at its top level.
+pub fn compileMode(vm: *Vm, source: []const u8, filename: []const u8, mode: Mode, top_await: bool) Err!u32 {
     var arena = std.heap.ArenaAllocator.init(vm.gpa);
     defer arena.deinit();
-    var failure: compiler.Failure = .{};
+    var failure: compiler.Failure = .{ .top_await = top_await };
     const unit = (switch (mode) {
         .eval => compiler.compileEval(arena.allocator(), source, &failure),
         .exec => compiler.compileModule(arena.allocator(), source, &failure),

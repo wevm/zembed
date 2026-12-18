@@ -118,6 +118,11 @@ pub const Table = struct {
         if (flag == def_global or flag == def_nonlocal) {
             const word = if (flag == def_global) "global" else "nonlocal";
             if (old & def_param != 0) return t.fail(try t.gpa.print("name '{s}' is parameter and {s}", .{ name, word }), line);
+            const other: u8 = if (flag == def_global) def_nonlocal else def_global;
+            if (old & other != 0) {
+                const first = if (flag == def_global) "nonlocal" else "global";
+                return t.fail(try t.gpa.print("name '{s}' is {s} and {s}", .{ name, first, word }), line);
+            }
             if (old & (def_local | use | def_annot) != 0) {
                 const how = if (old & use != 0) "used" else if (old & def_annot != 0) "annotated" else "assigned to";
                 return t.fail(try t.gpa.print("name '{s}' is {s} before {s} declaration", .{ name, how, word }), line);
