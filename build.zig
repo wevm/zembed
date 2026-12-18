@@ -299,15 +299,22 @@ pub fn build(b: *std.Build) void {
     // An xcframework holds one library per platform, so both macOS architectures share one.
     const swift_macos = b.addSystemCommand(&.{ "lipo", "-create", "-output" });
     const swift_macos_lib = swift_macos.addOutputFileArg("libzembedcore.a");
-    // Verify tests a Debug xcframework. Release builds each library ReleaseSafe in its own job
-    // with `-Dswift-target`, then packs them with `-Dswift-libs`.
+    var swift_macos_count: u32 = 0;
+    // Verify tests Debug libraries for the targets each job runs. Release builds each library
+    // ReleaseSafe in its own job with `-Dswift-target`, then packs them with `-Dswift-libs`.
     const swift_optimize = b.option(std.builtin.OptimizeMode, "swift-optimize", "Mode of the Swift SDK's libraries (default safe)") orelse .safe;
-    const swift_only = b.option([]const u8, "swift-target", "Build only this Swift library, such as ios-arm64");
+    const swift_only = b.option([]const u8, "swift-target", "Build or pack only these comma-separated Swift libraries, such as macos-arm64,ios-arm64");
     const swift_libs = b.option([]const u8, "swift-libs", "Pack DIR/<target>/libzembedcore.a instead of building the Swift libraries");
     // The xcframework links the image `-Dlib` selects, as Cargo features select Rust's. Its
     // default esnext image keeps snapshots and images compatible with the other default SDKs.
     for (swift_targets) |entry| {
-        if (swift_only) |only| if (!std.mem.eql(u8, only, entry.name)) continue;
+        if (swift_only) |only| {
+            var names = std.mem.tokenizeScalar(u8, only, ',');
+            const picked = while (names.next()) |name| {
+                if (std.mem.eql(u8, name, entry.name)) break true;
+            } else false;
+            if (!picked) continue;
+        }
         const swift_lib: std.Build.LazyPath = if (swift_libs) |dir|
             .{ .cwd_relative = b.fmt("{s}/{s}/libzembedcore.a", .{ dir, entry.name }) }
         else built: {
@@ -319,6 +326,7 @@ pub fn build(b: *std.Build) void {
         };
         if (entry.query.os_tag == .macos) {
             swift_macos.addFileArg(swift_lib);
+            swift_macos_count += 1;
             continue;
         }
         swift_xcframework.addArg("-library");
@@ -326,13 +334,15 @@ pub fn build(b: *std.Build) void {
         swift_xcframework.addArg("-headers");
         swift_xcframework.addDirectoryArg(swift_headers.getDirectory());
     }
-    swift_xcframework.addArg("-library");
-    swift_xcframework.addFileArg(swift_macos_lib);
-    swift_xcframework.addArg("-headers");
-    swift_xcframework.addDirectoryArg(swift_headers.getDirectory());
+    if (swift_macos_count > 0) {
+        swift_xcframework.addArg("-library");
+        swift_xcframework.addFileArg(swift_macos_lib);
+        swift_xcframework.addArg("-headers");
+        swift_xcframework.addDirectoryArg(swift_headers.getDirectory());
+    }
     swift_xcframework.addArg("-output");
     const xcframework_dir = swift_xcframework.addOutputDirectoryArg("Zembed.xcframework");
-    if (b.graph.host.result.os.tag == .macos and swift_only == null) swift_step.dependOn(&b.addInstallDirectory(.{
+    if (b.graph.host.result.os.tag == .macos) swift_step.dependOn(&b.addInstallDirectory(.{
         .source_dir = xcframework_dir,
         .install_dir = .{ .custom = "swift" },
         .install_subdir = "Zembed.xcframework",
