@@ -25,6 +25,100 @@ The fingerprint moves when the engine's bytecode, heap layout or built-in realm 
 
 TypeScript throws `Errors.IncompatibleError` with code `incompatible` and the `reason` above. Rust returns `Error::Incompatible`, Swift throws `HostError.incompatible`, and Zig returns one of `sdk.Incompatible`. Zembed never migrates an old checkpoint. Store the spec version beside each checkpoint to drain old runs before an upgrade.
 
+**Example: quote an order again after an upgrade.** The stored checkpoint carries the previous release's format byte. The restore refuses it before the guest runs, so the worker starts the order over from its source.
+
+```ts
+// Start the order over when another release wrote its checkpoint.
+import { Errors, Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+const order = `
+  const subtotal = 48
+  return subtotal + await tools.freight('Lisbon')`
+using saved = sandbox.js.spawn(order)
+await saved.next()
+const checkpoint = await saved.checkpoint()
+checkpoint[3] = 0x34 // The format byte the previous release wrote.
+
+using resumed = (() => {
+  try {
+    return sandbox.js.restore({ checkpoint })
+  } catch (error) {
+    // [!code highlight:3]
+    if (!(error instanceof Errors.IncompatibleError)) throw error
+    console.log(error.reason) // format
+    return sandbox.js.spawn(order)
+  }
+})()
+```
+
+```zig
+// Start the order over when another release wrote its checkpoint.
+const checkpoint = save: {
+    var saved = try sandbox.js.spawn(order, .{});
+    defer saved.deinit();
+    _ = try saved.next();
+    break :save try saved.checkpoint();
+};
+defer init.gpa.free(checkpoint);
+checkpoint[3] = '4'; // The format byte the previous release wrote.
+
+const restored = sandbox.js.restoreCheckpoint(checkpoint, &.{});
+var resumed = restored catch |err| switch (err) {
+    // [!code highlight:4]
+    error.IncompatibleFormat => again: {
+        std.debug.print("{t}\n", .{err}); // IncompatibleFormat
+        break :again try sandbox.js.spawn(order, .{});
+    },
+    else => return err,
+};
+defer resumed.deinit();
+```
+
+```rust
+// Start the order over when another release wrote its checkpoint.
+let mut checkpoint = {
+    let mut saved = sandbox.js.spawn(order)?;
+    saved.next().await?;
+    saved.checkpoint()?
+};
+// The format byte the previous release wrote.
+*checkpoint.get_mut(3).ok_or("short checkpoint")? = b'4';
+
+let restored = sandbox.js.restore_checkpoint(&checkpoint, &[]);
+let mut resumed = match restored {
+    // [!code highlight:4]
+    Err(Error::Incompatible(reason @ Incompatibility::Format)) => {
+        writeln!(io::stdout(), "{reason:?}")?; // Format
+        sandbox.js.spawn(order)?
+    }
+    other => other?,
+};
+```
+
+```swift
+// Start the order over when another release wrote its checkpoint.
+var checkpoint: [UInt8]
+do {
+  let saved = try sandbox.js.spawn(order)
+  _ = try await saved.next()
+  checkpoint = try saved.checkpoint()
+}
+// The format byte the previous release wrote.
+checkpoint[3] = UInt8(ascii: "4")
+
+let resumed: Cell
+do {
+  resumed = try sandbox.js.restore(checkpoint: checkpoint)
+// [!code highlight:3]
+} catch HostError.incompatible(let reason) where reason == .format {
+  print(reason)  // format
+  resumed = try sandbox.js.spawn(order)
+}
+```
+
+The restarted order waits on `tools.freight` again, and answering it with 7 returns 55. A real store reads the bytes back instead of editing them.
+
 **Protect effects between waits.** A registered action runs automatically and can run again after a crash. A synchronous action can even run before a file write in the same step commits. Reserve these actions for pure work or services that deduplicate requests.
 
 For other effects, leave the request for the Brain. Authenticate checkpoints and replies against the tenant, run and generation. The checkpoint checksum detects damage only.
