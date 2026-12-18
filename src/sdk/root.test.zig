@@ -278,6 +278,7 @@ const Site = struct {
             .{ .path = "/away", .status = 302, .location = "https://evil.example.org/steal" },
             .{ .path = "/hop", .status = 307, .location = "/price" },
             .{ .path = "/loop", .status = 301, .location = "/loop" },
+            .{ .path = "/slash", .status = 302, .location = "https://api.example.org\\@evil.com/" },
         };
         // The request left, then the connection dropped: the reply is lost.
         if (std.mem.eql(u8, path, "/lost")) return .{ .message = "Tool failed" };
@@ -306,27 +307,32 @@ test "network: checks every hop against the grant before the transport sees it" 
     // A relative redirect on the granted host is followed. A redirect off it never leaves.
     const paths =
         \\const out = []
-        \\for (const path of ['/hop', '/away', '/big', '/loop'])
+        \\for (const path of ['/hop', '/away', '/big', '/loop', '/slash'])
         \\  out.push(await tools.net.fetch({ url: 'https://api.example.org' + path })
         \\    .then((r) => r.status + ':' + r.body, (e) => e.message))
         \\text(out.join(','))
     ;
-    try host.expectRun(box.js, paths, "200:21,Denied,Limit,Denied");
+    try host.expectRun(box.js, paths, "200:21,Denied,Limit,Denied,Denied");
     const loop = "https://api.example.org/loop\n";
     try expectEqualStrings("https://api.example.org/hop\nhttps://api.example.org/price\n" ++
         "https://api.example.org/away\nhttps://api.example.org/big\n" ++
-        loop ++ loop ++ loop ++ loop ++ loop ++ loop, site.sent.items);
+        loop ++ loop ++ loop ++ loop ++ loop ++ loop ++
+        "https://api.example.org/slash\n", site.sent.items);
     site.sent.clearRetainingCapacity();
     const direct =
         \\const out = []
         \\for (const input of [null, { url: 1 }, { url: 'http://api.example.org/price' },
         \\    { url: 'https://api.example.org:8443/price' },
         \\    { url: 'https://user:secret@api.example.org/price' },
-        \\    { url: 'https://sub.api.example.org/price' }])
+        \\    { url: 'https://sub.api.example.org/price' },
+        \\    { url: 'https://api.example.org\\@evil.com/' },
+        \\    { url: 'https://api.example.org /price' },
+        \\    { url: 'https://api.example.org\t/price' }])
         \\  out.push(await tools.net.fetch(input).then(() => 'fetched', (e) => e.message))
         \\text(out.join(','))
     ;
-    try host.expectRun(box.js, direct, "Denied,Denied,Denied,Denied,Denied,Denied");
+    const denied = "Denied,Denied,Denied,Denied,Denied,Denied,Denied,Denied,Denied";
+    try host.expectRun(box.js, direct, denied);
     // A narrower view loses the host or the whole tool. Neither reaches the transport.
     const offline = try box.scope(.{ .permissions = .{ .net = &.{} } });
     const price = "text(await tools.net.fetch({ url: 'https://api.example.org/price' }).catch((e) => e.message))";

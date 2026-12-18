@@ -29,8 +29,12 @@ fn authority(url: []const u8) ?Authority {
     return .{ .host = host, .tail = rest[end..] };
 }
 
-/// Report whether `url` is an `https` URL whose host is exactly one of `allow`.
+/// Report whether `url` is an `https` URL whose host is exactly one of `allow`. A URL with a
+/// backslash, a space or a control byte is refused: parsers disagree on where its authority
+/// ends (WHATWG reads `\` as `/`, RFC 3986 transports do not), so the transport could reach
+/// a host the grant never saw. Resolved redirects pass through here too.
 pub fn granted(url: []const u8, allow: []const []const u8) bool {
+    for (url) |c| if (c <= ' ' or c == 0x7f or c == '\\') return false;
     const parts = authority(url) orelse return false;
     if (parts.host.len == 0) return false;
     for (allow) |name| {
