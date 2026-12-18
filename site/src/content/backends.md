@@ -42,7 +42,7 @@ The [TypeScript SDK example](#typescript-sdk) extracts one edit and the reposito
 
 **Later answers.** A backend may answer after a wait, as a database or a remote API would. A TypeScript backend returns a promise, a Rust backend returns `Answer::Later` from `Backend::call`, and a Swift backend conforms to `AsyncBackend`. The host API, guest `tools.fs` and `node:fs/promises` wait for the answer. The sandbox keeps each answer, so each backend call runs once.
 
-The shell and Python wait on a read-only mount too, in `exec` and `spawn`, and so does a guest's `tools.py.exec` or a manual cell's `tools.sh.exec`. After a load, the script starts again and takes each earlier file operation from its journal, so no write repeats.
+The shell and Python wait on a read-only mount too, in `exec` and `spawn`, and so do a guest's `tools.sh.exec` and `tools.py.exec`. After a load, the script starts again and takes each earlier file operation from its journal, so no write repeats.
 
 A spawned cell's answers record each wait, so a replay never loads the file again. A writable backend keeps no journal, so a script fails an unloaded read there with an I/O error.
 

@@ -6017,7 +6017,7 @@ pub const Sandbox = struct {
             assert(shared.active.first != &self.node);
         }
 
-        const Route = union(enum) { files: guest.Action, load, exec, python, net, custom: Action };
+        const Route = union(enum) { files: guest.Action, load, exec, script: script.Language, net, custom: Action };
 
         fn output(self: *Job, amount: u64) bool {
             self.shared.mutex.lockUncancelable(self.shared.io);
@@ -6051,7 +6051,9 @@ pub const Sandbox = struct {
             if (contains(self.policy.grants.languages, "js") and std.mem.eql(u8, call.tool, "js.exec"))
                 return .exec;
             if (contains(self.policy.grants.languages, "py") and std.mem.eql(u8, call.tool, "py.exec"))
-                return .python;
+                return .{ .script = .py };
+            if (contains(self.policy.grants.languages, "sh") and std.mem.eql(u8, call.tool, "sh.exec"))
+                return .{ .script = .sh };
             if (self.policy.files and std.mem.eql(u8, name, "fs")) {
                 const action_name = call.tool[dot + 1 ..];
                 if (std.mem.eql(u8, action_name, "load")) return .load;
@@ -6300,6 +6302,32 @@ pub const Sandbox = struct {
                 });
             };
             defer result.deinit();
+            return reply(gpa, result);
+        }
+
+        /// `sh.exec` from a guest: the source as a JSON string in, and the reply `python`
+        /// returns, as `Sandbox.Shell.run` runs it with the job's view. A lazy mount enters it
+        /// in the calling cell, as `python` describes.
+        fn sh(self: *Job, input: []const u8) ![]const u8 {
+            // A core without the shell never grants `sh`, so it links no script runner.
+            if (comptime @hasDecl(shell, "unavailable")) return error.Unsupported;
+            const gpa = self.shared.allocator;
+            var arena = Arena.init(gpa);
+            defer arena.deinit();
+            // The same parse as a nested shell script's source in `Script.run`.
+            const parse = std.json.parseFromSliceLeaky;
+            const source = parse([]const u8, arena.allocator(), input, .{}) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                else => error.Unsupported,
+            };
+            const shell_view: Sandbox.Shell = .{ .link = self.policy.branch.? };
+            var result = try shell_view.run(source);
+            defer result.deinit();
+            return reply(gpa, result);
+        }
+
+        // A finished script in the order `Script.run` writes its result.
+        fn reply(gpa: Allocator, result: sdk_python.Execution) ![]const u8 {
             var encoded = Io.Writer.Allocating.init(gpa);
             defer encoded.deinit();
             try std.json.Stringify.value(.{
@@ -6307,6 +6335,7 @@ pub const Sandbox = struct {
                 .stderr = result.stderr,
                 .stdout = result.stdout,
             }, .{}, &encoded.writer);
+            assert(encoded.written().len != 0);
             return encoded.toOwnedSlice();
         }
 
@@ -6828,10 +6857,10 @@ pub const Sandbox = struct {
                         break :blk true;
                     },
                     .exec => try m.spawn(node, call, null),
-                    .python => blk: {
+                    .script => |lang| blk: {
                         // The script enters the cell, so its loads wait as the cell's calls.
-                        if (has_scripts and m.lazy(job)) return cell.enter(index, .py);
-                        break :blk try m.python(node, call);
+                        if (has_scripts and m.lazy(job)) return cell.enter(index, lang);
+                        break :blk try m.interpret(node, call, lang);
                     },
                     .net => try m.fetch(node, call),
                     .custom => |handler| try m.tool(node, call, handler),
@@ -6883,7 +6912,7 @@ pub const Sandbox = struct {
             return shared.lazy(job.policy);
         }
 
-        fn python(m: *Machine, node: *Node, call: Call) (Error || Io.Cancelable)!bool {
+        fn interpret(m: *Machine, node: *Node, call: Call, lang: script.Language) (Error || Io.Cancelable)!bool {
             const job = node.job;
             const gpa = m.shared.allocator;
             var owned: ?[]const u8 = null;
@@ -6891,7 +6920,11 @@ pub const Sandbox = struct {
             const result: Answer = result: {
                 m.shared.acquire(job.policy) catch |err| break :result Job.refusal(err);
                 defer m.shared.release();
-                const bytes = job.python(call.input) catch |err| break :result Job.refusal(err);
+                const run = switch (lang) {
+                    .py => job.python(call.input),
+                    .sh => job.sh(call.input),
+                };
+                const bytes = run catch |err| break :result Job.refusal(err);
                 owned = bytes;
                 if (!job.charge(bytes.len, false)) break :result .{ .message = "Limit" };
                 break :result .{ .value = bytes };

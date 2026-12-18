@@ -247,7 +247,7 @@ const js_declaration =
 
 const sh_declaration =
     \\  sh: {
-    \\    /** Runs a shell script inside a manual cell driven by next(). */
+    \\    /** Runs `source` as `sh -c` runs it. A manual cell yields unknown commands to next(). */
     \\    exec(source: string): Promise<{
     \\      exitCode: number;
     \\      stderr: string;

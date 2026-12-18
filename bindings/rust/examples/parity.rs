@@ -841,12 +841,12 @@ fn lazy_script(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
             .sh
             .exec("echo sh >> /work/log; cat a.ts; nosuch; echo $? >> /work/log"),
     )?;
-    // A guest's nested Python waits on the unloaded file as the host's does.
-    let guest = block(
-        sandbox
-            .js
-            .exec("text((await tools.py.exec(\"print(open('c.ts').read(), end='')\")).stdout)"),
-    )?;
+    // A guest's nested shell and Python wait on the unloaded file as the host's do.
+    let guest = block(sandbox.js.exec(concat!(
+        "const s = await tools.sh.exec('cat a.ts; nosuch'); ",
+        "const p = await tools.py.exec(\"print(open('c.ts').read(), end='')\"); ",
+        "text(s.stdout + s.exitCode + p.stdout)",
+    )))?;
     let Some(Output::Text(text)) = guest.output.first() else {
         return Err("expected text".into());
     };

@@ -66,9 +66,20 @@ describe('exec', () => {
     // A JavaScript write is visible to the next script, and an append sends only its suffix.
     await box.js.exec("await tools.fs.writeFile('log', 'A')")
     expect((await box.sh.exec('printf B >> log; cat log')).stdout).toBe('AB')
-    // Only a manual JavaScript cell can yield a command to the harness.
-    const guest = await box.js.exec("await tools.sh.exec('echo hi')")
-    expect(guest.status).toBe('denied')
+    // A guest's script runs as `sh.exec` does: an unknown command ends with bash's 127.
+    const guest = await box.js.exec(
+      "const r = await tools.sh.exec('cat log; nosuch'); text(JSON.stringify(r))",
+    )
+    expect(guest.output).toStrictEqual([
+      {
+        type: 'text',
+        text: JSON.stringify({
+          exitCode: 127,
+          stderr: 'sh: line 1: nosuch: command not found\n',
+          stdout: 'AB',
+        }),
+      },
+    ])
   })
 
   test('reports failed commands as bash does', async () => {

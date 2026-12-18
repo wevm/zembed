@@ -397,9 +397,11 @@ func lazyScript() async throws {
   let sandbox = try await Sandbox.create(
     Create(tools: [javascript(), sh(), python(), fs(mounts: ["/repo": later])], cwd: "/repo"))
   let shell = try await sandbox.sh.exec("echo sh >> /work/log; cat a.ts; nosuch; echo $? >> /work/log")
-  // A guest's nested Python waits on the unloaded file as the host's does.
+  // A guest's nested shell and Python wait on the unloaded file as the host's do.
   let guest = try await sandbox.js.exec(
-    #"text((await tools.py.exec("print(open('c.ts').read(), end='')")).stdout)"#)
+    #"const s = await tools.sh.exec('cat a.ts; nosuch'); "#
+      + #"const p = await tools.py.exec("print(open('c.ts').read(), end='')"); "#
+      + #"text(s.stdout + s.exitCode + p.stdout)"#)
   let text = try firstText(guest.output)
   let py = try await sandbox.py.exec(
     "open('/work/log', 'a').write('py\\n')\nprint(open('c.ts').read() + input(), end='')", stdin: "!")

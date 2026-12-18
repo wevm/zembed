@@ -50,7 +50,7 @@ export type Capabilities = {
   readonly permissions?: Readonly<Required<Omit<Permissions, 'env' | 'net'>>>
   /** Custom namespaces available to this view, and `net` when `network()` is installed. */
   readonly tools: readonly string[]
-  /** Interpreters this view can run. Manual JavaScript cells can also call `tools.sh.exec`. */
+  /** Interpreters this view can run. Guests call them as `tools.sh.exec` and `tools.py.exec`. */
   readonly languages: readonly ('js' | 'sh' | 'py')[]
 }
 

@@ -10,7 +10,9 @@ The request holds `argv`, `cwd`, exported `env` and `stdin`. Authorize the opera
 
 With `2>&1`, the shell writes the reply's stderr before stdout. To preserve interleaved output, merge the streams at the runner and return the bytes as one stdout string.
 
-Pipes, redirects, substitutions and `||` consume the reply as command output and status. With `python()` installed, `python -c` runs in the sandbox. A standalone manual JavaScript cell can start the same script with `tools.sh.exec(source)`.
+Pipes, redirects, substitutions and `||` consume the reply as command output and status. With `python()` installed, `python -c` runs in the sandbox.
+
+A JavaScript guest starts a script with `tools.sh.exec(source)`. In a fresh run it runs as `sh.exec()` does, and in a manual cell it yields unknown commands to `next()`.
 
 **Example: count the errors in a log.** The pipeline keeps the error lines of a log, sorts them into a file and counts them.
 

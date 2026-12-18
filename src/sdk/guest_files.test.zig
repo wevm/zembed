@@ -865,6 +865,17 @@ test "lazy files: exec waits on an unloaded file and repeats no write" {
     try expectEqualStrings("nested\n", run.output[0].text);
     try expectEqual(0, repo.pending);
     try expectEqualStrings("y", readBack(&box, "/work/js", &buf));
+    // So does its `tools.sh.exec`, which runs as `sh.exec` does.
+    try repo.put("/d.txt", "shell\n");
+    repo.pending = 2;
+    var shell = try box.js.exec(
+        \\const r = await tools.sh.exec('echo z >> /work/sh; cat d.txt; nosuch')
+        \\text(r.stdout + r.exitCode)
+    , .{});
+    defer shell.deinit();
+    try expectEqualStrings("shell\n127", shell.output[0].text);
+    try expectEqual(0, repo.pending);
+    try expectEqualStrings("z\n", readBack(&box, "/work/sh", &buf));
     // A nested script out of fuel rejects its call, as one without lazy mounts does.
     var spent = try box.js.exec(
         \\try { await tools.py.exec('while True: pass') } catch (e) { text(e.message) }

@@ -682,6 +682,28 @@ test "py: guests run Python with their own view" {
     try expectEqualStrings("py.exec", diag.tool.?);
 }
 
+test "sh: guests run scripts as sh.exec does with their own view" {
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh() },
+        .files = &.{.{ .path = "/work/log", .data = "A\n" }},
+    });
+    defer box.deinit();
+    // An unknown command ends with bash's 127, since a fresh run yields nothing to a host.
+    try host.expectRun(box.js,
+        \\const r = await tools.sh.exec('echo B >> log; cat log; nosuch')
+        \\text(JSON.stringify(r))
+    , "{\"exitCode\":127,\"stderr\":\"sh: line 1: nosuch: command not found\\n\",\"stdout\":\"A\\nB\\n\"}");
+    try host.expectRun(box.js, "try { await tools.sh.exec(1) } catch (e) { text(e.message) }", "Tool failed");
+    // A view without sh denies the call.
+    const js_only = try box.scope(.{ .tools = &.{ "js", "fs" } });
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    try expectExecError(error.Denied, js_only.js.exec("await tools.sh.exec('true')", .{
+        .diagnostics = &diag,
+    }));
+    try expectEqualStrings("sh.exec", diag.tool.?);
+}
+
 test "py: a frame that Python refers to outlives its return" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
