@@ -3,8 +3,9 @@
 //! `cores.sha256`. A checkout without a pinned library builds the core from source with Zig.
 //!
 //! `ZEMBED_LIB_DIR` names a directory that already holds the release's files, for offline and
-//! vendored builds, and `ZEMBED_BUILD=source` forces a build from source. A checksum or target
-//! mismatch fails the build, and no path falls back to another.
+//! vendored builds, and `ZEMBED_BUILD=source` forces a build from source. A build from source
+//! for the host compiles `ReleaseSafe`, as released, unless `ZEMBED_CORE_OPTIMIZE` names another
+//! Zig mode. A checksum or target mismatch fails the build, and no path falls back to another.
 use std::{
     env, fs,
     io::{self, Write},
@@ -40,6 +41,7 @@ fn run() -> io::Result<()> {
         "DOCS_RS",
         "ZEMBED_LIB_DIR",
         "ZEMBED_BUILD",
+        "ZEMBED_CORE_OPTIMIZE",
         "ZEMBED_IMAGE_SCRIPTS",
         "ZEMBED_IMAGE_CONTRACT",
     ] {
@@ -482,7 +484,14 @@ fn from_source(target: &str, out: &Path) -> io::Result<()> {
     if target == "wasm32-unknown-unknown" {
         zig.args(["-Dtarget=wasm32-freestanding", "-Doptimize=ReleaseSmall"]);
     } else if env::var("HOST").as_deref() == Ok(target) {
-        zig.args(["-Dcpu=baseline", "-Doptimize=ReleaseSafe"]);
+        // A Debug core compiles in seconds where ReleaseSafe takes minutes, for CI's test runs.
+        let optimize = env::var("ZEMBED_CORE_OPTIMIZE").unwrap_or_else(|_| "ReleaseSafe".into());
+        if !["Debug", "ReleaseSafe", "ReleaseFast", "ReleaseSmall"].contains(&optimize.as_str()) {
+            return Err(io::Error::other(format!(
+                "ZEMBED_CORE_OPTIMIZE={optimize} is not a Zig optimize mode"
+            )));
+        }
+        zig.args(["-Dcpu=baseline", &format!("-Doptimize={optimize}")]);
     } else {
         return Err(io::Error::other(format!(
             "a build from source supports only the host and wasm32-unknown-unknown, not {target}"

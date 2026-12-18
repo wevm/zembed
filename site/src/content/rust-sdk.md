@@ -33,7 +33,7 @@ curl -fLO --create-dirs --output-dir vendor/zembed \
 ZEMBED_LIB_DIR=vendor/zembed cargo build --locked --offline --release
 ```
 
-**Builds from source.** The `sqlite` feature, `wasm32-unknown-unknown`, `ZEMBED_IMAGE_SCRIPTS` and `ZEMBED_IMAGE_CONTRACT` build the core from a checkout with Zig 0.17.1. A checkout without a pinned library also builds from source, and `ZEMBED_BUILD=source` forces it. A packaged crate outside a checkout reports the missing library instead.
+**Builds from source.** The `sqlite` feature, `wasm32-unknown-unknown`, `ZEMBED_IMAGE_SCRIPTS` and `ZEMBED_IMAGE_CONTRACT` build the core from a checkout with Zig 0.17.1. A checkout without a pinned library also builds from source, and `ZEMBED_BUILD=source` forces it. A build for the host compiles `ReleaseSafe`, and `ZEMBED_CORE_OPTIMIZE=Debug` builds in seconds and runs slower. A packaged crate outside a checkout reports the missing library instead.
 
 **Custom images on a prebuilt core.** `image::build` runs setup scripts on the linked realm at run time, so a prebuilt `node` and `intl` core needs no Zig. A snapshot taken on one [image](#images) refuses to restore on another, so a changed script retires old snapshots as a new contract ID does.
 
