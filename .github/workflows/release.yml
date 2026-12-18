@@ -204,6 +204,87 @@ jobs:
           path: dist
           retention-days: 1
 
+  # The Swift SDK's four ReleaseSafe libraries from the default image, one per job, since one
+  # takes 2 to 3 minutes on a macOS runner.
+  swift-libraries:
+    name: Swift library (${{ matrix.target }})
+    needs: [plan, realms]
+    runs-on: macos-15
+    strategy:
+      matrix:
+        target: [macos-arm64, macos-x86_64, ios-arm64, ios-arm64-simulator]
+    timeout-minutes: 10
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: release-swift-${{ matrix.target }}
+
+      - name: Download image
+        uses: actions/download-artifact@v4
+        with:
+          name: realm-esnext
+          path: ${{ runner.temp }}/realm
+
+      - name: Build library
+        run: |
+          "$ZIG" build swift -Dswift-target=${{ matrix.target }} -Drealm="$RUNNER_TEMP/realm" \
+            --prefix out --error-style minimal
+
+      - name: Upload library
+        uses: actions/upload-artifact@v4
+        with:
+          name: swift-library-${{ matrix.target }}
+          path: out/swift
+          retention-days: 1
+
+  # The xcframework from those libraries, which the Cell example links and runs before the
+  # release names its zip in Package.swift.
+  swift:
+    name: Pack xcframework
+    needs: [plan, swift-libraries]
+    runs-on: macos-15
+    timeout-minutes: 10
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: release-swift
+
+      - name: Download libraries
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: ${{ runner.temp }}/swift
+          pattern: swift-library-*
+
+      - name: Pack xcframework
+        run: |
+          "$ZIG" build swift -Dswift-libs="$RUNNER_TEMP/swift" --error-style minimal
+          ditto -c -k --sequesterRsrc --keepParent zig-out/swift/Zembed.xcframework \
+            Zembed.xcframework.zip
+
+      - name: Run example
+        working-directory: bindings/swift
+        run: |
+          swift build --product Cell
+          .build/debug/Cell
+
+      - name: Upload xcframework
+        uses: actions/upload-artifact@v4
+        with:
+          name: swift-xcframework
+          path: Zembed.xcframework.zip
+          retention-days: 1
+
   # The crate with the release's checksums. `cargo package` builds it outside the checkout on
   # the libraries above, so a package that needs the repository fails here.
   package:
@@ -369,7 +450,7 @@ jobs:
 
   publish:
     name: Publish SDKs
-    needs: [plan, cells, crate]
+    needs: [plan, cells, crate, swift]
     if: ${{ !inputs.dry-run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
