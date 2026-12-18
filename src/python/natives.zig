@@ -126,6 +126,18 @@ pub fn isObjectInit(index: u32) bool {
     return index == object_init;
 }
 
+/// The index of the entry for `object.__new__`, which a quick class call runs inline.
+const object_new = blk: {
+    for (all, 0..) |e, i| {
+        if (e.owner == .class and e.owner.class == .object and std.mem.eql(u8, e.name, "__new__")) break :blk i;
+    }
+    @compileError("object.__new__ is not registered");
+};
+
+pub fn isObjectNew(index: u32) bool {
+    return index == object_new;
+}
+
 /// Runs a native `__new__` for a class call: `new(cls, *args)`. When the class keeps
 /// `object.__init__`, `object.__new__` refuses arguments as CPython does.
 pub fn construct(vm: *Vm, new_fn: Value, cls: u32, a: Args, init_is_object: bool) Err!Value {

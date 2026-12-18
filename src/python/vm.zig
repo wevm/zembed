@@ -18,6 +18,7 @@ const text = @import("text.zig");
 const coll = @import("coll.zig");
 const imports = @import("imports.zig");
 const num_fast = @import("num_fast.zig");
+const natives = @import("natives.zig");
 
 pub const Value = heap_mod.Value;
 pub const Heap = heap_mod.Heap;
@@ -1116,7 +1117,7 @@ pub const Vm = struct {
         const next = r.pc + code.inst_size;
         const cost: u8 = comptime @intCast(costOf(op));
         switch (op) {
-            .call, .call_method => return if (vm.quickCall(r, arg, op == .call_method, next)) cost else 0,
+            .call, .call_method => return vm.quickCall(r, arg, op == .call_method, next),
             .return_value => return if (vm.quickReturn(r, r.vals[r.s - 1])) cost else 0,
             .return_const => return if (vm.quickReturn(r, r.consts[arg])) cost else 0,
             .load_method => {
@@ -1267,17 +1268,63 @@ pub const Vm = struct {
         return @intCast(at);
     }
 
-    /// Enter a plain function called with exactly its positional parameters, or return false
-    /// and change nothing. `call_method` keeps the receiver beside the arguments, so both
-    /// forms pass one contiguous slice.
-    fn quickCall(vm: *Vm, r: *Regs, argc: u32, method: bool, next: u32) bool {
+    /// Enter a plain function called with at most its positional parameters, or a plain
+    /// class, or return 0 and change nothing. `call_method` keeps the receiver beside the
+    /// arguments, so both forms pass one contiguous slice. Returns the fuel charged.
+    fn quickCall(vm: *Vm, r: *Regs, argc: u32, method: bool, next: u32) u8 {
         const base = r.s - argc - 1 - @intFromBool(method);
         const callee = r.vals[base];
-        if (!callee.isRef() or vm.cellHeader(refOf(callee)).kind != .function) return false;
-        if (vm.depth >= max_depth) return false;
+        if (!callee.isRef() or vm.depth >= max_depth) return 0;
         const first = if (method and r.vals[base + 1] == .empty) base + 2 else base + 1;
+        switch (vm.cellHeader(refOf(callee)).kind) {
+            .function => return if (vm.quickEnter(r, refOf(callee), .{ .base = base, .first = first, .next = next })) 1 else 0,
+            .class => return if (!method) vm.quickNew(r, base, next) else 0,
+            else => return 0,
+        }
+    }
+
+    /// A call of a plain class whose `__new__` is `object.__new__` and whose `__init__` is a
+    /// Python function, as `call.callClassInner` runs it: the new instance replaces the class
+    /// on the stack, so it and the arguments form `__init__`'s positional arguments. Returns
+    /// 2, one unit for the call and one for `object.__new__`, as the slow path's
+    /// `natives.call` charges, or 0 to leave the call to `exec`.
+    fn quickNew(vm: *Vm, r: *Regs, base: u32, next: u32) u8 {
+        const cls = refOf(r.vals[base]);
+        if (cls == vm.class(.type) or vm.cellHeader(cls).cls != vm.class(.type)) return 0;
+        const lay = object.layout(vm, cls);
+        if (object.layoutKind(vm, cls) != .instance or lay & abstract_class != 0) return 0;
+        const new0 = (object.lookupClass(vm, cls, vm.name(.__new__)) catch return 0) orelse return 0;
+        if (!new0.isRef()) return 0;
+        const new = if (vm.cellHeader(refOf(new0)).kind == .staticmethod) vm.cellValues(refOf(new0))[0] else new0;
+        if (!new.isRef() or vm.cellHeader(refOf(new)).kind != .native) return 0;
+        if (!natives.isObjectNew(@intCast(num_fast.smallOf(vm.cellValues(refOf(new))[0]) orelse return 0))) return 0;
+        const init = (object.lookupClass(vm, cls, vm.name(.__init__)) catch return 0) orelse return 0;
+        if (!init.isRef() or vm.cellHeader(refOf(init)).kind != .function) return 0;
+        const saved_top = vm.heap.top;
+        const instance = object.newInstance(vm, cls) catch return 0;
+        r.vals[base] = instance;
+        if (!vm.quickEnter(r, refOf(init), .{ .base = base, .first = base, .next = next })) {
+            vm.heap.top = saved_top;
+            r.vals[base] = .ref(cls);
+            return 0;
+        }
+        // The frame returns its instance, as `call.callClassInner` marks an `__init__` frame.
+        r.vals[F.mode] = comptime Value.small(@backingInt(Mode.init)).?;
+        r.vals[F.extra] = instance;
+        return 2;
+    }
+
+    /// The stack of a quick call: the callee at `base`, the arguments from `first` to the
+    /// top, and the instruction the caller resumes at.
+    const CallSite = struct { base: u32, first: u32, next: u32 };
+
+    /// Enter function `func` with the arguments of `site`, which leaves the caller's stack at
+    /// `site.base`, or return false and change nothing.
+    fn quickEnter(vm: *Vm, r: *Regs, func: u32, site: CallSite) bool {
+        const first = site.first;
+        assert(site.base <= first);
         const nargs = r.s - first;
-        const fv = vm.cellValues(refOf(callee));
+        const fv = vm.cellValues(func);
         // A `__code__` assignment stores any value, so the kind of the code is checked.
         const code_value = fv[Fn.code_];
         if (!code_value.isRef() or vm.cellHeader(refOf(code_value)).kind != .code) return false;
@@ -1309,8 +1356,8 @@ pub const Vm = struct {
             const free = vm.tupleValues(refOf(closure));
             @memcpy(v[lay.cells_base + lay.ncells ..][0..free.len], free);
         }
-        r.pc = next;
-        r.s = base;
+        r.pc = site.next;
+        r.s = site.base;
         r.save(vm);
         // As `enter` links a call frame, with no generator exception to deliver.
         assert(vm.throw_into == .none);
@@ -1407,7 +1454,13 @@ pub const Vm = struct {
         const frame = vm.roots.frame;
         const v = r.vals;
         if (v[F.gen] != .none) return false;
-        if (v[F.mode] != comptime Value.small(@backingInt(Mode.call)).?) return false;
+        // An `__init__` frame returns its instance, and `deliver` raises for any value but
+        // None, so such a return takes the slow path.
+        const result = switch (v[F.mode]) {
+            comptime Value.small(@backingInt(Mode.call)).? => value,
+            comptime Value.small(@backingInt(Mode.init)).? => if (value == .none) v[F.extra] else return false,
+            else => return false,
+        };
         const back = v[F.back];
         if (back == .none) return false;
         v[F.back] = .none;
@@ -1415,7 +1468,7 @@ pub const Vm = struct {
         vm.depth -= 1;
         vm.reclaimTop(frame, v);
         r.* = Regs.load(vm);
-        r.vals[r.s] = value;
+        r.vals[r.s] = result;
         r.s += 1;
         return true;
     }
