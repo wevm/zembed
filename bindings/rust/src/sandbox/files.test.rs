@@ -377,6 +377,129 @@ fn read_only_mounts_keep_edits_in_the_private_tree() -> Result<(), Box<dyn std::
     Ok(())
 }
 
+/// A read-only tree whose stat reports modes and times: `/q.sql` at 0o755, the link `/alias` to
+/// `q.sql`, and `/deep/c.sql`. Every entry is stamped at 1,700,000,000,000 ms except `/deep`,
+/// stamped one second before the epoch.
+struct Stamped;
+
+impl sandbox::files::backend::Backend for Stamped {
+    fn read(&self, path: &str) -> Result<Vec<u8>, sandbox::files::backend::Failure> {
+        match path {
+            "/q.sql" => Ok(b"select 1;".to_vec()),
+            "/alias" => Ok(b"q.sql".to_vec()),
+            "/deep/c.sql" => Ok(b"select 2;".to_vec()),
+            _ => Err(sandbox::files::backend::Failure::NotFound),
+        }
+    }
+
+    fn list(
+        &self,
+        path: &str,
+    ) -> Result<Vec<sandbox::files::backend::Entry>, sandbox::files::backend::Failure> {
+        use sandbox::files::backend::{Entry, Kind};
+        let entry = |name: &str, kind| Entry {
+            name: name.into(),
+            kind,
+        };
+        match path {
+            "/" => Ok(vec![
+                entry("alias", Kind::Symlink),
+                entry("deep", Kind::Directory),
+                entry("q.sql", Kind::File),
+            ]),
+            "/deep" => Ok(vec![entry("c.sql", Kind::File)]),
+            _ => Err(sandbox::files::backend::Failure::NotFound),
+        }
+    }
+
+    fn stat(
+        &self,
+        path: &str,
+    ) -> Result<sandbox::files::backend::Stat, sandbox::files::backend::Failure> {
+        use sandbox::files::backend::{Kind, Stat};
+        use std::time::{Duration, UNIX_EPOCH};
+        let kind = match path {
+            "/" | "/deep" => Kind::Directory,
+            "/alias" => Kind::Symlink,
+            "/q.sql" | "/deep/c.sql" => Kind::File,
+            _ => return Err(sandbox::files::backend::Failure::NotFound),
+        };
+        let modified = if path == "/deep" {
+            UNIX_EPOCH.checked_sub(Duration::from_secs(1))
+        } else {
+            UNIX_EPOCH.checked_add(Duration::from_secs(1_700_000_000))
+        };
+        Ok(Stat {
+            kind,
+            size: self.read(path).map_or(0, |data| data.len() as u64),
+            mode: (path == "/q.sql").then_some(0o755),
+            modified,
+        })
+    }
+
+    fn read_only(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn read_only_mounts_keep_backend_metadata_links_and_moves() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mount = || -> sandbox::Tool {
+        let tree: Arc<dyn sandbox::files::backend::Backend> = Arc::new(Stamped);
+        sandbox::FsOptions {
+            mounts: vec![("/repo".into(), tree)],
+            ..Default::default()
+        }
+        .into()
+    };
+    let owner = Sandbox::create(sandbox::Create {
+        cwd: Some("/repo".into()),
+        tools: vec![mount()],
+        ..Default::default()
+    })?;
+    let fs = &owner.fs;
+    let q = fs.stat(b"q.sql").block()?;
+    assert_eq!(q.mode, 0o100_755);
+    assert_eq!(q.mtime_ms, 1_700_000_000_000.0);
+    // A time before the epoch keeps its sign.
+    assert_eq!(fs.stat(b"deep").block()?.mtime_ms, -1000.0);
+    assert_eq!(fs.lstat(b"alias").block()?.mode, 0o120_777);
+    assert_eq!(fs.readlink(b"alias").block()?, b"q.sql");
+    assert_eq!(fs.read_file_utf8(b"alias").block()?, "select 1;");
+    fs.chmod(b"q.sql", 0o600).block()?;
+    fs.symlink(b"deep/c.sql", b"latest").block()?;
+    fs.rename(b"deep", b"inner").block()?;
+    assert_eq!(
+        fs.read_file_utf8(b"latest").block(),
+        Err(sandbox::HostError::NotFound)
+    );
+    let changes = fs.changes("/repo").block()?;
+    assert_eq!(
+        changes,
+        sandbox::files::Changes {
+            deleted: vec!["/deep".into()],
+            files: [("/q.sql".to_owned(), b"select 1;".to_vec())].into(),
+            links: [("/latest".to_owned(), "deep/c.sql".to_owned())].into(),
+            modes: [("/q.sql".to_owned(), 0o600)].into(),
+            moved: [("/inner".to_owned(), "/deep".to_owned())].into(),
+            ..Default::default()
+        }
+    );
+    // A Hand over the same backend reaches the same view, modes and links included.
+    let hand = Sandbox::create(sandbox::Create {
+        cwd: Some("/repo".into()),
+        tools: vec![mount()],
+        ..Default::default()
+    })?;
+    let base = hand.fs.changes("/repo").block()?;
+    hand.fs.apply("/repo", &changes, &base).block()?;
+    assert_eq!(hand.fs.stat(b"q.sql").block()?.mode, 0o100_600);
+    assert_eq!(hand.fs.readlink(b"latest").block()?, b"deep/c.sql");
+    assert_eq!(hand.fs.read_file_utf8(b"inner/c.sql").block()?, "select 2;");
+    Ok(())
+}
+
 /// A backend that answers every request on a later poll and logs each request it receives.
 #[derive(Default)]
 struct Remote {
