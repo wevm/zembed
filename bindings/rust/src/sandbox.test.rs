@@ -1417,6 +1417,7 @@ fn python_checkpoint_keeps_prior_writes_after_taking_answers()
             seed: 7,
             started_at: 0.0,
         }),
+        id: Some("checkpoint-1".to_owned()),
         ..Default::default()
     };
     let mut cell = owner.py.spawn_with(source, options())?;
