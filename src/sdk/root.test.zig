@@ -1049,6 +1049,50 @@ test "py: throw enters the innermost await and return awaits __aexit__" {
     , 0, "exit None\ndone ['inner finally', 'outer caught']\n", "");
 }
 
+test "py: asyncio orders wakeups, cancellations and timeouts as CPython does" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Sleeps pass on the sandbox clock. The lost exception reaches the handler right after
+    // its task's step, as CPython 3.14 and 3.15 printed.
+    try expectPython(box.py,
+        \\import asyncio
+        \\async def job(name, delay, log):
+        \\    try:
+        \\        await asyncio.sleep(delay)
+        \\        log.append(name)
+        \\        return name
+        \\    except asyncio.CancelledError:
+        \\        log.append('cancel ' + name)
+        \\        raise
+        \\async def boom():
+        \\    raise ValueError('lost')
+        \\async def main():
+        \\    loop = asyncio.get_running_loop()
+        \\    loop.set_exception_handler(lambda loop, ctx: print('handler', repr(ctx['exception'])))
+        \\    log = []
+        \\    print(await asyncio.gather(job('a', 0.2, log), job('b', 0.1, log)))
+        \\    t = asyncio.create_task(job('c', 1, log))
+        \\    await asyncio.sleep(0)
+        \\    t.cancel()
+        \\    try:
+        \\        await asyncio.wait_for(job('d', 1, log), 0.05)
+        \\    except TimeoutError:
+        \\        print('timeout', log)
+        \\    async with asyncio.TaskGroup() as tg:
+        \\        tg.create_task(job('e', 0.01, log))
+        \\    asyncio.create_task(boom())
+        \\    await asyncio.sleep(0)
+        \\    print('end', log, t.cancelled())
+        \\asyncio.run(main())
+    , 0,
+        \\['a', 'b']
+        \\timeout ['b', 'a', 'cancel c', 'cancel d']
+        \\handler ValueError('lost')
+        \\end ['b', 'a', 'cancel c', 'cancel d', 'e'] True
+        \\
+    , "");
+}
+
 test "py: close ends a run between slices" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
