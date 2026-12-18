@@ -599,7 +599,57 @@ fn setResize(vm: *Vm, s: u32, minused: u64) Err!void {
     sSet(vm, s, S.fill, used);
 }
 
-/// `set_add_entry`. Keys compare natively.
+/// True when `s` may hold a key whose equality runs in Python.
+pub fn setPythonKeys(vm: *const Vm, s: u32) bool {
+    return vm.heap.header(s).flags & heap_mod.python_keys != 0;
+}
+
+// The most keys inside one tuple key that `comparesInPython` inspects before it assumes one
+// of them compares in Python.
+const scan_max = 32;
+
+/// True when comparing `key` for equality may run a Python `__eq__`: an instance of a class
+/// that defines one, or a tuple or frozenset that may hold one. A tuple nested past
+/// `scan_max` keys counts as Python, which only sends its set down the slow path.
+pub fn comparesInPython(vm: *const Vm, key: Value) bool {
+    var stack: [scan_max]Value = undefined;
+    var len: u32 = 1;
+    stack[0] = key;
+    var seen: u32 = 0;
+    while (len > 0) {
+        len -= 1;
+        const v = stack[len];
+        if (!v.isRef()) continue;
+        const kind = vm.heap.kind(v.asRef());
+        if (kind == .str) continue;
+        seen += 1;
+        if (seen > scan_max) return true;
+        const cls = object.classOf(vm, v);
+        if (!object.isBuiltinClass(vm, cls)) {
+            if (object.layout(vm, cls) & vm_mod.custom_eq != 0) return true;
+        }
+        switch (kind) {
+            .frozenset, .set => if (setPythonKeys(vm, v.asRef())) return true,
+            .tuple => for (object.tupleItems(vm, v.asRef())) |item| {
+                if (!item.isRef()) continue;
+                if (len == scan_max) return true;
+                stack[len] = item;
+                len += 1;
+            },
+            else => {},
+        }
+    }
+    assert(seen <= scan_max);
+    return false;
+}
+
+fn markKey(vm: *Vm, s: u32, key: Value) void {
+    if (!key.isRef() or setPythonKeys(vm, s)) return;
+    if (comparesInPython(vm, key)) vm.heap.header(s).flags |= heap_mod.python_keys;
+}
+
+/// `set_add_entry`. Keys compare natively, so a caller sends a set with
+/// `setPythonKeys` or a key that `comparesInPython` through the prelude instead.
 pub fn setAddHashed(vm: *Vm, s: u32, key: Value, hash_in: i64) Err!void {
     const hash = fold(hash_in);
     // Reserve a resize before touching the table, so a failed allocation changes nothing.
@@ -660,6 +710,7 @@ fn setInsert(vm: *Vm, s: u32, key: Value, hash_in: i64) Err!bool {
                 table[@intCast(2 * slot + 1)] = key;
                 sSet(vm, s, S.used, sInt(vm, s, S.used) + 1);
                 if (freeslot == null) sSet(vm, s, S.fill, sInt(vm, s, S.fill) + 1);
+                markKey(vm, s, key);
                 return true;
             }
             const h = table[@intCast(2 * j)].asSmall();
@@ -756,9 +807,17 @@ pub const SetIter = struct {
     }
 };
 
-/// `set_merge`: add every key of the set `other` to `s`.
+/// True when set algebra on `a` and `b` may compare their keys natively.
+pub fn setsNative(vm: *const Vm, a: u32, b: u32) bool {
+    return !setPythonKeys(vm, a) and !setPythonKeys(vm, b);
+}
+
+/// `set_merge`: add every key of the set `other` to `s`. Merging into a nonempty `s` needs
+/// `setsNative`, since its keys compare natively.
 pub fn setMerge(vm: *Vm, s: u32, other: u32) Err!void {
     if (s == other or setLen(vm, other) == 0) return;
+    assert(sInt(vm, s, S.fill) == 0 or setsNative(vm, s, other));
+    vm.heap.header(s).flags |= vm.heap.header(other).flags & heap_mod.python_keys;
     const fill = sInt(vm, s, S.fill);
     const ou = setLen(vm, other);
     if (@as(u64, fill + ou) * 5 >= @as(u64, sInt(vm, s, S.mask)) * 3) {
@@ -811,14 +870,21 @@ pub fn setUpdateDict(vm: *Vm, s: u32, d: u32) Err!void {
 
 pub fn setAddValue(vm: *Vm, set: Value, key: Value) Err!Outcome {
     const hash = try ops.hashOf(vm, key) orelse return vm.preludeCall("_set_add_slow", &.{ set, key });
+    if (setPythonKeys(vm, set.asRef())) return vm.preludeCall("_set_add_slow", &.{ set, key });
     try setAddHashed(vm, set.asRef(), key, hash);
     return .none;
 }
 
 pub fn setUpdateValue(vm: *Vm, set: Value, other: Value) Err!Outcome {
+    if (sInt(vm, set.asRef(), S.fill) > 0 and setPythonKeys(vm, set.asRef())) {
+        return vm.preludeCall("_set_update", &.{ set, other });
+    }
     if (other.isRef()) {
         const k = vm.heap.kind(other.asRef());
         if (k == .set or k == .frozenset) {
+            if (sInt(vm, set.asRef(), S.fill) > 0 and setPythonKeys(vm, other.asRef())) {
+                return vm.preludeCall("_set_update", &.{ set, other });
+            }
             try setMerge(vm, set.asRef(), other.asRef());
             return .none;
         }

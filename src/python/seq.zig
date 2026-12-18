@@ -643,6 +643,7 @@ pub fn nativeContains(vm: *Vm, container: Value, item: Value) Err!?bool {
             return if (vm.eq_deferred) null else false;
         },
         .set, .frozenset => {
+            if (coll.setPythonKeys(vm, container.asRef())) return null;
             const h = (ops.hashOf(vm, item) catch |err| {
                 // A set as a key of another set tests as a frozenset, as CPython does.
                 if (err == error.Raise and kindOf(vm, item) == .set) {
@@ -690,6 +691,7 @@ fn newLike(vm: *Vm, a: Value) Err!Value {
 }
 
 pub fn setOp(vm: *Vm, op: code.BinOp, a: Value, b: Value) Err!?Value {
+    assert(coll.setsNative(vm, a.asRef(), b.asRef()));
     switch (op) {
         .@"or" => {
             const out = try newLike(vm, a);

@@ -2581,6 +2581,46 @@ def _set_symmetric_difference_update(self, other):
             self.add(x)
 
 
+def _set_binop(a, b, op, inplace):
+    # Set algebra for sets whose keys compare in Python. `op` indexes `_BIN`.
+    sym = _BIN[op][3]
+    if sym not in ("|", "&", "-", "^"):
+        return _binary(a, b, op, inplace)
+    if inplace and isinstance(a, set):
+        if sym == "|":
+            _set_update(a, b)
+        elif sym == "&":
+            _set_intersection_update(a, b)
+        elif sym == "-":
+            _set_difference_update(a, b)
+        else:
+            _set_symmetric_difference_update(a, b)
+        return a
+    if sym == "|":
+        return _set_union(a, b)
+    if sym == "&":
+        return _set_intersection(a, b)
+    if sym == "-":
+        return _set_difference(a, b)
+    return _set_symmetric_difference(a, b)
+
+
+def _set_compare(a, b, op):
+    # Comparisons of sets whose keys compare in Python. `op` indexes `_CMP`.
+    sym = _CMP[op][2]
+    if sym == "==":
+        return _container_equal(a, b)
+    if sym == "!=":
+        return not _container_equal(a, b)
+    if sym == "<=":
+        return _set_issubset(a, b)
+    if sym == "<":
+        return len(a) < len(b) and _set_issubset(a, b)
+    if sym == ">=":
+        return _set_issuperset(a, b)
+    return len(a) > len(b) and _set_issuperset(a, b)
+
+
 def _dict_fromkeys(cls, iterable, value=None):
     d = cls()
     for k in iterable:

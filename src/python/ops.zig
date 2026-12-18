@@ -192,6 +192,7 @@ pub fn eqNative(vm: *Vm, a: Value, b: Value) Err!?bool {
             if (kb == .view) return null;
             if (kb != .set and kb != .frozenset) return false;
             if (coll.setLen(vm, a.asRef()) != coll.setLen(vm, b.asRef())) return false;
+            if (!coll.setsNative(vm, a.asRef(), b.asRef())) return null;
             return try subset(vm, a.asRef(), b.asRef());
         },
         .range => {
@@ -249,6 +250,15 @@ fn dictEq(vm: *Vm, a: u32, b: u32) Err!?bool {
         if (!r) return false;
     }
     return true;
+}
+
+/// True when `a` and `b` are sets whose algebra must compare keys in Python.
+pub fn pythonSets(vm: *const Vm, a: Value, b: Value) bool {
+    const ka = kindOf(vm, a) orelse return false;
+    const kb = kindOf(vm, b) orelse return false;
+    if (ka != .set and ka != .frozenset) return false;
+    if (kb != .set and kb != .frozenset) return false;
+    return !coll.setsNative(vm, a.asRef(), b.asRef());
 }
 
 /// True when every key of the set `a` is in the set `b`.
@@ -407,6 +417,7 @@ pub fn binary(vm: *Vm, op: BinOp, a: Value, b: Value, inplace: bool) Err!Outcome
         if (try smallBinary(vm, op, a.asSmall(), b.asSmall())) |r| return .{ .value = r };
     }
     if (isBuiltin(vm, a) and isBuiltin(vm, b)) {
+        if (pythonSets(vm, a, b)) return vm.preludeCall("_set_binop", &.{ a, b, Value.small(@backingInt(op)).?, .boolean(inplace) });
         if (inplace) {
             if (try inplaceNative(vm, op, a, b)) |r| return .{ .value = r };
         }
@@ -563,6 +574,7 @@ fn inplaceNative(vm: *Vm, op: BinOp, a: Value, b: Value) Err!?Value {
     if (ka == .set) {
         const kb = kindOf(vm, b) orelse return null;
         if (kb != .set and kb != .frozenset) return null;
+        if (!coll.setsNative(vm, a.asRef(), b.asRef())) return null;
         switch (op) {
             .@"or" => try coll.setMerge(vm, a.asRef(), b.asRef()),
             .@"and" => try seq.setIntersectInPlace(vm, a.asRef(), b.asRef()),
@@ -620,6 +632,7 @@ pub fn nativeBinary(vm: *Vm, op: BinOp, a0: Value, b0: Value) Err!?Value {
     }
     if ((kb == .bytes or kb == .bytearray) and op == .mul) if (intArg(vm, a)) |n| return try seq.bytesRepeat(vm, b, n);
     if ((ka == .set or ka == .frozenset) and (kb == .set or kb == .frozenset)) {
+        if (!coll.setsNative(vm, a.asRef(), b.asRef())) return null;
         return try seq.setOp(vm, op, a, b);
     }
     if ((ka == .view or kb == .view) and (op == .@"and" or op == .@"or" or op == .sub or op == .xor)) return null;
@@ -959,6 +972,7 @@ pub fn nativeCompare(vm: *Vm, op: CmpOp, a0: Value, b0: Value) Err!?Value {
         return .boolean(cmpResult(op, fromOrder(std.mem.order(u8, seq.bytesOf(vm, a), seq.bytesOf(vm, b)))));
     }
     if ((ka == .set or ka == .frozenset) and (kb == .set or kb == .frozenset)) {
+        if (!coll.setsNative(vm, a.asRef(), b.asRef())) return null;
         const la = coll.setLen(vm, a.asRef());
         const lb = coll.setLen(vm, b.asRef());
         return .boolean(switch (op) {

@@ -65,6 +65,10 @@ pub fn binDunder(comptime op: BinOp, comptime reflected: bool) natives.Fn {
                 if (try @import("nat_str.zig").percentFast(vm, x, y)) |r| return r;
                 return vm.preludeTail("_str_mod", &.{ x, y });
             }
+            const set_op = op == .@"or" or op == .@"and" or op == .sub or op == .xor;
+            if (set_op and ops.pythonSets(vm, x, y)) {
+                return vm.preludeTail("_set_binop", &.{ x, y, Value.small(@backingInt(op)).?, .false });
+            }
             return try ops.nativeBinary(vm, op, x, y) orelse .not_implemented;
         }
     }.f;
@@ -77,6 +81,7 @@ pub fn cmpDunder(comptime op: CmpOp) natives.Fn {
             const x = a.at(0);
             const y = a.at(1);
             if (try ops.nativeCompare(vm, op, unboxed(vm, x), unboxed(vm, y))) |r| return r;
+            if (ops.pythonSets(vm, x, y)) return vm.preludeTail("_set_compare", &.{ x, y, Value.small(@backingInt(op)).? });
             const kx = if (x.isRef()) vm.heap.kind(x.asRef()) else null;
             const ky = if (y.isRef()) vm.heap.kind(y.asRef()) else null;
             if ((kx == .list or kx == .tuple) and kx == ky) return vm.preludeTail("_seq_compare", &.{ x, y, Value.small(@backingInt(op)).? });

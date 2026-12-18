@@ -244,6 +244,9 @@ pub const traced_exc: u16 = 4096;
 /// 'opcode' event was reported.
 pub const trace_opcodes: u16 = 8192;
 pub const traced_op: u16 = 16384;
+/// A set's flag: it may hold a key whose equality runs in Python, so native set algebra,
+/// membership and inserts defer to the prelude. The flag stays set until the set dies.
+pub const python_keys: u16 = 32768;
 
 pub const Error = error{NeedGc};
 

@@ -714,6 +714,24 @@ test "py: a frame that Python refers to outlives its return" {
     , 0, "45 own_frame outer\n", "");
 }
 
+test "py: set operators compare keys through their __eq__" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Each operator finds an equal key through `K.__eq__`, as CPython 3.15 printed, including
+    // one inside a tuple key.
+    try expectPython(box.py,
+        \\class K:
+        \\    def __init__(s, v): s.v = v
+        \\    def __eq__(s, o): return isinstance(o, K) and s.v == o.v
+        \\    def __hash__(s): return hash(s.v)
+        \\a = {K(1), K(2)}
+        \\b = set(a)
+        \\b |= {K(2)}
+        \\print(len(a | {K(1)}), len(a & {K(1)}), len(a - {K(1)}), len(a ^ {K(1)}), len(b))
+        \\print({K(1)} <= a, a == {K(2), K(1)}, a.isdisjoint({K(1)}), len({(K(1), 2)} | {(K(1), 2)}))
+    , 0, "2 1 1 1 2\nTrue True False 1\n", "");
+}
+
 test "py: close ends a run between slices" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();

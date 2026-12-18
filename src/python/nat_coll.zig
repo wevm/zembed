@@ -110,10 +110,10 @@ pub const entries = [_]Entry{
     m(.set, "__and__", nat_num.binDunder(.@"and", false)),
     m(.set, "__sub__", nat_num.binDunder(.sub, false)),
     m(.set, "__xor__", nat_num.binDunder(.xor, false)),
-    m(.set, "__ior__", setIop),
-    m(.set, "__iand__", setIop),
-    m(.set, "__isub__", setIop),
-    m(.set, "__ixor__", setIop),
+    m(.set, "__ior__", setIop(.@"or")),
+    m(.set, "__iand__", setIop(.@"and")),
+    m(.set, "__isub__", setIop(.sub)),
+    m(.set, "__ixor__", setIop(.xor)),
     .{ .owner = .{ .class = .frozenset }, .name = "__new__", .func = frozensetNew, .kind = .static, .min = 1 },
     m(.frozenset, "__hash__", hashDunder),
     m(.frozenset, "copy", setCopy),
@@ -777,6 +777,7 @@ fn setAdd(vm: *Vm, a: Args) Err!Value {
     const s = try setSelf(vm, a, "add");
     try natives.methodArity(vm, a, "add", 1, 1);
     const h = try ops.hashOf(vm, a.at(1)) orelse return vm.preludeTail("_set_add_slow", &.{ .ref(s), a.at(1) });
+    if (coll.setPythonKeys(vm, s)) return vm.preludeTail("_set_add_slow", &.{ .ref(s), a.at(1) });
     try coll.setAddHashed(vm, s, a.at(1), h);
     return .none;
 }
@@ -785,6 +786,7 @@ fn setDiscard(vm: *Vm, a: Args) Err!Value {
     const s = try setSelf(vm, a, "discard");
     try natives.methodArity(vm, a, "discard", 1, 1);
     const kh = try hashKey(vm, a.at(1)) orelse return vm.preludeTail("_set_discard_slow", &.{ .ref(s), a.at(1), .false });
+    if (coll.setPythonKeys(vm, s)) return vm.preludeTail("_set_discard_slow", &.{ .ref(s), kh[0], .false });
     _ = try coll.setDiscardHashed(vm, s, kh[0], kh[1]);
     return .none;
 }
@@ -793,6 +795,7 @@ fn setRemove(vm: *Vm, a: Args) Err!Value {
     const s = try setSelf(vm, a, "remove");
     try natives.methodArity(vm, a, "remove", 1, 1);
     const kh = try hashKey(vm, a.at(1)) orelse return vm.preludeTail("_set_discard_slow", &.{ .ref(s), a.at(1), .true });
+    if (coll.setPythonKeys(vm, s)) return vm.preludeTail("_set_discard_slow", &.{ .ref(s), kh[0], .true });
     if (!try coll.setDiscardHashed(vm, s, kh[0], kh[1])) return vm.raiseWith(.KeyError, &.{a.at(1)});
     return .none;
 }
@@ -823,14 +826,39 @@ fn setIsdisjoint(vm: *Vm, a: Args) Err!Value {
     if (!(other.isRef() and (vm.heap.kind(other.asRef()) == .set or vm.heap.kind(other.asRef()) == .frozenset))) {
         return vm.preludeTail("_set_isdisjoint", &.{ .ref(s), other });
     }
+    if (!coll.setsNative(vm, s, other.asRef())) return vm.preludeTail("_set_isdisjoint", &.{ .ref(s), other });
     var it: coll.SetIter = .{ .s = s };
     while (it.next(vm)) |e| if (try coll.setFind(vm, other.asRef(), e.key, e.hash) != null) return .false;
     return .true;
 }
 
-fn setIop(vm: *Vm, a: Args) Err!Value {
-    _ = a;
-    return vm.raiseMsg(.SystemError, "set in-place operators run through the operator path");
+fn setIop(comptime op: @import("code.zig").BinOp) natives.Fn {
+    const name = switch (op) {
+        .@"or" => "__ior__",
+        .@"and" => "__iand__",
+        .sub => "__isub__",
+        .xor => "__ixor__",
+        else => @compileError("not a set operator"),
+    };
+    return struct {
+        fn f(vm: *Vm, a: Args) Err!Value {
+            const s = try setSelf(vm, a, name);
+            try natives.methodArity(vm, a, name, 1, 1);
+            const other = a.at(1);
+            const k = if (other.isRef()) vm.heap.kind(other.asRef()) else null;
+            if (k != .set and k != .frozenset) return .not_implemented;
+            const args = [_]Value{ .ref(s), other, Value.small(@backingInt(op)).?, .true };
+            if (!coll.setsNative(vm, s, other.asRef())) return vm.preludeTail("_set_binop", &args);
+            switch (op) {
+                .@"or" => try coll.setMerge(vm, s, other.asRef()),
+                .@"and" => try seq.setIntersectInPlace(vm, s, other.asRef()),
+                .sub => try seq.setDifferenceInPlace(vm, s, other.asRef()),
+                .xor => try seq.setSymmetricInPlace(vm, s, other.asRef()),
+                else => comptime unreachable,
+            }
+            return .ref(s);
+        }
+    }.f;
 }
 
 fn setAddHashedNative(vm: *Vm, a: Args) Err!Value {
@@ -839,6 +867,7 @@ fn setAddHashedNative(vm: *Vm, a: Args) Err!Value {
 }
 
 fn setMergeNative(vm: *Vm, a: Args) Err!Value {
+    if (!coll.setsNative(vm, a.at(0).asRef(), a.at(1).asRef())) return vm.preludeTail("_set_update", &.{ a.at(0), a.at(1) });
     try coll.setMerge(vm, a.at(0).asRef(), a.at(1).asRef());
     return .none;
 }
@@ -846,6 +875,7 @@ fn setMergeNative(vm: *Vm, a: Args) Err!Value {
 fn setOpNative(vm: *Vm, a: Args) Err!Value {
     // `set_op(a, b, op, inplace)` with sets `a` and `b` and `op` a binary operator index.
     const op: @import("code.zig").BinOp = @fromBackingInt(@as(u8, @intCast(a.at(2).asSmall())));
+    if (!coll.setsNative(vm, a.at(0).asRef(), a.at(1).asRef())) return vm.preludeTail("_set_binop", &.{ a.at(0), a.at(1), a.at(2), a.at(3) });
     if (a.at(3) == .true) {
         switch (op) {
             .@"or" => try coll.setMerge(vm, a.at(0).asRef(), a.at(1).asRef()),
