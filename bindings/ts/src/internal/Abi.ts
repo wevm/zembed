@@ -124,6 +124,7 @@ export const limits = ['none', 'fuel', 'memoryBytes', 'operations', 'outputBytes
 
 /** Defaults and bounds. */
 export const bounds = {
+  specVersion: 1,
   memoryBytes: 67108864,
   minMemoryBytes: 2097152,
   maxChecks: 1000000,
@@ -248,4 +249,14 @@ export const statuses = [
   'fenced',
   'unavailable',
   'invalid',
+  'incompatible-format',
+  'incompatible-spec-version',
+  'incompatible-fingerprint',
 ] as const
+
+/** Why a restore refuses a checkpoint another release wrote, by status code. */
+export const incompatibilities = {
+  48: 'format',
+  49: 'spec-version',
+  50: 'fingerprint',
+} as const

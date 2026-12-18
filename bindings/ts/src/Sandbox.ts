@@ -406,6 +406,8 @@ function cellError(code: Errors.Code) {
  * `limit`.
  */
 function failure(status: number, cell = false): Error {
+  const reason = Abi.incompatibilities[status as keyof typeof Abi.incompatibilities]
+  if (reason) return new Errors.IncompatibleError(reason)
   const name = Abi.statuses[status] ?? 'other'
   if (cell && name === 'limit') return cellError('invalid-limit')
   if (!cell && name === 'invalid-json') return new HostError('unsupported')
@@ -2316,6 +2318,20 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     ...(root.sh && { sh: { ...root.sh, ...scripts(handle, 'sh') } }),
   }
 }
+
+/**
+ * The sandbox spec version this build implements and each checkpoint records. It changes only
+ * with behavior a guest or host observes. A restore refuses a checkpoint of another version
+ * with `Errors.IncompatibleError`.
+ * @example
+ * ```ts
+ * // Label a stored checkpoint with the version that wrote it.
+ * import { Sandbox } from 'zembed'
+ *
+ * console.log(Sandbox.specVersion) // 1
+ * ```
+ */
+export const specVersion: number = Abi.bounds.specVersion
 
 /**
  * Install JavaScript and private files. Explicit registrations replace matching defaults.

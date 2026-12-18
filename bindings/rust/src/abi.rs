@@ -157,10 +157,14 @@ pub(crate) mod status {
     pub(crate) const FENCED: i32 = 45;
     pub(crate) const UNAVAILABLE: i32 = 46;
     pub(crate) const INVALID: i32 = 47;
+    pub(crate) const INCOMPATIBLE_FORMAT: i32 = 48;
+    pub(crate) const INCOMPATIBLE_SPEC_VERSION: i32 = 49;
+    pub(crate) const INCOMPATIBLE_FINGERPRINT: i32 = 50;
 }
 
 /// Defaults and bounds.
 pub(crate) mod bounds {
+    pub(crate) const SPEC_VERSION: u64 = 1;
     pub(crate) const MEMORY_BYTES: u64 = 67_108_864;
     pub(crate) const MIN_MEMORY_BYTES: u64 = 2_097_152;
     pub(crate) const MAX_CHECKS: u64 = 1_000_000;
@@ -216,5 +220,16 @@ pub(crate) fn file_error(status: u32) -> Option<crate::sandbox::HostError> {
         38 => Some(HostError::Storage),
         39 => Some(HostError::Uncertain),
         _ => Some(HostError::Unsupported),
+    }
+}
+
+/// The reason a status refuses a checkpoint another release wrote, or `None`.
+pub(crate) fn incompatibility(status: i32) -> Option<crate::Incompatibility> {
+    use crate::Incompatibility;
+    match status {
+        48 => Some(Incompatibility::Format),
+        49 => Some(Incompatibility::SpecVersion),
+        50 => Some(Incompatibility::Fingerprint),
+        _ => None,
     }
 }

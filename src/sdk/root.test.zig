@@ -2263,6 +2263,70 @@ test "checkpoint: preserve child realms, sibling reply order and the parent wait
     }
 }
 
+// Recomputes a checkpoint's SHA-256 over all but its last 32 bytes, as specs/core/010-versioning
+// lays it out, so a changed header passes the checksum.
+fn reseal(bytes: []u8) void {
+    const end = bytes.len - 32;
+    std.crypto.hash.sha2.Sha256.hash(bytes[0..end], bytes[end..][0..32], .{});
+}
+
+test "checkpoint: refuse another release's format, spec version and fingerprint by name" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.javascript(.{}), sdk.sh() } });
+    defer box.deinit();
+    var order = try box.js.spawn("return 48 + await tools.freight('Lisbon')", .{});
+    defer order.deinit();
+    _ = (try order.next()) orelse return error.MissingWait;
+    const saved = try order.checkpoint();
+    defer gpa.free(saved);
+    try expectEqualStrings("ZCP5", saved[0..4]);
+    try expectEqual(1, sdk.spec_version);
+    try expectEqual(sdk.spec_version, std.mem.readInt(u32, saved[4..8], .little));
+    try expectEqual(sdk.fingerprint, std.mem.readInt(u64, saved[8..16], .little));
+    try expect(sdk.fingerprint != 0);
+    const copy = try gpa.dupe(u8, saved);
+    defer gpa.free(copy);
+    // The format byte refuses before the checksum, whose place another format may move.
+    copy[3] = '4';
+    try expectError(error.IncompatibleFormat, box.js.restoreCheckpoint(copy, &.{}));
+    copy[3] = '6';
+    try expectError(error.IncompatibleFormat, box.js.restoreCheckpoint(copy, &.{}));
+    copy[3] = '5';
+    // A damaged spec word fails the checksum. A resealed one names the spec version.
+    for ([_]u32{ 0, 2 }) |version| {
+        std.mem.writeInt(u32, copy[4..8], version, .little);
+        try expectError(error.InvalidSnapshot, box.js.restoreCheckpoint(copy, &.{}));
+        reseal(copy);
+        try expectError(error.IncompatibleSpecVersion, box.js.restoreCheckpoint(copy, &.{}));
+    }
+    std.mem.writeInt(u32, copy[4..8], sdk.spec_version, .little);
+    std.mem.writeInt(u64, copy[8..16], sdk.fingerprint ^ 1, .little);
+    reseal(copy);
+    try expectError(error.IncompatibleFingerprint, box.js.restoreCheckpoint(copy, &.{}));
+    // A realm without its fingerprint is malformed, not another release's.
+    std.mem.writeInt(u64, copy[8..16], 0, .little);
+    reseal(copy);
+    try expectError(error.InvalidSnapshot, box.js.restoreCheckpoint(copy, &.{}));
+    var resumed = try box.js.restoreCheckpoint(saved, &.{});
+    defer resumed.deinit();
+    try expect((try resumed.next()) != null);
+
+    // A shell checkpoint holds no realm, so it records no fingerprint and resumes on any.
+    var job = try box.sh.spawn("quote Lisbon", .{});
+    defer job.deinit();
+    _ = (try job.next()) orelse return error.MissingWait;
+    const script = try job.checkpoint();
+    defer gpa.free(script);
+    try expectEqual(0, std.mem.readInt(u64, script[8..16], .little));
+    var shell = try box.sh.restoreCheckpoint(script, &.{});
+    shell.deinit();
+    std.mem.writeInt(u64, script[8..16], sdk.fingerprint ^ 1, .little);
+    reseal(script);
+    try expectError(error.IncompatibleFingerprint, box.sh.restoreCheckpoint(script, &.{}));
+    std.mem.writeInt(u64, script[8..16], sdk.fingerprint, .little);
+    reseal(script);
+    try expectError(error.InvalidSnapshot, box.sh.restoreCheckpoint(script, &.{}));
+}
+
 test "checkpoint: restore the yielded wait, order, timer policy, result and answer cursor" {
     var box = try Sandbox.create(gpa, io, .{});
     defer box.deinit();

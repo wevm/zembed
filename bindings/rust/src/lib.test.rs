@@ -8,8 +8,9 @@ use std::sync::{
 };
 use support::wait;
 use zembed::{
-    Answer, Call, Clock, Deterministic, Error, Event, ExecOptions, Limits, Output, Reply, RunError,
-    Sandbox, SessionOptions, SpawnOptions, Status, Timers, Value, json, sandbox,
+    Answer, Call, Clock, Deterministic, Error, Event, ExecOptions, Incompatibility, Limits, Output,
+    Reply, RunError, SPEC_VERSION, Sandbox, SessionOptions, SpawnOptions, Status, Timers, Value,
+    json, sandbox,
 };
 
 // A clock that reads 41, below each test's `startedAt` and every `now`.
@@ -264,6 +265,36 @@ fn checkpoint_delivers_replies_in_journal_order() -> Result<(), Box<dyn std::err
     assert_eq!(result.value, Some(json!([42, "late", 42, 1010])));
     assert_eq!(cell.result(), Some(Ok(result)));
     assert_eq!(resumed.take_answers(), cell.take_answers());
+    Ok(())
+}
+
+#[test]
+fn restore_refuses_another_checkpoint_format_before_running()
+-> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::new()?;
+    let mut cell = sandbox
+        .js
+        .spawn("return 48 + await tools.freight('Lisbon')")?;
+    let id = wait(cell.next())?
+        .and_then(|state| state.pending.first())
+        .ok_or("missing freight")?
+        .id();
+    let mut saved = cell.checkpoint()?;
+    assert_eq!(saved.get(..4), Some(&b"ZCP5"[..]));
+    assert_eq!(saved.get(4..8), Some(&SPEC_VERSION.to_le_bytes()[..]));
+    let format = saved.get_mut(3).ok_or("short checkpoint")?;
+    *format = b'4';
+    let refused = sandbox.js.restore_checkpoint(&saved, &[]).err();
+    assert_eq!(refused, Some(Error::Incompatible(Incompatibility::Format)));
+    let format = saved.get_mut(3).ok_or("short checkpoint")?;
+    *format = b'5';
+    let mut resumed = sandbox.js.restore_checkpoint(&saved, &[])?;
+    resumed.resolve(id, 7)?;
+    assert!(wait(resumed.next())?.is_none());
+    assert_eq!(
+        resumed.result().ok_or("missing result")??.value,
+        Some(json!(55))
+    );
     Ok(())
 }
 

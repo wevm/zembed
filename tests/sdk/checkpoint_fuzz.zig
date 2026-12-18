@@ -33,7 +33,13 @@ fn exercise(_: void, smith: *testing.Smith) anyerror!void { // tidy: vtable
         try testing.expectEqual(1, wait.pending.len);
         try testing.expectEqual(0, wait.events.len);
     } else |err| switch (err) {
-        error.InvalidSnapshot, error.StaleSnapshot, error.CapabilityDenied => {
+        error.InvalidSnapshot,
+        error.StaleSnapshot,
+        error.CapabilityDenied,
+        error.IncompatibleFormat,
+        error.IncompatibleSpecVersion,
+        error.IncompatibleFingerprint,
+        => {
             var buf: [4]u8 = undefined;
             try testing.expectError(error.NotFound, next.fs.readFile(.{ .path = "log", .buffer = &buf }));
         },
@@ -44,9 +50,11 @@ fn exercise(_: void, smith: *testing.Smith) anyerror!void { // tidy: vtable
 }
 
 test "fuzz: restore never acts on a pending command" {
-    // Header, binding, timer tag, pending count, leaf, history and a truncated table.
+    // Format, spec version, fingerprint, frame count, binding, timer tag, pending count, leaf,
+    // history and a truncated table.
     try testing.fuzz({}, exercise, .{ .corpus = &.{
-        "\x04\x00\xff", "\x08\x00\x01", "\x31\x00\x04", "\x4a\x00\xff",
-        "\x56\x00\x40", "\x88\x03\xff", "\x90\x00\x00",
+        "\x03\x00\x01", "\x04\x00\x01", "\x08\x00\x01", "\x10\x00\xff",
+        "\x14\x00\x01", "\x3d\x00\x04", "\x56\x00\xff", "\x62\x00\x40",
+        "\x94\x03\xff", "\x9c\x00\x00",
     } });
 }

@@ -6,8 +6,8 @@ use std::{
     task::{Context, Poll, Waker},
 };
 use zembed::{
-    Call, Error, Event, ExecOptions, Output, RunError, Sandbox, SpawnOptions, State, Status,
-    TurnLimits, TurnOptions, json, sandbox,
+    Call, Error, Event, ExecOptions, Incompatibility, Output, RunError, Sandbox, SpawnOptions,
+    State, Status, TurnLimits, TurnOptions, json, sandbox,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -104,6 +104,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut input = Vec::new();
     io::stdin().take(8 << 20).read_to_end(&mut input)?;
+    if source.as_deref() == Some("--incompatible") {
+        return incompatible(&slice.ok_or("missing language")?, &input, &mut out);
+    }
     if source.as_deref() == Some("--manual") {
         return manual(
             &slice.ok_or("missing language")?,
@@ -311,6 +314,31 @@ fn sources(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::error:
 }
 
 // Exchange one unresolved script call with another SDK.
+// Restore another release's checkpoint and print the reason the SDK names for its refusal.
+fn incompatible(
+    language: &str,
+    saved: &[u8],
+    out: &mut impl Write,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::create(
+        sandbox::Create::default().tools(vec![sandbox::javascript(), sandbox::sh()]),
+    )?;
+    let restored = if language == "sh" {
+        sandbox.sh.restore_checkpoint(saved, &[])
+    } else {
+        sandbox.js.restore_checkpoint(saved, &[])
+    };
+    let reason = match restored {
+        Ok(_) => "resumed".to_owned(),
+        Err(Error::Incompatible(Incompatibility::Format)) => "format".to_owned(),
+        Err(Error::Incompatible(Incompatibility::SpecVersion)) => "spec-version".to_owned(),
+        Err(Error::Incompatible(Incompatibility::Fingerprint)) => "fingerprint".to_owned(),
+        Err(other) => format!("{other:?}"),
+    };
+    write!(out, "{reason}")?;
+    Ok(())
+}
+
 fn manual(
     language: &str,
     source: &str,

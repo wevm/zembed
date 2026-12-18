@@ -194,12 +194,15 @@ pub fn build(b: *std.Build) void {
     });
     const volume = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") });
     const shell = shellModule(b, volume);
+    // The codes every SDK shares, generated from src/abi/contract.zon.
+    const abi_module = b.createModule(.{ .root_source_file = b.path("src/abi/abi.zig") });
     const sdk = b.addModule("sdk", .{
         .root_source_file = b.path("src/sdk/root.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
             .{ .name = "backend", .module = cell },
+            .{ .name = "abi", .module = abi_module },
             .{ .name = "files", .module = volume },
             .{ .name = "shell", .module = shell },
             .{ .name = "python", .module = pythonImport(b) },
@@ -227,8 +230,6 @@ pub fn build(b: *std.Build) void {
     b.addNamedLazyPath("zembed-cell-ts.wasm", typed_wasm);
     const wasm_step = b.step("wasm", "Build zembed-cell.wasm for JavaScript hosts");
     wasm_step.dependOn(&b.addInstallBinFile(cell_wasm, "zembed-cell.wasm").step);
-    // The codes every SDK shares, generated from src/abi/contract.zon.
-    const abi_module = b.createModule(.{ .root_source_file = b.path("src/abi/abi.zig") });
     // A consumer installs the module under its own name: `dependency.namedLazyPath("zembed-cell.wasm")`.
     b.addNamedLazyPath("zembed-cell.wasm", cell_wasm);
 
@@ -453,6 +454,7 @@ pub fn build(b: *std.Build) void {
             .optimize = .Debug,
             .imports = &.{
                 .{ .name = "backend", .module = engine },
+                .{ .name = "abi", .module = abiModule(b) },
                 .{ .name = "files", .module = files },
                 .{ .name = "shell", .module = shellModule(b, files) },
                 .{ .name = "python", .module = pythonModule(b, target, .ReleaseSafe) },
@@ -557,6 +559,7 @@ pub fn build(b: *std.Build) void {
             .optimize = .ReleaseSafe,
             .imports = &.{
                 .{ .name = "backend", .module = backend },
+                .{ .name = "abi", .module = abiModule(b) },
                 .{ .name = "files", .module = files },
                 .{ .name = "shell", .module = shellModule(b, files) },
                 .{ .name = "python", .module = pythonNone(b) },
@@ -1137,6 +1140,7 @@ pub fn build(b: *std.Build) void {
             .optimize = sim_mode,
             .imports = &.{
                 .{ .name = "backend", .module = backend },
+                .{ .name = "abi", .module = abiModule(b) },
                 .{ .name = "files", .module = files },
                 .{ .name = "shell", .module = shellModule(b, files) },
                 .{ .name = "python", .module = pythonNone(b) },
@@ -1174,6 +1178,7 @@ pub fn build(b: *std.Build) void {
             .optimize = sim_mode,
             .imports = &.{
                 .{ .name = "backend", .module = backend },
+                .{ .name = "abi", .module = abiModule(b) },
                 .{ .name = "files", .module = files },
                 .{ .name = "shell", .module = shellModule(b, files) },
                 .{ .name = "python", .module = pythonModule(b, b.graph.host, sim_mode) },
@@ -1295,6 +1300,7 @@ pub fn build(b: *std.Build) void {
         .optimize = .ReleaseSafe,
         .imports = &.{
             .{ .name = "backend", .module = host_cell },
+            .{ .name = "abi", .module = abiModule(b) },
             .{ .name = "files", .module = shell_files },
             .{ .name = "shell", .module = shellModule(b, shell_files) },
             .{ .name = "python", .module = pythonNone(b) },
@@ -1678,6 +1684,10 @@ fn coreWasm(
     return packed_module.addOutputFileArg(file);
 }
 
+fn abiModule(b: *std.Build) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path("src/abi/abi.zig") });
+}
+
 fn coreLibrary(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
@@ -1708,6 +1718,7 @@ fn coreLibrary(
         .optimize = optimize,
         .imports = &.{
             .{ .name = "backend", .module = backend },
+            .{ .name = "abi", .module = abi },
             .{ .name = "files", .module = volume },
             .{ .name = "shell", .module = if (with_shell) shellModule(b, volume) else b.createModule(.{
                 .root_source_file = b.path("src/shell/none.zig"),

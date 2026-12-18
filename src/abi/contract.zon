@@ -88,19 +88,24 @@
     // Results of a C ABI call, by index. Code 0 succeeds, and `Other` stands for any error
     // this table lacks. Each SDK raises its own error type for the rest.
     .statuses = .{
-        "Ok",              "Denied",        "Failed",           "Limited",            "Canceled",
-        "Limit",           "Closed",        "InvalidJson",      "Unsupported",        "NotPaused",
-        "UnknownCall",     "Unanswered",    "Diverged",         "SessionUnavailable", "InvalidImage",
-        "InvalidSnapshot", "StaleSnapshot", "CapabilityDenied", "OutOfMemory",        "InvalidPath",
-        "NotFound",        "Exists",        "NotDirectory",     "IsDirectory",        "NotEmpty",
-        "Syntax",          "Other",         "InvalidRange",     "InvalidText",        "Loop",
-        "Storage",         "AlreadyExists", "Corrupt",          "Uncertain",          "Gap",
-        "Mismatch",        "OwnershipLost", "Retired",          "TimerLimit",         "ReportLimit",
-        "InvalidReport",   "Busy",          "CrossDevice",      "Pending",
+        "Ok",                      "Denied",        "Failed",           "Limited",            "Canceled",
+        "Limit",                   "Closed",        "InvalidJson",      "Unsupported",        "NotPaused",
+        "UnknownCall",             "Unanswered",    "Diverged",         "SessionUnavailable", "InvalidImage",
+        "InvalidSnapshot",         "StaleSnapshot", "CapabilityDenied", "OutOfMemory",        "InvalidPath",
+        "NotFound",                "Exists",        "NotDirectory",     "IsDirectory",        "NotEmpty",
+        "Syntax",                  "Other",         "InvalidRange",     "InvalidText",        "Loop",
+        "Storage",                 "AlreadyExists", "Corrupt",          "Uncertain",          "Gap",
+        "Mismatch",                "OwnershipLost", "Retired",          "TimerLimit",         "ReportLimit",
+        "InvalidReport",           "Busy",          "CrossDevice",      "Pending",
         // A live mount's refusals.
                    "Conflict",
-        "Fenced",          "Unavailable",   "Invalid",
+        "Fenced",                  "Unavailable",   "Invalid",          "IncompatibleFormat", "IncompatibleSpecVersion",
+        "IncompatibleFingerprint",
     },
+    // Why a restore refuses a checkpoint another release wrote, as specs/core/010-versioning
+    // defines them. The status `Incompatible` plus each name reports it, and every SDK raises
+    // one error that carries the reason.
+    .incompatibilities = .{ "Format", "SpecVersion", "Fingerprint" },
     // The public API, by concept. `zig build abi-check` requires each SDK to declare every
     // concept in its casing, unless `missing` names it, and fails on a stale `missing`.
     .surface = .{
@@ -180,6 +185,9 @@
     },
     // Defaults and bounds, by their Rust and Zig names.
     .bounds = .{
+        // The sandbox spec version every checkpoint records. It changes only with behavior a
+        // guest or host observes (specs/core/010-versioning).
+        .{ .name = "spec_version", .value = 1 },
         .{ .name = "memory_bytes", .value = 67108864 },
         .{ .name = "min_memory_bytes", .value = 2097152 },
         .{ .name = "max_checks", .value = 1000000 },

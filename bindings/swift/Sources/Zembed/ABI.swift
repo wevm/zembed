@@ -49,6 +49,8 @@ public enum HostError: Error, Equatable, Sendable {
   case fenced
   case unavailable
   case invalid
+  /// A restore refused a checkpoint another release wrote, for this reason.
+  case incompatible(Incompatibility)
   /// Image setup failed. The text holds the setup error's name and message.
   case imageSetup(String)
   /// An invoked action failed with this message.
@@ -106,8 +108,18 @@ func hostError(_ status: Int32) -> HostError? {
   case 45: return .fenced
   case 46: return .unavailable
   case 47: return .invalid
+  case 48: return .incompatible(.format)
+  case 49: return .incompatible(.specVersion)
+  case 50: return .incompatible(.fingerprint)
   default: return .other
   }
+}
+
+/// Why a restore refuses a checkpoint another release wrote (specs/core/010-versioning).
+public enum Incompatibility: Equatable, Sendable {
+  case format
+  case specVersion
+  case fingerprint
 }
 
 /// Libraries a JavaScript tool selects, by their tsconfig `lib` names.
@@ -139,6 +151,7 @@ public enum LiveAction: Int32, Sendable {
 
 /// Defaults and bounds.
 public enum Bounds {
+  public static let specVersion: UInt64 = 1
   public static let memoryBytes: UInt64 = 67_108_864
   public static let minMemoryBytes: UInt64 = 2_097_152
   public static let maxChecks: UInt64 = 1_000_000

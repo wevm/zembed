@@ -2,6 +2,7 @@
 //! The host owns tool calls, timer deadlines and any effects it commits from a report.
 const std = @import("std");
 const backend = @import("backend");
+const abi = @import("abi");
 const volume = @import("files");
 const shell = @import("shell");
 const sdk_python = @import("python.zig");
@@ -20,6 +21,11 @@ pub const stores = @import("stores.zig");
 pub const github = @import("github.zig");
 /// A mount whose files an outside worker owns, with claim epochs and effect IDs.
 pub const live = @import("live.zig");
+/// The sandbox spec version this build implements and each checkpoint records. It changes
+/// only with behavior a guest or host observes (specs/core/010-versioning).
+pub const spec_version: u32 = abi.bounds.spec_version;
+/// This build's engine fingerprint, which a checkpoint that holds a JavaScript realm records.
+pub const fingerprint: u64 = backend.fingerprint;
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -605,7 +611,15 @@ pub const Diagnostics = struct {
     }
 };
 
-pub const Error = backend.Error || backend.ImageError || error{
+/// A restore refused a checkpoint another release wrote. The name reports why: another
+/// checkpoint format, another spec version, or another engine fingerprint.
+pub const Incompatible = error{
+    IncompatibleFormat,
+    IncompatibleSpecVersion,
+    IncompatibleFingerprint,
+};
+
+pub const Error = backend.Error || backend.ImageError || Incompatible || error{
     Busy,
     CapabilityDenied,
     Closed,
@@ -1742,8 +1756,28 @@ const Checkpoint = struct {
     answers: []const Cell.Answered,
 
     const Link = struct { local: u32, id: u32 };
-    const magic = "ZCP4";
+    /// The magic and the format version, an ASCII digit (specs/core/010-versioning).
+    const magic = "ZCP5";
+    /// The magic, the spec version, the fingerprint and the frame count.
+    const header = 4 + 4 + 8 + 4;
     const checksum = volume.storage.digest;
+
+    // Refuse bytes another release wrote before reading the rest. The format decides where
+    // the checksum lies, so it comes first. Returns the recorded fingerprint, 0 without a realm.
+    fn compatible(data: []const u8) Error!u64 {
+        if (data.len < 4 or !std.mem.startsWith(u8, data, magic[0..3])) return error.InvalidSnapshot;
+        if (data[3] != magic[3]) return error.IncompatibleFormat;
+        if (data.len < header + 32 or data.len > backend.Cell.max_snapshot_bytes)
+            return error.InvalidSnapshot;
+        const end = data.len - 32;
+        if (!std.mem.eql(u8, &checksum(data[0..end]), data[end..])) return error.InvalidSnapshot;
+        if (std.mem.readInt(u32, data[4..8], .little) != spec_version)
+            return error.IncompatibleSpecVersion;
+        const recorded = std.mem.readInt(u64, data[8..16], .little);
+        if (recorded != 0 and recorded != fingerprint) return error.IncompatibleFingerprint;
+        assert(recorded == 0 or recorded == fingerprint);
+        return recorded;
+    }
 
     /// The bytes of the record a staged apply leaves in its overlay: the root and revision it
     /// replaced, then the apply's digest.
@@ -1862,18 +1896,18 @@ const Checkpoint = struct {
 
     fn restore(runtime: CellContext, data: []const u8, replies: []const Cell.Delivery) Error!Cell {
         try runtime.check();
-        if (data.len < 40 or data.len > backend.Cell.max_snapshot_bytes) return error.InvalidSnapshot;
-        if (!std.mem.startsWith(u8, data, magic)) return error.InvalidSnapshot;
-        const end = data.len - 32;
-        if (!std.mem.eql(u8, &checksum(data[0..end]), data[end..])) return error.InvalidSnapshot;
-        const count = std.mem.readInt(u32, data[4..8], .little);
-        var rest = data[8..end];
+        const recorded = try compatible(data);
+        const count = std.mem.readInt(u32, data[16..20], .little);
+        var rest = data[header .. data.len - 32];
         var arena = Arena.init(runtime.allocator);
         defer arena.deinit();
         const saved = try checkpoint_wire.read(Checkpoint, arena.allocator(), &rest, has_scripts);
         if (count == 0 or count - 1 > saved.calls) return error.InvalidSnapshot;
         if (saved.call != 0 or saved.parent != 0 or saved.links.len != 0) return error.InvalidSnapshot;
         if (saved.run.len != 0 and !journal.valid(saved.run)) return error.InvalidSnapshot;
+        // A checkpoint records the fingerprint exactly when one of its frames holds a realm.
+        // Child frames are JavaScript, so only a lone interpreter root holds none.
+        if ((recorded != 0) != (saved.vm.len != 0 or count > 1)) return error.InvalidSnapshot;
         var cell = try saved.open(runtime);
         errdefer cell.deinit();
         cell.run_id = try runtime.allocator.dupe(u8, saved.run);
@@ -2447,10 +2481,14 @@ pub const Cell = struct {
         defer shared.allocator.free(workspace);
         var data = Io.Writer.Allocating.init(shared.allocator);
         defer data.deinit();
-        data.writer.writeAll(Checkpoint.magic) catch return error.OutOfMemory;
-        const count: u32 = @intCast(loop.machine.nodes.items.len);
-        data.writer.writeInt(u32, count, .little) catch return error.OutOfMemory;
         loop.machine.root().cell = cell;
+        const count: u32 = @intCast(loop.machine.nodes.items.len);
+        // A lone interpreter root replays its script and depends on no engine layout.
+        const recorded: u64 = if (cell.raw != null or count > 1) fingerprint else 0;
+        data.writer.writeAll(Checkpoint.magic) catch return error.OutOfMemory;
+        data.writer.writeInt(u32, spec_version, .little) catch return error.OutOfMemory;
+        data.writer.writeInt(u64, recorded, .little) catch return error.OutOfMemory;
+        data.writer.writeInt(u32, count, .little) catch return error.OutOfMemory;
         for (loop.machine.nodes.items) |node| {
             const parent = if (node.parent) |p|
                 std.mem.indexOfScalar(*Sandbox.Machine.Node, loop.machine.nodes.items, p).?

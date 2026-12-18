@@ -10,6 +10,7 @@ export type Code =
   | 'closed'
   | 'diverged'
   | 'image-setup'
+  | 'incompatible'
   | 'invalid-image'
   | 'invalid-json'
   | 'invalid-limit'
@@ -41,10 +42,29 @@ export class HostError extends Error {
   /** Stable machine-readable reason. */
   readonly code: Code
   /** Error class identifier. */
-  override readonly name = 'Errors.HostError'
+  override readonly name: 'Errors.HostError' | 'Errors.IncompatibleError' = 'Errors.HostError'
 
   constructor(code: Code, message: string) {
     super(message)
     this.code = code
+  }
+}
+
+/** Why a restore refused a checkpoint: its format, spec version or engine fingerprint. */
+export type Incompatibility = 'fingerprint' | 'format' | 'spec-version'
+
+/**
+ * Thrown by a restore when another release wrote the checkpoint. Nothing ran. `reason` names
+ * the field that differs, as the sandbox's versioning spec defines it.
+ */
+export class IncompatibleError extends HostError {
+  /** Error class identifier. */
+  override readonly name = 'Errors.IncompatibleError'
+  /** The checkpoint's format, spec version or engine fingerprint differs from this build's. */
+  readonly reason: Incompatibility
+
+  constructor(reason: Incompatibility) {
+    super('incompatible', `The checkpoint has another ${reason.replace('-', ' ')}.`)
+    this.reason = reason
   }
 }

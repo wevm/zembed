@@ -5,6 +5,7 @@
  */
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
+import * as crypto from 'node:crypto'
 import { Image, type Live, Sandbox, type State } from '../../bindings/ts/dist/index.js'
 import { github, live } from '../../bindings/ts/dist/backends/index.js'
 import { memory } from '../../bindings/ts/dist/stores/index.js'
@@ -363,6 +364,53 @@ for (const [language, source] of [
     for (const to of hosts) await drive(to, checkpoint)
   }
   process.stdout.write(`Differential (${count}): ${language} checkpoint across ${pairs}.\n`)
+}
+
+// Every SDK refuses another release's checkpoint before it runs anything, with one error that
+// names the field that differs. The header follows specs/core/010-versioning.
+{
+  await using box = await Sandbox.create({ tools: [javascript(), sh()] })
+  const saved: Record<string, Uint8Array> = {}
+  for (const [language, source] of [['js', 'await tools.quote(1)'], ['sh', 'quote 1']] as const) {
+    using cell = box[language].spawn(source)
+    await cell.next()
+    saved[language] = await cell.checkpoint()
+  }
+  const reseal = (bytes: Uint8Array) => {
+    const end = bytes.length - 32
+    bytes.set(crypto.createHash('sha256').update(bytes.subarray(0, end)).digest(), end)
+    return bytes
+  }
+  const variants = (bytes: Uint8Array) => {
+    const copy = () => {
+      const out = bytes.slice()
+      return { out, view: new DataView(out.buffer) }
+    }
+    const format = copy()
+    format.view.setUint8(3, 0x34)
+    const spec = copy()
+    spec.view.setUint32(4, spec.view.getUint32(4, true) + 1, true)
+    const engine = copy()
+    engine.view.setUint8(8, engine.view.getUint8(8) ^ 1)
+    return { fingerprint: reseal(engine.out), format: format.out, 'spec-version': reseal(spec.out) }
+  }
+  const refuse = (host: string, language: string, bytes: Uint8Array) => {
+    if (host !== 'wasm')
+      return child.execFileSync(natives[host]!, ['--incompatible', language], {
+        input: bytes, maxBuffer: 9 << 20, timeout: 10000,
+      }).toString()
+    try {
+      box[language as 'js' | 'sh'].restore({ checkpoint: bytes }).close()
+      return 'resumed'
+    } catch (error) {
+      return (error as { reason?: string }).reason ?? String(error)
+    }
+  }
+  for (const [language, bytes] of Object.entries(saved))
+    for (const [reason, changed] of Object.entries(variants(bytes)))
+      for (const host of ['wasm', ...Object.keys(natives)])
+        assert.equal(refuse(host, language, changed), reason, `${language} ${reason} on ${host}`)
+  process.stdout.write(`Differential (${count}): each SDK names why it refuses a checkpoint.\n`)
 }
 
 // Answers a TypeScript cell recorded replay to the same stop in every SDK, and the Rust SDK

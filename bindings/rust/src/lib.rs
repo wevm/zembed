@@ -542,6 +542,25 @@ pub struct State {
     pub value: Option<Value>,
 }
 
+/// The sandbox spec version this build implements and each checkpoint records. It changes only
+/// with behavior a guest or host observes.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "The contract keeps the spec version within u32."
+)]
+pub const SPEC_VERSION: u32 = abi::bounds::SPEC_VERSION as u32;
+
+/// Why a restore refuses a checkpoint another release wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Incompatibility {
+    /// The checkpoint has another byte format.
+    Format,
+    /// The checkpoint records another sandbox spec version.
+    SpecVersion,
+    /// The checkpoint holds a realm another engine build wrote.
+    Fingerprint,
+}
+
 /// Host errors. A script exception instead sets `State::error` and `Status::Failed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -559,6 +578,8 @@ pub enum Error {
     Diverged,
     /// The build, image, workspace or grants changed.
     StaleSnapshot,
+    /// Another release wrote the checkpoint, for this reason. Nothing ran.
+    Incompatible(Incompatibility),
     /// The cell cannot write a snapshot.
     Snapshot,
     /// Finish a restored turn or restore a checkpoint after failure or abandonment.
@@ -605,6 +626,13 @@ impl fmt::Display for Error {
             Self::Restore => "cannot restore snapshot",
             Self::Diverged => "replay diverged from its answers",
             Self::StaleSnapshot => "the build, image, workspace or grants changed",
+            Self::Incompatible(Incompatibility::Format) => "checkpoint has another format",
+            Self::Incompatible(Incompatibility::SpecVersion) => {
+                "checkpoint has another spec version"
+            }
+            Self::Incompatible(Incompatibility::Fingerprint) => {
+                "checkpoint has another engine fingerprint"
+            }
             Self::Snapshot => "cannot snapshot cell",
             Self::SessionUnavailable => "session unavailable",
             Self::UnknownCall => "cell does not wait on this call",

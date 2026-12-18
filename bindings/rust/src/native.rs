@@ -265,7 +265,7 @@ pub(crate) fn cell_error(code: i32) -> Error {
         status::UNCERTAIN => Error::Uncertain,
         status::CORRUPT => Error::Corrupt,
         status::UNSUPPORTED => Error::Unsupported,
-        _ => Error::Open,
+        other => crate::abi::incompatibility(other).map_or(Error::Open, Error::Incompatible),
     }
 }
 

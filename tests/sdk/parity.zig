@@ -28,6 +28,8 @@ pub fn main(init: std.process.Init) !void {
     const input = try stdin.interface.allocRemaining(arena, .limited(8 << 20));
     if (args.len == 4 and std.mem.eql(u8, args[1], "--manual"))
         return manual(init, args[2], args[3], input);
+    if (args.len == 3 and std.mem.eql(u8, args[1], "--incompatible"))
+        return incompatible(init, args[2], input);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--loop")) return loop(init, box, args[2], input);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--replay")) return replay(init, box, args[2], input);
     if (args.len == 4) {
@@ -118,6 +120,29 @@ fn manual(init: std.process.Init, lang: []const u8, source: []const u8, saved: [
     var result = try cell.result(null);
     defer result.deinit();
     try out.writeStreamingAll(init.io, result.value orelse return error.Unexpected);
+}
+
+// Restore another release's checkpoint and print the reason the SDK names for its refusal.
+fn incompatible(init: std.process.Init, lang: []const u8, saved: []const u8) !void {
+    var box = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .tools = &.{ sdk.javascript(.{}), sdk.sh() },
+    });
+    defer box.deinit();
+    const restored = if (std.mem.eql(u8, lang, "sh"))
+        box.sh.restoreCheckpoint(saved, &.{})
+    else
+        box.js.restoreCheckpoint(saved, &.{});
+    const reason = if (restored) |cell| blk: {
+        var resumed = cell;
+        resumed.deinit();
+        break :blk "resumed";
+    } else |err| switch (err) {
+        error.IncompatibleFormat => "format",
+        error.IncompatibleSpecVersion => "spec-version",
+        error.IncompatibleFingerprint => "fingerprint",
+        else => @errorName(err),
+    };
+    try std.Io.File.stdout().writeStreamingAll(init.io, reason);
 }
 
 // Start a cell with `next` and checkpoint it, or restore one and answer each pass with 42.

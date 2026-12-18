@@ -135,6 +135,7 @@ pub const limit = struct {
 
 /// Defaults and bounds.
 pub const bounds = struct {
+    pub const spec_version: u64 = 1;
     pub const memory_bytes: u64 = 67_108_864;
     pub const min_memory_bytes: u64 = 2_097_152;
     pub const max_checks: u64 = 1_000_000;
@@ -265,4 +266,7 @@ pub const statuses = [_][]const u8{
     "Fenced",
     "Unavailable",
     "Invalid",
+    "IncompatibleFormat",
+    "IncompatibleSpecVersion",
+    "IncompatibleFingerprint",
 };

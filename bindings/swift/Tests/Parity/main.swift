@@ -162,6 +162,21 @@ func manual(_ language: String, _ source: String, _ saved: [UInt8]) async throws
   write(value.text)
 }
 
+// Restore another release's checkpoint and print the reason the SDK names for its refusal.
+func incompatible(_ language: String, _ saved: [UInt8]) async throws {
+  let sandbox = try await Sandbox.create(Create(tools: [javascript(), sh()]))
+  do {
+    _ = try language == "sh" ? sandbox.sh.restore(checkpoint: saved) : sandbox.js.restore(checkpoint: saved)
+    write("resumed")
+  } catch HostError.incompatible(let reason) {
+    switch reason {
+    case .format: write("format")
+    case .specVersion: write("spec-version")
+    case .fingerprint: write("fingerprint")
+    }
+  }
+}
+
 // Start a cell with `next` and checkpoint it, or restore one and answer each pass with 42.
 func looped(_ sandbox: Sandbox, _ source: String, _ input: [UInt8]) async throws {
   let cell = try input.isEmpty ? sandbox.js.spawn(source) : sandbox.js.restore(
@@ -645,6 +660,7 @@ case "--declarations": try await declarations()
 case "--sources": try await sources(rest.first ?? "")
 case "--rules": try await rules()
 case "--manual": try await manual(rest[0], rest[1], stdin())
+case "--incompatible": try await incompatible(rest[0], stdin())
 case "--busy": try await busy()
 case "--python":
   // Python reads and writes the seeded file with `x` on stdin.

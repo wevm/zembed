@@ -2,6 +2,7 @@
  * Drives real JavaScript and TypeScript modules through the public wasm host.
  * @module
  */
+import * as Crypto from 'node:crypto'
 import * as Fs from 'node:fs/promises'
 import {
   type Answer,
@@ -812,6 +813,37 @@ describe('restore', () => {
       { text: '55', type: 'text' },
     ])
     resumed.close()
+  })
+
+  test("refuses another release's checkpoint by its format, spec version or fingerprint", async () => {
+    await using sandbox = await Sandbox.create()
+    const order = sandbox.js.spawn(`return 48 + await tools.freight('Lisbon')`)
+    await order.next()
+    const checkpoint = await order.checkpoint()
+    order.close()
+    // The header and checksum as the versioning spec lays them out.
+    expect(new TextDecoder().decode(checkpoint.subarray(0, 4))).toBe('ZCP5')
+    expect(new DataView(checkpoint.buffer).getUint32(4, true)).toBe(Sandbox.specVersion)
+    const changed = (edit: (view: DataView) => void) => {
+      const bytes = checkpoint.slice()
+      edit(new DataView(bytes.buffer))
+      const end = bytes.length - 32
+      bytes.set(Crypto.createHash('sha256').update(bytes.subarray(0, end)).digest(), end)
+      return bytes
+    }
+    const edits = {
+      fingerprint: (view: DataView) => view.setUint8(8, view.getUint8(8) ^ 1),
+      format: (view: DataView) => view.setUint8(3, 0x34),
+      'spec-version': (view: DataView) => view.setUint32(4, Sandbox.specVersion + 1, true),
+    }
+    for (const [reason, edit] of Object.entries(edits))
+      expect(() => sandbox.js.restore({ checkpoint: changed(edit) })).toThrow(
+        expect.objectContaining({ code: 'incompatible', name: 'Errors.IncompatibleError', reason }),
+      )
+    using resumed = sandbox.js.restore({ checkpoint })
+    resumed.resolve({ id: 1, value: 7 })
+    expect(await resumed.next()).toBeUndefined()
+    expect(resumed.result).toMatchObject({ status: 'ok', value: 55 })
   })
 
   test('refuses a stale workspace before capturing or repeating a private append', async () => {

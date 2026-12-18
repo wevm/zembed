@@ -21,6 +21,7 @@ const Contract = struct {
     reserved_tools: []const []const u8,
     reserved_names: []const []const u8,
     statuses: []const []const u8,
+    incompatibilities: []const []const u8,
     bounds: []const Bound,
     surface: []const Concept,
 };
@@ -194,6 +195,8 @@ fn declares(arena: Allocator, text: []const u8, sdk: Sdk, concept: Concept) !boo
 fn validate(contract: Contract) void {
     assert(contract.file_errors.len > 0);
     assert(contract.bounds.len > 0);
+    assert(contract.incompatibilities.len > 0);
+    for (contract.incompatibilities) |reason| assert(incompatibleStatus(contract, reason) != null);
     for (contract.file_errors, 0..) |a, i| {
         assert(a.code > 3);
         for (contract.file_errors[i + 1 ..]) |b| {
@@ -201,6 +204,24 @@ fn validate(contract: Contract) void {
             assert(!std.mem.eql(u8, a.name, b.name));
         }
     }
+}
+
+/// The code of the status that reports `reason`, named `Incompatible` plus the reason.
+fn incompatibleStatus(contract: Contract, reason: []const u8) ?usize {
+    for (contract.statuses, 0..) |name, code| {
+        if (!std.mem.startsWith(u8, name, "Incompatible")) continue;
+        if (std.mem.eql(u8, name["Incompatible".len..], reason)) return code;
+    }
+    return null;
+}
+
+/// The reason a status reports, or null for a status that names no incompatibility.
+fn incompatibility(contract: Contract, status: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, status, "Incompatible")) return null;
+    for (contract.incompatibilities) |reason| {
+        if (std.mem.eql(u8, status["Incompatible".len..], reason)) return reason;
+    }
+    return null;
 }
 
 const Case = enum { snake, upper, camel, kebab };
@@ -468,6 +489,13 @@ fn writeRust(out: *Writer, c: Contract) Writer.Error!void {
         try out.print("        {d} => Some(HostError::{s}),\n", .{ e.code, e.name });
     }
     try out.writeAll("        _ => Some(HostError::Unsupported),\n    }\n}\n");
+    try out.writeAll("\n/// The reason a status refuses a checkpoint another release wrote, or `None`.\n");
+    try out.writeAll("pub(crate) fn incompatibility(status: i32) -> Option<crate::Incompatibility> {\n");
+    try out.writeAll("    use crate::Incompatibility;\n    match status {\n");
+    for (c.incompatibilities) |reason| {
+        try out.print("        {d} => Some(Incompatibility::{s}),\n", .{ incompatibleStatus(c, reason).?, reason });
+    }
+    try out.writeAll("        _ => None,\n    }\n}\n");
 }
 
 fn writeTs(out: *Writer, c: Contract) Writer.Error!void {
@@ -500,7 +528,13 @@ fn writeTs(out: *Writer, c: Contract) Writer.Error!void {
     try writeTsNames(out, "Names the guest proxy owns.", "reservedNames", c.reserved_names);
     try out.writeAll("/** Results of a C ABI call, by code. */\nexport const statuses = [\n");
     for (c.statuses) |name| try out.print("  '{f}',\n", .{cased(name, .kebab)});
-    try out.writeAll("] as const\n");
+    try out.writeAll("] as const\n\n");
+    try out.writeAll("/** Why a restore refuses a checkpoint another release wrote, by status code. */\n");
+    try out.writeAll("export const incompatibilities = {\n");
+    for (c.incompatibilities) |reason| {
+        try out.print("  {d}: '{f}',\n", .{ incompatibleStatus(c, reason).?, cased(reason, .kebab) });
+    }
+    try out.writeAll("} as const\n");
 }
 
 // Matches the formatter: one line when it fits in 100 columns, otherwise one name per line.
@@ -522,13 +556,25 @@ fn writeTsNames(out: *Writer, doc: []const u8, name: []const u8, names: []const 
 fn writeSwift(out: *Writer, c: Contract) Writer.Error!void {
     try out.print("// {s}\n\n", .{banner});
     try out.writeAll("/// A failure to admit or drive a run, one case per C ABI status.\npublic enum HostError: Error, Equatable, Sendable {\n");
-    for (c.statuses[1..]) |name| try out.print("  case {f}\n", .{cased(name, .camel)});
+    for (c.statuses[1..]) |name| {
+        if (incompatibility(c, name) == null) try out.print("  case {f}\n", .{cased(name, .camel)});
+    }
+    try out.writeAll("  /// A restore refused a checkpoint another release wrote, for this reason.\n");
+    try out.writeAll("  case incompatible(Incompatibility)\n");
     try out.writeAll("  /// Image setup failed. The text holds the setup error's name and message.\n");
     try out.writeAll("  case imageSetup(String)\n");
     try out.writeAll("  /// An invoked action failed with this message.\n  case action(String)\n}\n\n");
     try out.writeAll("/// The error a C ABI status names, or nil when it succeeds.\nfunc hostError(_ status: Int32) -> HostError? {\n  switch status {\n  case 0: return nil\n");
-    for (c.statuses[1..], 1..) |name, i| try out.print("  case {d}: return .{f}\n", .{ i, cased(name, .camel) });
+    for (c.statuses[1..], 1..) |name, i| {
+        if (incompatibility(c, name)) |reason| {
+            try out.print("  case {d}: return .incompatible(.{f})\n", .{ i, cased(reason, .camel) });
+        } else try out.print("  case {d}: return .{f}\n", .{ i, cased(name, .camel) });
+    }
     try out.writeAll("  default: return .other\n  }\n}\n\n");
+    try out.writeAll("/// Why a restore refuses a checkpoint another release wrote (specs/core/010-versioning).\n");
+    try out.writeAll("public enum Incompatibility: Equatable, Sendable {\n");
+    for (c.incompatibilities) |reason| try out.print("  case {f}\n", .{cased(reason, .camel)});
+    try out.writeAll("}\n\n");
     try out.writeAll("/// Libraries a JavaScript tool selects, by their tsconfig `lib` names.\npublic enum Library: String, Sendable {\n");
     for (c.libraries) |name| try out.print("  case {f} = \"{s}\"\n", .{ cased(name, .camel), name });
     try out.writeAll("}\n\n/// A live mount worker's journal entry for an effect's ID.\npublic enum LiveRecord: UInt32, Sendable {\n");
