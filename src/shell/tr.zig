@@ -426,23 +426,58 @@ fn bytePlan(plan: *const Plan) ?Bytes256 {
 fn runBytes(sh: *Shell, t: *const Bytes256, data: Bytes) Error!u8 {
     assert(data.len <= max_len);
     if (data.len == 0) return 0;
-    // Raw memory: every byte is written before it is read, so the safe-mode fill is waste.
-    const raw = sh.alloc().rawAlloc(data.len, .@"1", @returnAddress()) orelse
-        return error.OutOfMemory;
-    const out = raw[0..data.len];
-    var n: usize = 0;
-    var prev: ?u8 = null;
-    for (data) |c| {
-        if (t.delete[c]) continue;
-        const u = t.map[c];
-        if (t.squeeze[u] and prev == u) continue;
-        prev = u;
-        out[n] = u;
-        n += 1;
-    }
+    // The output goes straight into the capture when it can. Otherwise raw memory takes it:
+    // every byte is written before it is read, so the safe-mode fill is waste.
+    const room = try sh.outRoom(1, @intCast(data.len));
+    const out = room orelse (sh.alloc().rawAlloc(data.len, .@"1", @returnAddress()) orelse
+        return error.OutOfMemory)[0..data.len];
+    const plain = std.mem.findScalar(bool, &t.delete, true) == null and
+        std.mem.findScalar(bool, &t.squeeze, true) == null;
+    const n: usize = if (plain) translate(&t.map, data, out) else blk: {
+        var k: usize = 0;
+        var prev: ?u8 = null;
+        for (data) |c| {
+            if (t.delete[c]) continue;
+            const u = t.map[c];
+            if (t.squeeze[u] and prev == u) continue;
+            prev = u;
+            out[k] = u;
+            k += 1;
+        }
+        break :blk k;
+    };
     assert(n <= data.len);
-    try sh.write(1, out[0..n]);
+    if (room != null) sh.outCommit(1, @intCast(n)) else try sh.write(1, out[0..n]);
     return 0;
+}
+
+/// Maps every byte of `data` through `map` into `out` and returns the length. A map that
+/// shifts one range of bytes by a constant, as `a-z A-Z` does, runs on vectors.
+fn translate(map: *const [256]u8, data: Bytes, out: []u8) usize {
+    assert(out.len >= data.len);
+    assert(data.len <= max_len);
+    var lo: ?u8 = null;
+    var hi: u8 = 0;
+    for (map, 0..) |m, c| if (m != c) {
+        if (lo == null) lo = @intCast(c);
+        hi = @intCast(c);
+    };
+    var i: usize = 0;
+    if (lo) |l| {
+        const delta = map[l] -% l;
+        const shifted = for (l..@as(usize, hi) + 1) |c| {
+            if (map[c] != @as(u8, @intCast(c)) +% delta) break false;
+        } else true;
+        const len = comptime std.simd.suggestVectorLength(u8) orelse 16;
+        const V = @Vector(len, u8);
+        if (shifted) while (i + len <= data.len) : (i += len) {
+            const v: V = data[i..][0..len].*;
+            const in = v -% @as(V, @splat(l)) <= @as(V, @splat(hi - l));
+            out[i..][0..len].* = @select(u8, in, v +% @as(V, @splat(delta)), v);
+        };
+    }
+    for (data[i..], out[i..data.len]) |c, *d| d.* = map[c];
+    return data.len;
 }
 
 fn unitAt(data: Bytes, i: *u32) u32 {

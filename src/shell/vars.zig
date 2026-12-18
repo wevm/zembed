@@ -582,13 +582,13 @@ pub const Store = struct {
     pub fn clone(self: *const Store, gpa: Allocator) Error!Store {
         assert(self.saved.items.len <= max_len);
         assert(self.map.count() <= max_len);
-        var out: Store = .{ .gpa = gpa, .depth = self.depth, .temps = self.temps };
+        var out: Store = .{
+            .gpa = gpa,
+            .depth = self.depth,
+            .temps = self.temps,
+            .map = try self.cloneMap(gpa),
+        };
         errdefer out.deinit();
-        var it = self.map.iterator();
-        while (it.next()) |e| {
-            const v = try out.ensure(e.key_ptr.*);
-            v.* = .{ .value = try copyValue(gpa, e.value_ptr.value), .attrs = e.value_ptr.attrs };
-        }
         for (self.saved.items) |s| {
             const name = try gpa.dupe(u8, s.name);
             assert(name.len == s.name.len);
@@ -608,6 +608,35 @@ pub const Store = struct {
             );
         }
         return out;
+    }
+
+    /// A deep copy of the map. One copy of the table keeps every hash and slot, so no name
+    /// hashes again, and then each entry takes its own key and value.
+    fn cloneMap(self: *const Store, gpa: Allocator) Error!@FieldType(Store, "map") {
+        assert(self.map.count() <= max_len);
+        var map = try self.map.clone(gpa);
+        var copied: u32 = 0;
+        errdefer {
+            var owner: Store = .{ .gpa = gpa };
+            var undo = map.iterator();
+            var k: u32 = 0;
+            while (undo.next()) |e| : (k += 1) {
+                if (k >= copied) break;
+                var value = e.value_ptr.value;
+                owner.freeValue(&value);
+                gpa.free(e.key_ptr.*);
+            }
+            map.deinit(gpa);
+        }
+        var it = map.iterator();
+        while (it.next()) |e| : (copied += 1) {
+            const key = try gpa.dupe(u8, e.key_ptr.*);
+            errdefer gpa.free(key);
+            e.value_ptr.value = try copyValue(gpa, e.value_ptr.value);
+            e.key_ptr.* = key;
+        }
+        assert(copied == map.count());
+        return map;
     }
 
     pub fn deinit(self: *Store) void {

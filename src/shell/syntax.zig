@@ -8,6 +8,7 @@
 //! complete command, so a later syntax error lets earlier commands run, as bash does.
 //! Every loop is bounded by the input length or a fixed nesting depth, with no recursion.
 const std = @import("std");
+const Bump = @import("bump.zig").Bump;
 const name_map = @import("names.zig");
 const assert = std.debug.assert;
 /// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
@@ -114,6 +115,14 @@ pub const Failure = struct {
     /// The token sits in a compound assignment, after which bash's parser reads on from the
     /// next line.
     goes_on: bool = false,
+};
+
+/// The bytes `wordEnd` steps over one at a time: no metacharacter, quote, escape, `$`, or
+/// bracket that starts a construct.
+const word_plain = blk: {
+    var table: [256]bool = @splat(true);
+    for (" \t\n;&|<>()\\`\"'$[") |c| table[c] = false;
+    break :blk table;
 };
 
 fn isMeta(c: u8) bool {
@@ -858,6 +867,9 @@ pub const Lexer = struct {
         const src = self.src;
         var i = start;
         while (i < src.len) {
+            // A byte that opens nothing and ends nothing is one step.
+            while (i < src.len and word_plain[src[i]]) i += 1;
+            if (i >= src.len) break;
             const c = src[i];
             const ext = self.extglob and i > start;
             if (c == '(' and ext and std.mem.findScalar(u8, "@!?*+", src[i - 1]) != null) {
@@ -1136,7 +1148,7 @@ pub const Parser = struct {
     /// Where the open blocks grow their command lists, reset before each complete command.
     /// A closed list moves to `arena` at its exact size, so a long line of commands leaves
     /// no outgrown copies there. Without it the lists grow in `arena`.
-    scratch: ?*std.heap.ArenaAllocator = null,
+    scratch: ?*Bump = null,
     /// Where the root block grows its list, which the next root block takes over, so a
     /// line of 100,000 commands grows one buffer instead of arena nodes. `release` frees it.
     gpa: ?Allocator = null,
@@ -1283,7 +1295,7 @@ pub const Parser = struct {
         assert(p.lex.i <= p.lex.src.len);
         assert(p.lex.line > 0);
         // No block outlives a complete command, so its lists' memory is free again.
-        if (p.scratch) |sc| _ = sc.reset(.retain_capacity);
+        if (p.scratch) |sc| sc.reset();
         var root = p.root;
         root.items.len = 0;
         p.root = .empty;
@@ -1303,13 +1315,25 @@ pub const Parser = struct {
             p.lex.assign_ok = !b.building or commandPosition(b);
             p.lex.array_ok = p.lex.assign_ok or declares(b);
             p.lex.extglob = p.extglob;
-            const tok = try p.take();
-            p.lex.assign_ok = false;
-            p.lex.array_ok = false;
-            if (tok.tag == .word and !p.nested) try p.checkSubs(tok);
-            if (try p.feed(tok)) |done| return done;
+            // The lexer's token goes to `handle` as its argument, without the copy that a
+            // binding shared with the peeked path takes.
+            const done = if (p.peeked) |t| blk: {
+                p.peeked = null;
+                break :blk try p.handle(t);
+            } else try p.handle(try p.lex.next());
+            if (done) |list| return list;
         }
         return error.Limit;
+    }
+
+    /// Checks and feeds one token of a complete command.
+    fn handle(p: *Parser, tok: Token) Error!?Done {
+        assert(p.lex.i <= p.lex.src.len);
+        assert(p.lex.line > 0);
+        p.lex.assign_ok = false;
+        p.lex.array_ok = false;
+        if (tok.tag == .word and !p.nested) try p.checkSubs(tok);
+        return p.feed(tok);
     }
 
     /// Parses each command substitution in a word, as bash's parse_comsub does when it
@@ -1319,7 +1343,11 @@ pub const Parser = struct {
         assert(tok.tag == .word);
         assert(!p.nested);
         // Only `$(` opens a substitution that `subsOf` reports.
-        if (std.mem.find(u8, tok.text, "$(") == null) return;
+        const text = tok.text;
+        const has_sub = for (text[0..text.len -| 1], 1..) |c, k| {
+            if (c == '$' and text[k] == '(') break true;
+        } else false;
+        if (!has_sub) return;
         // Safe builds fill the 1 KB buffer, only for a word with a substitution. Slots are read
         // only below `n`.
         var todo: [max_subs]Bytes = undefined;

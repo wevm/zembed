@@ -16,6 +16,7 @@ const max_len = std.math.maxInt(u32);
 const files = @import("files");
 const utils = @import("utils");
 const syntax = @import("syntax.zig");
+const Bump = @import("bump.zig").Bump;
 const vars = @import("vars.zig");
 const arithmetic = @import("arith.zig");
 const glob = @import("glob.zig");
@@ -445,9 +446,9 @@ pub const HostCall = struct {
 };
 
 const Program = struct {
-    arena: *std.heap.ArenaAllocator,
+    arena: *Bump,
     /// The parser's scratch for command lists, which `arena`'s tree never points into.
-    scratch: *std.heap.ArenaAllocator,
+    scratch: *Bump,
     /// On the heap, so a frame stays the size of the largest other kind.
     parser: *syntax.Parser,
     /// The text as given. Alias expansion replaces the parser's copy, which the arena holds.
@@ -814,7 +815,7 @@ pub const Shell = struct {
             .full => o.failed = true,
             .capture => {
                 if (o.stop_count != null) if (readerGone(o, bytes)) |room| {
-                    try o.data.appendSlice(sh.gpa, bytes[0..room]);
+                    try appendRaw(sh.gpa, &o.data, bytes[0..room]);
                     return sh.brokePipe(o);
                 };
                 // A writer that passed on a whole endless device never ends on its own.
@@ -822,12 +823,12 @@ pub const Shell = struct {
                 if (o.pipe and (drained or o.data.items.len + bytes.len > o.limit)) {
                     // The reader takes what the pipe holds, and the rest raises SIGPIPE.
                     const room = o.limit -| o.data.items.len;
-                    try o.data.appendSlice(sh.gpa, bytes[0..@min(room, bytes.len)]);
+                    try appendRaw(sh.gpa, &o.data, bytes[0..@min(room, bytes.len)]);
                     if (sh.signal == 0) sh.signal = 13;
                     return;
                 }
                 if (o.data.items.len + bytes.len > 64 << 20) return error.Limit;
-                try o.data.appendSlice(sh.gpa, bytes);
+                try appendRaw(sh.gpa, &o.data, bytes);
             },
             .file => _ = (if (o.offset != null) sh.writeOffset(o, bytes) else sh.fileOp(
                 .append,
@@ -841,6 +842,31 @@ pub const Shell = struct {
                 },
             },
         }
+    }
+
+    /// The free tail of descriptor `fd`'s capture, `len` bytes long, which a utility fills
+    /// and then commits with `outCommit`, so its output lands without a copy. Null when the
+    /// write needs the checks of `write`: a file, a pipe past its limit, or a reader that
+    /// stops early.
+    pub fn outRoom(sh: *Shell, fd: u32, len: u32) Error!?[]u8 {
+        assert(fd < max_fd);
+        assert(len <= max_len);
+        const open = sh.env.fds[fd] orelse return null;
+        if (open != .out) return null;
+        const o = open.out;
+        if (o.kind != .capture or o.stop_count != null or sh.endless) return null;
+        const end = o.data.items.len + len;
+        if (end > 64 << 20 or (o.pipe and end > o.limit)) return null;
+        if (len > 0) try growRaw(sh.gpa, &o.data, len);
+        return o.data.unusedCapacitySlice()[0..len];
+    }
+
+    /// Adds the first `len` bytes of the tail that `outRoom` returned to the capture.
+    pub fn outCommit(sh: *Shell, fd: u32, len: u32) void {
+        assert(fd < max_fd);
+        const o = sh.env.fds[fd].?.out;
+        assert(o.data.items.len + len <= o.data.capacity);
+        o.data.items.len += len;
     }
 
     /// The bytes of a write a pipe takes before it breaks, or null when it takes all. A
@@ -2239,7 +2265,7 @@ pub const Shell = struct {
     fn endCapture(sh: *Shell, c: *Capture) ?[]u8 {
         assert(sh.frames.items.len <= max_frames);
         assert(c.requester <= max_frames);
-        var captured = c.out.data.toOwnedSlice(sh.gpa) catch null;
+        var captured = ownRaw(sh.gpa, &c.out.data) catch null;
         sh.gpa.destroy(c.out);
         if (!c.funsub) {
             sh.restore(c.saved);
@@ -2406,7 +2432,7 @@ pub const Shell = struct {
         assert(sh.next_fd >= 10);
         assert(sh.timeout_count <= max_timeouts);
         if (o.shared) return;
-        o.data.deinit(sh.gpa);
+        freeRaw(sh.gpa, &o.data);
         if (o.path.len > 0) sh.gpa.free(o.path);
         sh.gpa.destroy(o);
     }
@@ -2885,9 +2911,9 @@ pub const Shell = struct {
     /// Starts a program frame that parses `src` one complete command at a time.
     pub fn pushProgram(sh: *Shell, src: Bytes, kind: @FieldType(Program, "kind")) Error!void {
         assert(sh.frames.items.len <= max_frames);
-        const arena = try sh.gpa.create(std.heap.ArenaAllocator);
+        const arena = try sh.gpa.create(Bump);
         arena.* = .init(sh.gpa);
-        const scratch = sh.gpa.create(std.heap.ArenaAllocator) catch |e| {
+        const scratch = sh.gpa.create(Bump) catch |e| {
             sh.gpa.destroy(arena);
             return e;
         };
@@ -2965,7 +2991,7 @@ pub const Shell = struct {
         if (p.started and p.kind == .main and sh.env.options.onecmd) return sh.endProgram();
         if (p.started and p.parser.lex.src.ptr == p.src.ptr) {
             p.parser.dropGiven();
-            _ = p.arena.reset(.retain_capacity);
+            p.arena.reset();
             p.parser.blocks = .empty;
             p.parser.lex.pending = .empty;
             p.parser.active = .empty;
@@ -3590,7 +3616,7 @@ pub const Shell = struct {
             if (p.input) |i| sh.freeIn(i);
             p.input = null;
             if (p.out) |o| {
-                const data = try o.data.toOwnedSlice(sh.gpa);
+                const data = try ownRaw(sh.gpa, &o.data);
                 sh.gpa.destroy(o);
                 p.out = null;
                 const i = try sh.gpa.create(In);
@@ -4651,6 +4677,8 @@ pub const Shell = struct {
     /// Returns the index of the `=` that makes `raw` an assignment, or null.
     pub fn assignEq(raw: Bytes) ?u32 {
         assert(raw.len <= max_len);
+        // Most words hold no `=`, and every assignment does.
+        if (std.mem.findScalar(u8, raw, '=') == null) return null;
         var i: u32 = 0;
         while (i < raw.len and (std.ascii.isAlphanumeric(raw[i]) or raw[i] == '_')) i += 1;
         assert(i <= raw.len);
@@ -6947,6 +6975,65 @@ pub fn unreserve(gpa: Allocator, buf: []u8) void {
     gpa.rawFree(buf, .@"1", @returnAddress());
 }
 
+/// Makes room for `more` bytes past the end of `list`, at least doubling its capacity, in
+/// raw memory that safe builds do not fill. A capture grows this way by megabytes.
+fn growRaw(gpa: Allocator, list: *std.ArrayList(u8), more: usize) Error!void {
+    assert(more > 0);
+    assert(list.items.len <= list.capacity);
+    const len = list.items.len;
+    if (list.capacity - len >= more) return;
+    const want = @max(len + more, list.capacity * 2, 256);
+    const old = list.allocatedSlice();
+    if (old.len > 0) if (gpa.rawRemap(old, .@"1", want, @returnAddress())) |p| {
+        list.items = p[0..len];
+        list.capacity = want;
+        return;
+    };
+    const p = gpa.rawAlloc(want, .@"1", @returnAddress()) orelse return error.OutOfMemory;
+    @memcpy(p[0..len], list.items);
+    if (old.len > 0) gpa.rawFree(old, .@"1", @returnAddress());
+    list.items = p[0..len];
+    list.capacity = want;
+    assert(list.capacity - list.items.len >= more);
+}
+
+/// Appends `bytes` to `list` through `growRaw`.
+fn appendRaw(gpa: Allocator, list: *std.ArrayList(u8), bytes: Bytes) Error!void {
+    assert(bytes.len <= max_len);
+    if (bytes.len == 0) return;
+    try growRaw(gpa, list, bytes.len);
+    list.appendSliceAssumeCapacity(bytes);
+}
+
+/// Frees the buffer of `list`, which `growRaw` grew, without the fill of safe builds.
+fn freeRaw(gpa: Allocator, list: *std.ArrayList(u8)) void {
+    assert(list.items.len <= list.capacity);
+    const old = list.allocatedSlice();
+    if (old.len > 0) gpa.rawFree(old, .@"1", @returnAddress());
+    list.* = .empty;
+}
+
+/// The bytes of `list` as a slice that `unreserve` frees, and an empty list.
+fn ownRaw(gpa: Allocator, list: *std.ArrayList(u8)) Error![]u8 {
+    assert(list.items.len <= list.capacity);
+    const len = list.items.len;
+    if (len == 0) {
+        freeRaw(gpa, list);
+        return &.{};
+    }
+    const old = list.allocatedSlice();
+    const shrunk = if (old.len == len) old.ptr else gpa.rawRemap(old, .@"1", len, @returnAddress());
+    const out = if (shrunk) |p| p[0..len] else blk: {
+        const p = gpa.rawAlloc(len, .@"1", @returnAddress()) orelse return error.OutOfMemory;
+        @memcpy(p[0..len], list.items);
+        gpa.rawFree(old, .@"1", @returnAddress());
+        break :blk p[0..len];
+    };
+    list.* = .empty;
+    assert(out.len == len);
+    return out;
+}
+
 /// Runs a shell process to its end.
 pub fn process(gpa: Allocator, config: Config) Error!Result {
     // Half the budget is scratch that each command releases, and half holds the state.
@@ -7003,8 +7090,8 @@ pub fn process(gpa: Allocator, config: Config) Error!Result {
     const killed = sig > 0 and sig < 128 and sh.status == 128 + sig;
     return .{
         .signal = if (killed) @intCast(sig) else 0,
-        .stdout = try stdout.data.toOwnedSlice(gpa),
-        .stderr = try stderr.data.toOwnedSlice(gpa),
+        .stdout = try ownRaw(gpa, &stdout.data),
+        .stderr = try ownRaw(gpa, &stderr.data),
         .status = sh.status,
         .elapsed_ns = @intCast(kernel.end_ns - kernel.start_ns),
     };
