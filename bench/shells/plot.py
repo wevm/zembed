@@ -81,7 +81,9 @@ def table(title, info, table_cases, columns, field, unit, scale=1.0):
             else:
                 v = ms(c[field] * scale)
                 out.append(f'**{v}**' if c[field] * scale == best and len(values) > 1 else v)
-        print(f'| {table_cases[case]} | ' + ' | '.join(out) + ' |')
+        # A pipe in a case title would end its table cell.
+        name = table_cases[case].replace('|', '\\|')
+        print(f'| {name} | ' + ' | '.join(out) + ' |')
 
 
 def ranked(info, host, field, file, title):

@@ -1,7 +1,7 @@
 # Zembed benchmarks
 
-[Code Mode](#code-mode-benchmarks) · [Private filesystem](#private-filesystem) ·
-[CI checks](#uphill-compares-each-workload-separately)
+[Code Mode](#code-mode-benchmarks) · [Shells](#shell-benchmarks) ·
+[Private filesystem](#private-filesystem) · [CI checks](#uphill-compares-each-workload-separately)
 
 ## Code Mode benchmarks
 
@@ -149,6 +149,97 @@ PSS counts shared pages once. In a separate Wasm run with 512 cells, Node used 1
 Each row records a script that waits on n host calls in turn, then replays it from its n answers in one pass. A pass costs about 10 ms in the shell and 29 ms in Python.
 
 Previously each answer reran the script from the start, and 256 shell answers took 3,857 ms. Each figure is a median of 5 ReleaseSafe runs on a 4-vCPU orb (`zig build bench-replay -Doptimize=ReleaseSafe`).
+
+## Shell benchmarks
+
+| Cases with the lowest median, of 75 | Zembed `6dd6518` | bash 5.3 | dash | psh `234d9a99` | just-bash 3.6.5 |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Native script time | **72** | 0 | 1 | 0 | n/a |
+| Native process wall time | 30 | 2 | **32** | 9 | n/a |
+| Native peak RSS | 22 | 12 | **39** | 0 | n/a |
+| Node.js script time | **65** | n/a | n/a | 5 | 3 |
+| Node.js process wall time | 17 | n/a | n/a | **56** | 0 |
+| Node.js peak RSS | 5 | n/a | n/a | **68** | 0 |
+| Bun script time | **64** | n/a | n/a | 6 | 3 |
+| Bun process wall time | **28** | n/a | n/a | 26 | 19 |
+| Bun peak RSS | 24 | n/a | n/a | 13 | **36** |
+
+Zembed's output and status matched bash 5.3 on all 75 cases on every host. psh matched 72 natively and 71 on Wasm, and just-bash matched 59. dash runs the 49 cases without bash syntax. The runner stops timing a shell on a case it fails.
+
+Script time leaves out process start and sandbox creation for the sandboxed shells. Native bash, dash and psh run each script as a process, so their script time is their process time. Process wall time and peak RSS cover every shell from spawn to exit.
+
+[All medians](shells.md) · [Method, pins and provenance](shells/README.md) · [Raw samples](shells.csv) · [Cases](shells/cases.txt)
+
+### Zembed runs most scripts fastest on every host
+
+![Native script time per case](charts/shells-native.png)
+
+![Node.js script time per case](charts/shells-node.png)
+
+| Script (ms) | bash 5.3 | dash | Zembed | psh | Zembed (Node.js) | psh (Node.js) | just-bash (Node.js) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `true;` 100,000 times in one command | 207 | 35.3 | **32.0** | 151 | 111 | 283 | fails |
+| 200,000 arithmetic updates | 461 | n/a | **233** | 551 | 521 | 1,002 | 2,411 |
+| Recursive fib 20, 21,891 calls | 205 | n/a | **72.8** | 157 | 269 | 367 | 1,531 |
+| case over 30,000 words | 99.9 | n/a | **61.0** | 148 | 193 | 319 | 836 |
+| $(basename) and $(dirname) for 384 files | 783 | 585 | **9.36** | 13.0 | 56.8 | 48.3 | 236 |
+| tr a-z A-Z on 1 MiB | 4.87 | 4.03 | **2.09** | 16.2 | 19.8 | 45.1 | 113 |
+| find -name '*.json' -type f | 6.34 | 5.48 | **2.46** | 8.24 | 23.1 | 46.3 | 130 |
+| grep -rn TODO src | 9.05 | 8.20 | **3.43** | 11.4 | 22.7 | 46.8 | 95.5 |
+| jq group_by on 8,000 events | 45.0 | 44.3 | **26.7** | 43.0 | 67.2 | 106 | fails |
+| awk group-by over 20,000 CSV rows | 12.7 | 12.2 | **12.1** | 20.2 | 51.0 | 77.5 | 400 |
+| Ten-stage pipeline over a log | 30.2 | 28.7 | **27.6** | 81.4 | 90.4 | 207 | fails |
+| git init, add, commit, status, diff, log, commit | 125 | 125 | **52.0** | 117 | 187 | fails | fails |
+| cat 4.4 MB to stdout | 8.48 | 7.28 | **4.51** | 8.92 | 46.1 | 21.9 | 119 |
+| pipefail over 500 failing pipelines | 603 | n/a | **6.82** | 69.6 | 39.0 | 84.5 | 255 |
+
+Zembed runs every utility inside the sandbox, so a substitution or a pipeline stage costs no process. bash and dash fork for each `$(basename)`, which explains the 783 ms. psh times out on the 50,000-element array, and just-bash misses 16 cases, including `expansion`, `pipeline` and `git`.
+
+### Seeding files costs Zembed its process time
+
+| Process wall (ms) | bash 5.3 | dash | Zembed | psh | Zembed (Node.js) | psh (Node.js) | just-bash (Node.js) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Start and run true, no files | 1.75 | **1.26** | 1.29 | 2.96 | 84.9 | 66.1 | 170 |
+| Start with 1,455 files and run true | 1.86 | **1.28** | 19.8 | 2.98 | 222 | 121 | 217 |
+| grep -rn TODO src | 9.05 | **8.20** | 23.6 | 11.4 | 237 | 164 | 303 |
+| jq group_by on 8,000 events | 45.0 | 44.3 | 46.3 | **43.0** | 316 | 219 | fails |
+| Ten-stage pipeline over a log | 30.2 | **28.7** | 47.6 | 81.4 | 300 | 321 | fails |
+
+| Peak RSS (MiB) | bash 5.3 | dash | Zembed | psh | Zembed (Node.js) | psh (Node.js) | just-bash (Node.js) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Start and run true, no files | 3.39 | **3.28** | 3.28 | 6.01 | 65.1 | 64.3 | 84.2 |
+| Start with 1,455 files and run true | 3.39 | **3.29** | 25.2 | 6.01 | 138 | 83.2 | 97.6 |
+| grep -rn TODO src | 3.47 | **3.41** | 26.0 | 10.2 | 148 | 89.7 | 109 |
+| jq group_by on 8,000 events | 12.0 | **11.9** | 46.0 | 17.2 | 177 | 93.8 | fails |
+| Ten-stage pipeline over a log | 3.87 | **3.83** | 33.9 | 12.6 | 164 | 104 | fails |
+
+Without files, Zembed starts natively in 1.29 ms and 3.28 MiB, against dash's 1.26 ms and 3.28 MiB. With the 1,455-file fixture, its process takes 19.8 ms. Creating the sandbox and running `true` take 8.12 ms of that. Process start and reading the files from disk take the rest.
+
+The native shells start in a copy of the fixture that the runner makes before the clock starts, and they read files only on demand. Zembed's private volume holds every seeded byte in memory, which accounts for the 25 MiB.
+
+Memory over time: [expansion](charts/shells-expansion-rss.png) · [jq select](charts/shells-jq-select-rss.png) · [sort and uniq](charts/shells-sort-uniq-rss.png) · [cat](charts/shells-cat-out-rss.png) · CPU over time: [expansion](charts/shells-expansion-cpu.png) · [jq select](charts/shells-jq-select-cpu.png) · [sort and uniq](charts/shells-sort-uniq-cpu.png) · [cat](charts/shells-cat-out-cpu.png) · [Trace data](shells/trace.csv)
+
+On Wasm, creating a sandbox with the fixture takes 133 ms on Node.js and 150 ms on Bun, against 8.12 ms natively. The TypeScript SDK sends each seeded file to the core as base64 inside a JSON request, and the core decodes it again. The native host passes byte slices.
+
+Stdout returns the same way. The core escapes 4.4 MB of `cat` output into a JSON reply, and the SDK decodes and parses it, so Zembed takes 46.1 ms on Node.js against psh's 21.9 ms. The 3.4 MB of `seq` output loses the same way, 59.9 ms against 45.7 ms.
+
+Three substitution scripts and the two empty starts also lose to psh on Node.js, by 6% to 31%. This run did not profile them.
+
+### Download size
+
+| Sandboxed shell | Shipped files | Bytes | Gzip bytes |
+| :--- | :--- | ---: | ---: |
+| Zembed | `zembed-core-sh.wasm` and the compiled SDK | 3,047,101 | 1,447,183 |
+| psh | `psh.wasm` and `js/psh.mjs` | 5,634,076 | 1,948,474 |
+| just-bash | `dist/bundle/browser.js` | 1,314,287 | 369,813 |
+
+Zembed's module includes the JavaScript engine and the shell's utilities. just-bash's bundle loads chunks on demand and imports `diff`, `sprintf-js` and `turndown` from npm, which the table leaves out. `gzip -9` measured each file.
+
+### Method
+
+Each sample runs one script in a fresh process, and each shell ran each case 10 times in rotating order. The runner compares stdout and status with bash 5.3's recorded result. The shells ran on two pinned cores (`taskset -c 2,3`) of a 4-vCPU Intel Xeon at 2.60 GHz in an orb, under Linux 6.1, Node.js 26.13.1 and Bun 1.4.4.
+
+[`shells/README.md`](shells/README.md) holds the commands that rerun the comparison and rebuild these tables. `zig build shell-metrics` runs Zembed's 17 metric cases for Uphill's Shells category.
 
 ## Private filesystem
 
