@@ -742,6 +742,8 @@ pub const Shell = struct {
     endless: bool = false,
     /// The command an arithmetic error names before the expression: `((` or `let`.
     arith_label: Bytes = "",
+    /// Compiled arithmetic by expression text, which `arith` fills and reads.
+    arith_cache: arithmetic.Cache = .{},
     /// Arithmetic read an unset variable under `set -u`, which ends the shell as an unset
     /// parameter does.
     arith_unbound: bool = false,
@@ -1823,7 +1825,8 @@ pub const Shell = struct {
             .assoc = arithAssoc,
             .expand = arithExpand,
         };
-        var m: arithmetic.Machine = .{ .arena = a, .env = env };
+        sh.arith_cache.gpa = sh.gpa;
+        var m: arithmetic.Machine = .{ .arena = a, .env = env, .cache = &sh.arith_cache };
         const expr = std.mem.trimStart(u8, text, " \t\n");
         assert(expr.len <= text.len);
         const label = sh.arith_label;
@@ -2557,6 +2560,7 @@ pub const Shell = struct {
         sh.completion.deinit(sh.gpa);
         sh.env.deinit(sh.gpa);
         sh.ast.deinit();
+        sh.arith_cache.deinit();
         const gpa = sh.gpa;
         gpa.destroy(sh);
     }
@@ -6456,6 +6460,7 @@ pub const Shell = struct {
         sh.completion.deinit(sh.gpa);
         sh.env.deinit(sh.gpa);
         sh.ast.deinit();
+        sh.arith_cache.deinit();
         sh.freeOut(sh.stdout);
         sh.freeOut(sh.stderr);
         sh.* = undefined;

@@ -588,6 +588,76 @@ fn closeBracket(src: Bytes, open: u32) ?u32 {
 
 const Frame = struct { code: []const Inst, pc: u32 = 0, base: u32, expr: Bytes };
 
+/// Compiled code by expression text, so a loop that evaluates one expression compiles it
+/// once. Each entry owns a copy of its text in `gpa`, and its code's operands point into
+/// that copy. Only text without a subscript enters, since a subscript compiles by whether
+/// its array is associative. While an evaluation runs, `busy` keeps nested ones from
+/// replacing an entry whose code a frame still runs.
+pub const Cache = struct {
+    /// Set by the owner before the first evaluation that may store an entry.
+    gpa: Allocator = undefined,
+    entries: [cache_slots]Entry = @splat(.{}),
+    busy: u32 = 0,
+
+    const cache_slots = 64;
+    const Entry = struct { text: []u8 = &.{}, code: []Inst = &.{} };
+
+    /// Frees every entry.
+    pub fn deinit(c: *Cache) void {
+        assert(c.busy == 0);
+        for (&c.entries) |*e| c.drop(e);
+        assert(c.entries[0].text.len == 0);
+    }
+
+    fn drop(c: *Cache, e: *Entry) void {
+        assert(e.text.len <= max_len);
+        if (e.code.len == 0) return;
+        c.gpa.free(e.text);
+        c.gpa.free(e.code);
+        e.* = .{};
+    }
+
+    fn slot(text: Bytes) u32 {
+        assert(text.len <= max_len);
+        return @intCast(std.hash.Wyhash.hash(0, text) % cache_slots);
+    }
+
+    fn find(c: *const Cache, text: Bytes) ?[]const Inst {
+        assert(text.len <= max_len);
+        const e = &c.entries[slot(text)];
+        if (e.code.len == 0 or !std.mem.eql(u8, e.text, text)) return null;
+        return e.code;
+    }
+
+    /// Stores a copy of `code`, compiled from `text`, unless an evaluation runs or the
+    /// text holds a subscript. Operands inside `text` move into the copy of the text.
+    fn put(c: *Cache, text: Bytes, code: []const Inst) void {
+        assert(text.len <= max_len);
+        if (c.busy != 0 or code.len == 0 or std.mem.findScalar(u8, text, '[') != null) return;
+        const own_text = c.gpa.dupe(u8, text) catch return;
+        const own_code = c.gpa.dupe(Inst, code) catch {
+            c.gpa.free(own_text);
+            return;
+        };
+        for (own_code) |*inst| {
+            inst.name = rebase(inst.name, text, own_text);
+            inst.arg = rebase(inst.arg, text, own_text);
+        }
+        const e = &c.entries[slot(text)];
+        c.drop(e);
+        e.* = .{ .text = own_text, .code = own_code };
+    }
+
+    fn rebase(part: Bytes, from: Bytes, to: []const u8) Bytes {
+        assert(from.len == to.len);
+        const start = @intFromPtr(part.ptr);
+        const base = @intFromPtr(from.ptr);
+        if (part.len == 0 or start < base or start + part.len > base + from.len) return part;
+        const at = start - base;
+        return to[at..][0..part.len];
+    }
+};
+
 /// Evaluates arithmetic on the shell's variables. `arena` holds compiled code until the
 /// caller releases it.
 pub const Machine = struct {
@@ -596,17 +666,21 @@ pub const Machine = struct {
     failure: Failure = .{},
     stack: std.ArrayList(Slot) = .empty,
     frames: std.ArrayList(Frame) = .empty,
+    cache: ?*Cache = null,
 
     fn compile(m: *Machine, expr: Bytes) Error![]const Inst {
         assert(m.stack.items.len <= max_len);
         assert(expr.len <= max_len);
+        if (m.cache) |cache| if (cache.find(expr)) |code| return code;
         var c: Compiler = .{
             .arena = m.arena,
             .env = m.env,
             .lex = .{ .src = expr },
             .failure = &m.failure,
         };
-        return c.compile();
+        const code = try c.compile();
+        if (m.cache) |cache| cache.put(expr, code);
+        return code;
     }
 
     fn fail(m: *Machine, message: Bytes, f: Frame, at: u32) Error {
@@ -628,6 +702,10 @@ pub const Machine = struct {
         assert(m.stack.items.len == 0);
         m.frames.clearRetainingCapacity();
         try m.frames.append(m.arena, .{ .code = try m.compile(expr), .base = 0, .expr = expr });
+        if (m.cache) |cache| cache.busy += 1;
+        defer if (m.cache) |cache| {
+            cache.busy -= 1;
+        };
         for (0..1 << 24) |_| {
             const f = &m.frames.items[m.frames.items.len - 1];
             if (f.pc >= f.code.len) {
