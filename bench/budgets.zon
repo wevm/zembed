@@ -84,5 +84,7 @@
     // CI, and the overlay's metadata and directory redirects, as in the core module above, to
     // 4,693,210. CPython 3.15's help() texts and `py.command` took it to 4,696,302. The library
     // modules csv, warnings, _py_warnings and linecache (CPython 3.15's sources) add 23,184.
-    .core_py_wasm_bytes = 4_722_000,
+    // The native text file lines of `nat_io.zig`, the native csv reader and writer of
+    // `nat_csv.zig` and the `int(str)` fast path add 19,186 bytes, from 4,719,486 to 4,738,672.
+    .core_py_wasm_bytes = 4_741_000,
 }

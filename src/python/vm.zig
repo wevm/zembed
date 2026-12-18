@@ -3490,6 +3490,14 @@ pub const Vm = struct {
         const all = vm.top(argc + 1 + extra);
         const callee = all[0];
         const args = all[1 .. 1 + argc];
+        if (names == null and argc == 1 and callee == Value.ref(vm.class(.int))) {
+            // `int(s)` for a short decimal string, as `call.callClassInner` reads it.
+            const s = if (text.isExactStr(vm, args[0])) text.slice(vm, args[0]) else "";
+            if (num.smallDecimal(s)) |n| if (Value.small(n)) |v| {
+                try vm.charge(1);
+                return vm.push1(argc + 1, v, next);
+            };
+        }
         if (names == null) if (try vm.callNative(callee, .empty, args, .{ .pop = argc + 1, .next = next })) return;
         const outcome = call_mod.prepareStack(vm, callee, .empty, args, if (names) |n| .ref(n) else .none) catch |err| switch (err) {
             error.TailCall => try vm.prepareTail(),

@@ -584,8 +584,34 @@ pub fn writeBase(vm: *Vm, b: *text.Buf, v: Value, base: u8) Err!void {
     try b.add(big.toBase2k(out, i.mag, bits));
 }
 
+/// The value of a base-10 literal of at most 18 ASCII digits with an optional sign and ASCII
+/// whitespace around it, or null for any other text, which `parseInt` reads instead. No
+/// such value leaves the small ints, so it needs no cell.
+pub fn smallDecimal(s0: []const u8) ?i64 {
+    var s = s0;
+    while (s.len > 0 and isAsciiSpace(s[0])) s = s[1..];
+    while (s.len > 0 and isAsciiSpace(s[s.len - 1])) s = s[0 .. s.len - 1];
+    if (s.len == 0 or s.len > 19) return null;
+    const negative = s[0] == '-';
+    const digits = if (negative or s[0] == '+') s[1..] else s;
+    if (digits.len == 0 or digits.len > 18) return null;
+    var n: i64 = 0;
+    for (digits) |c| {
+        if (c < '0' or c > '9') return null;
+        n = n * 10 + (c - '0');
+    }
+    assert(n >= 0);
+    assert(n < 1_000_000_000_000_000_000);
+    return if (negative) -n else n;
+}
+
+fn isAsciiSpace(c: u8) bool {
+    return c == ' ' or (c >= '\t' and c <= '\r');
+}
+
 /// Parses an integer literal as `int(text, base)` does. Returns null when it is malformed.
 pub fn parseInt(vm: *Vm, s0: []const u8, base0: u32) Err!?Value {
+    if (base0 == 10) if (smallDecimal(s0)) |n| if (Value.small(n)) |v| return v;
     var s = std.mem.trim(u8, s0, " \t\n\r\x0b\x0c");
     var negative = false;
     if (s.len > 0 and (s[0] == '+' or s[0] == '-')) {

@@ -8,6 +8,7 @@ const heap_mod = @import("heap.zig");
 const object = @import("object.zig");
 const natives = @import("natives.zig");
 const text = @import("text.zig");
+const num = @import("num.zig");
 const coll = @import("coll.zig");
 const code = @import("code.zig");
 
@@ -183,6 +184,15 @@ fn callClass(vm: *Vm, cls: u32, self: Value, a: Args) Err!Outcome {
 fn callClassInner(vm: *Vm, cls: u32, a: Args, use_meta: bool) Err!Outcome {
     if (cls == vm.class(.type) and a.pos.len == 1 and a.names.len == 0) {
         return .{ .value = .ref(object.classOf(vm, a.pos[0])) };
+    }
+    // `int(s)` for a short decimal string, which `int.__new__` would read the same way. It
+    // charges the unit the native call would charge.
+    const one_arg = a.pos.len == 1 and a.names.len == 0;
+    if (cls == vm.class(.int) and one_arg and text.isExactStr(vm, a.pos[0])) {
+        if (num.smallDecimal(text.slice(vm, a.pos[0]))) |n| if (Value.small(n)) |v| {
+            try vm.charge(1);
+            return .{ .value = v };
+        };
     }
     const meta = object.classOf(vm, .ref(cls));
     if (use_meta and meta != vm.class(.type)) {
