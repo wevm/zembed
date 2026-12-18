@@ -87,5 +87,7 @@
     // modules csv, warnings, _py_warnings and linecache (CPython 3.15's sources) add 23,184.
     // The native text file lines of `nat_io.zig`, the native csv reader and writer of
     // `nat_csv.zig` and the `int(str)` fast path add 19,186 bytes, from 4,719,486 to 4,738,672.
-    .core_py_wasm_bytes = 4_741_000,
+    // The tokenizer behind `tokenize` (`_tokenize.py`, a port of CPython's C lexer) and the
+    // library modules token and tokenize add 23,838 bytes, from 4,740,358 to 4,764,196.
+    .core_py_wasm_bytes = 4_767_000,
 }

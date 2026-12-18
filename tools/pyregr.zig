@@ -62,6 +62,7 @@ const runner =
     \\class Result(unittest.TestResult):
     \\    def startTest(self, test):
     \\        super().startTest(test)
+    \\        self.failfast = False
     \\        _native.fuel_alarm(test_fuel, ring, 5_000_000)
     \\    def stopTest(self, test):
     \\        _native.fuel_alarm(0, None)
@@ -72,8 +73,12 @@ const runner =
     \\    def addSkip(self, test, reason): say("SKIP", test)
     \\    def addExpectedFailure(self, test, err): say("XFAIL", test)
     \\    def addUnexpectedSuccess(self, test): say("XPASS", test)
+    \\    # A subtest catches the fuel alarm's exception, and `say` stops the alarm, so `failfast`
+    \\    # makes `subTest` end the test with `_ShouldStop` instead of going on without a bound.
     \\    def addSubTest(self, test, subtest, err):
-    \\        if err is not None: say("FAIL", test, err)
+    \\        if err is None: return
+    \\        say("FAIL", test, err)
+    \\        if isinstance(err[1], TestFuelExceeded): self.failfast = True
     \\try:
     \\    suite = unittest.defaultTestLoader.loadTestsFromName("test." + name)
     \\    # A package with no `load_tests` runs the test modules under it, as regrtest's

@@ -1397,6 +1397,43 @@ test "py: csv reads and writes rows and warnings records a deprecation" {
     ++ "\n", "");
 }
 
+test "py: tokenize lexes f-strings and a warning prints its source line" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // linecache reads the module through `tokenize.open`, so the warning shows line 3. The
+    // tokens split the f-string at its replacement field. CPython 3.15 printed this output.
+    try expectPython(box.py,
+        \\import io, sys, tokenize
+        \\body = "def total(rows):\n    warnings.warn('total() is slow')\n    return sum(rows)\n"
+        \\open('legacy.py', 'w').write("import warnings\n" + body)
+        \\sys.path.insert(0, '.')
+        \\import legacy
+        \\print(legacy.total([1, 2]))
+        \\src = 'price = f"{qty * 2:>4}"  # total\n'
+        \\for t in tokenize.generate_tokens(io.StringIO(src).readline):
+        \\    print(tokenize.tok_name[t.exact_type], repr(t.string), t.start, t.end)
+    , 0,
+        \\3
+        \\NAME 'price' (1, 0) (1, 5)
+        \\EQUAL '=' (1, 6) (1, 7)
+        \\FSTRING_START 'f"' (1, 8) (1, 10)
+        \\LBRACE '{' (1, 10) (1, 11)
+        \\NAME 'qty' (1, 11) (1, 14)
+        \\STAR '*' (1, 15) (1, 16)
+        \\NUMBER '2' (1, 17) (1, 18)
+        \\COLON ':' (1, 18) (1, 19)
+        \\FSTRING_MIDDLE '>4' (1, 19) (1, 21)
+        \\RBRACE '}' (1, 21) (1, 22)
+        \\FSTRING_END '"' (1, 22) (1, 23)
+        \\COMMENT '# total' (1, 25) (1, 32)
+        \\NEWLINE '\n' (1, 32) (1, 33)
+        \\ENDMARKER '' (2, 0) (2, 0)
+    ++ "\n",
+        \\/work/legacy.py:3: UserWarning: total() is slow
+        \\  warnings.warn('total() is slow')
+    ++ "\n");
+}
+
 test "py: close ends a run between slices" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
