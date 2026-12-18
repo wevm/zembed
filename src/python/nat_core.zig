@@ -916,6 +916,11 @@ fn import_(vm: *Vm, a: Args) Err!Value {
     const globals_v = natives.opt(vm, a, 1, "globals", .none);
     const fromlist = natives.opt(vm, a, 3, "fromlist", .none);
     const level = natives.opt(vm, a, 4, "level", Value.small(0).?);
+    const is_dict = globals_v.isRef() and vm.heap.kind(globals_v.asRef()) == .dict;
+    // A relative import reads its package from `globals`, which must then be a dict.
+    if (!is_dict and globals_v != .none and level.isSmall() and level.asSmall() > 0) {
+        return vm.typeError("globals must be a dict", .{});
+    }
     const g = if (globals_v.isRef() and vm.heap.kind(globals_v.asRef()) == .dict) globals_v.asRef() else vm.heap.field(vm.roots.frame, F.globals).asRef();
     return tail(vm, try imports.importModule(vm, g, name, fromlist, level));
 }

@@ -348,6 +348,14 @@ fn fromItems(vm: *Vm, fromlist: Value) Err![]const Value {
 /// `import_name`: the module, or a call to the prelude's `_import` that loads what is missing.
 pub fn importName(vm: *Vm, frame: u32, name: Value, fromlist: Value, level: Value) Err!Outcome {
     const globals = vm.heap.field(frame, F.globals).asRef();
+    // An `__import__` that replaced the builtin one receives every import statement, as in
+    // CPython's IMPORT_NAME, with the frame's locals or None in a function.
+    const hook = try vm.builtinsGet(globals, vm.name(.__import__)) orelse Value.none;
+    if (hook.isRef() and vm.heap.kind(hook.asRef()) != .native) {
+        const locals = vm.heap.field(frame, F.locals).*;
+        const args = [_]Value{ name, .ref(globals), locals, fromlist, level };
+        return @import("call.zig").prepare(vm, hook, .empty, &args, .none);
+    }
     return importModule(vm, globals, name, fromlist, level);
 }
 
@@ -613,8 +621,8 @@ pub fn importFrom(vm: *Vm, module: Value, name: Value) Err!Outcome {
 pub fn importStar(vm: *Vm, ns: u32, module: Value) Err!Outcome {
     if (!isModule(vm, module)) return vm.preludeCall("_import_star", &.{ .ref(ns), module });
     const d = object.moduleDict(vm, module.asRef());
-    if (try coll.dictGet(vm, d, vm.name(.__all__))) |all| {
-        _ = all;
+    // An `__all__` or a module `__getattr__` that may supply one decides the names.
+    if (try coll.dictGet(vm, d, vm.name(.__all__)) != null or try coll.dictGet(vm, d, vm.name(.__getattr__)) != null) {
         return vm.preludeCall("_import_star", &.{ .ref(ns), module });
     }
     var it = coll.DictIter.init(vm, d);

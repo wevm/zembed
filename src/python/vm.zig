@@ -391,6 +391,8 @@ pub const Name = enum(u8) {
     __debug__,
     __sizeof__,
     __del__,
+    __import__,
+    __build_class__,
 };
 
 pub const name_count = @typeInfo(Name).@"enum".field_names.len;
@@ -2251,7 +2253,7 @@ pub const Vm = struct {
                 const f = try object.makeFunction(vm, frame, arg);
                 vm.push1(@popCount(arg) + 1, f, next);
             },
-            .load_build_class => vm.push1(0, try vm.preludeValue("__build_class__"), next),
+            .load_build_class => vm.push1(0, try vm.buildClass(frame), next),
             .setup_class => try vm.dispatch(0, object.setupClass(vm, vm.peek(1)), next, pc),
             .return_value => try vm.returnValue(vm.peek(1)),
             .return_const => try vm.returnValue(vm.constAt(c, arg)),
@@ -2838,7 +2840,17 @@ pub const Vm = struct {
         return vm.nameError(key);
     }
 
-    fn builtinsGet(vm: *Vm, globals: u32, key: Value) Err!?Value {
+    /// The frame's `__build_class__` from its builtins, as CPython's LOAD_BUILD_CLASS finds it.
+    /// The prelude defines classes before it exports its own.
+    fn buildClass(vm: *Vm, frame: u32) Err!Value {
+        const globals = vm.heap.field(frame, F.globals).asRef();
+        assert(globals != 0);
+        if (try vm.builtinsGet(globals, vm.name(.__build_class__))) |v| return v;
+        if (globals == vm.roots.prelude) return vm.preludeValue("__build_class__");
+        return vm.raiseMsg(.NameError, "__build_class__ not found");
+    }
+
+    pub fn builtinsGet(vm: *Vm, globals: u32, key: Value) Err!?Value {
         const b = try coll.dictGet(vm, globals, vm.name(.__builtins__));
         if (b) |bv| {
             if (bv.isRef() and vm.heap.kind(bv.asRef()) == .module) {

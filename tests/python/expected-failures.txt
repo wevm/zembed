@@ -7,7 +7,6 @@ basics/builtin_eval_buffer.py	status 1, want 0: TypeError: eval() arg 1 must be 
 basics/builtin_exec.py	stdout differs at line 12
 basics/builtin_exec_buffer.py	status 1, want 0: TypeError: exec() arg 1 must be a string, bytes or code object
 basics/builtin_help.py	stdout differs at line 1
-basics/builtin_override.py	status 1, want 0: ModuleNotFoundError: No module named 'a'
 basics/bytearray_add_self.py	status 0, want 1: 
 basics/bytes.py	stdout differs at line 14
 basics/bytes_strip.py	stdout differs at line 11
@@ -116,10 +115,6 @@ float/cmath_fun_special.py	stdout differs at line 1
 float/math_domain.py	stdout differs at line 228
 float/math_domain_python311.py	stdout differs at line 1
 float/math_domain_special.py	stdout differs at line 55
-import/builtin_import.py	status 1, want 0: ImportError: attempted relative import with no known parent package
-import/import_override.py	stdout differs at line 1
-import/import_override2.py	stdout differs at line 4
-import/import_star.py	stdout differs at line 22
 io/file_readinto.py	status 1, want 0: AttributeError: '_File' object has no attribute 'readinto'
 io/file_stdio2.py	status 1, want 0: AttributeError: '_BinaryOut' object has no attribute 'fileno'
 misc/non_compliant_lexer.py	stdout differs at line 1
