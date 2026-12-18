@@ -376,6 +376,9 @@ const Compiler = struct {
     in_class_name: []const u8 = "",
     /// The expression nesting being compiled, bounded by `ast.max_nest`.
     nest: u32 = 0,
+    /// The innermost inlined comprehension being compiled into this scope's code, whose
+    /// names resolve through it (PEP 709).
+    inlined: ?*Scope = null,
 
     /// Whether `await`, `async for` and `async with` may appear here: in an async function, or
     /// at the top level of a module compiled with `PyCF_ALLOW_TOP_LEVEL_AWAIT`.
@@ -400,8 +403,8 @@ const Compiler = struct {
         const n: i32 = @intCast(arg & 0xFFFF);
         return switch (op) {
             .nop, .store_classdict, .jump, .delete_fast, .delete_deref, .delete_global, .delete_name, .unary_op, .get_iter, .get_yield_from_iter, .get_awaitable, .get_aiter, .setup_finally, .pop_block, .list_to_tuple, .async_gen_wrap, .generator_check, .swap, .print_expr => if (op == .print_expr) -1 else 0,
-            .pop_top, .store_fast, .store_deref, .store_global, .store_name, .delete_attr, .pop_jump_if_false, .pop_jump_if_true, .return_value, .import_star, .list_append, .set_add, .list_extend, .set_update, .dict_update, .dict_merge, .pop_jump_if_none, .pop_jump_if_not_none => -1,
-            .copy, .load_const, .load_fast, .load_deref, .load_closure, .load_global, .load_name, .load_classderef, .load_from_classdict, .load_build_class, .load_assertion_error, .get_len, .match_mapping, .match_sequence, .match_keys, .get_anext, .before_with, .before_async_with => 1,
+            .pop_top, .store_fast, .store_cell, .store_deref, .store_global, .store_name, .delete_attr, .pop_jump_if_false, .pop_jump_if_true, .return_value, .import_star, .list_append, .set_add, .list_extend, .set_update, .dict_update, .dict_merge, .pop_jump_if_none, .pop_jump_if_not_none => -1,
+            .copy, .load_const, .load_fast, .load_fast_and_clear, .swap_cell, .load_deref, .load_closure, .load_global, .load_name, .load_classderef, .load_from_classdict, .load_build_class, .load_assertion_error, .get_len, .match_mapping, .match_sequence, .match_keys, .get_anext, .before_with, .before_async_with => 1,
             .load_attr, .yield_value, .return_const, .setup_class => 0,
             .load_method => 1,
             .store_attr, .map_add, .delete_subscr => -2,
@@ -617,6 +620,7 @@ const Compiler = struct {
     const Access = enum { load, store, delete };
 
     fn nameOp(c: *Compiler, raw: []const u8, access: Access) Error!void {
+        if (c.inlined) |comp| return c.inlinedNameOp(comp, try c.mangle(raw), access);
         const name = try c.mangle(raw);
         const b = c.scope.binding(name);
         const s = c.scope;
@@ -659,6 +663,62 @@ const Compiler = struct {
                 .delete => .delete_name,
             }, try c.nameIndex(name)),
         }
+    }
+
+    /// Compiles a name of the inlined comprehension `comp` (PEP 709): its own locals and cells
+    /// and the names it shares with enclosing scopes live in the host frame's slots, as
+    /// CPython's `push_inlined_comprehension_state` arranges.
+    fn inlinedNameOp(c: *Compiler, comp: *Scope, name: []const u8, access: Access) Error!void {
+        assert(comp.inlined);
+        assert(comp.host() == c.scope);
+        var s = comp;
+        var b = s.binding(name);
+        // A free name resolves where an enclosing inlined scope or the host binds it.
+        while (s.inlined and b == .free) {
+            s = s.parent.?;
+            b = s.binding(name);
+        }
+        const host = c.scope;
+        const deref = host.derefIndex(name);
+        const slot: Op = switch (b) {
+            .local => if (hostCell(host, name)) .load_deref else return c.emit(switch (access) {
+                .load => .load_fast,
+                .store => .store_fast,
+                .delete => .delete_fast,
+            }, host.localIndex(name).?),
+            .cell, .free => .load_deref,
+            // A class's name that a closure of an enclosing function also binds.
+            .name => if (deref != null) .load_deref else .load_name,
+            // A module's comprehension reads its other names as the module does.
+            .global_implicit => if (host.kind == .module) .load_name else .load_global,
+            .global_explicit => .load_global,
+        };
+        try c.emit(switch (slot) {
+            .load_deref => switch (access) {
+                .load => .load_deref,
+                .store => .store_deref,
+                .delete => .delete_deref,
+            },
+            .load_name => switch (access) {
+                .load => .load_name,
+                .store => .store_name,
+                .delete => .delete_name,
+            },
+            else => switch (access) {
+                .load => .load_global,
+                .store => .store_global,
+                .delete => .delete_global,
+            },
+        }, if (slot == .load_deref) deref.? else try c.nameIndex(name));
+    }
+
+    /// Whether the host keeps `name` in a cell, which a local of an inlined comprehension of
+    /// that name then also uses: a fresh cell while the comprehension runs, as CPython's
+    /// shared slot holds the comprehension's value, so `locals()` reports it.
+    fn hostCell(host: *const Scope, name: []const u8) bool {
+        assert(!host.inlined);
+        const b = host.binding(name);
+        return b == .cell or b == .free;
     }
 
     fn finish(c: *Compiler, unit: *Unit) Error!void {
@@ -2228,17 +2288,13 @@ const Compiler = struct {
 
     fn comprehension(c: *Compiler, e: *Expr, gens: []ast.Comprehension, elt: *Expr, value: ?*Expr) Error!void {
         const scope = c.table.lookup(@intFromPtr(e));
+        if (scope.inlined) return c.inlineComprehension(e, scope, gens, elt, value);
         const unit = try c.gpa.create(Unit);
         const qualname = try c.qualify(scope.name);
         unit.* = .{ .name = scope.name, .qualname = qualname, .first_line = e.line, .argcount = 1 };
         unit.flags = code.flags.optimized | code.flags.newlocals;
         const is_gen = e.kind == .generator;
-        // An awaiting list, set or dict comprehension needs an async function, another
-        // comprehension, or top-level await around it, as CPython's compiler requires.
-        const enclosing_async = c.unit.flags & (code.flags.coroutine | code.flags.async_generator) != 0;
-        if (scope.coroutine and !is_gen and !enclosing_async and c.scope.kind != .comprehension and
-            !(c.scope.kind == .module and c.failure.top_await))
-            return c.fail("asynchronous comprehension outside of an asynchronous function", e.line);
+        if (!is_gen) try c.asyncComprehensionAllowed(scope, e.line);
         if (is_gen) unit.flags |= if (scope.coroutine) code.flags.async_generator else code.flags.generator;
         if (!is_gen and scope.coroutine) unit.flags |= code.flags.coroutine;
         var sub: Compiler = .{
@@ -2270,10 +2326,101 @@ const Compiler = struct {
         if (scope.coroutine and !is_gen) try c.awaitTop();
     }
 
+    /// Refuses an awaiting list, set or dict comprehension outside an async function, another
+    /// comprehension, or top-level await, as CPython's compiler does.
+    fn asyncComprehensionAllowed(c: *Compiler, scope: *const Scope, line: u32) Error!void {
+        assert(scope.kind == .comprehension);
+        assert(!scope.generator);
+        if (!scope.coroutine) return;
+        if (c.unit.flags & (code.flags.coroutine | code.flags.async_generator) != 0) return;
+        if (c.inlined != null or c.scope.kind == .comprehension) return;
+        if (c.scope.kind == .module and c.failure.top_await) return;
+        return c.fail("asynchronous comprehension outside of an asynchronous function", line);
+    }
+
+    /// A frame slot that an inlined comprehension saves on entry and restores on exit.
+    const Saved = struct { slot: u32, cell: bool };
+
+    /// Compiles a list, set or dict comprehension into the enclosing code, as CPython 3.12
+    /// does (PEP 709): no function object and no frame, so tracing reports no call or return
+    /// for it. Each local or cell it binds is saved on the stack around the loop and restored
+    /// after it, also when an exception leaves it. This charges different fuel from a call of
+    /// a comprehension function: the entry and exit instructions replace `make_function`,
+    /// `call` and `return_value`, and each iteration runs the same instructions as before.
+    fn inlineComprehension(
+        c: *Compiler,
+        e: *Expr,
+        scope: *Scope,
+        gens: []ast.Comprehension,
+        elt: *Expr,
+        value: ?*Expr,
+    ) Error!void {
+        assert(scope.inlined);
+        assert(e.kind != .generator);
+        try c.asyncComprehensionAllowed(scope, e.line);
+        try c.expr(gens[0].iter);
+        try c.op0(if (gens[0].is_async) .get_aiter else .get_iter);
+        var saved: std.ArrayList(Saved) = .empty;
+        for (scope.bindings.keys(), scope.bindings.values()) |name, b| {
+            if (std.mem.eql(u8, name, ".0")) continue;
+            const cell = b == .cell or (b == .local and hostCell(c.scope, name));
+            if (cell) {
+                try saved.append(c.gpa, .{ .slot = c.scope.derefIndex(name).?, .cell = true });
+            } else if (b == .local) {
+                try saved.append(c.gpa, .{ .slot = c.scope.localIndex(name).?, .cell = false });
+            }
+        }
+        for (saved.items) |s| try c.emit(if (s.cell) .swap_cell else .load_fast_and_clear, s.slot);
+        const n: u32 = @intCast(saved.items.len);
+        var cleanup: u32 = 0;
+        if (n > 0) {
+            try c.emit(.swap, n + 1);
+            cleanup = try c.jumpFrom(.setup_finally);
+        }
+        try c.emit(switch (e.kind) {
+            .list_comp => .build_list,
+            .set_comp => .build_set,
+            else => .build_map,
+        }, 0);
+        try c.emit(.swap, 2);
+        const outer = c.inlined;
+        c.inlined = scope;
+        try c.comprehensionLoop(e, gens, 0, elt, value);
+        c.inlined = outer;
+        if (n == 0) return;
+        try c.op0(.pop_block);
+        const base = c.depth;
+        const end = try c.jumpFrom(.jump);
+        // An exception leaves the incomplete result under it, which the handler drops.
+        c.patch(cleanup);
+        c.depth = base + 1;
+        try c.emit(.swap, 2);
+        try c.op0(.pop_top);
+        try c.restoreSaved(saved.items);
+        try c.op0(.reraise);
+        c.depth = base;
+        c.patch(end);
+        try c.restoreSaved(saved.items);
+    }
+
+    /// Restores the slots `inlineComprehension` saved, which lie under the top value.
+    fn restoreSaved(c: *Compiler, saved: []const Saved) Error!void {
+        assert(saved.len > 0);
+        const depth = c.depth;
+        try c.emit(.swap, @intCast(saved.len + 1));
+        var i = saved.len;
+        while (i > 0) {
+            i -= 1;
+            try c.emit(if (saved[i].cell) .store_cell else .store_fast, saved[i].slot);
+        }
+        assert(c.depth == depth - @as(i32, @intCast(saved.len)));
+    }
+
     fn comprehensionLoop(c: *Compiler, e: *Expr, gens: []ast.Comprehension, index: usize, elt: *Expr, value: ?*Expr) Error!void {
         const g = gens[index];
         if (index == 0) {
-            try c.emit(.load_fast, 0);
+            // An inlined comprehension finds its first iterator on the stack.
+            if (c.inlined == null) try c.emit(.load_fast, 0);
         } else {
             try c.expr(g.iter);
             try c.op0(if (g.is_async) .get_aiter else .get_iter);

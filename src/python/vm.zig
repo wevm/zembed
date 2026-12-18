@@ -2138,6 +2138,28 @@ pub const Vm = struct {
                 vm.local(frame, c, arg).* = .empty;
                 vm.commit(0, &.{}, next);
             },
+            .load_fast_and_clear => {
+                const slot = vm.local(frame, c, arg);
+                const v = slot.*;
+                slot.* = .empty;
+                vm.push1(0, v, next);
+            },
+            .swap_cell => {
+                assert(arg >= vm.cellsBase(c));
+                assert(arg < vm.stackBase(c));
+                // The slot of a module's or class's frame starts empty, with no cell.
+                const cell = try vm.heap.allocValues(.cell, vm.class(.cell), 1, .empty);
+                const v = vm.frameValues(frame);
+                const old = v[arg];
+                v[arg] = .ref(cell);
+                vm.push1(0, old, next);
+            },
+            .store_cell => {
+                assert(arg >= vm.cellsBase(c));
+                assert(arg < vm.stackBase(c));
+                vm.frameValues(frame)[arg] = vm.peek(1);
+                vm.commit(1, &.{}, next);
+            },
             .load_closure => vm.push1(0, .ref(vm.boundCell(frame, c, arg)), next),
             .load_deref => {
                 const v = vm.heap.field(vm.boundCell(frame, c, arg), 0).*;

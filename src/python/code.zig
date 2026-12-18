@@ -21,6 +21,14 @@ pub const Op = enum(u8) {
     load_deref,
     store_deref,
     delete_deref,
+    /// Push local `arg` and leave it unbound, which an inlined comprehension does to save a
+    /// variable it binds. The value may be unbound.
+    load_fast_and_clear,
+    /// Push the cell in slot `arg` and store a new empty cell there, which an inlined
+    /// comprehension does to give its cell variable a fresh cell.
+    swap_cell,
+    /// Pop the top into cell slot `arg`, which restores what `swap_cell` saved.
+    store_cell,
     /// Push the cell itself, for a closure.
     load_closure,
     load_global,
@@ -217,8 +225,9 @@ pub fn bindSlots(bytes: []u8, locals_base: u32, cells_base: u32) u32 {
     while (pc < bytes.len) : (pc += inst_size) {
         const op: Op = @fromBackingInt(bytes[pc]);
         const base = switch (op) {
-            .load_fast, .store_fast, .delete_fast => locals_base,
+            .load_fast, .store_fast, .delete_fast, .load_fast_and_clear => locals_base,
             .load_deref, .store_deref, .delete_deref, .load_closure => cells_base,
+            .swap_cell, .store_cell => cells_base,
             else => continue,
         };
         const at = bytes[pc + arg_offset ..][0..4];

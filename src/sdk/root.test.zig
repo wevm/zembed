@@ -770,6 +770,41 @@ test "py: a frame that Python refers to outlives its return" {
     , 0, "45 own_frame outer\n", "");
 }
 
+test "py: comprehensions run inline in their frame as CPython 3.12 runs them" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // PEP 709 restores the outer `i` after an exception, gives each lambda a fresh cell, hides
+    // `k` and `__class__` from the class, shows only the comprehension's names to a class's
+    // `locals()` and its own `x` to a function's. CPython 3.14.7 printed the expected output.
+    try expectPython(box.py,
+        \\i = 'outer'
+        \\try:
+        \\    [1 / (i - 1) for i in range(3)]
+        \\except ZeroDivisionError:
+        \\    print(i, [f() for f in [lambda: j for j in range(3)]], 'j' in globals())
+        \\class K:
+        \\    n = 3
+        \\    sq = [k * k for k in range(n)]
+        \\    seen = [sorted(locals()) for k in [1]]
+        \\    try:
+        \\        [__class__ for _ in [1]]
+        \\    except NameError as e:
+        \\        print(e)
+        \\def h():
+        \\    x, a = 'cell', 1
+        \\    def get(): return x
+        \\    r = [[lambda: a + b for b in range(2)] for x in 'ab']
+        \\    a = 10
+        \\    return [g() for g in r[0]], x, get(), [locals()['x'] for x in 'z']
+        \\print(K.sq, K.seen, hasattr(K, 'k'), h())
+    , 0,
+        \\outer [2, 2, 2] False
+        \\name '__class__' is not defined
+        \\[0, 1, 4] [['k']] False ([11, 11], 'cell', 'cell', ['z'])
+        \\
+    , "");
+}
+
 test "py: set operators compare keys through their __eq__" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

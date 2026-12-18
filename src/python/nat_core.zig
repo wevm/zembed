@@ -779,9 +779,11 @@ fn locals(vm: *Vm, a: Args) Err!Value {
 /// function's bound locals and cells.
 pub fn localsOf(vm: *Vm, frame: u32) Err!Value {
     const l = vm.heap.field(frame, F.locals).*;
-    if (l != .none) return l;
     const c = vm.codeOf(frame);
-    if (vm.codeInt(c, C.flags) & @import("code.zig").flags.optimized == 0) return vm.heap.field(frame, F.globals).*;
+    if (l != .none) return withHidden(vm, frame, l);
+    if (vm.codeInt(c, C.flags) & @import("code.zig").flags.optimized == 0) {
+        return withHidden(vm, frame, vm.heap.field(frame, F.globals).*);
+    }
     // A function's locals snapshot: its bound locals and cells.
     const d = try coll.newDict(vm, 0);
     const names = object.tupleItems(vm, vm.heap.field(c, C.varnames).asRef());
@@ -801,6 +803,28 @@ pub fn localsOf(vm: *Vm, frame: u32) Err!Value {
         const v = vm.heap.field(cell, 0).*;
         if (v != .empty) try coll.dictSet(vm, d.asRef(), n, v);
     }
+    return d;
+}
+
+/// The `names` of a module's or class's frame, or, while an inlined comprehension binds
+/// variables in the frame, a dict of just those variables, as CPython 3.13 returns from the
+/// frame's locals proxy.
+fn withHidden(vm: *Vm, frame: u32, names: Value) Err!Value {
+    const c = vm.codeOf(frame);
+    if (vm.codeInt(c, C.flags) & @import("code.zig").flags.optimized != 0) return names;
+    const vars = object.tupleItems(vm, vm.heap.field(c, C.varnames).asRef());
+    const base = vm.localsBase(c);
+    var live = false;
+    for (0..vars.len) |i| {
+        if (vm.heap.field(frame, base + @as(u32, @intCast(i))).* != .empty) live = true;
+    }
+    if (!live) return names;
+    const d = try coll.newDict(vm, 0);
+    for (vars, 0..) |n, i| {
+        const v = vm.heap.field(frame, base + @as(u32, @intCast(i))).*;
+        if (v != .empty) try coll.dictSet(vm, d.asRef(), n, v);
+    }
+    assert(d.isRef());
     return d;
 }
 

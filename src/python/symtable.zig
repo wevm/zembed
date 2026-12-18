@@ -47,7 +47,21 @@ pub const Scope = struct {
     class_annotate: bool = false,
     /// A class body whose annotation scope needs its `__classdict__` cell.
     classdict_cell: bool = false,
+    /// A list, set or dict comprehension that runs in its host's frame (PEP 709). Its names
+    /// resolve here, and its locals and cells occupy slots of `host()`.
+    inlined: bool = false,
+    /// The free names of an inlined comprehension that a closure inside it reads, which its
+    /// parent keeps in cells. A free name that only the comprehension reads stays a local.
+    capture: std.ArrayList([]const u8) = .empty,
     line: u32 = 0,
+
+    /// The scope whose frame runs this one: itself, or the nearest scope that is not inlined.
+    pub fn host(s: *Scope) *Scope {
+        var h = s;
+        while (h.inlined) h = h.parent.?;
+        assert(!h.inlined);
+        return h;
+    }
 
     pub fn binding(s: *const Scope, name: []const u8) Binding {
         return s.bindings.get(name) orelse switch (s.kind) {
@@ -133,6 +147,15 @@ pub const Table = struct {
         entry.value_ptr.* = old | flag;
         if ((flag == def_local or flag == def_param or flag == def_annot) and t.current.kind != .module and t.current.kind != .class) {
             if (t.current.localIndex(name) == null) try t.current.varnames.append(t.gpa, name);
+        }
+        // CPython numbers an inlined comprehension's locals in its host's code where they
+        // first appear, so the host's varnames take them in that order.
+        if (flag == def_local and t.current.kind == .comprehension) {
+            var h = t.current;
+            while (h.kind == .comprehension and !h.generator and !h.parent.?.class_annotate) {
+                h = h.parent.?;
+            }
+            if (h != t.current and h.localIndex(name) == null) try h.varnames.append(t.gpa, name);
         }
     }
 
@@ -557,11 +580,47 @@ pub const Table = struct {
         if (s.kind == .class) try inner.append(t.gpa, "__class__");
         if (s.kind == .class) try inner.append(t.gpa, "__classdict__");
         for (s.children.items) |child| {
+            // CPython inlines every list, set and dict comprehension except in an annotation
+            // scope that reads a class's names (PEP 709). A generator expression keeps a frame.
+            child.inlined = child.kind == .comprehension and !child.generator and !s.class_annotate;
             try t.analyze(child, inner.items);
             try t.adopt(s, child);
         }
         for (s.bindings.keys(), s.bindings.values()) |name, b| {
             if (b == .free and !contains(s.freevars.items, name)) try s.freevars.append(t.gpa, name);
+        }
+        if (s.inlined) try t.captures(s) else try t.hostSlots(s);
+    }
+
+    /// Records the free names of the inlined `s` that a closure inside it reads.
+    fn captures(t: *Table, s: *Scope) Error!void {
+        assert(s.inlined);
+        for (s.children.items) |child| {
+            const names = if (child.inlined) child.capture.items else child.freevars.items;
+            for (names) |name| {
+                if (s.binding(name) != .free) continue;
+                if (!contains(s.capture.items, name)) try s.capture.append(t.gpa, name);
+            }
+        }
+        assert(s.capture.items.len <= s.freevars.items.len);
+    }
+
+    /// Gives the comprehensions inlined into `h` slots in its frame: a local slot for each of
+    /// their locals, and a cell slot for each of their cells that `h` lacks.
+    fn hostSlots(t: *Table, h: *Scope) Error!void {
+        assert(!h.inlined);
+        var pending: std.ArrayList(*Scope) = .empty;
+        defer pending.deinit(t.gpa);
+        for (h.children.items) |child| if (child.inlined) try pending.append(t.gpa, child);
+        // Each scope enters once, so the loop runs once per inlined descendant.
+        while (pending.pop()) |s| {
+            assert(s.host() == h);
+            for (s.bindings.keys(), s.bindings.values()) |name, b| {
+                if (std.mem.eql(u8, name, ".0")) continue;
+                if (b == .local and h.localIndex(name) == null) try h.varnames.append(t.gpa, name);
+                if (b == .cell and h.derefIndex(name) == null) try h.cellvars.append(t.gpa, name);
+            }
+            for (s.children.items) |child| if (child.inlined) try pending.append(t.gpa, child);
         }
     }
 
@@ -569,7 +628,19 @@ pub const Table = struct {
     fn adopt(t: *Table, s: *Scope, child: *Scope) Error!void {
         for (child.freevars.items) |name| {
             const current = s.bindings.get(name);
-            if (s.kind == .class and std.mem.eql(u8, name, "__class__")) {
+            // An inlined comprehension reads a local of its function from the same frame, so
+            // the local needs a cell only for a closure inside the comprehension.
+            const local = current == .local or current == .cell;
+            const uncaptured = child.inlined and !contains(child.capture.items, name);
+            if (uncaptured and local) continue;
+            const class_name = std.mem.eql(u8, name, "__class__");
+            if (s.kind == .class and class_name and uncaptured) {
+                // An inlined comprehension in a class body reads `__class__` as a global, as
+                // CPython's `inline_comprehension` drops it from the class's free names.
+                try child.bindings.put(t.gpa, name, .global_implicit);
+                continue;
+            }
+            if (s.kind == .class and class_name) {
                 s.class_cell = true;
                 if (!contains(s.cellvars.items, name)) try s.cellvars.append(t.gpa, name);
                 continue;
