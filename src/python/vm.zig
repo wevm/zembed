@@ -1474,11 +1474,19 @@ pub const Vm = struct {
         const v: [*]Value = @ptrCast(w + @sizeOf(heap_mod.Header) / 8);
         assert(lay.stack_base <= count);
         v[0..F.head].* = .{
-            makeRef(c),                                globals,      .none, .none,
-            comptime Value.small(0).?,                 num_fast.makeSmall(lay.stack_base).?,
-            comptime Value.small(0).?,                 comptime Value.small(@backingInt(Mode.call)).?,
-            comptime Value.small(0).?,                 .none,        .none,
-            comptime Value.small(at_resume).?,         comptime Value.small(0).?,
+            makeRef(c),
+            globals,
+            .none,
+            .none,
+            comptime Value.small(0).?,
+            num_fast.makeSmall(lay.stack_base).?,
+            comptime Value.small(0).?,
+            comptime Value.small(@backingInt(Mode.call)).?,
+            comptime Value.small(0).?,
+            .none,
+            .none,
+            comptime Value.small(at_resume).?,
+            comptime Value.small(0).?,
         };
         @memset(v[F.head..lay.stack_base], .empty);
         return at;
