@@ -209,6 +209,9 @@ pub const Mode = enum(u8) {
     method,
     /// A `not in` test: push the negation of the boolean result.
     negate,
+    /// A trace function that reports an event at one instruction: drop the result and
+    /// continue at `arg`.
+    jump,
 };
 
 /// Code object fields.
@@ -1961,6 +1964,34 @@ pub const Vm = struct {
         }
     }
 
+    /// The frame of the 'exception' event that reports the StopIteration ending a `for` loop
+    /// or a `yield from` over the generator of `gen_frame`, as CPython's STOP_ITERATION event
+    /// does, or 0. No exception propagates. `traceEnter` runs the frame.
+    pub fn traceStopIteration(vm: *Vm, gen_frame: u32, value: Value) Err!u32 {
+        const caller = vm.heap.field(gen_frame, F.back).asRef();
+        assert(caller != 0);
+        if (!vm.traceable(caller)) return 0;
+        const args: []const Value = if (value == .none) &.{} else &.{value};
+        const e = try object.newException(vm, vm.class(.StopIteration), args);
+        const arg = try object.newTuple(vm, &.{ .ref(vm.class(.StopIteration)), e, .none });
+        const f = try vm.preludeValue("_trace_event");
+        const ev = try text.intern(vm, "exception");
+        const outcome = try call_mod.prepare(vm, f, .empty, &.{ .ref(caller), ev, arg }, .none);
+        return switch (outcome) {
+            .frame => |d| d,
+            else => 0,
+        };
+    }
+
+    /// Runs the trace frame `traceStopIteration` built, above the frame that loops, which
+    /// continues at `target` once the trace function returns.
+    pub fn traceEnter(vm: *Vm, d: u32, target: u32) void {
+        assert(d != 0);
+        vm.trace_event = "exception";
+        vm.heap.header(vm.roots.frame).flags |= heap_mod.escaped;
+        vm.enter(d, .jump, target);
+    }
+
     /// Report an exception that reached a traced frame, after its traceback entry, or the
     /// frame's return as the exception leaves it. The unwinding pauses while the prelude's
     /// `_trace_exception` runs, and it raises the same exception again, which resumes here
@@ -3363,6 +3394,7 @@ pub const Vm = struct {
                 vm.pushResult(.empty);
             },
             .negate => vm.pushResult(.boolean(value != .true)),
+            .jump => vm.setFrameInt(vm.roots.frame, F.pc, arg),
             .top, .report => unreachable,
         }
     }

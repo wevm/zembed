@@ -584,7 +584,17 @@ pub fn generatorReturn(vm: *Vm, value: Value) Err!void {
         finishGen(vm, frame, g);
         return vm.throw(e);
     }
+    // Tracing reports the loop's StopIteration. Its frame exists before the state changes, so
+    // a failed allocation retries the return.
+    const looping = mode == .iternext or mode == .send;
+    const report = if (looping and vm.tracing()) try vm.traceStopIteration(frame, value) else 0;
     finishGen(vm, frame, g);
+    if (report != 0) {
+        // The event reports at the loop's own line, so the frame jumps to the exit after it.
+        const here = vm.frameInt(vm.roots.frame, F.pc);
+        if (mode == .iternext) vm.commit(1, &.{}, here) else vm.commit(1, &.{value}, here);
+        return vm.traceEnter(report, arg);
+    }
     switch (mode) {
         .iternext => vm.commit(1, &.{}, arg),
         .send => vm.commit(1, &.{value}, arg),

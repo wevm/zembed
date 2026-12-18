@@ -1469,9 +1469,15 @@ fn frameGenerator(vm: *Vm, a: Args) Err!Value {
     return g;
 }
 
+/// `f_back`: the calling frame, past the prelude's frames, which stand where CPython runs C
+/// code that leaves no frame.
 fn frameBack(vm: *Vm, a: Args) Err!Value {
-    const back = vm.heap.field(a.at(0).asRef(), F.back).*;
+    var back = vm.heap.field(a.at(0).asRef(), F.back).*;
+    while (back != .none and vm.heap.field(back.asRef(), F.globals).asRef() == vm.roots.prelude) {
+        back = vm.heap.field(back.asRef(), F.back).*;
+    }
     if (back != .none) vm.heap.header(back.asRef()).flags |= heap_mod.escaped;
+    assert(back == .none or vm.heap.kind(back.asRef()) == .frame);
     return back;
 }
 
