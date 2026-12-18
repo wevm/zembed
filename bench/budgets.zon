@@ -47,5 +47,8 @@
     // and a pyexpat port. The embedded Python sources pack to 242,991 bytes of that. Rebased onto
     // main's later cell changes the same commit packs to 4,183,954 bytes, and the global, name
     // and attribute caches, the native sum and the virtual files add 8,792 bytes: 4,192,746.
-    .core_py_wasm_bytes = 4_200_000,
+    // The interpreter core's quick paths (inline immediate arithmetic, quick calls with
+    // defaults and cells, class instantiation, method sites and direct native calls) took it
+    // to 4,205,833 bytes, with one dispatch site in Wasm instead of threaded dispatch.
+    .core_py_wasm_bytes = 4_210_000,
 }

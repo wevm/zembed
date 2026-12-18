@@ -3,7 +3,8 @@
 //! instruction's slow path must decide, such as a result past the small range, a zero divisor
 //! or a heap operand, and its result equals the slow path's for every case it answers. The
 //! slow path of each operator it answers charges the fuel its loop instruction charges, so
-//! answering more cases here leaves fuel unchanged.
+//! answering more cases here leaves fuel unchanged. The hot loop inlines the operators where
+//! its dispatch is threaded.
 const std = @import("std");
 const assert = std.debug.assert;
 const heap_mod = @import("heap.zig");
@@ -51,7 +52,7 @@ inline fn floatOf(v: Value) f64 {
 
 /// A binary operator on two small ints, on two floats, or on a float and a small int or
 /// bool, else `ops.quickBinary`'s answer.
-pub inline fn binary(op: code.BinOp, a: Value, b: Value) ?Value {
+pub fn binary(op: code.BinOp, a: Value, b: Value) ?Value {
     if (smallOf(a)) |x| if (smallOf(b)) |y| return smallBinary(op, x, y);
     if (a.isFloat() and b.isFloat()) return floatBinary(op, floatOf(a), floatOf(b));
     if (op == .floordiv or op == .mod) {
@@ -109,7 +110,7 @@ inline fn floatBinary(op: code.BinOp, x: f64, y: f64) ?Value {
 }
 
 /// A comparison of two small ints or two floats, else `ops.quickCompare`'s answer.
-pub inline fn compare(op: code.CmpOp, a: Value, b: Value) ?Value {
+pub fn compare(op: code.CmpOp, a: Value, b: Value) ?Value {
     if (smallOf(a)) |x| if (smallOf(b)) |y| return .boolean(switch (op) {
         .lt => x < y,
         .le => x <= y,
@@ -135,7 +136,7 @@ pub inline fn compare(op: code.CmpOp, a: Value, b: Value) ?Value {
 
 /// A unary operator on a small int or a float, and `not` on any value whose truth needs no
 /// lookup, as `ops.unary` computes them.
-pub inline fn unary(op: code.UnaryOp, v: Value) ?Value {
+pub fn unary(op: code.UnaryOp, v: Value) ?Value {
     if (op == .not) return .boolean(!(truth(v) orelse return null));
     if (smallOf(v)) |i| return switch (op) {
         .neg => makeSmall(-i),

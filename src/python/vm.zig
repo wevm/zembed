@@ -1036,9 +1036,11 @@ pub const Vm = struct {
                     if (charged == 0) break :sw slow_code;
                     assert(charged <= max_cost);
                     fuel -= charged;
-                    continue :sw fetch(&r, fuel, fast_floor, &arg);
+                    if (comptime threaded) continue :sw fetch(&r, fuel, fast_floor, &arg);
+                    break :sw next_code;
                 },
             };
+            if (exit == next_code) continue;
             if (exit == stop_code and fuel <= floor) break;
             const w = word(r.bytes, r.pc);
             const op: Op = @fromBackingInt(@as(u8, @truncate(w)));
@@ -1064,10 +1066,22 @@ pub const Vm = struct {
     /// the slow path.
     const stop_code: u8 = 0xFF;
     const slow_code: u8 = 0xFE;
+    /// The quick instruction finished and the loop dispatches the next from its top, as
+    /// WebAssembly builds do instead of threading.
+    const next_code: u8 = 0xFD;
+
+    /// Whether each handler dispatches the next instruction itself. Threading suits native
+    /// branch predictors, while in WebAssembly every dispatch site is a 256-entry `br_table`,
+    /// so a Wasm build dispatches from one site, which keeps its module small.
+    const threaded = !@import("builtin").cpu.arch.isWasm();
+
+    /// How a quick handler calls its larger helpers: inlined where dispatch is threaded, and
+    /// called once from each handler in WebAssembly, where the handlers' copies cost bytes.
+    const hot_call: std.builtin.CallModifier = if (threaded) .always_inline else .auto;
     const op_count = @typeInfo(Op).@"enum".field_names.len;
 
     comptime {
-        assert(op_count < slow_code);
+        assert(op_count < next_code);
     }
 
     /// The instruction word at `pc`.
@@ -1105,7 +1119,7 @@ pub const Vm = struct {
     /// Whether `quick` handles some cases of the instruction.
     fn hasQuick(op: Op) bool {
         return switch (op) {
-            .nop, .pop_top, .copy, .swap, .load_const, .load_fast, .store_fast, .jump, .store_attr, .load_attr, .load_name, .store_name, .store_global, .load_global, .pop_jump_if_false, .pop_jump_if_true, .pop_jump_if_none, .pop_jump_if_not_none, .is_op, .binary_op, .inplace_op, .compare_op, .unary_op, .binary_subscr, .store_subscr, .for_iter, .call, .call_method, .return_value, .return_const, .load_method => true,
+            .nop, .pop_top, .copy, .swap, .load_const, .load_fast, .store_fast, .load_deref, .store_deref, .jump, .store_attr, .load_attr, .load_name, .store_name, .store_global, .load_global, .pop_jump_if_false, .pop_jump_if_true, .pop_jump_if_none, .pop_jump_if_not_none, .is_op, .binary_op, .inplace_op, .compare_op, .unary_op, .binary_subscr, .store_subscr, .for_iter, .call, .call_method, .return_value, .return_const, .load_method => true,
             else => false,
         };
     }
@@ -1121,7 +1135,7 @@ pub const Vm = struct {
             .return_value => return if (vm.quickReturn(r, r.vals[r.s - 1])) cost else 0,
             .return_const => return if (vm.quickReturn(r, r.consts[arg])) cost else 0,
             .load_method => {
-                const charged = vm.quickMethod(r);
+                const charged = @call(hot_call, quickMethod, .{ vm, r });
                 if (charged != 0) r.pc = next;
                 return charged;
             },
@@ -1148,6 +1162,20 @@ pub const Vm = struct {
                 vals[r.s] = r.consts[arg];
                 r.s += 1;
             },
+            .load_deref => {
+                const cell = vals[arg];
+                if (!cell.isRef()) return null;
+                const v = vm.cellValues(refOf(cell))[0];
+                if (v == .empty) return null;
+                vals[r.s] = v;
+                r.s += 1;
+            },
+            .store_deref => {
+                const cell = vals[arg];
+                if (!cell.isRef()) return null;
+                r.s -= 1;
+                vm.cellValues(refOf(cell))[0] = vals[r.s];
+            },
             .load_fast => {
                 const v = vals[arg];
                 if (v == .empty) return null;
@@ -1160,27 +1188,27 @@ pub const Vm = struct {
             },
             .jump => return arg,
             .store_attr => {
-                const slot = vm.cachedStore(vals[r.s - 1], r.codeOff(), r.pc) orelse return null;
+                const slot = @call(hot_call, cachedStore, .{ vm, vals[r.s - 1], r.codeOff(), r.pc }) orelse return null;
                 slot.* = vals[r.s - 2];
                 r.s -= 2;
             },
             .load_attr => {
-                const v = vm.cachedAttr(vals[r.s - 1], r.codeOff(), r.pc) orelse return null;
+                const v = @call(hot_call, cachedAttr, .{ vm, vals[r.s - 1], r.codeOff(), r.pc }) orelse return null;
                 vals[r.s - 1] = v;
             },
             .load_name => {
                 if (!namesAreGlobalsIn(vals)) return null;
-                vals[r.s] = vm.cachedGlobal(refOf(vals[F.globals]), r.codeOff(), r.pc) orelse return null;
+                vals[r.s] = @call(hot_call, cachedGlobal, .{ vm, refOf(vals[F.globals]), r.codeOff(), r.pc }) orelse return null;
                 r.s += 1;
             },
             .store_name, .store_global => {
                 if (op == .store_name and !namesAreGlobalsIn(vals)) return null;
-                const slot = vm.cachedSlot(refOf(vals[F.globals]), r.codeOff(), r.pc) orelse return null;
+                const slot = @call(hot_call, cachedSlot, .{ vm, refOf(vals[F.globals]), r.codeOff(), r.pc }) orelse return null;
                 r.s -= 1;
                 slot.* = vals[r.s];
             },
             .load_global => {
-                vals[r.s] = vm.cachedGlobal(refOf(vals[F.globals]), r.codeOff(), r.pc) orelse return null;
+                vals[r.s] = @call(hot_call, cachedGlobal, .{ vm, refOf(vals[F.globals]), r.codeOff(), r.pc }) orelse return null;
                 r.s += 1;
             },
             .pop_jump_if_false, .pop_jump_if_true => {
@@ -1205,19 +1233,19 @@ pub const Vm = struct {
             },
             .binary_op, .inplace_op => {
                 const o: code.BinOp = @fromBackingInt(@as(u8, @intCast(arg)));
-                const v = num_fast.binary(o, vals[r.s - 2], vals[r.s - 1]) orelse return null;
+                const v = @call(hot_call, num_fast.binary, .{ o, vals[r.s - 2], vals[r.s - 1] }) orelse return null;
                 r.s -= 1;
                 vals[r.s - 1] = v;
             },
             .compare_op => {
                 const o: code.CmpOp = @fromBackingInt(@as(u8, @intCast(arg)));
-                const v = num_fast.compare(o, vals[r.s - 2], vals[r.s - 1]) orelse return null;
+                const v = @call(hot_call, num_fast.compare, .{ o, vals[r.s - 2], vals[r.s - 1] }) orelse return null;
                 r.s -= 1;
                 vals[r.s - 1] = v;
             },
             .unary_op => {
                 const o: code.UnaryOp = @fromBackingInt(@as(u8, @intCast(arg)));
-                vals[r.s - 1] = num_fast.unary(o, vals[r.s - 1]) orelse return null;
+                vals[r.s - 1] = @call(hot_call, num_fast.unary, .{ o, vals[r.s - 1] }) orelse return null;
             },
             .binary_subscr => {
                 const items = vm.quickItems(vals[r.s - 2], true) orelse return null;
@@ -1700,6 +1728,15 @@ pub const Vm = struct {
         return vm.heap.field(frame, index);
     }
 
+    /// The cell of a cell variable instruction, whose operand indexes the frame's values.
+    fn boundCell(vm: *Vm, frame: u32, c: u32, slot: u32) u32 {
+        assert(slot >= vm.cellsBase(c));
+        assert(slot < vm.stackBase(c));
+        const cell = vm.frameValues(frame)[slot];
+        assert(cell.isRef());
+        return refOf(cell);
+    }
+
     fn cellAt(vm: *Vm, frame: u32, c: u32, index: u32) u32 {
         const cell = vm.frameValues(frame)[vm.cellsBase(c) + index];
         assert(cell.isRef());
@@ -1743,19 +1780,19 @@ pub const Vm = struct {
                 vm.local(frame, c, arg).* = .empty;
                 vm.commit(0, &.{}, next);
             },
-            .load_closure => vm.push1(0, .ref(vm.cellAt(frame, c, arg)), next),
+            .load_closure => vm.push1(0, .ref(vm.boundCell(frame, c, arg)), next),
             .load_deref => {
-                const v = vm.heap.field(vm.cellAt(frame, c, arg), 0).*;
-                if (v == .empty) return vm.unboundDeref(c, arg);
+                const v = vm.heap.field(vm.boundCell(frame, c, arg), 0).*;
+                if (v == .empty) return vm.unboundDeref(c, arg - vm.cellsBase(c));
                 vm.push1(0, v, next);
             },
             .store_deref => {
-                vm.heap.field(vm.cellAt(frame, c, arg), 0).* = vm.peek(1);
+                vm.heap.field(vm.boundCell(frame, c, arg), 0).* = vm.peek(1);
                 vm.commit(1, &.{}, next);
             },
             .delete_deref => {
-                const cell = vm.cellAt(frame, c, arg);
-                if (vm.heap.field(cell, 0).* == .empty) return vm.unboundDeref(c, arg);
+                const cell = vm.boundCell(frame, c, arg);
+                if (vm.heap.field(cell, 0).* == .empty) return vm.unboundDeref(c, arg - vm.cellsBase(c));
                 vm.heap.field(cell, 0).* = .empty;
                 vm.commit(0, &.{}, next);
             },
@@ -2098,7 +2135,7 @@ pub const Vm = struct {
     /// The value a `load_global` at `pc` found before, when its entry still holds `key`. The
     /// epoch proves no collection moved the cells the entry names, and the dict's entries
     /// field proves the dict kept the array the entry indexes.
-    inline fn cachedGlobal(vm: *Vm, globals: u32, c: u32, pc: u32) ?Value {
+    fn cachedGlobal(vm: *Vm, globals: u32, c: u32, pc: u32) ?Value {
         const e = vm.globalEntry(c, pc);
         if (e.epoch != vm.move_epoch or e.code != c or e.pc != pc or e.globals != globals) return null;
         const gv = vm.cellValues(globals);
@@ -2134,7 +2171,7 @@ pub const Vm = struct {
     }
 
     /// The value slot a store at `pc` wrote before, when the globals still hold its key there.
-    inline fn cachedSlot(vm: *Vm, globals: u32, c: u32, pc: u32) ?*Value {
+    fn cachedSlot(vm: *Vm, globals: u32, c: u32, pc: u32) ?*Value {
         const e = vm.globalEntry(c, pc);
         if (e.epoch != vm.move_epoch or e.code != c or e.pc != pc or e.globals != globals) return null;
         if (e.at == in_builtins) return null;
@@ -2197,7 +2234,7 @@ pub const Vm = struct {
 
     /// The instance attribute a `load_attr` at `pc` read before, when the object has the same
     /// class, no class dict changed, and its dict holds the same key at the same position.
-    inline fn cachedAttr(vm: *Vm, obj: Value, c: u32, pc: u32) ?Value {
+    fn cachedAttr(vm: *Vm, obj: Value, c: u32, pc: u32) ?Value {
         const e = vm.attrSite(c, pc);
         if (e.epoch != vm.attr_epoch or e.code != c or e.pc != pc) return null;
         const entries = vm.instanceEntries(obj, e.cls) orelse return null;
@@ -2230,7 +2267,7 @@ pub const Vm = struct {
 
     /// The value slot of the instance attribute a `store_attr` at `pc` wrote before, when the
     /// object has the same class, no class dict changed, and its dict holds the same key there.
-    inline fn cachedStore(vm: *Vm, obj: Value, c: u32, pc: u32) ?*Value {
+    fn cachedStore(vm: *Vm, obj: Value, c: u32, pc: u32) ?*Value {
         const e = vm.attrSite(c, pc);
         if (e.epoch != vm.attr_epoch or e.code != c or e.pc != pc) return null;
         const entries = vm.instanceEntries(obj, e.cls) orelse return null;
@@ -2376,7 +2413,7 @@ pub const Vm = struct {
 
     /// A `load_method` that a site answers: a module's attribute, which charges as `getAttr`
     /// does, or an instance's method. Returns the fuel charged, or 0 to leave it to `exec`.
-    inline fn quickMethod(vm: *Vm, r: *Regs) u8 {
+    fn quickMethod(vm: *Vm, r: *Regs) u8 {
         const recv = r.vals[r.s - 1];
         if (!recv.isRef()) return 0;
         const c = r.codeOff();
