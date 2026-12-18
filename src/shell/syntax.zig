@@ -228,7 +228,12 @@ const scan_special = blk: {
 
 fn scan(src: Bytes, start: u32, first: Context, skip: u32) Error!Scan {
     assert(src.len <= max_len);
-    var stack: [max_depth]Context = undefined;
+    // Safe builds would fill the 5 KB stack on every call. Every slot is written before
+    // it is read.
+    var stack: [max_depth]Context = init: {
+        @setRuntimeSafety(false);
+        break :init undefined;
+    };
     stack[0] = first;
     var depth: u32 = 1;
     var fell = false;
@@ -270,7 +275,12 @@ fn scan(src: Bytes, start: u32, first: Context, skip: u32) Error!Scan {
 /// `src`, as bash names it in `unexpected EOF while looking for matching`.
 pub fn closerAtEnd(src: Bytes, start: u32, first: Context, skip: u32) u8 {
     assert(src.len <= max_len);
-    var stack: [max_depth]Context = undefined;
+    // Safe builds would fill the 5 KB stack on every call. Every slot is written before
+    // it is read.
+    var stack: [max_depth]Context = init: {
+        @setRuntimeSafety(false);
+        break :init undefined;
+    };
     stack[0] = first;
     var depth: u32 = 1;
     var i = start + skip;
@@ -487,7 +497,12 @@ fn dollarBreak(word: Bytes) ?u32 {
 fn strandedDoc(src: Bytes, start: u32, end: u32) ?Move {
     assert(start <= end);
     assert(end <= src.len);
-    var stack: [max_depth]Context = undefined;
+    // Safe builds would fill the 5 KB stack on every call. Every slot is written before
+    // it is read.
+    var stack: [max_depth]Context = init: {
+        @setRuntimeSafety(false);
+        break :init undefined;
+    };
     var depth: u32 = 0;
     var i = start;
     while (i < src.len and (depth > 0 or i < end)) {
@@ -745,13 +760,17 @@ pub const Lexer = struct {
             return .{ .tag = .newline, .text = "\n", .line = line };
         }
         if (try self.redirectPrefix()) |tok| return tok;
-        for (operators) |o| {
+        // Every operator starts with one of these bytes, so a word skips the table.
+        const first = self.src[start];
+        const operator = std.mem.findScalar(u8, "&<>;|()", first) != null;
+        if (operator) for (operators) |o| {
+            if (o.text[0] != first) continue;
             const end = opEnd(self.src, start, o.text) orelse continue;
             if (o.tag == .redirect and (o.op == .read or o.op == .write) and self.process()) break;
             self.countLines(start, end);
             self.i = end;
             return .{ .tag = o.tag, .text = o.text, .line = line, .op = o.op, .strip = o.strip };
-        }
+        };
         var end = try self.wordEnd(start);
         var moves: u32 = 0;
         while (moves < max_depth) : (moves += 1) {
@@ -1271,7 +1290,11 @@ pub const Parser = struct {
     fn checkSubs(p: *Parser, tok: Token) Error!void {
         assert(tok.tag == .word);
         assert(!p.nested);
-        var todo: [max_subs]Bytes = undefined;
+        // Safe builds would fill the 1 KB buffer for every word. Slots are read only below `n`.
+        var todo: [max_subs]Bytes = init: {
+            @setRuntimeSafety(false);
+            break :init undefined;
+        };
         var n: u32 = subsOf(tok.text, &todo, 0);
         for (0..max_subs) |_| {
             if (n == 0) return;
@@ -1539,6 +1562,14 @@ pub const Parser = struct {
         if (b.kind != .case_items and try p.expandAlias(tok)) return null;
         const t = tok.text;
         if (b.kind == .case_items) return p.casePattern(b, tok);
+        // Most command words are no reserved word, so one lookup skips the checks below.
+        if (!command_words.has(t)) {
+            if (b.kind == .function and b.list.items.len == 0) return p.fail(tok);
+            if (arrayOperator(t, p.extglob)) |at| return p.failArray(tok, at);
+            b.building = true;
+            try b.words.append(p.lists(), .{ .raw = t, .line = tok.line });
+            return null;
+        }
         if (std.mem.eql(u8, t, "!")) {
             // bash's grammar inverts the status once for each `!`.
             b.negate = !b.negate;
@@ -1642,6 +1673,13 @@ pub const Parser = struct {
         assert(new.len <= std.math.maxInt(u32));
         return true;
     }
+
+    /// The words `startWord` treats apart from a simple command's first word.
+    const command_words = std.StaticStringMap(void).initComptime(.{
+        .{"!"},     .{"time"},  .{"-p"},  .{"coproc"}, .{"}"},    .{"then"},     .{"elif"},
+        .{"else"},  .{"fi"},    .{"do"},  .{"done"},   .{"esac"}, .{"{"},        .{"if"},
+        .{"while"}, .{"until"}, .{"for"}, .{"select"}, .{"case"}, .{"function"}, .{"[["},
+    });
 
     fn opens(t: Bytes) bool {
         assert(t.len <= max_len);
