@@ -4354,7 +4354,9 @@ for _n, _f in (("insert", _ba_insert), ("remove", _ba_remove), ("reverse", _ba_r
 _ERRNO_TEXT = {2: "No such file or directory", 12: "Cannot allocate memory", 13: "Permission denied",
                17: "File exists", 20: "Not a directory", 21: "Is a directory", 22: "Invalid argument",
                28: "No space left on device", 39: "Directory not empty"}
-_cwd = [_native.getcwd()]
+# The working directory, which the machine stores when it binds to its host (image.zig), so the
+# startup image holds no host's directory.
+_cwd = [None]
 
 
 def _fs(r, path, path2=None):
@@ -4673,18 +4675,21 @@ _native.fspath = _fspath
 _native.cwd = _cwd
 
 
-if _native.tool():
-    class _Tool:
-        def __init__(self, path):
-            self._path = path
+class _Tool:
+    def __init__(self, path):
+        self._path = path
 
-        def __getattr__(self, name):
-            return _Tool(self._path + "." + name if self._path else name)
+    def __getattr__(self, name):
+        return _Tool(self._path + "." + name if self._path else name)
 
-        def __call__(self, value=None):
-            return _native.tool(self._path, value)
+    def __call__(self, value=None):
+        return _native.tool(self._path, value)
 
-    _B.tools = _Tool("")
+
+# The `tools` builtin, which the machine installs when it binds to a tool host (image.zig).
+_tools = _Tool("")
+
+
 class longrange_iterator:
     def __init__(self, start, step, n):
         self._next = start

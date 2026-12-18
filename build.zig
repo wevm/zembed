@@ -1582,7 +1582,31 @@ fn capitalized(b: *std.Build, name: []const u8) []const u8 {
 
 /// The Python interpreter for a module that imports it, which sets its target and mode.
 fn pythonImport(b: *std.Build) *std.Build.Module {
-    return b.createModule(.{ .root_source_file = b.path("src/python/root.zig") });
+    return b.createModule(.{
+        .root_source_file = b.path("src/python/root.zig"),
+        .imports = &.{.{ .name = "python_image", .module = pythonImage(b) }},
+    });
+}
+
+/// The Python startup image (src/python/image.zig), which tools/pyimage.zig records from a
+/// machine that ran the prelude on the same sources, so every change to them flows in. The
+/// tool links the interpreter with an empty image, from which a machine boots instead. Wasm
+/// builds embed the stored image too, since the packed module expands its data once per
+/// instance, and expanding a deflate stream took 20 ms on every machine start.
+fn pythonImage(b: *std.Build) *std.Build.Module {
+    if (b.modules.get("python-image")) |module| return module;
+    const empty = b.addWriteFiles().add("empty.zig", "pub const bytes = \"\";\n");
+    const none = b.createModule(.{ .root_source_file = empty });
+    const bootstrap = b.createModule(.{
+        .root_source_file = b.path("src/python/root.zig"),
+        .imports = &.{.{ .name = "python_image", .module = none }},
+    });
+    const tool = devTool(b, "pyimage", "tools/pyimage.zig", &.{.{ .name = "python", .module = bootstrap }});
+    const run = b.addRunArtifact(tool);
+    const files = b.addWriteFiles();
+    _ = files.addCopyFile(run.addOutputFileArg("python.img"), "python.img");
+    const source = files.add("image.zig", "pub const bytes = @embedFile(\"python.img\");\n");
+    return b.addModule("python-image", .{ .root_source_file = source });
 }
 
 /// The stand-in for Python in a build without it. The SDK refuses `py` there.
@@ -1592,7 +1616,12 @@ fn pythonNone(b: *std.Build) *std.Build.Module {
 
 /// The Python interpreter (src/python), which only builds that select it import.
 fn pythonModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
-    return b.createModule(.{ .root_source_file = b.path("src/python/root.zig"), .target = target, .optimize = optimize });
+    return b.createModule(.{
+        .root_source_file = b.path("src/python/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "python_image", .module = pythonImage(b) }},
+    });
 }
 
 /// The shell on one volume module, with its utilities.

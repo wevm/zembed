@@ -9,6 +9,7 @@ const builtins = @import("builtins.zig");
 const coll = @import("coll.zig");
 const text = @import("text.zig");
 const gc = @import("gc.zig");
+const image = @import("image.zig");
 
 pub const Options = vm_mod.Options;
 pub const Stop = vm_mod.Stop;
@@ -21,21 +22,56 @@ pub const Host = vm_mod.Host;
 pub const Clock = vm_mod.Clock;
 pub const compiler = @import("compiler.zig");
 
-pub const InitError = error{ OutOfMemory, PreludeFailed };
-
-/// Fuel the prelude may spend at init.
-const prelude_fuel: u64 = 50_000_000;
+pub const InitError = image.StartError;
 
 pub const Machine = struct {
     vm: vm_mod.Vm,
 
-    /// Build a machine in place. The arena and mark stack must outlive it.
+    /// Build a machine in place. The arena and mark stack must outlive it. The machine starts
+    /// from the build's startup image (`image.zig`), so the prelude spends none of `fuel`.
     pub fn init(m: *Machine, options: Options) InitError!void {
+        m.setup(options);
+        try image.start(&m.vm);
+        m.vm.fuel = options.fuel;
+        assert(m.vm.roots.frame == 0);
+    }
+
+    /// Build a machine in place by running the prelude, without the startup image or the
+    /// host's bindings, as `tools/pyimage.zig` records it.
+    pub fn boot(m: *Machine, options: Options) InitError!void {
+        m.setup(options);
+        try image.boot(&m.vm);
+        m.vm.fuel = options.fuel;
+        assert(m.vm.roots.frame == 0);
+    }
+
+    /// Build a machine in place from `bytes`, an image `writeImage` wrote, without the host's
+    /// bindings.
+    pub fn restore(m: *Machine, options: Options, bytes: []const u8) image.Error!void {
+        m.setup(options);
+        try image.restore(&m.vm, bytes);
+        m.vm.fuel = options.fuel;
+        assert(m.vm.roots.frame == 0);
+    }
+
+    /// Bind a machine that `boot` or `restore` built to its host, as `init` does.
+    pub fn bind(m: *Machine) vm_mod.Err!void {
+        assert(m.vm.roots.frame == 0);
+        try image.bind(&m.vm);
+    }
+
+    /// Write the machine's startup image. The machine must not have started a source.
+    pub fn writeImage(m: *const Machine, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        assert(m.vm.roots.frame == 0);
+        try image.write(&m.vm, out);
+    }
+
+    fn setup(m: *Machine, options: Options) void {
         m.vm = .{
             .heap = .init(options.memory),
             .marks = options.marks,
             .gpa = options.gpa,
-            .fuel = prelude_fuel,
+            .fuel = options.fuel,
             .files = options.files,
             .tools = options.tools,
             .host = options.host,
@@ -43,17 +79,7 @@ pub const Machine = struct {
             .cwd = options.cwd,
             .argv = options.argv,
         };
-        const vm = &m.vm;
-        builtins.init(vm) catch return error.OutOfMemory;
-        builtins.loadPrelude(vm) catch return error.PreludeFailed;
-        switch (vm.run(prelude_fuel)) {
-            .paused => return error.PreludeFailed,
-            .done => |r| if (r.status != 0) return error.PreludeFailed,
-        }
-        vm.done = null;
-        vm.depth = 0;
-        vm.fuel = options.fuel;
-        vm.collections = 0;
+        assert(m.vm.heap.top == @import("heap.zig").Heap.first);
     }
 
     pub fn deinit(m: *Machine) void {
@@ -140,7 +166,3 @@ pub const Machine = struct {
         gc.collect(&m.vm);
     }
 };
-
-comptime {
-    assert(prelude_fuel > 0);
-}

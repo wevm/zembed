@@ -6,13 +6,13 @@ const std = @import("std");
 const assert = std.debug.assert;
 const vm_mod = @import("vm.zig");
 const heap_mod = @import("heap.zig");
-const builtins = @import("builtins.zig");
 const natives = @import("natives.zig");
 const coll = @import("coll.zig");
 const text = @import("text.zig");
 const seq = @import("seq.zig");
 const object = @import("object.zig");
 const gc = @import("gc.zig");
+const image = @import("image.zig");
 
 const Vm = vm_mod.Vm;
 const Err = vm_mod.Err;
@@ -21,8 +21,6 @@ const Args = natives.Args;
 
 /// The deepest chain of nested runs.
 const max_nest: u8 = 4;
-/// Fuel the child's prelude may spend.
-const prelude_fuel: u64 = 50_000_000;
 /// The most fuel a child spends after its prelude. A child runs inside one call of its
 /// parent, where no alarm interrupts it, so a child that never ends stops here as if killed.
 const child_fuel: u64 = 100_000_000;
@@ -132,15 +130,19 @@ pub fn runPython(vm: *Vm, a: Args) Err!Value {
     const raw = vm.gpa.rawAlloc(memory_len, .@"8", @returnAddress()) orelse return vm.raiseMsg(.MemoryError, "");
     const memory: []align(8) u8 = @alignCast(raw[0..memory_len]);
     defer vm.gpa.rawFree(memory, .@"8", @returnAddress());
-    const marks = vm.gpa.alloc(u32, vm.marks.len) catch return vm.raiseMsg(.MemoryError, "");
-    defer vm.gpa.free(marks);
+    // Raw allocations skip the safe modes' fill, so the child touches only the pages it uses.
+    const marks_len = vm.marks.len * 4;
+    const marks_raw = vm.gpa.rawAlloc(marks_len, .of(u32), @returnAddress()) orelse
+        return vm.raiseMsg(.MemoryError, "");
+    const marks: []u32 = @ptrCast(@alignCast(marks_raw[0..marks_len]));
+    defer vm.gpa.rawFree(std.mem.sliceAsBytes(marks), .of(u32), @returnAddress());
     const child = vm.gpa.create(Vm) catch return vm.raiseMsg(.MemoryError, "");
     defer vm.gpa.destroy(child);
     child.* = .{
         .heap = .init(memory),
         .marks = marks,
         .gpa = vm.gpa,
-        .fuel = prelude_fuel,
+        .fuel = image.prelude_fuel,
         .files = vm.files,
         .host = vm.host,
         .tools = vm.tools,
@@ -173,14 +175,7 @@ fn outcome(vm: *Vm, status: i64, out: []const u8, err: []const u8) Err!Value {
 /// Starts the child's prelude and command, runs it on the parent's fuel, and returns its exit
 /// status. A child that runs out of fuel ends as if killed, with status -9.
 fn run(vm: *Vm, child: *Vm, gpa: std.mem.Allocator, cmd: Command, path: []const []const u8) error{ OutOfMemory, PreludeFailed }!i64 {
-    builtins.init(child) catch return error.OutOfMemory;
-    builtins.loadPrelude(child) catch return error.PreludeFailed;
-    switch (child.run(prelude_fuel)) {
-        .paused => return error.PreludeFailed,
-        .done => |r| if (r.status != 0) return error.PreludeFailed,
-    }
-    child.done = null;
-    child.depth = 0;
+    try image.start(child);
     child.fuel = @min(vm.fuel, child_fuel);
     const source = try sourceOf(child, gpa, cmd);
     const filename = switch (cmd.kind) {

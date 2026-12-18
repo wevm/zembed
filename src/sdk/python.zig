@@ -77,8 +77,11 @@ pub fn run(gpa: Allocator, invocation: Invocation) Error!Execution {
     const memory_ptr = gpa.rawAlloc(heap_len, .@"8", @returnAddress()) orelse return error.OutOfMemory;
     const memory: []align(8) u8 = @alignCast(memory_ptr[0..heap_len]);
     defer gpa.rawFree(memory, .@"8", @returnAddress());
-    const marks = try gpa.alloc(u32, mark_slots);
-    defer gpa.free(marks);
+    // The mark stack too, which only a deep collection reaches into.
+    const marks_ptr = gpa.rawAlloc(mark_slots * 4, .of(u32), @returnAddress()) orelse
+        return error.OutOfMemory;
+    const marks: []u32 = @ptrCast(@alignCast(marks_ptr[0 .. mark_slots * 4]));
+    defer gpa.rawFree(std.mem.sliceAsBytes(marks), .of(u32), @returnAddress());
     var bridge: Bridge = .{ .tree = invocation.tree, .access = invocation.access, .time = invocation.time };
     var argv: [max_argv + 1][]const u8 = undefined;
     argv[0] = "-c";
