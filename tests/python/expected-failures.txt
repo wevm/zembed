@@ -2,8 +2,6 @@
 basics/array_int_repr.py	status 1, want 0: ModuleNotFoundError: No module named 'unittest'
 basics/array_limits_intbig.py	status 1, want 0: ModuleNotFoundError: No module named 'unittest'
 basics/async_syntaxerror.py	status 1, want 0: TypeError: 'tuple' object is not an async iterable
-basics/async_with_break.py	stdout differs at line 3
-basics/async_with_return.py	stdout differs at line 3
 basics/attrtuple2.py	stdout differs at line 1
 basics/builtin_compile.py	stdout differs at line 5
 basics/builtin_eval.py	stdout differs at line 3
@@ -47,8 +45,6 @@ basics/syntaxerror.py	status 1, want 0: TypeError: 'int' object can't be awaited
 basics/sys_exit.py	stdout differs at line 2
 basics/sys_stdio.py	stdout differs at line 1
 basics/sys_tracebacklimit.py	status 1, want 0: ModuleNotFoundError: No module named 'traceback'
-basics/try_except_break.py	status 0, want 1: 
-basics/try_finally_continue.py	status 1, want 0: TypeError: 'int' object is not an iterator
 basics/weakref_callback_exception.py	stdout differs at line 1
 basics/weakref_finalize_basic.py	stdout differs at line 1
 basics/weakref_finalize_collect.py	stdout differs at line 1

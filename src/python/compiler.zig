@@ -306,6 +306,9 @@ fn compileTreeAs(gpa: Allocator, tree: ast.Module, failure: *Failure, result: ?*
     };
 }
 
+/// CPython's `CO_MAXBLOCKS`: the deepest nesting of loops, `try` and `with` in one function.
+const max_static_blocks = 21;
+
 const Block = union(enum) {
     loop: struct { start: u32, breaks: std.ArrayList(u32), is_for: bool },
     /// A `try` body with a `finally`, whose statements run on every way out.
@@ -320,6 +323,9 @@ const Block = union(enum) {
     handler_cleanup: ?[]const u8,
     /// A `pop_block` the way out must run, for a block that needs no other cleanup.
     setup,
+    /// A value a `return` keeps on the stack while a `finally` body runs inline, which a
+    /// `break` or `continue` in that body drops.
+    pop_value,
 };
 
 /// The stack effect of `op`, taken or not when it jumps, for the frame analysis of
@@ -781,7 +787,21 @@ const Compiler = struct {
     }
 
     fn stmts(c: *Compiler, list: []*Stmt) Error!void {
+        if (list.len != 0 and c.staticBlocks() > max_static_blocks) {
+            return c.fail("too many statically nested blocks", list[0].line);
+        }
         for (list) |s| try c.stmt(s);
+    }
+
+    /// The blocks around the current statement as CPython counts them: a named handler
+    /// pushes one block, where this compiler keeps two.
+    fn staticBlocks(c: *const Compiler) usize {
+        var n: usize = 0;
+        for (c.blocks.items) |b| {
+            if (b != .handler_cleanup) n += 1;
+        }
+        assert(n <= c.blocks.items.len);
+        return n;
     }
 
     fn stmt(c: *Compiler, s: *Stmt) Error!void {
@@ -1146,7 +1166,9 @@ const Compiler = struct {
                     const saved = c.blocks.items[i..];
                     const copy = try c.gpa.dupe(Block, saved);
                     c.blocks.items.len = i;
+                    if (preserve) try c.blocks.append(c.gpa, .pop_value);
                     try c.stmts(final);
+                    if (preserve) _ = c.blocks.pop();
                     try c.blocks.appendSlice(c.gpa, copy);
                 },
                 .handler => {
@@ -1167,12 +1189,17 @@ const Compiler = struct {
                         try c.nameOp(n, .delete);
                     }
                 },
-                .with => {
+                .with => |is_async| {
                     try c.op0(.pop_block);
                     if (preserve) try c.emit(.swap, 2);
-                    try c.op0(.with_exit);
+                    // An `async with` left by break, continue or return awaits `__aexit__`.
+                    if (is_async) try c.withExitAsync() else try c.op0(.with_exit);
                 },
                 .setup => try c.op0(.pop_block),
+                .pop_value => {
+                    if (preserve) try c.emit(.swap, 2);
+                    try c.op0(.pop_top);
+                },
             }
         }
         if (to_loop) return null;
