@@ -2114,11 +2114,19 @@ pub const Vm = struct {
 
     /// A builtin holds while no global was added and `__builtins__` names the same dict.
     fn cachedBuiltin(vm: *Vm, e: *const GlobalEntry, gv: []const Value, g: []const Value) ?Value {
-        if (gv[coll.D.count] != Value.small(e.count).?) return null;
+        if (gv[coll.D.count] != num_fast.makeSmall(e.count).?) return null;
         const bat = e.builtins_at * 3;
         if (bat + 2 >= g.len or g[bat + 1] != vm.name(.__builtins__)) return null;
-        if (builtinsDict(vm, g[bat + 2]) != e.builtins) return null;
-        if (vm.cellValues(e.builtins)[coll.D.entries] != Value.ref(e.builtins_entries)) return null;
+        // `__builtins__` names a module whose dict holds the builtins, or the dict itself.
+        const named = g[bat + 2];
+        if (!named.isRef()) return null;
+        const owner = switch (vm.cellHeader(refOf(named)).kind) {
+            .module => vm.cellValues(refOf(named))[0],
+            .dict => named,
+            else => return null,
+        };
+        if (owner != makeRef(e.builtins)) return null;
+        if (vm.cellValues(e.builtins)[coll.D.entries] != makeRef(e.builtins_entries)) return null;
         const b = vm.cellValues(e.builtins_entries);
         const at = e.builtin_at * 3;
         if (at + 2 >= b.len or b[at + 1] != e.key) return null;
@@ -2504,6 +2512,7 @@ pub const Vm = struct {
         const all = vm.top(argc + 1 + extra);
         const callee = all[0];
         const args = all[1 .. 1 + argc];
+        if (names == null) if (try vm.callNative(callee, .empty, args, .{ .pop = argc + 1, .next = next })) return;
         const outcome = call_mod.prepareStack(vm, callee, .empty, args, if (names) |n| .ref(n) else .none) catch |err| switch (err) {
             error.TailCall => try vm.prepareTail(),
             else => return err,
@@ -2517,6 +2526,7 @@ pub const Vm = struct {
         const method = all[0];
         const receiver = all[1];
         const args = all[2..];
+        if (try vm.callNative(method, receiver, args, .{ .pop = argc + 2, .next = next })) return;
         const outcome = (if (receiver == .empty)
             call_mod.prepareStack(vm, method, .empty, args, .none)
         else
@@ -2525,6 +2535,30 @@ pub const Vm = struct {
             else => return err,
         };
         try vm.finishCall(argc + 2, outcome, next);
+    }
+
+    /// How a call instruction commits: the values it pops and the instruction that follows.
+    const Commit = struct { pop: u32, next: u32 };
+
+    /// A call of a native with positional arguments, as `call.prepareWith` runs it without
+    /// building its outcome. Returns false for any other callee.
+    fn callNative(vm: *Vm, callee: Value, receiver: Value, args: []const Value, at: Commit) Err!bool {
+        if (!callee.isRef() or vm.cellHeader(refOf(callee)).kind != .native) return false;
+        const nv = vm.cellValues(refOf(callee));
+        const bound = nv[1];
+        // A bound native called with a receiver prepends it, which `prepareWith` handles.
+        if (bound != .empty and receiver != .empty) return false;
+        const index: u32 = @intCast(num_fast.smallOf(nv[0]).?);
+        const self = if (bound != .empty) bound else receiver;
+        const v = natives.call(vm, index, .{ .self = self, .pos = args }) catch |err| switch (err) {
+            error.TailCall => {
+                try vm.finishCall(at.pop, try vm.prepareTail(), at.next);
+                return true;
+            },
+            else => return err,
+        };
+        vm.push1(at.pop, v, at.next);
+        return true;
     }
 
     fn callEx(vm: *Vm, has_kwargs: bool, next: u32) Err!void {
