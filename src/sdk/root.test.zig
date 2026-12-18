@@ -506,6 +506,14 @@ test "sh: runs pipelines and redirections on the private files" {
     try expectScript(box.sh, "printf B >> log; cat log", 0, "AB", "");
 }
 
+test "sh: keeps the per-command variables through a grown variable table" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // One `eval` fills the table, so `export` of a name it holds grows it and moves every entry.
+    const source = "x=1; for i in $(seq 1 60); do eval \"v$i=1\"; export x; echo; done | wc -l";
+    try expectScript(box.sh, source, 0, "60\n", "");
+}
+
 test "sh: reports failed commands as bash does" {
     var box = try Sandbox.create(gpa, io, .{
         .tools = &.{ sdk.fs(.{}), sdk.sh() },

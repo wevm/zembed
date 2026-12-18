@@ -123,8 +123,8 @@ pub const Store = struct {
     depth: u32 = 0,
     /// The depths that hold assignments before a command rather than a function's locals.
     temps: std.StaticBitSet(max_temp_depth) = .empty,
-    /// The entries of the variables the shell sets on every command. Any change to the map's
-    /// keys can move entries, so it clears them.
+    /// The entries of the variables the shell sets on every command. Any insert, removal or
+    /// `getOrPut` can move entries, so each clears them.
     hot: [hot_names.len]?*Var = @splat(null),
 
     /// The variables that `hot` caches: `$_` and BASH_COMMAND.
@@ -171,8 +171,10 @@ pub const Store = struct {
     pub fn ensure(self: *Store, name: Bytes) Error!*Var {
         assert(name.len <= max_len);
         const entry = try self.map.getOrPut(self.gpa, name);
+        // `getOrPut` grows the table before its lookup, so even a name it finds can move
+        // every entry.
+        self.hot = @splat(null);
         if (!entry.found_existing) {
-            self.hot = @splat(null);
             errdefer self.map.removeByPtr(entry.key_ptr);
             entry.key_ptr.* = try self.gpa.dupe(u8, name);
             entry.value_ptr.* = .{ .value = .{ .scalar = &.{} }, .attrs = .{ .unset = true } };
