@@ -756,9 +756,25 @@ fn genIter(vm: *Vm, a: Args) Err!Value {
 }
 
 /// `throw(exc)`: raise `exc` inside the generator at its yield, as if the yield raised it.
+/// The exception descends a chain of suspended generators in `yield from` or `await`, and a
+/// delegate past them takes it through the prelude's `_gen_throw_yf`, as CPython's
+/// `_gen_throw` offers it to the delegate's `close` or `throw` with the arguments as given.
 fn genThrow(vm: *Vm, a: Args) Err!Value {
     const g = try genSelf(vm, a);
     if (a.count() < 2) return vm.typeError("throw expected at least 1 argument, got 0", .{});
+    if (a.count() > 4) return vm.typeError("throw expected at most 3 arguments, got {d}", .{a.count() - 1});
+    const yf = throwTarget(vm, g, a.at(1));
+    if (yf != .none) {
+        var buf: [3]Value = undefined;
+        for (buf[0 .. a.count() - 1], 1..) |*v, i| v.* = a.at(i);
+        const rest = try object.newTuple(vm, buf[0 .. a.count() - 1]);
+        const f = try vm.preludeValue("_gen_throw_yf");
+        const via = try call_mod.prepare(vm, f, .empty, &.{ yf, rest }, .none);
+        assert(via == .value);
+        // The arguments as given decide the walk in `Vm.delegateThrow`, and only a marker
+        // stands in for None, since `throw_into` set to None delivers nothing.
+        return enterThrown(vm, g, if (a.at(1) == .none) .false else a.at(1), via.value);
+    }
     var exc = a.at(1);
     if (a.count() > 2 and a.at(2) != .none and object.isClass(vm, exc)) {
         return vm.preludeTail("_gen_throw_value", &.{ .ref(g), exc, a.at(2) });
@@ -769,13 +785,40 @@ fn genThrow(vm: *Vm, a: Args) Err!Value {
     const state = vm.heap.field(g, G.state).asSmall();
     if (state == call_mod.running) return vm.raiseMsg(.ValueError, "generator already executing");
     if (state == call_mod.closed) return vm.throw(exc);
+    return enterThrown(vm, g, exc, .none);
+}
+
+/// Resume generator `g`, created or suspended, with `exc` thrown at its yield, which
+/// `Vm.enter` delivers down its delegation chain. When `via` is a `_gen_throw_yf` generator, it runs in place of
+/// the raise, and `exc` holds the first argument of `throw` only to steer the walk.
+fn enterThrown(vm: *Vm, g: u32, exc: Value, via: Value) Err!Value {
+    assert(vm.heap.field(g, G.state).asSmall() != call_mod.running);
+    assert(vm.heap.field(g, G.state).asSmall() != call_mod.closed);
+    assert(exc != .none);
     const frame = vm.heap.field(g, G.frame).asRef();
     vm.heap.field(g, G.state).* = Value.small(call_mod.running).?;
     vm.setFrameInt(frame, F.mode, @backingInt(vm_mod.Mode.gen_call));
     call_mod.enterExcState(vm, g, frame);
     vm.throw_into = exc;
+    vm.throw_via = via;
     vm.tail_frame = frame;
     return error.TailCall;
+}
+
+/// The delegate that takes a `throw` of `typ` into `g` through Python code: the delegate of
+/// the innermost frame `Vm.delegateThrow` reaches, unless that frame delegates to nothing.
+/// The walk takes the same steps as `Vm.delegateThrow`, so both stop at the same frame.
+fn throwTarget(vm: *Vm, g: u32, typ: Value) Value {
+    if (vm.heap.field(g, G.state).asSmall() != call_mod.suspended) return .none;
+    const closing = vm.throwCloses(typ);
+    var frame = vm.heap.field(g, G.frame).asRef();
+    var depth: u32 = vm.depth + 1;
+    while (depth + 1 < vm_mod.max_depth) : (depth += 1) {
+        const it = vm.delegateOf(frame);
+        if (it == .none or !vm.throwDescends(it, closing)) return it;
+        frame = vm.heap.field(it.asRef(), G.frame).asRef();
+    }
+    return .none;
 }
 
 /// `MethodType(function, instance)`: a method that calls `function` with `instance` first.
@@ -827,16 +870,7 @@ fn genSuspended(vm: *Vm, a: Args) Err!Value {
 fn genYieldfrom(vm: *Vm, a: Args) Err!Value {
     const g = try genSelf(vm, a);
     if (vm.heap.field(g, G.state).asSmall() != call_mod.suspended) return .none;
-    const frame = vm.heap.field(g, G.frame).asRef();
-    const bytes = vm.heap.data(vm.heap.field(vm.codeOf(frame), C.bytecode).asRef());
-    const pc = vm.frameInt(frame, F.pc);
-    const jump: u8 = @backingInt(code_mod.Op.jump);
-    if (pc + code_mod.Op.jump.size() > bytes.len or bytes[pc] != jump) return .none;
-    const target = code_mod.readArg(bytes, pc);
-    if (target >= bytes.len or bytes[target] != @backingInt(code_mod.Op.send)) return .none;
-    const sp = vm.frameInt(frame, F.sp);
-    assert(sp >= 1);
-    return vm.frameValues(frame)[sp - 1];
+    return vm.delegateOf(vm.heap.field(g, G.frame).asRef());
 }
 
 fn genState(vm: *Vm, a: Args) Err!Value {

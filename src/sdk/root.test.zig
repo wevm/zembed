@@ -1083,6 +1083,34 @@ test "py: throw enters the innermost await and return awaits __aexit__" {
     , 0, "exit None\ndone ['inner finally', 'outer caught']\n", "");
 }
 
+test "py: a loop's generator turns StopIteration into RuntimeError and throw ends yield from" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The loop reports the RuntimeError of PEP 479, and the StopIteration that the
+    // subiterator's `throw` raises ends the `yield from` with its value, as CPython printed.
+    try expectPython(box.py,
+        \\def gen():
+        \\    yield 1
+        \\    raise StopIteration
+        \\try:
+        \\    for x in gen():
+        \\        print(x)
+        \\except RuntimeError as e:
+        \\    print(e)
+        \\class Source:
+        \\    def __iter__(self): return self
+        \\    def __next__(self): return 1
+        \\    def throw(self, exc):
+        \\        raise StopIteration('rest')
+        \\def reader():
+        \\    rest = yield from Source()
+        \\    yield rest
+        \\r = reader()
+        \\next(r)
+        \\print(r.throw(KeyError))
+    , 0, "1\ngenerator raised StopIteration\nrest\n", "");
+}
+
 test "py: asyncio orders wakeups, cancellations and timeouts as CPython does" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

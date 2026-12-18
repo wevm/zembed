@@ -745,22 +745,11 @@ def _gen_close(g):
         return None
     if state == 2:
         raise ValueError("generator already executing")
-    # The delegate of a `yield from` or `await` closes first, and an exception its close
-    # raises enters the generator in place of GeneratorExit, as CPython's `gen_close` does.
-    exc = GeneratorExit
-    yf = g.cr_await if type(g) is _coroutine_type else g.gi_yieldfrom
-    if yf is not None:
-        try:
-            close = yf.close
-        except AttributeError:
-            close = None
-        if close is not None:
-            try:
-                close()
-            except BaseException as e:
-                exc = e
+    # The native `throw` closes the delegate of a `yield from` or `await` first, and an
+    # exception its close raises enters the generator in place of GeneratorExit, as CPython's
+    # `gen_close` does.
     try:
-        g.throw(exc)
+        g.throw(GeneratorExit)
     except GeneratorExit:
         return None
     except StopIteration as e:
@@ -768,7 +757,7 @@ def _gen_close(g):
     raise RuntimeError("generator ignored GeneratorExit")
 
 
-def _gen_throw_value(g, typ, val):
+def _gen_exc_value(typ, val):
     if isinstance(val, BaseException):
         exc = val
     elif val is None:
@@ -780,7 +769,70 @@ def _gen_throw_value(g, typ, val):
     if not isinstance(exc, BaseException):
         raise TypeError("calling %r should have returned an instance of BaseException, not %s"
                         % (typ, _tname(exc)))
-    return g.throw(exc)
+    return exc
+
+
+def _gen_throw_value(g, typ, val):
+    return g.throw(_gen_exc_value(typ, val))
+
+
+def _gen_exc(args):
+    # The exception the arguments of `throw` name, as CPython's `_gen_throw` builds it.
+    typ = args[0]
+    val = args[1] if len(args) > 1 else None
+    if isinstance(typ, BaseException):
+        if val is not None:
+            raise TypeError("instance exception may not have a separate value")
+        return typ
+    if isinstance(typ, type) and issubclass(typ, BaseException):
+        return _gen_exc_value(typ, val)
+    raise TypeError("exceptions must be classes or instances deriving from BaseException, "
+                    "not %s" % _tname(typ))
+
+
+def _gen_close_iter(it):
+    try:
+        close = it.close
+    except AttributeError:
+        return
+    close()
+
+
+def _gen_throw_yf(yf, args):
+    # Runs in the frame of a generator suspended at a `yield from` or `await` on `yf`, as
+    # CPython's `_gen_throw` treats a delegate that is not a suspended generator. A
+    # GeneratorExit closes the delegate, and other exceptions go to its `throw`. A value
+    # `throw` returns leaves through the frame's yield and abandons this generator. A
+    # StopIteration ends the delegation with its value, as CLEANUP_THROW does, and any other
+    # exception raises at the delegation. The TypeError of arguments that name no exception
+    # raises there too, where CPython raises it from `throw` and leaves the frame suspended.
+    typ = args[0]
+    if isinstance(typ, GeneratorExit) or (isinstance(typ, type) and issubclass(typ, GeneratorExit)):
+        exc = None
+        try:
+            _gen_close_iter(yf)
+        except BaseException as e:
+            exc = e
+        if exc is None:
+            exc = _gen_exc(args)
+    else:
+        try:
+            meth = yf.throw
+        except AttributeError:
+            meth = None
+        if meth is None:
+            exc = _gen_exc(args)
+        else:
+            exc = None
+            try:
+                value = meth(*args)
+            except BaseException as e:
+                exc = e
+            if exc is None:
+                yield value
+    if isinstance(exc, StopIteration):
+        return exc.value
+    raise exc
 
 
 def _raise_from(exc, cause, has_cause):

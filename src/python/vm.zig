@@ -655,6 +655,9 @@ pub const Vm = struct {
     path_buf: [1024]u8 = undefined,
     /// An exception a generator's `throw` raises in the frame it enters next.
     throw_into: Value = .none,
+    /// The prelude's `_gen_throw_yf` generator that delivers `throw_into` to a delegate that
+    /// is not a suspended generator, which the innermost delegating frame runs in its place.
+    throw_via: Value = .none,
     /// A class call keeps `object.__init__`, so `object.__new__` refuses arguments.
     strict_new: bool = false,
     /// Containers whose repr is running, for `[...]` on recursion.
@@ -799,6 +802,7 @@ pub const Vm = struct {
                 error.NeedGc => if (blk: {
                     vm.tail_frame = 0;
                     vm.throw_into = .none;
+                    vm.throw_via = .none;
                     vm.repr_depth = 0;
                     break :blk !vm.collect();
                 }) {
@@ -2438,42 +2442,74 @@ pub const Vm = struct {
         vm.roots.frame = frame;
         vm.depth += 1;
         if (vm.throw_into != .none) {
-            vm.delegateThrow();
-            // The loop unwinds next, from the resumed frame.
-            vm.roots.exc = vm.throw_into;
+            const raised = vm.delegateThrow();
+            // The loop unwinds next, from the resumed frame, unless `_gen_throw_yf` runs.
+            if (raised) vm.roots.exc = vm.throw_into;
             vm.throw_into = .none;
+            vm.throw_via = .none;
             vm.reraise = false;
-            vm.unwinding = true;
+            vm.unwinding = raised;
         }
+    }
+
+    /// The iterator a generator frame delegates to while it stands at the `jump` back to the
+    /// `send` of its `yield from` or `await` loop, or `none` when it stands elsewhere.
+    pub fn delegateOf(vm: *Vm, frame: u32) Value {
+        if (vm.heap.field(frame, F.gen).* == .none) return .none;
+        const bytes = vm.heap.data(vm.heap.field(vm.codeOf(frame), C.bytecode).asRef());
+        const pc = vm.frameInt(frame, F.pc);
+        const jump: u8 = @backingInt(code.Op.jump);
+        if (pc + code.Op.jump.size() > bytes.len or bytes[pc] != jump) return .none;
+        const at = code.readArg(bytes, pc);
+        if (at >= bytes.len or bytes[at] != @backingInt(code.Op.send)) return .none;
+        const sp_now = vm.frameInt(frame, F.sp);
+        if (sp_now < 1) return .none;
+        assert(sp_now <= vm.frameValues(frame).len);
+        return vm.frameValues(frame)[sp_now - 1];
+    }
+
+    /// Whether the first argument of a `throw` is a GeneratorExit, as an instance or a class,
+    /// which closes a delegate instead of descending into it.
+    pub fn throwCloses(vm: *Vm, typ: Value) bool {
+        const exit = vm.class(.GeneratorExit);
+        if (object.isInstance(vm, typ, exit)) return true;
+        return object.isClass(vm, typ) and object.isSubclass(vm, typ.asRef(), exit);
+    }
+
+    /// Whether a thrown exception descends into delegate `it`, which holds for a suspended
+    /// generator unless the exception is a GeneratorExit, since that closes the delegate.
+    pub fn throwDescends(vm: *Vm, it: Value, closing: bool) bool {
+        if (closing) return false;
+        if (!it.isRef() or vm.heap.kind(it.asRef()) != .generator) return false;
+        return vm.heap.field(it.asRef(), call_mod.G.state).asSmall() == call_mod.suspended;
     }
 
     /// A thrown exception enters the innermost generator of a `yield from` or `await` chain,
     /// as CPython's `throw` calls the delegate's `throw`. Each resumed frame suspended at its
     /// delegation loop stands past its `send`, as the `send` that resumes the delegate leaves
-    /// it, so the delegate's return, exception or yield reaches it as from that `send`. A
-    /// delegate that is not a suspended generator takes the exception in the delegating frame.
-    fn delegateThrow(vm: *Vm) void {
-        // A GeneratorExit stays in the frame, since `close` closes the delegate first.
-        if (object.isInstance(vm, vm.throw_into, vm.class(.GeneratorExit))) return;
+    /// it, so the delegate's return, exception or yield reaches it as from that `send`. The
+    /// innermost frame runs `throw_via` the same way when its delegate takes the exception
+    /// through Python code, and the result is false, since no frame raises the exception.
+    fn delegateThrow(vm: *Vm) bool {
+        const closing = vm.throwCloses(vm.throw_into);
         var rounds: u32 = 0;
         while (rounds < max_depth and vm.depth + 1 < max_depth) : (rounds += 1) {
             const frame = vm.roots.frame;
-            if (vm.heap.field(frame, F.gen).* == .none) return;
-            const bytes = vm.heap.data(vm.heap.field(vm.codeOf(frame), C.bytecode).asRef());
-            const pc = vm.frameInt(frame, F.pc);
-            const jump: u8 = @backingInt(code.Op.jump);
-            if (pc + code.Op.jump.size() > bytes.len or bytes[pc] != jump) return;
-            const at = code.readArg(bytes, pc);
-            if (at >= bytes.len or bytes[at] != @backingInt(code.Op.send)) return;
-            const sp_now = vm.frameInt(frame, F.sp);
-            if (sp_now < 1) return;
-            assert(sp_now <= vm.frameValues(frame).len);
-            const it = vm.frameValues(frame)[sp_now - 1];
-            if (!it.isRef() or vm.heap.kind(it.asRef()) != .generator) return;
-            const g = it.asRef();
-            if (vm.heap.field(g, call_mod.G.state).asSmall() != call_mod.suspended) return;
+            const it = vm.delegateOf(frame);
+            // The native `throw` walks the same steps and sets `throw_via` only for a frame
+            // with a delegate that the exception does not descend into.
+            if (it == .none) {
+                assert(vm.throw_via == .none);
+                return true;
+            }
+            const descend = vm.throwDescends(it, closing);
+            if (!descend and vm.throw_via == .none) return true;
+            const g = if (descend) it.asRef() else vm.throw_via.asRef();
+            assert(vm.heap.kind(g) == .generator);
             const inner = vm.heap.field(g, call_mod.G.frame).asRef();
             assert(inner != frame);
+            const bytes = vm.heap.data(vm.heap.field(vm.codeOf(frame), C.bytecode).asRef());
+            const at = code.readArg(bytes, vm.frameInt(frame, F.pc));
             vm.setFrameInt(frame, F.pc, at + code.Op.send.size());
             vm.heap.field(g, call_mod.G.state).* = Value.small(call_mod.running).?;
             call_mod.enterExcState(vm, g, inner);
@@ -2482,7 +2518,10 @@ pub const Vm = struct {
             vm.setFrameInt(inner, F.arg, code.readArg(bytes, at));
             vm.roots.frame = inner;
             vm.depth += 1;
+            if (!descend) return false;
         }
+        assert(vm.throw_via == .none);
+        return true;
     }
 
     /// Request a call to `callee` with `args` as a native's tail call.
@@ -3470,8 +3509,10 @@ pub const Vm = struct {
     // continues unwinding.
     fn unwindFrame(vm: *Vm, frame: u32) Err!void {
         const mode: Mode = @fromBackingInt(@as(u8, @intCast(vm.frameInt(frame, F.mode))));
-        const e = vm.roots.exc;
+        // A generator's StopIteration becomes a RuntimeError first (PEP 479), so it never
+        // ends the loop that drives the generator.
         if (vm.heap.field(frame, F.gen).* != .none) try call_mod.generatorRaised(vm, frame);
+        const e = vm.roots.exc;
         if (mode == .top) return vm.uncaught(frame, e);
         if (mode == .report) {
             // The reporter itself failed. End the run without another report.
