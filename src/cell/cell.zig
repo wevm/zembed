@@ -96,11 +96,26 @@ extern "c" fn getentropy(buf: [*]u8, len: usize) c_int;
 
 // On Linux the kernel supplies both clocks and entropy without a dynamic loader.
 const linux_host = @import("builtin").os.tag == .linux;
+// Windows has no POSIX clocks or entropy. Kernel32 and advapi32 supply them, and every
+// Windows program links both.
+const windows_host = @import("builtin").os.tag == .windows;
 const system = if (linux_host) std.os.linux else std.c;
 const bare_wasm = is_wasm and @import("builtin").os.tag == .freestanding;
 extern fn zembed_seed() u64;
 extern fn zembed_wall_ms() f64;
 extern fn zembed_monotonic_ms() f64;
+extern "advapi32" fn SystemFunction036(buf: [*]u8, len: u32) callconv(.winapi) u8;
+extern "kernel32" fn QueryPerformanceCounter(count: *i64) callconv(.winapi) i32;
+extern "kernel32" fn QueryPerformanceFrequency(frequency: *i64) callconv(.winapi) i32;
+extern "kernel32" fn GetSystemTimePreciseAsFileTime(time: *u64) callconv(.winapi) void;
+
+/// Fills `part`, at most 256 bytes, from the system's entropy, or returns false.
+fn systemEntropy(part: []u8) bool {
+    assert(part.len <= 256);
+    if (linux_host) return system.getrandom(part.ptr, part.len, 0) == part.len;
+    if (windows_host) return SystemFunction036(part.ptr, @intCast(part.len)) != 0;
+    return getentropy(part.ptr, part.len) == 0;
+}
 
 /// Fill `bytes` from the system's entropy, or return false. Bare Wasm has no such source.
 pub fn entropy(bytes: []u8) bool {
@@ -108,11 +123,7 @@ pub fn entropy(bytes: []u8) bool {
     var done: usize = 0;
     while (done < bytes.len) {
         const part = bytes[done..][0..@min(bytes.len - done, 256)];
-        const ok = if (linux_host)
-            system.getrandom(part.ptr, part.len, 0) == part.len
-        else
-            getentropy(part.ptr, part.len) == 0;
-        if (!ok) return false;
+        if (!systemEntropy(part)) return false;
         done += part.len;
     }
     assert(done == bytes.len);
@@ -124,10 +135,7 @@ fn drawSeed() u64 {
     if (bare_wasm) return zembed_seed();
     var seed: u64 = 0;
     const bytes = std.mem.asBytes(&seed);
-    const ok = if (linux_host)
-        system.getrandom(bytes, bytes.len, 0) == bytes.len
-    else
-        getentropy(bytes, bytes.len) == 0;
+    const ok = systemEntropy(bytes);
     if (!ok) {
         const wall: u64 = @intFromFloat(@max(0, wallClock()));
         const mono: u64 = @intFromFloat(@max(0, monotonicClock() * 1000));
@@ -233,6 +241,13 @@ const regexp_bytes = 1 << 18;
 /// The system's wall clock in whole milliseconds, which `Date` reads.
 fn wallClock() f64 {
     if (bare_wasm) return zembed_wall_ms();
+    if (windows_host) {
+        // A file time counts 100 ns intervals since 1601, 11,644,473,600 s before 1970.
+        var time: u64 = 0;
+        GetSystemTimePreciseAsFileTime(&time);
+        const since_1970 = time -| 116_444_736_000_000_000;
+        return @floatFromInt(since_1970 / 10_000);
+    }
     var ts: system.timespec = undefined;
     if (system.clock_gettime(.REALTIME, &ts) != 0) return 0;
     const ms = @as(f64, @floatFromInt(ts.sec)) * 1000 + @as(f64, @floatFromInt(@divTrunc(ts.nsec, 1_000_000)));
@@ -243,6 +258,14 @@ fn wallClock() f64 {
 /// The system's monotonic clock in milliseconds, which `performance.now()` reads.
 fn monotonicClock() f64 {
     if (bare_wasm) return zembed_monotonic_ms();
+    if (windows_host) {
+        var count: i64 = 0;
+        var frequency: i64 = 0;
+        if (QueryPerformanceCounter(&count) == 0) return 0;
+        if (QueryPerformanceFrequency(&frequency) == 0 or frequency <= 0) return 0;
+        assert(count >= 0);
+        return @as(f64, @floatFromInt(count)) * 1000 / @as(f64, @floatFromInt(frequency));
+    }
     var ts: system.timespec = undefined;
     if (system.clock_gettime(.MONOTONIC, &ts) != 0) return 0;
     const ms = @as(f64, @floatFromInt(ts.sec)) * 1000 + @as(f64, @floatFromInt(ts.nsec)) / 1e6;
@@ -251,8 +274,10 @@ fn monotonicClock() f64 {
 }
 
 /// Returns the pages of `bytes` to the system, which maps them anew on the next touch. A failure
-/// only keeps the pages resident, so it is ignored.
+/// only keeps the pages resident, so it is ignored. Windows keeps them resident too, as a
+/// failure would.
 fn release(bytes: []u8) void {
+    if (windows_host) return;
     const page = std.heap.pageSize();
     const start = std.mem.alignForward(usize, @intFromPtr(bytes.ptr), page);
     const end = std.mem.alignBackward(usize, @intFromPtr(bytes.ptr) + bytes.len, page);
