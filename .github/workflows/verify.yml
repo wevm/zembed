@@ -426,7 +426,7 @@ jobs:
         run: |
           export PATH="$(dirname "$ZIG"):$PATH"
           yq -i 'del(.cells, .benchmarks, .wasm, .shells)' .agents/uphill/uphill.yaml
-          npx --yes uphill@0.0.14 --compare "$BASE"
+          npx --yes uphill@0.0.15 --compare "$BASE"
           cat .uphill/comment.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload source report
@@ -512,7 +512,7 @@ jobs:
           echo "$cpu, $(nproc) cores" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Run Uphill
-        uses: wevm/uphill@v0.0.14
+        uses: wevm/uphill@v0.0.15
         env:
           # The Rust pack runs `cargo doc`, which needs no core library (bindings/rust/build.rs).
           DOCS_RS: '1'

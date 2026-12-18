@@ -228,6 +228,6 @@ CI runs isolated Wasm processes on a separate runner. It alternates revisions in
 
 ```sh
 # Compare two revisions with the benchmark driver, then check the individual changes.
-npx --yes uphill@0.0.14 --compare HEAD
+npx --yes uphill@0.0.15 --compare HEAD
 jq -e -f bench/regressions.jq .uphill/report.json
 ```

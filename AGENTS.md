@@ -331,7 +331,7 @@ Citation keys:
 - **Shared conformance.** Ship each new or changed sandbox primitive with shared success and failure cases in the same change. Extend [the SDK suite](tests/sdk/parity.ts) across TypeScript, Zig, Rust and Swift. The Swift worker runs only where `ZEMBED_SWIFT_PARITY` names it, as the Swift CI job does. Exercise each affected public path. Manual settlement does not test automatic dispatch.
 - **One comparison.** Use identical sources, limits and host replies. Compare each stop, output, pending call, stored value and host effect. At a limit, check both sides of the boundary and which effects never ran. Explain each normalization. Test snapshot transfer across hosts, not just round trips on one host.
 - **Examples.** Pair each shared feature with runnable examples in `examples/`, `bindings/ts/examples/`, `bindings/rust/examples/` and `bindings/swift/Examples/`. Show the call through `Sandbox` in the feature's guide under `site/src/content`, not in the README. Copy whole lines from the examples.
-- **Uphill.** Apply the language rules in `.agents/uphill/rules.md` to their own bindings. Run `npx --yes uphill@0.0.14` from the root with Bun, Cargo, Clippy and rustfmt available. The TypeScript pack reads the Git index. The Rust pack requires a root Cargo workspace with `bindings/rust` as a member.
+- **Uphill.** Apply the language rules in `.agents/uphill/rules.md` to their own bindings. Run `npx --yes uphill@0.0.15` from the root with Bun, Cargo, Clippy and rustfmt available. The TypeScript pack reads the Git index. The Rust pack requires a root Cargo workspace with `bindings/rust` as a member.
 
 ```sh
 # Check shared execution cases and all nine snapshot paths from the repository root.
