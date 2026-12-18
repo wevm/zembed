@@ -59,5 +59,10 @@
     // Together they measure 4,467,753 bytes. A machine then starts in 5 ms instead of 56 ms
     // under Node, and the benchmark workloads run 2.85 times faster (geometric mean). The
     // shell's performance changes of the same day, listed above, took it to 4,475,157 bytes.
-    .core_py_wasm_bytes = 4_480_000,
+    // The Python conformance round adds the library modules re and json (with their
+    // submodules), asyncio, hashlib, random, platform, cmath, unittest, weakref and traceback,
+    // and the round's interpreter changes: 64-bit integer limbs, fused slices, kept frames,
+    // throw delegation, trace events and CPython's syntax errors. Together they measure
+    // 4,589,178 bytes, 121,425 more, and the corpus goes from 662/821 to 813/821.
+    .core_py_wasm_bytes = 4_592_000,
 }
