@@ -2582,12 +2582,19 @@ pub const Vm = struct {
     /// literal, so its address identifies its bytes. The entry holds the interned string.
     pub fn staticKey(vm: *Vm, key: []const u8) Err!*StaticKey {
         const ptr: u64 = @intFromPtr(key.ptr);
-        const slot = (ptr *% 0x9E3779B97F4A7C15) >> 58;
+        // Each hashed pair of entries holds two keys, so two hot keys whose addresses
+        // collide, as a change of the binary's layout may make them, both stay cached.
+        const pair: u32 = @intCast(((ptr *% 0x9E3779B97F4A7C15) >> 59) * 2);
         comptime assert(static_key_len == 64);
-        const e = &vm.static_keys[@intCast(slot)];
-        if (e.epoch == vm.move_epoch and e.ptr == ptr and e.len == key.len) return e;
+        const ways = vm.static_keys[pair..][0..2];
+        for (ways) |*e| {
+            if (e.epoch == vm.move_epoch and e.ptr == ptr and e.len == key.len) return e;
+        }
         const interned = try text.intern(vm, key);
         // Interning allocates at most, and only a collection between instructions moves cells.
+        // The newest key takes the first entry and the older one moves to the second.
+        if (ways[0].epoch == vm.move_epoch) ways[1] = ways[0];
+        const e = &ways[0];
         e.* = .{ .epoch = vm.move_epoch, .ptr = ptr, .len = @intCast(key.len), .name = interned };
         assert(e.name.isRef());
         return e;
