@@ -31,8 +31,10 @@
     // Operation IDs on every call and `apply` against a required base (the staged copy, the
     // one swap and the conflict report) took it from 1,363,471 to 1,373,435 bytes.
     // The volume's sorted name index, which `list` searches, took it from 1,373,452 to
-    // 1,377,412 bytes, with the lazy-file waits of the same batch.
-    .core_wasm_bytes = 1_380_000,
+    // 1,377,412 bytes, with the lazy-file waits of the same batch. The checkpoint's format,
+    // spec version and fingerprint checks with their three refusal statuses took it from
+    // 1,379,922 to 1,381,671 bytes.
+    .core_wasm_bytes = 1_384_000,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
