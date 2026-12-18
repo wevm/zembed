@@ -805,6 +805,22 @@ test "py: comprehensions run inline in their frame as CPython 3.12 runs them" {
     , "");
 }
 
+test "py: a frame reports the line of a store while its setter runs" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The caller stands at `P().v = 1` on line 6, not at the next statement, as CPython
+    // 3.14.7 printed.
+    try expectPython(box.py,
+        \\import sys
+        \\class P:
+        \\    v = property(lambda self: 0)
+        \\    @v.setter
+        \\    def v(self, x): print('line', sys._getframe(1).f_lineno)
+        \\P().v = 1
+        \\done = True
+    , 0, "line 6\n", "");
+}
+
 test "py: set operators compare keys through their __eq__" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

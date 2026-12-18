@@ -2415,8 +2415,11 @@ pub const Vm = struct {
         switch (outcome) {
             .value, .none => vm.commit(pop, &.{}, next),
             .frame => |f| {
-                vm.commit(pop, &.{}, next);
-                vm.enter(f, .discard, 0);
+                // The frame stays at the store while the method runs, so its `f_lineno` and a
+                // traceback through it report the store's line, as CPython's do.
+                assert(next >= code.inst_size);
+                vm.commit(pop, &.{}, next - code.inst_size);
+                vm.enter(f, .jump, next);
             },
         }
     }

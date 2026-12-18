@@ -379,6 +379,8 @@ const Compiler = struct {
     /// The innermost inlined comprehension being compiled into this scope's code, whose
     /// names resolve through it (PEP 709).
     inlined: ?*Scope = null,
+    /// The position of a `pass` statement's `nop` that the next instruction may replace.
+    pass_nop: ?u32 = null,
 
     /// Whether `await`, `async for` and `async with` may appear here: in an async function, or
     /// at the top level of a module compiled with `PyCF_ALLOW_TOP_LEVEL_AWAIT`.
@@ -450,6 +452,16 @@ const Compiler = struct {
 
     fn emit(c: *Compiler, op: Op, arg: u32) Error!void {
         try c.prologue();
+        if (c.pass_nop) |at| {
+            c.pass_nop = null;
+            // The instruction takes the place of a `pass` nop on its line, whose entry in the
+            // line table now marks it.
+            const last = c.lines.items[c.lines.items.len - 1];
+            const last_word = at + code.inst_size == c.buf.items.len;
+            if (last_word and last.pc == at and last.line == c.line) {
+                c.buf.shrinkRetainingCapacity(at);
+            }
+        }
         if (c.lines.items.len == 0 or c.lines.items[c.lines.items.len - 1].line != c.line) {
             try c.lines.append(c.gpa, .{ .pc = @intCast(c.buf.items.len), .line = c.line });
         }
@@ -481,8 +493,25 @@ const Compiler = struct {
         return c.emit(op, 0);
     }
 
-    fn here(c: *const Compiler) u32 {
+    /// The position of the next instruction. A jump may target it, so a `pass` nop before it
+    /// stays.
+    fn here(c: *Compiler) u32 {
+        c.pass_nop = null;
         return @intCast(c.buf.items.len);
+    }
+
+    /// Emits a `nop` that carries a `pass` statement's line, as CPython does, so tracing
+    /// reports the line. When the previous instruction carries the line, or the next one does
+    /// and no jump targets the `nop`, CPython drops it and so does `emit`, which keeps loops
+    /// such as `for x in r: pass` free of it. A `nop` that stays charges one unit of fuel.
+    fn passStmt(c: *Compiler) Error!void {
+        try c.prologue();
+        assert(c.lines.items.len > 0);
+        if (c.lines.items[c.lines.items.len - 1].line == c.line) return;
+        const at: u32 = @intCast(c.buf.items.len);
+        try c.op0(.nop);
+        c.pass_nop = at;
+        assert(c.buf.items.len == at + code.inst_size);
     }
 
     /// Emit a jump whose target `patch` sets later, and return its position.
@@ -546,7 +575,7 @@ const Compiler = struct {
             const op: Op = @fromBackingInt(c.buf.items[at]);
             const next = switch (op) {
                 .jump => code.readArg(c.buf.items, at),
-                .pop_block, .nop => at + code.inst_size,
+                .pop_block => at + code.inst_size,
                 else => break,
             };
             if (next == at) break;
@@ -927,7 +956,7 @@ const Compiler = struct {
             .class => |cl| try c.classDef(s, cl),
             .@"return" => |v| try c.returnStmt(v, s.line),
             .delete => |list| for (list) |t| try c.delete(t),
-            .pass => {},
+            .pass => try c.passStmt(),
             .@"break" => try c.breakStmt(s.line),
             .@"continue" => try c.continueStmt(s.line),
             .@"if" => |i| try c.ifStmt(i.cond, i.body, i.else_body),

@@ -2,4 +2,3 @@
 basics/fun_code_colines.py	stdout differs at line 3
 basics/python34.py	stdout differs at line 5
 basics/string_format_modulo.py	status 1, want 0: ValueError: format requires a parenthesised mapping key at position 8
-misc/sys_settrace_features.py	stdout differs at line 310
