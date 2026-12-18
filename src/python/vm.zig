@@ -658,24 +658,26 @@ pub const Vm = struct {
         vm.fuel -= amount;
     }
 
-    // Frame access. Offsets move at a collection, so these read the heap each time.
+    // Frame access. Offsets move at a collection, so these read the heap each time. Every
+    // instruction reads its frame and code through them, so they read cells by word.
 
     pub inline fn frameValues(vm: *const Vm, frame: u32) []Value {
-        return vm.heap.values(frame);
+        assert(vm.cellHeader(frame).kind == .frame);
+        return vm.cellValues(frame);
     }
 
     pub inline fn codeOf(vm: *const Vm, frame: u32) u32 {
-        return vm.heap.field(frame, F.code_).asRef();
+        return refOf(vm.frameValues(frame)[F.code_]);
     }
 
     pub fn codeInt(vm: *const Vm, c: u32, field: u32) u32 {
-        return @intCast(vm.heap.field(c, field).asSmall());
+        assert(vm.cellHeader(c).kind == .code);
+        return @intCast(num_fast.smallOf(vm.cellValues(c)[field]).?);
     }
 
     pub inline fn layoutOf(vm: *const Vm, c: u32) *const code.Layout {
-        const bytes = vm.heap.data(vm.heap.field(c, C.layout).asRef());
-        assert(bytes.len == @sizeOf(code.Layout));
-        return @ptrCast(@alignCast(bytes.ptr));
+        assert(vm.cellHeader(c).kind == .code);
+        return vm.codeLayout(vm.cellValues(c));
     }
 
     pub inline fn localsBase(vm: *const Vm, c: u32) u32 {
@@ -691,11 +693,11 @@ pub const Vm = struct {
     }
 
     pub inline fn frameInt(vm: *const Vm, frame: u32, field: u32) u32 {
-        return @intCast(vm.heap.field(frame, field).asSmall());
+        return @intCast(num_fast.smallOf(vm.frameValues(frame)[field]).?);
     }
 
     pub inline fn setFrameInt(vm: *Vm, frame: u32, field: u32, value: u32) void {
-        vm.heap.field(frame, field).* = Value.small(value).?;
+        vm.frameValues(frame)[field] = num_fast.makeSmall(value).?;
     }
 
     /// The line the frame runs, for tracebacks.
@@ -1252,15 +1254,28 @@ pub const Vm = struct {
         const lay = vm.codeLayout(cv);
         const slow = code.flags.varargs | code.flags.varkeywords | code.flags.generator |
             code.flags.coroutine | code.flags.async_generator;
-        if (lay.flags & slow != 0) return false;
-        if (lay.argcount != nargs or lay.kwonly != 0 or lay.ncells != 0) return false;
-        const frame = vm.pushFrame(c, lay, fv[Fn.globals]) orelse return false;
+        if (lay.flags & slow != 0 or lay.kwonly != 0 or nargs > lay.argcount) return false;
+        const defaults = vm.quickDefaults(fv[Fn.defaults], lay.argcount - nargs) orelse return false;
+        // Cells come first, so a failed frame allocation drops them with it.
+        const saved_top = vm.heap.top;
+        var cells: [max_quick_cells]u32 = undefined;
+        if (lay.ncells > cells.len) return false;
+        for (cells[0..lay.ncells]) |*cell| cell.* = vm.heap.allocValues(.cell, vm.class(.cell), 1, .empty) catch {
+            vm.heap.top = saved_top;
+            return false;
+        };
+        const frame = vm.pushFrame(c, lay, fv[Fn.globals]) orelse {
+            vm.heap.top = saved_top;
+            return false;
+        };
         const v = vm.cellValues(frame);
         @memcpy(v[lay.locals_base..][0..nargs], r.vals[first..r.s]);
+        @memcpy(v[lay.locals_base + nargs ..][0..defaults.len], defaults);
+        if (lay.ncells != 0) vm.quickCells(cv, v, lay, cells[0..lay.ncells]);
         const closure = fv[Fn.closure];
         if (closure != .none) {
-            const cells = vm.cellValues(refOf(closure));
-            @memcpy(v[lay.cells_base..][0..cells.len], cells);
+            const free = vm.tupleValues(refOf(closure));
+            @memcpy(v[lay.cells_base + lay.ncells ..][0..free.len], free);
         }
         r.pc = next;
         r.s = base;
@@ -1272,6 +1287,42 @@ pub const Vm = struct {
         vm.depth += 1;
         r.* = Regs.of(vm, cv, v);
         return true;
+    }
+
+    /// The most cell variables a quick call creates. A function with more takes `call`.
+    const max_quick_cells = 8;
+
+    /// The last `missing` defaults of a function, or null when it has fewer.
+    inline fn quickDefaults(vm: *const Vm, defaults: Value, missing: u32) ?[]const Value {
+        if (missing == 0) return &.{};
+        // A `__defaults__` assignment may store any value, so its kind is checked.
+        if (!defaults.isRef() or vm.cellHeader(refOf(defaults)).kind != .tuple) return null;
+        const items = vm.tupleValues(refOf(defaults));
+        if (items.len < missing) return null;
+        return items[items.len - missing ..];
+    }
+
+    /// The items of the tuple at `off`, without the dict slot of a tuple subclass instance.
+    inline fn tupleValues(vm: *const Vm, off: u32) []Value {
+        const hd = vm.cellHeader(off);
+        assert(hd.kind == .tuple);
+        const all = vm.cellValues(off);
+        return all[0 .. all.len - @intFromBool(hd.flags & heap_mod.has_dict != 0)];
+    }
+
+    /// Stores the new `cells` in the frame `v` and moves each parameter that is a cell
+    /// variable into its cell, as `call.fillCells` does.
+    fn quickCells(vm: *Vm, cv: []const Value, v: []Value, lay: *const code.Layout, cells: []const u32) void {
+        assert(cells.len == lay.ncells);
+        const params = cv[C.cell_params];
+        const starts = if (params == .none) &.{} else vm.cellBytes(refOf(params));
+        for (cells, 0..) |cell, i| {
+            if (starts.len >= (i + 1) * 4) {
+                const at = std.mem.readInt(i32, starts[i * 4 ..][0..4], .little);
+                if (at >= 0) vm.cellValues(cell)[0] = v[lay.locals_base + @as(u32, @intCast(at))];
+            }
+            v[lay.cells_base + i] = makeRef(cell);
+        }
     }
 
     /// A frame for a quick call, as `call.newFrame` builds it with mode `call`, or null when
@@ -1525,31 +1576,32 @@ pub const Vm = struct {
 
     pub fn peek(vm: *const Vm, depth: u32) Value {
         const v = vm.frameValues(vm.roots.frame);
-        const s = vm.sp();
-        assert(depth >= 1 and depth <= s);
+        const s: u32 = @intCast(num_fast.smallOf(v[F.sp]).?);
+        assert(depth >= 1);
+        assert(depth <= s);
         return v[s - depth];
     }
 
     /// The top `n` values, oldest first. The slice moves at the next collection.
     pub fn top(vm: *const Vm, n: u32) []Value {
         const v = vm.frameValues(vm.roots.frame);
-        const s = vm.sp();
+        const s: u32 = @intCast(num_fast.smallOf(v[F.sp]).?);
         assert(n <= s);
         return v[s - n .. s];
     }
 
     /// Commit an instruction: drop `pop` values, push `push`, and move to `next`.
     pub fn commit(vm: *Vm, pop: u32, push: []const Value, next: u32) void {
-        const frame = vm.roots.frame;
-        const v = vm.frameValues(frame);
-        var s = vm.sp() - pop;
+        const v = vm.frameValues(vm.roots.frame);
+        var s: u32 = @intCast(num_fast.smallOf(v[F.sp]).?);
+        s -= pop;
         assert(s + push.len <= v.len);
         for (push) |item| {
             v[s] = item;
             s += 1;
         }
-        vm.setFrameInt(frame, F.sp, s);
-        vm.setFrameInt(frame, F.pc, next);
+        v[F.sp] = num_fast.makeSmall(s).?;
+        v[F.pc] = num_fast.makeSmall(next).?;
     }
 
     pub fn push1(vm: *Vm, pop: u32, value: Value, next: u32) void {
@@ -1564,15 +1616,19 @@ pub const Vm = struct {
     }
 
     fn cellAt(vm: *Vm, frame: u32, c: u32, index: u32) u32 {
-        return vm.heap.field(frame, vm.cellsBase(c) + index).asRef();
+        const cell = vm.frameValues(frame)[vm.cellsBase(c) + index];
+        assert(cell.isRef());
+        return refOf(cell);
     }
 
     fn constAt(vm: *Vm, c: u32, index: u32) Value {
-        return object.tupleItems(vm, vm.heap.field(c, C.consts).asRef())[index];
+        assert(vm.cellHeader(c).kind == .code);
+        return vm.cellValues(refOf(vm.cellValues(c)[C.consts]))[index];
     }
 
     pub fn nameAt(vm: *Vm, c: u32, index: u32) Value {
-        return object.tupleItems(vm, vm.heap.field(c, C.names).asRef())[index];
+        assert(vm.cellHeader(c).kind == .code);
+        return vm.cellValues(refOf(vm.cellValues(c)[C.names]))[index];
     }
 
     fn exec(vm: *Vm, frame: u32, c: u32, op: Op, arg: u32, pc: u32, next: u32) Err!void {
