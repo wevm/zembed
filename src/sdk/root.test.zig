@@ -846,13 +846,18 @@ test "py: split keeps the rest's trailing space and formats keep CPython's text"
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // After maxsplit pieces, the rest keeps its trailing whitespace. Percent formats of nan
-    // and inf keep the percent sign, and `_x` groups hexadecimal letters. The output is
-    // CPython 3.15's.
+    // and inf keep the percent sign, and `_x` groups hexadecimal letters. A `%` width of 30
+    // digits raises ValueError instead of overflowing. The output is CPython 3.15's.
     try expectPython(box.py,
         \\print("  a  b\tc\n".split(None, 1), "x  y ".split(maxsplit=1), "a,b,,c".split(",", 2))
         \\print(f"{float('nan'):%}|{float('-inf'):.1%}|{-2**64 + 1:_x}|{2**70:_b}"[:60])
+        \\try:
+        \\    "x%0100000000000000000000000000000d" % 1
+        \\except ValueError as e:
+        \\    print(e)
     , 0, "['a', 'b\\tc\\n'] ['x', 'y '] ['a', 'b', ',c']\n" ++
-        "nan%|-inf%|-ffff_ffff_ffff_ffff|100_0000_0000_0000_0000_0000\n", "");
+        "nan%|-inf%|-ffff_ffff_ffff_ffff|100_0000_0000_0000_0000_0000\n" ++
+        "width too big at position 1\n", "");
 }
 
 test "py: close ends a run between slices" {

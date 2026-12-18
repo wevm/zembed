@@ -1458,7 +1458,11 @@ pub fn percentFast(vm: *Vm, fmt_v: Value, args: Value) Err!?Value {
         }
         var width: usize = 0;
         const digits_at = i;
-        while (i < fmt.len and fmt[i] >= '0' and fmt[i] <= '9') : (i += 1) width = width * 10 + (fmt[i] - '0');
+        // A width of more than 4 digits takes the prelude's path, so the sum stops there and
+        // cannot overflow.
+        while (i < fmt.len and fmt[i] >= '0' and fmt[i] <= '9') : (i += 1) {
+            if (i - digits_at < 5) width = width * 10 + (fmt[i] - '0');
+        }
         if (i - digits_at > 4 or i >= fmt.len) return null;
         const conv = fmt[i];
         i += 1;

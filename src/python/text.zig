@@ -142,6 +142,8 @@ pub fn cpLen(b0: u8) usize {
 }
 
 pub fn newStr(vm: *Vm, bytes: []const u8) Err!Value {
+    // Offsets and lengths are 32 bits, so a longer text cannot become a string.
+    if (bytes.len > std.math.maxInt(u32) - 64) return vm.raiseMsg(.MemoryError, "");
     return newStrChars(vm, bytes, countChars(bytes));
 }
 
@@ -421,7 +423,8 @@ pub const Buf = struct {
 
     /// Makes room for `extra` more bytes.
     fn reserve(b: *Buf, extra: usize) Err!void {
-        const need = b.list.items.len + extra;
+        const need = std.math.add(usize, b.list.items.len, extra) catch
+            return b.vm.raiseMsg(.MemoryError, "");
         if (need <= b.list.capacity) return;
         if (b.list.capacity == 0 and need <= small_len) {
             b.list = .initBuffer(&b.small);
@@ -467,7 +470,8 @@ pub const Buf = struct {
     pub fn repeat(b: *Buf, c: u21, n: usize) Err!void {
         var tmp: [4]u8 = undefined;
         const unit = tmp[0..encodeCp(c, &tmp)];
-        try b.reserve(unit.len * n);
+        const total = std.math.mul(usize, unit.len, n) catch return b.vm.raiseMsg(.MemoryError, "");
+        try b.reserve(total);
         var i: usize = 0;
         while (i < n) : (i += 1) b.list.appendSliceAssumeCapacity(unit);
     }
