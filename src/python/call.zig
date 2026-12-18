@@ -287,10 +287,14 @@ pub fn callFunction(vm: *Vm, func: u32, self: Value, a: Args) Err!Outcome {
     return .{ .frame = frame };
 }
 
+/// A frame for code `c`. Its handler blocks, locals and cells start as `empty`,
+/// and its value stack stays unwritten, since nothing reads above the stack pointer.
 pub fn newFrame(vm: *Vm, c: u32, globals: u32, locals: Value) Err!u32 {
     const lay = vm.layoutOf(c);
-    const frame = try vm.heap.allocValues(.frame, vm.class(.frame), lay.frame_size, .empty);
+    const frame = try vm.heap.allocUninit(.frame, vm.class(.frame), lay.frame_size);
     const v = vm.heap.values(frame);
+    assert(v.len == lay.frame_size);
+    assert(lay.stack_base <= v.len);
     v[F.code_] = .ref(c);
     v[F.globals] = .ref(globals);
     v[F.locals] = locals;
@@ -304,6 +308,7 @@ pub fn newFrame(vm: *Vm, c: u32, globals: u32, locals: Value) Err!u32 {
     v[F.gen] = .none;
     v[F.tline] = Value.small(vm_mod.at_resume).?;
     v[F.tpc] = Value.small(0).?;
+    @memset(v[F.head..lay.stack_base], .empty);
     return frame;
 }
 
@@ -549,7 +554,7 @@ pub fn yieldValue(vm: *Vm, value: Value) Err!void {
     const frame = vm.roots.frame;
     const g = genOf(vm, frame);
     const pc = vm.frameInt(frame, F.pc);
-    vm.commit(1, &.{}, pc + 1);
+    vm.commit(1, &.{}, pc + code.Op.yield_value.size());
     vm.heap.field(g, G.state).* = Value.small(suspended).?;
     leaveExcState(vm, g, frame);
     // A resumed generator reports a new call and a new return to tracing.

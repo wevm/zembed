@@ -887,17 +887,27 @@ pub const Vm = struct {
         inline fn load(vm: *Vm) Regs {
             const frame = vm.roots.frame;
             assert(frame != 0);
-            const c = vm.codeOf(frame);
             const vals = vm.frameValues(frame);
+            const c = vals[F.code_].asRef();
+            var r = of(vm, frame, c, vm.layoutOf(c), vals);
+            r.pc = @intCast(vals[F.pc].asSmall());
+            r.s = @intCast(vals[F.sp].asSmall());
+            return r;
+        }
+
+        /// The registers of a frame of code `c` that has not run.
+        inline fn of(vm: *Vm, frame: u32, c: u32, lay: *const code.Layout, vals: []Value) Regs {
+            const cv = vm.heap.values(c);
+            assert(cv.len == C.count);
             return .{
                 .frame = frame,
                 .code = c,
-                .bytes = vm.heap.data(vm.heap.field(c, C.bytecode).asRef()),
+                .bytes = vm.heap.data(cv[C.bytecode].asRef()),
                 .vals = vals,
-                .consts = object.tupleItems(vm, vm.heap.field(c, C.consts).asRef()),
-                .locals = vals[vm.localsBase(c)..],
-                .pc = vm.frameInt(frame, F.pc),
-                .s = vm.frameInt(frame, F.sp),
+                .consts = object.tupleItems(vm, cv[C.consts].asRef()),
+                .locals = vals[lay.locals_base..],
+                .pc = 0,
+                .s = lay.stack_base,
             };
         }
 
@@ -911,62 +921,119 @@ pub const Vm = struct {
     /// run ends, or an instruction fails. Instructions that touch only the frame run here.
     /// The rest run through `exec`, with the registers saved before and reloaded after when
     /// the frame changed. Each instruction charges the fuel `step` charges, so slices pause at
-    /// the same instruction.
-    fn hot(vm: *Vm, floor: u64) Err!void {
-        assert(vm.fuel > floor);
+    /// the same instruction. Dispatch is threaded: every handler ends in its own jump to the
+    /// next instruction's handler, which the labeled `switch` generates.
+    fn hot(vm: *Vm, slice_floor: u64) Err!void {
+        assert(vm.fuel > slice_floor);
         if (vm.throw_into != .none) return vm.step1();
+        // A retry after a collection runs alone, so its success clears the retry flag.
+        const retrying = vm.retry_after_gc;
+        const floor = if (retrying) @max(slice_floor, vm.fuel - 1) else slice_floor;
         // The registers and the fuel stay in locals, which the compiler keeps in machine
         // registers. Each goes back to the Vm before an instruction runs through `exec` and
         // when the loop ends, so the slow path and the caller see the same state.
         var r = Regs.load(vm);
         var fuel = vm.fuel;
-        while (fuel > floor) {
-            const op: Op = @fromBackingInt(r.bytes[r.pc]);
-            const arg: u32 = if (op.hasArg()) code.readArg(r.bytes, r.pc) else 0;
-            const next = r.pc + op.size();
-            const cost: u64 = switch (op) {
-                .binary_op, .inplace_op, .compare_op, .for_iter, .binary_subscr, .store_subscr, .load_attr, .store_attr => 2,
-                else => 1,
-            };
-            if (fuel >= cost) {
-                const quick = switch (op) {
-                    .call, .call_method => if (vm.quickCall(r, arg, op == .call_method, next)) |n| blk: {
-                        r = n;
-                        break :blk true;
-                    } else false,
-                    .return_value, .return_const => if (vm.quickReturn(r, if (op == .return_value) r.vals[r.s - 1] else r.consts[arg])) |n| blk: {
-                        r = n;
-                        break :blk true;
-                    } else false,
-                    else => if (vm.quickOp(&r, op, arg, next)) |pc| blk: {
-                        r.pc = pc;
-                        break :blk true;
-                    } else false,
-                };
-                if (quick) {
-                    fuel -= cost;
-                    if (vm.retry_after_gc) vm.retry_after_gc = false;
-                    continue;
-                }
-            }
-            r.save(vm);
-            vm.fuel = fuel - 1;
-            try vm.exec(r.frame, r.code, op, arg, r.pc, next);
-            fuel = vm.fuel;
-            vm.retry_after_gc = false;
-            if (vm.done != null or vm.unwinding or vm.throw_into != .none or vm.switch_pending or vm.trace_set) return;
-            if (vm.roots.frame == r.frame) {
-                r.pc = vm.frameInt(r.frame, F.pc);
-                r.s = vm.frameInt(r.frame, F.sp);
-            } else r = Regs.load(vm);
+        var arg: u32 = 0;
+        sw: switch (fetch(&r, fuel, floor, &arg)) {
+            stop_code => {},
+            slow_code => {
+                const w = word(r.bytes, r.pc);
+                const op: Op = @fromBackingInt(@as(u8, @truncate(w)));
+                r.save(vm);
+                vm.fuel = fuel - 1;
+                try vm.exec(r.frame, r.code, op, @truncate(w >> 32), r.pc, r.pc + code.inst_size);
+                fuel = vm.fuel;
+                vm.retry_after_gc = false;
+                if (vm.done != null or vm.unwinding or vm.throw_into != .none) return;
+                if (vm.switch_pending or vm.trace_set) return;
+                if (vm.roots.frame == r.frame) {
+                    r.pc = vm.frameInt(r.frame, F.pc);
+                    r.s = vm.frameInt(r.frame, F.sp);
+                } else r = Regs.load(vm);
+                continue :sw fetch(&r, fuel, floor, &arg);
+            },
+            inline else => |o| {
+                if (comptime o >= op_count) unreachable;
+                const op: Op = comptime @fromBackingInt(o);
+                if (comptime !hasQuick(op)) continue :sw slow_code;
+                if (!vm.quick(op, &r, arg)) continue :sw slow_code;
+                fuel -= comptime costOf(op);
+                continue :sw fetch(&r, fuel, floor, &arg);
+            },
         }
         vm.fuel = fuel;
         r.save(vm);
+        if (retrying) vm.retry_after_gc = false;
     }
 
-    /// One instruction that touches only the current frame, or null to leave it to `step`.
+    /// The dispatch codes beyond the opcodes: the slice ended, or the next instruction takes
+    /// the slow path.
+    const stop_code: u8 = 0xFF;
+    const slow_code: u8 = 0xFE;
+    const op_count = @typeInfo(Op).@"enum".field_names.len;
+
+    comptime {
+        assert(op_count < slow_code);
+    }
+
+    /// The instruction word at `pc`.
+    inline fn word(bytes: []const u8, pc: u32) u64 {
+        assert(pc % code.inst_size == 0);
+        return std.mem.readInt(u64, bytes[pc..][0..code.inst_size], .little);
+    }
+
+    /// The dispatch code of the instruction at the program counter, with its operand in `arg`:
+    /// `stop_code` when the slice ended, and `slow_code` when its fuel exceeds what is left.
+    inline fn fetch(r: *const Regs, fuel: u64, floor: u64, arg: *u32) u8 {
+        if (fuel <= floor) return stop_code;
+        const w = word(r.bytes, r.pc);
+        const o: u8 = @truncate(w);
+        if (fuel < cost_table[o]) return slow_code;
+        arg.* = @truncate(w >> 32);
+        return o;
+    }
+
+    /// The fuel an instruction charges when it runs in the loop.
+    fn costOf(op: Op) u64 {
+        return switch (op) {
+            .binary_op, .inplace_op, .compare_op, .for_iter, .binary_subscr, .store_subscr, .load_attr, .store_attr => 2,
+            else => 1,
+        };
+    }
+
+    const cost_table: [256]u8 = blk: {
+        var table: [256]u8 = @splat(1);
+        for (std.enums.values(Op)) |op| table[@backingInt(op)] = costOf(op);
+        break :blk table;
+    };
+
+    /// Whether `quick` handles some cases of the instruction.
+    fn hasQuick(op: Op) bool {
+        return switch (op) {
+            .nop, .pop_top, .copy, .swap, .load_const, .load_fast, .store_fast, .jump, .store_attr, .load_attr, .load_name, .store_name, .store_global, .load_global, .pop_jump_if_false, .pop_jump_if_true, .pop_jump_if_none, .pop_jump_if_not_none, .is_op, .binary_op, .inplace_op, .compare_op, .binary_subscr, .store_subscr, .for_iter, .call, .call_method, .return_value, .return_const => true,
+            else => false,
+        };
+    }
+
+    /// Run one instruction that `hasQuick` names, or return false and change nothing, which
+    /// leaves it to `exec`. A call and a return move the registers to the other frame.
+    inline fn quick(vm: *Vm, comptime op: Op, r: *Regs, arg: u32) bool {
+        const next = r.pc + code.inst_size;
+        switch (op) {
+            .call, .call_method => return vm.quickCall(r, arg, op == .call_method, next),
+            .return_value => return vm.quickReturn(r, r.vals[r.s - 1]),
+            .return_const => return vm.quickReturn(r, r.consts[arg]),
+            else => {
+                r.pc = vm.quickOp(r, op, arg, next) orelse return false;
+                return true;
+            },
+        }
+    }
+
+    /// One instruction that touches only the current frame, or null to leave it to `exec`.
     /// Returns the next program counter.
-    inline fn quickOp(vm: *Vm, r: *Regs, op: Op, arg: u32, next: u32) ?u32 {
+    inline fn quickOp(vm: *Vm, r: *Regs, comptime op: Op, arg: u32, next: u32) ?u32 {
         const vals = r.vals;
         switch (op) {
             .nop => {},
@@ -1103,26 +1170,24 @@ pub const Vm = struct {
     /// Enter a plain function called with exactly its positional parameters, or return false
     /// and change nothing. `call_method` keeps the receiver beside the arguments, so both
     /// forms pass one contiguous slice.
-    fn quickCall(vm: *Vm, r0: Regs, argc: u32, method: bool, next: u32) ?Regs {
-        var r = r0;
+    fn quickCall(vm: *Vm, r: *Regs, argc: u32, method: bool, next: u32) bool {
         const base = r.s - argc - 1 - @intFromBool(method);
         const callee = r.vals[base];
+        if (!callee.isRef() or vm.heap.kind(callee.asRef()) != .function) return false;
+        if (vm.depth >= max_depth) return false;
         const first = if (method and r.vals[base + 1] == .empty) base + 2 else base + 1;
-        const args = r.vals[first..r.s];
-        if (!callee.isRef() or vm.heap.kind(callee.asRef()) != .function) return null;
-        if (vm.depth >= max_depth) return null;
-        const func = callee.asRef();
-        const c = vm.heap.field(func, Fn.code_).asRef();
+        const nargs = r.s - first;
+        const fv = vm.heap.values(callee.asRef());
+        const c = fv[Fn.code_].asRef();
         const lay = vm.layoutOf(c);
         const slow = code.flags.varargs | code.flags.varkeywords | code.flags.generator |
             code.flags.coroutine | code.flags.async_generator;
-        if (lay.flags & slow != 0) return null;
-        if (lay.argcount != args.len or lay.kwonly != 0 or lay.ncells != 0) return null;
-        const globals = vm.heap.field(func, Fn.globals).asRef();
-        const frame = call_mod.newFrame(vm, c, globals, .none) catch return null;
+        if (lay.flags & slow != 0) return false;
+        if (lay.argcount != nargs or lay.kwonly != 0 or lay.ncells != 0) return false;
+        const frame = call_mod.newFrame(vm, c, fv[Fn.globals].asRef(), .none) catch return false;
         const v = vm.heap.values(frame);
-        @memcpy(v[lay.locals_base..][0..args.len], args);
-        const closure = vm.heap.field(func, Fn.closure).*;
+        @memcpy(v[lay.locals_base..][0..nargs], r.vals[first..r.s]);
+        const closure = fv[Fn.closure];
         if (closure != .none) {
             const cells = object.tupleItems(vm, closure.asRef());
             @memcpy(v[lay.cells_base..][0..cells.len], cells);
@@ -1131,24 +1196,26 @@ pub const Vm = struct {
         r.s = base;
         r.save(vm);
         vm.enter(frame, .call, 0);
-        return Regs.load(vm);
+        r.* = Regs.of(vm, frame, c, lay, v);
+        return true;
     }
 
     /// Return to a caller that pushes the result, or return false and change nothing.
-    fn quickReturn(vm: *Vm, r: Regs, value: Value) ?Regs {
+    fn quickReturn(vm: *Vm, r: *Regs, value: Value) bool {
         const frame = r.frame;
-        if (vm.heap.field(frame, F.gen).* != .none) return null;
-        if (vm.frameInt(frame, F.mode) != @backingInt(Mode.call)) return null;
-        const back = vm.heap.field(frame, F.back).*;
-        if (back == .none) return null;
-        vm.heap.field(frame, F.back).* = .none;
+        const v = r.vals;
+        if (v[F.gen] != .none) return false;
+        if (v[F.mode] != comptime Value.small(@backingInt(Mode.call)).?) return false;
+        const back = v[F.back];
+        if (back == .none) return false;
+        v[F.back] = .none;
         vm.roots.frame = back.asRef();
         vm.depth -= 1;
         vm.reclaim(frame);
-        var caller = Regs.load(vm);
-        caller.vals[caller.s] = value;
-        caller.s += 1;
-        return caller;
+        r.* = Regs.load(vm);
+        r.vals[r.s] = value;
+        r.s += 1;
+        return true;
     }
 
     /// The truth of a value whose truth needs no lookup, or null.
@@ -1259,7 +1326,7 @@ pub const Vm = struct {
         const prev = vm.frameInt(frame, F.tpc);
         vm.setFrameInt(frame, F.tpc, pc);
         // The first instruction after the prologue reports its line, as after RESUME.
-        const fresh = pc == 1 and vm.frameInt(frame, F.tline) == at_resume;
+        const fresh = pc == code.inst_size and vm.frameInt(frame, F.tline) == at_resume;
         const line = if (pc < prev or fresh) vm.lineOf(frame) else vm.lineStart(c, pc) orelse return false;
         if (line == vm.frameInt(frame, F.tline) and pc >= prev) return false;
         vm.setFrameInt(frame, F.tline, line);

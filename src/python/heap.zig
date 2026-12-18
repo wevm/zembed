@@ -316,6 +316,24 @@ pub const Heap = struct {
         return offset;
     }
 
+    /// Allocates a traced cell of `count` values without writing them. The caller sets every
+    /// value a collection reads before the next allocation: a frame sets those below its stack
+    /// pointer, and the collector reads no value above it.
+    pub fn allocUninit(h: *Heap, kind_: Kind, cls: u32, count: u32) Error!u32 {
+        assert(kind_ == .frame);
+        assert(count <= (std.math.maxInt(u32) - 64) / 8);
+        const rounded: u32 = @sizeOf(Header) + count * 8;
+        if (h.top > h.limit or rounded > h.limit - h.top) {
+            h.wanted = rounded;
+            return error.NeedGc;
+        }
+        const offset = h.top;
+        h.top += rounded;
+        h.header(offset).* = .{ .kind = kind_, .mark = 0, .flags = 0, .size = rounded, .cls = cls, .forward = 0, .id = 0, .pad = 0 };
+        assert(h.top <= h.bytes.len);
+        return offset;
+    }
+
     /// Allocates a traced cell of `count` values, each set to `fill`.
     pub fn allocValues(h: *Heap, kind_: Kind, cls: u32, count: u32, fill: Value) Error!u32 {
         assert(kind_.traced());

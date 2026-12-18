@@ -396,8 +396,10 @@ const Compiler = struct {
         if (c.buf.items.len != 0) return;
         const first: u32 = if (c.unit.flags & code.flags.module != 0) 0 else c.unit.first_line;
         try c.lines.append(c.gpa, .{ .pc = 0, .line = first });
-        try c.buf.append(c.gpa, @backingInt(Op.nop));
-        assert(c.buf.items.len == 1);
+        var word: [code.inst_size]u8 = @splat(0);
+        word[0] = @backingInt(Op.nop);
+        try c.buf.appendSlice(c.gpa, &word);
+        assert(c.buf.items.len == code.inst_size);
     }
 
     fn emit(c: *Compiler, op: Op, arg: u32) Error!void {
@@ -405,12 +407,11 @@ const Compiler = struct {
         if (c.lines.items.len == 0 or c.lines.items[c.lines.items.len - 1].line != c.line) {
             try c.lines.append(c.gpa, .{ .pc = @intCast(c.buf.items.len), .line = c.line });
         }
-        try c.buf.append(c.gpa, @backingInt(op));
-        if (op.hasArg()) {
-            var bytes: [4]u8 = undefined;
-            std.mem.writeInt(u32, &bytes, arg, .little);
-            try c.buf.appendSlice(c.gpa, &bytes);
-        } else assert(arg == 0);
+        if (!op.hasArg()) assert(arg == 0);
+        var word: [code.inst_size]u8 = @splat(0);
+        word[0] = @backingInt(op);
+        std.mem.writeInt(u32, word[code.arg_offset..][0..4], arg, .little);
+        try c.buf.appendSlice(c.gpa, &word);
         c.depth += effect(op, arg, false);
         if (op.isJump()) {
             const taken = c.depth - effect(op, arg, false) + effect(op, arg, true);
@@ -499,7 +500,7 @@ const Compiler = struct {
             const op: Op = @fromBackingInt(c.buf.items[at]);
             const next = switch (op) {
                 .jump => code.readArg(c.buf.items, at),
-                .pop_block, .nop => at + 1,
+                .pop_block, .nop => at + code.inst_size,
                 else => break,
             };
             if (next == at) break;
@@ -515,7 +516,7 @@ const Compiler = struct {
 
     fn patchTo(c: *Compiler, at: u32, target: u32) void {
         assert(Op.isJump(@fromBackingInt(c.buf.items[at])));
-        std.mem.writeInt(u32, c.buf.items[at + 1 ..][0..4], target, .little);
+        std.mem.writeInt(u32, c.buf.items[at + code.arg_offset ..][0..4], target, .little);
     }
 
     fn lineAt(lines: []const Line, pc: u32) u32 {

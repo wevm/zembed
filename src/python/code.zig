@@ -1,6 +1,7 @@
-//! The machine's instruction set. An instruction is one opcode byte, followed by a
-//! little-endian `u32` operand when `hasArg` holds. Jump operands are absolute byte offsets
-//! into the code's bytecode.
+//! The machine's instruction set. Every instruction is one fixed-width word of `inst_size`
+//! bytes: the opcode byte, three spare bytes, and a little-endian `u32` operand at offset 4,
+//! zero when `hasArg` fails. The loop decodes a word with one aligned load. Jump operands are
+//! absolute byte offsets into the code's bytecode, so each is a multiple of `inst_size`.
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -154,7 +155,8 @@ pub const Op = enum(u8) {
     }
 
     pub fn size(op: Op) u32 {
-        return if (op.hasArg()) 5 else 1;
+        _ = op;
+        return inst_size;
     }
 
     pub fn isJump(op: Op) bool {
@@ -201,7 +203,14 @@ pub const flags = struct {
     pub const module: u32 = 1 << 17;
 };
 
+/// The bytes of one instruction word.
+pub const inst_size: u32 = 8;
+
+/// The byte offset of an instruction's operand within its word.
+pub const arg_offset: u32 = 4;
+
 pub fn readArg(bytes: []const u8, pc: u32) u32 {
-    assert(pc + 5 <= bytes.len);
-    return std.mem.readInt(u32, bytes[pc + 1 ..][0..4], .little);
+    assert(pc % inst_size == 0);
+    assert(pc + inst_size <= bytes.len);
+    return std.mem.readInt(u32, bytes[pc + arg_offset ..][0..4], .little);
 }
