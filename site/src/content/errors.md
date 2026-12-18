@@ -35,7 +35,8 @@ Manual cells and sessions throw `Errors.HostError` for misuse of their own proto
 |`not-paused`|`proceed` only follows a pause.|
 |`unknown-call`|The ID is not pending. A settled or cleared call takes no answer.|
 |`invalid-snapshot`|The bytes are damaged, or the heap ceiling or phase does not match.|
-|`stale-snapshot`|Another build or image wrote the snapshot. Restore it with that release.|
+|`stale-snapshot`|The workspace, grants or image changed since the checkpoint, or another build wrote a session snapshot.|
+|`incompatible`|Another release wrote the checkpoint. `reason` names its `format`, `spec-version` or `fingerprint`. See [recovery](#recovery).|
 |`diverged`|A replay met a call or a clock read that its answers do not match, or the run ended first.|
 |`invalid-image`|The image came from another engine build or library, or its bytes are damaged.|
 |`image-setup`|A setup script failed. The message starts with the setup error's name.|

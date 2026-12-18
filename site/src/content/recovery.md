@@ -11,6 +11,20 @@ A [checkpoint](#manual) preserves a standalone cell at a wait from `next()`. The
 
 **Separate commits with a store.** Suppose a guest appends a line and the Brain crashes before the next checkpoint. The old checkpoint now fails with `stale-snapshot`. Check the committed file before recovery. Restarting the source could append the line twice.
 
+**Checkpoints across releases.** A checkpoint records three things: its byte format, the sandbox spec version and the engine fingerprint. A release resumes a checkpoint whose three fields match its own. It refuses any other before the guest runs, so no call repeats and no file changes.
+
+The spec version moves only when a resumed run would behave differently, such as a new fuel charge, operation ID or shell call order. Package releases that keep behavior keep it. Read it as `Sandbox.specVersion`, `sdk.spec_version`, `zembed::SPEC_VERSION` or `Bounds.specVersion`.
+
+The fingerprint moves when the engine's bytecode, heap layout or built-in realm changes. A shell or Python checkpoint holds no realm, so it records no fingerprint and survives those releases.
+
+|Refusal|Cause|What to do|
+|---|---|---|
+|`format`|An older or newer checkpoint layout|Finish the run with the release that wrote it, or replay it from the journal.|
+|`spec-version`|A behavior change between the two releases|The same. The [versioning spec](https://github.com/wevm/zembed/blob/main/specs/core/010-versioning/README.md) lists what moves it.|
+|`fingerprint`|An engine change under a JavaScript realm|The same. A checkpoint without a JavaScript realm never refuses for this reason.|
+
+TypeScript throws `Errors.IncompatibleError` with code `incompatible` and the `reason` above. Rust returns `Error::Incompatible`, Swift throws `HostError.incompatible`, and Zig returns one of `sdk.Incompatible`. Zembed never migrates an old checkpoint. Store the spec version beside each checkpoint to drain old runs before an upgrade.
+
 **Protect effects between waits.** A registered action runs automatically and can run again after a crash. A synchronous action can even run before a file write in the same step commits. Reserve these actions for pure work or services that deduplicate requests.
 
 For other effects, leave the request for the Brain. Authenticate checkpoints and replies against the tenant, run and generation. The checkpoint checksum detects damage only.
