@@ -266,8 +266,8 @@ fn objectDelattr(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "__delattr__", 2, 2);
     const self = a.at(0);
     const key = a.at(1);
-    const d = object.instanceDict(vm, self) orelse return vm.raiseFmt(.AttributeError, "'{s}' object has no attribute '{s}'", .{ object.typeName(vm, self), text.slice(vm, key) });
-    if (!try coll.dictDelete(vm, d, key)) return vm.raiseFmt(.AttributeError, "'{s}' object has no attribute '{s}'", .{ object.typeName(vm, self), text.slice(vm, key) });
+    const found = try object.instanceDelete(vm, self, key) orelse return vm.raiseFmt(.AttributeError, "'{s}' object has no attribute '{s}'", .{ object.typeName(vm, self), text.slice(vm, key) });
+    if (!found) return vm.raiseFmt(.AttributeError, "'{s}' object has no attribute '{s}'", .{ object.typeName(vm, self), text.slice(vm, key) });
     return .none;
 }
 
@@ -301,6 +301,7 @@ fn objectSetClass(vm: *Vm, a: Args) Err!Value {
     if (object.layoutKind(vm, old) != object.layoutKind(vm, new.asRef()) or !same_slots) {
         return vm.typeError("__class__ assignment: '{s}' object layout differs from '{s}'", .{ object.className(vm, new.asRef()), object.className(vm, old) });
     }
+    try object.detachKeys(vm, obj);
     vm.heap.header(obj.asRef()).cls = new.asRef();
     assert(object.classOf(vm, obj) == new.asRef());
     return .none;
@@ -981,6 +982,7 @@ fn setClass(vm: *Vm, a: Args) Err!Value {
     const obj = a.at(0);
     const cls = a.at(1);
     if (!obj.isRef() or !object.isClass(vm, cls)) return vm.typeError("__class__ assignment only supported for mutable types or ModuleType subclasses", .{});
+    try object.detachKeys(vm, obj);
     vm.heap.header(obj.asRef()).cls = cls.asRef();
     return .none;
 }

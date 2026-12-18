@@ -155,7 +155,206 @@ fn lookupMro(vm: *Vm, cls: u32, key: Value) Err!?Value {
     return null;
 }
 
-/// The instance dict of an object, or null when it has none.
+// Inline values. An instance of a Python class with instance dicts starts with its
+// attributes inline, after its slot cells, as CPython's inline values and V8's hidden
+// classes keep them. Field 0 then holds the count `n` of attributes as a small integer,
+// and attribute `i` is named by key `i` of the class's shared keys (`K.keys`), so the
+// instance's insertion order is the keys' order. The instance materializes a dict, stored
+// in field 0 for good, when code reads `__dict__`, deletes an attribute, adds a key out of
+// the shared order or past its reserved values, uses a key that is not an exact string, or
+// changes its class. Field 0 holds `.empty` for a class without instance dicts.
+
+/// The most values an instance keeps inline.
+const max_inline: u32 = 30;
+
+/// The index of an instance's first inline value: after its dict cell and its slot cells.
+pub inline fn inlineBase(vm: *const Vm, cls: u32) u32 {
+    return 1 + slots.slotCount(vm, cls);
+}
+
+/// The attribute count of an instance whose attributes are inline, or null.
+pub inline fn inlineCount(vm: *const Vm, off: u32) ?u32 {
+    if (vm.heap.kind(off) != .instance) return null;
+    const f0 = vm.heap.field(off, 0).*;
+    if (!f0.isSmall()) return null;
+    return @intCast(f0.asSmall());
+}
+
+/// The shared keys of a class's inline instances, oldest first.
+pub fn sharedKeys(vm: *const Vm, cls: u32) []Value {
+    const l = vm.heap.field(cls, K.keys).*;
+    if (l == .none) return &.{};
+    return coll.listItems(vm, l.asRef());
+}
+
+/// Whether the shared key `k`, an interned string, names the attribute `key`, an exact string.
+fn sameKey(vm: *Vm, k: Value, key: Value) bool {
+    if (k == key) return true;
+    if (vm.heap.header(key.asRef()).flags & heap_mod.interned != 0) return false;
+    if (text.hashStr(vm, k.asRef()) != text.hashStr(vm, key.asRef())) return false;
+    return std.mem.eql(u8, text.slice(vm, k), text.slice(vm, key));
+}
+
+/// The position of `key`, an exact string, among the first `n` shared keys of `cls`.
+fn keyIndex(vm: *Vm, cls: u32, n: u32, key: Value) ?u32 {
+    const keys = sharedKeys(vm, cls);
+    assert(n <= keys.len);
+    assert(text.isExactStr(vm, key));
+    for (keys[0..n], 0..) |k, i| if (k == key) return @intCast(i);
+    if (vm.heap.header(key.asRef()).flags & heap_mod.interned != 0) return null;
+    for (keys[0..n], 0..) |k, i| if (sameKey(vm, k, key)) return @intCast(i);
+    return null;
+}
+
+/// The inline values a new instance of `cls` reserves: the `store_attr` names of each
+/// `__init__` along its method resolution order, since an `__init__` usually calls its base's.
+/// An instance that outgrows them raises the count for later instances.
+fn inlineCap(vm: *Vm, cls: u32) Err!u32 {
+    const known = vm.heap.field(cls, K.inline_cap).*;
+    if (known.isSmall()) return @intCast(known.asSmall());
+    var n: u32 = 0;
+    for (mro(vm, cls)) |c| {
+        const d = vm.heap.field(c.asRef(), K.dict).asRef();
+        const init = try coll.dictGet(vm, d, vm.name(.__init__)) orelse continue;
+        if (!isKind(vm, init, .function)) continue;
+        n += storedNames(vm, vm.heap.field(init.asRef(), Fn.code_).asRef());
+    }
+    n = @min(n, max_inline);
+    vm.heap.field(cls, K.inline_cap).* = Value.small(n).?;
+    assert(n <= max_inline);
+    return n;
+}
+
+/// The count of distinct names a code's `store_attr` instructions store, at most `max_inline`.
+fn storedNames(vm: *Vm, c: u32) u32 {
+    const code_mod = @import("code.zig");
+    const bytes = vm.heap.data(vm.heap.field(c, vm_mod.C.bytecode).asRef());
+    var seen: [max_inline]u32 = undefined;
+    var n: u32 = 0;
+    var pc: u32 = 0;
+    while (pc < bytes.len and n < max_inline) {
+        const op: code_mod.Op = @fromBackingInt(bytes[pc]);
+        const size = op.size();
+        assert(pc + size <= bytes.len);
+        if (op == .store_attr) {
+            const arg = code_mod.readArg(bytes, pc);
+            if (std.mem.indexOfScalar(u32, seen[0..n], arg) == null) {
+                seen[n] = arg;
+                n += 1;
+            }
+        }
+        pc += size;
+    }
+    assert(n <= max_inline);
+    return n;
+}
+
+/// Raises the values that later instances of `cls` reserve, after one outgrew its own.
+fn growCap(vm: *Vm, cls: u32, need: u32) void {
+    const f = vm.heap.field(cls, K.inline_cap);
+    const now: u32 = if (f.isSmall()) @intCast(f.asSmall()) else 0;
+    f.* = Value.small(@min(@max(now, need), max_inline)).?;
+    assert(f.isSmall());
+}
+
+/// Moves an inline instance's attributes into a new dict in field 0, in insertion order,
+/// and clears the inline values. The allocation comes first, so a collection leaves the
+/// instance unchanged.
+fn materialize(vm: *Vm, off: u32) Err!u32 {
+    const n = inlineCount(vm, off).?;
+    const d = (try coll.newDict(vm, n)).asRef();
+    const cls = vm.heap.header(off).cls;
+    const base = inlineBase(vm, cls);
+    const keys = sharedKeys(vm, cls);
+    const all = vm.heap.values(off);
+    assert(base + n <= all.len);
+    for (keys[0..n], all[base..][0..n]) |k, v| try coll.dictSet(vm, d, k, v);
+    @memset(all[base..], .empty);
+    all[0] = .ref(d);
+    assert(coll.dictLen(vm, d) == n);
+    return d;
+}
+
+/// Appends `key` to the shared keys of `cls`, interned, and returns the stored key.
+fn addSharedKey(vm: *Vm, cls: u32, key: Value) Err!Value {
+    const k = try text.intern(vm, text.slice(vm, key));
+    if (vm.heap.field(cls, K.keys).* == .none) {
+        const l = try coll.newList(vm, &.{});
+        vm.heap.field(cls, K.keys).* = l;
+    }
+    try coll.listAppend(vm, vm.heap.field(cls, K.keys).asRef(), k);
+    assert(sharedKeys(vm, cls).len > 0);
+    return k;
+}
+
+/// Stores `obj.key = value` in an inline instance, or returns false when the instance must
+/// materialize its dict first. A new key extends the shared keys when the instance holds
+/// all of them, or matches the next one.
+fn inlineStore(vm: *Vm, off: u32, key: Value, value: Value) Err!bool {
+    const n = inlineCount(vm, off).?;
+    const cls = vm.heap.header(off).cls;
+    if (!text.isExactStr(vm, key)) return false;
+    const base = inlineBase(vm, cls);
+    if (keyIndex(vm, cls, n, key)) |at| {
+        vm.heap.field(off, base + at).* = value;
+        return true;
+    }
+    const cap: u32 = @as(u32, @intCast(vm.heap.values(off).len)) - base;
+    if (n >= cap) {
+        growCap(vm, cls, n + 1);
+        return false;
+    }
+    const keys = sharedKeys(vm, cls);
+    if (n < keys.len) {
+        if (!sameKey(vm, keys[n], key)) return false;
+    } else {
+        assert(n == keys.len);
+        _ = try addSharedKey(vm, cls, key);
+    }
+    vm.heap.field(off, base + n).* = value;
+    vm.heap.field(off, 0).* = Value.small(n + 1).?;
+    return true;
+}
+
+/// `obj.key` from the instance's own attributes, inline or in its dict, or null.
+pub fn instanceGet(vm: *Vm, obj: Value, key: Value) Err!?Value {
+    if (!obj.isRef()) return null;
+    const off = obj.asRef();
+    if (inlineCount(vm, off)) |n| {
+        if (text.isExactStr(vm, key)) {
+            const cls = vm.heap.header(off).cls;
+            const at = keyIndex(vm, cls, n, key) orelse return null;
+            return vm.heap.field(off, inlineBase(vm, cls) + at).*;
+        }
+        _ = try materialize(vm, off);
+    }
+    const d = instanceDict(vm, obj) orelse return null;
+    return try coll.dictGet(vm, d, key);
+}
+
+/// Deletes `obj.key` from the instance's own attributes. Returns null when the object keeps
+/// no attributes, else whether the key was there.
+pub fn instanceDelete(vm: *Vm, obj: Value, key: Value) Err!?bool {
+    if (obj.isRef()) if (inlineCount(vm, obj.asRef())) |n| {
+        const off = obj.asRef();
+        const cls = vm.heap.header(off).cls;
+        if (text.isExactStr(vm, key) and keyIndex(vm, cls, n, key) == null) return false;
+        _ = try materialize(vm, off);
+    };
+    const d = instanceDict(vm, obj) orelse return null;
+    return try coll.dictDelete(vm, d, key);
+}
+
+/// Gives an inline instance a dict before its class changes, since its shared keys belong
+/// to the old class.
+pub fn detachKeys(vm: *Vm, obj: Value) Err!void {
+    if (!obj.isRef()) return;
+    if (inlineCount(vm, obj.asRef()) == null) return;
+    _ = try materialize(vm, obj.asRef());
+    assert(inlineCount(vm, obj.asRef()) == null);
+}
+
+/// The instance dict of an object, or null when it has none or keeps its attributes inline.
 pub fn instanceDict(vm: *const Vm, v: Value) ?u32 {
     if (!v.isRef()) return null;
     const off = v.asRef();
@@ -171,7 +370,7 @@ pub fn instanceDict(vm: *const Vm, v: Value) ?u32 {
             break :blk all[all.len - 1];
         } else return null,
     };
-    if (d == .none or d == .empty) return null;
+    if (!d.isRef()) return null;
     return d.asRef();
 }
 
@@ -187,6 +386,7 @@ fn ensureDict(vm: *Vm, v: Value) Err!?u32 {
     if (instanceDict(vm, v)) |d| return d;
     if (!v.isRef()) return null;
     const off = v.asRef();
+    if (inlineCount(vm, off) != null) return try materialize(vm, off);
     const hd = vm.heap.header(off);
     if (hd.kind != .class and dictHidden(vm, off)) return null;
     const slot: *Value = switch (hd.kind) {
@@ -349,7 +549,33 @@ pub fn getAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
 /// could answer first or instead: a `__getattribute__` or `__getattr__` in Python, a data
 /// descriptor of that name, or a key that is not the dict's own interned entry. The answer
 /// holds while `vm.attr_epoch` stands, since class dicts and collections advance it.
-pub const Plain = struct { cls: u32, at: u32 };
+pub const Plain = struct {
+    cls: u32,
+    /// The entry in the dict, the shared key of an inline value, or the field of a slot.
+    at: u32,
+    /// The field of the first inline value, for `where == .values`.
+    base: u32 = 0,
+    where: Where = .dict,
+};
+
+/// Where a plain attribute lives: an instance dict entry, an inline value, or a slot cell.
+pub const Where = enum(u8) { dict, values, slot };
+
+/// The inline value or slot cell that holds `obj.key`, or null to look in the dict.
+fn plainCell(vm: *Vm, obj: Value, key: Value, attr: ?Value) ?Plain {
+    const off = obj.asRef();
+    const cls = vm.heap.header(off).cls;
+    assert(vm.heap.kind(off) == .instance);
+    if (attr) |a| if (slots.isMember(vm, a)) {
+        const at = slots.cellIndex(vm, a.asRef(), cls) orelse return null;
+        return .{ .cls = cls, .at = at, .where = .slot };
+    };
+    const n = inlineCount(vm, off) orelse return null;
+    if (!text.isExactStr(vm, key)) return null;
+    const at = keyIndex(vm, cls, n, key) orelse return null;
+    if (sharedKeys(vm, cls)[at] != key) return null;
+    return .{ .cls = cls, .at = at, .base = inlineBase(vm, cls), .where = .values };
+}
 
 pub fn plainInstanceAttr(vm: *Vm, obj: Value, key: Value) Err!?Plain {
     if (!obj.isRef() or vm.heap.kind(obj.asRef()) != .instance) return null;
@@ -357,9 +583,12 @@ pub fn plainInstanceAttr(vm: *Vm, obj: Value, key: Value) Err!?Plain {
     if (isBuiltinClass(vm, cls)) return null;
     if (try lookupClass(vm, cls, vm.name(.__getattribute__))) |g| if (!isKind(vm, g, .native)) return null;
     if (try lookupClass(vm, cls, vm.name(.__getattr__)) != null) return null;
-    if (try lookupClass(vm, cls, key)) |a| if (try isDataDescriptor(vm, a)) return null;
+    const attr = try lookupClass(vm, cls, key);
+    if (attr) |a| if (slots.isMember(vm, a)) return plainCell(vm, obj, key, a);
+    if (attr) |a| if (try isDataDescriptor(vm, a)) return null;
     const name = text.slice(vm, key);
     if (std.mem.eql(u8, name, "__dict__") or std.mem.eql(u8, name, "__weakref__")) return null;
+    if (inlineCount(vm, obj.asRef()) != null) return plainCell(vm, obj, key, null);
     const d = instanceDict(vm, obj) orelse return null;
     if (vm.heap.kind(d) != .dict) return null;
     const at = try coll.dictIndex(vm, d, key) orelse return null;
@@ -377,9 +606,11 @@ pub fn plainInstanceStore(vm: *Vm, obj: Value, key: Value) Err!?Plain {
     if (isBuiltinClass(vm, cls)) return null;
     if (try lookupClass(vm, cls, vm.name(.__setattr__))) |h| if (!isKind(vm, h, .native)) return null;
     if (try lookupClass(vm, cls, key)) |a| {
-        if (isKind(vm, a, .property) or slots.isMember(vm, a) or try isDataDescriptor(vm, a)) return null;
+        if (slots.isMember(vm, a)) return plainCell(vm, obj, key, a);
+        if (isKind(vm, a, .property) or try isDataDescriptor(vm, a)) return null;
     }
     if (std.mem.eql(u8, text.slice(vm, key), "__dict__")) return null;
+    if (inlineCount(vm, obj.asRef()) != null) return plainCell(vm, obj, key, null);
     const d = instanceDict(vm, obj) orelse return null;
     if (vm.heap.kind(d) != .dict) return null;
     const at = try coll.dictIndex(vm, d, key) orelse return null;
@@ -413,9 +644,7 @@ fn lookupAttr(vm: *Vm, obj: Value, key: Value, hooked: bool) Err!Outcome {
         const weak = l & vm_mod.weakrefable != 0;
         if (l & vm_mod.builtin_class == 0 and weak) return .{ .value = .none };
     }
-    if (instanceDict(vm, obj)) |d| {
-        if (try coll.dictGet(vm, d, key)) |v| return .{ .value = v };
-    }
+    if (try instanceGet(vm, obj, key)) |v| return .{ .value = v };
     if (attr) |a| return bind(vm, a, obj, cls);
     // A bound method forwards other attributes to its function, as CPython's
     // `method_getattro`, so `obj.method.__code__` reads the function's code.
@@ -458,6 +687,34 @@ pub fn superGetAttr(vm: *Vm, sup: Value, key: Value) Err!Outcome {
     const cls = classOf(vm, sup);
     if (try lookupClass(vm, cls, key)) |a| return bind(vm, a, sup, cls);
     return vm.raiseFmt(.AttributeError, "'super' object has no attribute '{s}'", .{text.slice(vm, key)});
+}
+
+/// The function and receiver for `load_method` on a super object bound to an instance, when
+/// the first class after the start class that defines `key` holds a method function. Null
+/// sends the lookup through `superGetAttr`, which would bind the same pair.
+pub fn superMethod(vm: *Vm, sup: Value, key: Value) Err!?[2]Value {
+    assert(isKind(vm, sup, .super));
+    const f = vm.heap.values(sup.asRef());
+    const start = f[0];
+    const obj = f[1];
+    const obj_type = f[2];
+    if (obj_type == .none or obj == obj_type) return null;
+    // The interned name stands for every interned `__class__`, and other keys compare text.
+    if (key == vm.name(.__class__)) return null;
+    const interned = text.isExactStr(vm, key) and
+        vm.heap.header(key.asRef()).flags & heap_mod.interned != 0;
+    if (!interned and std.mem.eql(u8, text.slice(vm, key), "__class__")) return null;
+    const order = mro(vm, obj_type.asRef());
+    const from = (std.mem.indexOfScalar(Value, order, start) orelse order.len) + 1;
+    var i: usize = from;
+    while (i < order.len) : (i += 1) {
+        const c = mro(vm, obj_type.asRef())[i].asRef();
+        const a = try coll.dictGet(vm, vm.heap.field(c, K.dict).asRef(), key) orelse continue;
+        if (!isMethodFunction(vm, a)) return null;
+        return .{ a, obj };
+    }
+    assert(i == order.len or from > order.len);
+    return null;
 }
 
 fn attributeError(vm: *Vm, obj: Value, key: Value) Err {
@@ -521,9 +778,7 @@ pub fn lookupMethod(vm: *Vm, receiver: Value, key: Value) Err!?Value {
     const attr = try lookupClass(vm, cls, key) orelse return null;
     const is_method = isMethodFunction(vm, attr) or isMethodNative(vm, attr);
     if (!is_method) return null;
-    if (instanceDict(vm, receiver)) |d| {
-        if (try coll.dictGet(vm, d, key) != null) return null;
-    }
+    if (try instanceGet(vm, receiver, key) != null) return null;
     return attr;
 }
 
@@ -620,6 +875,9 @@ pub fn genericSetAttr(vm: *Vm, obj: Value, key: Value, value: Value) Err!Outcome
         if (try setInstanceDict(vm, obj, value)) return .none;
         return noDict(vm, obj, key);
     }
+    if (obj.isRef() and inlineCount(vm, obj.asRef()) != null) {
+        if (try inlineStore(vm, obj.asRef(), key, value)) return .none;
+    }
     const d = try ensureDict(vm, obj) orelse return noDict(vm, obj, key);
     try coll.dictSet(vm, d, key, value);
     return .none;
@@ -694,11 +952,11 @@ pub fn delAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
     if (!isClass(vm, obj) and std.mem.eql(u8, text.slice(vm, key), "__dict__")) {
         if (try setInstanceDict(vm, obj, try coll.newDict(vm, 0))) return .none;
     }
-    const d = instanceDict(vm, obj) orelse {
+    const found = try instanceDelete(vm, obj, key) orelse {
         if (isClass(vm, obj)) return attributeError(vm, obj, key);
         return noDict(vm, obj, key);
     };
-    if (!try coll.dictDelete(vm, d, key)) return attributeError(vm, obj, key);
+    if (!found) return attributeError(vm, obj, key);
     return .none;
 }
 
@@ -935,8 +1193,12 @@ pub fn newInstance(vm: *Vm, cls: u32) Err!Value {
     const kind = layoutKind(vm, cls);
     if (kind != .instance) return vm.typeError("object.__new__({s}) is not safe, use {s}.__new__()", .{ className(vm, cls), className(vm, cls) });
     // Slot cells follow the dict cell, which stays empty for a class without instance dicts.
-    const o = try vm.heap.allocValues(.instance, cls, 1 + slots.slotCount(vm, cls), .empty);
-    if (layout(vm, cls) & vm_mod.instance_dict != 0) vm.heap.field(o, 0).* = .none;
+    // A class with instance dicts reserves inline values after them, and the dict cell
+    // counts the attributes kept there.
+    const dict = layout(vm, cls) & vm_mod.instance_dict != 0;
+    const cap: u32 = if (dict) try inlineCap(vm, cls) else 0;
+    const o = try vm.heap.allocValues(.instance, cls, inlineBase(vm, cls) + cap, .empty);
+    if (dict) vm.heap.field(o, 0).* = Value.small(0).?;
     assert(vm.heap.kind(o) == .instance);
     return .ref(o);
 }
@@ -970,8 +1232,7 @@ pub fn getExcAttr(vm: *Vm, e: Value, key: Value) Err!?Value {
         if (d == .none) return null;
         return coll.dictGet(vm, d.asRef(), key);
     }
-    const d = instanceDict(vm, e) orelse return null;
-    return coll.dictGet(vm, d, key);
+    return instanceGet(vm, e, key);
 }
 
 /// The dict of the exception's slot attributes, made on first use.

@@ -204,6 +204,19 @@ fn check(vm: *Vm, d: u32, obj: Value) Err!void {
     });
 }
 
+/// The value cell that member `d` reads and writes in instances of `cls`, or null when the
+/// member keeps its value in a dict or does not apply to `cls`. Attribute caches keyed by
+/// `cls` read the cell without the member's checks.
+pub fn cellIndex(vm: *const Vm, d: u32, cls: u32) ?u32 {
+    assert(isMember(vm, .ref(d)));
+    const owner = vm.heap.field(d, M.objclass).*;
+    if (!owner.isRef() or !object.isSubclass(vm, cls, owner.asRef())) return null;
+    const index: u32 = @intCast(vm.heap.field(d, M.index).asSmall());
+    if (index == 0 or index > slotCount(vm, cls)) return null;
+    assert(index < object.inlineBase(vm, cls));
+    return index;
+}
+
 /// The dict that holds the slot values of an object of a layout without slot cells. Creates
 /// it when `create` is set, and returns null when it does not exist yet.
 fn hiddenDict(vm: *Vm, obj: u32, create: bool) Err!?u32 {

@@ -754,6 +754,45 @@ test "py: set operators compare keys through their __eq__" {
     , 0, "2 1 1 1 2\nTrue True False 1\n", "");
 }
 
+test "py: inline attributes keep their order when an instance takes a dict" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Instances leave their inline values through a delete, a key out of the shared order and
+    // a write through `__dict__` before a class change. One keeps an attribute inline that
+    // shadows the method its site cached for the class. Reads, stores and methods follow
+    // each, as CPython 3.14 printed.
+    try expectPython(box.py,
+        \\class P:
+        \\    def __init__(s, x, y, m=None):
+        \\        s.x = x; s.y = y
+        \\        if m: s.m = m
+        \\    def m(s): return 'm'
+        \\class Q(P):
+        \\    def m(s): return 'q' + super().m()
+        \\for i in range(5):
+        \\    p = Q(i, -i) if i in (0, 4) else P(i, -i, (lambda: 'own') if i == 2 else None)
+        \\    if i == 1: del p.x; p.x = 9
+        \\    if i == 3: p.z = 1
+        \\    if i == 4: p.__dict__['z'] = 0; p.__class__ = P
+        \\    print(p.m(), p.x, p.y, list(vars(p)))
+        \\class S:
+        \\    __slots__ = ('a',)
+        \\s = S()
+        \\for i in range(2):
+        \\    try: print(s.a)
+        \\    except AttributeError as e: print(e); s.a = i
+    , 0,
+        \\qm 0 0 ['x', 'y']
+        \\m 9 -1 ['y', 'x']
+        \\own 2 -2 ['x', 'y', 'm']
+        \\m 3 -3 ['x', 'y', 'z']
+        \\m 4 -4 ['x', 'y', 'z']
+        \\'S' object has no attribute 'a'
+        \\0
+        \\
+    , "");
+}
+
 test "py: close ends a run between slices" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();

@@ -265,7 +265,12 @@ pub const K = struct {
     pub const module = 6;
     /// A list of weak cells of the classes that name this one as a base, or None.
     pub const subclasses = 7;
-    pub const count = 8;
+    /// The shared keys of instances that keep attributes inline: a list of interned names
+    /// that only grows, or None before the first. Key `i` names inline value `i`.
+    pub const keys = 8;
+    /// The inline values a new instance reserves, or None before the first instance.
+    pub const inline_cap = 9;
+    pub const count = 10;
 };
 
 /// Class layout bits above the kind byte.
@@ -530,9 +535,9 @@ pub const in_builtins = std.math.maxInt(u32);
 
 pub const attr_site_len = 512;
 
-/// Where a `load_attr` instruction last found an instance attribute: the object's class and
-/// the entry's position in its instance dict. Instances of one class that set their
-/// attributes in the same order share positions, so one entry serves them all.
+/// Where a `load_attr` or `store_attr` instruction last found an instance attribute: the
+/// object's class and the attribute's place, as `object.Plain` describes it. Instances of
+/// one class share places, so one entry serves them all.
 pub const AttrSite = struct {
     epoch: u64 = 0,
     code: u32 = 0,
@@ -540,12 +545,14 @@ pub const AttrSite = struct {
     key: Value = .empty,
     cls: u32 = 0,
     at: u32 = 0,
+    base: u32 = 0,
+    where: object.Where = .dict,
 };
 
 pub const method_site_len = 256;
 
 /// Where a `load_method` instruction last found its attribute: an entry of a module's dict,
-/// or a method of an instance's class that the instance's dict did not shadow. An entry
+/// or a method of an instance's class that the instance's inline attributes did not shadow. An entry
 /// holds while its epoch equals `attr_epoch`, which class dict changes and collections
 /// advance, so its offsets name the same cells.
 pub const MethodSite = struct {
@@ -555,7 +562,8 @@ pub const MethodSite = struct {
     key: Value = .empty,
     /// The module's dict, or the instance's class.
     owner: u32 = 0,
-    /// For a module: the dict's entries array and the entry's position in it.
+    /// For a module: the dict's entries array and the entry's position in it. For a class:
+    /// how many inline attributes leave the method unshadowed.
     entries: u32 = 0,
     at: u32 = 0,
     /// For a class: the method, or `empty` for a module's entry.
@@ -2233,27 +2241,34 @@ pub const Vm = struct {
     }
 
     /// The instance attribute a `load_attr` at `pc` read before, when the object has the same
-    /// class, no class dict changed, and its dict holds the same key at the same position.
+    /// class, no class dict changed, and the attribute is still in the same place: an inline
+    /// value below the instance's count, a set slot cell, or the same dict entry.
     fn cachedAttr(vm: *Vm, obj: Value, c: u32, pc: u32) ?Value {
         const e = vm.attrSite(c, pc);
         if (e.epoch != vm.attr_epoch or e.code != c or e.pc != pc) return null;
-        const entries = vm.instanceEntries(obj, e.cls) orelse return null;
-        if (e.at * 3 + 2 >= entries.len) return null;
-        if (entries[e.at * 3 + 1] != e.key) return null;
-        return entries[e.at * 3 + 2];
-    }
-
-    /// The entries of the instance dict of `obj` when it is an instance of class `cls`.
-    inline fn instanceEntries(vm: *Vm, obj: Value, cls: u32) ?[]Value {
         if (!obj.isRef()) return null;
         const off = obj.asRef();
         const hd = vm.cellHeader(off);
-        if (hd.kind != .instance or hd.cls != cls) return null;
-        const d = vm.cellValues(off)[0];
-        if (!d.isRef() or vm.cellHeader(d.asRef()).kind != .dict) return null;
-        const ev = vm.cellValues(d.asRef())[coll.D.entries];
-        if (ev == .none) return &.{};
-        return vm.cellValues(ev.asRef());
+        if (hd.kind != .instance or hd.cls != e.cls) return null;
+        const all = vm.cellValues(off);
+        switch (e.where) {
+            .values => {
+                if (!all[0].isSmall() or e.at >= all[0].asSmall()) return null;
+                return all[e.base + e.at];
+            },
+            .slot => {
+                if (e.at >= all.len or all[e.at] == .empty) return null;
+                return all[e.at];
+            },
+            .dict => {
+                const d = all[0];
+                if (!d.isRef() or vm.heap.kind(d.asRef()) != .dict) return null;
+                const entries = coll.entries(vm, d.asRef());
+                if (e.at * 3 + 2 >= entries.len) return null;
+                if (entries[e.at * 3 + 1] != e.key) return null;
+                return entries[e.at * 3 + 2];
+            },
+        }
     }
 
     /// Record where `obj.key` lives for the `load_attr` at `pc`, when the instance dict
@@ -2262,18 +2277,49 @@ pub const Vm = struct {
         const epoch = vm.attr_epoch;
         const plain = try object.plainInstanceAttr(vm, obj, key) orelse return;
         if (vm.attr_epoch != epoch) return;
-        vm.attrSite(c, pc).* = .{ .epoch = epoch, .code = c, .pc = pc, .key = key, .cls = plain.cls, .at = plain.at };
+        vm.attrSite(c, pc).* = .{
+            .epoch = epoch,
+            .code = c,
+            .pc = pc,
+            .key = key,
+            .cls = plain.cls,
+            .at = plain.at,
+            .base = plain.base,
+            .where = plain.where,
+        };
     }
 
     /// The value slot of the instance attribute a `store_attr` at `pc` wrote before, when the
-    /// object has the same class, no class dict changed, and its dict holds the same key there.
+    /// object has the same class, no class dict changed, and the attribute is in the same
+    /// place. An inline instance that holds exactly the keys before the site's key and has
+    /// room appends it, as the slow path would, since the class's shared keys only grow.
     fn cachedStore(vm: *Vm, obj: Value, c: u32, pc: u32) ?*Value {
         const e = vm.attrSite(c, pc);
         if (e.epoch != vm.attr_epoch or e.code != c or e.pc != pc) return null;
-        const entries = vm.instanceEntries(obj, e.cls) orelse return null;
-        if (e.at * 3 + 2 >= entries.len) return null;
-        if (entries[e.at * 3 + 1] != e.key) return null;
-        return &entries[e.at * 3 + 2];
+        if (!obj.isRef()) return null;
+        const off = obj.asRef();
+        const hd = vm.cellHeader(off);
+        if (hd.kind != .instance or hd.cls != e.cls) return null;
+        const all = vm.cellValues(off);
+        switch (e.where) {
+            .values => {
+                if (!all[0].isSmall()) return null;
+                const n: u64 = @intCast(all[0].asSmall());
+                if (e.at < n) return &all[e.base + e.at];
+                if (e.at != n or e.base + e.at >= all.len) return null;
+                all[0] = Value.small(n + 1).?;
+                return &all[e.base + e.at];
+            },
+            .slot => return if (e.at < all.len) &all[e.at] else null,
+            .dict => {
+                const d = all[0];
+                if (!d.isRef() or vm.heap.kind(d.asRef()) != .dict) return null;
+                const entries = coll.entries(vm, d.asRef());
+                if (e.at * 3 + 2 >= entries.len) return null;
+                if (entries[e.at * 3 + 1] != e.key) return null;
+                return &entries[e.at * 3 + 2];
+            },
+        }
     }
 
     /// Record the entry a `store_attr` at `pc` wrote. A site whose entry is live but missed,
@@ -2285,7 +2331,43 @@ pub const Vm = struct {
         if (e.epoch == epoch and e.code == c and e.pc == pc) return;
         const plain = try object.plainInstanceStore(vm, obj, key) orelse return;
         if (vm.attr_epoch != epoch) return;
-        vm.attrSite(c, pc).* = .{ .epoch = epoch, .code = c, .pc = pc, .key = key, .cls = plain.cls, .at = plain.at };
+        vm.attrSite(c, pc).* = .{
+            .epoch = epoch,
+            .code = c,
+            .pc = pc,
+            .key = key,
+            .cls = plain.cls,
+            .at = plain.at,
+            .base = plain.base,
+            .where = plain.where,
+        };
+    }
+
+    /// Record the method a `load_method` at `pc` found, with the inline attribute count below
+    /// which the receiver's class leaves it unshadowed: the key's place among the shared keys,
+    /// or their count when the key is not one of them. Only instances leave a site, and a
+    /// lookup that ran Python leaves none, which `epoch` from before it detects.
+    fn rememberMethod(vm: *Vm, receiver: Value, key: Value, method: Value, site: Site, epoch: u64) void {
+        if (!receiver.isRef() or vm.cellHeader(refOf(receiver)).kind != .instance) return;
+        const cls = vm.cellHeader(refOf(receiver)).cls;
+        const keys = object.sharedKeys(vm, cls);
+        var unshadowed: u32 = @intCast(keys.len);
+        for (keys, 0..) |k, i| if (k == key) {
+            unshadowed = @intCast(i);
+        };
+        if (!text.isExactStr(vm, key)) return;
+        if (vm.cellHeader(refOf(key)).flags & heap_mod.interned == 0) return;
+        if (vm.attr_epoch != epoch) return;
+        assert(unshadowed <= keys.len);
+        vm.methodSite(site.code, site.pc).* = .{
+            .epoch = epoch,
+            .code = site.code,
+            .pc = site.pc,
+            .key = key,
+            .owner = cls,
+            .at = unshadowed,
+            .method = method,
+        };
     }
 
     fn loadGlobal(vm: *Vm, frame: u32, key: Value, site: Site) Err!void {
@@ -2370,12 +2452,20 @@ pub const Vm = struct {
     fn loadMethod(vm: *Vm, key: Value, site: Site) Err!void {
         const next = site.next;
         const receiver = vm.peek(1);
+        const epoch = vm.attr_epoch;
         if (try object.lookupMethod(vm, receiver, key)) |method| {
-            if (receiver.isRef() and vm.cellHeader(refOf(receiver)).kind == .instance) {
-                vm.methodSite(site.code, site.pc).* = .{ .epoch = vm.attr_epoch, .code = site.code, .pc = site.pc, .key = key, .owner = vm.cellHeader(refOf(receiver)).cls, .method = method };
-            }
+            vm.rememberMethod(receiver, key, method, site, epoch);
             vm.commit(1, &.{ method, receiver }, next);
             return;
+        }
+        // A method through `super` passes its receiver without a bound method, and charges
+        // the unit of fuel `object.getAttr` would.
+        if (receiver.isRef() and vm.heap.kind(receiver.asRef()) == .super) {
+            if (try object.superMethod(vm, receiver, key)) |pair| {
+                try vm.charge(1);
+                vm.commit(1, &pair, next);
+                return;
+            }
         }
         const outcome = object.getAttr(vm, receiver, key) catch |err| switch (err) {
             error.TailCall => try vm.prepareTail(),
@@ -2433,10 +2523,10 @@ pub const Vm = struct {
             return 2;
         }
         if (hd.kind != .instance or hd.cls != e.owner) return 0;
-        const d = rv[0];
-        if (d.isRef() and vm.cellHeader(refOf(d)).kind == .dict) {
-            if (coll.dictGet(vm, refOf(d), e.key) catch return 0) |_| return 0;
-        }
+        // An inline instance with no more attributes than the site allows cannot shadow the
+        // method. An instance whose attributes moved to a dict takes the slow path.
+        const count = rv[0];
+        if (count != .empty and !(count.isSmall() and count.asSmall() <= e.at)) return 0;
         r.vals[r.s - 1] = e.method;
         r.vals[r.s] = recv;
         r.s += 1;
