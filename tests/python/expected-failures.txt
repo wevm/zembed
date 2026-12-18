@@ -16,7 +16,7 @@ basics/class_setname_hazard.py	status 1, want 0: KeyError: 'desc_sib'
 basics/class_setname_hazard_rand.py	stdout differs at line 1
 basics/class_super.py	stdout differs at line 3
 basics/fun_code_colines.py	stdout differs at line 3
-basics/fun_code_lnotab.py	status 1, want 0: ModuleNotFoundError: No module named 'unittest'
+basics/fun_code_lnotab.py	status 1, want 0: FAILED (errors=1, skipped=1)
 basics/fun_error.py	stdout differs at line 7
 basics/gen_yield_from_close.py	stdout differs at line 7
 basics/gen_yield_from_throw.py	status 1, want 0: ValueError
