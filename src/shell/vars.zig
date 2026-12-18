@@ -165,6 +165,20 @@ pub const Store = struct {
     /// Replaces the value of `v` with a copy of `text`, keeping its attributes.
     pub fn setScalar(self: *Store, v: *Var, text: Bytes) Error!void {
         assert(text.len <= max_len);
+        // A value that fits the old buffer's size class reuses it, unless the new text lies
+        // in that buffer, whose tail a shrink may overwrite.
+        if (v.value == .scalar and text.len > 0) {
+            const old = v.value.scalar;
+            const start = @intFromPtr(text.ptr);
+            const base = @intFromPtr(old.ptr);
+            const apart = start + text.len <= base or start >= base + old.len;
+            if (old.len > 0 and apart and self.gpa.resize(old, text.len)) {
+                v.value.scalar = old.ptr[0..text.len];
+                @memcpy(v.value.scalar, text);
+                v.attrs.unset = false;
+                return;
+            }
+        }
         const copy = try self.gpa.dupe(u8, text);
         self.freeValue(&v.value);
         v.value = .{ .scalar = copy };
