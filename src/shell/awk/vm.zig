@@ -540,6 +540,7 @@ pub const Vm = struct {
                 const i = try vm.fieldIndex(try vm.popVal());
                 try vm.push(.{ .ref = .{ .field = i } });
             },
+            .field_num => try vm.push(.{ .ref = .{ .field = inst.a } }),
             .join => try vm.pushVal(Value.str(try vm.joinSubs(inst.b))),
             // A statement that only names an array element creates it.
             .pop => _ = try vm.deref(vm.pop()),

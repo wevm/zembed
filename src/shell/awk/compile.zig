@@ -82,6 +82,9 @@ pub const Compiler = struct {
     toks: []const lex.Token,
     i: u32 = 0,
     out: std.ArrayList(code.Inst) = .empty,
+    /// The last position `here` returned, which a jump may target, so `emit` folds no
+    /// instruction there into the one before it.
+    anchor: u32 = 0,
     nums: std.ArrayList(f64) = .empty,
     strs: std.ArrayList(Bytes) = .empty,
     regexes: std.ArrayList(Bytes) = .empty,
@@ -141,15 +144,25 @@ pub const Compiler = struct {
     fn emit(c: *Compiler, op: Op, a: u32, b: u32) Error!u32 {
         assert(c.i <= c.toks.len);
         const at: u32 = @intCast(c.out.items.len);
+        // A field named by a whole number reads in one step instead of a push and a pop.
+        if (op == .ref_field and at > 0 and c.anchor != at) {
+            const last = &c.out.items[at - 1];
+            const n = if (last.op == .push_num) c.nums.items[last.a] else -1;
+            if (n >= 0 and n <= 1 << 20 and n == @trunc(n)) {
+                last.* = .{ .op = .field_num, .a = @intFromFloat(n), .b = 0 };
+                return at - 1;
+            }
+        }
         try c.out.append(c.a, .{ .op = op, .a = a, .b = b });
         assert(c.out.items.len == at + 1);
         return at;
     }
 
-    fn here(c: *const Compiler) u32 {
+    fn here(c: *Compiler) u32 {
         assert(c.i <= c.toks.len);
         assert(c.toks.len > 0);
-        return @intCast(c.out.items.len);
+        c.anchor = @intCast(c.out.items.len);
+        return c.anchor;
     }
 
     fn patch(c: *Compiler, at: u32, target: u32) void {

@@ -18,6 +18,7 @@ const interp = @import("interp.zig");
 const printer = @import("print.zig");
 const expand = @import("expand.zig");
 const syntax = @import("syntax.zig");
+const name_map = @import("names.zig");
 const files = @import("files");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
@@ -498,7 +499,7 @@ fn readable(k: *Kernel, self: *Proc, pipe: *Pipe) bool {
 }
 
 /// The commands that read standard input, which wait for a pipe's writers.
-const readers = std.StaticStringMap(void).initComptime(.{
+const readers = name_map.Map(void, .{
     .{"read"},    .{"mapfile"},   .{"readarray"}, .{"cat"},       .{"head"},  .{"tail"},
     .{"wc"},      .{"sort"},      .{"uniq"},      .{"grep"},      .{"egrep"}, .{"fgrep"},
     .{"sed"},     .{"awk"},       .{"tr"},        .{"cut"},       .{"tee"},   .{"xargs"},

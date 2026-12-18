@@ -71,8 +71,18 @@ pub fn toStr(a: Allocator, v: Value, fmt: Bytes) Allocator.Error!Bytes {
     };
 }
 
+/// The decimal names of the whole numbers below `index_names.len`, which keys and output
+/// use without formatting or a copy.
+pub const index_names = blk: {
+    @setEvalBranchQuota(200_000);
+    var names: [256][]const u8 = undefined;
+    for (&names, 0..) |*name, k| name.* = std.fmt.comptimePrint("{d}", .{k});
+    break :blk names;
+};
+
 pub fn numStr(a: Allocator, n: f64, fmt: Bytes) Allocator.Error!Bytes {
     assert(fmt.len <= max_len);
+    if (n >= 0 and n < index_names.len and n == @trunc(n)) return index_names[@intFromFloat(n)];
     if (std.math.isNan(n)) return if (std.math.signbit(n)) "-nan" else "+nan";
     if (std.math.isInf(n)) return if (n < 0) "-inf" else "+inf";
     if (n == @trunc(n)) {

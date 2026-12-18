@@ -19,6 +19,8 @@ pub const Op = enum(u8) {
     elem_global,
     elem_local,
     ref_field,
+    /// Pushes a reference to field `a`, a whole number the program names.
+    field_num,
     join,
     pop,
     assign,

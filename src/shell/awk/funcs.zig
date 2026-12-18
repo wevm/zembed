@@ -158,14 +158,8 @@ fn splitFn(vm: *Vm, args: []const Item) Error!Value {
     return num(@floatFromInt(parts.items.len));
 }
 
-/// The decimal names of the indexes below `index_names.len`, which `split` stores as keys
-/// without a copy.
-const index_names = blk: {
-    @setEvalBranchQuota(200_000);
-    var names: [256][]const u8 = undefined;
-    for (&names, 0..) |*name, k| name.* = std.fmt.comptimePrint("{d}", .{k});
-    break :blk names;
-};
+/// The keys `split` stores without a copy.
+const index_names = value.index_names;
 
 /// Sets `arr` to `parts` under the keys 1 to n. An array that holds only an earlier split's
 /// keys, in order, keeps its entries and overwrites their values, so a split per record
