@@ -5039,8 +5039,8 @@ pub const Sandbox = struct {
         /// Run `source` to its end as `sh -c` runs it. A failed command, an unknown one and
         /// a denied path end with bash's message and status, as bash 5.3 reports them.
         /// A read of an unloaded file of a lazy mount waits until its answers land, and the
-        /// run continues without repeating a file operation. Otherwise it holds the owner's
-        /// lock for the whole script.
+        /// run continues without repeating a file operation. Otherwise the owner's lock is
+        /// released between slices of steps, so `close` ends a long run with `error.Closed`.
         pub fn exec(self: Shell, source: []const u8) ScriptError!Result {
             if (try self.start(source)) |started| {
                 var cell = started;
@@ -5053,6 +5053,14 @@ pub const Sandbox = struct {
         /// Run `source` at once with no journal, as `exec` does when `start` returns null. A
         /// read of an unloaded lazy file fails with an I/O error.
         pub fn run(self: Shell, source: []const u8) ScriptError!Result {
+            var stepping = try self.begin(source);
+            defer stepping.deinit();
+            return stepping.finish();
+        }
+
+        /// A run of `source` as `run` runs it, which the caller steps one slice at a time.
+        /// The caller owns it.
+        pub fn begin(self: Shell, source: []const u8) Admission!Stepping {
             const b = self.link.branch();
             const owner = b.shared;
             owner.mutex.lockUncancelable(owner.io);
@@ -5064,20 +5072,72 @@ pub const Sandbox = struct {
             assert(owner.stored == null);
             const files = p.files and owner.tree != null;
             const limits = p.grants.limits;
-            var execution = try shell.process(owner.allocator, .{
+            const running = try shell.Running.create(owner.allocator, .{
                 .argv = &.{ "-c", source },
                 .tree = if (files) &owner.tree.? else null,
                 .access = p.access,
                 .fuel = limits.fuel,
                 .memory = limits.memory_bytes,
             });
-            defer execution.deinit();
-            assert(execution.stdout.len <= execution.storage.bytes.len);
-            return ownStreams(owner.allocator, .{
-                .status = execution.exit_code,
-                .stdout = execution.stdout,
-                .stderr = execution.stderr,
-            });
+            return .{ .link = self.link, .run = .{ .sh = running } };
+        }
+    };
+
+    /// A shell or Python run with no journal, which runs one slice per `step`. Each slice
+    /// holds the owner's lock, and a close or revocation between slices ends the run with
+    /// `error.Closed`, so a guest that never ends never holds the host.
+    pub const Stepping = struct {
+        link: Link,
+        run: union(enum) {
+            sh: *shell.Running,
+            py: if (sdk_python.available) *sdk_python.Running else void,
+        },
+
+        /// Steps of every shell process in one slice, about 4 ms of `while :; do :; done`.
+        const shell_steps: u64 = 1 << 16;
+
+        /// Runs one slice. Returns the result at the end, or null when the slice ran out.
+        /// The caller owns the result.
+        pub fn step(self: *Stepping) Admission!?Shell.Result {
+            const b = self.link.branch();
+            const owner = b.shared;
+            owner.mutex.lockUncancelable(owner.io);
+            defer owner.mutex.unlock(owner.io);
+            if (!self.link.valid()) return error.Closed;
+            if (b.policy.?.closedLocked()) return error.Closed;
+            switch (self.run) {
+                .sh => |running| {
+                    if (!running.advance(shell_steps)) return null;
+                    var execution = try running.finish();
+                    defer execution.deinit();
+                    assert(execution.stdout.len <= execution.storage.bytes.len);
+                    return try ownStreams(owner.allocator, .{
+                        .status = execution.exit_code,
+                        .stdout = execution.stdout,
+                        .stderr = execution.stderr,
+                    });
+                },
+                .py => |running| if (comptime sdk_python.available) {
+                    if (!running.advance()) return null;
+                    return try running.finish();
+                } else unreachable,
+            }
+        }
+
+        /// Steps to the end, releasing the owner's lock between slices.
+        pub fn finish(self: *Stepping) Admission!Shell.Result {
+            while (true) {
+                if (try self.step()) |execution| return execution;
+            }
+        }
+
+        /// Frees the run, ended or not.
+        pub fn deinit(self: *Stepping) void {
+            switch (self.run) {
+                .sh => |running| running.destroy(),
+                .py => |running| if (comptime sdk_python.available) running.destroy(),
+            }
+            self.* = undefined;
         }
     };
 
@@ -5161,6 +5221,17 @@ pub const Sandbox = struct {
 
         /// Run `source` at once with no journal, as `Shell.run` describes.
         pub fn run(self: Python, source: []const u8, options: Input) Admission!Result {
+            var stepping = try self.begin(source, options);
+            defer stepping.deinit();
+            return stepping.finish();
+        }
+
+        /// A run of `source` as `run` runs it, which the caller steps one slice at a time.
+        /// More than `sdk_python.max_argv` arguments refuse with `error.Unsupported`. The
+        /// caller owns it.
+        pub fn begin(self: Python, source: []const u8, options: Input) Admission!Stepping {
+            if (options.argv.len > sdk_python.max_argv) return error.Unsupported;
+            if (comptime !sdk_python.available) return error.Unsupported;
             const b = self.link.branch();
             const owner = b.shared;
             owner.mutex.lockUncancelable(owner.io);
@@ -5169,52 +5240,21 @@ pub const Sandbox = struct {
             const p = b.policy.?;
             if (p.closedLocked()) return error.Closed;
             if (!contains(p.grants.languages, "py")) return error.Denied;
-            return runPython(self.link, source, options);
-        }
-
-        /// Runs with the owner's lock held, and releases it only between slices. More than
-        /// `sdk_python.max_argv` arguments refuse with `error.Unsupported`.
-        fn runPython(link: Link, source: []const u8, options: Input) Admission!Result {
-            if (options.argv.len > sdk_python.max_argv) return error.Unsupported;
-            if (comptime !sdk_python.available) {
-                return error.Unsupported;
-            } else {
-                const b = link.branch();
-                const owner = b.shared;
-                const p = b.policy.?;
-                assert(owner.stored == null);
-                const Gate = struct {
-                    link: Link,
-
-                    fn between(context: *anyopaque) bool {
-                        const gate: *@This() = @ptrCast(@alignCast(context));
-                        const shared = gate.link.branch().shared;
-                        shared.mutex.unlock(shared.io);
-                        shared.mutex.lockUncancelable(shared.io);
-                        if (!gate.link.valid()) return false;
-                        return !gate.link.branch().policy.?.closedLocked();
-                    }
-                };
-                var gate: Gate = .{ .link = link };
-                const limits = p.grants.limits;
-                const files = p.files and owner.tree != null;
-                return sdk_python.run(owner.allocator, .{
-                    .source = source,
-                    .tree = if (files) &owner.tree.? else null,
-                    .access = p.access,
-                    .fuel = limits.fuel,
-                    .memory = limits.memory_bytes,
-                    .stdin = options.stdin,
-                    .argv = options.argv,
-                    .time = owner.fileTime(),
-                    .between = .{ .context = &gate, .call = Gate.between },
-                    .host = .{ .context = owner, .clock = Shared.pythonClock, .entropy = Shared.pythonEntropy },
-                }) catch |err| switch (err) {
-                    error.OutOfMemory => error.OutOfMemory,
-                    error.Limit => error.Limit,
-                    error.Closed => error.Closed,
-                };
-            }
+            assert(owner.stored == null);
+            const limits = p.grants.limits;
+            const files = p.files and owner.tree != null;
+            const running = if (comptime !sdk_python.available) unreachable else try sdk_python.Running.create(owner.allocator, .{
+                .source = source,
+                .tree = if (files) &owner.tree.? else null,
+                .access = p.access,
+                .fuel = limits.fuel,
+                .memory = limits.memory_bytes,
+                .stdin = options.stdin,
+                .argv = options.argv,
+                .time = owner.fileTime(),
+                .host = .{ .context = owner, .clock = Shared.pythonClock, .entropy = Shared.pythonEntropy },
+            });
+            return .{ .link = self.link, .run = .{ .py = running } };
         }
     };
 
@@ -6428,17 +6468,11 @@ pub const Sandbox = struct {
                 error.OutOfMemory => error.OutOfMemory,
                 else => error.Unsupported,
             };
-            const owner = self.shared;
-            const link = self.policy.branch.?;
-            var result = result: {
-                owner.mutex.lockUncancelable(owner.io);
-                defer owner.mutex.unlock(owner.io);
-                if (!link.valid() or self.policy.closedLocked()) return error.Closed;
-                break :result try Sandbox.Python.runPython(link, request.source, .{
-                    .stdin = request.stdin,
-                    .argv = request.argv,
-                });
-            };
+            const python_view: Sandbox.Python = .{ .link = self.policy.branch.? };
+            var result = try python_view.run(request.source, .{
+                .stdin = request.stdin,
+                .argv = request.argv,
+            });
             defer result.deinit();
             return reply(gpa, result);
         }

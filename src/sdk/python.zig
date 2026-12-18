@@ -1,8 +1,8 @@
-//! Python on the sandbox's private volume. `run` builds a fresh machine in a heap the size of
-//! the view's memory limit, compiles the source as `__main__`, and runs it in slices of fuel.
-//! Every file operation goes through the volume with the view's access, so Python sees the
-//! files the host, JavaScript and the shell see, and a denied path fails as the volume
-//! denies it. Between slices the caller may stop the run, which ends it with `error.Closed`.
+//! Python on the sandbox's private volume. `Running` builds a fresh machine in a heap the size
+//! of the view's memory limit, compiles the source as `__main__`, and runs it in slices of
+//! fuel. Every file operation goes through the volume with the view's access, so Python sees
+//! the files the host, JavaScript and the shell see, and a denied path fails as the volume
+//! denies it. Between slices the caller may stop the run.
 const std = @import("std");
 const assert = std.debug.assert;
 const python = @import("python");
@@ -16,11 +16,11 @@ pub const available = !@hasDecl(python, "unavailable");
 pub const Clock = python.Clock;
 pub const Host = python.Host;
 
-pub const Error = error{ OutOfMemory, Limit, Closed };
+pub const Error = error{ OutOfMemory, Limit };
 
 /// The most arguments after `-c` a run takes, `max_python_argv` in src/abi/contract.zon.
 pub const max_argv = 15;
-/// Fuel between two calls of `Invocation.between`.
+/// Fuel in one slice of `Running.advance`.
 const slice_fuel: u64 = 1 << 20;
 /// The collector's mark stack, in offsets.
 const mark_slots: usize = 1 << 16;
@@ -40,16 +40,9 @@ pub const Invocation = struct {
     tools: if (available) @FieldType(python.Options, "tools") else void = if (available) null else {},
     /// The modification time each write stamps, in nanoseconds since the Unix epoch.
     time: i64 = 0,
-    /// Runs between slices and returns false to stop the run.
-    between: ?Between = null,
     /// The clocks and entropy `time`, `os.urandom` and `random` read, or none for a machine
     /// whose wall clock reads zero.
     host: ?Host = null,
-};
-
-pub const Between = struct {
-    context: *anyopaque,
-    call: *const fn (*anyopaque) bool,
 };
 
 /// A finished run. Both streams borrow from `bytes` until deinit.
@@ -67,66 +60,125 @@ pub const Execution = struct {
     }
 };
 
+/// Runs `invocation` to its end in one call.
 pub fn run(gpa: Allocator, invocation: Invocation) Error!Execution {
-    comptime assert(available);
-    assert(invocation.fuel > 0);
-    if (invocation.memory < min_heap) return error.Limit;
-    const heap_len: usize = @intCast(@min(invocation.memory, max_heap));
-    // A raw allocation reserves the heap without the safe modes' fill, so a run touches
-    // only the pages it uses.
-    const memory_ptr = gpa.rawAlloc(heap_len, .@"8", @returnAddress()) orelse return error.OutOfMemory;
-    const memory: []align(8) u8 = @alignCast(memory_ptr[0..heap_len]);
-    defer gpa.rawFree(memory, .@"8", @returnAddress());
-    // The mark stack too, which only a deep collection reaches into.
-    const marks_ptr = gpa.rawAlloc(mark_slots * 4, .of(u32), @returnAddress()) orelse
-        return error.OutOfMemory;
-    const marks: []u32 = @ptrCast(@alignCast(marks_ptr[0 .. mark_slots * 4]));
-    defer gpa.rawFree(std.mem.sliceAsBytes(marks), .of(u32), @returnAddress());
-    var bridge: Bridge = .{ .tree = invocation.tree, .access = invocation.access, .time = invocation.time };
-    var argv: [max_argv + 1][]const u8 = undefined;
-    argv[0] = "-c";
-    assert(invocation.argv.len <= max_argv);
-    const extra = invocation.argv.len;
-    @memcpy(argv[1 .. 1 + extra], invocation.argv[0..extra]);
-    var machine: python.Machine = undefined;
-    machine.init(.{
-        .memory = memory,
-        .marks = marks,
-        .gpa = gpa,
-        .fuel = invocation.fuel,
-        .files = if (invocation.tree != null) bridge.files() else null,
-        .tools = invocation.tools,
-        .stdin = invocation.stdin,
-        .cwd = invocation.access.cwd,
-        .argv = argv[0 .. 1 + extra],
-        .host = invocation.host,
-    }) catch |err| return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.PreludeFailed => error.Limit,
-    };
-    defer machine.deinit();
-    try machine.start(invocation.source, "<string>");
-    const result = while (true) {
-        switch (machine.run(slice_fuel)) {
-            .done => |r| break r,
-            .paused => if (invocation.between) |b| if (!b.call(b.context)) return error.Closed,
-        }
-    };
-    if (result.limited) |_| return error.Limit;
-    const out = machine.stdout();
-    const err = machine.stderr();
-    const bytes = try gpa.alloc(u8, @max(out.len + err.len, 1));
-    @memcpy(bytes[0..out.len], out);
-    @memcpy(bytes[out.len .. out.len + err.len], err);
-    assert(out.len + err.len <= bytes.len);
-    return .{
-        .exit_code = result.status,
-        .stdout = bytes[0..out.len],
-        .stderr = bytes[out.len .. out.len + err.len],
-        .bytes = bytes,
-        .allocator = gpa,
-    };
+    const running = try Running.create(gpa, invocation);
+    defer running.destroy();
+    while (!running.advance()) {}
+    return running.finish();
 }
+
+/// A run that the caller steps one slice of fuel at a time. The machine points into the
+/// value, so it lives on the heap.
+pub const Running = struct {
+    gpa: Allocator,
+    memory: []align(8) u8,
+    marks: []u32,
+    bridge: Bridge,
+    argv: [max_argv + 1][]const u8,
+    /// Copies of the source, input and arguments, which the machine reads after `create`.
+    copies: std.heap.ArenaAllocator,
+    machine: python.Machine,
+    result: ?python.Result = null,
+
+    /// Builds the machine and compiles the source, with no slice run. The run keeps no slice
+    /// of `invocation` except its tree, access, tools and host, which must outlive it.
+    pub fn create(gpa: Allocator, invocation: Invocation) Error!*Running {
+        comptime assert(available);
+        assert(invocation.fuel > 0);
+        assert(invocation.argv.len <= max_argv);
+        if (invocation.memory < min_heap) return error.Limit;
+        const heap_len: usize = @intCast(@min(invocation.memory, max_heap));
+        const self = try gpa.create(Running);
+        errdefer gpa.destroy(self);
+        // A raw allocation reserves the heap without the safe modes' fill, so a run touches
+        // only the pages it uses.
+        const memory_ptr = gpa.rawAlloc(heap_len, .@"8", @returnAddress()) orelse
+            return error.OutOfMemory;
+        const memory: []align(8) u8 = @alignCast(memory_ptr[0..heap_len]);
+        errdefer gpa.rawFree(memory, .@"8", @returnAddress());
+        // The mark stack too, which only a deep collection reaches into.
+        const marks_ptr = gpa.rawAlloc(mark_slots * 4, .of(u32), @returnAddress()) orelse
+            return error.OutOfMemory;
+        const marks: []u32 = @ptrCast(@alignCast(marks_ptr[0 .. mark_slots * 4]));
+        errdefer gpa.rawFree(std.mem.sliceAsBytes(marks), .of(u32), @returnAddress());
+        self.* = .{
+            .gpa = gpa,
+            .memory = memory,
+            .marks = marks,
+            .bridge = .{ .tree = invocation.tree, .access = invocation.access, .time = invocation.time },
+            .argv = undefined,
+            .copies = .init(gpa),
+            .machine = undefined,
+        };
+        errdefer self.copies.deinit();
+        const arena = self.copies.allocator();
+        self.argv[0] = "-c";
+        const extra = invocation.argv.len;
+        for (self.argv[1 .. 1 + extra], invocation.argv) |*copy, arg| {
+            copy.* = try arena.dupe(u8, arg);
+        }
+        self.machine.init(.{
+            .memory = memory,
+            .marks = marks,
+            .gpa = gpa,
+            .fuel = invocation.fuel,
+            .files = if (invocation.tree != null) self.bridge.files() else null,
+            .tools = invocation.tools,
+            .stdin = try arena.dupe(u8, invocation.stdin),
+            .cwd = invocation.access.cwd,
+            .argv = self.argv[0 .. 1 + extra],
+            .host = invocation.host,
+        }) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.PreludeFailed => error.Limit,
+        };
+        errdefer self.machine.deinit();
+        try self.machine.start(try arena.dupe(u8, invocation.source), "<string>");
+        return self;
+    }
+
+    /// Runs one slice of fuel. Returns true at the end of the run.
+    pub fn advance(self: *Running) bool {
+        if (self.result != null) return true;
+        switch (self.machine.run(slice_fuel)) {
+            .done => |r| self.result = r,
+            .paused => return false,
+        }
+        assert(self.result != null);
+        return true;
+    }
+
+    /// The execution of an ended run, which the caller owns.
+    pub fn finish(self: *Running) Error!Execution {
+        const result = self.result.?;
+        if (result.limited) |_| return error.Limit;
+        const gpa = self.gpa;
+        const out = self.machine.stdout();
+        const err = self.machine.stderr();
+        const bytes = try gpa.alloc(u8, @max(out.len + err.len, 1));
+        @memcpy(bytes[0..out.len], out);
+        @memcpy(bytes[out.len .. out.len + err.len], err);
+        assert(out.len + err.len <= bytes.len);
+        return .{
+            .exit_code = result.status,
+            .stdout = bytes[0..out.len],
+            .stderr = bytes[out.len .. out.len + err.len],
+            .bytes = bytes,
+            .allocator = gpa,
+        };
+    }
+
+    /// Frees the run, ended or not.
+    pub fn destroy(self: *Running) void {
+        const gpa = self.gpa;
+        self.machine.deinit();
+        self.copies.deinit();
+        gpa.rawFree(std.mem.sliceAsBytes(self.marks), .of(u32), @returnAddress());
+        gpa.rawFree(self.memory, .@"8", @returnAddress());
+        gpa.destroy(self);
+    }
+};
 
 /// The machine's `Files` over the volume, with one view's access.
 const Bridge = struct {

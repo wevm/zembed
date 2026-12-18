@@ -339,7 +339,9 @@ const api =
     \\int32_t zembed_sandbox_net(zembed_sandbox *sandbox, zembed_str action, zembed_str input, zembed_buf *out);
     \\int32_t zembed_sandbox_fs_bytes(zembed_sandbox *view, zembed_str action, zembed_str input, zembed_str data, zembed_buf *out);
     \\// Runs a shell script as `sh -c`, in a job that zembed_job_step drives. A read of an
-    \\// unloaded lazy file reports a "load" work item. The result is {exitCode, stderr, stdout}.
+    \\// unloaded lazy file reports a "load" work item. Without a lazy mount each step runs one
+    \\// slice and reports "slice", and a close between steps ends the job with Closed. The
+    \\// result is {exitCode, stderr, stdout}.
     \\int32_t zembed_sandbox_sh(zembed_sandbox *view, zembed_str source, zembed_job **out);
     \\// Runs Python as `python -c`, as zembed_sandbox_sh runs a script. `options` is JSON
     \\// {"stdin", "argv"}, both optional, or empty.

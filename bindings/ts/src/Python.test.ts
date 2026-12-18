@@ -83,6 +83,21 @@ describe('exec', () => {
     expect(await code(narrow.py.exec('print(1)'))).toBe('closed')
   })
 
+  test('lets timers run between slices and stops at close', async () => {
+    const box = await Sandbox.create({ tools: [python()] })
+    // The fuel lasts seconds, so a run that held the host fires no timer before its end.
+    const busy = box.scope({ limits: { fuel: 200_000_000 } })
+    let ticks = 0
+    const ticker = setInterval(() => {
+      ticks += 1
+      if (ticks === 3) void box.close()
+    }, 1)
+    const failure = await busy.py.exec('while True: pass').catch((error: unknown) => error)
+    clearInterval(ticker)
+    expect(failure).toMatchObject({ code: 'closed' })
+    expect(ticks).toBeGreaterThanOrEqual(3)
+  })
+
   test('serves guests through tools.py.exec', async () => {
     await using box = await Sandbox.create({
       files: { '/work/prices.csv': 'apple,3\npear,5\n' },

@@ -166,7 +166,7 @@ const Session = struct { box: *Box, session: sdk.Session };
 const Job = struct {
     box: *Box,
     arena: Arena,
-    kind: union(enum) { steps: *sdk.Steps, cell: sdk.Cell, turn: sdk.Turn, invoke: Invoke, finished },
+    kind: union(enum) { steps: *sdk.Steps, cell: sdk.Cell, turn: sdk.Turn, invoke: Invoke, script: Sandbox.Stepping },
     /// A shell or Python run, whose result is the cell's value.
     exec: bool = false,
     events: Io.Writer.Allocating,
@@ -179,7 +179,7 @@ const Job = struct {
 
     fn cell(job: *Job) sdk.Error!*sdk.Cell {
         return switch (job.kind) {
-            .steps, .invoke, .finished => error.NotPaused,
+            .steps, .invoke, .script => error.NotPaused,
             .cell => |*c| c,
             .turn => |t| t.cell(),
         };
@@ -536,6 +536,8 @@ export fn zembed_sandbox_fs_bytes(handle: *Handle, action: Str, input: Str, data
 
 /// A job the host drives with `zembed_job_step`. Its result is `{exitCode, stderr, stdout}`.
 /// A read of an unloaded lazy file reports a `load`, and the run continues once it settles.
+/// With no lazy mount each step runs one slice and reports `slice` until the end, and a
+/// close between steps ends the job with `Closed`.
 export fn zembed_sandbox_sh(handle: *Handle, source: Str, out: *?*Job) i32 {
     out.* = null;
     const job = newJob(handle.box) catch return comptime index("OutOfMemory");
@@ -547,15 +549,10 @@ export fn zembed_sandbox_sh(handle: *Handle, source: Str, out: *?*Job) i32 {
         job.kind = .{ .cell = cell };
         job.exec = true;
     } else {
-        var result = handle.shell().run(source.slice()) catch |err| {
+        job.kind = .{ .script = handle.shell().begin(source.slice()) catch |err| {
             dropJob(job);
             return status(err);
-        };
-        defer result.deinit();
-        finish(job, result) catch |err| {
-            dropJob(job);
-            return status(err);
-        };
+        } };
     }
     out.* = job;
     return 0;
@@ -585,24 +582,13 @@ export fn zembed_sandbox_py(handle: *Handle, source: Str, options: Str, out: *?*
         job.kind = .{ .cell = cell };
         job.exec = true;
     } else {
-        var result = handle.python().run(source.slice(), input) catch |err| {
+        job.kind = .{ .script = handle.python().begin(source.slice(), input) catch |err| {
             dropJob(job);
             return status(err);
-        };
-        defer result.deinit();
-        finish(job, result) catch |err| {
-            dropJob(job);
-            return status(err);
-        };
+        } };
     }
     out.* = job;
     return 0;
-}
-
-// A run that finished at once keeps its result for the first step.
-fn finish(job: *Job, result: Sandbox.Shell.Result) error{OutOfMemory}!void {
-    job.kind = .finished;
-    job.result = try streamsJson(job, result.exit_code, result.stdout, result.stderr);
 }
 
 fn streamsJson(job: *Job, code: u8, stdout: []const u8, stderr: []const u8) error{OutOfMemory}![]const u8 {
@@ -846,7 +832,7 @@ export fn zembed_job_release(job: *Job) void {
         .steps => |steps| steps.deinit(),
         .cell => |*cell| cell.deinit(),
         .turn => |*turn| turn.deinit(),
-        .finished => {},
+        .script => |*script| script.deinit(),
     }
     dropJob(job);
 }
@@ -887,9 +873,20 @@ fn writeDone(out: *Io.Writer, result: []const u8) !void {
     try out.print("{{\"progress\":\"done\",\"work\":[],\"events\":[],\"result\":{s}}}", .{result});
 }
 
+// A script with no journal runs one slice per step, so the host keeps control between them.
+fn stepScript(job: *Job, out: *Io.Writer) !void {
+    if (job.result) |result| return writeDone(out, result);
+    var execution = try job.kind.script.step() orelse
+        return out.writeAll("{\"progress\":\"slice\",\"work\":[],\"events\":[]}");
+    defer execution.deinit();
+    job.result = try streamsJson(job, execution.exit_code, execution.stdout, execution.stderr);
+    return writeDone(out, job.result.?);
+}
+
 fn step(job: *Job, out: *Io.Writer) !void {
     job.idle = false;
     if (job.kind == .invoke) return stepInvoke(job, out);
+    if (job.kind == .script) return stepScript(job, out);
     if (job.result) |result| return writeDone(out, result);
     const progress, const work = switch (job.kind) {
         .steps => |steps| .{ try steps.step(), steps.work() },
@@ -1027,7 +1024,7 @@ export fn zembed_job_snapshot(job: *Job, out: *Buf) i32 {
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
     const cell: *sdk.Cell = switch (job.kind) {
-        .steps, .invoke, .finished => return comptime index("NotPaused"),
+        .steps, .invoke, .script => return comptime index("NotPaused"),
         .cell => |*cell| cell,
         .turn => |turn| turn.cell() catch return comptime index("SessionUnavailable"),
     };

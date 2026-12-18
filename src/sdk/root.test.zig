@@ -1312,6 +1312,27 @@ test "py: close ends a run between slices" {
     try expectError(error.Closed, box.py.exec("print(1)", .{}));
 }
 
+test "sh: close ends a run between slices" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // The fuel lasts seconds, so a run that held the owner to its end fails the reads below.
+    const view = try box.scope(.{ .limits = .{ .fuel = 100_000_000 } });
+    var active = try io.concurrent(Sandbox.Shell.exec, .{ view.sh, ": > started; while :; do :; done" });
+    defer if (active.cancel(io)) |result| {
+        var owned = result;
+        owned.deinit();
+    } else |_| {};
+    var buf: [1]u8 = undefined;
+    var tries: u32 = 0;
+    while (box.fs.readFile(.{ .path = "started", .buffer = &buf })) |_| break else |err| {
+        try expectEqual(error.NotFound, err);
+        tries += 1;
+        try expect(tries < 100_000_000);
+    }
+    box.close();
+    try expectError(error.Closed, active.await(io));
+}
+
 test "registration: grants the named tool and nothing else" {
     var box = try Sandbox.create(gpa, io, .{
         .tools = &.{sdk.tool(.{

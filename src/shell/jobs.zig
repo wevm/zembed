@@ -144,6 +144,8 @@ pub const Kernel = struct {
     start_ns: i64 = 0,
     /// The virtual time the last process that held the main stdout or stderr ended at.
     end_ns: i64 = 0,
+    /// The steps left in this slice over every process, or null for no slice.
+    steps: ?u64 = null,
 
     /// Records `p`'s end when it holds the main process's stdout or stderr, as a reader
     /// of both streams waits for every writer to close them.
@@ -626,8 +628,9 @@ fn nextJob(k: *Kernel, ppid: u32) u32 {
     return top + 1;
 }
 
-/// Runs every process until each ends or none can go on. Errors of the main process return.
-pub fn schedule(sh: *Shell) Error!void {
+/// Runs every process until each ends or none can go on, or until the kernel's slice of
+/// steps runs out. Returns false at the end of the slice. Errors of the main process return.
+pub fn schedule(sh: *Shell) Error!bool {
     const k = sh.kernel.?;
     var current: *Proc = sh.proc.?;
     assert(current.pid == main_pid);
@@ -635,7 +638,7 @@ pub fn schedule(sh: *Shell) Error!void {
         refresh(k);
         const p = pick(k, current) orelse {
             if (wakeEarliest(k) or forceRead(k)) continue;
-            return;
+            return true;
         };
         current = p;
         p.sh.run() catch |e| {
@@ -648,11 +651,13 @@ pub fn schedule(sh: *Shell) Error!void {
         if (sh.host) |host| if (host.stopped) |stop| if (stop.*) {
             // A substitution releases its pending jobs while the kernel still owns them.
             sh.abort();
-            return;
+            return true;
         };
         if (p.sh.frames.items.len == 0) finish(k, p);
+        if (k.steps) |left| if (left == 0) return false;
     }
     assert(k.procs.items.len > 0);
+    return true;
 }
 
 fn pick(k: *Kernel, current: *Proc) ?*Proc {

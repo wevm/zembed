@@ -127,55 +127,120 @@ const Budget = struct {
 
 /// Runs a shell process to its end. Returned slices last until deinit.
 pub fn process(allocator: Allocator, invocation: Invocation) Error!Execution {
-    assert(invocation.fuel > 0);
-    if (invocation.memory == 0) return error.Limit;
-    assert(invocation.memory > 0);
-    var budget: Budget = .{ .parent = allocator, .left = invocation.memory };
-    const gpa = budget.allocator();
-    const result = interp.process(gpa, .{
-        .argv = invocation.argv,
-        .name = invocation.name,
-        .stdin = invocation.stdin,
-        .env = invocation.env,
-        .tree = invocation.tree,
-        .access = invocation.access,
-        .tmp = invocation.tmp,
-        .hidden = invocation.hidden,
-        .fuel = invocation.fuel,
-        .memory = invocation.memory,
-        .host = invocation.host,
-    }) catch |e| return switch (e) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => error.Limit,
-    };
-    // Output with nothing on stderr becomes the storage as it is, without a copy. The budget
-    // only counts, so the caller's allocator frees what it handed out.
-    if (result.stderr.len == 0 and result.stdout.len > 0) {
+    const running = try Running.create(allocator, invocation);
+    defer running.destroy();
+    const ended = running.advance(null);
+    assert(ended);
+    return running.finish();
+}
+
+/// A shell process that runs in slices of steps, so the caller keeps control between them,
+/// and ends as `process` ends.
+pub const Running = struct {
+    allocator: Allocator,
+    /// The allocator the process holds points here, so the value lives on the heap.
+    budget: Budget,
+    /// Copies of the invocation's arguments, input and environment, which the process reads
+    /// after `create` returns.
+    copies: std.heap.ArenaAllocator,
+    proc: *interp.Process,
+
+    /// Starts the process with no step run. The run keeps no slice of `invocation` except
+    /// its tree, access and host, which must outlive it.
+    pub fn create(allocator: Allocator, invocation: Invocation) Error!*Running {
+        assert(invocation.fuel > 0);
+        if (invocation.memory == 0) return error.Limit;
+        assert(invocation.memory > 0);
+        const self = try allocator.create(Running);
+        errdefer allocator.destroy(self);
+        self.* = .{
+            .allocator = allocator,
+            .budget = .{ .parent = allocator, .left = invocation.memory },
+            .copies = .init(allocator),
+            .proc = undefined,
+        };
+        errdefer self.copies.deinit();
+        const arena = self.copies.allocator();
+        const argv = try arena.alloc(Bytes, invocation.argv.len);
+        for (argv, invocation.argv) |*copy, arg| copy.* = try arena.dupe(u8, arg);
+        const env = try arena.alloc(Entry, invocation.env.len);
+        for (env, invocation.env) |*copy, entry| copy.* = .{
+            .name = try arena.dupe(u8, entry.name),
+            .value = try arena.dupe(u8, entry.value),
+        };
+        const hidden = try arena.alloc(Bytes, invocation.hidden.len);
+        for (hidden, invocation.hidden) |*copy, name| copy.* = try arena.dupe(u8, name);
+        self.proc = interp.Process.create(self.budget.allocator(), .{
+            .argv = argv,
+            .name = try arena.dupe(u8, invocation.name),
+            .stdin = try arena.dupe(u8, invocation.stdin),
+            .env = env,
+            .tree = invocation.tree,
+            .access = invocation.access,
+            .tmp = try arena.dupe(u8, invocation.tmp),
+            .hidden = hidden,
+            .fuel = invocation.fuel,
+            .memory = invocation.memory,
+            .host = invocation.host,
+        }) catch |e| return mapError(e);
+        return self;
+    }
+
+    /// Runs at most `steps` steps, or every one when null. Returns true at the end.
+    pub fn advance(self: *Running, steps: ?u64) bool {
+        assert(steps == null or steps.? > 0);
+        return self.proc.advance(steps);
+    }
+
+    /// The execution of an ended process. Its slices last until its deinit.
+    pub fn finish(self: *Running) Error!Execution {
+        const gpa = self.budget.allocator();
+        const allocator = self.allocator;
+        const result = self.proc.result() catch |e| return mapError(e);
+        // Output with nothing on stderr becomes the storage as it is, without a copy. The
+        // budget only counts, so the caller's allocator frees what it handed out.
+        if (result.stderr.len == 0 and result.stdout.len > 0) {
+            return .{
+                .stdout = result.stdout,
+                .stderr = result.stdout[result.stdout.len..],
+                .exit_code = result.status,
+                .signal = result.signal,
+                .elapsed_ns = result.elapsed_ns,
+                .storage = .{ .allocator = allocator, .bytes = result.stdout },
+            };
+        }
+        defer gpa.free(result.stdout);
+        defer gpa.free(result.stderr);
+        const total = result.stdout.len + result.stderr.len;
+        // Raw memory: both copies below fill it, so the safe-mode fill of `alloc` is waste.
+        const raw = allocator.rawAlloc(@max(total, 1), .@"1", @returnAddress()) orelse
+            return error.OutOfMemory;
+        const bytes = raw[0..@max(total, 1)];
+        @memcpy(bytes[0..result.stdout.len], result.stdout);
+        @memcpy(bytes[result.stdout.len..total], result.stderr);
+        assert(total <= bytes.len);
         return .{
-            .stdout = result.stdout,
-            .stderr = result.stdout[result.stdout.len..],
+            .stdout = bytes[0..result.stdout.len],
+            .stderr = bytes[result.stdout.len..total],
             .exit_code = result.status,
             .signal = result.signal,
             .elapsed_ns = result.elapsed_ns,
-            .storage = .{ .allocator = allocator, .bytes = result.stdout },
+            .storage = .{ .allocator = allocator, .bytes = bytes },
         };
     }
-    defer gpa.free(result.stdout);
-    defer gpa.free(result.stderr);
-    const total = result.stdout.len + result.stderr.len;
-    // Raw memory: both copies below fill it, so the safe-mode fill of `alloc` is waste.
-    const raw = allocator.rawAlloc(@max(total, 1), .@"1", @returnAddress()) orelse
-        return error.OutOfMemory;
-    const bytes = raw[0..@max(total, 1)];
-    @memcpy(bytes[0..result.stdout.len], result.stdout);
-    @memcpy(bytes[result.stdout.len..total], result.stderr);
-    assert(total <= bytes.len);
-    return .{
-        .stdout = bytes[0..result.stdout.len],
-        .stderr = bytes[result.stdout.len..total],
-        .exit_code = result.status,
-        .signal = result.signal,
-        .elapsed_ns = result.elapsed_ns,
-        .storage = .{ .allocator = allocator, .bytes = bytes },
-    };
-}
+
+    /// Frees the process, ended or not.
+    pub fn destroy(self: *Running) void {
+        const allocator = self.allocator;
+        self.proc.destroy();
+        self.copies.deinit();
+        allocator.destroy(self);
+    }
+
+    fn mapError(err: interp.Error) Error {
+        return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.Limit,
+        };
+    }
+};

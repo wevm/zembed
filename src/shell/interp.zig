@@ -2692,6 +2692,11 @@ pub const Shell = struct {
             if (sh.proc) |p| if (p.state != .run) return;
             if (sh.fuel == 0) return error.Limit;
             assert(sh.fuel != 0);
+            // A slice ends between steps, so the next one continues where it stopped.
+            if (sh.kernel) |k| if (k.steps) |*left| {
+                if (left.* == 0) return;
+                left.* -= 1;
+            };
             sh.fuel -= 1;
             if (sh.unwind != null) {
                 sh.unwindStep();
@@ -7047,68 +7052,146 @@ fn ownRaw(gpa: Allocator, list: *std.ArrayList(u8)) Error![]u8 {
 
 /// Runs a shell process to its end.
 pub fn process(gpa: Allocator, config: Config) Error!Result {
-    // Half the budget is scratch that each command releases, and half holds the state.
-    const scratch = try reserve(gpa, config.memory / 2);
-    defer unreserve(gpa, scratch);
-    const stdout = try gpa.create(Out);
-    stdout.* = .{ .kind = .capture };
-    const stderr = try gpa.create(Out);
-    stderr.* = .{ .kind = .capture };
-    var stdin: In = .{ .data = config.stdin };
-    var sh: Shell = .{
-        .gpa = gpa,
-        .temp = .init(scratch),
-        .ast = .init(gpa),
-        .env = .{
-            .vars = .{ .gpa = gpa },
-            .cwd = try gpa.dupe(u8, config.access.cwd),
-            .arg0 = try gpa.dupe(u8, config.name),
-        },
-        .tree = config.tree,
-        .access = config.access,
-        .tmp = config.tmp,
-        .hidden = config.hidden,
-        .host = config.host,
-        .stdout = stdout,
-        .stderr = stderr,
-        .stdin = &stdin,
-        .fuel = config.fuel,
-        .memory = config.memory,
-    };
-    defer sh.deinit();
-    var kernel: jobs.Kernel = .{ .gpa = gpa };
-    defer kernel.deinit();
-    var main: jobs.Proc = .{ .sh = &sh, .pid = jobs.main_pid, .ppid = jobs.parent_pid };
-    defer main.targets.deinit(gpa);
-    defer if (main.report) |r| gpa.free(r);
-    try kernel.procs.append(gpa, &main);
-    sh.kernel = &kernel;
-    sh.proc = &main;
-    sh.env.fds[0] = .{ .in = &stdin };
-    sh.env.fds[1] = .{ .out = stdout };
-    sh.env.fds[2] = .{ .out = stderr };
-    for (config.env) |e| {
-        const v = try sh.env.vars.ensure(e.name);
-        try sh.env.vars.setScalar(v, e.value);
-        v.attrs.exported = true;
-    }
-    // Sleeps advance the clock from the volume's time, so file times follow them.
-    sh.now = sh.clockNow();
-    kernel.start_ns = sh.now;
-    sh.status = start(&sh, config.argv);
-    kernel.ended(&main);
-    const sig = sh.signal_end;
-    const killed = sig > 0 and sig < 128 and sh.status == 128 + sig;
-    return .{
-        .signal = if (killed) @intCast(sig) else 0,
-        .stdout = try ownRaw(gpa, &stdout.data),
-        .stderr = try ownRaw(gpa, &stderr.data),
-        .status = sh.status,
-        .elapsed_ns = @intCast(kernel.end_ns - kernel.start_ns),
-    };
+    const proc = try Process.create(gpa, config);
+    defer proc.destroy();
+    const ended = proc.advance(null);
+    assert(ended);
+    return proc.result();
 }
 
-fn start(sh: *Shell, argv: []const Bytes) u8 {
+/// A shell process that runs in slices of steps, so a host keeps control between them. Its
+/// state lives on the heap, since its shell, kernel and main process point at each other.
+pub const Process = struct {
+    gpa: Allocator,
+    scratch: []u8,
+    stdin: In,
+    sh: Shell,
+    kernel: jobs.Kernel,
+    main: jobs.Proc,
+    /// True once the script reached its end or failed before its first step.
+    ended: bool = false,
+
+    /// Starts the process: its arguments, environment and program, but no step of it.
+    pub fn create(gpa: Allocator, config: Config) Error!*Process {
+        const self = try gpa.create(Process);
+        errdefer gpa.destroy(self);
+        // Half the budget is scratch that each command releases, and half holds the state.
+        const scratch = try reserve(gpa, config.memory / 2);
+        errdefer unreserve(gpa, scratch);
+        const stdout = try gpa.create(Out);
+        stdout.* = .{ .kind = .capture };
+        const stderr = try gpa.create(Out);
+        stderr.* = .{ .kind = .capture };
+        self.* = .{
+            .gpa = gpa,
+            .scratch = scratch,
+            .stdin = .{ .data = config.stdin },
+            .sh = .{
+                .gpa = gpa,
+                .temp = .init(scratch),
+                .ast = .init(gpa),
+                .env = .{ .vars = .{ .gpa = gpa }, .cwd = &.{}, .arg0 = &.{} },
+                .tree = config.tree,
+                .access = config.access,
+                .tmp = config.tmp,
+                .hidden = config.hidden,
+                .host = config.host,
+                .stdout = stdout,
+                .stderr = stderr,
+                .stdin = undefined,
+                .fuel = config.fuel,
+                .memory = config.memory,
+            },
+            .kernel = .{ .gpa = gpa },
+            .main = .{ .sh = undefined, .pid = jobs.main_pid, .ppid = jobs.parent_pid },
+        };
+        const sh = &self.sh;
+        sh.stdin = &self.stdin;
+        self.main.sh = sh;
+        errdefer self.release();
+        sh.env.cwd = try gpa.dupe(u8, config.access.cwd);
+        sh.env.arg0 = try gpa.dupe(u8, config.name);
+        try self.kernel.procs.append(gpa, &self.main);
+        sh.kernel = &self.kernel;
+        sh.proc = &self.main;
+        sh.env.fds[0] = .{ .in = &self.stdin };
+        sh.env.fds[1] = .{ .out = stdout };
+        sh.env.fds[2] = .{ .out = stderr };
+        for (config.env) |e| {
+            const v = try sh.env.vars.ensure(e.name);
+            try sh.env.vars.setScalar(v, e.value);
+            v.attrs.exported = true;
+        }
+        // Sleeps advance the clock from the volume's time, so file times follow them.
+        sh.now = sh.clockNow();
+        self.kernel.start_ns = sh.now;
+        if (launch(sh, config.argv)) |status| {
+            sh.status = status;
+            self.ended = true;
+        }
+        assert(self.kernel.procs.items.len == 1);
+        return self;
+    }
+
+    /// Runs at most `steps` steps over every process, or all of them when null. Returns true
+    /// once the script reached its end.
+    pub fn advance(self: *Process, steps: ?u64) bool {
+        assert(steps == null or steps.? > 0);
+        if (self.ended) return true;
+        const sh = &self.sh;
+        self.kernel.steps = steps;
+        const ended = jobs.schedule(sh) catch |e| ended: {
+            sh.report("{s}", .{switch (e) {
+                error.Limit => "resource limit reached",
+                error.OutOfMemory => "out of memory",
+                else => "internal error",
+            }});
+            while (sh.frames.items.len > 0) sh.pop();
+            sh.status = 2;
+            break :ended true;
+        };
+        self.ended = ended;
+        assert(self.ended or self.kernel.steps.? == 0);
+        return ended;
+    }
+
+    /// The streams and status of an ended process. Both streams belong to the caller.
+    pub fn result(self: *Process) Error!Result {
+        assert(self.ended);
+        const sh = &self.sh;
+        self.kernel.ended(&self.main);
+        const sig = sh.signal_end;
+        const killed = sig > 0 and sig < 128 and sh.status == 128 + sig;
+        return .{
+            .signal = if (killed) @intCast(sig) else 0,
+            .stdout = try ownRaw(self.gpa, &sh.stdout.data),
+            .stderr = try ownRaw(self.gpa, &sh.stderr.data),
+            .status = sh.status,
+            .elapsed_ns = @intCast(self.kernel.end_ns - self.kernel.start_ns),
+        };
+    }
+
+    /// Frees the process, ended or not.
+    pub fn destroy(self: *Process) void {
+        const gpa = self.gpa;
+        const scratch = self.scratch;
+        self.release();
+        unreserve(gpa, scratch);
+        gpa.destroy(self);
+    }
+
+    fn release(self: *Process) void {
+        const gpa = self.gpa;
+        if (self.main.report) |r| gpa.free(r);
+        self.main.targets.deinit(gpa);
+        self.kernel.deinit();
+        self.sh.deinit();
+    }
+};
+
+/// Sets up the program `argv` names. Returns the status of a process that ends before its
+/// first step, or null when the program is ready to run.
+fn launch(sh: *Shell, argv: []const Bytes) ?u8 {
     assert(sh.frames.items.len <= max_frames);
     assert(sh.timeout_count <= max_timeouts);
     const usage = argv.len > 0 and argv[0][0] == '-';
@@ -7128,14 +7211,5 @@ fn start(sh: *Shell, argv: []const Bytes) u8 {
     sh.pushProgram(l.src, .main) catch return 2;
     sh.feedProgram(l);
     sh.startInteractive(l) catch return 2;
-    jobs.schedule(sh) catch |e| {
-        sh.report("{s}", .{switch (e) {
-            error.Limit => "resource limit reached",
-            error.OutOfMemory => "out of memory",
-            else => "internal error",
-        }});
-        while (sh.frames.items.len > 0) sh.pop();
-        return 2;
-    };
-    return sh.status;
+    return null;
 }

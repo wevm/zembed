@@ -45,8 +45,10 @@
     // keys and number fast path, and the name index took it from 2,874,577 to 2,902,539 bytes.
     // The direct matchers for case, star and plain glob patterns, writes in place into
     // captures, the single-threaded arena and the multi-pass sort took it from 2,906,538 to
-    // 2,914,545 bytes. Thaw's root checks took it from 2,918,911 to 2,920,513 bytes.
-    .core_sh_wasm_bytes = 2_922_000,
+    // 2,914,545 bytes. Thaw's root checks took it from 2,918,911 to 2,920,513 bytes. Shell
+    // runs in slices (the process on the heap, the scheduler's slice exit and the argument
+    // copies) took it to 2,949,234. The copies are 1,162 of those bytes.
+    .core_sh_wasm_bytes = 2_952_000,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
