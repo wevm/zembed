@@ -1382,7 +1382,11 @@ pub const Shell = struct {
     pub fn resolveRef(sh: *Shell, name: Bytes) Ref {
         assert(sh.frames.items.len <= max_frames);
         var n = name;
-        var seen: [max_refs]Bytes = undefined;
+        // Safe builds would fill the buffer on every lookup. Slots are read only up to `k`.
+        var seen: [max_refs]Bytes = init: {
+            @setRuntimeSafety(false);
+            break :init undefined;
+        };
         for (0..max_refs) |k| {
             seen[k] = n;
             const v = sh.env.vars.get(n) orelse return .{ .name = n };
@@ -2165,7 +2169,7 @@ pub const Shell = struct {
                 if (p.kind == .trap) sh.trap_depth -= 1;
                 if (p.err) sh.in_err = false;
                 if (p.ret) sh.in_return = false;
-                if (p.underscore) |last| sh.setVar("_", .{ .value = last }) catch {};
+                if (p.underscore) |last| sh.setPlain("_", last) catch {};
                 if (p.debug) sh.in_debug = false;
                 if (p.kind == .main and sh.topLevel()) {
                     history.save(sh, builtins.shoptGet(sh, "histappend")) catch {};
@@ -4851,8 +4855,24 @@ pub const Shell = struct {
     fn bindLast(sh: *Shell, value: Bytes) void {
         assert(sh.frames.items.len <= max_frames);
         assert(value.len <= std.math.maxInt(u32));
-        sh.setVar("_", .{ .value = value }) catch return;
+        sh.setPlain("_", value) catch return;
         if (sh.env.vars.get("_")) |v| v.attrs.exported = false;
+    }
+
+    /// Sets `name` as `setVar` does, with one lookup when it is a scalar without an
+    /// attribute that changes or guards its value. `name` is no special variable.
+    fn setPlain(sh: *Shell, name: Bytes, value: Bytes) SetError!void {
+        assert(name.len > 0);
+        assert(!std.mem.eql(u8, name, "PATH"));
+        if (sh.env.vars.get(name)) |v| {
+            const t = v.attrs;
+            const guarded = t.readonly or t.integer or t.lower or t.upper or t.capitalize;
+            const shaped = t.nameref or t.indexed or t.assoc or v.value != .scalar;
+            if (!guarded and !shaped and !sh.env.options.allexport) {
+                return sh.env.vars.setScalar(v, value);
+            }
+        }
+        return sh.setVar(name, .{ .value = value });
     }
 
     /// The last argument of a declaration command as `$_` reads it: an assignment's value
@@ -6524,7 +6544,21 @@ pub const Shell = struct {
     fn commandText(sh: *Shell, cmd: *const Command) Error!Bytes {
         assert(sh.frames.items.len <= max_frames);
         assert(cmd.kind == .simple);
-        return printer.job(sh.alloc(), (cmd)[0..1]);
+        const words = cmd.kind.simple;
+        // A simple command of words on one line prints as its words joined by spaces. The
+        // printer formats the commands inside a substitution again, so those take it.
+        const plain = !cmd.time and !cmd.negate and cmd.redirects.len == 0 and words.len > 0 and
+            for (words) |w| {
+                if (std.mem.findAny(u8, w.raw, "\n(`") != null) break false;
+            } else true;
+        if (!plain) return printer.job(sh.alloc(), (cmd)[0..1]);
+        if (words.len == 1) return words[0].raw;
+        var out: std.ArrayList(u8) = .empty;
+        for (words, 0..) |w, k| {
+            if (k > 0) try out.append(sh.alloc(), ' ');
+            try out.appendSlice(sh.alloc(), w.raw);
+        }
+        return out.items;
     }
 
     /// Sets `BASH_COMMAND` and runs the DEBUG trap before a simple, arithmetic or conditional
