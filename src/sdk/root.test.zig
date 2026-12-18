@@ -524,6 +524,39 @@ test "sh: runs pipelines and redirections on the private files" {
     try expectScript(box.sh, "printf B >> log; cat log", 0, "AB", "");
 }
 
+test "sh: inspect reports each command and its verdicts without running any" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // `./ls` names a utility only in /bin, and the write grant ends at /work.
+    var inspection = try box.sh.inspect(
+        \\cd /bin && ./ls -a
+        \\grep --bogus x /work/a.txt > /etc/out
+        \\deploy
+    );
+    defer inspection.deinit();
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try inspection.report.write(&out.writer);
+    try expectEqualStrings("{\"complete\":true,\"runnable\":false,\"syntax\":null,\"commands\":[" ++
+        "{\"line\":1,\"name\":\"cd\",\"argv\":[\"cd\",\"/bin\"],\"kind\":\"builtin\"," ++
+        "\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]}," ++
+        "{\"line\":1,\"name\":\"./ls\",\"argv\":[\"./ls\",\"-a\"],\"kind\":\"utility\"," ++
+        "\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]}," ++
+        "{\"line\":2,\"name\":\"grep\",\"argv\":[\"grep\",\"--bogus\",\"x\",\"/work/a.txt\"]," ++
+        "\"kind\":\"utility\",\"reason\":null,\"options\":false," ++
+        "\"paths\":[{\"path\":\"/etc/out\",\"access\":\"write\",\"allowed\":false}],\"urls\":[]}," ++
+        "{\"line\":3,\"name\":\"deploy\",\"argv\":[\"deploy\"],\"kind\":\"unknown\"," ++
+        "\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]}]}", out.written());
+    // Inspection runs nothing, so the redirection creates no file. A view without `sh`
+    // refuses it.
+    var again = try box.sh.inspect("echo x > /work/out");
+    again.deinit();
+    var buf: [4]u8 = undefined;
+    try expectError(error.NotFound, box.fs.readFile(.{ .path = "/work/out", .buffer = &buf }));
+    const files = try box.scope(.{ .tools = &.{"fs"} });
+    try expectError(error.Denied, files.sh.inspect("true"));
+}
+
 test "sh: keeps the per-command variables through a grown variable table" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
     defer box.deinit();

@@ -121,6 +121,16 @@ final class Recorder: @unchecked Sendable {
   #expect(try await sandbox.fs.readdir(".") == [])
 }
 
+@Test func shellInspectRunsNothingAndNeedsTheShell() async throws {
+  let sandbox = try await Sandbox.create(Create(tools: [fs(), sh()]))
+  // The redirection's file never appears, since inspection runs nothing.
+  let report = try sandbox.sh.inspect("echo x > /work/out")
+  #expect(report.runnable)
+  #expect(report.commands.map(\.kind) == [.builtin])
+  await #expect(throws: (any Error).self) { try await sandbox.fs.readFile("/work/out", encoding: "utf8") }
+  #expect(throws: HostError.denied) { try sandbox.scope(Scope(tools: ["fs"])).sh.inspect("true") }
+}
+
 @Test func manualTimersStayPendingForTheHost() async throws {
   let sandbox = try await Sandbox.create()
   let cell = try sandbox.js.spawn("await new Promise(r => setTimeout(r, 5)); text('fired')", SpawnOptions(timers: .manual))

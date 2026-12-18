@@ -567,6 +567,75 @@ public struct Shell: Sendable {
       exitCode: UInt8(json["exitCode"]?.number ?? 0), stdout: json["stdout"]?.string ?? "",
       stderr: json["stderr"]?.string ?? "")
   }
+
+  /// Reports each command `source` can run on the view, without running any, through the
+  /// parser that runs it. A view without `sh` throws `denied`.
+  public func inspect(_ source: String) throws -> Inspection {
+    let bytes = try Core.with(source) { text in
+      try Core.buffer { zembed_sandbox_sh_inspect(handle.raw, text, $0) }
+    }
+    return try JSONDecoder().decode(Inspection.self, from: Data(bytes))
+  }
+}
+
+/// What `Shell.inspect` reports of a script.
+public struct Inspection: Sendable, Equatable, Decodable {
+  /// False when a syntax error ends the script before its end.
+  public var complete: Bool
+  /// Whether the whole script can run here: it parses, no command is dynamic or unknown,
+  /// every utility takes its arguments, and the grants allow every path and URL.
+  public var runnable: Bool
+  /// Where parsing stops, or nil.
+  public var syntax: SyntaxStop?
+  /// The commands the script can run, in source order.
+  public var commands: [Command]
+
+  /// Where a script stops parsing, with the token bash names.
+  public struct SyntaxStop: Sendable, Equatable, Decodable {
+    public var line: UInt32
+    public var token: String
+  }
+
+  /// What runs a command. `unknown` is the host: `spawn` sends it as `sh.command`, and
+  /// `exec` ends it with status 127. `dynamic` is a command only a run can resolve.
+  public enum Kind: String, Sendable, Decodable {
+    case builtin, function, utility, tool, unknown, dynamic, redirection
+  }
+
+  /// Why a command is `dynamic`.
+  public enum Reason: String, Sendable, Decodable {
+    case expansion, function, alias, script, path, directory, files, search, eval, nested
+    case posix, syntax
+  }
+
+  /// A file a redirection opens. `allowed` is nil when the path expands.
+  public struct PathCheck: Sendable, Equatable, Decodable {
+    public var path: String
+    /// "read" or "write".
+    public var access: String
+    public var allowed: Bool?
+  }
+
+  /// A URL among a command's static arguments, and whether the network grant names its host.
+  public struct UrlCheck: Sendable, Equatable, Decodable {
+    public var url: String
+    public var allowed: Bool
+  }
+
+  /// One command a script can run.
+  public struct Command: Sendable, Equatable, Decodable {
+    public var line: UInt32
+    /// Nil when the name comes from an expansion.
+    public var name: String?
+    /// The arguments after quote removal, or nil when any word expands.
+    public var argv: [String]?
+    public var kind: Kind
+    public var reason: Reason?
+    /// Whether the utility takes its arguments, or nil when no utility checks them.
+    public var options: Bool?
+    public var paths: [PathCheck]
+    public var urls: [UrlCheck]
+  }
 }
 
 /// A finished Python run.

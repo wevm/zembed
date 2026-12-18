@@ -8,6 +8,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len == 3 and std.mem.eql(u8, args[1], "--sources")) return sources(init, args[2]);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--fresh")) return fresh(init, args[2]);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--python")) return python(init, args[2]);
+    if (args.len == 3 and std.mem.eql(u8, args[1], "--inspect")) return inspect(init, args[2]);
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--lib")) return library(init, args[2..]);
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--image-build")) return buildImage(init, args[2..]);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--image-run")) return runImage(init, args[2]);
@@ -340,6 +341,46 @@ fn python(init: std.process.Init, source: []const u8) !void {
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     try stdout.interface.print("{d}|{s}|{s}", .{ result.exit_code, result.stdout, result.stderr });
     try stdout.interface.flush();
+}
+
+// The shared inspection case of tests/sdk/parity.ts: a file, a tool and a network grant.
+fn inspect(init: std.process.Init, source: []const u8) !void {
+    var box = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .permissions = .{ .net = &.{"api.example.org"} },
+        .tools = &.{
+            sdk.fs(.{}),
+            sdk.sh(),
+            sdk.network(.{ .send = refuse }),
+            sdk.tool(.{ .name = "market", .actions = &.{.{ .name = "quote", .run = ignore }} }),
+        },
+        .files = &.{.{ .path = "/work/a.txt", .data = "beta\n" }},
+    });
+    defer box.deinit();
+    var inspection = try box.sh.inspect(source);
+    defer inspection.deinit();
+    const report = inspection.report;
+    var buffer: [4096]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+    const out = &stdout.interface;
+    try out.print("{} {}", .{ report.complete, report.runnable() });
+    for (report.commands) |c| {
+        try out.print(";{d} {s} {t} ", .{ c.line, c.name orelse "-", c.kind });
+        if (c.reason) |r| try out.print("{t}", .{r}) else try out.writeByte('-');
+        if (c.options) |o| try out.print(" {} [", .{o}) else try out.writeAll(" - [");
+        for (c.paths, 0..) |p, i| {
+            if (i != 0) try out.writeByte(',');
+            const access = if (p.write) "write" else "read";
+            try out.print("{s}:{s}=", .{ access, p.path });
+            if (p.allowed) |a| try out.print("{}", .{a}) else try out.writeAll("null");
+        }
+        try out.writeAll("] [");
+        for (c.urls, 0..) |u, i| {
+            if (i != 0) try out.writeByte(',');
+            try out.print("{s}={}", .{ u.url, u.allowed });
+        }
+        try out.writeByte(']');
+    }
+    try out.flush();
 }
 
 // Decode comma-separated `name:hex` pairs into the cell's byte handles.

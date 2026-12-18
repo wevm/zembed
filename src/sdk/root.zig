@@ -5086,6 +5086,54 @@ pub const Sandbox = struct {
             });
             return .{ .link = self.link, .run = .{ .sh = running } };
         }
+
+        /// Reports each command `source` can run on this view, without running any. Each
+        /// entry names what runs it: a builtin, a function, a utility, a registered tool, the
+        /// host (`unknown`) or only a run (`dynamic`, with its reason). It also reports
+        /// whether the utility takes its options and whether the grants allow each path and
+        /// URL. The caller owns the inspection and deinits it before the sandbox.
+        pub fn inspect(self: Shell, source: []const u8) Admission!Inspection {
+            const b = self.link.branch();
+            const owner = b.shared;
+            owner.mutex.lockUncancelable(owner.io);
+            defer owner.mutex.unlock(owner.io);
+            if (!self.link.valid()) return error.Closed;
+            const p = b.policy.?;
+            if (p.closedLocked()) return error.Closed;
+            if (!contains(p.grants.languages, "sh")) return error.Denied;
+            const files = p.files and owner.tree != null;
+            const limits = p.grants.limits;
+            var job: Sandbox.Job = .{ .shared = owner, .policy = p };
+            const inspection = try shell.inspect(owner.allocator, .{
+                .argv = &.{ "-c", "" },
+                .tree = if (files) &owner.tree.? else null,
+                .access = p.access,
+                .fuel = limits.fuel,
+                .memory = limits.memory_bytes,
+            }, source, .{ .context = &job, .registered = registered, .url = granted });
+            assert(job.policy == p);
+            return inspection;
+        }
+
+        /// What `inspect` reports, with the memory that holds it. `report.write` writes the
+        /// C ABI's JSON.
+        pub const Inspection = shell.Inspection;
+
+        /// Whether `name` routes to a tool the host registered on the view.
+        fn registered(context: ?*anyopaque, name: []const u8) bool {
+            const job: *Sandbox.Job = @ptrCast(@alignCast(context.?));
+            assert(name.len > 0);
+            const route = job.action(.{ .id = 0, .tool = name, .input = "null" }) orelse
+                return false;
+            return route == .custom;
+        }
+
+        /// Whether the view's network grant names the host of `url`.
+        fn granted(context: ?*anyopaque, url: []const u8) bool {
+            const job: *Sandbox.Job = @ptrCast(@alignCast(context.?));
+            assert(url.len > 0);
+            return net.granted(url, job.policy.grants.net);
+        }
     };
 
     /// A shell or Python run with no journal, which runs one slice per `step`. Each slice

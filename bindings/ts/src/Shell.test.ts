@@ -41,6 +41,48 @@ describe('spawn', () => {
   })
 })
 
+describe('inspect', () => {
+  test('reports each command and its verdicts without running any', async () => {
+    await using box = await Sandbox.create({ tools: [fs(), sh()] })
+    // `./ls` names a utility only in /bin, and the write grant ends at /work.
+    const report = await box.sh.inspect(
+      'cd /bin && ./ls -a\ngrep --bogus x /work/a.txt > /etc/out\ndeploy',
+    )
+    const plain = { options: null, paths: [], reason: null, urls: [] }
+    expect(report).toStrictEqual({
+      commands: [
+        { ...plain, argv: ['cd', '/bin'], kind: 'builtin', line: 1, name: 'cd' },
+        { ...plain, argv: ['./ls', '-a'], kind: 'utility', line: 1, name: './ls', options: true },
+        {
+          ...plain,
+          argv: ['grep', '--bogus', 'x', '/work/a.txt'],
+          kind: 'utility',
+          line: 2,
+          name: 'grep',
+          options: false,
+          paths: [{ access: 'write', allowed: false, path: '/etc/out' }],
+        },
+        { ...plain, argv: ['deploy'], kind: 'unknown', line: 3, name: 'deploy' },
+      ],
+      complete: true,
+      runnable: false,
+      syntax: null,
+    })
+    // Inspection runs nothing, so the redirection creates no file.
+    await box.sh.inspect('echo x > /work/out')
+    await expect(box.fs.readFile('/work/out', 'utf8')).rejects.toThrow()
+    // A view without `sh` refuses it.
+    const refused = await box
+      .scope({ tools: ['fs'] })
+      .sh.inspect('true')
+      .then(
+        () => 'ran',
+        (error: Sandbox.HostError) => error.code,
+      )
+    expect(refused).toBe('denied')
+  })
+})
+
 describe('exec', () => {
   test('runs pipelines and redirections on the private files', async () => {
     await using box = await Sandbox.create({

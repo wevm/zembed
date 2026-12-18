@@ -1410,6 +1410,58 @@ fn script(view: &sandbox::View, source: &str) -> Result<sandbox::ShellResult, sa
 }
 
 #[test]
+fn shell_inspect_reports_commands_without_running_them() -> Result<(), sandbox::HostError> {
+    let owner =
+        Sandbox::create(sandbox::Create::default().tools(vec![sandbox::fs(), sandbox::sh()]))?;
+    // `./ls` names a utility only in /bin, and the write grant ends at /work.
+    let report = owner
+        .sh
+        .inspect("cd /bin && ./ls -a\ngrep --bogus x /work/a.txt > /etc/out\ndeploy")?;
+    let command = |line, argv: &[&str], kind, options| sandbox::InspectedCommand {
+        line,
+        name: argv.first().map(|n| (*n).to_owned()),
+        argv: Some(argv.iter().map(|a| (*a).to_owned()).collect()),
+        kind,
+        reason: None,
+        options,
+        paths: Vec::new(),
+        urls: Vec::new(),
+    };
+    let mut grep = command(
+        2,
+        &["grep", "--bogus", "x", "/work/a.txt"],
+        sandbox::CommandKind::Utility,
+        Some(false),
+    );
+    grep.paths.push(sandbox::PathCheck {
+        path: "/etc/out".into(),
+        access: "write".into(),
+        allowed: Some(false),
+    });
+    let expected = sandbox::Inspection {
+        complete: true,
+        runnable: false,
+        syntax: None,
+        commands: vec![
+            command(1, &["cd", "/bin"], sandbox::CommandKind::Builtin, None),
+            command(
+                1,
+                &["./ls", "-a"],
+                sandbox::CommandKind::Utility,
+                Some(true),
+            ),
+            grep,
+            command(3, &["deploy"], sandbox::CommandKind::Unknown, None),
+        ],
+    };
+    assert_eq!(report, expected);
+    // A view without `sh` refuses it.
+    let files = owner.scope(sandbox::Scope::default().tools(vec!["fs".into()]))?;
+    assert_eq!(files.sh.inspect("true"), Err(sandbox::HostError::Denied));
+    Ok(())
+}
+
+#[test]
 fn shell_wait_needs_a_checkpoint() -> Result<(), Box<dyn std::error::Error>> {
     let owner = Sandbox::with_tool(sandbox::sh())?;
     let mut cell = owner.sh.spawn("test-runner")?;

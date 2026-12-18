@@ -229,7 +229,7 @@ type Namespaces = {
   /** Python on the view's private files. */
   readonly py: Pick<PythonTypes.Python, 'exec'>
   /** Shell scripts on the view's private files. */
-  readonly sh: Pick<ShellTypes.Shell, 'exec'>
+  readonly sh: Pick<ShellTypes.Shell, 'exec' | 'inspect'>
 }
 
 /** Revoking a view also revokes its descendants, without closing siblings. */
@@ -1147,6 +1147,18 @@ function shell(handle: Handle): Namespaces['sh'] {
       return script<ShellTypes.Result>(handle, (out) =>
         core.with([source], (text) => core.exports.zembed_sandbox_sh(handle.raw, text, out)),
       )
+    },
+    async inspect(source) {
+      live(handle)
+      if (typeof source !== 'string') throw new HostError('invalid-text')
+      const { core } = handle.machine
+      const { bytes, status } = await call(handle.machine, () =>
+        core.with([source], (text) =>
+          core.buffer((out) => core.exports.zembed_sandbox_sh_inspect(handle.raw, text, out)),
+        ),
+      )
+      check(status)
+      return decode(bytes) as ShellTypes.Inspection
     },
   }
 }

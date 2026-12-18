@@ -1188,6 +1188,120 @@ impl ScriptOptions {
     }
 }
 
+/// What [`Shell::inspect`] reports of a script.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct Inspection {
+    /// False when a syntax error ends the script before its end.
+    pub complete: bool,
+    /// Whether the whole script can run here: it parses, no command is dynamic or unknown,
+    /// every utility takes its arguments, and the grants allow every path and URL.
+    pub runnable: bool,
+    /// Where parsing stops, or `None`.
+    pub syntax: Option<SyntaxStop>,
+    /// The commands the script can run, in source order.
+    pub commands: Vec<InspectedCommand>,
+}
+
+/// Where a script stops parsing, with the token bash names.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct SyntaxStop {
+    /// The line of the token.
+    pub line: u32,
+    /// The token.
+    pub token: String,
+}
+
+/// One command a script can run.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct InspectedCommand {
+    /// The line the command starts on.
+    pub line: u32,
+    /// The command name, or `None` when it comes from an expansion.
+    pub name: Option<String>,
+    /// The arguments after quote removal, or `None` when any word expands.
+    pub argv: Option<Vec<String>>,
+    /// What runs the command.
+    pub kind: CommandKind,
+    /// Why the command is [`CommandKind::Dynamic`].
+    pub reason: Option<DynamicReason>,
+    /// Whether the utility takes its arguments, or `None` when no utility checks them.
+    pub options: Option<bool>,
+    /// Each file a redirection opens, with the grants' verdict.
+    pub paths: Vec<PathCheck>,
+    /// Each URL among the static arguments, with the network grant's verdict.
+    pub urls: Vec<UrlCheck>,
+}
+
+/// What runs a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CommandKind {
+    /// A shell builtin.
+    Builtin,
+    /// A function of the script.
+    Function,
+    /// A utility the shell provides.
+    Utility,
+    /// A tool the host registered.
+    Tool,
+    /// The host: `spawn` sends it as `sh.command`, and `exec` ends it with status 127.
+    Unknown,
+    /// Only a run can resolve it. `reason` says why.
+    Dynamic,
+    /// Redirections and assignments alone.
+    Redirection,
+}
+
+/// Why a command is [`CommandKind::Dynamic`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DynamicReason {
+    /// The name comes from an expansion, a pattern or a substitution.
+    Expansion,
+    /// A function of that name may or may not exist when the command runs.
+    Function,
+    /// Alias expansion may replace the name.
+    Alias,
+    /// A file on the volume runs, whose commands inspection does not read.
+    Script,
+    /// The name is a path that names no utility.
+    Path,
+    /// The working directory is unknown.
+    Directory,
+    /// An earlier command may create the file the name resolves to.
+    Files,
+    /// PATH, `hash` or `enable` changed how the name resolves.
+    Search,
+    /// `eval`, `source` or `.` runs text inspection does not read.
+    Eval,
+    /// The command runs another command, such as `env`, `xargs` or `trap`.
+    Nested,
+    /// POSIX mode changes the order of lookup and turns on aliases.
+    Posix,
+    /// A substitution's text does not parse.
+    Syntax,
+}
+
+/// A file a redirection opens.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct PathCheck {
+    /// The path, resolved when no word expands.
+    pub path: String,
+    /// `"read"` or `"write"`.
+    pub access: String,
+    /// Whether the grants allow it, or `None` when the path expands.
+    pub allowed: Option<bool>,
+}
+
+/// A URL among a command's static arguments.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct UrlCheck {
+    /// The URL.
+    pub url: String,
+    /// Whether the network grant names its host.
+    pub allowed: bool,
+}
+
 /// The shell of one view.
 pub struct Shell {
     handle: Arc<Handle>,
@@ -1223,6 +1337,17 @@ impl Shell {
     ) -> Result<crate::Cell, Error> {
         let job = self.handle.restore_checkpoint("sh", bytes, replies)?;
         crate::Cell::new(job, Arc::clone(&self.shared))
+    }
+
+    /// Report each command `source` can run on the view, without running any, through the
+    /// parser that runs it.
+    ///
+    /// # Errors
+    /// Returns [`HostError::Denied`] without `sh` in the view and [`HostError::Closed`]
+    /// after close.
+    pub fn inspect(&self, source: &str) -> Result<Inspection, HostError> {
+        let text = self.handle.sh_inspect(source)?;
+        serde_json::from_slice(&text).map_err(|_| HostError::Unsupported)
     }
 
     /// Run one script on the view's files. The shell runs its utilities in the sandbox and

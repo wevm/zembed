@@ -112,6 +112,7 @@ unsafe extern "C" {
         out: *mut Buf,
     ) -> i32;
     fn zembed_sandbox_sh(view: *mut c_void, source: Str, out: *mut *mut c_void) -> i32;
+    fn zembed_sandbox_sh_inspect(view: *mut c_void, source: Str, out: *mut Buf) -> i32;
     fn zembed_sandbox_py(
         view: *mut c_void,
         source: Str,
@@ -985,6 +986,17 @@ impl Handle {
         let (code, text) = filled(|out| unsafe { zembed_sandbox_declarations(self.ptr(), out) });
         check(code)?;
         String::from_utf8(text).map_err(|_| HostError::Unsupported)
+    }
+
+    /// The JSON report of each command `source` can run, without running any.
+    pub(crate) fn sh_inspect(&self, source: &str) -> Result<Vec<u8>, HostError> {
+        let _steps = self.owner.lock();
+        // SAFETY: The handle is live, the source outlives the call, and the core fills `out`.
+        let (code, text) = filled(|out| unsafe {
+            zembed_sandbox_sh_inspect(self.ptr(), Str::of(source.as_bytes()), out)
+        });
+        check(code)?;
+        Ok(text)
     }
 
     /// Run `call` again, up to the bound, while it waits on backend answers.

@@ -23,4 +23,79 @@ export type Shell = Scripts<Result> & {
    * `sh` rejects with `denied`, and running out of fuel or memory rejects with `limit`.
    */
   exec(source: string): Promise<Result>
+  /**
+   * Report each command a script can run on the view, without running any, through the
+   * parser that runs it. A host reads the report to run the whole script here or send it
+   * elsewhere before it starts. A view without `sh` rejects with `denied`.
+   */
+  inspect(source: string): Promise<Inspection>
+}
+
+/**
+ * What runs a command: a builtin, a function of the script, a utility the shell provides, a
+ * registered tool, the host (`unknown`, which `spawn` sends as `sh.command` and `exec` ends
+ * with status 127), or only a run (`dynamic`). `redirection` is a command of redirections
+ * and assignments alone.
+ */
+export type Kind =
+  | 'builtin'
+  | 'dynamic'
+  | 'function'
+  | 'redirection'
+  | 'tool'
+  | 'unknown'
+  | 'utility'
+
+/** Why a command is `dynamic`. */
+export type Reason =
+  | 'alias'
+  | 'directory'
+  | 'eval'
+  | 'expansion'
+  | 'files'
+  | 'function'
+  | 'nested'
+  | 'path'
+  | 'posix'
+  | 'script'
+  | 'search'
+  | 'syntax'
+
+/** One command a script can run, in source order. */
+export type Command = {
+  /** The arguments after quote removal, or null when any word expands. */
+  readonly argv: readonly string[] | null
+  /** What runs the command. */
+  readonly kind: Kind
+  /** The line the command starts on. */
+  readonly line: number
+  /** The command name, or null when it comes from an expansion. */
+  readonly name: string | null
+  /** Whether the utility takes its arguments, or null when no utility checks them. */
+  readonly options: boolean | null
+  /** Each file a redirection opens, with the grants' verdict, or null when it expands. */
+  readonly paths: readonly {
+    readonly access: 'read' | 'write'
+    readonly allowed: boolean | null
+    readonly path: string
+  }[]
+  /** Why the command is `dynamic`, or null. */
+  readonly reason: Reason | null
+  /** Each URL among the static arguments, with the network grant's verdict. */
+  readonly urls: readonly { readonly allowed: boolean; readonly url: string }[]
+}
+
+/** What `inspect` reports of a script. */
+export type Inspection = {
+  /** The commands the script can run, in source order. */
+  readonly commands: readonly Command[]
+  /** False when a syntax error ends the script before its end. */
+  readonly complete: boolean
+  /**
+   * Whether the whole script can run here: it parses, no command is dynamic or unknown,
+   * every utility takes its arguments, and the grants allow every path and URL.
+   */
+  readonly runnable: boolean
+  /** Where parsing stops, with the token bash names, or null. */
+  readonly syntax: { readonly line: number; readonly token: string } | null
 }

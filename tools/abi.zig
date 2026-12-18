@@ -343,6 +343,11 @@ const api =
     \\// slice and reports "slice", and a close between steps ends the job with Closed. The
     \\// result is {exitCode, stderr, stdout}.
     \\int32_t zembed_sandbox_sh(zembed_sandbox *view, zembed_str source, zembed_job **out);
+    \\// Reports each command a shell script can run, without running any, as JSON
+    \\// {complete, runnable, syntax, commands}. Each command has {line, name, argv, kind,
+    \\// reason, options, paths, urls}. `kind` is builtin, function, utility, tool, unknown,
+    \\// dynamic or redirection.
+    \\int32_t zembed_sandbox_sh_inspect(zembed_sandbox *view, zembed_str source, zembed_buf *out);
     \\// Runs Python as `python -c`, as zembed_sandbox_sh runs a script. `options` is JSON
     \\// {"stdin", "argv"}, both optional, or empty.
     \\int32_t zembed_sandbox_py(zembed_sandbox *view, zembed_str source, zembed_str options, zembed_job **out);

@@ -70,3 +70,45 @@ pub const Running = struct {
         unreachable;
     }
 };
+
+/// The host's answers that the real shell's `inspect` takes.
+pub const InspectOptions = struct {
+    context: ?*anyopaque = null,
+    registered: ?*const fn (?*anyopaque, Bytes) bool = null,
+    url: ?*const fn (?*anyopaque, Bytes) bool = null,
+};
+
+/// The report that `inspect` never returns.
+pub const Report = struct {
+    /// Never runs, since `inspect` returns no report.
+    pub fn write(self: *const Report, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        _ = self;
+        _ = w;
+        unreachable;
+    }
+};
+
+/// The inspection that `inspect` never returns.
+pub const Inspection = struct {
+    report: Report,
+
+    /// Never runs, since `inspect` returns no inspection.
+    pub fn deinit(self: *Inspection) void {
+        _ = self;
+        unreachable;
+    }
+};
+
+/// Refuses every script, as `process` does. Installation already refused the `sh` tool.
+pub fn inspect(
+    allocator: Allocator,
+    invocation: Invocation,
+    source: Bytes,
+    options: InspectOptions,
+) Error!Inspection {
+    _ = allocator;
+    _ = options;
+    std.debug.assert(invocation.fuel > 0);
+    std.debug.assert(source.len <= std.math.maxInt(u32));
+    return error.Limit;
+}

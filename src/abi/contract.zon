@@ -124,6 +124,7 @@
         .{ .name = "Session", .kind = .field },
         .{ .name = "Exec" },
         .{ .name = "Spawn" },
+        .{ .name = "Inspect" },
         .{ .name = "Resolve" },
         .{ .name = "Reject" },
         .{ .name = "Proceed" },

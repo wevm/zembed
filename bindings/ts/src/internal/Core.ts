@@ -73,6 +73,7 @@ export type Exports = {
     out: number,
   ): number
   zembed_sandbox_sh(view: number, source: number, out: number): number
+  zembed_sandbox_sh_inspect(view: number, source: number, out: number): number
   zembed_sandbox_py(view: number, source: number, options: number, out: number): number
   zembed_sandbox_exec(view: number, source: number, options: number, out: number): number
   zembed_sandbox_invoke(view: number, name: number, input: number, out: number): number

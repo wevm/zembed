@@ -983,6 +983,62 @@ print(n, input(), open('out.txt').read())`,
   process.stdout.write(`Differential (${count}): Python files, stdin, exceptions and exit codes.\n`)
 }
 
+// Every SDK inspects one script through the core's shell parser, with no command run. The
+// expected line is written by hand: `./ls` is a utility only in /bin, a function shadows `ls`,
+// GNU grep rejects `--bogus`, the write grant ends at /work, the network grant names one host,
+// and `eval` hides what it runs. The function body is dynamic too, since it may run after `eval`.
+{
+  const source = [
+    '(cd /bin && ./ls -a)',
+    'ls() { echo mine; }; ls -a',
+    'grep --bogus x a.txt',
+    'echo hi > /etc/denied',
+    'market.quote https://api.example.org/q https://evil.example/q',
+    'deploy now',
+    'eval "$cmd"',
+  ].join('\n')
+  const expected = [
+    'true false',
+    '1 cd builtin - - [] []',
+    '1 ./ls utility - true [] []',
+    '2 echo dynamic eval - [] []',
+    '2 ls function - - [] []',
+    '3 grep utility - false [] []',
+    '4 echo builtin - - [write:/etc/denied=false] []',
+    '5 market.quote tool - - [] [https://api.example.org/q=true,https://evil.example/q=false]',
+    '6 deploy unknown - - [] []',
+    '7 eval builtin - - [] []',
+    '7 - dynamic eval - [] []',
+  ].join(';')
+  await using box = await Sandbox.create({
+    files: { '/work/a.txt': 'beta\n' },
+    permissions: { net: ['api.example.org'] },
+    tools: [
+      fs(),
+      sh(),
+      network({ transport: () => Promise.reject(new Error('Unreachable')) }),
+      tool({ actions: { quote: () => null }, name: 'market' }),
+    ],
+  })
+  const report = await box.sh.inspect(source)
+  const line = [
+    `${report.complete} ${report.runnable}`,
+    ...report.commands.map((c) => {
+      const paths = c.paths.map((p) => `${p.access}:${p.path}=${p.allowed}`).join(',')
+      const urls = c.urls.map((u) => `${u.url}=${u.allowed}`).join(',')
+      return `${c.line} ${c.name ?? '-'} ${c.kind} ${c.reason ?? '-'} ${c.options ?? '-'} [${paths}] [${urls}]`
+    }),
+  ].join(';')
+  assert.equal(line, expected)
+  for (const path of Object.values(natives))
+    assert.equal(
+      child.execFileSync(path, ['--inspect', source], { encoding: 'utf8', input: '' }),
+      expected,
+      path,
+    )
+  process.stdout.write(`Differential (${count}): an inspected script's commands and verdicts.\n`)
+}
+
 // Each host builds the same image from the same setup, and every host runs every image.
 // The Web image carries another library stamp: TypeScript loads the Web module for it, and
 // the default native builds refuse it.

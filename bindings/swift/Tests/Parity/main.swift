@@ -269,6 +269,28 @@ func declarations() async throws {
   write(try sandbox.declarations())
 }
 
+// The shared inspection case of tests/sdk/parity.ts: a file, a tool and a network grant.
+func inspect(_ source: String) async throws {
+  let sandbox = try await Sandbox.create(
+    Create(
+      tools: [
+        fs(), sh(), network { _ in throw ToolError("Unreachable") },
+        tool("market").action("quote") { _, _ in nil },
+      ],
+      files: [("/work/a.txt", Array("beta\n".utf8))],
+      permissions: Permissions(net: ["api.example.org"])))
+  let report = try sandbox.sh.inspect(source)
+  var line = "\(report.complete) \(report.runnable)"
+  for c in report.commands {
+    let options = c.options.map { "\($0)" } ?? "-"
+    let paths = c.paths.map { "\($0.access):\($0.path)=\($0.allowed.map { "\($0)" } ?? "null")" }
+    let urls = c.urls.map { "\($0.url)=\($0.allowed)" }
+    line += ";\(c.line) \(c.name ?? "-") \(c.kind.rawValue) \(c.reason?.rawValue ?? "-") \(options)"
+    line += " [\(paths.joined(separator: ","))] [\(urls.joined(separator: ","))]"
+  }
+  write(line)
+}
+
 func session(_ sandbox: Sandbox, _ source: String, _ slice: UInt64, _ next: String, _ input: [UInt8]) throws {
   let session = try input.isEmpty ? sandbox.js.session.create() : sandbox.js.session.restore(input)
   let turn = try session.spawn(
@@ -668,6 +690,7 @@ case "--python":
     Create(tools: [fs(), python()], files: [("/work/data.txt", Array("3\n4\n".utf8))]))
   let result = try await sandbox.py.exec(rest.first ?? "", stdin: "x")
   write("\(result.exitCode)|\(result.stdout)|\(result.stderr)")
+case "--inspect": try await inspect(rest.first ?? "")
 case "--async-backend": try await asyncBackend()
 case "--lazy-script": try await lazyScript()
 case "--github": try await githubRepository()

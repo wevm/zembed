@@ -44,6 +44,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.write_all(line.as_bytes())?;
         return Ok(());
     }
+    if source.as_deref() == Some("--inspect") {
+        return inspect(&args.next().ok_or("missing source")?, &mut out);
+    }
     if source.as_deref() == Some("--async-backend") {
         return async_backend(&mut out);
     }
@@ -593,6 +596,58 @@ fn declarations(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> 
         ..sandbox::Create::default()
     })?;
     write!(out, "{}", sandbox.declarations()?)?;
+    Ok(())
+}
+
+// The shared inspection case of tests/sdk/parity.ts: a file, a tool and a network grant.
+fn inspect(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::create(
+        sandbox::Create {
+            permissions: Some(sandbox::files::Permissions {
+                net: Some(vec!["api.example.org".into()]),
+                ..sandbox::files::Permissions::default()
+            }),
+            tools: vec![
+                sandbox::fs(),
+                sandbox::sh(),
+                sandbox::network(|_| async { Err("Unreachable".into()) }),
+                sandbox::tool("market")
+                    .action("quote", |_, _: zembed::Value| async { Ok(json!(null)) }),
+            ],
+            ..sandbox::Create::default()
+        }
+        .files(vec![("/work/a.txt".into(), b"beta\n".to_vec())]),
+    )?;
+    let report = sandbox.sh.inspect(source)?;
+    let mut parts = vec![format!("{} {}", report.complete, report.runnable)];
+    for c in report.commands {
+        let reason = c
+            .reason
+            .map_or("-".into(), |r| format!("{r:?}").to_lowercase());
+        let options = c.options.map_or("-".into(), |o| o.to_string());
+        let paths: Vec<String> = c
+            .paths
+            .iter()
+            .map(|p| {
+                let allowed = p.allowed.map_or("null".into(), |a| a.to_string());
+                format!("{}:{}={allowed}", p.access, p.path)
+            })
+            .collect();
+        let urls: Vec<String> = c
+            .urls
+            .iter()
+            .map(|u| format!("{}={}", u.url, u.allowed))
+            .collect();
+        let kind = format!("{:?}", c.kind).to_lowercase();
+        let name = c.name.as_deref().unwrap_or("-");
+        parts.push(format!(
+            "{} {name} {kind} {reason} {options} [{}] [{}]",
+            c.line,
+            paths.join(","),
+            urls.join(",")
+        ));
+    }
+    out.write_all(parts.join(";").as_bytes())?;
     Ok(())
 }
 

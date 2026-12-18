@@ -558,6 +558,16 @@ export fn zembed_sandbox_sh(handle: *Handle, source: Str, out: *?*Job) i32 {
     return 0;
 }
 
+/// Writes the JSON report of each command `source` can run on the view, without running any.
+export fn zembed_sandbox_sh_inspect(handle: *Handle, source: Str, out: *Buf) i32 {
+    var inspection = handle.shell().inspect(source.slice()) catch |err| return status(err);
+    defer inspection.deinit();
+    var writer = Io.Writer.Allocating.init(gpa);
+    defer writer.deinit();
+    inspection.report.write(&writer.writer) catch return comptime index("OutOfMemory");
+    return written(&writer, out);
+}
+
 /// `options` is `{"stdin":string,"argv":[string]}` with both fields optional, or empty. The
 /// job runs as `zembed_sandbox_sh` describes.
 export fn zembed_sandbox_py(handle: *Handle, source: Str, options: Str, out: *?*Job) i32 {
