@@ -666,6 +666,7 @@ pub const Cell = struct {
             parent.unlock();
         }
         if (tree.fuel == 0) return error.NoFuel;
+        if (lent < 2 << 20) return error.OutOfMemory;
         var cell = try openIsolated(memory, tree.fuel, tree.image);
         errdefer cell.close();
         // The restored realm must fit what the enclosing ceilings lent, frozen image aside.

@@ -137,7 +137,13 @@ describe('create', () => {
         stored: {},
       })
       // A nested realm shares its parent's frozen image, so even Node with Intl fits it.
-      expect((await box.js.exec(`return (await tools.js.exec('2*21')).value`)).value).toBe(42)
+      expect(await box.js.exec(`return (await tools.js.exec('2*21')).value`)).toStrictEqual({
+        logs: [],
+        output: [],
+        status: 'ok',
+        stored: {},
+        value: 42,
+      })
     }
     await using plain = await Sandbox.create({ tools: [javascript({ lib: ['node'] })] })
     expect((await plain.js.exec('text(typeof Intl + typeof Temporal)')).output).toStrictEqual([
