@@ -17,7 +17,6 @@ basics/bytes.py	stdout differs at line 14
 basics/bytes_add_array.py	status 1, want 0: TypeError: unsupported operand type(s) for +: 'bytes' and 'array'
 basics/bytes_add_endian.py	status 1, want 0: TypeError: unsupported operand type(s) for +: 'bytes' and 'array'
 basics/bytes_compare_array.py	status 1, want 0: TypeError: a bytes-like object is required, not 'array'
-basics/bytes_split.py	stdout differs at line 3
 basics/bytes_strip.py	stdout differs at line 11
 basics/class_descriptor.py	status 1, want 0: AttributeError: 'Main' object has no attribute 'Forward' and no __dict__ for setting new attributes
 basics/class_setname_hazard.py	status 1, want 0: KeyError: 'desc_sib'
@@ -40,10 +39,8 @@ basics/list_extend.py	status 1, want 0: TypeError: can only concatenate list (no
 basics/parser.py	status 0, want 1: 
 basics/python34.py	stdout differs at line 5
 basics/special_comparisons2.py	stdout differs at line 18
-basics/string_format.py	stdout differs at line 27
 basics/string_format_cp310.py	stdout differs at line 3
 basics/string_format_modulo.py	status 1, want 0: ValueError: format requires a parenthesised mapping key at position 8
-basics/string_split.py	stdout differs at line 3
 basics/string_tstring_basic1.py	stdout differs at line 39
 basics/string_tstring_constructor1.py	stdout differs at line 2
 basics/string_tstring_errors1.py	stdout differs at line 42

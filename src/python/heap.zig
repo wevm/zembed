@@ -369,6 +369,20 @@ pub const Heap = struct {
         return offset;
     }
 
+    /// Shrinks the last cell allocated, a raw one at `offset`, to `size` bytes with its
+    /// header, and gives the rest back to the heap. The bytes past `size` in the new last
+    /// word become zero, as `alloc` leaves them.
+    pub fn shrinkLast(h: *Heap, offset: u32, size: u32) void {
+        const hd = h.header(offset);
+        assert(!hd.kind.traced());
+        assert(offset + hd.size == h.top);
+        const rounded = std.mem.alignForward(u32, size, 8);
+        assert(rounded <= hd.size);
+        @memset(h.bytes[offset + size .. offset + rounded], 0);
+        hd.size = rounded;
+        h.top = offset + rounded;
+    }
+
     /// Allocates a traced cell of `count` values, each set to `fill`.
     pub fn allocValues(h: *Heap, kind_: Kind, cls: u32, count: u32, fill: Value) Error!u32 {
         assert(kind_.traced());

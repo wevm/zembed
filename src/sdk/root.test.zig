@@ -815,6 +815,46 @@ test "py: repeated concatenation keeps every string it made" {
     , 0, "557 abab 42 [185, 371, 557] bx by\nTrue True True\n", "");
 }
 
+test "py: str methods keep CPython's results on their native paths" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Case mapping writes in one pass and gives back unused bytes, replace and split count
+    // before they write, and short needles scan for their last byte. ASCII and other text
+    // take different paths, so each line mixes both. The output is CPython 3.15's.
+    try expectPython(
+        box.py,
+        \\s = "Straße naïve ÿµ 日本 FOX fox " * 3
+        \\print(s.upper()[:40], s.lower()[:40], s.replace("FOX", "cat").count("cat"))
+        \\print(s.find("日本"), s.find("日本", 30), s.rfind("ÿ"), s.startswith("ß", 4))
+        \\w = "a b"
+        \\print(w.split()[0] is chr(97), w.split(",")[0] is w, "-".join(["x", "y", ""]))
+        \\print("naïve €".encode(), len(("é" * 70 + "x").upper()), s.replace("o", "")[:20])
+        \\print(f"{1234:05d}|{2.675:.2f}|{0.125:.2f}|{1e22:.1f}|{5e-324:.3f}|{hex(255)}")
+    ,
+        0,
+        "STRASSE NAÏVE ŸΜ 日本 FOX FOX STRASSE NAÏV " ++
+            "straße naïve ÿµ 日本 fox fox straße naïve  3\n" ++
+            "16 43 67 True\n" ++
+            "True True x-y-\n" ++
+            "b'na\\xc3\\xafve \\xe2\\x82\\xac' 71 Straße naïve ÿµ 日本 F\n" ++
+            "01234|2.67|0.12|10000000000000000000000.0|0.000|0xff\n",
+        "",
+    );
+}
+
+test "py: split keeps the rest's trailing space and formats keep CPython's text" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // After maxsplit pieces, the rest keeps its trailing whitespace. Percent formats of nan
+    // and inf keep the percent sign, and `_x` groups hexadecimal letters. The output is
+    // CPython 3.15's.
+    try expectPython(box.py,
+        \\print("  a  b\tc\n".split(None, 1), "x  y ".split(maxsplit=1), "a,b,,c".split(",", 2))
+        \\print(f"{float('nan'):%}|{float('-inf'):.1%}|{-2**64 + 1:_x}|{2**70:_b}"[:60])
+    , 0, "['a', 'b\\tc\\n'] ['x', 'y '] ['a', 'b', ',c']\n" ++
+        "nan%|-inf%|-ffff_ffff_ffff_ffff|100_0000_0000_0000_0000_0000\n", "");
+}
+
 test "py: close ends a run between slices" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();

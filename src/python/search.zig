@@ -13,10 +13,28 @@ const two_way_min = 16;
 /// The byte index of `needle` in `hay` at or after `from`, or null.
 pub fn find(hay: []const u8, needle: []const u8, from: usize) ?usize {
     if (from > hay.len) return null;
-    if (needle.len < two_way_min) return std.mem.indexOfPos(u8, hay, from, needle);
+    if (needle.len < two_way_min) return findShort(hay, needle, from);
     const at = twoWay(false, hay[from..], needle) orelse return null;
     assert(std.mem.eql(u8, hay[from + at ..][0..needle.len], needle));
     return from + at;
+}
+
+/// The byte index of a needle shorter than `two_way_min` in `hay` at or after `from`. A
+/// vector scan finds each candidate's last byte, which in UTF-8 text is a continuation byte
+/// rarer than a lead byte, and then the whole needle compares. The comparisons stay below
+/// `needle.len * n`, as in std's search.
+fn findShort(hay: []const u8, needle: []const u8, from: usize) ?usize {
+    assert(needle.len < two_way_min);
+    if (needle.len == 0) return if (from <= hay.len) from else null;
+    if (needle.len > hay.len or from > hay.len - needle.len) return null;
+    const last = needle.len - 1;
+    var i = from + last;
+    while (std.mem.indexOfScalarPos(u8, hay, i, needle[last])) |at| {
+        const start = at - last;
+        if (std.mem.eql(u8, hay[start..at], needle[0..last])) return start;
+        i = at + 1;
+    }
+    return null;
 }
 
 /// The byte index of the last `needle` in `hay`, or null.

@@ -115,6 +115,18 @@ fn isSurrogate(c: u32) bool {
     return c >= 0xD800 and c <= 0xDFFF;
 }
 
+/// Whether WTF-8 text holds a lone surrogate, which starts with 0xED and a byte of at least
+/// 0xA0. Valid UTF-8 never has that pair.
+fn hasSurrogate(bytes: []const u8) bool {
+    var i: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, bytes, i, 0xED)) |at| {
+        assert(at + 2 < bytes.len);
+        if (bytes[at + 1] >= 0xA0) return true;
+        i = at + 3;
+    }
+    return false;
+}
+
 // Decoding.
 
 /// Decodes `data` from `pos` into `out`. With `final` false, a sequence cut at the end stays
@@ -913,6 +925,18 @@ fn codecEncode(vm: *Vm, a: Args) Err!Value {
 /// Runs a built-in codec for `str.encode`: the bytes, or null when an error stopped it and
 /// the caller must take the Python path, which raises or calls the handler.
 pub fn encodeStr(vm: *Vm, s: Value, codec: Builtin, errors: []const u8) Err!?Value {
+    const bytes = text.slice(vm, s);
+    const ascii = bytes.len == text.len(vm, s);
+    const same = switch (codec.kind) {
+        .utf8 => !codec.bom and !hasSurrogate(bytes),
+        .ascii, .latin1 => ascii,
+        else => false,
+    };
+    if (same) {
+        // The text is its own encoding. The fuel matches what `encode` charges.
+        try vm.charge(bytes.len / 8 + 1);
+        return try seq.newBytes(vm, bytes);
+    }
     var out = Buf.init(vm);
     defer out.deinit();
     if (codec.bom) try emitUnit(codec.kind, 0xFEFF, &out);

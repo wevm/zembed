@@ -53,11 +53,22 @@ pub fn len(vm: *const Vm, v: Value) u32 {
     return vm.heap.str(off).chars;
 }
 
+/// The count of code points in WTF-8 bytes: the bytes that are not continuation bytes,
+/// counted sixteen at a time.
 pub fn countChars(bytes: []const u8) u32 {
+    assert(bytes.len <= std.math.maxInt(u32));
+    const V = @Vector(16, u8);
     var n: u32 = 0;
-    for (bytes) |b| {
+    var i: usize = 0;
+    while (i + 16 <= bytes.len) : (i += 16) {
+        const x: V = bytes[i..][0..16].*;
+        const lead = (x & @as(V, @splat(0xC0))) != @as(V, @splat(0x80));
+        n += std.simd.countTrues(lead);
+    }
+    for (bytes[i..]) |b| {
         if (b & 0xC0 != 0x80) n += 1;
     }
+    assert(n <= bytes.len);
     return n;
 }
 
@@ -159,6 +170,28 @@ pub fn newStrFromHeap(vm: *Vm, owner: Value, start: usize, end: usize) Err!Value
     return .ref(cell);
 }
 
+/// A new string of `bytes`, which may lie in the heap, since an allocation moves no cell.
+/// `ascii` says every byte is below 0x80, so the code point count is the byte count.
+pub fn newSub(vm: *Vm, bytes: []const u8, ascii: bool) Err!Value {
+    const chars: u32 = if (ascii) @intCast(bytes.len) else countChars(bytes);
+    assert(chars <= bytes.len);
+    return newStrChars(vm, bytes, chars);
+}
+
+/// A new string cell of `n` bytes and `chars` code points for the caller to fill whole.
+/// CPython shares one empty string, so callers return that one for a length of 0.
+pub fn newBlank(vm: *Vm, n: usize, chars: usize) Err!u32 {
+    assert(chars <= n);
+    assert(n > 0);
+    if (n > std.math.maxInt(u32) - 64) return vm.raiseMsg(.MemoryError, "");
+    const cell = try vm.heap.alloc(.str, vm.class(.str), @intCast(@sizeOf(heap_mod.Str) + n));
+    const s = vm.heap.str(cell);
+    s.len = @intCast(n);
+    s.chars = @intCast(chars);
+    s.hash = 0;
+    return cell;
+}
+
 /// The interned string for `bytes`.
 pub fn intern(vm: *Vm, bytes: []const u8) Err!Value {
     const table = vm.roots.interned;
@@ -188,26 +221,23 @@ fn internFind(vm: *Vm, table: u32, bytes: []const u8, h: i64) ?Value {
 /// Concatenates the strings in `items`.
 pub fn join(vm: *Vm, items: []const Value) Err!Value {
     var total: usize = 0;
-    var chars: u32 = 0;
+    var chars: usize = 0;
     for (items) |it| {
-        total += slice(vm, it).len;
-        chars += len(vm, it);
+        const st = vm.heap.str(cellOf(vm, it).?);
+        total += st.len;
+        chars += st.chars;
     }
     if (items.len == 1 and isExactStr(vm, items[0])) return items[0];
-    if (total > std.math.maxInt(u32) - 64) return vm.raiseMsg(.MemoryError, "");
     if (total == 0) return newStr(vm, "");
-    const cell = try vm.heap.alloc(.str, vm.class(.str), @intCast(@sizeOf(heap_mod.Str) + total));
-    const s = vm.heap.str(cell);
-    s.len = @intCast(total);
-    s.chars = chars;
-    s.hash = 0;
+    const cell = try newBlank(vm, total, chars);
     const out = vm.heap.text(cell);
     var at: usize = 0;
     for (items) |it| {
-        const b = slice(vm, it);
+        const b = vm.heap.text(cellOf(vm, it).?);
         @memcpy(out[at .. at + b.len], b);
         at += b.len;
     }
+    assert(at == total);
     return .ref(cell);
 }
 
@@ -366,26 +396,58 @@ pub fn hashStr(vm: *Vm, off: u32) i64 {
 
 // Output buffers.
 
-/// A growable buffer from the machine's scratch allocator. A failure to grow raises
-/// MemoryError.
+/// A growable buffer. Its first `small_len` bytes live in the buffer itself, and longer
+/// contents move to the machine's scratch allocator, so a short result allocates nothing
+/// outside the heap. A failure to grow raises MemoryError. A Buf must not move after its
+/// first write, since its list may point into `small`.
 pub const Buf = struct {
     list: std.ArrayList(u8) = .empty,
     vm: *Vm,
+    small: [small_len]u8 = undefined,
+
+    const small_len = 256;
 
     pub fn init(vm: *Vm) Buf {
         return .{ .vm = vm };
     }
 
+    fn onSmall(b: *const Buf) bool {
+        return @intFromPtr(b.list.items.ptr) == @intFromPtr(&b.small);
+    }
+
     pub fn deinit(b: *Buf) void {
-        b.list.deinit(b.vm.gpa);
+        if (!b.onSmall()) b.list.deinit(b.vm.gpa);
+    }
+
+    /// Makes room for `extra` more bytes.
+    fn reserve(b: *Buf, extra: usize) Err!void {
+        const need = b.list.items.len + extra;
+        if (need <= b.list.capacity) return;
+        if (b.list.capacity == 0 and need <= small_len) {
+            b.list = .initBuffer(&b.small);
+            assert(b.onSmall());
+            return;
+        }
+        if (b.onSmall()) {
+            var grown: std.ArrayList(u8) = .empty;
+            const cap = @max(need, 2 * small_len);
+            grown.ensureTotalCapacity(b.vm.gpa, cap) catch return b.vm.raiseMsg(.MemoryError, "");
+            grown.appendSliceAssumeCapacity(b.list.items);
+            b.list = grown;
+            assert(!b.onSmall());
+            return;
+        }
+        b.list.ensureTotalCapacity(b.vm.gpa, need) catch return b.vm.raiseMsg(.MemoryError, "");
     }
 
     pub fn add(b: *Buf, bytes: []const u8) Err!void {
-        b.list.appendSlice(b.vm.gpa, bytes) catch return b.vm.raiseMsg(.MemoryError, "");
+        try b.reserve(bytes.len);
+        b.list.appendSliceAssumeCapacity(bytes);
     }
 
     pub fn byte(b: *Buf, c: u8) Err!void {
-        b.list.append(b.vm.gpa, c) catch return b.vm.raiseMsg(.MemoryError, "");
+        try b.reserve(1);
+        b.list.appendAssumeCapacity(c);
     }
 
     pub fn cp(b: *Buf, c: u21) Err!void {
@@ -395,12 +457,20 @@ pub const Buf = struct {
     }
 
     pub fn print(b: *Buf, comptime fmt: []const u8, args: anytype) Err!void {
+        var tmp: [128]u8 = undefined;
+        if (std.fmt.bufPrint(&tmp, fmt, args)) |short| return b.add(short) else |_| {}
+        try b.reserve(small_len + 1);
+        // The text is longer than `tmp`, so the list is on the scratch allocator by now.
+        assert(!b.onSmall());
         b.list.print(b.vm.gpa, fmt, args) catch return b.vm.raiseMsg(.MemoryError, "");
     }
 
     pub fn repeat(b: *Buf, c: u21, n: usize) Err!void {
+        var tmp: [4]u8 = undefined;
+        const unit = tmp[0..encodeCp(c, &tmp)];
+        try b.reserve(unit.len * n);
         var i: usize = 0;
-        while (i < n) : (i += 1) try b.cp(c);
+        while (i < n) : (i += 1) b.list.appendSliceAssumeCapacity(unit);
     }
 
     pub fn toStr(b: *Buf) Err!Value {
@@ -703,6 +773,8 @@ pub fn isAlphaCp(c: u21) bool {
 pub fn lowerCp(c: u21) u21 {
     if (c >= 'A' and c <= 'Z') return c + 32;
     if (c < 0x80) return c;
+    // No code point between Cyrillic and the fullwidth letters maps.
+    if (c > 0x42f and c < 0xff21) return c;
     if (c >= 0xc0 and c <= 0xde and c != 0xd7) return c + 32;
     if (c >= 0x100 and c <= 0x17f) {
         if (c == 0x130) return 'i';
@@ -722,6 +794,8 @@ pub fn lowerCp(c: u21) u21 {
 pub fn upperCp(c: u21) u21 {
     if (c >= 'a' and c <= 'z') return c - 32;
     if (c < 0x80) return c;
+    // No code point between Cyrillic and the fullwidth letters maps.
+    if (c > 0x45f and c < 0xff41) return c;
     if (c == 0xb5) return 0x39c;
     if (c >= 0xe0 and c <= 0xfe and c != 0xf7) return c - 32;
     if (c == 0xff) return 0x178;

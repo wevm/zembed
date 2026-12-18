@@ -1,10 +1,10 @@
 # Python conformance score
 
-Matches CPython 3.14: 659/821. The exception line also matches in 643.
+Matches CPython 3.14: 662/821. The exception line also matches in 646.
 
 | Suite | Passing | Cases |
 | --- | ---: | ---: |
-| `basics` | 512 | 577 |
+| `basics` | 515 | 577 |
 | `extmod` | 8 | 84 |
 | `float` | 63 | 70 |
 | `import` | 24 | 28 |

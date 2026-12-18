@@ -250,15 +250,14 @@ fn strJoin(vm: *Vm, a: Args) Err!Value {
     var total: usize = sep_bytes.len * (n - 1);
     var chars: usize = text.len(vm, sep) * (n - 1);
     for (items) |item| {
-        total += text.slice(vm, item).len;
-        chars += text.len(vm, item);
+        const st = vm.heap.str(text.cellOf(vm, item).?);
+        total += st.len;
+        chars += st.chars;
     }
-    if (total > std.math.maxInt(u32) - 64) return vm.raiseMsg(.MemoryError, "");
-    const cell = try vm.heap.alloc(.str, vm.class(.str), @intCast(@sizeOf(heap_mod.Str) + total));
-    const st = vm.heap.str(cell);
-    st.len = @intCast(total);
-    st.chars = @intCast(chars);
-    st.hash = 0;
+    // An empty result is the shared empty string. A result of one character is a new
+    // string, as CPython's join builds it.
+    if (total == 0) return text.newStr(vm, "");
+    const cell = try text.newBlank(vm, total, chars);
     const out = vm.heap.text(cell);
     var at: usize = 0;
     const again = (try coll.fastItems(vm, it)).?;
@@ -272,6 +271,7 @@ fn strJoin(vm: *Vm, a: Args) Err!Value {
         @memcpy(out[at .. at + b.len], b);
         at += b.len;
     }
+    assert(at == total);
     return .ref(cell);
 }
 
@@ -280,67 +280,119 @@ fn maxsplitArg(vm: *Vm, a: Args, pos: usize) Err!i64 {
     return num.toI64(vm, unbox(vm, v)) orelse vm.typeError("'{s}' object cannot be interpreted as an integer", .{object.typeName(vm, v)});
 }
 
+/// The pieces of `str.split`, found one at a time so a first pass counts them and a second
+/// stores them. `sep` null splits on runs of whitespace.
+const Splitter = struct {
+    bytes: []const u8,
+    sep: ?[]const u8,
+    maxsplit: i64,
+    i: usize = 0,
+    count: i64 = 0,
+    done: bool = false,
+
+    const Span = struct { start: usize, end: usize };
+
+    fn next(sp: *Splitter) ?Span {
+        if (sp.done) return null;
+        const bytes = sp.bytes;
+        const sep = sp.sep orelse return sp.nextWord();
+        assert(sep.len > 0);
+        const start = sp.i;
+        const last = sp.maxsplit >= 0 and sp.count >= sp.maxsplit;
+        const at = if (last) null else text.find(bytes, sep, start);
+        const end = at orelse {
+            sp.done = true;
+            return .{ .start = start, .end = bytes.len };
+        };
+        sp.i = end + sep.len;
+        sp.count += 1;
+        return .{ .start = start, .end = end };
+    }
+
+    fn nextWord(sp: *Splitter) ?Span {
+        const bytes = sp.bytes;
+        var i = sp.i;
+        // ASCII bytes take the table without a call, and other bytes decode.
+        while (i < bytes.len) {
+            const c = bytes[i];
+            if (c < 0x80) {
+                if (!ascii_space[c]) break;
+                i += 1;
+                continue;
+            }
+            const n = spaceAt(bytes, i);
+            if (n == 0) break;
+            i += n;
+        }
+        if (i >= bytes.len) {
+            sp.done = true;
+            return null;
+        }
+        if (sp.maxsplit >= 0 and sp.count >= sp.maxsplit) {
+            // The rest keeps its trailing whitespace, as CPython's split_whitespace keeps it.
+            sp.done = true;
+            return .{ .start = i, .end = bytes.len };
+        }
+        var j = i;
+        while (j < bytes.len) {
+            const c = bytes[j];
+            if (c < 0x80) {
+                if (ascii_space[c]) break;
+                j += 1;
+                continue;
+            }
+            if (spaceAt(bytes, j) != 0) break;
+            j += text.cpLen(c);
+        }
+        sp.i = j;
+        sp.count += 1;
+        assert(j > i);
+        return .{ .start = i, .end = j };
+    }
+};
+
+/// The byte length of the whitespace code point at `i`, or 0 when it is not whitespace.
+fn spaceAt(bytes: []const u8, i: usize) usize {
+    const b = bytes[i];
+    if (b < 0x80) return @intFromBool(ascii_space[b]);
+    var j = i;
+    if (!text.isSpace(text.nextCp(bytes, &j))) return 0;
+    return j - i;
+}
+
+const ascii_space: [128]bool = blk: {
+    var t: [128]bool = @splat(false);
+    for ([_]u8{ ' ', '\t', '\n', '\r', 0x0b, 0x0c, 0x1c, 0x1d, 0x1e, 0x1f }) |c| t[c] = true;
+    break :blk t;
+};
+
 fn strSplit(vm: *Vm, a: Args) Err!Value {
     const v = try self(vm, a, "split");
     try natives.keywords(vm, a, "split", &.{ "sep", "maxsplit" });
     const sep = natives.opt(vm, a, 1, "sep", .none);
     const maxsplit = try maxsplitArg(vm, a, 2);
+    const what = "must be str or None, not";
+    const sep_text: ?[]const u8 = if (sep == .none) null else try strArg(vm, sep, what);
+    if (sep_text) |t| if (t.len == 0) return vm.raiseMsg(.ValueError, "empty separator");
+    // The heap moves only between instructions, so these bytes stay put while pieces
+    // allocate. A collection retries the whole call.
+    const bytes = text.slice(vm, v);
+    var counter: Splitter = .{ .bytes = bytes, .sep = sep_text, .maxsplit = maxsplit };
+    var n: u32 = 0;
+    while (counter.next()) |_| n += 1;
     const out = try coll.newList(vm, &.{});
-    if (sep == .none) {
-        var count: i64 = 0;
-        var i: usize = 0;
-        while (true) {
-            var bytes = text.slice(vm, v);
-            while (i < bytes.len) {
-                var j = i;
-                if (!text.isSpace(text.nextCp(bytes, &j))) break;
-                i = j;
-            }
-            if (i >= bytes.len) break;
-            if (maxsplit >= 0 and count >= maxsplit) {
-                var end = bytes.len;
-                while (end > i) {
-                    var k = end - 1;
-                    while (k > i and bytes[k] & 0xC0 == 0x80) k -= 1;
-                    var kk = k;
-                    if (!text.isSpace(text.nextCp(bytes, &kk))) break;
-                    end = k;
-                }
-                try coll.listAppend(vm, out.asRef(), try text.newStrFromHeap(vm, v, i, end));
-                break;
-            }
-            var j = i;
-            while (j < bytes.len) {
-                var k = j;
-                if (text.isSpace(text.nextCp(bytes, &k))) break;
-                j = k;
-            }
-            try coll.listAppend(vm, out.asRef(), try text.newStrFromHeap(vm, v, i, j));
-            bytes = text.slice(vm, v);
-            count += 1;
-            i = j;
-        }
-        return out;
+    if (n == 0) return out;
+    try coll.listReserve(vm, out.asRef(), n);
+    const ascii = bytes.len == text.len(vm, v);
+    const items = vm.heap.values(vm.heap.field(out.asRef(), coll.L.items).asRef());
+    var sp: Splitter = .{ .bytes = bytes, .sep = sep_text, .maxsplit = maxsplit };
+    var k: u32 = 0;
+    while (sp.next()) |span| : (k += 1) {
+        const whole = span.start == 0 and span.end == bytes.len and text.isExactStr(vm, v);
+        items[k] = if (whole) v else try text.newSub(vm, bytes[span.start..span.end], ascii);
     }
-    const sep_text = try strArg(vm, sep, "must be str or None, not");
-    if (sep_text.len == 0) return vm.raiseMsg(.ValueError, "empty separator");
-    var count: i64 = 0;
-    var i: usize = 0;
-    while (true) {
-        const bytes = text.slice(vm, v);
-        const sep_now = text.slice(vm, sep);
-        if (maxsplit >= 0 and count >= maxsplit) {
-            try coll.listAppend(vm, out.asRef(), try text.newStrFromHeap(vm, v, i, bytes.len));
-            break;
-        }
-        const at = text.find(bytes, sep_now, i) orelse {
-            try coll.listAppend(vm, out.asRef(), try text.newStrFromHeap(vm, v, i, bytes.len));
-            break;
-        };
-        try coll.listAppend(vm, out.asRef(), try text.newStrFromHeap(vm, v, i, at));
-        i = at + sep_now.len;
-        count += 1;
-    }
+    assert(k == n);
+    coll.listSetLen(vm, out.asRef(), n);
     return out;
 }
 
@@ -461,17 +513,49 @@ fn strReplace(vm: *Vm, a: Args) Err!Value {
         }
         return b.toStr();
     }
-    var i: usize = 0;
+    return replaceAll(vm, v, .{ .old = old, .new = new, .count = count });
+}
+
+const Replace = struct { old: []const u8, new: []const u8, count: i64 };
+
+/// `str.replace` for a nonempty `old`: one pass counts the matches, and a second writes the
+/// result into a string cell of the exact size.
+fn replaceAll(vm: *Vm, v: Value, r: Replace) Err!Value {
+    assert(r.old.len > 0);
+    assert(r.count >= 0);
+    const bytes = text.slice(vm, v);
     var n: i64 = 0;
-    while (n < count) : (n += 1) {
-        const at = text.find(bytes, old, i) orelse break;
-        try b.add(bytes[i..at]);
-        try b.add(new);
-        i = at + old.len;
+    var i: usize = 0;
+    while (n < r.count) : (n += 1) {
+        const at = text.find(bytes, r.old, i) orelse break;
+        i = at + r.old.len;
     }
-    if (n == 0 and text.isExactStr(vm, v)) return v;
-    try b.add(bytes[i..]);
-    return b.toStr();
+    if (n == 0) return if (text.isExactStr(vm, v)) v else text.newStr(vm, bytes);
+    const un: usize = @intCast(n);
+    const size = bytes.len - un * r.old.len + un * r.new.len;
+    const chars = text.len(vm, v) - un * text.countChars(r.old) + un * text.countChars(r.new);
+    if (size == 0) return text.newStr(vm, "");
+    const cell = try text.newBlank(vm, size, chars);
+    replaceWrite(vm.heap.text(cell), bytes, r, un);
+    return .ref(cell);
+}
+
+/// Writes `bytes` with its first `n` matches of `r.old` replaced into `out`, which has the
+/// exact size of the result.
+fn replaceWrite(out: []u8, bytes: []const u8, r: Replace, n: usize) void {
+    var at: usize = 0;
+    var i: usize = 0;
+    var k: usize = 0;
+    while (k < n) : (k += 1) {
+        const found = text.find(bytes, r.old, i).?;
+        @memcpy(out[at..][0 .. found - i], bytes[i..found]);
+        at += found - i;
+        @memcpy(out[at..][0..r.new.len], r.new);
+        at += r.new.len;
+        i = found + r.old.len;
+    }
+    assert(at + bytes.len - i == out.len);
+    @memcpy(out[at..], bytes[i..]);
 }
 
 const Bounds = struct { start: usize, end: usize, cstart: u32 };
@@ -492,8 +576,12 @@ fn searchBounds(vm: *Vm, a: Args, v: Value, pos: usize) Err!?Bounds {
     if (end < start) return null;
     const bytes = text.slice(vm, v);
     const ascii = bytes.len == n;
-    const bs: usize = if (ascii) @intCast(start) else text.offsetIn(bytes, @intCast(start));
-    const be: usize = if (ascii) @intCast(end) else text.offsetIn(bytes, @intCast(end));
+    // The ends of the string need no walk over its code points.
+    const plain_start = ascii or start == 0;
+    const plain_end = ascii or end == n;
+    const bs: usize = if (plain_start) @intCast(start) else text.offsetIn(bytes, @intCast(start));
+    const ee: usize = if (ascii) @intCast(end) else bytes.len;
+    const be: usize = if (plain_end) ee else text.offsetIn(bytes, @intCast(end));
     return .{ .start = bs, .end = be, .cstart = @intCast(start) };
 }
 
@@ -561,7 +649,10 @@ fn affix(vm: *Vm, a: Args, name: []const u8, end: bool) Err!Value {
     const v = try self(vm, a, name);
     try natives.methodArity(vm, a, name, 1, 3);
     const want = a.at(1);
-    const bounds = try searchBounds(vm, a, v, 2) orelse return .false;
+    // Without start and end, the bounds cover the whole string.
+    const whole: Bounds = .{ .start = 0, .end = text.slice(vm, v).len, .cstart = 0 };
+    const found = if (a.count() == 2) whole else try searchBounds(vm, a, v, 2);
+    const bounds = found orelse return .false;
     const bytes = text.slice(vm, v)[bounds.start..bounds.end];
     if (want.isRef() and vm.heap.kind(want.asRef()) == .tuple) {
         for (object.tupleItems(vm, want.asRef())) |w| {
@@ -588,31 +679,166 @@ fn strEndswith(vm: *Vm, a: Args) Err!Value {
 
 const CaseMode = enum { upper, lower, swap, capitalize, title };
 
+/// One code point's case mapping: a code point, or `SS` or `Ss` for U+00DF.
+const CaseOut = struct { cp: u21, ss: ?*const [2]u8 };
+
+/// The case of `c` under `mode`, where `first` marks the first code point and `prev_cased`
+/// says the previous one was cased.
+fn caseOf(mode: CaseMode, c: u21, first: bool, prev_cased: bool) CaseOut {
+    const out: u21 = switch (mode) {
+        .upper => text.upperCp(c),
+        .lower => text.lowerCp(c),
+        .swap => if (text.isUpperCp(c)) text.lowerCp(c) else text.upperCp(c),
+        .capitalize => if (first) text.upperCp(c) else text.lowerCp(c),
+        .title => if (prev_cased) text.lowerCp(c) else text.upperCp(c),
+    };
+    if (c != 0xdf) return .{ .cp = out, .ss = null };
+    const sharp = switch (mode) {
+        .upper, .swap => true,
+        .lower => false,
+        .capitalize => first,
+        .title => !prev_cased,
+    };
+    if (!sharp) return .{ .cp = out, .ss = null };
+    return .{ .cp = out, .ss = if (mode == .title or mode == .capitalize) "Ss" else "SS" };
+}
+
+fn isCased(c: u21) bool {
+    return text.isAlphaCp(c) and (text.isUpperCp(c) or text.isLowerCp(c) or c > 0x7f);
+}
+
+/// Writes the case mapping of `bytes` into `out`, or only measures it when `out` is null.
+/// Returns the byte count and the code point count, or null when `out` is too short.
+fn caseMap(mode: CaseMode, bytes: []const u8, out: ?[]u8) ?struct { usize, usize } {
+    if (out) |o| if (mode == .upper or mode == .lower) return simpleCase(mode == .upper, bytes, o);
+    var i: usize = 0;
+    var at: usize = 0;
+    var chars: usize = 0;
+    var first = true;
+    var prev_cased = false;
+    const simple = mode == .upper or mode == .lower;
+    const room = if (out) |o| o.len else std.math.maxInt(usize);
+    while (i < bytes.len) {
+        if (simple and bytes[i] < 0x80) {
+            // ASCII maps by one bit and leaves the code point count alone.
+            var j = i;
+            while (j < bytes.len and bytes[j] < 0x80) j += 1;
+            if (at + (j - i) > room) return null;
+            if (out) |o| asciiCase(o[at..][0 .. j - i], bytes[i..j], mode == .upper);
+            at += j - i;
+            chars += j - i;
+            i = j;
+            continue;
+        }
+        const start = i;
+        const c = text.nextCp(bytes, &i);
+        const m = caseOf(mode, c, first, prev_cased);
+        var tmp: [4]u8 = undefined;
+        // A code point that maps to itself keeps its bytes.
+        const same = m.ss == null and m.cp == c;
+        const encoded = if (same) bytes[start..i] else tmp[0..text.encodeCp(m.cp, &tmp)];
+        const piece: []const u8 = m.ss orelse encoded;
+        if (at + piece.len > room) return null;
+        if (out) |o| @memcpy(o[at..][0..piece.len], piece);
+        at += piece.len;
+        chars += if (m.ss == null) 1 else 2;
+        first = false;
+        if (mode == .title) prev_cased = isCased(c);
+    }
+    assert(chars <= at);
+    return .{ at, chars };
+}
+
+/// `caseMap` for upper and lower case into `out`, a byte at a time with no calls for ASCII
+/// and no copy calls for the short pieces of other code points.
+fn simpleCase(upper: bool, bytes: []const u8, out: []u8) ?struct { usize, usize } {
+    const from: u8 = if (upper) 'a' else 'A';
+    const V = @Vector(16, u8);
+    var i: usize = 0;
+    var at: usize = 0;
+    var chars: usize = 0;
+    while (i < bytes.len) {
+        if (i + 16 <= bytes.len and at + 16 <= out.len) {
+            // The ASCII bytes before the first other byte of the next sixteen map at once.
+            const x: V = bytes[i..][0..16].*;
+            const wide: u16 = @bitCast(x >= @as(V, @splat(0x80)));
+            const k: usize = if (wide == 0) 16 else @ctz(wide);
+            asciiCase(out[at..][0..k], bytes[i..][0..k], upper);
+            i += k;
+            at += k;
+            chars += k;
+            if (k == 16) continue;
+        } else if (bytes[i] < 0x80) {
+            if (at >= out.len) return null;
+            const b = bytes[i];
+            out[at] = if (b -% from < 26) b ^ 0x20 else b;
+            i += 1;
+            at += 1;
+            chars += 1;
+            continue;
+        }
+        assert(bytes[i] >= 0x80);
+        const start = i;
+        const c = text.nextCp(bytes, &i);
+        chars += 1;
+        if (upper and c == 0xdf) {
+            if (at + 2 > out.len) return null;
+            out[at] = 'S';
+            out[at + 1] = 'S';
+            at += 2;
+            chars += 1;
+            continue;
+        }
+        const m = if (upper) text.upperCp(c) else text.lowerCp(c);
+        var tmp: [4]u8 = undefined;
+        const piece = if (m == c) bytes[start..i] else tmp[0..text.encodeCp(m, &tmp)];
+        if (at + piece.len > out.len) return null;
+        for (piece, out[at..][0..piece.len]) |x, *y| y.* = x;
+        at += piece.len;
+    }
+    assert(chars <= at);
+    return .{ at, chars };
+}
+
+/// The ASCII upper or lower case of `src` into `dst`, sixteen bytes at a time.
+fn asciiCase(dst: []u8, src: []const u8, upper: bool) void {
+    assert(dst.len == src.len);
+    const V = @Vector(16, u8);
+    const from: u8 = if (upper) 'a' else 'A';
+    var i: usize = 0;
+    while (i + 16 <= src.len) : (i += 16) {
+        const x: V = src[i..][0..16].*;
+        const hit = (x -% @as(V, @splat(from))) < @as(V, @splat(26));
+        dst[i..][0..16].* = @select(u8, hit, x ^ @as(V, @splat(0x20)), x);
+    }
+    while (i < src.len) : (i += 1) {
+        const b = src[i];
+        dst[i] = if (b -% from < 26) b ^ 0x20 else b;
+    }
+}
+
 fn mapCase(vm: *Vm, a: Args, name: []const u8, mode: CaseMode) Err!Value {
     const v = try self(vm, a, name);
     try natives.methodArity(vm, a, name, 0, 0);
-    var b = text.Buf.init(vm);
-    defer b.deinit();
     const bytes = text.slice(vm, v);
-    var i: usize = 0;
-    var first = true;
-    var prev_cased = false;
-    while (i < bytes.len) {
-        const c = text.nextCp(bytes, &i);
-        const out: u21 = switch (mode) {
-            .upper => text.upperCp(c),
-            .lower => text.lowerCp(c),
-            .swap => if (text.isUpperCp(c)) text.lowerCp(c) else text.upperCp(c),
-            .capitalize => if (first) text.upperCp(c) else text.lowerCp(c),
-            .title => if (prev_cased) text.lowerCp(c) else text.upperCp(c),
-        };
-        if (c == 0xdf and (mode == .upper or (mode == .swap) or (mode == .capitalize and first) or (mode == .title and !prev_cased))) {
-            try b.add(if (mode == .title or mode == .capitalize) "Ss" else "SS");
-        } else try b.cp(out);
-        first = false;
-        prev_cased = text.isAlphaCp(c) and (text.isUpperCp(c) or text.isLowerCp(c) or c > 0x7f);
+    if (bytes.len == 0) return text.newStr(vm, "");
+    // Most mappings keep each code point's byte length or shorten it, so one pass writes
+    // into a cell of the source's size and gives back what it did not use. A longer
+    // result measures first and writes again.
+    const cell = try text.newBlank(vm, bytes.len, 0);
+    if (caseMap(mode, bytes, vm.heap.text(cell))) |r| {
+        const size, const chars = r;
+        assert(size > 0);
+        vm.heap.shrinkLast(cell, @intCast(@sizeOf(heap_mod.Str) + size));
+        const st = vm.heap.str(cell);
+        st.len = @intCast(size);
+        st.chars = @intCast(chars);
+        return .ref(cell);
     }
-    return b.toStr();
+    const size, const chars = caseMap(mode, bytes, null).?;
+    const long = try text.newBlank(vm, size, chars);
+    _ = caseMap(mode, bytes, vm.heap.text(long)).?;
+    return .ref(long);
 }
 
 fn strUpper(vm: *Vm, a: Args) Err!Value {

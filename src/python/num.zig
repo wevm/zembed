@@ -524,6 +524,9 @@ pub fn writeBase(vm: *Vm, b: *text.Buf, v: Value, base: u8) Err!void {
         else => unreachable,
     };
     const n: usize = @intCast(big.bitLen(i.mag) / bits + 2);
+    // A 64-bit magnitude fits the stack, and longer ones take the scratch allocator.
+    var small: [66]u8 = undefined;
+    if (n <= small.len) return b.add(big.toBase2k(small[0..n], i.mag, bits));
     const out = vm.gpa.alloc(u8, n) catch return vm.raiseMsg(.MemoryError, "");
     defer vm.gpa.free(out);
     try b.add(big.toBase2k(out, i.mag, bits));
@@ -754,6 +757,55 @@ fn roundSig(vm: *Vm, ax: f64, sig: u32) Err!struct { digits: []u8, exp: i32 } {
     unreachable;
 }
 
+/// Writes the digits of a value scaled by 10^p as a fixed-point number with `p` decimals.
+fn writeFixed(b: *text.Buf, d: []const u8, p: u32, alternate: bool) Err!void {
+    assert(d.len > 0);
+    if (d.len <= p) {
+        try b.byte('0');
+        if (p > 0 or alternate) try b.byte('.');
+        try b.repeat('0', p - d.len);
+        return b.add(d);
+    }
+    try b.add(d[0 .. d.len - p]);
+    if (p > 0 or alternate) try b.byte('.');
+    try b.add(d[d.len - p ..]);
+}
+
+/// The digits of round-half-even(ax * 10^s) for a positive finite float, as `roundScaled`
+/// computes them, when the exact product fits 128 bits: s at most 19 and a binary exponent
+/// from -119 to 10. Otherwise null. The mantissa has 53 bits and 10^19 fewer than 64, so
+/// the product has at most 117 bits, and a shift of 10 more stays below 128.
+fn roundScaledSmall(ax: f64, s: u32, out: *[40]u8) ?[]const u8 {
+    assert(ax > 0);
+    if (s > 19) return null;
+    const bits: u64 = @bitCast(ax);
+    const raw_exp: i32 = @intCast((bits >> 52) & 0x7ff);
+    const frac: u64 = bits & ((1 << 52) - 1);
+    const mant: u64 = if (raw_exp == 0) frac else frac | (1 << 52);
+    const e: i32 = if (raw_exp == 0) -1074 else raw_exp - 1075;
+    if (e > 10 or e < -119) return null;
+    const prod = @as(u128, mant) * std.math.pow(u64, 10, s);
+    var q: u128 = undefined;
+    if (e >= 0) {
+        q = prod << @intCast(e);
+    } else {
+        const k: u7 = @intCast(-e);
+        q = prod >> k;
+        const rem = prod & ((@as(u128, 1) << k) - 1);
+        const half = @as(u128, 1) << (k - 1);
+        if (rem > half or (rem == half and q & 1 == 1)) q += 1;
+    }
+    var pos: usize = out.len;
+    while (true) {
+        pos -= 1;
+        out[pos] = '0' + @as(u8, @intCast(q % 10));
+        q /= 10;
+        if (q == 0) break;
+    }
+    assert(pos < out.len);
+    return out[pos..];
+}
+
 fn freeDigits(vm: *Vm, d: []u8) void {
     vm.gpa.free(d);
 }
@@ -761,9 +813,14 @@ fn freeDigits(vm: *Vm, d: []u8) void {
 /// Formats a float for a spec kind of e, f, g, %, r or 0 (no kind). Writes no sign.
 fn formatAbs(vm: *Vm, b: *text.Buf, ax: f64, kind: u8, precision: ?usize, alternate: bool) Err!void {
     const upper = kind == 'E' or kind == 'F' or kind == 'G';
-    if (std.math.isNan(ax)) return b.add(if (upper) "NAN" else "nan");
-    if (std.math.isInf(ax)) return b.add(if (upper) "INF" else "inf");
     const lower = std.ascii.toLower(kind);
+    if (!std.math.isFinite(ax)) {
+        const nan = std.math.isNan(ax);
+        try b.add(if (nan) (if (upper) "NAN" else "nan") else if (upper) "INF" else "inf");
+        // CPython keeps the percent sign after nan and inf.
+        if (lower == '%') try b.byte('%');
+        return;
+    }
     if (precision) |p| if (p > 1_000_000) return vm.raiseMsg(.ValueError, "precision too big");
     switch (lower) {
         'f', '%' => {
@@ -774,17 +831,13 @@ fn formatAbs(vm: *Vm, b: *text.Buf, ax: f64, kind: u8, precision: ?usize, altern
                 if (p > 0 or alternate) try b.byte('.');
                 try b.repeat('0', p);
             } else {
-                const d = try roundScaled(vm, v, @intCast(p));
-                defer freeDigits(vm, d);
-                if (d.len <= p) {
-                    try b.byte('0');
-                    if (p > 0 or alternate) try b.byte('.');
-                    try b.repeat('0', p - d.len);
-                    try b.add(d);
+                var small: [40]u8 = undefined;
+                if (roundScaledSmall(v, p, &small)) |d| {
+                    try writeFixed(b, d, p, alternate);
                 } else {
-                    try b.add(d[0 .. d.len - p]);
-                    if (p > 0 or alternate) try b.byte('.');
-                    try b.add(d[d.len - p ..]);
+                    const d = try roundScaled(vm, v, @intCast(p));
+                    defer freeDigits(vm, d);
+                    try writeFixed(b, d, p, alternate);
                 }
             }
             if (lower == '%') try b.byte('%');
@@ -940,10 +993,15 @@ fn writeNumber(vm: *Vm, b: *text.Buf, spec: text.Spec, negative: bool, prefix: [
     }
     if (alignment == 0) alignment = '>';
     // Split the integer digits from the rest, for grouping.
+    const by_four = spec.kind == 'b' or spec.kind == 'o' or spec.kind == 'x' or spec.kind == 'X';
+    const group: usize = if (by_four) 4 else 3;
+    // Hexadecimal digits include letters, which group as digits do.
     var int_end: usize = 0;
-    while (int_end < body.len and std.ascii.isDigit(body[int_end])) int_end += 1;
+    while (int_end < body.len) : (int_end += 1) {
+        const d = body[int_end];
+        if (!std.ascii.isDigit(d) and !(by_four and std.ascii.isHex(d))) break;
+    }
     if (!digits_body) int_end = 0;
-    const group: usize = if (spec.kind == 'b' or spec.kind == 'o' or spec.kind == 'x' or spec.kind == 'X') 4 else 3;
     var grouped = text.Buf.init(vm);
     defer grouped.deinit();
     const width = spec.width orelse 0;
