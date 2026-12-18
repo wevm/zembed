@@ -335,8 +335,10 @@ jobs:
           wait "$cargo"
           swift build --package-path bindings/swift --product Parity
 
+      # A worker that hangs fails its case after a minute, and the step after 4 minutes.
       - name: Compare SDKs
         if: matrix.part.name == 'parity'
+        timeout-minutes: 4
         env:
           ZEMBED_SWIFT_PARITY: bindings/swift/.build/debug/Parity
         run: node tests/sdk/parity.ts

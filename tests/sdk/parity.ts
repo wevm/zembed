@@ -509,7 +509,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   const line = texts.join('|')
   assert.equal(line, Array(3).fill('[1234,0,0.25,1234]').join('|'))
   for (const path of Object.values(natives))
-    assert.equal(child.execFileSync(path, ['--sources', source], { encoding: 'utf8', input: '' }), line)
+    assert.equal(child.execFileSync(path, ['--sources', source], { encoding: 'utf8', input: '', timeout: 60000 }), line)
   process.stdout.write(`Differential (${count}): clock and random sources in every run kind.\n`)
 }
 
@@ -524,7 +524,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   ] as const
   for (const entry of cases) {
     for (const path of Object.values(natives)) {
-      const answer = child.execFileSync(path, ['--lib', ...entry.lib], { encoding: 'utf8', input: '' })
+      const answer = child.execFileSync(path, ['--lib', ...entry.lib], { encoding: 'utf8', input: '', timeout: 60000 })
       assert.equal(answer, entry.native, `${path}: ${entry.lib.join(',')}`)
     }
     await using box = await Sandbox.create({ tools: [javascript({ lib: entry.lib })] })
@@ -558,7 +558,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   assert.equal(line, 'message:action:Limit|result:1,1,|id:default|')
   for (const path of [rust, ...(swift ? [swift] : [])])
     assert.equal(
-      child.execFileSync(path, ['--rules'], { encoding: 'utf8', input: '' }),
+      child.execFileSync(path, ['--rules'], { encoding: 'utf8', input: '', timeout: 60000 }),
       `${line}mixed:unsupported|libraries:esnext`,
       path,
     )
@@ -577,7 +577,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   holder.cell.close()
   assert.equal(`busy:${seen}`, 'busy:busy')
   if (swift)
-    assert.equal(child.execFileSync(swift, ['--busy'], { encoding: 'utf8', input: '' }), 'busy:busy')
+    assert.equal(child.execFileSync(swift, ['--busy'], { encoding: 'utf8', input: '', timeout: 60000 }), 'busy:busy')
   process.stdout.write(`Differential (${count}): core rules for results, ids, tools and snapshots.\n`)
 }
 
@@ -630,7 +630,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   assert.match(line, /^a:A\|guest:BC\|locked:busy\|calls:/)
   for (const path of [rust, ...(swift ? [swift] : [])])
     assert.equal(
-      child.execFileSync(path, ['--async-backend'], { encoding: 'utf8', input: '' }),
+      child.execFileSync(path, ['--async-backend'], { encoding: 'utf8', input: '', timeout: 60000 }),
       line,
       path,
     )
@@ -686,7 +686,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   assert.match(line, /^sh:0:A:sh: line 1: nosuch: command not found\/\|guest:A127C\|py:0:C!\|log:sh\/127\/py\/\|/)
   for (const path of [rust, ...(swift ? [swift] : [])])
     assert.equal(
-      child.execFileSync(path, ['--lazy-script'], { encoding: 'utf8', input: '' }),
+      child.execFileSync(path, ['--lazy-script'], { encoding: 'utf8', input: '', timeout: 60000 }),
       line,
       path,
     )
@@ -727,7 +727,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   assert.equal(line, 'n:128|fenced:true|operation:turn-1/2147483648|same:true|result:0:built/128A')
   for (const path of [rust, zig, ...(swift ? [swift] : [])])
     assert.equal(
-      child.execFileSync(path, ['--stored-scripts'], { encoding: 'utf8', input: '' }),
+      child.execFileSync(path, ['--stored-scripts'], { encoding: 'utf8', input: '', timeout: 60000 }),
       line,
       path,
     )
@@ -779,7 +779,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   assert.match(line, /^readme:hi\|a:export const a = 1\|version:0123/)
   for (const path of [rust, ...(swift ? [swift] : [])])
     assert.equal(
-      child.execFileSync(path, ['--github'], { encoding: 'utf8', input: '' }),
+      child.execFileSync(path, ['--github'], { encoding: 'utf8', input: '', timeout: 60000 }),
       line,
       path,
     )
@@ -867,7 +867,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
       '|core:fenced,2',
   )
   for (const path of [rust, zig, ...(swift ? [swift] : [])])
-    assert.equal(child.execFileSync(path, ['--live'], { encoding: 'utf8', input: '' }), line, path)
+    assert.equal(child.execFileSync(path, ['--live'], { encoding: 'utf8', input: '', timeout: 60000 }), line, path)
   process.stdout.write(`Differential (${count}): a live mount's claims and saved replies.\n`)
 }
 
@@ -930,7 +930,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
       '|apply:committed:/result@A|main:brain-v2|clash:conflict:/main@A|stale:conflict:@A',
   )
   for (const path of [rust, zig, ...(swift ? [swift] : [])])
-    assert.equal(child.execFileSync(path, ['--handoff'], { encoding: 'utf8', input: '' }), line, path)
+    assert.equal(child.execFileSync(path, ['--handoff'], { encoding: 'utf8', input: '', timeout: 60000 }), line, path)
   process.stdout.write(`Differential (${count}): operation IDs and a Hand's handoff.\n`)
 }
 
@@ -1016,7 +1016,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
       '|links:/todo>/work/todo|modes:/queries/q.sql:600|moved:/queries</sql,/queries/inner</sql/deep',
   )
   for (const path of [rust, zig, ...(swift ? [swift] : [])])
-    assert.equal(child.execFileSync(path, ['--mount-metadata'], { encoding: 'utf8', input: '' }), line, path)
+    assert.equal(child.execFileSync(path, ['--mount-metadata'], { encoding: 'utf8', input: '', timeout: 60000 }), line, path)
   process.stdout.write(`Differential (${count}): a read-only mount's modes, links and lazy renames.\n`)
 }
 
@@ -1072,7 +1072,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
     for (const item of result.output) if (item.type === 'text') line += `text:${item.text}`
     assert.equal(line, expected)
     for (const path of Object.values(natives)) {
-      const answer = child.execFileSync(path, ['--fresh', source], { encoding: 'utf8', input: '' })
+      const answer = child.execFileSync(path, ['--fresh', source], { encoding: 'utf8', input: '', timeout: 60000 })
       assert.equal(answer, line, path)
     }
   }
@@ -1105,7 +1105,7 @@ print(n, input(), open('out.txt').read())`,
     const result = await box.py.exec(source, { stdin: 'x' })
     assert.equal(`${result.exitCode}|${result.stdout}|${result.stderr}`, expected)
     for (const path of Object.values(natives)) {
-      const answer = child.execFileSync(path, ['--python', source], { encoding: 'utf8', input: '' })
+      const answer = child.execFileSync(path, ['--python', source], { encoding: 'utf8', input: '', timeout: 60000 })
       assert.equal(answer, expected, path)
     }
   }
@@ -1170,7 +1170,7 @@ print(n, input(), open('out.txt').read())`,
   assert.equal(`${spawned}\n${executed}`, expected)
   for (const path of Object.values(natives))
     assert.equal(
-      child.execFileSync(path, ['--inspect', source], { encoding: 'utf8', input: '' }),
+      child.execFileSync(path, ['--inspect', source], { encoding: 'utf8', input: '', timeout: 60000 }),
       expected,
       path,
     )
@@ -1187,7 +1187,9 @@ print(n, input(), open('out.txt').read())`,
     ts: await Image.build({ scripts }),
   }
   for (const [name, path] of Object.entries(natives)) {
-    const image = child.execFileSync(path, ['--image-build', ...scripts], { input: '' })
+    const image = child.execFileSync(path, ['--image-build', ...scripts], {
+      input: '', timeout: 60000,
+    })
     assert.deepEqual(new Uint8Array(image), built.ts, name)
   }
   const damaged = built.ts.slice()
@@ -1203,6 +1205,7 @@ print(n, input(), open('out.txt').read())`,
       const answer = child.execFileSync(path, ['--image-run', 'text(ledger.add(7) * rate)'], {
         encoding: 'utf8',
         input: entry.image,
+        timeout: 60000,
       })
       assert.equal(answer, entry.answer, path)
     }
@@ -1219,7 +1222,7 @@ print(n, input(), open('out.txt').read())`,
   for (const [script, name] of [['Date.now()', 'ClockDuringSetup'], ['for (;;) {}', 'SetupFuelExhausted']]) {
     const ts = await Image.build({ scripts: [script!] }).catch((error: Error) => error.message)
     for (const path of Object.values(natives)) {
-      const answer = child.execFileSync(path, ['--image-build', script!], { encoding: 'utf8', input: '' })
+      const answer = child.execFileSync(path, ['--image-build', script!], { encoding: 'utf8', input: '', timeout: 60000 })
       assert.equal(answer, ts, path)
     }
     assert.ok(String(ts).startsWith(`${name}: `), String(ts))
@@ -1463,6 +1466,6 @@ await using declaring = await Sandbox.createLite({
 })
 const hosts: Record<string, string> = { wasm: await declaring.declarations() }
 for (const [name, path] of Object.entries(natives))
-  hosts[name] = child.execFileSync(path, ['--declarations'], { encoding: 'utf8', input: '' })
+  hosts[name] = child.execFileSync(path, ['--declarations'], { encoding: 'utf8', input: '', timeout: 60000 })
 for (const [host, text] of Object.entries(hosts)) assert.equal(text, declared, host)
 process.stdout.write(`Differential (${count}): one declaration case.\n`)
