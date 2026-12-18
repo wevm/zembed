@@ -11,7 +11,7 @@ A backend answers seven calls on paths relative to its root, `/work` by default.
 |`read(path)`|Return a file's bytes.|
 |`write(path, data)`|Create or replace a file. The parent exists.|
 |`list(path)`|Return each entry's name and kind, in any order.|
-|`stat(path)`|Return the kind and size, with size zero for a directory.|
+|`stat(path)`|Return the kind and size, with size zero for a directory, and optionally the mode and modification time.|
 |`mkdir(path)`|Create one directory. The parent exists.|
 |`remove(path)`|Remove a file or an empty directory.|
 |`rename(path, target)`|Move a path, replacing a file or an empty directory at the target.|
@@ -30,9 +30,13 @@ A refusal names its reason. TypeScript throws an error whose `code` is `ENOENT`,
 
 **Read-only backends.** A backend without `write` stays read-only, such as a repository at a pinned commit. Leave out `write`, `mkdir`, `remove` and `rename` in TypeScript, set them to null in Zig, or return `true` from `read_only` in Rust. The sandbox keeps every write, removal and rename on that backend in its private tree, so the backend never changes.
 
-A file moves by copy. A directory the backend holds cannot move and fails with `cross-device`, as in Linux overlayfs, so `cp -r` and `rm -r` replace it. A removed path stays hidden, and a directory made again in its place lists only its new entries.
+A file moves by copy. A directory the backend holds moves by redirect, as in Linux overlayfs with `redirect_dir`, and reads no file until a read asks for it. A removed path stays hidden, and a directory made again in its place lists only its new entries.
 
-`sandbox.fs.changes(mount)` returns the edits: `files` with their bytes, `directories` the backend lacks, `deleted` paths and the backend's `version`. Zig names them `fs.changes` and `fs.apply`, and Rust `fs.changes` and `fs.apply`.
+The private tree also keeps `chmod`, `utimes` and `symlink` on a read-only mount. A copied file keeps the backend's mode and times. A link may point into another mount or `/work`. `chown` and hard links fail with `unsupported`.
+
+`sandbox.fs.changes(mount)` returns the edits: `files` with their bytes, `directories` the backend lacks, `deleted` paths and the backend's `version`. It adds `links` with their targets, `modes` for each changed file not at `0o644` and each directory whose mode differs from the backend's, and `moved` directories with their backend paths. Zig names them `fs.changes` and `fs.apply`, and Rust `fs.changes` and `fs.apply`.
+
+`apply` deletes the paths outside every moved directory, moves the directories, then deletes the rest. It then writes directories, modes, files and links. A Hand that writes the record to real storage follows the same order.
 
 `sandbox.fs.apply(mount, changes, { base })` merges a Hand's edits into this sandbox, all or none. `base` is the record the Hand started from, as `changes` returned it. A path the Hand left as `base` showed keeps this sandbox's newer edit.
 
@@ -206,7 +210,7 @@ print(String(decoding: reply.bytes, as: UTF8.self)) // Paid invoice 42
 
 The reply holds `Paid invoice 42`. A retry with ID `note-1` would return the saved reply, if the worker keeps a journal.
 
-**Metadata.** A backend keeps no [metadata](#files). `stat` and `lstat` report mode `0o100644` for a file and `0o040755` for a directory, owner and group 0, and every time at the sandbox clock. `chmod`, `chown`, `utimes`, `symlink` and `link` fail with `unsupported`, and `readlink` with `invalid-path`.
+**Metadata.** A backend's `stat` may report a mode and a modification time (`mode` and `mtimeMs` in TypeScript, `mode` and `mtime` in nanoseconds in Zig, `mode` and `modified` in Rust and Swift), and `stat` or `list` may report a symlink, whose `read` returns its target. Without them, `stat` and `lstat` report mode `0o100644` for a file and `0o040755` for a directory, and every time at the sandbox clock. Owner and group stay 0. On a writable backend, `chmod`, `chown`, `utimes`, `symlink` and `link` fail with `unsupported`, and `readlink` of a file fails with `invalid-path`.
 
 Versions come from a CRC32 of each file's bytes. An edit whose observation names the same bytes as the file commits, even after a reset to those bytes. Creation rejects a backend together with a [store](#persistence) as `unsupported`, since edits through a backend keep no receipts. [Permissions](#permissions) and `cwd` still apply on top of the backend.
 
@@ -514,16 +518,19 @@ impl Backend for Memory {
             return Ok(Stat {
                 kind: Kind::Directory,
                 size: 0,
+                ..Stat::default()
             });
         }
         match self.map().get(path) {
             Some(Some(data)) => Ok(Stat {
                 kind: Kind::File,
                 size: data.len() as u64,
+                ..Stat::default()
             }),
             Some(None) => Ok(Stat {
                 kind: Kind::Directory,
                 size: 0,
+                ..Stat::default()
             }),
             None => Err(Failure::NotFound),
         }
