@@ -19,8 +19,9 @@
     // The whole sandbox core around the realm took it from 7,051,486 to 7,441,889 bytes. The
     // GitHub backend and `prepare` took it to 7,516,168 bytes, as in the core module below,
     // and live mounts to 7,527,017 bytes. The volume's sorted name index took it from
-    // 7,537,265 to 7,540,746 bytes.
-    .intl_wasm_bytes = 7_550_000,
+    // 7,537,265 to 7,540,746 bytes. Backend modes, times, links and directory redirects in the
+    // overlay took it from 7,544,967 to 7,568,149 bytes.
+    .intl_wasm_bytes = 7_571_000,
     // The sandbox core for JavaScript hosts: engine, both parsers, volume, store, tools, cells
     // and declarations in one module, 1,277,905 bytes packed when it replaced the TypeScript
     // host's separate cell, filesystem, store and declaration modules. Mounts, read-only
@@ -35,8 +36,11 @@
     // The volume's sorted name index, which `list` searches, took it from 1,373,452 to
     // 1,377,412 bytes, with the lazy-file waits of the same batch. The checkpoint's format,
     // spec version and fingerprint checks with their three refusal statuses took it from
-    // 1,379,922 to 1,381,671 bytes.
-    .core_wasm_bytes = 1_384_000,
+    // 1,379,922 to 1,381,671 bytes. Backend modes, times and links through the overlay, and
+    // directory moves by redirect, took it from 1,381,638 to 1,404,820 bytes: about 12,000 in
+    // the overlay, 5,400 in typed parses of the three new `changes` lists, and the rest in the
+    // volume's link following and the new metadata calls.
+    .core_wasm_bytes = 1_407_000,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -47,8 +51,10 @@
     // captures, the single-threaded arena and the multi-pass sort took it from 2,906,538 to
     // 2,914,545 bytes. Thaw's root checks took it from 2,918,911 to 2,920,513 bytes. Shell
     // runs in slices (the process on the heap, the scheduler's slice exit and the argument
-    // copies) took it to 2,949,234. The copies are 1,162 of those bytes.
-    .core_sh_wasm_bytes = 2_952_000,
+    // copies) took it to 2,949,234. The copies are 1,162 of those bytes. `sh.inspect` took it
+    // to 2,974,866 bytes in CI, and the overlay's metadata and directory redirects, as in the
+    // core module above, to 2,998,436.
+    .core_sh_wasm_bytes = 3_001_000,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -74,6 +80,8 @@
     // text signatures of CPython 3.14's builtins deflated from 115,280 bytes to 24,380, add
     // 39,834 bytes, so the module measures 4,629,012. Inlined comprehensions, yield-from
     // throw delegation and direct dunder, hash, getter and generator frames take it to
-    // 4,652,500 bytes, and the corpus to 818/821.
-    .core_py_wasm_bytes = 4_655_000,
+    // 4,652,500 bytes, and the corpus to 818/821. `sh.inspect` took it to 4,669,660 bytes in
+    // CI, and the overlay's metadata and directory redirects, as in the core module above, to
+    // 4,693,210. CPython 3.15's help() texts and `py.command` took it to 4,696,302.
+    .core_py_wasm_bytes = 4_699_000,
 }

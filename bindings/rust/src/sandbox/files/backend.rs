@@ -32,12 +32,15 @@ pub enum Failure {
 }
 
 /// What a path names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
     /// A regular file.
+    #[default]
     File,
     /// A directory.
     Directory,
+    /// A symbolic link. [`Backend::read`] returns its target.
+    Symlink,
 }
 
 /// One directory entry. Order does not matter, since the volume sorts entries.
@@ -49,13 +52,19 @@ pub struct Entry {
     pub kind: Kind,
 }
 
-/// What a path names and its size in bytes. Directories report zero.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a path names and its size in bytes. Directories report zero, and a link counts its
+/// target's bytes. A field left `None` reads as the default: permission bits `0o644` for a
+/// file, `0o755` for a directory and `0o777` for a link, and the sandbox clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stat {
     /// What the path names.
     pub kind: Kind,
     /// File size in bytes.
     pub size: u64,
+    /// The permission bits, such as `0o755`.
+    pub mode: Option<u32>,
+    /// The modification time.
+    pub modified: Option<std::time::SystemTime>,
 }
 
 /// One request the sandbox makes of a backend.

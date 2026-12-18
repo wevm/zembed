@@ -42,7 +42,8 @@ const max_glob_steps: u32 = 1 << 14;
 /// Blob bytes the backend keeps at most. Older blobs drop first, and a read loads them again.
 pub const max_cache_bytes: u64 = 64 << 20;
 
-const Entry = struct { path: []u8, kind: volume.Kind, size: u64, sha: [20]u8 };
+// A blob's permission bits come from its Git mode: 0o755 for 100755, 0o644 otherwise.
+const Entry = struct { path: []u8, kind: volume.Kind, size: u64, sha: [20]u8, mode: ?u32 = null };
 const Blob = struct { sha: [20]u8, data: []u8 };
 
 pub const GitHub = struct {
@@ -167,7 +168,8 @@ pub const GitHub = struct {
         if (name.len == 0) return .{ .kind = .directory };
         try self.reach(parentOf(name));
         const entry = self.find(name) orelse return error.NotFound;
-        return .{ .kind = entry.kind, .size = if (entry.kind == .file) entry.size else 0 };
+        const size = if (entry.kind == .directory) 0 else entry.size;
+        return .{ .kind = entry.kind, .size = size, .mode = entry.mode };
     }
 
     fn list(context: ?*anyopaque, path: []const u8, out: *volume.Entries) Failure!void {
@@ -196,7 +198,7 @@ pub const GitHub = struct {
         if (name.len == 0) return error.IsDirectory;
         try self.reach(parentOf(name));
         const entry = self.find(name) orelse return error.NotFound;
-        if (entry.kind != .file) return error.IsDirectory;
+        if (entry.kind == .directory) return error.IsDirectory;
         const sha = entry.sha;
         const size = entry.size;
         const data = self.cachedBlob(sha) orelse try self.loadBlob(name, sha, size);
@@ -296,10 +298,16 @@ pub const GitHub = struct {
         }) catch return error.Storage;
         self.entries.ensureUnusedCapacity(self.gpa, tree.tree.len) catch return error.Storage;
         for (tree.tree) |item| {
-            // A submodule has no bytes in this repository, so it stays out.
+            // A submodule has no bytes in this repository, so it stays out. A blob of mode
+            // 120000 holds a symbolic link's target.
             const kind: volume.Kind = if (std.mem.eql(u8, item.type, "tree"))
                 .directory
-            else if (std.mem.eql(u8, item.type, "blob")) .file else continue;
+            else if (!std.mem.eql(u8, item.type, "blob"))
+                continue
+            else if (std.mem.eql(u8, item.mode, "120000")) .link else .file;
+            const mode: ?u32 = if (kind != .file)
+                null
+            else if (std.mem.eql(u8, item.mode, "100755")) 0o755 else 0o644;
             if (item.sha.len != 40 or !isHex(item.sha)) return error.Storage;
             if (item.path.len == 0 or item.path.len > volume.max_path) return error.Storage;
             var sha: [20]u8 = undefined;
@@ -309,7 +317,7 @@ pub const GitHub = struct {
             else
                 std.mem.concat(self.gpa, u8, &.{ dir, "/", item.path });
             const owned = path catch return error.Storage;
-            self.entries.appendAssumeCapacity(.{ .path = owned, .kind = kind, .size = item.size, .sha = sha });
+            self.entries.appendAssumeCapacity(.{ .path = owned, .kind = kind, .size = item.size, .sha = sha, .mode = mode });
         }
         std.mem.sortUnstable(Entry, self.entries.items, {}, before);
         return tree.truncated;

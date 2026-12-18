@@ -214,6 +214,10 @@
         .{ .name = "max_python_argv", .value = 15 },
         // Times a host retries a file call whose backend answered `Pending`.
         .{ .name = "max_backend_retries", .value = 64 },
+        // A backend's long stat reply: the kind byte, the u64 size, a flags byte (1 for the
+        // mode, 2 for the time), the u32 permission bits and the i64 time in nanoseconds,
+        // each little-endian. The short reply stops after the size.
+        .{ .name = "backend_stat_bytes", .value = 22 },
         // The largest body and reply of one live mount effect, and the longest path it names.
         .{ .name = "max_live_bytes", .value = 16777216 },
         .{ .name = "max_live_path", .value = 4096 },

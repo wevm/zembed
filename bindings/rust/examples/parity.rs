@@ -59,6 +59,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--handoff") {
         return handoff(&mut out);
     }
+    if source.as_deref() == Some("--mount-metadata") {
+        return mount_metadata(&mut out);
+    }
     if source.as_deref() == Some("--github") {
         return github(&mut out);
     }
@@ -706,6 +709,7 @@ impl sandbox::files::backend::Backend for Later {
                     "/" => Ok(Reply::Stat(Stat {
                         kind: Kind::Directory,
                         size: 0,
+                        ..Stat::default()
                     })),
                     "/locked" => Err(Failure::Busy),
                     _ => files
@@ -714,6 +718,7 @@ impl sandbox::files::backend::Backend for Later {
                             Reply::Stat(Stat {
                                 kind: Kind::File,
                                 size: data.len() as u64,
+                                ..Stat::default()
                             })
                         })
                         .ok_or(Failure::NotFound),
@@ -959,6 +964,177 @@ fn lazy_script(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The shared metadata case: a read-only backend's modes, times and links, a lazy rename, a
+/// link into the private tree and the edits that report them.
+fn mount_metadata(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    use sandbox::{HostError, files::Mode};
+    use std::sync::{Arc, atomic::Ordering};
+    let tree = Arc::new(Tree::default());
+    let backend: Arc<dyn sandbox::files::backend::Backend> = tree.clone();
+    let box_ = Sandbox::create(sandbox::Create {
+        cwd: Some("/repo".into()),
+        tools: vec![
+            sandbox::sh(),
+            sandbox::FsOptions {
+                mounts: vec![("/repo".into(), backend)],
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..sandbox::Create::default()
+    })?;
+    let fs = &box_.fs;
+    let q = block(fs.stat(b"sql/q.sql"))?;
+    let link = block(fs.lstat(b"latest"))?.mode;
+    let target = String::from_utf8(block(fs.readlink(b"latest"))?)?;
+    let content = block(fs.read_file_utf8(b"latest"))?;
+    block(fs.chmod(b"sql/q.sql", 0o600))?;
+    let chmod = block(fs.stat(b"sql/q.sql"))?.mode;
+    tree.reads.store(0, Ordering::SeqCst);
+    block(fs.rename(b"sql", b"queries"))?;
+    let before = tree.reads.load(Ordering::SeqCst);
+    block(fs.read_file_utf8(b"queries/deep/c.sql"))?;
+    block(fs.write_file(b"/work/todo", b"ship", Mode::Upsert))?;
+    block(fs.symlink(b"/work/todo", b"todo"))?;
+    let todo = block(fs.read_file_utf8(b"todo"))?;
+    let exdev = match block(fs.rename(b"queries", b"/work/q")) {
+        Ok(()) => "none".to_owned(),
+        Err(HostError::CrossDevice) => "cross-device".to_owned(),
+        Err(other) => format!("{other:?}"),
+    };
+    let shell = block(box_.sh.exec("mv queries/deep queries/inner && ls queries"))?;
+    let edits = block(fs.changes("/repo"))?;
+    let joined = |items: Vec<String>| items.join(",");
+    write!(
+        out,
+        "q:{:o}:{}|latest:{link:o}:{target}:{content}|chmod:{chmod:o}|reads:{before},{}|todo:{todo}\
+         |exdev:{exdev}|sh:{}:{}|files:{}|deleted:{}|links:{}|modes:{}|moved:{}",
+        q.mode,
+        q.mtime_ms,
+        tree.reads.load(Ordering::SeqCst),
+        shell.exit_code,
+        shell.stdout.replace('\n', "/"),
+        joined(edits.files.keys().cloned().collect()),
+        edits.deleted.join(","),
+        joined(
+            edits
+                .links
+                .iter()
+                .map(|(p, t)| format!("{p}>{t}"))
+                .collect()
+        ),
+        joined(
+            edits
+                .modes
+                .iter()
+                .map(|(p, m)| format!("{p}:{m:o}"))
+                .collect()
+        ),
+        joined(
+            edits
+                .moved
+                .iter()
+                .map(|(to, from)| format!("{to}<{from}"))
+                .collect()
+        ),
+    )?;
+    Ok(())
+}
+
+/// The metadata case's backend: `/sql` at 0o750 with `q.sql` at 0o755 and `deep/c.sql`, and a
+/// link `/latest` to `sql/q.sql`, each stamped at 1,700,000,000,000 ms. It counts reads.
+#[derive(Default)]
+struct Tree {
+    reads: std::sync::atomic::AtomicU32,
+}
+
+impl Tree {
+    const FILES: [(&'static str, &'static str); 3] = [
+        ("/latest", "sql/q.sql"),
+        ("/sql/deep/c.sql", "select 2;"),
+        ("/sql/q.sql", "select 1;"),
+    ];
+    const DIRECTORIES: [&'static str; 3] = ["/", "/sql", "/sql/deep"];
+
+    fn file(path: &str) -> Option<&'static str> {
+        Self::FILES
+            .iter()
+            .find(|(name, _)| *name == path)
+            .map(|(_, data)| *data)
+    }
+
+    fn kind(path: &str) -> sandbox::files::backend::Kind {
+        use sandbox::files::backend::Kind;
+        if Self::DIRECTORIES.contains(&path) {
+            Kind::Directory
+        } else if path == "/latest" {
+            Kind::Symlink
+        } else {
+            Kind::File
+        }
+    }
+
+    fn parent(path: &str) -> &str {
+        match path.rfind('/') {
+            Some(0) | None => "/",
+            Some(cut) => &path[..cut],
+        }
+    }
+}
+
+impl sandbox::files::backend::Backend for Tree {
+    fn read(&self, path: &str) -> Result<Vec<u8>, sandbox::files::backend::Failure> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self::file(path)
+            .map(|data| data.as_bytes().to_vec())
+            .ok_or(sandbox::files::backend::Failure::NotFound)
+    }
+    fn list(
+        &self,
+        path: &str,
+    ) -> Result<Vec<sandbox::files::backend::Entry>, sandbox::files::backend::Failure> {
+        let names = Self::DIRECTORIES[1..]
+            .iter()
+            .copied()
+            .chain(Self::FILES.iter().map(|(name, _)| *name));
+        Ok(names
+            .filter(|name| Self::parent(name) == path)
+            .map(|name| sandbox::files::backend::Entry {
+                name: name[name.rfind('/').unwrap_or(0) + 1..].into(),
+                kind: Self::kind(name),
+            })
+            .collect())
+    }
+    fn stat(
+        &self,
+        path: &str,
+    ) -> Result<sandbox::files::backend::Stat, sandbox::files::backend::Failure> {
+        use sandbox::files::backend::{Failure, Stat};
+        if !Self::DIRECTORIES.contains(&path) && Self::file(path).is_none() {
+            return Err(Failure::NotFound);
+        }
+        let mode = match path {
+            "/sql" => Some(0o750),
+            "/sql/q.sql" => Some(0o755),
+            _ => None,
+        };
+        let modified_ms = 1_700_000_000_000;
+        let modified = std::time::UNIX_EPOCH + std::time::Duration::from_millis(modified_ms);
+        Ok(Stat {
+            kind: Self::kind(path),
+            size: Self::file(path).map_or(0, |data| data.len() as u64),
+            mode,
+            modified: Some(modified),
+        })
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+    fn version(&self) -> Option<String> {
+        Some("v1".into())
+    }
+}
+
 /// The shared handoff case's backend: one file `/main` at "A", revision "A", read-only.
 struct Pinned;
 
@@ -987,10 +1163,12 @@ impl sandbox::files::backend::Backend for Pinned {
             "/" => Ok(Stat {
                 kind: Kind::Directory,
                 size: 0,
+                ..Stat::default()
             }),
             "/main" => Ok(Stat {
                 kind: Kind::File,
                 size: 1,
+                ..Stat::default()
             }),
             _ => Err(Failure::NotFound),
         }

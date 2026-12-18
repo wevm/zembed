@@ -368,8 +368,22 @@ public struct Files: Sendable {
       else { throw HostError.storage }
       files[path] = Array(data)
     }
+    let pairs = { (key: String, left: String, right: String) -> [String: String] in
+      var out: [String: String] = [:]
+      for item in reply[key]?.array ?? [] {
+        if let a = item[left]?.string, let b = item[right]?.string { out[a] = b }
+      }
+      return out
+    }
+    var modes: [String: UInt32] = [:]
+    for item in reply["modes"]?.array ?? [] {
+      guard let path = item["path"]?.string, let mode = item["mode"]?.number.flatMap({ UInt32(exactly: $0) })
+      else { continue }
+      modes[path] = mode
+    }
     return Changes(
       deleted: names("deleted"), directories: names("directories"), files: files,
+      links: pairs("links", "path", "target"), modes: modes, moved: pairs("moved", "to", "from"),
       version: reply["version"]?.string)
   }
 
@@ -387,6 +401,12 @@ public struct Files: Sendable {
           }),
         "directories": .array(changes.directories.map { .string($0) }),
         "deleted": .array(changes.deleted.map { .string($0) }),
+        "links": .array(
+          changes.links.keys.sorted().map { ["path": .string($0), "target": .string(changes.links[$0] ?? "")] }),
+        "modes": .array(
+          changes.modes.keys.sorted().map { ["path": .string($0), "mode": .number(Double(changes.modes[$0] ?? 0))] }),
+        "moved": .array(
+          changes.moved.keys.sorted().map { ["from": .string(changes.moved[$0] ?? ""), "to": .string($0)] }),
         "version": changes.version.map { .string($0) } ?? .null,
       ]
     }

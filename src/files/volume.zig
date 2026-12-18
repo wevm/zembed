@@ -121,9 +121,19 @@ pub const Request = struct {
 };
 pub const Status = enum(u32) { ok, conflict, no_match, ambiguous };
 
-/// One entry kind in an external backend.
-pub const Kind = enum(u8) { file, directory };
-pub const Stat = struct { kind: Kind, size: u64 = 0 };
+/// One entry kind in an external backend. A `link` reads as its target's path.
+pub const Kind = enum(u8) { file, directory, link };
+/// What a backend knows of one entry. A field left null reads as the default: permission bits
+/// 0o644 for a file, 0o755 for a directory and 0o777 for a link, and times at the sandbox clock.
+pub const Stat = struct {
+    kind: Kind,
+    size: u64 = 0,
+    /// The permission bits, at most 0o7777.
+    mode: ?u32 = null,
+    /// Nanoseconds since the Unix epoch.
+    mtime: ?i64 = null,
+    atime: ?i64 = null,
+};
 /// `Storage` reports any other backend failure. The volume never retries a failed call.
 /// `InvalidPath` reports a name the backend's host cannot store, such as a backslash.
 pub const Failure = error{
@@ -177,6 +187,17 @@ pub const Backend = struct {
     mkdir: ?*const fn (?*anyopaque, Bytes) Failure!void = null,
     remove: ?*const fn (?*anyopaque, Bytes) Failure!void = null,
     rename: ?*const fn (?*anyopaque, Bytes, Bytes) Failure!void = null,
+    /// Makes a symbolic link at the path (the third argument) that holds the target (the
+    /// second). Null refuses links with `Unsupported`.
+    symlink: ?*const fn (?*anyopaque, Bytes, Bytes) Failure!void = null,
+    /// Sets an entry's permission bits. Null refuses with `Unsupported`.
+    chmod: ?*const fn (?*anyopaque, Bytes, u32) Failure!void = null,
+    /// Sets an entry's access and modification times in nanoseconds, on a final link itself.
+    /// Null refuses with `Unsupported`.
+    utimes: ?*const fn (?*anyopaque, Bytes, i64, i64) Failure!void = null,
+    /// Receives the sandbox clock in nanoseconds before each call that reaches the backend,
+    /// so a backend that stamps times stamps the same ones on replay.
+    clock: ?*const fn (?*anyopaque, i64) void = null,
     /// Writes the revision the backend serves, such as a commit, or fails with `NotFound`
     /// when it names none. A read-only mount's `changes` reports it.
     version: ?*const fn (?*anyopaque, *std.Io.Writer) Failure!void = null,
@@ -400,6 +421,11 @@ pub const Volume = struct {
     symlinks: u32 = 0,
     // Resolution writes the source and the destination of one request here.
     resolved: [2][max_path]u8 = undefined,
+    // Each hop through a mount's link writes the other buffer, so its input stays readable.
+    hops: [2][max_path]u8 = undefined,
+    // The stat that resolution read for the path it returned, which the next stat of the same
+    // slice takes once instead of asking the backend again.
+    stat_hit: ?struct { path: Bytes, stat: ?Stat } = null,
     /// The names in byte order, borrowed from `names`, so a listing reads only the names
     /// that share its directory's prefix instead of every name.
     sorted: std.ArrayList(Bytes) = .empty,
@@ -1383,19 +1409,45 @@ pub const Volume = struct {
         return false;
     }
 
-    fn routed(self: *Volume, access: Access, r: Request, literal: Bytes) Error!Reply {
-        if (self.mounts.items.len != 0) switch (self.targetOf(literal)) {
-            .tree => {},
-            .virtual => return self.virtualPath(access, r, literal),
-            .mount => |m| {
-                self.current = m;
-                return self.remotePath(access, r, literal);
-            },
-        };
-        // A seed restores names and a pattern or a prefix names no entry yet.
-        const resolving = self.symlinks != 0 and r.op != .seed and r.op != .glob and
-            r.op != .mkdtemp;
-        const path = if (resolving) try self.follow(access, r, literal) else literal;
+    // A seed restores names and a pattern or a prefix names no entry yet.
+    fn resolvable(op: Operation) bool {
+        return op != .seed and op != .glob and op != .mkdtemp;
+    }
+
+    // A link may lead from the tree or a mount to another of them, so each hop routes the
+    // resolved path again, within the hop bound of one resolution.
+    fn routed(self: *Volume, access: Access, r: Request, start: Bytes) Error!Reply {
+        var literal = start;
+        var hops: u32 = 0;
+        self.stat_hit = null;
+        const followed: ?Bytes = while (self.mounts.items.len != 0) : (hops += 1) {
+            if (hops > max_hops) return error.Loop;
+            switch (self.targetOf(literal)) {
+                .tree => {
+                    if (self.symlinks == 0 or !resolvable(r.op)) break null;
+                    const path = try self.follow(access, r, literal);
+                    if (self.targetOf(path) == .tree) break path;
+                    literal = path;
+                },
+                .virtual => return self.virtualPath(access, r, literal),
+                .mount => |m| {
+                    self.current = m;
+                    if (m.backend.clock) |clock| clock(m.backend.context, self.now);
+                    if (!resolvable(r.op)) return self.remotePath(access, r, literal);
+                    try canonical(m.path, literal);
+                    if (readsPath(r.op) and !allows(access.read, literal)) return error.Denied;
+                    if (writesPath(r.op) and !allows(access.write, literal)) return error.Denied;
+                    const out = if (literal.ptr == &self.hops[0]) &self.hops[1] else &self.hops[0];
+                    const path = try self.remoteFollow(literal, followsLast(r), out);
+                    const next = self.targetOf(path);
+                    if (next == .mount and next.mount.path.ptr == m.path.ptr)
+                        return self.remotePath(access, r, path);
+                    literal = path;
+                },
+            }
+        } else null;
+        const resolving = followed == null and self.symlinks != 0 and resolvable(r.op);
+        const path = followed orelse if (resolving) try self.follow(access, r, literal) else literal;
         if (@backingInt(r.op) >= @backingInt(Operation.stat) and r.op != .truncate)
             return self.namespace(access, r, path);
         const guarded = r.op == .edit or r.op == .all or r.op == .replace;
@@ -1498,6 +1550,10 @@ pub const Volume = struct {
 
     fn remoteStat(self: *Volume, path: Bytes) Error!?Stat {
         if (path.len == self.current.path.len) return .{ .kind = .directory };
+        if (self.stat_hit) |hit| {
+            self.stat_hit = null;
+            if (hit.path.ptr == path.ptr and hit.path.len == path.len) return hit.stat;
+        }
         const backend = self.current.backend;
         const st = backend.stat(backend.context, self.hostPath(path)) catch |failure| {
             if (failure == error.NotFound) return null;
@@ -1505,6 +1561,75 @@ pub const Volume = struct {
         };
         if (st.kind == .file and st.size > max_file) return error.Limit;
         return st;
+    }
+
+    // Follows the links of a mount path as Linux does: each link above the last component,
+    // and the last one when `last` is set. The backend answers whole paths, so the walk asks
+    // about components only after the whole path misses, from its parent up. The result may
+    // leave the mount, and the caller routes it again.
+    fn remoteFollow(self: *Volume, path: Bytes, last: bool, out: *[max_path]u8) Error!Bytes {
+        const mount_path = self.current.path;
+        assert(std.mem.startsWith(u8, path, mount_path));
+        var current = path;
+        var hops: u32 = 0;
+        // Each pass returns or replaces one of at most `max_hops` links.
+        while (std.mem.eql(u8, current, mount_path) or below(mount_path, current)) {
+            if (current.len == mount_path.len) return current;
+            const st = try self.remoteStat(current);
+            const link_end: usize = if (st) |found| blk: {
+                if (found.kind != .link or !last) {
+                    self.stat_hit = .{ .path = current, .stat = st };
+                    return current;
+                }
+                break :blk current.len;
+            } else blk: {
+                var end = current.len;
+                while (true) {
+                    end = std.mem.findScalarLast(u8, current[0..end], '/').?;
+                    if (end <= mount_path.len) return current;
+                    const up = try self.remoteStat(current[0..end]) orelse continue;
+                    if (up.kind != .link) return current;
+                    break :blk end;
+                }
+            };
+            hops += 1;
+            if (hops > max_hops) return error.Loop;
+            const target = try self.remoteRead(current[0..link_end]);
+            defer self.space.gpa.free(target);
+            if (target.len == 0) return error.NotFound;
+            current = try splice(self.space.gpa, current, link_end, target, out);
+        }
+        return current;
+    }
+
+    // `path` with its link ending at `end` replaced by `target`, resolved against the link's
+    // directory and normalized into `out`.
+    fn splice(gpa: Allocator, path: Bytes, end: usize, target: Bytes, out: *[max_path]u8) Error!Bytes {
+        assert(end <= path.len);
+        assert(target.len > 0);
+        const dir = path[0..std.mem.findScalarLast(u8, path[0..end], '/').?];
+        const base: Bytes = if (target[0] == '/') "" else dir;
+        const joined = try std.mem.concat(gpa, u8, &.{ base, "/", target, path[end..] });
+        defer gpa.free(joined);
+        var len: usize = 0;
+        var parts = std.mem.tokenizeScalar(u8, joined, '/');
+        while (parts.next()) |part| {
+            if (std.mem.eql(u8, part, ".")) continue;
+            if (std.mem.eql(u8, part, "..")) {
+                len = std.mem.findScalarLast(u8, out[0..len], '/') orelse 0;
+                continue;
+            }
+            if (len + 1 + part.len > max_path) return error.Limit;
+            out[len] = '/';
+            @memcpy(out[len + 1 ..][0..part.len], part);
+            len += 1 + part.len;
+        }
+        if (len == 0) {
+            out[0] = '/';
+            len = 1;
+        }
+        assert(out[0] == '/');
+        return out[0..len];
     }
 
     /// The caller frees the bytes.
@@ -1751,9 +1876,10 @@ pub const Volume = struct {
         try canonical(self.current.path, path);
         if (readsPath(r.op) and !allows(access.read, path)) return error.Denied;
         if (writesPath(r.op) and !allows(access.write, path)) return error.Denied;
-        // A backend stores bytes and names only, so it holds no link and no changed metadata.
+        // A backend has no owners or hard links. Links and modes need its optional calls.
         switch (r.op) {
-            .chmod, .chown, .utimes, .symlink, .link => return error.Unsupported,
+            .chown, .link => return error.Unsupported,
+            .chmod, .utimes, .symlink => return self.remoteMeta(r, path),
             else => {},
         }
         if (r.op == .glob) {
@@ -1766,22 +1892,29 @@ pub const Volume = struct {
             return self.remoteEnumerate(path, r.output);
         }
         if (r.op == .stat or r.op == .lstat or r.op == .readlink) {
-            const dir = Meta.fresh(mode_directory | 0o755, self.now);
             if (path.len == self.current.path.len) {
                 if (r.op == .readlink) return error.InvalidPath;
+                const dir = Meta.fresh(mode_directory | 0o755, self.now);
                 return .{ .path = self.current.path, .whole = true, .meta = dir };
             }
             const st = try self.remoteStat(path) orelse return self.remoteMissing(path);
-            if (r.op == .readlink) return error.InvalidPath;
+            if (r.op == .readlink) {
+                if (st.kind != .link) return error.InvalidPath;
+                const target = try self.remoteRead(path);
+                defer self.space.gpa.free(target);
+                return .{ .data = try self.emit(target, r.output) };
+            }
             const name = try self.remoteName(path);
-            if (st.kind == .directory) return .{ .path = name, .whole = true, .meta = dir };
+            const meta = self.statMeta(st);
+            if (st.kind == .directory) return .{ .path = name, .whole = true, .meta = meta };
+            if (st.kind == .link) return .{ .path = name, .count = @intCast(st.size), .meta = meta };
             const data = try self.remoteRead(path);
             defer self.space.gpa.free(data);
             return .{
                 .path = name,
                 .count = @intCast(data.len),
                 .revision = checksum(data),
-                .meta = .fresh(mode_file | 0o644, self.now),
+                .meta = meta,
             };
         }
         if (r.op == .mkdir) return self.remoteDirectory(access, path, r.whole);
@@ -1789,6 +1922,53 @@ pub const Volume = struct {
         if (r.op != .copy and (std.mem.eql(u8, path, access.anchor) or below(path, access.anchor)))
             return error.Denied;
         return self.remoteTransfer(access, r, path);
+    }
+
+    // A backend's entry with the defaults for what it leaves out.
+    fn statMeta(self: *const Volume, st: Stat) Meta {
+        const kind: u32, const perm: u32 = switch (st.kind) {
+            .file => .{ mode_file, 0o644 },
+            .directory => .{ mode_directory, 0o755 },
+            .link => .{ mode_link, 0o777 },
+        };
+        var meta = Meta.fresh(kind | ((st.mode orelse perm) & 0o7777), st.mtime orelse self.now);
+        if (st.atime) |atime| meta.atime = atime;
+        assert(meta.mode & mode_type == kind);
+        return meta;
+    }
+
+    // A mode, times or a new link through the backend's optional calls.
+    fn remoteMeta(self: *Volume, r: Request, path: Bytes) Error!Reply {
+        assert(r.op == .chmod or r.op == .utimes or r.op == .symlink);
+        const backend = self.current.backend;
+        const host = self.hostPath(path);
+        if (r.op == .symlink) {
+            const make = backend.symlink orelse return error.Unsupported;
+            if (path.len == self.current.path.len) return error.Exists;
+            if (r.a.len == 0 or r.a.len > max_path) return error.InvalidPath;
+            if (std.mem.findScalar(u8, r.a, 0) != null) return error.InvalidPath;
+            if (try self.remoteStat(path) != null) return error.Exists;
+            if (!try self.remoteDirectoryAt(path[0..std.mem.findScalarLast(u8, path, '/').?]))
+                return self.remoteMissing(path);
+            make(backend.context, r.a, host) catch |failure| return remoteFailure(failure);
+            return .{ .path = try self.remoteName(path), .revision = 1 };
+        }
+        // A mount point keeps no metadata of its own.
+        if (path.len == self.current.path.len) return error.Busy;
+        if (r.op == .chmod) {
+            const set = backend.chmod orelse return error.Unsupported;
+            // A backend holds no named pipes.
+            if (r.whole and r.start & mode_type == mode_fifo) return error.Unsupported;
+            _ = try self.remoteStat(path) orelse return self.remoteMissing(path);
+            set(backend.context, host, r.start & 0o7777) catch |failure|
+                return remoteFailure(failure);
+        } else {
+            const set = backend.utimes orelse return error.Unsupported;
+            _ = try self.remoteStat(path) orelse return self.remoteMissing(path);
+            set(backend.context, host, r.atime, r.mtime) catch |failure|
+                return remoteFailure(failure);
+        }
+        return .{ .path = try self.remoteName(path), .revision = 1 };
     }
 
     fn remoteTemporary(self: *Volume, access: Access, prefix: Bytes) Error!Reply {
@@ -1997,6 +2177,13 @@ pub const Volume = struct {
             }
             const data = try self.remoteRead(item.path);
             defer gpa.free(data);
+            if (item.kind == .link) {
+                // A copy keeps a link a link, as `cp -R` does.
+                const make = backend.symlink orelse return error.Unsupported;
+                make(backend.context, data, self.hostPath(target)) catch |failure|
+                    return remoteFailure(failure);
+                continue;
+            }
             try self.remoteWrite(target, data);
         }
     }

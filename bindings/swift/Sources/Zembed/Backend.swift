@@ -43,7 +43,8 @@ public enum BackendError: Error, Sendable, Equatable {
 
 /// One directory entry of a backend. Order does not matter, since the volume sorts entries.
 public struct BackendEntry: Sendable, Equatable {
-  public enum Kind: Sendable { case file, directory }
+  /// A `symlink`'s `read` returns its target.
+  public enum Kind: Sendable { case file, directory, symlink }
   /// Name without a slash.
   public var name: String
   public var kind: Kind
@@ -54,14 +55,22 @@ public struct BackendEntry: Sendable, Equatable {
   }
 }
 
-/// What a path names and its size in bytes. Directories report zero.
+/// What a path names and its size in bytes. Directories report zero, and a link counts its
+/// target's bytes. A `nil` field reads as the default: permission bits `0o644` for a file,
+/// `0o755` for a directory and `0o777` for a link, and the sandbox clock.
 public struct BackendStat: Sendable, Equatable {
   public var kind: BackendEntry.Kind
   public var size: UInt64
+  /// The permission bits, such as `0o755`.
+  public var mode: UInt32?
+  /// The modification time.
+  public var modified: Date?
 
-  public init(kind: BackendEntry.Kind, size: UInt64 = 0) {
+  public init(kind: BackendEntry.Kind, size: UInt64 = 0, mode: UInt32? = nil, modified: Date? = nil) {
     self.kind = kind
     self.size = size
+    self.mode = mode
+    self.modified = modified
   }
 }
 
@@ -167,7 +176,9 @@ public struct GitHub: AsyncBackend {
 }
 
 /// A read-only mount's edits, from `Files.changes` or for `Files.apply`. Paths are absolute
-/// below the mount, and each list is sorted.
+/// below the mount, and each list is sorted. Apply them in this order: the deletions outside
+/// every move's target, then the moves, then the other deletions, then directories, modes,
+/// files and links.
 public struct Changes: Sendable, Equatable {
   /// Each path removed from the backend's view, with everything below it.
   public var deleted: [String]
@@ -175,16 +186,27 @@ public struct Changes: Sendable, Equatable {
   public var directories: [String]
   /// Each file written, with its bytes.
   public var files: [String: [UInt8]]
+  /// Each symbolic link made, with its target.
+  public var links: [String: String]
+  /// Each permission change: a written file's bits other than `0o644`, and a directory's that
+  /// differ from the backend's, or from `0o755` for a directory made.
+  public var modes: [String: UInt32]
+  /// Each directory a rename moved, by its new path, with the backend's path it shows.
+  public var moved: [String: String]
   /// The backend's `version` when the edits were read.
   public var version: String?
 
   public init(
     deleted: [String] = [], directories: [String] = [], files: [String: [UInt8]] = [:],
+    links: [String: String] = [:], modes: [String: UInt32] = [:], moved: [String: String] = [:],
     version: String? = nil
   ) {
     self.deleted = deleted
     self.directories = directories
     self.files = files
+    self.links = links
+    self.modes = modes
+    self.moved = moved
     self.version = version
   }
 }
@@ -311,6 +333,30 @@ func answer(_ backend: any Backend, _ request: BackendRequest) throws -> Backend
   return .done
 }
 
+// The kind byte of a list entry or a stat: 0 file, 1 directory, 2 symbolic link.
+func kindByte(_ kind: BackendEntry.Kind) -> UInt8 {
+  switch kind {
+  case .file: 0
+  case .directory: 1
+  case .symlink: 2
+  }
+}
+
+// A stat reply. The long form adds a flags byte (1 for the mode, 2 for the time), the
+// permission bits and the modification time in nanoseconds since the Unix epoch.
+func statBytes(_ stat: BackendStat) -> [UInt8] {
+  var out: [UInt8] = [kindByte(stat.kind)]
+  withUnsafeBytes(of: stat.size.littleEndian) { out += $0 }
+  if stat.mode == nil && stat.modified == nil { return out }
+  out.append((stat.mode == nil ? 0 : 1) | (stat.modified == nil ? 0 : 2))
+  withUnsafeBytes(of: (stat.mode ?? 0).littleEndian) { out += $0 }
+  let seconds = stat.modified?.timeIntervalSince1970 ?? 0
+  let nanoseconds = Int64(exactly: (seconds * 1e9).rounded()) ?? 0
+  withUnsafeBytes(of: nanoseconds.littleEndian) { out += $0 }
+  assert(UInt64(out.count) == Bounds.backendStatBytes)
+  return out
+}
+
 // The reply code and bytes the core reads for one answer to `op`. An answer of another kind
 // than the request names, or a thrown error other than `BackendError`, reads as storage.
 func encode(_ op: UInt32, _ result: Result<BackendReply, any Error>) -> (UInt32, [UInt8]) {
@@ -326,15 +372,12 @@ func encode(_ op: UInt32, _ result: Result<BackendReply, any Error>) -> (UInt32,
   case (UInt32(ZEMBED_BACKEND_OP_LIST), .entries(let entries)):
     var out: [UInt8] = []
     for entry in entries {
-      out.append(entry.kind == .directory ? 1 : 0)
+      out.append(kindByte(entry.kind))
       out += Array(entry.name.utf8)
       out.append(0)
     }
     return (ok, out)
-  case (UInt32(ZEMBED_BACKEND_OP_STAT), .stat(let stat)):
-    var out: [UInt8] = [stat.kind == .directory ? 1 : 0]
-    withUnsafeBytes(of: stat.size.littleEndian) { out += $0 }
-    return (ok, out)
+  case (UInt32(ZEMBED_BACKEND_OP_STAT), .stat(let stat)): return (ok, statBytes(stat))
   // A response is its status, two bytes little-endian, then its body.
   case (UInt32(ZEMBED_BACKEND_OP_FETCH), .response(let status, let body)):
     var out: [UInt8] = []

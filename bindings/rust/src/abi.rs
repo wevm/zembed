@@ -188,6 +188,7 @@ pub(crate) mod bounds {
     pub(crate) const MAX_RUN_NAME: u64 = 255;
     pub(crate) const MAX_PYTHON_ARGV: u64 = 15;
     pub(crate) const MAX_BACKEND_RETRIES: u64 = 64;
+    pub(crate) const BACKEND_STAT_BYTES: u64 = 22;
     pub(crate) const MAX_LIVE_BYTES: u64 = 16_777_216;
     pub(crate) const MAX_LIVE_PATH: u64 = 4096;
     pub(crate) const IMAGE_HEAP_OFFSET: u64 = 32_768;

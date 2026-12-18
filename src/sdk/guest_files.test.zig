@@ -390,6 +390,14 @@ const Memory = struct {
     pending: u32 = 0,
     /// Every read and every stat below the root, including the ones that answer `Pending`.
     calls: u32 = 0,
+    /// Every read, so a test can count the files that loaded.
+    reads: u32 = 0,
+    /// Permission bits by path, which `stat` reports. The keys outlive the backend.
+    modes: std.StringArrayHashMapUnmanaged(u32) = .empty,
+    /// Paths whose bytes hold a symbolic link's target. The keys outlive the backend.
+    links: std.StringArrayHashMapUnmanaged(void) = .empty,
+    /// The modification time `stat` reports for every entry, in nanoseconds.
+    mtime: ?i64 = null,
     const directory = "\x00dir";
 
     fn get(ctx: ?*anyopaque) *Memory {
@@ -397,6 +405,8 @@ const Memory = struct {
     }
 
     fn deinit(self: *Memory) void {
+        self.modes.deinit(gpa);
+        self.links.deinit(gpa);
         for (self.entries.keys(), self.entries.values()) |key, value| {
             gpa.free(key);
             if (value.ptr != directory.ptr) gpa.free(value);
@@ -417,6 +427,7 @@ const Memory = struct {
     fn read(ctx: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Sandbox.Filesystem.Failure!void {
         const self = get(ctx);
         self.calls += 1;
+        self.reads += 1;
         if (self.pending > 0) {
             self.pending -= 1;
             return error.Pending;
@@ -435,8 +446,13 @@ const Memory = struct {
             const slash = std.mem.lastIndexOfScalar(u8, key, '/').?;
             const parent = if (slash == 0) "/" else key[0..slash];
             if (!std.mem.eql(u8, parent, path)) continue;
-            try out.add(key[slash + 1 ..], if (value.ptr == directory.ptr) .directory else .file);
+            try out.add(key[slash + 1 ..], get(ctx).kindOf(key, value));
         }
+    }
+
+    fn kindOf(self: *Memory, path: []const u8, value: []const u8) Sandbox.Filesystem.Kind {
+        if (value.ptr == directory.ptr) return .directory;
+        return if (self.links.contains(path)) .link else .file;
     }
 
     fn stat(ctx: ?*anyopaque, path: []const u8) Sandbox.Filesystem.Failure!Sandbox.Filesystem.Stat {
@@ -449,8 +465,9 @@ const Memory = struct {
         }
         if (std.mem.eql(u8, path, "/")) return .{ .kind = .directory };
         const value = self.entries.get(path) orelse return error.NotFound;
-        if (value.ptr == directory.ptr) return .{ .kind = .directory };
-        return .{ .kind = .file, .size = value.len };
+        const kind = self.kindOf(path, value);
+        const size = if (kind == .directory) 0 else value.len;
+        return .{ .kind = kind, .size = size, .mode = self.modes.get(path), .mtime = self.mtime };
     }
 
     fn mkdir(ctx: ?*anyopaque, path: []const u8) Sandbox.Filesystem.Failure!void {
@@ -980,4 +997,186 @@ test "apply: a store commits every file in one head swap" {
     var buf: [16]u8 = undefined;
     try expectEqualStrings("new", readBack(&next, "/repo/a", &buf));
     try expectEqualStrings("new", readBack(&next, "/repo/b", &buf));
+}
+
+test "mounts: keep backend modes, times and links, and rename a base directory lazily" {
+    // Hand-derived: 1,700,000,000,000 ms is the backend's time for every entry.
+    const time_ms = 1_700_000_000_000;
+    var repo: Memory = .{ .mtime = time_ms * std.time.ns_per_ms };
+    defer repo.deinit();
+    try repo.put("/sql", Memory.directory);
+    try repo.put("/sql/q.sql", "select 1;\n");
+    try repo.put("/sql/deep", Memory.directory);
+    try repo.put("/sql/deep/c.sql", "select 2;\n");
+    try repo.put("/latest", "sql/q.sql");
+    try repo.links.put(gpa, "/latest", {});
+    try repo.modes.put(gpa, "/sql", 0o750);
+    try repo.modes.put(gpa, "/sql/q.sql", 0o755);
+    var notes: Memory = .{};
+    defer notes.deinit();
+    try notes.put("/todo", "ship\n");
+    const mounts: []const Sandbox.Filesystem.Mount = &.{
+        .{ .path = "/repo", .backend = readOnly(&repo, "A") },
+        .{ .path = "/notes", .backend = notes.backend() },
+    };
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.javascript(.{}), sdk.sh(), sdk.fs(.{ .mounts = mounts }) },
+        .cwd = "/repo",
+    });
+    defer box.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var buf: [64]u8 = undefined;
+    // The backend's mode, time and link show through the overlay.
+    const query = try box.fs.stat(.{ .path = "sql/q.sql" });
+    try expectEqual(0o100755, query.mode);
+    try expectEqual(time_ms, query.mtime_ms);
+    try expectEqual(0o040750, (try box.fs.stat(.{ .path = "sql" })).mode);
+    try expectEqual(0o120777, (try box.fs.lstat(.{ .path = "latest" })).mode);
+    try expectEqualStrings("sql/q.sql", try box.fs.readlink(.{ .path = "latest", .buffer = &buf }));
+    try expectEqualStrings("select 1;\n", readBack(&box, "latest", &buf));
+    // A chmod copies the file up with its time.
+    try box.fs.chmod(.{ .path = "sql/q.sql", .mode = 0o600 });
+    const changed = try box.fs.stat(.{ .path = "sql/q.sql" });
+    try expectEqual(0o100600, changed.mode);
+    try expectEqual(time_ms, changed.mtime_ms);
+    // Renaming the base directory loads none of its files, and a read loads only its own.
+    repo.reads = 0;
+    try box.fs.rename(.{ .path = "sql", .dest = "queries" });
+    try expectEqual(0, repo.reads);
+    try expectEqualStrings("select 2;\n", readBack(&box, "queries/deep/c.sql", &buf));
+    try expectEqual(1, repo.reads);
+    try expectEqualStrings("NotFound", readBack(&box, "sql/deep/c.sql", &buf));
+    try expectEqual(0o040750, (try box.fs.stat(.{ .path = "queries" })).mode);
+    try expectEqual(0o100600, (try box.fs.stat(.{ .path = "queries/q.sql" })).mode);
+    try expectEqualStrings("NotFound", readBack(&box, "latest", &buf));
+    // A link may lead into another mount. A rename across mounts and a mount point's mode
+    // still refuse.
+    try box.fs.symlink(.{ .target = "/notes/todo", .path = "todo" });
+    try expectEqualStrings("ship\n", readBack(&box, "todo", &buf));
+    try expectError(error.CrossDevice, box.fs.rename(.{ .path = "queries", .dest = "/notes/q" }));
+    try expectError(error.CrossDevice, box.fs.rename(.{ .path = "queries/q.sql", .dest = "/work/q" }));
+    try expectError(error.Busy, box.fs.chmod(.{ .path = "/repo", .mode = 0o700 }));
+    // The shell moves a directory that shows the backend's, as `mv` within one mount does.
+    var sh = try box.sh.exec(
+        \\mv queries/deep queries/inner && chmod 755 queries/inner/c.sql &&
+        \\ln -s inner/c.sql queries/c-link && cat queries/c-link && readlink queries/c-link
+    );
+    defer sh.deinit();
+    try expectEqualStrings("", sh.stderr);
+    try expectEqualStrings("select 2;\ninner/c.sql\n", sh.stdout);
+    // Node fs makes the same calls on the Node image, and guest tools.fs on the others.
+    const calls = if (config.node)
+        \\const fs = require('node:fs')
+        \\fs.chmodSync('queries/inner/c.sql', 0o700)
+        \\fs.renameSync('queries/inner', 'queries/deeper')
+        \\fs.symlinkSync('/notes/todo', 'todo2')
+        \\try { fs.renameSync('queries', '/notes/queries') } catch (e) { out.push(e.code) }
+        \\out.push((fs.statSync('queries/deeper/c.sql').mode & 0o7777).toString(8))
+        \\out.push(fs.readFileSync('todo2', 'utf8'))
+        \\
+    else
+        \\await tools.fs.chmod('queries/inner/c.sql', 0o700)
+        \\await tools.fs.rename('queries/inner', 'queries/deeper')
+        \\await tools.fs.symlink('/notes/todo', 'todo2')
+        \\try { await tools.fs.rename('queries', '/notes/queries') } catch (e) { out.push(e.code) }
+        \\out.push(((await tools.fs.stat('queries/deeper/c.sql')).mode & 0o7777).toString(8))
+        \\out.push(await tools.fs.readFile('todo2', 'utf8'))
+        \\
+    ;
+    try host.expectRun(box.js, "const out = []\n" ++ calls ++ "text(JSON.stringify(out))",
+        \\["EXDEV","700","ship\n"]
+    );
+    // The edits name each move from the backend's path, each link and each mode.
+    const edits = try box.fs.changes(arena, "/repo");
+    try expectEqual(2, edits.files.len);
+    try expectEqualStrings("/queries/deeper/c.sql", edits.files[0].path);
+    try expectEqualStrings("select 2;\n", edits.files[0].data);
+    try expectEqual(0o700, edits.files[0].mode);
+    try expectEqualStrings("/queries/q.sql", edits.files[1].path);
+    try expectEqual(0o600, edits.files[1].mode);
+    try expectEqual(0, edits.directories.len);
+    try expectEqual(0, edits.modes.len);
+    try expectEqual(2, edits.deleted.len);
+    try expectEqualStrings("/queries/deep", edits.deleted[0]);
+    try expectEqualStrings("/sql", edits.deleted[1]);
+    try expectEqual(3, edits.links.len);
+    try expectEqualStrings("/queries/c-link", edits.links[0].path);
+    try expectEqualStrings("inner/c.sql", edits.links[0].target);
+    try expectEqualStrings("/todo2", edits.links[2].path);
+    try expectEqualStrings("/notes/todo", edits.links[2].target);
+    try expectEqual(2, edits.moved.len);
+    try expectEqualStrings("/sql", edits.moved[0].from);
+    try expectEqualStrings("/queries", edits.moved[0].to);
+    try expectEqualStrings("/sql/deep", edits.moved[1].from);
+    try expectEqualStrings("/queries/deeper", edits.moved[1].to);
+    // A Hand on the same backend applies them and shows the same tree without loading it.
+    var hand = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.fs(.{ .mounts = mounts })}, .cwd = "/repo" });
+    defer hand.deinit();
+    const start = try hand.fs.changes(arena, "/repo");
+    repo.reads = 0;
+    const applied = try hand.fs.apply(arena, "/repo", .{ .changes = edits, .base = start });
+    try expectEqual(.committed, applied.status);
+    try expectEqual(0, repo.reads);
+    try expectEqualStrings("select 1;\n", readBack(&hand, "queries/q.sql", &buf));
+    try expectEqual(0o100700, (try hand.fs.stat(.{ .path = "queries/deeper/c.sql" })).mode);
+    try expectEqual(0o040750, (try hand.fs.stat(.{ .path = "queries" })).mode);
+    try expectEqualStrings("NotFound", readBack(&hand, "queries/deep", &buf));
+    try expectEqualStrings("NotFound", readBack(&hand, "sql", &buf));
+    try expectEqualStrings("/notes/todo", try hand.fs.readlink(.{ .path = "todo", .buffer = &buf }));
+    const mirrored = try hand.fs.changes(arena, "/repo");
+    try expectEqual(edits.moved.len, mirrored.moved.len);
+    try expectEqual(edits.links.len, mirrored.links.len);
+    try expectEqual(edits.deleted.len, mirrored.deleted.len);
+    try expectEqual(edits.files.len, mirrored.files.len);
+    try expectEqualStrings(edits.moved[1].to, mirrored.moved[1].to);
+}
+
+test "mounts: a directory moved below a deletion still shows the backend's files" {
+    var repo: Memory = .{};
+    defer repo.deinit();
+    try repo.put("/old", Memory.directory);
+    try repo.put("/old/stale", "x");
+    try repo.put("/src", Memory.directory);
+    try repo.put("/src/a", "A");
+    try repo.put("/src/b", "B");
+    const mounts: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.fs(.{ .mounts = mounts })}, .cwd = "/repo" });
+    defer box.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // The deletion of /old hides the backend's /old, but not the /src it now holds.
+    try box.fs.rm(.{ .path = "old", .recursive = true });
+    try box.fs.mkdir(.{ .path = "old" });
+    try box.fs.rename(.{ .path = "src", .dest = "old/src" });
+    var buf: [32]u8 = undefined;
+    try expectEqualStrings("A", readBack(&box, "old/src/a", &buf));
+    try expectEqualStrings("NotFound", readBack(&box, "old/stale", &buf));
+    // A deletion below the moved directory hides only its own path.
+    try box.fs.rm(.{ .path = "old/src/b" });
+    try expectEqualStrings("NotFound", readBack(&box, "old/src/b", &buf));
+    var names = try box.fs.readdir(.{ .path = "old", .buffer = &buf });
+    try expectEqualStrings("src", names.next().?);
+    try expectEqual(null, names.next());
+    const edits = try box.fs.changes(arena, "/repo");
+    try expectEqual(1, edits.directories.len);
+    try expectEqualStrings("/old", edits.directories[0]);
+    try expectEqual(3, edits.deleted.len);
+    try expectEqualStrings("/old", edits.deleted[0]);
+    try expectEqualStrings("/old/src/b", edits.deleted[1]);
+    try expectEqualStrings("/src", edits.deleted[2]);
+    try expectEqual(1, edits.moved.len);
+    try expectEqualStrings("/src", edits.moved[0].from);
+    try expectEqualStrings("/old/src", edits.moved[0].to);
+    // A Hand applies the deletion, the move and the directory in the order `Changes` names.
+    var hand = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.fs(.{ .mounts = mounts })}, .cwd = "/repo" });
+    defer hand.deinit();
+    const start = try hand.fs.changes(arena, "/repo");
+    try expectEqual(.committed, (try hand.fs.apply(arena, "/repo", .{ .changes = edits, .base = start })).status);
+    try expectEqualStrings("A", readBack(&hand, "old/src/a", &buf));
+    try expectEqualStrings("NotFound", readBack(&hand, "old/src/b", &buf));
+    try expectEqualStrings("NotFound", readBack(&hand, "old/stale", &buf));
+    try expectEqualStrings("NotFound", readBack(&hand, "src/a", &buf));
 }

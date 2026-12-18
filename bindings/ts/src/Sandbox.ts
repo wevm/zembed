@@ -855,6 +855,9 @@ function files(handle: Handle): Files {
           data: base64(data),
           path: name,
         })),
+        links: Object.entries(input.links ?? {}).map(([path, target]) => ({ path, target })),
+        modes: Object.entries(input.modes ?? {}).map(([path, mode]) => ({ mode, path })),
+        moved: Object.entries(input.moved ?? {}).map(([to, from]) => ({ from, to })),
         version: input.version,
       })
       const input = { base: record(options.base), changes: record(changes), path: mount }
@@ -879,9 +882,12 @@ function files(handle: Handle): Files {
         deleted: string[]
         directories: string[]
         files: { data: string; path: string }[]
+        links: { path: string; target: string }[]
+        modes: { mode: number; path: string }[]
+        moved: { from: string; to: string }[]
         version?: string
       }
-      const { version } = reply
+      const { links, modes, moved, version } = reply
       return {
         deleted: reply.deleted,
         directories: reply.directories,
@@ -891,6 +897,9 @@ function files(handle: Handle): Files {
             Uint8Array.from(atob(file.data), (c) => c.charCodeAt(0)),
           ]),
         ),
+        ...(links.length && { links: Object.fromEntries(links.map((l) => [l.path, l.target])) }),
+        ...(modes.length && { modes: Object.fromEntries(modes.map((m) => [m.path, m.mode])) }),
+        ...(moved.length && { moved: Object.fromEntries(moved.map((m) => [m.to, m.from])) }),
         ...(version !== undefined && { version }),
       }
     },
@@ -1994,8 +2003,9 @@ async function fetched(repository: Repository, url: string, arg: Uint8Array) {
 // Encodes a method's result as its call's reply bytes.
 function reply(op: number, value: unknown): Core.Backend {
   const kind = (type: unknown) => {
-    if (type !== 'directory' && type !== 'file') throw new TypeError('kind')
-    return type === 'file' ? 0 : 1
+    const code = ['file', 'directory', 'symlink'].indexOf(type as string)
+    if (code < 0) throw new TypeError('kind')
+    return code
   }
   try {
     // A response is its status, two bytes little-endian, then its body.
@@ -2046,11 +2056,20 @@ function reply(op: number, value: unknown): Core.Backend {
       if (typeof value !== 'string') throw new TypeError('version')
       return { code: Abi.backendReplies.ok, reply: encoder.encode(value) }
     }
+    // The long form adds a flags byte, 1 for the mode and 2 for the time, then the mode and
+    // the time in nanoseconds.
     if (op === Abi.backendOps.stat) {
-      const stat = value as Stat
-      const bytes = new Uint8Array(9)
-      bytes[0] = kind(stat.type)
-      new DataView(bytes.buffer).setBigUint64(1, BigInt(stat.size), true)
+      const { mode, mtimeMs, size, type } = value as Stat
+      const long = mode !== undefined || mtimeMs !== undefined
+      const bytes = new Uint8Array(long ? Abi.bounds.backendStatBytes : 9)
+      const view = new DataView(bytes.buffer)
+      bytes[0] = kind(type)
+      view.setBigUint64(1, BigInt(size), true)
+      if (long) {
+        bytes[9] = (mode === undefined ? 0 : 1) | (mtimeMs === undefined ? 0 : 2)
+        view.setUint32(10, mode ?? 0, true)
+        view.setBigInt64(14, BigInt(Math.round((mtimeMs ?? 0) * 1e6)), true)
+      }
       return { code: Abi.backendReplies.ok, reply: bytes }
     }
     return { code: Abi.backendReplies.ok }

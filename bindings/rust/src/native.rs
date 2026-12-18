@@ -4,10 +4,10 @@
     unsafe_code,
     reason = "The Rust SDK drives the sandbox core through its C ABI."
 )]
-use crate::abi::{backend as reply, backend_op, status};
+use crate::abi::{backend as reply, backend_op, bounds, status};
 use crate::sandbox::{
     HostError, SyncHandler,
-    files::backend::{Answer, Backend, Failure, Kind, Reply, Request},
+    files::backend::{Answer, Backend, Failure, Kind, Reply, Request, Stat},
     files::live,
 };
 use crate::{Clock, Error, Random, Value};
@@ -23,6 +23,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
+    time::UNIX_EPOCH,
 };
 
 #[repr(C)]
@@ -661,6 +662,40 @@ pub(crate) fn live_decide(flags: u32, record: u32) -> i32 {
     unsafe { zembed_live_decide(flags, record) }
 }
 
+/// The kind byte of a list entry or a stat: 0 file, 1 directory, 2 symbolic link.
+const fn kind_byte(kind: Kind) -> u8 {
+    match kind {
+        Kind::File => 0,
+        Kind::Directory => 1,
+        Kind::Symlink => 2,
+    }
+}
+
+/// A stat reply. The long form adds a flags byte (1 for the mode, 2 for the time), the
+/// permission bits and the modification time in nanoseconds since the Unix epoch.
+fn stat_bytes(stat: &Stat) -> Vec<u8> {
+    let mut out = vec![kind_byte(stat.kind)];
+    out.extend_from_slice(&stat.size.to_le_bytes());
+    if stat.mode.is_none() && stat.modified.is_none() {
+        return out;
+    }
+    let flags = u8::from(stat.mode.is_some()) | (u8::from(stat.modified.is_some()) << 1);
+    out.push(flags);
+    out.extend_from_slice(&stat.mode.unwrap_or(0).to_le_bytes());
+    let nanos = stat
+        .modified
+        .map_or(0, |time| match time.duration_since(UNIX_EPOCH) {
+            Ok(after) => i64::try_from(after.as_nanos()).unwrap_or(i64::MAX),
+            Err(before) => i64::try_from(before.duration().as_nanos()).map_or(i64::MIN, |n| -n),
+        });
+    out.extend_from_slice(&nanos.to_le_bytes());
+    debug_assert_eq!(
+        u64::try_from(out.len()).ok(),
+        Some(bounds::BACKEND_STAT_BYTES)
+    );
+    out
+}
+
 /// The reply code and bytes the core reads for one answer to `op`. An answer of another kind
 /// than the request names reads as a storage failure.
 fn encode(op: u32, result: Result<Reply, Failure>) -> Encoded {
@@ -673,17 +708,13 @@ fn encode(op: u32, result: Result<Reply, Failure>) -> Encoded {
         (backend_op::LIST, Reply::Entries(entries)) => {
             let mut out = Vec::new();
             for entry in entries {
-                out.push(u8::from(entry.kind == Kind::Directory));
+                out.push(kind_byte(entry.kind));
                 out.extend_from_slice(entry.name.as_bytes());
                 out.push(0);
             }
             (reply::OK, out)
         }
-        (backend_op::STAT, Reply::Stat(stat)) => {
-            let mut out = vec![u8::from(stat.kind == Kind::Directory)];
-            out.extend_from_slice(&stat.size.to_le_bytes());
-            (reply::OK, out)
-        }
+        (backend_op::STAT, Reply::Stat(stat)) => (reply::OK, stat_bytes(&stat)),
         // A response is its status, two bytes little-endian, then its body.
         (backend_op::FETCH, Reply::Response(status, body)) => {
             let mut out = status.to_le_bytes().to_vec();

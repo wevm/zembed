@@ -15,6 +15,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len == 2 and std.mem.eql(u8, args[1], "--declarations")) return declarations(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--live")) return live(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--handoff")) return handoff(init);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--mount-metadata")) return mountMetadata(init);
     var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
     if (args.len == 3 and std.mem.eql(u8, args[1], "--nested")) {
@@ -784,6 +785,129 @@ fn handoff(init: std.process.Init) !void {
     });
     try std.Io.File.stdout().writeStreamingAll(init.io, line);
 }
+
+// The shared metadata case: a read-only backend's modes, times and links, a lazy rename, a link
+// into the private tree and the edits that report them.
+fn mountMetadata(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    var tree: Tree = .{};
+    var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .cwd = "/repo", .tools = &.{
+        sdk.sh(),
+        sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = tree.backend() }} }),
+    } });
+    defer box.deinit();
+    var buf: [64]u8 = undefined;
+    const q = try box.fs.stat(.{ .path = "sql/q.sql" });
+    const link_mode = (try box.fs.lstat(.{ .path = "latest" })).mode;
+    const target = try arena.dupe(u8, try box.fs.readlink(.{ .path = "latest", .buffer = &buf }));
+    const content = try arena.dupe(u8, try box.fs.readFile(.{ .path = "latest", .buffer = &buf }));
+    try box.fs.chmod(.{ .path = "sql/q.sql", .mode = 0o600 });
+    const chmod = (try box.fs.stat(.{ .path = "sql/q.sql" })).mode;
+    tree.reads = 0;
+    try box.fs.rename(.{ .path = "sql", .dest = "queries" });
+    const before = tree.reads;
+    _ = try box.fs.readFile(.{ .path = "queries/deep/c.sql", .buffer = &buf });
+    _ = try box.fs.writeFile(.{ .path = "/work/todo", .data = "ship" });
+    try box.fs.symlink(.{ .target = "/work/todo", .path = "todo" });
+    const todo = try arena.dupe(u8, try box.fs.readFile(.{ .path = "todo", .buffer = &buf }));
+    const exdev: []const u8 = if (box.fs.rename(.{ .path = "queries", .dest = "/work/q" })) |_|
+        "none"
+    else |err| if (err == error.CrossDevice) "cross-device" else @errorName(err);
+    var shell = try box.sh.exec("mv queries/deep queries/inner && ls queries");
+    defer shell.deinit();
+    const listed = try std.mem.replaceOwned(u8, arena, shell.stdout, "\n", "/");
+    const edits = try box.fs.changes(arena, "/repo");
+    var out: std.Io.Writer.Allocating = .init(arena);
+    const w = &out.writer;
+    try w.print("q:{o}:{d}|latest:{o}:{s}:{s}|chmod:{o}|reads:{d},{d}|todo:{s}|exdev:{s}|sh:{d}:{s}", .{
+        q.mode,          q.mtime_ms, link_mode, target, content, chmod, before, tree.reads, todo, exdev,
+        shell.exit_code, listed,
+    });
+    try w.writeAll("|files:");
+    for (edits.files, 0..) |file, i| try w.print("{s}{s}", .{ if (i == 0) "" else ",", file.path });
+    try w.writeAll("|deleted:");
+    for (edits.deleted, 0..) |path, i| try w.print("{s}{s}", .{ if (i == 0) "" else ",", path });
+    try w.writeAll("|links:");
+    for (edits.links, 0..) |link, i| try w.print("{s}{s}>{s}", .{ if (i == 0) "" else ",", link.path, link.target });
+    // Every SDK lists a file's mode other than 0o644 among the modes, in path order.
+    try w.writeAll("|modes:");
+    var first = true;
+    for (edits.files) |file| if (file.mode != 0o644) {
+        try w.print("{s}{s}:{o}", .{ if (first) "" else ",", file.path, file.mode });
+        first = false;
+    };
+    for (edits.modes) |entry| {
+        try w.print("{s}{s}:{o}", .{ if (first) "" else ",", entry.path, entry.mode });
+        first = false;
+    }
+    try w.writeAll("|moved:");
+    for (edits.moved, 0..) |m, i| try w.print("{s}{s}<{s}", .{ if (i == 0) "" else ",", m.to, m.from });
+    try std.Io.File.stdout().writeStreamingAll(init.io, out.written());
+}
+
+// The metadata case's backend: `/sql` at 0o750 with `q.sql` at 0o755 and `deep/c.sql`, and a
+// link `/latest` to `sql/q.sql`, each stamped at 1,700,000,000,000 ms.
+const Tree = struct {
+    const Fs = sdk.Sandbox.Filesystem;
+    const files = [_][2][]const u8{
+        .{ "/latest", "sql/q.sql" },
+        .{ "/sql/deep/c.sql", "select 2;" },
+        .{ "/sql/q.sql", "select 1;" },
+    };
+    const directories = [_][]const u8{ "/", "/sql", "/sql/deep" };
+    reads: u32 = 0,
+
+    fn file(path: []const u8) ?[]const u8 {
+        for (files) |entry| if (std.mem.eql(u8, entry[0], path)) return entry[1];
+        return null;
+    }
+
+    fn directory(path: []const u8) bool {
+        for (directories) |entry| if (std.mem.eql(u8, entry, path)) return true;
+        return false;
+    }
+
+    fn kind(path: []const u8) Fs.Kind {
+        if (directory(path)) return .directory;
+        return if (std.mem.eql(u8, path, "/latest")) .link else .file;
+    }
+
+    fn read(context: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Fs.Failure!void {
+        const self: *Tree = @ptrCast(@alignCast(context.?));
+        self.reads += 1;
+        out.writeAll(file(path) orelse return error.NotFound) catch return error.Storage;
+    }
+
+    fn list(_: ?*anyopaque, path: []const u8, out: *Fs.Entries) Fs.Failure!void {
+        for (directories[1..]) |entry| if (std.mem.eql(u8, parent(entry), path))
+            try out.add(entry[std.mem.findScalarLast(u8, entry, '/').? + 1 ..], .directory);
+        for (files) |entry| if (std.mem.eql(u8, parent(entry[0]), path))
+            try out.add(entry[0][std.mem.findScalarLast(u8, entry[0], '/').? + 1 ..], kind(entry[0]));
+    }
+
+    fn parent(path: []const u8) []const u8 {
+        const cut = std.mem.findScalarLast(u8, path, '/').?;
+        return if (cut == 0) "/" else path[0..cut];
+    }
+
+    fn stat(_: ?*anyopaque, path: []const u8) Fs.Failure!Fs.Stat {
+        if (!directory(path) and file(path) == null) return error.NotFound;
+        const mode: ?u32 = if (std.mem.eql(u8, path, "/sql"))
+            0o750
+        else if (std.mem.eql(u8, path, "/sql/q.sql")) 0o755 else null;
+        const size = if (file(path)) |data| data.len else 0;
+        const ms: i64 = 1_700_000_000_000;
+        return .{ .kind = kind(path), .size = size, .mode = mode, .mtime = ms * std.time.ns_per_ms };
+    }
+
+    fn version(_: ?*anyopaque, out: *std.Io.Writer) Fs.Failure!void {
+        out.writeAll("v1") catch return error.Storage;
+    }
+
+    fn backend(self: *Tree) Fs.Backend {
+        return .{ .context = self, .read = read, .list = list, .stat = stat, .version = version };
+    }
+};
 
 // An `apply` outcome as every SDK's case prints it: status, paths, then the revision.
 fn shown(applied: sdk.Sandbox.Files.Applied) Shown {

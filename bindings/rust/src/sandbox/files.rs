@@ -312,7 +312,9 @@ pub struct Files {
 }
 
 /// A read-only mount's edits, from [`Files::changes`] or for [`Files::apply`]. Paths are
-/// absolute below the mount, and each list is sorted.
+/// absolute below the mount, and each list is sorted. Apply them in this order: the deletions
+/// outside every move's target, then the moves, then the other deletions, then directories,
+/// modes, files and links.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Changes {
     /// Each path removed from the backend's view, with everything below it.
@@ -321,6 +323,13 @@ pub struct Changes {
     pub directories: Vec<String>,
     /// Each file written, with its bytes.
     pub files: BTreeMap<String, Vec<u8>>,
+    /// Each symbolic link made, with its target.
+    pub links: BTreeMap<String, String>,
+    /// Each permission change: a written file's bits other than `0o644`, and a directory's
+    /// that differ from the backend's, or from `0o755` for a directory made.
+    pub modes: BTreeMap<String, u32>,
+    /// Each directory a rename moved, by its new path, with the backend's path it shows.
+    pub moved: BTreeMap<String, String>,
     /// The backend's [`Backend::version`](backend::Backend::version) when the edits were read.
     pub version: Option<String>,
 }
@@ -352,10 +361,28 @@ fn record(changes: &Changes) -> Value {
         .iter()
         .map(|(name, data)| json!({ "path": name, "data": crate::base64(data) }))
         .collect();
+    let links: Vec<Value> = changes
+        .links
+        .iter()
+        .map(|(path, target)| json!({ "path": path, "target": target }))
+        .collect();
+    let modes: Vec<Value> = changes
+        .modes
+        .iter()
+        .map(|(path, mode)| json!({ "path": path, "mode": mode }))
+        .collect();
+    let moved: Vec<Value> = changes
+        .moved
+        .iter()
+        .map(|(to, from)| json!({ "from": from, "to": to }))
+        .collect();
     json!({
         "files": files,
         "directories": changes.directories,
         "deleted": changes.deleted,
+        "links": links,
+        "modes": modes,
+        "moved": moved,
         "version": changes.version,
     })
 }
@@ -408,10 +435,39 @@ impl Files {
                 crate::unbase64(data).ok_or(HostError::Storage)?,
             );
         }
+        let pairs = |key: &str, left: &str, right: &str| -> BTreeMap<String, String> {
+            reply
+                .get(key)
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|item| {
+                    let a = item.get(left)?.as_str()?;
+                    let b = item.get(right)?.as_str()?;
+                    Some((a.to_owned(), b.to_owned()))
+                })
+                .collect()
+        };
+        let modes = reply
+            .get("modes")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|item| {
+                let path = item.get("path")?.as_str()?;
+                let mode = u32::try_from(item.get("mode")?.as_u64()?).ok()?;
+                Some((path.to_owned(), mode))
+            })
+            .collect();
         Ok(Changes {
             deleted: list("deleted"),
             directories: list("directories"),
             files,
+            links: pairs("links", "path", "target"),
+            modes,
+            moved: pairs("moved", "to", "from"),
             version: reply
                 .get("version")
                 .and_then(Value::as_str)

@@ -96,14 +96,14 @@ fn checkOverlay(init: std.process.Init) !void {
     try box.fs.rm(.{ .path = "old.ts" });
     try box.fs.mkdir(.{ .path = "new" });
     try box.fs.rename(.{ .path = "docs/guide.md", .dest = "new/guide.md" });
-    // A directory the backend holds cannot move, as in Linux overlayfs.
-    try expectError(error.CrossDevice, box.fs.rename(.{ .path = "docs", .dest = "manual" }));
+    // A directory the backend holds moves by redirect, so none of its files load.
+    try box.fs.rename(.{ .path = "docs", .dest = "manual" });
     try equal("A", repo.files.get("/a.ts").?.?);
     try equal("G", repo.files.get("/docs/guide.md").?.?);
     var buf: [64]u8 = undefined;
     try equal("B", try box.fs.readFile(.{ .path = "a.ts", .buffer = &buf }));
     var names = try box.fs.readdir(.{ .path = ".", .buffer = &buf });
-    for ([_][]const u8{ "a.ts", "docs", "new" }) |name| try equal(name, names.next().?);
+    for ([_][]const u8{ "a.ts", "manual", "new" }) |name| try equal(name, names.next().?);
     try expect(names.next() == null);
     try expectError(error.NotFound, box.fs.readFile(.{ .path = "old.ts", .buffer = &buf }));
     var arena: std.heap.ArenaAllocator = .init(init.gpa);
@@ -115,9 +115,13 @@ fn checkOverlay(init: std.process.Init) !void {
     try equal("/new/guide.md", edits.files[1].path);
     try expect(edits.directories.len == 1);
     try equal("/new", edits.directories[0]);
-    try expect(edits.deleted.len == 2);
-    try equal("/docs/guide.md", edits.deleted[0]);
-    try equal("/old.ts", edits.deleted[1]);
+    try expect(edits.deleted.len == 3);
+    try equal("/docs", edits.deleted[0]);
+    try equal("/manual/guide.md", edits.deleted[1]);
+    try equal("/old.ts", edits.deleted[2]);
+    try expect(edits.moved.len == 1);
+    try equal("/docs", edits.moved[0].from);
+    try equal("/manual", edits.moved[0].to);
     try expectError(error.NotFound, box.fs.changes(arena.allocator(), "/work"));
     // Another sandbox over the same backend reaches the same view by applying the edits.
     var copy = try sdk.Sandbox.createLite(init.gpa, init.io, .{
@@ -129,7 +133,7 @@ fn checkOverlay(init: std.process.Init) !void {
     const base = try copy.fs.changes(arena.allocator(), "/repo");
     const applied = try copy.fs.apply(arena.allocator(), "/repo", .{ .changes = edits, .base = base });
     try expect(applied.status == .committed);
-    var again = try copy.fs.readdir(.{ .path = "docs", .buffer = &buf });
+    var again = try copy.fs.readdir(.{ .path = "manual", .buffer = &buf });
     try expect(again.next() == null);
     try equal("G", try copy.fs.readFile(.{ .path = "new/guide.md", .buffer = &buf }));
     const reader = try copy.scope(.{ .permissions = .{ .read = &.{"/repo"}, .write = &.{} } });
@@ -148,12 +152,14 @@ fn checkStoredOverlay(init: std.process.Init, lower: sdk.Sandbox.Filesystem.Back
         defer box.deinit();
         _ = try box.fs.writeFile(.{ .path = "/repo/a.ts", .data = "kept" });
         try box.fs.rm(.{ .path = "/repo/old.ts" });
+        try box.fs.rename(.{ .path = "/repo/docs", .dest = "/repo/manual" });
     }
     var box = try sdk.Sandbox.restoreLite(init.gpa, init.io, .{ .store = &store, .tools = tools });
     defer box.deinit();
     var buf: [16]u8 = undefined;
     try equal("kept", try box.fs.readFile(.{ .path = "/repo/a.ts", .buffer = &buf }));
     try expectError(error.NotFound, box.fs.readFile(.{ .path = "/repo/old.ts", .buffer = &buf }));
+    try equal("G", try box.fs.readFile(.{ .path = "/repo/manual/guide.md", .buffer = &buf }));
     // A writable mount keeps no receipts, so a store still refuses it.
     var repo: Memory = .{ .gpa = init.gpa };
     defer repo.deinit();

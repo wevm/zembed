@@ -407,14 +407,15 @@ describe('shared volume', () => {
     await box.fs.rm('old.ts')
     await box.fs.mkdir('new')
     await box.fs.rename('docs/guide.md', 'new/guide.md')
-    await expect(box.fs.rename('docs', 'manual')).rejects.toMatchObject({ code: 'cross-device' })
+    // A directory the backend holds moves by redirect, so none of its files load.
+    await box.fs.rename('docs', 'manual')
     const run = await box.js.exec(`
       const node = require('node:fs')
       node.appendFileSync('a.ts', '+node')
       const names = await require('node:fs/promises').readdir('.')
       text(JSON.stringify([names, node.existsSync('old.ts')]))
     `)
-    expect(run.output).toStrictEqual([{ text: '[["a.ts","docs","new"],false]', type: 'text' }])
+    expect(run.output).toStrictEqual([{ text: '[["a.ts","manual","new"],false]', type: 'text' }])
     expect(await box.fs.readFile('a.ts', 'utf8')).toBe('B+node')
     expect([...repo.entries.keys()].sort()).toStrictEqual([
       '/a.ts',
@@ -424,9 +425,10 @@ describe('shared volume', () => {
     ])
     const changes = await box.fs.changes('/repo')
     expect(changes).toStrictEqual({
-      deleted: ['/docs/guide.md', '/old.ts'],
+      deleted: ['/docs', '/manual/guide.md', '/old.ts'],
       directories: ['/new'],
       files: { '/a.ts': encoder.encode('B+node'), '/new/guide.md': encoder.encode('G') },
+      moved: { '/manual': '/docs' },
       version: 'c0ffee',
     })
     await expect(box.fs.changes('/work')).rejects.toMatchObject({ code: 'not-found' })
@@ -434,12 +436,12 @@ describe('shared volume', () => {
     await using copy = await Sandbox.create({ tools: [fs({ mounts: { '/repo': lower } })] })
     const base = await copy.fs.changes('/repo')
     expect(await copy.fs.apply('/repo', changes, { base })).toStrictEqual({
-      paths: ['/a.ts', '/docs/guide.md', '/new', '/new/guide.md', '/old.ts'],
+      paths: ['/a.ts', '/docs', '/manual', '/manual/guide.md', '/new', '/new/guide.md', '/old.ts'],
       status: 'committed',
       version: 'c0ffee',
     })
-    expect(await copy.fs.readdir('/repo')).toStrictEqual(['a.ts', 'docs', 'new'])
-    expect(await copy.fs.readdir('/repo/docs')).toStrictEqual([])
+    expect(await copy.fs.readdir('/repo')).toStrictEqual(['a.ts', 'manual', 'new'])
+    expect(await copy.fs.readdir('/repo/manual')).toStrictEqual([])
     expect(await copy.fs.readFile('/repo/a.ts', 'utf8')).toBe('B+node')
     const reader = copy.scope({ permissions: { read: ['/repo'], write: [] } })
     await expect(reader.fs.apply('/repo', changes, { base })).rejects.toMatchObject({
@@ -459,6 +461,77 @@ describe('shared volume', () => {
     await using next = await Sandbox.restore({ store, tools })
     expect(await next.fs.readFile('/repo/a.ts', 'utf8')).toBe('kept')
     await expect(next.fs.access('/repo/old.ts')).rejects.toMatchObject({ code: 'not-found' })
+  })
+
+  test('keeps backend modes, times and links through the overlay', async () => {
+    const repo = tree({
+      '/latest': 'sql/q.sql',
+      '/sql/deep/c.sql': 'select 2;\n',
+      '/sql/q.sql': 'select 1;\n',
+    })
+    repo.entries.set('/sql', 'directory')
+    repo.entries.set('/sql/deep', 'directory')
+    const { list, read, stat } = repo.backend
+    const reads: string[] = []
+    // The backend reports one link, one executable and a time for every entry.
+    const lower: Files.Backend = {
+      list: (path) =>
+        (list(path) as Files.Entry[]).map((entry) =>
+          path === '/' && entry.name === 'latest' ? { ...entry, type: 'symlink' } : entry,
+        ),
+      read(path) {
+        reads.push(path)
+        return read(path)
+      },
+      stat(path) {
+        const found = stat(path) as Files.Stat
+        if (path === '/latest') return { ...found, type: 'symlink' }
+        return { ...found, mode: path === '/sql/q.sql' ? 0o755 : undefined, mtimeMs: 1.7e12 }
+      },
+      version: 'v1',
+    }
+    const tools = [fs({ mounts: { '/repo': lower } }), javascript({ lib: ['node'] })] as const
+    await using box = await Sandbox.create({ cwd: '/repo', tools })
+    expect(await box.fs.stat('sql/q.sql')).toMatchObject({ mode: 0o100755, mtimeMs: 1.7e12 })
+    expect((await box.fs.lstat('latest')).mode).toBe(0o120777)
+    expect(await box.fs.readlink('latest')).toBe('sql/q.sql')
+    expect(await box.fs.readFile('latest', 'utf8')).toBe('select 1;\n')
+    // A chmod copies the file up with its time.
+    await box.fs.chmod('sql/q.sql', 0o600)
+    expect(await box.fs.stat('sql/q.sql')).toMatchObject({ mode: 0o100600, mtimeMs: 1.7e12 })
+    // Renaming the base directory loads none of its files, and a read loads only its own.
+    reads.length = 0
+    await box.fs.rename('sql', 'queries')
+    expect(reads).toStrictEqual([])
+    expect(await box.fs.readFile('queries/deep/c.sql', 'utf8')).toBe('select 2;\n')
+    expect(reads).toStrictEqual(['/sql/deep/c.sql'])
+    // A link may lead into the private tree. A rename out of the mount still refuses.
+    await box.fs.writeFile('/work/todo', 'ship')
+    await box.fs.symlink('/work/todo', 'todo')
+    const run = await box.js.exec(`
+      const node = require('node:fs')
+      const codes = []
+      try { node.renameSync('queries', '/work/queries') } catch (e) { codes.push(e.code) }
+      text(JSON.stringify([node.readFileSync('todo', 'utf8'), codes, node.lstatSync('todo').isSymbolicLink()]))
+    `)
+    expect(run.output).toStrictEqual([{ text: '["ship",["EXDEV"],true]', type: 'text' }])
+    const changes = await box.fs.changes('/repo')
+    expect(changes).toStrictEqual({
+      deleted: ['/sql'],
+      directories: [],
+      files: { '/queries/q.sql': encoder.encode('select 1;\n') },
+      links: { '/todo': '/work/todo' },
+      modes: { '/queries/q.sql': 0o600 },
+      moved: { '/queries': '/sql' },
+      version: 'v1',
+    })
+    // Another sandbox over the same backend reaches the same view by applying the edits.
+    await using copy = await Sandbox.create({ cwd: '/repo', tools })
+    reads.length = 0
+    await copy.fs.apply('/repo', changes, { base: await copy.fs.changes('/repo') })
+    expect(reads).toStrictEqual([])
+    expect(await copy.fs.changes('/repo')).toStrictEqual(changes)
+    expect((await copy.fs.stat('queries/q.sql')).mode).toBe(0o100600)
   })
 
   test('awaits a backend that answers later, and runs each of its calls once', async () => {

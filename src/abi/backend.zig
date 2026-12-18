@@ -1,8 +1,11 @@
 //! Host file storage behind one C callback, as `zembed_host.backend` declares it. Operation
 //! codes come from `backend_op` in the contract: read, write (the argument holds the data),
 //! list, stat, mkdir, remove and rename (the argument holds the target). A read reserves the
-//! file's bytes. A list reserves each entry as a kind byte (0 file, 1 directory), the name and
-//! a zero byte. A stat reserves the kind byte and a little-endian u64 size. The status is a
+//! file's bytes, or a link's target. A list reserves each entry as a kind byte (0 file,
+//! 1 directory, 2 symbolic link), the name and a zero byte. A stat reserves the kind byte and a
+//! little-endian u64 size. Its long form, `backend_stat_bytes` long, adds a flags byte (1 for
+//! the mode, 2 for the time), a u32 of permission bits and an i64 modification time in
+//! nanoseconds. The status is a
 //! `backend` code, and any other value reads as a storage failure. A GitHub mount sends only
 //! `fetch`: the path holds a URL, the argument its headers, and the reply a little-endian u16
 //! status before the body. A fetched body serves one request. Bits 8 and up of the
@@ -335,10 +338,10 @@ pub const Remote = struct {
         try self.invoke(abi.backend_op.list, path, "", &sink);
         var rest = sink.bytes.items;
         while (rest.len != 0) {
-            if (rest[0] > 1) return error.Storage;
+            const kind = kindOf(rest[0]) orelse return error.Storage;
             const end = 1 + (std.mem.findScalar(u8, rest[1..], 0) orelse return error.Storage);
             if (end == 1) return error.Storage;
-            try entries.add(rest[1..end], if (rest[0] == 0) .file else .directory);
+            try entries.add(rest[1..end], kind);
             rest = rest[end + 1 ..];
         }
     }
@@ -349,11 +352,34 @@ pub const Remote = struct {
         defer sink.bytes.deinit(self.gpa);
         try self.invoke(abi.backend_op.stat, path, "", &sink);
         const bytes = sink.bytes.items;
-        if (bytes.len != 9) return error.Storage;
-        if (bytes[0] > 1) return error.Storage;
+        const long = abi.bounds.backend_stat_bytes;
+        if (bytes.len != 9 and bytes.len != long) return error.Storage;
+        const kind = kindOf(bytes[0]) orelse return error.Storage;
+        const size = std.mem.readInt(u64, bytes[1..9], .little);
+        if (bytes.len == 9) return .{ .kind = kind, .size = size };
+        // The long form adds a byte of flags, then the permission bits and the modification
+        // time, each present when its flag is set.
+        comptime assert(long == 22);
+        const flags = bytes[9];
+        if (flags > 3) return error.Storage;
+        const mode = std.mem.readInt(u32, bytes[10..14], .little);
+        if (mode > 0o7777) return error.Storage;
+        const mtime = std.mem.readInt(i64, bytes[14..22], .little);
         return .{
-            .kind = if (bytes[0] == 0) .file else .directory,
-            .size = std.mem.readInt(u64, bytes[1..9], .little),
+            .kind = kind,
+            .size = size,
+            .mode = if (flags & 1 != 0) mode else null,
+            .mtime = if (flags & 2 != 0) mtime else null,
+        };
+    }
+
+    // The kind byte of a list entry or a stat: 0 file, 1 directory, 2 symbolic link.
+    fn kindOf(byte: u8) ?Filesystem.Kind {
+        return switch (byte) {
+            0 => .file,
+            1 => .directory,
+            2 => .link,
+            else => null,
         };
     }
 

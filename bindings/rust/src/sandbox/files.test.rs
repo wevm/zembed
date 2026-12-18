@@ -154,17 +154,18 @@ impl sandbox::files::backend::Backend for Memory {
         if path == "/" {
             return Ok(Stat {
                 kind: Kind::Directory,
-                size: 0,
+                ..Stat::default()
             });
         }
         match self.map().get(path) {
             Some(Some(data)) => Ok(Stat {
                 kind: Kind::File,
                 size: data.len() as u64,
+                ..Stat::default()
             }),
             Some(None) => Ok(Stat {
                 kind: Kind::Directory,
-                size: 0,
+                ..Stat::default()
             }),
             None => Err(Failure::NotFound),
         }
@@ -297,28 +298,30 @@ fn read_only_mounts_keep_edits_in_the_private_tree() -> Result<(), Box<dyn std::
     fs.rm(b"old.ts", false, false).block()?;
     fs.mkdir(b"new", false).block()?;
     fs.rename(b"docs/guide.md", b"new/guide.md").block()?;
-    assert_eq!(
-        fs.rename(b"docs", b"manual").block(),
-        Err(HostError::CrossDevice)
-    );
+    // A directory the backend holds moves by redirect, so none of its files load.
+    fs.rename(b"docs", b"manual").block()?;
     assert_eq!(repo.0.get("/a.ts"), Some(Some(b"A".to_vec())));
     assert_eq!(fs.read_file_utf8(b"a.ts").block()?, "B");
     assert_eq!(
         fs.readdir(b".").block()?,
-        [b"a.ts".to_vec(), b"docs".to_vec(), b"new".to_vec()]
+        [b"a.ts".to_vec(), b"manual".to_vec(), b"new".to_vec()]
     );
     let changes = fs.changes("/repo").block()?;
     assert_eq!(
         changes,
         sandbox::files::Changes {
-            deleted: vec!["/docs/guide.md".into(), "/old.ts".into()],
+            deleted: ["/docs", "/manual/guide.md", "/old.ts"]
+                .map(str::to_owned)
+                .into(),
             directories: vec!["/new".into()],
             files: [
                 ("/a.ts".to_owned(), b"B".to_vec()),
                 ("/new/guide.md".to_owned(), b"G".to_vec()),
             ]
             .into(),
+            moved: [("/manual".to_owned(), "/docs".to_owned())].into(),
             version: Some("c0ffee".into()),
+            ..Default::default()
         }
     );
     assert_eq!(fs.changes("/work").block(), Err(HostError::NotFound));
@@ -335,7 +338,9 @@ fn read_only_mounts_keep_edits_in_the_private_tree() -> Result<(), Box<dyn std::
         sandbox::files::Applied::Committed {
             paths: [
                 "/a.ts",
-                "/docs/guide.md",
+                "/docs",
+                "/manual",
+                "/manual/guide.md",
                 "/new",
                 "/new/guide.md",
                 "/old.ts"
@@ -346,7 +351,7 @@ fn read_only_mounts_keep_edits_in_the_private_tree() -> Result<(), Box<dyn std::
         }
     );
     assert_eq!(
-        copy.fs.readdir(b"/repo/docs").block()?,
+        copy.fs.readdir(b"/repo/manual").block()?,
         Vec::<Vec<u8>>::new()
     );
     assert_eq!(copy.fs.read_file_utf8(b"/repo/new/guide.md").block()?, "G");
@@ -1586,6 +1591,7 @@ fn backend_refusals_keep_their_kind() -> Result<(), sandbox::HostError> {
     let file = Ok(Stat {
         kind: Kind::File,
         size: 3,
+        ..Stat::default()
     });
     // The backend contract names one host error per refusal.
     let kind = |failure| match failure {
@@ -1646,6 +1652,7 @@ fn backend_refusals_keep_their_kind() -> Result<(), sandbox::HostError> {
     let large = Ok(Stat {
         kind: Kind::File,
         size: (16 << 20) + 1,
+        ..Stat::default()
     });
     assert_eq!(
         serve(large, Failure::Storage)?
@@ -1672,11 +1679,12 @@ impl sandbox::files::backend::Backend for StatOnly {
         match path {
             "/" | "/d" => Ok(Stat {
                 kind: Kind::Directory,
-                size: 0,
+                ..Stat::default()
             }),
             "/f" => Ok(Stat {
                 kind: Kind::File,
                 size: 1,
+                ..Stat::default()
             }),
             _ => Err(Failure::NotFound),
         }

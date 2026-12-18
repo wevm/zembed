@@ -10,9 +10,11 @@ import type * as Live from './Live.js'
  * `EAGAIN` before any effect. Throw an error whose `code` is `ENOENT`, `EEXIST`, `ENOTDIR`,
  * `EISDIR`, `ENOTEMPTY`, `EACCES`, `EXDEV` or `EBUSY`, and a guest reads the same code. Throw
  * `EINVAL` for a name the host cannot store, which reports `invalid-path`. Any other throw
- * reports `storage`. A backend stores no metadata: `stat` reports mode `0o100644` or
- * `0o040755`, owner 0 and every time at the sandbox's clock, and `chmod`, `chown`, `utimes`,
- * `symlink` and `link` throw `unsupported`.
+ * reports `storage`. `stat` may report a symbolic link, whose `read` returns its target, and
+ * the entry's `mode` and `mtimeMs`. Missing fields default to mode `0o644` for a file, `0o755`
+ * for a directory and `0o777` for a link, and to the sandbox's clock. A writable backend
+ * keeps no metadata changes, so `chmod`, `chown`, `utimes`, `symlink` and `link` throw
+ * `unsupported`. A read-only backend's overlay keeps modes, times and links itself.
  */
 export type Backend = {
   /** List a directory. Order does not matter. */
@@ -47,7 +49,11 @@ export type Backend = {
   readonly write?: ((path: string, data: Uint8Array) => Answer<void>) | undefined
 }
 
-/** A read-only mount's edits. Paths are absolute below the mount. */
+/**
+ * A read-only mount's edits. Paths are absolute below the mount. Apply them in this order: the
+ * deletions outside every move's target, then the moves, then the other deletions, then
+ * directories, modes, files and links.
+ */
 export type Changes = {
   /** Each path removed from the backend's view, with everything below it. */
   deleted: readonly string[]
@@ -55,6 +61,15 @@ export type Changes = {
   directories: readonly string[]
   /** Each file written, with its bytes. */
   files: Readonly<Record<string, Uint8Array>>
+  /** Each symbolic link made, with its target. */
+  links?: Readonly<Record<string, string>>
+  /**
+   * Each permission change: a written file's bits other than `0o644`, and a directory's that
+   * differ from the backend's, or from `0o755` for a directory made.
+   */
+  modes?: Readonly<Record<string, number>>
+  /** Each directory a rename moved, by its new path, with the backend's path it shows. */
+  moved?: Readonly<Record<string, string>>
   /** The backend's `version` when the edits were read. */
   version?: string
 }
@@ -92,10 +107,17 @@ export type Repository = {
 export type Answer<value> = value | Promise<value>
 
 /** One directory entry of a backend. */
-export type Entry = { name: string; type: 'directory' | 'file' }
+export type Entry = { name: string; type: 'directory' | 'file' | 'symlink' }
 
-/** A backend's description of one path. */
-export type Stat = { size: number; type: 'directory' | 'file' }
+/** A backend's description of one path. A link's size counts its target's bytes. */
+export type Stat = {
+  /** The permission bits, such as `0o755`. */
+  mode?: number | undefined
+  /** The modification time in milliseconds since the Unix epoch. */
+  mtimeMs?: number | undefined
+  size: number
+  type: 'directory' | 'file' | 'symlink'
+}
 
 /** A string encodes as UTF-8. Byte operations preserve arbitrary bytes. */
 export type Bytes = string | Uint8Array

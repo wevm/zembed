@@ -517,6 +517,79 @@ func handoff() async throws {
   write("ops:\(ids)|start:\(start)|apply:\(applied)|main:\(main)|clash:\(clash)|stale:\(stale)")
 }
 
+/// The metadata case's backend: `/sql` at 0o750 with `q.sql` at 0o755 and `deep/c.sql`, and a
+/// link `/latest` to `sql/q.sql`, each stamped at 1,700,000,000,000 ms. It counts reads.
+final class Tree: Backend, @unchecked Sendable {
+  let lock = NSLock()
+  var reads = 0
+  static let files = ["/latest": "sql/q.sql", "/sql/deep/c.sql": "select 2;", "/sql/q.sql": "select 1;"]
+  static let directories: Set<String> = ["/", "/sql", "/sql/deep"]
+
+  static func kind(_ path: String) -> BackendEntry.Kind {
+    directories.contains(path) ? .directory : path == "/latest" ? .symlink : .file
+  }
+
+  static func parent(_ path: String) -> String {
+    guard let slash = path.lastIndex(of: "/"), slash != path.startIndex else { return "/" }
+    return String(path[..<slash])
+  }
+
+  func read(_ path: String) throws -> [UInt8] {
+    lock.withLock { reads += 1 }
+    guard let data = Tree.files[path] else { throw BackendError.notFound }
+    return Array(data.utf8)
+  }
+  func list(_ path: String) throws -> [BackendEntry] {
+    (Tree.directories.subtracting(["/"]).sorted() + Tree.files.keys.sorted())
+      .filter { Tree.parent($0) == path }
+      .map { BackendEntry(name: String($0[$0.index(after: $0.lastIndex(of: "/")!)...]), kind: Tree.kind($0)) }
+  }
+  func stat(_ path: String) throws -> BackendStat {
+    guard Tree.directories.contains(path) || Tree.files[path] != nil else { throw BackendError.notFound }
+    let mode: UInt32? = path == "/sql" ? 0o750 : path == "/sql/q.sql" ? 0o755 : nil
+    return BackendStat(
+      kind: Tree.kind(path), size: UInt64(Tree.files[path]?.utf8.count ?? 0), mode: mode,
+      modified: Date(timeIntervalSince1970: 1_700_000_000))
+  }
+  var isReadOnly: Bool { true }
+  var version: String? { "v1" }
+}
+
+func mountMetadata() async throws {
+  let tree = Tree()
+  let sandbox = try await Sandbox.create(Create(tools: [sh(), fs(mounts: ["/repo": tree])], cwd: "/repo"))
+  let q = try await sandbox.fs.stat("sql/q.sql")
+  let link = try await sandbox.fs.lstat("latest").mode
+  let target = try await sandbox.fs.readlink("latest")
+  let content = try await sandbox.fs.readFile("latest", encoding: "utf8")
+  try await sandbox.fs.chmod("sql/q.sql", mode: 0o600)
+  let chmod = try await sandbox.fs.stat("sql/q.sql").mode
+  tree.lock.withLock { tree.reads = 0 }
+  try await sandbox.fs.rename("sql", to: "queries")
+  let before = tree.lock.withLock { tree.reads }
+  _ = try await sandbox.fs.readFile("queries/deep/c.sql", encoding: "utf8")
+  try await sandbox.fs.writeFile("/work/todo", "ship")
+  try await sandbox.fs.symlink("/work/todo", path: "todo")
+  let todo = try await sandbox.fs.readFile("todo", encoding: "utf8")
+  var exdev = "none"
+  do { try await sandbox.fs.rename("queries", to: "/work/q") } catch HostError.crossDevice { exdev = "cross-device" }
+  let shell = try await sandbox.sh.exec("mv queries/deep queries/inner && ls queries")
+  let edits = try await sandbox.fs.changes("/repo")
+  let octal = { (n: UInt32) in String(n, radix: 8) }
+  let after = tree.lock.withLock { tree.reads }
+  let parts = [
+    "q:\(octal(q.mode)):\(Int64(q.mtimeMs))", "latest:\(octal(link)):\(target):\(content)",
+    "chmod:\(octal(chmod))", "reads:\(before),\(after)", "todo:\(todo)", "exdev:\(exdev)",
+    "sh:\(shell.exitCode):\(shell.stdout.replacingOccurrences(of: "\n", with: "/"))",
+    "files:\(edits.files.keys.sorted().joined(separator: ","))",
+    "deleted:\(edits.deleted.joined(separator: ","))",
+    "links:\(edits.links.keys.sorted().map { "\($0)>\(edits.links[$0]!)" }.joined(separator: ","))",
+    "modes:\(edits.modes.keys.sorted().map { "\($0):\(octal(edits.modes[$0]!))" }.joined(separator: ","))",
+    "moved:\(edits.moved.keys.sorted().map { "\($0)<\(edits.moved[$0]!)" }.joined(separator: ","))",
+  ]
+  write(parts.joined(separator: "|"))
+}
+
 /// A GitHub repository at an async create, against replies written by hand from GitHub's
 /// REST and raw APIs. Every answer lands later, as an HTTP client's would.
 final class Asked: @unchecked Sendable {
@@ -696,6 +769,7 @@ case "--lazy-script": try await lazyScript()
 case "--github": try await githubRepository()
 case "--live": try await liveMount()
 case "--handoff": try await handoff()
+case "--mount-metadata": try await mountMetadata()
 default:
   let sandbox = try await Sandbox.create()
   guard let second = rest.first else { throw ParityError("missing slice") }

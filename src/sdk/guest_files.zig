@@ -273,11 +273,35 @@ pub fn Guest(comptime Files: type) type {
             try send(edits.directories, .{}, out);
             try out.writeAll(",\"deleted\":");
             try send(edits.deleted, .{}, out);
+            try out.writeAll(",\"links\":");
+            try send(edits.links, .{}, out);
+            // One list holds every changed mode: each file's that is not 0o644, merged in path
+            // order with each directory's.
+            try out.writeAll(",\"modes\":[");
+            var dirs = edits.modes;
+            var first = true;
+            for (edits.files) |file| {
+                if (file.mode == 0o644) continue;
+                while (dirs.len != 0 and std.mem.lessThan(u8, dirs[0].path, file.path)) {
+                    try sendMode(dirs[0], &first, out);
+                    dirs = dirs[1..];
+                }
+                try sendMode(.{ .path = file.path, .mode = file.mode }, &first, out);
+            }
+            for (dirs) |entry| try sendMode(entry, &first, out);
+            try out.writeAll("],\"moved\":");
+            try send(edits.moved, .{}, out);
             if (edits.version) |version| {
                 try out.writeAll(",\"version\":");
                 try send(version, .{}, out);
             }
             try out.writeByte('}');
+        }
+
+        fn sendMode(entry: Files.Changes.Mode, first: *bool, out: *Writer) !void {
+            if (!first.*) try out.writeByte(',');
+            first.* = false;
+            try send(entry, .{}, out);
         }
 
         // The Hand's edits and its base cross in the form `changes` writes.
@@ -288,6 +312,9 @@ pub fn Guest(comptime Files: type) type {
                 files: []const File = &.{},
                 directories: []const Bytes = &.{},
                 deleted: []const Bytes = &.{},
+                links: []const Files.Changes.Link = &.{},
+                modes: []const Files.Changes.Mode = &.{},
+                moved: []const Files.Changes.Move = &.{},
             };
             const Apply = struct { path: Bytes, changes: Record, base: Record };
             const r = try parse(Apply, self.scratch, input, .{});
@@ -312,11 +339,31 @@ pub fn Guest(comptime Files: type) type {
                 decoder.decode(data, file.data) catch return error.Unsupported;
                 entry.* = .{ .path = file.path, .data = data };
             }
+            // A mode at a written file's path is the file's, and the rest are directories'.
+            const Order = struct {
+                fn less(_: void, a: Files.Changes.File, b: Files.Changes.File) bool {
+                    return std.mem.lessThan(u8, a.path, b.path);
+                }
+                fn order(key: Bytes, file: Files.Changes.File) std.math.Order {
+                    return std.mem.order(u8, key, file.path);
+                }
+            };
+            std.sort.heap(Files.Changes.File, files, {}, Order.less);
+            var dirs: std.ArrayList(Files.Changes.Mode) = .empty;
+            for (r.modes) |entry| {
+                if (entry.mode > 0o7777) return error.Unsupported;
+                if (std.sort.binarySearch(Files.Changes.File, files, entry.path, Order.order)) |i| {
+                    files[i].mode = entry.mode;
+                } else try dirs.append(self.scratch, entry);
+            }
             return .{
                 .version = r.version,
                 .files = files,
                 .directories = r.directories,
                 .deleted = r.deleted,
+                .links = r.links,
+                .modes = dirs.items,
+                .moved = r.moved,
             };
         }
 

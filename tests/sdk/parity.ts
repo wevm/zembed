@@ -893,6 +893,92 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   process.stdout.write(`Differential (${count}): operation IDs and a Hand's handoff.\n`)
 }
 
+// A read-only backend's modes, times and links show through the overlay, and a renamed base
+// directory loads none of its files, in every SDK. The backend stamps every entry at
+// 1,700,000,000,000 ms, and the expected line is derived by hand.
+{
+  const files = new Map([
+    ['/latest', 'sql/q.sql'],
+    ['/sql/deep/c.sql', 'select 2;'],
+    ['/sql/q.sql', 'select 1;'],
+  ])
+  const directories = new Set(['/', '/sql', '/sql/deep'])
+  const modes = new Map([['/sql', 0o750], ['/sql/q.sql', 0o755]])
+  let reads = 0
+  const missing = () => {
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+  }
+  const type = (path: string) =>
+    directories.has(path) ? 'directory' as const : path === '/latest' ? 'symlink' as const : 'file' as const
+  const backend = {
+    list: (path: string) =>
+      [...directories, ...files.keys()]
+        .filter((key) => key !== '/' && (key.slice(0, key.lastIndexOf('/')) || '/') === path)
+        .map((key) => ({ name: key.slice(key.lastIndexOf('/') + 1), type: type(key) })),
+    read: (path: string) => {
+      reads += 1
+      return new TextEncoder().encode(files.get(path) ?? missing())
+    },
+    stat: (path: string) => {
+      if (!directories.has(path) && !files.has(path)) missing()
+      const size = files.get(path)?.length ?? 0
+      return { mode: modes.get(path), mtimeMs: 1_700_000_000_000, size, type: type(path) }
+    },
+    version: 'v1',
+  }
+  await using box = await Sandbox.create({
+    cwd: '/repo',
+    tools: [sh(), fs({ mounts: { '/repo': backend } })],
+  })
+  const q = await box.fs.stat('sql/q.sql')
+  const latest = [
+    (await box.fs.lstat('latest')).mode.toString(8),
+    await box.fs.readlink('latest'),
+    await box.fs.readFile('latest', 'utf8'),
+  ]
+  await box.fs.chmod('sql/q.sql', 0o600)
+  const chmod = (await box.fs.stat('sql/q.sql')).mode.toString(8)
+  reads = 0
+  await box.fs.rename('sql', 'queries')
+  const before = reads
+  await box.fs.readFile('queries/deep/c.sql', 'utf8')
+  await box.fs.writeFile('/work/todo', 'ship')
+  await box.fs.symlink('/work/todo', 'todo')
+  const todo = await box.fs.readFile('todo', 'utf8')
+  const exdev = await box.fs.rename('queries', '/work/q').then(
+    () => 'none',
+    (error: { code: string }) => error.code,
+  )
+  const shell = await box.sh.exec('mv queries/deep queries/inner && ls queries')
+  const edits = await box.fs.changes('/repo')
+  const entries = (record: Readonly<Record<string, unknown>> = {}, join: string) =>
+    Object.entries(record).map(([key, value]) =>
+      `${key}${join}${typeof value === 'number' ? value.toString(8) : String(value)}`).join(',')
+  const line = [
+    `q:${q.mode.toString(8)}:${q.mtimeMs}`,
+    `latest:${latest.join(':')}`,
+    `chmod:${chmod}`,
+    `reads:${before},${reads}`,
+    `todo:${todo}`,
+    `exdev:${exdev}`,
+    `sh:${shell.exitCode}:${shell.stdout.replaceAll('\n', '/')}`,
+    `files:${Object.keys(edits.files).join(',')}`,
+    `deleted:${edits.deleted.join(',')}`,
+    `links:${entries(edits.links, '>')}`,
+    `modes:${entries(edits.modes, ':')}`,
+    `moved:${entries(edits.moved, '<')}`,
+  ].join('|')
+  assert.equal(
+    line,
+    'q:100755:1700000000000|latest:120777:sql/q.sql:select 1;|chmod:100600|reads:0,1|todo:ship' +
+      '|exdev:cross-device|sh:0:inner/q.sql/|files:/queries/q.sql|deleted:/queries/deep,/sql' +
+      '|links:/todo>/work/todo|modes:/queries/q.sql:600|moved:/queries</sql,/queries/inner</sql/deep',
+  )
+  for (const path of [rust, zig, ...(swift ? [swift] : [])])
+    assert.equal(child.execFileSync(path, ['--mount-metadata'], { encoding: 'utf8', input: '' }), line, path)
+  process.stdout.write(`Differential (${count}): a read-only mount's modes, links and lazy renames.\n`)
+}
+
 // A fresh run takes context and bytes, and its messages reach only the event hook.
 // A guest child takes context from its parent, and its messages reach the same hook in order.
 // A fresh run and a guest child fire timers.

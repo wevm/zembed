@@ -206,19 +206,20 @@ final class Remote: AsyncBackend, @unchecked Sendable {
   try await sandbox.fs.rm("old.ts")
   try await sandbox.fs.mkdir("new")
   try await sandbox.fs.rename("docs/guide.md", to: "new/guide.md")
-  // A directory the backend holds cannot move, as in Linux overlayfs.
-  await #expect(throws: HostError.crossDevice) { try await sandbox.fs.rename("docs", to: "manual") }
+  // A directory the backend holds moves by redirect, so none of its files load.
+  try await sandbox.fs.rename("docs", to: "manual")
   #expect(repo.text("/a.ts") == "A")
   #expect(repo.text("/docs/guide.md") == "G")
   #expect(try await sandbox.fs.readFile("a.ts", encoding: "utf8") == "B")
-  #expect(try await sandbox.fs.readdir(".") == ["a.ts", "docs", "new"])
+  #expect(try await sandbox.fs.readdir(".") == ["a.ts", "manual", "new"])
   await #expect(throws: HostError.notFound) { try await sandbox.fs.readFile("old.ts") }
   let changes = try await sandbox.fs.changes("/repo")
   #expect(
     changes
       == Changes(
-        deleted: ["/docs/guide.md", "/old.ts"], directories: ["/new"],
-        files: ["/a.ts": Array("B".utf8), "/new/guide.md": Array("G".utf8)], version: "c0ffee"))
+        deleted: ["/docs", "/manual/guide.md", "/old.ts"], directories: ["/new"],
+        files: ["/a.ts": Array("B".utf8), "/new/guide.md": Array("G".utf8)], moved: ["/manual": "/docs"],
+        version: "c0ffee"))
   await #expect(throws: HostError.notFound) { try await sandbox.fs.changes("/work") }
 
   // Another sandbox over the same backend reaches the same view by applying the edits.
@@ -226,8 +227,10 @@ final class Remote: AsyncBackend, @unchecked Sendable {
   let base = try await copy.fs.changes("/repo")
   #expect(
     try await copy.fs.apply("/repo", changes, base: base)
-      == .committed(paths: ["/a.ts", "/docs/guide.md", "/new", "/new/guide.md", "/old.ts"], version: "c0ffee"))
-  #expect(try await copy.fs.readdir("/repo/docs") == [])
+      == .committed(
+        paths: ["/a.ts", "/docs", "/manual", "/manual/guide.md", "/new", "/new/guide.md", "/old.ts"],
+        version: "c0ffee"))
+  #expect(try await copy.fs.readdir("/repo/manual") == [])
   #expect(try await copy.fs.readFile("/repo/new/guide.md", encoding: "utf8") == "G")
   // A Hand that changed a file this sandbox changed since the base gets a conflict.
   try await copy.fs.writeFile("/repo/a.ts", "C")

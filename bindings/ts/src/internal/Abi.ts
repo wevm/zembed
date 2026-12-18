@@ -148,6 +148,7 @@ export const bounds = {
   maxRunName: 255,
   maxPythonArgv: 15,
   maxBackendRetries: 64,
+  backendStatBytes: 22,
   maxLiveBytes: 16777216,
   maxLivePath: 4096,
   imageHeapOffset: 32768,
