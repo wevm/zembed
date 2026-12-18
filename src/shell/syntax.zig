@@ -218,6 +218,14 @@ pub fn arithEnd(src: Bytes, i: u32, in_dquote: bool) Error!struct { end: u32, ar
 
 const Scan = struct { end: u32, fell: bool };
 
+/// The bytes `stepIn` treats as more than one step forward outside a command substitution:
+/// quotes, escapes, `$`, and the brackets that open or close a construct.
+const scan_special = blk: {
+    var table: [256]bool = @splat(false);
+    for ("\\\"'`${}[]()") |c| table[c] = true;
+    break :blk table;
+};
+
 fn scan(src: Bytes, start: u32, first: Context, skip: u32) Error!Scan {
     assert(src.len <= max_len);
     var stack: [max_depth]Context = undefined;
@@ -230,6 +238,11 @@ fn scan(src: Bytes, start: u32, first: Context, skip: u32) Error!Scan {
         if (i >= src.len) return error.Syntax;
         assert(i < src.len);
         const top = &stack[depth - 1];
+        // Outside a command substitution, whose words matter, a plain byte only advances.
+        if (top.kind != .paren) {
+            while (i < src.len and !scan_special[src[i]]) i += 1;
+            if (i >= src.len) return error.Syntax;
+        }
         const step = stepIn(src, i, top);
         switch (step) {
             .pop => |n| {
