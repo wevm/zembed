@@ -3455,7 +3455,9 @@ pub const Vm = struct {
 
     fn dispatchExit(vm: *Vm, frame: u32, e: Value) Err!void {
         _ = frame;
-        const code_value = object.exitCode(vm, e);
+        const raw = object.exitCode(vm, e);
+        // A bool is an int, so `sys.exit(False)` exits with status 0.
+        const code_value: Value = if (raw.isBool()) Value.small(@intFromBool(raw == .true)).? else raw;
         if (code_value.isSmall()) {
             vm.roots.frame = 0;
             vm.flush();

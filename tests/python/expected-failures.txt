@@ -1,6 +1,4 @@
 # Failing cases and what differed. Regenerate with -Dpython-update.
-basics/array_int_repr.py	status 1, want 0: ModuleNotFoundError: No module named 'unittest'
-basics/array_limits_intbig.py	status 1, want 0: ModuleNotFoundError: No module named 'unittest'
 basics/async_syntaxerror.py	status 1, want 0: TypeError: 'tuple' object is not an async iterable
 basics/attrtuple2.py	stdout differs at line 1
 basics/builtin_compile.py	stdout differs at line 5
