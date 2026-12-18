@@ -15,6 +15,7 @@ alone does not establish SDK support.
 - [007 · Takeover and receipts](core/007-takeover/README.md) fences earlier owners and settles lost replies from evidence.
 - [008 · Live mounts](core/008-mounts/README.md) fences a live workspace's owners and replays saved effect replies.
 - [009 · Durable handoff](core/009-durability/README.md) names each call with a stable operation ID and applies a Hand's edits whole.
+- [010 · Versioning](core/010-versioning/README.md) records the spec version, format and engine fingerprint in each checkpoint and refuses another release's.
 
 ## JavaScript
 
