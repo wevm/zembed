@@ -898,6 +898,31 @@ fn libraries_match_the_linked_image() -> Result<(), Box<dyn std::error::Error>> 
 }
 
 #[test]
+fn a_runtime_image_nests_within_the_default_memory() -> Result<(), Box<dyn std::error::Error>> {
+    // A runtime image freezes its code and strings too, so a nested Intl realm fits 64 MiB.
+    let mut script = String::from("globalThis.messages = { de: 'Hallo', fr: 'Bonjour' };");
+    if cfg!(feature = "intl") {
+        script.push_str("globalThis.money = new Intl.NumberFormat('de-DE', { currency: 'EUR' });");
+    }
+    let image = zembed::image::build(&zembed::image::BuildOptions {
+        scripts: vec![script],
+        ..Default::default()
+    })?;
+    let owner = Sandbox::with_tool(sandbox::JavaScriptOptions {
+        image: Some(image.into()),
+        ..Default::default()
+    })?;
+    let run = wait(
+        owner
+            .js
+            .exec("text(messages.de); return (await tools.js.exec('2*21')).value"),
+    )?;
+    assert_eq!(run.output, [Output::Text("Hallo".into())]);
+    assert_eq!(run.value, Some(json!(42)));
+    Ok(())
+}
+
+#[test]
 fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::create(sandbox::Create {
         tools: vec![

@@ -9,7 +9,7 @@ Limits bound how much work and memory one run may use. Set them on the sandbox, 
 
 Fuel counts what the interpreter does, not elapsed time. A slow host tool costs no fuel, so use [cancellation](#cancellation) to bound time. A sandbox may raise its fuel up to the ceiling, and a scope can only lower what its sandbox grants.
 
-A nested run draws on its parent's memory. Every realm shares its image's frozen code and strings, so they count once, and a Node realm with Intl fits beside its child.
+A nested run draws on its parent's memory. Every realm shares its image's frozen code and strings, a custom image's included, so they count once, and a Node realm with Intl fits beside its child.
 
 A checkpoint restores only in a sandbox with the grants that saved it, fuel included. To restore a checkpoint saved under the former default, create the sandbox with 10 billion units of fuel.
 

@@ -219,6 +219,12 @@ pub fn buildImage(gpa: std.mem.Allocator, memory_bytes: u64, scripts: []const []
     for (scripts) |script| try js.setup.run(engine, scratch, script, &probe, message, .runtime);
     try js.setup.strip(engine);
     js.gc.collect(engine);
+    // Code and strings move below a frozen boundary, as in the linked image, so a tree
+    // charges each nested cell only for heap above it.
+    const moved = try gpa.alloc(u8, engine.heap.top);
+    defer gpa.free(moved);
+    js.gc.partitionImage(engine, moved);
+    assert(std.mem.readInt(u32, engine.heap.bytes[0..4], .little) != 0);
     const stamp: Stamp = .{
         .engine = fingerprint,
         .magic = stamp_magic,

@@ -2198,6 +2198,19 @@ test "exec: runs nested guests through the guest wire and validates their option
     try expectEqual(0, counter.load());
 }
 
+test "exec: nests guests on a runtime image within the default memory" {
+    // The image's code and strings stay shared, so a nested realm fits the 64 MiB tree on Intl.
+    const messages = "globalThis.messages = { de: 'Hallo', fr: 'Bonjour' };";
+    const money = "globalThis.money = new Intl.NumberFormat('de-DE', { currency: 'EUR' });";
+    const script = if (config.intl) messages ++ money else messages;
+    const image = try sdk.images.build(gpa, .{ .scripts = &.{script} });
+    defer gpa.free(image);
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .image = image })} });
+    defer box.deinit();
+    const value = "text(messages.de + JSON.stringify(await tools.js.exec('2*21')))";
+    try host.expectRun(box.js, value, "Hallo{\"status\":\"ok\",\"output\":[],\"logs\":[],\"stored\":{},\"value\":42}");
+}
+
 const Bridge = struct {
     buffer: [256]u8 = undefined,
 
