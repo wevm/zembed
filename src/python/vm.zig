@@ -1079,12 +1079,9 @@ pub const Vm = struct {
                     if (comptime o >= op_count) unreachable;
                     const op: Op = comptime @fromBackingInt(o);
                     if (comptime !hasQuick(op)) break :sw slow_code;
-                    // An instruction fused with the next runs both only when the fuel covers
-                    // both, so the slice ends where it ends when each runs alone.
-                    const room = if (comptime fuses(op)) fuel > fast_floor + max_fused - 1 else false;
-                    const charged = vm.quick(op, &r, arg, room);
+                    const charged = vm.quick(op, &r, arg);
                     if (charged == 0) break :sw if (comptime dunders(op)) dunder_code else slow_code;
-                    assert(charged <= max_fused);
+                    assert(charged <= max_cost);
                     fuel -= charged;
                     if (comptime threaded) continue :sw fetch(&r, fuel, fast_floor, &arg);
                     break :sw next_code;
@@ -1099,6 +1096,17 @@ pub const Vm = struct {
             if (exit == dunder_code and vm.quickDunderOf(&r, op, @truncate(w >> 32))) {
                 fuel -= costOf(op);
                 continue;
+            }
+            // A slice fused with the next instruction runs here too, which keeps a handler out
+            // of the threaded loop. It runs only when the fuel covers both instructions, so
+            // the slice ends where it ends when each runs alone. A `slow_code` exit leaves
+            // more fuel than `fast_floor`.
+            if (exit == slow_code and op == .build_slice and fuel > fast_floor + fused_slice_cost - 1) {
+                const charged = vm.quickSlice(&r, @truncate(w >> 32));
+                if (charged != 0) {
+                    fuel -= charged;
+                    continue;
+                }
             }
             const frame = vm.roots.frame;
             r.save(vm);
@@ -1196,7 +1204,7 @@ pub const Vm = struct {
     /// Whether `quick` handles some cases of the instruction.
     fn hasQuick(op: Op) bool {
         return switch (op) {
-            .nop, .pop_top, .copy, .swap, .load_const, .load_fast, .store_fast, .load_deref, .store_deref, .jump, .store_attr, .load_attr, .load_name, .store_name, .store_global, .load_global, .pop_jump_if_false, .pop_jump_if_true, .pop_jump_if_none, .pop_jump_if_not_none, .is_op, .binary_op, .inplace_op, .compare_op, .unary_op, .binary_subscr, .store_subscr, .build_slice, .for_iter, .call, .call_method, .return_value, .return_const, .load_method => true,
+            .nop, .pop_top, .copy, .swap, .load_const, .load_fast, .store_fast, .load_deref, .store_deref, .jump, .store_attr, .load_attr, .load_name, .store_name, .store_global, .load_global, .pop_jump_if_false, .pop_jump_if_true, .pop_jump_if_none, .pop_jump_if_not_none, .is_op, .binary_op, .inplace_op, .compare_op, .unary_op, .binary_subscr, .store_subscr, .for_iter, .list_append, .call, .call_method, .return_value, .return_const, .load_method => true,
             else => false,
         };
     }
@@ -1204,14 +1212,13 @@ pub const Vm = struct {
     /// Run one instruction that `hasQuick` names and return the fuel it charges, or return 0
     /// and change nothing, which leaves it to `exec`. A call and a return move the registers
     /// to the other frame.
-    inline fn quick(vm: *Vm, comptime op: Op, r: *Regs, arg: u32, room: bool) u8 {
+    inline fn quick(vm: *Vm, comptime op: Op, r: *Regs, arg: u32) u8 {
         const next = r.pc + code.inst_size;
         const cost: u8 = comptime @intCast(costOf(op));
         switch (op) {
             .call, .call_method => return vm.quickCall(r, arg, op == .call_method, next),
             .return_value => return if (vm.quickReturn(r, r.vals[r.s - 1])) cost else 0,
             .return_const => return if (vm.quickReturn(r, r.consts[arg])) cost else 0,
-            .build_slice => return if (room) vm.quickSlice(r, arg) else 0,
             .load_method => {
                 const charged = @call(hot_call, quickMethod, .{ vm, r });
                 if (charged != 0) r.pc = next;
@@ -1236,6 +1243,7 @@ pub const Vm = struct {
                 r.s += 1;
             },
             .swap => std.mem.swap(Value, &vals[r.s - 1], &vals[r.s - arg]),
+            .list_append => if (!vm.quickAppend(r, arg)) return null,
             .load_const => {
                 vals[r.s] = r.consts[arg];
                 r.s += 1;
@@ -1374,17 +1382,27 @@ pub const Vm = struct {
         return @intCast(at);
     }
 
+    /// A `list_append` whose list has room for the item, run as `coll.listAppend` runs it
+    /// without growing, or false to leave it to `exec`. The compiler emits it only on a list
+    /// that `build_list` made, for a comprehension, a display or call arguments, which lies
+    /// `arg` values below the item.
+    fn quickAppend(vm: *Vm, r: *Regs, arg: u32) bool {
+        assert(r.s >= arg + 2);
+        const lv = vm.cellValues(refOf(r.vals[r.s - 1 - arg]));
+        const items = lv[coll.L.items];
+        if (items == .none) return false;
+        const arr = vm.cellValues(refOf(items));
+        const n: u32 = @intCast(lv[coll.L.len].asSmall());
+        if (n >= arr.len) return false;
+        arr[n] = r.vals[r.s - 1];
+        lv[coll.L.len] = num_fast.makeSmall(n + 1).?;
+        r.s -= 1;
+        return true;
+    }
+
     /// The fuel of a `build_slice` that `quickSlice` runs with the subscript after it: one
     /// unit for the slice, and two for the subscript, as `exec` and `ops` charge them.
     const fused_slice_cost: u8 = 3;
-
-    /// The most fuel a quick instruction and one it fuses with charge together.
-    const max_fused: u64 = @max(max_cost, fused_slice_cost);
-
-    /// Whether `quick` may run the instruction together with the next one.
-    fn fuses(op: Op) bool {
-        return op == .build_slice;
-    }
 
     /// A `build_slice` whose next instruction reads a slice of an exact list or tuple, or
     /// assigns an exact list or tuple to a slice of an exact list, run as both instructions
