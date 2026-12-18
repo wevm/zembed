@@ -1849,9 +1849,24 @@ fn substring(e: *Expander, p: ParamTask) Error!Val {
     return one(e.a, s[charOffset(s, @intCast(off))..charOffset(s, @intCast(end))]);
 }
 
+/// Reports whether arithmetic text expands to itself: it holds no expansion, quote or
+/// escape, so it reaches the evaluator as written.
+pub fn plainArith(text: Bytes) bool {
+    assert(text.len <= max_len);
+    return std.mem.findAny(u8, text, "$`\"'\\") == null;
+}
+
 fn stepArith(e: *Expander, index: u32) Error!void {
     assert(e.tasks.items[index] == .arith);
     const t = &e.tasks.items[index].arith;
+    if (t.phase == 0 and plainArith(t.text)) {
+        const task = t.*;
+        _ = e.tasks.pop();
+        const value = try e.sh.arith(e.a, task.text);
+        const s = try e.a.print("{d}", .{value});
+        assert(e.tasks.items.len == index);
+        return bld(e, task.out).add(e.a, s, expFlag(e, task.dq));
+    }
     if (t.phase == 0) {
         t.phase = 1;
         const tmp = try e.builder();
@@ -2088,7 +2103,8 @@ fn blanks(ifs: Bytes, f: Field, start: u32, mark: u32) u32 {
     return i;
 }
 
-fn quotedOf(a: Allocator, f: Field) Error![]bool {
+/// Whether each byte of `f` came from a quote, which a pattern matches literally.
+pub fn quotedOf(a: Allocator, f: Field) Error![]bool {
     const q = try a.alloc(bool, f.bytes.items.len);
     assert(q.len == f.bytes.items.len);
     for (f.flags.items, q) |flag, *b| b.* = flag & quoted != 0;

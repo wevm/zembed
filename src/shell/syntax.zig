@@ -229,12 +229,8 @@ const scan_special = blk: {
 
 fn scan(src: Bytes, start: u32, first: Context, skip: u32) Error!Scan {
     assert(src.len <= max_len);
-    // Safe builds would fill the 5 KB stack on every call. Every slot is written before
-    // it is read.
-    var stack: [max_depth]Context = init: {
-        @setRuntimeSafety(false);
-        break :init undefined;
-    };
+    // Safe builds fill the 5 KB stack on every call. Every slot is written before it is read.
+    var stack: [max_depth]Context = undefined;
     stack[0] = first;
     var depth: u32 = 1;
     var fell = false;
@@ -276,12 +272,8 @@ fn scan(src: Bytes, start: u32, first: Context, skip: u32) Error!Scan {
 /// `src`, as bash names it in `unexpected EOF while looking for matching`.
 pub fn closerAtEnd(src: Bytes, start: u32, first: Context, skip: u32) u8 {
     assert(src.len <= max_len);
-    // Safe builds would fill the 5 KB stack on every call. Every slot is written before
-    // it is read.
-    var stack: [max_depth]Context = init: {
-        @setRuntimeSafety(false);
-        break :init undefined;
-    };
+    // Safe builds fill the 5 KB stack on every call. Every slot is written before it is read.
+    var stack: [max_depth]Context = undefined;
     stack[0] = first;
     var depth: u32 = 1;
     var i = start + skip;
@@ -500,12 +492,8 @@ fn strandedDoc(src: Bytes, start: u32, end: u32) ?Move {
     assert(end <= src.len);
     // The here-document's operator precedes the substitution's `)`, inside the word.
     if (std.mem.find(u8, src[start..end], "<<") == null) return null;
-    // Safe builds would fill the 5 KB stack on every call. Every slot is written before
-    // it is read.
-    var stack: [max_depth]Context = init: {
-        @setRuntimeSafety(false);
-        break :init undefined;
-    };
+    // Safe builds fill the 5 KB stack on every call. Every slot is written before it is read.
+    var stack: [max_depth]Context = undefined;
     var depth: u32 = 0;
     var i = start;
     while (i < src.len and (depth > 0 or i < end)) {
@@ -1332,11 +1320,9 @@ pub const Parser = struct {
         assert(!p.nested);
         // Only `$(` opens a substitution that `subsOf` reports.
         if (std.mem.find(u8, tok.text, "$(") == null) return;
-        // Safe builds would fill the 1 KB buffer for every word. Slots are read only below `n`.
-        var todo: [max_subs]Bytes = init: {
-            @setRuntimeSafety(false);
-            break :init undefined;
-        };
+        // Safe builds fill the 1 KB buffer, only for a word with a substitution. Slots are read
+        // only below `n`.
+        var todo: [max_subs]Bytes = undefined;
         var n: u32 = subsOf(tok.text, &todo, 0);
         for (0..max_subs) |_| {
             if (n == 0) return;

@@ -1383,11 +1383,8 @@ pub const Shell = struct {
     pub fn resolveRef(sh: *Shell, name: Bytes) Ref {
         assert(sh.frames.items.len <= max_frames);
         var n = name;
-        // Safe builds would fill the buffer on every lookup. Slots are read only up to `k`.
-        var seen: [max_refs]Bytes = init: {
-            @setRuntimeSafety(false);
-            break :init undefined;
-        };
+        // Slots are read only up to `k`.
+        var seen: [max_refs]Bytes = undefined;
         for (0..max_refs) |k| {
             seen[k] = n;
             const v = sh.env.vars.get(n) orelse return .{ .name = n };
@@ -4360,7 +4357,7 @@ pub const Shell = struct {
                 return sh.pop();
             },
             .arith => |text| {
-                const expanded = try expand.string(
+                const expanded = if (expand.plainArith(text)) text else try expand.string(
                     sh,
                     sh.alloc(),
                     x.subs.items,
@@ -4530,7 +4527,13 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const x = sh.execAt(index);
-        const expanded = try expand.string(sh, sh.alloc(), x.subs.items, text, .{ .mode = .arith });
+        const expanded = if (expand.plainArith(text)) text else try expand.string(
+            sh,
+            sh.alloc(),
+            x.subs.items,
+            text,
+            .{ .mode = .arith },
+        );
         sh.arith_label = "((";
         return sh.arith(sh.alloc(), expanded);
     }
@@ -4625,8 +4628,18 @@ pub const Shell = struct {
         var i = x.index;
         while (i < items.len) : (i += 1) {
             for (items[i].patterns) |p| {
-                const pat = try expand.pattern(sh, a, x.subs.items, p.raw);
-                if (!try glob.matches(a, pat, subject, sh.env.options.nocasematch)) continue;
+                const nocase = sh.env.options.nocasematch;
+                const f = try expand.field(sh, a, x.subs.items, p.raw, .{ .mode = .pattern });
+                const quoted = try expand.quotedOf(a, f);
+                const text = f.bytes.items;
+                // A plain pattern matches at once. Others compile to the automaton.
+                const hit = glob.simple(text, quoted, subject, nocase) orelse try glob.matches(
+                    a,
+                    try glob.compileIn(a, text, quoted, expand.globMode(sh)),
+                    subject,
+                    nocase,
+                );
+                if (!hit) continue;
                 const y = sh.execAt(index);
                 y.index = i;
                 y.step = 2;
@@ -4872,7 +4885,7 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(value.len <= std.math.maxInt(u32));
         // A plain `$_` takes the value with the one lookup that clears its export.
-        if (sh.env.vars.get("_")) |v| if (plainScalar(sh, v)) {
+        if (sh.env.vars.getHot(.last)) |v| if (plainScalar(sh, v)) {
             sh.env.vars.setScalar(v, value) catch return;
             v.attrs.exported = false;
             return;
@@ -6616,7 +6629,7 @@ pub const Shell = struct {
         };
         // A trap's own commands leave BASH_COMMAND naming the command that ran the trap.
         if (sh.trap_depth == 0) {
-            const v = sh.env.vars.get("BASH_COMMAND") orelse
+            const v = sh.env.vars.getHot(.command) orelse
                 try sh.env.vars.ensure("BASH_COMMAND");
             try sh.env.vars.setScalar(v, text);
         }

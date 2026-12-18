@@ -637,6 +637,88 @@ pub fn endsOf(
     try r.simulate(p.start, from, out);
 }
 
+/// Matches a pattern of ASCII literals, `*`, `?` and plain bracket sets against `s` without
+/// compiling it, by the star backtracking of a wildcard match. Returns null for any other
+/// pattern, which the automaton then runs: a backslash, an extglob or class form, a quoted
+/// special character, a byte past ASCII on either side, or a bracket set under `nocase`.
+pub fn simple(text: Bytes, quoted: ?[]const bool, s: Bytes, nocase: bool) ?bool {
+    assert(text.len <= max_len);
+    assert(s.len <= max_len);
+    for (text, 0..) |c, k| {
+        if (c >= 0x80 or c == '\\' or c == '(' or c == '|') return null;
+        const q = if (quoted) |qs| qs[k] else false;
+        if (q and std.mem.findScalar(u8, "*?[]-!^", c) != null) return null;
+        if (!q and c == '[' and nocase) return null;
+    }
+    for (s) |c| if (c >= 0x80) return null;
+    const m: u32 = @intCast(text.len);
+    const n: u32 = @intCast(s.len);
+    var p: u32 = 0;
+    var i: u32 = 0;
+    var star: ?u32 = null;
+    var resume_at: u32 = 0;
+    // Each failed step after a star moves its resume point one byte, so the loop ends.
+    const bound = (@as(u64, n) + 1) * (@as(u64, m) + 2);
+    var steps: u64 = 0;
+    while (steps < bound) : (steps += 1) {
+        if (i < n) {
+            if (p < m and text[p] == '*') {
+                star = p;
+                p += 1;
+                resume_at = i;
+                continue;
+            }
+            if (p < m) {
+                const step = simpleStep(text, p, s[i], nocase) orelse return null;
+                if (step.ok) {
+                    p += step.len;
+                    i += 1;
+                    continue;
+                }
+            }
+            const st = star orelse return false;
+            p = st + 1;
+            resume_at += 1;
+            i = resume_at;
+            continue;
+        }
+        while (p < m and text[p] == '*') p += 1;
+        return p == m;
+    }
+    unreachable;
+}
+
+/// Whether the token of `text` at `p` matches byte `c`, and its length. Null when the token
+/// is a bracket set that `simple` leaves to the automaton.
+fn simpleStep(text: Bytes, p: u32, c: u8, nocase: bool) ?struct { ok: bool, len: u32 } {
+    assert(p < text.len);
+    assert(c < 0x80);
+    const t = text[p];
+    if (t == '?') return .{ .ok = true, .len = 1 };
+    if (t != '[') return .{ .ok = sameChar(t, c, nocase), .len = 1 };
+    var k = p + 1;
+    const negate = k < text.len and (text[k] == '!' or text[k] == '^');
+    if (negate) k += 1;
+    if (k >= text.len or text[k] == ']') return null;
+    var hit = false;
+    while (k < text.len and text[k] != ']') {
+        const lo = text[k];
+        if (lo == '[') return null;
+        if (k + 2 < text.len and text[k + 1] == '-' and text[k + 2] != ']') {
+            const hi = text[k + 2];
+            if (hi == '[' or hi < lo) return null;
+            hit = hit or (c >= lo and c <= hi);
+            k += 3;
+        } else {
+            hit = hit or c == lo;
+            k += 1;
+        }
+    }
+    if (k >= text.len) return null;
+    assert(text[k] == ']');
+    return .{ .ok = hit != negate, .len = k + 1 - p };
+}
+
 /// Reports whether the pattern matches all of `s`.
 pub fn matches(arena: Allocator, p: Pattern, s: Bytes, nocase: bool) Error!bool {
     assert(s.len <= max_len);

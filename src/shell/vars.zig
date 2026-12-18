@@ -123,11 +123,29 @@ pub const Store = struct {
     depth: u32 = 0,
     /// The depths that hold assignments before a command rather than a function's locals.
     temps: std.StaticBitSet(max_temp_depth) = .empty,
+    /// The entries of the variables the shell sets on every command. Any change to the map's
+    /// keys can move entries, so it clears them.
+    hot: [hot_names.len]?*Var = @splat(null),
+
+    /// The variables that `hot` caches: `$_` and BASH_COMMAND.
+    pub const Hot = enum(u1) { last, command };
+    const hot_names = [_]Bytes{ "_", "BASH_COMMAND" };
 
     pub fn get(self: *const Store, name: Bytes) ?*Var {
         assert(self.saved.items.len <= max_len);
         assert(name.len <= max_len);
         return self.map.getPtr(name);
+    }
+
+    /// Returns the variable `which` names, as `get` does, from the cache when it holds it.
+    pub fn getHot(self: *Store, which: Hot) ?*Var {
+        const k = @backingInt(which);
+        assert(k < hot_names.len);
+        if (self.hot[k]) |v| return v;
+        const v = self.map.getPtr(hot_names[k]) orelse return null;
+        self.hot[k] = v;
+        assert(self.hot[k] != null);
+        return v;
     }
 
     fn freeValue(self: *Store, value: *Value) void {
@@ -154,6 +172,7 @@ pub const Store = struct {
         assert(name.len <= max_len);
         const entry = try self.map.getOrPut(self.gpa, name);
         if (!entry.found_existing) {
+            self.hot = @splat(null);
             errdefer self.map.removeByPtr(entry.key_ptr);
             entry.key_ptr.* = try self.gpa.dupe(u8, name);
             entry.value_ptr.* = .{ .value = .{ .scalar = &.{} }, .attrs = .{ .unset = true } };
@@ -318,6 +337,7 @@ pub const Store = struct {
     pub fn remove(self: *Store, name: Bytes) void {
         assert(self.saved.items.len <= max_len);
         assert(name.len <= max_len);
+        self.hot = @splat(null);
         const entry = self.map.fetchRemove(name) orelse return;
         var v = entry.value;
         self.freeValue(&v.value);
@@ -418,6 +438,7 @@ pub const Store = struct {
         var at: usize = self.saved.items.len;
         while (at > 0 and self.saved.items[at - 1].depth > home) at -= 1;
         try self.saved.insert(self.gpa, at, .{ .name = key, .previous = null, .depth = home });
+        self.hot = @splat(null);
         const entry = self.map.fetchRemove(name);
         if (entry) |e| self.gpa.free(e.key);
         self.saved.items[at].previous = if (entry) |e| e.value else null;
@@ -458,6 +479,7 @@ pub const Store = struct {
         const key = try self.gpa.dupe(u8, name);
         assert(key.len == name.len);
         errdefer self.gpa.free(key);
+        self.hot = @splat(null);
         const previous: ?Var = if (self.map.fetchRemove(name)) |e| blk: {
             self.gpa.free(e.key);
             break :blk e.value;
@@ -538,6 +560,7 @@ pub const Store = struct {
     pub fn leave(self: *Store) void {
         assert(self.saved.items.len <= max_len);
         assert(self.depth > 0);
+        self.hot = @splat(null);
         while (self.saved.items.len > 0) {
             const s = self.saved.items[self.saved.items.len - 1];
             if (s.depth < self.depth) break;

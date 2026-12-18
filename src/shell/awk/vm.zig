@@ -320,6 +320,19 @@ pub const Vm = struct {
         }
     }
 
+    /// The value of element `subscript` of `arr`, created empty with a kept copy of the key when
+    /// missing. The pointer holds until the next insertion into `arr`.
+    fn elemSlot(vm: *Vm, arr: *Array, subscript: Bytes) Error!*Value {
+        assert(subscript.len <= max_len);
+        assert(arr.count() <= max_len);
+        const g = try arr.getOrPut(vm.keep, subscript);
+        if (!g.found_existing) {
+            g.key_ptr.* = try vm.keep.dupe(u8, subscript);
+            g.value_ptr.* = .{};
+        }
+        return g.value_ptr;
+    }
+
     pub fn store(vm: *Vm, r: Ref, v: Value) Error!void {
         assert(vm.stack.items.len <= 1 << 20);
         assert(vm.frames.items.len <= max_depth);
@@ -555,8 +568,16 @@ pub const Vm = struct {
                 const v = try vm.popNum();
                 const r = vm.pop();
                 if (r != .ref) return vm.fatal("assignment to a non-variable", .{});
+                const op: Op = @fromBackingInt(@intCast(inst.a));
+                // An element updates in place with one lookup. A number needs no copy.
+                if (r.ref == .elem) {
+                    const place = try vm.elemSlot(r.ref.elem.arr, r.ref.elem.key);
+                    const res = Value.num(try vm.arith(op, place.toNum(), v));
+                    place.* = res;
+                    return vm.pushVal(res);
+                }
                 const cur = (try vm.load(r.ref)).toNum();
-                const res = Value.num(try vm.arith(@fromBackingInt(@intCast(inst.a)), cur, v));
+                const res = Value.num(try vm.arith(op, cur, v));
                 try vm.store(r.ref, res);
                 try vm.pushVal(res);
             },
@@ -610,10 +631,16 @@ pub const Vm = struct {
         assert(vm.frames.items.len <= max_depth);
         const r = vm.pop();
         if (r != .ref) return vm.fatal("increment of a non-variable", .{});
-        const cur = (try vm.load(r.ref)).toNum();
         const d: f64 = if (op == .pre_incr or op == .post_incr) 1 else -1;
-        try vm.store(r.ref, Value.num(cur + d));
         const post = op == .post_incr or op == .post_decr;
+        if (r.ref == .elem) {
+            const place = try vm.elemSlot(r.ref.elem.arr, r.ref.elem.key);
+            const old = place.toNum();
+            place.* = Value.num(old + d);
+            return vm.pushVal(Value.num(if (post) old else old + d));
+        }
+        const cur = (try vm.load(r.ref)).toNum();
+        try vm.store(r.ref, Value.num(cur + d));
         try vm.pushVal(Value.num(if (post) cur else cur + d));
     }
 
