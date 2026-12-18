@@ -211,6 +211,13 @@ def getpid():
     return 1
 
 
+def uname():
+    """Return an object identifying the current operating system."""
+    # The sandbox's fixed identity lives in `posix`, which only this call loads.
+    import posix
+    return posix.uname()
+
+
 def cpu_count():
     return 1
 

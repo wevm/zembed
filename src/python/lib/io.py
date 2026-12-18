@@ -293,6 +293,8 @@ BytesIO.__module__ = "_io"
 
 class BufferedWriter(BufferedIOBase):
     def __init__(self, raw, buffer_size=DEFAULT_BUFFER_SIZE):
+        if not raw.writable():
+            raise UnsupportedOperation("File or stream is not writable.")
         if buffer_size <= 0:
             raise ValueError("buffer size must be strictly positive")
         self.raw = raw
@@ -303,11 +305,21 @@ class BufferedWriter(BufferedIOBase):
         return True
 
     def write(self, b):
+        # As `_bufferedwriter_write` does: data that fits joins the buffer, else the buffer
+        # flushes, the raw stream takes what exceeds the buffer size and the rest is kept.
         self._check_closed()
         data = bytes(b)
-        self._pending += data
-        if len(self._pending) > self.buffer_size:
-            self.flush()
+        if len(self._pending) + len(data) <= self.buffer_size:
+            self._pending += data
+            return len(data)
+        self.flush()
+        written = 0
+        while len(data) - written > self.buffer_size:
+            n = self.raw.write(data[written:])
+            if n is None:
+                raise BlockingIOError(11, "write could not complete without blocking", written)
+            written += n
+        self._pending += data[written:]
         return len(data)
 
     def flush(self):

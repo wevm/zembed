@@ -1772,6 +1772,11 @@ def _bytes_items(x):
         n = _index(x)
         if n < 0:
             raise ValueError("negative count")
+        if n > 0x7FFFFFFFFFFFFFFF:
+            raise OverflowError("cannot fit 'int' into an index-sized integer")
+        if n > 0xFFFFFFFF:
+            # A bytes object holds at most 2**32 - 1 bytes, which the native count takes.
+            raise MemoryError()
         return bytes(n)
     if _lookup(t, "__iter__", _MISSING) is _MISSING and _lookup(t, "__getitem__", _MISSING) is _MISSING:
         raise TypeError("cannot convert '%s' object to bytes" % t.__name__)
@@ -4099,6 +4104,9 @@ class _BinaryOut:
     def flush(self):
         pass
 
+    def fileno(self):
+        return self._fd
+
 
 _method_type = type(_TextIO(1, "").write)
 sys.stdin = _TextIO(0, "<stdin>")
@@ -4535,6 +4543,16 @@ class _File:
             r = self._data[self._pos:self._pos + size]
         self._pos += len(r)
         return r
+
+    def readinto(self, b):
+        self._check_read()
+        if not self._binary:
+            raise _io_unsupported("readinto")
+        m = memoryview(b).cast("B")
+        r = self._data[self._pos:self._pos + len(m)]
+        m[:len(r)] = r
+        self._pos += len(r)
+        return len(r)
 
     def readline(self, size=-1):
         self._check_read()
