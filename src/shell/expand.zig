@@ -2433,8 +2433,12 @@ fn wordsFields(
     assert(words.len <= max_len);
     var e: Expander = .{ .sh = sh, .a = a, .subs = subs };
     var o: std.ArrayList(Bytes) = .empty;
-    for (words) |w| {
-        const list = if (sh.env.options.braceexpand) try braces(a, w.raw) else &[_]Bytes{w.raw};
+    try o.ensureTotalCapacity(a, words.len);
+    for (words) |*w| {
+        // A word without a brace expands to itself, so it skips the brace lists.
+        const brace = std.mem.findScalar(u8, w.raw, '{') != null;
+        const expands = sh.env.options.braceexpand and brace;
+        const list = if (expands) try braces(a, w.raw) else (&w.raw)[0..1];
         for (list) |raw| try wordFields(&e, raw, &o, arg);
     }
     return o.items;
