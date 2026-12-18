@@ -771,8 +771,9 @@ pub const Options = struct {
     /// No tool or timer runs during the replay. A waiting first stop reports the values the
     /// cell holds as store events, as a restore does, and no other events.
     answers: []const Cell.Answered = &.{},
-    /// Names the run and starts each operation ID of its calls. Pass the same ID to a replay
-    /// with `answers`. A checkpoint keeps it. Null takes 16 random hex digits.
+    /// Names the run and starts each operation ID of its calls. A replay with `answers` takes
+    /// the recorded run's ID, and returns `error.Diverged` without one. A checkpoint keeps it.
+    /// An ID that holds `/` returns `error.Unsupported`. Null takes 16 random hex digits.
     id: ?[]const u8 = null,
 };
 
@@ -1988,6 +1989,8 @@ pub const Cell = struct {
         if (!has_scripts) return error.Unsupported;
         try runtime.check();
         if (options.answers.len != 0 and options.deterministic == null) return error.Limit;
+        // A replay must issue the recorded run's operation IDs, so it repeats the run's `id`.
+        if (options.answers.len != 0 and options.id == null) return error.Diverged;
         const gpa = runtime.allocator;
         var cell: Cell = .{ .runtime = runtime, .scratch = .init(gpa), .manual = true };
         errdefer cell.deinit();
@@ -2488,7 +2491,7 @@ pub const Cell = struct {
         assert(cell.run_id.len == 0);
         const gpa = cell.runtime.allocator;
         if (id) |text| {
-            if (!journal.valid(text)) return error.Unsupported;
+            if (!validRun(text)) return error.Unsupported;
             cell.run_id = try gpa.dupe(u8, text);
             return;
         }
@@ -2496,6 +2499,20 @@ pub const Cell = struct {
         cell.runtime.shared.io.random(&seed);
         cell.run_id = try gpa.dupe(u8, &std.fmt.bytesToHex(seed, .lower));
         assert(cell.run_id.len == 16);
+    }
+
+    // A caller's run ID holds no `/`, which separates the call numbers of an operation ID.
+    // Otherwise run `turn/2` and the second call of run `turn` would issue the same IDs.
+    fn validRun(id: []const u8) bool {
+        return journal.valid(id) and std.mem.findScalar(u8, id, '/') == null;
+    }
+
+    // A run an action starts takes the action's operation ID and a number, which may hold `/`.
+    fn nameNested(cell: *Cell, id: []const u8) Error!void {
+        assert(cell.run_id.len == 0);
+        assert(id.len != 0);
+        if (!journal.valid(id)) return error.Unsupported;
+        cell.run_id = try cell.runtime.allocator.dupe(u8, id);
     }
 
     pub const NextError = Error || Io.Cancelable || error{Unanswered};
@@ -5763,6 +5780,8 @@ pub const Sandbox = struct {
         pub fn spawn(self: *const JavaScript, source: []const u8, options: Options) Error!Cell {
             try self.session.runtime.owner(null);
             if (options.answers.len != 0 and options.deterministic == null) return error.Limit;
+            // A replay must issue the recorded run's operation IDs, so it repeats the run's `id`.
+            if (options.answers.len != 0 and options.id == null) return error.Diverged;
             // A sync answer's value reaches the guest as is, so it must be JSON.
             for (options.answers) |answer| if (answer.sync) {
                 if (!try std.json.validate(self.session.runtime.allocator, answer.value)) return error.InvalidJson;
@@ -5846,7 +5865,7 @@ pub const Sandbox = struct {
             };
             // Only the owner's views name a run. Only a store journals the run's fetch hops.
             if (options.id) |name| {
-                if (child.meter != null or !journal.valid(name)) return error.Unsupported;
+                if (child.meter != null or !Cell.validRun(name)) return error.Unsupported;
                 if (shared.stored != null) steps.job.meter.run = name;
             }
             if (child.meter != null) {
@@ -5876,7 +5895,8 @@ pub const Sandbox = struct {
             steps.cell = &steps.owned;
             // A run that an action starts extends the action's operation ID.
             const origin = self.link.branch().policy.?.operation;
-            try steps.owned.nameRun(options.id orelse try origin.next(shared, steps.scratch.allocator()));
+            const nested = if (options.id == null) try origin.next(shared, steps.scratch.allocator()) else null;
+            if (nested) |name| try steps.owned.nameNested(name) else try steps.owned.nameRun(options.id);
             try steps.attach();
             return steps;
         }

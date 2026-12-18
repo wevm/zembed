@@ -540,7 +540,7 @@ describe('manual scripts', () => {
     const source = `false && skip; echo once >> log; export CITY=Lisbon
       printf box | freight quote 2>&1 | tail -1; cat log`
     await using box = await Sandbox.create({ tools: [sh()] })
-    const order = box.sh.spawn(source, { deterministic })
+    const order = box.sh.spawn(source, { deterministic, id: 'order-1' })
     const wait = await order.next()
     expect(wait?.pending).toMatchObject([
       {
@@ -561,14 +561,14 @@ describe('manual scripts', () => {
     resumed.close()
 
     await using next = await Sandbox.create({ tools: [sh()] })
-    const replay = next.sh.spawn(source, { answers, deterministic })
+    const replay = next.sh.spawn(source, { answers, deterministic, id: 'order-1' })
     expect(await replay.next()).toBeUndefined()
     expect(replay.result?.value).toStrictEqual(resumed.result?.value)
     replay.close()
     expect((await next.sh.exec('test -f log')).exitCode).toBe(1)
-    expect(() => next.sh.spawn(source.replace('quote', 'buy'), { answers, deterministic })).toThrow(
-      expect.objectContaining({ code: 'diverged' }),
-    )
+    expect(() =>
+      next.sh.spawn(source.replace('quote', 'buy'), { answers, deterministic, id: 'order-1' }),
+    ).toThrow(expect.objectContaining({ code: 'diverged' }))
     expect((await next.sh.exec('freight quote')).exitCode).toBe(127)
   })
 
@@ -964,10 +964,10 @@ text(JSON.stringify([...before, Date.now(), performance.now(), bytes, Math.rando
     expect(again.takeAnswers()).toStrictEqual(answers)
     again.close()
     expect(() =>
-      sandbox.js.spawn(source.replace("'B'", "'X'"), { answers, deterministic }),
+      sandbox.js.spawn(source.replace("'B'", "'X'"), { answers, deterministic, id: 'turn-5' }),
     ).toThrow(expect.objectContaining({ code: 'diverged' }))
     expect(() =>
-      sandbox.js.spawn(source, { answers: answers.slice(0, -1), deterministic }),
+      sandbox.js.spawn(source, { answers: answers.slice(0, -1), deterministic, id: 'turn-5' }),
     ).toThrow(expect.objectContaining({ code: 'diverged' }))
     expect(await sandbox.fs.readFile('log', 'utf8')).toBe('ABC')
   })
@@ -1009,9 +1009,9 @@ text(JSON.stringify([...before, Date.now(), performance.now(), bytes, Math.rando
       { call: { id: 1, name: 'js.exec' }, value: { value: 'passed' } },
       { call: { name: 'script.start' }, sync: true },
     ])
-    expect(() => next.js.spawn(source, { answers: prefix.slice(0, 1), deterministic })).toThrow(
-      expect.objectContaining({ code: 'diverged' }),
-    )
+    expect(() =>
+      next.js.spawn(source, { answers: prefix.slice(0, 1), deterministic, id: 'turn-6' }),
+    ).toThrow(expect.objectContaining({ code: 'diverged' }))
     // A replay under the run's name issues the same operation IDs as the restored checkpoint.
     using atShell = next.js.spawn(source, { answers: prefix, deterministic, id: 'turn-6' })
     expect((await atShell.next())?.pending).toStrictEqual([shell])
@@ -1121,11 +1121,15 @@ text(JSON.stringify([k, r, a, e, f, b, Date.now(), end, tools.music.track('hat')
     const unasked = [stored[0]!, stored[0]!, ...stored.slice(1)]
     const late = [...stored.slice(0, 3), ...stored.slice(4)]
     for (const list of [changed, moved, extra, snare, missing, unasked, late])
-      expect(() => sandbox.js.spawn(source, { answers: list, deterministic })).toThrow(
-        expect.objectContaining({ code: 'diverged' }),
-      )
+      expect(() =>
+        sandbox.js.spawn(source, { answers: list, deterministic, id: 'turn-7' }),
+      ).toThrow(expect.objectContaining({ code: 'diverged' }))
     expect(() => sandbox.js.spawn(source, { answers: stored })).toThrow(
       expect.objectContaining({ code: 'invalid-limit' }),
+    )
+    // Without the run's ID, a replay would issue fresh operation IDs for calls a Hand has seen.
+    expect(() => sandbox.js.spawn(source, { answers: stored, deterministic })).toThrow(
+      expect.objectContaining({ code: 'diverged' }),
     )
     expect(tracks).toStrictEqual(['kick', '', 'hat', 'hat'])
     // A cell without a seed records nothing.
@@ -1188,9 +1192,9 @@ text(JSON.stringify([t, Date.now(), p, a]))`
     const more = [clocked([run[0]!, run[1]!, [1002, 3]])]
     const empty = [clocked([[1000, 0]])]
     for (const list of [[ask], fewer, more, empty])
-      expect(() => sandbox.js.spawn(source, { answers: list, deterministic })).toThrow(
-        expect.objectContaining({ code: 'diverged' }),
-      )
+      expect(() =>
+        sandbox.js.spawn(source, { answers: list, deterministic, id: 'turn-8' }),
+      ).toThrow(expect.objectContaining({ code: 'diverged' }))
 
     // On the host's real clock, a busy wait ends and adds about one reading per millisecond.
     await using real = await Sandbox.create({ tools: [javascript()] })
@@ -1240,12 +1244,12 @@ await Promise.all([tools.x(1), tools.y(2)])`,
       },
     ] as const
     for (const { held, last, pending, source } of cases) {
-      const cell = sandbox.js.spawn(source, { deterministic })
+      const cell = sandbox.js.spawn(source, { deterministic, id: 'turn-9' })
       if (last === 'tool') cell.resolve({ id: 1, value: 7 })
       const answers = cell.takeAnswers()
       cell.close()
       expect(answers.at(-1)?.call.type).toBe(last)
-      const again = sandbox.js.spawn(source, { answers, deterministic })
+      const again = sandbox.js.spawn(source, { answers, deterministic, id: 'turn-9' })
       // Only stores, so the output and calls the first run reported come once.
       expect(again.state.status).toBe('waiting')
       expect(again.state.pending).toHaveLength(pending)

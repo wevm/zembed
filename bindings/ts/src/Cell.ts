@@ -478,8 +478,9 @@ export declare namespace spawn {
      */
     deterministic?: { seed: number | bigint; startedAt: number }
     /**
-     * Name the run. Every operation ID of its calls starts with it. Pass the same ID to a replay
-     * with `answers`. A checkpoint keeps it. Defaults to 16 random hex digits.
+     * Name the run. Every operation ID of its calls starts with it. A replay with `answers`
+     * takes the recorded run's ID and throws `diverged` without one. An ID with `/` throws
+     * `unsupported`. A checkpoint keeps it. Defaults to 16 random hex digits.
      */
     id?: string
     /**

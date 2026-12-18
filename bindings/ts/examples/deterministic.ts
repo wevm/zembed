@@ -10,14 +10,14 @@ const source = `
   await tools.publish(\`\${version} \${id} \${new Date().toISOString()}\`)`
 const deterministic = { seed: 7, startedAt: Date.UTC(2026, 11, 15) }
 
-const first = sandbox.js.spawn(source, { deterministic })
+const first = sandbox.js.spawn(source, { deterministic, id: 'release-1' })
 const { pending } = first.resolve({ id: 1, value: '1.4.0' })
 const note = pending.find((call) => call.type === 'tool')?.input
 const answers = first.takeAnswers()
 first.close()
 
 // The replay reads the recorded clock, so it publishes the same note.
-const again = sandbox.js.spawn(source, { answers, deterministic })
+const again = sandbox.js.spawn(source, { answers, deterministic, id: 'release-1' })
 try {
   console.log(String(note).slice(0, 12)) // 1.4.0 tj1ffa
   const replayed = again.state.pending.find((call) => call.type === 'tool')

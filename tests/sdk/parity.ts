@@ -374,13 +374,13 @@ let e = ''
 try { await tools.b('x') } catch (error) { e = error.message }
 text(JSON.stringify([r, a, e, Date.now(), await tools.c()]))`
   const deterministic = { seed: 9, startedAt: 1000 }
-  const cell = os.js.spawn(source, { deterministic, typescript: false })
+  const cell = os.js.spawn(source, { deterministic, id: 'replay-1', typescript: false })
   cell.resolve({ id: 1, now: 2000, value: 5 })
   cell.reject({ id: 2, message: 'no' })
   const answers = cell.takeAnswers()
   const end = describe(cell.resolve({ id: 3, value: 42 }))
   cell.close()
-  const again = os.js.spawn(source, { answers, deterministic, typescript: false })
+  const again = os.js.spawn(source, { answers, deterministic, id: 'replay-1', typescript: false })
   const line = describe(again.state) + describe(again.resolve({ id: 3, value: 42 }))
   again.close()
   assert.equal(line, `waiting[3,]${end}`)

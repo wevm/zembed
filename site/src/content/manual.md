@@ -504,13 +504,20 @@ const source = `
   await tools.publish(\`\${version} \${id} \${new Date().toISOString()}\`)`
 const deterministic = { seed: 7, startedAt: Date.UTC(2026, 11, 15) } // [!code highlight]
 
-const first = sandbox.js.spawn(source, { deterministic })
+const first = sandbox.js.spawn(source, {
+  deterministic,
+  id: 'release-1',
+})
 const { pending } = first.resolve({ id: 1, value: '1.4.0' })
 const note = pending.find((call) => call.type === 'tool')?.input
 const answers = first.takeAnswers()
 first.close()
 
-const again = sandbox.js.spawn(source, { answers, deterministic })
+const again = sandbox.js.spawn(source, {
+  answers,
+  deterministic,
+  id: 'release-1',
+})
 console.log(String(note).slice(0, 12)) // 1.4.0 tj1ffa
 const replayed = again.state.pending.find(
   (call) => call.type === 'tool',
@@ -523,23 +530,25 @@ console.log(replayed?.input === note) // true
 // [!code highlight:1]
 const seeded: sdk.Deterministic = .{ .seed = 7, .started_at = 1797292800000 };
 
-var first = try sandbox.js.spawn(source, .{ .deterministic = seeded });
+var first = try sandbox.js.spawn(source, .{ .deterministic = seeded, .id = "release-1" });
 defer first.deinit();
 try first.resolve(.{ .id = 1, .value = "\"1.4.0\"" });
 const note = first.state().pending[0].input;
 var answers = first.takeAnswers();
 defer answers.deinit();
 
-var again = try sandbox.js.spawn(source, .{ .deterministic = seeded, .answers = answers.items });
+var again = try sandbox.js.spawn(source, .{ .deterministic = seeded, .answers = answers.items, .id = "release-1" });
 defer again.deinit();
 // again.state().pending[0].input equals note: "1.4.0 tj1ffa ..."
 ```
 
 ```rust
 // Replay a seeded cell and publish the same note.
-// [!code highlight:3]
+// [!code highlight:5]
 let seeded = || {
-    SpawnOptions::default().deterministic(7, 1_797_292_800_000.0)
+    SpawnOptions::default()
+        .deterministic(7, 1_797_292_800_000.0)
+        .id("release-1")
 };
 
 let mut first = sandbox.js.spawn_with(SOURCE, seeded())?;
@@ -558,21 +567,25 @@ assert_eq!(waiting(&again.state().pending)?, note);
 let seeded = Deterministic(seed: 7, startedAt: 1_797_292_800_000) // [!code highlight]
 
 let first = try sandbox.js.spawn(
-  source, SpawnOptions(deterministic: seeded))
+  source, SpawnOptions(deterministic: seeded, id: "release-1"))
 let note = try first.resolve(1, "1.4.0").pending.first
 let answers = try first.takeAnswers()
 
 let again = try sandbox.js.spawn(
-  source, SpawnOptions(deterministic: seeded, answers: answers))
+  source,
+  SpawnOptions(
+    deterministic: seeded, answers: answers, id: "release-1"))
 precondition(again.state.pending.first == note)
 // 1.4.0 tj1ffa ...
 ```
 
 Each program checks that the replay publishes the same note and prints `1.4.0 tj1ffa`. A different seed draws a different id. The [TypeScript](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/deterministic.ts), [Zig](https://github.com/wevm/zembed/blob/main/examples/deterministic.zig), [Rust](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/deterministic.rs) and [Swift](https://github.com/wevm/zembed/blob/main/bindings/swift/Examples/Deterministic/main.swift) examples run it.
 
-**Rebuild a deterministic cell from its answers.** `cell.takeAnswers()` returns each call the cell settled since the last take, with its value or message and `now`. The loop's answers to supplied tools count too. Store them as JSON, and pass them to `spawn` with the same source and seed as `answers`. The new cell settles them in order and stops where the first run waited. As after a restore, that stop reports the values the cell holds as store events and no other events. Zig takes them as `.answers` from `Cell.takeAnswers`, Rust as `SpawnOptions::answers` and Swift as `SpawnOptions(answers:)`.
+**Rebuild a deterministic cell from its answers.** `cell.takeAnswers()` returns each call the cell settled since the last take, with its value or message and `now`. The loop's answers to supplied tools count too. Store them as JSON, and pass them to `spawn` as `answers` with the same source, seed and `id`. The new cell settles them in order and stops where the first run waited. As after a restore, that stop reports the values the cell holds as store events and no other events. Zig takes them as `.answers` from `Cell.takeAnswers`, Rust as `SpawnOptions::answers` and Swift as `SpawnOptions(answers:)`.
 
-A replay checks each call the run makes against the stored answer. A different name or input, a missing call, or a run that ends first fails with `diverged`, `error.Diverged` or `Error::Diverged`. No tool or timer runs during the replay. Answers without `deterministic` fail with `invalid-limit`.
+A replay checks each call the run makes against the stored answer. A different name or input, a missing call, or a run that ends first fails with `diverged`, `error.Diverged` or `Error::Diverged`. No tool or timer runs during the replay. Answers without `deterministic` fail with `invalid-limit`. Answers without `id` fail with `diverged`, since the replay must issue the first run's operation IDs.
+
+**Replay a tape recorded without an `id`.** That run took 16 random hex digits. A journaled operation ID starts with them, up to its first `/`, so pass that text as `id`. A tape older than operation IDs has no such record, and no Hand holds a receipt under its ID. Store a new `id` with the tape and pass it to every replay.
 
 A [sync tool](#custom-tools) call records an answer with `sync: true`, in order with the others. Its call has id 0 and the name `tool.action`, and a failure records the message `Tool failed`. A replay returns the stored reply without running the tool.
 
@@ -605,7 +618,10 @@ const source = `
   text(ok ? \`ship \${version} \${id}\` : 'hold')`
 const deterministic = { seed: 7, startedAt: Date.UTC(2026, 11, 15) }
 
-const first = sandbox.js.spawn(source, { deterministic })
+const first = sandbox.js.spawn(source, {
+  deterministic,
+  id: 'release-1',
+})
 first.resolve({ id: 1, value: '1.4.0' })
 const stored = JSON.stringify(first.takeAnswers()) // [!code highlight]
 first.close()
@@ -613,6 +629,7 @@ first.close()
 const cell = sandbox.js.spawn(source, {
   answers: JSON.parse(stored), // [!code highlight]
   deterministic,
+  id: 'release-1',
 })
 console.log(cell.resolve({ id: 2, value: true }).events)
 // [{ text: 'ship 1.4.0 tj1ffa', type: 'text' }]
@@ -620,13 +637,13 @@ console.log(cell.resolve({ id: 2, value: true }).events)
 
 ```zig
 // Replay stored answers in a new cell.
-var first = try sandbox.js.spawn(source, .{ .deterministic = seeded });
+var first = try sandbox.js.spawn(source, .{ .deterministic = seeded, .id = "release-1" });
 try first.resolve(.{ .id = 1, .value = "\"1.4.0\"" });
 var answers = first.takeAnswers(); // [!code highlight]
 defer answers.deinit();
 first.deinit();
 
-var cell = try sandbox.js.spawn(source, .{ .deterministic = seeded, .answers = answers.items }); // [!code highlight]
+var cell = try sandbox.js.spawn(source, .{ .deterministic = seeded, .answers = answers.items, .id = "release-1" }); // [!code highlight]
 defer cell.deinit();
 try cell.resolve(.{ .id = cell.state().pending[0].id, .value = "true" });
 // ship 1.4.0 tj1ffa
@@ -649,15 +666,17 @@ let state = cell.resolve(2, true)?;
 ```swift
 // Replay stored answers in a new cell.
 let first = try sandbox.js.spawn(
-  source, SpawnOptions(deterministic: seeded))
+  source, SpawnOptions(deterministic: seeded, id: "release-1"))
 try first.resolve(1, "1.4.0")
 let stored = try Json.array(first.takeAnswers().map(\.json)).text // [!code highlight]
 
 let answers = try (Json(parsing: stored)?.array ?? [])
   .map(Answer.init(json:))
-// [!code highlight:2]
+// [!code highlight:4]
 let cell = try sandbox.js.spawn(
-  source, SpawnOptions(deterministic: seeded, answers: answers))
+  source,
+  SpawnOptions(
+    deterministic: seeded, answers: answers, id: "release-1"))
 let state = try cell.resolve(2, true)
 precondition(state.events == [.output(.text("ship 1.4.0 tj1ffa"))])
 ```

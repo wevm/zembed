@@ -178,8 +178,10 @@ pub struct SpawnOptions<'a> {
     /// [`Error::Diverged`]. No tool or timer runs during the replay. A waiting first stop
     /// reports the values the cell holds as store events, as a restore does, and no other events.
     pub answers: Vec<Answer>,
-    /// Names the run. Every operation ID of its calls starts with it. Pass the same ID to a
-    /// replay with `answers`. A checkpoint keeps it. `None` takes 16 random hex digits.
+    /// Names the run. Every operation ID of its calls starts with it. A replay with `answers`
+    /// takes the recorded run's ID and fails with [`Error::Diverged`] without one. An ID with
+    /// `/` fails with [`Error::Unsupported`]. A checkpoint keeps it. `None` takes 16 random hex
+    /// digits.
     pub id: Option<String>,
 }
 

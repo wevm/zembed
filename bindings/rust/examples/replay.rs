@@ -9,7 +9,9 @@ const ok = await tools.approve(version)
 text(ok ? `ship ${version} ${id}` : 'hold')";
 
 fn seeded() -> SpawnOptions<'static> {
-    SpawnOptions::default().deterministic(7, 1_797_292_800_000.0)
+    SpawnOptions::default()
+        .deterministic(7, 1_797_292_800_000.0)
+        .id("release-1")
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -21,7 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stored = serde_json::to_string(&first.take_answers())?;
     drop(first);
 
-    // The next process replays them and waits on `approve` again.
+    // The next process replays them under the run's id and waits on `approve` again.
     let answers: Vec<Answer> = serde_json::from_str(&stored)?;
     let mut cell = sandbox.js.spawn_with(SOURCE, seeded().answers(answers))?;
     let [Call::Tool { id, tool, .. }] = cell.state().pending.as_slice() else {

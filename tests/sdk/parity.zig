@@ -159,6 +159,7 @@ fn replay(init: std.process.Init, box: sdk.Sandbox, source: []const u8, input: [
     var cell = try box.js.spawn(source, .{
         .answers = answers,
         .deterministic = try seeded(init.environ_map.get("ZEMBED_DETERMINISTIC")),
+        .id = "replay-1",
     });
     defer cell.deinit();
     var buffer: [4096]u8 = undefined;

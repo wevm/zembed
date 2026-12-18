@@ -341,7 +341,11 @@ while (Date.now() - t < 2) {}
 const p = performance.now()
 const a = await tools.ask('x')
 text(JSON.stringify([t, Date.now(), p, a]))";
-    let seeded = || SpawnOptions::default().deterministic(3, 1000.0);
+    let seeded = || {
+        SpawnOptions::default()
+            .deterministic(3, 1000.0)
+            .id("turn-3")
+    };
     let run = json!([[1000, 1], [1001, 2], [1002, 2]]);
     // A frozen clock would spin the loop until these checks run out.
     let limits = Limits {
@@ -805,7 +809,11 @@ let e = ''
 try { await tools.ask('x') } catch (error) { e = error.message }
 const b = await tools.ask({ n: a })
 text(JSON.stringify([r, a, e, b, Date.now(), await tools.ask('end')]))";
-    let seeded = || SpawnOptions::default().deterministic(7, 1000.0);
+    let seeded = || {
+        SpawnOptions::default()
+            .deterministic(7, 1000.0)
+            .id("turn-7")
+    };
     let mut cell = sandbox.js.spawn_with(source, seeded())?;
     let mut answers = vec![];
     let mut pass = 0;
@@ -901,6 +909,14 @@ text(JSON.stringify([r, a, e, b, Date.now(), await tools.ask('end')]))";
         let spawned = sandbox.js.spawn_with(source, seeded().answers(bad));
         assert_eq!(spawned.err(), Some(Error::Diverged));
     }
+    // Without the run's ID, a replay would issue fresh operation IDs for calls a Hand has seen.
+    let unnamed = sandbox.js.spawn_with(
+        source,
+        SpawnOptions::default()
+            .deterministic(7, 1000.0)
+            .answers(stored.clone()),
+    );
+    assert_eq!(unnamed.err(), Some(Error::Diverged));
     let unseeded = sandbox
         .js
         .spawn_with(source, SpawnOptions::default().answers(stored));

@@ -2053,13 +2053,14 @@ test "manual scripts: pipe, substitution, conditional and append across a checkp
     , result.value.?);
     var answers = resumed.takeAnswers();
     defer answers.deinit();
-    var replay = try box.sh.spawn(source, .{ .deterministic = seed, .answers = answers.items });
+    var replay = try box.sh.spawn(source, .{ .deterministic = seed, .answers = answers.items, .id = "replay-1" });
     defer replay.deinit();
     try expect(try replay.next() == null);
     try expectEqualStrings(result.value.?, replay.state().value.?);
     try expectError(error.Diverged, box.sh.spawn("echo twice >> notes", .{
         .deterministic = seed,
         .answers = answers.items,
+        .id = "replay-1",
     }));
     try expectScript(box.sh, "cat notes", 0, "once\n", "");
 }
@@ -2095,6 +2096,7 @@ test "manual scripts: restore a Python tool through shell and JavaScript" {
     var replay = try box.js.spawn(source, .{
         .deterministic = .{ .seed = 1, .started_at = 0 },
         .answers = answers.items,
+        .id = "replay-1",
     });
     defer replay.deinit();
     try expect(try replay.next() == null);
@@ -2460,7 +2462,7 @@ test "spawn: a deterministic cell records its clock reads and replays them in or
     try expectEqual(6, clock.reads);
 
     // The replay returns the readings without reading the clock and stops at the same wait.
-    var again = try box.js.spawn(source, .{ .deterministic = seeded, .answers = first.items });
+    var again = try box.js.spawn(source, .{ .deterministic = seeded, .answers = first.items, .id = "replay-1" });
     defer again.deinit();
     try expectEqual(.waiting, again.state().status);
     try expectEqual(6, clock.reads);
@@ -2478,7 +2480,7 @@ test "spawn: a deterministic cell records its clock reads and replays them in or
     const more = [_]sdk.Cell.Answered{.{ .clock = &long }};
     const empty = [_]sdk.Cell.Answered{.{ .clock = &.{.{ .ms = 1000, .count = 0 }} }};
     for ([_][]const sdk.Cell.Answered{ &.{ask}, &fewer, &more, &empty }) |bad|
-        try expectError(error.Diverged, box.js.spawn(source, .{ .deterministic = seeded, .answers = bad }));
+        try expectError(error.Diverged, box.js.spawn(source, .{ .deterministic = seeded, .answers = bad, .id = "replay-1" }));
 
     // On the host's real clock, a busy wait ends and adds about one reading per millisecond.
     var real = try Sandbox.create(gpa, io, .{});
@@ -2541,7 +2543,7 @@ test "spawn: a replay's first stop reports the held values, with stores after th
         defer taken.deinit();
         const last = taken.items[taken.items.len - 1];
         try expectEqual(case.settle, last.clock.len == 0);
-        var again = try box.js.spawn(case.source, .{ .deterministic = seeded, .answers = taken.items });
+        var again = try box.js.spawn(case.source, .{ .deterministic = seeded, .answers = taken.items, .id = "replay-1" });
         defer again.deinit();
         const stop = again.state();
         try expectEqual(.waiting, stop.status);
@@ -2650,7 +2652,7 @@ test "spawn: replays a deterministic cell from its answers or returns Diverged" 
     // `Date.now()` runs before the last call, so its reading precedes that wait.
     try expectEqualSlices(sdk.Cell.Reading, &.{.{ .ms = 111, .count = 1 }}, list[3].clock);
     // The replay stops at the call the original run waited on.
-    var again = try box.js.spawn(source, .{ .deterministic = seeded, .answers = list });
+    var again = try box.js.spawn(source, .{ .deterministic = seeded, .answers = list, .id = "replay-1" });
     defer again.deinit();
     try expectEqual(.waiting, again.state().status);
     try expectEqual(0, again.state().events.len);
@@ -2670,8 +2672,10 @@ test "spawn: replays a deterministic cell from its answers or returns Diverged" 
         .call = .{ .id = 4, .tool = "ask", .input = "\"end\"" },
     }, list[0] };
     for ([_][]const sdk.Cell.Answered{ &changed, &moved, &extra }) |bad|
-        try expectError(error.Diverged, box.js.spawn(source, .{ .deterministic = seeded, .answers = bad }));
+        try expectError(error.Diverged, box.js.spawn(source, .{ .deterministic = seeded, .answers = bad, .id = "replay-1" }));
     try expectError(error.Limit, box.js.spawn(source, .{ .answers = list }));
+    // Without the run's ID, a replay would issue fresh operation IDs for calls a Hand has seen.
+    try expectError(error.Diverged, box.js.spawn(source, .{ .deterministic = seeded, .answers = list }));
     // A cell without a seed records nothing.
     var plain = try box.js.spawn("await tools.ask('x')", .{});
     defer plain.deinit();
@@ -2735,7 +2739,7 @@ fn replaySync(seeded: sdk.Deterministic) !void {
     try expectEqualStrings("\"\"", list[2].call.input);
     try expectEqualStrings("Tool failed", list[2].message.?);
 
-    var again = try box.js.spawn(source, .{ .deterministic = seeded, .answers = list });
+    var again = try box.js.spawn(source, .{ .deterministic = seeded, .answers = list, .id = "replay-1" });
     defer again.deinit();
     try expectEqual(2, again.state().pending[0].id);
     try expectEqual(3, music.tracks);
@@ -2756,7 +2760,7 @@ fn replaySync(seeded: sdk.Deterministic) !void {
         &snare, list[1..], &.{ list[0], list[0], list[1] }, &.{ list[0], list[1], end },
     };
     for (bad) |answered|
-        try expectError(error.Diverged, box.js.spawn(source, .{ .deterministic = seeded, .answers = answered }));
+        try expectError(error.Diverged, box.js.spawn(source, .{ .deterministic = seeded, .answers = answered, .id = "replay-1" }));
     try expectEqual(4, music.tracks);
 }
 

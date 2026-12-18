@@ -189,7 +189,8 @@ func looped(_ sandbox: Sandbox, _ source: String, _ input: [UInt8]) async throws
 func replayed(_ sandbox: Sandbox, _ source: String, _ input: [UInt8]) throws {
   guard let answers = Json(parsing: Data(input))?.array else { throw ParityError("bad answers") }
   let cell = try sandbox.js.spawn(
-    source, SpawnOptions(deterministic: try seeded(), answers: try answers.map(Answer.init(json:))))
+    source,
+    SpawnOptions(deterministic: try seeded(), answers: try answers.map(Answer.init(json:)), id: "replay-1"))
   var line = describe(cell.state)
   for _ in 0..<64 {
     guard let call = cell.state.pending.last else { break }

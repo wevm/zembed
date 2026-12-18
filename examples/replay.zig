@@ -16,14 +16,14 @@ pub fn main(init: std.process.Init) !void {
     defer sandbox.deinit();
 
     // The first process answers `version`, keeps the answers and stops.
-    var first = try sandbox.js.spawn(source, .{ .deterministic = seeded });
+    var first = try sandbox.js.spawn(source, .{ .deterministic = seeded, .id = "release-1" });
     try first.resolve(.{ .id = 1, .value = "\"1.4.0\"" });
     var answers = first.takeAnswers();
     defer answers.deinit();
     first.deinit();
 
-    // The next process replays them and waits on `approve` again.
-    var cell = try sandbox.js.spawn(source, .{ .deterministic = seeded, .answers = answers.items });
+    // The next process replays them under the run's id and waits on `approve` again.
+    var cell = try sandbox.js.spawn(source, .{ .deterministic = seeded, .answers = answers.items, .id = "release-1" });
     defer cell.deinit();
     const call = cell.state().pending[0];
     if (!std.mem.eql(u8, call.tool, "approve")) return error.Unexpected;

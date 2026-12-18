@@ -17,7 +17,11 @@ fn waiting(pending: &[Call]) -> io::Result<String> {
 
 fn main() -> io::Result<()> {
     let sandbox = Sandbox::new().map_err(io::Error::other)?;
-    let seeded = || SpawnOptions::default().deterministic(7, 1_797_292_800_000.0);
+    let seeded = || {
+        SpawnOptions::default()
+            .deterministic(7, 1_797_292_800_000.0)
+            .id("release-1")
+    };
 
     let mut first = sandbox
         .js

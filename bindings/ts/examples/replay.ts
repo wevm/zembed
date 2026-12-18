@@ -12,15 +12,20 @@ const source = `
 const deterministic = { seed: 7, startedAt: Date.UTC(2026, 11, 15) }
 
 // The first process answers `version`, stores the answers and stops.
-const first = sandbox.js.spawn(source, { deterministic })
+const first = sandbox.js.spawn(source, { deterministic, id: 'release-1' })
 first.resolve({ id: 1, value: '1.4.0' })
 const stored = JSON.stringify(first.takeAnswers())
 first.close()
 
-// The next process replays them and waits on `approve` again, without asking for the version.
-const cell = sandbox.js.spawn(source, { answers: JSON.parse(stored), deterministic })
+// The next process replays them under the run's id and waits on `approve` again.
+const cell = sandbox.js.spawn(source, {
+  answers: JSON.parse(stored),
+  deterministic,
+  id: 'release-1',
+})
 try {
-  console.log(cell.state.pending) // [{ id: 2, input: '1.4.0', name: 'approve', type: 'tool' }]
+  console.log(cell.state.pending)
+  // [{ id: 2, input: '1.4.0', name: 'approve', operationId: 'release-1/2', type: 'tool' }]
   console.log(cell.resolve({ id: 2, value: true }).events) // [{ text: 'ship 1.4.0 tj1ffa', type: 'text' }]
 } finally {
   cell.close()

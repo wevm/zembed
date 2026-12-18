@@ -355,7 +355,7 @@ test "node: replay reads the original file and never repeats a synchronous appen
     var answers = cell.takeAnswers();
     defer answers.deinit();
     _ = try box.fs.appendFile(.{ .path = "log", .data = "C" });
-    const replay: sdk.Options = .{ .deterministic = seed, .answers = answers.items };
+    const replay: sdk.Options = .{ .deterministic = seed, .answers = answers.items, .id = "replay-1" };
     var again = try box.js.spawn(source, replay);
     defer again.deinit();
     try expectEqualStrings("\"A\"", again.state().pending[0].input);
@@ -810,9 +810,9 @@ test "lazy files: a script waits on an unloaded file, and a replay never loads i
         });
         defer next.deinit();
         var replay = if (case.shell)
-            try next.sh.spawn(case.source, .{ .deterministic = seed, .answers = answers.items })
+            try next.sh.spawn(case.source, .{ .deterministic = seed, .answers = answers.items, .id = "replay-1" })
         else
-            try next.py.spawn(case.source, .{ .deterministic = seed, .answers = answers.items });
+            try next.py.spawn(case.source, .{ .deterministic = seed, .answers = answers.items, .id = "replay-1" });
         defer replay.deinit();
         try expect(try replay.next() == null);
         try expectEqualStrings(case.value, replay.state().value.?);

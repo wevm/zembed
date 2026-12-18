@@ -175,8 +175,9 @@ public struct SpawnOptions: Sendable {
   /// Answers from `Cell.takeAnswers` to replay before `spawn` returns. A waiting first stop
   /// reports the values the cell holds as store events, as a restore does, and no other events.
   public var answers: [Answer] = []
-  /// Names the run, which starts every operation ID of its calls. Pass the same id to a replay.
-  /// A checkpoint keeps it. `nil` takes 16 random hex digits.
+  /// Names the run, which starts every operation ID of its calls. A replay with `answers` takes
+  /// the recorded run's id and throws `diverged` without one. An id with `/` throws
+  /// `unsupported`. A checkpoint keeps it. `nil` takes 16 random hex digits.
   public var id: String? = nil
 
   public init(

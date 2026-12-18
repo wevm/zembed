@@ -416,7 +416,8 @@ fn replayed(
     let (seed, started) = seeded.split_once(':').ok_or("bad seed")?;
     let options = SpawnOptions::default()
         .deterministic(seed.parse()?, started.parse()?)
-        .answers(serde_json::from_slice(input)?);
+        .answers(serde_json::from_slice(input)?)
+        .id("replay-1");
     let mut cell = sandbox.js.spawn_with(source, options)?;
     describe(cell.state(), out)?;
     for _ in 0..64 {
