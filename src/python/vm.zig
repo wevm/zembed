@@ -17,6 +17,7 @@ const builtins = @import("builtins.zig");
 const text = @import("text.zig");
 const coll = @import("coll.zig");
 const imports = @import("imports.zig");
+const num_fast = @import("num_fast.zig");
 
 pub const Value = heap_mod.Value;
 pub const Heap = heap_mod.Heap;
@@ -1039,6 +1040,8 @@ pub const Vm = struct {
     fn costOf(op: Op) u64 {
         return switch (op) {
             .binary_op, .inplace_op, .compare_op, .for_iter, .binary_subscr, .store_subscr, .load_attr, .store_attr => 2,
+            // The slow path charges one unit in the loop and one in `ops.unary`.
+            .unary_op => 2,
             else => 1,
         };
     }
@@ -1052,7 +1055,7 @@ pub const Vm = struct {
     /// Whether `quick` handles some cases of the instruction.
     fn hasQuick(op: Op) bool {
         return switch (op) {
-            .nop, .pop_top, .copy, .swap, .load_const, .load_fast, .store_fast, .jump, .store_attr, .load_attr, .load_name, .store_name, .store_global, .load_global, .pop_jump_if_false, .pop_jump_if_true, .pop_jump_if_none, .pop_jump_if_not_none, .is_op, .binary_op, .inplace_op, .compare_op, .binary_subscr, .store_subscr, .for_iter, .call, .call_method, .return_value, .return_const => true,
+            .nop, .pop_top, .copy, .swap, .load_const, .load_fast, .store_fast, .jump, .store_attr, .load_attr, .load_name, .store_name, .store_global, .load_global, .pop_jump_if_false, .pop_jump_if_true, .pop_jump_if_none, .pop_jump_if_not_none, .is_op, .binary_op, .inplace_op, .compare_op, .unary_op, .binary_subscr, .store_subscr, .for_iter, .call, .call_method, .return_value, .return_const => true,
             else => false,
         };
     }
@@ -1124,7 +1127,7 @@ pub const Vm = struct {
                 r.s += 1;
             },
             .pop_jump_if_false, .pop_jump_if_true => {
-                const truth = quickTruth(vals[r.s - 1]) orelse return null;
+                const truth = num_fast.truth(vals[r.s - 1]) orelse return null;
                 r.s -= 1;
                 if (truth == (op == .pop_jump_if_true)) return arg;
             },
@@ -1145,15 +1148,19 @@ pub const Vm = struct {
             },
             .binary_op, .inplace_op => {
                 const o: code.BinOp = @fromBackingInt(@as(u8, @intCast(arg)));
-                const v = ops.quickBinary(o, vals[r.s - 2], vals[r.s - 1]) orelse return null;
+                const v = num_fast.binary(o, vals[r.s - 2], vals[r.s - 1]) orelse return null;
                 r.s -= 1;
                 vals[r.s - 1] = v;
             },
             .compare_op => {
                 const o: code.CmpOp = @fromBackingInt(@as(u8, @intCast(arg)));
-                const v = ops.quickCompare(o, vals[r.s - 2], vals[r.s - 1]) orelse return null;
+                const v = num_fast.compare(o, vals[r.s - 2], vals[r.s - 1]) orelse return null;
                 r.s -= 1;
                 vals[r.s - 1] = v;
+            },
+            .unary_op => {
+                const o: code.UnaryOp = @fromBackingInt(@as(u8, @intCast(arg)));
+                vals[r.s - 1] = num_fast.unary(o, vals[r.s - 1]) orelse return null;
             },
             .binary_subscr => {
                 const items = vm.quickItems(vals[r.s - 2], true) orelse return null;
@@ -1292,14 +1299,6 @@ pub const Vm = struct {
         r.vals[r.s] = value;
         r.s += 1;
         return true;
-    }
-
-    /// The truth of a value whose truth needs no lookup, or null.
-    fn quickTruth(v: Value) ?bool {
-        if (v == .true) return true;
-        if (v == .false or v == .none) return false;
-        if (v.isSmall()) return v.asSmall() != 0;
-        return null;
     }
 
     /// Whether `is` compares the value by its bits alone: no heap cell, or one that has a
