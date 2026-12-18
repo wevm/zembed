@@ -98,6 +98,8 @@ The cell emits `$42.00` from a formatter it never defined.
 
 **Images check their realm.** An image records its library and a hash of the bundled realm it grew from. `validate` and sandbox creation reject an image from another engine build or library, and an image whose heap fails its checksum. The bytes stay the same across hosts, so an image built in Rust runs in TypeScript and Zig.
 
+**Nested runs share the image's code and strings.** The memory budget counts them once, so a guest's nested run fits the 64 MiB default on an Intl image. On Linux each cell keeps a private copy of a runtime image's shared bytes, so resident memory exceeds what the budget counts.
+
 **TypeScript picks the module from the image.** An image built with `lib: ['web']` loads the Web module, and a `lib` option that disagrees with the image throws. A native build links one library, so it accepts only images of that library.
 
 **Build-time images link setup into the cell itself.** Pass one `-Dimage-script=PATH` per setup script to `zig build`, in execution order. The same rules apply, with 2 billion fuel units, and each script may hold up to 16 MiB.
