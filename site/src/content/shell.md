@@ -93,6 +93,91 @@ The shell's `git` writes a real `.git` directory whose object names match git's.
 
 **Failures follow bash.** In `sh.exec()`, `cargo` prints `sh: line 1: cargo: command not found` and exits 127. An open quote ends the script with status 2. A path outside the view's grants fails with `Permission denied`, and the script goes on.
 
+**Inspect a script before it runs.** `sh.inspect()` parses a script with the shell's own parser and runs nothing. A harness reads the report to run the whole script here or send it to another machine, so no script starts here and then runs again elsewhere.
+
+Each command reports its `kind`: `builtin`, `function`, `utility`, a registered `tool`, `unknown` for one the host would receive, or `dynamic` when only a run can tell. A `dynamic` command names its `reason`, such as `eval`, `expansion` or `alias`. A utility reports whether it takes its `options`, and each redirection and URL reports whether the view's grants allow it. `runnable` holds when every command can run here.
+
+**Example: decide where a script runs.** Watch `deploy`, which no utility of the sandbox provides.
+
+```ts
+// Inspect a script before it runs.
+import { Sandbox } from 'zembed'
+import { fs, sh } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({
+  files: { '/work/app.log': 'ok\nERROR disk\nok\nERROR net\n' },
+  tools: [fs(), sh()],
+})
+
+// [!code highlight:3]
+const report = await sandbox.sh.inspect(
+  'grep -c ERROR app.log && deploy --env prod',
+)
+const kinds = report.commands.map((command) => command.kind)
+console.log(kinds, report.runnable) // [ 'utility', 'unknown' ] false
+```
+
+```zig
+// Inspect a script before it runs.
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .files = &.{.{
+        .path = "/work/app.log",
+        .data = "ok\nERROR disk\nok\nERROR net\n",
+    }},
+    .tools = &.{ sdk.fs(.{}), sdk.sh() },
+});
+defer sandbox.deinit();
+
+// [!code highlight:3]
+var inspection = try sandbox.sh.inspect(
+    "grep -c ERROR app.log && deploy --env prod",
+);
+defer inspection.deinit();
+const report = inspection.report;
+for (report.commands) |command|
+    std.debug.print("{t} ", .{command.kind}); // utility unknown
+std.debug.print("{}\n", .{report.runnable()}); // false
+```
+
+```rust
+// Inspect a script before it runs.
+let sandbox = Sandbox::create(
+    sandbox::Create::default()
+        .tools(vec![sandbox::fs(), sandbox::sh()])
+        .files(vec![(
+            "/work/app.log".into(),
+            b"ok\nERROR disk\nok\nERROR net\n".to_vec(),
+        )]),
+)?;
+
+// [!code highlight:3]
+let report = sandbox
+    .sh
+    .inspect("grep -c ERROR app.log && deploy --env prod")?;
+let kinds: Vec<_> =
+    report.commands.iter().map(|c| c.kind).collect();
+let expected =
+    [sandbox::CommandKind::Utility, sandbox::CommandKind::Unknown];
+assert_eq!(kinds, expected);
+assert!(!report.runnable);
+```
+
+```swift
+// Inspect a script before it runs.
+let sandbox = try await Sandbox.create(
+  Create(tools: [fs(), sh()], files: [
+    ("/work/app.log", Array("ok\nERROR disk\nok\nERROR net\n".utf8))
+  ]))
+
+// [!code highlight:2]
+let report = try sandbox.sh.inspect(
+  "grep -c ERROR app.log && deploy --env prod")
+precondition(report.commands.map(\.kind) == [.utility, .unknown])
+precondition(!report.runnable)
+```
+
+The report lists both commands, and `runnable` is false, so the harness sends the whole script to a machine with `deploy`.
+
 **Grants and limits.** A script uses the grants of the view that runs it. `fs` in the view's [tools](#scopes) grants it the view's file roots, and without `fs` a script keeps its utilities but names no file. A view without `sh` refuses every script with `denied`.
 
 Each script charges the view's fuel and holds at most the view's memory, half of it as scratch.
