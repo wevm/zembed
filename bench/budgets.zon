@@ -68,6 +68,8 @@
     // 4,589,178 bytes, 121,425 more, and the corpus goes from 662/821 to 813/821.
     // The library module pydoc, a text renderer for help(), and `docs.bin`, the docstrings and
     // text signatures of CPython 3.14's builtins deflated from 115,280 bytes to 24,380, add
-    // 39,834 bytes, so the module measures 4,629,012.
-    .core_py_wasm_bytes = 4_632_000,
+    // 39,834 bytes, so the module measures 4,629,012. Inlined comprehensions, yield-from
+    // throw delegation and direct dunder, hash, getter and generator frames take it to
+    // 4,652,500 bytes, and the corpus to 818/821.
+    .core_py_wasm_bytes = 4_655_000,
 }
