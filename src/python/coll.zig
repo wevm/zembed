@@ -893,6 +893,9 @@ pub fn setUpdateValue(vm: *Vm, set: Value, other: Value) Err!Outcome {
             return .none;
         }
     }
+    if (other.isRef() and vm.heap.kind(other.asRef()) == .range) {
+        if (try setUpdateRange(vm, set.asRef(), other.asRef())) return .none;
+    }
     if (try fastItems(vm, other)) |items| {
         for (items) |item| if (try ops.hashOf(vm, item) == null) return vm.preludeCall("_set_update", &.{ set, other });
         var i: usize = 0;
@@ -905,6 +908,30 @@ pub fn setUpdateValue(vm: *Vm, set: Value, other: Value) Err!Outcome {
     }
     if (text.isStr(vm, other)) return vm.preludeCall("_set_update", &.{ set, other });
     return vm.preludeCall("_set_update", &.{ set, other });
+}
+
+/// Adds the ints of a range with small bounds to the set `s` in the range's order, as
+/// `_set_update` adds them, and returns false for other bounds. A retry after a failed
+/// allocation adds the same ints again, which changes nothing. It charges `n / 16 + 1` units
+/// of fuel for `n` ints, as `sum_items` charges for its additions.
+fn setUpdateRange(vm: *Vm, s: u32, r: u32) Err!bool {
+    const f = vm.heap.values(r);
+    for (f[0..3]) |b| if (!b.isSmall()) return false;
+    const start = f[0].asSmall();
+    const stop = f[1].asSmall();
+    const step = f[2].asSmall();
+    assert(step != 0);
+    const span: i64 = if (step > 0) stop - start else start - stop;
+    const stride: i64 = @intCast(@abs(step));
+    const n: u64 = if (span <= 0) 0 else @intCast(@divFloor(span - 1, stride) + 1);
+    try vm.charge(n / 16 + 1);
+    var k: u64 = 0;
+    while (k < n) : (k += 1) {
+        const v = Value.small(start + @as(i64, @intCast(k)) * step).?;
+        try setAddHashed(vm, s, v, (try ops.hashOf(vm, v)).?);
+    }
+    assert(k == n);
+    return true;
 }
 
 pub fn newSetFrom(vm: *Vm, items: []const Value) Err!Outcome {

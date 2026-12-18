@@ -1,8 +1,10 @@
-//! The natives behind `lib/_random.py`, `lib/_bisect.py` and `lib/_heapq.py`. The Mersenne
+//! The natives behind `lib/_random.py`, `lib/_bisect.py`, `lib/_heapq.py` and the prelude's
+//! `min` and `max`. The Mersenne
 //! Twister is CPython's MT19937: the same seeding by `init_by_array`, the same 53-bit floats
 //! and the same `getrandbits` words, over a state the Python object keeps in a bytearray of
 //! 624 little-endian words and the index. The search and heap natives are fast paths for
-//! lists whose compared items are all ints and floats or all strs. They return the
+//! lists whose compared items are all ints and floats, all strs, or all exact tuples of those
+//! scalars, which `seq.tupleLess` orders. They return the
 //! `NotImplemented` singleton when an item needs Python's comparison, and the Python module
 //! then runs CPython's algorithm in Python.
 const std = @import("std");
@@ -37,6 +39,7 @@ pub const entries = [_]Entry{
     native("mt_setstate", mtSetstate),
     native("bisect_fast", bisectFast),
     native("heap_fast", heapFast),
+    native("minmax_fast", minmaxFast),
 };
 
 const n_words = 624;
@@ -272,8 +275,9 @@ fn mtSetstate(vm: *Vm, a: Args) Err!Value {
 }
 
 /// The classes of values the fast paths compare without Python: ints and floats that fit a
-/// float exactly, and exact strs.
-const Kind = enum { num, str };
+/// float exactly, exact strs, and exact tuples, which `kindOf` leaves out since a pair of
+/// their items can still need Python.
+const Kind = enum { num, str, tuple };
 
 fn kindOf(vm: *const Vm, v: Value) ?Kind {
     if (v.isSmall() or v.isBool() or v.isFloat()) return .num;
@@ -301,6 +305,13 @@ const Cmp = struct {
     max: bool = false,
 
     fn lt(c: *Cmp, x: Value, y: Value) ?bool {
+        if (seq.isExactTuple(c.vm, x) and seq.isExactTuple(c.vm, y)) {
+            if (c.kind) |k| {
+                if (k != .tuple) return null;
+            } else c.kind = .tuple;
+            assert(c.kind == .tuple);
+            return seq.tupleLess(c.vm, x, y);
+        }
         const kx = kindOf(c.vm, x) orelse return null;
         const ky = kindOf(c.vm, y) orelse return null;
         if (kx != ky) return null;
@@ -349,6 +360,30 @@ fn bisectFast(vm: *Vm, a: Args) Err!Value {
     assert(lo >= 0);
     assert(lo >= hi);
     return Value.small(lo).?;
+}
+
+/// `minmax_fast(items, max)`: `max(items)`, or with `max` false `min(items)`, of a non-empty
+/// exact list or tuple, as CPython's `min_max` scans it: an item replaces the best one only
+/// when it compares strictly greater, or less, so the first of equal items wins. Returns
+/// NotImplemented when an item needs Python's comparison. It charges `n / 16 + 1` units of
+/// fuel for `n` items, as `sum_items` charges for its additions.
+fn minmaxFast(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "minmax_fast", 2, 2);
+    const seq_v = a.at(0);
+    const cls = if (seq_v.isRef()) object.classOf(vm, seq_v) else return .not_implemented;
+    if (cls != vm.class(.list) and cls != vm.class(.tuple)) return .not_implemented;
+    const items = (try coll.fastItems(vm, seq_v)).?;
+    if (items.len == 0) return .not_implemented;
+    const max = a.at(1) == .true;
+    var cmp: Cmp = .{ .vm = vm };
+    var best = items[0];
+    for (items[1..]) |x| {
+        const better = if (max) cmp.lt(best, x) else cmp.lt(x, best);
+        if (better orelse return .not_implemented) best = x;
+    }
+    try vm.charge(items.len / 16 + 1);
+    assert(items.len >= 1);
+    return best;
 }
 
 /// The longest path from the root of a heap of at most 2**32 items to a leaf.
@@ -487,6 +522,8 @@ fn heapPop(vm: *Vm, cmp: *Cmp, l: u32) Err!Value {
     if (n == 0) return vm.raiseMsg(.IndexError, "index out of range");
     const items = coll.listItems(vm, l);
     const last = items[n - 1];
+    // The result NotImplemented would read as the refusal, so the Python path pops it.
+    if (items[0] == .not_implemented) return .not_implemented;
     if (n == 1) {
         coll.listSetLen(vm, l, 0);
         return last;
@@ -514,6 +551,8 @@ fn heapReplace(vm: *Vm, cmp: *Cmp, l: u32, item: Value, pushpop: bool) Err!Value
     }
     const items = coll.listItems(vm, l);
     const top = items[0];
+    // A NotImplemented result would read as the refusal, so the Python path returns it.
+    if (top == .not_implemented or item == .not_implemented) return .not_implemented;
     if (pushpop and !(cmp.before(top, item) orelse return .not_implemented)) return item;
     assert(n >= 1);
     const view: View = .{ .items = items, .len = n, .slot = 0, .value = item };

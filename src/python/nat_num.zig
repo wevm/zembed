@@ -218,6 +218,7 @@ pub const entries = [_]Entry{
     .{ .owner = .native, .name = "int_from_str", .func = intFromStr, .kind = .function },
     .{ .owner = .native, .name = "float_from_str", .func = floatFromStr, .kind = .function },
     .{ .owner = .native, .name = "box", .func = box, .kind = .function },
+    .{ .owner = .native, .name = "hash_int", .func = hashInt, .kind = .function },
     .{ .owner = .native, .name = "unbox", .func = unboxNative, .kind = .function },
     .{ .owner = .native, .name = "float_round", .func = floatRoundNative, .kind = .function },
     .{ .owner = .native, .name = "format_float", .func = formatFloatNative, .kind = .function },
@@ -258,6 +259,19 @@ pub fn boxAs(vm: *Vm, cls: u32, v: Value) Err!Value {
     vm.heap.header(b).flags |= heap_mod.has_dict;
     vm.heap.field(b, 0).* = v;
     return .ref(b);
+}
+
+/// `hash_int(r)`: the hash a `__hash__` result `r` gives when it is an exact int, as
+/// CPython's `slot_tp_hash` takes it: the value when it fits a machine word, else the int's
+/// own hash, with -1 replaced by -2. Returns None for any other result.
+fn hashInt(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "hash_int", 1, 1);
+    const r = a.at(0);
+    if (r.isSmall()) return if (r.asSmall() == -1) Value.small(-2).? else r;
+    if (!r.isRef() or vm.heap.kind(r.asRef()) != .bigint) return .none;
+    const h = num.toI64(vm, r) orelse try ops.hashOf(vm, r) orelse unreachable;
+    assert(h != -1 or num.toI64(vm, r) != null);
+    return num.fromI64(vm, if (h == -1) -2 else h);
 }
 
 fn box(vm: *Vm, a: Args) Err!Value {

@@ -78,6 +78,7 @@ pub const Cls = enum(u8) {
     dict_itemiterator,
     set_iterator,
     list_reverseiterator,
+    enumerate,
     method_descriptor,
     member_descriptor,
     getset_descriptor,

@@ -1,4 +1,5 @@
 """The containers behind `collections`, as CPython's `_collections`."""
+import _native
 
 
 class deque:
@@ -49,11 +50,13 @@ class deque:
 
     def append(self, x):
         self._v.append(x)
-        self._trim_left()
+        if self._maxlen is not None:
+            self._trim_left()
 
     def appendleft(self, x):
         self._v.insert(0, x)
-        self._trim_right()
+        if self._maxlen is not None:
+            self._trim_right()
 
     def extend(self, iterable):
         if iterable is self:
@@ -68,14 +71,16 @@ class deque:
             self.appendleft(x)
 
     def pop(self):
-        if not self._v:
+        v = self._v
+        if not v:
             raise IndexError("pop from an empty deque")
-        return self._v.pop()
+        return v.pop()
 
     def popleft(self):
-        if not self._v:
+        v = self._v
+        if not v:
             raise IndexError("pop from an empty deque")
-        return self._v.pop(0)
+        return v.pop(0)
 
     def clear(self):
         self._v.clear()
@@ -279,10 +284,36 @@ class _tuplegetter:
         return (type(self), (self._index, self.__doc__))
 
 
+_missing = object()
+
+
+def _stored_key(mapping, elem, h):
+    # The key of `mapping` equal to `elem`, compared as a dict lookup compares: identity,
+    # then the stored key's `__eq__`.
+    for k in _native.candidates(mapping, h):
+        if k is elem or k == elem:
+            return k
+    return _missing
+
+
 def _count_elements(mapping, iterable):
-    get = mapping.get
-    for elem in iterable:
-        mapping[elem] = get(elem, 0) + 1
+    # A dict that inherits `get` and `__setitem__` counts an exact list or tuple natively
+    # until an item needs Python. That item counts here as CPython's C fast path counts
+    # every item: one hash, a lookup, the addition, then the lookup that stores the count.
+    i = _native.count_elements(mapping, iterable, 0)
+    if i is None:
+        get = mapping.get
+        for elem in iterable:
+            mapping[elem] = get(elem, 0) + 1
+        return
+    while i < len(iterable):
+        elem = iterable[i]
+        h = hash(elem)
+        k = _stored_key(mapping, elem, h)
+        n = 1 if k is _missing else _native.dict_get_hashed(mapping, k, h, 0) + 1
+        k = _stored_key(mapping, elem, h)
+        _native.dict_set_hashed(mapping, elem if k is _missing else k, n, h)
+        i = _native.count_elements(mapping, iterable, i + 1)
 
 
 deque.__module__ = defaultdict.__module__ = "collections"

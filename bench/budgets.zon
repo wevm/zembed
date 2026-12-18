@@ -55,5 +55,7 @@
     // String views for repeated concatenation, one-pass case mapping, counted split and
     // replace, inline formatting buffers and exact fixed-point rounding add 10,187 bytes:
     // 4,202,933.
-    .core_py_wasm_bytes = 4_210_000,
+    // The native enumerate, Counter counting, tuple sorts and heaps, min and max, and the
+    // native dunder dispatch add 16,977 bytes: 4,209,723.
+    .core_py_wasm_bytes = 4_215_000,
 }

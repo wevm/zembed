@@ -143,6 +143,7 @@ pub const entries = [_]Entry{
     m(.dict_items, "__len__", lenDunder),
     m(.dict_items, "__iter__", iterDunder),
     .{ .owner = .native, .name = "sort", .func = sortNative, .kind = .function },
+    .{ .owner = .native, .name = "count_elements", .func = countElements, .kind = .function },
     .{ .owner = .native, .name = "dict_view", .func = dictViewNative, .kind = .function },
     .{ .owner = .native, .name = "list_set_items", .func = listSetItems, .kind = .function },
     .{ .owner = .native, .name = "set_add_hashed", .func = setAddHashedNative, .kind = .function },
@@ -154,7 +155,20 @@ pub const entries = [_]Entry{
     iteratorDunders(.list_iterator) ++ iteratorDunders(.tuple_iterator) ++ iteratorDunders(.str_iterator) ++
     iteratorDunders(.bytes_iterator) ++ iteratorDunders(.range_iterator) ++ iteratorDunders(.dict_keyiterator) ++
     iteratorDunders(.dict_valueiterator) ++ iteratorDunders(.dict_itemiterator) ++ iteratorDunders(.set_iterator) ++
-    iteratorDunders(.list_reverseiterator);
+    iteratorDunders(.list_reverseiterator) ++ [_]Entry{
+    .{
+        .owner = .{ .class = .enumerate },
+        .name = "__new__",
+        .func = enumerateNew,
+        .kind = .static,
+        .min = 1,
+    },
+    m(.enumerate, "__iter__", iterSelf),
+    m(.enumerate, "__next__", enumerateNext),
+    m(.enumerate, "__reduce__", enumerateReduce),
+    .{ .owner = .native, .name = "enumerate_make", .func = enumerateMake, .kind = .function },
+    .{ .owner = .native, .name = "enumerate_take", .func = enumerateTake, .kind = .function },
+};
 
 fn unbox(vm: *const Vm, v: Value) Value {
     if (v.isRef() and vm.heap.kind(v.asRef()) == .boxed) return vm.heap.field(v.asRef(), 0).*;
@@ -243,6 +257,110 @@ fn iterNext(vm: *Vm, a: Args) Err!Value {
     const v = try ops.nativeNext(vm, it.asRef()) orelse return vm.raiseWith(.StopIteration, &.{});
     if (v == .empty) return vm.raiseWith(.StopIteration, &.{});
     return v;
+}
+
+// enumerate. The cell is an iterator whose source is the underlying iterator and whose
+// index is the count, an int of any size. A subclass instance adds a dict cell.
+
+/// The arguments of `enumerate(iterable, start=0)`, as CPython's `enum_vectorcall` reads
+/// them, with its messages. A missing start is null.
+const EnumerateArgs = struct { iterable: Value, start: ?Value };
+
+fn keywordIs(vm: *Vm, a: Args, i: usize, name: []const u8) Err!void {
+    assert(i < a.names.len);
+    const k = text.slice(vm, a.names[i]);
+    if (std.mem.eql(u8, k, name)) return;
+    return vm.typeError("'{s}' is an invalid keyword argument for enumerate()", .{k});
+}
+
+fn enumerateArgs(vm: *Vm, a: Args) Err!EnumerateArgs {
+    assert(a.count() >= 1);
+    const npos = a.count() - 1;
+    const nkw = a.names.len;
+    if (npos + nkw == 2) {
+        if (nkw == 2 and std.mem.eql(u8, text.slice(vm, a.names[0]), "start")) {
+            try keywordIs(vm, a, 1, "iterable");
+            return .{ .iterable = a.kw[1], .start = a.kw[0] };
+        }
+        if (nkw == 2) try keywordIs(vm, a, 0, "iterable");
+        if (nkw >= 1) try keywordIs(vm, a, nkw - 1, "start");
+        const iterable = if (npos >= 1) a.at(1) else a.kw[0];
+        return .{ .iterable = iterable, .start = if (npos == 2) a.at(2) else a.kw[nkw - 1] };
+    }
+    if (npos + nkw == 1) {
+        if (nkw == 1) try keywordIs(vm, a, 0, "iterable");
+        return .{ .iterable = if (npos == 1) a.at(1) else a.kw[0], .start = null };
+    }
+    if (npos == 0) return vm.typeError("enumerate() missing required argument 'iterable'", .{});
+    return vm.typeError("enumerate() takes at most 2 arguments ({d} given)", .{npos + nkw});
+}
+
+/// A new enumerate of class `cls` over the iterator `it`, counting from the int `start`.
+fn newEnumerate(vm: *Vm, cls: u32, it: Value, start: Value) Err!Value {
+    assert(num.isInt(vm, start));
+    const extra = cls != vm.class(.enumerate);
+    const size: u32 = if (extra) ops.I.count + 1 else ops.I.count;
+    const e = try vm.heap.allocValues(.iterator, cls, size, .none);
+    if (extra) vm.heap.header(e).flags |= heap_mod.has_dict;
+    vm.heap.field(e, ops.I.source).* = it;
+    vm.heap.field(e, ops.I.index).* = start;
+    return .ref(e);
+}
+
+/// `enumerate.__new__(cls, iterable, start=0)`. A start that is not an exact int, or an
+/// iterable without a native iterator, takes `_enumerate_new`, which converts the start
+/// first and then calls `iter`, in CPython's order.
+fn enumerateNew(vm: *Vm, a: Args) Err!Value {
+    const cls = a.at(0).asRef();
+    const args = try enumerateArgs(vm, a);
+    const s = args.start orelse Value.small(0).?;
+    const start: ?Value = if (s.isSmall()) s else if (s.isBool())
+        Value.small(@intFromBool(s == .true)).?
+    else if (s.isRef() and vm.heap.kind(s.asRef()) == .bigint) s else null;
+    const it = try ops.nativeIter(vm, args.iterable);
+    if (start == null or it == null) {
+        return vm.preludeTail("_enumerate_new", &.{ .ref(cls), args.iterable, s });
+    }
+    return newEnumerate(vm, cls, it.?, start.?);
+}
+
+/// `enumerate_make(cls, it, start)`: the enumerate `_enumerate_new` builds.
+fn enumerateMake(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "enumerate_make", 3, 3);
+    assert(object.isClass(vm, a.at(0)));
+    return newEnumerate(vm, a.at(0).asRef(), a.at(1), a.at(2));
+}
+
+fn enumerateNext(vm: *Vm, a: Args) Err!Value {
+    try natives.methodArity(vm, a, "__next__", 0, 0);
+    const e = a.at(0);
+    const v = try ops.enumerateStep(vm, e.asRef()) orelse {
+        return vm.preludeTail("_enumerate_next", &.{ e, vm.heap.field(e.asRef(), ops.I.source).* });
+    };
+    if (v == .empty) return vm.raiseWith(.StopIteration, &.{});
+    return v;
+}
+
+/// `enumerate_take(e, item)`: the pair of the count and `item`, and the count's increment,
+/// after `_enumerate_next` drew the item in Python. Both cells exist before the change.
+fn enumerateTake(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "enumerate_take", 2, 2);
+    const e = a.at(0).asRef();
+    assert(vm.heap.kind(e) == .iterator);
+    const n = vm.heap.field(e, ops.I.index).*;
+    const after = try ops.nativeBinary(vm, .add, n, Value.small(1).?) orelse unreachable;
+    const pair = try object.newTuple(vm, &.{ n, a.at(1) });
+    vm.heap.field(e, ops.I.index).* = after;
+    assert(num.isInt(vm, after));
+    return pair;
+}
+
+fn enumerateReduce(vm: *Vm, a: Args) Err!Value {
+    try natives.methodArity(vm, a, "__reduce__", 0, 0);
+    const e = a.at(0);
+    const f = vm.heap.values(e.asRef());
+    const state = try object.newTuple(vm, &.{ f[ops.I.source], f[ops.I.index] });
+    return object.newTuple(vm, &.{ .ref(object.classOf(vm, e)), state });
 }
 
 fn iterLengthHint(vm: *Vm, a: Args) Err!Value {
@@ -439,19 +557,56 @@ fn listSort(vm: *Vm, a: Args) Err!Value {
     return vm.preludeTail("_list_sort", &.{ .ref(l), key, .boolean(reverse) });
 }
 
-const SortKind = enum { float, str };
+const SortKind = enum { float, str, tuple };
 
-/// Sorts `items` in place, by `keys` when given, if every key is a small int or float or
-/// every key is a str. Returns false when the keys need Python comparisons.
+/// The longest tuple key the native sort orders. A longer key takes the Python sort.
+const max_tuple_key = 16;
+
+/// The kind of a sort key, or null when it needs Python comparisons.
+fn sortKind(vm: *const Vm, k: Value) ?SortKind {
+    if (k.isSmall() or k.isBool() or (k.isFloat() and !std.math.isNan(k.asFloat()))) return .float;
+    if (text.isExactStr(vm, k)) return .str;
+    if (seq.isExactTuple(vm, k)) return .tuple;
+    return null;
+}
+
+/// Whether `seq.tupleLess` orders every pair of the tuple keys `ks` without Python: each
+/// position holds scalars of one `seq.ScalarKind` in every key that reaches it.
+fn tupleKeysNative(vm: *const Vm, ks: []const Value) bool {
+    var kinds: [max_tuple_key]?seq.ScalarKind = @splat(null);
+    for (ks) |k| {
+        assert(seq.isExactTuple(vm, k));
+        const items = object.tupleItems(vm, k.asRef());
+        if (items.len > max_tuple_key) return false;
+        for (items, 0..) |v, i| {
+            const kind = seq.scalarKind(vm, v) orelse return false;
+            if (kinds[i]) |seen| {
+                if (seen != kind) return false;
+            } else kinds[i] = kind;
+        }
+    }
+    return true;
+}
+
+/// Sorts `items` in place, by `keys` when given, if every key is a small int or float, every
+/// key is a str, or every key is an exact tuple whose positions each hold one kind of those
+/// scalars. Returns false when the keys need Python comparisons. A tuple sort charges fuel
+/// in proportion to its comparisons, `n * log2(n) / 16 + 1`, as `sum_items` charges `n / 16
+/// + 1` for its additions.
 fn sortValues(vm: *Vm, items: []Value, keys: ?[]Value, reverse: bool) Err!bool {
     const ks = keys orelse items;
     if (ks.len < 2) return true;
     var kind: ?SortKind = null;
     for (ks) |k| {
-        const this: SortKind = if (k.isSmall() or k.isBool() or (k.isFloat() and !std.math.isNan(k.asFloat()))) .float else if (text.isExactStr(vm, k)) .str else return false;
+        const this = sortKind(vm, k) orelse return false;
         if (kind) |kk| {
             if (kk != this) return false;
         } else kind = this;
+    }
+    if (kind == .tuple) {
+        if (!tupleKeysNative(vm, ks)) return false;
+        const depth: u64 = std.math.log2_int_ceil(usize, ks.len);
+        try vm.charge(ks.len * depth / 16 + 1);
     }
     if (keys != null) {
         // Sort an index permutation, then apply it.
@@ -484,6 +639,8 @@ fn keyLess(vm: *const Vm, kind: SortKind, x: Value, y: Value) bool {
             return fx < fy;
         },
         .str => return std.mem.order(u8, vm.heap.text(x.asRef()), vm.heap.text(y.asRef())) == .lt,
+        // `tupleKeysNative` checked every pair before the sort began.
+        .tuple => return seq.tupleLess(vm, x, y).?,
     }
 }
 
@@ -589,6 +746,73 @@ fn dictGetitem(vm: *Vm, a: Args) Err!Value {
         }
     }
     return vm.raiseWith(.KeyError, &.{k});
+}
+
+/// Whether `_count_elements` may count into `mapping` with dict operations, as CPython's C
+/// version decides: a dict whose class inherits `get` and `__setitem__` from dict.
+fn countsAsDict(vm: *Vm, mapping: Value) Err!bool {
+    if (!mapping.isRef() or vm.heap.kind(mapping.asRef()) != .dict) return false;
+    const cls = object.classOf(vm, mapping);
+    if (cls == vm.class(.dict)) return true;
+    const dict = vm.class(.dict);
+    for ([_]Value{ try text.intern(vm, "get"), vm.name(.__setitem__) }) |key| {
+        const mine = try object.lookupClass(vm, cls, key);
+        if (mine == null or mine != try object.lookupClass(vm, dict, key)) return false;
+    }
+    return true;
+}
+
+/// Counts the item `key` into the dict `d` when its hash, its comparisons and the addition
+/// to its count need no Python. Returns false before any change otherwise.
+fn countOne(vm: *Vm, d: u32, key: Value) Err!bool {
+    const h = try ops.hashOf(vm, key) orelse return false;
+    vm.eq_deferred = false;
+    const old = try coll.dictGetHashed(vm, d, key, h);
+    if (vm.eq_deferred) return false;
+    const count: Value = if (old) |o| blk: {
+        if (!o.isSmall()) return false;
+        break :blk Value.small(o.asSmall() + 1) orelse return false;
+    } else Value.small(1).?;
+    try coll.dictSetHashed(vm, d, key, count, h);
+    assert(count.isSmall());
+    assert(count.asSmall() >= 1);
+    return true;
+}
+
+/// `count_elements(mapping, items, start)`: CPython's `_count_elements` fast path over the
+/// exact list or tuple `items` from position `start`. It returns the position of the first
+/// item it left uncounted, or the length when it counted all. That item needs Python, or
+/// its count could not allocate after earlier items committed theirs. Returns None when
+/// the mapping or the items need the generic path. Each call charges `n / 16 + 1` units of
+/// fuel for the `n` items after `start`, as `sum_items` charges for its additions.
+fn countElements(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "count_elements", 3, 3);
+    const mapping = a.at(0);
+    const src = a.at(1);
+    const start = num.toI64(vm, a.at(2)) orelse return .none;
+    if (start < 0) return .none;
+    const cls = if (src.isRef()) object.classOf(vm, src) else return .none;
+    if (cls != vm.class(.list) and cls != vm.class(.tuple)) return .none;
+    if (!try countsAsDict(vm, mapping)) return .none;
+    const d = mapping.asRef();
+    const n0 = (try coll.fastItems(vm, src)).?.len;
+    if (start >= n0) return num.fromI64(vm, start);
+    try vm.charge((n0 - @as(u64, @intCast(start))) / 16 + 1);
+    var i: usize = @intCast(start);
+    // A key's `__eq__` cannot run here, so the length changes only between calls.
+    while (i < n0) : (i += 1) {
+        const key = (try coll.fastItems(vm, src)).?[i];
+        const counted = countOne(vm, d, key) catch |err| switch (err) {
+            // Earlier items committed their counts, so the call returns and the caller
+            // counts this item in Python, where the collection can run.
+            error.NeedGc => if (i > start) break else return err,
+            else => return err,
+        };
+        if (!counted) break;
+    }
+    assert(i <= n0);
+    assert(i >= start);
+    return num.fromI64(vm, @intCast(i));
 }
 
 fn dictGetMethod(vm: *Vm, a: Args) Err!Value {

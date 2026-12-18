@@ -607,6 +607,61 @@ pub fn nativeDelItem(vm: *Vm, o: Value, k: Value) Err!bool {
     }
 }
 
+/// The kinds of tuple items that `tupleLess` orders without Python: ints, bools and floats
+/// other than NaN, which compare exactly as floats since a small int has 44 bits, and exact
+/// strs, which compare by code point as their UTF-8 bytes do.
+pub const ScalarKind = enum(u8) { num, str };
+
+/// The kind of a tuple item that `tupleLess` orders natively, or null.
+pub fn scalarKind(vm: *const Vm, v: Value) ?ScalarKind {
+    if (v.isSmall() or v.isBool()) return .num;
+    if (v.isFloat()) return if (std.math.isNan(v.asFloat())) null else .num;
+    if (text.isExactStr(vm, v)) return .str;
+    return null;
+}
+
+/// Whether `v` is an exact tuple, which no `__lt__` or `__eq__` override can reach.
+pub fn isExactTuple(vm: *const Vm, v: Value) bool {
+    if (!v.isRef()) return false;
+    return vm.heap.kind(v.asRef()) == .tuple and object.classOf(vm, v) == vm.class(.tuple);
+}
+
+fn scalarNum(v: Value) f64 {
+    assert(!v.isRef());
+    if (v.isFloat()) return v.asFloat();
+    if (v.isBool()) return if (v == .true) 1 else 0;
+    return @floatFromInt(v.asSmall());
+}
+
+/// `x < y` for two exact tuples, as CPython's tuple comparison decides it: the first pair of
+/// items that differ under `==` decides by `<`, and else the shorter tuple is less. Returns
+/// null when a compared pair is not two scalars of one `ScalarKind`, so Python must decide.
+/// No pair of these scalars runs Python code or raises, so the order has no side effects.
+pub fn tupleLess(vm: *const Vm, x: Value, y: Value) ?bool {
+    assert(isExactTuple(vm, x));
+    assert(isExactTuple(vm, y));
+    const xs = object.tupleItems(vm, x.asRef());
+    const ys = object.tupleItems(vm, y.asRef());
+    const n = @min(xs.len, ys.len);
+    for (xs[0..n], ys[0..n]) |a, b| {
+        const ka = scalarKind(vm, a) orelse return null;
+        if (scalarKind(vm, b) != ka) return null;
+        if (ka == .str) {
+            const o = std.mem.order(u8, vm.heap.text(a.asRef()), vm.heap.text(b.asRef()));
+            if (o != .eq) return o == .lt;
+            continue;
+        }
+        if (a.isSmall() and b.isSmall()) {
+            if (a.asSmall() != b.asSmall()) return a.asSmall() < b.asSmall();
+            continue;
+        }
+        const fa = scalarNum(a);
+        const fb = scalarNum(b);
+        if (fa != fb) return fa < fb;
+    }
+    return xs.len < ys.len;
+}
+
 /// `item in container` for a builtin container, or null when Python must decide.
 pub fn nativeContains(vm: *Vm, container: Value, item: Value) Err!?bool {
     const kind = kindOf(vm, container) orelse return null;

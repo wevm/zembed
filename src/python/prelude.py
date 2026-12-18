@@ -262,11 +262,21 @@ def _call_dunder(f, obj, *args, **kwargs):
     return f(*args, **kwargs)
 
 
-def _binary(a, b, op, inplace):
+def _binary_first(f, x, y, a, b, op, inplace, stage):
+    # `ops.binary` found `f` as the protocol's first plain method, at `stage` of `_binary`.
+    r = f(x, y)
+    if r is NotImplemented:
+        return _binary(a, b, op, inplace, stage)
+    return r
+
+
+def _binary(a, b, op, inplace, stage=0):
+    # Stages up to `stage` already ran and returned NotImplemented: 1 is the inplace method,
+    # 2 a subclass's reflected method and 3 the left operand's method.
     name, rname, iname, sym = _BIN[op]
     ta = type(a)
     tb = type(b)
-    if inplace:
+    if inplace and stage < 1:
         f = _lookup(ta, iname, _MISSING)
         if f is not _MISSING and f is not None:
             r = _call_dunder(f, a, b)
@@ -279,11 +289,12 @@ def _binary(a, b, op, inplace):
         if fb is not _MISSING and fb is _lookup(ta, rname, _MISSING):
             fb = _MISSING
     if fb is not _MISSING and fb is not None and issubclass(tb, ta):
-        r = _call_dunder(fb, b, a)
-        if r is not NotImplemented:
-            return r
+        if stage < 2:
+            r = _call_dunder(fb, b, a)
+            if r is not NotImplemented:
+                return r
         fb = _MISSING
-    if fa is not _MISSING and fa is not None:
+    if fa is not _MISSING and fa is not None and stage < 3:
         r = _call_dunder(fa, a, b)
         if r is not NotImplemented:
             return r
@@ -313,7 +324,17 @@ _CMP = (
 )
 
 
-def _compare(a, b, op):
+def _compare_first(f, x, y, a, b, op, stage):
+    # `ops.compare` found `f` as the protocol's first plain method, at `stage` of `_compare`.
+    r = f(x, y)
+    if r is NotImplemented:
+        return _compare(a, b, op, stage)
+    return r
+
+
+def _compare(a, b, op, stage=0):
+    # Stages up to `stage` already ran and returned NotImplemented: 1 is a subclass's
+    # reflected method, 2 the left operand's method and 3 the reflected method.
     name, rname, sym = _CMP[op]
     ta = type(a)
     tb = type(b)
@@ -322,15 +343,16 @@ def _compare(a, b, op):
         f = _lookup(tb, rname, _MISSING)
         if f is not _MISSING and f is not None:
             checked = True
-            r = _call_dunder(f, b, a)
-            if r is not NotImplemented:
-                return r
+            if stage < 1:
+                r = _call_dunder(f, b, a)
+                if r is not NotImplemented:
+                    return r
     f = _lookup(ta, name, _MISSING)
-    if f is not _MISSING and f is not None:
+    if f is not _MISSING and f is not None and stage < 2:
         r = _call_dunder(f, a, b)
         if r is not NotImplemented:
             return r
-    if not checked:
+    if not checked and stage < 3:
         f = _lookup(tb, rname, _MISSING)
         if f is not _MISSING and f is not None:
             r = _call_dunder(f, b, a)
@@ -366,7 +388,7 @@ def _truth(v):
     t = type(v)
     f = _lookup(t, "__bool__", _MISSING)
     if f is not _MISSING and f is not None:
-        r = _call_dunder(f, v)
+        r = f(v) if type(f) is _function_type else _call_dunder(f, v)
         if type(r) is not bool:
             raise TypeError("__bool__ should return bool, returned " + _tname(r))
         return r
@@ -440,7 +462,10 @@ def _hash(v):
     f = _lookup(type(v), "__hash__", _MISSING)
     if f is None or f is _MISSING:
         raise TypeError("unhashable type: '%s'" % _tname(v))
-    r = _call_dunder(f, v)
+    r = f(v) if type(f) is _function_type else _call_dunder(f, v)
+    h = _native.hash_int(r)
+    if h is not None:
+        return h
     if not isinstance(r, int):
         raise TypeError("__hash__ method should return an integer")
     # A result that fits a machine word is the hash, as CPython's `slot_tp_hash` takes it.
@@ -869,8 +894,10 @@ def _dict_from_pairs(t):
 
 def _set_add_slow(s, key):
     h = _hash(key)
-    if _key_in(s, key, h) is _MISSING:
-        _native.set_add_hashed(s, key, h)
+    for k in _native.candidates(s, h):
+        if k is key or k == key:
+            return
+    _native.set_add_hashed(s, key, h)
 
 
 def _set_update(s, other):
@@ -1076,15 +1103,23 @@ def _merge_sort(keys, order):
 
 
 def _list_sort(l, key, reverse):
+    # CPython computes the keys in list order, then sorts stably, and a reversed sort keeps
+    # equal keys in list order too.
     items = list(l)
+    if key is None:
+        keys = items
+    else:
+        keys = [key(x) for x in items]
+        if _native.sort(items, keys, reverse):
+            _native.list_set_items(l, items)
+            return
+    order = list(range(len(items)))
     if reverse:
-        items.reverse()
-    keys = items if key is None else [key(x) for x in items]
-    order = _merge_sort(keys, list(range(len(items))))
-    out = [items[i] for i in order]
+        order.reverse()
+    order = _merge_sort(keys, order)
     if reverse:
-        out.reverse()
-    _native.list_set_items(l, out)
+        order.reverse()
+    _native.list_set_items(l, [items[i] for i in order])
 
 
 def _tuple_new(cls, it):
@@ -3551,11 +3586,19 @@ def sorted(iterable, /, *, key=None, reverse=False):
 
 @_export
 def max(*args, key=None, default=_MISSING):
+    if key is None and args and (len(args) == 1 or default is _MISSING):
+        r = _native.minmax_fast(args[0] if len(args) == 1 else args, True)
+        if r is not NotImplemented:
+            return r
     return _minmax("max", args, key, default, _gt)
 
 
 @_export
 def min(*args, key=None, default=_MISSING):
+    if key is None and args and (len(args) == 1 or default is _MISSING):
+        r = _native.minmax_fast(args[0] if len(args) == 1 else args, False)
+        if r is not NotImplemented:
+            return r
     return _minmax("min", args, key, default, _lt)
 
 
@@ -3663,23 +3706,17 @@ def anext(it, default=_MISSING):
     return _anext_default(aw, default)
 
 
-@_export
-class enumerate:
-    def __init__(self, iterable, start=0):
-        self._it = iter(iterable)
-        self._n = start
+def _enumerate_new(cls, iterable, start):
+    # `enumerate.__new__` for a start that is not an exact int or an iterable without a
+    # native iterator. CPython converts the start before it calls `iter`.
+    start = _index(start)
+    return _native.enumerate_make(cls, iter(iterable), start)
 
-    def __iter__(self):
-        return self
 
-    def __next__(self):
-        v = next(self._it)
-        n = self._n
-        self._n = n + 1
-        return (n, v)
-
-    def __reduce__(self):
-        return (enumerate, (self._it, self._n))
+def _enumerate_next(e, it):
+    # The step of an enumerate whose iterator or count needs Python. The count is read
+    # after the iterator returns its item.
+    return _native.enumerate_take(e, next(it))
 
 
 @_export

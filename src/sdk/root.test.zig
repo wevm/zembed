@@ -860,6 +860,119 @@ test "py: split keeps the rest's trailing space and formats keep CPython's text"
         "width too big at position 1\n", "");
 }
 
+test "py: enumerate, tuple sorts, tuple heaps and min and max match CPython" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this output. The native enumerate, the tuple-key sort, the heap
+    // natives over tuples and `minmax_fast` each meet a case they hand to Python too.
+    try expectPython(box.py,
+        \\import heapq
+        \\def show(f):
+        \\    try: print(f())
+        \\    except TypeError as e: print("TypeError:", e)
+        \\show(lambda: enumerate())
+        \\show(lambda: enumerate(5, 'a'))
+        \\show(lambda: enumerate([], start=1, x=2))
+        \\show(lambda: enumerate(start=1))
+        \\class Y:
+        \\    def __index__(s): return 3
+        \\class E(enumerate):
+        \\    def __next__(s):
+        \\        n, v = super().__next__()
+        \\        return n * 10, v
+        \\def g():
+        \\    yield 'p'
+        \\    yield 'q'
+        \\print(list(enumerate('ab', Y())), list(E('abc', start=True)))
+        \\print(list(enumerate(g(), 2**62)))
+        \\calls = []
+        \\def key(i):
+        \\    calls.append(i)
+        \\    return (i % 2, -i)
+        \\print(sorted(range(6), key=key, reverse=True), calls)
+        \\print(sorted([(1, 'b'), (1.0, 'a'), (True, 'c'), (0.5, 'd'), (1, 'b', 0)]))
+        \\h = []
+        \\for t in [(5, 'e'), (1, 'b'), (3, 'c'), (1, 'a')]:
+        \\    heapq.heappush(h, t)
+        \\print([heapq.heappop(h) for _ in range(4)], heapq.heappop([NotImplemented]))
+        \\print(max([(1, 'b'), (1, 'c')]), min(3, 1.5))
+        \\print(max([1, float('nan'), 2]), max([True, 1]))
+        \\show(lambda: max([1, 'a']))
+    , 0,
+        \\TypeError: enumerate() missing required argument 'iterable'
+        \\TypeError: 'str' object cannot be interpreted as an integer
+        \\TypeError: enumerate() takes at most 2 arguments (3 given)
+        \\TypeError: 'start' is an invalid keyword argument for enumerate()
+        \\[(3, 'a'), (4, 'b')] [(10, 'a'), (20, 'b'), (30, 'c')]
+        \\[(4611686018427387904, 'p'), (4611686018427387905, 'q')]
+        \\[1, 3, 5, 0, 2, 4] [0, 1, 2, 3, 4, 5]
+        \\[(0.5, 'd'), (1.0, 'a'), (1, 'b'), (1, 'b', 0), (True, 'c')]
+        \\[(1, 'a'), (1, 'b'), (3, 'c'), (5, 'e')] NotImplemented
+        \\(1, 'c') 1.5
+        \\2 True
+        \\TypeError: '>' not supported between instances of 'str' and 'int'
+    ++ "\n", "");
+}
+
+test "py: dunder protocols and Counter call methods as CPython does" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this output: each method once, in the protocol's order, and two
+    // `__eq__` calls for a repeated Counter key, one for the lookup and one for the store.
+    try expectPython(box.py,
+        \\from collections import Counter, defaultdict
+        \\log = []
+        \\class A:
+        \\    def __init__(s, v): s.v = v
+        \\    def __add__(s, o):
+        \\        log.append('A.add')
+        \\        return A(s.v + o.v) if isinstance(o, A) else NotImplemented
+        \\    def __radd__(s, o):
+        \\        log.append('A.radd')
+        \\        return NotImplemented
+        \\    def __eq__(s, o):
+        \\        log.append('A.eq')
+        \\        return NotImplemented
+        \\class B(A):
+        \\    def __radd__(s, o):
+        \\        log.append('B.radd')
+        \\        return B(o.v * 10 + s.v)
+        \\    def __getitem__(s, k): return ('item', k)
+        \\    def __setitem__(s, k, v): log.append(('set', k, v))
+        \\print((A(1) + A(2)).v, (A(1) + B(2)).v, A(1) == A(1), A(1) != B(2))
+        \\print(log)
+        \\log.clear()
+        \\try:
+        \\    A(1) + 3
+        \\except TypeError as e: print(e, log)
+        \\b = B(0)
+        \\b['k'] = 1
+        \\print(b[1:2], log)
+        \\hc = []
+        \\class K:
+        \\    def __init__(s, v): s.v = v
+        \\    def __hash__(s):
+        \\        hc.append(s.v)
+        \\        return hash(s.v)
+        \\    def __eq__(s, o):
+        \\        hc.append(('eq', s.v))
+        \\        return isinstance(o, K) and s.v == o.v
+        \\c = Counter(['a', K(1), 'b', K(1), 'a'])
+        \\print(sorted(c.values()), hc)
+        \\d = defaultdict(list)
+        \\for i, w in enumerate('abcab'):
+        \\    d[w].append(i)
+        \\print(sorted(d.items()), sorted(set(range(10, 0, -3))))
+    , 0,
+        \\3 12 False True
+        \\['A.add', 'B.radd', 'A.eq', 'A.eq', 'A.eq', 'A.eq']
+        \\unsupported operand type(s) for +: 'A' and 'int' ['A.add']
+        \\('item', slice(1, 2, None)) ['A.add', ('set', 'k', 1)]
+        \\[1, 2, 2] [1, 1, ('eq', 1), ('eq', 1)]
+        \\[('a', [0, 3]), ('b', [1, 4]), ('c', [2])] [1, 4, 7, 10]
+    ++ "\n", "");
+}
+
 test "py: close ends a run between slices" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();

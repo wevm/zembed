@@ -4,7 +4,7 @@ import sys as _sys
 __path__ = []
 
 
-from _collections import deque, defaultdict
+from _collections import deque, defaultdict, _count_elements
 
 
 class OrderedDict(dict):
@@ -82,8 +82,7 @@ class Counter(dict):
                 for k, v in iterable.items():
                     self[k] = self.get(k, 0) + v
             else:
-                for k in iterable:
-                    self[k] = self.get(k, 0) + 1
+                _count_elements(self, iterable)
         if kwds:
             self.update(kwds)
 

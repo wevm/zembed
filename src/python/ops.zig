@@ -410,6 +410,106 @@ fn opSymbol(op: BinOp) []const u8 {
     };
 }
 
+/// Whether the prelude's `_call_dunder` calls `f` as `f(obj, *args)`: a Python function or a
+/// method descriptor. Other class attributes bind through their own protocol.
+fn plainDunder(vm: *const Vm, f: Value) bool {
+    if (!f.isRef()) return false;
+    const off = f.asRef();
+    return switch (vm.heap.kind(off)) {
+        .function => true,
+        .native => object.classOf(vm, f) == vm.class(.method_descriptor),
+        else => false,
+    };
+}
+
+/// Calls the special method `name` of `o`'s class as `f(o, *args)`, as the prelude's
+/// `_getitem` and `_call_dunder` call it, when the method is plain. Returns null when the
+/// prelude must bind it or raise.
+fn callSpecial(vm: *Vm, o: Value, name: vm_mod.Name, args: []const Value) Err!?Outcome {
+    assert(!isBuiltin(vm, o));
+    const f = try object.lookupClass(vm, object.classOf(vm, o), vm.name(name)) orelse return null;
+    if (!plainDunder(vm, f)) return null;
+    assert(f.isRef());
+    return try call_mod.prepare(vm, f, o, args, .none);
+}
+
+/// The special methods of each binary operator in `BinOp` order, as the prelude's `_BIN`
+/// names them: the method, the reflected method and the inplace method.
+const bin_names = [_][3][]const u8{
+    .{ "__add__", "__radd__", "__iadd__" },
+    .{ "__sub__", "__rsub__", "__isub__" },
+    .{ "__mul__", "__rmul__", "__imul__" },
+    .{ "__matmul__", "__rmatmul__", "__imatmul__" },
+    .{ "__truediv__", "__rtruediv__", "__itruediv__" },
+    .{ "__floordiv__", "__rfloordiv__", "__ifloordiv__" },
+    .{ "__mod__", "__rmod__", "__imod__" },
+    .{ "__pow__", "__rpow__", "__ipow__" },
+    .{ "__lshift__", "__rlshift__", "__ilshift__" },
+    .{ "__rshift__", "__rrshift__", "__irshift__" },
+    .{ "__or__", "__ror__", "__ior__" },
+    .{ "__xor__", "__rxor__", "__ixor__" },
+    .{ "__and__", "__rand__", "__iand__" },
+};
+
+comptime {
+    assert(bin_names.len == std.enums.values(BinOp).len);
+}
+
+/// A class attribute that the dunder protocol calls: present and not None.
+fn usable(f: ?Value) ?Value {
+    const v = f orelse return null;
+    if (v == .none) return null;
+    return v;
+}
+
+/// The prelude's `_binary` up to its first call, run natively: the first method the protocol
+/// calls, through `_binary_first`, which resumes `_binary` after that stage when the method
+/// returns NotImplemented. Stage 1 is the inplace method, 2 a subclass's reflected method
+/// and 3 the left operand's method. Returns null when the protocol calls no plain method
+/// first, and `_binary` then runs whole.
+fn binaryFirst(vm: *Vm, op: BinOp, a: Value, b: Value, inplace: bool) Err!?Outcome {
+    const names = bin_names[@backingInt(op)];
+    const ta = object.classOf(vm, a);
+    const tb = object.classOf(vm, b);
+    if (inplace) {
+        const fi = try object.lookupClass(vm, ta, try text.intern(vm, names[2]));
+        const rest = [_]Value{ a, b, Value.small(@backingInt(op)).?, .true, Value.small(1).? };
+        if (usable(fi)) |f| return firstCall(vm, "_binary_first", .{ f, a, b }, &rest);
+    }
+    const fa = try object.lookupClass(vm, ta, try text.intern(vm, names[0]));
+    var fb: ?Value = null;
+    if (tb != ta) {
+        const rname = try text.intern(vm, names[1]);
+        fb = try object.lookupClass(vm, tb, rname);
+        if (fb) |x| if (try object.lookupClass(vm, ta, rname)) |y| if (x == y) {
+            fb = null;
+        };
+    }
+    const rest = [_]Value{ a, b, Value.small(@backingInt(op)).?, .boolean(inplace) };
+    if (usable(fb)) |f| if (object.isSubclass(vm, tb, ta)) {
+        return firstCall(vm, "_binary_first", .{ f, b, a }, &(rest ++ stage(2)));
+    };
+    if (usable(fa)) |f| return firstCall(vm, "_binary_first", .{ f, a, b }, &(rest ++ stage(3)));
+    return null;
+}
+
+/// The stage argument of `_binary_first` and `_compare_first`.
+fn stage(comptime n: u8) [1]Value {
+    return .{Value.small(n).?};
+}
+
+/// Calls the prelude helper `helper` as `helper(f, x, y, *rest)` for the call `f(x, y)` it
+/// makes first, when `f` is a plain method. Returns null when `f` binds in another way.
+fn firstCall(vm: *Vm, helper: []const u8, call: [3]Value, rest: []const Value) Err!?Outcome {
+    if (!plainDunder(vm, call[0])) return null;
+    assert(rest.len >= 4);
+    assert(rest.len <= 5);
+    var args: [8]Value = undefined;
+    @memcpy(args[0..3], &call);
+    @memcpy(args[3..][0..rest.len], rest);
+    return try vm.preludeCall(helper, args[0 .. 3 + rest.len]);
+}
+
 /// `a op b`. Inplace operators mutate lists and sets, as `__iadd__` and `__ior__` do.
 pub fn binary(vm: *Vm, op: BinOp, a: Value, b: Value, inplace: bool) Err!Outcome {
     try vm.charge(1);
@@ -438,6 +538,7 @@ pub fn binary(vm: *Vm, op: BinOp, a: Value, b: Value, inplace: bool) Err!Outcome
             return binaryTypeError(vm, op, a, b, inplace);
         }
     }
+    if (try binaryFirst(vm, op, a, b, inplace)) |outcome| return outcome;
     return vm.preludeCall("_binary", &.{ a, b, Value.small(@backingInt(op)).?, .boolean(inplace) });
 }
 
@@ -923,7 +1024,46 @@ pub fn compare(vm: *Vm, op: CmpOp, a: Value, b: Value) Err!Outcome {
             return compareTypeError(vm, op, a, b);
         }
     }
+    if (try compareFirst(vm, op, a, b)) |outcome| return outcome;
     return vm.preludeCall("_compare", &.{ a, b, Value.small(@backingInt(op)).? });
+}
+
+/// The special methods of each comparison in `CmpOp` order and their reflections, as the
+/// prelude's `_CMP` names them.
+const cmp_names = [_][2]vm_mod.Name{
+    .{ .__lt__, .__gt__ },
+    .{ .__le__, .__ge__ },
+    .{ .__eq__, .__eq__ },
+    .{ .__ne__, .__ne__ },
+    .{ .__gt__, .__lt__ },
+    .{ .__ge__, .__le__ },
+};
+
+comptime {
+    assert(cmp_names.len == std.enums.values(CmpOp).len);
+}
+
+/// The prelude's `_compare` up to its first call, run natively, as `binaryFirst` runs
+/// `_binary`. Stage 1 is a subclass's reflected method, 2 the left operand's method and 3
+/// the right operand's reflected method.
+fn compareFirst(vm: *Vm, op: CmpOp, a: Value, b: Value) Err!?Outcome {
+    const names = cmp_names[@backingInt(op)];
+    const ta = object.classOf(vm, a);
+    const tb = object.classOf(vm, b);
+    const rest = [_]Value{ a, b, Value.small(@backingInt(op)).? };
+    if (ta != tb and object.isSubclass(vm, tb, ta)) {
+        if (usable(try object.lookupClass(vm, tb, vm.name(names[1])))) |f| {
+            return firstCall(vm, "_compare_first", .{ f, b, a }, &(rest ++ stage(1)));
+        }
+    }
+    if (usable(try object.lookupClass(vm, ta, vm.name(names[0])))) |f| {
+        return firstCall(vm, "_compare_first", .{ f, a, b }, &(rest ++ stage(2)));
+    }
+    // No method of the subclass ran, so `_compare` has not checked the reflection yet.
+    if (usable(try object.lookupClass(vm, tb, vm.name(names[1])))) |f| {
+        return firstCall(vm, "_compare_first", .{ f, b, a }, &(rest ++ stage(3)));
+    }
+    return null;
 }
 
 fn needsPythonCompare(vm: *const Vm, v: Value) bool {
@@ -1083,6 +1223,9 @@ pub fn getItem(vm: *Vm, o: Value, k: Value) Err!Outcome {
     try vm.charge(1);
     if (isBuiltin(vm, o) and indexSlice(vm, k)) return vm.preludeCall("_slice_getitem", &.{ o, k });
     if (isBuiltin(vm, o)) if (try seq.nativeGetItem(vm, o, k)) |r| return .{ .value = r };
+    if (!isBuiltin(vm, o) and !object.isClass(vm, o)) {
+        if (try callSpecial(vm, o, .__getitem__, &.{k})) |outcome| return outcome;
+    }
     return vm.preludeCall("_getitem", &.{ o, k });
 }
 
@@ -1090,6 +1233,9 @@ pub fn setItem(vm: *Vm, o: Value, k: Value, v: Value) Err!Outcome {
     try vm.charge(1);
     if (isBuiltin(vm, o) and indexSlice(vm, k)) return discard(try vm.preludeCall("_slice_setitem", &.{ o, k, v }));
     if (isBuiltin(vm, o)) if (try seq.nativeSetItem(vm, o, k, v)) return .none;
+    if (!isBuiltin(vm, o)) {
+        if (try callSpecial(vm, o, .__setitem__, &.{ k, v })) |outcome| return discard(outcome);
+    }
     return discard(try vm.preludeCall("_setitem", &.{ o, k, v }));
 }
 
@@ -1097,6 +1243,9 @@ pub fn delItem(vm: *Vm, o: Value, k: Value) Err!Outcome {
     try vm.charge(1);
     if (isBuiltin(vm, o) and indexSlice(vm, k)) return discard(try vm.preludeCall("_slice_delitem", &.{ o, k }));
     if (isBuiltin(vm, o)) if (try seq.nativeDelItem(vm, o, k)) return .none;
+    if (!isBuiltin(vm, o)) {
+        if (try callSpecial(vm, o, .__delitem__, &.{k})) |outcome| return discard(outcome);
+    }
     return discard(try vm.preludeCall("_delitem", &.{ o, k }));
 }
 
@@ -1191,7 +1340,12 @@ pub fn next(vm: *Vm, it: Value) Err!Outcome {
     if (!it.isRef()) return vm.preludeCall("_next", &.{it});
     const off = it.asRef();
     switch (vm.heap.kind(off)) {
-        .iterator => if (try nativeNext(vm, off)) |v| return .{ .value = v },
+        .iterator => {
+            if (try nativeNext(vm, off)) |v| return .{ .value = v };
+            if (object.classOf(vm, it) == vm.class(.enumerate)) {
+                return vm.preludeCall("_enumerate_next", &.{ it, vm.heap.field(off, I.source).* });
+            }
+        },
         .generator => {
             if (object.classOf(vm, it) != vm.class(.generator)) return vm.preludeCall("_next", &.{it});
             const frame = try call_mod.resumeGen(vm, off, .none) orelse return .{ .value = .empty };
@@ -1199,12 +1353,50 @@ pub fn next(vm: *Vm, it: Value) Err!Outcome {
         },
         else => {},
     }
+    // A Python `__next__` runs in its own frame, so a StopIteration it raises ends a `for`
+    // loop as `_next` would. A native one would raise in the loop's frame instead.
+    if (!isBuiltin(vm, it)) {
+        const f = try object.lookupClass(vm, object.classOf(vm, it), vm.name(.__next__));
+        if (f) |m| if (m.isRef() and vm.heap.kind(m.asRef()) == .function) {
+            return call_mod.prepare(vm, m, it, &.{}, .none);
+        };
+    }
     return vm.preludeCall("_next", &.{it});
 }
 
 /// Advances a native iterator. Returns `.empty` at its end, or null for an iterator whose
-/// class is not native.
+/// class is not native or an enumerate whose step needs Python (`enumerateStep`).
 pub fn nativeNext(vm: *Vm, off: u32) Err!?Value {
+    if (object.classOf(vm, .ref(off)) == vm.class(.enumerate)) return enumerateStep(vm, off);
+    return builtinNext(vm, off);
+}
+
+/// The next pair of the enumerate `off`, as CPython's `enum_next` builds it: the count is
+/// read after the iterator returns its item. Returns `.empty` at the end, or null when the
+/// iterator is not a native one other than an enumerate, or the count leaves the small
+/// ints, and `_enumerate_next` then takes the step in Python. The pair's tuple exists
+/// before the iterator advances, so a failed allocation leaves both unchanged.
+pub fn enumerateStep(vm: *Vm, off: u32) Err!?Value {
+    assert(vm.heap.kind(off) == .iterator);
+    const src = vm.heap.field(off, I.source).*;
+    const n = vm.heap.field(off, I.index).*;
+    if (!n.isSmall()) return null;
+    const after = Value.small(n.asSmall() + 1) orelse return null;
+    if (!src.isRef() or vm.heap.kind(src.asRef()) != .iterator) return null;
+    if (object.classOf(vm, src) == vm.class(.enumerate)) return null;
+    const pair = try vm.heap.allocValues(.tuple, vm.class(.tuple), 2, .none);
+    const v = try builtinNext(vm, src.asRef()) orelse return null;
+    if (v == .empty) return .empty;
+    vm.heap.values(pair)[0] = n;
+    vm.heap.values(pair)[1] = v;
+    vm.heap.field(off, I.index).* = after;
+    assert(object.tupleLen(vm, pair) == 2);
+    return .ref(pair);
+}
+
+/// Advances an iterator of a builtin container or a range, or returns null for another
+/// class.
+fn builtinNext(vm: *Vm, off: u32) Err!?Value {
     const cls = object.classOf(vm, .ref(off));
     const f = vm.heap.values(off);
     const src = f[I.source];
