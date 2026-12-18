@@ -60,6 +60,8 @@ pub const Pattern = struct {
     /// The pattern is `*` and then ASCII literal text, or that text and then `*`, which
     /// `endsOf` matches without the automaton.
     star: ?Star = null,
+    /// The text, when it has no quoted character, which `matches` tries with `simple`.
+    text: ?Bytes = null,
 };
 
 /// A literal and a `*` before it (`lead`) or after it.
@@ -373,6 +375,10 @@ pub fn compileIn(arena: Allocator, text: Bytes, quoted: ?[]const bool, mode: Mod
         .literal = null,
         .bytes = mode.bytes,
         .star = starOf(text, quoted, extglob),
+        .text = if (quoted == null or std.mem.findScalar(bool, quoted.?, true) == null)
+            text
+        else
+            null,
     };
 }
 
@@ -779,6 +785,7 @@ fn starEnds(
 /// Reports whether the pattern matches all of `s`.
 pub fn matches(arena: Allocator, p: Pattern, s: Bytes, nocase: bool) Error!bool {
     assert(s.len <= max_len);
+    if (p.text) |t| if (simple(t, null, s, nocase)) |hit| return hit;
     var out: std.ArrayList(u32) = .empty;
     try endsOf(arena, p, s, 0, nocase, &out);
     return std.mem.findScalar(u32, out.items, @intCast(s.len)) != null;

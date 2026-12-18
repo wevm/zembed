@@ -39,7 +39,10 @@
     // the core and 8,220 of 8,244 cases took it to 2,805,888 bytes. The vector scans of grep,
     // wc, head, tail and cut, the straight-line regex captures, the radix sort, awk's split
     // keys and number fast path, and the name index took it from 2,874,577 to 2,902,539 bytes.
-    .core_sh_wasm_bytes = 2_915_000,
+    // The direct matchers for case, star and plain glob patterns, writes in place into
+    // captures, the single-threaded arena and the multi-pass sort took it from 2,906,538 to
+    // 2,914,545 bytes.
+    .core_sh_wasm_bytes = 2_920_000,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -54,6 +57,7 @@
     // Counter, tuple sorts, heaps and dunder dispatch 16,977, and the startup image, whose
     // 1,291,776 heap bytes pack to about 311,000 in place of the prelude's 65,000, 214,388.
     // Together they measure 4,467,753 bytes. A machine then starts in 5 ms instead of 56 ms
-    // under Node, and the benchmark workloads run 2.85 times faster (geometric mean).
-    .core_py_wasm_bytes = 4_475_000,
+    // under Node, and the benchmark workloads run 2.85 times faster (geometric mean). The
+    // shell's performance changes of the same day, listed above, took it to 4,475,157 bytes.
+    .core_py_wasm_bytes = 4_480_000,
 }

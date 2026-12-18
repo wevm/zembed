@@ -85,7 +85,10 @@ pub const Vm = struct {
     seed: f64 = 0,
     rand_state: u64 = 0,
 
-    pub fn fatal(vm: *Vm, comptime fmt: []const u8, args: anytype) Error {
+    /// Reports a fatal error and returns `error.Fatal`. It stays out of line, so the hot
+    /// functions that can fail save no registers for it.
+    pub noinline fn fatal(vm: *Vm, comptime fmt: []const u8, args: anytype) Error {
+        @branchHint(.cold);
         assert(vm.stack.items.len <= 1 << 20);
         assert(vm.frames.items.len <= max_depth);
         const text = vm.a.print("awk: cmd. line:1: fatal: " ++ fmt ++ "\n", args) catch
