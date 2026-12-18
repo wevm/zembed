@@ -541,6 +541,26 @@ pub const AttrSite = struct {
     at: u32 = 0,
 };
 
+pub const method_site_len = 256;
+
+/// Where a `load_method` instruction last found its attribute: an entry of a module's dict,
+/// or a method of an instance's class that the instance's dict did not shadow. An entry
+/// holds while its epoch equals `attr_epoch`, which class dict changes and collections
+/// advance, so its offsets name the same cells.
+pub const MethodSite = struct {
+    epoch: u64 = 0,
+    code: u32 = 0,
+    pc: u32 = 0,
+    key: Value = .empty,
+    /// The module's dict, or the instance's class.
+    owner: u32 = 0,
+    /// For a module: the dict's entries array and the entry's position in it.
+    entries: u32 = 0,
+    at: u32 = 0,
+    /// For a class: the method, or `empty` for a module's entry.
+    method: Value = .empty,
+};
+
 pub const Vm = struct {
     heap: Heap,
     marks: []u32,
@@ -586,6 +606,9 @@ pub const Vm = struct {
     /// Instance attribute reads by code and program counter. An entry holds while its epoch
     /// equals `attr_epoch`.
     attr_sites: [attr_site_len]AttrSite = @splat(.{}),
+    /// Method loads by code and program counter, which hold while their epoch equals
+    /// `attr_epoch`.
+    method_sites: [method_site_len]MethodSite = @splat(.{}),
     move_epoch: u64 = 1,
     /// Force a collection before every Nth allocation retry, for the simulation.
     gc_stress: u32 = 0,
@@ -1008,8 +1031,10 @@ pub const Vm = struct {
                     if (comptime o >= op_count) unreachable;
                     const op: Op = comptime @fromBackingInt(o);
                     if (comptime !hasQuick(op)) break :sw slow_code;
-                    if (!vm.quick(op, &r, arg)) break :sw slow_code;
-                    fuel -= comptime costOf(op);
+                    const charged = vm.quick(op, &r, arg);
+                    if (charged == 0) break :sw slow_code;
+                    assert(charged <= max_cost);
+                    fuel -= charged;
                     continue :sw fetch(&r, fuel, fast_floor, &arg);
                 },
             };
@@ -1079,22 +1104,29 @@ pub const Vm = struct {
     /// Whether `quick` handles some cases of the instruction.
     fn hasQuick(op: Op) bool {
         return switch (op) {
-            .nop, .pop_top, .copy, .swap, .load_const, .load_fast, .store_fast, .jump, .store_attr, .load_attr, .load_name, .store_name, .store_global, .load_global, .pop_jump_if_false, .pop_jump_if_true, .pop_jump_if_none, .pop_jump_if_not_none, .is_op, .binary_op, .inplace_op, .compare_op, .unary_op, .binary_subscr, .store_subscr, .for_iter, .call, .call_method, .return_value, .return_const => true,
+            .nop, .pop_top, .copy, .swap, .load_const, .load_fast, .store_fast, .jump, .store_attr, .load_attr, .load_name, .store_name, .store_global, .load_global, .pop_jump_if_false, .pop_jump_if_true, .pop_jump_if_none, .pop_jump_if_not_none, .is_op, .binary_op, .inplace_op, .compare_op, .unary_op, .binary_subscr, .store_subscr, .for_iter, .call, .call_method, .return_value, .return_const, .load_method => true,
             else => false,
         };
     }
 
-    /// Run one instruction that `hasQuick` names, or return false and change nothing, which
-    /// leaves it to `exec`. A call and a return move the registers to the other frame.
-    inline fn quick(vm: *Vm, comptime op: Op, r: *Regs, arg: u32) bool {
+    /// Run one instruction that `hasQuick` names and return the fuel it charges, or return 0
+    /// and change nothing, which leaves it to `exec`. A call and a return move the registers
+    /// to the other frame.
+    inline fn quick(vm: *Vm, comptime op: Op, r: *Regs, arg: u32) u8 {
         const next = r.pc + code.inst_size;
+        const cost: u8 = comptime @intCast(costOf(op));
         switch (op) {
-            .call, .call_method => return vm.quickCall(r, arg, op == .call_method, next),
-            .return_value => return vm.quickReturn(r, r.vals[r.s - 1]),
-            .return_const => return vm.quickReturn(r, r.consts[arg]),
+            .call, .call_method => return if (vm.quickCall(r, arg, op == .call_method, next)) cost else 0,
+            .return_value => return if (vm.quickReturn(r, r.vals[r.s - 1])) cost else 0,
+            .return_const => return if (vm.quickReturn(r, r.consts[arg])) cost else 0,
+            .load_method => {
+                const charged = vm.quickMethod(r);
+                if (charged != 0) r.pc = next;
+                return charged;
+            },
             else => {
-                r.pc = vm.quickOp(r, op, arg, next) orelse return false;
-                return true;
+                r.pc = vm.quickOp(r, op, arg, next) orelse return 0;
+                return cost;
             },
         }
     }
@@ -1732,7 +1764,7 @@ pub const Vm = struct {
                 }
             },
             .delete_attr => try vm.dispatchVoid(1, object.delAttr(vm, vm.peek(1), vm.nameAt(c, arg)), next),
-            .load_method => try vm.loadMethod(vm.nameAt(c, arg), next, pc),
+            .load_method => try vm.loadMethod(vm.nameAt(c, arg), .{ .code = c, .pc = pc, .next = next }),
             .binary_op, .inplace_op => {
                 const o: code.BinOp = @fromBackingInt(@as(u8, @intCast(arg)));
                 try vm.dispatch(2, ops.binary(vm, o, vm.peek(2), vm.peek(1), op == .inplace_op), next, pc);
@@ -2237,9 +2269,13 @@ pub const Vm = struct {
         return vm.dispatchVoid(1, ops.setItem(vm, .ref(ns), key, vm.peek(1)), next);
     }
 
-    fn loadMethod(vm: *Vm, key: Value, next: u32, pc: u32) Err!void {
+    fn loadMethod(vm: *Vm, key: Value, site: Site) Err!void {
+        const next = site.next;
         const receiver = vm.peek(1);
         if (try object.lookupMethod(vm, receiver, key)) |method| {
+            if (receiver.isRef() and vm.cellHeader(refOf(receiver)).kind == .instance) {
+                vm.methodSite(site.code, site.pc).* = .{ .epoch = vm.attr_epoch, .code = site.code, .pc = site.pc, .key = key, .owner = vm.cellHeader(refOf(receiver)).cls, .method = method };
+            }
             vm.commit(1, &.{ method, receiver }, next);
             return;
         }
@@ -2248,14 +2284,65 @@ pub const Vm = struct {
             else => return err,
         };
         switch (outcome) {
-            .value => |v| vm.commit(1, &.{ v, .empty }, next),
+            .value => |v| {
+                try vm.rememberModuleAttr(receiver, key, site);
+                vm.commit(1, &.{ v, .empty }, next);
+            },
             .frame => |f| {
                 vm.commit(1, &.{}, next);
                 vm.enter(f, .method, 0);
             },
             .none => unreachable,
         }
-        _ = pc;
+    }
+
+    fn methodSite(vm: *Vm, c: u32, pc: u32) *MethodSite {
+        const at = ((c *% 0x9E3779B1) ^ (pc *% 0xC2B2AE35)) >> 16 & (method_site_len - 1);
+        return &vm.method_sites[at];
+    }
+
+    /// Record where a module attribute that `load_method` read lives in the module's dict,
+    /// when the dict holds the same interned key there.
+    fn rememberModuleAttr(vm: *Vm, receiver: Value, key: Value, site: Site) Err!void {
+        if (!receiver.isRef() or vm.cellHeader(refOf(receiver)).kind != .module) return;
+        const d = object.moduleDict(vm, refOf(receiver));
+        const ev = vm.cellValues(d)[coll.D.entries];
+        if (ev == .none) return;
+        const at = try coll.dictIndex(vm, d, key) orelse return;
+        if (coll.entries(vm, d)[at * 3 + 1] != key) return;
+        vm.methodSite(site.code, site.pc).* = .{ .epoch = vm.attr_epoch, .code = site.code, .pc = site.pc, .key = key, .owner = d, .entries = refOf(ev), .at = at };
+    }
+
+    /// A `load_method` that a site answers: a module's attribute, which charges as `getAttr`
+    /// does, or an instance's method. Returns the fuel charged, or 0 to leave it to `exec`.
+    inline fn quickMethod(vm: *Vm, r: *Regs) u8 {
+        const recv = r.vals[r.s - 1];
+        if (!recv.isRef()) return 0;
+        const c = r.codeOff();
+        const e = vm.methodSite(c, r.pc);
+        if (e.epoch != vm.attr_epoch or e.code != c or e.pc != r.pc) return 0;
+        const hd = vm.cellHeader(refOf(recv));
+        const rv = vm.cellValues(refOf(recv));
+        if (e.method == .empty) {
+            if (hd.kind != .module or rv[0] != makeRef(e.owner)) return 0;
+            if (vm.cellValues(e.owner)[coll.D.entries] != makeRef(e.entries)) return 0;
+            const g = vm.cellValues(e.entries);
+            const at = e.at * 3;
+            if (at + 2 >= g.len or g[at + 1] != e.key) return 0;
+            r.vals[r.s - 1] = g[at + 2];
+            r.vals[r.s] = .empty;
+            r.s += 1;
+            return 2;
+        }
+        if (hd.kind != .instance or hd.cls != e.owner) return 0;
+        const d = rv[0];
+        if (d.isRef() and vm.cellHeader(refOf(d)).kind == .dict) {
+            if (coll.dictGet(vm, refOf(d), e.key) catch return 0) |_| return 0;
+        }
+        r.vals[r.s - 1] = e.method;
+        r.vals[r.s] = recv;
+        r.s += 1;
+        return 1;
     }
 
     fn containsOp(vm: *Vm, negate: bool, next: u32, pc: u32) Err!void {
