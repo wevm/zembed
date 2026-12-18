@@ -81,7 +81,11 @@ const packets = [_]Packet{
     }, .module = "src/files/live.zig" },
 };
 
-const Images = struct { stored: *std.Build.Module, compressed: *std.Build.Module };
+const Images = struct { stored: *std.Build.Module, compressed: *std.Build.Module, files: *std.Build.Step.WriteFile };
+
+/// The files `jsimage` records for a selection: both encodings, the prelude, the engine sum and
+/// the deferred scripts.
+const realm_files = [_][]const u8{ "realm.img", "realm.stored", "prelude.lz", "engine.sum", "scripts.lz" };
 
 const Library = enum { esnext, web, node };
 
@@ -135,6 +139,20 @@ fn buildImages(b: *std.Build, tool: *std.Build.Step.Compile, scripts: []const st
         run.addArg(contract);
         for (scripts) |script| run.addFileArg(script);
     }
+    return imageModules(b, files, selection);
+}
+
+/// The images under `dir/<lib>[-intl]`, which `zig build realm` installed with the same flags.
+/// Release jobs record each image once and share it across targets, since recording Intl takes
+/// a minute of a core build.
+fn prebuiltImages(b: *std.Build, dir: []const u8, selection: Selection) Images {
+    const files = b.addWriteFiles();
+    const name = b.fmt("{t}{s}", .{ selection.lib, if (selection.intl) "-intl" else "" });
+    for (realm_files) |file| _ = files.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ dir, name, file }) }, file);
+    return imageModules(b, files, selection);
+}
+
+fn imageModules(b: *std.Build, files: *std.Build.Step.WriteFile, selection: Selection) Images {
     // Linux maps the stored heap copy-on-write at a whole-page offset. Wasm downloads
     // only the compressed template and expands it once per instance.
     const deferred = b.fmt("pub const scripts = @embedFile(\"scripts.lz\");\n" ++
@@ -147,6 +165,7 @@ fn buildImages(b: *std.Build, tool: *std.Build.Step.Compile, scripts: []const st
     return .{
         .stored = b.createModule(.{ .root_source_file = files.add("stored.zig", stored) }),
         .compressed = b.createModule(.{ .root_source_file = files.add("image.zig", compressed) }),
+        .files = files,
     };
 }
 
@@ -175,7 +194,14 @@ pub fn build(b: *std.Build) void {
     const setup_scripts = b.option([]const std.Build.LazyPath, "image-script", "Trusted setup scripts in execution order") orelse &.{};
     const scripts = imageScripts(b, selection, setup_scripts);
     const contract = b.option([]const u8, "image-contract", "Host operation contract for snapshot compatibility") orelse "";
-    const images = buildImages(b, jsimage, scripts, contract, selection);
+    const realm_dir = b.option([]const u8, "realm", "Link the images `zig build realm` installed under this directory");
+    const images = if (realm_dir) |dir| prebuiltImages(b, dir, selection) else buildImages(b, jsimage, scripts, contract, selection);
+    const realm_step = b.step("realm", "Install this selection's recorded images for -Drealm");
+    realm_step.dependOn(&b.addInstallDirectory(.{
+        .source_dir = images.files.getDirectory(),
+        .install_dir = .prefix,
+        .install_subdir = b.fmt("realm/{t}{s}", .{ lib, if (intl) "-intl" else "" }),
+    }).step);
     const realm_image = images.compressed;
     const realm_stored = images.stored;
 
