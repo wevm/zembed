@@ -7109,11 +7109,61 @@ _native.class_dict_set(type, "__abstractmethods__",
                        property(_type_abstract_get, _type_abstract_set, _type_abstract_del))
 _native.class_dict_set(type, "__type_params__", property(_type_params_get, _type_params_set))
 _native.class_dict_set(type, "__flags__", property(_type_flags))
-_TEXT_SIGNATURES = {bool: "(object=False, /)", list: "(iterable=(), /)", tuple: "(iterable=(), /)",
-                    object: "()", float: "(x=0, /)", type(None): "()", memoryview: "(object)",
-                    frozenset: "(iterable=(), /)", set: "(iterable=(), /)",
-                    map: "(function, iterable, /, *iterables, strict=False)"}
-_native.class_dict_set(type, "__text_signature__", property(lambda cls: _TEXT_SIGNATURES.get(cls)))
+class _BuiltinDoc(int):
+    # The `__doc__` or `__text_signature__` of a builtin, from the records of `docs.bin`: a key,
+    # a text signature and a docstring. The first read inflates it, so startup never does. The
+    # value selects the attribute: 0 and 1 read a native function's signature and doc, 2 a
+    # getset's doc, 3 a builtin class's signature, and 4 its doc, which its dict then keeps.
+    # Each piece of code here enters the startup image, so the class holds all of it.
+    __slots__ = ()
+    table = {}
+
+    def __get__(self, obj, cls=None):
+        kind = int(self)
+        if kind == 3:
+            obj = cls if obj is None else obj
+            return self.lookup(obj.__name__, 0) if _native.class_layout(obj) & (1 << 8) else None
+        if obj is not None and kind < 4:
+            if kind == 2:
+                return self.lookup(obj.__objclass__.__name__ + "." + obj.__name__, 1)
+            owner = _native.native_owner(obj)
+            if owner is None:
+                return None
+            return self.lookup(obj.__name__ if owner == "builtins"
+                               else owner.__name__ + "." + obj.__name__, kind)
+        for c in (type(obj) if cls is None else cls).__mro__:
+            if _native.class_dict(c).get("__doc__") is self:
+                doc = self.lookup(c.__name__, 1)
+                if kind == 4:
+                    _native.class_dict_set(c, "__doc__", doc)
+                return doc
+        return None
+
+    @staticmethod
+    def lookup(key, index):
+        # Field `index` of the record `key`: 0 for the text signature, 1 for the docstring.
+        table = _BuiltinDoc.table
+        if not table:
+            data = _native.zlib_inflate(_native.doc_data(), 15, None, 0, -1)[1].decode()
+            fields = [None if f == "\x01" else f for f in data.split("\x00")]
+            assert fields[-1] == ""
+            assert len(fields) % 3 == 1
+            for i in range(0, len(fields) - 1, 3):
+                table[fields[i]] = (fields[i + 1], fields[i + 2])
+        found = table.get(key)
+        return None if found is None else found[index]
+
+
+for _t in (_method_descriptor_type, _builtin_type):
+    _native.class_dict_set(_t, "__text_signature__", _BuiltinDoc(0))
+    _native.class_dict_set(_t, "__doc__", _BuiltinDoc(1))
+_native.class_dict_set(type(int.real), "__doc__", _BuiltinDoc(2))
+_native.class_dict_set(type, "__text_signature__", _BuiltinDoc(3))
+_t = _BuiltinDoc(4)
+for _c in list(_B.__dict__.values()) + [type(None), type(NotImplemented), type(...)]:
+    if (isinstance(_c, type) and _native.class_layout(_c) & (1 << 8)
+            and _native.class_dict(_c).get("__doc__", 0) is None):
+        _native.class_dict_set(_c, "__doc__", _t)
 
 
 @_export
@@ -7155,7 +7205,16 @@ class _Printer:
         print(self.__data)
 
 
-class _Helper:
+class _Helper(object):
+    """Define the builtin 'help'.
+
+    This is a wrapper around pydoc.help that provides a helpful message
+    when 'help' is typed at the Python interactive prompt.
+
+    Calling help() at the Python prompt starts an interactive help session.
+    Calling help(thing) prints help for the python object 'thing'.
+    """
+
     def __repr__(self):
         return "Type help() for interactive help, or help(object) for help about object."
 
@@ -7200,7 +7259,11 @@ class BuiltinImporter:
         return False
 
 
-Quitter.__module__ = _Printer.__module__ = _Helper.__module__ = "_sitebuiltins"
+for _c in (Quitter, _Printer, _Helper):
+    _c.__module__ = "_sitebuiltins"
+    for _v in _c.__dict__.values():
+        if type(_v) is _function_type:
+            _v.__module__ = "_sitebuiltins"
 BuiltinImporter.__module__ = "_frozen_importlib"
 _B.exit = Quitter("exit", "Ctrl-D (i.e. EOF)")
 _B.quit = Quitter("quit", "Ctrl-D (i.e. EOF)")

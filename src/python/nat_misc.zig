@@ -79,6 +79,8 @@ pub const entries = [_]Entry{
     prop(.BaseException, "__dict__", excDict),
     setter(.BaseException, "__dict__", excSetDict),
     native("exc_attrs", excAttrsNative),
+    native("doc_data", docData),
+    native("native_owner", nativeOwner),
     m(.KeyError, "__str__", keyErrorStr),
     prop(.StopIteration, "value", stopValue),
     setter(.StopIteration, "value", excAttrSetter("value")),
@@ -172,7 +174,6 @@ pub const entries = [_]Entry{
     prop(.property, "__doc__", propertyDoc),
     prop(.property, "__isabstractmethod__", propertyAbstract),
     prop(.property, "__name__", propertyName),
-    prop(.getset_descriptor, "__doc__", getsetDoc),
     prop(.getset_descriptor, "__objclass__", getsetObjclass),
     m(.getset_descriptor, "__repr__", getsetRepr),
     setter(.property, "__name__", propertySetName),
@@ -318,6 +319,31 @@ fn excSetDict(vm: *Vm, a: Args) Err!Value {
     }
     vm.heap.field(e, EX.dict).* = a.at(1);
     return .none;
+}
+
+/// The docstrings and text signatures of the builtins, which `tools/gen_docs.py` writes.
+const doc_blob = @embedFile("docs.bin");
+
+/// `doc_data()`: the bytes of `docs.bin`, which the prelude's `_builtin_doc` inflates.
+fn docData(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "doc_data", 0, 0);
+    assert(a.count() == 0);
+    return seq.newBytes(vm, doc_blob);
+}
+
+/// `native_owner(f)`: the class that defines the native function `f`, the string
+/// `'builtins'` for a builtin function, or None for anything else.
+fn nativeOwner(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "native_owner", 1, 1);
+    const f = a.at(0);
+    if (!isKind(vm, f, .native)) return .none;
+    const e = natives.all[@intCast(vm.heap.field(f.asRef(), 0).asSmall())];
+    assert(e.name.len > 0);
+    return switch (e.owner) {
+        .class => |c| .ref(vm.class(c)),
+        .builtins => text.intern(vm, "builtins"),
+        .sys, .native => .none,
+    };
 }
 
 /// `exc_attrs(e)`: the dict of the exception's slot attributes, which `__dict__` leaves out.
@@ -1004,12 +1030,6 @@ fn propertySetter(vm: *Vm, a: Args) Err!Value {
 
 fn propertyDeleter(vm: *Vm, a: Args) Err!Value {
     return propertyCopy(vm, a, 2);
-}
-
-fn getsetDoc(vm: *Vm, a: Args) Err!Value {
-    _ = vm;
-    _ = a;
-    return .none;
 }
 
 /// `__objclass__`: the class whose attribute the descriptor is, kept in the doc slot.

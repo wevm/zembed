@@ -162,6 +162,7 @@ pub const entries = [_]Entry{
     .{ .owner = .{ .class = .int }, .name = "__getnewargs__", .func = getnewargs },
     .{ .owner = .{ .class = .int }, .name = "bit_length", .func = bitLength },
     .{ .owner = .{ .class = .int }, .name = "bit_count", .func = bitCount },
+    .{ .owner = .{ .class = .int }, .name = "__sizeof__", .func = intSizeof },
     .{ .owner = .{ .class = .int }, .name = "to_bytes", .func = toBytes },
     .{ .owner = .{ .class = .int }, .name = "from_bytes", .func = fromBytes, .kind = .classmethod },
     .{ .owner = .{ .class = .int }, .name = "as_integer_ratio", .func = intRatio },
@@ -519,6 +520,17 @@ fn bitCount(vm: *Vm, a: Args) Err!Value {
     var n: u64 = 0;
     for (i.mag) |l| n += @popCount(l);
     return num.fromU64(vm, n);
+}
+
+/// `int.__sizeof__()`: the bytes CPython's integer of this magnitude takes, a 24-byte header
+/// and one 4-byte digit per 30 bits, with at least one digit.
+fn intSizeof(vm: *Vm, a: Args) Err!Value {
+    var buf: num.Small = undefined;
+    const i = num.view(vm, a.at(0), &buf) orelse
+        return vm.typeError("descriptor '__sizeof__' requires an 'int' object", .{});
+    const digits: u64 = @max(1, (big.bitLen(i.mag) + 29) / 30);
+    assert(digits >= 1);
+    return num.fromU64(vm, 24 + 4 * digits);
 }
 
 fn byteorderArg(vm: *Vm, a: Args, pos: usize) Err!bool {

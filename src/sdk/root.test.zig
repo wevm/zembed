@@ -876,6 +876,32 @@ test "py: str methods keep CPython's results on their native paths" {
     );
 }
 
+test "py: builtins carry CPython's docstrings, text signatures and help" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Docstrings and text signatures come from the table of CPython's, keyed by the class that
+    // defines each native, so an instance, a subclass and a bound method find the same record.
+    // A bound method's help drops its receiver. The output is CPython 3.14's and 3.15's.
+    try expectPython(box.py,
+        \\print(int.__doc__.splitlines()[0], (7).__doc__ == int.__doc__, bool.__doc__[:7])
+        \\print(int.bit_length.__doc__.splitlines()[0], int.bit_length.__text_signature__)
+        \\print(int.to_bytes.__text_signature__, int.from_bytes.__text_signature__)
+        \\print(int.real.__doc__, len.__text_signature__, int.__getnewargs__.__doc__)
+        \\print((1).__sizeof__(), (2**30).__sizeof__(), int.__text_signature__)
+        \\print(bool.__text_signature__, True.bit_length.__doc__ == int.bit_length.__doc__)
+        \\help((5).bit_length)
+    , 0, "int([x]) -> integer True Returns\n" ++
+        "Number of bits necessary to represent self in binary. ($self, /)\n" ++
+        "($self, /, length=1, byteorder='big', *, signed=False) " ++
+        "($type, /, bytes, byteorder='big', *, signed=False)\n" ++
+        "the real part of a complex number ($module, obj, /) None\n" ++
+        "28 32 None\n(object=False, /) True\n" ++
+        "Help on built-in function bit_length:\n\n" ++
+        "bit_length() method of builtins.int instance\n" ++
+        "    Number of bits necessary to represent self in binary.\n\n" ++
+        "    >>> bin(37)\n    '0b100101'\n    >>> (37).bit_length()\n    6\n\n", "");
+}
+
 test "py: split keeps the rest's trailing space and formats keep CPython's text" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
