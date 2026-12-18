@@ -848,9 +848,12 @@ const CellContext = struct {
         defer shared.mutex.unlock(shared.io);
         if (shared.stored) |store| try current(store);
         for (shared.overlays.items) |item| if (item.stored) |store| try current(store);
-        if (job) |run| if (run.recovery_revision) |saved| {
-            if (shared.revision() != saved) return error.StaleSnapshot;
-        };
+        if (job) |run| {
+            if (run.landed != null) return error.StaleSnapshot;
+            if (run.recovery_revision) |saved| {
+                if (shared.revision() != saved) return error.StaleSnapshot;
+            }
+        }
     }
 
     fn current(store: *stores.Owner) Error!void {
@@ -1742,8 +1745,13 @@ const Checkpoint = struct {
     const magic = "ZCP4";
     const checksum = volume.storage.digest;
 
+    /// The bytes of the record a staged apply leaves in its overlay: the root and revision it
+    /// replaced, then the apply's digest.
+    const landed_bytes = 32 + 4 + 32;
+
     // The caller holds the file lock. A takeover changes the token, not the committed roots.
-    fn bind(runtime: CellContext) Error!stores.Digest {
+    // With `before`, the overlay at that index binds the root its last staged apply replaced.
+    fn bind(runtime: CellContext, before: ?u32) Error!stores.Digest {
         const shared = runtime.shared;
         if (runtime.policy.closedLocked()) return error.Closed;
         var data = Io.Writer.Allocating.init(runtime.allocator);
@@ -1755,7 +1763,7 @@ const Checkpoint = struct {
             if (!tree.private or tree.mounts.items.len != shared.overlays.items.len)
                 return error.Unsupported;
             if (shared.stored) |owner| try storedRoot(out, owner);
-            for (shared.overlays.items) |item| {
+            for (shared.overlays.items, 0..) |item, index| {
                 checkpoint_wire.string(out, item.path) catch return error.OutOfMemory;
                 defer Sandbox.Files.attempted(item.overlay, false);
                 var scratch = Arena.init(runtime.allocator);
@@ -1767,10 +1775,38 @@ const Checkpoint = struct {
                 const pin = version orelse return error.Unsupported;
                 if (pin.len == 0) return error.Unsupported;
                 checkpoint_wire.string(out, pin) catch return error.OutOfMemory;
-                if (item.stored) |owner| try storedRoot(out, owner);
+                const owner = item.stored orelse continue;
+                if (before != @as(u32, @intCast(index))) {
+                    try storedRoot(out, owner);
+                    continue;
+                }
+                const record = volume.overlay.Overlay.landed(&item.overlay.upper) orelse
+                    return error.StaleSnapshot;
+                if (record.len != landed_bytes) return error.StaleSnapshot;
+                try CellContext.current(owner);
+                out.writeAll(&owner.image.machine) catch return error.OutOfMemory;
+                out.writeAll(&owner.image.binding) catch return error.OutOfMemory;
+                out.writeAll(record[0..36]) catch return error.OutOfMemory;
             }
         }
         return checksum(data.written());
+    }
+
+    // The digest of the one staged apply that moved an overlay's stored root past the
+    // checkpoint's, or null. Each overlay whose last edit is such an apply is tried alone, so
+    // the result names exactly one apply, which the restored run must apply again.
+    fn landed(saved: Checkpoint, runtime: CellContext) Error!?stores.Digest {
+        const shared = runtime.shared;
+        if (shared.tree == null) return null;
+        for (shared.overlays.items, 0..) |item, index| {
+            if (item.stored == null) continue;
+            const record = volume.overlay.Overlay.landed(&item.overlay.upper) orelse continue;
+            if (record.len != landed_bytes) continue;
+            const note: stores.Digest = record[36..landed_bytes].*;
+            const at: u32 = @intCast(index);
+            if (std.mem.eql(u8, &saved.binding, &try bind(runtime, at))) return note;
+        }
+        return null;
     }
 
     fn storedRoot(out: *Io.Writer, owner: *stores.Owner) Error!void {
@@ -1792,7 +1828,11 @@ const Checkpoint = struct {
         const shared = cell.runtime.shared;
         shared.mutex.lockUncancelable(shared.io);
         defer shared.mutex.unlock(shared.io);
-        if (!std.mem.eql(u8, &saved.binding, &try bind(cell.runtime))) return error.StaleSnapshot;
+        // A stored overlay may hold one committed apply past the checkpoint's root.
+        const landed_note = if (std.mem.eql(u8, &saved.binding, &try bind(cell.runtime, null)))
+            null
+        else
+            try saved.landed(cell.runtime) orelse return error.StaleSnapshot;
         if (shared.tree == null or shared.stored != null) {
             if (saved.workspace.len != 0) return error.StaleSnapshot;
         } else if (shared.revision() != 1) {
@@ -1804,7 +1844,9 @@ const Checkpoint = struct {
             try checkpoint_wire.install(shared, saved.workspace);
         }
         cell.loop.?.job.recovery_revision = shared.revision();
+        cell.loop.?.job.landed = landed_note;
         cell.recovering = shared.tree != null;
+        assert(landed_note == null or cell.recovering);
     }
 
     fn encode(saved: Checkpoint, cell: *Cell, data: *Io.Writer.Allocating) Error!void {
@@ -1831,10 +1873,11 @@ const Checkpoint = struct {
         const saved = try checkpoint_wire.read(Checkpoint, arena.allocator(), &rest, has_scripts);
         if (count == 0 or count - 1 > saved.calls) return error.InvalidSnapshot;
         if (saved.call != 0 or saved.parent != 0 or saved.links.len != 0) return error.InvalidSnapshot;
-        if (!journal.valid(saved.run)) return error.InvalidSnapshot;
+        if (saved.run.len != 0 and !journal.valid(saved.run)) return error.InvalidSnapshot;
         var cell = try saved.open(runtime);
         errdefer cell.deinit();
         cell.run_id = try runtime.allocator.dupe(u8, saved.run);
+        cell.unnamed = saved.run.len == 0;
         const loop = try cell.start();
         const m = &loop.machine;
         try saved.recover(m.root());
@@ -1955,6 +1998,9 @@ pub const Cell = struct {
     next_leaf: u32 = first_leaf,
     /// The run's ID, which starts every operation ID of the call tree. The cell owns it.
     run_id: []const u8 = "",
+    /// A raw restore's run keeps no name, so its calls carry an empty operation ID instead
+    /// of a fresh one that a Hand would take for a new operation. A checkpoint keeps it so.
+    unnamed: bool = false,
     poisoned: bool = false,
     scratch: Arena,
     calls: std.ArrayList(Call) = .empty,
@@ -2396,7 +2442,7 @@ pub const Cell = struct {
         shared.mutex.lockUncancelable(shared.io);
         defer shared.mutex.unlock(shared.io);
         if (shared.revision() != loop.revision) return error.StaleSnapshot;
-        const binding = try Checkpoint.bind(cell.runtime);
+        const binding = try Checkpoint.bind(cell.runtime, null);
         const workspace = try Checkpoint.capture(shared);
         defer shared.allocator.free(workspace);
         var data = Io.Writer.Allocating.init(shared.allocator);
@@ -2410,7 +2456,7 @@ pub const Cell = struct {
                 std.mem.indexOfScalar(*Sandbox.Machine.Node, loop.machine.nodes.items, p).?
             else
                 0;
-            if (node.parent == null and cell.run_id.len == 0) try cell.nameRun(null);
+            assert(node.parent != null or cell.run_id.len != 0 or cell.unnamed);
             try saveFrame(node, @intCast(parent), binding, if (node.parent == null) workspace else "", &data);
         }
         const hash = Checkpoint.checksum(data.written());
@@ -3776,10 +3822,22 @@ pub const Sandbox = struct {
             return owner.apply(upper, .{}, r, null);
         }
 
-        // One head swap publishes a staged volume, as a rename does after its edits.
-        fn replaceOverlay(context: *anyopaque, upper: *volume.Volume) volume.storage.Error!void {
+        // One head swap publishes a staged volume, as a rename does after its edits. Its last
+        // edit records the root and revision it replaces and the apply's digest, so a
+        // checkpoint bound to the old root can resume after this one apply (Checkpoint.landed).
+        fn replaceOverlay(
+            context: *anyopaque,
+            upper: *volume.Volume,
+            note: *const stores.Digest,
+        ) volume.storage.Error!void {
             const owner: *stores.Owner = @ptrCast(@alignCast(context));
             try owner.current();
+            var counted: [4]u8 = undefined;
+            std.mem.writeInt(u32, &counted, owner.image.revision, .little);
+            const record: [Checkpoint.landed_bytes]u8 = owner.image.root ++ counted ++ note.*;
+            const path = volume.overlay.applied_path;
+            _ = try upper.apply(.{}, .{ .op = .upsert, .path = path, .a = &record });
+            assert(volume.overlay.Overlay.landed(upper) != null);
             try owner.image.create(upper);
             try owner.publish();
         }
@@ -5294,18 +5352,29 @@ pub const Sandbox = struct {
                 return .{ .status = .conflict, .paths = merged.conflicts, .version = merged.version };
             }
             const before = owner.revision();
-            const result = overlay.applyMerged(edits.changes, merged.changed);
-            attempted(overlay, if (result) |_| false else |err| err == error.Pending);
-            try result;
+            const note = try volume.overlay.Overlay.fingerprint(arena, edits.changes, edits.base);
+            // An apply with nothing to change publishes nothing, so a repeated apply keeps the
+            // record of the one before it.
+            if (merged.changed.len == 0) attempted(overlay, false) else {
+                const result = overlay.applyMerged(edits.changes, merged.changed, &note);
+                attempted(overlay, if (result) |_| false else |err| err == error.Pending);
+                try result;
+            }
+            const applied: Applied = .{ .status = .committed, .paths = merged.changed, .version = merged.version };
             // Only the sole driver of this view can adopt a Hand edit it started from.
             // An unrelated write must still invalidate the checkpoint.
-            if (owner.active.first != owner.active.last) return .{ .status = .committed, .paths = merged.changed, .version = merged.version };
+            if (owner.active.first != owner.active.last) return applied;
             if (owner.active.first) |node| {
                 const run: *Job = @alignCast(@fieldParentPtr("node", node));
-                if (run.policy == b.policy and run.recovery_revision == before)
-                    run.recovery_revision = owner.revision();
+                if (run.policy != b.policy or run.recovery_revision != before) return applied;
+                // A restore over a landed apply resumes only once the same apply repeats.
+                if (run.landed) |landed| {
+                    if (!std.mem.eql(u8, &landed, &note)) return applied;
+                    run.landed = null;
+                }
+                run.recovery_revision = owner.revision();
             }
-            return .{ .status = .committed, .paths = merged.changed, .version = merged.version };
+            return applied;
         }
 
         /// Runs each read-only mount's `prepare`, so a repository pins its commit, loads its
@@ -5820,6 +5889,7 @@ pub const Sandbox = struct {
         pub fn restoreWith(self: *const JavaScript, snapshot: []const u8, limits: Limits) Error!Cell {
             var cell = try self.session.runtime.thaw(snapshot, false, limits);
             cell.manual = true;
+            cell.unnamed = true;
             return cell;
         }
 
@@ -5918,6 +5988,9 @@ pub const Sandbox = struct {
         shared: *Shared,
         /// The workspace at restore, advanced only under the file lock.
         recovery_revision: ?u64 = null,
+        /// The digest of a stored apply that landed after the restored checkpoint. The run
+        /// steps only after `fs.apply` repeats exactly that apply.
+        landed: ?stores.Digest = null,
         session: ?*Session = null,
         policy: *const Policy,
         actions: bool = true,
@@ -6498,7 +6571,7 @@ pub const Sandbox = struct {
             const node = try gpa.create(Node);
             errdefer gpa.destroy(node);
             node.* = .{ .job = job, .cell = cell, .outcome = .{ .arena = .init(gpa) } };
-            if (cell.run_id.len == 0) try cell.nameRun(null);
+            if (cell.run_id.len == 0 and !cell.unnamed) try cell.nameRun(null);
             try m.nodes.append(gpa, node);
             assert(m.root() == node);
             assert(m.flights.items.len == 0);
@@ -6528,7 +6601,11 @@ pub const Sandbox = struct {
         /// number of each enclosing `js.exec` from the root, then `local`.
         fn writeOperation(m: *const Machine, w: *Io.Writer, node: *const Node, local: u32) Io.Writer.Error!void {
             const root_cell = m.root().cell;
-            assert(root_cell.run_id.len != 0);
+            // An unnamed run's calls carry an empty operation ID.
+            if (root_cell.run_id.len == 0) {
+                assert(root_cell.unnamed);
+                return;
+            }
             // Depth stays below 16, so a chain never exceeds the root, 16 children and the call.
             var chain: [18]u32 = undefined;
             chain[0] = local;
@@ -6992,7 +7069,10 @@ pub const Sandbox = struct {
             grant.tool = try gpa.dupe(u8, call.tool);
             grant.input = try gpa.dupe(u8, call.input);
             grant.operation = try m.operation(gpa, node, call.id);
-            grant.policy.operation = .{ .prefix = grant.operation, .count = &grant.nested };
+            grant.policy.operation = if (grant.operation.len == 0)
+                .{}
+            else
+                .{ .prefix = grant.operation, .count = &grant.nested };
             var view = grant.policy.borrow();
             view.fs.metered = true;
             try m.issue(node, call.id, kind, .{ .tool = .{ .action = handler, .invocation = .{

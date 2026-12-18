@@ -35,11 +35,22 @@ Recovery restores the journaled checkpoint with no replies. With a saved reply, 
 reply's edits against the base, then resolves the call. Without one, it sends the same
 operation ID again, and the Hand answers a repeated ID from its receipt.
 
+A stored Brain keeps an apply that returned `committed`, so its store's root has moved past
+the checkpoint's. Each staged apply records the root it replaced and the apply's digest as the
+overlay's last edit. A restore accepts a head one such apply past the checkpoint's root. The
+restored run then steps only after `fs.apply` repeats that exact apply, which changes nothing.
+Any other edit after the apply still refuses the checkpoint with `StaleSnapshot`.
+
 ### Operation IDs
 
 Every tool and action call carries `operationId`: the run's `id`, each enclosing call number
 from the root, then the call's number, joined by `/`. A checkpoint keeps the run's name, so a
 restore, a replay under the same `id` and a takeover issue the same IDs.
+
+A caller's `id` holds no `/`, so run `turn/2` cannot issue the IDs of run `turn`'s second call.
+A replay with `answers` must name the recorded run's `id`, and fails with `Diverged` without
+one. A raw snapshot keeps no name, so its restored calls carry an empty `operationId`, and the
+Brain sends the ID it journaled.
 
 | Call | Operation ID |
 | --- | --- |
@@ -54,15 +65,19 @@ path by path. A path the Hand left as the base showed keeps the newer Brain edit
 sides changed differently returns `conflict` and changes nothing. A store commits every change
 in one head swap.
 
+An entry the Hand made again under its own deletion, as `rm -r d; mkdir d` leaves, is opaque. It
+differs from a plain entry, and the apply removes and hides the old path before it makes the
+new one, so the backend's entries below it stay deleted.
+
 ## Laws and invariants
 
 D1 to D4 constrain one Brain step under kills at each boundary. They assume a journal and a
 Hand receipt table that survive a kill, and they make no progress guarantee.
 
-- **D1. A Hand runs each operation at most once across kills and takeovers.** Inv `Once`. Mutation `spec:rekey`, `code:fresh_run_id`. Test `sim:durability`.
-- **D2. A reported step is durable with its files.** Inv `Durable`. Mutation `spec:early`, `code:apply_unpublished`. Test `sim:durability`.
+- **D1. A Hand runs each operation at most once across kills and takeovers.** Inv `Once`. Mutation `spec:rekey`, `code:fresh_run_id`, `code:raw_named`, `code:slash_run_id`, `code:answers_unnamed`. Test `sim:durability`.
+- **D2. A reported step is durable with its files, and its checkpoint resumes over them.** Inv `Durable`. Mutation `spec:early`, `code:apply_unpublished`, `code:landed_refused`, `code:landed_any`. Test `sim:durability`.
 - **D3. A kill during an apply leaves the old files or the new files.** Inv `Whole`. Mutation `spec:split`, `code:apply_per_edit`. Test `sim:durability`.
-- **D4. An apply keeps a Brain edit made after the Hand's base.** Inv `Kept`. Mutation `spec:blind`, `code:merge_blind`. Test `sim:durability`.
+- **D4. An apply keeps a Brain edit made after the Hand's base, and every Hand edit.** Inv `Kept`. Mutation `spec:blind`, `code:merge_blind`, `code:merge_opaque`. Test `sim:durability`.
 
 ## Alternatives
 
@@ -86,9 +101,13 @@ Four faults violate their laws, and two witnesses reach a resend after a kill an
 after a kill.
 
 [`tests/sim/durability.zig`](../../../tests/sim/durability.zig) drives the Zig SDK through
-all 20 schedules: JavaScript, shell and Python cells, each killed at one of five boundaries or
-not at all, and a stored apply killed after it returns or during its store commit. Each code
-mutation fails the simulation, which `zig build mutants -Dpackets=durability` requires.
+all 62 schedules. JavaScript, shell and Python cells wait on two Hand calls, and a JavaScript
+Brain also keeps its files in a store. Each cell is killed at one of six boundaries in either step,
+or not at all. Six more schedules kill a stored apply after it returns or during its commit,
+restore a raw snapshot, resume a nested child's call beside an action's calls, and replay
+answers with and without the run's `id`. The model checks one step without a store, so the
+resume over a landed apply rests on the simulation alone. Each code mutation fails the
+simulation, which `zig build mutants -Dpackets=durability` requires.
 
 ```sh
 # Model-check the packet, check traceability and run the simulation.

@@ -1,15 +1,21 @@
-//! A simulation of one Brain step across the sandbox boundary (specs/core/009-durability),
-//! through the public Zig SDK. Each seed picks a JavaScript, shell or Python cell and a kill:
-//! between checkpoint and journal commit, before dispatch, after send, after reply or after
-//! apply. A kill drops the Brain's sandbox and cell. The journal and the Hand's receipts
-//! survive, and a fresh owner resumes from the journal. Two more seeds kill a stored apply
-//! after it returns and during its store commit.
+//! A simulation of Brain steps across the sandbox boundary (specs/core/009-durability),
+//! through the public Zig SDK. Each cell seed picks a JavaScript, shell or Python cell that
+//! waits on two Hand calls, kept in memory or, for JavaScript, in a store, a step and a
+//! kill at that step: between checkpoint and journal commit, before dispatch, after send, after
+//! reply, after apply, or after resolve and before the journal records the next step. A kill
+//! drops the Brain's sandbox and cell. The journal, the store and the Hand's receipts survive,
+//! and a fresh owner resumes from the journal. Six more seeds kill a stored apply after it
+//! returns and during its store commit, restore a raw snapshot, resume a nested child's call
+//! beside an action's calls, and replay a run's answers with and without its ID.
 //!
 //! Every schedule must end as the model says:
-//! - The Hand runs the operation once, and a resumed wait names the same operation ID (D1).
-//! - A stored apply that returned `committed` survives the kill with both files (D2).
+//! - The Hand runs each operation once. It keys receipts on the operation ID the resumed call
+//!   carries, and a receipt answers only the request that made it (D1).
+//! - A stored apply that returned `committed` survives the kill with both files, and a stored
+//!   Brain resumes its journaled checkpoint after that apply, only once it repeats (D2).
 //! - A stored apply killed during its commit leaves both files or neither (D3).
-//! - The result keeps the Brain's edit made after the Hand's base, and the Hand's files (D4).
+//! - The result keeps the Brain's edit made after the Hand's base, and lands the Hand's
+//!   edits, the deletion of a directory it made again included (D4).
 //!
 //! Usage: durability_sim <first seed> <count> [--trace]
 const std = @import("std");
@@ -23,31 +29,55 @@ const Allocator = std.mem.Allocator;
 const Language = enum { js, sh, py };
 
 /// Where the Brain dies, as a process kill would stop it.
-const Cut = enum { checkpoint, dispatch, send, reply, apply, none };
+const Cut = enum { checkpoint, dispatch, send, reply, apply, resolve, none };
 
-/// The cell schedules, then two stored applies.
-const cell_schedules = @typeInfo(Language).@"enum".field_names.len * @typeInfo(Cut).@"enum".field_names.len;
-const schedules = cell_schedules + 2;
+/// Where the Brain keeps its files: in memory, which a checkpoint carries, or in a store.
+const Keep = enum { memory, stored };
+
+/// Each Brain the cell schedules cover. A store refuses shell and Python cells.
+const Brain = struct { language: Language, keep: Keep };
+const brains = [_]Brain{
+    .{ .language = .js, .keep = .memory },
+    .{ .language = .sh, .keep = .memory },
+    .{ .language = .py, .keep = .memory },
+    .{ .language = .js, .keep = .stored },
+};
+
+/// The schedules after the cell schedules.
+const Extra = enum { stored_killed, stored_committed, raw, nested, replay_named, replay_unnamed };
+
+/// Each cell waits on one Hand call per step.
+const steps = 2;
+const languages = @typeInfo(Language).@"enum".field_names.len;
+const keeps = @typeInfo(Keep).@"enum".field_names.len;
+const cuts = @typeInfo(Cut).@"enum".field_names.len;
+const cell_schedules = brains.len * steps * cuts;
+const schedules = cell_schedules + @typeInfo(Extra).@"enum".field_names.len;
 
 const Killed = error.Killed;
 
-/// The backend: one file `/main` at "A", revision "A", read-only.
+/// The backend at revision "A", read-only: `/main` at "A", and `/d` holding `keep` at "K".
 const Pinned = struct {
     const Fs = Sandbox.Filesystem;
 
     fn read(_: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Fs.Failure!void {
-        if (!std.mem.eql(u8, path, "/main")) return error.NotFound;
-        out.writeAll("A") catch return error.Storage;
+        const data = if (std.mem.eql(u8, path, "/main"))
+            "A"
+        else if (std.mem.eql(u8, path, "/d/keep")) "K" else return error.NotFound;
+        out.writeAll(data) catch return error.Storage;
     }
 
     fn list(_: ?*anyopaque, path: []const u8, out: *Fs.Entries) Fs.Failure!void {
-        assert(std.mem.eql(u8, path, "/"));
+        if (std.mem.eql(u8, path, "/d")) return out.add("keep", .file);
+        if (!std.mem.eql(u8, path, "/")) return error.NotFound;
         try out.add("main", .file);
+        try out.add("d", .directory);
     }
 
     fn stat(_: ?*anyopaque, path: []const u8) Fs.Failure!Fs.Stat {
-        if (std.mem.eql(u8, path, "/")) return .{ .kind = .directory };
-        if (std.mem.eql(u8, path, "/main")) return .{ .kind = .file, .size = 1 };
+        if (std.mem.eql(u8, path, "/") or std.mem.eql(u8, path, "/d")) return .{ .kind = .directory };
+        if (std.mem.eql(u8, path, "/main") or std.mem.eql(u8, path, "/d/keep"))
+            return .{ .kind = .file, .size = 1 };
         return error.NotFound;
     }
 
@@ -69,28 +99,47 @@ const Pinned = struct {
     const mounts: []const Fs.Mount = &.{.{ .path = "/repo", .backend = backend }};
 };
 
+/// One journaled step: the checkpoint at its wait, the call and the Hand's reply.
+const Step = struct {
+    checkpoint: []const u8,
+    operation: []const u8,
+    call: u32,
+    reply: ?Changes = null,
+    /// Set once an apply of the reply returned `committed`, which a stored Brain keeps.
+    applied: bool = false,
+};
+
 /// The Brain's durable record. Its arena outlives every owner of one seed.
 const Journal = struct {
     arena: Allocator,
-    checkpoint: ?[]const u8 = null,
-    operation: []const u8 = "",
-    call: u32 = 0,
-    base: Changes = .{},
-    reply: ?Changes = null,
+    /// The files before the cell's own edit, which every Hand starts from.
+    base: ?Changes = null,
+    steps: [steps]Step = undefined,
+    count: u32 = 0,
+    /// Set once a stored Brain's sandbox exists, so a later owner restores it.
+    created: bool = false,
     done: ?[]const u8 = null,
 };
+
+/// A Hand's receipt: the request that made it and the edits it returned.
+const Receipt = struct { request: []const u8, changes: Changes };
 
 /// The Hand's receipts by operation ID, and its effects. Both survive a Brain's kill.
 const Hand = struct {
     gpa: Allocator,
     io: std.Io,
     arena: Allocator,
-    receipts: std.StringArrayHashMapUnmanaged(Changes) = .empty,
+    receipts: std.StringArrayHashMapUnmanaged(Receipt) = .empty,
     runs: u32 = 0,
 
-    /// The Hand starts from `base` and writes two files. A repeated ID returns its receipt.
-    fn execute(hand: *Hand, operation: []const u8, base: Changes) !Changes {
-        if (hand.receipts.get(operation)) |saved| return saved;
+    /// The Hand starts from `base` and edits files. A repeated ID returns its receipt, and a
+    /// receipt made by another request means two operations shared an ID.
+    fn execute(hand: *Hand, operation: []const u8, request: []const u8, base: Changes) !Changes {
+        if (operation.len == 0) return error.Unnamed;
+        if (hand.receipts.get(operation)) |saved| {
+            if (!std.mem.eql(u8, saved.request, request)) return error.Collision;
+            return saved.changes;
+        }
         hand.runs += 1;
         var box = try Sandbox.create(hand.gpa, hand.io, .{
             .tools = &.{sdk.fs(.{ .mounts = Pinned.mounts })},
@@ -100,27 +149,38 @@ const Hand = struct {
         const start = try box.fs.changes(hand.arena, "/repo");
         const took = try box.fs.apply(hand.arena, "/repo", .{ .changes = base, .base = start });
         if (took.status != .committed) return error.HandConflict;
-        _ = try box.fs.writeFile(.{ .path = "r1", .data = "1" });
-        _ = try box.fs.writeFile(.{ .path = "r2", .data = "2" });
+        if (std.mem.eql(u8, request, "build")) {
+            // `rm -r d; mkdir d; echo n > d/n` deletes the backend's `d/keep`.
+            _ = try box.fs.writeFile(.{ .path = "r1", .data = "1" });
+            try box.fs.rm(.{ .path = "d", .recursive = true });
+            try box.fs.mkdir(.{ .path = "d" });
+            _ = try box.fs.writeFile(.{ .path = "d/n", .data = "n" });
+        } else _ = try box.fs.writeFile(.{ .path = "r2", .data = "2" });
         const changes = try box.fs.changes(hand.arena, "/repo");
-        try hand.receipts.put(hand.arena, try hand.arena.dupe(u8, operation), changes);
+        const receipt: Receipt = .{ .request = try hand.arena.dupe(u8, request), .changes = changes };
+        try hand.receipts.put(hand.arena, try hand.arena.dupe(u8, operation), receipt);
         return changes;
     }
 };
 
 const Totals = struct {
-    cuts: [@typeInfo(Cut).@"enum".field_names.len]u32 = @splat(0),
-    languages: [@typeInfo(Language).@"enum".field_names.len]u32 = @splat(0),
+    cuts: [cuts]u32 = @splat(0),
+    languages: [languages]u32 = @splat(0),
+    keeps: [keeps]u32 = @splat(0),
     resumed: u32 = 0,
     redelivered: u32 = 0,
+    landed: u32 = 0,
     stored: [2]u32 = @splat(0),
+    extras: u32 = 0,
 };
 
 const Sim = struct {
     gpa: Allocator,
     io: std.Io,
     trace: bool,
-    language: Language,
+    language: Language = .js,
+    keep: Keep = .memory,
+    store: ?*sdk.stores.Store = null,
     journal: *Journal,
     hand: *Hand,
     totals: *Totals,
@@ -132,16 +192,18 @@ const Sim = struct {
     fn source(sim: *const Sim) []const u8 {
         return switch (sim.language) {
             .js =>
-            \\await tools.fs.writeFile('notes', 'brain')
-            \\const r = await tools.hand.run('build')
-            \\const read = (path) => tools.fs.readFile(path, 'utf8')
-            \\return [r, await read('r1'), await read('r2'), await read('notes')].join(',')
+            \\await tools.fs.writeFile('/repo/notes', 'brain')
+            \\const a = await tools.hand.run('build')
+            \\const b = await tools.hand.run('test')
+            \\const read = (path) => tools.fs.readFile('/repo/' + path, 'utf8')
+            \\return [a, b, await read('r1'), await read('r2'), await read('notes'), await read('d/n')].join(',')
             ,
-            .sh => "echo brain > notes; hand build; cat r1 r2 notes",
+            .sh => "echo brain > notes; hand build; hand test; cat r1 r2 notes d/n",
             .py =>
             \\open('notes', 'w').write('brain')
-            \\r = tools.hand('build')
-            \\print(r + open('r1').read() + open('r2').read() + open('notes').read())
+            \\a = tools.hand('build')
+            \\b = tools.hand('test')
+            \\print(a + b + open('r1').read() + open('r2').read() + open('notes').read() + open('d/n').read())
             ,
         };
     }
@@ -156,9 +218,9 @@ const Sim = struct {
 
     fn expected(sim: *const Sim) []const u8 {
         return switch (sim.language) {
-            .js => "\"ok,1,2,brain\"",
-            .sh => "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"ok\\n12brain\\n\"}",
-            .py => "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"ok12brain\\n\"}",
+            .js => "\"ok,ok,1,2,brain,n\"",
+            .sh => "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"ok\\nok\\n12brain\\nn\"}",
+            .py => "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"okok12brainn\\n\"}",
         };
     }
 
@@ -170,82 +232,139 @@ const Sim = struct {
         };
     }
 
-    fn restore(sim: *const Sim, box: *Sandbox, bytes: []const u8, replies: []const Cell.Delivery) !Cell {
+    fn restore(sim: *const Sim, box: *Sandbox, bytes: []const u8) !Cell {
         return switch (sim.language) {
-            .js => box.js.restoreCheckpoint(bytes, replies),
-            .sh => box.sh.restoreCheckpoint(bytes, replies),
-            .py => box.py.restoreCheckpoint(bytes, replies),
+            .js => box.js.restoreCheckpoint(bytes, &.{}),
+            .sh => box.sh.restoreCheckpoint(bytes, &.{}),
+            .py => box.py.restoreCheckpoint(bytes, &.{}),
         };
+    }
+
+    /// A Brain's sandbox: fresh in memory, or the stored one a later owner restores.
+    fn open(sim: *Sim) !Sandbox {
+        const store = sim.store orelse return Sandbox.create(sim.gpa, sim.io, .{
+            .tools = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = Pinned.mounts }) },
+            .cwd = "/repo",
+        });
+        const tools: []const Sandbox.Tool = &.{ sdk.javascript(.{}), sdk.fs(.{ .mounts = Pinned.mounts }) };
+        // A store's owner keeps the default working directory, so the JavaScript source names
+        // absolute paths.
+        if (sim.journal.created) return Sandbox.restore(sim.gpa, sim.io, .{ .store = store, .tools = tools });
+        const box = try Sandbox.create(sim.gpa, sim.io, .{ .store = store, .tools = tools });
+        sim.journal.created = true;
+        return box;
     }
 
     /// Applies the Hand's reply against the base the Hand started from.
     fn apply(sim: *const Sim, box: *Sandbox, arena: Allocator, reply: Changes) !void {
-        const applied = try box.fs.apply(arena, "/repo", .{ .changes = reply, .base = sim.journal.base });
+        const applied = try box.fs.apply(arena, "/repo", .{ .changes = reply, .base = sim.journal.base.? });
         if (applied.status == .committed) return;
         sim.note("apply returned {t} over {d} paths", .{ applied.status, applied.paths.len });
         return error.ApplyConflict;
     }
 
-    /// One owner's run from the journal, killed at `cut`.
-    fn run(sim: *Sim, cut: Cut) !void {
+    /// A restored stored Brain whose reply already landed steps only after the same apply
+    /// repeats. Neither a step nor another apply first may unlock it (D2).
+    fn probe(sim: *const Sim, box: *Sandbox, arena: Allocator, cell: *Cell, call: u32) !void {
+        sim.totals.landed += 1;
+        if (cell.resolve(.{ .id = call, .value = sim.answer() })) |_| return error.LandedUnchecked else |err| {
+            if (err != error.StaleSnapshot) return err;
+        }
+        const other = try box.fs.apply(arena, "/repo", .{ .changes = .{}, .base = .{} });
+        if (other.status != .committed or other.paths.len != 0) return error.ApplyConflict;
+        if (cell.resolve(.{ .id = call, .value = sim.answer() })) |_| return error.LandedUnchecked else |err| {
+            if (err != error.StaleSnapshot) return err;
+        }
+    }
+
+    /// One owner's run from the journal, killed at `cut` in step `at`.
+    fn run(sim: *Sim, cut: Cut, at: u32) !void {
         const journal = sim.journal;
-        var box = try Sandbox.create(sim.gpa, sim.io, .{
-            .tools = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = Pinned.mounts }) },
-            .cwd = "/repo",
-        });
+        var box = try sim.open();
         defer box.deinit();
         var scratch = std.heap.ArenaAllocator.init(sim.gpa);
         defer scratch.deinit();
-        var cell = if (journal.checkpoint) |bytes| blk: {
+        const arena = scratch.allocator();
+        // The base precedes the cell's own edit, which the apply must keep.
+        if (journal.base == null) journal.base = try box.fs.changes(journal.arena, "/repo");
+        var index: u32 = 0;
+        var cell = if (journal.count != 0) blk: {
             sim.totals.resumed += 1;
-            break :blk try sim.restore(&box, bytes, &.{});
-        } else blk: {
-            // The base precedes the cell's own edit, which the apply must keep.
-            journal.base = try box.fs.changes(journal.arena, "/repo");
-            break :blk try sim.spawn(&box);
-        };
+            index = journal.count - 1;
+            break :blk try sim.restore(&box, journal.steps[index].checkpoint);
+        } else try sim.spawn(&box);
         defer cell.deinit();
-        if (journal.reply == null) {
-            const wait = (try cell.next()) orelse return error.NoWait;
+        if (journal.count != 0) if (journal.steps[index].reply) |reply| {
+            // The restored cell waits again. The saved reply's edits land before its answer.
+            const saved = &journal.steps[index];
+            sim.totals.redelivered += 1;
+            if (sim.keep == .stored and saved.applied) try sim.probe(&box, arena, &cell, saved.call);
+            try sim.apply(&box, arena, reply);
+            try cell.resolve(.{ .id = saved.call, .value = sim.answer() });
+            index += 1;
+        };
+        while (try cell.next()) |wait| : (index += 1) {
             if (wait.pending.len != 1) return error.WrongWait;
+            if (index == steps) return error.ExtraWait;
             const call = wait.pending[0];
-            if (journal.checkpoint == null) {
+            if (index == journal.count) {
                 const bytes = try cell.checkpoint();
                 defer sim.gpa.free(bytes);
-                if (cut == .checkpoint) return Killed;
-                journal.checkpoint = try journal.arena.dupe(u8, bytes);
-                journal.operation = try journal.arena.dupe(u8, call.operation_id);
-                journal.call = call.id;
-                sim.note("journaled {s} at call {d}", .{ journal.operation, journal.call });
-            } else if (!std.mem.eql(u8, call.operation_id, journal.operation)) {
-                // D1: a restored wait names the operation the journal recorded.
-                sim.note("resumed wait names {s}, journal holds {s}", .{ call.operation_id, journal.operation });
-                return error.OperationMoved;
+                if (cut == .checkpoint and index == at) return Killed;
+                journal.steps[index] = .{
+                    .checkpoint = try journal.arena.dupe(u8, bytes),
+                    .operation = try journal.arena.dupe(u8, call.operation_id),
+                    .call = call.id,
+                };
+                journal.count += 1;
+                sim.note("journaled {s} at call {d}", .{ call.operation_id, call.id });
             }
-            if (cut == .dispatch) return Killed;
-            const reply = try sim.hand.execute(journal.operation, journal.base);
-            if (cut == .send) return Killed;
-            journal.reply = reply;
-            if (cut == .reply) return Killed;
-            try sim.apply(&box, scratch.allocator(), reply);
-            if (cut == .apply) return Killed;
-        } else {
-            // The restored cell waits again. The saved reply's edits land before its answer.
-            sim.totals.redelivered += 1;
-            try sim.apply(&box, scratch.allocator(), journal.reply.?);
+            try sim.step(&box, arena, &cell, call, index, if (index == at) cut else .none);
         }
-        if (cell.state().pending.len != 0) try cell.resolve(.{ .id = journal.call, .value = sim.answer() });
-        while (try cell.next()) |_| return error.ExtraWait;
+        if (index != steps) return error.MissingWait;
+        try sim.finish(&box, &cell);
+    }
+
+    /// Sends step `index`'s waiting call to the Hand, applies its reply and resolves the call,
+    /// killed at `cut`. The Hand keys receipts on the ID the resumed call carries (D1).
+    fn step(sim: *Sim, box: *Sandbox, arena: Allocator, cell: *Cell, call: sdk.Call, index: u32, cut: Cut) !void {
+        const journal = sim.journal;
+        assert(index + 1 == journal.count);
+        const entry = &journal.steps[index];
+        assert(entry.call == call.id);
+        if (cut == .dispatch) return Killed;
+        const request = if (index == 0) "build" else "test";
+        const reply = try sim.hand.execute(call.operation_id, request, journal.base.?);
+        if (cut == .send) return Killed;
+        entry.reply = reply;
+        if (cut == .reply) return Killed;
+        try sim.apply(box, arena, reply);
+        entry.applied = true;
+        if (cut == .apply) return Killed;
+        try cell.resolve(.{ .id = call.id, .value = sim.answer() });
+        if (cut == .resolve) return Killed;
+    }
+
+    fn finish(sim: *Sim, box: *Sandbox, cell: *Cell) !void {
         const value = cell.state().value orelse return error.NoValue;
-        journal.done = try journal.arena.dupe(u8, value);
+        // D4: the Hand removed `d` before making it again, so the backend's `d/keep` is gone.
+        var buffer: [8]u8 = undefined;
+        if (box.fs.readFile(.{ .path = "/repo/d/keep", .buffer = &buffer })) |_| {
+            return error.DeletionLost;
+        } else |err| if (err != error.NotFound) return err;
+        sim.journal.done = try sim.journal.arena.dupe(u8, value);
     }
 };
 
-fn cells(sim: *Sim, cut: Cut) !void {
-    sim.run(cut) catch |err| switch (err) {
+fn cells(sim: *Sim, cut: Cut, at: u32) !void {
+    var memory = try sdk.stores.memoryWithKey(sim.gpa, @splat(7));
+    defer memory.deinit();
+    if (sim.keep == .stored) sim.store = &memory;
+    defer sim.store = null;
+    sim.run(cut, at) catch |err| switch (err) {
         error.Killed => {
-            sim.note("killed at {t}", .{cut});
-            try sim.run(.none);
+            sim.note("killed at {t} in step {d}", .{ cut, at + 1 });
+            try sim.run(.none, 0);
         },
         else => return err,
     };
@@ -254,8 +373,8 @@ fn cells(sim: *Sim, cut: Cut) !void {
         sim.note("result {s}", .{done});
         return error.WrongResult;
     }
-    // D1: one effect, whatever the kill.
-    if (sim.hand.runs != 1) {
+    // D1: one effect per operation, whatever the kill.
+    if (sim.hand.runs != steps) {
         sim.note("the Hand ran {d} times", .{sim.hand.runs});
         return error.DuplicateDispatch;
     }
@@ -328,7 +447,7 @@ fn stored(sim: *Sim, key: [32]u8, room: u32) !void {
         var box = try Sandbox.create(sim.gpa, sim.io, .{ .store = &store, .tools = tools });
         defer box.deinit();
         const base = try box.fs.changes(arena, "/repo");
-        const changes = try sim.hand.execute("store/1", base);
+        const changes = try sim.hand.execute("store/1", "build", base);
         // One swap commits the whole apply. A store that refuses the swap kills the commit.
         gate.allowed = gate.swaps + room;
         const result = box.fs.apply(arena, "/repo", .{ .changes = changes, .base = base });
@@ -345,26 +464,198 @@ fn stored(sim: *Sim, key: [32]u8, room: u32) !void {
     defer next.deinit();
     var buffer: [8]u8 = undefined;
     const r1 = if (next.fs.readFile(.{ .path = "/repo/r1", .buffer = &buffer })) |_| true else |_| false;
-    const r2 = if (next.fs.readFile(.{ .path = "/repo/r2", .buffer = &buffer })) |_| true else |_| false;
-    sim.note("stored apply {s}: r1 {}, r2 {}", .{ if (committed) "committed" else "killed", r1, r2 });
+    const n = if (next.fs.readFile(.{ .path = "/repo/d/n", .buffer = &buffer })) |_| true else |_| false;
+    sim.note("stored apply {s}: r1 {}, d/n {}", .{ if (committed) "committed" else "killed", r1, n });
     // D3: the restored files hold both results or neither.
-    if (r1 != r2) return error.HalfApplied;
+    if (r1 != n) return error.HalfApplied;
     // D2: an apply that returned `committed` is durable.
     if (committed and !r1) return error.EarlyAcknowledgment;
     if (!committed and r1) return error.UnreportedCommit;
     sim.totals.stored[@intFromBool(committed)] += 1;
 }
 
+/// A raw snapshot of a run named `turn-1`, killed after send. Its restored call carries no
+/// operation ID, so the Brain sends the journaled one again. A fresh ID would reach the Hand
+/// as a new operation (D1).
+fn raw(sim: *Sim) !void {
+    const tools: []const Sandbox.Tool = &.{sdk.javascript(.{})};
+    const source = "return await tools.hand.run('build')";
+    var snapshot: std.Io.Writer.Allocating = .init(sim.gpa);
+    defer snapshot.deinit();
+    const operation = first: {
+        var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = tools });
+        defer box.deinit();
+        var cell = try box.js.spawn(source, .{ .id = "turn-1" });
+        defer cell.deinit();
+        const wait = (try cell.next()) orelse return error.NoWait;
+        try cell.snapshot(&snapshot.writer);
+        const id = try sim.journal.arena.dupe(u8, wait.pending[0].operation_id);
+        _ = try sim.hand.execute(id, "build", .{});
+        break :first id;
+    };
+    var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = tools });
+    defer box.deinit();
+    var cell = try box.js.restore(snapshot.written());
+    defer cell.deinit();
+    const wait = (try cell.next()) orelse return error.NoWait;
+    const call = wait.pending[0];
+    sim.note("journaled {s}, restored call names \"{s}\"", .{ operation, call.operation_id });
+    const id = if (call.operation_id.len == 0) operation else call.operation_id;
+    _ = try sim.hand.execute(id, "build", .{});
+    try cell.resolve(.{ .id = call.id, .value = "\"ok\"" });
+    if (try cell.next() != null) return error.ExtraWait;
+    if (sim.hand.runs != 1) return error.DuplicateDispatch;
+}
+
+/// Each operation ID an `ops` action receives, in arrival order.
+const Seen = struct {
+    arena: Allocator,
+    ids: std.ArrayList(u8) = .empty,
+    mutex: std.Io.Mutex = .init,
+
+    fn leaf(ctx: ?*anyopaque, io: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        const self: *Seen = @ptrCast(@alignCast(ctx.?));
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        if (self.ids.items.len != 0) self.ids.append(self.arena, ',') catch return .{ .message = "OutOfMemory" };
+        self.ids.appendSlice(self.arena, call.operation_id) catch return .{ .message = "OutOfMemory" };
+        return .{ .value = "1" };
+    }
+
+    fn nest(ctx: ?*anyopaque, io: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        _ = try leaf(ctx, io, call);
+        _ = call.sandbox.invoke(.{ .name = "ops.leaf" }) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            else => return .{ .message = @errorName(err) },
+        };
+        return .{ .value = "1" };
+    }
+};
+
+/// A run whose second call is a nested child's, killed after the child's call reaches the
+/// Hand. The restored child's call, the action's calls after it and another run must all keep
+/// distinct IDs. A run named `turn-n/2` would issue the child's ID again (D1).
+fn nested(sim: *Sim) !void {
+    var seen: Seen = .{ .arena = sim.journal.arena };
+    const tools: []const Sandbox.Tool = &.{
+        sdk.javascript(.{}),
+        sdk.tool(.{ .name = "ops", .actions = &.{
+            .{ .name = "leaf", .run = Seen.leaf, .context = &seen },
+            .{ .name = "nest", .run = Seen.nest, .context = &seen },
+        } }),
+    };
+    const source =
+        \\await tools.hand.run('a')
+        \\await tools.js.exec("await tools.hand.run('b')")
+        \\return await tools.ops.nest()
+    ;
+    const checkpoint = first: {
+        var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = tools });
+        defer box.deinit();
+        var cell = try box.js.spawn(source, .{ .id = "turn-n" });
+        defer cell.deinit();
+        const a = ((try cell.next()) orelse return error.NoWait).pending[0];
+        _ = try sim.hand.execute(a.operation_id, "a", .{});
+        try cell.resolve(.{ .id = a.id, .value = "1" });
+        const b = ((try cell.next()) orelse return error.NoWait).pending[0];
+        const bytes = try cell.checkpoint();
+        defer sim.gpa.free(bytes);
+        const kept = try sim.journal.arena.dupe(u8, bytes);
+        _ = try sim.hand.execute(b.operation_id, "b", .{});
+        break :first kept;
+    };
+    var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = tools });
+    defer box.deinit();
+    var cell = try box.js.restoreCheckpoint(checkpoint, &.{});
+    defer cell.deinit();
+    const b = ((try cell.next()) orelse return error.NoWait).pending[0];
+    sim.note("resumed child call names {s}", .{b.operation_id});
+    _ = try sim.hand.execute(b.operation_id, "b", .{});
+    try cell.resolve(.{ .id = b.id, .value = "1" });
+    if (try cell.next() != null) return error.ExtraWait;
+    if (sim.hand.runs != 2) return error.DuplicateDispatch;
+    // The action's call and its own nested call extend the run's third call.
+    if (!std.mem.eql(u8, seen.ids.items, "turn-n/3,turn-n/3/1")) {
+        sim.note("actions saw {s}", .{seen.ids.items});
+        return error.ActionIds;
+    }
+    var other = box.js.spawn("return await tools.hand.run('slash')", .{ .id = "turn-n/2" }) catch |err| {
+        if (err != error.Unsupported) return err;
+        return;
+    };
+    defer other.deinit();
+    const slash = ((try other.next()) orelse return error.NoWait).pending[0];
+    sim.note("run turn-n/2 issued {s}", .{slash.operation_id});
+    _ = try sim.hand.execute(slash.operation_id, "slash", .{});
+}
+
+/// A deterministic run waits on its second call after its first was answered, and the Brain
+/// journals its answers, then dies after the second call reached the Hand. A replay under the
+/// run's ID issues the same ID. A replay without it must refuse, since a fresh ID would reach
+/// the Hand as a new operation (D1).
+fn replay(sim: *Sim, named: bool) !void {
+    const tools: []const Sandbox.Tool = &.{sdk.javascript(.{})};
+    const source =
+        \\const a = await tools.hand.run('one')
+        \\return a + await tools.hand.run('two')
+    ;
+    const deterministic: sdk.Deterministic = .{ .seed = 5, .started_at = 1000 };
+    var answers = first: {
+        var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = tools });
+        defer box.deinit();
+        var cell = try box.js.spawn(source, .{ .id = "turn-r", .deterministic = deterministic });
+        defer cell.deinit();
+        const one = ((try cell.next()) orelse return error.NoWait).pending[0];
+        _ = try sim.hand.execute(one.operation_id, "one", .{});
+        try cell.resolve(.{ .id = one.id, .value = "\"a\"" });
+        const two = ((try cell.next()) orelse return error.NoWait).pending[0];
+        _ = try sim.hand.execute(two.operation_id, "two", .{});
+        break :first cell.takeAnswers();
+    };
+    defer answers.deinit();
+    var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = tools });
+    defer box.deinit();
+    const id: ?[]const u8 = if (named) "turn-r" else null;
+    var cell = box.js.spawn(source, .{ .id = id, .deterministic = deterministic, .answers = answers.items }) catch |err| {
+        if (named or err != error.Diverged) return err;
+        return;
+    };
+    defer cell.deinit();
+    const two = ((try cell.next()) orelse return error.NoWait).pending[0];
+    sim.note("replayed call names {s}", .{two.operation_id});
+    _ = try sim.hand.execute(two.operation_id, "two", .{});
+    try cell.resolve(.{ .id = two.id, .value = "\"b\"" });
+    if (try cell.next() != null) return error.ExtraWait;
+    if (sim.hand.runs != 2) return error.DuplicateDispatch;
+    if (!std.mem.eql(u8, cell.state().value orelse "", "\"ab\"")) return error.WrongResult;
+}
+
+fn extra(sim: *Sim, which: Extra, key: [32]u8) !void {
+    sim.note("{t}", .{which});
+    sim.totals.extras += 1;
+    return switch (which) {
+        .stored_killed => stored(sim, key, 0),
+        .stored_committed => stored(sim, key, 1),
+        .raw => raw(sim),
+        .nested => nested(sim),
+        .replay_named => replay(sim, true),
+        .replay_unnamed => replay(sim, false),
+    };
+}
+
 fn schedule(sim: *Sim, seed: u64, key: [32]u8) !void {
     const index = seed % schedules;
-    if (index >= cell_schedules) return stored(sim, key, @intCast(index - cell_schedules));
-    const cuts = @typeInfo(Cut).@"enum".field_names.len;
-    sim.language = @fromBackingInt(@intCast(index / cuts));
+    if (index >= cell_schedules) return extra(sim, @fromBackingInt(@intCast(index - cell_schedules)), key);
     const cut: Cut = @fromBackingInt(@intCast(index % cuts));
+    const at: u32 = @intCast(index / cuts % steps);
+    const brain = brains[@intCast(index / (cuts * steps))];
+    sim.keep = brain.keep;
+    sim.language = brain.language;
     sim.totals.cuts[@backingInt(cut)] += 1;
+    sim.totals.keeps[@backingInt(sim.keep)] += 1;
     sim.totals.languages[@backingInt(sim.language)] += 1;
-    sim.note("{t} killed at {t}", .{ sim.language, cut });
-    return cells(sim, cut);
+    sim.note("{t} {t} Brain killed at {t} in step {d}", .{ sim.language, sim.keep, cut, at + 1 });
+    return cells(sim, cut, at);
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -387,15 +678,7 @@ pub fn main(init: std.process.Init) !void {
         defer records.deinit();
         var journal: Journal = .{ .arena = records.allocator() };
         var hand: Hand = .{ .gpa = gpa, .io = init.io, .arena = records.allocator() };
-        var sim: Sim = .{
-            .gpa = gpa,
-            .io = init.io,
-            .trace = trace,
-            .language = .js,
-            .journal = &journal,
-            .hand = &hand,
-            .totals = &totals,
-        };
+        var sim: Sim = .{ .gpa = gpa, .io = init.io, .trace = trace, .journal = &journal, .hand = &hand, .totals = &totals };
         if (trace) std.debug.print("seed {d}\n", .{seed});
         schedule(&sim, seed, key) catch |err| {
             std.debug.print("durability sim: seed {d} failed with {t}. Replay: zig build sim-durability -Dseed={d}\n", .{ seed, err, seed });
@@ -408,11 +691,13 @@ pub fn main(init: std.process.Init) !void {
         std.process.exit(1);
     }
     const t = totals;
-    std.debug.print("durability sim: {d} seeds from {d}: js {d}, sh {d}, py {d}; killed at checkpoint {d}, " ++
-        "dispatch {d}, send {d}, reply {d}, apply {d}, uncut {d}; {d} resumed, {d} replies redelivered; " ++
-        "stored applies killed {d}, committed {d}\n", .{
-        count,       first,     t.languages[0], t.languages[1], t.languages[2], t.cuts[0],     t.cuts[1],
-        t.cuts[2],   t.cuts[3], t.cuts[4],      t.cuts[5],      t.resumed,      t.redelivered, t.stored[0],
-        t.stored[1],
+    std.debug.print("durability sim: {d} seeds from {d}: js {d}, sh {d}, py {d}; memory {d}, stored {d}; " ++
+        "killed at checkpoint {d}, dispatch {d}, send {d}, reply {d}, apply {d}, resolve {d}, uncut {d}; " ++
+        "{d} resumed, {d} replies redelivered, {d} landed applies repeated; stored applies killed {d}, " ++
+        "committed {d}; {d} other schedules\n", .{
+        count,       first,     t.languages[0], t.languages[1], t.languages[2], t.keeps[0],
+        t.keeps[1],  t.cuts[0], t.cuts[1],      t.cuts[2],      t.cuts[3],      t.cuts[4],
+        t.cuts[5],   t.cuts[6], t.resumed,      t.redelivered,  t.landed,       t.stored[0],
+        t.stored[1], t.extras,
     });
 }

@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs, one per law of specs/core/009-durability/README.md, in the code that names operations and applies a Hand's edits. tests/sim/durability.zig, which the sim-durability step runs, must catch each one. tools/mutate.zig applies one at a time to a copy of the tree and requires a failure.",
+  "about": "Planted bugs in the code that names operations, applies a Hand's edits and resumes a stored checkpoint, each against a law of specs/core/009-durability/README.md. tests/sim/durability.zig, which the sim-durability step runs, must catch each one. tools/mutate.zig applies one at a time to a copy of the tree and requires a failure.",
   "file": "src/files/overlay.zig",
   "code": [
     {
@@ -13,11 +13,61 @@
       ]
     },
     {
+      "id": "raw_named",
+      "breaks": "D1",
+      "file": "src/sdk/root.zig",
+      "find": "            if (cell.run_id.len == 0 and !cell.unnamed) try cell.nameRun(null);",
+      "replace": "            if (cell.run_id.len == 0) try cell.nameRun(null);",
+      "check": [
+        "sim-durability"
+      ]
+    },
+    {
+      "id": "slash_run_id",
+      "breaks": "D1",
+      "file": "src/sdk/root.zig",
+      "find": "        return journal.valid(id) and std.mem.findScalar(u8, id, '/') == null;",
+      "replace": "        return journal.valid(id);",
+      "check": [
+        "sim-durability"
+      ]
+    },
+    {
+      "id": "answers_unnamed",
+      "breaks": "D1",
+      "file": "src/sdk/root.zig",
+      "find": "            if (options.answers.len != 0 and options.id == null) return error.Diverged;\n            // A sync answer",
+      "replace": "            // A sync answer",
+      "check": [
+        "sim-durability"
+      ]
+    },
+    {
       "id": "apply_unpublished",
       "breaks": "D2",
       "file": "src/sdk/root.zig",
       "find": "            try owner.image.create(upper);\n            try owner.publish();",
       "replace": "            try owner.image.create(upper);",
+      "check": [
+        "sim-durability"
+      ]
+    },
+    {
+      "id": "landed_refused",
+      "breaks": "D2",
+      "file": "src/sdk/root.zig",
+      "find": "            const note: stores.Digest = record[36..landed_bytes].*;",
+      "replace": "            if (record.len == landed_bytes) continue;\n            const note: stores.Digest = record[36..landed_bytes].*;",
+      "check": [
+        "sim-durability"
+      ]
+    },
+    {
+      "id": "landed_any",
+      "breaks": "D2",
+      "file": "src/sdk/root.zig",
+      "find": "                    if (!std.mem.eql(u8, &landed, &note)) return applied;\n",
+      "replace": "                    _ = landed;\n",
       "check": [
         "sim-durability"
       ]
@@ -36,6 +86,15 @@
       "breaks": "D4",
       "find": "            if (next.eql(was)) continue;\n",
       "replace": "",
+      "check": [
+        "sim-durability"
+      ]
+    },
+    {
+      "id": "merge_opaque",
+      "breaks": "D4",
+      "find": "            if (next != .lower and !next.hides()) continue;",
+      "replace": "            if (next != .lower and next != .gone) continue;",
       "check": [
         "sim-durability"
       ]

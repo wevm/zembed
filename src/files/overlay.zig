@@ -14,9 +14,12 @@ const Backend = volume.Backend;
 const Failure = volume.Failure;
 const Entries = volume.Entries;
 const Stat = volume.Stat;
+const Digest = [32]u8;
 const directory = std.math.maxInt(u32);
 const files_root = "/work/f";
 const whiteout_root = "/work/w";
+/// The record a store's owner writes with each staged apply, as `replace` describes.
+pub const applied_path = "/work/a";
 
 fn below(base: Bytes, path: Bytes) bool {
     return path.len > base.len and path[base.len] == '/' and std.mem.startsWith(u8, path, base);
@@ -37,8 +40,10 @@ pub const Overlay = struct {
     pub const Commit = struct {
         context: *anyopaque,
         apply: *const fn (*anyopaque, *volume.Volume, volume.Request) Error!volume.Reply,
-        /// Publishes a whole staged volume in one commit. Null refuses a staged apply.
-        replace: ?*const fn (*anyopaque, *volume.Volume) Error!void = null,
+        /// Publishes a whole staged volume in one commit. Null refuses a staged apply. The
+        /// digest names the apply, as `fingerprint` computes it. The owner may write a record
+        /// of it at `applied_path` as the staged volume's last edit, which `landed` reads.
+        replace: ?*const fn (*anyopaque, *volume.Volume, *const Digest) Error!void = null,
 
         pub const Error = volume.storage.Error;
     };
@@ -174,18 +179,31 @@ pub const Overlay = struct {
         for (changes_.files) |file| try write(self, file.path, file.data);
     }
 
-    /// What a record shows at one path. `lower` shows the backend's entry, if any.
+    /// What a record shows at one path. `lower` shows the backend's entry, if any. An opaque
+    /// entry was made again under a deletion of the path or a directory above it, so it hides
+    /// whatever the backend holds below it.
     const State = union(enum) {
         lower,
         gone,
         directory,
         file: Bytes,
+        opaque_directory,
+        opaque_file: Bytes,
 
         fn eql(a: State, b: State) bool {
             if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
             return switch (a) {
                 .file => |data| std.mem.eql(u8, data, b.file),
+                .opaque_file => |data| std.mem.eql(u8, data, b.opaque_file),
                 else => true,
+            };
+        }
+
+        // Whether applying the state starts by removing the path and hiding the backend's.
+        fn hides(state: State) bool {
+            return switch (state) {
+                .lower, .directory, .file => false,
+                .gone, .opaque_directory, .opaque_file => true,
             };
         }
     };
@@ -223,22 +241,33 @@ pub const Overlay = struct {
         }
 
         // A file or directory the record names wins over a deletion above it, since a
-        // record lists deletions first and then the entries made again.
+        // record lists deletions first and then the entries made again. Under a deletion it
+        // is opaque, so the backend's entries below it stay hidden.
         fn state(self: Sorted, path: Bytes) State {
             const Key = struct {
                 fn order(key: Bytes, file: Changes.File) std.math.Order {
                     return std.mem.order(u8, key, file.path);
                 }
             };
-            if (std.sort.binarySearch(Changes.File, self.files, path, Key.order)) |i|
-                return .{ .file = self.files[i].data };
-            if (has(self.directories, path)) return .directory;
+            const covered = self.covers(path);
+            if (std.sort.binarySearch(Changes.File, self.files, path, Key.order)) |i| {
+                const data = self.files[i].data;
+                return if (covered) .{ .opaque_file = data } else .{ .file = data };
+            }
+            if (has(self.directories, path)) return if (covered) .opaque_directory else .directory;
+            return if (covered) .gone else .lower;
+        }
+
+        // Whether the record deletes `path` or a directory above it.
+        fn covers(self: Sorted, path: Bytes) bool {
+            assert(path.len > 1);
+            assert(path[0] == '/');
             var end = path.len;
             while (end > 0) {
-                if (has(self.deleted, path[0..end])) return .gone;
+                if (has(self.deleted, path[0..end])) return true;
                 end = std.mem.findScalarLast(u8, path[0..end], '/').?;
             }
-            return .lower;
+            return false;
         }
 
         fn collect(self: Sorted, arena: Allocator, out: *std.ArrayList(Bytes)) Allocator.Error!void {
@@ -301,7 +330,7 @@ pub const Overlay = struct {
     /// The edits go to a copy of the private volume, which replaces it only after every
     /// edit and the store's single commit succeed. Any failure leaves the old volume, and a
     /// failed commit also fences the store's owner, whose restore reads the old or new tree.
-    pub fn applyMerged(self: *Overlay, theirs: Changes, changed: []const Bytes) (Failure || Allocator.Error)!void {
+    pub fn applyMerged(self: *Overlay, theirs: Changes, changed: []const Bytes, note: *const Digest) (Failure || Allocator.Error)!void {
         const gpa = self.upper.space.gpa;
         var arena_state = std.heap.ArenaAllocator.init(gpa);
         defer arena_state.deinit();
@@ -327,36 +356,84 @@ pub const Overlay = struct {
         self.commit = null;
         defer self.commit = commit;
         errdefer std.mem.swap(volume.Volume, &self.upper, &staged);
-        for (changed) |path| switch (t.state(path)) {
-            .lower, .gone => {
-                const shown = try self.lowerStat(path) != null;
-                var buf: [volume.max_path + 8]u8 = undefined;
-                const own = try under(&buf, files_root, path);
-                _ = try self.apply(.{ .op = .remove, .path = own, .whole = true, .start = 1 });
-                var mark: [volume.max_path + 8]u8 = undefined;
-                const marker = try under(&mark, whiteout_root, path);
-                if (t.state(path) == .gone) {
-                    if (shown) try self.whiteout(path);
-                } else _ = try self.apply(.{ .op = .remove, .path = marker, .whole = true, .start = 1 });
-            },
-            .directory, .file => {},
-        };
-        for (changed) |path| if (t.state(path) == .directory) {
+        // Removals and whiteouts come first, as in `applyChanges`, so an entry made again
+        // over a deletion hides the backend's entries below it.
+        for (changed) |path| {
+            const next = t.state(path);
+            if (next != .lower and !next.hides()) continue;
+            const shown = try self.lowerStat(path) != null;
             var buf: [volume.max_path + 8]u8 = undefined;
             const own = try under(&buf, files_root, path);
-            _ = try self.apply(.{ .op = .mkdir, .path = own, .whole = true });
+            _ = try self.apply(.{ .op = .remove, .path = own, .whole = true, .start = 1 });
+            var mark: [volume.max_path + 8]u8 = undefined;
+            const marker = try under(&mark, whiteout_root, path);
+            if (next.hides()) {
+                if (shown) try self.whiteout(path);
+            } else _ = try self.apply(.{ .op = .remove, .path = marker, .whole = true, .start = 1 });
+        }
+        for (changed) |path| switch (t.state(path)) {
+            .directory, .opaque_directory => {
+                var buf: [volume.max_path + 8]u8 = undefined;
+                const own = try under(&buf, files_root, path);
+                _ = try self.apply(.{ .op = .mkdir, .path = own, .whole = true });
+            },
+            else => {},
         };
         for (changed) |path| switch (t.state(path)) {
-            .file => |data| try write(self, path, data),
+            .file, .opaque_file => |data| try write(self, path, data),
             else => {},
         };
         if (commit) |c| {
             const replace = c.replace orelse return error.Storage;
-            replace(c.context, &self.upper) catch |err| switch (err) {
+            replace(c.context, &self.upper, note) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => return error.Storage,
             };
         }
+    }
+
+    /// The digest of one apply: the Hand's edits and the base, each list sorted, so the same
+    /// journaled record names the same apply in any order.
+    pub fn fingerprint(arena: Allocator, theirs: Changes, base: Changes) Allocator.Error!Digest {
+        var hash = std.crypto.hash.sha2.Sha256.init(.{});
+        for ([_]Changes{ theirs, base }) |record| {
+            const sorted = try Sorted.of(arena, record);
+            assert(sorted.files.len == record.files.len);
+            assert(sorted.deleted.len == record.deleted.len);
+            var counts: [3][4]u8 = undefined;
+            std.mem.writeInt(u32, &counts[0], @intCast(sorted.files.len), .little);
+            std.mem.writeInt(u32, &counts[1], @intCast(sorted.directories.len), .little);
+            std.mem.writeInt(u32, &counts[2], @intCast(sorted.deleted.len), .little);
+            hash.update(std.mem.asBytes(&counts));
+            for (sorted.files) |file| {
+                feed(&hash, file.path);
+                feed(&hash, file.data);
+            }
+            for (sorted.directories) |path| feed(&hash, path);
+            for (sorted.deleted) |path| feed(&hash, path);
+            hash.update(&.{@intFromBool(record.version != null)});
+            feed(&hash, record.version orelse "");
+        }
+        return hash.finalResult();
+    }
+
+    fn feed(hash: *std.crypto.hash.sha2.Sha256, bytes: Bytes) void {
+        var len: [8]u8 = undefined;
+        std.mem.writeInt(u64, &len, bytes.len, .little);
+        hash.update(&len);
+        hash.update(bytes);
+    }
+
+    /// The record of the last staged apply, if it is the private volume's last edit, so no
+    /// edit followed it. The volume owns the bytes until its next edit.
+    pub fn landed(upper: *volume.Volume) ?Bytes {
+        const st = upper.apply(.{}, .{ .op = .stat, .path = applied_path }) catch return null;
+        if (st.revision != upper.revision) return null;
+        const end = std.math.maxInt(u32);
+        const reply = upper.apply(.{}, .{ .op = .read, .path = applied_path, .end = end }) catch
+            return null;
+        assert(reply.data.len <= end);
+        return reply.data;
     }
 
     fn valid(path: Bytes) error{InvalidPath}!void {

@@ -1157,11 +1157,12 @@ pub fn build(b: *std.Build) void {
         sim_step.dependOn(&run.step);
     }
 
-    // The durable handoff simulation (tests/sim/durability.zig): one Brain step with a kill at
-    // each boundary, over JavaScript, shell and Python cells and a stored apply. Its seeds
-    // cover every schedule, and the durability packet's planted bugs name `sim-durability`.
+    // The durable handoff simulation (tests/sim/durability.zig): two Brain steps with a kill
+    // at each boundary, over JavaScript, shell and Python cells and a stored JavaScript Brain,
+    // a stored apply, a raw restore, nested IDs and a replay. Its seeds cover every schedule,
+    // and the durability packet's planted bugs name `sim-durability`.
     {
-        const seeds: u64 = 20;
+        const seeds: u64 = 62;
         const backend = jsCellModule(b, b.graph.host, sim_mode, realm_stored);
         const files = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig"), .target = b.graph.host, .optimize = sim_mode });
         const durable_sdk = b.createModule(.{
