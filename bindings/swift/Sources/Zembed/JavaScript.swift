@@ -312,7 +312,11 @@ extension Shell {
 }
 
 extension Python {
-  /// Run until a Python tool needs a host reply.
+  /// Run until a Python tool or a host module needs a reply. Before any guest code runs, a
+  /// source whose imports name a module the machine lacks, such as `numpy`, yields the whole
+  /// script as `py.command` with `source`, `argv`, `stdin`, `cwd` and `modules`. The reply
+  /// `{status, stdout, stderr}` becomes the result. A rejection runs the source in the cell,
+  /// which then raises `ModuleNotFoundError`.
   public func spawn(_ source: String, _ options: ScriptOptions = ScriptOptions()) throws -> Cell {
     try handle.spawn(source, options: options.json("py"))
   }

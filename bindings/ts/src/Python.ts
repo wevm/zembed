@@ -2,7 +2,7 @@
  * Python on a sandbox's private files.
  * @module
  */
-import type { Scripts } from './Cell.js'
+import type { Script, ScriptOptions, Scripts } from './Cell.js'
 
 /** A finished run: its exit code and both streams. */
 export type Result = {
@@ -31,4 +31,12 @@ export type Python = Scripts<Result> & {
    * memory rejects with `limit`.
    */
   exec(source: string, options?: Options): Promise<Result>
+  /**
+   * Run until a tool or a host module needs a reply. Before any guest code runs, a source
+   * whose imports name a module the machine lacks, such as `numpy`, yields the whole script as
+   * `py.command` with `{ source, argv, stdin, cwd, modules }`. The reply
+   * `{ status, stdout?, stderr? }` becomes the result. A rejection runs the source in the
+   * cell, which then raises `ModuleNotFoundError`.
+   */
+  spawn(source: string, options?: ScriptOptions): Script<Result>
 }

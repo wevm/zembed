@@ -374,8 +374,9 @@ fn manual(
     }
     assert_eq!(wait.events, [] as [Event; 0]);
     let id = *id;
+    let command = tool.ends_with(".command");
     assert_eq!(cell.reject(id + 1, "late"), Err(Error::UnknownCall));
-    let answer = if language == "sh" {
+    let answer = if command {
         json!({"status":1,"stderr":"late\n"})
     } else {
         json!("7")

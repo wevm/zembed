@@ -113,7 +113,7 @@ fn manual(init: std.process.Init, lang: []const u8, source: []const u8, saved: [
     }
     try std.testing.expectEqual(0, wait.events.len);
     try std.testing.expectError(error.UnknownCall, cell.reject(.{ .id = call.id + 1, .message = "late" }));
-    try cell.resolve(.{ .id = call.id, .value = if (language == .sh)
+    try cell.resolve(.{ .id = call.id, .value = if (std.mem.endsWith(u8, call.tool, ".command"))
         \\{"status":1,"stderr":"late\n"}
     else
         "\"7\"" });

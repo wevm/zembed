@@ -89,6 +89,7 @@ fn rust(b: *Build, toolchain: *Step) void {
     native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", "loop" }).step);
     native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", "replay" }).step);
     native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", "images" }).step);
+    native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", "pandas" }).step);
     for (native.dependencies.items) |check| check.dependOn(toolchain);
     build.step.dependOn(&install.step);
     const wasm = command(b, &.{ "node", "tests/sdk/rust.ts" });

@@ -313,18 +313,19 @@ process.stdout.write(`Differential (${count}): ${cases.length} scenarios across 
 }
 
 // Each interpreter stops at one leaf. The receiver must finish the original expression,
-// including the shell's failure branch, without a second call or a repeated event.
+// including the shell's failure branch, without a second call or a repeated event. A Python
+// import the machine lacks yields the whole script, whose reply becomes the result.
 const quote = 'await tools.sh.exec(`python -c \'print(48 + int(tools.quote("Lisbon")))\'`)'
-for (const [language, source] of [
-  ['sh', 'echo delayed > status; freight Lisbon || cat status'],
-  ['py', 'print(48 + int(tools.quote("Lisbon")))'],
-  ['js', quote],
-  ['js', `return (await tools.js.exec(${JSON.stringify(quote)})).value`],
+const quoted = { exitCode: 0, stderr: '', stdout: '55\n' }
+for (const [language, source, name, expected] of [
+  ['sh', 'echo delayed > status; freight Lisbon || cat status', 'sh.command',
+    { exitCode: 0, stderr: 'late\n', stdout: 'delayed\n' }],
+  ['py', 'print(48 + int(tools.quote("Lisbon")))', 'quote', quoted],
+  ['py', 'import pandas\nprint(pandas.__version__)', 'py.command',
+    { exitCode: 1, stderr: 'late\n', stdout: '' }],
+  ['js', quote, 'quote', quoted],
+  ['js', `return (await tools.js.exec(${JSON.stringify(quote)})).value`, 'quote', quoted],
 ] as const) {
-  const name = language === 'sh' ? 'sh.command' : 'quote'
-  const expected = language === 'sh'
-    ? { exitCode: 0, stderr: 'late\n', stdout: 'delayed\n' }
-    : { exitCode: 0, stderr: '', stdout: '55\n' }
   const hosts = ['wasm', ...Object.keys(natives)]
   async function drive(host: string, checkpoint?: Uint8Array): Promise<Uint8Array> {
     if (host !== 'wasm') {
@@ -349,7 +350,8 @@ for (const [language, source] of [
       if (!checkpoint) return await cell.checkpoint()
       assert.deepEqual(wait!.events, [])
       assert.throws(() => cell.reject({ id: call.id + 1, message: 'late' }), { code: 'unknown-call' })
-      cell.resolve({ id: call.id, value: language === 'sh' ? { status: 1, stderr: 'late\n' } : '7' })
+      const reply = name.endsWith('.command') ? { status: 1, stderr: 'late\n' } : '7'
+      cell.resolve({ id: call.id, value: reply })
       assert.equal(await cell.next(), undefined)
       assert.equal(cell.result?.status, 'ok')
       assert.deepEqual(cell.result.value, expected)
@@ -363,7 +365,7 @@ for (const [language, source] of [
     assert.ok(checkpoint.length > 0)
     for (const to of hosts) await drive(to, checkpoint)
   }
-  process.stdout.write(`Differential (${count}): ${language} checkpoint across ${pairs}.\n`)
+  process.stdout.write(`Differential (${count}): ${language} ${name} checkpoint across ${pairs}.\n`)
 }
 
 // Every SDK refuses another release's checkpoint before it runs anything, with one error that

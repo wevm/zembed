@@ -114,6 +114,41 @@ describe('exec', () => {
   })
 })
 
+describe('spawn', () => {
+  test('yields a script whose import the machine lacks as py.command', async () => {
+    await using box = await Sandbox.create({ tools: [fs(), python()] })
+    const source = "open('log', 'w').write('ran')\nimport numpy as np\nprint(np.ones(2))"
+    const cell = box.py.spawn(source)
+    const wait = await cell.next()
+    expect(wait?.pending).toMatchObject([
+      {
+        input: { argv: [], cwd: '/work', modules: ['numpy'], source, stdin: '' },
+        name: 'py.command',
+      },
+    ])
+    const checkpoint = await cell.checkpoint()
+    cell.close()
+
+    const resumed = box.py.restore({ checkpoint })
+    resumed.resolve({ id: wait!.pending[0]!.id, value: { status: 0, stdout: '[1. 1.]\n' } })
+    expect(await resumed.next()).toBeUndefined()
+    expect(resumed.result?.value).toStrictEqual({ exitCode: 0, stderr: '', stdout: '[1. 1.]\n' })
+    resumed.close()
+    // No guest code ran before the call, and a declined call runs the script in the cell.
+    expect(await code(box.fs.readFile('log', 'utf8'))).toBe('not-found')
+    const declined = box.py.spawn(source)
+    const call = (await declined.next())!.pending[0]!
+    declined.reject({ id: call.id, message: 'no hand' })
+    expect(await declined.next()).toBeUndefined()
+    expect(declined.result?.value?.stderr).toBe(
+      'Traceback (most recent call last):\n  File "<string>", line 2, in <module>\n' +
+        "ModuleNotFoundError: No module named 'numpy'\n",
+    )
+    expect(await box.fs.readFile('log', 'utf8')).toBe('ran')
+    declined.close()
+  })
+})
+
 describe('create', () => {
   test('installs alone and refuses a store', async () => {
     await using box = await Lite.create({ tools: [python()] })

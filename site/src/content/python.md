@@ -110,6 +110,158 @@ Each source charges the view's fuel and holds at most the view's memory. A sourc
 
 Python needs a sandbox without a [store](#persistence). Creating one with both fails with `unsupported`.
 
+**Escalate C extensions to the harness.** numpy, pandas and matplotlib are C extensions, which Zembed's interpreter cannot load. A [manual cell](#manual) from `py.spawn()` scans the source's imports before any guest code runs.
+
+An import names a missing module when neither the bundled library nor `sys.path` on the volume holds it. An import inside a `try` that catches `ImportError` stays local, as does a relative or dynamic import. Any other missing module yields the whole script as `py.command`.
+
+The request holds `source`, `argv`, `stdin`, `cwd` and `modules`, the missing top-level names. The harness runs the script elsewhere, such as on a host CPython, and resolves with `{ status, stdout?, stderr? }`, which becomes the result. A rejection runs the script in the cell, which raises `ModuleNotFoundError`.
+
+`py.exec()`, `tools.py.exec` and `python -c` from the shell never yield and raise `ModuleNotFoundError`. The pandas and matplotlib packages stay host-only. A pure numpy subset may run in the cell later.
+
+**Example: answer a pandas script.** The agent's script groups sales with pandas, so the cell yields it before it runs. The harness replies with the table a CPython host would print.
+
+```ts
+// Answer an agent's pandas script from the harness.
+import { Sandbox } from 'zembed'
+import { fs, python } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({
+  files: {
+    '/work/sales.csv': 'region,total\neast,5\nwest,7\neast,7\n',
+  },
+  tools: [fs(), python()],
+})
+using report = sandbox.py.spawn(`
+import pandas as pd
+sales = pd.read_csv('sales.csv')
+print(sales.groupby('region')['total'].sum())`)
+
+// [!code highlight:10]
+const call = (await report.next())!.pending[0]!
+if (call.type === 'tool') console.log(call.name) // py.command
+report.resolve({
+  id: call.id,
+  value: {
+    status: 0,
+    stdout:
+      'region\neast    12\nwest     7\nName: total, dtype: int64\n',
+  },
+})
+await report.next()
+
+if (report.result?.status === 'ok')
+  console.log(report.result.value?.stdout)
+// region
+// east    12
+// west     7
+// Name: total, dtype: int64
+```
+
+```zig
+// Answer an agent's pandas script from the harness.
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .files = &.{.{
+        .path = "/work/sales.csv",
+        .data = "region,total\neast,5\nwest,7\neast,7\n",
+    }},
+    .tools = &.{ sdk.fs(.{}), sdk.python() },
+});
+defer sandbox.deinit();
+var report = try sandbox.py.spawn(
+    \\import pandas as pd
+    \\sales = pd.read_csv('sales.csv')
+    \\print(sales.groupby('region')['total'].sum())
+, .{});
+defer report.deinit();
+
+// [!code highlight:5]
+const call = (try report.next()).?.pending[0];
+try std.testing.expectEqualStrings("py.command", call.tool);
+try report.resolve(.{ .id = call.id, .value =
+    \\{"status":0,"stdout":"region\neast    12\nwest     7\nName: total, dtype: int64\n"}
+});
+_ = try report.next();
+
+var result = try report.result(null);
+defer result.deinit();
+try std.testing.expectEqualStrings(
+    \\{"exitCode":0,"stderr":"","stdout":"region\neast    12\nwest     7\nName: total, dtype: int64\n"}
+, result.value.?);
+```
+
+```rust
+// Answer an agent's pandas script from the harness.
+let sandbox = Sandbox::create(
+    sandbox::Create::default()
+        .tools(vec![sandbox::fs(), sandbox::python()])
+        .files(vec![(
+            "/work/sales.csv".into(),
+            b"region,total\neast,5\nwest,7\neast,7\n".to_vec(),
+        )]),
+)?;
+let mut report = sandbox.py.spawn(
+    "import pandas as pd\n\
+     sales = pd.read_csv('sales.csv')\n\
+     print(sales.groupby('region')['total'].sum())",
+)?;
+
+// [!code highlight:14]
+let wait = report.next().await?.ok_or("missing wait")?;
+let Some(Call::Tool { id, tool, .. }) =
+    wait.pending.first().cloned()
+else {
+    return Err("missing call".into());
+};
+assert_eq!(tool, "py.command");
+report.resolve(
+    id,
+    json!({
+        "status": 0,
+        "stdout": "region\neast    12\nwest     7\nName: total, dtype: int64\n",
+    }),
+)?;
+report.next().await?;
+
+let result = report.result().ok_or("missing report")??;
+let value = result.value.ok_or("missing value")?;
+let stdout = value.get("stdout").and_then(Value::as_str);
+assert_eq!(
+    stdout,
+    Some(
+        "region\neast    12\nwest     7\nName: total, dtype: int64\n"
+    )
+);
+```
+
+```swift
+// Answer an agent's pandas script from the harness.
+let sandbox = try await Sandbox.create(
+  Create(tools: [fs(), python()], files: [
+    ("/work/sales.csv", Array("region,total\neast,5\nwest,7\neast,7\n".utf8))
+  ]))
+let report = try sandbox.py.spawn(
+  """
+  import pandas as pd
+  sales = pd.read_csv('sales.csv')
+  print(sales.groupby('region')['total'].sum())
+  """)
+
+// [!code highlight:6]
+let wait = try await report.next()
+guard case .tool(let id, "py.command", _, _, _)? = wait?.pending.first
+else { fatalError("expected py.command") }
+_ = try report.resolve(id, [
+  "status": 0,
+  "stdout": "region\neast    12\nwest     7\nName: total, dtype: int64\n"])
+_ = try await report.next()
+
+let result = try report.result()!.get()
+let stdout = result.value?["stdout"]?.string
+precondition(stdout == "region\neast    12\nwest     7\nName: total, dtype: int64\n")
+```
+
+The reply's stdout becomes the cell's result, and no line of the script ran in the sandbox.
+
 > **No host Python**
 >
-> The interpreter is part of the sandbox core, so a source never starts a process on the host and imports only the bundled library and the view's files.
+> The interpreter is part of the sandbox core, so a source never starts a process on the host. A missing module reaches the harness only as `py.command`, and only the harness decides where the script runs.

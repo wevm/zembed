@@ -155,7 +155,7 @@ func manual(_ language: String, _ source: String, _ saved: [UInt8]) async throws
     try cell.reject(id + 1, "late")
     throw ParityError("accepted a reply for another call")
   } catch HostError.unknownCall {}
-  try cell.resolve(id, language == "sh" ? ["status": 1, "stderr": "late\n"] : "7")
+  try cell.resolve(id, name.hasSuffix(".command") ? ["status": 1, "stderr": "late\n"] : "7")
   guard try await cell.next() == nil, let value = try cell.result()?.get().value else {
     throw ParityError("expected a result")
   }

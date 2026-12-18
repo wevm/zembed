@@ -510,3 +510,22 @@ struct Quote: Decodable, Sendable { let units: Int }
     return
   }
 }
+
+@Test func pythonYieldsAMissingModuleAndRunsADeclinedScript() async throws {
+  // The parity suite resolves `py.command`. Here the request names its modules, and a declined
+  // call runs the script in the cell, whose write before the import then lands.
+  let sandbox = try await Sandbox.create(Create(tools: [fs(), python()]))
+  let source = "open('log', 'w').write('ran')\nimport numpy as np\nprint(np.ones(2))"
+  let cell = try sandbox.py.spawn(source)
+  guard case .tool(let id, "py.command", let input, _, _)? = try await cell.next()?.pending.first else {
+    Issue.record("expected the py.command call")
+    return
+  }
+  let expected: Json = ["source": .string(source), "argv": [], "stdin": "", "cwd": "/work", "modules": ["numpy"]]
+  #expect(input == expected)
+  _ = try cell.reject(id, "no hand")
+  #expect(try await cell.next() == nil)
+  let value = try #require(try cell.result()?.get().value)
+  #expect(value["stderr"]?.string?.hasSuffix("ModuleNotFoundError: No module named 'numpy'\n") == true)
+  #expect(try await sandbox.fs.readFile("log", encoding: "utf8") == "ran")
+}

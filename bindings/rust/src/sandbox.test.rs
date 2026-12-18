@@ -1476,6 +1476,57 @@ fn shell_wait_needs_a_checkpoint() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn python_yields_a_missing_module_as_py_command() -> Result<(), Box<dyn std::error::Error>> {
+    let owner =
+        Sandbox::create(sandbox::Create::default().tools(vec![sandbox::fs(), sandbox::python()]))?;
+    let source = "open('log', 'w').write('ran')\nimport numpy as np\nprint(np.ones(2))";
+    let mut cell = owner.py.spawn(source)?;
+    let Some(zembed::Call::Tool {
+        id, tool, input, ..
+    }) = wait(cell.next())?.and_then(|s| s.pending.first()).cloned()
+    else {
+        return Err("missing py.command".into());
+    };
+    assert_eq!(tool, "py.command");
+    assert_eq!(
+        input,
+        json!({"source": source, "argv": [], "stdin": "", "cwd": "/work", "modules": ["numpy"]})
+    );
+    let mut resumed = owner.py.restore_checkpoint(&cell.checkpoint()?, &[])?;
+    drop(cell);
+    assert_eq!(resumed.resolve(id, "[1. 1.]"), Err(Error::InvalidJson));
+    resumed.resolve(id, json!({"status": 0, "stdout": "[1. 1.]\n"}))?;
+    assert!(wait(resumed.next())?.is_none());
+    assert_eq!(
+        resumed.result().ok_or("missing result")??.value,
+        Some(json!({"exitCode": 0, "stdout": "[1. 1.]\n", "stderr": ""}))
+    );
+    // No guest code ran before the call, and a declined call runs the script in the cell.
+    assert_eq!(
+        owner.fs.read_file(b"log", None).block(),
+        Err(sandbox::HostError::NotFound)
+    );
+    let mut declined = owner.py.spawn(source)?;
+    let id = wait(declined.next())?
+        .and_then(|s| s.pending.first())
+        .ok_or("missing py.command")?
+        .id();
+    declined.reject(id, "no hand")?;
+    assert!(wait(declined.next())?.is_none());
+    let value = declined.result().ok_or("missing result")??.value;
+    assert_eq!(
+        value.as_ref().and_then(|v| v["stderr"].as_str()),
+        Some(concat!(
+            "Traceback (most recent call last):\n",
+            "  File \"<string>\", line 2, in <module>\n",
+            "ModuleNotFoundError: No module named 'numpy'\n",
+        ))
+    );
+    assert_eq!(owner.fs.read_file(b"log", None).block()?, b"ran");
+    Ok(())
+}
+
+#[test]
 fn python_checkpoint_keeps_prior_writes_after_taking_answers()
 -> Result<(), Box<dyn std::error::Error>> {
     let owner = Sandbox::with_tool(sandbox::python())?;
