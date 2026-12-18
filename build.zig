@@ -129,6 +129,7 @@ fn buildImages(b: *std.Build, tool: *std.Build.Step.Compile, scripts: []const st
     _ = files.addCopyFile(run.addOutputFileArg("realm.stored"), "realm.stored");
     run.addFileArg(b.path("src/cell/prelude.js"));
     _ = files.addCopyFile(run.addOutputFileArg("prelude.lz"), "prelude.lz");
+    _ = files.addCopyFile(run.addOutputFileArg("engine.sum"), "engine.sum");
     _ = files.addCopyFile(run.addOutputFileArg("scripts.lz"), "scripts.lz");
     if (scripts.len != 0 or contract.len != 0) {
         run.addArg(contract);
@@ -137,7 +138,8 @@ fn buildImages(b: *std.Build, tool: *std.Build.Step.Compile, scripts: []const st
     // Linux maps the stored heap copy-on-write at a whole-page offset. Wasm downloads
     // only the compressed template and expands it once per instance.
     const deferred = b.fmt("pub const scripts = @embedFile(\"scripts.lz\");\n" ++
-        "pub const lib: u32 = {d};\npub const intl = {};\n", .{ @backingInt(selection.lib), selection.intl });
+        "pub const lib: u32 = {d};\npub const intl = {};\n" ++
+        "pub const engine = @import(\"std\").mem.readInt(u64, @embedFile(\"engine.sum\")[0..8], .little);\n", .{ @backingInt(selection.lib), selection.intl });
     const stored = b.fmt("{s}const data align(16 << 10) = @embedFile(\"realm.stored\").*;\n" ++
         "pub const bytes: []const u8 = &data;\n", .{deferred});
     const compressed = b.fmt("{s}pub const bytes = @embedFile(\"realm.img\");\n" ++
@@ -508,6 +510,7 @@ pub fn build(b: *std.Build) void {
         _ = reject.addOutputFileArg("realm.stored");
         reject.addFileArg(b.path("src/cell/prelude.js"));
         _ = reject.addOutputFileArg("prelude.lz");
+        _ = reject.addOutputFileArg("engine.sum");
         _ = reject.addOutputFileArg("scripts.lz");
         reject.addArg("ledger-1");
         reject.addFileArg(invalid.add(case[0], case[1]));

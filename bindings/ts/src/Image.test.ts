@@ -94,7 +94,11 @@ describe('validate', () => {
     new DataView(foreign.buffer).setUint32(32768 - 24 + 4, 1, true)
     const base = image.slice()
     new DataView(base.buffer).setUint8(32768 - 16, base[32768 - 16]! ^ 1)
-    for (const bytes of [damaged, base, image.subarray(0, image.length - 16), new Uint8Array(4)]) {
+    // The stamp opens with the fingerprint of the engine build that wrote it.
+    const engine = image.slice()
+    new DataView(engine.buffer).setUint8(32768 - 32, engine[32768 - 32]! ^ 1)
+    const refused = [damaged, base, engine, image.subarray(0, image.length - 16), new Uint8Array(4)]
+    for (const bytes of refused) {
       await expect(Image.validate(bytes)).rejects.toMatchObject({ code: 'invalid-image' })
       await expect(Sandbox.create({ tools: [javascript({ image: bytes })] })).rejects.toMatchObject(
         { code: 'invalid-image' },

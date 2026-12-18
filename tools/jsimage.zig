@@ -6,7 +6,10 @@
 //! The cell reserves source 1 for the prelude. Both images keep its compiled function
 //! in `Realm.host` and retain the source for stack traces and Function.toString.
 //!
-//! jsimage OUT STORED PRELUDE COMPRESSED_SOURCE [DEFERRED [CONTRACT SCRIPT...]]
+//! ENGINE receives the realm's digest before any library script runs, as a little-endian
+//! u64. The cell folds it into the checkpoint fingerprint (specs/core/010-versioning).
+//!
+//! jsimage OUT STORED PRELUDE COMPRESSED_SOURCE ENGINE [DEFERRED [CONTRACT SCRIPT...]]
 const std = @import("std");
 const js = @import("js");
 const assert = std.debug.assert;
@@ -15,8 +18,8 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.gpa;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    if (args.len < 5) {
-        std.debug.print("usage: jsimage OUT STORED PRELUDE COMPRESSED_SOURCE [DEFERRED [CONTRACT SCRIPT...]]\n", .{});
+    if (args.len < 6) {
+        std.debug.print("usage: jsimage OUT STORED PRELUDE COMPRESSED_SOURCE ENGINE [DEFERRED [CONTRACT SCRIPT...]]\n", .{});
         std.process.exit(2);
     }
     const memory = try gpa.alignedAlloc(u8, .@"16", 64 << 20);
@@ -56,13 +59,16 @@ pub fn main(init: std.process.Init) !void {
     if (!js.vm.isCallable(engine, factory)) return error.ScriptFailed;
     engine.realm.host = factory.payload();
     js.vm.deleteOwn(engine, engine.realm.global, boot);
+    // Every library's image grows from this realm, so its digest holds for each selection.
+    const realm_sum = std.hash.Wyhash.hash(js.layout, memory[0..engine.heap.top]);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[5], .data = std.mem.asBytes(&std.mem.nativeToLittle(u64, realm_sum)) });
     var deferred = std.Io.Writer.Allocating.init(gpa);
     defer deferred.deinit();
-    if (args.len > 6) {
-        try install(engine, io, gpa, args[6..], &deferred.writer);
+    if (args.len > 7) {
+        try install(engine, io, gpa, args[7..], &deferred.writer);
         try js.setup.strip(engine);
     }
-    if (args.len > 5) try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[5], .data = deferred.written() });
+    if (args.len > 6) try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[6], .data = deferred.written() });
     var source: std.Io.Writer.Allocating = .init(gpa);
     defer source.deinit();
     try js.lz.compressImage(gpa, script, &source.writer);

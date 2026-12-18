@@ -84,6 +84,9 @@ pub const image_magic_stored: u32 = 0x7a6a7373;
 /// prelude, so the offset is two such pages: one left the prelude 28 bytes of room.
 pub const stored_heap_offset: u32 = 32 << 10;
 pub const image_version: u32 = 14;
+/// The digest of the engine's representation, which a checkpoint's fingerprint covers
+/// (`fingerprint.zig`).
+pub const layout: u64 = @import("fingerprint.zig").digest(image_version);
 
 /// Copies `src` into `out` without each line's leading spaces and without whole-line `//`
 /// comments, and returns the length. A stored image keeps its prelude in the gap before

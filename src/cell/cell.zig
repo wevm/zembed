@@ -149,10 +149,18 @@ pub const image_library: struct { lib: u32, intl: bool } = .{
     .intl = @hasDecl(realm_image, "intl") and realm_image.intl,
 };
 
-/// What a runtime image records at the end of its padding, 24 bytes before the heap: the
-/// library (`lib | intl << 2`), the hash of the linked realm it grew from, and a checksum of
-/// its own heap.
-const Stamp = extern struct { magic: u32, library: u32, base: u64, sum: u64 };
+/// The fingerprint of this build's engine: the engine's representation (`js.layout`) and the
+/// realm every library's image grows from, which `jsimage` records. A checkpoint that holds a
+/// realm records it, and a runtime image's stamp does too (specs/core/010-versioning).
+pub const fingerprint: u64 = std.hash.Wyhash.hash(
+    js.layout,
+    std.mem.asBytes(&std.mem.nativeToLittle(u64, realm_image.engine)),
+);
+
+/// What a runtime image records at the end of its padding, 32 bytes before the heap: the
+/// build's fingerprint, the library (`lib | intl << 2`) 20 bytes before the heap, the hash of
+/// the linked realm it grew from, and a checksum of its own heap.
+const Stamp = extern struct { engine: u64, magic: u32, library: u32, base: u64, sum: u64 };
 const stamp_magic: u32 = 0x7a6a7369;
 const stamp_seed: u64 = 0x7a656d6265642d69;
 const library_word: u32 = image_library.lib | @as(u32, @intFromBool(image_library.intl)) << 2;
@@ -161,13 +169,15 @@ pub const ImageError = error{ OutOfMemory, InvalidImage };
 pub const BuildError = Error || js.setup.Error;
 
 /// Accepts a runtime image `buildImage` wrote for this build's linked realm and library, or
-/// returns `error.InvalidImage`. The check covers the format version, the library, the
-/// linked realm and the heap's checksum. A cell trusts the image it accepted as setup code.
+/// returns `error.InvalidImage`. The check covers the format version, the build's
+/// fingerprint, the library, the linked realm and the heap's checksum. A cell trusts the image
+/// it accepted as setup code.
 pub fn checkImage(bytes: []const u8) ImageError!void {
     const heap = js.storedHeap(bytes) orelse return error.InvalidImage;
     if (std.mem.readInt(u32, bytes[4..8], .little) != js.image_version) return error.InvalidImage;
     const stamp = std.mem.bytesToValue(Stamp, bytes[js.stored_heap_offset - @sizeOf(Stamp) ..][0..@sizeOf(Stamp)]);
     if (stamp.magic != stamp_magic) return error.InvalidImage;
+    if (stamp.engine != fingerprint) return error.InvalidImage;
     if (stamp.library != library_word) return error.InvalidImage;
     if (std.hash.Wyhash.hash(stamp_seed, heap) != stamp.sum) return error.InvalidImage;
     // A cell holds the linked realm as a Wasm instance decodes it once for all its cells.
@@ -202,6 +212,7 @@ pub fn buildImage(gpa: std.mem.Allocator, memory_bytes: u64, scripts: []const []
     try js.setup.strip(engine);
     js.gc.collect(engine);
     const stamp: Stamp = .{
+        .engine = fingerprint,
         .magic = stamp_magic,
         .library = library_word,
         .base = std.hash.Wyhash.hash(stamp_seed, base),
