@@ -5676,12 +5676,19 @@ pub const Shell = struct {
         if (std.mem.eql(u8, name, "expr")) if (try sh.exprMatch(args)) |status| return status;
         const a = sh.alloc();
         const size = stdin.len * 4 + (1 << 20);
-        // The utility's buffers come from the heap for the call, so a job's small scratch
-        // runs a utility as the shell's does.
-        const out_buf = try reserve(sh.gpa, @min(size, 32 << 20));
-        defer unreserve(sh.gpa, out_buf);
-        const scratch = try reserve(sh.gpa, @min(size * 2 + (4 << 20), 64 << 20));
-        defer unreserve(sh.gpa, scratch);
+        // The utility's buffers come from the command's scratch when it has room, which the
+        // next command reuses without a map or a fill. Otherwise they come from the heap for
+        // the call, so a job's small scratch runs a utility as the shell's does.
+        const out_len = @min(size, 32 << 20);
+        const scratch_len = @min(size * 2 + (4 << 20), 64 << 20);
+        const local = a.rawAlloc(out_len + scratch_len, .@"1", @returnAddress());
+        const both = if (local) |ptr| ptr[0 .. out_len + scratch_len] else try reserve(
+            sh.gpa,
+            out_len + scratch_len,
+        );
+        defer if (local == null) unreserve(sh.gpa, both);
+        const out_buf = both[0..out_len];
+        const scratch = both[out_len..];
         const result = utils.runStream(name, .{
             .args = args,
             .stdin = stdin,
