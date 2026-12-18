@@ -2,9 +2,9 @@
  * Run shell scripts on the private files through the owner and narrower views.
  * @module
  */
-import { Sandbox } from 'zembed'
+import { Sandbox, type Shell } from 'zembed'
 import { Sandbox as Lite } from 'zembed/lite'
-import { fs, javascript, sh, tool } from 'zembed/tools'
+import { fs, javascript, python, sh, tool } from 'zembed/tools'
 
 describe('spawn', () => {
   test('pipes the registered quote into a pending command exactly once across restore', async () => {
@@ -79,6 +79,31 @@ describe('inspect', () => {
         (error: Sandbox.HostError) => error.code,
       )
     expect(refused).toBe('denied')
+  })
+})
+
+describe('inspect python', () => {
+  test('reports python -c as spawn and exec run it', async () => {
+    await using box = await Sandbox.create({ tools: [fs(), sh(), python()] })
+    const source = "python3 run.py || python3 -c 'print(6 * 7)'"
+    // Spawn sends `python3 run.py` to the host and runs `python3 -c` in the sandbox.
+    const kinds = (report: Shell.Inspection) => report.commands.map((command) => command.kind)
+    expect(kinds(await box.sh.inspect(source))).toStrictEqual(['unknown', 'utility'])
+    const cell = box.sh.spawn(source)
+    const wait = await cell.next()
+    expect(wait?.pending).toMatchObject([
+      { name: 'sh.command', input: { argv: ['python3', 'run.py'] } },
+    ])
+    cell.resolve({ id: wait!.pending[0]!.id, value: { status: 1 } })
+    expect(await cell.next()).toBeUndefined()
+    expect(cell.result?.value).toStrictEqual({ exitCode: 0, stderr: '', stdout: '42\n' })
+    cell.close()
+    // Exec's host answers no command, so `python3 -c` exits with status 127 there.
+    expect(kinds(await box.sh.inspect(source, { exec: true }))).toStrictEqual([
+      'unknown',
+      'unknown',
+    ])
+    expect((await box.sh.exec("python3 -c 'print(6 * 7)'")).exitCode).toBe(127)
   })
 })
 

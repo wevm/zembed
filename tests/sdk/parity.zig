@@ -352,18 +352,27 @@ fn inspect(init: std.process.Init, source: []const u8) !void {
         .tools = &.{
             sdk.fs(.{}),
             sdk.sh(),
+            sdk.python(),
             sdk.network(.{ .send = refuse }),
             sdk.tool(.{ .name = "market", .actions = &.{.{ .name = "quote", .run = ignore }} }),
         },
         .files = &.{.{ .path = "/work/a.txt", .data = "beta\n" }},
     });
     defer box.deinit();
-    var inspection = try box.sh.inspect(source);
-    defer inspection.deinit();
-    const report = inspection.report;
     var buffer: [4096]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     const out = &stdout.interface;
+    // Spawn's verdicts, then exec's.
+    for ([_]bool{ false, true }) |exec| {
+        var inspection = try box.sh.inspect(source, .{ .exec = exec });
+        defer inspection.deinit();
+        if (exec) try out.writeByte('\n');
+        try summarize(out, inspection.report);
+    }
+    try out.flush();
+}
+
+fn summarize(out: *std.Io.Writer, report: @FieldType(sdk.Sandbox.Shell.Inspection, "report")) !void {
     try out.print("{} {}", .{ report.complete, report.runnable() });
     for (report.commands) |c| {
         try out.print(";{d} {s} {t} ", .{ c.line, c.name orelse "-", c.kind });
@@ -382,7 +391,6 @@ fn inspect(init: std.process.Init, source: []const u8) !void {
         }
         try out.writeByte(']');
     }
-    try out.flush();
 }
 
 // Decode comma-separated `name:hex` pairs into the cell's byte handles.

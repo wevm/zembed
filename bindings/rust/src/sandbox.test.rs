@@ -1465,6 +1465,38 @@ fn shell_inspect_reports_commands_without_running_them() -> Result<(), sandbox::
 }
 
 #[test]
+fn shell_inspect_follows_spawn_or_exec_for_python() -> Result<(), sandbox::HostError> {
+    let owner = Sandbox::create(sandbox::Create::default().tools(vec![
+        sandbox::fs(),
+        sandbox::sh(),
+        sandbox::python(),
+    ]))?;
+    let source = "python3 run.py || python3 -c 'print(6 * 7)'";
+    let kinds = |report: sandbox::Inspection| -> Vec<sandbox::CommandKind> {
+        report.commands.iter().map(|c| c.kind).collect()
+    };
+    // Spawn runs `python3 -c` in the sandbox, and exec's host answers no command.
+    assert_eq!(
+        kinds(owner.sh.inspect(source)?),
+        [sandbox::CommandKind::Unknown, sandbox::CommandKind::Utility]
+    );
+    let exec = sandbox::Inspect { exec: true };
+    assert_eq!(
+        kinds(owner.sh.inspect_with(source, exec)?),
+        [sandbox::CommandKind::Unknown, sandbox::CommandKind::Unknown]
+    );
+    assert_eq!(
+        owner
+            .sh
+            .exec("python3 -c 'print(6 * 7)'")
+            .block()?
+            .exit_code,
+        127
+    );
+    Ok(())
+}
+
+#[test]
 fn shell_wait_needs_a_checkpoint() -> Result<(), Box<dyn std::error::Error>> {
     let owner = Sandbox::with_tool(sandbox::sh())?;
     let mut cell = owner.sh.spawn("test-runner")?;

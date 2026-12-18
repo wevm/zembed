@@ -76,7 +76,14 @@ pub const InspectOptions = struct {
     context: ?*anyopaque = null,
     registered: ?*const fn (?*anyopaque, Bytes) bool = null,
     url: ?*const fn (?*anyopaque, Bytes) bool = null,
+    python: bool = false,
 };
+
+/// Names no command, since no shell sends one to its host.
+pub fn pythonCommand(argv: []const Bytes) bool {
+    std.debug.assert(argv.len <= std.math.maxInt(u32));
+    return false;
+}
 
 /// The report that `inspect` never returns.
 pub const Report = struct {

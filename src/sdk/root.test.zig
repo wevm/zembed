@@ -532,7 +532,7 @@ test "sh: inspect reports each command and its verdicts without running any" {
         \\cd /bin && ./ls -a
         \\grep --bogus x /work/a.txt > /etc/out
         \\deploy
-    );
+    , .{});
     defer inspection.deinit();
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
@@ -549,12 +549,40 @@ test "sh: inspect reports each command and its verdicts without running any" {
         "\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]}]}", out.written());
     // Inspection runs nothing, so the redirection creates no file. A view without `sh`
     // refuses it.
-    var again = try box.sh.inspect("echo x > /work/out");
+    var again = try box.sh.inspect("echo x > /work/out", .{});
     again.deinit();
     var buf: [4]u8 = undefined;
     try expectError(error.NotFound, box.fs.readFile(.{ .path = "/work/out", .buffer = &buf }));
     const files = try box.scope(.{ .tools = &.{"fs"} });
-    try expectError(error.Denied, files.sh.inspect("true"));
+    try expectError(error.Denied, files.sh.inspect("true", .{}));
+}
+
+test "sh: inspect reports python -c as spawn and exec run it" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh(), sdk.python() } });
+    defer box.deinit();
+    // A Python write may create `./python3`, so the host's command comes first.
+    const source = "python3 run.py || python3 -c 'print(6 * 7)'";
+    // Spawn sends `python3 run.py` to the host and runs `python3 -c` in the sandbox.
+    var spawned = try box.sh.inspect(source, .{});
+    defer spawned.deinit();
+    try expectEqual(.unknown, spawned.report.commands[0].kind);
+    try expectEqual(.utility, spawned.report.commands[1].kind);
+    var cell = try box.sh.spawn(source, .{});
+    defer cell.deinit();
+    const wait = (try cell.next()).?;
+    try expectEqual(1, wait.pending.len);
+    try expect(std.mem.containsAtLeast(u8, wait.pending[0].input, 1, "[\"python3\",\"run.py\"]"));
+    try expectEqualStrings("sh.command", wait.pending[0].tool);
+    try cell.resolve(.{ .id = wait.pending[0].id, .value = "{\"status\":1}" });
+    try expect(try cell.next() == null);
+    var result = try cell.result(null);
+    defer result.deinit();
+    try expectEqualStrings("{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"42\\n\"}", result.value.?);
+    // Exec's host answers no command, so `python3 -c` fails with status 127 there.
+    var executed = try box.sh.inspect(source, .{ .exec = true });
+    defer executed.deinit();
+    try expectEqual(.unknown, executed.report.commands[1].kind);
+    try expectScript(box.sh, "python3 -c 'print(6 * 7)'", 127, "", "sh: line 1: python3: command not found\n");
 }
 
 test "sh: keeps the per-command variables through a grown variable table" {

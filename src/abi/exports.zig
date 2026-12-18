@@ -559,8 +559,12 @@ export fn zembed_sandbox_sh(handle: *Handle, source: Str, out: *?*Job) i32 {
 }
 
 /// Writes the JSON report of each command `source` can run on the view, without running any.
-export fn zembed_sandbox_sh_inspect(handle: *Handle, source: Str, out: *Buf) i32 {
-    var inspection = handle.shell().inspect(source.slice()) catch |err| return status(err);
+/// `exec` is 0 for `spawn`'s verdicts and 1 for `exec`'s.
+export fn zembed_sandbox_sh_inspect(handle: *Handle, source: Str, exec: u32, out: *Buf) i32 {
+    if (exec > 1) return comptime index("Invalid");
+    const options: Sandbox.Shell.Inspect = .{ .exec = exec == 1 };
+    var inspection = handle.shell().inspect(source.slice(), options) catch |err|
+        return status(err);
     defer inspection.deinit();
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();

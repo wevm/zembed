@@ -266,8 +266,9 @@ int32_t zembed_sandbox_sh(zembed_sandbox *view, zembed_str source, zembed_job **
 // Reports each command a shell script can run, without running any, as JSON
 // {complete, runnable, syntax, commands}. Each command has {line, name, argv, kind,
 // reason, options, paths, urls}. `kind` is builtin, function, utility, tool, unknown,
-// dynamic or redirection.
-int32_t zembed_sandbox_sh_inspect(zembed_sandbox *view, zembed_str source, zembed_buf *out);
+// dynamic or redirection. `exec` is 0 for spawn's verdicts and 1 for exec's, where a tool
+// or `python -c` is unknown.
+int32_t zembed_sandbox_sh_inspect(zembed_sandbox *view, zembed_str source, uint32_t exec, zembed_buf *out);
 // Runs Python as `python -c`, as zembed_sandbox_sh runs a script. `options` is JSON
 // {"stdin", "argv"}, both optional, or empty.
 int32_t zembed_sandbox_py(zembed_sandbox *view, zembed_str source, zembed_str options, zembed_job **out);

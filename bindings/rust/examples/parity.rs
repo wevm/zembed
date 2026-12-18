@@ -617,6 +617,7 @@ fn inspect(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::error:
             tools: vec![
                 sandbox::fs(),
                 sandbox::sh(),
+                sandbox::python(),
                 sandbox::network(|_| async { Err("Unreachable".into()) }),
                 sandbox::tool("market")
                     .action("quote", |_, _: zembed::Value| async { Ok(json!(null)) }),
@@ -625,7 +626,15 @@ fn inspect(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::error:
         }
         .files(vec![("/work/a.txt".into(), b"beta\n".to_vec())]),
     )?;
-    let report = sandbox.sh.inspect(source)?;
+    // Spawn's verdicts, then exec's.
+    let spawned = summary(sandbox.sh.inspect(source)?);
+    let exec = sandbox::Inspect { exec: true };
+    let executed = summary(sandbox.sh.inspect_with(source, exec)?);
+    write!(out, "{spawned}\n{executed}")?;
+    Ok(())
+}
+
+fn summary(report: sandbox::Inspection) -> String {
     let mut parts = vec![format!("{} {}", report.complete, report.runnable)];
     for c in report.commands {
         let reason = c
@@ -654,8 +663,7 @@ fn inspect(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::error:
             urls.join(",")
         ));
     }
-    out.write_all(parts.join(";").as_bytes())?;
-    Ok(())
+    parts.join(";")
 }
 
 // The core-owned rules case of tests/sdk/parity.ts: a handler's own "Limit" message, a result

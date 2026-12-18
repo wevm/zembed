@@ -97,6 +97,8 @@ The shell's `git` writes a real `.git` directory whose object names match git's.
 
 Each command reports its `kind`: `builtin`, `function`, `utility`, a registered `tool`, `unknown` for one the host would receive, or `dynamic` when only a run can tell. A `dynamic` command names its `reason`, such as `eval`, `expansion` or `alias`. A utility reports whether it takes its `options`, and each redirection and URL reports whether the view's grants allow it. `runnable` holds when every command can run here.
 
+The verdicts follow `sh.spawn()`. With `python()` installed, its host runs `python -c` and `python3 -c` in the sandbox, so they report as utilities. Pass `{ exec: true }` for the verdicts of `sh.exec()`, whose host answers no command. A tool or `python -c` is `unknown` there, since it exits with status 127.
+
 **Example: decide where a script runs.** Watch `deploy`, which no utility of the sandbox provides.
 
 ```ts
@@ -177,6 +179,12 @@ precondition(!report.runnable)
 ```
 
 The report lists both commands, and `runnable` is false, so the harness sends the whole script to a machine with `deploy`.
+
+**Known conservative cases.** Inspection reports `dynamic` or leaves a verdict out where execution could still run the command here:
+
+- After `cp`, `mv`, `git`, `awk`, `sed`, `mktemp` or `python -c`, an unknown name is `dynamic` with reason `files`. These commands can create a file the name resolves to, since `PATH` ends in `.`.
+- A script with `eval` anywhere leaves every command in a function body `dynamic`, since the body may run after it.
+- Builtins report no `options` verdict.
 
 **Grants and limits.** A script uses the grants of the view that runs it. `fs` in the view's [tools](#scopes) grants it the view's file roots, and without `fs` a script keeps its utilities but names no file. A view without `sh` refuses every script with `denied`.
 

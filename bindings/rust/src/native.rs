@@ -113,7 +113,7 @@ unsafe extern "C" {
         out: *mut Buf,
     ) -> i32;
     fn zembed_sandbox_sh(view: *mut c_void, source: Str, out: *mut *mut c_void) -> i32;
-    fn zembed_sandbox_sh_inspect(view: *mut c_void, source: Str, out: *mut Buf) -> i32;
+    fn zembed_sandbox_sh_inspect(view: *mut c_void, source: Str, exec: u32, out: *mut Buf) -> i32;
     fn zembed_sandbox_py(
         view: *mut c_void,
         source: Str,
@@ -1020,11 +1020,11 @@ impl Handle {
     }
 
     /// The JSON report of each command `source` can run, without running any.
-    pub(crate) fn sh_inspect(&self, source: &str) -> Result<Vec<u8>, HostError> {
+    pub(crate) fn sh_inspect(&self, source: &str, exec: bool) -> Result<Vec<u8>, HostError> {
         let _steps = self.owner.lock();
         // SAFETY: The handle is live, the source outlives the call, and the core fills `out`.
         let (code, text) = filled(|out| unsafe {
-            zembed_sandbox_sh_inspect(self.ptr(), Str::of(source.as_bytes()), out)
+            zembed_sandbox_sh_inspect(self.ptr(), Str::of(source.as_bytes()), u32::from(exec), out)
         });
         check(code)?;
         Ok(text)

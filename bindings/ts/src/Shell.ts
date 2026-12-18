@@ -26,14 +26,25 @@ export type Shell = Scripts<Result> & {
   /**
    * Report each command a script can run on the view, without running any, through the
    * parser that runs it. A host reads the report to run the whole script here or send it
-   * elsewhere before it starts. A view without `sh` rejects with `denied`.
+   * elsewhere before it starts. The verdicts follow `spawn` unless `options.exec` asks for
+   * `exec`'s, whose host answers no command, so a tool or `python -c` is unknown there. A
+   * view without `sh` rejects with `denied`.
    */
-  inspect(source: string): Promise<Inspection>
+  inspect(source: string, options?: Inspect): Promise<Inspection>
+}
+
+/** Which entry point's verdicts `inspect` reports. */
+export type Inspect = {
+  /**
+   * Report as `exec` runs the script, where a command for the host exits with status 127.
+   * @default false
+   */
+  readonly exec?: boolean
 }
 
 /**
- * What runs a command: a builtin, a function of the script, a utility the shell provides, a
- * registered tool, the host (`unknown`, which `spawn` sends as `sh.command` and `exec` ends
+ * What runs a command: a builtin, a function of the script, a utility the shell provides or
+ * `python -c` when `spawn` runs Python in the sandbox, a registered tool, the host (`unknown`, which `spawn` sends as `sh.command` and `exec` ends
  * with status 127), or only a run (`dynamic`). `redirection` is a command of redirections
  * and assignments alone.
  */

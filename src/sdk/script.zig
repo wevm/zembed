@@ -288,8 +288,8 @@ pub const Pass = struct {
         const argv = call.argv;
         const name = argv[0];
         if (comptime python.available) {
-            const py = std.mem.eql(u8, name, "python") or std.mem.eql(u8, name, "python3");
-            if (p.py and py and argv.len >= 3 and std.mem.eql(u8, argv[1], "-c")) {
+            // `shell.inspect` reports these commands as utilities by the same function.
+            if (p.py and shell.pythonCommand(argv)) {
                 var result = try p.runPython(.{
                     .source = argv[2],
                     .argv = argv[3..],

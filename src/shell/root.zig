@@ -133,6 +133,7 @@ pub const Reached = interp.Shell.Reached;
 pub const Report = inspector.Report;
 pub const InspectOptions = inspector.Options;
 pub const Kind = inspector.Kind;
+pub const pythonCommand = inspector.pythonCommand;
 
 /// A report and the memory that holds it, which also holds a copy of the source.
 pub const Inspection = struct {

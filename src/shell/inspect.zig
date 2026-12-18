@@ -166,7 +166,19 @@ pub const Options = struct {
     registered: ?*const fn (?*anyopaque, Bytes) bool = null,
     /// Whether the network grant allows `url`. Null leaves URLs out of the report.
     url: ?*const fn (?*anyopaque, Bytes) bool = null,
+    /// Whether the host runs each command `pythonCommand` names in the sandbox, which then
+    /// reports as a utility.
+    python: bool = false,
 };
+
+/// Whether a host with Python runs `argv` itself: `python` or `python3` with `-c` and a
+/// source. The SDK's host and inspection both decide by this function.
+pub fn pythonCommand(argv: []const Bytes) bool {
+    assert(argv.len <= max_len);
+    if (argv.len < 3 or !eql(argv[1], "-c")) return false;
+    assert(argv.len >= 3);
+    return eql(argv[0], "python") or eql(argv[0], "python3");
+}
 
 /// Where a walk changes the state it tracks: a subshell restores it, a branch or a loop
 /// forgets a directory it changed, and a function body starts from the worst state.
@@ -1004,9 +1016,21 @@ const Inspector = struct {
             .utility => .{ .kind = .utility },
             .script => dynamic(.script),
             .path => dynamic(.path),
-            .host, .missing => .{ .kind = if (ins.registered(name)) .tool else .unknown },
+            .host, .missing => ins.hosted(name, w.argv),
             .function, .builtin => unreachable,
         };
+    }
+
+    /// What answers a command the shell sends to its host: Python in the sandbox, a
+    /// registered tool, or the host itself. Python's verdict needs the arguments.
+    fn hosted(ins: *const Inspector, name: Bytes, argv: ?[]const Bytes) Found {
+        assert(name.len <= max_len);
+        if (ins.options.python and (eql(name, "python") or eql(name, "python3"))) {
+            const args = argv orelse return dynamic(.expansion);
+            assert(eql(args[0], name));
+            if (pythonCommand(args)) return .{ .kind = .utility };
+        }
+        return .{ .kind = if (ins.registered(name)) .tool else .unknown };
     }
 
     /// Points the shell at `cwd`, or the starting directory when unknown, in the scratch

@@ -274,12 +274,18 @@ func inspect(_ source: String) async throws {
   let sandbox = try await Sandbox.create(
     Create(
       tools: [
-        fs(), sh(), network { _ in throw ToolError("Unreachable") },
+        fs(), sh(), python(), network { _ in throw ToolError("Unreachable") },
         tool("market").action("quote") { _, _ in nil },
       ],
       files: [("/work/a.txt", Array("beta\n".utf8))],
       permissions: Permissions(net: ["api.example.org"])))
-  let report = try sandbox.sh.inspect(source)
+  // Spawn's verdicts, then exec's.
+  let spawned = summary(try sandbox.sh.inspect(source))
+  let executed = summary(try sandbox.sh.inspect(source, exec: true))
+  write("\(spawned)\n\(executed)")
+}
+
+func summary(_ report: Inspection) -> String {
   var line = "\(report.complete) \(report.runnable)"
   for c in report.commands {
     let options = c.options.map { "\($0)" } ?? "-"
@@ -288,7 +294,7 @@ func inspect(_ source: String) async throws {
     line += ";\(c.line) \(c.name ?? "-") \(c.kind.rawValue) \(c.reason?.rawValue ?? "-") \(options)"
     line += " [\(paths.joined(separator: ","))] [\(urls.joined(separator: ","))]"
   }
-  write(line)
+  return line
 }
 
 func session(_ sandbox: Sandbox, _ source: String, _ slice: UInt64, _ next: String, _ input: [UInt8]) throws {

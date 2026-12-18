@@ -5105,8 +5105,10 @@ pub const Sandbox = struct {
         /// entry names what runs it: a builtin, a function, a utility, a registered tool, the
         /// host (`unknown`) or only a run (`dynamic`, with its reason). It also reports
         /// whether the utility takes its options and whether the grants allow each path and
-        /// URL. The caller owns the inspection and deinits it before the sandbox.
-        pub fn inspect(self: Shell, source: []const u8) Admission!Inspection {
+        /// URL. The verdicts follow `spawn` unless `options.exec` asks for `exec`'s, whose
+        /// host answers no command, so a tool or `python -c` is unknown there. The caller owns
+        /// the inspection and deinits it before the sandbox.
+        pub fn inspect(self: Shell, source: []const u8, options: Inspect) Admission!Inspection {
             const b = self.link.branch();
             const owner = b.shared;
             owner.mutex.lockUncancelable(owner.io);
@@ -5118,16 +5120,29 @@ pub const Sandbox = struct {
             const files = p.files and owner.tree != null;
             const limits = p.grants.limits;
             var job: Sandbox.Job = .{ .shared = owner, .policy = p };
+            const spawned = !options.exec;
+            const py = sdk_python.available and contains(p.grants.languages, "py");
             const inspection = try shell.inspect(owner.allocator, .{
                 .argv = &.{ "-c", "" },
                 .tree = if (files) &owner.tree.? else null,
                 .access = p.access,
                 .fuel = limits.fuel,
                 .memory = limits.memory_bytes,
-            }, source, .{ .context = &job, .registered = registered, .url = granted });
+            }, source, .{
+                .context = &job,
+                .registered = if (spawned) registered else null,
+                .url = granted,
+                .python = spawned and py,
+            });
             assert(job.policy == p);
             return inspection;
         }
+
+        /// Which entry point's verdicts `inspect` reports.
+        pub const Inspect = struct {
+            /// Report as `exec` runs the script: a command for the host fails with status 127.
+            exec: bool = false,
+        };
 
         /// What `inspect` reports, with the memory that holds it. `report.write` writes the
         /// C ABI's JSON.

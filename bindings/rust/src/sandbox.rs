@@ -1187,6 +1187,14 @@ impl ScriptOptions {
     }
 }
 
+/// Which entry point's verdicts [`Shell::inspect_with`] reports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Inspect {
+    /// Report as [`Shell::exec`] runs the script, where a command for the host exits with
+    /// status 127.
+    pub exec: bool,
+}
+
 /// What [`Shell::inspect`] reports of a script.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct Inspection {
@@ -1239,7 +1247,7 @@ pub enum CommandKind {
     Builtin,
     /// A function of the script.
     Function,
-    /// A utility the shell provides.
+    /// A utility the shell provides, or `python -c` when spawn runs Python in the sandbox.
     Utility,
     /// A tool the host registered.
     Tool,
@@ -1339,13 +1347,24 @@ impl Shell {
     }
 
     /// Report each command `source` can run on the view, without running any, through the
-    /// parser that runs it.
+    /// parser that runs it, with the verdicts of [`Shell::spawn`].
     ///
     /// # Errors
     /// Returns [`HostError::Denied`] without `sh` in the view and [`HostError::Closed`]
     /// after close.
     pub fn inspect(&self, source: &str) -> Result<Inspection, HostError> {
-        let text = self.handle.sh_inspect(source)?;
+        self.inspect_with(source, Inspect::default())
+    }
+
+    /// Report as [`Shell::inspect`] does, with the verdicts of the entry point `options`
+    /// names. [`Shell::exec`] answers no command for the host, so a tool or `python -c` is
+    /// [`CommandKind::Unknown`] there.
+    ///
+    /// # Errors
+    /// Returns [`HostError::Denied`] without `sh` in the view and [`HostError::Closed`]
+    /// after close.
+    pub fn inspect_with(&self, source: &str, options: Inspect) -> Result<Inspection, HostError> {
+        let text = self.handle.sh_inspect(source, options.exec)?;
         serde_json::from_slice(&text).map_err(|_| HostError::Unsupported)
     }
 

@@ -10,8 +10,10 @@
 //! redirection's verdict, from the utilities' documented options and the grants, never from
 //! the code under test.
 //!
-//! The sim inspects the script, then runs it once with a host that answers the registered
-//! tools. The root declares `shell_dispatch`, so the interpreter reports the branch each
+//! The sim inspects the script, then runs it once. An even seed runs as the SDK's `spawn`
+//! does, with a host that runs `python -c` in the sandbox and answers the registered tools.
+//! An odd seed runs as `exec` does, with no host, so every such command fails with status
+//! 127. The root declares `shell_dispatch`, so the interpreter reports the branch each
 //! command took (`Shell.dispatch`).
 //!
 //! Checks:
@@ -23,7 +25,8 @@
 //!   recorded, and each redirection the grant verdict it recorded.
 //!
 //! Usage: inspect_sim [first_seed] [count], inspect_sim print first_seed count, or
-//! inspect_sim script TEXT, which prints the report and the commands reached.
+//! inspect_sim script TEXT (or exec TEXT for `exec`), which prints the report and the
+//! commands reached.
 const std = @import("std");
 const shell = @import("shell");
 const files = @import("files");
@@ -69,15 +72,36 @@ fn isTool(name: Bytes) bool {
     return false;
 }
 
+/// Whether the SDK's `spawn` host runs a command in the sandbox's Python: `python` or `python3`
+/// with `-c` and a source (src/sdk/script.zig, `Pass.execute`), stated here without the shell.
+fn python(name: Bytes, args: []const Bytes) bool {
+    assert(name.len > 0);
+    const named = std.mem.eql(u8, name, "python") or std.mem.eql(u8, name, "python3");
+    return named and args.len >= 2 and std.mem.eql(u8, args[0], "-c");
+}
+
+/// What the SDK passes `inspect` for each entry point: `exec`'s host answers no command.
+fn inspectOptions(exec: bool) shell.InspectOptions {
+    assert(tools.len > 0);
+    if (exec) return .{};
+    return .{ .registered = registered, .python = true };
+}
+
 fn registered(ctx: ?*anyopaque, name: Bytes) bool {
     assert(ctx == null);
     return isTool(name);
 }
 
-/// Answers a registered tool, and leaves every other command unknown.
+/// Answers as the SDK's `spawn` host does: Python runs `python -c` in the sandbox
+/// (src/sdk/script.zig), a registered tool answers its name, and every other command is unknown.
 fn answer(ctx: ?*anyopaque, call: shell.Call, out: *std.Io.Writer, err: *std.Io.Writer) ?u8 {
     assert(ctx == null);
+    assert(call.argv.len > 0);
     _ = err;
+    if (python(call.argv[0], call.argv[1..])) {
+        out.writeAll("python ok\n") catch return 1;
+        return 0;
+    }
     if (!isTool(call.argv[0])) return null;
     out.print("{s} ok\n", .{call.argv[0]}) catch return 1;
     return 0;
@@ -100,8 +124,10 @@ fn seed(volume: *files.Volume) !void {
 }
 
 /// The invocation of `sh -c` with `argv`, which the caller owns for the run's lifetime.
-fn invocation(volume: *files.Volume, argv: *const [2]Bytes) shell.Invocation {
+/// An `exec` run has no host, so every command for the host fails with status 127.
+fn invocation(volume: *files.Volume, argv: *const [2]Bytes, exec: bool) shell.Invocation {
     assert(std.mem.eql(u8, argv[0], "-c"));
+    assert(argv[1].len <= std.math.maxInt(u32));
     return .{
         .argv = argv,
         .name = "bash",
@@ -109,14 +135,15 @@ fn invocation(volume: *files.Volume, argv: *const [2]Bytes) shell.Invocation {
         .access = access,
         .fuel = fuel,
         .memory = memory,
-        .host = .{ .command = answer },
+        .host = if (exec) null else .{ .command = answer },
     };
 }
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len == 3 and std.mem.eql(u8, args[1], "script")) return show(init.gpa, args[2]);
+    if (args.len == 3 and std.mem.eql(u8, args[1], "script")) return show(init.gpa, args[2], false);
+    if (args.len == 3 and std.mem.eql(u8, args[1], "exec")) return show(init.gpa, args[2], true);
     const print = args.len > 1 and std.mem.eql(u8, args[1], "print");
     const at: u32 = @intFromBool(print);
     const first = if (args.len > 1 + at) try std.fmt.parseInt(u64, args[1 + at], 10) else 0;
@@ -166,6 +193,8 @@ const ExpectedPath = struct { path: Bytes, allowed: bool };
 /// A generated script, whether any block is dynamic, and what the blocks before the first
 /// dynamic one expect.
 const Case = struct {
+    /// Whether the case runs as `exec` does, with no host, rather than as `spawn` does.
+    exec: bool,
     script: Bytes,
     dynamic: bool,
     commands: []const Expected,
@@ -258,6 +287,10 @@ const plain = [_]Block{
     redirect("{ echo grouped; } > /work/g.txt", "/work/g.txt", true),
     .{ .text = "alias q=seq; q 2" },
     .{ .text = "(mkdir -p made && cd made && ls)" },
+    .{ .text = "python3 -c 'print(1)'" },
+    redirect("python -c 'print(2)' > /work/py.txt", "/work/py.txt", true),
+    .{ .text = "python3 tool.py || echo missing" },
+    .{ .text = "python3() { echo shadow; }; python3 -c 'print(3)'", .defines = "python3" },
 };
 
 /// Blocks inspection must report as dynamic in part.
@@ -280,6 +313,8 @@ const dynamic = [_]Block{
     },
     .{ .text = "find . -name a.txt -exec wc -c {} \\;", .dynamic = true },
     .{ .text = "command seq 2", .dynamic = true },
+    .{ .text = "py=python3; $py -c 'print(4)'", .dynamic = true },
+    .{ .text = "python3 -c \"$code\"", .dynamic = true },
     .{ .text = "tee mine.sh < sub/run.sh > /dev/null; chmod +x mine.sh; mine.sh", .dynamic = true },
     .{ .text = "cp sub/run.sh runner; runner", .dynamic = true },
 };
@@ -345,6 +380,7 @@ fn generate(a: std.mem.Allocator, n: u64) !Case {
     assert(placed <= count);
     assert(text.items.len > 0 or placed == 0);
     return .{
+        .exec = n % 2 == 1,
         .script = text.items,
         .dynamic = dyn,
         .commands = commands.items,
@@ -361,14 +397,13 @@ fn check(a: std.mem.Allocator, case: Case, totals: *Totals) !void {
         defer volume.deinit();
         try seed(&volume);
         const argv = [2]Bytes{ "-c", case.script };
-        var inspection = try shell.inspect(gpa, invocation(&volume, &argv), case.script, .{
-            .registered = registered,
-        });
+        const run = invocation(&volume, &argv, case.exec);
+        var inspection = try shell.inspect(gpa, run, case.script, inspectOptions(case.exec));
         defer inspection.deinit();
         reached_arena = a;
         defer reached_arena = null;
         reached = .empty;
-        var result = try shell.process(gpa, invocation(&volume, &argv));
+        var result = try shell.process(gpa, run);
         defer result.deinit();
         const report = inspection.report;
         totals.reached += reached.items.len;
@@ -402,10 +437,18 @@ fn kindOf(r: Reach) ?shell.Kind {
         .function => .function,
         .builtin => .builtin,
         .utility => .utility,
-        .host => if (isTool(r.name)) .tool else .unknown,
+        .host => hostKind(r),
         .missing => .unknown,
         .script, .path => null,
     };
+}
+
+/// The kind of a command the `spawn` host answered: Python, a registered tool, or the host.
+fn hostKind(r: Reach) shell.Kind {
+    assert(r.kind == .host);
+    assert(r.name.len > 0);
+    if (python(r.name, r.args)) return .utility;
+    return if (isTool(r.name)) .tool else .unknown;
 }
 
 fn same(x: []const Bytes, y: []const Bytes) bool {
@@ -480,7 +523,7 @@ fn expectedPath(report: *const shell.Report, want: ExpectedPath) !void {
 }
 
 /// Prints the report of `script` and the commands a run of it reached.
-fn show(gpa: std.mem.Allocator, script: Bytes) !void {
+fn show(gpa: std.mem.Allocator, script: Bytes, exec: bool) !void {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
@@ -488,9 +531,8 @@ fn show(gpa: std.mem.Allocator, script: Bytes) !void {
     defer volume.deinit();
     try seed(&volume);
     const argv = [2]Bytes{ "-c", script };
-    var inspection = try shell.inspect(gpa, invocation(&volume, &argv), script, .{
-        .registered = registered,
-    });
+    const run = invocation(&volume, &argv, exec);
+    var inspection = try shell.inspect(gpa, run, script, inspectOptions(exec));
     defer inspection.deinit();
     var out: std.Io.Writer.Allocating = .init(a);
     try inspection.report.write(&out.writer);
@@ -498,7 +540,7 @@ fn show(gpa: std.mem.Allocator, script: Bytes) !void {
     reached_arena = a;
     defer reached_arena = null;
     reached = .empty;
-    var result = try shell.process(gpa, invocation(&volume, &argv));
+    var result = try shell.process(gpa, run);
     defer result.deinit();
     for (reached.items) |r| {
         const args = std.json.fmt(r.args, .{});

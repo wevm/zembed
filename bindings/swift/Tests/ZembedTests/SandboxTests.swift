@@ -137,6 +137,15 @@ final class Recorder: @unchecked Sendable {
   #expect(throws: HostError.denied) { try sandbox.scope(Scope(tools: ["fs"])).sh.inspect("true") }
 }
 
+@Test func shellInspectFollowsSpawnOrExecForPython() async throws {
+  let sandbox = try await Sandbox.create(Create(tools: [fs(), sh(), python()]))
+  let source = "python3 run.py || python3 -c 'print(6 * 7)'"
+  // Spawn runs `python3 -c` in the sandbox, and exec's host answers no command.
+  #expect(try sandbox.sh.inspect(source).commands.map(\.kind) == [.unknown, .utility])
+  #expect(try sandbox.sh.inspect(source, exec: true).commands.map(\.kind) == [.unknown, .unknown])
+  #expect(try await sandbox.sh.exec("python3 -c 'print(6 * 7)'").exitCode == 127)
+}
+
 @Test func manualTimersStayPendingForTheHost() async throws {
   let sandbox = try await Sandbox.create()
   let cell = try sandbox.js.spawn("await new Promise(r => setTimeout(r, 5)); text('fired')", SpawnOptions(timers: .manual))

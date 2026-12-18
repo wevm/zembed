@@ -10,7 +10,7 @@ pub fn main(init: std.process.Init) !void {
     defer sandbox.deinit();
 
     // No command runs. `deploy` is unknown here, so the whole script belongs elsewhere.
-    var inspection = try sandbox.sh.inspect("grep -c ERROR app.log && deploy --env prod");
+    var inspection = try sandbox.sh.inspect("grep -c ERROR app.log && deploy --env prod", .{});
     defer inspection.deinit();
     const report = inspection.report;
     for (report.commands) |command| std.debug.print("{t} ", .{command.kind}); // utility unknown

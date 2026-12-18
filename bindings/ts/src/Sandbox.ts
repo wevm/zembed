@@ -1157,13 +1157,15 @@ function shell(handle: Handle): Namespaces['sh'] {
         core.with([source], (text) => core.exports.zembed_sandbox_sh(handle.raw, text, out)),
       )
     },
-    async inspect(source) {
+    async inspect(source, options = {}) {
       live(handle)
       if (typeof source !== 'string') throw new HostError('invalid-text')
+      keys(options, ['exec'])
+      const exec = options.exec === true ? 1 : 0
       const { core } = handle.machine
       const { bytes, status } = await call(handle.machine, () =>
         core.with([source], (text) =>
-          core.buffer((out) => core.exports.zembed_sandbox_sh_inspect(handle.raw, text, out)),
+          core.buffer((out) => core.exports.zembed_sandbox_sh_inspect(handle.raw, text, exec, out)),
         ),
       )
       check(status)
