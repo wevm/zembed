@@ -36,6 +36,7 @@ zig build mutate -Dpackets=sim-shell  # the shell sim's planted bugs
 zig build mutants                  # plant each packet's bugs in a copy of the tree against their integration checks
 zig build proofs -Dlean=$(which lean)   # the Lean proof, its planted bugs, and the fuel lab
 zig build test:zig:sdk             # the Zig SDK suite on the default and Node images
+zig build test:zig:sdk -Dsdk-filter=TEXT   # only the SDK tests whose name holds TEXT
 zig build test:zig:coverage -Dtest262-coverage=DIR   # kcov line floors for src/sdk and src
 zig build test:js -Dtest262-kcov   # test262 under kcov, its report in zig-out/coverage/test262
 zig build test262 -Dtest262=PATH   # test262 over djs's active set, against tests/test262/zembed-failures.txt

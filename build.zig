@@ -460,6 +460,7 @@ pub fn build(b: *std.Build) void {
     // The Zig SDK suite on the default image and on Node with Intl, which adds Web and Node
     // files. The engine builds ReleaseSafe for speed. The SDK stays Debug for line coverage.
     var suites: [2]*std.Build.Step.Compile = undefined;
+    const sdk_filter = b.option([]const u8, "sdk-filter", "Zig SDK tests whose name holds this text");
     for ([_]Selection{ .{ .lib = .esnext }, .{ .lib = .node, .intl = true } }, &suites) |image, *suite| {
         const suite_images = buildImages(b, jsimage, imageScripts(b, image, &.{}), "", image);
         const engine = jsCellModule(b, target, .ReleaseSafe, suite_images.stored);
@@ -488,6 +489,7 @@ pub fn build(b: *std.Build) void {
                 .link_libc = true,
                 .imports = &.{.{ .name = "sdk", .module = library }},
             }),
+            .filters = if (sdk_filter) |text| &.{text} else &.{},
         });
         // kcov reads the line tables that LLVM writes, not those of the self-hosted backend.
         suite.*.use_llvm = true;
