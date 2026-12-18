@@ -115,6 +115,7 @@ jobs:
           - { name: Simulation, args: mutate -Dpackets=sim-zembed -j3, shard: 2/5 }
           - { name: Simulation, args: mutate -Dpackets=sim-zembed -j3, shard: 3/5 }
           - { name: Simulation, args: mutate -Dpackets=sim-zembed -j3, shard: 4/5 }
+          - { name: Inspection, args: mutate -Dpackets=sim-inspect, shard: 0/1 }
           - { name: Cell integration, args: mutants -Dpackets=cellrun, shard: 0/7 }
           - { name: Cell integration, args: mutants -Dpackets=cellrun, shard: 1/7 }
           - { name: Cell integration, args: mutants -Dpackets=cellrun, shard: 2/7 }

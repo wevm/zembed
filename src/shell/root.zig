@@ -4,6 +4,7 @@ const std = @import("std");
 const volume = @import("files");
 const utils = @import("utils");
 const interp = @import("interp.zig");
+const inspector = @import("inspect.zig");
 const Bytes = []const u8;
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
@@ -124,6 +125,70 @@ const Budget = struct {
         assert(self.left <= std.math.maxInt(u32));
     }
 };
+
+/// The branch a command took, which a simulation root's `shell_dispatch.reached` receives.
+pub const Reached = interp.Shell.Reached;
+
+/// What `inspect` reports of a script, and the host answers it takes.
+pub const Report = inspector.Report;
+pub const InspectOptions = inspector.Options;
+pub const Kind = inspector.Kind;
+
+/// A report and the memory that holds it, which also holds a copy of the source.
+pub const Inspection = struct {
+    report: Report,
+    arena: std.heap.ArenaAllocator,
+
+    pub fn deinit(self: *Inspection) void {
+        assert(self.report.commands.len <= inspector.max_commands);
+        self.arena.deinit();
+        self.* = undefined;
+    }
+};
+
+/// Reports each command `source` can run, as `process` would run it with `invocation`,
+/// without running any. It reads the invocation's volume and changes nothing on it.
+pub fn inspect(
+    allocator: Allocator,
+    invocation: Invocation,
+    source: Bytes,
+    options: InspectOptions,
+) Error!Inspection {
+    assert(invocation.fuel > 0);
+    var shell = invocation;
+    shell.argv = &.{ "-c", "" };
+    const running = try Running.create(allocator, shell);
+    defer running.destroy();
+    const sh = &running.proc.sh;
+    var probe = volume.Volume.init(allocator);
+    defer probe.deinit();
+    probe.trace = .{ .context = sh, .before = refuse, .after = settle };
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    errdefer arena.deinit();
+    const copy = try arena.allocator().dupe(u8, source);
+    const report = inspector.run(sh, &probe, arena.allocator(), copy, options) catch |e|
+        return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.Limit,
+        };
+    assert(report.commands.len <= inspector.max_commands);
+    return .{ .report = report, .arena = arena };
+}
+
+/// The probe volume's trace: the first request ends a probed utility's argument parsing.
+fn refuse(ctx: *anyopaque, access: volume.Access, r: volume.Request) volume.Error!?volume.Reply {
+    const sh: *interp.Shell = @ptrCast(@alignCast(ctx));
+    assert(sh.probe);
+    assert(!sh.probed or access.cwd.len > 0);
+    _ = r;
+    sh.probed = true;
+    return error.Busy;
+}
+
+fn settle(ctx: *anyopaque, result: volume.Error!volume.Reply) volume.Error!void {
+    _ = ctx;
+    _ = result catch {};
+}
 
 /// Runs a shell process to its end. Returned slices last until deinit.
 pub fn process(allocator: Allocator, invocation: Invocation) Error!Execution {

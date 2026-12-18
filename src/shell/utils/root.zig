@@ -51,7 +51,8 @@ fn bounded(args: c.Args) bool {
     return true;
 }
 
-fn accepts(name: []const u8, args: c.Args) bool {
+/// Reports whether `name` takes `args`, the check `runStream` makes before it runs.
+pub fn accepts(name: []const u8, args: c.Args) bool {
     assert(args.len <= max_len);
     assert(name.len <= max_len);
     if (!bounded(args)) return false;

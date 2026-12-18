@@ -639,12 +639,20 @@ pub const Volume = struct {
         return error.NotFound;
     }
 
-    fn namespace(self: *Volume, access: Access, r: Request, path: Bytes) Error!Reply {
-        if (r.op == .mkdtemp) return self.temporary(access, path);
+    /// Refuses `op` on the canonical absolute `path` as the tree's grants refuse it, before
+    /// any lookup. A static inspection of a script reports the same verdict.
+    pub fn permits(self: *const Volume, access: Access, op: Operation, path: Bytes) Error!void {
+        assert(self.root.len > 0);
+        assert(self.root[0] == '/');
         try canonical(self.root, path);
         // A rename or a hard link can expose bytes under a different read grant.
-        if (readsPath(r.op) and !allows(access.read, path)) return error.Denied;
-        if (writesPath(r.op) and !allows(access.write, path)) return error.Denied;
+        if (readsPath(op) and !allows(access.read, path)) return error.Denied;
+        if (writesPath(op) and !allows(access.write, path)) return error.Denied;
+    }
+
+    fn namespace(self: *Volume, access: Access, r: Request, path: Bytes) Error!Reply {
+        if (r.op == .mkdtemp) return self.temporary(access, path);
+        try self.permits(access, r.op, path);
         if (r.op == .glob) {
             if (path.len == self.root.len) return .{};
             return self.enumerate(access, r, path);

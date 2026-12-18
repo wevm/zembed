@@ -785,6 +785,10 @@ pub const Shell = struct {
     proc: ?*jobs.Proc = null,
     /// The untrapped signal that ended the shell.
     signal_end: u32 = 0,
+    /// A probe of a utility's arguments (`probeArguments`): its first read of standard
+    /// input, write to standard output or file request sets `probed`, and the write stops it.
+    probe: bool = false,
+    probed: bool = false,
 
     pub fn alloc(sh: *Shell) Allocator {
         assert(sh.frames.items.len <= max_frames);
@@ -797,6 +801,10 @@ pub const Shell = struct {
         assert(fd < max_fd);
         if (bytes.len == 0) return;
         assert(bytes.len != 0);
+        if (sh.probe and fd == 1) {
+            sh.probed = true;
+            return error.Limit;
+        }
         const open = sh.env.fds[fd] orelse return;
         const o = switch (open) {
             .out => |o| o,
@@ -851,6 +859,8 @@ pub const Shell = struct {
     pub fn outRoom(sh: *Shell, fd: u32, len: u32) Error!?[]u8 {
         assert(fd < max_fd);
         assert(len <= max_len);
+        // A probe's output goes through `write`, which stops it.
+        if (sh.probe) return null;
         const open = sh.env.fds[fd] orelse return null;
         if (open != .out) return null;
         const o = open.out;
@@ -1072,6 +1082,7 @@ pub const Shell = struct {
     pub fn takeInput(sh: *Shell) Bytes {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
+        if (sh.probe) sh.probed = true;
         const open = sh.env.fds[0] orelse return "";
         const in = switch (open) {
             .in => |i| i,
@@ -1329,7 +1340,7 @@ pub const Shell = struct {
     }
 
     /// Whether `full` names a utility the shell provides in /bin or /usr/bin.
-    fn systemUtility(sh: *const Shell, full: Bytes) bool {
+    pub fn systemUtility(sh: *const Shell, full: Bytes) bool {
         assert(full.len <= max_len);
         assert(sh.hidden.len <= max_len);
         const base = for ([_]Bytes{ "/bin/", "/usr/bin/" }) |dir| {
@@ -5143,6 +5154,87 @@ pub const Shell = struct {
 
     pub const Lookup = struct { functions: bool = true, builtins: bool = true };
 
+    /// What runs a command name: a builtin, a utility the shell provides, a script on the
+    /// volume, a path that names neither, or the host. `dispatch` takes the same branches.
+    pub const Reached = enum { function, builtin, utility, script, path, host, missing };
+
+    /// Reports the branch `dispatch` took to a simulation root that declares
+    /// `shell_dispatch`, so it can compare `inspect` with execution. No shipped root does.
+    /// `name` is the name the command was given, which a remembered path replaces in `argv`.
+    fn reached(sh: *const Shell, kind: Reached, name: Bytes, argv: []const Bytes) void {
+        assert(argv.len > 0);
+        assert(sh.frames.items.len <= max_frames);
+        if (comptime @hasDecl(@import("root"), "shell_dispatch")) {
+            @import("root").shell_dispatch.reached(kind, name, argv[1..]);
+        }
+    }
+
+    /// The branch `external` takes for `name` with no function of that name, with the
+    /// volume, PATH and working directory as they are now. It runs nothing and changes no
+    /// state but the scratch.
+    pub fn classify(sh: *Shell, name: Bytes) Error!Reached {
+        assert(sh.frames.items.len <= max_frames);
+        assert(name.len <= max_len);
+        if (name.len == 0) return .missing;
+        const slash = std.mem.findScalar(u8, name, '/') != null;
+        if (!slash and !completion.disabled(sh, name) and builtins.find(name) != null) {
+            return .builtin;
+        }
+        if (isShell(name)) return .utility;
+        const a = sh.alloc();
+        if (slash) {
+            if (sh.isDir(a, name)) return .path;
+            if (sh.stat(a, name)) |st| if (st.meta.mode & 0o111 == 0) return .path;
+            const full = try sh.resolve(a, name);
+            if (!sh.systemUtility(full) and sh.exists(a, name)) return .script;
+            const base = name[(std.mem.findScalarLast(u8, name, '/') orelse 0) + 1 ..];
+            const work = std.mem.startsWith(u8, name, "/work/");
+            return if (!work and base.len > 0 and sh.provides(base)) .utility else .path;
+        }
+        if (try sh.lookPath(a, name)) |found| {
+            if (found.script) return .script;
+            if (builtins.findRunner(name) != null or builtins.findTool(name) != null) {
+                return .utility;
+            }
+            if (utils.stream(name)) return .utility;
+        }
+        return if (sh.host != null) .host else .missing;
+    }
+
+    /// Runs the utility of `argv` on this shell until its first read of standard input,
+    /// write to standard output or volume request, and reports whether it got there. A
+    /// utility that ends with a nonzero status before any of them rejected its arguments, as
+    /// an unsupported option is. Null for a command that runs other commands. The caller
+    /// sets `probe`, a volume that refuses every request, and a captured standard error.
+    pub fn probeArguments(sh: *Shell, argv: []const Bytes) Error!?bool {
+        assert(argv.len > 0);
+        assert(sh.probe);
+        // A path to a system utility runs it by its base name, as `runPath` does.
+        const slash = std.mem.findScalarLast(u8, argv[0], '/');
+        const name = if (slash) |k| argv[0][k + 1 ..] else argv[0];
+        if (name.len == 0 or builtins.findRunner(name) != null) return null;
+        const named = try sh.alloc().dupe(Bytes, argv);
+        named[0] = name;
+        sh.probed = false;
+        if (builtins.findTool(name)) |tool| {
+            const status = tool(sh, named) catch |e| {
+                if (sh.probed) return true;
+                if (e == error.Limit or e == error.OutOfMemory) return e;
+                return false;
+            };
+            return sh.probed or status == 0;
+        }
+        if (!utils.stream(name)) return null;
+        var args = argv[1..];
+        if (std.mem.eql(u8, name, "base64")) if (try outputOperand(sh.alloc(), args)) |o| {
+            args = o.rest;
+        };
+        // As `utility` runs a filter over its file operands, it checks the options before them.
+        if (utils.inputFiles(name, args)) |k| args = args[0..k];
+        if (std.mem.eql(u8, name, "expr")) if (try sh.exprMatch(args) != null) return true;
+        return utils.accepts(name, args);
+    }
+
     /// Runs a command by name: a function, a builtin, a utility, the host or a script.
     pub fn dispatch(sh: *Shell, index: u32, argv: []const Bytes, options: Lookup) Error!void {
         assert(sh.frames.items.len <= max_frames);
@@ -5153,10 +5245,14 @@ pub const Shell = struct {
         const special = sh.env.options.posix and builtins.isSpecial(name) and
             !completion.disabled(sh, name);
         const function = if (options.functions and !special) sh.env.functions.get(name) else null;
-        if (function) |f| return sh.callFunction(index, f, argv);
+        if (function) |f| {
+            sh.reached(.function, name, argv);
+            return sh.callFunction(index, f, argv);
+        }
         if (std.mem.findScalar(u8, name, '/') == null) {
             const on = !completion.disabled(sh, name);
             if (options.builtins and on) if (builtins.find(name)) |b| {
+                sh.reached(.builtin, name, argv);
                 sh.special_error = false;
                 sh.bad_write = false;
                 const status = try builtins.helpOption(sh, argv) orelse try b(sh, index, argv);
@@ -5311,21 +5407,25 @@ pub const Shell = struct {
     }
 
     /// Runs a command named by a path: a script on the volume or a utility in a system directory.
-    fn runPath(sh: *Shell, index: u32, argv: []const Bytes) Error!void {
+    /// `shown` is the name the command was given, which `reached` reports.
+    fn runPath(sh: *Shell, index: u32, argv: []const Bytes, shown: Bytes) Error!void {
         assert(argv.len > 0);
         assert(std.mem.findScalar(u8, argv[0], '/') != null);
         const a = sh.alloc();
         const name = argv[0];
         if (sh.isDir(a, name)) {
+            sh.reached(.path, shown, argv);
             sh.report("{s}: Is a directory", .{name});
             return sh.finish(126);
         }
         if (sh.stat(a, name)) |st| if (st.meta.mode & 0o111 == 0) {
+            sh.reached(.path, shown, argv);
             sh.report("{s}: Permission denied", .{name});
             return sh.finish(126);
         };
         const full = try sh.resolve(a, name);
         if (!sh.systemUtility(full) and sh.exists(a, name)) {
+            sh.reached(.script, shown, argv);
             // A script for another interpreter runs where the host has that interpreter.
             if (sh.foreignScript(name) and try sh.callHost(index, argv)) return;
             const args = try a.alloc(Bytes, argv.len);
@@ -5335,6 +5435,7 @@ pub const Shell = struct {
         }
         const base = name[(std.mem.findScalarLast(u8, name, '/') orelse 0) + 1 ..];
         if (!std.mem.startsWith(u8, name, "/work/") and base.len > 0 and sh.provides(base)) {
+            sh.reached(.utility, shown, argv);
             const copy = try a.alloc(Bytes, argv.len);
             @memcpy(copy, argv);
             copy[0] = base;
@@ -5344,6 +5445,7 @@ pub const Shell = struct {
             if (builtins.findTool(base)) |tool| return sh.finish(try tool(sh, copy));
             return sh.utility(index, copy);
         }
+        sh.reached(.path, shown, argv);
         // A name longer than NAME_MAX fails exec with ENAMETOOLONG, which bash reports as 126.
         var parts = std.mem.splitScalar(u8, name, '/');
         while (parts.next()) |part| if (part.len > 255) {
@@ -5362,11 +5464,13 @@ pub const Shell = struct {
         const a = sh.alloc();
         const name = argv[0];
         if (name.len == 0) {
+            sh.reached(.missing, name, argv);
             sh.report(": command not found", .{});
             return sh.finish(127);
         }
         sh.localeWarning(index);
         if (isShell(name)) {
+            sh.reached(.utility, name, argv);
             const named: Found = .{ .path = name, .script = false };
             const path = std.mem.findScalar(u8, name, '/') != null;
             const found = if (path) named else try sh.lookPath(a, name);
@@ -5379,18 +5483,19 @@ pub const Shell = struct {
                 sh.report("{s}: restricted: cannot specify `/' in command names", .{name});
                 return sh.finish(1);
             }
-            return sh.runPath(index, argv);
+            return sh.runPath(index, argv, name);
         }
         if (try hash.search(sh, name)) |path| {
             sh.env.hashed.get(name).?.hits += 1;
             const copy = try a.alloc(Bytes, argv.len);
             @memcpy(copy, argv);
             copy[0] = try a.dupe(u8, path);
-            return sh.runPath(index, copy);
+            return sh.runPath(index, copy, name);
         }
         if (try sh.lookPath(a, name)) |found| {
             try hash.record(sh, name, found);
             if (found.script) {
+                sh.reached(.script, name, argv);
                 // A file PATH found without an execute bit runs as bash's does: denied.
                 const st = sh.stat(a, found.path);
                 if (st != null and st.?.meta.mode & 0o111 == 0) {
@@ -5405,12 +5510,25 @@ pub const Shell = struct {
             }
             sh.program = if (sh.bare) "" else found.path;
             sh.bare = false;
+            const runs = builtins.findRunner(name) != null or builtins.findTool(name) != null;
+            if (runs or utils.stream(name)) sh.reached(.utility, name, argv);
             if (builtins.findRunner(name)) |r| return sh.runner(index, r, argv);
             if (builtins.findTool(name)) |tool| return sh.finish(try tool(sh, argv));
             if (utils.stream(name)) return sh.utility(index, argv);
         }
-        if (try sh.callHost(index, argv)) return;
-        // bash's printable_filename quotes a name with unprintable bytes in `$'...'`.
+        if (try sh.callHost(index, argv)) {
+            sh.reached(.host, name, argv);
+            return;
+        }
+        sh.reached(.missing, name, argv);
+        return sh.notFound(name);
+    }
+
+    /// Reports a command PATH did not find and ends it with status 127. bash's
+    /// printable_filename quotes a name with unprintable bytes in `$'...'`.
+    fn notFound(sh: *Shell, name: Bytes) Error!void {
+        assert(name.len > 0);
+        assert(name.len <= max_len);
         const unprintable = for (name) |c| {
             if (c < 0x20 or c == 0x7f) break true;
         } else !std.unicode.utf8ValidateSlice(name);
@@ -6861,6 +6979,33 @@ fn quotedAt(raw: Bytes, at: u32) bool {
         } else i += 1;
     }
     return dq;
+}
+
+/// A substitution's commands as `startCapture` and `startFunsub` run them. `current` marks a
+/// `${ cmd; }`, which runs in the shell itself rather than a subshell.
+pub const SubText = struct { text: Bytes, current: bool };
+
+/// Appends the commands of each substitution in `raw`, a word or an unquoted here-document
+/// body, that the command runs before it expands its words.
+pub fn substitutionTexts(
+    a: Allocator,
+    raw: Bytes,
+    heredoc: bool,
+    out: *std.ArrayList(SubText),
+) Error!void {
+    assert(raw.len <= max_len);
+    var list: std.ArrayList(Bytes) = .empty;
+    try scanSubs(a, raw, &list, heredoc);
+    for (list.items) |sub| {
+        assert(sub.len >= 2);
+        const base = @intFromPtr(raw.ptr);
+        const quoted = !heredoc and quotedAt(raw, @intCast(@intFromPtr(sub.ptr) - base));
+        const funsub = sub[0] == '$' and sub[1] == '{';
+        const text = if (sub[0] == '`')
+            try backtick(a, sub[1 .. sub.len - 1], quoted)
+        else if (funsub and sub[2] == '|') sub[3 .. sub.len - 1] else sub[2 .. sub.len - 1];
+        try out.append(a, .{ .text = text, .current = funsub });
+    }
 }
 
 /// Appends each command or process substitution in `raw` that expansion will read.

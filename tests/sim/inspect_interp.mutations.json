@@ -1,0 +1,12 @@
+{
+  "about": "Planted bugs in src/shell/interp.zig's classification that tests/sim/inspect.zig must catch. tools/mutate.zig applies one at a time to a copy and requires tests/sim/shell_check.sh with the inspect sim to fail.",
+  "file": "src/shell/interp.zig",
+  "code": [
+    {
+      "id": "classify_stream_as_host",
+      "breaks": "covered: a stream utility such as rev classifies as the utility dispatch runs",
+      "find": "            if (utils.stream(name)) return .utility;\n        }\n        return if (sh.host != null) .host else .missing;",
+      "replace": "        }\n        return if (sh.host != null) .host else .missing;"
+    }
+  ]
+}

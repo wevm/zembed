@@ -1155,6 +1155,39 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // The inspection's simulation (tests/sim/inspect.zig): its root declares the dispatch hook
+    // of src/shell/interp.zig, which no shipped root declares, and compares `shell.inspect`
+    // with the commands each run reaches. Its planted bugs join `mutate` as `sim-inspect`.
+    {
+        const InspectSim = struct { seeds: u64, gate_seeds: u64, mutate_seeds: u64, tables: []const []const u8 };
+        const inspect_sim: InspectSim = .{ .seeds = 20000, .gate_seeds = 2000, .mutate_seeds = 200, .tables = &.{
+            "tests/sim/shell_inspect",
+            "tests/sim/inspect_interp",
+        } };
+        const sim_volume = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") });
+        const exe = b.addExecutable(.{ .name = "inspect_sim", .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/sim/inspect.zig"),
+            .target = b.graph.host,
+            .optimize = sim_mode,
+            .imports = &.{
+                .{ .name = "shell", .module = shellModule(b, sim_volume) },
+                .{ .name = "files", .module = sim_volume },
+            },
+        }) });
+        check.dependOn(&exe.step);
+        const run = b.addRunArtifact(exe);
+        run.addArg(b.fmt("{d}", .{sim_seed orelse 0}));
+        run.addArg(b.fmt("{d}", .{sim_seeds orelse if (sim_seed != null) 1 else if (full) inspect_sim.seeds else inspect_sim.gate_seeds}));
+        sim_step.dependOn(&parallel(run).step);
+        if (selected(only_packets, "sim-inspect")) {
+            var offset: u32 = 0;
+            for (inspect_sim.tables) |table| {
+                const inspect_check: []const []const u8 = &.{ "tests/sim/shell_check.sh", b.graph.zig_exe, "0", b.fmt("{d}", .{inspect_sim.mutate_seeds}), "tests/sim/inspect.zig" };
+                offset += plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = b.fmt("{s}.mutations.json", .{table}), .name = b.fmt("sim-{s}", .{std.fs.path.basename(table)}), .check = inspect_check, .after = &.{}, .shard = mutate_shard, .clean = offset == 0, .offset = offset });
+            }
+        }
+    }
+
     // The store's simulation (tests/sim/store.zig): owners of one machine through the Zig SDK
     // over a memory store, with kills before dispatch, after send and after receipt. The
     // takeover packet's planted bugs name it through this step.

@@ -1,0 +1,48 @@
+{
+  "about": "Planted bugs in src/shell/inspect.zig that tests/sim/inspect.zig must catch. tools/mutate.zig applies one at a time to a copy and requires tests/sim/shell_check.sh with the inspect sim to fail.",
+  "file": "src/shell/inspect.zig",
+  "code": [
+    {
+      "id": "cd_ignored",
+      "breaks": "precise: a command reachable only after cd resolves against the directory cd entered",
+      "find": "            ins.state.cwd = try ins.cd(w.argv);",
+      "replace": "            _ = try ins.cd(w.argv);"
+    },
+    {
+      "id": "function_shadow_missed",
+      "breaks": "covered: a function defined before a call shadows the utility of its name",
+      "find": "            if (ins.defined.contains(name)) return .{ .kind = .function };\n",
+      "replace": ""
+    },
+    {
+      "id": "branch_function_trusted",
+      "breaks": "covered: a function defined in a branch leaves its name dynamic",
+      "find": "            if (ins.unset_any or !site.straight or def.other > 0) return dynamic(.function);",
+      "replace": "            if (ins.unset_any or (!site.straight and def.straight > 0)) return dynamic(.function);"
+    },
+    {
+      "id": "substitutions_skipped",
+      "breaks": "covered: the commands of a substitution appear in the report",
+      "find": "        try w.subs(cmd);\n",
+      "replace": ""
+    },
+    {
+      "id": "options_unchecked",
+      "breaks": "expected: an unsupported option of a supported utility is reported unsupported",
+      "find": "            entry.options = try ins.probeArgs(argv);",
+      "replace": "            entry.options = argv.len > 0;"
+    },
+    {
+      "id": "grants_ignored",
+      "breaks": "expected: a redirection to a path outside the grants is reported denied",
+      "find": "        const tree = ins.real orelse return false;",
+      "replace": "        if (full.len > 0) return true;\n        const tree = ins.real orelse return false;"
+    },
+    {
+      "id": "created_names_ignored",
+      "breaks": "covered: a file a utility names and creates may be the command PATH finds",
+      "find": "        if (!ins.state.wrote and !ins.mayName(full)) return false;",
+      "replace": "        if (!ins.state.wrote) return false;"
+    }
+  ]
+}
