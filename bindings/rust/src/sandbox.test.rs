@@ -1842,12 +1842,20 @@ fn python_checks_file_grants_at_each_call() -> Result<(), sandbox::HostError> {
         python(&narrow, "print(1)").err(),
         Some(sandbox::HostError::Closed)
     );
-    let stored = Sandbox::create(sandbox::Create {
-        store: Some(sandbox::Store::memory()?),
-        tools: vec![sandbox::python()],
+    // A script's edits commit before its result returns, so a new owner reads them.
+    let store = sandbox::Store::memory()?;
+    let create = || sandbox::Create {
+        store: Some(store.clone()),
+        tools: vec![sandbox::python(), sandbox::fs()],
         ..Default::default()
-    });
-    assert!(matches!(stored, Err(sandbox::HostError::Unsupported)));
+    };
+    let stored = Sandbox::create(create())?;
+    python(&stored, "open('built', 'w').write('128')")?;
+    let next = Sandbox::restore(create())?;
+    assert_eq!(
+        python(&next, "print(open('built').read(), end='')")?.stdout,
+        "128"
+    );
     Ok(())
 }
 
