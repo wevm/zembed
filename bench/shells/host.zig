@@ -81,11 +81,33 @@ fn fixture(io: std.Io, arena: std.mem.Allocator, root: []const u8) ![]const sdk.
         if (seeds.items.len == max_files) return error.TooManyFiles;
         try seeds.append(arena, .{
             .path = try arena.print("/work/{s}", .{entry.path}),
-            .data = try entry.dir.readFileAlloc(io, entry.basename, arena, .limited(256 << 20)),
+            .data = try load(io, entry.dir, entry.basename),
         });
     }
     assert(seeds.items.len <= max_files);
     return seeds.items;
+}
+
+/// The bytes of `name` in `dir`, mapped from the page cache. The SDK copies each seed into
+/// its volume, so a read into a buffer would copy and fault every page twice. The mapping
+/// lives until the process exits.
+fn load(io: std.Io, dir: std.Io.Dir, name: []const u8) ![]const u8 {
+    assert(name.len > 0);
+    const file = try dir.openFile(io, name, .{});
+    defer file.close(io);
+    const size = (try file.stat(io)).size;
+    if (size == 0) return "";
+    if (size > 256 << 20) return error.FileTooBig;
+    const bytes = try std.posix.mmap(
+        null,
+        @intCast(size),
+        .{ .READ = true },
+        .{ .TYPE = .PRIVATE, .POPULATE = true },
+        file.handle,
+        0,
+    );
+    assert(bytes.len == size);
+    return bytes;
 }
 
 fn now(io: std.Io) u64 {
