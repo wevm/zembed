@@ -406,11 +406,16 @@ fn norm(items: []const Value, max: f64) f64 {
     assert(max > 0);
     assert(std.math.isFinite(max));
     const e = std.math.frexp(max).exponent;
-    const scale = std.math.ldexp(@as(f64, 1.0), -e);
+    // For a subnormal `max`, 2**-e overflows, so the scale applies in two exact halves.
+    const half: i32 = @divTrunc(-e, 2);
+    const scale_a = std.math.ldexp(@as(f64, 1.0), half);
+    const scale_b = std.math.ldexp(@as(f64, 1.0), -e - half);
+    assert(std.math.isFinite(scale_a));
+    assert(std.math.isFinite(scale_b));
     var hi: f64 = 0;
     var lo: f64 = 0;
     for (items) |v| {
-        const x = v.asFloat() * scale;
+        const x = v.asFloat() * scale_a * scale_b;
         const sq = x * x;
         lo += @mulAdd(f64, x, x, -sq);
         const t = hi + sq;
