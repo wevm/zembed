@@ -4,8 +4,11 @@ version = "0.0.0"
 edition = "2024"
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
+description = "Embeddable JavaScript, shell and Python sandbox for agent harnesses"
+repository = "https://github.com/wevm/zembed"
 links = "zembed"
-publish = false
+# The package links the release's prebuilt core, which build.rs checks against cores.sha256.
+exclude = ["AGENTS.md", "examples/", "src/**/*.test.rs"]
 
 [features]
 external-image = []
