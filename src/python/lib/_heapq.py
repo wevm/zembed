@@ -1,8 +1,9 @@
 """Heap queue algorithm (a.k.a. priority queue), as CPython's `_heapq` module.
 
-An operation on a list whose compared items are all ints and floats or all strs runs
-natively in `nat_rand.zig`. Any other operation runs CPython's C algorithm here, with the
-same comparisons in the same order.
+An operation on a list whose compared items are all ints and floats, all strs or all
+tuples of those runs natively in `nat_rand.zig`, which the min-heap functions call first.
+Any other operation runs CPython's C algorithm here, with the same comparisons in the same
+order.
 """
 import _native
 
@@ -125,22 +126,26 @@ def _heapify(heap, mx, name):
 
 def heappush(heap, item, /):
     """Push item onto heap, maintaining the heap invariant."""
-    _push(heap, item, False, "heappush")
+    if _native.heap_fast(_PUSH, heap, item, False) is NotImplemented:
+        _push(heap, item, False, "heappush")
 
 
 def heappop(heap, /):
     """Pop the smallest item off the heap, maintaining the heap invariant."""
-    return _pop(heap, False, "heappop")
+    r = _native.heap_fast(_POP, heap, None, False)
+    return _pop(heap, False, "heappop") if r is NotImplemented else r
 
 
 def heapreplace(heap, item, /):
     """Pop and return the current smallest value, and add the new item."""
-    return _replace(heap, item, False, "heapreplace")
+    r = _native.heap_fast(_REPLACE, heap, item, False)
+    return _replace(heap, item, False, "heapreplace") if r is NotImplemented else r
 
 
 def heappushpop(heap, item, /):
     """Push item on the heap, then pop and return the smallest item from the heap."""
-    return _pushpop(heap, item, False, "heappushpop")
+    r = _native.heap_fast(_PUSHPOP, heap, item, False)
+    return _pushpop(heap, item, False, "heappushpop") if r is NotImplemented else r
 
 
 def heapify(heap, /):
