@@ -14,9 +14,6 @@ basics/builtin_help.py	stdout differs at line 1
 basics/builtin_override.py	status 1, want 0: ModuleNotFoundError: No module named 'a'
 basics/bytearray_add_self.py	status 0, want 1: 
 basics/bytes.py	stdout differs at line 14
-basics/bytes_add_array.py	status 1, want 0: TypeError: unsupported operand type(s) for +: 'bytes' and 'array'
-basics/bytes_add_endian.py	status 1, want 0: TypeError: unsupported operand type(s) for +: 'bytes' and 'array'
-basics/bytes_compare_array.py	status 1, want 0: TypeError: a bytes-like object is required, not 'array'
 basics/bytes_strip.py	stdout differs at line 11
 basics/class_descriptor.py	status 1, want 0: AttributeError: 'Main' object has no attribute 'Forward'
 basics/class_setname_hazard.py	status 1, want 0: KeyError: 'desc_sib'
@@ -31,9 +28,7 @@ basics/gen_yield_from_throw2.py	stdout differs at line 2
 basics/gen_yield_from_throw3.py	status 1, want 0: TypeError: exceptions must derive from BaseException
 basics/gen_yield_from_throw_multi_arg.py	status 1, want 0: ValueError
 basics/generator_pep479.py	status 0, want 1: 
-basics/int1.py	status 1, want 0: TypeError: int() can't convert non-string with explicit base
 basics/int_big_error.py	status 1, want 0: RecursionError: maximum recursion depth exceeded
-basics/int_parse.py	status 1, want 0: TypeError: int() argument must be a string, a bytes-like object or a real number, not 'memoryview'
 basics/io_buffered_writer.py	status 0, want 1: 
 basics/list_extend.py	status 1, want 0: TypeError: can only concatenate list (not "range") to list
 basics/parser.py	status 0, want 1: 
@@ -140,7 +135,4 @@ misc/non_compliant_lexer.py	stdout differs at line 1
 misc/print_exception.py	status 1, want 0: ModuleNotFoundError: No module named 'traceback'
 misc/sys_settrace_features.py	stdout differs at line 105
 misc/sys_settrace_generator.py	stdout differs at line 170
-unicode/str_from_buffer_errors.py	status 1, want 0: TypeError: decoding to str: need a bytes-like object, memoryview found
-unicode/str_from_buffer_snapshot.py	status 1, want 0: TypeError: decoding to str: need a bytes-like object, memoryview found
-unicode/unicode.py	status 1, want 0: TypeError: decoding to str: need a bytes-like object, memoryview found
 unicode/unicode_ure.py	stdout differs at line 1

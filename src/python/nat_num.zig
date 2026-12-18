@@ -69,7 +69,14 @@ pub fn binDunder(comptime op: BinOp, comptime reflected: bool) natives.Fn {
             if (set_op and ops.pythonSets(vm, x, y)) {
                 return vm.preludeTail("_set_binop", &.{ x, y, Value.small(@backingInt(op)).?, .false });
             }
-            return try ops.nativeBinary(vm, op, x, y) orelse .not_implemented;
+            if (try ops.nativeBinary(vm, op, x, y)) |r| return r;
+            // `bytes + x` concatenates any `x` that exports a buffer, as an array does.
+            const kx = if (x.isRef()) vm.heap.kind(x.asRef()) else null;
+            const y_instance = y.isRef() and vm.heap.kind(y.asRef()) == .instance;
+            if (op == .add and !reflected and (kx == .bytes or kx == .bytearray) and y_instance) {
+                return vm.preludeTail("_bytes_add_buffer", &.{ x, y });
+            }
+            return .not_implemented;
         }
     }.f;
 }
@@ -319,15 +326,14 @@ fn intOf(vm: *Vm, x0: Value, base_v: Value) Err!?Value {
         if (x.isFloat()) return try num.fromFloat(vm, x.asFloat());
     }
     const is_text = text.isStr(vm, x) or (x.isRef() and (vm.heap.kind(x.asRef()) == .bytes or vm.heap.kind(x.asRef()) == .bytearray));
-    if (!is_text) {
-        if (base_v != .empty) return vm.typeError("int() can't convert non-string with explicit base", .{});
-        return null;
-    }
+    if (!is_text and base_v == .empty) return null;
+    // CPython checks the base before the type of `x`, so `int(None, 1)` raises ValueError.
     var base: i64 = 10;
     if (base_v != .empty) {
         base = num.toI64(vm, unboxed(vm, base_v)) orelse return vm.typeError("'{s}' object cannot be interpreted as an integer", .{object.typeName(vm, base_v)});
         if (base != 0 and (base < 2 or base > 36)) return vm.raiseMsg(.ValueError, "int() base must be >= 2 and <= 36, or 0");
     }
+    if (!is_text) return vm.typeError("int() can't convert non-string with explicit base", .{});
     const s: []const u8 = if (text.isStr(vm, x)) text.slice(vm, x) else seq.bytesOf(vm, x);
     const ascii = try asciiDigits(vm, s, text.isStr(vm, x));
     defer if (ascii.owned) vm.gpa.free(ascii.text);

@@ -1263,7 +1263,10 @@ fn bytesGetitem(vm: *Vm, a: Args) Err!Value {
 }
 
 fn bytesContains(vm: *Vm, a: Args) Err!Value {
-    return .boolean((try seq.nativeContains(vm, unbox(vm, a.at(0)), a.at(1))).?);
+    const data = unbox(vm, a.at(0));
+    const found = try seq.nativeContains(vm, data, a.at(1)) orelse
+        return vm.preludeTail("_bytes_contains_buffer", &.{ data, a.at(1) });
+    return .boolean(found);
 }
 
 fn bytesHex(vm: *Vm, a: Args) Err!Value {

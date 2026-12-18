@@ -700,6 +700,8 @@ pub fn nativeContains(vm: *Vm, container: Value, item: Value) Err!?bool {
             }
             const ik = kindOf(vm, item);
             if (ik == .bytes or ik == .bytearray) return search.find(data, bytesOf(vm, item), 0) != null;
+            // An instance may export a buffer, which `bytes.__contains__` reads in Python.
+            if (ik == .instance) return null;
             return vm.typeError("a bytes-like object is required, not '{s}'", .{object.typeName(vm, item)});
         },
         .dict => {

@@ -1729,6 +1729,22 @@ def _decode(b, encoding, errors):
     return _codecs._bytes_decode(b, encoding, errors)
 
 
+def _bytes_add_buffer(a, b):
+    # `bytes + b` for an instance `b`, which concatenates when `b` exports a buffer.
+    if _lookup(type(b), "__buffer__", _MISSING) is _MISSING:
+        return NotImplemented
+    with memoryview(b) as m:
+        return a + m.tobytes()
+
+
+def _bytes_contains_buffer(c, item):
+    # `item in c` for a bytes `c` and an instance `item`, which must export a buffer.
+    if _lookup(type(item), "__buffer__", _MISSING) is _MISSING:
+        raise TypeError("a bytes-like object is required, not '%s'" % _tname(item))
+    with memoryview(item) as m:
+        return m.tobytes() in c
+
+
 def _bytes_items(x):
     t = type(x)
     f = _lookup(t, "__bytes__", _MISSING)
@@ -5819,6 +5835,14 @@ class memoryview:
 
     def __bytes__(self):
         return self.tobytes()
+
+    def __buffer__(self, flags, /):
+        """Return a buffer object that exposes the underlying memory of the object."""
+        self._check()
+        return memoryview(self)
+
+    def __release_buffer__(self, buffer, /):
+        """Release the buffer object that exposes the underlying memory of the object."""
 
     def tolist(self):
         self._check()
