@@ -12,8 +12,9 @@
 //! operation hold the backend's index: 0 for `backend`, or its place in the fs tool's `mounts`.
 //!
 //! A host whose backend answers later replies `Pending`, then passes the answer to
-//! `zembed_backend_answer`. The volume call fails with `Pending`, and the host retries the same
-//! request once its answers land. The remote keeps each late answer in its table and serves
+//! `zembed_backend_answer`, from any thread and even before the callback returns. The remote
+//! notes each request before the call for that reason. The volume call fails with `Pending`,
+//! and the host retries the same request once its answers land. The remote keeps each late answer in its table and serves
 //! the retry from it, so the host never sees a request twice. A read, list, stat or version
 //! answer serves every later request until a change reaches the host. A change answer serves
 //! one request. A change that reaches the host drops every answer, and an answer to a request
@@ -212,6 +213,18 @@ pub const Remote = struct {
         self.asked.appendAssumeCapacity(.{ .op = op, .path = owned_path, .arg = owned_arg, .changes = self.changes });
     }
 
+    // Drops the request `ask` noted, since the host answered it at once and owes nothing.
+    fn withdraw(self: *Remote, op: u32, path: []const u8, arg: []const u8) void {
+        self.acquire();
+        defer self.lock.unlock();
+        const index = for (self.asked.items, 0..) |asked, i| {
+            if (asked.op == op and std.mem.eql(u8, asked.path, path) and std.mem.eql(u8, asked.arg, arg)) break i;
+        } else return;
+        const asked = self.asked.swapRemove(index);
+        self.gpa.free(asked.path);
+        self.gpa.free(asked.arg);
+    }
+
     fn forget(self: *Remote, from: u32) void {
         for (self.records.items[from..]) |record| {
             self.gpa.free(record.path);
@@ -262,12 +275,16 @@ pub const Remote = struct {
             // A read the host still owes an answer to waits for that answer instead of a copy.
             if (!change(op) and self.awaited(op, path, arg)) break :code abi.backend.pending;
             if (change(op)) self.changed();
+            // The host may pass its answer from another thread before the callback returns,
+            // so the request awaits one before the host sees it.
+            self.ask(op, path, arg) catch return error.Storage;
             const tagged = op | self.index << 8;
-            break :code self.call(self.context, tagged, path.ptr, @intCast(path.len), arg.ptr, @intCast(arg.len), sink);
+            const asked = self.call(self.context, tagged, path.ptr, @intCast(path.len), arg.ptr, @intCast(arg.len), sink);
+            if (asked != abi.backend.pending) self.withdraw(op, path, arg);
+            break :code asked;
         };
         if (code == abi.backend.pending) {
             self.recording = true;
-            self.ask(op, path, arg) catch return error.Storage;
             return error.Pending;
         }
         if (self.recording) self.keep(op, path, arg, code, sink.bytes.items) catch return error.Storage;

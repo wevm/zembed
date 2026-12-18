@@ -14,7 +14,9 @@ pub fn groups(b: *Build, wasm_opt: []const u8, prebuilt: ?[]const u8) void {
     group(b, "test:zig:checks", "Compile tools and check examples, style and laws", &.{
         "check-tools", "examples", "tidy", "trace",
     });
-    group(b, "test:zig:e2e", "Run corpora and recorded cells", &.{ "test-native", "jsdiff" });
+    group(b, "test:zig:e2e", "Run corpora, recorded cells and a C ABI host", &.{
+        "test-native", "jsdiff", "test-abi",
+    });
     group(b, "test:zig:wasm", "Check migration and sizes", &.{ "test-hosts", "wasm", "budget" });
     group(b, "test:zig", "Run the Zig suites", &.{
         "test:zig:checks", "test:zig:e2e",        "test:zig:wasm",

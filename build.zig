@@ -430,6 +430,18 @@ pub fn build(b: *std.Build) void {
     b.step("fuzz-store", "Fuzz stored file recovery through the Zig SDK").dependOn(&b.addRunArtifact(store_fuzz).step);
     corpora.dependOn(&b.addRunArtifact(store_fuzz).step);
 
+    // A host of the core's C ABI whose backend answers before it reports `Pending`.
+    const abi_host = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/sdk/abi.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    }) });
+    abi_host.root_module.linkLibrary(core_lib);
+    b.step("test-abi", "Drive the core's C ABI as a host whose answers land early").dependOn(
+        &b.addRunArtifact(abi_host).step,
+    );
+
     const checkpoint_fuzz = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/sdk/checkpoint_fuzz.zig"),
         .target = target,

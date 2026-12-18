@@ -387,7 +387,8 @@ const api =
     \\int32_t zembed_images_build(zembed_str scripts, zembed_buf *out);
     \\int32_t zembed_images_check(zembed_str image);
     \\// Keeps a backend's late answer to a request it answered Pending. `op` holds the place
-    \\// in bits 8 and up, as the callback received it. An unawaited answer fails UnknownCall.
+    \\// in bits 8 and up, as the callback received it. It may land before the callback returns
+    \\// Pending. An unawaited answer fails UnknownCall.
     \\int32_t zembed_backend_answer(zembed_sandbox *sandbox, uint32_t op, zembed_str path, zembed_str arg, uint32_t code, zembed_str reply);
     \\// Claims the live mount at `mount` for the view. Each claim fences the earlier ones.
     \\int32_t zembed_live_claim(zembed_sandbox *view, zembed_str mount, zembed_live **out);
