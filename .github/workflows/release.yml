@@ -399,10 +399,41 @@ jobs:
         with:
           cache: release
 
-      - name: Download artifacts
+      - name: Download plan
+        uses: actions/download-artifact@v4
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/artifacts/release-plan
+
+      - name: Download crate
+        uses: actions/download-artifact@v4
+        with:
+          name: rust-crate
+          path: ${{ runner.temp }}/artifacts/rust-crate
+
+      - name: Download xcframework
+        uses: actions/download-artifact@v4
+        with:
+          name: swift-xcframework
+          path: ${{ runner.temp }}/artifacts/swift-xcframework
+
+      - name: Download cells
         uses: actions/download-artifact@v4
         with:
           path: ${{ runner.temp }}/artifacts
+          pattern: cell-*
+
+      - name: Download cores
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/artifacts
+          pattern: native-*
+
+      - name: Download modules
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/artifacts
+          pattern: core-wasm-*
 
       - name: Build release assets
         env:
