@@ -138,6 +138,50 @@ fn batch_reads_inputs_that_look_like_fields() -> Result<(), Box<dyn std::error::
 }
 
 #[test]
+fn settle_one_call_and_keep_the_rest() -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::new()?;
+    let mut cell = sandbox.js.spawn_with(
+        r"const [a, b, c] = [tools.a(1), tools.b(2), tools.c(3)]
+        text(`a=${await a}`)
+        text(`${await b},${await c}`)",
+        SpawnOptions::default().id("turn-3"),
+    )?;
+    let call = |id: u32, tool: &str| Call::Tool {
+        id,
+        tool: tool.into(),
+        input: json!(id),
+        omitted: false,
+        operation_id: format!("turn-3/{id}"),
+    };
+
+    // Settling the first call emits output while the other two stay outstanding in order.
+    cell.resolve(1, json!("x"))?;
+    let state = cell.state();
+    assert_eq!(state.events, [Event::Output(Output::Text("a=x".into()))]);
+    assert!(!state.pending.is_empty());
+    assert_eq!(state.pending.len(), 2);
+    assert_eq!(state.pending, [call(2, "b"), call(3, "c")]);
+    let borrowed: Vec<u32> = (&state.pending).into_iter().map(Call::id).collect();
+    assert_eq!(borrowed, [2, 3]);
+    assert_eq!(
+        format!("{:?}", state.pending),
+        format!("{:?}", [call(2, "b"), call(3, "c")])
+    );
+    let owned: Vec<Call> = state.pending.clone().into_iter().collect();
+    assert_eq!(owned, [call(2, "b"), call(3, "c")]);
+
+    cell.resolve(3, json!(30))?;
+    assert_eq!(cell.state().pending, [call(2, "b")]);
+    cell.resolve(2, json!(20))?;
+    assert!(cell.state().pending.is_empty());
+    assert_eq!(
+        cell.state().events,
+        [Event::Output(Output::Text("20,30".into()))]
+    );
+    Ok(())
+}
+
+#[test]
 fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::new()?;
     let mut cell = sandbox.js.spawn_with(
