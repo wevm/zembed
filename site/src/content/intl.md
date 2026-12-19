@@ -101,10 +101,6 @@ The run emits `January 14, 2027`.
 
 **English dates start parsed.** The image parses the English date patterns at build time, so the first English `DateTimeFormat` of a fresh run took 4.1 ms. A locale script parses its own patterns while its image builds.
 
-> **First use**
->
-> A TypeScript sandbox with `node` and Intl took 30 ms to create and 89 ms for its first run. Later fresh runs took a median of 2.4 ms.
-
 ## Locales
 
 The image formats English only, and every other locale falls back to it. Its collator orders text by the Unicode root order and by each locale's tailoring, except Japanese, Korean and Chinese.
@@ -115,9 +111,16 @@ The image formats English only, and every other locale falls back to it. Its col
 
 ```ts
 // Build an image that adds German to the Intl module.
-const german = await Fs.readFile(new URL('../../../src/lib/intl/locales/de.js', import.meta.url))
-const image = await Image.build({ lib: ['esnext.intl'], scripts: [german.toString()] })
-await using box = await Sandbox.create({ tools: [javascript({ image })] })
+const german = await Fs.readFile(
+  new URL('../../../src/lib/intl/locales/de.js', import.meta.url),
+)
+const image = await Image.build({
+  lib: ['esnext.intl'],
+  scripts: [german.toString()],
+})
+await using box = await Sandbox.create({
+  tools: [javascript({ image })],
+})
 ```
 
 ```zig
@@ -131,7 +134,9 @@ defer german.deinit();
 ```rust
 // Build an image that adds German to the linked Intl realm.
 let bytes = image::build(&image::BuildOptions {
-    scripts: vec![include_str!("../../../src/lib/intl/locales/de.js").into()],
+    scripts: vec![
+        include_str!("../../../src/lib/intl/locales/de.js").into(),
+    ],
     ..Default::default()
 })?;
 let german = Sandbox::with_tool(sandbox::JavaScriptOptions {
@@ -143,3 +148,7 @@ let german = Sandbox::with_tool(sandbox::JavaScriptOptions {
 `new Intl.NumberFormat('de-DE').format(1234.5)` then returns `1.234,5`, where the linked image returns `1,234.5`.
 
 **A build links a locale for every sandbox.** Pass its script after the Intl scripts, as in `zig build -Dintl=true -Dimage-script=src/lib/intl/locales/de.js`. A locale without a script needs its tag in `extra` in `src/lib/intl/build.mjs` and a run of the generators that `src/lib/intl/README.md` names.
+
+> **First use**
+>
+> A TypeScript sandbox with `node` and Intl took 30 ms to create and 89 ms for its first run. Later fresh runs took a median of 2.4 ms.
