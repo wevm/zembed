@@ -13,7 +13,9 @@
 //! seeded schedules: the root declares `shell_schedule`, so the kernel draws which ready
 //! process runs and how many steps it takes before it yields. Then it runs the script under
 //! a schedule and one volume fault: the root declares `volume_fault`, so the volume fails
-//! one drawn call that writes with an I/O error or a refused permission.
+//! one drawn call that writes with an I/O error or a refused permission. Last it runs the
+//! script after a pipeline of a drawn size under a drawn memory of 8 to 24 MiB, whose pipes
+//! each hold an eighth of it.
 //!
 //! Checks:
 //! - **Expected.** The reference prints what bash prints and exits 0.
@@ -21,6 +23,8 @@
 //!   status, and leaves the same files with the same bytes.
 //! - **Reported faults.** A faulted run whose output or files differ from the reference's
 //!   writes the fault's `strerror` text on standard error, as bash reports a failed call.
+//! - **Bounded.** The run with a drawn memory prints what bash prints, or ends at its memory
+//!   bound with status 2, `out of memory` and `limited` set. It never prints a shorter count.
 //! - **No leaks.** Every run frees all it allocated (`std.heap.SafeAllocator`), leaves no
 //!   job running (`jobs -rp`), and leaves a volume whose every listed entry answers `lstat`.
 //!
@@ -122,6 +126,7 @@ const Outcome = struct {
     status: u8,
     tree: Bytes,
     writes: u32,
+    limited: bool,
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -151,18 +156,27 @@ pub fn main(init: std.process.Init) !void {
     if (print) return;
     std.debug.print(
         "shell sim: {d} seeds from {d}, 0 failures, {d} schedules, {d} faults, " ++
-            "{d} faults that changed the outcome\n",
-        .{ seeds, first, totals.schedules, totals.faults, totals.visible },
+            "{d} faults that changed the outcome, {d} bounded runs, {d} at their bound\n",
+        .{
+            seeds,          first,          totals.schedules, totals.faults,
+            totals.visible, totals.bounded, totals.limited,
+        },
     );
 }
 
-const Totals = struct { schedules: u64 = 0, faults: u64 = 0, visible: u64 = 0 };
+const Totals = struct {
+    schedules: u64 = 0,
+    faults: u64 = 0,
+    visible: u64 = 0,
+    bounded: u64 = 0,
+    limited: u64 = 0,
+};
 
 fn runSeed(a: std.mem.Allocator, seed: u64, case: Case, totals: *Totals) !void {
     assert(case.script.len > 0);
     assert(case.expected.len > 0);
     chaos = .{};
-    const reference = try runOnce(a, case.script);
+    const reference = try runOnce(a, case.script, memory);
     if (reference.status != 0 or !std.mem.eql(u8, reference.stdout, case.expected)) {
         std.debug.print("expected:\n{s}reference:\n{s}{s}status {d}\n", .{
             case.expected, reference.stdout, reference.stderr, reference.status,
@@ -171,7 +185,7 @@ fn runSeed(a: std.mem.Allocator, seed: u64, case: Case, totals: *Totals) !void {
     }
     for (0..schedules) |i| {
         chaos = .{ .random = .init(seed *% 0x9e3779b97f4a7c15 +% i) };
-        const run = try runOnce(a, case.script);
+        const run = try runOnce(a, case.script, memory);
         totals.schedules += 1;
         if (!same(reference, run)) {
             std.debug.print("schedule {d}:\n{s}{s}status {d}\n", .{
@@ -185,7 +199,7 @@ fn runSeed(a: std.mem.Allocator, seed: u64, case: Case, totals: *Totals) !void {
         const at = prng.random().uintLessThan(u32, @max(reference.writes, 1));
         const err: files.Error = if (prng.random().boolean()) error.Storage else error.Denied;
         chaos = .{ .random = .init(seed +% i), .fault_in = at, .fault = err };
-        const run = try runOnce(a, case.script);
+        const run = try runOnce(a, case.script, memory);
         totals.faults += 1;
         if (same(reference, run)) continue;
         totals.visible += 1;
@@ -197,6 +211,35 @@ fn runSeed(a: std.mem.Allocator, seed: u64, case: Case, totals: *Totals) !void {
             return error.Unreported;
         }
     }
+    try bounded(a, seed, case, totals);
+}
+
+/// Runs the script after a pipeline of a drawn size, under a drawn memory and schedule. The
+/// pipeline's reader reads all its writer wrote, so its count shows whether a pipe dropped
+/// the end of the stream.
+fn bounded(a: std.mem.Allocator, seed: u64, case: Case, totals: *Totals) !void {
+    var prng: std.Random.DefaultPrng = .init(seed ^ 0xb0_0d_ed);
+    const r = prng.random();
+    const lines = 1 + r.uintLessThan(u32, 500_000);
+    // `tac` reads all it receives before it writes, so SIGPIPE ends it with a wrong prefix.
+    const readers = [_]Bytes{ "wc -l", "cat | wc -l", "tac | head -1" };
+    const reader = readers[r.uintLessThan(u32, readers.len)];
+    const script = try a.print("seq {d} | {s}\n{s}", .{ lines, reader, case.script });
+    const expected = try a.print("{d}\n{s}", .{ lines, case.expected });
+    // A utility reserves 4 MiB of scratch, so 8 MiB is the least that runs one.
+    const small = (8 + r.uintLessThan(u32, 17)) << 20;
+    chaos = .{ .random = .init(seed ^ 0x5ca1e) };
+    const run = try runOnce(a, script, small);
+    totals.bounded += 1;
+    if (run.limited) {
+        totals.limited += 1;
+        const message = "out of memory\n";
+        if (run.status == 2 and std.mem.endsWith(u8, run.stderr, message)) return;
+    } else if (run.status == 0 and std.mem.eql(u8, run.stdout, expected)) return;
+    std.debug.print("bounded at {d} bytes:\n{s}{s}status {d}\n", .{
+        small, run.stdout, run.stderr, run.status,
+    });
+    return error.Bounded;
 }
 
 fn same(x: Outcome, y: Outcome) bool {
@@ -207,7 +250,7 @@ fn same(x: Outcome, y: Outcome) bool {
 }
 
 /// Runs `script` on a fresh volume and returns its outcome, copied into `a`.
-fn runOnce(a: std.mem.Allocator, script: Bytes) !Outcome {
+fn runOnce(a: std.mem.Allocator, script: Bytes, bytes: u32) !Outcome {
     assert(script.len > 0);
     var safe: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
     const gpa = safe.allocator();
@@ -228,7 +271,7 @@ fn runOnce(a: std.mem.Allocator, script: Bytes) !Outcome {
             .access = access,
             .tmp = "/work/tmp",
             .fuel = fuel,
-            .memory = memory,
+            .memory = bytes,
         });
         defer result.deinit();
         break :outcome Outcome{
@@ -237,6 +280,7 @@ fn runOnce(a: std.mem.Allocator, script: Bytes) !Outcome {
             .status = result.exit_code,
             .tree = try listing(a, &volume),
             .writes = chaos.writes,
+            .limited = result.limited,
         };
     };
     if (safe.deinit() != 0) return error.Leak;

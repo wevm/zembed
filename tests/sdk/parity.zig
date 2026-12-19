@@ -17,6 +17,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len == 2 and std.mem.eql(u8, args[1], "--handoff")) return handoff(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--mount-metadata")) return mountMetadata(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--stored-scripts")) return storedScripts(init);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--shell-bounds")) return shellBounds(init);
     var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
     if (args.len == 3 and std.mem.eql(u8, args[1], "--nested")) {
@@ -961,6 +962,49 @@ fn storedScripts(init: std.process.Init) !void {
     const stdout = try std.mem.replaceOwned(u8, arena, result.stdout, "\n", "/");
     const line = try arena.print("n:{s}|fenced:{}|operation:{s}|same:{}|result:{d}:{s}", .{
         read.output[0].text, fenced, operation, same, result.exitCode, stdout,
+    });
+    try std.Io.File.stdout().writeStreamingAll(init.io, line);
+}
+
+// A scoped view narrows a script's variables, grants and memory, and its pipes hold 2 MiB.
+fn shellBounds(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    var box = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .tools = &.{ sdk.fs(.{}), sdk.sh() },
+        .files = &.{
+            .{ .path = "/work/app/README", .data = "" },
+            .{ .path = "/work/etc/hosts", .data = "kept\n" },
+        },
+        .cwd = "/work/app",
+        .env = &.{ .{ .name = "STAGE", .value = "prod" }, .{ .name = "TOKEN", .value = "t0" } },
+    });
+    defer box.deinit();
+    const view = try box.scope(.{
+        .limits = .{ .memory_bytes = 16 << 20 },
+        .permissions = .{
+            .env = &.{"STAGE"},
+            .read = &.{ "/work/app", "/work/etc" },
+            .write = &.{"/work/app"},
+        },
+    });
+    var env = try view.sh.exec(
+        "echo \"$STAGE:${TOKEN-unset}\"; (pwd); ln -s /work/etc/hosts link; echo pwn > link; cat link",
+    );
+    defer env.deinit();
+    var at = try view.sh.exec("yes | head -c 2097152 > at; cat at | wc -c");
+    defer at.deinit();
+    const over = if (view.sh.exec("echo >> at; cat at | wc -c")) |result| blk: {
+        var ran = result;
+        ran.deinit();
+        break :blk "ran";
+    } else |err| if (err == error.Limit) "limit" else "other";
+    const flat = std.mem.replaceOwned;
+    const line = try arena.print("env:{d}:{s}:{s}|at:{s}|over:{s}", .{
+        env.exit_code,
+        try flat(u8, arena, env.stdout, "\n", "/"),
+        try flat(u8, arena, env.stderr, "\n", "/"),
+        try flat(u8, arena, at.stdout, "\n", "/"),
+        over,
     });
     try std.Io.File.stdout().writeStreamingAll(init.io, line);
 }

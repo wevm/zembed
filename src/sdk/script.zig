@@ -140,6 +140,7 @@ pub const Pass = struct {
                     .host = .{ .context = p, .command = command, .stopped = &p.stopped },
                 });
                 defer result.deinit();
+                if (result.limited) return error.Limit;
                 break :blk p.finish(result.exit_code, result.stdout, result.stderr);
             },
             .py => if (comptime python.available) p.runScript(input) else error.Unsupported,

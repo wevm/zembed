@@ -32,6 +32,9 @@ pub const Execution = struct {
     signal: u8 = 0,
     /// The virtual nanoseconds until the last process holding either stream ended.
     elapsed_ns: u64 = 0,
+    /// A bound ended the script: its fuel, its memory, a pipe that outgrew its share of the
+    /// memory, or a fixed cap. The shell reported it on stderr with status 2.
+    limited: bool = false,
     storage: Storage,
 
     pub fn deinit(self: *Execution) void {
@@ -272,6 +275,7 @@ pub const Running = struct {
                 .exit_code = result.status,
                 .signal = result.signal,
                 .elapsed_ns = result.elapsed_ns,
+                .limited = result.limited,
                 .storage = .{ .allocator = allocator, .bytes = result.stdout },
             };
         }
@@ -291,6 +295,7 @@ pub const Running = struct {
             .exit_code = result.status,
             .signal = result.signal,
             .elapsed_ns = result.elapsed_ns,
+            .limited = result.limited,
             .storage = .{ .allocator = allocator, .bytes = bytes },
         };
     }

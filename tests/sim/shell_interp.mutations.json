@@ -19,6 +19,18 @@
       "breaks": "no leaks: a trap restores PIPESTATUS from memory that outlives each command",
       "find": "        prog.pipestatus = try sh.gpa.dupe(u8, sh.pipestatus.items);",
       "replace": "        prog.pipestatus = try prog.arena.allocator().dupe(u8, sh.pipestatus.items);"
+    },
+    {
+      "id": "pipe_overflow_unchecked",
+      "breaks": "bounded: a reader that read a whole pipe whose writer stopped at its bound fails the run",
+      "find": "            if (p.input) |i| try overflow(p, i);\n",
+      "replace": ""
+    },
+    {
+      "id": "pipe_overflow_unmarked",
+      "breaks": "bounded: a writer stopped at a pipe's bound marks the pipe, so its reader cannot take the cut stream as whole",
+      "find": "                    if (!drained and (o.stop_at orelse max_len) > o.limit) o.overflowed = true;\n",
+      "replace": ""
     }
   ]
 }

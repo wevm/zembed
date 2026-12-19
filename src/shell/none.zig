@@ -17,6 +17,7 @@ pub const Execution = struct {
     stderr: Bytes,
     exit_code: u8,
     signal: u8 = 0,
+    limited: bool = false,
     storage: struct { bytes: []u8 },
 
     pub fn deinit(self: *Execution) void {

@@ -57,6 +57,8 @@ pub const Out = struct {
     pipe: bool = false,
     /// The bytes the pipe holds before its writer receives SIGPIPE.
     limit: u32 = pipe_limit,
+    /// The writer reached `limit`, so the pipe ends before the writer's output did.
+    overflowed: bool = false,
     /// The write end of a kernel pipe, which the kernel frees.
     shared: bool = false,
     /// A write to /dev/full or to a file failed since the command started.
@@ -147,6 +149,8 @@ pub const etc_passwd = "root:x:0:0:root:/root:/bin/bash\n" ++
 /// The bytes a pipe holds before its writer receives SIGPIPE. A pipeline's stages run one
 /// after another, so a pipe holds the whole output of a writer whose reader reads it all:
 /// 16 MiB lets `cat` pass a large log through while a writer that never ends still stops.
+/// A process holds at most an eighth of its memory in one pipe (`pipeCap`), so the two
+/// pipes around a stage and the growth of each stay within its state's half.
 const pipe_limit = 16 << 20;
 
 /// The bytes a pipe holds when a compound command writes it. A loop pays a command per
@@ -189,6 +193,8 @@ pub const In = struct {
     pipe: bool = false,
     /// A directory, which opens for reading and fails each read with EISDIR.
     directory: bool = false,
+    /// The pipe's writer reached the pipe's bound, so the data ends before its output did.
+    overflowed: bool = false,
 };
 
 pub const Open = union(enum) { out: *Out, in: *In, both: struct { in: *In, out: *Out } };
@@ -830,6 +836,9 @@ pub const Shell = struct {
                 const drained = sh.endless and o.data.items.len + bytes.len >= 1 << 20;
                 if (o.pipe and (drained or o.data.items.len + bytes.len > o.limit)) {
                     // The reader takes what the pipe holds, and the rest raises SIGPIPE.
+                    // Unless the reader stops within the bound, as `head` does, the
+                    // pipeline fails the run once the reader reads it all (`overflow`).
+                    if (!drained and (o.stop_at orelse max_len) > o.limit) o.overflowed = true;
                     const room = o.limit -| o.data.items.len;
                     try appendRaw(sh.gpa, &o.data, bytes[0..@min(room, bytes.len)]);
                     if (sh.signal == 0) sh.signal = 13;
@@ -3574,6 +3583,42 @@ pub const Shell = struct {
         p.statuses.items[writer] = 141;
     }
 
+    /// The most bytes one pipe of this process holds: an eighth of its memory, so the pipes
+    /// on both sides of a stage, as they double, stay within the half its scratch leaves.
+    fn pipeCap(sh: *const Shell) u32 {
+        assert(sh.memory > 0);
+        const cap = @max(sh.memory / 8, 4096);
+        assert(cap <= sh.memory);
+        return cap;
+    }
+
+    /// Fails the run at its memory bound when a pipe's writer stopped at the pipe's bound
+    /// and its reader read every byte, so the reader saw an end the writer never wrote. A
+    /// reader that left bytes, as `read` does, needed no more. One that SIGPIPE ended and
+    /// whose output follows its input line by line, such as `cat` before `head`, wrote
+    /// what it would have written anyway.
+    fn overflow(p: *const Pipeline, in: *const In) Error!void {
+        assert(p.k >= 2);
+        assert(p.statuses.items.len >= 2);
+        if (!in.overflowed or in.pos < in.data.len) return;
+        const status = p.statuses.items[p.statuses.items.len - 1];
+        if (status == 128 + 13 and streams(&p.cmds[p.k - 1])) return;
+        return error.OutOfMemory;
+    }
+
+    /// Whether `cmd` is a utility whose output follows its input line by line, so a prefix of
+    /// its input yields a prefix of its output.
+    fn streams(cmd: *const Command) bool {
+        const words = switch (cmd.kind) {
+            .simple => |w| w,
+            else => return false,
+        };
+        if (words.len == 0) return false;
+        const streaming = [_]Bytes{ "cat", "tee", "tr", "cut", "grep", "sed" };
+        for (streaming) |name| if (std.mem.eql(u8, words[0].raw, name)) return true;
+        return false;
+    }
+
     /// Whether the reader ended before its writer wrote: a reader that reads nothing and
     /// runs no program, after a program, which takes longer to start, or after a builtin
     /// whose output fills a 4 KiB stdio buffer. bash 5.3 shows 141 for 20 of 20 runs of
@@ -3645,15 +3690,17 @@ pub const Shell = struct {
             if (p.out) |o| if (jobs.hold(sh, o)) return;
             try p.statuses.append(sh.alloc(), sh.stageStatus(p));
             assert(p.statuses.items.len > 0);
+            if (p.input) |i| try overflow(p, i);
             if (p.input) |i| sh.brokenPipe(p, i);
             if (p.input) |i| sh.freeIn(i);
             p.input = null;
             if (p.out) |o| {
                 const data = try ownRaw(sh.gpa, &o.data);
+                const overflowed = o.overflowed;
                 sh.gpa.destroy(o);
                 p.out = null;
                 const i = try sh.gpa.create(In);
-                i.* = .{ .data = data, .pipe = true };
+                i.* = .{ .data = data, .pipe = true, .overflowed = overflowed };
                 p.input = i;
             }
         }
@@ -3680,7 +3727,8 @@ pub const Shell = struct {
         p.k += 1;
         if (!last) {
             const o = try sh.gpa.create(Out);
-            const limit: u32 = if (cmd.kind == .simple) pipe_limit else loop_pipe_limit;
+            const bound: u32 = if (cmd.kind == .simple) pipe_limit else loop_pipe_limit;
+            const limit = @min(sh.pipeCap(), bound);
             o.* = .{ .kind = .capture, .pipe = true, .limit = limit };
             headReader(o, &p.cmds[p.k]);
             p.out = o;
@@ -7145,6 +7193,8 @@ pub const Result = struct {
     signal: u8 = 0,
     /// The virtual nanoseconds until the last process that held stdout or stderr ended.
     elapsed_ns: u64 = 0,
+    /// A bound ended the script: its fuel, its memory or a fixed cap, such as 64 MiB of capture.
+    limited: bool = false,
 };
 
 /// A buffer of `len` bytes whose pages stay untouched until used. In safe builds `alloc` fills
@@ -7243,6 +7293,8 @@ pub const Process = struct {
     main: jobs.Proc,
     /// True once the script reached its end or failed before its first step.
     ended: bool = false,
+    /// A bound ended the main process, as `Result.limited` reports.
+    limited: bool = false,
 
     /// Starts the process: its arguments, environment and program, but no step of it.
     pub fn create(gpa: Allocator, config: Config) Error!*Process {
@@ -7321,6 +7373,7 @@ pub const Process = struct {
             }});
             while (sh.frames.items.len > 0) sh.pop();
             sh.status = 2;
+            self.limited = e == error.Limit or e == error.OutOfMemory;
             break :ended true;
         };
         self.ended = ended;
@@ -7341,6 +7394,7 @@ pub const Process = struct {
             .stderr = try ownRaw(self.gpa, &sh.stderr.data),
             .status = sh.status,
             .elapsed_ns = @intCast(self.kernel.end_ns - self.kernel.start_ns),
+            .limited = self.limited,
         };
     }
 

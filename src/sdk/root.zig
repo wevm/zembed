@@ -5229,6 +5229,8 @@ pub const Sandbox = struct {
                     try CellContext.commit(owner);
                     var execution = try running.finish();
                     defer execution.deinit();
+                    // As a Python run that spends its fuel, a script that met a bound fails.
+                    if (execution.limited) return error.Limit;
                     assert(execution.stdout.len <= execution.storage.bytes.len);
                     return try ownStreams(owner.allocator, .{
                         .status = execution.exit_code,

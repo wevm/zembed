@@ -693,6 +693,40 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   process.stdout.write(`Differential (${count}): a shell, Python and a guest's scripts that wait on lazy files.\n`)
 }
 
+// A scoped view narrows a script's variables, grants and memory. Its pipes hold an eighth of
+// the view's 16 MiB, so 2 MiB passes, one byte more fails the run with `limit`, and the
+// write through a link to a read-only file fails at its open.
+{
+  await using box = await Sandbox.create({
+    cwd: '/work/app',
+    env: { STAGE: 'prod', TOKEN: 't0' },
+    files: { '/work/app/README': '', '/work/etc/hosts': 'kept\n' },
+    tools: [fs(), sh()],
+  })
+  const view = box.scope({
+    limits: { memoryBytes: 16 << 20 },
+    permissions: { env: ['STAGE'], read: ['/work/app', '/work/etc'], write: ['/work/app'] },
+  })
+  const env = await view.sh.exec(
+    'echo "$STAGE:${TOKEN-unset}"; (pwd); ln -s /work/etc/hosts link; echo pwn > link; cat link',
+  )
+  const at = await view.sh.exec('yes | head -c 2097152 > at; cat at | wc -c')
+  const over = await view.sh.exec('echo >> at; cat at | wc -c').then(
+    () => 'ran',
+    (error: Sandbox.HostError) => error.code,
+  )
+  const flat = (text: string) => text.replaceAll('\n', '/')
+  const line = `env:${env.exitCode}:${flat(env.stdout)}:${flat(env.stderr)}|at:${flat(at.stdout)}|over:${over}`
+  assert.equal(line, 'env:0:prod:unset//work/app/kept/:sh: line 1: link: Permission denied/|at:2097152/|over:limit')
+  for (const path of [rust, zig, ...(swift ? [swift] : [])])
+    assert.equal(
+      child.execFileSync(path, ['--shell-bounds'], { encoding: 'utf8', input: '', timeout: 60000 }),
+      line,
+      path,
+    )
+  process.stdout.write(`Differential (${count}): a scoped script's variables, grants and pipe bound.\n`)
+}
+
 // Shell and Python share one stored tree with JavaScript. Each script's edits commit before
 // its result or wait leaves, so a new owner reads them with no checkpoint, the takeover fences
 // the old owner's next script, and a shell wait resumes once under its journaled operation ID.

@@ -56,6 +56,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--lazy-script") {
         return lazy_script(&mut out);
     }
+    if source.as_deref() == Some("--shell-bounds") {
+        return shell_bounds(&mut out);
+    }
     if source.as_deref() == Some("--live") {
         return live(&mut out);
     }
@@ -1047,6 +1050,57 @@ fn lazy_script(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
         py.exit_code,
         flat(&py.stdout),
         flat(&log),
+    )?;
+    Ok(())
+}
+
+/// The shared shell bounds case: a scoped view's variables, a write through a link to a
+/// read-only file, and a pipe at its bound and one byte past it.
+fn shell_bounds(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::create(sandbox::Create {
+        cwd: Some("/work/app".into()),
+        env: [("STAGE", "prod"), ("TOKEN", "t0")]
+            .into_iter()
+            .map(|(name, value)| (name.into(), value.into()))
+            .collect(),
+        files: vec![
+            ("/work/app/README".into(), Vec::new()),
+            ("/work/etc/hosts".into(), b"kept\n".to_vec()),
+        ],
+        tools: vec![sandbox::fs(), sandbox::sh()],
+        ..sandbox::Create::default()
+    })?;
+    let view = sandbox.scope(sandbox::Scope {
+        limits: sandbox::Limits {
+            memory_bytes: Some(16 << 20),
+            ..Default::default()
+        },
+        permissions: Some(sandbox::files::Permissions {
+            env: Some(vec!["STAGE".into()]),
+            read: Some(vec!["/work/app".into(), "/work/etc".into()]),
+            write: Some(vec!["/work/app".into()]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })?;
+    let env = block(view.sh.exec(concat!(
+        "echo \"$STAGE:${TOKEN-unset}\"; (pwd); ",
+        "ln -s /work/etc/hosts link; echo pwn > link; cat link",
+    )))?;
+    let at = block(view.sh.exec("yes | head -c 2097152 > at; cat at | wc -c"))?;
+    let over = match block(view.sh.exec("echo >> at; cat at | wc -c")) {
+        Ok(_) => "ran",
+        Err(sandbox::HostError::Limit) => "limit",
+        Err(error) => return Err(error.into()),
+    };
+    let flat = |text: &str| text.replace('\n', "/");
+    write!(
+        out,
+        "env:{}:{}:{}|at:{}|over:{over}",
+        env.exit_code,
+        flat(&env.stdout),
+        flat(&env.stderr),
+        flat(&at.stdout),
     )?;
     Ok(())
 }

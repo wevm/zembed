@@ -188,7 +188,17 @@ The report lists both commands, and `runnable` is false, so the harness sends th
 
 **Grants and limits.** A script uses the grants of the view that runs it. `fs` in the view's [tools](#scopes) grants it the view's file roots, and without `fs` a script keeps its utilities but names no file. A view without `sh` refuses every script with `denied`.
 
-Each script charges the view's fuel and holds at most the view's memory, half of it as scratch.
+Each script charges the view's fuel and holds at most the view's memory, half of it as scratch. A script that spends its fuel or memory fails, and `sh.exec()` reports `limit` as a host error.
+
+**Variables and directory.** Every command, subshell and nested shell starts in the view's `cwd` and sees the view's `env` variables as exported ones. A scope that keeps fewer variables exports fewer. Python reads the same variables from `os.environ`.
+
+**Redirections.** Each redirection checks the view's grants when it opens its file. A link, a descriptor from `exec 3>` or `>&3`, a here-document and a process substitution all meet the same check, and a refusal prints `Permission denied`.
+
+**Pipes.** A pipeline's stages run one after another, so each pipe holds its writer's whole output, up to an eighth of the view's memory. A reader that needs only a prefix, such as `head -n 2` or `read`, stops the writer as SIGPIPE does.
+
+A reader that needs more than the pipe holds fails the script at its memory bound, so a stream never ends early. `yes | head -c 2097153 | wc -c` fails under 16 MiB of memory, and one byte less passes.
+
+**Files and network.** A write past the volume's 16 MiB file cap fails with `File too large`, and the script goes on. No utility reaches the network: `git push` reaches only a repository on the volume, and `curl` is not a command.
 
 **On a store.** With a [store](#persistence), a script's edits commit in one swap before its result or wait reaches the host. A new owner reads them without a checkpoint, and a takeover fails the old owner's next script with `ownership-lost`.
 

@@ -72,6 +72,11 @@ resource checks as an external command. A missing command or denial never select
 
 ### Pipes and output
 
+Today a pipeline's stages run one after another. Each pipe holds its writer's whole output, up
+to an eighth of the run's memory. A writer past that bound receives SIGPIPE, and a reader that
+then reads every byte fails the run with `limit`, unless SIGPIPE ended a streaming reader such as `cat`.
+The parked writers below remain proposed.
+
 Bound each pipe in bytes. A full pipe parks writers. Closing the last reader wakes writers
 with `EPIPE`. Closing the last writer permits EOF only after buffered bytes drain. Cancellation
 stops descendants and wakes blocked calls.

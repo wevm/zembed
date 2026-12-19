@@ -456,6 +456,31 @@ func lazyScript() async throws {
       + "|log:\(flat(log))|calls:\(later.calls.joined(separator: ","))")
 }
 
+// A scoped view's variables, a write through a link to a read-only file, and a pipe at its
+// bound and one byte past it.
+func shellBounds() async throws {
+  let sandbox = try await Sandbox.create(
+    Create(
+      tools: [fs(), sh()], files: [("/work/app/README", []), ("/work/etc/hosts", Array("kept\n".utf8))],
+      cwd: "/work/app",
+      env: ["STAGE": "prod", "TOKEN": "t0"]))
+  let view = try sandbox.scope(
+    Scope(
+      permissions: Permissions(read: ["/work/app", "/work/etc"], write: ["/work/app"], env: ["STAGE"]),
+      memoryBytes: 16 << 20))
+  let env = try await view.sh.exec(
+    #"echo "$STAGE:${TOKEN-unset}"; (pwd); ln -s /work/etc/hosts link; echo pwn > link; cat link"#)
+  let at = try await view.sh.exec("yes | head -c 2097152 > at; cat at | wc -c")
+  var over = "ran"
+  do {
+    _ = try await view.sh.exec("echo >> at; cat at | wc -c")
+  } catch HostError.limit {
+    over = "limit"
+  }
+  let flat = { (text: String) in text.replacingOccurrences(of: "\n", with: "/") }
+  write("env:\(env.exitCode):\(flat(env.stdout)):\(flat(env.stderr))|at:\(flat(at.stdout))|over:\(over)")
+}
+
 // Shell and Python commit to a store without a checkpoint, a takeover fences the old owner,
 // and a shell wait resumes in the new owner under its journaled operation ID.
 func storedScripts() async throws {
@@ -804,6 +829,7 @@ case "--python":
 case "--inspect": try await inspect(rest.first ?? "")
 case "--async-backend": try await asyncBackend()
 case "--lazy-script": try await lazyScript()
+case "--shell-bounds": try await shellBounds()
 case "--github": try await githubRepository()
 case "--live": try await liveMount()
 case "--handoff": try await handoff()

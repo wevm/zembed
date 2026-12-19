@@ -703,6 +703,37 @@ test "sh: a write past the volume's file cap fails with EFBIG and the script goe
     try expectScript(box.sh, "cat nine nine > big; echo $?; wc -c < big; echo end >> big; echo $?", 0, "1\n9437184\n0\n", "cat: write error: File too large\n");
 }
 
+test "sh: a pipe holds an eighth of the view's memory and a run past it fails at the bound" {
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh() },
+    });
+    defer box.deinit();
+    // 16 MiB of memory bounds each pipe at 2 MiB, so 2 MiB passes and one byte more cannot.
+    const view = try box.scope(.{ .limits = .{ .memory_bytes = 16 << 20 } });
+    const cap = 2 << 20;
+    const data = try gpa.alloc(u8, 9 << 20);
+    defer gpa.free(data);
+    @memset(data, 'a');
+    _ = try box.fs.writeFile(.{ .path = "at", .data = data[0..cap] });
+    _ = try box.fs.writeFile(.{ .path = "over", .data = data[0 .. cap + 1] });
+    try expectScript(view.sh, "cat at | wc -c", 0, "2097152\n", "");
+    try expectError(error.Limit, view.sh.exec("cat over | wc -c"));
+    // A reader that needs only a prefix ends the writer, as SIGPIPE ends it in bash.
+    try expectScript(view.sh, "yes | head -c 2097152 | wc -c", 0, "2097152\n", "");
+    try expectError(error.Limit, view.sh.exec("yes | head -c 2097153 | wc -c"));
+    // A reader that leaves bytes, and `cat` that SIGPIPE ends before `head`, need no more.
+    try expectScript(view.sh, "yes | cat | head -n 2; echo first | cat - over | { read -r x; echo $x; }", 0, "y\ny\nfirst\n", "");
+    // At 64 MiB a pipe holds 8 MiB. `sort` reads all it receives before it writes, so
+    // the prefix that SIGPIPE leaves it cannot stand in for its output.
+    _ = try box.fs.writeFile(.{ .path = "nine", .data = data });
+    try expectError(error.Limit, box.sh.exec("cat nine nine | sort | head -c 1"));
+    // A spawned script and a guest's nested script meet the same bound.
+    try expectError(error.Limit, box.sh.spawn("cat nine | wc -c", .{}));
+    try host.expectRun(box.js,
+        \\text(await tools.sh.exec('cat nine | wc -c').then(() => 'ran', e => e.message))
+    , "Tool failed");
+}
+
 fn expectPython(view: Sandbox.Python, source: []const u8, code: u8, stdout: []const u8, stderr: []const u8) !void {
     var result = try view.exec(source, .{});
     defer result.deinit();
