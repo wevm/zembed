@@ -47,12 +47,13 @@ else
 
 /// The cell's memory. Natively the page allocator commits the heap's pages as it touches them,
 /// and in `zembed-cell.wasm` the wasm allocator grows linear memory, whose new pages the
-/// runtime commits the same way. A host that supplies blocks serves every allocation, so its
-/// allocator reuses what a cell, the compiler and a grown heap free. The heap zeroes each cell
-/// it allocates, so reused memory is safe.
+/// runtime commits the same way. A host that supplies blocks serves the heap's blocks, so its
+/// allocator reuses what a cell and a grown heap free. The heap zeroes each cell it allocates,
+/// so reused memory is safe.
 const pages = if (host_blocks) host_allocator else if (is_wasm) std.heap.wasm_allocator else std.heap.page_allocator;
-/// The compiler's scratch for one evaluation.
-const scratch = if (host_blocks) host_allocator else if (is_wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
+/// The compiler's scratch for one evaluation. It stays in the core, since a call into the host
+/// per allocation costs more than the memory it would share.
+const scratch = if (is_wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
 const is_wasm = @import("builtin").cpu.arch.isWasm();
 // Tests and simulations compare the whole realm after each recycle. A product root trusts the
 // write marks instead.
@@ -84,7 +85,7 @@ fn freeBlock(block: []u8) void {
 }
 
 /// Allocations of at most 16-byte alignment from the host's blocks, which move to resize.
-pub const host_allocator: std.mem.Allocator = .{ .ptr = undefined, .vtable = &.{
+const host_allocator: std.mem.Allocator = .{ .ptr = undefined, .vtable = &.{
     .alloc = hostAlloc,
     .resize = std.mem.Allocator.noResize,
     .remap = hostRemap,
