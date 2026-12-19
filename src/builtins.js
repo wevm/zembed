@@ -1309,6 +1309,7 @@
 
   // Only an abrupt completion after a successful step closes the iterator.
   const combine = (C, iterable, mode) => {
+    if (mode === 'all' && I.promiseAllReady(C, iterable)) return combineReady(C, iterable)
     const { promise, resolve, reject } = newCapability(C)
     let it, open = false
     try {
@@ -1341,6 +1342,25 @@
       if (mode !== 'race' && --count.left === 0) finish(values)
     } catch (e) {
       if (open) closeQuiet(it)
+      reject(e)
+    }
+    return promise
+  }
+  // Promise.all over an array that `promiseAllReady` accepts. Its iterator, PromiseResolve and
+  // species lookups read only data and run no JavaScript, so the loop reads the elements and
+  // adds each reaction directly, in the same order.
+  const combineReady = (C, list) => {
+    const { promise, resolve, reject } = newCapability(C)
+    try {
+      const values = []
+      const count = { left: 1 }
+      for (let i = 0; i < list.length; i++) {
+        I.createData(values, i, undefined)
+        count.left++
+        performThen(list[i], allElement(values, i, count, resolve), reject)
+      }
+      if (--count.left === 0) resolve(values)
+    } catch (e) {
       reject(e)
     }
     return promise

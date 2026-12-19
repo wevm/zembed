@@ -62,3 +62,52 @@ log.push(r instanceof P, made, await r)
 const all = P.all([1, P.resolve(2)])
 log.push(all instanceof P, JSON.stringify(await all), Promise.resolve(p) === p, P.resolve(p) === p)
 show(log)
+//@ jobs-all-ready-order
+// Promise.all adds each element's reaction during its loop, between the reactions registered
+// before and after the call, and resolves through one more job after the last element.
+const log = []
+let r1
+const a = new Promise((x) => { r1 = x })
+a.then(() => log.push('a1'))
+const all = Promise.all([a, Promise.resolve(2)])
+a.then(() => log.push('a2'))
+all.then((v) => log.push('all ' + v))
+r1(1)
+await null
+log.push('t1')
+await null
+log.push('t2')
+await null
+show(log)
+//= ["a1","a2","t1","all 1,2","t2"]
+//@ jobs-all-ready-own-then
+// A later element's own `then` runs once, though the elements before it are plain promises.
+const log = []
+const p = Promise.resolve(2)
+p.then = function (f, r) { log.push('then'); return Promise.prototype.then.call(this, f, r) }
+const v = await Promise.all([Promise.resolve(1), p, Promise.resolve(3)])
+log.push(v.join())
+show(log)
+//= ["then","1,2,3"]
+//@ jobs-all-ready-subclass
+// PromiseResolve wraps a subclass instance, whose `then` builds its derived promise through the
+// subclass in a job.
+const log = []
+class P extends Promise { constructor(e) { log.push('P'); super(e) } }
+const x = P.resolve(1)
+log.push('made')
+const v = await Promise.all([x])
+log.push(v.join())
+show(log)
+//= ["P","made","P","1"]
+//@ jobs-all-ready-iterator-next
+// GetIterator reads the array iterator's `next` once, and each step calls it.
+const log = []
+const proto = Object.getPrototypeOf([][Symbol.iterator]())
+const next = proto.next
+proto.next = function () { log.push('next'); return next.call(this) }
+const v = await Promise.all([Promise.resolve(1)])
+proto.next = next
+log.push(v.join())
+show(log)
+//= ["next","next","1"]

@@ -200,6 +200,7 @@ pub const table = [_]Native{
     .{ .path = "Promise.prototype.then", .len = 2, .f = promiseThen },
     .{ .path = "__intrinsics.isPromise", .len = 1, .f = isPromiseNative },
     .{ .path = "__intrinsics.performThen", .len = 3, .f = performThenNative },
+    .{ .path = "__intrinsics.promiseAllReady", .len = 2, .f = promiseAllReady },
     .{ .path = "Date.now", .len = 0, .f = dateNow },
     .{ .path = "Date.parse", .len = 1, .f = dateParse },
     .{ .path = "Date.UTC", .len = 7, .f = dateUTC },
@@ -2089,6 +2090,51 @@ fn performThenNative(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const p = arg(args, 0);
     if (!promise.isPromise(vm, p)) return vm.throwType("not a promise", .{});
     return performThen(vm, p, arg(args, 1), arg(args, 2));
+}
+
+/// `__intrinsics.promiseAllReady(C, list)`, for `builtins.js`: whether `Promise.all` with
+/// constructor `C` over `list` reads only data properties and calls only natives that run no
+/// JavaScript before its loop adds the reactions. `C` is a native Promise whose `resolve` is
+/// the native one. `list` is a dense array without accessors whose iterator and its `next` are
+/// the native ones. Every element is a promise whose `constructor` is `C` and whose `then` and
+/// species are the native ones (ECMA-262 27.2.4.1, 27.2.4.7.1 and 27.2.5.4).
+fn promiseAllReady(vm: *Vm, this: Value, args: []const Value) Error!Value {
+    _ = this;
+    const c = arg(args, 0);
+    const list = arg(args, 1);
+    if (!isNativeAt(vm, c, "Promise")) return .false;
+    if (!isNativeAt(vm, try dataOf(vm, c, try vm.key("resolve")), "Promise.resolve")) return .false;
+    if (!realmArray(vm, list) or !nativeSource(vm, list) or vm.obj(list).value.isObject())
+        return .false;
+    const values = try dataOf(vm, list, vm.realm.sym_iterator);
+    if (!isNativeAt(vm, values, "Array.prototype.values")) return .false;
+    const next = try dataOf(vm, Value.object(vm.realm.iterator), try vm.key("next"));
+    if (!isNativeAt(vm, next, "ArrayIterator.prototype.next")) return .false;
+    const then_key = try vm.key("then");
+    const o = vm.obj(list);
+    if (o.b > o.c) return .false;
+    // Promises without own properties that share a checked prototype read the same values.
+    var checked: u32 = 0;
+    for (vm.heap.raw(Value, o.a)[0..o.b]) |x| {
+        if (!promise.isPromise(vm, x)) return .false;
+        const p = vm.obj(x);
+        if (checked != 0 and p.count == 0 and p.proto == checked) continue;
+        if ((try constructorOf(vm, x)) != c) return .false;
+        if (!isNativeAt(vm, try dataOf(vm, x, then_key), "Promise.prototype.then")) return .false;
+        if (!try promiseSpecies(vm, x)) return .false;
+        checked = if (p.count == 0) p.proto else 0;
+    }
+    assert(o.b <= o.c);
+    return .true;
+}
+
+/// The value of data property `key` of `v` or its prototypes, or `undefined` for a getter, a
+/// proxy or a missing property. It runs no JavaScript.
+fn dataOf(vm: *Vm, v: Value, key: u32) Error!Value {
+    return switch (try vm_mod.lookup(vm, v, key)) {
+        .value => |found| found,
+        .accessor, .proxy => .undefined,
+    };
 }
 
 /// `__intrinsics.isPromise(v)`: IsPromise (ECMA-262 27.2.1.6), for `builtins.js`.
