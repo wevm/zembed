@@ -92,7 +92,7 @@ fn loadScript(vm: *Vm, index: Value) js.vm.Error!Value {
         assert(len <= 16 << 20);
         const src = scratch.alloc(u8, len) catch return error.NeedGc;
         defer scratch.free(src);
-        js.lz.decompress(bytes, src) catch unreachable;
+        js.lzma.decompress(bytes, src) catch unreachable;
         return js.compileDeferred(vm, src);
     }
     return vm.throwType("invalid image script", .{});

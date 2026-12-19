@@ -23,6 +23,7 @@ pub const snapshot = @import("snapshot.zig");
 /// ES modules, in builds whose root declares `zembed_modules` (`module.zig`).
 pub const module = @import("module.zig");
 pub const lz = @import("lz.zig");
+pub const lzma = @import("lzma.zig");
 pub const realm = @import("realm.zig");
 /// Trusted setup scripts for realm images (`setup.zig`).
 pub const setup = @import("setup.zig");

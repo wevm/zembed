@@ -133,7 +133,7 @@ fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []cons
             }
             var packed_script = std.Io.Writer.Allocating.init(gpa);
             defer packed_script.deinit();
-            try js.lz.compress(gpa, script, &packed_script.writer, 64);
+            try js.lzma.compress(gpa, script, &packed_script.writer);
             try deferred.writeInt(u32, @intCast(script.len), .little);
             try deferred.writeInt(u32, @intCast(packed_script.written().len), .little);
             try deferred.writeAll(packed_script.written());
