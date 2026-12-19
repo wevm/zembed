@@ -2258,19 +2258,27 @@ pub const Cell = struct {
         cell.removed.deinit(cell.runtime.allocator);
         cell.runtime.allocator.free(cell.run_id);
         cell.scratch.deinit();
+        if (cell.tape != null or cell.scripts.capacity != 0 or cell.adapter != null)
+            cell.releaseKept();
+        const raw = cell.raw;
+        cell.* = undefined;
+        return raw;
+    }
+
+    /// The rest of `surrender` for a cell with a tape, scripts or an adapter. It stays out of
+    /// line, so the path every recycled cell takes compiles small.
+    noinline fn releaseKept(cell: *Cell) void {
+        assert(cell.tape != null or cell.scripts.capacity != 0 or cell.adapter != null);
         if (cell.tape) |tape| {
             tape.arena.deinit();
             cell.runtime.allocator.destroy(tape);
         }
         for (cell.scripts.items) |s| s.destroy();
         cell.scripts.deinit(cell.runtime.allocator);
-        const raw = cell.raw;
         if (cell.adapter) |adapter| {
             if (adapter.kept) |kept| cell.runtime.allocator.free(kept);
             cell.runtime.allocator.destroy(adapter);
         }
-        cell.* = undefined;
-        return raw;
     }
 
     /// The cell owns these slices until the next step or deinit. After a report error only
@@ -2868,8 +2876,14 @@ pub const Cell = struct {
         return loop;
     }
 
+    // Only a cell with a loop does work here, so it stays out of line from `surrender`, which
+    // every recycled cell runs.
     fn drop(cell: *Cell) void {
-        const loop = cell.loop orelse return;
+        if (cell.loop != null) cell.dropLoop();
+    }
+
+    noinline fn dropLoop(cell: *Cell) void {
+        const loop = cell.loop.?;
         const gpa = cell.runtime.allocator;
         loop.driver.deinit();
         loop.machine.deinit();
