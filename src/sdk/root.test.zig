@@ -748,6 +748,10 @@ test "sh: a pipe holds an eighth of the view's memory and a run past it fails at
     // the prefix that SIGPIPE leaves it cannot stand in for its output.
     _ = try box.fs.writeFile(.{ .path = "nine", .data = data });
     try expectError(error.Limit, box.sh.exec("cat nine nine | sort | head -c 1"));
+    // A stage that runs as a process has 2 MiB of scratch, and meeting it ends the run, as
+    // the main shell's bound does, instead of dropping the stage's output.
+    try expectScript(box.sh, "{ x=$(printf %300000s); echo ${#x}; } | cat", 0, "300000\n", "");
+    try expectError(error.Limit, box.sh.exec("{ x=$(printf %3000000s); echo ${#x}; } | cat; echo after"));
     // A spawned script and a guest's nested script meet the same bound.
     try expectError(error.Limit, box.sh.spawn("cat nine | sort | wc -c", .{}));
     try host.expectRun(box.js,

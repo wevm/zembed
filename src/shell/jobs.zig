@@ -952,7 +952,8 @@ fn nextJob(k: *Kernel, ppid: u32) u32 {
 }
 
 /// Runs every process until each ends or none can go on, or until the kernel's slice of
-/// steps runs out. Returns false at the end of the slice. Errors of the main process return.
+/// steps runs out. Returns false at the end of the slice. Errors of the main process and
+/// bounds that any process meets return.
 pub fn schedule(sh: *Shell) Error!bool {
     const k = sh.kernel.?;
     var current: *Proc = sh.proc.?;
@@ -965,9 +966,14 @@ pub fn schedule(sh: *Shell) Error!bool {
         };
         current = p;
         p.sh.run() catch |e| {
+            // A bound met in any process ends the run, as one the main process meets does.
             if (p.pid == main_pid) return e;
-            const why = if (e == error.Limit) "resource limit reached" else "out of memory";
-            p.sh.report("{s}", .{why});
+            if (e == error.Limit or e == error.OutOfMemory) {
+                // The main process reports it at the line the process reached.
+                sh.line = p.sh.line;
+                return e;
+            }
+            p.sh.report("internal error", .{});
             p.sh.abort();
             p.sh.status = 2;
         };
