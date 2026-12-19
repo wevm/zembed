@@ -57,7 +57,9 @@ describe('build', () => {
 
   test('adds a locale beyond the default', async () => {
     // The Intl module formats English. A locale script adds German to the image.
-    const german = await Fs.readFile(new URL('../../../src/lib/intl/locales/de.js', import.meta.url))
+    const german = await Fs.readFile(
+      new URL('../../../src/lib/intl/locales/de.js', import.meta.url),
+    )
     const image = await Image.build({ lib: ['esnext.intl'], scripts: [german.toString()] })
     await using box = await Sandbox.create({ tools: [javascript({ image })] })
     await using plain = await Sandbox.create({ tools: [javascript({ lib: ['esnext.intl'] })] })
