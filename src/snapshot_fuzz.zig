@@ -226,7 +226,7 @@ test "fuzz: an edited snapshot with a fresh checksum is refused or reads as a so
         const h = &space.vm.heap;
         const at = h.code(frame.code).code;
         const len = h.header(at).len;
-        const bytes = h.raw(u8, at);
+        const bytes = h.rawMut(u8, at);
         switch (fault) {
             0 => frame.pc = len,
             1 => bytes[len] ^= 1,
