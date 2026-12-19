@@ -11,6 +11,18 @@ Fuel counts what the interpreter does, not elapsed time. A slow host tool costs 
 
 A nested run draws on its parent's memory. Every realm shares its image's frozen code and strings, a custom image's included, so they count once, and a Node realm with Intl fits beside its child.
 
+A native host reserves the whole heap up front and commits pages as the heap touches them. In WebAssembly, linear memory never shrinks, so the heap starts small and grows on demand. It leaves the frozen code and strings out, since every realm reads them from the image.
+
+|WebAssembly heap|Size|
+|---|---|
+|First size|The realm, two collection windows of 896 KiB and a 64 KiB reserve|
+|Each step|At least half the heap's own bytes, in whole 64 KiB pages|
+|Ceiling|`memoryBytes`, 64 MiB by default|
+
+Below its collection budget, the heap grows in place of a collection, so it collects as often as a full-size heap. Past the budget it collects first and grows only for what stays live. A run that needs more than `memoryBytes` stops with `limited` and names `memoryBytes`.
+
+A step can move the heap, which then briefly holds its old and new bytes. Earlier releases reserved all of `memoryBytes` in linear memory for each cell. Linear memory and resident size now follow the heap a run uses, so a host that sized an isolate by `memoryBytes` sees smaller numbers.
+
 A checkpoint restores only in a sandbox with the grants that saved it, fuel included. To restore a checkpoint saved under the former default, create the sandbox with 10 billion units of fuel.
 
 Every run also has fixed caps. A run and the actions and nested runs it starts make at most 256 action calls, nest at most 16 levels and exchange at most 64 MiB of JSON. A run emits at most 16 MiB of output. Reaching a cap stops the run with `limited` and names `operations` or `outputBytes`.

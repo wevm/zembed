@@ -1860,7 +1860,7 @@ fn coreLibrary(
         .optimize = optimize,
         .pic = true,
         .strip = optimize != .debug,
-        .imports = &.{ .{ .name = "sdk", .module = sdk }, .{ .name = "abi", .module = abi }, .{ .name = "js", .module = engine } },
+        .imports = &.{ .{ .name = "sdk", .module = sdk }, .{ .name = "abi", .module = abi }, .{ .name = "js", .module = engine }, .{ .name = "cell", .module = backend } },
     }) });
     // A SQLite store links the host's sqlite3, so only a core built with `-Dsqlite` opens one.
     const options = b.addOptions();

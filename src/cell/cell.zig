@@ -47,11 +47,12 @@ else
 
 /// The cell's memory. Natively the page allocator commits the heap's pages as it touches them,
 /// and in `zembed-cell.wasm` the wasm allocator grows linear memory, whose new pages the
-/// runtime commits the same way. The heap zeroes each cell it allocates, so reused memory is
-/// safe.
-const pages = if (is_wasm) std.heap.wasm_allocator else std.heap.page_allocator;
+/// runtime commits the same way. A host that supplies blocks serves every allocation, so its
+/// allocator reuses what a cell, the compiler and a grown heap free. The heap zeroes each cell
+/// it allocates, so reused memory is safe.
+const pages = if (host_blocks) host_allocator else if (is_wasm) std.heap.wasm_allocator else std.heap.page_allocator;
 /// The compiler's scratch for one evaluation.
-const scratch = if (is_wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
+const scratch = if (host_blocks) host_allocator else if (is_wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
 const is_wasm = @import("builtin").cpu.arch.isWasm();
 // Tests and simulations compare the whole realm after each recycle. A product root trusts the
 // write marks instead.
@@ -71,12 +72,42 @@ const cache_init = @hasDecl(@import("root"), "cache_init") and @import("root").c
 const host_blocks = @hasDecl(@import("root"), "host_blocks") and @import("root").host_blocks;
 extern fn zembed_block_alloc(len: usize) ?[*]align(16) u8;
 extern fn zembed_block_free(ptr: [*]align(16) u8, len: usize) void;
+/// Moves or extends a block to `new_len` bytes, keeping its first `len`, or returns null and
+/// leaves the block as it was.
+extern fn zembed_block_realloc(ptr: [*]align(16) u8, len: usize, new_len: usize) ?[*]align(16) u8;
 
 fn freeBlock(block: []u8) void {
     assert(block.len != 0);
     assert(@intFromPtr(block.ptr) % 16 == 0);
     if (host_blocks) return zembed_block_free(@alignCast(block.ptr), block.len);
     pages.rawFree(block, .@"16", @returnAddress());
+}
+
+/// Allocations of at most 16-byte alignment from the host's blocks, which move to resize.
+pub const host_allocator: std.mem.Allocator = .{ .ptr = undefined, .vtable = &.{
+    .alloc = hostAlloc,
+    .resize = std.mem.Allocator.noResize,
+    .remap = hostRemap,
+    .free = hostFree,
+} };
+
+fn hostRemap(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, _: usize) ?[*]u8 {
+    assert(memory.len != 0);
+    assert(new_len != 0);
+    if (alignment.compare(.gt, .@"16")) return null;
+    return zembed_block_realloc(@alignCast(memory.ptr), memory.len, new_len);
+}
+
+fn hostAlloc(_: *anyopaque, len: usize, alignment: std.mem.Alignment, _: usize) ?[*]u8 {
+    assert(len != 0);
+    if (alignment.compare(.gt, .@"16")) return null;
+    return zembed_block_alloc(len);
+}
+
+fn hostFree(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, _: usize) void {
+    assert(memory.len != 0);
+    assert(alignment.compare(.lte, .@"16"));
+    zembed_block_free(@alignCast(memory.ptr), memory.len);
 }
 
 // Only the image tool writes this stream. Guest code can select a script, never its bytes.
@@ -211,7 +242,7 @@ pub fn checkImage(bytes: []const u8) ImageError!void {
     if (std.hash.Wyhash.hash(stamp_seed, heap) != stamp.sum) return error.InvalidImage;
     // A cell holds the linked realm as a Wasm instance decodes it once for all its cells.
     const top = std.mem.readInt(u32, realm_image.bytes[8..12], .little);
-    var cell = Cell.create(.{ .memory_bytes = @max(top + (1 << 20), 2 << 20) }, null) catch
+    var cell = Cell.create(.{ .memory_bytes = @max(top + (1 << 20), 2 << 20) }, null, false) catch
         return error.OutOfMemory;
     defer cell.close();
     if (std.hash.Wyhash.hash(stamp_seed, cell.all.template) != stamp.base) return error.InvalidImage;
@@ -221,14 +252,15 @@ pub fn checkImage(bytes: []const u8) ImageError!void {
 /// and returns the result as a stored image in memory from `gpa` that the caller owns. A heap
 /// of `memory_bytes` holds the setup. `message` receives a script's syntax error or exception.
 pub fn buildImage(gpa: std.mem.Allocator, memory_bytes: u64, scripts: []const []const u8, message: *std.Io.Writer) BuildError![]u8 {
-    var cell = try Cell.create(.{ .memory_bytes = memory_bytes }, null);
+    var cell = try Cell.create(.{ .memory_bytes = memory_bytes }, null, true);
     defer cell.close();
     const engine = cell.vm;
     const base = cell.all.template;
     const frozen = engine.heap.frozen;
     // Setup moves code and strings, so the image shares no frozen region with the linked one.
-    if (frozen > 16) @memcpy(cell.memory[16..frozen], base[16..frozen]);
-    std.mem.writeInt(u32, cell.memory[0..4], 0, .little);
+    const memory = cell.heapMemory();
+    if (frozen > 16) @memcpy(memory[16..frozen], base[16..frozen]);
+    std.mem.writeInt(u32, memory[0..4], 0, .little);
     engine.heap.frozen = 0;
     engine.heap.template = &.{};
     engine.pinned = 0;
@@ -467,6 +499,190 @@ const Layout = struct {
     }
 };
 
+/// The memory one cell holds: the VM with its buffers, and the heap. Natively and in a block the
+/// caller supplies, one block holds both at the offsets `Layout` plans. In wasm, where linear
+/// memory never shrinks, the VM, the mark words and the heap take separate blocks. The heap
+/// starts with room for the realm and two collection windows, then grows on demand up to
+/// `Limits.memory_bytes`.
+const Blocks = struct {
+    vm: *Vm,
+    buffers: []u8,
+    memory: []align(16) u8,
+    owned: ?[]u8,
+    growth: js.heap.Growth,
+    /// A growable heap's mark words, a block of their own that grows with the heap, or null
+    /// when the buffers hold them.
+    marks: ?[]u32 = null,
+
+    fn reserve(limits: Limits, layout: Layout, supplied: ?[]align(16) u8, whole: bool) Error!Blocks {
+        const fixed: js.heap.Growth = .{ .size = @intCast(layout.heap), .ceiling = @intCast(layout.heap) };
+        if (supplied) |block| {
+            if (block.len < layout.end) return error.OutOfMemory;
+            return carve(block.ptr, layout, null, fixed);
+        }
+        if (!is_wasm) {
+            const raw = allocBlock(layout.end) orelse return error.OutOfMemory;
+            return carve(raw, layout, raw[0..layout.end], fixed);
+        }
+        const control_len = layout.end - layout.vm - layout.marks * 4;
+        const control = allocBlock(control_len) orelse return error.OutOfMemory;
+        errdefer freeBlock(control[0..control_len]);
+        const shape = imageShape(limits);
+        // The first cell decodes the realm with its VM block as scratch, before the heap
+        // block, so the heap is the last block, which a host can extend in place.
+        if (limits.image.len == 0 and @intFromPtr(control) >= shape.frozen and
+            control_len >= shape.top - shape.frozen)
+            _ = try Cell.realmHeap(shift(control, shape.frozen)[0..shape.top]);
+        // Room for the realm, the reserve, and two collection windows past the realm: the
+        // budget a loop that fills an array may reach before its first collection.
+        const wanted = shape.top + 2 * js.vm.Vm.collection_window + js.heap.reserve;
+        const start: u32 = @intCast(@min(layout.heap, std.mem.alignForward(u64, wanted, js.heap.grow_page)));
+        assert(start >= shape.top);
+        assert(shape.frozen % 16 == 0);
+        const skip = if (whole) 0 else shape.frozen;
+        const marks = allocMarks(start) orelse return error.OutOfMemory;
+        errdefer freeBlock(std.mem.sliceAsBytes(marks));
+        const private = allocBlock(start - skip) orelse return error.OutOfMemory;
+        errdefer freeBlock(private[0 .. start - skip]);
+        // Offsets below `skip` never reach the heap's bytes, since the frozen image resolves
+        // against the template, so the heap's slice may start before its block.
+        if (@intFromPtr(private) < skip) return error.OutOfMemory;
+        const memory = shift(private, skip)[0..start];
+        return .{
+            .vm = @ptrCast(@alignCast(control)),
+            .buffers = control[layout.buffers - layout.vm .. control_len],
+            .memory = memory,
+            .owned = control[0..control_len],
+            .growth = .{ .grow = growHeap, .size = start, .ceiling = @intCast(layout.heap), .skip = skip },
+            .marks = marks,
+        };
+    }
+
+    fn carve(raw: [*]align(16) u8, layout: Layout, owned: ?[]u8, growth: js.heap.Growth) Blocks {
+        assert(layout.vm >= layout.heap);
+        assert(layout.end > layout.buffers);
+        return .{
+            .vm = @ptrCast(@alignCast(raw + layout.vm)),
+            .buffers = raw[layout.buffers..layout.end],
+            .memory = raw[0..layout.heap],
+            .owned = owned,
+            .growth = growth,
+        };
+    }
+
+    fn release(blocks: Blocks) void {
+        if (blocks.growth.grow != null) freeHeap(blocks.memory.ptr, blocks.growth);
+        if (blocks.marks) |marks| freeBlock(std.mem.sliceAsBytes(marks));
+        if (blocks.owned) |block| freeBlock(block);
+    }
+};
+
+/// The mark words of a growable heap: a bitmap of its cell starts for a snapshot check
+/// (`gc.verify`), and the collector's mark stack. They grow with the heap. A smaller mark stack
+/// only makes the collector rescan the heap when it overflows.
+fn growableMarkWords(size: u64) u32 {
+    return @intCast(@max(mark_count / 4, (size + 511) / 512));
+}
+
+fn allocMarks(size: u64) ?[]u32 {
+    const words = growableMarkWords(size);
+    const block = allocBlock(@as(usize, words) * 4) orelse return null;
+    return @as([*]u32, @ptrCast(block))[0..words];
+}
+
+/// The pointer `skip` bytes before `block`, where a heap that leaves its frozen region
+/// unallocated starts.
+fn shift(block: [*]align(16) u8, skip: u32) [*]align(16) u8 {
+    assert(skip % 16 == 0);
+    assert(@intFromPtr(block) >= skip);
+    return @ptrFromInt(@intFromPtr(block) - skip);
+}
+
+/// Frees the private block of a growable heap whose bytes start at `base`.
+fn freeHeap(base: [*]align(16) u8, growth: js.heap.Growth) void {
+    assert(growth.grow != null);
+    assert(growth.size > growth.skip);
+    freeBlock((base + growth.skip)[0 .. growth.size - growth.skip]);
+}
+
+/// Moves a growable heap to `len` bytes. A block that cannot grow in place moves, and its cells
+/// below `top` move with it. A collection calls this between instructions, where no native
+/// holds a slice of the heap.
+fn growHeap(heap: *js.heap.Heap, len: u32) bool {
+    const growth = heap.growth;
+    assert(len > growth.size);
+    assert(len <= growth.ceiling);
+    assert(heap.top >= growth.skip);
+    const skip = growth.skip;
+    const old: []align(16) u8 = @alignCast((heap.bytes.ptr + skip)[0 .. growth.size - skip]);
+    const moved = if (host_blocks) blk: {
+        // The host's allocator extends a block in place when free memory follows it.
+        const fresh = zembed_block_realloc(old.ptr, old.len, len - skip) orelse return false;
+        if (@intFromPtr(fresh) >= skip) break :blk fresh;
+        const above = allocBlock(len - skip) orelse @panic("a heap block below its frozen region");
+        if (@intFromPtr(above) < skip) @panic("a heap block below its frozen region");
+        @memcpy(above[0 .. heap.top - skip], fresh[0 .. heap.top - skip]);
+        freeBlock(fresh[0 .. len - skip]);
+        break :blk above;
+    } else if (pages.rawResize(old, .@"16", len - skip, @returnAddress()))
+        old.ptr
+    else blk: {
+        const fresh = allocBlock(len - skip) orelse return false;
+        if (@intFromPtr(fresh) < skip) {
+            freeBlock(fresh[0 .. len - skip]);
+            return false;
+        }
+        @memcpy(fresh[0 .. heap.top - skip], old[0 .. heap.top - skip]);
+        freeBlock(old);
+        break :blk fresh;
+    };
+    heap.bytes = shift(moved, skip)[0..len];
+    heap.growth.size = len;
+    heap.limit = len - js.heap.reserve;
+    // The mark words cover the grown heap. They hold nothing between two collections.
+    const vm: *Vm = @alignCast(@fieldParentPtr("heap", heap));
+    if (vm.marks.len < growableMarkWords(len)) {
+        if (allocMarks(len)) |marks| {
+            freeBlock(std.mem.sliceAsBytes(vm.marks));
+            vm.marks = marks;
+        }
+    }
+    return true;
+}
+
+/// Collects for a retry loop. A collection that grew the heap spends no attempt, and growth
+/// stops at the heap's ceiling, so the loop stays bounded.
+fn collectFor(engine: *Vm, attempt: *u32) void {
+    assert(attempt.* < 2);
+    js.gc.collect(engine);
+    if (engine.heap.grew and attempt.* > 0) attempt.* -= 1;
+}
+
+/// A 16-byte aligned block of `len` bytes from the host or the page allocator.
+fn allocBlock(len: usize) ?[*]align(16) u8 {
+    assert(len != 0);
+    if (host_blocks) return zembed_block_alloc(len);
+    const raw = pages.rawAlloc(len, .@"16", @returnAddress()) orelse return null;
+    return @alignCast(raw);
+}
+
+/// The top and frozen boundary of the realm a cell under `limits` restores, read from the image
+/// before any heap holds it.
+fn imageShape(limits: Limits) struct { top: u32, frozen: u32 } {
+    const bytes = Cell.imageOf(limits);
+    if (js.storedHeap(bytes)) |stored| {
+        assert(stored.len >= 16);
+        return .{ .top = @intCast(stored.len), .frozen = std.mem.readInt(u32, stored[0..4], .little) };
+    }
+    // A compressed realm starts its payload with its top and frozen boundary (`js.realm.decode`).
+    const payload = bytes[js.image_header..];
+    assert(payload.len >= 8);
+    return .{
+        .top = std.mem.readInt(u32, payload[0..4], .little),
+        .frozen = std.mem.readInt(u32, payload[4..8], .little),
+    };
+}
+
 // One private image for a repeated module. Only the trusted prelude and compiler have
 // run at this point. Never retain a user instruction's effects or a pending promise.
 const Prepared = struct {
@@ -496,14 +712,14 @@ const Prepared = struct {
         const perf = js.vm.props(vm, vm.realm.performance);
         const origin = for (perf) |*p| {
             if (p.value == Value.number(vm.time_origin) and vm.heap.strIs(p.key, "timeOrigin"))
-                break @intFromPtr(&p.value) - @intFromPtr(cell.memory.ptr);
+                break @intFromPtr(&p.value) - @intFromPtr(cell.vm.heap.bytes.ptr);
         } else return null;
         var offsets: [16]u32 = undefined;
         var count: u32 = 0;
         var at = vm.heap.frozen;
         while (at < vm.pinned) : (at += 1024) {
             const end = @min(at + 1024, vm.pinned);
-            if (std.mem.eql(u8, cell.memory[at..end], cell.all.template[at..end])) continue;
+            if (std.mem.eql(u8, vm.heap.bytes[at..end], cell.all.template[at..end])) continue;
             if (count == offsets.len) return null;
             offsets[count] = at;
             count += 1;
@@ -511,10 +727,10 @@ const Prepared = struct {
         const len = count * 1024 + (top - vm.pinned);
         const bytes = cell.gpa.alloc(u8, len) catch return null;
         for (offsets[0..count], 0..) |off, i| {
-            const src = cell.memory[off..@min(off + 1024, vm.pinned)];
+            const src = vm.heap.bytes[off..@min(off + 1024, vm.pinned)];
             @memcpy(bytes[i * 1024 ..][0..src.len], src);
         }
-        @memcpy(bytes[count * 1024 .. len], cell.memory[vm.pinned..top]);
+        @memcpy(bytes[count * 1024 .. len], vm.heap.bytes[vm.pinned..top]);
         return .{ .bytes = bytes, .closure = closure, .host = vm.extra_roots[1], .modules = vm.realm.modules, .slot = vm.extra_roots[3], .fuel = cell.fuel - vm.fuel, .origin = @intCast(origin), .top = top, .pages = offsets, .count = count };
     }
 
@@ -522,16 +738,16 @@ const Prepared = struct {
         const vm = cell.vm;
         assert(vm.collections == 0);
         assert(vm.fp == 0);
-        @memcpy(cell.memory[vm.pinned..image.top], image.bytes[image.count * 1024 ..]);
+        @memcpy(vm.heap.bytes[vm.pinned..image.top], image.bytes[image.count * 1024 ..]);
         vm.heap.top = image.top;
         for (image.pages[0..image.count], 0..) |off, i| {
-            const dst = cell.memory[off..@min(off + 1024, vm.pinned)];
+            const dst = vm.heap.bytes[off..@min(off + 1024, vm.pinned)];
             vm.heap.mark(off, @intCast(dst.len));
             @memcpy(dst, image.bytes[i * 1024 ..][0..dst.len]);
         }
         // The fresh clock and random seed belong to this run, never to the image.
         vm.heap.mark(image.origin, @sizeOf(Value));
-        const origin: *Value = @ptrCast(@alignCast(cell.memory.ptr + image.origin));
+        const origin: *Value = @ptrCast(@alignCast(vm.heap.bytes.ptr + image.origin));
         origin.* = Value.number(vm.time_origin);
         vm.extra_roots[1] = image.host;
         vm.realm.modules = image.modules;
@@ -546,7 +762,6 @@ pub const Sources = js.vm.Sources;
 pub const Cell = struct {
     vm: *Vm,
     gpa: std.mem.Allocator,
-    memory: []align(16) u8,
     buffers: []u8,
     report_bytes: std.ArrayList(u8) = .empty,
     // Borrowed from the stopped VM until the next entry. The wire report still sets the byte limit.
@@ -654,7 +869,7 @@ pub const Cell = struct {
     pub fn share(cell: *Cell) Error!*Tree {
         if (cell.tree) |tree| return tree;
         if (cell.run.phase != .waiting) return error.UnknownCall;
-        const tree = try Tree.create(cell.memory.len, cell.left(), cell.limits.image);
+        const tree = try Tree.create(cell.ceiling(), cell.left(), cell.limits.image);
         cell.tree = tree;
         cell.held = tree.resize(0, cell.used());
         return tree;
@@ -665,7 +880,7 @@ pub const Cell = struct {
     fn used(cell: *const Cell) u64 {
         const heap = &cell.vm.heap;
         assert(heap.frozen <= heap.top);
-        assert(heap.top <= cell.memory.len);
+        assert(heap.top <= heap.growth.size);
         return heap.top - heap.frozen +| js.heap.reserve;
     }
 
@@ -674,7 +889,7 @@ pub const Cell = struct {
     pub fn rejoin(cell: *Cell, parent: *Tree, memory: u64, fuel: u64) (Error || ThawError)!void {
         assert(cell.tree == null);
         assert(cell.run.phase == .waiting);
-        if (parent.depth >= 16 or memory < cell.memory.len) return error.InvalidSnapshot;
+        if (parent.depth >= 16 or memory < cell.ceiling()) return error.InvalidSnapshot;
         const tree = try Tree.create(memory, fuel, parent.image);
         parent.retain();
         tree.parent = parent;
@@ -741,13 +956,15 @@ pub const Cell = struct {
         tree.acquireSlice();
         const heap = &cell.vm.heap;
         tree.lock();
-        cell.held = tree.resize(cell.held, cell.memory.len - heap.frozen);
+        cell.held = tree.resize(cell.held, cell.ceiling() - heap.frozen);
         const fuel = tree.fuel;
         tree.fuel = 0;
         tree.unlock();
-        const end = heap.frozen + cell.held;
-        heap.bytes = cell.memory[0..@intCast(end)];
-        heap.limit = @intCast(end - js.heap.reserve);
+        // A growable heap shorter than the loan grows up to it, and no further.
+        const end: u32 = @intCast(heap.frozen + cell.held);
+        heap.bytes = cell.heapMemory()[0..@min(end, heap.growth.size)];
+        heap.limit = @intCast(heap.bytes.len - js.heap.reserve);
+        heap.growth.ceiling = end;
         assert(heap.top <= heap.limit);
         cell.vm.fuel = fuel;
         cell.vm.fuel_overdraft = 0;
@@ -758,8 +975,9 @@ pub const Cell = struct {
         const tree = cell.tree orelse return;
         const heap = &cell.vm.heap;
         assert(heap.top <= heap.bytes.len);
-        heap.bytes = cell.memory;
-        heap.limit = @intCast(cell.memory.len - js.heap.reserve);
+        heap.bytes = cell.heapMemory();
+        heap.limit = @intCast(heap.bytes.len - js.heap.reserve);
+        heap.growth.ceiling = @intCast(cell.ceiling());
         tree.lock();
         cell.held = tree.resize(cell.held, cell.used());
         tree.fuel += @min(lent, cell.left());
@@ -774,14 +992,14 @@ pub const Cell = struct {
 
     /// Borrow the first `memoryRequired` bytes until close. Never remap caller pages.
     pub fn initInPlace(limits: Limits, block: []align(16) u8) Error!Cell {
-        var cell = try create(limits, block);
+        var cell = try create(limits, block, false);
         errdefer cell.close();
         try cell.begin();
         return cell;
     }
 
     pub fn open(limits: Limits) Error!Cell {
-        var cell = try create(limits, null);
+        var cell = try create(limits, null, false);
         errdefer cell.close();
         try cell.begin();
         return cell;
@@ -792,7 +1010,7 @@ pub const Cell = struct {
     pub fn openIsolated(memory: u64, fuel: u64, image: []const u8) Error!Cell {
         assert(memory >= 1 << 20);
         assert(fuel > 0);
-        var cell = try create(.{ .memory_bytes = memory, .slice = 10_000, .seed = 1, .image = image }, null);
+        var cell = try create(.{ .memory_bytes = memory, .slice = 10_000, .seed = 1, .image = image }, null, false);
         cell.vm.compile_gpa = scratch;
         cell.vm.image_script = image_script;
         cell.vm.random_state = drawSeed();
@@ -806,31 +1024,22 @@ pub const Cell = struct {
     }
 
     /// A cell whose heap holds the realm image as `js.restore` leaves it, before `begin`
-    /// changes it, as `thaw` needs it.
-    fn create(limits: Limits, supplied: ?[]align(16) u8) Error!Cell {
-        const gpa = pages;
+    /// changes it, as `thaw` needs it. A cell that builds an image writes the frozen region,
+    /// so it asks for a `whole` heap.
+    fn create(limits: Limits, supplied: ?[]align(16) u8, whole: bool) Error!Cell {
         const layout = try Layout.plan(limits);
-        const size = layout.heap;
-        const raw = if (supplied) |block| blk: {
-            if (block.len < layout.end) return error.OutOfMemory;
-            break :blk block.ptr;
-        } else if (host_blocks)
-            zembed_block_alloc(layout.end) orelse return error.OutOfMemory
-        else
-            gpa.rawAlloc(layout.end, .@"16", @returnAddress()) orelse return error.OutOfMemory;
-        errdefer if (supplied == null) freeBlock(raw[0..layout.end]);
-        const memory: []align(16) u8 = @alignCast(raw[0..size]);
-        const engine: *Vm = @ptrCast(@alignCast(raw + layout.vm));
-        const marks_len = layout.marks;
-        const buffers = raw[layout.buffers..layout.end];
+        const blocks = try Blocks.reserve(limits, layout, supplied, whole);
+        errdefer blocks.release();
+        const memory = blocks.memory;
+        const engine = blocks.vm;
+        const buffers = blocks.buffers;
         const custom = limits.image.len != 0;
         const mapped = if (supplied == null and !custom) try mapRealm(memory) else null;
         var cell: Cell = .{
-            .owned = if (supplied == null) raw[0..layout.end] else null,
+            .owned = blocks.owned,
             .mapped = mapped != null,
             .vm = engine,
-            .gpa = gpa,
-            .memory = memory,
+            .gpa = pages,
             .buffers = buffers,
             .fuel = budget(limits.max_checks),
             .run = .{ .slice = limits.slice },
@@ -843,12 +1052,16 @@ pub const Cell = struct {
         at += frame_count * @sizeOf(js.vm.Frame);
         const handlers: []js.vm.Handler = @alignCast(std.mem.bytesAsSlice(js.vm.Handler, buffers[at..][0 .. handler_count * @sizeOf(js.vm.Handler)]));
         at += handler_count * @sizeOf(js.vm.Handler);
-        const marks: []u32 = @alignCast(std.mem.bytesAsSlice(u32, buffers[at..][0 .. marks_len * 4]));
-        at += marks_len * 4;
-        assert(marks.len * 32 * 16 >= size);
+        const marks: []u32 = blocks.marks orelse carved: {
+            const words: []u32 = @alignCast(std.mem.bytesAsSlice(u32, buffers[at..][0 .. layout.marks * 4]));
+            at += layout.marks * 4;
+            break :carved words;
+        };
+        assert(marks.len >= growableMarkWords(memory.len));
         const regexp = buffers[at..][0..regexp_bytes];
         cell.all = .{
             .memory = memory,
+            .growth = blocks.growth,
             .stack = stack,
             .frames = frames,
             .handlers = handlers,
@@ -861,6 +1074,7 @@ pub const Cell = struct {
         };
         js.restore(engine, cell.all, imageOf(limits), mapped orelse cell.all.template) catch return error.OutOfMemory;
         assert(engine.pinned == engine.heap.top);
+        assert(engine.heap.growth.size == memory.len);
         if (supplied != null) return cell;
         startPopulating(engine);
         return cell;
@@ -906,32 +1120,59 @@ pub const Cell = struct {
         if (!is_wasm and cell.owned != null) {
             const page = std.heap.pageSize();
             const warm: u32 = if (cell.prepared != null) 256 << 10 else 64 << 10;
-            const keep = @min(cell.memory.len, std.mem.alignForward(usize, copied.len + warm, page));
+            const memory = cell.heapMemory();
+            const keep = @min(memory.len, std.mem.alignForward(usize, copied.len + warm, page));
             // Small calls reuse the first page of each frame and register buffer.
             // A deep call or collection can touch the rest. Return those pages in bulk.
             if (engine.heap.top > keep or engine.collections != 0) {
-                release(cell.memory[keep..]);
+                release(memory[keep..]);
                 release(cell.buffers);
             }
         }
         // A cell that ran without a collection changed only the realm pages it wrote. A file
         // mapping preserves untouched pages. Otherwise restore copies the whole mutable region.
-        const decoded = if (cell.restoreWritten()) cell.memory[0..copied.len] else if (!is_wasm and cell.mapped) mapped: {
+        const memory = cell.heapMemory();
+        const decoded = if (cell.restoreWritten()) memory[0..copied.len] else if (!is_wasm and cell.mapped) mapped: {
             var at: usize = engine.heap.frozen;
             while (at < copied.len) {
                 const end = @min(std.mem.alignForward(usize, at + 1, 4096), copied.len);
-                if (changed(cell.memory[at..end], copied[at..end]))
-                    @memcpy(cell.memory[at..end], copied[at..end]);
+                if (changed(memory[at..end], copied[at..end]))
+                    @memcpy(memory[at..end], copied[at..end]);
                 at = end;
             }
-            break :mapped cell.memory[0..copied.len];
+            break :mapped memory[0..copied.len];
         } else copied;
-        js.restore(engine, cell.all, imageOf(cell.limits), decoded) catch return error.OutOfMemory;
+        js.restore(engine, cell.buffersNow(), imageOf(cell.limits), decoded) catch return error.OutOfMemory;
         assert(engine.heap.top == copied.len);
-        if (verify_recycle) assert(std.mem.eql(u8, cell.memory[engine.heap.frozen..copied.len], copied[engine.heap.frozen..]));
+        if (verify_recycle) assert(std.mem.eql(u8, memory[engine.heap.frozen..copied.len], copied[engine.heap.frozen..]));
         engine.heap.track(@intCast(copied.len));
         if (cell.owned != null) startPopulating(engine);
         try cell.begin();
+    }
+
+    /// The heap's bytes, which grow in wasm. A collection can move them, so a caller holds
+    /// the slice only until the engine next runs.
+    fn heapMemory(cell: *const Cell) []align(16) u8 {
+        const heap = &cell.vm.heap;
+        assert(heap.growth.size >= heap.bytes.len);
+        return heap.bytes.ptr[0..heap.growth.size];
+    }
+
+    /// The heap's ceiling, which a tree charges for the cell's heap and a checkpoint records.
+    pub fn ceiling(cell: *const Cell) u64 {
+        const size = @max(cell.limits.memory_bytes, 1 << 20);
+        assert(size >= cell.vm.heap.growth.size);
+        return size;
+    }
+
+    /// The buffers a restore rebuilds the engine in, over the heap as it stands.
+    fn buffersNow(cell: *const Cell) js.Buffers {
+        var all = cell.all;
+        all.memory = cell.heapMemory();
+        all.growth = cell.vm.heap.growth;
+        all.marks = cell.vm.marks;
+        assert(all.growth.size == all.memory.len);
+        return all;
     }
 
     /// Copies back the realm pages the finished cell wrote, and returns whether that restored
@@ -948,7 +1189,7 @@ pub const Cell = struct {
                 const at = heap.frozen + (page << js.heap.write_shift);
                 const end = @min(at + (1 << js.heap.write_shift), copied.len);
                 assert(at < end);
-                @memcpy(cell.memory[at..end], copied[at..end]);
+                @memcpy(heap.bytes[at..end], copied[at..end]);
             }
         }
         return true;
@@ -1007,6 +1248,11 @@ pub const Cell = struct {
         cell.report_bytes.deinit(cell.gpa);
         if (cell.prepared) |image| image.releaseImage(cell.gpa);
         cell.gpa.free(cell.source);
+        const heap = &cell.vm.heap;
+        if (heap.growth.grow != null) {
+            freeHeap(heap.bytes.ptr, heap.growth);
+            freeBlock(std.mem.sliceAsBytes(cell.vm.marks));
+        }
         if (cell.owned) |block| freeBlock(block);
         cell.* = undefined;
     }
@@ -1542,7 +1788,7 @@ pub const Cell = struct {
 
     fn restore(limits: Limits, bytes: []const u8, session: bool) (Error || ThawError)!Cell {
         if (bytes.len < 10 or (bytes[8] & session_bit != 0) != session) return error.InvalidSnapshot;
-        var cell = try create(limits, null);
+        var cell = try create(limits, null, false);
         errdefer cell.close();
         cell.session = session;
         cell.run = .{
@@ -1552,7 +1798,12 @@ pub const Cell = struct {
         };
         const own = cell.vm.sources;
         const backing = if (comptime linux_host) populate else null;
-        js.snapshot.readPopulated(cell.vm, cell.all, bytes[10..], backing) catch |err| switch (err) {
+        // A growable heap first grows to the snapshot's top, which the reader checks again.
+        if (bytes.len >= 22) {
+            const top = std.mem.readInt(u32, bytes[18..22], .little);
+            if (!cell.vm.heap.expand(top)) return error.OutOfMemory;
+        }
+        js.snapshot.readPopulated(cell.vm, cell.buffersNow(), bytes[10..], backing) catch |err| switch (err) {
             error.BadSnapshot => return error.InvalidSnapshot,
             else => |other| return other,
         };
@@ -1684,12 +1935,12 @@ pub const Cell = struct {
                 if (js.json.integerRecord(engine, json) catch null) |record| return record;
             }
             const text = engine.heap.utf8(json) catch {
-                js.gc.collect(engine);
+                collectFor(engine, &attempt);
                 continue;
             };
             return js.json.parse(engine, text) catch |err| switch (err) {
                 error.NeedGc => {
-                    js.gc.collect(engine);
+                    collectFor(engine, &attempt);
                     continue;
                 },
                 error.Throw, error.NeedJs => null,
@@ -1704,12 +1955,12 @@ pub const Cell = struct {
         var attempt: u32 = 0;
         while (attempt < 2) : (attempt += 1) {
             const k = engine.key(name) catch {
-                js.gc.collect(engine);
+                collectFor(engine, &attempt);
                 continue;
             };
             const f = js.vm.getProp(engine, engine.extra_roots[1], k) catch |err| switch (err) {
                 error.NeedGc => {
-                    js.gc.collect(engine);
+                    collectFor(engine, &attempt);
                     continue;
                 },
                 error.Throw, error.NeedJs => return null,
@@ -1982,7 +2233,7 @@ pub const Cell = struct {
         var attempt: u32 = 0;
         const text = while (attempt < 2) : (attempt += 1) {
             break errorText(engine, engine.extra_roots[2]) catch {
-                js.gc.collect(engine);
+                collectFor(engine, &attempt);
                 continue;
             };
         } else return cell.fail(.memory);

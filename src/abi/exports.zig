@@ -21,8 +21,14 @@ pub const trust_recycle = true;
 const Io = std.Io;
 const Arena = std.heap.ArenaAllocator;
 const Sandbox = sdk.Sandbox;
-// A single-threaded wasm build has no thread-safe allocator and needs none.
-const gpa = if (builtin.single_threaded or freestanding) std.heap.wasm_allocator else std.heap.smp_allocator;
+// A single-threaded wasm build has no thread-safe allocator and needs none. A host that
+// supplies blocks serves the core's allocations too, so one allocator reuses all freed memory.
+const gpa = if (host_blocks)
+    @import("cell").host_allocator
+else if (builtin.single_threaded or freestanding)
+    std.heap.wasm_allocator
+else
+    std.heap.smp_allocator;
 const freestanding = builtin.os.tag == .freestanding;
 // A freestanding build has no threads, files or clock of its own, so it runs on `Plain`.
 const Runtime = if (freestanding) Plain else Io.Threaded;

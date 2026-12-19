@@ -1711,6 +1711,24 @@ unsafe extern "C" fn zembed_block_free(block: *mut u8, len: usize) {
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+// SAFETY: The core declares this unique symbol with the same scalar ABI.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn zembed_block_realloc(block: *mut u8, len: usize, new_len: usize) -> *mut u8 {
+    if new_len == 0 || std::alloc::Layout::from_size_align(new_len, 16).is_err() {
+        return ptr::null_mut();
+    }
+    // SAFETY: The core passes a live block from `zembed_block_alloc` or this function with its
+    // length, and the alignment is always 16. A null result leaves the block live.
+    unsafe {
+        std::alloc::realloc(
+            block,
+            std::alloc::Layout::from_size_align_unchecked(len, 16),
+            new_len,
+        )
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 fn wasm_bytes(out: &mut [u8]) -> bool {
     let Some(host) = HOST.get() else {
         return false;

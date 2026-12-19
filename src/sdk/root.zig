@@ -2641,7 +2641,7 @@ pub const Cell = struct {
             .binding = binding,
             .workspace = workspace,
             .run = if (node.parent == null) cell.run_id else "",
-            .memory = if (cell.raw) |raw| @intCast(raw.memory.len) else 0,
+            .memory = if (cell.raw) |raw| @intCast(raw.ceiling()) else 0,
             .timers = cell.timers,
             .settled = cell.settled,
             .calls = meter.calls,
