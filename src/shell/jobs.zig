@@ -707,12 +707,20 @@ fn readable(k: *Kernel, self: *Proc, pipe: *Pipe) bool {
     if (self.forced) return true;
     if (self.line and std.mem.indexOfScalar(u8, rest, '\n') != null) return true;
     if (self.some and rest.len > 0) return true;
-    for (k.procs.items) |p| {
-        if (p == self or p.state == .done) continue;
-        if (p.sh.writesTo(&pipe.out)) return false;
-    }
+    if (written(k, self, pipe)) return false;
     if (pipe.path.len == 0) return true;
     return rest.len > 0 or pipe.opens > pipe.seen;
+}
+
+/// Whether a process other than `self` that has not ended writes `pipe`.
+fn written(k: *Kernel, self: *Proc, pipe: *Pipe) bool {
+    assert(k.procs.items.len > 0);
+    assert(pipe.in.shared);
+    for (k.procs.items) |p| {
+        if (p == self or p.state == .done) continue;
+        if (p.sh.writesTo(&pipe.out)) return true;
+    }
+    return false;
 }
 
 /// The commands that read standard input, which wait for a pipe's writers.
@@ -749,8 +757,8 @@ pub fn readBlocks(sh: *Shell, cmd: *const syntax.Command, argv: ?[]const Bytes) 
     if (stage and !stageReads(sh, name)) return false;
     if (!stage and !readers.has(name)) return false;
     if (namesFile(sh, name, argv)) return false;
-    // `cat` without options reads a pipeline's pipe as it fills (`readWaits`).
-    if (stage and eql(name, "cat") and plainArgs(argv orelse &first)) return false;
+    // These read a pipeline's pipe as it fills (`readWaits`), or wait for its end themselves.
+    if (stage and streamers.has(name)) return false;
     self.line = eql(name, "read") and (!stage or lineRead(argv orelse &first));
     self.some = false;
     if (readable(k, self, pipe)) {
@@ -762,31 +770,50 @@ pub fn readBlocks(sh: *Shell, cmd: *const syntax.Command, argv: ?[]const Bytes) 
     return true;
 }
 
-/// Whether every operand of `argv` is a path, so `cat` shows no line numbers or ends.
-fn plainArgs(argv: []const Bytes) bool {
-    assert(argv.len > 0);
-    for (argv[1..]) |arg| if (arg.len > 1 and arg[0] == '-') return false;
-    return true;
-}
+/// The tools that read a pipeline's pipe within their run: each parks on it with
+/// `readWaits`, for more bytes or until its writers end.
+const streamers = name_map.Map(void, .{
+    .{"cat"}, .{"wc"}, .{"head"}, .{"grep"}, .{"egrep"}, .{"fgrep"},
+});
 
-/// Parks `sh` within a command while its standard input is a pipeline's pipe that holds no
-/// unread byte and a process still writes, as a read of an empty pipe blocks. Returns
-/// whether it parked. A command that did not park takes what the pipe holds, which is
-/// nothing only once its writers ended.
-pub fn readWaits(sh: *Shell) bool {
+/// How a command within its run waits on a pipeline's pipe: for a byte, a whole line, or
+/// the writers' end.
+pub const Wait = enum { some, line, end };
+
+/// Parks `sh` within a command while its standard input is a pipeline's pipe that a process
+/// still writes and that holds no byte, no newline or anything at all past what the
+/// command read, as `wait` asks. Returns whether it parked. A command that did not park
+/// takes what the pipe holds, and the pipe ended when that holds less than `wait` asks.
+pub fn readWaits(sh: *Shell, until: Wait) bool {
     const k = sh.kernel orelse return false;
     const self = sh.proc.?;
     assert(self.state == .run);
     const in = sh.input() orelse return false;
     if (!in.shared or !pipeOf(in).out.pipe) return false;
-    self.line = false;
-    self.some = true;
+    self.line = until == .line;
+    self.some = until == .some;
     if (readable(k, self, pipeOf(in))) {
         self.forced = false;
         return false;
     }
     self.state = .{ .read = pipeOf(in) };
     return true;
+}
+
+/// Whether `paths` names standard input as `-`.
+pub fn namesStdin(paths: []const Bytes) bool {
+    assert(paths.len <= std.math.maxInt(u32));
+    for (paths) |path| if (std.mem.eql(u8, path, "-")) return true;
+    return false;
+}
+
+/// Whether standard input holds all it will: no pipeline's pipe, or one whose writers ended.
+pub fn inputEnded(sh: *Shell) bool {
+    const k = sh.kernel orelse return true;
+    const in = sh.input() orelse return true;
+    if (!in.shared or !pipeOf(in).out.pipe) return true;
+    assert(k.procs.items.len > 0);
+    return !written(k, sh.proc.?, pipeOf(in));
 }
 
 /// Points the read end `in` of a pipe at the bytes its writers hold, which a write since

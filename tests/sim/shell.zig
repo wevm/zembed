@@ -25,9 +25,9 @@
 //!   writes the fault's `strerror` text on standard error, as bash reports a failed call.
 //! - **Bounded.** The run with a drawn memory prints what bash prints, or ends at its memory
 //!   bound with status 2, `out of memory` and `limited` set. It never prints a shorter count.
-//!   A loop or `seq` whose reader takes each line as it comes, directly or through `cat`,
-//!   parks on the full pipe, so its count always prints, even when the script after it meets
-//!   the bound.
+//!   A loop or `seq` whose reader takes each line as it comes (a `read` loop, `wc`, `grep`
+//!   or `head`, directly or through `cat`) parks on the full pipe, so its count always
+//!   prints, even when the script after it meets the bound.
 //! - **No leaks.** Every run frees all it allocated (`std.heap.SafeAllocator`), leaves no
 //!   job running (`jobs -rp`), and leaves a volume whose every listed entry answers `lstat`.
 //!
@@ -232,7 +232,16 @@ fn bounded(a: std.mem.Allocator, seed: u64, case: Case, totals: *Totals) !void {
         try a.print("seq {d}", .{lines});
     // `tac` reads all it receives before it writes, so SIGPIPE ends it with a wrong prefix.
     const counter = "{ while read -r x; do n=$((n+1)); done; echo $n; }";
-    const readers = [_]Bytes{ "wc -l", "cat | wc -l", "tac | head -1", counter, "cat | " ++ counter };
+    const readers = [_]Bytes{
+        "wc -l",
+        "cat | wc -l",
+        "tac | head -1",
+        counter,
+        "cat | " ++ counter,
+        "grep -c .",
+        "head -n 999999999 | grep -c ''",
+        "cat | head -c 999999999 | wc -l",
+    };
     const reader = readers[r.uintLessThan(u32, readers.len)];
     const script = try a.print("{s} | {s}\n{s}", .{ writer, reader, case.script });
     const zeros = try a.alloc(u8, 1023);
@@ -244,8 +253,8 @@ fn bounded(a: std.mem.Allocator, seed: u64, case: Case, totals: *Totals) !void {
     else
         try a.print("{d}\n{s}", .{ lines, case.expected });
     // A reader that takes each line as it comes drains the pipe, so the writer never fills
-    // it, and `cat` passes on what it reads without waiting for the end.
-    const streams = reader.ptr == counter.ptr or reader.ptr == readers[4].ptr;
+    // it, and `cat` and `head` pass on what they read without waiting for the end.
+    const streams = !tac;
     // A utility reserves 4 MiB of scratch, so 8 MiB is the least that runs one.
     const small = (8 + r.uintLessThan(u32, 17)) << 20;
     chaos = .{ .random = .init(seed ^ 0x5ca1e) };

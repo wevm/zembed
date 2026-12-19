@@ -1102,8 +1102,11 @@ fn shell_bounds(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> 
         "echo \"$STAGE:${TOKEN-unset}\"; (pwd); ",
         "ln -s /work/etc/hosts link; echo pwn > link; cat link",
     )))?;
-    let at = block(view.sh.exec("yes | head -c 2097152 > at; cat at | wc -c"))?;
-    let over = match block(view.sh.exec("echo >> at; cat at | wc -c")) {
+    let at = block(
+        view.sh
+            .exec("yes | head -c 2097152 > at; cat at | tail -c 4194304 | wc -c"),
+    )?;
+    let over = match block(view.sh.exec("echo >> at; cat at | tail -c 4194304 | wc -c")) {
         Ok(_) => "ran",
         Err(sandbox::HostError::Limit) => "limit",
         Err(error) => return Err(error.into()),

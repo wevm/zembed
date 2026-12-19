@@ -470,10 +470,10 @@ func shellBounds() async throws {
       memoryBytes: 16 << 20))
   let env = try await view.sh.exec(
     #"echo "$STAGE:${TOKEN-unset}"; (pwd); ln -s /work/etc/hosts link; echo pwn > link; cat link"#)
-  let at = try await view.sh.exec("yes | head -c 2097152 > at; cat at | wc -c")
+  let at = try await view.sh.exec("yes | head -c 2097152 > at; cat at | tail -c 4194304 | wc -c")
   var over = "ran"
   do {
-    _ = try await view.sh.exec("echo >> at; cat at | wc -c")
+    _ = try await view.sh.exec("echo >> at; cat at | tail -c 4194304 | wc -c")
   } catch HostError.limit {
     over = "limit"
   }

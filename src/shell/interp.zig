@@ -562,6 +562,8 @@ pub const Resume = struct {
     offset: u128 = 0,
     /// The status of the operands before.
     status: u8 = 0,
+    /// Counts the tool carries from one call to the next, such as `wc`'s totals.
+    values: [6]u64 = @splat(0),
     mark: u32 = 0,
 };
 
@@ -3885,18 +3887,65 @@ pub const Shell = struct {
         return true;
     }
 
-    /// Whether the simple command `cmd` names a tool that parks on a full pipe mid-stream:
-    /// `cat`, `seq` or `yes`, by a literal name that no function takes.
+    /// Whether the simple command `cmd` names a tool that parks on a full or empty pipe
+    /// mid-stream, by a literal name that no function takes. `head`, `wc` and `grep` park
+    /// only on standard input, so they qualify when their words name no file.
     fn parksMidStream(sh: *Shell, cmd: *const Command) bool {
         assert(cmd.kind == .simple);
         const words = cmd.kind.simple;
-        for (words) |w| {
+        const writers = [_]Bytes{ "cat", "seq", "yes" };
+        for (words, 0..) |w, at| {
             if (assignEq(w.raw) != null) continue;
-            const named = std.mem.eql(u8, w.raw, "cat") or std.mem.eql(u8, w.raw, "seq") or
-                std.mem.eql(u8, w.raw, "yes");
-            return named and !sh.env.functions.contains(w.raw);
+            if (sh.env.functions.contains(w.raw)) return false;
+            for (writers) |name| if (std.mem.eql(u8, w.raw, name)) return true;
+            const greps = std.mem.eql(u8, w.raw, "grep") or std.mem.eql(u8, w.raw, "egrep") or
+                std.mem.eql(u8, w.raw, "fgrep");
+            const valued: Bytes = if (greps) "efmABCdD" else if (std.mem.eql(u8, w.raw, "head"))
+                "nc"
+            else if (std.mem.eql(u8, w.raw, "wc")) "" else return false;
+            return readsInputAlone(words[at + 1 ..], valued, greps);
         }
         return false;
+    }
+
+    /// Whether the operands in `words` name no file, as their literal text shows: `-` or
+    /// none, and for `grep` one pattern unless `-e` or `-f` gives it. The letters in
+    /// `valued` take the next word as their value. A recursive `grep` reads files.
+    fn readsInputAlone(words: []const syntax.Word, valued: Bytes, greps: bool) bool {
+        assert(valued.len <= 8);
+        var operands: u32 = 0;
+        var pattern = !greps;
+        var skip = false;
+        var done = false;
+        for (words) |w| {
+            const raw = w.raw;
+            if (skip) {
+                skip = false;
+                continue;
+            }
+            if (done or raw.len < 2 or raw[0] != '-') {
+                operands += @intFromBool(!std.mem.eql(u8, raw, "-"));
+                continue;
+            }
+            if (std.mem.eql(u8, raw, "--")) {
+                done = true;
+                continue;
+            }
+            // A long option without `=` may take the next word, and `--files0-from` names a file.
+            if (raw[1] == '-') {
+                if (std.mem.findScalar(u8, raw, '=') == null) return false;
+                if (std.mem.startsWith(u8, raw, "--files0")) return false;
+                continue;
+            }
+            for (raw[1..], 1..) |c, i| {
+                if (greps and (c == 'r' or c == 'R')) return false;
+                if (std.mem.findScalar(u8, valued, c) == null) continue;
+                pattern = pattern or c == 'e' or c == 'f';
+                skip = i + 1 == raw.len;
+                break;
+            }
+        }
+        return operands <= @intFromBool(!pattern);
     }
 
     /// Reaps the pipeline's stages that run as processes, in order, and sets their statuses.
@@ -4025,7 +4074,7 @@ pub const Shell = struct {
                 defer sh.resuming = null;
                 errdefer sh.parking = null;
                 const status = try r.tool(sh, r.argv);
-                if (sh.park(index)) return;
+                if (sh.park(index, r.mark)) return;
                 return sh.finish(try sh.checkToolWrite(r.argv[0], status));
             },
             else => return sh.resume_(index),
@@ -4033,13 +4082,16 @@ pub const Shell = struct {
     }
 
     /// Whether the tool of the exec frame at `index` parked on a pipe, which leaves the frame
-    /// to call it again in phase 5 with its progress and its scratch kept.
-    fn park(sh: *Shell, index: u32) bool {
+    /// to call it again in phase 5 with its progress. Each call starts from the scratch
+    /// `mark` the first call started from, so a tool that parks many times keeps no more
+    /// scratch than one call takes. A parked record holds no slice the call allocated.
+    fn park(sh: *Shell, index: u32, mark: u32) bool {
         assert(index < sh.frames.items.len);
+        assert(mark <= sh.temp.end_index);
         var r = sh.parking orelse return false;
         assert(sh.proc.?.state != .run);
         sh.parking = null;
-        r.mark = @intCast(sh.temp.end_index);
+        r.mark = mark;
         const x = sh.execAt(index);
         x.parked = r;
         x.phase = 5;
@@ -5812,8 +5864,9 @@ pub const Shell = struct {
             if (builtins.findRunner(name)) |r| return sh.runner(index, r, argv);
             if (builtins.findTool(name)) |tool| {
                 assert(sh.parking == null);
+                const mark: u32 = @intCast(sh.temp.end_index);
                 const status = try tool(sh, argv);
-                if (sh.park(index)) return;
+                if (sh.park(index, mark)) return;
                 return sh.finish(try sh.checkToolWrite(name, status));
             }
             if (utils.stream(name)) return sh.utility(index, argv);

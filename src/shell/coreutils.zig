@@ -514,6 +514,11 @@ pub fn cat(sh: *Shell, argv: []const Bytes) Error!u8 {
     var state: CatState = .{};
     var status = from.status;
     var offset: u32 = @intCast(from.offset);
+    // With flags, `cat` shows standard input once its writers end.
+    if (!plain and jobs.namesStdin(paths.items) and jobs.readWaits(sh, .end)) {
+        sh.parking = .{ .tool = cat, .argv = argv };
+        return 0;
+    }
     for (paths.items[from.item..], from.item..) |path, item| {
         defer offset = 0;
         const parked = if (!plain) false else if (std.mem.eql(u8, path, "-"))
@@ -587,7 +592,7 @@ fn catInput(sh: *Shell) Error!bool {
             if (sh.signal == 13) return false;
             if (jobs.writeBlocks(sh)) return true;
         }
-        if (jobs.readWaits(sh)) return true;
+        if (jobs.readWaits(sh, .some)) return true;
         // An input that holds nothing once it need not wait has ended.
         const in = sh.input() orelse return false;
         if (in.pos >= in.data.len) return false;

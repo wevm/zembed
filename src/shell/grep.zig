@@ -14,6 +14,7 @@ const regex = @import("regex.zig");
 const glob = @import("glob.zig");
 const scan = @import("scan.zig");
 const meta = @import("meta.zig");
+const jobs = @import("jobs.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Shell = interp.Shell;
@@ -604,6 +605,8 @@ const Run = struct {
     /// Whether an earlier input printed a line, so the next group needs a separator.
     printed: bool = false,
     colors: ?Colors = null,
+    /// The lines of earlier chunks of a streamed input, which line numbers count from.
+    line_base: u64 = 0,
 };
 
 /// Starts an SGR code, as GNU grep's pr_sgr_start does: nothing for an empty code.
@@ -678,7 +681,7 @@ fn prefix(r: *Run, name: ?Bytes, n: u32, offset: u32, sep: u8) Error!void {
         if (r.o.null_names) try r.out.append(a, 0) else try paint(r, se, &.{sep});
     }
     if (r.o.number) {
-        try paint(r, colorOf(r, "ln"), try a.print("{d}", .{n}));
+        try paint(r, colorOf(r, "ln"), try a.print("{d}", .{n + r.line_base}));
         try paint(r, se, &.{sep});
     }
     if (r.o.byte_offset) {
@@ -1087,6 +1090,7 @@ pub fn grep(sh: *Shell, argv: []const Bytes) Error!u8 {
         } else if (try wanted(sh, &o, f)) try inputs.append(a, f);
     }
     const many = inputs.items.len > 1 or dirs or o.files.items.len > 1;
+    if (try onPipe(&r, argv, inputs.items, many)) |status| return status;
     var status: u8 = 1;
     var failed = false;
     for (inputs.items) |f| {
@@ -1128,6 +1132,77 @@ pub fn grep(sh: *Shell, argv: []const Bytes) Error!u8 {
     try sh.write(1, r.out.items);
     if (failed and !(o.quiet and status == 0)) return 2;
     return status;
+}
+
+/// Reads standard input on a pipeline's pipe that a process still writes: standard input
+/// alone without context, offsets or NUL lines streams, and other inputs wait for the end.
+/// Returns null once the input ended, for the search of whole inputs.
+fn onPipe(r: *Run, argv: []const Bytes, inputs: []const Bytes, many: bool) Error!?u8 {
+    assert(argv.len > 0);
+    const sh = r.sh;
+    const o = r.o;
+    const resumed = sh.unpark(grep);
+    const alone = inputs.len == 1 and std.mem.eql(u8, inputs[0], "-") and !o.recursive;
+    const plain = o.before == 0 and o.after == 0 and !o.byte_offset and !o.null_data;
+    if (alone and plain and (resumed != null or !jobs.inputEnded(sh))) {
+        return try stream(r, argv, o.names orelse many, resumed);
+    }
+    if (!jobs.namesStdin(inputs) or !jobs.readWaits(sh, .end)) return null;
+    sh.parking = .{ .tool = grep, .argv = argv };
+    return 0;
+}
+
+/// Searches standard input line by line as a pipeline's pipe fills, from what a parked call
+/// left: `values[0]` selected lines, `values[1]` lines before, `values[2]` set once a chunk
+/// held a NUL byte, and `values[3]` lines selected since. A partial last line waits in the
+/// pipe for its newline or the end. Once input reads as binary its lines print no more.
+fn stream(r: *Run, argv: []const Bytes, show: bool, resumed: ?interp.Resume) Error!u8 {
+    assert(argv.len > 0);
+    assert(r.o.before == 0);
+    const sh = r.sh;
+    const o = r.o;
+    var v = (resumed orelse interp.Resume{ .tool = grep, .argv = argv }).values;
+    const label = o.label;
+    const name = if (show) label else null;
+    const lines = !(o.count or o.quiet or o.list != 0);
+    for (0..std.math.maxInt(u32)) |_| {
+        const taken = sh.takeInput();
+        const in = sh.input();
+        const ended = in == null or jobs.inputEnded(sh);
+        const cut = if (ended) taken.len else (std.mem.findScalarLast(u8, taken, '\n') orelse
+            std.math.maxInt(usize)) +% 1;
+        sh.giveBack(@intCast(taken.len - cut));
+        const data = taken[0..cut];
+        if (data.len > 0) {
+            var chunk = o.*;
+            if (o.max) |max| chunk.max = max - v[0];
+            r.o = &chunk;
+            defer r.o = o;
+            r.line_base = v[1];
+            const binary = !o.text and std.mem.findScalar(u8, data, 0) != null;
+            if (binary and o.skip_binary) return if (v[0] > 0) 0 else 1;
+            if (binary) v[2] = 1;
+            const count = try search(r, data, name);
+            v[0] += count;
+            if (v[2] != 0) v[3] += count;
+            v[1] += scan.count(data, '\n');
+            if (v[2] != 0 and lines) r.out.clearRetainingCapacity();
+            try sh.write(1, r.out.items);
+            r.out.clearRetainingCapacity();
+        }
+        const done = (o.quiet and v[0] > 0) or (if (o.max) |max| v[0] >= max else false);
+        if (done or ended) break;
+        if (jobs.writeBlocks(sh) or jobs.readWaits(sh, .line)) {
+            sh.parking = .{ .tool = grep, .argv = argv, .values = v };
+            return 0;
+        }
+    }
+    if (v[2] != 0 and lines and v[3] > 0) {
+        write(sh, 2, try sh.alloc().print("grep: {s}: binary file matches\n", .{label}));
+    }
+    try report(r, label, show, v[0]);
+    try sh.write(1, r.out.items);
+    return if (v[0] > 0) 0 else 1;
 }
 
 /// Finishes one input: a binary file's match replaces its lines, then the count or name.

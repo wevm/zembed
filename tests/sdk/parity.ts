@@ -792,8 +792,8 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   const env = await view.sh.exec(
     'echo "$STAGE:${TOKEN-unset}"; (pwd); ln -s /work/etc/hosts link; echo pwn > link; cat link',
   )
-  const at = await view.sh.exec('yes | head -c 2097152 > at; cat at | wc -c')
-  const over = await view.sh.exec('echo >> at; cat at | wc -c').then(
+  const at = await view.sh.exec('yes | head -c 2097152 > at; cat at | tail -c 4194304 | wc -c')
+  const over = await view.sh.exec('echo >> at; cat at | tail -c 4194304 | wc -c').then(
     () => 'ran',
     (error: Sandbox.HostError) => error.code,
   )

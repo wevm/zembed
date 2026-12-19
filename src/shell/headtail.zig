@@ -9,6 +9,7 @@ const interp = @import("interp.zig");
 const scan = @import("scan.zig");
 const builtins = @import("builtins.zig");
 const timeout = @import("timeout.zig");
+const jobs = @import("jobs.zig");
 const Bytes = []const u8;
 const Shell = interp.Shell;
 const Error = interp.Error;
@@ -222,12 +223,59 @@ fn parse(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
     return null;
 }
 
-/// `head [OPTION]... [FILE]...`.
+/// `head [OPTION]... [FILE]...`. The first N lines or bytes of standard input alone, on a
+/// pipeline's pipe that a process still writes, pass on as they arrive. Otherwise standard
+/// input reads once its writers end.
 pub fn head(sh: *Shell, argv: []const Bytes) Error!u8 {
     assert(argv.len > 0);
     assert(sh.frames.items.len <= interp.max_frames);
     var o: Options = .{ .tail = false };
-    return run(sh, &o, argv);
+    const resumed = sh.unpark(head);
+    if (try parse(sh, argv, &o)) |status| return status;
+    const files = o.files.items;
+    const alone = files.len == 0 or (files.len == 1 and std.mem.eql(u8, files[0], "-"));
+    const ahead = !o.other_end and o.count > 0 and !o.verbose;
+    if (alone and ahead and (resumed != null or !jobs.inputEnded(sh))) {
+        return stream(sh, &o, argv, resumed);
+    }
+    if ((files.len == 0 or jobs.namesStdin(files)) and jobs.readWaits(sh, .end)) {
+        sh.parking = .{ .tool = head, .argv = argv };
+        return 0;
+    }
+    return runParsed(sh, &o);
+}
+
+/// Passes on the first lines or bytes of standard input as a pipeline's pipe fills, from
+/// what a parked call left: `values[0]` still to pass and `values[1]` bytes read before.
+fn stream(sh: *Shell, o: *const Options, argv: []const Bytes, resumed: ?interp.Resume) Error!u8 {
+    assert(!o.tail);
+    assert(o.count > 0);
+    var r = resumed orelse interp.Resume{ .tool = head, .argv = argv, .values = .{
+        o.count, 0, 0, 0, 0, 0,
+    } };
+    for (0..std.math.maxInt(u32)) |_| {
+        const need = r.values[0];
+        const data = if (o.bytes) sh.takeSome(need) else sh.takeInput();
+        const end: u32 = if (o.bytes) @intCast(data.len) else forward(data, need, o.end);
+        try sh.write(1, data[0..end]);
+        const passed = if (o.bytes) end else scan.count(data[0..end], o.end);
+        if (passed >= need) {
+            // As GNU head reads a pipe in blocks, the next reader starts at a block's end.
+            const before = r.values[1];
+            const read = @min(before + data.len, std.mem.alignForward(u64, before + end, 8192));
+            if (!o.bytes) sh.giveBack(@intCast(before + data.len - read));
+            return 0;
+        }
+        r.values[0] = need - passed;
+        r.values[1] += data.len;
+        if (jobs.writeBlocks(sh) or jobs.readWaits(sh, .some)) {
+            sh.parking = r;
+            return 0;
+        }
+        const in = sh.input() orelse break;
+        if (in.pos >= in.data.len) break;
+    }
+    return 0;
 }
 
 /// `tail [OPTION]... [FILE]...`.
@@ -242,6 +290,12 @@ fn run(sh: *Shell, o: *Options, argv: []const Bytes) Error!u8 {
     assert(argv.len > 0);
     assert(sh.frames.items.len <= interp.max_frames);
     if (try parse(sh, argv, o)) |status| return status;
+    return runParsed(sh, o);
+}
+
+fn runParsed(sh: *Shell, o: *Options) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(o.end == '\n' or o.end == 0);
     const a = sh.alloc();
     if (o.files.items.len == 0) try o.files.append(a, "-");
     const headers = o.verbose or (o.files.items.len > 1 and !o.quiet);

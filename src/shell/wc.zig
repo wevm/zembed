@@ -7,6 +7,7 @@ const assert = std.debug.assert;
 const interp = @import("interp.zig");
 const builtins = @import("builtins.zig");
 const scan = @import("scan.zig");
+const jobs = @import("jobs.zig");
 const Bytes = []const u8;
 const Shell = interp.Shell;
 const Error = interp.Error;
@@ -97,11 +98,23 @@ fn count(data: Bytes, shown: [5]bool) Counts {
 }
 
 fn countAll(data: Bytes) Counts {
+    var carry: Carry = .{};
+    return countFrom(data, &carry);
+}
+
+/// What a chunk's counts take from the chunk before: whether it ended inside a word, and
+/// its last line's width so far.
+const Carry = struct { inside: bool = false, column: u64 = 0 };
+
+/// The counts of `data` after a chunk that left `carry`, which it then updates.
+fn countFrom(data: Bytes, carry: *Carry) Counts {
     assert(data.len <= max_len);
     assert(letters.len == 5);
     var counts: Counts = @splat(0);
-    var inside = false;
-    var column: u64 = 0;
+    var inside = carry.inside;
+    var column = carry.column;
+    counts[4] = column;
+    defer carry.* = .{ .inside = inside, .column = column };
     for (data) |ch| {
         if (ch == '\n') counts[0] += 1;
         const word = !std.ascii.isWhitespace(ch);
@@ -124,7 +137,9 @@ fn countAll(data: Bytes) Counts {
 /// One input's counts, or null when it could not be read.
 const Input = struct { name: ?Bytes, counts: ?Counts, regular: bool };
 
-/// `wc [OPTION]... [FILE]...`.
+/// `wc [OPTION]... [FILE]...`. Standard input alone on a pipeline's pipe that a process
+/// still writes counts as it arrives, parking on the empty pipe. Otherwise standard input
+/// counts once its writers end.
 pub fn wc(sh: *Shell, argv: []const Bytes) Error!u8 {
     assert(argv.len > 0);
     assert(sh.frames.items.len <= interp.max_frames);
@@ -133,7 +148,15 @@ pub fn wc(sh: *Shell, argv: []const Bytes) Error!u8 {
     const a = sh.alloc();
     var inputs: std.ArrayList(Input) = .empty;
     var status: u8 = 0;
-    if (o.files.items.len == 0) {
+    const resumed = sh.unpark(wc);
+    const reads = o.files.items.len == 0 or jobs.namesStdin(o.files.items);
+    if (o.files.items.len == 0 and (resumed != null or !jobs.inputEnded(sh))) {
+        const counts = stream(sh, argv, o.shown, resumed) orelse return 0;
+        try inputs.append(a, .{ .name = null, .counts = counts, .regular = false });
+    } else if (reads and jobs.readWaits(sh, .end)) {
+        sh.parking = .{ .tool = wc, .argv = argv };
+        return 0;
+    } else if (o.files.items.len == 0) {
         const counts = count(sh.takeInput(), o.shown);
         try inputs.append(a, .{ .name = null, .counts = counts, .regular = false });
     }
@@ -158,6 +181,36 @@ pub fn wc(sh: *Shell, argv: []const Bytes) Error!u8 {
     try write(sh, &o, inputs.items);
     assert(inputs.items.len > 0);
     return status;
+}
+
+/// Counts standard input from the totals a parked call left, chunk by chunk as a pipeline's
+/// pipe fills. Returns null once it parked on the empty pipe.
+fn stream(sh: *Shell, argv: []const Bytes, shown: [5]bool, resumed: ?interp.Resume) ?Counts {
+    assert(argv.len > 0);
+    var r = resumed orelse interp.Resume{ .tool = wc, .argv = argv };
+    var carry: Carry = .{ .inside = r.values[5] & 1 != 0, .column = r.values[5] >> 1 };
+    for (0..std.math.maxInt(u32)) |_| {
+        const data = sh.takeInput();
+        const counts = if (shown[4]) countFrom(data, &carry) else counts: {
+            var c = count(data, shown);
+            // A word that spans two chunks starts once.
+            if (shown[1] and carry.inside and data.len > 0 and !std.ascii.isWhitespace(data[0]))
+                c[1] -= 1;
+            if (data.len > 0) carry.inside = !std.ascii.isWhitespace(data[data.len - 1]);
+            break :counts c;
+        };
+        for (r.values[0..4], counts[0..4]) |*v, c| v.* += c;
+        r.values[4] = @max(r.values[4], counts[4]);
+        r.values[5] = @intFromBool(carry.inside) | carry.column << 1;
+        if (jobs.readWaits(sh, .some)) {
+            sh.parking = r;
+            return null;
+        }
+        // A pipe that need not wait and holds nothing has ended.
+        const in = sh.input() orelse break;
+        if (in.pos >= in.data.len) break;
+    }
+    return r.values[0..5].*;
 }
 
 fn width(o: *const Options, inputs: []const Input) u32 {

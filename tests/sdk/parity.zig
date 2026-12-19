@@ -1017,9 +1017,9 @@ fn shellBounds(init: std.process.Init) !void {
         "echo \"$STAGE:${TOKEN-unset}\"; (pwd); ln -s /work/etc/hosts link; echo pwn > link; cat link",
     );
     defer env.deinit();
-    var at = try view.sh.exec("yes | head -c 2097152 > at; cat at | wc -c");
+    var at = try view.sh.exec("yes | head -c 2097152 > at; cat at | tail -c 4194304 | wc -c");
     defer at.deinit();
-    const over = if (view.sh.exec("echo >> at; cat at | wc -c")) |result| blk: {
+    const over = if (view.sh.exec("echo >> at; cat at | tail -c 4194304 | wc -c")) |result| blk: {
         var ran = result;
         ran.deinit();
         break :blk "ran";

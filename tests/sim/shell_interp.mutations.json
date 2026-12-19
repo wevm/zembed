@@ -35,8 +35,14 @@
     {
       "id": "tool_ends_at_park",
       "breaks": "bounded: a tool that parked on a full pipe goes on when the pipe drains, so `seq | counter` counts every line",
-      "find": "                const status = try tool(sh, argv);\n                if (sh.park(index)) return;",
-      "replace": "                const status = try tool(sh, argv);\n                sh.parking = null;"
+      "find": "                const status = try tool(sh, argv);\n                if (sh.park(index, mark)) return;",
+      "replace": "                const status = try tool(sh, argv);\n                sh.parking = null;\n                _ = mark;"
+    },
+    {
+      "id": "park_keeps_call_scratch",
+      "breaks": "bounded: each resume of a parked tool starts from its first call's scratch, so `grep` that parks many times stays within a stage's scratch",
+      "find": "        r.mark = mark;\n",
+      "replace": "        r.mark = @intCast(sh.temp.end_index);\n"
     }
   ]
 }

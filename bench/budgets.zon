@@ -64,8 +64,9 @@
     // cost 4,538 of them. The rest is LLVM inlining std's `Writer.Allocating.initCapacity`
     // into 811 of its 896 calls, a choice that follows the order in which Zig analyzes
     // functions: the stage cleanup reachable from `Process.release` alone flips it. `seq`,
-    // `yes` and `cat` that park mid-stream took it from 3,008,777 to 3,010,970 bytes.
-    .core_sh_wasm_bytes = 3_012_000,
+    // `yes` and `cat` that park mid-stream took it from 3,008,777 to 3,010,970 bytes. `wc`,
+    // `head` and `grep` that stream a pipe took it to 3,015,182 bytes.
+    .core_sh_wasm_bytes = 3_016_000,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -104,6 +105,7 @@
     // from the shell branch of `Pass.run` cost 30,000 bytes more. Pipeline stages that park on
     // a full pipe took it from 4,768,875 to 4,803,647 bytes, with the same inlining of
     // `Writer.Allocating.initCapacity` as in the shell module above. `seq`, `yes` and `cat`
-    // that park mid-stream took it to 4,805,832 bytes.
-    .core_py_wasm_bytes = 4_807_000,
+    // that park mid-stream took it to 4,805,832 bytes, and `wc`, `head` and `grep` that
+    // stream a pipe to 4,810,095.
+    .core_py_wasm_bytes = 4_811_000,
 }

@@ -716,11 +716,11 @@ test "sh: a pipe holds an eighth of the view's memory and a run past it fails at
     @memset(data, 'a');
     _ = try box.fs.writeFile(.{ .path = "at", .data = data[0..cap] });
     _ = try box.fs.writeFile(.{ .path = "over", .data = data[0 .. cap + 1] });
-    try expectScript(view.sh, "cat at | wc -c", 0, "2097152\n", "");
-    try expectError(error.Limit, view.sh.exec("cat over | wc -c"));
+    // `tail` reads all it receives before it writes, so its pipe holds the whole stream.
+    try expectScript(view.sh, "cat at | tail -c 2097152 | wc -c", 0, "2097152\n", "");
+    try expectError(error.Limit, view.sh.exec("cat over | tail -c 2097153 | wc -c"));
     // A reader that needs only a prefix ends the writer, as SIGPIPE ends it in bash.
     try expectScript(view.sh, "yes | head -c 2097152 | wc -c", 0, "2097152\n", "");
-    try expectError(error.Limit, view.sh.exec("yes | head -c 2097153 | wc -c"));
     // A reader that leaves bytes, and `cat` that SIGPIPE ends before `head`, need no more.
     try expectScript(view.sh, "yes | cat | head -n 2; echo first | cat - over | { read -r x; echo $x; }", 0, "y\ny\nfirst\n", "");
     // At 64 MiB a pipe holds 8 MiB. `sort` reads all it receives before it writes, so
@@ -728,9 +728,9 @@ test "sh: a pipe holds an eighth of the view's memory and a run past it fails at
     _ = try box.fs.writeFile(.{ .path = "nine", .data = data });
     try expectError(error.Limit, box.sh.exec("cat nine nine | sort | head -c 1"));
     // A spawned script and a guest's nested script meet the same bound.
-    try expectError(error.Limit, box.sh.spawn("cat nine | wc -c", .{}));
+    try expectError(error.Limit, box.sh.spawn("cat nine | sort | wc -c", .{}));
     try host.expectRun(box.js,
-        \\text(await tools.sh.exec('cat nine | wc -c').then(() => 'ran', e => e.message))
+        \\text(await tools.sh.exec('cat nine | sort | wc -c').then(() => 'ran', e => e.message))
     , "Tool failed");
 }
 
@@ -743,12 +743,12 @@ test "sh: a loop parks on a full pipe while its reader takes each line" {
         \\l=$(printf %01023d 0)
         \\for ((i=0;i<4096;i++)); do echo $l; done | { while read -r x; do n=$((n+1)); done; echo $n; }
     , 0, "4096\n", "");
-    // `wc` reads only at the end, so the loop goes on to the pipe's bound and no further.
+    // `sort` reads only at the end, so the loop goes on to the pipe's bound and no further.
     try expectScript(view.sh,
-        \\l=$(printf %01023d 0); for ((i=0;i<2048;i++)); do echo $l; done | wc -l
+        \\l=$(printf %01023d 0); for ((i=0;i<2048;i++)); do echo $l; done | sort | wc -l
     , 0, "2048\n", "");
     try expectError(error.Limit, view.sh.exec(
-        \\l=$(printf %01023d 0); for ((i=0;i<2049;i++)); do echo $l; done | wc -l
+        \\l=$(printf %01023d 0); for ((i=0;i<2049;i++)); do echo $l; done | sort | wc -l
     ));
     // Until a stage parks, it runs before the next one, as when stages ran one after another.
     try expectScript(view.sh, "{ echo a >&2; } | { echo b >&2; }", 0, "", "a\nb\n");
@@ -770,13 +770,31 @@ test "sh: seq, yes and cat park mid-stream on a full pipe" {
     try expectScript(view.sh, "seq -f %01000g 1 2100 | " ++ check, 0, "2100\n", "");
     try expectScript(view.sh, "seq -f %01000g 1 2100 | cat | " ++ check, 0, "2100\n", "");
     try expectScript(view.sh, "seq -f %01000g 1 2100 > big; cat big | " ++ check, 0, "2100\n", "");
-    // `wc` reads only at the end, so `seq` goes on to the pipe's bound of 2,097,152 bytes.
-    try expectScript(view.sh, "seq -f %01023g 1 2048 | wc -l", 0, "2048\n", "");
-    try expectError(error.Limit, view.sh.exec("seq -f %01023g 1 2049 | wc -l"));
+    // `sort` reads only at the end, so `seq` goes on to the pipe's bound of 2,097,152 bytes.
+    try expectScript(view.sh, "seq -f %01023g 1 2048 | sort | wc -l", 0, "2048\n", "");
+    try expectError(error.Limit, view.sh.exec("seq -f %01023g 1 2049 | sort | wc -l"));
     try expectScript(view.sh,
         \\yes | { read a; read b; echo $a$b; }; echo ${PIPESTATUS[@]}
     , 0, "yy\n141 0\n", "");
     try expectScript(view.sh, "seq 3 | cat; echo ${PIPESTATUS[@]}", 0, "1\n2\n3\n0 0\n", "");
+}
+
+test "sh: wc, head and grep read a pipe as it fills" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // At 16 MiB a pipe holds 2 MiB, and each stream below is larger. `cat` reads a file in
+    // 262,144-byte chunks, which split the 6-byte lines `ab cd` mid-word.
+    const view = try box.scope(.{ .limits = .{ .memory_bytes = 16 << 20 } });
+    try expectScript(view.sh, "seq -f %01023g 1 4096 | wc -l", 0, "4096\n", "");
+    try expectScript(view.sh, "yes 'ab cd' | head -n 500000 > words; cat words | wc -w", 0, "1000000\n", "");
+    try expectScript(view.sh, "seq 1 1000000 | head -n 700000 | wc -l", 0, "700000\n", "");
+    try expectScript(view.sh, "yes | head -c 3000000 | wc -c", 0, "3000000\n", "");
+    // Of 1 to 999,999, 9^6 - 1 = 531,440 hold no 7, so 468,559 do.
+    try expectScript(view.sh, "seq 1 1000000 | grep -c 7", 0, "468559\n", "");
+    try expectScript(view.sh, "seq 1 1000000 | grep 7 | wc -l", 0, "468559\n", "");
+    try expectScript(view.sh, "seq 1 1000000 | head -n 700000 | grep -n 699999", 0, "699999:699999\n", "");
+    try expectScript(view.sh, "seq 1 1000000 | grep -m 2 99; echo ${PIPESTATUS[@]}", 0, "99\n199\n141 0\n", "");
+    try expectScript(view.sh, "seq 1 1000000 | grep -q 999999; echo $?", 0, "0\n", "");
 }
 
 fn expectPython(view: Sandbox.Python, source: []const u8, code: u8, stdout: []const u8, stderr: []const u8) !void {
@@ -2952,7 +2970,7 @@ test "checkpoint: refuse another release's format, spec version and fingerprint 
     const saved = try order.checkpoint();
     defer gpa.free(saved);
     try expectEqualStrings("ZCP5", saved[0..4]);
-    try expectEqual(4, sdk.spec_version);
+    try expectEqual(5, sdk.spec_version);
     try expectEqual(sdk.spec_version, std.mem.readInt(u32, saved[4..8], .little));
     try expectEqual(sdk.fingerprint, std.mem.readInt(u64, saved[8..16], .little));
     try expect(sdk.fingerprint != 0);
