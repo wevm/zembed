@@ -3875,6 +3875,8 @@ pub const Shell = struct {
             return false;
         };
         proc.sh.setSignal(p.group_sig);
+        // The pipeline ran the DEBUG trap of a simple stage before the fork, as bash does.
+        proc.sh.debug_ran = cmd.kind == .simple and proc.sh.env.traps[trap_debug] != null;
         try p.stages.append(sh.alloc(), .{
             .pid = proc.pid,
             .slot = p.k - 1,

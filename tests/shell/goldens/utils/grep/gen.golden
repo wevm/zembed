@@ -63,3 +63,28 @@ bash-n: 0
 |81905
 |st=0
 |81905
+
+=== 7: utils 41607
+status: 0
+bash-n: 0
+--- stdout
+|1
+|1
+|2
+|echo hi
+|cat
+|grep h
+|wc -l
+|seq 3
+|head -n 2
+|cat
+|trap - DEBUG
+--- file log
+|echo hi
+|cat
+|grep h
+|wc -l
+|seq 3
+|head -n 2
+|cat
+|trap - DEBUG

@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8246/8246 (100.0%). Stderr also matches in 7901.
+Matches bash 5.3: 8247/8247 (100.0%). Stderr also matches in 7903.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -9,9 +9,9 @@ Matches bash 5.3: 8246/8246 (100.0%). Stderr also matches in 7901.
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | oils | 2730 | 2730 | 100.0% | 2563 |
-| brush | 3641 | 3641 | 100.0% | 3502 |
+| brush | 3641 | 3641 | 100.0% | 3503 |
 | agent | 736 | 736 | 100.0% | 734 |
-| utils | 1139 | 1139 | 100.0% | 1102 |
+| utils | 1140 | 1140 | 100.0% | 1103 |
 
 ## Categories
 
@@ -20,7 +20,7 @@ Matches bash 5.3: 8246/8246 (100.0%). Stderr also matches in 7901.
 | external | 164 | 164 | 100.0% | 164 |
 | filesystem | 274 | 274 | 100.0% | 269 |
 | interactive | 521 | 521 | 100.0% | 457 |
-| language | 6940 | 6940 | 100.0% | 6683 |
+| language | 6941 | 6941 | 100.0% | 6685 |
 | process | 347 | 347 | 100.0% | 328 |
 
 ## Source files by failures
@@ -140,7 +140,7 @@ Matches bash 5.3: 8246/8246 (100.0%). Stderr also matches in 7901.
 | brush/compat/options/default | 2 | 2 | 100.0% | 2 |
 | brush/compat/options/errtrace | 20 | 20 | 100.0% | 20 |
 | brush/compat/options/extdebug | 24 | 24 | 100.0% | 24 |
-| brush/compat/options/functrace | 24 | 24 | 100.0% | 23 |
+| brush/compat/options/functrace | 24 | 24 | 100.0% | 24 |
 | brush/compat/options/inherit-errexit | 10 | 10 | 100.0% | 10 |
 | brush/compat/options/set-B | 1 | 1 | 100.0% | 1 |
 | brush/compat/options/set-C | 1 | 1 | 100.0% | 1 |
@@ -342,7 +342,7 @@ Matches bash 5.3: 8246/8246 (100.0%). Stderr also matches in 7901.
 | utils/find/basic | 47 | 47 | 100.0% | 47 |
 | utils/fold/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/grep/basic | 35 | 35 | 100.0% | 35 |
-| utils/grep/gen | 7 | 7 | 100.0% | 7 |
+| utils/grep/gen | 8 | 8 | 100.0% | 8 |
 | utils/head/basic | 13 | 13 | 100.0% | 13 |
 | utils/head/gen | 6 | 6 | 100.0% | 6 |
 | utils/jq/basic | 44 | 44 | 100.0% | 40 |

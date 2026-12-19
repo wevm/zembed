@@ -36,3 +36,12 @@ seq 1 300000 | grep -wc '7.*7'
 ## expect: gnu
 { seq 1 200000; printf 'x\0y7\n'; seq 1 20; } | grep -c 7; echo "st=$?"
 { seq 1 200000; printf 'x\0y7\n'; seq 1 20; } | grep -ac 7
+
+#### utils 41607
+## expect: gnu
+set -T
+trap 'echo "$BASH_COMMAND" >> log' DEBUG
+echo hi | cat | grep h | wc -l
+seq 3 | head -n 2 | cat
+trap - DEBUG
+cat log
