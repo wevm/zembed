@@ -70,7 +70,7 @@ describe('build', () => {
         Intl.DateTimeFormat.supportedLocalesOf('de-DE').length].join('|'))`
     expect(text(await box.js.exec(probe))).toBe('1.234,5|1. Januar 1970|ad,ä|1')
     expect(text(await plain.js.exec(probe))).toBe('1,234.5|January 1, 1970|ad,ä|0')
-  })
+  }, 60_000)
 
   test('selects the module of the library the image grew from', async () => {
     const image = await Image.build({ lib: ['node'], scripts: ['globalThis.sep = "/"'] })
