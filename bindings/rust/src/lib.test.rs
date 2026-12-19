@@ -102,6 +102,42 @@ fn drain_single_effects_across_reuse() -> Result<(), Box<dyn std::error::Error>>
 }
 
 #[test]
+fn batch_reads_inputs_that_look_like_fields() -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::new()?;
+    let mut cell = sandbox.js.spawn_with(
+        r#"const p = [tools.a('}],"omitted":true'), tools.b(5), tools.c(), tools.d({s: 'é\n'})]
+        text(JSON.stringify(await Promise.all(p)))"#,
+        SpawnOptions::default().id("turn-9"),
+    )?;
+    let call = |id: u32, tool: &str, input: Value, omitted: bool| Call::Tool {
+        id,
+        tool: tool.into(),
+        input,
+        omitted,
+        operation_id: format!("turn-9/{id}"),
+    };
+    let calls = [
+        call(1, "a", json!(r#"}],"omitted":true"#), false),
+        call(2, "b", json!(5), false),
+        call(3, "c", json!(null), true),
+        call(4, "d", json!({"s": "é\n"}), false),
+    ];
+    assert_eq!(cell.state().pending, calls);
+    assert_eq!(
+        cell.state().events,
+        calls.iter().cloned().map(Event::Call).collect::<Vec<_>>()
+    );
+    for id in 1..=4 {
+        cell.resolve(id, json!(id))?;
+    }
+    assert_eq!(
+        cell.state().events,
+        [Event::Output(Output::Text("[1,2,3,4]".into()))]
+    );
+    Ok(())
+}
+
+#[test]
 fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::new()?;
     let mut cell = sandbox.js.spawn_with(

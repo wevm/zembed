@@ -969,22 +969,109 @@ fn fresh_calls(bytes: &[u8]) -> Option<Fresh> {
     if calls != events {
         return None;
     }
-    let mut decoded = Vec::new();
-    if !calls.is_empty() {
+    let decoded = if calls.is_empty() {
+        Vec::new()
+    } else {
         // The list with its brackets sits just before the event list in the report.
         let start = bytes.len() - 2 - events.len() - EVENTS.len() - calls.len() - 1;
         let list = bytes.get(start..start + calls.len() + 2)?;
-        let wires: Vec<WireCall<'_>> = serde_json::from_slice(list).ok()?;
-        decoded.reserve(wires.len());
-        for wire in wires {
-            decoded.push(wire.into_call().ok()?);
+        if let Some(calls) = read_calls(list) {
+            calls
+        } else {
+            let wires: Vec<WireCall<'_>> = serde_json::from_slice(list).ok()?;
+            let mut calls = Vec::with_capacity(wires.len());
+            for wire in wires {
+                calls.push(wire.into_call().ok()?);
+            }
+            calls
         }
-    }
+    };
     Some(Fresh {
         status,
         removed,
         calls: decoded,
     })
+}
+
+/// Reads a JSON string without escapes from `$bytes` as `(String, rest)`, or returns `None` from
+/// the enclosing function. A macro keeps it inline in the report parse, which the host already
+/// runs hot, so a Wasm host compiles no new function for it.
+macro_rules! read_str {
+    ($bytes:expr) => {{
+        let rest = $bytes.strip_prefix(b"\"")?;
+        let end = rest
+            .iter()
+            .position(|&b| b == b'"' || b == b'\\' || b < 0x20)?;
+        let (text, rest) = rest.split_at_checked(end)?;
+        let rest = rest.strip_prefix(b"\"")?;
+        (std::str::from_utf8(text).ok()?.to_owned(), rest)
+    }};
+}
+
+/// Reads a call list exactly as the core's `writeCall` writes it, so only each input goes
+/// through serde. `None` sends other bytes, such as a name with an escape, to the derive.
+fn read_calls(list: &[u8]) -> Option<Vec<Call>> {
+    let mut rest = list.strip_prefix(b"[")?;
+    let mut calls = Vec::new();
+    // Each pass consumes at least one byte, so the list's length bounds the loop.
+    for _ in 0..list.len() {
+        let (call, after) = read_call(rest)?;
+        calls.push(call);
+        match after.split_first()? {
+            (b',', next) => rest = next,
+            (b']', []) => return Some(calls),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// One call of `read_calls` and the bytes after it.
+fn read_call(bytes: &[u8]) -> Option<(Call, &[u8])> {
+    if let Some(rest) = bytes.strip_prefix(br#"{"type":"timer","id":"#) {
+        let (id, rest) = read_u32(rest)?;
+        let (delay_ms, rest) = read_u32(rest.strip_prefix(br#","delayMs":"#)?)?;
+        return Some((Call::Timer { id, delay_ms }, rest.strip_prefix(b"}")?));
+    }
+    let (id, rest) = read_u32(bytes.strip_prefix(br#"{"type":"tool","id":"#)?)?;
+    let (tool, rest) = read_str!(rest.strip_prefix(br#","name":"#)?);
+    let rest = rest.strip_prefix(br#","input":"#)?;
+    let mut stream = serde_json::Deserializer::from_slice(rest).into_iter::<Value>();
+    let input = stream.next()?.ok()?;
+    let rest = rest.get(stream.byte_offset()..)?;
+    let (omitted, rest) = match rest.strip_prefix(br#","omitted":true"#) {
+        Some(rest) => (true, rest),
+        None => (false, rest),
+    };
+    let (operation_id, rest) = match rest.strip_prefix(br#","operationId":"#) {
+        Some(rest) => read_str!(rest),
+        None => (String::new(), rest),
+    };
+    let call = Call::Tool {
+        id,
+        tool,
+        input,
+        omitted,
+        operation_id,
+    };
+    Some((call, rest.strip_prefix(b"}")?))
+}
+
+/// A decimal `u32` as the core prints one, and the bytes after it.
+fn read_u32(bytes: &[u8]) -> Option<(u32, &[u8])> {
+    let digits = bytes
+        .iter()
+        .take(11)
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    let (text, rest) = bytes.split_at_checked(digits)?;
+    if text.is_empty() || text.len() > 10 || (text.len() > 1 && text.starts_with(b"0")) {
+        return None;
+    }
+    let n = text
+        .iter()
+        .fold(0_u64, |n, &d| n * 10 + u64::from(d - b'0'));
+    Some((u32::try_from(n).ok()?, rest))
 }
 
 /// Sets one field of a JSON object. Other values stay unchanged.
