@@ -1251,8 +1251,15 @@ fn scalarOut(vm: *Vm, v: Value, sink: *Sink) Error!bool {
 fn quote(vm: *Vm, s: u32, sink: *Sink) void {
     assert(s != 0);
     sink.unit('"');
-    const n = vm.heap.strLen(s);
     if (!vm.heap.strWide(s)) return quoteLatin1(vm.heap.narrow(s), sink);
+    quoteWide(vm, s, sink);
+}
+
+/// The rest of `quote` for a UTF-16 string. It stays out of line, so the Latin-1 path that
+/// most strings take compiles small.
+noinline fn quoteWide(vm: *Vm, s: u32, sink: *Sink) void {
+    assert(vm.heap.strWide(s));
+    const n = vm.heap.strLen(s);
     var i: u32 = 0;
     while (i < n) : (i += 1) {
         const u = vm.heap.unit(s, i);
@@ -1318,8 +1325,16 @@ fn quotedEscape(u: u16, sink: *Sink) void {
         8 => sink.ascii("\\b"),
         12 => sink.ascii("\\f"),
         else => {
-            var buf: [6]u8 = undefined;
-            sink.ascii(std.fmt.bufPrint(&buf, "\\u{x:0>4}", .{u}) catch unreachable);
+            const digits = "0123456789abcdef";
+            const buf = [6]u8{
+                '\\',
+                'u',
+                digits[u >> 12],
+                digits[(u >> 8) & 0xf],
+                digits[(u >> 4) & 0xf],
+                digits[u & 0xf],
+            };
+            sink.ascii(&buf);
         },
     }
     if (!sink.failed) assert(sink.len >= before + 2);

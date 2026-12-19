@@ -3128,13 +3128,30 @@ pub const Cell = struct {
         if (cell.closed()) return error.Closed;
         if (cell.current.status != .waiting) return error.UnknownCall;
         const index = cell.find(id) orelse return error.UnknownCall;
+        const plain = !cell.manual and !cell.recovering and cell.tape == null and
+            !(has_scripts and cell.scriptAt(id) != null);
+        const reply: Reply = .{ .value = value, .failed = failed, .now = now };
+        if (!plain) return cell.localKept(index, id, reply);
+        if (now) |time| if (cell.raw) |*raw| raw.advance(time);
+        const status = try cell.raw.?.resolve(id, value, failed);
+        try cell.consume(index);
+        try cell.update(status);
+    }
+
+    /// The rest of `local` for a cell that keeps a tape, recovers, runs scripts or has a manual
+    /// owner. It stays out of line, so the plain path compiles small.
+    noinline fn localKept(cell: *Cell, index: u32, id: u32, reply: Reply) Error!void {
+        const value = reply.value;
+        const failed = reply.failed;
+        const now = reply.now;
+        assert(cell.calls.items[index].id == id);
         if (cell.manual) try cell.runtime.owner(if (cell.recovering) &cell.loop.?.job else null);
         const before = cell.settled;
         defer if (cell.recovering and cell.settled != before) cell.markRevision();
         // The answer is copied before the engine reads it, so a failed copy settles nothing. It
         // enters the tape before the step, whose synchronous calls follow it.
         const at = if (cell.tape) |tape| tape.answers.items.len else 0;
-        if (cell.tape) |tape| try keepReply(tape, cell.calls.items[index], .{ .value = value, .failed = failed, .now = now });
+        if (cell.tape) |tape| try keepReply(tape, cell.calls.items[index], reply);
         errdefer if (cell.tape) |tape| {
             if (cell.settled == before) _ = tape.answers.orderedRemove(at);
         };
