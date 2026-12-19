@@ -1,0 +1,65 @@
+# Goldens for tests/utils/grep/gen.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: utils 41600
+status: 0
+bash-n: 0
+--- stdout
+|468559
+|st=0
+|468559
+
+=== 1: utils 41601
+status: 0
+bash-n: 0
+--- stdout
+|999997:999997
+|999998:999998
+|999999:999999
+|999999:6888881:999999
+|st=0
+
+=== 2: utils 41602
+status: 0
+bash-n: 0
+--- stdout
+|99
+|199
+|299
+|141 0
+|5000
+
+=== 3: utils 41603
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+|st=1
+|(standard input)
+|st=0
+
+=== 4: utils 41604
+status: 0
+bash-n: 0
+--- stdout
+|299999
+|300000
+|11157
+|1111
+
+=== 5: utils 41605
+status: 0
+bash-n: 0
+--- stdout
+|199997:199997
+|200001:end 7
+|1
+
+=== 6: utils 41606
+status: 0
+bash-n: 0
+--- stdout
+|81905
+|st=0
+|81905
