@@ -900,7 +900,7 @@ test "lazy files: exec waits on an unloaded file and repeats no write" {
     defer spent.deinit();
     try expectEqualStrings("Tool failed", spent.output[0].text);
     // A script past its pipe's eighth of 64 MiB fails with `limit`, as one without lazy
-    // mounts does. `tail` reads all it receives before it writes.
+    // mounts does. `tail` keeps its last N bytes in the pipe.
     try expectError(error.Limit, box.sh.exec("yes | head -c 9000000 | tail -c 9000000 | wc -c"));
     // A manual cell's nested `tools.sh.exec` waits as a cell's own call.
     repo.pending = 2;

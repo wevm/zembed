@@ -101,6 +101,8 @@ pub const Proc = struct {
     line: bool = false,
     /// It reads what the pipe holds, which returns once the pipe holds a byte.
     some: bool = false,
+    /// It left this many bytes unread, which returns once the pipe holds more.
+    past: ?u32 = null,
     /// A process substitution's command, which `jobs` does not list and `wait` waits for.
     psub: bool = false,
     /// The bytes its standard input reads, which the process owns.
@@ -707,6 +709,7 @@ fn readable(k: *Kernel, self: *Proc, pipe: *Pipe) bool {
     if (self.forced) return true;
     if (self.line and std.mem.indexOfScalar(u8, rest, '\n') != null) return true;
     if (self.some and rest.len > 0) return true;
+    if (self.past) |left| if (rest.len > left) return true;
     if (written(k, self, pipe)) return false;
     if (pipe.path.len == 0) return true;
     return rest.len > 0 or pipe.opens > pipe.seen;
@@ -761,6 +764,7 @@ pub fn readBlocks(sh: *Shell, cmd: *const syntax.Command, argv: ?[]const Bytes) 
     if (stage and streamers.has(name)) return false;
     self.line = eql(name, "read") and (!stage or lineRead(argv orelse &first));
     self.some = false;
+    self.past = null;
     if (readable(k, self, pipe)) {
         self.forced = false;
         pipe.seen = pipe.opens;
@@ -773,7 +777,7 @@ pub fn readBlocks(sh: *Shell, cmd: *const syntax.Command, argv: ?[]const Bytes) 
 /// The tools that read a pipeline's pipe within their run: each parks on it with
 /// `readWaits`, for more bytes or until its writers end.
 const streamers = name_map.Map(void, .{
-    .{"cat"}, .{"wc"}, .{"head"}, .{"grep"}, .{"egrep"}, .{"fgrep"},
+    .{"cat"}, .{"wc"}, .{"head"}, .{"tail"}, .{"grep"}, .{"egrep"}, .{"fgrep"},
 });
 
 /// How a command within its run waits on a pipeline's pipe: for a byte, a whole line, or
@@ -785,13 +789,20 @@ pub const Wait = enum { some, line, end };
 /// command read, as `wait` asks. Returns whether it parked. A command that did not park
 /// takes what the pipe holds, and the pipe ended when that holds less than `wait` asks.
 pub fn readWaits(sh: *Shell, until: Wait) bool {
+    return waitInput(sh, until == .line, until == .some, null);
+}
+
+/// Parks `sh` on its standard input, a pipeline's pipe, until `readable` holds for the wait
+/// that `line`, `some` and `past` name. Returns whether it parked.
+fn waitInput(sh: *Shell, line: bool, some: bool, past: ?u32) bool {
     const k = sh.kernel orelse return false;
     const self = sh.proc.?;
     assert(self.state == .run);
     const in = sh.input() orelse return false;
     if (!in.shared or !pipeOf(in).out.pipe) return false;
-    self.line = until == .line;
-    self.some = until == .some;
+    self.line = line;
+    self.some = some;
+    self.past = past;
     if (readable(k, self, pipeOf(in))) {
         self.forced = false;
         return false;
@@ -805,6 +816,13 @@ pub fn namesStdin(paths: []const Bytes) bool {
     assert(paths.len <= std.math.maxInt(u32));
     for (paths) |path| if (std.mem.eql(u8, path, "-")) return true;
     return false;
+}
+
+/// Parks `sh` within a command, as `readWaits` does, until its standard input holds more
+/// than the `left` bytes it left unread, or until the pipe's writers end. Returns whether it
+/// parked. A writer of a pipe whose reader waits past what it holds goes on (`writable`).
+pub fn readWaitsPast(sh: *Shell, left: u32) bool {
+    return waitInput(sh, false, false, left);
 }
 
 /// Whether standard input holds all it will: no pipeline's pipe, or one whose writers ended.
@@ -887,6 +905,7 @@ fn argBlocks(sh: *Shell, argv: ?[]const Bytes) bool {
         const pipe = pipeOf(open.in);
         self.line = false;
         self.some = false;
+        self.past = null;
         if (readable(k, self, pipe)) continue;
         self.state = .{ .read = pipe };
         return true;

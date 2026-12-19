@@ -3890,8 +3890,8 @@ pub const Shell = struct {
     }
 
     /// Whether the simple command `cmd` names a tool that parks on a full or empty pipe
-    /// mid-stream, by a literal name that no function takes. `head`, `wc` and `grep` park
-    /// only on standard input, so they qualify when their words name no file.
+    /// mid-stream, by a literal name that no function takes. `head`, `tail`, `wc` and `grep`
+    /// park only on standard input, so they qualify when their words name no file.
     fn parksMidStream(sh: *Shell, cmd: *const Command) bool {
         assert(cmd.kind == .simple);
         const words = cmd.kind.simple;
@@ -3902,8 +3902,9 @@ pub const Shell = struct {
             for (writers) |name| if (std.mem.eql(u8, w.raw, name)) return true;
             const greps = std.mem.eql(u8, w.raw, "grep") or std.mem.eql(u8, w.raw, "egrep") or
                 std.mem.eql(u8, w.raw, "fgrep");
-            const valued: Bytes = if (greps) "efmABCdD" else if (std.mem.eql(u8, w.raw, "head"))
-                "nc"
+            const ends = std.mem.eql(u8, w.raw, "head") or std.mem.eql(u8, w.raw, "tail");
+            const valued: Bytes = if (greps) "efmABCdD" else if (ends)
+                "ncs"
             else if (std.mem.eql(u8, w.raw, "wc")) "" else return false;
             return readsInputAlone(words[at + 1 ..], valued, greps);
         }

@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8247/8247 (100.0%). Stderr also matches in 7903.
+Matches bash 5.3: 8252/8252 (100.0%). Stderr also matches in 7908.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -11,7 +11,7 @@ Matches bash 5.3: 8247/8247 (100.0%). Stderr also matches in 7903.
 | oils | 2730 | 2730 | 100.0% | 2563 |
 | brush | 3641 | 3641 | 100.0% | 3503 |
 | agent | 736 | 736 | 100.0% | 734 |
-| utils | 1140 | 1140 | 100.0% | 1103 |
+| utils | 1145 | 1145 | 100.0% | 1108 |
 
 ## Categories
 
@@ -20,7 +20,7 @@ Matches bash 5.3: 8247/8247 (100.0%). Stderr also matches in 7903.
 | external | 164 | 164 | 100.0% | 164 |
 | filesystem | 274 | 274 | 100.0% | 269 |
 | interactive | 521 | 521 | 100.0% | 457 |
-| language | 6941 | 6941 | 100.0% | 6685 |
+| language | 6946 | 6946 | 100.0% | 6690 |
 | process | 347 | 347 | 100.0% | 328 |
 
 ## Source files by failures
@@ -390,6 +390,7 @@ Matches bash 5.3: 8247/8247 (100.0%). Stderr also matches in 7903.
 | utils/tail/basic | 9 | 9 | 100.0% | 9 |
 | utils/tail/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/tail/gen | 6 | 6 | 100.0% | 6 |
+| utils/tail/stream | 5 | 5 | 100.0% | 5 |
 | utils/tee/basic | 10 | 10 | 100.0% | 10 |
 | utils/timeout/basic | 11 | 11 | 100.0% | 10 |
 | utils/touch/basic | 16 | 16 | 100.0% | 16 |

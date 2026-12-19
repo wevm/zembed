@@ -737,9 +737,17 @@ test "sh: a pipe holds an eighth of the view's memory and a run past it fails at
     @memset(data, 'a');
     _ = try box.fs.writeFile(.{ .path = "at", .data = data[0..cap] });
     _ = try box.fs.writeFile(.{ .path = "over", .data = data[0 .. cap + 1] });
-    // `tail` reads all it receives before it writes, so its pipe holds the whole stream.
+    // `tail` leaves its last N bytes unread in its pipe, so a window of the whole stream fits
+    // the pipe at 2 MiB and fails one byte past it.
     try expectScript(view.sh, "cat at | tail -c 2097152 | wc -c", 0, "2097152\n", "");
     try expectError(error.Limit, view.sh.exec("cat over | tail -c 2097153 | wc -c"));
+    // A smaller window streams a run past the bound, from either end. The pipe also holds
+    // up to a block that `tail` read and the pipe has not dropped, so a whole window fails.
+    try expectScript(view.sh, "seq 1 2000000 | tail -c 1048576 | wc -c", 0, "1048576\n", "");
+    try expectError(error.Limit, view.sh.exec("seq 1 2000000 | tail -c 2097152 | wc -c"));
+    try expectScript(view.sh, "yes | head -c 9000000 | tail -c 4", 0, "y\ny\n", "");
+    try expectScript(view.sh, "seq 1 3000000 | grep -n 7 | tail -n 1", 0, "2999997:2999997\n", "");
+    try expectScript(view.sh, "seq 1 1000000 | tail -n +999999", 0, "999999\n1000000\n", "");
     // A reader that needs only a prefix ends the writer, as SIGPIPE ends it in bash.
     try expectScript(view.sh, "yes | head -c 2097152 | wc -c", 0, "2097152\n", "");
     // A reader that leaves bytes, and `cat` that SIGPIPE ends before `head`, need no more.
@@ -2995,7 +3003,7 @@ test "checkpoint: refuse another release's format, spec version and fingerprint 
     const saved = try order.checkpoint();
     defer gpa.free(saved);
     try expectEqualStrings("ZCP5", saved[0..4]);
-    try expectEqual(5, sdk.spec_version);
+    try expectEqual(6, sdk.spec_version);
     try expectEqual(sdk.spec_version, std.mem.readInt(u32, saved[4..8], .little));
     try expectEqual(sdk.fingerprint, std.mem.readInt(u64, saved[8..16], .little));
     try expect(sdk.fingerprint != 0);

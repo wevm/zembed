@@ -78,7 +78,12 @@ A stage that starts with `seq`, `yes` or `cat` runs as a process too. The utilit
 its stream at the same mark and goes on from the next number, byte or file offset. `cat`,
 `wc`, `head` and `grep` on standard input alone park on an empty pipe that a writer still
 fills, and carry their counts, line numbers and partial word to the next call. They run as
-processes too when their words name no file. A parked call starts from the scratch its first
+processes too when their words name no file. `tail` on standard input alone leaves its last
+lines or bytes unread in the pipe and parks until the pipe holds more, so the pipe holds only
+that window and up to 64 KiB it consumed. Its `+N` form passes bytes on as `head` does.
+`sort`, `tac` and `uniq -c` read their whole input. A stage that runs as a process holds
+2 MiB of scratch, and a bound met in any stage ends the run with `limit`.
+A parked call starts from the scratch its first
 call started from. The shell waits while a new stage runs until it parks or ends, so stages
 keep their order. Other simple stages run in the shell, and other utilities write or read
 their whole stream in one step. Each pipe

@@ -278,19 +278,90 @@ fn stream(sh: *Shell, o: *const Options, argv: []const Bytes, resumed: ?interp.R
     return 0;
 }
 
-/// `tail [OPTION]... [FILE]...`.
+/// `tail [OPTION]... [FILE]...`. Standard input alone, on a pipeline's pipe that a process
+/// still writes, streams: `+N` passes on what follows its start as it arrives, and the last
+/// N lines or bytes stay unread in the pipe, which holds only that window, until its writers
+/// end. Otherwise standard input reads once its writers end.
 pub fn tail(sh: *Shell, argv: []const Bytes) Error!u8 {
     assert(argv.len > 0);
     assert(sh.frames.items.len <= interp.max_frames);
     var o: Options = .{ .tail = true };
-    return run(sh, &o, argv);
+    const resumed = sh.unpark(tail);
+    if (try parse(sh, argv, &o)) |status| return status;
+    const files = o.files.items;
+    const alone = files.len == 0 or (files.len == 1 and std.mem.eql(u8, files[0], "-"));
+    if (alone and !o.verbose and (resumed != null or !jobs.inputEnded(sh))) {
+        if (o.other_end) return from(sh, &o, argv, resumed);
+        return window(sh, &o, argv, resumed);
+    }
+    if ((files.len == 0 or jobs.namesStdin(files)) and jobs.readWaits(sh, .end)) {
+        sh.parking = .{ .tool = tail, .argv = argv };
+        return 0;
+    }
+    return runParsed(sh, &o);
 }
 
-fn run(sh: *Shell, o: *Options, argv: []const Bytes) Error!u8 {
-    assert(argv.len > 0);
-    assert(sh.frames.items.len <= interp.max_frames);
-    if (try parse(sh, argv, o)) |status| return status;
-    return runParsed(sh, o);
+/// Leaves the last lines or bytes of standard input unread in the pipe and parks until the
+/// pipe holds more, then prints them once its writers end, or once a forced read takes the
+/// window. It prints in blocks of `park_bytes` and parks on a full pipe with the rest unread,
+/// which a parked call marks with `values[0]` = 1 and prints whole.
+fn window(sh: *Shell, o: *const Options, argv: []const Bytes, resumed: ?interp.Resume) Error!u8 {
+    assert(o.tail);
+    assert(!o.other_end);
+    const printing = if (resumed) |r| r.values[0] == 1 else false;
+    const ended = printing or jobs.inputEnded(sh);
+    const data = sh.takeInput();
+    const part = if (printing) data else slice(o, data);
+    if (!ended) {
+        const held: u32 = @intCast(part.len);
+        sh.giveBack(held);
+        if (jobs.readWaitsPast(sh, held)) {
+            sh.parking = .{ .tool = tail, .argv = argv };
+            return 0;
+        }
+        _ = sh.takeInput();
+    }
+    var rest = part;
+    for (0..std.math.maxInt(u32)) |_| {
+        const block = rest[0..@min(rest.len, jobs.park_bytes)];
+        try sh.write(1, block);
+        rest = rest[block.len..];
+        if (rest.len == 0) break;
+        if (jobs.writeBlocks(sh)) {
+            sh.giveBack(@intCast(rest.len));
+            sh.parking = .{ .tool = tail, .argv = argv, .values = .{ 1, 0, 0, 0, 0, 0 } };
+            return 0;
+        }
+    }
+    assert(rest.len == 0);
+    return 0;
+}
+
+/// Passes on standard input from tail's `+N` start as a pipeline's pipe fills, from what a
+/// parked call left: `values[0]` lines or bytes still to skip.
+fn from(sh: *Shell, o: *const Options, argv: []const Bytes, resumed: ?interp.Resume) Error!u8 {
+    assert(o.tail);
+    assert(o.other_end);
+    var r = resumed orelse interp.Resume{ .tool = tail, .argv = argv, .values = .{
+        o.count -| 1, 0, 0, 0, 0, 0,
+    } };
+    for (0..std.math.maxInt(u32)) |_| {
+        const skip = r.values[0];
+        const data = sh.takeInput();
+        const start: u32 = if (o.bytes)
+            @intCast(@min(data.len, skip))
+        else
+            forward(data, skip, o.end);
+        r.values[0] = skip - if (o.bytes) start else scan.count(data[0..start], o.end);
+        try sh.write(1, data[start..]);
+        if (jobs.writeBlocks(sh) or jobs.readWaits(sh, .some)) {
+            sh.parking = r;
+            return 0;
+        }
+        const in = sh.input() orelse break;
+        if (in.pos >= in.data.len) break;
+    }
+    return 0;
 }
 
 fn runParsed(sh: *Shell, o: *Options) Error!u8 {

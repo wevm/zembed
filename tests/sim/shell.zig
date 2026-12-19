@@ -230,7 +230,9 @@ fn bounded(a: std.mem.Allocator, seed: u64, case: Case, totals: *Totals) !void {
         try a.print("l=$(printf %01023d 0); for ((i=1;i<={d};i++)); do echo $l; done", .{lines})
     else
         try a.print("seq {d}", .{lines});
-    // `tac` reads all it receives before it writes, so SIGPIPE ends it with a wrong prefix.
+    // `tac` and a `tail -c` window past the stream read all they receive before they write, so
+    // SIGPIPE ends them with a wrong prefix. `command` keeps `tail` in the shell, so only the
+    // check that follows a stage there fails its cut stream.
     const counter = "{ while read -r x; do n=$((n+1)); done; echo $n; }";
     const readers = [_]Bytes{
         "wc -l",
@@ -241,27 +243,33 @@ fn bounded(a: std.mem.Allocator, seed: u64, case: Case, totals: *Totals) !void {
         "grep -c .",
         "head -n 999999999 | grep -c ''",
         "cat | head -c 999999999 | wc -l",
+        "tail -n 1",
+        "tail -n +1 | wc -l",
+        "command tail -c 999999999 | wc -l",
     };
     const reader = readers[r.uintLessThan(u32, readers.len)];
     const script = try a.print("{s} | {s}\n{s}", .{ writer, reader, case.script });
     const zeros = try a.alloc(u8, 1023);
     @memset(zeros, '0');
     const last = if (loop) zeros else try a.print("{d}", .{lines});
+    // `tail -n 1` prints the last line as `tac | head -1` does, from a window in its pipe.
     const tac = reader.ptr == readers[2].ptr;
-    const expected = if (tac)
+    const ends = tac or reader.ptr == readers[8].ptr;
+    const expected = if (ends)
         try a.print("{s}\n{s}", .{ last, case.expected })
     else
         try a.print("{d}\n{s}", .{ lines, case.expected });
     // A reader that takes each line as it comes drains the pipe, so the writer never fills
     // it, and `cat` and `head` pass on what they read without waiting for the end.
-    const streams = !tac;
+    // `tail -c` with a window past the stream holds all of it, as `tac` does.
+    const streams = !tac and reader.ptr != readers[10].ptr;
     // A utility reserves 4 MiB of scratch, so 8 MiB is the least that runs one.
     const small = (8 + r.uintLessThan(u32, 17)) << 20;
     chaos = .{ .random = .init(seed ^ 0x5ca1e) };
     const run = try runOnce(a, script, small);
     totals.bounded += 1;
     // The script after the pipeline can meet the bound on its own.
-    const count = try a.print("{d}\n", .{lines});
+    const count = if (ends) try a.print("{s}\n", .{last}) else try a.print("{d}\n", .{lines});
     const counted = !streams or std.mem.startsWith(u8, run.stdout, count);
     if (run.limited and counted) {
         totals.limited += 1;

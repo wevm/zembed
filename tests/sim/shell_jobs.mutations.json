@@ -51,6 +51,12 @@
       "replace": ""
     },
     {
+      "id": "past_waits_for_end",
+      "breaks": "bounded: `tail` wakes once its pipe holds more than the window it left, so `seq | tail -n 1` keeps only its window",
+      "find": "    if (self.past) |left| if (rest.len > left) return true;\n",
+      "replace": ""
+    },
+    {
       "id": "streamer_waits_for_end",
       "breaks": "bounded: `wc`, `head` and `grep` read a pipeline pipe as it fills, so a stream past the pipe's bound still counts every line",
       "find": "    if (stage and streamers.has(name)) return false;\n",
