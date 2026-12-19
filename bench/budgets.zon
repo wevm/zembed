@@ -40,8 +40,9 @@
     // 1,379,922 to 1,381,671 bytes. Backend modes, times and links through the overlay, and
     // directory moves by redirect, took it from 1,381,638 to 1,404,820 bytes: about 12,000 in
     // the overlay, 5,400 in typed parses of the three new `changes` lists, and the rest in the
-    // volume's link following and the new metadata calls.
-    .core_wasm_bytes = 1_407_000,
+    // volume's link following and the new metadata calls. Exporting the view's variables to
+    // script runs took it from 1,406,517 to 1,407,043 bytes.
+    .core_wasm_bytes = 1_408_000,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -54,8 +55,9 @@
     // runs in slices (the process on the heap, the scheduler's slice exit and the argument
     // copies) took it to 2,949,234. The copies are 1,162 of those bytes. `sh.inspect` took it
     // to 2,974,866 bytes in CI, and the overlay's metadata and directory redirects, as in the
-    // core module above, to 2,998,436.
-    .core_sh_wasm_bytes = 3_001_000,
+    // core module above, to 2,998,436. The view's variables, EFBIG on a write past the file
+    // cap, and pipes bounded by memory took it from 3,000,131 to 3,002,304 bytes.
+    .core_sh_wasm_bytes = 3_004_000,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -89,5 +91,8 @@
     // `nat_csv.zig` and the `int(str)` fast path add 19,186 bytes, from 4,719,486 to 4,738,672.
     // The tokenizer behind `tokenize` (`_tokenize.py`, a port of CPython's C lexer) and the
     // library modules token and tokenize add 23,838 bytes, from 4,740,358 to 4,764,196.
-    .core_py_wasm_bytes = 4_767_000,
+    // The view's variables in `os.environ`, EFBIG and pipes bounded by memory took it to
+    // 4,767,085 bytes. A nested script's bound returns through `Pass.stop`: an early return
+    // from the shell branch of `Pass.run` cost 30,000 bytes more.
+    .core_py_wasm_bytes = 4_769_000,
 }
