@@ -308,7 +308,10 @@ fn callJob(
     // handler's frame does.
     const builtins = @import("builtins.zig");
     const special = if (o.class == .native) builtins.special(o.a) else null;
-    const resolving = if (special) |s| s == .resolve_fn or s == .reject_fn else false;
+    const resolving = if (special) |s|
+        s == .resolve_fn or s == .reject_fn or s == .all_element
+    else
+        false;
     if (o.class == .native and !resolving) {
         assert(args.len <= 4);
         const f = try vm_mod.getProp(vm, Value.object(vm.realm.js), try vm.key("applyHandler"));
@@ -332,9 +335,10 @@ fn callDirect(
 ) Error!vm_mod.Status {
     const o = vm.obj(handler);
     if (o.class == .native) {
-        // Only a resolving function reaches here, and a second call of one changes nothing, so
-        // the job stays queued until `derived` settles: a settlement that needs a collection
-        // runs the whole job again instead of leaving `derived` pending.
+        // Only a resolving function or a `Promise.all` element function reaches here, and a
+        // second call of one changes nothing, so the job stays queued until `derived` settles:
+        // a settlement that needs a collection runs the whole job again instead of leaving
+        // `derived` pending.
         const result = @import("builtins.zig").invokeNative(vm, handler, this, args) catch |err| {
             if (err == error.NeedJs) vm_mod.conversionError(vm);
             if (err == error.NeedGc) return err;

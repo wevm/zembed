@@ -47,6 +47,7 @@ pub const Special = enum(u32) {
     gen_return,
     gen_throw,
     construct_with,
+    all_element,
 };
 
 fn unreachableNative(vm: *Vm, this: Value, args: []const Value) Error!Value {
@@ -66,6 +67,7 @@ pub const table = [_]Native{
     .{ .path = "Generator.prototype.return", .len = 1, .f = unreachableNative },
     .{ .path = "Generator.prototype.throw", .len = 1, .f = unreachableNative },
     .{ .path = "__intrinsics.constructWith", .len = 3, .f = unreachableNative },
+    .{ .path = "", .len = 1, .f = allElementFn },
     .{ .path = "__intrinsics.register", .len = 1, .f = registerFn },
     .{ .path = "__intrinsics.orderRealm", .len = 0, .f = orderRealm },
     .{ .path = "__intrinsics.closureKind", .len = 1, .f = closureKind },
@@ -345,6 +347,7 @@ pub fn callNative(vm: *Vm, callee: Value, this: Value, ret_sp: u32, args: u32, a
             }
         },
         .construct_with => return constructWith(vm, callee, ret_sp, args, argc, next),
+        .all_element => if (construct) return vm.throwType("not a constructor", .{}),
         .gen_next, .gen_return, .gen_throw => {
             vm.current_native = callee;
             vm.in_native = true;
@@ -539,7 +542,7 @@ pub fn invokeNative(vm: *Vm, callee: Value, this: Value, args: []const Value) Er
     defer vm.selectRealm(previous);
     const id = vm.obj(callee).a;
     if (special(id)) |s| switch (s) {
-        .resolve_fn, .reject_fn => {},
+        .resolve_fn, .reject_fn, .all_element => {},
         else => return vm.throwType("unsupported native callback", .{}),
     };
     vm.current_native = callee;
@@ -705,6 +708,32 @@ fn rejectFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (vm.obj(box).b != 0) return .undefined;
     try promise.reject(vm, vm.obj(box).value, arg(args, 0));
     vm.objMut(box).b = 1;
+    return .undefined;
+}
+
+/// A `Promise.all` resolve element function (ECMA-262 27.2.4.1.3) that
+/// `__intrinsics.promiseAllElement` made. Its `value` is the call's state array: the values,
+/// the result's resolve function and the count of elements left. Its `b` is its index, and its
+/// `c` is its `[[AlreadyCalled]]` flag.
+fn allElementFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
+    _ = this;
+    const f = vm.current_native;
+    if (vm.obj(f).c != 0) return .undefined;
+    const state = vm.obj(f).value;
+    const index = vm.obj(f).b;
+    const slots = vm.elements(state);
+    assert(slots.len == 3);
+    const values = slots[0];
+    const resolve = slots[1];
+    const left = slots[2].asNumber();
+    assert(left >= 1);
+    assert(index < vm.elements(values).len);
+    // Each step can run again: a call that needs a collection changed nothing but this slot,
+    // which takes the same value again, so the count and the flag change after the call.
+    vm.elementsMut(values)[index] = arg(args, 0);
+    if (left == 1) _ = try invokeNative(vm, resolve, .undefined, &.{values});
+    vm.elementsMut(state)[2] = Value.number(left - 1);
+    vm.objMut(f).c = 1;
     return .undefined;
 }
 

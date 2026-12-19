@@ -1353,13 +1353,15 @@
     const { promise, resolve, reject } = newCapability(C)
     try {
       const values = []
-      const count = { left: 1 }
+      // The element functions share the values, the result's resolve function and the count
+      // of elements left, which starts at 1 for the loop itself.
+      const state = [values, resolve, 1]
       for (let i = 0; i < list.length; i++) {
         I.createData(values, i, undefined)
-        count.left++
-        performThen(list[i], allElement(values, i, count, resolve), reject)
+        state[2]++
+        performThen(list[i], I.promiseAllElement(state, i), reject)
       }
-      if (--count.left === 0) resolve(values)
+      if (--state[2] === 0) resolve(values)
     } catch (e) {
       reject(e)
     }

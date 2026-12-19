@@ -111,3 +111,33 @@ proto.next = next
 log.push(v.join())
 show(log)
 //= ["next","next","1"]
+//@ jobs-all-ready-out-of-order
+// Each element fills its own index, and the result resolves only after the last element.
+const log = []
+const rs = []
+const ps = [0, 1, 2].map(() => new Promise((r) => rs.push(r)))
+Promise.all(ps).then((v) => log.push(JSON.stringify(v), Array.isArray(v), v.length))
+rs[2]('c')
+await null
+log.push('one')
+rs[0]('a')
+await null
+log.push('two')
+rs[1]('b')
+await null
+await null
+await null
+show(log)
+//= ["one","two","[\"a\",\"b\",\"c\"]",true,3]
+//@ jobs-all-ready-array-then
+// The result's resolve function reads the values array's inherited `then` and calls it.
+const log = []
+Array.prototype.then = function (f) {
+  log.push('then ' + this.join())
+  delete Array.prototype.then
+  f('x')
+}
+const v = await Promise.all([Promise.resolve(1), Promise.resolve(2)])
+log.push(v)
+show(log)
+//= ["then 1,2","x"]

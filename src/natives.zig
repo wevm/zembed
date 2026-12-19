@@ -201,6 +201,7 @@ pub const table = [_]Native{
     .{ .path = "__intrinsics.isPromise", .len = 1, .f = isPromiseNative },
     .{ .path = "__intrinsics.performThen", .len = 3, .f = performThenNative },
     .{ .path = "__intrinsics.promiseAllReady", .len = 2, .f = promiseAllReady },
+    .{ .path = "__intrinsics.promiseAllElement", .len = 2, .f = promiseAllElement },
     .{ .path = "Date.now", .len = 0, .f = dateNow },
     .{ .path = "Date.parse", .len = 1, .f = dateParse },
     .{ .path = "Date.UTC", .len = 7, .f = dateUTC },
@@ -2126,6 +2127,28 @@ fn promiseAllReady(vm: *Vm, this: Value, args: []const Value) Error!Value {
     }
     assert(o.b <= o.c);
     return .true;
+}
+
+/// `__intrinsics.promiseAllElement(state, i)`, for `builtins.js`: the resolve element function
+/// of index `i` for a `Promise.all` whose state array `state` holds the values, the resolve
+/// function of the result and the count of elements left (ECMA-262 27.2.4.1.3).
+fn promiseAllElement(vm: *Vm, this: Value, args: []const Value) Error!Value {
+    _ = this;
+    const state = arg(args, 0);
+    const i = arg(args, 1);
+    if (!realmArray(vm, state) or vm.elements(state).len != 3) return vm.throwType("bad state", .{});
+    const resolve = vm.elements(state)[1];
+    const resolving = resolve.isObject() and vm.obj(resolve).class == .native and
+        vm.obj(resolve).a == @backingInt(builtins.Special.resolve_fn);
+    if (!resolving or !i.isNumber()) return vm.throwType("bad state", .{});
+    const index = i.asNumber();
+    if (!(index >= 0 and index < @as(f64, @floatFromInt(vm.elements(vm.elements(state)[0]).len))))
+        return vm.throwType("bad state", .{});
+    const f = try builtins.newNative(vm, @backingInt(builtins.Special.all_element));
+    vm.objMut(f).value = state;
+    vm.objMut(f).b = @intFromFloat(index);
+    assert(vm.obj(f).c == 0);
+    return f;
 }
 
 /// The value of data property `key` of `v` or its prototypes, or `undefined` for a getter, a
