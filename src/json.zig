@@ -1076,13 +1076,31 @@ fn walk(vm: *Vm, root: Value, options: Options, gap_str: u32, sink: *Sink) Error
     if (!serializable(vm, first)) return .absent;
     if (try scalarOut(vm, first, sink)) return .written;
     // A native never reenters the interpreter. Borrow the idle regexp stack so a shallow
-    // report touches only its own levels, not a safety fill of all 1,024 entries.
-    var fallback: [max_depth]Level = undefined;
-    const levels: *[max_depth]Level = if (vm.regexp_scratch.len >= @sizeOf(@TypeOf(fallback)) and
+    // report touches only its own levels. Safe modes fill an undefined local at its
+    // declaration, so only the fallback frame declares the 24 KiB array.
+    if (vm.regexp_scratch.len >= @sizeOf([max_depth]Level) and
         @intFromPtr(vm.regexp_scratch.ptr) % @alignOf(Level) == 0)
-        @ptrCast(@alignCast(vm.regexp_scratch.ptr))
-    else
-        &fallback;
+        return walkLevels(vm, first, options, gap_str, sink, @ptrCast(@alignCast(vm.regexp_scratch.ptr)));
+    return walkOnStack(vm, first, options, gap_str, sink);
+}
+
+/// Walks with its levels on the native stack, for a VM without a large enough regexp stack.
+noinline fn walkOnStack(vm: *Vm, first: Value, options: Options, gap_str: u32, sink: *Sink) Error!Outcome {
+    var fallback: [max_depth]Level = undefined;
+    return walkLevels(vm, first, options, gap_str, sink, &fallback);
+}
+
+/// Writes the container `first` through the level stack `levels`.
+fn walkLevels(
+    vm: *Vm,
+    first: Value,
+    options: Options,
+    gap_str: u32,
+    sink: *Sink,
+    levels: *[max_depth]Level,
+) Error!Outcome {
+    assert(sink.len == 0 or sink.failed);
+    assert(first.isObject() or first.isBigInt());
     levels[0] = try open(vm, first, options, sink);
     var depth: u32 = 1;
     while (depth > 0) {
