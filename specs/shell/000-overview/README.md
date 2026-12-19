@@ -72,10 +72,13 @@ resource checks as an external command. A missing command or denial never select
 
 ### Pipes and output
 
-Today a pipeline's stages run one after another. Each pipe holds its writer's whole output, up
-to an eighth of the run's memory. A writer past that bound receives SIGPIPE, and a reader that
-then reads every byte fails the run with `limit`, unless SIGPIPE ended a streaming reader such as `cat`.
-The parked writers below remain proposed.
+Today a compound stage before the last one, such as a loop, runs as a process. It parks
+before its next command once its pipe holds 64 KiB unread, unless a reader blocks on the pipe.
+The shell waits while a new stage runs until it parks or ends, so stages keep their order.
+A simple stage runs in the shell, and a utility writes or reads its whole stream in one step.
+Each pipe holds at most an eighth of the run's memory. A writer past that bound receives
+SIGPIPE, and a reader that then reads every byte fails the run with `limit`, unless SIGPIPE
+ended a streaming reader such as `cat`. Resumable utilities remain proposed.
 
 Bound each pipe in bytes. A full pipe parks writers. Closing the last reader wakes writers
 with `EPIPE`. Closing the last writer permits EOF only after buffered bytes drain. Cancellation

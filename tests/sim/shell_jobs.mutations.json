@@ -25,6 +25,18 @@
       "breaks": "no leaks: a reaped child is freed",
       "find": "        _ = k.procs.orderedRemove(i);\n        free(k, p);\n        return;",
       "replace": "        _ = k.procs.orderedRemove(i);\n        return;"
+    },
+    {
+      "id": "park_past_blocked_reader",
+      "breaks": "bounded: a writer goes on past a full pipe while its reader blocks until the end, so `wc` counts every line",
+      "find": "        if (!readable(k, p, pipe)) return true;\n    }\n    return false;",
+      "replace": "        _ = readable(k, p, pipe);\n    }\n    return false;"
+    },
+    {
+      "id": "pipe_keeps_consumed",
+      "breaks": "bounded: a pipe drops what its reader consumed, so a loop's count prints at any memory",
+      "find": "    if (used < park_bytes and used < data.items.len) return;",
+      "replace": "    if (used > 0) return;"
     }
   ]
 }

@@ -20,6 +20,7 @@ const expand = @import("expand.zig");
 const syntax = @import("syntax.zig");
 const name_map = @import("names.zig");
 const files = @import("files");
+const builtins = @import("builtins.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Shell = interp.Shell;
@@ -53,6 +54,13 @@ pub const State = union(enum) {
     hold: *interp.Out,
     /// It reads a pipe that another process still writes.
     read: *Pipe,
+    /// It writes a pipeline's pipe that holds `park_bytes` unread, until a reader drains it,
+    /// blocks on it, or closes it.
+    write: *Pipe,
+    /// It started the pipeline stage that writes this pipe, and waits while that stage runs.
+    feed: *Pipe,
+    /// It waits for the pipeline stage with this pid to end.
+    join: u32,
     /// A stop signal stopped it until SIGCONT.
     stopped: u8,
     done,
@@ -107,13 +115,16 @@ pub const Proc = struct {
     /// A coprocess's name, whose variables the shell unsets when it reaps the process.
     coproc_name: [max_coproc_name]u8 = undefined,
     coproc_len: u8 = 0,
+    /// The pipeline pipe this stage reads, whose writers it closes when it ends.
+    closes: ?*Pipe = null,
 };
 
 /// The longest coprocess name whose variables a reap unsets.
 const max_coproc_name = 64;
 
-/// A pipe between processes: a coprocess's or a named pipe's. Writers append to `out`, and
-/// readers share `in`, whose position marks what they consumed.
+/// A pipe between processes: a coprocess's, a named pipe's, or one between pipeline stages,
+/// whose `out.pipe` is set. Writers append to `out`, and readers share `in`, whose position
+/// marks what they consumed. A pipeline's pipe drops the consumed bytes as it drains.
 pub const Pipe = struct {
     out: interp.Out = .{ .kind = .capture, .shared = true },
     in: interp.In = .{ .data = "", .shared = true },
@@ -126,6 +137,9 @@ pub const Pipe = struct {
 
 /// The most pipes a run holds.
 const max_pipes = 64;
+/// The unread bytes at which a pipeline stage that writes parks before its next command, as
+/// a write to a full 64 KiB Linux pipe blocks.
+pub const park_bytes = 64 << 10;
 
 const Pending = struct { pid: u32, sig: u32 };
 
@@ -171,6 +185,8 @@ pub const Kernel = struct {
     pub fn deinit(k: *Kernel) void {
         assert(k.procs.items.len <= max_procs);
         assert(k.pending.items.len <= max_pending);
+        // Pipeline stages read inputs their pipelines own, which go first.
+        for (k.procs.items) |p| if (p.pid == main_pid or p.state != .done) p.sh.releaseStages();
         for (k.procs.items) |p| {
             if (p.pid == main_pid) continue;
             free(k, p);
@@ -357,6 +373,202 @@ pub fn spawnReader(sh: *Shell, text: Bytes) Error!*Pipe {
     return pipe;
 }
 
+/// Starts the pipeline stage `cmd` as a process that writes `pipe` and reads `input`, or the
+/// shell's standard input when null. It holds no job number, leaves `$!` alone, and runs the
+/// parsed command, which the pipeline keeps until it reaps the stage. Null when the kernel
+/// holds `max_procs` processes, and the shell then runs the stage itself.
+pub fn spawnStage(sh: *Shell, cmd: *const syntax.Command, input: ?*interp.In, pipe: *Pipe) Error!?*Proc {
+    assert(pipe.out.pipe);
+    assert(cmd.kind != .simple);
+    const k = sh.kernel.?;
+    assert(k.procs.items.len <= max_procs);
+    if (k.procs.items.len >= max_procs) return null;
+    const gpa = sh.gpa;
+    const p = try gpa.create(Proc);
+    errdefer gpa.destroy(p);
+    const scratch = try interp.reserve(gpa, @min(job_scratch, sh.memory / 8));
+    errdefer interp.unreserve(gpa, scratch);
+    p.* = .{
+        .sh = undefined,
+        .pid = 0,
+        .ppid = sh.env.pid,
+        .scratch = scratch,
+        .gone = true,
+        .foreground = true,
+    };
+    p.sh = try sh.fork(scratch, &p.stdin);
+    errdefer p.sh.release();
+    p.pid = p.sh.env.pid;
+    p.sh.env.fds[0] = if (input) |i| .{ .in = i } else sh.env.fds[0];
+    p.sh.env.fds[1] = .{ .out = &pipe.out };
+    if (cmd.next == .pipe_both) p.sh.env.fds[2] = .{ .out = &pipe.out };
+    if (input) |i| if (i.shared) {
+        p.closes = pipeOf(i);
+    };
+    p.sh.proc = p;
+    try k.procs.append(gpa, p);
+    errdefer _ = k.procs.pop();
+    try p.sh.startStage(sh, cmd);
+    assert(p.pid > main_pid);
+    return p;
+}
+
+/// Opens a pipe between pipeline stages, whose writer receives SIGPIPE past `limit` bytes.
+/// Null when the run holds `max_pipes` pipes, and the stages then run one after another.
+pub fn openPipe(sh: *Shell, limit: u32) Error!?*Pipe {
+    const k = sh.kernel.?;
+    assert(limit > 0);
+    if (k.pipes.items.len >= max_pipes) return null;
+    const pipe = try newPipe(k);
+    pipe.out.pipe = true;
+    pipe.out.limit = limit;
+    pipe.in.pipe = true;
+    assert(pipe.out.shared);
+    return pipe;
+}
+
+/// Frees a pipeline's pipe once its stages ended.
+pub fn closePipe(sh: *Shell, pipe: *Pipe) void {
+    const k = sh.kernel.?;
+    assert(pipe.out.pipe);
+    for (k.pipes.items, 0..) |q, i| if (q == pipe) {
+        _ = k.pipes.orderedRemove(i);
+        break;
+    };
+    pipe.out.data.deinit(k.gpa);
+    k.gpa.destroy(pipe);
+}
+
+/// Marks that a pipeline pipe's last reader closed it, so a writer's next write raises
+/// SIGPIPE, and syncs `in` with the bytes the pipe holds and whether its writer overflowed.
+pub fn closeReader(in: *interp.In) void {
+    if (!in.shared) return;
+    const pipe = pipeOf(in);
+    if (!pipe.out.pipe) return;
+    sync(pipe);
+    pipe.out.closed = true;
+}
+
+/// Points a pipeline pipe's read end at what it holds, and carries the writer's overflow.
+fn sync(pipe: *Pipe) void {
+    assert(pipe.in.shared);
+    pipe.in.data = pipe.out.data.items;
+    pipe.in.overflowed = pipe.out.overflowed;
+}
+
+/// The pipeline pipe that `out` writes, or null for any other target.
+fn stagePipe(out: *interp.Out) ?*Pipe {
+    if (!out.shared or !out.pipe) return null;
+    const pipe: *Pipe = @alignCast(@fieldParentPtr("out", out));
+    assert(pipe.in.shared);
+    return pipe;
+}
+
+/// Parks `sh` before a simple command while its standard output or error is a pipeline's
+/// pipe that holds `park_bytes` unread for a reader that can take them, as a write to a full
+/// pipe blocks. Returns whether it parked.
+pub fn writeBlocks(sh: *Shell) bool {
+    const k = sh.kernel orelse return false;
+    const self = sh.proc.?;
+    assert(self.state == .run);
+    for ([_]u32{ 1, 2 }) |fd| {
+        const open = sh.env.fds[fd] orelse continue;
+        if (open != .out) continue;
+        const pipe = stagePipe(open.out) orelse continue;
+        if (writable(k, self, pipe)) continue;
+        self.state = .{ .write = pipe };
+        return true;
+    }
+    assert(self.state == .run);
+    return false;
+}
+
+/// Whether a writer of `pipe` goes on: the pipe holds fewer than `park_bytes` unread once
+/// it drops what its readers consumed, its readers closed it, or a reader blocks on it for
+/// more than it holds, as `wc` blocks until the writers end.
+fn writable(k: *Kernel, self: *Proc, pipe: *Pipe) bool {
+    assert(pipe.out.pipe);
+    compact(pipe);
+    if (pipe.out.closed) return true;
+    if (pipe.out.data.items.len -| pipe.in.pos < park_bytes) return true;
+    for (k.procs.items) |p| {
+        if (p == self or p.state != .read or p.state.read != pipe) continue;
+        if (!readable(k, p, pipe)) return true;
+    }
+    return false;
+}
+
+/// Drops the bytes a pipeline pipe's readers consumed once they reach `park_bytes` or all it
+/// holds, so each byte moves at most once per `park_bytes` the readers take.
+fn compact(pipe: *Pipe) void {
+    assert(pipe.out.pipe);
+    const data = &pipe.out.data;
+    const used: u32 = @intCast(@min(pipe.in.pos, data.items.len));
+    if (used == 0) return;
+    if (used < park_bytes and used < data.items.len) return;
+    const rest = data.items.len - used;
+    @memmove(data.items[0..rest], data.items[used..]);
+    data.items.len = rest;
+    pipe.in.pos = 0;
+    pipe.in.data = data.items;
+    assert(pipe.in.pos <= pipe.in.data.len);
+}
+
+/// Blocks `sh` while the pipeline stage it started to write `pipe` still runs, so the stage
+/// goes first until it parks, waits or ends, as when the stages ran one after another.
+/// Returns whether it blocked.
+pub fn feed(sh: *Shell, pipe: *Pipe) bool {
+    const k = sh.kernel.?;
+    const self = sh.proc.?;
+    assert(self.state == .run);
+    if (!feeding(k, self, pipe)) return false;
+    self.state = .{ .feed = pipe };
+    return true;
+}
+
+/// Whether a process that writes `pipe` runs or sleeps.
+fn feeding(k: *Kernel, self: *Proc, pipe: *Pipe) bool {
+    assert(pipe.out.pipe);
+    assert(k.procs.items.len > 0);
+    for (k.procs.items) |p| {
+        if (p == self) continue;
+        const runs = p.state == .run or p.state == .sleep;
+        if (runs and p.sh.writesTo(&pipe.out)) return true;
+    }
+    return false;
+}
+
+/// Returns the status of the pipeline stage `pid` once it ended, and reaps it, or blocks `sh`
+/// until it ends and returns null. Its end counts as a child's for the CHLD trap, as it
+/// counts when the shell runs the stage itself.
+pub fn reapStage(sh: *Shell, pid: u32) ?u8 {
+    const k = sh.kernel.?;
+    const self = sh.proc.?;
+    assert(self.state == .run);
+    const p = find(k, pid).?;
+    if (p.state != .done) {
+        self.state = .{ .join = pid };
+        return null;
+    }
+    const status = p.status;
+    reapPid(k, pid);
+    sh.childEnded();
+    return status;
+}
+
+/// Ends the pipeline stage `pid` at once, as the shell does when it leaves the pipeline
+/// early, and reaps it. Its writes and reads end with it.
+pub fn killStage(sh: *Shell, pid: u32) void {
+    const k = sh.kernel.?;
+    const p = find(k, pid) orelse return;
+    if (p.state != .done) {
+        p.sh.abort();
+        p.state = .run;
+        finish(k, p);
+    }
+    reapPid(k, pid);
+}
+
 /// Forks a process substitution's process to run `text` from `line`, and sets `$!`.
 fn substitute(sh: *Shell, text: Bytes, line: u32) Error!*Proc {
     assert(text.len <= std.math.maxInt(u32));
@@ -523,19 +735,52 @@ pub fn readBlocks(sh: *Shell, cmd: *const syntax.Command, argv: ?[]const Bytes) 
     const words = argv orelse &first;
     if (words.len == 0) return false;
     const name = words[0];
-    if (!readers.has(name)) return false;
+    if (name.len == 0) return false;
     const in = descriptorRead(sh, name, argv) orelse sh.input() orelse return false;
     if (!in.shared) return false;
     assert(in.pos <= std.math.maxInt(u32));
-    if (namesFile(sh, name, argv)) return false;
     const pipe = pipeOf(in);
-    self.line = eql(name, "read");
+    // A utility runs to its end in one step, so on a pipeline's pipe each waits for the
+    // writers to end, whether or not it reads, and a builtin or function reads as it goes.
+    const stage = pipe.out.pipe;
+    if (stage and !stageReads(sh, name)) return false;
+    if (!stage and !readers.has(name)) return false;
+    if (namesFile(sh, name, argv)) return false;
+    self.line = eql(name, "read") and (!stage or lineRead(argv orelse &first));
     if (readable(k, self, pipe)) {
         self.forced = false;
         pipe.seen = pipe.opens;
         return false;
     }
     self.state = .{ .read = pipe };
+    return true;
+}
+
+/// Whether `name` waits for the writers of a pipeline pipe on its standard input to end: a
+/// utility, or `mapfile` and `read`, which waits for a line or for the end.
+fn stageReads(sh: *Shell, name: Bytes) bool {
+    assert(name.len > 0);
+    if (eql(name, "read") or eql(name, "mapfile") or eql(name, "readarray")) return true;
+    return !builtins.isBuiltin(name) and !sh.env.functions.contains(name);
+}
+
+/// Whether `read` with the words `argv` returns at a newline: no `-d`, `-n` or `-N`, which
+/// end it at another delimiter or count.
+fn lineRead(argv: []const Bytes) bool {
+    assert(argv.len > 0);
+    var i: u32 = 1;
+    while (i < argv.len) : (i += 1) {
+        const arg = argv[i];
+        if (eql(arg, "--") or arg.len < 2 or arg[0] != '-') return true;
+        for (arg[1..], 1..) |c, at| {
+            if (c == 'd' or c == 'n' or c == 'N') return false;
+            // The option's value follows it in this word or in the next.
+            if (std.mem.indexOfScalar(u8, "aiptu", c) != null) {
+                if (at + 1 == arg.len) i += 1;
+                break;
+            }
+        }
+    }
     return true;
 }
 
@@ -653,7 +898,7 @@ pub fn schedule(sh: *Shell) Error!bool {
             sh.abort();
             return true;
         };
-        if (p.sh.frames.items.len == 0) finish(k, p);
+        if (p.sh.frames.items.len == p.sh.base) finish(k, p);
         if (k.steps) |left| if (left == 0) return false;
     }
     assert(k.procs.items.len > 0);
@@ -719,9 +964,17 @@ fn forceRead(k: *Kernel) bool {
     return false;
 }
 
+/// Whether the process `pid` ended or no longer exists.
+fn joined(k: *Kernel, pid: u32) bool {
+    const p = find(k, pid) orelse return true;
+    return p.state == .done;
+}
+
 fn finish(k: *Kernel, p: *Proc) void {
-    assert(p.sh.frames.items.len == 0);
+    assert(p.sh.frames.items.len == p.sh.base);
+    p.sh.abort();
     assert(p.state != .done);
+    if (p.closes) |pipe| pipe.out.closed = true;
     p.status = p.sh.status;
     p.end_ns = p.sh.now;
     p.sig = p.sh.signal_end;
@@ -748,6 +1001,12 @@ fn refresh(k: *Kernel) void {
     for (k.procs.items) |p| {
         if (p.state == .hold and !held(k, p, p.state.hold)) p.state = .run;
         if (p.state == .read and readable(k, p, p.state.read)) p.state = .run;
+        if (p.state == .write and writable(k, p, p.state.write)) p.state = .run;
+    }
+    // A stage that went on above keeps its starter waiting.
+    for (k.procs.items) |p| {
+        if (p.state == .feed and !feeding(k, p, p.state.feed)) p.state = .run;
+        if (p.state == .join and joined(k, p.state.join)) p.state = .run;
     }
     // A wait that returns reaps children, which changes the list, so each pass completes one.
     outer: for (0..max_procs) |_| {

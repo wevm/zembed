@@ -59,6 +59,8 @@ pub const Out = struct {
     limit: u32 = pipe_limit,
     /// The writer reached `limit`, so the pipe ends before the writer's output did.
     overflowed: bool = false,
+    /// The pipeline stage that reads the pipe ended, so the next write raises SIGPIPE.
+    closed: bool = false,
     /// The write end of a kernel pipe, which the kernel frees.
     shared: bool = false,
     /// A write to /dev/full or to a file failed since the command started.
@@ -146,16 +148,16 @@ pub const etc_passwd = "root:x:0:0:root:/root:/bin/bash\n" ++
     "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n" ++
     "spec:x:1000:1000::/home/spec:/bin/sh\n";
 
-/// The bytes a pipe holds before its writer receives SIGPIPE. A pipeline's stages run one
-/// after another, so a pipe holds the whole output of a writer whose reader reads it all:
+/// The bytes a pipe holds before its writer receives SIGPIPE. A simple stage runs to its end
+/// before the next starts, so a pipe holds the whole output of a writer whose reader reads it all:
 /// 16 MiB lets `cat` pass a large log through while a writer that never ends still stops.
 /// A process holds at most an eighth of its memory in one pipe (`pipeCap`), so the two
 /// pipes around a stage and the growth of each stay within its state's half.
 const pipe_limit = 16 << 20;
 
-/// The bytes a pipe holds when a compound command writes it. A loop pays a command per
-/// line, so `while true; do echo y; done | read x` stops after 1 MiB instead of after 8
-/// million commands. A loop whose reader reads more than 1 MiB loses the rest.
+/// The bytes a pipe holds when the shell runs a compound stage itself, because the run holds
+/// no room for another process or pipe. A loop pays a command per line, so `while true; do
+/// echo y; done | read x` stops after 1 MiB instead of after 8 million commands.
 const loop_pipe_limit = 1 << 20;
 
 /// The bytes an endless device such as /dev/zero reads as: a little more than a reader in
@@ -528,6 +530,24 @@ const Pipeline = struct {
     /// A signal to the process group, which reaches the later stages too, since bash runs
     /// them at once.
     group_sig: u32 = 0,
+    /// The stages that run as processes, which the pipeline reaps after its last stage.
+    stages: std.ArrayList(Stage) = .empty,
+    /// The stage that started last runs as a process.
+    spawned: bool = false,
+    /// The last stage ended, and the pipeline waits for the stages that run as processes.
+    ending: bool = false,
+};
+
+/// A compound pipeline stage that runs as a process, so it parks on a full pipe while the
+/// next stage reads it. The pipeline frees its input once the process ends, since the
+/// process reads it until then.
+const Stage = struct {
+    /// Zero once the pipeline reaped the process.
+    pid: u32,
+    /// The index of its status in the pipeline's statuses.
+    slot: u32,
+    pipe: *jobs.Pipe,
+    input: ?*In,
 };
 
 /// Saved state a command restores when it ends: a descriptor or a variable.
@@ -693,6 +713,9 @@ pub const Shell = struct {
     ast: std.heap.ArenaAllocator,
     env: Env,
     frames: std.ArrayList(Frame) = .empty,
+    /// The frames below this index copy the call and program frames of the shell that
+    /// started this pipeline stage, which lookups such as FUNCNAME read and no step runs.
+    base: u32 = 0,
     unwind: ?Unwind = null,
     status: u8 = 0,
     line: u32 = 0,
@@ -828,6 +851,7 @@ pub const Shell = struct {
             .discard => {},
             .full => o.failed = true,
             .capture => {
+                if (o.closed) return sh.brokePipe(o);
                 if (o.stop_count != null) if (readerGone(o, bytes)) |room| {
                     try appendRaw(sh.gpa, &o.data, bytes[0..room]);
                     return sh.brokePipe(o);
@@ -879,7 +903,7 @@ pub const Shell = struct {
         const open = sh.env.fds[fd] orelse return null;
         if (open != .out) return null;
         const o = open.out;
-        if (o.kind != .capture or o.stop_count != null or sh.endless) return null;
+        if (o.kind != .capture or o.stop_count != null or o.closed or sh.endless) return null;
         const end = o.data.items.len + len;
         if (end > 64 << 20 or (o.pipe and end > o.limit)) return null;
         if (len > 0) try growRaw(sh.gpa, &o.data, len);
@@ -927,7 +951,7 @@ pub const Shell = struct {
     /// write fails with EPIPE, as it does when the signal is ignored.
     fn brokePipe(sh: *Shell, o: *Out) void {
         assert(o.kind == .capture);
-        assert(o.stop_count != null);
+        assert(o.pipe or o.stop_count != null);
         const trap = sh.env.traps[13];
         if (sh.ignores(13) or trap != null) {
             o.failed = true;
@@ -2239,6 +2263,9 @@ pub const Shell = struct {
             },
             .list => {},
             .pipeline => |*p| {
+                // A pipeline that ends early ends the stages that still run with it.
+                for (p.stages.items) |st| if (st.pid != 0) jobs.killStage(sh, st.pid);
+                sh.dropStages(p);
                 if (p.out) |o| sh.freeOut(o);
                 if (p.input) |i| sh.freeIn(i);
             },
@@ -2609,6 +2636,44 @@ pub const Shell = struct {
         assert(sh.frames.items.len == 1);
     }
 
+    /// Runs `cmd` as a pipeline stage in a process that `fork` made, as `stepPipeline` runs
+    /// one in the shell: in a subshell of its state, counted at `level` plus one unless the
+    /// stage is itself a `( )` subshell. The pipeline keeps `cmd` until the stage ends.
+    pub fn startStage(sh: *Shell, parent: *const Shell, cmd: *const Command) Error!void {
+        assert(sh.frames.items.len == 0);
+        assert(cmd.kind != .simple);
+        // The stage sees what a subshell of `parent` sees: its call stack, `$?`, PIPESTATUS,
+        // loop depth, trap state and random sequence.
+        for (parent.frames.items) |f| switch (f.kind) {
+            .call, .program => try sh.frames.append(sh.gpa, f),
+            else => {},
+        };
+        sh.base = @intCast(sh.frames.items.len);
+        errdefer sh.abort();
+        try sh.pipestatus.appendSlice(sh.gpa, parent.pipestatus.items);
+        sh.status = parent.status;
+        sh.cond = parent.cond;
+        sh.loops = parent.loops;
+        sh.last_bg = parent.last_bg;
+        sh.random = parent.random;
+        sh.srandom = parent.srandom;
+        sh.in_debug = parent.in_debug;
+        sh.in_err = parent.in_err;
+        sh.in_return = parent.in_return;
+        sh.trap_depth = parent.trap_depth;
+        sh.debug_status = parent.debug_status;
+        sh.err_line = parent.err_line;
+        const saved = try sh.gpa.create(Env);
+        errdefer sh.gpa.destroy(saved);
+        saved.* = try sh.env.clone(sh.gpa);
+        errdefer saved.deinit(sh.gpa);
+        const uncounted = cmd.kind == .subshell and cmd.redirects.len == 0;
+        sh.subshell = parent.subshell + 1 - @intFromBool(uncounted);
+        try sh.push(.{ .subshell = .{ .saved = saved, .uncounted = uncounted } });
+        try sh.push(.{ .exec = .{ .cmd = cmd } });
+        assert(sh.frames.items.len == sh.base + 2);
+    }
+
     /// Frees a process that `fork` made. Its shared descriptor targets stay.
     pub fn release(sh: *Shell) void {
         assert(sh.frames.items.len <= max_frames);
@@ -2634,7 +2699,10 @@ pub const Shell = struct {
     /// Ends every construct in progress.
     pub fn abort(sh: *Shell) void {
         assert(sh.frames.items.len <= max_frames);
-        while (sh.frames.items.len > 0) sh.pop();
+        while (sh.frames.items.len > sh.base) sh.pop();
+        // The copied frames belong to the shell that started the stage.
+        sh.frames.items.len = 0;
+        sh.base = 0;
         assert(sh.frames.items.len == 0);
     }
 
@@ -2713,7 +2781,7 @@ pub const Shell = struct {
     /// Runs frames until the stack is empty, the process blocks, or fuel runs out.
     pub fn run(sh: *Shell) Error!void {
         assert(sh.frames.items.len <= max_frames);
-        while (sh.frames.items.len > 0) {
+        while (sh.frames.items.len > sh.base) {
             if (sh.host) |host| if (host.stopped) |stop| if (stop.*) return;
             if (sh.proc) |p| if (p.state != .run) return;
             if (sh.fuel == 0) return error.Limit;
@@ -3686,10 +3754,16 @@ pub const Shell = struct {
         assert(sh.timeout_count <= max_timeouts);
         var p = &sh.frames.items[index].kind.pipeline;
         // After the DEBUG trap of the next stage, the stage before it is already collected.
-        if (p.k > 0 and !p.debugged) {
+        if (p.k > 0 and !p.debugged and !p.ending and p.spawned) {
+            // The process's status takes its slot once the pipeline reaps it.
+            p.spawned = false;
+            try p.statuses.append(sh.alloc(), 0);
+            p.input = &p.stages.items[p.stages.items.len - 1].pipe.in;
+        } else if (p.k > 0 and !p.debugged and !p.ending) {
             if (p.out) |o| if (jobs.hold(sh, o)) return;
             try p.statuses.append(sh.alloc(), sh.stageStatus(p));
             assert(p.statuses.items.len > 0);
+            if (p.input) |i| jobs.closeReader(i);
             if (p.input) |i| try overflow(p, i);
             if (p.input) |i| sh.brokenPipe(p, i);
             if (p.input) |i| sh.freeIn(i);
@@ -3705,6 +3779,8 @@ pub const Shell = struct {
             }
         }
         if (p.k == p.cmds.len) {
+            p.ending = true;
+            if (try sh.reapStages(p)) return;
             if (p.saved) |fds| @memcpy(sh.env.fds[0..3], &fds);
             sh.pipestatus.clearRetainingCapacity();
             try sh.pipestatus.appendSlice(sh.gpa, p.statuses.items);
@@ -3725,6 +3801,9 @@ pub const Shell = struct {
         }
         p.debugged = false;
         p.k += 1;
+        if (!last and cmd.kind != .simple and sh.kernel != null) {
+            if (try sh.spawnStage(p, cmd)) return;
+        }
         if (!last) {
             const o = try sh.gpa.create(Out);
             const bound: u32 = if (cmd.kind == .simple) pipe_limit else loop_pipe_limit;
@@ -3755,6 +3834,71 @@ pub const Shell = struct {
         sh.bad_assign = false;
         try sh.push(.{ .exec = .{ .cmd = cmd } });
     }
+    /// Starts the compound stage `cmd` as a process that writes a pipe to the next stage,
+    /// and waits while it runs until it parks, waits or ends. Returns false when the run
+    /// holds no room for another process or pipe, and the shell runs the stage itself.
+    fn spawnStage(sh: *Shell, p: *Pipeline, cmd: *const Command) Error!bool {
+        assert(p.k < p.cmds.len);
+        assert(cmd.kind != .simple);
+        const pipe = try jobs.openPipe(sh, @min(sh.pipeCap(), pipe_limit)) orelse return false;
+        headReader(&pipe.out, &p.cmds[p.k]);
+        const proc = try jobs.spawnStage(sh, cmd, p.input, pipe) orelse {
+            jobs.closePipe(sh, pipe);
+            return false;
+        };
+        proc.sh.setSignal(p.group_sig);
+        try p.stages.append(sh.alloc(), .{
+            .pid = proc.pid,
+            .slot = p.k - 1,
+            .pipe = pipe,
+            .input = p.input,
+        });
+        p.input = null;
+        p.spawned = true;
+        _ = jobs.feed(sh, pipe);
+        return true;
+    }
+
+    /// Reaps the pipeline's stages that run as processes, in order, and sets their statuses.
+    /// Returns true while one still runs. Fails the run at its memory bound when a stage
+    /// read every byte of a pipe whose writer stopped at its bound, as `overflow` does.
+    fn reapStages(sh: *Shell, p: *Pipeline) Error!bool {
+        assert(p.ending);
+        assert(p.statuses.items.len == p.cmds.len);
+        for (p.stages.items) |*st| {
+            if (st.pid == 0) continue;
+            p.statuses.items[st.slot] = jobs.reapStage(sh, st.pid) orelse return true;
+            st.pid = 0;
+        }
+        var overflowed = false;
+        for (p.stages.items) |st| {
+            const i = st.input orelse continue;
+            jobs.closeReader(i);
+            if (i.overflowed and i.pos >= i.data.len) overflowed = true;
+        }
+        sh.dropStages(p);
+        if (overflowed) return error.OutOfMemory;
+        return false;
+    }
+
+    /// Frees the inputs and pipes of a pipeline's stages that run as processes, which the
+    /// caller reaped or ends with the run.
+    fn dropStages(sh: *Shell, p: *Pipeline) void {
+        for (p.stages.items) |st| if (st.input) |i| sh.freeIn(i);
+        if (sh.kernel != null) for (p.stages.items) |st| jobs.closePipe(sh, st.pipe);
+        p.stages.clearRetainingCapacity();
+    }
+
+    /// Frees the stage inputs of every pipeline frame before the kernel frees the processes
+    /// that read them and the pipes, as the run ends.
+    pub fn releaseStages(sh: *Shell) void {
+        for (sh.frames.items) |*f| if (f.kind == .pipeline) {
+            const p = &f.kind.pipeline;
+            for (p.stages.items) |st| if (st.input) |i| sh.freeIn(i);
+            p.stages.clearRetainingCapacity();
+        };
+    }
+
     fn execAt(sh: *Shell, index: u32) *Exec {
         assert(index < sh.frames.items.len);
         assert(sh.frames.items[index].kind == .exec);
@@ -3818,12 +3962,14 @@ pub const Shell = struct {
                 };
                 x.phase = 3;
                 if (jobs.readBlocks(sh, x.cmd, sh.execAt(index).argv)) return;
+                if (jobs.writeBlocks(sh)) return;
                 x.phase = 4;
                 return sh.begin(index);
             },
             3 => {
                 if (jobs.interrupted(sh)) |status| return sh.finish(status);
                 if (jobs.readBlocks(sh, x.cmd, sh.execAt(index).argv)) return;
+                if (jobs.writeBlocks(sh)) return;
                 x.phase = 4;
                 return sh.begin(index);
             },

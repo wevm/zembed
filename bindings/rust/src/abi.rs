@@ -164,7 +164,7 @@ pub(crate) mod status {
 
 /// Defaults and bounds.
 pub(crate) mod bounds {
-    pub(crate) const SPEC_VERSION: u64 = 2;
+    pub(crate) const SPEC_VERSION: u64 = 3;
     pub(crate) const MEMORY_BYTES: u64 = 67_108_864;
     pub(crate) const MIN_MEMORY_BYTES: u64 = 2_097_152;
     pub(crate) const MAX_CHECKS: u64 = 1_000_000;

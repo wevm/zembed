@@ -734,6 +734,30 @@ test "sh: a pipe holds an eighth of the view's memory and a run past it fails at
     , "Tool failed");
 }
 
+test "sh: a loop parks on a full pipe while its reader takes each line" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // At 16 MiB a pipe holds 2 MiB, and the loop writes 4 MiB of 1 KiB lines.
+    const view = try box.scope(.{ .limits = .{ .memory_bytes = 16 << 20 } });
+    try expectScript(view.sh,
+        \\l=$(printf %01023d 0)
+        \\for ((i=0;i<4096;i++)); do echo $l; done | { while read -r x; do n=$((n+1)); done; echo $n; }
+    , 0, "4096\n", "");
+    // `wc` reads only at the end, so the loop goes on to the pipe's bound and no further.
+    try expectScript(view.sh,
+        \\l=$(printf %01023d 0); for ((i=0;i<2048;i++)); do echo $l; done | wc -l
+    , 0, "2048\n", "");
+    try expectError(error.Limit, view.sh.exec(
+        \\l=$(printf %01023d 0); for ((i=0;i<2049;i++)); do echo $l; done | wc -l
+    ));
+    // Until a stage parks, it runs before the next one, as when stages ran one after another.
+    try expectScript(view.sh, "{ echo a >&2; } | { echo b >&2; }", 0, "", "a\nb\n");
+    // A loop that never ends stops at the write after its reader leaves, as SIGPIPE ends it.
+    try expectScript(view.sh,
+        \\while :; do echo y; done | { read a; read b; echo $a$b; }; echo ${PIPESTATUS[@]}
+    , 0, "yy\n141 0\n", "");
+}
+
 fn expectPython(view: Sandbox.Python, source: []const u8, code: u8, stdout: []const u8, stderr: []const u8) !void {
     var result = try view.exec(source, .{});
     defer result.deinit();
@@ -2897,7 +2921,7 @@ test "checkpoint: refuse another release's format, spec version and fingerprint 
     const saved = try order.checkpoint();
     defer gpa.free(saved);
     try expectEqualStrings("ZCP5", saved[0..4]);
-    try expectEqual(2, sdk.spec_version);
+    try expectEqual(3, sdk.spec_version);
     try expectEqual(sdk.spec_version, std.mem.readInt(u32, saved[4..8], .little));
     try expectEqual(sdk.fingerprint, std.mem.readInt(u64, saved[8..16], .little));
     try expect(sdk.fingerprint != 0);
