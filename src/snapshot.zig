@@ -287,7 +287,7 @@ pub fn readPopulated(
     if (try r.int(u32) != version) return error.StaleSnapshot;
     const top = try r.int(u32);
     engine.* = .{
-        .heap = .init(buffers.memory),
+        .heap = .initGrowable(buffers.memory, buffers.growth),
         .stack = buffers.stack,
         .frames = buffers.frames,
         .handlers = buffers.handlers,

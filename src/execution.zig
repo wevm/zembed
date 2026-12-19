@@ -64,6 +64,9 @@ pub fn compile(
             error.OutOfMemory => return .out_of_memory,
             error.NeedGc => {
                 gc.collect(engine);
+                // A collection that grew the heap spends no attempt. Growth stops at the
+                // heap's ceiling, so the attempts stay bounded.
+                if (engine.heap.grew and attempt > 0) attempt -= 1;
                 continue;
             },
         };
@@ -146,11 +149,12 @@ pub fn call(engine: *Vm, f: Value, this: Value, args: []const Value) Outcome {
             vm.flag_host,
         ) catch |err| switch (err) {
             error.NeedGc => {
-                if (retried) {
+                if (retried and !engine.heap.grew) {
                     engine.sp = base;
                     return .out_of_memory;
                 }
                 gc.collect(engine);
+                // A collection that grew the heap allows one more retry, up to its ceiling.
                 retried = true;
                 continue;
             },

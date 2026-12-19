@@ -92,12 +92,20 @@ pub fn run(vm: *Vm, floor: u32) Status {
                 continue;
             },
             error.NeedGc => {
-                if (vm.gc_retry) {
+                // A retry after a collection that grew the heap may find it short again, since
+                // one instruction can allocate more than once. Each such round grows the heap
+                // toward its ceiling, so the rounds are bounded.
+                if (vm.gc_retry and !vm.heap.grew) {
                     failAllocation(vm);
                     if (unwind(vm, floor)) |status| return status;
                     continue;
                 }
                 gc.collect(vm);
+                if (vm.gc_retry and !vm.heap.grew) {
+                    failAllocation(vm);
+                    if (unwind(vm, floor)) |status| return status;
+                    continue;
+                }
                 vm.gc_retry = true;
                 vm.fuel = fuel;
                 vm.fuel_overdraft = overdraft;

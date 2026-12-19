@@ -312,8 +312,34 @@ pub const populate_chunk = 64 << 10;
 pub const write_shift = 12;
 pub const write_words = 16;
 
+/// Each step of a growable heap adds at least half its private bytes, so a heap that reaches
+/// its ceiling moves its cells a logarithmic number of times. Steps end on 64 KiB pages.
+pub const grow_page = 64 << 10;
+
+/// How a host lets the heap grow. A collection that finds no room past `top` asks `grow` for a
+/// longer `bytes`, up to `ceiling`. The host keeps the bytes below `skip` unallocated, since
+/// the frozen image's offsets resolve against the template there.
+pub const Growth = struct {
+    /// Moves the heap to `len` bytes, keeping its cells, and returns whether it did. It updates
+    /// `bytes`, `limit` and `size`. Only a collection calls it, between two instructions, so no
+    /// borrowed slice of the old bytes survives the move.
+    grow: ?*const fn (heap: *Heap, len: u32) bool = null,
+    /// The heap's bytes, of which `bytes` is a prefix while a tree lends part of them.
+    size: u32 = 0,
+    /// The most bytes the heap may grow to.
+    ceiling: u32 = 0,
+    /// The bytes below the private region, which a host leaves unallocated.
+    skip: u32 = 0,
+};
+
 pub const Heap = struct {
     bytes: []align(16) u8,
+    growth: Growth = .{},
+    /// The size of the last allocation that found no room, which the next collection makes
+    /// room for, or 0.
+    need: u32 = 0,
+    /// The last collection grew the heap, so a retry that fails again may grow it again.
+    grew: bool = false,
     /// Code and strings in the image form a closed graph with stable offsets.
     frozen: u32 = 0,
     template: []const u8 = &.{},
@@ -352,6 +378,38 @@ pub const Heap = struct {
         return .{ .bytes = bytes, .top = 16, .limit = @intCast(bytes.len - reserve) };
     }
 
+    /// A heap over `bytes` that grows through `growth` when it has a `grow` function.
+    pub fn initGrowable(bytes: []align(16) u8, growth: Growth) Heap {
+        var heap = init(bytes);
+        if (growth.grow != null) {
+            assert(growth.size == bytes.len);
+            assert(growth.ceiling >= bytes.len);
+        }
+        heap.growth = growth;
+        return heap;
+    }
+
+    /// Grows a growable heap so cells up to `want` and the reserve fit, and returns whether
+    /// they fit. A collection or a host calls it between instructions, where no slice of the
+    /// bytes survives.
+    pub fn expand(heap: *Heap, want: u64) bool {
+        const end = want +| reserve;
+        if (end <= heap.bytes.len) return true;
+        const grow = heap.growth.grow orelse return false;
+        const len = heap.bytes.len;
+        if (len >= heap.growth.ceiling) return false;
+        assert(len == heap.growth.size);
+        assert(heap.growth.skip < len);
+        const private = len - heap.growth.skip;
+        const step = std.mem.alignForward(u64, @max(end, len + private / 2), grow_page);
+        const next: u32 = @intCast(@min(step, heap.growth.ceiling));
+        if (!grow(heap, next)) return false;
+        assert(heap.bytes.len == next);
+        assert(heap.limit == next - reserve);
+        heap.grew = true;
+        return end <= next;
+    }
+
     /// A new cell of `kind` with `payload` bytes after its header, zeroed.
     pub fn alloc(heap: *Heap, kind: Kind, payload: u32) Error!u32 {
         return heap.allocate(kind, payload, true);
@@ -360,7 +418,10 @@ pub const Heap = struct {
     fn allocate(heap: *Heap, kind: Kind, payload: u32, clear: bool) Error!u32 {
         assert(heap.top % 16 == 0);
         const size = std.mem.alignForward(u64, @as(u64, payload) + 16, 16);
-        if (heap.top + size > heap.limit) return error.NeedGc;
+        if (heap.top + size > heap.limit) {
+            heap.need = @intCast(@min(size, std.math.maxInt(u32)));
+            return error.NeedGc;
+        }
         if (heap.inject != 0 and !heap.inject_hold and heap.limit < heap.bytes.len) {
             var x = heap.inject;
             x ^= x << 13;

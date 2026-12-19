@@ -35,6 +35,8 @@ const builtins_js = @embedFile("builtins.js");
 
 pub const Buffers = struct {
     memory: []align(16) u8,
+    /// How the heap grows past `memory`, or no growth.
+    growth: heap.Growth = .{},
     /// The host keeps the immutable image alive until the VM closes.
     template: []const u8 = &.{},
     stack: []Value,
@@ -52,7 +54,7 @@ pub const InitError = error{ OutOfMemory, BuiltinsFailed };
 /// Builds a realm in `buffers` and runs the JavaScript builtins.
 pub fn init(engine: *Vm, gpa: std.mem.Allocator, buffers: Buffers) InitError!void {
     engine.* = .{
-        .heap = .init(buffers.memory),
+        .heap = .initGrowable(buffers.memory, buffers.growth),
         .stack = buffers.stack,
         .frames = buffers.frames,
         .handlers = buffers.handlers,
@@ -265,7 +267,7 @@ pub fn restore(
     if (word(bytes, 1) != image_version) return error.BadImage;
     const top = word(bytes, 2);
     engine.* = .{
-        .heap = .init(buffers.memory),
+        .heap = .initGrowable(buffers.memory, buffers.growth),
         .stack = buffers.stack,
         .frames = buffers.frames,
         .handlers = buffers.handlers,

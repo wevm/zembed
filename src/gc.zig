@@ -98,6 +98,23 @@ const Ctx = struct {
 };
 
 pub fn collect(vm: *Vm) void {
+    const need = vm.heap.need;
+    vm.heap.need = 0;
+    vm.heap.grew = false;
+    // A growable heap under its collection budget grows in place of a collection, so it
+    // collects when a heap of its ceiling would. That keeps `collections` and the reuse
+    // that depends on it.
+    if (need != 0 and vm.heap.top - vm.pinned +| need <= vm.collect_after and
+        vm.heap.expand(vm.heap.top +| need)) return;
+    compactHeap(vm);
+    // After a collection, a growable heap makes room for the failed allocation. It grows
+    // toward the next collection's budget only as the cell allocates.
+    _ = vm.heap.expand(vm.heap.top +| need);
+    assert(vm.heap.need == 0);
+    assert(!vm.heap.grew or vm.heap.growth.grow != null);
+}
+
+fn compactHeap(vm: *Vm) void {
     var ctx: Ctx = .{ .vm = vm, .mode = .mark };
     vm.mark_top = 0;
     for (vm.frames[0..vm.fp]) |f| {

@@ -221,7 +221,8 @@ pub fn runJobs(vm: *Vm) vm_mod.Status {
         const head = vm.job_head;
         const status = runJob(vm) catch |err| switch (err) {
             error.NeedGc => {
-                if (retried) return .threw;
+                // A collection that grew the heap allows one more retry, up to its ceiling.
+                if (retried and !vm.heap.grew) return .threw;
                 vm.fuel = fuel;
                 vm.fuel_overdraft = overdraft;
                 vm.fuel_charged = charged;

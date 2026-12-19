@@ -339,7 +339,12 @@ pub fn newBuffer(vm: *Vm, len: u64, max: ?u64) Error!Value {
     const gap = vm.buffer_gap;
     const reuse = large and gap != 0 and vm.heap.header(gap).size >= size;
     if (!reuse and large and !vm.gc_retry and used >= Vm.collection_window and
-        used + cap > @max(vm.collect_after, vm.buffer_peak)) return error.NeedGc;
+        used + cap > @max(vm.collect_after, vm.buffer_peak))
+    {
+        // A growable heap makes room for the store after the collection.
+        vm.heap.need = size;
+        return error.NeedGc;
+    }
     const cell = if (reuse) blk: {
         const left = vm.heap.header(gap).size - size;
         vm.buffer_gap = if (left == 0) 0 else gap + size;
