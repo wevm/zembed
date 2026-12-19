@@ -1,4 +1,4 @@
-import {readFile} from 'node:fs/promises'
+import {readFile, writeFile} from 'node:fs/promises'
 import {build} from 'esbuild'
 
 let source = await readFile('node_modules/@formatjs/intl-collator/polyfill-force.js','utf8')
@@ -47,7 +47,20 @@ for (const locale of Object.values(locales)) {
     locale[name] = JSON.stringify(data)
   }
 }
+// Han and kana tailorings hold a third of the collator. The image leaves them to the locale
+// scripts of ja, ko and zh, which add them back through `Intl.Collator.__addTailorings`.
+const separate = {ja: ['ja'], ko: ['ko'], zh: ['zh', 'zh-Hant']}
+const added = {}
+for (const locale of Object.keys(separate)) {
+  added[locale] = locales[locale]
+  delete locales[locale]
+}
 source = source.slice(0,start) + prelude + `const levels=${JSON.stringify(levels)}, collationTailorings=${JSON.stringify(locales)}` + source.slice(end)
+const listStart = source.indexOf('const availableCollationLocales = [')
+const listEnd = source.indexOf('];', listStart)
+let list = source.slice(listStart, listEnd)
+for (const tag of Object.values(separate).flat()) list = list.replace(`\t"${tag}",\n`, '')
+source = source.slice(0, listStart) + list + source.slice(listEnd)
 source = source.replace('return data && ownValue(data, collation);', `let entry = data && ownValue(data, collation);
   if(typeof entry==='string') {
     entry = parseJSON(entry);
@@ -72,4 +85,23 @@ Object.assign(String.prototype, {
     return applyCompare(compareGetter, collator, [])(left, right);
   }
 });`
+source += `
+Object.defineProperty(IntrinsicCollator, '__addTailorings', {configurable: true, value(tags, tailorings) {
+  Object.assign(collationTailorings, tailorings);
+  for (const locale of tags) {
+    const metadata = collationLocaleData[locale];
+    Collator.availableLocales.add(locale);
+    Collator.localeData[locale] = {...metadata, co: [null, ...metadata.co.filter(value => value !== 'default')],
+      kn: [...metadata.kn], kf: [...metadata.kf]};
+    searchLocaleData[locale] = {...Collator.localeData[locale], co: [null], kf: [...metadata.searchKf],
+      ignorePunctuation: metadata.searchIgnorePunctuation};
+  }
+}});`
 await build({banner:{js:'// Realm initializer.'},stdin:{contents:source,resolveDir:process.cwd()},bundle:true,minify:true,format:'iife',target:'es2022',charset:'utf8',outfile:'collator.js'})
+// Run after build.mjs, which writes each locale script without its tailorings.
+for (const [locale, tags] of Object.entries(separate)) {
+  const path = `locales/${locale}.js`
+  const script = (await readFile(path, 'utf8')).split('\nIntl.Collator.__addTailorings(')[0].trimEnd()
+  const call = `Intl.Collator.__addTailorings(${JSON.stringify(tags)},${JSON.stringify({[locale]: added[locale]})});`
+  await writeFile(path, `${script}\n${call}\n`)
+}

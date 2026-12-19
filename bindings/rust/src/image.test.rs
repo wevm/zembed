@@ -102,3 +102,33 @@ fn damaged_images_and_impure_setup_are_refused() -> Result<(), Box<dyn std::erro
     }
     Ok(())
 }
+
+#[cfg(feature = "intl")]
+#[test]
+fn runtime_images_add_a_locale_beyond_the_default() -> Result<(), Box<dyn std::error::Error>> {
+    // The linked Intl image formats English. A locale script adds German to a runtime image.
+    let bytes = image::build(&image::BuildOptions {
+        scripts: vec![include_str!("../../../src/lib/intl/locales/de.js").into()],
+        ..Default::default()
+    })?;
+    let german = Sandbox::with_tool(sandbox::JavaScriptOptions {
+        image: Some(bytes.into()),
+        ..Default::default()
+    })?;
+    let english = Sandbox::with_tool(sandbox::JavaScriptOptions::default())?;
+    // Expected values follow ECMA-402 and CLDR's de data: phonebook order sorts ä as ae.
+    let probe = "const utc = { timeZone: 'UTC', dateStyle: 'long' }
+      text([new Intl.NumberFormat('de-DE').format(1234.5),
+        new Intl.DateTimeFormat('de-DE', utc).format(0),
+        ['ä', 'ad'].sort(new Intl.Collator('de-DE-u-co-phonebk').compare).join(),
+        Intl.DateTimeFormat.supportedLocalesOf('de-DE').length].join('|'))";
+    assert_eq!(
+        wait(german.js.exec(probe))?.output,
+        [Output::Text("1.234,5|1. Januar 1970|ad,ä|1".into())]
+    );
+    assert_eq!(
+        wait(english.js.exec(probe))?.output,
+        [Output::Text("1,234.5|January 1, 1970|ad,ä|0".into())]
+    );
+    Ok(())
+}

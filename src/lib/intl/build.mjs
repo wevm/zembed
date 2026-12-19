@@ -1,15 +1,19 @@
 import { build } from 'esbuild'
-import { readFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, readFile } from 'node:fs/promises'
 
 const imports = []
-const locales = 'ar ar-EG de de-AT en-GB en-IN es fa fr hi it ja ko pl pt pt-PT ru sl sv th tr zh zh-Hant'.split(' ')
+// The image formats English. Each locale in `extra` is a setup script in `locales/`, which an
+// image runs after the Intl scripts. Add a locale to `extra` to write its script.
+const locales = []
+const extra = 'ar ar-EG de de-AT en-GB en-IN es fa fr hi it ja ko pl pt pt-PT ru sl sv th tr zh zh-Hant'.split(' ')
 const calendars = []
+const calendarPackages = []
 for (const name of Object.keys(JSON.parse(await readFile('package.json', 'utf8')).dependencies)) {
   if (!name.startsWith('@formatjs/intl-datetimeformat-calendar-')) continue
+  calendarPackages.push(name)
   calendars.push(`import './node_modules/${name}/index.js'`)
-  for (const locale of ['en', 'zh']) {
-    calendars.push(`import './node_modules/${name}/locale-data/${locale}.js'`)
-  }
+  calendars.push(`import './node_modules/${name}/locale-data/en.js'`)
 }
 imports.push(`import './node_modules/@formatjs/intl-pluralrules/locale-data/gv.js'`)
 for (const locale of locales) {
@@ -146,3 +150,22 @@ await build({
     }))
   }}]
 })
+// Each locale script registers FormatJS's locale data through `__addLocaleData`, which the
+// image keeps. The calendars' Chinese names travel with `zh`.
+await mkdir('locales', { recursive: true })
+for (const locale of extra) {
+  const plural = existsSync(`node_modules/@formatjs/intl-pluralrules/locale-data/${locale}.js`)
+    ? locale : locale.split('-')[0]
+  const files = [`@formatjs/intl-pluralrules/locale-data/${plural}`]
+  for (const name of ['numberformat', 'datetimeformat', 'relativetimeformat', 'listformat']) {
+    files.push(`@formatjs/intl-${name}/locale-data/${locale}`)
+  }
+  if (locale === 'zh') files.push(...calendarPackages.map(name => `${name}/locale-data/zh`))
+  await build({
+    banner: { js: `// Intl locale ${locale}. Run it after runtime.js and collator.js.` },
+    // Parse the date patterns while recording the image, as warm.js does for English.
+    stdin: { contents: [...files.map(file => `import './node_modules/${file}.js'`),
+      `new Intl.DateTimeFormat('${locale}', { timeZone: 'UTC' }).format(0)`].join('\n'), resolveDir: process.cwd() },
+    bundle: true, minify: true, format: 'iife', charset: 'utf8', target: 'es2022', outfile: `locales/${locale}.js`,
+  })
+}

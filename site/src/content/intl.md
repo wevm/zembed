@@ -99,8 +99,47 @@ The run emits `January 14, 2027`.
 
 **The image costs only the sandboxes that request it.** Each typed Intl module is about 7 MB, and its realm holds 50 MiB of heap. Each cell therefore needs a `memoryBytes` limit above 50 MiB. A native `zembed-cell` built with `-Dintl` grows from 2.3 MB to 58 MB.
 
-**English dates start parsed.** The image parses the English date patterns at build time, so the first English `DateTimeFormat` of a fresh run took 4.1 ms. Another locale parses its patterns on first use and costs fuel. That took 2 s for `de` in a fresh run, and a session pays it once.
+**English dates start parsed.** The image parses the English date patterns at build time, so the first English `DateTimeFormat` of a fresh run took 4.1 ms. A locale script parses its own patterns while its image builds.
 
 > **First use**
 >
 > A TypeScript sandbox with `node` and Intl took 30 ms to create and 89 ms for its first run. Later fresh runs took a median of 2.4 ms.
+
+## Locales
+
+The image formats English only, and every other locale falls back to it. Its collator orders text by the Unicode root order and by each locale's tailoring, except Japanese, Korean and Chinese.
+
+**A runtime image adds a locale.** `src/lib/intl/locales/<tag>.js` registers one locale's plural rules, numbers, dates, relative time and lists. Pass it to an image build, and every cell of a sandbox on that image formats the locale. The `ja`, `ko` and `zh` scripts also add their collation.
+
+**Example: format an invoice total in German.** The image starts from the linked Intl realm and runs the German script once.
+
+```ts
+// Build an image that adds German to the Intl module.
+const german = await Fs.readFile(new URL('../../../src/lib/intl/locales/de.js', import.meta.url))
+const image = await Image.build({ lib: ['esnext.intl'], scripts: [german.toString()] })
+await using box = await Sandbox.create({ tools: [javascript({ image })] })
+```
+
+```zig
+// Build an image that adds German to the linked Intl realm.
+const image = try sdk.images.build(gpa, .{ .scripts = &.{@embedFile("intl_de")} });
+defer gpa.free(image);
+var german = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .image = image })} });
+defer german.deinit();
+```
+
+```rust
+// Build an image that adds German to the linked Intl realm.
+let bytes = image::build(&image::BuildOptions {
+    scripts: vec![include_str!("../../../src/lib/intl/locales/de.js").into()],
+    ..Default::default()
+})?;
+let german = Sandbox::with_tool(sandbox::JavaScriptOptions {
+    image: Some(bytes.into()),
+    ..Default::default()
+})?;
+```
+
+`new Intl.NumberFormat('de-DE').format(1234.5)` then returns `1.234,5`, where the linked image returns `1,234.5`.
+
+**A build links a locale for every sandbox.** Pass its script after the Intl scripts, as in `zig build -Dintl=true -Dimage-script=src/lib/intl/locales/de.js`. A locale without a script needs its tag in `extra` in `src/lib/intl/build.mjs` and a run of the generators that `src/lib/intl/README.md` names.

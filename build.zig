@@ -554,6 +554,10 @@ pub fn build(b: *std.Build) void {
         // kcov reads the line tables that LLVM writes, not those of the self-hosted backend.
         suite.*.use_llvm = true;
         suite.*.root_module.addOptions("config", suite_options);
+        // The locale test adds German to a runtime image from the script `build.mjs` writes.
+        suite.*.root_module.addAnonymousImport("intl_de", .{
+            .root_source_file = b.path("src/lib/intl/locales/de.js"),
+        });
         suite.*.root_module.linkSystemLibrary("sqlite3", .{});
         check.dependOn(&suite.*.step);
     }

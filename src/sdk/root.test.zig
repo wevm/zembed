@@ -197,7 +197,8 @@ test "create: adds Intl and Temporal to the image that links them" {
         .tools = &.{sdk.javascript(.{ .lib = &.{ .node, .@"esnext.intl" } })},
     });
     defer box.deinit();
-    // Expected values follow ECMA-402 and the Temporal proposal for the UTC epoch.
+    // Expected values follow ECMA-402 and the Temporal proposal for the UTC epoch. The linked
+    // image formats English only, so de-DE falls back to the default locale, en-US.
     var run = try box.js.exec(
         \\const date = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'long' })
         \\text([date.format(0), new Intl.NumberFormat('de-DE').format(1234.5),
@@ -205,7 +206,27 @@ test "create: adds Intl and Temporal to the image that links them" {
         \\  require('node:path').join('a', 'b')].join('|'))
     , .{});
     defer run.deinit();
-    try host.expectOnly(run, "January 1, 1970|1.234,5|2027-01-01|a/b");
+    try host.expectOnly(run, "January 1, 1970|1,234.5|2027-01-01|a/b");
+}
+
+test "images: add a locale beyond the default to a runtime image" {
+    if (!config.intl) return error.SkipZigTest;
+    const image = try sdk.images.build(gpa, .{ .scripts = &.{@embedFile("intl_de")} });
+    defer gpa.free(image);
+    var german = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .image = image })} });
+    defer german.deinit();
+    var english = try Sandbox.create(gpa, io, .{});
+    defer english.deinit();
+    // Expected values follow ECMA-402 and CLDR's de data: phonebook order sorts ä as ae.
+    const probe =
+        \\const utc = { timeZone: 'UTC', dateStyle: 'long' }
+        \\text([new Intl.NumberFormat('de-DE').format(1234.5),
+        \\  new Intl.DateTimeFormat('de-DE', utc).format(0),
+        \\  ['ä', 'ad'].sort(new Intl.Collator('de-DE-u-co-phonebk').compare).join(),
+        \\  Intl.DateTimeFormat.supportedLocalesOf('de-DE').length].join('|'))
+    ;
+    try host.expectRun(german.js, probe, "1.234,5|1. Januar 1970|ad,ä|1");
+    try host.expectRun(english.js, probe, "1,234.5|January 1, 1970|ad,ä|0");
 }
 
 test "create: keeps tools under sandbox so no tool name clashes with a global" {

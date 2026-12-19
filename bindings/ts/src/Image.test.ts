@@ -1,3 +1,4 @@
+import * as Fs from 'node:fs/promises'
 import { Errors, Image, Sandbox } from 'zembed'
 import { javascript } from 'zembed/tools'
 
@@ -52,6 +53,23 @@ describe('build', () => {
     expect(() => plain.js.restore({ snapshot })).toThrow(
       expect.objectContaining({ code: 'stale-snapshot' }),
     )
+  })
+
+  test('adds a locale beyond the default', async () => {
+    // The Intl module formats English. A locale script adds German to the image.
+    const german = await Fs.readFile(new URL('../../../src/lib/intl/locales/de.js', import.meta.url))
+    const image = await Image.build({ lib: ['esnext.intl'], scripts: [german.toString()] })
+    await using box = await Sandbox.create({ tools: [javascript({ image })] })
+    await using plain = await Sandbox.create({ tools: [javascript({ lib: ['esnext.intl'] })] })
+
+    // Expected values follow ECMA-402 and CLDR's de data: phonebook order sorts ä as ae.
+    const probe = `const utc = { timeZone: 'UTC', dateStyle: 'long' }
+      text([new Intl.NumberFormat('de-DE').format(1234.5),
+        new Intl.DateTimeFormat('de-DE', utc).format(0),
+        ['ä', 'ad'].sort(new Intl.Collator('de-DE-u-co-phonebk').compare).join(),
+        Intl.DateTimeFormat.supportedLocalesOf('de-DE').length].join('|'))`
+    expect(text(await box.js.exec(probe))).toBe('1.234,5|1. Januar 1970|ad,ä|1')
+    expect(text(await plain.js.exec(probe))).toBe('1,234.5|January 1, 1970|ad,ä|0')
   })
 
   test('selects the module of the library the image grew from', async () => {

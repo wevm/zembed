@@ -5,11 +5,24 @@
 patterns once, so each cell starts with them.
 The [FormatJS](https://github.com/formatjs/formatjs) versions and integrity hashes live in `package-lock.json`.
 The generator expands date patterns, time zones and collation pages on first use in the cell.
-
-The image includes English display names. `build.mjs` lists the other locales for dates,
-numbers, lists, plurals and relative time. `casing.mjs` uses the Unicode 17.0.0
+`casing.mjs` uses the Unicode 17.0.0
 [combining classes](https://www.unicode.org/Public/17.0.0/ucd/extracted/DerivedCombiningClass.txt)
 under the [Unicode license](../idna/LICENSE-Unicode).
+
+## Locales
+
+The image formats English only. Its collator holds the root order and the tailorings of every
+locale except Japanese, Korean and Chinese. Other locales format as English, the default locale.
+
+`locales/<tag>.js` adds one locale to an image: plural rules, numbers, dates, relative time and
+lists. Run it as a setup script after the Intl scripts, as the
+[Intl guide](../../../site/src/content/intl.md) shows.
+
+The directory holds ar, ar-EG, de, de-AT, en-GB, en-IN, es, fa, fr, hi, it, ja, ko, pl, pt,
+pt-PT, ru, sl, sv, th, tr, zh and zh-Hant. `ja.js`, `ko.js` and `zh.js` also add their
+collation, and `zh.js` adds the Chinese calendar names.
+
+To ship another locale, add its tag to `extra` in `build.mjs` and run both generators.
 
 ```sh
 # The calendar plugin and DateTimeFormat specify different peer patch levels.

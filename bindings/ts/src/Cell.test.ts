@@ -117,7 +117,8 @@ describe('create', () => {
   })
 
   test('adds Intl and Temporal only to the libraries that name them', async () => {
-    // Expected values follow ECMA-402 and the Temporal proposal for the UTC epoch.
+    // Expected values follow ECMA-402 and the Temporal proposal for the UTC epoch. The Intl
+    // module formats English only, so de-DE falls back to the default locale, en-US.
     const source = `const date = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'long' })
       text([date.format(0), new Intl.NumberFormat('de-DE').format(1234.5),
         Temporal.PlainDate.from('2026-12-31').add({ days: 1 }).toString(),
@@ -132,7 +133,7 @@ describe('create', () => {
       // The image parses English date patterns once. Parsing them per cell takes over 10M.
       expect(await box.js.exec(source, { limits: { fuel: 1_000_000 } })).toStrictEqual({
         logs: [],
-        output: [{ type: 'text', text: `January 1, 1970|1.234,5|2027-01-01|${tail}` }],
+        output: [{ type: 'text', text: `January 1, 1970|1,234.5|2027-01-01|${tail}` }],
         status: 'ok',
         stored: {},
       })
