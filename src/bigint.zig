@@ -477,7 +477,7 @@ pub fn limbs(vm: *Vm, v: Value) []u32 {
     assert(v.isBigInt());
     const at = v.payload();
     const n = vm.heap.header(at).len / 4;
-    return vm.heap.raw(u32, at)[0..n];
+    return vm.heap.rawMut(u32, at)[0..n];
 }
 
 pub fn isNeg(vm: *Vm, v: Value) bool {
@@ -500,7 +500,7 @@ fn cell(vm: *Vm, n: u64) Error!u32 {
 }
 
 fn room(vm: *Vm, at: u32) []u32 {
-    return vm.heap.raw(u32, at);
+    return vm.heap.rawMut(u32, at);
 }
 
 /// Makes cell `at` the BigInt of its first `len` limbs, negative when `neg` and nonzero.
@@ -509,7 +509,7 @@ fn seal(vm: *Vm, at: u32, len: u32, neg: bool) Error!Value {
     assert(len <= m.len);
     const n = trimmed(m[0..len]);
     if (bitLen(m[0..n]) > max_bits) return tooLarge(vm);
-    const h = vm.heap.header(at);
+    const h = vm.heap.headerMut(at);
     h.len = n * 4;
     h.pad = @intFromBool(neg and n > 0);
     return Value.bigint(at);
@@ -635,7 +635,7 @@ pub fn toString(vm: *Vm, v: Value, radix: u8) Error!u32 {
     const buf = try vm.heap.rawCell(.bytes, most);
     const w = room(vm, work)[0..n];
     @memcpy(w, limbs(vm, v));
-    const bytes = vm.heap.raw(u8, buf)[0..most];
+    const bytes = vm.heap.rawMut(u8, buf)[0..most];
     const text = toDigits(bytes, w, radix);
     const neg = isNeg(vm, v);
     const start = @intFromPtr(text.ptr) - @intFromPtr(bytes.ptr);

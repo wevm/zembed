@@ -178,7 +178,7 @@ pub noinline fn run(vm: *vm_mod.Vm, bytes: []const u8, locals: [*]Value, consts:
     }
     for (code[1..n]) |i| {
         if (i.dst >= first_temp) continue;
-        const dest = if (loop.boxed == i.dst) &vm.obj(locals[i.dst]).value else &locals[i.dst];
+        const dest = if (loop.boxed == i.dst) &vm.objMut(locals[i.dst]).value else &locals[i.dst];
         dest.* = Value.number(regs[i.dst]);
     }
 }
@@ -283,15 +283,15 @@ fn foldCounter(loop: *const Loop, regs: *const [256]f64, locals: [*]Value, fuel:
 // retry, a capacity change or a collection. No borrowed register survives a move.
 fn appendRecord(vm: *vm_mod.Vm, loop: *const Loop, regs: *const [256]f64, key: u8) bool {
     const dst = loop.output.?;
-    const o = vm.obj(dst);
+    const o = vm.objMut(dst);
     const map = o.class == .map;
     const capacity = if (map) (vm.heap.header(o.a).size - 16) / 16 else o.c;
     if (o.b >= capacity or vm.heap.top - vm.pinned > vm.collect_after) return false;
     const l = &loop.record;
     const top = vm.heap.top;
     const row = vm.newPlainObject(vm.realm.object, l.count) catch return false;
-    vm.obj(row).count = l.count;
-    for (vm_mod.props(vm, row.payload()), 0..) |*p, pos| {
+    vm.objMut(row).count = l.count;
+    for (vm_mod.propsMut(vm, row.payload()), 0..) |*p, pos| {
         const x = regs[l.values[pos]];
         const value = if (l.prefix[pos] == 0)
             Value.number(x)
@@ -307,7 +307,7 @@ fn appendRecord(vm: *vm_mod.Vm, loop: *const Loop, regs: *const [256]f64, key: u
         const set = builtins.table[builtins.nativeId("Map.prototype.set")].f;
         _ = set(vm, dst, &.{ Value.number(regs[key]), row }) catch unreachable;
     } else {
-        vm.heap.raw(Value, o.a)[o.b] = row;
+        vm.heap.rawMut(Value, o.a)[o.b] = row;
         o.b += 1;
         // Rows stay live through this loop. Allow one extra collection window for them,
         // even if a later loop discards the whole array and starts another.
@@ -326,7 +326,7 @@ fn prefixed(vm: *vm_mod.Vm, prefix: u32, x: f64) ?Value {
     assert(digits.len <= 17);
     assert(text.len <= (1 << 30) - 32);
     const at = vm.heap.stringBuffer(@intCast(text.len + digits.len), false) catch return null;
-    const out = vm.heap.narrow(at);
+    const out = vm.heap.narrowMut(at);
     @memcpy(out[0..text.len], text);
     @memcpy(out[text.len..], digits);
     return Value.string(at);
@@ -813,7 +813,7 @@ const Decoder = struct {
         if (o.class != .plain or o.lock != 0 or o.bits != 0) return null;
         const key = d.consts[bc.readU16(d.bytes, d.pc + 1)].payload();
         const pos = vm_mod.findOwn(d.vm, v.payload(), key) orelse return null;
-        const p = &vm_mod.props(d.vm, v.payload())[pos];
+        const p = &vm_mod.propsMut(d.vm, v.payload())[pos];
         if (p.flags != 0 or !p.value.isNumber()) return null;
         const l = d.loop;
         var i: u8 = 0;

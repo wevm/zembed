@@ -103,12 +103,12 @@ const Output = struct {
         if (out.at != 0) {
             const heap = &out.vm.heap;
             if (!out.wide) {
-                heap.narrow(out.at)[out.n] = @intCast(cp);
+                heap.narrowMut(out.at)[out.n] = @intCast(cp);
             } else if (cp < 65536) {
-                heap.wideUnits(out.at)[out.n] = @intCast(cp);
+                heap.wideUnitsMut(out.at)[out.n] = @intCast(cp);
             } else {
-                heap.wideUnits(out.at)[out.n] = @intCast(0xd800 + ((cp - 65536) >> 10));
-                heap.wideUnits(out.at)[out.n + 1] = @intCast(0xdc00 + (cp & 1023));
+                heap.wideUnitsMut(out.at)[out.n] = @intCast(0xd800 + ((cp - 65536) >> 10));
+                heap.wideUnitsMut(out.at)[out.n + 1] = @intCast(0xdc00 + (cp & 1023));
             }
         }
         out.n +|= if (cp < 65536) 1 else 2;
@@ -231,7 +231,7 @@ fn order(vm: *Vm, points: []Point) Error!void {
         }
         if (!sorted) {
             const temp = try vm.heap.rawCell(.bytes, (end - start) * 4);
-            const copy = vm.heap.raw(Point, temp)[0 .. end - start];
+            const copy = vm.heap.rawMut(Point, temp)[0 .. end - start];
             @memcpy(copy, points[start..end]);
             var indices: [256]u32 = @splat(0);
             for (copy) |p| indices[p.class] += 1;
@@ -261,7 +261,7 @@ pub fn normalize(vm: *Vm, s: u32, compat: bool, composed: bool) Error!u32 {
     if (n == 0) return s;
     if (n > std.math.maxInt(u32) / 4) return error.NeedGc;
     const storage = try vm.heap.rawCell(.bytes, n * 4);
-    const points = vm.heap.raw(Point, storage)[0..n];
+    const points = vm.heap.rawMut(Point, storage)[0..n];
     in.i = 0;
     var i: u32 = 0;
     while (in.next()) |cp| {

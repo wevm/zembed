@@ -81,11 +81,11 @@ pub fn make(vm: *Vm, desc: ?u32) Error!u32 {
     const is_wide = if (desc) |d| vm.heap.strWide(d) else false;
     const s = try vm.heap.newString(len, is_wide);
     if (desc) |d| {
-        if (is_wide) @memcpy(vm.heap.wideUnits(s), vm.heap.wideUnits(d)) else {
-            @memcpy(vm.heap.narrow(s), vm.heap.narrow(d));
+        if (is_wide) @memcpy(vm.heap.wideUnitsMut(s), vm.heap.wideUnits(d)) else {
+            @memcpy(vm.heap.narrowMut(s), vm.heap.narrow(d));
         }
     }
-    const h = vm.heap.header(s);
+    const h = vm.heap.headerMut(s);
     h.flags |= heap_mod.symbol_flag;
     if (desc == null) h.flags |= heap_mod.no_description;
     assert(vm.heap.isSym(s));
@@ -98,7 +98,7 @@ pub fn text(vm: *Vm, sym: Value) Error!u32 {
     const s = sym.payload();
     const open = try vm.key("Symbol(");
     const copy = try vm.heap.substring(s, 0, vm.heap.strLen(s));
-    vm.heap.header(copy).flags &= ~(heap_mod.symbol_flag | heap_mod.no_description);
+    vm.heap.headerMut(copy).flags &= ~(heap_mod.symbol_flag | heap_mod.no_description);
     return vm.heap.concat(try vm.heap.concat(open, copy), try vm.key(")"));
 }
 
@@ -155,7 +155,7 @@ fn description(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const s = (try thisSymbol(vm, this)).payload();
     if (vm.heap.header(s).flags & heap_mod.no_description != 0) return .undefined;
     const copy = try vm.heap.substring(s, 0, vm.heap.strLen(s));
-    vm.heap.header(copy).flags &= ~heap_mod.symbol_flag;
+    vm.heap.headerMut(copy).flags &= ~heap_mod.symbol_flag;
     return Value.string(copy);
 }
 
@@ -181,7 +181,7 @@ fn stringIterator(vm: *Vm, this: Value, args: []const Value) Error!Value {
     assert(s.isString());
     const proto = try vm_mod.getProp(vm, Value.object(vm.realm.js), try vm.key("stringIteratorProto"));
     const it = try iter.newIter(vm, s, 1);
-    vm.obj(it).proto = proto.payload();
+    vm.objMut(it).proto = proto.payload();
     return it;
 }
 

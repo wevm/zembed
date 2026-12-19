@@ -246,11 +246,11 @@ pub fn resumeLoop(vm: *Vm, frame: *const state.Frame, body: []const u8, locals: 
     const src = locals[5];
     const dst = locals[7];
     if (!state.denseArray(vm, src) or !dst.isObject() or src == dst) return;
-    const out = vm.obj(dst);
+    const out = vm.objMut(dst);
     if (out.class != .array or out.lock != 0 or out.bits & (heap.indexed | heap.length_readonly) != 0) return;
     const items = vm.elements(src);
     if (locals[end] != Value.number(@floatFromInt(items.len))) return;
-    const slots = vm.heap.raw(Value, out.a);
+    const slots = vm.heap.rawMut(Value, out.a);
     var i: u32 = @intFromFloat(locals[index].asNumber());
     var to: u32 = @intFromFloat(locals[8].asNumber());
     while (i < items.len) : (i += 1) {
@@ -281,13 +281,13 @@ fn copyItems(vm: *Vm, locals: [*]Value) void {
     if (!state.denseArray(vm, locals[0]) or !state.denseArray(vm, locals[4])) return;
     const items = vm.elements(locals[0]);
     if (locals[1] != Value.number(@floatFromInt(items.len))) return;
-    const out = vm.obj(locals[4]);
+    const out = vm.objMut(locals[4]);
     var i: u32 = @intFromFloat(locals[6].asNumber());
     // Skip holes and undefined through the original loop. Each other item takes six
     // control transfers including the back edge, and three polls in createData.
     while (i < items.len and vm.fuel >= 9 and out.b < out.c) : (i += 1) {
         if (items[i] == .undefined) break;
-        vm.heap.raw(Value, out.a)[out.b] = items[i];
+        vm.heap.rawMut(Value, out.a)[out.b] = items[i];
         out.b += 1;
         locals[7] = items[i];
         vm.fuel -= 9;

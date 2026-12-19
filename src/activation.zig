@@ -20,14 +20,14 @@ pub fn suspendFrame(vm: *Vm, f: *const Frame, pc: u32, end: u32) Error!Value {
     const values = try vm.heap.rawCell(.values, (5 + n) * 8);
     const meta = try vm.heap.rawCell(.bytes, (4 + nh * 3) * 4);
     const act = try vm.newObject(0, .activation);
-    const vs = vm.heap.raw(Value, values);
+    const vs = vm.heap.rawMut(Value, values);
     vs[0] = Value.object(f.closure);
     vs[1] = Value.object(f.code);
     vs[2] = f.this;
     vs[3] = f.rest;
     vs[4] = if (f.promise == 0) .undefined else Value.object(f.promise);
     @memcpy(vs[5..][0..n], vm.stack[f.base..][0..n]);
-    const m = vm.heap.raw(u32, meta);
+    const m = vm.heap.rawMut(u32, meta);
     m[0] = pc;
     m[1] = n;
     m[2] = nh;
@@ -39,7 +39,7 @@ pub fn suspendFrame(vm: *Vm, f: *const Frame, pc: u32, end: u32) Error!Value {
         m[5 + i * 3] = h.pc;
         m[6 + i * 3] = h.sp - f.base;
     }
-    const o = vm.obj(act);
+    const o = vm.objMut(act);
     o.a = values;
     o.b = meta;
     return act;

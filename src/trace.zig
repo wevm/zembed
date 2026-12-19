@@ -281,8 +281,8 @@ const Trace = struct {
         for (rec.fields[0..rec.len]) |p| if (t.values[p.value] == .hole) return null;
         const vm = t.vm;
         const row = vm.newPlainObject(vm.realm.object, rec.len) catch return null;
-        vm.obj(row).count = rec.len;
-        t.props = vm_mod.props(vm, row.payload());
+        vm.objMut(row).count = rec.len;
+        t.props = vm_mod.propsMut(vm, row.payload());
         for (t.props, rec.fields[0..rec.len]) |*p, field_value| p.key = field_value.key;
         const box = @import("ops.zig").newBox(vm, row) catch return null;
         const array = vm.stack[f.base + slot];

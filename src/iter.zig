@@ -106,7 +106,7 @@ pub fn forIn(vm: *Vm, end: u32, resume_at: u32) Error!bool {
     }
     const keys = if (v.isObject()) try ownKeys(vm, v) else try vm.newArray(0);
     // Keep the source alive to skip keys deleted before their turn.
-    if (v.isObject()) vm.obj(keys).value = v;
+    if (v.isObject()) vm.objMut(keys).value = v;
     vm.stack[end - 1] = keys;
     return false;
 }
@@ -169,7 +169,7 @@ fn keysOf(vm: *Vm, v: Value, hidden: bool) Error!Value {
         try vm.arrayPush(list, Value.string(p.key));
         ints += 1;
     }
-    sortIndexKeys(vm, vm.elements(list)[dense..][0..ints]);
+    sortIndexKeys(vm, vm.elementsMut(list)[dense..][0..ints]);
     // An array's attributed elements fill holes between its other indices.
     if (o.class == .array and ints > 0 and dense > 0) try mergeIndexKeys(vm, list, dense);
     // A function's own names follow its integer keys, as every object's integer keys come first.
@@ -219,8 +219,8 @@ fn mergeIndexKeys(vm: *Vm, list: Value, mid: u32) Error!void {
     const total = vm.obj(list).b;
     assert(mid <= total);
     const merged = try vm.newArray(total);
-    const keys = vm.elements(list);
-    const out = vm.elements(merged);
+    const keys = vm.elementsMut(list);
+    const out = vm.elementsMut(merged);
     var a: u32 = 0;
     var b: u32 = mid;
     var k: u32 = 0;
@@ -314,8 +314,8 @@ fn collectionNext(vm: *Vm, source: Value, position: *Value, mode: u32) Error!?Va
             1 => if (o.class == .set) k else v,
             else => blk: {
                 const pair = try vm.newArray(2);
-                vm.elements(pair)[0] = k;
-                vm.elements(pair)[1] = if (o.class == .set) k else v;
+                vm.elementsMut(pair)[0] = k;
+                vm.elementsMut(pair)[1] = if (o.class == .set) k else v;
                 break :blk pair;
             },
         };
@@ -328,7 +328,7 @@ fn collectionNext(vm: *Vm, source: Value, position: *Value, mode: u32) Error!?Va
 /// done, also when its source grows later (ECMA-262, 23.1.5.1 and 24.1.5.1).
 fn iterNext(vm: *Vm, it: Value) Error!?Value {
     const r = try iterStep(vm, it);
-    if (r == null) vm.obj(it).value = .undefined;
+    if (r == null) vm.objMut(it).value = .undefined;
     return r;
 }
 
@@ -348,22 +348,22 @@ fn iterStep(vm: *Vm, it: Value) Error!?Value {
             1 => v,
             else => blk: {
                 const pair = try vm.newArray(2);
-                vm.elements(pair)[0] = Value.number(@floatFromInt(at));
-                vm.elements(pair)[1] = v;
+                vm.elementsMut(pair)[0] = Value.number(@floatFromInt(at));
+                vm.elementsMut(pair)[1] = v;
                 break :blk pair;
             },
         };
-        vm.obj(it).b = at + 1;
+        vm.objMut(it).b = at + 1;
         return result;
     }
     if (typed.isTyped(vm, source)) return typedStep(vm, it, source, mode);
     if (source.isString()) {
         const r = try next(vm, source, &position);
-        vm.obj(it).b = @intFromFloat(position.asNumber());
+        vm.objMut(it).b = @intFromFloat(position.asNumber());
         return r;
     }
     const r = try collectionNext(vm, source, &position, mode);
-    vm.obj(it).b = @intFromFloat(position.asNumber());
+    vm.objMut(it).b = @intFromFloat(position.asNumber());
     return r;
 }
 
@@ -383,12 +383,12 @@ fn typedStep(vm: *Vm, it: Value, source: Value, mode: u32) Error!?Value {
         else => blk: {
             const v = try typed.load(vm, typed.kindOf(vm, source), s.bytes, at);
             const pair = try vm.newArray(2);
-            vm.elements(pair)[0] = index;
-            vm.elements(pair)[1] = v;
+            vm.elementsMut(pair)[0] = index;
+            vm.elementsMut(pair)[1] = v;
             break :blk pair;
         },
     };
-    vm.obj(it).b = at + 1;
+    vm.objMut(it).b = at + 1;
     return result;
 }
 
@@ -400,7 +400,7 @@ pub fn newIter(vm: *Vm, source: Value, mode: u32) Error!Value {
         else => vm.realm.iterator,
     } else vm.realm.iterator;
     const it = try vm.newObject(proto, .iter);
-    const o = vm.obj(it);
+    const o = vm.objMut(it);
     // Keep the brand after exhaustion or a change to the public prototype.
     o.a = proto;
     // The brand must compare equal across realms, unlike the prototype pointer.
@@ -425,10 +425,10 @@ pub fn appendRest(vm: *Vm, list: Value, source: Value, from: *Value) Error!void 
     defer from.* = position;
     errdefer position = from.*;
     const before = vm.obj(list).b;
-    errdefer vm.obj(list).b = before;
+    errdefer vm.objMut(list).b = before;
     const saved_b: u32 = if (source.isObject() and vm.obj(source).class == .iter) vm.obj(source).b else 0;
     errdefer if (source.isObject() and vm.obj(source).class == .iter) {
-        vm.obj(source).b = saved_b;
+        vm.objMut(source).b = saved_b;
     };
     // An array, a Map, a Set, or an iterator over one says how many values remain at most, so
     // the list grows once instead of doubling.

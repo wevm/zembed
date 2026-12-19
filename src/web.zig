@@ -70,7 +70,7 @@ pub fn setup(vm: *Vm) Error!void {
     }
     for ([_][]const u8{ "name", "message", "code" }) |name| {
         const i = vm_mod.findOwn(vm, r.dom_exception, try vm.key(name)).?;
-        vm_mod.props(vm, r.dom_exception)[i].flags &= ~vm_mod.prop_hidden;
+        vm_mod.propsMut(vm, r.dom_exception)[i].flags &= ~vm_mod.prop_hidden;
     }
     const tag = Value.string(try vm.key("DOMException"));
     const hidden = vm_mod.prop_hidden | vm_mod.prop_readonly;
@@ -79,7 +79,7 @@ pub fn setup(vm: *Vm) Error!void {
     const g = Value.object(r.global);
     try vm_mod.setOwn(vm, g, try vm.key("performance"), perf, 0);
     const now = vm_mod.findOwn(vm, perf.payload(), try vm.key("now")).?;
-    vm_mod.props(vm, perf.payload())[now].flags = fixed;
+    vm_mod.propsMut(vm, perf.payload())[now].flags = fixed;
     try vm_mod.setOwn(vm, perf, try vm.key("timeOrigin"), Value.number(0), fixed);
     vm.realm.performance = perf.payload();
     assert(vm.realm.performance != 0);
@@ -92,7 +92,7 @@ pub fn start(vm: *Vm) Error!void {
     const perf = vm.realm.performance;
     assert(perf != 0);
     const i = vm_mod.findOwn(vm, perf, try vm.key("timeOrigin")) orelse return;
-    vm_mod.props(vm, perf)[i].value = Value.number(origin);
+    vm_mod.propsMut(vm, perf)[i].value = Value.number(origin);
 }
 
 fn monotonic(vm: *Vm) f64 {
@@ -116,8 +116,8 @@ fn performanceNow(vm: *Vm, this: Value, args: []const Value) Error!Value {
 /// running native first when `native` is set.
 pub fn newDomException(vm: *Vm, name: u32, message: u32, native: bool) Error!Value {
     const e = try vm.newObject(vm.realm.dom_exception, .dom_exception);
-    vm.obj(e).value = Value.string(message);
-    vm.obj(e).a = name;
+    vm.objMut(e).value = Value.string(message);
+    vm.objMut(e).a = name;
     const stack = try vm.stackTrace(.{ .native = native });
     try vm_mod.setOwn(vm, e, try vm.key("stack"), Value.string(stack), vm_mod.prop_hidden);
     assert(vm.obj(e).class == .dom_exception);
@@ -188,7 +188,7 @@ fn btoa(vm: *Vm, this: Value, args: []const Value) Error!Value {
     }
     if (n > (1 << 28)) return vm.throwError(vm.realm.range_error, "output too large");
     const out = try vm.heap.newString(4 * ((n + 2) / 3), false);
-    const dst = vm.heap.narrow(out);
+    const dst = vm.heap.narrowMut(out);
     var j: u32 = 0;
     i = 0;
     while (i < n) : (i += 3) {
@@ -231,7 +231,7 @@ fn atob(vm: *Vm, this: Value, args: []const Value) Error!Value {
     var i: u32 = 0;
     while (i < n) : (i += 1) if (vm.heap.unit(s, i) > 0x7f) return throwInvalid(vm, bad);
     const out = try vm.heap.newString((n / 4) * 3 + 3, false);
-    const dst = vm.heap.narrow(out);
+    const dst = vm.heap.narrowMut(out);
     var j: u32 = 0;
     var acc: u32 = 0;
     var seen: u32 = 0;
@@ -264,6 +264,6 @@ fn atob(vm: *Vm, this: Value, args: []const Value) Error!Value {
     }
     if (i < n) return throwInvalid(vm, bad);
     assert(j <= dst.len);
-    vm.heap.header(out).len = j;
+    vm.heap.headerMut(out).len = j;
     return Value.string(out);
 }

@@ -1363,13 +1363,13 @@ pub const Compiler = struct {
         const len: u32 = @intCast(f.code.items.len);
         const slots: u16 = @intCast(f.decls.items.len);
         const code = try heap.rawCell(.bytes, len + regs.size(len, slots + f.max_depth));
-        const data = heap.raw(u8, code);
+        const data = heap.rawMut(u8, code);
         regs.lower(c.alloc(), f.code.items, data[len..], slots, f.max_depth) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.InvalidCode => return c.fail(f.pos, "invalid register window"),
         };
         @memcpy(data[0..len], f.code.items);
-        heap.header(code).len = len;
+        heap.headerMut(code).len = len;
         const consts = try heap.rawCell(.values, @intCast(f.consts.items.len * 8));
         for (f.consts.items, 0..) |k, j| {
             const v: Value = switch (k) {
@@ -1377,49 +1377,49 @@ pub const Compiler = struct {
                 .template_site => blk: {
                     // A null prototype keeps the site's private slot off user prototypes.
                     const site = try heap.alloc(.object, @sizeOf(heap_mod.Object) - 16);
-                    heap.obj(site).class = .plain;
-                    heap.obj(site).value = .undefined;
+                    heap.objMut(site).class = .plain;
+                    heap.objMut(site).value = .undefined;
                     break :blk Value.object(site);
                 },
                 .bigint => |m| blk: {
                     const cell = try heap.rawCell(.bytes, @intCast(@max(m.len, 1) * 4));
-                    @memcpy(heap.raw(u32, cell)[0..m.len], m);
-                    heap.header(cell).len = @intCast(m.len * 4);
+                    @memcpy(heap.rawMut(u32, cell)[0..m.len], m);
+                    heap.headerMut(cell).len = @intCast(m.len * 4);
                     break :blk Value.bigint(cell);
                 },
                 .string => |s| Value.string(try c.share(try heap.utf16(s))),
                 .func => |index| Value.object(cells[index]),
                 .regexp => |r| blk: {
                     const cell = try heap.rawCell(.bytes, @intCast(r.program.len));
-                    @memcpy(heap.raw(u8, cell)[0..r.program.len], r.program);
-                    heap.header(cell).len = @intCast(r.program.len);
+                    @memcpy(heap.rawMut(u8, cell)[0..r.program.len], r.program);
+                    heap.headerMut(cell).len = @intCast(r.program.len);
                     break :blk Value.object(cell);
                 },
             };
-            heap.raw(Value, consts)[j] = v;
+            heap.rawMut(Value, consts)[j] = v;
         }
-        heap.header(consts).len = @intCast(f.consts.items.len * 8);
+        heap.headerMut(consts).len = @intCast(f.consts.items.len * 8);
         const caps = try heap.rawCell(.bytes, @intCast(f.caps.items.len * 4));
         for (f.caps.items, 0..) |cap, j| {
             const desc: u32 = if (!cap.resolved or cap.source == std.math.maxInt(u16)) none else if (cap.from_cap) (@as(u32, cap.source) << 1) | 1 else @as(u32, cap.source) << 1;
-            heap.raw(u32, caps)[j] = desc;
+            heap.rawMut(u32, caps)[j] = desc;
         }
         const lines = try heap.rawCell(.bytes, @intCast(f.lines.items.len * 4));
-        @memcpy(heap.raw(u32, lines)[0..f.lines.items.len], f.lines.items);
-        heap.header(lines).len = @intCast(f.lines.items.len * 4);
+        @memcpy(heap.rawMut(u32, lines)[0..f.lines.items.len], f.lines.items);
+        heap.headerMut(lines).len = @intCast(f.lines.items.len * 4);
         const name = try c.share(try heap.utf16(f.name));
         const names = try heap.rawCell(.values, @intCast((f.decls.items.len + f.caps.items.len) * 8));
-        heap.header(names).len = @intCast((f.decls.items.len + f.caps.items.len) * 8);
-        for (heap.raw(Value, names)) |*v| v.* = .undefined;
+        heap.headerMut(names).len = @intCast((f.decls.items.len + f.caps.items.len) * 8);
+        for (heap.rawMut(Value, names)) |*v| v.* = .undefined;
         for (f.decls.items, 0..) |d, j| {
-            heap.raw(Value, names)[j] = Value.string(try c.share(try heap.utf8(d.name)));
+            heap.rawMut(Value, names)[j] = Value.string(try c.share(try heap.utf8(d.name)));
         }
         for (f.caps.items, 0..) |cap, j| {
             const text = try c.share(try heap.utf8(cap.name));
-            heap.raw(Value, names)[f.decls.items.len + j] = Value.string(text);
+            heap.rawMut(Value, names)[f.decls.items.len + j] = Value.string(text);
         }
         const at = try heap.alloc(.code, @sizeOf(heap_mod.Code) - 16);
-        const cell = heap.code(at);
+        const cell = heap.codeMut(at);
         cell.* = .{
             .header = cell.header,
             .code = code,
@@ -2402,8 +2402,8 @@ pub fn compile(
     // copy on the heap with the code, as for dynamic functions and linked modules.
     if (c.is_script and async_top) {
         c.text_cell = try heap.rawCell(.bytes, @intCast(src.len));
-        heap.header(c.text_cell).len = @intCast(src.len);
-        @memcpy(heap.raw(u8, c.text_cell)[0..src.len], src);
+        heap.headerMut(c.text_cell).len = @intCast(src.len);
+        @memcpy(heap.rawMut(u8, c.text_cell)[0..src.len], src);
     }
     const top = try openTop(&c, async_top);
     top.non_strict = kind == .classic_script and !useStrict(src);
@@ -2800,8 +2800,8 @@ fn evalTop(c: *Compiler) Error!u32 {
     assert(c.nesting == 0);
     const cells = try c.writeCells();
     // A script's `this` is the global object even when the host calls it as a method.
-    if (c.eval_scope == 0) c.heap.code(cells[0]).flags |= 1 << 13;
-    if (!c.is_script) c.heap.code(cells[0]).flags |= 1 << 15;
+    if (c.eval_scope == 0) c.heap.codeMut(cells[0]).flags |= 1 << 13;
+    if (!c.is_script) c.heap.codeMut(cells[0]).flags |= 1 << 15;
     return cells[0];
 }
 

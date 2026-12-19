@@ -440,7 +440,7 @@ pub const Vm = struct {
     /// Inactive realms hold traced offsets, so a collection can move their intrinsics.
     pub fn saveRealm(vm: *Vm) void {
         const r = &vm.realm;
-        const slots = vm.heap.raw(Value, if (r.active == 0) r.primary else r.active);
+        const slots = vm.heap.rawMut(Value, if (r.active == 0) r.primary else r.active);
         inline for (@typeInfo(Realm).@"struct".field_names, 0..) |name, i| {
             const at = @field(r, name);
             slots[i] = if (at == 0) .undefined else Value.object(at);
@@ -457,9 +457,15 @@ pub const Vm = struct {
         assert(vm.realm.active == target);
     }
 
-    pub fn obj(vm: *Vm, v: Value) callconv(heap_mod.hot) *Object {
+    pub fn obj(vm: *Vm, v: Value) callconv(heap_mod.hot) *const Object {
         assert(v.isObject());
         return vm.heap.obj(v.payload());
+    }
+
+    /// Object `v`, for a write. Marks its realm pages for the next recycle.
+    pub fn objMut(vm: *Vm, v: Value) callconv(heap_mod.hot) *Object {
+        assert(v.isObject());
+        return vm.heap.objMut(v.payload());
     }
 
     /// Asks for slow path `name` of `builtins.js` to run in place of the current native, with
@@ -497,7 +503,7 @@ pub const Vm = struct {
         const e = try vm.newObject(proto, .err);
         try setOwn(vm, e, try vm.key("message"), Value.string(msg), prop_hidden);
         const stack = try vm.stackTrace(.{ .native = true });
-        vm.obj(e).value = Value.string(stack);
+        vm.objMut(e).value = Value.string(stack);
         return e;
     }
     /// The string for an ASCII property name.
@@ -507,7 +513,7 @@ pub const Vm = struct {
 
     pub fn newObject(vm: *Vm, proto: u32, class: Class) Error!Value {
         const at = try vm.heap.alloc(.object, @sizeOf(Object) - 16);
-        const o = vm.heap.obj(at);
+        const o = vm.heap.objMut(at);
         o.class = class;
         o.proto = proto;
         if (class == .closure or class == .native or class == .regexp) o.pad2 = vm.realm.active;
@@ -521,7 +527,7 @@ pub const Vm = struct {
         assert(room <= heap_mod.max_inline);
         if (room == 0) return vm.newObject(proto, .plain);
         const at = try vm.heap.alloc(.object, heap_mod.inline_props + room * @sizeOf(Prop));
-        const o = vm.heap.obj(at);
+        const o = vm.heap.objMut(at);
         o.class = .plain;
         o.proto = proto;
         o.props = at + heap_mod.inline_props;
@@ -536,19 +542,26 @@ pub const Vm = struct {
         if (n > max_elements) return vm.throwError(vm.realm.range_error, "invalid array length");
         const cap = @max(n, 4);
         const elems = try vm.heap.valueBuffer(cap);
-        @memset(vm.heap.raw(Value, elems)[0..cap], .undefined);
+        @memset(vm.heap.rawMut(Value, elems)[0..cap], .undefined);
         const a = try vm.newObject(vm.realm.array, .array);
-        const o = vm.obj(a);
+        const o = vm.objMut(a);
         o.a = elems;
         o.b = n;
         o.c = cap;
         return a;
     }
 
-    pub fn elements(vm: *Vm, array: Value) []Value {
+    pub fn elements(vm: *Vm, array: Value) []const Value {
         const o = vm.obj(array);
         assert(o.class == .array);
         return vm.heap.raw(Value, o.a)[0..o.buffered()];
+    }
+
+    /// The elements of `array`, for a write. Marks their realm pages for the next recycle.
+    pub fn elementsMut(vm: *Vm, array: Value) []Value {
+        const o = vm.obj(array);
+        assert(o.class == .array);
+        return vm.heap.rawMut(Value, o.a)[0..o.buffered()];
     }
 
     /// Makes room for array `a` to hold `n` elements. Allocates before it changes `a`.
@@ -560,9 +573,9 @@ pub const Vm = struct {
         const cap = @min(@max(n, o.c * 2), max_elements);
         assert(cap >= n);
         const elems = try vm.heap.valueBuffer(cap);
-        const fresh = vm.obj(a);
+        const fresh = vm.objMut(a);
         const old = vm.elements(a);
-        const into = vm.heap.raw(Value, elems);
+        const into = vm.heap.rawMut(Value, elems);
         @memcpy(into[0..old.len], old);
         @memset(into[old.len..cap], .hole);
         fresh.a = elems;
@@ -572,17 +585,17 @@ pub const Vm = struct {
     pub fn arrayPush(vm: *Vm, a: Value, v: Value) callconv(heap_mod.hot) Error!void {
         const n = vm.obj(a).b;
         if (n >= vm.obj(a).c) try vm.reserve(a, n + 1);
-        const o = vm.obj(a);
-        vm.heap.raw(Value, o.a)[n] = v;
+        const o = vm.objMut(a);
+        vm.heap.rawMut(Value, o.a)[n] = v;
         o.b = n + 1;
     }
 
     /// Grows array `a` to length `n` with holes, as an assignment past its end or to its
     /// `length` does.
     pub fn setLength(vm: *Vm, a: Value, n: u32) void {
-        const o = vm.obj(a);
+        const o = vm.objMut(a);
         assert(n > o.b);
-        const elems = vm.heap.raw(Value, o.a);
+        const elems = vm.heap.rawMut(Value, o.a);
         @memset(elems[o.buffered()..@min(n, o.c)], .hole);
         o.bits |= heap_mod.holey;
         o.b = n;
@@ -758,13 +771,21 @@ pub fn dataValue(vm: *Vm, p: Prop) Value {
 }
 
 /// The props raw cell of object `at`, its used part.
-pub fn props(vm: *Vm, at: u32) []Prop {
+pub fn props(vm: *Vm, at: u32) []const Prop {
     const o = vm.heap.obj(at);
     if (o.props == 0) return &.{};
     assert(o.count <= o.cap);
     // A props cell and an inline table both hold their entries 16 bytes past `props`.
-    const base: [*]Prop = @ptrCast(@alignCast(&vm.heap.bytes[o.props + 16]));
+    const base: [*]const Prop = @ptrCast(@alignCast(&vm.heap.bytes[o.props + 16]));
     return base[0..o.count];
+}
+
+/// The props of object `at`, for a write. Marks the table's realm pages for the next recycle.
+pub fn propsMut(vm: *Vm, at: u32) []Prop {
+    const o = vm.heap.obj(at);
+    if (o.props == 0) return &.{};
+    vm.heap.mark(o.props, 16 + o.cap * @sizeOf(Prop));
+    return @constCast(props(vm, at));
 }
 
 const own_cache_size = 256;
@@ -897,14 +918,14 @@ pub fn defineAccessor(vm: *Vm, target: Value, k: u32, getter: ?Value, setter: ?V
         }
     }
     const acc = try vm.newObject(0, .accessor);
-    vm.obj(acc).value = get;
-    vm.obj(acc).a = set;
+    vm.objMut(acc).value = get;
+    vm.objMut(acc).a = set;
     if (is_private and existing != null) {
-        const p = &props(vm, target.payload())[existing.?];
+        const p = &propsMut(vm, target.payload())[existing.?];
         p.value = acc;
         p.flags = flags | prop_accessor;
     } else try setOwn(vm, target, k, acc, flags | prop_accessor);
-    vm.obj(target).bits |= heap_mod.has_accessor;
+    vm.objMut(target).bits |= heap_mod.has_accessor;
 }
 
 /// The accessor or proxy that handles a write. An inherited typed array returns undefined
@@ -945,7 +966,7 @@ pub fn findSetter(vm: *Vm, base: Value, k: u32) ?Value {
 pub fn setOwn(vm: *Vm, target: Value, k: u32, v: Value, flags: u32) Error!void {
     const at = target.payload();
     if (findOwn(vm, at, k)) |i| {
-        const p = &props(vm, at)[i];
+        const p = &propsMut(vm, at)[i];
         p.value = v;
         p.flags = flags;
         return;
@@ -954,8 +975,8 @@ pub fn setOwn(vm: *Vm, target: Value, k: u32, v: Value, flags: u32) Error!void {
     if (o.count == o.cap) {
         const cap = @max(4, o.cap * 2);
         const cell = try vm.heap.rawCell(.props, cap * @sizeOf(Prop));
-        @memcpy(vm.heap.raw(Prop, cell)[0..o.count], props(vm, at));
-        const fresh = vm.heap.obj(at);
+        @memcpy(vm.heap.rawMut(Prop, cell)[0..o.count], props(vm, at));
+        const fresh = vm.heap.objMut(at);
         // An inline table's bytes become `value` and `d` again, which a collection reads.
         if (fresh.props == at + heap_mod.inline_props) {
             fresh.value = .undefined;
@@ -965,18 +986,18 @@ pub fn setOwn(vm: *Vm, target: Value, k: u32, v: Value, flags: u32) Error!void {
         fresh.props = cell;
         fresh.cap = cap;
     }
-    const fresh = vm.heap.obj(at);
+    const fresh = vm.heap.objMut(at);
     if (at == vm.realm.object and arrayIndex(vm, k) != null) fresh.bits |= heap_mod.indexed;
     fresh.count += 1;
     assert(fresh.count <= fresh.cap);
-    props(vm, at)[fresh.count - 1] = .{ .key = k, .flags = flags, .value = v };
+    propsMut(vm, at)[fresh.count - 1] = .{ .key = k, .flags = flags, .value = v };
 }
 
 /// Removes own property `k` of object `at`, keeping the order of the rest.
 pub fn deleteOwn(vm: *Vm, at: u32, k: u32) void {
     const i = findOwn(vm, at, k) orelse return;
-    const o = vm.heap.obj(at);
-    const all = props(vm, at);
+    const o = vm.heap.objMut(at);
+    const all = propsMut(vm, at);
     std.mem.copyForwards(Prop, all[i .. all.len - 1], all[i + 1 ..]);
     o.count -= 1;
     if (vm.indices.owner == at) vm.indices.owner = 0;
@@ -1230,7 +1251,7 @@ pub fn box(vm: *Vm, v: Value) Error!Value {
         else => vm.realm.boolean,
     };
     const b = try vm.newObject(proto, .box);
-    vm.obj(b).value = v;
+    vm.objMut(b).value = v;
     return b;
 }
 
@@ -1453,7 +1474,7 @@ pub fn writeProp(vm: *Vm, base: Value, k: u32, v: Value, strict: bool) Error!voi
         return vm.throwType("'{s}' is read-only", .{keyText(vm, k, &buf)});
     }
     if (findOwn(vm, base.payload(), k)) |i| {
-        const p = &props(vm, base.payload())[i];
+        const p = &propsMut(vm, base.payload())[i];
         if (p.flags & prop_readonly != 0) {
             if (!strict) return;
             var buf: [128]u8 = undefined;
@@ -1463,7 +1484,7 @@ pub fn writeProp(vm: *Vm, base: Value, k: u32, v: Value, strict: bool) Error!voi
         if (p.flags & prop_accessor != 0) {
             return vm.throwError(vm.realm.internal_error, "setter called from a native");
         }
-        if (p.flags & prop_mapped != 0) vm.obj(p.value).value = v else p.value = v;
+        if (p.flags & prop_mapped != 0) vm.objMut(p.value).value = v else p.value = v;
         return;
     }
     // A lazy own prototype shadows GeneratorFunction.prototype's read-only property.
@@ -1506,7 +1527,7 @@ fn inheritedReadonly(vm: *Vm, start: u32, k: u32) bool {
 /// that no attributed element in the property table holds index `i`.
 pub fn setIndex(vm: *Vm, a: Value, i: u32, v: Value) Error!void {
     assert(v != .hole);
-    const o = vm.obj(a);
+    const o = vm.objMut(a);
     assert(i < std.math.maxInt(u32));
     // A distant write costs one property, never a buffer proportional to the gap. Publish
     // the new length only after the property fits, since a collection retries the write.
@@ -1521,7 +1542,7 @@ pub fn setIndex(vm: *Vm, a: Value, i: u32, v: Value) Error!void {
         try vm.reserve(a, i + 1);
     }
     if (i < o.b) {
-        const elems = vm.elements(a);
+        const elems = vm.elementsMut(a);
         const filled_last = elems[i] == .hole and i == o.b - 1;
         elems[i] = v;
         // A loop that fills `new Array(n)` ends at its last slot, so one scan there returns the
@@ -1532,7 +1553,7 @@ pub fn setIndex(vm: *Vm, a: Value, i: u32, v: Value) Error!void {
     }
     // An append leaves no gap to clear and preserves the existing hole flag.
     if (i > o.b) vm.setLength(a, i);
-    vm.heap.raw(Value, o.a)[i] = v;
+    vm.heap.rawMut(Value, o.a)[i] = v;
     o.b = i + 1;
     assert(o.b <= o.c);
 }
@@ -1549,7 +1570,7 @@ fn sparseBuffer(vm: *Vm, a: Value) bool {
 
 /// Clears array `a`'s `holey` bit when no slot below its length holds a hole any more.
 pub fn settleHoles(vm: *Vm, a: Value) void {
-    const o = vm.obj(a);
+    const o = vm.objMut(a);
     assert(o.class == .array);
     if (o.bits & heap_mod.holey == 0 or o.b > o.c) return;
     const elems = vm.elements(a);
@@ -1579,7 +1600,7 @@ pub fn setArrayLength(vm: *Vm, a: Value, n: u32, strict: bool) Error!void {
     if (n > o.b) return vm.setLength(a, n);
     const keep = lastFixedElement(vm, a, n);
     try deleteIndexedFrom(vm, a, keep);
-    vm.obj(a).b = keep;
+    vm.objMut(a).b = keep;
     assert(vm.obj(a).b >= n);
     if (keep > n and strict) return vm.throwType("could not delete property", .{});
 }
@@ -1990,7 +2011,7 @@ pub fn joinArray(vm: *Vm, a: Value, sep: u32) Error!u32 {
         // A hole reads its attributed element or the prototype chain, which is absent most often.
         const e = try readElement(vm, a, i);
         const part = if (e.isNullish() or e == a) try vm.key("") else try toStr(vm, e);
-        vm.heap.raw(u32, parts_cell)[i] = part;
+        vm.heap.rawMut(u32, parts_cell)[i] = part;
         total += vm.heap.strLen(part);
         is_wide = is_wide or vm.heap.strWide(part);
     }
@@ -2027,7 +2048,7 @@ fn joinNarrow(vm: *Vm, a: Value, sep: u32) Error!?u32 {
     }
     if (total > (1 << 30) - 1) return vm.throwError(vm.realm.range_error, "invalid string length");
     const out = try vm.heap.stringBuffer(@intCast(total), false);
-    const dst = vm.heap.narrow(out);
+    const dst = vm.heap.narrowMut(out);
     const sep_bytes = vm.heap.narrow(sep);
     var at: u32 = 0;
     for (vm.elements(a), 0..) |e, i| {
@@ -2075,7 +2096,7 @@ pub fn stringUnits(vm: *Vm, s: u32) Error![]const u16 {
     if (vm.heap.strWide(s)) return vm.heap.wideUnits(s);
     const bytes = vm.heap.narrow(s);
     const cell = try vm.heap.rawCell(.bytes, @intCast(@max(bytes.len, 1) * 2));
-    const out = vm.heap.raw(u16, cell)[0..bytes.len];
+    const out = vm.heap.rawMut(u16, cell)[0..bytes.len];
     // A narrow string's bytes stay where they were, since an allocation moves no cell.
     for (vm.heap.narrow(s), out) |b, *u| u.* = b;
     return out;

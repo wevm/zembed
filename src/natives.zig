@@ -383,9 +383,9 @@ fn transferAgent(vm: *Vm, _: Value, args: []const Value) Error!Value {
 
 fn rebind(vm: *Vm, factory: Value) Error!Value {
     const fresh = try vm.newObject(vm.realm.function, .closure);
-    vm.obj(fresh).a = vm.obj(factory).a;
-    vm.obj(fresh).b = vm.obj(factory).b;
-    vm.obj(fresh).c = vm.obj(factory).c;
+    vm.objMut(fresh).a = vm.obj(factory).a;
+    vm.objMut(fresh).b = vm.obj(factory).b;
+    vm.objMut(fresh).c = vm.obj(factory).c;
     return fresh;
 }
 
@@ -422,9 +422,9 @@ fn createRealm(vm: *Vm, _: Value, args: []const Value) Error!Value {
         try vm_mod.setOwn(vm, intrinsics, try vm.key("initializeModules"), fresh, 0);
     }
     const f = try vm.newObject(vm.realm.function, .closure);
-    vm.obj(f).a = init.a;
-    vm.obj(f).b = init.b;
-    vm.obj(f).c = init.c;
+    vm.objMut(f).a = init.a;
+    vm.objMut(f).b = init.b;
+    vm.objMut(f).c = init.c;
     vm.saveRealm();
     return f;
 }
@@ -451,8 +451,8 @@ fn globalEval(vm: *Vm, this: Value, args: []const Value) Error!Value {
 fn compileDynamic(vm: *Vm, gpa: std.mem.Allocator, src: []const u8, options: ?compiler.Dynamic) Error!Value {
     const n: u32 = @intCast(src.len);
     const text = try vm.heap.rawCell(.bytes, n);
-    vm.heap.header(text).len = n;
-    const bytes = vm.heap.raw(u8, text)[0..n];
+    vm.heap.headerMut(text).len = n;
+    const bytes = vm.heap.rawMut(u8, text)[0..n];
     @memcpy(bytes, src);
     var message: [256]u8 = undefined;
     var diag: compiler.Diagnostic = .{};
@@ -490,7 +490,7 @@ fn arrayCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
         return a;
     }
     const a = try vm.newArray(@intCast(args.len));
-    @memcpy(vm.elements(a), args);
+    @memcpy(vm.elementsMut(a), args);
     return a;
 }
 
@@ -499,7 +499,7 @@ fn arrayOf(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const is_array = this.isObject() and vm.obj(this).class == .native and vm.obj(this).a == builtins.nativeId("Array");
     if (!is_array) return vm.slowPath("arrayOf");
     const a = try vm.newArray(@intCast(args.len));
-    @memcpy(vm.elements(a), args);
+    @memcpy(vm.elementsMut(a), args);
     return a;
 }
 
@@ -544,7 +544,7 @@ fn newErrorOf(vm: *Vm, proto: u32, args: []const Value) Error!Value {
     if (options.isObject() and try builtins.hasProperty(vm, options, try vm.key("cause"))) {
         try vm_mod.setOwn(vm, e, try vm.key("cause"), try vm_mod.getProp(vm, options, try vm.key("cause")), vm_mod.prop_hidden);
     }
-    vm.obj(e).value = Value.string(try vm.stackTrace(.{}));
+    vm.objMut(e).value = Value.string(try vm.stackTrace(.{}));
     return e;
 }
 
@@ -623,8 +623,8 @@ fn disposableCtor(comptime kind: u32) builtins.Fn {
             try vm_mod.setOwn(vm, record, try vm.key("disposed"), .false, 0);
             try vm_mod.setOwn(vm, record, try vm.key("list"), try vm.newArray(0), 0);
             const s = try vm.newObject(proto, .disposable);
-            vm.obj(s).b = kind;
-            vm.obj(s).value = record;
+            vm.objMut(s).b = kind;
+            vm.objMut(s).value = record;
             assert(vm.obj(s).class == .disposable);
             return s;
         }
@@ -741,7 +741,7 @@ fn stringKeys(vm: *Vm, s: u32) Error!Value {
     const keys = try vm.newArray(n);
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        vm.elements(keys)[i] = Value.string(try vm_mod.numberString(vm, @floatFromInt(i)));
+        vm.elementsMut(keys)[i] = Value.string(try vm_mod.numberString(vm, @floatFromInt(i)));
     }
     assert(vm.obj(keys).b == n);
     return keys;
@@ -769,10 +769,10 @@ fn objectPairs(vm: *Vm, this: Value, args: []const Value, pairs: bool) Error!Val
         const value = try vm_mod.getProp(vm, v, k.payload());
         if (pairs) {
             const pair = try vm.newArray(2);
-            vm.elements(pair)[0] = k;
-            vm.elements(pair)[1] = value;
-            vm.elements(out)[i] = pair;
-        } else vm.elements(out)[i] = value;
+            vm.elementsMut(pair)[0] = k;
+            vm.elementsMut(pair)[1] = value;
+            vm.elementsMut(out)[i] = pair;
+        } else vm.elementsMut(out)[i] = value;
     }
     return out;
 }
@@ -886,12 +886,12 @@ fn bind(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (!vm_mod.isCallable(vm, this)) return vm.throwType("not a function", .{});
     const n: u32 = @intCast(@max(args.len, 1) + 1);
     const data = try vm.newArray(n);
-    const d = vm.elements(data);
+    const d = vm.elementsMut(data);
     d[0] = this;
     d[1] = arg(args, 0);
     if (args.len > 1) @memcpy(d[2..], args[1..]);
     const f = try builtins.newNative(vm, @backingInt(builtins.Special.bound));
-    vm.obj(f).value = data;
+    vm.objMut(f).value = data;
     return f;
 }
 
@@ -926,7 +926,7 @@ fn asyncStateFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (!gen.isObject() or vm.obj(gen).class != .generator) return .null;
     if (args.len > 1) {
         assert(args[1].isObject());
-        vm.obj(gen).d = args[1].payload();
+        vm.objMut(gen).d = args[1].payload();
     }
     const d = vm.obj(gen).d;
     if (args.len >= 2) assert(d != 0);
@@ -981,8 +981,8 @@ fn push(vm: *Vm, this: Value, args: []const Value) Error!Value {
     }
     const n = vm.obj(a).b;
     try vm.reserve(a, n + @as(u32, @intCast(args.len)));
-    const o = vm.obj(a);
-    @memcpy(vm.heap.raw(Value, o.a)[n..][0..args.len], args);
+    const o = vm.objMut(a);
+    @memcpy(vm.heap.rawMut(Value, o.a)[n..][0..args.len], args);
     o.b = n + @as(u32, @intCast(args.len));
     return num(@floatFromInt(o.b));
 }
@@ -990,7 +990,7 @@ fn push(vm: *Vm, this: Value, args: []const Value) Error!Value {
 fn pop(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = args;
     const a = (try denseThis(vm, this, "arrayPop")) orelse return .hole;
-    const o = vm.obj(a);
+    const o = vm.objMut(a);
     if (o.lock & heap_mod.lock_sealed != 0) {
         if (o.b == 0) return vm.slowPath("arrayPop");
         return vm.throwType("could not delete property", .{});
@@ -1003,9 +1003,9 @@ fn pop(vm: *Vm, this: Value, args: []const Value) Error!Value {
 fn shift(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = args;
     const a = (try thisArray(vm, this, "arrayShift")) orelse return .hole;
-    const o = vm.obj(a);
+    const o = vm.objMut(a);
     if (o.b == 0) return .undefined;
-    const elems = vm.heap.raw(Value, o.a)[0..o.b];
+    const elems = vm.heap.rawMut(Value, o.a)[0..o.b];
     const first = elems[0];
     std.mem.copyForwards(Value, elems[0 .. elems.len - 1], elems[1..]);
     o.b -= 1;
@@ -1018,8 +1018,8 @@ fn unshift(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n = vm.obj(a).b;
     const k: u32 = @intCast(args.len);
     try vm.reserve(a, n + k);
-    const o = vm.obj(a);
-    const elems = vm.heap.raw(Value, o.a)[0 .. n + k];
+    const o = vm.objMut(a);
+    const elems = vm.heap.rawMut(Value, o.a)[0 .. n + k];
     std.mem.copyBackwards(Value, elems[k..], elems[0..n]);
     @memcpy(elems[0..k], args);
     o.b = n + k;
@@ -1049,7 +1049,7 @@ pub fn denseSlice(vm: *Vm, a: Value, args: []const Value) Error!?Value {
     const to = try relIndex(vm, arg(args, 1), len, len);
     const n = if (to > from) to - from else 0;
     const out = try vm.newArray(n);
-    @memcpy(vm.elements(out), vm.elements(a)[from..][0..n]);
+    @memcpy(vm.elementsMut(out), vm.elements(a)[from..][0..n]);
     return out;
 }
 
@@ -1071,9 +1071,9 @@ fn splice(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const k: u32 = @intCast(items.len);
     const removed = try vm.newArray(count);
     try vm.reserve(a, len - count + k);
-    @memcpy(vm.elements(removed), vm.elements(a)[start..][0..count]);
-    const o = vm.obj(a);
-    const elems = vm.heap.raw(Value, o.a);
+    @memcpy(vm.elementsMut(removed), vm.elements(a)[start..][0..count]);
+    const o = vm.objMut(a);
+    const elems = vm.heap.rawMut(Value, o.a);
     const tail = len - start - count;
     if (k > count) {
         std.mem.copyBackwards(Value, elems[start + k ..][0..tail], elems[start + count ..][0..tail]);
@@ -1179,7 +1179,7 @@ fn concat(vm: *Vm, this: Value, args: []const Value) Error!Value {
         }
         const items = vm.elements(v);
         if (holey == 0) {
-            @memcpy(vm.elements(out)[at..][0..items.len], items);
+            @memcpy(vm.elementsMut(out)[at..][0..items.len], items);
         } else for (items, at..) |item, j| {
             if (item != .hole) try vm_mod.setIndex(vm, out, @intCast(j), item);
         }
@@ -1208,7 +1208,7 @@ fn arrayToString(vm: *Vm, this: Value, args: []const Value) Error!Value {
 fn reverse(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = args;
     const a = (try thisArray(vm, this, "arrayReverse")) orelse return .hole;
-    std.mem.reverse(Value, vm.elements(a));
+    std.mem.reverse(Value, vm.elementsMut(a));
     return a;
 }
 
@@ -1278,7 +1278,7 @@ fn fill(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (to > from) {
         if (from > vm.obj(a).c) return vm.slowPath("arrayFill");
         try vm.reserve(a, to);
-        @memset(vm.elements(a)[from..to], arg(args, 0));
+        @memset(vm.elementsMut(a)[from..to], arg(args, 0));
     }
     vm_mod.settleHoles(vm, a);
     return a;
@@ -1725,7 +1725,7 @@ fn weakRefCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (!vm.constructing) return vm.throwType("must be called with new", .{});
     if (!canBeHeldWeakly(vm, arg(args, 0))) return vm.throwType("invalid target", .{});
     const r = try vm.newObject(vm.realm.weakref, .weakref);
-    vm.obj(r).value = arg(args, 0);
+    vm.objMut(r).value = arg(args, 0);
     return r;
 }
 
@@ -1811,13 +1811,13 @@ fn indexOf(vm: *Vm, c: Value) ?[]u32 {
         const h = vm.heap.header(o.d);
         const bytes = @backingInt(heap_mod.RawKind.bytes);
         if (h.kind == .raw and h.flags == bytes and h.size == 16 + slots * 4) {
-            return vm.heap.raw(u32, o.d)[0..slots];
+            return vm.heap.rawMut(u32, o.d)[0..slots];
         }
     }
     const cell = vm.heap.rawCell(.bytes, slots * 4) catch return null;
-    const index = vm.heap.raw(u32, cell)[0..slots];
+    const index = vm.heap.rawMut(u32, cell)[0..slots];
     @memset(index, 0);
-    const fresh = vm.obj(c);
+    const fresh = vm.objMut(c);
     fresh.d = cell;
     const entries = vm.heap.raw(Value, fresh.a);
     var i: u32 = 0;
@@ -1878,7 +1878,7 @@ fn put(vm: *Vm, c: Value, k: Value, v: Value) Error!void {
     const key = if (k.isNumber() and k.asNumber() == 0) num(0) else k;
     var vacant: ?*u32 = null;
     if (probe(vm, c, key, &vacant)) |i| {
-        vm.heap.raw(Value, vm.obj(c).a)[i * 2 + 1] = v;
+        vm.heap.rawMut(Value, vm.obj(c).a)[i * 2 + 1] = v;
         return;
     }
     const o = vm.obj(c);
@@ -1886,16 +1886,16 @@ fn put(vm: *Vm, c: Value, k: Value, v: Value) Error!void {
     if (o.b == cap) {
         const fresh_cap = @max(8, cap * 2);
         const cell = try vm.heap.rawCell(.values, fresh_cap * 16);
-        const fresh = vm.obj(c);
-        if (fresh.a != 0) @memcpy(vm.heap.raw(Value, cell)[0 .. fresh.b * 2], vm.heap.raw(Value, fresh.a)[0 .. fresh.b * 2]);
-        for (vm.heap.raw(Value, cell)[fresh.b * 2 ..]) |*e| e.* = .undefined;
+        const fresh = vm.objMut(c);
+        if (fresh.a != 0) @memcpy(vm.heap.rawMut(Value, cell)[0 .. fresh.b * 2], vm.heap.raw(Value, fresh.a)[0 .. fresh.b * 2]);
+        for (vm.heap.rawMut(Value, cell)[fresh.b * 2 ..]) |*e| e.* = .undefined;
         fresh.a = cell;
         // The index has the old capacity's slots: the next lookup builds one for the new.
         fresh.d = 0;
         vacant = null;
     }
-    const fresh = vm.obj(c);
-    const entries = vm.heap.raw(Value, fresh.a);
+    const fresh = vm.objMut(c);
+    const entries = vm.heap.rawMut(Value, fresh.a);
     entries[fresh.b * 2] = key;
     entries[fresh.b * 2 + 1] = v;
     if (vacant) |slot| slot.* = fresh.b + 1;
@@ -1924,9 +1924,9 @@ fn setAdd(vm: *Vm, this: Value, args: []const Value) Error!Value {
 /// Deletes key `k` from collection `c`, leaving a hole that iteration skips.
 fn removeEntry(vm: *Vm, c: Value, k: Value) Error!Value {
     const i = find(vm, c, k) orelse return .false;
-    const o = vm.obj(c);
-    vm.heap.raw(Value, o.a)[i * 2] = .hole;
-    vm.heap.raw(Value, o.a)[i * 2 + 1] = .undefined;
+    const o = vm.objMut(c);
+    vm.heap.rawMut(Value, o.a)[i * 2] = .hole;
+    vm.heap.rawMut(Value, o.a)[i * 2 + 1] = .undefined;
     o.c -= 1;
     return .true;
 }
@@ -1944,8 +1944,8 @@ fn Collection(comptime class: heap_mod.Class) type {
 
         fn clear(vm: *Vm, this: Value, args: []const Value) Error!Value {
             _ = args;
-            const o = vm.obj(try thisCollection(vm, this, class));
-            if (o.a != 0) @memset(vm.heap.raw(Value, o.a)[0 .. o.b * 2], .hole);
+            const o = vm.objMut(try thisCollection(vm, this, class));
+            if (o.a != 0) @memset(vm.heap.rawMut(Value, o.a)[0 .. o.b * 2], .hole);
             o.c = 0;
             return .undefined;
         }
@@ -1999,8 +1999,8 @@ fn iteratorNext(vm: *Vm, this: Value, args: []const Value) Error!Value {
     // A collection retries this native from the start, so the cursor moves back with it.
     const saved = .{ vm.obj(this).b, vm.obj(this).value };
     errdefer {
-        vm.obj(this).b = saved[0];
-        vm.obj(this).value = saved[1];
+        vm.objMut(this).b = saved[0];
+        vm.objMut(this).value = saved[1];
     }
     const v = try iter.next(vm, this, &position);
     const result = try vm.newObject(vm.realm.object, .plain);
@@ -2105,7 +2105,7 @@ fn thisDate(vm: *Vm, this: Value) Error!f64 {
 
 fn newDate(vm: *Vm, t: f64) Error!Value {
     const d = try vm.newObject(vm.realm.date, .date);
-    vm.obj(d).value = num(t);
+    vm.objMut(d).value = num(t);
     return d;
 }
 
@@ -2163,7 +2163,7 @@ fn dateSetTime(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = try thisDate(vm, this);
     const t = try vm_mod.toNumber(vm, arg(args, 0));
     const clipped = if (std.math.isFinite(t) and @abs(t) <= 8.64e15) @trunc(t) + 0 else std.math.nan(f64);
-    vm.obj(this).value = num(clipped);
+    vm.objMut(this).value = num(clipped);
     return num(clipped);
 }
 
@@ -2251,7 +2251,7 @@ fn dateSetter(comptime first: u8, comptime max: u8, comptime slow: []const u8) b
             for (values[0..n], 0..) |v, i| fields[first + i] = v;
             const out = date.makeTime(fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], fields[6]);
             assert(first + n <= 7);
-            vm.obj(this).value = num(out);
+            vm.objMut(this).value = num(out);
             return num(out);
         }
     }.f;
@@ -2317,7 +2317,7 @@ fn sortStart(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n = vm.obj(items).b;
     // `newArray` refuses a length past its bound, so `n` stays far below 2^32.
     const st = try vm.newArray(sort_head + n);
-    const cells = vm.elements(st);
+    const cells = vm.elementsMut(st);
     assert(vm.elements(items).len == n);
     cells[@backingInt(Sort.items)] = items;
     const regs = [_]Sort{ .width, .lo, .mid, .hi, .i, .j, .k, .from, .pending };
@@ -2525,11 +2525,11 @@ fn sortStep(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const st = arg(args, 0);
     assert(st.isObject());
     assert(vm.obj(st).class == .array);
-    const cells = vm.elements(st);
+    const cells = vm.elementsMut(st);
     assert(cells.len >= sort_head);
     const n: u32 = @intCast(cells.len - sort_head);
     // A collection between steps may move the items, so their cells are read on each step.
-    const items = vm.elements(cells[@backingInt(Sort.items)]);
+    const items = vm.elementsMut(cells[@backingInt(Sort.items)]);
     assert(items.len == n);
     var width = sortReg(cells, .width);
     var lo = sortReg(cells, .lo);
@@ -2593,6 +2593,6 @@ fn sortStep(vm: *Vm, this: Value, args: []const Value) Error!Value {
     }
     // The sorted items move to the front, which lies before the buffer or in another array.
     std.mem.copyForwards(Value, cells[0..n], src);
-    vm.obj(st).b = n;
+    vm.objMut(st).b = n;
     return .false;
 }

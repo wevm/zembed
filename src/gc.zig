@@ -59,7 +59,7 @@ pub fn partitionImage(vm: *Vm, scratch: []u8) u32 {
     for ([_]heap_mod.Kind{ .string, .raw, .code, .object }) |group| {
         at = 16;
         while (at < heap.top) : (at += heap.header(at).size) {
-            const h = heap.header(at);
+            const h = heap.headerMut(at);
             if ((if (h.mark == traced) h.kind else heap_mod.Kind.object) != group) continue;
             h.forward = next;
             next += h.size;
@@ -72,7 +72,7 @@ pub fn partitionImage(vm: *Vm, scratch: []u8) u32 {
     roots(&ctx);
     at = 16;
     while (at < heap.top) : (at += heap.header(at).size) {
-        const h = heap.header(at);
+        const h = heap.headerMut(at);
         fields(&ctx, at);
         h.mark = unmarked;
         @memcpy(scratch[h.forward..][0..h.size], heap.bytes[at..][0..h.size]);
@@ -202,7 +202,7 @@ fn ref(ctx: *Ctx, at: *u32) void {
     switch (ctx.mode) {
         .mark => {
             if (at.* < heap.frozen) return;
-            const h = heap.header(at.*);
+            const h = heap.headerMut(at.*);
             if (h.mark != unmarked) return;
             // Only symbols can act as weak keys among leaves. Keep those on the stack
             // so ephemerons detects progress when a value makes another key live.
@@ -247,7 +247,7 @@ fn demoteMutable(ctx: *Ctx) u32 {
         changed = false;
         var at: u32 = 16;
         while (at < heap.top) : (at += heap.header(at).size) {
-            const h = heap.header(at);
+            const h = heap.headerMut(at);
             if (h.mark != traced) continue;
             ctx.bad = 0;
             if (h.kind != .object) fields(ctx, at);
@@ -291,7 +291,7 @@ fn ephemerons(ctx: *Ctx) bool {
     while (at != 0) : (at = ctx.vm.heap.obj(at).d) {
         const o = ctx.vm.heap.obj(at);
         if (o.a == 0) continue;
-        const entries = ctx.vm.heap.raw(Value, o.a);
+        const entries = ctx.vm.heap.rawMut(Value, o.a);
         var i: u32 = 0;
         while (i < o.b) : (i += 1) {
             const k = entries[i * 2];
@@ -311,11 +311,11 @@ fn clearDead(ctx: *Ctx) void {
     var at = ctx.weak;
     var tables: u32 = 0;
     while (at != 0) : (tables += 1) {
-        const o = ctx.vm.heap.obj(at);
+        const o = ctx.vm.heap.objMut(at);
         const next = o.d;
         o.d = 0;
         if (o.a != 0) {
-            const entries = ctx.vm.heap.raw(Value, o.a);
+            const entries = ctx.vm.heap.rawMut(Value, o.a);
             var kept: u32 = 0;
             var i: u32 = 0;
             while (i < o.b) : (i += 1) {
@@ -354,7 +354,7 @@ fn compact(ctx: *Ctx) void {
     while (at < heap.top) : (at += heap.header(at).size) {
         const h = heap.header(at);
         if (h.mark == unmarked or h.kind != .object or heap.obj(at).class != .iter) continue;
-        const it = heap.obj(at);
+        const it = heap.objMut(at);
         // Modes 0 to 2 are built-in iterators, whose `b` is a position. A user record's mode
         // starts at `protocol.user_min`.
         if (it.c > 2 or !it.value.isObject()) continue;
@@ -368,10 +368,10 @@ fn compact(ctx: *Ctx) void {
     assert(at == heap.top);
     var c = ctx.sparse;
     while (c != 0) {
-        const o = heap.obj(c);
+        const o = heap.objMut(c);
         const next = o.d;
         o.d = 0;
-        const entries = heap.raw(Value, o.a);
+        const entries = heap.rawMut(Value, o.a);
         var kept: u32 = 0;
         for (0..o.b) |i| {
             if (entries[i * 2] == .hole) continue;
@@ -391,7 +391,7 @@ fn drain(ctx: *Ctx) void {
     while (ctx.top > 0) {
         ctx.top -= 1;
         const at = ctx.vm.marks[ctx.top];
-        ctx.vm.heap.header(at).mark = traced;
+        ctx.vm.heap.headerMut(at).mark = traced;
         fields(ctx, at);
     }
     assert(ctx.top == 0);
@@ -401,7 +401,7 @@ fn rescan(ctx: *Ctx) void {
     var at: u32 = 16;
     const heap = &ctx.vm.heap;
     while (at < heap.top) {
-        const h = heap.header(at);
+        const h = heap.headerMut(at);
         const size = h.size;
         if (h.mark == marked) {
             h.mark = traced;
@@ -419,14 +419,14 @@ fn fields(ctx: *Ctx, at: u32) void {
         .string => {},
         .raw => switch (@as(heap_mod.RawKind, @fromBackingInt(heap.header(at).flags))) {
             .bytes => {},
-            .values => for (heap.raw(Value, at)) |*v| value(ctx, v),
-            .props => for (heap.raw(heap_mod.Prop, at)) |*p| {
+            .values => for (heap.rawMut(Value, at)) |*v| value(ctx, v),
+            .props => for (heap.rawMut(heap_mod.Prop, at)) |*p| {
                 ref(ctx, &p.key);
                 value(ctx, &p.value);
             },
         },
         .code => {
-            const c = heap.code(at);
+            const c = heap.codeMut(at);
             ref(ctx, &c.code);
             ref(ctx, &c.consts);
             ref(ctx, &c.caps);
@@ -440,7 +440,7 @@ fn fields(ctx: *Ctx, at: u32) void {
 }
 
 fn objectFields(ctx: *Ctx, at: u32) void {
-    const o = ctx.vm.heap.obj(at);
+    const o = ctx.vm.heap.objMut(at);
     if (o.class == .closure or o.class == .native or o.class == .regexp) ref(ctx, &o.pad2);
     ref(ctx, &o.proto);
     if (o.props != 0 and o.props == at + heap_mod.inline_props) return inlineProps(ctx, at);
@@ -460,10 +460,10 @@ fn objectFields(ctx: *Ctx, at: u32) void {
         // Slots at and past an array's length are dead, though shrinking left their values:
         // marking clears them and traces the rest, so a popped value can die.
         .array => if (ctx.mode == .mark and o.a != 0) {
-            const h = ctx.vm.heap.header(o.a);
+            const h = ctx.vm.heap.headerMut(o.a);
             assert(h.mark == unmarked);
             h.mark = traced;
-            const elems = ctx.vm.heap.raw(Value, o.a);
+            const elems = ctx.vm.heap.rawMut(Value, o.a);
             assert(o.c <= elems.len);
             for (elems[o.buffered()..]) |*e| e.* = .hole;
             for (elems[0..o.buffered()]) |*e| value(ctx, e);
@@ -471,7 +471,7 @@ fn objectFields(ctx: *Ctx, at: u32) void {
         .accessor, .dom_exception, .array_buffer => ref(ctx, &o.a),
         // Marking keeps a weak table's entries cell without tracing it (`ephemerons`).
         .weakmap, .weakset, .registry => if (ctx.mode == .mark) {
-            if (o.a != 0) ctx.vm.heap.header(o.a).mark = traced;
+            if (o.a != 0) ctx.vm.heap.headerMut(o.a).mark = traced;
             o.d = ctx.weak;
             ctx.weak = at;
         } else {
@@ -500,7 +500,7 @@ fn objectFields(ctx: *Ctx, at: u32) void {
         .proxy, .activation, .regexp => {
             if (ctx.mode == .mark and o.class == .activation) {
                 const h = &ctx.vm.heap;
-                const values = h.raw(Value, o.a);
+                const values = h.rawMut(Value, o.a);
                 const meta = h.raw(u32, o.b);
                 liveness.prune(
                     h,
@@ -529,7 +529,7 @@ fn objectFields(ctx: *Ctx, at: u32) void {
 /// cell, as a forged snapshot could hold, fails the check and is not read.
 fn inlineProps(ctx: *Ctx, at: u32) void {
     const heap = &ctx.vm.heap;
-    const o = heap.obj(at);
+    const o = heap.objMut(at);
     const fits = o.class == .plain and o.count <= o.cap and
         @as(u64, o.cap) * @sizeOf(heap_mod.Prop) + 48 <= heap.header(at).size;
     if (!fits) {
@@ -581,13 +581,13 @@ fn forward(vm: *Vm) u32 {
     assert(vm.pinned <= heap.top);
     var at: u32 = @max(16, heap.frozen);
     while (at < vm.pinned) : (at += heap.header(at).size) {
-        const h = heap.header(at);
+        const h = heap.headerMut(at);
         if (h.mark != unmarked) h.forward = at;
     }
     assert(at == @max(vm.pinned, 16));
     var to: u32 = at;
     while (at < heap.top) {
-        const h = heap.header(at);
+        const h = heap.headerMut(at);
         if (h.mark == unmarked) {
             // Update and slide can skip a whole discarded batch in one step.
             const start = at;
@@ -630,7 +630,7 @@ fn slide(vm: *Vm) void {
     const heap = &vm.heap;
     var at: u32 = @max(16, heap.frozen);
     while (at < vm.pinned) : (at += heap.header(at).size) {
-        const h = heap.header(at);
+        const h = heap.headerMut(at);
         if (h.mark != unmarked) {
             assert(h.forward == at);
             h.mark = unmarked;
@@ -655,7 +655,7 @@ fn slide(vm: *Vm) void {
             }
             assert(h.forward == to);
             if (at != to) @memmove(heap.bytes[to..][0..size], heap.bytes[at..][0..size]);
-            heap.header(to).mark = unmarked;
+            heap.headerMut(to).mark = unmarked;
             to += size;
         }
         at += size;
@@ -697,7 +697,7 @@ pub fn verifyHeap(vm: *Vm, decoder: anytype) bool {
     if (starts == null and heap.frozen != 0) return false;
     if (starts) |bits| @memset(bits, 0);
     while (at < heap.top) {
-        const h = heap.header(at);
+        const h = heap.headerMut(at);
         if (h.size < 16 or h.size % 16 != 0 or h.size > heap.top - at) return false;
         if (@backingInt(h.kind) < 1 or @backingInt(h.kind) > 4) return false;
         if (comptime @TypeOf(decoder) != @TypeOf(null)) {
@@ -717,7 +717,7 @@ pub fn verifyHeap(vm: *Vm, decoder: anytype) bool {
     while (at < heap.top) : (at += heap.header(at).size) fields(&ctx, at);
     if (starts == null) {
         at = 16;
-        while (at < heap.top) : (at += heap.header(at).size) heap.header(at).mark = unmarked;
+        while (at < heap.top) : (at += heap.header(at).size) heap.headerMut(at).mark = unmarked;
     }
     return ctx.bad == 0;
 }

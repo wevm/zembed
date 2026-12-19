@@ -32,8 +32,8 @@ const Out = struct {
     fn unit(out: *Out, u: u16) void {
         if (out.at != 0) {
             if (out.vm.heap.strWide(out.at)) {
-                out.vm.heap.wideUnits(out.at)[out.len] = u;
-            } else out.vm.heap.narrow(out.at)[out.len] = @intCast(u);
+                out.vm.heap.wideUnitsMut(out.at)[out.len] = u;
+            } else out.vm.heap.narrowMut(out.at)[out.len] = @intCast(u);
         }
         out.len += 1;
         out.wide = out.wide or u >= 0x100;

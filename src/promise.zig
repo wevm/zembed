@@ -109,7 +109,7 @@ fn settle(vm: *Vm, p: Value, state: u32, v: Value) Error!void {
     assert(o.b == 0);
     const n = o.c;
     try reserveJobs(vm, n);
-    const fresh = vm.obj(p);
+    const fresh = vm.objMut(p);
     var i: u32 = 0;
     while (i < n) : (i += 1) {
         const r = vm.heap.raw(Value, vm.obj(p).a)[i * 4 ..][0..4];
@@ -145,15 +145,15 @@ pub fn addReaction(
     const cap: u32 = if (o.a == 0) 0 else (vm.heap.header(o.a).size - 16) / 32;
     if (o.c == cap) {
         const cell = try vm.heap.rawCell(.values, @max(2, cap * 2) * 32);
-        const fresh = vm.obj(p);
+        const fresh = vm.objMut(p);
         if (fresh.a != 0) @memcpy(
-            vm.heap.raw(Value, cell)[0 .. fresh.c * 4],
+            vm.heap.rawMut(Value, cell)[0 .. fresh.c * 4],
             vm.heap.raw(Value, fresh.a)[0 .. fresh.c * 4],
         );
         fresh.a = cell;
     }
-    const fresh = vm.obj(p);
-    const r = vm.heap.raw(Value, fresh.a)[fresh.c * 4 ..][0..4];
+    const fresh = vm.objMut(p);
+    const r = vm.heap.rawMut(Value, fresh.a)[fresh.c * 4 ..][0..4];
     r.* = .{ on_ok, on_err, target, Value.number(@floatFromInt(kind)) };
     fresh.c += 1;
 }
@@ -182,7 +182,7 @@ fn reserveJobs(vm: *Vm, n: u32) Error!void {
     const cell = try vm.heap.rawCell(.values, fresh_cap * 32);
     if (used > 0) {
         @memcpy(
-            vm.heap.raw(Value, cell)[0 .. used * 4],
+            vm.heap.rawMut(Value, cell)[0 .. used * 4],
             vm.heap.raw(Value, vm.jobs)[vm.job_head * 4 .. vm.job_len * 4],
         );
     }
@@ -195,7 +195,7 @@ fn reserveJobs(vm: *Vm, n: u32) Error!void {
 fn pushJob(vm: *Vm, handler: Value, arg: Value, target: Value, tag: u32) void {
     assert(tag <= 5);
     assert(vm.jobs != 0);
-    const j = vm.heap.raw(Value, vm.jobs)[vm.job_len * 4 ..][0..4];
+    const j = vm.heap.rawMut(Value, vm.jobs)[vm.job_len * 4 ..][0..4];
     j.* = .{ handler, arg, target, Value.number(@floatFromInt(tag)) };
     vm.job_len += 1;
 }

@@ -31,7 +31,7 @@ pub const table = [_]builtins.Native{
 /// Makes the object that holds `Error.stackTraceLimit`, 10 at first.
 pub fn setup(vm: *Vm) Error!void {
     const state = try vm.newObject(0, .plain);
-    vm.obj(state).value = Value.number(10);
+    vm.objMut(state).value = Value.number(10);
     vm.realm.error_state = state.payload();
     try vm_mod.setOwn(vm, state, try vm.key("prepare"), .undefined, vm_mod.prop_hidden);
     assert(vm.realm.error_state != 0);
@@ -95,7 +95,7 @@ fn getLimit(vm: *Vm, this: Value, args: []const Value) Error!Value {
 fn setLimit(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (this.isNullish()) return vm.throwType("not an object", .{});
     assert(vm.realm.error_state != 0);
-    vm.heap.obj(vm.realm.error_state).value = arg(args, 0);
+    vm.heap.objMut(vm.realm.error_state).value = arg(args, 0);
     return .undefined;
 }
 

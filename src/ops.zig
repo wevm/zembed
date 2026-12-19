@@ -39,7 +39,7 @@ fn slotCount(vm: *Vm) u16 {
 
 pub fn newBox(vm: *Vm, v: Value) Error!Value {
     const b = try vm.newObject(0, .box);
-    vm.obj(b).value = v;
+    vm.objMut(b).value = v;
     return b;
 }
 
@@ -139,13 +139,13 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, target: u32, next: u32) Error!bool {
             vm.land(end, v);
         },
         .set_box => {
-            const b = vm.obj(slot(vm, u).*);
+            const b = vm.objMut(slot(vm, u).*);
             if (b.value == .hole) return uninitialized(vm, u);
             b.value = vm.stack[end - 1];
             vm.sp = end - 1;
         },
         .init_box => {
-            vm.obj(slot(vm, u).*).value = vm.stack[end - 1];
+            vm.objMut(slot(vm, u).*).value = vm.stack[end - 1];
             vm.sp = end - 1;
         },
         .get_cap => {
@@ -154,7 +154,7 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, target: u32, next: u32) Error!bool {
             vm.land(end, v);
         },
         .set_cap => {
-            const b = vm.obj(capBox(vm, u));
+            const b = vm.objMut(capBox(vm, u));
             if (b.value == .hole) return uninitialized(vm, @as(u32, slotCount(vm)) + u);
             b.value = vm.stack[end - 1];
             vm.sp = end - 1;
@@ -171,7 +171,7 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, target: u32, next: u32) Error!bool {
         .mapped_args => {
             const frame = vm.frame();
             const args = frame.args;
-            const props = vm_mod.props(vm, args.payload());
+            const props = vm_mod.propsMut(vm, args.payload());
             const count = @min(props.len - 3, vm.heap.code(frame.code).nparams);
             for (props[0..count], 0..) |*p, i| {
                 const binding = vm.stack[frame.base + i];
@@ -200,7 +200,7 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, target: u32, next: u32) Error!bool {
                 vm.obj(f).a == builtins.nativeId("eval"))
             {
                 const eval = try builtins.newNative(vm, builtins.nativeId("%strictEval"));
-                vm.obj(eval).value = try makeClosure(vm, constant(vm, u));
+                vm.objMut(eval).value = try makeClosure(vm, constant(vm, u));
                 vm.stack[end - 1] = eval;
             }
         },
@@ -303,7 +303,7 @@ fn lexical(vm: *Vm, k: u32) ?*heap_mod.Prop {
     const env = vm.realm.lexical;
     if (env == 0) return null;
     const i = vm_mod.findOwn(vm, env, k) orelse return null;
-    return &vm_mod.props(vm, env)[i];
+    return &vm_mod.propsMut(vm, env)[i];
 }
 
 /// GlobalDeclarationInstantiation validates the entire list before it mutates the realm.
@@ -427,7 +427,7 @@ fn defineGlobal(vm: *Vm, end: u32, k: u32) Error!void {
     const g = Value.object(vm.realm.global);
     assert(g.isObject());
     if (vm_mod.findOwn(vm, g.payload(), k)) |i| {
-        const p = &vm_mod.props(vm, g.payload())[i];
+        const p = &vm_mod.propsMut(vm, g.payload())[i];
         if (p.flags & vm_mod.prop_nonconfig != 0) {
             p.value = vm.stack[end - 1];
             vm.sp = end - 1;
@@ -526,16 +526,16 @@ fn delete(vm: *Vm, end: u32, k: Value, n: u32, next: u32) Error!bool {
         }
         if (o.class == .array) {
             if (vm_mod.arrayIndex(vm, key)) |i| {
-                const elems = vm.heap.raw(Value, vm.obj(base).a);
+                const elems = vm.heap.rawMut(Value, vm.obj(base).a);
                 if (i < o.buffered() and elems[i] != .hole) {
                     elems[i] = .hole;
-                    vm.obj(base).bits |= heap_mod.holey;
+                    vm.objMut(base).bits |= heap_mod.holey;
                 }
             }
         }
         // A function's virtual `name` and `length` are configurable, and an own `name` that a
         // computed key defined hides the virtual one, which stays deleted with it.
-        if (o.class == .closure or o.class == .native) vm.obj(base).bits |= vm_mod.metaBit(vm, key);
+        if (o.class == .closure or o.class == .native) vm.objMut(base).bits |= vm_mod.metaBit(vm, key);
         vm_mod.deleteOwn(vm, base.payload(), key);
     }
     vm.land(end - n, .true);
@@ -670,7 +670,7 @@ fn concatInt(vm: *Vm, end: u32, a: Value, b: Value) Error!bool {
     const digits = std.fmt.bufPrint(&buf, "{d}", .{@as(i64, @intFromFloat(x))}) catch unreachable;
     assert(digits.len <= 17);
     const at = try vm.heap.newString(len + @as(u32, @intCast(digits.len)), false);
-    const out = vm.heap.narrow(at);
+    const out = vm.heap.narrowMut(at);
     const str = vm.heap.narrow(k);
     if (num_first) {
         @memcpy(out[0..digits.len], digits);
@@ -909,8 +909,8 @@ pub fn callSlow(vm: *Vm, name: []const u8, args: []const Value, ret_sp: u32, nex
 /// The caller keeps each item live until the array and its backing storage both fit.
 pub fn literalArray(vm: *Vm, items: []const Value) Error!Value {
     const a = try vm.newArray(@intCast(items.len));
-    @memcpy(vm.elements(a), items);
-    if (std.mem.indexOfScalar(Value, items, .hole) != null) vm.obj(a).bits |= heap_mod.holey;
+    @memcpy(vm.elementsMut(a), items);
+    if (std.mem.indexOfScalar(Value, items, .hole) != null) vm.objMut(a).bits |= heap_mod.holey;
     return a;
 }
 
@@ -921,7 +921,7 @@ fn build(vm: *Vm, end: u32, o: Op, u: u16, next: u32) Error!bool {
             vm.land(end - u, a);
         },
         .array_append => {
-            if (vm.stack[end - 1] == .hole) vm.obj(vm.stack[end - 2]).bits |= heap_mod.holey;
+            if (vm.stack[end - 1] == .hole) vm.objMut(vm.stack[end - 2]).bits |= heap_mod.holey;
             try vm.arrayPush(vm.stack[end - 2], vm.stack[end - 1]);
             vm.sp = end - 1;
         },
@@ -979,8 +979,8 @@ fn build(vm: *Vm, end: u32, o: Op, u: u16, next: u32) Error!bool {
         .set_proto => {
             const v = vm.stack[end - 1];
             const obj = vm.stack[end - 2];
-            if (v.isObject()) vm.obj(obj).proto = v.payload();
-            if (v == .null) vm.obj(obj).proto = 0;
+            if (v.isObject()) vm.objMut(obj).proto = v.payload();
+            if (v == .null) vm.objMut(obj).proto = 0;
             vm.sp = end - 1;
         },
         .object_rest => return objectRest(vm, end, u & 0xff, u >> 8, next),
@@ -1009,12 +1009,12 @@ fn objectRest(vm: *Vm, end: u32, m: u32, n: u32, next: u32) Error!bool {
     assert(end >= m + n + 2);
     const at = end - m - 1;
     const list = try vm.newArray(m + n);
-    @memcpy(vm.elements(list)[0..m], vm.stack[at + 1 .. end]);
-    @memcpy(vm.elements(list)[m..], vm.stack[at - 1 - n .. at - 1]);
+    @memcpy(vm.elementsMut(list)[0..m], vm.stack[at + 1 .. end]);
+    @memcpy(vm.elementsMut(list)[m..], vm.stack[at - 1 - n .. at - 1]);
     var i: u32 = 0;
     while (i < m + n) : (i += 1) {
         const k = try vm_mod.toKey(vm, vm.elements(list)[i]);
-        vm.elements(list)[i] = vm_mod.keyValue(vm, k);
+        vm.elementsMut(list)[i] = vm_mod.keyValue(vm, k);
     }
     const src = vm.stack[at];
     if (src.isObject() and vm.obj(src).bits & heap_mod.has_accessor != 0) {
@@ -1042,14 +1042,14 @@ pub fn makeClosure(vm: *Vm, code_value: Value) Error!Value {
     const caps = try vm.heap.rawCell(.values, n * 8);
     const fn_value = try vm.newObject(closureProto(vm, vm.heap.code(code_at).flags), .closure);
     const descs = vm.heap.raw(u32, vm.heap.code(code_at).caps);
-    const out = vm.heap.raw(Value, caps);
+    const out = vm.heap.rawMut(Value, caps);
     var i: u32 = 0;
     while (i < n) : (i += 1) {
         const d = descs[i];
         out[i] = if (d == std.math.maxInt(u32)) .undefined else if (d & 1 != 0) capBox(vm, @intCast(d >> 1)) else slot(vm, @intCast(d >> 1)).*;
         if (out[i] != .undefined) assert(out[i].isObject());
     }
-    const o = vm.obj(fn_value);
+    const o = vm.objMut(fn_value);
     o.a = code_at;
     o.b = caps;
     o.c = n;

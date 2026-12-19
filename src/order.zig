@@ -58,7 +58,7 @@ fn own(vm: *Vm, at: u32, name: []const u8) ?Value {
 
 /// Moves the properties `names` lists, comma separated, to the front of `at` in that order.
 fn reorder(vm: *Vm, at: u32, names: []const u8) void {
-    const props = vm_mod.props(vm, at);
+    const props = vm_mod.propsMut(vm, at);
     const before = props.len;
     var cursor: u32 = 0;
     var it = std.mem.splitScalar(u8, names, ',');

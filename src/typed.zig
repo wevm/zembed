@@ -103,7 +103,7 @@ pub fn bufferBytes(vm: *Vm, buf: Value) []u8 {
     const o = vm.obj(buf);
     assert(o.class == .array_buffer);
     if (o.a == 0) return &.{};
-    const all = vm.heap.raw(u8, o.a);
+    const all = vm.heap.rawMut(u8, o.a);
     assert(o.b <= all.len);
     return all[0..o.b];
 }
@@ -344,7 +344,7 @@ pub fn newBuffer(vm: *Vm, len: u64, max: ?u64) Error!Value {
         const left = vm.heap.header(gap).size - size;
         vm.buffer_gap = if (left == 0) 0 else gap + size;
         if (left != 0) vm.heap.gap(gap + size, left);
-        vm.heap.header(gap).size = size;
+        vm.heap.headerMut(gap).size = size;
         heap_mod.Heap.zero(vm.heap.bytes[gap + 16 .. gap + size]);
         break :blk gap;
     } else try vm.heap.rawCell(.bytes, @intCast(cap));
@@ -353,7 +353,7 @@ pub fn newBuffer(vm: *Vm, len: u64, max: ?u64) Error!Value {
         if (!reuse) vm.buffer_peak = @max(vm.buffer_peak, @as(u32, @intCast(used + cap)));
         vm.collect_after = @max(vm.collect_after, vm.heap.top - vm.pinned +| Vm.collection_window);
     }
-    const o = vm.obj(b);
+    const o = vm.objMut(b);
     o.a = cell;
     o.b = @intCast(len);
     o.c = @intCast(cap);
@@ -377,7 +377,7 @@ fn isBuffer(vm: *Vm, _: Value, args: []const Value) Error!Value {
 // Only the realm's constructor can brand a fresh buffer, before a view can observe it.
 fn shareBuffer(vm: *Vm, _: Value, args: []const Value) Error!Value {
     const b = try thisBuffer(vm, arg(args, 0));
-    vm.obj(b).d |= buffer_shared;
+    vm.objMut(b).d |= buffer_shared;
     return b;
 }
 
@@ -394,7 +394,7 @@ fn growBuffer(vm: *Vm, _: Value, args: []const Value) Error!Value {
     const b = arg(args, 0);
     assert(shared(vm, b));
     const len = try toIndex(vm, arg(args, 1));
-    const o = vm.obj(b);
+    const o = vm.objMut(b);
     assert(o.d & buffer_resizable != 0);
     if (len < o.b or len > o.c) return vm.throwError(vm.realm.range_error, "invalid array buffer length");
     // The backing store starts zeroed and a shared buffer cannot shrink.
@@ -486,12 +486,12 @@ fn resize(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (vm.obj(b).d & buffer_immutable != 0) return immutable(vm);
     if (try vm_mod.needsJs(vm, arg(args, 0))) return vm.slowPath("bufferResize");
     const len = try toInteger(vm, arg(args, 0));
-    const o = vm.obj(b);
+    const o = vm.objMut(b);
     if (o.d & buffer_detached != 0) return detached(vm);
     if (o.d & buffer_resizable == 0) return vm.throwType("array buffer is not resizable", .{});
     if (len < 0 or len > o.c) return vm.throwError(vm.realm.range_error, "invalid array buffer length");
     const n: u32 = @intCast(len);
-    const all = vm.heap.raw(u8, o.a);
+    const all = vm.heap.rawMut(u8, o.a);
     if (n > o.b) @memset(all[o.b..n], 0);
     o.b = n;
     return .undefined;
@@ -520,8 +520,8 @@ fn transferOf(comptime mode: enum { keep, fixed, immutable }) builtins.Fn {
             const out = try newBuffer(vm, new_len, max);
             const src = bufferBytes(vm, b);
             const n: usize = @min(src.len, new_len);
-            @memcpy(vm.heap.raw(u8, vm.obj(out).a)[0..n], src[0..n]);
-            if (mode == .immutable) vm.obj(out).d |= buffer_immutable;
+            @memcpy(vm.heap.rawMut(u8, vm.obj(out).a)[0..n], src[0..n]);
+            if (mode == .immutable) vm.objMut(out).d |= buffer_immutable;
             detach(vm, b);
             return out;
         }
@@ -530,7 +530,7 @@ fn transferOf(comptime mode: enum { keep, fixed, immutable }) builtins.Fn {
 
 /// DetachArrayBuffer: the buffer drops its bytes, and every view of it reads as out of bounds.
 pub fn detach(vm: *Vm, b: Value) void {
-    const o = vm.obj(b);
+    const o = vm.objMut(b);
     assert(o.class == .array_buffer);
     o.a = 0;
     o.b = 0;
@@ -556,8 +556,8 @@ fn sliceOf(comptime to_immutable: bool) builtins.Fn {
             const n = if (end > start) end - start else 0;
             const out = try newBuffer(vm, n, null);
             if (vm.obj(b).d & buffer_detached != 0) return detached(vm);
-            @memcpy(vm.heap.raw(u8, vm.obj(out).a)[0..n], bufferBytes(vm, b)[start..][0..n]);
-            if (to_immutable) vm.obj(out).d |= buffer_immutable;
+            @memcpy(vm.heap.rawMut(u8, vm.obj(out).a)[0..n], bufferBytes(vm, b)[start..][0..n]);
+            if (to_immutable) vm.objMut(out).d |= buffer_immutable;
             return out;
         }
     }.f;
@@ -614,7 +614,7 @@ pub fn viewOn(vm: *Vm, kind: Kind, buffer: Value, offset: u64, len: ?u64) Error!
         n = (b.b - offset) / size;
     }
     const ta = try vm.newObject(kindProto(vm, kind), .typed);
-    const o = vm.obj(ta);
+    const o = vm.objMut(ta);
     o.value = buffer;
     o.a = @intCast(offset);
     o.b = @intCast(n);
@@ -908,7 +908,7 @@ pub fn joinText(vm: *Vm, ta: Value, sep: u32) Error!u32 {
     const list = try vm.newArray(s.len);
     const kind = kindOf(vm, ta);
     var i: u32 = 0;
-    while (i < s.len) : (i += 1) vm.elements(list)[i] = try load(vm, kind, span(vm, ta).?.bytes, i);
+    while (i < s.len) : (i += 1) vm.elementsMut(list)[i] = try load(vm, kind, span(vm, ta).?.bytes, i);
     return vm_mod.joinArray(vm, list, sep);
 }
 
@@ -951,7 +951,7 @@ fn set(vm: *Vm, this: Value, args: []const Value) Error!Value {
         // Different kinds read every value first, since the two may share a buffer.
         const list = try vm.newArray(from.len);
         var i: u32 = 0;
-        while (i < from.len) : (i += 1) vm.elements(list)[i] = try load(vm, src_kind, from.bytes, i);
+        while (i < from.len) : (i += 1) vm.elementsMut(list)[i] = try load(vm, src_kind, from.bytes, i);
         return storeList(vm, ta, list, o);
     }
     if (!vm_mod.denseArray(vm, src)) return vm.slowPath("typedSet");
@@ -1174,7 +1174,7 @@ fn toBase64(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const pad: u32 = if (rem == 0) 0 else 3 - rem;
     const n: u32 = @intCast(if (opts.omit_padding) full - pad else full);
     const out = try vm.heap.newString(n, false);
-    const dst = vm.heap.narrow(out);
+    const dst = vm.heap.narrowMut(out);
     const src = span(vm, ta).?.bytes;
     const alphabet = if (opts.url) b64_url else b64_std;
     var i: u32 = 0;
@@ -1204,7 +1204,7 @@ fn toHex(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const s = span(vm, ta) orelse return outOfBounds(vm);
     if (@as(u64, s.len) * 2 > (1 << 30) - 1) return vm.throwError(vm.realm.range_error, "output too large");
     const out = try vm.heap.newString(s.len * 2, false);
-    const dst = vm.heap.narrow(out);
+    const dst = vm.heap.narrowMut(out);
     const digits = "0123456789abcdef";
     for (span(vm, ta).?.bytes, 0..) |b, i| {
         dst[i * 2] = digits[b >> 4];
@@ -1339,7 +1339,7 @@ fn fromOf(comptime hex: bool) builtins.Fn {
             const n = vm.heap.strLen(s.payload());
             const cap: u32 = if (hex) n / 2 + 1 else (n / 4) * 3 + 3;
             const scratch = try vm.heap.rawCell(.bytes, cap);
-            const r = decode(vm, s.payload(), vm.heap.raw(u8, scratch)[0..cap], hex, opts);
+            const r = decode(vm, s.payload(), vm.heap.rawMut(u8, scratch)[0..cap], hex, opts);
             if (r.bad) return vm.throwError(vm.realm.syntax_error, if (hex) "invalid hex string" else "invalid base64 string");
             const out = try newTyped(vm, .uint8, r.written);
             @memcpy(span(vm, out).?.bytes, vm.heap.raw(u8, scratch)[0..r.written]);
@@ -1393,7 +1393,7 @@ fn viewCtor(vm: *Vm, this: Value, args: []const Value) Error!Value {
         len = l;
     } else tracking = b.d & buffer_resizable != 0;
     const dv = try vm.newObject(vm.realm.data_view, .data_view);
-    const o = vm.obj(dv);
+    const o = vm.objMut(dv);
     o.value = buffer;
     o.a = @intCast(offset);
     o.b = @intCast(len);
@@ -1531,7 +1531,7 @@ fn subarrayArgs(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const o = vm.obj(ta);
     const tracking = o.d & view_tracking != 0 and arg(args, 2) == .undefined;
     const list = try vm.newArray(if (tracking) 2 else 3);
-    const a = vm.elements(list);
+    const a = vm.elementsMut(list);
     a[0] = o.value;
     a[1] = num(o.a);
     if (!tracking) a[2] = arg(args, 1);
@@ -1618,8 +1618,8 @@ pub fn setup(vm: *Vm) Error!void {
     for (names, 0..) |name, i| {
         const ctor = try builtins.globalObject(vm, name);
         const proto = Value.object(kindProto(vm, @fromBackingInt(@as(u8, @intCast(i)))));
-        vm.obj(ctor).proto = base.payload();
-        vm.obj(proto).proto = r.typed_array;
+        vm.objMut(ctor).proto = base.payload();
+        vm.objMut(proto).proto = r.typed_array;
         try link(vm, ctor, proto.payload());
         const size = num(@as(Kind, @fromBackingInt(@as(u8, @intCast(i)))).size());
         try vm_mod.setOwn(vm, ctor, try vm.key("BYTES_PER_ELEMENT"), size, fixed);

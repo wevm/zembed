@@ -16,6 +16,8 @@ const Allocator = std.mem.Allocator;
 pub const reuse_modules = !config.js_host;
 pub const host_blocks = config.host_blocks;
 pub const cache_init = config.cache_init;
+/// The library recycles cells on its write marks without comparing the whole realm.
+pub const trust_recycle = true;
 const Io = std.Io;
 const Arena = std.heap.ArenaAllocator;
 const Sandbox = sdk.Sandbox;

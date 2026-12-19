@@ -130,7 +130,7 @@ noinline fn failAllocation(vm: *Vm) void {
         vm.exception = Value.object(vm.realm.oom);
         return;
     };
-    vm.obj(vm.exception).a = 1;
+    vm.objMut(vm.exception).a = 1;
 }
 
 /// Calls `builtins.js`'s `convertForRetry` on `Vm.need_value`, which converts it to a primitive
@@ -150,7 +150,7 @@ fn convert(vm: *Vm, depth: u32, pc: u32) Error!void {
 /// which completed, or with a null `pc`, of every frame at `depth` or above, which a throw left.
 fn forget(vm: *Vm, depth: u32, pc: ?u32) void {
     const list = Value.object(vm.realm.converted);
-    const groups = vm.elements(list);
+    const groups = vm.elementsMut(list);
     var kept: u32 = 0;
     var i: u32 = 0;
     while (i + 4 <= groups.len) : (i += 4) {
@@ -161,7 +161,7 @@ fn forget(vm: *Vm, depth: u32, pc: ?u32) void {
         kept += 4;
     }
     assert(kept <= groups.len);
-    vm.obj(list).b = kept;
+    vm.objMut(list).b = kept;
     if (kept == 0) vm.realm.converted = 0;
 }
 
@@ -358,7 +358,7 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
             const sp = registerEnd(bytes, base, pc);
             const u = u16At(bytes, pc + 1);
             const cell = if (op == .set_cap) ops.capBox(vm, u) else stack[base + u];
-            const b = vm.obj(cell);
+            const b = vm.objMut(cell);
             if (op != .init_box and b.value == .hole) return .step;
             b.value = stack[sp - 1];
             next = advance(bytes, &pc, op);
@@ -491,12 +491,12 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
             const sp = registerEnd(bytes, base, pc);
             if (!threaded) return .step;
             const object = stack[sp - 2];
-            const o = vm.obj(object);
+            const o = vm.objMut(object);
             assert(o.count < o.cap);
             assert(o.props == object.payload() + heap_mod.inline_props);
             const k = consts[u16At(bytes, pc + 1)];
             o.count += 1;
-            vm_mod.props(vm, object.payload())[o.count - 1] = .{
+            vm_mod.propsMut(vm, object.payload())[o.count - 1] = .{
                 .key = k.payload(),
                 .flags = 0,
                 .value = stack[sp - 1],
@@ -540,7 +540,7 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
                 method.isObject() and vm.obj(method).class == .native and
                 vm.obj(method).a == builtins.nativeId("Array.prototype.pop"))
             {
-                const array = vm.obj(receiver);
+                const array = vm.objMut(receiver);
                 if (array.lock == 0 and array.proto == vm.realm.array and array.b > 0) {
                     array.b -= 1;
                     stack[sp - 1] = vm.heap.raw(Value, array.a)[array.b];
@@ -734,7 +734,7 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
                     {
                         const receiver = stack[fn_at - 1];
                         if (vm_mod.denseArray(vm, receiver)) {
-                            const array = vm.obj(receiver);
+                            const array = vm.objMut(receiver);
                             if (array.lock == 0 and array.proto == vm.realm.array) {
                                 if (o.a == builtins.nativeId("Array.prototype.pop")) {
                                     if (array.b == 0) return .step;
@@ -743,7 +743,7 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
                                 } else {
                                     if (argc == 0 or argc > array.c - array.b) return .step;
                                     if (!vm_mod.plainAppend(vm)) return .step;
-                                    const items = vm.heap.raw(Value, array.a);
+                                    const items = vm.heap.rawMut(Value, array.a);
                                     if (argc == 1) {
                                         items[array.b] = stack[args];
                                     } else {
@@ -1367,7 +1367,7 @@ fn ownData(vm: *Vm, base: Value, key: Value, literal: ?*const Value) callconv(he
 /// Ordinary assignment needs no setter search when the only prototype lacks the key.
 fn storeData(vm: *Vm, base: Value, k: u32, v: Value, absent: *[32]u32) bool {
     if (!base.isObject() or vm.heap.inject != 0) return false;
-    const o = vm.obj(base);
+    const o = vm.objMut(base);
     if (o.class != .plain or o.bits != 0 or o.lock != 0 or o.proto != vm.realm.object) return false;
     const proto = vm.heap.obj(o.proto);
     if (proto.proto != 0 or proto.class != .plain) return false;
@@ -1376,7 +1376,7 @@ fn storeData(vm: *Vm, base: Value, k: u32, v: Value, absent: *[32]u32) bool {
         if (vm_mod.findOwn(vm, o.proto, k) != null) return false;
         cached.* = k;
     }
-    for (vm_mod.props(vm, base.payload())) |*p| {
+    for (vm_mod.propsMut(vm, base.payload())) |*p| {
         if (!vm.heap.strEql(p.key, k)) continue;
         if (p.flags != 0) return false;
         p.value = v;
@@ -1388,7 +1388,7 @@ fn storeData(vm: *Vm, base: Value, k: u32, v: Value, absent: *[32]u32) bool {
         o.cap = 4;
     }
     o.count += 1;
-    vm_mod.props(vm, base.payload())[o.count - 1] = .{ .key = k, .value = v, .flags = 0 };
+    vm_mod.propsMut(vm, base.payload())[o.count - 1] = .{ .key = k, .value = v, .flags = 0 };
     return true;
 }
 
@@ -1486,7 +1486,7 @@ fn toolSlot(vm: *Vm, receiver: Value) ?[]Value {
     if (!receiver.isObject() or vm.obj(receiver).class != .proxy) return null;
     const root = vm.extra_roots[3];
     if (!root.isObject() or vm.obj(root).class != .array) return null;
-    const slot = vm.elements(root);
+    const slot = vm.elementsMut(root);
     if (slot.len != builtins.cell_slots or slot[8] != receiver) return null;
     const target = vm.obj(receiver).a;
     if (target == 0 or vm.heap.obj(target).count != 0) return null;
@@ -1570,7 +1570,7 @@ fn paddedNumber(vm: *Vm, f: *Frame, bytes: []const u8, pc: u32, x: f64) ?Value {
     const digits = @import("number.zig").toString(x, &buf);
     const n: u32 = @intCast(@max(digits.len, b[4]));
     const out = vm.heap.newString(n, false) catch return null;
-    const s = vm.heap.narrow(out);
+    const s = vm.heap.narrowMut(out);
     const extra = n - digits.len;
     @memset(if (front) s[0..extra] else s[digits.len..], vm.heap.narrow(fill.payload())[0]);
     @memcpy(if (front) s[extra..] else s[0..digits.len], digits);
@@ -1730,6 +1730,7 @@ fn element(vm: *Vm, base: Value, k: Value) callconv(heap_mod.hot) ?Value {
 fn writableElement(vm: *Vm, base: Value, k: Value) callconv(heap_mod.hot) ?*Value {
     const s = elementSlot(vm, base, k) orelse return null;
     if (vm.obj(base).lock != 0) return null;
+    vm.heap.mark(@intCast(@intFromPtr(s) - @intFromPtr(vm.heap.bytes.ptr)), @sizeOf(Value));
     return s;
 }
 
@@ -1858,7 +1859,7 @@ fn lacksApply(vm: *Vm, handler: u32) bool {
 fn callProxy(vm: *Vm, p: Value, this: Value, ret_sp: u32, args: u32, argc: u32, is_new: bool, next: u32) Error!void {
     assert(vm.obj(p).class == .proxy);
     const list = try vm.newArray(argc);
-    @memcpy(vm.elements(list), vm.stack[args..][0..argc]);
+    @memcpy(vm.elementsMut(list), vm.stack[args..][0..argc]);
     const name = if (is_new) "proxyConstruct" else "proxyCall";
     const f = try vm_mod.getProp(vm, Value.object(vm.realm.js), try vm.key(name));
     const call_args = if (is_new) [_]Value{ p, list, p } else [_]Value{ p, this, list };
@@ -1998,7 +1999,7 @@ pub fn enter(vm: *Vm, callee: Value, this: Value, ret_sp: u32, args: u32, argc: 
         const first = c.nparams - 1;
         const n = if (argc > first) argc - first else 0;
         rest = try vm.newArray(n);
-        @memcpy(vm.elements(rest), vm.stack[args + first ..][0..n]);
+        @memcpy(vm.elementsMut(rest), vm.stack[args + first ..][0..n]);
     }
     const args_obj: Value = if (c.flags & (vm_mod.code_arguments | vm_mod.code_sloppy_this) != 0)
         try builtins.argumentsObject(vm, vm.stack[args..][0..argc])
@@ -2034,7 +2035,7 @@ fn enterProxy(vm: *Vm, p: Value, this: Value, ret_sp: u32, args: u32, argc: u32,
     assert(flags & vm_mod.flag_construct == 0);
     if (args + 3 >= vm.stack.len) return vm.throwError(vm.realm.range_error, "Maximum call stack size exceeded");
     const list = try vm.newArray(argc);
-    @memcpy(vm.elements(list), vm.stack[args..][0..argc]);
+    @memcpy(vm.elementsMut(list), vm.stack[args..][0..argc]);
     const f = try vm_mod.getProp(vm, Value.object(vm.realm.js), try vm.key("proxyCall"));
     vm.stack[args] = p;
     vm.stack[args + 1] = this;

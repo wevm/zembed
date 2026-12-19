@@ -308,11 +308,22 @@ pub const reserve = 64 << 10;
 /// A commit rounds the heap top up to a 64 KiB boundary to bound unused resident pages.
 pub const populate_chunk = 64 << 10;
 
+/// A recycle tracks the realm's writes in 4 KiB pages, up to 4 MiB past the frozen image.
+pub const write_shift = 12;
+pub const write_words = 16;
+
 pub const Heap = struct {
     bytes: []align(16) u8,
     /// Code and strings in the image form a closed graph with stable offsets.
     frozen: u32 = 0,
     template: []const u8 = &.{},
+    /// The end of the realm a recycle restores, or 0 while no restore tracks writes. A write
+    /// through a mutable accessor to a cell in `frozen..pinned` marks the pages it spans in
+    /// `written`, so a recycle copies back only those pages.
+    pinned: u32 = 0,
+    written: [write_words]u64 = @splat(0),
+    /// A write reached past the pages `written` covers, so a recycle copies the whole realm.
+    written_all: bool = false,
     top: u32,
     /// Where ordinary allocation stops: `reserve` short of the end, or the end while the VM
     /// builds an out-of-memory error.
@@ -382,7 +393,7 @@ pub const Heap = struct {
                 else => zero(heap.bytes[at..heap.top]),
             }
         } else @memset(heap.bytes[at..heap.top], 0);
-        const h = heap.header(at);
+        const h = heap.headerMut(at);
         h.kind = kind;
         h.size = @intCast(size);
         return at;
@@ -427,44 +438,107 @@ pub const Heap = struct {
         return heap.bytes;
     }
 
-    pub fn header(heap: *Heap, at: u32) callconv(hot) *Header {
-        assert(at != 0);
-        assert(at % 16 == 0);
-        return @ptrCast(@alignCast(@constCast(&heap.region(at)[at])));
+    /// Marks the realm pages cell `at` spans before a write through a mutable accessor. Cells
+    /// past the realm, which a recycle discards, need no mark.
+    inline fn wrote(heap: *Heap, at: u32) void {
+        if (at >= heap.pinned or at < heap.frozen) return;
+        heap.markCell(at);
     }
 
-    pub fn obj(heap: *Heap, at: u32) callconv(hot) *Object {
+    noinline fn markCell(heap: *Heap, at: u32) void {
+        const h: *const Header = @ptrCast(@alignCast(&heap.bytes[at]));
+        assert(h.size >= 16);
+        heap.mark(at, h.size);
+    }
+
+    /// Marks the realm pages that `len` bytes at `at` span, for a write that reaches the heap's
+    /// bytes without a mutable accessor.
+    pub fn mark(heap: *Heap, at: u32, len: u32) void {
+        if (at < heap.frozen or at >= heap.pinned or len == 0) return;
+        const first = (at - heap.frozen) >> write_shift;
+        const last = (@min(at + len, heap.pinned) - 1 - heap.frozen) >> write_shift;
+        assert(first <= last);
+        if (last >= write_words * 64) {
+            heap.written_all = true;
+            return;
+        }
+        var page = first;
+        while (page <= last) : (page += 1) {
+            heap.written[page >> 6] |= @as(u64, 1) << @intCast(page & 63);
+        }
+    }
+
+    /// Starts tracking writes to the realm below `pinned`, which a restore just copied.
+    pub fn track(heap: *Heap, pinned: u32) void {
+        assert(pinned >= heap.frozen);
+        assert(pinned <= heap.top);
+        heap.pinned = pinned;
+        heap.written = @splat(0);
+        heap.written_all = false;
+    }
+
+    pub fn header(heap: *Heap, at: u32) callconv(hot) *const Header {
+        assert(at != 0);
+        assert(at % 16 == 0);
+        return @ptrCast(@alignCast(&heap.region(at)[at]));
+    }
+
+    /// The header of cell `at`, for a write. Marks the cell's realm pages.
+    pub fn headerMut(heap: *Heap, at: u32) callconv(hot) *Header {
+        heap.wrote(at);
+        return @constCast(heap.header(at));
+    }
+
+    pub fn obj(heap: *Heap, at: u32) callconv(hot) *const Object {
         const h = heap.header(at);
         assert(h.kind == .object);
         return @ptrCast(@alignCast(h));
     }
 
-    pub fn code(heap: *Heap, at: u32) *Code {
+    /// Object `at`, for a write. Marks the object's realm pages.
+    pub fn objMut(heap: *Heap, at: u32) callconv(hot) *Object {
+        heap.wrote(at);
+        return @constCast(heap.obj(at));
+    }
+
+    pub fn code(heap: *Heap, at: u32) *const Code {
         const h = heap.header(at);
         assert(h.kind == .code);
         return @ptrCast(@alignCast(h));
     }
 
+    /// Code cell `at`, for a write. Marks the cell's realm pages.
+    pub fn codeMut(heap: *Heap, at: u32) *Code {
+        heap.wrote(at);
+        return @constCast(heap.code(at));
+    }
+
     /// The payload of a raw cell as a slice of `T`, its whole capacity.
-    pub fn raw(heap: *Heap, comptime T: type, at: u32) callconv(hot) []T {
+    pub fn raw(heap: *Heap, comptime T: type, at: u32) callconv(hot) []const T {
         const h = heap.header(at);
         assert(h.kind == .raw);
         const n = (h.size - 16) / @sizeOf(T);
-        const base: [*]T = @ptrCast(@alignCast(@constCast(heap.region(at).ptr + at + 16)));
+        const base: [*]const T = @ptrCast(@alignCast(heap.region(at).ptr + at + 16));
         return base[0..n];
+    }
+
+    /// The payload of raw cell `at`, for a write. Marks the cell's realm pages.
+    pub fn rawMut(heap: *Heap, comptime T: type, at: u32) callconv(hot) []T {
+        heap.wrote(at);
+        return @constCast(heap.raw(T, at));
     }
 
     /// A raw cell of `bytes` bytes holding `kind`, which tells the collector what to trace.
     pub fn rawCell(heap: *Heap, kind: RawKind, bytes: u32) Error!u32 {
         const at = try heap.alloc(.raw, bytes);
-        heap.header(at).flags = @backingInt(kind);
+        heap.headerMut(at).flags = @backingInt(kind);
         return at;
     }
 
     /// Fill all slots before returning to the interpreter. Only the padding needs zeroes.
     pub fn valueBuffer(heap: *Heap, count: u32) Error!u32 {
         const at = try heap.allocate(.raw, count * 8, false);
-        heap.header(at).flags = @backingInt(RawKind.values);
+        heap.headerMut(at).flags = @backingInt(RawKind.values);
         return at;
     }
 
@@ -472,7 +546,7 @@ pub const Heap = struct {
     pub fn gap(heap: *Heap, at: u32, size: u32) void {
         assert(size >= 16);
         assert(at + size <= heap.top);
-        heap.header(at).* = .{
+        heap.headerMut(at).* = .{
             .kind = .raw,
             .flags = @backingInt(RawKind.bytes),
             .mark = 0,
@@ -487,7 +561,7 @@ pub const Heap = struct {
     pub fn newString(heap: *Heap, len: u32, is_wide: bool) Error!u32 {
         assert(len <= std.math.maxInt(u32) / 2);
         const at = try heap.alloc(.string, if (is_wide) len * 2 else len);
-        const h = heap.header(at);
+        const h = heap.headerMut(at);
         h.len = len;
         h.flags = if (is_wide) wide else 0;
         return at;
@@ -498,7 +572,7 @@ pub const Heap = struct {
     pub fn stringBuffer(heap: *Heap, len: u32, is_wide: bool) Error!u32 {
         assert(len <= std.math.maxInt(u32) / 2);
         const at = try heap.allocate(.string, if (is_wide) len * 2 else len, false);
-        const h = heap.header(at);
+        const h = heap.headerMut(at);
         h.len = len;
         h.flags = if (is_wide) wide else 0;
         assert(at + h.size == heap.top);
@@ -514,7 +588,7 @@ pub const Heap = struct {
         assert(at % 16 == 0);
         assert(at + size <= heap.limit);
         @memset(heap.bytes[at + 16 + len .. at + size], 0);
-        heap.header(at).* = .{
+        heap.headerMut(at).* = .{
             .kind = .string,
             .flags = 0,
             .mark = 0,
@@ -539,17 +613,29 @@ pub const Heap = struct {
         return h.flags & wide != 0;
     }
 
-    pub fn narrow(heap: *Heap, at: u32) callconv(hot) []u8 {
+    pub fn narrow(heap: *Heap, at: u32) callconv(hot) []const u8 {
         assert(!heap.strWide(at));
         const len = heap.strLen(at);
-        return @constCast(heap.region(at)[at + 16 ..][0..len]);
+        return heap.region(at)[at + 16 ..][0..len];
     }
 
-    pub fn wideUnits(heap: *Heap, at: u32) callconv(hot) []u16 {
+    /// The bytes of narrow string `at`, for a write. Marks the string's realm pages.
+    pub fn narrowMut(heap: *Heap, at: u32) callconv(hot) []u8 {
+        heap.wrote(at);
+        return @constCast(heap.narrow(at));
+    }
+
+    pub fn wideUnits(heap: *Heap, at: u32) callconv(hot) []const u16 {
         assert(heap.strWide(at));
         const len = heap.strLen(at);
-        const base: [*]u16 = @ptrCast(@alignCast(@constCast(heap.region(at).ptr + at + 16)));
+        const base: [*]const u16 = @ptrCast(@alignCast(heap.region(at).ptr + at + 16));
         return base[0..len];
+    }
+
+    /// The units of wide string `at`, for a write. Marks the string's realm pages.
+    pub fn wideUnitsMut(heap: *Heap, at: u32) callconv(hot) []u16 {
+        heap.wrote(at);
+        return @constCast(heap.wideUnits(at));
     }
 
     pub fn unit(heap: *Heap, at: u32, i: u32) callconv(hot) u16 {
@@ -562,7 +648,7 @@ pub const Heap = struct {
     pub fn latin1(heap: *Heap, text: []const u8) Error!u32 {
         assert(text.len <= std.math.maxInt(u32));
         const at = try heap.newString(@intCast(text.len), false);
-        @memcpy(heap.narrow(at), text);
+        @memcpy(heap.narrowMut(at), text);
         return at;
     }
 
@@ -573,8 +659,8 @@ pub const Heap = struct {
         for (units) |u| all_narrow = all_narrow and u < 0x100;
         const at = try heap.newString(@intCast(units.len), !all_narrow);
         if (all_narrow) {
-            for (units, heap.narrow(at)) |u, *b| b.* = @intCast(u);
-        } else @memcpy(heap.wideUnits(at), units);
+            for (units, heap.narrowMut(at)) |u, *b| b.* = @intCast(u);
+        } else @memcpy(heap.wideUnitsMut(at), units);
         return at;
     }
 
@@ -597,14 +683,14 @@ pub const Heap = struct {
         while (it.next()) |cp| {
             if (cp >= 0x10000) {
                 const c = cp - 0x10000;
-                heap.wideUnits(at)[i] = @intCast(0xD800 + (c >> 10));
-                heap.wideUnits(at)[i + 1] = @intCast(0xDC00 + (c & 0x3FF));
+                heap.wideUnitsMut(at)[i] = @intCast(0xD800 + (c >> 10));
+                heap.wideUnitsMut(at)[i + 1] = @intCast(0xDC00 + (c & 0x3FF));
                 i += 2;
             } else {
                 if (is_wide) {
-                    heap.wideUnits(at)[i] = @intCast(cp);
+                    heap.wideUnitsMut(at)[i] = @intCast(cp);
                 } else {
-                    heap.narrow(at)[i] = @intCast(cp);
+                    heap.narrowMut(at)[i] = @intCast(cp);
                 }
                 i += 1;
             }
@@ -680,13 +766,13 @@ pub const Heap = struct {
         assert(to + n <= heap.strLen(dst));
         assert(from + n <= heap.strLen(src));
         if (heap.strWide(dst)) {
-            const d = heap.wideUnits(dst)[to..][0..n];
+            const d = heap.wideUnitsMut(dst)[to..][0..n];
             if (heap.strWide(src)) @memcpy(d, heap.wideUnits(src)[from..][0..n]) else {
                 for (d, heap.narrow(src)[from..][0..n]) |*x, y| x.* = y;
             }
         } else {
             assert(!heap.strWide(src));
-            @memcpy(heap.narrow(dst)[to..][0..n], heap.narrow(src)[from..][0..n]);
+            @memcpy(heap.narrowMut(dst)[to..][0..n], heap.narrow(src)[from..][0..n]);
         }
     }
 
@@ -701,7 +787,7 @@ pub const Heap = struct {
         if (is_wide or !heap.strWide(s)) {
             heap.copyUnits(at, 0, s, from, to - from);
         } else {
-            for (heap.narrow(at), heap.wideUnits(s)[from..to]) |*d, u| d.* = @intCast(u);
+            for (heap.narrowMut(at), heap.wideUnits(s)[from..to]) |*d, u| d.* = @intCast(u);
         }
         return at;
     }

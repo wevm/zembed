@@ -53,6 +53,10 @@ const pages = if (is_wasm) std.heap.wasm_allocator else std.heap.page_allocator;
 /// The compiler's scratch for one evaluation.
 const scratch = if (is_wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
 const is_wasm = @import("builtin").cpu.arch.isWasm();
+// Tests and simulations compare the whole realm after each recycle. A product root trusts the
+// write marks instead.
+const verify_recycle = std.debug.runtime_safety and
+    !(@hasDecl(@import("root"), "trust_recycle") and @import("root").trust_recycle);
 const reuse_modules = !is_wasm or (@hasDecl(@import("root"), "reuse_modules") and @import("root").reuse_modules);
 const tuple_reports = @hasDecl(@import("root"), "tuple_reports") and @import("root").tuple_reports;
 const realm_image = @import("realm_image");
@@ -522,9 +526,11 @@ const Prepared = struct {
         vm.heap.top = image.top;
         for (image.pages[0..image.count], 0..) |off, i| {
             const dst = cell.memory[off..@min(off + 1024, vm.pinned)];
+            vm.heap.mark(off, @intCast(dst.len));
             @memcpy(dst, image.bytes[i * 1024 ..][0..dst.len]);
         }
         // The fresh clock and random seed belong to this run, never to the image.
+        vm.heap.mark(image.origin, @sizeOf(Value));
         const origin: *Value = @ptrCast(@alignCast(cell.memory.ptr + image.origin));
         origin.* = Value.number(vm.time_origin);
         vm.extra_roots[1] = image.host;
@@ -908,9 +914,9 @@ pub const Cell = struct {
                 release(cell.buffers);
             }
         }
-        // Only a file mapping needs to preserve untouched pages. Otherwise restore
-        // copies the mutable region in one operation, including on Wasm.
-        const decoded = if (!is_wasm and cell.mapped) mapped: {
+        // A cell that ran without a collection changed only the realm pages it wrote. A file
+        // mapping preserves untouched pages. Otherwise restore copies the whole mutable region.
+        const decoded = if (cell.restoreWritten()) cell.memory[0..copied.len] else if (!is_wasm and cell.mapped) mapped: {
             var at: usize = engine.heap.frozen;
             while (at < copied.len) {
                 const end = @min(std.mem.alignForward(usize, at + 1, 4096), copied.len);
@@ -922,8 +928,30 @@ pub const Cell = struct {
         } else copied;
         js.restore(engine, cell.all, imageOf(cell.limits), decoded) catch return error.OutOfMemory;
         assert(engine.heap.top == copied.len);
+        if (verify_recycle) assert(std.mem.eql(u8, cell.memory[engine.heap.frozen..copied.len], copied[engine.heap.frozen..]));
+        engine.heap.track(@intCast(copied.len));
         if (cell.owned != null) startPopulating(engine);
         try cell.begin();
+    }
+
+    /// Copies back the realm pages the finished cell wrote, and returns whether that restored
+    /// the realm. A collection moves cells, so a cell that collected takes the whole copy.
+    fn restoreWritten(cell: *Cell) bool {
+        const heap = &cell.vm.heap;
+        const copied = cell.all.template;
+        if (heap.pinned != copied.len or heap.written_all or cell.vm.collections != 0) return false;
+        assert(heap.frozen <= copied.len);
+        for (heap.written, 0..) |word, w| {
+            var bits = word;
+            while (bits != 0) : (bits &= bits - 1) {
+                const page: u32 = @intCast(w * 64 + @ctz(bits));
+                const at = heap.frozen + (page << js.heap.write_shift);
+                const end = @min(at + (1 << js.heap.write_shift), copied.len);
+                assert(at < end);
+                @memcpy(cell.memory[at..end], copied[at..end]);
+            }
+        }
+        return true;
     }
 
     /// Whether `recycle` can give the cell's memory to a new cell under `limits`. Recycling keeps
@@ -1018,7 +1046,7 @@ pub const Cell = struct {
         cell.setFuel(cellrun.step(&cell.run, .{ .start = left_now }));
         // Rebind imports even after thaw. Prior references still require host dispatch.
         const names = if (grants.len == 0) Value.undefined else Value.string(engine.heap.utf8(grants) catch return cell.fail(.memory));
-        engine.elements(engine.extra_roots[3])[13] = names;
+        engine.elementsMut(engine.extra_roots[3])[13] = names;
         const kind: js.compiler.Kind = if (language == .ts) .typescript_async_script else .async_script;
         const result = js.evaluate(engine, scratch, source, kind, 2);
         if (result == .syntax) {
@@ -1611,9 +1639,9 @@ pub const Cell = struct {
         defer engine.extra_roots[2] = .undefined;
         var attempt: u32 = 0;
         while (!failed and engine.extra_roots[3].isObject() and attempt < 2) : (attempt += 1) {
-            const slot = engine.elements(engine.extra_roots[3]);
+            const slot = engine.elementsMut(engine.extra_roots[3]);
             const pair = if (js.builtins.packed_calls and slot[2].isNumber() and slot[0] != .undefined) blk: {
-                const pairs = engine.elements(slot[3]);
+                const pairs = engine.elementsMut(slot[3]);
                 const offset = @as(f64, @floatFromInt(id)) - slot[0].asNumber();
                 if (offset < 0 or offset >= @as(f64, @floatFromInt(pairs.len / 2))) break;
                 const at: u32 = @intFromFloat(offset);
@@ -1897,7 +1925,7 @@ pub const Cell = struct {
         const engine = cell.vm;
         if (engine.extra_roots[1] == .undefined) return false;
         if (engine.extra_roots[3].isObject()) {
-            const slot = engine.elements(engine.extra_roots[3]);
+            const slot = engine.elementsMut(engine.extra_roots[3]);
             if (slot[5] != .true and (slot[6] == .undefined or (slot[6].isString() and slot[7].isString()))) {
                 const call = slot[0] != .undefined and slot[4] != .true;
                 const store = slot[6] != .undefined;

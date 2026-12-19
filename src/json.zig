@@ -92,10 +92,10 @@ const Parser = struct {
         assert(p.used <= p.items.len);
         if (p.used == p.items.len) {
             // Only `reserve` reads the length while this parse holds the array.
-            const o = p.vm.obj(p.pending);
+            const o = p.vm.objMut(p.pending);
             o.b = p.used;
             try p.vm.reserve(p.pending, p.used + 1);
-            p.items = p.vm.heap.raw(Value, o.a)[0..o.c];
+            p.items = p.vm.heap.rawMut(Value, o.a)[0..o.c];
         }
         assert(p.used < p.items.len);
         p.items[p.used] = v;
@@ -182,7 +182,7 @@ const Parser = struct {
         // A collection runs the step again, which parses up to this error once more.
         const head = try p.vm.heap.utf8(line);
         const stack = try p.vm.heap.concat(head, p.vm.obj(e).value.payload());
-        p.vm.obj(p.vm.exception).value = Value.string(stack);
+        p.vm.objMut(p.vm.exception).value = Value.string(stack);
         return err;
     }
 
@@ -429,8 +429,8 @@ fn scanString(p: *Parser, out: u32) Error!Scan {
         }
         if (c >= 0x100) scan.wide = true;
         if (out != 0) {
-            if (heap.strWide(out)) heap.wideUnits(out)[scan.len] = c else {
-                heap.narrow(out)[scan.len] = @intCast(c);
+            if (heap.strWide(out)) heap.wideUnitsMut(out)[scan.len] = c else {
+                heap.narrowMut(out)[scan.len] = @intCast(c);
             }
         }
         scan.len += 1;
@@ -523,7 +523,7 @@ fn stringToken(p: *Parser) Error!u32 {
 /// closes.
 pub fn parse(vm: *Vm, s: u32) Error!Value {
     const pending = try vm.newArray(0);
-    const o = vm.obj(pending);
+    const o = vm.objMut(pending);
     assert(o.b == 0);
     var p: Parser = .{
         .vm = vm,
@@ -531,7 +531,7 @@ pub fn parse(vm: *Vm, s: u32) Error!Value {
         .len = vm.heap.strLen(s),
         .narrow = !vm.heap.strWide(s),
         .pending = pending,
-        .items = vm.heap.raw(Value, o.a)[0..o.c],
+        .items = vm.heap.rawMut(Value, o.a)[0..o.c],
     };
     defer o.b = p.used;
     if (!small and p.narrow and p.len >= 1024) {
@@ -548,7 +548,7 @@ pub fn parse(vm: *Vm, s: u32) Error!Value {
         cache.* = .{ .epoch = vm.collections, .source = s };
         if (record and p.len <= (vm.heap.limit - vm.heap.top) / 16) {
             cache.cell = try vm.heap.rawCell(.bytes, p.len * 2);
-            p.tape = vm.heap.raw(Value, cache.cell);
+            p.tape = vm.heap.rawMut(Value, cache.cell);
         }
     }
     if (p.narrow) p.bytes = vm.heap.narrow(s) else p.units = vm.heap.wideUnits(s);
@@ -638,7 +638,7 @@ fn integerArray(vm: *Vm, bytes: []const u8) Error!?Value {
     }
     const array = try vm.newArray(count);
     pos = 1;
-    for (vm.elements(array)) |*item| {
+    for (vm.elementsMut(array)) |*item| {
         const negative = bytes[pos] == '-';
         pos += @intFromBool(negative);
         var n: u64 = 0;
@@ -730,7 +730,7 @@ fn closeContainer(p: *Parser, start: *u32, is_array: *bool) Error!Value {
 fn container(vm: *Vm, items: []const Value, is_array: bool) Error!Value {
     if (!is_array) return closeObject(vm, items);
     const a = try vm.newArray(@intCast(items.len));
-    @memcpy(vm.elements(a), items);
+    @memcpy(vm.elementsMut(a), items);
     return a;
 }
 
@@ -748,10 +748,11 @@ fn closeObject(vm: *Vm, items: []const Value) Error!Value {
     );
     if (pairs > heap_mod.max_inline) {
         const cell = try vm.heap.rawCell(.props, pairs * @sizeOf(heap_mod.Prop));
-        vm.obj(o).props = cell;
-        vm.obj(o).cap = pairs;
+        vm.objMut(o).props = cell;
+        vm.objMut(o).cap = pairs;
     }
     assert(vm.obj(o).cap == pairs);
+    vm.heap.mark(vm.obj(o).props, 16 + pairs * @sizeOf(heap_mod.Prop));
     const base: [*]heap_mod.Prop = @ptrCast(@alignCast(&vm.heap.bytes[vm.obj(o).props + 16]));
     const props = base[0..pairs];
     var seen: u64 = 0;
@@ -775,7 +776,7 @@ fn closeObject(vm: *Vm, items: []const Value) Error!Value {
     }
     assert(count >= 1);
     assert(count <= pairs);
-    vm.obj(o).count = count;
+    vm.objMut(o).count = count;
     return o;
 }
 
@@ -880,8 +881,8 @@ fn rawJSON(vm: *Vm, this: Value, args: []const Value) Error!Value {
         Value.string(s),
         vm_mod.prop_readonly | vm_mod.prop_nonconfig,
     );
-    vm.obj(o).bits |= heap_mod.is_raw_json;
-    vm.obj(o).lock = heap_mod.lock_closed | heap_mod.lock_sealed | heap_mod.lock_frozen;
+    vm.objMut(o).bits |= heap_mod.is_raw_json;
+    vm.objMut(o).lock = heap_mod.lock_closed | heap_mod.lock_sealed | heap_mod.lock_frozen;
     assert(vm.obj(o).proto == 0);
     return o;
 }
@@ -934,8 +935,8 @@ const Sink = struct {
         if (s.write) assert(s.out != 0);
         if (s.write) {
             assert(s.len < s.vm.heap.strLen(s.out));
-            if (s.vm.heap.strWide(s.out)) s.vm.heap.wideUnits(s.out)[s.len] = u else {
-                s.vm.heap.narrow(s.out)[s.len] = @intCast(u);
+            if (s.vm.heap.strWide(s.out)) s.vm.heap.wideUnitsMut(s.out)[s.len] = u else {
+                s.vm.heap.narrowMut(s.out)[s.len] = @intCast(u);
             }
         } else if (u >= 0x100) s.wide = true;
         s.len += 1;
@@ -956,8 +957,8 @@ const Sink = struct {
         if (s.write) {
             assert(s.len + n <= s.vm.heap.strLen(s.out));
             if (s.vm.heap.strWide(s.out)) {
-                for (s.vm.heap.wideUnits(s.out)[s.len..][0..n], text) |*d, c| d.* = c;
-            } else @memcpy(s.vm.heap.narrow(s.out)[s.len..][0..n], text);
+                for (s.vm.heap.wideUnitsMut(s.out)[s.len..][0..n], text) |*d, c| d.* = c;
+            } else @memcpy(s.vm.heap.narrowMut(s.out)[s.len..][0..n], text);
         }
         s.len += n;
         assert(s.len >= n);

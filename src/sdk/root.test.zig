@@ -3184,9 +3184,8 @@ test "spawn: reuse keeps the buffer but resets the realm on repeated source" {
     const vm = cell.raw.?.vm;
     // The second run prepares the repeated module. The third runs that copy.
     for ([_][]const u8{ "[1]", "[2]" }, [_][]const u8{ "1", "2" }) |tools, suffix| {
-        const next = try box.js.spawnReusing(source, .{ .all_tools = tools }, &cell);
-        cell.deinit();
-        cell = next;
+        // Spawn deinits the previous cell, whose memory the new one takes.
+        cell = try box.js.spawn(source, .{ .all_tools = tools, .previous = &cell });
         try expectEqual(sdk.Status.ok, cell.state().status);
         try expectEqual(vm, cell.raw.?.vm);
         var buf: [32]u8 = undefined;

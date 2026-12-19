@@ -182,7 +182,7 @@ pub const cell_slots = 15;
 pub const packed_calls = @hasDecl(@import("root"), "reuse_modules") and @import("root").reuse_modules;
 
 fn cellCall(vm: *Vm, _: Value, args: []const Value) Error!Value {
-    const slot = vm.elements(vm.extra_roots[3]);
+    const slot = vm.elementsMut(vm.extra_roots[3]);
     const more = slot[0] != .undefined;
     if (more and (!packed_calls or slot[4] == .true or slot[5] == .true or slot[1] != args[1] or
         slot[2] == .undefined or !slot[3].isObject())) return .undefined;
@@ -199,15 +199,15 @@ fn cellCall(vm: *Vm, _: Value, args: []const Value) Error!Value {
         slot[0..5].* = .{ args[0], args[1], text, p, .false };
     } else if (vm.obj(slot[3]).class == .promise) {
         const pairs = try vm.newArray(4);
-        vm.elements(pairs)[0..4].* = .{ slot[2], slot[3], text, p };
+        vm.elementsMut(pairs)[0..4].* = .{ slot[2], slot[3], text, p };
         slot[2] = Value.number(2);
         slot[3] = pairs;
     } else {
         const pairs = slot[3];
         const n = vm.obj(pairs).b;
         try vm.reserve(pairs, n + 2);
-        vm.obj(pairs).b += 2;
-        vm.elements(pairs)[n..][0..2].* = .{ text, p };
+        vm.objMut(pairs).b += 2;
+        vm.elementsMut(pairs)[n..][0..2].* = .{ text, p };
         slot[2] = Value.number(@floatFromInt(n / 2 + 1));
     }
     return p;
@@ -292,7 +292,7 @@ pub fn argumentsObject(vm: *Vm, values: []const Value) Error!Value {
     const thrower = Value.object(vm.realm.thrower);
     assert(vm.realm.thrower != 0);
     try vm_mod.defineAccessor(vm, o, try vm.key("callee"), thrower, thrower, hidden | vm_mod.prop_nonconfig);
-    vm.obj(o).bits |= heap_mod.is_arguments;
+    vm.objMut(o).bits |= heap_mod.is_arguments;
     assert(vm.obj(o).count == values.len + 3);
     return o;
 }
@@ -340,7 +340,7 @@ pub fn callNative(vm: *Vm, callee: Value, this: Value, ret_sp: u32, args: u32, a
             {
                 const target = try vm_mod.getProp(vm, Value.object(vm.realm.js), try vm.key("resolveThen"));
                 try slowCall(vm, target, vm.obj(box).value, ret_sp, args, argc, next);
-                vm.obj(box).b = 1;
+                vm.objMut(box).b = 1;
                 return;
             }
         },
@@ -482,7 +482,7 @@ fn save(vm: *Vm, ret_sp: u32, buf: *[max_saved]Value) Error![]const Value {
     const len = vm.sp - ret_sp;
     const out = if (len <= buf.len) buf[0..len] else blk: {
         const cell = try vm.heap.rawCell(.bytes, len * @sizeOf(Value));
-        break :blk vm.heap.raw(Value, cell)[0..len];
+        break :blk vm.heap.rawMut(Value, cell)[0..len];
     };
     @memcpy(out, vm.stack[ret_sp..vm.sp]);
     assert(out.len == len);
@@ -657,7 +657,7 @@ fn promiseConstructor(vm: *Vm, ret_sp: u32, args: u32, argc: u32, construct: boo
     const p = try promise.create(vm);
     const fns = try resolvingFunctions(vm, p);
     // An executor that throws rejects through its pair's record (`run.settleAbrupt`).
-    vm.obj(p).d = vm.obj(fns[0]).value.payload();
+    vm.objMut(p).d = vm.obj(fns[0]).value.payload();
     if (vm.obj(executor).class == .native) {
         _ = try invokeNative(vm, executor, .undefined, &fns);
         vm.land(ret_sp, p);
@@ -681,9 +681,9 @@ pub fn resolvingFunctions(vm: *Vm, p: Value) Error![2]Value {
     const box = try vm.newObject(0, .box);
     const ok = try newNative(vm, @backingInt(Special.resolve_fn));
     const err = try newNative(vm, @backingInt(Special.reject_fn));
-    vm.obj(box).value = p;
-    vm.obj(ok).value = box;
-    vm.obj(err).value = box;
+    vm.objMut(box).value = p;
+    vm.objMut(ok).value = box;
+    vm.objMut(err).value = box;
     assert(vm.obj(box).b == 0);
     return .{ ok, err };
 }
@@ -695,7 +695,7 @@ fn resolveFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
     // The flag goes up after the call: a call that needs a collection changed nothing and
     // runs again.
     try promise.resolve(vm, vm.obj(box).value, arg(args, 0));
-    vm.obj(box).b = 1;
+    vm.objMut(box).b = 1;
     return .undefined;
 }
 
@@ -704,7 +704,7 @@ fn rejectFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const box = vm.obj(vm.current_native).value;
     if (vm.obj(box).b != 0) return .undefined;
     try promise.reject(vm, vm.obj(box).value, arg(args, 0));
-    vm.obj(box).b = 1;
+    vm.objMut(box).b = 1;
     return .undefined;
 }
 
@@ -719,7 +719,7 @@ pub fn nativeId(comptime path: []const u8) u32 {
 
 pub fn newNative(vm: *Vm, id: u32) Error!Value {
     const f = try vm.newObject(vm.realm.function, .native);
-    vm.obj(f).a = id;
+    vm.objMut(f).a = id;
     return f;
 }
 
@@ -785,7 +785,7 @@ pub fn assign(vm: *Vm, target: Value, src: Value, skip: []const Value, assignmen
 /// A RegExp from a compiled program, its source, and its flags.
 pub fn newRegExp(vm: *Vm, program: Value, source: Value, flags: Value) Error!Value {
     const r = try vm.newObject(vm.realm.regexp, .regexp);
-    const o = vm.obj(r);
+    const o = vm.objMut(r);
     o.a = program.payload();
     o.b = flags.payload();
     o.value = source;
@@ -800,7 +800,7 @@ pub fn setup(vm: *Vm) Error!void {
     const r = &vm.realm;
     r.object = (try vm.newObject(0, .plain)).payload();
     r.function = (try vm.newObject(r.object, .native)).payload();
-    vm.heap.obj(r.function).a = nativeId("%FunctionPrototype%");
+    vm.heap.objMut(r.function).a = nativeId("%FunctionPrototype%");
     r.global = (try vm.newObject(r.object, .plain)).payload();
     inline for (.{ "array", "string", "number", "boolean", "promise", "map", "set", "weakmap", "weakset", "weakref", "registry", "regexp", "iterator", "date", "err", "symbol", "bigint", "array_buffer", "data_view", "typed_array" }) |name| {
         @field(r, name) = (try vm.newObject(r.object, .plain)).payload();
@@ -808,7 +808,7 @@ pub fn setup(vm: *Vm) Error!void {
     inline for (typed.proto_fields) |name| @field(r, name) = (try vm.newObject(r.object, .plain)).payload();
     try exoticPrototypes(vm);
     r.iterator_proto = (try vm.newObject(r.object, .plain)).payload();
-    vm.heap.obj(r.iterator).proto = r.iterator_proto;
+    vm.heap.objMut(r.iterator).proto = r.iterator_proto;
     r.map_iterator = (try vm.newObject(r.iterator_proto, .plain)).payload();
     r.set_iterator = (try vm.newObject(r.iterator_proto, .plain)).payload();
     r.generator = (try vm.newObject(r.iterator_proto, .plain)).payload();
@@ -831,7 +831,7 @@ pub fn setup(vm: *Vm) Error!void {
     }
     const thrower = try newNative(vm, nativeId("__intrinsics."));
     r.thrower = thrower.payload();
-    vm.obj(thrower).lock = heap_mod.lock_closed | heap_mod.lock_sealed | heap_mod.lock_frozen;
+    vm.objMut(thrower).lock = heap_mod.lock_closed | heap_mod.lock_sealed | heap_mod.lock_frozen;
     const strict = vm_mod.prop_hidden;
     inline for (.{ "caller", "arguments" }) |name| {
         try vm_mod.defineAccessor(vm, Value.object(r.function), try vm.key(name), thrower, thrower, strict);
@@ -965,13 +965,13 @@ fn exoticPrototypes(vm: *Vm) Error!void {
     const r = &vm.realm;
     const plain = r.array;
     const array = try vm.newArray(0);
-    vm.obj(array).proto = r.object;
+    vm.objMut(array).proto = r.object;
     r.array = array.payload();
-    vm.heap.obj(plain).proto = 0;
+    vm.heap.objMut(plain).proto = 0;
     const empty = Value.string(try vm.key(""));
     const boxes = .{ .{ r.string, empty }, .{ r.number, Value.number(0) }, .{ r.boolean, Value.false } };
     inline for (boxes) |box| {
-        const o = vm.heap.obj(box[0]);
+        const o = vm.heap.objMut(box[0]);
         o.class = .box;
         o.value = box[1];
     }
@@ -994,7 +994,7 @@ fn linkFunctionKinds(vm: *Vm) Error!void {
     inline for (kinds) |kind| {
         const ctor = try newNative(vm, nativeId(kind[0]));
         const proto = Value.object(kind[1]);
-        vm.obj(ctor).proto = function_ctor.payload();
+        vm.objMut(ctor).proto = function_ctor.payload();
         try vm_mod.setOwn(vm, ctor, try vm.key("prototype"), proto, fixed);
         try vm_mod.setOwn(vm, proto, try vm.key("constructor"), ctor, config);
         if (kind[2] != 0) {
@@ -1029,7 +1029,7 @@ fn linkConstructors(vm: *Vm) Error!void {
         try vm_mod.setOwn(vm, Value.object(proto), try vm.key("constructor"), ctor, vm_mod.prop_hidden);
         // NativeError constructors inherit from `Error` (ECMA-262 20.5.6.2).
         if (comptime std.mem.endsWith(u8, name, "Error") and !std.mem.eql(u8, name, "Error")) {
-            vm.obj(ctor).proto = (try globalObject(vm, "Error")).payload();
+            vm.objMut(ctor).proto = (try globalObject(vm, "Error")).payload();
         }
         if (std.mem.endsWith(u8, name, "Error")) {
             try vm_mod.setOwn(vm, Value.object(proto), try vm.key("name"), Value.string(try vm.key(name)), vm_mod.prop_hidden);

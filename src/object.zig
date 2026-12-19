@@ -295,11 +295,11 @@ fn defineLength(vm: *Vm, target: Value, d: Desc) Error!void {
         if (fixed and len != vm.obj(target).b) return refuse(vm);
         if (!fixed) vm_mod.setArrayLength(vm, target, len, true) catch |err| {
             // A shrink that stopped at a fixed element still applies writable: false.
-            if (err == error.Throw and d.writable == false) vm.obj(target).bits |= heap_mod.length_readonly;
+            if (err == error.Throw and d.writable == false) vm.objMut(target).bits |= heap_mod.length_readonly;
             return err;
         };
     }
-    if (d.writable == false) vm.obj(target).bits |= heap_mod.length_readonly;
+    if (d.writable == false) vm.objMut(target).bits |= heap_mod.length_readonly;
 }
 
 /// ValidateAndApplyPropertyDescriptor on ordinary property `k` of `target`, which `current`
@@ -330,8 +330,8 @@ fn ordinary(vm: *Vm, target: Value, k: u32, d: Desc, current: ?Own) Error!void {
     const value = d.value orelse (if (was_accessor) .undefined else old.value);
     if (flags & vm_mod.prop_mapped != 0) {
         const index = vm_mod.findOwn(vm, target.payload(), k).?;
-        const p = &vm_mod.props(vm, target.payload())[index];
-        vm.obj(p.value).value = value;
+        const p = &vm_mod.propsMut(vm, target.payload())[index];
+        vm.objMut(p.value).value = value;
         if (writable) {
             p.flags = flags;
             return;
@@ -372,7 +372,7 @@ fn refuse(vm: *Vm) Error {
 /// `defineProperty` on an array index. An element that keeps the default attributes stays in
 /// the element buffer. Any other moves to the property table and leaves a hole.
 fn defineElement(vm: *Vm, target: Value, k: u32, d: Desc) Error!void {
-    const o = vm.obj(target);
+    const o = vm.objMut(target);
     const i = vm_mod.arrayIndex(vm, k).?;
     if (o.bits & heap_mod.indexed != 0 and vm_mod.findOwn(vm, target.payload(), k) != null) {
         return ordinary(vm, target, k, d, try own(vm, target, k));
@@ -392,7 +392,7 @@ fn defineElement(vm: *Vm, target: Value, k: u32, d: Desc) Error!void {
     // Publish the length and clear any buffer slot only once the descriptor fits.
     try ordinary(vm, target, k, d, old);
     if (i >= o.b) vm.setLength(target, i + 1);
-    if (present) vm.elements(target)[i] = .hole;
+    if (present) vm.elementsMut(target)[i] = .hole;
     o.bits |= heap_mod.indexed;
 }
 
@@ -420,9 +420,9 @@ fn setLock(vm: *Vm, args: []const Value, lock: u8, prop_flags: u32) Error!Value 
     }
     const elements = typed.isTyped(vm, v) and typed.length(vm, v) > 0;
     // SetIntegrityLevel prevents extensions before it tries to change any descriptors.
-    vm.obj(v).lock |= heap_mod.lock_closed;
+    vm.objMut(v).lock |= heap_mod.lock_closed;
     if (elements and prop_flags != 0) return vm.throwType("invalid descriptor flags", .{});
-    for (vm_mod.props(vm, v.payload())) |*p| {
+    for (vm_mod.propsMut(vm, v.payload())) |*p| {
         if (p.flags & vm_mod.prop_private != 0) continue;
         if (prop_flags & vm_mod.prop_readonly != 0 and p.flags & vm_mod.prop_mapped != 0) {
             p.value = vm_mod.dataValue(vm, p.*);
@@ -431,7 +431,7 @@ fn setLock(vm: *Vm, args: []const Value, lock: u8, prop_flags: u32) Error!Value 
         p.flags |= prop_flags & vm_mod.prop_nonconfig;
         if (p.flags & vm_mod.prop_accessor == 0) p.flags |= prop_flags & vm_mod.prop_readonly;
     }
-    vm.obj(v).lock |= lock;
+    vm.objMut(v).lock |= lock;
     assert(vm.obj(v).lock & heap_mod.lock_closed != 0);
     return v;
 }
@@ -511,7 +511,7 @@ fn setProtoOf(vm: *Vm, v: Value, proto: Value) Error!void {
         if (at == v.payload()) return vm.throwType("circular prototype chain", .{});
         at = vm.heap.obj(at).proto;
     }
-    vm.obj(v).proto = p;
+    vm.objMut(v).proto = p;
 }
 
 fn getProto(vm: *Vm, this: Value, args: []const Value) Error!Value {

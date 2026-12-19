@@ -114,7 +114,7 @@ fn fromCharCode(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const cell = try vm.heap.newString(@intCast(args.len), wide);
     for (args, 0..) |a, i| {
         const u: u16 = @truncate(number.toUint32(try vm_mod.toNumber(vm, a)));
-        if (wide) vm.heap.wideUnits(cell)[i] = u else vm.heap.narrow(cell)[i] = @intCast(u);
+        if (wide) vm.heap.wideUnitsMut(cell)[i] = u else vm.heap.narrowMut(cell)[i] = @intCast(u);
     }
     assert(vm.heap.strLen(cell) == args.len);
     return Value.string(cell);
@@ -146,14 +146,14 @@ fn fromCodePoint(vm: *Vm, this: Value, args: []const Value) Error!Value {
     for (args) |a| {
         const cp = try codePointArg(vm, a);
         if (!wide) {
-            vm.heap.narrow(cell)[i] = @intCast(cp);
+            vm.heap.narrowMut(cell)[i] = @intCast(cp);
             i += 1;
         } else if (cp >= 0x10000) {
-            vm.heap.wideUnits(cell)[i] = @intCast(0xD800 + ((cp - 0x10000) >> 10));
-            vm.heap.wideUnits(cell)[i + 1] = @intCast(0xDC00 + ((cp - 0x10000) & 0x3FF));
+            vm.heap.wideUnitsMut(cell)[i] = @intCast(0xD800 + ((cp - 0x10000) >> 10));
+            vm.heap.wideUnitsMut(cell)[i + 1] = @intCast(0xDC00 + ((cp - 0x10000) & 0x3FF));
             i += 2;
         } else {
-            vm.heap.wideUnits(cell)[i] = @intCast(cp);
+            vm.heap.wideUnitsMut(cell)[i] = @intCast(cp);
             i += 1;
         }
     }
@@ -377,7 +377,7 @@ fn mapAscii(vm: *Vm, s: u32, to_upper: bool) Error!?u32 {
     const n = vm.heap.strLen(s);
     const out = try vm.heap.newString(n, false);
     const from = vm.heap.narrow(s);
-    const to = vm.heap.narrow(out);
+    const to = vm.heap.narrowMut(out);
     assert(from.len == n);
     assert(to.len == n);
     var i: u32 = 0;
@@ -423,7 +423,7 @@ fn asciiScan(bytes: []const u8, lo: u8) struct { high: bool, letters: bool } {
 }
 
 fn setUnit(vm: *Vm, s: u32, i: u32, u: u16) void {
-    if (vm.heap.strWide(s)) vm.heap.wideUnits(s)[i] = u else vm.heap.narrow(s)[i] = @intCast(u);
+    if (vm.heap.strWide(s)) vm.heap.wideUnitsMut(s)[i] = u else vm.heap.narrowMut(s)[i] = @intCast(u);
 }
 
 fn toUpperCase(vm: *Vm, this: Value, args: []const Value) Error!Value {
@@ -482,7 +482,7 @@ fn toWellFormed(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (loneSurrogate(vm, s, 0) == null) return Value.string(s);
     const n = vm.heap.strLen(s);
     const out = try vm.heap.newString(n, true);
-    const units = vm.heap.wideUnits(out);
+    const units = vm.heap.wideUnitsMut(out);
     var i: u32 = 0;
     while (i < n) : (i += 1) units[i] = vm.heap.unit(s, i);
     var from: u32 = 0;
@@ -530,14 +530,14 @@ fn pad(
     const fill_at: u32 = if (at_start) 0 else n;
     if (!vm.heap.strWide(out)) {
         // A Latin-1 result fills with byte copies, one byte at a time only for a longer filler.
-        const bytes = vm.heap.narrow(out)[fill_at..][0..fill_len];
+        const bytes = vm.heap.narrowMut(out)[fill_at..][0..fill_len];
         const pattern = vm.heap.narrow(filler);
         if (m == 1) @memset(bytes, pattern[0]) else for (bytes, 0..) |*b, i| {
             b.* = pattern[i % m];
         }
         if (speed) {
             const copy_at: u32 = if (at_start) fill_len else 0;
-            @memcpy(vm.heap.narrow(out)[copy_at..][0..n], vm.heap.narrow(s));
+            @memcpy(vm.heap.narrowMut(out)[copy_at..][0..n], vm.heap.narrow(s));
             return Value.string(out);
         }
     } else {
@@ -637,8 +637,8 @@ pub fn compileRegExp(vm: *Vm, source: u32, flags_s: u32) Error!Value {
         return vm.throwError(vm.realm.syntax_error, text);
     };
     const cell = try vm.heap.rawCell(.bytes, @intCast(program.len));
-    @memcpy(vm.heap.raw(u8, cell)[0..program.len], program);
-    vm.heap.header(cell).len = @intCast(program.len);
+    @memcpy(vm.heap.rawMut(u8, cell)[0..program.len], program);
+    vm.heap.headerMut(cell).len = @intCast(program.len);
     return builtins.newRegExp(vm, Value.object(cell), Value.string(source), Value.string(flags_s));
 }
 
@@ -768,7 +768,7 @@ fn compileFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
         break :blk try compileRegExp(vm, source, flags_s);
     };
     const from = vm.obj(fresh).*;
-    const o = vm.obj(this);
+    const o = vm.objMut(this);
     o.a = from.a;
     o.b = from.b;
     o.value = from.value;
@@ -792,7 +792,7 @@ fn regexpStatics(vm: *Vm, _: Value, _: []const Value) Error!Value {
 
 fn rememberMatch(vm: *Vm, r: Value, s: u32, captures: []const i32) void {
     if (vm.realm.regexp_static == 0) return;
-    const slots = vm.elements(Value.object(vm.realm.regexp_static));
+    const slots = vm.elementsMut(Value.object(vm.realm.regexp_static));
     if (vm.obj(r).c != 0) {
         slots[0] = .null;
         return;
@@ -889,7 +889,7 @@ fn matchArray(vm: *Vm, program: []const u8, s: u32, caps: []const i32) Error!Val
         const lo = caps[i * 2];
         const hi = caps[i * 2 + 1];
         const v: Value = if (lo < 0) .undefined else Value.string(try vm.heap.substring(s, @intCast(lo), @intCast(hi)));
-        vm.elements(a)[i] = v;
+        vm.elementsMut(a)[i] = v;
     }
     try vm_mod.setOwn(vm, a, try vm.key("index"), num(@floatFromInt(caps[0])), 0);
     try vm_mod.setOwn(vm, a, try vm.key("input"), Value.string(s), 0);
@@ -926,13 +926,13 @@ fn setIndices(vm: *Vm, program: []const u8, a: Value, caps: []const i32) Error!v
     while (i < groups) : (i += 1) {
         const lo = caps[i * 2];
         if (lo < 0) {
-            vm.elements(indices)[i] = .undefined;
+            vm.elementsMut(indices)[i] = .undefined;
             continue;
         }
         const pair = try vm.newArray(2);
-        vm.elements(pair)[0] = num(@floatFromInt(lo));
-        vm.elements(pair)[1] = num(@floatFromInt(caps[i * 2 + 1]));
-        vm.elements(indices)[i] = pair;
+        vm.elementsMut(pair)[0] = num(@floatFromInt(lo));
+        vm.elementsMut(pair)[1] = num(@floatFromInt(caps[i * 2 + 1]));
+        vm.elementsMut(indices)[i] = pair;
     }
     var named: Value = .undefined;
     i = 1;
@@ -1192,7 +1192,7 @@ fn regexpOriginal(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (!r.isObject() or vm.obj(r).class != .regexp) return vm.throwType("not a RegExp", .{});
     const out = try vm.newArray(2);
     const o = vm.obj(r);
-    vm.elements(out)[0..2].* = .{ o.value, Value.string(o.b) };
+    vm.elementsMut(out)[0..2].* = .{ o.value, Value.string(o.b) };
     assert(vm.obj(out).b == 2);
     return out;
 }
@@ -1209,7 +1209,7 @@ fn replaceArgs(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n = vm.obj(m).b;
     const extra: u32 = if (groups == .undefined) 2 else 3;
     const out = try vm.newArray(n + extra);
-    const elems = vm.elements(out);
+    const elems = vm.elementsMut(out);
     @memcpy(elems[0..n], vm.elements(m)[0..n]);
     elems[n] = index;
     elems[n + 1] = arg(args, 1);
@@ -1232,7 +1232,7 @@ fn propGuard(vm: *Vm, this: Value, args: []const Value) Error!Value {
     while (i < count) : (i += 1) {
         const p = vm_mod.props(vm, o.payload())[i];
         const slot = guardSlot(vm, p);
-        vm.elements(out)[i * 4 ..][0..4].* = .{ Value.string(p.key), num(@floatFromInt(p.flags)), slot[0], slot[1] };
+        vm.elementsMut(out)[i * 4 ..][0..4].* = .{ Value.string(p.key), num(@floatFromInt(p.flags)), slot[0], slot[1] };
     }
     return out;
 }
@@ -1275,7 +1275,7 @@ fn guardEntryHolds(vm: *Vm, entry: *const [4]Value, p: heap_mod.Prop) bool {
 /// set of properties holds the guard, which then takes their order, so the next check runs
 /// in order again.
 fn guardMoved(vm: *Vm, guard: Value, ps: []const heap_mod.Prop) Value {
-    const g = vm.elements(guard);
+    const g = vm.elementsMut(guard);
     assert(g.len == ps.len * 4);
     for (ps) |p| {
         var j: u32 = 0;
@@ -1313,7 +1313,7 @@ fn matchesNative(vm: *Vm, this: Value, args: []const Value) Error!Value {
     var from: u32 = 0;
     while (find(vm, s, needle, from)) |i| {
         const a = try vm.newArray(1);
-        vm.elements(a)[0] = Value.string(needle);
+        vm.elementsMut(a)[0] = Value.string(needle);
         try vm_mod.setOwn(vm, a, try vm.key("index"), num(@floatFromInt(i)), 0);
         try vm_mod.setOwn(vm, a, try vm.key("input"), Value.string(s), 0);
         try vm_mod.setOwn(vm, a, try vm.key("groups"), .undefined, 0);
@@ -1362,7 +1362,7 @@ fn replaceNative(vm: *Vm, this: Value, args: []const Value) Error!Value {
         const idx: u32 = @intFromFloat((try vm_mod.getProp(vm, m, try vm.key("index"))).asNumber());
         const len = vm.heap.strLen(vm.elements(m)[0].payload());
         const piece = if (literal) rep else try expand(vm, rep, s, m, idx, len);
-        vm.heap.raw(u32, plan_cell)[i * 3 ..][0..3].* = .{ idx, len, piece };
+        vm.heap.rawMut(u32, plan_cell)[i * 3 ..][0..3].* = .{ idx, len, piece };
         total = total - len + vm.heap.strLen(piece);
         is_wide = is_wide or vm.heap.strWide(piece);
     }
@@ -1466,7 +1466,7 @@ fn replaceSpans(vm: *Vm, r: Value, s: u32, rep: u32, refs: []const Reference) Er
         }
     }
     var cell = try vm.heap.rawCell(.bytes, 64 * @sizeOf(Span));
-    var spans = vm.heap.raw(Span, cell);
+    var spans = vm.heap.rawMut(Span, cell);
     var used: u32 = 0;
     var total: u64 = n;
     var start: u32 = 0;
@@ -1479,7 +1479,7 @@ fn replaceSpans(vm: *Vm, r: Value, s: u32, rep: u32, refs: []const Reference) Er
             const bytes = std.math.mul(u32, @intCast(spans.len), 2 * @sizeOf(Span)) catch
                 return error.NeedGc;
             cell = try vm.heap.rawCell(.bytes, bytes);
-            const grown = vm.heap.raw(Span, cell);
+            const grown = vm.heap.rawMut(Span, cell);
             @memcpy(grown[0..used], spans[0..used]);
             spans = grown;
         }
@@ -1545,7 +1545,7 @@ fn writeSpans(
             for (vm.heap.narrow(rep), 0..) |b, j| buf[j] = b;
             break :blk buf[0..rep_len];
         };
-        return writeWide(vm.heap.wideUnits(out), vm.heap.wideUnits(s), template, refs, spans);
+        return writeWide(vm.heap.wideUnitsMut(out), vm.heap.wideUnits(s), template, refs, spans);
     }
     var to: u32 = 0;
     var last: u32 = 0;

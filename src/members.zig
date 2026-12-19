@@ -66,8 +66,8 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, extra: u8, next: u32) Error!bool {
         },
         .set_fields => {
             const init = try ops.makeClosure(vm, constant(vm, u));
-            vm.obj(init).value = vm.stack[end - 1];
-            vm.obj(vm.stack[end - 2]).d = init.payload();
+            vm.objMut(init).value = vm.stack[end - 1];
+            vm.objMut(vm.stack[end - 2]).d = init.payload();
         },
         .super_constructor => {
             const parent = vm.obj(constructor(vm).closure).proto;
@@ -146,7 +146,7 @@ pub fn op(vm: *Vm, end: u32, o: Op, u: u16, extra: u8, next: u32) Error!bool {
         .set_home => {
             const f = vm.stack[end - 1];
             assert(f.isObject());
-            vm.obj(f).value = if (extra == 1) vm.stack[end - 3] else vm.stack[end - 2];
+            vm.objMut(f).value = if (extra == 1) vm.stack[end - 3] else vm.stack[end - 2];
         },
         else => unreachable,
     }
@@ -176,8 +176,8 @@ fn makeClass(vm: *Vm, end: u32, code: Value, has_heritage: bool) Error!void {
     try vm_mod.setOwn(vm, proto, try vm.key("constructor"), ctor, vm_mod.prop_hidden);
     const hidden = vm_mod.prop_hidden | vm_mod.prop_readonly | vm_mod.prop_nonconfig;
     try vm_mod.setOwn(vm, ctor, try vm.key("prototype"), proto, hidden);
-    vm.obj(ctor).proto = ctor_parent;
-    vm.obj(ctor).value = proto;
+    vm.objMut(ctor).proto = ctor_parent;
+    vm.objMut(ctor).value = proto;
     const dst = end - 2 * @as(u32, @intFromBool(has_heritage));
     vm.stack[dst] = ctor;
     vm.land(dst + 1, proto);
@@ -195,7 +195,7 @@ fn nameMethod(vm: *Vm, f: Value, k: u32, kind: u8) Error!void {
         name = try h.utf8("");
         if (h.header(k).flags & heap_mod.no_description == 0) {
             const text = try h.substring(k, 0, h.strLen(k));
-            h.header(text).flags &= ~heap_mod.symbol_flag;
+            h.headerMut(text).flags &= ~heap_mod.symbol_flag;
             name = try h.concat(try h.concat(try vm.key("["), text), try vm.key("]"));
         }
     }
@@ -212,7 +212,7 @@ fn defineMember(vm: *Vm, obj: Value, k: u32, f: Value, kind: u8) Error!void {
         if (vm_mod.props(vm, obj.payload())[i].flags & vm_mod.prop_nonconfig != 0)
             return vm.throwType("property is not configurable", .{});
     }
-    vm.obj(f).value = obj;
+    vm.objMut(f).value = obj;
     switch (kind & 3) {
         0 => try vm_mod.setOwn(vm, obj, k, f, flags),
         1 => try vm_mod.defineAccessor(vm, obj, k, f, null, flags),
@@ -282,7 +282,7 @@ fn superDone(vm: *Vm, end: u32, next: u32) Error!bool {
     const obj = vm.stack[end - 1];
     const f = constructor(vm);
     const shared = vm.heap.code(vm.frame().code).flags & vm_mod.code_shared_this != 0;
-    const binding = if (shared) &vm.obj(f.this).value else &vm.frame().this;
+    const binding = if (shared) &vm.objMut(f.this).value else &vm.frame().this;
     if (binding.* != .hole)
         return vm.throwError(vm.realm.reference_error, "this can be initialized only once");
     const closure = vm.obj(f.closure);
@@ -294,8 +294,8 @@ fn superDone(vm: *Vm, end: u32, next: u32) Error!bool {
     if (proto) |p| {
         // Annex B disables legacy RegExp features at construction, independent of later
         // prototype changes. RegExp reserves c for this marker.
-        if (vm.obj(obj).class == .regexp) vm.obj(obj).c = 1;
-        if (p.isObject()) vm.obj(obj).proto = p.payload();
+        if (vm.obj(obj).class == .regexp) vm.objMut(obj).c = 1;
+        if (p.isObject()) vm.objMut(obj).proto = p.payload();
     }
     binding.* = obj;
     const init = closure.d;
@@ -421,7 +421,7 @@ fn setPrivate(vm: *Vm, end: u32, k: u32, next: u32) Error!bool {
         return callSetter(vm, p.value, obj, v, end - 3, next);
     }
     if (p.flags & vm_mod.prop_readonly != 0) return readOnly(vm, k);
-    vm_mod.props(vm, obj.payload())[i].value = v;
+    vm_mod.propsMut(vm, obj.payload())[i].value = v;
     vm.land(end - 3, v);
     return false;
 }

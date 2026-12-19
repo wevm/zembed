@@ -32,7 +32,7 @@ pub const table = [_]builtins.Native{
 pub fn make(vm: *Vm, target: Value, handler: Value) Error!Value {
     if (!target.isObject() or !handler.isObject()) return vm.throwType("not an object", .{});
     const p = try vm.newObject(0, .proxy);
-    const o = vm.obj(p);
+    const o = vm.objMut(p);
     o.a = target.payload();
     o.b = handler.payload();
     o.c = @intFromBool(vm_mod.isCallable(vm, target));
@@ -55,7 +55,7 @@ fn revocable(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
     const p = try make(vm, arg(args, 0), arg(args, 1));
     const r = try builtins.newNative(vm, builtins.nativeId("%ProxyRevoke%"));
-    vm.obj(r).value = p;
+    vm.objMut(r).value = p;
     const out = try vm.newObject(vm.realm.object, .plain);
     try vm_mod.setOwn(vm, out, try vm.key("proxy"), p, 0);
     try vm_mod.setOwn(vm, out, try vm.key("revoke"), r, 0);
@@ -66,9 +66,9 @@ fn revocable(vm: *Vm, this: Value, args: []const Value) Error!Value {
 fn revoke(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
     _ = args;
-    const self = vm.obj(vm.current_native);
+    const self = vm.objMut(vm.current_native);
     if (self.value == .undefined) return .undefined;
-    const p = vm.obj(self.value);
+    const p = vm.objMut(self.value);
     assert(p.class == .proxy);
     p.a = 0;
     p.b = 0;
@@ -85,8 +85,8 @@ fn proxyParts(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (o.a == 0) return vm.throwType("revoked proxy", .{});
     const pair = try vm.newArray(2);
     const fresh = vm.obj(p);
-    vm.elements(pair)[0] = Value.object(fresh.a);
-    vm.elements(pair)[1] = Value.object(fresh.b);
+    vm.elementsMut(pair)[0] = Value.object(fresh.a);
+    vm.elementsMut(pair)[1] = Value.object(fresh.b);
     return pair;
 }
 

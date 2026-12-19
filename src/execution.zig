@@ -102,7 +102,7 @@ pub fn compileDeferred(engine: *Vm, src: []const u8) vm.Error!Value {
 fn newClosure(engine: *Vm, code: u32) vm.Error!Value {
     const f = try engine.newObject(engine.realm.function, .closure);
     const caps = try engine.heap.rawCell(.values, 0);
-    const o = engine.obj(f);
+    const o = engine.objMut(f);
     o.a = code;
     o.b = caps;
     return f;

@@ -65,7 +65,7 @@ pub fn directYield(vm: *Vm, next: u32, dst: u32) Error!bool {
     if (slot == 0) return false;
     const r = vm.stack[slot - 1];
     if (!isUser(vm, r)) return false;
-    const o = vm.obj(r);
+    const o = vm.objMut(r);
     if (o.c != user_stepping or o.value != Value.object(f.derived)) return false;
     const value = vm.stack[dst];
     try generator.saveYield(vm, next, dst);
@@ -82,7 +82,7 @@ pub fn directYield(vm: *Vm, next: u32, dst: u32) Error!bool {
 pub fn advanceGenerator(vm: *Vm, end: u32, pc: u32) ?Step {
     const r = vm.stack[end - 2];
     if (!isUser(vm, r)) return null;
-    const o = vm.obj(r);
+    const o = vm.objMut(r);
     if (o.c == user_ready) {
         if (o.a == 0 or vm.in_native) return null;
         const method = vm.heap.obj(o.a);
@@ -116,7 +116,7 @@ pub fn start(vm: *Vm, end: u32, method: Value, next: u32) Error!void {
         return vm.throwError(vm.realm.range_error, "too many nested try blocks");
     }
     const r = try vm.newObject(vm.realm.iterator, .iter);
-    const o = vm.obj(r);
+    const o = vm.objMut(r);
     o.value = v;
     o.a = method.payload();
     o.c = user_opening;
@@ -137,7 +137,7 @@ pub fn start(vm: *Vm, end: u32, method: Value, next: u32) Error!void {
 
 /// Takes the iterator from the slot once `Symbol.iterator`'s method returned it.
 pub fn settleOpening(vm: *Vm, end: u32, r: Value) Error!bool {
-    const o = vm.obj(r);
+    const o = vm.objMut(r);
     if (o.c == user_opening) {
         const it = vm.stack[end - 1];
         if (!it.isObject()) return fail(vm, r, "not an object");
@@ -190,9 +190,9 @@ pub fn step(vm: *Vm, end: u32, pc: u32, list: ?Value) Error!Step {
 fn callInto(vm: *Vm, end: u32, r: Value, f: Value, pc: u32, state: u32) Error!void {
     const before = vm.obj(r).c;
     assert(state > before);
-    vm.obj(r).c = state;
+    vm.objMut(r).c = state;
     run_mod.invoke(vm, f, vm.obj(r).value, &.{}, end - 1, pc, 0) catch |err| {
-        if (err == error.NeedGc or err == error.NeedJs) vm.obj(r).c = before;
+        if (err == error.NeedGc or err == error.NeedJs) vm.objMut(r).c = before;
         return err;
     };
 }
@@ -203,7 +203,7 @@ fn fail(vm: *Vm, r: Value, comptime msg: []const u8) Error {
     assert(isUser(vm, r));
     assert(msg.len > 0);
     const err = vm.throwType(msg, .{});
-    if (err == error.Throw) vm.obj(r).c = user_done;
+    if (err == error.Throw) vm.objMut(r).c = user_done;
     return err;
 }
 
@@ -229,16 +229,16 @@ fn finishStep(vm: *Vm, end: u32, r: Value, list: ?Value, pc: u32) Error!Step {
         takeValue(vm, end, r, got, list)) catch |err| {
         // The step runs again from the getter's value, so put the record back as it was.
         if (err == error.NeedGc or err == error.NeedJs) {
-            vm.obj(r).c = state;
-            vm.obj(r).b = res.payload();
-            vm.obj(r).bits |= heap_mod.b_cell;
+            vm.objMut(r).c = state;
+            vm.objMut(r).b = res.payload();
+            vm.objMut(r).bits |= heap_mod.b_cell;
         }
         return err;
     };
     // A `value` getter that started holds the result in `b` again.
     if (vm.obj(r).c != user_getting_value) {
-        vm.obj(r).b = 0;
-        vm.obj(r).bits &= ~heap_mod.b_cell;
+        vm.objMut(r).b = 0;
+        vm.objMut(r).bits &= ~heap_mod.b_cell;
     }
     return out;
 }
@@ -254,11 +254,11 @@ fn afterDone(
 ) Error!Step {
     assert(res.isObject());
     if (vm_mod.toBool(vm, done)) {
-        vm.obj(r).c = user_done;
+        vm.objMut(r).c = user_done;
         vm.stack[end - 1] = Value.number(0);
         return .done;
     }
-    vm.obj(r).c = user_stepping;
+    vm.objMut(r).c = user_stepping;
     const v = try readOrCall(vm, end, r, res, "value", pc, user_getting_value) orelse
         return .called;
     return takeValue(vm, end, r, v, list);
@@ -267,7 +267,7 @@ fn afterDone(
 fn takeValue(vm: *Vm, end: u32, r: Value, v: Value, list: ?Value) Error!Step {
     assert(isUser(vm, r));
     if (list) |l| try vm.arrayPush(l, v);
-    vm.obj(r).c = user_ready;
+    vm.objMut(r).c = user_ready;
     vm.stack[end - 1] = Value.number(0);
     return .{ .value = v };
 }
@@ -292,9 +292,9 @@ fn readOrCall(
     if (found == .accessor and vm.obj(found.accessor).value == .undefined) return .undefined;
     const called = try members.deliver(vm, found, res, key, end - 1, pc);
     assert(called);
-    vm.obj(r).c = state;
-    vm.obj(r).b = res.payload();
-    vm.obj(r).bits |= heap_mod.b_cell;
+    vm.objMut(r).c = state;
+    vm.objMut(r).b = res.payload();
+    vm.objMut(r).bits |= heap_mod.b_cell;
     return null;
 }
 
@@ -307,7 +307,7 @@ fn helper(vm: *Vm, comptime name: []const u8) Error!Value {
 pub fn rest(vm: *Vm, end: u32, pc: u32) Error!bool {
     const r = vm.stack[end - 2];
     assert(isUser(vm, r));
-    if (vm.obj(r).d == 0) vm.obj(r).d = (try vm.newArray(0)).payload();
+    if (vm.obj(r).d == 0) vm.objMut(r).d = (try vm.newArray(0)).payload();
     const list = Value.object(vm.obj(r).d);
     var guard: u32 = 0;
     while (guard < std.math.maxInt(u32)) : (guard += 1) {
@@ -317,7 +317,7 @@ pub fn rest(vm: *Vm, end: u32, pc: u32) Error!bool {
             .done => break,
         }
     }
-    vm.obj(r).d = 0;
+    vm.objMut(r).d = 0;
     vm.land(end, list);
     return false;
 }
@@ -331,7 +331,7 @@ pub fn close(vm: *Vm, end: u32, pc: u32) Error!bool {
         if (!vm.stack[end - 1].isObject()) {
             return fail(vm, r, "not an object");
         }
-        vm.obj(r).c = user_done;
+        vm.objMut(r).c = user_done;
         vm.sp = end - 2;
         return false;
     }
@@ -345,7 +345,7 @@ pub fn close(vm: *Vm, end: u32, pc: u32) Error!bool {
         .undefined;
     dropHandler(vm, end - 2);
     if (m.isNullish()) {
-        vm.obj(r).c = user_done;
+        vm.objMut(r).c = user_done;
         vm.sp = end - 2;
         return false;
     }
@@ -382,9 +382,9 @@ pub fn returnMethod(vm: *Vm, at: u32) Error!Value {
 pub fn closeForReturn(vm: *Vm, at: u32, m: Value, pc: u32) Error!void {
     const r = vm.stack[at];
     assert(isUser(vm, r));
-    vm.obj(r).c = user_done;
+    vm.objMut(r).c = user_done;
     run_mod.invoke(vm, m, vm.obj(r).value, &.{}, vm.sp, pc, vm_mod.flag_discard) catch |err| {
-        if (err == error.NeedGc or err == error.NeedJs) vm.obj(r).c = user_ready;
+        if (err == error.NeedGc or err == error.NeedJs) vm.objMut(r).c = user_ready;
         return err;
     };
 }
@@ -395,7 +395,7 @@ pub fn closeForReturn(vm: *Vm, at: u32, m: Value, pc: u32) Error!void {
 pub fn closeForThrow(vm: *Vm, at: u32, exception: Value) bool {
     const r = vm.stack[at];
     if (!isUser(vm, r) or vm.obj(r).c != user_ready) return false;
-    vm.obj(r).c = user_done;
+    vm.objMut(r).c = user_done;
     const it = vm.obj(r).value;
     const found = vm_mod.lookup(vm, it, vm.realm.str_return) catch return false;
     const m = switch (found) {
@@ -450,21 +450,21 @@ fn delegateCall(vm: *Vm, end: u32, r: Value, pc: u32) Error!bool {
         else => try throwMethod(vm, it, r),
     };
     if (mode == 1 and m.isNullish()) {
-        vm.obj(r).c = user_done;
+        vm.objMut(r).c = user_done;
         dropHandler(vm, end - 2);
         return returnFrom(vm, end, received);
     }
     if (!vm_mod.isCallable(vm, m)) {
         return fail(vm, r, "not a function");
     }
-    vm.obj(r).c = user_stepping;
+    vm.objMut(r).c = user_stepping;
     const called = if (genMethod(vm, m)) |gen_mode| blk: {
         // The engine lists a generator method that `yield*` calls in stack traces.
         const at: generator.Return = .{ .sp = end - 1, .next = pc, .listed = true };
         break :blk generator.resumeGen(vm, it, gen_mode, received, at, 0);
     } else run_mod.invoke(vm, m, it, &.{received}, end - 1, pc, 0);
     called catch |err| {
-        if (err == error.NeedGc or err == error.NeedJs) vm.obj(r).c = user_ready;
+        if (err == error.NeedGc or err == error.NeedJs) vm.objMut(r).c = user_ready;
         return err;
     };
     return true;
@@ -495,7 +495,7 @@ fn genMethod(vm: *Vm, m: Value) ?generator.Mode {
 }
 
 fn delegateResult(vm: *Vm, end: u32, r: Value, pc: u32) Error!bool {
-    const o = vm.obj(r);
+    const o = vm.objMut(r);
     const state = o.c;
     const slot = vm.stack[end - 1];
     const res = if (state == user_stepping) slot else Value.object(o.b);

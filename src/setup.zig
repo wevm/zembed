@@ -117,7 +117,7 @@ pub fn strip(engine: *Vm) Error!void {
     var at: u32 = @sizeOf(heap.Header);
     while (at < h.top) : (at += h.header(at).size) {
         if (h.header(at).kind != .code) continue;
-        const code = h.code(at);
+        const code = h.codeMut(at);
         if (code.source != source_id or code.text != 0) continue;
         code.pos = 0;
         code.text_start = 0;

@@ -46,8 +46,8 @@ pub fn start(vm: *Vm, next: u32) Error!void {
     const proto = if (proto_v.isObject()) proto_v.payload() else fallback;
     const gen = try vm.newObject(proto, .generator);
     const act = try frames.suspendFrame(vm, f, next, vm.sp);
-    vm.obj(gen).value = act;
-    vm.obj(gen).c = state_start;
+    vm.objMut(gen).value = act;
+    vm.objMut(gen).c = state_start;
     run_mod.finishFrame(vm, gen);
     assert(vm.obj(gen).class == .generator);
 }
@@ -72,12 +72,12 @@ pub fn saveYield(vm: *Vm, next: u32, dst: u32) Error!void {
         vm.heap.raw(u32, vm.obj(act).b)[1] == n)
     {
         const a = vm.obj(act);
-        const m = vm.heap.raw(u32, a.b);
+        const m = vm.heap.rawMut(u32, a.b);
         assert(m[2] == 0);
         m[0] = next;
-        @memcpy(vm.heap.raw(Value, a.a)[5..][0..n], vm.stack[f.base..][0..n]);
-    } else vm.obj(gen).value = try frames.suspendFrame(vm, f, next, dst);
-    vm.obj(gen).c = state_yield;
+        @memcpy(vm.heap.rawMut(Value, a.a)[5..][0..n], vm.stack[f.base..][0..n]);
+    } else vm.objMut(gen).value = try frames.suspendFrame(vm, f, next, dst);
+    vm.objMut(gen).c = state_yield;
 }
 
 /// `yield*` yields `result`, the inner iterator's own result object, from the record and slot
@@ -88,9 +88,9 @@ pub fn yieldRaw(vm: *Vm, pc: u32, r: Value, ready: u32) Error!void {
     const result = vm.stack[vm.sp - 1];
     const act = try frames.suspendFrame(vm, f, pc, vm.sp);
     const gen = Value.object(f.derived);
-    vm.obj(gen).value = act;
-    vm.obj(gen).c = state_delegating;
-    vm.obj(r).c = ready;
+    vm.objMut(gen).value = act;
+    vm.objMut(gen).c = state_delegating;
+    vm.objMut(r).c = ready;
     return finish(vm, result);
 }
 
@@ -127,7 +127,7 @@ pub fn abandon(vm: *Vm) void {
 }
 
 fn markDone(vm: *Vm, gen: Value) void {
-    const o = vm.obj(gen);
+    const o = vm.objMut(gen);
     o.value = .undefined;
     o.c = state_done;
     assert(o.class == .generator);
@@ -136,8 +136,8 @@ fn markDone(vm: *Vm, gen: Value) void {
 /// `{ value, done }`.
 fn iterResult(vm: *Vm, value: Value, done: bool) Error!Value {
     const r = try vm.newPlainObject(vm.realm.object, 2);
-    vm.obj(r).count = 2;
-    const props = vm_mod.props(vm, r.payload());
+    vm.objMut(r).count = 2;
+    const props = vm_mod.propsMut(vm, r.payload());
     props[0] = .{ .key = vm.realm.result_value, .value = value, .flags = 0 };
     props[1] = .{ .key = vm.realm.result_done, .value = Value.boolean(done), .flags = 0 };
     return r;
@@ -147,12 +147,12 @@ fn iterResult(vm: *Vm, value: Value, done: bool) Error!Value {
 /// Other states need the call path's native error context and retry handling.
 pub fn nextFrame(vm: *Vm, this: Value, x: Value, at: Return) bool {
     if (!this.isObject()) return false;
-    const o = vm.obj(this);
+    const o = vm.objMut(this);
     if (o.class != .generator or o.c != state_yield) return false;
     const act = vm.obj(o.value);
     const meta = vm.heap.raw(u32, act.b);
     const n = meta[1];
-    const vs = vm.heap.raw(Value, act.a);
+    const vs = vm.heap.rawMut(Value, act.a);
     if (meta[2] != 0 or vm.fp >= vm.frames.len or !frames.fits(vm, at.sp, vs, n)) return false;
     assert(!vm.in_native);
     // Move the live registers and clear the suspension in one pass. A collection in the
@@ -195,7 +195,7 @@ pub fn resumeGen(vm: *Vm, this: Value, mode: Mode, x: Value, at: Return, flags: 
     if (!this.isObject() or vm.obj(this).class != .generator) {
         return vm.throwType("not a generator", .{});
     }
-    const o = vm.obj(this);
+    const o = vm.objMut(this);
     if (o.c == state_running) return vm.throwType("cannot invoke a running generator", .{});
     const was = o.c;
     if (was == state_done or (was == state_start and mode != .next)) {
@@ -221,14 +221,14 @@ pub fn resumeGen(vm: *Vm, this: Value, mode: Mode, x: Value, at: Return, flags: 
     vm.frames[vm.fp - 2].pc = next;
     if (vm.frame().handlers == vm.nh) {
         // The resumed stack now owns these references. Do not pin dead locals until yield.
-        @memset(vm.heap.raw(Value, vm.obj(o.value).a)[5..], .undefined);
+        @memset(vm.heap.rawMut(Value, vm.obj(o.value).a)[5..], .undefined);
     } else o.value = .undefined;
-    vm.obj(this).c = state_running;
+    vm.objMut(this).c = state_running;
     if (was == state_start) return;
     if (was == state_delegating) {
         const r = vm.stack[vm.sp - 2];
         vm.stack[vm.sp - 1] = x;
-        vm.obj(r).b = switch (mode) {
+        vm.objMut(r).b = switch (mode) {
             .next => 0,
             .@"return" => 1,
             .throw => 2,
