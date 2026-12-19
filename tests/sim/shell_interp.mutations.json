@@ -31,6 +31,12 @@
       "breaks": "bounded: a writer stopped at a pipe's bound marks the pipe, so its reader cannot take the cut stream as whole",
       "find": "                    if (!drained and (o.stop_at orelse max_len) > o.limit) o.overflowed = true;\n",
       "replace": ""
+    },
+    {
+      "id": "tool_ends_at_park",
+      "breaks": "bounded: a tool that parked on a full pipe goes on when the pipe drains, so `seq | counter` counts every line",
+      "find": "                const status = try tool(sh, argv);\n                if (sh.park(index)) return;",
+      "replace": "                const status = try tool(sh, argv);\n                sh.parking = null;"
     }
   ]
 }

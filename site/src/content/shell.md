@@ -194,7 +194,7 @@ Each script charges the view's fuel and holds at most the view's memory, half of
 
 **Redirections.** Each redirection checks the view's grants when it opens its file. A link, a descriptor from `exec 3>` or `>&3`, a here-document and a process substitution all meet the same check, and a refusal prints `Permission denied`.
 
-**Pipes.** A pipe holds up to an eighth of the view's memory. A loop or other compound stage runs as a process of its own and parks once its pipe holds 64 KiB, while a reader such as `while read` takes each line. A utility writes its whole output at once, and one that reads waits for the end of its input. A reader that needs only a prefix, such as `head -n 2` or `read`, stops the writer as SIGPIPE does.
+**Pipes.** A pipe holds up to an eighth of the view's memory. A loop, another compound stage, `seq`, `yes` or `cat` runs as a process of its own and parks once its pipe holds 64 KiB, while a reader such as `while read` takes each line. `cat` also passes on its input as it arrives. Other utilities write their whole output at once and wait for the end of their input. A reader that needs only a prefix, such as `head -n 2` or `read`, stops the writer as SIGPIPE does.
 
 A reader that needs more than the pipe holds fails the script at its memory bound, so a stream never ends early. `yes | head -c 2097153 | wc -c` fails under 16 MiB of memory, and one byte less passes.
 

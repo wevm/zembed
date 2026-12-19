@@ -6,12 +6,13 @@ const std = @import("std");
 const assert = std.debug.assert;
 const interp = @import("interp.zig");
 const builtins = @import("builtins.zig");
+const jobs = @import("jobs.zig");
 const Bytes = []const u8;
 const Shell = interp.Shell;
 const Error = interp.Error;
 /// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
 const max_len = std.math.maxInt(u32);
-/// The most bytes `seq` writes when no reader closes its pipe, as `yes` does.
+/// The most bytes `seq` writes to a target other than a pipeline's pipe, as `yes` does.
 const max_out = 64 << 20;
 /// The most decimal places an operand keeps, so ten to that power fits in 64 bits.
 const max_places = 18;
@@ -109,7 +110,8 @@ const Options = struct {
     operands: []const Bytes = &.{},
 };
 
-/// Prints the numbers from FIRST by INCREMENT to LAST, one per line.
+/// Prints the numbers from FIRST by INCREMENT to LAST, one per line. On a pipeline's pipe it
+/// parks once the pipe holds enough unread, and goes on from the next number.
 pub fn seq(sh: *Shell, argv: []const Bytes) Error!u8 {
     assert(argv.len > 0);
     assert(sh.frames.items.len <= interp.max_frames);
@@ -129,7 +131,7 @@ pub fn seq(sh: *Shell, argv: []const Bytes) Error!u8 {
     }
     const format: ?Format = if (o.format) |text| try parseFormat(sh, text) orelse
         return 1 else null;
-    return write(sh, .{
+    return write(sh, argv, .{
         .first = first,
         .step = step,
         .last = last,
@@ -261,9 +263,11 @@ const Plan = struct {
     format: ?Format,
 };
 
-fn write(sh: *Shell, plan: Plan) Error!u8 {
+fn write(sh: *Shell, argv: []const Bytes, plan: Plan) Error!u8 {
     assert(plan.step.coefficient != 0);
     assert(plan.separator.len <= max_len);
+    const from: u128 = if (sh.unpark(seq)) |r| r.offset else 0;
+    const bounded = !jobs.writesStage(sh, 1);
     const places = @max(plan.first.places, plan.step.places);
     const common = @max(places, plan.last.places);
     const lo = plan.first.scaled(common) orelse return usage(sh, "{s}", "overflow");
@@ -276,14 +280,16 @@ fn write(sh: *Shell, plan: Plan) Error!u8 {
     const scale = std.math.pow(u128, 10, places);
     const a = sh.alloc();
     var out: std.ArrayList(u8) = .empty;
-    var n = plan.first.scaled(places).?;
     const step = plan.step.scaled(places).?;
+    const start = plan.first.scaled(places).?;
     const plain = plan.format == null and places == 0 and width == 0;
-    if (plain and step == 1 and n >= 0 and std.mem.eql(u8, plan.separator, "\n")) {
-        return countUp(sh, @intCast(n), count);
+    if (plain and step == 1 and start >= 0 and std.mem.eql(u8, plan.separator, "\n")) {
+        return countUp(sh, argv, .{ .first = @intCast(start), .count = count, .from = from });
     }
+    assert(from < count);
+    var n = start + step * @as(i128, @intCast(from));
     var written: u64 = 0;
-    var i: u128 = 0;
+    var i: u128 = from;
     while (i < count) : (i += 1) {
         if (i > 0) try out.appendSlice(a, plan.separator);
         if (plan.format) |f| {
@@ -301,7 +307,8 @@ fn write(sh: *Shell, plan: Plan) Error!u8 {
         try sh.write(1, out.items);
         out.clearRetainingCapacity();
         if (sh.signal == 13) return 141;
-        if (written > max_out) {
+        if (i + 1 < count and jobs.writeBlocks(sh)) return park(sh, argv, i + 1);
+        if (bounded and written > max_out) {
             try sh.write(2, "seq: output limit reached\n");
             return 1;
         }
@@ -311,22 +318,39 @@ fn write(sh: *Shell, plan: Plan) Error!u8 {
     return 0;
 }
 
+/// Parks `seq` on its full pipe, to go on from the number at index `next`.
+fn park(sh: *Shell, argv: []const Bytes, next: u128) u8 {
+    assert(next > 0);
+    assert(sh.parking == null);
+    sh.parking = .{ .tool = seq, .argv = argv, .offset = next };
+    return 0;
+}
+
+/// The integers `countUp` writes: `count` from `first`, starting at index `from`.
+const Run = struct { first: u128, count: u128, from: u128 };
+
 /// Writes `count` integers from `first` up by one, each on its own line, from a decimal
 /// counter incremented in place. It flushes at the same 4 KiB marks as `write`.
-fn countUp(sh: *Shell, first: u128, count: u128) Error!u8 {
-    assert(count > 0);
-    assert(first <= std.math.maxInt(u128) - count);
+fn countUp(sh: *Shell, argv: []const Bytes, run: Run) Error!u8 {
+    assert(run.count > 0);
+    assert(run.from < run.count);
+    assert(run.first <= std.math.maxInt(u128) - run.count);
+    const bounded = !jobs.writesStage(sh, 1);
+    const count = run.count;
+    const at = run.first + run.from;
     var digits: [48]u8 = undefined;
-    var start: usize = digits.len - std.fmt.count("{d}", .{first});
-    _ = std.fmt.bufPrint(digits[start..], "{d}", .{first}) catch unreachable;
+    var start: usize = digits.len - std.fmt.count("{d}", .{at});
+    _ = std.fmt.bufPrint(digits[start..], "{d}", .{at}) catch unreachable;
     var buf: [4096 + digits.len + 1]u8 = undefined;
     var len: usize = 0;
     var written: u64 = 0;
-    var i: u128 = 0;
+    var i: u128 = run.from;
     while (i < count) : (i += 1) {
         if (i > 0) {
             buf[len] = '\n';
             len += 1;
+        }
+        if (i > run.from) {
             var k = digits.len;
             while (k > start) {
                 k -= 1;
@@ -348,7 +372,8 @@ fn countUp(sh: *Shell, first: u128, count: u128) Error!u8 {
         try sh.write(1, buf[0..len]);
         len = 0;
         if (sh.signal == 13) return 141;
-        if (written > max_out) {
+        if (i + 1 < count and jobs.writeBlocks(sh)) return park(sh, argv, i + 1);
+        if (bounded and written > max_out) {
             try sh.write(2, "seq: output limit reached\n");
             return 1;
         }

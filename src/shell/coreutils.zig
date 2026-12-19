@@ -6,18 +6,22 @@ const assert = std.debug.assert;
 const max_len = std.math.maxInt(u32);
 const interp = @import("interp.zig");
 const builtins = @import("builtins.zig");
+const jobs = @import("jobs.zig");
 const Bytes = []const u8;
 const Shell = interp.Shell;
 const Error = interp.Error;
 
-/// The most bytes `yes` writes when no reader closes its pipe.
+/// The most bytes `yes` writes to a target other than a pipeline's pipe, whose own bound
+/// ends a writer that no reader drains.
 const max_yes = 64 << 20;
 
 /// Writes its operands, or `y`, one line at a time until the pipe closes. A pipe that
-/// closes ends it with SIGPIPE's status, as the shell's pipes report.
+/// closes ends it with SIGPIPE's status, as the shell's pipes report. On a pipeline's pipe it
+/// parks once the pipe holds enough unread, and goes on when the reader drains it.
 pub fn yes(sh: *Shell, argv: []const Bytes) Error!u8 {
     assert(argv.len > 0);
     const a = sh.alloc();
+    const from = sh.unpark(yes) orelse interp.Resume{ .tool = yes, .argv = argv };
     const line = if (argv.len > 1) try std.mem.join(a, " ", argv[1..]) else "y";
     var chunk: std.ArrayList(u8) = .empty;
     while (chunk.items.len < 4096) {
@@ -25,10 +29,16 @@ pub fn yes(sh: *Shell, argv: []const Bytes) Error!u8 {
         assert(chunk.items.len >= line.len);
         try chunk.append(a, '\n');
     }
-    var written: u32 = 0;
-    while (written < max_yes) : (written += @intCast(chunk.items.len)) {
+    const bounded = !jobs.writesStage(sh, 1);
+    var written = from.offset;
+    while (!bounded or written < max_yes) {
         try sh.write(1, chunk.items);
+        written += chunk.items.len;
         if (sh.signal == 13) return 141;
+        if (jobs.writeBlocks(sh)) {
+            sh.parking = .{ .tool = yes, .argv = argv, .offset = written };
+            return 0;
+        }
     }
     assert(written >= max_yes);
     return 0;
@@ -467,7 +477,9 @@ fn catShow(
     assert(out.items.len >= 0);
 }
 
-/// Runs `cat`: each operand in order, `-` standard input, with GNU's display flags.
+/// Runs `cat`: each operand in order, `-` standard input, with GNU's display flags. Without
+/// flags it parks on a full pipeline pipe it writes or an empty one it reads, and goes on
+/// from the same operand and offset.
 pub fn cat(sh: *Shell, argv: []const Bytes) Error!u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(argv.len > 0);
@@ -498,10 +510,30 @@ pub fn cat(sh: *Shell, argv: []const Bytes) Error!u8 {
     }
     if (paths.items.len == 0) try paths.append(a, "-");
     const plain = !(f.v or f.e or f.t or f.n or f.b or f.s);
+    const from = sh.unpark(cat) orelse interp.Resume{ .tool = cat, .argv = argv };
     var state: CatState = .{};
-    var status: u8 = 0;
-    for (paths.items) |path| {
-        if (plain and try catStream(sh, path)) continue;
+    var status = from.status;
+    var offset: u32 = @intCast(from.offset);
+    for (paths.items[from.item..], from.item..) |path, item| {
+        defer offset = 0;
+        const parked = if (!plain) false else if (std.mem.eql(u8, path, "-"))
+            try catInput(sh)
+        else switch (try catStream(sh, path, &offset)) {
+            .parked => true,
+            .done => continue,
+            .none => false,
+        };
+        if (parked) {
+            sh.parking = .{
+                .tool = cat,
+                .argv = argv,
+                .item = @intCast(item),
+                .offset = offset,
+                .status = status,
+            };
+            return 0;
+        }
+        if (plain and std.mem.eql(u8, path, "-")) continue;
         const data = input(sh, "cat", path) orelse {
             status = 1;
             continue;
@@ -520,24 +552,47 @@ pub fn cat(sh: *Shell, argv: []const Bytes) Error!u8 {
 /// The bytes plain `cat` passes on at once from a volume file.
 const cat_chunk = 256 << 10;
 
-/// Copies a volume file to a captured standard output in borrowed chunks, so no copy of the
-/// whole file lands in fresh memory first. Returns false when `path` is no volume file or
-/// standard output is a file, which a chunk could be read back from.
-fn catStream(sh: *Shell, path: Bytes) Error!bool {
+/// How `catStream` left a file: copied, parked on a full pipe at the offset, or not a
+/// volume file it streams.
+const Streamed = enum { done, parked, none };
+
+/// Copies a volume file from `offset` to a captured standard output in borrowed chunks, so
+/// no copy of the whole file lands in fresh memory first. Returns `none` when `path` is no
+/// volume file or standard output is a file, which a chunk could be read back from.
+fn catStream(sh: *Shell, path: Bytes, offset: *u32) Error!Streamed {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(path.len > 0);
-    const open = sh.env.fds[1] orelse return false;
-    if (open != .out or open.out.kind != .capture) return false;
-    if (std.mem.eql(u8, path, "-")) return false;
-    const full = sh.volumeFile(sh.alloc(), path) orelse return false;
-    var offset: u32 = 0;
+    const open = sh.env.fds[1] orelse return .none;
+    if (open != .out or open.out.kind != .capture) return .none;
+    const full = sh.volumeFile(sh.alloc(), path) orelse return .none;
     for (0..std.math.maxInt(u32) / cat_chunk + 1) |_| {
-        const data = try sh.readRange(full, offset, cat_chunk);
-        offset += @intCast(data.len);
+        const data = try sh.readRange(full, offset.*, cat_chunk);
+        offset.* += @intCast(data.len);
         try sh.write(1, data);
         if (sh.signal == 13 or data.len < cat_chunk) break;
+        if (jobs.writeBlocks(sh)) return .parked;
     }
-    return true;
+    return .done;
+}
+
+/// Copies standard input to standard output as it arrives. Returns true when it parked on
+/// an empty pipeline pipe it reads or a full one it writes, and false at the input's end or
+/// when the output pipe closed.
+fn catInput(sh: *Shell) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    for (0..std.math.maxInt(u32)) |_| {
+        const data = sh.takeInput();
+        if (data.len > 0) {
+            try sh.write(1, data);
+            if (sh.signal == 13) return false;
+            if (jobs.writeBlocks(sh)) return true;
+        }
+        if (jobs.readWaits(sh)) return true;
+        // An input that holds nothing once it need not wait has ended.
+        const in = sh.input() orelse return false;
+        if (in.pos >= in.data.len) return false;
+    }
+    unreachable;
 }
 
 fn catFlag(f: *CatFlags, c: u8) bool {

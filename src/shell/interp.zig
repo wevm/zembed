@@ -538,7 +538,7 @@ const Pipeline = struct {
     ending: bool = false,
 };
 
-/// A compound pipeline stage that runs as a process, so it parks on a full pipe while the
+/// A pipeline stage that runs as a process, so it parks on a full pipe while the
 /// next stage reads it. The pipeline frees its input once the process ends, since the
 /// process reads it until then.
 const Stage = struct {
@@ -548,6 +548,21 @@ const Stage = struct {
     slot: u32,
     pipe: *jobs.Pipe,
     input: ?*In,
+};
+
+/// A tool that parked on a full or empty pipe mid-stream: its exec frame calls `tool` again
+/// on `argv` once the pipe drains or fills, with the scratch released to `mark`. The tool
+/// reads its progress back with `unpark`.
+pub const Resume = struct {
+    tool: builtins.Tool,
+    argv: []const Bytes,
+    /// The operand the tool reads.
+    item: u32 = 0,
+    /// The progress within the operand: its offset, numbers written or bytes written.
+    offset: u128 = 0,
+    /// The status of the operands before.
+    status: u8 = 0,
+    mark: u32 = 0,
 };
 
 /// Saved state a command restores when it ends: a descriptor or a variable.
@@ -587,6 +602,8 @@ const Exec = struct {
     /// The `>(cmd)` substitutions whose commands start when the command ends, each with the
     /// pipe the command writes.
     outsubs: std.ArrayList(OutSub) = .empty,
+    /// The tool that parked on a pipe, which phase 5 calls again.
+    parked: ?Resume = null,
 };
 
 const OutSub = struct { text: Bytes, out: *Out };
@@ -818,6 +835,10 @@ pub const Shell = struct {
     /// input, write to standard output or file request sets `probed`, and the write stops it.
     probe: bool = false,
     probed: bool = false,
+    /// The progress of the tool call in progress: `resuming` holds what it parked with, and
+    /// the tool sets `parking` to park. Each lasts only for the call.
+    resuming: ?Resume = null,
+    parking: ?Resume = null,
 
     pub fn alloc(sh: *Shell) Allocator {
         assert(sh.frames.items.len <= max_frames);
@@ -1128,6 +1149,7 @@ pub const Shell = struct {
             .both => |b| b.in,
             .out => return "",
         };
+        if (in.shared) jobs.view(in);
         const rest = in.data[@min(in.pos, in.data.len)..];
         in.pos = @intCast(in.data.len);
         return rest;
@@ -1171,11 +1193,13 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const open = sh.env.fds[0] orelse return null;
-        return switch (open) {
+        const in = switch (open) {
             .in => |i| i,
             .both => |b| b.in,
-            .out => null,
+            .out => return null,
         };
+        if (in.shared) jobs.view(in);
+        return in;
     }
 
     /// Returns an absolute, normalized path for `path` relative to the working directory.
@@ -2263,11 +2287,12 @@ pub const Shell = struct {
             },
             .list => {},
             .pipeline => |*p| {
+                // The input can be a stage's pipe, which `dropStages` frees.
+                if (p.out) |o| sh.freeOut(o);
+                if (p.input) |i| sh.freeIn(i);
                 // A pipeline that ends early ends the stages that still run with it.
                 for (p.stages.items) |st| if (st.pid != 0) jobs.killStage(sh, st.pid);
                 sh.dropStages(p);
-                if (p.out) |o| sh.freeOut(o);
-                if (p.input) |i| sh.freeIn(i);
             },
             .exec => |*x| {
                 // PIPESTATUS holds the status of the last simple command, which a pipeline
@@ -2641,7 +2666,7 @@ pub const Shell = struct {
     /// stage is itself a `( )` subshell. The pipeline keeps `cmd` until the stage ends.
     pub fn startStage(sh: *Shell, parent: *const Shell, cmd: *const Command) Error!void {
         assert(sh.frames.items.len == 0);
-        assert(cmd.kind != .simple);
+        assert(parent.kernel != null);
         // The stage sees what a subshell of `parent` sees: its call stack, `$?`, PIPESTATUS,
         // loop depth, trap state and random sequence.
         for (parent.frames.items) |f| switch (f.kind) {
@@ -3801,7 +3826,7 @@ pub const Shell = struct {
         }
         p.debugged = false;
         p.k += 1;
-        if (!last and cmd.kind != .simple and sh.kernel != null) {
+        if (!last and sh.kernel != null and (cmd.kind != .simple or sh.parksMidStream(cmd))) {
             if (try sh.spawnStage(p, cmd)) return;
         }
         if (!last) {
@@ -3834,12 +3859,13 @@ pub const Shell = struct {
         sh.bad_assign = false;
         try sh.push(.{ .exec = .{ .cmd = cmd } });
     }
-    /// Starts the compound stage `cmd` as a process that writes a pipe to the next stage,
-    /// and waits while it runs until it parks, waits or ends. Returns false when the run
-    /// holds no room for another process or pipe, and the shell runs the stage itself.
+    /// Starts the stage `cmd`, compound or a tool that `parksMidStream`, as a process that writes a
+    /// pipe to the next stage, and waits while it runs until it parks, waits or ends. Returns
+    /// false when the run holds no room for another process or pipe, and the shell runs the
+    /// stage itself.
     fn spawnStage(sh: *Shell, p: *Pipeline, cmd: *const Command) Error!bool {
         assert(p.k < p.cmds.len);
-        assert(cmd.kind != .simple);
+        assert(p.k > 0);
         const pipe = try jobs.openPipe(sh, @min(sh.pipeCap(), pipe_limit)) orelse return false;
         headReader(&pipe.out, &p.cmds[p.k]);
         const proc = try jobs.spawnStage(sh, cmd, p.input, pipe) orelse {
@@ -3857,6 +3883,20 @@ pub const Shell = struct {
         p.spawned = true;
         _ = jobs.feed(sh, pipe);
         return true;
+    }
+
+    /// Whether the simple command `cmd` names a tool that parks on a full pipe mid-stream:
+    /// `cat`, `seq` or `yes`, by a literal name that no function takes.
+    fn parksMidStream(sh: *Shell, cmd: *const Command) bool {
+        assert(cmd.kind == .simple);
+        const words = cmd.kind.simple;
+        for (words) |w| {
+            if (assignEq(w.raw) != null) continue;
+            const named = std.mem.eql(u8, w.raw, "cat") or std.mem.eql(u8, w.raw, "seq") or
+                std.mem.eql(u8, w.raw, "yes");
+            return named and !sh.env.functions.contains(w.raw);
+        }
+        return false;
     }
 
     /// Reaps the pipeline's stages that run as processes, in order, and sets their statuses.
@@ -3896,6 +3936,10 @@ pub const Shell = struct {
             const p = &f.kind.pipeline;
             for (p.stages.items) |st| if (st.input) |i| sh.freeIn(i);
             p.stages.clearRetainingCapacity();
+            // A shared input is a stage's pipe, which the kernel frees.
+            if (p.input) |i| if (i.shared) {
+                p.input = null;
+            };
         };
     }
 
@@ -3973,8 +4017,41 @@ pub const Shell = struct {
                 x.phase = 4;
                 return sh.begin(index);
             },
+            5 => {
+                const r = x.parked.?;
+                x.parked = null;
+                sh.temp.end_index = r.mark;
+                sh.resuming = r;
+                defer sh.resuming = null;
+                errdefer sh.parking = null;
+                const status = try r.tool(sh, r.argv);
+                if (sh.park(index)) return;
+                return sh.finish(try sh.checkToolWrite(r.argv[0], status));
+            },
             else => return sh.resume_(index),
         }
+    }
+
+    /// Whether the tool of the exec frame at `index` parked on a pipe, which leaves the frame
+    /// to call it again in phase 5 with its progress and its scratch kept.
+    fn park(sh: *Shell, index: u32) bool {
+        assert(index < sh.frames.items.len);
+        var r = sh.parking orelse return false;
+        assert(sh.proc.?.state != .run);
+        sh.parking = null;
+        r.mark = @intCast(sh.temp.end_index);
+        const x = sh.execAt(index);
+        x.parked = r;
+        x.phase = 5;
+        return true;
+    }
+
+    /// The progress `tool` parked with, or null for a fresh call.
+    pub fn unpark(sh: *Shell, tool: builtins.Tool) ?Resume {
+        const r = sh.resuming orelse return null;
+        assert(r.tool == tool);
+        sh.resuming = null;
+        return r;
     }
 
     /// Counts the command substitutions in a command's redirections.
@@ -5734,7 +5811,10 @@ pub const Shell = struct {
             if (runs or utils.stream(name)) sh.reached(.utility, name, argv);
             if (builtins.findRunner(name)) |r| return sh.runner(index, r, argv);
             if (builtins.findTool(name)) |tool| {
-                return sh.finish(try sh.checkToolWrite(name, try tool(sh, argv)));
+                assert(sh.parking == null);
+                const status = try tool(sh, argv);
+                if (sh.park(index)) return;
+                return sh.finish(try sh.checkToolWrite(name, status));
             }
             if (utils.stream(name)) return sh.utility(index, argv);
         }

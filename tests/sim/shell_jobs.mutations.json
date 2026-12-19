@@ -37,6 +37,18 @@
       "breaks": "bounded: a pipe drops what its reader consumed, so a loop's count prints at any memory",
       "find": "    if (used < park_bytes and used < data.items.len) return;",
       "replace": "    if (used > 0) return;"
+    },
+    {
+      "id": "read_waits_never_parks",
+      "breaks": "bounded: `cat` parks on an empty pipe its writer still fills, so `seq | cat | counter` counts every line",
+      "find": "    self.state = .{ .read = pipeOf(in) };\n    return true;\n}",
+      "replace": "    return false;\n}"
+    },
+    {
+      "id": "some_waits_for_end",
+      "breaks": "bounded: a reader of what the pipe holds wakes at its first byte, so `seq | cat | counter` never fills the pipe",
+      "find": "    if (self.some and rest.len > 0) return true;\n",
+      "replace": ""
     }
   ]
 }

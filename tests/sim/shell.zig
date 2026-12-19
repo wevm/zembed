@@ -25,8 +25,9 @@
 //!   writes the fault's `strerror` text on standard error, as bash reports a failed call.
 //! - **Bounded.** The run with a drawn memory prints what bash prints, or ends at its memory
 //!   bound with status 2, `out of memory` and `limited` set. It never prints a shorter count.
-//!   A loop whose reader takes each line as it comes parks on the full pipe, so its count
-//!   always prints, even when the script after it meets the bound.
+//!   A loop or `seq` whose reader takes each line as it comes, directly or through `cat`,
+//!   parks on the full pipe, so its count always prints, even when the script after it meets
+//!   the bound.
 //! - **No leaks.** Every run frees all it allocated (`std.heap.SafeAllocator`), leaves no
 //!   job running (`jobs -rp`), and leaves a volume whose every listed entry answers `lstat`.
 //!
@@ -222,8 +223,7 @@ fn runSeed(a: std.mem.Allocator, seed: u64, case: Case, totals: *Totals) !void {
 fn bounded(a: std.mem.Allocator, seed: u64, case: Case, totals: *Totals) !void {
     var prng: std.Random.DefaultPrng = .init(seed ^ 0xb0_0d_ed);
     const r = prng.random();
-    // A loop of 1 KiB lines runs as a process that parks on a full pipe, and `seq` writes
-    // its whole output in one step.
+    // A loop of 1 KiB lines and `seq` each run as a process that parks on a full pipe.
     const loop = r.boolean();
     const lines = 1 + r.uintLessThan(u32, if (loop) 4_000 else 500_000);
     const writer = if (loop)
@@ -232,7 +232,7 @@ fn bounded(a: std.mem.Allocator, seed: u64, case: Case, totals: *Totals) !void {
         try a.print("seq {d}", .{lines});
     // `tac` reads all it receives before it writes, so SIGPIPE ends it with a wrong prefix.
     const counter = "{ while read -r x; do n=$((n+1)); done; echo $n; }";
-    const readers = [_]Bytes{ "wc -l", "cat | wc -l", "tac | head -1", counter };
+    const readers = [_]Bytes{ "wc -l", "cat | wc -l", "tac | head -1", counter, "cat | " ++ counter };
     const reader = readers[r.uintLessThan(u32, readers.len)];
     const script = try a.print("{s} | {s}\n{s}", .{ writer, reader, case.script });
     const zeros = try a.alloc(u8, 1023);
@@ -243,8 +243,9 @@ fn bounded(a: std.mem.Allocator, seed: u64, case: Case, totals: *Totals) !void {
         try a.print("{s}\n{s}", .{ last, case.expected })
     else
         try a.print("{d}\n{s}", .{ lines, case.expected });
-    // A reader that takes each line as it comes drains the pipe, so the loop never fills it.
-    const streams = loop and reader.ptr == counter.ptr;
+    // A reader that takes each line as it comes drains the pipe, so the writer never fills
+    // it, and `cat` passes on what it reads without waiting for the end.
+    const streams = reader.ptr == counter.ptr or reader.ptr == readers[4].ptr;
     // A utility reserves 4 MiB of scratch, so 8 MiB is the least that runs one.
     const small = (8 + r.uintLessThan(u32, 17)) << 20;
     chaos = .{ .random = .init(seed ^ 0x5ca1e) };

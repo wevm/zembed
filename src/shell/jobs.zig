@@ -99,6 +99,8 @@ pub const Proc = struct {
     forced: bool = false,
     /// It reads one line, which returns once the pipe holds a newline.
     line: bool = false,
+    /// It reads what the pipe holds, which returns once the pipe holds a byte.
+    some: bool = false,
     /// A process substitution's command, which `jobs` does not list and `wait` waits for.
     psub: bool = false,
     /// The bytes its standard input reads, which the process owns.
@@ -379,7 +381,7 @@ pub fn spawnReader(sh: *Shell, text: Bytes) Error!*Pipe {
 /// holds `max_procs` processes, and the shell then runs the stage itself.
 pub fn spawnStage(sh: *Shell, cmd: *const syntax.Command, input: ?*interp.In, pipe: *Pipe) Error!?*Proc {
     assert(pipe.out.pipe);
-    assert(cmd.kind != .simple);
+    assert(cmd.redirects.len <= std.math.maxInt(u32));
     const k = sh.kernel.?;
     assert(k.procs.items.len <= max_procs);
     if (k.procs.items.len >= max_procs) return null;
@@ -704,6 +706,7 @@ fn readable(k: *Kernel, self: *Proc, pipe: *Pipe) bool {
     const rest = pipe.in.data[@min(pipe.in.pos, pipe.in.data.len)..];
     if (self.forced) return true;
     if (self.line and std.mem.indexOfScalar(u8, rest, '\n') != null) return true;
+    if (self.some and rest.len > 0) return true;
     for (k.procs.items) |p| {
         if (p == self or p.state == .done) continue;
         if (p.sh.writesTo(&pipe.out)) return false;
@@ -746,7 +749,10 @@ pub fn readBlocks(sh: *Shell, cmd: *const syntax.Command, argv: ?[]const Bytes) 
     if (stage and !stageReads(sh, name)) return false;
     if (!stage and !readers.has(name)) return false;
     if (namesFile(sh, name, argv)) return false;
+    // `cat` without options reads a pipeline's pipe as it fills (`readWaits`).
+    if (stage and eql(name, "cat") and plainArgs(argv orelse &first)) return false;
     self.line = eql(name, "read") and (!stage or lineRead(argv orelse &first));
+    self.some = false;
     if (readable(k, self, pipe)) {
         self.forced = false;
         pipe.seen = pipe.opens;
@@ -754,6 +760,50 @@ pub fn readBlocks(sh: *Shell, cmd: *const syntax.Command, argv: ?[]const Bytes) 
     }
     self.state = .{ .read = pipe };
     return true;
+}
+
+/// Whether every operand of `argv` is a path, so `cat` shows no line numbers or ends.
+fn plainArgs(argv: []const Bytes) bool {
+    assert(argv.len > 0);
+    for (argv[1..]) |arg| if (arg.len > 1 and arg[0] == '-') return false;
+    return true;
+}
+
+/// Parks `sh` within a command while its standard input is a pipeline's pipe that holds no
+/// unread byte and a process still writes, as a read of an empty pipe blocks. Returns
+/// whether it parked. A command that did not park takes what the pipe holds, which is
+/// nothing only once its writers ended.
+pub fn readWaits(sh: *Shell) bool {
+    const k = sh.kernel orelse return false;
+    const self = sh.proc.?;
+    assert(self.state == .run);
+    const in = sh.input() orelse return false;
+    if (!in.shared or !pipeOf(in).out.pipe) return false;
+    self.line = false;
+    self.some = true;
+    if (readable(k, self, pipeOf(in))) {
+        self.forced = false;
+        return false;
+    }
+    self.state = .{ .read = pipeOf(in) };
+    return true;
+}
+
+/// Points the read end `in` of a pipe at the bytes its writers hold, which a write since
+/// the last wait may have moved.
+pub fn view(in: *interp.In) void {
+    assert(in.shared);
+    const pipe = pipeOf(in);
+    in.data = pipe.out.data.items;
+    assert(in.pos <= in.data.len or !pipe.out.pipe);
+}
+
+/// Whether descriptor `fd` of `sh` writes a pipeline's pipe, whose reader bounds what it
+/// holds.
+pub fn writesStage(sh: *Shell, fd: u32) bool {
+    const open = sh.env.fds[fd] orelse return false;
+    if (open != .out) return false;
+    return stagePipe(open.out) != null;
 }
 
 /// Whether `name` waits for the writers of a pipeline pipe on its standard input to end: a
@@ -809,6 +859,7 @@ fn argBlocks(sh: *Shell, argv: ?[]const Bytes) bool {
         if (open != .in or !open.in.shared) continue;
         const pipe = pipeOf(open.in);
         self.line = false;
+        self.some = false;
         if (readable(k, self, pipe)) continue;
         self.state = .{ .read = pipe };
         return true;
