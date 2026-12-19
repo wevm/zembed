@@ -808,16 +808,20 @@ impl WireCall<'_> {
     fn call(raw: &serde_json::value::RawValue) -> Result<Call, Error> {
         let wire: WireCall<'_> =
             serde_json::from_str(raw.get()).map_err(|_| Error::InvalidReport)?;
-        match (wire.kind, wire.name, wire.delay_ms) {
+        wire.into_call()
+    }
+
+    fn into_call(self) -> Result<Call, Error> {
+        match (self.kind, self.name, self.delay_ms) {
             ("tool", Some(tool), None) => Ok(Call::Tool {
-                id: wire.id,
+                id: self.id,
                 tool,
-                input: wire.input,
-                omitted: wire.omitted,
-                operation_id: wire.operation_id,
+                input: self.input,
+                omitted: self.omitted,
+                operation_id: self.operation_id,
             }),
             ("timer", None, Some(delay_ms)) => Ok(Call::Timer {
-                id: wire.id,
+                id: self.id,
                 delay_ms,
             }),
             _ => Err(Error::InvalidReport),
@@ -828,19 +832,29 @@ impl WireCall<'_> {
 impl State {
     // Only the core decides which calls survive a step, including timer clears and restores.
     fn parse(bytes: &[u8], mut pending: Pending) -> Result<Self, Error> {
-        if let Some((status, removed)) = settled_only(bytes) {
-            pending.ordered.take();
-            for index in removed {
-                pending
-                    .slots
-                    .get_mut(index)
-                    .and_then(Option::take)
-                    .ok_or(Error::InvalidReport)?;
-                pending.count -= 1;
+        if let Some(fresh) = fresh_calls(bytes) {
+            if let Some(removed) = fresh.removed {
+                pending.ordered.take();
+                for index in removed {
+                    pending
+                        .slots
+                        .get_mut(index)
+                        .and_then(Option::take)
+                        .ok_or(Error::InvalidReport)?;
+                    pending.count -= 1;
+                }
+            } else {
+                pending = Pending::default();
+            }
+            let mut events = Vec::with_capacity(fresh.calls.len());
+            for call in fresh.calls {
+                events.push(Event::Call(call.clone()));
+                pending.slots.push(Some(call));
+                pending.count += 1;
             }
             return Ok(Self {
-                status,
-                events: Vec::new(),
+                status: fresh.status,
+                events,
                 pending,
                 error: None,
                 value: None,
@@ -908,27 +922,69 @@ impl State {
     }
 }
 
-/// The status and removed slots of a report that only settles calls, written exactly as the
-/// core writes one, or `None` for any other report, which takes the full parse.
-fn settled_only(bytes: &[u8]) -> Option<(Status, Vec<usize>)> {
+/// A report whose events are exactly its new pending calls, as a stop that only settles or
+/// issues calls writes it.
+struct Fresh {
+    status: Status,
+    /// The retired slots, or `None` when the new calls replace every slot.
+    removed: Option<Vec<usize>>,
+    calls: Vec<Call>,
+}
+
+/// Reads a report written exactly as the core writes one when its event list repeats its new
+/// pending list byte for byte, decoding each call once. `None` sends any other report to the
+/// full parse.
+fn fresh_calls(bytes: &[u8]) -> Option<Fresh> {
+    const EVENTS: &[u8] = br#"],"events":["#;
     let rest = bytes.strip_prefix(br#"{"status":""#)?;
-    let (status, rest) = if let Some(rest) = rest.strip_prefix(br#"waiting","removed":["#) {
+    let (status, rest) = if let Some(rest) = rest.strip_prefix(br#"waiting","#) {
         (Status::Waiting, rest)
     } else {
-        (Status::Paused, rest.strip_prefix(br#"paused","removed":["#)?)
+        (Status::Paused, rest.strip_prefix(br#"paused","#)?)
     };
-    let list = rest.strip_suffix(br#"],"pending":[],"events":[]}"#)?;
-    let mut removed = Vec::new();
-    if list.is_empty() {
-        return Some((status, removed));
-    }
-    for item in list.split(|&b| b == b',') {
-        if item.is_empty() || item.len() > 9 || !item.iter().all(u8::is_ascii_digit) {
-            return None;
+    let (removed, rest) = match rest.strip_prefix(br#""removed":["#) {
+        Some(rest) => {
+            let end = rest.iter().position(|&b| b == b']')?;
+            let list = rest.get(..end)?;
+            let mut removed = Vec::new();
+            if !list.is_empty() {
+                for item in list.split(|&b| b == b',') {
+                    if item.is_empty() || item.len() > 9 || !item.iter().all(u8::is_ascii_digit) {
+                        return None;
+                    }
+                    removed.push(item.iter().fold(0, |n, &d| n * 10 + usize::from(d - b'0')));
+                }
+            }
+            (Some(removed), rest.get(end..)?.strip_prefix(b"],")?)
         }
-        removed.push(item.iter().fold(0, |n, &d| n * 10 + usize::from(d - b'0')));
+        None => (None, rest),
+    };
+    // The rest reads `"pending":[P],"events":[P]}` with the same `P` twice.
+    let body = rest.strip_prefix(br#""pending":["#)?.strip_suffix(b"]}")?;
+    let size = body.len().checked_sub(EVENTS.len())? / 2;
+    if size * 2 + EVENTS.len() != body.len() || body.get(size..size + EVENTS.len())? != EVENTS {
+        return None;
     }
-    Some((status, removed))
+    let (calls, events) = (body.get(..size)?, body.get(size + EVENTS.len()..)?);
+    if calls != events {
+        return None;
+    }
+    let mut decoded = Vec::new();
+    if !calls.is_empty() {
+        // The list with its brackets sits just before the event list in the report.
+        let start = bytes.len() - 2 - events.len() - EVENTS.len() - calls.len() - 1;
+        let list = bytes.get(start..start + calls.len() + 2)?;
+        let wires: Vec<WireCall<'_>> = serde_json::from_slice(list).ok()?;
+        decoded.reserve(wires.len());
+        for wire in wires {
+            decoded.push(wire.into_call().ok()?);
+        }
+    }
+    Some(Fresh {
+        status,
+        removed,
+        calls: decoded,
+    })
 }
 
 /// Sets one field of a JSON object. Other values stay unchanged.
