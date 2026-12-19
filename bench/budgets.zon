@@ -11,10 +11,12 @@
     // Return values, console and Codex's output helpers took it from 863,759 to 866,976 bytes.
     // Thaw's checks of realm fields, saved realm records, queued jobs and natives took it from
     // 867,878 to 869,777 bytes, and the typed cell from 887,549 to 889,448.
-    .wasm_bytes = 870_000,
+    // Heap write marks, on-demand heap growth and the LZMA decoder took it to 871,031 bytes.
+    .wasm_bytes = 872_000,
     // Only the typed cell builds runtime images (`zcc_image_build`). Freezing a runtime
     // image's code and strings (`gc.partitionImage`) took it from 889,477 to 890,328 bytes.
-    .typed_wasm_bytes = 891_000,
+    // Heap write marks, heap growth and the LZMA decoder took the typed cell to 891,541 bytes.
+    .typed_wasm_bytes = 892_000,
     // The esnext core module with Intl and Temporal, which the TypeScript SDK loads only on
     // request. Its realm holds 50 MiB of heap, with the English date patterns already parsed.
     // The whole sandbox core around the realm took it from 7,051,486 to 7,441,889 bytes. The
@@ -45,7 +47,8 @@
     // script runs took it from 1,406,517 to 1,407,043 bytes. The job delta ABI and ordered
     // slots took it to 1,408,783. The code section grew by 1,635 bytes, 519 for reports
     // and 252 for lookup.
-    .core_wasm_bytes = 1_409_000,
+    // Heap write marks, heap growth and the LZMA decoder took it from 1,408,761 to 1,412,717 bytes.
+    .core_wasm_bytes = 1_413_000,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -66,7 +69,8 @@
     // functions: the stage cleanup reachable from `Process.release` alone flips it. `seq`,
     // `yes` and `cat` that park mid-stream took it from 3,008,777 to 3,010,970 bytes. `wc`,
     // `head` and `grep` that stream a pipe took it to 3,015,182 bytes.
-    .core_sh_wasm_bytes = 3_016_000,
+    // Heap write marks and heap growth took it from 3,015,222 to 3,016,896 bytes.
+    .core_sh_wasm_bytes = 3_017_000,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
