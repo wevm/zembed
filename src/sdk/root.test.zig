@@ -656,6 +656,42 @@ test "sh: every command, subshell and nested run sees the view's variables and d
     try expect(std.mem.find(u8, wait.pending[0].input, "\"TOKEN\":\"t0\"") != null);
 }
 
+test "sh: every redirection checks the view's write grant when it opens" {
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.fs(.{}), sdk.sh() },
+        .files = &.{
+            .{ .path = "/work/app/out", .data = "" },
+            .{ .path = "/work/etc/hosts", .data = "kept\n" },
+        },
+    });
+    defer box.deinit();
+    const view = try box.scope(.{ .permissions = .{
+        .read = &.{ "/work/app", "/work/etc" },
+        .write = &.{"/work/app"},
+    }, .cwd = "/work/app" });
+    // A link inside the write grant names a file outside it, so each open through the
+    // link, a descriptor, a duplicate or a substitution fails, and the file keeps its bytes.
+    const denied = "sh: line {d}: {s}: Permission denied\n";
+    var want: [512]u8 = undefined;
+    const stderr = try std.fmt.bufPrint(&want, denied ++ denied ++ denied ++ denied ++ denied ++
+        "sh: line 8: 3: Bad file descriptor\n" ++ "tee: /work/etc/hosts: Permission denied\n", .{
+        2, "link", 3, "link", 4, "/work/etc/hosts", 7, "/work/etc/hosts", 8, "/work/etc/hosts",
+    });
+    try expectScript(view.sh,
+        \\ln -s /work/etc/hosts link
+        \\echo pwn > link
+        \\echo pwn >> link
+        \\cat > /work/etc/hosts <<EOF
+        \\pwn
+        \\EOF
+        \\cat <<< pwn > /work/etc/hosts
+        \\echo pwn > >(cat 2>/dev/null >/work/etc/hosts); exec 3>/work/etc/hosts; echo pwn >&3
+        \\exec 4>out 5>&4; echo kept >&5; echo pwn | tee /work/etc/hosts >/dev/null; cat out
+    , 0, "kept\n", stderr);
+    var buf: [8]u8 = undefined;
+    try expectEqualStrings("kept\n", try box.fs.readFile(.{ .path = "/work/etc/hosts", .buffer = &buf }));
+}
+
 fn expectPython(view: Sandbox.Python, source: []const u8, code: u8, stdout: []const u8, stderr: []const u8) !void {
     var result = try view.exec(source, .{});
     defer result.deinit();
