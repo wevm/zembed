@@ -736,8 +736,8 @@ fn runVariant(io: std.Io, a: std.mem.Allocator, path: []const u8, rel: []const u
         var message: [256]u8 = undefined;
         const len: u32 = @intCast(text.len);
         const cell_text = try vm.heap.rawCell(.bytes, len);
-        vm.heap.header(cell_text).len = len;
-        @memcpy(vm.heap.raw(u8, cell_text)[0..len], text);
+        vm.heap.headerMut(cell_text).len = len;
+        @memcpy(vm.heap.rawMut(u8, cell_text)[0..len], text);
         _ = js.compiler.compileModule(a, &vm.heap, text, cell_text, path, &diag, &entries, &message) catch |err| switch (err) {
             error.Syntax => return judge(a, vm, meta, module, .{ .syntax = diag }),
             else => return err,

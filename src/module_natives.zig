@@ -58,7 +58,7 @@ comptime {
 fn lockNamespace(vm: *Vm, _: Value, args: []const Value) Error!Value {
     assert(args.len == 1);
     assert(vm_mod.isProxy(vm, args[0]));
-    vm.obj(args[0]).lock |= heap_mod.lock_closed;
+    vm.objMut(args[0]).lock |= heap_mod.lock_closed;
     return args[0];
 }
 
@@ -66,7 +66,7 @@ fn lockNamespace(vm: *Vm, _: Value, args: []const Value) Error!Value {
 fn newBox(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
     const b = try vm.newObject(0, .box);
-    vm.obj(b).value = if (args.len == 0) .hole else args[0];
+    vm.objMut(b).value = if (args.len == 0) .hole else args[0];
     return b;
 }
 
@@ -95,7 +95,7 @@ fn boxSet(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
     const b = arg(args, 0);
     assert(isBox(vm, b));
-    vm.obj(b).value = arg(args, 1);
+    vm.objMut(b).value = arg(args, 1);
     return .undefined;
 }
 
@@ -116,7 +116,7 @@ fn closure(vm: *Vm, this: Value, args: []const Value) Error!Value {
     // A module's declaration slots can skip indices, so boxes can live outside the buffer.
     const env = arg(args, 1);
     const descs = vm.heap.raw(u32, vm.heap.code(code_at).caps);
-    const out = vm.heap.raw(Value, caps)[0..n];
+    const out = vm.heap.rawMut(Value, caps)[0..n];
     for (out, 0..) |*cap, i| {
         // The top function captures nothing, so each function capture names a declaration.
         const d: u32 = if (k < 0) @intCast(i) else descs[i];
@@ -127,7 +127,7 @@ fn closure(vm: *Vm, this: Value, args: []const Value) Error!Value {
         const box = try vm_mod.readElement(vm, env, at);
         if (isBox(vm, box)) cap.* = box;
     }
-    const o = vm.obj(f);
+    const o = vm.objMut(f);
     o.a = code_at;
     o.b = caps;
     o.c = n;
@@ -171,8 +171,8 @@ fn fetch(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const src = loader.load(loader.ctx, key) orelse return loadError(vm, key);
     const n: u32 = @intCast(src.len);
     const cell = try vm.heap.rawCell(.bytes, n);
-    vm.heap.header(cell).len = n;
-    @memcpy(vm.heap.raw(u8, cell)[0..n], src);
+    vm.heap.headerMut(cell).len = n;
+    @memcpy(vm.heap.rawMut(u8, cell)[0..n], src);
     var meta: std.ArrayList(u8) = .empty;
     defer meta.deinit(gpa);
     var message: [256]u8 = undefined;
@@ -194,8 +194,8 @@ fn fetch(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const template = try ops.makeClosure(vm, Value.object(code));
     const meta_text = try vm.heap.utf8(meta.items);
     const out = try vm.newArray(2);
-    vm.elements(out)[0] = template;
-    vm.elements(out)[1] = Value.string(meta_text);
+    vm.elementsMut(out)[0] = template;
+    vm.elementsMut(out)[1] = Value.string(meta_text);
     return out;
 }
 
@@ -210,7 +210,7 @@ fn sourceOf(vm: *Vm, this: Value, args: []const Value) Error!Value {
         const typed = @import("typed.zig");
         const buffer = try typed.newBuffer(vm, src.len, null);
         @memcpy(typed.bufferBytes(vm, buffer), src);
-        vm.obj(buffer).d |= typed.buffer_immutable;
+        vm.objMut(buffer).d |= typed.buffer_immutable;
         return typed.viewOn(vm, .uint8, buffer, 0, src.len);
     }
     return Value.string(try vm.heap.utf8(src));
