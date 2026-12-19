@@ -3257,13 +3257,17 @@ pub const Cell = struct {
         // Every live input is JSON, including a timer's decimal delay.
         call.input = "";
         cell.removed.appendAssumeCapacity(index);
-        if (cell.removed.items.len >= cell.callCount()) cell.compactCalls();
+        assert(cell.removed.items.len <= cell.calls.items.len);
     }
 
     // Workers borrow these strings until settlement, even across intervening reports.
     fn remember(cell: *Cell, call: Call) error{ InvalidJson, OutOfMemory }!void {
         const gpa = cell.runtime.allocator;
         if (call.input.len == 0 or cell.find(call.id) != null) return error.InvalidJson;
+        // Retired slots wait for the next new call, so a drain keeps every report a delta.
+        // Compacting here keeps the slots within twice the live calls, plus one.
+        if (cell.removed.items.len != 0 and cell.removed.items.len >= cell.callCount()) cell.compactCalls();
+        assert(cell.removed.items.len <= cell.calls.items.len);
         const slots = cell.calls.items.len + 1;
         try cell.calls.ensureTotalCapacity(gpa, 2 * slots);
         try cell.removed.ensureTotalCapacity(gpa, slots);
@@ -3335,7 +3339,7 @@ pub const Cell = struct {
             }
         }
         // A host that owns time, or a restored cell's host, decides how long an idle cell waits.
-        if (cell.calls.items.len == 0 and cell.timers == .auto and !cell.restored) {
+        if (cell.callCount() == 0 and cell.timers == .auto and !cell.restored) {
             cell.current.status = .failed;
             cell.current.@"error" = .{ .message = "The cell waits without a pending call." };
         }
