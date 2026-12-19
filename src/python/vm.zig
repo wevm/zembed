@@ -516,6 +516,8 @@ pub const Options = struct {
     stdin: []const u8 = "",
     /// The directory a relative path starts from.
     cwd: []const u8 = "/",
+    /// The `NAME=VALUE` strings `os.environ` holds.
+    env: []const []const u8 = &.{},
 };
 
 pub const Stop = union(enum) { paused, done: Result };

@@ -37,6 +37,8 @@ pub const Invocation = struct {
     memory: u64,
     stdin: []const u8 = "",
     argv: []const []const u8 = &.{},
+    /// The `NAME=VALUE` strings `os.environ` holds.
+    env: []const []const u8 = &.{},
     tools: if (available) @FieldType(python.Options, "tools") else void = if (available) null else {},
     /// The modification time each write stamps, in nanoseconds since the Unix epoch.
     time: i64 = 0,
@@ -118,6 +120,8 @@ pub const Running = struct {
         for (self.argv[1 .. 1 + extra], invocation.argv) |*copy, arg| {
             copy.* = try arena.dupe(u8, arg);
         }
+        const env = try arena.alloc([]const u8, invocation.env.len);
+        for (env, invocation.env) |*copy, entry| copy.* = try arena.dupe(u8, entry);
         self.machine.init(.{
             .memory = memory,
             .marks = marks,
@@ -128,6 +132,7 @@ pub const Running = struct {
             .stdin = try arena.dupe(u8, invocation.stdin),
             .cwd = invocation.access.cwd,
             .argv = self.argv[0 .. 1 + extra],
+            .env = env,
             .host = invocation.host,
         }) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,

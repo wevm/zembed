@@ -79,6 +79,7 @@ pub const Machine = struct {
             .stdin = options.stdin,
             .cwd = options.cwd,
             .argv = options.argv,
+            .env = options.env,
         };
         assert(m.vm.heap.top == @import("heap.zig").Heap.first);
     }

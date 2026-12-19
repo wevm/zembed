@@ -24,9 +24,13 @@ pub const Execution = struct {
     }
 };
 
+/// One exported variable, as the real shell takes it.
+pub const Entry = struct { name: Bytes, value: Bytes };
+
 /// The fields of the real shell's invocation that the SDK sets.
 pub const Invocation = struct {
     argv: []const Bytes,
+    env: []const Entry = &.{},
     tree: ?*volume.Volume = null,
     access: volume.Access = .{},
     fuel: u64,

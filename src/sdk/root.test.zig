@@ -625,6 +625,37 @@ test "sh: reports failed commands as bash does" {
     try expect(std.mem.find(u8, text, "  js: {") == null);
 }
 
+test "sh: every command, subshell and nested run sees the view's variables and directory" {
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() },
+        .files = &.{.{ .path = "/work/app/src/main.c", .data = "int main;\n" }},
+        .cwd = "/work/app",
+        .env = &.{ .{ .name = "STAGE", .value = "prod" }, .{ .name = "TOKEN", .value = "t0" } },
+    });
+    defer box.deinit();
+    // A subshell, a nested shell and `env` inherit both exported variables, and a `cd`
+    // reaches the subshell and the nested shell after it.
+    try expectScript(box.sh,
+        \\echo "$STAGE $TOKEN"; (echo "sub $STAGE"); sh -c 'echo "nested $TOKEN"'
+        \\env | grep -c -e STAGE= -e TOKEN=; cd src; (pwd); sh -c pwd
+    , 0, "prod t0\nsub prod\nnested t0\n2\n/work/app/src\n/work/app/src\n", "");
+    try expectPython(box.py, "import os\nprint(os.environ['STAGE'], os.getcwd())", 0, "prod /work/app\n", "");
+    // A scope that keeps one variable exports only that one to scripts, Python and nested runs.
+    const narrow = try box.scope(.{ .permissions = .{ .env = &.{"STAGE"} } });
+    try expectScript(narrow.sh, "echo \"$STAGE:${TOKEN-unset}\"", 0, "prod:unset\n", "");
+    try expectPython(narrow.py, "import os\nprint(os.environ.get('TOKEN'))", 0, "None\n", "");
+    try host.expectRun(narrow.js,
+        \\const r = await tools.sh.exec('echo "$STAGE:${TOKEN-unset}"')
+        \\text(r.stdout)
+    , "prod:unset\n");
+    // A command the host answers receives the exported variables with its request.
+    var cell = try box.sh.spawn("deploy", .{});
+    defer cell.deinit();
+    const wait = (try cell.next()).?;
+    try expect(std.mem.find(u8, wait.pending[0].input, "\"STAGE\":\"prod\"") != null);
+    try expect(std.mem.find(u8, wait.pending[0].input, "\"TOKEN\":\"t0\"") != null);
+}
+
 fn expectPython(view: Sandbox.Python, source: []const u8, code: u8, stdout: []const u8, stderr: []const u8) !void {
     var result = try view.exec(source, .{});
     defer result.deinit();
@@ -2788,7 +2819,7 @@ test "checkpoint: refuse another release's format, spec version and fingerprint 
     const saved = try order.checkpoint();
     defer gpa.free(saved);
     try expectEqualStrings("ZCP5", saved[0..4]);
-    try expectEqual(1, sdk.spec_version);
+    try expectEqual(2, sdk.spec_version);
     try expectEqual(sdk.spec_version, std.mem.readInt(u32, saved[4..8], .little));
     try expectEqual(sdk.fingerprint, std.mem.readInt(u64, saved[8..16], .little));
     try expect(sdk.fingerprint != 0);
@@ -2801,7 +2832,7 @@ test "checkpoint: refuse another release's format, spec version and fingerprint 
     try expectError(error.IncompatibleFormat, box.js.restoreCheckpoint(copy, &.{}));
     copy[3] = '5';
     // A damaged spec word fails the checksum. A resealed one names the spec version.
-    for ([_]u32{ 0, 2 }) |version| {
+    for ([_]u32{ sdk.spec_version - 1, sdk.spec_version + 1 }) |version| {
         std.mem.writeInt(u32, copy[4..8], version, .little);
         try expectError(error.InvalidSnapshot, box.js.restoreCheckpoint(copy, &.{}));
         reseal(copy);

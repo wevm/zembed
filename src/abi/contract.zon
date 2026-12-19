@@ -188,7 +188,7 @@
     .bounds = .{
         // The sandbox spec version every checkpoint records. It changes only with behavior a
         // guest or host observes (specs/core/010-versioning).
-        .{ .name = "spec_version", .value = 1 },
+        .{ .name = "spec_version", .value = 2 },
         .{ .name = "memory_bytes", .value = 67108864 },
         .{ .name = "min_memory_bytes", .value = 2097152 },
         .{ .name = "max_checks", .value = 1000000 },

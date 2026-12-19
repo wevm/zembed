@@ -151,7 +151,7 @@ public enum LiveAction: Int32, Sendable {
 
 /// Defaults and bounds.
 public enum Bounds {
-  public static let specVersion: UInt64 = 1
+  public static let specVersion: UInt64 = 2
   public static let memoryBytes: UInt64 = 67_108_864
   public static let minMemoryBytes: UInt64 = 2_097_152
   public static let maxChecks: UInt64 = 1_000_000

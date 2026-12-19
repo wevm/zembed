@@ -90,6 +90,10 @@ pub const Pass = struct {
     access: volume.Access,
     fuel: u64,
     memory: u32,
+    /// The view's variables, which the shell exports.
+    env: []const shell.Entry = &.{},
+    /// The same variables as `NAME=VALUE` strings, which Python reads from `os.environ`.
+    environ: []const []const u8 = &.{},
     py: bool,
     unread: []const Journal.Effect,
     context: *anyopaque,
@@ -128,6 +132,7 @@ pub const Pass = struct {
                 var result = try shell.process(p.gpa, .{
                     .argv = argv[0 .. input.argv.len + 2],
                     .stdin = input.stdin,
+                    .env = p.env,
                     .tree = p.tree,
                     .access = p.access,
                     .fuel = p.fuel,
@@ -244,6 +249,7 @@ pub const Pass = struct {
             .source = input.source,
             .stdin = input.stdin,
             .argv = input.argv,
+            .env = p.environ,
             .tree = p.tree,
             .access = access,
             .fuel = p.fuel,

@@ -1720,6 +1720,8 @@ const Script = struct {
             .access = policy.access,
             .fuel = limits.fuel,
             .memory = limits.memory_bytes,
+            .env = try policy.exported(scratch.allocator()),
+            .environ = try policy.environ(scratch.allocator()),
             .py = Sandbox.contains(policy.grants.languages, "py"),
             .unread = s.observations.history(),
             .context = &frame,
@@ -4903,6 +4905,34 @@ pub const Sandbox = struct {
             return result;
         }
 
+        /// The owner's variables that this view's `env` grant names, in creation order, as
+        /// shell runs export them. The entries borrow the owner's copies, and `arena` owns
+        /// the slice.
+        fn exported(self: Policy, arena: Allocator) Allocator.Error![]shell.Entry {
+            const all = self.shared.env;
+            const kept = try arena.alloc(shell.Entry, all.len);
+            var n: usize = 0;
+            for (all) |variable| if (contains(self.grants.env, variable.name)) {
+                kept[n] = .{ .name = variable.name, .value = variable.value };
+                n += 1;
+            };
+            assert(n <= self.grants.env.len);
+            assert(n <= all.len);
+            return kept[0..n];
+        }
+
+        /// The variables of `exported` as the `NAME=VALUE` strings of a Python run's
+        /// `os.environ`, each owned by `arena`.
+        fn environ(self: Policy, arena: Allocator) Allocator.Error![]const []const u8 {
+            const entries = try self.exported(arena);
+            const strings = try arena.alloc([]const u8, entries.len);
+            for (entries, strings) |entry, *string| {
+                string.* = try arena.print("{s}={s}", .{ entry.name, entry.value });
+            }
+            assert(strings.len == entries.len);
+            return strings;
+        }
+
         fn closedLocked(self: *const Policy) bool {
             if (self.shared.closed.isSet()) return true;
             var next = self.branch;
@@ -5091,8 +5121,11 @@ pub const Sandbox = struct {
             if (!contains(p.grants.languages, "sh")) return error.Denied;
             const files = p.files and owner.tree != null;
             const limits = p.grants.limits;
+            var scratch = Arena.init(owner.allocator);
+            defer scratch.deinit();
             const running = try shell.Running.create(owner.allocator, .{
                 .argv = &.{ "-c", source },
+                .env = try p.exported(scratch.allocator()),
                 .tree = if (files) &owner.tree.? else null,
                 .access = p.access,
                 .fuel = limits.fuel,
@@ -5122,8 +5155,11 @@ pub const Sandbox = struct {
             var job: Sandbox.Job = .{ .shared = owner, .policy = p };
             const spawned = !options.exec;
             const py = sdk_python.available and contains(p.grants.languages, "py");
+            var scratch = Arena.init(owner.allocator);
+            defer scratch.deinit();
             const inspection = try shell.inspect(owner.allocator, .{
                 .argv = &.{ "-c", "" },
+                .env = try p.exported(scratch.allocator()),
                 .tree = if (files) &owner.tree.? else null,
                 .access = p.access,
                 .fuel = limits.fuel,
@@ -5330,8 +5366,11 @@ pub const Sandbox = struct {
             if (!contains(p.grants.languages, "py")) return error.Denied;
             const limits = p.grants.limits;
             const files = p.files and owner.tree != null;
+            var scratch = Arena.init(owner.allocator);
+            defer scratch.deinit();
             const running = if (comptime !sdk_python.available) unreachable else try sdk_python.Running.create(owner.allocator, .{
                 .source = source,
+                .env = try p.environ(scratch.allocator()),
                 .tree = if (files) &owner.tree.? else null,
                 .access = p.access,
                 .fuel = limits.fuel,

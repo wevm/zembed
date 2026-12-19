@@ -2360,7 +2360,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
  * // Label a stored checkpoint with the version that wrote it.
  * import { Sandbox } from 'zembed'
  *
- * console.log(Sandbox.specVersion) // 1
+ * console.log(Sandbox.specVersion) // 2
  * ```
  */
 export const specVersion: number = Abi.bounds.specVersion
