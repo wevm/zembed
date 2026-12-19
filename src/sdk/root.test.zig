@@ -1588,6 +1588,16 @@ test "py: tokenize lexes f-strings and a warning prints its source line" {
     ++ "\n");
 }
 
+test "py: a source that starts with a byte order mark compiles" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The lexer starts past the mark, in exec and in eval mode. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\exec(compile(b'\xef\xbb\xbfqty = 6\n', 'order.py', 'exec'))
+        \\print(eval(compile(b'\xef\xbb\xbfqty * 7', 'order.py', 'eval')))
+    , 0, "42\n", "");
+}
+
 test "py: close ends a run between slices" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();

@@ -59,7 +59,9 @@ pub const Parser = struct {
 
     /// Reads the first token. A failure keeps the lexer's message for `message`.
     pub fn begin(p: *Parser) Error!void {
-        assert(p.lex.pos == 0);
+        // The lexer starts past a UTF-8 byte order mark.
+        const bom = std.mem.startsWith(u8, p.lex.src, "\xEF\xBB\xBF");
+        assert(p.lex.pos == @as(u32, if (bom) 3 else 0));
         p.tok = try p.lex.next();
         assert(p.tok.line >= 1);
     }
