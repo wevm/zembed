@@ -44,6 +44,33 @@ require.resolve = (id) => bare(id);
 require.cache = Object.create(null);
 
 const namespaces = new Map();
+// Sort and freeze plain export tables in the image. A require() caller can change the
+// exports before the first import, so check the current enumerable keys and values first.
+const templates = new Map();
+for (const value of Object.values(modules)) {
+  if (value === timers || value === fs || value === fs.promises || value === EventEmitter || value === process || templates.has(value)) continue;
+  const keys = Object.keys(value);
+  if (keys.some(key => !Object.hasOwn(Object.getOwnPropertyDescriptor(value, key), "value"))) continue;
+  templates.set(value, { keys, namespace: makeNamespace(value, value) });
+}
+function makeNamespace(named, value) {
+  const namespace = Object.create(null);
+  for (const key of [...Object.keys(named), "default"].sort()) {
+    namespace[key] = key === "default" ? value : named[key];
+  }
+  Object.defineProperty(namespace, Symbol.toStringTag, {value: "Module"});
+  return Object.freeze(namespace);
+}
+function sameExports(template, named) {
+  if (!template) return false;
+  const keys = Object.keys(named);
+  if (keys.length !== template.keys.length) return false;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (key !== template.keys[i] || !Object.is(named[key], template.namespace[key])) return false;
+  }
+  return true;
+}
 globalThis.__zembedImport = async id => builtinNamespace(id);
 globalThis.__zembedImport.link = builtinNamespace;
 function builtinNamespace(id) {
@@ -57,12 +84,8 @@ function builtinNamespace(id) {
     if (value === process) {
       for (const key of ["binding", "memoryUsage", "features", "config", "kill", "cpuUsage", "exitCode", "title", "abort"]) delete named[key];
     }
-    const namespace = Object.create(null);
-    for (const key of [...Object.keys(named), "default"].sort()) {
-      namespace[key] = key === "default" ? value : named[key];
-    }
-    Object.defineProperty(namespace, Symbol.toStringTag, {value: "Module"});
-    namespaces.set(value, Object.freeze(namespace));
+    const template = templates.get(value);
+    namespaces.set(value, sameExports(template, named) ? template.namespace : makeNamespace(named, value));
   }
   return namespaces.get(value);
 }

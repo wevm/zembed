@@ -15,7 +15,6 @@ pub use listeners::{EventKind, Subscription};
 pub use native::WasmHost;
 pub use run::{ActionError, EventHandler, ExecOptions, Run, RunError};
 pub use sandbox::Sandbox;
-use serde::Deserialize;
 pub use serde_json::{Value, json};
 pub use session::{Session, SessionOptions, Sessions, Turn, TurnLimits, TurnOptions};
 use std::{
@@ -769,28 +768,101 @@ pub(crate) fn event(item: &Value) -> Option<Event> {
     })
 }
 
+/// One step's report as the core writes it. Events and values stay raw until they are read.
+#[derive(serde::Deserialize)]
+struct Report<'a> {
+    #[serde(borrow)]
+    status: &'a str,
+    #[serde(default)]
+    removed: Option<Vec<usize>>,
+    #[serde(borrow)]
+    pending: Vec<&'a serde_json::value::RawValue>,
+    #[serde(borrow)]
+    events: Vec<&'a serde_json::value::RawValue>,
+    #[serde(default, borrow)]
+    value: Option<&'a serde_json::value::RawValue>,
+    #[serde(default, borrow)]
+    error: Option<&'a serde_json::value::RawValue>,
+    #[serde(default, borrow)]
+    limit: Option<&'a serde_json::value::RawValue>,
+}
+
+/// A call in the core's form, decoded without buffering the object to find its tag.
+#[derive(serde::Deserialize)]
+struct WireCall<'a> {
+    #[serde(rename = "type", borrow)]
+    kind: &'a str,
+    id: u32,
+    name: Option<String>,
+    #[serde(default)]
+    input: Value,
+    #[serde(rename = "delayMs")]
+    delay_ms: Option<u32>,
+    #[serde(default)]
+    omitted: bool,
+    #[serde(rename = "operationId", default)]
+    operation_id: String,
+}
+
+impl WireCall<'_> {
+    fn call(raw: &serde_json::value::RawValue) -> Result<Call, Error> {
+        let wire: WireCall<'_> =
+            serde_json::from_str(raw.get()).map_err(|_| Error::InvalidReport)?;
+        match (wire.kind, wire.name, wire.delay_ms) {
+            ("tool", Some(tool), None) => Ok(Call::Tool {
+                id: wire.id,
+                tool,
+                input: wire.input,
+                omitted: wire.omitted,
+                operation_id: wire.operation_id,
+            }),
+            ("timer", None, Some(delay_ms)) => Ok(Call::Timer {
+                id: wire.id,
+                delay_ms,
+            }),
+            _ => Err(Error::InvalidReport),
+        }
+    }
+}
+
 impl State {
     // Only the core decides which calls survive a step, including timer clears and restores.
-    fn parse(json: &Value, mut pending: Pending) -> Result<Self, Error> {
-        let status = match json.get("status").and_then(Value::as_str) {
-            Some("waiting") => Status::Waiting,
-            Some("paused") => Status::Paused,
-            Some("ok") => Status::Ok,
-            _ if json.get("limit").is_some() => Status::Limited(run::limit(json.get("limit"))),
+    fn parse(bytes: &[u8], mut pending: Pending) -> Result<Self, Error> {
+        if let Some((status, removed)) = settled_only(bytes) {
+            pending.ordered.take();
+            for index in removed {
+                pending
+                    .slots
+                    .get_mut(index)
+                    .and_then(Option::take)
+                    .ok_or(Error::InvalidReport)?;
+                pending.count -= 1;
+            }
+            return Ok(Self {
+                status,
+                events: Vec::new(),
+                pending,
+                error: None,
+                value: None,
+            });
+        }
+        let report: Report<'_> = serde_json::from_slice(bytes).map_err(|_| Error::InvalidReport)?;
+        let decode = |raw: Option<&serde_json::value::RawValue>| {
+            raw.map(|raw| serde_json::from_str::<Value>(raw.get()))
+                .transpose()
+                .map_err(|_| Error::InvalidReport)
+        };
+        let limit = decode(report.limit)?;
+        let status = match report.status {
+            "waiting" => Status::Waiting,
+            "paused" => Status::Paused,
+            "ok" => Status::Ok,
+            _ if limit.is_some() => Status::Limited(run::limit(limit.as_ref())),
             _ => Status::Failed,
         };
-        let list = |key: &str| {
-            json.get(key)
-                .and_then(Value::as_array)
-                .ok_or(Error::InvalidReport)
-        };
-        if let Some(removed) = json.get("removed") {
+        if let Some(removed) = report.removed {
             pending.ordered.take();
-            for slot in removed.as_array().ok_or(Error::InvalidReport)? {
-                let index = slot
-                    .as_u64()
-                    .and_then(|n| usize::try_from(n).ok())
-                    .ok_or(Error::InvalidReport)?;
+            for index in removed {
                 pending
                     .slots
                     .get_mut(index)
@@ -801,19 +873,62 @@ impl State {
         } else {
             pending = Pending::default();
         }
-        for call in list("pending")? {
-            let call = Call::deserialize(call).map_err(|_| Error::InvalidReport)?;
-            pending.slots.push(Some(call));
+        let fresh = pending.slots.len();
+        for raw in &report.pending {
+            pending.slots.push(Some(WireCall::call(raw)?));
             pending.count += 1;
+        }
+        // Call events repeat the new pending calls byte for byte and in order, so each copies
+        // the next one. Any other call decodes on its own.
+        let mut next = 0;
+        let mut events = Vec::with_capacity(report.events.len());
+        for raw in &report.events {
+            let text = raw.get();
+            if text.starts_with(r#"{"type":"tool""#) || text.starts_with(r#"{"type":"timer""#) {
+                let same = report.pending.get(next).is_some_and(|p| p.get() == text);
+                let call = match same.then(|| pending.slots.get(fresh + next)).flatten() {
+                    Some(Some(call)) => {
+                        next += 1;
+                        call.clone()
+                    }
+                    _ => WireCall::call(raw)?,
+                };
+                events.push(Event::Call(call));
+            } else if let Some(event) = decode(Some(raw))?.as_ref().and_then(event) {
+                events.push(event);
+            }
         }
         Ok(Self {
             status,
-            events: list("events")?.iter().filter_map(event).collect(),
+            events,
             pending,
-            error: json.get("error").map(|error| run::failure(Some(error))),
-            value: json.get("value").cloned(),
+            error: decode(report.error)?.map(|error| run::failure(Some(&error))),
+            value: decode(report.value)?,
         })
     }
+}
+
+/// The status and removed slots of a report that only settles calls, written exactly as the
+/// core writes one, or `None` for any other report, which takes the full parse.
+fn settled_only(bytes: &[u8]) -> Option<(Status, Vec<usize>)> {
+    let rest = bytes.strip_prefix(br#"{"status":""#)?;
+    let (status, rest) = if let Some(rest) = rest.strip_prefix(br#"waiting","removed":["#) {
+        (Status::Waiting, rest)
+    } else {
+        (Status::Paused, rest.strip_prefix(br#"paused","removed":["#)?)
+    };
+    let list = rest.strip_suffix(br#"],"pending":[],"events":[]}"#)?;
+    let mut removed = Vec::new();
+    if list.is_empty() {
+        return Some((status, removed));
+    }
+    for item in list.split(|&b| b == b',') {
+        if item.is_empty() || item.len() > 9 || !item.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        removed.push(item.iter().fold(0, |n, &d| n * 10 + usize::from(d - b'0')));
+    }
+    Some((status, removed))
 }
 
 /// Sets one field of a JSON object. Other values stay unchanged.
@@ -823,43 +938,49 @@ pub(crate) fn set(json: &mut Value, key: &str, value: impl Into<Value>) {
     }
 }
 
-/// Cell options in the core's form.
-fn spawn_json(options: SpawnOptions<'_>) -> Value {
-    let mut json = json!({
-        "bytes": sandbox::handles(&options.bytes),
-        "limits": sandbox::cell_limits(options.limits),
-        "stored": options.stored,
-        "storageBytes": options.storage_bytes,
-        "timers": match options.timers {
-            Timers::Auto => "auto",
-            Timers::Manual => "manual",
-        },
-        "answers": options.answers,
-    });
-    if let Some(tools) = options.all_tools {
-        crate::set(
-            &mut json,
-            "allTools",
-            serde_json::from_str::<Value>(tools.get()).unwrap_or_default(),
-        );
+/// Cell options in the core's form, written once. The tools borrow the host's encoding, and
+/// empty fields stay off the wire, where the core reads the same defaults.
+fn spawn_json(options: SpawnOptions<'_>) -> Result<String, Error> {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Spawn<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        all_tools: Option<&'a serde_json::value::RawValue>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        answers: Vec<Answer>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bytes: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        context: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        deterministic: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        limits: Value,
+        storage_bytes: u32,
+        #[serde(skip_serializing_if = "Stored::is_empty")]
+        stored: Stored,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        timers: Option<&'static str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        typescript: Option<bool>,
     }
-    if let Some(id) = options.id {
-        crate::set(&mut json, "id", id);
-    }
-    if let Some(context) = options.context {
-        crate::set(&mut json, "context", context);
-    }
-    if let Some(typescript) = options.typescript {
-        crate::set(&mut json, "typescript", typescript);
-    }
-    if let Some(seeded) = options.deterministic {
-        crate::set(
-            &mut json,
-            "deterministic",
-            json!({ "seed": seeded.seed, "startedAt": seeded.started_at }),
-        );
-    }
-    json
+    serde_json::to_string(&Spawn {
+        all_tools: options.all_tools,
+        answers: options.answers,
+        bytes: (!options.bytes.is_empty()).then(|| sandbox::handles(&options.bytes)),
+        context: options.context,
+        deterministic: options
+            .deterministic
+            .map(|seeded| json!({ "seed": seeded.seed, "startedAt": seeded.started_at })),
+        id: options.id,
+        limits: sandbox::cell_limits(options.limits),
+        storage_bytes: options.storage_bytes,
+        stored: options.stored,
+        timers: matches!(options.timers, Timers::Manual).then_some("manual"),
+        typescript: options.typescript,
+    })
+    .map_err(|_| Error::InvalidJson)
 }
 
 impl sandbox::JavaScript {
@@ -876,10 +997,7 @@ impl sandbox::JavaScript {
     /// # Errors
     /// Returns an error on allocation or report decoding failure.
     pub fn spawn_with(&self, source: &str, options: SpawnOptions<'_>) -> Result<Cell, Error> {
-        let job = self
-            .view
-            .handle
-            .spawn(source, &spawn_json(options).to_string())?;
+        let job = self.view.handle.spawn(source, &spawn_json(options)?)?;
         Cell::new(job, Arc::clone(&self.view.shared))
     }
 
@@ -896,7 +1014,7 @@ impl sandbox::JavaScript {
     ) -> Result<Cell, Error> {
         let job = self.view.handle.spawn_reusing(
             source,
-            &spawn_json(options).to_string(),
+            &spawn_json(options)?,
             previous.map(|cell| cell.job),
         )?;
         Cell::new(job, Arc::clone(&self.view.shared))

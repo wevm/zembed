@@ -112,8 +112,8 @@ pub fn compressImage(gpa: std.mem.Allocator, src: []const u8, w: *std.Io.Writer)
                 while (len <= limit) : (len += 1) {
                     const extension = (len - min_match + 255 - 15) / 255;
                     const slow: u32 = @intFromBool(i - at < 8 or extension > 0);
-                    // Charge the token and offset plus two bytes for the decode work.
-                    const cost = path[i + len].cost + 8 * (5 + extension) + slow * 4;
+                    // Charge the token and offset plus one byte for the decode work.
+                    const cost = path[i + len].cost + 8 * (4 + extension) + slow * 4;
                     if (cost <= best.cost) {
                         best = .{ .cost = cost, .len = @intCast(len), .offset = @intCast(i - at) };
                     }

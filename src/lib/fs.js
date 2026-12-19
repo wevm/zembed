@@ -372,13 +372,14 @@ function parts(absolute) {
 
 // Follow every link before the last component, and the last one when `follow` is set. A
 // target may name `..`, so the walk keeps its stack of directories.
-function walk(names, syscall, shown, follow) {
-  const pending = names.slice().reverse();
+function walk(names, syscall, shown, follow, returnPath = false) {
+  let pending = names;
+  let i = 0;
   const stack = [];
   let node = root;
   let hops = 0;
-  while (pending.length > 0) {
-    const part = pending.pop();
+  while (i < pending.length) {
+    const part = pending[i++];
     if (part === "..") {
       stack.pop();
       node = stack.length > 0 ? stack[stack.length - 1].node : root;
@@ -386,26 +387,30 @@ function walk(names, syscall, shown, follow) {
     }
     if (node.kind !== "dir") throw fsError("ENOTDIR", syscall, shown);
     const next = node.entries.get(part);
+    if (next === undefined && !syscall) return undefined;
     if (next === undefined) throw fsError("ENOENT", syscall, shown);
-    if (next.kind === "link" && (pending.length > 0 || follow)) {
+    if (next.kind === "link" && (i < pending.length || follow)) {
       if (++hops > MAX_HOPS) throw fsError("ELOOP", syscall, shown);
       if (next.target.startsWith("/")) {
         stack.length = 0;
         node = root;
       }
-      pending.push(...parts(next.target).reverse());
+      pending = parts(next.target).concat(pending.slice(i));
+      i = 0;
       continue;
     }
     stack.push({ name: part, node: next });
     node = next;
   }
-  return { node, path: "/" + stack.map((entry) => entry.name).join("/") };
+  if (returnPath) return "/" + stack.map((entry) => entry.name).join("/");
+  return node;
 }
 
 function lookup(path, syscall, follow = true) {
   attach();
   const shown = toPath(path);
-  const { node } = walk(parts(resolvePath(shown)), syscall, shown, follow);
+  const node = walk(resolveParts([shown]).names, syscall, shown, follow);
+  if (node === undefined) return undefined;
   if (node.kind !== "dir" && /\/\.?$/.test(shown)) throw fsError("ENOTDIR", syscall, shown);
   return node;
 }
@@ -413,16 +418,16 @@ function lookup(path, syscall, follow = true) {
 // The real path of an entry, or of a missing one below an existing directory. Without
 // `follow` a final link names itself.
 function realOf(path, follow = true) {
-  const names = parts(resolvePath(toPath(path)));
+  const names = resolveParts([toPath(path)]).names;
   if (follow) {
     try {
-      return walk(names, "realpath", path, true).path;
+      return walk(names, "realpath", path, true, true);
     } catch {}
   }
   const name = names.pop();
   if (name === undefined) return "/";
   try {
-    return under(walk(names, "realpath", path, true).path, name);
+    return under(walk(names, "realpath", path, true, true), name);
   } catch {
     return resolvePath(toPath(path));
   }
@@ -430,7 +435,7 @@ function realOf(path, follow = true) {
 
 function find(path) {
   try {
-    return lookup(path, "stat");
+    return lookup(path, null);
   } catch {
     return undefined;
   }
@@ -439,9 +444,9 @@ function find(path) {
 function parentOf(path, syscall) {
   attach();
   const shown = toPath(path);
-  const names = parts(resolvePath(shown));
+  const names = resolveParts([shown]).names;
   const name = names.pop();
-  const { node } = walk(names, syscall, shown, true);
+  const node = walk(names, syscall, shown, true);
   if (node.kind !== "dir") throw fsError("ENOTDIR", syscall, shown);
   return { parent: node, name, shown };
 }
@@ -559,11 +564,7 @@ class Dirent {
 }
 
 function existsSync(path) {
-  try {
-    return find(path) !== undefined;
-  } catch {
-    return false;
-  }
+  return find(path) !== undefined;
 }
 
 function accessSync(path) {
@@ -654,8 +655,8 @@ function flagsOf(flag, fallback) {
 function openNode(path, flags, mode, syscall) {
   // A final link opens its target, which a create makes when it is missing.
   const first = parentOf(path, syscall);
-  if (first.name !== undefined && first.parent.entries.get(first.name)?.kind === "link") path = realOf(path);
-  const { parent, name, shown } = parentOf(path, syscall);
+  const link = first.name !== undefined && first.parent.entries.get(first.name)?.kind === "link";
+  const { parent, name, shown } = link ? parentOf(realOf(path), syscall) : first;
   if (name === undefined) {
     if (flags.write) throw fsError("EISDIR", syscall, shown);
     return root;

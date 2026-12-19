@@ -34,8 +34,9 @@ const Status = vm_mod.Status;
 /// the stack.
 pub fn run(vm: *Vm, floor: u32) Status {
     defer if (vm.fp == 0) vm.selectRealm(0);
-    // A slow property read leaves fast dispatch but does not end the surrounding loop.
-    var back_edges: u6 = 0;
+    // A resumed frame already spent a slice. Probe its first back edge rather than
+    // warming up again at each fuel boundary. The decoder still checks all operands.
+    var back_edges: u6 = if (vm.fp > floor and vm.frame().pc != 0) 60 else 0;
     while (vm.fp > floor) {
         if (vm.realm.primary != 0) vm.selectRealm(vm.heap.obj(vm.frame().closure).pad2);
         // `fast` may enter and leave frames, so the bytecode is read again after it.
@@ -59,6 +60,10 @@ pub fn run(vm: *Vm, floor: u32) Status {
         const bytes = code(vm);
         const pc = vm.frame().pc;
         assert(pc < bytes.len);
+        // Keep Wasm's common straight-line blocks separate from native threaded dispatch.
+        if (portable and builtin.os.tag == .freestanding and builtin.mode == .fast and
+            !vm.gc_retry and !vm.heap.inject_hold and vm.realm.primary == 0 and
+            vm.realm.converted == 0 and compact_starts[bytes[pc]] and compact(vm, bytes, pc)) continue;
         const polls = bc.polls(@fromBackingInt(bytes[pc]));
         // A step that needs a collection runs again after it, so it spends its fuel once: what
         // the poll and a match spent before the collection goes back.
@@ -520,17 +525,10 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
         .get_method => |op| {
             const sp = registerEnd(bytes, base, pc);
             const receiver = stack[sp - 1];
-            // Only method calls can reuse the cell proxy's last closure. A property
-            // read must still create a distinct function, and a changed target can
-            // impose proxy invariants that require the full trap.
-            if (receiver.isObject() and vm.obj(receiver).class == .proxy) {
-                if (toolSlot(vm, receiver)) |slot| {
-                    if (slot[9] == consts[u16At(bytes, pc + 1)]) {
-                        stack[sp] = slot[10];
-                        next = advance(bytes, &pc, op);
-                        continue :sw next;
-                    }
-                }
+            if (toolMethod(vm, receiver, consts[u16At(bytes, pc + 1)])) |method| {
+                stack[sp] = method;
+                next = advance(bytes, &pc, op);
+                continue :sw next;
             }
             const method = inherited(vm, f, bytes, pc, receiver) orelse return .step;
             const at = pc + bc.size(op);
@@ -646,28 +644,9 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
             const args = fn_at + 1;
             var callee = stack[fn_at];
             if (!callee.isObject()) return .step;
-            // Charge the invoke closure's full success path, including the try block. A callable
-            // tool namespace adds nothing, since `call` enters its target without `proxyCall`.
-            if (op == .call_method and this.isObject() and vm.obj(this).class == .proxy and
-                vm.fuel >= 5 and vm.heap.inject == 0 and !vm.gc_retry and !vm.heap.inject_hold)
-            {
-                if (toolSlot(vm, this)) |slot| {
-                    // An `apply` trap on the namespace's handler chain must run instead.
-                    if (slot[10] == callee and slot[0] == .undefined and
-                        (vm.obj(callee).class != .proxy or untrapped(vm, callee) != callee))
-                    {
-                        const input = if (argc == 0) Value.undefined else stack[args];
-                        const call_host = builtins.table[builtins.nativeId("__intrinsics.cellCall")].f;
-                        const v = call_host(vm, .undefined, &.{ slot[11], slot[9], input }) catch return .step;
-                        if (v != .undefined) {
-                            slot[11] = Value.number(slot[11].asNumber() + 1);
-                            stack[ret_sp] = v;
-                            vm.fuel -= 5;
-                            next = advance(bytes, &pc, op);
-                            continue :sw next;
-                        }
-                    }
-                }
+            if (op == .call_method and (toolCall(vm, ret_sp, argc) catch return .step)) {
+                next = advance(bytes, &pc, op);
+                continue :sw next;
             }
             // Builtin callbacks use Function.call without adding a visible native frame.
             // Borrow their argument registers without rewriting the caller on a miss.
@@ -1010,6 +989,7 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
                     const before = vm.fuel;
                     if (f.code < vm.pinned) array_loop.resumeLoop(vm, f, bytes[dest..pc], stack + base);
                     @import("loop.zig").run(vm, bytes[dest..pc], stack + base, consts);
+                    if (vm.fuel != before) back_edges.* = 60;
                     if (vm.fuel == before and (f.flags == 0 or f.flags == vm_mod.flag_host) and
                         sp == base + vm.heap.code(f.code).nslots)
                     {
@@ -1248,8 +1228,11 @@ fn step(vm: *Vm, bytes: []const u8, pc: u32, back_edges: *u6) Error!void {
             if (builtin.cpu.arch.isWasm() and builtin.os.tag == .freestanding and target < pc and
                 hotEdge(back_edges, f.flags == vm_mod.flag_generator))
             {
-                const consts = vm.heap.raw(Value, vm.heap.code(f.code).consts).ptr;
-                @import("loop.zig").run(vm, bytes[target..pc], vm.stack.ptr + f.base, consts);
+                // Array projections read the frame's register map, including after GC.
+                if (f.epoch != vm.collections) cacheCode(vm, f);
+                const before = vm.fuel;
+                @import("loop.zig").run(vm, bytes[target..pc], vm.stack.ptr + f.base, cachedConsts(vm, f));
+                if (vm.fuel != before) back_edges.* = 60;
             }
             return jumpTo(vm, target);
         },
@@ -1409,11 +1392,102 @@ fn storeData(vm: *Vm, base: Value, k: u32, v: Value, absent: *[32]u32) bool {
     return true;
 }
 
+// The opcodes `compact` runs, so a step that starts elsewhere skips its call and setup.
+const compact_starts = blk: {
+    var table: [256]bool = @splat(false);
+    for ([_]Op{
+        .get_loc,        .get_box,     .get_cap,   .get_global, .get_field,
+        .get_method,     .call_method, .set_loc,   .push_const, .push_i8,
+        .push_undefined, .push_null,   .push_true, .push_false, .dup,
+        .pop,
+    }) |op| table[@backingInt(op)] = true;
+    break :blk table;
+};
+
+// One small switch keeps the register window live across loads. Stop at every branch,
+// call or effect other than a guarded tool invoke, which charges its own fuel.
+noinline fn compact(vm: *Vm, bytes: []const u8, start: u32) bool {
+    const f = vm.frame();
+    if (f.epoch != vm.collections) cacheCode(vm, f);
+    const consts = cachedConsts(vm, f);
+    const stack = vm.stack;
+    var pc = start;
+    var sp = vm.sp;
+    while (pc < bytes.len) {
+        const op: Op = @fromBackingInt(bytes[pc]);
+        switch (op) {
+            .get_loc, .get_box, .get_cap => {
+                const k = u16At(bytes, pc + 1);
+                const v = if (op == .get_cap) ops.capBox(vm, k) else stack[f.base + k];
+                const value = if (op == .get_loc) v else vm.obj(v).value;
+                if (value == .hole) break;
+                stack[sp] = value;
+            },
+            .get_global => stack[sp] = globalData(vm, consts[u16At(bytes, pc + 1)]) orelse break,
+            .get_field => {
+                const name = consts[u16At(bytes, pc + 1)];
+                stack[sp - 1] = ownData(vm, stack[sp - 1], name, null) orelse break;
+            },
+            .get_method => {
+                const name = consts[u16At(bytes, pc + 1)];
+                stack[sp] = toolMethod(vm, stack[sp - 1], name) orelse break;
+            },
+            .call_method => {
+                const argc = bytes[pc + 1];
+                const dst = sp - argc - 2;
+                if (!(toolCall(vm, dst, argc) catch false)) break;
+            },
+            .set_loc => stack[f.base + u16At(bytes, pc + 1)] = stack[sp - 1],
+            .push_const => stack[sp] = consts[u16At(bytes, pc + 1)],
+            .push_i8 => stack[sp] = Value.number(@floatFromInt(@as(i8, @bitCast(bytes[pc + 1])))),
+            .push_undefined => stack[sp] = .undefined,
+            .push_null => stack[sp] = .null,
+            .push_true => stack[sp] = .true,
+            .push_false => stack[sp] = .false,
+            .dup => stack[sp] = stack[sp - 1],
+            .pop => {},
+            else => break,
+        }
+        pc += bc.size(op);
+        sp = registerEnd(bytes, f.base, pc);
+    }
+    assert(pc < bytes.len);
+    f.pc = pc;
+    vm.sp = sp;
+    return pc != start;
+}
+
+// Only a method call can reuse the last closure. A property read needs a fresh function.
+inline fn toolMethod(vm: *Vm, receiver: Value, key: Value) ?Value {
+    const slot = toolSlot(vm, receiver) orelse return null;
+    return if (slot[9] == key) slot[10] else null;
+}
+
+// Charge the invoke closure's full success path, including the try block. An apply
+// trap on the namespace's handler chain must still run through the ordinary call.
+inline fn toolCall(vm: *Vm, dst: u32, argc: u32) Error!bool {
+    const stack = vm.stack;
+    const slot = toolSlot(vm, stack[dst]) orelse return false;
+    if (vm.fuel < 5 or vm.heap.inject != 0 or vm.gc_retry or vm.heap.inject_hold) return false;
+    const callee = stack[dst + 1];
+    if (!callee.isObject() or slot[10] != callee) return false;
+    if (vm.obj(callee).class == .proxy and untrapped(vm, callee) == callee) return false;
+    const input = if (argc == 0) Value.undefined else stack[dst + 2];
+    const call_host = builtins.table[builtins.nativeId("__intrinsics.cellCall")].f;
+    const v = try call_host(vm, .undefined, &.{ slot[11], slot[9], input });
+    if (v == .undefined) return false;
+    slot[11] = Value.number(slot[11].asNumber() + 1);
+    stack[dst] = v;
+    vm.fuel -= 5;
+    return true;
+}
+
 fn toolSlot(vm: *Vm, receiver: Value) ?[]Value {
+    if (!receiver.isObject() or vm.obj(receiver).class != .proxy) return null;
     const root = vm.extra_roots[3];
     if (!root.isObject() or vm.obj(root).class != .array) return null;
     const slot = vm.elements(root);
-    if (slot.len != 14 or slot[8] != receiver) return null;
+    if (slot.len != builtins.cell_slots or slot[8] != receiver) return null;
     const target = vm.obj(receiver).a;
     if (target == 0 or vm.heap.obj(target).count != 0) return null;
     return slot;

@@ -318,12 +318,29 @@ pub fn parseExec(arena: Allocator, text: []const u8) !Sandbox.Exec {
 const CellLimits = struct { memoryBytes: ?u64 = null, maxChecks: ?u64 = null, slice: ?u64 = null };
 /// Both start and restore accept exactly these language names on the wire.
 pub const Language = enum { js, sh, py };
+/// A JSON value kept as its text, so a spawn passes it on without decoding and writing it again.
+const Raw = struct {
+    text: []const u8,
+
+    pub fn jsonParse(arena: Allocator, source: anytype, options: std.json.ParseOptions) !Raw {
+        _ = options;
+        const start = source.cursor;
+        try source.skipValue();
+        var text = std.mem.trim(u8, source.input[start..source.cursor], " \t\r\n");
+        assert(text.len != 0);
+        // A number ends at its delimiter, which the scanner may already have read.
+        if (text[0] != '{' and text[0] != '[' and text[0] != '"')
+            text = std.mem.trimEnd(u8, text, ",}] \t\r\n");
+        return .{ .text = try arena.dupe(u8, text) };
+    }
+};
+
 const SpawnJson = struct {
     language: []const u8 = "js",
     stdin: ?[]const u8 = null,
     argv: ?[]const []const u8 = null,
-    allTools: ?Value = null,
-    context: ?Value = null,
+    allTools: ?Raw = null,
+    context: ?Raw = null,
     bytes: ?Value = null,
     deterministic: ?struct { seed: u64, startedAt: f64 } = null,
     typescript: ?bool = null,
@@ -381,8 +398,8 @@ pub fn spawn(box: *sdk.Sandbox, arena: Allocator, source: []const u8, text: []co
     }
     if (json.stdin != null or json.argv != null) return error.Unsupported;
     const limits = json.limits orelse CellLimits{};
-    const all_tools = try context(arena, json.allTools) orelse "[]";
-    const cell_context = try context(arena, json.context);
+    const all_tools = if (json.allTools) |raw| raw.text else "[]";
+    const cell_context = if (json.context) |raw| raw.text else null;
     const bytes = try handles(arena, json.bytes);
     const stored = try storedValues(arena, json.stored);
     spare = null;

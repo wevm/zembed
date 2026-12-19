@@ -917,7 +917,18 @@ const CellContext = struct {
         },
     ) Error!Cell {
         // The previous cell goes whether or not the new one takes its memory.
-        var spare: ?backend.Cell = if (first) |turn| if (turn.previous) |old| old.surrender() else null else null;
+        var spare: ?backend.Cell = if (first) |turn| if (turn.previous) |old| blk: {
+            // Only an independent cell of this machine, never replayed, thawed or poisoned.
+            const lends = old.runtime.shared == runtime.shared and old.loop == null and
+                old.tape == null and !old.restored and !old.poisoned;
+            const raw = old.surrender();
+            if (lends) break :blk raw;
+            if (raw) |r| {
+                var owned = r;
+                owned.close();
+            }
+            break :blk null;
+        } else null else null;
         defer if (spare) |*raw| raw.close();
         try runtime.check();
         var scoped = runtime;
@@ -940,13 +951,21 @@ const CellContext = struct {
         defer gpa.free(names);
         var init: Io.Writer.Allocating = .init(gpa);
         defer init.deinit();
+        // A first turn sets its stored values after the setup, so the setup a recycled cell
+        // keeps stays valid while the store changes. A session reads them in its setup.
+        const split = first != null and options.stored.len != 0;
         writeInit(&init.writer, .{
             .storage = storage,
             .options = options,
             .names = names,
             .policy = runtime.policy,
+            .split = split,
         }) catch return error.OutOfMemory;
         const context = init.written();
+        var stored_text: Io.Writer.Allocating = .init(gpa);
+        defer stored_text.deinit();
+        if (split) stored_text.writer.print("{f}", .{std.json.fmt(options.stored, .{})}) catch
+            return error.OutOfMemory;
         const raw = blk: {
             if (spare) |*old| if (old.reusable(limits)) {
                 old.recycle() catch break :blk try backend.Cell.open(limits);
@@ -967,6 +986,8 @@ const CellContext = struct {
             }
             // The first step already decides whether an idle cell keeps waiting.
             cell.timers = turn.timers;
+            cell.raw.?.stored = stored_text.written();
+            defer cell.raw.?.stored = &.{};
             try cell.update(cell.raw.?.startWithLanguage(context, turn.source, runtime.language(turn.typescript)));
         } else {
             if (cell.raw.?.initSession(context) != .done) return error.SessionUnavailable;
@@ -977,6 +998,8 @@ const CellContext = struct {
 
     const Init = struct {
         storage: u32,
+        /// Leave the stored values out, for the cell to set after its setup.
+        split: bool = false,
         options: SessionOptions,
         names: []const []const u8,
         policy: *const Sandbox.Policy,
@@ -987,7 +1010,7 @@ const CellContext = struct {
         const options = init.options;
         try out.print("{{\"ordered\":true,\"room\":{d},\"stored\":{f},\"all_tools\":{s}", .{
             init.storage,
-            std.json.fmt(options.stored, .{}),
+            std.json.fmt(if (init.split) options.stored[0..0] else options.stored, .{}),
             options.all_tools,
         });
         try out.print(",\"grants\":{f}", .{std.json.fmt(init.names, .{})});
@@ -3337,6 +3360,29 @@ pub const Cell = struct {
     fn readReport(cell: *Cell) Error!Report {
         const bytes = cell.raw.?.report();
         if (bytes.len > cell.runtime.config.max_report_bytes) return error.ReportLimit;
+        // A single call batch or store copies its fields once, without decoding the envelope
+        // the backend just wrote. A snapshot can move heap strings before the next step.
+        const root = @import("root");
+        if (!@hasDecl(root, "reuse_modules") or root.reuse_modules) if (cell.raw.?.simple) |one| {
+            const scratch = cell.scratch.allocator();
+            if (one.id) |id| {
+                const calls = try scratch.alloc(Report.Request, @max(1, one.pairs.len / 2));
+                const name = try scratch.dupe(u8, one.key);
+                for (calls, 0..) |*call, i| call.* = .{
+                    .id = id + @as(u32, @intCast(i)),
+                    .tool = name,
+                    .input = try scratch.dupe(u8, one.input(&cell.raw.?, @intCast(i))),
+                };
+                return .{ .calls = calls };
+            }
+            if (one.text.len == 0) return .{};
+            const writes = try scratch.alloc(Stored, 1);
+            writes[0] = .{
+                .key = try scratch.dupe(u8, one.key),
+                .value = try scratch.dupe(u8, one.text),
+            };
+            return .{ .stores = writes };
+        };
         return std.json.parseFromSliceLeaky(Report, cell.scratch.allocator(), bytes, .{
             .allocate = .alloc_always,
         }) catch |err| switch (err) {

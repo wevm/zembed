@@ -12,7 +12,10 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 
 /// A recycled cell keeps its compiled modules on Wasm too, as the native core always does.
-pub const reuse_modules = true;
+/// The JavaScript package's core recycles nothing, so it keeps none.
+pub const reuse_modules = !config.js_host;
+pub const host_blocks = config.host_blocks;
+pub const cache_init = config.cache_init;
 const Io = std.Io;
 const Arena = std.heap.ArenaAllocator;
 const Sandbox = sdk.Sandbox;

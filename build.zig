@@ -281,7 +281,8 @@ pub fn build(b: *std.Build) void {
     // The sandbox core's C ABI (src/abi/exports.zig, include/zembed.h), which the Rust and Swift
     // SDKs link.
     // Bare Wasm decompresses its image at start instead of linking the larger stored form.
-    const core_lib = coreLibrary(b, target, optimize, if (bare_wasm) realm_image else realm_stored, abi_module, with_sqlite, true, true, false);
+    const extra = b.option(Interpreters, "core-interpreters", "Link none, sh or py (both) beside JavaScript in the static library") orelse .py;
+    const core_lib = coreLibrary(b, target, optimize, if (bare_wasm) realm_image else realm_stored, abi_module, with_sqlite, extra != .none, extra == .py, false);
     const core_step = b.step("core", "Build the sandbox core's static C library and header");
     core_step.dependOn(&b.addInstallArtifact(core_lib, .{}).step);
     core_step.dependOn(&b.addInstallFile(b.path("include/zembed.h"), "include/zembed.h").step);
@@ -1862,6 +1863,12 @@ fn coreLibrary(
     options.addOption(bool, "sqlite", sqlite);
     // A JavaScript host's core imports its callbacks from the module "zembed".
     options.addOption(bool, "js_host", js_host);
+    const host_blocks = !js_host and target.result.os.tag == .freestanding and
+        target.result.cpu.arch.isWasm() and (b.option(bool, "core-host-blocks", "Link zembed_block_alloc and zembed_block_free for cell memory") orelse false);
+    options.addOption(bool, "host_blocks", host_blocks);
+    const cache_init = !js_host and target.result.os.tag == .freestanding and
+        target.result.cpu.arch.isWasm() and (b.option(bool, "core-cache-init", "Reuse linked image setup only if the prelude and host binding have no external effects or inputs") orelse false);
+    options.addOption(bool, "cache_init", cache_init);
     lib.root_module.addOptions("config", options);
     lib.link_function_sections = true;
     lib.bundle_compiler_rt = true;

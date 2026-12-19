@@ -174,11 +174,19 @@ fn imageSha256(vm: *Vm, _: Value, args: []const Value) Error!Value {
     return result;
 }
 
-// The cell prelude owns one private slot. A second concurrent call or a JS getter
-// takes the ordinary executor path. Publish only after the last allocation.
+// A contiguous run of calls to one tool shares the name and first id. Keep the
+// input/promise pairs on the traced heap so a pause can snapshot the entire batch.
+/// The entries of the array the cell prelude shares with the engine, `extra_roots[3]`.
+pub const cell_slots = 15;
+
+pub const packed_calls = @hasDecl(@import("root"), "reuse_modules") and @import("root").reuse_modules;
+
 fn cellCall(vm: *Vm, _: Value, args: []const Value) Error!Value {
     const slot = vm.elements(vm.extra_roots[3]);
-    if (slot[0] != .undefined) return .undefined;
+    const more = slot[0] != .undefined;
+    if (more and (!packed_calls or slot[4] == .true or slot[5] == .true or slot[1] != args[1] or
+        slot[2] == .undefined or !slot[3].isObject())) return .undefined;
+    if (more and args[0].asNumber() != slot[0].asNumber() + (if (slot[2].isNumber()) slot[2].asNumber() else 1)) return .undefined;
     // A preceding store must enter the ordered report before this call.
     if (slot[6] != .undefined) return .undefined;
     // Only a grouped report distinguishes an omitted argument from JSON null.
@@ -187,7 +195,21 @@ fn cellCall(vm: *Vm, _: Value, args: []const Value) Error!Value {
     const text = try json.run(vm, input, .{ .gap = 0, .replacer_keys = .undefined }, 0) orelse return .undefined;
     if (!text.isString()) return .undefined;
     const p = try promise.create(vm);
-    slot[0..5].* = .{ args[0], args[1], text, p, .false };
+    if (!more) {
+        slot[0..5].* = .{ args[0], args[1], text, p, .false };
+    } else if (vm.obj(slot[3]).class == .promise) {
+        const pairs = try vm.newArray(4);
+        vm.elements(pairs)[0..4].* = .{ slot[2], slot[3], text, p };
+        slot[2] = Value.number(2);
+        slot[3] = pairs;
+    } else {
+        const pairs = slot[3];
+        const n = vm.obj(pairs).b;
+        try vm.reserve(pairs, n + 2);
+        vm.obj(pairs).b += 2;
+        vm.elements(pairs)[n..][0..2].* = .{ text, p };
+        slot[2] = Value.number(@floatFromInt(n / 2 + 1));
+    }
     return p;
 }
 

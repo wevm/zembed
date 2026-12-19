@@ -309,6 +309,10 @@ fn appendRecord(vm: *vm_mod.Vm, loop: *const Loop, regs: *const [256]f64, key: u
     } else {
         vm.heap.raw(Value, o.a)[o.b] = row;
         o.b += 1;
+        // Rows stay live through this loop. Allow one extra collection window for them,
+        // even if a later loop discards the whole array and starts another.
+        if (vm.collect_after < 2 * vm_mod.Vm.collection_window)
+            vm.collect_after += vm.heap.top - top;
     }
     return true;
 }

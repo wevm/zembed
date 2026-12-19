@@ -1,4 +1,4 @@
-const path = (() => {
+const { path, resolveParts } = (() => {
 
 const sep = "/";
 const delimiter = ":";
@@ -44,17 +44,22 @@ function join(...parts) {
   return joined === "" ? "." : normalize(joined);
 }
 
-function resolve(...parts) {
+function resolveParts(parts) {
   let resolved = "";
   let absolute = false;
   for (let i = parts.length - 1; i >= -1 && !absolute; i--) {
     const part = i >= 0 ? parts[i] : process.cwd();
-    check(part, "paths[" + i + "]");
+    if (typeof part !== "string") throw typeError("paths[" + i + "]", "string", part);
     if (part === "") continue;
-    resolved = part + "/" + resolved;
+    resolved = resolved === "" ? part : part + "/" + resolved;
     absolute = part.startsWith("/");
   }
-  const body = segments(resolved, absolute).join("/");
+  return { absolute, names: segments(resolved, absolute) };
+}
+
+function resolve(...parts) {
+  const { absolute, names } = resolveParts(parts);
+  const body = names.join("/");
   return absolute ? "/" + body : body || ".";
 }
 
@@ -187,5 +192,5 @@ const path = {
 };
 path.posix = path;
 
-return path;
+return { path, resolveParts };
 })();

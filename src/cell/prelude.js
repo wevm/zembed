@@ -14,6 +14,9 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
   let namespace
   // The `zembed:cell` state and the messages since the last report.
   let cell
+  slot[14] = (stored) => {
+    for (const entry of JSON.parse(stored)) values.set(entry.key, entry.value)
+  }
   slot[11] = (context) => {
     const data = JSON.parse(context)
     if (data.ordered) {
@@ -96,14 +99,21 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
   const overlap = () => {
     slot[5] = true
     if (slot[0] !== undefined) {
-      const call = { id: slot[0], input: slot[2] ?? 'null', tool: slot[1] }
-      if (slot[2] === undefined) call.omitted = true
-      if (!slot[4]) {
-        pending.push(call)
-        if (order) order.push('c')
+      // A numeric count means that the promise slot holds input/promise pairs.
+      const pairs = typeof slot[2] === 'number' && slot[3]
+      for (let i = 0; i < (pairs ? pairs.length : 2); i += 2) {
+        const promise = pairs ? pairs[i + 1] : slot[3]
+        if (!promise) continue
+        const input = pairs ? pairs[i] : slot[2]
+        const call = { id: slot[0] + i / 2, input: input ?? 'null', tool: slot[1] }
+        if (input === undefined) call.omitted = true
+        if (!slot[4]) {
+          pending.push(call)
+          if (order) order.push('c')
+        }
+        waiters.set(call.id, { call, promise })
       }
-      waiters.set(call.id, { call, promise: slot[3] })
-      slot[0] = slot[3] = undefined
+      slot[0] = slot[2] = slot[3] = undefined
     }
     if (slot[6] !== undefined) {
       const entry = { key: slot[6], value: slot[7] }
@@ -272,7 +282,7 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
         returned = json
       },
       resolve(id, v, failed) {
-        if (slot[0] === id) overlap()
+        if (slot[0] === id || typeof slot[2] === 'number') overlap()
         if (dropped.delete(id)) return true
         const waiter = waiters.get(id)
         if (waiter === undefined) return false
@@ -310,6 +320,7 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
           const promise = callHost(id, name, input)
           if (promise) return promise
           if (order && input === undefined) {
+            if (slot[0] !== undefined) overlap()
             const empty = callHost(id, name, null)
             if (empty) {
               slot[2] = undefined

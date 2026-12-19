@@ -810,6 +810,28 @@ pub fn findOwn(vm: *Vm, at: u32, k: u32) ?u32 {
         const p = all[slot.*];
         if (p.flags & prop_private == 0 and vm.heap.strEql(p.key, k)) return slot.*;
     }
+    // Global names survive a realm reset, but their string offsets and the number of
+    // properties need not. Retain only index guesses in a single-threaded Wasm instance.
+    // Each read checks the current key, including after deletion, thaw or a collision.
+    const Hint = struct {
+        var indices: [own_cache_size]u32 = @splat(0);
+    };
+    const hint = if (@import("builtin").cpu.arch.isWasm() and @import("builtin").single_threaded and
+        @import("builtin").mode == .fast and at == vm.realm.global and !vm.heap.strWide(k))
+    blk: {
+        const key = vm.heap.narrow(k);
+        if (key.len == 0) break :blk null;
+        const n: u32 = @intCast(key.len);
+        const h = n *% 65537 +% @as(u32, key[0]) * 257 +% key[n - 1];
+        break :blk &Hint.indices[(h *% 0x9E3779B1) >> 24];
+    } else null;
+    if (hint) |guess| if (guess.* < all.len) {
+        const p = all[guess.*];
+        if (p.flags & prop_private == 0 and vm.heap.strEql(p.key, k)) {
+            slot.* = guess.*;
+            return guess.*;
+        }
+    };
     var scan = all;
     if (all.len >= 64 and vm.heap.obj(at).class == .plain) {
         if (arrayIndex(vm, k)) |index| {
@@ -825,6 +847,7 @@ pub fn findOwn(vm: *Vm, at: u32, k: u32) ?u32 {
         if (p.flags & prop_private != 0) continue;
         if (vm.heap.strEql(p.key, k)) {
             slot.* = @intCast(i);
+            if (hint) |guess| guess.* = @intCast(i);
             return @intCast(i);
         }
     }

@@ -580,6 +580,10 @@ pub const Heap = struct {
 
     /// A string from UTF-8 bytes. Invalid sequences decode as U+FFFD.
     pub fn utf8(heap: *Heap, text: []const u8) Error!u32 {
+        // ASCII input needs neither code point counting nor transcoding.
+        for (text) |b| {
+            if (!std.ascii.isAscii(b)) break;
+        } else return heap.latin1(text);
         var n: u32 = 0;
         var is_wide = false;
         var it: Utf8 = .{ .bytes = text };

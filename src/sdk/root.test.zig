@@ -3171,6 +3171,30 @@ test "spawn: distinguishes missing inputs from null and orders every effect" {
     try expectError(error.UnknownCall, cell.resolve(.{ .id = 3 }));
 }
 
+test "spawn: reuse keeps the buffer but resets the realm on repeated source" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{})} });
+    defer box.deinit();
+    const source =
+        \\text(typeof globalThis.leak + ':' + typeof load('key') + ':' + ALL_TOOLS[0]);
+        \\globalThis.leak = 1;
+        \\store('key', 2);
+    ;
+    var cell = try box.js.spawn(source, .{ .all_tools = "[0]" });
+    defer cell.deinit();
+    const vm = cell.raw.?.vm;
+    // The second run prepares the repeated module. The third runs that copy.
+    for ([_][]const u8{ "[1]", "[2]" }, [_][]const u8{ "1", "2" }) |tools, suffix| {
+        const next = try box.js.spawnReusing(source, .{ .all_tools = tools }, &cell);
+        cell.deinit();
+        cell = next;
+        try expectEqual(sdk.Status.ok, cell.state().status);
+        try expectEqual(vm, cell.raw.?.vm);
+        var buf: [32]u8 = undefined;
+        const expected = try std.fmt.bufPrint(&buf, "undefined:undefined:{s}", .{suffix});
+        try host.expectEvent(cell.state().events, 0, expected);
+    }
+}
+
 test "spawn: validates inputs, limits and storage before the cell starts" {
     // The Intl realm alone needs most of the 64 MiB default.
     const heap: u64 = if (config.intl) 64 << 20 else 16 << 20;

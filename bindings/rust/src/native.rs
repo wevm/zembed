@@ -1460,12 +1460,12 @@ impl Job {
             .map_err(HostError::Driver)
     }
 
-    pub(crate) fn delta(&self) -> Result<Value, Error> {
+    pub(crate) fn delta(&self) -> Result<Vec<u8>, Error> {
         let _steps = self.owner.lock();
         // SAFETY: The cell owns the job's only cursor, and the core fills `out` under the lock.
         let (code, out) = filled(|out| unsafe { zembed_job_delta(self.ptr(), out) });
         checked(code)?;
-        Ok(json(&out))
+        Ok(out)
     }
 
     /// The result the done step reported, or `None` before it.
@@ -1679,6 +1679,35 @@ extern "C" fn zembed_monotonic_ms() -> f64 {
 #[unsafe(no_mangle)]
 extern "C" fn zembed_seed() -> u64 {
     HOST.get().map_or(1, |host| (host.seed)().max(1))
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+// SAFETY: The core declares this unique symbol with the same scalar ABI.
+#[unsafe(no_mangle)]
+extern "C" fn zembed_block_alloc(len: usize) -> *mut u8 {
+    let Ok(layout) = std::alloc::Layout::from_size_align(len, 16) else {
+        return ptr::null_mut();
+    };
+    if len == 0 {
+        return ptr::null_mut();
+    }
+    // SAFETY: The layout is nonempty. The core owns the block until it returns the pointer
+    // and its length to `zembed_block_free`.
+    unsafe { std::alloc::alloc(layout) }
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+// SAFETY: The core declares this unique symbol with the same scalar ABI.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn zembed_block_free(block: *mut u8, len: usize) {
+    // SAFETY: The core returns a live block from `zembed_block_alloc` once, with its length,
+    // and the alignment is always 16.
+    unsafe {
+        std::alloc::dealloc(
+            block,
+            std::alloc::Layout::from_size_align_unchecked(len, 16),
+        )
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
