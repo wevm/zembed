@@ -692,6 +692,17 @@ test "sh: every redirection checks the view's write grant when it opens" {
     try expectEqualStrings("kept\n", try box.fs.readFile(.{ .path = "/work/etc/hosts", .buffer = &buf }));
 }
 
+test "sh: a write past the volume's file cap fails with EFBIG and the script goes on" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    const data = try gpa.alloc(u8, 9 << 20);
+    defer gpa.free(data);
+    @memset(data, 'a');
+    _ = try box.fs.writeFile(.{ .path = "nine", .data = data });
+    // Two copies pass the 16 MiB cap, so the second write fails and the file keeps the first.
+    try expectScript(box.sh, "cat nine nine > big; echo $?; wc -c < big; echo end >> big; echo $?", 0, "1\n9437184\n0\n", "cat: write error: File too large\n");
+}
+
 fn expectPython(view: Sandbox.Python, source: []const u8, code: u8, stdout: []const u8, stderr: []const u8) !void {
     var result = try view.exec(source, .{});
     defer result.deinit();

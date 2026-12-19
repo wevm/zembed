@@ -843,7 +843,13 @@ pub const Shell = struct {
                 o.path,
                 bytes,
             )) catch |e| switch (e) {
-                error.OutOfMemory, error.Limit => return e,
+                error.OutOfMemory => return e,
+                // The volume caps each file, so a write past the cap fails as EFBIG does
+                // and the script goes on.
+                error.Limit => {
+                    o.failed = true;
+                    o.reason = "File too large";
+                },
                 else => {
                     o.failed = true;
                     o.reason = ioMessage(e);
@@ -5293,6 +5299,24 @@ pub const Shell = struct {
         return if (listing) 0 else 1;
     }
 
+    /// Reports a tool's failed write to /dev/full or a file as GNU's close_stdout does,
+    /// without the shell's prefix, and fails the tool.
+    fn checkToolWrite(sh: *Shell, name: Bytes, status: u8) Error!u8 {
+        assert(sh.frames.items.len <= max_frames);
+        assert(name.len > 0);
+        const open = sh.env.fds[1] orelse return status;
+        const o = switch (open) {
+            .out => |o| o,
+            .both => |b| b.out,
+            .in => return status,
+        };
+        if (!o.failed) return status;
+        o.failed = false;
+        if (status != 0) return status;
+        try sh.print(2, "{s}: write error: {s}\n", .{ name, o.reason });
+        return 1;
+    }
+
     /// POSIX ends a non-interactive shell when a special builtin fails. bash 5.3 ends it for a
     /// usage error (status 2) unless the status is tested, and for the errors a builtin marks
     /// in `special_error`, such as an assignment to a readonly variable.
@@ -5442,7 +5466,9 @@ pub const Shell = struct {
             sh.program = if (sh.bare) "" else name;
             sh.bare = false;
             if (builtins.findRunner(base)) |r| return sh.runner(index, r, copy);
-            if (builtins.findTool(base)) |tool| return sh.finish(try tool(sh, copy));
+            if (builtins.findTool(base)) |tool| {
+                return sh.finish(try sh.checkToolWrite(base, try tool(sh, copy)));
+            }
             return sh.utility(index, copy);
         }
         sh.reached(.path, shown, argv);
@@ -5513,7 +5539,9 @@ pub const Shell = struct {
             const runs = builtins.findRunner(name) != null or builtins.findTool(name) != null;
             if (runs or utils.stream(name)) sh.reached(.utility, name, argv);
             if (builtins.findRunner(name)) |r| return sh.runner(index, r, argv);
-            if (builtins.findTool(name)) |tool| return sh.finish(try tool(sh, argv));
+            if (builtins.findTool(name)) |tool| {
+                return sh.finish(try sh.checkToolWrite(name, try tool(sh, argv)));
+            }
             if (utils.stream(name)) return sh.utility(index, argv);
         }
         if (try sh.callHost(index, argv)) {
