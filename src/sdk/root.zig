@@ -3089,6 +3089,21 @@ pub const Cell = struct {
         if (m.flying(to.node, to.id)) return error.UnknownCall;
         defer loop.prune();
         if (to.node.parent == null) return cell.local(id, value, failed, now);
+        return cell.settleChild(to, value, failed, now);
+    }
+
+    /// The rest of `settle` for a call of a child cell. It stays out of line, so the root's
+    /// path compiles small.
+    noinline fn settleChild(
+        cell: *Cell,
+        to: Loop.Target,
+        value: []const u8,
+        failed: bool,
+        now: ?f64,
+    ) Error!void {
+        const loop = cell.loop.?;
+        const m = &loop.machine;
+        assert(to.node.parent != null);
         if (cell.current.status != .waiting) return error.UnknownCall;
         try cell.runtime.owner(if (cell.recovering) &loop.job else null);
         const child = to.node.cell;
