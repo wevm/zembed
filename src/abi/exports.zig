@@ -963,7 +963,7 @@ fn step(job: *Job, out: *Io.Writer) !void {
     if (progress == .idle and job.kind != .steps) {
         job.idle = true;
         try out.writeAll(",\"state\":");
-        try wire.writeState(out, (try job.cell()).pass(), try job.cell(), null);
+        try wire.writeState(out, (try job.cell()).pass(), try job.cell(), null, false);
     }
     if (progress == .done) {
         var result = Io.Writer.Allocating.init(job.arena.allocator());
@@ -1044,7 +1044,7 @@ fn report(job: *Job, out: *Buf, incremental: bool) i32 {
     const state = if (incremental) cell.delta(&cursor, &removed) else if (job.idle) cell.pass() else cell.state();
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
-    wire.writeState(&writer.writer, state, cell, removed) catch return comptime index("OutOfMemory");
+    wire.writeState(&writer.writer, state, cell, removed, true) catch return comptime index("OutOfMemory");
     const code = written(&writer, out);
     if (incremental and code == 0) job.cursor = cursor;
     return code;

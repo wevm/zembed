@@ -645,7 +645,15 @@ pub fn writeEvent(out: *Io.Writer, event: sdk.Event) Io.Writer.Error!void {
 }
 
 /// Write a cell's state in the TypeScript SDK's `State` shape.
-pub fn writeState(out: *Io.Writer, state: sdk.State, cell: ?*const sdk.Cell, removed: ?[]const u32) Io.Writer.Error!void {
+/// `whole` states that `out` keeps every byte it wrote in its buffer, as an allocating writer
+/// does, so events that repeat the pending calls copy their bytes.
+pub fn writeState(
+    out: *Io.Writer,
+    state: sdk.State,
+    cell: ?*const sdk.Cell,
+    removed: ?[]const u32,
+    whole: bool,
+) Io.Writer.Error!void {
     try out.print("{{\"status\":\"{t}\",", .{state.status});
     if (removed) |slots| {
         try out.writeAll("\"removed\":[");
@@ -656,12 +664,19 @@ pub fn writeState(out: *Io.Writer, state: sdk.State, cell: ?*const sdk.Cell, rem
         try out.writeAll("],");
     }
     try out.writeAll("\"pending\":[");
+    const start = out.end;
     for (state.pending, 0..) |call, i| {
         if (i != 0) try out.writeByte(',');
         try writeCallOf(out, call, cell);
     }
+    const end = out.end;
     try out.writeAll("],\"events\":[");
-    for (state.events, 0..) |event, i| {
+    if (whole and state.pending.len != 0 and repeatsPending(state)) {
+        // The events write the same calls, so they take the pending list's bytes.
+        assert(end > start);
+        const copy = try out.writableSlice(end - start);
+        @memcpy(copy, out.buffer[start..end]);
+    } else for (state.events, 0..) |event, i| {
         if (i != 0) try out.writeByte(',');
         if (event == .call) try writeCallOf(out, event.call, cell) else try writeEvent(out, event);
     }
@@ -678,6 +693,21 @@ pub fn writeState(out: *Io.Writer, state: sdk.State, cell: ?*const sdk.Cell, rem
         .fuel, .operations => @tagName(limit),
     }});
     try out.writeByte('}');
+}
+
+/// Whether the events are exactly the pending calls, field for field and in order.
+fn repeatsPending(state: sdk.State) bool {
+    if (state.events.len != state.pending.len) return false;
+    for (state.events, state.pending) |event, call| {
+        if (event != .call) return false;
+        const made = event.call;
+        if (made.id != call.id or made.omitted != call.omitted) return false;
+        if (made.timer_ms != call.timer_ms) return false;
+        if (!std.mem.eql(u8, made.tool, call.tool)) return false;
+        if (!std.mem.eql(u8, made.input, call.input)) return false;
+        if (!std.mem.eql(u8, made.operation_id, call.operation_id)) return false;
+    }
+    return true;
 }
 
 /// Write answers in the TypeScript SDK's `Answer` shape, which `parseSpawn` reads back.
