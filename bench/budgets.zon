@@ -6,7 +6,9 @@
     // and Linux x86_64 2,368,936, after return values, console and Codex's output helpers.
     // A 32 KiB prelude gap before the stored heap added 16,384 bytes: Linux went from 2,370,760
     // to 2,387,144, and macOS from 2,416,720 to about 2,433,104.
-    .cell_bytes = 2_442_000,
+    // The LZMA codec, heap growth and write marks took macOS from 2,433,136 to 2,482,384 bytes,
+    // and Linux from 2,390,888 to 2,428,984.
+    .cell_bytes = 2_484_000,
     // Both cells carry realm creation and script evaluation. Locale images remain optional.
     // Return values, console and Codex's output helpers took it from 863,759 to 866,976 bytes.
     // Thaw's checks of realm fields, saved realm records, queued jobs and natives took it from
