@@ -9,6 +9,7 @@ const Str = extern struct { ptr: ?[*]const u8, len: usize };
 const Buf = extern struct { ptr: ?[*]u8, len: usize };
 const Sandbox = opaque {};
 const Sink = opaque {};
+const Job = opaque {};
 
 const Host = extern struct {
     size: u32,
@@ -22,6 +23,11 @@ const Host = extern struct {
 };
 
 extern fn zembed_sandbox_open(options: Str, host: *const Host, store: ?*anyopaque, out: *?*Sandbox) i32;
+extern fn zembed_sandbox_spawn(view: *Sandbox, source: Str, options: Str, out: *?*Job) i32;
+extern fn zembed_job_resolve(job: *Job, id: u32, value: Str, now: f64) i32;
+extern fn zembed_job_state(job: *Job, out: *Buf) i32;
+extern fn zembed_job_delta(job: *Job, out: *Buf) i32;
+extern fn zembed_job_release(job: *Job) void;
 extern fn zembed_sandbox_fs_bytes(view: *Sandbox, action: Str, input: Str, data: Str, out: *Buf) i32;
 extern fn zembed_backend_answer(sandbox: *Sandbox, op: u32, path: Str, arg: Str, code: u32, reply: Str) i32;
 extern fn zembed_sink_reserve(sink: *Sink, len: u32) ?[*]u8;
@@ -109,4 +115,72 @@ test "a late answer that lands before the backend returns serves the retry" {
     try testing.expectEqual(0, code);
     try testing.expectEqualStrings("hello", out.ptr.?[0..out.len]);
     try testing.expect(tries < max_backend_retries);
+}
+
+test "the job bridge transfers a linear number of bytes across a wide drain" {
+    const host: Host = .{ .size = @sizeOf(Host), .context = null, .backend = null };
+    var box: ?*Sandbox = null;
+    try testing.expectEqual(0, zembed_sandbox_open(str("{}"), &host, null, &box));
+    defer zembed_sandbox_release(box.?);
+    const small = try drain(box.?, 1000);
+    const large = try drain(box.?, 10000);
+    // One extra digit per ID and input fits well below twice the change in width.
+    try testing.expect(large < 20 * small);
+}
+
+fn drain(box: *Sandbox, width: u32) !u64 {
+    var buf: [256]u8 = undefined;
+    const source = try std.fmt.bufPrint(&buf,
+        \\const calls = []
+        \\for (let i = 0; i < {d}; ++i) calls.push(tools.t(i))
+        \\await Promise.all(calls)
+    , .{width});
+    var job: ?*Job = null;
+    try testing.expectEqual(0, zembed_sandbox_spawn(box, str(source), str("{}"), &job));
+    defer zembed_job_release(job.?);
+    var total: u64 = 0;
+    var id = width;
+    while (true) : (id -= 1) {
+        var delta: Buf = undefined;
+        try testing.expectEqual(0, zembed_job_delta(job.?, &delta));
+        defer zembed_free(delta);
+        total += delta.len;
+        // A full refresh per answer crosses even one KiB per call early in the small run.
+        try testing.expect(total < width * 1024);
+        if (id == 0) break;
+        try testing.expectEqual(0, zembed_job_resolve(job.?, id, str("null"), std.math.nan(f64)));
+    }
+    return total;
+}
+
+test "a full read never consumes edits and a skipped edit starts a new base" {
+    const host: Host = .{ .size = @sizeOf(Host), .context = null, .backend = null };
+    var box: ?*Sandbox = null;
+    try testing.expectEqual(0, zembed_sandbox_open(str("{}"), &host, null, &box));
+    defer zembed_sandbox_release(box.?);
+    const source = "const a=[]; for(let i=0;i<8;i++) a.push(tools.t(i)); await Promise.all(a)";
+    var job: ?*Job = null;
+    try testing.expectEqual(0, zembed_sandbox_spawn(box.?, str(source), str("{}"), &job));
+    defer zembed_job_release(job.?);
+    var report: Buf = undefined;
+    try testing.expectEqual(0, zembed_job_delta(job.?, &report));
+    zembed_free(report);
+    try testing.expectEqual(0, zembed_job_resolve(job.?, 4, str("1"), std.math.nan(f64)));
+    try testing.expectEqual(0, zembed_job_state(job.?, &report));
+    zembed_free(report);
+    try testing.expectEqual(0, zembed_job_delta(job.?, &report));
+    {
+        defer zembed_free(report);
+        try testing.expectEqualStrings(
+            \\{"status":"waiting","removed":[3],"pending":[],"events":[]}
+        , report.ptr.?[0..report.len]);
+    }
+    for ([_]u32{ 2, 7 }) |id|
+        try testing.expectEqual(0, zembed_job_resolve(job.?, id, str("1"), std.math.nan(f64)));
+    var full: Buf = undefined;
+    try testing.expectEqual(0, zembed_job_state(job.?, &full));
+    defer zembed_free(full);
+    try testing.expectEqual(0, zembed_job_delta(job.?, &report));
+    defer zembed_free(report);
+    try testing.expectEqualStrings(full.ptr.?[0..full.len], report.ptr.?[0..report.len]);
 }

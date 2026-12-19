@@ -839,6 +839,17 @@ default:
   let sandbox = try await Sandbox.create()
   guard let second = rest.first else { throw ParityError("missing slice") }
   switch mode {
+  case "--drain":
+    let cell = try sandbox.js.spawn(second)
+    let ids = rest[1].split(separator: ",").compactMap { UInt32($0) }
+    guard let first = ids.first else { throw ParityError("missing id") }
+    let retained = try cell.resolve(first, .number(Double(first)))
+    do {
+      try cell.reject(first, "duplicate")
+      throw ParityError("duplicate reply")
+    } catch HostError.unknownCall {}
+    for id in ids.dropFirst() { try cell.resolve(id, .number(Double(id))) }
+    write(describe(retained) + describe(cell.state))
   case "--fresh": try await fresh(sandbox, second)
   case "--nested": write(try firstText(try await sandbox.js.exec(second).output))
   default:

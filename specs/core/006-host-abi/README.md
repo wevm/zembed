@@ -38,6 +38,20 @@ sandbox. The host settles a token once with a JSON value or a rejection message.
 A step also returns after a fuel slice, so the host can cancel or yield between slices.
 Synchronous sources stay callbacks: the clock, random numbers, sync tools and fs backends.
 
+### Manual cells
+
+`zembed_job_state` returns every pending call in issue order. It leaves the job's cursor alone.
+One consumer per job can read `zembed_job_delta` after each resolve, reject or proceed instead.
+The core advances the cursor only after a successful write.
+
+Without `removed`, replace all slots with `pending`. Otherwise retire the zero-based slots in
+`removed` without shifting survivors, then append `pending`. Replace all other fields each time.
+For example, retiring slot 1 of `[a,b,c]` and appending `d` leaves `c` at 2 and `d` at 3.
+
+The first report, a skipped step, compaction, multiple realms, idle and termination all return
+full lists. The cursor stays out of snapshots. A restore starts with a full list and never
+dispatches a call just to reconstruct it.
+
 ### Codes
 
 `src/abi/contract.zon` holds every code, name and bound the SDKs share. `zig build abi` writes
@@ -78,6 +92,8 @@ config that TLC must reject by that law's invariant.
 # Check the model's verdicts and the law links. The packet has no lab yet.
 zig build spec trace -Dpackets=abi -Dtla2tools="$TLA2TOOLS_JAR"
 zig build abi-check
+# Bound the bytes per answer and compare delivery orders across the SDKs.
+zig build test-abi test:sdk:conformance
 ```
 
 ## References

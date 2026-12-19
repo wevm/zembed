@@ -294,6 +294,11 @@ int32_t zembed_job_step(zembed_job *job, zembed_buf *out);
 int32_t zembed_job_settle(zembed_job *job, uint64_t token, zembed_str reply);
 // The last idle pass with its events, or the stop after a call.
 int32_t zembed_job_state(zembed_job *job, zembed_buf *out);
+// One consumer per job. Read after each resolve, reject or proceed. A first read or
+// a report without removed replaces all slots with pending. Otherwise retire the
+// zero-based slots in removed without shifting, then append pending. Other fields
+// replace their previous values. A job_state read never advances this cursor.
+int32_t zembed_job_delta(zembed_job *job, zembed_buf *out);
 // The result the done step reported, which every later step repeats.
 int32_t zembed_job_result(zembed_job *job, zembed_buf *out);
 // A NaN `now` leaves a deterministic cell's clock where it is.

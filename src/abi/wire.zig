@@ -590,13 +590,12 @@ pub fn writeEvent(out: *Io.Writer, event: sdk.Event) Io.Writer.Error!void {
     switch (event) {
         .call => |call| try writeCall(out, call),
         .output => |item| switch (item) {
-            .text => |text| try std.json.Stringify.value(.{ .type = "text", .text = text }, .{}, out),
-            .image => |image| try std.json.Stringify.value(.{
-                .type = "image",
-                .dataUrl = image.data_url,
-                .detail = image.detail,
-            }, .{}, out),
-            .audio => |audio| try std.json.Stringify.value(.{ .type = "audio", .dataUrl = audio.data_url }, .{}, out),
+            .text => |text| try out.print("{{\"type\":\"text\",\"text\":{f}}}", .{std.json.fmt(text, .{})}),
+            .image => |image| try out.print("{{\"type\":\"image\",\"dataUrl\":{f},\"detail\":{f}}}", .{
+                std.json.fmt(image.data_url, .{}),
+                std.json.fmt(image.detail, .{}),
+            }),
+            .audio => |audio| try out.print("{{\"type\":\"audio\",\"dataUrl\":{f}}}", .{std.json.fmt(audio.data_url, .{})}),
         },
         .store => |entry| try out.print("{{\"type\":\"store\",\"key\":{f},\"value\":{s}}}", .{
             std.json.fmt(entry.key, .{}),
@@ -607,19 +606,27 @@ pub fn writeEvent(out: *Io.Writer, event: sdk.Event) Io.Writer.Error!void {
             std.json.fmt(message.name, .{}),
             if (message.data.len == 0) "null" else message.data,
         }),
-        .log => |line| try std.json.Stringify.value(.{
-            .type = "log",
-            .level = @tagName(line.level),
-            .text = line.text,
-        }, .{}, out),
-        .notice => |text| try std.json.Stringify.value(.{ .type = "notice", .text = text }, .{}, out),
+        .log => |line| try out.print("{{\"type\":\"log\",\"level\":\"{t}\",\"text\":{f}}}", .{
+            line.level,
+            std.json.fmt(line.text, .{}),
+        }),
+        .notice => |text| try out.print("{{\"type\":\"notice\",\"text\":{f}}}", .{std.json.fmt(text, .{})}),
         .yield => try out.writeAll("{\"type\":\"yield\"}"),
     }
 }
 
 /// Write a cell's state in the TypeScript SDK's `State` shape.
-pub fn writeState(out: *Io.Writer, state: sdk.State, cell: ?*const sdk.Cell) Io.Writer.Error!void {
-    try out.print("{{\"status\":\"{t}\",\"pending\":[", .{state.status});
+pub fn writeState(out: *Io.Writer, state: sdk.State, cell: ?*const sdk.Cell, removed: ?[]const u32) Io.Writer.Error!void {
+    try out.print("{{\"status\":\"{t}\",", .{state.status});
+    if (removed) |slots| {
+        try out.writeAll("\"removed\":[");
+        for (slots, 0..) |slot, i| {
+            if (i != 0) try out.writeByte(',');
+            try out.print("{d}", .{slot});
+        }
+        try out.writeAll("],");
+    }
+    try out.writeAll("\"pending\":[");
     for (state.pending, 0..) |call, i| {
         if (i != 0) try out.writeByte(',');
         try writeCallOf(out, call, cell);

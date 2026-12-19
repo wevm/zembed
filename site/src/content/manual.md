@@ -6,7 +6,11 @@ A manual cell runs until it needs an answer from the harness. JavaScript, shell 
 
 **`resolve` and `reject` run no tool automatically.** The guest's `tools` proxy turns each call into a pending request, even for a registered tool. `tools.market.price(input)` creates a call named `market.price`. To let the sandbox answer its own tools, drive the cell with [`for await`](#manual).
 
-Inspect `cell.state` after every step. `events` lists the new effects since the last step. `pending` lists every call still outstanding, so an older call can stay pending without a new event.
+`events` lists new effects since the last step. `pending` lists all outstanding calls in issue order. The guest receives answers in delivery order, which decides the winner of `Promise.race`.
+
+For wide batches, collect new calls from `events`. Read `pending` after a restore or when the host needs the full list. A full list after each answer costs quadratic work across the batch.
+
+In Zig, `cell.state()` requests the full list. For incremental reads, start each cell with a null `?Cell.Cursor` and call `cell.delta(&cursor, &removed)` after each step. A null `removed` replaces the list. Otherwise retire those slots without shifting and append `pending`.
 
 |Status|Meaning|Next action|
 |---|---|---|

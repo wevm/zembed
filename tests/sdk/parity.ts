@@ -1,5 +1,5 @@
 /**
- * Check automatic execution and exchange real snapshots across all nine SDK pairs.
+ * Check automatic execution and exchange real snapshots across every SDK pair.
  * Each worker checks a hand-computed transcript. A restore repeats only the stored values.
  * @module
  */
@@ -54,6 +54,23 @@ const cases = [
     slice: 0,
     start: 'waiting[2,]setTimeout:1:123|clear:1|b:2:0|',
     resume: 'waiting[2,]ok[]text:caught|',
+  },
+  {
+    // A single step retires both an old timer and the answered call, then adds a new call.
+    source: `
+      const timer = setTimeout(() => text('late'), 123)
+      const a = tools.a(1).catch(error => error.message)
+      const b = tools.b(2)
+      const c = tools.c(3)
+      const d = tools.d(4)
+      await tools.e(5)
+      clearTimeout(timer)
+      const f = tools.f(6)
+      text(await Promise.all([a,b,c,d,f]))`,
+    slice: 0,
+    start: 'waiting[1,2,3,4,5,6,]setTimeout:1:123|a:2:1|b:3:2|c:4:3|d:5:4|e:6:5|',
+    resume: 'waiting[1,2,3,4,5,6,]waiting[2,3,4,5,7,]clear:1|f:7:6|' +
+      'waiting[2,3,4,5,]waiting[2,3,4,]waiting[2,3,]waiting[2,]ok[]text:["denied",42,42,42,42]|',
   },
   {
     // The context crosses the snapshot without entering the source, and stays frozen.
@@ -251,6 +268,68 @@ const workers: Record<string, Worker> = { wasm }
 for (const [name, path] of Object.entries(natives)) workers[name] = native(path)
 const count = Object.keys(workers).length
 const pairs = `all ${count * count} SDK pairs`
+
+// Measure the public settlement path, including the bridge. The first report outlives every
+// compaction. Its pending list stays in issue order, while the first reply wins the race.
+function drain(host: string, ids: readonly number[]) {
+  const source = `
+    const calls = []
+    for (let i = 1; i <= ${ids.length}; i++) calls.push(tools.t(i))
+    const first = await Promise.race(calls)
+    const values = await Promise.all(calls)
+    let total = 0
+    for (let i = 0; i < values.length; ++i) total += (i + 1) * values[i]
+    text([first, total])`
+  if (host !== 'wasm') return child.execFileSync(natives[host]!, ['--drain', source, ids.join(',')], {
+    encoding: 'utf8', input: '', timeout: 60000,
+  })
+  const cell = os.js.spawn(source)
+  const first = ids[0]!
+  try {
+    const retained = cell.resolve({ id: first, value: first })
+    assert.throws(() => cell.reject({ id: first, message: 'duplicate' }), { code: 'unknown-call' })
+    for (const id of ids.slice(1)) cell.resolve({ id, value: id })
+    const end = cell.state
+    cell.close()
+    return describe(retained) + describe(end)
+  } finally {
+    cell.close()
+  }
+}
+
+function measure(host: string, order: string, width: number) {
+  const ids = Array.from({ length: width }, (_, i) => i + 1)
+  if (order === 'reverse') ids.reverse()
+  if (order === 'shuffled') {
+    let seed = 7
+    for (let i = width - 1; i > 0; i--) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      const j = seed % (i + 1)
+      const swap = ids[i]!
+      ids[i] = ids[j]!
+      ids[j] = swap
+    }
+  }
+  const pending = ids.slice(1).sort((a, b) => a - b).join(',')
+  const sum = width * (width + 1) * (2 * width + 1) / 6
+  const expected = `waiting[${pending},]ok[]text:[${ids[0]},${sum}]|`
+  const start = performance.now()
+  const line = drain(host, ids)
+  const elapsed = performance.now() - start
+  assert.equal(line, expected, `${host}: ${order} at ${width}`)
+  return elapsed
+}
+
+for (const host of Object.keys(workers)) {
+  for (const order of ['fifo', 'reverse', 'shuffled']) {
+    measure(host, order, 8)
+    const small = measure(host, order, 1000)
+    const large = measure(host, order, 10000)
+    process.stdout.write(`${host} ${order} 1k→10k: ${small.toFixed(1)}→${large.toFixed(1)} ms\n`)
+    assert.ok(large < 30 * small, `${host} ${order}: ${large / small}x growth`)
+  }
+}
+
 for (const scenario of cases) {
   for (const [from, start] of Object.entries(workers)) {
     const checkpoint = start(scenario)
@@ -415,21 +494,24 @@ for (const [language, source, name, expected] of [
   process.stdout.write(`Differential (${count}): each SDK names why it refuses a checkpoint.\n`)
 }
 
-// Answers a TypeScript cell recorded replay to the same stop in every SDK, and the Rust SDK
-// records them in the same JSON form.
+// The second call wins even on replay. Sorting the tape by ID would let the first win.
 {
   const source = `const r = Math.random()
-const a = await tools.a(1)
-let e = ''
-try { await tools.b('x') } catch (error) { e = error.message }
-text(JSON.stringify([r, a, e, Date.now(), await tools.c()]))`
+const a = tools.a(1)
+const b = tools.b('x').catch(error => error.message)
+const first = await Promise.race([a,b])
+text(JSON.stringify([first, await a, await b, Date.now(), await tools.c(), r]))`
   const deterministic = { seed: 9, startedAt: 1000 }
   const cell = os.js.spawn(source, { deterministic, id: 'replay-1', typescript: false })
-  cell.resolve({ id: 1, now: 2000, value: 5 })
   cell.reject({ id: 2, message: 'no' })
+  cell.resolve({ id: 1, now: 2000, value: 5 })
   const answers = cell.takeAnswers()
   const end = describe(cell.resolve({ id: 3, value: 42 }))
   cell.close()
+  // A clock read records host time, distinct from the answer's delivery time.
+  const clock = answers[2]
+  assert.ok(clock?.call.type === 'clock' && 'value' in clock && Array.isArray(clock.value))
+  assert.ok(end.startsWith(`ok[]text:["no",5,"no",${clock.value[0]![0]},42,`), end)
   const again = os.js.spawn(source, { answers, deterministic, id: 'replay-1', typescript: false })
   const line = describe(again.state) + describe(again.resolve({ id: 3, value: 42 }))
   again.close()

@@ -73,6 +73,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let sandbox = Sandbox::new()?;
     let slice = args.next();
+    if source.as_deref() == Some("--drain") {
+        let mut cell = sandbox.js.spawn(&slice.ok_or("missing source")?)?;
+        let order = args.next().ok_or("missing order")?;
+        let mut ids = order.split(',');
+        let first = ids.next().ok_or("missing id")?.parse::<u32>()?;
+        let retained = cell.resolve(first, first)?.clone();
+        assert_eq!(cell.reject(first, "duplicate"), Err(Error::UnknownCall));
+        for id in ids {
+            let id = id.parse::<u32>()?;
+            cell.resolve(id, id)?;
+        }
+        describe(&retained, &mut out)?;
+        describe(cell.state(), &mut out)?;
+        return Ok(());
+    }
     if source.as_deref() == Some("--sources") {
         return sources(&slice.ok_or("missing source")?, &mut out);
     }

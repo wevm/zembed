@@ -1396,7 +1396,7 @@ pub const Session = struct {
         ) orelse return error.SessionUnavailable;
         self.generation += 1;
         cell.drop();
-        while (cell.calls.items.len != 0) cell.remove(@intCast(cell.calls.items.len - 1));
+        cell.clearCalls();
         cell.recover_pending = false;
         errdefer self.unavailable = true;
         try cell.update(status);
@@ -1565,7 +1565,6 @@ const Script = struct {
         const s = try create(cell, saved.language, saved.parent, saved.input);
         for (saved.history) |effect| try s.observations.append(s.arena.allocator(), effect);
         try s.wait(cell, saved.kind, saved.leaf);
-        cell.current.pending = cell.calls.items;
     }
 
     fn languageOf(call: Call) ?script.Language {
@@ -1575,7 +1574,7 @@ const Script = struct {
         return null;
     }
 
-    fn wait(s: *Script, cell: *Cell, kind: script.Kind, call: Call) Allocator.Error!void {
+    fn wait(s: *Script, cell: *Cell, kind: script.Kind, call: Call) script.Error!void {
         assert(kind != .file);
         try cell.remember(call);
         s.leaf = cell.calls.items[cell.calls.items.len - 1];
@@ -1994,11 +1993,13 @@ const Checkpoint = struct {
         if (has_scripts) for (saved.scripts) |s| try Script.restore(&cell, s);
         // A sibling can advance more than once. Its new leaf follows all older calls,
         // regardless of the order in which the parent started its children.
+        cell.compactCalls();
         if (cell.calls.items.len != saved.pending.len) return error.InvalidSnapshot;
         for (saved.pending, 0..) |id, i| {
             const at_call = cell.find(id) orelse return error.InvalidSnapshot;
             if (at_call < i) return error.InvalidSnapshot;
             std.mem.swap(Call, &cell.calls.items[i], &cell.calls.items[at_call]);
+            if (i != at_call) cell.reordered = true;
         }
         cell.current.events = &.{};
         cell.restored = false;
@@ -2056,7 +2057,12 @@ pub const Cell = struct {
     unnamed: bool = false,
     poisoned: bool = false,
     scratch: Arena,
+    // Slots stay in issue order. A removal leaves a hole until half the slots are dead.
+    // The ABI cursor names a prefix of both lists within one generation.
     calls: std.ArrayList(Call) = .empty,
+    reordered: bool = false,
+    removed: std.ArrayList(u32) = .empty,
+    generation: u64 = 0,
     current: State = .{ .status = .paused },
     recover_pending: bool = false,
     /// A manual cell checks ownership before host-driven steps. Named automatic runs report
@@ -2140,7 +2146,7 @@ pub const Cell = struct {
         const streams = ran orelse {
             const events = try cell.scratch.allocator().alloc(Event, 1);
             events[0] = .{ .call = s.leaf };
-            cell.current = .{ .status = .waiting, .pending = cell.calls.items, .events = events };
+            cell.current = .{ .status = .waiting, .events = events };
             cell.steps += 1;
             return;
         };
@@ -2199,8 +2205,9 @@ pub const Cell = struct {
     pub fn deinit(cell: *Cell) void {
         // Workers borrow the pending calls' strings, so the loop stops before they go.
         cell.drop();
-        while (cell.calls.items.len != 0) cell.remove(@intCast(cell.calls.items.len - 1));
+        cell.clearCalls();
         cell.calls.deinit(cell.runtime.allocator);
+        cell.removed.deinit(cell.runtime.allocator);
         cell.runtime.allocator.free(cell.run_id);
         cell.scratch.deinit();
         if (cell.tape) |tape| {
@@ -2221,9 +2228,42 @@ pub const Cell = struct {
     /// deinit remains valid. Invalid JSON, unknown calls and wrong phases do not advance it.
     pub fn state(cell: *const Cell) State {
         var view = cell.current;
+        if (view.status == .waiting or view.status == .paused) view.pending = cell.pendingCalls();
         if (cell.loop) |loop| {
             if (loop.machine.nodes.items.len > 1) view.pending = loop.pending.items;
         }
+        return view;
+    }
+
+    /// The ABI owns one cursor per job. Only consecutive, single-realm stops share slots.
+    pub const Cursor = struct { generation: u64, steps: u64, slots: u32, removed: u32 };
+
+    /// A null removal list replaces all slots. Otherwise retire these zero-based slots and
+    /// append `pending`. All slices borrow the cell until its next step.
+    pub fn delta(cell: *Cell, cursor: *?Cursor, removed: *?[]const u32) State {
+        const previous = cursor.*;
+        cursor.* = null;
+        removed.* = null;
+        if (cell.current.status != .waiting and cell.current.status != .paused)
+            return cell.state();
+        if (cell.loop) |loop| if (loop.machine.nodes.items.len > 1) return cell.state();
+        var view = cell.current;
+        if (previous) |base| {
+            if (cell.generation == base.generation and cell.steps - base.steps <= 1) {
+                view.pending = cell.calls.items[base.slots..];
+                removed.* = cell.removed.items[base.removed..];
+            }
+        }
+        if (removed.* == null) {
+            cell.compactCalls();
+            view.pending = cell.calls.items;
+        }
+        cursor.* = .{
+            .generation = cell.generation,
+            .steps = cell.steps,
+            .slots = @intCast(cell.calls.items.len),
+            .removed = @intCast(cell.removed.items.len),
+        };
         return view;
     }
 
@@ -2536,15 +2576,16 @@ pub const Cell = struct {
         defer cell.runtime.allocator.free(scripts);
         for (cell.scripts.items, scripts) |s, *slot| slot.* = s.save();
         var pending: [max_pending]u32 = undefined;
-        assert(cell.calls.items.len <= pending.len);
+        const calls = cell.pendingCalls();
+        assert(calls.len <= pending.len);
         assert(cell.current.status == .waiting);
-        for (cell.calls.items, 0..) |call, i| pending[i] = call.id;
+        for (calls, 0..) |call, i| pending[i] = call.id;
         const saved: Checkpoint = .{
             .parent = parent,
             .call = node.call,
             .loan = if (meter.tree) |tree| tree.fuel else null,
             .links = node.links.items,
-            .pending = pending[0..cell.calls.items.len],
+            .pending = pending[0..calls.len],
             .scripts = scripts,
             .next_leaf = cell.next_leaf,
             .deterministic = cell.tape != null,
@@ -2870,7 +2911,7 @@ pub const Cell = struct {
             if (m.nodes.items.len == 1) return;
             for (m.nodes.items) |node| {
                 var count: u32 = 0;
-                for (node.cell.calls.items) |call| {
+                for (node.cell.pendingCalls()) |call| {
                     if (m.flying(node, call.id)) continue;
                     var leaf = call;
                     if (node.parent != null) {
@@ -3091,25 +3132,100 @@ pub const Cell = struct {
     }
 
     fn find(cell: *const Cell, id: u32) ?u32 {
-        for (cell.calls.items, 0..) |call, i| if (call.id == id) return @intCast(i);
+        const slots = cell.calls.items;
+        if (slots.len == 0) return null;
+        // The VM numbers requests in issue order. Dense batches index directly even
+        // after arbitrary retirements. A compacted range can have gaps between IDs.
+        if (cell.reordered) {
+            // A checkpoint or a child script can interleave leaf IDs with VM IDs.
+            for (slots, 0..) |call, i| {
+                if (call.id == id and call.input.len != 0) return @intCast(i);
+            }
+            return null;
+        }
+        if (id < slots[0].id or id > slots[slots.len - 1].id) return null;
+        var lo: u32 = 0;
+        var hi: u32 = @intCast(slots.len);
+        var at = @min(id - slots[0].id, hi - 1);
+        while (lo < hi) {
+            const call = slots[at];
+            if (call.id == id) return if (call.input.len == 0) null else at;
+            if (call.id < id) lo = at + 1 else hi = at;
+            at = lo + (hi - lo) / 2;
+        }
         return null;
+    }
+
+    fn callCount(cell: *const Cell) u32 {
+        return @intCast(cell.calls.items.len - cell.removed.items.len);
+    }
+
+    // Only a full read needs a contiguous slice. Its space follows the slots so the
+    // infallible state accessor never allocates and does not renumber a delta's slots.
+    fn pendingCalls(cell: *const Cell) []const Call {
+        const items = cell.calls.items;
+        if (cell.removed.items.len == 0) return items;
+        const view = items.ptr[items.len..cell.calls.capacity];
+        assert(view.len >= cell.callCount());
+        var count: u32 = 0;
+        for (items) |call| {
+            if (call.input.len == 0) continue;
+            view[count] = call;
+            count += 1;
+        }
+        assert(count == cell.callCount());
+        return view[0..count];
+    }
+
+    fn clearCalls(cell: *Cell) void {
+        for (cell.calls.items) |call| {
+            if (call.input.len == 0) continue;
+            cell.runtime.allocator.free(call.tool);
+            cell.runtime.allocator.free(call.input);
+        }
+        cell.calls.clearRetainingCapacity();
+        cell.reordered = false;
+        cell.removed.clearRetainingCapacity();
+        cell.generation += 1;
+    }
+
+    fn compactCalls(cell: *Cell) void {
+        if (cell.removed.items.len == 0) return;
+        const ordered = cell.pendingCalls();
+        @memcpy(cell.calls.items[0..ordered.len], ordered);
+        cell.calls.items.len = ordered.len;
+        if (ordered.len < 2) cell.reordered = false;
+        cell.removed.clearRetainingCapacity();
+        cell.generation += 1;
     }
 
     fn remove(cell: *Cell, index: u32) void {
         assert(index < cell.calls.items.len);
-        const call = cell.calls.orderedRemove(index);
+        const call = &cell.calls.items[index];
+        assert(call.input.len != 0);
         cell.runtime.allocator.free(call.tool);
         cell.runtime.allocator.free(call.input);
+        // Every live input is JSON, including a timer's decimal delay.
+        call.input = "";
+        cell.removed.appendAssumeCapacity(index);
+        if (cell.removed.items.len >= cell.callCount()) cell.compactCalls();
     }
 
     // Workers borrow these strings until settlement, even across intervening reports.
-    fn remember(cell: *Cell, call: Call) Allocator.Error!void {
+    fn remember(cell: *Cell, call: Call) error{ InvalidJson, OutOfMemory }!void {
         const gpa = cell.runtime.allocator;
+        if (call.input.len == 0 or cell.find(call.id) != null) return error.InvalidJson;
+        const slots = cell.calls.items.len + 1;
+        try cell.calls.ensureTotalCapacity(gpa, 2 * slots);
+        try cell.removed.ensureTotalCapacity(gpa, slots);
         const name = try gpa.dupe(u8, call.tool);
         errdefer gpa.free(name);
         const input = try gpa.dupe(u8, call.input);
         errdefer gpa.free(input);
-        try cell.calls.append(gpa, .{
+        if (cell.calls.getLastOrNull()) |last| {
+            if (call.id <= last.id) cell.reordered = true;
+        }
+        cell.calls.appendAssumeCapacity(.{
             .id = call.id,
             .tool = name,
             .input = input,
@@ -3135,10 +3251,7 @@ pub const Cell = struct {
             .failed => .failed,
         } };
         // A pause leaves the previous report in the backend buffer.
-        if (stop == .paused) {
-            cell.current.pending = cell.calls.items;
-            return;
-        }
+        if (stop == .paused) return;
         const report = try cell.readReport();
         cell.current.events = try report.events(cell.scratch.allocator());
         if (report.@"error") |text| cell.current.@"error" = .from(text);
@@ -3177,7 +3290,6 @@ pub const Cell = struct {
             cell.current.status = .failed;
             cell.current.@"error" = .{ .message = "The cell waits without a pending call." };
         }
-        cell.current.pending = cell.calls.items;
     }
 
     // Puts the values a restored cell stored before its snapshot ahead of this report's events.
@@ -7053,7 +7165,7 @@ pub const Sandbox = struct {
                 },
                 .waiting => {},
             }
-            if (cell.current.pending.len > max_pending) {
+            if (cell.callCount() > max_pending) {
                 job.stop = .{ .limited = .operations };
                 try m.end(node);
                 return true;
@@ -7099,7 +7211,7 @@ pub const Sandbox = struct {
                 if (node.cell.find(flight.id) == null) flight.node = null;
             }
             if (m.loop == null or (node.parent != null and !node.cell.manual)) return;
-            for (node.cell.calls.items) |call| {
+            for (node.cell.pendingCalls()) |call| {
                 if (m.flying(node, call.id)) continue;
                 if (std.mem.indexOfScalar(u32, node.queued.items, call.id) != null) continue;
                 try node.queued.append(gpa, call.id);

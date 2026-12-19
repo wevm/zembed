@@ -21,8 +21,9 @@
     // GitHub backend and `prepare` took it to 7,516,168 bytes, as in the core module below,
     // and live mounts to 7,527,017 bytes. The volume's sorted name index took it from
     // 7,537,265 to 7,540,746 bytes. Backend modes, times, links and directory redirects in the
-    // overlay took it from 7,544,967 to 7,568,149 bytes.
-    .intl_wasm_bytes = 7_571_000,
+    // overlay took it from 7,544,967 to 7,568,149 bytes. The job delta ABI and ordered
+    // slots below took it from 7,570,375 to 7,572,112 bytes.
+    .intl_wasm_bytes = 7_573_000,
     // The sandbox core for JavaScript hosts: engine, both parsers, volume, store, tools, cells
     // and declarations in one module, 1,277,905 bytes packed when it replaced the TypeScript
     // host's separate cell, filesystem, store and declaration modules. Mounts, read-only
@@ -41,8 +42,10 @@
     // directory moves by redirect, took it from 1,381,638 to 1,404,820 bytes: about 12,000 in
     // the overlay, 5,400 in typed parses of the three new `changes` lists, and the rest in the
     // volume's link following and the new metadata calls. Exporting the view's variables to
-    // script runs took it from 1,406,517 to 1,407,043 bytes.
-    .core_wasm_bytes = 1_408_000,
+    // script runs took it from 1,406,517 to 1,407,043 bytes. The job delta ABI and ordered
+    // slots took it to 1,408,783. The code section grew by 1,635 bytes, 519 for reports
+    // and 252 for lookup.
+    .core_wasm_bytes = 1_409_000,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in

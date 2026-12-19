@@ -109,7 +109,8 @@ fn session_restores_active_turn_without_replay() -> Result<(), Box<dyn std::erro
                 input: json!(1),
                 omitted: false,
                 operation_id: String::new()
-            }],
+            }]
+            .into(),
             value: None,
         }
     );

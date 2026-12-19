@@ -81,7 +81,7 @@ fn worker(cut: &str) -> Result<(), Box<dyn std::error::Error>> {
     let waiting = State {
         status: Status::Waiting,
         events: vec![Event::Call(call("crash/1"))],
-        pending: vec![call("crash/1")],
+        pending: vec![call("crash/1")].into(),
         error: None,
         value: None,
     };
@@ -112,7 +112,7 @@ fn resume(dir: &Path, peer: &str, policy: &str) -> Result<(), Box<dyn std::error
     let restored = State {
         status: Status::Waiting,
         events: vec![],
-        pending: vec![call("")],
+        pending: vec![call("")].into(),
         error: None,
         value: None,
     };

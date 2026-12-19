@@ -174,6 +174,7 @@ const Job = struct {
     /// The last step stopped at `idle`, so `zembed_job_state` reports that pass with its
     /// events until the next call changes the cell.
     idle: bool = false,
+    cursor: ?sdk.Cell.Cursor = null,
     /// The result the `done` step wrote, which every later step repeats.
     result: ?[]const u8 = null,
 
@@ -899,6 +900,7 @@ fn stepScript(job: *Job, out: *Io.Writer) !void {
 
 fn step(job: *Job, out: *Io.Writer) !void {
     job.idle = false;
+    job.cursor = null;
     if (job.kind == .invoke) return stepInvoke(job, out);
     if (job.kind == .script) return stepScript(job, out);
     if (job.result) |result| return writeDone(out, result);
@@ -928,7 +930,7 @@ fn step(job: *Job, out: *Io.Writer) !void {
     if (progress == .idle and job.kind != .steps) {
         job.idle = true;
         try out.writeAll(",\"state\":");
-        try wire.writeState(out, (try job.cell()).pass(), try job.cell());
+        try wire.writeState(out, (try job.cell()).pass(), try job.cell(), null);
     }
     if (progress == .done) {
         var result = Io.Writer.Allocating.init(job.arena.allocator());
@@ -994,12 +996,25 @@ export fn zembed_job_result(job: *Job, out: *Buf) i32 {
 
 /// Writes the cell's state: the last `idle` pass with its events, or the stop after a call.
 export fn zembed_job_state(job: *Job, out: *Buf) i32 {
+    return report(job, out, false);
+}
+
+export fn zembed_job_delta(job: *Job, out: *Buf) i32 {
+    return report(job, out, !job.idle);
+}
+
+// Publish the cursor only after the caller owns the update. A failed write loses no edit.
+fn report(job: *Job, out: *Buf, incremental: bool) i32 {
     const cell = job.cell() catch |err| return status(err);
+    var cursor = job.cursor;
+    var removed: ?[]const u32 = null;
+    const state = if (incremental) cell.delta(&cursor, &removed) else if (job.idle) cell.pass() else cell.state();
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
-    const state = if (job.idle) cell.pass() else cell.state();
-    wire.writeState(&writer.writer, state, cell) catch return comptime index("OutOfMemory");
-    return written(&writer, out);
+    wire.writeState(&writer.writer, state, cell, removed) catch return comptime index("OutOfMemory");
+    const code = written(&writer, out);
+    if (incremental and code == 0) job.cursor = cursor;
+    return code;
 }
 
 fn moment(now: f64) ?f64 {

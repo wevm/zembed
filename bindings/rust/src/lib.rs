@@ -15,9 +15,14 @@ pub use listeners::{EventKind, Subscription};
 pub use native::WasmHost;
 pub use run::{ActionError, EventHandler, ExecOptions, Run, RunError};
 pub use sandbox::Sandbox;
+use serde::Deserialize;
 pub use serde_json::{Value, json};
 pub use session::{Session, SessionOptions, Sessions, Turn, TurnLimits, TurnOptions};
-use std::{collections::BTreeMap, fmt, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    sync::{Arc, OnceLock},
+};
 
 /// Replaces `Date` and `performance.now()` in every run, for example with a replay journal.
 #[derive(Clone)]
@@ -526,6 +531,87 @@ impl From<String> for Failure {
     }
 }
 
+/// Outstanding calls in issue order. The core retires stable slots, so reading only a stop's
+/// status or events never copies the surviving calls. A slice read materializes them once.
+#[derive(Clone, Default)]
+pub struct Pending {
+    slots: Vec<Option<Call>>,
+    ordered: OnceLock<Vec<Call>>,
+    count: usize,
+}
+
+impl Pending {
+    /// Number of outstanding calls without copying them.
+    pub const fn len(&self) -> usize {
+        self.count
+    }
+
+    /// Whether every call has settled.
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Borrow the calls in issue order until the next step.
+    pub fn as_slice(&self) -> &[Call] {
+        self.ordered
+            .get_or_init(|| self.slots.iter().flatten().cloned().collect())
+    }
+}
+
+impl From<Vec<Call>> for Pending {
+    fn from(calls: Vec<Call>) -> Self {
+        Self {
+            count: calls.len(),
+            slots: calls.into_iter().map(Some).collect(),
+            ordered: OnceLock::new(),
+        }
+    }
+}
+
+impl std::ops::Deref for Pending {
+    type Target = [Call];
+
+    fn deref(&self) -> &[Call] {
+        self.as_slice()
+    }
+}
+
+impl AsRef<[Call]> for Pending {
+    fn as_ref(&self) -> &[Call] {
+        self.as_slice()
+    }
+}
+
+impl<T: AsRef<[Call]>> PartialEq<T> for Pending {
+    fn eq(&self, other: &T) -> bool {
+        self.as_slice() == other.as_ref()
+    }
+}
+
+impl fmt::Debug for Pending {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self).finish()
+    }
+}
+
+impl<'a> IntoIterator for &'a Pending {
+    type Item = &'a Call;
+    type IntoIter = std::iter::Flatten<std::slice::Iter<'a, Option<Call>>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.slots.iter().flatten()
+    }
+}
+
+impl IntoIterator for Pending {
+    type Item = Call;
+    type IntoIter = std::iter::Flatten<std::vec::IntoIter<Option<Call>>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.slots.into_iter().flatten()
+    }
+}
+
 /// Host-visible state after a step.
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
@@ -534,7 +620,7 @@ pub struct State {
     /// Only the last step's events. A pause emits none.
     pub events: Vec<Event>,
     /// Calls still open across all steps, excluding cleared timers.
-    pub pending: Vec<Call>,
+    pub pending: Pending,
     /// Failure diagnostic for a failed module.
     pub error: Option<Failure>,
     /// Set when the status is `Ok` and the run produced a value: the top-level `return`
@@ -684,8 +770,8 @@ pub(crate) fn event(item: &Value) -> Option<Event> {
 }
 
 impl State {
-    // Reads a cell's state in the core's JSON form.
-    fn parse(json: &Value) -> Self {
+    // Only the core decides which calls survive a step, including timer clears and restores.
+    fn parse(json: &Value, mut pending: Pending) -> Result<Self, Error> {
         let status = match json.get("status").and_then(Value::as_str) {
             Some("waiting") => Status::Waiting,
             Some("paused") => Status::Paused,
@@ -696,19 +782,37 @@ impl State {
         let list = |key: &str| {
             json.get(key)
                 .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
+                .ok_or(Error::InvalidReport)
         };
-        Self {
+        if let Some(removed) = json.get("removed") {
+            pending.ordered.take();
+            for slot in removed.as_array().ok_or(Error::InvalidReport)? {
+                let index = slot
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or(Error::InvalidReport)?;
+                pending
+                    .slots
+                    .get_mut(index)
+                    .and_then(Option::take)
+                    .ok_or(Error::InvalidReport)?;
+                pending.count -= 1;
+            }
+        } else {
+            pending = Pending::default();
+        }
+        for call in list("pending")? {
+            let call = Call::deserialize(call).map_err(|_| Error::InvalidReport)?;
+            pending.slots.push(Some(call));
+            pending.count += 1;
+        }
+        Ok(Self {
             status,
-            events: list("events").iter().filter_map(event).collect(),
-            pending: list("pending")
-                .into_iter()
-                .filter_map(|call| serde_json::from_value(call).ok())
-                .collect(),
+            events: list("events")?.iter().filter_map(event).collect(),
+            pending,
             error: json.get("error").map(|error| run::failure(Some(error))),
             value: json.get("value").cloned(),
-        }
+        })
     }
 }
 
@@ -835,12 +939,12 @@ pub struct Cell {
 
 impl Cell {
     fn new(job: native::Job, shared: Arc<sandbox::Shared>) -> Result<Self, Error> {
-        let state = State::parse(&job.state()?);
+        let state = State::parse(&job.delta()?, Pending::default())?;
         Ok(Self { job, shared, state })
     }
 
     fn refresh(&mut self) -> Result<&State, Error> {
-        self.state = State::parse(&self.job.state()?);
+        self.state = State::parse(&self.job.delta()?, std::mem::take(&mut self.state.pending))?;
         Ok(&self.state)
     }
 

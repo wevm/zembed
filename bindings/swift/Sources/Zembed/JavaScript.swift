@@ -367,6 +367,8 @@ public struct JavaScript: Sendable {
 public final class Cell: @unchecked Sendable {
   let job: OpaquePointer
   let handle: Handle
+  private let lock = NSLock()
+  private var slots = CallSlots()
 
   init(job: OpaquePointer, handle: Handle) {
     self.job = job
@@ -378,7 +380,14 @@ public final class Cell: @unchecked Sendable {
   /// The core's state: the last `next` pass with the events it gathered, or the stop after a
   /// settlement.
   public var state: State {
-    State(Json(parsing: Data((try? Core.buffer { zembed_job_state(job, $0) }) ?? [])) ?? .null)
+    lock.withLock {
+      let bytes = try? Core.buffer { zembed_job_delta(job, $0) }
+      guard let bytes, let json = Json(parsing: Data(bytes)) else {
+        return State(.null, slots: CallSlots())
+      }
+      if json["removed"] == nil { slots = CallSlots() }
+      return State(json, slots: slots)
+    }
   }
 
   /// Settles one call with a JSON value. A timer needs only its id.

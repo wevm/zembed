@@ -1,3 +1,5 @@
+import Foundation
+
 /// Text, an image or audio a guest emits.
 public enum Output: Sendable, Equatable {
   case text(String)
@@ -125,19 +127,54 @@ public enum Status: String, Sendable, Equatable {
   case waiting, paused, ok, failed, limited
 }
 
+// Each full report starts a new set of slots. A retained State reads the prefix and
+// retirement dates of its own stop, even from another task after the cell closes.
+final class CallSlots: @unchecked Sendable {
+  private let lock = NSLock()
+  private var slots: [(call: Call, until: UInt64)] = []
+  private var version: UInt64 = 0
+
+  func update(_ json: Json) -> @Sendable () -> [Call] {
+    lock.lock()
+    defer { lock.unlock() }
+    version += 1
+    for slot in json["removed"]?.array ?? [] {
+      if let number = slot.number { slots[Int(number)].until = version }
+    }
+    for item in json["pending"]?.array ?? [] {
+      if let call = Call(item) { slots.append((call, .max)) }
+    }
+    let stop = version
+    let end = slots.count
+    return { [self] in
+      lock.withLock { slots.prefix(end).compactMap { stop < $0.until ? $0.call : nil } }
+    }
+  }
+}
+
 /// A cell's state after a step. Events gather the reports since the last state.
 public struct State: Sendable, Equatable {
   public var status: Status
   public var events: [Event]
-  public var pending: [Call]
+  private var calls: @Sendable () -> [Call]
+  /// Outstanding calls in issue order at this stop.
+  public var pending: [Call] {
+    get { calls() }
+    set { calls = { newValue } }
+  }
   public var value: Json?
   public var error: Failure?
   public var limit: Limit?
 
-  init(_ json: Json) {
+  public static func == (lhs: State, rhs: State) -> Bool {
+    lhs.status == rhs.status && lhs.events == rhs.events && lhs.pending == rhs.pending
+      && lhs.value == rhs.value && lhs.error == rhs.error && lhs.limit == rhs.limit
+  }
+
+  init(_ json: Json, slots: CallSlots) {
     status = Status(rawValue: json["status"]?.string ?? "") ?? .failed
     events = Event.list(json["events"])
-    pending = (json["pending"]?.array ?? []).compactMap(Call.init)
+    calls = slots.update(json)
     value = json["value"]
     error = json["error"].map { Failure($0) }
     limit = json["limit"]?.string.flatMap(Limit.init)

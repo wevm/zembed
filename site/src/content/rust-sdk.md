@@ -2,6 +2,8 @@
 
 The Rust SDK runs the sandbox natively and on `wasm32-unknown-unknown`. It needs a toolchain with edition 2024.
 
+**Manual cells.** `State.pending` uses `Pending` in place of `Vec<Call>`. Iterate over `&state.pending` to borrow calls in issue order. In a `State` literal, convert a vector with `pending: calls.into()`. To own a vector, use `state.pending.into_iter().collect::<Vec<_>>()`.
+
 Add a tagged release with `cargo add --git https://github.com/wevm/zembed --tag v0.34.1 zembed`, with the tag of the latest release. Features choose what the build links.
 
 |Feature|Adds|

@@ -20,6 +20,8 @@ pub fn main(init: std.process.Init) !void {
     if (args.len == 2 and std.mem.eql(u8, args[1], "--shell-bounds")) return shellBounds(init);
     var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
+    if (args.len == 4 and std.mem.eql(u8, args[1], "--drain"))
+        return drain(init, box, args[2], args[3]);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--nested")) {
         var run = try box.js.exec(args[2], .{});
         defer run.deinit();
@@ -87,6 +89,30 @@ pub fn main(init: std.process.Init) !void {
         try out.writeByte('\n');
     }
     try out.flush();
+}
+
+// Zig borrows a report until the next step, so record the first wait before advancing.
+fn drain(init: std.process.Init, box: sdk.Sandbox, source: []const u8, order: []const u8) !void {
+    var cell = try box.js.spawn(source, .{});
+    defer cell.deinit();
+    var buffer: [4096]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+    var ids = std.mem.tokenizeScalar(u8, order, ',');
+    const first = try std.fmt.parseInt(u32, ids.next() orelse return error.NoCall, 10);
+    try cell.resolve(.{ .id = first, .value = order[0..ids.index] });
+    var cursor: ?sdk.Cell.Cursor = null;
+    var removed: ?[]const u32 = null;
+    var report = cell.delta(&cursor, &removed);
+    try describe(report, &stdout.interface);
+    if (cell.reject(.{ .id = first, .message = "duplicate" })) |_| {
+        return error.Duplicate;
+    } else |err| if (err != error.UnknownCall) return err;
+    while (ids.next()) |id| {
+        try cell.resolve(.{ .id = try std.fmt.parseInt(u32, id, 10), .value = id });
+        report = cell.delta(&cursor, &removed);
+    }
+    try describe(report, &stdout.interface);
+    try stdout.interface.flush();
 }
 
 fn manual(init: std.process.Init, lang: []const u8, source: []const u8, saved: []const u8) !void {

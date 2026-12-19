@@ -1377,22 +1377,65 @@ function snapshotOf(input: { snapshot: Uint8Array }) {
   return input.snapshot
 }
 
+// A retained report must still list its own calls after later steps or close. The core
+// renumbers slots on a full report, so each generation owns a separate array.
+function pendingViews() {
+  type Slot = { call: Cell.Call; until: number }
+  let slots: Slot[] = []
+  let version = 0
+  return (delta: Cell.State & { removed?: readonly number[] }, published?: () => void) => {
+    const { pending, removed, ...report } = delta
+    if (!removed) slots = []
+    const current = slots
+    const stop = ++version
+    for (const slot of removed ?? []) current[slot]!.until = stop
+    for (const call of pending) current.push({ call, until: Infinity })
+    const end = current.length
+    let calls: readonly Cell.Call[] | undefined
+
+    // Even a report read after close must cross its own publication barrier.
+    if (published) {
+      for (const [key, value] of Object.entries(report))
+        Object.defineProperty(report, key, {
+          get() {
+            published()
+            return value
+          },
+        })
+    }
+    return Object.defineProperty(report, 'pending', {
+      enumerable: true,
+      get() {
+        published?.()
+        // A caller can mutate a tool input. Keep the next report independent of that copy.
+        return (calls ??= structuredClone(
+          current
+            .slice(0, end)
+            .filter((slot) => stop < slot.until)
+            .map((slot) => slot.call),
+        ))
+      },
+    }) as Cell.State
+  }
+}
+
 // A manual cell over one job. Every method checks the cell and its sandbox first.
 function cell(handle: Handle, job: number, release?: (state: Cell.State) => void): Cell.Cell {
   const { machine } = handle
+  const view = pendingViews()
   // A released job has no state, so a closed cell keeps the one it read last.
   let closed: Cell.State | undefined
   // The core may finish before the asynchronous store rejects its final write. Only the
   // step returned by the driver has crossed the publication boundary.
   let outcome: Result | undefined
   let running = false
-  function read(): Cell.State {
+  function read(published?: () => void): Cell.State {
     if (closed) return closed
     const { bytes, status } = machine.core.buffer((out) =>
-      machine.core.exports.zembed_job_state(job, out),
+      machine.core.exports.zembed_job_delta(job, out),
     )
     check(status, true)
-    return decode(bytes) as unknown as Cell.State
+    return view(decode(bytes) as unknown as Cell.State, published)
   }
   function active() {
     if (running || machine.core.busy()) throw cellError('busy')
@@ -1404,19 +1447,7 @@ function cell(handle: Handle, job: number, release?: (state: Cell.State) => void
     const status = run()
     const published = machine.store?.defer()
     check(status, true)
-    const report = read()
-    // A synchronous caller may ignore the report and await next(). Reading it directly
-    // must observe the same publication barrier as cell.state, even after close().
-    if (published) {
-      for (const [key, value] of Object.entries(report))
-        Object.defineProperty(report, key, {
-          get() {
-            published()
-            return value
-          },
-        })
-    }
-    return report
+    return read(published)
   }
   function close() {
     if (closed) return

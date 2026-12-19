@@ -95,7 +95,7 @@ export type Exports = {
   zembed_session_release(session: number): void
   zembed_job_step(job: number, out: number): number
   zembed_job_settle(job: number, token: bigint, reply: number): number
-  zembed_job_state(job: number, out: number): number
+  zembed_job_delta(job: number, out: number): number
   zembed_backend_answer(
     sandbox: number,
     op: number,

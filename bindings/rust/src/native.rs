@@ -175,7 +175,7 @@ unsafe extern "C" {
     fn zembed_session_release(session: *mut c_void);
     fn zembed_job_step(job: *mut c_void, out: *mut Buf) -> i32;
     fn zembed_job_settle(job: *mut c_void, token: u64, reply: Str) -> i32;
-    fn zembed_job_state(job: *mut c_void, out: *mut Buf) -> i32;
+    fn zembed_job_delta(job: *mut c_void, out: *mut Buf) -> i32;
     fn zembed_job_result(job: *mut c_void, out: *mut Buf) -> i32;
     fn zembed_job_resolve(job: *mut c_void, id: u32, value: Str, now: f64) -> i32;
     fn zembed_job_reject(job: *mut c_void, id: u32, message: Str, now: f64) -> i32;
@@ -1428,9 +1428,10 @@ impl Job {
             .map_err(HostError::Driver)
     }
 
-    pub(crate) fn state(&self) -> Result<Value, Error> {
-        // SAFETY: The job is live, and the core fills `out`.
-        let (code, out) = filled(|out| unsafe { zembed_job_state(self.ptr(), out) });
+    pub(crate) fn delta(&self) -> Result<Value, Error> {
+        let _steps = self.owner.lock();
+        // SAFETY: The cell owns the job's only cursor, and the core fills `out` under the lock.
+        let (code, out) = filled(|out| unsafe { zembed_job_delta(self.ptr(), out) });
         checked(code)?;
         Ok(json(&out))
     }
