@@ -213,6 +213,7 @@ pub const fits = frames.fits;
 pub fn runJobs(vm: *Vm) vm_mod.Status {
     assert(vm.fp == 0);
     var retried = false;
+    var retry: gc.Retry = .{};
     while (vm.job_head < vm.job_len) {
         // A job that needs a collection runs again after it, and spends its fuel once.
         const fuel = vm.fuel;
@@ -221,12 +222,12 @@ pub fn runJobs(vm: *Vm) vm_mod.Status {
         const head = vm.job_head;
         const status = runJob(vm) catch |err| switch (err) {
             error.NeedGc => {
-                // A collection that grew the heap allows one more retry, up to its ceiling.
-                if (retried and !vm.heap.grew) return .threw;
+                if (retried and vm.heap.growth.grow == null) return .threw;
                 vm.fuel = fuel;
                 vm.fuel_overdraft = overdraft;
                 vm.fuel_charged = charged;
-                gc.collect(vm);
+                // A collection that made room on a growable heap allows another retry.
+                if (!retry.round(vm) and retried) return .threw;
                 retried = true;
                 continue;
             },
@@ -242,6 +243,7 @@ pub fn runJobs(vm: *Vm) vm_mod.Status {
             },
         };
         retried = false;
+        retry = .{};
         if (status == .out_of_fuel or status == .exited) return status;
     }
     vm.job_head = 0;

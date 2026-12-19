@@ -650,12 +650,12 @@ fn growHeap(heap: *js.heap.Heap, len: u32) bool {
     return true;
 }
 
-/// Collects for a retry loop. A collection that grew the heap spends no attempt, and growth
-/// stops at the heap's ceiling, so the loop stays bounded.
-fn collectFor(engine: *Vm, attempt: *u32) void {
+/// Collects for a retry loop. A collection that made room on a growable heap spends no
+/// attempt, and `js.gc.Retry` bounds those rounds.
+fn collectFor(engine: *Vm, attempt: *u32, retry: *js.gc.Retry) void {
     assert(attempt.* < 2);
-    js.gc.collect(engine);
-    if (engine.heap.grew and attempt.* > 0) attempt.* -= 1;
+    if (retry.round(engine) and attempt.* > 0) attempt.* -= 1;
+    assert(engine.heap.need == 0);
 }
 
 /// A 16-byte aligned block of `len` bytes from the host or the page allocator.
@@ -1291,7 +1291,7 @@ pub const Cell = struct {
         const left_now = @min(cell.fuel, budget(max_checks));
         cell.setFuel(cellrun.step(&cell.run, .{ .start = left_now }));
         // Rebind imports even after thaw. Prior references still require host dispatch.
-        const names = if (grants.len == 0) Value.undefined else Value.string(engine.heap.utf8(grants) catch return cell.fail(.memory));
+        const names = if (grants.len == 0) Value.undefined else cell.heapString(grants) orelse return cell.fail(.memory);
         engine.elementsMut(engine.extra_roots[3])[13] = names;
         const kind: js.compiler.Kind = if (language == .ts) .typescript_async_script else .async_script;
         const result = js.evaluate(engine, scratch, source, kind, 2);
@@ -1536,9 +1536,9 @@ pub const Cell = struct {
         const engine = cell.vm;
         assert(text.len != 0);
         assert(engine.fp == 0);
-        const input = engine.heap.utf8(text) catch return cell.fail(.memory);
+        const input = cell.heapString(text) orelse return cell.fail(.memory);
         const set = engine.elements(engine.extra_roots[3])[14];
-        switch (js.call(engine, set, .undefined, &.{Value.string(input)})) {
+        switch (js.call(engine, set, .undefined, &.{input})) {
             .value => {},
             .threw => |e| return cell.failWith(e),
             .out_of_fuel => return cell.fail(.fuel),
@@ -1558,9 +1558,9 @@ pub const Cell = struct {
                 else => return cell.fail(.sandbox),
             }
         }
-        const input = engine.heap.utf8(context) catch return cell.fail(.memory);
+        const input = cell.heapString(context) orelse return cell.fail(.memory);
         const setup = engine.elements(engine.extra_roots[3])[11];
-        switch (js.call(engine, setup, .undefined, &.{Value.string(input)})) {
+        switch (js.call(engine, setup, .undefined, &.{input})) {
             .value => {},
             .threw => |e| return cell.failWith(e),
             .out_of_fuel => return cell.fail(.fuel),
@@ -1930,17 +1930,18 @@ pub const Cell = struct {
     fn parseValue(cell: *Cell, json: []const u8) ?Value {
         const engine = cell.vm;
         var attempt: u32 = 0;
+        var retry: js.gc.Retry = .{};
         while (attempt < 2) : (attempt += 1) {
             if (!is_wasm or @import("builtin").mode == .fast) {
                 if (js.json.integerRecord(engine, json) catch null) |record| return record;
             }
             const text = engine.heap.utf8(json) catch {
-                collectFor(engine, &attempt);
+                collectFor(engine, &attempt, &retry);
                 continue;
             };
             return js.json.parse(engine, text) catch |err| switch (err) {
                 error.NeedGc => {
-                    collectFor(engine, &attempt);
+                    collectFor(engine, &attempt, &retry);
                     continue;
                 },
                 error.Throw, error.NeedJs => null,
@@ -1953,14 +1954,15 @@ pub const Cell = struct {
     fn zcMethod(cell: *Cell, name: []const u8) ?Value {
         const engine = cell.vm;
         var attempt: u32 = 0;
+        var retry: js.gc.Retry = .{};
         while (attempt < 2) : (attempt += 1) {
             const k = engine.key(name) catch {
-                collectFor(engine, &attempt);
+                collectFor(engine, &attempt, &retry);
                 continue;
             };
             const f = js.vm.getProp(engine, engine.extra_roots[1], k) catch |err| switch (err) {
                 error.NeedGc => {
-                    collectFor(engine, &attempt);
+                    collectFor(engine, &attempt, &retry);
                     continue;
                 },
                 error.Throw, error.NeedJs => return null,
@@ -2231,9 +2233,10 @@ pub const Cell = struct {
         engine.extra_roots[2] = e;
         defer engine.extra_roots[2] = .undefined;
         var attempt: u32 = 0;
+        var retry: js.gc.Retry = .{};
         const text = while (attempt < 2) : (attempt += 1) {
             break errorText(engine, engine.extra_roots[2]) catch {
-                collectFor(engine, &attempt);
+                collectFor(engine, &attempt, &retry);
                 continue;
             };
         } else return cell.fail(.memory);
@@ -2252,6 +2255,18 @@ pub const Cell = struct {
         const s = engine.heap.utf8(text) catch return cell.fail(.memory);
         if (!cell.writeReport(Value.string(s))) return cell.fail(.memory);
         return .failed;
+    }
+
+    /// A heap string of `text`. A growable heap starts small, so it collects and grows once
+    /// to make room. Returns null when the heap has no room.
+    fn heapString(cell: *Cell, text: []const u8) ?Value {
+        const engine = cell.vm;
+        if (engine.heap.utf8(text)) |s| return Value.string(s) else |_| {}
+        if (engine.heap.growth.grow == null) return null;
+        js.gc.collect(engine);
+        assert(engine.heap.need == 0);
+        const s = engine.heap.utf8(text) catch return null;
+        return Value.string(s);
     }
 
     fn fail(cell: *Cell, comptime cause: enum { fuel, memory, exited, image, sandbox }) State {

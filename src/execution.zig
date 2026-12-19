@@ -50,6 +50,7 @@ pub fn compile(
     engine.compile_gpa = gpa;
     var diag: compiler.Diagnostic = .{};
     var attempt: u32 = 0;
+    var retry: gc.Retry = .{};
     const code = while (attempt < 2) : (attempt += 1) {
         break compiler.compile(
             gpa,
@@ -63,10 +64,8 @@ pub fn compile(
             error.Syntax => return .{ .syntax = diag },
             error.OutOfMemory => return .out_of_memory,
             error.NeedGc => {
-                gc.collect(engine);
-                // A collection that grew the heap spends no attempt. Growth stops at the
-                // heap's ceiling, so the attempts stay bounded.
-                if (engine.heap.grew and attempt > 0) attempt -= 1;
+                // A collection that made room on a growable heap spends no attempt.
+                if (retry.round(engine) and attempt > 0) attempt -= 1;
                 continue;
             },
         };
@@ -134,6 +133,7 @@ pub fn call(engine: *Vm, f: Value, this: Value, args: []const Value) Outcome {
         return .{ .value = result };
     }
     var retried = false;
+    var retry: gc.Retry = .{};
     while (true) {
         // The stack is a root, so after a collection it holds the moved callee and `this`,
         // where the parameters still name the cells' old offsets.
@@ -149,12 +149,15 @@ pub fn call(engine: *Vm, f: Value, this: Value, args: []const Value) Outcome {
             vm.flag_host,
         ) catch |err| switch (err) {
             error.NeedGc => {
-                if (retried and !engine.heap.grew) {
+                if (retried and engine.heap.growth.grow == null) {
                     engine.sp = base;
                     return .out_of_memory;
                 }
-                gc.collect(engine);
-                // A collection that grew the heap allows one more retry, up to its ceiling.
+                // A collection that made room on a growable heap allows another retry.
+                if (!retry.round(engine) and retried) {
+                    engine.sp = base;
+                    return .out_of_memory;
+                }
                 retried = true;
                 continue;
             },

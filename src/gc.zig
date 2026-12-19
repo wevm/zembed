@@ -100,7 +100,6 @@ const Ctx = struct {
 pub fn collect(vm: *Vm) void {
     const need = vm.heap.need;
     vm.heap.need = 0;
-    vm.heap.grew = false;
     // A growable heap under its collection budget grows in place of a collection, so it
     // collects when a heap of its ceiling would. That keeps `collections` and the reuse
     // that depends on it.
@@ -111,8 +110,29 @@ pub fn collect(vm: *Vm) void {
     // toward the next collection's budget only as the cell allocates.
     _ = vm.heap.expand(vm.heap.top +| need);
     assert(vm.heap.need == 0);
-    assert(!vm.heap.grew or vm.heap.growth.grow != null);
+    assert(vm.heap.top <= vm.heap.limit);
 }
+
+/// One retry loop after failed allocations. A retry can allocate more than once and run
+/// short again, so each round asks for room for what the last retry allocated as well.
+pub const Retry = struct {
+    /// The heap's top when the last retry started, or null before the first collection.
+    top: ?u32 = null,
+
+    /// Collects after a failed allocation and returns whether a growable heap now has room
+    /// for the retry. The room a retry asks for grows with each round that runs short, and
+    /// stops at the heap's ceiling, so a loop that retries while this holds is bounded.
+    pub fn round(retry: *Retry, vm: *Vm) bool {
+        // A nested collection can lower the top during a retry, so what it allocated
+        // saturates at zero.
+        if (retry.top) |top| vm.heap.need +|= vm.heap.top -| top;
+        const need = vm.heap.need;
+        collect(vm);
+        retry.top = vm.heap.top;
+        assert(vm.heap.need == 0);
+        return vm.heap.growth.grow != null and @as(u64, vm.heap.top) + need <= vm.heap.limit;
+    }
+};
 
 fn compactHeap(vm: *Vm) void {
     var ctx: Ctx = .{ .vm = vm, .mode = .mark };

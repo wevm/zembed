@@ -37,6 +37,8 @@ pub fn run(vm: *Vm, floor: u32) Status {
     // A resumed frame already spent a slice. Probe its first back edge rather than
     // warming up again at each fuel boundary. The decoder still checks all operands.
     var back_edges: u6 = if (vm.fp > floor and vm.frame().pc != 0) 60 else 0;
+    // The collections for the interrupted instruction's retries.
+    var retry: gc.Retry = .{};
     while (vm.fp > floor) {
         if (vm.realm.primary != 0) vm.selectRealm(vm.heap.obj(vm.frame().closure).pad2);
         // `fast` may enter and leave frames, so the bytecode is read again after it.
@@ -92,16 +94,15 @@ pub fn run(vm: *Vm, floor: u32) Status {
                 continue;
             },
             error.NeedGc => {
-                // A retry after a collection that grew the heap may find it short again, since
-                // one instruction can allocate more than once. Each such round grows the heap
-                // toward its ceiling, so the rounds are bounded.
-                if (vm.gc_retry and !vm.heap.grew) {
+                if (vm.gc_retry and vm.heap.growth.grow == null) {
                     failAllocation(vm);
                     if (unwind(vm, floor)) |status| return status;
                     continue;
                 }
-                gc.collect(vm);
-                if (vm.gc_retry and !vm.heap.grew) {
+                // One instruction can allocate more than once, so its retry on a growable heap
+                // can run short again. It retries while the collection makes room.
+                if (!vm.gc_retry) retry = .{};
+                if (!retry.round(vm) and vm.gc_retry) {
                     failAllocation(vm);
                     if (unwind(vm, floor)) |status| return status;
                     continue;

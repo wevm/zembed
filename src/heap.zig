@@ -338,8 +338,6 @@ pub const Heap = struct {
     /// The size of the last allocation that found no room, which the next collection makes
     /// room for, or 0.
     need: u32 = 0,
-    /// The last collection grew the heap, so a retry that fails again may grow it again.
-    grew: bool = false,
     /// Code and strings in the image form a closed graph with stable offsets.
     frozen: u32 = 0,
     template: []const u8 = &.{},
@@ -406,7 +404,6 @@ pub const Heap = struct {
         if (!grow(heap, next)) return false;
         assert(heap.bytes.len == next);
         assert(heap.limit == next - reserve);
-        heap.grew = true;
         return end <= next;
     }
 

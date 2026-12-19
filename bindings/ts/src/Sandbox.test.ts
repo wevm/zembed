@@ -951,15 +951,17 @@ describe('exec', () => {
 
   test('grows the heap past its first size up to memoryBytes, and reuses it', async () => {
     await using sandbox = await Sandbox.create({ tools: [javascript()] })
-    // About 8 MB of live arrays and a 12 MiB store, past the heap's first few MiB.
-    const source = `const rows = []
+    // Decoding base64 allocates twice in one instruction. About 8 MB of live arrays and a
+    // 12 MiB store follow, past the heap's first few MiB.
+    const source = `const decoded = Uint8Array.fromBase64('AAAA'.repeat(1 << 20))
+      const rows = []
       for (let i = 0; i < 2000; i++) rows.push(new Array(500).fill(i))
       const bytes = new Uint8Array(12 << 20)
       bytes[bytes.length - 1] = 7
-      text([rows.length, rows[1999][499], bytes.at(-1)])`
+      text([rows.length, rows[1999][499], bytes.at(-1), decoded.length])`
     for (let run = 0; run < 2; run++)
       expect((await sandbox.js.exec(source)).output).toStrictEqual([
-        { text: '[2000,1999,7]', type: 'text' },
+        { text: '[2000,1999,7,3145728]', type: 'text' },
       ])
     expect(await sandbox.js.exec(source, { limits: { memoryBytes: 8 << 20 } })).toStrictEqual({
       limit: 'memoryBytes',
