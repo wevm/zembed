@@ -1103,8 +1103,8 @@ pub const Cell = struct {
 
     /// Keep 64 KiB past the realm warm, or 256 KiB when the module repeats.
     pub fn recycle(cell: *Cell) Error!void {
-        assert(cell.owned != null);
         assert(!cell.session);
+        assert(cell.vm.heap.growth.size >= cell.all.template.len);
         cell.detach();
         cell.report_bytes.clearRetainingCapacity();
         cell.stored = &.{};
