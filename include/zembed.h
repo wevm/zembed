@@ -277,6 +277,7 @@ int32_t zembed_sandbox_invoke(zembed_sandbox *view, zembed_str name, zembed_str 
 // Spawn options select language "js" (default), "sh" or "py". Scripts accept stdin, argv,
 // deterministic and answers. Only JavaScript supports raw snapshot restore.
 int32_t zembed_sandbox_spawn(zembed_sandbox *sandbox, zembed_str source, zembed_str options, zembed_job **out);
+int32_t zembed_sandbox_spawn_reusing(zembed_sandbox *sandbox, zembed_str source, zembed_str options, zembed_job *previous, zembed_job **out);
 int32_t zembed_sandbox_restore(zembed_sandbox *sandbox, zembed_str snapshot, zembed_str options, zembed_job **out);
 // Restore a checkpoint with the same language. Step delivers replies in order.
 // Replies are a JSON array of {id, value or message, now?}, or empty.

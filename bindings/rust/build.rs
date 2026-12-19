@@ -482,7 +482,8 @@ fn from_source(target: &str, out: &Path) -> io::Result<()> {
         zig.arg("-Dlib=web");
     }
     if target == "wasm32-unknown-unknown" {
-        zig.args(["-Dtarget=wasm32-freestanding", "-Doptimize=ReleaseSmall"]);
+        let optimize = env::var("ZEMBED_CORE_OPTIMIZE").unwrap_or_else(|_| "ReleaseSmall".into());
+        zig.args(["-Dtarget=wasm32-freestanding", &format!("-Doptimize={optimize}")]);
     } else if env::var("HOST").as_deref() == Ok(target) {
         // A Debug core compiles in seconds where ReleaseSafe takes minutes, for CI's test runs.
         let optimize = env::var("ZEMBED_CORE_OPTIMIZE").unwrap_or_else(|_| "ReleaseSafe".into());

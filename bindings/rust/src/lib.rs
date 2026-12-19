@@ -883,7 +883,8 @@ impl sandbox::JavaScript {
         Cell::new(job, Arc::clone(&self.view.shared))
     }
 
-    /// Discard a previous cell, then spawn a new one. The core gives each cell fresh memory.
+    /// Discard a previous cell, then spawn a new one. The new cell takes the previous cell's
+    /// memory when their limits and image match, and the core resets its realm either way.
     ///
     /// # Errors
     /// Returns an error on allocation or report decoding failure.
@@ -893,8 +894,12 @@ impl sandbox::JavaScript {
         options: SpawnOptions<'_>,
         previous: Option<Cell>,
     ) -> Result<Cell, Error> {
-        drop(previous);
-        self.spawn_with(source, options)
+        let job = self.view.handle.spawn_reusing(
+            source,
+            &spawn_json(options).to_string(),
+            previous.map(|cell| cell.job),
+        )?;
+        Cell::new(job, Arc::clone(&self.view.shared))
     }
 
     /// Restore under the machine's limits and grants. No outstanding call runs again.

@@ -350,7 +350,11 @@ fn storedValues(arena: Allocator, value: ?Value) ![]const sdk.Stored {
 }
 
 /// Start a manual cell with the selected interpreter and the common answer journal.
-pub fn spawn(box: *sdk.Sandbox, arena: Allocator, source: []const u8, text: []const u8) !sdk.Cell {
+pub fn spawn(box: *sdk.Sandbox, arena: Allocator, source: []const u8, text: []const u8, previous: ?*sdk.Cell) !sdk.Cell {
+    // The previous cell goes whether or not the new one takes its memory. `js.spawn` owns it
+    // from its call, so only the paths before that free it here.
+    var spare = previous;
+    errdefer if (spare) |old| old.deinit();
     const json = try parseOr(SpawnJson, arena, text);
     const answers = try arena.alloc(sdk.Cell.Answered, json.answers.len);
     for (json.answers, answers) |item, *answer| answer.* = try parseAnswer(arena, item);
@@ -360,6 +364,8 @@ pub fn spawn(box: *sdk.Sandbox, arena: Allocator, source: []const u8, text: []co
         null;
     const language = std.meta.stringToEnum(Language, json.language) orelse return error.Unsupported;
     if (language != .js) {
+        if (spare) |old| old.deinit();
+        spare = null;
         if (json.allTools != null or json.context != null or json.bytes != null or
             json.typescript != null or json.limits != null or json.stored != null or
             json.storageBytes != null or json.timers != null) return error.Unsupported;
@@ -375,18 +381,24 @@ pub fn spawn(box: *sdk.Sandbox, arena: Allocator, source: []const u8, text: []co
     }
     if (json.stdin != null or json.argv != null) return error.Unsupported;
     const limits = json.limits orelse CellLimits{};
+    const all_tools = try context(arena, json.allTools) orelse "[]";
+    const cell_context = try context(arena, json.context);
+    const bytes = try handles(arena, json.bytes);
+    const stored = try storedValues(arena, json.stored);
+    spare = null;
     return box.js.spawn(source, .{
-        .all_tools = try context(arena, json.allTools) orelse "[]",
-        .context = try context(arena, json.context),
-        .bytes = try handles(arena, json.bytes),
+        .all_tools = all_tools,
+        .context = cell_context,
+        .bytes = bytes,
         .deterministic = seed,
         .typescript = json.typescript,
         .limits = .{ .memory_bytes = limits.memoryBytes, .max_checks = limits.maxChecks, .slice = limits.slice },
-        .stored = try storedValues(arena, json.stored),
+        .stored = stored,
         .storage_bytes = json.storageBytes,
         .timers = if (std.mem.eql(u8, json.timers orelse "auto", "manual")) .manual else .auto,
         .answers = answers,
         .id = json.id,
+        .previous = previous,
     });
 }
 

@@ -10,6 +10,9 @@ const backend = @import("backend.zig");
 const config = @import("config");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
+
+/// A recycled cell keeps its compiled modules on Wasm too, as the native core always does.
+pub const reuse_modules = true;
 const Io = std.Io;
 const Arena = std.heap.ArenaAllocator;
 const Sandbox = sdk.Sandbox;
@@ -645,11 +648,36 @@ export fn zembed_sandbox_exec(handle: *Handle, source: Str, options: Str, out: *
 }
 
 export fn zembed_sandbox_spawn(handle: *Handle, source: Str, options: Str, out: *?*Job) i32 {
+    return spawnJob(handle, source, options, null, out);
+}
+
+/// Spawns as `zembed_sandbox_spawn` and consumes `previous`, a finished cell of the same
+/// sandbox. The new cell takes its memory when its limits and image match.
+export fn zembed_sandbox_spawn_reusing(handle: *Handle, source: Str, options: Str, previous: ?*Job, out: *?*Job) i32 {
+    return spawnJob(handle, source, options, previous, out);
+}
+
+fn spawnJob(handle: *Handle, source: Str, options: Str, previous: ?*Job, out: *?*Job) i32 {
     out.* = null;
     const box = handle.box;
-    if (handle.view != null) return comptime index("Unsupported");
-    const job = newJob(box) catch return comptime index("OutOfMemory");
-    const cell = wire.spawn(&box.sandbox, job.arena.allocator(), source.slice(), options.slice()) catch |err| {
+    // Only a plain cell of this sandbox can lend its memory. Any other job closes as usual.
+    const old: ?*sdk.Cell = if (previous) |p| switch (p.kind) {
+        .cell => |*c| if (p.box == box) c else null,
+        else => null,
+    } else null;
+    defer if (previous) |p| {
+        // A handed-over cell belongs to the spawn now, so only the job's own buffers remain.
+        if (old != null) dropJob(p) else zembed_job_release(p);
+    };
+    if (handle.view != null) {
+        if (old) |c| c.deinit();
+        return comptime index("Unsupported");
+    }
+    const job = newJob(box) catch {
+        if (old) |c| c.deinit();
+        return comptime index("OutOfMemory");
+    };
+    const cell = wire.spawn(&box.sandbox, job.arena.allocator(), source.slice(), options.slice(), old) catch |err| {
         dropJob(job);
         return status(err);
     };

@@ -850,6 +850,8 @@ pub const Cell = struct {
 
     /// Keep 64 KiB past the realm warm, or 256 KiB when the module repeats.
     pub fn recycle(cell: *Cell) Error!void {
+        assert(cell.owned != null);
+        assert(!cell.session);
         cell.detach();
         cell.report_bytes.clearRetainingCapacity();
         if (!reuse_modules or cell.source.len > 16384) {
@@ -885,6 +887,21 @@ pub const Cell = struct {
         assert(engine.heap.top == copied.len);
         if (cell.owned != null) startPopulating(engine);
         try cell.begin();
+    }
+
+    /// Whether `recycle` can give the cell's memory to a new cell under `limits`. Recycling keeps
+    /// the heap size, budget, slice, seed and image, so each must match. A session's realm and a
+    /// cell without its own block stay with their owner.
+    pub fn reusable(cell: *const Cell, limits: Limits) bool {
+        if (cell.owned == null) return false;
+        if (cell.session) return false;
+        if (cell.isolated) return false;
+        const own = cell.limits;
+        if (own.memory_bytes != limits.memory_bytes) return false;
+        if (own.max_checks != limits.max_checks) return false;
+        if (own.slice != limits.slice) return false;
+        if (own.seed != limits.seed) return false;
+        return own.image.ptr == limits.image.ptr and own.image.len == limits.image.len;
     }
 
     // Check a whole page with one branch per four cache lines. Most pages still

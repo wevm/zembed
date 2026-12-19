@@ -789,6 +789,10 @@ pub const Options = struct {
     /// the recorded run's ID, and returns `error.Diverged` without one. A checkpoint keeps it.
     /// An ID that holds `/` returns `error.Unsupported`. Null takes 16 random hex digits.
     id: ?[]const u8 = null,
+    /// A finished cell of the same sandbox whose memory the new cell may take. Spawn always
+    /// deinits it. A cell whose limits or image differ, or that holds a session, leaves its
+    /// memory to the allocator, and the new cell opens fresh memory as without this option.
+    previous: ?*Cell = null,
 };
 
 /// A repeatable cell. `Date` and `performance.now()` read the sandbox's clock in whole
@@ -909,8 +913,12 @@ const CellContext = struct {
             deterministic: ?Deterministic = null,
             answers: []const Cell.Answered = &.{},
             timers: Cell.Timers = .auto,
+            previous: ?*Cell = null,
         },
     ) Error!Cell {
+        // The previous cell goes whether or not the new one takes its memory.
+        var spare: ?backend.Cell = if (first) |turn| if (turn.previous) |old| old.surrender() else null else null;
+        defer if (spare) |*raw| raw.close();
         try runtime.check();
         var scoped = runtime;
         const base = runtime.config;
@@ -939,7 +947,15 @@ const CellContext = struct {
             .policy = runtime.policy,
         }) catch return error.OutOfMemory;
         const context = init.written();
-        var cell = try Cell.init(scoped, try backend.Cell.open(limits));
+        const raw = blk: {
+            if (spare) |*old| if (old.reusable(limits)) {
+                old.recycle() catch break :blk try backend.Cell.open(limits);
+                defer spare = null;
+                break :blk old.*;
+            };
+            break :blk try backend.Cell.open(limits);
+        };
+        var cell = try Cell.init(scoped, raw);
         errdefer cell.deinit();
         if (first) |turn| {
             if (turn.deterministic) |seeded| {
@@ -2203,6 +2219,15 @@ pub const Cell = struct {
     }
 
     pub fn deinit(cell: *Cell) void {
+        if (cell.surrender()) |raw| {
+            var owned = raw;
+            owned.close();
+        }
+    }
+
+    /// Deinits the cell and returns its engine cell, or null when it has none.
+    /// The caller owns the result and closes or recycles it.
+    fn surrender(cell: *Cell) ?backend.Cell {
         // Workers borrow the pending calls' strings, so the loop stops before they go.
         cell.drop();
         cell.clearCalls();
@@ -2216,12 +2241,13 @@ pub const Cell = struct {
         }
         for (cell.scripts.items) |s| s.destroy();
         cell.scripts.deinit(cell.runtime.allocator);
-        if (cell.raw) |*raw| raw.close();
+        const raw = cell.raw;
         if (cell.adapter) |adapter| {
             if (adapter.kept) |kept| cell.runtime.allocator.free(kept);
             cell.runtime.allocator.destroy(adapter);
         }
         cell.* = undefined;
+        return raw;
     }
 
     /// The cell owns these slices until the next step or deinit. After a report error only
@@ -6168,6 +6194,9 @@ pub const Sandbox = struct {
 
         /// The caller owns the manual cell. The machine and grants must outlive it.
         pub fn spawn(self: *const JavaScript, source: []const u8, options: Options) Error!Cell {
+            // `create` takes the previous cell, so each return before it releases the cell here.
+            var spare = options.previous;
+            errdefer if (spare) |old| old.deinit();
             try self.session.runtime.owner(null);
             if (options.answers.len != 0 and options.deterministic == null) return error.Limit;
             // A replay must issue the recorded run's operation IDs, so it repeats the run's `id`.
@@ -6176,6 +6205,7 @@ pub const Sandbox = struct {
             for (options.answers) |answer| if (answer.sync) {
                 if (!try std.json.validate(self.session.runtime.allocator, answer.value)) return error.InvalidJson;
             };
+            spare = null;
             var cell = try self.session.runtime.create(.{
                 .all_tools = options.all_tools,
                 .bytes = options.bytes,
@@ -6189,6 +6219,7 @@ pub const Sandbox = struct {
                 .deterministic = options.deterministic,
                 .answers = options.answers,
                 .timers = options.timers,
+                .previous = options.previous,
             });
             errdefer cell.deinit();
             cell.manual = true;

@@ -132,10 +132,11 @@ unsafe extern "C" {
         input: Str,
         out: *mut *mut c_void,
     ) -> i32;
-    fn zembed_sandbox_spawn(
+    fn zembed_sandbox_spawn_reusing(
         sandbox: *mut c_void,
         source: Str,
         options: Str,
+        previous: *mut c_void,
         out: *mut *mut c_void,
     ) -> i32;
     fn zembed_sandbox_restore(
@@ -1193,17 +1194,39 @@ impl Handle {
     }
 
     pub(crate) fn spawn(&self, source: &str, options: &str) -> Result<Job, Error> {
-        let _steps = self.owner.lock();
-        // SAFETY: The handle is live, and both strings outlive the call.
-        self.job(|out| unsafe {
-            zembed_sandbox_spawn(
-                self.ptr(),
-                Str::of(source.as_bytes()),
-                Str::of(options.as_bytes()),
-                out,
-            )
-        })
-        .map_err(|code| match code {
+        self.spawn_reusing(source, options, None)
+    }
+
+    /// Spawns as `spawn`. The core consumes `previous` and gives its memory to the new cell
+    /// when the limits and image match.
+    pub(crate) fn spawn_reusing(
+        &self,
+        source: &str,
+        options: &str,
+        previous: Option<Job>,
+    ) -> Result<Job, Error> {
+        let released = previous.is_some();
+        let job = {
+            let _steps = self.owner.lock();
+            // The core releases the previous job on every path, so only its owner reference drops.
+            let previous = previous.map_or(ptr::null_mut(), Job::into_raw);
+            // SAFETY: The handle is live, both strings outlive the call, and `previous` is a job
+            // this owner released to the core above, or null.
+            self.job(|out| unsafe {
+                zembed_sandbox_spawn_reusing(
+                    self.ptr(),
+                    Str::of(source.as_bytes()),
+                    Str::of(options.as_bytes()),
+                    previous,
+                    out,
+                )
+            })
+        };
+        // A released cell expires the views it lent, as `Job`'s drop does.
+        if released {
+            self.owner.wake();
+        }
+        job.map_err(|code| match code {
             status::OUT_OF_MEMORY => Error::Open,
             other => cell_error(other),
         })
@@ -1407,6 +1430,15 @@ unsafe impl Send for Job {}
 unsafe impl Sync for Job {}
 
 impl Job {
+    /// Gives the native job to the core, which releases it. The owner reference drops here.
+    fn into_raw(self) -> *mut c_void {
+        let job = std::mem::ManuallyDrop::new(self);
+        let raw = job.ptr();
+        // SAFETY: `job` never drops, so this reads its owner exactly once.
+        drop(unsafe { ptr::read(&raw const job.owner) });
+        raw
+    }
+
     fn ptr(&self) -> *mut c_void {
         self.raw.as_ptr()
     }
