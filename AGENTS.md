@@ -73,6 +73,7 @@ Three workflows split the checks. A push to `main` costs at most 30 runner-minut
 Verify jobs stay under 5 minutes. Nightly and Release jobs may run longer, with fewer jobs that repeat less setup.
 
 - **Release publishes only a commit whose Nightly passed.** A dispatch on a commit without a passing Nightly run first runs Nightly as a called workflow.
+- **Finish an unfinished release with a new dispatch on the tag's parent commit.** A rerun of failed jobs reuses the old plan, which names the commit before the tag, so its publish step builds a second release commit and fails on the existing tag. `gh workflow run release.yml -R wevm/zembed -f ref=$(git rev-parse vX.Y.Z^)` resumes from the tag.
 - **npm's trusted publisher names `release.yml`.** npm checks the file name of the top-level workflow, not the called one. A move of `npm publish` to another top-level workflow needs the same change on npmjs.com, or the publish fails with `ENEEDAUTH`.
 - **Before pushing, run the narrow Nightly checks for the touched area.** Run one named target or prefix from the table below, never `verify` or a whole suite.
 - **After pushing, subscribe to the next Nightly run.** Fix any failure the commit caused before other work.
