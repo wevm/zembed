@@ -289,7 +289,41 @@ fn setup(child: *Vm, gpa: std.mem.Allocator, cmd: Command, path: []const []const
         try coll.dictSet(child, xopt, key, if (eq) |e| try text.newStr(child, x[e + 1 ..]) else .true);
     }
     try coll.dictSet(child, sys, try text.intern(child, "_xoptions"), .ref(xopt));
+    try setFlags(child, cmd);
     _ = gpa;
+}
+
+/// Sets the child's `sys.flags` from its command line and environment, as CPython's start
+/// does: `-I` isolates it, `-E` or `-I` ignores the environment, `-P`, `-I` or `PYTHONSAFEPATH`
+/// keeps the script's directory off the path, and `-X dev` or `PYTHONDEVMODE` selects the
+/// development mode. The image holds the flags of a run that ignores its environment.
+fn setFlags(child: *Vm, cmd: Command) Err!void {
+    const key = try text.intern(child, "flags");
+    const flags = try coll.dictGet(child, child.roots.sys, key) orelse return;
+    if (!flags.isRef() or child.heap.kind(flags.asRef()) != .tuple) return;
+    const items = object.tupleItems(child, flags.asRef());
+    assert(items.len > 16);
+    const ignore_env = cmd.isolated or cmd.ignore_env;
+    var dev = !ignore_env and envSet(child, "PYTHONDEVMODE");
+    for (cmd.xopt.items) |x| dev = dev or std.mem.eql(u8, x, "dev");
+    const safe_env = !ignore_env and envSet(child, "PYTHONSAFEPATH");
+    const safe = cmd.isolated or cmd.safe_path or safe_env;
+    // The fields of `_sys_setup` in the prelude: ignore_environment, isolated, dev_mode and
+    // safe_path.
+    items[7] = Value.small(@intFromBool(ignore_env)).?;
+    items[12] = Value.small(@intFromBool(cmd.isolated)).?;
+    items[13] = .boolean(dev);
+    items[16] = .boolean(safe);
+}
+
+/// Whether the child's environment sets `name` to a value that is not empty.
+fn envSet(child: *const Vm, name: []const u8) bool {
+    assert(name.len > 0);
+    for (child.env) |entry| {
+        if (entry.len <= name.len + 1 or !std.mem.startsWith(u8, entry, name)) continue;
+        if (entry[name.len] == '=') return true;
+    }
+    return false;
 }
 
 /// `spawn_env()`: the environment a nested run received, as a dict of bytes, as POSIX's

@@ -4882,3 +4882,18 @@ test "py: epoll reports an edge-triggered socket once per rising event" {
         \\print(ep.closed)
     , 0, "True []\nTrue\n[]\nTrue\n", "");
 }
+
+test "py: a nested interpreter's flags follow its options and environment" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // `-E` hides PYTHONDEVMODE, and `-I` isolates the child and keeps its path safe.
+    try expectPython(box.py,
+        \\import _native, sys
+        \\fields = 'dev_mode ignore_environment isolated safe_path'.split()
+        \\show = f'import sys; print(*(getattr(sys.flags, n) for n in {fields!r}))'
+        \\for opts in ([], ['-E'], ['-I', '-X', 'dev']):
+        \\    argv = [sys.executable] + opts + ['-c', show]
+        \\    r = _native.run_python(argv, '/work', ['PYTHONDEVMODE=1'], b'', False, [])
+        \\    print(r[1].decode(), end='')
+    , 0, "True 0 0 False\nFalse 1 0 False\nTrue 1 1 True\n", "");
+}
