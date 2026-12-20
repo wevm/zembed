@@ -2,8 +2,10 @@
 
 POSIX reports a regular file ready for reading and writing at once. An end of a socket pair
 or a pipe is readable when it holds bytes or its stream ended, as `_socket` and `posix`
-record. When nothing is ready, a wait sleeps for its timeout on the host clock and returns nothing. `epoll` is
-absent, so `selectors` picks its poll selector."""
+record. When nothing is ready, a wait runs the other threads until one makes a descriptor
+ready or the timeout passes on the sandbox clock. A wait without a timeout that no thread can
+end raises RuntimeError instead of hanging. `epoll` is absent, so `selectors` picks its poll
+selector."""
 
 import errno as _errno
 import _socket
@@ -68,7 +70,11 @@ def select(rlist, wlist, xlist, timeout=None, /):
     if not readable and not writable and _run_children(_fd(obj) for obj in rlist):
         readable = [obj for obj in rlist if _readable(_fd(obj))]
     if not readable and not writable:
-        _wait(timeout)
+        rfds = [_fd(obj) for obj in rlist]
+        wfds = [_fd(obj) for obj in wlist]
+        if _wait(timeout, lambda: any(map(_readable, rfds)) or any(map(_writable, wfds))):
+            readable = [obj for obj in rlist if _readable(_fd(obj))]
+            writable = [obj for obj in wlist if _writable(_fd(obj))]
     return readable, writable, []
 
 
@@ -84,11 +90,12 @@ def _run_children(fds):
     return ran
 
 
-def _wait(timeout):
-    # Nothing else in the sandbox can make a descriptor ready, so a wait only lets time pass.
-    if timeout:
-        import time
-        time.sleep(timeout)
+def _wait(timeout, ready):
+    """Block until `ready()` holds or `timeout` seconds pass, and report whether it held.
+    Only another thread can make a descriptor ready, so the wait runs the other threads, and
+    a wait without a timeout that no thread can end raises RuntimeError instead of hanging."""
+    import _thread
+    return _thread._wait(ready, timeout)
 
 
 class poll:
@@ -114,8 +121,11 @@ class poll:
         events = self._events()
         if not events and _run_children(fd for fd, mask in self._fds.items() if mask & POLLIN):
             events = self._events()
-        if not events and timeout is not None and timeout > 0:
-            _wait(timeout / 1000)
+        if not events and timeout != 0:
+            # A negative timeout waits without a bound, as poll(2)'s does.
+            seconds = None if timeout is None or timeout < 0 else timeout / 1000
+            if _wait(seconds, lambda: bool(self._events())):
+                events = self._events()
         return events
 
     def _events(self):

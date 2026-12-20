@@ -4801,3 +4801,27 @@ test "py: an exception thrown into a generator chains to its handled exception" 
         \\    print(repr(e.__context__))
     , 0, "KeyError(3)\n", "");
 }
+
+test "py: select and poll wake when another thread makes a socket readable" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The writer sleeps first, so each wait blocks until the writer thread runs.
+    try expectPython(box.py,
+        \\import _socket, _thread, select, time
+        \\a, b = _socket.socketpair()
+        \\done = _thread.allocate_lock()
+        \\def later(data):
+        \\    time.sleep(0.5)
+        \\    b.send(data)
+        \\done.acquire()
+        \\_thread.start_new_thread(lambda: (later(b'x'), done.release()), ())
+        \\r, w, x = select.select([a], [], [], 10)
+        \\print(r == [a], a.recv(1))
+        \\done.acquire()
+        \\p = select.poll()
+        \\p.register(a, select.POLLIN)
+        \\_thread.start_new_thread(lambda: (later(b'y'), done.release()), ())
+        \\print(p.poll(10000) == [(a.fileno(), select.POLLIN)], a.recv(1))
+        \\done.acquire()
+    , 0, "True b'x'\nTrue b'y'\n", "");
+}
