@@ -59,17 +59,22 @@ jobs:
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
 
-  # The Zig SDK suite on the default and Node images, and the TypeScript SDK's lint and types.
+  # The Zig SDK suite, one image per job, and the TypeScript SDK's lint and types with esnext.
   # The TypeScript suites need the eighteen core modules, about 25 runner-minutes, so Nightly
   # runs them and the suites across every SDK.
   sdks:
-    name: SDKs
+    name: SDKs (${{ matrix.image }})
     needs: changes
     if: needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
-      group: verify-SDKs-${{ github.event_name == 'push' && github.run_id || github.ref }}
+      group: verify-SDKs-${{ matrix.image }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
     runs-on: ubuntu-24.04
+    # One image's suite per job keeps each under 5 minutes.
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [esnext, node]
     timeout-minutes: 10
 
     steps:
@@ -82,16 +87,19 @@ jobs:
           cache: SDKs
 
       - name: Install pnpm
+        if: matrix.image == 'esnext'
         uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
         with:
           package_json_file: bindings/ts/package.json
 
       - name: Install Node
+        if: matrix.image == 'esnext'
         uses: actions/setup-node@v4
         with:
           node-version: '24'
 
       - name: Check TypeScript
+        if: matrix.image == 'esnext'
         working-directory: bindings/ts
         run: |
           pnpm install --frozen-lockfile
@@ -99,7 +107,7 @@ jobs:
           pnpm check:types
 
       - name: Run tests
-        run: '"$ZIG" build test:zig:sdk -j4 --error-style minimal'
+        run: '"$ZIG" build test:zig:sdk-${{ matrix.image }} -j4 --error-style minimal'
 
   sdk:
     name: ${{ matrix.name }}
@@ -269,8 +277,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Style, laws and the example programs. Nightly compiles every tool and lab.
-          - { name: Linux Checks, group: 'tidy trace examples' }
+          # Style, laws and the example programs, half each. Nightly compiles every tool and lab.
+          - { name: Linux Checks, group: 'tidy trace examples -Dexamples-shard=0/2' }
+          - { name: Linux Examples, group: 'examples -Dexamples-shard=1/2' }
           # The benchmark and jsdiff share the stripped native cell.
           - { name: Linux Tests, group: 'test-benchmarks jsdiff' }
     runs-on: ubuntu-24.04

@@ -230,6 +230,9 @@ pub fn coverage(b: *Build, inputs: Coverage, check: *Step.Compile) void {
         const plain = b.addRunArtifact(suite);
         plain.has_side_effects = true;
         run.dependOn(&plain.step);
+        // Verify runs each image's suite in its own job, each under 5 minutes.
+        const one = b.fmt("test:zig:{s}", .{suite.name});
+        b.step(one, "Run the Zig SDK suite on one image").dependOn(&plain.step);
         traces.addDirectoryArg(traced(b, kcov, suite, &.{}));
     }
     // The gate seeds walk generated cells and every case of tests/js.
