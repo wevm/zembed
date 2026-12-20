@@ -217,7 +217,12 @@ const Bridge = struct {
             .mkdir = mkdir,
             .rename = rename,
             .utime = utime,
+            .lstat = lstat,
             .chmod = chmod,
+            .chown = chown,
+            .symlink = symlink,
+            .readlink = readlink,
+            .link = link,
             .read_range = readRange,
         };
     }
@@ -259,14 +264,56 @@ const Bridge = struct {
     }
 
     fn stat(context: *anyopaque, path: []const u8) python.FileError!python.Stat {
-        const self = of(context);
-        const reply = try self.apply(.{ .op = .stat, .path = path });
+        return describe(of(context), .stat, path);
+    }
+
+    fn lstat(context: *anyopaque, path: []const u8) python.FileError!python.Stat {
+        return describe(of(context), .lstat, path);
+    }
+
+    fn describe(self: *Bridge, op: volume.Operation, path: []const u8) python.FileError!python.Stat {
+        assert(op == .stat or op == .lstat);
+        const reply = try self.apply(.{ .op = op, .path = path });
+        const is_link = reply.meta.isLink();
+        assert(!(is_link and reply.whole));
         return .{
             .directory = reply.whole,
+            .link = is_link,
             .size = reply.count,
             .mtime_ns = reply.meta.mtime,
-            .mode = reply.meta.mode,
+            .atime_ns = reply.meta.atime,
+            .ctime_ns = reply.meta.ctime,
+            .mode = reply.meta.mode & 0o7777,
+            .nlink = reply.meta.nlink,
+            .uid = reply.meta.uid,
+            .gid = reply.meta.gid,
         };
+    }
+
+    fn chmod(context: *anyopaque, path: []const u8, mode: u32) python.FileError!void {
+        const self = of(context);
+        _ = try self.apply(.{ .op = .chmod, .path = path, .start = mode & 0o7777 });
+    }
+
+    fn chown(context: *anyopaque, path: []const u8, uid: u32, gid: u32) python.FileError!void {
+        const self = of(context);
+        _ = try self.apply(.{ .op = .chown, .path = path, .start = uid, .end = gid });
+    }
+
+    fn symlink(context: *anyopaque, target: []const u8, path: []const u8) python.FileError!void {
+        const self = of(context);
+        _ = try self.apply(.{ .op = .symlink, .path = path, .a = target });
+    }
+
+    fn readlink(context: *anyopaque, path: []const u8, out: *std.ArrayList(u8), gpa: Allocator) python.FileError!void {
+        const self = of(context);
+        const reply = try self.apply(.{ .op = .readlink, .path = path, .end = volume.max_file });
+        try out.appendSlice(gpa, reply.data);
+    }
+
+    fn link(context: *anyopaque, from: []const u8, to: []const u8) python.FileError!void {
+        const self = of(context);
+        _ = try self.apply(.{ .op = .link, .path = from, .a = to });
     }
 
     fn list(context: *anyopaque, path: []const u8, out: *std.ArrayList([]const u8), gpa: Allocator) python.FileError!void {
@@ -303,12 +350,6 @@ const Bridge = struct {
         _ = try self.apply(.{ .op = .utimes, .path = path, .atime = atime_ns, .mtime = mtime_ns });
     }
 
-    fn chmod(context: *anyopaque, path: []const u8, mode: u32) python.FileError!void {
-        const self = of(context);
-        assert(mode <= 0o7777);
-        _ = try self.apply(.{ .op = .chmod, .path = path, .start = mode });
-    }
-
     fn mapError(err: volume.Error) python.FileError {
         return switch (err) {
             error.NotFound => error.NotFound,
@@ -319,6 +360,9 @@ const Bridge = struct {
             error.NotEmpty => error.NotEmpty,
             error.OutOfMemory => error.OutOfMemory,
             error.Limit => error.NoSpace,
+            error.Unsupported => error.NotPermitted,
+            error.Loop => error.Loop,
+            error.CrossDevice => error.CrossDevice,
             else => error.Invalid,
         };
     }

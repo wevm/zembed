@@ -1260,6 +1260,15 @@ class BufferedReader(_BufferedIOMixin):
             raise ValueError("invalid whence value")
         self._checkClosed("seek of closed file")
         with self._read_lock:
+            # A target inside the buffer moves only the read position, as the C module's
+            # seek does, so `tell` and short seeks never seek the raw stream back.
+            if whence in (0, 1) and self._read_buf and type(pos) is int:
+                end = self.raw.tell()
+                start = end - len(self._read_buf)
+                target = pos if whence == 0 else start + self._read_pos + pos
+                if 0 <= start <= target <= end:
+                    self._read_pos = target - start
+                    return target
             if whence == 1:
                 pos -= len(self._read_buf) - self._read_pos
             pos = _BufferedIOMixin.seek(self, pos, whence)

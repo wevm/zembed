@@ -121,12 +121,14 @@ def _ino(full):
 
 
 def _stat(t, full):
-    perm = t[3] & 0o7777 if len(t) > 3 else (0o755 if t[0] else 0o644)
-    mode = (0o040000 if t[0] else 0o100000) | perm
+    """The stat_result of a `file_stat` tuple: (is_dir, size, mtime_ns, mode, is_link, atime_ns,
+    ctime_ns, nlink, uid, gid, ino)."""
+    kind = 0o120000 if t[4] else 0o040000 if t[0] else 0o100000
     size = t[1] if not t[0] else 0
-    ns = t[2] if len(t) > 2 else 0
-    s = ns // 1_000_000_000
-    return stat_result((mode, _ino(full), 0, 1, 0, 0, size, s, s, s, ns / 1e9, ns / 1e9, ns / 1e9, ns, ns, ns))
+    m, a, c = t[2], t[5], t[6]
+    return stat_result((kind | (t[3] & 0o7777), t[10] or _ino(full), 0, t[7], t[8], t[9], size,
+                        a // 1_000_000_000, m // 1_000_000_000, c // 1_000_000_000,
+                        a / 1e9, m / 1e9, c / 1e9, a, m, c))
 
 
 def fspath(p):
@@ -182,11 +184,15 @@ def stat(p, *, dir_fd=None, follow_symlinks=True):
     if _full(p) == _EXECUTABLE:
         return stat_result((0o100755, 0, 0, 1, 0, 0, 0, 0, 0, 0))
     full = _full(p)
-    return _stat(_fs(_native.file_stat(full), p), full)
+    if full == "/dev/null":
+        # The device `open` serves on every host.
+        return stat_result((0o020666, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+    describe = _native.file_stat if follow_symlinks else _native.file_lstat
+    return _stat(_fs(describe(full), p), full)
 
 
 def lstat(p, *, dir_fd=None):
-    return stat(p)
+    return stat(p, follow_symlinks=False)
 
 
 def access(p, mode, *, dir_fd=None, effective_ids=False, follow_symlinks=True):
@@ -219,8 +225,13 @@ class DirEntry:
             sep = "/" if isinstance(parent, str) else b"/"
             self.path = parent + name if parent.endswith(sep) else parent + sep + name
         self._stat = None
+        self._lstat = None
 
     def stat(self, *, follow_symlinks=True):
+        if not follow_symlinks:
+            if self._lstat is None:
+                self._lstat = lstat(self.path)
+            return self._lstat
         if self._stat is None:
             self._stat = stat(self.path)
         return self._stat
@@ -230,18 +241,21 @@ class DirEntry:
 
     def is_dir(self, *, follow_symlinks=True):
         try:
-            return bool(self.stat().st_mode & 0o040000)
+            return self.stat(follow_symlinks=follow_symlinks).st_mode & 0o170000 == 0o040000
         except FileNotFoundError:
             return False
 
     def is_file(self, *, follow_symlinks=True):
         try:
-            return bool(self.stat().st_mode & 0o100000)
+            return self.stat(follow_symlinks=follow_symlinks).st_mode & 0o170000 == 0o100000
         except FileNotFoundError:
             return False
 
     def is_symlink(self):
-        return False
+        try:
+            return self.stat(follow_symlinks=False).st_mode & 0o170000 == 0o120000
+        except FileNotFoundError:
+            return False
 
     def is_junction(self):
         return False
@@ -287,6 +301,7 @@ def mkdir(p, mode=0o777, *, dir_fd=None):
     if type(_native.file_stat(full)) is not int:
         raise FileExistsError(17, "File exists", p)
     _fs(_native.file_mkdir(full), p)
+    _create_mode(full, mode)
 
 
 def remove(p, *, dir_fd=None):
@@ -329,9 +344,47 @@ def replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
 def chmod(p, mode, *, dir_fd=None, follow_symlinks=True):
     if not isinstance(mode, int):
         raise TypeError("'%s' object cannot be interpreted as an integer" % type(mode).__name__)
-    stat(p)
-    if not isinstance(p, int):
-        _fs(_native.file_chmod(_full(p), mode & 0o7777), p)
+    if isinstance(p, int):
+        return fchmod(p, mode)
+    full = _full(p)
+    if not follow_symlinks and lstat(p).st_mode & 0o170000 == 0o120000:
+        # Linux keeps no mode on a symbolic link.
+        raise OSError(95, "Operation not supported", p)
+    _fs(_native.file_chmod(full, mode), p)
+
+
+def fchmod(fd, mode):
+    f = _fd(fd)
+    if len(f) > 4 or f[0].startswith("<"):
+        return
+    _fs(_native.file_chmod(f[0], mode), f[0])
+
+
+def chown(p, uid, gid, *, dir_fd=None, follow_symlinks=True):
+    """Set the owner and group, where -1 keeps one. A host without owners keeps the ones it
+    reports and refuses any other with EPERM."""
+    if isinstance(p, int):
+        return fchown(p, uid, gid)
+    for v in (uid, gid):
+        if not isinstance(v, int):
+            raise TypeError("'%s' object cannot be interpreted as an integer" % type(v).__name__)
+    st = stat(p, follow_symlinks=follow_symlinks)
+    uid = st.st_uid if uid == -1 else uid
+    gid = st.st_gid if gid == -1 else gid
+    if (uid, gid) == (st.st_uid, st.st_gid):
+        return
+    _fs(_native.file_chown(_full(p), uid, gid), p)
+
+
+def lchown(p, uid, gid):
+    chown(p, uid, gid, follow_symlinks=False)
+
+
+def fchown(fd, uid, gid):
+    f = _fd(fd)
+    if len(f) > 4 or f[0].startswith("<"):
+        return
+    chown(f[0], uid, gid)
 
 
 def utime(p, times=None, *, ns=None, dir_fd=None, follow_symlinks=True):
@@ -348,16 +401,18 @@ def utime(p, times=None, *, ns=None, dir_fd=None, follow_symlinks=True):
 
 
 def readlink(p, *, dir_fd=None):
-    stat(p)
-    raise OSError(22, "Invalid argument", p)
+    target = _fs(_native.file_readlink(_full(p)), p)
+    if isinstance(fspath(p), bytes):
+        return target.encode("utf-8", "surrogateescape")
+    return target
 
 
 def symlink(src, dst, target_is_directory=False, *, dir_fd=None):
-    raise PermissionError(1, "Operation not permitted", src, None, dst)
+    _fs(_native.file_symlink(_path(src), _full(dst)), src, dst)
 
 
 def link(src, dst, *, src_dir_fd=None, dst_dir_fd=None, follow_symlinks=True):
-    raise PermissionError(1, "Operation not permitted", src, None, dst)
+    _fs(_native.file_link(_full(src), _full(dst)), src, dst)
 
 
 # File descriptors: [full path, position, flags] by number.
@@ -473,6 +528,7 @@ def open(p, flags, mode=0o777, *, dir_fd=None):
             raise FileNotFoundError(2, "No such file or directory", p)
         _fs(_native.file_write(full, b"", False), p)
         _native.wrote(full)
+        _create_mode(full, mode)
     elif flags & O_TRUNC and flags & O_ACCMODE != O_RDONLY:
         _fs(_native.file_write(full, b"", False), p)
         _native.wrote(full)
@@ -741,7 +797,18 @@ def getlogin():
 
 
 def umask(mask):
-    return 0o022
+    old = _native.umask[0]
+    _native.umask[0] = mask & 0o777
+    return old
+
+
+def _create_mode(full, mode):
+    """Give a new entry `mode` less the umask, as creation does. A host without modes keeps
+    its own."""
+    want = mode & ~_native.umask[0] & 0o7777
+    t = _native.file_stat(full)
+    if type(t) is not int and t[3] & 0o7777 != want:
+        _native.file_chmod(full, want)
 
 
 def cpu_count():

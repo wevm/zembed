@@ -4657,9 +4657,11 @@ for _n, _f in (("insert", _ba_insert), ("remove", _ba_remove), ("reverse", _ba_r
 # Files. Paths resolve against the working directory here, and the natives take absolute
 # paths. A native returns an errno as an int, which `_fs` raises as the matching OSError.
 
-_ERRNO_TEXT = {2: "No such file or directory", 12: "Cannot allocate memory", 13: "Permission denied",
-               17: "File exists", 20: "Not a directory", 21: "Is a directory", 22: "Invalid argument",
-               28: "No space left on device", 39: "Directory not empty"}
+_ERRNO_TEXT = {1: "Operation not permitted", 2: "No such file or directory",
+               12: "Cannot allocate memory", 13: "Permission denied", 17: "File exists",
+               18: "Invalid cross-device link", 20: "Not a directory", 21: "Is a directory",
+               22: "Invalid argument", 28: "No space left on device", 36: "File name too long",
+               39: "Directory not empty", 40: "Too many levels of symbolic links"}
 # The working directory, which the machine stores when it binds to its host (image.zig), so the
 # startup image holds no host's directory.
 _cwd = [None]
@@ -4695,6 +4697,11 @@ def _abspath(p):
             continue
         if part == "..":
             if out:
+                # POSIX resolves ".." after the entry before it, so a missing entry, a file or
+                # a symbolic link leaves the path to the host, which resolves or refuses it.
+                t = _native.file_lstat("/" + "/".join(out))
+                if type(t) is int or not t[0] or t[4]:
+                    return p
                 out.pop()
             continue
         out.append(part)
@@ -4704,6 +4711,10 @@ def _abspath(p):
 # Each path's count of writes through this machine. A file object compares its count with
 # the path's before it writes, so it sees a truncation or a write through another object.
 _writes = {}
+
+
+# The process's umask, which `posix.umask` sets.
+_umask = [0o022]
 
 
 def _wrote(full):
@@ -4737,12 +4748,19 @@ class _File:
                 if type(st) is int:
                     _fs(_native.file_write(self._full, b"", True), path)
                     _wrote(self._full)
+                    if _umask[0] != 0o022:
+                        _native.file_chmod(self._full, 0o666 & ~_umask[0])
                     data = b""
                 else:
                     data = _fs(_native.file_read(self._full), path)
             else:
+                # A new file takes 0o666 less the umask, which differs from the host's own
+                # mode only after `os.umask` changed it.
+                fresh = _umask[0] != 0o022 and type(_native.file_stat(self._full)) is int
                 _fs(_native.file_write(self._full, b"", False), path)
                 _wrote(self._full)
+                if fresh:
+                    _native.file_chmod(self._full, 0o666 & ~_umask[0])
                 data = b""
         self._writes = _writes.get(self._full, 0)
         self._fast = [data if binary else self._decode(data), 0, self._mode_of(), 0, 0, 0, 0]
@@ -5092,6 +5110,7 @@ _native.abspath = _abspath
 _native.fspath = _fspath
 _native.cwd = _cwd
 _native.wrote = _wrote
+_native.umask = _umask
 _native.file_kinds = (_TextFile, _ReaderFile, _WriterFile, _RandomFile)
 
 

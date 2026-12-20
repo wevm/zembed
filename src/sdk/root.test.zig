@@ -2018,6 +2018,33 @@ test "py: a file object has a descriptor and sees writes through others" {
     , 0, "6\nnew\nb'!ew' False\n", "");
 }
 
+test "py: posix makes links and sets modes on the volume" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // Symbolic and hard links, `chmod` and the umask reach the volume's entries. CPython 3.15
+    // printed this.
+    try expectPython(box.py,
+        \\import posix as os
+        \\d = '/work'
+        \\open(d + '/a.txt', 'w').write('data')
+        \\os.symlink('a.txt', d + '/l')
+        \\st = os.lstat(d + '/l')
+        \\print(os.readlink(d + '/l'), oct(st.st_mode)[:4], os.stat(d + '/l').st_size)
+        \\os.chmod(d + '/a.txt', 0o600)
+        \\print(oct(os.stat(d + '/a.txt').st_mode & 0o777))
+        \\os.link(d + '/a.txt', d + '/b.txt')
+        \\print(os.stat(d + '/b.txt').st_nlink)
+        \\old = os.umask(0o077)
+        \\os.mkdir(d + '/sub')
+        \\os.umask(old)
+        \\print(oct(os.stat(d + '/sub').st_mode & 0o777))
+        \\try:
+        \\    os.readlink(d + '/a.txt')
+        \\except OSError as e:
+        \\    print(e.errno)
+    , 0, "a.txt 0o12 4\n0o600\n2\n0o700\n22\n", "");
+}
+
 test "py: a read of stdin that collects keeps its input" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
@@ -2048,10 +2075,16 @@ test "py: a MemoryError that cannot unwind ends the run" {
     // heap. The run ends either with the MemoryError's traceback or, when its unwind finds
     // no room, at the memory limit, but it never runs on.
     var result = view.py.exec(
+
+    // Each RecursionError keeps the one before it as its context, and a global list keeps
+    // every one, so the chain fills the heap and the MemoryError's unwind finds no room.
+    try expectError(error.Limit, view.py.exec(
+        \\kept = []
         \\def f():
         \\    try:
         \\        f()
-        \\    except RecursionError:
+        \\    except RecursionError as e:
+        \\        kept.append(e)
         \\        f()
         \\f()
     , .{}) catch |err| return expectEqual(error.Limit, err);
