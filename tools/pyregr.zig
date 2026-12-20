@@ -79,13 +79,29 @@ const runner =
     \\        if err is None: return
     \\        say("FAIL", test, err)
     \\        if isinstance(err[1], TestFuelExceeded): self.failfast = True
-    \\try:
+    \\def load(name):
     \\    suite = unittest.defaultTestLoader.loadTestsFromName("test." + name)
     \\    # A package with no `load_tests` runs the test modules under it, as regrtest's
     \\    # `load_package_tests` does for its parent.
     \\    pkg = sys.modules.get("test." + name)
     \\    if suite.countTestCases() == 0 and hasattr(pkg, "__path__"):
     \\        suite = unittest.defaultTestLoader.discover(pkg.__path__[0], top_level_dir=lib)
+    \\    return suite
+    \\# RustPython's run loads a whole package before it runs a test, so a module may rely on
+    \\# what an earlier sibling imported: `importlib.metadata` brings in `importlib.abc` for
+    \\# `test_importlib.resources`. Load the siblings that `discover` reaches first.
+    \\if "." in name:
+    \\    parent, child = name.rsplit(".", 1)
+    \\    here = os.path.join(lib, "test", *parent.split("."))
+    \\    for entry in sorted(os.listdir(here)):
+    \\        stem = entry[:-3] if entry.endswith(".py") else entry
+    \\        if stem == child: break
+    \\        package = os.path.isfile(os.path.join(here, entry, "__init__.py"))
+    \\        if not package and not (entry.startswith("test") and entry.endswith(".py")): continue
+    \\        try: load(parent + "." + stem)
+    \\        except BaseException: pass
+    \\try:
+    \\    suite = load(name)
     \\except unittest.SkipTest:
     \\    sys.__stdout__.write("\x1eMODULE-SKIP %s\n" % name)
     \\    raise SystemExit(0)
@@ -102,7 +118,7 @@ const Disk = struct {
     rng: std.Random.DefaultPrng,
 
     fn files(d: *Disk) python.Files {
-        return .{ .context = d, .read = read, .write = write, .stat = stat, .list = list, .remove = remove, .mkdir = mkdir, .rename = rename };
+        return .{ .context = d, .read = read, .write = write, .stat = stat, .list = list, .remove = remove, .mkdir = mkdir, .rename = rename, .utime = utime };
     }
 
     fn self(context: *anyopaque) *Disk {
@@ -190,6 +206,15 @@ const Disk = struct {
         try d.writable(from);
         try d.writable(to);
         std.Io.Dir.rename(std.Io.Dir.cwd(), from, std.Io.Dir.cwd(), to, d.io) catch |e| return mapErr(e);
+    }
+
+    fn utime(context: *anyopaque, path: Bytes, atime_ns: i64, mtime_ns: i64) python.FileError!void {
+        const d = self(context);
+        try d.writable(path);
+        std.Io.Dir.cwd().setTimestamps(d.io, path, .{
+            .access_timestamp = .{ .new = .{ .nanoseconds = atime_ns } },
+            .modify_timestamp = .{ .new = .{ .nanoseconds = mtime_ns } },
+        }) catch |e| return mapErr(e);
     }
 };
 
