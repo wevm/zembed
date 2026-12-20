@@ -73,6 +73,7 @@ Three workflows split the checks. A push to `main` costs at most 30 runner-minut
 Verify jobs stay under 5 minutes. Nightly and Release jobs may run longer, with fewer jobs that repeat less setup.
 
 - **Release publishes only a commit whose Nightly passed.** A dispatch on a commit without a passing Nightly run first runs Nightly as a called workflow.
+- **npm's trusted publisher names `release.yml`.** npm checks the file name of the top-level workflow, not the called one. A move of `npm publish` to another top-level workflow needs the same change on npmjs.com, or the publish fails with `ENEEDAUTH`.
 - **Before pushing, run the narrow Nightly checks for the touched area.** Run one named target or prefix from the table below, never `verify` or a whole suite.
 - **After pushing, subscribe to the next Nightly run.** Fix any failure the commit caused before other work.
 - **At the start of work, check the latest Nightly.** If it is red, find the commit that broke it, then fix or report it first.
