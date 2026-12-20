@@ -628,22 +628,22 @@ fn compareSessions(
             try out.writeByte('\n');
             result.matched = true;
         }
-        for (0..ctx.rounds) |round| {
-            for (0..count) |slot| {
-                const i = (round + slot) % count;
-                const got = sessions.run(ctx.io, &.{paths[i]}, row) catch |err| {
-                    std.debug.print("{s}: {s}, round {d}\n", .{ row.name, paths[i], round + 1 });
-                    return err;
-                };
-                cpu[i * ctx.rounds + round] = got.cpu_ms;
-                const peak = got.rss_bytes / (1 << 20);
-                rss[i * ctx.rounds + round] = peak;
-                if (ctx.samples) |csv| try csv.print("{s},{s},{d},{d},{d:.3},{d:.6},{d:.3}\n", .{
-                    row.name,    if (i == 0) "zembed" else "baseline", round + 1,
-                    row.cells,   got.cpu_ms,                           peak,
-                    got.wall_ms,
-                });
-            }
+        // One noisy stretch on a shared runner can push a millisecond row past the bound, so a
+        // flagged row measures again and regresses only when both measurements do.
+        var slow = false;
+        var large = false;
+        for (0..2) |attempt| {
+            try measureSession(ctx, &paths, count, row, cpu, rss);
+            if (baseline == null) break;
+            const ms = median(cpu[0..ctx.rounds]);
+            const mib = median(rss[0..ctx.rounds]);
+            const base_ms = median(cpu[ctx.rounds..]);
+            const base_mib = median(rss[ctx.rounds..]);
+            // Absolute floors protect sub-millisecond starts and page placement noise.
+            slow = ms - base_ms > @max(0.25, base_ms * 0.2);
+            large = mib - base_mib > @max(0.5, base_mib * 0.2);
+            if (!slow and !large) break;
+            if (attempt == 0) std.debug.print("{s}: past the bound, measuring again\n", .{row.name});
         }
         const ms = median(cpu[0..ctx.rounds]);
         const mib = median(rss[0..ctx.rounds]);
@@ -652,9 +652,6 @@ fn compareSessions(
             const base_ms = median(cpu[ctx.rounds..]);
             const base_mib = median(rss[ctx.rounds..]);
             try out.print(" | {d:8.3} {d:7.2}", .{ base_ms, base_mib });
-            // Absolute floors protect sub-millisecond starts and page placement noise.
-            const slow = ms - base_ms > @max(0.25, base_ms * 0.2);
-            const large = mib - base_mib > @max(0.5, base_mib * 0.2);
             if (slow) try out.writeAll(" CPU regression");
             if (large) try out.writeAll(" RSS regression");
             result.regressed = result.regressed or slow or large;
@@ -662,6 +659,36 @@ fn compareSessions(
         try out.writeByte('\n');
     }
     return result;
+}
+
+/// Run one session row on each build, alternating which goes first, into `cpu` and `rss`.
+fn measureSession(
+    ctx: *Ctx,
+    paths: []const []const u8,
+    count: u32,
+    row: sessions.Row,
+    cpu: []f64,
+    rss: []f64,
+) !void {
+    assert(cpu.len == ctx.rounds * count);
+    assert(rss.len == cpu.len);
+    for (0..ctx.rounds) |round| {
+        for (0..count) |slot| {
+            const i = (round + slot) % count;
+            const got = sessions.run(ctx.io, &.{paths[i]}, row) catch |err| {
+                std.debug.print("{s}: {s}, round {d}\n", .{ row.name, paths[i], round + 1 });
+                return err;
+            };
+            cpu[i * ctx.rounds + round] = got.cpu_ms;
+            const peak = got.rss_bytes / (1 << 20);
+            rss[i * ctx.rounds + round] = peak;
+            if (ctx.samples) |csv| try csv.print("{s},{s},{d},{d},{d:.3},{d:.6},{d:.3}\n", .{
+                row.name,    if (i == 0) "zembed" else "baseline", round + 1,
+                row.cells,   got.cpu_ms,                           peak,
+                got.wall_ms,
+            });
+        }
+    }
 }
 
 /// Rotate first place. Release each sample's buffers before the next child inherits them.
