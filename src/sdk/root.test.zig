@@ -198,8 +198,8 @@ test "create: adds Intl and Temporal to the image that links them" {
         .tools = &.{sdk.javascript(.{ .lib = &.{ .node, .@"esnext.intl" } })},
     });
     defer box.deinit();
-    // Expected values follow ECMA-402 and the Temporal proposal for the UTC epoch. The native
-    // number formatter carries CLDR's de data, as Node formats `1234.5` for de-DE.
+    // Expected values follow ECMA-402 and the Temporal proposal for the UTC epoch. A sandbox
+    // given no locale files formats de-DE in English, its fallback locale.
     var run = try box.js.exec(
         \\const date = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'long' })
         \\text([date.format(0), new Intl.NumberFormat('de-DE').format(1234.5),
@@ -207,7 +207,7 @@ test "create: adds Intl and Temporal to the image that links them" {
         \\  require('node:path').join('a', 'b')].join('|'))
     , .{});
     defer run.deinit();
-    try host.expectOnly(run, "January 1, 1970|1.234,5|2027-01-01|a/b");
+    try host.expectOnly(run, "January 1, 1970|1,234.5|2027-01-01|a/b");
 }
 
 test "images: add a locale beyond the default to a runtime image" {

@@ -658,8 +658,9 @@ impl Refusal {
     /// The refusal from the core's text. Text past 32 bytes or not UTF-8 reads as empty.
     pub(crate) fn of(bytes: &[u8]) -> Self {
         let mut refusal = Self::default();
-        if bytes.len() <= refusal.text.len() && std::str::from_utf8(bytes).is_ok() {
-            refusal.text[..bytes.len()].copy_from_slice(bytes);
+        let utf8 = std::str::from_utf8(bytes).is_ok();
+        if let Some(text) = refusal.text.get_mut(..bytes.len()).filter(|_| utf8) {
+            text.copy_from_slice(bytes);
             refusal.len = u8::try_from(bytes.len()).unwrap_or(0);
         }
         refusal
@@ -668,7 +669,8 @@ impl Refusal {
     /// The refusal's text, such as `locale de-DE differs`, or empty.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.text[..usize::from(self.len)]).unwrap_or("")
+        let text = self.text.get(..usize::from(self.len)).unwrap_or(&[]);
+        std::str::from_utf8(text).unwrap_or("")
     }
 }
 

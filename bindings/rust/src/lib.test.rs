@@ -309,8 +309,11 @@ fn restore_binds_the_sandbox_locale_files() -> Result<(), Box<dyn std::error::Er
         .as_slice()
         .into();
     let mut other = de.to_vec();
-    other[24..40].fill(0);
-    other[24..29].copy_from_slice(b"de-AT");
+    other.get_mut(24..40).ok_or("short file")?.fill(0);
+    other
+        .get_mut(24..29)
+        .ok_or("short file")?
+        .copy_from_slice(b"de-AT");
     let with = |files: &[(&str, &std::sync::Arc<[u8]>)]| {
         Sandbox::with_tool(sandbox::JavaScriptOptions {
             locales: files
@@ -341,8 +344,7 @@ fn restore_binds_the_sandbox_locale_files() -> Result<(), Box<dyn std::error::Er
         with(&[("fr", &de)]),
         Err(sandbox::HostError::InvalidLocale)
     ));
-    let last = other.len() - 1;
-    other[last] ^= 1;
+    *other.last_mut().ok_or("empty file")? ^= 1;
     let damaged: std::sync::Arc<[u8]> = other.into();
     assert!(matches!(
         with(&[("de-AT", &damaged)]),
