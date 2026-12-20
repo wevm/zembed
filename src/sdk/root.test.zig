@@ -4897,3 +4897,19 @@ test "py: a nested interpreter's flags follow its options and environment" {
         \\    print(r[1].decode(), end='')
     , 0, "True 0 0 False\nFalse 1 0 False\nTrue 1 1 True\n", "");
 }
+
+test "py: a UDP datagram past 65,507 bytes fails with EMSGSIZE" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The largest IPv4 payload still arrives whole.
+    try expectPython(box.py,
+        \\import _socket
+        \\s = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+        \\s.bind(('127.0.0.1', 0))
+        \\try:
+        \\    s.sendto(b'x' * 65508, s.getsockname())
+        \\except OSError as e:
+        \\    print(e)
+        \\print(s.sendto(b'x' * 65507, s.getsockname()), len(s.recv(70000)))
+    , 0, "[Errno 90] Message too long\n65507 65507\n", "");
+}

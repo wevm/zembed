@@ -320,6 +320,10 @@ class socket:
         data = bytes(memoryview(data).cast("B"))
         if self._fd not in _datagrams:
             return self.send(data)
+        # An IP datagram holds at most 65,535 bytes with its headers, as Linux's UDP enforces.
+        limit = {AF_INET: 65507, AF_INET6: 65527}.get(self._family)
+        if limit is not None and len(data) > limit:
+            raise OSError(_errno.EMSGSIZE, "Message too long")
         key, remote = _loopback(self._family, address, "sendto")
         _autobind(self._fd)
         target = _bound.get(_bind_key(self._fd, key))
