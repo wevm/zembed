@@ -336,8 +336,8 @@ fn numCmp(vm: *Vm, a0: Value, b0: Value) Err!NumOrder {
     }
     if (a.isSmall() and b.isSmall()) return fromOrder(std.math.order(a.asSmall(), b.asSmall()));
     if (a.isFloat() and b.isFloat()) return floatOrder(a.asFloat(), b.asFloat());
-    if (a.isFloat()) return invertOrder(intFloatCmp(vm, b, a.asFloat()));
-    if (b.isFloat()) return intFloatCmp(vm, a, b.asFloat());
+    if (a.isFloat()) return invertOrder(try intFloatCmp(vm, b, a.asFloat()));
+    if (b.isFloat()) return try intFloatCmp(vm, a, b.asFloat());
     var ba: num.Small = undefined;
     var bb: num.Small = undefined;
     return fromOrder(num.cmp(num.view(vm, a, &ba).?, num.view(vm, b, &bb).?));
@@ -371,7 +371,7 @@ fn floatOrder(x: f64, y: f64) NumOrder {
 }
 
 /// Compares an integer with a float exactly, as CPython's `float_richcompare` does.
-fn intFloatCmp(vm: *Vm, i: Value, f: f64) NumOrder {
+fn intFloatCmp(vm: *Vm, i: Value, f: f64) Err!NumOrder {
     if (std.math.isNan(f)) return .unordered;
     if (std.math.isInf(f)) return if (f > 0) .lt else .gt;
     if (i.isSmall() or i.isBool()) {
@@ -380,7 +380,8 @@ fn intFloatCmp(vm: *Vm, i: Value, f: f64) NumOrder {
     }
     // Compare with the float's integer part, then its fraction.
     const t = @trunc(f);
-    const iv = num.fromFloat(vm, t) catch return .unordered;
+    // A collection reruns the comparison, which changed nothing before this allocation.
+    const iv = try num.fromFloat(vm, t);
     var ba: num.Small = undefined;
     var bb: num.Small = undefined;
     const o = num.cmp(num.view(vm, i, &ba).?, num.view(vm, iv, &bb).?);

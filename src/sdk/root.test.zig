@@ -1906,6 +1906,22 @@ test "py: a MemoryError that cannot unwind ends the run" {
     , .{}));
 }
 
+test "py: a comparison of a float and a big int that collects keeps its order" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    const view = try box.scope(.{ .limits = .{ .memory_bytes = 16 << 20 } });
+    // Each comparison makes an int of the float's integer part, so the garbage lands a
+    // collection on some of them, and the rerun must order the operands again.
+    try expectPython(view.py,
+        \\big = 1 << 2000
+        \\n = 0
+        \\for k in range(3000):
+        \\    junk = [str(j) for j in range(k % 97)]
+        \\    n += (2.0 ** 70 < big) + (-big < -1e300)
+        \\print(n)
+    , 0, "6000\n", "");
+}
+
 test "py: close ends a run between slices" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
