@@ -26,7 +26,7 @@ zig build abi                      # each SDK's codes, names and bounds from src
 zig build trace                    # every law has an invariant, a mutation, and a test
 zig build wasm                     # the engine's cell for JavaScript hosts through wasm-opt -Oz
 zig build core-wasm                # the sandbox core's modules for the TypeScript SDK
-zig build core-wasm -Dcore-lib=web -Dcore-intl=true   # one CI job's modules, which -Dcore-wasm=DIR stages
+zig build core-wasm -Dcore-lib=web -Dcore-intl=true   # one library's modules, which -Dcore-wasm=DIR stages
 zig build bench-files -Doptimize=ReleaseSafe   # warm private file operations through the Zig SDK
 zig build budget                   # the sizes of zembed-cell and the wasm against bench/budgets.zon
 zig build spec lab -Dtla2tools=$JAR -Djava=$(which java)   # TLC verdict tables and the lab walks
@@ -55,16 +55,56 @@ uphill                             # Cells, Benchmarks, Wasm and the packs
 
 - `verify`, `spec`, `lab`, `mutate`, `proofs`, and `test262` fail, never skip, when a tool is missing. `tools/ci/install.sh <dir>` installs the pinned Zig, tla2tools.jar, Binaryen, and Lean with their sha256 checks and prints their paths.
 - `zig build` caches its configuration without the environment, so pass `-Dtla2tools=`, `-Dwasm-opt=`, and `-Dlean=` on the command line, as CI does.
-- CI runs on 2-vCPU Linux runners and 3-vCPU macOS runners. Every job stays under 5 minutes. Time a job on 2 cores (`taskset -c 0,1`) before adding work to it.
+- CI runs on 2-vCPU Linux runners and 3-vCPU macOS runners. Every Verify job stays under 5 minutes. Time a job on 2 cores (`taskset -c 0,1`) before adding work to it.
 - Build tools that cross Linux CI jobs with `zig build --build-file metrics.zig metric-tools`. Runners can differ in CPU features, and `-Dcpu` does not target `b.graph.host` tools.
-- **Run the tests of the features a change touches, then push to `main`.** Skip the rest of the suite. CI runs `verify`, the SDK suites and test262 on every push, and nightly runs the mutations and proofs. Fix what they report.
+- **Run the tests of the features a change touches, then push to `main`.** Skip the rest of the suite. Run the narrow Nightly checks in [CI](#ci) before pushing.
 - **Write the tests.** Every behavior change adds or edits a test, and every new check plants a bug that it catches.
+
+## CI
+
+Three workflows split the checks. A push to `main` costs at most 30 runner-minutes.
+
+| Workflow | Trigger | Runs |
+| --- | --- | --- |
+| Verify (`verify.yml`) | each push and pull request | tidy, laws, examples, jsdiff, benchmark smoke, the Zig SDK suite, TypeScript lint and types, Rust, Swift tests, and a sample of test262, shell and Python |
+| Nightly (`nightly.yml`) | daily at 15:41 UTC, dispatch, and Release | everything else: full test262, shell and Python under kcov, coverage, corpora, simulations, size budgets, the TypeScript suites and SDK parity on the shipped core modules, macOS, Swift parity and iOS, models, proofs, mutations, fuzzing, regrtest and metrics |
+| Release (`release.yml`) | a passing scheduled Nightly, and dispatch | the SDK assets of the commit that passed, then the tag, npm, the GitHub release and crates.io |
+
+Verify jobs stay under 5 minutes. Nightly and Release jobs may run longer, with fewer jobs that repeat less setup.
+
+- **Release publishes only a commit whose Nightly passed.** A dispatch on a commit without a passing Nightly run first runs Nightly as a called workflow.
+- **Before pushing, run the narrow Nightly checks for the touched area.** Run one named target or prefix from the table below, never `verify` or a whole suite.
+- **After pushing, subscribe to the next Nightly run.** Fix any failure the commit caused before other work.
+- **At the start of work, check the latest Nightly.** If it is red, find the commit that broke it, then fix or report it first.
+
+```sh
+# Check the latest Nightly, and dispatch a release or a dry run of one.
+gh run list -R wevm/zembed -w Nightly -L 1
+gh workflow run release.yml -R wevm/zembed -f ref=main
+gh workflow run release.yml -R wevm/zembed -f ref=main -f dry-run=true
+```
+
+A dry run builds and checks every asset without tagging or publishing, and continues past failed Nightly checks.
+
+| Area | Narrow check before pushing | Nightly job |
+| --- | --- | --- |
+| The engine (`src/*.zig`, `builtins.js`, `modules.js`) | `zig build test:js -Dtest262-only=built-ins/RegExp` for the touched area, `zig build jsmod`, `zig build sim` | Conformance and coverage, Linux |
+| Promises, modules or the run protocol | `zig build mutate -Dpackets=jobs`, `modules` or `cellrun` with `-Dtla2tools=` | Models and proofs |
+| The cell (`src/cell`) | `zig build mutate -Dpackets=sim-zembed -Dmutate-shard=0/5` | Simulation mutations |
+| The shell (`src/shell`) | `zig build test:shell:conformance -Dshell-only=oils/` for the touched suite, `zig build mutate -Dpackets=sim-shell -Dmutate-shard=0/9` | Conformance and coverage, Simulation mutations |
+| Python (`src/python`) | `zig build test:python:conformance -Dpython-only=basics/`, `zig build test:python:regrtest -Dpyregr-only=test_json` | Conformance and coverage, Python regression tests |
+| Files and the store (`src/files`, `src/sdk`) | `zig build test:zig:sdk -Dsdk-filter=TEXT`, `zig build mutate -Dpackets=mounts` | Linux, Models and proofs |
+| A module or binary that can grow | `zig build budget`, and `zig build budget-intl` for the core modules | SDKs |
+| Host APIs or bindings | `zig build test:ts:e2e` for TypeScript, `zig build test:sdk:conformance`, and `swift test` on a Mac for Swift | SDKs, Swift |
+| The TypeScript compiler | `zig build type-parity -Dtype-count=10000` | Compiler comparison |
+| Snapshots or a parser of outside bytes | its fuzz target, such as `zig build fuzz-snapshot --fuzz=10K` | Fuzzing |
+| Coverage of `src` or `src/sdk` | `zig build coverage-zig` | Conformance and coverage |
 
 ## Declaring work ready
 
 Do not say the work is ready, done, or complete until every item holds:
 
-1. The change adds or edits the tests that cover it, and CI passes on the pushed commit.
+1. The change adds or edits the tests that cover it, Verify passes on the pushed commit, and the next Nightly passes.
 2. Every new check has a planted bug in its table, which `mutate` requires it to catch.
 3. The commit body records what the change establishes, the commands, the numbers, and answers to the review questions below.
 4. Any difference from an oracle is stated in the code that makes it, in the commit body, and, for a recorded reply, in `tests/js/departures.txt`.
@@ -82,7 +122,7 @@ Answer these questions in the commit body in one line each:
 
 ## Verification
 
-CI runs every row. Use a row to find where the change's tests belong.
+Nightly runs every row, and Verify runs a sample. Use a row to find where the change's tests belong.
 
 | Change | Checks that must pass | Evidence to record |
 | --- | --- | --- |
@@ -319,7 +359,7 @@ Citation keys:
 
 ## Host APIs
 
-- **One release.** Each verified push to `main` releases all three SDKs. Write imperative subjects for the generated release notes. Mark a breaking change with `!` before the colon, as in `feat(cell)!: remove an option`. This bumps the minor version and resets the patch. Other pushes bump the patch. Only the tag carries the version commit.
+- **One release.** Release publishes all three SDKs from the commits since the last tag, once a day after Nightly passes and on dispatch (see [CI](#ci)). Write imperative subjects for the generated release notes. Mark a breaking change with `!` before the colon, as in `feat(cell)!: remove an option`. This bumps the minor version and resets the patch. Other releases bump the patch. Only the tag carries the version commit.
 - **One table.** Add a shared code, name or bound to `src/abi/contract.zon`, then run `zig build abi`. Never write one by hand in an SDK. `zig build tidy` fails on a stale table.
 - **One contract.** Mirror the Zig, TypeScript, Rust and Swift APIs in the same change. Match defaults, limits, status codes, events, errors and snapshot behavior. Use each language's casing. Document language constraints in both affected modules and the commit body.
 - **Tool names.** Use established Unix command names (`sh`, `grep`) and Node or Bun API names (`fs`, `readFile`, `readdir`). Match the name to the behavior. Reserve implementation names such as `bash` and `node` for compatible runtimes.
@@ -445,7 +485,7 @@ These rules govern the code blocks in `site/src/content`. Shiki highlights them 
 - **The body says what changed and the evidence,** in a few wrapped lines, and stands alone for a reader who has not seen the thread.
 - **State the change, not the reason,** in the codebase's identifiers.
 - **A `fix:` commit adds or edits a test source:** a case in `tests/js`, a sim seed or property, or a planted bug.
-- **Push small commits to `main`,** one logical change each. CI runs `zig build verify` on each push.
+- **Push small commits to `main`,** one logical change each. Verify runs the fast gates on each push, and Nightly runs the rest.
 - **Never commit generated output:** `zig-out/`, `.zig-cache/`, `vendor/test262/`, or `/tmp` graphs.
 
 ### Release notes
@@ -474,7 +514,7 @@ Release example:
 
 ## Host safety
 
-- Fix a red CI run on `main` before anything else.
+- Fix a red Verify or Nightly run on `main` before anything else.
 - Never kill processes by pattern. Kill the pid you started.
 - Keep scratch files and TLC metadata in `/tmp`, never in the tree.
 

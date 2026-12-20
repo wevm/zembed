@@ -1,28 +1,101 @@
 name: Release
 on:
-  workflow_call:
+  workflow_dispatch:
     inputs:
       dry-run:
         description: Build and check every asset of the next release without tagging or publishing.
         default: false
         type: boolean
+      ref:
+        description: The branch, tag or commit to release.
+        default: main
+        type: string
+  workflow_run:
+    branches: [main]
+    types: [completed]
+    workflows: [Nightly]
+
+# One release at a time, and a later trigger never cancels a release that has started.
+concurrency:
+  cancel-in-progress: false
+  group: release
 
 jobs:
-  # The version, changelog and manifests of the next release, which later jobs apply to their
-  # checkout. A run with nothing to release skips every other job.
-  plan:
-    name: Plan release
+  # The commit to release and whether a Nightly run already passed on it. A scheduled Nightly
+  # that passed starts this workflow for its own commit. A dispatch names any ref.
+  gate:
+    name: Check Nightly
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'schedule')
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      passed: ${{ steps.gate.outputs.passed }}
+      sha: ${{ steps.gate.outputs.sha }}
+
+    steps:
+      - name: Find Nightly
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME == workflow_run ]]; then
+            sha=$RUN_SHA
+          else
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$REF" --jq .sha)
+          fi
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?head_sha=$sha&status=success&per_page=1" \
+            --jq .total_count)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "passed=$([[ $runs != 0 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "Commit $sha has $runs passing Nightly runs." | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # A commit without a passing Nightly runs the same checks here first.
+  nightly:
+    name: Nightly
+    needs: gate
+    if: needs.gate.outputs.passed == 'false'
+    # The metrics job skips inside Release, but a called workflow may not ask for more.
+    permissions:
+      contents: write
+      deployments: write
+      pages: write
+    secrets: inherit
+    uses: ./.github/workflows/nightly.yml
+    with:
+      ref: ${{ needs.gate.outputs.sha }}
+
+  # The version, changelog and manifests of the next release, which later jobs apply to their
+  # checkout, and each image's recording, which the cores link. A run with nothing to release
+  # skips every other job. A dry run continues after failed checks, since it publishes nothing.
+  plan:
+    name: Plan release
+    needs: [gate, nightly]
+    if: >-
+      !cancelled() && needs.gate.result == 'success' &&
+      (needs.gate.outputs.passed == 'true' || needs.nightly.result == 'success' || inputs.dry-run)
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
       publish: ${{ steps.plan.outputs.publish }}
       ref: ${{ steps.plan.outputs.ref }}
+      sha: ${{ needs.gate.outputs.sha }}
 
     steps:
       - name: Clone repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ needs.gate.outputs.sha }}
 
       - name: Install pnpm
         uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
@@ -42,24 +115,25 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry-run }}
           GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.gate.outputs.sha }}
         run: |
           node bindings/ts/scripts/version.ts
           if [[ $DRY_RUN == true ]]; then
             # The checkout's own version names the assets, which no tag or release ever holds.
             echo "publish=v$(jq -r .version bindings/ts/package.json)" >> "$GITHUB_OUTPUT"
-            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "ref=$SHA" >> "$GITHUB_OUTPUT"
           elif tag=$(git tag --sort=-version:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !n++') &&
             [[ -n "$tag" ]] && ! gh release view "$tag" >/dev/null; then
             # Resume a run interrupted between pushing its tag and creating the release.
-            if [[ $(git rev-parse "$tag^") != "$GITHUB_SHA" ]]; then
-              echo "::error::Rerun the unfinished release for $tag before this push."
+            if [[ $(git rev-parse "$tag^") != "$SHA" ]]; then
+              echo "::error::Rerun the unfinished release for $tag before this commit."
               exit 1
             fi
             git checkout --detach "$tag"
             echo "publish=$tag" >> "$GITHUB_OUTPUT"
             echo "ref=$tag" >> "$GITHUB_OUTPUT"
           else
-            # Release the verified checkout while it is on main, even after later pushes.
+            # Release the checked commit while it is on main, even after later pushes.
             # release.ts writes nothing when the latest tag already holds this commit.
             git fetch --no-tags origin refs/heads/main
             if ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
@@ -67,7 +141,7 @@ jobs:
               exit 0
             fi
             node bindings/ts/scripts/release.ts --write
-            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "ref=$SHA" >> "$GITHUB_OUTPUT"
           fi
           mkdir -p "$RUNNER_TEMP/plan"
           awk '/^## / && ++n == 2 { exit } n == 1 && !/^## /' CHANGELOG.md > "$RUNNER_TEMP/plan/notes.md"
@@ -82,195 +156,184 @@ jobs:
           path: ${{ runner.temp }}/plan
           retention-days: 1
 
-  # Each image's recording, which its six cores link. Recording Intl takes a minute.
-  realms:
-    name: Realm (${{ matrix.image.name }})
-    needs: plan
-    if: needs.plan.outputs.publish
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        image: &images
-          - { name: esnext, flags: '' }
-          - { name: esnext-intl, flags: '-Dintl=true' }
-          - { name: web, flags: '-Dlib=web' }
-          - { name: web-intl, flags: '-Dlib=web -Dintl=true' }
-          - { name: node, flags: '-Dlib=node' }
-          - { name: node-intl, flags: '-Dlib=node -Dintl=true' }
-    timeout-minutes: 10
-
-    steps:
-      - name: Clone repository
-        uses: actions/checkout@v4
+      # The images come from the released commit, not from a resumed tag's version commit.
+      - name: Restore commit
+        if: steps.plan.outputs.publish
+        run: git reset --hard "${{ needs.gate.outputs.sha }}"
 
       - name: Install tools
+        if: steps.plan.outputs.publish
         uses: ./.github/actions/tools
         with:
           cache: release-realm
 
-      - name: Record image
+      # Recording Intl takes a minute, so three images record at once.
+      - name: Record images
+        if: steps.plan.outputs.publish
         run: |
-          "$ZIG" build realm ${{ matrix.image.flags }} --prefix out --error-style minimal
+          record() {
+            "$ZIG" build realm $2 --prefix "realms/$1" --error-style minimal
+          }
+          export -f record
+          printf '%s\n' 'esnext|' 'esnext-intl|-Dintl=true' 'web|-Dlib=web' \
+            'web-intl|-Dlib=web -Dintl=true' 'node|-Dlib=node' 'node-intl|-Dlib=node -Dintl=true' |
+            xargs -P 3 -I {} bash -c 'record "${1%%|*}" "${1#*|}"' _ {}
 
-      - name: Upload image
+      - name: Upload images
+        if: steps.plan.outputs.publish
         uses: actions/upload-artifact@v4
         with:
-          name: realm-${{ matrix.image.name }}
-          path: out/realm
+          name: realms
+          path: realms
           retention-days: 1
 
-  # The Rust crate's native core for each target and image, cross-compiled by Zig from the
-  # verified commit. Each job compiles one library, 2 to 4 minutes on one core.
+  # The Rust crate's native cores for one target, all six images, cross-compiled by Zig from the
+  # checked commit, with the cell for that platform. One library takes 2 to 4 minutes on one
+  # core, so three build at once.
   cores:
-    name: Core (${{ matrix.target.rust }}, ${{ matrix.image.name }})
-    needs: [plan, realms]
+    name: Cores (${{ matrix.target.rust }})
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.publish }}
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        image: *images
         target:
-          - { rust: x86_64-unknown-linux-gnu, zig: x86_64-linux-gnu, lib: libzembedcore.a }
-          - { rust: aarch64-unknown-linux-gnu, zig: aarch64-linux-gnu, lib: libzembedcore.a }
-          - { rust: x86_64-apple-darwin, zig: x86_64-macos.11.0, lib: libzembedcore.a }
-          - { rust: aarch64-apple-darwin, zig: aarch64-macos.11.0, lib: libzembedcore.a }
-          - { rust: x86_64-pc-windows-msvc, zig: x86_64-windows-msvc, lib: zembedcore.lib }
-          - { rust: aarch64-pc-windows-msvc, zig: aarch64-windows-msvc, lib: zembedcore.lib }
-    timeout-minutes: 10
+          - { rust: x86_64-unknown-linux-gnu, zig: x86_64-linux-gnu, lib: libzembedcore.a, cell: x86_64-linux-musl }
+          - { rust: aarch64-unknown-linux-gnu, zig: aarch64-linux-gnu, lib: libzembedcore.a, cell: aarch64-linux-musl }
+          - { rust: x86_64-apple-darwin, zig: x86_64-macos.11.0, lib: libzembedcore.a, cell: x86_64-macos }
+          - { rust: aarch64-apple-darwin, zig: aarch64-macos.11.0, lib: libzembedcore.a, cell: aarch64-macos }
+          - { rust: x86_64-pc-windows-msvc, zig: x86_64-windows-msvc, lib: zembedcore.lib, cell: '' }
+          - { rust: aarch64-pc-windows-msvc, zig: aarch64-windows-msvc, lib: zembedcore.lib, cell: '' }
+    timeout-minutes: 30
 
     steps:
       - name: Clone repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
 
       - name: Install tools
         uses: ./.github/actions/tools
         with:
           cache: release-core-${{ matrix.target.rust }}
 
-      - name: Download image
+      - name: Download images
         uses: actions/download-artifact@v4
         with:
-          name: realm-${{ matrix.image.name }}
-          path: ${{ runner.temp }}/realm
+          name: realms
+          path: ${{ runner.temp }}/realms
 
-      - name: Build core
+      - name: Build cores
         env:
-          ASSET: zembedcore-${{ needs.plan.outputs.publish }}-${{ matrix.target.rust }}-${{ matrix.image.name }}
+          LIB: ${{ matrix.target.lib }}
+          RUST: ${{ matrix.target.rust }}
+          TAG: ${{ needs.plan.outputs.publish }}
+          TARGET: ${{ matrix.target.zig }}
         run: |
-          "$ZIG" build core -Doptimize=ReleaseSafe -Dcpu=baseline -Dtarget=${{ matrix.target.zig }} \
-            ${{ matrix.image.flags }} -Drealm="$RUNNER_TEMP/realm" --prefix out --error-style minimal
           mkdir dist
-          lib=${{ matrix.target.lib }}
-          cp "out/lib/$lib" "dist/$ASSET.${lib##*.}"
+          core() {
+            "$ZIG" build core -Doptimize=ReleaseSafe -Dcpu=baseline -Dtarget="$TARGET" $2 \
+              -Drealm="$RUNNER_TEMP/realms/$1/realm" --prefix "out/$1" --error-style minimal
+            cp "out/$1/lib/$LIB" "dist/zembedcore-$TAG-$RUST-$1.${LIB##*.}"
+          }
+          export -f core
+          printf '%s\n' 'esnext|' 'esnext-intl|-Dintl=true' 'web|-Dlib=web' \
+            'web-intl|-Dlib=web -Dintl=true' 'node|-Dlib=node' 'node-intl|-Dlib=node -Dintl=true' |
+            xargs -P 3 -I {} bash -c 'core "${1%%|*}" "${1#*|}"' _ {}
+          test "$(ls dist | wc -l)" = 6
 
-      - name: Upload core
+      - name: Upload cores
         uses: actions/upload-artifact@v4
         with:
-          name: native-${{ matrix.target.rust }}-${{ matrix.image.name }}
+          name: native-${{ matrix.target.rust }}
           path: dist
           retention-days: 1
-
-  cells:
-    name: Cell (${{ matrix.target }})
-    needs: plan
-    if: needs.plan.outputs.publish
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        target: [x86_64-linux-musl, aarch64-linux-musl, x86_64-macos, aarch64-macos]
-    timeout-minutes: 10
-
-    steps:
-      - name: Clone repository
-        uses: actions/checkout@v4
-
-      - name: Install tools
-        uses: ./.github/actions/tools
-        with:
-          cache: release-cell-${{ matrix.target }}
 
       - name: Build cell
+        if: matrix.target.cell
         env:
           TAG: ${{ needs.plan.outputs.publish }}
+          TARGET: ${{ matrix.target.cell }}
         run: |
-          "$ZIG" build install -Doptimize=ReleaseSafe -Dtarget=${{ matrix.target }} -Dcpu=baseline \
-            -p out --error-style minimal
-          mkdir dist
-          tar -czf "dist/zembed-cell-$TAG-${{ matrix.target }}.tar.gz" -C out/bin zembed-cell
+          "$ZIG" build install -Doptimize=ReleaseSafe -Dtarget="$TARGET" -Dcpu=baseline \
+            -p cell --error-style minimal
+          mkdir cell-dist
+          tar -czf "cell-dist/zembed-cell-$TAG-$TARGET.tar.gz" -C cell/bin zembed-cell
 
       - name: Upload cell
+        if: matrix.target.cell
         uses: actions/upload-artifact@v4
         with:
-          name: cell-${{ matrix.target }}
-          path: dist
+          name: cell-${{ matrix.target.cell }}
+          path: cell-dist
           retention-days: 1
 
-  # The Swift SDK's four ReleaseSafe libraries from the default image, one per job, since one
-  # takes about 5 minutes on a macOS runner, as long as the slowest core above.
-  swift-libraries:
-    name: Swift library (${{ matrix.target }})
-    needs: [plan, realms]
-    runs-on: macos-15
-    strategy:
-      matrix:
-        target: [macos-arm64, macos-x86_64, ios-arm64, ios-arm64-simulator]
-    timeout-minutes: 10
+  # The eighteen core modules the npm package stages, each through `wasm-opt -Oz`.
+  modules:
+    name: Core modules
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.publish }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
 
     steps:
       - name: Clone repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
 
       - name: Install tools
         uses: ./.github/actions/tools
         with:
-          cache: release-swift-${{ matrix.target }}
+          cache: core
 
-      - name: Download image
-        uses: actions/download-artifact@v4
-        with:
-          name: realm-esnext
-          path: ${{ runner.temp }}/realm
+      - name: Build modules
+        run: '"$ZIG" build core-wasm -j4 -Dwasm-opt="$WASM_OPT" --error-style minimal'
 
-      - name: Build library
-        run: |
-          "$ZIG" build swift -Dswift-target=${{ matrix.target }} -Drealm="$RUNNER_TEMP/realm" \
-            --prefix out --error-style minimal
-
-      - name: Upload library
+      - name: Upload modules
         uses: actions/upload-artifact@v4
         with:
-          name: swift-library-${{ matrix.target }}
-          path: out/swift/${{ matrix.target }}
+          name: core-wasm
+          path: zig-out/core-wasm
           retention-days: 1
 
-  # The xcframework from those libraries, which the Cell example links and runs before the
-  # release names its zip in Package.swift.
+  # The Swift SDK's four ReleaseSafe libraries from the default image, packed into the
+  # xcframework, which the Cell example links and runs before the release names its zip in
+  # Package.swift.
   swift:
-    name: Pack xcframework
-    needs: [plan, swift-libraries]
+    name: Swift xcframework
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.publish }}
+    permissions:
+      contents: read
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 45
 
     steps:
       - name: Clone repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
 
       - name: Install tools
         uses: ./.github/actions/tools
         with:
           cache: release-swift
 
-      - name: Download libraries
+      - name: Download images
         uses: actions/download-artifact@v4
         with:
-          path: ${{ runner.temp }}/swift
-          pattern: swift-library-*
+          name: realms
+          path: ${{ runner.temp }}/realms
 
+      # Each ReleaseSafe library takes about 5 minutes on one core of the runner's three.
       - name: Pack xcframework
         run: |
-          for dir in "$RUNNER_TEMP"/swift/swift-library-*; do
-            mv "$dir" "$RUNNER_TEMP/swift/${dir##*/swift-library-}"
-          done
-          "$ZIG" build swift -Dswift-libs="$RUNNER_TEMP/swift" --error-style minimal
+          "$ZIG" build swift -j2 -Drealm="$RUNNER_TEMP/realms/esnext/realm" --error-style minimal
           ditto -c -k --sequesterRsrc --keepParent zig-out/swift/Zembed.xcframework \
             Zembed.xcframework.zip
 
@@ -292,6 +355,9 @@ jobs:
   package:
     name: Package crate
     needs: [plan, cores]
+    if: ${{ !cancelled() && needs.cores.result == 'success' }}
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
 
@@ -345,6 +411,9 @@ jobs:
   crate:
     name: Crate (${{ matrix.target }})
     needs: [plan, package]
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
+    permissions:
+      contents: read
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
     strategy:
@@ -367,6 +436,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: repo
+          ref: ${{ needs.plan.outputs.sha }}
           sparse-checkout: bindings/rust/examples
 
       - name: Download crate
@@ -378,15 +448,14 @@ jobs:
       - name: Download cores
         uses: actions/download-artifact@v4
         with:
-          merge-multiple: true
+          name: native-${{ matrix.target }}
           path: cores
-          pattern: native-${{ matrix.target }}-*
 
       - name: Download aarch64 core
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         uses: actions/download-artifact@v4
         with:
-          name: native-aarch64-unknown-linux-gnu-node-intl
+          name: native-aarch64-unknown-linux-gnu
           path: arm
 
       - name: Install Rust
@@ -452,8 +521,16 @@ jobs:
 
   publish:
     name: Publish SDKs
-    needs: [plan, cells, crate, swift]
-    if: ${{ !inputs.dry-run }}
+    needs: [gate, nightly, plan, cores, modules, crate, swift]
+    # Every check passed on this commit, in an earlier Nightly run or in this run's.
+    if: >-
+      !cancelled() && !inputs.dry-run &&
+      (needs.gate.outputs.passed == 'true' || needs.nightly.result == 'success') &&
+      needs.cores.result == 'success' && needs.modules.result == 'success' &&
+      needs.crate.result == 'success' && needs.swift.result == 'success'
+    permissions:
+      contents: write
+      id-token: write
     runs-on: ubuntu-24.04
     timeout-minutes: 10
 
@@ -515,8 +592,8 @@ jobs:
       - name: Download modules
         uses: actions/download-artifact@v4
         with:
-          path: ${{ runner.temp }}/artifacts
-          pattern: core-wasm-*
+          name: core-wasm
+          path: ${{ runner.temp }}/artifacts/core-wasm
 
       - name: Build release assets
         env:
@@ -528,8 +605,8 @@ jobs:
           mkdir -p dist core-wasm
           cp "$artifacts"/cell-*/* "$artifacts"/native-*/* dist/
           (cd dist && sha256sum -c ../bindings/rust/cores.sha256)
-          # Verify's core jobs built the modules, which the npm package stages too.
-          cp "$artifacts"/core-wasm-*/* core-wasm/
+          # The modules job built them, and the npm package stages them too.
+          cp "$artifacts"/core-wasm/* core-wasm/
           "$ZIG" build ts-wasm -Dwasm-opt="$WASM_OPT" -Dcore-wasm="$PWD/core-wasm"
           for file in zig-out/core-wasm/zembed-core*.wasm; do
             module=$(basename "$file" .wasm)
@@ -593,6 +670,9 @@ jobs:
   crates-io:
     name: Publish crate
     needs: [plan, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     container: rust:1
     timeout-minutes: 10
@@ -602,6 +682,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: repo
+          ref: ${{ needs.plan.outputs.sha }}
           sparse-checkout: bindings/rust/examples
 
       - name: Download crate

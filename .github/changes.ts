@@ -1,5 +1,5 @@
 /**
- * Compare the inputs to Verify both before checks and under the release lock.
+ * Compare the inputs to Verify before its checks.
  * @module
  */
 import * as Child from 'node:child_process'

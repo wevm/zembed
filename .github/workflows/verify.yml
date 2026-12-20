@@ -5,8 +5,9 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Cancel superseded PR checks without interrupting a main release. Jobs on main group by run, so
-# a later push never cancels a run before it can release.
+# Fast gates for each push, under 5 minutes a job. Nightly runs the full suites, and Release
+# publishes only a commit that passed them. Cancel superseded PR checks. Jobs on main group by
+# run, so each push keeps its own result.
 concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
   group: verify-${{ github.event_name == 'push' && github.run_id || github.ref }}
@@ -58,66 +59,12 @@ jobs:
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
 
-  release:
-    name: Release
-    # Share the lock with older Verify runs until their releases finish.
-    concurrency:
-      cancel-in-progress: false
-      group: verify-${{ github.ref }}
-    if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      needs.changes.outputs.changed == 'true'
-    needs: [changes, core, coverage, python, sdk, sdks, shell, swift, test262, verify]
-    permissions:
-      contents: write
-      id-token: write
-    # The crate publishes to crates.io only when the repository holds CARGO_REGISTRY_TOKEN.
-    secrets: inherit
-    uses: ./.github/workflows/release.yml
-
-  # The core modules the TypeScript SDK stages: two per library and Intl choice, built in
-  # parallel jobs that the SDKs and Swift jobs download instead of building all twelve.
-  core:
-    name: Core modules (${{ matrix.lib }}${{ matrix.intl && ', Intl' || '' }})
-    needs: changes
-    if: needs.changes.outputs.changed == 'true'
-    concurrency:
-      cancel-in-progress: true
-      group: verify-core-${{ matrix.lib }}-${{ matrix.intl }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        intl: [false, true]
-        lib: [esnext, web, node]
-    timeout-minutes: 10
-
-    steps:
-      - name: Clone repository
-        uses: actions/checkout@v4
-
-      - name: Install tools
-        uses: ./.github/actions/tools
-        with:
-          cache: core
-
-      - name: Build modules
-        run: |
-          export PATH="$(dirname "$ZIG"):$PATH"
-          zig build core-wasm -Dcore-lib=${{ matrix.lib }} -Dcore-intl=${{ matrix.intl }} \
-            -Dwasm-opt="$WASM_OPT" --error-style minimal
-
-      - name: Upload modules
-        uses: actions/upload-artifact@v4
-        with:
-          name: core-wasm-${{ matrix.lib }}-${{ matrix.intl }}
-          path: zig-out/core-wasm
-          retention-days: 1
-
-  # The TypeScript SDK and the suites that run every SDK, on the core modules above.
+  # The Zig SDK suite on the default and Node images, and the TypeScript SDK's lint and types.
+  # The TypeScript suites need the eighteen core modules, about 25 runner-minutes, so Nightly
+  # runs them and the suites across every SDK.
   sdks:
     name: SDKs
-    needs: [changes, core]
+    needs: changes
     if: needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
@@ -144,22 +91,15 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Download modules
-        uses: actions/download-artifact@v4
-        with:
-          merge-multiple: true
-          path: ${{ runner.temp }}/core-wasm
-          pattern: core-wasm-*
-
-      # Leave slots for rustup and Cargo while pnpm and both library builds run. Cargo builds
-      # Debug cores here, and Release's crate jobs run programs on the ReleaseSafe ones.
-      - name: Run tests
-        env:
-          ZEMBED_CORE_OPTIMIZE: Debug
+      - name: Check TypeScript
+        working-directory: bindings/ts
         run: |
-          export PATH="$(dirname "$ZIG"):$PATH"
-          zig build test:sdk -j8 -Dcore-wasm="$RUNNER_TEMP/core-wasm" -Dwasm-opt="$WASM_OPT" \
-            --error-style minimal
+          pnpm install --frozen-lockfile
+          pnpm check
+          pnpm check:types
+
+      - name: Run tests
+        run: '"$ZIG" build test:zig:sdk -j4 --error-style minimal'
 
   sdk:
     name: ${{ matrix.name }}
@@ -174,8 +114,6 @@ jobs:
       matrix:
         include:
           - { name: Rust, group: 'test:rust', jobs: 4 }
-          - { name: 'Rust (Node with Intl)', group: 'test:rust:intl', jobs: 2 }
-          - { name: TypeScript compiler, group: 'test:ts:conformance', jobs: 4 }
     timeout-minutes: 10
 
     steps:
@@ -221,25 +159,17 @@ jobs:
           export PATH="$(dirname "$ZIG"):$PATH"
           zig build ${{ matrix.group }} -j${{ matrix.jobs }} -Dwasm-opt="$WASM_OPT" --error-style minimal
 
-  # The Swift SDK on macOS in three parts: its tests and examples, the SDK suite with a Swift
-  # worker beside the TypeScript, Zig and Rust ones, and an iOS build. Each part builds Debug
-  # libraries for only the targets it runs. Release builds and checks the ReleaseSafe
-  # xcframework it ships.
+  # The Swift SDK's tests and examples on macOS, on Debug libraries for the runner's target.
+  # Nightly runs the SDK suite with a Swift worker and an iOS build. Release builds and checks
+  # the ReleaseSafe xcframework it ships.
   swift:
-    name: Swift (${{ matrix.part.name }})
-    needs: [changes, core]
+    name: Swift
+    needs: changes
     if: needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
-      group: verify-swift-${{ matrix.part.name }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
+      group: verify-swift-${{ github.event_name == 'push' && github.run_id || github.ref }}
     runs-on: macos-15
-    strategy:
-      fail-fast: false
-      matrix:
-        part:
-          - { name: tests, targets: macos-arm64 }
-          - { name: parity, targets: macos-arm64 }
-          - { name: iOS, targets: 'macos-x86_64,ios-arm64,ios-arm64-simulator' }
     timeout-minutes: 10
 
     steps:
@@ -249,28 +179,25 @@ jobs:
       - name: Install tools
         uses: ./.github/actions/tools
         with:
-          cache: swift-${{ matrix.part.name }}
+          cache: swift-tests
 
       # The project cache holds the Debug libraries and realm images, which most pushes leave
       # unchanged. Each run saves under its own key and restores the newest earlier one.
       - name: Restore build caches
         uses: actions/cache/restore@v4
         with:
-          key: swift-build-${{ matrix.part.name }}-${{ runner.os }}-${{ github.sha }}
+          key: swift-build-tests-${{ runner.os }}-${{ github.sha }}
           path: |
             .zig-cache
             bindings/swift/.build
-            target
-          restore-keys: swift-build-${{ matrix.part.name }}-${{ runner.os }}-
+          restore-keys: swift-build-tests-${{ runner.os }}-
 
       - name: Build libraries
-        if: matrix.part.name != 'parity'
         run: |
-          "$ZIG" build swift -j3 -Dswift-optimize=debug -Dswift-target=${{ matrix.part.targets }} \
+          "$ZIG" build swift -j3 -Dswift-optimize=debug -Dswift-target=macos-arm64 \
             --error-style minimal
 
       - name: Run tests
-        if: matrix.part.name == 'tests'
         working-directory: bindings/swift
         run: |
           swift build
@@ -281,82 +208,14 @@ jobs:
             .build/debug/$example > /dev/null
           done
 
-      - name: Cache Rust
-        if: matrix.part.name == 'parity'
-        uses: actions/cache@v4
-        with:
-          key: rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
-          path: |
-            ~/.rustup/toolchains
-            ~/.rustup/update-hashes
-
-      - name: Install Node
-        if: matrix.part.name == 'parity'
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Install pnpm
-        if: matrix.part.name == 'parity'
-        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
-        with:
-          package_json_file: bindings/ts/package.json
-
-      - name: Download modules
-        if: matrix.part.name == 'parity'
-        uses: actions/download-artifact@v4
-        with:
-          merge-multiple: true
-          path: ${{ runner.temp }}/core-wasm
-          pattern: core-wasm-*
-
-      # The SDK suite's TypeScript worker runs this package build on the downloaded modules.
-      - name: Build TypeScript
-        if: matrix.part.name == 'parity'
-        working-directory: bindings/ts
-        env:
-          ZEMBED_CORE_WASM: ${{ runner.temp }}/core-wasm
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm build
-
-      # Cargo builds the Rust worker's Debug core while Zig builds the Swift library and the Zig
-      # worker, so the three compiles share the runner's cores.
-      - name: Build workers
-        if: matrix.part.name == 'parity'
-        env:
-          ZEMBED_CORE_OPTIMIZE: Debug
-        run: |
-          export PATH="$(dirname "$ZIG"):$PATH"
-          cargo build --locked --example parity &
-          cargo=$!
-          zig build swift sdk-parity -j3 -Dswift-optimize=debug -Dswift-target=macos-arm64 \
-            --error-style minimal
-          wait "$cargo"
-          swift build --package-path bindings/swift --product Parity
-
-      # A worker that hangs fails its case after a minute, and the step after 4 minutes.
-      - name: Compare SDKs
-        if: matrix.part.name == 'parity'
-        timeout-minutes: 4
-        env:
-          ZEMBED_SWIFT_PARITY: bindings/swift/.build/debug/Parity
-        run: node tests/sdk/parity.ts
-
-      - name: Build for iOS
-        if: matrix.part.name == 'iOS'
-        working-directory: bindings/swift
-        run: xcodebuild build -quiet -scheme Zembed -destination 'generic/platform=iOS Simulator'
-
       # Old entries stay in the restored caches, so a cache past 2 GB starts over.
       - name: Trim build caches
         if: github.event_name != 'workflow_dispatch'
         run: |
-          mkdir -p bindings/swift/.build target
-          du -sh .zig-cache bindings/swift/.build target
-          kib=$(du -sk .zig-cache bindings/swift/.build target | awk '{ n += $1 } END { print n }')
+          du -sh .zig-cache bindings/swift/.build
+          kib=$(du -sk .zig-cache bindings/swift/.build | awk '{ n += $1 } END { print n }')
           if (( kib > 2097152 )); then
-            rm -rf .zig-cache bindings/swift/.build target
+            rm -rf .zig-cache bindings/swift/.build
             mkdir .zig-cache
           fi
 
@@ -364,282 +223,22 @@ jobs:
         if: github.event_name != 'workflow_dispatch'
         uses: actions/cache/save@v4
         with:
-          key: swift-build-${{ matrix.part.name }}-${{ runner.os }}-${{ github.sha }}
+          key: swift-build-tests-${{ runner.os }}-${{ github.sha }}
           path: |
             .zig-cache
             bindings/swift/.build
-            target
 
-  # Build both revisions for baseline x86-64. The timing runner can have a different CPU.
-  metric-tools:
-    name: Build metrics
-    needs: changes
-    # Dispatch runs the release checks without publishing metrics or a release.
-    if: github.event_name != 'workflow_dispatch' && needs.changes.outputs.changed == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      base: ${{ steps.build.outputs.base }}
-
-    steps:
-      - name: Clone repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Install tools
-        uses: ./.github/actions/tools
-        with:
-          cache: metric-tools
-
-      - name: Build programs
-        id: build
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          build() {
-            "$ZIG" build --build-file metrics.zig metric-tools -j4 -Dwasm-opt="$WASM_OPT" \
-              -p "$RUNNER_TEMP/programs/$(git rev-parse HEAD)"
-          }
-          build
-          # Only compare revisions that implement the same benchmark protocol.
-          if [[ -n $BASE ]] && git cat-file -e "$BASE:bench/execution.mjs"; then
-            git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
-            # Apply the same CPU policy to the base revision's own build graph.
-            cp metrics.zig "$RUNNER_TEMP/base/"
-            (cd "$RUNNER_TEMP/base" && build)
-            echo "base=$BASE" >> "$GITHUB_OUTPUT"
-          fi
-          tar -C "$RUNNER_TEMP/programs" -cf programs.tar .
-
-      - name: Upload programs
-        uses: actions/upload-artifact@v4
-        with:
-          name: metric-tools
-          path: programs.tar
-          retention-days: 1
-
-  # A fresh Node process per workload adds 704 launches to an eight-pair comparison.
-  wasm-processes:
-    name: Wasm process metrics
-    needs: metric-tools
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-
-    steps:
-      - name: Install Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Download programs
-        uses: actions/download-artifact@v4
-        with:
-          name: metric-tools
-
-      - name: Measure isolated workloads in Uphill order
-        env:
-          BASE: ${{ needs.metric-tools.outputs.base }}
-          METRIC_PASS: isolated
-        run: |
-          mkdir programs samples
-          tar -C programs -xf programs.tar
-          measure() {
-            bin="programs/$1/bin"
-            "programs/$GITHUB_SHA/bin/cell-metrics" --zembed "$bin/zembed-cell" \
-              --snap "$bin/cell-snap" --execution "$bin/zembed-cell.wasm" > "samples/$1-$2"
-          }
-          if [[ -n $BASE ]]; then
-            for i in {1..8}; do
-              if (( i % 2 )); then
-                measure "$GITHUB_SHA" "$i"
-                measure "$BASE" "$i"
-              else
-                measure "$BASE" "$i"
-                measure "$GITHUB_SHA" "$i"
-              fi
-            done
-          else
-            for i in {1..5}; do measure "$GITHUB_SHA" "$i"; done
-          fi
-
-      - name: Upload samples
-        uses: actions/upload-artifact@v4
-        with:
-          name: wasm-samples
-          path: samples/
-          retention-days: 1
-
-  # PRs time eight pairs. Run the source packs on another runner while the tools build.
-  source-metrics:
-    name: Source metrics
-    needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.changed == 'true'
-    continue-on-error: true
-    permissions:
-      contents: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-
-    steps:
-      - name: Clone repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Install tools
-        uses: ./.github/actions/tools
-        with:
-          cache: metrics
-
-      - name: Install Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Install Bun
-        uses: wevm/actions/vendor/oven-sh/setup-bun/v2.2.0@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
-        with:
-          bun-version: '1.4.4'
-
-      - name: Compare source metrics
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          export PATH="$(dirname "$ZIG"):$PATH"
-          yq -i 'del(.cells, .benchmarks, .wasm, .shells)' .agents/uphill/uphill.yaml
-          npx --yes uphill@0.0.15 --compare "$BASE"
-          cat .uphill/comment.md >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload source report
-        uses: actions/upload-artifact@v4
-        with:
-          include-hidden-files: true
-          name: source-metrics
-          path: .uphill/report.*
-
-  # Uphill publishes trends without blocking releases.
-  metrics:
-    name: Metrics
-    needs: [changes, metric-tools, wasm-processes]
-    if: needs.changes.outputs.changed == 'true'
-    # One run per ref pushes notes and gh-pages at a time.
-    concurrency:
-      cancel-in-progress: true
-      group: metrics-${{ github.ref }}
-    continue-on-error: true
-    permissions:
-      contents: write
-      deployments: write
-      pages: write
-      pull-requests: write
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-
-    steps:
-      # The report draws each metric's trend from main's earlier notes, so the clone takes the
-      # whole history.
-      - name: Clone repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Install tools
-        if: github.event_name == 'push'
-        uses: ./.github/actions/tools
-        with:
-          cache: metrics
-
-      # The packs that .agents/uphill/uphill.yaml pins install their linters with Bun.
-      - name: Install Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Install Bun
-        if: github.event_name == 'push'
-        uses: wevm/actions/vendor/oven-sh/setup-bun/v2.2.0@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
-        with:
-          bun-version: '1.4.4'
-
-      - name: Download programs
-        uses: actions/download-artifact@v4
-        with:
-          name: metric-tools
-          path: ${{ runner.temp }}
-
-      - name: Download Wasm process samples
-        uses: actions/download-artifact@v4
-        with:
-          name: wasm-samples
-          path: ${{ runner.temp }}/samples
-
-      - name: Prepare Uphill
-        run: |
-          mkdir "$RUNNER_TEMP/programs"
-          tar -C "$RUNNER_TEMP/programs" -xf "$RUNNER_TEMP/programs.tar"
-          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
-            yq -i 'pick(["timeout", "cells", "benchmarks", "wasm"])' .agents/uphill/uphill.yaml
-          else
-            # Main records every category in one note. Cargo invokes zig by name.
-            echo "$(dirname "$ZIG")" >> "$GITHUB_PATH"
-          fi
-          git fetch origin 'refs/notes/uphill*:refs/notes/uphill*' || true
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-
-      - name: Record CPU
-        run: |
-          cpu=$(lscpu | sed -n 's/^Model name: *//p')
-          echo "$cpu, $(nproc) cores" | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Run Uphill
-        uses: wevm/uphill@v0.0.15
-        env:
-          # The Rust pack runs `cargo doc`, which needs no core library (bindings/rust/build.rs).
-          DOCS_RS: '1'
-          # Both revisions run the same workloads and Node host against their own engines.
-          METRIC_DRIVER: ${{ runner.temp }}/programs/${{ github.sha }}/bin/cell-metrics
-          METRIC_SAMPLES: ${{ runner.temp }}/samples
-          METRIC_TOOLS: ${{ runner.temp }}/programs
-        with:
-          args: ${{ github.event_name == 'push' && '--update --note' || '' }}
-          compare: ${{ needs.metric-tools.outputs.base }}
-          publish: true
-
-      - name: Push notes
-        if: github.event_name == 'push'
-        run: git push origin 'refs/notes/uphill*:refs/notes/uphill*'
-
-      - name: Check regressions
-        run: jq -e -f bench/regressions.jq .uphill/report.json
-
-      - name: Upload baselines
-        uses: actions/upload-artifact@v4
-        if: always() && github.event_name == 'push'
-        with:
-          include-hidden-files: true
-          name: baselines
-          path: |
-            .agents/uphill/uphill.yaml
-            .agents/uphill/uphill.baseline.yaml
-
-  # GitHub expands a matrix after the job condition. Keep each named PR check on docs-only PRs.
-  test262:
-    name: JavaScript conformance (${{ matrix.shard }})
+  # A sample of each conformance corpus: every 16th test262 test, the agent shell cases, and
+  # every 8th Python case, without kcov. Nightly runs each corpus whole under kcov.
+  conformance:
+    name: Conformance sample
     needs: changes
     if: github.event_name == 'pull_request' || needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
-      group: verify-test262-${{ github.event_name == 'push' && github.run_id || github.ref }}-${{ matrix.shard }}
+      group: verify-conformance-${{ github.event_name == 'push' && github.run_id || github.ref }}
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ['0/4', '1/4', '2/4', '3/4']
-    timeout-minutes: 15
+    timeout-minutes: 10
 
     steps:
       - name: Clone repository
@@ -650,207 +249,14 @@ jobs:
         if: needs.changes.outputs.changed == 'true'
         uses: ./.github/actions/tools
         with:
-          cache: test262
+          cache: conformance
 
-      - name: Install kcov
-        if: needs.changes.outputs.changed == 'true'
-        uses: ./.github/actions/kcov
-
-      # Workers run under kcov, and the coverage job merges each shard's report.
       - name: Run tests
         if: needs.changes.outputs.changed == 'true'
         run: |
-          "$ZIG" build test:js -Dtest262-shard=${{ matrix.shard }} -Dtest262-kcov \
-            --error-style minimal
-
-      - name: Upload coverage
-        if: needs.changes.outputs.changed == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: test262-coverage-${{ strategy.job-index }}
-          path: zig-out/coverage/test262
-          retention-days: 1
-
-  # Each suite of the bash 5.3 corpus runs under kcov, and the coverage job merges its report.
-  shell:
-    name: Shell conformance (${{ matrix.suite }})
-    needs: changes
-    if: github.event_name == 'pull_request' || needs.changes.outputs.changed == 'true'
-    concurrency:
-      cancel-in-progress: true
-      group: verify-shell-${{ github.event_name == 'push' && github.run_id || github.ref }}-${{ matrix.suite }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [agent, brush, oils, utils]
-    timeout-minutes: 20
-
-    steps:
-      - name: Clone repository
-        if: needs.changes.outputs.changed == 'true'
-        uses: actions/checkout@v4
-
-      - name: Install tools
-        if: needs.changes.outputs.changed == 'true'
-        uses: ./.github/actions/tools
-        with:
-          cache: shell
-
-      - name: Install kcov
-        if: needs.changes.outputs.changed == 'true'
-        uses: ./.github/actions/kcov
-
-      # Each worker runs under its own kcov, one per core of the runner.
-      - name: Run tests
-        if: needs.changes.outputs.changed == 'true'
-        run: |
-          "$ZIG" build test:shell:conformance -Dshell-kcov -Dshell-only=${{ matrix.suite }}/ \
-            -Dshell-jobs=4 --error-style minimal
-
-      - name: Upload coverage
-        if: needs.changes.outputs.changed == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: shell-coverage-${{ matrix.suite }}
-          path: zig-out/coverage/shell
-          retention-days: 1
-
-  # The Python corpus against its CPython 3.14 goldens, in shards under kcov, as test262 runs.
-  python:
-    name: Python conformance (${{ matrix.shard }}/2)
-    needs: changes
-    if: github.event_name == 'pull_request' || needs.changes.outputs.changed == 'true'
-    concurrency:
-      cancel-in-progress: true
-      group: verify-python-${{ github.event_name == 'push' && github.run_id || github.ref }}-${{ matrix.shard }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1]
-    timeout-minutes: 15
-
-    steps:
-      - name: Clone repository
-        if: needs.changes.outputs.changed == 'true'
-        uses: actions/checkout@v4
-
-      - name: Install tools
-        if: needs.changes.outputs.changed == 'true'
-        uses: ./.github/actions/tools
-        with:
-          cache: python
-
-      - name: Install kcov
-        if: needs.changes.outputs.changed == 'true'
-        uses: ./.github/actions/kcov
-
-      # Each worker runs under its own kcov, and the coverage job merges the shard's report.
-      - name: Run tests
-        if: needs.changes.outputs.changed == 'true'
-        run: |
-          "$ZIG" build test:python:conformance -Dpython-shard=${{ matrix.shard }}/2 \
-            -Dpython-jobs=2 -Dpython-kcov --error-style minimal
-
-      - name: Upload coverage
-        if: needs.changes.outputs.changed == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: python-coverage-${{ matrix.shard }}
-          path: zig-out/coverage/python
-          retention-days: 1
-
-  # The Zig SDK suites, the simulation and module graphs under kcov, beside the other shards.
-  zig-coverage:
-    name: Zig coverage traces
-    needs: changes
-    if: needs.changes.outputs.changed == 'true'
-    concurrency:
-      cancel-in-progress: true
-      group: verify-zig-coverage-${{ github.event_name == 'push' && github.run_id || github.ref }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-
-    steps:
-      - name: Clone repository
-        uses: actions/checkout@v4
-
-      - name: Install tools
-        uses: ./.github/actions/tools
-        with:
-          cache: coverage
-
-      - name: Install kcov
-        uses: ./.github/actions/kcov
-
-      - name: Trace programs
-        run: '"$ZIG" build coverage-zig -j4 --error-style minimal'
-
-      - name: Upload coverage
-        uses: actions/upload-artifact@v4
-        with:
-          name: zig-coverage
-          path: zig-out/coverage/zig
-          retention-days: 1
-
-  # Line coverage of src from the Zig SDK suites, the simulation, module graphs, test262, and the
-  # shell and Python corpora.
-  coverage:
-    name: Zig coverage
-    needs: [changes, python, shell, test262, zig-coverage]
-    if: needs.changes.outputs.changed == 'true'
-    concurrency:
-      cancel-in-progress: true
-      group: verify-coverage-${{ github.event_name == 'push' && github.run_id || github.ref }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-
-    steps:
-      - name: Clone repository
-        uses: actions/checkout@v4
-
-      - name: Install tools
-        uses: ./.github/actions/tools
-        with:
-          cache: coverage
-
-      - name: Install kcov
-        uses: ./.github/actions/kcov
-
-      - name: Download test262 coverage
-        uses: actions/download-artifact@v4
-        with:
-          path: ${{ runner.temp }}/test262
-          pattern: test262-coverage-*
-
-      - name: Download shell coverage
-        uses: actions/download-artifact@v4
-        with:
-          path: ${{ runner.temp }}/shell
-          pattern: shell-coverage-*
-
-      - name: Download Python coverage
-        uses: actions/download-artifact@v4
-        with:
-          path: ${{ runner.temp }}/python
-          pattern: python-coverage-*
-
-      - name: Download Zig coverage
-        uses: actions/download-artifact@v4
-        with:
-          name: zig-coverage
-          path: ${{ runner.temp }}/zig
-
-      - name: Check coverage
-        run: |
-          shards=()
-          for dir in "$RUNNER_TEMP"/test262/*/ "$RUNNER_TEMP"/shell/*/ \
-            "$RUNNER_TEMP"/python/*/; do
-            shards+=("-Dtest262-coverage=$dir")
-          done
-          "$ZIG" build test:zig:coverage -j4 "${shards[@]}" -Dzig-coverage="$RUNNER_TEMP/zig" \
-            --error-style minimal
+          "$ZIG" build test:js test:shell:conformance test:python:conformance -j4 \
+            -Dtest262-shard=0/16 -Dshell-only=agent/ -Dshell-jobs=2 -Dpython-shard=0/8 \
+            -Dpython-jobs=2 --error-style minimal
 
   verify:
     name: ${{ matrix.name }}
@@ -863,15 +269,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Linux Checks, group: 'test:zig:checks' }
-          - { name: Linux Corpora, group: test-corpora }
+          # Style, laws and the example programs. Nightly compiles every tool and lab.
+          - { name: Linux Checks, group: 'tidy trace examples' }
           # The benchmark and jsdiff share the stripped native cell.
           - { name: Linux Tests, group: 'test-benchmarks jsdiff' }
-          - { name: Linux WebAssembly, group: 'test:zig:wasm' }
-          - { name: Linux Simulation, group: 'test:zig:simulation' }
-          - { name: macOS arm64 size, group: 'budget-native -Dtarget=aarch64-macos' }
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
 
     steps:
       - name: Clone repository
@@ -886,7 +289,7 @@ jobs:
 
       - name: Install Node
         uses: actions/setup-node@v4
-        if: needs.changes.outputs.changed == 'true' && matrix.name != 'macOS arm64 size'
+        if: needs.changes.outputs.changed == 'true'
         with:
           node-version: '24'
 
