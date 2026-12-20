@@ -17,6 +17,9 @@
 //! 9. Each TypeScript example in the README creates its own machine.
 //! 10. The README holds only Overview, Quick Prompt, Usage (one example per SDK), Installation
 //!     and Tools (one example per tool). Guides go in the manual under `site`.
+//! 11. Each Intl table file under `src/intl/data` holds the SHA-256 of its body in its header,
+//!     and a locale file names its own tag there. `sdk.locales.builtin` binds snapshots by that
+//!     sum without hashing the body at creation.
 //!
 //! zempo's `src/tidy.zig` does the same job.
 const std = @import("std");
@@ -51,6 +54,7 @@ pub fn main(init: std.process.Init) !void {
             files += 1;
             const text = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20));
             if (std.mem.endsWith(u8, path, ".zig")) problems += checkZig(path, text);
+            if (std.mem.endsWith(u8, path, ".zint")) problems += checkZint(path, text);
         }
     }
     var docs: std.ArrayList([]const u8) = .empty;
@@ -94,6 +98,23 @@ pub fn main(init: std.process.Init) !void {
     problems += checkReadmeShape(readme);
     std.debug.print("tidy: {d} files, {d} problems\n", .{ files, problems });
     if (problems != 0) std.process.exit(1);
+}
+
+/// Checks an Intl table file's header against its body and its name (rule 11). The layout
+/// is in `src/intl/gen/zint.mjs`: the tag at 24, 16 bytes zero padded, and the sum at 40.
+fn checkZint(path: []const u8, bytes: []const u8) usize {
+    if (bytes.len < 96 or !std.mem.eql(u8, bytes[0..4], "ZINT")) return report(path, 1, "an Intl table file starts with a ZINT header", "a short or foreign file");
+    var sum: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes[96..], &sum, .{});
+    if (!std.mem.eql(u8, &sum, bytes[40..72])) return report(path, 1, "an Intl table file holds its body's SHA-256", "another sum");
+    const locale = std.mem.readInt(u16, bytes[6..8], .little) == 1;
+    const raw = bytes[24..40];
+    const tag = raw[0 .. std.mem.indexOfScalar(u8, raw, 0) orelse raw.len];
+    const name = std.fs.path.stem(path);
+    if (locale and !std.mem.eql(u8, tag, name)) return report(path, 1, "a locale file names its own tag", tag);
+    std.debug.assert(bytes.len >= 96);
+    std.debug.assert(sum.len == 32);
+    return 0;
 }
 
 fn collect(

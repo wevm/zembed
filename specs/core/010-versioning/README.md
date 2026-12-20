@@ -78,7 +78,9 @@ and the magic `ZEMBLOC1`. A restore compares the list with its sandbox's files a
 with `StaleSnapshot` at the first saved tag that differs or is missing, then at the first new
 tag. The refusal reads `locale TAG differs`, `locale TAG missing` or `locale TAG extra`, and
 `zembed_sandbox_refusal` returns it. A snapshot of a sandbox without locales carries no
-trailer, so its bytes and the checkpoint corpus stay unchanged.
+trailer, so its bytes and the checkpoint corpus stay unchanged. A native sandbox given
+`locales.builtin` writes the same entries as one given the 59 files by hand, so its snapshots
+move to a Wasm sandbox given those files.
 
 A lone shell or Python root replays its script and depends on no engine layout. Its checkpoint
 records fingerprint 0, which every build accepts. Any frame that holds a JavaScript realm

@@ -29,5 +29,22 @@ pub fn main(init: std.process.Init) !void {
     var buffer: [256]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     try stdout.interface.print("{s}\n", .{refusal});
+
+    // A native host names every embedded locale at once, which binds all 59 tags.
+    var builtin = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .tools = &.{sdk.javascript(.{ .locales = sdk.locales.builtin })},
+    });
+    defer builtin.deinit();
+    var waiting = try builtin.js.spawn("text(await tools.price())", .{});
+    defer waiting.deinit();
+    snapshot.clearRetainingCapacity();
+    try waiting.snapshot(&snapshot.writer);
+    if (plain.js.restore(snapshot.written())) |restored| {
+        var kept = restored;
+        kept.deinit();
+        return error.Unexpected;
+    } else |err| if (err != error.StaleSnapshot) return err;
+    if (!std.mem.eql(u8, plain.localeRefusal(), "locale ar missing")) return error.Unexpected;
+    try stdout.interface.print("{s}\n", .{plain.localeRefusal()});
     try stdout.interface.flush();
 }

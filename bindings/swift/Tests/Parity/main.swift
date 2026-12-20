@@ -103,21 +103,23 @@ func runImage(_ source: String) async throws {
   write(try firstText(try await sandbox.js.exec(source).output))
 }
 
-// Create a sandbox with the locale files ZEMBED_LOCALES names as `tag=path` pairs. Without input,
-// snapshot a cell waiting on a call and print `ok`, a line feed and the snapshot. With input,
-// restore it and print `ok` or `stale-snapshot:` and the refusal. A refused file prints
-// `invalid-locale`.
+// Create a sandbox with the locale files ZEMBED_LOCALES names as `tag=path` pairs, or with the
+// built-in locales when it reads `builtin`. Without input, snapshot a cell waiting on a call and
+// print `ok`, a line feed and the snapshot. With input, restore it and print `ok` or
+// `stale-snapshot:` and the refusal. A refused file prints `invalid-locale`.
 func locales() async throws {
+  let pairs = env("ZEMBED_LOCALES") ?? ""
   var files: [String: [UInt8]] = [:]
-  for pair in (env("ZEMBED_LOCALES") ?? "").split(separator: ",") {
+  for pair in pairs.split(separator: ",") where pairs != "builtin" {
     guard let at = pair.firstIndex(of: "=") else { throw ParityError("expected tag=path") }
     let path = String(pair[pair.index(after: at)...])
     files[String(pair[..<at])] = Array(try Data(contentsOf: URL(fileURLWithPath: path)))
   }
+  let chosen = pairs == "builtin" ? Locales.builtin : Locales(files)
   let input = stdin()
   let sandbox: Sandbox
   do {
-    sandbox = try await Sandbox.create(Create(tools: [javascript(JavaScriptOptions(locales: files))]))
+    sandbox = try await Sandbox.create(Create(tools: [javascript(JavaScriptOptions(locales: chosen))]))
   } catch HostError.invalidLocale {
     return write("invalid-locale")
   }

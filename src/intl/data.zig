@@ -196,6 +196,37 @@ pub const embedded: Source = Embedded(true).source;
 /// One locale file a host supplied, keyed by the tag its header names.
 pub const Supplied = struct { tag: []const u8, bytes: []const u8 };
 
+/// Every embedded locale as a list of supplied files, sorted by tag, which a native sandbox
+/// takes without the per-file work of `check`. With `full`, each entry borrows its file from
+/// `Embedded(true)` in place. Without it, each holds only the file's 96-byte header, which
+/// binds a snapshot as the whole file does, for a build that links no formatter. The comptime
+/// pass checks each header's magic, version, kind and tag, and `zig build tidy` checks each
+/// body against the SHA-256 its header holds, so the stamp a header names is the file's own.
+pub fn Builtin(comptime full: bool) type {
+    return struct {
+        const entries = blk: {
+            @setEvalBranchQuota(100 * tags.len * header_len);
+            var items: [tags.len]Supplied = undefined;
+            for (tags, 0..) |t, i| {
+                const bytes = @embedFile("data/" ++ t ++ ".zint");
+                if (bytes.len <= header_len) @compileError("short locale file " ++ t);
+                if (!std.mem.eql(u8, bytes[0..4], "ZINT")) @compileError("bad magic in " ++ t);
+                if (read16(bytes, 4) != version) @compileError("bad version in " ++ t);
+                if (read16(bytes, 6) != @backingInt(Kind.locale)) @compileError("bad kind in " ++ t);
+                const raw = bytes[tag_at..][0..tag_len];
+                const end = std.mem.indexOfScalar(u8, raw, 0) orelse raw.len;
+                if (!std.mem.eql(u8, raw[0..end], t)) @compileError("bad tag in " ++ t);
+                const head: [header_len]u8 = bytes[0..header_len].*;
+                items[i] = .{ .tag = t, .bytes = if (full) Embedded(true).files[i] else &head };
+            }
+            break :blk items;
+        };
+
+        /// The list, which outlives every sandbox.
+        pub const list: []const Supplied = &entries;
+    };
+}
+
 /// A sandbox's locales: the build's English files, then the files its host supplied, sorted
 /// by tag. A supplied file replaces an embedded one of the same tag, and no other embedded
 /// file serves, so a sandbox formats alike on every target. The set borrows `list`.

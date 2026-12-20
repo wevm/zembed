@@ -350,6 +350,71 @@ fn restore_binds_the_sandbox_locale_files() -> Result<(), Box<dyn std::error::Er
         with(&[("de-AT", &damaged)]),
         Err(sandbox::HostError::InvalidLocale)
     ));
+    builtin_locales_bind_as_their_files(&snapshot)
+}
+
+// The built-in locales bind a snapshot as the 59 files of src/intl/data supplied by hand do,
+// in both directions. `german` is a snapshot of a sandbox given de alone.
+fn builtin_locales_bind_as_their_files(german: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/intl/data");
+    let mut files = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let tag = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("");
+        if tag != "locale" {
+            files.insert(tag.to_owned(), std::fs::read(&path)?.into());
+        }
+    }
+    assert_eq!(files.len(), 59);
+    let make = |locales: sandbox::Locales| {
+        let lib = if cfg!(feature = "intl") {
+            vec![sandbox::Library::EsnextIntl]
+        } else {
+            Vec::new()
+        };
+        Sandbox::with_tool(sandbox::JavaScriptOptions {
+            lib,
+            locales,
+            ..Default::default()
+        })
+    };
+    let restore = |locales: sandbox::Locales, snapshot: &[u8]| -> Result<String, Error> {
+        match make(locales).map_err(|_| Error::Open)?.js.restore(snapshot) {
+            Ok(_) => Ok(String::new()),
+            Err(error @ Error::StaleSnapshot(_)) => Ok(error.to_string()),
+            Err(error) => Err(error),
+        }
+    };
+    let by_hand = || sandbox::Locales::from(files.clone());
+    let builtin = make(sandbox::Locales::builtin())?;
+    if cfg!(feature = "intl") {
+        // CLDR's de data groups thousands with a period and marks decimals with a comma.
+        let run = wait(
+            builtin
+                .js
+                .exec("text(new Intl.NumberFormat('de-DE').format(1234.5))"),
+        )?;
+        assert_eq!(run.output, [Output::Text("1.234,5".into())]);
+    }
+    let shortcut = builtin.js.spawn("text(await tools.price())")?.snapshot()?;
+    let hand = make(by_hand())?
+        .js
+        .spawn("text(await tools.price())")?
+        .snapshot()?;
+    assert_eq!(restore(by_hand(), &shortcut)?, "");
+    assert_eq!(restore(sandbox::Locales::builtin(), &hand)?, "");
+    // The tags sort with `ar` first, so a sandbox with fewer files misses it first.
+    assert_eq!(
+        restore(sandbox::Locales::default(), &shortcut)?,
+        "locale ar missing"
+    );
+    assert_eq!(
+        restore(sandbox::Locales::builtin(), german)?,
+        "locale ar extra"
+    );
     Ok(())
 }
 

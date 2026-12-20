@@ -1105,14 +1105,16 @@ const Plain = struct {
     }
 };
 
-// Create a sandbox with the locale files ZEMBED_LOCALES names as `tag=path` pairs. Without input,
-// snapshot a cell waiting on a call, and print `ok`, a line feed and the snapshot. With input,
-// restore it and print `ok` or `stale-snapshot:` and the core's refusal. A refused file prints
-// `invalid-locale`.
+// Create a sandbox with the locale files ZEMBED_LOCALES names as `tag=path` pairs, or with the
+// built-in locales when it reads `builtin`. Without input, snapshot a cell waiting on a call, and
+// print `ok`, a line feed and the snapshot. With input, restore it and print `ok` or
+// `stale-snapshot:` and the core's refusal. A refused file prints `invalid-locale`.
 fn locales(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     var list: std.ArrayList(sdk.Sandbox.Locale) = .empty;
-    var pairs = std.mem.tokenizeScalar(u8, init.environ_map.get("ZEMBED_LOCALES") orelse "", ',');
+    const named = init.environ_map.get("ZEMBED_LOCALES") orelse "";
+    const builtin = std.mem.eql(u8, named, "builtin");
+    var pairs = std.mem.tokenizeScalar(u8, if (builtin) "" else named, ',');
     while (pairs.next()) |pair| {
         const at = std.mem.indexOfScalar(u8, pair, '=') orelse return error.Unexpected;
         const bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, pair[at + 1 ..], arena, .limited(1 << 20));
@@ -1124,7 +1126,7 @@ fn locales(init: std.process.Init) !void {
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     const out = &stdout.interface;
     var box = sdk.Sandbox.create(init.gpa, init.io, .{
-        .tools = &.{sdk.javascript(.{ .locales = list.items })},
+        .tools = &.{sdk.javascript(.{ .locales = if (builtin) sdk.locales.builtin else list.items })},
     }) catch |err| switch (err) {
         error.InvalidLocale => {
             try out.writeAll("invalid-locale");

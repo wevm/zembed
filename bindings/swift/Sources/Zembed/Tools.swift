@@ -71,17 +71,14 @@ public struct JavaScriptOptions: Sendable {
   public var slice: UInt64? = nil
   /// The most room for new `store` writes, in bytes.
   public var storageBytes: UInt32? = nil
-  /// Intl locale files beyond English (`src/intl/data/<tag>.zint`), keyed by the tag each
-  /// file's header names. A locale without a file formats in English. Creation throws
-  /// `HostError.invalidLocale` for a damaged file, a file of another tag or a repeated tag.
-  /// Snapshots bind each tag and SHA-256, so a restore with other, missing or extra files
-  /// throws `HostError.staleSnapshot` with the refusal, such as `locale fr extra`.
-  public var locales: [String: [UInt8]] = [:]
+  /// Intl locale files beyond English, or `Locales.builtin` for every locale the core embeds.
+  /// A locale without a file formats in English.
+  public var locales: Locales = [:]
 
   public init(
     typescript: Bool = true, lib: [Library] = [], image: [UInt8]? = nil, memoryBytes: UInt64? = nil,
     maxChecks: UInt64? = nil, slice: UInt64? = nil, storageBytes: UInt32? = nil,
-    locales: [String: [UInt8]] = [:]
+    locales: Locales = [:]
   ) {
     self.typescript = typescript
     self.lib = lib
@@ -91,6 +88,39 @@ public struct JavaScriptOptions: Sendable {
     self.slice = slice
     self.storageBytes = storageBytes
     self.locales = locales
+  }
+}
+
+/// Intl locale files for a JavaScript tool: files keyed by the tag each file's header names
+/// (`src/intl/data/<tag>.zint`), written as a dictionary literal, or every locale the native core
+/// embeds. Creation throws `HostError.invalidLocale` for a damaged file, a file of another tag or
+/// a repeated tag. Snapshots bind each tag and SHA-256, so a restore with other, missing or extra
+/// files throws `HostError.staleSnapshot` with the refusal, such as `locale fr extra`.
+public struct Locales: Sendable, Equatable, ExpressibleByDictionaryLiteral {
+  /// The supplied files by tag, empty for `Locales.builtin`.
+  public let files: [String: [UInt8]]
+  /// Whether these are the core's embedded locales.
+  public let isBuiltin: Bool
+
+  /// Every locale the native core embeds, all 59 files of `src/intl/data`. The core reads them
+  /// in place, with no copy across the boundary and no SHA-256 at creation, and binds each tag
+  /// and SHA-256 into snapshots as supplying the same files does. A snapshot taken with them
+  /// restores in a TypeScript sandbox given those 59 files, which the Wasm core needs, since it
+  /// embeds English alone.
+  public static let builtin: Locales = Locales(files: [:], isBuiltin: true)
+
+  /// Locale files keyed by tag.
+  public init(_ files: [String: [UInt8]]) {
+    self.init(files: files, isBuiltin: false)
+  }
+
+  public init(dictionaryLiteral elements: (String, [UInt8])...) {
+    self.init(files: Dictionary(elements, uniquingKeysWith: { _, last in last }), isBuiltin: false)
+  }
+
+  init(files: [String: [UInt8]], isBuiltin: Bool) {
+    self.files = files
+    self.isBuiltin = isBuiltin
   }
 }
 
@@ -172,10 +202,14 @@ public struct Tool: Sendable {
       if let slice = options.slice { limits["slice"] = .number(Double(slice)) }
       fields["limits"] = .object(limits)
       if let storageBytes = options.storageBytes { fields["storageBytes"] = .number(Double(storageBytes)) }
-      if !options.locales.isEmpty {
+      if options.locales.isBuiltin {
+        // The core reads a lone entry tagged `*` as its built-in locales.
+        fields["locales"] = .array([.object(["tag": .string("*"), "data": .string("")])])
+      } else if !options.locales.files.isEmpty {
+        let files = options.locales.files
         fields["locales"] = .array(
-          options.locales.keys.sorted().map { tag -> Json in
-            .object(["tag": .string(tag), "data": .string(Base64.encode(options.locales[tag]!))])
+          files.keys.sorted().map { tag -> Json in
+            .object(["tag": .string(tag), "data": .string(Base64.encode(files[tag]!))])
           })
       }
       return .object(fields)

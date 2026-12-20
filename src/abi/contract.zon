@@ -141,6 +141,9 @@
         .{ .name = "Javascript" },
         // A JavaScript tool's locale files beyond English, keyed by tag.
         .{ .name = "Locales", .kind = .field },
+        // Every locale a native build embeds, as a JavaScript tool's locales. The TypeScript
+        // package's Wasm modules embed English alone, so its hosts supply files.
+        .{ .name = "Builtin", .kind = .field, .missing = .{"ts"} },
         .{ .name = "Network" },
         .{ .name = "Build" },
         .{ .name = "Validate" },

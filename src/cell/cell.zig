@@ -76,6 +76,14 @@ pub const LocaleFile = intl.data.Supplied;
 pub const checkLocale = intl.data.check;
 /// The most locale files one cell serves.
 pub const max_locales = intl.data.max_supplied;
+/// Every locale a native build embeds, as files a host supplies, read in place and trusted
+/// without `checkLocale` (`intl.data.Builtin`). A build without the formatter holds only each
+/// file's header, which binds snapshots alike. Wasm modules embed English alone, so a Wasm
+/// build that names the list fails to compile.
+pub const builtin_locales: []const LocaleFile = if (is_wasm)
+    @compileError("Wasm builds embed English alone: supply locale files instead")
+else
+    intl.data.Builtin(has_formatter).list;
 // An image records its setup on English alone, so a native and a Wasm build record alike.
 const setup_locales: Locales = .{};
 const image_call: ?*const fn (*Vm, js.vm.ImageCall, []const Value) js.vm.Error!Value =

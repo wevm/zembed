@@ -156,7 +156,32 @@ let sandbox = try await Sandbox.create(
 
 **A snapshot binds its locale files.** It records each file's tag and SHA-256. A restore under other, missing or extra files fails with `stale-snapshot` in TypeScript and `StaleSnapshot` elsewhere, and the message names the cause: `locale de-DE differs`, `locale de-DE missing` or `locale fr extra`.
 
-**Each file costs its size once per sandbox.** A Wasm sandbox copies each file into its linear memory at creation, and every cell reads that copy. `de.zint` takes 19,196 bytes, and the largest file, `uk.zint`, 44,762. The Intl module carries only its English files, 208,246 bytes. Native builds embed all 59 locales, but a sandbox still serves only English and its supplied files, so both targets format alike.
+**Each file costs its size once per sandbox.** A Wasm sandbox copies each file into its linear memory at creation, and every cell reads that copy. `de.zint` takes 19,196 bytes, and the largest file, `uk.zint`, 44,762. The Intl module carries only its English files, 208,246 bytes. Native builds embed all 59 locales, but a sandbox still serves only English and the files it names, so both targets format alike.
+
+**A native host names every built-in locale at once.** `locales.builtin` serves the 59 embedded files in place. Creation skips each file's SHA-256, which `zig build tidy` checks. It took 6 µs, as without locales, against 1,103 µs for the files by hand (ReleaseSafe median).
+
+**The shortcut binds snapshots as the files do.** A snapshot records the same 59 tags and sums as the files supplied by hand. It restores in a Wasm sandbox given those files, and the reverse. TypeScript has no shortcut, since its module embeds English alone.
+
+```zig
+// Serve every locale the native build embeds.
+var builtin = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .tools = &.{sdk.javascript(.{ .locales = sdk.locales.builtin })}, // [!code highlight]
+});
+defer builtin.deinit();
+```
+
+```rust
+// Serve every locale the native core embeds.
+let builtin = Sandbox::with_tool(sandbox::JavaScriptOptions {
+    locales: sandbox::Locales::builtin(), // [!code highlight]
+    ..Default::default()
+})?;
+```
+
+```swift
+// Serve every locale the native core embeds.
+let builtin = try await Sandbox.create(Create(tools: [javascript(JavaScriptOptions(locales: .builtin))]))
+```
 
 Dates, lists and relative times format English only, and every other locale falls back to it. The collator orders text by the Unicode root order and by each locale's tailoring, except Japanese, Korean and Chinese.
 

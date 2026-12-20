@@ -305,17 +305,22 @@ fn run_image(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::erro
     Ok(write!(out, "{text}")?)
 }
 
-// Create a sandbox with the locale files ZEMBED_LOCALES names as `tag=path` pairs. Without input,
-// snapshot a cell waiting on a call and print `ok`, a line feed and the snapshot. With input,
-// restore it and print `ok` or `stale-snapshot:` and the refusal. A refused file prints
-// `invalid-locale`.
+// Create a sandbox with the locale files ZEMBED_LOCALES names as `tag=path` pairs, or with the
+// built-in locales when it reads `builtin`. Without input, snapshot a cell waiting on a call and
+// print `ok`, a line feed and the snapshot. With input, restore it and print `ok` or
+// `stale-snapshot:` and the refusal. A refused file prints `invalid-locale`.
 fn locales(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    let mut locales = std::collections::BTreeMap::new();
     let pairs = std::env::var("ZEMBED_LOCALES").unwrap_or_default();
-    for pair in pairs.split(',').filter(|pair| !pair.is_empty()) {
-        let (tag, path) = pair.split_once('=').ok_or("expected tag=path")?;
-        locales.insert(tag.to_owned(), std::fs::read(path)?.into());
-    }
+    let locales = if pairs == "builtin" {
+        sandbox::Locales::builtin()
+    } else {
+        let mut files = std::collections::BTreeMap::new();
+        for pair in pairs.split(',').filter(|pair| !pair.is_empty()) {
+            let (tag, path) = pair.split_once('=').ok_or("expected tag=path")?;
+            files.insert(tag.to_owned(), std::fs::read(path)?.into());
+        }
+        files.into()
+    };
     let mut input = Vec::new();
     io::stdin().read_to_end(&mut input)?;
     let machine = match Sandbox::with_tool(sandbox::JavaScriptOptions {

@@ -27,6 +27,7 @@ pub const spec_version: u32 = abi.bounds.spec_version;
 /// This build's engine fingerprint, which a checkpoint that holds a JavaScript realm records.
 pub const fingerprint: u64 = backend.fingerprint;
 const assert = std.debug.assert;
+const is_wasm = @import("builtin").cpu.arch.isWasm();
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Arena = std.heap.ArenaAllocator;
@@ -622,12 +623,23 @@ const locale_tag_bytes = 16;
 const locale_sum_at = 40;
 
 /// Copies a host's locale files into `arena`, sorted by tag, after `backend.checkLocale`
-/// accepts each. A tag given twice is an invalid locale too.
+/// accepts each. A tag given twice is an invalid locale too. `locales.builtin` returns as it
+/// is, and each of its entries in another list is borrowed in place without the check.
 fn ownLocales(arena: Allocator, given: []const Sandbox.Locale) Error![]const backend.LocaleFile {
     if (given.len == 0) return &.{};
+    // Wasm builds embed English alone, so they skip both shortcuts and link none of their code.
+    if (comptime !is_wasm) {
+        if (given.ptr == locales.builtin.ptr and given.len == locales.builtin.len) return backend.builtin_locales;
+    }
     if (given.len > backend.max_locales) return error.InvalidLocale;
     const list = try arena.alloc(backend.LocaleFile, given.len);
     for (given, list) |item, *entry| {
+        if (comptime !is_wasm) {
+            if (builtinEntry(item)) {
+                entry.* = .{ .tag = item.tag, .bytes = item.bytes };
+                continue;
+            }
+        }
         try backend.checkLocale(item.bytes, item.tag);
         entry.* = .{ .tag = try arena.dupe(u8, item.tag), .bytes = try arena.dupe(u8, item.bytes) };
     }
@@ -641,6 +653,22 @@ fn ownLocales(arena: Allocator, given: []const Sandbox.Locale) Error![]const bac
     assert(list.len == given.len);
     assert(list.len <= backend.max_locales);
     return list;
+}
+
+/// Whether `item` is an entry of `locales.builtin`, its bytes the embedded ones in place.
+/// The same address and length hold the same bytes, so the entry needs no check or copy.
+fn builtinEntry(item: Sandbox.Locale) bool {
+    comptime assert(!is_wasm);
+    const order = struct {
+        fn compare(tag: []const u8, entry: Sandbox.Locale) std.math.Order {
+            return std.mem.order(u8, tag, entry.tag);
+        }
+    };
+    const at = std.sort.binarySearch(Sandbox.Locale, locales.builtin, item.tag, order.compare) orelse return false;
+    const known = locales.builtin[at].bytes;
+    assert(std.mem.eql(u8, locales.builtin[at].tag, item.tag));
+    assert(known.len >= 32 + locale_sum_at);
+    return item.bytes.ptr == known.ptr and item.bytes.len == known.len;
 }
 
 /// Appends the locale trailer of `shared`'s locales to a snapshot, when it has any.
@@ -4039,6 +4067,28 @@ const Driver = struct {
 /// Build runtime images from trusted setup scripts and check them before a sandbox runs one.
 pub const images = @import("image.zig");
 
+/// Locale sets a native host names instead of supplying files.
+pub const locales = struct {
+    /// Every locale this native build embeds, all 59 files of `src/intl/data`, sorted by tag,
+    /// for `JavaScriptOptions.locales`. Create borrows them in place and skips the per-file
+    /// SHA-256, since each header's sum is checked at build time. Snapshots bind each tag and
+    /// SHA-256 as supplying the same files by hand does, so a snapshot moves between this
+    /// sandbox and a Wasm sandbox given those files. A build without Intl holds only each
+    /// file's header, which binds alike. Wasm builds embed English alone, so naming this
+    /// there fails to compile, and a Wasm host supplies the files.
+    pub const builtin: []const Sandbox.Locale = if (is_wasm)
+        @compileError("Wasm builds embed English alone: supply locale files instead")
+    else
+        &builtin_list;
+};
+
+// A distinct `Sandbox.Locale` keeps the wire parser's instance shared, so the list converts.
+const builtin_list = blk: {
+    var list: [backend.builtin_locales.len]Sandbox.Locale = undefined;
+    for (backend.builtin_locales, &list) |file, *entry| entry.* = .{ .tag = file.tag, .bytes = file.bytes };
+    break :blk list;
+};
+
 /// Configure JavaScript cells and sessions.
 pub fn javascript(options: Sandbox.JavaScriptOptions) Sandbox.Tool {
     return .{ .js = options };
@@ -4154,7 +4204,8 @@ pub const Sandbox = struct {
         random: ?Random = null,
         /// The runtime image every cell restores, owned by the arena, or empty.
         image: []const u8 = &.{},
-        /// The locales every cell serves, sorted by tag, their bytes owned by the arena.
+        /// The locales every cell serves, sorted by tag, their bytes owned by the arena or
+        /// borrowed from `locales.builtin`.
         locales: backend.Locales = .{},
         /// Why the last restore refused its snapshot's locales, such as `locale fr extra`.
         refusal: [refusal_bytes]u8 = undefined,
@@ -4495,6 +4546,7 @@ pub const Sandbox = struct {
         /// them and returns `error.InvalidLocale` for a damaged file, a file whose header names
         /// another tag, or a tag given twice. Snapshots bind each tag and SHA-256, so a restore
         /// with other files refuses. A build without Intl binds them but formats nothing.
+        /// `locales.builtin` names every embedded locale without copies or checks, natively.
         locales: []const Locale = &.{},
         context: ?*anyopaque = null,
         limits: Limits = .{},

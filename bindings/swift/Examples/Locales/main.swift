@@ -16,3 +16,14 @@ do {
   precondition(refusal == "locale de missing")
   print(refusal)
 }
+
+// A native host names every embedded locale at once, which binds all 59 tags.
+let builtin = try await Sandbox.create(Create(tools: [javascript(JavaScriptOptions(locales: .builtin))]))
+let everything = try builtin.js.spawn("text(await tools.price())").snapshot()
+do {
+  _ = try plain.js.restore(everything)
+  fatalError("expected a stale snapshot")
+} catch HostError.staleSnapshot(let refusal) {
+  precondition(refusal == "locale ar missing")
+  print(refusal)
+}

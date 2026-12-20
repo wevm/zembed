@@ -155,13 +155,9 @@ pub struct JavaScriptOptions {
     /// A runtime image from [`crate::image::build`] that every cell starts from. Creation
     /// returns [`HostError::InvalidImage`] for an image another build wrote.
     pub image: Option<Arc<[u8]>>,
-    /// Intl locale files beyond English (`src/intl/data/<tag>.zint`), keyed by the tag each
-    /// file's header names. A locale without a file formats in English. Creation returns
-    /// [`HostError::InvalidLocale`] for a damaged file, a file of another tag or a repeated
-    /// tag. Snapshots bind each tag and SHA-256, so a restore with other, missing or extra
-    /// files returns [`crate::Error::StaleSnapshot`] with its [`crate::Refusal`]. A build
-    /// without Intl binds the files but formats nothing with them.
-    pub locales: BTreeMap<String, Arc<[u8]>>,
+    /// Intl locale files beyond English, or [`Locales::builtin`] for every locale the core
+    /// embeds. A locale without a file formats in English.
+    pub locales: Locales,
     /// Additional ceilings for manual cells and sessions.
     pub limits: crate::Limits,
     /// Maximum room for new writes.
@@ -174,10 +170,70 @@ impl Default for JavaScriptOptions {
             typescript: true,
             lib: Vec::new(),
             image: None,
-            locales: BTreeMap::new(),
+            locales: Locales::default(),
             limits: crate::Limits::default(),
             storage_bytes: None,
         }
+    }
+}
+
+/// Intl locale files for a JavaScript tool: files keyed by tag (`src/intl/data/<tag>.zint`),
+/// or every locale the native core embeds. Build files from a map, an array of pairs or an
+/// iterator. Creation returns [`HostError::InvalidLocale`] for a damaged file, a file of
+/// another tag than its key or a repeated tag. Snapshots bind each tag and SHA-256, so a
+/// restore with other, missing or extra files returns [`crate::Error::StaleSnapshot`] with
+/// its [`crate::Refusal`]. A build without Intl binds the files but formats nothing with them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Locales {
+    files: BTreeMap<String, Arc<[u8]>>,
+    builtin: bool,
+}
+
+impl Locales {
+    /// Every locale the native core embeds, all 59 files of `src/intl/data`. The core reads
+    /// them in place, with no copy across the boundary and no SHA-256 at creation, and binds
+    /// each tag and SHA-256 into snapshots as supplying the same files does. A snapshot taken
+    /// with them restores in a TypeScript sandbox given those 59 files, which the Wasm core
+    /// needs, since it embeds English alone.
+    #[must_use]
+    pub fn builtin() -> Self {
+        Self {
+            files: BTreeMap::new(),
+            builtin: true,
+        }
+    }
+
+    /// The supplied files by tag, empty for [`Locales::builtin`].
+    #[must_use]
+    pub fn files(&self) -> &BTreeMap<String, Arc<[u8]>> {
+        &self.files
+    }
+
+    /// Whether these are the core's embedded locales.
+    #[must_use]
+    pub fn is_builtin(&self) -> bool {
+        self.builtin
+    }
+}
+
+impl From<BTreeMap<String, Arc<[u8]>>> for Locales {
+    fn from(files: BTreeMap<String, Arc<[u8]>>) -> Self {
+        Self {
+            files,
+            builtin: false,
+        }
+    }
+}
+
+impl<const N: usize> From<[(String, Arc<[u8]>); N]> for Locales {
+    fn from(files: [(String, Arc<[u8]>); N]) -> Self {
+        BTreeMap::from(files).into()
+    }
+}
+
+impl FromIterator<(String, Arc<[u8]>)> for Locales {
+    fn from_iter<I: IntoIterator<Item = (String, Arc<[u8]>)>>(files: I) -> Self {
+        files.into_iter().collect::<BTreeMap<_, _>>().into()
     }
 }
 
@@ -702,9 +758,14 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
                 if let Some(image) = &options.image {
                     crate::set(&mut fields, "image", crate::base64(image));
                 }
-                if !options.locales.is_empty() {
+                if options.locales.builtin {
+                    // The core reads a lone entry tagged `*` as its built-in locales.
+                    let builtin = serde_json::json!([{ "tag": "*", "data": "" }]);
+                    crate::set(&mut fields, "locales", builtin);
+                } else if !options.locales.files.is_empty() {
                     let locales: Vec<Value> = options
                         .locales
+                        .files
                         .iter()
                         .map(|(tag, data)| {
                             serde_json::json!({ "tag": tag, "data": crate::base64(data) })

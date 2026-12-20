@@ -1327,7 +1327,9 @@ print(n, input(), open('out.txt').read())`,
 // Every host binds a sandbox's locale files into its snapshots, and every host refuses another
 // host's snapshot under other, missing or extra files with the core's words for the first cause.
 // A file whose body no longer matches its SHA-256, or whose header names another tag than its
-// key, fails creation. The relabeled file keeps de's body, so only its header tag differs.
+// key, fails creation. The relabeled file keeps de's body, so only its header tag differs. A
+// native host's built-in locales bind as the 59 files of src/intl/data supplied by hand, which
+// the Wasm host takes as files, since its module embeds English alone.
 {
   using dir = nodeFs.mkdtempDisposableSync(nodePath.join(nodeOs.tmpdir(), 'zembed-locales-'))
   const relabel = (bytes: Uint8Array, tag: string) => {
@@ -1341,13 +1343,23 @@ print(n, input(), open('out.txt').read())`,
   damaged[damaged.length - 1]! ^= 1
   const edited = damaged.slice()
   edited.set(crypto.createHash('sha256').update(edited.subarray(96)).digest(), 40)
-  const files = { damaged, edited, fr: new Uint8Array(nodeFs.readFileSync('src/intl/data/fr.zint')), german }
+  const builtin = nodeFs.readdirSync('src/intl/data').filter((name) => name !== 'locale.zint')
+    .map((name) => name.slice(0, -'.zint'.length)).sort()
+  assert.equal(builtin.length, 59)
+  const files: Record<string, Uint8Array> = {
+    damaged,
+    edited,
+    fr: new Uint8Array(nodeFs.readFileSync('src/intl/data/fr.zint')),
+    german,
+    ...Object.fromEntries(builtin.map((tag) => [`file-${tag}`, new Uint8Array(nodeFs.readFileSync(`src/intl/data/${tag}.zint`))])),
+  }
   for (const [name, bytes] of Object.entries(files)) nodeFs.writeFileSync(nodePath.join(dir.path, `${name}.zint`), bytes)
-  type Entries = readonly (readonly [string, keyof typeof files])[]
+  type Entries = readonly (readonly [string, string])[] | 'builtin'
   type Host = (entries: Entries, snapshot?: Uint8Array) => Promise<Uint8Array>
   const encode = (text: string) => new TextEncoder().encode(text)
   const wasmLocales: Host = async (entries, snapshot) => {
-    const locales = Object.fromEntries(entries.map(([tag, name]) => [tag, files[name]]))
+    if (entries === 'builtin') throw new Error('The Wasm host has no built-in locales.')
+    const locales = Object.fromEntries(entries.map(([tag, name]) => [tag, files[name]!]))
     const box = await Sandbox.create({ tools: [javascript({ locales })] }).catch(
       (error: Error & { code?: string }) => error,
     )
@@ -1373,7 +1385,9 @@ print(n, input(), open('out.txt').read())`,
     new Uint8Array(child.execFileSync(file, ['--locales'], {
       env: {
         ...process.env,
-        ZEMBED_LOCALES: entries.map(([tag, name]) => `${tag}=${nodePath.join(dir.path, `${name}.zint`)}`).join(','),
+        ZEMBED_LOCALES: entries === 'builtin'
+          ? entries
+          : entries.map(([tag, name]) => `${tag}=${nodePath.join(dir.path, `${name}.zint`)}`).join(','),
       },
       input: snapshot ?? new Uint8Array(),
       maxBuffer: 9 << 20,
@@ -1398,7 +1412,37 @@ print(n, input(), open('out.txt').read())`,
   for (const [name, create] of Object.entries(localeHosts))
     for (const entries of [[['de-DE', 'damaged']], [['fr', 'german']]] as const)
       assert.equal(text(await create(entries)), 'invalid-locale', name)
-  process.stdout.write(`Differential (${count}): ${restores.length} locale restores across ${pairs}, 2 refused files.\n`)
+  // The tags sort with `ar` first, so a sandbox with fewer files misses it first, and a German
+  // snapshot under the built-in set misses its relabeled tag.
+  const byHand = builtin.map((tag) => [tag, `file-${tag}`] as const)
+  const builtinRestores = [
+    { entries: byHand, line: 'ok' },
+    { entries: 'builtin', line: 'ok' },
+    { entries: [], line: 'stale-snapshot:locale ar missing' },
+    { entries: [['de', 'file-de']], line: 'stale-snapshot:locale ar missing' },
+  ] as const
+  let builtinCount = 0
+  for (const [from, make] of Object.entries(localeHosts)) {
+    const hand = await make(byHand)
+    assert.equal(text(hand.subarray(0, 3)), 'ok\n', from)
+    const german = await make([['de-DE', 'german']])
+    for (const [to, restore] of Object.entries(localeHosts)) {
+      if (to === 'wasm') continue
+      assert.equal(text(await restore('builtin', hand.subarray(3))), 'ok', `${from} by hand to ${to} builtin`)
+      assert.equal(text(await restore('builtin', german.subarray(3))), 'stale-snapshot:locale de-DE missing', `${from} to ${to}`)
+    }
+    if (from === 'wasm') continue
+    const made = await make('builtin')
+    assert.equal(text(made.subarray(0, 3)), 'ok\n', from)
+    for (const [to, restore] of Object.entries(localeHosts))
+      for (const entry of builtinRestores) {
+        if (to === 'wasm' && entry.entries === 'builtin') continue
+        assert.equal(text(await restore(entry.entries, made.subarray(3))), entry.line, `${from} builtin to ${to}`)
+        builtinCount++
+      }
+  }
+  process.stdout.write(`Differential (${count}): ${restores.length} locale restores across ${pairs}, 2 refused files, ` +
+    `${builtinCount} restores of built-in locale snapshots.\n`)
 }
 
 // Each host builds the same image from the same setup, and every host runs every image.

@@ -301,6 +301,89 @@ test "create: formats a supplied locale and binds it into snapshots" {
     try expectError(error.InvalidLocale, Sandbox.create(gpa, io, mislabeled));
 }
 
+/// A snapshot of a cell waiting on `tools.price` in a sandbox with `locales`.
+fn priceSnapshot(locales: []const Sandbox.Locale, bytes: *std.Io.Writer.Allocating) !void {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{localeTool(locales)} });
+    defer box.deinit();
+    const source = if (config.intl)
+        "text(new Intl.NumberFormat('de-DE').format(await tools.price()))"
+    else
+        "text(await tools.price())";
+    var cell = try box.js.spawn(source, .{});
+    defer cell.deinit();
+    try snapshotOf(&cell, bytes);
+}
+
+/// The JavaScript tool with `locales`, on the Intl image where the suite links it.
+fn localeTool(locales: []const Sandbox.Locale) Sandbox.Tool {
+    const intl: []const Sandbox.Library = &.{.@"esnext.intl"};
+    return sdk.javascript(.{ .lib = if (config.intl) intl else &.{}, .locales = locales });
+}
+
+/// Restores `bytes` in a sandbox with `locales` and returns its refusal, or "" once it resumes.
+fn refusalUnder(locales: []const Sandbox.Locale, bytes: []const u8, out: *[32]u8) ![]const u8 {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{localeTool(locales)} });
+    defer box.deinit();
+    var cell = box.js.restore(bytes) catch |err| switch (err) {
+        error.StaleSnapshot => {
+            const text = box.localeRefusal();
+            @memcpy(out[0..text.len], text);
+            return out[0..text.len];
+        },
+        else => return err,
+    };
+    defer cell.deinit();
+    try cell.resolve(.{ .id = cell.state().pending[0].id, .value = "5678.25" });
+    // CLDR's de data groups thousands with a period and marks decimals with a comma.
+    if (config.intl) try host.expectEvent(cell.state().events, 0, "5.678,25");
+    return "";
+}
+
+test "create: serves the built-in locales natively and binds them as the same files by hand" {
+    // The build lists the same tags in the same order (src/intl/tags.zig through build.zig).
+    try expectEqual(intl_locales.all.len, sdk.locales.builtin.len);
+    inline for (intl_locales.all, 0..) |file, i| try expectEqualStrings(file[0], sdk.locales.builtin[i].tag);
+    var list: [intl_locales.all.len]Sandbox.Locale = undefined;
+    const by_hand = allLocales(&list);
+    if (config.intl) {
+        var box = try Sandbox.create(gpa, io, .{ .tools = &.{localeTool(sdk.locales.builtin)} });
+        defer box.deinit();
+        try host.expectRun(box.js, "const f = new Intl.NumberFormat('de-DE')\n" ++
+            "text([f.format(1234.5), f.resolvedOptions().locale,\n" ++
+            "  Intl.NumberFormat.supportedLocalesOf(['uk', 'zh-HK', 'fr-CA']).length].join('|'))", "1.234,5|de-DE|3");
+    }
+    var buffer: [32]u8 = undefined;
+    var shortcut: std.Io.Writer.Allocating = .init(gpa);
+    defer shortcut.deinit();
+    try priceSnapshot(sdk.locales.builtin, &shortcut);
+    try expectEqualStrings("", try refusalUnder(by_hand, shortcut.written(), &buffer));
+    try expectEqualStrings("", try refusalUnder(sdk.locales.builtin, shortcut.written(), &buffer));
+    var hand: std.Io.Writer.Allocating = .init(gpa);
+    defer hand.deinit();
+    try priceSnapshot(by_hand, &hand);
+    try expectEqualStrings("", try refusalUnder(sdk.locales.builtin, hand.written(), &buffer));
+    // The tags sort with `ar` first, so a sandbox with fewer files misses it first.
+    try expectEqualStrings("locale ar missing", try refusalUnder(&.{}, shortcut.written(), &buffer));
+    const de: []const Sandbox.Locale = &.{.{ .tag = "de", .bytes = localeFile("de") }};
+    try expectEqualStrings("locale ar missing", try refusalUnder(de, shortcut.written(), &buffer));
+    // One built-in entry in a list of its own binds as its file by hand.
+    const at = for (sdk.locales.builtin, 0..) |entry, i| {
+        if (std.mem.eql(u8, entry.tag, "de")) break i;
+    } else unreachable;
+    var german: std.Io.Writer.Allocating = .init(gpa);
+    defer german.deinit();
+    try priceSnapshot(de, &german);
+    try expectEqualStrings("", try refusalUnder(sdk.locales.builtin[at .. at + 1], german.written(), &buffer));
+    try expectEqualStrings("locale ar extra", try refusalUnder(sdk.locales.builtin, german.written(), &buffer));
+    // A by-hand de file with another body and its SHA-256 updated differs from the built-in one.
+    const edited = try gpa.dupe(u8, localeFile("de"));
+    defer gpa.free(edited);
+    edited[edited.len - 1] ^= 1;
+    std.crypto.hash.sha2.Sha256.hash(edited[96..], edited[40..][0..32], .{});
+    list[at].bytes = edited;
+    try expectEqualStrings("locale de differs", try refusalUnder(&list, shortcut.written(), &buffer));
+}
+
 /// Whether `id` is a line of the departures list, before any `#` comment.
 fn departs(list: []const u8, id: []const u8) bool {
     var lines = std.mem.splitScalar(u8, list, '\n');

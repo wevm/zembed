@@ -370,7 +370,10 @@ export declare namespace javascript {
      * in English. `Sandbox.create` throws `invalid-locale` for a damaged file, a file of
      * another tag or a tag given twice. Snapshots bind each tag and SHA-256, so a restore with
      * other, missing or extra files throws `stale-snapshot`, whose message names the tag,
-     * such as `locale de differs`. Only `lib: ['esnext.intl']` formats with them.
+     * such as `locale de differs`. Only `lib: ['esnext.intl']` formats with them. The native
+     * SDKs also name every embedded locale at once (`locales.builtin`). The Wasm modules embed
+     * English alone, so this package takes files only, and a snapshot taken with the native
+     * shortcut restores here once all 59 files are supplied.
      */
     locales?: Readonly<Record<string, Uint8Array>>
   }

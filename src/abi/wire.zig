@@ -3,6 +3,7 @@
 const std = @import("std");
 const sdk = @import("sdk");
 const assert = std.debug.assert;
+const is_wasm = @import("builtin").cpu.arch.isWasm();
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Sandbox = sdk.Sandbox;
@@ -53,7 +54,9 @@ const ToolJson = struct {
     typescript: bool = true,
     lib: Names = &.{},
     image: ?[]const u8 = null,
-    /// Locale files by tag, each as base64.
+    /// Locale files by tag, each as base64. A lone entry tagged `*` with empty data names
+    /// every locale a native build embeds (`sdk.locales.builtin`). A Wasm build reads it as
+    /// a damaged file, so it adds no code to the modules that cannot serve it.
     locales: []const LocaleJson = &.{},
     name: []const u8 = "",
     actions: []const ActionJson = &.{},
@@ -193,6 +196,17 @@ fn mounted(
     return served(serve, hooks.owner, place, item.readOnly);
 }
 
+/// The tag of the lone `locales` entry that names every built-in locale.
+const builtin_tag = "*";
+
+/// Whether a native tool names the built-in locales: one entry, tagged `*`, with no data.
+fn namesBuiltin(item: ToolJson) bool {
+    comptime assert(!is_wasm);
+    if (item.locales.len != 1) return false;
+    assert(builtin_tag.len == 1);
+    return std.mem.eql(u8, item.locales[0].tag, builtin_tag) and item.locales[0].data.text.len == 0;
+}
+
 fn parseTool(arena: Allocator, scratch: Allocator, item: ToolJson, hooks: Hooks) !Sandbox.Tool {
     const eql = std.mem.eql;
     if (eql(u8, item.type, "javascript")) {
@@ -211,7 +225,7 @@ fn parseTool(arena: Allocator, scratch: Allocator, item: ToolJson, hooks: Hooks)
             .typescript = item.typescript,
             .lib = lib,
             .image = if (item.image) |data| try decode(arena, data) else null,
-            .locales = locales,
+            .locales = if (!is_wasm and namesBuiltin(item)) sdk.locales.builtin else locales,
             .limits = .{
                 .memory_bytes = item.limits.memoryBytes,
                 .max_checks = item.limits.maxChecks,
