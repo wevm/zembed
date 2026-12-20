@@ -156,7 +156,7 @@ let sandbox = try await Sandbox.create(
 
 **A snapshot binds its locale files.** It records each file's tag and SHA-256. A restore under other, missing or extra files fails with `stale-snapshot` in TypeScript and `StaleSnapshot` elsewhere, and the message names the cause: `locale de-DE differs`, `locale de-DE missing` or `locale fr extra`.
 
-**Each file costs its size once per sandbox.** A Wasm sandbox copies each file into its linear memory at creation, and every cell reads that copy. `de.zint` takes 19,196 bytes, and the largest file, `uk.zint`, 44,762. The Intl module carries only its English files, 208,246 bytes. Native builds embed all 59 locales, but a sandbox still serves only English and the files it names, so both targets format alike.
+**Each file costs its size once per sandbox.** A Wasm sandbox copies each file into its linear memory at creation, and every cell reads that copy. `de.zint` takes 19,370 bytes, and the largest file, `zh.zint`, 169,082. The Intl module carries only its English files, 208,280 bytes, and the root collation order, 300,492 bytes. Native builds embed all 59 locales, but a sandbox still serves only English and its supplied files, so both targets format alike.
 
 **A native host names every built-in locale at once.** `locales.builtin` serves the 59 embedded files in place. Creation skips each file's SHA-256, which `zig build tidy` checks. It took 6 µs, as without locales, against 1,103 µs for the files by hand (ReleaseSafe median).
 
@@ -183,9 +183,9 @@ let builtin = Sandbox::with_tool(sandbox::JavaScriptOptions {
 let builtin = try await Sandbox.create(Create(tools: [javascript(JavaScriptOptions(locales: .builtin))]))
 ```
 
-Dates, lists and relative times format English only, and every other locale falls back to it. The collator orders text by the Unicode root order and by each locale's tailoring, except Japanese, Korean and Chinese.
+Dates, lists and relative times format English only, and every other locale falls back to it. The collator orders text by the Unicode root order, and a locale file adds its language's tailoring, so a sandbox without `de` sorts German by the root order.
 
-**A runtime image adds a locale.** `src/lib/intl/locales/<tag>.js` registers one locale's plural rules, numbers, dates, relative time and lists. Pass it to an image build, and every cell of a sandbox on that image formats the locale. The `ja`, `ko` and `zh` scripts also add their collation.
+**A runtime image adds a locale.** `src/lib/intl/locales/<tag>.js` registers one locale's plural rules, numbers, dates, relative time and lists. Pass it to an image build, and every cell of a sandbox on that image formats the locale.
 
 **Example: format an invoice total in German.** The image starts from the linked Intl realm and runs the German script once.
 

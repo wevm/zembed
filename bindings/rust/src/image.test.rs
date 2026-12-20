@@ -116,7 +116,8 @@ fn runtime_images_add_a_locale_beyond_the_default() -> Result<(), Box<dyn std::e
         ..Default::default()
     })?;
     let english = Sandbox::with_tool(sandbox::JavaScriptOptions::default())?;
-    // Expected values follow ECMA-402 and CLDR's de data: phonebook order sorts ä as ae.
+    // Expected values follow ECMA-402 and CLDR's de data: phonebook order sorts ä as ae. The
+    // English sandbox sorts by the root order, ä before ad.
     let probe = "const utc = { timeZone: 'UTC', dateStyle: 'long' }
       text([new Intl.NumberFormat('de-DE').format(1234.5),
         new Intl.DateTimeFormat('de-DE', utc).format(0),
@@ -128,7 +129,7 @@ fn runtime_images_add_a_locale_beyond_the_default() -> Result<(), Box<dyn std::e
     );
     assert_eq!(
         wait(english.js.exec(probe))?.output,
-        [Output::Text("1,234.5|January 1, 1970|ad,ä|0".into())]
+        [Output::Text("1,234.5|January 1, 1970|ä,ad|0".into())]
     );
     Ok(())
 }

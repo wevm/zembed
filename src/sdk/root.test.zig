@@ -223,7 +223,8 @@ test "images: add a locale beyond the default to a runtime image" {
     defer english.deinit();
     // Expected values follow ECMA-402 and CLDR's de data: phonebook order sorts ä as ae. A
     // sandbox serves English and the locales its host supplies, so the plain one formats
-    // English, as ResolveLocale's fallback to the default locale does.
+    // English, as ResolveLocale's fallback to the default locale does, and the root order
+    // sorts ä before ad.
     const probe =
         \\const utc = { timeZone: 'UTC', dateStyle: 'long' }
         \\text([new Intl.NumberFormat('de-DE').format(1234.5),
@@ -232,7 +233,7 @@ test "images: add a locale beyond the default to a runtime image" {
         \\  Intl.DateTimeFormat.supportedLocalesOf('de-DE').length].join('|'))
     ;
     try host.expectRun(german.js, probe, "1.234,5|1. Januar 1970|ad,ä|1");
-    try host.expectRun(english.js, probe, "1,234.5|January 1, 1970|ad,ä|0");
+    try host.expectRun(english.js, probe, "1,234.5|January 1, 1970|ä,ad|0");
 }
 
 /// Every locale file, as a host supplies them.
@@ -396,7 +397,7 @@ fn departs(list: []const u8, id: []const u8) bool {
     return false;
 }
 
-test "create: formats numbers, plurals and locales as Node does" {
+test "create: formats numbers, plurals, locales and collation as Node does" {
     if (!config.intl) return error.SkipZigTest;
     var list: [intl_locales.all.len]Sandbox.Locale = undefined;
     var box = try Sandbox.create(gpa, io, .{
@@ -435,8 +436,8 @@ test "create: formats numbers, plurals and locales as Node does" {
             failed += 1;
         }
     }
-    try expectEqual(333, cases);
-    try expectEqual(@as(u32, if (all) 333 else 42), ran);
+    try expectEqual(387, cases);
+    try expectEqual(@as(u32, if (all) 387 else 49), ran);
     try expectEqual(0, failed);
 }
 

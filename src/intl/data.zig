@@ -14,7 +14,7 @@ const assert = std.debug.assert;
 pub const version: u16 = 1;
 pub const header_len: u32 = 96;
 
-pub const Kind = enum(u16) { locale_tables = 0, locale = 1 };
+pub const Kind = enum(u16) { locale_tables = 0, locale = 1, collation = 2 };
 
 pub const OpenError = error{Malformed};
 

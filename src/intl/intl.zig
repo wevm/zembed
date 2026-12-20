@@ -12,11 +12,13 @@
 //! - `s` tags kind: the tags a kind supports (SupportedLocales).
 //! - `r` kind tags raw: the resolved options of a new object of `kind`.
 //! - `f` kind spec x y parts: x formatted, a range when y is not empty, as parts when `1`.
+//!   A Collator's `f` writes how x sorts against y: -1, 0 or 1.
 //! - `L` tag raw: the canonical tag of `new Intl.Locale(tag, options)`.
 //! - `g` tag what: a getter or method of Intl.Locale.prototype.
 
 const std = @import("std");
 const assert = std.debug.assert;
+const collator = @import("collator.zig");
 pub const data = @import("data.zig");
 const decimal = @import("decimal.zig");
 const locale = @import("locale.zig");
@@ -121,6 +123,7 @@ fn contains(list: []const u8, tag: []const u8) bool {
 fn available(source: data.Source, kind: []const u8, tag: []const u8) bool {
     const lang = spec_mod.language(tag);
     if (eql(kind, "PluralRules")) return plural.rulesOf(lang, false) != null;
+    if (eql(kind, "Collator")) return collator.available(source, lang);
     return numdata.hasLanguage(source, lang);
 }
 
@@ -145,6 +148,11 @@ fn resolveLocale(source: data.Source, kind: []const u8, tags: []const u8, buf: [
 }
 
 fn resolve(source: data.Source, c: *Ctx, kind: []const u8, tags: []const u8, raw: Spec, w: *Writer) Fault!void {
+    if (eql(kind, "Collator")) {
+        var cbuf: [256]u8 = undefined;
+        var cout: Out = .{ .w = w };
+        return collator.resolve(c, source, resolveLocale(source, kind, tags, &cbuf), tags, raw, &cout);
+    }
     const name = if (eql(kind, "PluralRules")) "Intl.PluralRules" else "Intl.NumberFormat";
     _ = try raw.choose(c, "localeMatcher", &.{ "lookup", "best fit" }, "best fit", name);
     var buf: [256]u8 = undefined;
@@ -213,6 +221,7 @@ fn anyAvailable(tags: []const u8) bool {
 fn format(source: data.Source, c: *Ctx, args: []const []const u8, w: *Writer) Fault!void {
     const kind = arg(args, 1);
     const s: Spec = .{ .text = arg(args, 2) };
+    if (eql(kind, "Collator")) return collator.compare(source, s, arg(args, 3), arg(args, 4), w);
     const as_parts = eql(arg(args, 5), "1");
     var x: decimal.Num = undefined;
     decimal.parse(&x, arg(args, 3));

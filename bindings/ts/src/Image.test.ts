@@ -67,14 +67,15 @@ describe('build', () => {
     await using plain = await Sandbox.create({ tools: [javascript({ lib: ['esnext.intl'] })] })
 
     // Expected values follow ECMA-402 and CLDR's de data: phonebook order sorts ä as ae. The
-    // plain sandbox falls back to English, as ResolveLocale does for a locale it lacks.
+    // plain sandbox falls back to English, as ResolveLocale does for a locale it lacks, and the
+    // root order sorts ä before ad.
     const probe = `const utc = { timeZone: 'UTC', dateStyle: 'long' }
       text([new Intl.NumberFormat('de-DE').format(1234.5),
         new Intl.DateTimeFormat('de-DE', utc).format(0),
         ['ä', 'ad'].sort(new Intl.Collator('de-DE-u-co-phonebk').compare).join(),
         Intl.DateTimeFormat.supportedLocalesOf('de-DE').length].join('|'))`
     expect(text(await box.js.exec(probe))).toBe('1.234,5|1. Januar 1970|ad,ä|1')
-    expect(text(await plain.js.exec(probe))).toBe('1,234.5|January 1, 1970|ad,ä|0')
+    expect(text(await plain.js.exec(probe))).toBe('1,234.5|January 1, 1970|ä,ad|0')
   }, 60_000)
 
   test('formats a supplied locale and binds it into snapshots', async () => {

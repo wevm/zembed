@@ -1,6 +1,5 @@
 {
   "dependencies": {
-    "@formatjs/intl-collator": "0.3.5",
     "@formatjs/intl-datetimeformat": "8.2.3",
     "@formatjs/intl-datetimeformat-calendar-buddhist": "1.1.10",
     "@formatjs/intl-datetimeformat-calendar-chinese": "1.1.10",

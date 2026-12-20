@@ -1,5 +1,6 @@
-// The engine's Intl surface (ECMA-402): Intl.getCanonicalLocales, Intl.Locale, Intl.NumberFormat,
-// Intl.PluralRules and the toLocaleString methods of Number and BigInt. Each constructor reads
+// The engine's Intl surface (ECMA-402): Intl.getCanonicalLocales, Intl.Locale, Intl.Collator,
+// Intl.NumberFormat, Intl.PluralRules, String.prototype.localeCompare and the toLocaleString
+// methods of Number and BigInt. Each constructor reads
 // its options in the spec's order into a raw option list, and `src/intl` (Zig) resolves and
 // formats through the hidden `__zembedIntl` native, which only the image builder installs.
 // Ported from djs's builtins/intl.ts (nanocode 3696f9d0, MIT or Apache-2.0, Copyright Earendil
@@ -439,6 +440,72 @@
       return supportedLocales('PluralRules', 'Intl.PluralRules', locales, options);
     },
   });
+
+  const coOptions = [
+    'usage:s', 'localeMatcher:s', 'collation:s', 'numeric:b', 'caseFirst:s', 'sensitivity:s', 'ignorePunctuation:b',
+  ];
+  const coOrder = ['locale', 'usage', 'sensitivity', 'ignorePunctuation', 'collation', 'numeric', 'caseFirst'];
+
+  function newCollator(newTarget, locales, options) {
+    const tags = requested(locales);
+    const raw = readOptions(noNull(locales, options, 'Intl.Collator called on null or undefined'), coOptions);
+    const spec = run('r', 'Collator', tags, raw);
+    const o = objectCreate(prototypeFor(newTarget, Collator));
+    slotSet(slots, o, { kind: 'Collator', spec, bound: undefined });
+    return o;
+  }
+
+  function Collator(locales = undefined, options = undefined) {
+    return newCollator(new.target, locales, options);
+  }
+
+  defineClass('Collator', Collator, {
+    get compare() {
+      const s = thisSlot(this, 'Collator', 'get Intl.Collator.prototype.compare');
+      if (s.bound === undefined) {
+        const spec = s.spec;
+        const f = (x, y) => +run('f', 'Collator', spec, `${x}`, `${y}`);
+        defineProperty(f, 'name', { __proto__: null, value: '', writable: false, enumerable: false, configurable: true });
+        s.bound = f;
+      }
+      return s.bound;
+    },
+    resolvedOptions() {
+      return resolvedObject(thisSlot(this, 'Collator', 'Intl.Collator.prototype.resolvedOptions').spec, coOrder);
+    },
+  }, {
+    supportedLocalesOf(locales, options = undefined) {
+      return supportedLocales('Collator', 'Intl.Collator', locales, options);
+    },
+  });
+
+  // localeCompare names itself in an option error, as V8 does.
+  function renameCollator(e) {
+    if (!isObject(e) || typeof e.message !== 'string') return e;
+    const at = indexOf(e.message, 'Intl.Collator');
+    if (at < 0) return e;
+    const message = `${slice(e.message, 0, at)}String.prototype.localeCompare${slice(e.message, at + 13)}`;
+    if (getPrototypeOf(e) === IntlRangeError.prototype) return new IntlRangeError(message);
+    if (getPrototypeOf(e) === IntlTypeError.prototype) return new IntlTypeError(message);
+    return e;
+  }
+
+  hidden(StringCtor.prototype, 'localeCompare', {
+    localeCompare(that, locales = undefined, options = undefined) {
+      if (this === undefined || this === null) {
+        throw new IntlTypeError('String.prototype.localeCompare called on null or undefined');
+      }
+      const s = `${this}`;
+      const t = `${that}`;
+      let spec;
+      try {
+        spec = slotGet(slots, newCollator(undefined, locales, options)).spec;
+      } catch (e) {
+        throw renameCollator(e);
+      }
+      return +run('f', 'Collator', spec, s, t);
+    },
+  }.localeCompare);
 
   const weekdays = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
   const localeOptions = [

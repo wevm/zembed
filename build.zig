@@ -100,9 +100,9 @@ const Library = enum { esnext, web, node };
 const Selection = struct { lib: Library, intl: bool = false, formatter: bool = false };
 
 // The Intl and Temporal realm initializers, recorded before the library and custom scripts.
-// `native.js` replaces the polyfill's NumberFormat, PluralRules, Locale and canonicalization with
-// the engine's formatter (`src/intl`), so it runs after both polyfill scripts.
-const intl_scripts = [_][]const u8{ "src/lib/intl/runtime.js", "src/lib/intl/collator.js", "src/lib/intl/native.js", "src/lib/intl/warm.js" };
+// `native.js` replaces the polyfill's NumberFormat, PluralRules, Locale and canonicalization, and
+// adds Collator, with the engine's formatter (`src/intl`), so it runs after the polyfill.
+const intl_scripts = [_][]const u8{ "src/lib/intl/runtime.js", "src/lib/intl/native.js", "src/lib/intl/warm.js" };
 
 /// The Intl formatter a cell binds when its image holds `native.js`. Lazy analysis keeps it
 /// out of every build whose image does not.
@@ -141,7 +141,7 @@ fn nativeIntl(scripts: []const std.Build.LazyPath) bool {
 // Keep library internals in one lexical scope, separate from custom setup scripts.
 fn imageScripts(b: *std.Build, selection: Selection, custom: []const std.Build.LazyPath) []const std.Build.LazyPath {
     const lib = selection.lib;
-    const intl: []const std.Build.LazyPath = if (selection.intl) &.{ b.path(intl_scripts[0]), b.path(intl_scripts[1]), b.path(intl_scripts[2]), b.path(intl_scripts[3]) } else &.{};
+    const intl: []const std.Build.LazyPath = if (selection.intl) &.{ b.path(intl_scripts[0]), b.path(intl_scripts[1]), b.path(intl_scripts[2]) } else &.{};
     if (lib == .esnext) return std.mem.concat(b.allocator, std.Build.LazyPath, &.{ intl, custom }) catch @panic("OOM");
     const web = .{ "bind", "utf8", "console", "random", "noble/crypto", "idna/data", "web", "bytes" };
     const node = .{

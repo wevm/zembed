@@ -7,6 +7,7 @@
 // Ported from djs's scripts/intl-num/gen.js and gen-numloc.js (nanocode 3696f9d0, MIT or
 // Apache-2.0, Copyright Earendil Inc).
 import * as fs from 'node:fs'
+import * as collation from './collation.mjs'
 import * as zint from './zint.mjs'
 
 // The locales djs has number data for (data.rs NUM_LOCALES), with each regional one's parent.
@@ -290,6 +291,8 @@ for (const tag of wanted) {
     }
     file.table(ids[name], widths[name], cells)
   }
+  // The locale's collation tailorings ride in the same file, so a supplied file carries them.
+  collation.tables(tag, file)
   const out = new URL('../data/' + tag + '.zint', import.meta.url)
   fs.writeFileSync(out, file.encode())
   process.stderr.write(tag + ' ' + fs.statSync(out).size + '\n')

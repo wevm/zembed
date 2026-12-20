@@ -162,7 +162,7 @@ for (const locale of extra) {
   }
   if (locale === 'zh') files.push(...calendarPackages.map(name => `${name}/locale-data/zh`))
   await build({
-    banner: { js: `// Intl locale ${locale}. Run it after runtime.js and collator.js.` },
+    banner: { js: `// Intl locale ${locale}. Run it after runtime.js.` },
     // Parse the date patterns while recording the image, as warm.js does for English.
     stdin: { contents: [...files.map(file => `import './node_modules/${file}.js'`),
       `new Intl.DateTimeFormat('${locale}', { timeZone: 'UTC' }).format(0)`].join('\n'), resolveDir: process.cwd() },
