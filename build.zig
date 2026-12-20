@@ -47,14 +47,15 @@ const Lab = struct {
 
 // A model precedes its core. Move its entry to packets when the lab can walk real code. A
 // model whose core landed without a lab sets `mutants`: its integration checks catch its bugs.
-const models = [_]struct { name: []const u8, dir: []const u8, mutants: bool = false }{
+// A model without a Lean proof clears `lean`, so `proofs` plants no bugs for it.
+const models = [_]struct { name: []const u8, dir: []const u8, mutants: bool = false, lean: bool = true }{
     .{ .name = "execution", .dir = "specs/core/001-execution" },
     .{ .name = "volume", .dir = "specs/core/002-volume" },
     .{ .name = "files", .dir = "specs/core/003-files" },
     .{ .name = "handoff", .dir = "specs/core/004-handoff" },
     .{ .name = "store", .dir = "specs/core/005-store" },
-    .{ .name = "abi", .dir = "specs/core/006-host-abi" },
-    .{ .name = "durability", .dir = "specs/core/009-durability", .mutants = true },
+    .{ .name = "abi", .dir = "specs/core/006-host-abi", .lean = false },
+    .{ .name = "durability", .dir = "specs/core/009-durability", .mutants = true, .lean = false },
 };
 
 const packets = [_]Packet{
@@ -1043,6 +1044,7 @@ pub fn build(b: *std.Build) void {
     const proofs = b.step("proofs", "Check the Lean proofs, require each planted bug to break one, and compare the model with the core");
     if (b.option([]const u8, "lean", "Lean 4 for the proofs step")) |lean_exe| {
         for (models) |model| {
+            if (!model.lean) continue;
             const file = b.fmt("{s}/lean/{s}.lean", .{ model.dir, capitalized(b, model.name) });
             _ = plantAll(b, .{
                 .step = proofs,

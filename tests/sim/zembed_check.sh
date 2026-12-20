@@ -20,8 +20,10 @@ esac
 # and the sim embeds the stored one, as native cells do.
 # Exit 3, a mutant that does not build, which mutate counts as missed, not caught.
 "$zig" build-exe -O Debug --cache-dir "$out/cache" --dep js -Mroot=tools/jsimage.zig -Mjs="$out/js/zembed.zig" -femit-bin="$out/jsimage" >/dev/null 2>&1 || exit 3
-"$out/jsimage" "$out/realm.img" "$out/realm.stored" src/cell/prelude.js "$out/prelude.lz" >/dev/null 2>&1 || exit 3
-printf 'const data align(16 << 10) = @embedFile("realm.stored").*;\npub const bytes: []const u8 = &data;\n' > "$out/image.zig"
+"$out/jsimage" "$out/realm.img" "$out/realm.stored" src/cell/prelude.js "$out/prelude.lz" "$out/engine.sum" >/dev/null 2>&1 || exit 3
+# The image module declares what build.zig's `imageModules` declares for an esnext image.
+printf '%s\n' 'pub const engine = @import("std").mem.readInt(u64, @embedFile("engine.sum")[0..8], .little);' \
+  'const data align(16 << 10) = @embedFile("realm.stored").*;' 'pub const bytes: []const u8 = &data;' > "$out/image.zig"
 # Both build Debug, which keeps every safety check and skips LLVM: the sim compiled in 1.7 s, where
 # ReleaseSafe took 57 s on 4 cores. A mutant stops at its first failing seed, so the build
 # dominates. The unpatched run of all seeds uses the build's ReleaseSafe sim instead.
