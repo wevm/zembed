@@ -389,6 +389,15 @@ fn builtin_locales_bind_as_their_files(german: &[u8]) -> Result<(), Box<dyn std:
         }
     };
     let by_hand = || sandbox::Locales::from(files.clone());
+    // A map, an array of pairs and an iterator build the same files, and none is the shortcut.
+    let de = files["de"].clone();
+    let pairs = sandbox::Locales::from([("de".to_owned(), de.clone())]);
+    let collected: sandbox::Locales = [("de".to_owned(), de)].into_iter().collect();
+    assert_eq!(pairs, collected);
+    assert_eq!(collected.files().keys().collect::<Vec<_>>(), ["de"]);
+    assert!(!by_hand().is_builtin());
+    assert!(sandbox::Locales::builtin().is_builtin());
+    assert!(sandbox::Locales::builtin().files().is_empty());
     let builtin = make(sandbox::Locales::builtin())?;
     if cfg!(feature = "intl") {
         // CLDR's de data groups thousands with a period and marks decimals with a comma.
