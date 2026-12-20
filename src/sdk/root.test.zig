@@ -436,8 +436,8 @@ test "create: formats numbers, plurals, locales and collation as Node does" {
             failed += 1;
         }
     }
-    try expectEqual(387, cases);
-    try expectEqual(@as(u32, if (all) 387 else 49), ran);
+    try expectEqual(388, cases);
+    try expectEqual(@as(u32, if (all) 388 else 49), ran);
     try expectEqual(0, failed);
 }
 

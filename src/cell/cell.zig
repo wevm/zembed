@@ -100,6 +100,15 @@ fn imageCall(vm: *Vm, which: js.vm.ImageCall, args: []const Value) js.vm.Error!V
         .intl => if (comptime has_formatter) {
             return js.builtins.intlBridge(format)(vm, args);
         } else return vm.throwType("Intl data is not available", .{}),
+        // `src/lib/intl/native.js` runs again in a child realm and keeps this formatter, as it
+        // keeps the image builder's in the first realm, and deletes the global.
+        .realm => if (comptime has_formatter) {
+            const formatter = try js.builtins.newNative(vm, js.builtins.nativeId("%Intl%"));
+            const global: Value = .object(vm.realm.global);
+            const key = try vm.key("__zembedIntl");
+            try js.vm.setOwn(vm, global, key, formatter, js.vm.prop_hidden);
+            return .undefined;
+        } else return .undefined,
     }
 }
 

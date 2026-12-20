@@ -1,3 +1,4 @@
+// Realm initializer.
 // The engine's Intl surface (ECMA-402): Intl.getCanonicalLocales, Intl.Locale, Intl.Collator,
 // Intl.NumberFormat, Intl.PluralRules, String.prototype.localeCompare and the toLocaleString
 // methods of Number and BigInt. Each constructor reads
@@ -9,6 +10,9 @@
 (() => {
   'use strict';
   const native = globalThis.__zembedIntl;
+  // The image builder installs the formatter in the first realm and createRealm in each child
+  // realm, where this script runs again as a realm initializer. Guest code never sees it.
+  delete globalThis.__zembedIntl;
   // An image without the polyfill gets its own Intl namespace object.
   const Intl = globalThis.Intl ?? Object.defineProperty({}, Symbol.toStringTag, {
     __proto__: null, value: 'Intl', writable: false, enumerable: false, configurable: true,

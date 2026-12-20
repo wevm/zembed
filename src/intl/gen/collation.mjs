@@ -20,7 +20,7 @@ import * as zint from './zint.mjs'
 // Root table ids, which src/intl/collator.zig names.
 const rootIds = { consts: 1, unified: 2, map: 3, contr: 4, seq: 5, pool: 6, prefix: 7, zeros: 8, han: 9, decomp: 10, dpool: 11, ccc: 12, groups: 13 }
 // Locale table ids: the collation rows, two tail tables, three Han orders and ko's readings.
-const ids = { rows: 30, tail: 31, tail2: 32, han: 33, han2: 34, han3: 35, syllables: 36 }
+const ids = { rows: 80, tail: 81, tail2: 82, han: 83, han2: 84, han3: 85, syllables: 86 }
 // Row flags, which src/intl/collator.zig names.
 const flags = { tones: 1, vi: 2, ko: 4, hu: 8, dotted: 16, ignore: 32, upper: 64, after: 128, kana: 256 }
 
@@ -250,7 +250,7 @@ function combining() {
 
 function writeRoot(path) {
   const r = root(path)
-  const file = zint.create({ kind: 2, icu: process.versions.icu, cldr: process.versions.cldr, tag: 'collation' })
+  const file = zint.create({ kind: 3, icu: process.versions.icu, cldr: process.versions.cldr, tag: 'collation' })
   file.table(rootIds.consts, 5, [r.varTop, r.trail, r.common[0], r.common[1], r.digitZero])
   file.table(rootIds.unified, 4, r.unified.flatMap(([a, b]) => [...u32(a), ...u32(b)]))
   file.table(rootIds.map, 4, r.map.flatMap(([a, b]) => [...u32(a), ...u32(b)]))

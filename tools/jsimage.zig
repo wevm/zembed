@@ -174,6 +174,12 @@ fn imageCall(vm: *js.vm.Vm, which: js.vm.ImageCall, args: []const js.heap.Value)
     return switch (which) {
         .script => vm.throwType("no deferred scripts", .{}),
         .intl => js.builtins.intlBridge(formatAll)(vm, args),
+        .realm => realm: {
+            const formatter = try js.builtins.newNative(vm, js.builtins.nativeId("%Intl%"));
+            const key = try vm.key("__zembedIntl");
+            try js.vm.setOwn(vm, .object(vm.realm.global), key, formatter, js.vm.prop_hidden);
+            break :realm .undefined;
+        },
     };
 }
 

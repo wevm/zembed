@@ -26,7 +26,7 @@ The module is pure. It reads no clock, opens no file and allocates nothing. Ever
 | --- | --- |
 | 0 | magic `ZINT` |
 | 4 | u16 format version, 1 |
-| 6 | u16 kind: 0 locale tables, 1 one locale, 2 root collation |
+| 6 | u16 kind: 0 locale tables, 1 one locale, 3 root collation |
 | 8 | ICU version and 16 CLDR version, 8 bytes each |
 | 24 | the tag, 16 bytes, zero padded |
 | 40 | SHA-256 of every byte from 96 on |
@@ -40,9 +40,11 @@ Each cell is a u16, a string id or a small number as its table defines. String 0
 
 `collate.zig` reads the root order of `collation.zint`, and `collator.zig` resolves options and compares. Both port djs's `collate.rs` and `ducet.rs`. A comparison streams collation elements from both strings at once and stops at the first difference, so it holds no sort key. The root tables come from CLDR's `FractionalUCA_SHORT.txt`, the data ICU builds its root collator from.
 
-**A locale file carries its tailorings.** Tables 30 to 36 of a locale file hold its collation row (flags, script reorder, tailoring and Han order ids), its tailored letters, its Han orders and its Korean syllable keys. A host that supplies `de.zint` supplies German collation with it. A language without table 30 falls back to English, the root order.
+**A locale file carries its tailorings.** Tables 80 to 86 of a locale file hold its collation row (flags, script reorder, tailoring and Han order ids), its tailored letters, its Han orders and its Korean syllable keys. A host that supplies `de.zint` supplies German collation with it. A language without table 80 falls back to English, the root order.
 
-**The collator departs from Node in a few places.** It serves djs's 31 languages, so `hi`, `fa`, `sr` and others resolve to `en-US`. It offers no `emoji`, `eor`, `searchjl` or Swedish `trad` collation.
+**The collator departs from Node in a few places.** It serves djs's 31 languages, so `hi`, `fa`, `sr` and others resolve to `en-US`. It offers no `searchjl` or Swedish `trad` collation.
+
+**Every locale offers ICU's root `emoji` and `eor` types.** They resolve as ICU resolves them, and sort as the locale's standard order, since their CLDR root.xml rules are not ported.
 
 **Some orders differ from ICU 78.** The Japanese prolonged sound mark sorts by the root order, Catalan search does not contract `l·l`, and `fr-CA` does not sort accents backward. A lone surrogate sorts as U+FFFD. A run of over 128 combining marks loses canonical order, and a numeric run caps at 254 digits. `tests/intl/departures.txt` lists the parity cases each one fails.
 

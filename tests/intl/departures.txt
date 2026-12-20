@@ -30,8 +30,9 @@ intl-number-ms-range affix literal and shared fraction marked shared and startRa
 # and Catalan search contracts l·l. The ported collator sorts each by the root order. It serves
 # the languages djs tailors, so nn and hi, which Node collates, resolve to en-US.
 intl-collator-ja-prolonged ー sorts by the root order, not as the vowel before it
+intl-collator-emoji the emoji collation sorts as the standard order
 intl-collator-ca-search l·l sorts as l, ·, l under usage search
 intl-collator-nn nn resolves to en-US, since Zembed has no nn file
 intl-collator-hi hi resolves to en-US, since hi.zint carries no tailoring
-intl-collator-unserved no emoji, eor, searchjl or sv trad collation, no va keyword, and sr and fa resolve to en-US
+intl-collator-unserved no searchjl or sv trad collation, no va keyword, and sr and fa resolve to en-US
 intl-collator-fr-ca fr-CA compares accents from the start of the string, not backward

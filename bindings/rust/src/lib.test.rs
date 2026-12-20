@@ -364,7 +364,8 @@ fn builtin_locales_bind_as_their_files(german: &[u8]) -> Result<(), Box<dyn std:
             .file_stem()
             .and_then(|stem| stem.to_str())
             .unwrap_or("");
-        if tag != "locale" {
+        // The shared locale and collation tables are core data, not locale files.
+        if tag != "locale" && tag != "collation" {
             files.insert(tag.to_owned(), std::fs::read(&path)?.into());
         }
     }

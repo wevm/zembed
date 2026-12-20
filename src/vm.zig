@@ -34,7 +34,8 @@ const Class = heap_mod.Class;
 pub const Error = error{ NeedGc, Throw, NeedJs };
 
 /// The native an image's scripts call through `Vm.image_call`.
-pub const ImageCall = enum(u8) { script, intl };
+/// `realm` prepares a child realm before its initializers run.
+pub const ImageCall = enum(u8) { script, intl, realm };
 
 /// The most elements an array buffers, so its element cell's byte size fits in a `u32`.
 pub const max_elements: u32 = 1 << 28;

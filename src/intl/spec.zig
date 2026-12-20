@@ -119,6 +119,8 @@ pub fn keyword(tag: []const u8, key: []const u8) ?[]const u8 {
     while (it.next()) |p| : (at += @as(u32, @intCast(p.len)) + 1) {
         if (p.len == 1) {
             if (found) |f| return valueEnd(tag, f, at);
+            // Subtags after -x- are private use, so a -u- there starts no extension.
+            if (std.ascii.eqlIgnoreCase(p, "x")) return null;
             in_u = std.ascii.eqlIgnoreCase(p, "u");
             continue;
         }

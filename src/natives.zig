@@ -410,6 +410,9 @@ fn createRealm(vm: *Vm, _: Value, args: []const Value) Error!Value {
         }
         vm.realm.initializers = list.payload();
         try vm_mod.setOwn(vm, intrinsics, try vm.key("initializers"), list, 0);
+        // The image hook prepares the child realm for its initializers, such as the Intl
+        // formatter that `src/lib/intl/native.js` keeps. Images without the hook link nothing.
+        if (vm.image_call) |call| _ = try call(vm, .realm, &.{});
     }
     if (compiler.modules and parent.modules != 0) {
         const module = @import("module_natives.zig");

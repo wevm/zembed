@@ -35,8 +35,9 @@ const Out = spec_mod.Out;
 
 const ctor = "Intl.Collator";
 
-/// Locale table ids, as `gen/collation.mjs` writes them.
-const id_rows: u16 = 30;
+/// Locale table ids, as `gen/collation.mjs` writes them. DateTimeFormat takes 20 to 73.
+const id_rows: u16 = 80;
+const id_syllables: u16 = 86;
 
 fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
@@ -80,8 +81,11 @@ const Files = struct {
     }
 
     /// Whether the locale offers collation type `name`, other than its standard and search.
+    /// Every locale offers CLDR's root types emoji and eor, as ICU does. They collate with the
+    /// locale's standard row: their rules (CLDR root.xml) are not ported.
     fn offers(fs: *const Files, name: []const u8) bool {
         if (eql(name, "standard") or eql(name, "search")) return false;
+        if (eql(name, "emoji") or eql(name, "eor")) return true;
         const t = fs.table(id_rows) orelse return false;
         var r: u32 = 0;
         while (r < t.rows) : (r += 1) if (eql(t.text(r, 0), name)) return true;
@@ -130,7 +134,7 @@ const Options = struct {
         o.flags = rows.cell(r, 1);
         o.tail = fs.table(rows.cell(r, 3));
         o.han = fs.table(rows.cell(r, 4));
-        if (o.flags & Flag.ko != 0) o.syllables = fs.table(36);
+        if (o.flags & Flag.ko != 0) o.syllables = fs.table(id_syllables);
         o.readGroups(rows.text(r, 2));
         if (o.flags & Flag.kana != 0) {
             for (&o.small, [_]u21{ 0x3041, 0x30A1, 0xFF6E, 0xFF67 }) |*t, cp| t.* = root.first(cp).t;

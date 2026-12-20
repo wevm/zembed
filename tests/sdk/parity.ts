@@ -1343,7 +1343,7 @@ print(n, input(), open('out.txt').read())`,
   damaged[damaged.length - 1]! ^= 1
   const edited = damaged.slice()
   edited.set(crypto.createHash('sha256').update(edited.subarray(96)).digest(), 40)
-  const builtin = nodeFs.readdirSync('src/intl/data').filter((name) => name !== 'locale.zint')
+  const builtin = nodeFs.readdirSync('src/intl/data').filter((name) => name !== 'locale.zint' && name !== 'collation.zint')
     .map((name) => name.slice(0, -'.zint'.length)).sort()
   assert.equal(builtin.length, 59)
   const files: Record<string, Uint8Array> = {

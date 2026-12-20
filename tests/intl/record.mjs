@@ -80,9 +80,10 @@ record('intl-collator-resolved', resolved(['de-u-co-phonebk', 'de-u-co-phonebk-k
   'de-u-kf-upper-kn-true', 'de-u-kf-lower', 'de-u-kf-false', 'de-u-kf-bogus', 'de-u-kn-bogus',
   'es-u-co-trad', 'zh-u-co-pinyin', 'zh-u-co-stroke', 'zh-u-co-zhuyin', 'zh-u-co-unihan', 'zh-Hant-TW',
   'zh-HK', 'zh-Hans-HK', 'zh-SG', 'ja-u-co-unihan', 'de-CH', 'nb-NO', 'no', 'pt-BR', 'he-IL', 'iw',
-  'ar-SA', 'in', 'tl']))
+  'ar-SA', 'in', 'tl', 'de-u-co-emoji', 'en-u-co-eor', 'ja-u-co-emoji', 'de-x-u-co-phonebk',
+  'de-u-co-phonebk-x-u-co-trad']))
 // Collations and keywords ICU offers beyond djs's tables, which the port departs on.
-record('intl-collator-unserved', resolved(['de-u-co-emoji', 'en-u-co-eor', 'ko-u-co-searchjl',
+record('intl-collator-unserved', resolved(['ko-u-co-searchjl',
   'sv-u-co-reformed', 'en-US-u-va-posix', 'sr', 'fa']))
 
 // Errors, option reads, the compare getter, supportedLocalesOf and localeCompare.
@@ -108,9 +109,12 @@ const surface = `const r=f=>{try{return JSON.stringify(f())}catch(e){return e.na
   `new Intl.Collator('de-u-co-phonebk').compare('ä','ae'));text(out.join("\\n"))`
 record('intl-collator-surface', surface)
 
-// The Japanese prolonged sound mark and l·l under Catalan search, which the port departs on.
+// The Japanese prolonged sound mark, the emoji order and l·l under Catalan search, which the port
+// departs on.
 record('intl-collator-ja-prolonged', `text([new Intl.Collator('ja',{sensitivity:'base'}).compare('カー','かあ'),` +
   `new Intl.Collator('ja',{caseFirst:'upper'}).compare('カー','かあ')].join())`)
+record('intl-collator-emoji', `text(['😀','🙂','😂','🐶','🐱','🍎','🚗','❤️','👍','🎉','⚽','a','1','!','©','™','←','☃']` +
+  `.sort(new Intl.Collator('en-u-co-emoji').compare).join(' '))`)
 record('intl-collator-ca-search', `text(new Intl.Collator('ca',{usage:'search'}).compare('l·l','lz')+'')`)
 
 writeFileSync(file, out.join('\n') + '\n')
