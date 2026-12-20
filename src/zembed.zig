@@ -147,6 +147,26 @@ pub fn writeImage(
     try lz.compress(gpa, coded, w, 512);
 }
 
+/// Writes the realm image a Wasm cell restores from `stored`, a stored `writeImage`: the same
+/// header, then the heap filtered as `writeImage` filters it and coded by `realm.encode`.
+/// `scratch` holds the heap's length and receives the filtered heap.
+pub fn encodeStoredImage(
+    arena: std.mem.Allocator,
+    stored: []const u8,
+    w: *std.Io.Writer,
+    scratch: []u8,
+) !void {
+    assert(stored.len >= stored_heap_offset);
+    assert(scratch.len == stored.len - stored_heap_offset);
+    if (std.mem.readInt(u32, stored[0..4], .little) != image_magic_stored) return error.BadImage;
+    if (std.mem.readInt(u32, stored[8..12], .little) != scratch.len) return error.BadImage;
+    try w.writeInt(u32, image_magic, .little);
+    try w.writeAll(stored[4..image_header]);
+    @memcpy(scratch, stored[stored_heap_offset..]);
+    try filterImage(scratch, .encode);
+    try realm.encode(arena, scratch, w);
+}
+
 /// The bytes of the stored image of the realm `engine` holds, with `trailer` at the end of the
 /// padding before the heap, in memory from `gpa` that the caller owns. A runtime image records
 /// its base there, at an offset that does not depend on the realm's fields.

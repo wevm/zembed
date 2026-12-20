@@ -526,6 +526,7 @@ fn from_source(target: &str, out: &Path) -> io::Result<()> {
         "../../include/zembed.h",
         "../../build.zig",
         "../../build.zig.zon",
+        "../../tools/jsencode.zig",
         "../../tools/jsimage.zig",
     ] {
         writeln!(stdout, "cargo:rerun-if-changed={path}")?;

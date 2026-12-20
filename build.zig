@@ -84,8 +84,12 @@ const packets = [_]Packet{
 
 const Images = struct { stored: *std.Build.Module, compressed: *std.Build.Module, files: *std.Build.Step.WriteFile };
 
-/// The files `jsimage` records for a selection: both encodings, the prelude, the engine sum and
-/// the deferred scripts.
+/// The tools that record a selection's images: `jsimage` builds the realm and `jsencode` codes
+/// the compressed image from the stored one.
+const ImageTools = struct { record: *std.Build.Step.Compile, encode: *std.Build.Step.Compile };
+
+/// The files `jsimage` and `jsencode` record for a selection: both encodings, the prelude, the
+/// engine sum and the deferred scripts.
 const realm_files = [_][]const u8{ "realm.img", "realm.stored", "prelude.lz", "engine.sum", "scripts.lz" };
 
 const Library = enum { esnext, web, node };
@@ -165,20 +169,30 @@ fn imageScripts(b: *std.Build, selection: Selection, custom: []const std.Build.L
     return std.mem.concat(b.allocator, std.Build.LazyPath, &.{ intl, &library, custom }) catch @panic("OOM");
 }
 
-fn buildImages(b: *std.Build, tool: *std.Build.Step.Compile, scripts: []const std.Build.LazyPath, contract: []const u8, selection: Selection) Images {
-    const run = b.addRunArtifact(tool);
-    const files = b.addWriteFiles();
-    _ = files.addCopyFile(run.addOutputFileArg("realm.img"), "realm.img");
-    _ = files.addCopyFile(run.addOutputFileArg("realm.stored"), "realm.stored");
+fn buildImages(b: *std.Build, tools: ImageTools, scripts: []const std.Build.LazyPath, contract: []const u8, selection: Selection) Images {
+    const run = b.addRunArtifact(tools.record);
+    const stored = run.addOutputFileArg("realm.stored");
     run.addFileArg(b.path("src/cell/prelude.js"));
-    _ = files.addCopyFile(run.addOutputFileArg("prelude.lz"), "prelude.lz");
-    _ = files.addCopyFile(run.addOutputFileArg("engine.sum"), "engine.sum");
-    _ = files.addCopyFile(run.addOutputFileArg("scripts.lz"), "scripts.lz");
+    const prelude = run.addOutputFileArg("prelude.lz");
+    const engine = run.addOutputFileArg("engine.sum");
+    const deferred = run.addOutputFileArg("scripts.lz");
     if (scripts.len != 0 or contract.len != 0) {
         run.addArg(contract);
         for (scripts) |script| run.addFileArg(script);
     }
-    return imageModules(b, files, selection);
+    const encode = b.addRunArtifact(tools.encode);
+    encode.addFileArg(stored);
+    // Native cells link only the stored image, so they never wait for the compressed one.
+    const stored_files = b.addWriteFiles();
+    const files = b.addWriteFiles();
+    for ([_]*std.Build.Step.WriteFile{ stored_files, files }) |dir| {
+        _ = dir.addCopyFile(stored, "realm.stored");
+        _ = dir.addCopyFile(engine, "engine.sum");
+        _ = dir.addCopyFile(deferred, "scripts.lz");
+    }
+    _ = files.addCopyFile(encode.addOutputFileArg("realm.img"), "realm.img");
+    _ = files.addCopyFile(prelude, "prelude.lz");
+    return imageModules(b, stored_files, files, selection);
 }
 
 /// The images under `dir/<lib>[-intl]`, which `zig build realm` installed with the same flags.
@@ -188,10 +202,10 @@ fn prebuiltImages(b: *std.Build, dir: []const u8, selection: Selection) Images {
     const files = b.addWriteFiles();
     const name = b.fmt("{t}{s}", .{ selection.lib, if (selection.intl) "-intl" else "" });
     for (realm_files) |file| _ = files.addCopyFile(.{ .cwd_relative = b.pathJoin(&.{ dir, name, file }) }, file);
-    return imageModules(b, files, selection);
+    return imageModules(b, files, files, selection);
 }
 
-fn imageModules(b: *std.Build, files: *std.Build.Step.WriteFile, selection: Selection) Images {
+fn imageModules(b: *std.Build, stored_files: *std.Build.Step.WriteFile, files: *std.Build.Step.WriteFile, selection: Selection) Images {
     // Linux maps the stored heap copy-on-write at a whole-page offset. Wasm downloads
     // only the compressed template and expands it once per instance.
     const deferred = b.fmt("pub const scripts = @embedFile(\"scripts.lz\");\n" ++
@@ -202,7 +216,7 @@ fn imageModules(b: *std.Build, files: *std.Build.Step.WriteFile, selection: Sele
     const compressed = b.fmt("{s}pub const bytes = @embedFile(\"realm.img\");\n" ++
         "pub const source = @embedFile(\"prelude.lz\");\n", .{deferred});
     return .{
-        .stored = b.createModule(.{ .root_source_file = files.add("stored.zig", stored) }),
+        .stored = b.createModule(.{ .root_source_file = stored_files.add("stored.zig", stored) }),
         .compressed = b.createModule(.{ .root_source_file = files.add("image.zig", compressed) }),
         .files = files,
     };
@@ -227,6 +241,8 @@ pub fn build(b: *std.Build) void {
     // `builtins.js` and compiled the cell's prelude as source 1 (tools/jsimage.zig).
     const js_host = b.createModule(.{ .root_source_file = b.path("src/zembed.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     const jsimage = devTool(b, "jsimage", "tools/jsimage.zig", &.{ .{ .name = "js", .module = js_host }, .{ .name = "intl", .module = intlModule(b, b.graph.host, .Debug) } });
+    // The encoder reaches little of the engine, so ReleaseSafe compiles quickly and searches fast.
+    const image_tools: ImageTools = .{ .record = jsimage, .encode = hostTool(b, "jsencode", "tools/jsencode.zig", &.{.{ .name = "js", .module = js_host }}) };
     const lib = b.option(Library, "lib", "Cell library (default: esnext)") orelse .esnext;
     const intl = b.option(bool, "intl", "Add Intl and Temporal to the cell library (default off)") orelse false;
     const selection: Selection = .{ .lib = lib, .intl = intl };
@@ -235,7 +251,7 @@ pub fn build(b: *std.Build) void {
     const contract = b.option([]const u8, "image-contract", "Host operation contract for snapshot compatibility") orelse "";
     const realm_dir = b.option([]const u8, "realm", "Link the images `zig build realm` installed under this directory");
     const bound: Selection = .{ .lib = lib, .intl = intl, .formatter = nativeIntl(setup_scripts) };
-    const images = if (realm_dir) |dir| prebuiltImages(b, dir, bound) else buildImages(b, jsimage, scripts, contract, bound);
+    const images = if (realm_dir) |dir| prebuiltImages(b, dir, bound) else buildImages(b, image_tools, scripts, contract, bound);
     const realm_step = b.step("realm", "Install this selection's recorded images for -Drealm");
     realm_step.dependOn(&b.addInstallDirectory(.{
         .source_dir = images.files.getDirectory(),
@@ -418,7 +434,7 @@ pub fn build(b: *std.Build) void {
             const other_images = if (other.lib == selection.lib and other.intl == selection.intl)
                 images
             else
-                buildImages(b, jsimage, imageScripts(b, other, &.{}), "", other);
+                buildImages(b, image_tools, imageScripts(b, other, &.{}), "", other);
             for ([_]Interpreters{ .none, .sh, .py }) |interpreters| {
                 const with_shell = interpreters != .none;
                 const with_python = interpreters == .py;
@@ -566,7 +582,7 @@ pub fn build(b: *std.Build) void {
     var suites: [2]*std.Build.Step.Compile = undefined;
     const sdk_filter = b.option([]const u8, "sdk-filter", "Zig SDK tests whose name holds this text");
     for ([_]Selection{ .{ .lib = .esnext }, .{ .lib = .node, .intl = true } }, &suites) |image, *suite| {
-        const suite_images = buildImages(b, jsimage, imageScripts(b, image, &.{}), "", image);
+        const suite_images = buildImages(b, image_tools, imageScripts(b, image, &.{}), "", image);
         const engine = jsCellModule(b, target, .ReleaseSafe, suite_images.stored);
         const files = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig"), .target = target, .optimize = .ReleaseSafe });
         const library = b.createModule(.{
@@ -650,7 +666,6 @@ pub fn build(b: *std.Build) void {
         .{ "PendingJobs", "queueMicrotask(() => {})" },
     }) |case| {
         const reject = b.addRunArtifact(jsimage);
-        _ = reject.addOutputFileArg("realm.img");
         _ = reject.addOutputFileArg("realm.stored");
         reject.addFileArg(b.path("src/cell/prelude.js"));
         _ = reject.addOutputFileArg("prelude.lz");
@@ -673,8 +688,8 @@ pub fn build(b: *std.Build) void {
         b.path("examples/image.js"),
         invalid.add("wide.js", wide.items),
     };
-    const ledger = buildImages(b, jsimage, &setup, "ledger-1", .{ .lib = .esnext });
-    const changed = buildImages(b, jsimage, &setup, "ledger-2", .{ .lib = .esnext });
+    const ledger = buildImages(b, image_tools, &setup, "ledger-1", .{ .lib = .esnext });
+    const changed = buildImages(b, image_tools, &setup, "ledger-2", .{ .lib = .esnext });
     for ([_]*std.Build.Module{ ledger.stored, ledger.compressed, changed.stored }, 0..) |image, i| {
         const portable = image == ledger.compressed;
         const platform = if (portable) cell_wasm_target else b.graph.host;

@@ -183,7 +183,7 @@ storage costs from the implementation, not measurements of download size or star
 
 | Claim | Evidence | Scope |
 | --- | --- | --- |
-| Exact expansion | [Recorder](../../../tools/jsimage.zig) in the [build](../../../build.zig) | Decodes the compressed heap and compares it byte for byte with the partitioned heap. A difference returns `RealmMismatch`. This checks the current build input, not all streams. |
+| Exact expansion | [Encoder](../../../tools/jsencode.zig) in the [build](../../../build.zig) | Decodes the compressed heap and compares it byte for byte with the partitioned heap. A difference returns `RealmMismatch`. This checks the current build input, not all streams. |
 | Same snapshot base | [Migration driver](../../../tests/migration/check.mjs) and [workload](../../../tests/migration/main.zig) | Differential (2 hosts): `pause`, `capture`, `exchange`, `aggregate` and `wait` cross native and WASI in both directions. Two resumed branches must match the uninterrupted report and fuel. |
 | Base-relative changes | [Lean `overlay`](../018-cells/lean/Execution.lean) | Proves reconstruction from changed 128-bit blocks given the same base. It does not prove hash uniqueness, compression or the Zig parser. |
 | Artifact limits | [Linux budgets](../../../bench/budgets.zon) | `budget` caps the stripped native cell at 2,175,000 bytes, JavaScript Wasm at 780,000 bytes and dual-parser Wasm at 796,000 bytes. These limits cover whole artifacts. |

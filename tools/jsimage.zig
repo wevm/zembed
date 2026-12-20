@@ -1,7 +1,7 @@
 //! Records the realm image of the zembed engine (`src`): builds a realm with
 //! `js.init`, which runs `builtins.js`, and writes it with `js.writeImage`, so a cell restores
-//! the realm instead of building it (`js.restore`). It writes the image twice: compressed to
-//! OUT, for the wasm cell, and stored to STORED, for native cells.
+//! the realm instead of building it (`js.restore`). It writes the stored image to STORED, which
+//! native cells map, and from which `jsencode` codes the compressed image for Wasm cells.
 //!
 //! The cell reserves source 1 for the prelude. Both images keep its compiled function
 //! in `Realm.host` and retain the source for stack traces and Function.toString.
@@ -9,7 +9,7 @@
 //! ENGINE receives the realm's digest before any library script runs, as a little-endian
 //! u64. The cell folds it into the checkpoint fingerprint (specs/core/010-versioning).
 //!
-//! jsimage OUT STORED PRELUDE COMPRESSED_SOURCE ENGINE [DEFERRED [CONTRACT SCRIPT...]]
+//! jsimage STORED PRELUDE COMPRESSED_SOURCE ENGINE [DEFERRED [CONTRACT SCRIPT...]]
 const std = @import("std");
 const js = @import("js");
 const assert = std.debug.assert;
@@ -18,8 +18,8 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.gpa;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    if (args.len < 6) {
-        std.debug.print("usage: jsimage OUT STORED PRELUDE COMPRESSED_SOURCE ENGINE [DEFERRED [CONTRACT SCRIPT...]]\n", .{});
+    if (args.len < 5) {
+        std.debug.print("usage: jsimage STORED PRELUDE COMPRESSED_SOURCE ENGINE [DEFERRED [CONTRACT SCRIPT...]]\n", .{});
         std.process.exit(2);
     }
     const memory = try gpa.alignedAlloc(u8, .@"16", 64 << 20);
@@ -46,7 +46,7 @@ pub fn main(init: std.process.Init) !void {
         .regexp = regexp,
     };
     try js.init(engine, gpa, buffers);
-    const file = try std.Io.Dir.cwd().readFileAlloc(io, args[3], gpa, .unlimited);
+    const file = try std.Io.Dir.cwd().readFileAlloc(io, args[2], gpa, .unlimited);
     defer gpa.free(file);
     // The cell compiles and stores the compact form, which `cell.zig` sizes the same way.
     const compact = try gpa.alloc(u8, file.len);
@@ -61,45 +61,32 @@ pub fn main(init: std.process.Init) !void {
     js.vm.deleteOwn(engine, engine.realm.global, boot);
     // Every library's image grows from this realm, so its digest holds for each selection.
     const realm_sum = std.hash.Wyhash.hash(js.layout, memory[0..engine.heap.top]);
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[5], .data = std.mem.asBytes(&std.mem.nativeToLittle(u64, realm_sum)) });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[4], .data = std.mem.asBytes(&std.mem.nativeToLittle(u64, realm_sum)) });
     var deferred = std.Io.Writer.Allocating.init(gpa);
     defer deferred.deinit();
-    if (args.len > 7) {
-        try install(engine, io, gpa, args[7..], &deferred.writer);
+    if (args.len > 6) {
+        try install(engine, io, gpa, args[6..], &deferred.writer);
         try js.setup.strip(engine);
     }
-    if (args.len > 6) try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[6], .data = deferred.written() });
+    if (args.len > 5) try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[5], .data = deferred.written() });
     var source: std.Io.Writer.Allocating = .init(gpa);
     defer source.deinit();
     try js.lz.compressImage(gpa, script, &source.writer);
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[4], .data = source.written() });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[3], .data = source.written() });
     // A collection before writing leaves out what building the realm left behind.
     js.gc.collect(engine);
     const scratch = try gpa.alloc(u8, engine.heap.top);
     defer gpa.free(scratch);
     // A builtin constant must not pull mutable identity into the shared prefix.
     if (js.gc.partitionImage(engine, scratch) != 0) return error.MutableBuiltinConstant;
-    for ([_]bool{ false, true }, args[1..3]) |stored, path| {
-        var out: std.Io.Writer.Allocating = .init(gpa);
-        defer out.deinit();
-        try js.writeImage(engine, gpa, &out.writer, stored);
-        assert(out.written().len > 0);
-        if (stored) {
-            // Reuse the alignment gap for Function.toString and exception locations.
-            if (script.len > js.stored_heap_offset - js.image_header) return error.PreludeTooLong;
-            @memcpy(out.written()[js.image_header..][0..script.len], script);
-        } else {
-            // Keep the suffix table out of the public image writer's memory budget.
-            try js.lz.decompress(out.written()[js.image_header..], scratch);
-            out.writer.end = js.image_header;
-            try js.realm.encode(init.arena.allocator(), scratch, &out.writer);
-            // A cell may thaw a native snapshot on wasm. Both must hash the same realm.
-            const decoded = try js.realm.decode(gpa, out.written()[js.image_header..], scratch);
-            defer gpa.free(decoded);
-            if (!std.mem.eql(u8, decoded, memory[0..engine.heap.top])) return error.RealmMismatch;
-        }
-        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() });
-    }
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try js.writeImage(engine, gpa, &out.writer, true);
+    assert(out.written().len == js.stored_heap_offset + engine.heap.top);
+    // Reuse the alignment gap for Function.toString and exception locations.
+    if (script.len > js.stored_heap_offset - js.image_header) return error.PreludeTooLong;
+    @memcpy(out.written()[js.image_header..][0..script.len], script);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[1], .data = out.written() });
 }
 
 fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []const [:0]const u8, deferred: *std.Io.Writer) !void {

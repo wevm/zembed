@@ -1,4 +1,4 @@
-//! Private transport for the Wasm cell's template. jsimage checks the decoded heap
+//! Private transport for the Wasm cell's template. jsencode checks the decoded heap
 //! byte for byte before embedding it. No snapshot or host input uses this format.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -223,7 +223,7 @@ const Input = struct {
     }
 };
 
-/// Only jsimage's checked, embedded bytes reach this decoder. The first cell lends
+/// Only jsencode's checked, embedded bytes reach this decoder. The first cell lends
 /// its mutable suffix as scratch until restore copies the template over it.
 pub fn decode(gpa: std.mem.Allocator, src: []const u8, memory: []u8) ![]u8 {
     var p = src.ptr;
