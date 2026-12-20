@@ -279,7 +279,10 @@ const Func = struct {
     name: []const u16 = &.{},
     code: std.ArrayList(u8) = .empty,
     consts: std.ArrayList(Const) = .empty,
-    /// Each string constant's index, so `addConst` shares one constant per string.
+    /// Each string and number constant's index, so `addConst` shares one constant per value
+    /// without scanning the table. A number's key is its bits as four units, so 0 and -0, and
+    /// NaNs with other payloads, stay distinct. A number whose key equals a string's is not
+    /// shared. One map, with one lookup and one insert, keeps the code each core module links.
     const_strings: std.HashMapUnmanaged([]const u16, u16, Utf16Context, 80) = .empty,
     decls: std.ArrayList(Decl) = .empty,
     caps: std.ArrayList(Cap) = .empty,
@@ -575,16 +578,30 @@ pub const Compiler = struct {
 
     pub fn addConst(c: *Compiler, value: Const) Error!u16 {
         const consts = &c.func.consts;
-        if (value == .number) for (consts.items, 0..) |k, i| {
-            if (k == .number and @as(u64, @bitCast(k.number)) == @as(u64, @bitCast(value.number))) {
-                return @intCast(i);
-            }
+        var units: [4]u16 = undefined;
+        const key: ?[]const u16 = switch (value) {
+            .number => |n| key: {
+                units = @bitCast(n);
+                break :key &units;
+            },
+            .string => |text| text,
+            else => null,
         };
-        if (value == .string) if (c.func.const_strings.get(value.string)) |i| return i;
+        const shared = if (key) |k| c.func.const_strings.get(k) else null;
+        if (shared) |i| if (std.meta.activeTag(consts.items[i]) == value) return i;
         if (consts.items.len >= std.math.maxInt(u16)) return c.fail(c.tok.start, "too many constants");
         try consts.append(c.alloc(), value);
         const i: u16 = @intCast(consts.items.len - 1);
-        if (value == .string) try c.func.const_strings.put(c.alloc(), value.string, i);
+        // A number's key outlives `units`, so the map keeps its own copy.
+        if (shared == null) if (key) |k| {
+            const owned: []const u16 = if (value == .number) owned: {
+                const copy = try c.alloc().alloc(u16, units.len);
+                @memcpy(copy, &units);
+                break :owned copy;
+            } else k;
+            try c.func.const_strings.put(c.alloc(), owned, i);
+        };
+        assert(consts.items.len == @as(usize, i) + 1);
         return i;
     }
 
@@ -913,7 +930,9 @@ pub const Compiler = struct {
         const flags = @as(u8, @intFromBool(binding.catch_binding)) * 8 +
             @as(u8, @intFromBool(binding.function_name)) * 4 +
             @as(u8, @intFromBool(binding.blocks_var)) * 2 + @intFromBool(binding.readonly);
-        try site.consts.append(c.alloc(), .{ .number = @floatFromInt(flags) });
+        const value: Const = .{ .number = @floatFromInt(flags) };
+        try site.consts.append(c.alloc(), value);
+        // A later `addConst` of the same number shares this slot, as the first match.
     }
 
     // Annex B.3.2 checks the hypothetical var after all lexical declarations are known.

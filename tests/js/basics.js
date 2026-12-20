@@ -261,3 +261,9 @@ const wide = '\u6261'
 const pair = { ab: 1, '\u6261': 2 }
 const names = [v.name, v(), 'v', (function ab() {}).name, (() => 0).name]
 text([narrow, wide, narrow === wide, narrow.length, wide.charCodeAt(0), pair.ab, pair['\u6261'], Object.keys(pair).join('|'), names.join(',')].join(' '))
+//@ number-and-string-constants
+// Code shares constants by key, and these string units equal the bits of 1.5 (0x3FF8 last).
+const units = '\0\0\0\u3ff8'
+const half = 1.5
+text([typeof units, typeof half, half + 1.5, units.length, units.charCodeAt(3)].join(' '))
+//= string number 3 4 16376
