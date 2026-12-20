@@ -910,10 +910,13 @@ class BytesIO(BufferedIOBase):
         super().close()
 
     def read(self, size=-1):
-        if self.closed:
+        # As C's BytesIO, the hot methods read the flag `close` sets, not a `closed` property.
+        if self._IOBase__closed:
             raise ValueError("read from closed file")
         if size is None:
             size = -1
+        elif type(size) is int:
+            pass
         else:
             try:
                 size_index = size.__index__
@@ -923,14 +926,16 @@ class BytesIO(BufferedIOBase):
                 size = size_index()
 
         with self._lock:
-            if size < 0:
-                size = len(self._buffer)
-            if len(self._buffer) <= self._pos:
+            buf = self._buffer
+            pos = self._pos
+            n = len(buf)
+            if n <= pos:
                 return b""
-            newpos = min(len(self._buffer), self._pos + size)
-            b = self._buffer[self._pos : newpos]
+            newpos = pos + size
+            if size < 0 or newpos > n:
+                newpos = n
             self._pos = newpos
-            return bytes(b)
+            return bytes(buf[pos:newpos])
 
     def read1(self, size=-1):
         """This is the same as read.
@@ -938,6 +943,26 @@ class BytesIO(BufferedIOBase):
         return self.read(size)
 
     def write(self, b):
+        t = type(b)
+        if t is not bytes and t is not bytearray:
+            return self._write_view(b)
+        # Bytes need no view, which a pickle's many small writes would build each time.
+        if self._IOBase__closed:
+            raise ValueError("write to closed file")
+        n = len(b)
+        if n == 0:
+            return 0
+        with self._lock:
+            pos = self._pos
+            buf = self._buffer
+            if pos > len(buf):
+                # Pad buffer to pos with null bytes.
+                buf.resize(pos)
+            buf[pos:pos + n] = b
+            self._pos = pos + n
+        return n
+
+    def _write_view(self, b):
         if isinstance(b, str):
             raise TypeError("can't write str to binary stream")
         with memoryview(b) as view:
@@ -981,7 +1006,7 @@ class BytesIO(BufferedIOBase):
         return self._pos
 
     def tell(self):
-        if self.closed:
+        if self._IOBase__closed:
             raise ValueError("tell on closed file")
         return self._pos
 

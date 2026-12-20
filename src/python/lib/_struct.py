@@ -255,7 +255,12 @@ def calcsize(format, /):
 
 def pack(format, /, *values):
     """Return a bytes object containing the values packed according to the format string."""
-    return _struct(format).pack(*values)
+    # A cached format of plain values packs in one native call, as a pickle's opcodes do.
+    st = _cache.get(format) if type(format) is str else None
+    if st is None or len(values) != st._len:
+        return _struct(format).pack(*values)
+    r = _native.struct_pack(error, st._codes, st._size, values, None, 0)
+    return st._pack(values, None, 0) if r is False else r
 
 
 def pack_into(format, buffer, offset, /, *values):
@@ -265,7 +270,10 @@ def pack_into(format, buffer, offset, /, *values):
 
 def unpack(format, buffer, /):
     """Return a tuple containing values unpacked according to the format string."""
-    return _struct(format).unpack(buffer)
+    st = _cache.get(format) if type(format) is str else None
+    if st is None or type(buffer) is not bytes or len(buffer) != st._size:
+        return _struct(format).unpack(buffer)
+    return _native.struct_unpack(st._codes, st._len, buffer, 0)
 
 
 def unpack_from(format, /, buffer, offset=0):

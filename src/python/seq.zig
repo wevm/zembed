@@ -507,13 +507,46 @@ pub fn nativeSetItem(vm: *Vm, o: Value, k: Value, v: Value) Err!bool {
                 bytesOf(vm, o)[at] = b;
                 return true;
             }
-            return false;
+            return bytearraySetSlice(vm, o, k, v);
         },
         .tuple, .str, .bytes, .range, .frozenset => {
             return vm.typeError("'{s}' object does not support item assignment", .{object.typeName(vm, o)});
         },
         else => return false,
     }
+}
+
+/// `ba[start:stop] = data` natively when the bounds are small ints or None, the step is 1,
+/// and `data` is a bytes or another bytearray, as a stream's writes assign. Returns false
+/// and changes nothing for every other case, which the prelude's `_ba_setitem` handles.
+pub fn bytearraySetSlice(vm: *Vm, ba_v: Value, key: Value, data: Value) Err!bool {
+    if (!key.isRef() or vm.heap.kind(key.asRef()) != .slice) return false;
+    if (!data.isRef() or data == ba_v) return false;
+    const data_kind = vm.heap.kind(data.asRef());
+    if (data_kind != .bytes and data_kind != .bytearray) return false;
+    const f = vm.heap.values(key.asRef());
+    for (f[0..3]) |bound| if (bound != .none and !bound.isSmall()) return false;
+    if (f[2] != .none and f[2].asSmall() != 1) return false;
+    const target = ba_v.asRef();
+    if (vm.heap.kind(target) != .bytearray) return false;
+    const n = bytesOf(vm, ba_v).len;
+    const start_bound: ?i64 = if (f[0] == .none) null else f[0].asSmall();
+    const stop_bound: ?i64 = if (f[1] == .none) null else f[1].asSmall();
+    const r = adjustIndices(start_bound, stop_bound, 1, n);
+    const start: usize = @intCast(r.start);
+    const stop: usize = @intCast(@max(r.start, r.stop));
+    assert(stop <= n);
+    const m = bytesOf(vm, data).len;
+    const len = n - (stop - start) + m;
+    // The reserve is the only allocation, so a collection it needs reruns an unchanged call.
+    try bytearrayReserve(vm, target, len);
+    if (len > 0) {
+        const d = vm.heap.data(vm.heap.field(target, 1).asRef());
+        @memmove(d[start + m .. len], d[stop..n]);
+        @memcpy(d[start .. start + m], bytesOf(vm, data));
+    }
+    bytearraySetLen(vm, target, len);
+    return true;
 }
 
 pub fn byteValue(vm: *Vm, v: Value) Err!u8 {

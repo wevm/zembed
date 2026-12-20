@@ -187,10 +187,16 @@ class LockType:
         self._locked = False
 
     def __enter__(self):
+        # A free lock takes no argument checks, since `with` passes none.
+        if not self._locked:
+            self._locked = True
+            return True
         return self.acquire()
 
     def __exit__(self, *exc):
-        self.release()
+        if not self._locked:
+            raise RuntimeError("release unlocked lock")
+        self._locked = False
 
     def __repr__(self):
         return "<%s %s object at %#x>" % ("locked" if self._locked else "unlocked",

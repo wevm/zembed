@@ -1415,6 +1415,7 @@ fn bytearrayClear(vm: *Vm, a: Args) Err!Value {
 fn bytearraySetitem(vm: *Vm, a: Args) Err!Value {
     try natives.methodArity(vm, a, "__setitem__", 2, 2);
     const ba_v = a.at(0);
+    if (try seq.bytearraySetSlice(vm, ba_v, a.at(1), a.at(2))) return .none;
     const i = try seq.indexArg(vm, a.at(1)) orelse return vm.preludeTail("_ba_setitem", &.{ ba_v, a.at(1), a.at(2) });
     const b = try seq.byteValue(vm, a.at(2));
     const data = seq.bytesOf(vm, ba_v);
