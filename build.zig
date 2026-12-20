@@ -607,6 +607,17 @@ pub fn build(b: *std.Build) void {
         suite.*.root_module.linkSystemLibrary("sqlite3", .{});
         check.dependOn(&suite.*.step);
     }
+    // Every Intl parity case, which the Node suite samples, for Nightly.
+    const parity_all = b.addTest(.{
+        .name = "sdk-node-intl-parity",
+        .root_module = suites[1].root_module,
+        .filters = &.{"as Node does"},
+    });
+    parity_all.use_llvm = true;
+    const parity_run = b.addRunArtifact(parity_all);
+    parity_run.setEnvironmentVariable("ZEMBED_INTL_PARITY_ALL", "1");
+    parity_run.has_side_effects = true;
+    b.step("test:zig:intl-parity", "Run every Intl parity case on the Node image").dependOn(&parity_run.step);
     var coverage: tests.Coverage = .{ .suites = &suites };
 
     // Each case of tests/js on the engine against its recorded replies, ReleaseSafe whatever the

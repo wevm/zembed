@@ -324,17 +324,23 @@ test "create: formats numbers, plurals and locales as Node does" {
     // Each case's expected text is Node's, recorded as a SHA-256 by tests/intl/record.mjs from
     // djs's parity suites. tests/intl/departures.txt lists the cases Zembed formats otherwise.
     const departures = @embedFile("intl_departures");
+    // Each case compacts the Intl image's heap several times, so Verify runs every eighth case
+    // and `zig build test:zig:intl-parity` runs all of them with ZEMBED_INTL_PARITY_ALL set.
+    const all = try std.testing.environ.containsUnempty(gpa, "ZEMBED_INTL_PARITY_ALL");
     var lines = std.mem.splitScalar(u8, @embedFile("intl_parity"), '\n');
     _ = lines.next();
     var failed: u32 = 0;
     var cases: u32 = 0;
+    var ran: u32 = 0;
     while (lines.next()) |line| {
         if (line.len == 0) continue;
+        cases += 1;
+        if (!all and (cases - 1) % 8 != 0) continue;
+        ran += 1;
         const Case = struct { id: []const u8, sha256: []const u8, src: []const u8 };
         const parsed = try std.json.parseFromSlice(Case, gpa, line, .{});
         defer parsed.deinit();
         const case = parsed.value;
-        cases += 1;
         var run = try box.js.exec(case.src, .{});
         defer run.deinit();
         var digest: [32]u8 = undefined;
@@ -347,6 +353,7 @@ test "create: formats numbers, plurals and locales as Node does" {
         }
     }
     try expectEqual(333, cases);
+    try expectEqual(@as(u32, if (all) 333 else 42), ran);
     try expectEqual(0, failed);
 }
 
