@@ -4825,3 +4825,40 @@ test "py: select and poll wake when another thread makes a socket readable" {
         \\done.acquire()
     , 0, "True b'x'\nTrue b'y'\n", "");
 }
+
+test "py: except* splits a group among its clauses and raises the rest again" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A clause that raises again keeps the group's shape, and a new exception joins the rest.
+    try expectPython(box.py,
+        \\def f():
+        \\    try:
+        \\        raise ExceptionGroup("eg", [ValueError(1), TypeError(2), ValueError(3)])
+        \\    except* ValueError as e:
+        \\        print("match", repr(e))
+        \\        raise
+        \\    except* TypeError:
+        \\        pass
+        \\try:
+        \\    f()
+        \\except ExceptionGroup as e:
+        \\    print("out", repr(e))
+        \\def g():
+        \\    try:
+        \\        raise ExceptionGroup("eg", [ValueError(1), TypeError(2)])
+        \\    except* ValueError:
+        \\        raise KeyError(5)
+        \\try:
+        \\    g()
+        \\except ExceptionGroup as e:
+        \\    print("out2", repr(e), repr(e.exceptions[0].__context__))
+        \\try:
+        \\    raise ValueError(7)
+        \\except* ValueError as e:
+        \\    print("naked", repr(e))
+    , 0, "match ExceptionGroup('eg', [ValueError(1), ValueError(3)])\n" ++
+        "out ExceptionGroup('eg', [ValueError(1), ValueError(3)])\n" ++
+        "out2 ExceptionGroup('', [KeyError(5), ExceptionGroup('eg', [TypeError(2)])])" ++
+        " ExceptionGroup('eg', [ValueError(1)])\n" ++
+        "naked ExceptionGroup('', (ValueError(7),))\n", "");
+}

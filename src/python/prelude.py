@@ -4108,6 +4108,71 @@ class ExceptionGroup(BaseExceptionGroup, Exception):
     pass
 ExceptionGroup.__module__ = "builtins"
 _B.BaseExceptionGroup = BaseExceptionGroup
+
+
+def _eg_match(exc, match_type):
+    # The (match, rest) pair of an `except*` clause, as CPython's CHECK_EG_MATCH splits it. A
+    # caught exception outside a group matches inside a new group with no message.
+    types = match_type if isinstance(match_type, tuple) else (match_type,)
+    for t in types:
+        if not isinstance(t, type) or not issubclass(t, BaseException):
+            raise TypeError("catching classes that do not inherit from BaseException is not allowed")
+    for t in types:
+        if issubclass(t, BaseExceptionGroup):
+            raise TypeError("catching ExceptionGroup with except* is not allowed. "
+                            "Use except instead.")
+    if exc is None:
+        return None, None
+    if isinstance(exc, match_type):
+        if isinstance(exc, BaseExceptionGroup):
+            return exc, None
+        group = BaseExceptionGroup("", (exc,))
+        group.__traceback__ = exc.__traceback__
+        return group, None
+    if isinstance(exc, BaseExceptionGroup):
+        pair = exc.split(match_type)
+        if type(pair) is not tuple:
+            raise TypeError("%s.split must return a tuple, not %s" % (_tname(exc), _tname(pair)))
+        if len(pair) < 2:
+            raise TypeError("%s.split must return a 2-tuple, got tuple of size %d"
+                            % (_tname(exc), len(pair)))
+        return pair[0], pair[1]
+    return None, exc
+
+
+def _eg_reraise(orig, excs):
+    # The exception an `except*` block raises again, as CPython's `_PyExc_PrepReraiseStar`
+    # joins it: the handlers' new exceptions, then the part of `orig` whose leaves were raised
+    # again or matched no clause. A part keeps the traceback, cause, context and notes of
+    # `orig`, which tells it from a new exception.
+    if not isinstance(orig, BaseExceptionGroup):
+        return excs[0] if excs else None
+    raised = []
+    leaves = set()
+    notes = getattr(orig, "__notes__", None)
+    for e in excs:
+        if e is None:
+            continue
+        if (getattr(e, "__notes__", None) is not notes
+                or e.__traceback__ is not orig.__traceback__
+                or e.__cause__ is not orig.__cause__ or e.__context__ is not orig.__context__):
+            raised.append(e)
+            continue
+        todo = [e]
+        while todo:
+            x = todo.pop()
+            if isinstance(x, BaseExceptionGroup):
+                todo.extend(x.exceptions)
+            else:
+                leaves.add(id(x))
+    kept = orig.split(lambda x: id(x) in leaves)[0] if leaves else None
+    if not raised:
+        return kept
+    if kept is not None:
+        raised.append(kept)
+    return raised[0] if len(raised) == 1 else BaseExceptionGroup("", raised)
+
+
 _B.ExceptionGroup = ExceptionGroup
 
 

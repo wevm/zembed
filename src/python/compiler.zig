@@ -349,6 +349,8 @@ const Block = union(enum) {
     /// A value a `return` keeps on the stack while a `finally` body runs inline, which a
     /// `break` or `continue` in that body drops.
     pop_value,
+    /// An `except*` clause body, which no `break`, `continue` or `return` may leave.
+    star_handler: ?[]const u8,
 };
 
 /// The stack effect of `op`, taken or not when it jumps, for the frame analysis of
@@ -430,7 +432,7 @@ const Compiler = struct {
             .push_exc_info => 1,
             .pop_except => -1,
             .check_exc_match => 0,
-            .check_eg_match => 0,
+            .check_eg_match => -1,
             .exc_args => 3,
             .import_name => -1,
             .match_class => -2,
@@ -1328,6 +1330,10 @@ const Compiler = struct {
                     if (is_async) try c.withExitAsync() else try c.op0(.with_exit);
                 },
                 .setup => try c.op0(.pop_block),
+                .star_handler => return c.fail(
+                    "'break', 'continue' and 'return' cannot appear in an except* block",
+                    c.line,
+                ),
                 .pop_value => {
                     if (preserve) try c.emit(.swap, 2);
                     try c.op0(.pop_top);
@@ -1395,6 +1401,7 @@ const Compiler = struct {
     }
 
     fn tryExcept(c: *Compiler, try_body: []*Stmt, handlers: []ast.Handler, else_body: []*Stmt, star: bool) Error!void {
+        if (star) return c.tryExceptStar(try_body, handlers, else_body);
         const handler = try c.jumpFrom(.setup_finally);
         try c.blocks.append(c.gpa, .setup);
         try c.stmts(try_body);
@@ -1412,7 +1419,7 @@ const Compiler = struct {
             var next: ?u32 = null;
             if (h.type) |ty| {
                 try c.expr(ty);
-                try c.op0(if (star) .check_eg_match else .check_exc_match);
+                try c.op0(.check_exc_match);
                 next = try c.jumpFrom(.pop_jump_if_false);
             } else if (i + 1 != handlers.len) {
                 return c.fail("default 'except:' must be last", h.line);
@@ -1454,6 +1461,90 @@ const Compiler = struct {
         c.depth = base;
         for (ends.items) |at| c.patch(at);
         c.patch(end);
+    }
+
+    /// `try` with `except*` clauses, as CPython compiles it. The stack under the handlers holds
+    /// the saved exception, the caught one, a list of what the handlers raised and the rest no
+    /// clause matched yet. Each clause splits the rest, and its body runs with the match as
+    /// the handled exception. The block then raises again what joins the raised list and the
+    /// final rest, or nothing.
+    fn tryExceptStar(c: *Compiler, try_body: []*Stmt, handlers: []ast.Handler, else_body: []*Stmt) Error!void {
+        assert(handlers.len > 0);
+        const handler = try c.jumpFrom(.setup_finally);
+        try c.blocks.append(c.gpa, .setup);
+        try c.stmts(try_body);
+        _ = c.blocks.pop();
+        try c.op0(.pop_block);
+        try c.stmts(else_body);
+        const base = c.depth;
+        const end = try c.jumpFrom(.jump);
+        c.patch(handler);
+        c.depth = base + 1;
+        try c.op0(.push_exc_info);
+        try c.emit(.copy, 1);
+        try c.emit(.build_list, 0);
+        try c.emit(.swap, 2);
+        for (handlers) |h| try c.starHandler(h, base + 4);
+        assert(c.depth == base + 4);
+        // The rest joins the raised list, and the join replaces the caught exception.
+        try c.emit(.list_append, 1);
+        try c.emit(.check_eg_match, 1);
+        try c.emit(.copy, 1);
+        const raise_it = try c.jumpFrom(.pop_jump_if_not_none);
+        try c.op0(.pop_top);
+        try c.op0(.pop_except);
+        const out = try c.jumpFrom(.jump);
+        c.patch(raise_it);
+        c.depth = base + 2;
+        try c.emit(.swap, 2);
+        try c.op0(.pop_except);
+        try c.op0(.reraise);
+        c.depth = base;
+        c.patch(out);
+        c.patch(end);
+    }
+
+    /// One `except*` clause over the rest at depth `level`. A body that raises appends its
+    /// exception to the raised list three places below the exception, and the next clause
+    /// goes on with the rest.
+    fn starHandler(c: *Compiler, h: ast.Handler, level: i32) Error!void {
+        assert(c.depth == level);
+        c.line = h.line;
+        const ty = h.type orelse return c.fail("expected one or more exception types", h.line);
+        try c.expr(ty);
+        try c.emit(.check_eg_match, 0);
+        try c.emit(.unpack_sequence, 2);
+        try c.emit(.copy, 1);
+        const no_match = try c.jumpFrom(.pop_jump_if_none);
+        try c.op0(.push_exc_info);
+        if (h.name) |n| try c.nameOp(n, .store) else try c.op0(.pop_top);
+        const cleanup = try c.jumpFrom(.setup_finally);
+        try c.blocks.append(c.gpa, .{ .star_handler = h.name });
+        try c.stmts(h.body);
+        _ = c.blocks.pop();
+        try c.op0(.pop_block);
+        if (h.name) |n| try c.clearName(n);
+        try c.op0(.pop_except);
+        const done = try c.jumpFrom(.jump);
+        c.patch(cleanup);
+        c.depth = level + 2;
+        if (h.name) |n| try c.clearName(n);
+        try c.emit(.list_append, 3);
+        try c.op0(.pop_except);
+        const raised = try c.jumpFrom(.jump);
+        c.patch(no_match);
+        c.depth = level + 1;
+        try c.op0(.pop_top);
+        c.patch(done);
+        c.patch(raised);
+        assert(c.depth == level);
+    }
+
+    /// Unbind a handler's `as` name, as the end of its block does.
+    fn clearName(c: *Compiler, name: []const u8) Error!void {
+        try c.loadConst(.none);
+        try c.nameOp(name, .store);
+        try c.nameOp(name, .delete);
     }
 
     fn withStmt(c: *Compiler, items: []ast.WithItem, with_body: []*Stmt, is_async: bool, index: usize) Error!void {

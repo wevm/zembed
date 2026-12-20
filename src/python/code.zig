@@ -115,7 +115,9 @@ pub const Op = enum(u8) {
     push_exc_info,
     pop_except,
     check_exc_match,
-    /// `except*` splits the group on top into its match and the rest.
+    /// `except*`: with `arg` 0, split the rest under the clause's type into a (match, rest)
+    /// pair, and with `arg` 1, join the caught exception and the list on top into the one to
+    /// raise again, or None.
     check_eg_match,
     /// Push the exception's type, value and traceback from `arg` places down.
     exc_args,
@@ -159,7 +161,7 @@ pub const Op = enum(u8) {
 
     fn argOf(op: Op) bool {
         return switch (op) {
-            .nop, .pop_top, .binary_subscr, .store_subscr, .delete_subscr, .list_to_tuple, .get_iter, .load_build_class, .return_value, .yield_value, .async_gen_wrap, .get_yield_from_iter, .get_awaitable, .get_aiter, .get_anext, .reraise, .push_exc_info, .pop_except, .check_exc_match, .check_eg_match, .before_with, .before_async_with, .pop_block, .import_star, .load_assertion_error, .get_len, .match_mapping, .match_sequence, .match_keys, .generator_check, .setup_class, .with_exit, .print_expr, .dict_merge => false,
+            .nop, .pop_top, .binary_subscr, .store_subscr, .delete_subscr, .list_to_tuple, .get_iter, .load_build_class, .return_value, .yield_value, .async_gen_wrap, .get_yield_from_iter, .get_awaitable, .get_aiter, .get_anext, .reraise, .push_exc_info, .pop_except, .check_exc_match, .before_with, .before_async_with, .pop_block, .import_star, .load_assertion_error, .get_len, .match_mapping, .match_sequence, .match_keys, .generator_check, .setup_class, .with_exit, .print_expr, .dict_merge => false,
             else => true,
         };
     }

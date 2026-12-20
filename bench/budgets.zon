@@ -119,6 +119,8 @@
     // a full pipe took it from 4,768,875 to 4,803,647 bytes, with the same inlining of
     // `Writer.Allocating.initCapacity` as in the shell module above. `seq`, `yes` and `cat`
     // that park mid-stream took it to 4,805,832 bytes, and `wc`, `head` and `grep` that
-    // stream a pipe to 4,810,095.
-    .core_py_wasm_bytes = 4_811_000,
+    // stream a pipe to 4,810,095. The library modules _asyncio, _interpreters and
+    // _interpqueues, a select that waits on the thread scheduler, and `except*` (its compiler
+    // path and the prelude's `_eg_match` and `_eg_reraise`) took it to 4,814,014.
+    .core_py_wasm_bytes = 4_815_000,
 }

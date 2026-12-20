@@ -2612,7 +2612,10 @@ pub const Vm = struct {
                 vm.commit(1, &.{}, next);
             },
             .check_exc_match => try vm.dispatch(1, object.excMatchKeep(vm, vm.peek(2), vm.peek(1)), next, pc),
-            .check_eg_match => try vm.dispatch(1, object.excMatchKeep(vm, vm.peek(2), vm.peek(1)), next, pc),
+            .check_eg_match => {
+                const helper: []const u8 = if (arg == 0) "_eg_match" else "_eg_reraise";
+                try vm.dispatch(2, vm.preludeCall(helper, &.{ vm.peek(2), vm.peek(1) }), next, pc);
+            },
             .exc_args => {
                 const e = vm.peek(arg);
                 const t: Value = .ref(object.classOf(vm, e));
