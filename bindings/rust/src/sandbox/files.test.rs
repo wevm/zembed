@@ -1351,7 +1351,7 @@ fn guest_file_actions_match_the_rust_api() -> Result<(), Box<dyn std::error::Err
         null,
         null,
         null,
-        failed,
+        "E:Limit",
         failed,
         failed,
         ["xx", 2, 1, false, 3, 5],

@@ -1372,9 +1372,9 @@ fn guest_tool_failures_name_node_codes_and_denials() -> Result<(), Box<dyn std::
           await m(() => tools.market.fail(1)), await m(() => tools.fs.readFile('m'))]))";
     let run = wait(owner.js.exec(probe))?;
     let failed = "Tool failed";
-    let expected = json!(["ENOENT", failed, failed, "NotFound: kept verbatim", "ok"]);
+    let expected = json!(["ENOENT", "Limit", failed, "NotFound: kept verbatim", "ok"]);
     assert_eq!(run.output, [Output::Text(expected.to_string())]);
-    // The host keeps each kind that the guest reads as one message.
+    // The host keeps each kind, and the guest reads a bound as `Limit` and the rest as one message.
     assert_eq!(
         owner.fs.truncate(b"m", 16_777_217).block(),
         Err(sandbox::HostError::Limit)
