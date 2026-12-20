@@ -2045,6 +2045,28 @@ test "py: posix makes links and sets modes on the volume" {
     , 0, "a.txt 0o12 4\n0o600\n2\n0o700\n22\n", "");
 }
 
+test "py: _lzma reads and writes xz streams and binascii codes base85" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The xz stream is CPython 3.15's `lzma.compress(b'hello')`, and a changed byte fails its
+    // check. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\import _lzma, binascii
+        \\real = binascii.a2b_base64(b'/Td6WFoAAATm1rRGAgAhARYAAAB0L+WjAQAEaGVsbG8AAAAAsTe52+XaHpsAAR0FuC2Arx+2830BAAAAAARZWg==')
+        \\d = _lzma.LZMADecompressor()
+        \\print(d.decompress(real[:20]), d.needs_input, d.decompress(real[20:]), d.eof, d.check)
+        \\c = _lzma.LZMACompressor(check=_lzma.CHECK_SHA256)
+        \\packed = c.compress(b'tzdata ' * 3) + c.flush()
+        \\print(packed[:6], _lzma.LZMADecompressor().decompress(packed))
+        \\try:
+        \\    _lzma.LZMADecompressor().decompress(real.replace(b'hello', b'jello'))
+        \\except _lzma.LZMAError as e:
+        \\    print(e)
+        \\print(binascii.b2a_base85(b'zone'), binascii.a2b_base85(b'b7FKZ'))
+    , 0, "b'' True b'hello' True 4\n" ++ "b'\\xfd7zXZ\\x00' b'tzdata tzdata tzdata '\n" ++
+        "Corrupt input data\nb'dT(xJ' b'sbt.'\n", "");
+}
+
 test "py: a read of stdin that collects keeps its input" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

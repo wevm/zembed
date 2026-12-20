@@ -134,6 +134,6 @@
     // 4,816,162. A binary `sys.stdin.buffer`, bounded non-blocking pipes and a `waitid` that
     // lets other threads write a child's stdin first took it from 4,810,095 to 4,819,633.
     // Together they measure 4,836,363. Python's natives for links, modes and owners on the
-    // host's files took it to 4,840,000.
-    .core_py_wasm_bytes = 4_840_000,
+    // host's files and the xz, LZMA and LZMA2 decoders of `_lzma` took it to 4,861,000.
+    .core_py_wasm_bytes = 4_861_000,
 }
