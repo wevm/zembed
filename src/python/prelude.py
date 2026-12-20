@@ -1416,6 +1416,27 @@ def _importlib():
         import _imp
         boot._install(sys, _imp)
         external._install(boot)
+        # Zip files on `sys.path` import through `zipimport`, which CPython installs first.
+        # It imports the bootstrap under its frozen names, which only it sees here.
+        mods = sys.modules
+        added = [n for n in ("_frozen_importlib", "_frozen_importlib_external") if n not in mods]
+        mods.setdefault("_frozen_importlib", boot)
+        mods.setdefault("_frozen_importlib_external", external)
+        try:
+            import zipimport
+        except ImportError:
+            pass
+        else:
+            sys.path_hooks.insert(0, zipimport.zipimporter)
+        finally:
+            for n in added:
+                del mods[n]
+        # CPython looks up its UTF-8 codec at startup, so reading a source never imports.
+        try:
+            import _codecs
+            _codecs.lookup("utf-8")
+        except (ImportError, LookupError):
+            pass
     return boot
 
 

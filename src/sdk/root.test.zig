@@ -1974,6 +1974,24 @@ test "py: putenv leaves the startup environ, chmod sets the mode and stdout keep
     , 0, "False\n0o100555 True\n", "");
 }
 
+test "py: a descriptor reads its range and writes inside a file" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // A read takes only the bytes from the descriptor's position, and a write before the end
+    // replaces bytes in place. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\import posix
+        \\fd = posix.open('/work/f.bin', posix.O_RDWR | posix.O_CREAT | posix.O_TRUNC)
+        \\posix.write(fd, b'hello world')
+        \\posix.lseek(fd, 6, 0)
+        \\posix.write(fd, b'WORLD')
+        \\posix.lseek(fd, 2, 0)
+        \\print(posix.read(fd, 3), posix.read(fd, 100), posix.lseek(fd, 0, 2))
+        \\posix.close(fd)
+        \\print(open('/work/f.bin', 'rb').read())
+    , 0, "b'llo' b' WORLD' 11\nb'hello WORLD'\n", "");
+}
+
 test "py: a read of stdin that collects keeps its input" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

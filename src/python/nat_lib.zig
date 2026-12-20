@@ -41,6 +41,7 @@ pub const entries = [_]Entry{
     native("file_rename", fileRename),
     native("file_utime", fileUtime),
     native("file_chmod", fileChmod),
+    native("file_write_at", fileWriteAt),
     native("getcwd", getcwd),
     native("weak_new", weakNew),
     native("gc_finalizable", gcFinalizable),
@@ -133,15 +134,28 @@ fn pathArg(vm: *Vm, v: Value) Err![]const u8 {
     return p;
 }
 
-/// `file_read(path)`: the file's bytes, or an errno.
+/// `file_read(path, start=0, n=-1)`: at most `n` bytes of the file from byte `start`, all of
+/// them for a negative `n`, or an errno. A descriptor reads its range without the rest.
 fn fileRead(vm: *Vm, a: Args) Err!Value {
-    try natives.arity(vm, a, "file_read", 1, 1);
+    try natives.arity(vm, a, "file_read", 1, 3);
     const path = try pathArg(vm, a.at(0));
+    const start = if (a.count() > 1) num.toI64(vm, a.at(1)) orelse -1 else 0;
+    const n = if (a.count() > 2) num.toI64(vm, a.at(2)) orelse -1 else -1;
+    if (start < 0) return vm.raiseMsg(.ValueError, "a read starts at a non-negative offset");
     const files = filesOf(vm) orelse return Value.small(13).?;
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(vm.gpa);
+    const from: u64 = @intCast(start);
+    if (n >= 0 and files.read_range != null) {
+        files.read_range.?(files.context, path, from, @intCast(n), &out, vm.gpa) catch |err|
+            return errno(err);
+        return seq.newBytes(vm, out.items);
+    }
     files.read(files.context, path, &out, vm.gpa) catch |err| return errno(err);
-    return seq.newBytes(vm, out.items);
+    const begin: usize = @intCast(@min(from, out.items.len));
+    const end: usize = if (n < 0) out.items.len else @intCast(@min(out.items.len, from +| @as(u64, @intCast(n))));
+    assert(begin <= out.items.len);
+    return seq.newBytes(vm, out.items[begin..@max(begin, end)]);
 }
 
 /// `file_write(path, data, append)`: None, or an errno.
@@ -217,6 +231,19 @@ fn fileUtime(vm: *Vm, a: Args) Err!Value {
     const atime = num.toI64(vm, a.at(1)) orelse return vm.typeError("an integer is required", .{});
     const mtime = num.toI64(vm, a.at(2)) orelse return vm.typeError("an integer is required", .{});
     set(files.context, path, atime, mtime) catch |err| return errno(err);
+    return .none;
+}
+
+/// `file_write_at(path, start, data)`: None, an errno, or False when the host writes only
+/// whole files, which leaves the caller to rewrite the file.
+fn fileWriteAt(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "file_write_at", 3, 3);
+    const path = try pathArg(vm, a.at(0));
+    const start = num.toI64(vm, a.at(1)) orelse -1;
+    if (start < 0) return vm.raiseMsg(.ValueError, "a write starts at a non-negative offset");
+    const files = filesOf(vm) orelse return Value.small(13).?;
+    const set = files.write_at orelse return .false;
+    set(files.context, path, @intCast(start), seq.bytesOf(vm, a.at(2))) catch |err| return errno(err);
     return .none;
 }
 

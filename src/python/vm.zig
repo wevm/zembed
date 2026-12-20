@@ -479,6 +479,12 @@ pub const Files = struct {
     /// Set a path's access and modification times in nanoseconds. A host without it keeps
     /// the times its writes set.
     utime: ?*const fn (context: *anyopaque, path: []const u8, atime_ns: i64, mtime_ns: i64) FileError!void = null,
+    /// Append at most `len` bytes of a file from byte `start` to `out`. A host without it
+    /// serves a descriptor's reads from whole-file reads.
+    read_range: ?*const fn (context: *anyopaque, path: []const u8, start: u64, len: u64, out: *std.ArrayList(u8), gpa: std.mem.Allocator) FileError!void = null,
+    /// Write `data` over a file from byte `start`, past its end too. A host without it
+    /// serves such a descriptor write by rewriting the whole file.
+    write_at: ?*const fn (context: *anyopaque, path: []const u8, start: u64, data: []const u8) FileError!void = null,
     /// Set a path's permission bits. A host without it keeps the mode its writes set.
     chmod: ?*const fn (context: *anyopaque, path: []const u8, mode: u32) FileError!void = null,
 };

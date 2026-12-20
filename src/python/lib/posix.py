@@ -432,6 +432,9 @@ def open(p, flags, mode=0o777, *, dir_fd=None):
     full = _full(p)
     if full == "/dev/null":
         return _new_fd(["<null>", 0, flags, False])
+    if full == "/dev/tty":
+        # A run has no controlling terminal, as a process that a daemon starts.
+        raise OSError(6, "No such device or address", p)
     if full == _EXECUTABLE:
         if flags & O_ACCMODE != O_RDONLY:
             raise PermissionError(13, "Permission denied", p)
@@ -493,8 +496,10 @@ def read(fd, n):
         return _pipe_read(_pipes[fd], n)
     if f[2] & O_ACCMODE == O_WRONLY:
         raise OSError(9, "Bad file descriptor")
-    data = _data(f)
-    out = data[f[1]:f[1] + n] if n >= 0 else data[f[1]:]
+    if f[3]:
+        raise IsADirectoryError(21, "Is a directory")
+    # The host reads only the range, so many small reads of a large file stay linear.
+    out = _fs(_native.file_read(f[0], f[1], n if n >= 0 else -1), f[0])
     f[1] += len(out)
     return out
 
@@ -519,11 +524,15 @@ def write(fd, b):
         return _pipe_write(_pipes[fd], b)
     if f[2] & O_ACCMODE == O_RDONLY:
         raise OSError(9, "Bad file descriptor")
-    data = _data(f)
-    if f[2] & O_APPEND or f[1] == len(data):
+    # A write at the end appends after a stat, without reading the file.
+    size = _fs(_native.file_stat(f[0]), f[0])[1]
+    if f[2] & O_APPEND or f[1] == size:
         _fs(_native.file_write(f[0], b, True), f[0])
-        f[1] = len(data) + len(b)
+        f[1] = size + len(b)
+    elif _fs(_native.file_write_at(f[0], f[1], b), f[0]) is None:
+        f[1] += len(b)
     else:
+        data = _data(f)
         if f[1] > len(data):
             data = data + b"\0" * (f[1] - len(data))
         new = data[:f[1]] + b + data[f[1] + len(b):]
@@ -543,7 +552,7 @@ def lseek(fd, pos, how):
     elif how == SEEK_CUR:
         new = f[1] + pos
     elif how == SEEK_END:
-        new = len(_data(f)) + pos
+        new = _fs(_native.file_stat(f[0]), f[0])[1] + pos
     else:
         raise OSError(22, "Invalid argument")
     if new < 0:

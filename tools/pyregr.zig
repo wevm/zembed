@@ -118,7 +118,7 @@ const Disk = struct {
     rng: std.Random.DefaultPrng,
 
     fn files(d: *Disk) python.Files {
-        return .{ .context = d, .read = read, .write = write, .stat = stat, .list = list, .remove = remove, .mkdir = mkdir, .rename = rename, .utime = utime, .chmod = chmod };
+        return .{ .context = d, .read = read, .write = write, .stat = stat, .list = list, .remove = remove, .mkdir = mkdir, .rename = rename, .utime = utime, .chmod = chmod, .read_range = readRange, .write_at = writeAt };
     }
 
     fn self(context: *anyopaque) *Disk {
@@ -149,6 +149,32 @@ const Disk = struct {
         const data = std.Io.Dir.cwd().readFileAlloc(d.io, path, gpa, .limited(1 << 28)) catch |e| return mapErr(e);
         defer gpa.free(data);
         out.appendSlice(gpa, data) catch return error.OutOfMemory;
+    }
+
+    fn readRange(context: *anyopaque, path: Bytes, start: u64, len: u64, out: *std.ArrayList(u8), gpa: Allocator) python.FileError!void {
+        const d = self(context);
+        const file = std.Io.Dir.cwd().openFile(d.io, path, .{}) catch |e| return mapErr(e);
+        defer file.close(d.io);
+        const size = file.length(d.io) catch |e| return mapErr(e);
+        const count: usize = @intCast(@min(len, size -| start));
+        const at = out.items.len;
+        out.resize(gpa, at + count) catch return error.OutOfMemory;
+        const got = file.readPositionalAll(d.io, out.items[at..], start) catch |e| return mapErr(e);
+        assert(got <= count);
+        out.items.len = at + got;
+    }
+
+    fn writeAt(context: *anyopaque, path: Bytes, start: u64, data: Bytes) python.FileError!void {
+        const d = self(context);
+        try d.writable(path);
+        const file = std.Io.Dir.cwd().openFile(d.io, path, .{ .mode = .read_write }) catch |e| return mapErr(e);
+        defer file.close(d.io);
+        file.writePositionalAll(d.io, data, start) catch |e| return mapErr(e);
+        const now = clock(context, .realtime);
+        file.setTimestamps(d.io, .{
+            .access_timestamp = .{ .new = .{ .nanoseconds = now } },
+            .modify_timestamp = .{ .new = .{ .nanoseconds = now } },
+        }) catch |e| return mapErr(e);
     }
 
     fn write(context: *anyopaque, path: Bytes, data: Bytes, append: bool) python.FileError!void {
