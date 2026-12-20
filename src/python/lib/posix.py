@@ -111,12 +111,18 @@ class terminal_size(tuple):
     lines = property(lambda self: self[1])
 
 
-def _stat(t):
+def _ino(full):
+    # The volume has no inode numbers, so a file's is a hash of its full path: two files
+    # differ, and `samefile` holds only for one path.
+    return hash(full) & 0x7FFF_FFFF_FFFF_FFFF or 1
+
+
+def _stat(t, full):
     mode = (0o040755 if t[0] else 0o100644) | (t[3] & 0o7777 if len(t) > 3 else 0)
     size = t[1] if not t[0] else 0
     ns = t[2] if len(t) > 2 else 0
     s = ns // 1_000_000_000
-    return stat_result((mode, 0, 0, 1, 0, 0, size, s, s, s, ns / 1e9, ns / 1e9, ns / 1e9, ns, ns, ns))
+    return stat_result((mode, _ino(full), 0, 1, 0, 0, size, s, s, s, ns / 1e9, ns / 1e9, ns / 1e9, ns, ns, ns))
 
 
 def fspath(p):
@@ -171,7 +177,8 @@ def stat(p, *, dir_fd=None, follow_symlinks=True):
         return fstat(p)
     if _full(p) == _EXECUTABLE:
         return stat_result((0o100755, 0, 0, 1, 0, 0, 0, 0, 0, 0))
-    return _stat(_fs(_native.file_stat(_full(p)), p))
+    full = _full(p)
+    return _stat(_fs(_native.file_stat(full), p), full)
 
 
 def lstat(p, *, dir_fd=None):
@@ -215,7 +222,7 @@ class DirEntry:
         return self._stat
 
     def inode(self):
-        return 0
+        return self.stat().st_ino
 
     def is_dir(self, *, follow_symlinks=True):
         try:
@@ -306,7 +313,16 @@ def chmod(p, mode, *, dir_fd=None, follow_symlinks=True):
 
 
 def utime(p, times=None, *, ns=None, dir_fd=None, follow_symlinks=True):
+    if times is not None and ns is not None:
+        raise ValueError("utime: you may specify either 'times' or 'ns' but not both")
+    if ns is not None:
+        atime, mtime = ns
+    elif times is not None:
+        atime, mtime = (int(t * 1_000_000_000) for t in times)
+    else:
+        atime = mtime = __import__("time").time_ns()
     stat(p)
+    _fs(_native.file_utime(_full(p), atime, mtime), p)
 
 
 def readlink(p, *, dir_fd=None):
@@ -551,7 +567,7 @@ def fstat(fd):
     if fd in _pipes:
         _fd(fd)
         return stat_result((0o010600, 0, 0, 1, 0, 0, len(_pipes[fd][0].data), 0, 0, 0))
-    return _stat(_fs(_native.file_stat(_fd(fd)[0]), _fd(fd)[0]))
+    return _stat(_fs(_native.file_stat(_fd(fd)[0]), _fd(fd)[0]), _fd(fd)[0])
 
 
 def isatty(fd):

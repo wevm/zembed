@@ -583,7 +583,11 @@ fn print(vm: *Vm, a: Args) Err!Value {
     }
     if (sep != .none and !text.isStr(vm, sep)) return vm.typeError("sep must be None or a string, not {s}", .{object.typeName(vm, sep)});
     if (end != .none and !text.isStr(vm, end)) return vm.typeError("end must be None or a string, not {s}", .{object.typeName(vm, end)});
-    const fd: u8 = if (file == .none) 1 else blk: {
+    // Without `file`, print writes to `sys.stdout`, which a program may replace.
+    const fd: u8 = if (file == .none) blk: {
+        const so = try coll.dictGet(vm, vm.roots.sys, try text.intern(vm, "stdout")) orelse break :blk 0;
+        break :blk try stdFd(vm, so, 1);
+    } else blk: {
         if (try coll.dictGet(vm, vm.roots.sys, try text.intern(vm, "stdout"))) |so| if (so == file) break :blk try stdFd(vm, so, 1);
         if (try coll.dictGet(vm, vm.roots.sys, try text.intern(vm, "stderr"))) |se| if (se == file) break :blk try stdFd(vm, se, 2);
         break :blk 0;
@@ -1005,15 +1009,30 @@ fn tool(vm: *Vm, a: Args) Err!Value {
 }
 
 fn readStdin(vm: *Vm, a: Args) Err!Value {
-    // The rest of stdin, or one line when the argument is true.
+    // The rest of stdin, or one line when the first argument is true, cut to the count of code
+    // points the second names when it is not negative, as a text stream counts.
     const line = a.count() > 0 and a.at(0) == .true;
+    const size: i64 = if (a.count() > 1 and a.at(1).isSmall()) a.at(1).asSmall() else -1;
     const rest = vm.stdin[vm.stdin_pos..];
     var n = rest.len;
     if (line) {
         if (std.mem.indexOfScalar(u8, rest, '\n')) |i| n = i + 1;
     }
+    if (size >= 0) {
+        var end: usize = 0;
+        var points: i64 = 0;
+        while (end < n and points < size) : (points += 1) {
+            end += 1;
+            while (end < n and rest[end] & 0xC0 == 0x80) end += 1;
+        }
+        assert(end <= n);
+        n = end;
+    }
+    // A collection reruns the call, so the position moves only once the string exists.
+    const result = try text.newStr(vm, rest[0..n]);
     vm.stdin_pos += @intCast(n);
-    return text.newStr(vm, rest[0..n]);
+    assert(vm.stdin_pos <= vm.stdin.len);
+    return result;
 }
 
 fn newClassNative(vm: *Vm, a: Args) Err!Value {

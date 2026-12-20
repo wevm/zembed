@@ -325,6 +325,7 @@ fn sweep(vm: *Vm, m: *Marker) Plan {
     const h = &vm.heap;
     const start = m.floor;
     var finder: Finder = .{};
+    vm.final_deferred = false;
     var resurrected = false;
     var to: u32 = start;
     var run: u32 = 0;
@@ -336,10 +337,14 @@ fn sweep(vm: *Vm, m: *Marker) Plan {
         const hd = h.header(off);
         const size = hd.size;
         assert(size >= @sizeOf(heap_mod.Header));
-        if (hd.mark == 0 and vm.final_len < vm.final_queue.len and finder.needs(vm, off)) {
-            hd.flags |= heap_mod.finalized;
-            vm.final_queue[vm.final_len] = off;
-            vm.final_len += 1;
+        if (hd.mark == 0 and finder.needs(vm, off)) {
+            // A full queue keeps the object alive unqueued, as CPython never frees an object
+            // before its finalizer runs.
+            if (vm.final_len < vm.final_queue.len) {
+                hd.flags |= heap_mod.finalized;
+                vm.final_queue[vm.final_len] = off;
+                vm.final_len += 1;
+            } else vm.final_deferred = true;
             m.mark(off);
             markAll(h, m);
             resurrected = true;

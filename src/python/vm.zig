@@ -476,6 +476,9 @@ pub const Files = struct {
     remove: *const fn (context: *anyopaque, path: []const u8, directory: bool) FileError!void,
     mkdir: *const fn (context: *anyopaque, path: []const u8) FileError!void,
     rename: *const fn (context: *anyopaque, from: []const u8, to: []const u8) FileError!void,
+    /// Set a path's access and modification times in nanoseconds. A host without it keeps
+    /// the times its writes set.
+    utime: ?*const fn (context: *anyopaque, path: []const u8, atime_ns: i64, mtime_ns: i64) FileError!void = null,
 };
 
 pub const Stat = struct { directory: bool, size: u64, mtime_ns: i64 = 0, mode: u32 = 0o644 };
@@ -726,6 +729,9 @@ pub const Vm = struct {
     /// between instructions, and each object is finalized once.
     final_queue: [256]u32 = undefined,
     final_len: u32 = 0,
+    /// The last collection found more of them than the queue holds and kept the rest alive
+    /// unqueued, so a later collection finalizes them and `gc.collect` runs another.
+    final_deferred: bool = false,
     /// The prelude's `_finalize` runs, so finalizers a collection queues meanwhile wait for
     /// its loop instead of nesting inside the finalizer that runs.
     finalizing: bool = false,
@@ -2702,6 +2708,11 @@ pub const Vm = struct {
             if (vm.tail_frame != 0) {
                 const f = vm.tail_frame;
                 vm.tail_frame = 0;
+                // An earlier round's callee may have prepared this frame, so its arguments
+                // leave the roots here too.
+                vm.roots.tail_callee = .none;
+                vm.roots.tail_args = .none;
+                vm.roots.tail_kwargs = .none;
                 return .{ .frame = f };
             }
             const callee = vm.roots.tail_callee;

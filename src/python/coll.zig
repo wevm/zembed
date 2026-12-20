@@ -548,14 +548,23 @@ pub fn dictUpdateValue(vm: *Vm, dict: Value, other: Value) Err!Outcome {
 /// Merge keywords for a call, refusing a name given twice.
 pub fn dictMergeValue(vm: *Vm, dict: Value, other: Value) Err!Outcome {
     if (other.isRef() and vm.heap.kind(other.asRef()) == .dict) {
-        var it = DictIter.init(vm, other.asRef());
-        while (it.next(vm)) |entry| {
+        // A collection runs the instruction again from its start, so every key is checked and
+        // the room reserved before the first insert. A partial merge would make the retry see
+        // its own keys as given twice.
+        const d = dict.asRef();
+        var check = DictIter.init(vm, other.asRef());
+        while (check.next(vm)) |entry| {
             if (!text.isStr(vm, entry.key)) return vm.raiseMsg(.TypeError, "keywords must be strings");
-            if (try dictGet(vm, dict.asRef(), entry.key) != null) {
+            if (try dictGet(vm, d, entry.key) != null) {
                 return vm.typeError("got multiple values for keyword argument '{s}'", .{text.slice(vm, entry.key)});
             }
-            try dictSetHashed(vm, dict.asRef(), entry.key, entry.value, entry.hash);
         }
+        const added = dictLen(vm, other.asRef());
+        if (dictCount(vm, d) + added > entries(vm, d).len / 3) try dictResize(vm, d, dictLen(vm, d) + added);
+        const before = dictLen(vm, d);
+        var it = DictIter.init(vm, other.asRef());
+        while (it.next(vm)) |entry| try dictSetHashed(vm, d, entry.key, entry.value, entry.hash);
+        assert(dictLen(vm, d) == before + added);
         return .none;
     }
     return vm.preludeCall("_dict_merge", &.{ dict, other });

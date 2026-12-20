@@ -4146,10 +4146,10 @@ class _TextIO:
         return self._fd != 0
 
     def read(self, n=-1):
-        return _native.read_stdin(False)
+        return _native.read_stdin(False, -1 if n is None else n.__index__())
 
     def readline(self, n=-1):
-        return _native.read_stdin(True)
+        return _native.read_stdin(True, -1 if n is None else n.__index__())
 
     def readlines(self):
         out = []

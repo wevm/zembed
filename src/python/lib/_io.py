@@ -2655,7 +2655,10 @@ class TextIOWrapper(TextIOBase):
         buffer = self._buffer
         if (type(self) is not TextIOWrapper or type(buffer) is not BufferedReader
                 or type(buffer.raw) is not FileIO or buffer.raw._writable
+                or not buffer.seekable()
                 or codecs.lookup(self._encoding).name != "utf-8"):
+            # A pipe neither tells its position nor ends until its writer closes, so its lines
+            # come through the Python methods as they arrive.
             self._fast_no = True
             return False
         decoder = self._decoder or self._get_decoder()

@@ -39,6 +39,7 @@ pub const entries = [_]Entry{
     native("file_remove", fileRemove),
     native("file_mkdir", fileMkdir),
     native("file_rename", fileRename),
+    native("file_utime", fileUtime),
     native("getcwd", getcwd),
     native("weak_new", weakNew),
     native("gc_finalizable", gcFinalizable),
@@ -205,6 +206,19 @@ fn fileMkdir(vm: *Vm, a: Args) Err!Value {
     return .none;
 }
 
+/// `file_utime(path, atime_ns, mtime_ns)`: None, or an errno. A host that cannot set times
+/// keeps them, as `Files.utime` allows.
+fn fileUtime(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "file_utime", 3, 3);
+    const path = try pathArg(vm, a.at(0));
+    const files = filesOf(vm) orelse return Value.small(13).?;
+    const set = files.utime orelse return .none;
+    const atime = num.toI64(vm, a.at(1)) orelse return vm.typeError("an integer is required", .{});
+    const mtime = num.toI64(vm, a.at(2)) orelse return vm.typeError("an integer is required", .{});
+    set(files.context, path, atime, mtime) catch |err| return errno(err);
+    return .none;
+}
+
 /// `file_rename(from, to)`: None, or an errno.
 fn fileRename(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "file_rename", 2, 2);
@@ -223,9 +237,12 @@ fn getcwd(vm: *Vm, a: Args) Err!Value {
 }
 
 /// `gc_collect()`: the first call asks the run loop for a collection, which reruns the call.
+/// The loop runs the queued finalizers before the rerun, so while a collection kept objects
+/// that the full queue could not take, and their finalizers can run, another one starts.
 fn gcCollect(vm: *Vm, a: Args) Err!Value {
     _ = a;
     if (vm.gc_requested) {
+        if (vm.final_deferred and vm.final_len == 0 and !vm.finalizing) return error.NeedGc;
         vm.gc_requested = false;
         return .none;
     }

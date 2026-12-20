@@ -226,6 +226,10 @@ pub fn fieldEnd(body: []const u8, start: u32) ?FieldEnd {
                 },
                 else => {},
             }
+        } else if (spec_depth > 0 and (c == '"' or c == '\'')) {
+            // A string in a nested field's expression may hold a brace, as `{3:{"}"}>10}` does.
+            i = skipString(body, i) orelse return null;
+            continue;
         } else if (c == '{' and spec_depth == 0 and i + 1 < body.len and body[i + 1] == '{') {
             // A doubled brace in a spec is a literal brace, and a single `}` still ends the
             // field, as CPython's tokenizer reads a format spec.

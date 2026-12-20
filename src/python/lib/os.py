@@ -26,23 +26,24 @@ SEEK_END = 2
 
 
 class stat_result:
-    def __init__(self, t):
+    def __init__(self, t, full=""):
         self.st_mode = (0o040000 if t[0] else 0o100000) | t[3]
         self.st_size = t[1] if not t[0] else 0
         self.st_mtime_ns = t[2]
         self.st_mtime = t[2] / 1e9
         self.st_atime = self.st_mtime
         self.st_ctime = self.st_mtime
-        self.st_ino = 0
+        # The volume has no inode numbers, so a file's is a hash of its full path.
+        self.st_ino = hash(full) & 0x7FFF_FFFF_FFFF_FFFF or 1
         self.st_dev = 0
         self.st_nlink = 1
         self.st_uid = 0
         self.st_gid = 0
 
     def __repr__(self):
-        return ("os.stat_result(st_mode=%d, st_ino=0, st_dev=0, st_nlink=1, st_uid=0, st_gid=0, "
+        return ("os.stat_result(st_mode=%d, st_ino=%d, st_dev=0, st_nlink=1, st_uid=0, st_gid=0, "
                 "st_size=%d, st_atime=%d, st_mtime=%d, st_ctime=%d)"
-                % (self.st_mode, self.st_size, int(self.st_mtime), int(self.st_mtime), int(self.st_mtime)))
+                % (self.st_mode, self.st_ino, self.st_size, int(self.st_mtime), int(self.st_mtime), int(self.st_mtime)))
 
 
 def fspath(p):
@@ -68,7 +69,8 @@ def chdir(p):
 
 
 def stat(p):
-    return stat_result(_fs(_native.file_stat(_abspath(p)), p))
+    full = _abspath(p)
+    return stat_result(_fs(_native.file_stat(full), p), full)
 
 
 lstat = stat

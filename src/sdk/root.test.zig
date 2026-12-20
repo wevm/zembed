@@ -1682,6 +1682,93 @@ test "py: a source that starts with a byte order mark compiles" {
     , 0, "42\n", "");
 }
 
+test "py: a merge retried after a collection, spec quotes, comprehension yields and weakrefs" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // `dict(**kw)` collects mid-merge and runs again, so it must not see its own keys. A spec
+    // field may quote a brace, a comprehension rejects `yield`, an array extends by itself,
+    // `str(o)` keeps no root to `o`, and one collection finalizes more objects than its
+    // queue of 256 holds. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\import gc, weakref
+        \\from array import array
+        \\kw = {'k%d' % i: i for i in range(230)}
+        \\keep, bad = [], 0
+        \\for pad in range(3000):
+        \\    keep.append([pad] * 7)
+        \\    try:
+        \\        bad += len(dict(**kw)) != 230
+        \\    except TypeError:
+        \\        bad += 1
+        \\print('merge', bad)
+        \\print('spec', eval("f'{3:{\"}\"}>10}'"))
+        \\try:
+        \\    compile("def f(y):\n    return [(yield x) for x in y]\n", "comp.py", "exec")
+        \\except SyntaxError as e:
+        \\    print('yield', e.msg)
+        \\a = array('b', b'ab')
+        \\a.extend(a)
+        \\print('extend', a.tobytes())
+        \\class Order: pass
+        \\o = Order()
+        \\r = weakref.ref(o)
+        \\str(o)
+        \\del o
+        \\gc.collect()
+        \\print('weakref', r())
+        \\dels = []
+        \\class Slip:
+        \\    def __del__(self): dels.append(1)
+        \\slips = [Slip() for i in range(300)]
+        \\del slips
+        \\gc.collect()
+        \\print('finalized', len(dels))
+    , 0, "merge 0\nspec }}}}}}}}}3\nyield 'yield' inside list comprehension\n" ++
+        "extend b'abab'\nweakref None\nfinalized 300\n", "");
+}
+
+test "py: print follows a replaced sys.stdout and stat tells files apart" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // Two files have two inode numbers, so `samefile` holds only for one, and `utime` sets the
+    // volume's times. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\import io, os, posix, sys
+        \\buf = io.StringIO()
+        \\old, sys.stdout = sys.stdout, buf
+        \\print('total', 42)
+        \\sys.stdout = old
+        \\print(repr(buf.getvalue()))
+        \\open('/work/a.txt', 'w').write('1')
+        \\open('/work/b.txt', 'w').write('1')
+        \\posix.utime('/work/b.txt', ns=(5_000_000_000, 7_000_000_000))
+        \\a, b = os.stat('/work/a.txt'), os.stat('/work/b.txt')
+        \\print(a.st_ino != b.st_ino, a.st_ino == os.stat('/work/./a.txt').st_ino, b.st_mtime_ns)
+    , 0, "'total 42\\n'\nTrue True 7000000000\n", "");
+}
+
+test "py: a read of stdin that collects keeps its input" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    const view = try box.scope(.{ .limits = .{ .memory_bytes = 32 << 20 } });
+    // The garbage fills the heap, so the string of 1 MiB collects before it exists, and the
+    // rerun reads from the same place.
+    const input = try gpa.alloc(u8, 1 << 20);
+    defer gpa.free(input);
+    @memset(input, 'a');
+    var result = try view.py.exec(
+        \\import sys
+        \\keep = []
+        \\try:
+        \\    while True: keep.append(bytes(1 << 16))
+        \\except MemoryError:
+        \\    del keep
+        \\print(len(sys.stdin.read(47)), len(sys.stdin.read()))
+    , .{ .stdin = input });
+    defer result.deinit();
+    try expectEqualStrings("47 1048529\n", result.stdout);
+}
+
 test "py: close ends a run between slices" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();

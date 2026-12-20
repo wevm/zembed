@@ -282,8 +282,14 @@ pub fn shl(vm: *Vm, a: Int, n: u64) Err!Value {
 /// `a >> n` for n >= 0, rounding toward negative infinity.
 pub fn shr(vm: *Vm, a: Int, n: u64) Err!Value {
     if (n >= big.bitLen(a.mag)) return Value.small(@as(i64, if (a.neg and !a.isZero()) -1 else 0)).?;
+    // The result drops `n / 64` whole limbs, so a huge integer shifted far stays small. A
+    // negative one rounds toward negative infinity, and that carry can need one more limb.
+    const kept = big.trimmed(a.mag) - @as(usize, @intCast(n / 64));
+    assert(kept >= 1);
+    const len = kept + @intFromBool(a.neg);
+    // The scan for lost bits reads every limb, so the charge follows the input.
     try chargeLinear(vm, a.mag.len);
-    const off = try newMagUninit(vm, a.mag.len, a.neg);
+    const off = try newMagUninit(vm, len, a.neg);
     const lost = big.shr(vm.heap.limbs(off), a.mag, n);
     if (a.neg and lost) _ = big.mulAddSmall(vm.heap.limbs(off), 1, 1);
     return finish(vm, off);
@@ -293,7 +299,13 @@ pub const BitOp = enum { @"and", @"or", xor };
 
 /// Bitwise operations on two's complement forms of any width.
 pub fn bitwise(vm: *Vm, op: BitOp, a: Int, b: Int) Err!Value {
-    const n = @max(big.trimmed(a.mag), big.trimmed(b.mag)) + 1;
+    const la = big.trimmed(a.mag);
+    const lb = big.trimmed(b.mag);
+    // A result known to be non-negative needs no sign limb, and `&` with a non-negative
+    // operand fits in that operand, so a mask of a huge integer stays small, as in CPython.
+    const nonneg = (!a.neg and !b.neg) or (op == .@"and" and (!a.neg or !b.neg));
+    if (nonneg) return bitwiseNonneg(vm, op, a, b, la, lb);
+    const n = @max(la, lb) + 1;
     try chargeLinear(vm, n);
     const off = try newMagUninit(vm, n, false);
     const out = vm.heap.limbs(off);
@@ -322,6 +334,32 @@ pub fn bitwise(vm: *Vm, op: BitOp, a: Int, b: Int) Err!Value {
         }
     }
     vm.heap.big(off).negative = @intFromBool(res_neg);
+    return finish(vm, off);
+}
+
+fn bitwiseNonneg(vm: *Vm, op: BitOp, a: Int, b: Int, la: usize, lb: usize) Err!Value {
+    const n: usize = switch (op) {
+        .@"and" => if (!a.neg and !b.neg) @min(la, lb) else if (!a.neg) la else lb,
+        .@"or", .xor => @max(la, lb),
+    };
+    assert(n <= @max(la, lb));
+    if (n == 0) return Value.small(0).?;
+    try chargeLinear(vm, n);
+    const off = try newMagUninit(vm, n, false);
+    const out = vm.heap.limbs(off);
+    assert(out.len == n);
+    var ca: u1 = 1;
+    var cb: u1 = 1;
+    for (out, 0..) |*limb, i| {
+        const x = twos(a, i, &ca);
+        const y = twos(b, i, &cb);
+        limb.* = switch (op) {
+            .@"and" => x & y,
+            .@"or" => x | y,
+            .xor => x ^ y,
+        };
+    }
+    vm.heap.big(off).negative = 0;
     return finish(vm, off);
 }
 

@@ -488,11 +488,11 @@ pub const Table = struct {
                 }
             },
             .yield => |v| {
-                t.markGenerator(e.line);
+                try t.markGenerator(e.line);
                 if (v) |x| try t.expr(x);
             },
             .yield_from => |v| {
-                t.markGenerator(e.line);
+                try t.markGenerator(e.line);
                 try t.expr(v);
             },
             .await => |v| {
@@ -503,8 +503,20 @@ pub const Table = struct {
         }
     }
 
-    fn markGenerator(t: *Table, line: u32) void {
-        _ = line;
+    /// Marks the scope a generator. A comprehension's own scope refuses `yield`, as CPython's
+    /// symtable does, since the comprehension's frame is not the generator the user wrote.
+    fn markGenerator(t: *Table, line: u32) Error!void {
+        if (t.current.kind == .comprehension) {
+            const name = t.current.name;
+            return t.fail(if (std.mem.eql(u8, name, "<listcomp>"))
+                "'yield' inside list comprehension"
+            else if (std.mem.eql(u8, name, "<setcomp>"))
+                "'yield' inside set comprehension"
+            else if (std.mem.eql(u8, name, "<dictcomp>"))
+                "'yield' inside dict comprehension"
+            else
+                "'yield' inside generator expression", line);
+        }
         t.current.generator = true;
     }
 

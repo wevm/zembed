@@ -434,7 +434,8 @@ in items of the buffer used to hold array's contents."""
                 raise TypeError("can only extend with array of same kind")
             if bb._b:
                 self._resizable()
-                self._b += bb._b
+                # `a.extend(a)` copies first, since a bytearray refuses to grow by itself.
+                self._b += bytes(bb._b) if bb is self else bb._b
             return
         if type(bb) is list or type(bb) is tuple:
             self._extend_partial(bb)

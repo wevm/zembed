@@ -216,6 +216,7 @@ const Bridge = struct {
             .remove = remove,
             .mkdir = mkdir,
             .rename = rename,
+            .utime = utime,
         };
     }
 
@@ -283,6 +284,11 @@ const Bridge = struct {
     fn rename(context: *anyopaque, from: []const u8, to: []const u8) python.FileError!void {
         const self = of(context);
         _ = try self.apply(.{ .op = .rename, .path = from, .a = to });
+    }
+
+    fn utime(context: *anyopaque, path: []const u8, atime_ns: i64, mtime_ns: i64) python.FileError!void {
+        const self = of(context);
+        _ = try self.apply(.{ .op = .utimes, .path = path, .atime = atime_ns, .mtime = mtime_ns });
     }
 
     fn mapError(err: volume.Error) python.FileError {
