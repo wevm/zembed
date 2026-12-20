@@ -18,7 +18,9 @@
     // Only the typed cell builds runtime images (`zcc_image_build`). Freezing a runtime
     // image's code and strings (`gc.partitionImage`) took it from 889,477 to 890,328 bytes.
     // Heap write marks, heap growth and the LZMA decoder took the typed cell to 891,541 bytes.
-    .typed_wasm_bytes = 892_000,
+    // Host buffers at the heap's 16 bytes, with the built image moved to one, took it to
+    // 892,130 bytes.
+    .typed_wasm_bytes = 892_500,
     // The esnext core module with Intl and Temporal, which the TypeScript SDK loads only on
     // request. Its realm holds 50 MiB of heap, with the English date patterns already parsed.
     // The whole sandbox core around the realm took it from 7,051,486 to 7,441,889 bytes. The

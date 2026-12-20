@@ -8,7 +8,7 @@
 //!
 //! Exports:
 //!
-//! - `zcc_allocate(len) -> ptr` and `zcc_free(ptr, len)`: memory for arguments.
+//! - `zcc_allocate(len) -> ptr` and `zcc_free(ptr, len)`: memory for arguments, at 16 bytes.
 //! - `zcc_open(memory_bytes, max_checks) -> cell` and `zcc_close(cell)`: a cell with
 //!   `Cell.Limits` of these values.
 //! - `zcc_open_sliced` takes a third argument, the fuel per slice. A pause returns 3.
@@ -36,7 +36,7 @@
 //!   the host frees with `zcc_free(ptr, len)`, or 0 when the cell cannot write one.
 //! - `zcc_image_build(memory_bytes, scripts, len) -> (len << 32) | ptr` writes a runtime image
 //!   in modules with both parsers, and `zcc_image(ptr, len) -> 0` makes every later cell restore
-//!   it.
+//!   it. An image must start at 16 bytes, as `zcc_allocate` and `zcc_image_build` return it.
 //! - `zcc_lib() -> 1 or 2` in Web and Node images, and `zcc_intl() -> 1` in images with Intl
 //!   and Temporal (`-Dintl`). A host checks both before it runs a supplied module.
 //! - `zcc_thaw(memory_bytes, max_checks, bytes, len) -> cell`: `Cell.thaw` of a snapshot, whose
@@ -92,14 +92,22 @@ fn bytesOf(ptr: ?[*]const u8, len: u32) []const u8 {
     return ptr.?[0..len];
 }
 
+/// Host buffers start at the heap's 16-byte alignment, which a runtime image needs, since a
+/// cell reads the image's frozen cells in place (`zcc_image`).
+const host_align: std.mem.Alignment = .@"16";
+
 export fn zcc_allocate(len: u32) ?[*]u8 {
-    const bytes = gpa.alloc(u8, @max(len, 1)) catch return null;
+    const bytes = gpa.alignedAlloc(u8, host_align, @max(len, 1)) catch return null;
     std.debug.assert(bytes.len >= len);
+    std.debug.assert(std.mem.isAligned(@intFromPtr(bytes.ptr), host_align.toByteUnits()));
     return bytes.ptr;
 }
 
 export fn zcc_free(ptr: ?[*]u8, len: u32) void {
-    gpa.free((ptr orelse return)[0..@max(len, 1)]);
+    const start = ptr orelse return;
+    std.debug.assert(std.mem.isAligned(@intFromPtr(start), host_align.toByteUnits()));
+    const bytes: [*]align(16) u8 = @alignCast(start);
+    gpa.free(bytes[0..@max(len, 1)]);
 }
 
 /// The runtime image every later cell of this instance restores, empty for the linked one.
@@ -110,6 +118,8 @@ var image: []const u8 = &.{};
 export fn zcc_image(bytes: ?[*]const u8, len: u32) i32 {
     if (image.len != 0) return -1;
     const candidate = bytesOf(bytes, len);
+    // Frozen cells resolve in place, so an image off the heap's alignment is refused.
+    if (!std.mem.isAligned(@intFromPtr(candidate.ptr), host_align.toByteUnits())) return -1;
     @import("backend").checkImage(candidate) catch |err| return switch (err) {
         error.InvalidImage => -1,
         error.OutOfMemory => -2,
@@ -139,7 +149,7 @@ export fn zcc_image_build(memory_bytes: u32, scripts: ?[*]const u8, len: u32) u6
     if (rest.len != 0) return 0;
     var message: [1024]u8 = undefined;
     var text = std.Io.Writer.fixed(&message);
-    const bytes = @import("backend").buildImage(gpa, memory_bytes, parts.items, &text) catch |err| failed: {
+    const built = @import("backend").buildImage(gpa, memory_bytes, parts.items, &text) catch |err| {
         // A switch keeps the program's whole error name table out of the module.
         const name: []const u8 = switch (err) {
             error.OutOfMemory, error.UnknownCall, error.NotPaused => return 0,
@@ -150,12 +160,17 @@ export fn zcc_image_build(memory_bytes: u32, scripts: ?[*]const u8, len: u32) u6
             error.RandomDuringSetup => "RandomDuringSetup",
             error.PendingJobs => "PendingJobs",
         };
-        const reply = gpa.alloc(u8, name.len + 2 + text.end) catch return 0;
+        const reply = gpa.alignedAlloc(u8, host_align, name.len + 2 + text.end) catch return 0;
         @memcpy(reply[0..name.len], name);
         @memcpy(reply[name.len..][0..2], ": ");
         @memcpy(reply[name.len + 2 ..], text.buffered());
-        break :failed reply;
+        return @as(u64, reply.len) << 32 | @intFromPtr(reply.ptr);
     };
+    // The host frees the image with `zcc_free` and may pass it back to `zcc_image`, so it
+    // moves to a buffer at the host alignment.
+    defer gpa.free(built);
+    const bytes = gpa.alignedAlloc(u8, host_align, built.len) catch return 0;
+    @memcpy(bytes, built);
     std.debug.assert(bytes.len > 0);
     return @as(u64, bytes.len) << 32 | @intFromPtr(bytes.ptr);
 }
@@ -335,7 +350,8 @@ export fn zcc_report_len(cell: *Cell) u32 {
 
 export fn zcc_snapshot(cell: *Cell) u64 {
     if (comptime @hasDecl(Cell, "snapshot")) {
-        var out: std.Io.Writer.Allocating = .init(gpa);
+        // The host frees the snapshot with `zcc_free`, which takes the host alignment.
+        var out: std.Io.Writer.Allocating = .initAligned(gpa, host_align);
         defer out.deinit();
         cell.snapshot(&out.writer) catch return 0;
         // A snapshot past the cap is dropped, as the native host drops it.

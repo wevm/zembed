@@ -163,6 +163,22 @@ assert.equal(vm.zcc_resolve(cell, 1, ...put(Buffer.from('21')), 0), 1)
 assert.deepEqual(report(cell), done('42').report)
 vm.zcc_close(cell)
 
+// A runtime image's frozen cells resolve in place at the heap's 16 bytes. The typed module
+// refuses the image 8 bytes past an alignment and accepts it at one.
+const setup = Buffer.from('globalThis.answer = 42')
+const scripts = Buffer.alloc(4 + setup.length)
+scripts.writeUInt32LE(setup.length, 0)
+setup.copy(scripts, 4)
+const built = vm.zcc_image_build(64 << 20, ...put(scripts))
+const imageSize = Number(built >> 32n)
+const imageBytes = Buffer.from(new Uint8Array(vm.memory.buffer, Number(built & 0xffffffffn), imageSize))
+const shifted = vm.zcc_allocate(imageSize + 8)
+new Uint8Array(vm.memory.buffer, shifted + 8, imageSize).set(imageBytes)
+assert.equal(vm.zcc_image(shifted + 8, imageSize), -1)
+assert.equal(vm.zcc_image(Number(built & 0xffffffffn), imageSize), 0)
+vm.zcc_free(shifted, imageSize + 8)
+assert.deepEqual(wasm({ source: 'text(answer)' }), done('42'))
+
 if (process.argv[5]) {
   const { upstream } = await import('./upstream.mjs')
   upstream(process.argv[5], request => {
