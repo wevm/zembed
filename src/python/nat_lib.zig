@@ -40,6 +40,7 @@ pub const entries = [_]Entry{
     native("file_mkdir", fileMkdir),
     native("file_rename", fileRename),
     native("file_utime", fileUtime),
+    native("file_chmod", fileChmod),
     native("getcwd", getcwd),
     native("weak_new", weakNew),
     native("gc_finalizable", gcFinalizable),
@@ -216,6 +217,19 @@ fn fileUtime(vm: *Vm, a: Args) Err!Value {
     const atime = num.toI64(vm, a.at(1)) orelse return vm.typeError("an integer is required", .{});
     const mtime = num.toI64(vm, a.at(2)) orelse return vm.typeError("an integer is required", .{});
     set(files.context, path, atime, mtime) catch |err| return errno(err);
+    return .none;
+}
+
+/// `file_chmod(path, mode)`: None, or an errno. A host that cannot set modes keeps them, as
+/// `Files.chmod` allows.
+fn fileChmod(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "file_chmod", 2, 2);
+    const path = try pathArg(vm, a.at(0));
+    const mode = num.toI64(vm, a.at(1)) orelse return vm.typeError("an integer is required", .{});
+    if (mode < 0 or mode > 0o7777) return Value.small(22).?;
+    const files = filesOf(vm) orelse return Value.small(13).?;
+    const set = files.chmod orelse return .none;
+    set(files.context, path, @intCast(mode)) catch |err| return errno(err);
     return .none;
 }
 

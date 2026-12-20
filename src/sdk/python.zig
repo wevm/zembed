@@ -217,6 +217,7 @@ const Bridge = struct {
             .mkdir = mkdir,
             .rename = rename,
             .utime = utime,
+            .chmod = chmod,
         };
     }
 
@@ -289,6 +290,12 @@ const Bridge = struct {
     fn utime(context: *anyopaque, path: []const u8, atime_ns: i64, mtime_ns: i64) python.FileError!void {
         const self = of(context);
         _ = try self.apply(.{ .op = .utimes, .path = path, .atime = atime_ns, .mtime = mtime_ns });
+    }
+
+    fn chmod(context: *anyopaque, path: []const u8, mode: u32) python.FileError!void {
+        const self = of(context);
+        assert(mode <= 0o7777);
+        _ = try self.apply(.{ .op = .chmod, .path = path, .start = mode });
     }
 
     fn mapError(err: volume.Error) python.FileError {

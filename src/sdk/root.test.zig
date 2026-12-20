@@ -1959,6 +1959,21 @@ test "py: print follows a replaced sys.stdout and stat tells files apart" {
     , 0, "'total 42\\n'\nTrue True 7000000000\n", "");
 }
 
+test "py: putenv leaves the startup environ, chmod sets the mode and stdout keeps one buffer" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // `posix.environ` is the snapshot that `os.environ` wraps and deletes from, so `putenv`
+    // leaves it alone. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\import posix, sys
+        \\posix.putenv('ZEMBED_B', '2')
+        \\print(b'ZEMBED_B' in posix.environ)
+        \\open('/work/mode.txt', 'w').write('1')
+        \\posix.chmod('/work/mode.txt', 0o555)
+        \\print(oct(posix.stat('/work/mode.txt').st_mode), sys.stdout.buffer is sys.stdout.buffer)
+    , 0, "False\n0o100555 True\n", "");
+}
+
 test "py: a read of stdin that collects keeps its input" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

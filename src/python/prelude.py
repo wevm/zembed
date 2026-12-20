@@ -4120,6 +4120,8 @@ class _TextIO:
         self.encoding = "utf-8"
         self.errors = "strict"
         self.closed = False
+        # One binary stream per text stream, as `sys.stdout.buffer is sys.stdout.buffer`.
+        self.buffer = _BinaryOut(fd)
 
     def write(self, s):
         if not isinstance(s, str):
@@ -4177,10 +4179,6 @@ class _TextIO:
     def __repr__(self):
         mode = "r" if self._fd == 0 else "w"
         return "<_io.TextIOWrapper name=%r mode=%r encoding=%r>" % (self.name, mode, self.encoding)
-
-    @property
-    def buffer(self):
-        return _BinaryOut(self._fd)
 
 
 # The standard streams show as CPython's `_io.TextIOWrapper`.

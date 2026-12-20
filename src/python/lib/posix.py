@@ -14,6 +14,9 @@ _cwd = _native.cwd
 
 error = OSError
 environ = _native.spawn_env()
+# The process's environment, as C's `environ`. `putenv` and `unsetenv` change it and leave
+# `environ`, the snapshot taken at startup, to `os.environ`, which updates both.
+_process_env = dict(environ)
 F_OK = 0
 R_OK = 4
 W_OK = 2
@@ -118,7 +121,8 @@ def _ino(full):
 
 
 def _stat(t, full):
-    mode = (0o040755 if t[0] else 0o100644) | (t[3] & 0o7777 if len(t) > 3 else 0)
+    perm = t[3] & 0o7777 if len(t) > 3 else (0o755 if t[0] else 0o644)
+    mode = (0o040000 if t[0] else 0o100000) | perm
     size = t[1] if not t[0] else 0
     ns = t[2] if len(t) > 2 else 0
     s = ns // 1_000_000_000
@@ -309,7 +313,11 @@ def replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
 
 
 def chmod(p, mode, *, dir_fd=None, follow_symlinks=True):
+    if not isinstance(mode, int):
+        raise TypeError("'%s' object cannot be interpreted as an integer" % type(mode).__name__)
     stat(p)
+    if not isinstance(p, int):
+        _fs(_native.file_chmod(_full(p), mode & 0o7777), p)
 
 
 def utime(p, times=None, *, ns=None, dir_fd=None, follow_symlinks=True):
@@ -757,11 +765,11 @@ def system(command):
 
 
 def putenv(key, value):
-    environ[fsencode(key)] = fsencode(value)
+    _process_env[fsencode(key)] = fsencode(value)
 
 
 def unsetenv(key):
-    environ.pop(fsencode(key), None)
+    _process_env.pop(fsencode(key), None)
 
 # Constants generated from CPython 3.15's `posix` on x86_64 Linux.
 AT_NO_AUTOMOUNT = 2048

@@ -118,7 +118,7 @@ const Disk = struct {
     rng: std.Random.DefaultPrng,
 
     fn files(d: *Disk) python.Files {
-        return .{ .context = d, .read = read, .write = write, .stat = stat, .list = list, .remove = remove, .mkdir = mkdir, .rename = rename, .utime = utime };
+        return .{ .context = d, .read = read, .write = write, .stat = stat, .list = list, .remove = remove, .mkdir = mkdir, .rename = rename, .utime = utime, .chmod = chmod };
     }
 
     fn self(context: *anyopaque) *Disk {
@@ -222,6 +222,14 @@ const Disk = struct {
             .access_timestamp = .{ .new = .{ .nanoseconds = atime_ns } },
             .modify_timestamp = .{ .new = .{ .nanoseconds = mtime_ns } },
         }) catch |e| return mapErr(e);
+    }
+
+    fn chmod(context: *anyopaque, path: Bytes, mode: u32) python.FileError!void {
+        const d = self(context);
+        try d.writable(path);
+        assert(mode <= 0o7777);
+        std.Io.Dir.cwd().setFilePermissions(d.io, path, .fromMode(@intCast(mode)), .{}) catch |e|
+            return mapErr(e);
     }
 };
 

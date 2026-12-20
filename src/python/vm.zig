@@ -479,6 +479,8 @@ pub const Files = struct {
     /// Set a path's access and modification times in nanoseconds. A host without it keeps
     /// the times its writes set.
     utime: ?*const fn (context: *anyopaque, path: []const u8, atime_ns: i64, mtime_ns: i64) FileError!void = null,
+    /// Set a path's permission bits. A host without it keeps the mode its writes set.
+    chmod: ?*const fn (context: *anyopaque, path: []const u8, mode: u32) FileError!void = null,
 };
 
 pub const Stat = struct { directory: bool, size: u64, mtime_ns: i64 = 0, mode: u32 = 0o644 };
