@@ -2,10 +2,13 @@
 
 `zig build -Dintl=true` records `runtime.js`, `native.js` and `warm.js` in that order, and
 `javascript({ lib: ['esnext.intl'] })` selects the result. `native.js` replaces the polyfill's
-`Intl.NumberFormat`, `Intl.PluralRules`, `Intl.Locale`, `Intl.getCanonicalLocales` and the
-`toLocaleString` methods of numbers, and adds `Intl.Collator` and `String.prototype.localeCompare`,
-with the engine's formatter in [`src/intl`](../../intl).
-`warm.js` parses the English date patterns once, so each cell starts with them.
+`Intl.NumberFormat`, `Intl.PluralRules`, `Intl.Locale`, `Intl.getCanonicalLocales`,
+`Intl.DateTimeFormat` and the `toLocaleString` methods of numbers and dates, and adds
+`Intl.Collator` and `String.prototype.localeCompare`, with the engine's formatter in
+[`src/intl`](../../intl). DateTimeFormat formats Temporal values, and Temporal's
+`toLocaleString` methods format through it, so both agree in every locale.
+`warm.js` formats one English date while recording. Since `native.js` replaces DateTimeFormat, it
+no longer warms the polyfill's patterns.
 The [FormatJS](https://github.com/formatjs/formatjs) versions and integrity hashes live in `package-lock.json`.
 The generator expands date patterns, time zones on first use in the cell.
 `casing.mjs` uses the Unicode 17.0.0
@@ -14,8 +17,8 @@ under the [Unicode license](../idna/LICENSE-Unicode).
 
 ## Locales
 
-Numbers, plural rules and collation work in every locale `src/intl` has a table for. Dates, lists
-and relative times format English only. Other locales format as English, the default locale.
+Numbers, plural rules, collation and dates work in every locale `src/intl` has a table for.
+Lists and relative times format English only. Other locales format as English, the default locale.
 
 `locales/<tag>.js` adds one locale to an image: plural rules, numbers, dates, relative time and
 lists. Run it as a setup script after the Intl scripts, as the

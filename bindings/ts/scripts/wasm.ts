@@ -35,6 +35,6 @@ const intl = new URL('../src/intl/', import.meta.url)
 await Fs.rm(intl, { force: true, recursive: true })
 await Fs.mkdir(intl, { recursive: true })
 for (const name of await Fs.readdir(locales))
-  // The locale and collation tables are core data, which each Wasm module embeds.
-  if (name.endsWith('.zint') && name !== 'locale.zint' && name !== 'collation.zint')
+  // The locale, collation and zone tables are core data, which each Wasm module embeds.
+  if (name.endsWith('.zint') && !['locale.zint', 'collation.zint', 'zones.zint'].includes(name))
     await Fs.copyFile(new URL(name, locales), new URL(name, intl))

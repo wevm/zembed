@@ -2,14 +2,17 @@
 // it. `zig build test:zig:sdk` runs every case on the Intl image and compares hashes, so Node,
 // never Zembed, sets each expected value.
 //
-//   node tests/intl/record.mjs DJS/scripts/intl-num/intl-number.jsonl DJS/scripts/intl-loc/intl-locale.jsonl
+//   node tests/intl/record.mjs DJS/scripts/intl-num/intl-number.jsonl DJS/scripts/intl-loc/intl-locale.jsonl \
+//     DJS/scripts/intl-dtf/intl-dtf.jsonl
 //
-// The number and locale suites come from djs's scripts/intl-num and scripts/intl-loc (nanocode
-// 3696f9d0, MIT or Apache-2.0, Copyright Earendil Inc). Only the cases of the native formatter
-// stay: numbers, plural rules, locales and canonicalization. A case's `tryf` helper becomes a
-// global, since a cell evaluates `(0, eval)` text in the global scope, where a script's `const` is
-// not visible. djs has no collation suite, so the Collator cases below are Zembed's own. Without
-// arguments, the script keeps the recorded djs cases and records the Collator cases again.
+// The number, locale and date suites come from djs's scripts/intl-num, scripts/intl-loc and
+// scripts/intl-dtf (nanocode 3696f9d0, MIT or Apache-2.0, Copyright Earendil Inc). Only the
+// cases of the native formatter stay: numbers, plural rules, locales, canonicalization and
+// dates. A case's `tryf` helper becomes a global, since a cell evaluates `(0, eval)` text in the
+// global scope, where a script's `const` is not visible. The date suite's parts cases lack the
+// semicolon before their final `text` call, which a statement needs, so it gains one. djs has no
+// collation suite, so the Collator cases below are Zembed's own. Without arguments, the script
+// keeps the recorded djs cases and records the Collator cases again.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -30,7 +33,7 @@ if (process.argv.length > 2) {
       if (line === '') continue
       const c = JSON.parse(line)
       if (skip.some((s) => c.id.includes(s))) continue
-      record(c.id, c.src.replace('const tryf=', 'globalThis.tryf='))
+      record(c.id, c.src.replace('const tryf=', 'globalThis.tryf=').replace(')text(out.join', ');text(out.join'))
     }
   }
 } else {

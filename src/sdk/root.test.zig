@@ -397,7 +397,7 @@ fn departs(list: []const u8, id: []const u8) bool {
     return false;
 }
 
-test "create: formats numbers, plurals, locales and collation as Node does" {
+test "create: formats numbers, plurals, locales, collation and dates as Node does" {
     if (!config.intl) return error.SkipZigTest;
     var list: [intl_locales.all.len]Sandbox.Locale = undefined;
     var box = try Sandbox.create(gpa, io, .{
@@ -436,8 +436,8 @@ test "create: formats numbers, plurals, locales and collation as Node does" {
             failed += 1;
         }
     }
-    try expectEqual(388, cases);
-    try expectEqual(@as(u32, if (all) 388 else 49), ran);
+    try expectEqual(553, cases);
+    try expectEqual(@as(u32, if (all) 553 else 70), ran);
     try expectEqual(0, failed);
 }
 

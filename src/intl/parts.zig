@@ -28,6 +28,16 @@ pub const Type = enum(u8) {
     day,
     month,
     year,
+    weekday,
+    era,
+    dayPeriod,
+    hour,
+    minute,
+    second,
+    fractionalSecond,
+    timeZoneName,
+    relatedYear,
+    yearName,
 };
 
 /// Where a part of a range comes from (formatRangeToParts' `source`).

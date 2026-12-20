@@ -14,7 +14,7 @@ const assert = std.debug.assert;
 pub const version: u16 = 1;
 pub const header_len: u32 = 96;
 
-pub const Kind = enum(u16) { locale_tables = 0, locale = 1, collation = 3 };
+pub const Kind = enum(u16) { locale_tables = 0, locale = 1, zones = 2, collation = 3 };
 
 pub const OpenError = error{Malformed};
 
@@ -133,6 +133,8 @@ comptime {
 
 pub const english = @embedFile("data/en.zint");
 pub const locale_tables = @embedFile("data/locale.zint");
+/// The time zone and calendar tables DateTimeFormat shares across locales.
+pub const zones = @embedFile("data/zones.zint");
 
 /// The index of `tag` in `tags`, by binary search.
 pub fn indexOf(tag: []const u8) ?u32 {

@@ -3,7 +3,8 @@
 // Layout, little-endian:
 //   0   magic "ZINT"
 //   4   u16 format version (1)
-//   6   u16 kind: 0 the locale tables, 1 one locale's number and plural data
+//   6   u16 kind: 0 the locale tables, 1 one locale's number, plural and date data,
+//       2 the time zone and calendar tables dates share
 //   8   [8]u8 ICU version, 16 [8]u8 CLDR version, 24 [16]u8 tag, zero padded ASCII
 //   40  [32]u8 SHA-256 of every byte from 96 on
 //   72  u32 string count, 76 u32 offset of the string ends (u32 per string, plus one)
@@ -14,6 +15,30 @@
 import { createHash } from 'node:crypto'
 
 export const version = 1
+
+/** A file's header fields, strings and tables, as `create` takes them back. */
+export function read(bytes) {
+  const latin = (at, n) => bytes.toString('latin1', at, at + n).replace(/\0+$/, '')
+  const count = bytes.readUInt32LE(72)
+  const endsAt = bytes.readUInt32LE(76)
+  const poolAt = bytes.readUInt32LE(80)
+  const strings = []
+  for (let i = 0; i < count; i++) {
+    const a = bytes.readUInt32LE(endsAt + i * 4)
+    const b = bytes.readUInt32LE(endsAt + i * 4 + 4)
+    strings.push(bytes.toString('utf8', poolAt + a, poolAt + b))
+  }
+  const tables = []
+  for (let k = 0; k < bytes.readUInt32LE(84); k++) {
+    const d = 96 + k * 12
+    const at = bytes.readUInt32LE(d + 8)
+    const cells = []
+    for (let i = 0; i < bytes.readUInt32LE(d + 4); i++) cells.push(bytes.readUInt16LE(at + i * 2))
+    tables.push({ id: bytes.readUInt16LE(d), columns: bytes.readUInt16LE(d + 2), cells })
+  }
+  const options = { kind: bytes.readUInt16LE(6), icu: latin(8, 8), cldr: latin(16, 8), tag: latin(24, 16) }
+  return { options, strings, tables }
+}
 
 /** A table file under construction: intern strings, add tables, then encode. */
 export function create(options) {

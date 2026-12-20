@@ -20,7 +20,9 @@ const std = @import("std");
 const assert = std.debug.assert;
 const collator = @import("collator.zig");
 pub const data = @import("data.zig");
+const date = @import("date.zig");
 const decimal = @import("decimal.zig");
+const dtf = @import("dtf.zig");
 const locale = @import("locale.zig");
 const locale_api = @import("locale_api.zig");
 const number = @import("number.zig");
@@ -124,6 +126,7 @@ fn available(source: data.Source, kind: []const u8, tag: []const u8) bool {
     const lang = spec_mod.language(tag);
     if (eql(kind, "PluralRules")) return plural.rulesOf(lang, false) != null;
     if (eql(kind, "Collator")) return collator.available(source, lang);
+    if (eql(kind, "DateTimeFormat")) return date.hasLanguage(source, lang);
     return numdata.hasLanguage(source, lang);
 }
 
@@ -153,13 +156,14 @@ fn resolve(source: data.Source, c: *Ctx, kind: []const u8, tags: []const u8, raw
         var cout: Out = .{ .w = w };
         return collator.resolve(c, source, resolveLocale(source, kind, tags, &cbuf), tags, raw, &cout);
     }
-    const name = if (eql(kind, "PluralRules")) "Intl.PluralRules" else "Intl.NumberFormat";
+    const name = if (eql(kind, "PluralRules")) "Intl.PluralRules" else if (eql(kind, "DateTimeFormat")) "Intl.DateTimeFormat" else "Intl.NumberFormat";
     _ = try raw.choose(c, "localeMatcher", &.{ "lookup", "best fit" }, "best fit", name);
     var buf: [256]u8 = undefined;
     const loc = resolveLocale(source, kind, tags, &buf);
     var out: Out = .{ .w = w };
     if (eql(kind, "NumberFormat")) return number.resolve(c, source, loc, tags, raw, &out);
     if (eql(kind, "PluralRules")) return resolvePlural(c, loc, tags, raw, &out);
+    if (eql(kind, "DateTimeFormat")) return date.resolve(c, source, loc, tags, raw, &out);
     return c.typeError("unknown Intl kind {s}", .{kind});
 }
 
@@ -223,6 +227,7 @@ fn format(source: data.Source, c: *Ctx, args: []const []const u8, w: *Writer) Fa
     const s: Spec = .{ .text = arg(args, 2) };
     if (eql(kind, "Collator")) return collator.compare(source, s, arg(args, 3), arg(args, 4), w);
     const as_parts = eql(arg(args, 5), "1");
+    if (eql(kind, "DateTimeFormat")) return dtf.format(c, source, s, arg(args, 3), arg(args, 4), as_parts, w);
     var x: decimal.Num = undefined;
     decimal.parse(&x, arg(args, 3));
     var f: numfmt.Fmt = undefined;
