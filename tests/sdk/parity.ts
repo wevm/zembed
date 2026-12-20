@@ -778,13 +778,15 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
 // A scoped view narrows a script's variables, grants and memory. Its pipes hold an eighth of
 // the view's 16 MiB, so 2 MiB passes, one byte more fails the run with `limit`, and the
 // write through a link to a read-only file fails at its open. `tail` keeps only its window in
-// its pipe, so a 1 MiB window streams 14.9 MB and a 2 MiB window fails with `limit`.
+// its pipe, so a 1 MiB window streams 14.9 MB and a 2 MiB window fails with `limit`. The
+// view's guest runs a nested script under the same variables, grants and bound, which it reads
+// as `Limit`, and git refuses a URL remote, since the shell has no network transport.
 {
   await using box = await Sandbox.create({
     cwd: '/work/app',
     env: { STAGE: 'prod', TOKEN: 't0' },
     files: { '/work/app/README': '', '/work/etc/hosts': 'kept\n' },
-    tools: [fs(), sh()],
+    tools: [javascript(), fs(), sh()],
   })
   const view = box.scope({
     limits: { memoryBytes: 16 << 20 },
@@ -805,14 +807,26 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
     () => 'ran',
     (error: Sandbox.HostError) => error.code,
   )
+  const nested = await view.js.exec(
+    `const s = await tools.sh.exec('echo "$STAGE:\${TOKEN-unset}"; echo pwn > /work/etc/hosts; cd /work/etc && (pwd)')
+    const fit = await tools.sh.exec('yes | head -c 2097152 > n; cat n | tail -c 4194304 | wc -c')
+    const past = await tools.sh.exec('echo >> n; cat n | tail -c 4194304 | wc -c').then(() => 'ran', e => e.message)
+    text(s.exitCode + ':' + s.stdout + s.stderr + fit.stdout + past)`,
+  )
+  const push = await view.sh.exec(
+    'export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b; git init -q -b main r && cd r && echo a > f && git add f && git commit -qm a; git push https://api.example.org/r.git main; echo $?',
+  )
   const flat = (text: string) => text.replaceAll('\n', '/')
+  const guest = nested.output[0]?.type === 'text' ? nested.output[0].text : 'none'
   const line =
     `env:${env.exitCode}:${flat(env.stdout)}:${flat(env.stderr)}|at:${flat(at.stdout)}|over:${over}` +
-    `|stream:${flat(stream.stdout)}|whole:${whole}`
+    `|stream:${flat(stream.stdout)}|whole:${whole}|nested:${flat(guest)}|push:${flat(push.stdout + push.stderr)}`
   assert.equal(
     line,
     'env:0:prod:unset//work/app/kept/:sh: line 1: link: Permission denied/|at:2097152/|over:limit' +
-      '|stream:1048576/1999999/2000000/2/|whole:limit',
+      '|stream:1048576/1999999/2000000/2/|whole:limit' +
+      '|nested:0:prod:unset//work/etc/sh: line 1: /work/etc/hosts: Permission denied/2097152/Limit' +
+      "|push:128/git: 'remote-https' is not a git command. See 'git --help'./fatal: remote helper 'https' aborted session/",
   )
   for (const path of [rust, zig, ...(swift ? [swift] : [])])
     assert.equal(
@@ -820,7 +834,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
       line,
       path,
     )
-  process.stdout.write(`Differential (${count}): a scoped script's variables, grants and pipe bound.\n`)
+  process.stdout.write(`Differential (${count}): a scoped script's variables, grants, pipe bound and transport.\n`)
 }
 
 // Shell and Python share one stored tree with JavaScript. Each script's edits commit before

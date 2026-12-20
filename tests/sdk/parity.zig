@@ -992,11 +992,12 @@ fn storedScripts(init: std.process.Init) !void {
     try std.Io.File.stdout().writeStreamingAll(init.io, line);
 }
 
-// A scoped view narrows a script's variables, grants and memory, and its pipes hold 2 MiB.
+// A scoped view narrows a script's variables, grants and memory, and its pipes hold 2 MiB. Its
+// guest's nested script meets the same narrowing, and git refuses a URL remote.
 fn shellBounds(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     var box = try sdk.Sandbox.create(init.gpa, init.io, .{
-        .tools = &.{ sdk.fs(.{}), sdk.sh() },
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh() },
         .files = &.{
             .{ .path = "/work/app/README", .data = "" },
             .{ .path = "/work/etc/hosts", .data = "kept\n" },
@@ -1033,8 +1034,20 @@ fn shellBounds(init: std.process.Init) !void {
         ran.deinit();
         break :blk "ran";
     } else |err| if (err == error.Limit) "limit" else "other";
+    var nested = try view.js.exec(
+        \\const s = await tools.sh.exec('echo "$STAGE:${TOKEN-unset}"; echo pwn > /work/etc/hosts; cd /work/etc && (pwd)')
+        \\    const fit = await tools.sh.exec('yes | head -c 2097152 > n; cat n | tail -c 4194304 | wc -c')
+        \\    const past = await tools.sh.exec('echo >> n; cat n | tail -c 4194304 | wc -c').then(() => 'ran', e => e.message)
+        \\    text(s.exitCode + ':' + s.stdout + s.stderr + fit.stdout + past)
+    , .{});
+    defer nested.deinit();
+    const guest = if (nested.output.len > 0 and nested.output[0] == .text) nested.output[0].text else "none";
+    var push = try view.sh.exec(
+        "export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b; git init -q -b main r && cd r && echo a > f && git add f && git commit -qm a; git push https://api.example.org/r.git main; echo $?",
+    );
+    defer push.deinit();
     const flat = std.mem.replaceOwned;
-    const line = try arena.print("env:{d}:{s}:{s}|at:{s}|over:{s}|stream:{s}|whole:{s}", .{
+    const line = try arena.print("env:{d}:{s}:{s}|at:{s}|over:{s}|stream:{s}|whole:{s}|nested:{s}|push:{s}{s}", .{
         env.exit_code,
         try flat(u8, arena, env.stdout, "\n", "/"),
         try flat(u8, arena, env.stderr, "\n", "/"),
@@ -1042,6 +1055,9 @@ fn shellBounds(init: std.process.Init) !void {
         over,
         try flat(u8, arena, stream.stdout, "\n", "/"),
         whole,
+        try flat(u8, arena, guest, "\n", "/"),
+        try flat(u8, arena, push.stdout, "\n", "/"),
+        try flat(u8, arena, push.stderr, "\n", "/"),
     });
     try std.Io.File.stdout().writeStreamingAll(init.io, line);
 }

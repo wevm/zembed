@@ -1070,7 +1070,8 @@ fn lazy_script(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// The shared shell bounds case: a scoped view's variables, a write through a link to a
-/// read-only file, and a pipe at its bound and one byte past it.
+/// read-only file, a pipe at its bound and one byte past it, the same narrowing in the view's
+/// nested script, and git's refusal of a URL remote.
 fn shell_bounds(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::create(sandbox::Create {
         cwd: Some("/work/app".into()),
@@ -1082,7 +1083,7 @@ fn shell_bounds(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> 
             ("/work/app/README".into(), Vec::new()),
             ("/work/etc/hosts".into(), b"kept\n".to_vec()),
         ],
-        tools: vec![sandbox::fs(), sandbox::sh()],
+        tools: vec![sandbox::javascript(), sandbox::fs(), sandbox::sh()],
         ..sandbox::Create::default()
     })?;
     let view = sandbox.scope(sandbox::Scope {
@@ -1120,15 +1121,34 @@ fn shell_bounds(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> 
         Err(sandbox::HostError::Limit) => "limit",
         Err(error) => return Err(error.into()),
     };
+    let nested = block(view.js.exec(concat!(
+        "const s = await tools.sh.exec('echo \"$STAGE:${TOKEN-unset}\"; ",
+        "echo pwn > /work/etc/hosts; cd /work/etc && (pwd)'); ",
+        "const fit = await tools.sh.exec('yes | head -c 2097152 > n; cat n | tail -c 4194304 | wc -c'); ",
+        "const past = await tools.sh.exec('echo >> n; cat n | tail -c 4194304 | wc -c')",
+        ".then(() => 'ran', e => e.message); ",
+        "text(s.exitCode + ':' + s.stdout + s.stderr + fit.stdout + past)",
+    )))?;
+    let Some(Output::Text(guest)) = nested.output.first() else {
+        return Err("expected text".into());
+    };
+    let push = block(view.sh.exec(concat!(
+        "export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a ",
+        "GIT_COMMITTER_EMAIL=a@b; git init -q -b main r && cd r && echo a > f && git add f && ",
+        "git commit -qm a; git push https://api.example.org/r.git main; echo $?",
+    )))?;
     let flat = |text: &str| text.replace('\n', "/");
     write!(
         out,
-        "env:{}:{}:{}|at:{}|over:{over}|stream:{}|whole:{whole}",
+        "env:{}:{}:{}|at:{}|over:{over}|stream:{}|whole:{whole}|nested:{}|push:{}{}",
         env.exit_code,
         flat(&env.stdout),
         flat(&env.stderr),
         flat(&at.stdout),
         flat(&stream.stdout),
+        flat(guest),
+        flat(&push.stdout),
+        flat(&push.stderr),
     )?;
     Ok(())
 }

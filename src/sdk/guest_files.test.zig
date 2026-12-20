@@ -245,7 +245,7 @@ test "guest: refuses reads past the view's memory and malformed requests" {
         try host.expectRun(
             view.js,
             "text(await tools.fs.readFile({ path: 'big' }).then(() => 'read', e => e.message))",
-            "Tool failed",
+            "Limit",
         );
     }
     try host.expectRun(box.js,

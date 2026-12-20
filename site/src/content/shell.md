@@ -188,7 +188,7 @@ The report lists both commands, and `runnable` is false, so the harness sends th
 
 **Grants and limits.** A script uses the grants of the view that runs it. `fs` in the view's [tools](#scopes) grants it the view's file roots, and without `fs` a script keeps its utilities but names no file. A view without `sh` refuses every script with `denied`.
 
-Each script charges the view's fuel and holds at most the view's memory, half of it as scratch. A script that spends its fuel or memory fails, and `sh.exec()` reports `limit` as a host error.
+Each script charges the view's fuel and holds at most the view's memory, half of it as scratch. A script that spends its fuel or memory fails, and `sh.exec()` reports `limit` as a host error. A guest's `tools.sh.exec()` runs under the grants, variables and limits of the guest's view and cannot widen them. Its promise rejects with `Limit` at a bound.
 
 **Variables and directory.** Every command, subshell and nested shell starts in the view's `cwd` and sees the view's `env` variables as exported ones. A scope that keeps fewer variables exports fewer. Python reads the same variables from `os.environ`.
 

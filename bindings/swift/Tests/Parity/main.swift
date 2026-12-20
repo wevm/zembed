@@ -456,12 +456,13 @@ func lazyScript() async throws {
       + "|log:\(flat(log))|calls:\(later.calls.joined(separator: ","))")
 }
 
-// A scoped view's variables, a write through a link to a read-only file, and a pipe at its
-// bound and one byte past it.
+// A scoped view's variables, a write through a link to a read-only file, a pipe at its bound
+// and one byte past it, the same narrowing in the view's nested script, and git's refusal of a
+// URL remote.
 func shellBounds() async throws {
   let sandbox = try await Sandbox.create(
     Create(
-      tools: [fs(), sh()], files: [("/work/app/README", []), ("/work/etc/hosts", Array("kept\n".utf8))],
+      tools: [javascript(), fs(), sh()], files: [("/work/app/README", []), ("/work/etc/hosts", Array("kept\n".utf8))],
       cwd: "/work/app",
       env: ["STAGE": "prod", "TOKEN": "t0"]))
   let view = try sandbox.scope(
@@ -485,10 +486,23 @@ func shellBounds() async throws {
   } catch HostError.limit {
     whole = "limit"
   }
+  let guest = try firstText(
+    try await view.js.exec(
+      #"const s = await tools.sh.exec('echo "$STAGE:${TOKEN-unset}"; echo pwn > /work/etc/hosts; cd /work/etc && (pwd)'); "#
+        + "const fit = await tools.sh.exec('yes | head -c 2097152 > n; cat n | tail -c 4194304 | wc -c'); "
+        + "const past = await tools.sh.exec('echo >> n; cat n | tail -c 4194304 | wc -c')"
+        + ".then(() => 'ran', e => e.message); "
+        + "text(s.exitCode + ':' + s.stdout + s.stderr + fit.stdout + past)"
+    ).output)
+  let push = try await view.sh.exec(
+    "export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b; "
+      + "git init -q -b main r && cd r && echo a > f && git add f && git commit -qm a; "
+      + "git push https://api.example.org/r.git main; echo $?")
   let flat = { (text: String) in text.replacingOccurrences(of: "\n", with: "/") }
   write(
     "env:\(env.exitCode):\(flat(env.stdout)):\(flat(env.stderr))|at:\(flat(at.stdout))|over:\(over)"
-      + "|stream:\(flat(stream.stdout))|whole:\(whole)")
+      + "|stream:\(flat(stream.stdout))|whole:\(whole)|nested:\(flat(guest))"
+      + "|push:\(flat(push.stdout + push.stderr))")
 }
 
 // Shell and Python commit to a store without a checkpoint, a takeover fences the old owner,

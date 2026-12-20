@@ -792,11 +792,12 @@ test "sh: a pipe holds an eighth of the view's memory and a run past it fails at
     // the main shell's bound does, instead of dropping the stage's output.
     try expectScript(box.sh, "{ x=$(printf %300000s); echo ${#x}; } | cat", 0, "300000\n", "");
     try expectError(error.Limit, box.sh.exec("{ x=$(printf %3000000s); echo ${#x}; } | cat; echo after"));
-    // A spawned script and a guest's nested script meet the same bound.
+    // A spawned script and a guest's nested script meet the same bound, and the guest reads
+    // it by name as it reads a denial.
     try expectError(error.Limit, box.sh.spawn("cat nine | sort | wc -c", .{}));
     try host.expectRun(box.js,
         \\text(await tools.sh.exec('cat nine | sort | wc -c').then(() => 'ran', e => e.message))
-    , "Tool failed");
+    , "Limit");
 }
 
 test "sh: a loop parks on a full pipe while its reader takes each line" {

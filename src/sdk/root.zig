@@ -6695,11 +6695,13 @@ pub const Sandbox = struct {
             return .{ .message = code };
         }
 
-        // A guest reads a denial by name. Other host errors can carry private detail.
+        // A guest reads a denial and a bound by name, as a file read past the budget rejects
+        // with `Limit`. Other host errors can carry private detail.
         fn refusal(err: anytype) Answer {
             const name = @errorName(err);
             assert(!std.mem.eql(u8, name, "Canceled"));
-            return .{ .message = if (std.mem.eql(u8, name, "Denied")) "Denied" else "Tool failed" };
+            const public = std.mem.eql(u8, name, "Denied") or std.mem.eql(u8, name, "Limit");
+            return .{ .message = if (public) name else "Tool failed" };
         }
 
         const Receipts = struct { owner: *stores.Owner, run: []const u8, sequence: u32 };
