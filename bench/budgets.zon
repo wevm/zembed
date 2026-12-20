@@ -121,6 +121,7 @@
     // that park mid-stream took it to 4,805,832 bytes, and `wc`, `head` and `grep` that
     // stream a pipe to 4,810,095. The library modules _asyncio, _interpreters and
     // _interpqueues, a select that waits on the thread scheduler, and `except*` (its compiler
-    // path and the prelude's `_eg_match` and `_eg_reraise`) took it to 4,814,014.
-    .core_py_wasm_bytes = 4_815_000,
+    // path and the prelude's `_eg_match` and `_eg_reraise`) took it to 4,814,014, and
+    // `select.epoll` to 4,815,311.
+    .core_py_wasm_bytes = 4_816_000,
 }

@@ -4862,3 +4862,23 @@ test "py: except* splits a group among its clauses and raises the rest again" {
         " ExceptionGroup('eg', [ValueError(1)])\n" ++
         "naked ExceptionGroup('', (ValueError(7),))\n", "");
 }
+
+test "py: epoll reports an edge-triggered socket once per rising event" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The second poll finds no new edge, and `fromfd` shares the interest list.
+    try expectPython(box.py,
+        \\import _socket, select
+        \\a, b = _socket.socketpair()
+        \\ep = select.epoll()
+        \\ep.register(a.fileno(), select.EPOLLIN | select.EPOLLOUT | select.EPOLLET)
+        \\print(ep.poll(0) == [(a.fileno(), select.EPOLLOUT)], ep.poll(0))
+        \\b.send(b'x')
+        \\print(ep.poll(0) == [(a.fileno(), select.EPOLLIN | select.EPOLLOUT)])
+        \\shared = select.epoll.fromfd(ep.fileno())
+        \\shared.unregister(a.fileno())
+        \\print(ep.poll(0))
+        \\ep.close()
+        \\print(ep.closed)
+    , 0, "True []\nTrue\n[]\nTrue\n", "");
+}
