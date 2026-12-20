@@ -54,7 +54,9 @@ const runner =
     \\            why = "\t%s" % type(err[1]).__name__
     \\    why = why.replace("\n", " ").replace("\x1e", " ")
     \\    if len(why) > 320: why = why[:100] + " ... " + why[-200:]
-    \\    sys.__stdout__.write("\x1e%s %s%s\n" % (kind, tid, why))
+    \\    # A test may leave its output without a newline, as the verbose timings do, so each
+    \\    # marker starts its own line.
+    \\    sys.__stdout__.write("\n\x1e%s %s%s\n" % (kind, tid, why))
     \\# A test that runs past its fuel fails with this, and the module goes on to the next test.
     \\class TestFuelExceeded(BaseException): pass
     \\def ring(): raise TestFuelExceeded("the test ran past %d units of fuel" % test_fuel)
