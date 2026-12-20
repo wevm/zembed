@@ -1,6 +1,7 @@
 /**
  * Build and stage the sandbox core's modules: each library, with and without Intl, and with and
  * without the shell. `zig build ts-wasm` runs first, so a staged module never predates the core.
+ * Stage the Intl locale files beside them, which the package exports as `zembed/intl/<tag>.zint`.
  * @module
  */
 import * as Child from 'node:child_process'
@@ -28,3 +29,11 @@ for (const name of await Fs.readdir(destination))
   if (name.endsWith('.wasm')) await Fs.rm(new URL(name, destination))
 for (const name of await Fs.readdir(source))
   if (name.endsWith('.wasm')) await Fs.copyFile(new URL(name, source), new URL(name, destination))
+
+const locales = new URL('src/intl/data/', root)
+const intl = new URL('../src/intl/', import.meta.url)
+await Fs.rm(intl, { force: true, recursive: true })
+await Fs.mkdir(intl, { recursive: true })
+for (const name of await Fs.readdir(locales))
+  if (name.endsWith('.zint') && name !== 'locale.zint')
+    await Fs.copyFile(new URL(name, locales), new URL(name, intl))

@@ -6,6 +6,9 @@
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
 import * as crypto from 'node:crypto'
+import * as nodeFs from 'node:fs'
+import * as nodeOs from 'node:os'
+import * as nodePath from 'node:path'
 import { Image, type Live, Sandbox, type State } from '../../bindings/ts/dist/index.js'
 import { github, live } from '../../bindings/ts/dist/backends/index.js'
 import { memory } from '../../bindings/ts/dist/stores/index.js'
@@ -1319,6 +1322,83 @@ print(n, input(), open('out.txt').read())`,
       path,
     )
   process.stdout.write(`Differential (${count}): an inspected script's commands and verdicts.\n`)
+}
+
+// Every host binds a sandbox's locale files into its snapshots, and every host refuses another
+// host's snapshot under other, missing or extra files with the core's words for the first cause.
+// A file whose body no longer matches its SHA-256, or whose header names another tag than its
+// key, fails creation. The relabeled file keeps de's body, so only its header tag differs.
+{
+  using dir = nodeFs.mkdtempDisposableSync(nodePath.join(nodeOs.tmpdir(), 'zembed-locales-'))
+  const relabel = (bytes: Uint8Array, tag: string) => {
+    const copy = bytes.slice()
+    copy.fill(0, 24, 40)
+    copy.set(new TextEncoder().encode(tag), 24)
+    return copy
+  }
+  const german = relabel(new Uint8Array(nodeFs.readFileSync('src/intl/data/de.zint')), 'de-DE')
+  const damaged = german.slice()
+  damaged[damaged.length - 1]! ^= 1
+  const edited = damaged.slice()
+  edited.set(crypto.createHash('sha256').update(edited.subarray(96)).digest(), 40)
+  const files = { damaged, edited, fr: new Uint8Array(nodeFs.readFileSync('src/intl/data/fr.zint')), german }
+  for (const [name, bytes] of Object.entries(files)) nodeFs.writeFileSync(nodePath.join(dir.path, `${name}.zint`), bytes)
+  type Entries = readonly (readonly [string, keyof typeof files])[]
+  type Host = (entries: Entries, snapshot?: Uint8Array) => Promise<Uint8Array>
+  const encode = (text: string) => new TextEncoder().encode(text)
+  const wasmLocales: Host = async (entries, snapshot) => {
+    const locales = Object.fromEntries(entries.map(([tag, name]) => [tag, files[name]]))
+    const box = await Sandbox.create({ tools: [javascript({ locales })] }).catch(
+      (error: Error & { code?: string }) => error,
+    )
+    if (box instanceof Error) {
+      if (box.code === 'invalid-locale') return encode('invalid-locale')
+      throw box
+    }
+    await using _ = box
+    if (!snapshot) {
+      using cell = box.js.spawn('text(await tools.a(1))')
+      return new Uint8Array([...encode('ok\n'), ...cell.snapshot()])
+    }
+    try {
+      box.js.restore({ snapshot }).close()
+      return encode('ok')
+    } catch (error) {
+      const { code, message } = error as Error & { code?: string }
+      if (code === 'stale-snapshot') return encode(`stale-snapshot:${message}`)
+      throw error
+    }
+  }
+  const nativeLocales = (file: string): Host => async (entries, snapshot) =>
+    new Uint8Array(child.execFileSync(file, ['--locales'], {
+      env: {
+        ...process.env,
+        ZEMBED_LOCALES: entries.map(([tag, name]) => `${tag}=${nodePath.join(dir.path, `${name}.zint`)}`).join(','),
+      },
+      input: snapshot ?? new Uint8Array(),
+      maxBuffer: 9 << 20,
+      timeout: 60000,
+    }))
+  const localeHosts: Record<string, Host> = { wasm: wasmLocales }
+  for (const [name, file] of Object.entries(natives)) localeHosts[name] = nativeLocales(file)
+  const restores = [
+    { entries: [['de-DE', 'german']], line: 'ok' },
+    { entries: [['de-DE', 'edited']], line: 'stale-snapshot:locale de-DE differs' },
+    { entries: [], line: 'stale-snapshot:locale de-DE missing' },
+    { entries: [['de-DE', 'german'], ['fr', 'fr']], line: 'stale-snapshot:locale fr extra' },
+  ] as const
+  const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
+  for (const [from, make] of Object.entries(localeHosts)) {
+    const made = await make([['de-DE', 'german']])
+    assert.equal(text(made.subarray(0, 3)), 'ok\n', from)
+    for (const [to, restore] of Object.entries(localeHosts))
+      for (const entry of restores)
+        assert.equal(text(await restore(entry.entries, made.subarray(3))), entry.line, `${from} to ${to}`)
+  }
+  for (const [name, create] of Object.entries(localeHosts))
+    for (const entries of [[['de-DE', 'damaged']], [['fr', 'german']]] as const)
+      assert.equal(text(await create(entries)), 'invalid-locale', name)
+  process.stdout.write(`Differential (${count}): ${restores.length} locale restores across ${pairs}, 2 refused files.\n`)
 }
 
 // Each host builds the same image from the same setup, and every host runs every image.

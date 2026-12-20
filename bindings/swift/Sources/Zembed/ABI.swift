@@ -17,7 +17,9 @@ public enum HostError: Error, Equatable, Sendable {
   case sessionUnavailable
   case invalidImage
   case invalidSnapshot
-  case staleSnapshot
+  /// The build, image, workspace, grants or locales changed. The text names a locale
+  /// refusal, such as `locale fr extra`, and is empty for any other cause.
+  case staleSnapshot(String)
   case capabilityDenied
   case outOfMemory
   case invalidPath
@@ -49,6 +51,7 @@ public enum HostError: Error, Equatable, Sendable {
   case fenced
   case unavailable
   case invalid
+  case invalidLocale
   /// A restore refused a checkpoint another release wrote, for this reason.
   case incompatible(Incompatibility)
   /// Image setup failed. The text holds the setup error's name and message.
@@ -76,7 +79,7 @@ func hostError(_ status: Int32) -> HostError? {
   case 13: return .sessionUnavailable
   case 14: return .invalidImage
   case 15: return .invalidSnapshot
-  case 16: return .staleSnapshot
+  case 16: return .staleSnapshot("")
   case 17: return .capabilityDenied
   case 18: return .outOfMemory
   case 19: return .invalidPath
@@ -111,6 +114,7 @@ func hostError(_ status: Int32) -> HostError? {
   case 48: return .incompatible(.format)
   case 49: return .incompatible(.specVersion)
   case 50: return .incompatible(.fingerprint)
+  case 51: return .invalidLocale
   default: return .other
   }
 }

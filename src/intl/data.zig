@@ -3,8 +3,10 @@
 //! A file is a header, a directory of u16 tables, string ends and a UTF-8 pool.
 //!
 //! `Source` is the loader interface: a host returns a locale's file as a borrowed slice that
-//! outlives the call (`intl.callWith`). Cells embed every locale (`embedded`). English and the locale
-//! tables are always embedded, so a host that supplies no other locale still formats English.
+//! outlives the call (`intl.callWith`). `Embedded(true)` holds every locale, as native builds
+//! link it, and `Embedded(false)` holds English alone, as Wasm modules link it. `Set` serves a
+//! sandbox: English from the build, then the files its host supplied, which `check` accepted.
+//! English and the locale tables are always embedded, so every source formats English.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -15,6 +17,11 @@ pub const header_len: u32 = 96;
 pub const Kind = enum(u16) { locale_tables = 0, locale = 1 };
 
 pub const OpenError = error{Malformed};
+
+/// The offsets of a header's tag (16 bytes, zero padded) and of its body's SHA-256.
+pub const tag_at: u32 = 24;
+pub const tag_len: u32 = 16;
+pub const sum_at: u32 = 40;
 
 /// A validated file. Every offset and index it hands out lies inside `bytes`.
 pub const File = struct {
@@ -58,7 +65,7 @@ pub const File = struct {
 
     /// The tag in the header, such as `de-AT`.
     pub fn tag(f: File) []const u8 {
-        const raw = f.bytes[24..40];
+        const raw = f.bytes[tag_at..][0..tag_len];
         const end = std.mem.indexOfScalar(u8, raw, 0) orelse raw.len;
         assert(end <= 16);
         assert(f.bytes.len >= header_len);
@@ -109,31 +116,20 @@ pub const Table = struct {
 };
 
 /// The loader a host supplies: the file of locale `tag` (such as `de-AT`), borrowed for as
-/// long as the formatter runs, or null when the host has none.
+/// long as the formatter runs, or null when the host has none. `has_language` reports whether
+/// any file of a language is present, which locale negotiation reads.
 pub const Source = struct {
-    ctx: ?*anyopaque = null,
-    get: *const fn (ctx: ?*anyopaque, tag: []const u8) ?[]const u8,
+    ctx: ?*const anyopaque = null,
+    get: *const fn (ctx: ?*const anyopaque, tag: []const u8) ?[]const u8,
+    has_language: *const fn (ctx: ?*const anyopaque, lang: []const u8) bool,
 };
 
 /// The locales with number data, sorted. `src/intl/gen/numbers.mjs` writes one file each.
-pub const tags = [_][]const u8{
-    "ar", "ar-EG", "bn",    "ca",    "cs",    "da",    "de",    "de-AT",   "de-CH",   "de-LI",
-    "el", "en",    "en-AU", "en-CA", "en-CH", "en-GB", "en-IN", "es",      "es-419",  "es-MX",
-    "fa", "fa-AF", "fi",    "fil",   "fr",    "fr-BE", "fr-CA", "fr-CH",   "he",      "hi",
-    "hu", "id",    "it",    "it-CH", "ja",    "ko",    "ms",    "nb",      "nl",      "nl-BE",
-    "no", "pl",    "pt",    "pt-PT", "ro",    "ru",    "sr",    "sr-Latn", "sv",      "sw",
-    "ta", "th",    "tr",    "uk",    "ur",    "vi",    "zh",    "zh-HK",   "zh-Hant",
-};
+pub const tags = @import("tags.zig").all;
 
 comptime {
     for (tags[1..], tags[0 .. tags.len - 1]) |b, a| assert(std.mem.order(u8, a, b) == .lt);
 }
-
-const files = blk: {
-    var list: [tags.len][]const u8 = undefined;
-    for (tags, 0..) |t, i| list[i] = @embedFile("data/" ++ t ++ ".zint");
-    break :blk list;
-};
 
 pub const english = @embedFile("data/en.zint");
 pub const locale_tables = @embedFile("data/locale.zint");
@@ -154,15 +150,101 @@ pub fn indexOf(tag: []const u8) ?u32 {
     return null;
 }
 
-fn embeddedGet(ctx: ?*anyopaque, tag: []const u8) ?[]const u8 {
-    assert(ctx == null);
-    const i = indexOf(tag) orelse return null;
-    assert(i < files.len);
-    return files[i];
+/// Whether `tag` names English or one of its regional files, which every build embeds.
+pub fn isEnglish(tag: []const u8) bool {
+    return std.mem.eql(u8, tag, "en") or std.mem.startsWith(u8, tag, "en-");
 }
 
-/// Every locale, from the files built into the executable's read-only data.
-pub const embedded: Source = .{ .get = embeddedGet };
+/// The language subtag of `tag`: what precedes its first hyphen.
+fn languageOf(tag: []const u8) []const u8 {
+    const end = std.mem.indexOfScalar(u8, tag, '-') orelse tag.len;
+    assert(end <= tag.len);
+    return tag[0..end];
+}
+
+/// The files a build embeds in its read-only data: every locale when `all`, else English
+/// alone. Lazy analysis links only the instance a build names, so a Wasm module that names
+/// `Embedded(false)` carries none of the other files.
+pub fn Embedded(comptime all: bool) type {
+    return struct {
+        const files = blk: {
+            var list: [tags.len][]const u8 = undefined;
+            for (tags, 0..) |t, i| list[i] = if (all or isEnglish(t)) @embedFile("data/" ++ t ++ ".zint") else "";
+            break :blk list;
+        };
+
+        fn get(ctx: ?*const anyopaque, tag: []const u8) ?[]const u8 {
+            assert(ctx == null);
+            const i = indexOf(tag) orelse return null;
+            assert(i < files.len);
+            return if (files[i].len == 0) null else files[i];
+        }
+
+        fn hasLanguage(ctx: ?*const anyopaque, lang: []const u8) bool {
+            assert(ctx == null);
+            for (tags, files) |t, f| if (f.len != 0 and std.mem.eql(u8, languageOf(t), lang)) return true;
+            return false;
+        }
+
+        pub const source: Source = .{ .get = get, .has_language = hasLanguage };
+    };
+}
+
+/// Every locale, as a native build embeds them.
+pub const embedded: Source = Embedded(true).source;
+
+/// One locale file a host supplied, keyed by the tag its header names.
+pub const Supplied = struct { tag: []const u8, bytes: []const u8 };
+
+/// A sandbox's locales: the build's English files, then the files its host supplied, sorted
+/// by tag. A supplied file replaces an embedded one of the same tag, and no other embedded
+/// file serves, so a sandbox formats alike on every target. The set borrows `list`.
+pub const Set = struct {
+    list: []const Supplied = &.{},
+
+    fn find(set: *const Set, tag: []const u8) ?[]const u8 {
+        for (set.list) |item| if (std.mem.eql(u8, item.tag, tag)) return item.bytes;
+        assert(set.list.len <= max_supplied);
+        return null;
+    }
+
+    fn get(ctx: ?*const anyopaque, tag: []const u8) ?[]const u8 {
+        const set: *const Set = @ptrCast(@alignCast(ctx.?));
+        if (set.find(tag)) |bytes| return bytes;
+        if (!isEnglish(tag)) return null;
+        return Embedded(false).source.get(null, tag);
+    }
+
+    fn hasLanguage(ctx: ?*const anyopaque, lang: []const u8) bool {
+        const set: *const Set = @ptrCast(@alignCast(ctx.?));
+        for (set.list) |item| if (std.mem.eql(u8, languageOf(item.tag), lang)) return true;
+        assert(set.list.len <= max_supplied);
+        return std.mem.eql(u8, lang, "en");
+    }
+
+    /// The source over this set. The set must outlive every call that reads it.
+    pub fn source(set: *const Set) Source {
+        return .{ .ctx = set, .get = get, .has_language = hasLanguage };
+    }
+};
+
+/// The most locale files one sandbox takes. It bounds every lookup over a `Set`.
+pub const max_supplied: u32 = 256;
+
+pub const CheckError = error{InvalidLocale};
+
+/// Accepts a locale file a host supplied under `tag`: a valid header and directory of kind
+/// `locale`, a body whose SHA-256 matches the header's, and a header tag equal to `tag`.
+pub fn check(bytes: []const u8, tag: []const u8) CheckError!void {
+    const f = File.open(bytes, .locale) catch return error.InvalidLocale;
+    if (tag.len == 0 or tag.len > tag_len) return error.InvalidLocale;
+    if (!std.mem.eql(u8, f.tag(), tag)) return error.InvalidLocale;
+    var sum: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes[header_len..], &sum, .{});
+    if (!std.mem.eql(u8, &sum, bytes[sum_at..][0..32])) return error.InvalidLocale;
+    assert(bytes.len >= header_len);
+    assert(f.tag().len == tag.len);
+}
 
 pub fn read16(bytes: []const u8, at: u32) u16 {
     assert(at + 2 <= bytes.len);

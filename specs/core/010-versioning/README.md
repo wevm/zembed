@@ -72,6 +72,14 @@ every release. Of 733 commits since 12 Dec 2026, 346 touched `src/shell` and 22 
 `src/cell/prelude.js` (`git log`). A library script still binds a snapshot through its base
 image hash, and a mismatch there reads as `StaleSnapshot`, a change of host configuration.
 
+A JavaScript tool's locale files bind a snapshot the same way. A snapshot of a sandbox with
+supplied locales ends with each file's 16-byte tag and its header's SHA-256, then the count
+and the magic `ZEMBLOC1`. A restore compares the list with its sandbox's files and refuses
+with `StaleSnapshot` at the first saved tag that differs or is missing, then at the first new
+tag. The refusal reads `locale TAG differs`, `locale TAG missing` or `locale TAG extra`, and
+`zembed_sandbox_refusal` returns it. A snapshot of a sandbox without locales carries no
+trailer, so its bytes and the checkpoint corpus stay unchanged.
+
 A lone shell or Python root replays its script and depends on no engine layout. Its checkpoint
 records fingerprint 0, which every build accepts. Any frame that holds a JavaScript realm
 makes the checkpoint record the build's fingerprint. A runtime image's stamp records it too,
@@ -195,6 +203,7 @@ refreshes it when a change should resume it again.
 | Header order and fingerprint presence | Zig SDK suite, `checkpoint: refuse another release's format, spec version and fingerprint by name` | Conformance-tested on the default and Node images |
 | Old checkpoints resume or refuse | `zig build checkpoints`, in `test-corpora` | 8 fixtures: 4 resumed at spec version 1, 4 refused by format |
 | A stamp binds its build | TypeScript `Image.test.ts` | A changed fingerprint byte reads as `invalid-image` |
+| A snapshot binds its locale files | `test:sdk:conformance` ([parity](../../../tests/sdk/parity.ts)) | Conformance-tested: differs, missing and extra across every SDK pair |
 | The fingerprint is target-independent | `js.layout` on x86_64 Linux, aarch64 macOS and wasm32-wasi, Debug and ReleaseSmall | Equal digests on all five builds |
 
 Planted bugs, applied by hand and reverted:

@@ -244,6 +244,15 @@ public enum Reply: Sendable {
 }
 
 extension Handle {
+  /// Throws a restore's status. A stale snapshot carries the core's locale refusal, if any.
+  func checkRestore(_ status: Int32) throws {
+    if case .staleSnapshot(_)? = hostError(status) {
+      let text = (try? Core.buffer { zembed_sandbox_refusal(raw, $0) }) ?? []
+      throw HostError.staleSnapshot(String(decoding: text, as: UTF8.self))
+    }
+    try Core.check(status)
+  }
+
   func spawn(_ source: String, options: Json) throws -> Cell {
     var job: OpaquePointer?
     let status = Core.with(source) { text in
@@ -255,7 +264,7 @@ extension Handle {
 
   func restore(_ checkpoint: [UInt8], language: String, replies: [Reply]) throws -> Cell {
     var job: OpaquePointer?
-    try Core.check(Core.with(language) { name in
+    try checkRestore(Core.with(language) { name in
       Core.with(checkpoint) { bytes in
         Core.with(Json.array(replies.map(\.json)).text) {
           zembed_sandbox_restore_checkpoint(raw, name, bytes, $0, &job)
@@ -358,7 +367,7 @@ public struct JavaScript: Sendable {
     let status = Core.with(snapshot) { bytes in
       Core.with(options) { zembed_sandbox_restore(handle.raw, bytes, $0, &job) }
     }
-    try Core.check(status)
+    try handle.checkRestore(status)
     return Cell(job: job!, handle: handle)
   }
 }
@@ -549,7 +558,7 @@ public struct Sessions: Sendable {
     let status = Core.with(snapshot) { bytes in
       Core.with(options) { zembed_session_restore(handle.raw, bytes, $0, &raw) }
     }
-    try Core.check(status)
+    try handle.checkRestore(status)
     return Session(raw: raw!, handle: handle)
   }
 }

@@ -9,8 +9,8 @@ use std::sync::{
 use support::wait;
 use zembed::{
     Answer, Call, Clock, Deterministic, Error, Event, ExecOptions, Incompatibility, Limits, Output,
-    Reply, RunError, SPEC_VERSION, Sandbox, SessionOptions, SpawnOptions, Status, Timers, Value,
-    json, sandbox,
+    Refusal, Reply, RunError, SPEC_VERSION, Sandbox, SessionOptions, SpawnOptions, Status, Timers,
+    Value, json, sandbox,
 };
 
 // A clock that reads 41, below each test's `startedAt` and every `now`.
@@ -299,6 +299,55 @@ fn restore_reports_stored_values_and_keeps_them_in_the_result()
     assert_eq!(run.output, [Output::Text("done".into())]);
     assert_eq!(run.stored.get("k"), Some(&json!("kept")));
     assert_eq!(run.stored.get("n"), Some(&json!(2)));
+    Ok(())
+}
+
+#[test]
+fn restore_binds_the_sandbox_locale_files() -> Result<(), Box<dyn std::error::Error>> {
+    // The relabeled file keeps de's body, so its SHA-256 still matches its header.
+    let de: std::sync::Arc<[u8]> = include_bytes!("../../../src/intl/data/de.zint")
+        .as_slice()
+        .into();
+    let mut other = de.to_vec();
+    other[24..40].fill(0);
+    other[24..29].copy_from_slice(b"de-AT");
+    let with = |files: &[(&str, &std::sync::Arc<[u8]>)]| {
+        Sandbox::with_tool(sandbox::JavaScriptOptions {
+            locales: files
+                .iter()
+                .map(|(tag, data)| ((*tag).to_owned(), std::sync::Arc::clone(data)))
+                .collect(),
+            ..Default::default()
+        })
+    };
+    let german = with(&[("de", &de)])?;
+    let snapshot = german.js.spawn("text(await tools.price())")?.snapshot()?;
+    assert!(with(&[("de", &de)])?.js.restore(&snapshot).is_ok());
+    let refusal =
+        |files: &[(&str, &std::sync::Arc<[u8]>)]| -> Result<String, Box<dyn std::error::Error>> {
+            match with(files)?.js.restore(&snapshot) {
+                Err(error @ Error::StaleSnapshot(_)) => Ok(error.to_string()),
+                other => Err(format!("expected a stale snapshot, got {:?}", other.err()).into()),
+            }
+        };
+    let austrian: std::sync::Arc<[u8]> = other.clone().into();
+    assert_eq!(refusal(&[])?, "locale de missing");
+    assert_eq!(
+        refusal(&[("de", &de), ("de-AT", &austrian)])?,
+        "locale de-AT extra"
+    );
+    // A file under another tag's key, or with a body its SHA-256 no longer matches, fails.
+    assert!(matches!(
+        with(&[("fr", &de)]),
+        Err(sandbox::HostError::InvalidLocale)
+    ));
+    let last = other.len() - 1;
+    other[last] ^= 1;
+    let damaged: std::sync::Arc<[u8]> = other.into();
+    assert!(matches!(
+        with(&[("de-AT", &damaged)]),
+        Err(sandbox::HostError::InvalidLocale)
+    ));
     Ok(())
 }
 
@@ -817,7 +866,7 @@ fn errors_read_as_distinct_lowercase_messages() {
         Error::Open,
         Error::Restore,
         Error::Diverged,
-        Error::StaleSnapshot,
+        Error::StaleSnapshot(Refusal::default()),
         Error::Snapshot,
         Error::SessionUnavailable,
         Error::UnknownCall,

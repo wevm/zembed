@@ -95,10 +95,11 @@ fn intlCall(vm: *Vm, _: Value, args: []const Value) Error!Value {
     return call(vm, .intl, args);
 }
 
-/// The Intl branch of a `Vm.image_call` hook over a pure formatter `call`, which reads UTF-8 arguments and writes its
-/// reply to `out`, returning the reply's length, or null when `out` is too small. The
-/// formatter is pure, so a collection that repeats the call repeats nothing.
-pub fn intlBridge(comptime call: fn ([]const []const u8, []u8) ?u32) fn (*Vm, []const Value) Error!Value {
+/// The Intl branch of a `Vm.image_call` hook over a pure formatter `call`, which reads the
+/// host's `Vm.intl_source` and UTF-8 arguments and writes its reply to `out`, returning the
+/// reply's length, or null when `out` is too small. The formatter is pure, so a collection
+/// that repeats the call repeats nothing.
+pub fn intlBridge(comptime call: fn (?*const anyopaque, []const []const u8, []u8) ?u32) fn (*Vm, []const Value) Error!Value {
     return struct {
         fn bridge(vm: *Vm, args: []const Value) Error!Value {
             const hook = call;
@@ -127,11 +128,11 @@ pub fn intlBridge(comptime call: fn ([]const []const u8, []u8) ?u32) fn (*Vm, []
                 slices[i] = input[start..writer.end];
             }
             assert(writer.end <= total);
-            if (hook(slices[0..args.len], &local_out)) |len| return .string(try vm.heap.utf8(local_out[0..len]));
+            if (hook(vm.intl_source, slices[0..args.len], &local_out)) |len| return .string(try vm.heap.utf8(local_out[0..len]));
             const a = gpa orelse return vm.throwError(vm.realm.range_error, "Intl result too long");
             const big = a.alloc(u8, 1 << 20) catch return vm.throwError(vm.realm.range_error, "Intl out of memory");
             defer a.free(big);
-            const len = hook(slices[0..args.len], big) orelse return vm.throwError(vm.realm.range_error, "Intl result too long");
+            const len = hook(vm.intl_source, slices[0..args.len], big) orelse return vm.throwError(vm.realm.range_error, "Intl result too long");
             assert(len <= big.len);
             return .string(try vm.heap.utf8(big[0..len]));
         }

@@ -360,7 +360,10 @@ fn dropArena(box: *Box) void {
 
 fn create(box: *Box, text: []const u8, store: ?*sdk.Sandbox.Store) !Sandbox {
     const arena = box.arena.allocator();
-    const parsed = try wire.parseCreate(arena, text, .{
+    // The sandbox copies each locale file, so the decoded files go when create returns.
+    var scratch = Arena.init(gpa);
+    defer scratch.deinit();
+    const parsed = try wire.parseCreate(arena, scratch.allocator(), text, .{
         .owner = box,
         .run = runAction,
         .send = unreachableSend,
@@ -1245,6 +1248,15 @@ export fn zembed_sandbox_id(handle: *Handle, out: *Buf) i32 {
     defer writer.deinit();
     std.json.Stringify.value(handle.box.sandbox.id, .{}, &writer.writer) catch
         return comptime index("OutOfMemory");
+    return written(&writer, out);
+}
+
+/// Writes why the sandbox's last restore refused its snapshot's locales as UTF-8, such as
+/// `locale fr extra`, or nothing when no locale refused it.
+export fn zembed_sandbox_refusal(handle: *Handle, out: *Buf) i32 {
+    var writer = Io.Writer.Allocating.init(gpa);
+    defer writer.deinit();
+    writer.writer.writeAll(handle.box.sandbox.localeRefusal()) catch return comptime index("OutOfMemory");
     return written(&writer, out);
 }
 

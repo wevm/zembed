@@ -358,6 +358,9 @@ pub const Vm = struct {
     /// The natives an image's own scripts call, which the host of that image binds: its
     /// deferred scripts (`%ImageScript%`) and the Intl formatter (`%Intl%`, `src/intl`).
     image_call: ?*const fn (*Vm, ImageCall, []const Value) Error!Value = null,
+    /// The locale data the host's Intl formatter reads, opaque to the engine. The host rebinds
+    /// it after restore, as it does `image_call`.
+    intl_source: ?*const anyopaque = null,
     /// The host's monotonic clock in milliseconds, which `performance.now()` reads, and the
     /// reading `performance.timeOrigin` holds.
     monotonic: ?*const fn () f64 = null,

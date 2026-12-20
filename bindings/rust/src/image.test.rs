@@ -49,7 +49,7 @@ fn runtime_images_start_every_cell_from_setup() -> Result<(), Box<dyn std::error
     let plain = Sandbox::with_tool(sandbox::JavaScriptOptions::default())?;
     assert!(matches!(
         plain.js.session().restore(&snapshot),
-        Err(zembed::Error::StaleSnapshot)
+        Err(zembed::Error::StaleSnapshot(_))
     ));
     assert!(matches!(
         plain.js.session().restore(b"not a snapshot"),

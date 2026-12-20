@@ -18,6 +18,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len == 2 and std.mem.eql(u8, args[1], "--mount-metadata")) return mountMetadata(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--stored-scripts")) return storedScripts(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--shell-bounds")) return shellBounds(init);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--locales")) return locales(init);
     var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
     if (args.len == 4 and std.mem.eql(u8, args[1], "--drain"))
@@ -1103,3 +1104,50 @@ const Plain = struct {
         return .{ .bytes = "A", .revision = 1 };
     }
 };
+
+// Create a sandbox with the locale files ZEMBED_LOCALES names as `tag=path` pairs. Without input,
+// snapshot a cell waiting on a call, and print `ok`, a line feed and the snapshot. With input,
+// restore it and print `ok` or `stale-snapshot:` and the core's refusal. A refused file prints
+// `invalid-locale`.
+fn locales(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    var list: std.ArrayList(sdk.Sandbox.Locale) = .empty;
+    var pairs = std.mem.tokenizeScalar(u8, init.environ_map.get("ZEMBED_LOCALES") orelse "", ',');
+    while (pairs.next()) |pair| {
+        const at = std.mem.indexOfScalar(u8, pair, '=') orelse return error.Unexpected;
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, pair[at + 1 ..], arena, .limited(1 << 20));
+        try list.append(arena, .{ .tag = pair[0..at], .bytes = bytes });
+    }
+    var stdin = std.Io.File.stdin().readerStreaming(init.io, &.{});
+    const input = try stdin.interface.allocRemaining(arena, .limited(8 << 20));
+    var buffer: [4096]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+    const out = &stdout.interface;
+    var box = sdk.Sandbox.create(init.gpa, init.io, .{
+        .tools = &.{sdk.javascript(.{ .locales = list.items })},
+    }) catch |err| switch (err) {
+        error.InvalidLocale => {
+            try out.writeAll("invalid-locale");
+            return out.flush();
+        },
+        else => return err,
+    };
+    defer box.deinit();
+    if (input.len == 0) {
+        var cell = try box.js.spawn("text(await tools.a(1))", .{});
+        defer cell.deinit();
+        try out.writeAll("ok\n");
+        try cell.snapshot(out);
+        return out.flush();
+    }
+    var cell = box.js.restore(input) catch |err| switch (err) {
+        error.StaleSnapshot => {
+            try out.print("stale-snapshot:{s}", .{box.localeRefusal()});
+            return out.flush();
+        },
+        else => return err,
+    };
+    defer cell.deinit();
+    try out.writeAll("ok");
+    return out.flush();
+}

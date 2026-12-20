@@ -364,6 +364,7 @@ const cellCodes: readonly string[] = [
   'diverged',
   'invalid-image',
   'invalid-json',
+  'invalid-locale',
   'invalid-report',
   'invalid-snapshot',
   'not-paused',
@@ -384,6 +385,7 @@ const messages: Readonly<Record<string, string>> = {
   'invalid-image': 'The image does not match this module.',
   'invalid-json': 'Expected a JSON value.',
   'invalid-limit': 'Invalid cell limit.',
+  'invalid-locale': 'A locale file is damaged, names another tag or repeats one.',
   'invalid-policy': 'Invalid cell policy.',
   'invalid-report': 'Invalid cell report.',
   'invalid-snapshot': 'Invalid cell snapshot.',
@@ -391,7 +393,7 @@ const messages: Readonly<Record<string, string>> = {
   'out-of-memory': 'Cannot open the cell.',
   'report-limit': 'Report exceeds 16 MiB.',
   'session-unavailable': 'Restore a checkpoint.',
-  'stale-snapshot': 'The build, image, workspace or grants changed.',
+  'stale-snapshot': 'The build, image, workspace, grants or locales changed.',
   'timer-limit': 'Invalid timer delay.',
   unanswered: 'Answer a pending call before the next pass.',
   'unknown-call': 'No such pending call.',
@@ -517,8 +519,17 @@ function jobOf(handle: Handle, run: (out: number) => number, cell = false) {
   const { core } = handle.machine
   const { handle: job, status } = core.handle(run)
   if (cell) handle.machine.store?.defer()
+  if (status && Abi.statuses[status] === 'stale-snapshot') throw stale(handle)
   check(status, cell)
   return job
+}
+
+/** A restore's `stale-snapshot`, whose message names a locale refusal when the core reports one. */
+function stale(handle: Handle) {
+  const { core } = handle.machine
+  const { bytes } = core.buffer((out) => core.exports.zembed_sandbox_refusal(handle.raw, out))
+  const reason = new TextDecoder().decode(bytes)
+  return reason ? new Errors.HostError('stale-snapshot', reason) : cellError('stale-snapshot')
 }
 
 const cancelled: Result = Object.freeze({
@@ -1842,6 +1853,9 @@ function toolJson(item: Tools[number], custom: readonly Captured[]): Json {
       typescript: cells.typescript ?? true,
       ...(cells.image && { image: base64(cells.image) }),
       ...(cells.limits && { limits: cells.limits as Json }),
+      ...(cells.locales && {
+        locales: Object.entries(cells.locales).map(([tag, data]) => ({ data: base64(data), tag })),
+      }),
     }
   }
   if (item.name === 'fs') {

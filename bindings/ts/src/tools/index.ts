@@ -319,8 +319,8 @@ export declare namespace network {
 
 /** A JavaScript image and its cell policy. */
 export type JavaScript = {
-  /** Image and policy for the owner's manual cells and sessions. */
-  readonly cells: CellOptions
+  /** Image, locales and policy for the owner's manual cells and sessions. */
+  readonly cells: javascript.Options
   /** Interpreter namespace. */
   readonly name: 'js'
 }
@@ -343,16 +343,35 @@ export function javascript(options: javascript.Options = {}): JavaScript {
     typeof options !== 'object' ||
     Array.isArray(options) ||
     Object.keys(options).some(
-      (key) => !['image', 'lib', 'limits', 'module', 'typescript'].includes(key),
+      (key) => !['image', 'lib', 'limits', 'locales', 'module', 'typescript'].includes(key),
     ) ||
-    (options.typescript !== undefined && typeof options.typescript !== 'boolean')
+    (options.typescript !== undefined && typeof options.typescript !== 'boolean') ||
+    !locales(options.locales)
   )
     throw new HostError('unsupported')
   return Object.freeze({ cells: { ...options }, name: 'js' })
 }
 
+/** Whether `input` is absent or a plain record of non-empty tags to bytes. */
+function locales(input: unknown) {
+  if (input === undefined) return true
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false
+  return Object.entries(input).every(([tag, data]) => tag && data instanceof Uint8Array)
+}
+
 /** Registration options. */
 export declare namespace javascript {
-  /** Select the guest image and syntax. */
-  type Options = CellOptions
+  /** Select the guest image, syntax and locales. */
+  type Options = CellOptions & {
+    /**
+     * Intl locale files beyond English, keyed by the tag each file's header names, such as
+     * `{ de: await readFile(new URL(import.meta.resolve('zembed/intl/de.zint'))) }`. The
+     * sandbox copies each file into its module's memory once. A locale without a file formats
+     * in English. `Sandbox.create` throws `invalid-locale` for a damaged file, a file of
+     * another tag or a tag given twice. Snapshots bind each tag and SHA-256, so a restore with
+     * other, missing or extra files throws `stale-snapshot`, whose message names the tag,
+     * such as `locale de differs`. Only `lib: ['esnext.intl']` formats with them.
+     */
+    locales?: Readonly<Record<string, Uint8Array>>
+  }
 }

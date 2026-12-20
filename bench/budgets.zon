@@ -50,7 +50,9 @@
     // slots took it to 1,408,783. The code section grew by 1,635 bytes, 519 for reports
     // and 252 for lookup.
     // Heap write marks, heap growth and the LZMA decoder took it from 1,408,761 to 1,412,717 bytes.
-    .core_wasm_bytes = 1_413_000,
+    // Host-supplied locale files (the `locales` wire field, its base64 decode, the header and
+    // SHA-256 check, and the refusal text) took it from 1,412,891 to 1,420,506 bytes.
+    .core_wasm_bytes = 1_421_000,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -73,8 +75,9 @@
     // `head` and `grep` that stream a pipe took it to 3,015,182 bytes.
     // Heap write marks and heap growth took it from 3,015,222 to 3,016,896 bytes. `tail` that
     // streams a pipe took it to 3,018,533 bytes. git's refusal of URL remotes, with git's texts,
-    // and a remote that opens only at its path took it to 3,019,957 bytes.
-    .core_sh_wasm_bytes = 3_020_500,
+    // and a remote that opens only at its path took it to 3,019,957 bytes. Host-supplied locale
+    // files, as in the core module above, took it to 3,027,808 bytes.
+    .core_sh_wasm_bytes = 3_028_000,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback

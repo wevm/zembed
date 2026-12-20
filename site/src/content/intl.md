@@ -103,7 +103,60 @@ The run emits `January 14, 2027`.
 
 ## Locales
 
-**Numbers, plural rules and locales format natively.** `Intl.NumberFormat`, `Intl.PluralRules`, `Intl.Locale`, `Intl.getCanonicalLocales` and `toLocaleString` on numbers run in the engine, from tables of 59 locales that every cell embeds. Plural rules cover every CLDR language. A number in a locale without a table formats as `en-US`.
+**Numbers, plural rules and locales format natively.** `Intl.NumberFormat`, `Intl.PluralRules`, `Intl.Locale`, `Intl.getCanonicalLocales` and `toLocaleString` on numbers run in the engine. Plural rules cover every CLDR language. A sandbox formats numbers in English and in each locale whose file its host supplies.
+
+**A host supplies a locale file at creation.** `locales` maps each tag to its file, one of the 59 that `src/intl/data` holds. The TypeScript package ships them as `zembed/intl/<tag>.zint`, which a Worker imports as data. A file whose header names another tag, or whose body fails its SHA-256, fails creation with `invalid-locale`.
+
+**Example: format an invoice total in German.** The sandbox reads `de.zint` and formats the total with its separators.
+
+```ts
+// Supply German number data to the Intl module.
+import * as Fs from 'node:fs/promises'
+import { Sandbox } from 'zembed'
+import { javascript } from 'zembed/tools'
+
+const de = await Fs.readFile(new URL(import.meta.resolve('zembed/intl/de.zint')))
+await using sandbox = await Sandbox.create({
+  tools: [javascript({ lib: ['esnext.intl'], locales: { de } })], // [!code highlight]
+})
+const result = await sandbox.js.exec(`text(new Intl.NumberFormat('de-DE').format(1234.5))`)
+console.log(result.output)
+// [{ text: '1.234,5', type: 'text' }]
+```
+
+```zig
+// Supply German number data to the linked Intl realm.
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .tools = &.{sdk.javascript(.{
+        .lib = &.{.@"esnext.intl"},
+        .locales = &.{.{ .tag = "de", .bytes = de }}, // [!code highlight]
+    })},
+});
+defer sandbox.deinit();
+```
+
+```rust
+// Supply German number data to the linked Intl realm.
+let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
+    lib: vec![sandbox::Library::EsnextIntl],
+    locales: [("de".to_owned(), de.into())].into(), // [!code highlight]
+    ..Default::default()
+})?;
+```
+
+```swift
+// Supply German number data to the linked Intl realm.
+let sandbox = try await Sandbox.create(
+  Create(tools: [
+    javascript(JavaScriptOptions(lib: [.esnextIntl], locales: ["de": de])) // [!code highlight]
+  ]))
+```
+
+**A locale without a file falls back to English.** `new Intl.NumberFormat('de-DE').format(1234.5)` returns `1,234.5` in a sandbox without `de`, its `resolvedOptions().locale` reads `en-US`, and `supportedLocalesOf('de-DE')` returns an empty list.
+
+**A snapshot binds its locale files.** It records each file's tag and SHA-256. A restore under other, missing or extra files fails with `stale-snapshot` in TypeScript and `StaleSnapshot` elsewhere, and the message names the cause: `locale de-DE differs`, `locale de-DE missing` or `locale fr extra`.
+
+**Each file costs its size once per sandbox.** A Wasm sandbox copies each file into its linear memory at creation, and every cell reads that copy. `de.zint` takes 19,196 bytes, and the largest file, `uk.zint`, 44,762. The Intl module carries only its English files, 208,246 bytes. Native builds embed all 59 locales, but a sandbox still serves only English and its supplied files, so both targets format alike.
 
 Dates, lists and relative times format English only, and every other locale falls back to it. The collator orders text by the Unicode root order and by each locale's tailoring, except Japanese, Korean and Chinese.
 

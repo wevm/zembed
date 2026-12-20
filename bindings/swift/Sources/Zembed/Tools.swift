@@ -71,10 +71,17 @@ public struct JavaScriptOptions: Sendable {
   public var slice: UInt64? = nil
   /// The most room for new `store` writes, in bytes.
   public var storageBytes: UInt32? = nil
+  /// Intl locale files beyond English (`src/intl/data/<tag>.zint`), keyed by the tag each
+  /// file's header names. A locale without a file formats in English. Creation throws
+  /// `HostError.invalidLocale` for a damaged file, a file of another tag or a repeated tag.
+  /// Snapshots bind each tag and SHA-256, so a restore with other, missing or extra files
+  /// throws `HostError.staleSnapshot` with the refusal, such as `locale fr extra`.
+  public var locales: [String: [UInt8]] = [:]
 
   public init(
     typescript: Bool = true, lib: [Library] = [], image: [UInt8]? = nil, memoryBytes: UInt64? = nil,
-    maxChecks: UInt64? = nil, slice: UInt64? = nil, storageBytes: UInt32? = nil
+    maxChecks: UInt64? = nil, slice: UInt64? = nil, storageBytes: UInt32? = nil,
+    locales: [String: [UInt8]] = [:]
   ) {
     self.typescript = typescript
     self.lib = lib
@@ -83,6 +90,7 @@ public struct JavaScriptOptions: Sendable {
     self.maxChecks = maxChecks
     self.slice = slice
     self.storageBytes = storageBytes
+    self.locales = locales
   }
 }
 
@@ -164,6 +172,12 @@ public struct Tool: Sendable {
       if let slice = options.slice { limits["slice"] = .number(Double(slice)) }
       fields["limits"] = .object(limits)
       if let storageBytes = options.storageBytes { fields["storageBytes"] = .number(Double(storageBytes)) }
+      if !options.locales.isEmpty {
+        fields["locales"] = .array(
+          options.locales.keys.sorted().map { tag -> Json in
+            .object(["tag": .string(tag), "data": .string(Base64.encode(options.locales[tag]!))])
+          })
+      }
       return .object(fields)
     case .fs(let root, let backend, let mounts):
       let given = backend.map { [$0] } ?? mounts.map(\.backend)

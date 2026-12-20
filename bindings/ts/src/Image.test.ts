@@ -56,15 +56,18 @@ describe('build', () => {
   })
 
   test('adds a locale beyond the default', async () => {
-    // The Intl module formats English. A locale script adds German to the image.
+    // The Intl module formats English. A locale script adds German dates and collation to the
+    // image, and the locale file adds German numbers.
     const german = await Fs.readFile(
       new URL('../../../src/lib/intl/locales/de.js', import.meta.url),
     )
+    const de = await Fs.readFile(new URL('../../../src/intl/data/de.zint', import.meta.url))
     const image = await Image.build({ lib: ['esnext.intl'], scripts: [german.toString()] })
-    await using box = await Sandbox.create({ tools: [javascript({ image })] })
+    await using box = await Sandbox.create({ tools: [javascript({ image, locales: { de } })] })
     await using plain = await Sandbox.create({ tools: [javascript({ lib: ['esnext.intl'] })] })
 
-    // Expected values follow ECMA-402 and CLDR's de data: phonebook order sorts ä as ae.
+    // Expected values follow ECMA-402 and CLDR's de data: phonebook order sorts ä as ae. The
+    // plain sandbox falls back to English, as ResolveLocale does for a locale it lacks.
     const probe = `const utc = { timeZone: 'UTC', dateStyle: 'long' }
       text([new Intl.NumberFormat('de-DE').format(1234.5),
         new Intl.DateTimeFormat('de-DE', utc).format(0),
@@ -72,6 +75,47 @@ describe('build', () => {
         Intl.DateTimeFormat.supportedLocalesOf('de-DE').length].join('|'))`
     expect(text(await box.js.exec(probe))).toBe('1.234,5|1. Januar 1970|ad,ä|1')
     expect(text(await plain.js.exec(probe))).toBe('1,234.5|January 1, 1970|ad,ä|0')
+  }, 60_000)
+
+  test('formats a supplied locale and binds it into snapshots', async () => {
+    const de = await Fs.readFile(new URL('../../../src/intl/data/de.zint', import.meta.url))
+    const tools = [javascript({ lib: ['esnext.intl'], locales: { de } })] as const
+    await using box = await Sandbox.create({ tools })
+
+    // CLDR's de data groups thousands with a period and marks decimals with a comma.
+    const cell = box.js.spawn(`const f = new Intl.NumberFormat('de-DE')
+      text([f.format(1234.5), f.resolvedOptions().locale].join('|'))
+      text(f.format(await tools.price()))`)
+    expect(cell.state.events.filter((event) => event.type === 'text')).toStrictEqual([
+      { type: 'text', text: '1.234,5|de-DE' },
+    ])
+    const snapshot = cell.snapshot()
+    cell.close()
+
+    await using same = await Sandbox.create({ tools })
+    const resumed = same.js.restore({ snapshot })
+    try {
+      expect(resumed.resolve({ id: 1, value: 5678.25 }).events).toStrictEqual([
+        { type: 'text', text: '5.678,25' },
+      ])
+    } finally {
+      resumed.close()
+    }
+    // A sandbox without the file refuses the snapshot and names the locale it lacks.
+    await using plain = await Sandbox.create({ tools: [javascript({ lib: ['esnext.intl'] })] })
+    expect(() => plain.js.restore({ snapshot })).toThrow(
+      expect.objectContaining({ code: 'stale-snapshot', message: 'locale de missing' }),
+    )
+    expect(
+      text(
+        await plain.js.exec(`text([new Intl.NumberFormat('de-DE').format(1234.5),
+        Intl.NumberFormat.supportedLocalesOf('de-DE').length].join('|'))`),
+      ),
+    ).toBe('1,234.5|0')
+    // A file under another tag's key fails creation.
+    await expect(
+      Sandbox.create({ tools: [javascript({ lib: ['esnext.intl'], locales: { fr: de } })] }),
+    ).rejects.toThrow(expect.objectContaining({ code: 'invalid-locale' }))
   }, 60_000)
 
   test('selects the module of the library the image grew from', async () => {

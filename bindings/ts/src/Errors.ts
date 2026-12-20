@@ -14,6 +14,7 @@ export type Code =
   | 'invalid-image'
   | 'invalid-json'
   | 'invalid-limit'
+  | 'invalid-locale'
   | 'invalid-policy'
   | 'invalid-report'
   | 'invalid-snapshot'

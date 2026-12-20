@@ -186,6 +186,13 @@ fn imageCall(vm: *js.vm.Vm, which: js.vm.ImageCall, args: []const js.heap.Value)
     assert(args.len <= std.math.maxInt(u32));
     return switch (which) {
         .script => vm.throwType("no deferred scripts", .{}),
-        .intl => js.builtins.intlBridge(@import("intl").call)(vm, args),
+        .intl => js.builtins.intlBridge(formatAll)(vm, args),
     };
+}
+
+/// The formatter over every locale the native build embeds. The builder binds no sandbox's set.
+fn formatAll(locales: ?*const anyopaque, args: []const []const u8, out: []u8) ?u32 {
+    assert(locales == null);
+    assert(out.len > 1);
+    return @import("intl").call(args, out);
 }

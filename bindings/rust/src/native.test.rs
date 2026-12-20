@@ -212,7 +212,7 @@ fn checkpoint_fences_the_old_owner_and_a_stale_reply() -> Result<(), Box<dyn std
     assert!(wait(resumed.next())?.is_none());
     assert!(matches!(
         next.js.restore_checkpoint(&saved, &[]),
-        Err(Error::StaleSnapshot)
+        Err(Error::StaleSnapshot(_))
     ));
     assert_eq!(next.fs.read_file(b"log", None).block()?, b"P");
     Ok(())

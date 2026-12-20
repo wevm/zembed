@@ -235,7 +235,7 @@ pub fn resolve(c: *Ctx, source: data.Source, locale: []const u8, tags: []const u
         // ECMA-402 2025: the currency's digits apply in standard notation only.
         if (eql(notation, "standard")) {
             var buf: [32]u8 = undefined;
-            const chain = numdata.Chain.open(source, numdata.fileFor(spec_mod.baseLocale(locale), &buf));
+            const chain = numdata.Chain.open(source, numdata.fileFor(source, spec_mod.baseLocale(locale), &buf));
             const digits = currencyDigits(&chain, currency.?);
             fd = .{ digits, digits };
         }

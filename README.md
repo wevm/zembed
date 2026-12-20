@@ -132,6 +132,8 @@ const result = await sandbox.js.exec('text(new URL("/docs", "https://zembed.sh")
 console.log(result.output) // [{ type: 'text', text: 'https://zembed.sh/docs' }]
 ```
 
+The Intl module formats English, and `javascript({ locales })` supplies other locales from the package's `zembed/intl/<tag>.zint` files ([Intl](https://zembed.sh/docs/intl#locales)).
+
 ## Tools
 
 | Tool | Purpose | Status |

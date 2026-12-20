@@ -58,6 +58,7 @@ export type Exports = {
   zembed_store_outbox(store: number, out: number): number
   zembed_store_fence(store: number): void
   zembed_sandbox_capabilities(view: number, out: number): number
+  zembed_sandbox_refusal(view: number, out: number): number
   zembed_sandbox_scope(view: number, options: number, out: number): number
   zembed_sandbox_revoke(view: number): void
   zembed_sandbox_close(view: number): void

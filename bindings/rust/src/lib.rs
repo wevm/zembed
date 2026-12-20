@@ -646,6 +646,38 @@ pub enum Incompatibility {
     Fingerprint,
 }
 
+/// Why a restore refused a snapshot's locales: `locale TAG differs`, `locale TAG missing` or
+/// `locale TAG extra`, as the core words it. Empty when another cause made the snapshot stale.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Refusal {
+    len: u8,
+    text: [u8; 32],
+}
+
+impl Refusal {
+    /// The refusal from the core's text. Text past 32 bytes or not UTF-8 reads as empty.
+    pub(crate) fn of(bytes: &[u8]) -> Self {
+        let mut refusal = Self::default();
+        if bytes.len() <= refusal.text.len() && std::str::from_utf8(bytes).is_ok() {
+            refusal.text[..bytes.len()].copy_from_slice(bytes);
+            refusal.len = u8::try_from(bytes.len()).unwrap_or(0);
+        }
+        refusal
+    }
+
+    /// The refusal's text, such as `locale de-DE differs`, or empty.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.text[..usize::from(self.len)]).unwrap_or("")
+    }
+}
+
+impl fmt::Debug for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
 /// Host errors. A script exception instead sets `State::error` and `Status::Failed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -661,8 +693,9 @@ pub enum Error {
     Restore,
     /// A replayed answer finds another call, or the run ended before the answers did.
     Diverged,
-    /// The build, image, workspace or grants changed.
-    StaleSnapshot,
+    /// The build, image, workspace, grants or locales changed. The refusal names a locale
+    /// cause, such as `locale fr extra`, and is empty for any other cause.
+    StaleSnapshot(Refusal),
     /// Another release wrote the checkpoint, for this reason. Nothing ran.
     Incompatible(Incompatibility),
     /// The cell cannot write a snapshot.
@@ -710,7 +743,8 @@ impl fmt::Display for Error {
             Self::Open => "cannot allocate cell",
             Self::Restore => "cannot restore snapshot",
             Self::Diverged => "replay diverged from its answers",
-            Self::StaleSnapshot => "the build, image, workspace or grants changed",
+            Self::StaleSnapshot(refusal) if !refusal.as_str().is_empty() => refusal.as_str(),
+            Self::StaleSnapshot(_) => "the build, image, workspace, grants or locales changed",
             Self::Incompatible(Incompatibility::Format) => "checkpoint has another format",
             Self::Incompatible(Incompatibility::SpecVersion) => {
                 "checkpoint has another spec version"

@@ -171,6 +171,7 @@
 #define ZEMBED_STATUS_INCOMPATIBLE_FORMAT 48
 #define ZEMBED_STATUS_INCOMPATIBLE_SPEC_VERSION 49
 #define ZEMBED_STATUS_INCOMPATIBLE_FINGERPRINT 50
+#define ZEMBED_STATUS_INVALID_LOCALE 51
 
 // Defaults and bounds.
 #define ZEMBED_SPEC_VERSION 6ull
@@ -253,6 +254,8 @@ void zembed_sandbox_close(zembed_sandbox *sandbox);
 void zembed_sandbox_release(zembed_sandbox *view);
 // The sandbox's store id as a JSON string, or null without a store.
 int32_t zembed_sandbox_id(zembed_sandbox *view, zembed_buf *out);
+// Why the last restore refused its snapshot's locales, such as "locale fr extra", or empty.
+int32_t zembed_sandbox_refusal(zembed_sandbox *view, zembed_buf *out);
 int32_t zembed_sandbox_declarations(zembed_sandbox *view, zembed_buf *out);
 int32_t zembed_sandbox_fs(zembed_sandbox *view, zembed_str action, zembed_str input, zembed_buf *out);
 // The owner's network receipts: "uncertain" lists lost hops, "reconcile" settles one.

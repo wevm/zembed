@@ -26,6 +26,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--declarations") {
         return declarations(&mut out);
     }
+    if source.as_deref() == Some("--locales") {
+        return locales(&mut out);
+    }
     if source.as_deref() == Some("--rules") {
         return rules(&mut out);
     }
@@ -300,6 +303,38 @@ fn run_image(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::erro
         return Err("expected a successful text result".into());
     };
     Ok(write!(out, "{text}")?)
+}
+
+// Create a sandbox with the locale files ZEMBED_LOCALES names as `tag=path` pairs. Without input,
+// snapshot a cell waiting on a call and print `ok`, a line feed and the snapshot. With input,
+// restore it and print `ok` or `stale-snapshot:` and the refusal. A refused file prints
+// `invalid-locale`.
+fn locales(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let mut locales = std::collections::BTreeMap::new();
+    let pairs = std::env::var("ZEMBED_LOCALES").unwrap_or_default();
+    for pair in pairs.split(',').filter(|pair| !pair.is_empty()) {
+        let (tag, path) = pair.split_once('=').ok_or("expected tag=path")?;
+        locales.insert(tag.to_owned(), std::fs::read(path)?.into());
+    }
+    let mut input = Vec::new();
+    io::stdin().read_to_end(&mut input)?;
+    let machine = match Sandbox::with_tool(sandbox::JavaScriptOptions {
+        locales,
+        ..Default::default()
+    }) {
+        Err(sandbox::HostError::InvalidLocale) => return Ok(write!(out, "invalid-locale")?),
+        other => other?,
+    };
+    if input.is_empty() {
+        let mut cell = machine.js.spawn("text(await tools.a(1))")?;
+        out.write_all(b"ok\n")?;
+        return Ok(out.write_all(&cell.snapshot()?)?);
+    }
+    match machine.js.restore(&input) {
+        Ok(_) => Ok(write!(out, "ok")?),
+        Err(error @ Error::StaleSnapshot(_)) => Ok(write!(out, "stale-snapshot:{error}")?),
+        Err(error) => Err(error.into()),
+    }
 }
 
 // A fresh run, a manual cell and a session turn read the same fixed sources.

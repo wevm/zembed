@@ -106,6 +106,21 @@ fn intlModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     return b.createModule(.{ .root_source_file = b.path("src/intl/intl.zig"), .target = target, .optimize = optimize });
 }
 
+/// A module whose `all` lists every locale file (`src/intl/data/<tag>.zint`) by tag, for the
+/// SDK tests that supply them as a host does.
+fn localeFiles(b: *std.Build) std.Build.LazyPath {
+    const tags = @import("src/intl/tags.zig").all;
+    const files = b.addWriteFiles();
+    var source: std.ArrayList(u8) = .empty;
+    source.appendSlice(b.allocator, "pub const all = .{\n") catch @panic("OOM");
+    for (tags) |tag| {
+        _ = files.addCopyFile(b.path(b.fmt("src/intl/data/{s}.zint", .{tag})), b.fmt("{s}.zint", .{tag}));
+        source.appendSlice(b.allocator, b.fmt("    .{{ \"{s}\", @embedFile(\"{s}.zint\") }},\n", .{ tag, tag })) catch @panic("OOM");
+    }
+    source.appendSlice(b.allocator, "};\n") catch @panic("OOM");
+    return files.add("locales.zig", source.items);
+}
+
 /// Whether a setup script is the native Intl surface, so a custom image binds the formatter.
 fn nativeIntl(scripts: []const std.Build.LazyPath) bool {
     for (scripts) |s| {
@@ -537,7 +552,7 @@ pub fn build(b: *std.Build) void {
 
     // Each program in examples/, built against the public modules and run.
     const examples = b.step("examples", "Build and run each example");
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "store", "inputs", "images", "network", "deterministic", "loop", "checkpoint", "upgrade", "replay", "declarations", "shell", "inspect", "python", "shipping", "live", "pandas", "persist" }) |name| {
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "store", "inputs", "images", "locales", "network", "deterministic", "loop", "checkpoint", "upgrade", "replay", "declarations", "shell", "inspect", "python", "shipping", "live", "pandas", "persist" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
@@ -587,6 +602,8 @@ pub fn build(b: *std.Build) void {
         // The Intl parity cases and the cases whose text departs from Node's (tests/intl).
         suite.*.root_module.addAnonymousImport("intl_parity", .{ .root_source_file = b.path("tests/intl/parity.jsonl") });
         suite.*.root_module.addAnonymousImport("intl_departures", .{ .root_source_file = b.path("tests/intl/departures.txt") });
+        // Every locale file, as a host supplies them (`intl_locales.all`, by tag).
+        suite.*.root_module.addAnonymousImport("intl_locales", .{ .root_source_file = localeFiles(b) });
         suite.*.root_module.linkSystemLibrary("sqlite3", .{});
         check.dependOn(&suite.*.step);
     }

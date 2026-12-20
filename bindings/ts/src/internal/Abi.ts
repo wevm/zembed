@@ -254,6 +254,7 @@ export const statuses = [
   'incompatible-format',
   'incompatible-spec-version',
   'incompatible-fingerprint',
+  'invalid-locale',
 ] as const
 
 /** Why a restore refuses a checkpoint another release wrote, by status code. */

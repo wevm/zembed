@@ -3,6 +3,7 @@
 const std = @import("std");
 const sdk = @import("sdk");
 const config = @import("config");
+const intl_locales = @import("intl_locales");
 const host = @import("test_host.zig");
 const testing = std.testing;
 const gpa = testing.allocator;
@@ -213,12 +214,16 @@ test "images: add a locale beyond the default to a runtime image" {
     if (!config.intl) return error.SkipZigTest;
     const image = try sdk.images.build(gpa, .{ .scripts = &.{@embedFile("intl_de")} });
     defer gpa.free(image);
-    var german = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .image = image })} });
+    var german = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{
+        .image = image,
+        .locales = &.{.{ .tag = "de", .bytes = localeFile("de") }},
+    })} });
     defer german.deinit();
     var english = try Sandbox.create(gpa, io, .{});
     defer english.deinit();
-    // Expected values follow ECMA-402 and CLDR's de data: phonebook order sorts ä as ae. Numbers
-    // format in German on both images, since the native formatter embeds every locale.
+    // Expected values follow ECMA-402 and CLDR's de data: phonebook order sorts ä as ae. A
+    // sandbox serves English and the locales its host supplies, so the plain one formats
+    // English, as ResolveLocale's fallback to the default locale does.
     const probe =
         \\const utc = { timeZone: 'UTC', dateStyle: 'long' }
         \\text([new Intl.NumberFormat('de-DE').format(1234.5),
@@ -227,7 +232,73 @@ test "images: add a locale beyond the default to a runtime image" {
         \\  Intl.DateTimeFormat.supportedLocalesOf('de-DE').length].join('|'))
     ;
     try host.expectRun(german.js, probe, "1.234,5|1. Januar 1970|ad,ä|1");
-    try host.expectRun(english.js, probe, "1.234,5|January 1, 1970|ad,ä|0");
+    try host.expectRun(english.js, probe, "1,234.5|January 1, 1970|ad,ä|0");
+}
+
+/// Every locale file, as a host supplies them.
+fn allLocales(list: *[intl_locales.all.len]Sandbox.Locale) []const Sandbox.Locale {
+    inline for (intl_locales.all, 0..) |file, i| list[i] = .{ .tag = file[0], .bytes = file[1] };
+    std.debug.assert(list.len > 1);
+    return list;
+}
+
+/// The file of `tag`, as a host supplies it.
+fn localeFile(comptime tag: []const u8) []const u8 {
+    inline for (intl_locales.all) |file| if (comptime std.mem.eql(u8, file[0], tag)) return file[1];
+    @compileError("no locale file " ++ tag);
+}
+
+test "create: formats a supplied locale and binds it into snapshots" {
+    if (!config.intl) return error.SkipZigTest;
+    const de = localeFile("de");
+    const german: []const Sandbox.Tool = &.{sdk.javascript(.{
+        .lib = &.{.@"esnext.intl"},
+        .locales = &.{.{ .tag = "de", .bytes = de }},
+    })};
+    var box = try Sandbox.create(gpa, io, .{ .tools = german });
+    defer box.deinit();
+    // CLDR's de data groups thousands with a period and marks decimals with a comma.
+    var bytes: std.Io.Writer.Allocating = .init(gpa);
+    defer bytes.deinit();
+    {
+        var cell = try box.js.spawn("const f = new Intl.NumberFormat('de-DE')\n" ++
+            "text([f.format(1234.5), f.resolvedOptions().locale].join('|'))\n" ++
+            "text(f.format(await tools.price()))", .{});
+        defer cell.deinit();
+        try host.expectEvent(cell.state().events, 0, "1.234,5|de-DE");
+        try snapshotOf(&cell, &bytes);
+    }
+    var same = try Sandbox.create(gpa, io, .{ .tools = german });
+    defer same.deinit();
+    var restored = try same.js.restore(bytes.written());
+    defer restored.deinit();
+    try restored.resolve(.{ .id = restored.state().pending[0].id, .value = "5678.25" });
+    try host.expectEvent(restored.state().events, 0, "5.678,25");
+    // A file under the same tag with another body, its SHA-256 updated, refuses it as well.
+    const edited = try gpa.dupe(u8, de);
+    defer gpa.free(edited);
+    edited[edited.len - 1] ^= 1;
+    std.crypto.hash.sha2.Sha256.hash(edited[96..], edited[40..][0..32], .{});
+    var changed = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{
+        .lib = &.{.@"esnext.intl"},
+        .locales = &.{.{ .tag = "de", .bytes = edited }},
+    })} });
+    defer changed.deinit();
+    try expectError(error.StaleSnapshot, changed.js.restore(bytes.written()));
+    try expectEqualStrings("locale de differs", changed.localeRefusal());
+    // A sandbox without the file refuses the snapshot and names the locale it lacks.
+    var plain = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .lib = &.{.@"esnext.intl"} })} });
+    defer plain.deinit();
+    try expectError(error.StaleSnapshot, plain.js.restore(bytes.written()));
+    try expectEqualStrings("locale de missing", plain.localeRefusal());
+    try host.expectRun(plain.js, "text([new Intl.NumberFormat('de-DE').format(1234.5), " ++
+        "Intl.NumberFormat.supportedLocalesOf('de-DE').length].join('|'))", "1,234.5|0");
+    // A file under another tag's key fails creation, so no sandbox serves it as that locale.
+    const mislabeled: Sandbox.Create = .{ .tools = &.{sdk.javascript(.{
+        .lib = &.{.@"esnext.intl"},
+        .locales = &.{.{ .tag = "fr", .bytes = de }},
+    })} };
+    try expectError(error.InvalidLocale, Sandbox.create(gpa, io, mislabeled));
 }
 
 /// Whether `id` is a line of the departures list, before any `#` comment.
@@ -244,8 +315,9 @@ fn departs(list: []const u8, id: []const u8) bool {
 
 test "create: formats numbers, plurals and locales as Node does" {
     if (!config.intl) return error.SkipZigTest;
+    var list: [intl_locales.all.len]Sandbox.Locale = undefined;
     var box = try Sandbox.create(gpa, io, .{
-        .tools = &.{sdk.javascript(.{ .lib = &.{ .node, .@"esnext.intl" } })},
+        .tools = &.{sdk.javascript(.{ .lib = &.{ .node, .@"esnext.intl" }, .locales = allLocales(&list) })},
         .limits = .{ .fuel = 10_000_000_000 },
     });
     defer box.deinit();

@@ -6,7 +6,17 @@ The module is pure. It reads no clock, opens no file and allocates nothing. Ever
 
 ## Data
 
-`data/*.zint` hold the tables: one file of number data per locale, and `locale.zint` for the locale-wide tables, plural rules included. A cell reads them in place from read-only data, with no copy and no decode. `data.Source` takes a locale's bytes as a borrowed slice, so a Wasm host can supply them. Every cell of an Intl image embeds every file for now, and a Wasm host can later supply all but English and `locale.zint`.
+`data/*.zint` hold the tables: one file of number data per locale, and `locale.zint` for the locale-wide tables, plural rules included. A cell reads them in place, with no copy and no decode. `data.Source` takes a locale's bytes as a borrowed slice. `tags.zig` lists every locale with a file.
+
+**Native builds embed every file, and Wasm modules embed English alone.** `data.Embedded(true)` holds all 60 files (1,118,596 bytes) in read-only data. `data.Embedded(false)` holds `en`, the five `en-*` files and `locale.zint` (208,246 bytes). A bare native cell, `zembed-cell` and the image builder format over every embedded file.
+
+**A sandbox serves English and the files its host supplies.** `data.Set` reads a supplied file first and an embedded English file second, on every target, so native and Wasm sandboxes format alike. A host supplies each file under the tag its header names, as `javascript({ locales: { de } })` in TypeScript. `data.check` rejects a damaged header or directory, another kind, a body whose SHA-256 differs from the header's, and another tag.
+
+**A missing locale falls back to English.** Negotiation reads the set, so `supportedLocalesOf('de-DE')` returns an empty list without a `de` file. `resolvedOptions().locale` then reads `en-US`, as ECMA-402's ResolveLocale returns the default locale.
+
+**A snapshot binds the set.** It ends with each supplied tag and SHA-256. A restore under other, missing or extra files refuses with `StaleSnapshot`, and its message names the first cause: `locale de-DE differs`, `locale de-DE missing` or `locale fr extra`.
+
+**A supplied file costs its size once per sandbox.** The sandbox copies each file into its memory at creation, and every cell reads that copy. The 53 non-English files take 554 to 44,762 bytes, 17,176 on average, and `de.zint` takes 19,196.
 
 | Offset | Field |
 | --- | --- |

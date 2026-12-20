@@ -160,6 +160,7 @@ pub(crate) mod status {
     pub(crate) const INCOMPATIBLE_FORMAT: i32 = 48;
     pub(crate) const INCOMPATIBLE_SPEC_VERSION: i32 = 49;
     pub(crate) const INCOMPATIBLE_FINGERPRINT: i32 = 50;
+    pub(crate) const INVALID_LOCALE: i32 = 51;
 }
 
 /// Defaults and bounds.

@@ -19,7 +19,7 @@ esac
 # The realm image comes from the patched engine, as `zig build` records it (tools/jsimage.zig),
 # and the sim embeds the stored one, as native cells do.
 # Exit 3, a mutant that does not build, which mutate counts as missed, not caught.
-"$zig" build-exe -O Debug --cache-dir "$out/cache" --dep js -Mroot=tools/jsimage.zig -Mjs="$out/js/zembed.zig" -femit-bin="$out/jsimage" >/dev/null 2>&1 || exit 3
+"$zig" build-exe -O Debug --cache-dir "$out/cache" --dep js --dep intl -Mroot=tools/jsimage.zig -Mjs="$out/js/zembed.zig" -Mintl=src/intl/intl.zig -femit-bin="$out/jsimage" >/dev/null 2>&1 || exit 3
 "$out/jsimage" "$out/realm.img" "$out/realm.stored" src/cell/prelude.js "$out/prelude.lz" "$out/engine.sum" >/dev/null 2>&1 || exit 3
 # The image module declares what build.zig's `imageModules` declares for an esnext image.
 printf '%s\n' 'pub const engine = @import("std").mem.readInt(u64, @embedFile("engine.sum")[0..8], .little);' \
@@ -27,6 +27,6 @@ printf '%s\n' 'pub const engine = @import("std").mem.readInt(u64, @embedFile("en
 # Both build Debug, which keeps every safety check and skips LLVM: the sim compiled in 1.7 s, where
 # ReleaseSafe took 57 s on 4 cores. A mutant stops at its first failing seed, so the build
 # dominates. The unpatched run of all seeds uses the build's ReleaseSafe sim instead.
-"$zig" build-exe -O Debug -lc --cache-dir "$out/cache" --dep js --dep cell --dep jsgen -Mroot=tests/sim/zembed.zig -Mjs="$out/js/zembed.zig" --dep js --dep realm_image --dep cellrun -Mcell="$out/cell/cell.zig" -Mrealm_image="$out/image.zig" -Mcellrun="$cellrun" -Mjsgen=tools/jsgen.zig -femit-bin="$out/sim" >/dev/null 2>&1 || exit 3
+"$zig" build-exe -O Debug -lc --cache-dir "$out/cache" --dep js --dep cell --dep jsgen -Mroot=tests/sim/zembed.zig -Mjs="$out/js/zembed.zig" --dep js --dep realm_image --dep cellrun --dep intl -Mcell="$out/cell/cell.zig" -Mrealm_image="$out/image.zig" -Mcellrun="$cellrun" -Mintl=src/intl/intl.zig -Mjsgen=tools/jsgen.zig -femit-bin="$out/sim" >/dev/null 2>&1 || exit 3
 # The first failing seed ends the run, so a caught mutant costs only the seeds before it.
 "$out/sim" "$2" "$3" >/dev/null 2>&1

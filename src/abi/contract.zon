@@ -101,6 +101,8 @@
                    "Conflict",
         "Fenced",                  "Unavailable",   "Invalid",          "IncompatibleFormat", "IncompatibleSpecVersion",
         "IncompatibleFingerprint",
+        // A JavaScript tool's locale file is damaged, names another tag, or repeats one.
+        "InvalidLocale",
     },
     // Why a restore refuses a checkpoint another release wrote, as specs/core/010-versioning
     // defines them. The status `Incompatible` plus each name reports it, and every SDK raises
@@ -137,6 +139,8 @@
         .{ .name = "On" },
         .{ .name = "Tool" },
         .{ .name = "Javascript" },
+        // A JavaScript tool's locale files beyond English, keyed by tag.
+        .{ .name = "Locales", .kind = .field },
         .{ .name = "Network" },
         .{ .name = "Build" },
         .{ .name = "Validate" },

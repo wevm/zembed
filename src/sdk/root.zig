@@ -611,6 +611,100 @@ pub const Diagnostics = struct {
     }
 };
 
+/// The room for one locale refusal: `locale `, a 16-byte tag and ` differs`.
+const refusal_bytes = 32;
+/// The trailer a snapshot of a sandbox with locales ends with: per locale, sorted by tag, its
+/// zero-padded 16-byte tag and the SHA-256 its header holds, then the count as a little-endian
+/// u32 and this magic. A snapshot of a sandbox without locales carries none.
+const locale_magic = "ZEMBLOC1";
+const locale_entry_bytes = 48;
+const locale_tag_bytes = 16;
+const locale_sum_at = 40;
+
+/// Copies a host's locale files into `arena`, sorted by tag, after `backend.checkLocale`
+/// accepts each. A tag given twice is an invalid locale too.
+fn ownLocales(arena: Allocator, given: []const Sandbox.Locale) Error![]const backend.LocaleFile {
+    if (given.len == 0) return &.{};
+    if (given.len > backend.max_locales) return error.InvalidLocale;
+    const list = try arena.alloc(backend.LocaleFile, given.len);
+    for (given, list) |item, *entry| {
+        try backend.checkLocale(item.bytes, item.tag);
+        entry.* = .{ .tag = try arena.dupe(u8, item.tag), .bytes = try arena.dupe(u8, item.bytes) };
+    }
+    const order = struct {
+        fn lessThan(_: void, a: backend.LocaleFile, b: backend.LocaleFile) bool {
+            return std.mem.order(u8, a.tag, b.tag) == .lt;
+        }
+    };
+    std.mem.sort(backend.LocaleFile, list, {}, order.lessThan);
+    for (list[1..], list[0 .. list.len - 1]) |b, a| if (std.mem.eql(u8, a.tag, b.tag)) return error.InvalidLocale;
+    assert(list.len == given.len);
+    assert(list.len <= backend.max_locales);
+    return list;
+}
+
+/// Appends the locale trailer of `shared`'s locales to a snapshot, when it has any.
+fn writeLocales(shared: *const Sandbox.Shared, writer: *Io.Writer) Io.Writer.Error!void {
+    const list = shared.locales.list;
+    if (list.len == 0) return;
+    assert(list.len <= backend.max_locales);
+    for (list) |item| {
+        var tag: [locale_tag_bytes]u8 = @splat(0);
+        assert(item.tag.len <= locale_tag_bytes);
+        @memcpy(tag[0..item.tag.len], item.tag);
+        try writer.writeAll(&tag);
+        try writer.writeAll(item.bytes[locale_sum_at..][0..32]);
+    }
+    try writer.writeInt(u32, @intCast(list.len), .little);
+    try writer.writeAll(locale_magic);
+}
+
+/// Returns `snapshot` without its locale trailer once its locales match `shared`'s. Each saved
+/// tag must hold the same SHA-256 here and no tag may be new, or the restore refuses with
+/// `StaleSnapshot` and records the first cause in `shared.refusal`.
+fn takeLocales(shared: *Sandbox.Shared, snapshot: []const u8) Error![]const u8 {
+    shared.refusal_len = 0;
+    const current = shared.locales.list;
+    const trailed = snapshot.len >= 12 and std.mem.eql(u8, snapshot[snapshot.len - 8 ..], locale_magic);
+    const count: u32 = if (trailed) std.mem.readInt(u32, snapshot[snapshot.len - 12 ..][0..4], .little) else 0;
+    if (trailed and (count == 0 or count > backend.max_locales)) return error.InvalidSnapshot;
+    if (trailed and (snapshot.len - 12) / locale_entry_bytes < count) return error.InvalidSnapshot;
+    const start = snapshot.len - (if (trailed) 12 + count * locale_entry_bytes else 0);
+    const saved = snapshot[start .. snapshot.len - (if (trailed) @as(usize, 12) else 0)];
+    var i: u32 = 0;
+    while (i < count) : (i += 1) {
+        const entry = saved[i * locale_entry_bytes ..][0..locale_entry_bytes];
+        const tag = entry[0 .. std.mem.indexOfScalar(u8, entry[0..locale_tag_bytes], 0) orelse locale_tag_bytes];
+        if (tag.len == 0) return error.InvalidSnapshot;
+        for (tag) |c| if (!std.ascii.isAlphanumeric(c) and c != '-') return error.InvalidSnapshot;
+        const here = for (current) |item| {
+            if (std.mem.eql(u8, item.tag, tag)) break item;
+        } else return refuse(shared, tag, "missing");
+        if (!std.mem.eql(u8, here.bytes[locale_sum_at..][0..32], entry[locale_tag_bytes..])) return refuse(shared, tag, "differs");
+    }
+    for (current) |item| {
+        var j: u32 = 0;
+        const known = while (j < count) : (j += 1) {
+            const entry = saved[j * locale_entry_bytes ..][0..locale_tag_bytes];
+            const tag = entry[0 .. std.mem.indexOfScalar(u8, entry, 0) orelse locale_tag_bytes];
+            if (std.mem.eql(u8, tag, item.tag)) break true;
+        } else false;
+        if (!known) return refuse(shared, item.tag, "extra");
+    }
+    assert(start <= snapshot.len);
+    assert(shared.refusal_len == 0);
+    return snapshot[0..start];
+}
+
+/// Records `locale TAG cause` as the sandbox's refusal and returns `StaleSnapshot`.
+fn refuse(shared: *Sandbox.Shared, tag: []const u8, cause: []const u8) error{StaleSnapshot} {
+    assert(tag.len <= locale_tag_bytes);
+    const text = std.fmt.bufPrint(&shared.refusal, "locale {s} {s}", .{ tag, cause }) catch unreachable;
+    shared.refusal_len = @intCast(text.len);
+    assert(shared.refusal_len > 0);
+    return error.StaleSnapshot;
+}
+
 /// A restore refused a checkpoint another release wrote. The name reports why: another
 /// checkpoint format, another spec version, or another engine fingerprint.
 pub const Incompatible = error{
@@ -626,6 +720,7 @@ pub const Error = backend.Error || backend.ImageError || Incompatible || error{
     Corrupt,
     Diverged,
     InvalidJson,
+    InvalidLocale,
     InvalidReport,
     InvalidSnapshot,
     Limit,
@@ -938,6 +1033,7 @@ const CellContext = struct {
         const storage = @min(room, base.storage_bytes orelse room);
         var limits = try base.limits.effective(options.limits);
         limits.image = runtime.shared.image;
+        limits.locales = &runtime.shared.locales;
         if (options.limits.max_checks != null) scoped.config.limits.max_checks = limits.max_checks;
         scoped.config.limits.slice = limits.slice;
         const gpa = runtime.allocator;
@@ -1060,14 +1156,16 @@ const CellContext = struct {
         assert(total <= max_bytes);
     }
 
-    fn thaw(runtime: CellContext, snapshot: []const u8, session: bool, request: Limits) Error!Cell {
+    fn thaw(runtime: CellContext, saved: []const u8, session: bool, request: Limits) Error!Cell {
         try runtime.check();
+        const snapshot = try takeLocales(runtime.shared, saved);
         var limits = try runtime.config.limits.effective(.{
             .memory_bytes = request.memory_bytes orelse runtime.config.restore_memory_bytes,
             .max_checks = request.max_checks orelse 0,
             .slice = request.slice,
         });
         limits.image = runtime.shared.image;
+        limits.locales = &runtime.shared.locales;
         const raw = if (session)
             try backend.Cell.thawSession(limits, snapshot)
         else
@@ -1456,6 +1554,7 @@ pub const Session = struct {
         if (self.unavailable) return error.WriteFailed;
         if (self.cell.raw.?.run.phase != .done and self.current() == null) return error.WriteFailed;
         try self.cell.raw.?.snapshot(writer);
+        try writeLocales(self.cell.runtime.shared, writer);
     }
 };
 
@@ -1945,7 +2044,10 @@ const Checkpoint = struct {
         const at = data.written().len;
         if (at > backend.Cell.max_snapshot_bytes) return error.Limit;
         data.writer.writeInt(u32, 0, .little) catch return error.OutOfMemory;
-        if (cell.raw) |*raw| raw.snapshotBranch(&data.writer) catch return error.Limit;
+        if (cell.raw) |*raw| {
+            raw.snapshotBranch(&data.writer) catch return error.Limit;
+            writeLocales(cell.runtime.shared, &data.writer) catch return error.OutOfMemory;
+        }
         const end = data.written().len;
         if (end + 32 > backend.Cell.max_snapshot_bytes) return error.Limit;
         std.mem.writeInt(u32, data.written()[at..][0..4], @intCast(end - at - 4), .little);
@@ -1977,7 +2079,7 @@ const Checkpoint = struct {
         if (saved.loan) |fuel| {
             if (fuel > available or cell.raw == null) return error.InvalidSnapshot;
             available -= fuel;
-            loop.job.meter.tree = try backend.Cell.Tree.create(limits.memory_bytes, fuel, runtime.shared.image);
+            loop.job.meter.tree = try backend.Cell.Tree.create(limits.memory_bytes, fuel, runtime.shared.image, &runtime.shared.locales);
         }
         // Recover the policy from the actual parent waiter, never from a serialized grant.
         while (m.nodes.items.len < count) {
@@ -2575,6 +2677,7 @@ pub const Cell = struct {
             return error.WriteFailed;
         if (cell.scripts.items.len != 0 or cell.raw == null) return error.WriteFailed;
         try cell.raw.?.snapshot(writer);
+        try writeLocales(cell.runtime.shared, writer);
     }
 
     /// Copy the last clean wait, including the accumulated result and unread answers. The
@@ -4051,6 +4154,11 @@ pub const Sandbox = struct {
         random: ?Random = null,
         /// The runtime image every cell restores, owned by the arena, or empty.
         image: []const u8 = &.{},
+        /// The locales every cell serves, sorted by tag, their bytes owned by the arena.
+        locales: backend.Locales = .{},
+        /// Why the last restore refused its snapshot's locales, such as `locale fr extra`.
+        refusal: [refusal_bytes]u8 = undefined,
+        refusal_len: u8 = 0,
         identity: [16]u8 = @splat(0),
         mutex: Io.Mutex = .init,
         closed: Io.Event = .unset,
@@ -4368,6 +4476,9 @@ pub const Sandbox = struct {
     pub const Variable = struct { name: []const u8, value: []const u8 };
     pub const Seed = struct { path: []const u8, data: []const u8 };
 
+    /// One locale file (`src/intl/data/<tag>.zint`) under the tag its header names.
+    pub const Locale = struct { tag: []const u8, bytes: []const u8 };
+
     /// A tsconfig `lib` name. `esnext.intl` and `esnext.temporal` select one image.
     pub const Library = enum { esnext, @"esnext.intl", @"esnext.temporal", node, web };
 
@@ -4380,6 +4491,11 @@ pub const Sandbox = struct {
         /// A runtime image from `images.build`, which every cell restores. Create copies it and
         /// returns `error.InvalidImage` when `images.validate` would refuse it.
         image: ?[]const u8 = null,
+        /// Locale files for the Intl formatter beyond English, one per tag. Create copies
+        /// them and returns `error.InvalidLocale` for a damaged file, a file whose header names
+        /// another tag, or a tag given twice. Snapshots bind each tag and SHA-256, so a restore
+        /// with other files refuses. A build without Intl binds them but formats nothing.
+        locales: []const Locale = &.{},
         context: ?*anyopaque = null,
         limits: Limits = .{},
         storage_bytes: ?u32 = null,
@@ -4661,6 +4777,7 @@ pub const Sandbox = struct {
             try images.validate(bytes);
             shared.image = try shared.arena.allocator().dupe(u8, bytes);
         }
+        shared.locales = .{ .list = try ownLocales(shared.arena.allocator(), javascript_options.locales) };
         const names = try register(shared, options.tools);
         errdefer if (shared.tree) |*tree| tree.deinit();
         errdefer shared.dropOverlays();
@@ -4792,6 +4909,15 @@ pub const Sandbox = struct {
     }
 
     /// The owner retains each view's grants until deinit. A view can revoke its own subtree.
+    /// Why the last restore on this sandbox refused its snapshot's locales: `locale TAG
+    /// differs`, `locale TAG missing` or `locale TAG extra`, or empty. A restore that returns
+    /// `error.StaleSnapshot` for another reason leaves it empty.
+    pub fn localeRefusal(self: *const Sandbox) []const u8 {
+        const shared = self.owner;
+        assert(shared.refusal_len <= refusal_bytes);
+        return shared.refusal[0..shared.refusal_len];
+    }
+
     pub fn scope(self: Sandbox, options: Scope) Admission!View {
         return self.js.scoped.link.scope(options);
     }
@@ -6473,7 +6599,7 @@ pub const Sandbox = struct {
             }
             if (meter.tree == null) {
                 const limits = meter.limits;
-                meter.tree = try backend.Cell.Tree.create(limits.memory_bytes, limits.fuel, self.shared.image);
+                meter.tree = try backend.Cell.Tree.create(limits.memory_bytes, limits.fuel, self.shared.image, &self.shared.locales);
             }
             const tree = meter.tree.?;
             tree.retain();
@@ -6504,6 +6630,7 @@ pub const Sandbox = struct {
                     limits.memory_bytes,
                     limits.fuel,
                     shared.image,
+                    &shared.locales,
                 );
                 break :isolated opened catch |err| switch (err) {
                     error.OutOfMemory => return heap_limit,

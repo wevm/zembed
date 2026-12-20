@@ -333,6 +333,8 @@ const api =
     \\void zembed_sandbox_release(zembed_sandbox *view);
     \\// The sandbox's store id as a JSON string, or null without a store.
     \\int32_t zembed_sandbox_id(zembed_sandbox *view, zembed_buf *out);
+    \\// Why the last restore refused its snapshot's locales, such as "locale fr extra", or empty.
+    \\int32_t zembed_sandbox_refusal(zembed_sandbox *view, zembed_buf *out);
     \\int32_t zembed_sandbox_declarations(zembed_sandbox *view, zembed_buf *out);
     \\int32_t zembed_sandbox_fs(zembed_sandbox *view, zembed_str action, zembed_str input, zembed_buf *out);
     \\// The owner's network receipts: "uncertain" lists lost hops, "reconcile" settles one.
@@ -572,7 +574,11 @@ fn writeSwift(out: *Writer, c: Contract) Writer.Error!void {
     try out.print("// {s}\n\n", .{banner});
     try out.writeAll("/// A failure to admit or drive a run, one case per C ABI status.\npublic enum HostError: Error, Equatable, Sendable {\n");
     for (c.statuses[1..]) |name| {
-        if (incompatibility(c, name) == null) try out.print("  case {f}\n", .{cased(name, .camel)});
+        if (std.mem.eql(u8, name, "StaleSnapshot")) {
+            try out.writeAll("  /// The build, image, workspace, grants or locales changed. The text names a locale\n");
+            try out.writeAll("  /// refusal, such as `locale fr extra`, and is empty for any other cause.\n");
+            try out.writeAll("  case staleSnapshot(String)\n");
+        } else if (incompatibility(c, name) == null) try out.print("  case {f}\n", .{cased(name, .camel)});
     }
     try out.writeAll("  /// A restore refused a checkpoint another release wrote, for this reason.\n");
     try out.writeAll("  case incompatible(Incompatibility)\n");
@@ -583,6 +589,8 @@ fn writeSwift(out: *Writer, c: Contract) Writer.Error!void {
     for (c.statuses[1..], 1..) |name, i| {
         if (incompatibility(c, name)) |reason| {
             try out.print("  case {d}: return .incompatible(.{f})\n", .{ i, cased(reason, .camel) });
+        } else if (std.mem.eql(u8, name, "StaleSnapshot")) {
+            try out.print("  case {d}: return .staleSnapshot(\"\")\n", .{i});
         } else try out.print("  case {d}: return .{f}\n", .{ i, cased(name, .camel) });
     }
     try out.writeAll("  default: return .other\n  }\n}\n\n");

@@ -63,9 +63,21 @@ const reuse_modules = !is_wasm or (@hasDecl(@import("root"), "reuse_modules") an
 const tuple_reports = @hasDecl(@import("root"), "tuple_reports") and @import("root").tuple_reports;
 const realm_image = @import("realm_image");
 const has_scripts = @hasDecl(realm_image, "scripts") and realm_image.scripts.len != 0;
-// An Intl image formats through `src/intl`, which embeds every locale's table in read-only
-// data. Other images link none of it.
+// An Intl image formats through `src/intl`, which embeds locale tables in read-only data:
+// every locale natively, English alone in Wasm. Other images link none of it.
 const has_formatter = @hasDecl(realm_image, "formatter") and realm_image.formatter;
+const intl = @import("intl");
+/// The locales a sandbox's cell serves: the build's English files and the files its host
+/// supplied (`intl.data.Set`).
+pub const Locales = intl.data.Set;
+/// One locale file a host supplied, which `checkLocale` accepted.
+pub const LocaleFile = intl.data.Supplied;
+/// Accepts a locale file under its tag: header, kind, SHA-256 and tag (`intl.data.check`).
+pub const checkLocale = intl.data.check;
+/// The most locale files one cell serves.
+pub const max_locales = intl.data.max_supplied;
+// An image records its setup on English alone, so a native and a Wasm build record alike.
+const setup_locales: Locales = .{};
 const image_call: ?*const fn (*Vm, js.vm.ImageCall, []const Value) js.vm.Error!Value =
     if (has_scripts or has_formatter) &imageCall else null;
 
@@ -78,9 +90,18 @@ fn imageCall(vm: *Vm, which: js.vm.ImageCall, args: []const Value) js.vm.Error!V
             return loadScript(vm, if (args.len > 0) args[0] else .undefined);
         } else return vm.throwType("no deferred scripts", .{}),
         .intl => if (comptime has_formatter) {
-            return js.builtins.intlBridge(@import("intl").call)(vm, args);
+            return js.builtins.intlBridge(format)(vm, args);
         } else return vm.throwType("Intl data is not available", .{}),
     }
+}
+
+/// Formats over the cell's `Locales`, or over the build's embedded files for a bare cell.
+fn format(locales: ?*const anyopaque, args: []const []const u8, out: []u8) ?u32 {
+    assert(has_formatter);
+    assert(out.len > 1);
+    const set: *const Locales = @ptrCast(@alignCast(locales orelse
+        return intl.callWith(intl.data.Embedded(!is_wasm).source, args, out)));
+    return intl.callWith(set.source(), args, out);
 }
 
 // A custom linked binder can call the host. Only the image builder can attest that
@@ -162,6 +183,9 @@ pub const Limits = struct {
     /// A runtime image that `checkImage` accepted, or empty for the linked one. The cell
     /// borrows it until close.
     image: []const u8 = &.{},
+    /// The locales a sandbox's Intl formatter serves, or null for every embedded file. The
+    /// cell borrows them until close.
+    locales: ?*const Locales = null,
 };
 
 extern "c" fn getentropy(buf: [*]u8, len: usize) c_int;
@@ -288,6 +312,7 @@ pub fn buildImage(gpa: std.mem.Allocator, memory_bytes: u64, scripts: []const []
     engine.journal = probe.sources();
     engine.compile_gpa = scratch;
     engine.image_call = image_call;
+    engine.intl_source = &setup_locales;
     engine.fuel = js.setup.runtime_fuel;
     for (scripts) |script| try js.setup.run(engine, scratch, script, &probe, message, .runtime);
     try js.setup.strip(engine);
@@ -828,10 +853,12 @@ pub const Cell = struct {
         depth: u32 = 0,
         /// The runtime image each child restores, as `Limits.image`.
         image: []const u8,
+        /// The locales each child serves, as `Limits.locales`.
+        locales: ?*const Locales,
 
-        pub fn create(memory: u64, fuel: u64, image: []const u8) Error!*Tree {
+        pub fn create(memory: u64, fuel: u64, image: []const u8, locales: ?*const Locales) Error!*Tree {
             const tree = try scratch.create(Tree);
-            tree.* = .{ .root = tree, .memory = memory, .fuel = fuel, .image = image };
+            tree.* = .{ .root = tree, .memory = memory, .fuel = fuel, .image = image, .locales = locales };
             return tree;
         }
 
@@ -889,7 +916,7 @@ pub const Cell = struct {
     pub fn share(cell: *Cell) Error!*Tree {
         if (cell.tree) |tree| return tree;
         if (cell.run.phase != .waiting) return error.UnknownCall;
-        const tree = try Tree.create(cell.ceiling(), cell.left(), cell.limits.image);
+        const tree = try Tree.create(cell.ceiling(), cell.left(), cell.limits.image, cell.limits.locales);
         cell.tree = tree;
         cell.held = tree.resize(0, cell.used());
         return tree;
@@ -910,7 +937,7 @@ pub const Cell = struct {
         assert(cell.tree == null);
         assert(cell.run.phase == .waiting);
         if (parent.depth >= 16 or memory < cell.ceiling()) return error.InvalidSnapshot;
-        const tree = try Tree.create(memory, fuel, parent.image);
+        const tree = try Tree.create(memory, fuel, parent.image, parent.locales);
         parent.retain();
         tree.parent = parent;
         tree.root = parent.root;
@@ -923,7 +950,7 @@ pub const Cell = struct {
 
     pub fn openChild(parent: *Tree, memory: u64, fuel: u64) (Error || error{NoFuel})!Cell {
         if (parent.depth >= 16) return error.NoFuel;
-        const tree = try Tree.create(memory, 0, parent.image);
+        const tree = try Tree.create(memory, 0, parent.image, parent.locales);
         errdefer tree.release();
         parent.retain();
         tree.parent = parent;
@@ -944,7 +971,7 @@ pub const Cell = struct {
         }
         if (tree.fuel == 0) return error.NoFuel;
         if (lent < 2 << 20) return error.OutOfMemory;
-        var cell = try openIsolated(memory, tree.fuel, tree.image);
+        var cell = try openIsolated(memory, tree.fuel, tree.image, tree.locales);
         errdefer cell.close();
         // The restored realm must fit what the enclosing ceilings lent, frozen image aside.
         if (lent < cell.used()) return error.OutOfMemory;
@@ -1027,12 +1054,13 @@ pub const Cell = struct {
 
     /// Start a fresh machine run with fresh globals. It reads the system clocks and draws a
     /// seed, as a session does, until `setSources` replaces them. The fuel cap includes the prelude.
-    pub fn openIsolated(memory: u64, fuel: u64, image: []const u8) Error!Cell {
+    pub fn openIsolated(memory: u64, fuel: u64, image: []const u8, locales: ?*const Locales) Error!Cell {
         assert(memory >= 1 << 20);
         assert(fuel > 0);
-        var cell = try create(.{ .memory_bytes = memory, .slice = 10_000, .seed = 1, .image = image }, null, false);
+        var cell = try create(.{ .memory_bytes = memory, .slice = 10_000, .seed = 1, .image = image, .locales = locales }, null, false);
         cell.vm.compile_gpa = scratch;
         cell.vm.image_call = image_call;
+        cell.vm.intl_source = locales;
         cell.vm.random_state = drawSeed();
         cell.vm.clock = wallClock;
         cell.vm.monotonic = monotonicClock;
@@ -1107,6 +1135,7 @@ pub const Cell = struct {
         const limits = cell.limits;
         engine.compile_gpa = scratch;
         engine.image_call = image_call;
+        engine.intl_source = limits.locales;
         engine.random_state = if (limits.seed != 0) limits.seed else drawSeed();
         assert(engine.random_state != 0);
         // A recycled cell starts on the system clocks again until the host asks otherwise. A
@@ -1227,6 +1256,7 @@ pub const Cell = struct {
         if (own.max_checks != limits.max_checks) return false;
         if (own.slice != limits.slice) return false;
         if (own.seed != limits.seed) return false;
+        if (own.locales != limits.locales) return false;
         return own.image.ptr == limits.image.ptr and own.image.len == limits.image.len;
     }
 
@@ -1861,6 +1891,7 @@ pub const Cell = struct {
         cell.vm.monotonic = if (deterministic) null else monotonicClock;
         cell.vm.compile_gpa = scratch;
         cell.vm.image_call = image_call;
+        cell.vm.intl_source = limits.locales;
         return cell;
     }
 

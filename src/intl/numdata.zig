@@ -6,7 +6,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const data = @import("data.zig");
-const spec = @import("spec.zig");
 
 pub const Id = enum(u16) { info = 1, symbols = 2, units = 5, per = 6, compound = 7, percent_per = 8, compact = 9, currency = 10 };
 
@@ -119,9 +118,9 @@ pub fn symbols(c: *const Chain, nu: []const u8) Row {
     return .{ .table = t, .index = 0 };
 }
 
-/// The file that serves a base locale: lang-region, lang-script, the script a region implies,
-/// Latin American Spanish, then the language, then English.
-pub fn fileFor(base: []const u8, buf: []u8) []const u8 {
+/// The file of `source` that serves a base locale: lang-region, lang-script, the script a
+/// region implies, Latin American Spanish, then the language, then English.
+pub fn fileFor(source: data.Source, base: []const u8, buf: []u8) []const u8 {
     var it = std.mem.splitScalar(u8, base, '-');
     const lang = it.first();
     var script: []const u8 = "";
@@ -132,19 +131,23 @@ pub fn fileFor(base: []const u8, buf: []u8) []const u8 {
     var w: std.Io.Writer = .fixed(buf);
     if (region.len > 0) {
         w.print("{s}-{s}", .{ lang, region }) catch return lang;
-        if (data.indexOf(w.buffered()) != null and (script.len == 0 or !std.mem.eql(u8, lang, "zh"))) return w.buffered();
+        if (has(source, w.buffered()) and (script.len == 0 or !std.mem.eql(u8, lang, "zh"))) return w.buffered();
     }
     w.end = 0;
     const implied = impliedScript(lang, script, region);
     if (implied.len > 0) {
-        if (std.mem.eql(u8, lang, "zh") and std.mem.eql(u8, implied, "Hant") and (eql(region, "HK") or eql(region, "MO"))) return "zh-HK";
+        if (std.mem.eql(u8, lang, "zh") and std.mem.eql(u8, implied, "Hant") and (eql(region, "HK") or eql(region, "MO")) and has(source, "zh-HK")) return "zh-HK";
         w.print("{s}-{s}", .{ lang, implied }) catch return lang;
-        if (data.indexOf(w.buffered()) != null) return w.buffered();
+        if (has(source, w.buffered())) return w.buffered();
     }
-    if (std.mem.eql(u8, lang, "es") and region.len > 0 and latinAmerica(region)) return "es-419";
-    if (data.indexOf(lang) != null) return lang;
+    if (std.mem.eql(u8, lang, "es") and region.len > 0 and latinAmerica(region) and has(source, "es-419")) return "es-419";
+    if (has(source, lang)) return lang;
     assert(lang.len <= base.len);
     return "en";
+}
+
+fn has(source: data.Source, tag: []const u8) bool {
+    return source.get(source.ctx, tag) != null;
 }
 
 fn eql(a: []const u8, b: []const u8) bool {
@@ -166,11 +169,7 @@ fn latinAmerica(region: []const u8) bool {
 
 /// Whether `source` supplies a file for language `lang`.
 pub fn hasLanguage(source: data.Source, lang: []const u8) bool {
-    for (data.tags) |t| {
-        if (!eql(spec.language(t), lang)) continue;
-        if (source.get(source.ctx, t) != null) return true;
-    }
-    return false;
+    return source.has_language(source.ctx, lang);
 }
 
 /// The decimal numbering systems ICU formats in, with each one's zero digit.

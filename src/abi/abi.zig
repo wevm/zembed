@@ -271,4 +271,5 @@ pub const statuses = [_][]const u8{
     "IncompatibleFormat",
     "IncompatibleSpecVersion",
     "IncompatibleFingerprint",
+    "InvalidLocale",
 };

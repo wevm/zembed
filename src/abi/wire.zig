@@ -53,6 +53,8 @@ const ToolJson = struct {
     typescript: bool = true,
     lib: Names = &.{},
     image: ?[]const u8 = null,
+    /// Locale files by tag, each as base64.
+    locales: []const LocaleJson = &.{},
     name: []const u8 = "",
     actions: []const ActionJson = &.{},
     root: []const u8 = "/work",
@@ -70,6 +72,21 @@ const ToolJson = struct {
     liveBytes: []const u32 = &.{},
     limits: CellLimits = .{},
     storageBytes: ?u32 = null,
+};
+const LocaleJson = struct { tag: []const u8, data: Borrowed };
+
+/// A JSON string borrowed from the options text when it holds no escape, as base64 never
+/// does, so a locale file's text takes no room in the sandbox's arena.
+const Borrowed = struct {
+    text: []const u8,
+
+    pub fn jsonParse(allocator: Allocator, source: anytype, options: std.json.ParseOptions) !Borrowed {
+        const limit = options.max_value_len orelse std.json.Scanner.default_max_value_len;
+        return switch (try source.nextAllocMax(allocator, .alloc_if_needed, limit)) {
+            .string, .allocated_string => |text| .{ .text = text },
+            else => error.UnexpectedToken,
+        };
+    }
 };
 const GitHubJson = struct {
     place: u32,
@@ -105,8 +122,9 @@ fn permissions(value: ?Permissions) ?Sandbox.Permissions {
     return .{ .read = p.read, .write = p.write, .env = p.env, .net = p.net };
 }
 
-/// Parse `zembed_sandbox_create` options into the Zig SDK's `Create`.
-pub fn parseCreate(arena: Allocator, text: []const u8, hooks: Hooks) !Created {
+/// Parse `zembed_sandbox_create` options into the Zig SDK's `Create`. Locale files decode
+/// into `scratch`, which the caller may free once the sandbox copied them.
+pub fn parseCreate(arena: Allocator, scratch: Allocator, text: []const u8, hooks: Hooks) !Created {
     const json = std.json.parseFromSliceLeaky(CreateJson, arena, text, parse_options) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidJson,
@@ -116,8 +134,8 @@ pub fn parseCreate(arena: Allocator, text: []const u8, hooks: Hooks) !Created {
         if (std.mem.eql(u8, item.type, "javascript")) break false;
     } else true;
     const tools = try arena.alloc(Sandbox.Tool, json.tools.len + @intFromBool(implied));
-    for (json.tools, tools[0..json.tools.len]) |item, *tool| tool.* = try parseTool(arena, item, hooks);
-    if (implied) tools[json.tools.len] = try parseTool(arena, .{ .type = "javascript" }, hooks);
+    for (json.tools, tools[0..json.tools.len]) |item, *tool| tool.* = try parseTool(arena, scratch, item, hooks);
+    if (implied) tools[json.tools.len] = try parseTool(arena, scratch, .{ .type = "javascript" }, hooks);
     const files = try arena.alloc(Sandbox.Seed, json.files.len);
     for (json.files, files) |item, *seed| seed.* = .{ .path = item.path, .data = try decode(arena, item.data) };
     assert(tools.len >= json.tools.len);
@@ -175,16 +193,25 @@ fn mounted(
     return served(serve, hooks.owner, place, item.readOnly);
 }
 
-fn parseTool(arena: Allocator, item: ToolJson, hooks: Hooks) !Sandbox.Tool {
+fn parseTool(arena: Allocator, scratch: Allocator, item: ToolJson, hooks: Hooks) !Sandbox.Tool {
     const eql = std.mem.eql;
     if (eql(u8, item.type, "javascript")) {
         const lib = try arena.alloc(Sandbox.Library, item.lib.len);
         for (item.lib, lib) |name, *entry| entry.* = std.meta.stringToEnum(Sandbox.Library, name) orelse
             return error.Unsupported;
+        const locales = try arena.alloc(Sandbox.Locale, item.locales.len);
+        for (item.locales, locales) |entry, *locale| locale.* = .{
+            .tag = entry.tag,
+            .bytes = decode(scratch, entry.data.text) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.InvalidJson => return error.InvalidLocale,
+            },
+        };
         return sdk.javascript(.{
             .typescript = item.typescript,
             .lib = lib,
             .image = if (item.image) |data| try decode(arena, data) else null,
+            .locales = locales,
             .limits = .{
                 .memory_bytes = item.limits.memoryBytes,
                 .max_checks = item.limits.maxChecks,

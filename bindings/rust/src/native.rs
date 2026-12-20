@@ -187,6 +187,7 @@ unsafe extern "C" {
     fn zembed_job_release(job: *mut c_void);
     fn zembed_images_build(scripts: Str, out: *mut Buf) -> i32;
     fn zembed_images_check(image: Str) -> i32;
+    fn zembed_sandbox_refusal(view: *mut c_void, out: *mut Buf) -> i32;
     fn zembed_libraries(out: *mut Buf) -> i32;
     fn zembed_backend_answer(
         sandbox: *mut c_void,
@@ -212,6 +213,7 @@ pub(crate) fn host_error(code: i32) -> Option<HostError> {
         status::LIMIT | status::OUT_OF_MEMORY | status::LIMITED => HostError::Limit,
         status::CLOSED => HostError::Closed,
         status::INVALID_IMAGE => HostError::InvalidImage,
+        status::INVALID_LOCALE => HostError::InvalidLocale,
         status::INVALID_PATH => HostError::InvalidPath,
         status::NOT_FOUND => HostError::NotFound,
         status::EXISTS => HostError::Exists,
@@ -251,7 +253,7 @@ pub(crate) fn cell_error(code: i32) -> Error {
         status::DENIED | status::CAPABILITY_DENIED => Error::Denied,
         status::LIMIT | status::OUT_OF_MEMORY | status::LIMITED => Error::Limit,
         status::INVALID_SNAPSHOT => Error::Restore,
-        status::STALE_SNAPSHOT => Error::StaleSnapshot,
+        status::STALE_SNAPSHOT => Error::StaleSnapshot(crate::Refusal::default()),
         status::DIVERGED => Error::Diverged,
         status::SESSION_UNAVAILABLE => Error::SessionUnavailable,
         status::UNKNOWN_CALL => Error::UnknownCall,
@@ -1243,7 +1245,19 @@ impl Handle {
                 out,
             )
         })
-        .map_err(restore_error)
+        .map_err(|code| self.restore_error(code))
+    }
+
+    /// A restore's error, whose `StaleSnapshot` carries the core's locale refusal.
+    fn restore_error(&self, code: i32) -> Error {
+        match restore_error(code) {
+            Error::StaleSnapshot(_) => {
+                // SAFETY: The handle is live, and `filled` frees the buffer the core wrote.
+                let (_, text) = filled(|out| unsafe { zembed_sandbox_refusal(self.ptr(), out) });
+                Error::StaleSnapshot(crate::Refusal::of(&text))
+            }
+            other => other,
+        }
     }
 
     pub(crate) fn restore_checkpoint(
@@ -1264,7 +1278,7 @@ impl Handle {
                 out,
             )
         })
-        .map_err(restore_error)
+        .map_err(|code| self.restore_error(code))
     }
 
     pub(crate) fn session(&self, options: &str) -> Result<Session, Error> {
@@ -1289,7 +1303,7 @@ impl Handle {
             )
         };
         if code != status::OK {
-            return Err(restore_error(code));
+            return Err(self.restore_error(code));
         }
         Session::adopt(out, &self.owner)
     }

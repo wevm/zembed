@@ -21,6 +21,7 @@ let package = Package(
     .executableTarget(name: "Files", dependencies: ["Zembed"], path: "Examples/Files"),
     .executableTarget(name: "Images", dependencies: ["Zembed"], path: "Examples/Images"),
     .executableTarget(name: "Inputs", dependencies: ["Zembed"], path: "Examples/Inputs"),
+    .executableTarget(name: "Locales", dependencies: ["Zembed"], path: "Examples/Locales"),
     .executableTarget(name: "Loop", dependencies: ["Zembed"], path: "Examples/Loop"),
     .executableTarget(name: "Network", dependencies: ["Zembed"], path: "Examples/Network"),
     .executableTarget(name: "Replay", dependencies: ["Zembed"], path: "Examples/Replay"),

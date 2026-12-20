@@ -103,6 +103,37 @@ func runImage(_ source: String) async throws {
   write(try firstText(try await sandbox.js.exec(source).output))
 }
 
+// Create a sandbox with the locale files ZEMBED_LOCALES names as `tag=path` pairs. Without input,
+// snapshot a cell waiting on a call and print `ok`, a line feed and the snapshot. With input,
+// restore it and print `ok` or `stale-snapshot:` and the refusal. A refused file prints
+// `invalid-locale`.
+func locales() async throws {
+  var files: [String: [UInt8]] = [:]
+  for pair in (env("ZEMBED_LOCALES") ?? "").split(separator: ",") {
+    guard let at = pair.firstIndex(of: "=") else { throw ParityError("expected tag=path") }
+    let path = String(pair[pair.index(after: at)...])
+    files[String(pair[..<at])] = Array(try Data(contentsOf: URL(fileURLWithPath: path)))
+  }
+  let input = stdin()
+  let sandbox: Sandbox
+  do {
+    sandbox = try await Sandbox.create(Create(tools: [javascript(JavaScriptOptions(locales: files))]))
+  } catch HostError.invalidLocale {
+    return write("invalid-locale")
+  }
+  if input.isEmpty {
+    let cell = try sandbox.js.spawn("text(await tools.a(1))")
+    write("ok\n")
+    return write(try cell.snapshot())
+  }
+  do {
+    _ = try sandbox.js.restore(input)
+    write("ok")
+  } catch HostError.staleSnapshot(let refusal) {
+    write("stale-snapshot:\(refusal)")
+  }
+}
+
 // A fresh run, a manual cell and a session turn read the same fixed sources.
 func sources(_ source: String) async throws {
   let sandbox = try await Sandbox.create(
@@ -839,6 +870,7 @@ case "--lib": try await library(rest)
 case "--image-build": try buildImage(rest)
 case "--image-run": try await runImage(rest.first ?? "")
 case "--declarations": try await declarations()
+case "--locales": try await locales()
 case "--sources": try await sources(rest.first ?? "")
 case "--rules": try await rules()
 case "--manual": try await manual(rest[0], rest[1], stdin())

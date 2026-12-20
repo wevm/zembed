@@ -155,6 +155,13 @@ pub struct JavaScriptOptions {
     /// A runtime image from [`crate::image::build`] that every cell starts from. Creation
     /// returns [`HostError::InvalidImage`] for an image another build wrote.
     pub image: Option<Arc<[u8]>>,
+    /// Intl locale files beyond English (`src/intl/data/<tag>.zint`), keyed by the tag each
+    /// file's header names. A locale without a file formats in English. Creation returns
+    /// [`HostError::InvalidLocale`] for a damaged file, a file of another tag or a repeated
+    /// tag. Snapshots bind each tag and SHA-256, so a restore with other, missing or extra
+    /// files returns [`crate::Error::StaleSnapshot`] with its [`crate::Refusal`]. A build
+    /// without Intl binds the files but formats nothing with them.
+    pub locales: BTreeMap<String, Arc<[u8]>>,
     /// Additional ceilings for manual cells and sessions.
     pub limits: crate::Limits,
     /// Maximum room for new writes.
@@ -167,6 +174,7 @@ impl Default for JavaScriptOptions {
             typescript: true,
             lib: Vec::new(),
             image: None,
+            locales: BTreeMap::new(),
             limits: crate::Limits::default(),
             storage_bytes: None,
         }
@@ -541,6 +549,8 @@ pub enum HostError {
     Unsupported,
     /// The runtime image belongs to another build or library, or its bytes are damaged.
     InvalidImage,
+    /// A locale file is damaged, names another tag than its key, or repeats a tag.
+    InvalidLocale,
     /// Image setup failed. The text holds the setup error's name and message, for example
     /// `ClockDuringSetup: ...`.
     ImageSetup(String),
@@ -691,6 +701,16 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
                 });
                 if let Some(image) = &options.image {
                     crate::set(&mut fields, "image", crate::base64(image));
+                }
+                if !options.locales.is_empty() {
+                    let locales: Vec<Value> = options
+                        .locales
+                        .iter()
+                        .map(|(tag, data)| {
+                            serde_json::json!({ "tag": tag, "data": crate::base64(data) })
+                        })
+                        .collect();
+                    crate::set(&mut fields, "locales", locales);
                 }
                 if let Some(bytes) = options.storage_bytes {
                     crate::set(&mut fields, "storageBytes", bytes);

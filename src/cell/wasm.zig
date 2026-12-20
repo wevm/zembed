@@ -176,7 +176,7 @@ export fn zcc_open_sliced(memory_bytes: u32, max_checks: u64, slice: u64) ?*Cell
 export fn zcc_isolated(memory_bytes: u32, fuel: u64) ?*Cell {
     if (memory_bytes < 1 << 20 or fuel == 0) return null;
     const cell = gpa.create(Cell) catch return null;
-    cell.* = Cell.openIsolated(memory_bytes, fuel, image) catch {
+    cell.* = Cell.openIsolated(memory_bytes, fuel, image, null) catch {
         gpa.destroy(cell);
         return null;
     };
@@ -238,7 +238,7 @@ export fn zcc_share(cell: *Cell) ?*Cell.Tree {
 }
 
 export fn zcc_tree(memory: u32, fuel: u64) ?*Cell.Tree {
-    return Cell.Tree.create(memory, fuel, image) catch null;
+    return Cell.Tree.create(memory, fuel, image, null) catch null;
 }
 
 export fn zcc_release(tree: *Cell.Tree) void {
