@@ -6,7 +6,8 @@
 //! 2. Engine purity: no file directly under `src` uses `std.Io`, a clock, entropy, a process,
 //!    or the page allocator. The host supplies every buffer and every effect (AGENTS.md, Layers).
 //!    `snapshot_fuzz.zig` is a fuzz root and may use the testing allocator.
-//! 3. `src/cell/cellrun.zig` is a pure core: it imports only `std` and follows rule 2.
+//! 3. `src/cell/cellrun.zig` is a pure core: it imports only `std` and follows rule 2. The Intl
+//!    formatter under `src/intl` imports only `std` and its own files, and follows rule 2.
 //! 4. Removed and deprecated APIs from Zig 0.15 to 0.17 (AGENTS.md, Zig rules, Version).
 //! 5. No `anyerror` outside a vtable, which is marked `// tidy: vtable` on the same line.
 //! 6. No semicolons or em dashes in Markdown prose outside code (AGENTS.md, Prose).
@@ -123,19 +124,21 @@ fn checkZig(path: []const u8, text: []const u8) usize {
         std.mem.indexOfScalarPos(u8, path, 4, '/') == null and
         !std.mem.eql(u8, path, "src/snapshot_fuzz.zig");
     const in_core = std.mem.eql(u8, path, "src/cell/cellrun.zig");
+    const in_intl = std.mem.startsWith(u8, path, "src/intl/");
     var lines = std.mem.splitScalar(u8, text, '\n');
     var number: usize = 0;
     while (lines.next()) |line| {
         number += 1;
         const code = stripComment(line);
-        if (in_engine or in_core) {
+        if (in_engine or in_core or in_intl) {
             if (importOf(code)) |target| {
-                const ok = std.mem.eql(u8, target, "std") or
+                const own = std.mem.endsWith(u8, target, ".zig") and std.mem.indexOfScalar(u8, target, '/') == null;
+                const ok = std.mem.eql(u8, target, "std") or (in_intl and own) or
                     (in_engine and (std.mem.eql(u8, target, "builtin") or std.mem.eql(u8, target, "root") or
                         (std.mem.endsWith(u8, target, ".zig") and std.mem.indexOfScalar(u8, target, '/') == null) or
                         std.mem.endsWith(u8, target, ".js") or std.mem.endsWith(u8, target, ".bin") or
                         std.mem.endsWith(u8, target, ".txt")));
-                if (!ok) problems += report(path, number, "the engine imports only std and its own files, and cellrun only std", target);
+                if (!ok) problems += report(path, number, "the engine and src/intl import only std and their own files, and cellrun only std", target);
             }
             for (banned) |name| {
                 var at: usize = 0;

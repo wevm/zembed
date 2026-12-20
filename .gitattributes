@@ -6,5 +6,6 @@ src/unicode.bin binary
 src/order.txt linguist-generated
 src/lib/intl/runtime.js binary linguist-generated
 src/lib/intl/collator.js binary linguist-generated
+src/intl/data/*.zint binary
 # Checkpoints each release wrote, which tests/checkpoints/check.zig thaws byte for byte.
 tests/checkpoints/**/*.zcp binary
