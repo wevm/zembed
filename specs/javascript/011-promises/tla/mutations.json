@@ -36,8 +36,8 @@
     {
       "id": "drop_last",
       "breaks": "J4",
-      "find": "    try reserveJobs(vm, n);\n    const fresh = vm.obj(p);\n    var i: u32 = 0;\n    while (i < n) : (i += 1) {",
-      "replace": "    try reserveJobs(vm, n);\n    const fresh = vm.obj(p);\n    var i: u32 = 0;\n    while (i + 1 < n) : (i += 1) {",
+      "find": "    try reserveJobs(vm, n);\n    const fresh = vm.objMut(p);\n    var i: u32 = 0;\n    while (i < n) : (i += 1) {",
+      "replace": "    try reserveJobs(vm, n);\n    const fresh = vm.objMut(p);\n    var i: u32 = 0;\n    while (i + 1 < n) : (i += 1) {",
       "check": [
         "jsdiff",
         "-Djscase=jobs-all-run"
@@ -46,8 +46,8 @@
     {
       "id": "stuck_queue",
       "breaks": "J5",
-      "find": "    var retried = false;\n    while (vm.job_head < vm.job_len) {",
-      "replace": "    var retried = false;\n    while (vm.job_head + 1 < vm.job_len) {",
+      "find": "    var retried = false;\n    var retry: gc.Retry = .{};\n    while (vm.job_head < vm.job_len) {",
+      "replace": "    var retried = false;\n    var retry: gc.Retry = .{};\n    while (vm.job_head + 1 < vm.job_len) {",
       "check": [
         "jsdiff",
         "-Djscase=jobs-last"
