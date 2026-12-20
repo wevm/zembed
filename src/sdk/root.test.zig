@@ -4781,3 +4781,23 @@ test "operation ids: the run's id, then each enclosing call number, stable acros
     try expectEqual(16 + "/1".len, first.pending[0].operation_id.len);
     try expect(std.mem.endsWith(u8, first.pending[0].operation_id, "/1"));
 }
+
+test "py: an exception thrown into a generator chains to its handled exception" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The delegate holds no exception, so the throw chains to its delegator's KeyError.
+    try expectPython(box.py,
+        \\def sub():
+        \\    yield 1
+        \\def g():
+        \\    try:
+        \\        raise KeyError(3)
+        \\    except KeyError:
+        \\        yield from sub()
+        \\c = g(); next(c)
+        \\try:
+        \\    c.throw(TypeError)
+        \\except TypeError as e:
+        \\    print(repr(e.__context__))
+    , 0, "KeyError(3)\n", "");
+}

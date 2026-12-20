@@ -2747,8 +2747,13 @@ pub const Vm = struct {
         vm.depth += 1;
         if (vm.throw_into != .none) {
             const raised = vm.delegateThrow();
-            // The loop unwinds next, from the resumed frame, unless `_gen_throw_yf` runs.
-            if (raised) vm.roots.exc = vm.throw_into;
+            // The loop unwinds next, from the resumed frame, unless `_gen_throw_yf` runs. The
+            // exception chains to the innermost handled one, as CPython's `throw` chains it to
+            // the generator's exception state.
+            if (raised) {
+                object.setContext(vm, vm.throw_into, vm.roots.handled);
+                vm.roots.exc = vm.throw_into;
+            }
             vm.throw_into = .none;
             vm.throw_via = .none;
             vm.reraise = false;
