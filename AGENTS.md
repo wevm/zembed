@@ -95,7 +95,7 @@ A dry run builds and checks every asset without tagging or publishing, and conti
 | Python (`src/python`) | `zig build test:python:conformance -Dpython-only=basics/`, `zig build test:python:regrtest -Dpyregr-only=test_json` | Conformance and coverage, Python regression tests |
 | Files and the store (`src/files`, `src/sdk`) | `zig build test:zig:sdk -Dsdk-filter=TEXT`, `zig build mutate -Dpackets=mounts` | Linux, Models and proofs |
 | A module or binary that can grow | `zig build budget`, and `zig build budget-intl` for the core modules | SDKs |
-| Intl (`src/intl`, `src/lib/intl`) | `zig build test:js -Dtest262-only=intl402/NumberFormat` for the touched area, `zig build budget budget-intl`, and the Swift parity run on a Mac | Conformance and coverage, SDKs, Swift |
+| Intl (`src/intl`, `src/lib/intl`) | `zig build test:js -Dtest262-only=intl402/NumberFormat` for the touched area, `zig build test:zig:intl-parity`, `zig build budget budget-intl`, and the Swift parity run on a Mac | Conformance and coverage, Linux, SDKs, Swift |
 | Host APIs or bindings | `zig build test:ts:e2e` for TypeScript, `zig build test:sdk:conformance`, and for Swift `swift test` and `ZEMBED_SWIFT_PARITY=bindings/swift/.build/debug/Parity node tests/sdk/parity.ts` on a Mac | SDKs, Swift |
 | The TypeScript compiler | `zig build type-parity -Dtype-count=10000` | Compiler comparison |
 | Snapshots or a parser of outside bytes | its fuzz target, such as `zig build fuzz-snapshot --fuzz=10K` | Fuzzing |

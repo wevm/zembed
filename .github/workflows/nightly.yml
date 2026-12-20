@@ -14,8 +14,8 @@ on:
 # publishes only a commit that passed them all. Each job runs longer than Verify's 5 minutes
 # to save the setup and compiles that shards repeat.
 jobs:
-  # The Linux suites outside Verify: tools, examples, laws, corpora, the gate seeds, and the
-  # size budget of the macOS cell.
+  # The Linux suites outside Verify: tools, examples, laws, corpora, the gate seeds, every Intl
+  # parity case (Verify samples every eighth), and the size budget of the macOS cell.
   linux:
     name: Linux
     runs-on: ubuntu-24.04
@@ -39,7 +39,7 @@ jobs:
 
       - name: Run tests
         run: |
-          "$ZIG" build test:zig:checks test-corpora test:zig:simulation -j4 \
+          "$ZIG" build test:zig:checks test-corpora test:zig:simulation test:zig:intl-parity -j4 \
             -Dwasm-opt="$WASM_OPT" --error-style minimal
           "$ZIG" build budget-native -Dtarget=aarch64-macos -j4 --error-style minimal
 
