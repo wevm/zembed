@@ -477,8 +477,18 @@ func shellBounds() async throws {
   } catch HostError.limit {
     over = "limit"
   }
+  let stream = try await view.sh.exec(
+    "seq 1 2000000 | tail -c 1048576 | wc -c; seq 1 2000000 | tail -n 2; seq 1 1000000 | tail -n +999999 | wc -l")
+  var whole = "ran"
+  do {
+    _ = try await view.sh.exec("seq 1 2000000 | tail -c 2097152 | wc -c")
+  } catch HostError.limit {
+    whole = "limit"
+  }
   let flat = { (text: String) in text.replacingOccurrences(of: "\n", with: "/") }
-  write("env:\(env.exitCode):\(flat(env.stdout)):\(flat(env.stderr))|at:\(flat(at.stdout))|over:\(over)")
+  write(
+    "env:\(env.exitCode):\(flat(env.stdout)):\(flat(env.stderr))|at:\(flat(at.stdout))|over:\(over)"
+      + "|stream:\(flat(stream.stdout))|whole:\(whole)")
 }
 
 // Shell and Python commit to a store without a checkpoint, a takeover fences the old owner,

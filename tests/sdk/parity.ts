@@ -777,7 +777,8 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
 
 // A scoped view narrows a script's variables, grants and memory. Its pipes hold an eighth of
 // the view's 16 MiB, so 2 MiB passes, one byte more fails the run with `limit`, and the
-// write through a link to a read-only file fails at its open.
+// write through a link to a read-only file fails at its open. `tail` keeps only its window in
+// its pipe, so a 1 MiB window streams 14.9 MB and a 2 MiB window fails with `limit`.
 {
   await using box = await Sandbox.create({
     cwd: '/work/app',
@@ -797,9 +798,22 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
     () => 'ran',
     (error: Sandbox.HostError) => error.code,
   )
+  const stream = await view.sh.exec(
+    'seq 1 2000000 | tail -c 1048576 | wc -c; seq 1 2000000 | tail -n 2; seq 1 1000000 | tail -n +999999 | wc -l',
+  )
+  const whole = await view.sh.exec('seq 1 2000000 | tail -c 2097152 | wc -c').then(
+    () => 'ran',
+    (error: Sandbox.HostError) => error.code,
+  )
   const flat = (text: string) => text.replaceAll('\n', '/')
-  const line = `env:${env.exitCode}:${flat(env.stdout)}:${flat(env.stderr)}|at:${flat(at.stdout)}|over:${over}`
-  assert.equal(line, 'env:0:prod:unset//work/app/kept/:sh: line 1: link: Permission denied/|at:2097152/|over:limit')
+  const line =
+    `env:${env.exitCode}:${flat(env.stdout)}:${flat(env.stderr)}|at:${flat(at.stdout)}|over:${over}` +
+    `|stream:${flat(stream.stdout)}|whole:${whole}`
+  assert.equal(
+    line,
+    'env:0:prod:unset//work/app/kept/:sh: line 1: link: Permission denied/|at:2097152/|over:limit' +
+      '|stream:1048576/1999999/2000000/2/|whole:limit',
+  )
   for (const path of [rust, zig, ...(swift ? [swift] : [])])
     assert.equal(
       child.execFileSync(path, ['--shell-bounds'], { encoding: 'utf8', input: '', timeout: 60000 }),

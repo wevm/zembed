@@ -1111,14 +1111,24 @@ fn shell_bounds(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> 
         Err(sandbox::HostError::Limit) => "limit",
         Err(error) => return Err(error.into()),
     };
+    let stream = block(view.sh.exec(concat!(
+        "seq 1 2000000 | tail -c 1048576 | wc -c; seq 1 2000000 | tail -n 2; ",
+        "seq 1 1000000 | tail -n +999999 | wc -l",
+    )))?;
+    let whole = match block(view.sh.exec("seq 1 2000000 | tail -c 2097152 | wc -c")) {
+        Ok(_) => "ran",
+        Err(sandbox::HostError::Limit) => "limit",
+        Err(error) => return Err(error.into()),
+    };
     let flat = |text: &str| text.replace('\n', "/");
     write!(
         out,
-        "env:{}:{}:{}|at:{}|over:{over}",
+        "env:{}:{}:{}|at:{}|over:{over}|stream:{}|whole:{whole}",
         env.exit_code,
         flat(&env.stdout),
         flat(&env.stderr),
         flat(&at.stdout),
+        flat(&stream.stdout),
     )?;
     Ok(())
 }

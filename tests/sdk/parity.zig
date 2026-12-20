@@ -1024,13 +1024,24 @@ fn shellBounds(init: std.process.Init) !void {
         ran.deinit();
         break :blk "ran";
     } else |err| if (err == error.Limit) "limit" else "other";
+    var stream = try view.sh.exec(
+        "seq 1 2000000 | tail -c 1048576 | wc -c; seq 1 2000000 | tail -n 2; seq 1 1000000 | tail -n +999999 | wc -l",
+    );
+    defer stream.deinit();
+    const whole = if (view.sh.exec("seq 1 2000000 | tail -c 2097152 | wc -c")) |result| blk: {
+        var ran = result;
+        ran.deinit();
+        break :blk "ran";
+    } else |err| if (err == error.Limit) "limit" else "other";
     const flat = std.mem.replaceOwned;
-    const line = try arena.print("env:{d}:{s}:{s}|at:{s}|over:{s}", .{
+    const line = try arena.print("env:{d}:{s}:{s}|at:{s}|over:{s}|stream:{s}|whole:{s}", .{
         env.exit_code,
         try flat(u8, arena, env.stdout, "\n", "/"),
         try flat(u8, arena, env.stderr, "\n", "/"),
         try flat(u8, arena, at.stdout, "\n", "/"),
         over,
+        try flat(u8, arena, stream.stdout, "\n", "/"),
+        whole,
     });
     try std.Io.File.stdout().writeStreamingAll(init.io, line);
 }
