@@ -337,17 +337,45 @@ fn copyObjects(from: *const Repo, to: *const Repo, tip: Oid) Error!void {
 }
 
 /// The repository a remote's URL names, relative to the work tree's top.
-fn openRemote(c: *Ctx, r: *const Repo, name: Bytes) Error!?Repo {
-    assert(name.len > 0);
-    const url = r.config(try c.a.print("remote.{s}.url", .{name})) orelse name;
+fn openRemote(c: *Ctx, r: *const Repo, url: Bytes) Error!?Repo {
+    assert(url.len > 0);
+    const local = if (std.mem.startsWith(u8, url, "file://")) url["file://".len..] else url;
     const base = r.work orelse r.git_dir;
-    const path = if (url.len > 0 and url[0] == '/') url else try c.sh.resolve(
+    const path = if (local.len > 0 and local[0] == '/') local else try c.sh.resolve(
         c.a,
-        try c.a.print("{s}/{s}", .{ base, url }),
+        try c.a.print("{s}/{s}", .{ base, local }),
     );
-    const found = (try repo_mod.discover(c.sh, c.a, path)) orelse return null;
-    assert(found.git_dir.len > 0);
-    return found;
+    // As git's enter_repo, the remote is the path itself or the path with `.git`, never a
+    // repository that holds the path.
+    for ([_]Bytes{ path, try c.a.print("{s}.git", .{path}) }) |candidate| {
+        const found = (try repo_mod.discover(c.sh, c.a, candidate)) orelse continue;
+        assert(found.git_dir.len > 0);
+        if (eq(found.work orelse found.git_dir, candidate)) return found;
+    }
+    return null;
+}
+
+/// Fails a remote that needs a network transport as git 2.55.0 without its remote helpers
+/// or ssh does, with status 128. The shell has no transport, so it never reaches a host.
+/// Returns null for a path on the volume.
+fn refuseTransport(c: *Ctx, url: Bytes) ?u8 {
+    assert(url.len > 0);
+    assert(url.len <= max_len);
+    if (std.mem.find(u8, url, "://")) |k| {
+        const scheme = url[0..k];
+        if (eq(scheme, "file")) return null;
+        if (!eq(scheme, "ssh") and !eq(scheme, "git+ssh") and !eq(scheme, "ssh+git")) {
+            c.err("git: 'remote-{s}' is not a git command. See 'git --help'.\n", .{scheme});
+            return c.fatal("remote helper '{s}' aborted session", .{scheme});
+        }
+    } else {
+        // The scp form `HOST:PATH` has its colon before any slash.
+        const colon = std.mem.findScalar(u8, url, ':') orelse return null;
+        const slash = std.mem.findScalar(u8, url, '/') orelse url.len;
+        if (colon > slash) return null;
+    }
+    c.err("error: cannot run ssh: No such file or directory\n", .{});
+    return c.fatal("unable to fork", .{});
 }
 
 /// `git push [-q] [-u] [REMOTE [BRANCH...]]` to a repository on the volume.
@@ -381,7 +409,9 @@ pub fn push(c: *Ctx, args: []const Bytes) Error!u8 {
             .{ current, remote_name, current },
         );
     }
-    const there = (try openRemote(c, &r, remote_name)) orelse {
+    const url = r.config(try c.a.print("remote.{s}.url", .{remote_name})) orelse remote_name;
+    if (refuseTransport(c, url)) |status| return status;
+    const there = (try openRemote(c, &r, url)) orelse {
         _ = c.fatal("'{s}' does not appear to be a git repository", .{remote_name});
         return c.fatal(
             "Could not read from remote repository.\n\n" ++
@@ -411,10 +441,7 @@ pub fn push(c: *Ctx, args: []const Bytes) Error!u8 {
     }
     if (!quiet or code != 0) c.err(
         "To {s}\n{s}",
-        .{
-            r.config(try c.a.print("remote.{s}.url", .{remote_name})) orelse remote_name,
-            report.items,
-        },
+        .{ url, report.items },
     );
     return code;
 }

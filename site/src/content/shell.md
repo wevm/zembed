@@ -198,7 +198,7 @@ Each script charges the view's fuel and holds at most the view's memory, half of
 
 A reader that needs only a prefix, such as `head -n 2` or `read`, stops the writer as SIGPIPE does. A reader that waits for the end fails the script at its memory bound, so a stream never ends early. `seq -f %01023g 1 2049 | sort | wc -l` fails under 16 MiB of memory, and 2,048 lines pass.
 
-**Files and network.** A write past the volume's 16 MiB file cap fails with `File too large`, and the script goes on. No utility reaches the network: `git push` reaches only a repository on the volume, and `curl` is not a command.
+**Files and network.** A write past the volume's 16 MiB file cap fails with `File too large`, and the script goes on. No utility reaches the network, whatever `permissions.net` allows. `git push` reaches only a repository on the volume and fails a URL remote with status 128, as git without its remote helpers does. `curl` is not a command.
 
 **On a store.** With a [store](#persistence), a script's edits commit in one swap before its result or wait reaches the host. A new owner reads them without a checkpoint, and a takeover fails the old owner's next script with `ownership-lost`.
 

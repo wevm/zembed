@@ -380,6 +380,38 @@ test "network: checks every hop against the grant before the transport sees it" 
     try host.expectRun(box.js, guest, "21");
 }
 
+test "network: git pushes only to a repository on the volume, never through the transport" {
+    var site: Site = .{};
+    defer site.sent.deinit(gpa);
+    var box = try Sandbox.create(gpa, io, .{
+        .permissions = .{ .net = &.{"api.example.org"} },
+        .tools = &.{ sdk.fs(.{}), sdk.sh(), sdk.network(.{ .context = &site, .send = Site.send }) },
+    });
+    defer box.deinit();
+    // The expected text is git 2.55.0's without its remote helpers or ssh. A missing path
+    // inside the repository names no remote, where a walk up to the repository pushed to it.
+    try expectScript(box.sh,
+        \\export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+        \\git init -q -b main r && cd r && echo a > f && git add f && git commit -qm a
+        \\git remote add origin https://api.example.org/r.git
+        \\git push origin main; echo $?
+        \\git push git@api.example.org:r.git main; echo $?
+        \\git push missing main; echo $?
+    , 0, "128\n128\n128\n",
+        \\git: 'remote-https' is not a git command. See 'git --help'.
+        \\fatal: remote helper 'https' aborted session
+        \\error: cannot run ssh: No such file or directory
+        \\fatal: unable to fork
+        \\fatal: 'missing' does not appear to be a git repository
+        \\fatal: Could not read from remote repository.
+        \\
+        \\Please make sure you have the correct access rights
+        \\and the repository exists.
+        \\
+    );
+    try expectEqual(0, site.sent.items.len);
+}
+
 test "network: saves each hop of a named run and never resends a lost reply" {
     var site: Site = .{};
     defer site.sent.deinit(gpa);
