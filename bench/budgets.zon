@@ -72,8 +72,9 @@
     // `yes` and `cat` that park mid-stream took it from 3,008,777 to 3,010,970 bytes. `wc`,
     // `head` and `grep` that stream a pipe took it to 3,015,182 bytes.
     // Heap write marks and heap growth took it from 3,015,222 to 3,016,896 bytes. `tail` that
-    // streams a pipe took it to 3,018,533 bytes.
-    .core_sh_wasm_bytes = 3_019_000,
+    // streams a pipe took it to 3,018,533 bytes. git's refusal of URL remotes, with git's texts,
+    // and a remote that opens only at its path took it to 3,019,957 bytes.
+    .core_sh_wasm_bytes = 3_020_500,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
