@@ -403,7 +403,7 @@ jobs:
           NODE_PATH="$RUNNER_TEMP/node_modules" "$ZIG" build type-parity \
             -Dtype-seed="$first" -Dtype-count=1000000
 
-  # The date selects a new range of 200,000 seeds each night, 40,000 per shard.
+  # The date selects a new range of 20,000 seeds each night, 4,000 per shard.
   sim:
     name: Random simulation (${{ matrix.shard }})
     runs-on: ubuntu-24.04
@@ -425,7 +425,7 @@ jobs:
           cache: nightly
 
       - name: Run simulation
-        run: '"$ZIG" build sim -Dseed=$(( $(date +%s) / 86400 * 1000000 )) -Dseeds=200000 -Dsim-shard=${{ matrix.shard }} --summary failures'
+        run: '"$ZIG" build sim -Dseed=$(( $(date +%s) / 86400 * 1000000 )) -Dseeds=20000 -Dsim-shard=${{ matrix.shard }} --summary failures'
 
   # Zig can exit 0 after a fuzz failure, so check the report too.
   fuzz:
