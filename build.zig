@@ -1213,8 +1213,11 @@ pub fn build(b: *std.Build) void {
         if (selected(only_packets, "sim-shell")) {
             var offset: u32 = 0;
             for (shell_sim.tables) |table| {
-                const shell_check: []const []const u8 = &.{ "tests/sim/shell_check.sh", b.graph.zig_exe, "0", b.fmt("{d}", .{shell_sim.mutate_seeds}) };
-                offset += plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = b.fmt("{s}.mutations.json", .{table}), .name = b.fmt("sim-{s}", .{std.fs.path.basename(table)}), .check = shell_check, .after = &.{}, .shard = mutate_shard, .clean = offset == 0, .offset = offset });
+                // ReleaseSafe: the unpatched run takes 200 seeds, which Debug runs too slowly.
+                const shell_check: []const []const u8 = &.{ "tests/sim/shell_check.sh", b.graph.zig_exe, "0", b.fmt("{d}", .{shell_sim.mutate_seeds}), "tests/sim/shell.zig", "ReleaseSafe" };
+                // The unpatched check takes the slot after the first table's bugs, so the next
+                // table starts after it and a shard of nine holds two runs each.
+                offset += plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = b.fmt("{s}.mutations.json", .{table}), .name = b.fmt("sim-{s}", .{std.fs.path.basename(table)}), .check = shell_check, .after = &.{}, .shard = mutate_shard, .clean = offset == 0, .offset = offset }) + @intFromBool(offset == 0);
             }
         }
     }

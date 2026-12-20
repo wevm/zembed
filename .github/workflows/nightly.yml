@@ -78,6 +78,8 @@ jobs:
           - { name: Cell mutations, args: mutate -Dpackets=cellrun }
           - { name: Promise mutations, args: mutate -Dpackets=jobs }
           - { name: Module mutations, args: mutate -Dpackets=modules }
+          - { name: Takeover mutations, args: mutate -Dpackets=takeover }
+          - { name: Mount mutations, args: mutate -Dpackets=mounts }
           - { name: Lean proofs, args: 'proofs -Dlean="$LEAN"', lean: true }
     timeout-minutes: 15
 
@@ -116,6 +118,15 @@ jobs:
           - { name: Simulation, args: mutate -Dpackets=sim-zembed -j3, shard: 3/5 }
           - { name: Simulation, args: mutate -Dpackets=sim-zembed -j3, shard: 4/5 }
           - { name: Inspection, args: mutate -Dpackets=sim-inspect, shard: 0/1 }
+          - { name: Shell simulation, args: mutate -Dpackets=sim-shell -j2, shard: 0/9 }
+          - { name: Shell simulation, args: mutate -Dpackets=sim-shell -j2, shard: 1/9 }
+          - { name: Shell simulation, args: mutate -Dpackets=sim-shell -j2, shard: 2/9 }
+          - { name: Shell simulation, args: mutate -Dpackets=sim-shell -j2, shard: 3/9 }
+          - { name: Shell simulation, args: mutate -Dpackets=sim-shell -j2, shard: 4/9 }
+          - { name: Shell simulation, args: mutate -Dpackets=sim-shell -j2, shard: 5/9 }
+          - { name: Shell simulation, args: mutate -Dpackets=sim-shell -j2, shard: 6/9 }
+          - { name: Shell simulation, args: mutate -Dpackets=sim-shell -j2, shard: 7/9 }
+          - { name: Shell simulation, args: mutate -Dpackets=sim-shell -j2, shard: 8/9 }
           - { name: Cell integration, args: mutants -Dpackets=cellrun, shard: 0/7 }
           - { name: Cell integration, args: mutants -Dpackets=cellrun, shard: 1/7 }
           - { name: Cell integration, args: mutants -Dpackets=cellrun, shard: 2/7 }
