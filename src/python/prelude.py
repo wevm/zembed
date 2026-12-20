@@ -5721,6 +5721,9 @@ _export(__template__)
 
 def _type_annotations_get(cls):
     d = cls.__dict__
+    # A builtin type has no annotations, and `type`'s own dict holds these properties.
+    if _native.class_layout(cls) & (1 << 8):
+        raise AttributeError("type object '%s' has no attribute '__annotations__'" % cls.__name__)
     if "__annotations__" in d:
         ann = d["__annotations__"]
         return ann if ann is not None else {}
@@ -5731,8 +5734,6 @@ def _type_annotations_get(cls):
         ann = annotate(1)
         if not isinstance(ann, dict):
             raise TypeError("__annotate__ returned non-dict of type '%s'" % _tname(ann))
-    elif cls.__module__ == "builtins":
-        raise AttributeError("type object '%s' has no attribute '__annotations__'" % cls.__name__)
     else:
         ann = {}
     _native.class_dict_set(cls, "__annotations_cache__", ann)
@@ -5755,6 +5756,8 @@ def _type_annotations_del(cls):
 
 def _type_annotate_get(cls):
     d = cls.__dict__
+    if _native.class_layout(cls) & (1 << 8):
+        raise AttributeError("type object '%s' has no attribute '__annotate__'" % cls.__name__)
     if "__annotate_func__" in d:
         return d["__annotate_func__"]
     return d.get("__annotate__")
