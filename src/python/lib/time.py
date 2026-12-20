@@ -188,6 +188,8 @@ class struct_time(tuple):
 
 
 struct_time.__module__ = "time"
+# The fields of a `struct tm`, zone and offset included, which `_strptime` passes on.
+_STRUCT_TM_ITEMS = 11
 
 
 def _days_from_civil(y, m, d):

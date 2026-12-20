@@ -290,7 +290,19 @@ def mkdir(p, mode=0o777, *, dir_fd=None):
 
 
 def remove(p, *, dir_fd=None):
-    _fs(_native.file_remove(_full(p), False), p)
+    full = _full(p)
+    # A descriptor open on the file keeps its bytes, as an unlinked inode lives while a
+    # descriptor refers to it. The descriptors' entries take the bytes before the volume
+    # drops them.
+    opened = [f for f in _fds.values() if f[0] == full and not f[3]]
+    data = _native.file_read(full) if opened else None
+    _fs(_native.file_remove(full, False), p)
+    _native.wrote(full)
+    if type(data) is not int and opened:
+        mem = bytearray(data)
+        for f in opened:
+            f[0] = "<unlinked>"
+            f.append(mem)
 
 
 unlink = remove
@@ -302,6 +314,8 @@ def rmdir(p, *, dir_fd=None):
 
 def rename(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
     _fs(_native.file_rename(_full(src), _full(dst)), src, dst)
+    _native.wrote(_full(src))
+    _native.wrote(_full(dst))
 
 
 def replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
@@ -458,8 +472,10 @@ def open(p, flags, mode=0o777, *, dir_fd=None):
         if not flags & O_CREAT:
             raise FileNotFoundError(2, "No such file or directory", p)
         _fs(_native.file_write(full, b"", False), p)
+        _native.wrote(full)
     elif flags & O_TRUNC and flags & O_ACCMODE != O_RDONLY:
         _fs(_native.file_write(full, b"", False), p)
+        _native.wrote(full)
     return _new_fd([full, 0, flags, exists and t[0]])
 
 
@@ -487,7 +503,20 @@ def closerange(lo, hi):
 def _data(f):
     if f[3]:
         raise IsADirectoryError(21, "Is a directory")
+    if len(f) > 4:
+        return bytes(f[4])
     return _fs(_native.file_read(f[0]), f[0])
+
+
+def _store(f, data, append):
+    """Write `data` to the entry's file, at its end when `append`, else in its place."""
+    if len(f) > 4:
+        if not append:
+            del f[4][:]
+        f[4] += data
+        return
+    _fs(_native.file_write(f[0], data, append), f[0])
+    _native.wrote(f[0])
 
 
 def read(fd, n):
@@ -532,19 +561,20 @@ def write(fd, b):
         return _pipe_write(_pipes[fd], b)
     if f[2] & O_ACCMODE == O_RDONLY:
         raise OSError(9, "Bad file descriptor")
-    # A write at the end appends after a stat, without reading the file.
-    size = _fs(_native.file_stat(f[0]), f[0])[1]
+    # A write at the end appends after a stat, without reading the file. An unlinked
+    # descriptor keeps its bytes in its entry.
+    size = len(f[4]) if len(f) > 4 else _fs(_native.file_stat(f[0]), f[0])[1]
     if f[2] & O_APPEND or f[1] == size:
-        _fs(_native.file_write(f[0], b, True), f[0])
+        _store(f, b, True)
         f[1] = size + len(b)
-    elif _fs(_native.file_write_at(f[0], f[1], b), f[0]) is None:
+    elif len(f) <= 4 and _fs(_native.file_write_at(f[0], f[1], b), f[0]) is None:
+        _native.wrote(f[0])
         f[1] += len(b)
     else:
         data = _data(f)
         if f[1] > len(data):
             data = data + b"\0" * (f[1] - len(data))
-        new = data[:f[1]] + b + data[f[1] + len(b):]
-        _fs(_native.file_write(f[0], new, False), f[0])
+        _store(f, data[:f[1]] + b + data[f[1] + len(b):], False)
         f[1] += len(b)
     return len(b)
 
@@ -574,8 +604,7 @@ def ftruncate(fd, length):
     if fd in _pipes:
         raise OSError(22, "Invalid argument")
     data = _data(f)
-    data = data[:length] + b"\0" * max(0, length - len(data))
-    _fs(_native.file_write(f[0], data, False), f[0])
+    _store(f, data[:length] + b"\0" * max(0, length - len(data)), False)
 
 
 def truncate(p, length):
@@ -592,7 +621,10 @@ def fstat(fd):
     if fd in _pipes:
         _fd(fd)
         return stat_result((0o010600, 0, 0, 1, 0, 0, len(_pipes[fd][0].data), 0, 0, 0))
-    return _stat(_fs(_native.file_stat(_fd(fd)[0]), _fd(fd)[0]), _fd(fd)[0])
+    f = _fd(fd)
+    if len(f) > 4:
+        return stat_result((0o100600, 0, 0, 0, 0, 0, len(f[4]), 0, 0, 0))
+    return _stat(_fs(_native.file_stat(f[0]), f[0]), f[0])
 
 
 def isatty(fd):

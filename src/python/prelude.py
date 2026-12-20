@@ -4701,6 +4701,15 @@ def _abspath(p):
     return "/" + "/".join(out)
 
 
+# Each path's count of writes through this machine. A file object compares its count with
+# the path's before it writes, so it sees a truncation or a write through another object.
+_writes = {}
+
+
+def _wrote(full):
+    _writes[full] = _writes.get(full, 0) + 1
+
+
 class _File:
     def __init__(self, path, mode, binary, encoding, errors, newline):
         # The first inline attribute, which the natives find first.
@@ -4727,12 +4736,15 @@ class _File:
                     raise IsADirectoryError(21, "Is a directory", path)
                 if type(st) is int:
                     _fs(_native.file_write(self._full, b"", True), path)
+                    _wrote(self._full)
                     data = b""
                 else:
                     data = _fs(_native.file_read(self._full), path)
             else:
                 _fs(_native.file_write(self._full, b"", False), path)
+                _wrote(self._full)
                 data = b""
+        self._writes = _writes.get(self._full, 0)
         self._fast = [data if binary else self._decode(data), 0, self._mode_of(), 0, 0, 0, 0]
 
     # `_fast` holds [data, byte position, newline mode, iterating, 0, 0, position], which
@@ -4807,8 +4819,21 @@ class _File:
         self._check()
         return False
 
+    # The descriptor `fileno` opens in `posix`'s table, which `close` closes.
+    _fd = None
+
     def fileno(self):
-        raise _io_unsupported("fileno")
+        # The descriptor refers to the same volume file, so `os.fstat` and `os.fsync` see each
+        # write, but it keeps its own position, as a descriptor from `os.dup` would.
+        self._check()
+        if self._fd is None:
+            import posix
+            flags = 2 if self._readable and self._writable else 1 if self._writable else 0
+            if self._append:
+                flags |= posix.O_APPEND
+            entry = ["<null>" if type(self) is _VirtualFile else self._full, 0, flags, False]
+            self._fd = posix._new_fd(entry)
+        return self._fd
 
     def read(self, size=-1):
         self._check_read()
@@ -4881,10 +4906,13 @@ class _File:
             s = bytes(s)
         elif not isinstance(s, str):
             raise TypeError("write() argument must be str, not %s" % _tname(s))
+        if self._writes != _writes.get(self._full, 0):
+            self._reload()
         if self._append:
             self._pos = len(self._data)
         if self._pos == len(self._data):
             _fs(_native.file_write(self._full, self._encode(s), True), self.name)
+            self._mark()
             self._data += s
             self._pos += len(s)
             return len(s)
@@ -4901,6 +4929,17 @@ class _File:
 
     def _rewrite(self):
         _fs(_native.file_write(self._full, self._encode(self._data), False), self.name)
+        self._mark()
+
+    def _mark(self):
+        _wrote(self._full)
+        self._writes = _writes[self._full]
+
+    def _reload(self):
+        # Another object wrote the path since this one last read or wrote it.
+        data = _fs(_native.file_read(self._full), self.name)
+        self._data = data if self._binary else self._decode(data)
+        self._writes = _writes.get(self._full, 0)
 
     def writelines(self, lines):
         for line in lines:
@@ -4928,6 +4967,8 @@ class _File:
         self._check_write()
         if size is None:
             size = self._pos
+        if self._writes != _writes.get(self._full, 0):
+            self._reload()
         self._data = self._data[:size]
         self._rewrite()
         return size
@@ -4939,6 +4980,9 @@ class _File:
         if not self._closed:
             self._closed = True
             self._fast[2] = -1
+            if self._fd is not None:
+                import posix
+                posix.close(self._fd)
 
     def __enter__(self):
         self._check()
@@ -5010,7 +5054,7 @@ def open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None,
     # which keep the descriptor table. `_io` needs the standard library's `abc`, so without
     # it a device or the program opens as a file of its own, and a descriptor stays unknown.
     virtual = not isinstance(file, int) and _fspath(file) in ("/dev/null", b"/dev/null", sys.executable)
-    if isinstance(file, int) or virtual:
+    if isinstance(file, int) or virtual or opener is not None or buffering == 0:
         try:
             import _io
         except ImportError:
@@ -5019,7 +5063,27 @@ def open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None,
             return _VirtualFile(_fspath(file), mode.replace("t", ""), binary, encoding, errors, newline)
         return _io.open(file, mode, buffering, encoding, errors, newline, closefd, opener)
     path = _fspath(file)
-    return _File(path, mode.replace("t", ""), binary, encoding, errors, newline)
+    mode = mode.replace("t", "")
+    kind = _TextFile if not binary else _RandomFile if "+" in mode else _ReaderFile if "r" in mode else _WriterFile
+    return kind(path, mode, binary, encoding, errors, newline)
+
+
+# The kinds of file `open` returns, which `_io` registers as the classes CPython's `open`
+# returns, so `isinstance(f, io.TextIOWrapper)` holds for a text file.
+class _TextFile(_File):
+    pass
+
+
+class _ReaderFile(_File):
+    pass
+
+
+class _WriterFile(_File):
+    pass
+
+
+class _RandomFile(_File):
+    pass
 
 
 _B.open = open
@@ -5027,6 +5091,8 @@ _native.fs = _fs
 _native.abspath = _abspath
 _native.fspath = _fspath
 _native.cwd = _cwd
+_native.wrote = _wrote
+_native.file_kinds = (_TextFile, _ReaderFile, _WriterFile, _RandomFile)
 
 
 class _Tool:

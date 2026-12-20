@@ -3128,3 +3128,9 @@ _IOBase = IOBase
 _RawIOBase = RawIOBase
 _BufferedIOBase = BufferedIOBase
 _TextIOBase = TextIOBase
+
+# The builtin `open` returns the prelude's whole-file objects, which stand for these classes.
+for _kind, _cls in zip(_native.file_kinds, (TextIOWrapper, BufferedReader, BufferedWriter,
+                                             BufferedRandom)):
+    _cls.register(_kind)
+del _kind, _cls

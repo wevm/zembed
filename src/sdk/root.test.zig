@@ -1990,6 +1990,32 @@ test "py: a descriptor reads its range and writes inside a file" {
         \\posix.close(fd)
         \\print(open('/work/f.bin', 'rb').read())
     , 0, "b'llo' b' WORLD' 11\nb'hello WORLD'\n", "");
+
+test "py: a file object has a descriptor and sees writes through others" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // A file opened by `open` answers `fileno`, writes after another descriptor truncated it,
+    // and an unlinked descriptor keeps its bytes. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\import posix as os
+        \\p = '/work/m.txt'
+        \\f = open(p, 'w+')
+        \\f.write('hello\n')
+        \\f.flush()
+        \\print(os.fstat(f.fileno()).st_size)
+        \\g = open(p, 'rb+')
+        \\os.close(os.open(p, os.O_WRONLY | os.O_TRUNC))
+        \\g.write(b'new')
+        \\g.close()
+        \\print(open(p).read())
+        \\fd = os.open(p, os.O_RDWR)
+        \\os.unlink(p)
+        \\os.write(fd, b'!')
+        \\os.lseek(fd, 0, 0)
+        \\print(os.read(fd, 10), os.access(p, os.F_OK))
+        \\os.close(fd)
+        \\f.close()
+    , 0, "6\nnew\nb'!ew' False\n", "");
 }
 
 test "py: a read of stdin that collects keeps its input" {
