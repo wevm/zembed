@@ -33,6 +33,9 @@ const Class = heap_mod.Class;
 /// changed nothing, and the run loop converts `Vm.need_value` in JavaScript and runs it again.
 pub const Error = error{ NeedGc, Throw, NeedJs };
 
+/// The native an image's scripts call through `Vm.image_call`.
+pub const ImageCall = enum(u8) { script, intl };
+
 /// The most elements an array buffers, so its element cell's byte size fits in a `u32`.
 pub const max_elements: u32 = 1 << 28;
 
@@ -352,7 +355,9 @@ pub const Vm = struct {
     /// The host rebinds these after restore. No guest value contains a host address.
     sync_ctx: ?*anyopaque = null,
     sync_call: ?*const fn (?*anyopaque, [*]const u8, u32, [*]u8, u32) callconv(.c) u32 = null,
-    image_script: ?*const fn (*Vm, Value) Error!Value = null,
+    /// The natives an image's own scripts call, which the host of that image binds: its
+    /// deferred scripts (`%ImageScript%`) and the Intl formatter (`%Intl%`, `src/intl`).
+    image_call: ?*const fn (*Vm, ImageCall, []const Value) Error!Value = null,
     /// The host's monotonic clock in milliseconds, which `performance.now()` reads, and the
     /// reading `performance.timeOrigin` holds.
     monotonic: ?*const fn () f64 = null,

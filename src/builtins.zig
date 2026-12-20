@@ -77,18 +77,70 @@ pub const table = [_]Native{
     .{ .path = "Function.prototype.get lineNumber", .len = 0, .f = functionPosition(false) },
     .{ .path = "Function.prototype.get columnNumber", .len = 0, .f = functionPosition(true) },
 } ++ bigint.table ++ lib.table ++ strings.table ++ json.table ++ uri.table ++ symbol.table ++ object.table ++
-    errors.table ++ web.table ++ sum.table ++ proxy.table ++ promise.table ++ typed.table ++
-    @import("module_natives.zig").table ++ [_]Native{
+    errors.table ++ web.table ++ sum.table ++ proxy.table ++ promise.table ++ typed.table ++ [_]Native{
     .{ .path = "__intrinsics.cellCall", .len = 3, .f = cellCall },
     .{ .path = "__intrinsics.cellSettle", .len = 3, .f = cellSettle },
     .{ .path = "%ImageSha256%", .len = 1, .f = imageSha256 },
     .{ .path = "%Sandbox%", .len = 1, .f = sandbox },
     .{ .path = "%ImageScript%", .len = 1, .f = imageScript },
-};
+    .{ .path = "%Intl%", .len = 6, .f = intlCall },
+    // The module natives come last: only module builds have them, so every native an image
+    // records keeps its id in a build that serves modules.
+} ++ @import("module_natives.zig").table;
+
+/// Calls the host's Intl formatter through `Vm.image_call`. Only an Intl image's host binds
+/// one, through `intlBridge`, so other builds link the bridge's marshaling nowhere.
+fn intlCall(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    const call = vm.image_call orelse return vm.throwType("Intl data is not available", .{});
+    return call(vm, .intl, args);
+}
+
+/// The Intl branch of a `Vm.image_call` hook over a pure formatter `call`, which reads UTF-8 arguments and writes its
+/// reply to `out`, returning the reply's length, or null when `out` is too small. The
+/// formatter is pure, so a collection that repeats the call repeats nothing.
+pub fn intlBridge(comptime call: fn ([]const []const u8, []u8) ?u32) fn (*Vm, []const Value) Error!Value {
+    return struct {
+        fn bridge(vm: *Vm, args: []const Value) Error!Value {
+            const hook = call;
+            if (args.len > 8) return vm.throwType("too many Intl arguments", .{});
+            var total: u64 = 0;
+            for (args) |a| {
+                if (!a.isString()) return vm.throwType("Intl arguments are strings", .{});
+                total += @as(u64, vm.heap.strLen(a.payload())) * 3;
+            }
+            assert(args.len <= 8);
+            const bound = 4 << 20;
+            if (total > bound) return vm.throwError(vm.realm.range_error, "Intl argument too long");
+            var local_in: [4096]u8 = undefined;
+            var local_out: [16384]u8 = undefined;
+            const gpa = vm.compile_gpa;
+            const input = if (total <= local_in.len) local_in[0..] else blk: {
+                const a = gpa orelse return vm.throwError(vm.realm.range_error, "Intl argument too long");
+                break :blk a.alloc(u8, @intCast(total)) catch return vm.throwError(vm.realm.range_error, "Intl out of memory");
+            };
+            defer if (input.ptr != &local_in) gpa.?.free(input);
+            var writer = std.Io.Writer.fixed(input);
+            var slices: [8][]const u8 = undefined;
+            for (args, 0..) |a, i| {
+                const start = writer.end;
+                vm.heap.writeUtf8(a.payload(), &writer) catch return vm.throwType("Intl argument too long", .{});
+                slices[i] = input[start..writer.end];
+            }
+            assert(writer.end <= total);
+            if (hook(slices[0..args.len], &local_out)) |len| return .string(try vm.heap.utf8(local_out[0..len]));
+            const a = gpa orelse return vm.throwError(vm.realm.range_error, "Intl result too long");
+            const big = a.alloc(u8, 1 << 20) catch return vm.throwError(vm.realm.range_error, "Intl out of memory");
+            defer a.free(big);
+            const len = hook(slices[0..args.len], big) orelse return vm.throwError(vm.realm.range_error, "Intl result too long");
+            assert(len <= big.len);
+            return .string(try vm.heap.utf8(big[0..len]));
+        }
+    }.bridge;
+}
 
 fn imageScript(vm: *Vm, _: Value, args: []const Value) Error!Value {
-    const load = vm.image_script orelse return vm.throwType("no deferred scripts", .{});
-    const closure = try load(vm, arg(args, 0));
+    const call = vm.image_call orelse return vm.throwType("no deferred scripts", .{});
+    const closure = try call(vm, .script, args);
     assert(closure.isObject());
     assert(vm.redirect == .undefined);
     vm.redirect = closure;

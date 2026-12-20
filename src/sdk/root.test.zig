@@ -197,8 +197,8 @@ test "create: adds Intl and Temporal to the image that links them" {
         .tools = &.{sdk.javascript(.{ .lib = &.{ .node, .@"esnext.intl" } })},
     });
     defer box.deinit();
-    // Expected values follow ECMA-402 and the Temporal proposal for the UTC epoch. The linked
-    // image formats English only, so de-DE falls back to the default locale, en-US.
+    // Expected values follow ECMA-402 and the Temporal proposal for the UTC epoch. The native
+    // number formatter carries CLDR's de data, as Node formats `1234.5` for de-DE.
     var run = try box.js.exec(
         \\const date = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'long' })
         \\text([date.format(0), new Intl.NumberFormat('de-DE').format(1234.5),
@@ -206,7 +206,7 @@ test "create: adds Intl and Temporal to the image that links them" {
         \\  require('node:path').join('a', 'b')].join('|'))
     , .{});
     defer run.deinit();
-    try host.expectOnly(run, "January 1, 1970|1,234.5|2027-01-01|a/b");
+    try host.expectOnly(run, "January 1, 1970|1.234,5|2027-01-01|a/b");
 }
 
 test "images: add a locale beyond the default to a runtime image" {
@@ -217,7 +217,8 @@ test "images: add a locale beyond the default to a runtime image" {
     defer german.deinit();
     var english = try Sandbox.create(gpa, io, .{});
     defer english.deinit();
-    // Expected values follow ECMA-402 and CLDR's de data: phonebook order sorts ä as ae.
+    // Expected values follow ECMA-402 and CLDR's de data: phonebook order sorts ä as ae. Numbers
+    // format in German on both images, since the native formatter embeds every locale.
     const probe =
         \\const utc = { timeZone: 'UTC', dateStyle: 'long' }
         \\text([new Intl.NumberFormat('de-DE').format(1234.5),
@@ -226,7 +227,55 @@ test "images: add a locale beyond the default to a runtime image" {
         \\  Intl.DateTimeFormat.supportedLocalesOf('de-DE').length].join('|'))
     ;
     try host.expectRun(german.js, probe, "1.234,5|1. Januar 1970|ad,ä|1");
-    try host.expectRun(english.js, probe, "1,234.5|January 1, 1970|ad,ä|0");
+    try host.expectRun(english.js, probe, "1.234,5|January 1, 1970|ad,ä|0");
+}
+
+/// Whether `id` is a line of the departures list, before any `#` comment.
+fn departs(list: []const u8, id: []const u8) bool {
+    var lines = std.mem.splitScalar(u8, list, '\n');
+    var count: u32 = 0;
+    while (lines.next()) |line| : (count += 1) {
+        const end = std.mem.indexOfScalar(u8, line, ' ') orelse line.len;
+        if (std.mem.eql(u8, line[0..end], id)) return true;
+    }
+    std.debug.assert(count <= list.len + 1);
+    return false;
+}
+
+test "create: formats numbers, plurals and locales as Node does" {
+    if (!config.intl) return error.SkipZigTest;
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{sdk.javascript(.{ .lib = &.{ .node, .@"esnext.intl" } })},
+        .limits = .{ .fuel = 10_000_000_000 },
+    });
+    defer box.deinit();
+    // Each case's expected text is Node's, recorded as a SHA-256 by tests/intl/record.mjs from
+    // djs's parity suites. tests/intl/departures.txt lists the cases Zembed formats otherwise.
+    const departures = @embedFile("intl_departures");
+    var lines = std.mem.splitScalar(u8, @embedFile("intl_parity"), '\n');
+    _ = lines.next();
+    var failed: u32 = 0;
+    var cases: u32 = 0;
+    while (lines.next()) |line| {
+        if (line.len == 0) continue;
+        const Case = struct { id: []const u8, sha256: []const u8, src: []const u8 };
+        const parsed = try std.json.parseFromSlice(Case, gpa, line, .{});
+        defer parsed.deinit();
+        const case = parsed.value;
+        cases += 1;
+        var run = try box.js.exec(case.src, .{});
+        defer run.deinit();
+        var digest: [32]u8 = undefined;
+        const text = if (run.output.len == 1 and run.output[0] == .text) run.output[0].text else "";
+        std.crypto.hash.sha2.Sha256.hash(text, &digest, .{});
+        const same = std.mem.eql(u8, &std.fmt.bytesToHex(digest, .lower), case.sha256);
+        if (same == departs(departures, case.id)) {
+            std.log.err("{s}: {s}", .{ case.id, if (same) "listed but matches Node" else "differs from Node" });
+            failed += 1;
+        }
+    }
+    try expectEqual(333, cases);
+    try expectEqual(0, failed);
 }
 
 test "create: keeps tools under sandbox so no tool name clashes with a global" {

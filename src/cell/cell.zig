@@ -62,7 +62,26 @@ const verify_recycle = std.debug.runtime_safety and
 const reuse_modules = !is_wasm or (@hasDecl(@import("root"), "reuse_modules") and @import("root").reuse_modules);
 const tuple_reports = @hasDecl(@import("root"), "tuple_reports") and @import("root").tuple_reports;
 const realm_image = @import("realm_image");
-const image_script = if (@hasDecl(realm_image, "scripts") and realm_image.scripts.len != 0) loadScript else null;
+const has_scripts = @hasDecl(realm_image, "scripts") and realm_image.scripts.len != 0;
+// An Intl image formats through `src/intl`, which embeds every locale's table in read-only
+// data. Other images link none of it.
+const has_formatter = @hasDecl(realm_image, "formatter") and realm_image.formatter;
+const image_call: ?*const fn (*Vm, js.vm.ImageCall, []const Value) js.vm.Error!Value =
+    if (has_scripts or has_formatter) &imageCall else null;
+
+/// The natives the image's scripts call: its deferred scripts and the Intl formatter.
+fn imageCall(vm: *Vm, which: js.vm.ImageCall, args: []const Value) js.vm.Error!Value {
+    assert(has_scripts or has_formatter);
+    assert(args.len <= std.math.maxInt(u32));
+    switch (which) {
+        .script => if (comptime has_scripts) {
+            return loadScript(vm, if (args.len > 0) args[0] else .undefined);
+        } else return vm.throwType("no deferred scripts", .{}),
+        .intl => if (comptime has_formatter) {
+            return js.builtins.intlBridge(@import("intl").call)(vm, args);
+        } else return vm.throwType("Intl data is not available", .{}),
+    }
+}
 
 // A custom linked binder can call the host. Only the image builder can attest that
 // the initializer is pure. Supplying a memory allocator makes no such promise.
@@ -268,7 +287,7 @@ pub fn buildImage(gpa: std.mem.Allocator, memory_bytes: u64, scripts: []const []
     var probe: js.setup.Probe = .{};
     engine.journal = probe.sources();
     engine.compile_gpa = scratch;
-    engine.image_script = image_script;
+    engine.image_call = image_call;
     engine.fuel = js.setup.runtime_fuel;
     for (scripts) |script| try js.setup.run(engine, scratch, script, &probe, message, .runtime);
     try js.setup.strip(engine);
@@ -1013,7 +1032,7 @@ pub const Cell = struct {
         assert(fuel > 0);
         var cell = try create(.{ .memory_bytes = memory, .slice = 10_000, .seed = 1, .image = image }, null, false);
         cell.vm.compile_gpa = scratch;
-        cell.vm.image_script = image_script;
+        cell.vm.image_call = image_call;
         cell.vm.random_state = drawSeed();
         cell.vm.clock = wallClock;
         cell.vm.monotonic = monotonicClock;
@@ -1087,7 +1106,7 @@ pub const Cell = struct {
         const engine = cell.vm;
         const limits = cell.limits;
         engine.compile_gpa = scratch;
-        engine.image_script = image_script;
+        engine.image_call = image_call;
         engine.random_state = if (limits.seed != 0) limits.seed else drawSeed();
         assert(engine.random_state != 0);
         // A recycled cell starts on the system clocks again until the host asks otherwise. A
@@ -1841,7 +1860,7 @@ pub const Cell = struct {
         cell.vm.clock = if (deterministic) null else wallClock;
         cell.vm.monotonic = if (deterministic) null else monotonicClock;
         cell.vm.compile_gpa = scratch;
-        cell.vm.image_script = image_script;
+        cell.vm.image_call = image_call;
         return cell;
     }
 

@@ -103,7 +103,9 @@ The run emits `January 14, 2027`.
 
 ## Locales
 
-The image formats English only, and every other locale falls back to it. Its collator orders text by the Unicode root order and by each locale's tailoring, except Japanese, Korean and Chinese.
+**Numbers, plural rules and locales format natively.** `Intl.NumberFormat`, `Intl.PluralRules`, `Intl.Locale`, `Intl.getCanonicalLocales` and `toLocaleString` on numbers run in the engine, from tables of 59 locales that every cell embeds. Plural rules cover every CLDR language. A number in a locale without a table formats as `en-US`.
+
+Dates, lists and relative times format English only, and every other locale falls back to it. The collator orders text by the Unicode root order and by each locale's tailoring, except Japanese, Korean and Chinese.
 
 **A runtime image adds a locale.** `src/lib/intl/locales/<tag>.js` registers one locale's plural rules, numbers, dates, relative time and lists. Pass it to an image build, and every cell of a sandbox on that image formats the locale. The `ja`, `ko` and `zh` scripts also add their collation.
 
@@ -145,7 +147,7 @@ let german = Sandbox::with_tool(sandbox::JavaScriptOptions {
 })?;
 ```
 
-`new Intl.NumberFormat('de-DE').format(1234.5)` then returns `1.234,5`, where the linked image returns `1,234.5`.
+`new Intl.DateTimeFormat('de-DE', { timeZone: 'UTC', dateStyle: 'long' }).format(0)` then returns `1. Januar 1970`, where the linked image returns `January 1, 1970`.
 
 **A build links a locale for every sandbox.** Pass its script after the Intl scripts, as in `zig build -Dintl=true -Dimage-script=src/lib/intl/locales/de.js`. A locale without a script needs its tag in `extra` in `src/lib/intl/build.mjs` and a run of the generators that `src/lib/intl/README.md` names.
 

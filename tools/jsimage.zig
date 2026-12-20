@@ -112,6 +112,8 @@ fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []cons
     const sha = "__zembedSha256";
     const hash = try js.builtins.newNative(engine, js.builtins.nativeId("%ImageSha256%"));
     try js.vm.setOwn(engine, .object(engine.realm.global), try engine.key(sha), hash, js.vm.prop_hidden);
+    const intl = "__zembedIntl";
+    var has_intl = false;
     var identity = std.crypto.hash.sha2.Sha256.init(.{});
     identity.update(inputs[0]);
     identity.update(&.{0});
@@ -120,6 +122,13 @@ fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []cons
         const script = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(16 << 20));
         defer gpa.free(script);
         errdefer std.debug.print("image setup failed: {s}\n", .{path});
+        if (!has_intl and std.mem.endsWith(u8, path, "lib/intl/native.js")) {
+            // The native Intl surface keeps this native and formats through it.
+            engine.image_call = &imageCall;
+            const formatter = try js.builtins.newNative(engine, js.builtins.nativeId("%Intl%"));
+            try js.vm.setOwn(engine, .object(engine.realm.global), try engine.key(intl), formatter, js.vm.prop_hidden);
+            has_intl = true;
+        }
         identity.update(&std.mem.toBytes(std.mem.nativeToLittle(u32, @intCast(script.len))));
         identity.update(script);
         if (std.mem.startsWith(u8, script, "// Deferred initializer.\n")) {
@@ -154,6 +163,7 @@ fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []cons
     const global = js.heap.Value.object(engine.realm.global);
     if (has_scripts) js.vm.deleteOwn(engine, global.payload(), try engine.key("__zembedScript"));
     js.vm.deleteOwn(engine, global.payload(), try engine.key(sha));
+    if (has_intl) js.vm.deleteOwn(engine, global.payload(), try engine.key(intl));
     const loader = try engine.key("__zembedImport");
     if (js.vm.findOwn(engine, global.payload(), loader) != null) {
         const callback = try js.vm.getProp(engine, global, loader);
@@ -168,4 +178,14 @@ fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []cons
     const key = try engine.key("imageContract");
     const value = js.heap.Value.string(try engine.heap.utf8(&stamp));
     try js.vm.setOwn(engine, host, key, value, js.vm.prop_hidden);
+}
+
+/// The image builder's `Vm.image_call`: the Intl formatter, which `native.js` keeps, and no
+/// deferred scripts.
+fn imageCall(vm: *js.vm.Vm, which: js.vm.ImageCall, args: []const js.heap.Value) js.vm.Error!js.heap.Value {
+    assert(args.len <= std.math.maxInt(u32));
+    return switch (which) {
+        .script => vm.throwType("no deferred scripts", .{}),
+        .intl => js.builtins.intlBridge(@import("intl").call)(vm, args),
+    };
 }

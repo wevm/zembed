@@ -91,15 +91,38 @@ const realm_files = [_][]const u8{ "realm.img", "realm.stored", "prelude.lz", "e
 const Library = enum { esnext, web, node };
 
 /// The libraries an image holds. Intl and Temporal combine with each library.
-const Selection = struct { lib: Library, intl: bool = false };
+// `formatter` binds the native Intl formatter to a custom image that records `native.js`
+// without the rest of the Intl library.
+const Selection = struct { lib: Library, intl: bool = false, formatter: bool = false };
 
 // The Intl and Temporal realm initializers, recorded before the library and custom scripts.
-const intl_scripts = [_][]const u8{ "src/lib/intl/runtime.js", "src/lib/intl/collator.js", "src/lib/intl/warm.js" };
+// `native.js` replaces the polyfill's NumberFormat, PluralRules, Locale and canonicalization with
+// the engine's formatter (`src/intl`), so it runs after both polyfill scripts.
+const intl_scripts = [_][]const u8{ "src/lib/intl/runtime.js", "src/lib/intl/collator.js", "src/lib/intl/native.js", "src/lib/intl/warm.js" };
+
+/// The Intl formatter a cell binds when its image holds `native.js`. Lazy analysis keeps it
+/// out of every build whose image does not.
+fn intlModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path("src/intl/intl.zig"), .target = target, .optimize = optimize });
+}
+
+/// Whether a setup script is the native Intl surface, so a custom image binds the formatter.
+fn nativeIntl(scripts: []const std.Build.LazyPath) bool {
+    for (scripts) |s| {
+        const path = switch (s) {
+            .src_path => |p| p.sub_path,
+            .cwd_relative => |p| p,
+            else => continue,
+        };
+        if (std.mem.endsWith(u8, path, "lib/intl/native.js")) return true;
+    }
+    return false;
+}
 
 // Keep library internals in one lexical scope, separate from custom setup scripts.
 fn imageScripts(b: *std.Build, selection: Selection, custom: []const std.Build.LazyPath) []const std.Build.LazyPath {
     const lib = selection.lib;
-    const intl: []const std.Build.LazyPath = if (selection.intl) &.{ b.path(intl_scripts[0]), b.path(intl_scripts[1]), b.path(intl_scripts[2]) } else &.{};
+    const intl: []const std.Build.LazyPath = if (selection.intl) &.{ b.path(intl_scripts[0]), b.path(intl_scripts[1]), b.path(intl_scripts[2]), b.path(intl_scripts[3]) } else &.{};
     if (lib == .esnext) return std.mem.concat(b.allocator, std.Build.LazyPath, &.{ intl, custom }) catch @panic("OOM");
     const web = .{ "bind", "utf8", "console", "random", "noble/crypto", "idna/data", "web", "bytes" };
     const node = .{
@@ -157,8 +180,8 @@ fn imageModules(b: *std.Build, files: *std.Build.Step.WriteFile, selection: Sele
     // Linux maps the stored heap copy-on-write at a whole-page offset. Wasm downloads
     // only the compressed template and expands it once per instance.
     const deferred = b.fmt("pub const scripts = @embedFile(\"scripts.lz\");\n" ++
-        "pub const lib: u32 = {d};\npub const intl = {};\n" ++
-        "pub const engine = @import(\"std\").mem.readInt(u64, @embedFile(\"engine.sum\")[0..8], .little);\n", .{ @backingInt(selection.lib), selection.intl });
+        "pub const lib: u32 = {d};\npub const intl = {};\npub const formatter = {};\n" ++
+        "pub const engine = @import(\"std\").mem.readInt(u64, @embedFile(\"engine.sum\")[0..8], .little);\n", .{ @backingInt(selection.lib), selection.intl, selection.intl or selection.formatter });
     const stored = b.fmt("{s}const data align(16 << 10) = @embedFile(\"realm.stored\").*;\n" ++
         "pub const bytes: []const u8 = &data;\n", .{deferred});
     const compressed = b.fmt("{s}pub const bytes = @embedFile(\"realm.img\");\n" ++
@@ -188,7 +211,7 @@ pub fn build(b: *std.Build) void {
     // The realm image each cell restores, recorded at build time from a realm that ran
     // `builtins.js` and compiled the cell's prelude as source 1 (tools/jsimage.zig).
     const js_host = b.createModule(.{ .root_source_file = b.path("src/zembed.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
-    const jsimage = devTool(b, "jsimage", "tools/jsimage.zig", &.{.{ .name = "js", .module = js_host }});
+    const jsimage = devTool(b, "jsimage", "tools/jsimage.zig", &.{ .{ .name = "js", .module = js_host }, .{ .name = "intl", .module = intlModule(b, b.graph.host, .Debug) } });
     const lib = b.option(Library, "lib", "Cell library (default: esnext)") orelse .esnext;
     const intl = b.option(bool, "intl", "Add Intl and Temporal to the cell library (default off)") orelse false;
     const selection: Selection = .{ .lib = lib, .intl = intl };
@@ -196,7 +219,8 @@ pub fn build(b: *std.Build) void {
     const scripts = imageScripts(b, selection, setup_scripts);
     const contract = b.option([]const u8, "image-contract", "Host operation contract for snapshot compatibility") orelse "";
     const realm_dir = b.option([]const u8, "realm", "Link the images `zig build realm` installed under this directory");
-    const images = if (realm_dir) |dir| prebuiltImages(b, dir, selection) else buildImages(b, jsimage, scripts, contract, selection);
+    const bound: Selection = .{ .lib = lib, .intl = intl, .formatter = nativeIntl(setup_scripts) };
+    const images = if (realm_dir) |dir| prebuiltImages(b, dir, bound) else buildImages(b, jsimage, scripts, contract, bound);
     const realm_step = b.step("realm", "Install this selection's recorded images for -Drealm");
     realm_step.dependOn(&b.addInstallDirectory(.{
         .source_dir = images.files.getDirectory(),
@@ -217,6 +241,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "js", .module = zembed },
             .{ .name = "realm_image", .module = if (bare_wasm) realm_image else realm_stored },
             .{ .name = "cellrun", .module = b.createModule(.{ .root_source_file = b.path("src/cell/cellrun.zig"), .target = target, .optimize = optimize }) },
+            .{ .name = "intl", .module = intlModule(b, target, optimize) },
         },
     });
     const volume = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") });
@@ -559,6 +584,9 @@ pub fn build(b: *std.Build) void {
         suite.*.root_module.addAnonymousImport("intl_de", .{
             .root_source_file = b.path("src/lib/intl/locales/de.js"),
         });
+        // The Intl parity cases and the cases whose text departs from Node's (tests/intl).
+        suite.*.root_module.addAnonymousImport("intl_parity", .{ .root_source_file = b.path("tests/intl/parity.jsonl") });
+        suite.*.root_module.addAnonymousImport("intl_departures", .{ .root_source_file = b.path("tests/intl/departures.txt") });
         suite.*.root_module.linkSystemLibrary("sqlite3", .{});
         check.dependOn(&suite.*.step);
     }
@@ -1497,6 +1525,7 @@ fn jsCellModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
             .{ .name = "js", .module = js },
             .{ .name = "realm_image", .module = realm_image },
             .{ .name = "cellrun", .module = cellrun },
+            .{ .name = "intl", .module = intlModule(b, target, optimize) },
         },
     });
 }
@@ -1841,6 +1870,7 @@ fn coreLibrary(
             .{ .name = "js", .module = engine },
             .{ .name = "realm_image", .module = realm },
             .{ .name = "cellrun", .module = b.createModule(.{ .root_source_file = b.path("src/cell/cellrun.zig"), .target = target, .optimize = optimize }) },
+            .{ .name = "intl", .module = intlModule(b, target, optimize) },
         },
     });
     const volume = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig"), .target = target, .optimize = optimize });

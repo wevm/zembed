@@ -1,8 +1,10 @@
 # Intl and Temporal images
 
-`zig build -Dintl=true` records `runtime.js`, `collator.js` and `warm.js` in that order, and
-`javascript({ lib: ['esnext.intl'] })` selects the result. `warm.js` parses the English date
-patterns once, so each cell starts with them.
+`zig build -Dintl=true` records `runtime.js`, `collator.js`, `native.js` and `warm.js` in that
+order, and `javascript({ lib: ['esnext.intl'] })` selects the result. `native.js` replaces the
+polyfill's `Intl.NumberFormat`, `Intl.PluralRules`, `Intl.Locale`, `Intl.getCanonicalLocales` and
+the `toLocaleString` methods of numbers with the engine's formatter in [`src/intl`](../../intl).
+`warm.js` parses the English date patterns once, so each cell starts with them.
 The [FormatJS](https://github.com/formatjs/formatjs) versions and integrity hashes live in `package-lock.json`.
 The generator expands date patterns, time zones and collation pages on first use in the cell.
 `casing.mjs` uses the Unicode 17.0.0
@@ -11,7 +13,8 @@ under the [Unicode license](../idna/LICENSE-Unicode).
 
 ## Locales
 
-The image formats English only. Its collator holds the root order and the tailorings of every
+Numbers and plural rules format in every locale `src/intl` has a table for. Dates, lists and
+relative times format English only. The collator holds the root order and the tailorings of every
 locale except Japanese, Korean and Chinese. Other locales format as English, the default locale.
 
 `locales/<tag>.js` adds one locale to an image: plural rules, numbers, dates, relative time and

@@ -1,0 +1,28 @@
+# Parity cases where Zembed's native Intl differs from Node v26.15.1 (ICU 78.3, CLDR 48.0).
+# Each line holds a case id from parity.jsonl, a space, and the reason. The SDK test fails when
+# a listed case matches Node or an unlisted case differs, so this list stays exact.
+# Bidi marks: ICU 78 inserts U+200E or U+200F before an exponent sign, an approximately sign
+# and a compact negative percent in right-to-left locales. The ported formatter adds no mark there.
+intl-number-ar-scientific bidi mark before the exponent minus sign
+intl-number-ar-range bidi mark after the approximately sign
+intl-number-ar-eg-scientific bidi mark before the exponent minus sign
+intl-number-ar-eg-range bidi mark after the approximately sign
+intl-number-he-currency bidi marks around a CN¥ symbol
+intl-number-he-compact bidi mark before a compact negative percent
+intl-number-he-scientific bidi mark before the exponent minus sign
+intl-number-he-range bidi mark after the approximately sign
+intl-number-ur-compact bidi mark before a compact negative percent
+intl-number-ur-scientific bidi mark before the exponent minus sign
+intl-number-ur-range bidi mark before the exponent minus sign in a range
+intl-number-fa-compact bidi mark before a compact negative percent
+intl-number-fa-scientific bidi mark before the exponent minus sign
+intl-number-fa-range bidi mark after the approximately sign
+# Compact percent: ICU takes the percent unit's own pattern in compact notation.
+intl-number-ar-compact compact percent writes %U+200E where ICU writes ٪
+intl-number-ar-eg-compact compact percent appends U+061C after ٪ where ICU adds none
+intl-number-da-compact compact percent writes % where ICU writes pct.
+intl-number-sw-compact compact percent writes 0% where ICU writes asilimia 0
+intl-number-bn-compact compact percent groups the integer in threes where ICU groups by two
+# Range sources: ICU marks an affix literal beside a collapsed currency as startRange or endRange.
+intl-number-es-mx-range affix literal and shared fraction marked shared and startRange
+intl-number-ms-range affix literal and shared fraction marked shared and startRange
