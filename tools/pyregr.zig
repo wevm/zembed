@@ -331,9 +331,11 @@ const Running = struct { pid: std.posix.pid_t, name: Bytes, out: Bytes, ticks: u
 /// parent polls every child, so a slow module holds only its own slot, and a module still
 /// running after `module_timeout_ms` is killed.
 fn runAll(io: std.Io, arena: Allocator, self_path: Bytes, root: Bytes, lib: Bytes, names: []const Bytes, jobs: u32, out: *Outcome) !void {
-    const work = "/tmp/zembed-pyregr-out";
+    // Each run owns its output directory, so two runs on one machine keep their results.
+    const work = try arena.print("/tmp/zembed-pyregr-out-{d}", .{std.c.getpid()});
     std.Io.Dir.cwd().deleteTree(io, work) catch {};
     try std.Io.Dir.cwd().createDirPath(io, work);
+    defer std.Io.Dir.cwd().deleteTree(io, work) catch {};
     var next: usize = 0;
     var running: std.ArrayList(Running) = .empty;
     while (next < names.len or running.items.len > 0) {
