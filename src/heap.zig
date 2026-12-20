@@ -484,6 +484,8 @@ pub const Heap = struct {
     pub fn bind(heap: *Heap, template: []const u8, pinned: u32) error{BadImage}!u32 {
         if (template.len == 0) return 0;
         if (template.len != pinned or pinned < 16) return error.BadImage;
+        // Frozen cells resolve in place, so a template off the heap's alignment is refused.
+        if (!std.mem.isAligned(@intFromPtr(template.ptr), 16)) return error.BadImage;
         heap.frozen = std.mem.readInt(u32, template[0..4], .little);
         if (heap.frozen > pinned or heap.frozen % 16 != 0) return error.BadImage;
         heap.template = template;

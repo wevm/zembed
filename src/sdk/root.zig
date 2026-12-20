@@ -4775,7 +4775,10 @@ pub const Sandbox = struct {
         errdefer shared.arena.deinit();
         if (javascript_options.image) |bytes| {
             try images.validate(bytes);
-            shared.image = try shared.arena.allocator().dupe(u8, bytes);
+            // Cells read the image's frozen heap in place, so its cells keep the heap's alignment.
+            const copy = try shared.arena.allocator().alignedAlloc(u8, .@"16", bytes.len);
+            @memcpy(copy, bytes);
+            shared.image = copy;
         }
         shared.locales = .{ .list = try ownLocales(shared.arena.allocator(), javascript_options.locales) };
         const names = try register(shared, options.tools);

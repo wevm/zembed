@@ -2715,7 +2715,12 @@ test "exec: nests guests on a runtime image within the default memory" {
     const script = if (config.intl) hello ++ money else hello;
     const image = try sdk.images.build(gpa, .{ .scripts = &.{script} });
     defer gpa.free(image);
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .image = image })} });
+    // The host's bytes start 4 bytes past an alignment, as an arena copy does on wasm32.
+    const shifted = try gpa.alloc(u8, image.len + 4);
+    defer gpa.free(shifted);
+    @memcpy(shifted[4..], image);
+    const tool = sdk.javascript(.{ .image = shifted[4..] });
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{tool} });
     defer box.deinit();
     const value = "text(hello() + JSON.stringify(await tools.js.exec('2*21')))";
     try host.expectRun(box.js, value, "Hallo{\"status\":\"ok\",\"output\":[],\"logs\":[],\"stored\":{},\"value\":42}");
