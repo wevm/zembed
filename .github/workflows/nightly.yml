@@ -97,8 +97,14 @@ jobs:
           ZEMBED_CORE_OPTIMIZE: Debug
         run: |
           export PATH="$(dirname "$ZIG"):$PATH"
-          zig build test:sdk test:zig:wasm test:rust:intl test:ts:conformance -j4 \
-            -Dwasm-opt="$WASM_OPT" --error-style minimal
+          zig build test:sdk test:zig:wasm test:ts:conformance -j4 -Dwasm-opt="$WASM_OPT" \
+            --error-style minimal
+
+      # Its build script runs Zig, which fails beside the suites above, so it runs alone.
+      - name: Run Rust with Intl
+        run: |
+          export PATH="$(dirname "$ZIG"):$PATH"
+          zig build test:rust:intl -j2 --error-style minimal
 
   # test262, the bash and Python corpora, the Zig SDK suites, the simulation and module graphs
   # under kcov, then one line floor for src/sdk and one for src over their merged reports.
