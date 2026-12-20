@@ -1890,6 +1890,22 @@ test "py: a read of stdin that collects keeps its input" {
     try expectEqualStrings("47 1048529\n", result.stdout);
 }
 
+test "py: a MemoryError that cannot unwind ends the run" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    const view = try box.scope(.{ .limits = .{ .memory_bytes = 16 << 20 } });
+    // Each RecursionError keeps the one before it as its context, so the chain fills the
+    // heap, and the MemoryError's unwind finds no room.
+    try expectError(error.Limit, view.py.exec(
+        \\def f():
+        \\    try:
+        \\        f()
+        \\    except RecursionError:
+        \\        f()
+        \\f()
+    , .{}));
+}
+
 test "py: close ends a run between slices" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();

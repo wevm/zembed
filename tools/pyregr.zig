@@ -162,6 +162,13 @@ const Disk = struct {
         } else {
             file.writeStreamingAll(d.io, data) catch |e| return mapErr(e);
         }
+        // A write stamps the module's own clock, so `os.utime(path, None)` never moves a
+        // file's time back past its write.
+        const now = clock(context, .realtime);
+        file.setTimestamps(d.io, .{
+            .access_timestamp = .{ .new = .{ .nanoseconds = now } },
+            .modify_timestamp = .{ .new = .{ .nanoseconds = now } },
+        }) catch |e| return mapErr(e);
     }
 
     fn stat(context: *anyopaque, path: Bytes) python.FileError!python.Stat {

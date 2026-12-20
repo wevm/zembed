@@ -847,6 +847,11 @@ pub const Vm = struct {
                     vm.repr_depth = 0;
                     break :blk !vm.collect();
                 }) {
+                    // An unwind of the MemoryError that cannot allocate would raise it again
+                    // at the same step with its fuel refunded, so the run would never end.
+                    if (vm.unwinding and vm.roots.exc == vm.roots.memory_error) {
+                        return vm.limit(.memory);
+                    }
                     if (!vm.raiseMemory()) return vm.limit(.memory);
                 },
                 error.Raise => vm.beginUnwind(),
