@@ -98,6 +98,83 @@ do {
 
 The run stops at its ceiling of 100,000 units and reports `fuel`.
 
+## Nested scripts
+
+A script that a run starts through `tools.sh.exec` or `tools.py.exec` borrows half the fuel the run holds and returns what it leaves. Its heap comes out of the run's memory, and it counts as one level toward the 16. A `python -c` inside the shell borrows from the shell the same way.
+
+**Example: stop a hung build.** The cell runs a build script that never ends, then a lint. The cell holds 2,000,000 units of fuel.
+
+```ts
+// Stop a hung build script at the fuel of its cell.
+import { Sandbox } from 'zembed'
+import { javascript, sh } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({
+  tools: [javascript(), sh()],
+})
+
+// [!code highlight:8]
+const result = await sandbox.js.exec(
+  `
+  const build = await tools.sh.exec('while :; do :; done').catch(e => e.message)
+  const lint = await tools.sh.exec('echo clean')
+  text(build + ' ' + lint.stdout)
+`,
+  { limits: { fuel: 2_000_000 } },
+)
+console.log(result.output) // [{ type: 'text', text: 'Limit clean\n' }]
+```
+
+```zig
+// Stop a hung build script at the fuel of its cell.
+// [!code highlight:5]
+var result = try sandbox.js.exec(
+    \\const build = await tools.sh.exec('while :; do :; done').catch(e => e.message)
+    \\const lint = await tools.sh.exec('echo clean')
+    \\text(build + ' ' + lint.stdout)
+, .{ .limits = .{ .fuel = 2_000_000 } });
+defer result.deinit();
+std.debug.print("{s}", .{result.output[0].text}); // Limit clean
+```
+
+```rust
+// Stop a hung build script at the fuel of its cell.
+// [!code highlight:10]
+let result = sandbox
+    .js
+    .exec_with(
+        "
+    const build = await tools.sh.exec('while :; do :; done').catch(e => e.message)
+    const lint = await tools.sh.exec('echo clean')
+    text(build + ' ' + lint.stdout)
+",
+        sandbox::Exec::default().fuel(2_000_000),
+    )
+    .await?;
+let Some(Output::Text(text)) = result.output.first() else {
+    return Err("expected text".into());
+};
+
+assert_eq!(text, "Limit clean\n");
+```
+
+```swift
+// Stop a hung build script at the fuel of its cell.
+// [!code highlight:7]
+let result = try await sandbox.js.exec(
+  """
+  const build = await tools.sh.exec('while :; do :; done').catch(e => e.message)
+  const lint = await tools.sh.exec('echo clean')
+  text(build + ' ' + lint.stdout)
+  """,
+  Exec(fuel: 2_000_000))
+guard case .text(let text) = result.output.first else { fatalError("expected text") }
+
+print(text, terminator: "") // Limit clean
+```
+
+The build stops at its loan of half the cell's remaining fuel with `Limit`, and the lint runs on what the cell kept.
+
 > **Restore**
 >
 > A restored cell keeps the fuel it already spent. The [fuel research](https://github.com/wevm/zembed/tree/934955c/specs/javascript/032-sandbox/research) explains the arithmetic.

@@ -571,7 +571,7 @@ pub fn build(b: *std.Build) void {
     const examples = b.step("examples", "Build and run each example");
     // Verify splits the examples across two jobs, each under 5 minutes.
     const examples_shard = parseShard(b.option([]const u8, "examples-shard", "Run only examples I, I+N, and so on, as I/N (default 0/1)") orelse "0/1");
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "store", "inputs", "images", "locales", "network", "deterministic", "loop", "checkpoint", "upgrade", "replay", "declarations", "shell", "inspect", "python", "shipping", "live", "pandas", "persist" }, 0..) |name, index| {
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "store", "inputs", "images", "locales", "network", "deterministic", "loop", "checkpoint", "upgrade", "replay", "declarations", "shell", "inspect", "python", "shipping", "live", "pandas", "persist", "budget" }, 0..) |name, index| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         if (index % examples_shard.count != examples_shard.index) continue;

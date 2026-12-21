@@ -33,6 +33,7 @@ let package = Package(
     .executableTarget(name: "Upgrade", dependencies: ["Zembed"], path: "Examples/Upgrade"),
     .executableTarget(name: "Shell", dependencies: ["Zembed"], path: "Examples/Shell"),
     .executableTarget(name: "Inspect", dependencies: ["Zembed"], path: "Examples/Inspect"),
+    .executableTarget(name: "Budget", dependencies: ["Zembed"], path: "Examples/Budget"),
     .executableTarget(name: "PythonExample", dependencies: ["Zembed"], path: "Examples/Python"),
     .executableTarget(name: "Pandas", dependencies: ["Zembed"], path: "Examples/Pandas"),
     .executableTarget(name: "Persist", dependencies: ["Zembed"], path: "Examples/Persist"),
