@@ -2080,6 +2080,18 @@ test "py: putenv leaves posix.environ and format takes self as a field" {
     , 0, "False\ncart-sku\n", "");
 }
 
+test "py: marshal signs code after its hash module becomes unimportable" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // `marshal` loads its hash with itself, as CPython's C marshal needs no import. CPython
+    // 3.15 printed this.
+    try expectPython(box.py,
+        \\import marshal, sys
+        \\sys.modules['_sha2'] = None
+        \\print(eval(marshal.loads(marshal.dumps(compile('6 * 7', 'price', 'eval')))))
+    , 0, "42\n", "");
+}
+
 test "py: a read of stdin that collects keeps its input" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

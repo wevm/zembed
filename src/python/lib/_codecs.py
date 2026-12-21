@@ -17,6 +17,12 @@ def register(search_function):
     if not callable(search_function):
         raise TypeError("argument must be callable")
     _search.append(search_function)
+    # CPython caches UTF-8 from the first search function at startup, so it resolves later
+    # even when imports cannot.
+    if len(_search) == 1 and "utf-8" not in _cache:
+        r = search_function("utf-8")
+        if isinstance(r, tuple) and len(r) == 4:
+            _cache["utf-8"] = r
 
 
 def unregister(search_function):
