@@ -66,6 +66,7 @@ jobs:
     permissions:
       contents: write
       deployments: write
+      id-token: write
       pages: write
     secrets: inherit
     uses: ./.github/workflows/nightly.yml

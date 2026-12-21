@@ -570,9 +570,11 @@ jobs:
       cancel-in-progress: false
       group: metrics-${{ github.ref }}
     continue-on-error: true
+    environment: github-pages
     permissions:
       contents: write
       deployments: write
+      id-token: write
       pages: write
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -642,6 +644,20 @@ jobs:
 
       - name: Push notes
         run: git push origin 'refs/notes/uphill*:refs/notes/uphill*'
+
+      # Pages builds from Actions, so the report on gh-pages deploys here.
+      - name: Check out report
+        run: |
+          git fetch origin gh-pages
+          git worktree add "$RUNNER_TEMP/pages" FETCH_HEAD
+
+      - name: Upload report
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/pages
+
+      - name: Deploy report
+        uses: actions/deploy-pages@v4
 
       - name: Check regressions
         run: jq -e -f bench/regressions.jq .uphill/report.json
