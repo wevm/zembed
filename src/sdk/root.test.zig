@@ -2176,6 +2176,20 @@ test "py: a file keeps its bytes name and truncate extends it" {
     , 0, "b'stock.bin' b'ab\\x00\\x00\\x00'\n", "");
 }
 
+test "py: a class declared global takes a module's qualified name" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // pickle finds such a class by its name in the module. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\def make():
+        \\    global Order
+        \\    class Order:
+        \\        def total(self): pass
+        \\    return Order
+        \\print(make().__qualname__, Order.total.__qualname__)
+    , 0, "Order Order.total\n", "");
+}
+
 test "py: a read of stdin that collects keeps its input" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
