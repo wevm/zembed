@@ -45,6 +45,9 @@ pub const Invocation = struct {
     /// The clocks and entropy `time`, `os.urandom` and `random` read, or none for a machine
     /// whose wall clock reads zero.
     host: ?Host = null,
+    /// The run's level in the sandbox's call tree. Its nested runs count from here toward
+    /// the tree's limit of 16 levels.
+    depth: u8 = 0,
 };
 
 /// A finished run. Both streams borrow from `bytes` until deinit.
@@ -139,6 +142,7 @@ pub const Running = struct {
             error.PreludeFailed => error.Limit,
         };
         errdefer self.machine.deinit();
+        self.machine.vm.level = invocation.depth;
         try self.machine.start(try arena.dupe(u8, invocation.source), "<string>");
         return self;
     }
@@ -152,6 +156,11 @@ pub const Running = struct {
         }
         assert(self.result != null);
         return true;
+    }
+
+    /// The fuel the run has left, ended or not.
+    pub fn fuelLeft(self: *const Running) u64 {
+        return self.machine.vm.fuel;
     }
 
     /// The execution of an ended run, which the caller owns.

@@ -59,7 +59,9 @@
     // SHA-256 check, and the refusal text) took it from 1,412,891 to 1,420,506 bytes.
     // Blocking synchronous calls, with the adapter's resumed call and its `fs.load` wait,
     // took it from 1,420,962 to 1,426,601 bytes: 5,023 in code across 9 functions, 607 in data.
-    .core_wasm_bytes = 1_427_000,
+    // Nested scripts that borrow their cell's fuel and memory (`Cell.lend`, `Lender`,
+    // `Policy.scriptBudget`) and count levels took it to 1,427,414 bytes.
+    .core_wasm_bytes = 1_427_500,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -87,7 +89,9 @@
     // it to 3,027,965 bytes, and `Compiler.addConst` finding number constants in its string map
     // instead of scanning every constant took it to 3,028,114 bytes. Blocking synchronous
     // calls, as in the core module above, took it to 3,033,720 bytes.
-    .core_sh_wasm_bytes = 3_033_800,
+    // Nested scripts that borrow their cell's budget, a shared fuel counter across a shell's
+    // processes and a `python -c` that borrows from the shell took it to 3,036,623 bytes.
+    .core_sh_wasm_bytes = 3_036_700,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -146,5 +150,7 @@
     // atexit callbacks, str subclass keywords and the C rules of `functools.partial` took the
     // three merged lanes to 4,883,476. Blocking synchronous calls, as in the core module
     // above, took it to 4,889,084.
-    .core_py_wasm_bytes = 4_890_000,
+    // Nested scripts that borrow their cell's budget, as in the shell module above, and
+    // Python's level count took it to 4,892,550.
+    .core_py_wasm_bytes = 4_893_000,
 }

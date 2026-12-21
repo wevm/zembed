@@ -487,9 +487,9 @@ pub const Vm = struct {
         vm.pc = entry;
         const base = vm.frames.items.len;
         for (0..std.math.maxInt(u32)) |_| {
-            if (vm.sh.fuel == 0) return error.Limit;
-            assert(vm.sh.fuel != 0);
-            vm.sh.fuel -= 1;
+            if (vm.sh.fuel.* == 0) return error.Limit;
+            assert(vm.sh.fuel.* != 0);
+            vm.sh.fuel.* -= 1;
             const inst = vm.p.code[vm.pc];
             vm.pc += 1;
             if (inst.op == .done) return .done;

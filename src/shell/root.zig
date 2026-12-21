@@ -35,6 +35,8 @@ pub const Execution = struct {
     /// A bound ended the script: its fuel, its memory, a pipe that outgrew its share of the
     /// memory, or a fixed cap. The shell reported it on stderr with status 2.
     limited: bool = false,
+    /// The fuel the main process had left at its end.
+    fuel_left: u64 = 0,
     storage: Storage,
 
     pub fn deinit(self: *Execution) void {
@@ -276,6 +278,7 @@ pub const Running = struct {
                 .signal = result.signal,
                 .elapsed_ns = result.elapsed_ns,
                 .limited = result.limited,
+                .fuel_left = result.fuel_left,
                 .storage = .{ .allocator = allocator, .bytes = result.stdout },
             };
         }
@@ -296,8 +299,14 @@ pub const Running = struct {
             .signal = result.signal,
             .elapsed_ns = result.elapsed_ns,
             .limited = result.limited,
+            .fuel_left = result.fuel_left,
             .storage = .{ .allocator = allocator, .bytes = bytes },
         };
+    }
+
+    /// The fuel the main process has left, ended or not.
+    pub fn fuelLeft(self: *const Running) u64 {
+        return self.proc.sh.fuel.*;
     }
 
     /// Frees the process, ended or not.

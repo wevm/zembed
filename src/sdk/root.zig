@@ -1735,6 +1735,54 @@ pub const ScriptOptions = struct {
     id: ?[]const u8 = null,
 };
 
+/// The deepest level of the call tree across JavaScript, the shell and Python.
+const max_depth = abi.bounds.max_depth;
+
+// A nested shell or Python run borrows from its caller as a child cell does: at most half the
+// fuel left and heap within every enclosing ceiling. It repays the unspent fuel and all the
+// heap when it ends, so siblings and deeper runs share the caller's one budget.
+const Lender = union(enum) {
+    /// A stopped cell, which lends from its tree or, without one, from its own fuel.
+    cell: *backend.Cell,
+    /// The tree of the cell that waits on a handler, retained until `repay`.
+    tree: *backend.Cell.Tree,
+
+    /// The least heap a loan runs a script in, as a child cell needs.
+    const least_heap = 2 << 20;
+
+    fn lend(self: Lender, limits: @FieldType(Sandbox.Capabilities, "limits")) error{Limit}!backend.Cell.Loan {
+        const loan = switch (self) {
+            .cell => |cell| cell.lend(limits.memory_bytes, limits.fuel),
+            .tree => |tree| tree.lend(limits.memory_bytes, limits.fuel),
+        } catch return error.Limit;
+        assert(loan.fuel <= limits.fuel);
+        assert(loan.memory <= limits.memory_bytes);
+        if (loan.memory < least_heap) {
+            self.repay(loan, 0);
+            return error.Limit;
+        }
+        if (self == .tree) self.tree.retain();
+        return loan;
+    }
+
+    fn repay(self: Lender, loan: backend.Cell.Loan, spent: u64) void {
+        assert(spent <= loan.fuel);
+        switch (self) {
+            .cell => |cell| cell.repay(loan, spent),
+            .tree => |tree| tree.repay(loan, spent),
+        }
+    }
+
+    // Ends a loan that `lend` returned, which retained a tree.
+    fn close(self: Lender, loan: backend.Cell.Loan, spent: u64) void {
+        self.repay(loan, spent);
+        if (self == .tree) self.tree.release();
+    }
+};
+
+/// The cell a guest's nested script borrows from, and the cell's level.
+const Caller = struct { lender: Lender, depth: u8 };
+
 // Each live script owns its journal independently of takeAnswers. Only the parent waiter
 // lives in the JavaScript heap. The driver sees its current leaf in place of that waiter.
 const Script = struct {
@@ -1926,7 +1974,6 @@ const Script = struct {
         const runtime = cell.runtime;
         const shared = runtime.shared;
         const policy = runtime.policy;
-        const limits = policy.grants.limits;
         var scratch = Arena.init(runtime.allocator);
         defer scratch.deinit();
         const parse = std.json.parseFromSliceLeaky;
@@ -1947,13 +1994,20 @@ const Script = struct {
             if (!files.private or files.mounts.items.len != shared.overlays.items.len)
                 return error.Unsupported;
         }
+        // A script in a JavaScript cell borrows from it for each pass. A pass repeats the
+        // passes before it, so only the pass that ends keeps what it spent.
+        const lender: ?Lender = if (cell.raw) |*raw| .{ .cell = raw } else try policy.lender();
+        const caller: ?Caller = if (lender) |from| .{ .lender = from, .depth = policy.depth } else null;
+        const budget = try policy.scriptBudget(caller);
         var pass: script.Pass = .{
             .gpa = runtime.allocator,
             .arena = scratch.allocator(),
             .tree = tree,
             .access = policy.access,
-            .fuel = limits.fuel,
-            .memory = limits.memory_bytes,
+            .fuel = budget.fuel,
+            .memory = budget.memory,
+            .depth = budget.depth,
+            .left = budget.fuel,
             .env = try policy.exported(scratch.allocator()),
             .environ = try policy.environ(scratch.allocator()),
             .py = Sandbox.contains(policy.grants.languages, "py"),
@@ -1964,7 +2018,11 @@ const Script = struct {
             .registered = Frame.registered,
             .spawned = s.parent == null,
         };
-        const result = try pass.run(s.language, input);
+        const ran = pass.run(s.language, input);
+        // A pass that stops at a wait runs again from the start, so it spends nothing yet.
+        const waits = if (ran) |value| value == null else |_| false;
+        budget.close(if (waits) budget.fuel else pass.left);
+        const result = try ran;
         // The script's edits commit before its wait or result reaches the host.
         try CellContext.commit(shared);
         const value = result orelse return null;
@@ -2378,10 +2436,16 @@ pub const Cell = struct {
         _ = cell.scratch.reset(.retain_capacity);
         cell.current = .{ .status = .waiting };
         // An automatic run's script rejects its call as `Job.python` does, not the run.
+        // A nested script past a bound rejects with `Limit` in a manual cell too, as a guest's
+        // nested call does whatever the cell's mode.
         const refused = !cell.manual and s.parent != null;
         var failed = false;
         const ran = s.run(cell) catch |err| switch (err) {
-            error.Limit, error.Unsupported => if (refused) failure: {
+            error.Limit => if (s.parent != null) failure: {
+                failed = true;
+                break :failure "\"Limit\"";
+            } else return err,
+            error.Unsupported => if (refused) failure: {
                 failed = true;
                 break :failure "\"Tool failed\"";
             } else return err,
@@ -4290,6 +4354,9 @@ pub const Sandbox = struct {
         identity: [16]u8 = @splat(0),
         mutex: Io.Mutex = .init,
         closed: Io.Event = .unset,
+        /// Revocations waiting on `mutex`. A script's slices step aside for them, since the
+        /// mutex does not queue its waiters and a script retakes it at once.
+        revoking: std.atomic.Value(u32) = .init(0),
         active: std.DoublyLinkedList = .{},
         pending: u32 = 0,
         slots: [max_pending]?*Branch = @splat(null),
@@ -5344,6 +5411,8 @@ pub const Sandbox = struct {
 
         fn revoke(self: Link) void {
             const b = self.branch();
+            _ = b.shared.revoking.fetchAdd(1, .acquire);
+            defer _ = b.shared.revoking.fetchSub(1, .release);
             b.shared.mutex.lockUncancelable(b.shared.io);
             defer b.shared.mutex.unlock(b.shared.io);
             if (!self.valid()) return;
@@ -5439,6 +5508,45 @@ pub const Sandbox = struct {
             shared.mutex.lockUncancelable(shared.io);
             defer shared.mutex.unlock(shared.io);
             return self.closedLocked();
+        }
+
+        /// What a nested script on a handler's view borrows from: the tree of the cell that
+        /// waits on the handler, or the run's shared tree. Null on an owner's view, whose
+        /// scripts spend its own grant. The caller holds the owner's lock.
+        fn lender(self: *const Policy) Error!?Lender {
+            const meter = self.meter orelse return null;
+            if (self.parent_tree) |tree| return .{ .tree = tree };
+            if (meter.tree == null) {
+                const limits = meter.limits;
+                const shared = self.shared;
+                meter.tree = try backend.Cell.Tree.create(limits.memory_bytes, limits.fuel, shared.image, &shared.locales);
+            }
+            assert(meter.tree != null);
+            return .{ .tree = meter.tree.? };
+        }
+
+        /// The budget of a script this view runs, borrowed from `caller` or, on a handler's
+        /// view, from `lender`. A handler's script also takes one of the run's calls, as its
+        /// `js.exec` does. The caller holds the owner's lock.
+        fn scriptBudget(self: *const Policy, caller: ?Caller) Error!Stepping.Budget {
+            const limits = self.grants.limits;
+            const from = if (caller) |c| c.lender else try self.lender() orelse
+                return .{ .fuel = limits.fuel, .memory = limits.memory_bytes };
+            const depth = if (caller) |c| c.depth else self.depth;
+            if (depth >= max_depth) return error.Limit;
+            if (caller == null) {
+                const meter = self.meter.?;
+                if (meter.calls == max_pending) return error.Limit;
+                meter.calls += 1;
+            }
+            const loan = try from.lend(limits);
+            return .{
+                .fuel = loan.fuel,
+                .memory = @intCast(loan.memory),
+                .depth = depth + 1,
+                .lender = from,
+                .loan = loan,
+            };
         }
 
         fn narrow(self: Policy, gpa: Allocator, options: Scope) Admission!Policy {
@@ -5603,6 +5711,11 @@ pub const Sandbox = struct {
         /// A run of `source` as `run` runs it, which the caller steps one slice at a time.
         /// The caller owns it.
         pub fn begin(self: Shell, source: []const u8) Admission!Stepping {
+            return self.beginWith(source, null);
+        }
+
+        // A guest's nested script borrows from its cell, which `caller` names.
+        fn beginWith(self: Shell, source: []const u8, caller: ?Caller) Admission!Stepping {
             const b = self.link.branch();
             const owner = b.shared;
             owner.mutex.lockUncancelable(owner.io);
@@ -5612,18 +5725,20 @@ pub const Sandbox = struct {
             if (p.closedLocked()) return error.Closed;
             if (!contains(p.grants.languages, "sh")) return error.Denied;
             const files = p.files and owner.tree != null;
-            const limits = p.grants.limits;
             var scratch = Arena.init(owner.allocator);
             defer scratch.deinit();
+            const env = try p.exported(scratch.allocator());
+            const budget = try p.scriptBudget(caller);
+            errdefer budget.close(budget.fuel);
             const running = try shell.Running.create(owner.allocator, .{
                 .argv = &.{ "-c", source },
-                .env = try p.exported(scratch.allocator()),
+                .env = env,
                 .tree = if (files) &owner.tree.? else null,
                 .access = p.access,
-                .fuel = limits.fuel,
-                .memory = limits.memory_bytes,
+                .fuel = budget.fuel,
+                .memory = budget.memory,
             });
-            return .{ .link = self.link, .run = .{ .sh = running } };
+            return .{ .link = self.link, .run = .{ .sh = running }, .budget = budget };
         }
 
         /// Reports each command `source` can run on this view, without running any. Each
@@ -5702,6 +5817,24 @@ pub const Sandbox = struct {
             sh: *shell.Running,
             py: if (sdk_python.available) *sdk_python.Running else void,
         },
+        budget: Budget,
+
+        /// The fuel, memory and level a run takes, and the loan they came from, if any.
+        const Budget = struct {
+            fuel: u64,
+            memory: u32,
+            depth: u8 = 0,
+            lender: ?Lender = null,
+            loan: backend.Cell.Loan = .{ .fuel = 0, .memory = 0 },
+
+            // Repays the loan once the run has `left` fuel.
+            fn close(self: Budget, left: u64) void {
+                assert(left <= self.fuel);
+                const from = self.lender orelse return;
+                assert(self.fuel == self.loan.fuel);
+                from.close(self.loan, self.fuel - left);
+            }
+        };
 
         /// Steps of every shell process in one slice, about 4 ms of `while :; do :; done`.
         const shell_steps: u64 = 1 << 16;
@@ -5742,11 +5875,21 @@ pub const Sandbox = struct {
         pub fn finish(self: *Stepping) Admission!Shell.Result {
             while (true) {
                 if (try self.step()) |execution| return execution;
+                // A revocation waiting on the lock would otherwise wait out the whole loan.
+                const owner = self.link.branch().shared;
+                if (comptime !is_wasm) while (owner.revoking.load(.acquire) != 0) {
+                    std.Thread.yield() catch {};
+                };
             }
         }
 
-        /// Frees the run, ended or not.
+        /// Frees the run, ended or not, and repays its loan with the fuel it left.
         pub fn deinit(self: *Stepping) void {
+            const left = switch (self.run) {
+                .sh => |running| running.fuelLeft(),
+                .py => |running| if (comptime sdk_python.available) running.fuelLeft() else unreachable,
+            };
+            self.budget.close(left);
             switch (self.run) {
                 .sh => |running| running.destroy(),
                 .py => |running| if (comptime sdk_python.available) running.destroy(),
@@ -5848,6 +5991,11 @@ pub const Sandbox = struct {
         /// More than `sdk_python.max_argv` arguments refuse with `error.Unsupported`. The
         /// caller owns it.
         pub fn begin(self: Python, source: []const u8, options: Input) Admission!Stepping {
+            return self.beginWith(source, options, null);
+        }
+
+        // A guest's nested script borrows from its cell, which `caller` names.
+        fn beginWith(self: Python, source: []const u8, options: Input, caller: ?Caller) Admission!Stepping {
             if (options.argv.len > sdk_python.max_argv) return error.Unsupported;
             if (comptime !sdk_python.available) return error.Unsupported;
             const b = self.link.branch();
@@ -5858,23 +6006,26 @@ pub const Sandbox = struct {
             const p = b.policy.?;
             if (p.closedLocked()) return error.Closed;
             if (!contains(p.grants.languages, "py")) return error.Denied;
-            const limits = p.grants.limits;
             const files = p.files and owner.tree != null;
             var scratch = Arena.init(owner.allocator);
             defer scratch.deinit();
+            const env = try p.environ(scratch.allocator());
+            const budget = try p.scriptBudget(caller);
+            errdefer budget.close(budget.fuel);
             const running = if (comptime !sdk_python.available) unreachable else try sdk_python.Running.create(owner.allocator, .{
                 .source = source,
-                .env = try p.environ(scratch.allocator()),
+                .env = env,
                 .tree = if (files) &owner.tree.? else null,
                 .access = p.access,
-                .fuel = limits.fuel,
-                .memory = limits.memory_bytes,
+                .fuel = budget.fuel,
+                .memory = budget.memory,
+                .depth = budget.depth,
                 .stdin = options.stdin,
                 .argv = options.argv,
                 .time = owner.fileTime(),
                 .host = .{ .context = owner, .clock = Shared.pythonClock, .entropy = Shared.pythonEntropy },
             });
-            return .{ .link = self.link, .run = .{ .py = running } };
+            return .{ .link = self.link, .run = .{ .py = running }, .budget = budget };
         }
     };
 
@@ -7082,7 +7233,7 @@ pub const Sandbox = struct {
         /// `py.exec` from a guest: `{source, stdin?, argv?}` in, and `{exitCode, stdout, stderr}`
         /// out, as `Sandbox.Python.run` runs it with the job's view. When a lazy file can make
         /// the script wait, `Machine.dispatch` enters it in the calling cell instead.
-        fn python(self: *Job, input: []const u8) ![]const u8 {
+        fn python(self: *Job, input: []const u8, caller: Caller) ![]const u8 {
             const gpa = self.shared.allocator;
             var arena = Arena.init(gpa);
             defer arena.deinit();
@@ -7098,10 +7249,12 @@ pub const Sandbox = struct {
                 else => error.Unsupported,
             };
             const python_view: Sandbox.Python = .{ .link = self.policy.branch.? };
-            var result = try python_view.run(request.source, .{
+            var stepping = try python_view.beginWith(request.source, .{
                 .stdin = request.stdin,
                 .argv = request.argv,
-            });
+            }, caller);
+            defer stepping.deinit();
+            var result = try stepping.finish();
             defer result.deinit();
             return reply(gpa, result);
         }
@@ -7109,7 +7262,7 @@ pub const Sandbox = struct {
         /// `sh.exec` from a guest: the source as a JSON string in, and the reply `python`
         /// returns, as `Sandbox.Shell.run` runs it with the job's view. A lazy mount enters it
         /// in the calling cell, as `python` describes.
-        fn sh(self: *Job, input: []const u8) ![]const u8 {
+        fn sh(self: *Job, input: []const u8, caller: Caller) ![]const u8 {
             // A core without the shell never grants `sh`, so it links no script runner.
             if (comptime @hasDecl(shell, "unavailable")) return error.Unsupported;
             const gpa = self.shared.allocator;
@@ -7122,7 +7275,9 @@ pub const Sandbox = struct {
                 else => error.Unsupported,
             };
             const shell_view: Sandbox.Shell = .{ .link = self.policy.branch.? };
-            var result = try shell_view.run(source);
+            var stepping = try shell_view.beginWith(source, caller);
+            defer stepping.deinit();
+            var result = try stepping.finish();
             defer result.deinit();
             return reply(gpa, result);
         }
@@ -7725,9 +7880,11 @@ pub const Sandbox = struct {
             const result: Answer = result: {
                 m.shared.acquire(job.policy) catch |err| break :result Job.refusal(err);
                 defer m.shared.release();
+                // The script borrows from the waiting cell, as a child cell would.
+                const caller: Caller = .{ .lender = .{ .cell = &node.cell.raw.? }, .depth = job.policy.depth };
                 const run = switch (lang) {
-                    .py => job.python(call.input),
-                    .sh => job.sh(call.input),
+                    .py => job.python(call.input, caller),
+                    .sh => job.sh(call.input, caller),
                 };
                 const bytes = run catch |err| break :result Job.refusal(err);
                 owned = bytes;
@@ -7757,6 +7914,14 @@ pub const Sandbox = struct {
             const grant = try gpa.create(Grant);
             grant.* = .{};
             const kind: Flight.Kind = .{ .tool = grant };
+            // A leaf comes from a script one level below the cell, so its handler sits two
+            // levels below, and the depth bound counts the script's level too.
+            const leaf = call.id >= first_leaf;
+            if (leaf and job.policy.depth + 1 >= max_depth) {
+                m.free(.{ .token = 0, .node = null, .id = 0, .kind = kind });
+                try m.answer(node, call.id, Job.refusal(error.Limit));
+                return true;
+            }
             m.shared.acquire(job.policy) catch |err| {
                 m.free(.{ .token = 0, .node = null, .id = 0, .kind = kind });
                 try m.answer(node, call.id, Job.refusal(err));
@@ -7769,6 +7934,7 @@ pub const Sandbox = struct {
                 return true;
             };
             grant.live = true;
+            grant.policy.depth += @intFromBool(leaf);
             errdefer m.free(.{ .token = 0, .node = null, .id = 0, .kind = kind });
             grant.tool = try gpa.dupe(u8, call.tool);
             grant.input = try gpa.dupe(u8, call.input);

@@ -1103,6 +1103,161 @@ test "py: a nested interpreter spends its parent's fuel and memory" {
     , 0, "1 MemoryError\n", "");
 }
 
+// A shell loop of 40,000 rounds and a Python loop of 110,000. Each needs more than 400,000
+// fuel and fits in 1,000,000, as the first checks of the test below show.
+const sh_rounds = "i=0; while [ $i -lt 40000 ]; do i=$((i+1)); done";
+const py_rounds = "for i in range(110000): pass";
+
+test "nested: a cell's shell and Python runs share its fuel" {
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() },
+    });
+    defer box.deinit();
+    const small = try box.scope(.{ .limits = .{ .fuel = 400_000 } });
+    const large = try box.scope(.{ .limits = .{ .fuel = 1_000_000 } });
+    try expectError(error.Limit, small.sh.exec(sh_rounds));
+    try expectError(error.Limit, small.py.exec(py_rounds, .{}));
+    try expectScript(large.sh, sh_rounds, 0, "", "");
+    try expectPython(large.py, py_rounds, 0, "", "");
+    // A cell granted 2,000,000 fuel pays for every round its scripts run, so at most five of
+    // its sixteen loops end, siblings started together included. With a budget per script,
+    // all sixteen would. The first borrows half the cell's fuel, which suffices.
+    const view = try box.scope(.{ .limits = .{ .fuel = 2_000_000 } });
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    const source = "const sh = '" ++ sh_rounds ++ "', py = '" ++ py_rounds ++ "'\n" ++
+        \\const done = () => text('.')
+        \\for (let i = 0; i < 4; i++) {
+        \\  await tools.sh.exec(sh).then(done, () => {})
+        \\  await tools.py.exec(py).then(done, () => {})
+        \\}
+        \\const all = Array.from({ length: 4 }, (_, i) => tools[i % 2 ? 'py' : 'sh'].exec(i % 2 ? py : sh))
+        \\for (const r of await Promise.allSettled(all)) if (r.status === 'fulfilled') done()
+    ;
+    const ended: usize = if (view.js.exec(source, .{ .diagnostics = &diag })) |result| blk: {
+        var run = result;
+        defer run.deinit();
+        break :blk run.output.len;
+    } else |err| blk: {
+        try expectEqual(error.Limited, err);
+        try expectEqual(sdk.Limit.fuel, diag.limit.?);
+        break :blk diag.output.len;
+    };
+    try expect(ended >= 1);
+    try expect(ended <= 5);
+}
+
+test "nested: a script past its bound rejects with Limit and its cell continues" {
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() },
+    });
+    defer box.deinit();
+    const view = try box.scope(.{ .limits = .{ .fuel = 2_000_000 } });
+    // The cell keeps the half of its fuel the scripts could not borrow, so it settles both.
+    try host.expectRun(view.js,
+        \\const why = e => e.message
+        \\const a = await tools.sh.exec('while :; do :; done').catch(why)
+        \\const b = await tools.py.exec('while True: pass').catch(why)
+        \\text(a + '/' + b)
+    , "Limit/Limit");
+}
+
+test "nested: shell and Python levels count toward the depth bound of 16" {
+    var box = try Sandbox.create(gpa, io, .{
+        .limits = .{ .fuel = 10_000_000_000 },
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() },
+    });
+    defer box.deinit();
+    // The cell at `n` starts a copy of itself at `n - 1` and passes up its text or stop. The
+    // cell at 0 runs the leaf script one level further down. A cell 16 levels down stops at
+    // its first call, a script's as a child cell's, so neither runs at level 17.
+    // Seventeen Node realms exceed the tree's 64 MiB, so only the default image runs it.
+    if (config.node) return error.SkipZigTest;
+    try host.expectRun(box.js, "const chain = " ++ chain ++ "\n" ++
+        \\const level = async (n, leaf) => {
+        \\  const r = await tools.js.exec(chain, { context: { chain, n: n - 1, leaf } })
+        \\  return r.status === 'ok' ? r.output[0].text : r.status
+        \\}
+        \\text([await level(15, 'sh'), await level(16, 'sh'), await level(15, 'py'), await level(16, 'py'), await level(16, 'js'), await level(17, 'js')].join())
+    , "sh,limited:operations,py,limited:operations,js,limited:operations");
+}
+
+// The source of each cell in a chain, as a JavaScript string literal. A cell 16 levels below
+// the root holds about 152,000 of the root's 10,000,000,000 fuel, enough for its leaf.
+const chain =
+    \\`import * as cell from 'zembed:cell'
+    \\const c = cell.context
+    \\const why = e => e.message
+    \\if (c.n > 0) {
+    \\  const r = await tools.js.exec(c.chain, { context: { ...c, n: c.n - 1 } })
+    \\  text(r.status === 'ok' ? r.output[0].text : r.status + ':' + r.limit)
+    \\} else if (c.leaf === 'js') text('js')
+    \\else if (c.leaf === 'sh') text(await tools.sh.exec('echo sh').then(r => r.stdout.trim(), why))
+    \\else text(await tools.py.exec('print("py")').then(r => r.stdout.trim(), why))`
+;
+
+const Stopper = struct {
+    gate: host.Gate = .{},
+    outcome: [16]u8 = undefined,
+    len: usize = 0,
+
+    // Run an endless Python loop through the handler's view until revocation stops it.
+    fn spin(ctx: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        const self: *Stopper = @ptrCast(@alignCast(ctx.?));
+        self.gate.started.set(io);
+        const name = if (call.sandbox.py.exec("while True: pass", .{})) |result| blk: {
+            var ran = result;
+            ran.deinit();
+            break :blk "ran";
+        } else |err| @errorName(err);
+        @memcpy(self.outcome[0..name.len], name);
+        self.len = name.len;
+        return .{ .message = "stopped" };
+    }
+};
+
+test "nested: revoking a view stops a script deep in its call tree" {
+    var stopper: Stopper = .{};
+    var owner = try Sandbox.create(gpa, io, .{
+        .limits = .{ .fuel = 10_000_000_000 },
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.python(), sdk.tool(.{
+            .name = "job",
+            .actions = &.{.{ .name = "spin", .run = Stopper.spin, .context = &stopper }},
+        }) },
+    });
+    defer owner.deinit();
+    const parent = try owner.scope(.{});
+    const child = try parent.scope(.{});
+    // The child cell starts a nested cell, whose handler runs Python on its view.
+    var active = try io.concurrent(Sandbox.Scoped.exec, .{
+        child.js, "await tools.js.exec('await tools.job.spin()')", .{},
+    });
+    defer if (active.cancel(io)) |run| {
+        var owned = run;
+        owned.deinit();
+    } else |_| {};
+    try stopper.gate.entered(io);
+    parent.revoke();
+    try expectError(error.Canceled, active.await(io));
+    try expectEqualStrings("Closed", stopper.outcome[0..stopper.len]);
+}
+
+test "nested: a shell's python -c spends the shell's fuel" {
+    // One Python loop fits in the 1,000,000 fuel of a manual shell, but three cannot, since
+    // each costs more than 400,000 and pays from the same budget.
+    var view = try Sandbox.create(gpa, io, .{
+        .limits = .{ .fuel = 1_000_000 },
+        .tools = &.{ sdk.fs(.{}), sdk.sh(), sdk.python() },
+    });
+    defer view.deinit();
+    var once = try view.sh.spawn("python -c '" ++ py_rounds ++ "'; echo one", .{});
+    defer once.deinit();
+    try expect(try once.next() == null);
+    try expect(std.mem.indexOf(u8, once.state().value.?, "one") != null);
+    const three = "for n in 1 2 3; do python -c '" ++ py_rounds ++ "'; done; echo three";
+    try expectError(error.Limit, view.sh.spawn(three, .{}));
+}
+
 test "py: runs on the files JavaScript and the shell see" {
     var box = try Sandbox.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() },

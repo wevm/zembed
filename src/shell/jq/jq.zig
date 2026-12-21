@@ -305,7 +305,7 @@ fn run(sh: *Shell, a: Allocator, tree: *const parse.Tree, o: *const Options) int
     var m: eval.Machine = .{
         .a = a,
         .tree = tree,
-        .fuel = &sh.fuel,
+        .fuel = sh.fuel,
         .host = .{
             .context = &st,
             .output = output,

@@ -10,6 +10,8 @@ const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Digest = volume.storage.Digest;
 const Writer = std.Io.Writer;
+/// The deepest level of the sandbox's call tree, `max_depth` in src/abi/contract.zon.
+const max_depth = 16;
 
 pub const Language = enum { sh, py };
 pub const Request = struct {
@@ -90,6 +92,11 @@ pub const Pass = struct {
     access: volume.Access,
     fuel: u64,
     memory: u32,
+    /// The run's level in the sandbox's call tree. A `python -c` in the shell runs one level
+    /// below it, and no run goes past `max_depth`.
+    depth: u8 = 0,
+    /// The fuel the run had left when it ended or stopped, which its lender takes back.
+    left: u64 = 0,
     /// The view's variables, which the shell exports.
     env: []const shell.Entry = &.{},
     /// The same variables as `NAME=VALUE` strings, which Python reads from `os.environ`.
@@ -140,6 +147,7 @@ pub const Pass = struct {
                     .host = .{ .context = p, .command = command, .stopped = &p.stopped },
                 });
                 defer result.deinit();
+                p.left = result.fuel_left;
                 if (result.limited) p.stop(error.Limit);
                 break :blk p.finish(result.exit_code, result.stdout, result.stderr);
             },
@@ -195,6 +203,7 @@ pub const Pass = struct {
         }
         while (!running.advance()) {}
         assert(running.result != null);
+        p.left = running.fuelLeft();
         var result = try running.finish();
         defer result.deinit();
         return p.finish(result.exit_code, result.stdout, result.stderr);
@@ -236,9 +245,33 @@ pub const Pass = struct {
             error.InvalidJson;
     }
 
-    fn runPython(p: *Pass, input: Request, cwd: Bytes) Error!python.Execution {
+    // A `python -c` the shell runs is one level below it. It borrows at most half the
+    // calling process's fuel and pays what it spends, and its heap comes from the process's
+    // own budget, at most half of it, so the command stays within the script's bounds.
+    fn runPython(p: *Pass, input: Request, call: shell.Call) Error!python.Execution {
         if (input.argv.len > python.max_argv) return error.Unsupported;
-        return python.run(p.gpa, p.invocation(input, cwd));
+        if (p.depth >= max_depth) return error.Limit;
+        const lent = call.fuel.* / 2;
+        if (lent == 0) return error.Limit;
+        var nested = p.invocation(input, call.cwd);
+        nested.fuel = lent;
+        nested.depth = p.depth + 1;
+        // The budget refuses a heap past what the process has free, so the heap halves
+        // until it fits or falls below the interpreter's least.
+        // A u32 halves to zero within 32 tries, and the interpreter refuses before then.
+        const running = for (0..32) |halvings| {
+            nested.memory = call.memory >> @intCast(halvings);
+            break python.Running.create(call.gpa, nested) catch |err| switch (err) {
+                error.OutOfMemory => continue,
+                error.Limit => return error.Limit,
+            };
+        } else return error.Limit;
+        defer running.destroy();
+        while (!running.advance()) {}
+        const left = running.fuelLeft();
+        assert(left <= lent);
+        call.fuel.* -= lent - left;
+        return running.finish();
     }
 
     fn invocation(p: *Pass, input: Request, cwd: Bytes) python.Invocation {
@@ -255,6 +288,7 @@ pub const Pass = struct {
             .access = access,
             .fuel = p.fuel,
             .memory = p.memory,
+            .depth = p.depth,
             .tools = if (p.exec) null else .{ .context = p, .call = tool },
         };
     }
@@ -301,7 +335,7 @@ pub const Pass = struct {
                     .source = argv[2],
                     .argv = argv[3..],
                     .stdin = call.stdin,
-                }, call.cwd);
+                }, call);
                 defer result.deinit();
                 try err.writeAll(result.stderr);
                 try out.writeAll(result.stdout);

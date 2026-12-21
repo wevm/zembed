@@ -681,6 +681,9 @@ pub const Vm = struct {
     /// The environment of a nested run, as `KEY=VALUE` strings, and how deep it nests.
     env: []const []const u8 = &.{},
     nest: u8 = 0,
+    /// The run's level in the sandbox's call tree, which its nested runs extend. The tree
+    /// holds at most 16 levels below its root across JavaScript, the shell and Python.
+    level: u8 = 0,
     /// A nested run's stderr goes to its stdout, as `stderr=STDOUT` asks.
     stderr_to_stdout: bool = false,
     stdout: std.ArrayList(u8) = .empty,

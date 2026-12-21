@@ -952,12 +952,13 @@ test "lazy files: exec waits on an unloaded file and repeats no write" {
     try expectEqualStrings("shell\n127", shell.output[0].text);
     try expectEqual(0, repo.pending);
     try expectEqualStrings("z\n", readBack(&box, "/work/sh", &buf));
-    // A nested script out of fuel rejects its call, as one without lazy mounts does.
+    // A nested script out of fuel rejects its call with `Limit`, as one without lazy mounts
+    // does, and the cell keeps the half of its fuel the script could not borrow.
     var spent = try box.js.exec(
         \\try { await tools.py.exec('while True: pass') } catch (e) { text(e.message) }
     , .{ .limits = .{ .fuel = 2_000_000 } });
     defer spent.deinit();
-    try expectEqualStrings("Tool failed", spent.output[0].text);
+    try expectEqualStrings("Limit", spent.output[0].text);
     // A script past its pipe's eighth of 64 MiB fails with `limit`, as one without lazy
     // mounts does. `tail` keeps its last N bytes in the pipe.
     try expectError(error.Limit, box.sh.exec("yes | head -c 9000000 | tail -c 9000000 | wc -c"));

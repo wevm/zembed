@@ -918,6 +918,33 @@ pub const Cell = struct {
             }
         }
 
+        /// Lend to a run outside the engine as `openChild` lends to a child cell: at most half
+        /// the fuel and heap within every enclosing ceiling. The caller counts the run's level,
+        /// since a handler between two cells is a level the tree does not see.
+        pub fn lend(tree: *Tree, memory: u64, fuel: u64) error{NoFuel}!Loan {
+            assert(tree.depth <= 16);
+            tree.acquireSlice();
+            defer tree.releaseSlice();
+            tree.lock();
+            defer tree.unlock();
+            const lent = @min(fuel, tree.fuel / 2);
+            if (lent == 0) return error.NoFuel;
+            tree.fuel -= lent;
+            const heap = tree.resize(0, memory);
+            assert(heap <= memory);
+            return .{ .fuel = lent, .memory = heap };
+        }
+
+        /// Return what a loan's run left: its unspent fuel and all its heap.
+        pub fn repay(tree: *Tree, loan: Loan, spent: u64) void {
+            assert(spent <= loan.fuel);
+            tree.lock();
+            defer tree.unlock();
+            tree.fuel += loan.fuel - spent;
+            const kept = tree.resize(loan.memory, 0);
+            assert(kept == 0);
+        }
+
         // Only arithmetic on at most 17 nodes runs under this lock. Never hold it
         // across allocation, a VM step, a host call or a suspension.
         fn lock(tree: *Tree) void {
@@ -1022,6 +1049,35 @@ pub const Cell = struct {
         }
         cell.tree = tree;
         return cell;
+    }
+
+    /// Fuel and heap a stopped cell lends to a run the engine does not step, such as a nested
+    /// shell or Python script, until `repay`.
+    pub const Loan = struct { fuel: u64, memory: u64 };
+
+    /// Lend as `openChild` lends to a child cell: at most half the fuel left and heap within
+    /// every enclosing ceiling. A cell without a tree lends from its own fuel and free heap.
+    pub fn lend(cell: *Cell, memory: u64, fuel: u64) error{NoFuel}!Loan {
+        assert(cell.run.phase == .waiting);
+        if (cell.tree) |tree| return tree.lend(memory, fuel);
+        const before = cell.left();
+        const lent = @min(fuel, before / 2);
+        if (lent == 0) return error.NoFuel;
+        // The overdraft goes first, so a slice keeps the fuel it already holds.
+        const over = @min(lent, cell.vm.fuel_overdraft);
+        cell.vm.fuel_overdraft -= over;
+        cell.vm.fuel -= lent - over;
+        assert(cell.left() == before - lent);
+        return .{ .fuel = lent, .memory = @min(memory, cell.ceiling() -| cell.used()) };
+    }
+
+    /// End a loan, of which the run spent `spent` fuel. The rest of the fuel and all the heap
+    /// return to the cell.
+    pub fn repay(cell: *Cell, loan: Loan, spent: u64) void {
+        assert(spent <= loan.fuel);
+        assert(cell.run.phase == .waiting);
+        if (cell.tree) |tree| return tree.repay(loan, spent);
+        cell.vm.fuel_overdraft += loan.fuel - spent;
     }
 
     fn detach(cell: *Cell) void {

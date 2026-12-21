@@ -18,6 +18,7 @@ pub const Execution = struct {
     exit_code: u8,
     signal: u8 = 0,
     limited: bool = false,
+    fuel_left: u64 = 0,
     storage: struct { bytes: []u8 },
 
     pub fn deinit(self: *Execution) void {
@@ -65,6 +66,12 @@ pub const Running = struct {
 
     /// Never runs, since `create` returns no run.
     pub fn finish(self: *Running) Error!Execution {
+        _ = self;
+        unreachable;
+    }
+
+    /// Never runs, since `create` returns no run.
+    pub fn fuelLeft(self: *const Running) u64 {
         _ = self;
         unreachable;
     }

@@ -451,6 +451,13 @@ pub const HostCall = struct {
     cwd: Bytes,
     stdin: Bytes,
     env: []const utils.Entry,
+    /// The calling process's fuel. A host that runs the command itself, such as `python -c`,
+    /// spends from it, so the command shares the script's budget.
+    fuel: *u64,
+    /// The calling process's budgeted allocator and the bytes a nested process may hold,
+    /// half the caller's, so the command's memory counts against the script's.
+    gpa: Allocator,
+    memory: u32,
 };
 
 const Program = struct {
@@ -760,7 +767,9 @@ pub const Shell = struct {
     stdout: *Out,
     stderr: *Out,
     stdin: *In,
-    fuel: u64,
+    /// The fuel every process of the script spends, which the main process owns. A forked
+    /// process shares it, so a pipeline or a background job cannot multiply the budget.
+    fuel: *u64,
     /// The bytes this process may hold. A nested process takes half of it.
     memory: u32,
     pipestatus: std.ArrayList(u8) = .empty,
@@ -2811,14 +2820,14 @@ pub const Shell = struct {
         while (sh.frames.items.len > sh.base) {
             if (sh.host) |host| if (host.stopped) |stop| if (stop.*) return;
             if (sh.proc) |p| if (p.state != .run) return;
-            if (sh.fuel == 0) return error.Limit;
-            assert(sh.fuel != 0);
+            if (sh.fuel.* == 0) return error.Limit;
+            assert(sh.fuel.* != 0);
             // A slice ends between steps, so the next one continues where it stopped.
             if (sh.kernel) |k| if (k.steps) |*left| {
                 if (left.* == 0) return;
                 left.* -= 1;
             };
-            sh.fuel -= 1;
+            sh.fuel.* -= 1;
             if (sh.unwind != null) {
                 sh.unwindStep();
                 continue;
@@ -3381,10 +3390,13 @@ pub const Shell = struct {
             .access = access,
             .tmp = sh.tmp,
             .hidden = sh.hidden,
-            .fuel = sh.fuel,
+            .fuel = sh.fuel.*,
             .memory = sh.memory / 2,
             .host = sh.host,
         });
+        // The nested shell spent the caller's fuel, so the caller keeps only what it left.
+        assert(r.fuel_left <= sh.fuel.*);
+        sh.fuel.* = r.fuel_left;
         defer sh.gpa.free(r.stdout);
         defer sh.gpa.free(r.stderr);
         const out: Result = .{
@@ -6117,6 +6129,9 @@ pub const Shell = struct {
             .cwd = sh.env.cwd,
             .stdin = sh.takeInput(),
             .env = try sh.exported(a),
+            .fuel = sh.fuel,
+            .gpa = sh.gpa,
+            .memory = sh.memory / 2,
         };
         const status = host.command(host.context, call, &out.writer, &err.writer) orelse {
             if (sh.input()) |i| i.pos = pos;
@@ -7477,6 +7492,8 @@ pub const Result = struct {
     elapsed_ns: u64 = 0,
     /// A bound ended the script: its fuel, its memory or a fixed cap, such as 64 MiB of capture.
     limited: bool = false,
+    /// The main process's fuel at its end, which a caller that lent it the fuel takes back.
+    fuel_left: u64 = 0,
 };
 
 /// A buffer of `len` bytes whose pages stay untouched until used. In safe builds `alloc` fills
@@ -7573,6 +7590,8 @@ pub const Process = struct {
     sh: Shell,
     kernel: jobs.Kernel,
     main: jobs.Proc,
+    /// The fuel that every process of the script spends, as `Shell.fuel` points to it.
+    fuel: u64,
     /// True once the script reached its end or failed before its first step.
     ended: bool = false,
     /// A bound ended the main process, as `Result.limited` reports.
@@ -7606,10 +7625,11 @@ pub const Process = struct {
                 .stdout = stdout,
                 .stderr = stderr,
                 .stdin = undefined,
-                .fuel = config.fuel,
+                .fuel = &self.fuel,
                 .memory = config.memory,
             },
             .kernel = .{ .gpa = gpa },
+            .fuel = config.fuel,
             .main = .{ .sh = undefined, .pid = jobs.main_pid, .ppid = jobs.parent_pid },
         };
         const sh = &self.sh;
@@ -7677,6 +7697,7 @@ pub const Process = struct {
             .status = sh.status,
             .elapsed_ns = @intCast(self.kernel.end_ns - self.kernel.start_ns),
             .limited = self.limited,
+            .fuel_left = sh.fuel.*,
         };
     }
 
