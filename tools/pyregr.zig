@@ -251,11 +251,11 @@ const Disk = struct {
         defer file.close(d.io);
         const size = file.length(d.io) catch |e| return mapErr(e);
         const count: usize = @intCast(@min(len, size -| start));
-        const at = out.items.len;
-        out.resize(gpa, at + count) catch return error.OutOfMemory;
-        const got = file.readPositionalAll(d.io, out.items[at..], start) catch |e| return mapErr(e);
+        const used = out.items.len;
+        out.resize(gpa, used + count) catch return error.OutOfMemory;
+        const got = file.readPositionalAll(d.io, out.items[used..], start) catch |e| return mapErr(e);
         assert(got <= count);
-        out.items.len = at + got;
+        out.items.len = used + got;
     }
 
     fn writeAt(context: *anyopaque, path: Bytes, start: u64, data: Bytes) python.FileError!void {

@@ -3560,15 +3560,7 @@ test.test_io.test_general.PyMiscIOTest.test_check_encoding_warning
 test.test_io.test_general.PyMiscIOTest.test_text_encoding
 test.test_io.test_general.PyMiscIOTest.test_warn_on_dealloc
 test.test_io.test_general.PyMiscIOTest.test_warn_on_dealloc_fd
-test.test_io.test_largefile.CLargeFileTest.test_lseek
-test.test_io.test_largefile.CLargeFileTest.test_osstat
-test.test_io.test_largefile.CLargeFileTest.test_seek_read
-test.test_io.test_largefile.CLargeFileTest.test_seekable
 test.test_io.test_largefile.CLargeFileTest.test_truncate
-test.test_io.test_largefile.PyLargeFileTest.test_lseek
-test.test_io.test_largefile.PyLargeFileTest.test_osstat
-test.test_io.test_largefile.PyLargeFileTest.test_seek_read
-test.test_io.test_largefile.PyLargeFileTest.test_seekable
 test.test_io.test_largefile.PyLargeFileTest.test_truncate
 test.test_io.test_largefile.TestCopyfile.test_it
 test.test_io.test_largefile.TestSocketSendfile.test_it

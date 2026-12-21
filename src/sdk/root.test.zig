@@ -1990,6 +1990,7 @@ test "py: a descriptor reads its range and writes inside a file" {
         \\posix.close(fd)
         \\print(open('/work/f.bin', 'rb').read())
     , 0, "b'llo' b' WORLD' 11\nb'hello WORLD'\n", "");
+}
 
 test "py: a file object has a descriptor and sees writes through others" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
@@ -2260,16 +2261,10 @@ test "py: a MemoryError that cannot unwind ends the run" {
     // heap. The run ends either with the MemoryError's traceback or, when its unwind finds
     // no room, at the memory limit, but it never runs on.
     var result = view.py.exec(
-
-    // Each RecursionError keeps the one before it as its context, and a global list keeps
-    // every one, so the chain fills the heap and the MemoryError's unwind finds no room.
-    try expectError(error.Limit, view.py.exec(
-        \\kept = []
         \\def f():
         \\    try:
         \\        f()
-        \\    except RecursionError as e:
-        \\        kept.append(e)
+        \\    except RecursionError:
         \\        f()
         \\f()
     , .{}) catch |err| return expectEqual(error.Limit, err);

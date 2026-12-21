@@ -719,8 +719,13 @@ def read(fd, n):
         raise OSError(9, "Bad file descriptor")
     if f[3]:
         raise IsADirectoryError(21, "Is a directory")
-    # The host reads only the range, so many small reads of a large file stay linear.
-    out = _fs(_native.file_read(f[0], f[1], n if n >= 0 else -1), f[0])
+    if len(f) > 4:
+        # An unlinked descriptor reads the bytes its entry keeps.
+        data = f[4]
+        out = bytes(data[f[1]:f[1] + n] if n >= 0 else data[f[1]:])
+    else:
+        # The host reads only the range, so many small reads of a large file stay linear.
+        out = _fs(_native.file_read(f[0], f[1], n if n >= 0 else -1), f[0])
     f[1] += len(out)
     return out
 
@@ -774,7 +779,7 @@ def lseek(fd, pos, how):
     elif how == SEEK_CUR:
         new = f[1] + pos
     elif how == SEEK_END:
-        new = _fs(_native.file_stat(f[0]), f[0])[1] + pos
+        new = (len(f[4]) if len(f) > 4 else _fs(_native.file_stat(f[0]), f[0])[1]) + pos
     else:
         raise OSError(22, "Invalid argument")
     if new < 0:

@@ -133,7 +133,8 @@
     // `select.epoll` to 4,815,311. The record types of `_remote_debugging` took it to
     // 4,816,162. A binary `sys.stdin.buffer`, bounded non-blocking pipes and a `waitid` that
     // lets other threads write a child's stdin first took it from 4,810,095 to 4,819,633.
-    // Together they measure 4,836,363. Python's natives for links, modes and owners on the
-    // host's files and the xz, LZMA and LZMA2 decoders of `_lzma` took it to 4,861,000.
-    .core_py_wasm_bytes = 4_861_000,
+    // Together they measure 4,836,363. Natives for links, modes and owners on the host's
+    // files, the `_lzma` and `_bz2` codecs, the bytecode cache, descriptor-relative paths,
+    // `pread` and `pwrite`, and the compiler's docstring cleanup took it to 4,880,096.
+    .core_py_wasm_bytes = 4_880_500,
 }
