@@ -1185,6 +1185,8 @@ pub fn build(b: *std.Build) void {
     const sim_seed = b.option(u64, "seed", "First simulation seed (default 0)");
     const sim_seeds = b.option(u64, "seeds", "Seeds to run (default the simulation's, or 1 with -Dseed)");
     const sim_shard = parseShard(b.option([]const u8, "sim-shard", "Run only part I of N of the seeds, as I/N (default 0/1)") orelse "0/1");
+    // Nightly runs each simulation in its own jobs, so a job compiles one simulation.
+    const sim_only = b.option([]const u8, "sim-only", "Run only these comma-separated simulations: zembed, shell, inspect, store, durability, budget");
     // ReleaseSafe, as shipped, with every safety check: 400 seeds took 79 s with the build on 4
     // cores, where a Debug build took 4 minutes to run them.
     const sim_mode: std.builtin.OptimizeMode = .ReleaseSafe;
@@ -1211,9 +1213,9 @@ pub fn build(b: *std.Build) void {
         } }) });
         check.dependOn(&exe.step);
         const count = sim_seeds orelse if (sim_seed != null) 1 else if (full) sim.seeds else sim.gate_seeds;
-        if (simRuns(b, sim_step, exe, .{ .first = sim_seed orelse 0, .count = count, .shard = sim_shard, .trace = sim_seed != null and sim_seeds == null }) == 0)
+        if (selected(sim_only, "zembed") and simRuns(b, sim_step, exe, .{ .first = sim_seed orelse 0, .count = count, .shard = sim_shard, .trace = sim_seed != null and sim_seeds == null }) == 0)
             std.debug.panic("empty simulation shard", .{});
-        if (sim_seed == null and sim_shard.index == 0) for (sim.failed_seeds) |failed| {
+        if (selected(sim_only, "zembed") and sim_seed == null and sim_shard.index == 0) for (sim.failed_seeds) |failed| {
             const run = parallel(b.addRunArtifact(exe));
             run.setCwd(b.path("."));
             run.addArgs(&.{ b.fmt("{d}", .{failed}), "1" });
@@ -1263,7 +1265,7 @@ pub fn build(b: *std.Build) void {
             },
         }) });
         check.dependOn(&exe.step);
-        _ = simRuns(b, sim_step, exe, .{ .first = sim_seed orelse 0, .count = sim_seeds orelse if (sim_seed != null) 1 else if (full) shell_sim.seeds else shell_sim.gate_seeds, .shard = sim_shard, .trace = false, .cwd = false });
+        if (selected(sim_only, "shell")) _ = simRuns(b, sim_step, exe, .{ .first = sim_seed orelse 0, .count = sim_seeds orelse if (sim_seed != null) 1 else if (full) shell_sim.seeds else shell_sim.gate_seeds, .shard = sim_shard, .trace = false, .cwd = false });
         if (selected(only_packets, "sim-shell")) {
             var offset: u32 = 0;
             for (shell_sim.tables) |table| {
@@ -1296,7 +1298,7 @@ pub fn build(b: *std.Build) void {
             },
         }) });
         check.dependOn(&exe.step);
-        _ = simRuns(b, sim_step, exe, .{ .first = sim_seed orelse 0, .count = sim_seeds orelse if (sim_seed != null) 1 else if (full) inspect_sim.seeds else inspect_sim.gate_seeds, .shard = sim_shard, .trace = false, .cwd = false });
+        if (selected(sim_only, "inspect")) _ = simRuns(b, sim_step, exe, .{ .first = sim_seed orelse 0, .count = sim_seeds orelse if (sim_seed != null) 1 else if (full) inspect_sim.seeds else inspect_sim.gate_seeds, .shard = sim_shard, .trace = false, .cwd = false });
         if (selected(only_packets, "sim-inspect")) {
             var offset: u32 = 0;
             for (inspect_sim.tables) |table| {
@@ -1333,7 +1335,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "sdk", .module = store_sdk }},
         }) });
         check.dependOn(&exe.step);
-        _ = simRuns(b, sim_step, exe, .{ .first = sim_seed orelse 0, .count = sim_seeds orelse if (sim_seed != null) 1 else if (full) store_sim.seeds else store_sim.gate_seeds, .shard = sim_shard, .trace = sim_seed != null and sim_seeds == null });
+        if (selected(sim_only, "store")) _ = simRuns(b, sim_step, exe, .{ .first = sim_seed orelse 0, .count = sim_seeds orelse if (sim_seed != null) 1 else if (full) store_sim.seeds else store_sim.gate_seeds, .shard = sim_shard, .trace = sim_seed != null and sim_seeds == null });
     }
 
     // The durable handoff simulation (tests/sim/durability.zig): two Brain steps with a kill
@@ -1370,7 +1372,7 @@ pub fn build(b: *std.Build) void {
         check.dependOn(&exe.step);
         const own = b.step("sim-durability", "Kill one Brain step at each boundary across JavaScript, shell and Python");
         _ = simRuns(b, own, exe, .{ .first = sim_seed orelse 0, .count = sim_seeds orelse if (sim_seed != null) 1 else seeds, .shard = sim_shard, .trace = sim_seed != null and sim_seeds == null });
-        sim_step.dependOn(own);
+        if (selected(sim_only, "durability")) sim_step.dependOn(own);
     }
 
     // The call tree's budget simulation (tests/sim/budget.zig): fans, chains and manual shells
@@ -1401,7 +1403,7 @@ pub fn build(b: *std.Build) void {
         check.dependOn(&exe.step);
         const own = b.step("sim-budget", "Spend one budget across a tree of JavaScript, shell and Python");
         _ = simRuns(b, own, exe, .{ .first = sim_seed orelse 0, .count = sim_seeds orelse if (sim_seed != null) 1 else seeds, .shard = sim_shard, .trace = sim_seed != null and sim_seeds == null, .cwd = false });
-        sim_step.dependOn(own);
+        if (selected(sim_only, "budget")) sim_step.dependOn(own);
     }
 
     // Sizes against bench/budgets.zon: the stripped ReleaseSafe cell and the wasm module.
