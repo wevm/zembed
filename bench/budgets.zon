@@ -146,6 +146,7 @@
     // methods and the bytes search messages to 4,908,601. In-place bytearray repetition,
     // `__index__` bytes and CPython's fromhex and hex separator checks took it to 4,910,170.
     // The hashed unicodedata name index took it to 4,914,917, and XID identifiers to 4,915,950.
-    // Native unicodedata functions for both versions and a native fsum took it to 4,926,164.
-    .core_py_wasm_bytes = 4_927_000,
+    // Native unicodedata functions for both versions and a native fsum took it to 4,926,164,
+    // and the `_queue` and `_uuid` modules to 4,927,861.
+    .core_py_wasm_bytes = 4_928_000,
 }

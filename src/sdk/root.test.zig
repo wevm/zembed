@@ -5787,3 +5787,25 @@ test "py: unicodedata, fsum and bisect take their native paths with CPython's re
         "1 5\n" ++
         "0.333333333333|2.5e-07\n", "");
 }
+
+test "py: _queue offers a SimpleQueue and _uuid reports no system generator" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A get that finds nothing raises Empty at once, after its timeout, or for a bad timeout.
+    try expectPython(box.py,
+        \\import _queue, _uuid
+        \\q = _queue.SimpleQueue()
+        \\q.put(1)
+        \\q.put_nowait(2)
+        \\print(q.qsize(), q.empty(), q.get(), q.get_nowait(), q.empty())
+        \\for call in (lambda: q.get(block=False), lambda: q.get(timeout=0.01),
+        \\             lambda: q.get(timeout=-1)):
+        \\    try:
+        \\        call()
+        \\    except (_queue.Empty, ValueError) as e:
+        \\        print(type(e).__name__, e)
+        \\print(type(q).__module__, _queue.SimpleQueue[int], _uuid.has_stable_extractable_node)
+    , 0, "2 False 1 2 True\nEmpty \nEmpty \n" ++
+        "ValueError 'timeout' must be a non-negative number\n" ++
+        "_queue _queue.SimpleQueue[int] 0\n", "");
+}
