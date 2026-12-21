@@ -169,7 +169,7 @@ pub fn prepare(vm: *Vm, array: Value, key: Value, callback: Value, slot: u16, bo
     if (!method.isObject() or vm.obj(method).class != .closure) return null;
     const c = vm.heap.code(vm.obj(method).a);
     if (c.source != 0 or c.code >= vm.pinned or c.text_start != start("every(f, self = undefined) {")) return null;
-    if (vm.realm.converted != 0 or vm.in_native or vm.heap.limit - vm.heap.top < 256) return null;
+    if (vm.realm.converted != 0 or vm.in_native or vm.heap.limit -| vm.heap.top < 256) return null;
     if (vm.frame().base + vm.heap.code(vm.frame().code).nslots + 128 >= vm.stack.len) return null;
     const items = vm.elements(array);
     if (items.len == 0 or items.len > 256 or c.nslots != 8) return null;

@@ -1106,7 +1106,8 @@ pub const Cell = struct {
         heap.bytes = cell.heapMemory()[0..@min(end, heap.growth.size)];
         heap.limit = @intCast(heap.bytes.len - js.heap.reserve);
         heap.growth.ceiling = end;
-        assert(heap.top <= heap.limit);
+        // An out-of-memory error and its stack can stay live in the reserve past `limit`.
+        assert(heap.top <= heap.bytes.len);
         cell.vm.fuel = fuel;
         cell.vm.fuel_overdraft = 0;
         return fuel;

@@ -546,7 +546,7 @@ pub fn parse(vm: *Vm, s: u32) Error!Value {
         // One speculative tape per collection. A different source must repeat first.
         const record = cache.source == 0 or cache.epoch != vm.collections or same;
         cache.* = .{ .epoch = vm.collections, .source = s };
-        if (record and p.len <= (vm.heap.limit - vm.heap.top) / 16) {
+        if (record and p.len <= (vm.heap.limit -| vm.heap.top) / 16) {
             cache.cell = try vm.heap.rawCell(.bytes, p.len * 2);
             p.tape = vm.heap.rawMut(Value, cache.cell);
         }
@@ -1043,7 +1043,7 @@ const Direct = union(enum) { result: ?Value, measure };
 /// `measure` when the walk failed, and the measured path writes the value instead.
 fn direct(vm: *Vm, v: Value, options: Options, gap_str: u32, to_json: u32) Error!Direct {
     const top = vm.heap.top;
-    const room = vm.heap.limit - top;
+    const room = vm.heap.limit -| top;
     // The header and up to 15 bytes of padding follow the text, short of `limit`.
     if (room <= 32) return .measure;
     var sink: Sink = .{

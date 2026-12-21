@@ -109,7 +109,7 @@ pub noinline fn run(vm: *vm_mod.Vm, bytes: []const u8, locals: [*]Value, consts:
         if (!reserveLast(&loop, n, &regs, fuel.*)) return;
         // Never change a box that an earlier closure may still reference. Reserve the
         // replacement and the final iteration's allocations before changing any local.
-        if (vm.heap.limit - vm.heap.top < 256) return;
+        if (vm.heap.limit -| vm.heap.top < 256) return;
         if (loop.boxed) |slot| {
             locals[slot] = ops.newBox(vm, .undefined) catch return;
         }
@@ -986,7 +986,7 @@ const Decoder = struct {
             for (d.vm.elements(array), 0..) |item, i| {
                 if (!item.isString()) return null;
                 const len = d.vm.heap.strLen(item.payload());
-                if (len > (d.vm.heap.limit - d.vm.heap.top -| 32) / 4) return null;
+                if (len > (d.vm.heap.limit -| d.vm.heap.top -| 32) / 4) return null;
                 d.loop.lengths[i] = len;
             }
             d.strings = array;

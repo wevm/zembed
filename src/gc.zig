@@ -110,7 +110,8 @@ pub fn collect(vm: *Vm) void {
     // toward the next collection's budget only as the cell allocates.
     _ = vm.heap.expand(vm.heap.top +| need);
     assert(vm.heap.need == 0);
-    assert(vm.heap.top <= vm.heap.limit);
+    // An out-of-memory error and its stack can stay live in the reserve past `limit`.
+    assert(vm.heap.top <= vm.heap.bytes.len);
 }
 
 /// One retry loop after failed allocations. A retry can allocate more than once and run
