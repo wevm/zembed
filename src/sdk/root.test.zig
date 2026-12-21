@@ -5707,3 +5707,28 @@ test "py: open refuses a trailing slash on a path that names no directory" {
         \\        print(type(e).__name__, e.errno)
     , 0, "IsADirectoryError 21\nFileNotFoundError 2\nIsADirectoryError 21\nNotADirectoryError 20\n", "");
 }
+
+test "py: unicodedata finds a name by its hash and raises CPython's errors for other arguments" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Lookups ignore case, and aliases and computed names bypass the index.
+    try expectPython(box.py,
+        \\import unicodedata as u
+        \\print(u.lookup('latin small letter sharp s'), u.lookup('BYTE ORDER MARK') == '\ufeff')
+        \\print(u.lookup('CJK UNIFIED IDEOGRAPH-4E00'), u.name(u.lookup('Snowman')), u.category('\u2603'))
+        \\try:
+        \\    u.lookup('NO SUCH CHARACTER NAME')
+        \\except KeyError as e:
+        \\    print(e)
+        \\for call in (lambda: u.category(65), lambda: u.numeric('ab')):
+        \\    try:
+        \\        call()
+        \\    except TypeError as e:
+        \\        print(e)
+        \\print(u.numeric('\u00bd'), u.decimal('7'), u.digit('x', None), u.mirrored('('))
+    , 0, "\xc3\x9f True\n\xe4\xb8\x80 SNOWMAN So\n" ++
+        "\"undefined character name 'NO SUCH CHARACTER NAME'\"\n" ++
+        "category() argument must be a unicode character, not int\n" ++
+        "numeric(): argument 1 must be a unicode character, not a string of length 2\n" ++
+        "0.5 7 None 1\n", "");
+}

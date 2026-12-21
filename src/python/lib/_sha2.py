@@ -73,7 +73,9 @@ class _Hash:
         if len(args) != 1:
             raise TypeError("%s.update() takes exactly one argument (%d given)"
                             % (type(self).__name__, len(args)))
-        _native.hash_update(self._state, _buffer(args[0]))
+        data = args[0]
+        # Exact bytes skip the conversion, since a caller may feed many small pieces.
+        _native.hash_update(self._state, data if type(data) is bytes else _buffer(data))
 
     def digest(self, *args):
         if args:

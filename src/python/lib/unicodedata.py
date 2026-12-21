@@ -34,48 +34,103 @@ class UCD:
             raise KeyError("undefined character name '%s'" % shown)
         return r
 
+    # Each method passes the character to its native, which takes a str of one character.
+    # Only for another argument does `_cp` run, to raise CPython's TypeError.
     def name(self, chr, default=_MISSING, /):
-        r = _native.ucd_name(_cp("name", chr, "argument 1"), self._old)
+        try:
+            r = _native.ucd_name(chr, self._old)
+        except TypeError:
+            _cp("name", chr, "argument 1")
+            raise
         if r is None:
             if default is _MISSING:
                 raise ValueError("no such name")
             return default
         return r
 
+    def _record(self, fname, chr):
+        try:
+            return _native.ucd_record(chr, self._old)
+        except TypeError:
+            _cp(fname, chr)
+            raise
+
     def category(self, chr, /):
-        return _native.ucd_record(_cp("category", chr), self._old)[0]
+        try:
+            return _native.ucd_record(chr, self._old)[0]
+        except TypeError:
+            return self._record("category", chr)[0]
 
     def bidirectional(self, chr, /):
-        return _native.ucd_record(_cp("bidirectional", chr), self._old)[1]
+        try:
+            return _native.ucd_record(chr, self._old)[1]
+        except TypeError:
+            return self._record("bidirectional", chr)[1]
 
     def combining(self, chr, /):
-        return _native.ucd_record(_cp("combining", chr), self._old)[2]
+        try:
+            return _native.ucd_record(chr, self._old)[2]
+        except TypeError:
+            return self._record("combining", chr)[2]
 
     def east_asian_width(self, chr, /):
-        return _native.ucd_record(_cp("east_asian_width", chr), self._old)[3]
+        try:
+            return _native.ucd_record(chr, self._old)[3]
+        except TypeError:
+            return self._record("east_asian_width", chr)[3]
 
     def mirrored(self, chr, /):
-        return _native.ucd_record(_cp("mirrored", chr), self._old)[4]
+        try:
+            return _native.ucd_record(chr, self._old)[4]
+        except TypeError:
+            return self._record("mirrored", chr)[4]
 
     def decomposition(self, chr, /):
-        return _native.ucd_decomposition(_cp("decomposition", chr), self._old)
+        try:
+            return _native.ucd_decomposition(chr, self._old)
+        except TypeError:
+            _cp("decomposition", chr)
+            raise
 
-    def _number(self, fname, index, chr, default, message):
-        r = _native.ucd_numeric(_cp(fname, chr, "argument 1"), self._old)[index]
+    def _numbers(self, fname, chr):
+        try:
+            return _native.ucd_numeric(chr, self._old)
+        except TypeError:
+            _cp(fname, chr, "argument 1")
+            raise
+
+    def decimal(self, chr, default=_MISSING, /):
+        try:
+            r = _native.ucd_numeric(chr, self._old)[1]
+        except TypeError:
+            r = self._numbers("decimal", chr)[1]
         if r is None:
             if default is _MISSING:
-                raise ValueError(message)
+                raise ValueError("not a decimal")
             return default
         return r
 
-    def decimal(self, chr, default=_MISSING, /):
-        return self._number("decimal", 1, chr, default, "not a decimal")
-
     def digit(self, chr, default=_MISSING, /):
-        return self._number("digit", 2, chr, default, "not a digit")
+        try:
+            r = _native.ucd_numeric(chr, self._old)[2]
+        except TypeError:
+            r = self._numbers("digit", chr)[2]
+        if r is None:
+            if default is _MISSING:
+                raise ValueError("not a digit")
+            return default
+        return r
 
     def numeric(self, chr, default=_MISSING, /):
-        return self._number("numeric", 0, chr, default, "not a numeric character")
+        try:
+            r = _native.ucd_numeric(chr, self._old)[0]
+        except TypeError:
+            r = self._numbers("numeric", chr)[0]
+        if r is None:
+            if default is _MISSING:
+                raise ValueError("not a numeric character")
+            return default
+        return r
 
     def _form(self, fname, form, unistr):
         if not isinstance(form, str):

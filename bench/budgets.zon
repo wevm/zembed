@@ -145,5 +145,6 @@
     // took it to 4,901,199, the `mmap` module to 4,907,164, and the arity checks of str's
     // methods and the bytes search messages to 4,908,601. In-place bytearray repetition,
     // `__index__` bytes and CPython's fromhex and hex separator checks took it to 4,910,170.
-    .core_py_wasm_bytes = 4_911_000,
+    // The hashed unicodedata name index took it to 4,914,917.
+    .core_py_wasm_bytes = 4_915_000,
 }

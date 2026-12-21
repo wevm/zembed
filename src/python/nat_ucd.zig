@@ -2,9 +2,10 @@
 //! codecs: properties, names, decompositions, numeric values and normalization, read from
 //! `ucd.bin`, which `tools/unicode_python.zig` writes from Unicode 17.0.0 and documents.
 //! Names, decompositions and aliases are DEFLATE streams that a call inflates into a buffer
-//! from the machine's allocator and frees before it returns. The `old` argument selects
-//! `ucd_3_2_0`, which treats the code points unassigned in Unicode 3.2.0 as unassigned and
-//! otherwise reads the current data.
+//! from the machine's allocator and frees before it returns. The parsed decompositions and
+//! a hash index of the names stay with the machine after their first use. The `old`
+//! argument selects `ucd_3_2_0`, which treats the code points unassigned in Unicode 3.2.0
+//! as unassigned and otherwise reads the current data.
 const std = @import("std");
 const assert = std.debug.assert;
 const vm_mod = @import("vm.zig");
@@ -284,10 +285,83 @@ fn one(cp: u21) Found {
     return f;
 }
 
-/// Looks up a character name for the machine, charging for a search of every name.
+/// Looks up a character name for the machine. The first lookup builds the index of every
+/// name and charges for a search of them all. Later ones charge for one chunk's names.
 pub fn lookupName(vm: *Vm, raw: []const u8, sequences: bool) Err!?Found {
+    var buf: [256]u8 = undefined;
+    if (raw.len > buf.len) return null;
+    const key = std.ascii.upperString(&buf, raw);
+    try vm.charge(section(.aliases).len / 16 + 1);
+    if (lookupComputed(vm.gpa, key, sequences) catch |err| return raiseDb(vm, err)) |f| return f;
+    const names = try nameIndex(vm);
+    const h = nameHash(key);
+    var lo: usize = 0;
+    var hi: usize = names.len;
+    while (lo < hi) {
+        const mid = (lo + hi) / 2;
+        if (names[mid].hash < h) lo = mid + 1 else hi = mid;
+    }
+    // Names that share a hash each inflate their chunk to compare the whole name.
+    while (lo < names.len and names[lo].hash == h) : (lo += 1) {
+        const cp: u21 = @intCast(names[lo].cp);
+        var out = Buf.init(vm);
+        defer out.deinit();
+        if (try name(vm, cp, &out) and std.mem.eql(u8, out.items(), key)) return one(cp);
+    }
+    return null;
+}
+
+/// A name's hash and code point, which `lookupName` finds by binary search.
+const NameEntry = struct { hash: u32, cp: u32 };
+
+fn nameHash(key: []const u8) u32 {
+    return @truncate(std.hash.Wyhash.hash(0, key));
+}
+
+fn lessHash(_: void, a: NameEntry, b: NameEntry) bool {
+    return a.hash < b.hash;
+}
+
+/// The names the chunks hold, sorted by hash. The machine builds them on the first lookup
+/// and keeps them with the decomposition table, since a build inflates every chunk.
+fn nameIndex(vm: *Vm) Err![]const NameEntry {
+    _ = try Table.load(vm);
+    const t = &vm.ucd_table.?;
+    if (t.names.len > 0) return t.names;
     try vm.charge(section(.names).len / 16 + 1);
-    return lookupKey(vm.gpa, raw, sequences) catch |err| raiseDb(vm, err);
+    var list: std.ArrayList(NameEntry) = .empty;
+    errdefer list.deinit(vm.gpa);
+    var buf: [256]u8 = undefined;
+    const count = section(.name_index).len / 12;
+    var i: usize = 0;
+    while (i < count) : (i += 1) {
+        var chunk = Chunk.open(vm.gpa, i) catch |err| return raiseDb(vm, err);
+        defer chunk.close(vm.gpa);
+        while (chunk.next()) |n| {
+            const full = expandInto(n.bytes, &buf) orelse continue;
+            const entry: NameEntry = .{ .hash = nameHash(full), .cp = n.cp };
+            list.append(vm.gpa, entry) catch return vm.raiseMsg(.MemoryError, "");
+        }
+    }
+    const names = list.toOwnedSlice(vm.gpa) catch return vm.raiseMsg(.MemoryError, "");
+    std.sort.pdq(NameEntry, names, {}, lessHash);
+    assert(names.len > 0);
+    t.names = names;
+    return names;
+}
+
+/// Writes the name an abbreviated name stands for into `buf`, or returns null when it
+/// does not fit.
+fn expandInto(bytes: []const u8, buf: *[256]u8) ?[]const u8 {
+    var at: usize = 0;
+    for (bytes) |b| {
+        const piece: []const u8 = if (b < 0x80) &.{b} else word(b - 0x80);
+        if (at + piece.len > buf.len) return null;
+        @memcpy(buf[at..][0..piece.len], piece);
+        at += piece.len;
+    }
+    assert(at <= buf.len);
+    return buf[0..at];
 }
 
 /// Looks up a character name, ignoring ASCII case. Aliases match, and named sequences match
@@ -296,6 +370,13 @@ pub fn lookupKey(gpa: std.mem.Allocator, raw: []const u8, sequences: bool) DbErr
     var buf: [256]u8 = undefined;
     if (raw.len > buf.len) return null;
     const key = std.ascii.upperString(&buf, raw);
+    if (try lookupComputed(gpa, key, sequences)) |f| return f;
+    return lookupChunks(gpa, key);
+}
+
+/// Looks up an uppercase name that no chunk holds: a Hangul syllable, a name a rule
+/// computes from the code point, an alias or a named sequence.
+fn lookupComputed(gpa: std.mem.Allocator, key: []const u8, sequences: bool) DbError!?Found {
     if (lookupHangul(key)) |cp| return one(cp);
     var rules: RuleIter = .{};
     while (rules.next()) |r| if (std.mem.startsWith(u8, key, r.prefix)) {
@@ -306,8 +387,7 @@ pub fn lookupKey(gpa: std.mem.Allocator, raw: []const u8, sequences: bool) DbErr
         const canon = std.fmt.bufPrint(&tmp, "{X:0>4}", .{cp}) catch continue;
         if (cp >= r.start and cp <= r.end and std.mem.eql(u8, canon, hex)) return one(cp);
     };
-    if (try lookupAlias(gpa, key, sequences)) |f| return f;
-    return lookupChunks(gpa, key);
+    return lookupAlias(gpa, key, sequences);
 }
 
 fn lookupHangul(key: []const u8) ?u21 {
@@ -383,6 +463,8 @@ const Decomp = struct { cp: u21, tag: u8, composes: bool, start: u32, len: u8 };
 pub const Table = struct {
     entries: []Decomp,
     pool: []u21,
+    /// The name index `lookupName` builds on first use, or empty before it.
+    names: []NameEntry = &.{},
 
     fn load(vm: *Vm) Err!Table {
         if (vm.ucd_table) |t| return t;
@@ -422,6 +504,7 @@ pub const Table = struct {
     pub fn free(t: Table, vm: *Vm) void {
         vm.gpa.free(t.entries);
         vm.gpa.free(t.pool);
+        if (t.names.len > 0) vm.gpa.free(t.names);
     }
 
     fn find(t: Table, cp: u21) ?Decomp {
@@ -443,12 +526,18 @@ pub const Table = struct {
 
 // The natives.
 
+/// The code point of a str of one character. `unicodedata` names the function in the
+/// TypeError it raises for any other argument.
 fn cpArg(vm: *Vm, v: Value) Err!u21 {
-    if (!v.isSmall() or v.asSmall() < 0 or v.asSmall() > 0x10FFFF) return vm.raiseMsg(.ValueError, "bad code point");
-    return @intCast(v.asSmall());
+    if (!text.isStr(vm, v) or text.len(vm, v) != 1) return vm.typeError("expected a unicode character", .{});
+    const bytes = text.slice(vm, v);
+    var i: usize = 0;
+    const cp = text.nextCp(bytes, &i);
+    assert(i == bytes.len);
+    return cp;
 }
 
-/// `ucd_record(cp, old)`: `(category, bidirectional, combining, east_asian_width, mirrored)`.
+/// `ucd_record(char, old)`: `(category, bidirectional, combining, east_asian_width, mirrored)`.
 fn ucdRecord(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "ucd_record", 2, 2);
     const cp = try cpArg(vm, a.at(0));
@@ -465,7 +554,7 @@ fn ucdRecord(vm: *Vm, a: Args) Err!Value {
     });
 }
 
-/// `ucd_numeric(cp, old)`: `(numeric, decimal, digit)`, each None when the character has none.
+/// `ucd_numeric(char, old)`: `(numeric, decimal, digit)`, each None when the character has none.
 fn ucdNumeric(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "ucd_numeric", 2, 2);
     const cp = try cpArg(vm, a.at(0));
@@ -494,7 +583,7 @@ fn ucdNumeric(vm: *Vm, a: Args) Err!Value {
     return none;
 }
 
-/// `ucd_decomposition(cp, old)`: the decomposition as CPython formats it, or ''.
+/// `ucd_decomposition(char, old)`: the decomposition as CPython formats it, or ''.
 fn ucdDecomposition(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "ucd_decomposition", 2, 2);
     const cp = try cpArg(vm, a.at(0));
@@ -514,7 +603,7 @@ fn ucdDecomposition(vm: *Vm, a: Args) Err!Value {
     return out.toStr();
 }
 
-/// `ucd_name(cp, old)`: the name, or None.
+/// `ucd_name(char, old)`: the name, or None.
 fn ucdName(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "ucd_name", 2, 2);
     const cp = try cpArg(vm, a.at(0));
