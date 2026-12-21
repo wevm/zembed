@@ -114,12 +114,41 @@ resumed call never reaches its Hand or backend twice. An answer to another call 
 first waits outside the heap until the blocked call returns, and a checkpoint refuses with
 `Busy` until then.
 
+### Backend changes
+
+A writable backend applies a change outside the sandbox, so a kill between its send and its
+reply leaves the Brain unsure whether it landed. A restored wait sends the change again. Each
+change therefore carries the operation ID of the guest call that makes it:
+
+| Change made by | Operation ID |
+| --- | --- |
+| A guest's `tools.fs` call, the run's second call | `turn-7/2` |
+| The third Node file change of run `turn-7` | `turn-7#3` |
+| The first Node file change of a child under call 2 | `turn-7/2#1` |
+| A host's own `sandbox.fs` call | empty |
+
+A Node file call is synchronous and takes no call number, so the guest's `fs` module counts
+the cell's changes in the heap. A checkpoint keeps the count, and a blocked call runs again
+with its saved input, so a restore and a takeover repeat each change's ID:
+
+```text
+ guest: fs.writeFileSync('/w/notes', 'a')     change turn-w#1
+   backend applies it, keeps receipt (turn-w#1, /notes)
+   [kill: after send, before reply -> cell waits on fs.load]
+ restore, fs.load settles -> the write runs again as turn-w#1
+   backend finds the receipt, applies nothing
+```
+
+One guest call changes each path at most once, as `rm -r` removes each entry once. A backend
+that keys a receipt on the ID and the path therefore applies each change once. An empty ID
+marks a change outside a journaled call, which no receipt covers.
+
 ## Laws and invariants
 
 D1 to D4 constrain one Brain step under kills at each boundary. They assume a journal and a
 Hand receipt table that survive a kill, and they make no progress guarantee.
 
-- **D1. A Hand runs each operation at most once across kills and takeovers.** Inv `Once`. Mutation `spec:rekey`, `code:fresh_run_id`, `code:raw_named`, `code:slash_run_id`, `code:answers_unnamed`, `code:script_reclaimed`, `code:resume_redispatch`. Test `sim:durability`.
+- **D1. A Hand runs each operation, and a backend applies each change, at most once across kills and takeovers.** Inv `Once`. Mutation `spec:rekey`, `code:fresh_run_id`, `code:raw_named`, `code:slash_run_id`, `code:answers_unnamed`, `code:script_reclaimed`, `code:resume_redispatch`, `code:operation_dropped`. Test `sim:durability`.
 - **D2. A reported step is durable with its files, and its checkpoint resumes over them.** Inv `Durable`. Mutation `spec:early`, `code:apply_unpublished`, `code:landed_refused`, `code:landed_any`, `code:script_unpublished`, `code:exec_unpublished`, `code:early_ack`, `code:blocked_unsaved`, `code:pending_eagain`. Test `sim:durability`.
 - **D3. A kill during an apply or a script leaves the old files or the new files.** Inv `Whole`. Mutation `spec:split`, `code:apply_per_edit`, `code:script_sliced`. Test `sim:durability`.
 - **D4. An apply keeps a Brain edit made after the Hand's base, and every Hand edit.** Inv `Kept`. Mutation `spec:blind`, `code:merge_blind`, `code:merge_opaque`. Test `sim:durability`.

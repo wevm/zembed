@@ -1373,10 +1373,11 @@ pub fn build(b: *std.Build) void {
     // The durable handoff simulation (tests/sim/durability.zig): two Brain steps with a kill
     // at each boundary, over JavaScript, shell and Python cells in memory or a store, a stored
     // apply, a raw restore, nested IDs, a replay, and stored scripts killed at their commits
-    // and between slices or fenced by a takeover. Its seeds cover every schedule,
-    // and the durability packet's planted bugs name `sim-durability`.
+    // and between slices or fenced by a takeover, blocked synchronous calls, and a backend
+    // write whose reply a kill loses. Its seeds cover every schedule, and the durability
+    // packet's planted bugs name `sim-durability`.
     {
-        const seeds: u64 = 128;
+        const seeds: u64 = 129;
         // Node's library supplies the synchronous file calls and `sync` tools a Brain blocks on.
         const node: Selection = .{ .lib = .node };
         const node_images = buildImages(b, image_tools, imageScripts(b, node, &.{}), "", node);

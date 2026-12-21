@@ -12,7 +12,8 @@
 //! Python they kill a stored script's commit at its wait, kill an `exec` between slices, and
 //! run a script on an owner a takeover fenced. Two more block a synchronous Node read on a
 //! lazy mount and kill the Brain at that wait, and hold an earlier call's answer while a
-//! synchronous call blocks.
+//! synchronous call blocks. A last one kills the Brain after a backend write's send and
+//! before its reply, then replays the journaled answers, which sends the write again.
 //!
 //! Every schedule must end as the model says:
 //! - The Hand runs each operation once. It keys receipts on the operation ID the resumed call
@@ -28,6 +29,8 @@
 //! - A blocked synchronous call resumes with the journaled answer and never reaches its Hand
 //!   or backend twice (D1). Its checkpoint resumes the call where it blocked, and a cell that
 //!   holds another call's answer refuses a checkpoint (D2).
+//! - A backend write sent again after a replay carries the operation ID it first carried, so
+//!   the backend's receipt answers it and the write applies once (D1).
 //!
 //! Usage: durability_sim <first seed> <count> [--trace]
 const std = @import("std");
@@ -78,6 +81,7 @@ const Extra = enum {
     py_stale,
     sync_load,
     sync_held,
+    lost_reply,
 };
 
 /// Each cell waits on one Hand call per step.
@@ -982,6 +986,146 @@ fn syncHeld(sim: *Sim) !void {
     sim.totals.blocked += 1;
 }
 
+/// Writable storage at `/w` that keeps a receipt per change, keyed by the change's operation ID
+/// and path, as a backend that dedupes does. A change whose key has a receipt applies nothing.
+/// While `lost` is above zero, a write applies and then answers `Pending`, as a host whose
+/// reply never reached the Brain before it died.
+const Ledger = struct {
+    const Fs = Sandbox.Filesystem;
+    gpa: Allocator,
+    notes: std.ArrayList(u8) = .empty,
+    exists: bool = false,
+    lost: u32 = 1,
+    applied: u32 = 0,
+    operation: []const u8 = "",
+    /// Each receipt as `ID path` lines.
+    receipts: std.ArrayList(u8) = .empty,
+
+    fn of(ctx: ?*anyopaque) *Ledger {
+        return @ptrCast(@alignCast(ctx.?));
+    }
+
+    fn deinit(self: *Ledger) void {
+        self.notes.deinit(self.gpa);
+        self.receipts.deinit(self.gpa);
+    }
+
+    fn read(ctx: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Fs.Failure!void {
+        const self = of(ctx);
+        if (!std.mem.eql(u8, path, "/notes") or !self.exists) return error.NotFound;
+        out.writeAll(self.notes.items) catch return error.Storage;
+    }
+
+    fn list(ctx: ?*anyopaque, path: []const u8, out: *Fs.Entries) Fs.Failure!void {
+        if (!std.mem.eql(u8, path, "/")) return error.NotFound;
+        if (of(ctx).exists) try out.add("notes", .file);
+    }
+
+    fn stat(ctx: ?*anyopaque, path: []const u8) Fs.Failure!Fs.Stat {
+        const self = of(ctx);
+        if (std.mem.eql(u8, path, "/")) return .{ .kind = .directory };
+        if (!std.mem.eql(u8, path, "/notes") or !self.exists) return error.NotFound;
+        return .{ .kind = .file, .size = self.notes.items.len };
+    }
+
+    fn write(ctx: ?*anyopaque, path: []const u8, data: []const u8) Fs.Failure!void {
+        const self = of(ctx);
+        if (!std.mem.eql(u8, path, "/notes")) return error.Denied;
+        var key: [64]u8 = undefined;
+        const line = std.fmt.bufPrint(&key, "{s} {s}\n", .{ self.operation, path }) catch return error.Storage;
+        // An empty ID marks a change outside a journaled call, which no receipt covers.
+        const seen = self.operation.len != 0 and std.mem.indexOf(u8, self.receipts.items, line) != null;
+        if (!seen) {
+            self.notes.clearRetainingCapacity();
+            self.notes.appendSlice(self.gpa, data) catch return error.Storage;
+            self.exists = true;
+            self.applied += 1;
+            self.receipts.appendSlice(self.gpa, line) catch return error.Storage;
+        }
+        if (self.lost == 0) return;
+        self.lost -= 1;
+        return error.Pending;
+    }
+
+    fn refuse(_: ?*anyopaque, _: []const u8) Fs.Failure!void {
+        return error.Denied;
+    }
+
+    fn move(_: ?*anyopaque, _: []const u8, _: []const u8) Fs.Failure!void {
+        return error.Denied;
+    }
+
+    fn operate(ctx: ?*anyopaque, id: []const u8) void {
+        of(ctx).operation = id;
+    }
+
+    fn backend(self: *Ledger) Fs.Backend {
+        return .{
+            .context = self,
+            .read = read,
+            .write = write,
+            .list = list,
+            .stat = stat,
+            .mkdir = refuse,
+            .remove = refuse,
+            .rename = move,
+            .operation = operate,
+        };
+    }
+};
+
+/// A deterministic Brain journals its answers at a wait on a call, answers it, and its next
+/// Node write reaches the backend, which applies it. The Brain dies before the reply lands,
+/// while the cell waits on `fs.load`. A checkpoint cannot bind a writable backend, so a fresh
+/// owner replays the journaled answers under the run's ID and answers the call again. The
+/// write runs again under the same operation ID, so the ledger's receipt answers it and the
+/// next write applies on top (D1).
+fn lostReply(sim: *Sim) !void {
+    var ledger: Ledger = .{ .gpa = sim.gpa };
+    defer ledger.deinit();
+    const mounts = [_]Sandbox.Filesystem.Mount{.{ .path = "/w", .backend = ledger.backend() }};
+    const tools = [_]Sandbox.Tool{ sdk.javascript(.{}), sdk.fs(.{ .mounts = &mounts }) };
+    const source =
+        \\const fs = require('node:fs')
+        \\const base = await tools.ask('base')
+        \\fs.writeFileSync('/w/notes', base)
+        \\fs.writeFileSync('/w/notes', fs.readFileSync('/w/notes', 'utf8') + 'b')
+        \\return fs.readFileSync('/w/notes', 'utf8')
+    ;
+    const seed: sdk.Deterministic = .{ .seed = 7, .started_at = 0 };
+    var answers: Cell.Answers = undefined;
+    {
+        var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = &tools });
+        defer box.deinit();
+        var cell = try box.js.spawn(source, .{ .deterministic = seed, .id = "turn-w" });
+        defer cell.deinit();
+        const wait = (try cell.next()) orelse return error.NoWait;
+        if (wait.pending.len != 1) return error.WrongWait;
+        answers = cell.takeAnswers();
+        // The journaled answer runs the first write, whose reply never lands before the kill.
+        try cell.resolve(.{ .id = wait.pending[0].id, .value = "\"a\"" });
+        const blocked = cell.state();
+        if (blocked.status != .waiting or blocked.pending.len != 1) return error.WrongWait;
+        if (!std.mem.eql(u8, blocked.pending[0].tool, "fs.load")) return error.WrongWait;
+    }
+    defer answers.deinit();
+    if (ledger.applied != 1) return error.WrongSend;
+    var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = &tools });
+    defer box.deinit();
+    var cell = try box.js.spawn(source, .{ .deterministic = seed, .answers = answers.items, .id = "turn-w" });
+    defer cell.deinit();
+    const wait = cell.state();
+    if (wait.status != .waiting or wait.pending.len != 1) return error.WrongWait;
+    try cell.resolve(.{ .id = wait.pending[0].id, .value = "\"a\"" });
+    if (try cell.next() != null) return error.ExtraWait;
+    const value = cell.state().value orelse return error.NoValue;
+    sim.note("lost reply replayed as {s}, {d} writes applied, receipts {s}", .{ value, ledger.applied, ledger.receipts.items });
+    if (!std.mem.eql(u8, value, "\"ab\"")) return error.WrongResult;
+    if (ledger.applied != 2) return error.DuplicateChange;
+    if (!std.mem.eql(u8, ledger.receipts.items, "turn-w#1 /notes\nturn-w#2 /notes\n")) return error.WrongOperation;
+    sim.totals.blocked += 1;
+}
+
 fn extra(sim: *Sim, which: Extra, key: [32]u8) !void {
     sim.note("{t}", .{which});
     sim.totals.extras += 1;
@@ -1002,6 +1146,7 @@ fn extra(sim: *Sim, which: Extra, key: [32]u8) !void {
         .py_stale => stale(sim, .py, key),
         .sync_load => syncLoad(sim, key),
         .sync_held => syncHeld(sim),
+        .lost_reply => lostReply(sim),
     };
 }
 

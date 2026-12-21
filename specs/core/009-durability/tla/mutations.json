@@ -178,6 +178,16 @@
       "check": [
         "sim-durability"
       ]
+    },
+    {
+      "id": "operation_dropped",
+      "breaks": "D1",
+      "file": "src/sdk/root.zig",
+      "find": "            cell.run_id = try gpa.dupe(u8, text);\n            cell.named();\n",
+      "replace": "            cell.run_id = try gpa.dupe(u8, text);\n",
+      "check": [
+        "sim-durability"
+      ]
     }
   ]
 }
