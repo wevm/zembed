@@ -8,7 +8,9 @@
     // to 2,387,144, and macOS from 2,416,720 to about 2,433,104.
     // The LZMA codec, heap growth and write marks took macOS from 2,433,136 to 2,482,384 bytes,
     // and Linux from 2,390,888 to 2,428,984.
-    .cell_bytes = 2_484_000,
+    // A synchronous call that blocks the cell took macOS from 2,482,384 to 2,498,800 bytes, and
+    // Linux from 2,430,056 to 2,437,992.
+    .cell_bytes = 2_500_000,
     // Both cells carry realm creation and script evaluation. Locale images remain optional.
     // Return values, console and Codex's output helpers took it from 863,759 to 866,976 bytes.
     // Thaw's checks of realm fields, saved realm records, queued jobs and natives took it from
