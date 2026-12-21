@@ -6034,6 +6034,52 @@ test "py: unicodedata, fsum and bisect take their native paths with CPython's re
         \\r = u.normalize('NFC', S('abc'))
         \\print(type(r).__name__, u.is_normalized('NFD', '\u00e9'), u.ucd_3_2_0.category('\u0221'))
         \\for call in (lambda: u.category(), lambda: u.digit('x', 1, 2), lambda: u.normalize('NFC', 5)):
+        \\    try:
+        \\        call()
+        \\    except TypeError as e:
+        \\        print(e)
+        \\print(math.fsum([1e100, 1.0, -1e100, 1e-100, 1e50, -1.0, -1e50]), math.fsum((0.1,) * 10))
+        \\for bad in ([1e308, 1e308], [math.inf, -math.inf]):
+        \\    try:
+        \\        math.fsum(bad)
+        \\    except (OverflowError, ValueError) as e:
+        \\        print(type(e).__name__, e)
+        \\print(bisect.bisect_left([1, 2, 2, 3], 2), bisect.bisect_right([1, 2, 2, 3], 2, 5))
+        \\print('%.12g|%.12g' % (1 / 3, 2.5e-7))
+    , 0, "LATIN SMALL LETTER E WITH ACUTE LATIN SMALL LETTER E WITH GRAVE " ++
+        "LATIN SMALL LETTER E WITH ACUTE True\n" ++
+        "str False Cn\n" ++
+        "unicodedata.category() takes exactly one argument (0 given)\n" ++
+        "digit expected at most 2 arguments, got 3\n" ++
+        "normalize() argument 2 must be str, not int\n" ++
+        "1e-100 1.0\n" ++
+        "OverflowError intermediate overflow in fsum\n" ++
+        "ValueError -inf + inf in fsum\n" ++
+        "1 5\n" ++
+        "0.333333333333|2.5e-07\n", "");
+}
+
+test "py: _queue offers a SimpleQueue and _uuid reports no system generator" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A get that finds nothing raises Empty at once, after its timeout, or for a bad timeout.
+    try expectPython(box.py,
+        \\import _queue, _uuid
+        \\q = _queue.SimpleQueue()
+        \\q.put(1)
+        \\q.put_nowait(2)
+        \\print(q.qsize(), q.empty(), q.get(), q.get_nowait(), q.empty())
+        \\for call in (lambda: q.get(block=False), lambda: q.get(timeout=0.01),
+        \\             lambda: q.get(timeout=-1)):
+        \\    try:
+        \\        call()
+        \\    except (_queue.Empty, ValueError) as e:
+        \\        print(type(e).__name__, e)
+        \\print(type(q).__module__, _queue.SimpleQueue[int], _uuid.has_stable_extractable_node)
+    , 0, "2 False 1 2 True\nEmpty \nEmpty \n" ++
+        "ValueError 'timeout' must be a non-negative number\n" ++
+        "_queue _queue.SimpleQueue[int] 0\n", "");
+}
 
 // Lane C: the runtime, introspection and tools.
 
@@ -6089,29 +6135,6 @@ test "py: compile and exec decode bytes by their PEP 263 declaration" {
         \\'ascii' codec can't decode byte 0xc3 in position 15: ordinal not in range(128) 0
         \\encoding problem: iso-8859-1 with BOM 1
         \\Non-UTF-8 code starting with '\xff' on line 2, but no encoding declared 2
-
-// Lane A: the compiler, code objects and tracing.
-
-test "py: class and mapping patterns bind their parts and refuse conflicting names" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
-    defer box.deinit();
-    // The checks run before any code is emitted, as CPython's compiler runs them.
-    try expectPython(box.py,
-        \\match {"a": 1, "b": 2}:
-        \\    case {"a": 1, **rest}: print(rest)
-        \\match True:
-        \\    case bool(z): print(z)
-        \\for src in ["case a | 'a': pass", "case [a, [b] | [c]]: pass", "case {0: _, False: _}: pass"]:
-        \\    try:
-        \\        compile("match x:\n    " + src + "\n", "<t>", "exec")
-        \\    except SyntaxError as e:
-        \\        print(e.msg)
-    , 0,
-        \\{'b': 2}
-        \\True
-        \\name capture 'a' makes remaining patterns unreachable
-        \\alternative patterns bind different names
-        \\mapping pattern checks duplicate key (False)
         \\
     , "");
 }
@@ -6393,48 +6416,6 @@ test "py: isinstance reads a proxy's __class__, and special methods bind through
         \\['f', 'obj']
         \\got 10
         \\4
-
-test "py: a type alias evaluates lazily and a docstring is a flagged constant" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
-    defer box.deinit();
-    // A comment ends a field's line in a single-quoted f-string, and `=` drops it.
-    try expectPython(box.py,
-        \\type Pair[T] = tuple[T, T]
-        \\print(Pair.__value__, Pair.__type_params__, Pair.__name__)
-        \\def f(a=1, b=2): pass
-        \\def g():
-        \\    "doc"
-        \\print(f.__doc__, g.__doc__, f.__code__.co_consts, (lambda: "x").__code__.co_consts)
-        \\print(f"{1+2 = # sum
-        \\}")
-    , 0, "tuple[T, T] (T,) Pair\nNone doc (None,) ('x',)\n1+2 = \n3\n", "");
-}
-
-test "py: a lazy import binds a placeholder that the first read imports" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
-    defer box.deinit();
-    // The read replaces the binding, and `lazy` is refused outside module level (PEP 810).
-    try expectPython(box.py,
-        \\import sys, types
-        \\lazy import json
-        \\lazy from json import dumps
-        \\print(type(globals()['json']) is types.LazyImportType, 'json' in sys.lazy_modules)
-        \\print(dumps([1]), type(globals()['json']).__name__, 'json' in sys.lazy_modules)
-        \\print(json.loads('2'), type(globals()['json']).__name__)
-        \\try:
-        \\    exec("lazy import os", {}, {})
-        \\except SyntaxError as e:
-        \\    print(e)
-        \\try:
-        \\    compile("def f():\n    lazy import os\n", "<t>", "exec")
-        \\except SyntaxError as e:
-        \\    print(e.msg)
-    , 0,
-        \\True True
-        \\[1] lazy_import False
-        \\2 module
-        \\'lazy import' is only allowed at module level
-        \\lazy import not allowed inside functions
         \\
     , "");
 }
@@ -6540,48 +6521,6 @@ test "py: object.__new__, slots and three-argument pow check their types as CPyt
         \\        call()
         \\    except TypeError as e:
         \\        print(e)
-        \\print(math.fsum([1e100, 1.0, -1e100, 1e-100, 1e50, -1.0, -1e50]), math.fsum((0.1,) * 10))
-        \\for bad in ([1e308, 1e308], [math.inf, -math.inf]):
-        \\    try:
-        \\        math.fsum(bad)
-        \\    except (OverflowError, ValueError) as e:
-        \\        print(type(e).__name__, e)
-        \\print(bisect.bisect_left([1, 2, 2, 3], 2), bisect.bisect_right([1, 2, 2, 3], 2, 5))
-        \\print('%.12g|%.12g' % (1 / 3, 2.5e-7))
-    , 0, "LATIN SMALL LETTER E WITH ACUTE LATIN SMALL LETTER E WITH GRAVE " ++
-        "LATIN SMALL LETTER E WITH ACUTE True\n" ++
-        "str False Cn\n" ++
-        "unicodedata.category() takes exactly one argument (0 given)\n" ++
-        "digit expected at most 2 arguments, got 3\n" ++
-        "normalize() argument 2 must be str, not int\n" ++
-        "1e-100 1.0\n" ++
-        "OverflowError intermediate overflow in fsum\n" ++
-        "ValueError -inf + inf in fsum\n" ++
-        "1 5\n" ++
-        "0.333333333333|2.5e-07\n", "");
-}
-
-test "py: _queue offers a SimpleQueue and _uuid reports no system generator" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
-    defer box.deinit();
-    // A get that finds nothing raises Empty at once, after its timeout, or for a bad timeout.
-    try expectPython(box.py,
-        \\import _queue, _uuid
-        \\q = _queue.SimpleQueue()
-        \\q.put(1)
-        \\q.put_nowait(2)
-        \\print(q.qsize(), q.empty(), q.get(), q.get_nowait(), q.empty())
-        \\for call in (lambda: q.get(block=False), lambda: q.get(timeout=0.01),
-        \\             lambda: q.get(timeout=-1)):
-        \\    try:
-        \\        call()
-        \\    except (_queue.Empty, ValueError) as e:
-        \\        print(type(e).__name__, e)
-        \\print(type(q).__module__, _queue.SimpleQueue[int], _uuid.has_stable_extractable_node)
-    , 0, "2 False 1 2 True\nEmpty \nEmpty \n" ++
-        "ValueError 'timeout' must be a non-negative number\n" ++
-        "_queue _queue.SimpleQueue[int] 0\n", "");
-
     , 0,
         \\duplicate base class Base
         \\Plain() takes no arguments
@@ -6677,6 +6616,95 @@ test "py: a method descriptor binds through __get__ and names a wrong receiver" 
         \\descriptor 'add' for 'set' objects doesn't apply to a 'int' object
         \\descriptor '__repr__' requires a 'int' object but received a 'str'
         \\__get__(None, None) is invalid
+        \\
+    , "");
+}
+
+test "py: deleting a function's defaults leaves None" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A delete stores None, as CPython's `func_set_defaults` does.
+    try expectPython(box.py,
+        \\def area(width=1, *, unit='m'):
+        \\    return width
+        \\del area.__defaults__, area.__kwdefaults__
+        \\print(area.__defaults__, area.__kwdefaults__)
+    , 0,
+        \\None None
+        \\
+    , "");
+}
+
+// Lane A: the compiler, code objects and tracing.
+
+test "py: class and mapping patterns bind their parts and refuse conflicting names" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The checks run before any code is emitted, as CPython's compiler runs them.
+    try expectPython(box.py,
+        \\match {"a": 1, "b": 2}:
+        \\    case {"a": 1, **rest}: print(rest)
+        \\match True:
+        \\    case bool(z): print(z)
+        \\for src in ["case a | 'a': pass", "case [a, [b] | [c]]: pass", "case {0: _, False: _}: pass"]:
+        \\    try:
+        \\        compile("match x:\n    " + src + "\n", "<t>", "exec")
+        \\    except SyntaxError as e:
+        \\        print(e.msg)
+    , 0,
+        \\{'b': 2}
+        \\True
+        \\name capture 'a' makes remaining patterns unreachable
+        \\alternative patterns bind different names
+        \\mapping pattern checks duplicate key (False)
+        \\
+    , "");
+}
+
+test "py: a type alias evaluates lazily and a docstring is a flagged constant" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A comment ends a field's line in a single-quoted f-string, and `=` drops it.
+    try expectPython(box.py,
+        \\type Pair[T] = tuple[T, T]
+        \\print(Pair.__value__, Pair.__type_params__, Pair.__name__)
+        \\def f(a=1, b=2): pass
+        \\def g():
+        \\    "doc"
+        \\print(f.__doc__, g.__doc__, f.__code__.co_consts, (lambda: "x").__code__.co_consts)
+        \\print(f"{1+2 = # sum
+        \\}")
+    , 0, "tuple[T, T] (T,) Pair\nNone doc (None,) ('x',)\n1+2 = \n3\n", "");
+}
+
+test "py: a lazy import binds a placeholder that the first read imports" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The read replaces the binding, and `lazy` is refused outside module level (PEP 810).
+    try expectPython(box.py,
+        \\import sys, types
+        \\lazy import json
+        \\lazy from json import dumps
+        \\print(type(globals()['json']) is types.LazyImportType, 'json' in sys.lazy_modules)
+        \\print(dumps([1]), type(globals()['json']).__name__, 'json' in sys.lazy_modules)
+        \\print(json.loads('2'), type(globals()['json']).__name__)
+        \\try:
+        \\    exec("lazy import os", {}, {})
+        \\except SyntaxError as e:
+        \\    print(e)
+        \\try:
+        \\    compile("def f():\n    lazy import os\n", "<t>", "exec")
+        \\except SyntaxError as e:
+        \\    print(e.msg)
+    , 0,
+        \\True True
+        \\[1] lazy_import False
+        \\2 module
+        \\'lazy import' is only allowed at module level
+        \\lazy import not allowed inside functions
+        \\
+    , "");
+}
 
 test "py: setrecursionlimit refuses a limit below the depth and bounds recursion" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
@@ -6709,18 +6737,6 @@ test "py: setrecursionlimit refuses a limit below the depth and bounds recursion
         \\
     , "");
 }
-
-test "py: deleting a function's defaults leaves None" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
-    defer box.deinit();
-    // A delete stores None, as CPython's `func_set_defaults` does.
-    try expectPython(box.py,
-        \\def area(width=1, *, unit='m'):
-        \\    return width
-        \\del area.__defaults__, area.__kwdefaults__
-        \\print(area.__defaults__, area.__kwdefaults__)
-    , 0,
-        \\None None
 
 test "py: an invalid target or keyword reports CPython's syntax message" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });

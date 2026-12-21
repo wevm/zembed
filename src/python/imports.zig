@@ -762,7 +762,10 @@ fn absolutePath(vm: *Vm, path: []const u8) Err![]const u8 {
 /// `import_from`: the module's own entry or the submodule `sys.modules` holds under the full
 /// name, and otherwise the prelude's lookup, which names the likely cause when it fails.
 pub fn importFrom(vm: *Vm, module: Value, name: Value) Err!Outcome {
-const library_names = [_][]const u8{ "_import_from", "_lazy_from" };
+    if (!isModule(vm, module)) {
+        if (try vm.isLazyImport(module)) return vm.preludeCall("_lazy_from", &.{ module, name });
+        return vm.preludeCall("_import_from", &.{ module, name });
+    }
     const d = object.moduleDict(vm, module.asRef());
     if (try coll.dictGet(vm, d, name)) |v| {
         if (try vm.isLazyImport(v)) return vm.preludeCall("_lazy_reify_attr", &.{ .ref(d), name, v });

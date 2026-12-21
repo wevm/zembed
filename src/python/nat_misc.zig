@@ -1371,15 +1371,6 @@ fn cellContents(vm: *Vm, a: Args) Err!Value {
 }
 
 /// `cell([contents])`: a new cell, empty without an argument.
-fn cellNew(vm: *Vm, a: Args) Err!Value {
-    assert(a.count() >= 1);
-    if (a.names.len > 0) return vm.typeError("cell() takes no keyword arguments", .{});
-    if (a.count() > 2) return vm.typeError("cell expected at most 1 argument, got {d}", .{a.count() - 1});
-    const c = try vm.heap.allocValues(.cell, vm.class(.cell), 1, .empty);
-    if (a.count() == 2) vm.heap.field(c, 0).* = a.at(1);
-    return .ref(c);
-}
-
 fn cellClear(vm: *Vm, a: Args) Err!Value {
     assert(a.count() == 1);
     // Deleting the contents of an empty cell succeeds, as in CPython 3.15.
@@ -1390,6 +1381,7 @@ fn cellClear(vm: *Vm, a: Args) Err!Value {
 /// `CellType(contents)`, a cell that holds `contents`, or an empty one.
 fn cellNew(vm: *Vm, a: Args) Err!Value {
     assert(a.count() >= 1);
+    if (a.names.len > 0) return vm.typeError("cell() takes no keyword arguments", .{});
     if (a.count() > 2) {
         return vm.typeError("cell expected at most 1 argument, got {d}", .{a.count() - 1});
     }
