@@ -14,6 +14,9 @@ _cwd = _native.cwd
 
 error = OSError
 environ = _native.spawn_env()
+# The process's environment, as C's `environ`. `putenv` and `unsetenv` change it and leave
+# `environ`, the snapshot taken at startup, to `os.environ`, which updates both.
+_process_env = dict(environ)
 F_OK = 0
 R_OK = 4
 W_OK = 2
@@ -118,7 +121,8 @@ def _ino(full):
 
 
 def _stat(t, full):
-    mode = (0o040755 if t[0] else 0o100644) | (t[3] & 0o7777 if len(t) > 3 else 0)
+    perm = t[3] & 0o7777 if len(t) > 3 else (0o755 if t[0] else 0o644)
+    mode = (0o040000 if t[0] else 0o100000) | perm
     size = t[1] if not t[0] else 0
     ns = t[2] if len(t) > 2 else 0
     s = ns // 1_000_000_000
@@ -309,7 +313,11 @@ def replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
 
 
 def chmod(p, mode, *, dir_fd=None, follow_symlinks=True):
+    if not isinstance(mode, int):
+        raise TypeError("'%s' object cannot be interpreted as an integer" % type(mode).__name__)
     stat(p)
+    if not isinstance(p, int):
+        _fs(_native.file_chmod(_full(p), mode & 0o7777), p)
 
 
 def utime(p, times=None, *, ns=None, dir_fd=None, follow_symlinks=True):
@@ -424,6 +432,9 @@ def open(p, flags, mode=0o777, *, dir_fd=None):
     full = _full(p)
     if full == "/dev/null":
         return _new_fd(["<null>", 0, flags, False])
+    if full == "/dev/tty":
+        # A run has no controlling terminal, as a process that a daemon starts.
+        raise OSError(6, "No such device or address", p)
     if full == _EXECUTABLE:
         if flags & O_ACCMODE != O_RDONLY:
             raise PermissionError(13, "Permission denied", p)
@@ -485,8 +496,10 @@ def read(fd, n):
         return _pipe_read(_pipes[fd], n)
     if f[2] & O_ACCMODE == O_WRONLY:
         raise OSError(9, "Bad file descriptor")
-    data = _data(f)
-    out = data[f[1]:f[1] + n] if n >= 0 else data[f[1]:]
+    if f[3]:
+        raise IsADirectoryError(21, "Is a directory")
+    # The host reads only the range, so many small reads of a large file stay linear.
+    out = _fs(_native.file_read(f[0], f[1], n if n >= 0 else -1), f[0])
     f[1] += len(out)
     return out
 
@@ -511,11 +524,15 @@ def write(fd, b):
         return _pipe_write(_pipes[fd], b)
     if f[2] & O_ACCMODE == O_RDONLY:
         raise OSError(9, "Bad file descriptor")
-    data = _data(f)
-    if f[2] & O_APPEND or f[1] == len(data):
+    # A write at the end appends after a stat, without reading the file.
+    size = _fs(_native.file_stat(f[0]), f[0])[1]
+    if f[2] & O_APPEND or f[1] == size:
         _fs(_native.file_write(f[0], b, True), f[0])
-        f[1] = len(data) + len(b)
+        f[1] = size + len(b)
+    elif _fs(_native.file_write_at(f[0], f[1], b), f[0]) is None:
+        f[1] += len(b)
     else:
+        data = _data(f)
         if f[1] > len(data):
             data = data + b"\0" * (f[1] - len(data))
         new = data[:f[1]] + b + data[f[1] + len(b):]
@@ -535,7 +552,7 @@ def lseek(fd, pos, how):
     elif how == SEEK_CUR:
         new = f[1] + pos
     elif how == SEEK_END:
-        new = len(_data(f)) + pos
+        new = _fs(_native.file_stat(f[0]), f[0])[1] + pos
     else:
         raise OSError(22, "Invalid argument")
     if new < 0:
@@ -757,11 +774,11 @@ def system(command):
 
 
 def putenv(key, value):
-    environ[fsencode(key)] = fsencode(value)
+    _process_env[fsencode(key)] = fsencode(value)
 
 
 def unsetenv(key):
-    environ.pop(fsencode(key), None)
+    _process_env.pop(fsencode(key), None)
 
 # Constants generated from CPython 3.15's `posix` on x86_64 Linux.
 AT_NO_AUTOMOUNT = 2048

@@ -1565,6 +1565,8 @@ const Compiler = struct {
 
     fn qualify(c: *Compiler, name: []const u8) Error![]const u8 {
         if (c.scope.kind == .module) return name;
+        // A name the enclosing scope declares `global` qualifies as a module-level name.
+        if (c.scope.binding(try c.mangle(name)) == .global_explicit) return name;
         // An annotation scope adds nothing to the qualified names inside it (PEP 695).
         if (std.mem.lastIndexOf(u8, c.qualname, typeparams.scope_prefix)) |at| {
             const last = std.mem.indexOfScalar(u8, c.qualname[at..], '.') == null;

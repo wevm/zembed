@@ -479,6 +479,14 @@ pub const Files = struct {
     /// Set a path's access and modification times in nanoseconds. A host without it keeps
     /// the times its writes set.
     utime: ?*const fn (context: *anyopaque, path: []const u8, atime_ns: i64, mtime_ns: i64) FileError!void = null,
+    /// Append at most `len` bytes of a file from byte `start` to `out`. A host without it
+    /// serves a descriptor's reads from whole-file reads.
+    read_range: ?*const fn (context: *anyopaque, path: []const u8, start: u64, len: u64, out: *std.ArrayList(u8), gpa: std.mem.Allocator) FileError!void = null,
+    /// Write `data` over a file from byte `start`, past its end too. A host without it
+    /// serves such a descriptor write by rewriting the whole file.
+    write_at: ?*const fn (context: *anyopaque, path: []const u8, start: u64, data: []const u8) FileError!void = null,
+    /// Set a path's permission bits. A host without it keeps the mode its writes set.
+    chmod: ?*const fn (context: *anyopaque, path: []const u8, mode: u32) FileError!void = null,
 };
 
 pub const Stat = struct { directory: bool, size: u64, mtime_ns: i64 = 0, mode: u32 = 0o644 };
@@ -2539,7 +2547,7 @@ pub const Vm = struct {
             },
             .set_add => try vm.dispatchVoid(1, coll.setAddValue(vm, vm.peek(arg + 1), vm.peek(1)), next),
             .map_add => try vm.dispatchVoid(2, coll.dictSetValue(vm, vm.peek(arg + 2), vm.peek(2), vm.peek(1)), next),
-            .list_extend => try vm.dispatchVoid(1, coll.listExtendValue(vm, vm.peek(arg + 1), vm.peek(1)), next),
+            .list_extend => try vm.dispatchVoid(1, coll.starExtendValue(vm, vm.peek(arg + 1), vm.peek(1)), next),
             .set_update => try vm.dispatchVoid(1, coll.setUpdateValue(vm, vm.peek(arg + 1), vm.peek(1)), next),
             .dict_update => try vm.dispatchVoid(1, coll.dictUpdateValue(vm, vm.peek(arg + 1), vm.peek(1)), next),
             .dict_merge => try vm.dispatchVoid(1, coll.dictMergeValue(vm, vm.peek(2), vm.peek(1)), next),

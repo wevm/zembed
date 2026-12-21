@@ -121,6 +121,11 @@
     // a full pipe took it from 4,768,875 to 4,803,647 bytes, with the same inlining of
     // `Writer.Allocating.initCapacity` as in the shell module above. `seq`, `yes` and `cat`
     // that park mid-stream took it to 4,805,832 bytes, and `wc`, `head` and `grep` that
-    // stream a pipe to 4,810,095.
-    .core_py_wasm_bytes = 4_811_000,
+    // stream a pipe to 4,810,095. CPython 3.15's base32, base85 and Ascii85 codecs in
+    // `binascii.py` took it from 4,809,365 to 4,812,563. Ranged descriptor reads, positional
+    // writes, `zipimport` on `sys.path_hooks` and a directory or zip file as the script took
+    // it to 4,815,360. BytesIO's read and write natives, sequence iterator pickling, private
+    // method reduce and frozendict pickling took it to 4,819,979. Bytearray subclass dicts,
+    // `sys.intern`, `del f.__module__` and the unpacking messages took it to 4,822,558.
+    .core_py_wasm_bytes = 4_824_000,
 }

@@ -118,7 +118,7 @@ const Disk = struct {
     rng: std.Random.DefaultPrng,
 
     fn files(d: *Disk) python.Files {
-        return .{ .context = d, .read = read, .write = write, .stat = stat, .list = list, .remove = remove, .mkdir = mkdir, .rename = rename, .utime = utime };
+        return .{ .context = d, .read = read, .write = write, .stat = stat, .list = list, .remove = remove, .mkdir = mkdir, .rename = rename, .utime = utime, .chmod = chmod, .read_range = readRange, .write_at = writeAt };
     }
 
     fn self(context: *anyopaque) *Disk {
@@ -149,6 +149,32 @@ const Disk = struct {
         const data = std.Io.Dir.cwd().readFileAlloc(d.io, path, gpa, .limited(1 << 28)) catch |e| return mapErr(e);
         defer gpa.free(data);
         out.appendSlice(gpa, data) catch return error.OutOfMemory;
+    }
+
+    fn readRange(context: *anyopaque, path: Bytes, start: u64, len: u64, out: *std.ArrayList(u8), gpa: Allocator) python.FileError!void {
+        const d = self(context);
+        const file = std.Io.Dir.cwd().openFile(d.io, path, .{}) catch |e| return mapErr(e);
+        defer file.close(d.io);
+        const size = file.length(d.io) catch |e| return mapErr(e);
+        const count: usize = @intCast(@min(len, size -| start));
+        const at = out.items.len;
+        out.resize(gpa, at + count) catch return error.OutOfMemory;
+        const got = file.readPositionalAll(d.io, out.items[at..], start) catch |e| return mapErr(e);
+        assert(got <= count);
+        out.items.len = at + got;
+    }
+
+    fn writeAt(context: *anyopaque, path: Bytes, start: u64, data: Bytes) python.FileError!void {
+        const d = self(context);
+        try d.writable(path);
+        const file = std.Io.Dir.cwd().openFile(d.io, path, .{ .mode = .read_write }) catch |e| return mapErr(e);
+        defer file.close(d.io);
+        file.writePositionalAll(d.io, data, start) catch |e| return mapErr(e);
+        const now = clock(context, .realtime);
+        file.setTimestamps(d.io, .{
+            .access_timestamp = .{ .new = .{ .nanoseconds = now } },
+            .modify_timestamp = .{ .new = .{ .nanoseconds = now } },
+        }) catch |e| return mapErr(e);
     }
 
     fn write(context: *anyopaque, path: Bytes, data: Bytes, append: bool) python.FileError!void {
@@ -222,6 +248,14 @@ const Disk = struct {
             .access_timestamp = .{ .new = .{ .nanoseconds = atime_ns } },
             .modify_timestamp = .{ .new = .{ .nanoseconds = mtime_ns } },
         }) catch |e| return mapErr(e);
+    }
+
+    fn chmod(context: *anyopaque, path: Bytes, mode: u32) python.FileError!void {
+        const d = self(context);
+        try d.writable(path);
+        assert(mode <= 0o7777);
+        std.Io.Dir.cwd().setFilePermissions(d.io, path, .fromMode(@intCast(mode)), .{}) catch |e|
+            return mapErr(e);
     }
 };
 
@@ -331,9 +365,11 @@ const Running = struct { pid: std.posix.pid_t, name: Bytes, out: Bytes, ticks: u
 /// parent polls every child, so a slow module holds only its own slot, and a module still
 /// running after `module_timeout_ms` is killed.
 fn runAll(io: std.Io, arena: Allocator, self_path: Bytes, root: Bytes, lib: Bytes, names: []const Bytes, jobs: u32, out: *Outcome) !void {
-    const work = "/tmp/zembed-pyregr-out";
+    // Each run owns its output directory, so two runs on one machine keep their results.
+    const work = try arena.print("/tmp/zembed-pyregr-out-{d}", .{std.c.getpid()});
     std.Io.Dir.cwd().deleteTree(io, work) catch {};
     try std.Io.Dir.cwd().createDirPath(io, work);
+    defer std.Io.Dir.cwd().deleteTree(io, work) catch {};
     var next: usize = 0;
     var running: std.ArrayList(Running) = .empty;
     while (next < names.len or running.items.len > 0) {

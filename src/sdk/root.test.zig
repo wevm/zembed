@@ -1959,6 +1959,39 @@ test "py: print follows a replaced sys.stdout and stat tells files apart" {
     , 0, "'total 42\\n'\nTrue True 7000000000\n", "");
 }
 
+test "py: putenv leaves the startup environ, chmod sets the mode and stdout keeps one buffer" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // `posix.environ` is the snapshot that `os.environ` wraps and deletes from, so `putenv`
+    // leaves it alone. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\import posix, sys
+        \\posix.putenv('ZEMBED_B', '2')
+        \\print(b'ZEMBED_B' in posix.environ)
+        \\open('/work/mode.txt', 'w').write('1')
+        \\posix.chmod('/work/mode.txt', 0o555)
+        \\print(oct(posix.stat('/work/mode.txt').st_mode), sys.stdout.buffer is sys.stdout.buffer)
+    , 0, "False\n0o100555 True\n", "");
+}
+
+test "py: a descriptor reads its range and writes inside a file" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // A read takes only the bytes from the descriptor's position, and a write before the end
+    // replaces bytes in place. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\import posix
+        \\fd = posix.open('/work/f.bin', posix.O_RDWR | posix.O_CREAT | posix.O_TRUNC)
+        \\posix.write(fd, b'hello world')
+        \\posix.lseek(fd, 6, 0)
+        \\posix.write(fd, b'WORLD')
+        \\posix.lseek(fd, 2, 0)
+        \\print(posix.read(fd, 3), posix.read(fd, 100), posix.lseek(fd, 0, 2))
+        \\posix.close(fd)
+        \\print(open('/work/f.bin', 'rb').read())
+    , 0, "b'llo' b' WORLD' 11\nb'hello WORLD'\n", "");
+}
+
 test "py: a read of stdin that collects keeps its input" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
@@ -2011,6 +2044,59 @@ test "py: a comparison of a float and a big int that collects keeps its order" {
         \\    n += (2.0 ** 70 < big) + (-big < -1e300)
         \\print(n)
     , 0, "6000\n", "");
+}
+
+test "py: a sequence iterator and a private method pickle by their state" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A str iterator reports its index in characters, and a list iterator ends below 0.
+    try expectPython(box.py,
+        \\it = iter([1, 2, 3])
+        \\it.__setstate__(-1)
+        \\s = iter("a\u00e9\u20acx")
+        \\next(s)
+        \\next(s)
+        \\r = s.__reduce__()
+        \\t = iter("a\u00e9\u20acx")
+        \\t.__setstate__(r[2])
+        \\print(list(it), r[2], ascii(list(t)), iter(b"ab").__reduce__()[1])
+        \\class Account:
+        \\    def __init__(self):
+        \\        self.n = 7
+        \\    def __balance(self):
+        \\        return self.n
+        \\    def method(self):
+        \\        return self.__balance
+        \\print(Account().method().__reduce__()[1][1])
+    , 0, "[] 2 ['\\u20ac', 'x'] (b'ab',)\n_Account__balance\n", "");
+}
+
+test "py: an unpacking names its value and a global class qualifies at module level" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.15 words both unpacking errors as "Value after", and interns equal names.
+    try expectPython(box.py,
+        \\def outer():
+        \\    global Ledger
+        \\    class Ledger:
+        \\        pass
+        \\    return Ledger
+        \\def post(*entries, **fields):
+        \\    pass
+        \\for bad in ("post(*7)", "post(**7)", "[*7]"):
+        \\    try:
+        \\        eval(bad)
+        \\    except TypeError as e:
+        \\        print(e)
+        \\import sys
+        \\print(outer().__qualname__, sys.intern("led" + "ger".lower()) is sys.intern("ledger"))
+    , 0,
+        \\Value after * must be an iterable, not int
+        \\Value after ** must be a mapping, not int
+        \\Value after * must be an iterable, not int
+        \\Ledger True
+        \\
+    , "");
 }
 
 test "py: close ends a run between slices" {

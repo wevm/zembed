@@ -236,12 +236,52 @@ fn sourceOf(child: *Vm, gpa: std.mem.Allocator, cmd: Command) error{OutOfMemory}
             const files = child.files orelse break :blk "";
             var out: std.ArrayList(u8) = .empty;
             const full = if (cmd.target.len > 0 and cmd.target[0] == '/') cmd.target else try std.fs.path.join(gpa, &.{ child.cwd, cmd.target });
-            files.read(files.context, full, &out, gpa) catch {
+            files.read(files.context, full, &out, gpa) catch |err| {
+                if (err == error.IsDirectory) break :blk try mainOf(gpa, cmd, full);
+                if (err == error.NotDirectory and inZip(child, gpa, full))
+                    break :blk try mainOf(gpa, cmd, full);
                 break :blk try gpa.print("import sys\nsys.stderr.write({f})\nsys.exit(2)\n", .{std.json.fmt(try gpa.print("python: can't open file {s}: [Errno 2] No such file or directory\n", .{full}), .{})});
             };
+            if (std.mem.startsWith(u8, out.items, "PK\x03\x04")) break :blk try mainOf(gpa, cmd, full);
             break :blk out.items;
         },
     };
+}
+
+/// Whether `full` names a directory inside a zip file, as `archive.zip/package` does, which
+/// `zipimport` reads. Checks at most 16 parent paths.
+fn inZip(child: *Vm, gpa: std.mem.Allocator, full: []const u8) bool {
+    const files = child.files orelse return false;
+    assert(full.len > 0);
+    var p = full;
+    var depth: u32 = 0;
+    while (depth < 16) : (depth += 1) {
+        p = std.fs.path.dirnamePosix(p) orelse return false;
+        const st = files.stat(files.context, p) catch |err| {
+            if (err == error.NotDirectory) continue;
+            return false;
+        };
+        if (st.directory) return false;
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(gpa);
+        files.read(files.context, p, &out, gpa) catch return false;
+        return std.mem.startsWith(u8, out.items, "PK\x03\x04");
+    }
+    return false;
+}
+
+/// The source that runs a directory's or a zip file's `__main__` module, as CPython does when
+/// its script argument names one. The path itself becomes `sys.path[0]`, in place of the
+/// script's directory, so the import system finds `__main__` there.
+fn mainOf(gpa: std.mem.Allocator, cmd: Command, full: []const u8) error{OutOfMemory}![]const u8 {
+    assert(cmd.kind == .script);
+    assert(full.len > 0);
+    const replace = !cmd.isolated and !cmd.safe_path;
+    const place = if (replace) "sys.path[0] = " else "sys.path.insert(0, ";
+    const close = if (replace) "" else ")";
+    const call = "runpy._run_module_as_main('__main__', False)";
+    const shown = std.json.fmt(full, .{});
+    return gpa.print("import sys, runpy\n{s}{f}{s}\n{s}\n", .{ place, shown, close, call });
 }
 
 /// Sets the child's `sys.argv`, `sys.path`, `sys.warnoptions` and `sys._xoptions`.

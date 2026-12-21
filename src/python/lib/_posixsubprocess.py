@@ -31,7 +31,8 @@ def fork_exec(args, executable_list, close_fds, pass_fds, cwd, env, p2cread, p2c
         shown = argv[0] if argv else (paths[0] if paths else "")
         raise FileNotFoundError(_errno.ENOENT, "No such file or directory", shown)
     if env is None:
-        env = [(k + b"=" + v).decode("utf-8", "surrogateescape") for k, v in _posix.environ.items()]
+        env = [(k + b"=" + v).decode("utf-8", "surrogateescape")
+               for k, v in _posix._process_env.items()]
     else:
         env = [e.decode("utf-8", "surrogateescape") if isinstance(e, bytes) else e for e in env]
     if isinstance(cwd, bytes):

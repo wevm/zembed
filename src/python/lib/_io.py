@@ -876,7 +876,16 @@ class BytesIO(BufferedIOBase):
 
         with self._lock:
             self._buffer = buf
-            self._pos = 0
+            # The natives read and write the buffer and position through this one list.
+            self._st = [buf, 0]
+
+    @property
+    def _pos(self):
+        return self._st[1]
+
+    @_pos.setter
+    def _pos(self, pos):
+        self._st[1] = pos
 
     def __getstate__(self):
         if self.closed:
@@ -884,10 +893,14 @@ class BytesIO(BufferedIOBase):
         with self._lock:
             state = self.__dict__.copy()
         del state['_lock']
+        state['_pos'] = state.pop('_st')[1]
         return state
 
     def __setstate__(self, state):
+        state = dict(state)
+        pos = state.pop('_pos', 0)
         self.__dict__.update(state)
+        self._st = [self._buffer, pos]
         self._lock = Lock()
 
     def getvalue(self):
@@ -905,15 +918,20 @@ class BytesIO(BufferedIOBase):
         return memoryview(self._buffer)
 
     def close(self):
+        # Dropping the buffer keeps it intact for a view that `getbuffer` returned.
         if self._buffer is not None:
-            self._buffer.clear()
+            self._buffer = None
+            self._st = None
         super().close()
 
     def read(self, size=-1):
-        if self.closed:
+        # As C's BytesIO, the hot methods read the flag `close` sets, not a `closed` property.
+        if self._IOBase__closed:
             raise ValueError("read from closed file")
         if size is None:
             size = -1
+        elif type(size) is int:
+            pass
         else:
             try:
                 size_index = size.__index__
@@ -921,16 +939,21 @@ class BytesIO(BufferedIOBase):
                 raise TypeError(f"{size!r} is not an integer")
             else:
                 size = size_index()
+        got = _native.io_bytes_read(self._st, size)
+        if got is not None:
+            return got
 
         with self._lock:
-            if size < 0:
-                size = len(self._buffer)
-            if len(self._buffer) <= self._pos:
+            buf = self._buffer
+            pos = self._pos
+            n = len(buf)
+            if n <= pos:
                 return b""
-            newpos = min(len(self._buffer), self._pos + size)
-            b = self._buffer[self._pos : newpos]
+            newpos = pos + size
+            if size < 0 or newpos > n:
+                newpos = n
             self._pos = newpos
-            return bytes(b)
+            return bytes(buf[pos:newpos])
 
     def read1(self, size=-1):
         """This is the same as read.
@@ -938,6 +961,29 @@ class BytesIO(BufferedIOBase):
         return self.read(size)
 
     def write(self, b):
+        t = type(b)
+        if t is not bytes and t is not bytearray:
+            return self._write_view(b)
+        # Bytes need no view, which a pickle's many small writes would build each time.
+        if self._IOBase__closed:
+            raise ValueError("write to closed file")
+        n = _native.io_bytes_write(self._st, b)
+        if n is not None:
+            return n
+        n = len(b)
+        if n == 0:
+            return 0
+        with self._lock:
+            pos = self._pos
+            buf = self._buffer
+            if pos > len(buf):
+                # Pad buffer to pos with null bytes.
+                buf.resize(pos)
+            buf[pos:pos + n] = b
+            self._pos = pos + n
+        return n
+
+    def _write_view(self, b):
         if isinstance(b, str):
             raise TypeError("can't write str to binary stream")
         with memoryview(b) as view:
@@ -981,9 +1027,9 @@ class BytesIO(BufferedIOBase):
         return self._pos
 
     def tell(self):
-        if self.closed:
+        if self._IOBase__closed:
             raise ValueError("tell on closed file")
-        return self._pos
+        return self._st[1]
 
     def truncate(self, pos=None):
         if self.closed:

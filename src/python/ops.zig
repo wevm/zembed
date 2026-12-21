@@ -347,7 +347,7 @@ fn complexPartsNoRaise(vm: *Vm, v: Value) ?struct { f64, f64 } {
     return complexParts(vm, v) catch null;
 }
 
-fn fromOrder(o: std.math.Order) NumOrder {
+pub fn fromOrder(o: std.math.Order) NumOrder {
     return switch (o) {
         .lt => .lt,
         .eq => .eq,
@@ -1140,7 +1140,7 @@ pub fn compareTypeError(vm: *Vm, op: CmpOp, a: Value, b: Value) Err {
     return vm.typeError("'{s}' not supported between instances of '{s}' and '{s}'", .{ sym, object.typeName(vm, a), object.typeName(vm, b) });
 }
 
-fn cmpResult(op: CmpOp, o: NumOrder) bool {
+pub fn cmpResult(op: CmpOp, o: NumOrder) bool {
     return switch (op) {
         .lt => o == .lt,
         .le => o == .lt or o == .eq,

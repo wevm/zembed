@@ -150,6 +150,8 @@ pub const entries = [_]Entry{
     .{ .owner = .native, .name = "set_merge", .func = setMergeNative, .kind = .function },
     .{ .owner = .native, .name = "set_op", .func = setOpNative, .kind = .function },
     .{ .owner = .native, .name = "dict_set_hashed", .func = dictSetHashedNative, .kind = .function },
+    .{ .owner = .native, .name = "iter_state", .func = iterState, .kind = .function },
+    .{ .owner = .native, .name = "iter_set_index", .func = iterSetIndex, .kind = .function },
 } ++ containerDunders(.list) ++ containerDunders(.tuple) ++ containerDunders(.dict) ++
     containerDunders(.set) ++ containerDunders(.frozenset) ++ containerDunders(.range) ++
     iteratorDunders(.list_iterator) ++ iteratorDunders(.tuple_iterator) ++ iteratorDunders(.str_iterator) ++
@@ -257,6 +259,62 @@ fn iterNext(vm: *Vm, a: Args) Err!Value {
     const v = try ops.nativeNext(vm, it.asRef()) orelse return vm.raiseWith(.StopIteration, &.{});
     if (v == .empty) return vm.raiseWith(.StopIteration, &.{});
     return v;
+}
+
+/// The cell of a list, tuple, str or bytes iterator, whose index counts items from the
+/// start, or a TypeError for any other value.
+fn seqIterator(vm: *Vm, v: Value) Err!u32 {
+    if (v.isRef() and vm.heap.kind(v.asRef()) == .iterator) {
+        const cls = object.classOf(vm, v);
+        inline for (.{ .list_iterator, .tuple_iterator, .str_iterator, .bytes_iterator }) |c| {
+            if (cls == vm.class(c)) return v.asRef();
+        }
+    }
+    return vm.typeError("expected a sequence iterator", .{});
+}
+
+/// `_native.iter_state(it)`: `(sequence, index)` for a sequence iterator that has not
+/// ended, with the index counted in characters for a str, or None once it has ended. The
+/// iterators' `__reduce__` builds CPython's `(iter, (sequence,), index)` from it.
+fn iterState(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "iter_state", 1, 1);
+    const it = try seqIterator(vm, a.at(0));
+    const src = vm.heap.field(it, ops.I.source).*;
+    if (src == .none) return .none;
+    const i = vm.heap.field(it, ops.I.index).*;
+    assert(i.isSmall());
+    const n: usize = @intCast(i.asSmall());
+    const index: usize = if (object.classOf(vm, a.at(0)) != vm.class(.str_iterator)) n else blk: {
+        const bytes = text.slice(vm, src);
+        try vm.charge(@min(n, bytes.len) / 16 + 1);
+        break :blk text.countChars(bytes[0..@min(n, bytes.len)]);
+    };
+    return object.newTuple(vm, &.{ src, Value.small(index).? });
+}
+
+/// `_native.iter_set_index(it, index)`: moves a sequence iterator that has not ended to
+/// `index`, clamped to the sequence as CPython's `__setstate__` clamps it.
+fn iterSetIndex(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "iter_set_index", 2, 2);
+    const it = try seqIterator(vm, a.at(0));
+    if (!num.isInt(vm, a.at(1))) return vm.typeError("an integer is required", .{});
+    const src = vm.heap.field(it, ops.I.source).*;
+    if (src == .none) return .none;
+    const len: u64 = ops.len(vm, src) orelse return .none;
+    const want = num.toI64(vm, a.at(1)) orelse std.math.maxInt(i64);
+    // CPython ends a list or bytearray iterator at a negative index, and starts the others
+    // at 0.
+    const kind = vm.heap.kind(src.asRef());
+    const ends = kind == .list or kind == .bytearray;
+    const index: u64 = if (want >= 0) @min(len, @as(u64, @intCast(want))) else if (ends) len else 0;
+    const at: u64 = if (object.classOf(vm, a.at(0)) != vm.class(.str_iterator)) index else blk: {
+        const bytes = text.slice(vm, src);
+        try vm.charge(bytes.len / 16 + 1);
+        break :blk text.offsetIn(bytes, @intCast(index));
+    };
+    vm.heap.field(it, ops.I.index).* = Value.small(at).?;
+    assert(at >= index);
+    return .none;
 }
 
 // enumerate. The cell is an iterator whose source is the underlying iterator and whose

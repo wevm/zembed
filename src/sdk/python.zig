@@ -217,6 +217,8 @@ const Bridge = struct {
             .mkdir = mkdir,
             .rename = rename,
             .utime = utime,
+            .chmod = chmod,
+            .read_range = readRange,
         };
     }
 
@@ -238,6 +240,16 @@ const Bridge = struct {
     fn read(context: *anyopaque, path: []const u8, out: *std.ArrayList(u8), gpa: Allocator) python.FileError!void {
         const self = of(context);
         const reply = try self.apply(.{ .op = .read, .path = path, .end = volume.max_file });
+        try out.appendSlice(gpa, reply.data);
+    }
+
+    fn readRange(context: *anyopaque, path: []const u8, start: u64, len: u64, out: *std.ArrayList(u8), gpa: Allocator) python.FileError!void {
+        const self = of(context);
+        // A volume file holds at most `max_file` bytes, so a start past it reads nothing.
+        const from: u32 = @intCast(@min(start, volume.max_file));
+        const count: u32 = @intCast(@min(len, volume.max_file));
+        const reply = try self.apply(.{ .op = .read, .path = path, .start = from, .end = count });
+        assert(reply.data.len <= count);
         try out.appendSlice(gpa, reply.data);
     }
 
@@ -289,6 +301,12 @@ const Bridge = struct {
     fn utime(context: *anyopaque, path: []const u8, atime_ns: i64, mtime_ns: i64) python.FileError!void {
         const self = of(context);
         _ = try self.apply(.{ .op = .utimes, .path = path, .atime = atime_ns, .mtime = mtime_ns });
+    }
+
+    fn chmod(context: *anyopaque, path: []const u8, mode: u32) python.FileError!void {
+        const self = of(context);
+        assert(mode <= 0o7777);
+        _ = try self.apply(.{ .op = .chmod, .path = path, .start = mode });
     }
 
     fn mapError(err: volume.Error) python.FileError {

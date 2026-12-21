@@ -946,7 +946,7 @@ def _dict_update_kw(d, other, kw):
 
 def _dict_merge(d, other):
     if not hasattr(other, "keys"):
-        raise TypeError("argument after ** must be a mapping, not %s" % _tname(other))
+        raise TypeError("Value after ** must be a mapping, not %s" % _tname(other))
     for k in other.keys():
         if not isinstance(k, str):
             raise TypeError("keywords must be strings")
@@ -1103,6 +1103,19 @@ def _repr_items(v):
 
 def _list_extend(l, it):
     for x in it:
+        list.append(l, x)
+
+
+def _star_extend(l, it):
+    try:
+        i = iter(it)
+    except TypeError:
+        t = type(it)
+        if _lookup(t, "__iter__", _MISSING) is _MISSING and \
+                _lookup(t, "__getitem__", _MISSING) is _MISSING:
+            raise TypeError("Value after * must be an iterable, not %s" % _tname(it)) from None
+        raise
+    for x in i:
         list.append(l, x)
 
 
@@ -1416,6 +1429,27 @@ def _importlib():
         import _imp
         boot._install(sys, _imp)
         external._install(boot)
+        # Zip files on `sys.path` import through `zipimport`, which CPython installs first.
+        # It imports the bootstrap under its frozen names, which only it sees here.
+        mods = sys.modules
+        added = [n for n in ("_frozen_importlib", "_frozen_importlib_external") if n not in mods]
+        mods.setdefault("_frozen_importlib", boot)
+        mods.setdefault("_frozen_importlib_external", external)
+        try:
+            import zipimport
+        except ImportError:
+            pass
+        else:
+            sys.path_hooks.insert(0, zipimport.zipimporter)
+        finally:
+            for n in added:
+                del mods[n]
+        # CPython looks up its UTF-8 codec at startup, so reading a source never imports.
+        try:
+            import _codecs
+            _codecs.lookup("utf-8")
+        except (ImportError, LookupError):
+            pass
     return boot
 
 
@@ -2896,7 +2930,7 @@ def _sys_exit(code=None, /):
 def _sys_intern(s):
     if type(s) is not str:
         raise TypeError("intern() argument must be str, not %s" % _tname(s))
-    return s
+    return _native.str_intern(s)
 
 
 def _sys_getrecursionlimit():
@@ -4120,6 +4154,8 @@ class _TextIO:
         self.encoding = "utf-8"
         self.errors = "strict"
         self.closed = False
+        # One binary stream per text stream, as `sys.stdout.buffer is sys.stdout.buffer`.
+        self.buffer = _BinaryOut(fd)
 
     def write(self, s):
         if not isinstance(s, str):
@@ -4177,10 +4213,6 @@ class _TextIO:
     def __repr__(self):
         mode = "r" if self._fd == 0 else "w"
         return "<_io.TextIOWrapper name=%r mode=%r encoding=%r>" % (self.name, mode, self.encoding)
-
-    @property
-    def buffer(self):
-        return _BinaryOut(self._fd)
 
 
 # The standard streams show as CPython's `_io.TextIOWrapper`.
@@ -4993,8 +5025,19 @@ class frozendict:
             return "%s()" % type(self).__name__
         return "%s(%r)" % (type(self).__name__, self._d)
 
-    def __reduce__(self):
-        return (type(self), (self._d,))
+    # A frozendict pickles as `__newobj__` on a fresh copy of its items, as CPython's
+    # does, so a value that holds the frozendict sees its items when the copy is loaded.
+    def __reduce_ex__(self, protocol):
+        if protocol < 2:
+            raise TypeError("cannot pickle %r object" % type(self).__name__)
+        return object.__reduce_ex__(self, protocol)
+
+    def __getnewargs__(self):
+        return (dict(self._d),)
+
+    def __getstate__(self):
+        d = {k: v for k, v in self.__dict__.items() if k != "_d" and k != "_h"}
+        return d or None
 
     def __class_getitem__(cls, item):
         return _generic_alias(cls, item) if "_generic_alias" in globals() else cls
@@ -5554,8 +5597,8 @@ def _object_reduce(self, protocol=0):
 
 
 def _object_reduce_ex(self, protocol=0):
-    reduce = getattr(type(self), "__reduce__", None)
-    if reduce is not None and reduce is not _object_reduce_method:
+    # An overriding `__reduce__`, even None, runs, as CPython's `object.__reduce_ex__`.
+    if getattr(type(self), "__reduce__", None) is not _object_reduce_method:
         return self.__reduce__()
     return _object_reduce(self, protocol)
 
@@ -5723,6 +5766,9 @@ _export(__template__)
 
 def _type_annotations_get(cls):
     d = cls.__dict__
+    # A builtin type has no annotations, and `type`'s own dict holds these properties.
+    if _native.class_layout(cls) & (1 << 8):
+        raise AttributeError("type object '%s' has no attribute '__annotations__'" % cls.__name__)
     if "__annotations__" in d:
         ann = d["__annotations__"]
         return ann if ann is not None else {}
@@ -5733,8 +5779,6 @@ def _type_annotations_get(cls):
         ann = annotate(1)
         if not isinstance(ann, dict):
             raise TypeError("__annotate__ returned non-dict of type '%s'" % _tname(ann))
-    elif cls.__module__ == "builtins":
-        raise AttributeError("type object '%s' has no attribute '__annotations__'" % cls.__name__)
     else:
         ann = {}
     _native.class_dict_set(cls, "__annotations_cache__", ann)
@@ -5757,6 +5801,8 @@ def _type_annotations_del(cls):
 
 def _type_annotate_get(cls):
     d = cls.__dict__
+    if _native.class_layout(cls) & (1 << 8):
+        raise AttributeError("type object '%s' has no attribute '__annotate__'" % cls.__name__)
     if "__annotate_func__" in d:
         return d["__annotate_func__"]
     return d.get("__annotate__")
@@ -5864,7 +5910,7 @@ class memoryview:
     """Create a new memoryview object which references the given object."""
 
     __slots__ = ("_obj", "_root", "_fmt", "_format", "_itemsize", "_start", "_n", "_step",
-                 "_readonly", "_released", "_exports", "_shape", "_export")
+                 "_readonly", "_released", "_exports", "_shape", "_export", "_base")
 
     def __new__(cls, object):
         self = _object_new(cls)
@@ -5913,6 +5959,13 @@ class memoryview:
             self._shape = None
         else:
             raise TypeError("memoryview: a bytes-like object is required, not '%s'" % _tname(object))
+        # `obj` reports the exporter at the base of a chain of views, as CPython's does.
+        if isinstance(object, memoryview):
+            self._base = object._base
+        elif self._export is not None:
+            self._base = self._export._base
+        else:
+            self._base = object
         self._obj = object
         self._released = False
         self._exports = 0
@@ -6140,7 +6193,7 @@ class memoryview:
             return name(self)
         return property(get)
 
-    obj = _info(lambda self: self._obj)
+    obj = _info(lambda self: self._base)
     nbytes = _info(lambda self: self._n * self._itemsize)
     readonly = _info(lambda self: self._readonly)
     itemsize = _info(lambda self: self._itemsize)
@@ -6200,8 +6253,16 @@ class _ReduceProbe:
 
 
 def _method_reduce(self):
-    # A bound method pickles as getattr on its receiver, as CPython's `method_reduce`.
-    return (getattr, (self.__self__, self.__func__.__name__))
+    # A bound method pickles as getattr on its receiver, as CPython's `method_reduce`. A
+    # private name is mangled with the receiver's class, or the receiver when it is a class.
+    s = self.__self__
+    name = self.__func__.__name__
+    if (type(name) is str and len(name) > 2 and name[:2] == "__" and name[-2:] != "__"
+            and "." not in name):
+        owner = (s if isinstance(s, type) else type(s)).__name__.lstrip("_")
+        if owner:
+            name = "_" + owner + name
+    return (getattr, (s, name))
 
 
 def _descriptor_reduce(self):
@@ -6210,6 +6271,36 @@ def _descriptor_reduce(self):
 
 
 _native.class_dict_set(type(_ReduceProbe().method), "__reduce__", _method_reduce)
+
+
+def _seqiter_reducer(empty):
+    # A sequence iterator pickles as `iter` on its sequence and its index, and an ended one
+    # as `iter` on an empty sequence, as CPython's iterators do.
+    def __reduce__(self):
+        st = _native.iter_state(self)
+        if st is None:
+            return (iter, (empty(),))
+        return (iter, (st[0],), st[1])
+    return __reduce__
+
+
+def _seqiter_setstate(self, index):
+    _native.iter_set_index(self, index)
+
+
+for _seq, _empty in (([], list), ((), tuple), ("", str), (b"", tuple)):
+    _native.class_dict_set(type(iter(_seq)), "__reduce__", _seqiter_reducer(_empty))
+    _native.class_dict_set(type(iter(_seq)), "__setstate__", _seqiter_setstate)
+del _seq, _empty
+
+
+def _refuse_reduce(self, protocol=0):
+    # CPython refuses an object whose type keeps C state beyond its instance dict.
+    raise TypeError("cannot pickle %r object" % type(self).__name__)
+
+
+for _t in (staticmethod, classmethod):
+    _native.class_dict_set(_t, "__reduce_ex__", _refuse_reduce)
 _native.class_dict_set(type(list.append), "__reduce__", _descriptor_reduce)
 _native.class_dict_set(type(...), "__reduce__", lambda self: "Ellipsis")
 _native.class_dict_set(type(NotImplemented), "__reduce__", lambda self: "NotImplemented")

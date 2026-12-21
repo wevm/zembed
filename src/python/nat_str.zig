@@ -146,6 +146,7 @@ pub const entries = [_]Entry{
     ba("extend", bytearrayExtendNative),
     ba("pop", bytearrayPop),
     ba("clear", bytearrayClear),
+    .{ .owner = .native, .name = "str_intern", .func = strIntern, .kind = .function },
     .{ .owner = .native, .name = "bytes_from_list", .func = bytesFromList, .kind = .function },
     .{ .owner = .native, .name = "bytearray_from_list", .func = bytearrayFromList, .kind = .function },
     .{ .owner = .native, .name = "bytearray_set", .func = bytearraySet, .kind = .function },
@@ -1415,6 +1416,7 @@ fn bytearrayClear(vm: *Vm, a: Args) Err!Value {
 fn bytearraySetitem(vm: *Vm, a: Args) Err!Value {
     try natives.methodArity(vm, a, "__setitem__", 2, 2);
     const ba_v = a.at(0);
+    if (try seq.bytearraySetSlice(vm, ba_v, a.at(1), a.at(2))) return .none;
     const i = try seq.indexArg(vm, a.at(1)) orelse return vm.preludeTail("_ba_setitem", &.{ ba_v, a.at(1), a.at(2) });
     const b = try seq.byteValue(vm, a.at(2));
     const data = seq.bytesOf(vm, ba_v);
@@ -1563,4 +1565,15 @@ pub fn percentFast(vm: *Vm, fmt_v: Value, args: Value) Err!?Value {
 fn exactInt(vm: *Vm, v: Value) bool {
     if (v.isSmall()) return true;
     return v.isRef() and vm.heap.kind(v.asRef()) == .bigint;
+}
+
+/// `_native.str_intern(s)`: the interned str equal to the exact str `s`, which the names in
+/// compiled code share, as `sys.intern` returns.
+fn strIntern(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "str_intern", 1, 1);
+    const v = a.at(0);
+    if (!text.isExactStr(vm, v)) return vm.typeError("intern() argument must be str", .{});
+    const out = try text.internValue(vm, v);
+    assert(text.isExactStr(vm, out));
+    return out;
 }

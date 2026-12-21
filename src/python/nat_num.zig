@@ -88,6 +88,12 @@ pub fn cmpDunder(comptime op: CmpOp) natives.Fn {
             const x = a.at(0);
             const y = a.at(1);
             if (try ops.nativeCompare(vm, op, unboxed(vm, x), unboxed(vm, y))) |r| return r;
+            if (bytesLike(vm, unboxed(vm, x)) and bytesLike(vm, unboxed(vm, y))) {
+                // An instance of a bytes or bytearray subclass compares by its bytes.
+                const bx = seq.bytesOf(vm, unboxed(vm, x));
+                const by = seq.bytesOf(vm, unboxed(vm, y));
+                return .boolean(ops.cmpResult(op, ops.fromOrder(std.mem.order(u8, bx, by))));
+            }
             if (ops.pythonSets(vm, x, y)) return vm.preludeTail("_set_compare", &.{ x, y, Value.small(@backingInt(op)).? });
             const kx = if (x.isRef()) vm.heap.kind(x.asRef()) else null;
             const ky = if (y.isRef()) vm.heap.kind(y.asRef()) else null;
@@ -99,6 +105,12 @@ pub fn cmpDunder(comptime op: CmpOp) natives.Fn {
             return .not_implemented;
         }
     }.f;
+}
+
+fn bytesLike(vm: *const Vm, v: Value) bool {
+    if (!v.isRef()) return false;
+    const k = vm.heap.kind(v.asRef());
+    return k == .bytes or k == .bytearray;
 }
 
 fn unboxed(vm: *const Vm, v: Value) Value {
