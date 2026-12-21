@@ -142,6 +142,6 @@
     // class protocol, native `%a`, `%r` and float formats, set subclass ordering, an LZMA1
     // encoder and decoder loop, and the delta, x86 and IA-64 filters took it to 4,894,159.
     // The `_hashlib` module with HMAC, PBKDF2 and scrypt's ROMix, and frozen hash types,
-    // took it to 4,901,199.
-    .core_py_wasm_bytes = 4_902_000,
+    // took it to 4,901,199, and the `mmap` module to 4,907,164.
+    .core_py_wasm_bytes = 4_908_000,
 }

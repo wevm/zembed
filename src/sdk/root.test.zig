@@ -5600,3 +5600,33 @@ test "py: _hashlib computes HMAC, PBKDF2 and scrypt, and its types refuse attrib
         "6c8185aa3a0815f887ade75aa9d70b1732181a1bc1515e8d\nTrue\n" ++
         "cannot create '_hashlib.HMAC' instances\n", "");
 }
+
+test "py: mmap maps a file through to its bytes and keeps an anonymous map in memory" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // A shared map writes the file at once, so the file shows the change before close.
+    try expectPython(box.py,
+        \\import mmap
+        \\with open('data', 'wb') as f:
+        \\    f.write(b'0123456789' * 2)
+        \\with open('data', 'r+b') as f:
+        \\    m = mmap.mmap(f.fileno(), 0)
+        \\m[0:3] = b'abc'
+        \\m.seek(5)
+        \\print(m.read(3), m.find(b'9'), m.rfind(b'9'), m[::7], len(m))
+        \\print(open('data', 'rb').read(6))
+        \\m.resize(4)
+        \\m.close()
+        \\print(open('data', 'rb').read(), m.closed, repr(m))
+        \\a = mmap.mmap(-1, 8)
+        \\a.write(b'xyz')
+        \\a.move(4, 0, 3)
+        \\print(a[:], list(a)[:2], a.find(b'z', 3))
+        \\r = mmap.mmap(-1, 4, access=mmap.ACCESS_READ)
+        \\try:
+        \\    r[0] = 1
+        \\except TypeError as e:
+        \\    print(e)
+    , 0, "b'567' 9 19 b'a74' 20\nb'abc345'\nb'abc3' True <mmap.mmap closed=True>\n" ++
+        "b'xyz\\x00xyz\\x00' [b'x', b'y'] 6\nmmap can't modify a readonly memory map.\n", "");
+}
