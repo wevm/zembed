@@ -2120,6 +2120,26 @@ test "py: stdin reports that it has read no newlines" {
     try expectPython(box.py, "import sys\nprint(sys.stdin.newlines)", 0, "None\n", "");
 }
 
+test "py: posix reads at an offset, keeps inheritance and checks its arguments" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // `pread` leaves the position at the end of the write. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\import posix
+        \\fd = posix.open('ledger.txt', posix.O_RDWR | posix.O_CREAT)
+        \\posix.write(fd, b'credit debit')
+        \\print(posix.pread(fd, 3, 0), posix.lseek(fd, 0, 1), posix.get_inheritable(fd))
+        \\posix.set_inheritable(fd, True)
+        \\print(posix.get_inheritable(fd), posix.stat_result.__module__)
+        \\for call in (lambda: posix.putenv('A=B', '1'), lambda: posix.dup2(fd, -1)):
+        \\    try:
+        \\        call()
+        \\    except (ValueError, OSError) as e:
+        \\        print(type(e).__name__, e)
+    , 0, "b'cre' 12 False\nTrue os\nValueError illegal environment variable name\n" ++
+        "OSError [Errno 9] Bad file descriptor\n", "");
+}
+
 test "py: a read of stdin that collects keeps its input" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

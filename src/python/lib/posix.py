@@ -62,11 +62,18 @@ class stat_result(tuple):
             raise TypeError("os.stat_result() takes an at least 10-sequence (%d-sequence given)" % len(seq))
         self = tuple.__new__(cls, seq[:10])
         extra = list(seq[10:]) + [None] * (6 - len(seq[10:]))
-        self._extra = extra
         if dict:
             for k, v in dict.items():
-                setattr(self, k, v)
+                if k in cls._extra_names:
+                    extra[cls._extra_names.index(k)] = v
+        object.__setattr__(self, "_extra", extra)
         return self
+
+    _extra_names = ("st_atime", "st_mtime", "st_ctime", "st_atime_ns", "st_mtime_ns",
+                    "st_ctime_ns")
+
+    def __setattr__(self, name, value):
+        raise AttributeError("readonly attribute")
 
     st_mode = property(lambda self: self[0])
     st_ino = property(lambda self: self[1])
@@ -121,6 +128,10 @@ class terminal_size(tuple):
     lines = property(lambda self: self[1])
 
 
+# Both report themselves as `os` types, as CPython's do, so pickles name `os.stat_result`.
+stat_result.__module__ = terminal_size.__module__ = "os"
+
+
 def _ino(full):
     # The volume has no inode numbers, so a file's is a hash of its full path: two files
     # differ, and `samefile` holds only for one path.
@@ -149,6 +160,15 @@ def fspath(p):
         raise TypeError("expected %s.__fspath__() to return str or bytes, not %s"
                         % (type(p).__name__, type(r).__name__))
     return r
+
+
+def _path_t(p, name, fd_ok):
+    # The message of CPython's `path_t` converter, which names the function.
+    if isinstance(p, (str, bytes)) or fd_ok and isinstance(p, int):
+        return
+    if getattr(type(p), "__fspath__", None) is None:
+        kinds = "string, bytes, os.PathLike or integer" if fd_ok else "string, bytes or os.PathLike"
+        raise TypeError("%s: path should be %s, not %s" % (name, kinds, type(p).__name__))
 
 
 def _path(p):
@@ -213,6 +233,7 @@ def chdir(p):
 
 
 def stat(p, *, dir_fd=None, follow_symlinks=True):
+    _path_t(p, "stat", True)
     if isinstance(p, int):
         return fstat(p)
     full = _at(p, dir_fd)
@@ -226,6 +247,7 @@ def stat(p, *, dir_fd=None, follow_symlinks=True):
 
 
 def lstat(p, *, dir_fd=None):
+    _path_t(p, "lstat", False)
     return stat(p, dir_fd=dir_fd, follow_symlinks=False)
 
 
@@ -244,6 +266,8 @@ def access(p, mode, *, dir_fd=None, effective_ids=False, follow_symlinks=True):
 def listdir(p="."):
     if isinstance(p, int):
         p = _fd(p)[0]
+    if p in ("", b""):
+        raise FileNotFoundError(2, "No such file or directory", p)
     names = _fs(_native.file_list(_full(p)), p)
     if isinstance(p, bytes):
         return [n.encode() for n in names]
@@ -275,7 +299,8 @@ class DirEntry:
         return self._stat
 
     def inode(self):
-        return self.stat().st_ino
+        # A directory entry's inode is the entry's own, never the one a link names.
+        return self.stat(follow_symlinks=False).st_ino
 
     def is_dir(self, *, follow_symlinks=True):
         try:
@@ -300,6 +325,9 @@ class DirEntry:
 
     def __fspath__(self):
         return self.path
+
+    def __reduce__(self):
+        raise TypeError("cannot pickle 'posix.DirEntry' object")
 
     def __repr__(self):
         return "<DirEntry %r>" % self.name
@@ -452,9 +480,9 @@ def utime(p, times=None, *, ns=None, dir_fd=None, follow_symlinks=True):
             return
     else:
         full = _at(p, dir_fd)
-    if not follow_symlinks and _fs(_native.file_lstat(full), p)[4]:
+    if not follow_symlinks:
         # The host sets the times of the file a link names, never of the link.
-        raise OSError(95, "Operation not supported", p)
+        raise NotImplementedError("utime: follow_symlinks unavailable on this platform")
     _fs(_native.file_stat(full), p)
     _fs(_native.file_utime(full, atime, mtime), p)
 
@@ -498,10 +526,25 @@ _next_fd = [3]
 
 
 def _fd(fd):
+    _fd_arg(fd)
     f = _fds.get(fd)
     if f is None:
         raise OSError(9, "Bad file descriptor")
     return f
+
+
+def _fd_arg(fd):
+    # A descriptor is an int, and a bool works but warns, as CPython's converter does.
+    if not isinstance(fd, int):
+        raise TypeError("'%s' object cannot be interpreted as an integer" % type(fd).__name__)
+    if isinstance(fd, bool):
+        import warnings
+        warnings.warn("bool is used as a file descriptor", RuntimeWarning, stacklevel=3)
+
+
+# Descriptors that a child inherits, and those set not to block, by number.
+_inheritable = {0, 1, 2}
+_nonblocking = set()
 
 
 def _new_fd(entry):
@@ -582,7 +625,8 @@ def _pipe_write(end, b):
     return len(b)
 
 
-def open(p, flags, mode=0o777, *, dir_fd=None):
+def open(path, flags, mode=0o777, *, dir_fd=None):
+    p = path
     full = _at(p, dir_fd)
     if full == "/dev/null":
         return _new_fd(["<null>", 0, flags, False])
@@ -611,7 +655,10 @@ def open(p, flags, mode=0o777, *, dir_fd=None):
     elif flags & O_TRUNC and flags & O_ACCMODE != O_RDONLY:
         _fs(_native.file_write(full, b"", False), p)
         _native.wrote(full)
-    return _new_fd([full, 0, flags, exists and t[0]])
+    fd = _new_fd([full, 0, flags, exists and t[0]])
+    if flags & O_NONBLOCK:
+        _nonblocking.add(fd)
+    return fd
 
 
 def close(fd):
@@ -625,6 +672,8 @@ def close(fd):
         else:
             end[0].readers -= 1
     del _fds[fd]
+    _inheritable.discard(fd)
+    _nonblocking.discard(fd)
     if 2 < fd < _next_fd[0]:
         _next_fd[0] = fd
 
@@ -734,6 +783,34 @@ def lseek(fd, pos, how):
     return new
 
 
+def pread(fd, n, offset, /):
+    """Read at `offset` and leave the descriptor's position where it was."""
+    return _at_offset(fd, offset, read, n)
+
+
+def pwrite(fd, data, offset, /):
+    """Write at `offset` and leave the descriptor's position where it was."""
+    return _at_offset(fd, offset, write, data)
+
+
+def _at_offset(fd, offset, op, arg):
+    f = _fd(fd)
+    if fd in _pipes:
+        raise OSError(29, "Illegal seek")
+    if offset < 0:
+        raise OSError(22, "Invalid argument")
+    pos = f[1]
+    f[1] = offset
+    try:
+        return op(fd, arg)
+    finally:
+        f[1] = pos
+
+
+def sync():
+    """Return at once: the host stores each write when it happens, so none waits."""
+
+
 def ftruncate(fd, length):
     f = _fd(fd)
     if fd in _pipes:
@@ -803,7 +880,14 @@ def dup(fd):
 def dup2(fd, fd2, inheritable=True):
     """Make `fd2` refer to what `fd` refers to, closing it first. Pointing 0, 1 or 2 back at
     the run's own stream restores it."""
+    _fd_arg(fd2)
+    if fd < 0 or fd2 < 0:
+        raise OSError(9, "Bad file descriptor")
     f = _entry(fd)
+    if inheritable:
+        _inheritable.add(fd2)
+    else:
+        _inheritable.discard(fd2)
     if fd == fd2:
         return fd2
     if fd2 in _fds or fd2 > 2:
@@ -824,25 +908,39 @@ def dup2(fd, fd2, inheritable=True):
     return fd2
 
 
+def _known(fd):
+    if fd not in (0, 1, 2) or fd in _fds:
+        _fd(fd)
+
+
 def get_inheritable(fd):
-    return False
+    _known(fd)
+    return fd in _inheritable
 
 
 def set_inheritable(fd, inheritable):
-    pass
+    _known(fd)
+    if inheritable:
+        _inheritable.add(fd)
+    else:
+        _inheritable.discard(fd)
 
 
 def get_blocking(fd):
-    _fd(fd) if fd not in (0, 1, 2) else None
+    _known(fd)
     end = _pipes.get(fd)
-    return True if end is None else end[2]
+    return fd not in _nonblocking if end is None else end[2]
 
 
 def set_blocking(fd, blocking):
-    _fd(fd) if fd not in (0, 1, 2) else None
+    _known(fd)
     end = _pipes.get(fd)
     if end is not None:
         end[2] = bool(blocking)
+    elif blocking:
+        _nonblocking.discard(fd)
+    else:
+        _nonblocking.add(fd)
 
 
 def device_encoding(fd):
@@ -961,12 +1059,29 @@ def system(command):
     raise PermissionError(1, "Operation not permitted: the sandbox runs commands through tools.sh.exec")
 
 
+def _env_name(key):
+    key = fsencode(key)
+    if not key or b"=" in key:
+        raise ValueError("illegal environment variable name")
+    if b"\0" in key:
+        raise ValueError("embedded null byte")
+    return key
+
+
 def putenv(key, value):
-    _process_env[fsencode(key)] = fsencode(value)
+    value = fsencode(value)
+    if b"\0" in value:
+        raise ValueError("embedded null byte")
+    _process_env[_env_name(key)] = value
 
 
 def unsetenv(key):
-    _process_env.pop(fsencode(key), None)
+    _process_env.pop(_env_name(key), None)
+
+
+def _create_environ():
+    """The process environment as it stands, which `os.reload_environ` reads."""
+    return dict(_process_env)
 
 # Constants generated from CPython 3.15's `posix` on x86_64 Linux.
 AT_NO_AUTOMOUNT = 2048
@@ -1386,6 +1501,8 @@ def sysconf(name):
 
 
 def fpathconf(fd, name):
+    if isinstance(fd, int):
+        _known(fd)
     code = _named(pathconf_names, name)
     if code == pathconf_names["PC_NAME_MAX"]:
         return 255

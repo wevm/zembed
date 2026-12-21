@@ -4685,7 +4685,7 @@ def _fspath(p):
     if isinstance(p, (str, bytes)):
         return p.decode() if isinstance(p, bytes) else p
     f = _lookup(type(p), "__fspath__", _MISSING)
-    if f is _MISSING:
+    if f is _MISSING or f is None:
         raise TypeError("expected str, bytes or os.PathLike object, not %s" % _tname(p))
     r = _call_dunder(f, p)
     if not isinstance(r, (str, bytes)):
