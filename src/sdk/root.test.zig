@@ -2190,6 +2190,16 @@ test "py: a class declared global takes a module's qualified name" {
     , 0, "Order Order.total\n", "");
 }
 
+test "py: a text file reports the default chunk size" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\with open('notes.txt', 'w', encoding='utf-8') as f:
+        \\    print(f._CHUNK_SIZE)
+    , 0, "8192\n", "");
+}
+
 test "py: a read of stdin that collects keeps its input" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

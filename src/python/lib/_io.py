@@ -2122,7 +2122,27 @@ class TextIOWrapper(TextIOBase):
     write contains a newline character.
     """
 
-    _CHUNK_SIZE = 2048
+    # The C module reads 8192 bytes at a time and checks each new size, which `_pyio` does not.
+    _chunk_size = 8192
+
+    @property
+    def _CHUNK_SIZE(self):
+        return self._chunk_size
+
+    @_CHUNK_SIZE.setter
+    def _CHUNK_SIZE(self, n):
+        n = n.__index__() if hasattr(type(n), "__index__") else n
+        if not isinstance(n, int):
+            raise TypeError("'%s' object cannot be interpreted as an integer" % type(n).__name__)
+        if not -sys.maxsize - 1 <= n <= sys.maxsize:
+            raise ValueError("cannot fit 'int' into an index-sized integer")
+        if n <= 0:
+            raise ValueError("a strictly positive integer is required")
+        self._chunk_size = n
+
+    @_CHUNK_SIZE.deleter
+    def _CHUNK_SIZE(self):
+        raise AttributeError("_CHUNK_SIZE cannot be deleted")
 
     # Initialize _buffer as soon as possible since it's used by __del__()
     # which calls close()
@@ -2315,6 +2335,9 @@ class TextIOWrapper(TextIOBase):
 
     def close(self):
         if self._fast is not None:
+            # A closed file still reports the newlines it read.
+            if self._readuniversal and self._decoder is not None:
+                self._decoder.seennl |= self._fast_seen()
             self._fast[2] = -1
             self._fast = None
         if self.buffer is not None and not self.closed:

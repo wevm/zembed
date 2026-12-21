@@ -5103,7 +5103,8 @@ def open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None,
 # The kinds of file `open` returns, which `_io` registers as the classes CPython's `open`
 # returns, so `isinstance(f, io.TextIOWrapper)` holds for a text file.
 class _TextFile(_File):
-    pass
+    # A whole-file object reads no chunks, and reports the C module's default size.
+    _CHUNK_SIZE = 8192
 
 
 class _ReaderFile(_File):
