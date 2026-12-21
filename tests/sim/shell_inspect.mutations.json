@@ -57,10 +57,16 @@
       "replace": "        if ((eql(name, \"python\") or eql(name, \"python3\"))) {"
     },
     {
-      "id": "python_without_source",
-      "breaks": "covered: python without -c and a source goes to the host",
-      "find": "    if (argv.len < 3 or !eql(argv[1], \"-c\")) return false;",
-      "replace": "    if (argv.len < 2) return false;"
+      "id": "python_source_to_host",
+      "breaks": "covered: spawn's host runs python -c with a source in the sandbox",
+      "find": "    if (eql(flag, \"-c\") or eql(flag, \"-m\")) return argv.len >= 3;",
+      "replace": "    if (eql(flag, \"-c\") or eql(flag, \"-m\")) return argv.len >= 4;"
+    },
+    {
+      "id": "python_script_to_host",
+      "breaks": "covered: spawn's host runs python with a script's path in the sandbox",
+      "find": "    return eql(flag, \"-\") or (flag.len > 0 and flag[0] != '-');",
+      "replace": "    return eql(flag, \"-\");"
     }
   ]
 }

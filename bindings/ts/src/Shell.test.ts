@@ -85,14 +85,15 @@ describe('inspect', () => {
 describe('inspect python', () => {
   test('reports python -c as spawn and exec run it', async () => {
     await using box = await Sandbox.create({ tools: [fs(), sh(), python()] })
-    const source = "python3 run.py || python3 -c 'print(6 * 7)'"
-    // Spawn sends `python3 run.py` to the host and runs `python3 -c` in the sandbox.
+    const source = "python3 -V || python3 -c 'print(6 * 7)'"
+    // Spawn sends `python3 -V`, an option the sandbox does not take, to the host and runs
+    // `python3 -c` in the sandbox.
     const kinds = (report: Shell.Inspection) => report.commands.map((command) => command.kind)
     expect(kinds(await box.sh.inspect(source))).toStrictEqual(['unknown', 'utility'])
     const cell = box.sh.spawn(source)
     const wait = await cell.next()
     expect(wait?.pending).toMatchObject([
-      { name: 'sh.command', input: { argv: ['python3', 'run.py'] } },
+      { name: 'sh.command', input: { argv: ['python3', '-V'] } },
     ])
     cell.resolve({ id: wait!.pending[0]!.id, value: { status: 1 } })
     expect(await cell.next()).toBeUndefined()

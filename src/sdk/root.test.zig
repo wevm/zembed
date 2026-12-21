@@ -826,8 +826,9 @@ test "sh: inspect reports python -c as spawn and exec run it" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh(), sdk.python() } });
     defer box.deinit();
     // A Python write may create `./python3`, so the host's command comes first.
-    const source = "python3 run.py || python3 -c 'print(6 * 7)'";
-    // Spawn sends `python3 run.py` to the host and runs `python3 -c` in the sandbox.
+    const source = "python3 -V || python3 -c 'print(6 * 7)'";
+    // Spawn sends `python3 -V`, an option the sandbox does not take, to the host, and runs
+    // `python3 -c` in the sandbox.
     var spawned = try box.sh.inspect(source, .{});
     defer spawned.deinit();
     try expectEqual(.unknown, spawned.report.commands[0].kind);
@@ -836,7 +837,7 @@ test "sh: inspect reports python -c as spawn and exec run it" {
     defer cell.deinit();
     const wait = (try cell.next()).?;
     try expectEqual(1, wait.pending.len);
-    try expect(std.mem.containsAtLeast(u8, wait.pending[0].input, 1, "[\"python3\",\"run.py\"]"));
+    try expect(std.mem.containsAtLeast(u8, wait.pending[0].input, 1, "[\"python3\",\"-V\"]"));
     try expectEqualStrings("sh.command", wait.pending[0].tool);
     try cell.resolve(.{ .id = wait.pending[0].id, .value = "{\"status\":1}" });
     try expect(try cell.next() == null);
@@ -6982,4 +6983,99 @@ test "py: argparse, decimal, logging, enum and textwrap come from the packed lib
         \\the lazy dog.
         \\
     , "");
+}
+
+test "py: the shell runs python3 scripts, stdin and modules as CPython's command line does" {
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.fs(.{}), sdk.sh(), sdk.python() },
+        .files = &.{
+            .{ .path = "/work/tools/greet.py", .data =
+            \\import sys
+            \\names = sys.argv[1:]
+            \\if not names:
+            \\    raise SystemExit("usage: greet NAME...")
+            \\print(__name__, sys.argv, __file__, sys.path[0])
+            \\for name in names:
+            \\    print(f"hello {name}")
+            \\
+            },
+            .{ .path = "/work/fail.py", .data =
+            \\def parse(text):
+            \\    return int(text)
+            \\
+            \\parse("ten")
+            \\
+            },
+            .{ .path = "/work/test_math.py", .data =
+            \\import unittest
+            \\
+            \\class TestMath(unittest.TestCase):
+            \\    def test_add(self):
+            \\        self.assertEqual(1 + 1, 2)
+            \\
+            \\    def test_floor(self):
+            \\        self.assertEqual(7 // 2, 4)
+            \\
+            },
+        },
+    });
+    defer box.deinit();
+    // The expected output is bash 5.3's with CPython 3.15 as `python3`. The filters drop the
+    // source and caret lines of tracebacks, which the machine does not print, and mask the
+    // tests' elapsed time.
+    var cell = try box.sh.spawn(
+        \\python3 tools/greet.py Ada Bo
+        \\python3 tools/greet.py 2>&1; echo "status $?"
+        \\python3 fail.py 2>err; echo "status $?"; grep -v '^    ' err
+        \\echo 'import sys; print(sys.argv, __name__, sum(range(5)))' | python3 - x
+        \\python3 missing.py 2>&1; echo "status $?"
+        \\python3 -m unittest test_math 2>err; echo "status $?"
+        \\grep -v '^    ' err | sed 's/in [0-9.]*s$/in T/'
+        \\echo '{"b": [1, 2], "a": "x"}' | python3 -m json.tool --sort-keys
+    , .{});
+    defer cell.deinit();
+    try expect(try cell.next() == null);
+    var result = try cell.result(null);
+    defer result.deinit();
+    const Reply = struct { exitCode: u8, stderr: []const u8, stdout: []const u8 };
+    const parsed = try std.json.parseFromSlice(Reply, gpa, result.value.?, .{});
+    defer parsed.deinit();
+    try expectEqualStrings(
+        \\__main__ ['tools/greet.py', 'Ada', 'Bo'] /work/tools/greet.py /work/tools
+        \\hello Ada
+        \\hello Bo
+        \\usage: greet NAME...
+        \\status 1
+        \\status 1
+        \\Traceback (most recent call last):
+        \\  File "/work/fail.py", line 4, in <module>
+        \\  File "/work/fail.py", line 2, in parse
+        \\ValueError: invalid literal for int() with base 10: 'ten'
+        \\['-', 'x'] __main__ 10
+        \\python3: can't open file '/work/missing.py': [Errno 2] No such file or directory
+        \\status 2
+        \\status 1
+        \\.F
+        \\======================================================================
+        \\FAIL: test_floor (test_math.TestMath.test_floor)
+        \\----------------------------------------------------------------------
+        \\Traceback (most recent call last):
+        \\  File "/work/test_math.py", line 8, in test_floor
+        \\AssertionError: 3 != 4
+        \\
+        \\----------------------------------------------------------------------
+        \\Ran 2 tests in T
+        \\
+        \\FAILED (failures=1)
+        \\{
+        \\    "a": "x",
+        \\    "b": [
+        \\        1,
+        \\        2
+        \\    ]
+        \\}
+        \\
+    , parsed.value.stdout);
+    try expectEqualStrings("", parsed.value.stderr);
+    try expectEqual(0, parsed.value.exitCode);
 }

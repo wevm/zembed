@@ -266,12 +266,12 @@ pub const Pass = struct {
     // A `python -c` the shell runs is one level below it. It borrows at most half the
     // calling process's fuel and pays what it spends, and its heap comes from the process's
     // own budget, at most half of it, so the command stays within the script's bounds.
-    fn runPython(p: *Pass, input: Request, call: shell.Call) Error!python.Execution {
-        if (input.argv.len > python.max_argv) return error.Unsupported;
+    fn runPython(p: *Pass, command_run: python.Invocation, call: shell.Call) Error!python.Execution {
+        if (command_run.argv.len > python.max_argv) return error.Unsupported;
         if (p.depth >= max_depth) return error.Limit;
         const lent = call.fuel.* / 2;
         if (lent == 0) return error.Limit;
-        var nested = p.invocation(input, call.cwd);
+        var nested = command_run;
         nested.fuel = lent;
         nested.depth = p.depth + 1;
         // The budget refuses a heap past what the process has free, so the heap halves
@@ -294,6 +294,44 @@ pub const Pass = struct {
         // The shell's next slice ends the pass, as `run` does.
         if (!ended) return error.Closed;
         return running.finish();
+    }
+
+    // The run a `python3` command names, as CPython's command line reads it: `-c SOURCE`,
+    // `-m MODULE`, `-` or no argument for a script on stdin, or a script's path, each with
+    // the arguments after it.
+    fn pythonInvocation(p: *Pass, call: shell.Call) Error!python.Invocation {
+        const argv = call.argv;
+        assert(shell.pythonCommand(argv));
+        const flag: Bytes = if (argv.len > 1) argv[1] else "-";
+        const rest = argv[@min(argv.len, 2)..];
+        var nested = p.invocation(.{ .source = "", .stdin = call.stdin }, call.cwd);
+        nested.program = argv[0];
+        if (std.mem.eql(u8, flag, "-c")) {
+            nested.source = argv[2];
+            nested.argv = argv[3..];
+        } else if (std.mem.eql(u8, flag, "-m")) {
+            // `runpy` finds the module, sets `sys.argv[0]` and runs it as `__main__`, as
+            // CPython's `-m` does. A JSON string is a Python string literal.
+            nested.source = try p.arena.print("import runpy\nrunpy._run_module_as_main({f})\n", .{
+                std.json.fmt(argv[2], .{}),
+            });
+            nested.argv = argv[3..];
+            nested.argv0 = "-m";
+        } else if (std.mem.eql(u8, flag, "-")) {
+            nested.source = call.stdin;
+            nested.stdin = "";
+            nested.argv = rest;
+            nested.argv0 = "-";
+            nested.filename = "<stdin>";
+        } else {
+            const path = try std.fs.path.resolveAllocPosix(p.arena, &.{ call.cwd, flag });
+            nested.argv = rest;
+            nested.argv0 = flag;
+            nested.script = path;
+            nested.filename = path;
+        }
+        assert(nested.argv.len < argv.len);
+        return nested;
     }
 
     fn invocation(p: *Pass, input: Request, cwd: Bytes) python.Invocation {
@@ -353,11 +391,7 @@ pub const Pass = struct {
         if (comptime python.available) {
             // `shell.inspect` reports these commands as utilities by the same function.
             if (p.py and shell.pythonCommand(argv)) {
-                var result = try p.runPython(.{
-                    .source = argv[2],
-                    .argv = argv[3..],
-                    .stdin = call.stdin,
-                }, call);
+                var result = try p.runPython(try p.pythonInvocation(call), call);
                 defer result.deinit();
                 try err.writeAll(result.stderr);
                 try out.writeAll(result.stdout);

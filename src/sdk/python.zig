@@ -49,6 +49,16 @@ pub const Invocation = struct {
     /// The run's level in the sandbox's call tree. Its nested runs count from here toward
     /// the tree's limit of 16 levels.
     depth: u8 = 0,
+    /// `sys.argv[0]`: `-c` for a source, `-` for one read from stdin, `-m` for a module the
+    /// source runs, or the script's path as the command names it.
+    argv0: []const u8 = "-c",
+    /// The name tracebacks give the source, and `__main__.__file__` unless it starts with `<`.
+    filename: []const u8 = "<string>",
+    /// A script on the volume at this absolute path, which the run reads in place of
+    /// `source` and names as its file.
+    script: ?[]const u8 = null,
+    /// The command's name, which starts the error for a script the run cannot read.
+    program: []const u8 = "python3",
 };
 
 /// A finished run. Both streams borrow from `bytes` until deinit.
@@ -176,7 +186,7 @@ const Local = struct {
         };
         errdefer self.copies.deinit();
         const arena = self.copies.allocator();
-        self.argv[0] = "-c";
+        self.argv[0] = try arena.dupe(u8, invocation.argv0);
         const extra = invocation.argv.len;
         for (self.argv[1 .. 1 + extra], invocation.argv) |*copy, arg| {
             copy.* = try arena.dupe(u8, arg);
@@ -201,8 +211,37 @@ const Local = struct {
         };
         errdefer self.machine.deinit();
         self.machine.vm.level = invocation.depth;
-        try self.machine.start(try arena.dupe(u8, invocation.source), "<string>");
+        if (invocation.script) |path| {
+            const source = try self.readScript(arena, invocation, path) orelse return self;
+            try self.machine.start(source, try arena.dupe(u8, path));
+            return self;
+        }
+        const filename = try arena.dupe(u8, invocation.filename);
+        try self.machine.start(try arena.dupe(u8, invocation.source), filename);
         return self;
+    }
+
+    /// The script at `path` in `arena`, or null after the run ends with CPython's error for
+    /// a file it cannot open: status 2, or 1 for a directory without `__main__.py`.
+    fn readScript(self: *Running, arena: Allocator, invocation: Invocation, path: []const u8) Error!?[]const u8 {
+        assert(path.len > 0);
+        assert(self.result == null);
+        var out: std.ArrayList(u8) = .empty;
+        const failure: python.FileError = if (invocation.tree == null) error.NotFound else blk: {
+            const files = self.bridge.files();
+            files.read(files.context, path, &out, arena) catch |err| break :blk err;
+            return out.items;
+        };
+        const err = &self.machine.vm.stderr;
+        const gpa = self.gpa;
+        switch (failure) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.IsDirectory => try err.print(gpa, "{s}: can't find '__main__' module in '{s}'\n", .{ invocation.program, path }),
+            error.Denied, error.NotPermitted => try err.print(gpa, "{s}: can't open file '{s}': [Errno 13] Permission denied\n", .{ invocation.program, path }),
+            else => try err.print(gpa, "{s}: can't open file '{s}': [Errno 2] No such file or directory\n", .{ invocation.program, path }),
+        }
+        self.result = .{ .status = if (failure == error.IsDirectory) 1 else 2 };
+        return null;
     }
 
     /// Runs one slice of fuel. Returns true at the end of the run.

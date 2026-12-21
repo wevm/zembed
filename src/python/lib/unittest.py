@@ -600,6 +600,32 @@ class TestLoader:
     def loadTestsFromNames(self, names, module=None):
         return self.suiteClass([self.loadTestsFromName(name, module) for name in names])
 
+    def discover(self, start_dir, pattern='test*.py', top_level_dir=None):
+        # The modules named by `pattern` under `start_dir`, and in each package below it, in
+        # sorted order, as CPython's discovery imports them.
+        import fnmatch
+        import os
+        start_dir = os.path.abspath(start_dir)
+        top = os.path.abspath(top_level_dir) if top_level_dir is not None else start_dir
+        if top not in sys.path:
+            sys.path.insert(0, top)
+        tests = []
+        pending = [start_dir]
+        while pending:
+            here = pending.pop(0)
+            for name in sorted(os.listdir(here)):
+                path = os.path.join(here, name)
+                if os.path.isdir(path):
+                    if os.path.isfile(os.path.join(path, '__init__.py')):
+                        pending.append(path)
+                    continue
+                if not name.endswith('.py') or not fnmatch.fnmatch(name, pattern):
+                    continue
+                dotted = os.path.relpath(path, top)[:-3].replace('/', '.')
+                __import__(dotted)
+                tests.append(self.loadTestsFromModule(sys.modules[dotted], pattern=pattern))
+        return self.suiteClass(tests)
+
 
 defaultTestLoader = TestLoader()
 
@@ -664,7 +690,15 @@ class TestResult:
         exctype, value, tb = err
         while tb is not None and '__unittest' in tb.tb_frame.f_globals:
             tb = tb.tb_next
-        return ''.join(traceback.format_exception(exctype, value, tb))
+        length = None
+        if exctype is test.failureException:
+            # A failed assertion stops before the frames of this module that raised it.
+            length = 0
+            level = tb
+            while level is not None and '__unittest' not in level.tb_frame.f_globals:
+                length += 1
+                level = level.tb_next
+        return ''.join(traceback.format_exception(exctype, value, tb, limit=length))
 
     def __repr__(self):
         return ("<%s run=%i errors=%i failures=%i>" %
@@ -849,8 +883,13 @@ class TestProgram:
                 names.append(arg)
         if not names and defaultTest is not None:
             names = [defaultTest] if isinstance(defaultTest, str) else list(defaultTest)
+        if self.module is None:
+            # The command line names modules or their files, and discovery finds the rest.
+            names = [_convert_name(name) for name in names]
         if names:
             self.test = testLoader.loadTestsFromNames(names, self.module)
+        elif self.module is None:
+            self.test = testLoader.discover('.')
         else:
             self.test = testLoader.loadTestsFromModule(self.module)
         runner = testRunner or TextTestRunner
@@ -862,3 +901,23 @@ class TestProgram:
 
 
 main = TestProgram
+
+
+def _convert_name(name):
+    # A file of the working tree becomes its dotted module name, as CPython's `-m unittest`.
+    import os
+    if os.path.isfile(name) and name.lower().endswith('.py'):
+        if os.path.isabs(name):
+            rel_path = os.path.relpath(name, os.getcwd())
+            if os.path.isabs(rel_path) or rel_path.startswith(os.pardir):
+                return name
+            name = rel_path
+        return os.path.normpath(name)[:-3].replace('/', '.')
+    return name
+
+
+if __name__ == '__main__':
+    # `python -m unittest` runs this copy, so the tests come from the imported module, whose
+    # TestCase the test modules subclass.
+    import unittest
+    unittest.main(module=None)

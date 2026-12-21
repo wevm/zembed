@@ -105,7 +105,8 @@
     // A check for a stop between the slices of an entered script took it to 3,044,682 bytes.
     // The grouped order of a torn failed report, as in the core module, took it to 3,044,781.
     // A limit in the binding of the image's host, as in the core module, took it to 3,044,833.
-    .core_sh_wasm_bytes = 3_044_900,
+    // `python3 FILE`, `python3 -` and `python3 -m` in `shell.pythonCommand` took it to 3,044,943.
+    .core_sh_wasm_bytes = 3_045_000,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback

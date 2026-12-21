@@ -139,7 +139,7 @@ final class Recorder: @unchecked Sendable {
 
 @Test func shellInspectFollowsSpawnOrExecForPython() async throws {
   let sandbox = try await Sandbox.create(Create(tools: [fs(), sh(), python()]))
-  let source = "python3 run.py || python3 -c 'print(6 * 7)'"
+  let source = "python3 -V || python3 -c 'print(6 * 7)'"
   // Spawn runs `python3 -c` in the sandbox, and exec's host answers no command.
   #expect(try sandbox.sh.inspect(source).commands.map(\.kind) == [.unknown, .utility])
   #expect(try sandbox.sh.inspect(source, exec: true).commands.map(\.kind) == [.unknown, .unknown])

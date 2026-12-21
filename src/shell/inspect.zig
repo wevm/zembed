@@ -172,12 +172,17 @@ pub const Options = struct {
 };
 
 /// Whether a host with Python runs `argv` itself: `python` or `python3` with `-c` and a
-/// source. The SDK's host and inspection both decide by this function.
+/// source, `-m` and a module, `-` or nothing for a script on stdin, or a script's path. Any
+/// other option goes to the host. The SDK's host and inspection both decide by this function.
 pub fn pythonCommand(argv: []const Bytes) bool {
     assert(argv.len <= max_len);
-    if (argv.len < 3 or !eql(argv[1], "-c")) return false;
-    assert(argv.len >= 3);
-    return eql(argv[0], "python") or eql(argv[0], "python3");
+    if (argv.len == 0) return false;
+    if (!eql(argv[0], "python") and !eql(argv[0], "python3")) return false;
+    if (argv.len == 1) return true;
+    const flag = argv[1];
+    if (eql(flag, "-c") or eql(flag, "-m")) return argv.len >= 3;
+    assert(argv.len >= 2);
+    return eql(flag, "-") or (flag.len > 0 and flag[0] != '-');
 }
 
 /// Where a walk changes the state it tracks: a subshell restores it, a branch or a loop

@@ -1497,7 +1497,7 @@ fn shell_inspect_follows_spawn_or_exec_for_python() -> Result<(), sandbox::HostE
         sandbox::sh(),
         sandbox::python(),
     ]))?;
-    let source = "python3 run.py || python3 -c 'print(6 * 7)'";
+    let source = "python3 -V || python3 -c 'print(6 * 7)'";
     let kinds = |report: sandbox::Inspection| -> Vec<sandbox::CommandKind> {
         report.commands.iter().map(|c| c.kind).collect()
     };

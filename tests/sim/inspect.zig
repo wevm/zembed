@@ -73,11 +73,16 @@ fn isTool(name: Bytes) bool {
 }
 
 /// Whether the SDK's `spawn` host runs a command in the sandbox's Python: `python` or `python3`
-/// with `-c` and a source (src/sdk/script.zig, `Pass.execute`), stated here without the shell.
+/// with `-c` and a source, `-m` and a module, `-` or nothing for stdin, or a script's path
+/// (src/sdk/script.zig, `Pass.execute`), stated here without the shell.
 fn python(name: Bytes, args: []const Bytes) bool {
     assert(name.len > 0);
     const named = std.mem.eql(u8, name, "python") or std.mem.eql(u8, name, "python3");
-    return named and args.len >= 2 and std.mem.eql(u8, args[0], "-c");
+    if (!named) return false;
+    if (args.len == 0) return true;
+    const first = args[0];
+    if (std.mem.eql(u8, first, "-c") or std.mem.eql(u8, first, "-m")) return args.len >= 2;
+    return std.mem.eql(u8, first, "-") or !std.mem.startsWith(u8, first, "-");
 }
 
 /// What the SDK passes `inspect` for each entry point: `exec`'s host answers no command.
@@ -290,6 +295,8 @@ const plain = [_]Block{
     .{ .text = "python3 -c 'print(1)'" },
     redirect("python -c 'print(2)' > /work/py.txt", "/work/py.txt", true),
     .{ .text = "python3 tool.py || echo missing" },
+    .{ .text = "python3 -V || python3 -m json.tool < /work/a.txt" },
+    .{ .text = "python3 -c || python3 -m || echo 'print(5)' | python3 -" },
     .{ .text = "python3() { echo shadow; }; python3 -c 'print(3)'", .defines = "python3" },
 };
 
