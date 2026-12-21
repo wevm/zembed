@@ -152,10 +152,13 @@ function listRemote(path) {
   return entries;
 }
 
-// Every change carries the cell's clock, which the host stamps as the file's times.
+// Every change carries the cell's clock, which the host stamps as the file's times, and its
+// number in the cell. The heap keeps the count, so a restored cell numbers on from it and a
+// backend sees a repeated change under the same operation ID.
+let changes = 0;
 function tell(request) {
   snapshot?.clear();
-  return ask({ ...request, time: now() });
+  return ask({ ...request, time: now(), change: ++changes });
 }
 
 function writeRemote(path, bytes) {

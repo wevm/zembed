@@ -245,6 +245,9 @@ const Adapter = struct {
     /// A manual cell's synchronous call that no action answers waits on the host, as an
     /// asynchronous call does. An automatic cell denies it.
     manual: bool = false,
+    /// The root run's ID, which scopes the IDs of the cell's Node file changes. A child cell
+    /// takes its policy's `scope` instead. The cell owns the text.
+    run_id: []const u8 = "",
 
     // A session turn that names its tools keeps only those synchronous tools.
     fn keep(self: *Adapter, gpa: Allocator, tools: ?Sandbox.Names) Allocator.Error!void {
@@ -538,7 +541,22 @@ const Adapter = struct {
             if (!allowed(s.write, path)) return error.Denied;
             if (rename and !allowed(s.write, try field(input, "to"))) return error.Denied;
         }
-        return guest.workspace(files, gpa, input, out);
+        var view = files;
+        view.operation = try self.operation(gpa, input);
+        return guest.workspace(view, gpa, input, out);
+    }
+
+    /// The ID of a Node file change: the cell's scope, `#` and the change's number, which the
+    /// guest's `fs` module counts in the heap. A snapshot keeps the count, and a blocked call
+    /// runs again with its saved input, so a restore and a resume repeat the ID. An unnamed
+    /// run has no scope, so its changes carry an empty ID, as its calls do.
+    fn operation(self: Adapter, gpa: Allocator, input: std.json.Value) ![]const u8 {
+        const number = input.object.get("change") orelse return "";
+        if (number != .integer or number.integer <= 0) return error.Denied;
+        const policy = self.policy orelse return "";
+        const scope = if (policy.scope.len != 0) policy.scope else self.run_id;
+        if (scope.len == 0) return "";
+        return gpa.print("{s}#{d}", .{ scope, number.integer });
     }
 
     fn field(input: std.json.Value, key: []const u8) ![]const u8 {
@@ -1102,6 +1120,10 @@ const CellContext = struct {
             timers: Cell.Timers = .auto,
             previous: ?*Cell = null,
             manual: bool = false,
+            /// Name the run before the first step, with `id` or a random ID, so the step's
+            /// file changes carry the run's ID.
+            named: bool = false,
+            id: ?[]const u8 = null,
         },
     ) Error!Cell {
         // The previous cell goes whether or not the new one takes its memory.
@@ -1177,6 +1199,7 @@ const CellContext = struct {
             // unsupplied synchronous call waits on the host.
             cell.timers = turn.timers;
             cell.setManual(turn.manual);
+            if (turn.named) try cell.nameRun(turn.id);
             cell.raw.?.stored = stored_text.written();
             defer cell.raw.?.stored = &.{};
             try cell.update(cell.raw.?.startWithLanguage(context, turn.source, runtime.language(turn.typescript)));
@@ -2226,6 +2249,7 @@ const Checkpoint = struct {
         errdefer cell.deinit();
         cell.run_id = try runtime.allocator.dupe(u8, saved.run);
         cell.unnamed = saved.run.len == 0;
+        cell.named();
         const loop = try cell.start();
         const m = &loop.machine;
         try saved.recover(m.root());
@@ -2973,12 +2997,21 @@ pub const Cell = struct {
         if (id) |text| {
             if (!validRun(text)) return error.Unsupported;
             cell.run_id = try gpa.dupe(u8, text);
+            cell.named();
             return;
         }
         var seed: [8]u8 = undefined;
         cell.runtime.shared.io.random(&seed);
         cell.run_id = try gpa.dupe(u8, &std.fmt.bytesToHex(seed, .lower));
         assert(cell.run_id.len == 16);
+        cell.named();
+    }
+
+    // The adapter scopes the IDs of Node file changes by the run's ID, which the cell owns.
+    fn named(cell: *Cell) void {
+        const adapter = cell.adapter orelse return;
+        adapter.run_id = cell.run_id;
+        assert(adapter.run_id.len == cell.run_id.len);
     }
 
     // A caller's run ID holds no `/`, which separates the call numbers of an operation ID.
@@ -2993,6 +3026,7 @@ pub const Cell = struct {
         assert(id.len != 0);
         if (!journal.valid(id)) return error.Unsupported;
         cell.run_id = try cell.runtime.allocator.dupe(u8, id);
+        cell.named();
     }
 
     pub const NextError = Error || Io.Cancelable || error{Unanswered};
@@ -5439,6 +5473,9 @@ pub const Sandbox = struct {
         access: volume.Access = .{},
         /// An action's own operation ID, which its nested calls and runs extend.
         operation: Operation = .{},
+        /// The operation ID of the `js.exec` call a child cell answers, which scopes the IDs
+        /// of the child's Node file changes. Empty for a root cell, which uses its run's ID.
+        scope: []const u8 = "",
 
         const Operation = struct {
             prefix: []const u8 = "",
@@ -6043,6 +6080,10 @@ pub const Sandbox = struct {
         /// Nanoseconds that replace the sandbox's clock for this view's writes. Node `fs` in
         /// a cell sets the cell's own clock, which a deterministic cell repeats on replay.
         time: ?i64 = null,
+        /// The operation ID that each change this view sends a backend carries, as
+        /// `Filesystem.Backend.operation` receives it. A guest's `fs` call sets its call's
+        /// ID, and Node `fs` in a cell sets the cell's scope and the change's number.
+        operation: []const u8 = "",
         pub const Version = struct { machine: [16]u8, revision: u32 };
 
         /// Run one call in the guest's JSON form, such as `stat` with `{"path":"a"}`, and write
@@ -6148,6 +6189,7 @@ pub const Sandbox = struct {
             }
             var stamped = request;
             stamped.time = self.time orelse owner.fileTime();
+            stamped.operation = self.operation;
             if (owner.stored) |store| return store.apply(&owner.tree.?, p.access, stamped, retry);
             if (retry != null) return error.Unsupported;
             return owner.tree.?.apply(p.access, stamped);
@@ -6732,10 +6774,12 @@ pub const Sandbox = struct {
                 .timers = options.timers,
                 .previous = options.previous,
                 .manual = true,
+                .named = true,
+                .id = options.id,
             });
             errdefer cell.deinit();
             assert(cell.manual);
-            try cell.nameRun(options.id);
+            assert(cell.run_id.len != 0);
             if (options.answers.len != 0) try cell.replay();
             return cell;
         }
@@ -6822,15 +6866,15 @@ pub const Sandbox = struct {
                 steps.metered = true;
                 child.depth += 1;
             }
+            // A run that an action starts extends the action's operation ID.
+            const origin = self.link.branch().policy.?.operation;
+            const nested = if (options.id == null) try origin.next(shared, steps.scratch.allocator()) else null;
+            steps.job.name = .{ .id = nested orelse options.id, .nested = nested != null };
             if (try steps.job.open(source, &steps.owned)) |ending| {
                 steps.stop(ending);
                 return steps;
             }
             steps.cell = &steps.owned;
-            // A run that an action starts extends the action's operation ID.
-            const origin = self.link.branch().policy.?.operation;
-            const nested = if (options.id == null) try origin.next(shared, steps.scratch.allocator()) else null;
-            if (nested) |name| try steps.owned.nameNested(name) else try steps.owned.nameRun(options.id);
             try steps.attach();
             return steps;
         }
@@ -6869,6 +6913,15 @@ pub const Sandbox = struct {
         wake: *Io.Event = undefined,
         /// The host the driver delivers to, set when the run starts. Children forward to it.
         delivered: Host = .{},
+        /// How a fresh root run names itself before its first step, so its file changes carry
+        /// the run's ID from the start. A child run takes its policy's `scope` instead.
+        name: ?Name = null,
+
+        const Name = struct {
+            /// The caller's `id`, an action's nested ID, or null for a random one.
+            id: ?[]const u8 = null,
+            nested: bool = false,
+        };
 
         // Only the control thread delivers, so events and forwarded messages never interleave.
         fn notify(self: *Job, event: Event) Io.Cancelable!void {
@@ -6932,6 +6985,13 @@ pub const Sandbox = struct {
                 .shared = shared,
                 .policy = self.policy,
             }, raw);
+            if (self.name) |name| {
+                const named = if (name.nested) cell.nameNested(name.id.?) else cell.nameRun(name.id);
+                named catch |err| {
+                    cell.deinit();
+                    return err;
+                };
+            }
             self.start(cell, source) catch |err| {
                 cell.deinit();
                 return switch (err) {
@@ -7221,12 +7281,12 @@ pub const Sandbox = struct {
         }
 
         // Private file calls run on the control thread, one at a time.
-        fn files(self: *Job, op: guest.Action, input: []const u8) ![]const u8 {
+        fn files(self: *Job, op: guest.Action, input: []const u8, operation: []const u8) ![]const u8 {
             const gpa = self.shared.allocator;
             var arena = Arena.init(gpa);
             defer arena.deinit();
             const dispatcher: guest = .{
-                .files = .{ .view = self.policy.branch.? },
+                .files = .{ .view = self.policy.branch.?, .operation = operation },
                 .scratch = arena.allocator(),
                 .size = @min(volume.max_file, self.policy.grants.limits.memory_bytes),
             };
@@ -7856,7 +7916,10 @@ pub const Sandbox = struct {
             const result: Answer = result: {
                 m.shared.acquire(job.policy) catch |err| break :result Job.refusal(err);
                 defer m.shared.release();
-                const bytes = job.files(op, call.input) catch |err| switch (err) {
+                // Each change carries the call's operation ID, which a retry and a restore repeat.
+                const id = try m.operation(gpa, node, call.id);
+                defer gpa.free(id);
+                const bytes = job.files(op, call.input, id) catch |err| switch (err) {
                     error.Storage, error.OwnershipLost, error.Uncertain, error.Corrupt => |failure| return failure,
                     error.Pending => {
                         try m.wait(node, call, op);
@@ -7996,6 +8059,8 @@ pub const Sandbox = struct {
                 child.arena.deinit();
                 gpa.destroy(child);
             };
+            // The child's Node file changes take IDs under the call it answers.
+            child.policy.scope = try m.operation(child.arena.allocator(), node, call.id);
             if (frame) |saved| {
                 try child.restore(saved);
             } else {

@@ -1995,11 +1995,15 @@ function dispatch(backend: Backend, op: number, name: string, arg: Uint8Array): 
   if (op === Abi.backendOps.list) return backend.list(name)
   if (op === Abi.backendOps.stat) return backend.stat(name)
   if (op === Abi.backendOps.version) return backend.version
-  if (op === Abi.backendOps.write && write) return write.call(backend, name, arg)
-  if (op === Abi.backendOps.mkdir && mkdir) return mkdir.call(backend, name)
-  if (op === Abi.backendOps.remove && remove) return remove.call(backend, name)
+  // A change's path ends with a zero byte and the change's operation ID.
+  const zero = name.indexOf('\0')
+  const path = zero < 0 ? name : name.slice(0, zero)
+  const change = { operationId: zero < 0 ? '' : name.slice(zero + 1) }
+  if (op === Abi.backendOps.write && write) return write.call(backend, path, arg, change)
+  if (op === Abi.backendOps.mkdir && mkdir) return mkdir.call(backend, path, change)
+  if (op === Abi.backendOps.remove && remove) return remove.call(backend, path, change)
   if (op === Abi.backendOps.rename && rename)
-    return rename.call(backend, name, new TextDecoder().decode(arg))
+    return rename.call(backend, path, new TextDecoder().decode(arg), change)
   throw new TypeError('operation')
 }
 

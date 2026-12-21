@@ -880,6 +880,105 @@ fn mounts_route_each_path_to_its_longest_match() -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
+/// A backend that records each change's operation ID before it lands in the memory.
+#[cfg(feature = "node")]
+#[derive(Default)]
+struct Noted {
+    memory: Memory,
+    seen: std::sync::Mutex<Vec<String>>,
+}
+
+#[cfg(feature = "node")]
+impl sandbox::files::backend::Backend for Noted {
+    fn read(&self, path: &str) -> Result<Vec<u8>, sandbox::files::backend::Failure> {
+        self.memory.read(path)
+    }
+
+    fn list(
+        &self,
+        path: &str,
+    ) -> Result<Vec<sandbox::files::backend::Entry>, sandbox::files::backend::Failure> {
+        self.memory.list(path)
+    }
+
+    fn stat(
+        &self,
+        path: &str,
+    ) -> Result<sandbox::files::backend::Stat, sandbox::files::backend::Failure> {
+        self.memory.stat(path)
+    }
+
+    fn change(
+        &self,
+        request: &sandbox::files::backend::Request,
+        operation: &str,
+    ) -> sandbox::files::backend::Answer {
+        use sandbox::files::backend::Request;
+        let noted = match request {
+            Request::Write(path, _) => format!("{operation} write {path}"),
+            Request::Mkdir(path) => format!("{operation} mkdir {path}"),
+            other => format!("{operation} {other:?}"),
+        };
+        self.seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(noted);
+        self.memory.call(request)
+    }
+}
+
+#[cfg(feature = "node")]
+#[test]
+fn backend_change_carries_the_operation_id() -> Result<(), Box<dyn std::error::Error>> {
+    use sandbox::files::backend::Backend;
+    let noted = Arc::new(Noted::default());
+    let backend: Arc<dyn Backend> = noted.clone();
+    let owner = Sandbox::create(sandbox::Create {
+        tools: vec![
+            sandbox::Tool::from(sandbox::FsOptions {
+                backend: Some(backend),
+                ..Default::default()
+            }),
+            sandbox::javascript(),
+        ],
+        ..Default::default()
+    })?;
+    // Node changes number on in the cell, and `tools.fs` takes its call's ID.
+    let mut cell = owner.js.spawn_with(
+        r"
+        const node = require('node:fs')
+        node.writeFileSync('a', '1')
+        await tools.fs.writeFile({ path: 'b', data: '2' })
+        node.mkdirSync('d')
+        ",
+        zembed::SpawnOptions {
+            id: Some("turn-r".into()),
+            ..Default::default()
+        },
+    )?;
+    assert!(wait(cell.next())?.is_none());
+    // A host's own call is outside any journaled call.
+    owner
+        .fs
+        .write_file(b"e", b"5", sandbox::files::Mode::Upsert)
+        .block()?;
+    let seen = noted
+        .seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(
+        seen,
+        [
+            "turn-r#1 write /a",
+            "turn-r/1 write /b",
+            "turn-r#2 mkdir /d",
+            " write /e"
+        ]
+    );
+    Ok(())
+}
+
 #[test]
 fn backend_replaces_the_private_tree() -> Result<(), Box<dyn std::error::Error>> {
     use sandbox::{HostError, files::backend::Backend};

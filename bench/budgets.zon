@@ -61,7 +61,10 @@
     // took it from 1,420,962 to 1,426,601 bytes: 5,023 in code across 9 functions, 607 in data.
     // Nested scripts that borrow their cell's fuel and memory (`Cell.lend`, `Lender`,
     // `Policy.scriptBudget`) and count levels took it to 1,427,414 bytes.
-    .core_wasm_bytes = 1_427_500,
+    // Operation IDs on backend changes, with the C ABI's `operate` hook and the ID each change
+    // carries through the volume, took it from 1,427,414 to 1,433,059 bytes: about 5,580 in
+    // code and one function, no data.
+    .core_wasm_bytes = 1_433_100,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -92,7 +95,8 @@
     // Nested scripts that borrow their cell's budget, a shared fuel counter across a shell's
     // processes and a `python -c` that borrows from the shell took it to 3,036,623 bytes. The
     // charge of an entered script's reply to the call tree took it to 3,036,831 bytes.
-    .core_sh_wasm_bytes = 3_036_900,
+    // Operation IDs on backend changes, as in the core module above, took it to 3,044,420.
+    .core_sh_wasm_bytes = 3_044_500,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -153,5 +157,6 @@
     // above, took it to 4,889,084.
     // Nested scripts that borrow their cell's budget, as in the shell module above, and
     // Python's level count took it to 4,892,550.
-    .core_py_wasm_bytes = 4_893_000,
+    // Operation IDs on backend changes, as in the core module above, took it to 4,900,791.
+    .core_py_wasm_bytes = 4_900_800,
 }

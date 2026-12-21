@@ -398,6 +398,9 @@ const Memory = struct {
     links: std.StringArrayHashMapUnmanaged(void) = .empty,
     /// The modification time `stat` reports for every entry, in nanoseconds.
     mtime: ?i64 = null,
+    /// The operation ID of the current request, and each change as `ID op path` lines.
+    operation: []const u8 = "",
+    changes: std.ArrayList(u8) = .empty,
     const directory = "\x00dir";
 
     fn get(ctx: ?*anyopaque) *Memory {
@@ -405,6 +408,7 @@ const Memory = struct {
     }
 
     fn deinit(self: *Memory) void {
+        self.changes.deinit(gpa);
         self.modes.deinit(gpa);
         self.links.deinit(gpa);
         for (self.entries.keys(), self.entries.values()) |key, value| {
@@ -438,7 +442,16 @@ const Memory = struct {
     }
 
     fn write(ctx: ?*anyopaque, path: []const u8, data: []const u8) Sandbox.Filesystem.Failure!void {
+        try get(ctx).note("write", path);
         return get(ctx).put(path, data);
+    }
+
+    fn operate(ctx: ?*anyopaque, id: []const u8) void {
+        get(ctx).operation = id;
+    }
+
+    fn note(self: *Memory, op: []const u8, path: []const u8) Sandbox.Filesystem.Failure!void {
+        self.changes.print(gpa, "{s} {s} {s}\n", .{ self.operation, op, path }) catch return error.Storage;
     }
 
     fn list(ctx: ?*anyopaque, path: []const u8, out: *Sandbox.Filesystem.Entries) Sandbox.Filesystem.Failure!void {
@@ -471,21 +484,27 @@ const Memory = struct {
     }
 
     fn mkdir(ctx: ?*anyopaque, path: []const u8) Sandbox.Filesystem.Failure!void {
+        try get(ctx).note("mkdir", path);
         return get(ctx).put(path, directory);
     }
 
     fn remove(ctx: ?*anyopaque, path: []const u8) Sandbox.Filesystem.Failure!void {
-        const self = get(ctx);
-        const entry = self.entries.fetchOrderedRemove(path) orelse return error.NotFound;
-        gpa.free(entry.key);
-        if (entry.value.ptr != directory.ptr) gpa.free(entry.value);
+        try get(ctx).note("remove", path);
+        return drop(get(ctx), path);
     }
 
     fn rename(ctx: ?*anyopaque, from: []const u8, to: []const u8) Sandbox.Filesystem.Failure!void {
         const self = get(ctx);
+        try self.note("rename", from);
         const value = self.entries.get(from) orelse return error.NotFound;
         try self.put(to, value);
-        try remove(ctx, from);
+        try drop(self, from);
+    }
+
+    fn drop(self: *Memory, path: []const u8) Sandbox.Filesystem.Failure!void {
+        const entry = self.entries.fetchOrderedRemove(path) orelse return error.NotFound;
+        gpa.free(entry.key);
+        if (entry.value.ptr != directory.ptr) gpa.free(entry.value);
     }
 
     fn backend(self: *Memory) Sandbox.Filesystem.Backend {
@@ -498,6 +517,7 @@ const Memory = struct {
             .mkdir = mkdir,
             .remove = remove,
             .rename = rename,
+            .operation = operate,
         };
     }
 };
@@ -543,6 +563,40 @@ test "backend: serves host files, guest tools.fs and Node fs from one backend" {
     defer nested.deinit();
     try expectError(error.Storage, nested.next());
     try expectError(error.Closed, nested.checkpoint());
+}
+
+test "backend: each change carries the operation ID of the guest call that makes it" {
+    if (!config.node) return error.SkipZigTest;
+    var memory: Memory = .{};
+    defer memory.deinit();
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{ .backend = memory.backend() }) },
+    });
+    defer box.deinit();
+    // Node changes number on in the cell, `tools.fs` takes its call's ID, and a child's
+    // Node changes number under its `js.exec` call.
+    var cell = try box.js.spawn(
+        \\const fs = require('node:fs')
+        \\fs.writeFileSync('a', '1')
+        \\await tools.fs.writeFile({ path: 'b', data: '2' })
+        \\fs.renameSync('a', 'c')
+        \\await tools.js.exec("require('node:fs').mkdirSync('d')")
+        \\fs.rmSync('b')
+    , .{ .id = "turn-o" });
+    defer cell.deinit();
+    while (try cell.next()) |_| return error.TestUnexpectedResult;
+    try expectEqual(.ok, cell.state().status);
+    // A host's own call is outside any journaled call.
+    _ = try box.fs.writeFile(.{ .path = "e", .data = "5" });
+    try expectEqualStrings(
+        \\turn-o#1 write /a
+        \\turn-o/1 write /b
+        \\turn-o#2 rename /a
+        \\turn-o/2#1 mkdir /d
+        \\turn-o#3 remove /b
+        \\ write /e
+        \\
+    , memory.changes.items);
 }
 
 test "mounts: a failed lookup cannot release a fallback command to the host" {

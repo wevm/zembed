@@ -18,6 +18,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len == 2 and std.mem.eql(u8, args[1], "--mount-metadata")) return mountMetadata(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--stored-scripts")) return storedScripts(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--blocked-sync")) return blockedSync(init);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--operation-ids")) return operationIds(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--shell-bounds")) return shellBounds(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--nested-budget")) return nestedBudget(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--locales")) return locales(init);
@@ -992,6 +993,120 @@ fn storedScripts(init: std.process.Init) !void {
     const line = try arena.print("n:{s}|fenced:{}|operation:{s}|same:{}|result:{d}:{s}", .{
         read.output[0].text, fenced, operation, same, result.exitCode, stdout,
     });
+    try std.Io.File.stdout().writeStreamingAll(init.io, line);
+}
+
+/// Writable storage that records each change's operation ID. It holds `/b`, then `/d/b`
+/// under the directory `/d`, and `/e`, which is all the case writes.
+const Ledger = struct {
+    const Fs = sdk.Sandbox.Filesystem;
+    operation: []const u8 = "",
+    seen: std.ArrayList(u8) = .empty,
+    gpa: std.mem.Allocator,
+    paths: [4][]const u8 = undefined,
+    count: u32 = 0,
+
+    fn of(ctx: ?*anyopaque) *Ledger {
+        return @ptrCast(@alignCast(ctx.?));
+    }
+
+    fn note(self: *Ledger, op: []const u8, path: []const u8) Fs.Failure!void {
+        const comma = if (self.seen.items.len == 0) "" else ",";
+        self.seen.print(self.gpa, "{s}{s} {s} {s}", .{ comma, self.operation, op, path }) catch
+            return error.Storage;
+    }
+
+    fn find(self: *Ledger, path: []const u8) ?u32 {
+        for (self.paths[0..self.count], 0..) |known, i| if (std.mem.eql(u8, known, path)) return @intCast(i);
+        return null;
+    }
+
+    fn add(self: *Ledger, path: []const u8) Fs.Failure!void {
+        if (self.find(path) != null) return;
+        if (self.count == self.paths.len) return error.Storage;
+        self.paths[self.count] = self.gpa.dupe(u8, path) catch return error.Storage;
+        self.count += 1;
+    }
+
+    fn operate(ctx: ?*anyopaque, id: []const u8) void {
+        of(ctx).operation = id;
+    }
+
+    fn read(_: ?*anyopaque, _: []const u8, out: *std.Io.Writer) Fs.Failure!void {
+        out.writeAll("2") catch return error.Storage;
+    }
+
+    fn list(ctx: ?*anyopaque, path: []const u8, out: *Fs.Entries) Fs.Failure!void {
+        const self = of(ctx);
+        for (self.paths[0..self.count]) |known| {
+            const cut = std.mem.findScalarLast(u8, known, '/').?;
+            const parent = if (cut == 0) "/" else known[0..cut];
+            if (!std.mem.eql(u8, parent, path)) continue;
+            try out.add(known[cut + 1 ..], if (std.mem.eql(u8, known, "/d")) .directory else .file);
+        }
+    }
+
+    fn stat(ctx: ?*anyopaque, path: []const u8) Fs.Failure!Fs.Stat {
+        if (std.mem.eql(u8, path, "/")) return .{ .kind = .directory };
+        _ = of(ctx).find(path) orelse return error.NotFound;
+        if (std.mem.eql(u8, path, "/d")) return .{ .kind = .directory };
+        return .{ .kind = .file, .size = 1 };
+    }
+
+    fn write(ctx: ?*anyopaque, path: []const u8, _: []const u8) Fs.Failure!void {
+        try of(ctx).note("write", path);
+        try of(ctx).add(path);
+    }
+
+    fn mkdir(ctx: ?*anyopaque, path: []const u8) Fs.Failure!void {
+        try of(ctx).note("mkdir", path);
+        try of(ctx).add(path);
+    }
+
+    fn remove(_: ?*anyopaque, _: []const u8) Fs.Failure!void {
+        return error.Denied;
+    }
+
+    fn rename(ctx: ?*anyopaque, from: []const u8, to: []const u8) Fs.Failure!void {
+        const self = of(ctx);
+        try self.note("rename", from);
+        const at = self.find(from) orelse return error.NotFound;
+        self.gpa.free(self.paths[at]);
+        self.paths[at] = self.gpa.dupe(u8, to) catch return error.Storage;
+    }
+
+    fn backend(self: *Ledger) Fs.Backend {
+        return .{
+            .context = self,
+            .read = read,
+            .list = list,
+            .stat = stat,
+            .write = write,
+            .mkdir = mkdir,
+            .remove = remove,
+            .rename = rename,
+            .operation = operate,
+        };
+    }
+};
+
+// Each change a writable backend receives carries the operation ID of the guest call that
+// makes it, and a host's own call carries none.
+fn operationIds(init: std.process.Init) !void {
+    var ledger: Ledger = .{ .gpa = init.arena.allocator() };
+    var box = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .tools = &.{ sdk.fs(.{ .backend = ledger.backend() }), sdk.javascript(.{}) },
+    });
+    defer box.deinit();
+    var cell = try box.js.spawn(
+        \\await tools.fs.writeFile({ path: 'b', data: '2' })
+        \\await tools.fs.mkdir({ path: 'd' })
+        \\await tools.fs.rename({ path: 'b', dest: 'd/b' })
+    , .{ .id = "turn-1" });
+    defer cell.deinit();
+    if (try cell.next() != null) return error.Unexpected;
+    _ = try box.fs.writeFile(.{ .path = "e", .data = "5" });
+    const line = try init.arena.allocator().print("changes:{s}", .{ledger.seen.items});
     try std.Io.File.stdout().writeStreamingAll(init.io, line);
 }
 

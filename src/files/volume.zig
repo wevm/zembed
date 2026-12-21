@@ -111,6 +111,9 @@ pub const Request = struct {
     time: ?i64 = null,
     atime: i64 = 0,
     mtime: i64 = 0,
+    /// The operation ID of the guest call that makes this request, which a backend's
+    /// `operation` hook receives. Empty outside a journaled call, such as a host's own call.
+    operation: Bytes = "",
     // Native hosts lend slices directly. Keep their requests free of the Wasm callback.
     upload: if (wasm) ?blocks.Upload else void = if (wasm) null else {},
 
@@ -198,6 +201,11 @@ pub const Backend = struct {
     /// Receives the sandbox clock in nanoseconds before each call that reaches the backend,
     /// so a backend that stamps times stamps the same ones on replay.
     clock: ?*const fn (?*anyopaque, i64) void = null,
+    /// Receives the request's operation ID before each call that reaches the backend, as
+    /// `clock` receives the clock. A replay, a restore and a takeover repeat a change under the
+    /// same ID, and one call changes each path at most once, so a backend that keeps a receipt
+    /// per ID and path applies each change once.
+    operation: ?*const fn (?*anyopaque, Bytes) void = null,
     /// Writes the revision the backend serves, such as a commit, or fails with `NotFound`
     /// when it names none. A read-only mount's `changes` reports it.
     version: ?*const fn (?*anyopaque, *std.Io.Writer) Failure!void = null,
@@ -417,6 +425,8 @@ pub const Volume = struct {
     root_meta: Meta = .fresh(mode_directory | 0o755, 0),
     /// The host clock of the latest request that carried one.
     now: i64 = 0,
+    /// The current request's operation ID, which lasts until the next request.
+    operation: Bytes = "",
     /// Symbolic links in the tree. Paths skip resolution while there are none.
     symlinks: u32 = 0,
     // Resolution writes the source and the destination of one request here.
@@ -1186,6 +1196,7 @@ pub const Volume = struct {
 
     fn applyOnce(self: *Volume, access: Access, r: Request) Error!Reply {
         if (r.time) |time| self.now = time;
+        self.operation = r.operation;
         // A simulation's root may fail a call before it changes anything, as a disk that
         // fails a write or a mode that changed meanwhile would (tests/sim/shell.zig).
         if (comptime @hasDecl(@import("root"), "volume_fault")) {
@@ -1433,6 +1444,7 @@ pub const Volume = struct {
                 .mount => |m| {
                     self.current = m;
                     if (m.backend.clock) |clock| clock(m.backend.context, self.now);
+                    if (m.backend.operation) |hook| hook(m.backend.context, self.operation);
                     if (!resolvable(r.op)) return self.remotePath(access, r, literal);
                     try canonical(m.path, literal);
                     if (readsPath(r.op) and !allows(access.read, literal)) return error.Denied;

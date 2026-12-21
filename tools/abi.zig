@@ -315,7 +315,8 @@ const api =
     \\  // stays valid until the next call on this context.
     \\  int32_t (*sync_tool)(void *context, zembed_str name, zembed_str input, zembed_str *reply);
     \\  // Serves an fs tool's storage. Bits 8 and up of `op` hold the backend's index: 0 for
-    \\  // `backend`, or its place in `mounts`.
+    \\  // `backend`, or its place in `mounts`. A change's path ends with a zero byte and the
+    \\  // operation ID of the guest call that makes it, empty outside a journaled call.
     \\  uint32_t (*backend)(void *context, uint32_t op, const uint8_t *path, uint32_t path_len,
     \\                      const uint8_t *arg, uint32_t arg_len, zembed_sink *sink);
     \\} zembed_host;

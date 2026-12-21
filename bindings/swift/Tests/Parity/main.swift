@@ -496,6 +496,77 @@ func lazyScript() async throws {
       + "|log:\(flat(log))|calls:\(later.calls.joined(separator: ","))")
 }
 
+/// Writable files that record each change's operation ID. A path without bytes is a directory.
+final class Ledger: Backend, @unchecked Sendable {
+  private let lock = NSLock()
+  private var files: [String: [UInt8]?] = [:]
+  private var noted: [String] = []
+  var seen: [String] { lock.withLock { noted } }
+
+  func read(_ path: String) throws -> [UInt8] {
+    try lock.withLock {
+      guard let entry = files[path], let data = entry else { throw BackendError.notFound }
+      return data
+    }
+  }
+
+  func list(_ path: String) throws -> [BackendEntry] {
+    let prefix = path == "/" ? "/" : path + "/"
+    return lock.withLock {
+      files.keys.sorted().compactMap { key in
+        guard key.hasPrefix(prefix) else { return nil }
+        let name = String(key.dropFirst(prefix.count))
+        guard !name.contains("/") else { return nil }
+        return BackendEntry(name: name, kind: files[key]! == nil ? .directory : .file)
+      }
+    }
+  }
+
+  func stat(_ path: String) throws -> BackendStat {
+    if path == "/" { return BackendStat(kind: .directory) }
+    return try lock.withLock {
+      guard let entry = files[path] else { throw BackendError.notFound }
+      guard let data = entry else { return BackendStat(kind: .directory) }
+      return BackendStat(kind: .file, size: UInt64(data.count))
+    }
+  }
+
+  func change(_ request: BackendRequest, operation: String) throws -> BackendReply {
+    try lock.withLock {
+      switch request {
+      case .write(let path, let data):
+        noted.append("\(operation) write \(path)")
+        files[path] = .some(data)
+      case .mkdir(let path):
+        noted.append("\(operation) mkdir \(path)")
+        files[path] = .some(nil)
+      case .rename(let path, let target):
+        noted.append("\(operation) rename \(path)")
+        guard let entry = files.removeValue(forKey: path) else { throw BackendError.notFound }
+        files[target] = .some(entry)
+      default: throw BackendError.denied
+      }
+      return .done
+    }
+  }
+}
+
+// Each change a writable backend receives carries the operation ID of the guest call that makes
+// it, and a host's own call carries none.
+func operationIDs() async throws {
+  let ledger = Ledger()
+  let sandbox = try await Sandbox.create(Create(tools: [fs(backend: ledger), javascript()]))
+  let cell = try sandbox.js.spawn(
+    """
+    await tools.fs.writeFile({ path: 'b', data: '2' })
+    await tools.fs.mkdir({ path: 'd' })
+    await tools.fs.rename({ path: 'b', dest: 'd/b' })
+    """, SpawnOptions(id: "turn-1"))
+  guard try await cell.next() == nil else { throw ParityError("expected the cell to finish") }
+  _ = try await sandbox.fs.writeFile("e", "5")
+  write("changes:\(ledger.seen.joined(separator: ","))")
+}
+
 // A manual cell stops inside a synchronous Node read whose answer lands later, then inside a
 // sync action that no handler supplies. Its checkpoint resumes the action's call. Only a worker
 // built with `-Dlib=node` runs it.
@@ -977,6 +1048,7 @@ case "--inspect": try await inspect(rest.first ?? "")
 case "--async-backend": try await asyncBackend()
 case "--lazy-script": try await lazyScript()
 case "--blocked-sync": try await blockedSync()
+case "--operation-ids": try await operationIDs()
 case "--shell-bounds": try await shellBounds()
 case "--nested-budget": try await nestedBudget()
 case "--github": try await githubRepository()

@@ -13,6 +13,7 @@ let package = Package(
     // The transcript host of tests/sdk/parity.ts, which no product exports.
     .executableTarget(name: "Parity", dependencies: ["Zembed"], path: "Tests/Parity"),
     .executableTarget(name: "Approve", dependencies: ["Zembed"], path: "Examples/Approve"),
+    .executableTarget(name: "Receipts", dependencies: ["Zembed"], path: "Examples/Receipts"),
     .executableTarget(name: "Cell", dependencies: ["Zembed"], path: "Examples/Cell"),
     .executableTarget(name: "Checkpoint", dependencies: ["Zembed"], path: "Examples/Checkpoint"),
     .executableTarget(name: "Declarations", dependencies: ["Zembed"], path: "Examples/Declarations"),

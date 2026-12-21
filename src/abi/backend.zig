@@ -10,6 +10,8 @@
 //! `fetch`: the path holds a URL, the argument its headers, and the reply a little-endian u16
 //! status before the body. A fetched body serves one request. Bits 8 and up of the
 //! operation hold the backend's index: 0 for `backend`, or its place in the fs tool's `mounts`.
+//! A change's path ends with a zero byte and the operation ID of the guest call that makes it,
+//! which a replay, a restore and a takeover repeat. A host keys a receipt on the ID and the path.
 //!
 //! A host whose backend answers later replies `Pending`, then passes the answer to
 //! `zembed_backend_answer`, from any thread and even before the callback returns. The remote
@@ -75,6 +77,8 @@ pub const Remote = struct {
     asked: std.ArrayList(Asked) = .empty,
     /// Changes that reached the host. An answer to an older request is stale.
     changes: u64 = 0,
+    /// The current request's operation ID, which each change's path carries.
+    operation: std.ArrayList(u8) = .empty,
     /// Guards `answers`, `asked` and `changes`, which a host thread can reach mid-step.
     lock: std.atomic.Mutex = .unlocked,
 
@@ -91,6 +95,7 @@ pub const Remote = struct {
             .rename = rename,
             .version = version,
             .attempt = attempt,
+            .operation = operate,
         };
     }
 
@@ -115,6 +120,7 @@ pub const Remote = struct {
             self.gpa.free(asked.arg);
         }
         self.asked.deinit(self.gpa);
+        self.operation.deinit(self.gpa);
     }
 
     fn free(gpa: Allocator, record: Record) void {
@@ -247,8 +253,23 @@ pub const Remote = struct {
         assert(self.records.items.len == 0);
     }
 
+    // Keeps the ID until the next request. A failed copy leaves it empty, which the host reads
+    // as a change outside a journaled call.
+    fn operate(context: ?*anyopaque, id: []const u8) void {
+        const self = of(context);
+        self.operation.clearRetainingCapacity();
+        self.operation.appendSlice(self.gpa, id) catch self.operation.clearRetainingCapacity();
+        assert(self.operation.items.len == 0 or self.operation.items.len == id.len);
+    }
+
     fn invoke(self: *Remote, op: u32, path: []const u8, arg: []const u8, sink: *Sink) Filesystem.Failure!void {
-        return codeOf(try self.askHost(op, path, arg, sink));
+        if (!change(op)) return codeOf(try self.askHost(op, path, arg, sink));
+        // A change's path carries its operation ID after a zero byte, which no path holds.
+        assert(std.mem.findScalar(u8, path, 0) == null);
+        const tagged = std.mem.concat(self.gpa, u8, &.{ path, "\x00", self.operation.items }) catch
+            return error.Storage;
+        defer self.gpa.free(tagged);
+        return codeOf(try self.askHost(op, tagged, arg, sink));
     }
 
     // The host's status for one request, from a replayed record, the table or the host.

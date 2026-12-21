@@ -569,6 +569,8 @@ fn call(
     path: &str,
     arg: &[u8],
 ) -> Option<Result<Encoded, Pending>> {
+    // A change's path ends with a zero byte and the change's operation ID.
+    let (path, operation) = path.split_once('\0').unwrap_or((path, ""));
     let request = match op {
         backend_op::READ => Request::Read(path.to_owned()),
         backend_op::WRITE => Request::Write(path.to_owned(), arg.to_vec()),
@@ -594,8 +596,11 @@ fn call(
         },
         _ => return None,
     };
-    let answer = guard(Answer::Now(Err(Failure::Storage)), || {
-        backend.call(&request)
+    let answer = guard(Answer::Now(Err(Failure::Storage)), || match request {
+        Request::Write(..) | Request::Mkdir(_) | Request::Remove(_) | Request::Rename(..) => {
+            backend.change(&request, operation)
+        }
+        _ => backend.call(&request),
     });
     Some(match answer {
         Answer::Now(result) => Ok(encode(op, result)),

@@ -9,7 +9,7 @@ import * as crypto from 'node:crypto'
 import * as nodeFs from 'node:fs'
 import * as nodeOs from 'node:os'
 import * as nodePath from 'node:path'
-import { Image, type Live, Sandbox, type State } from '../../bindings/ts/dist/index.js'
+import { type Files, Image, type Live, Sandbox, type State } from '../../bindings/ts/dist/index.js'
 import { github, live } from '../../bindings/ts/dist/backends/index.js'
 import { memory } from '../../bindings/ts/dist/stores/index.js'
 import { fs, javascript, network, python, sh, tool } from '../../bindings/ts/dist/tools/index.js'
@@ -839,6 +839,67 @@ text(a + approved + tools.ledger.total() + fs.readFileSync('/work/log', 'utf8'))
       path,
     )
   process.stdout.write(`Differential (${workers.length + 1}): a synchronous call that waits.\n`)
+}
+
+// Each change a writable backend receives carries the operation ID of the guest call that
+// makes it: `tools.fs` calls take their call's ID, and a host's own call carries none.
+{
+  const files = new Map<string, Uint8Array | 'directory'>([['/', 'directory']])
+  const seen: string[] = []
+  const missing = () => {
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+  }
+  const parent = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/'
+  const backend: Files.Backend = {
+    list: (path) =>
+      [...files.keys()]
+        .filter((key) => key !== '/' && parent(key) === path)
+        .map((key) => ({
+          name: key.slice(key.lastIndexOf('/') + 1),
+          type: files.get(key) === 'directory' ? ('directory' as const) : ('file' as const),
+        })),
+    mkdir(path, { operationId }) {
+      seen.push(`${operationId} mkdir ${path}`)
+      files.set(path, 'directory')
+    },
+    read(path) {
+      const value = files.get(path) ?? missing()
+      return value === 'directory' ? missing() : value
+    },
+    remove: (path) => void files.delete(path),
+    rename(path, target, { operationId }) {
+      seen.push(`${operationId} rename ${path}`)
+      files.set(target, files.get(path) ?? missing())
+      files.delete(path)
+    },
+    stat(path) {
+      const value = files.get(path) ?? missing()
+      return value === 'directory' ? { size: 0, type: 'directory' } : { size: value.length, type: 'file' }
+    },
+    write(path, data, { operationId }) {
+      seen.push(`${operationId} write ${path}`)
+      files.set(path, data)
+    },
+  }
+  await using box = await Sandbox.create({ tools: [fs({ backend }), javascript()] })
+  using cell = box.js.spawn(
+    `await tools.fs.writeFile({ path: 'b', data: '2' })
+await tools.fs.mkdir({ path: 'd' })
+await tools.fs.rename({ path: 'b', dest: 'd/b' })`,
+    { id: 'turn-1' },
+  )
+  assert.equal(await cell.next(), undefined)
+  await box.fs.writeFile('e', '5')
+  const line = `changes:${seen.join(',')}`
+  assert.equal(line, 'changes:turn-1/1 write /b,turn-1/2 mkdir /d,turn-1/3 rename /b, write /e')
+  const workers = [rust, zig, ...(swift ? [swift] : [])]
+  for (const path of workers)
+    assert.equal(
+      child.execFileSync(path, ['--operation-ids'], { encoding: 'utf8', input: '', timeout: 60000 }),
+      line,
+      path,
+    )
+  process.stdout.write(`Differential (${workers.length + 1}): the operation ID of each backend change.\n`)
 }
 
 // A scoped view narrows a script's variables, grants and memory. Its pipes hold an eighth of

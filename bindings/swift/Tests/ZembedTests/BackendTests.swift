@@ -124,6 +124,35 @@ final class Memory: Backend, @unchecked Sendable {
   #expect(run.output == [.text("EXDEV,EBUSY")])
 }
 
+/// Memory that records each change's operation ID before the change lands.
+final class Noted: Backend, @unchecked Sendable {
+  let memory = Memory()
+  private let lock = NSLock()
+  private var noted: [String] = []
+  var seen: [String] { lock.withLock { noted } }
+
+  func read(_ path: String) throws -> [UInt8] { try memory.read(path) }
+  func list(_ path: String) throws -> [BackendEntry] { try memory.list(path) }
+  func stat(_ path: String) throws -> BackendStat { try memory.stat(path) }
+
+  func change(_ request: BackendRequest, operation: String) throws -> BackendReply {
+    guard case .write(let path, let data) = request else { throw BackendError.denied }
+    lock.withLock { noted.append("\(operation) write \(path)") }
+    try memory.write(path, data)
+    return .done
+  }
+}
+
+@Test func eachChangeCarriesItsCallsOperationID() async throws {
+  let noted = Noted()
+  let sandbox = try await Sandbox.create(Create(tools: [javascript(), fs(backend: noted)]))
+  // A guest's `tools.fs` call takes its call's ID, and a host's own call carries none.
+  let cell = try sandbox.js.spawn("await tools.fs.writeFile({ path: 'b', data: '2' })", SpawnOptions(id: "turn-s"))
+  #expect(try await cell.next() == nil)
+  _ = try await sandbox.fs.writeFile("e", "5")
+  #expect(noted.seen == ["turn-s/1 write /b", " write /e"])
+}
+
 /// A backend that answers each request after a wait, and logs each request it receives.
 final class Remote: AsyncBackend, @unchecked Sendable {
   let files: Memory

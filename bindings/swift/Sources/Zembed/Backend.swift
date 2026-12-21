@@ -97,6 +97,14 @@ public protocol Backend: Sendable {
   func remove(_ path: String) throws
   /// Moves a path, replacing a file or an empty directory at the target.
   func rename(_ path: String, to target: String) throws
+  /// Answers one change, a `write`, `mkdir`, `remove` or `rename`, with the operation ID of the
+  /// guest call that makes it: `turn-7/2` for a `tools.fs` call, or the cell's scope, `#` and
+  /// the change's number for a Node file call, such as `turn-7#3`. A replay, a restore and a
+  /// takeover send a change again under the same ID, and one call changes each path once, so a
+  /// backend that keys a receipt on the ID and the path applies each change once. The ID is
+  /// empty outside a journaled call, such as a host's own `Files` call. The default ignores it
+  /// and calls the change method.
+  func change(_ request: BackendRequest, operation: String) throws -> BackendReply
   /// Whether the sandbox keeps the edits instead of calling the change methods.
   var isReadOnly: Bool { get }
   /// The revision the backend serves, such as a commit. `Files.changes` reports it.
@@ -114,6 +122,9 @@ extension Backend {
   public func mkdir(_ path: String) throws { throw BackendError.denied }
   public func remove(_ path: String) throws { throw BackendError.denied }
   public func rename(_ path: String, to target: String) throws { throw BackendError.denied }
+  public func change(_ request: BackendRequest, operation: String) throws -> BackendReply {
+    try answer(self, request)
+  }
   public var isReadOnly: Bool { false }
   public var version: String? { nil }
   public var repository: Repository? { nil }
@@ -258,12 +269,18 @@ public enum BackendReply: Sendable, Equatable {
 public protocol AsyncBackend: Backend {
   /// Answers one request, or throws a `BackendError`.
   func load(_ request: BackendRequest) async throws -> BackendReply
+  /// Answers one change with its operation ID, as `Backend.change` does. The default ignores
+  /// the ID and calls `load`.
+  func load(_ request: BackendRequest, operation: String) async throws -> BackendReply
 }
 
 extension AsyncBackend {
   public func read(_ path: String) throws -> [UInt8] { throw BackendError.storage }
   public func list(_ path: String) throws -> [BackendEntry] { throw BackendError.storage }
   public func stat(_ path: String) throws -> BackendStat { throw BackendError.storage }
+  public func load(_ request: BackendRequest, operation: String) async throws -> BackendReply {
+    try await load(request)
+  }
 }
 
 // Serves one backend call from the core. Bits 8 and up of `op` name the backend: `backend`, or
@@ -280,17 +297,21 @@ func serve(
     loads.start(op: op, path: path, arg: arg) { await live.work(op & 0xff, path: path, arg: arg) }
     return UInt32(ZEMBED_BACKEND_PENDING)
   }
+  // A change's path ends with a zero byte and the change's operation ID.
+  let zero = path.firstIndex(of: "\0")
+  let operation = zero.map { String(path[path.index(after: $0)...]) } ?? ""
+  let name = zero.map { String(path[..<$0]) } ?? path
   let request: BackendRequest
   switch op & 0xff {
-  case UInt32(ZEMBED_BACKEND_OP_READ): request = .read(path)
-  case UInt32(ZEMBED_BACKEND_OP_WRITE): request = .write(path, arg)
-  case UInt32(ZEMBED_BACKEND_OP_LIST): request = .list(path)
-  case UInt32(ZEMBED_BACKEND_OP_STAT): request = .stat(path)
-  case UInt32(ZEMBED_BACKEND_OP_MKDIR): request = .mkdir(path)
-  case UInt32(ZEMBED_BACKEND_OP_REMOVE): request = .remove(path)
+  case UInt32(ZEMBED_BACKEND_OP_READ): request = .read(name)
+  case UInt32(ZEMBED_BACKEND_OP_WRITE): request = .write(name, arg)
+  case UInt32(ZEMBED_BACKEND_OP_LIST): request = .list(name)
+  case UInt32(ZEMBED_BACKEND_OP_STAT): request = .stat(name)
+  case UInt32(ZEMBED_BACKEND_OP_MKDIR): request = .mkdir(name)
+  case UInt32(ZEMBED_BACKEND_OP_REMOVE): request = .remove(name)
   case UInt32(ZEMBED_BACKEND_OP_RENAME):
     guard let target = String(bytes: arg, encoding: .utf8) else { return UInt32(ZEMBED_BACKEND_STORAGE) }
-    request = .rename(path, to: target)
+    request = .rename(name, to: target)
   case UInt32(ZEMBED_BACKEND_OP_VERSION): request = .version
   // The argument holds one `Name: value` header per line.
   case UInt32(ZEMBED_BACKEND_OP_FETCH):
@@ -311,15 +332,21 @@ func serve(
     data.withUnsafeBufferPointer { out.update(from: $0.baseAddress!, count: data.count) }
     return UInt32(ZEMBED_BACKEND_OK)
   }
+  let changes = zero != nil
   if let remote = backend as? any AsyncBackend {
     loads.start(op: op, path: path, arg: arg) {
-      do { return encode(op & 0xff, .success(try await remote.load(request))) } catch {
+      do {
+        let reply = changes ? try await remote.load(request, operation: operation) : try await remote.load(request)
+        return encode(op & 0xff, .success(reply))
+      } catch {
         return encode(op & 0xff, .failure(error))
       }
     }
     return UInt32(ZEMBED_BACKEND_PENDING)
   }
-  let (code, data) = encode(op & 0xff, Result { try answer(backend, request) })
+  let (code, data) = encode(op & 0xff, Result {
+    changes ? try backend.change(request, operation: operation) : try answer(backend, request)
+  })
   if code == UInt32(ZEMBED_BACKEND_OK), !data.isEmpty {
     guard let out = zembed_sink_reserve(sink, UInt32(data.count)) else { return UInt32(ZEMBED_BACKEND_STORAGE) }
     data.withUnsafeBufferPointer { out.update(from: $0.baseAddress!, count: data.count) }

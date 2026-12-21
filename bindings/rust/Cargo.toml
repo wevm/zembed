@@ -29,6 +29,10 @@ name = "approve"
 required-features = ["web"]
 
 [[example]]
+name = "receipts"
+required-features = ["node"]
+
+[[example]]
 name = "network"
 required-features = ["web"]
 

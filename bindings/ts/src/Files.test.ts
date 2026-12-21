@@ -576,6 +576,42 @@ describe('shared volume', () => {
     await expect(box.fs.stat('locked')).rejects.toMatchObject({ code: 'busy' })
   })
 
+  test('passes each change the operation ID of the guest call that makes it', async () => {
+    const app = tree({})
+    const seen: string[] = []
+    const backend: Files.Backend = {
+      ...app.backend,
+      mkdir(path, change) {
+        seen.push(`${change.operationId} mkdir ${path}`)
+        return app.backend.mkdir!(path, change)
+      },
+      write(path, data, change) {
+        seen.push(`${change.operationId} write ${path}`)
+        return app.backend.write!(path, data, change)
+      },
+    }
+    await using box = await Sandbox.create({
+      tools: [fs({ backend }), javascript({ lib: ['node'] })],
+    })
+    // Node changes number on in the cell, and `tools.fs` takes its call's ID.
+    const cell = box.js.spawn(
+      `const node = require('node:fs')
+      node.writeFileSync('a', '1')
+      await tools.fs.writeFile({ path: 'b', data: '2' })
+      node.mkdirSync('d')`,
+      { id: 'turn-t' },
+    )
+    expect(await cell.next()).toBeUndefined()
+    // A host's own call is outside any journaled call.
+    await box.fs.writeFile('e', '5')
+    expect(seen).toStrictEqual([
+      'turn-t#1 write /a',
+      'turn-t/1 write /b',
+      'turn-t#2 mkdir /d',
+      ' write /e',
+    ])
+  })
+
   test('pins a GitHub repository at create and loads each blob once', async () => {
     // Replies written by hand from GitHub's REST and raw APIs. Each blob SHA is
     // `printf <bytes> | git hash-object --stdin`.

@@ -54,6 +54,7 @@ pub fn main(init: std.process.Init) !void {
     try network(init);
     try syncTool(init);
     try syncWait(init);
+    if (std.mem.eql(u8, result.stored[1].value, "true")) try receipts(init);
     if (std.mem.eql(u8, result.stored[0].value, "true"))
         try workspace(init, std.mem.eql(u8, result.stored[1].value, "true"));
     var buffer: [1024]u8 = undefined;
@@ -299,6 +300,88 @@ fn syncWait(init: std.process.Init) !void {
     try cell.resolve(.{ .id = call.id, .value = "true" });
     try std.testing.expectEqualStrings("42", cell.state().events[0].output.text);
 }
+
+// Each backend change carries the operation ID of the guest call that makes it. A replay
+// sends a change again under the same ID, so a backend that keeps a receipt per ID and path
+// applies it once.
+fn receipts(init: std.process.Init) !void {
+    var ledger: Ledger = .{};
+    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{ .backend = ledger.backend() }) },
+    });
+    defer sandbox.deinit();
+    var cell = try sandbox.js.spawn("require('node:fs').writeFileSync('invoice', 'paid')", .{ .id = "turn-7" });
+    defer cell.deinit();
+    try std.testing.expectEqualStrings("turn-7#1 /invoice\n", ledger.receipts.buffered());
+}
+
+/// One file's storage, which applies a change only once per operation ID and path.
+const Ledger = struct {
+    const Fs = sdk.Sandbox.Filesystem;
+    operation: []const u8 = "",
+    buffer: [256]u8 = undefined,
+    receipts: std.Io.Writer = .fixed(&.{}),
+    invoice: [64]u8 = undefined,
+    length: ?u32 = null,
+
+    fn of(ctx: ?*anyopaque) *Ledger {
+        return @ptrCast(@alignCast(ctx.?));
+    }
+
+    fn backend(self: *Ledger) Fs.Backend {
+        self.receipts = .fixed(&self.buffer);
+        return .{
+            .context = self,
+            .read = read,
+            .list = list,
+            .stat = stat,
+            .write = write,
+            .mkdir = refuse,
+            .remove = refuse,
+            .rename = move,
+            .operation = operate,
+        };
+    }
+
+    fn operate(ctx: ?*anyopaque, id: []const u8) void {
+        of(ctx).operation = id;
+    }
+
+    fn write(ctx: ?*anyopaque, path: []const u8, data: []const u8) Fs.Failure!void {
+        const self = of(ctx);
+        var key: [64]u8 = undefined;
+        const line = std.fmt.bufPrint(&key, "{s} {s}\n", .{ self.operation, path }) catch return error.Storage;
+        // A repeated change finds its receipt and applies nothing.
+        if (std.mem.indexOf(u8, self.receipts.buffered(), line) != null) return;
+        if (data.len > self.invoice.len) return error.Storage;
+        self.receipts.writeAll(line) catch return error.Storage;
+        @memcpy(self.invoice[0..data.len], data);
+        self.length = @intCast(data.len);
+    }
+
+    fn read(ctx: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Fs.Failure!void {
+        if (!std.mem.eql(u8, path, "/invoice")) return error.NotFound;
+        const self = of(ctx);
+        const length = self.length orelse return error.NotFound;
+        out.writeAll(self.invoice[0..length]) catch return error.Storage;
+    }
+
+    fn list(_: ?*anyopaque, _: []const u8, _: *Fs.Entries) Fs.Failure!void {}
+
+    fn stat(ctx: ?*anyopaque, path: []const u8) Fs.Failure!Fs.Stat {
+        if (std.mem.eql(u8, path, "/")) return .{ .kind = .directory };
+        if (!std.mem.eql(u8, path, "/invoice")) return error.NotFound;
+        return .{ .kind = .file, .size = of(ctx).length orelse return error.NotFound };
+    }
+
+    fn refuse(_: ?*anyopaque, _: []const u8) Fs.Failure!void {
+        return error.Denied;
+    }
+
+    fn move(_: ?*anyopaque, _: []const u8, _: []const u8) Fs.Failure!void {
+        return error.Denied;
+    }
+};
 
 fn total(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
     return .{ .value = "42" };

@@ -221,6 +221,18 @@ pub trait Backend: Send + Sync {
     fn live(&self) -> Option<&super::live::Live> {
         None
     }
+    /// Answer one change, a [`Request::Write`], [`Request::Mkdir`], [`Request::Remove`] or
+    /// [`Request::Rename`], with the operation ID of the guest call that makes it: `turn-7/2`
+    /// for a `tools.fs` call, or the cell's scope, `#` and the change's number for a Node file
+    /// call, such as `turn-7#3`. A replay, a restore and a takeover send a change again under
+    /// the same ID, and one call changes each path once, so a backend that keys a receipt on the
+    /// ID and the path applies each change once. The ID is empty outside a journaled call, such
+    /// as a host's own [`crate::sandbox::Files`] call. The default ignores it and answers
+    /// through [`Backend::call`].
+    fn change(&self, request: &Request, operation: &str) -> Answer {
+        let _ = operation;
+        self.call(request)
+    }
     /// Answer one request. The default answers at once through the methods above. Return
     /// [`Answer::Later`] to answer from storage that needs a wait, such as a network call. A
     /// synchronous guest call on a request still waiting stops the cell at the call on an

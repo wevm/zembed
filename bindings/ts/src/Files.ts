@@ -25,18 +25,20 @@ export type Backend = {
    */
   readonly live?: Live.Options | undefined
   /** Create one directory. The parent exists. */
-  readonly mkdir?: ((path: string) => Answer<void>) | undefined
+  readonly mkdir?: ((path: string, change: Backend.Change) => Answer<void>) | undefined
   /** Return a file's bytes. */
   readonly read: (path: string) => Answer<Uint8Array>
   /** Remove a file or an empty directory. */
-  readonly remove?: ((path: string) => Answer<void>) | undefined
+  readonly remove?: ((path: string, change: Backend.Change) => Answer<void>) | undefined
   /**
    * A GitHub repository the sandbox serves itself, as `github()` from `zembed/backends`
    * returns. The sandbox then calls none of the other methods and fetches through `fetch`.
    */
   readonly repository?: Repository | undefined
   /** Move a path, replacing a file or an empty directory at the target. */
-  readonly rename?: ((path: string, target: string) => Answer<void>) | undefined
+  readonly rename?:
+    | ((path: string, target: string, change: Backend.Change) => Answer<void>)
+    | undefined
   /** Describe a path, or throw `ENOENT`. Directories report size zero. */
   readonly stat: (path: string) => Answer<Stat>
   /** The revision the backend serves, such as a commit. `changes` reports it. */
@@ -46,7 +48,24 @@ export type Backend = {
    * sandbox keeps every edit in its private tree and never calls `mkdir`, `remove` or
    * `rename`. `changes` reads the edits back and `apply` sets them.
    */
-  readonly write?: ((path: string, data: Uint8Array) => Answer<void>) | undefined
+  readonly write?:
+    | ((path: string, data: Uint8Array, change: Backend.Change) => Answer<void>)
+    | undefined
+}
+
+/** The types of `Backend`. */
+export declare namespace Backend {
+  /** What each change carries beside its paths and bytes. */
+  type Change = {
+    /**
+     * The operation ID of the guest call that makes the change: `turn-7/2` for a `tools.fs`
+     * call, or the cell's scope, `#` and the change's number for a Node file call, such as
+     * `turn-7#3`. A replay, a restore and a takeover send a change again under the same ID, and
+     * one call changes each path once. Key a receipt on the ID and the path to apply each
+     * change once. Empty outside a journaled call, such as a host's own `sandbox.fs` call.
+     */
+    operationId: string
+  }
 }
 
 /**

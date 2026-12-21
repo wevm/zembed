@@ -62,6 +62,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--blocked-sync") {
         return blocked_sync(&mut out);
     }
+    if source.as_deref() == Some("--operation-ids") {
+        return operation_ids(&mut out);
+    }
     if source.as_deref() == Some("--shell-bounds") {
         return shell_bounds(&mut out);
     }
@@ -1057,6 +1060,165 @@ fn stored_scripts(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>
         out,
         "n:{n}|fenced:{fenced}|operation:{operation}|same:{same}|result:{code}:{stdout}"
     )?;
+    Ok(())
+}
+
+/// Writable files that record each change's operation ID. A path without bytes is a directory.
+#[derive(Default)]
+struct Ledger {
+    files: std::sync::Mutex<std::collections::BTreeMap<String, Option<Vec<u8>>>>,
+    seen: std::sync::Mutex<Vec<String>>,
+}
+
+impl sandbox::files::backend::Backend for Ledger {
+    fn read(&self, path: &str) -> Result<Vec<u8>, sandbox::files::backend::Failure> {
+        let files = self
+            .files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        files
+            .get(path)
+            .cloned()
+            .flatten()
+            .ok_or(sandbox::files::backend::Failure::NotFound)
+    }
+
+    fn list(
+        &self,
+        path: &str,
+    ) -> Result<Vec<sandbox::files::backend::Entry>, sandbox::files::backend::Failure> {
+        use sandbox::files::backend::{Entry, Kind};
+        let files = self
+            .files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prefix = if path == "/" {
+            "/".to_owned()
+        } else {
+            format!("{path}/")
+        };
+        Ok(files
+            .iter()
+            .filter_map(|(key, data)| {
+                let name = key.strip_prefix(&prefix)?;
+                (!name.contains('/')).then(|| Entry {
+                    name: name.into(),
+                    kind: if data.is_some() {
+                        Kind::File
+                    } else {
+                        Kind::Directory
+                    },
+                })
+            })
+            .collect())
+    }
+
+    fn stat(
+        &self,
+        path: &str,
+    ) -> Result<sandbox::files::backend::Stat, sandbox::files::backend::Failure> {
+        use sandbox::files::backend::{Failure, Kind, Stat};
+        if path == "/" {
+            return Ok(Stat {
+                kind: Kind::Directory,
+                ..Stat::default()
+            });
+        }
+        let files = self
+            .files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match files.get(path) {
+            Some(Some(data)) => Ok(Stat {
+                kind: Kind::File,
+                size: data.len() as u64,
+                ..Stat::default()
+            }),
+            Some(None) => Ok(Stat {
+                kind: Kind::Directory,
+                ..Stat::default()
+            }),
+            None => Err(Failure::NotFound),
+        }
+    }
+
+    fn change(
+        &self,
+        request: &sandbox::files::backend::Request,
+        operation: &str,
+    ) -> sandbox::files::backend::Answer {
+        use sandbox::files::backend::{Answer, Failure, Reply, Request};
+        let mut files = self
+            .files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (noted, result) = match request {
+            Request::Write(path, data) => {
+                files.insert(path.clone(), Some(data.clone()));
+                (format!("{operation} write {path}"), Ok(Reply::Done))
+            }
+            Request::Mkdir(path) => {
+                files.insert(path.clone(), None);
+                (format!("{operation} mkdir {path}"), Ok(Reply::Done))
+            }
+            Request::Rename(path, target) => {
+                let result = match files.remove(path) {
+                    Some(data) => {
+                        files.insert(target.clone(), data);
+                        Ok(Reply::Done)
+                    }
+                    None => Err(Failure::NotFound),
+                };
+                (format!("{operation} rename {path}"), result)
+            }
+            other => (format!("{operation} {other:?}"), Err(Failure::Denied)),
+        };
+        self.seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(noted);
+        Answer::Now(result)
+    }
+}
+
+/// Each change a writable backend receives carries the operation ID of the guest call that
+/// makes it, and a host's own call carries none.
+fn operation_ids(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let ledger = std::sync::Arc::new(Ledger::default());
+    let backend: std::sync::Arc<dyn sandbox::files::backend::Backend> = ledger.clone();
+    let sandbox = Sandbox::create(sandbox::Create {
+        tools: vec![
+            sandbox::FsOptions {
+                backend: Some(backend),
+                ..Default::default()
+            }
+            .into(),
+            sandbox::javascript(),
+        ],
+        ..sandbox::Create::default()
+    })?;
+    let mut cell = sandbox.js.spawn_with(
+        concat!(
+            "await tools.fs.writeFile({ path: 'b', data: '2' })\n",
+            "await tools.fs.mkdir({ path: 'd' })\n",
+            "await tools.fs.rename({ path: 'b', dest: 'd/b' })",
+        ),
+        SpawnOptions::default().id("turn-1"),
+    )?;
+    if block(cell.next())?.is_some() {
+        return Err("expected the cell to finish".into());
+    }
+    block(
+        sandbox
+            .fs
+            .write_file(b"e", b"5", sandbox::files::Mode::Upsert),
+    )?;
+    let seen = ledger
+        .seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .join(",");
+    write!(out, "changes:{seen}")?;
     Ok(())
 }
 
