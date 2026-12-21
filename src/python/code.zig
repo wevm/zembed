@@ -179,6 +179,13 @@ pub const Op = enum(u8) {
     }
 };
 
+/// `import_name` operand flags above the name index: the statement is a `lazy` import.
+pub const import_lazy: u32 = 1 << 24;
+/// The import is at module level outside a `try`, so the lazy imports mode may apply.
+pub const import_eligible: u32 = 1 << 25;
+/// The bits of an `import_name` operand that index its name.
+pub const import_name_mask: u32 = (1 << 24) - 1;
+
 /// A code object's frame layout, computed once when the code is built. Offsets index a
 /// frame's values.
 pub const Layout = extern struct {

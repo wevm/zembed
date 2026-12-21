@@ -442,6 +442,7 @@ pub const Parser = struct {
     fn funcDef(p: *Parser, decorators: []*Expr, is_async: bool, line: Pos) Error!*Stmt {
         _ = try p.advance();
         const name = try p.identifier();
+        if (std.mem.eql(u8, name, "__debug__")) return p.fail("cannot assign to __debug__");
         const tparams: []ast.TypeParam = if (p.isOp("[")) try p.typeParams() else &.{};
         try p.expectOp("(");
         const args = try p.parameters(")", true);
@@ -506,6 +507,7 @@ pub const Parser = struct {
     fn classDef(p: *Parser, decorators: []*Expr, line: Pos) Error!*Stmt {
         _ = try p.advance();
         const name = try p.identifier();
+        if (std.mem.eql(u8, name, "__debug__")) return p.fail("cannot assign to __debug__");
         const tparams: []ast.TypeParam = if (p.isOp("[")) try p.typeParams() else &.{};
         var bases: []*Expr = &.{};
         var kws: []ast.Keyword = &.{};
@@ -658,7 +660,9 @@ pub const Parser = struct {
             if (std.mem.eql(u8, w, "global") or std.mem.eql(u8, w, "nonlocal")) return p.scopeStmt();
             if (std.mem.eql(u8, w, "del")) {
                 _ = try p.advance();
+                if (p.isOp("*")) return p.fail("cannot delete starred");
                 const targets = try p.exprList();
+                for (targets) |t| try p.checkDelete(t);
                 return p.stmt(line, .{ .delete = targets });
             }
             if (std.mem.eql(u8, w, "assert")) {
@@ -812,7 +816,13 @@ pub const Parser = struct {
             }
             if (p.isOp(":")) {
                 _ = try p.advance();
-                try p.checkTarget(first, false);
+                switch (first.kind) {
+                    .tuple => return p.fail("only single target (not tuple) can be annotated"),
+                    .list => return p.fail("only single target (not list) can be annotated"),
+                    .name, .attribute => try p.checkDebug(first, "assign to"),
+                    .subscript => {},
+                    else => return p.fail("illegal target for annotation"),
+                }
                 const annotation = try p.expression();
                 const value = if (try p.takeOp("=")) try p.assignValue() else null;
                 const simple_name = first.kind == .name and !first.parens;
@@ -833,8 +843,81 @@ pub const Parser = struct {
             try targets.append(p.gpa, value);
         }
         _ = targets.pop();
+        // One target and one plain value may be a comparison written with `=`.
+        const single = targets.items.len == 1 and value.kind != .tuple and value.kind != .starred;
+        if (single) if (hereName(first)) |what| {
+            const fmt = "cannot assign to {s} here. Maybe you meant '==' instead of '='?";
+            return p.fail(try p.gpa.print(fmt, .{what}));
+        };
         for (targets.items) |t| try p.checkTarget(t, true);
         return p.stmt(line, .{ .assign = .{ .targets = targets.items, .value = value } });
+    }
+
+    /// The name of an invalid target that CPython reports as a mistaken `==`, which excludes
+    /// displays, generators and the constants None, True and False.
+    fn hereName(e: *const Expr) ?[]const u8 {
+        switch (e.kind) {
+            .name, .attribute, .subscript, .starred, .list, .tuple, .generator => return null,
+            .constant => |k| if (k == .none or k == .true or k == .false) return null,
+            // Only a `bitwise_or` expression or an atom reads as a mistaken comparison.
+            .yield, .yield_from, .lambda, .if_exp, .compare, .boolop, .named => {
+                if (!e.parens) return null;
+            },
+            .unary => |u| if (u.op == .not and !e.parens) return null,
+            else => {},
+        }
+        return exprName(e);
+    }
+
+    /// CPython's name of an expression in a message about an invalid target, or null for a
+    /// valid one.
+    fn exprName(e: *const Expr) ?[]const u8 {
+        return switch (e.kind) {
+            .name, .attribute, .subscript, .starred, .list, .tuple => null,
+            .constant => |k| switch (k) {
+                .none => "None",
+                .true => "True",
+                .false => "False",
+                .ellipsis => "ellipsis",
+                else => "literal",
+            },
+            .call => "function call",
+            .lambda => "lambda",
+            .boolop, .binop, .unary => "expression",
+            .generator => "generator expression",
+            .yield, .yield_from => "yield expression",
+            .await => "await expression",
+            .list_comp => "list comprehension",
+            .set_comp => "set comprehension",
+            .dict_comp => "dict comprehension",
+            .dict => "dict literal",
+            .set => "set display",
+            .joined => "f-string expression",
+            .template => "t-string expression",
+            .compare => "comparison",
+            .if_exp => "conditional expression",
+            .named => "named expression",
+            .slice => "expression",
+        };
+    }
+
+    /// Refuses `__debug__` as a target, as CPython's compiler does.
+    fn checkDebug(p: *Parser, e: *const Expr, verb: []const u8) Error!void {
+        const n = switch (e.kind) {
+            .name => |n| n,
+            .attribute => |a| a.name,
+            else => return,
+        };
+        if (std.mem.eql(u8, n, "__debug__")) return p.fail(try p.gpa.print("cannot {s} __debug__", .{verb}));
+    }
+
+    fn checkDelete(p: *Parser, e: *Expr) Error!void {
+        switch (e.kind) {
+            .tuple, .list => |items| for (items) |item| try p.checkDelete(item),
+            .name, .attribute => try p.checkDebug(e, "delete"),
+            .subscript => {},
+            else => return p.fail(try p.gpa.print("cannot delete {s}", .{exprName(e) orelse "starred"})),
+        }
     }
 
     fn assignValue(p: *Parser) Error!*Expr {
@@ -844,16 +927,24 @@ pub const Parser = struct {
 
     fn checkTarget(p: *Parser, e: *Expr, multiple: bool) Error!void {
         switch (e.kind) {
-            .name, .attribute, .subscript => {},
+            .name, .attribute => try p.checkDebug(e, "assign to"),
+            .subscript => {},
             .tuple, .list => |items| {
-                if (!multiple) return p.fail("illegal expression for augmented assignment");
+                if (!multiple) return p.augFail(e);
                 for (items) |item| try p.checkTarget(item, true);
             },
             .starred => |inner| try p.checkTarget(inner, multiple),
-            .call => return p.fail("cannot assign to function call here. Maybe you meant '==' instead of '='?"),
-            .constant => return p.fail("cannot assign to literal here. Maybe you meant '==' instead of '='?"),
-            else => return p.fail("cannot assign to expression here. Maybe you meant '==' instead of '='?"),
+            .yield, .yield_from => return p.fail("assignment to yield expression not possible"),
+            else => {
+                if (!multiple) return p.augFail(e);
+                return p.fail(try p.gpa.print("cannot assign to {s}", .{exprName(e).?}));
+            },
         }
+    }
+
+    fn augFail(p: *Parser, e: *const Expr) Error {
+        const what = exprName(e) orelse if (e.kind == .list) "list" else "tuple";
+        return p.fail(try p.gpa.print("'{s}' is an illegal expression for augmented assignment", .{what}));
     }
 
     fn targetList(p: *Parser) Error!*Expr {
@@ -936,10 +1027,24 @@ pub const Parser = struct {
                 const line = p.here();
                 const name = (try p.advance()).text;
                 _ = try p.advance();
+                if (std.mem.eql(u8, name, "__debug__")) return p.fail("cannot assign to __debug__");
                 return p.new(line, .{ .named = .{ .target = name, .value = try p.expression() } });
             }
         }
-        return p.expression();
+        const e = try p.expression();
+        // A target that is not a name, as `(True := 1)`, names itself in the error.
+        if (p.isOp(":=")) {
+            const what = exprName(e) orelse switch (e.kind) {
+                .attribute => "attribute",
+                .subscript => "subscript",
+                .tuple => "tuple",
+                .list => "list",
+                .starred => "starred",
+                else => "name",
+            };
+            return p.fail(try p.gpa.print("cannot use assignment expressions with {s}", .{what}));
+        }
+        return e;
     }
 
     pub fn expression(p: *Parser) Error!*Expr {
@@ -1165,6 +1270,9 @@ pub const Parser = struct {
                 try args.append(p.gpa, try p.new(line, .{ .starred = try p.expression() }));
             } else if (p.tok.kind == .name and !isKeyword(p.tok.text) and isAssign(try p.peek())) {
                 const name = (try p.advance()).text;
+                for (kws.items) |k| if (k.name) |n| if (std.mem.eql(u8, n, name)) {
+                    return p.fail(try p.gpa.print("keyword argument repeated: {s}", .{name}));
+                };
                 _ = try p.advance();
                 const value = try p.expression();
                 try kws.append(p.gpa, .{ .name = name, .value = value, .line = line.line, .span = p.spanFrom(line) });

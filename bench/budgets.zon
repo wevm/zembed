@@ -139,6 +139,7 @@
     // CPython's chaining and warning for `throw`, the exit hooks that join threads and run
     // atexit callbacks, str subclass keywords and the C rules of `functools.partial` took the
     // three merged lanes to 4,883,476. The checks of `match` patterns, the lowering of `type`
-    // statements and the comments of f-string fields took it to 4,893,705.
-    .core_py_wasm_bytes = 4_894_500,
+    // statements and the comments of f-string fields took it to 4,893,705. PEP 810 lazy
+    // imports, the recursion limit and CPython's target messages took it to 4,910,341.
+    .core_py_wasm_bytes = 4_911_000,
 }

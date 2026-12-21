@@ -362,6 +362,25 @@ pub fn importName(vm: *Vm, frame: u32, name: Value, fromlist: Value, level: Valu
     return importModule(vm, globals, name, fromlist, level);
 }
 
+/// `import_name` of a `lazy` import, or of one the lazy imports mode may make lazy: the
+/// prelude decides when the statement is explicit, the mode is "all", or the globals name
+/// `__lazy_modules__`, and the import is eager otherwise (PEP 810).
+pub fn lazyImportName(vm: *Vm, frame: u32, name: Value, fromlist: Value, level: Value, explicit: bool) Err!Outcome {
+    const globals = vm.heap.field(frame, F.globals).asRef();
+    assert(globals != 0);
+    const state = try vm.preludeValue("_lazy_state");
+    assert(state.isRef());
+    const all = coll.listItems(vm, state.asRef())[0] == .true;
+    const compat = try coll.dictGet(vm, globals, try text.intern(vm, "__lazy_modules__")) != null;
+    const locals = vm.heap.field(frame, F.locals).*;
+    // Code that `exec` runs with its own locals, as in a function or class, imports eagerly.
+    const own_locals = locals.isRef() and locals.asRef() != globals;
+    if (!explicit and (own_locals or (!all and !compat))) return importName(vm, frame, name, fromlist, level);
+    vm.lazy_imports = true;
+    const args = [_]Value{ name, .ref(globals), locals, fromlist, level, .boolean(explicit) };
+    return vm.preludeCall("_lazy_import_name", &args);
+}
+
 pub fn importModule(vm: *Vm, globals: u32, name: Value, fromlist: Value, level: Value) Err!Outcome {
     try vm.charge(10);
     var buf: [512]u8 = undefined;
@@ -719,9 +738,15 @@ fn absolutePath(vm: *Vm, path: []const u8) Err![]const u8 {
 
 /// `import_from`: the attribute, or the submodule `sys.modules` holds under the full name.
 pub fn importFrom(vm: *Vm, module: Value, name: Value) Err!Outcome {
-    if (!isModule(vm, module)) return object.getAttr(vm, module, name);
+    if (!isModule(vm, module)) {
+        if (try vm.isLazyImport(module)) return vm.preludeCall("_lazy_from", &.{ module, name });
+        return object.getAttr(vm, module, name);
+    }
     const d = object.moduleDict(vm, module.asRef());
-    if (try coll.dictGet(vm, d, name)) |v| return .{ .value = v };
+    if (try coll.dictGet(vm, d, name)) |v| {
+        if (try vm.isLazyImport(v)) return vm.preludeCall("_lazy_reify_attr", &.{ .ref(d), name, v });
+        return .{ .value = v };
+    }
     const mname = try coll.dictGet(vm, d, vm.name(.__name__)) orelse Value.none;
     if (text.isStr(vm, mname)) {
         var buf: [512]u8 = undefined;

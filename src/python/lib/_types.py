@@ -1,7 +1,7 @@
 """The builtin types behind `types`, as CPython's `_types`.
 
-Each type comes from an object of it. A capsule, a lazy import and a frame-locals proxy have
-no objects in this interpreter, so those three are placeholder classes with CPython's names."""
+Each type comes from an object of it. A capsule and a frame-locals proxy have no objects in
+this interpreter, so those two are placeholder classes with CPython's names."""
 
 import sys as _sys
 
@@ -86,16 +86,22 @@ class CapsuleType:
     __slots__ = ()
 
 
-class LazyImportType:
-    __slots__ = ()
-
-
 class FrameLocalsProxyType:
     __slots__ = ()
 
 
+# A lazy import of a loaded module is still lazy, and stays out of `sys.lazy_modules`. The
+# filter stays off, since it could make the import eager.
+_filter = _sys.get_lazy_imports_filter()
+_sys.set_lazy_imports_filter(None)
+try:
+    LazyImportType = type(__lazy_import__("sys"))
+finally:
+    _sys.set_lazy_imports_filter(_filter)
+del _filter
+
+
 CapsuleType.__name__ = CapsuleType.__qualname__ = "PyCapsule"
-LazyImportType.__name__ = LazyImportType.__qualname__ = "lazy_import"
 FrameLocalsProxyType.__name__ = FrameLocalsProxyType.__qualname__ = "FrameLocalsProxy"
 for _t in (CapsuleType, LazyImportType, FrameLocalsProxyType):
     _t.__module__ = "builtins"

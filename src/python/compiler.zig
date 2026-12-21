@@ -384,6 +384,8 @@ const Compiler = struct {
     inlined: ?*Scope = null,
     /// The position of a `pass` statement's `nop` that the next instruction may replace.
     pass_nop: ?u32 = null,
+    /// The `try` statements around the code being compiled, where imports stay eager.
+    in_try: u32 = 0,
 
     /// Whether `await`, `async for` and `async with` may appear here: in an async function, or
     /// at the top level of a module compiled with `PyCF_ALLOW_TOP_LEVEL_AWAIT`.
@@ -1054,8 +1056,17 @@ const Compiler = struct {
                 try c.emit(.raise, 1);
                 for (ok.items) |at| c.patch(at);
             },
-            .import => |names| try c.importStmt(names),
-            .import_from => |f| try c.importFrom(f.module, f.names, f.level),
+            .import => |names| try c.importStmt(names, try c.importFlags(s)),
+            .import_from => |f| {
+                if (s.lazy and f.module != null and std.mem.eql(u8, f.module.?, "__future__")) {
+                    return c.fail("lazy from __future__ import is not allowed", s.line);
+                }
+                const flags = try c.importFlags(s);
+                if (s.lazy and f.names.len == 1 and std.mem.eql(u8, f.names[0].name, "*")) {
+                    return c.fail("lazy from ... import * is not allowed", s.line);
+                }
+                try c.importFrom(f.module, f.names, f.level, flags);
+            },
             .global, .nonlocal => {},
             .match => |m| try c.matchStmt(m.subject, m.cases),
         }
@@ -1434,6 +1445,8 @@ const Compiler = struct {
     }
 
     fn tryStmt(c: *Compiler, t: anytype) Error!void {
+        c.in_try += 1;
+        defer c.in_try -= 1;
         if (t.final.len != 0) return c.tryFinally(t);
         return c.tryExcept(t.body, t.handlers, t.else_body, t.star);
     }
@@ -1654,11 +1667,35 @@ const Compiler = struct {
         try c.op0(.pop_top);
     }
 
-    fn importStmt(c: *Compiler, names: []ast.Alias) Error!void {
+    /// The flags of an import statement's `import_name`: an explicit `lazy` import, or one at
+    /// module level outside a `try`, which `sys.set_lazy_imports("all")` and
+    /// `__lazy_modules__` may make lazy (PEP 810).
+    fn importFlags(c: *Compiler, s: *const Stmt) Error!u32 {
+        const at_module = c.scope.kind == .module;
+        if (s.lazy) {
+            const from = s.kind == .import_from;
+            if (c.scope.kind == .class) return c.fail(if (from)
+                "lazy from ... import not allowed inside classes"
+            else
+                "lazy import not allowed inside classes", s.line);
+            if (!at_module) return c.fail(if (from)
+                "lazy from ... import not allowed inside functions"
+            else
+                "lazy import not allowed inside functions", s.line);
+            if (c.in_try > 0) return c.fail(if (from)
+                "lazy from ... import not allowed inside try/except blocks"
+            else
+                "lazy import not allowed inside try/except blocks", s.line);
+            return code.import_lazy;
+        }
+        return if (at_module and c.in_try == 0) code.import_eligible else 0;
+    }
+
+    fn importStmt(c: *Compiler, names: []ast.Alias, flags: u32) Error!void {
         for (names) |alias| {
             try c.loadConst(.{ .int = "0" });
             try c.loadConst(.none);
-            try c.emit(.import_name, try c.nameIndex(alias.name));
+            try c.emit(.import_name, try c.nameIndex(alias.name) | flags);
             if (alias.asname) |as| {
                 var rest = alias.name;
                 while (std.mem.indexOfScalar(u8, rest, '.')) |dot| {
@@ -1676,15 +1713,17 @@ const Compiler = struct {
         }
     }
 
-    fn importFrom(c: *Compiler, module_name: ?[]const u8, names: []ast.Alias, level: u32) Error!void {
+    fn importFrom(c: *Compiler, module_name: ?[]const u8, names: []ast.Alias, level: u32, flags: u32) Error!void {
         var digits: [12]u8 = undefined;
         const level_text = std.fmt.bufPrint(&digits, "{d}", .{level}) catch unreachable;
         try c.loadConst(.{ .int = try c.gpa.dupe(u8, level_text) });
         const list = try c.gpa.alloc(Const, names.len);
         for (names, list) |alias, *dest| dest.* = .{ .str = alias.name };
         try c.loadConst(.{ .tuple = list });
-        try c.emit(.import_name, try c.nameIndex(module_name orelse ""));
-        if (names.len == 1 and std.mem.eql(u8, names[0].name, "*")) {
+        const star = names.len == 1 and std.mem.eql(u8, names[0].name, "*");
+        // A star import binds every name now, so it stays eager.
+        try c.emit(.import_name, try c.nameIndex(module_name orelse "") | if (star) 0 else flags);
+        if (star) {
             try c.op0(.import_star);
             return;
         }

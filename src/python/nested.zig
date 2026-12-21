@@ -92,6 +92,25 @@ fn parse(gpa: std.mem.Allocator, argv: []const []const u8) error{ OutOfMemory, U
     return cmd;
 }
 
+/// The lazy imports mode the command line or `PYTHON_LAZY_IMPORTS` selects (PEP 810), with
+/// the name of its source for a message, or null for the default.
+const LazyMode = struct { value: []const u8, source: []const u8 };
+
+fn lazyMode(cmd: Command, env: []const []const u8) ?LazyMode {
+    var mode: ?LazyMode = null;
+    if (!cmd.isolated and !cmd.ignore_env) for (env) |entry| {
+        const key = "PYTHON_LAZY_IMPORTS=";
+        if (std.mem.startsWith(u8, entry, key) and entry.len > key.len) {
+            mode = .{ .value = entry[key.len..], .source = "PYTHON_LAZY_IMPORTS" };
+        }
+    };
+    for (cmd.xopt.items) |x| if (std.mem.startsWith(u8, x, "lazy_imports=")) {
+        mode = .{ .value = x["lazy_imports=".len..], .source = "-X lazy_imports" };
+    };
+    assert(mode == null or mode.?.source.len > 0);
+    return mode;
+}
+
 /// Strings of a list or tuple of str, copied into `gpa`.
 fn strings(vm: *Vm, gpa: std.mem.Allocator, v: Value) Err![]const []const u8 {
     const kind = if (v.isRef()) vm.heap.kind(v.asRef()) else null;
@@ -128,6 +147,14 @@ pub fn runPython(vm: *Vm, a: Args) Err!Value {
         error.OutOfMemory => return error.NeedGc,
         error.Usage => return outcome(vm, 2, "", "Argument expected for the option\n"),
     };
+    if (lazyMode(cmd, env)) |mode| {
+        if (!std.mem.eql(u8, mode.value, "all") and !std.mem.eql(u8, mode.value, "normal")) {
+            const fmt = "Fatal Python error: config_init_lazy_imports: {s}: invalid value; " ++
+                "expected 'all' or 'normal'\nPython runtime state: preinitialized\n\n";
+            const message = gpa.print(fmt, .{mode.source}) catch return error.NeedGc;
+            return outcome(vm, 1, "", message);
+        }
+    }
     // The child's heap comes out of the parent's budget: the arena above the parent's live
     // cells. Each level then holds less, so a chain of `max_nest` runs stays within the
     // memory the outermost run was given.
@@ -329,6 +356,15 @@ fn setup(child: *Vm, gpa: std.mem.Allocator, cmd: Command, path: []const []const
         try coll.dictSet(child, xopt, key, if (eq) |e| try text.newStr(child, x[e + 1 ..]) else .true);
     }
     try coll.dictSet(child, sys, try text.intern(child, "_xoptions"), .ref(xopt));
+    if (lazyMode(cmd, child.env)) |mode| {
+        // The prelude's `_lazy_state` holds whether the mode is "all" and its name.
+        const name = try text.newStr(child, mode.value);
+        const state = try child.preludeValue("_lazy_state");
+        const items = coll.listItems(child, state.asRef());
+        assert(items.len == 3);
+        items[0] = .boolean(std.mem.eql(u8, mode.value, "all"));
+        items[1] = name;
+    }
     try setFlags(child, cmd);
     _ = gpa;
 }

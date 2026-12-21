@@ -307,7 +307,8 @@ pub const Table = struct {
             },
             .import_from => |f| for (f.names) |alias| {
                 if (std.mem.eql(u8, alias.name, "*")) {
-                    if (t.current.kind != .module) return t.fail("import * only allowed at module level", s.line);
+                    // The compiler reports a lazy star import with its own message.
+                    if (t.current.kind != .module and !s.lazy) return t.fail("import * only allowed at module level", s.line);
                     continue;
                 }
                 try t.add(alias.asname orelse alias.name, def_local, s.line);

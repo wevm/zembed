@@ -5406,3 +5406,91 @@ test "py: a type alias evaluates lazily and a docstring is a flagged constant" {
         \\}")
     , 0, "tuple[T, T] (T,) Pair\nNone doc (None,) ('x',)\n1+2 = \n3\n", "");
 }
+
+test "py: a lazy import binds a placeholder that the first read imports" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The read replaces the binding, and `lazy` is refused outside module level (PEP 810).
+    try expectPython(box.py,
+        \\import sys, types
+        \\lazy import json
+        \\lazy from json import dumps
+        \\print(type(globals()['json']) is types.LazyImportType, 'json' in sys.lazy_modules)
+        \\print(dumps([1]), type(globals()['json']).__name__, 'json' in sys.lazy_modules)
+        \\print(json.loads('2'), type(globals()['json']).__name__)
+        \\try:
+        \\    exec("lazy import os", {}, {})
+        \\except SyntaxError as e:
+        \\    print(e)
+        \\try:
+        \\    compile("def f():\n    lazy import os\n", "<t>", "exec")
+        \\except SyntaxError as e:
+        \\    print(e.msg)
+    , 0,
+        \\True True
+        \\[1] lazy_import False
+        \\2 module
+        \\'lazy import' is only allowed at module level
+        \\lazy import not allowed inside functions
+        \\
+    , "");
+}
+
+test "py: setrecursionlimit refuses a limit below the depth and bounds recursion" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython raises when the new limit does not exceed the current depth.
+    try expectPython(box.py,
+        \\import sys
+        \\def inner():
+        \\    try:
+        \\        sys.setrecursionlimit(1)
+        \\    except RecursionError as e:
+        \\        print(type(e).__name__, str(e).split(' to ')[0])
+        \\old = sys.getrecursionlimit()
+        \\inner()
+        \\sys.setrecursionlimit(80)
+        \\print(sys.getrecursionlimit())
+        \\def down(n):
+        \\    return down(n + 1)
+        \\try:
+        \\    down(0)
+        \\except RecursionError as e:
+        \\    print('RecursionError', e)
+        \\sys.setrecursionlimit(old)
+        \\print(sys.getrecursionlimit() == old)
+    , 0,
+        \\RecursionError cannot set the recursion limit
+        \\80
+        \\RecursionError maximum recursion depth exceeded
+        \\True
+        \\
+    , "");
+}
+
+test "py: an invalid target or keyword reports CPython's syntax message" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Each message is the one CPython 3.15 reports for the source.
+    try expectPython(box.py,
+        \\for src in ['def f():\n    lazy from os import *', 'class C:\n    lazy from os import path',
+        \\            'del *x', 'def __debug__(): pass', 'f(a=1, a=2)', 'x + 1 += 1', 'del f()',
+        \\            '(x < y) = 1', 'x < y = 1', 'f() = 1']:
+        \\    try:
+        \\        compile(src, 's', 'exec')
+        \\    except SyntaxError as e:
+        \\        print(e.msg)
+    , 0,
+        \\lazy from ... import not allowed inside functions
+        \\lazy from ... import not allowed inside classes
+        \\cannot delete starred
+        \\cannot assign to __debug__
+        \\keyword argument repeated: a
+        \\'expression' is an illegal expression for augmented assignment
+        \\cannot delete function call
+        \\cannot assign to comparison here. Maybe you meant '==' instead of '='?
+        \\cannot assign to comparison
+        \\cannot assign to function call here. Maybe you meant '==' instead of '='?
+        \\
+    , "");
+}

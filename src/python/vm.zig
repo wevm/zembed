@@ -746,6 +746,12 @@ pub const Vm = struct {
     eq_deferred: bool = false,
     /// `sys.settrace` or `sys.setprofile` set a function, so the loop reports events.
     trace_set: bool = false,
+    /// A lazy import ran (PEP 810), so a cached read of a global that holds an instance goes
+    /// to the slow path, which imports a `lazy_import` it finds.
+    lazy_imports: bool = false,
+    /// The depth of Python frames a call may not reach, which `sys.setrecursionlimit` lowers
+    /// below `max_depth`, the machine's own bound.
+    recursion_limit: u32 = max_depth,
     /// Trace functions are running, which report no events of their own.
     trace_paused: u32 = 0,
     /// The event of the trace function that runs, which decides whether it may jump.
@@ -1643,7 +1649,7 @@ pub const Vm = struct {
     fn quickCall(vm: *Vm, r: *Regs, argc: u32, method: bool, next: u32) u8 {
         const base = r.s - argc - 1 - @intFromBool(method);
         const callee = r.vals[base];
-        if (!callee.isRef() or vm.depth >= max_depth) return 0;
+        if (!callee.isRef() or vm.depth >= vm.recursion_limit) return 0;
         const first = if (method and r.vals[base + 1] == .empty) base + 2 else base + 1;
         switch (vm.cellHeader(refOf(callee)).kind) {
             .function => {
@@ -2671,7 +2677,14 @@ pub const Vm = struct {
                 vm.setFrameInt(frame, F.bp, bp - 1);
                 vm.commit(0, &.{}, next);
             },
-            .import_name => try vm.dispatch(2, imports.importName(vm, frame, vm.nameAt(c, arg), vm.peek(1), vm.peek(2)), next, pc),
+            .import_name => {
+                const module = vm.nameAt(c, arg & code.import_name_mask);
+                const outcome = if (arg & (code.import_lazy | code.import_eligible) != 0)
+                    imports.lazyImportName(vm, frame, module, vm.peek(1), vm.peek(2), arg & code.import_lazy != 0)
+                else
+                    imports.importName(vm, frame, module, vm.peek(1), vm.peek(2));
+                try vm.dispatch(2, outcome, next, pc);
+            },
             .import_from => try vm.dispatch(0, imports.importFrom(vm, vm.peek(1), vm.nameAt(c, arg)), next, pc),
             .import_star => try vm.dispatchVoid(1, imports.importStar(vm, vm.namesDict(frame), vm.peek(1)), next),
             .load_assertion_error => vm.push1(0, .ref(vm.class(.AssertionError)), next),
@@ -2897,6 +2910,11 @@ pub const Vm = struct {
     }
 
     pub fn preludeValue(vm: *Vm, key: []const u8) Err!Value {
+        return try vm.preludeFind(key) orelse vm.raiseFmt(.SystemError, "prelude helper {s} missing", .{key});
+    }
+
+    /// The prelude's value of `key`, or null before the prelude defines it.
+    pub fn preludeFind(vm: *Vm, key: []const u8) Err!?Value {
         const e = try vm.staticKey(key);
         assert(e.epoch == vm.move_epoch);
         const p = vm.roots.prelude;
@@ -2905,7 +2923,7 @@ pub const Vm = struct {
             const at = e.at * 3;
             if (at + 2 < g.len and g[at + 1] == e.name) return g[at + 2];
         }
-        const at = try coll.dictIndex(vm, p, e.name) orelse return vm.raiseFmt(.SystemError, "prelude helper {s} missing", .{key});
+        const at = try coll.dictIndex(vm, p, e.name) orelse return null;
         const g = coll.entries(vm, p);
         // Only an entry that holds the interned name itself is remembered, so a hit needs
         // no hash or comparison of bytes. The lookup allocates nothing, so the epoch holds.
@@ -2997,12 +3015,13 @@ pub const Vm = struct {
         const gv = vm.cellValues(globals);
         if (gv[coll.D.entries] != Value.ref(e.entries)) return null;
         const g = vm.cellValues(e.entries);
-        if (e.at != in_builtins) {
+        const v = if (e.at != in_builtins) blk: {
             const at = e.at * 3;
             if (at + 2 >= g.len or g[at + 1] != e.key) return null;
-            return g[at + 2];
-        }
-        return vm.cachedBuiltin(e, gv, g);
+            break :blk g[at + 2];
+        } else vm.cachedBuiltin(e, gv, g) orelse return null;
+        if (vm.lazy_imports and v.isRef() and vm.cellHeader(refOf(v)).kind == .instance) return null;
+        return v;
     }
 
     /// A builtin holds while no global was added and `__builtins__` names the same dict.
@@ -3279,10 +3298,40 @@ pub const Vm = struct {
         };
     }
 
+    /// Whether `v` is a `lazy_import` that a read must import first (PEP 810).
+    pub fn isLazyImport(vm: *Vm, v: Value) Err!bool {
+        if (!v.isRef() or vm.heap.kind(v.asRef()) != .instance) return false;
+        const cls = try vm.preludeFind("_lazy_type") orelse return false;
+        assert(cls.isRef());
+        if (vm.heap.header(v.asRef()).cls != cls.asRef()) return false;
+        vm.lazy_imports = true;
+        return true;
+    }
+
+    /// Imports the lazy object a read of `key` in `ns` found and pushes the result, which
+    /// replaces it in `ns`. The read's site stays uncached, so a later read checks again.
+    fn reifyRead(vm: *Vm, ns: u32, key: Value, lazy: Value, next: u32) Err!void {
+        assert(ns != 0);
+        assert(lazy.isRef());
+        const outcome = vm.preludeCall("_lazy_reify", &.{ .ref(ns), key, lazy }) catch |err| switch (err) {
+            error.TailCall => try vm.prepareTail(),
+            else => return err,
+        };
+        switch (outcome) {
+            .value => |v| vm.push1(0, v, next),
+            .frame => |f| {
+                vm.commit(0, &.{}, next);
+                vm.enter(f, .call, 0);
+            },
+            .none => unreachable,
+        }
+    }
+
     fn loadGlobal(vm: *Vm, frame: u32, key: Value, site: Site) Err!void {
         const next = site.next;
         const globals = vm.heap.field(frame, F.globals).asRef();
         if (try coll.dictGet(vm, globals, key)) |v| {
+            if (try vm.isLazyImport(v)) return vm.reifyRead(globals, key, v, next);
             if (vm.heap.header(globals).cls == vm.class(.dict)) try vm.rememberGlobal(globals, site, key);
             return vm.push1(0, v, next);
         }
@@ -3343,11 +3392,15 @@ pub const Vm = struct {
         // Module code reads its globals, so the `load_global` cache serves it too.
         const cacheable = ns == globals and vm.heap.header(globals).cls == vm.class(.dict);
         if (try coll.dictGetAny(vm, ns, key)) |v| {
+            if (vm.heap.kind(ns) == .dict and try vm.isLazyImport(v)) return vm.reifyRead(ns, key, v, next);
             if (cacheable) try vm.rememberGlobal(globals, site, key);
             return vm.push1(0, v, next);
         }
         if (ns != globals) {
-            if (try coll.dictGet(vm, globals, key)) |v| return vm.push1(0, v, next);
+            if (try coll.dictGet(vm, globals, key)) |v| {
+                if (try vm.isLazyImport(v)) return vm.reifyRead(globals, key, v, next);
+                return vm.push1(0, v, next);
+            }
         }
         if (try vm.builtinsGet(globals, key)) |v| {
             if (cacheable) try vm.rememberGlobal(globals, site, key);

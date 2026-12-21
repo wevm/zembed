@@ -2979,8 +2979,12 @@ def _sys_intern(s):
     return _native.str_intern(s)
 
 
+# The limit `sys.setrecursionlimit` set last, which the machine bounds at its own depth.
+_recursion_limit = [1000]
+
+
 def _sys_getrecursionlimit():
-    return 1000
+    return _recursion_limit[0]
 
 
 def _sys_setrecursionlimit(n):
@@ -2988,6 +2992,8 @@ def _sys_setrecursionlimit(n):
         raise TypeError("'%s' object cannot be interpreted as an integer" % _tname(n))
     if n < 1:
         raise ValueError("recursion limit must be greater or equal than 1")
+    _native.recursion_limit(min(n, 1 << 30))
+    _recursion_limit[0] = n
 
 
 def _sys_exc_info():
@@ -3027,6 +3033,263 @@ _object_init = _lookup(object, "__init__", _MISSING)
 
 
 _M64 = (1 << 64) - 1
+
+
+# Lazy imports (PEP 810). A `lazy import` binds a `lazy_import` object, and the machine imports
+# it when a global or module attribute read finds it, then stores the result in its place.
+
+# Whether `sys.set_lazy_imports("all")` holds, the mode's name, and the filter.
+_lazy_state = [False, "normal", None]
+
+
+class lazy_import:
+    __slots__ = ("_lz_name", "_lz_globals", "_lz_fromlist", "_lz_level", "_lz_parent",
+                 "_lz_attr", "_lz_full", "_lz_tracked")
+
+    def __new__(cls, *args, **kwargs):
+        raise TypeError("cannot create 'lazy_import' instances")
+
+    def __repr__(self):
+        return "<lazy_import %r>" % self._lz_full
+
+    def __getattr__(self, name):
+        raise AttributeError("cannot access attribute %r on unresolved lazy import %r"
+                             % (name, self._lz_full))
+
+    def resolve(self):
+        """Imports the module or name and returns it."""
+        chain = []
+        o = self
+        while o._lz_parent is not None:
+            chain.append(o)
+            o = o._lz_parent
+        # One thread resolves at a time, so another one waits for a module being imported. A
+        # resolution that reaches its own object again is a cycle.
+        with _lazy_get_lock():
+            if _lazy_is_busy(self):
+                raise ImportError("cannot import name %r (most likely due to a circular import)"
+                                  % o._lz_full)
+            _lazy_busy.append(self)
+            try:
+                imp = _lazy_import_func(o._lz_globals)
+                value = imp(o._lz_name, o._lz_globals, None, o._lz_fromlist, o._lz_level)
+                _lazy_untrack(o)
+                for link in reversed(chain):
+                    value = _lazy_attr(value, link._lz_attr)
+                    _lazy_untrack(link)
+            except Exception as e:
+                _lazy_blame(e, self, o)
+                raise
+            finally:
+                _lazy_busy.remove(self)
+        return value
+
+
+_lazy_type = lazy_import
+del lazy_import
+# The lock of resolutions, made on first use, and the objects being resolved.
+_lazy_lock = [None]
+_lazy_busy = []
+
+
+def _lazy_get_lock():
+    lock = _lazy_lock[0]
+    if lock is None:
+        import _thread
+        lock = _lazy_lock[0] = _thread.RLock()
+    return lock
+
+
+def _lazy_import_func(globals):
+    b = globals.get("__builtins__", _B) if type(globals) is dict else _B
+    f = b.get("__import__") if type(b) is dict else getattr(b, "__import__", None)
+    return __import__ if f is None else f
+
+
+def _lazy_blame(e, lazy, root):
+    # A failed resolution names the lazy import: as the error's cause, or in a note when the
+    # error already chains another one.
+    if e.__cause__ is None and e.__context__ is None and not e.__suppress_context__:
+        e.__cause__ = ImportError("lazy import of %r raised an exception during resolution"
+                                  % lazy._lz_full)
+        return
+    g = root._lz_globals
+    where = g.get("__file__") or g.get("__name__") or "<unknown>"
+    e.add_note("lazy import of %r declared in %s" % (lazy._lz_full, where))
+
+
+def _lazy_attr(value, attr):
+    # An attribute that is not there yet may be a submodule, as `from m import sub` finds it.
+    try:
+        return getattr(value, attr)
+    except AttributeError:
+        pass
+    name = getattr(value, "__name__", None)
+    if type(name) is str:
+        full = name + "." + attr
+        if full not in sys.modules:
+            try:
+                __import__(full)
+            except ModuleNotFoundError as e:
+                if e.name != full:
+                    raise
+        if full in sys.modules:
+            return sys.modules[full]
+    file = getattr(value, "__file__", None)
+    raise ImportError("cannot import name %r from %r (%s)"
+                      % (attr, name, file or "unknown location"), name=name)
+
+
+def _lazy_module_getattr(module, key):
+    # A module attribute read that misses: a pending lazy submodule imports now, before the
+    # module's own `__getattr__` runs.
+    d = module.__dict__
+    name = d.get("__name__")
+    full = name + "." + key if type(name) is str else None
+    if full is not None and "__path__" in d and full in sys.lazy_modules:
+        try:
+            __import__(full)
+            return sys.modules[full]
+        except ModuleNotFoundError as e:
+            if e.name != full:
+                raise
+    hook = d.get("__getattr__")
+    if hook is not None:
+        return hook(key)
+    raise AttributeError("module %r has no attribute %r" % (name if type(name) is str else "?", key))
+
+
+def _lazy_untrack(o):
+    # The names this object tracked, and every tracked module some import loaded since.
+    for name in o._lz_tracked:
+        sys.lazy_modules.discard(name)
+    for name in [n for n in sys.lazy_modules if type(n) is str and n in sys.modules]:
+        sys.lazy_modules.discard(name)
+
+
+def _lazy_new(name, globals, fromlist, level, parent, attr, full):
+    o = object.__new__(_lazy_type)
+    o._lz_name = name
+    o._lz_globals = globals
+    o._lz_fromlist = fromlist
+    o._lz_level = level
+    o._lz_parent = parent
+    o._lz_attr = attr
+    o._lz_full = full
+    o._lz_tracked = ()
+    return o
+
+
+def _lazy_resolved_name(name, globals, level):
+    if level == 0:
+        return name
+    package = globals.get("__package__") if type(globals) is dict else None
+    if package is None and type(globals) is dict:
+        spec = globals.get("__spec__")
+        package = spec.parent if spec is not None else globals.get("__name__", "")
+    base = package.rsplit(".", level - 1)
+    if len(base) < level:
+        raise ImportError("attempted relative import beyond top-level package")
+    return base[0] + "." + name if name else base[0]
+
+
+def _lazy_track(o, full, top):
+    # Each module of the name that is not loaded yet, past the top one of a dotted name.
+    parts = full.split(".")
+    tracked = []
+    for i in range(1 if top or len(parts) == 1 else 2, len(parts) + 1):
+        prefix = ".".join(parts[:i])
+        if prefix not in sys.modules:
+            sys.lazy_modules.add(prefix)
+            tracked.append(prefix)
+    o._lz_tracked = tuple(tracked)
+
+
+@_export
+def __lazy_import__(name, globals=None, locals=None, fromlist=(), level=0):
+    """Lazily imports a module.
+
+Returns either the module to be imported or a imp.lazy_module object
+which indicates the module to be lazily imported."""
+    if type(name) is not str:
+        raise TypeError("module name must be a string, not %s" % _tname(name))
+    if globals is not None and type(globals) is not dict:
+        raise TypeError("globals must be a dict, not %s" % _tname(globals))
+    if level < 0:
+        raise ValueError("level must be >= 0")
+    if type(fromlist) is str:
+        fromlist = (fromlist,)
+    if fromlist:
+        for item in fromlist:
+            if type(item) is not str:
+                raise TypeError("Item in ``from list'' must be str, not %s" % _tname(item))
+    g = {} if globals is None else globals
+    full = _lazy_resolved_name(name, g, level)
+    filt = _lazy_state[2]
+    if filt is not None and not filt(g.get("__name__"), full, fromlist or None):
+        return _lazy_import_func(g)(name, globals, locals, fromlist, level)
+    o = _lazy_new(name, g, tuple(fromlist) if fromlist else None, level, None, None, full)
+    _lazy_track(o, full, bool(fromlist))
+    return o
+
+
+def _lazy_import_name(name, globals, locals, fromlist, level, explicit):
+    # The import statement's step: a lazy object, or the module when the import is eager.
+    if explicit and locals is not None and locals is not globals:
+        raise SyntaxError("'lazy import' is only allowed at module level")
+    if not explicit and not _lazy_state[0]:
+        modules = globals.get("__lazy_modules__")
+        if modules is None or _lazy_resolved_name(name, globals, level) not in modules:
+            return _lazy_import_func(globals)(name, globals, locals, fromlist, level)
+    return __lazy_import__(name, globals, locals, fromlist if fromlist is not None else (), level)
+
+
+def _lazy_from(lazy, attr):
+    # `from` on a lazy module: a lazy name, which imports the module when read.
+    if lazy._lz_fromlist is None:
+        return _lazy_new(None, None, None, 0, lazy, attr, lazy._lz_full)
+    full = lazy._lz_full + "." + attr
+    o = _lazy_new(None, None, None, 0, lazy, attr, full)
+    module = sys.modules.get(lazy._lz_full)
+    if module is None or not hasattr(module, attr):
+        _lazy_track(o, full, True)
+        o._lz_tracked = tuple(n for n in o._lz_tracked if n not in lazy._lz_tracked)
+    return o
+
+
+def _lazy_is_busy(lazy):
+    # Whether a resolution in progress covers `lazy`: it, or the module it reads from.
+    for o in _lazy_busy:
+        p = o
+        while p is not None:
+            if p is lazy:
+                return True
+            p = p._lz_parent
+        p = lazy
+        while p is not None:
+            if p is o:
+                return True
+            p = p._lz_parent
+    return False
+
+
+def _lazy_reify_attr(d, key, lazy):
+    # A module attribute that a resolution in progress binds is not there yet, so an import's
+    # `from` list goes on to load the submodule, which replaces it.
+    # The lock holds while another thread resolves, so the objects being resolved are this
+    # thread's.
+    with _lazy_get_lock():
+        if _lazy_is_busy(lazy):
+            raise AttributeError("module %r has no attribute %r" % (d.get("__name__"), key))
+        return _lazy_reify(d, key, lazy)
+
+
+def _lazy_reify(ns, key, lazy):
+    # A read found the lazy object: import it and store the result under the same key.
+    value = lazy.resolve()
+    if ns.get(key) is lazy:
+        ns[key] = value
+    return value
 
 
 class _SeqIter:
@@ -5470,7 +5733,7 @@ def _sys_setup():
     sys.stdlib_module_names = frozenset()
     sys._stdlib_dir = None
     state = {"trace": None, "profile": None, "max_str": 4300, "switch": 0.005, "hooks": [],
-             "asyncgen": (None, None), "coro_depth": 0, "lazy": "normal", "lazy_filter": None}
+             "asyncgen": (None, None), "coro_depth": 0}
 
     def setter(key):
         def f(value):
@@ -5501,10 +5764,23 @@ def _sys_setup():
     sys.getswitchinterval = getter("switch")
     sys.set_coroutine_origin_tracking_depth = setter("coro_depth")
     sys.get_coroutine_origin_tracking_depth = getter("coro_depth")
-    sys.set_lazy_imports = setter("lazy")
-    sys.get_lazy_imports = getter("lazy")
-    sys.set_lazy_imports_filter = setter("lazy_filter")
-    sys.get_lazy_imports_filter = getter("lazy_filter")
+
+    def set_lazy_imports(mode):
+        if type(mode) is not str:
+            raise TypeError("expected str for mode, got %s" % _tname(mode))
+        if mode != "normal" and mode != "all":
+            raise ValueError("mode must be 'normal' or 'all'")
+        _lazy_state[0] = mode == "all"
+        _lazy_state[1] = mode
+
+    def set_lazy_imports_filter(filter):
+        if filter is not None and not callable(filter):
+            raise TypeError("filter must be callable or None")
+        _lazy_state[2] = filter
+    sys.set_lazy_imports = set_lazy_imports
+    sys.get_lazy_imports = lambda: _lazy_state[1]
+    sys.set_lazy_imports_filter = set_lazy_imports_filter
+    sys.get_lazy_imports_filter = lambda: _lazy_state[2]
 
     def set_int_max_str_digits(maxdigits):
         if maxdigits != 0 and maxdigits < 640:

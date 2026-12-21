@@ -743,13 +743,19 @@ fn attributeError(vm: *Vm, obj: Value, key: Value) Err {
 
 fn getModuleAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
     const d = moduleDict(vm, obj.asRef());
-    if (try coll.dictGet(vm, d, key)) |v| return .{ .value = v };
+    if (try coll.dictGet(vm, d, key)) |v| {
+        // A lazy import the module binds imports on its first read from outside (PEP 810).
+        if (try vm.isLazyImport(v)) return vm.preludeCall("_lazy_reify_attr", &.{ .ref(d), key, v });
+        return .{ .value = v };
+    }
     if (std.mem.eql(u8, text.slice(vm, key), "__dict__")) return .{ .value = .ref(d) };
     if (std.mem.eql(u8, text.slice(vm, key), "__class__")) return .{ .value = .ref(classOf(vm, obj)) };
     // A module's annotations come from its `__annotate__` on first read (PEP 649).
     if (key == vm.name(.__annotations__) or std.mem.eql(u8, text.slice(vm, key), "__annotations__")) {
         return vm.preludeCall("_module_annotations", &.{obj});
     }
+    // A pending lazy submodule answers before the module's `__getattr__` (PEP 810).
+    if (vm.lazy_imports) return vm.preludeCall("_lazy_module_getattr", &.{ obj, key });
     if (try coll.dictGet(vm, d, vm.name(.__getattr__))) |hook| return call_mod.prepare(vm, hook, .empty, &.{key}, .none);
     const mname = try coll.dictGet(vm, d, vm.name(.__name__)) orelse Value.none;
     const shown = if (text.isStr(vm, mname)) text.slice(vm, mname) else "?";

@@ -286,8 +286,13 @@ fn qualname(vm: *Vm, func: u32) []const u8 {
 
 /// Bind arguments to a fresh frame for `func`. A generator function returns its generator.
 pub fn callFunction(vm: *Vm, func: u32, self: Value, a: Args) Err!Outcome {
-    if (vm.depth >= vm_mod.max_depth) {
-        return vm.raiseMsg(.RecursionError, "maximum recursion depth exceeded");
+    // The prelude's helpers are native code in CPython, so only the machine's bound holds
+    // them, and a call of one at the limit `sys.setrecursionlimit` set still works.
+    if (vm.depth >= vm.recursion_limit) {
+        const helper = vm.heap.field(func, Fn.globals).asRef() == vm.roots.prelude;
+        if (!helper or vm.depth >= vm_mod.max_depth) {
+            return vm.raiseMsg(.RecursionError, "maximum recursion depth exceeded");
+        }
     }
     const c = vm.heap.field(func, Fn.code_).asRef();
     const frame = try newFrame(vm, c, vm.heap.field(func, Fn.globals).asRef(), .none);
