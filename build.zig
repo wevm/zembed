@@ -300,7 +300,7 @@ pub fn build(b: *std.Build) void {
     // The cell for JavaScript hosts, wasm32-wasi since the cell reads the clock through libc.
     const cell_wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
     const wasm_backend = jsCellModule(b, cell_wasm_target, .ReleaseSmall, realm_image);
-    const pack = devTool(b, "pack", "tools/pack.zig", &.{.{ .name = "js", .module = js_host }});
+    const pack = hostTool(b, "pack", "tools/pack.zig", &.{.{ .name = "js", .module = js_host }});
     const custom = scripts.len != 0;
     const cell_wasm = cellWasm(b, wasm_opt, wasm_backend, pack, .plain, custom, selection);
     const typed_wasm = cellWasm(b, wasm_opt, wasm_backend, pack, .typed, custom, selection);
