@@ -30,7 +30,7 @@ const C = vm_mod.C;
 const F = vm_mod.F;
 
 /// Library modules written in Python and built into the machine, from `lib/<name>.py`.
-const library_names = [_][]const u8{ "select", "_posixsubprocess", "_socket", "_ast", "_asyncio", "_bisect", "_blake2", "_codecs", "_codecs_cn", "_codecs_hk", "_codecs_iso2022", "_codecs_jp", "_codecs_kr", "_codecs_tw", "_collections", "_contextvars", "_csv", "csv", "_datetime", "_functools", "_hashlib", "mmap", "linecache", "_py_warnings", "warnings", "_heapq", "_imp", "_interpqueues", "_interpreters", "_io", "_json", "_md5", "_multibytecodec", "_opcode", "_operator", "_pickle", "_queue", "_random", "_remote_debugging", "_sha1", "_sha2", "_sha3", "_signal", "_sre", "_string", "_struct", "_sysconfigdata__linux_x86_64-linux-gnu", "_thread", "_tokenize", "token", "tokenize", "_types", "_typing", "_uuid", "_warnings", "_weakref", "array", "atexit", "binascii", "collections", "errno", "faulthandler", "gc", "heapq", "io", "itertools", "hashlib", "marshal", "math", "os", "posix", "posixpath", "platform", "pyexpat", "random", "resource", "string", "string.templatelib", "termios", "struct", "time", "types", "unicodedata", "zlib", "_lzma", "_bz2", "json", "json.decoder", "json.encoder", "json.scanner", "re", "re._casefix", "re._compiler", "re._constants", "re._parser", "unittest", "cmath", "asyncio", "traceback", "weakref", "pydoc", "_suggestions" };
+const library_names = [_][]const u8{ "select", "_abc", "_posixsubprocess", "_socket", "_ast", "_asyncio", "_bisect", "_blake2", "_codecs", "_codecs_cn", "_codecs_hk", "_codecs_iso2022", "_codecs_jp", "_codecs_kr", "_codecs_tw", "_collections", "_contextvars", "_csv", "csv", "_datetime", "_functools", "_hashlib", "mmap", "linecache", "_py_warnings", "warnings", "_heapq", "_imp", "_interpqueues", "_interpreters", "_io", "_json", "_md5", "_multibytecodec", "_opcode", "_operator", "_pickle", "_queue", "_random", "_remote_debugging", "_sha1", "_sha2", "_sha3", "_signal", "_sre", "_string", "_struct", "_sysconfigdata__linux_x86_64-linux-gnu", "_thread", "_tokenize", "token", "tokenize", "_types", "_typing", "_uuid", "_warnings", "_weakref", "array", "atexit", "binascii", "collections", "collections.abc", "errno", "faulthandler", "gc", "heapq", "io", "itertools", "hashlib", "marshal", "math", "os", "posix", "posixpath", "platform", "pyexpat", "random", "resource", "string", "string.templatelib", "termios", "struct", "time", "types", "unicodedata", "zlib", "_lzma", "_bz2", "json", "json.decoder", "json.encoder", "json.scanner", "re", "re._casefix", "re._compiler", "re._constants", "re._parser", "unittest", "cmath", "asyncio", "traceback", "weakref", "pydoc", "_suggestions" };
 
 const library = blk: {
     var out: [library_names.len]struct { name: []const u8, source: []const u8 } = undefined;
@@ -441,7 +441,10 @@ pub fn importStep(vm: *Vm, a: natives.Args) Err!Value {
         .value => |v| return v,
         .missing => |m| m,
     };
-    const found = try find(vm, missing) orelse return notFound(vm, missing);
+    var found = try find(vm, missing) orelse return notFound(vm, missing);
+    if (found.stored) |p| {
+        found = .{ .source = try unpack(vm, p), .path = "", .package = p.package, .owned = true };
+    }
     defer if (found.owned) vm.gpa.free(found.source);
     const name = try text.newStr(vm, missing);
     const d = (try coll.newDict(vm, 16)).asRef();
@@ -531,10 +534,20 @@ fn notFound(vm: *Vm, name: []const u8) Err {
 }
 
 /// A module's source and where it came from. A namespace package has no source, and
-/// `portions` holds the list of its directories for `__path__`.
-const Found = struct { source: []const u8, path: []const u8, package: bool, owned: bool, portions: Value = .none };
+/// `portions` holds the list of its directories for `__path__`. A packed standard module
+/// has no source until `unpack` decodes `stored`.
+const Found = struct {
+    source: []const u8,
+    path: []const u8,
+    package: bool,
+    owned: bool,
+    portions: Value = .none,
+    stored: ?Packed = null,
+};
 
-/// Find a module's source: a library module, then a file along the search path.
+/// Find a module's source: a library module, then a file along the search path, then a
+/// packed standard module. A namespace package comes last, as CPython finds its standard
+/// library on `sys.path` after the directories that hold only portions.
 fn find(vm: *Vm, name: []const u8) Err!?Found {
     // A stand-in for a pure-Python standard module gives way to the real module on the path.
     const stand_in = for (stand_ins) |s| {
@@ -544,7 +557,110 @@ fn find(vm: *Vm, name: []const u8) Err!?Found {
     inline for (library) |lib| {
         if (std.mem.eql(u8, lib.name, name)) return .{ .source = lib.source, .path = "", .package = comptime isPackage(lib.name), .owned = false };
     }
-    return findOnPath(vm, name);
+    const found = try findOnPath(vm, name);
+    if (found != null and found.?.portions == .none) return found;
+    const p = packedModule(name) orelse return found;
+    assert(p.data.len > 0);
+    assert(p.data.len <= stdlib_blob.len);
+    return .{ .source = "", .path = "", .package = p.package, .owned = false, .stored = p };
+}
+
+/// The pure-Python standard modules of CPython 3.15 that the library lacks, which
+/// `tools/gen_stdlib.py` packs and documents. A module decodes only when a guest imports it.
+const stdlib_blob = @embedFile("stdlib.bin");
+
+/// A packed module: whether it is a package, its source's length and its LZMA1 stream.
+const Packed = struct { package: bool, size: u32, data: []const u8 };
+
+/// The packed module `name`, or null. The records precede the streams, so the scan reads
+/// every record to find where the streams start.
+fn packedModule(name: []const u8) ?Packed {
+    const blob = stdlib_blob;
+    const count = std.mem.readInt(u32, blob[0..4], .little);
+    var at: usize = 4;
+    var offset: usize = 0;
+    var match: ?Record = null;
+    for (0..count) |_| {
+        const len = blob[at];
+        const key = blob[at + 1 ..][0..len];
+        const record: Record = .{
+            .package = blob[at + 1 + len] == 1,
+            .size = std.mem.readInt(u32, blob[at + 2 + len ..][0..4], .little),
+            .offset = offset,
+            .len = std.mem.readInt(u32, blob[at + 6 + len ..][0..4], .little),
+        };
+        at += 10 + len;
+        if (match == null and std.mem.eql(u8, key, name)) match = record;
+        offset += record.len;
+    }
+    assert(at + offset == blob.len);
+    const r = match orelse return null;
+    assert(r.offset + r.len <= offset);
+    return .{ .package = r.package, .size = r.size, .data = blob[at + r.offset ..][0..r.len] };
+}
+
+/// A record of `stdlib.bin`: the module's flags, its source's length, and where its stream
+/// starts after the records and how long it is.
+const Record = struct { package: bool, size: u32, offset: usize, len: u32 };
+
+/// The source of packed module `p`, which the caller frees with `vm.gpa`.
+fn unpack(vm: *Vm, p: Packed) Err![]const u8 {
+    assert(p.data.len > 0);
+    try vm.charge(p.size / 64 + 1);
+    const out = vm.gpa.alloc(u8, p.size) catch return vm.raiseMsg(.MemoryError, "");
+    errdefer vm.gpa.free(out);
+    var in: std.Io.Reader = .fixed(p.data);
+    var w: std.Io.Writer = .fixed(out);
+    const params: std.compress.lzma.Decode.Params = .{
+        .properties = .{ .lc = 3, .lp = 0, .pb = 0 },
+        .dict_size = @max(p.size, 4096),
+        .unpacked_size = p.size,
+    };
+    const limit = std.math.maxInt(usize);
+    var d = std.compress.lzma.Decompress.initParams(&in, vm.gpa, &.{}, params, limit) catch
+        return vm.raiseMsg(.MemoryError, "");
+    defer d.deinit();
+    d.reader.streamExact(&w, p.size) catch
+        return vm.raiseMsg(.ImportError, "corrupt packed module");
+    assert(w.end == p.size);
+    return out;
+}
+
+/// `stdlib_kind(name)`: whether the standard module `name` is a package, or None when the
+/// machine holds no such module, for the finder the prelude adds to `importlib` after the
+/// path. It finds the packed modules and the library's stand-ins, which `importlib`'s
+/// built-in finder skips.
+pub fn stdlibKind(vm: *Vm, a: natives.Args) Err!Value {
+    assert(a.count() == 1);
+    if (!text.isStr(vm, a.at(0))) return vm.typeError("name must be str", .{});
+    const name = text.slice(vm, a.at(0));
+    inline for (stand_ins) |n| {
+        if (std.mem.eql(u8, n, name)) return .boolean(comptime isPackage(n));
+    }
+    const p = packedModule(name) orelse return .none;
+    return .boolean(p.package);
+}
+
+/// `stdlib_code(name)`: the code of the standard module `name` that `stdlib_kind` finds.
+pub fn stdlibCode(vm: *Vm, a: natives.Args) Err!Value {
+    assert(a.count() == 1);
+    if (!text.isStr(vm, a.at(0))) return vm.typeError("name must be str", .{});
+    var buf: [256]u8 = undefined;
+    const held = text.slice(vm, a.at(0));
+    if (held.len > buf.len) return .none;
+    // The compile allocates on the heap, so the name compiles under a copy.
+    @memcpy(buf[0..held.len], held);
+    const name = buf[0..held.len];
+    const stand_in = for (stand_ins) |n| {
+        if (std.mem.eql(u8, n, name)) break true;
+    } else false;
+    if (stand_in) inline for (library) |lib| if (std.mem.eql(u8, lib.name, name)) {
+        return .ref(try compileSource(vm, lib.source, name, false));
+    };
+    const p = packedModule(name) orelse return .none;
+    const source = try unpack(vm, p);
+    defer vm.gpa.free(source);
+    return .ref(try compileSource(vm, source, name, false));
 }
 
 /// Whether the machine can import the top-level module `name`: `sys.modules` holds it, or
@@ -683,7 +799,7 @@ fn isPackage(comptime name: []const u8) bool {
 }
 
 /// Library modules that stand in for CPython's pure-Python modules of the same name.
-const stand_ins = [_][]const u8{ "collections", "csv", "linecache", "token", "tokenize", "_py_warnings", "warnings", "hashlib", "heapq", "io", "os", "platform", "posixpath", "random", "string", "struct", "types", "json", "json.decoder", "json.encoder", "json.scanner", "re", "re._casefix", "re._compiler", "re._constants", "re._parser", "unittest", "asyncio", "traceback", "weakref", "pydoc" };
+const stand_ins = [_][]const u8{ "collections", "collections.abc", "csv", "linecache", "token", "tokenize", "_py_warnings", "warnings", "hashlib", "heapq", "io", "os", "platform", "posixpath", "random", "string", "struct", "types", "json", "json.decoder", "json.encoder", "json.scanner", "re", "re._casefix", "re._compiler", "re._constants", "re._parser", "unittest", "asyncio", "traceback", "weakref", "pydoc" };
 
 fn findOnPath(vm: *Vm, name: []const u8) Err!?Found {
     const files = vm.files orelse return null;

@@ -1504,6 +1504,8 @@ def _importlib():
         import _imp
         boot._install(sys, _imp)
         external._install(boot)
+        # The packed standard modules come after the path, as CPython's Lib does.
+        sys.meta_path.append(_StdlibImporter)
         # Modules imported before the bootstrap came from source files, as CPython's are.
         for name, module in list(sys.modules.items()):
             path = getattr(module, "__file__", None)
@@ -1534,15 +1536,18 @@ def _importlib():
     return boot
 
 
+def _boot_import(boot, name, globals, fromlist, level):
+    try:
+        return boot.__import__(name, globals, None, () if fromlist is None else fromlist, level)
+    except BaseException as e:
+        _remove_importlib_frames(e, boot)
+        raise
+
+
 def _import(name, globals=None, fromlist=None, level=0):
     boot = _importlib()
     if boot is not None:
-        try:
-            return boot.__import__(name, globals, None, () if fromlist is None else fromlist,
-                                   level)
-        except BaseException as e:
-            _remove_importlib_frames(e, boot)
-            raise
+        return _boot_import(boot, name, globals, fromlist, level)
     while True:
         r = _native.import_step(name, globals, fromlist, level)
         if type(r) is not tuple:
@@ -1553,6 +1558,12 @@ def _import(name, globals=None, fromlist=None, level=0):
         except BaseException:
             _native.forget_module(module.__name__)
             raise
+        # `importlib.import_module` runs the bootstrap at once, so it installs now, and the
+        # rest of the import goes through it.
+        if module.__name__ == "importlib":
+            boot = _importlib()
+            if boot is not None:
+                return _boot_import(boot, name, globals, fromlist, level)
 
 
 def _remove_importlib_frames(e, boot):
@@ -6117,7 +6128,21 @@ def _sys_setup():
     sys.activate_stack_trampoline = sys.deactivate_stack_trampoline = lambda *a: None
     sys.getdlopenflags = lambda: 2
     sys.setdlopenflags = lambda flags: None
-    sys._getframemodulename = lambda depth=0: sys._getframe(depth + 1).f_globals.get("__name__")
+
+    def _getframemodulename(depth=0):
+        # The frames of `_abc` stand for CPython's C module, which has none, so the walk
+        # skips them, as `typing` expects when an ABC check calls back into it.
+        f = sys._getframe(1)
+        while True:
+            while f is not None and f.f_globals.get("__name__") == "_abc":
+                f = f.f_back
+            if f is None or depth == 0:
+                break
+            depth -= 1
+            f = f.f_back
+        return None if f is None else f.f_globals.get("__name__")
+
+    sys._getframemodulename = _getframemodulename
     sys._current_frames = lambda: {0: sys._getframe(1)}
     sys._current_exceptions = lambda: {}
 
@@ -8349,6 +8374,44 @@ class _Helper(object):
     def __call__(self, *args, **kwds):
         import pydoc
         return pydoc.help(*args, **kwds)
+
+
+class _StdlibImporter:
+    # Loads the packed standard modules of CPython 3.15 (`tools/gen_stdlib.py`) and the
+    # library's stand-ins once `importlib` runs imports.
+
+    @classmethod
+    def find_spec(cls, fullname, path=None, target=None):
+        package = _native.stdlib_kind(fullname)
+        if package is None:
+            return None
+        # The origin names the file CPython would load, which `runpy` sets as `sys.argv[0]`.
+        tail = "/__init__.py" if package else ".py"
+        origin = "%s/lib/python3.15/%s%s" % (sys.prefix, fullname.replace(".", "/"), tail)
+        return _import_boot[0].ModuleSpec(fullname, cls, origin=origin, is_package=package)
+
+    @staticmethod
+    def create_module(spec):
+        return None
+
+    @staticmethod
+    def exec_module(module):
+        exec(_native.stdlib_code(module.__spec__.name), module.__dict__)
+
+    @staticmethod
+    def get_code(fullname):
+        return _native.stdlib_code(fullname)
+
+    @staticmethod
+    def get_source(fullname):
+        return None
+
+    @staticmethod
+    def is_package(fullname):
+        package = _native.stdlib_kind(fullname)
+        if package is None:
+            raise ImportError("No module named %r" % fullname, name=fullname)
+        return package
 
 
 class BuiltinImporter:

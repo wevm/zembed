@@ -1374,7 +1374,7 @@ test "py: checks file grants at each call" {
     // and one larger than the whole heap raises MemoryError instead of retrying forever.
     try expectPython(compute.py, "print(len(('1,2,' * 100000).split(',')))", 0, "200001\n", "");
     // The interpreter's own program reads as an empty file, as `platform` expects, and
-    // `/dev/null` discards writes, both without the standard library's `_io`.
+    // `/dev/null` discards writes, both through the standard library's `_io`.
     try expectPython(box.py,
         \\import sys
         \\print(open(sys.executable, 'rb').read())
@@ -6887,4 +6887,99 @@ test "py: indentation errors end at -1 and codec handlers check an error's real 
     , 0, "unexpected indent 2 1 -1\n" ++
         "unindent does not match any outer indentation level 4 3 -1\n" ++
         "don't know how to handle Fake in error callback\n", "");
+}
+
+// Lane S: the packed standard library and `python3` scripts in the shell.
+
+test "py: the packed standard library runs datetime, functools, typing, dataclasses and email" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The expected lines are CPython 3.15's output for the same script.
+    try expectPython(box.py,
+        \\import datetime as dt, functools
+        \\from dataclasses import dataclass, field, asdict, replace
+        \\from typing import NamedTuple, Optional, get_type_hints
+        \\start = dt.datetime(2024, 2, 28, 22, 30)
+        \\due = start + dt.timedelta(days=1, hours=3)
+        \\print(due, due - start, due.strftime("%a %d %b"), dt.date(2024, 12, 31).isocalendar()[1])
+        \\@functools.lru_cache(maxsize=None)
+        \\def fib(n):
+        \\    return n if n < 2 else fib(n - 1) + fib(n - 2)
+        \\print(fib(80), fib.cache_info())
+        \\class Point(NamedTuple):
+        \\    x: int
+        \\    y: int = 0
+        \\@dataclass(order=True)
+        \\class Item:
+        \\    name: str
+        \\    price: float = 0.0
+        \\    tags: list = field(default_factory=list, compare=False)
+        \\def area(p: Point, scale: Optional[float] = None) -> float:
+        \\    return p.x * p.y * (scale or 1)
+        \\item = Item("apple", 1.5)
+        \\print(Point(3), replace(item, price=2.0) > item, asdict(item))
+        \\print(get_type_hints(area))
+        \\import importlib
+        \\print(importlib.import_module("email.utils").parseaddr("Ada <ada@example.com>"))
+    , 0,
+        \\2024-03-01 01:30:00 1 day, 3:00:00 Fri 01 Mar 1
+        \\23416728348467685 CacheInfo(hits=78, misses=81, maxsize=None, currsize=81)
+        \\Point(x=3, y=0) True {'name': 'apple', 'price': 1.5, 'tags': []}
+        \\{'p': <class '__main__.Point'>, 'scale': float | None, 'return': <class 'float'>}
+        \\('Ada', 'ada@example.com')
+        \\
+    , "");
+}
+
+test "py: pathlib from the packed standard library walks the volume" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    try expectPython(box.py,
+        \\from pathlib import Path
+        \\root = Path("reports")
+        \\(root / "2024").mkdir(parents=True)
+        \\(root / "2024" / "q1.txt").write_text("revenue 10\n")
+        \\(root / "notes.md").write_text("# Notes\n")
+        \\print(sorted(str(p) for p in root.rglob("*")))
+        \\print([p.name for p in root.glob("*/*.txt")], (root / "notes.md").read_text().strip())
+        \\p = root / "2024" / "q1.txt"
+        \\print(p.suffix, p.stem, p.parent.name, p.stat().st_size)
+        \\print(p.exists(), p.with_name("q2.txt").exists(), p.relative_to(root))
+    , 0,
+        \\['reports/2024', 'reports/2024/q1.txt', 'reports/notes.md']
+        \\['q1.txt'] # Notes
+        \\.txt q1 2024 11
+        \\True False 2024/q1.txt
+        \\
+    , "");
+}
+
+test "py: argparse, decimal, logging, enum and textwrap come from the packed library" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    try expectPython(box.py,
+        \\import argparse, enum, logging, sys, textwrap
+        \\from decimal import Decimal, ROUND_HALF_UP
+        \\parser = argparse.ArgumentParser(prog="report")
+        \\parser.add_argument("totals", nargs="+", type=Decimal)
+        \\parser.add_argument("--round", action="store_true")
+        \\args = parser.parse_args(["1.005", "2.115", "--round"])
+        \\total = sum(args.totals)
+        \\print(args.round, total, total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+        \\logging.basicConfig(stream=sys.stdout, format="%(levelname)s %(name)s: %(message)s")
+        \\logging.getLogger("report").warning("total is %s", total)
+        \\class Level(enum.IntEnum):
+        \\    LOW = 1
+        \\    HIGH = enum.auto()
+        \\print(Level.HIGH, Level(1).name, list(Level))
+        \\print(textwrap.fill("The quick brown fox jumps over the lazy dog.", width=16))
+    , 0,
+        \\True 3.120 3.12
+        \\WARNING report: total is 3.120
+        \\2 LOW [<Level.LOW: 1>, <Level.HIGH: 2>]
+        \\The quick brown
+        \\fox jumps over
+        \\the lazy dog.
+        \\
+    , "");
 }

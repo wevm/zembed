@@ -190,6 +190,9 @@ pub const entries = [_]Entry{
     prop(.property, "fset", propertyFset),
     prop(.property, "fdel", propertyFdel),
     prop(.property, "__doc__", propertyDoc),
+    // CPython's property stores `__doc__` in a writable member, which namedtuple fields and
+    // `dis` set.
+    setter(.property, "__doc__", fieldSetter(.property, 3)),
     prop(.property, "__isabstractmethod__", propertyAbstract),
     prop(.property, "__name__", propertyName),
     // A getset descriptor shares a property's cells and methods but is no property, as in
@@ -296,6 +299,8 @@ pub const entries = [_]Entry{
     native("is_library", @import("imports.zig").isLibrary),
     native("library_code", @import("imports.zig").libraryCode),
     native("library_names", @import("imports.zig").libraryNames),
+    native("stdlib_kind", @import("imports.zig").stdlibKind),
+    native("stdlib_code", @import("imports.zig").stdlibCode),
     native("class_body", classBody),
     native("candidates", candidates),
     native("dict_get_hashed", dictGetHashed),

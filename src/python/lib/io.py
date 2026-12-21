@@ -6,6 +6,24 @@ SEEK_END = 2
 DEFAULT_BUFFER_SIZE = 8192
 
 
+def __getattr__(name):
+    # The rest of CPython's `io` comes from `_io`, which loads on the first such name.
+    if name.startswith("__") and name.endswith("__"):
+        raise AttributeError("module 'io' has no attribute %r" % name)
+    import _io
+    try:
+        value = getattr(_io, name)
+    except AttributeError:
+        raise AttributeError("module 'io' has no attribute %r" % name) from None
+    globals()[name] = value
+    return value
+
+
+def text_encoding(encoding, stacklevel=2):
+    # CPython 3.15 runs in UTF-8 mode, so a missing encoding means UTF-8.
+    return "utf-8" if encoding is None else encoding
+
+
 class UnsupportedOperation(OSError, ValueError):
     pass
 

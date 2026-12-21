@@ -23,6 +23,13 @@ environ = {k.decode("utf-8", "surrogateescape"): v.decode("utf-8", "surrogateesc
 SEEK_SET = 0
 SEEK_CUR = 1
 SEEK_END = 2
+# The volume takes no descriptors for directories and follows no links, as CPython's sets
+# for a platform without those calls.
+supports_dir_fd = set()
+supports_fd = set()
+supports_effective_ids = set()
+supports_follow_symlinks = set()
+supports_bytes_environ = True
 
 
 class stat_result:
@@ -68,12 +75,13 @@ def chdir(p):
     _cwd[0] = full
 
 
-def stat(p):
+def stat(p, *, dir_fd=None, follow_symlinks=True):
     full = _abspath(p)
     return stat_result(_fs(_native.file_stat(full), p), full)
 
 
-lstat = stat
+def lstat(p, *, dir_fd=None):
+    return stat(p)
 
 
 def listdir(p="."):
@@ -83,24 +91,30 @@ def listdir(p="."):
 class DirEntry:
     def __init__(self, parent, name):
         self.name = name
-        self.path = parent + "/" + name if parent != "/" else "/" + name
-        if parent == ".":
-            self.path = "./" + name
+        # The path joins as `os.path.join` does, so a parent that ends in a slash adds none.
+        self.path = parent + name if parent.endswith("/") else parent + "/" + name
         self._stat = None
 
-    def stat(self):
+    # The volume follows no links, so `follow_symlinks` changes nothing.
+    def stat(self, *, follow_symlinks=True):
         if self._stat is None:
             self._stat = stat(self.path)
         return self._stat
 
-    def is_dir(self):
+    def is_dir(self, *, follow_symlinks=True):
         return bool(self.stat().st_mode & 0o040000)
 
-    def is_file(self):
+    def is_file(self, *, follow_symlinks=True):
         return not self.is_dir()
 
     def is_symlink(self):
         return False
+
+    def is_junction(self):
+        return False
+
+    def inode(self):
+        return self.stat().st_ino
 
     def __fspath__(self):
         return self.path
@@ -133,7 +147,7 @@ def scandir(p="."):
     return _Scan(_fspath(p))
 
 
-def mkdir(p, mode=0o777):
+def mkdir(p, mode=0o777, *, dir_fd=None):
     full = _abspath(p)
     if type(_native.file_stat(full)) is not int:
         raise FileExistsError(17, "File exists", p)
@@ -150,14 +164,14 @@ def makedirs(p, mode=0o777, exist_ok=False):
     _fs(_native.file_mkdir(full), p)
 
 
-def remove(p):
+def remove(p, *, dir_fd=None):
     _fs(_native.file_remove(_abspath(p), False), p)
 
 
 unlink = remove
 
 
-def rmdir(p):
+def rmdir(p, *, dir_fd=None):
     _fs(_native.file_remove(_abspath(p), True), p)
 
 
@@ -165,11 +179,11 @@ def removedirs(p):
     rmdir(p)
 
 
-def rename(src, dst):
+def rename(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
     _fs(_native.file_rename(_abspath(src), _abspath(dst)), src, dst)
 
 
-def replace(src, dst):
+def replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
     full = _abspath(dst)
     t = _native.file_stat(full)
     if type(t) is not int and not t[0]:
@@ -235,3 +249,63 @@ def urandom(size, /):
 
 def system(command):
     raise NotImplementedError("os.system is not available in the sandbox: call tools.sh.exec")
+
+
+def fsencode(filename):
+    filename = fspath(filename)
+    return filename.encode("utf-8", "surrogateescape") if isinstance(filename, str) else filename
+
+
+def fsdecode(filename):
+    filename = fspath(filename)
+    return filename.decode("utf-8", "surrogateescape") if isinstance(filename, bytes) else filename
+
+
+def _get_exports_list(module):
+    try:
+        return list(module.__all__)
+    except AttributeError:
+        return [n for n in dir(module) if n[0] != "_"]
+
+
+def _path_like():
+    # CPython's `os.PathLike`, an ABC that `abc` builds on first use.
+    import abc
+    from types import GenericAlias
+
+    class PathLike(abc.ABC):
+        """Abstract base class for implementing the file system path protocol."""
+
+        __slots__ = ()
+
+        @abc.abstractmethod
+        def __fspath__(self):
+            """Return the file system path representation of the object."""
+            raise NotImplementedError
+
+        @classmethod
+        def __subclasshook__(cls, subclass):
+            if cls is PathLike:
+                return hasattr(subclass, "__fspath__")
+            return NotImplemented
+
+        __class_getitem__ = classmethod(GenericAlias)
+
+    PathLike.__module__ = "os"
+    return PathLike
+
+
+def __getattr__(name):
+    # The rest of CPython's `os` comes from `posix`, which loads on the first such name.
+    if name.startswith("__") and name.endswith("__"):
+        raise AttributeError("module 'os' has no attribute %r" % name)
+    if name == "PathLike":
+        value = _path_like()
+    else:
+        import posix
+        try:
+            value = getattr(posix, name)
+        except AttributeError:
+            raise AttributeError("module 'os' has no attribute %r" % name) from None
+    globals()[name] = value
+    return value

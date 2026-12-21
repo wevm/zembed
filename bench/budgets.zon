@@ -196,5 +196,8 @@
     // took it to 4,913,914.
     // Together the three round two lanes measure 5,021,780.
     // The fixes of their merge took it to 5,022,569.
-    .core_py_wasm_bytes = 5_023_000,
+    // CPython 3.15's pure-Python standard library, 321 modules in `stdlib.bin` (4,899,913 bytes
+    // of source without comments, packed by LZMA to 1,091,141), took it to 6,135,285 with
+    // `_abc`, the stand-ins' new names and `python3` scripts in the shell.
+    .core_py_wasm_bytes = 6_136_000,
 }
