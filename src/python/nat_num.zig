@@ -97,6 +97,10 @@ pub fn cmpDunder(comptime op: CmpOp) natives.Fn {
             if (ops.pythonSets(vm, x, y)) return vm.preludeTail("_set_compare", &.{ x, y, Value.small(@backingInt(op)).? });
             const kx = if (x.isRef()) vm.heap.kind(x.asRef()) else null;
             const ky = if (y.isRef()) vm.heap.kind(y.asRef()) else null;
+            // A set subclass's instance orders against any set by its keys.
+            if ((kx == .set or kx == .frozenset) and (ky == .set or ky == .frozenset)) {
+                if (try ops.setCompare(vm, op, x, y)) |r| return r;
+            }
             if ((kx == .list or kx == .tuple) and kx == ky) return vm.preludeTail("_seq_compare", &.{ x, y, Value.small(@backingInt(op)).? });
             if ((op == .eq or op == .ne) and kx != null and kx == ky and (kx == .dict or kx == .set or kx == .frozenset)) {
                 if (try ops.eqNative(vm, unboxed(vm, x), unboxed(vm, y))) |r| return .boolean(r == (op == .eq));

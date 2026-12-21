@@ -1173,20 +1173,27 @@ pub fn nativeCompare(vm: *Vm, op: CmpOp, a0: Value, b0: Value) Err!?Value {
         return .boolean(cmpResult(op, fromOrder(std.mem.order(u8, seq.bytesOf(vm, a), seq.bytesOf(vm, b)))));
     }
     if ((ka == .set or ka == .frozenset) and (kb == .set or kb == .frozenset)) {
-        if (!coll.setsNative(vm, a.asRef(), b.asRef())) return null;
-        const la = coll.setLen(vm, a.asRef());
-        const lb = coll.setLen(vm, b.asRef());
-        return .boolean(switch (op) {
-            .eq => la == lb and try subset(vm, a.asRef(), b.asRef()),
-            .ne => !(la == lb and try subset(vm, a.asRef(), b.asRef())),
-            .le => la <= lb and try subset(vm, a.asRef(), b.asRef()),
-            .lt => la < lb and try subset(vm, a.asRef(), b.asRef()),
-            .ge => la >= lb and try subset(vm, b.asRef(), a.asRef()),
-            .gt => la > lb and try subset(vm, b.asRef(), a.asRef()),
-        });
+        return setCompare(vm, op, a, b);
     }
     if ((ka == .tuple or ka == .list) and kb == ka) return seqCompare(vm, op, a, b);
     return null;
+}
+
+/// Compares two sets of any classes whose keys compare natively, else returns null.
+pub fn setCompare(vm: *Vm, op: CmpOp, a: Value, b: Value) Err!?Value {
+    assert(a.isRef());
+    assert(b.isRef());
+    if (!coll.setsNative(vm, a.asRef(), b.asRef())) return null;
+    const la = coll.setLen(vm, a.asRef());
+    const lb = coll.setLen(vm, b.asRef());
+    return .boolean(switch (op) {
+        .eq => la == lb and try subset(vm, a.asRef(), b.asRef()),
+        .ne => !(la == lb and try subset(vm, a.asRef(), b.asRef())),
+        .le => la <= lb and try subset(vm, a.asRef(), b.asRef()),
+        .lt => la < lb and try subset(vm, a.asRef(), b.asRef()),
+        .ge => la >= lb and try subset(vm, b.asRef(), a.asRef()),
+        .gt => la > lb and try subset(vm, b.asRef(), a.asRef()),
+    });
 }
 
 fn seqCompare(vm: *Vm, op: CmpOp, a: Value, b: Value) Err!?Value {

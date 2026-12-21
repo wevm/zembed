@@ -5479,3 +5479,14 @@ test "py: str() checks the types of its encoding and errors" {
     , 0, "str() argument 'encoding' must be str, not builtin_function_or_method\n" ++
         "str() argument 'errors' must be str, not int\n", "");
 }
+
+test "py: a set subclass orders against a set by its keys" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A subclass's instance is no builtin, so the comparison runs through set's own dunders.
+    try expectPython(box.py,
+        \\class SetSubclass(set): pass
+        \\print(set() >= SetSubclass(), SetSubclass([1]) < set([1, 2]))
+        \\print(frozenset([1]) != SetSubclass([1]))
+    , 0, "True True\nFalse\n", "");
+}
