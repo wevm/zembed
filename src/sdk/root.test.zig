@@ -5526,3 +5526,40 @@ test "py: the real interval timer interrupts a blocking recv, send and sleep" {
         \\print(_signal.setitimer(_signal.ITIMER_REAL, 0)[1], len(ticks) >= 3, _signal.alarm(0))
     , 0, "recv (True,) (0.0, 0.0)\nsend (True,)\n0.01 True 0\n", "");
 }
+
+test "py: sendmsg passes descriptors and IPv6 hop limits, and recvmsg truncates them" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A buffer of CMSG_LEN(4) holds one of two passed descriptors and sets MSG_CTRUNC.
+    try expectPython(box.py,
+        \\import _socket, array, posix
+        \\a, b = _socket.socketpair()
+        \\r, w = posix.pipe()
+        \\a.sendmsg([b'fd'], [(_socket.SOL_SOCKET, _socket.SCM_RIGHTS, array.array('i', [w]))])
+        \\msg, anc, flags, addr = b.recvmsg(10, _socket.CMSG_SPACE(4))
+        \\fd = array.array('i', anc[0][2])[0]
+        \\posix.write(fd, b'through the passed descriptor')
+        \\print(msg, flags, fd != w, posix.read(r, 100))
+        \\a.sendmsg([b'two'], [(_socket.SOL_SOCKET, _socket.SCM_RIGHTS, array.array('i', [r, w]))])
+        \\msg, anc, flags, addr = b.recvmsg(10, _socket.CMSG_LEN(4))
+        \\print(msg, len(anc), len(anc[0][2]), flags == _socket.MSG_CTRUNC)
+        \\s = _socket.socket(_socket.AF_INET6, _socket.SOCK_DGRAM)
+        \\s.bind(('::1', 0))
+        \\s.setsockopt(_socket.IPPROTO_IPV6, _socket.IPV6_RECVHOPLIMIT, 1)
+        \\c = _socket.socket(_socket.AF_INET6, _socket.SOCK_DGRAM)
+        \\hops = [(_socket.IPPROTO_IPV6, _socket.IPV6_HOPLIMIT, array.array('i', [2]))]
+        \\c.sendmsg([b'hop'], hops, 0, s.getsockname())
+        \\c.sendto(b'cut', s.getsockname())
+        \\print(s.recvmsg(10, 1024)[:3], s.recvmsg(10)[1:3])
+        \\try:
+        \\    a.sendmsg([b'x'], [(object(), 1, b'')])
+        \\except TypeError as e:
+        \\    print(e)
+    , 0,
+        \\b'fd' 0 True b'through the passed descriptor'
+        \\b'two' 1 4 True
+        \\(b'hop', [(41, 52, b'\x02\x00\x00\x00')], 0) ([], 8)
+        \\'object' object cannot be interpreted as an integer
+        \\
+    , "");
+}

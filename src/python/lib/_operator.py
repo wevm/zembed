@@ -96,7 +96,17 @@ def floordiv(a, b):
     return a // b
 
 def index(a):
-    return a.__index__()
+    t = type(a)
+    if t is int:
+        return a
+    method = getattr(t, "__index__", None)
+    if method is None:
+        raise TypeError("'%s' object cannot be interpreted as an integer" % t.__name__)
+    result = method(a)
+    if not isinstance(result, int):
+        raise TypeError("%s.__index__() must return an int, not %s"
+                        % (t.__name__, type(result).__name__))
+    return int(result)
 
 def inv(a):
     return ~a
