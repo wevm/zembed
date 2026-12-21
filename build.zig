@@ -17,6 +17,7 @@
 //! its tool is missing, so no check passes by skipping.
 const std = @import("std");
 const tests = @import("src/build/tests.zig");
+const capi = @import("src/build/capi.zig");
 
 const zig_version: std.SemanticVersion = .{ .major = 0, .minor = 17, .patch = 1 };
 
@@ -1560,6 +1561,7 @@ pub fn build(b: *std.Build) void {
     for ([_]*std.Build.Step{ check, hosts, native_tests, examples, jsdiff, sim_step, tidy, trace, wasm_step, budget }) |s| verify.dependOn(s);
     tests.coverage(b, coverage, devTool(b, "coverage", "tools/coverage.zig", &.{}));
     tests.groups(b, wasm_opt, prebuilt);
+    capi.tests(b);
 }
 
 /// The cell on the engine for `target`, with the realm image it restores.
@@ -1912,6 +1914,7 @@ fn coreWasm(
         "--enable-call-indirect-overlong", "--const-hoisting",        "--reorder-functions",               "--reorder-locals",
         "--low-memory-unused",
     });
+    if (with_python and capi.extensionDir(b) != null) run.addArg("--enable-exception-handling");
     run.addArtifactArg(core_wasm);
     run.addArg("-o");
     const file = b.fmt("{s}.wasm", .{name});
@@ -2004,7 +2007,10 @@ fn coreLibrary(
     });
     lib.link_function_sections = true;
     lib.bundle_compiler_rt = true;
-    if (!split) return lib;
+    if (!split) {
+        if (with_python) capi.link(b, lib.root_module);
+        return lib;
+    }
     lib.root_module.addObject(coreUnit(b, "zembedcore-sdk", root));
     // The shell's and Python's units reach the SDK's volumes through a facade.
     const files = b.createModule(.{
@@ -2025,6 +2031,7 @@ fn coreLibrary(
             } }) },
             .{ .name = "unit", .module = unit },
         });
+        capi.link(b, python_unit);
         lib.root_module.addObject(coreUnit(b, "zembedcore-python", python_unit));
     }
     return lib;

@@ -27,6 +27,8 @@ zig build trace                    # every law has an invariant, a mutation, and
 zig build wasm                     # the engine's cell for JavaScript hosts through wasm-opt -Oz
 zig build core-wasm                # the sandbox core's modules for the TypeScript SDK
 zig build core-wasm -Dcore-lib=web -Dcore-intl=true   # one library's modules, which -Dcore-wasm=DIR stages
+zig build core-wasm -Dpy-ext=DIR   # each C extension directory in DIR, and the C runtime, in the Python core
+zig build test:python:capi-rt      # the C runtime's program natively and on wasm against the host's libc
 zig build bench-files -Doptimize=ReleaseSafe   # warm private file operations through the Zig SDK
 zig build budget                   # the sizes of zembed-cell and the wasm against bench/budgets.zon
 zig build spec lab -Dtla2tools=$JAR -Djava=$(which java)   # TLC verdict tables and the lab walks
@@ -565,3 +567,6 @@ Release example:
 - **A Debug build tool runs its ReleaseSafe imports unoptimized.** `jsimage` compiled in 2 s and recorded the Node and Intl image in 77 s. As a ReleaseSafe tool it compiled in 58 s and recorded in 13 s. Half the Debug time went to the compressed image's suffix search, so a small ReleaseSafe `jsencode` now writes it.
 - **`Io.Mutex` does not queue its waiters.** A script that released and retook the owner's lock between slices kept `revoke` waiting 2.0 s, until its loan of 2,500,000,000 fuel ran out. `Shared.stopping` lets a waiting revocation or close in, and any loop that retakes a contended lock needs the same.
 - **SwiftPM does not relink after `zig build swift`.** It tracks Swift sources, not the xcframework's `libzembedcore.a`, so an example kept the old core and reported `unsupported` after a rebuild. Remove `bindings/swift/.build/<triple>/debug/<product>` or run `swift package clean` after rebuilding the core.
+- **Wasm C++ with exceptions needs the feature in the target, not only in the flags.** Zig passes its own `-mcpu` after a C source's flags, so `-mcpu=...+exception_handling` in the flags lost to `baseline+simd128`, and clang exited with code 70 on a cleanup pad. `src/build/capi.zig` compiles C for a target with the wasm features added.
+- **A macOS target always adds Darwin's libc headers.** Clang's `__has_include` then finds them, so libc++ took `<sys/_types/_mbstate_t.h>` and `<mach/mach_time.h>` from Darwin. The C runtime drops the platform macros, provides the probed headers and skips `chrono.cpp`. A `-MD` file also lists every header `__has_include_next` probed, so check real includes with `-H`.
+- **Zig's lib holds only part of musl.** Zig 0.17.1 replaced musl's string routines, `qsort`, `strtol` and most of `src/math` with Zig code in `lib/c` and compiler-rt, which exports them under their C names only for musl and wasi targets. The C runtime writes the gaps in `src/python/capi/rt`.
