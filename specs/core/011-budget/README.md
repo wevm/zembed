@@ -55,7 +55,9 @@ that would sit at 17 is refused before it starts.
 ### Limits
 
 A nested script past any bound rejects its caller's call with `Limit`: fuel, memory, a pipe's
-share, a level, or a call past 256. Its caller continues, since it kept half its fuel. The same
+share, a level, a call past 256, or a reply past the tree's 64 MiB of exchanged JSON. The reply
+counts whether the machine runs the script or the calling cell enters it. The caller
+continues, since it kept half its fuel. The same
 script on an owner's view fails with `limit`, as before. Revoking a handler's view stops its
 script between slices, as it stops a cell. A script that a cell's `tools.sh.exec` enters runs
 each pass under the sandbox lock and checks for a close only before the pass. Its loan bounds

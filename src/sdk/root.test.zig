@@ -1242,6 +1242,36 @@ test "nested: revoking a view stops a script deep in its call tree" {
     try expectEqualStrings("Closed", stopper.outcome[0..stopper.len]);
 }
 
+test "nested: a script entered in its cell charges its reply to the call tree" {
+    // Each round's call takes 98 bytes of input and its reply 524,326: 2^19 letters of stdout
+    // in `{"exitCode":0,"stderr":"","stdout":"..."}`. The tree's 67,108,864 bytes of exchange
+    // fit 127 rounds, and the 128th admits its input but rejects its reply with `Limit`. An
+    // automatic run answers each script from the machine, and a manual cell runs it in the
+    // cell, so both paths charge the same tree.
+    var box = try Sandbox.create(gpa, io, .{
+        .limits = .{ .fuel = 10_000_000_000 },
+        .tools = &.{ sdk.javascript(.{}), sdk.sh() },
+    });
+    defer box.deinit();
+    const source =
+        \\const letters = 's=a; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; do s=$s$s; done; printf %s "$s"'
+        \\let n = 0, why = 'ok'
+        \\for (let i = 0; i < 160; i++) {
+        \\  const r = await tools.sh.exec(letters).catch(e => e.message)
+        \\  if (typeof r === 'string') { why = r; break }
+        \\  n++
+        \\}
+        \\text(n + '/' + why)
+    ;
+    try host.expectRun(box.js, source, "127/Limit");
+    var cell = try box.js.spawn(source, .{});
+    defer cell.deinit();
+    try expect(try cell.next() == null);
+    var result = try cell.result(null);
+    defer result.deinit();
+    try expectEqualStrings("127/Limit", result.output[0].text);
+}
+
 test "nested: a shell's python -c spends the shell's fuel" {
     // One Python loop fits in the 1,000,000 fuel of a manual shell, but three cannot, since
     // each costs more than 400,000 and pays from the same budget.

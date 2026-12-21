@@ -90,8 +90,9 @@
     // instead of scanning every constant took it to 3,028,114 bytes. Blocking synchronous
     // calls, as in the core module above, took it to 3,033,720 bytes.
     // Nested scripts that borrow their cell's budget, a shared fuel counter across a shell's
-    // processes and a `python -c` that borrows from the shell took it to 3,036,623 bytes.
-    .core_sh_wasm_bytes = 3_036_700,
+    // processes and a `python -c` that borrows from the shell took it to 3,036,623 bytes. The
+    // charge of an entered script's reply to the call tree took it to 3,036,831 bytes.
+    .core_sh_wasm_bytes = 3_036_900,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback

@@ -2380,6 +2380,9 @@ pub const Cell = struct {
     tape: ?*Tape = null,
     /// A finished `exec` script's status and streams, in the scratch arena.
     streams: ?script.Streams = null,
+    /// The job of the machine that drives the cell. A script entered in the cell charges its
+    /// reply to the job's meter, as `Machine.interpret` charges a script it runs itself.
+    job: ?*Sandbox.Job = null,
 
     fn spawnScript(runtime: CellContext, source: []const u8, options: ScriptOptions) Error!Cell {
         const request: script.Request = .{ .source = source, .stdin = options.stdin, .argv = options.argv };
@@ -2463,7 +2466,10 @@ pub const Cell = struct {
         _ = cell.scripts.orderedRemove(at);
         s.destroy();
         if (parent) |id| {
-            try cell.update(try cell.raw.?.resolve(id, streams, failed));
+            // A reply past the call tree's exchange rejects its call, as a machine's script does.
+            const charged = failed or cell.job == null or cell.job.?.charge(streams.len, false);
+            const reply = if (charged) streams else "\"Limit\"";
+            try cell.update(try cell.raw.?.resolve(id, reply, failed or !charged));
         } else {
             cell.current = .{ .status = .ok, .value = streams };
             cell.steps += 1;
@@ -7430,6 +7436,7 @@ pub const Sandbox = struct {
             const node = try gpa.create(Node);
             errdefer gpa.destroy(node);
             node.* = .{ .job = job, .cell = cell, .outcome = .{ .arena = .init(gpa) } };
+            cell.job = job;
             if (cell.run_id.len == 0 and !cell.unnamed) try cell.nameRun(null);
             try m.nodes.append(gpa, node);
             assert(m.root() == node);
@@ -7583,6 +7590,7 @@ pub const Sandbox = struct {
 
         fn destroy(m: *Machine, node: *Node) void {
             const gpa = m.shared.allocator;
+            node.cell.job = null;
             node.queued.deinit(gpa);
             node.links.deinit(gpa);
             node.outcome.deinit();
@@ -8011,6 +8019,7 @@ pub const Sandbox = struct {
             try m.nodes.ensureUnusedCapacity(gpa, 1);
             try m.flights.ensureUnusedCapacity(gpa, 1);
             const kid = try gpa.create(Node);
+            child.cell.job = &child.job;
             kid.* = .{
                 .job = &child.job,
                 .cell = &child.cell,
