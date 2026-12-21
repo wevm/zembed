@@ -3376,7 +3376,7 @@ def _lazy_module_getattr(module, key):
     hook = d.get("__getattr__")
     if hook is not None:
         return hook(key)
-    raise AttributeError("module %r has no attribute %r" % (name if type(name) is str else "?", key))
+    _module_getattr_error(module, key)
 
 
 def _lazy_untrack(o):

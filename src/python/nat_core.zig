@@ -299,8 +299,7 @@ fn objectDelattr(vm: *Vm, a: Args) Err!Value {
         }
         const found = try object.instanceDelete(vm, self, key) orelse false;
         if (found) return .none;
-        const shown = .{ object.className(vm, self.asRef()), text.slice(vm, key) };
-        return vm.raiseFmt(.AttributeError, "type object '{s}' has no attribute '{s}'", shown);
+        return object.classAttributeError(vm, self, key);
     }
     const fmt = "'{s}' object has no attribute '{s}'";
     const shown = .{ object.typeName(vm, self), text.slice(vm, key) };

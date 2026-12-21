@@ -129,6 +129,16 @@ pub fn iterItems(vm: *Vm, v: Value) Err!?[]Value {
     return fastItems(vm, v);
 }
 
+fn isExactDict(vm: *Vm, v: Value) bool {
+    return v.isRef() and vm.heap.kind(v.asRef()) == .dict and object.classOf(vm, v) == vm.class(.dict);
+}
+
+/// Whether `listExtendValue` copies `v` natively in one step: a tuple or list that iterates
+/// as its base, or an exact dict.
+pub fn extendsNatively(vm: *Vm, v: Value) Err!bool {
+    return isExactDict(vm, v) or try iterItems(vm, v) != null;
+}
+
 pub fn listExtendValue(vm: *Vm, list: Value, iterable: Value) Err!Outcome {
     return extendWith(vm, list, iterable, "_list_extend");
 }
@@ -149,6 +159,21 @@ fn extendWith(vm: *Vm, list: Value, iterable: Value, comptime helper: []const u8
         const arr = vm.heap.values(vm.heap.field(l, L.items).asRef());
         @memcpy(arr[n .. n + again.len], again);
         vm.heap.field(l, L.len).* = Value.small(n + again.len).?;
+        return .none;
+    }
+    // An exact dict's keys copy in one step, as CPython copies them under its lock, so
+    // another thread's insert cannot interleave with `list(d)`.
+    if (isExactDict(vm, iterable)) {
+        const d = iterable.asRef();
+        if (dictLen(vm, d) == 0) return .none;
+        const n = listLen(vm, l);
+        try listReserve(vm, l, n + dictLen(vm, d));
+        const arr = vm.heap.values(vm.heap.field(l, L.items).asRef());
+        var at = n;
+        var it = DictIter.init(vm, d);
+        while (it.next(vm)) |entry| : (at += 1) arr[at] = entry.key;
+        assert(at == n + dictLen(vm, d));
+        vm.heap.field(l, L.len).* = Value.small(at).?;
         return .none;
     }
     return vm.preludeCall(helper, &.{ list, iterable });

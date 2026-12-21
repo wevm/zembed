@@ -753,12 +753,14 @@ fn attributeErrorMsg(vm: *Vm, obj: Value, key: Value, msg: []const u8) Err {
     return vm.throw(e);
 }
 
-/// A class's missing attribute, as CPython's `type_setattro` reports it.
-fn classAttributeError(vm: *Vm, obj: Value, key: Value) Err {
+/// A class's missing attribute, as CPython's `type_setattro` reports it, with the name and
+/// the class for suggestions.
+pub fn classAttributeError(vm: *Vm, obj: Value, key: Value) Err {
     assert(isClass(vm, obj));
     assert(key.isRef());
-    const n = text.slice(vm, key);
-    return vm.raiseFmt(.AttributeError, "type object '{s}' has no attribute '{s}'", .{ className(vm, obj.asRef()), n });
+    var buf: [512]u8 = undefined;
+    const msg = std.fmt.bufPrint(&buf, "type object '{s}' has no attribute '{s}'", .{ className(vm, obj.asRef()), text.slice(vm, key) }) catch "attribute missing";
+    return attributeErrorMsg(vm, obj, key, msg);
 }
 
 fn getModuleAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {

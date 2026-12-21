@@ -39,12 +39,8 @@ _current = [_main]
 _threads = [_main]
 # The scheduler is choosing a thread, so a preemption waits.
 _busy = [False]
-# Fuel between preemptions while more than one thread lives, and the seconds a slice takes
-# on the clock, near what CPython spends on as many bytecodes.
+# Fuel between preemptions while more than one thread lives.
 _slice = 20000
-_slice_secs = 0.0004
-# The clock at the last preemption.
-_last_now = [None]
 
 
 def _now():
@@ -145,16 +141,11 @@ def _alarm_at(me):
 
 
 def _yield():
-    """Let another thread that can continue run before the current one goes on. The clock
-    moves by a slice when the host's clock stood still, so a timed wait ends while other
-    threads compute."""
+    """Let another thread that can continue run before the current one goes on."""
     if _busy[0]:
         return
     _busy[0] = True
     try:
-        if _now() == _last_now[0]:
-            _advance(_slice_secs)
-        _last_now[0] = _now()
         me = _current[0]
         other = _next(me)
         if other is not None:

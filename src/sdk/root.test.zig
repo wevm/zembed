@@ -6852,3 +6852,18 @@ test "py: a SyntaxError reports the offset CPython reports" {
         \\
     , "");
 }
+
+test "py: deleting a class's missing attribute names it and the class for suggestions" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    try expectPython(box.py,
+        \\class M(type): pass
+        \\class C(metaclass=M): pass
+        \\for target in (C, C()):
+        \\    try:
+        \\        delattr(target, 'foo')
+        \\    except AttributeError as e:
+        \\        print(e, e.name, e.obj is target)
+    , 0, "type object 'C' has no attribute 'foo' foo True\n" ++
+        "'C' object has no attribute 'foo' foo True\n", "");
+}
