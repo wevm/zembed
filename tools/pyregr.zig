@@ -11,7 +11,8 @@
 //!
 //! The score counts the RustPython-passing tests that pass here. `expected-failures.txt` lists
 //! the rest. The run fails when a listed test passes or an unlisted one fails, and `--update`
-//! rewrites the list and `score.md`.
+//! rewrites the list and `score.md`. `left-out.txt` names the modules that neither run nor
+//! count, each with its reason.
 //!
 //! pyregr ROOT LIB [--update] [--only PREFIX,...] [--jobs N] [--shard K/N]
 //! pyregr --module ROOT LIB NAME OUT
@@ -510,6 +511,26 @@ fn runModule(io: std.Io, gpa: Allocator, lib: Bytes, name: Bytes, out_path: Byte
 
 const Outcome = struct { passed: std.StringHashMapUnmanaged(void) = .empty, errors: std.ArrayList(Bytes) = .empty };
 
+/// The modules `left-out.txt` names: the first word of each line, before its reason.
+fn leftOut(io: std.Io, arena: Allocator, root: Bytes) !std.StringHashMapUnmanaged(void) {
+    var set: std.StringHashMapUnmanaged(void) = .empty;
+    for (try readLines(io, arena, try std.fs.path.join(arena, &.{ root, "left-out.txt" }))) |l| {
+        const end = std.mem.indexOfAny(u8, l, " \t") orelse l.len;
+        assert(end > 0);
+        try set.put(arena, l[0..end], {});
+    }
+    assert(set.count() <= 1 << 16);
+    return set;
+}
+
+/// The ids of `ids` whose module `left_out` does not name.
+fn without(arena: Allocator, ids: []const Bytes, left_out: *const std.StringHashMapUnmanaged(void), known: *const std.StringHashMapUnmanaged(void)) ![]const Bytes {
+    var kept: std.ArrayList(Bytes) = .empty;
+    for (ids) |id| if (!left_out.contains(moduleOf(id, known))) try kept.append(arena, id);
+    assert(kept.items.len <= ids.len);
+    return kept.items;
+}
+
 fn readLines(io: std.Io, arena: Allocator, path: Bytes) ![]const Bytes {
     const data = std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 26)) catch |e| switch (e) {
         error.FileNotFound => return &.{},
@@ -639,9 +660,11 @@ pub fn main(init: std.process.Init) !void {
     assert(shard_k < shard_n);
     const self_path = try std.process.executablePathAlloc(io, arena);
     const all_modules = try readLines(io, arena, try std.fs.path.join(arena, &.{ root, "modules.txt" }));
+    const left_out = try leftOut(io, arena, root);
     var names: std.ArrayList(Bytes) = .empty;
     for (all_modules, 0..) |m, n| {
         if (n % shard_n != shard_k) continue;
+        if (left_out.contains(m)) continue;
         var prefixes = std.mem.splitScalar(u8, only, ',');
         while (prefixes.next()) |prefix| {
             if (!std.mem.startsWith(u8, m, prefix)) continue;
@@ -671,8 +694,10 @@ fn report(io: std.Io, arena: Allocator, root: Bytes, names: []const Bytes, out: 
     for (names) |n| try ran.put(arena, n, {});
     var known: std.StringHashMapUnmanaged(void) = .empty;
     for (try readLines(io, arena, try std.fs.path.join(arena, &.{ root, "modules.txt" }))) |m| try known.put(arena, m, {});
-    const target = try readLines(io, arena, try std.fs.path.join(arena, &.{ root, "rustpython-passing.txt" }));
-    const listed = try readLines(io, arena, try std.fs.path.join(arena, &.{ root, "expected-failures.txt" }));
+    // A left-out module's tests leave the score, its list and its denominator.
+    const left_out = try leftOut(io, arena, root);
+    const target = try without(arena, try readLines(io, arena, try std.fs.path.join(arena, &.{ root, "rustpython-passing.txt" })), &left_out, &known);
+    const listed = try without(arena, try readLines(io, arena, try std.fs.path.join(arena, &.{ root, "expected-failures.txt" })), &left_out, &known);
     var listed_set: std.StringHashMapUnmanaged(void) = .empty;
     for (listed) |l| try listed_set.put(arena, l, {});
     var failing: std.ArrayList(Bytes) = .empty;

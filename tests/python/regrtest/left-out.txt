@@ -1,0 +1,2 @@
+# Modules that neither run nor count toward the score (tools/pyregr.zig), each with its reason.
+test_zipfile64  CPython gates it behind the `extralargefile` resource, which regrtest never enables: it writes about 6 GiB of archives and takes over 30 minutes. RustPython's scoring run calls it directly, so its 4 tests count there.
