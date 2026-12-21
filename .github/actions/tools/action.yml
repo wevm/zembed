@@ -23,14 +23,35 @@ runs:
         echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zig-global" >> "$GITHUB_ENV"
       shell: bash
 
-    # The global cache changes only with the compiler, so one key per pin and job part. The
-    # project's .zig-cache is not cached.
+    # Zig builds its build runner for the host CPU, which differs between runners of one label,
+    # and a cold build runner costs about 90 s. Every job on one CPU model shares one cache of it.
+    - name: Name CPU
+      id: cpu
+      run: |
+        if [ "$RUNNER_OS" = macOS ]; then model=$(sysctl -n machdep.cpu.brand_string)
+        else model=$(grep -m1 -E '^(model name|Model)' /proc/cpuinfo || uname -m); fi
+        echo "Host CPU: $model"
+        echo "id=$(printf '%s' "$model" | cksum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      shell: bash
+
+    - name: Cache build runner
+      if: github.event_name != 'workflow_dispatch' || github.workflow != 'Verify'
+      uses: actions/cache@v4
+      with:
+        key: zig-runner-${{ runner.os }}-${{ runner.arch }}-${{ steps.cpu.outputs.id }}-${{ hashFiles('tools/ci/install.sh') }}
+        path: ${{ runner.temp }}/zig-global
+
+    # The global cache changes only with the compiler, so one key per pin and job part, restored
+    # over the build runner. The project's .zig-cache is not cached.
     - name: Cache Zig
       if: github.event_name != 'workflow_dispatch' || github.workflow != 'Verify'
       uses: actions/cache@v4
       with:
-        key: zig-global-${{ runner.os }}-${{ inputs.cache }}-${{ hashFiles('tools/ci/install.sh') }}
+        key: zig-global-${{ runner.os }}-${{ inputs.cache }}~${{ hashFiles('tools/ci/install.sh') }}
         path: ${{ runner.temp }}/zig-global
         # A job that times out on a cold cache never saves one, so an edit to install.sh starts
-        # from the job's previous cache. Zig keys its entries by compiler version.
-        restore-keys: zig-global-${{ runner.os }}-${{ inputs.cache }}-
+        # from the job's previous cache. Zig keys its entries by compiler version. The `~` ends
+        # the job part, so `release` prefers its own cache to `release-swift`'s.
+        restore-keys: |
+          zig-global-${{ runner.os }}-${{ inputs.cache }}~
+          zig-global-${{ runner.os }}-${{ inputs.cache }}-
