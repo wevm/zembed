@@ -1375,8 +1375,11 @@ pub fn build(b: *std.Build) void {
     // and between slices or fenced by a takeover. Its seeds cover every schedule,
     // and the durability packet's planted bugs name `sim-durability`.
     {
-        const seeds: u64 = 98;
-        const backend = jsCellModule(b, b.graph.host, sim_mode, realm_stored);
+        const seeds: u64 = 128;
+        // Node's library supplies the synchronous file calls and `sync` tools a Brain blocks on.
+        const node: Selection = .{ .lib = .node };
+        const node_images = buildImages(b, image_tools, imageScripts(b, node, &.{}), "", node);
+        const backend = jsCellModule(b, b.graph.host, sim_mode, node_images.stored);
         const files = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig"), .target = b.graph.host, .optimize = sim_mode });
         const durable_sdk = b.createModule(.{
             .root_source_file = b.path("src/sdk/root.zig"),

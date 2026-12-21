@@ -94,13 +94,33 @@ A checkpoint binds the committed root, and its journaled replies never repeat a 
 restore in a new owner therefore resumes a shell or Python wait over the stored files. A
 Brain killed before it journals a step runs that step again over the files the store kept.
 
+### Blocked synchronous calls
+
+A synchronous call whose answer comes later, such as `readFileSync` on a backend still loading
+the path or a `sync` tool action no handler supplies, stops the cell with a pending call. The
+call carries an operation ID as an asynchronous call does, so the Brain journals it before
+dispatch:
+
+```text
+ guest: fs.appendFileSync(log, 'w'); fs.readFileSync(a)
+   append lands in the tree
+   read: backend Pending -> cell stops, pending `fs.load` (turn-1/1)
+   [kill: checkpoint resumes inside readFileSync, append not repeated]
+   host answers turn-1/1 -> the read runs again and returns the loaded text
+```
+
+The answer reaches the paused call itself, and a tool's answer replaces its action, so a
+resumed call never reaches its Hand or backend twice. An answer to another call that arrives
+first waits outside the heap until the blocked call returns, and a checkpoint refuses with
+`Busy` until then.
+
 ## Laws and invariants
 
 D1 to D4 constrain one Brain step under kills at each boundary. They assume a journal and a
 Hand receipt table that survive a kill, and they make no progress guarantee.
 
-- **D1. A Hand runs each operation at most once across kills and takeovers.** Inv `Once`. Mutation `spec:rekey`, `code:fresh_run_id`, `code:raw_named`, `code:slash_run_id`, `code:answers_unnamed`, `code:script_reclaimed`. Test `sim:durability`.
-- **D2. A reported step is durable with its files, and its checkpoint resumes over them.** Inv `Durable`. Mutation `spec:early`, `code:apply_unpublished`, `code:landed_refused`, `code:landed_any`, `code:script_unpublished`, `code:exec_unpublished`. Test `sim:durability`.
+- **D1. A Hand runs each operation at most once across kills and takeovers.** Inv `Once`. Mutation `spec:rekey`, `code:fresh_run_id`, `code:raw_named`, `code:slash_run_id`, `code:answers_unnamed`, `code:script_reclaimed`, `code:resume_redispatch`. Test `sim:durability`.
+- **D2. A reported step is durable with its files, and its checkpoint resumes over them.** Inv `Durable`. Mutation `spec:early`, `code:apply_unpublished`, `code:landed_refused`, `code:landed_any`, `code:script_unpublished`, `code:exec_unpublished`, `code:early_ack`, `code:blocked_unsaved`, `code:pending_eagain`. Test `sim:durability`.
 - **D3. A kill during an apply or a script leaves the old files or the new files.** Inv `Whole`. Mutation `spec:split`, `code:apply_per_edit`, `code:script_sliced`. Test `sim:durability`.
 - **D4. An apply keeps a Brain edit made after the Hand's base, and every Hand edit.** Inv `Kept`. Mutation `spec:blind`, `code:merge_blind`, `code:merge_opaque`. Test `sim:durability`.
 
@@ -131,13 +151,15 @@ Four faults violate their laws, and two witnesses reach a resend after a kill an
 after a kill.
 
 [`tests/sim/durability.zig`](../../../tests/sim/durability.zig) drives the Zig SDK through
-all 98 schedules. JavaScript, shell and Python cells wait on two Hand calls, with their files
-in memory or in a store, and each appends to the private tree before its first wait. Each cell
-is killed at one of six boundaries in either step, or not at all. Fourteen more schedules kill
+all 128 schedules. JavaScript, shell and Python cells wait on two Hand calls, with their files
+in memory or in a store, and each appends to the private tree before its first wait. A fourth
+Brain makes both Hand calls and its file calls synchronously, so each wait is a blocked call.
+Each cell is killed at one of six boundaries in either step, or not at all. Sixteen more schedules kill
 a stored apply after it returns or during its commit, restore a raw snapshot, resume a nested
 child's call beside an action's calls, and replay answers with and without the run's `id`.
 For shell and Python they also kill a script's commit at its wait, kill an `exec` between
-slices and rerun it, and run a fenced owner's script. The model checks one step without a
+slices and rerun it, and run a fenced owner's script. Two block a synchronous Node read on a
+backend load and kill the Brain at that wait, and hold an answer behind a blocked call. The model checks one step without a
 store, so the resume over a landed apply and the script commits rest on the simulation alone. Each code mutation fails the
 simulation, which `zig build mutants -Dpackets=durability` requires.
 

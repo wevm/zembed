@@ -1,6 +1,8 @@
 //! A simulation of Brain steps across the sandbox boundary (specs/core/009-durability),
 //! through the public Zig SDK. Each cell seed picks a JavaScript, shell or Python cell that
-//! waits on two Hand calls, kept in memory or in a store, a step and a kill at that step:
+//! waits on two Hand calls, kept in memory or in a store, a step and a kill at that step.
+//! A fourth Brain makes its Hand calls and file calls synchronously, so each wait is a
+//! blocked call inside the module's first run. Each kill falls:
 //! between checkpoint and journal commit, before dispatch, after send, after reply, after
 //! apply, or after resolve and before the journal records the next step. A kill drops the
 //! Brain's sandbox and cell. The journal, the store and the Hand's receipts survive, and a
@@ -8,7 +10,9 @@
 //! returns and during its store commit, restore a raw snapshot, resume a nested child's call
 //! beside an action's calls, and replay a run's answers with and without its ID. For shell and
 //! Python they kill a stored script's commit at its wait, kill an `exec` between slices, and
-//! run a script on an owner a takeover fenced.
+//! run a script on an owner a takeover fenced. Two more block a synchronous Node read on a
+//! lazy mount and kill the Brain at that wait, and hold an earlier call's answer while a
+//! synchronous call blocks.
 //!
 //! Every schedule must end as the model says:
 //! - The Hand runs each operation once. It keys receipts on the operation ID the resumed call
@@ -21,6 +25,9 @@
 //!   edits (D2), and a fenced owner's script commits nothing (D1).
 //! - The result keeps the Brain's edit made after the Hand's base, and lands the Hand's
 //!   edits, the deletion of a directory it made again included (D4).
+//! - A blocked synchronous call resumes with the journaled answer and never reaches its Hand
+//!   or backend twice (D1). Its checkpoint resumes the call where it blocked, and a cell that
+//!   holds another call's answer refuses a checkpoint (D2).
 //!
 //! Usage: durability_sim <first seed> <count> [--trace]
 const std = @import("std");
@@ -31,7 +38,8 @@ const Cell = sdk.Cell;
 const Changes = Sandbox.Files.Changes;
 const Allocator = std.mem.Allocator;
 
-const Language = enum { js, sh, py };
+/// `sync` is JavaScript whose Hand and file calls are synchronous.
+const Language = enum { js, sh, py, sync };
 
 /// Where the Brain dies, as a process kill would stop it.
 const Cut = enum { checkpoint, dispatch, send, reply, apply, resolve, none };
@@ -48,6 +56,8 @@ const brains = [_]Brain{
     .{ .language = .js, .keep = .stored },
     .{ .language = .sh, .keep = .stored },
     .{ .language = .py, .keep = .stored },
+    .{ .language = .sync, .keep = .memory },
+    .{ .language = .sync, .keep = .stored },
 };
 
 /// The schedules after the cell schedules.
@@ -66,6 +76,8 @@ const Extra = enum {
     py_slice_killed,
     sh_stale,
     py_stale,
+    sync_load,
+    sync_held,
 };
 
 /// Each cell waits on one Hand call per step.
@@ -77,6 +89,18 @@ const cell_schedules = brains.len * steps * cuts;
 const schedules = cell_schedules + @typeInfo(Extra).@"enum".field_names.len;
 
 const Killed = error.Killed;
+
+/// A synchronous `hand` tool. It answers `status` at once and leaves `run` to its host, so a
+/// manual cell's `tools.hand.run(...)` blocks until the host answers it.
+const hand_tool = sdk.tool(.{
+    .name = "hand",
+    .sync = true,
+    .actions = &.{.{ .name = "status", .run = handStatus }},
+});
+
+fn handStatus(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+    return .{ .value = "\"up\"" };
+}
 
 /// The backend at revision "A", read-only: `/main` at "A", and `/d` holding `keep` at "K".
 const Pinned = struct {
@@ -197,6 +221,8 @@ const Totals = struct {
     scripts: [2]u32 = @splat(0),
     slices: u32 = 0,
     fenced: u32 = 0,
+    /// Schedules that block a synchronous call outside the cell schedules.
+    blocked: u32 = 0,
     extras: u32 = 0,
 };
 
@@ -240,13 +266,23 @@ const Sim = struct {
             \\read = lambda path: open('/repo/' + path).read()
             \\print(a + b + read('r1') + read('r2') + read('notes') + read('d/n') + open('/work/log').read())
             ,
+            // No action answers `hand.run`, so each call blocks the module's first run.
+            .sync =>
+            \\const fs = require('node:fs')
+            \\fs.writeFileSync('/repo/notes', 'brain')
+            \\fs.appendFileSync('/work/log', 'w')
+            \\const a = tools.hand.run('build')
+            \\const b = tools.hand.run('test')
+            \\const read = (path) => fs.readFileSync('/repo/' + path, 'utf8')
+            \\return [a, b, read('r1'), read('r2'), read('notes'), read('d/n'), fs.readFileSync('/work/log', 'utf8')].join(',')
+            ,
         };
     }
 
     // The Hand's answer, in the form each language's call takes.
     fn answer(sim: *const Sim) []const u8 {
         return switch (sim.language) {
-            .js, .py => "\"ok\"",
+            .js, .py, .sync => "\"ok\"",
             .sh => "{\"status\":0,\"stdout\":\"ok\\n\"}",
         };
     }
@@ -255,12 +291,12 @@ const Sim = struct {
     /// it died before journaling the step, and the store kept the step's committed append.
     fn expected(sim: *const Sim, again: bool) []const u8 {
         if (again) return switch (sim.language) {
-            .js => "\"ok,ok,1,2,brain,n,ww\"",
+            .js, .sync => "\"ok,ok,1,2,brain,n,ww\"",
             .sh => "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"ok\\nok\\n12brain\\nnww\"}",
             .py => "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"okok12brainnww\\n\"}",
         };
         return switch (sim.language) {
-            .js => "\"ok,ok,1,2,brain,n,w\"",
+            .js, .sync => "\"ok,ok,1,2,brain,n,w\"",
             .sh => "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"ok\\nok\\n12brain\\nnw\"}",
             .py => "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"okok12brainnw\\n\"}",
         };
@@ -268,7 +304,7 @@ const Sim = struct {
 
     fn spawn(sim: *const Sim, box: *Sandbox) !Cell {
         return switch (sim.language) {
-            .js => box.js.spawn(sim.source(), .{ .id = "turn-1" }),
+            .js, .sync => box.js.spawn(sim.source(), .{ .id = "turn-1" }),
             .sh => box.sh.spawn(sim.source(), .{ .id = "turn-1" }),
             .py => box.py.spawn(sim.source(), .{ .id = "turn-1" }),
         };
@@ -276,7 +312,7 @@ const Sim = struct {
 
     fn restore(sim: *const Sim, box: *Sandbox, bytes: []const u8) !Cell {
         return switch (sim.language) {
-            .js => box.js.restoreCheckpoint(bytes, &.{}),
+            .js, .sync => box.js.restoreCheckpoint(bytes, &.{}),
             .sh => box.sh.restoreCheckpoint(bytes, &.{}),
             .py => box.py.restoreCheckpoint(bytes, &.{}),
         };
@@ -284,11 +320,11 @@ const Sim = struct {
 
     /// A Brain's sandbox: fresh in memory, or the stored one a later owner restores.
     fn open(sim: *Sim) !Sandbox {
-        const store = sim.store orelse return Sandbox.create(sim.gpa, sim.io, .{
-            .tools = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = Pinned.mounts }) },
-            .cwd = "/repo",
-        });
-        const tools: []const Sandbox.Tool = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = Pinned.mounts }) };
+        const plain: []const Sandbox.Tool = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = Pinned.mounts }) };
+        // The sync Brain's `hand` is a synchronous tool whose `run` no action supplies.
+        const blocking: []const Sandbox.Tool = &.{ sdk.javascript(.{}), sdk.fs(.{ .mounts = Pinned.mounts }), hand_tool };
+        const tools = if (sim.language == .sync) blocking else plain;
+        const store = sim.store orelse return Sandbox.create(sim.gpa, sim.io, .{ .tools = tools, .cwd = "/repo" });
         // A store's owner keeps the default working directory, so each source names absolute
         // paths.
         if (sim.journal.created) return Sandbox.restore(sim.gpa, sim.io, .{ .store = store, .tools = tools });
@@ -697,7 +733,7 @@ fn exec(box: *Sandbox, language: Language, source: []const u8) !Sandbox.Shell.Re
     return switch (language) {
         .sh => box.sh.exec(source),
         .py => box.py.exec(source, .{}),
-        .js => unreachable,
+        .js, .sync => unreachable,
     };
 }
 
@@ -722,7 +758,7 @@ fn scriptWait(sim: *Sim, language: Language, key: [32]u8, room: u32) !void {
                 \\open('/work/b', 'w').write('B')
                 \\tools.hand('build')
             , .{ .id = "turn-1" }),
-            .js => unreachable,
+            .js, .sync => unreachable,
         };
         var cell = spawned catch |err| {
             if (err != error.Storage) return err;
@@ -761,7 +797,7 @@ fn sliceKilled(sim: *Sim, language: Language, key: [32]u8) !void {
         \\for i in range(3000000): pass
         \\open('/work/log', 'a').write('B')
         ,
-        .js => unreachable,
+        .js, .sync => unreachable,
     };
     var store = try sdk.stores.memoryWithKey(sim.gpa, key);
     defer store.deinit();
@@ -772,7 +808,7 @@ fn sliceKilled(sim: *Sim, language: Language, key: [32]u8) !void {
         var stepping = switch (language) {
             .sh => try box.sh.begin(source),
             .py => try box.py.begin(source, .{}),
-            .js => unreachable,
+            .js, .sync => unreachable,
         };
         defer stepping.deinit();
         for (0..slices) |_| if (try stepping.step()) |ended| {
@@ -813,7 +849,7 @@ fn stale(sim: *Sim, language: Language, key: [32]u8) !void {
     const append = switch (language) {
         .sh => "printf S >> /work/log",
         .py => "open('/work/log', 'a').write('S')",
-        .js => unreachable,
+        .js, .sync => unreachable,
     };
     if (exec(&old, language, append)) |committed| {
         var result = committed;
@@ -823,13 +859,127 @@ fn stale(sim: *Sim, language: Language, key: [32]u8) !void {
     const mine = switch (language) {
         .sh => "printf N >> /work/log; cat /work/log",
         .py => "open('/work/log', 'a').write('N')\nprint(open('/work/log').read(), end='')",
-        .js => unreachable,
+        .js, .sync => unreachable,
     };
     var result = try exec(&next, language, mine);
     defer result.deinit();
     sim.note("{t} fenced owner refused, new owner reads {s}", .{ language, result.stdout });
     if (!std.mem.eql(u8, result.stdout, "N")) return error.StaleEdit;
     sim.totals.fenced += 1;
+}
+
+/// A read-only mount at revision "A" whose first read answers `Pending`, as a backend whose
+/// answer has not landed does. It counts every read.
+const Lazy = struct {
+    pending: u32 = 1,
+    reads: u32 = 0,
+
+    fn read(ctx: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Sandbox.Filesystem.Failure!void {
+        const self: *Lazy = @ptrCast(@alignCast(ctx.?));
+        self.reads += 1;
+        if (self.pending > 0) {
+            self.pending -= 1;
+            return error.Pending;
+        }
+        return Pinned.read(null, path, out);
+    }
+
+    fn backend(self: *Lazy) Sandbox.Filesystem.Backend {
+        var lower = Pinned.backend;
+        lower.context = self;
+        lower.read = read;
+        return lower;
+    }
+};
+
+/// A stored Brain's Node read of an unloaded file blocks on `fs.load` after a synchronous
+/// append. The Brain snapshots the wait and dies before the load lands. A fresh owner
+/// restores the wait, lets the load land and reads once. The append before the wait never
+/// repeats (D1), and the restored wait resumes at the read (D2).
+fn syncLoad(sim: *Sim, key: [32]u8) !void {
+    var memory = try sdk.stores.memoryWithKey(sim.gpa, key);
+    defer memory.deinit();
+    var lazy: Lazy = .{};
+    const mounts = [_]Sandbox.Filesystem.Mount{.{ .path = "/repo", .backend = lazy.backend() }};
+    const tools = [_]Sandbox.Tool{ sdk.javascript(.{}), sdk.fs(.{ .mounts = &mounts }) };
+    const source =
+        \\const fs = require('node:fs')
+        \\fs.appendFileSync('/work/log', 'w')
+        \\return fs.readFileSync('/repo/main', 'utf8') + fs.readFileSync('/work/log', 'utf8')
+    ;
+    var snapshot: std.Io.Writer.Allocating = .init(sim.gpa);
+    defer snapshot.deinit();
+    {
+        var box = try Sandbox.create(sim.gpa, sim.io, .{ .store = &memory, .tools = &tools });
+        defer box.deinit();
+        var cell = try box.js.spawn(source, .{ .id = "turn-l" });
+        defer cell.deinit();
+        const wait = cell.state();
+        if (wait.status != .waiting or wait.pending.len != 1) return error.WrongWait;
+        if (!std.mem.eql(u8, wait.pending[0].tool, "fs.load")) return error.WrongWait;
+        try cell.snapshot(&snapshot.writer);
+    }
+    var box = try Sandbox.restore(sim.gpa, sim.io, .{ .store = &memory, .tools = &tools });
+    defer box.deinit();
+    var cell = try box.js.restore(snapshot.written());
+    defer cell.deinit();
+    if (try cell.next() != null) return error.ExtraWait;
+    const value = cell.state().value orelse return error.NoValue;
+    var buffer: [8]u8 = undefined;
+    const log = try box.fs.readFile(.{ .path = "/work/log", .buffer = &buffer });
+    sim.note("restored load read {s}, log {s}, {d} backend reads", .{ value, log, lazy.reads });
+    if (!std.mem.eql(u8, log, "w")) return error.RepeatedAppend;
+    if (!std.mem.eql(u8, value, "\"Aw\"")) return error.WrongResult;
+    sim.totals.blocked += 1;
+}
+
+/// A Brain waits on an asynchronous call and a blocked synchronous one, journals the wait and
+/// answers the asynchronous call. That answer waits behind the blocked call outside the
+/// heap, so a checkpoint refuses (D2). The Brain dies, and a fresh owner restores the
+/// journaled wait, answers both calls and sends the blocked call to the Hand once (D1).
+fn syncHeld(sim: *Sim) !void {
+    const tools: []const Sandbox.Tool = &.{ sdk.javascript(.{}), hand_tool };
+    const source =
+        \\const early = tools.ask('a')
+        \\const b = tools.hand.run('build')
+        \\return b + await early
+    ;
+    const journaled = first: {
+        var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = tools });
+        defer box.deinit();
+        var cell = try box.js.spawn(source, .{ .id = "turn-h" });
+        defer cell.deinit();
+        const wait = (try cell.next()) orelse return error.NoWait;
+        if (wait.pending.len != 2) return error.WrongWait;
+        const ask = wait.pending[0];
+        if (!std.mem.eql(u8, wait.pending[1].tool, "hand.run")) return error.WrongWait;
+        const bytes = try cell.checkpoint();
+        defer sim.gpa.free(bytes);
+        const kept = try sim.journal.arena.dupe(u8, bytes);
+        try cell.resolve(.{ .id = ask.id, .value = "\"A\"" });
+        if (cell.checkpoint()) |held| {
+            sim.gpa.free(held);
+            return error.HeldCheckpoint;
+        } else |err| if (err != error.Busy) return err;
+        break :first kept;
+    };
+    var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = tools });
+    defer box.deinit();
+    var cell = try box.js.restoreCheckpoint(journaled, &.{});
+    defer cell.deinit();
+    const pending = ((try cell.next()) orelse return error.NoWait).pending;
+    if (pending.len != 2) return error.WrongWait;
+    const ask = pending[0].id;
+    const run = pending[1];
+    _ = try sim.hand.execute(run.operation_id, "build", .{});
+    try cell.resolve(.{ .id = ask, .value = "\"A\"" });
+    try cell.resolve(.{ .id = run.id, .value = "\"ok\"" });
+    if (try cell.next() != null) return error.ExtraWait;
+    const value = cell.state().value orelse return error.NoValue;
+    sim.note("held answer resumed {s} as {s}", .{ run.operation_id, value });
+    if (!std.mem.eql(u8, value, "\"okA\"")) return error.WrongResult;
+    if (sim.hand.runs != 1) return error.DuplicateDispatch;
+    sim.totals.blocked += 1;
 }
 
 fn extra(sim: *Sim, which: Extra, key: [32]u8) !void {
@@ -850,6 +1000,8 @@ fn extra(sim: *Sim, which: Extra, key: [32]u8) !void {
         .py_slice_killed => sliceKilled(sim, .py, key),
         .sh_stale => stale(sim, .sh, key),
         .py_stale => stale(sim, .py, key),
+        .sync_load => syncLoad(sim, key),
+        .sync_held => syncHeld(sim),
     };
 }
 
@@ -905,10 +1057,11 @@ pub fn main(init: std.process.Init) !void {
         "killed at checkpoint {d}, dispatch {d}, send {d}, reply {d}, apply {d}, resolve {d}, uncut {d}; " ++
         "{d} resumed, {d} replies redelivered, {d} landed applies repeated; stored applies killed {d}, " ++
         "committed {d}; script waits killed {d}, reached {d}; {d} scripts killed between slices; " ++
-        "{d} fenced scripts; {d} other schedules\n", .{
+        "{d} fenced scripts; sync {d}, {d} other blocked calls; {d} other schedules\n", .{
         count,       first,        t.languages[0], t.languages[1], t.languages[2], t.keeps[0],
         t.keeps[1],  t.cuts[0],    t.cuts[1],      t.cuts[2],      t.cuts[3],      t.cuts[4],
         t.cuts[5],   t.cuts[6],    t.resumed,      t.redelivered,  t.landed,       t.stored[0],
-        t.stored[1], t.scripts[0], t.scripts[1],   t.slices,       t.fenced,       t.extras,
+        t.stored[1], t.scripts[0], t.scripts[1],   t.slices,       t.fenced,       t.languages[3],
+        t.blocked,   t.extras,
     });
 }

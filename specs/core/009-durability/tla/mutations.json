@@ -138,6 +138,46 @@
       "check": [
         "sim-durability"
       ]
+    },
+    {
+      "id": "resume_redispatch",
+      "breaks": "D1",
+      "file": "src/sdk/root.zig",
+      "find": "        const message = reply.object.get(\"message\");\n        if (eql(op, \"tool\")) {",
+      "replace": "        const message = reply.object.get(\"message\");\n        if (eql(op, \"tool\")) return self.tool(gpa, made.array.items[1], out);\n        if (eql(op, \"tool\")) {",
+      "check": [
+        "sim-durability"
+      ]
+    },
+    {
+      "id": "early_ack",
+      "breaks": "D2",
+      "file": "src/builtins.zig",
+      "find": "    if (raw & vm_mod.sync_blocked == 0) return text;",
+      "replace": "    if (raw & vm_mod.sync_blocked == 0 or len != 0) return text;",
+      "check": [
+        "sim-durability"
+      ]
+    },
+    {
+      "id": "blocked_unsaved",
+      "breaks": "D2",
+      "file": "src/cell/prelude.js",
+      "find": "        if (typeof slot[16] === 'number') calls.push(blocked)\n",
+      "replace": "",
+      "check": [
+        "sim-durability"
+      ]
+    },
+    {
+      "id": "pending_eagain",
+      "breaks": "D2",
+      "file": "src/sdk/root.zig",
+      "find": "                error.Pending => {\n                    const text = try std.json.Stringify.valueAlloc(gpa, input, .{});\n                    return blocked(\"fs.load\", text, out);\n                },",
+      "replace": "                error.Pending => \"EAGAIN\",",
+      "check": [
+        "sim-durability"
+      ]
     }
   ]
 }
