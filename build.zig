@@ -56,6 +56,7 @@ const models = [_]struct { name: []const u8, dir: []const u8, mutants: bool = fa
     .{ .name = "store", .dir = "specs/core/005-store" },
     .{ .name = "abi", .dir = "specs/core/006-host-abi", .lean = false },
     .{ .name = "durability", .dir = "specs/core/009-durability", .mutants = true, .lean = false },
+    .{ .name = "budget", .dir = "specs/core/011-budget", .mutants = true, .lean = false },
 };
 
 const packets = [_]Packet{
@@ -1410,6 +1411,43 @@ pub fn build(b: *std.Build) void {
         } else _ = parallel(run);
         sim_step.dependOn(&run.step);
         b.step("sim-durability", "Kill one Brain step at each boundary across JavaScript, shell and Python").dependOn(&run.step);
+    }
+
+    // The call tree's budget simulation (tests/sim/budget.zig): fans, chains and manual shells
+    // across JavaScript, shell and Python against costs measured on the host. Its seeds cover
+    // every schedule, and the budget packet's planted bugs name `sim-budget`.
+    {
+        const seeds: u64 = 60;
+        const backend = jsCellModule(b, b.graph.host, sim_mode, realm_stored);
+        const files = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig"), .target = b.graph.host, .optimize = sim_mode });
+        const budget_sdk = b.createModule(.{
+            .root_source_file = b.path("src/sdk/root.zig"),
+            .target = b.graph.host,
+            .optimize = sim_mode,
+            .imports = &.{
+                .{ .name = "backend", .module = backend },
+                .{ .name = "abi", .module = abiModule(b) },
+                .{ .name = "files", .module = files },
+                .{ .name = "shell", .module = shellModule(b, files) },
+                .{ .name = "python", .module = pythonModule(b, b.graph.host, sim_mode) },
+            },
+        });
+        const exe = b.addExecutable(.{ .name = "budget_sim", .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/sim/budget.zig"),
+            .target = b.graph.host,
+            .optimize = sim_mode,
+            .imports = &.{.{ .name = "sdk", .module = budget_sdk }},
+        }) });
+        check.dependOn(&exe.step);
+        const run = b.addRunArtifact(exe);
+        run.addArg(b.fmt("{d}", .{sim_seed orelse 0}));
+        run.addArg(b.fmt("{d}", .{sim_seeds orelse if (sim_seed != null) 1 else seeds}));
+        if (sim_seed != null and sim_seeds == null) {
+            run.addArg("--trace");
+            run.has_side_effects = true;
+        } else _ = parallel(run);
+        sim_step.dependOn(&run.step);
+        b.step("sim-budget", "Spend one budget across a tree of JavaScript, shell and Python").dependOn(&run.step);
     }
 
     // Sizes against bench/budgets.zon: the stripped ReleaseSafe cell and the wasm module.

@@ -16,6 +16,7 @@ alone does not establish SDK support.
 - [008 · Live mounts](core/008-mounts/README.md) fences a live workspace's owners and replays saved effect replies.
 - [009 · Durable handoff](core/009-durability/README.md) names each call with a stable operation ID and applies a Hand's edits whole.
 - [010 · Versioning](core/010-versioning/README.md) records the spec version, format and engine fingerprint in each checkpoint and refuses another release's.
+- [011 · One budget](core/011-budget/README.md) lends a caller's fuel and heap to nested JavaScript, shell and Python runs alike and counts each as a level.
 
 ## JavaScript
 

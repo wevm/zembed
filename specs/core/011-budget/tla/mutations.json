@@ -1,0 +1,56 @@
+{
+  "about": "Planted bugs in the code that lends a caller's fuel to nested runs, repays it and counts their levels, each against a law of specs/core/011-budget/README.md. tests/sim/budget.zig, which the sim-budget step runs, must catch each one. tools/mutate.zig applies one at a time to a copy of the tree and requires a failure.",
+  "file": "src/cell/cell.zig",
+  "code": [
+    {
+      "id": "loan_unpaid",
+      "breaks": "B1",
+      "file": "src/cell/cell.zig",
+      "find": "            tree.fuel -= lent;\n            const heap = tree.resize(0, memory);",
+      "replace": "            const heap = tree.resize(0, memory);",
+      "check": [
+        "sim-budget"
+      ]
+    },
+    {
+      "id": "repay_spent",
+      "breaks": "B1",
+      "file": "src/cell/cell.zig",
+      "find": "            tree.fuel += loan.fuel - spent;",
+      "replace": "            tree.fuel += loan.fuel;",
+      "check": [
+        "sim-budget"
+      ]
+    },
+    {
+      "id": "python_c_free",
+      "breaks": "B1",
+      "file": "src/sdk/script.zig",
+      "find": "        call.fuel.* -= lent - left;",
+      "replace": "",
+      "check": [
+        "sim-budget"
+      ]
+    },
+    {
+      "id": "fork_copy",
+      "breaks": "B1",
+      "file": "src/shell/interp.zig",
+      "find": "            .fuel = sh.fuel,\n            .memory = sh.memory / 2,\n            .now = sh.now,",
+      "replace": "            .fuel = &(try sh.gpa.dupe(u64, &.{sh.fuel.*}))[0],\n            .memory = sh.memory / 2,\n            .now = sh.now,",
+      "check": [
+        "sim-budget"
+      ]
+    },
+    {
+      "id": "script_hop",
+      "breaks": "B2",
+      "file": "src/sdk/root.zig",
+      "find": "            if (depth >= max_depth) return error.Limit;",
+      "replace": "            if (depth > max_depth) return error.Limit;",
+      "check": [
+        "sim-budget"
+      ]
+    }
+  ]
+}

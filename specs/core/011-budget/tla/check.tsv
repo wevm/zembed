@@ -1,0 +1,8 @@
+# spec	config	expect	[deep]
+Budget	budget	-
+Budget	budget-deep	-	deep
+Budget	budget-mutation-reset	Bounded
+Budget	budget-mutation-overspend	Bounded
+Budget	budget-mutation-hop	Shallow
+Budget	budget-witness-deep-run	NoDeepRun
+Budget	budget-witness-spent-grant	NoSpentGrant

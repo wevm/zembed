@@ -85,6 +85,9 @@ A child borrows at most half the available fuel at admission, subject to its own
 The parent keeps the rest for settlement and concurrent work. Return unspent fuel when the last
 reference closes. Never restore fuel that a failed or cancelled child spent.
 
+Shell and Python runs that a cell starts follow the same loan and count as one level each.
+The [budget chapter](../011-budget/README.md) states the rule and its laws.
+
 ### Cancellation
 
 | Operation | Boundary |
