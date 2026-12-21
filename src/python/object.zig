@@ -760,6 +760,14 @@ fn getModuleAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
     if (try lookupClass(vm, cls, key)) |a| return bind(vm, a, obj, cls);
     if (try coll.dictGet(vm, d, vm.name(.__getattr__))) |hook| return call_mod.prepare(vm, hook, .empty, &.{key}, .none);
     const mname = try coll.dictGet(vm, d, vm.name(.__name__)) orelse Value.none;
+    // A module with a spec names the likely cause in its message, as CPython's module getattr.
+    // The prelude's own start reads modules before it defines the helper.
+    const helper = try vm.staticName("_module_getattr_error");
+    if (text.isStr(vm, mname) and try coll.dictGet(vm, d, vm.name(.__spec__)) != null and
+        try coll.dictGet(vm, vm.roots.prelude, helper) != null)
+    {
+        return vm.preludeCall("_module_getattr_error", &.{ obj, key });
+    }
     const shown = if (text.isStr(vm, mname)) text.slice(vm, mname) else "?";
     var buf: [512]u8 = undefined;
     const msg = std.fmt.bufPrint(&buf, "module '{s}' has no attribute '{s}'", .{ shown, text.slice(vm, key) }) catch "attribute missing";

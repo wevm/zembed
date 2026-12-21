@@ -5703,3 +5703,63 @@ test "py: isinstance reads a proxy's __class__, and special methods bind through
         \\
     , "");
 }
+
+test "py: a failed module lookup or from import names its likely cause" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A spec still initializing marks a circular import, and a missing `__import__` refuses.
+    try expectPython(box.py,
+        \\import sys
+        \\class Spec:
+        \\    has_location = True
+        \\    origin = '/srv/cycle.py'
+        \\    _initializing = True
+        \\    _uninitialized_submodules = ['child']
+        \\m = type(sys)('cycle')
+        \\m.__spec__ = Spec()
+        \\sys.modules['cycle'] = m
+        \\for name in ('missing', 'child'):
+        \\    try:
+        \\        getattr(m, name)
+        \\    except AttributeError as e:
+        \\        print(e, e.name, e.obj is m)
+        \\try:
+        \\    from cycle import b
+        \\except ImportError as e:
+        \\    print(e, e.name, e.path, e.name_from)
+        \\Spec._initializing = False
+        \\try:
+        \\    m.child
+        \\except AttributeError as e:
+        \\    print(e)
+        \\class NotAModule:
+        \\    pass
+        \\sys.modules['plain'] = NotAModule()
+        \\try:
+        \\    from plain import missing_symbol
+        \\except ImportError as e:
+        \\    print(e)
+        \\m.__dict__[b'key'] = 1
+        \\try:
+        \\    exec('from cycle import *', {})
+        \\except TypeError as e:
+        \\    print(e)
+        \\import builtins
+        \\saved = builtins.__import__
+        \\del builtins.__import__
+        \\try:
+        \\    import os
+        \\except ImportError as e:
+        \\    print(e)
+        \\builtins.__import__ = saved
+    , 0,
+        \\partially initialized module 'cycle' from '/srv/cycle.py' has no attribute 'missing' (most likely due to a circular import) missing True
+        \\partially initialized module 'cycle' from '/srv/cycle.py' has no attribute 'child' (most likely due to a circular import) child True
+        \\cannot import name 'b' from partially initialized module 'cycle' (most likely due to a circular import) (/srv/cycle.py) cycle /srv/cycle.py b
+        \\cannot access submodule 'child' of module 'cycle' (most likely due to a circular import)
+        \\cannot import name 'missing_symbol' from '<unknown module name>' (unknown location)
+        \\Key in cycle.__dict__ must be str, not bytes
+        \\__import__ not found
+        \\
+    , "");
+}

@@ -308,7 +308,10 @@ fn setup(child: *Vm, gpa: std.mem.Allocator, cmd: Command, path: []const []const
     if (!cmd.isolated and !cmd.safe_path) {
         const dir = if (cmd.kind == .script) std.fs.path.dirnamePosix(cmd.target) orelse "" else "";
         const shown = if (dir.len == 0) child.cwd else dir;
-        try coll.listAppend(child, list.asRef(), try text.newStr(child, shown));
+        const first_dir = try text.newStr(child, shown);
+        try coll.listAppend(child, list.asRef(), first_dir);
+        // The module getattr error compares a module's directory with this first entry.
+        try coll.dictSet(child, child.roots.prelude, try text.intern(child, "_path0"), first_dir);
     }
     if (!cmd.isolated and !cmd.ignore_env) {
         for (child.env) |entry| {

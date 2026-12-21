@@ -1516,7 +1516,12 @@ def _importlib():
 def _import(name, globals=None, fromlist=None, level=0):
     boot = _importlib()
     if boot is not None:
-        return boot.__import__(name, globals, None, () if fromlist is None else fromlist, level)
+        try:
+            return boot.__import__(name, globals, None, () if fromlist is None else fromlist,
+                                   level)
+        except BaseException as e:
+            _remove_importlib_frames(e, boot)
+            raise
     while True:
         r = _native.import_step(name, globals, fromlist, level)
         if type(r) is not tuple:
@@ -1529,13 +1534,52 @@ def _import(name, globals=None, fromlist=None, level=0):
             raise
 
 
+def _remove_importlib_frames(e, boot):
+    # Each run of importlib's own frames leaves the traceback: all of them for an ImportError,
+    # and otherwise those that end in `_call_with_frames_removed`, as CPython's import.c does.
+    external = getattr(boot, "_bootstrap_external", None)
+    files = (getattr(boot, "__file__", None), getattr(external, "__file__", None))
+    always = isinstance(e, ImportError)
+    head = e.__traceback__
+    tb = head
+    prev = None
+    outer = None
+    inside = False
+    while tb is not None:
+        nxt = tb.tb_next
+        code = tb.tb_frame.f_code
+        now = code.co_filename in files
+        if now and not inside:
+            outer = prev
+        inside = now
+        if inside and (always or code.co_name == "_call_with_frames_removed"):
+            if outer is None:
+                head = nxt
+            else:
+                outer.tb_next = nxt
+            prev = outer
+        else:
+            prev = tb
+        tb = nxt
+    if head is not e.__traceback__:
+        e.__traceback__ = head
+
+
 def _import_star(ns, module):
     names = getattr(module, "__all__", None)
-    if names is None:
-        names = [k for k in module.__dict__ if not k.startswith("_")]
+    skip = names is None
+    if skip:
+        names = list(module.__dict__)
     for n in names:
         if not isinstance(n, str):
-            raise TypeError("Item in %s.__all__ must be str, not %s" % (module.__name__, _tname(n)))
+            mod_name = module.__name__
+            if not isinstance(mod_name, str):
+                raise TypeError("module __name__ must be a string, not %s" % _tname(mod_name))
+            if skip:
+                raise TypeError("Key in %s.__dict__ must be str, not %s" % (mod_name, _tname(n)))
+            raise TypeError("Item in %s.__all__ must be str, not %s" % (mod_name, _tname(n)))
+        if skip and n.startswith("_"):
+            continue
         ns[n] = getattr(module, n)
 
 
@@ -6311,6 +6355,111 @@ def _load_global(globals, name):
         return b[name]
     except KeyError:
         raise NameError("name '%s' is not defined" % name, name=name) from None
+
+
+# The directory a nested run put first on `sys.path` at its start, or None when it put none.
+_path0 = None
+
+
+def _module_getattr_error(m, name):
+    # The message of a failed module attribute lookup, as CPython's module getattr builds it
+    # from the module's spec: a shadowed standard library module, a module still initializing,
+    # or a submodule whose import has not finished.
+    d = m.__dict__
+    mod_name = d.get("__name__")
+    if not isinstance(mod_name, str):
+        raise AttributeError("module has no attribute '%s'" % name, name=name, obj=m)
+    if "__spec__" not in d:
+        raise AttributeError("module '%s' has no attribute '%s'" % (mod_name, name), name=name,
+                             obj=m)
+    spec = d["__spec__"]
+    origin = None
+    if getattr(spec, "has_location", False):
+        origin = getattr(spec, "origin", None)
+        if not isinstance(origin, str):
+            origin = None
+    shadowing = False
+    if origin is not None and _path0 is not None:
+        root = origin.removesuffix("/__init__.py")
+        if "/" in root:
+            shadowing = root[:root.rindex("/")] == _path0
+    names = getattr(sys, "stdlib_module_names", None)
+    if shadowing and isinstance(names, (set, frozenset)) and mod_name in names:
+        msg = ("module '%s' has no attribute '%s' (consider renaming '%s' since it has the same"
+               " name as the standard library module named '%s' and prevents importing that"
+               " standard library module)" % (mod_name, name, origin, mod_name))
+    elif getattr(spec, "_initializing", False):
+        if shadowing:
+            msg = ("module '%s' has no attribute '%s' (consider renaming '%s' if it has the"
+                   " same name as a library you intended to import)" % (mod_name, name, origin))
+        elif origin is not None:
+            msg = ("partially initialized module '%s' from '%s' has no attribute '%s' (most"
+                   " likely due to a circular import)" % (mod_name, origin, name))
+        else:
+            msg = ("partially initialized module '%s' has no attribute '%s' (most likely due"
+                   " to a circular import)" % (mod_name, name))
+    elif name in (getattr(spec, "_uninitialized_submodules", None) or ()):
+        msg = ("cannot access submodule '%s' of module '%s' (most likely due to a circular"
+               " import)" % (name, mod_name))
+    else:
+        msg = "module '%s' has no attribute '%s'" % (mod_name, name)
+    raise AttributeError(msg, name=name, obj=m)
+
+
+def _import_from(v, name):
+    # `from v import name` past the module's own dict and `sys.modules`, as CPython's
+    # `_PyEval_ImportFrom`: any attribute, or an ImportError that names the likely cause.
+    try:
+        return getattr(v, name)
+    except AttributeError:
+        pass
+    mod_name = getattr(v, "__name__", None)
+    if isinstance(mod_name, str):
+        x = sys.modules.get("%s.%s" % (mod_name, name))
+        if x is not None:
+            return x
+    else:
+        mod_name = None
+    shown = "<unknown module name>" if mod_name is None else mod_name
+    spec = getattr(v, "__spec__", _import_from)
+    if spec is _import_from:
+        raise ImportError("cannot import name %r from %r (unknown location)" % (name, shown),
+                          name=mod_name, name_from=name)
+    origin = None
+    if getattr(spec, "has_location", False):
+        origin = getattr(spec, "origin", None)
+        if not isinstance(origin, str):
+            origin = None
+    shadowing = False
+    if origin is not None and _path0 is not None:
+        root = origin.removesuffix("/__init__.py")
+        if "/" in root:
+            shadowing = root[:root.rindex("/")] == _path0
+    names = getattr(sys, "stdlib_module_names", None)
+    stdlib = shadowing and isinstance(names, (set, frozenset)) and shown in names
+    if origin is None and isinstance(v, type(sys)):
+        origin = v.__dict__.get("__file__")
+        if not isinstance(origin, str):
+            origin = None
+    if stdlib:
+        msg = ("cannot import name %r from %r (consider renaming %r since it has the same name"
+               " as the standard library module named %r and prevents importing that standard"
+               " library module)" % (name, shown, origin, shown))
+    elif getattr(spec, "_initializing", False):
+        if shadowing:
+            msg = ("cannot import name %r from %r (consider renaming %r if it has the same name"
+                   " as a library you intended to import)" % (name, shown, origin))
+        elif origin is not None:
+            msg = ("cannot import name %r from partially initialized module %r (most likely due"
+                   " to a circular import) (%s)" % (name, shown, origin))
+        else:
+            msg = ("cannot import name %r from partially initialized module %r (most likely due"
+                   " to a circular import)" % (name, shown))
+    elif origin is not None:
+        msg = "cannot import name %r from %r (%s)" % (name, shown, origin)
+    else:
+        msg = "cannot import name %r from %r (unknown location)" % (name, shown)
+    raise ImportError(msg, name=mod_name, path=origin, name_from=name)
 
 
 def _module_annotations(m):

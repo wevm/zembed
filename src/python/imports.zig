@@ -333,6 +333,9 @@ fn resolve(vm: *Vm, globals: u32, name_v: Value, fromlist: Value, level_v: Value
                 }
             }
         }
+        // Another object in `sys.modules` takes importlib's own fromlist handling, which
+        // reads its `__path__` as an attribute. Only an installed bootstrap runs it.
+        if (!isModule(vm, module) and try loaded(vm, "_frozen_importlib") != null) return .{ .missing = abs };
         return .{ .value = module };
     }
     if (level > 0 and name.len == 0) return .{ .value = module };
@@ -355,7 +358,8 @@ pub fn importName(vm: *Vm, frame: u32, name: Value, fromlist: Value, level: Valu
     const globals = vm.heap.field(frame, F.globals).asRef();
     // An `__import__` that replaced the builtin one receives every import statement, as in
     // CPython's IMPORT_NAME, with the frame's locals or None in a function.
-    const hook = try vm.builtinsGet(globals, vm.name(.__import__)) orelse Value.none;
+    const hook = try vm.builtinsGet(globals, vm.name(.__import__)) orelse
+        return vm.raiseMsg(.ImportError, "__import__ not found");
     if (hook.isRef() and vm.heap.kind(hook.asRef()) != .native) {
         const locals = vm.heap.field(frame, F.locals).*;
         const args = [_]Value{ name, .ref(globals), locals, fromlist, level };
@@ -719,9 +723,10 @@ fn absolutePath(vm: *Vm, path: []const u8) Err![]const u8 {
     return buf[0..total];
 }
 
-/// `import_from`: the attribute, or the submodule `sys.modules` holds under the full name.
+/// `import_from`: the module's own entry or the submodule `sys.modules` holds under the full
+/// name, and otherwise the prelude's lookup, which names the likely cause when it fails.
 pub fn importFrom(vm: *Vm, module: Value, name: Value) Err!Outcome {
-    if (!isModule(vm, module)) return object.getAttr(vm, module, name);
+    if (!isModule(vm, module)) return vm.preludeCall("_import_from", &.{ module, name });
     const d = object.moduleDict(vm, module.asRef());
     if (try coll.dictGet(vm, d, name)) |v| return .{ .value = v };
     const mname = try coll.dictGet(vm, d, vm.name(.__name__)) orelse Value.none;
@@ -730,21 +735,7 @@ pub fn importFrom(vm: *Vm, module: Value, name: Value) Err!Outcome {
         const full = std.fmt.bufPrint(&buf, "{s}.{s}", .{ text.slice(vm, mname), text.slice(vm, name) }) catch "";
         if (full.len > 0) if (try loaded(vm, full)) |v| return .{ .value = v };
     }
-    if (try coll.dictGet(vm, d, vm.name(.__getattr__))) |hook| {
-        return @import("call.zig").prepare(vm, hook, .empty, &.{name}, .none);
-    }
-    const shown = if (text.isStr(vm, mname)) text.slice(vm, mname) else "<unknown module name>";
-    const file = try coll.dictGet(vm, d, vm.name(.__file__));
-    var buf: [700]u8 = undefined;
-    const msg = if (file != null and text.isStr(vm, file.?))
-        std.fmt.bufPrint(&buf, "cannot import name '{s}' from '{s}' ({s})", .{ text.slice(vm, name), shown, text.slice(vm, file.?) }) catch "cannot import name"
-    else
-        std.fmt.bufPrint(&buf, "cannot import name '{s}' from '{s}' (unknown location)", .{ text.slice(vm, name), shown }) catch "cannot import name";
-    const s = try text.newStr(vm, msg);
-    const e = try object.newException(vm, vm.class(.ImportError), &.{s});
-    try object.setExcAttr(vm, e, vm.name(.name), mname);
-    try object.setExcAttr(vm, e, try text.intern(vm, "name_from"), name);
-    return vm.throw(e);
+    return vm.preludeCall("_import_from", &.{ module, name });
 }
 
 /// `from m import *`: the names `__all__` lists, or every public name.
@@ -757,7 +748,8 @@ pub fn importStar(vm: *Vm, ns: u32, module: Value) Err!Outcome {
     }
     var it = coll.DictIter.init(vm, d);
     while (it.next(vm)) |entry| {
-        if (!text.isStr(vm, entry.key)) continue;
+        // A key that is no string raises the prelude's TypeError, as CPython's import_all_from.
+        if (!text.isStr(vm, entry.key)) return vm.preludeCall("_import_star", &.{ .ref(ns), module });
         const k = text.slice(vm, entry.key);
         if (k.len > 0 and k[0] == '_') continue;
         try coll.dictSet(vm, ns, entry.key, entry.value);
