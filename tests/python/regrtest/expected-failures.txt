@@ -6381,7 +6381,6 @@ test.test_shutil.TestArchives.test_tarfile_vs_tar
 test.test_shutil.TestArchives.test_unzip_zipfile
 test.test_shutil.TestArchives.test_zipfile_vs_zip
 test.test_shutil.TestCopy.test_copyfile_named_pipe
-test.test_shutil.TestCopy.test_copyfile_nonexistent_dir
 test.test_shutil.TestCopyTree.test_copytree_named_pipe
 test.test_shutil.TestMisc.test_chown
 test.test_shutil.TestMisc.test_disk_usage

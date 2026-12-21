@@ -5693,3 +5693,17 @@ test "py: bytearray repeats and appends in place, and bytes parse and print hex 
         "ValueError sep must be ASCII.\n" ++
         "TypeError format argument: %x requires an integer, not shop.Fake\n", "");
 }
+
+test "py: open refuses a trailing slash on a path that names no directory" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // shutil.copyfile turns the IsADirectoryError of a missing directory into FileNotFoundError.
+    try expectPython(box.py,
+        \\open('notes', 'w').write('x')
+        \\for path, mode in (('missing/', 'w'), ('missing/', 'r'), ('notes/', 'w'), ('notes/', 'r')):
+        \\    try:
+        \\        open(path, mode)
+        \\    except OSError as e:
+        \\        print(type(e).__name__, e.errno)
+    , 0, "IsADirectoryError 21\nFileNotFoundError 2\nIsADirectoryError 21\nNotADirectoryError 20\n", "");
+}

@@ -4811,6 +4811,16 @@ class _File:
         self._writable = "w" in mode or "a" in mode or "x" in mode or "+" in mode
         self._append = "a" in mode
         self._closed = False
+        if isinstance(path, (str, bytes)) and path[-1:] in ("/", b"/"):
+            # A trailing slash names a directory. Linux's open refuses to create one and
+            # finds no directory at a file's path.
+            st = _native.file_stat(self._full)
+            if type(st) is int or not st[0]:
+                if "r" not in mode:
+                    raise IsADirectoryError(21, "Is a directory", path)
+                if type(st) is int:
+                    raise FileNotFoundError(2, "No such file or directory", path)
+                raise NotADirectoryError(20, "Not a directory", path)
         if "r" in mode:
             data = _fs(_native.file_read(self._full), path)
         else:
