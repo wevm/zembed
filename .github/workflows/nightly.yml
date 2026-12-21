@@ -99,7 +99,7 @@ jobs:
   # test262, the bash and Python corpora, the Zig SDK suites, the simulation and module graphs
   # under kcov, then one line floor for src/sdk and one for src over their merged reports.
   coverage:
-    name: Conformance and coverage
+    name: Coverage
     runs-on: ubuntu-24.04
     timeout-minutes: 90
 
@@ -308,15 +308,15 @@ jobs:
           "$ZIG" build proofs -Dlean="$LEAN" "${tla[@]}"
 
   mutations:
-    name: ${{ matrix.name }} mutations
+    name: Mutations · ${{ matrix.name }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: Simulation, args: 'mutate -Dpackets=sim-zembed,sim-inspect,sim-shell -j3' }
-          - { name: Integration (0/2), args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=0/2' }
-          - { name: Integration (1/2), args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=1/2' }
+          - { name: simulation, args: 'mutate -Dpackets=sim-zembed,sim-inspect,sim-shell -j3' }
+          - { name: integration 1, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=0/2' }
+          - { name: integration 2, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=1/2' }
     timeout-minutes: 90
 
     steps:
@@ -332,12 +332,14 @@ jobs:
         run: '"$ZIG" build ${{ matrix.args }} --summary failures'
 
   full:
-    name: Full simulation (${{ matrix.os }})
+    name: Simulation · ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        include:
+          - { name: Linux, os: ubuntu-24.04 }
+          - { name: macOS, os: macos-15 }
     timeout-minutes: 45
 
     steps:
@@ -354,12 +356,14 @@ jobs:
 
   # The date selects a new range of 2,000,000 seeds each night, half per shard.
   typescript:
-    name: Compiler comparison (${{ matrix.shard }}/2)
+    name: TypeScript compiler · ${{ matrix.name }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1]
+        include:
+          - { name: 1, shard: 0 }
+          - { name: 2, shard: 1 }
     timeout-minutes: 60
 
     steps:
@@ -385,12 +389,17 @@ jobs:
 
   # The date selects a new range of 20,000 seeds each night, 4,000 per shard.
   sim:
-    name: Random simulation (${{ matrix.shard }})
+    name: Simulation · seeds ${{ matrix.name }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        shard: ['0/5', '1/5', '2/5', '3/5', '4/5']
+        include:
+          - { name: 1, shard: 0/5 }
+          - { name: 2, shard: 1/5 }
+          - { name: 3, shard: 2/5 }
+          - { name: 4, shard: 3/5 }
+          - { name: 5, shard: 4/5 }
     timeout-minutes: 90
 
     steps:
@@ -431,12 +440,16 @@ jobs:
   # CPython's regression tests from RustPython's Lib at the oracle.lock pin, against the tests
   # RustPython passes, with tests/python/regrtest/expected-failures.txt as the ratchet.
   python-regrtest:
-    name: Python regression tests (${{ matrix.shard }}/4)
+    name: Python regrtest · ${{ matrix.name }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        include:
+          - { name: 1, shard: 0 }
+          - { name: 2, shard: 1 }
+          - { name: 3, shard: 2 }
+          - { name: 4, shard: 3 }
     timeout-minutes: 60
 
     steps:
@@ -468,7 +481,7 @@ jobs:
 
   # Build both programs for baseline x86-64. The timing runner can have a different CPU.
   metric-tools:
-    name: Build metrics
+    name: Metrics · build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
 
@@ -496,7 +509,7 @@ jobs:
 
   # A fresh Node process per workload, on its own runner.
   wasm-processes:
-    name: Wasm process metrics
+    name: Metrics · Wasm
     needs: metric-tools
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -535,7 +548,7 @@ jobs:
 
   # Uphill records every category in one note on the commit and publishes trends.
   metrics:
-    name: Metrics
+    name: Metrics · report
     needs: [metric-tools, wasm-processes]
     # One run pushes notes and gh-pages at a time.
     concurrency:

@@ -90,18 +90,18 @@ A dry run builds and checks every asset without tagging or publishing, and runs 
 
 | Area | Narrow check before pushing | Nightly job |
 | --- | --- | --- |
-| The engine (`src/*.zig`, `builtins.js`, `modules.js`) | `zig build test:js -Dtest262-only=built-ins/RegExp` for the touched area, `zig build jsmod`, `zig build sim` | Conformance and coverage, Linux |
+| The engine (`src/*.zig`, `builtins.js`, `modules.js`) | `zig build test:js -Dtest262-only=built-ins/RegExp` for the touched area, `zig build jsmod`, `zig build sim` | Coverage, Linux |
 | Promises, modules or the run protocol | `zig build mutate -Dpackets=jobs`, `modules` or `cellrun` with `-Dtla2tools=` | Models and proofs |
-| The cell (`src/cell`) | `zig build mutate -Dpackets=sim-zembed -Dmutate-shard=0/5` | Simulation mutations |
-| The shell (`src/shell`) | `zig build test:shell:conformance -Dshell-only=oils/` for the touched suite, `zig build mutate -Dpackets=sim-shell -Dmutate-shard=0/9` | Conformance and coverage, Simulation mutations |
-| Python (`src/python`) | `zig build test:python:conformance -Dpython-only=basics/`, `zig build test:python:regrtest -Dpyregr-only=test_json` | Conformance and coverage, Python regression tests |
+| The cell (`src/cell`) | `zig build mutate -Dpackets=sim-zembed -Dmutate-shard=0/5` | Mutations · simulation |
+| The shell (`src/shell`) | `zig build test:shell:conformance -Dshell-only=oils/` for the touched suite, `zig build mutate -Dpackets=sim-shell -Dmutate-shard=0/9` | Coverage, Mutations · simulation |
+| Python (`src/python`) | `zig build test:python:conformance -Dpython-only=basics/`, `zig build test:python:regrtest -Dpyregr-only=test_json` | Coverage, Python regrtest |
 | Files and the store (`src/files`, `src/sdk`) | `zig build test:zig:sdk -Dsdk-filter=TEXT`, `zig build mutate -Dpackets=mounts` | Linux, Models and proofs |
 | A module or binary that can grow | `zig build budget`, and `zig build budget-intl` for the core modules | SDKs |
-| Intl (`src/intl`, `src/lib/intl`) | `zig build test:js -Dtest262-only=intl402/NumberFormat` for the touched area, `zig build test:zig:intl-parity`, `zig build budget budget-intl`, and the Swift parity run on a Mac | Conformance and coverage, Linux, SDKs, Swift |
+| Intl (`src/intl`, `src/lib/intl`) | `zig build test:js -Dtest262-only=intl402/NumberFormat` for the touched area, `zig build test:zig:intl-parity`, `zig build budget budget-intl`, and the Swift parity run on a Mac | Coverage, Linux, SDKs, Swift |
 | Host APIs or bindings | `zig build test:ts:e2e` for TypeScript, `zig build test:sdk:conformance`, and for Swift `swift test` and `ZEMBED_SWIFT_PARITY=bindings/swift/.build/debug/Parity node tests/sdk/parity.ts` on a Mac | SDKs, Swift |
-| The TypeScript compiler | `zig build type-parity -Dtype-count=10000` | Compiler comparison |
+| The TypeScript compiler | `zig build type-parity -Dtype-count=10000` | TypeScript compiler |
 | Snapshots or a parser of outside bytes | its fuzz target, such as `zig build fuzz-snapshot --fuzz=10K` | Fuzzing |
-| Coverage of `src` or `src/sdk` | `zig build coverage-zig` | Conformance and coverage |
+| Coverage of `src` or `src/sdk` | `zig build coverage-zig` | Coverage |
 
 ## Declaring work ready
 
