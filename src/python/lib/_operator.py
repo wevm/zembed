@@ -269,6 +269,7 @@ def _keep_unbound():
     for k, v in list(ns.items()):
         if not k.startswith("_") and type(v) is type(_keep_unbound) and v.__globals__ is ns:
             _native.unbound(v)
+    _native.unbound(_compare_digest)
 
 
 _keep_unbound()

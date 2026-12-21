@@ -5377,3 +5377,15 @@ test "py: a class's private parameters and locals bind under their mangled names
         \\print(C().f(), C.f.__kwdefaults__)
     , 0, "(['_C__x', '_C__y', '_C__z', 'self'], 6) {'_C__z': 3}\n", "");
 }
+
+test "py: _operator._compare_digest stays unbound on a class" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // `test_hmac` stores it as a class attribute and calls it through `self`.
+    try expectPython(box.py,
+        \\import _operator
+        \\class C:
+        \\    digest = _operator._compare_digest
+        \\print(C().digest(b'a', b'a'), C.digest is _operator._compare_digest)
+    , 0, "True True\n", "");
+}
