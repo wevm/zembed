@@ -75,11 +75,22 @@ def _readable(fd):
     return bool(end.inbox) or end.read_shut or peer is None or peer.write_shut
 
 
+# The bytes a stream holds unreceived before a send blocks, near what Linux's loopback
+# buffers by default, so a sender that outruns its reader waits as on a host.
+_stream_buffer = 1 << 20
+
+
+def _room(end):
+    """Whether a send on `end` returns at once: its peer has room, or the send fails."""
+    peer = _pairs.get(end.peer)
+    return end.write_shut or peer is None or peer.read_shut or len(peer.inbox) < _stream_buffer
+
+
 def _writable(fd):
     if fd in _backlog:
         return False
     end = _pairs.get(fd)
-    return end is None or not end.write_shut
+    return end is None or not end.write_shut and _room(end)
 
 
 def _denied(what):
@@ -304,14 +315,18 @@ class socket:
                 raise OSError(_errno.EDESTADDRREQ, "Destination address required")
             return self.sendto(data, _peer[self._fd])
         end = self._end("send")
+        _wait(self, lambda: _room(end))
         peer = _pairs.get(end.peer)
         if end.write_shut or peer is None or peer.read_shut:
             raise BrokenPipeError(_errno.EPIPE, "Broken pipe")
-        peer.inbox += data
-        return len(data)
+        n = min(len(data), _stream_buffer - len(peer.inbox))
+        peer.inbox += data[:n]
+        return n
 
     def sendall(self, data, flags=0, /):
-        self.send(data, flags)
+        data = memoryview(data).cast("B")
+        while data:
+            data = data[self.send(data, flags):]
 
     def sendto(self, data, flags_or_address, address=None, /):
         self._check()

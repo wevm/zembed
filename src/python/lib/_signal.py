@@ -1,8 +1,9 @@
 """Signal handlers, as CPython's `_signal` module.
 
 A sandbox receives no signals from outside. `raise_signal` and `pthread_kill` on the main
-thread run the handler at once, `alarm` and the interval timers never fire, and waiting for a
-signal blocks forever, so it raises instead.
+thread run the handler at once. `alarm` and the real interval timer fire only while the main
+thread waits on a lock, a socket, a sleep or a select. Waiting for a signal blocks forever, so
+it raises instead.
 """
 
 SIG_DFL = 0
@@ -118,8 +119,39 @@ def set_wakeup_fd(fd, /, *, warn_on_full_buffer=True):
     return old
 
 
+# The real interval timer: when it next fires on the monotonic clock, or None, and its
+# interval. It fires only while the main thread waits, which `_thread._wait` checks.
+_itimer = [None, 0.0]
+
+
+def _itimer_left():
+    if _itimer[0] is None:
+        return 0.0
+    import time
+    return max(_itimer[0] - time.monotonic(), 0.0)
+
+
+def _itimer_set(seconds, interval):
+    import time
+    _itimer[0] = time.monotonic() + seconds if seconds > 0 else None
+    _itimer[1] = interval if seconds > 0 else 0.0
+
+
+def _deliver_alarm():
+    """Fire the due real timer: rearm it by its interval and run SIGALRM's handler."""
+    _itimer_set(_itimer[1], _itimer[1])
+    handler = _handlers[SIGALRM]
+    if callable(handler):
+        import sys
+        handler(SIGALRM, sys._getframe(1))
+
+
 def alarm(seconds, /):
-    return 0
+    if not isinstance(seconds, int):
+        raise TypeError("'%s' object cannot be interpreted as an integer" % type(seconds).__name__)
+    left = _itimer_left()
+    _itimer_set(seconds, 0.0)
+    return int(left + 0.5) if left else 0
 
 
 def pause():
@@ -159,10 +191,20 @@ def sigwait(sigset, /):
 def setitimer(which, seconds, interval=0.0, /):
     if which not in (ITIMER_REAL, ITIMER_VIRTUAL, ITIMER_PROF):
         raise ItimerError(22, "Invalid argument")
-    return (0.0, 0.0)
+    seconds = float(seconds)
+    interval = float(interval)
+    if seconds < 0 or interval < 0:
+        raise ItimerError(22, "Invalid argument")
+    if which != ITIMER_REAL:
+        return (0.0, 0.0)
+    old = (_itimer_left(), _itimer[1])
+    _itimer_set(seconds, interval)
+    return old
 
 
 def getitimer(which, /):
     if which not in (ITIMER_REAL, ITIMER_VIRTUAL, ITIMER_PROF):
         raise ItimerError(22, "Invalid argument")
-    return (0.0, 0.0)
+    if which != ITIMER_REAL:
+        return (0.0, 0.0)
+    return (_itimer_left(), _itimer[1])

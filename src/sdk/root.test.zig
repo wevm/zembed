@@ -5494,3 +5494,35 @@ test "py: a metaclass's data descriptors take a class's stores" {
         \\print(A.__annotations__, '__annotate__' in A.__dict__)
     , 0, "5 Cell is empty\nOK None\n{'a': <class 'int'>} False\n", "");
 }
+
+test "py: the real interval timer interrupts a blocking recv, send and sleep" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A full stream blocks the send, and a handler that returns lets the sleep go on.
+    try expectPython(box.py,
+        \\import _socket, _signal, time
+        \\class Alarm(Exception):
+        \\    pass
+        \\def handler(signum, frame):
+        \\    raise Alarm(signum == _signal.SIGALRM)
+        \\_signal.signal(_signal.SIGALRM, handler)
+        \\a, b = _socket.socketpair()
+        \\_signal.setitimer(_signal.ITIMER_REAL, 0.05)
+        \\try:
+        \\    a.recv(10)
+        \\except Alarm as e:
+        \\    print('recv', e.args, _signal.getitimer(_signal.ITIMER_REAL))
+        \\a.settimeout(5)
+        \\_signal.setitimer(_signal.ITIMER_REAL, 0.05)
+        \\try:
+        \\    while True:
+        \\        a.send(b'x' * 65536)
+        \\except Alarm as e:
+        \\    print('send', e.args)
+        \\ticks = []
+        \\_signal.signal(_signal.SIGALRM, lambda signum, frame: ticks.append(signum))
+        \\_signal.setitimer(_signal.ITIMER_REAL, 0.01, 0.01)
+        \\time.sleep(0.055)
+        \\print(_signal.setitimer(_signal.ITIMER_REAL, 0)[1], len(ticks) >= 3, _signal.alarm(0))
+    , 0, "recv (True,) (0.0, 0.0)\nsend (True,)\n0.01 True 0\n", "");
+}
