@@ -79,7 +79,12 @@ def normpath(p):
 
 
 def abspath(p):
-    return _abspath(p)
+    # Lexical, as CPython's: the machine's own `_abspath` resolves ".." after a missing entry
+    # or a link through the host.
+    p = _fspath(p)
+    if not p.startswith("/"):
+        p = join(_native.cwd[0], p)
+    return normpath(p)
 
 
 realpath = abspath
@@ -88,8 +93,8 @@ realpath = abspath
 def relpath(p, start=None):
     if not p:
         raise ValueError("no path specified")
-    a = _abspath(p).split("/")
-    b = _abspath(start if start is not None else ".").split("/")
+    a = abspath(p).split("/")
+    b = abspath(start if start is not None else ".").split("/")
     a = [x for x in a if x]
     b = [x for x in b if x]
     i = 0

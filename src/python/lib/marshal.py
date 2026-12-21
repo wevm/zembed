@@ -7,6 +7,8 @@ layout, as type `c` with an HMAC-SHA256 tag under a key drawn when the module lo
 from elsewhere cannot forge bytecode. A host that supplies no entropy leaves the key zero."""
 
 import _native
+# The tag's hash loads with the module, as CPython's C marshal needs no import to sign code.
+import _sha2
 
 version = 5
 
@@ -26,7 +28,6 @@ def _w_size(out, n):
 
 
 def _tag(payload):
-    import _sha2
     inner = _sha2.sha256(bytes(b ^ 0x36 for b in _KEY) + payload).digest()
     return _sha2.sha256(bytes(b ^ 0x5C for b in _KEY) + inner).digest()
 

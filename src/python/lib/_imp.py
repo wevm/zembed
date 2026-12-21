@@ -2,12 +2,16 @@
 
 Library modules built into the machine count as built-in modules, so `importlib`'s
 `BuiltinImporter` loads them. There are no frozen modules and no extension modules.
+
+`marshal` signs code under a key drawn per run, so a `.pyc` from another run cannot load. The
+magic number's low half comes from the host's entropy too, so `importlib` rejects such a file
+by its magic number and compiles the source instead. Without entropy it stays CPython's 3666.
 """
 import _native
 import sys
 
 check_hash_based_pycs = "default"
-pyc_magic_number_token = 168627794
+pyc_magic_number_token = 0x0A0D0000 | int.from_bytes(_native.urandom(2) or b"\x52\x0e", "little")
 _lock_depth = 0
 
 
@@ -110,4 +114,6 @@ def exec_dynamic(mod):
 
 
 def source_hash(key, source):
-    raise NotImplementedError("hash-based .pyc files are not supported")
+    # The hash is SHA-256 under the key, where CPython uses SipHash-1-3. Both return 8 bytes.
+    import _sha2
+    return _sha2.sha256(key.to_bytes(8, "little") + bytes(source)).digest()[:8]

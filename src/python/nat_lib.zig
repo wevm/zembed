@@ -40,7 +40,12 @@ pub const entries = [_]Entry{
     native("file_mkdir", fileMkdir),
     native("file_rename", fileRename),
     native("file_utime", fileUtime),
+    native("file_lstat", fileLstat),
     native("file_chmod", fileChmod),
+    native("file_chown", fileChown),
+    native("file_symlink", fileSymlink),
+    native("file_readlink", fileReadlink),
+    native("file_link", fileLink),
     native("file_write_at", fileWriteAt),
     native("getcwd", getcwd),
     native("weak_new", weakNew),
@@ -118,6 +123,10 @@ fn errno(err: vm_mod.FileError) Value {
         error.NoSpace => 28,
         error.NotEmpty => 39,
         error.OutOfMemory => 12,
+        error.NotPermitted => 1,
+        error.Loop => 40,
+        error.CrossDevice => 18,
+        error.NameTooLong => 36,
     };
     return Value.small(code).?;
 }
@@ -168,18 +177,115 @@ fn fileWrite(vm: *Vm, a: Args) Err!Value {
     return .none;
 }
 
-/// `file_stat(path)`: `(is_dir, size, mtime_ns, mode)`, or an errno.
+/// `file_stat(path)`: `(is_dir, size, mtime_ns, mode, is_link, atime_ns, ctime_ns, nlink,
+/// uid, gid, ino)`, or an errno. A time the host cannot report is the modification time.
 fn fileStat(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "file_stat", 1, 1);
     const path = try pathArg(vm, a.at(0));
     const files = filesOf(vm) orelse return Value.small(13).?;
     const st = files.stat(files.context, path) catch |err| return errno(err);
-    return object.newTuple(vm, &.{
-        .boolean(st.directory),
-        try num.fromI64(vm, @intCast(@min(st.size, std.math.maxInt(i64)))),
-        try num.fromI64(vm, st.mtime_ns),
-        try num.fromI64(vm, st.mode),
-    });
+    return statTuple(vm, st);
+}
+
+/// `file_lstat(path)`: as `file_stat`, but a final symbolic link describes itself. A host
+/// without links answers as `stat` does.
+fn fileLstat(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "file_lstat", 1, 1);
+    const path = try pathArg(vm, a.at(0));
+    const files = filesOf(vm) orelse return Value.small(13).?;
+    const describe = files.lstat orelse files.stat;
+    const st = describe(files.context, path) catch |err| return errno(err);
+    return statTuple(vm, st);
+}
+
+fn statTuple(vm: *Vm, st: vm_mod.Stat) Err!Value {
+    assert(!(st.link and st.directory));
+    const fields = [_]i64{
+        @intCast(@min(st.size, std.math.maxInt(i64))),
+        st.mtime_ns,
+        st.mode,
+        st.atime_ns orelse st.mtime_ns,
+        st.ctime_ns orelse st.mtime_ns,
+        st.nlink,
+        st.uid,
+        st.gid,
+        @intCast(@min(st.ino, std.math.maxInt(i64))),
+    };
+    var out: [11]Value = undefined;
+    out[0] = .boolean(st.directory);
+    out[4] = .boolean(st.link);
+    var slot: usize = 1;
+    for (fields) |f| {
+        if (slot == 4) slot += 1;
+        out[slot] = try num.fromI64(vm, f);
+        slot += 1;
+    }
+    assert(slot == out.len);
+    return object.newTuple(vm, &out);
+}
+
+/// `file_chmod(path, mode)`: None, or an errno. A host without modes refuses with EPERM.
+fn fileChmod(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "file_chmod", 2, 2);
+    const path = try pathArg(vm, a.at(0));
+    const files = filesOf(vm) orelse return Value.small(13).?;
+    const mode = num.toI64(vm, a.at(1)) orelse return vm.typeError("an integer is required", .{});
+    const set = files.chmod orelse return Value.small(1).?;
+    set(files.context, path, @intCast(mode & 0o7777)) catch |err| return errno(err);
+    return .none;
+}
+
+/// `file_chown(path, uid, gid)`: None, or an errno. A host without owners refuses with EPERM.
+fn fileChown(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "file_chown", 3, 3);
+    const path = try pathArg(vm, a.at(0));
+    const files = filesOf(vm) orelse return Value.small(13).?;
+    const uid = num.toI64(vm, a.at(1)) orelse return vm.typeError("an integer is required", .{});
+    const gid = num.toI64(vm, a.at(2)) orelse return vm.typeError("an integer is required", .{});
+    if (uid < 0 or gid < 0 or uid > std.math.maxInt(u32) or gid > std.math.maxInt(u32))
+        return Value.small(22).?;
+    const set = files.chown orelse return Value.small(1).?;
+    set(files.context, path, @intCast(uid), @intCast(gid)) catch |err| return errno(err);
+    return .none;
+}
+
+/// `file_symlink(target, path)`: None, or an errno. A host without links refuses with EPERM.
+fn fileSymlink(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "file_symlink", 2, 2);
+    if (!text.isStr(vm, a.at(0))) return vm.typeError("target must be str", .{});
+    const target = text.slice(vm, a.at(0));
+    const path = try pathArg(vm, a.at(1));
+    const files = filesOf(vm) orelse return Value.small(13).?;
+    const make = files.symlink orelse return Value.small(1).?;
+    make(files.context, target, path) catch |err| return errno(err);
+    return .none;
+}
+
+/// `file_readlink(path)`: a symbolic link's target as str, or an errno. A host without links
+/// has none, so every path answers EINVAL once it exists.
+fn fileReadlink(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "file_readlink", 1, 1);
+    const path = try pathArg(vm, a.at(0));
+    const files = filesOf(vm) orelse return Value.small(13).?;
+    const read = files.readlink orelse {
+        _ = files.stat(files.context, path) catch |err| return errno(err);
+        return Value.small(22).?;
+    };
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(vm.gpa);
+    read(files.context, path, &out, vm.gpa) catch |err| return errno(err);
+    return text.newStr(vm, out.items);
+}
+
+/// `file_link(from, to)`: None, or an errno. A host without hard links refuses with EPERM.
+fn fileLink(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "file_link", 2, 2);
+    const from = try pathArg(vm, a.at(0));
+    const to = try pathArg(vm, a.at(1));
+    const files = filesOf(vm) orelse return Value.small(13).?;
+    const make = files.link orelse return Value.small(1).?;
+    make(files.context, from, to) catch |err| return errno(err);
+    return .none;
 }
 
 /// `file_list(path)`: the names in a directory, sorted, or an errno.
@@ -244,19 +350,6 @@ fn fileWriteAt(vm: *Vm, a: Args) Err!Value {
     const files = filesOf(vm) orelse return Value.small(13).?;
     const set = files.write_at orelse return .false;
     set(files.context, path, @intCast(start), seq.bytesOf(vm, a.at(2))) catch |err| return errno(err);
-    return .none;
-}
-
-/// `file_chmod(path, mode)`: None, or an errno. A host that cannot set modes keeps them, as
-/// `Files.chmod` allows.
-fn fileChmod(vm: *Vm, a: Args) Err!Value {
-    try natives.arity(vm, a, "file_chmod", 2, 2);
-    const path = try pathArg(vm, a.at(0));
-    const mode = num.toI64(vm, a.at(1)) orelse return vm.typeError("an integer is required", .{});
-    if (mode < 0 or mode > 0o7777) return Value.small(22).?;
-    const files = filesOf(vm) orelse return Value.small(13).?;
-    const set = files.chmod orelse return .none;
-    set(files.context, path, @intCast(mode)) catch |err| return errno(err);
     return .none;
 }
 

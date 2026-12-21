@@ -1105,6 +1105,11 @@ class BufferedReader(_BufferedIOMixin):
         mode. If size is negative, read until EOF or until read() would
         block.
         """
+        if size is not None:
+            if not hasattr(type(size), "__index__"):
+                raise TypeError("argument should be integer or None, not '%s'"
+                                % type(size).__name__)
+            size = size.__index__()
         if size is not None and size < -1:
             raise ValueError("invalid number of bytes to read")
         with self._read_lock:
@@ -1260,6 +1265,15 @@ class BufferedReader(_BufferedIOMixin):
             raise ValueError("invalid whence value")
         self._checkClosed("seek of closed file")
         with self._read_lock:
+            # A target inside the buffer moves only the read position, as the C module's
+            # seek does, so `tell` and short seeks never seek the raw stream back.
+            if whence in (0, 1) and self._read_buf and type(pos) is int:
+                end = self.raw.tell()
+                start = end - len(self._read_buf)
+                target = pos if whence == 0 else start + self._read_pos + pos
+                if 0 <= start <= target <= end:
+                    self._read_pos = target - start
+                    return target
             if whence == 1:
                 pos -= len(self._read_buf) - self._read_pos
             pos = _BufferedIOMixin.seek(self, pos, whence)
@@ -2108,7 +2122,27 @@ class TextIOWrapper(TextIOBase):
     write contains a newline character.
     """
 
-    _CHUNK_SIZE = 2048
+    # The C module reads 8192 bytes at a time and checks each new size, which `_pyio` does not.
+    _chunk_size = 8192
+
+    @property
+    def _CHUNK_SIZE(self):
+        return self._chunk_size
+
+    @_CHUNK_SIZE.setter
+    def _CHUNK_SIZE(self, n):
+        n = n.__index__() if hasattr(type(n), "__index__") else n
+        if not isinstance(n, int):
+            raise TypeError("'%s' object cannot be interpreted as an integer" % type(n).__name__)
+        if not -sys.maxsize - 1 <= n <= sys.maxsize:
+            raise ValueError("cannot fit 'int' into an index-sized integer")
+        if n <= 0:
+            raise ValueError("a strictly positive integer is required")
+        self._chunk_size = n
+
+    @_CHUNK_SIZE.deleter
+    def _CHUNK_SIZE(self):
+        raise AttributeError("_CHUNK_SIZE cannot be deleted")
 
     # Initialize _buffer as soon as possible since it's used by __del__()
     # which calls close()
@@ -2301,6 +2335,9 @@ class TextIOWrapper(TextIOBase):
 
     def close(self):
         if self._fast is not None:
+            # A closed file still reports the newlines it read.
+            if self._readuniversal and self._decoder is not None:
+                self._decoder.seennl |= self._fast_seen()
             self._fast[2] = -1
             self._fast = None
         if self.buffer is not None and not self.closed:
@@ -3089,7 +3126,9 @@ class StringIO(TextIOBase):
         return (self.getvalue(), self._newline, self._pos, dict(d) if d else None)
 
     def __setstate__(self, state):
-        self._check()
+        # Unpickling sets the state of an object that `__init__` never ran on.
+        if getattr(self, "_closed", False):
+            self._check()
         if not isinstance(state, tuple) or len(state) != 4:
             raise TypeError("%s.__setstate__ argument should be 4-tuple, got %s"
                             % (type(self).__name__, type(state).__name__))
@@ -3128,3 +3167,9 @@ _IOBase = IOBase
 _RawIOBase = RawIOBase
 _BufferedIOBase = BufferedIOBase
 _TextIOBase = TextIOBase
+
+# The builtin `open` returns the prelude's whole-file objects, which stand for these classes.
+for _kind, _cls in zip(_native.file_kinds, (TextIOWrapper, BufferedReader, BufferedWriter,
+                                             BufferedRandom)):
+    _cls.register(_kind)
+del _kind, _cls

@@ -485,11 +485,37 @@ pub const Files = struct {
     /// Write `data` over a file from byte `start`, past its end too. A host without it
     /// serves such a descriptor write by rewriting the whole file.
     write_at: ?*const fn (context: *anyopaque, path: []const u8, start: u64, data: []const u8) FileError!void = null,
-    /// Set a path's permission bits. A host without it keeps the mode its writes set.
+    /// Describe a final symbolic link itself. A host without links leaves it null, and
+    /// `lstat` then reads as `stat`.
+    lstat: ?*const fn (context: *anyopaque, path: []const u8) FileError!Stat = null,
+    /// Set a path's permission bits. A host without it refuses `chmod` with EPERM.
     chmod: ?*const fn (context: *anyopaque, path: []const u8, mode: u32) FileError!void = null,
+    /// Set a path's owner and group. A host without it refuses a change with EPERM.
+    chown: ?*const fn (context: *anyopaque, path: []const u8, uid: u32, gid: u32) FileError!void = null,
+    /// Create the symbolic link `path` that points to `target`.
+    symlink: ?*const fn (context: *anyopaque, target: []const u8, path: []const u8) FileError!void = null,
+    /// Append a symbolic link's target to `out`.
+    readlink: ?*const fn (context: *anyopaque, path: []const u8, out: *std.ArrayList(u8), gpa: std.mem.Allocator) FileError!void = null,
+    /// Create the hard link `to` of the file `from`.
+    link: ?*const fn (context: *anyopaque, from: []const u8, to: []const u8) FileError!void = null,
 };
 
-pub const Stat = struct { directory: bool, size: u64, mtime_ns: i64 = 0, mode: u32 = 0o644 };
+/// One entry's metadata. Fields a host cannot report keep their defaults: an access or
+/// change time of null reads as the modification time, and an inode of 0 as a hash of the path.
+pub const Stat = struct {
+    directory: bool,
+    size: u64,
+    mtime_ns: i64 = 0,
+    mode: u32 = 0o644,
+    /// Whether the entry is a symbolic link, which only `lstat` reports.
+    link: bool = false,
+    atime_ns: ?i64 = null,
+    ctime_ns: ?i64 = null,
+    nlink: u32 = 1,
+    uid: u32 = 0,
+    gid: u32 = 0,
+    ino: u64 = 0,
+};
 
 /// The clocks `time` reads.
 pub const Clock = enum(u8) { realtime, monotonic, process, thread };
@@ -502,7 +528,7 @@ pub const Host = struct {
     /// Fill `out` with random bytes, or return false when the host has none.
     entropy: *const fn (context: *anyopaque, out: []u8) bool,
 };
-pub const FileError = error{ NotFound, Exists, Denied, IsDirectory, NotDirectory, NotEmpty, NoSpace, OutOfMemory, Invalid };
+pub const FileError = error{ NotFound, Exists, Denied, IsDirectory, NotDirectory, NotEmpty, NoSpace, OutOfMemory, Invalid, NotPermitted, Loop, CrossDevice, NameTooLong };
 
 /// A manual tool exchanges text. A missing answer ends this pass before the next instruction.
 pub const Tools = struct {

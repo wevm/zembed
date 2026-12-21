@@ -1416,8 +1416,15 @@ def _match_class(subject, cls, nargs, names):
 
 # Imports.
 
+# The bootstrap that imports go through, installed once as CPython's frozen one is.
+_import_boot = [None]
+
+
 def _importlib():
-    # Once `importlib` has loaded its bootstrap, imports go through it, as in CPython.
+    # Once `importlib` has loaded its bootstrap, imports go through it, as in CPython. A fresh
+    # copy that a test imports later stays a module and never joins `sys.meta_path`.
+    if _import_boot[0] is not None:
+        return _import_boot[0]
     boot = sys.modules.get("importlib._bootstrap")
     if boot is None:
         return None
@@ -1429,27 +1436,23 @@ def _importlib():
         import _imp
         boot._install(sys, _imp)
         external._install(boot)
-        # Zip files on `sys.path` import through `zipimport`, which CPython installs first.
-        # It imports the bootstrap under its frozen names, which only it sees here.
-        mods = sys.modules
-        added = [n for n in ("_frozen_importlib", "_frozen_importlib_external") if n not in mods]
-        mods.setdefault("_frozen_importlib", boot)
-        mods.setdefault("_frozen_importlib_external", external)
+        # The installed bootstrap stands for CPython's frozen one, which `zipimport` imports.
+        # CPython puts `zipimport` first on `sys.path_hooks` and goes on without it if it fails.
+        sys.modules.setdefault("_frozen_importlib", boot)
+        sys.modules.setdefault("_frozen_importlib_external", external)
         try:
             import zipimport
         except ImportError:
             pass
         else:
             sys.path_hooks.insert(0, zipimport.zipimporter)
-        finally:
-            for n in added:
-                del mods[n]
         # CPython looks up its UTF-8 codec at startup, so reading a source never imports.
         try:
             import _codecs
             _codecs.lookup("utf-8")
         except (ImportError, LookupError):
             pass
+    _import_boot[0] = boot
     return boot
 
 
@@ -2528,7 +2531,7 @@ def _exc_attr(name):
 
 
 
-def _str_format(self, *args, **kwargs):
+def _str_format(self, /, *args, **kwargs):
     if not isinstance(self, str):
         raise TypeError("descriptor 'format' for 'str' objects doesn't apply to a '%s' object" % _tname(self))
     return _vformat(self, args, kwargs, [0, 0], 2)
@@ -4213,6 +4216,9 @@ _B.ExceptionGroup = ExceptionGroup
 # Standard streams.
 
 class _TextIO:
+    # No newline kind has been read yet, as in a `TextIOWrapper` before its first read.
+    newlines = None
+
     def __init__(self, fd, name):
         self._fd = fd
         self.name = name
@@ -4548,7 +4554,7 @@ _Namespace.__module__ = "types"
 sys.version_info = _VersionInfo((3, 15, 0, "alpha", 0))
 sys.version = "3.15.0a0 (main) [Zembed]"
 sys.hexversion = 0x030F00A0
-sys.implementation = _Namespace(name="cpython", cache_tag=None, version=sys.version_info, _multiarch="x86_64-linux-gnu", hexversion=0x030F00A0)
+sys.implementation = _Namespace(name="cpython", cache_tag="zembed-315", version=sys.version_info, _multiarch="x86_64-linux-gnu", hexversion=0x030F00A0)
 sys.byteorder = "little"
 sys.maxsize = 9223372036854775807
 sys.maxunicode = 1114111
@@ -4657,9 +4663,11 @@ for _n, _f in (("insert", _ba_insert), ("remove", _ba_remove), ("reverse", _ba_r
 # Files. Paths resolve against the working directory here, and the natives take absolute
 # paths. A native returns an errno as an int, which `_fs` raises as the matching OSError.
 
-_ERRNO_TEXT = {2: "No such file or directory", 12: "Cannot allocate memory", 13: "Permission denied",
-               17: "File exists", 20: "Not a directory", 21: "Is a directory", 22: "Invalid argument",
-               28: "No space left on device", 39: "Directory not empty"}
+_ERRNO_TEXT = {1: "Operation not permitted", 2: "No such file or directory",
+               12: "Cannot allocate memory", 13: "Permission denied", 17: "File exists",
+               18: "Invalid cross-device link", 20: "Not a directory", 21: "Is a directory",
+               22: "Invalid argument", 28: "No space left on device", 36: "File name too long",
+               39: "Directory not empty", 40: "Too many levels of symbolic links"}
 # The working directory, which the machine stores when it binds to its host (image.zig), so the
 # startup image holds no host's directory.
 _cwd = [None]
@@ -4677,7 +4685,7 @@ def _fspath(p):
     if isinstance(p, (str, bytes)):
         return p.decode() if isinstance(p, bytes) else p
     f = _lookup(type(p), "__fspath__", _MISSING)
-    if f is _MISSING:
+    if f is _MISSING or f is None:
         raise TypeError("expected str, bytes or os.PathLike object, not %s" % _tname(p))
     r = _call_dunder(f, p)
     if not isinstance(r, (str, bytes)):
@@ -4695,10 +4703,28 @@ def _abspath(p):
             continue
         if part == "..":
             if out:
+                # POSIX resolves ".." after the entry before it, so a missing entry, a file or
+                # a symbolic link leaves the path to the host, which resolves or refuses it.
+                t = _native.file_lstat("/" + "/".join(out))
+                if type(t) is int or not t[0] or t[4]:
+                    return p
                 out.pop()
             continue
         out.append(part)
     return "/" + "/".join(out)
+
+
+# Each path's count of writes through this machine. A file object compares its count with
+# the path's before it writes, so it sees a truncation or a write through another object.
+_writes = {}
+
+
+# The process's umask, which `posix.umask` sets.
+_umask = [0o022]
+
+
+def _wrote(full):
+    _writes[full] = _writes.get(full, 0) + 1
 
 
 class _File:
@@ -4727,12 +4753,22 @@ class _File:
                     raise IsADirectoryError(21, "Is a directory", path)
                 if type(st) is int:
                     _fs(_native.file_write(self._full, b"", True), path)
+                    _wrote(self._full)
+                    if _umask[0] != 0o022:
+                        _native.file_chmod(self._full, 0o666 & ~_umask[0])
                     data = b""
                 else:
                     data = _fs(_native.file_read(self._full), path)
             else:
+                # A new file takes 0o666 less the umask, which differs from the host's own
+                # mode only after `os.umask` changed it.
+                fresh = _umask[0] != 0o022 and type(_native.file_stat(self._full)) is int
                 _fs(_native.file_write(self._full, b"", False), path)
+                _wrote(self._full)
+                if fresh:
+                    _native.file_chmod(self._full, 0o666 & ~_umask[0])
                 data = b""
+        self._writes = _writes.get(self._full, 0)
         self._fast = [data if binary else self._decode(data), 0, self._mode_of(), 0, 0, 0, 0]
 
     # `_fast` holds [data, byte position, newline mode, iterating, 0, 0, position], which
@@ -4807,8 +4843,21 @@ class _File:
         self._check()
         return False
 
+    # The descriptor `fileno` opens in `posix`'s table, which `close` closes.
+    _fd = None
+
     def fileno(self):
-        raise _io_unsupported("fileno")
+        # The descriptor refers to the same volume file, so `os.fstat` and `os.fsync` see each
+        # write, but it keeps its own position, as a descriptor from `os.dup` would.
+        self._check()
+        if self._fd is None:
+            import posix
+            flags = 2 if self._readable and self._writable else 1 if self._writable else 0
+            if self._append:
+                flags |= posix.O_APPEND
+            entry = ["<null>" if type(self) is _VirtualFile else self._full, 0, flags, False]
+            self._fd = posix._new_fd(entry)
+        return self._fd
 
     def read(self, size=-1):
         self._check_read()
@@ -4881,26 +4930,44 @@ class _File:
             s = bytes(s)
         elif not isinstance(s, str):
             raise TypeError("write() argument must be str, not %s" % _tname(s))
+        n = len(s)
+        if not self._binary and self._newline in ("\r", "\r\n"):
+            # The text keeps the translated endings, as a file in this mode reads them.
+            s = s.replace("\n", self._newline)
+        if self._writes != _writes.get(self._full, 0):
+            self._reload()
         if self._append:
             self._pos = len(self._data)
         if self._pos == len(self._data):
             _fs(_native.file_write(self._full, self._encode(s), True), self.name)
+            self._mark()
             self._data += s
             self._pos += len(s)
-            return len(s)
+            return n
         d = self._data
         if self._pos > len(d):
             d = d + ((b"\0" if self._binary else "\0") * (self._pos - len(d)))
         self._data = d[:self._pos] + s + d[self._pos + len(s):]
         self._pos += len(s)
         self._rewrite()
-        return len(s)
+        return n
 
     def _encode(self, s):
         return s if self._binary else s.encode(self._encoding, self._errors)
 
     def _rewrite(self):
         _fs(_native.file_write(self._full, self._encode(self._data), False), self.name)
+        self._mark()
+
+    def _mark(self):
+        _wrote(self._full)
+        self._writes = _writes[self._full]
+
+    def _reload(self):
+        # Another object wrote the path since this one last read or wrote it.
+        data = _fs(_native.file_read(self._full), self.name)
+        self._data = data if self._binary else self._decode(data)
+        self._writes = _writes.get(self._full, 0)
 
     def writelines(self, lines):
         for line in lines:
@@ -4928,7 +4995,13 @@ class _File:
         self._check_write()
         if size is None:
             size = self._pos
-        self._data = self._data[:size]
+        if self._writes != _writes.get(self._full, 0):
+            self._reload()
+        if size < 0:
+            raise OSError(22, "Invalid argument")
+        # A size past the end extends the file with zeros, as `ftruncate` does.
+        pad = (b"\0" if self._binary else "\0") * max(0, size - len(self._data))
+        self._data = self._data[:size] + pad
         self._rewrite()
         return size
 
@@ -4939,6 +5012,9 @@ class _File:
         if not self._closed:
             self._closed = True
             self._fast[2] = -1
+            if self._fd is not None:
+                import posix
+                posix.close(self._fd)
 
     def __enter__(self):
         self._check()
@@ -5006,11 +5082,19 @@ def open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None,
         raise ValueError("can't have text and binary mode at once")
     if binary and encoding is not None:
         raise ValueError("binary mode doesn't take an encoding argument")
+    if binary and errors is not None:
+        raise ValueError("binary mode doesn't take an errors argument")
+    if binary and newline is not None:
+        raise ValueError("binary mode doesn't take a newline argument")
+    if newline is not None and not isinstance(newline, str):
+        raise TypeError("open() argument 'newline' must be str or None, not %s" % _tname(newline))
+    if newline not in (None, "", "\n", "\r", "\r\n"):
+        raise ValueError("illegal newline value: %s" % newline)
     # A descriptor, a device or the interpreter's own program goes through `_io` and `posix`,
     # which keep the descriptor table. `_io` needs the standard library's `abc`, so without
     # it a device or the program opens as a file of its own, and a descriptor stays unknown.
     virtual = not isinstance(file, int) and _fspath(file) in ("/dev/null", b"/dev/null", sys.executable)
-    if isinstance(file, int) or virtual:
+    if isinstance(file, int) or virtual or opener is not None or buffering == 0:
         try:
             import _io
         except ImportError:
@@ -5019,7 +5103,32 @@ def open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None,
             return _VirtualFile(_fspath(file), mode.replace("t", ""), binary, encoding, errors, newline)
         return _io.open(file, mode, buffering, encoding, errors, newline, closefd, opener)
     path = _fspath(file)
-    return _File(path, mode.replace("t", ""), binary, encoding, errors, newline)
+    mode = mode.replace("t", "")
+    kind = _TextFile if not binary else _RandomFile if "+" in mode else _ReaderFile if "r" in mode else _WriterFile
+    f = kind(path, mode, binary, encoding, errors, newline)
+    if isinstance(file, bytes):
+        # A file opened by a bytes path keeps that path as its name, as CPython's does.
+        f.name = file
+    return f
+
+
+# The kinds of file `open` returns, which `_io` registers as the classes CPython's `open`
+# returns, so `isinstance(f, io.TextIOWrapper)` holds for a text file.
+class _TextFile(_File):
+    # A whole-file object reads no chunks, and reports the C module's default size.
+    _CHUNK_SIZE = 8192
+
+
+class _ReaderFile(_File):
+    pass
+
+
+class _WriterFile(_File):
+    pass
+
+
+class _RandomFile(_File):
+    pass
 
 
 _B.open = open
@@ -5027,6 +5136,9 @@ _native.fs = _fs
 _native.abspath = _abspath
 _native.fspath = _fspath
 _native.cwd = _cwd
+_native.wrote = _wrote
+_native.umask = _umask
+_native.file_kinds = (_TextFile, _ReaderFile, _WriterFile, _RandomFile)
 
 
 class _Tool:

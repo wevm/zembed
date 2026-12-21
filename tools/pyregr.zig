@@ -120,35 +120,127 @@ const Disk = struct {
     rng: std.Random.DefaultPrng,
 
     fn files(d: *Disk) python.Files {
-        return .{ .context = d, .read = read, .write = write, .stat = stat, .list = list, .remove = remove, .mkdir = mkdir, .rename = rename, .utime = utime, .chmod = chmod, .read_range = readRange, .write_at = writeAt };
+        return .{
+            .context = d,
+            .read = read,
+            .write = write,
+            .stat = stat,
+            .list = list,
+            .remove = remove,
+            .mkdir = mkdir,
+            .rename = rename,
+            .utime = utime,
+            .lstat = lstat,
+            .chmod = chmod,
+            .symlink = symlink,
+            .readlink = readlink,
+            .link = link,
+            .read_range = readRange,
+            .write_at = writeAt,
+        };
     }
 
     fn self(context: *anyopaque) *Disk {
         return @ptrCast(@alignCast(context));
     }
 
+    /// Paths longer than this reach the host one directory at a time, as the kernel refuses
+    /// a path past PATH_MAX. Such a walk follows no symbolic link.
+    const long_path = 3072;
+
+    /// An entry as a directory handle and a name in it.
+    const At = struct {
+        dir: std.Io.Dir,
+        sub: Bytes,
+        owned: bool,
+
+        fn close(a: At, io: std.Io) void {
+            if (a.owned) a.dir.close(io);
+        }
+    };
+
+    /// The directory that holds `path` and its last name. A long path opens each directory
+    /// from the root without following links, so the entry stays where its text says.
+    fn at(d: *Disk, path: Bytes) python.FileError!At {
+        if (path.len <= long_path) return .{ .dir = std.Io.Dir.cwd(), .sub = path, .owned = false };
+        assert(path[0] == '/');
+        const last = std.mem.lastIndexOfScalar(u8, path, '/').?;
+        var dir = std.Io.Dir.cwd().openDir(d.io, "/", .{}) catch |e| return mapErr(e);
+        var it = std.mem.tokenizeScalar(u8, path[0..last], '/');
+        while (it.next()) |name| {
+            const next = dir.openDir(d.io, name, .{ .follow_symlinks = false }) catch |e| {
+                dir.close(d.io);
+                return mapErr(e);
+            };
+            dir.close(d.io);
+            dir = next;
+        }
+        assert(last < path.len);
+        return .{ .dir = dir, .sub = if (last + 1 == path.len) "." else path[last + 1 ..], .owned = true };
+    }
+
     fn writable(d: *Disk, path: Bytes) python.FileError!void {
         if (!std.mem.startsWith(u8, path, d.scratch)) return error.Denied;
-        if (std.mem.indexOf(u8, path, "/..") != null) return error.Denied;
+        // A long path's walk follows no link, so its text keeps it in the scratch.
+        if (path.len > long_path) return;
+        // A symbolic link or ".." in the scratch may lead anywhere, so the directory that
+        // holds the entry must resolve inside the scratch too.
+        const parent = std.fs.path.dirname(path) orelse return error.Denied;
+        try d.inside(parent);
+    }
+
+    /// Refuses a write that follows `path`'s final link out of the scratch.
+    fn writableTarget(d: *Disk, path: Bytes) python.FileError!void {
+        try d.writable(path);
+        if (path.len > long_path) {
+            // The walk follows no link, and neither may the write at its end.
+            const st = describe(d, path, false) catch |err| switch (err) {
+                error.NotFound => return,
+                else => return err,
+            };
+            if (st.link) return error.Denied;
+            return;
+        }
+        d.inside(path) catch |err| switch (err) {
+            error.NotFound => {},
+            else => return err,
+        };
+    }
+
+    fn inside(d: *Disk, path: Bytes) python.FileError!void {
+        var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const n = std.Io.Dir.cwd().realPathFile(d.io, path, &buf) catch |e| return mapErr(e);
+        const m = std.Io.Dir.cwd().realPathFile(d.io, d.scratch, &root_buf) catch |e| return mapErr(e);
+        const real = buf[0..n];
+        const root = root_buf[0..m];
+        if (!std.mem.startsWith(u8, real, root)) return error.Denied;
+        if (real.len > root.len and real[root.len] != '/') return error.Denied;
     }
 
     fn mapErr(err: anyerror) python.FileError { // tidy: vtable
         return switch (err) {
             error.FileNotFound => error.NotFound,
             error.PathAlreadyExists => error.Exists,
-            error.AccessDenied, error.PermissionDenied => error.Denied,
+            error.AccessDenied => error.Denied,
+            error.PermissionDenied => error.NotPermitted,
+            error.SymLinkLoop => error.Loop,
+            error.NotSameFileSystem => error.CrossDevice,
             error.IsDir => error.IsDirectory,
             error.NotDir => error.NotDirectory,
             error.DirNotEmpty => error.NotEmpty,
             error.NoSpaceLeft => error.NoSpace,
             error.OutOfMemory => error.OutOfMemory,
+            error.NameTooLong => error.NameTooLong,
             else => error.Invalid,
         };
     }
 
     fn read(context: *anyopaque, path: Bytes, out: *std.ArrayList(u8), gpa: Allocator) python.FileError!void {
         const d = self(context);
-        const data = std.Io.Dir.cwd().readFileAlloc(d.io, path, gpa, .limited(1 << 28)) catch |e| return mapErr(e);
+        const a = try d.at(path);
+        defer a.close(d.io);
+        const data = a.dir.readFileAlloc(d.io, a.sub, gpa, .limited(1 << 28)) catch |e| return mapErr(e);
         defer gpa.free(data);
         out.appendSlice(gpa, data) catch return error.OutOfMemory;
     }
@@ -159,11 +251,11 @@ const Disk = struct {
         defer file.close(d.io);
         const size = file.length(d.io) catch |e| return mapErr(e);
         const count: usize = @intCast(@min(len, size -| start));
-        const at = out.items.len;
-        out.resize(gpa, at + count) catch return error.OutOfMemory;
-        const got = file.readPositionalAll(d.io, out.items[at..], start) catch |e| return mapErr(e);
+        const used = out.items.len;
+        out.resize(gpa, used + count) catch return error.OutOfMemory;
+        const got = file.readPositionalAll(d.io, out.items[used..], start) catch |e| return mapErr(e);
         assert(got <= count);
-        out.items.len = at + got;
+        out.items.len = used + got;
     }
 
     fn writeAt(context: *anyopaque, path: Bytes, start: u64, data: Bytes) python.FileError!void {
@@ -181,8 +273,10 @@ const Disk = struct {
 
     fn write(context: *anyopaque, path: Bytes, data: Bytes, append: bool) python.FileError!void {
         const d = self(context);
-        try d.writable(path);
-        const file = std.Io.Dir.cwd().createFile(d.io, path, .{ .truncate = !append }) catch |e| return mapErr(e);
+        try d.writableTarget(path);
+        const a = try d.at(path);
+        defer a.close(d.io);
+        const file = a.dir.createFile(d.io, a.sub, .{ .truncate = !append }) catch |e| return mapErr(e);
         defer file.close(d.io);
         if (append) {
             const end = file.length(d.io) catch |e| return mapErr(e);
@@ -200,15 +294,81 @@ const Disk = struct {
     }
 
     fn stat(context: *anyopaque, path: Bytes) python.FileError!python.Stat {
+        return describe(self(context), path, true);
+    }
+
+    fn lstat(context: *anyopaque, path: Bytes) python.FileError!python.Stat {
+        return describe(self(context), path, false);
+    }
+
+    fn describe(d: *Disk, path: Bytes, follow: bool) python.FileError!python.Stat {
+        const a = try d.at(path);
+        defer a.close(d.io);
+        const st = a.dir.statFile(d.io, a.sub, .{ .follow_symlinks = follow }) catch |e| return mapErr(e);
+        assert(follow or st.kind != .unknown);
+        // The kernel stamps a change time, and an access time on a read, from the real clock,
+        // which the module's own clock does not follow. A change time reads as the
+        // modification time, and an access time past the module's clock reads as it too.
+        const now = realtime_base + d.reads * std.time.ns_per_us;
+        const atime: ?i64 = if (st.atime) |t| blk: {
+            const ns: i64 = @intCast(t.nanoseconds);
+            break :blk if (ns > now) null else ns;
+        } else null;
+        return .{
+            .directory = st.kind == .directory,
+            .link = st.kind == .sym_link,
+            .size = st.size,
+            .mtime_ns = @intCast(st.mtime.nanoseconds),
+            .atime_ns = atime,
+            .mode = @intCast(st.permissions.toMode() & 0o7777),
+            .nlink = @intCast(st.nlink),
+            .ino = @intCast(st.inode),
+        };
+    }
+
+    fn chmod(context: *anyopaque, path: Bytes, mode: u32) python.FileError!void {
         const d = self(context);
-        const st = std.Io.Dir.cwd().statFile(d.io, path, .{}) catch |e| return mapErr(e);
-        const ns: i64 = @intCast(st.mtime.nanoseconds);
-        return .{ .directory = st.kind == .directory, .size = st.size, .mtime_ns = ns, .mode = @intCast(st.permissions.toMode() & 0o7777) };
+        try d.writableTarget(path);
+        const a = try d.at(path);
+        defer a.close(d.io);
+        a.dir.setFilePermissions(d.io, a.sub, .fromMode(@intCast(mode)), .{}) catch |e| return mapErr(e);
+    }
+
+    fn symlink(context: *anyopaque, target: Bytes, path: Bytes) python.FileError!void {
+        const d = self(context);
+        try d.writable(path);
+        const a = try d.at(path);
+        defer a.close(d.io);
+        a.dir.symLink(d.io, target, a.sub, .{}) catch |e| return mapErr(e);
+    }
+
+    fn readlink(context: *anyopaque, path: Bytes, out: *std.ArrayList(u8), gpa: Allocator) python.FileError!void {
+        const d = self(context);
+        var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const a = try d.at(path);
+        defer a.close(d.io);
+        const n = a.dir.readLink(d.io, a.sub, &buf) catch |e| return mapErr(e);
+        assert(n <= buf.len);
+        out.appendSlice(gpa, buf[0..n]) catch return error.OutOfMemory;
+    }
+
+    fn link(context: *anyopaque, from: Bytes, to: Bytes) python.FileError!void {
+        const d = self(context);
+        // A hard link shares the file, so its source must be a scratch file as well.
+        try d.writableTarget(from);
+        try d.writable(to);
+        const a = try d.at(from);
+        defer a.close(d.io);
+        const b = try d.at(to);
+        defer b.close(d.io);
+        a.dir.hardLink(a.sub, b.dir, b.sub, d.io, .{}) catch |e| return mapErr(e);
     }
 
     fn list(context: *anyopaque, path: Bytes, out: *std.ArrayList(Bytes), gpa: Allocator) python.FileError!void {
         const d = self(context);
-        var dir = std.Io.Dir.cwd().openDir(d.io, path, .{ .iterate = true }) catch |e| return mapErr(e);
+        const a = try d.at(path);
+        defer a.close(d.io);
+        var dir = a.dir.openDir(d.io, a.sub, .{ .iterate = true }) catch |e| return mapErr(e);
         defer dir.close(d.io);
         var it = dir.iterate();
         while (it.next(d.io) catch |e| return mapErr(e)) |entry| {
@@ -223,43 +383,49 @@ const Disk = struct {
     fn remove(context: *anyopaque, path: Bytes, directory: bool) python.FileError!void {
         const d = self(context);
         try d.writable(path);
+        const a = try d.at(path);
+        defer a.close(d.io);
         if (directory) {
-            std.Io.Dir.cwd().deleteDir(d.io, path) catch |e| return mapErr(e);
+            a.dir.deleteDir(d.io, a.sub) catch |e| return mapErr(e);
         } else {
-            std.Io.Dir.cwd().deleteFile(d.io, path) catch |e| return mapErr(e);
+            a.dir.deleteFile(d.io, a.sub) catch |e| return mapErr(e);
         }
     }
 
     fn mkdir(context: *anyopaque, path: Bytes) python.FileError!void {
         const d = self(context);
         try d.writable(path);
-        std.Io.Dir.cwd().createDir(d.io, path, .default_dir) catch |e| return mapErr(e);
+        const a = try d.at(path);
+        defer a.close(d.io);
+        a.dir.createDir(d.io, a.sub, .default_dir) catch |e| return mapErr(e);
     }
 
     fn rename(context: *anyopaque, from: Bytes, to: Bytes) python.FileError!void {
         const d = self(context);
         try d.writable(from);
         try d.writable(to);
-        std.Io.Dir.rename(std.Io.Dir.cwd(), from, std.Io.Dir.cwd(), to, d.io) catch |e| return mapErr(e);
+        const a = try d.at(from);
+        defer a.close(d.io);
+        const b = try d.at(to);
+        defer b.close(d.io);
+        std.Io.Dir.rename(a.dir, a.sub, b.dir, b.sub, d.io) catch |e| return mapErr(e);
     }
 
     fn utime(context: *anyopaque, path: Bytes, atime_ns: i64, mtime_ns: i64) python.FileError!void {
         const d = self(context);
-        try d.writable(path);
-        std.Io.Dir.cwd().setTimestamps(d.io, path, .{
+        try d.writableTarget(path);
+        const a = try d.at(path);
+        defer a.close(d.io);
+        a.dir.setTimestamps(d.io, a.sub, .{
             .access_timestamp = .{ .new = .{ .nanoseconds = atime_ns } },
             .modify_timestamp = .{ .new = .{ .nanoseconds = mtime_ns } },
         }) catch |e| return mapErr(e);
     }
 
-    fn chmod(context: *anyopaque, path: Bytes, mode: u32) python.FileError!void {
-        const d = self(context);
-        try d.writable(path);
-        assert(mode <= 0o7777);
-        std.Io.Dir.cwd().setFilePermissions(d.io, path, .fromMode(@intCast(mode)), .{}) catch |e|
-            return mapErr(e);
-    }
 };
+
+/// The wall clock's start, 1 January 2026.
+const realtime_base: i64 = 1_767_225_600 * std.time.ns_per_s;
 
 /// The host's clocks, which `time` and `unittest`'s durations read. Every clock starts at a
 /// fixed instant and advances 1 µs per read, so a module's results do not depend on the
@@ -268,7 +434,7 @@ fn clock(context: *anyopaque, which: python.Clock) i64 {
     const d = Disk.self(context);
     d.reads += 1;
     const base: i64 = switch (which) {
-        .realtime => 1_767_225_600 * std.time.ns_per_s,
+        .realtime => realtime_base,
         .monotonic, .process, .thread => std.time.ns_per_s,
     };
     assert(d.reads > 0);

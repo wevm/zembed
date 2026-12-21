@@ -1992,6 +1992,245 @@ test "py: a descriptor reads its range and writes inside a file" {
     , 0, "b'llo' b' WORLD' 11\nb'hello WORLD'\n", "");
 }
 
+test "py: a file object has a descriptor and sees writes through others" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // A file opened by `open` answers `fileno`, writes after another descriptor truncated it,
+    // and an unlinked descriptor keeps its bytes. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\import posix as os
+        \\p = '/work/m.txt'
+        \\f = open(p, 'w+')
+        \\f.write('hello\n')
+        \\f.flush()
+        \\print(os.fstat(f.fileno()).st_size)
+        \\g = open(p, 'rb+')
+        \\os.close(os.open(p, os.O_WRONLY | os.O_TRUNC))
+        \\g.write(b'new')
+        \\g.close()
+        \\print(open(p).read())
+        \\fd = os.open(p, os.O_RDWR)
+        \\os.unlink(p)
+        \\os.write(fd, b'!')
+        \\os.lseek(fd, 0, 0)
+        \\print(os.read(fd, 10), os.access(p, os.F_OK))
+        \\os.close(fd)
+        \\f.close()
+    , 0, "6\nnew\nb'!ew' False\n", "");
+}
+
+test "py: posix makes links and sets modes on the volume" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // Symbolic and hard links, `chmod` and the umask reach the volume's entries. CPython 3.15
+    // printed this.
+    try expectPython(box.py,
+        \\import posix as os
+        \\d = '/work'
+        \\open(d + '/a.txt', 'w').write('data')
+        \\os.symlink('a.txt', d + '/l')
+        \\st = os.lstat(d + '/l')
+        \\print(os.readlink(d + '/l'), oct(st.st_mode)[:4], os.stat(d + '/l').st_size)
+        \\os.chmod(d + '/a.txt', 0o600)
+        \\print(oct(os.stat(d + '/a.txt').st_mode & 0o777))
+        \\os.link(d + '/a.txt', d + '/b.txt')
+        \\print(os.stat(d + '/b.txt').st_nlink)
+        \\old = os.umask(0o077)
+        \\os.mkdir(d + '/sub')
+        \\os.umask(old)
+        \\print(oct(os.stat(d + '/sub').st_mode & 0o777))
+        \\try:
+        \\    os.readlink(d + '/a.txt')
+        \\except OSError as e:
+        \\    print(e.errno)
+    , 0, "a.txt 0o12 4\n0o600\n2\n0o700\n22\n", "");
+}
+
+test "py: _lzma reads and writes xz streams and binascii codes base85" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The xz stream is CPython 3.15's `lzma.compress(b'hello')`, and a changed byte fails its
+    // check. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\import _lzma, binascii
+        \\real = binascii.a2b_base64(b'/Td6WFoAAATm1rRGAgAhARYAAAB0L+WjAQAEaGVsbG8AAAAAsTe52+XaHpsAAR0FuC2Arx+2830BAAAAAARZWg==')
+        \\d = _lzma.LZMADecompressor()
+        \\print(d.decompress(real[:20]), d.needs_input, d.decompress(real[20:]), d.eof, d.check)
+        \\c = _lzma.LZMACompressor(check=_lzma.CHECK_SHA256)
+        \\packed = c.compress(b'tzdata ' * 3) + c.flush()
+        \\print(packed[:6], _lzma.LZMADecompressor().decompress(packed))
+        \\try:
+        \\    _lzma.LZMADecompressor().decompress(real.replace(b'hello', b'jello'))
+        \\except _lzma.LZMAError as e:
+        \\    print(e)
+        \\print(binascii.b2a_base85(b'zone'), binascii.a2b_base85(b'b7FKZ'))
+    , 0, "b'' True b'hello' True 4\n" ++ "b'\\xfd7zXZ\\x00' b'tzdata tzdata tzdata '\n" ++
+        "Corrupt input data\nb'dT(xJ' b'sbt.'\n", "");
+}
+
+test "py: putenv leaves posix.environ and format takes self as a field" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // `putenv` changes the environment a child receives, not the copy taken at start. CPython
+    // 3.15 printed this.
+    try expectPython(box.py,
+        \\import posix
+        \\posix.putenv('REGION', 'eu')
+        \\print(b'REGION' in posix.environ)
+        \\print('{self}-{0}'.format('sku', self='cart'))
+    , 0, "False\ncart-sku\n", "");
+}
+
+test "py: marshal signs code after its hash module becomes unimportable" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // `marshal` loads its hash with itself, as CPython's C marshal needs no import. CPython
+    // 3.15 printed this.
+    try expectPython(box.py,
+        \\import marshal, sys
+        \\sys.modules['_sha2'] = None
+        \\print(eval(marshal.loads(marshal.dumps(compile('6 * 7', 'price', 'eval')))))
+    , 0, "42\n", "");
+}
+
+test "py: posix resolves a relative path against a directory descriptor" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Each call names its file relative to `orders`, not the working directory. CPython 3.15
+    // printed this.
+    try expectPython(box.py,
+        \\import posix
+        \\posix.mkdir('orders')
+        \\fd = posix.open('orders', posix.O_RDONLY)
+        \\w = posix.open('jan.csv', posix.O_WRONLY | posix.O_CREAT, dir_fd=fd)
+        \\posix.write(w, b'id,total\n')
+        \\posix.close(w)
+        \\print(posix.listdir(fd), posix.stat('jan.csv', dir_fd=fd).st_size)
+        \\posix.rename('jan.csv', 'feb.csv', src_dir_fd=fd, dst_dir_fd=fd)
+        \\print([(e.name, e.is_file()) for e in posix.scandir(fd)])
+        \\posix.unlink('feb.csv', dir_fd=fd)
+        \\print(posix.listdir('orders'), 'HAVE_OPENAT' in posix._have_functions)
+    , 0, "['jan.csv'] 9\n[('feb.csv', True)]\n[] True\n", "");
+}
+
+test "py: stdin reports that it has read no newlines" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A `TextIOWrapper` reports `newlines` as None before it reads one. CPython 3.15 printed
+    // this.
+    try expectPython(box.py, "import sys\nprint(sys.stdin.newlines)", 0, "None\n", "");
+}
+
+test "py: posix reads at an offset, keeps inheritance and checks its arguments" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // `pread` leaves the position at the end of the write. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\import posix
+        \\fd = posix.open('ledger.txt', posix.O_RDWR | posix.O_CREAT)
+        \\posix.write(fd, b'credit debit')
+        \\print(posix.pread(fd, 3, 0), posix.lseek(fd, 0, 1), posix.get_inheritable(fd))
+        \\posix.set_inheritable(fd, True)
+        \\print(posix.get_inheritable(fd), posix.stat_result.__module__)
+        \\for call in (lambda: posix.putenv('A=B', '1'), lambda: posix.dup2(fd, -1)):
+        \\    try:
+        \\        call()
+        \\    except (ValueError, OSError) as e:
+        \\        print(type(e).__name__, e)
+    , 0, "b'cre' 12 False\nTrue os\nValueError illegal environment variable name\n" ++
+        "OSError [Errno 9] Bad file descriptor\n", "");
+}
+
+test "py: _bz2 reads libbzip2's streams and writes its own" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The stream is CPython 3.15's `bz2.compress(b'hello')`, and a changed byte of its block
+    // CRC fails the check. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\import _bz2
+        \\c = _bz2.BZ2Compressor(1)
+        \\packed = c.compress(b'invoice ' * 40) + c.flush()
+        \\d = _bz2.BZ2Decompressor()
+        \\print(packed[:4], d.decompress(packed[:20]), d.needs_input)
+        \\print(d.decompress(packed[20:]) == b'invoice ' * 40, d.eof)
+        \\real = bytes.fromhex('425a68393141592653591931653d00000081000244a000219a68334d07338bb9229c28480c98b29e80')
+        \\d = _bz2.BZ2Decompressor()
+        \\print(d.decompress(real + b'tail'), d.unused_data)
+        \\try:
+        \\    _bz2.BZ2Decompressor().decompress(real[:10] + bytes([real[10] ^ 1]) + real[11:])
+        \\except OSError as e:
+        \\    print(e)
+    , 0, "b'BZh1' b'' True\nTrue True\nb'hello' b'tail'\nInvalid data stream\n", "");
+}
+
+test "py: a file keeps its bytes name and truncate extends it" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // `truncate` at a position past the end fills the gap with zeros. CPython 3.15 printed
+    // this.
+    try expectPython(box.py,
+        \\with open(b'stock.bin', 'wb') as f:
+        \\    f.write(b'ab')
+        \\    f.seek(5)
+        \\    f.truncate()
+        \\print(f.name, open('stock.bin', 'rb').read())
+    , 0, "b'stock.bin' b'ab\\x00\\x00\\x00'\n", "");
+}
+
+test "py: a class declared global takes a module's qualified name" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // pickle finds such a class by its name in the module. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\def make():
+        \\    global Order
+        \\    class Order:
+        \\        def total(self): pass
+        \\    return Order
+        \\print(make().__qualname__, Order.total.__qualname__)
+    , 0, "Order Order.total\n", "");
+}
+
+test "py: a text file reports the default chunk size" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\with open('notes.txt', 'w', encoding='utf-8') as f:
+        \\    print(f._CHUNK_SIZE)
+    , 0, "8192\n", "");
+}
+
+test "py: a text file writes its newline and binary mode refuses one" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\with open('notes.txt', 'w', newline='\r\n') as f:
+        \\    print(f.write('a\nb'))
+        \\print(open('notes.txt', 'rb').read())
+        \\try:
+        \\    open('notes.txt', 'rb', newline='')
+        \\except ValueError as e:
+        \\    print(e)
+    , 0, "3\nb'a\\r\\nb'\nbinary mode doesn't take a newline argument\n", "");
+}
+
+test "py: a docstring loses its common indentation" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The compiler expands tabs and strips the margin. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\def restock():
+        \\    """   Order more stock.
+        \\        Check the supplier.
+        \\    Then pay."""
+        \\class Ledger:
+        \\    "\tTotals\n\t  by day\n\t"
+        \\print(repr(restock.__doc__), repr(Ledger.__doc__))
+    , 0, "'Order more stock.\\n    Check the supplier.\\nThen pay.' 'Totals\\nby day\\n'\n", "");
+}
+
 test "py: a read of stdin that collects keeps its input" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
