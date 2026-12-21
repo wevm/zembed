@@ -1702,6 +1702,10 @@ pub const Cell = struct {
             switch (js.call(engine, bind, .undefined, &.{sync})) {
                 .value => {},
                 .threw => |e| return cell.failWith(e),
+                // The binding runs on the cell's budget, so a small budget stops it as it
+                // stops the context setup below.
+                .out_of_fuel => return cell.fail(.fuel),
+                .out_of_memory => return cell.fail(.memory),
                 else => return cell.fail(.sandbox),
             }
         }
