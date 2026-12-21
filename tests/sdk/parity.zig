@@ -17,6 +17,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len == 2 and std.mem.eql(u8, args[1], "--handoff")) return handoff(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--mount-metadata")) return mountMetadata(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--stored-scripts")) return storedScripts(init);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--blocked-sync")) return blockedSync(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--shell-bounds")) return shellBounds(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--locales")) return locales(init);
     var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
@@ -991,6 +992,111 @@ fn storedScripts(init: std.process.Init) !void {
         read.output[0].text, fenced, operation, same, result.exitCode, stdout,
     });
     try std.Io.File.stdout().writeStreamingAll(init.io, line);
+}
+
+/// A read-only mount holding `/a.ts`, whose first stat and first read of it answer `Pending`,
+/// as a backend whose answers land later does.
+const Lazy = struct {
+    const Fs = sdk.Sandbox.Filesystem;
+    pending: u32 = 1,
+    stat_pending: u32 = 1,
+
+    fn read(context: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Fs.Failure!void {
+        const self: *Lazy = @ptrCast(@alignCast(context.?));
+        if (!std.mem.eql(u8, path, "/a.ts")) return error.NotFound;
+        if (self.pending > 0) {
+            self.pending -= 1;
+            return error.Pending;
+        }
+        out.writeAll("A") catch return error.Storage;
+    }
+
+    fn list(_: ?*anyopaque, path: []const u8, out: *Fs.Entries) Fs.Failure!void {
+        if (!std.mem.eql(u8, path, "/")) return error.NotFound;
+        try out.add("a.ts", .file);
+    }
+
+    fn stat(context: ?*anyopaque, path: []const u8) Fs.Failure!Fs.Stat {
+        const self: *Lazy = @ptrCast(@alignCast(context.?));
+        if (std.mem.eql(u8, path, "/")) return .{ .kind = .directory };
+        if (!std.mem.eql(u8, path, "/a.ts")) return error.NotFound;
+        if (self.stat_pending > 0) {
+            self.stat_pending -= 1;
+            return error.Pending;
+        }
+        return .{ .kind = .file, .size = 1 };
+    }
+
+    // A checkpoint binds the mount's revision.
+    fn version(_: ?*anyopaque, out: *std.Io.Writer) Fs.Failure!void {
+        out.writeAll("A") catch return error.Storage;
+    }
+
+    fn backend(self: *Lazy) Fs.Backend {
+        return .{
+            .context = self,
+            .read = read,
+            .write = null,
+            .list = list,
+            .stat = stat,
+            .mkdir = null,
+            .remove = null,
+            .rename = null,
+            .version = version,
+        };
+    }
+};
+
+// A manual cell stops inside a synchronous Node read whose answer lands later, then inside a
+// sync action that no handler supplies. Its checkpoint resumes the action's call. Only a
+// worker built with `-Dlib=node` runs it.
+fn blockedSync(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    var lazy: Lazy = .{};
+    const mounts = [_]sdk.Sandbox.Filesystem.Mount{.{ .path = "/repo", .backend = lazy.backend() }};
+    const tools = [_]sdk.Sandbox.Tool{ sdk.javascript(.{}), sdk.fs(.{ .mounts = &mounts }), sdk.tool(.{
+        .name = "ledger",
+        .sync = true,
+        .actions = &.{.{ .name = "total", .run = ledgerTotal }},
+    }) };
+    var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &tools, .cwd = "/repo" });
+    defer box.deinit();
+    var cell = try box.js.spawn(
+        \\const fs = require('node:fs')
+        \\fs.appendFileSync('/work/log', 'w')
+        \\const a = fs.readFileSync('a.ts', 'utf8')
+        \\const approved = tools.ledger.approve(a)
+        \\text(a + approved + tools.ledger.total() + fs.readFileSync('/work/log', 'utf8'))
+    , .{ .id = "turn-1" });
+    defer cell.deinit();
+    var load: std.ArrayList(u8) = .empty;
+    for (cell.state().pending, 0..) |call, index| {
+        if (index != 0) try load.append(arena, ',');
+        try load.appendSlice(arena, if (call.timer_ms == null) call.tool else "timer");
+    }
+    const wait = ((try cell.next()) orelse return error.Unexpected).pending[0];
+    const tool = try arena.dupe(u8, wait.tool);
+    const operation = try arena.dupe(u8, wait.operation_id);
+    const checkpoint = try cell.checkpoint();
+    defer init.gpa.free(checkpoint);
+    var next = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &tools, .cwd = "/repo" });
+    defer next.deinit();
+    var resumed = try next.js.restoreCheckpoint(checkpoint, &.{});
+    defer resumed.deinit();
+    const again = ((try resumed.next()) orelse return error.Unexpected).pending[0];
+    const same = std.mem.eql(u8, again.operation_id, operation);
+    try resumed.resolve(.{ .id = again.id, .value = "true" });
+    if (try resumed.next() != null) return error.Unexpected;
+    const events = resumed.state().events;
+    if (events.len == 0 or events[0] != .output) return error.Unexpected;
+    const line = try arena.print("load:{s}|wait:{s}:{s}|same:{}|output:{s}", .{
+        load.items, tool, operation, same, events[0].output.text,
+    });
+    try std.Io.File.stdout().writeStreamingAll(init.io, line);
+}
+
+fn ledgerTotal(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+    return .{ .value = "42" };
 }
 
 // A scoped view narrows a script's variables, grants and memory, and its pipes hold 2 MiB. Its

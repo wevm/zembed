@@ -778,6 +778,69 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   process.stdout.write(`Differential (${count}): a shell, Python and a guest's scripts that wait on lazy files.\n`)
 }
 
+// A manual cell on the Node image stops inside a synchronous call. A `readFileSync` whose
+// backend answer has not landed waits on `fs.load`, which `next()` settles, and a sync action
+// that no handler supplies waits on the host. A checkpoint at that stop resumes the call under
+// the same operation ID, and the append before it lands once. The workers run on the default
+// image, so only those that `ZEMBED_NODE_PARITY` names, separated by commas, join the case.
+{
+  const files = new Map([['/a.ts', 'A']])
+  const later = async <T>(answer: () => T) => {
+    await new Promise((resolve) => setTimeout(resolve, 1))
+    return answer()
+  }
+  const missing = () => {
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+  }
+  const backend = {
+    list: (_: string) => later(() => [{ name: 'a.ts', type: 'file' as const }]),
+    read: (path: string) => later(() => new TextEncoder().encode(files.get(path) ?? missing())),
+    stat: (path: string) => later(() => {
+      if (path === '/') return { size: 0, type: 'directory' as const }
+      return { size: (files.get(path) ?? missing()).length, type: 'file' as const }
+    }),
+    // A checkpoint binds the mount's revision.
+    version: 'A',
+  }
+  const tools = [
+    javascript({ lib: ['node'] }),
+    fs({ mounts: { '/repo': backend } }),
+    tool({ actions: { total: () => 42 }, name: 'ledger', sync: true }),
+  ]
+  await using box = await Sandbox.create({ cwd: '/repo', tools })
+  using cell = box.js.spawn(
+    `const fs = require('node:fs')
+fs.appendFileSync('/work/log', 'w')
+const a = fs.readFileSync('a.ts', 'utf8')
+const approved = tools.ledger.approve(a)
+text(a + approved + tools.ledger.total() + fs.readFileSync('/work/log', 'utf8'))`,
+    { id: 'turn-1' },
+  )
+  const load = cell.state.pending.map((call) => (call.type === 'tool' ? call.name : 'timer')).join()
+  const wait = (await cell.next())?.pending[0]
+  if (wait?.type !== 'tool') throw new Error('Expected a blocked call.')
+  const checkpoint = await cell.checkpoint()
+  await using next = await Sandbox.create({ cwd: '/repo', tools })
+  using resumed = next.js.restore({ checkpoint })
+  const again = (await resumed.next())?.pending[0]
+  if (again?.type !== 'tool') throw new Error('Expected the blocked call.')
+  resumed.resolve({ id: again.id, value: true })
+  assert.equal(await resumed.next(), undefined)
+  const output = resumed.result?.output[0]
+  const text = output?.type === 'text' ? output.text : 'none'
+  const same = again.operationId === wait.operationId
+  const line = `load:${load}|wait:${wait.name}:${wait.operationId}|same:${same}|output:${text}`
+  assert.equal(line, 'load:fs.load|wait:ledger.approve:turn-1/3|same:true|output:Atrue42w')
+  const workers = (process.env.ZEMBED_NODE_PARITY ?? '').split(',').filter((path) => path !== '')
+  for (const path of workers)
+    assert.equal(
+      child.execFileSync(path, ['--blocked-sync'], { encoding: 'utf8', input: '', timeout: 60000 }),
+      line,
+      path,
+    )
+  process.stdout.write(`Differential (${workers.length + 1}): a synchronous call that waits.\n`)
+}
+
 // A scoped view narrows a script's variables, grants and memory. Its pipes hold an eighth of
 // the view's 16 MiB, so 2 MiB passes, one byte more fails the run with `limit`, and the
 // write through a link to a read-only file fails at its open. `tail` keeps only its window in

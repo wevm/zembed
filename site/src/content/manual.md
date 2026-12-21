@@ -159,6 +159,100 @@ precondition(state.events == [.output(.text("CRM offline"))])
 
 The guest catches the error, emits `CRM offline` and ends with `ok`. An uncaught rejection fails the cell instead.
 
+**A synchronous call waits like an asynchronous one.** A `sync` tool action that no handler supplies, or a Node `readFileSync` on a backend that answers later, stops the cell inside the call. The call joins `pending` with its operation ID, so the harness journals it before any effect. Its answer returns from the call at the same point, and a checkpoint at that stop resumes there. `exec` denies an unsupplied synchronous action, as it denies an unknown asynchronous one, and `next()` settles a backend's `fs.load` itself.
+
+**Example: approve inside a synchronous call.** The guest reads `ledger.approve` without `await`. The sandbox supplies only `ledger.total`, so the harness answers the approval.
+
+```ts
+// Answer the synchronous call the sandbox does not supply.
+import { Sandbox } from 'zembed'
+import { javascript, tool } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({
+  tools: [
+    javascript({ lib: ['web'] }),
+    tool({
+      name: 'ledger',
+      sync: true,
+      actions: { total: () => 42 },
+    }),
+  ],
+})
+const cell = sandbox.js.spawn(`
+  const approved = tools.ledger.approve('coffee')
+  text(approved ? tools.ledger.total() : 0)
+`)
+const call = cell.state.pending[0]!
+
+const state = cell.resolve({ id: call.id, value: true }) // [!code highlight]
+console.log(state.events) // [{ type: 'text', text: '42' }]
+cell.close()
+```
+
+```zig
+// Answer the synchronous call the sandbox does not supply.
+// Build with the web or node library.
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .tools = &.{sdk.tool(.{
+        .name = "ledger",
+        .sync = true,
+        .actions = &.{.{ .name = "total", .run = total }},
+    })},
+});
+defer sandbox.deinit();
+var cell = try sandbox.js.spawn(
+    \\const approved = tools.ledger.approve('coffee')
+    \\text(approved ? tools.ledger.total() : 0)
+, .{});
+defer cell.deinit();
+const call = cell.state().pending[0];
+std.debug.print("{s}\n", .{call.tool}); // ledger.approve
+
+try cell.resolve(.{ .id = call.id, .value = "true" }); // [!code highlight]
+std.debug.print("{s}\n", .{cell.state().events[0].output.text}); // 42
+```
+
+```rust
+// Answer the synchronous call the sandbox does not supply.
+// Enable the web or node feature.
+use zembed::{Event, Output};
+let sandbox = Sandbox::with_tool(
+    sandbox::tool("ledger")
+        .sync_action("total", |(): ()| Ok(zembed::json!(42))),
+)?;
+let mut cell = sandbox.js.spawn(
+    "
+    const approved = tools.ledger.approve('coffee')
+    text(approved ? tools.ledger.total() : 0)
+    ",
+)?;
+let id = cell.state().pending[0].id();
+
+let state = cell.resolve(id, true)?; // [!code highlight]
+assert_eq!(
+    state.events,
+    [Event::Output(Output::Text("42".into()))]
+);
+```
+
+```swift
+// Answer the synchronous call the sandbox does not supply.
+// Build with -Dlib=web or -Dlib=node.
+let sandbox = try await Sandbox.with(
+  tool("ledger").syncAction("total") { _ in .number(42) })
+let cell = try sandbox.js.spawn(
+  """
+  const approved = tools.ledger.approve('coffee')
+  text(approved ? tools.ledger.total() : 0)
+  """)
+let id = cell.state.pending[0].id
+
+let state = try cell.resolve(id, true) // [!code highlight]
+precondition(state.events == [.output(.text("42"))])
+```
+
+The harness approves, and the guest emits `42` from the supplied `total`.
+
 **`for await` runs the sandbox's own tools and returns only the harness's calls.** The loop proceeds through pauses, runs each registered action, file call and nested `tools.js.exec`, and fires timers. It stops only when every pending call belongs to the harness. Each step is a call to `next()`: TypeScript, Rust and Swift await `cell.next()`, and Zig calls it in a `while` loop. TypeScript's `for await` calls it for each pass.
 
 **Save a checkpoint at a wait from the loop.** The sandbox finishes its own calls before it yields. A raw `snapshot()` copies the VM alone. `checkpoint()` also keeps the result so far, remaining budgets, timer policy and unread answers.

@@ -25,6 +25,10 @@ serde_json.workspace = true
 workspace = true
 
 [[example]]
+name = "approve"
+required-features = ["web"]
+
+[[example]]
 name = "network"
 required-features = ["web"]
 

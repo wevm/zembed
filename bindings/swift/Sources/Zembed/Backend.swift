@@ -253,7 +253,8 @@ public enum BackendReply: Sendable, Equatable {
 /// A backend whose storage needs a wait, such as a network call. The sandbox awaits each
 /// `load` and keeps its answer in the core, so each request reaches the backend once. A guest's
 /// synchronous Node call on a request still waiting stops the cell at the call on an `fs.load`
-/// wait, which `exec` and `next()` settle once the answer lands.
+/// wait, which `exec` and `next()` settle once the answer lands. A non-nil `version` answers at
+/// once, which a checkpoint's binding needs.
 public protocol AsyncBackend: Backend {
   /// Answers one request, or throws a `BackendError`.
   func load(_ request: BackendRequest) async throws -> BackendReply
@@ -301,6 +302,14 @@ func serve(
     }
     request = .fetch(path, headers: headers)
   default: return UInt32(ZEMBED_BACKEND_STORAGE)
+  }
+  // A declared revision answers at once, as Rust's default `call` answers it, so a checkpoint
+  // can bind an asynchronous backend.
+  if case .version = request, let version = backend.version, !version.isEmpty {
+    let data = Array(version.utf8)
+    guard let out = zembed_sink_reserve(sink, UInt32(data.count)) else { return UInt32(ZEMBED_BACKEND_STORAGE) }
+    data.withUnsafeBufferPointer { out.update(from: $0.baseAddress!, count: data.count) }
+    return UInt32(ZEMBED_BACKEND_OK)
   }
   if let remote = backend as? any AsyncBackend {
     loads.start(op: op, path: path, arg: arg) {

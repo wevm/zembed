@@ -59,6 +59,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--lazy-script") {
         return lazy_script(&mut out);
     }
+    if source.as_deref() == Some("--blocked-sync") {
+        return blocked_sync(&mut out);
+    }
     if source.as_deref() == Some("--shell-bounds") {
         return shell_bounds(&mut out);
     }
@@ -734,6 +737,8 @@ struct Later {
     calls: std::sync::Mutex<Vec<String>>,
     /// Keeps writes in the sandbox's private tree, as a backend without write methods does.
     read_only: bool,
+    /// The revision a checkpoint binds, if any.
+    version: Option<String>,
 }
 
 impl sandbox::files::backend::Backend for Later {
@@ -741,8 +746,16 @@ impl sandbox::files::backend::Backend for Later {
         self.read_only
     }
 
+    fn version(&self) -> Option<String> {
+        self.version.clone()
+    }
+
     fn call(&self, request: &sandbox::files::backend::Request) -> sandbox::files::backend::Answer {
         use sandbox::files::backend::{Answer, Entry, Failure, Kind, Reply, Request, Stat};
+        // A known revision answers at once, which a checkpoint's binding needs.
+        if let (Request::Version, Some(version)) = (request, &self.version) {
+            return Answer::Now(Ok(Reply::Version(Some(version.clone()))));
+        }
         let mut files = self
             .files
             .lock()
@@ -796,7 +809,7 @@ impl sandbox::files::backend::Backend for Later {
             Request::Mkdir(path) => (format!("mkdir {path}"), Err(Failure::NotFound)),
             Request::Remove(path) => (format!("remove {path}"), Err(Failure::NotFound)),
             Request::Rename(path, _) => (format!("rename {path}"), Err(Failure::NotFound)),
-            Request::Version => ("version".into(), Ok(Reply::Version(None))),
+            Request::Version => ("version".into(), Ok(Reply::Version(self.version.clone()))),
             Request::Fetch(url, _) => (format!("fetch {url}"), Err(Failure::Storage)),
         };
         drop(files);
@@ -1040,6 +1053,94 @@ fn stored_scripts(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>
     write!(
         out,
         "n:{n}|fenced:{fenced}|operation:{operation}|same:{same}|result:{code}:{stdout}"
+    )?;
+    Ok(())
+}
+
+/// A manual cell stops inside a synchronous Node read whose answer lands later, then inside a
+/// sync action that no handler supplies. Its checkpoint resumes the action's call. Only a
+/// worker built with the `node` feature runs it.
+fn blocked_sync(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    if !cfg!(feature = "node") {
+        return Err("--blocked-sync needs the node feature".into());
+    }
+    // A checkpoint binds the mount's revision.
+    let later = std::sync::Arc::new(Later {
+        read_only: true,
+        version: Some("A".into()),
+        ..Later::default()
+    });
+    later
+        .files
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert("/a.ts".into(), b"A".to_vec());
+    let create = || -> sandbox::Create {
+        let backend: std::sync::Arc<dyn sandbox::files::backend::Backend> = later.clone();
+        sandbox::Create {
+            cwd: Some("/repo".into()),
+            tools: vec![
+                sandbox::javascript(),
+                sandbox::FsOptions {
+                    mounts: vec![("/repo".into(), backend)],
+                    ..Default::default()
+                }
+                .into(),
+                sandbox::tool("ledger").sync_action("total", |(): ()| Ok(json!(42))),
+            ],
+            ..sandbox::Create::default()
+        }
+    };
+    let sandbox = Sandbox::create(create())?;
+    let mut cell = sandbox.js.spawn_with(
+        concat!(
+            "const fs = require('node:fs')\n",
+            "fs.appendFileSync('/work/log', 'w')\n",
+            "const a = fs.readFileSync('a.ts', 'utf8')\n",
+            "const approved = tools.ledger.approve(a)\n",
+            "text(a + approved + tools.ledger.total() + fs.readFileSync('/work/log', 'utf8'))",
+        ),
+        SpawnOptions::default().id("turn-1"),
+    )?;
+    let load = cell
+        .state()
+        .pending
+        .iter()
+        .map(|call| match call {
+            Call::Tool { tool, .. } => tool.as_str(),
+            _ => "timer",
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let wait = block(cell.next())?.ok_or("missing wait")?;
+    let Some(Call::Tool {
+        tool, operation_id, ..
+    }) = wait.pending.first()
+    else {
+        return Err("expected a blocked call".into());
+    };
+    let (tool, operation) = (tool.clone(), operation_id.clone());
+    let checkpoint = cell.checkpoint()?;
+    let next = Sandbox::create(create())?;
+    let mut resumed = next.js.restore_checkpoint(&checkpoint, &[])?;
+    let again = block(resumed.next())?.ok_or("missing wait")?;
+    let Some(Call::Tool {
+        id, operation_id, ..
+    }) = again.pending.first()
+    else {
+        return Err("expected the blocked call".into());
+    };
+    let same = *operation_id == operation;
+    let id = *id;
+    resumed.resolve(id, true)?;
+    assert!(block(resumed.next())?.is_none());
+    let result = resumed.result().ok_or("no result")??;
+    let Some(Output::Text(text)) = result.output.first() else {
+        return Err("expected text".into());
+    };
+    write!(
+        out,
+        "load:{load}|wait:{tool}:{operation}|same:{same}|output:{text}"
     )?;
     Ok(())
 }

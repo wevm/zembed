@@ -53,6 +53,7 @@ pub fn main(init: std.process.Init) !void {
     try privateFiles(init, std.mem.eql(u8, result.stored[1].value, "true"));
     try network(init);
     try syncTool(init);
+    try syncWait(init);
     if (std.mem.eql(u8, result.stored[0].value, "true"))
         try workspace(init, std.mem.eql(u8, result.stored[1].value, "true"));
     var buffer: [1024]u8 = undefined;
@@ -271,6 +272,36 @@ fn syncTool(init: std.process.Init) !void {
     var result = try sandbox.js.exec(source, .{});
     defer result.deinit();
     try std.testing.expectEqualStrings("[3,\"Tool failed\"]", result.output[0].text);
+}
+
+// A manual cell's synchronous call that no action answers stops the cell inside the call.
+// The host answers it as an asynchronous call, and the call returns at the same point.
+fn syncWait(init: std.process.Init) !void {
+    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .tools = &.{sdk.tool(.{
+            .name = "ledger",
+            .sync = true,
+            .actions = &.{.{ .name = "total", .run = total }},
+        })},
+    });
+    defer sandbox.deinit();
+    var probe = try sandbox.js.exec("text(typeof __zembedHost)", .{});
+    defer probe.deinit();
+    if (!std.mem.eql(u8, probe.output[0].text, "function")) return;
+    var cell = try sandbox.js.spawn(
+        \\const approved = tools.ledger.approve('coffee')
+        \\text(approved ? tools.ledger.total() : 0)
+    , .{});
+    defer cell.deinit();
+    const call = cell.state().pending[0];
+    try std.testing.expectEqualStrings("ledger.approve", call.tool);
+
+    try cell.resolve(.{ .id = call.id, .value = "true" });
+    try std.testing.expectEqualStrings("42", cell.state().events[0].output.text);
+}
+
+fn total(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+    return .{ .value = "42" };
 }
 
 fn size(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {

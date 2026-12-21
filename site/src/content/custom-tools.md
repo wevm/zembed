@@ -394,7 +394,7 @@ let result = try await sandbox.js.exec(
 precondition(result.output == [.text("0,1")])
 ```
 
-The script prints `0,1`, the entry numbers of `coffee` and `tea`. A throw, a promise or an invalid value raises `Tool failed` in the guest. A session turn that names its tools keeps only those sync tools. Manual cells receive them too, and a [deterministic cell](#manual) records each call's answer. A Rust tool cannot mix sync and async actions.
+The script prints `0,1`, the entry numbers of `coffee` and `tea`. A throw, a promise or an invalid value raises `Tool failed` in the guest. A session turn that names its tools keeps only those sync tools. Manual cells receive them too, and a [deterministic cell](#manual) records each call's answer. In a manual cell, a sync action that no handler supplies [waits on the harness](#manual) inside the call. A Rust tool cannot mix sync and async actions.
 
 **Example: declare the tools to a model.** `declarations()` returns one TypeScript declaration of the tools a sandbox or view grants, built-ins included. Each action's description becomes a doc comment, and its JSON Schema becomes its input type. TypeScript reads the schema through [Standard JSON Schema](https://standardschema.dev), which Zod 4.2+, ArkType and Valibot implement. Zig and Rust pass JSON Schema text.
 

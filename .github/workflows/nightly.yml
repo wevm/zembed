@@ -238,15 +238,21 @@ jobs:
           export PATH="$(dirname "$ZIG"):$PATH"
           cargo build --locked --example parity &
           cargo=$!
+          # The synchronous wait case needs Node workers, built beside the default ones.
+          cargo build --locked --example parity --features node --target-dir target/node &
+          node=$!
           zig build swift sdk-parity -j3 -Dswift-optimize=debug -Dswift-target=macos-arm64 \
             --error-style minimal
+          zig build sdk-parity -Dlib=node --prefix zig-out/node -j3 --error-style minimal
           wait "$cargo"
+          wait "$node"
           swift build --package-path bindings/swift --product Parity
 
       # A worker that hangs fails its case after a minute, and the step after 10 minutes.
       - name: Compare SDKs
         timeout-minutes: 10
         env:
+          ZEMBED_NODE_PARITY: target/node/debug/examples/parity,zig-out/node/bin/sdk-parity
           ZEMBED_SWIFT_PARITY: bindings/swift/.build/debug/Parity
         run: node tests/sdk/parity.ts
 

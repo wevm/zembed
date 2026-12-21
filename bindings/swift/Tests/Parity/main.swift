@@ -419,8 +419,15 @@ final class Later: AsyncBackend, @unchecked Sendable {
   private let lock = NSLock()
   /// Keeps writes in the sandbox's private tree, as a backend without write methods does.
   let isReadOnly: Bool
+  /// The revision a checkpoint binds, if any.
+  let revision: String?
 
-  init(readOnly: Bool = false) { isReadOnly = readOnly }
+  init(readOnly: Bool = false, revision: String? = nil) {
+    isReadOnly = readOnly
+    self.revision = revision
+  }
+
+  var version: String? { revision }
 
   private var files: [String: [UInt8]] = ["/a.ts": Array("A".utf8), "/c.ts": Array("C".utf8)]
   private var log: [String] = []
@@ -446,7 +453,7 @@ final class Later: AsyncBackend, @unchecked Sendable {
       case .mkdir(let path): return ("mkdir \(path)", .failure(.notFound))
       case .remove(let path): return ("remove \(path)", .failure(.notFound))
       case .rename(let path, _): return ("rename \(path)", .failure(.notFound))
-      case .version: return ("version", .success(.version(nil)))
+      case .version: return ("version", .success(.version(revision)))
       case .fetch(let url, _): return ("fetch \(url)", .failure(.storage))
       }
     }
@@ -487,6 +494,43 @@ func lazyScript() async throws {
   write(
     "sh:\(shell.exitCode):\(flat(shell.stdout)):\(flat(shell.stderr))|guest:\(text)|py:\(py.exitCode):\(flat(py.stdout))"
       + "|log:\(flat(log))|calls:\(later.calls.joined(separator: ","))")
+}
+
+// A manual cell stops inside a synchronous Node read whose answer lands later, then inside a
+// sync action that no handler supplies. Its checkpoint resumes the action's call. Only a worker
+// built with `-Dlib=node` runs it.
+func blockedSync() async throws {
+  // A checkpoint binds the mount's revision.
+  let later = Later(readOnly: true, revision: "A")
+  let tools = [
+    javascript(), fs(mounts: ["/repo": later]), tool("ledger").syncAction("total") { _ in .number(42) },
+  ]
+  let sandbox = try await Sandbox.create(Create(tools: tools, cwd: "/repo"))
+  let cell = try sandbox.js.spawn(
+    """
+    const fs = require('node:fs')
+    fs.appendFileSync('/work/log', 'w')
+    const a = fs.readFileSync('a.ts', 'utf8')
+    const approved = tools.ledger.approve(a)
+    text(a + approved + tools.ledger.total() + fs.readFileSync('/work/log', 'utf8'))
+    """, SpawnOptions(id: "turn-1"))
+  let load = cell.state.pending.map { call -> String in
+    if case .tool(_, let name, _, _, _) = call { return name }
+    return "timer"
+  }.joined(separator: ",")
+  guard let wait = try await cell.next(), case .tool(_, let name, _, _, let operation) = wait.pending.first
+  else { throw ParityError("expected a blocked call") }
+  let checkpoint = try cell.checkpoint()
+  let next = try await Sandbox.create(Create(tools: tools, cwd: "/repo"))
+  let resumed = try next.js.restore(checkpoint: checkpoint)
+  guard let again = try await resumed.next(), case .tool(let id, _, _, _, let resumedId) = again.pending.first
+  else { throw ParityError("expected the blocked call") }
+  try resumed.resolve(id, true)
+  guard try await resumed.next() == nil, let run = try resumed.result()?.get() else {
+    throw ParityError("expected a result")
+  }
+  let text = try firstText(run.output)
+  write("load:\(load)|wait:\(name):\(operation)|same:\(resumedId == operation)|output:\(text)")
 }
 
 // A scoped view's variables, a write through a link to a read-only file, a pipe at its bound
@@ -887,6 +931,7 @@ case "--python":
 case "--inspect": try await inspect(rest.first ?? "")
 case "--async-backend": try await asyncBackend()
 case "--lazy-script": try await lazyScript()
+case "--blocked-sync": try await blockedSync()
 case "--shell-bounds": try await shellBounds()
 case "--github": try await githubRepository()
 case "--live": try await liveMount()
