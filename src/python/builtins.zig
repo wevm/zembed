@@ -89,7 +89,7 @@ fn spec(c: Cls) Spec {
         .enumerate => .{ .name = "enumerate", .kind = .iterator, .final = false, .public = true },
         .method_descriptor => .{ .name = "method_descriptor", .kind = .native },
         .member_descriptor => .{ .name = "member_descriptor" },
-        .getset_descriptor => .{ .name = "getset_descriptor", .bases = &.{.property}, .kind = .property },
+        .getset_descriptor => .{ .name = "getset_descriptor", .kind = .property },
         else => exceptionSpec(c),
     };
 }

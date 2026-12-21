@@ -382,7 +382,7 @@ fn dictHidden(vm: *const Vm, off: u32) bool {
     return l & vm_mod.builtin_class == 0 and l & vm_mod.instance_dict == 0;
 }
 
-fn ensureDict(vm: *Vm, v: Value) Err!?u32 {
+pub fn ensureDict(vm: *Vm, v: Value) Err!?u32 {
     if (instanceDict(vm, v)) |d| return d;
     if (!v.isRef()) return null;
     const off = v.asRef();
@@ -414,7 +414,7 @@ fn ensureDict(vm: *Vm, v: Value) Err!?u32 {
 }
 
 /// `obj.__dict__ = value`: replaces the instance dict. Returns false for an object without one.
-fn setInstanceDict(vm: *Vm, obj: Value, value: Value) Err!bool {
+pub fn setInstanceDict(vm: *Vm, obj: Value, value: Value) Err!bool {
     _ = try ensureDict(vm, obj) orelse return false;
     if (!isKind(vm, value, .dict)) {
         const shown = typeName(vm, value);
@@ -826,6 +826,15 @@ pub fn setAttr(vm: *Vm, obj: Value, key: Value, value: Value) Err!Outcome {
             return discard(try vm.preludeCall("_type_abstract_set", &.{ obj, value }));
         }
         if (try setClassName(vm, cls, key, value)) return .none;
+        // A data descriptor of the metaclass takes the store, as `type.__annotate__` does.
+        if (try lookupClass(vm, meta, key)) |attr| {
+            if (isKind(vm, attr, .property)) {
+                const fset = vm.heap.field(attr.asRef(), 1).*;
+                if (fset != .none) return discard(try call_mod.prepare(vm, fset, .empty, &.{ obj, value }, .none));
+            } else if (!isBuiltinClass(vm, meta) and try isDataDescriptor(vm, attr)) {
+                return discard(try vm.preludeCall("_descr_set", &.{ attr, obj, value }));
+            }
+        }
         try coll.dictSet(vm, vm.heap.field(cls, K.dict).asRef(), key, value);
         noteSpecial(vm, cls, key);
         return .none;

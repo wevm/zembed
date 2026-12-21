@@ -3479,7 +3479,7 @@ pub const Vm = struct {
 
     fn unpack(vm: *Vm, before: u32, after: ?u32, next: u32, pc: u32) Err!void {
         const seq = vm.peek(1);
-        if (try coll.fastItems(vm, seq)) |items| {
+        if (try coll.iterItems(vm, seq)) |items| {
             const count = before + (after orelse 0);
             if (after == null and items.len != count) return vm.unpackError(items.len, count, false);
             if (after != null and items.len < count) return vm.unpackError(items.len, count, true);

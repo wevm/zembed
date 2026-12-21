@@ -5367,6 +5367,62 @@ test "py: a UDP datagram past 65,507 bytes fails with EMSGSIZE" {
 
 // Lane C: the runtime, introspection and tools.
 
+test "py: unpacking, list and join of a tuple subclass follow its __iter__" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    try expectPython(box.py,
+        \\class Pair(tuple):
+        \\    def __iter__(self):
+        \\        yield from super().__iter__()
+        \\        yield 'extra'
+        \\p = Pair(('a', 'b'))
+        \\x, y, z = p
+        \\print(x, y, z, list(p), [*p], '-'.join(p), len(p))
+    , 0, "a b extra ['a', 'b', 'extra'] ['a', 'b', 'extra'] a-b-extra 2\n", "");
+}
+
+test "py: class and mapping patterns bind their sub-patterns and the rest" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    try expectPython(box.py,
+        \\class Point:
+        \\    __match_args__ = ('x', 'y')
+        \\    def __init__(self, x, y):
+        \\        self.x, self.y = x, y
+        \\for subject in (Point(0, 3), Point(1, 2), {'kind': 'move', 'dx': 4, 'dy': 5}, 7):
+        \\    match subject:
+        \\        case Point(0, y):
+        \\            print('on the y axis at', y)
+        \\        case Point(x=x, y=y):
+        \\            print('point', x, y)
+        \\        case {'kind': 'move', **rest}:
+        \\            print('move', sorted(rest.items()))
+        \\        case int():
+        \\            print('int', subject)
+    , 0, "on the y axis at 3\npoint 1 2\nmove [('dx', 4), ('dy', 5)]\nint 7\n", "");
+}
+
+test "py: compile and exec decode bytes by their PEP 263 declaration" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    try expectPython(box.py,
+        \\exec(b'# -*- coding: latin-1 -*-\nprint(ascii("\xe9t\xe9"))\n')
+        \\print(ascii(eval(compile(b'\xef\xbb\xbf"\xc3\xa9"', 'bom', 'eval'))))
+        \\for src in (b'#coding:ascii\n"\xc3\xa9"\n', b'\xef\xbb\xbf# coding: latin-1\n', b'#\n#\xff\n'):
+        \\    try:
+        \\        compile(src, 'cookie', 'exec')
+        \\    except SyntaxError as e:
+        \\        print(e.msg.split(';')[0], e.lineno)
+    , 0,
+        \\'\xe9t\xe9'
+        \\'\xe9'
+        \\'ascii' codec can't decode byte 0xc3 in position 15: ordinal not in range(128) 0
+        \\encoding problem: iso-8859-1 with BOM 1
+        \\Non-UTF-8 code starting with '\xff' on line 2, but no encoding declared 2
+        \\
+    , "");
+}
+
 test "py: a socket's descriptor answers posix.get_inheritable and posix.get_blocking" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
@@ -5379,4 +5435,62 @@ test "py: a socket's descriptor answers posix.get_inheritable and posix.get_bloc
         \\posix.set_inheritable(s.fileno(), True)
         \\print(posix.get_inheritable(s.fileno()))
     , 0, "False False True\nTrue\n", "");
+}
+
+test "py: a class's dict holds the shared __dict__ and __weakref__ descriptors" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The methods' stores through `self` become `__static_attributes__`, sorted.
+    try expectPython(box.py,
+        \\class Base:
+        \\    def __init__(self):
+        \\        self.y: int = 2
+        \\        self.x = 1
+        \\class Sub(Base): pass
+        \\class Slots:
+        \\    __slots__ = ('a',)
+        \\print(list(Base.__dict__))
+        \\print(Base.__static_attributes__, '__dict__' in Sub.__dict__, list(Slots.__dict__))
+        \\d = Base.__dict__['__dict__']
+        \\b = Base()
+        \\print(d.__objclass__ is object, d.__get__(b, Base), isinstance(d, property))
+        \\b.__dict__ = {'z': 3}
+        \\print(b.z, Base.__dict__['__weakref__'].__get__(b, Base))
+    , 0,
+        \\['__module__', '__firstlineno__', '__init__', '__static_attributes__', '__dict__', '__weakref__', '__doc__']
+        \\('x', 'y') False ['__module__', '__firstlineno__', '__slots__', '__static_attributes__', 'a', '__doc__']
+        \\True {'y': 2, 'x': 1} False
+        \\3 None
+        \\
+    , "");
+}
+
+test "py: a metaclass's data descriptors take a class's stores" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // `type.__annotate__` and `type.__text_signature__` are data descriptors too.
+    try expectPython(box.py,
+        \\def outer(x):
+        \\    return lambda: x
+        \\CellType = type(outer(0).__closure__[0])
+        \\try:
+        \\    CellType().cell_contents
+        \\except ValueError as e:
+        \\    print(CellType(5).cell_contents, e)
+        \\class Meta(type):
+        \\    @property
+        \\    def label(cls):
+        \\        return cls.__dict__.get('_label', '?')
+        \\    @label.setter
+        \\    def label(cls, v):
+        \\        cls._label = v.upper()
+        \\class A(metaclass=Meta):
+        \\    __text_signature__ = '(x)'
+        \\A.label = 'ok'
+        \\print(A.label, A.__text_signature__)
+        \\def ann(format):
+        \\    return {'a': int}
+        \\A.__annotate__ = ann
+        \\print(A.__annotations__, '__annotate__' in A.__dict__)
+    , 0, "5 Cell is empty\nOK None\n{'a': <class 'int'>} False\n", "");
 }

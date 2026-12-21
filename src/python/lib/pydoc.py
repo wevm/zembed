@@ -427,7 +427,8 @@ def classify_class_attrs(object):
         if homecls is None:
             continue
         try:
-            obj = getattr(object, name)
+            # A class's `__dict__` attribute is the mapping proxy, not its descriptor.
+            obj = dict_obj if name == '__dict__' else getattr(object, name)
         except Exception:
             obj = dict_obj
         if isinstance(dict_obj, staticmethod):

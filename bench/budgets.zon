@@ -139,5 +139,7 @@
     // CPython's chaining and warning for `throw`, the exit hooks that join threads and run
     // atexit callbacks, str subclass keywords and the C rules of `functools.partial` took the
     // three merged lanes to 4,883,476.
-    .core_py_wasm_bytes = 4_885_000,
+    // Lane C's PEP 263 source decoding, the shared `__dict__` and `__weakref__` descriptors
+    // and `__static_attributes__` in every class dict of the image took it to 4,901,636.
+    .core_py_wasm_bytes = 4_903_000,
 }

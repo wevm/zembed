@@ -366,6 +366,11 @@ pub fn classLayout(
         return vm.typeError("multiple bases have instance lay-out conflict", .{});
     }
     const spec = try coll.dictGet(vm, d, vm.name(.__slots__)) orelse {
+        // A base that already holds a dict or weak references keeps its descriptor, as
+        // exceptions and modules do, and a var-sized base takes no weak references.
+        const no_dict = kind == .exception or kind == .module or kind == .class;
+        const no_weak = kind == .module or kind == .class or try varSized(vm, bases);
+        try addDescriptors(vm, d, !info.dict and !no_dict, !info.weak and !no_weak);
         return flagsOf(true, true, info.count);
     };
     var buf: [max_slots]Value = undefined;
@@ -402,7 +407,40 @@ pub fn classLayout(
         .first = first,
     });
     const count = info.count + if (kind == .instance) added else 0;
+    try addDescriptors(vm, d, add_dict, add_weak);
     return flagsOf(info.dict or add_dict, info.weak or add_weak, count);
+}
+
+/// Puts the shared `__dict__` and `__weakref__` descriptors in a new class's dict, as
+/// `type.__new__` does for a class that adds an instance dict or weak references. Classes
+/// that the prelude builds before it defines the descriptors go without them.
+fn addDescriptors(vm: *Vm, d: u32, dict: bool, weak: bool) Err!void {
+    const pairs = [_]struct { add: bool, key: []const u8, name: []const u8 }{
+        .{ .add = dict, .key = "_dict_descr", .name = "__dict__" },
+        .{ .add = weak, .key = "_weakref_descr", .name = "__weakref__" },
+    };
+    for (pairs) |pair| {
+        if (!pair.add) continue;
+        const found = try coll.dictGet(vm, vm.roots.prelude, try text.intern(vm, pair.key));
+        const descr = found orelse continue;
+        assert(descr.isRef());
+        // A namespace's own `__dict__` or `__weakref__` stays, as `type_add_getset` keeps it.
+        const name = try text.intern(vm, pair.name);
+        if (try coll.dictGet(vm, d, name) != null) continue;
+        try coll.dictSet(vm, d, name, descr);
+    }
+}
+
+/// Whether a base's instances vary in size, as an int, tuple or bytes subclass's do.
+fn varSized(vm: *Vm, bases: []const Value) Err!bool {
+    for (bases) |b| {
+        const cls = b.asRef();
+        if (object.isSubclass(vm, cls, vm.class(.int))) return true;
+        if (object.isSubclass(vm, cls, vm.class(.tuple))) return true;
+        if (object.isSubclass(vm, cls, vm.class(.bytes))) return true;
+    }
+    assert(bases.len > 0);
+    return false;
 }
 
 /// Rejects named slots on a subclass of a type whose instances vary in size.

@@ -13,6 +13,7 @@ const seq = @import("seq.zig");
 const object = @import("object.zig");
 const gc = @import("gc.zig");
 const image = @import("image.zig");
+const compiler = @import("compiler.zig");
 
 const Vm = vm_mod.Vm;
 const Err = vm_mod.Err;
@@ -243,6 +244,12 @@ fn sourceOf(child: *Vm, gpa: std.mem.Allocator, cmd: Command) error{OutOfMemory}
                 break :blk try gpa.print("import sys\nsys.stderr.write({f})\nsys.exit(2)\n", .{std.json.fmt(try gpa.print("python: can't open file {s}: [Errno 2] No such file or directory\n", .{full}), .{})});
             };
             if (std.mem.startsWith(u8, out.items, "PK\x03\x04")) break :blk try mainOf(gpa, cmd, full);
+            // A script that declares its encoding runs through `runpy`, whose `compile`
+            // decodes it.
+            if (compiler.declaresEncoding(out.items)) {
+                const shown = std.json.fmt(full, .{});
+                break :blk try gpa.print("import runpy\nrunpy.run_path({f}, run_name='__main__')\n", .{shown});
+            }
             break :blk out.items;
         },
     };

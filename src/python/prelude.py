@@ -8,6 +8,13 @@ def _export(f):
     return f
 
 
+# The descriptors `type.__new__` puts in a class that adds an instance dict or weak
+# references, one of each shared by every such class, as CPython's are.
+_dict_descr = _native.getset_new("__dict__", object, _native.instance_dict,
+                                 _native.instance_dict_set, _native.instance_dict_del)
+_weakref_descr = _native.getset_new("__weakref__", object, _native.instance_weakref, None, None)
+
+
 # Classes.
 
 def _f():
@@ -2947,11 +2954,98 @@ def _bytes_fromhex(cls, s):
 
 
 def _exec_buffer(src, g, l, is_eval):
-    if not isinstance(src, memoryview):
+    if isinstance(src, (bytes, bytearray)):
+        src = _source_text(bytes(src), "<string>")
+    elif not isinstance(src, memoryview):
         raise TypeError("%s() arg 1 must be a string, bytes or code object" % ("eval" if is_eval else "exec"))
+    else:
+        src = src.tobytes()
     if is_eval:
-        return eval(src.tobytes(), g, l)
-    return exec(src.tobytes(), g, l)
+        return eval(src, g, l)
+    return exec(src, g, l)
+
+
+def _compile_bytes(src, filename, mode, flags, dont_inherit, optimize):
+    name = filename if isinstance(filename, str) else bytes(filename).decode("utf-8", "surrogateescape")
+    text = _source_text(bytes(src), name)
+    return compile(text, filename, mode, flags, dont_inherit, optimize)
+
+
+def _source_normal_name(name):
+    # The names CPython's tokenizer treats as UTF-8 and Latin-1, from its first 12 characters.
+    buf = name[:12].replace("_", "-").lower()
+    if buf == "utf-8" or buf.startswith("utf-8-"):
+        return "utf-8"
+    if buf in ("latin-1", "iso-8859-1", "iso-latin-1") or buf.startswith(
+            ("latin-1-", "iso-8859-1-", "iso-latin-1-")):
+        return "iso-8859-1"
+    return name
+
+
+def _source_cookie(line):
+    # The encoding a comment line declares, as PEP 263's `coding[:=]name`, or None.
+    i = 0
+    n = len(line)
+    while i < n and line[i] in b" \t\x0c":
+        i += 1
+    if i == n or line[i] != 35:
+        return None
+    at = line.find(b"coding")
+    while at >= 0:
+        k = at + 6
+        if k < n and line[k] in b":=":
+            k += 1
+            while k < n and line[k] in b" \t":
+                k += 1
+            start = k
+            while k < n and (line[k:k + 1].isalnum() or line[k] in b"-_."):
+                k += 1
+            if k > start:
+                return _source_normal_name(line[start:k].decode("ascii"))
+        at = line.find(b"coding", at + 1)
+    return None
+
+
+def _source_blank(line):
+    # Whether a line holds only a comment or blanks, after which the next may declare.
+    stripped = line.lstrip(b" \t\x0c")
+    return not stripped or stripped[:1] in (b"#", b"\r")
+
+
+def _source_error(msg, filename, data, lineno, bom):
+    line = data.split(b"\n")[lineno - 1] if lineno else b""
+    text = line.decode("utf-8", "replace")
+    if bom and lineno == 1:
+        text = text.removeprefix("\ufeff")
+    return SyntaxError(msg, (filename, lineno, None, text))
+
+
+def _source_text(data, filename):
+    # A source's text, decoded as CPython's tokenizer decodes bytes: a UTF-8 BOM, else the
+    # encoding a comment in the first two lines declares, else UTF-8.
+    bom = data.startswith(b"\xef\xbb\xbf")
+    body = data[3:] if bom else data
+    lines = body.split(b"\n", 2)
+    enc = _source_cookie(lines[0])
+    lineno = 1
+    if enc is None and len(lines) > 1 and _source_blank(lines[0]):
+        enc = _source_cookie(lines[1])
+        lineno = 2
+    if bom and enc is not None and enc != "utf-8":
+        raise _source_error("encoding problem: %s with BOM" % enc, filename, data, lineno, bom)
+    if enc is None or enc == "utf-8":
+        try:
+            return body.decode("utf-8")
+        except UnicodeDecodeError as e:
+            line = body.count(b"\n", 0, e.start) + 1
+            msg = ("Non-UTF-8 code starting with '\\x%02x' on line %d, but no encoding declared; "
+                   "see https://peps.python.org/pep-0263/ for details" % (body[e.start], line))
+            raise _source_error(msg, filename, data, line, bom) from None
+    where = (filename, 0, -1, None)
+    try:
+        return body.decode(enc)
+    except (LookupError, UnicodeDecodeError) as e:
+        raise SyntaxError(str(e), where) from None
 
 
 def _sys_exit(code=None, /):
@@ -4251,6 +4345,8 @@ _B.ExceptionGroup = ExceptionGroup
 class _TextIO:
     # No newline kind has been read yet, as in a `TextIOWrapper` before its first read.
     newlines = None
+    line_buffering = False
+    write_through = False
 
     def __init__(self, fd, name):
         self._fd = fd
@@ -4269,6 +4365,25 @@ class _TextIO:
     def writelines(self, lines):
         for line in lines:
             self.write(line)
+
+    def reconfigure(self, *, encoding=None, errors=None, newline=Ellipsis, line_buffering=None,
+                    write_through=None):
+        # The host stream takes text as it is, so only the attributes change.
+        if errors is not None:
+            if not isinstance(errors, str):
+                raise TypeError("reconfigure() argument 'errors' must be str, not " + _tname(errors))
+            self.errors = errors
+        elif encoding is not None:
+            self.errors = "strict"
+        if encoding is not None:
+            if not isinstance(encoding, str):
+                raise TypeError("reconfigure() argument 'encoding' must be str, not "
+                                + _tname(encoding))
+            self.encoding = encoding
+        if line_buffering is not None:
+            self.line_buffering = bool(line_buffering)
+        if write_through is not None:
+            self.write_through = bool(write_through)
 
     def flush(self):
         pass
@@ -4322,6 +4437,7 @@ class _TextIO:
 # The standard streams show as CPython's `_io.TextIOWrapper`.
 _TextIO.__name__ = _TextIO.__qualname__ = "TextIOWrapper"
 _TextIO.__module__ = "_io"
+_native.std_text = _TextIO
 
 
 class _BinaryOut:
@@ -7179,7 +7295,7 @@ def _frame_set_lineno(self, value):
     _native.frame_jump(self, value, True)
 
 
-_native.class_dict_set(_frame_type, "f_lineno", property(_frame_type.__dict__["f_lineno"].fget, _frame_set_lineno))
+_native.class_dict_set(_frame_type, "f_lineno", property(_frame_type.__dict__["f_lineno"].__get__, _frame_set_lineno))
 
 
 def _exc_setstate(self, state, /):
@@ -7351,12 +7467,13 @@ def _wrapped_attr(name):
     return property(get, set)
 
 
-def _wrapped_init(self, func, /):
+def _wrapped_init(self, function, /):
     # The wrapper copies its function's names and doc into its dict, as CPython's `sm_init`.
+    # The parameter's name is the one `inspect.signature` reports for CPython's wrappers.
     d = self.__dict__
     for n in ("__module__", "__name__", "__qualname__", "__doc__"):
         try:
-            d[n] = getattr(func, n)
+            d[n] = getattr(function, n)
         except AttributeError:
             pass
 
@@ -7495,6 +7612,10 @@ class _BuiltinDoc(int):
             return self.lookup(obj.__name__, 0) if _native.class_layout(obj) & (1 << 8) else None
         if obj is not None and kind < 4:
             if kind == 2:
+                if obj is _dict_descr:
+                    return "dictionary for instance variables"
+                if obj is _weakref_descr:
+                    return "list of weak references to the object"
                 return self.lookup(obj.__objclass__.__name__ + "." + obj.__name__, 1)
             owner = _native.native_owner(obj)
             if owner is None:
@@ -7528,7 +7649,21 @@ for _t in (_method_descriptor_type, _builtin_type):
     _native.class_dict_set(_t, "__text_signature__", _BuiltinDoc(0))
     _native.class_dict_set(_t, "__doc__", _BuiltinDoc(1))
 _native.class_dict_set(type(int.real), "__doc__", _BuiltinDoc(2))
-_native.class_dict_set(type, "__text_signature__", _BuiltinDoc(3))
+
+
+def _getset_qualname(d):
+    return d.__objclass__.__qualname__ + "." + d.__name__
+
+class _TypeTextSignature(_BuiltinDoc):
+    # `type.__text_signature__` is a data descriptor, so a class's own attribute of that
+    # name never answers for the class, as in CPython.
+    __slots__ = ()
+
+    def __set__(self, obj, value):
+        raise AttributeError("attribute '__text_signature__' of 'type' objects is not writable")
+
+
+_native.class_dict_set(type, "__text_signature__", _TypeTextSignature(3))
 _t = _BuiltinDoc(4)
 for _c in list(_B.__dict__.values()) + [type(None), type(NotImplemented), type(...)]:
     if (isinstance(_c, type) and _native.class_layout(_c) & (1 << 8)

@@ -446,7 +446,7 @@ fn listInit(vm: *Vm, a: Args) Err!Value {
     coll.listSetLen(vm, l.asRef(), 0);
     if (a.count() == 1) return .none;
     const it = a.at(1);
-    if (try coll.fastItems(vm, it) != null) {
+    if (try coll.iterItems(vm, it) != null) {
         _ = try coll.listExtendValue(vm, l, it);
         return .none;
     }
@@ -469,7 +469,7 @@ fn listExtend(vm: *Vm, a: Args) Err!Value {
     const l = try listSelf(vm, a, "extend");
     try natives.methodArity(vm, a, "extend", 1, 1);
     const it = a.at(1);
-    if (try coll.fastItems(vm, it) != null) {
+    if (try coll.iterItems(vm, it) != null) {
         _ = try coll.listExtendValue(vm, .ref(l), it);
         return .none;
     }
@@ -479,7 +479,7 @@ fn listExtend(vm: *Vm, a: Args) Err!Value {
 fn listIadd(vm: *Vm, a: Args) Err!Value {
     const l = try listSelf(vm, a, "__iadd__");
     try natives.methodArity(vm, a, "__iadd__", 1, 1);
-    if (try coll.fastItems(vm, a.at(1)) == null) return vm.preludeTail("_list_iadd", &.{ a.at(0), a.at(1) });
+    if (try coll.iterItems(vm, a.at(1)) == null) return vm.preludeTail("_list_iadd", &.{ a.at(0), a.at(1) });
     _ = try coll.listExtendValue(vm, .ref(l), a.at(1));
     return a.at(0);
 }
@@ -759,7 +759,7 @@ fn tupleNew(vm: *Vm, a: Args) Err!Value {
     if (a.count() == 1) return if (exact) object.newTuple(vm, &.{}) else newTupleCls(vm, cls, &.{});
     const it = a.at(1);
     if (exact and it.isRef() and vm.heap.kind(it.asRef()) == .tuple and object.classOf(vm, it) == vm.class(.tuple)) return it;
-    if (try coll.fastItems(vm, it)) |items| return if (exact) object.newTuple(vm, items) else newTupleCls(vm, cls, items);
+    if (try coll.iterItems(vm, it)) |items| return if (exact) object.newTuple(vm, items) else newTupleCls(vm, cls, items);
     return vm.preludeTail("_tuple_new", &.{ .ref(cls), it });
 }
 
@@ -1024,7 +1024,7 @@ fn frozensetNew(vm: *Vm, a: Args) Err!Value {
         try coll.setMerge(vm, s.asRef(), it.asRef());
         return s;
     }
-    if (try coll.fastItems(vm, it)) |items| {
+    if (try coll.iterItems(vm, it)) |items| {
         var ok = true;
         for (items) |item| if (try ops.hashOf(vm, item) == null) {
             ok = false;

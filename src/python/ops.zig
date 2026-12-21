@@ -719,7 +719,7 @@ fn smallBinary(vm: *Vm, op: BinOp, x: i64, y: i64) Err!?Value {
 fn inplaceNative(vm: *Vm, op: BinOp, a: Value, b: Value) Err!?Value {
     const ka = kindOf(vm, a) orelse return null;
     if (ka == .list and op == .add) {
-        if (try coll.fastItems(vm, b) != null) {
+        if (try coll.iterItems(vm, b) != null) {
             _ = try coll.listExtendValue(vm, a, b);
             return a;
         }

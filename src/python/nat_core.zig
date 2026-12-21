@@ -14,6 +14,7 @@ const num = @import("num.zig");
 const ops = @import("ops.zig");
 const seq = @import("seq.zig");
 const imports = @import("imports.zig");
+const compiler = @import("compiler.zig");
 
 const Vm = vm_mod.Vm;
 const Value = heap_mod.Value;
@@ -895,6 +896,12 @@ fn compile(vm: *Vm, a: Args) Err!Value {
     const source: []const u8 = if (text.isStr(vm, src)) text.slice(vm, src) else if (src.isRef() and (vm.heap.kind(src.asRef()) == .bytes or vm.heap.kind(src.asRef()) == .bytearray)) seq.bytesOf(vm, src) else {
         return vm.typeError("compile() arg 1 must be a string, bytes or AST object", .{});
     };
+    // Bytes that declare an encoding decode in the prelude, which compiles the text.
+    if (!text.isStr(vm, src) and compiler.declaresEncoding(source)) {
+        const dont_inherit = natives.opt(vm, a, 4, "dont_inherit", .false);
+        const optimize = natives.opt(vm, a, 5, "optimize", Value.small(-1).?);
+        return vm.preludeTail("_compile_bytes", &.{ src, filename, mode, flags_v, dont_inherit, optimize });
+    }
     if (std.mem.indexOfScalar(u8, source, 0) != null) return vm.raiseMsg(.SyntaxError, "source code string cannot contain null bytes");
     const trimmed = if (m == .eval) std.mem.trimStart(u8, source, " \t") else source;
     return .ref(try imports.compileMode(vm, trimmed, fname, m, flags & top_level_await != 0));
@@ -940,6 +947,12 @@ fn execOrEval(vm: *Vm, a: Args, is_eval: bool) Err!Value {
             // any other source.
             return vm.preludeTail("_exec_buffer", &.{ src, g, l, .boolean(is_eval) });
         };
+        if (!text.isStr(vm, src) and compiler.declaresEncoding(source)) {
+            return vm.preludeTail("_exec_buffer", &.{ src, g, l, .boolean(is_eval) });
+        }
+        if (std.mem.indexOfScalar(u8, source, 0) != null) {
+            return vm.raiseMsg(.SyntaxError, "source code string cannot contain null bytes");
+        }
         const trimmed = if (is_eval) std.mem.trimStart(u8, source, " \t") else source;
         code_obj = try imports.compileSource(vm, trimmed, if (is_eval) "<string>" else "<string>", is_eval);
     }

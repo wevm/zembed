@@ -561,7 +561,7 @@ pub fn byteValue(vm: *Vm, v: Value) Err!u8 {
 }
 
 fn listSetSlice(vm: *Vm, l: u32, s: u32, v: Value) Err!bool {
-    const src_items = try coll.fastItems(vm, v) orelse return false;
+    const src_items = try coll.iterItems(vm, v) orelse return false;
     const n = coll.listLen(vm, l);
     const r = try sliceIndices(vm, s, n);
     const m: u32 = @intCast(src_items.len);
