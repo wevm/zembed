@@ -109,6 +109,26 @@ pub fn fastItems(vm: *Vm, v: Value) Err!?[]Value {
     };
 }
 
+/// The items of a tuple or list that iteration would yield: null for a subclass whose
+/// `__iter__` differs from its base's, as CPython iterates all but an exact tuple or list.
+pub fn iterItems(vm: *Vm, v: Value) Err!?[]Value {
+    if (!v.isRef()) return null;
+    const base = switch (vm.heap.kind(v.asRef())) {
+        .tuple => vm.class(.tuple),
+        .list => vm.class(.list),
+        else => return null,
+    };
+    const cls = object.classOf(vm, v);
+    if (cls != base) {
+        const own = try object.lookupClass(vm, cls, vm.name(.__iter__));
+        const inherited = try object.lookupClass(vm, base, vm.name(.__iter__));
+        assert(inherited != null);
+        if (own == null or own.? != inherited.?) return null;
+    }
+    assert(v.isRef());
+    return fastItems(vm, v);
+}
+
 pub fn listExtendValue(vm: *Vm, list: Value, iterable: Value) Err!Outcome {
     return extendWith(vm, list, iterable, "_list_extend");
 }
@@ -121,7 +141,7 @@ pub fn starExtendValue(vm: *Vm, list: Value, iterable: Value) Err!Outcome {
 
 fn extendWith(vm: *Vm, list: Value, iterable: Value, comptime helper: []const u8) Err!Outcome {
     const l = list.asRef();
-    if (try fastItems(vm, iterable)) |items| {
+    if (try iterItems(vm, iterable)) |items| {
         if (items.len == 0) return .none;
         const n = listLen(vm, l);
         try listReserve(vm, l, n + @as(u32, @intCast(items.len)));
@@ -978,7 +998,7 @@ pub fn setUpdateValue(vm: *Vm, set: Value, other: Value) Err!Outcome {
     if (other.isRef() and vm.heap.kind(other.asRef()) == .range) {
         if (try setUpdateRange(vm, set.asRef(), other.asRef())) return .none;
     }
-    if (try fastItems(vm, other)) |items| {
+    if (try iterItems(vm, other)) |items| {
         for (items) |item| if (try ops.hashOf(vm, item) == null) return vm.preludeCall("_set_update", &.{ set, other });
         var i: usize = 0;
         while (i < items.len) : (i += 1) {

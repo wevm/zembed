@@ -180,5 +180,17 @@
     // Native unicodedata functions for both versions and a native fsum took it to 4,926,164,
     // and the `_queue` and `_uuid` modules to 4,927,861.
     // MEASURED
+    // three merged lanes to 4,883,476.
+    // Lane C's PEP 263 source decoding, the shared `__dict__` and `__weakref__` descriptors
+    // and `__static_attributes__` in every class dict of the image took it to 4,901,636.
+    // Lane C's interval timer, bounded stream buffers, passed descriptors and IPv6
+    // ancillary data in `_socket` took it to 4,904,606. Its argument checks, RFC 5952 text
+    // for IPv6 addresses and dual-stack listeners took it to 4,907,000. CPython's module
+    // names, `_suggestions`, NFKC names and the coroutine docstrings took it to 4,920,535.
+    // The `__class__` check of `isinstance` and special descriptors took it to 4,922,203.
+    // Import errors that name a circular import or a shadowed module took it to 4,925,665.
+    // Type checks of `object.__new__`, set subclass comparisons and call errors: 4,928,212.
+    // A method descriptor's `__get__` and CPython's receiver messages took it to 4,929,130.
+    // MEASURED
     .core_py_wasm_bytes = 5_000_000,
 }

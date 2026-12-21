@@ -719,7 +719,7 @@ fn smallBinary(vm: *Vm, op: BinOp, x: i64, y: i64) Err!?Value {
 fn inplaceNative(vm: *Vm, op: BinOp, a: Value, b: Value) Err!?Value {
     const ka = kindOf(vm, a) orelse return null;
     if (ka == .list and op == .add) {
-        if (try coll.fastItems(vm, b) != null) {
+        if (try coll.iterItems(vm, b) != null) {
             _ = try coll.listExtendValue(vm, a, b);
             return a;
         }
@@ -1184,7 +1184,8 @@ pub fn nativeCompare(vm: *Vm, op: CmpOp, a0: Value, b0: Value) Err!?Value {
     return null;
 }
 
-/// Compares two sets of any classes whose keys compare natively, else returns null.
+/// The comparison of two sets, of any class, whose keys need no Python, or null otherwise.
+/// It reads only the keys, as CPython's `set_richcompare` does for any set subclass.
 pub fn setCompare(vm: *Vm, op: CmpOp, a: Value, b: Value) Err!?Value {
     assert(a.isRef());
     assert(b.isRef());

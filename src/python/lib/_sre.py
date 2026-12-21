@@ -149,6 +149,9 @@ class Pattern:
     def __new__(cls, *args, **kwargs):
         raise TypeError("cannot create 're.Pattern' instances")
 
+    def __init_subclass__(cls, **kwargs):
+        raise TypeError("type 're.Pattern' is not an acceptable base type")
+
     def _prep(self, string):
         if isinstance(string, str):
             if self._isbytes is True:
@@ -365,6 +368,9 @@ class Match:
 
     def __new__(cls, *args, **kwargs):
         raise TypeError("cannot create 're.Match' instances")
+
+    def __init_subclass__(cls, **kwargs):
+        raise TypeError("type 're.Match' is not an acceptable base type")
 
     def _index(self, g):
         if type(g) is int and 0 <= g and 2 * g + 2 <= len(self._spans):

@@ -18,6 +18,7 @@ const compiler = @import("compiler.zig");
 const ast = @import("ast.zig");
 const natives = @import("natives.zig");
 const parser = @import("parser.zig");
+const nat_ucd = @import("nat_ucd.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -29,7 +30,7 @@ const C = vm_mod.C;
 const F = vm_mod.F;
 
 /// Library modules written in Python and built into the machine, from `lib/<name>.py`.
-const library_names = [_][]const u8{ "select", "_posixsubprocess", "_socket", "_ast", "_asyncio", "_bisect", "_blake2", "_codecs", "_codecs_cn", "_codecs_hk", "_codecs_iso2022", "_codecs_jp", "_codecs_kr", "_codecs_tw", "_collections", "_contextvars", "_csv", "csv", "_datetime", "_functools", "_hashlib", "mmap", "linecache", "_py_warnings", "warnings", "_heapq", "_imp", "_interpqueues", "_interpreters", "_io", "_json", "_md5", "_multibytecodec", "_opcode", "_operator", "_pickle", "_queue", "_random", "_remote_debugging", "_sha1", "_sha2", "_sha3", "_signal", "_sre", "_string", "_struct", "_sysconfigdata__linux_x86_64-linux-gnu", "_thread", "_tokenize", "token", "tokenize", "_types", "_typing", "_uuid", "_warnings", "_weakref", "array", "atexit", "binascii", "collections", "errno", "faulthandler", "gc", "heapq", "io", "itertools", "hashlib", "marshal", "math", "os", "posix", "posixpath", "platform", "pyexpat", "random", "resource", "string", "string.templatelib", "termios", "struct", "time", "types", "unicodedata", "zlib", "_lzma", "_bz2", "json", "json.decoder", "json.encoder", "json.scanner", "re", "re._casefix", "re._compiler", "re._constants", "re._parser", "unittest", "cmath", "asyncio", "traceback", "weakref", "pydoc" };
+const library_names = [_][]const u8{ "select", "_posixsubprocess", "_socket", "_ast", "_asyncio", "_bisect", "_blake2", "_codecs", "_codecs_cn", "_codecs_hk", "_codecs_iso2022", "_codecs_jp", "_codecs_kr", "_codecs_tw", "_collections", "_contextvars", "_csv", "csv", "_datetime", "_functools", "_hashlib", "mmap", "linecache", "_py_warnings", "warnings", "_heapq", "_imp", "_interpqueues", "_interpreters", "_io", "_json", "_md5", "_multibytecodec", "_opcode", "_operator", "_pickle", "_queue", "_random", "_remote_debugging", "_sha1", "_sha2", "_sha3", "_signal", "_sre", "_string", "_struct", "_sysconfigdata__linux_x86_64-linux-gnu", "_thread", "_tokenize", "token", "tokenize", "_types", "_typing", "_uuid", "_warnings", "_weakref", "array", "atexit", "binascii", "collections", "errno", "faulthandler", "gc", "heapq", "io", "itertools", "hashlib", "marshal", "math", "os", "posix", "posixpath", "platform", "pyexpat", "random", "resource", "string", "string.templatelib", "termios", "struct", "time", "types", "unicodedata", "zlib", "_lzma", "_bz2", "json", "json.decoder", "json.encoder", "json.scanner", "re", "re._casefix", "re._compiler", "re._constants", "re._parser", "unittest", "cmath", "asyncio", "traceback", "weakref", "pydoc", "_suggestions" };
 
 const library = blk: {
     var out: [library_names.len]struct { name: []const u8, source: []const u8 } = undefined;
@@ -158,7 +159,7 @@ pub fn materialize(vm: *Vm, unit: *const compiler.Unit, filename: Value, depth: 
         .ncells = ncells,
     };
     @memcpy(vm.heap.data(layout), std.mem.asBytes(&lay));
-    const v_name = try text.intern(vm, unit.name);
+    const v_name = try nat_ucd.identifier(vm, unit.name);
     const v_qualname = try text.newStr(vm, unit.qualname);
     const f = vm.heap.values(c);
     f[C.bytecode] = .ref(bc);
@@ -188,7 +189,7 @@ fn nameTuple(vm: *Vm, names: []const []const u8) Err!Value {
     if (names.len == 0) return object.newTuple(vm, &.{});
     const t = try vm.heap.allocValues(.tuple, vm.class(.tuple), @intCast(names.len), .none);
     for (names, 0..) |n, i| {
-        const s = try text.intern(vm, n);
+        const s = try nat_ucd.identifier(vm, n);
         vm.heap.values(t)[i] = s;
     }
     return .ref(t);
@@ -204,9 +205,12 @@ fn constValue(vm: *Vm, k: compiler.Const, filename: Value, depth: u32) Err!Value
         .float => |x| .float(x),
         .imag => |x| try ops.newComplex(vm, 0, x),
         .str => |s| if (isIdentifier(s)) try text.intern(vm, s) else try text.newStr(vm, s),
+        .name => |s| try nat_ucd.identifier(vm, s),
         .bytes => |b| try seq.newBytes(vm, b),
         .code => |u| .ref(try materialize(vm, u, filename, depth + 1)),
         .tuple => |items| blk: {
+            // Every empty tuple constant is the shared empty tuple, as in CPython.
+            if (items.len == 0) break :blk try object.newTuple(vm, &.{});
             const t = try vm.heap.allocValues(.tuple, vm.class(.tuple), @intCast(items.len), .none);
             for (items, 0..) |item, i| {
                 const v = try constValue(vm, item, filename, depth + 1);
@@ -331,6 +335,9 @@ fn resolve(vm: *Vm, globals: u32, name_v: Value, fromlist: Value, level_v: Value
                 }
             }
         }
+        // Another object in `sys.modules` takes importlib's own fromlist handling, which
+        // reads its `__path__` as an attribute. Only an installed bootstrap runs it.
+        if (!isModule(vm, module) and try loaded(vm, "_frozen_importlib") != null) return .{ .missing = abs };
         return .{ .value = module };
     }
     if (level > 0 and name.len == 0) return .{ .value = module };
@@ -353,7 +360,8 @@ pub fn importName(vm: *Vm, frame: u32, name: Value, fromlist: Value, level: Valu
     const globals = vm.heap.field(frame, F.globals).asRef();
     // An `__import__` that replaced the builtin one receives every import statement, as in
     // CPython's IMPORT_NAME, with the frame's locals or None in a function.
-    const hook = try vm.builtinsGet(globals, vm.name(.__import__)) orelse Value.none;
+    const hook = try vm.builtinsGet(globals, vm.name(.__import__)) orelse
+        return vm.raiseMsg(.ImportError, "__import__ not found");
     if (hook.isRef() and vm.heap.kind(hook.asRef()) != .native) {
         const locals = vm.heap.field(frame, F.locals).*;
         const args = [_]Value{ name, .ref(globals), locals, fromlist, level };
@@ -717,9 +725,10 @@ fn absolutePath(vm: *Vm, path: []const u8) Err![]const u8 {
     return buf[0..total];
 }
 
-/// `import_from`: the attribute, or the submodule `sys.modules` holds under the full name.
+/// `import_from`: the module's own entry or the submodule `sys.modules` holds under the full
+/// name, and otherwise the prelude's lookup, which names the likely cause when it fails.
 pub fn importFrom(vm: *Vm, module: Value, name: Value) Err!Outcome {
-    if (!isModule(vm, module)) return object.getAttr(vm, module, name);
+    if (!isModule(vm, module)) return vm.preludeCall("_import_from", &.{ module, name });
     const d = object.moduleDict(vm, module.asRef());
     if (try coll.dictGet(vm, d, name)) |v| return .{ .value = v };
     const mname = try coll.dictGet(vm, d, vm.name(.__name__)) orelse Value.none;
@@ -728,21 +737,7 @@ pub fn importFrom(vm: *Vm, module: Value, name: Value) Err!Outcome {
         const full = std.fmt.bufPrint(&buf, "{s}.{s}", .{ text.slice(vm, mname), text.slice(vm, name) }) catch "";
         if (full.len > 0) if (try loaded(vm, full)) |v| return .{ .value = v };
     }
-    if (try coll.dictGet(vm, d, vm.name(.__getattr__))) |hook| {
-        return @import("call.zig").prepare(vm, hook, .empty, &.{name}, .none);
-    }
-    const shown = if (text.isStr(vm, mname)) text.slice(vm, mname) else "<unknown module name>";
-    const file = try coll.dictGet(vm, d, vm.name(.__file__));
-    var buf: [700]u8 = undefined;
-    const msg = if (file != null and text.isStr(vm, file.?))
-        std.fmt.bufPrint(&buf, "cannot import name '{s}' from '{s}' ({s})", .{ text.slice(vm, name), shown, text.slice(vm, file.?) }) catch "cannot import name"
-    else
-        std.fmt.bufPrint(&buf, "cannot import name '{s}' from '{s}' (unknown location)", .{ text.slice(vm, name), shown }) catch "cannot import name";
-    const s = try text.newStr(vm, msg);
-    const e = try object.newException(vm, vm.class(.ImportError), &.{s});
-    try object.setExcAttr(vm, e, vm.name(.name), mname);
-    try object.setExcAttr(vm, e, try text.intern(vm, "name_from"), name);
-    return vm.throw(e);
+    return vm.preludeCall("_import_from", &.{ module, name });
 }
 
 /// `from m import *`: the names `__all__` lists, or every public name.
@@ -755,7 +750,8 @@ pub fn importStar(vm: *Vm, ns: u32, module: Value) Err!Outcome {
     }
     var it = coll.DictIter.init(vm, d);
     while (it.next(vm)) |entry| {
-        if (!text.isStr(vm, entry.key)) continue;
+        // A key that is no string raises the prelude's TypeError, as CPython's import_all_from.
+        if (!text.isStr(vm, entry.key)) return vm.preludeCall("_import_star", &.{ .ref(ns), module });
         const k = text.slice(vm, entry.key);
         if (k.len > 0 and k[0] == '_') continue;
         try coll.dictSet(vm, ns, entry.key, entry.value);

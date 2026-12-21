@@ -188,6 +188,7 @@ fn strNew(vm: *Vm, a: Args) Err!Value {
         return vm.preludeTail("_str_decode", &.{ cls, x, if (encoding == .empty) Value.none else encoding, if (errors == .empty) Value.none else errors });
     }
     if (try ops.nativeStr(vm, x)) |r| return nat_num.boxAs(vm, cls.asRef(), r);
+    // A subclass of str converts through its own `__str__`, which may override str's.
     if (text.isStr(vm, x) and try strOwnStr(vm, x)) {
         return nat_num.boxAs(vm, cls.asRef(), try text.newStr(vm, text.slice(vm, x)));
     }
@@ -259,7 +260,7 @@ fn strJoin(vm: *Vm, a: Args) Err!Value {
     const sep = try self(vm, a, "join");
     try natives.methodArity(vm, a, "join", 1, 1);
     const it = a.at(1);
-    const items = try coll.fastItems(vm, it) orelse return vm.preludeTail("_str_join", &.{ sep, it });
+    const items = try coll.iterItems(vm, it) orelse return vm.preludeTail("_str_join", &.{ sep, it });
     for (items, 0..) |item, i| {
         if (!text.isStr(vm, item)) return vm.typeError("sequence item {d}: expected str instance, {s} found", .{ i, object.typeName(vm, item) });
     }
@@ -1271,7 +1272,7 @@ fn bytesNew(vm: *Vm, a: Args) Err!Value {
     if (x.isRef() and (vm.heap.kind(x.asRef()) == .bytes or vm.heap.kind(x.asRef()) == .bytearray)) {
         return nat_num.boxAs(vm, cls.asRef(), try seq.newBytes(vm, seq.bytesOf(vm, x)));
     }
-    if (try coll.fastItems(vm, x)) |items| if (allInts(vm, items)) {
+    if (try coll.iterItems(vm, x)) |items| if (allInts(vm, items)) {
         var b = text.Buf.init(vm);
         defer b.deinit();
         for (items) |item| try b.byte(try seq.byteValue(vm, item));

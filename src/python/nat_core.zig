@@ -14,6 +14,7 @@ const num = @import("num.zig");
 const ops = @import("ops.zig");
 const seq = @import("seq.zig");
 const imports = @import("imports.zig");
+const compiler = @import("compiler.zig");
 
 const Vm = vm_mod.Vm;
 const Value = heap_mod.Value;
@@ -155,9 +156,25 @@ fn objectNew(vm: *Vm, a: Args) Err!Value {
     if (a.count() == 0) return vm.typeError("object.__new__(): not enough arguments", .{});
     const cls = a.at(0);
     if (!object.isClass(vm, cls)) return vm.typeError("object.__new__(X): X is not a type object ({s})", .{object.typeName(vm, cls)});
-    if (vm.strict_new and (a.count() > 1 or a.names.len > 0)) {
-        return vm.typeError("{s}() takes no arguments", .{object.className(vm, cls.asRef())});
-    }
+    const mode = vm.new_mode;
+    vm.new_mode = .direct;
+    if (a.count() > 1 or a.names.len > 0) switch (mode) {
+        .strict => return vm.typeError("{s}() takes no arguments", .{object.className(vm, cls.asRef())}),
+        .lenient => {},
+        // A direct call refuses arguments when the class overrides `__new__` or keeps
+        // `object.__init__`, as CPython's `object_new`.
+        .direct => {
+            const base = vm.heap.field(vm.class(.object), K.dict).asRef();
+            const new = try object.lookupClass(vm, cls.asRef(), vm.name(.__new__));
+            if (new != try coll.dictGet(vm, base, vm.name(.__new__))) {
+                return vm.typeError("object.__new__() takes exactly one argument (the type to instantiate)", .{});
+            }
+            const init = try object.lookupClass(vm, cls.asRef(), vm.name(.__init__));
+            if (init == try coll.dictGet(vm, base, vm.name(.__init__))) {
+                return vm.typeError("{s}() takes no arguments", .{object.className(vm, cls.asRef())});
+            }
+        },
+    };
     if (object.layout(vm, cls.asRef()) & vm_mod.abstract_class != 0) {
         return vm.preludeTail("_abstract_error", &.{cls});
     }
@@ -474,7 +491,21 @@ fn typeModule(vm: *Vm, a: Args) Err!Value {
 
 fn typeInstancecheck(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "__instancecheck__", 2, 2);
-    return .boolean(object.isInstance(vm, a.at(1), a.at(0).asRef()));
+    if (object.isInstance(vm, a.at(1), a.at(0).asRef())) return .true;
+    if (try classOverridden(vm, a.at(1))) return vm.preludeTail("_isinstance_class", &.{ a.at(1), a.at(0) });
+    return .false;
+}
+
+/// Whether `obj`'s class defines its own `__class__`, which `isinstance` then consults, as
+/// CPython's `object_isinstance` reads the attribute when the type check fails.
+fn classOverridden(vm: *Vm, obj: Value) Err!bool {
+    const cls = object.classOf(vm, obj);
+    if (object.isBuiltinClass(vm, cls)) return false;
+    const key = try text.intern(vm, "__class__");
+    const own = try object.lookupClass(vm, cls, key) orelse return false;
+    const base = try object.lookupClass(vm, vm.class(.object), key);
+    assert(!object.isBuiltinClass(vm, cls));
+    return base == null or own != base.?;
 }
 
 fn typeSubclasscheck(vm: *Vm, a: Args) Err!Value {
@@ -662,7 +693,11 @@ fn isinstance(vm: *Vm, a: Args) Err!Value {
     const spec = a.at(1);
     if (object.isClass(vm, spec)) {
         const meta = object.classOf(vm, spec);
-        if (meta == vm.class(.type)) return .boolean(object.isInstance(vm, obj, spec.asRef()));
+        if (meta == vm.class(.type)) {
+            if (object.isInstance(vm, obj, spec.asRef())) return .true;
+            if (try classOverridden(vm, obj)) return vm.preludeTail("_isinstance_class", &.{ obj, spec });
+            return .false;
+        }
     } else if (spec.isRef() and vm.heap.kind(spec.asRef()) == .tuple) {
         var simple = true;
         for (object.tupleItems(vm, spec.asRef())) |c| {
@@ -670,6 +705,7 @@ fn isinstance(vm: *Vm, a: Args) Err!Value {
         }
         if (simple) {
             for (object.tupleItems(vm, spec.asRef())) |c| if (object.isInstance(vm, obj, c.asRef())) return .true;
+            if (try classOverridden(vm, obj)) return vm.preludeTail("_isinstance", &.{ obj, spec });
             return .false;
         }
     }
@@ -930,6 +966,12 @@ fn compile(vm: *Vm, a: Args) Err!Value {
     const source: []const u8 = if (text.isStr(vm, src)) text.slice(vm, src) else if (src.isRef() and (vm.heap.kind(src.asRef()) == .bytes or vm.heap.kind(src.asRef()) == .bytearray)) seq.bytesOf(vm, src) else {
         return vm.typeError("compile() arg 1 must be a string, bytes or AST object", .{});
     };
+    // Bytes that declare an encoding decode in the prelude, which compiles the text.
+    if (!text.isStr(vm, src) and compiler.declaresEncoding(source)) {
+        const dont_inherit = natives.opt(vm, a, 4, "dont_inherit", .false);
+        const optimize = natives.opt(vm, a, 5, "optimize", Value.small(-1).?);
+        return vm.preludeTail("_compile_bytes", &.{ src, filename, mode, flags_v, dont_inherit, optimize });
+    }
     if (std.mem.indexOfScalar(u8, source, 0) != null) return vm.raiseMsg(.SyntaxError, "source code string cannot contain null bytes");
     const trimmed = if (m == .eval) std.mem.trimStart(u8, source, " \t") else source;
     return .ref(try imports.compileMode(vm, trimmed, fname, m, flags & top_level_await != 0));
@@ -975,6 +1017,12 @@ fn execOrEval(vm: *Vm, a: Args, is_eval: bool) Err!Value {
             // any other source.
             return vm.preludeTail("_exec_buffer", &.{ src, g, l, .boolean(is_eval) });
         };
+        if (!text.isStr(vm, src) and compiler.declaresEncoding(source)) {
+            return vm.preludeTail("_exec_buffer", &.{ src, g, l, .boolean(is_eval) });
+        }
+        if (std.mem.indexOfScalar(u8, source, 0) != null) {
+            return vm.raiseMsg(.SyntaxError, "source code string cannot contain null bytes");
+        }
         const trimmed = if (is_eval) std.mem.trimStart(u8, source, " \t") else source;
         code_obj = try imports.compileSource(vm, trimmed, if (is_eval) "<string>" else "<string>", is_eval);
     }
@@ -1169,6 +1217,7 @@ fn classDictSet(vm: *Vm, a: Args) Err!Value {
         }
     }
     try coll.dictSet(vm, vm.heap.field(cls, K.dict).asRef(), a.at(1), a.at(2));
-    object.noteSpecialPublic(vm, cls, a.at(1));
+    // A builtin class that refuses hashing keeps its native equality, and so do its subclasses.
+    if (a.at(2) != .none or !object.isBuiltinClass(vm, cls)) object.noteSpecialPublic(vm, cls, a.at(1));
     return .none;
 }

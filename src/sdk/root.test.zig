@@ -6034,6 +6034,443 @@ test "py: unicodedata, fsum and bisect take their native paths with CPython's re
         \\r = u.normalize('NFC', S('abc'))
         \\print(type(r).__name__, u.is_normalized('NFD', '\u00e9'), u.ucd_3_2_0.category('\u0221'))
         \\for call in (lambda: u.category(), lambda: u.digit('x', 1, 2), lambda: u.normalize('NFC', 5)):
+
+// Lane C: the runtime, introspection and tools.
+
+test "py: unpacking, list and join of a tuple subclass follow its __iter__" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    try expectPython(box.py,
+        \\class Pair(tuple):
+        \\    def __iter__(self):
+        \\        yield from super().__iter__()
+        \\        yield 'extra'
+        \\p = Pair(('a', 'b'))
+        \\x, y, z = p
+        \\print(x, y, z, list(p), [*p], '-'.join(p), len(p))
+    , 0, "a b extra ['a', 'b', 'extra'] ['a', 'b', 'extra'] a-b-extra 2\n", "");
+}
+
+test "py: class and mapping patterns bind their sub-patterns and the rest" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    try expectPython(box.py,
+        \\class Point:
+        \\    __match_args__ = ('x', 'y')
+        \\    def __init__(self, x, y):
+        \\        self.x, self.y = x, y
+        \\for subject in (Point(0, 3), Point(1, 2), {'kind': 'move', 'dx': 4, 'dy': 5}, 7):
+        \\    match subject:
+        \\        case Point(0, y):
+        \\            print('on the y axis at', y)
+        \\        case Point(x=x, y=y):
+        \\            print('point', x, y)
+        \\        case {'kind': 'move', **rest}:
+        \\            print('move', sorted(rest.items()))
+        \\        case int():
+        \\            print('int', subject)
+    , 0, "on the y axis at 3\npoint 1 2\nmove [('dx', 4), ('dy', 5)]\nint 7\n", "");
+}
+
+test "py: compile and exec decode bytes by their PEP 263 declaration" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    try expectPython(box.py,
+        \\exec(b'# -*- coding: latin-1 -*-\nprint(ascii("\xe9t\xe9"))\n')
+        \\print(ascii(eval(compile(b'\xef\xbb\xbf"\xc3\xa9"', 'bom', 'eval'))))
+        \\for src in (b'#coding:ascii\n"\xc3\xa9"\n', b'\xef\xbb\xbf# coding: latin-1\n', b'#\n#\xff\n'):
+        \\    try:
+        \\        compile(src, 'cookie', 'exec')
+        \\    except SyntaxError as e:
+        \\        print(e.msg.split(';')[0], e.lineno)
+    , 0,
+        \\'\xe9t\xe9'
+        \\'\xe9'
+        \\'ascii' codec can't decode byte 0xc3 in position 15: ordinal not in range(128) 0
+        \\encoding problem: iso-8859-1 with BOM 1
+        \\Non-UTF-8 code starting with '\xff' on line 2, but no encoding declared 2
+        \\
+    , "");
+}
+
+test "py: a socket's descriptor answers posix.get_inheritable and posix.get_blocking" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    try expectPython(box.py,
+        \\import _socket, posix
+        \\a, b = _socket.socketpair()
+        \\s = _socket.socket()
+        \\d = _socket.dup(s.fileno())
+        \\print(posix.get_inheritable(a.fileno()), posix.get_inheritable(d), posix.get_blocking(d))
+        \\posix.set_inheritable(s.fileno(), True)
+        \\print(posix.get_inheritable(s.fileno()))
+    , 0, "False False True\nTrue\n", "");
+}
+
+test "py: a class's dict holds the shared __dict__ and __weakref__ descriptors" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The methods' stores through `self` become `__static_attributes__`, sorted.
+    try expectPython(box.py,
+        \\class Base:
+        \\    def __init__(self):
+        \\        self.y: int = 2
+        \\        self.x = 1
+        \\class Sub(Base): pass
+        \\class Slots:
+        \\    __slots__ = ('a',)
+        \\print(list(Base.__dict__))
+        \\print(Base.__static_attributes__, '__dict__' in Sub.__dict__, list(Slots.__dict__))
+        \\d = Base.__dict__['__dict__']
+        \\b = Base()
+        \\print(d.__objclass__ is object, d.__get__(b, Base), isinstance(d, property))
+        \\b.__dict__ = {'z': 3}
+        \\print(b.z, Base.__dict__['__weakref__'].__get__(b, Base))
+    , 0,
+        \\['__module__', '__firstlineno__', '__init__', '__static_attributes__', '__dict__', '__weakref__', '__doc__']
+        \\('x', 'y') False ['__module__', '__firstlineno__', '__slots__', '__static_attributes__', 'a', '__doc__']
+        \\True {'y': 2, 'x': 1} False
+        \\3 None
+        \\
+    , "");
+}
+
+test "py: a metaclass's data descriptors take a class's stores" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // `type.__annotate__` and `type.__text_signature__` are data descriptors too.
+    try expectPython(box.py,
+        \\def outer(x):
+        \\    return lambda: x
+        \\CellType = type(outer(0).__closure__[0])
+        \\try:
+        \\    CellType().cell_contents
+        \\except ValueError as e:
+        \\    print(CellType(5).cell_contents, e)
+        \\class Meta(type):
+        \\    @property
+        \\    def label(cls):
+        \\        return cls.__dict__.get('_label', '?')
+        \\    @label.setter
+        \\    def label(cls, v):
+        \\        cls._label = v.upper()
+        \\class A(metaclass=Meta):
+        \\    __text_signature__ = '(x)'
+        \\A.label = 'ok'
+        \\print(A.label, A.__text_signature__)
+        \\def ann(format):
+        \\    return {'a': int}
+        \\A.__annotate__ = ann
+        \\print(A.__annotations__, '__annotate__' in A.__dict__)
+    , 0, "5 Cell is empty\nOK None\n{'a': <class 'int'>} False\n", "");
+}
+
+test "py: the real interval timer interrupts a blocking recv, send and sleep" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A full stream blocks the send, and a handler that returns lets the sleep go on.
+    try expectPython(box.py,
+        \\import _socket, _signal, time
+        \\class Alarm(Exception):
+        \\    pass
+        \\def handler(signum, frame):
+        \\    raise Alarm(signum == _signal.SIGALRM)
+        \\_signal.signal(_signal.SIGALRM, handler)
+        \\a, b = _socket.socketpair()
+        \\_signal.setitimer(_signal.ITIMER_REAL, 0.05)
+        \\try:
+        \\    a.recv(10)
+        \\except Alarm as e:
+        \\    print('recv', e.args, _signal.getitimer(_signal.ITIMER_REAL))
+        \\a.settimeout(5)
+        \\_signal.setitimer(_signal.ITIMER_REAL, 0.05)
+        \\try:
+        \\    while True:
+        \\        a.send(b'x' * 65536)
+        \\except Alarm as e:
+        \\    print('send', e.args)
+        \\ticks = []
+        \\_signal.signal(_signal.SIGALRM, lambda signum, frame: ticks.append(signum))
+        \\_signal.setitimer(_signal.ITIMER_REAL, 0.01, 0.01)
+        \\time.sleep(0.055)
+        \\print(_signal.setitimer(_signal.ITIMER_REAL, 0)[1], len(ticks) >= 3, _signal.alarm(0))
+    , 0, "recv (True,) (0.0, 0.0)\nsend (True,)\n0.01 True 0\n", "");
+}
+
+test "py: sendmsg passes descriptors and IPv6 hop limits, and recvmsg truncates them" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A buffer of CMSG_LEN(4) holds one of two passed descriptors and sets MSG_CTRUNC.
+    try expectPython(box.py,
+        \\import _socket, array, posix
+        \\a, b = _socket.socketpair()
+        \\r, w = posix.pipe()
+        \\a.sendmsg([b'fd'], [(_socket.SOL_SOCKET, _socket.SCM_RIGHTS, array.array('i', [w]))])
+        \\msg, anc, flags, addr = b.recvmsg(10, _socket.CMSG_SPACE(4))
+        \\fd = array.array('i', anc[0][2])[0]
+        \\posix.write(fd, b'through the passed descriptor')
+        \\print(msg, flags, fd != w, posix.read(r, 100))
+        \\a.sendmsg([b'two'], [(_socket.SOL_SOCKET, _socket.SCM_RIGHTS, array.array('i', [r, w]))])
+        \\msg, anc, flags, addr = b.recvmsg(10, _socket.CMSG_LEN(4))
+        \\print(msg, len(anc), len(anc[0][2]), flags == _socket.MSG_CTRUNC)
+        \\s = _socket.socket(_socket.AF_INET6, _socket.SOCK_DGRAM)
+        \\s.bind(('::1', 0))
+        \\s.setsockopt(_socket.IPPROTO_IPV6, _socket.IPV6_RECVHOPLIMIT, 1)
+        \\c = _socket.socket(_socket.AF_INET6, _socket.SOCK_DGRAM)
+        \\hops = [(_socket.IPPROTO_IPV6, _socket.IPV6_HOPLIMIT, array.array('i', [2]))]
+        \\c.sendmsg([b'hop'], hops, 0, s.getsockname())
+        \\c.sendto(b'cut', s.getsockname())
+        \\print(s.recvmsg(10, 1024)[:3], s.recvmsg(10)[1:3])
+        \\try:
+        \\    a.sendmsg([b'x'], [(object(), 1, b'')])
+        \\except TypeError as e:
+        \\    print(e)
+    , 0,
+        \\b'fd' 0 True b'through the passed descriptor'
+        \\b'two' 1 4 True
+        \\(b'hop', [(41, 52, b'\x02\x00\x00\x00')], 0) ([], 8)
+        \\'object' object cannot be interpreted as an integer
+        \\
+    , "");
+}
+
+test "py: _socket checks its arguments and descriptors, and answers IPv4 on an IPv6 listener" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A TCP send after the peer closed succeeds once, and the next raises EPIPE.
+    try expectPython(box.py,
+        \\import _socket, posix
+        \\def t(f, *a):
+        \\    try:
+        \\        print(repr(f(*a)))
+        \\    except Exception as e:
+        \\        print(type(e).__name__, e)
+        \\t(_socket.htons, -1); t(_socket.htonl, 1 << 32); t(_socket.CMSG_LEN, -1)
+        \\t(_socket.getnameinfo, ('::1', 0, 0xffffffff), 0)
+        \\t(_socket.getnameinfo, ('ff02::1de:c0:face:8D', 1234, 0, 1), 3)
+        \\t(_socket.getaddrinfo, 'FF02::1DE:C0:FACE:8D%lo', 1234, _socket.AF_INET6, _socket.SOCK_DGRAM)
+        \\t(_socket.inet_ntop, _socket.AF_INET6, _socket.inet_pton(_socket.AF_INET6, '2001:DB8:0:0:1:0:0:1'))
+        \\t(_socket.gethostbyaddr, '::1::2'); t(_socket.if_indextoname, 2 ** 40); t(_socket.if_nametoindex, 'eth9')
+        \\s = _socket.socket()
+        \\t(s.setsockopt, 1, 2, 2 ** 100); t(s.setsockopt, 1, 2, {}); t(s.settimeout, 'spam')
+        \\t(_socket.socket, -1, -1, -1, 4.5); t(_socket.socket, -1, -1, -1, -3); t(_socket.socket, -1, -1, -1, 999)
+        \\r, w = posix.pipe()
+        \\t(_socket.socket, -1, -1, -1, r)
+        \\_socket.close(s.fileno())
+        \\t(s.setblocking, False); t(s.close); t(_socket.close, -1)
+        \\d = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+        \\t(d.sendto, '\u2620', ('127.0.0.1', 9)); t(d.sendto, b'x', 0, None)
+        \\u = _socket.socket(_socket.AF_UNIX)
+        \\u.bind('')
+        \\print(type(u.getsockname()).__name__, len(u.getsockname()), u.getsockname()[:1])
+        \\listener = _socket.socket(_socket.AF_INET6)
+        \\listener.bind(('::', 0))
+        \\listener.listen()
+        \\client = _socket.socket()
+        \\client.connect(('127.0.0.1', listener.getsockname()[1]))
+        \\fd, addr = listener._accept()
+        \\server = _socket.socket(_socket.AF_INET6, _socket.SOCK_STREAM, 0, fd)
+        \\print(addr[0], server.getsockname()[0])
+        \\client.close()
+        \\print(server.send(b'first'))
+        \\t(server.send, b'second')
+    , 0,
+        \\ValueError Cannot convert negative int
+        \\OverflowError Python int too large for C uint32_t
+        \\OverflowError CMSG_LEN() argument out of range
+        \\OverflowError getnameinfo(): flowinfo must be 0-1048575.
+        \\('ff02::1de:c0:face:8d%lo', '1234')
+        \\[(10, 2, 17, '', ('ff02::1de:c0:face:8d', 1234, 0, 1))]
+        \\'2001:db8::1:0:0:1'
+        \\gaierror [Errno -2] Name or service not known
+        \\OverflowError Python int too large for C unsigned int
+        \\OSError [Errno 19] No such device
+        \\OverflowError Python int too large to convert to C long
+        \\TypeError socket option should be int, bytes-like object or None (got dict)
+        \\TypeError must be real number, not str
+        \\TypeError 'float' object cannot be interpreted as an integer
+        \\ValueError negative file descriptor
+        \\OSError [Errno 9] Bad file descriptor
+        \\OSError [Errno 88] Socket operation on non-socket
+        \\OSError [Errno 9] Bad file descriptor
+        \\OSError [Errno 9] Bad file descriptor
+        \\OSError [Errno 9] Bad file descriptor
+        \\TypeError a bytes-like object is required, not 'str'
+        \\TypeError sendto(): AF_INET address must be tuple, not NoneType
+        \\bytes 6 b'\x00'
+        \\::ffff:127.0.0.1 ::ffff:127.0.0.1
+        \\5
+        \\BrokenPipeError [Errno 32] Broken pipe
+        \\
+    , "");
+}
+
+test "py: a failed lookup names its attribute and object, and identifiers normalize to NFKC" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The prelude's call of `__getattr__` leaves no traceback entry, as C code leaves none.
+    try expectPython(box.py,
+        \\import sys, _suggestions
+        \\class A:
+        \\    blech = None
+        \\    def __getattr__(self, attr):
+        \\        raise AttributeError()
+        \\try:
+        \\    A().bluch
+        \\except AttributeError as e:
+        \\    tb, depth = e.__traceback__, 0
+        \\    while tb:
+        \\        tb, depth = tb.tb_next, depth + 1
+        \\    print(e.name, type(e.obj).__name__, depth)
+        \\class B:
+        \\    pass
+        \\try:
+        \\    B.missing
+        \\except AttributeError as e:
+        \\    print(e.name, e.obj is B)
+        \\ﬁⁿₐˡᵢᶻₐᵗᵢᵒₙ = 3
+        \\print(finalization, 'path' in sys.__dir__(), 'io' in sys.stdlib_module_names)
+        \\print(_suggestions._generate_suggestions(dir(''), 'trim'))
+    , 0, "bluch A 2\nmissing True\n3 True True\nstrip\n", "");
+}
+
+test "py: isinstance reads a proxy's __class__, and special methods bind through __get__" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A signal the run sends itself runs its handler, and keyword names normalize to NFKC.
+    try expectPython(box.py,
+        \\import _signal, posix
+        \\class Proxy:
+        \\    def __init__(self, target):
+        \\        self._target = target
+        \\    @property
+        \\    def __class__(self):
+        \\        return type(self._target)
+        \\print(isinstance(Proxy(3), int), isinstance(Proxy(3), (str, int)), isinstance(Proxy(3), str))
+        \\class Handler:
+        \\    def __get__(self, obj, cls):
+        \\        return lambda *args: print('exit', type(obj).__name__, args[0] is None)
+        \\class Manager:
+        \\    __enter__ = lambda self: 'entered'
+        \\    __exit__ = Handler()
+        \\with Manager() as value:
+        \\    print(value)
+        \\class Callable:
+        \\    __call__ = staticmethod(lambda **kwargs: sorted(kwargs))
+        \\print(Callable()(f=1, obj=2))
+        \\_signal.signal(_signal.SIGUSR1, lambda signum, frame: print('got', signum))
+        \\posix.kill(posix.getpid(), _signal.SIGUSR1)
+        \\def ﬁⁿ(ﬁⁿ=0):
+        \\    return ﬁⁿ
+        \\print(fin(fin=4))
+    , 0,
+        \\True True False
+        \\entered
+        \\exit Manager True
+        \\['f', 'obj']
+        \\got 10
+        \\4
+        \\
+    , "");
+}
+
+test "py: a failed module lookup or from import names its likely cause" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A spec still initializing marks a circular import, and a missing `__import__` refuses.
+    try expectPython(box.py,
+        \\import sys
+        \\class Spec:
+        \\    has_location = True
+        \\    origin = '/srv/cycle.py'
+        \\    _initializing = True
+        \\    _uninitialized_submodules = ['child']
+        \\m = type(sys)('cycle')
+        \\m.__spec__ = Spec()
+        \\sys.modules['cycle'] = m
+        \\for name in ('missing', 'child'):
+        \\    try:
+        \\        getattr(m, name)
+        \\    except AttributeError as e:
+        \\        print(e, e.name, e.obj is m)
+        \\try:
+        \\    from cycle import b
+        \\except ImportError as e:
+        \\    print(e, e.name, e.path, e.name_from)
+        \\Spec._initializing = False
+        \\try:
+        \\    m.child
+        \\except AttributeError as e:
+        \\    print(e)
+        \\class NotAModule:
+        \\    pass
+        \\sys.modules['plain'] = NotAModule()
+        \\try:
+        \\    from plain import missing_symbol
+        \\except ImportError as e:
+        \\    print(e)
+        \\m.__dict__[b'key'] = 1
+        \\try:
+        \\    exec('from cycle import *', {})
+        \\except TypeError as e:
+        \\    print(e)
+        \\import builtins
+        \\saved = builtins.__import__
+        \\del builtins.__import__
+        \\try:
+        \\    import os
+        \\except ImportError as e:
+        \\    print(e)
+        \\builtins.__import__ = saved
+    , 0,
+        \\partially initialized module 'cycle' from '/srv/cycle.py' has no attribute 'missing' (most likely due to a circular import) missing True
+        \\partially initialized module 'cycle' from '/srv/cycle.py' has no attribute 'child' (most likely due to a circular import) child True
+        \\cannot import name 'b' from partially initialized module 'cycle' (most likely due to a circular import) (/srv/cycle.py) cycle /srv/cycle.py b
+        \\cannot access submodule 'child' of module 'cycle' (most likely due to a circular import)
+        \\cannot import name 'missing_symbol' from '<unknown module name>' (unknown location)
+        \\Key in cycle.__dict__ must be str, not bytes
+        \\__import__ not found
+        \\
+    , "");
+}
+
+test "py: object.__new__, slots and three-argument pow check their types as CPython does" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Duplicate bases and extra arguments refuse, and a subclass's own methods take over.
+    try expectPython(box.py,
+        \\class Base:
+        \\    pass
+        \\try:
+        \\    type('Twice', (Base, Base), {})
+        \\except TypeError as e:
+        \\    print(e)
+        \\class Plain:
+        \\    pass
+        \\class WithNew:
+        \\    def __new__(cls, size):
+        \\        return object.__new__(cls)
+        \\for cls in (Plain, WithNew):
+        \\    try:
+        \\        object.__new__(cls, 5)
+        \\    except TypeError as e:
+        \\        print(e)
+        \\class Point:
+        \\    __module__ = 'shapes'
+        \\    __slots__ = ('x',)
+        \\try:
+        \\    Point().x
+        \\except AttributeError as e:
+        \\    print(e)
+        \\class Octets(str):
+        \\    def __str__(self):
+        \\        return 'hex:' + self.encode('ascii').hex()
+        \\print(str(Octets('A')))
+        \\class Mod(int):
+        \\    def __rpow__(self, other, mod=None):
+        \\        return ('rpow', other, int(self), mod)
+        \\print(pow(2, Mod(3), 5))
+        \\for call in (lambda: int(x=1), lambda: (7).__pow__()):
         \\    try:
         \\        call()
         \\    except TypeError as e:
@@ -6079,4 +6516,117 @@ test "py: _queue offers a SimpleQueue and _uuid reports no system generator" {
     , 0, "2 False 1 2 True\nEmpty \nEmpty \n" ++
         "ValueError 'timeout' must be a non-negative number\n" ++
         "_queue _queue.SimpleQueue[int] 0\n", "");
+
+    , 0,
+        \\duplicate base class Base
+        \\Plain() takes no arguments
+        \\object.__new__() takes exactly one argument (the type to instantiate)
+        \\'shapes.Point' object has no attribute 'x'
+        \\hex:41
+        \\('rpow', 2, 3, 5)
+        \\int() got an unexpected keyword argument 'x'
+        \\expected 1 or 2 arguments, got 0
+        \\
+    , "");
+}
+
+test "py: containers refuse hashing, empty tuples are shared and set subclasses compare" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // `Hashable` reads `list.__hash__`, and a set subclass compares by its keys.
+    try expectPython(box.py,
+        \\import _typing
+        \\print(list.__dict__['__hash__'], dict.__dict__['__hash__'])
+        \\class UserId:
+        \\    __call__ = _typing._idfunc
+        \\print(UserId()(5))
+        \\def fallback(value=()):
+        \\    return value
+        \\empty = ()
+        \\print(fallback() is empty, tuple() is empty)
+        \\try:
+        \\    iter(int | str)
+        \\except TypeError:
+        \\    print('union is not iterable')
+        \\class Tags(set):
+        \\    pass
+        \\print({'a', 'b'} >= Tags({'a'}), Tags({'a'}) < frozenset('ab'))
+    , 0,
+        \\None None
+        \\5
+        \\True True
+        \\union is not iterable
+        \\True True
+        \\
+    , "");
+}
+
+test "py: a call reports keyword errors before extra positional arguments" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The count of extra positional arguments names the keyword-only arguments passed too.
+    try expectPython(box.py,
+        \\def area(width, height=1, *, unit='m'):
+        \\    return width * height
+        \\def scale(factor):
+        \\    return factor
+        \\calls = (lambda: area(1, 2, 3), lambda: area(1, 2, 3, unit='cm'), lambda: scale(1, 2),
+        \\         lambda: scale(1, 2, factor=3), lambda: scale(1, bogus=2), lambda: (lambda: 0)(1, x=1),
+        \\         lambda: area(1, 2, 3, 4, unit='cm'))
+        \\for call in calls:
+        \\    try:
+        \\        call()
+        \\    except TypeError as e:
+        \\        print(e)
+    , 0,
+        \\area() takes from 1 to 2 positional arguments but 3 were given
+        \\area() takes from 1 to 2 positional arguments but 3 positional arguments (and 1 keyword-only argument) were given
+        \\scale() takes 1 positional argument but 2 were given
+        \\scale() got multiple values for argument 'factor'
+        \\scale() got an unexpected keyword argument 'bogus'
+        \\<lambda>.<locals>.<lambda>() got an unexpected keyword argument 'x'
+        \\area() takes from 1 to 2 positional arguments but 4 positional arguments (and 1 keyword-only argument) were given
+        \\
+    , "");
+}
+
+test "py: a method descriptor binds through __get__ and names a wrong receiver" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A slot wrapper and a method word a wrong receiver differently, as in CPython.
+    try expectPython(box.py,
+        \\bound = str.lower.__get__('ABC')
+        \\print(bound(), type(bound).__name__, bound.__self__)
+        \\print(str.lower.__get__(None, str) is str.lower)
+        \\calls = (lambda: set.add(0, 1), lambda: set.add.__get__(0), lambda: int.__repr__('x'),
+        \\         lambda: str.lower.__get__(None, None))
+        \\for call in calls:
+        \\    try:
+        \\        call()
+        \\    except TypeError as e:
+        \\        print(e)
+    , 0,
+        \\abc builtin_function_or_method ABC
+        \\True
+        \\descriptor 'add' for 'set' objects doesn't apply to a 'int' object
+        \\descriptor 'add' for 'set' objects doesn't apply to a 'int' object
+        \\descriptor '__repr__' requires a 'int' object but received a 'str'
+        \\__get__(None, None) is invalid
+        \\
+    , "");
+}
+
+test "py: deleting a function's defaults leaves None" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A delete stores None, as CPython's `func_set_defaults` does.
+    try expectPython(box.py,
+        \\def area(width=1, *, unit='m'):
+        \\    return width
+        \\del area.__defaults__, area.__kwdefaults__
+        \\print(area.__defaults__, area.__kwdefaults__)
+    , 0,
+        \\None None
+        \\
+    , "");
 }

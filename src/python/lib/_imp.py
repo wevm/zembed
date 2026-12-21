@@ -39,13 +39,17 @@ def is_builtin(name):
 
 def create_builtin(spec):
     name = spec.name
+    if not isinstance(name, str):
+        raise TypeError("name must be string, not %s" % type(name).__name__)
+    if not name:
+        raise ValueError("name must not be empty")
     if name in sys.modules:
         return sys.modules[name]
     if name == "_imp":
         return sys.modules[__name__]
     code = _native.library_code(name)
     if code is None:
-        raise ImportError("no built-in module named " + name, name=name)
+        raise ModuleNotFoundError("%s module not found" % name, name=name)
     module = type(sys)(name)
     module.__spec__ = spec
     sys.modules[name] = module
@@ -74,7 +78,14 @@ def find_frozen(name, *, withdata=False):
 
 
 def get_frozen_object(name, data=None):
-    raise ImportError("No such frozen object named %r" % (name,), name=name)
+    # Data that a caller supplies stands for the frozen module's marshalled code.
+    if data is None:
+        raise ImportError("No such frozen object named %r" % (name,), name=name)
+    import marshal
+    try:
+        return marshal.loads(data)
+    except (EOFError, ValueError, TypeError):
+        raise ImportError("Frozen object named %r is invalid" % (name,), name=name) from None
 
 
 def init_frozen(name):

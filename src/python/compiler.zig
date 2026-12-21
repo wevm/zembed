@@ -27,6 +27,9 @@ pub const Const = union(enum) {
     float: f64,
     imag: f64,
     str: []const u8,
+    /// An identifier as a string, such as a keyword argument's name, which the machine
+    /// normalizes to NFKC as it does names (PEP 3131).
+    name: []const u8,
     bytes: []const u8,
     code: *Unit,
     tuple: []Const,
@@ -272,6 +275,27 @@ pub fn compileEval(gpa: Allocator, source: []const u8, failure: *Failure) Error!
     return compileTreeAs(gpa, tree, failure, e);
 }
 
+/// Whether a source may declare its encoding: it starts with a UTF-8 BOM, or `coding:` or
+/// `coding=` occurs in its first two lines. `compile` and `exec` decode such bytes in the
+/// prelude, which applies PEP 263's rules, and compile the text.
+pub fn declaresEncoding(source: []const u8) bool {
+    if (std.mem.startsWith(u8, source, "\xef\xbb\xbf")) return true;
+    var start: usize = 0;
+    var line: u32 = 0;
+    while (line < 2 and start < source.len) : (line += 1) {
+        const end = std.mem.indexOfScalarPos(u8, source, start, '\n') orelse source.len;
+        var at = start;
+        while (std.mem.indexOfPos(u8, source[0..end], at, "coding")) |found| {
+            const next = found + "coding".len;
+            if (next < end and (source[next] == ':' or source[next] == '=')) return true;
+            at = found + 1;
+        }
+        start = end + 1;
+    }
+    assert(line <= 2);
+    return false;
+}
+
 /// Refuses a source that is not UTF-8, as CPython does without an encoding declaration, so
 /// no string the source holds can end inside a code point. Lines end at LF, CRLF or a lone CR.
 fn checkEncoding(gpa: Allocator, source: []const u8, failure: *Failure) Error!void {
@@ -383,6 +407,11 @@ const Compiler = struct {
     inlined: ?*Scope = null,
     /// The position of a `pass` statement's `nop` that the next instruction may replace.
     pass_nop: ?u32 = null,
+    /// The attribute names of the nearest enclosing class body, outside this scope, to which
+    /// a store to `self.name` here adds `name`, as CPython collects `__static_attributes__`.
+    static_attrs: ?*std.ArrayList([]const u8) = null,
+    /// A class body's own `__static_attributes__`, which the scopes inside it fill.
+    class_attrs: ?*std.ArrayList([]const u8) = null,
 
     /// Whether `await`, `async for` and `async with` may appear here: in an async function, or
     /// at the top level of a module compiled with `PyCF_ALLOW_TOP_LEVEL_AWAIT`.
@@ -622,6 +651,7 @@ const Compiler = struct {
             .float => |x| @as(u64, @bitCast(x)) == @as(u64, @bitCast(b.float)),
             .imag => |x| @as(u64, @bitCast(x)) == @as(u64, @bitCast(b.imag)),
             .str => |x| std.mem.eql(u8, x, b.str),
+            .name => |x| std.mem.eql(u8, x, b.name),
             .bytes => |x| std.mem.eql(u8, x, b.bytes),
             .code => |x| x == b.code,
             .tuple => false,
@@ -869,6 +899,7 @@ const Compiler = struct {
             .failure = c.failure,
             .qualname = qualname,
             .in_class_name = c.in_class_name,
+            .static_attrs = c.class_attrs orelse c.static_attrs,
             .line = line,
         };
         try sub.prologue();
@@ -1131,10 +1162,34 @@ const Compiler = struct {
         };
     }
 
+    /// Stores the sorted names that methods assign through `self` as `__static_attributes__`.
+    fn staticAttributes(c: *Compiler, names: [][]const u8) Error!void {
+        std.mem.sort([]const u8, names, {}, struct {
+            fn less(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.order(u8, a, b) == .lt;
+            }
+        }.less);
+        const items = try c.gpa.alloc(Const, names.len);
+        for (names, items) |n, *dest| dest.* = .{ .str = n };
+        try c.loadConst(.{ .tuple = items });
+        try c.nameOp("__static_attributes__", .store);
+        assert(items.len == names.len);
+    }
+
+    /// Records `self.name = ...` in the enclosing class's `__static_attributes__`.
+    fn noteStaticAttribute(c: *Compiler, value: *Expr, name: []const u8) Error!void {
+        const list = c.static_attrs orelse return;
+        if (value.kind != .name or !std.mem.eql(u8, value.kind.name, "self")) return;
+        for (list.items) |seen| if (std.mem.eql(u8, seen, name)) return;
+        try list.append(c.gpa, name);
+        assert(list.items.len > 0);
+    }
+
     fn store(c: *Compiler, t: *Expr) Error!void {
         switch (t.kind) {
             .name => |n| try c.nameOp(n, .store),
             .attribute => |a| {
+                try c.noteStaticAttribute(a.value, a.name);
                 try c.expr(a.value);
                 try c.emit(.store_attr, try c.nameIndex(try c.mangle(a.name)));
             },
@@ -1777,6 +1832,7 @@ const Compiler = struct {
             .failure = c.failure,
             .qualname = qualname,
             .in_class_name = c.in_class_name,
+            .static_attrs = c.class_attrs orelse c.static_attrs,
             .line = line,
         };
         try sub.prologue();
@@ -1833,6 +1889,7 @@ const Compiler = struct {
             .failure = c.failure,
             .qualname = qualname,
             .in_class_name = c.in_class_name,
+            .static_attrs = c.class_attrs orelse c.static_attrs,
             .line = line,
         };
         try sub.prologue();
@@ -1875,6 +1932,8 @@ const Compiler = struct {
         const unit = try c.gpa.create(Unit);
         const qualname = try c.qualify(cl.name);
         unit.* = .{ .name = cl.name, .qualname = qualname, .first_line = s.line, .flags = code.flags.class_body };
+        const attrs = try c.gpa.create(std.ArrayList([]const u8));
+        attrs.* = .empty;
         var sub: Compiler = .{
             .gpa = c.gpa,
             .table = c.table,
@@ -1884,6 +1943,8 @@ const Compiler = struct {
             .qualname = qualname,
             .in_class_name = cl.name,
             .line = s.line,
+            .static_attrs = c.class_attrs orelse c.static_attrs,
+            .class_attrs = attrs,
         };
         try sub.prologue();
         try sub.nameOp("__name__", .load);
@@ -1895,7 +1956,9 @@ const Compiler = struct {
         if (scope.classdict_cell) try sub.emit(.store_classdict, scope.derefIndex("__classdict__").?);
         try sub.bodyAnnotate(cl.body, "__annotate_func__", s.line);
         try sub.body(cl.body, true);
+        // The epilogue follows each exit, so its return reports the line that ran last.
         const exit = sub.here();
+        try sub.staticAttributes(attrs.items);
         if (scope.class_cell) {
             try sub.emit(.load_closure, scope.derefIndex("__class__").?);
             try sub.emit(.copy, 1);
@@ -2048,8 +2111,10 @@ const Compiler = struct {
         for (m.keys) |k| try c.expr(k);
         try c.emit(.build_tuple, @intCast(m.keys.len));
         try c.op0(.match_keys);
-        // Stack: subject, keys, values or None.
+        // Stack: subject, keys, values or None. The jump pops the copy it tests.
+        try c.emit(.copy, 1);
         const ok = try c.jumpFrom(.pop_jump_if_not_none);
+        try c.op0(.pop_top);
         try c.op0(.pop_top);
         try c.op0(.pop_top);
         try fails.append(c.gpa, try c.jumpFrom(.jump));
@@ -2071,10 +2136,17 @@ const Compiler = struct {
         }
         // Stack: subject, keys.
         if (m.rest) |rest| {
-            try c.emit(.load_global, try c.nameIndex("__match_rest__"));
+            // The rest is a copy of the subject without the matched keys, as CPython builds it.
+            try c.emit(.build_map, 0);
             try c.emit(.swap, 3);
-            try c.emit(.swap, 2);
-            try c.emit(.call, 2);
+            try c.emit(.dict_update, 2);
+            var left: u32 = @intCast(m.keys.len);
+            try c.emit(.unpack_sequence, left);
+            while (left > 0) : (left -= 1) {
+                try c.emit(.copy, 1 + left);
+                try c.emit(.swap, 2);
+                try c.op0(.delete_subscr);
+            }
             try c.nameOp(rest, .store);
         } else {
             try c.op0(.pop_top);
@@ -2088,8 +2160,10 @@ const Compiler = struct {
         for (k.names, names) |n, *dest| dest.* = .{ .str = n };
         try c.loadConst(.{ .tuple = names });
         try c.emit(.match_class, @intCast(k.patterns.len));
-        // Stack: tuple of attributes or None.
+        // Stack: tuple of attributes or None. The jump pops the copy it tests.
+        try c.emit(.copy, 1);
         const ok = try c.jumpFrom(.pop_jump_if_not_none);
+        try c.op0(.pop_top);
         try fails.append(c.gpa, try c.jumpFrom(.jump));
         c.patch(ok);
         c.depth += 1;
@@ -2437,7 +2511,7 @@ const Compiler = struct {
             const names = try c.gpa.alloc(Const, kws.len);
             for (kws, names) |k, *dest| {
                 try c.expr(k.value);
-                dest.* = .{ .str = k.name.? };
+                dest.* = .{ .name = k.name.? };
             }
             try c.loadConst(.{ .tuple = names });
             return c.emit(.call_kw, n);
@@ -2458,7 +2532,7 @@ const Compiler = struct {
         try c.emit(.build_map, 0);
         for (kws) |k| {
             if (k.name) |name| {
-                try c.loadConst(.{ .str = name });
+                try c.loadConst(.{ .name = name });
                 try c.expr(k.value);
                 try c.emit(.build_map, 1);
             } else try c.expr(k.value);
@@ -2486,6 +2560,7 @@ const Compiler = struct {
             .failure = c.failure,
             .qualname = qualname,
             .in_class_name = c.in_class_name,
+            .static_attrs = c.class_attrs orelse c.static_attrs,
             .line = e.line,
         };
         try sub.prologue();

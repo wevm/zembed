@@ -3173,3 +3173,4 @@ for _kind, _cls in zip(_native.file_kinds, (TextIOWrapper, BufferedReader, Buffe
                                              BufferedRandom)):
     _cls.register(_kind)
 del _kind, _cls
+TextIOWrapper.register(_native.std_text)

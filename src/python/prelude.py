@@ -8,6 +8,13 @@ def _export(f):
     return f
 
 
+# The descriptors `type.__new__` puts in a class that adds an instance dict or weak
+# references, one of each shared by every such class, as CPython's are.
+_dict_descr = _native.getset_new("__dict__", object, _native.instance_dict,
+                                 _native.instance_dict_set, _native.instance_dict_del)
+_weakref_descr = _native.getset_new("__weakref__", object, _native.instance_weakref, None, None)
+
+
 # Classes.
 
 def _f():
@@ -275,7 +282,7 @@ _BIN = (
 )
 
 
-def _call_dunder(f, obj, *args, **kwargs):
+def _call_dunder(f, obj, /, *args, **kwargs):
     # Class attributes found by `_lookup` bind as an instance attribute would.
     t = type(f)
     if t is _function_type or t is _method_descriptor_type:
@@ -480,10 +487,12 @@ def _str_of(v):
 
 
 def _str_slow(cls, x):
+    # `str(x)` returns what `__str__` returns, a subclass included, as CPython's does. A
+    # subclass of str starts from an exact copy.
     r = _str_of(x)
     if cls is str:
-        return r if type(r) is str else str.__new__(str, r)
-    return str.__new__(cls, r)
+        return r
+    return str.__new__(cls, r if type(r) is str else str.__str__(r))
 
 
 def _hash_slow(v):
@@ -680,6 +689,22 @@ def _isinstance(obj, spec):
     return bool(_call_dunder(f, spec, obj))
 
 
+def _special_bound(target, /, *args, **kwargs):
+    # A special method that a descriptor other than a function provides binds through its
+    # `__get__` and then runs.
+    descr, obj, cls = target
+    return _descr_get(descr, obj, cls)(*args, **kwargs)
+
+
+def _isinstance_class(obj, cls):
+    # The type check failed, so the object's own `__class__` answers, as in CPython.
+    try:
+        icls = obj.__class__
+    except AttributeError:
+        return False
+    return icls is not type(obj) and isinstance(icls, type) and type.__subclasscheck__(cls, icls)
+
+
 def _issubclass(c, spec):
     if type(spec) is tuple:
         for s in spec:
@@ -773,6 +798,7 @@ def _g():
 
 
 def _gen_close(g):
+    "close() -> raise GeneratorExit inside generator."
     state = _native.gen_state(g)
     if state == 0 or state == 3:
         _native.gen_close(g)
@@ -1501,7 +1527,12 @@ def _importlib():
 def _import(name, globals=None, fromlist=None, level=0):
     boot = _importlib()
     if boot is not None:
-        return boot.__import__(name, globals, None, () if fromlist is None else fromlist, level)
+        try:
+            return boot.__import__(name, globals, None, () if fromlist is None else fromlist,
+                                   level)
+        except BaseException as e:
+            _remove_importlib_frames(e, boot)
+            raise
     while True:
         r = _native.import_step(name, globals, fromlist, level)
         if type(r) is not tuple:
@@ -1514,13 +1545,52 @@ def _import(name, globals=None, fromlist=None, level=0):
             raise
 
 
+def _remove_importlib_frames(e, boot):
+    # Each run of importlib's own frames leaves the traceback: all of them for an ImportError,
+    # and otherwise those that end in `_call_with_frames_removed`, as CPython's import.c does.
+    external = getattr(boot, "_bootstrap_external", None)
+    files = (getattr(boot, "__file__", None), getattr(external, "__file__", None))
+    always = isinstance(e, ImportError)
+    head = e.__traceback__
+    tb = head
+    prev = None
+    outer = None
+    inside = False
+    while tb is not None:
+        nxt = tb.tb_next
+        code = tb.tb_frame.f_code
+        now = code.co_filename in files
+        if now and not inside:
+            outer = prev
+        inside = now
+        if inside and (always or code.co_name == "_call_with_frames_removed"):
+            if outer is None:
+                head = nxt
+            else:
+                outer.tb_next = nxt
+            prev = outer
+        else:
+            prev = tb
+        tb = nxt
+    if head is not e.__traceback__:
+        e.__traceback__ = head
+
+
 def _import_star(ns, module):
     names = getattr(module, "__all__", None)
-    if names is None:
-        names = [k for k in module.__dict__ if not k.startswith("_")]
+    skip = names is None
+    if skip:
+        names = list(module.__dict__)
     for n in names:
         if not isinstance(n, str):
-            raise TypeError("Item in %s.__all__ must be str, not %s" % (module.__name__, _tname(n)))
+            mod_name = module.__name__
+            if not isinstance(mod_name, str):
+                raise TypeError("module __name__ must be a string, not %s" % _tname(mod_name))
+            if skip:
+                raise TypeError("Key in %s.__dict__ must be str, not %s" % (mod_name, _tname(n)))
+            raise TypeError("Item in %s.__all__ must be str, not %s" % (mod_name, _tname(n)))
+        if skip and n.startswith("_"):
+            continue
         ns[n] = getattr(module, n)
 
 
@@ -1772,9 +1842,27 @@ def _mod_inverse(a, m):
 
 
 def _pow3(base, exp, mod):
-    f = _lookup(type(base), "__pow__", _MISSING)
+    # The exponent's `__rpow__` takes the modulus too, first when its type subclasses the
+    # base's, as CPython's `ternary_op` does since 3.14.
+    tb = type(base)
+    te = type(exp)
+    f = _lookup(tb, "__pow__", _MISSING)
+    g = _MISSING
+    if te is not tb:
+        g = _lookup(te, "__rpow__", _MISSING)
+        if g is _lookup(tb, "__rpow__", _MISSING):
+            g = _MISSING
+    if g is not _MISSING and issubclass(te, tb):
+        r = _call_dunder(g, exp, base, mod)
+        if r is not NotImplemented:
+            return r
+        g = _MISSING
     if f is not _MISSING:
         r = _call_dunder(f, base, exp, mod)
+        if r is not NotImplemented:
+            return r
+    if g is not _MISSING:
+        r = _call_dunder(g, exp, base, mod)
         if r is not NotImplemented:
             return r
     if all(isinstance(v, (int, float)) for v in (base, exp, mod)):
@@ -2992,11 +3080,98 @@ _HEX_DIGITS = "0123456789abcdef"
 
 
 def _exec_buffer(src, g, l, is_eval):
-    if not isinstance(src, memoryview):
+    if isinstance(src, (bytes, bytearray)):
+        src = _source_text(bytes(src), "<string>")
+    elif not isinstance(src, memoryview):
         raise TypeError("%s() arg 1 must be a string, bytes or code object" % ("eval" if is_eval else "exec"))
+    else:
+        src = src.tobytes()
     if is_eval:
-        return eval(src.tobytes(), g, l)
-    return exec(src.tobytes(), g, l)
+        return eval(src, g, l)
+    return exec(src, g, l)
+
+
+def _compile_bytes(src, filename, mode, flags, dont_inherit, optimize):
+    name = filename if isinstance(filename, str) else bytes(filename).decode("utf-8", "surrogateescape")
+    text = _source_text(bytes(src), name)
+    return compile(text, filename, mode, flags, dont_inherit, optimize)
+
+
+def _source_normal_name(name):
+    # The names CPython's tokenizer treats as UTF-8 and Latin-1, from its first 12 characters.
+    buf = name[:12].replace("_", "-").lower()
+    if buf == "utf-8" or buf.startswith("utf-8-"):
+        return "utf-8"
+    if buf in ("latin-1", "iso-8859-1", "iso-latin-1") or buf.startswith(
+            ("latin-1-", "iso-8859-1-", "iso-latin-1-")):
+        return "iso-8859-1"
+    return name
+
+
+def _source_cookie(line):
+    # The encoding a comment line declares, as PEP 263's `coding[:=]name`, or None.
+    i = 0
+    n = len(line)
+    while i < n and line[i] in b" \t\x0c":
+        i += 1
+    if i == n or line[i] != 35:
+        return None
+    at = line.find(b"coding")
+    while at >= 0:
+        k = at + 6
+        if k < n and line[k] in b":=":
+            k += 1
+            while k < n and line[k] in b" \t":
+                k += 1
+            start = k
+            while k < n and (line[k:k + 1].isalnum() or line[k] in b"-_."):
+                k += 1
+            if k > start:
+                return _source_normal_name(line[start:k].decode("ascii"))
+        at = line.find(b"coding", at + 1)
+    return None
+
+
+def _source_blank(line):
+    # Whether a line holds only a comment or blanks, after which the next may declare.
+    stripped = line.lstrip(b" \t\x0c")
+    return not stripped or stripped[:1] in (b"#", b"\r")
+
+
+def _source_error(msg, filename, data, lineno, bom):
+    line = data.split(b"\n")[lineno - 1] if lineno else b""
+    text = line.decode("utf-8", "replace")
+    if bom and lineno == 1:
+        text = text.removeprefix("\ufeff")
+    return SyntaxError(msg, (filename, lineno, None, text))
+
+
+def _source_text(data, filename):
+    # A source's text, decoded as CPython's tokenizer decodes bytes: a UTF-8 BOM, else the
+    # encoding a comment in the first two lines declares, else UTF-8.
+    bom = data.startswith(b"\xef\xbb\xbf")
+    body = data[3:] if bom else data
+    lines = body.split(b"\n", 2)
+    enc = _source_cookie(lines[0])
+    lineno = 1
+    if enc is None and len(lines) > 1 and _source_blank(lines[0]):
+        enc = _source_cookie(lines[1])
+        lineno = 2
+    if bom and enc is not None and enc != "utf-8":
+        raise _source_error("encoding problem: %s with BOM" % enc, filename, data, lineno, bom)
+    if enc is None or enc == "utf-8":
+        try:
+            return body.decode("utf-8")
+        except UnicodeDecodeError as e:
+            line = body.count(b"\n", 0, e.start) + 1
+            msg = ("Non-UTF-8 code starting with '\\x%02x' on line %d, but no encoding declared; "
+                   "see https://peps.python.org/pep-0263/ for details" % (body[e.start], line))
+            raise _source_error(msg, filename, data, line, bom) from None
+    where = (filename, 0, -1, None)
+    try:
+        return body.decode(enc)
+    except (LookupError, UnicodeDecodeError) as e:
+        raise SyntaxError(str(e), where) from None
 
 
 def _sys_exit(code=None, /):
@@ -3452,6 +3627,9 @@ E.g. for int | str"""
         newargs = _subs_parameters(self, self._args, self.__parameters__, item)
         return _union_from_tuple(newargs)
 
+    # CPython's union subscripts as a mapping, so `__getitem__` makes no sequence to iterate.
+    __iter__ = None
+
     def __mro_entries__(self, bases):
         raise TypeError("Cannot subclass %r" % (self,))
 
@@ -3589,7 +3767,12 @@ async def _coroutine_probe():
 
 _co = _coroutine_probe()
 _coroutine_type = type(_co)
-_native.class_dict_set(_coroutine_type, "close", _gen_close)
+def _coroutine_close(coro):
+    "close() -> raise GeneratorExit inside coroutine."
+    return _gen_close(coro)
+
+
+_native.class_dict_set(_coroutine_type, "close", _coroutine_close)
 _co.close()
 del _co
 
@@ -4293,6 +4476,8 @@ _B.ExceptionGroup = ExceptionGroup
 class _TextIO:
     # No newline kind has been read yet, as in a `TextIOWrapper` before its first read.
     newlines = None
+    line_buffering = False
+    write_through = False
 
     def __init__(self, fd, name):
         self._fd = fd
@@ -4311,6 +4496,25 @@ class _TextIO:
     def writelines(self, lines):
         for line in lines:
             self.write(line)
+
+    def reconfigure(self, *, encoding=None, errors=None, newline=Ellipsis, line_buffering=None,
+                    write_through=None):
+        # The host stream takes text as it is, so only the attributes change.
+        if errors is not None:
+            if not isinstance(errors, str):
+                raise TypeError("reconfigure() argument 'errors' must be str, not " + _tname(errors))
+            self.errors = errors
+        elif encoding is not None:
+            self.errors = "strict"
+        if encoding is not None:
+            if not isinstance(encoding, str):
+                raise TypeError("reconfigure() argument 'encoding' must be str, not "
+                                + _tname(encoding))
+            self.encoding = encoding
+        if line_buffering is not None:
+            self.line_buffering = bool(line_buffering)
+        if write_through is not None:
+            self.write_through = bool(write_through)
 
     def flush(self):
         pass
@@ -4364,6 +4568,7 @@ class _TextIO:
 # The standard streams show as CPython's `_io.TextIOWrapper`.
 _TextIO.__name__ = _TextIO.__qualname__ = "TextIOWrapper"
 _TextIO.__module__ = "_io"
+_native.std_text = _TextIO
 
 
 class _BinaryOut:
@@ -4551,6 +4756,9 @@ for _t in (type({}.keys()), type({}.items())):
                    ("__hash__", None)):
         _native.class_dict_set(_t, _n, _f)
 _native.class_dict_set(slice, "__repr__", _slice_repr)
+# The mutable containers hold `__hash__ = None`, which `collections.abc.Hashable` reads.
+for _t in (list, dict, set, bytearray):
+    _native.class_dict_set(_t, "__hash__", None)
 
 
 def _super_repr(s):
@@ -4613,7 +4821,8 @@ class _Namespace:
         self.__dict__.update(kwargs)
 
     def __eq__(self, other):
-        if isinstance(self, _Namespace) and isinstance(other, _Namespace):
+        # The real types decide, as CPython's type check ignores a `__class__` attribute.
+        if issubclass(type(self), _Namespace) and issubclass(type(other), _Namespace):
             return self.__dict__ == other.__dict__
         return NotImplemented
 
@@ -5521,7 +5730,41 @@ def _sys_setup():
     sys.path_hooks = []
     sys.path_importer_cache = {}
     sys.lazy_modules = set()
-    sys.stdlib_module_names = frozenset()
+    # CPython 3.15's standard library modules, which tracebacks name in import hints.
+    sys.stdlib_module_names = frozenset((
+        "__future__ _abc _aix_support _android_support _apple_support _ast _ast_unparse "
+        "_asyncio _bisect _blake2 _bz2 _codecs _codecs_cn _codecs_hk _codecs_iso2022 "
+        "_codecs_jp _codecs_kr _codecs_tw _collections _collections_abc _colorize "
+        "_compat_pickle _contextvars _csv _ctypes _curses _curses_panel _datetime _dbm "
+        "_decimal _elementtree _frozen_importlib _frozen_importlib_external _functools _gdbm "
+        "_hashlib _heapq _hmac _imp _interpchannels _interpqueues _interpreters _io "
+        "_ios_support _json _locale _lsprof _lzma _markupbase _math_integer _md5 "
+        "_multibytecodec _multiprocessing _opcode _opcode_metadata _operator _osx_support "
+        "_overlapped _pickle _posixshmem _posixsubprocess _py_abc _py_warnings _pydatetime "
+        "_pydecimal _pyio _pylong _pyrepl _queue _random _remote_debugging _scproxy _sha1 "
+        "_sha2 _sha3 _signal _sitebuiltins _socket _sqlite3 _sre _ssl _stat _statistics "
+        "_string _strptime _struct _suggestions _symtable _sysconfig _thread _threading_local "
+        "_tkinter _tokenize _tracemalloc _types _typing _uuid _warnings _weakref _weakrefset "
+        "_winapi _wmi _zoneinfo _zstd abc annotationlib antigravity argparse array ast "
+        "asyncio atexit base64 bdb binascii bisect builtins bz2 cProfile calendar cmath cmd "
+        "code codecs codeop collections colorsys compileall compression concurrent "
+        "configparser contextlib contextvars copy copyreg csv ctypes curses dataclasses "
+        "datetime dbm decimal difflib dis doctest email encodings ensurepip enum errno "
+        "faulthandler fcntl filecmp fileinput fnmatch fractions ftplib functools gc "
+        "genericpath getopt getpass gettext glob graphlib grp gzip hashlib heapq hmac html "
+        "http idlelib imaplib importlib inspect io ipaddress itertools json keyword linecache "
+        "locale logging lzma mailbox marshal math mimetypes mmap modulefinder msvcrt "
+        "multiprocessing netrc nt ntpath nturl2path numbers opcode operator optparse os "
+        "pathlib pdb pickle pickletools pkgutil platform plistlib poplib posix posixpath "
+        "pprint profile profiling pstats pty pwd py_compile pyclbr pydoc pydoc_data pyexpat "
+        "queue quopri random re readline reprlib resource rlcompleter runpy sched secrets "
+        "select selectors shelve shlex shutil signal site smtplib socket socketserver sqlite3 "
+        "ssl stat statistics string stringprep struct subprocess symtable sys sysconfig "
+        "syslog tabnanny tarfile tempfile termios textwrap this threading time timeit tkinter "
+        "token tokenize tomllib trace traceback tracemalloc tty turtle turtledemo types "
+        "typing unicodedata unittest urllib uuid venv warnings wave weakref webbrowser winreg "
+        "winsound wsgiref xml xmlrpc zipapp zipfile zipimport zlib zoneinfo "
+    ).split())
     sys._stdlib_dir = None
     state = {"trace": None, "profile": None, "max_str": 4300, "switch": 0.005, "hooks": [],
              "asyncgen": (None, None), "coro_depth": 0, "lazy": "normal", "lazy_filter": None}
@@ -5745,10 +5988,24 @@ def _finalize():
         _native.gc_finalize_done()
 
 
+def _warn_unawaited(coro):
+    # A coroutine collected before it started warns through `warnings`, as CPython's
+    # `_PyErr_WarnUnawaitedCoroutine` does, and falls back to a plain RuntimeWarning.
+    w = sys.modules.get("warnings")
+    f = getattr(w, "_warn_unawaited_coroutine", None)
+    if f is not None:
+        f(coro)
+        return
+    import _warnings
+    _warnings.warn("coroutine '%s' was never awaited" % coro.__qualname__, RuntimeWarning, 1)
+
+
 def _finalize_one(o):
     t = type(o)
     try:
-        if t.__name__ in ("generator", "coroutine") and t.__module__ == "builtins":
+        if t is _coroutine_type and _native.gen_state(o) == 0:
+            _warn_unawaited(o)
+        elif t.__name__ in ("generator", "coroutine") and t.__module__ == "builtins":
             o.close()
         elif t.__name__ == "async_generator" and t.__module__ == "builtins":
             hook = _agen_finalizers.pop(id(o), None)
@@ -6152,9 +6409,34 @@ _native.class_dict_set(type, "__annotate__", property(_type_annotate_get, _type_
 
 def _getattr_hooked(obj, name, hook):
     try:
-        return type(obj).__getattribute__(obj, name)
+        return _getattribute_call(obj, name, type(obj).__getattribute__)
     except AttributeError:
+        pass
+    return _getattr_hook(obj, name, hook)
+
+
+def _getattribute_call(obj, name, getattribute):
+    try:
+        return _call_dunder(getattribute, obj, name)
+    except AttributeError as e:
+        _attr_context(e, obj, name)
+        raise
+
+
+def _getattr_hook(obj, name, hook):
+    try:
         return _call_dunder(hook, obj, name)
+    except AttributeError as e:
+        _attr_context(e, obj, name)
+        raise
+
+
+def _attr_context(e, obj, name):
+    # A failed lookup names its attribute and object for suggestions, unless the error
+    # already does, as CPython's `_PyObject_SetAttributeErrorContext`.
+    if e.name is None and e.obj is None:
+        e.name = name
+        e.obj = obj
 
 
 def _fn_annotations(f):
@@ -6177,6 +6459,111 @@ def _load_global(globals, name):
         return b[name]
     except KeyError:
         raise NameError("name '%s' is not defined" % name, name=name) from None
+
+
+# The directory a nested run put first on `sys.path` at its start, or None when it put none.
+_path0 = None
+
+
+def _module_getattr_error(m, name):
+    # The message of a failed module attribute lookup, as CPython's module getattr builds it
+    # from the module's spec: a shadowed standard library module, a module still initializing,
+    # or a submodule whose import has not finished.
+    d = m.__dict__
+    mod_name = d.get("__name__")
+    if not isinstance(mod_name, str):
+        raise AttributeError("module has no attribute '%s'" % name, name=name, obj=m)
+    if "__spec__" not in d:
+        raise AttributeError("module '%s' has no attribute '%s'" % (mod_name, name), name=name,
+                             obj=m)
+    spec = d["__spec__"]
+    origin = None
+    if getattr(spec, "has_location", False):
+        origin = getattr(spec, "origin", None)
+        if not isinstance(origin, str):
+            origin = None
+    shadowing = False
+    if origin is not None and _path0 is not None:
+        root = origin.removesuffix("/__init__.py")
+        if "/" in root:
+            shadowing = root[:root.rindex("/")] == _path0
+    names = getattr(sys, "stdlib_module_names", None)
+    if shadowing and isinstance(names, (set, frozenset)) and mod_name in names:
+        msg = ("module '%s' has no attribute '%s' (consider renaming '%s' since it has the same"
+               " name as the standard library module named '%s' and prevents importing that"
+               " standard library module)" % (mod_name, name, origin, mod_name))
+    elif getattr(spec, "_initializing", False):
+        if shadowing:
+            msg = ("module '%s' has no attribute '%s' (consider renaming '%s' if it has the"
+                   " same name as a library you intended to import)" % (mod_name, name, origin))
+        elif origin is not None:
+            msg = ("partially initialized module '%s' from '%s' has no attribute '%s' (most"
+                   " likely due to a circular import)" % (mod_name, origin, name))
+        else:
+            msg = ("partially initialized module '%s' has no attribute '%s' (most likely due"
+                   " to a circular import)" % (mod_name, name))
+    elif name in (getattr(spec, "_uninitialized_submodules", None) or ()):
+        msg = ("cannot access submodule '%s' of module '%s' (most likely due to a circular"
+               " import)" % (name, mod_name))
+    else:
+        msg = "module '%s' has no attribute '%s'" % (mod_name, name)
+    raise AttributeError(msg, name=name, obj=m)
+
+
+def _import_from(v, name):
+    # `from v import name` past the module's own dict and `sys.modules`, as CPython's
+    # `_PyEval_ImportFrom`: any attribute, or an ImportError that names the likely cause.
+    try:
+        return getattr(v, name)
+    except AttributeError:
+        pass
+    mod_name = getattr(v, "__name__", None)
+    if isinstance(mod_name, str):
+        x = sys.modules.get("%s.%s" % (mod_name, name))
+        if x is not None:
+            return x
+    else:
+        mod_name = None
+    shown = "<unknown module name>" if mod_name is None else mod_name
+    spec = getattr(v, "__spec__", _import_from)
+    if spec is _import_from:
+        raise ImportError("cannot import name %r from %r (unknown location)" % (name, shown),
+                          name=mod_name, name_from=name)
+    origin = None
+    if getattr(spec, "has_location", False):
+        origin = getattr(spec, "origin", None)
+        if not isinstance(origin, str):
+            origin = None
+    shadowing = False
+    if origin is not None and _path0 is not None:
+        root = origin.removesuffix("/__init__.py")
+        if "/" in root:
+            shadowing = root[:root.rindex("/")] == _path0
+    names = getattr(sys, "stdlib_module_names", None)
+    stdlib = shadowing and isinstance(names, (set, frozenset)) and shown in names
+    if origin is None and isinstance(v, type(sys)):
+        origin = v.__dict__.get("__file__")
+        if not isinstance(origin, str):
+            origin = None
+    if stdlib:
+        msg = ("cannot import name %r from %r (consider renaming %r since it has the same name"
+               " as the standard library module named %r and prevents importing that standard"
+               " library module)" % (name, shown, origin, shown))
+    elif getattr(spec, "_initializing", False):
+        if shadowing:
+            msg = ("cannot import name %r from %r (consider renaming %r if it has the same name"
+                   " as a library you intended to import)" % (name, shown, origin))
+        elif origin is not None:
+            msg = ("cannot import name %r from partially initialized module %r (most likely due"
+                   " to a circular import) (%s)" % (name, shown, origin))
+        else:
+            msg = ("cannot import name %r from partially initialized module %r (most likely due"
+                   " to a circular import)" % (name, shown))
+    elif origin is not None:
+        msg = "cannot import name %r from %r (%s)" % (name, shown, origin)
+    else:
+        msg = "cannot import name %r from %r (unknown location)" % (name, shown)
+    raise ImportError(msg, name=mod_name, path=origin, name_from=name)
 
 
 def _module_annotations(m):
@@ -7151,6 +7538,8 @@ def _gen_state_name(self):
 
 
 _native.class_dict_set(_generator_type, "gi_state", property(_gen_state_name))
+# The run records no coroutine origins, as CPython with an origin tracking depth of 0.
+_native.class_dict_set(_coroutine_type, "cr_origin", property(lambda self: None))
 _native.class_dict_set(_coroutine_type, "cr_state",
                        property(lambda self: "CORO_" + _GEN_STATES[_native.gen_state(self)][4:]))
 _native.class_dict_set(_generator_type, "__class_getitem__", classmethod(_class_getitem))
@@ -7243,7 +7632,7 @@ def _frame_set_lineno(self, value):
     _native.frame_jump(self, value, True)
 
 
-_native.class_dict_set(_frame_type, "f_lineno", property(_frame_type.__dict__["f_lineno"].fget, _frame_set_lineno))
+_native.class_dict_set(_frame_type, "f_lineno", property(_frame_type.__dict__["f_lineno"].__get__, _frame_set_lineno))
 
 
 def _exc_setstate(self, state, /):
@@ -7415,12 +7804,13 @@ def _wrapped_attr(name):
     return property(get, set)
 
 
-def _wrapped_init(self, func, /):
+def _wrapped_init(self, function, /):
     # The wrapper copies its function's names and doc into its dict, as CPython's `sm_init`.
+    # The parameter's name is the one `inspect.signature` reports for CPython's wrappers.
     d = self.__dict__
     for n in ("__module__", "__name__", "__qualname__", "__doc__"):
         try:
-            d[n] = getattr(func, n)
+            d[n] = getattr(function, n)
         except AttributeError:
             pass
 
@@ -7559,6 +7949,10 @@ class _BuiltinDoc(int):
             return self.lookup(obj.__name__, 0) if _native.class_layout(obj) & (1 << 8) else None
         if obj is not None and kind < 4:
             if kind == 2:
+                if obj is _dict_descr:
+                    return "dictionary for instance variables"
+                if obj is _weakref_descr:
+                    return "list of weak references to the object"
                 return self.lookup(obj.__objclass__.__name__ + "." + obj.__name__, 1)
             owner = _native.native_owner(obj)
             if owner is None:
@@ -7592,7 +7986,21 @@ for _t in (_method_descriptor_type, _builtin_type):
     _native.class_dict_set(_t, "__text_signature__", _BuiltinDoc(0))
     _native.class_dict_set(_t, "__doc__", _BuiltinDoc(1))
 _native.class_dict_set(type(int.real), "__doc__", _BuiltinDoc(2))
-_native.class_dict_set(type, "__text_signature__", _BuiltinDoc(3))
+
+
+def _getset_qualname(d):
+    return d.__objclass__.__qualname__ + "." + d.__name__
+
+class _TypeTextSignature(_BuiltinDoc):
+    # `type.__text_signature__` is a data descriptor, so a class's own attribute of that
+    # name never answers for the class, as in CPython.
+    __slots__ = ()
+
+    def __set__(self, obj, value):
+        raise AttributeError("attribute '__text_signature__' of 'type' objects is not writable")
+
+
+_native.class_dict_set(type, "__text_signature__", _TypeTextSignature(3))
 _t = _BuiltinDoc(4)
 for _c in list(_B.__dict__.values()) + [type(None), type(NotImplemented), type(...)]:
     if (isinstance(_c, type) and _native.class_layout(_c) & (1 << 8)

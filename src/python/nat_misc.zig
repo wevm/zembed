@@ -53,6 +53,18 @@ fn fieldSetter(comptime kind: heap_mod.Kind, comptime field: u32) natives.Fn {
     }.set;
 }
 
+/// A deleter that stores None in `field`, as CPython's `func_set_defaults` does for a delete.
+fn fieldClearer(comptime kind: heap_mod.Kind, comptime field: u32) natives.Fn {
+    return struct {
+        fn clear(vm: *Vm, a: Args) Err!Value {
+            const o = a.at(0);
+            if (!isKind(vm, o, kind)) return vm.typeError("descriptor applied to the wrong type", .{});
+            vm.heap.field(o.asRef(), field).* = .none;
+            return .none;
+        }
+    }.clear;
+}
+
 fn deleter(comptime cls: Cls, comptime name: []const u8, comptime f: natives.Fn) Entry {
     return .{ .owner = .{ .class = cls }, .name = name, .func = f, .kind = .deleter };
 }
@@ -109,6 +121,8 @@ pub const entries = [_]Entry{
     setter(.function, "__code__", fieldSetter(.function, Fn.code_)),
     setter(.function, "__module__", fieldSetter(.function, Fn.module)),
     deleter(.function, "__module__", functionClearModule),
+    deleter(.function, "__defaults__", fieldClearer(.function, Fn.defaults)),
+    deleter(.function, "__kwdefaults__", fieldClearer(.function, Fn.kwdefaults)),
     setter(.function, "__doc__", fieldSetter(.function, Fn.doc)),
     setter(.function, "__dict__", fieldSetter(.function, Fn.dict)),
     setter(.function, "__annotations__", functionSetAnnotations),
@@ -178,6 +192,13 @@ pub const entries = [_]Entry{
     prop(.property, "__doc__", propertyDoc),
     prop(.property, "__isabstractmethod__", propertyAbstract),
     prop(.property, "__name__", propertyName),
+    // A getset descriptor shares a property's cells and methods but is no property, as in
+    // CPython, where `isinstance(int.real, property)` is false.
+    m(.getset_descriptor, "__get__", propertyGet),
+    m(.getset_descriptor, "__set__", propertySet),
+    m(.getset_descriptor, "__delete__", propertyDelete),
+    prop(.getset_descriptor, "__name__", propertyName),
+    prop(.getset_descriptor, "__qualname__", getsetQualname),
     prop(.getset_descriptor, "__objclass__", getsetObjclass),
     m(.getset_descriptor, "__repr__", getsetRepr),
     setter(.property, "__name__", propertySetName),
@@ -199,6 +220,7 @@ pub const entries = [_]Entry{
     .{ .owner = .{ .class = .module }, .name = "__new__", .func = moduleNew, .kind = .static },
     m(.module, "__init__", moduleInit),
     m(.module, "__repr__", moduleRepr),
+    .{ .owner = .{ .class = .cell }, .name = "__new__", .func = cellNew, .kind = .static },
     prop(.cell, "cell_contents", cellContents),
     setter(.cell, "cell_contents", fieldSetter(.cell, 0)),
     deleter(.cell, "cell_contents", cellClear),
@@ -219,6 +241,11 @@ pub const entries = [_]Entry{
     prop(.code, "co_stacksize", codeStacksize),
     prop(.code, "co_code", codeBytes),
     native("code_lines", codeLines),
+    native("getset_new", getsetNew),
+    native("instance_dict", instanceDict),
+    native("instance_dict_set", instanceDictSet),
+    native("instance_dict_del", instanceDictDel),
+    native("instance_weakref", instanceWeakref),
     native("code_replace", codeReplace),
     native("code_parts", codeParts),
     native("code_make", codeMake),
@@ -766,19 +793,27 @@ fn descriptorObjclass(vm: *Vm, a: Args) Err!Value {
     return .ref(vm.class(e.owner.class));
 }
 
-/// `method_descriptor.__get__`: the method bound to an instance of its class, or itself
-/// when read through the class.
+/// `descr.__get__(obj, owner=None)`: the method bound to `obj`, or the descriptor itself for
+/// a class, as CPython's `method_get` behind `wrap_descr_get`.
 fn descriptorGet(vm: *Vm, a: Args) Err!Value {
-    try natives.arity(vm, a, "__get__", 2, 3);
-    const obj = a.at(1);
-    if (obj == .none) return a.at(0);
-    const e = natives.all[@intCast(vm.heap.field(a.at(0).asRef(), 0).asSmall())];
-    if (e.owner == .class and !object.isInstance(vm, obj, vm.class(e.owner.class))) {
-        const what = .{ e.name, object.className(vm, vm.class(e.owner.class)), object.typeName(vm, obj) };
-        return vm.typeError("descriptor '{s}' for '{s}' objects doesn't apply to a '{s}' object", what);
+    if (a.count() < 2 or a.count() > 3) {
+        return vm.typeError("expected 1 or 2 arguments, got {d}", .{a.count() -| 1});
     }
-    assert(a.at(0).isRef());
-    return object.bindNative(vm, a.at(0), obj);
+    const d = a.at(0);
+    const obj = a.at(1);
+    const owner = if (a.count() > 2) a.at(2) else Value.none;
+    if (obj == .none) {
+        if (owner == .none) return vm.typeError("__get__(None, None) is invalid", .{});
+        return d;
+    }
+    const cls = (try descriptorObjclass(vm, a)).asRef();
+    if (!object.isInstance(vm, obj, cls)) {
+        const idx: u32 = @intCast(vm.heap.field(d.asRef(), 0).asSmall());
+        return vm.typeError("descriptor '{s}' for '{s}' objects doesn't apply to a '{s}' object", .{
+            natives.all[idx].name, object.className(vm, cls), object.typeName(vm, obj),
+        });
+    }
+    return object.bindNative(vm, d, obj);
 }
 
 fn builtinName(vm: *Vm, a: Args) Err!Value {
@@ -1082,6 +1117,61 @@ fn propertyDeleter(vm: *Vm, a: Args) Err!Value {
     return propertyCopy(vm, a, 2);
 }
 
+/// `getset_new(name, owner, fget, fset, fdel)`: a getset descriptor of `owner`'s attribute.
+fn getsetNew(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 5) return vm.typeError("getset_new expects 5 arguments", .{});
+    if (!text.isStr(vm, a.at(0))) return vm.typeError("getset_new needs a name", .{});
+    if (!object.isClass(vm, a.at(1))) return vm.typeError("getset_new needs a class", .{});
+    const p = try vm.heap.allocValues(.property, vm.class(.getset_descriptor), 5, .none);
+    vm.heap.field(p, 0).* = a.at(2);
+    vm.heap.field(p, 1).* = a.at(3);
+    vm.heap.field(p, 2).* = a.at(4);
+    vm.heap.field(p, 3).* = a.at(1);
+    vm.heap.field(p, 4).* = a.at(0);
+    return .ref(p);
+}
+
+/// The getter of the `__dict__` descriptor: the instance dict, created on first read.
+fn instanceDict(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 1) return vm.typeError("descriptor '__dict__' expects one object", .{});
+    const d = try object.ensureDict(vm, a.at(0)) orelse {
+        const shown = object.typeName(vm, a.at(0));
+        return vm.raiseFmt(.AttributeError, "'{s}' object has no attribute '__dict__'", .{shown});
+    };
+    assert(d != 0);
+    return .ref(d);
+}
+
+/// The setter of the `__dict__` descriptor, which takes only a dict.
+fn instanceDictSet(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 2) return vm.typeError("descriptor '__dict__' expects an object and a value", .{});
+    if (try object.setInstanceDict(vm, a.at(0), a.at(1))) return .none;
+    const shown = object.typeName(vm, a.at(0));
+    return vm.raiseFmt(.AttributeError, "'{s}' object has no attribute '__dict__'", .{shown});
+}
+
+/// The deleter of the `__dict__` descriptor: the next read finds an empty dict.
+fn instanceDictDel(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 1) return vm.typeError("descriptor '__dict__' expects one object", .{});
+    const fresh = try coll.newDict(vm, 0);
+    if (try object.setInstanceDict(vm, a.at(0), fresh)) return .none;
+    const shown = object.typeName(vm, a.at(0));
+    return vm.raiseFmt(.AttributeError, "'{s}' object has no attribute '__dict__'", .{shown});
+}
+
+/// The getter of the `__weakref__` descriptor. No weak reference list is kept per object.
+fn instanceWeakref(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 1) return vm.typeError("descriptor '__weakref__' expects one object", .{});
+    assert(a.count() == 1);
+    return .none;
+}
+
+/// `__qualname__`: the owner's qualified name and the attribute's name.
+fn getsetQualname(vm: *Vm, a: Args) Err!Value {
+    if (!isKind(vm, a.at(0), .property)) return vm.typeError("descriptor needs a getset_descriptor", .{});
+    return vm.preludeTail("_getset_qualname", &.{a.at(0)});
+}
+
 /// `__objclass__`: the class whose attribute the descriptor is, kept in the doc slot.
 fn getsetObjclass(vm: *Vm, a: Args) Err!Value {
     if (!isKind(vm, a.at(0), .property)) return vm.typeError("descriptor needs a getset_descriptor", .{});
@@ -1277,6 +1367,16 @@ fn cellContents(vm: *Vm, a: Args) Err!Value {
     const v = vm.heap.field(a.at(0).asRef(), 0).*;
     if (v == .empty) return vm.raiseMsg(.ValueError, "Cell is empty");
     return v;
+}
+
+/// `cell([contents])`: a new cell, empty without an argument.
+fn cellNew(vm: *Vm, a: Args) Err!Value {
+    assert(a.count() >= 1);
+    if (a.names.len > 0) return vm.typeError("cell() takes no keyword arguments", .{});
+    if (a.count() > 2) return vm.typeError("cell expected at most 1 argument, got {d}", .{a.count() - 1});
+    const c = try vm.heap.allocValues(.cell, vm.class(.cell), 1, .empty);
+    if (a.count() == 2) vm.heap.field(c, 0).* = a.at(1);
+    return .ref(c);
 }
 
 fn cellClear(vm: *Vm, a: Args) Err!Value {

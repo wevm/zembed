@@ -57,7 +57,8 @@ pub fn binDunder(comptime op: BinOp, comptime reflected: bool) natives.Fn {
             }
             const max_args: usize = if (op == .pow) 3 else 2;
             if (a.count() < 2 or a.count() > max_args) {
-                return vm.typeError("expected 1 argument, got {d}", .{a.count() -| 1});
+                const want: []const u8 = if (op == .pow) "1 or 2 arguments" else "1 argument";
+                return vm.typeError("expected {s}, got {d}", .{ want, a.count() -| 1 });
             }
             const x = if (reflected) a.at(1) else a.at(0);
             const y = if (reflected) a.at(0) else a.at(1);
@@ -102,6 +103,9 @@ pub fn cmpDunder(comptime op: CmpOp) natives.Fn {
                 if (try ops.setCompare(vm, op, x, y)) |r| return r;
             }
             if ((kx == .list or kx == .tuple) and kx == ky) return vm.preludeTail("_seq_compare", &.{ x, y, Value.small(@backingInt(op)).? });
+            const sx = kx == .set or kx == .frozenset;
+            const sy = ky == .set or ky == .frozenset;
+            if (sx and sy) if (try ops.setCompare(vm, op, x, y)) |r| return r;
             if ((op == .eq or op == .ne) and kx != null and kx == ky and (kx == .dict or kx == .set or kx == .frozenset)) {
                 if (try ops.eqNative(vm, unboxed(vm, x), unboxed(vm, y))) |r| return .boolean(r == (op == .eq));
                 return vm.preludeTail("_container_eq", &.{ x, y, Value.small(@backingInt(op)).? });
@@ -314,11 +318,11 @@ fn clsArg(vm: *Vm, a: Args, builtin: Cls) Err!u32 {
 fn intNew(vm: *Vm, a: Args) Err!Value {
     const cls = try clsArg(vm, a, .int);
     const n = a.count() - 1;
-    var x: Value = if (n >= 1) a.at(1) else .empty;
+    const x: Value = if (n >= 1) a.at(1) else .empty;
     var base: Value = if (n >= 2) a.at(2) else .empty;
     for (a.names, a.kw) |k, v| {
         const key = text.slice(vm, k);
-        if (std.mem.eql(u8, key, "base")) base = v else if (std.mem.eql(u8, key, "x") and x == .empty) x = v else return vm.typeError("int() got an unexpected keyword argument '{s}'", .{key});
+        if (std.mem.eql(u8, key, "base")) base = v else return vm.typeError("int() got an unexpected keyword argument '{s}'", .{key});
     }
     if (n > 2) return vm.typeError("int() takes at most 2 arguments ({d} given)", .{n});
     if (x == .empty) {

@@ -39,8 +39,12 @@ _current = [_main]
 _threads = [_main]
 # The scheduler is choosing a thread, so a preemption waits.
 _busy = [False]
-# Fuel between preemptions while more than one thread lives.
+# Fuel between preemptions while more than one thread lives, and the seconds a slice takes
+# on the clock, near what CPython spends on as many bytecodes.
 _slice = 20000
+_slice_secs = 0.0004
+# The clock at the last preemption.
+_last_now = [None]
 
 
 def _now():
@@ -106,8 +110,17 @@ def _wait(ready, timeout=None):
                 raise e
             if ready():
                 return True
+            # A due interval timer interrupts the main thread's wait with its signal, and
+            # the wait goes on after the handler returns, as PEP 475 retries a system call.
+            alarm = _alarm_at(me)
+            if alarm is not None and _now() >= alarm:
+                import _signal
+                _signal._deliver_alarm()
+                continue
             if deadline is not None and _now() >= deadline:
                 return False
+            me.deadline = deadline if alarm is None or (
+                deadline is not None and deadline <= alarm) else alarm
             other = _next(me)
             if other is not None:
                 _switch(me, other)
@@ -122,12 +135,26 @@ def _wait(ready, timeout=None):
         _busy[0] = False
 
 
+def _alarm_at(me):
+    """When the real interval timer next fires, if `me` is the main thread, else None."""
+    import sys
+    sig = sys.modules.get("_signal")
+    if sig is None or me is not _main:
+        return None
+    return sig._itimer[0]
+
+
 def _yield():
-    """Let another thread that can continue run before the current one goes on."""
+    """Let another thread that can continue run before the current one goes on. The clock
+    moves by a slice when the host's clock stood still, so a timed wait ends while other
+    threads compute."""
     if _busy[0]:
         return
     _busy[0] = True
     try:
+        if _now() == _last_now[0]:
+            _advance(_slice_secs)
+        _last_now[0] = _now()
         me = _current[0]
         other = _next(me)
         if other is not None:
@@ -153,7 +180,7 @@ def _pass():
 
 def _sleep(secs):
     """`time.sleep`: other threads run while the current one sleeps."""
-    if len(_threads) < 2:
+    if len(_threads) < 2 and _alarm_at(_current[0]) is None:
         _advance(secs)
         return
     _wait(lambda: False, secs)

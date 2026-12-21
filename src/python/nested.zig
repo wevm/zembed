@@ -13,6 +13,7 @@ const seq = @import("seq.zig");
 const object = @import("object.zig");
 const gc = @import("gc.zig");
 const image = @import("image.zig");
+const compiler = @import("compiler.zig");
 
 const Vm = vm_mod.Vm;
 const Err = vm_mod.Err;
@@ -248,6 +249,12 @@ fn sourceOf(child: *Vm, gpa: std.mem.Allocator, cmd: Command) error{OutOfMemory}
                 break :blk try gpa.print("import sys\nsys.stderr.write({f})\nsys.exit(2)\n", .{std.json.fmt(try gpa.print("python: can't open file {s}: [Errno 2] No such file or directory\n", .{full}), .{})});
             };
             if (std.mem.startsWith(u8, out.items, "PK\x03\x04")) break :blk try mainOf(gpa, cmd, full);
+            // A script that declares its encoding runs through `runpy`, whose `compile`
+            // decodes it.
+            if (compiler.declaresEncoding(out.items)) {
+                const shown = std.json.fmt(full, .{});
+                break :blk try gpa.print("import runpy\nrunpy.run_path({f}, run_name='__main__')\n", .{shown});
+            }
             break :blk out.items;
         },
     };
@@ -306,7 +313,10 @@ fn setup(child: *Vm, gpa: std.mem.Allocator, cmd: Command, path: []const []const
     if (!cmd.isolated and !cmd.safe_path) {
         const dir = if (cmd.kind == .script) std.fs.path.dirnamePosix(cmd.target) orelse "" else "";
         const shown = if (dir.len == 0) child.cwd else dir;
-        try coll.listAppend(child, list.asRef(), try text.newStr(child, shown));
+        const first_dir = try text.newStr(child, shown);
+        try coll.listAppend(child, list.asRef(), first_dir);
+        // The module getattr error compares a module's directory with this first entry.
+        try coll.dictSet(child, child.roots.prelude, try text.intern(child, "_path0"), first_dir);
     }
     if (!cmd.isolated and !cmd.ignore_env) {
         for (child.env) |entry| {

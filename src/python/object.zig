@@ -387,7 +387,7 @@ fn dictHidden(vm: *const Vm, off: u32) bool {
     return l & vm_mod.builtin_class == 0 and l & vm_mod.instance_dict == 0;
 }
 
-fn ensureDict(vm: *Vm, v: Value) Err!?u32 {
+pub fn ensureDict(vm: *Vm, v: Value) Err!?u32 {
     if (instanceDict(vm, v)) |d| return d;
     if (!v.isRef()) return null;
     const off = v.asRef();
@@ -419,7 +419,7 @@ fn ensureDict(vm: *Vm, v: Value) Err!?u32 {
 }
 
 /// `obj.__dict__ = value`: replaces the instance dict. Returns false for an object without one.
-fn setInstanceDict(vm: *Vm, obj: Value, value: Value) Err!bool {
+pub fn setInstanceDict(vm: *Vm, obj: Value, value: Value) Err!bool {
     _ = try ensureDict(vm, obj) orelse return false;
     if (!isKind(vm, value, .dict)) {
         const shown = typeName(vm, value);
@@ -482,6 +482,7 @@ fn isMethodNative(vm: *Vm, v: Value) bool {
     return classOf(vm, v) == vm.class(.method_descriptor);
 }
 
+/// A method descriptor bound to `self`, as a builtin method.
 pub fn bindNative(vm: *Vm, native: Value, self: Value) Err!Value {
     const off = native.asRef();
     const n = try vm.heap.allocValues(.native, vm.class(.builtin_function), 3, .none);
@@ -544,7 +545,7 @@ pub fn getAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
             const attr = if (custom) null else try lookupClass(vm, cls, key);
             const descriptor = if (attr) |a| try isDataDescriptor(vm, a) else false;
             if (custom or descriptor) return vm.preludeCall("_getattr_hooked", &.{ obj, key, hook });
-        } else if (custom) return call_mod.prepare(vm, ga.?, .empty, &.{ obj, key }, .none);
+        } else if (custom) return vm.preludeCall("_getattribute_call", &.{ obj, key, ga.? });
     }
     return lookupAttr(vm, obj, key, true);
 }
@@ -675,7 +676,7 @@ fn lookupAttr(vm: *Vm, obj: Value, key: Value, hooked: bool) Err!Outcome {
     if (isKind(vm, obj, .method)) return getAttr(vm, vm.heap.field(obj.asRef(), 0).*, key);
     if (hooked and !isBuiltinClass(vm, cls)) {
         if (try lookupClass(vm, cls, vm.name(.__getattr__))) |hook| {
-            return call_mod.prepare(vm, hook, .empty, &.{ obj, key }, .none);
+            return vm.preludeCall("_getattr_hook", &.{ obj, key, hook });
         }
     }
     return attributeError(vm, obj, key);
@@ -738,6 +739,12 @@ fn attributeError(vm: *Vm, obj: Value, key: Value) Err {
     const n = text.slice(vm, key);
     var buf: [512]u8 = undefined;
     const msg = std.fmt.bufPrint(&buf, "'{s}' object has no attribute '{s}'", .{ typeName(vm, obj), n }) catch "attribute missing";
+    return attributeErrorMsg(vm, obj, key, msg);
+}
+
+/// Raise AttributeError with `msg`, naming the attribute and the object for suggestions.
+fn attributeErrorMsg(vm: *Vm, obj: Value, key: Value, msg: []const u8) Err {
+    assert(msg.len > 0);
     const s = try text.newStr(vm, msg);
     const e = try newException(vm, vm.class(.AttributeError), &.{s});
     try setExcAttr(vm, e, vm.name(.name), key);
@@ -762,10 +769,23 @@ fn getModuleAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
     if (key == vm.name(.__annotations__) or std.mem.eql(u8, text.slice(vm, key), "__annotations__")) {
         return vm.preludeCall("_module_annotations", &.{obj});
     }
+    // The module type's attributes come next, as CPython's generic lookup finds `__dir__`.
+    const cls = classOf(vm, obj);
+    if (try lookupClass(vm, cls, key)) |a| return bind(vm, a, obj, cls);
     if (try coll.dictGet(vm, d, vm.name(.__getattr__))) |hook| return call_mod.prepare(vm, hook, .empty, &.{key}, .none);
     const mname = try coll.dictGet(vm, d, vm.name(.__name__)) orelse Value.none;
+    // A module with a spec names the likely cause in its message, as CPython's module getattr.
+    // The prelude's own start reads modules before it defines the helper.
+    const helper = try vm.staticName("_module_getattr_error");
+    if (text.isStr(vm, mname) and try coll.dictGet(vm, d, vm.name(.__spec__)) != null and
+        try coll.dictGet(vm, vm.roots.prelude, helper) != null)
+    {
+        return vm.preludeCall("_module_getattr_error", &.{ obj, key });
+    }
     const shown = if (text.isStr(vm, mname)) text.slice(vm, mname) else "?";
-    return vm.raiseFmt(.AttributeError, "module '{s}' has no attribute '{s}'", .{ shown, text.slice(vm, key) });
+    var buf: [512]u8 = undefined;
+    const msg = std.fmt.bufPrint(&buf, "module '{s}' has no attribute '{s}'", .{ shown, text.slice(vm, key) }) catch "attribute missing";
+    return attributeErrorMsg(vm, obj, key, msg);
 }
 
 fn getClassAttr(vm: *Vm, cls: u32, key: Value) Err!Outcome {
@@ -787,7 +807,9 @@ fn getClassAttr(vm: *Vm, cls: u32, key: Value) Err!Outcome {
             return call_mod.prepare(vm, hook, .empty, &.{ .ref(cls), key }, .none);
         }
     }
-    return vm.raiseFmt(.AttributeError, "type object '{s}' has no attribute '{s}'", .{ className(vm, cls), text.slice(vm, key) });
+    var buf: [512]u8 = undefined;
+    const msg = std.fmt.bufPrint(&buf, "type object '{s}' has no attribute '{s}'", .{ className(vm, cls), text.slice(vm, key) }) catch "attribute missing";
+    return attributeErrorMsg(vm, .ref(cls), key, msg);
 }
 
 /// The attribute for `load_method`: a function or native method found on the class and not
@@ -817,7 +839,12 @@ pub fn lookupSpecial(vm: *Vm, obj: Value, key: Value) Err!?Value {
         .native => if (isMethodNative(vm, attr)) try bindNative(vm, attr, obj) else attr,
         .classmethod => try bindAny(vm, vm.heap.field(attr.asRef(), 0).*, .ref(cls)),
         .staticmethod => vm.heap.field(attr.asRef(), 0).*,
-        else => attr,
+        // Another descriptor binds when the call happens, through the prelude's `__get__` call.
+        else => {
+            if (!try hasGet(vm, attr)) return attr;
+            const target = try newTuple(vm, &.{ attr, obj, .ref(cls) });
+            return try bindMethod(vm, try vm.preludeValue("_special_bound"), target);
+        },
     };
 }
 
@@ -854,6 +881,16 @@ pub fn typeSetAttr(vm: *Vm, cls: u32, key: Value, value: Value) Err!Outcome {
         return discard(try vm.preludeCall("_type_abstract_set", &.{ .ref(cls), value }));
     }
     if (try setClassName(vm, cls, key, value)) return .none;
+    // A data descriptor of the metaclass takes the store, as `type.__annotate__` does.
+    const meta = classOf(vm, .ref(cls));
+    if (try lookupClass(vm, meta, key)) |attr| {
+        if (isKind(vm, attr, .property)) {
+            const fset = vm.heap.field(attr.asRef(), 1).*;
+            if (fset != .none) return discard(try call_mod.prepare(vm, fset, .empty, &.{ .ref(cls), value }, .none));
+        } else if (!isBuiltinClass(vm, meta) and try isDataDescriptor(vm, attr)) {
+            return discard(try vm.preludeCall("_descr_set", &.{ attr, .ref(cls), value }));
+        }
+    }
     try coll.dictSet(vm, vm.heap.field(cls, K.dict).asRef(), key, value);
     noteSpecial(vm, cls, key);
     return .none;
@@ -1059,6 +1096,10 @@ pub fn computeMro(vm: *Vm, cls: u32, bases: []const Value) Err!Value {
     var seqs: [32][]const Value = undefined;
     var starts: [32]u32 = @splat(0);
     if (bases.len + 1 > seqs.len) return vm.raiseMsg(.TypeError, "too many base classes");
+    // A base listed twice is refused before any merge, as CPython's `check_duplicates`.
+    for (bases, 0..) |b, i| for (bases[i + 1 ..]) |other| if (b == other) {
+        return vm.raiseFmt(.TypeError, "duplicate base class {s}", .{className(vm, b.asRef())});
+    };
     for (bases, 0..) |b, i| seqs[i] = mro(vm, b.asRef());
     seqs[bases.len] = bases;
     const nseq = bases.len + 1;
@@ -1343,6 +1384,11 @@ pub fn setContext(vm: *Vm, e: Value, handled: Value) void {
 /// Prepend a traceback entry for `frame`, as an exception passes through it.
 pub fn addTraceback(vm: *Vm, e: Value, frame: u32) Err!void {
     if (!isException(vm, e)) return;
+    // The prelude stands for CPython's C code, whose calls leave no traceback entry.
+    const file = vm.heap.field(vm.codeOf(frame), vm_mod.C.filename).*;
+    if (file.isRef() and vm.heap.kind(file.asRef()) == .str) {
+        if (std.mem.eql(u8, vm.heap.text(file.asRef()), "<prelude>")) return;
+    }
     const entry = try vm.heap.allocValues(.tuple, vm.class(.traceback), 3, .none);
     vm.heap.header(frame).flags |= heap_mod.escaped;
     const v = vm.heap.values(entry);

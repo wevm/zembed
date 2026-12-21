@@ -27,6 +27,7 @@ build_time_vars = {
     "SO": ".so",
     "SOABI": "cpython-315-x86_64-linux-gnu",
     "VERSION": "3.15",
+    "WITH_DOC_STRINGS": 1,
     "exec_prefix": "/usr/local",
     "prefix": "/usr/local",
 }

@@ -383,7 +383,15 @@ const Disk = struct {
 
     fn remove(context: *anyopaque, path: Bytes, directory: bool) python.FileError!void {
         const d = self(context);
-        try d.writable(path);
+        d.writable(path) catch |err| {
+            // Linux finds the entry before it checks the permission, so a missing file
+            // outside the scratch reports ENOENT.
+            _ = describe(d, path, false) catch |e| switch (e) {
+                error.NotFound => return error.NotFound,
+                else => return err,
+            };
+            return err;
+        };
         const a = try d.at(path);
         defer a.close(d.io);
         if (directory) {
