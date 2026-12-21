@@ -817,7 +817,12 @@ pub fn lookupSpecial(vm: *Vm, obj: Value, key: Value) Err!?Value {
         .native => if (isMethodNative(vm, attr)) try bindNative(vm, attr, obj) else attr,
         .classmethod => try bindAny(vm, vm.heap.field(attr.asRef(), 0).*, .ref(cls)),
         .staticmethod => vm.heap.field(attr.asRef(), 0).*,
-        else => attr,
+        // Another descriptor binds when the call happens, through the prelude's `__get__` call.
+        else => {
+            if (!try hasGet(vm, attr)) return attr;
+            const target = try newTuple(vm, &.{ attr, obj, .ref(cls) });
+            return try bindMethod(vm, try vm.preludeValue("_special_bound"), target);
+        },
     };
 }
 

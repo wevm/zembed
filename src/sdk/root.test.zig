@@ -5663,3 +5663,43 @@ test "py: a failed lookup names its attribute and object, and identifiers normal
         \\print(_suggestions._generate_suggestions(dir(''), 'trim'))
     , 0, "bluch A 2\nmissing True\n3 True True\nstrip\n", "");
 }
+
+test "py: isinstance reads a proxy's __class__, and special methods bind through __get__" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A signal the run sends itself runs its handler, and keyword names normalize to NFKC.
+    try expectPython(box.py,
+        \\import _signal, posix
+        \\class Proxy:
+        \\    def __init__(self, target):
+        \\        self._target = target
+        \\    @property
+        \\    def __class__(self):
+        \\        return type(self._target)
+        \\print(isinstance(Proxy(3), int), isinstance(Proxy(3), (str, int)), isinstance(Proxy(3), str))
+        \\class Handler:
+        \\    def __get__(self, obj, cls):
+        \\        return lambda *args: print('exit', type(obj).__name__, args[0] is None)
+        \\class Manager:
+        \\    __enter__ = lambda self: 'entered'
+        \\    __exit__ = Handler()
+        \\with Manager() as value:
+        \\    print(value)
+        \\class Callable:
+        \\    __call__ = staticmethod(lambda **kwargs: sorted(kwargs))
+        \\print(Callable()(f=1, obj=2))
+        \\_signal.signal(_signal.SIGUSR1, lambda signum, frame: print('got', signum))
+        \\posix.kill(posix.getpid(), _signal.SIGUSR1)
+        \\def ﬁⁿ(ﬁⁿ=0):
+        \\    return ﬁⁿ
+        \\print(fin(fin=4))
+    , 0,
+        \\True True False
+        \\entered
+        \\exit Manager True
+        \\['f', 'obj']
+        \\got 10
+        \\4
+        \\
+    , "");
+}

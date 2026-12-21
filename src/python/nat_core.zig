@@ -461,7 +461,21 @@ fn typeModule(vm: *Vm, a: Args) Err!Value {
 
 fn typeInstancecheck(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "__instancecheck__", 2, 2);
-    return .boolean(object.isInstance(vm, a.at(1), a.at(0).asRef()));
+    if (object.isInstance(vm, a.at(1), a.at(0).asRef())) return .true;
+    if (try classOverridden(vm, a.at(1))) return vm.preludeTail("_isinstance_class", &.{ a.at(1), a.at(0) });
+    return .false;
+}
+
+/// Whether `obj`'s class defines its own `__class__`, which `isinstance` then consults, as
+/// CPython's `object_isinstance` reads the attribute when the type check fails.
+fn classOverridden(vm: *Vm, obj: Value) Err!bool {
+    const cls = object.classOf(vm, obj);
+    if (object.isBuiltinClass(vm, cls)) return false;
+    const key = try text.intern(vm, "__class__");
+    const own = try object.lookupClass(vm, cls, key) orelse return false;
+    const base = try object.lookupClass(vm, vm.class(.object), key);
+    assert(!object.isBuiltinClass(vm, cls));
+    return base == null or own != base.?;
 }
 
 fn typeSubclasscheck(vm: *Vm, a: Args) Err!Value {
@@ -649,7 +663,11 @@ fn isinstance(vm: *Vm, a: Args) Err!Value {
     const spec = a.at(1);
     if (object.isClass(vm, spec)) {
         const meta = object.classOf(vm, spec);
-        if (meta == vm.class(.type)) return .boolean(object.isInstance(vm, obj, spec.asRef()));
+        if (meta == vm.class(.type)) {
+            if (object.isInstance(vm, obj, spec.asRef())) return .true;
+            if (try classOverridden(vm, obj)) return vm.preludeTail("_isinstance_class", &.{ obj, spec });
+            return .false;
+        }
     } else if (spec.isRef() and vm.heap.kind(spec.asRef()) == .tuple) {
         var simple = true;
         for (object.tupleItems(vm, spec.asRef())) |c| {
@@ -657,6 +675,7 @@ fn isinstance(vm: *Vm, a: Args) Err!Value {
         }
         if (simple) {
             for (object.tupleItems(vm, spec.asRef())) |c| if (object.isInstance(vm, obj, c.asRef())) return .true;
+            if (try classOverridden(vm, obj)) return vm.preludeTail("_isinstance", &.{ obj, spec });
             return .false;
         }
     }

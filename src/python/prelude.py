@@ -273,7 +273,7 @@ _BIN = (
 )
 
 
-def _call_dunder(f, obj, *args, **kwargs):
+def _call_dunder(f, obj, /, *args, **kwargs):
     # Class attributes found by `_lookup` bind as an instance attribute would.
     t = type(f)
     if t is _function_type or t is _method_descriptor_type:
@@ -676,6 +676,22 @@ def _isinstance(obj, spec):
     if f is _MISSING:
         raise TypeError("isinstance() arg 2 must be a type, a tuple of types, or a union")
     return bool(_call_dunder(f, spec, obj))
+
+
+def _special_bound(target, /, *args, **kwargs):
+    # A special method that a descriptor other than a function provides binds through its
+    # `__get__` and then runs.
+    descr, obj, cls = target
+    return _descr_get(descr, obj, cls)(*args, **kwargs)
+
+
+def _isinstance_class(obj, cls):
+    # The type check failed, so the object's own `__class__` answers, as in CPython.
+    try:
+        icls = obj.__class__
+    except AttributeError:
+        return False
+    return icls is not type(obj) and isinstance(icls, type) and type.__subclasscheck__(cls, icls)
 
 
 def _issubclass(c, spec):

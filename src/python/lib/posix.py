@@ -1459,6 +1459,10 @@ def waitid(idtype, id, options, /):
 def kill(pid, sig):
     if pid == getpid() and sig == 0:
         return None
+    if pid == getpid():
+        # A signal to the run itself runs its handler at once, as `raise_signal` does.
+        import _signal
+        return _signal.raise_signal(sig)
     proc = _procs.get(pid)
     if proc is None:
         raise ProcessLookupError(3, "No such process")

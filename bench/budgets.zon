@@ -145,5 +145,6 @@
     // ancillary data in `_socket` took it to 4,904,606. Its argument checks, RFC 5952 text
     // for IPv6 addresses and dual-stack listeners took it to 4,907,000. CPython's module
     // names, `_suggestions`, NFKC names and the coroutine docstrings took it to 4,920,535.
-    .core_py_wasm_bytes = 4_921_500,
+    // The `__class__` check of `isinstance` and special descriptors took it to 4,922,203.
+    .core_py_wasm_bytes = 4_923_000,
 }
