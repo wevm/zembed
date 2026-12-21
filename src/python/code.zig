@@ -2,6 +2,13 @@
 //! bytes: the opcode byte, three spare bytes, and a little-endian `u32` operand at offset 4,
 //! zero when `hasArg` fails. The loop decodes a word with one aligned load. Jump operands are
 //! absolute byte offsets into the code's bytecode, so each is a multiple of `inst_size`.
+//!
+//! `co_code` exposes these words, not CPython's bytecode, and code objects have no
+//! `co_exceptiontable` or `_varname_from_oparg`, so `dis` cannot read them. `test_dis` and
+//! `test_peepholer` assert CPython's compiler output (specialized and borrowed loads,
+//! superinstructions, inline caches, its exception table), which this compiler never emits.
+//! A view translated into CPython's opcodes would describe code that does not run, so both
+//! suites stay a reported gap.
 const std = @import("std");
 const assert = std.debug.assert;
 
