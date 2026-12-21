@@ -143,6 +143,7 @@
     // encoder and decoder loop, and the delta, x86 and IA-64 filters took it to 4,894,159.
     // The `_hashlib` module with HMAC, PBKDF2 and scrypt's ROMix, and frozen hash types,
     // took it to 4,901,199, the `mmap` module to 4,907,164, and the arity checks of str's
-    // methods and the bytes search messages to 4,908,601.
-    .core_py_wasm_bytes = 4_909_000,
+    // methods and the bytes search messages to 4,908,601. In-place bytearray repetition,
+    // `__index__` bytes and CPython's fromhex and hex separator checks took it to 4,910,170.
+    .core_py_wasm_bytes = 4_911_000,
 }

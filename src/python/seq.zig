@@ -116,6 +116,8 @@ pub fn bytesConcat(vm: *Vm, a: Value, b: Value) Err!Value {
 pub fn bytesRepeat(vm: *Vm, a: Value, count: i64) Err!Value {
     const n: usize = if (count < 0) 0 else @intCast(count);
     const unit = bytesOf(vm, a).len;
+    // An exact bytes object repeated once is itself, as CPython returns it.
+    if (n == 1 and kindOf(vm, a) == .bytes and object.classOf(vm, a) == vm.class(.bytes)) return a;
     const total = std.math.mul(usize, unit, n) catch return vm.raiseMsg(.MemoryError, "");
     const is_array = kindOf(vm, a) == .bytearray;
     const out = if (is_array) try newBytearray(vm, vm.class(.bytearray), "") else try newBytesLen(vm, total);
@@ -227,6 +229,21 @@ pub fn repeat(vm: *Vm, a: Value, count: i64) Err!Value {
     while (i < n) : (i += 1) @memcpy(arr[i * unit .. (i + 1) * unit], src);
     vm.heap.field(l.asRef(), coll.L.len).* = Value.small(total).?;
     return l;
+}
+
+/// Repeats bytearray `ba` `count` times in place, as `*=` does.
+pub fn bytearrayRepeatInPlace(vm: *Vm, ba: u32, count: i64) Err!void {
+    const n: usize = if (count < 0) 0 else @intCast(count);
+    const unit = bytesOf(vm, .ref(ba)).len;
+    const total = std.math.mul(usize, unit, n) catch return vm.raiseMsg(.MemoryError, "");
+    if (total > std.math.maxInt(u32) - 64) return vm.raiseMsg(.MemoryError, "");
+    if (total == 0) return bytearraySetLen(vm, ba, 0);
+    try bytearrayReserve(vm, ba, total);
+    const d = vm.heap.data(vm.heap.field(ba, 1).asRef());
+    var i: usize = 1;
+    while (i < n) : (i += 1) @memcpy(d[i * unit .. (i + 1) * unit], d[0..unit]);
+    bytearraySetLen(vm, ba, total);
+    assert(bytesOf(vm, .ref(ba)).len == total);
 }
 
 pub fn listRepeatInPlace(vm: *Vm, l: u32, count: i64) Err!void {
@@ -365,7 +382,8 @@ pub fn nativeGetItem(vm: *Vm, o: Value, k: Value) Err!?Value {
             }
             if (isSlice(vm, k)) return try sliceBytes(vm, o, k.asRef());
             if (!ops.isBuiltin(vm, k)) return null;
-            return vm.typeError("byte indices must be integers or slices, not {s}", .{object.typeName(vm, k)});
+            const what: []const u8 = if (kind == .bytes) "byte" else "bytearray";
+            return vm.typeError("{s} indices must be integers or slices, not {s}", .{ what, object.typeName(vm, k) });
         },
         .dict => {
             const h = try ops.hashOf(vm, k) orelse return null;

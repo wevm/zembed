@@ -5660,3 +5660,36 @@ test "py: str and bytes split from the right, check arity and bound their search
         "argument should be integer or bytes-like object, not 'float'\n" ++
         "byte must be in range(0, 256)\n", "");
 }
+
+test "py: bytearray repeats and appends in place, and bytes parse and print hex as CPython" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // An object with __index__ stands for a byte, and %T names a class by module.
+    try expectPython(box.py,
+        \\class Index:
+        \\    def __index__(self):
+        \\        return 104
+        \\class Sub(bytearray):
+        \\    pass
+        \\class Fake:
+        \\    __module__ = 'shop'
+        \\x = b'xy'
+        \\b = bytearray(b'ab')
+        \\alias = b
+        \\b *= 2
+        \\b.append(Index())
+        \\b.remove(Index())
+        \\print(alias is b, b, bytes([Index(), 105]), repr(Sub(b'x')), x * 1 is x)
+        \\print(b'\xb9\x01\xef'.hex(sep=':', bytes_per_sep=2), bytes.fromhex(' 1a\x0b2B '))
+        \\for call in (lambda: bytes.fromhex('a\x1c'), lambda: bytes.fromhex('abc'),
+        \\             lambda: b'a'.hex('\xff'), lambda: b'%x' % Fake()):
+        \\    try:
+        \\        call()
+        \\    except (TypeError, ValueError) as e:
+        \\        print(type(e).__name__, e)
+    , 0, "True bytearray(b'abab') b'hi' Sub(b'x') True\nb9:01ef b'\\x1a+'\n" ++
+        "ValueError non-hexadecimal number found in fromhex() arg at position 1\n" ++
+        "ValueError fromhex() arg must contain an even number of hexadecimal digits\n" ++
+        "ValueError sep must be ASCII.\n" ++
+        "TypeError format argument: %x requires an integer, not shop.Fake\n", "");
+}

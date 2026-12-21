@@ -117,6 +117,15 @@ def _tname(o):
     return type(o).__name__
 
 
+def _tfull(o):
+    # The fully qualified name of CPython's %T, which leaves out builtins and __main__.
+    t = type(o)
+    m = t.__module__
+    if m in ("builtins", "__main__") or not isinstance(m, str):
+        return t.__qualname__
+    return "%s.%s" % (m, t.__qualname__)
+
+
 def _exc_line(e):
     t = type(e)
     name = t.__qualname__
@@ -1984,10 +1993,17 @@ def _bytes_affix(b, prefix, end, start, stop):
 
 def _bytes_hex_sep(b, sep, per):
     h = bytes(b).hex()
-    if isinstance(sep, bytes):
-        sep = sep.decode()
+    if isinstance(sep, (bytes, bytearray)):
+        if len(sep) != 1:
+            raise ValueError("sep must be length 1.")
+        sep = chr(sep[0])
+    elif not isinstance(sep, str):
+        raise TypeError("sep must be str or bytes.")
     if len(sep) != 1:
         raise ValueError("sep must be length 1.")
+    if ord(sep) > 127:
+        raise ValueError("sep must be ASCII.")
+    per = _index(per)
     pairs = [h[i:i + 2] for i in range(0, len(h), 2)]
     if per == 0:
         return "".join(pairs)
@@ -2027,7 +2043,7 @@ def _pct_int(v, conv, label):
     t = type(v)
     if conv in "xXo":
         if _lookup(t, "__index__", _MISSING) is _MISSING:
-            raise TypeError("%s: %%%s requires an integer, not %s" % (label, conv, _tname(v)))
+            raise TypeError("%s: %%%s requires an integer, not %s" % (label, conv, _tfull(v)))
         return _index(v)
     if isinstance(v, int):
         return int.__index__(v)
@@ -2037,7 +2053,7 @@ def _pct_int(v, conv, label):
         return _index(v)
     if _lookup(t, "__int__", _MISSING) is not _MISSING:
         return int(v)
-    raise TypeError("%s: %%%s requires a real number, not %s" % (label, conv, _tname(v)))
+    raise TypeError("%s: %%%s requires a real number, not %s" % (label, conv, _tfull(v)))
 
 
 def _pct_float(v, conv, label):
@@ -2048,7 +2064,7 @@ def _pct_float(v, conv, label):
         return float(v)
     if _lookup(t, "__index__", _MISSING) is not _MISSING:
         return float(_index(v))
-    raise TypeError("%s: %%%s requires a real number, not %s" % (label, conv, _tname(v)))
+    raise TypeError("%s: %%%s requires a real number, not %s" % (label, conv, _tfull(v)))
 
 
 def _pct_unexpected(c, is_bytes):
@@ -2219,7 +2235,7 @@ def _pct_char(v, is_bytes, label):
                             % (label, _tname(v), len(v)))
         if _lookup(type(v), "__index__", _MISSING) is _MISSING:
             raise TypeError("%s: %%c requires an integer in range(256) or a single byte, not %s"
-                            % (label, _tname(v)))
+                            % (label, _tfull(v)))
         o = _index(v)
         if not 0 <= o < 256:
             raise OverflowError("%s: %%c argument not in range(256)" % label)
@@ -2230,7 +2246,7 @@ def _pct_char(v, is_bytes, label):
                             % (label, len(v)))
         return str.__str__(v)
     if _lookup(type(v), "__index__", _MISSING) is _MISSING:
-        raise TypeError("%s: %%c requires an integer or a unicode character, not %s" % (label, _tname(v)))
+        raise TypeError("%s: %%c requires an integer or a unicode character, not %s" % (label, _tfull(v)))
     o = _index(v)
     if not 0 <= o <= 0x10FFFF:
         raise OverflowError("%s: %%c argument not in range(0x110000)" % label)
@@ -2941,23 +2957,33 @@ def _bytes_join(self, items):
 
 
 def _bytes_fromhex(cls, s):
-    if isinstance(s, (bytes, bytearray)):
-        s = s.decode()
+    if not isinstance(s, str):
+        if isinstance(s, (bytes, bytearray)) or _lookup(type(s), "__buffer__", _MISSING) is not _MISSING:
+            s = bytes(memoryview(s)).decode("latin-1")
+        else:
+            raise TypeError("fromhex() argument must be str or bytes-like, not %s" % _tname(s))
+    # Only ASCII whitespace separates digits, as CPython's Py_ISSPACE.
     out = []
     i = 0
     n = len(s)
     while i < n:
-        if s[i].isspace():
+        if s[i] in " \t\n\r\x0b\x0c":
             i += 1
             continue
-        if i + 1 >= n or s[i + 1].isspace():
-            raise ValueError("non-hexadecimal number found in fromhex() arg at position %d" % (i + 1 if i + 1 < n else i))
-        try:
-            out.append(int(s[i:i + 2], 16))
-        except ValueError:
-            raise ValueError("non-hexadecimal number found in fromhex() arg at position %d" % i) from None
+        top = _HEX_DIGITS.find(s[i].lower()) if s[i].isascii() else -1
+        if top < 0:
+            raise ValueError("non-hexadecimal number found in fromhex() arg at position %d" % i)
+        if i + 1 >= n:
+            raise ValueError("fromhex() arg must contain an even number of hexadecimal digits")
+        bot = _HEX_DIGITS.find(s[i + 1].lower()) if s[i + 1].isascii() else -1
+        if bot < 0:
+            raise ValueError("non-hexadecimal number found in fromhex() arg at position %d" % (i + 1))
+        out.append(top * 16 + bot)
         i += 2
     return cls(bytes(out))
+
+
+_HEX_DIGITS = "0123456789abcdef"
 
 
 def _exec_buffer(src, g, l, is_eval):
@@ -4658,12 +4684,14 @@ def _ba_insert(b, i, v):
 
 
 def _ba_remove(b, v):
-    data = list(b)
-    try:
-        data.remove(v)
-    except ValueError:
-        raise ValueError("value not found in bytearray") from None
-    _native.bytearray_set(b, bytes(data))
+    v = _index(v)
+    if not 0 <= v < 256:
+        raise ValueError("byte must be in range(0, 256)")
+    data = bytes(b)
+    i = data.find(v)
+    if i < 0:
+        raise ValueError("value not found in bytearray")
+    _native.bytearray_set(b, data[:i] + data[i + 1:])
 
 
 def _ba_reverse(b):
@@ -4683,6 +4711,10 @@ def _ba_iadd(b, other):
 
 def _ba_mul(b, n):
     return bytearray(bytes(b) * n)
+
+
+def _ba_append(b, v):
+    b.append(_index(v))
 
 
 def _ba_imul(b, n):

@@ -748,6 +748,11 @@ fn inplaceNative(vm: *Vm, op: BinOp, a: Value, b: Value) Err!?Value {
         _ = try coll.dictUpdateValue(vm, a, b);
         return a;
     }
+    if (ka == .bytearray and op == .mul) {
+        const n = intArg(vm, b) orelse return null;
+        try seq.bytearrayRepeatInPlace(vm, a.asRef(), n);
+        return a;
+    }
     if (ka == .bytearray and op == .add) {
         const kb = kindOf(vm, b) orelse return null;
         if (kb != .bytes and kb != .bytearray) return null;

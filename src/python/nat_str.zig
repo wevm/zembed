@@ -1270,13 +1270,19 @@ fn bytesNew(vm: *Vm, a: Args) Err!Value {
     if (x.isRef() and (vm.heap.kind(x.asRef()) == .bytes or vm.heap.kind(x.asRef()) == .bytearray)) {
         return nat_num.boxAs(vm, cls.asRef(), try seq.newBytes(vm, seq.bytesOf(vm, x)));
     }
-    if (try coll.fastItems(vm, x)) |items| {
+    if (try coll.fastItems(vm, x)) |items| if (allInts(vm, items)) {
         var b = text.Buf.init(vm);
         defer b.deinit();
         for (items) |item| try b.byte(try seq.byteValue(vm, item));
         return nat_num.boxAs(vm, cls.asRef(), try seq.newBytes(vm, b.items()));
-    }
+    };
     return vm.preludeTail("_bytes_new", &.{ cls, x, enc, errors });
+}
+
+/// Whether every item is an int, so no `__index__` needs a call.
+fn allInts(vm: *Vm, items: []const Value) bool {
+    for (items) |item| if (!num.isInt(vm, item)) return false;
+    return true;
 }
 
 fn bytesFromList(vm: *Vm, a: Args) Err!Value {
@@ -1300,7 +1306,9 @@ fn bytesRepr(vm: *Vm, a: Args) Err!Value {
     var b = text.Buf.init(vm);
     defer b.deinit();
     const is_array = v.isRef() and vm.heap.kind(v.asRef()) == .bytearray;
-    if (is_array) try b.add("bytearray(");
+    // A subclass shows its own name, as CPython's tp_name.
+    if (is_array) try b.add(object.typeName(vm, v));
+    if (is_array) try b.byte('(');
     try seq.writeBytesRepr(&b, seq.bytesOf(vm, v));
     if (is_array) try b.byte(')');
     return b.toStr();
@@ -1322,7 +1330,14 @@ fn bytesContains(vm: *Vm, a: Args) Err!Value {
 }
 
 fn bytesHex(vm: *Vm, a: Args) Err!Value {
-    if (a.count() > 1) return vm.preludeTail("_bytes_hex_sep", &.{ a.at(0), a.at(1), natives.opt(vm, a, 2, "bytes_per_sep", Value.small(1).?) });
+    if (a.count() > 1 or a.names.len > 0) {
+        const sep = natives.opt(vm, a, 1, "sep", .empty);
+        // Only bytes_per_sep, with no separator, leaves the digits whole.
+        if (sep != .empty) {
+            const per = natives.opt(vm, a, 2, "bytes_per_sep", Value.small(1).?);
+            return vm.preludeTail("_bytes_hex_sep", &.{ a.at(0), sep, per });
+        }
+    }
     var b = text.Buf.init(vm);
     defer b.deinit();
     for (seq.bytesOf(vm, a.at(0))) |c| try b.print("{x:0>2}", .{c});
@@ -1438,6 +1453,7 @@ fn bytearrayNew(vm: *Vm, a: Args) Err!Value {
 fn bytearrayAppend(vm: *Vm, a: Args) Err!Value {
     try natives.methodArity(vm, a, "append", 1, 1);
     const ba_v = a.at(0);
+    if (!num.isInt(vm, a.at(1))) return vm.preludeTail("_ba_append", &.{ ba_v, a.at(1) });
     const b = try seq.byteValue(vm, a.at(1));
     const n = seq.bytesOf(vm, ba_v).len;
     try seq.bytearrayReserve(vm, ba_v.asRef(), n + 1);
