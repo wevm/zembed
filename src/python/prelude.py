@@ -1819,7 +1819,9 @@ def _str_join(sep, it):
 def _str_rsplit(s, sep, maxsplit):
     if sep is None:
         parts = s.split()
-        if maxsplit < 0 or maxsplit >= len(parts) - 1:
+        # With splits to spare, every word stands alone. Otherwise the last piece keeps
+        # its leading whitespace.
+        if maxsplit < 0 or maxsplit >= len(parts):
             return parts
         # Split from the right on runs of whitespace.
         out = []
@@ -2847,9 +2849,15 @@ def _slice_repr(self):
 
 
 # Bytes methods run the str method on a text whose bytes above 127 map to private-use
-# characters, which have no case and are neither letters, digits nor spaces.
+# characters, which have no case and are neither letters, digits nor spaces. So do the
+# separators 0x1C to 0x1F, which str counts as whitespace and bytes does not.
 def _b2s(b):
-    return "".join([chr(c) if c < 128 else chr(0xE000 + c) for c in b])
+    return "".join([chr(c) if c < 128 and not 0x1C <= c <= 0x1F else chr(0xE000 + c)
+                    for c in b])
+
+
+# Bytes split lines only at \n and \r, where str also splits at \v and \f.
+_BYTES_LINES = {0x0B: 0xE00B, 0x0C: 0xE00C}
 
 
 def _s2b(s, cls):
@@ -2887,6 +2895,8 @@ def _bytes_method(name):
     def method(self, *args, **kwargs):
         cls = bytearray if isinstance(self, bytearray) else bytes
         s = _b2s(self)
+        if name == "splitlines":
+            s = s.translate(_BYTES_LINES)
         args = tuple([_bytes_arg(a) for a in args])
         # A search takes a byte value as its needle.
         if name in _BYTE_NEEDLE and args and not isinstance(args[0], str):

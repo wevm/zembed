@@ -5630,3 +5630,33 @@ test "py: mmap maps a file through to its bytes and keeps an anonymous map in me
     , 0, "b'567' 9 19 b'a74' 20\nb'abc345'\nb'abc3' True <mmap.mmap closed=True>\n" ++
         "b'xyz\\x00xyz\\x00' [b'x', b'y'] 6\nmmap can't modify a readonly memory map.\n", "");
 }
+
+test "py: str and bytes split from the right, check arity and bound their searches" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Bytes count no 0x1C as whitespace and no \v as a line break, where str counts both.
+    try expectPython(box.py,
+        \\import sys
+        \\print('abbbc'.rsplit('bb'), b'abbbc'.rsplit(b'bb'), '  a  b'.rsplit(None, 1))
+        \\print(b'a\x1cb'.split(), b'a\x0bb\rc'.splitlines(), 'ab'.rfind('b', sys.maxsize + 1, 0))
+        \\for call in (lambda: 'abc'.islower(42), lambda: 'a\tb'.expandtabs(4, 5),
+        \\             lambda: 'abc'.removeprefix('a', 'b')):
+        \\    try:
+        \\        call()
+        \\    except TypeError as e:
+        \\        print(type(e).__name__)
+        \\for call in (lambda: b'abc'.startswith([b'a']), lambda: b'abc'.find(1.5)):
+        \\    try:
+        \\        call()
+        \\    except TypeError as e:
+        \\        print(e)
+        \\try:
+        \\    b'abc'.find(sys.maxsize + 1)
+        \\except ValueError as e:
+        \\    print(e)
+    , 0, "['ab', 'c'] [b'ab', b'c'] ['  a', 'b']\n[b'a\\x1cb'] [b'a\\x0bb', b'c'] -1\n" ++
+        "TypeError\nTypeError\nTypeError\n" ++
+        "startswith first arg must be bytes or a tuple of bytes, not list\n" ++
+        "argument should be integer or bytes-like object, not 'float'\n" ++
+        "byte must be in range(0, 256)\n", "");
+}

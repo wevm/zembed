@@ -294,6 +294,27 @@ fn strJoin(vm: *Vm, a: Args) Err!Value {
     return .ref(cell);
 }
 
+/// Raises TypeError when a method takes more than `max` positional arguments after its
+/// receiver.
+fn atMost(vm: *Vm, a: Args, name: []const u8, max: usize) Err!void {
+    assert(a.count() > 0);
+    const n = a.count() - 1;
+    if (n <= max) return;
+    const plural = if (max == 1) "" else "s";
+    return vm.typeError("{s}() takes at most {d} argument{s} ({d} given)", .{ name, max, plural, n });
+}
+
+/// A search bound: an int, clamped to `i64` as CPython clamps it to `Py_ssize_t`.
+fn boundArg(vm: *Vm, v: Value) Err!i64 {
+    const x = unbox(vm, v);
+    if (num.toI64(vm, x)) |n| return n;
+    if (!num.isInt(vm, x)) {
+        return vm.typeError("slice indices must be integers or have an __index__ method", .{});
+    }
+    assert(!x.isSmall());
+    return if (num.isNegative(vm, x)) std.math.minInt(i64) else std.math.maxInt(i64);
+}
+
 fn maxsplitArg(vm: *Vm, a: Args, pos: usize) Err!i64 {
     const v = natives.opt(vm, a, pos, "maxsplit", Value.small(-1).?);
     return num.toI64(vm, unbox(vm, v)) orelse vm.typeError("'{s}' object cannot be interpreted as an integer", .{object.typeName(vm, v)});
@@ -416,6 +437,7 @@ const ascii_space: [128]bool = blk: {
 fn strSplit(vm: *Vm, a: Args) Err!Value {
     const v = try self(vm, a, "split");
     try natives.keywords(vm, a, "split", &.{ "sep", "maxsplit" });
+    try atMost(vm, a, "split", 2);
     const sep = natives.opt(vm, a, 1, "sep", .none);
     const maxsplit = try maxsplitArg(vm, a, 2);
     const what = "must be str or None, not";
@@ -449,14 +471,19 @@ fn strSplit(vm: *Vm, a: Args) Err!Value {
 fn strRsplit(vm: *Vm, a: Args) Err!Value {
     const v = try self(vm, a, "rsplit");
     try natives.keywords(vm, a, "rsplit", &.{ "sep", "maxsplit" });
+    try atMost(vm, a, "rsplit", 2);
     const sep = natives.opt(vm, a, 1, "sep", .none);
     const maxsplit = try maxsplitArg(vm, a, 2);
-    if (maxsplit < 0) return strSplit(vm, a);
+    // A separator of one code unit cannot overlap itself, so splitting from either end
+    // finds the same pieces. A longer one, as "bb" in "abbbc", splits from the right.
+    const symmetric = sep == .none or (text.isStr(vm, sep) and text.slice(vm, sep).len == 1);
+    if (maxsplit < 0 and symmetric) return strSplit(vm, a);
     return vm.preludeTail("_str_rsplit", &.{ v, sep, try num.fromI64(vm, maxsplit) });
 }
 
 fn strSplitlines(vm: *Vm, a: Args) Err!Value {
     const v = try self(vm, a, "splitlines");
+    try atMost(vm, a, "splitlines", 1);
     const keep = ops.fastTruth(vm, natives.opt(vm, a, 1, "keepends", .false)) orelse false;
     const out = try coll.newList(vm, &.{});
     var i: usize = 0;
@@ -617,8 +644,8 @@ fn searchBounds(vm: *Vm, a: Args, v: Value, pos: usize) Err!?Bounds {
     var end: i64 = n;
     const sv = natives.opt(vm, a, pos, "", .none);
     const ev = natives.opt(vm, a, pos + 1, "", .none);
-    if (sv != .none) start = num.toI64(vm, unbox(vm, sv)) orelse return vm.typeError("slice indices must be integers or have an __index__ method", .{});
-    if (ev != .none) end = num.toI64(vm, unbox(vm, ev)) orelse return vm.typeError("slice indices must be integers or have an __index__ method", .{});
+    if (sv != .none) start = try boundArg(vm, sv);
+    if (ev != .none) end = try boundArg(vm, ev);
     if (start < 0) start = @max(0, start + n);
     if (end < 0) end = @max(0, end + n);
     if (end > n) end = n;
@@ -1007,6 +1034,7 @@ fn strIsidentifier(vm: *Vm, a: Args) Err!Value {
 
 fn caseTest(vm: *Vm, a: Args, name: []const u8, upper: bool) Err!Value {
     const v = try self(vm, a, name);
+    try natives.methodArity(vm, a, name, 0, 0);
     const bytes = text.slice(vm, v);
     var cased = false;
     var i: usize = 0;
@@ -1029,6 +1057,7 @@ fn strIslower(vm: *Vm, a: Args) Err!Value {
 
 fn strIstitle(vm: *Vm, a: Args) Err!Value {
     const v = try self(vm, a, "istitle");
+    try natives.methodArity(vm, a, "istitle", 0, 0);
     const bytes = text.slice(vm, v);
     var cased = false;
     var prev_cased = false;
@@ -1141,6 +1170,7 @@ fn strRpartition(vm: *Vm, a: Args) Err!Value {
 
 fn strExpandtabs(vm: *Vm, a: Args) Err!Value {
     const v = try self(vm, a, "expandtabs");
+    try atMost(vm, a, "expandtabs", 1);
     const size = num.toI64(vm, unbox(vm, natives.opt(vm, a, 1, "tabsize", Value.small(8).?))) orelse 8;
     var b = text.Buf.init(vm);
     defer b.deinit();
@@ -1168,6 +1198,7 @@ fn strExpandtabs(vm: *Vm, a: Args) Err!Value {
 
 fn strRemoveprefix(vm: *Vm, a: Args) Err!Value {
     const v = try self(vm, a, "removeprefix");
+    try natives.methodArity(vm, a, "removeprefix", 1, 1);
     const p = try strArg(vm, a.at(1), "removeprefix() argument");
     const bytes = text.slice(vm, v);
     if (std.mem.startsWith(u8, bytes, p)) return text.newStrFromHeap(vm, v, p.len, bytes.len);
@@ -1176,6 +1207,7 @@ fn strRemoveprefix(vm: *Vm, a: Args) Err!Value {
 
 fn strRemovesuffix(vm: *Vm, a: Args) Err!Value {
     const v = try self(vm, a, "removesuffix");
+    try natives.methodArity(vm, a, "removesuffix", 1, 1);
     const p = try strArg(vm, a.at(1), "removesuffix() argument");
     const bytes = text.slice(vm, v);
     if (p.len > 0 and std.mem.endsWith(u8, bytes, p)) return text.newStrFromHeap(vm, v, 0, bytes.len - p.len);
@@ -1302,14 +1334,21 @@ fn bytesArg(vm: *Vm, v: Value) Err![]const u8 {
     return vm.typeError("a bytes-like object is required, not '{s}'", .{object.typeName(vm, v)});
 }
 
+/// The bytes a search looks for when its needle is no int.
+fn needleArg(vm: *Vm, v: Value) Err![]const u8 {
+    if (v.isRef() and (vm.heap.kind(v.asRef()) == .bytes or vm.heap.kind(v.asRef()) == .bytearray)) return seq.bytesOf(vm, v);
+    const what = "argument should be integer or bytes-like object, not '{s}'";
+    return vm.typeError(what, .{object.typeName(vm, v)});
+}
+
 fn bytesFind(vm: *Vm, a: Args) Err!Value {
     try natives.methodArity(vm, a, "find", 1, 3);
     const data = seq.bytesOf(vm, a.at(0));
     var sub_buf: [1]u8 = undefined;
-    const sub: []const u8 = if (a.at(1).isSmall()) blk: {
+    const sub: []const u8 = if (num.isInt(vm, a.at(1))) blk: {
         sub_buf[0] = try seq.byteValue(vm, a.at(1));
         break :blk &sub_buf;
-    } else try bytesArg(vm, a.at(1));
+    } else try needleArg(vm, a.at(1));
     const n: i64 = @intCast(data.len);
     var start: i64 = if (a.count() > 2 and a.at(2) != .none) num.toI64(vm, a.at(2)) orelse 0 else 0;
     var end: i64 = if (a.count() > 3 and a.at(3) != .none) num.toI64(vm, a.at(3)) orelse n else n;
@@ -1332,11 +1371,11 @@ fn bytesCount(vm: *Vm, a: Args) Err!Value {
     end = @min(end, n);
     if (start > end) return Value.small(0).?;
     const data = whole[@intCast(start)..@intCast(end)];
-    if (a.at(1).isSmall()) {
+    if (num.isInt(vm, a.at(1))) {
         const c = try seq.byteValue(vm, a.at(1));
         return Value.small(std.mem.count(u8, data, &.{c})).?;
     }
-    const sub = try bytesArg(vm, a.at(1));
+    const sub = try needleArg(vm, a.at(1));
     if (sub.len == 0) return Value.small(data.len + 1).?;
     return Value.small(search.count(data, sub)).?;
 }
@@ -1351,16 +1390,24 @@ fn bytesAffix(vm: *Vm, a: Args, end: bool) Err!Value {
         }
         return .false;
     }
+    const k = if (want.isRef()) vm.heap.kind(want.asRef()) else null;
+    if (k != .bytes and k != .bytearray) {
+        const name = if (end) "endswith" else "startswith";
+        const what = "{s} first arg must be bytes or a tuple of bytes, not {s}";
+        return vm.typeError(what, .{ name, object.typeName(vm, want) });
+    }
     const p = try bytesArg(vm, want);
     return .boolean(if (end) std.mem.endsWith(u8, data, p) else std.mem.startsWith(u8, data, p));
 }
 
 fn bytesStartswith(vm: *Vm, a: Args) Err!Value {
+    try natives.methodArity(vm, a, "startswith", 1, 3);
     if (a.count() > 2) return vm.preludeTail("_bytes_affix", &.{ a.at(0), a.at(1), .false, natives.opt(vm, a, 2, "", .none), natives.opt(vm, a, 3, "", .none) });
     return bytesAffix(vm, a, false);
 }
 
 fn bytesEndswith(vm: *Vm, a: Args) Err!Value {
+    try natives.methodArity(vm, a, "endswith", 1, 3);
     if (a.count() > 2) return vm.preludeTail("_bytes_affix", &.{ a.at(0), a.at(1), .true, natives.opt(vm, a, 2, "", .none), natives.opt(vm, a, 3, "", .none) });
     return bytesAffix(vm, a, true);
 }
