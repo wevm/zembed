@@ -8,7 +8,8 @@
       "find": "    const now = if (slice == 0) left else @min(slice, left);\n    const out: Fuel = .{ .fuel = now, .overdraft = left - now };\n    assert(out.fuel +| out.overdraft == left);\n    assert(slice == 0 or out.fuel <= slice);",
       "replace": "    const now = if (slice == 0) left else left;\n    const out: Fuel = .{ .fuel = now, .overdraft = left - now };\n    assert(out.fuel +| out.overdraft == left);",
       "check": [
-        "sim"
+        "sim",
+        "-Dsim-only=zembed"
       ]
     },
     {
@@ -17,7 +18,8 @@
       "find": "    const out: Fuel = .{ .fuel = now, .overdraft = left - now };\n    assert(out.fuel +| out.overdraft == left);",
       "replace": "    const out: Fuel = .{ .fuel = now, .overdraft = 0 };",
       "check": [
-        "sim"
+        "sim",
+        "-Dsim-only=zembed"
       ]
     },
     {
@@ -26,7 +28,8 @@
       "find": "            if (left == 0) return stop(state, .{ .phase = .failed, .reason = .budget });\n            assert(state.slice != 0);",
       "replace": "            if (left == std.math.maxInt(u64)) return stop(state, .{ .phase = .failed, .reason = .budget });",
       "check": [
-        "sim"
+        "sim",
+        "-Dsim-only=zembed"
       ]
     },
     {
@@ -35,7 +38,8 @@
       "find": "            if (state.phase != .waiting) return .refused;",
       "replace": "            if (state.phase != .waiting and state.phase != .paused) return .refused;",
       "check": [
-        "sim"
+        "sim",
+        "-Dsim-only=zembed"
       ]
     },
     {
@@ -44,7 +48,8 @@
       "find": "    return begin(state, state.stage, left);",
       "replace": "    return begin(state, .module, left);",
       "check": [
-        "sim"
+        "sim",
+        "-Dsim-only=zembed"
       ]
     },
     {
@@ -53,7 +58,8 @@
       "find": "            if (state.phase != .paused) return .refused;",
       "replace": "            if (state.phase != .paused and state.phase != .done) return .refused;",
       "check": [
-        "sim"
+        "sim",
+        "-Dsim-only=zembed"
       ]
     },
     {
@@ -62,7 +68,8 @@
       "find": "    const now = if (slice == 0) left else @min(slice, left);",
       "replace": "    const now = @min(slice, left);",
       "check": [
-        "sim"
+        "sim",
+        "-Dsim-only=zembed"
       ]
     },
     {
