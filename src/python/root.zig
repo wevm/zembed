@@ -11,6 +11,7 @@ const text = @import("text.zig");
 const gc = @import("gc.zig");
 const image = @import("image.zig");
 const imports = @import("imports.zig");
+const capi = @import("capi/capi.zig");
 
 pub const Options = vm_mod.Options;
 pub const Stop = vm_mod.Stop;
@@ -24,6 +25,12 @@ pub const Clock = vm_mod.Clock;
 pub const compiler = @import("compiler.zig");
 
 pub const InitError = image.StartError;
+/// Why `writeImage` failed: its writer failed, or a C extension loaded (PY-001, law X6).
+pub const ImageError = if (capi.enabled) std.Io.Writer.Error || error{ExtensionLoaded} else std.Io.Writer.Error;
+/// Whether the core links the C API bridge, which `Options.c_heap` feeds.
+pub const capi_enabled = capi.enabled;
+/// The C API bridge of a machine's `vm`, which the simulation verifies.
+pub const capiBridge = capi.bridgeOf;
 
 pub const Machine = struct {
     vm: vm_mod.Vm,
@@ -62,8 +69,11 @@ pub const Machine = struct {
     }
 
     /// Write the machine's startup image. The machine must not have started a source.
-    pub fn writeImage(m: *const Machine, out: *std.Io.Writer) std.Io.Writer.Error!void {
+    pub fn writeImage(m: *const Machine, out: *std.Io.Writer) ImageError!void {
         assert(m.vm.roots.frame == 0);
+        // Law X6: the C heap holds absolute pointers, so a machine that loaded an extension
+        // has no relocatable form.
+        if (capi.enabled and capi.loaded(&m.vm)) return error.ExtensionLoaded;
         try image.write(&m.vm, out);
     }
 
@@ -81,6 +91,7 @@ pub const Machine = struct {
             .argv = options.argv,
             .env = options.env,
         };
+        if (capi.enabled) capi.attach(&m.vm, options.c_heap);
         assert(m.vm.heap.top == @import("heap.zig").Heap.first);
     }
 

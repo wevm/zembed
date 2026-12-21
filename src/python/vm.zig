@@ -21,6 +21,7 @@ const num_fast = @import("num_fast.zig");
 const num = @import("num.zig");
 const natives = @import("natives.zig");
 const seq_mod = @import("seq.zig");
+const capi = @import("capi/capi.zig");
 
 pub const Value = heap_mod.Value;
 pub const Heap = heap_mod.Heap;
@@ -223,6 +224,9 @@ pub const Mode = enum(u8) {
     /// A `__hash__` call from the prelude's `_hash`: push the hash of the result. The call
     /// charges one unit as a native and the method its instructions.
     hash,
+    /// A frame that C called through the C API (law X5): its return or exception stops the
+    /// nested run that waits on it, and the caller is C.
+    capi,
 };
 
 /// Code object fields.
@@ -557,6 +561,9 @@ pub const Options = struct {
     cwd: []const u8 = "/",
     /// The `NAME=VALUE` strings `os.environ` holds.
     env: []const []const u8 = &.{},
+    /// The C heap of a core built with the C API, which bounds what C extensions allocate.
+    /// Empty, the machine loads no extension.
+    c_heap: if (capi.enabled) []align(16) u8 else void = if (capi.enabled) &.{} else {},
 };
 
 pub const Stop = union(enum) { paused, done: Result };
@@ -893,6 +900,8 @@ pub const Vm = struct {
                     vm.throw_into = .none;
                     vm.throw_via = .none;
                     vm.repr_depth = 0;
+                    // A C call that collected stored its result, so its instruction reruns.
+                    if (capi.enabled and capi.rerun(vm)) break :blk false;
                     break :blk !vm.collect();
                 }) {
                     // An unwind of the MemoryError that cannot allocate would raise it again
@@ -1223,6 +1232,7 @@ pub const Vm = struct {
             vm.retry_after_gc = false;
             if (vm.done != null or vm.unwinding or vm.throw_into != .none) return;
             if (vm.switch_pending or vm.trace_set) return;
+            if (capi.enabled and capi.stopping(vm)) return;
             if (vm.roots.frame == frame) {
                 r.pc = vm.frameInt(frame, F.pc);
                 r.s = vm.frameInt(frame, F.sp);
@@ -3902,6 +3912,7 @@ pub const Vm = struct {
             return vm.finish(hooks, status);
         }
         if (mode == .first or mode == .hash) return vm.deliverProtocol(frame, mode, value);
+        if (capi.enabled and mode == .capi) return vm.deliverCapi(frame, value);
         const extra = vm.heap.field(frame, F.extra).*;
         const arg = vm.frameInt(frame, F.arg);
         vm.heap.field(frame, F.back).* = .none;
@@ -3923,7 +3934,7 @@ pub const Vm = struct {
             },
             .negate => vm.pushResult(.boolean(value != .true)),
             .jump => vm.setFrameInt(vm.roots.frame, F.pc, arg),
-            .top, .report, .first, .hash => unreachable,
+            .top, .report, .first, .hash, .capi => unreachable,
         }
     }
 
@@ -3959,6 +3970,76 @@ pub const Vm = struct {
         vm.setFrameInt(caller, F.sp, vm.sp() - pop);
         if (helper != 0) return vm.enter(helper, .call, 0);
         vm.pushResult(result);
+    }
+
+    /// Pop a `.capi` frame and record its result for the nested run, which stops (law X5).
+    fn deliverCapi(vm: *Vm, frame: u32, value: Value) void {
+        const back = vm.heap.field(frame, F.back).*;
+        vm.heap.field(frame, F.back).* = .none;
+        vm.roots.frame = if (back == .none) 0 else back.asRef();
+        vm.depth -= 1;
+        vm.reclaim(frame);
+        capi.delivered(vm, value);
+    }
+
+    /// How a nested run that C started ended.
+    pub const CapiEnd = enum { returned, raised, fuel, memory, done };
+
+    /// Run the prepared `frame` to its return inside a C call, for the C API (law X5). The
+    /// loop never pauses, preempts, rings the alarm, runs finalizers or switches threads, so
+    /// the C frame below it never waits. A returned value goes to `capi.delivered`, and an
+    /// exception stays in `roots.exc`. When the fuel runs out or the run ends, the frames
+    /// above the caller's are dropped, and the instruction that called C ends the run.
+    pub fn runCapi(vm: *Vm, frame: u32) CapiEnd {
+        comptime assert(capi.enabled);
+        // Collections move frames, so the caller's frame is found by depth, not by offset.
+        const depth = vm.depth;
+        vm.enter(frame, .capi, 0);
+        capi.setStopping(vm, false);
+        defer capi.setStopping(vm, false);
+        while (!capi.stopping(vm)) {
+            if (vm.done != null or vm.fuel == 0) {
+                vm.dropFramesTo(depth);
+                vm.unwinding = false;
+                vm.roots.exc = .none;
+                return if (vm.done != null) .done else .fuel;
+            }
+            const outcome = if (vm.unwinding) blk: {
+                const before = vm.fuel;
+                vm.fuel -= 1;
+                break :blk vm.unwind() catch |err| refund(vm, err, before);
+            } else if (vm.tracing()) vm.traceStep() else vm.hot(0);
+            outcome catch |err| switch (err) {
+                error.NeedGc => if (!capi.rerun(vm)) {
+                    vm.tail_frame = 0;
+                    vm.throw_into = .none;
+                    vm.throw_via = .none;
+                    vm.repr_depth = 0;
+                    if (!vm.collect()) {
+                        if (vm.unwinding and vm.roots.exc == vm.roots.memory_error) return .memory;
+                        if (!vm.raiseMemory()) return .memory;
+                    }
+                },
+                error.Raise => vm.beginUnwind(),
+                error.TailCall => unreachable,
+                error.Entered => {},
+                error.Limit => vm.fuel = 0,
+            };
+        }
+        assert(vm.depth == depth);
+        return if (vm.roots.exc != .none) .raised else .returned;
+    }
+
+    /// Pop the frames above the frame at `depth`, which a nested run of C left unfinished.
+    fn dropFramesTo(vm: *Vm, depth: u32) void {
+        comptime assert(capi.enabled);
+        assert(vm.depth >= depth);
+        while (vm.depth > depth and vm.roots.frame != 0) {
+            const back = vm.heap.field(vm.roots.frame, F.back).*;
+            vm.heap.field(vm.roots.frame, F.back).* = .none;
+            vm.roots.frame = if (back == .none) 0 else back.asRef();
+            vm.depth -= 1;
+        }
     }
 
     /// Return a popped frame's cell to the heap when it is the newest cell and nothing refers
@@ -4031,6 +4112,16 @@ pub const Vm = struct {
         if (vm.heap.field(frame, F.gen).* != .none) try call_mod.generatorRaised(vm, frame);
         const e = vm.roots.exc;
         if (mode == .top) return vm.uncaught(e);
+        if (capi.enabled and mode == .capi) {
+            // The exception stays in `roots.exc` for C, which receives it as its error.
+            const back = vm.heap.field(frame, F.back).*;
+            vm.heap.field(frame, F.back).* = .none;
+            vm.roots.frame = if (back == .none) 0 else back.asRef();
+            vm.depth -= 1;
+            vm.unwinding = false;
+            capi.setStopping(vm, true);
+            return;
+        }
         if (mode == .report) {
             // The reporter itself failed. End the run without another report.
             vm.roots.frame = 0;

@@ -19,6 +19,11 @@ pub const Host = python.Host;
 
 pub const Error = error{ OutOfMemory, Limit };
 
+/// Whether the core links the C API bridge, whose machines take a C heap (PY-001).
+const capi = available and python.capi_enabled;
+/// The C heap of a machine in a core with the C API, which bounds what extensions allocate.
+const c_heap_bytes: usize = 32 << 20;
+
 /// The most arguments after `-c` a run takes, `max_python_argv` in src/abi/contract.zon.
 pub const max_argv = 15;
 /// Fuel in one slice of `Running.advance`.
@@ -153,6 +158,8 @@ const Local = struct {
     copies: std.heap.ArenaAllocator,
     machine: python.Machine,
     result: ?python.Result = null,
+    /// The machine's C heap in a core with the C API, reserved without a fill.
+    c_heap: if (capi) []align(16) u8 else void = if (capi) &.{} else {},
 
     /// Builds the machine and compiles the source, with no slice run. The run keeps no slice
     /// of `invocation` except its tree, access, tools and host, which must outlive it.
@@ -193,6 +200,12 @@ const Local = struct {
         }
         const env = try arena.alloc([]const u8, invocation.env.len);
         for (env, invocation.env) |*copy, entry| copy.* = try arena.dupe(u8, entry);
+        if (capi) {
+            const raw = gpa.rawAlloc(c_heap_bytes, .@"16", @returnAddress()) orelse
+                return error.OutOfMemory;
+            self.c_heap = @alignCast(raw[0..c_heap_bytes]);
+        }
+        errdefer if (capi) gpa.rawFree(self.c_heap, .@"16", @returnAddress());
         self.machine.init(.{
             .memory = memory,
             .marks = marks,
@@ -205,6 +218,7 @@ const Local = struct {
             .argv = self.argv[0 .. 1 + extra],
             .env = env,
             .host = invocation.host,
+            .c_heap = if (capi) self.c_heap else {},
         }) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             error.PreludeFailed => error.Limit,
@@ -297,6 +311,7 @@ const Local = struct {
         const gpa = self.gpa;
         self.machine.deinit();
         self.copies.deinit();
+        if (capi) gpa.rawFree(self.c_heap, .@"16", @returnAddress());
         gpa.rawFree(std.mem.sliceAsBytes(self.marks), .of(u32), @returnAddress());
         gpa.rawFree(self.memory, .@"8", @returnAddress());
         gpa.destroy(self);

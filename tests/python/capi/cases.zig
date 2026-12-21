@@ -1,0 +1,24 @@
+//! The C API bridge's cases: Python scripts against the test extension of `ext/`, each with
+//! the output CPython 3.15 printed. To record a reply, build the extension for CPython with
+//! `zig cc -shared -fPIC -I<include/python3.15> ext/_capi_test/_capi_test.c -o
+//! _capi_test.cpython-315-x86_64-linux-gnu.so`, then run `python3.15 cases/NAME.py` with
+//! that directory on `PYTHONPATH`.
+
+/// One script and the output CPython printed for it.
+pub const Case = struct {
+    /// The case's file name, without its extension.
+    name: []const u8,
+    /// The script.
+    source: []const u8,
+    /// What CPython 3.15 wrote to standard output.
+    expected: []const u8,
+};
+
+/// Every case, in the order the suite runs them.
+pub const all = [_]Case{
+    .{ .name = "calls", .source = @embedFile("cases/calls.py"), .expected = @embedFile("cases/calls.out") },
+    .{ .name = "values", .source = @embedFile("cases/values.py"), .expected = @embedFile("cases/values.out") },
+    .{ .name = "errors", .source = @embedFile("cases/errors.py"), .expected = @embedFile("cases/errors.out") },
+    .{ .name = "classes", .source = @embedFile("cases/classes.py"), .expected = @embedFile("cases/classes.out") },
+    .{ .name = "memory", .source = @embedFile("cases/memory.py"), .expected = @embedFile("cases/memory.out") },
+};

@@ -1,0 +1,16 @@
+capi-test 1
+42 abab
+5
+['Hello, Ann! (1)']
+['Hi, Bo! (1)', 'Hi, Bo! (2)']
+['Hey, Cy! (1)']
+0 6
+(2, {'a': 3, 'b': 'x'})
+(-7, 7, 'hel', b'ab', 2.5, None, {'one': 1, 'pair': (2, 3)}, [123456789, None, 0.125])
+(6, 0.75, 's', b'yy', [1], 1)
+(8, 1.5, 't', b'', None, 0)
+42 capi Return the extension's version.
+TypeError: add() takes exactly 2 arguments (1 given)
+TypeError: 'str' object cannot be interpreted as an integer
+TypeError: greet() missing required argument 'name' (pos 1)
+TypeError: _capi_test.version() takes no arguments (1 given)

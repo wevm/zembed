@@ -1415,6 +1415,38 @@ pub fn build(b: *std.Build) void {
         if (selected(sim_only, "budget")) sim_step.dependOn(own);
     }
 
+    // The C API bridge (src/python/capi) through the Zig SDK, on a core that links the test
+    // extension of tests/python/capi/ext. Expected outputs come from CPython 3.15.
+    {
+        const backend = jsCellModule(b, b.graph.host, .ReleaseSafe, realm_stored);
+        const files = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+        const capi_sdk = b.createModule(.{
+            .root_source_file = b.path("src/sdk/root.zig"),
+            .target = b.graph.host,
+            .optimize = .Debug,
+            .imports = &.{
+                .{ .name = "backend", .module = backend },
+                .{ .name = "abi", .module = abiModule(b) },
+                .{ .name = "files", .module = files },
+                .{ .name = "shell", .module = shellModule(b, files) },
+                .{ .name = "python", .module = pythonCapiModule(b, b.graph.host, .ReleaseSafe) },
+            },
+        });
+        const capi_tests = b.addTest(.{
+            .name = "sdk-capi",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/sdk/capi.test.zig"),
+                .target = b.graph.host,
+                .optimize = .Debug,
+                .imports = &.{.{ .name = "sdk", .module = capi_sdk }},
+            }),
+            .filters = if (b.option([]const u8, "capi-filter", "C API tests whose name holds this text")) |text| &.{text} else &.{},
+        });
+        capi_tests.root_module.addAnonymousImport("capi_cases", .{ .root_source_file = b.path("tests/python/capi/cases.zig") });
+        check.dependOn(&capi_tests.step);
+        b.step("test:zig:capi", "The C API bridge through the Zig SDK on the test extension").dependOn(&b.addRunArtifact(capi_tests).step);
+    }
+
     // Sizes against bench/budgets.zon: the stripped ReleaseSafe cell and the wasm module.
     const budget_cell = if (target.query.isNative()) diff_zembed else cross: {
         const backend = jsCellModule(b, target, .ReleaseSafe, realm_stored);
@@ -1833,8 +1865,57 @@ fn capitalized(b: *std.Build, name: []const u8) []const u8 {
 fn pythonImport(b: *std.Build) *std.Build.Module {
     return b.createModule(.{
         .root_source_file = b.path("src/python/root.zig"),
-        .imports = &.{.{ .name = "python_image", .module = pythonImage(b) }},
+        .imports = &.{
+            .{ .name = "python_image", .module = pythonImage(b) },
+            .{ .name = "python_capi", .module = capiOptions(b, false) },
+        },
     });
+}
+
+/// The `python_capi` options of a Python module: whether it links the C API bridge
+/// (src/python/capi). Without it, the bridge's files stay unanalyzed.
+fn capiOptions(b: *std.Build, enabled: bool) *std.Build.Module {
+    const name = if (enabled) "python-capi-on" else "python-capi-off";
+    if (b.modules.get(name)) |module| return module;
+    const options = b.addOptions();
+    options.addOption(bool, "enabled", enabled);
+    const module = options.createModule();
+    b.modules.put(b.graph.arena, name, module) catch @panic("out of memory");
+    return module;
+}
+
+/// The Python interpreter with the C API bridge and the test extension of
+/// tests/python/capi/ext, which the registry `zembed_rt_extensions` names.
+fn pythonCapiModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    const module = b.createModule(.{
+        .root_source_file = b.path("src/python/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        // The C API casts function pointers between their declared types, as CPython does.
+        .sanitize_c = .off,
+        .imports = &.{
+            .{ .name = "python_image", .module = pythonImage(b) },
+            .{ .name = "python_capi", .module = capiOptions(b, true) },
+        },
+    });
+    module.addIncludePath(b.path("src/python/capi/include/cpython"));
+    module.addIncludePath(b.path("src/python/capi/include"));
+    const flags: []const []const u8 = &.{ "-std=c11", "-fno-strict-aliasing", "-fwrapv" };
+    module.addCSourceFiles(.{ .root = b.path("src/python/capi/c"), .files = &.{ "statics.c", "varargs.c", "spec.c", "layout.c" }, .flags = flags });
+    module.addCSourceFiles(.{ .root = b.path("tests/python/capi/ext/_capi_test"), .files = &.{"_capi_test.c"}, .flags = flags });
+    const registry = b.addWriteFiles().add("registry.c",
+        \\#include <stddef.h>
+        \\typedef struct { const char *name; void *(*init)(void); } zembed_extension;
+        \\extern void *PyInit__capi_test(void);
+        \\const zembed_extension zembed_rt_extensions[] = {
+        \\    {"_capi_test", PyInit__capi_test},
+        \\    {NULL, NULL},
+        \\};
+        \\
+    );
+    module.addCSourceFile(.{ .file = registry, .flags = flags });
+    return module;
 }
 
 /// The Python startup image (src/python/image.zig), which tools/pyimage.zig records from a
@@ -1848,7 +1929,10 @@ fn pythonImage(b: *std.Build) *std.Build.Module {
     const none = b.createModule(.{ .root_source_file = empty });
     const bootstrap = b.createModule(.{
         .root_source_file = b.path("src/python/root.zig"),
-        .imports = &.{.{ .name = "python_image", .module = none }},
+        .imports = &.{
+            .{ .name = "python_image", .module = none },
+            .{ .name = "python_capi", .module = capiOptions(b, false) },
+        },
     });
     const tool = devTool(b, "pyimage", "tools/pyimage.zig", &.{.{ .name = "python", .module = bootstrap }});
     const run = b.addRunArtifact(tool);
@@ -1869,7 +1953,10 @@ fn pythonModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
         .root_source_file = b.path("src/python/root.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "python_image", .module = pythonImage(b) }},
+        .imports = &.{
+            .{ .name = "python_image", .module = pythonImage(b) },
+            .{ .name = "python_capi", .module = capiOptions(b, false) },
+        },
     });
 }
 

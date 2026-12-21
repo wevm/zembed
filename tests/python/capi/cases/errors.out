@@ -1,0 +1,8 @@
+ValueError: bad value
+Error _capi_test True custom failure [1, 2]
+('caught', 'ZeroDivisionError', 'division by zero')
+('returned', 'fine')
+KeyError passed through: 'missing'
+LookupError: boom 7
+ababab
+ZeroDivisionError: division by zero

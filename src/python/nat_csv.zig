@@ -11,6 +11,7 @@ const assert = std.debug.assert;
 const vm_mod = @import("vm.zig");
 const heap_mod = @import("heap.zig");
 const natives = @import("natives.zig");
+const capi = @import("capi/capi.zig");
 const object = @import("object.zig");
 const coll = @import("coll.zig");
 const text = @import("text.zig");
@@ -471,6 +472,7 @@ fn sourceOf(vm: *Vm, st: []Value) Err!?Source {
     const m = try object.lookupClass(vm, cls, vm.name(.__next__)) orelse return null;
     if (!m.isRef() or vm.heap.kind(m.asRef()) != .native) return null;
     const index: u32 = @intCast(vm.heap.field(m.asRef(), 0).asSmall());
+    if (capi.enabled and capi.isC(index)) return null;
     if (natives.all[index].func != &nat_io.textNext) return null;
     const list = try object.instanceGet(vm, v, vm.name(._fast)) orelse return null;
     const fs = nat_io.stateOf(vm, list) orelse return null;

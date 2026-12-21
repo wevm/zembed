@@ -1,0 +1,19 @@
+bool 1
+bool 0
+int 5
+int -12
+int overflow 1
+int overflow -1
+float 2.500
+str 5 chars 5 bytes 'plain'
+str 8 chars 14 bytes 'héllo 世😀'
+bytes 2 'by'
+tuple 2 first 1
+tuple 0 first None
+dict 2 total 3
+other NoneType
+list now 2 last Ellipsis [1, Ellipsis]
+{'t': (1, 2.5, 'xé'), 'l': [b'ab', None, True], 'nested': {'k': [1, [2, [3]]]}, 'big': 1099511627776}
+(0, -1180591620717411303424, 1393796574908163946345982392040522594123776)
+(18446744073709551611, 5, 25)
+(255, -255, 65025)

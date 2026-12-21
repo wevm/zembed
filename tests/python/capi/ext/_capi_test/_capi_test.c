@@ -1,0 +1,342 @@
+/* The C API bridge's test extension (MIT OR Apache-2.0). Every function exercises one part
+   of the C API that a real extension uses, and builds the same against CPython, whose
+   output the cases in tests/python/capi/cases record. */
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+#include <stddef.h>
+
+static PyObject *CapiError;
+
+/* The module's state: what each machine's copy of the module keeps apart. */
+typedef struct {
+    PyObject *held;
+    long ticks;
+} State;
+
+static State *state_of(PyObject *module) {
+    return (State *)PyModule_GetState(module);
+}
+
+/* Module functions, one per calling convention. */
+
+static PyObject *version(PyObject *module, PyObject *unused) {
+    (void)module;
+    (void)unused;
+    return PyUnicode_FromString("capi-test 1");
+}
+
+static PyObject *double_it(PyObject *module, PyObject *arg) {
+    (void)module;
+    return PyNumber_Add(arg, arg);
+}
+
+static PyObject *add(PyObject *module, PyObject *args) {
+    long a, b;
+    (void)module;
+    if (!PyArg_ParseTuple(args, "ll:add", &a, &b))
+        return NULL;
+    return PyLong_FromLong(a + b);
+}
+
+static PyObject *greet(PyObject *module, PyObject *args, PyObject *kwargs) {
+    static char *keywords[] = {"name", "greeting", "times", NULL};
+    const char *name;
+    const char *greeting = "Hello";
+    int times = 1;
+    (void)module;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "s|si:greet", keywords, &name, &greeting, &times))
+        return NULL;
+    PyObject *list = PyList_New(0);
+    if (!list)
+        return NULL;
+    for (int i = 0; i < times; i++) {
+        PyObject *line = PyUnicode_FromFormat("%s, %s! (%d)", greeting, name, i + 1);
+        if (!line || PyList_Append(list, line) < 0) {
+            Py_XDECREF(line);
+            Py_DECREF(list);
+            return NULL;
+        }
+        Py_DECREF(line);
+    }
+    return list;
+}
+
+static PyObject *sum_fast(PyObject *module, PyObject *const *args, Py_ssize_t nargs) {
+    long long total = 0;
+    (void)module;
+    for (Py_ssize_t i = 0; i < nargs; i++) {
+        long long v = PyLong_AsLongLong(args[i]);
+        if (v == -1 && PyErr_Occurred())
+            return NULL;
+        total += v;
+    }
+    return PyLong_FromLongLong(total);
+}
+
+static PyObject *kw_fast(PyObject *module, PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames) {
+    (void)module;
+    Py_ssize_t nkw = kwnames ? PyTuple_GET_SIZE(kwnames) : 0;
+    PyObject *kw = PyDict_New();
+    if (!kw)
+        return NULL;
+    for (Py_ssize_t i = 0; i < nkw; i++) {
+        if (PyDict_SetItem(kw, PyTuple_GET_ITEM(kwnames, i), args[nargs + i]) < 0) {
+            Py_DECREF(kw);
+            return NULL;
+        }
+    }
+    return Py_BuildValue("nN", nargs, kw);
+}
+
+/* Values in both directions. */
+
+static PyObject *build(PyObject *module, PyObject *unused) {
+    (void)module;
+    (void)unused;
+    return Py_BuildValue("(iIs#y#dO{s:i,s:(ii)}[l,z,N])", -7, 7u, "hello", (Py_ssize_t)3, "abc",
+                         (Py_ssize_t)2, 2.5, Py_None, "one", 1, "pair", 2, 3, 123456789L, NULL,
+                         PyFloat_FromDouble(0.125));
+}
+
+static PyObject *parse_all(PyObject *module, PyObject *args) {
+    int i;
+    double d;
+    const char *s;
+    const char *y;
+    Py_ssize_t ylen;
+    PyObject *o;
+    int flag = 0;
+    (void)module;
+    if (!PyArg_ParseTuple(args, "idsy#O|p:parse_all", &i, &d, &s, &y, &ylen, &o, &flag))
+        return NULL;
+    return Py_BuildValue("(idsy#Oi)", i * 2, d / 2, s, y, ylen, o, flag);
+}
+
+static PyObject *describe(PyObject *module, PyObject *arg) {
+    (void)module;
+    if (PyBool_Check(arg))
+        return PyUnicode_FromFormat("bool %d", arg == Py_True);
+    if (PyLong_Check(arg)) {
+        int overflow = 0;
+        long long v = PyLong_AsLongLongAndOverflow(arg, &overflow);
+        if (overflow)
+            return PyUnicode_FromFormat("int overflow %d", overflow);
+        return PyUnicode_FromFormat("int %lld", v);
+    }
+    if (PyFloat_Check(arg)) {
+        char buf[64];
+        PyOS_snprintf(buf, sizeof buf, "%.3f", PyFloat_AsDouble(arg));
+        return PyUnicode_FromFormat("float %s", buf);
+    }
+    if (PyUnicode_Check(arg)) {
+        Py_ssize_t size;
+        const char *utf8 = PyUnicode_AsUTF8AndSize(arg, &size);
+        if (!utf8)
+            return NULL;
+        return PyUnicode_FromFormat("str %zd chars %zd bytes '%s'", PyUnicode_GetLength(arg), size, utf8);
+    }
+    if (PyBytes_Check(arg))
+        return PyUnicode_FromFormat("bytes %zd '%s'", PyBytes_GET_SIZE(arg), PyBytes_AS_STRING(arg));
+    if (PyTuple_Check(arg))
+        return PyUnicode_FromFormat("tuple %zd first %R", PyTuple_GET_SIZE(arg),
+                                    PyTuple_GET_SIZE(arg) ? PyTuple_GET_ITEM(arg, 0) : Py_None);
+    if (PyList_Check(arg)) {
+        if (PyList_Append(arg, Py_Ellipsis) < 0)
+            return NULL;
+        return PyUnicode_FromFormat("list now %zd last %R", PyList_GET_SIZE(arg),
+                                    PyList_GET_ITEM(arg, PyList_GET_SIZE(arg) - 1));
+    }
+    if (PyDict_Check(arg)) {
+        Py_ssize_t pos = 0;
+        PyObject *key, *value;
+        long total = 0;
+        while (PyDict_Next(arg, &pos, &key, &value)) {
+            long v = PyLong_AsLong(value);
+            if (v == -1 && PyErr_Occurred())
+                return NULL;
+            total += v;
+        }
+        return PyUnicode_FromFormat("dict %zd total %ld", PyDict_Size(arg), total);
+    }
+    return PyUnicode_FromFormat("other %s", Py_TYPE(arg)->tp_name);
+}
+
+static PyObject *make_containers(PyObject *module, PyObject *unused) {
+    (void)module;
+    (void)unused;
+    PyObject *inner = Py_BuildValue("[i[i[i]]]", 1, 2, 3);
+    if (!inner)
+        return NULL;
+    PyObject *nested = PyDict_New();
+    if (!nested || PyDict_SetItemString(nested, "k", inner) < 0) {
+        Py_DECREF(inner);
+        Py_XDECREF(nested);
+        return NULL;
+    }
+    Py_DECREF(inner);
+    PyObject *t = PyTuple_New(3);
+    if (!t) {
+        Py_DECREF(nested);
+        return NULL;
+    }
+    PyTuple_SET_ITEM(t, 0, PyLong_FromLong(1));
+    PyTuple_SET_ITEM(t, 1, PyFloat_FromDouble(2.5));
+    PyTuple_SET_ITEM(t, 2, PyUnicode_FromStringAndSize("x\xc3\xa9", 3));
+    PyObject *l = PyList_New(3);
+    PyList_SET_ITEM(l, 0, PyBytes_FromStringAndSize("ab", 2));
+    PyList_SET_ITEM(l, 1, Py_NewRef(Py_None));
+    PyList_SET_ITEM(l, 2, Py_NewRef(Py_True));
+    return Py_BuildValue("{s:N,s:N,s:N,s:L}", "t", t, "l", l, "nested", nested, "big", 1LL << 40);
+}
+
+static PyObject *big_numbers(PyObject *module, PyObject *arg) {
+    (void)module;
+    unsigned long long low = PyLong_AsUnsignedLongLongMask(arg);
+    PyObject *neg = PyNumber_Negative(arg);
+    if (!neg)
+        return NULL;
+    PyObject *squared = PyNumber_Multiply(arg, arg);
+    if (!squared) {
+        Py_DECREF(neg);
+        return NULL;
+    }
+    return Py_BuildValue("(KNN)", low, neg, squared);
+}
+
+/* Exceptions. */
+
+static PyObject *raise_value(PyObject *module, PyObject *arg) {
+    (void)module;
+    const char *msg = PyUnicode_AsUTF8(arg);
+    if (!msg)
+        return NULL;
+    PyErr_SetString(PyExc_ValueError, msg);
+    return NULL;
+}
+
+static PyObject *raise_custom(PyObject *module, PyObject *arg) {
+    (void)module;
+    PyErr_Format(CapiError, "custom failure %S", arg);
+    return NULL;
+}
+
+static PyObject *catch_call(PyObject *module, PyObject *callable) {
+    (void)module;
+    PyObject *result = PyObject_CallNoArgs(callable);
+    if (result)
+        return Py_BuildValue("(sN)", "returned", result);
+    if (!PyErr_ExceptionMatches(PyExc_ArithmeticError))
+        return NULL;
+    PyObject *exc = PyErr_GetRaisedException();
+    PyObject *text = PyObject_Str(exc);
+    PyObject *out = Py_BuildValue("(ssN)", "caught", Py_TYPE(exc)->tp_name, text);
+    Py_DECREF(exc);
+    return out;
+}
+
+static PyObject *call_with(PyObject *module, PyObject *args) {
+    PyObject *callable, *arg;
+    (void)module;
+    if (!PyArg_UnpackTuple(args, "call_with", 2, 2, &callable, &arg))
+        return NULL;
+    return PyObject_CallFunctionObjArgs(callable, arg, NULL);
+}
+
+/* Callbacks that allocate, and an object C holds across collections. */
+
+static PyObject *map_calls(PyObject *module, PyObject *args) {
+    PyObject *callable;
+    Py_ssize_t n;
+    (void)module;
+    if (!PyArg_ParseTuple(args, "On", &callable, &n))
+        return NULL;
+    PyObject *out = PyList_New(0);
+    if (!out)
+        return NULL;
+    for (Py_ssize_t i = 0; i < n; i++) {
+        PyObject *r = PyObject_CallFunction(callable, "n", i);
+        if (!r || PyList_Append(out, r) < 0) {
+            Py_XDECREF(r);
+            Py_DECREF(out);
+            return NULL;
+        }
+        Py_DECREF(r);
+    }
+    return out;
+}
+
+static PyObject *hold(PyObject *module, PyObject *arg) {
+    Py_XSETREF(state_of(module)->held, Py_NewRef(arg));
+    Py_RETURN_NONE;
+}
+
+static PyObject *held(PyObject *module, PyObject *unused) {
+    (void)unused;
+    State *state = state_of(module);
+    if (!state->held)
+        Py_RETURN_NONE;
+    return Py_NewRef(state->held);
+}
+
+/* A count of its own calls, so a caller sees a call the bridge repeated. */
+static PyObject *tick(PyObject *module, PyObject *unused) {
+    (void)unused;
+    return PyLong_FromLong(++state_of(module)->ticks);
+}
+
+static PyObject *release(PyObject *module, PyObject *unused) {
+    (void)unused;
+    Py_CLEAR(state_of(module)->held);
+    Py_RETURN_NONE;
+}
+
+static PyMethodDef module_methods[] = {
+    {"version", version, METH_NOARGS, "Return the extension's version."},
+    {"double_it", double_it, METH_O, NULL},
+    {"add", add, METH_VARARGS, NULL},
+    {"greet", (PyCFunction)(void (*)(void))greet, METH_VARARGS | METH_KEYWORDS, NULL},
+    {"sum_fast", (PyCFunction)(void (*)(void))sum_fast, METH_FASTCALL, NULL},
+    {"kw_fast", (PyCFunction)(void (*)(void))kw_fast, METH_FASTCALL | METH_KEYWORDS, NULL},
+    {"build", build, METH_NOARGS, NULL},
+    {"parse_all", parse_all, METH_VARARGS, NULL},
+    {"describe", describe, METH_O, NULL},
+    {"make_containers", make_containers, METH_NOARGS, NULL},
+    {"big_numbers", big_numbers, METH_O, NULL},
+    {"raise_value", raise_value, METH_O, NULL},
+    {"raise_custom", raise_custom, METH_O, NULL},
+    {"catch_call", catch_call, METH_O, NULL},
+    {"call_with", call_with, METH_VARARGS, NULL},
+    {"map_calls", map_calls, METH_VARARGS, NULL},
+    {"hold", hold, METH_O, NULL},
+    {"held", held, METH_NOARGS, NULL},
+    {"release", release, METH_NOARGS, NULL},
+    {"tick", tick, METH_NOARGS, NULL},
+    {NULL, NULL, 0, NULL},
+};
+
+#include "types.inc"
+
+static struct PyModuleDef module_def = {
+    PyModuleDef_HEAD_INIT, "_capi_test", "The C API bridge's test extension.", sizeof(State),
+    module_methods,
+    NULL, NULL, NULL, NULL,
+};
+
+PyMODINIT_FUNC PyInit__capi_test(void) {
+    PyObject *module = PyModule_Create(&module_def);
+    if (!module)
+        return NULL;
+    CapiError = PyErr_NewException("_capi_test.Error", PyExc_RuntimeError, NULL);
+    if (!CapiError || PyModule_AddObjectRef(module, "Error", CapiError) < 0)
+        goto fail;
+    if (add_types(module) < 0)
+        goto fail;
+    if (PyModule_AddIntConstant(module, "ANSWER", 42) < 0)
+        goto fail;
+    if (PyModule_AddStringConstant(module, "NAME", "capi") < 0)
+        goto fail;
+    return module;
+fail:
+    Py_DECREF(module);
+    return NULL;
+}

@@ -16,6 +16,7 @@ const ops = @import("ops.zig");
 const code_mod = @import("code.zig");
 const frame_jump = @import("jump.zig");
 const nested = @import("nested.zig");
+const capi = @import("capi/capi.zig");
 
 const Vm = vm_mod.Vm;
 const Value = heap_mod.Value;
@@ -375,6 +376,7 @@ fn nativeOwner(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "native_owner", 1, 1);
     const f = a.at(0);
     if (!isKind(vm, f, .native)) return .none;
+    if (capi.enabled) if (try capi.native(vm, f, .owner)) |v| return v;
     const e = natives.all[@intCast(vm.heap.field(f.asRef(), 0).asSmall())];
     assert(e.name.len > 0);
     return switch (e.owner) {
@@ -756,6 +758,7 @@ fn methodDoc(vm: *Vm, a: Args) Err!Value {
 }
 
 fn builtinRepr(vm: *Vm, a: Args) Err!Value {
+    if (capi.enabled) if (try capi.native(vm, a.at(0), .repr)) |v| return v;
     const n = a.at(0).asRef();
     const idx: u32 = @intCast(vm.heap.field(n, 0).asSmall());
     const bound = vm.heap.field(n, 1).*;
@@ -769,6 +772,7 @@ fn builtinRepr(vm: *Vm, a: Args) Err!Value {
 }
 
 fn descriptorRepr(vm: *Vm, a: Args) Err!Value {
+    if (capi.enabled) if (try capi.native(vm, a.at(0), .descr_repr)) |v| return v;
     const e = natives.all[@intCast(vm.heap.field(a.at(0).asRef(), 0).asSmall())];
     var b = text.Buf.init(vm);
     defer b.deinit();
@@ -781,6 +785,7 @@ fn descriptorRepr(vm: *Vm, a: Args) Err!Value {
 }
 
 fn descriptorQualname(vm: *Vm, a: Args) Err!Value {
+    if (capi.enabled) if (try capi.native(vm, a.at(0), .qualname)) |v| return v;
     const e = natives.all[@intCast(vm.heap.field(a.at(0).asRef(), 0).asSmall())];
     var b = text.Buf.init(vm);
     defer b.deinit();
@@ -793,6 +798,7 @@ fn descriptorQualname(vm: *Vm, a: Args) Err!Value {
 }
 
 fn descriptorObjclass(vm: *Vm, a: Args) Err!Value {
+    if (capi.enabled) if (try capi.native(vm, a.at(0), .objclass)) |v| return v;
     const e = natives.all[@intCast(vm.heap.field(a.at(0).asRef(), 0).asSmall())];
     // A method of the `_native` module belongs to no builtin class and reports `object`.
     if (e.owner != .class) return .ref(vm.class(.object));
@@ -815,6 +821,11 @@ fn descriptorGet(vm: *Vm, a: Args) Err!Value {
     const cls = (try descriptorObjclass(vm, a)).asRef();
     if (!object.isInstance(vm, obj, cls)) {
         const idx: u32 = @intCast(vm.heap.field(d.asRef(), 0).asSmall());
+        if (capi.enabled and capi.isC(idx)) {
+            return vm.typeError("descriptor '{s}' for '{s}' objects doesn't apply to a '{s}' object", .{
+                capi.name(vm, idx), object.className(vm, cls), object.typeName(vm, obj),
+            });
+        }
         return vm.typeError("descriptor '{s}' for '{s}' objects doesn't apply to a '{s}' object", .{
             natives.all[idx].name, object.className(vm, cls), object.typeName(vm, obj),
         });
@@ -823,6 +834,7 @@ fn descriptorGet(vm: *Vm, a: Args) Err!Value {
 }
 
 fn builtinName(vm: *Vm, a: Args) Err!Value {
+    if (capi.enabled) if (try capi.native(vm, a.at(0), .name)) |v| return v;
     const idx: u32 = @intCast(vm.heap.field(a.at(0).asRef(), 0).asSmall());
     return text.intern(vm, natives.all[idx].name);
 }

@@ -1,0 +1,6 @@
+60 (0, 200, '000') (59, 200, '595959')
+{'kept': [1, 2, 3], 'name': 'held'}
+{'kept': [1, 2, 3, 4], 'name': 'held'}
+None
+Counter(7, step=1, label='unnamed')
+4950

@@ -31,6 +31,7 @@ const nat_array = @import("nat_array.zig");
 const nat_io = @import("nat_io.zig");
 const nat_csv = @import("nat_csv.zig");
 const slots = @import("slots.zig");
+const capi = @import("capi/capi.zig");
 
 const Vm = vm_mod.Vm;
 const Value = heap_mod.Value;
@@ -111,6 +112,10 @@ const slot_names = [_][]const u8{
 };
 
 pub fn call(vm: *Vm, index: u32, a: Args) Err!Value {
+    if (capi.enabled and capi.isC(index)) {
+        try vm.charge(1);
+        return capi.call(vm, index, a);
+    }
     assert(index < all.len);
     try vm.charge(1);
     const e = all[index];

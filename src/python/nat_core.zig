@@ -5,6 +5,7 @@ const assert = std.debug.assert;
 const vm_mod = @import("vm.zig");
 const heap_mod = @import("heap.zig");
 const natives = @import("natives.zig");
+const capi = @import("capi/capi.zig");
 const object = @import("object.zig");
 const slots = @import("slots.zig");
 const call_mod = @import("call.zig");
@@ -1077,6 +1078,8 @@ fn write(vm: *Vm, a: Args) Err!Value {
 fn tool(vm: *Vm, a: Args) Err!Value {
     if (a.count() == 0) return .boolean(vm.tools != null);
     const tools = vm.tools orelse return vm.raiseMsg(.RuntimeError, "No tool host");
+    // Law X5: a tool call waits on the host, which a C frame on the stack cannot do.
+    if (capi.enabled and capi.inC(vm)) return vm.raiseMsg(.RuntimeError, "a tool call cannot run inside a C extension");
     if (a.count() != 2 or !text.isStr(vm, a.at(0))) return vm.typeError("Invalid tool", .{});
     const arg = a.at(1);
     if (arg != .none and !text.isStr(vm, arg)) return vm.typeError("Expected text", .{});

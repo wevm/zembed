@@ -19,6 +19,7 @@ const ast = @import("ast.zig");
 const natives = @import("natives.zig");
 const parser = @import("parser.zig");
 const nat_ucd = @import("nat_ucd.zig");
+const capi = @import("capi/capi.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -441,6 +442,14 @@ pub fn importStep(vm: *Vm, a: natives.Args) Err!Value {
         .value => |v| return v,
         .missing => |m| m,
     };
+    // A C extension the build links loads by its init, then the import resolves again.
+    if (capi.enabled) if (try capi.importExtension(vm, missing)) |_| {
+        var again: [512]u8 = undefined;
+        switch (try resolve(vm, globals, a.at(0), a.at(2), a.at(3), &again)) {
+            .value => |v| return v,
+            .missing => {},
+        }
+    };
     var found = try find(vm, missing) orelse return notFound(vm, missing);
     if (found.stored) |p| {
         found = .{ .source = try unpack(vm, p), .path = "", .package = p.package, .owned = true };
@@ -669,6 +678,7 @@ pub fn importable(vm: *Vm, name: []const u8) Err!bool {
     assert(name.len > 0);
     assert(std.mem.indexOfScalar(u8, name, '.') == null);
     if (try loaded(vm, name) != null) return true;
+    if (capi.enabled and capi.isExtension(vm, name)) return true;
     const found = try find(vm, name) orelse return false;
     if (found.owned) vm.gpa.free(found.source);
     return true;
