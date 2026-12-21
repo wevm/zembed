@@ -10,6 +10,7 @@ const natives = @import("natives.zig");
 const text = @import("text.zig");
 const num = @import("num.zig");
 const coll = @import("coll.zig");
+const ops = @import("ops.zig");
 const code = @import("code.zig");
 
 const Vm = vm_mod.Vm;
@@ -266,8 +267,17 @@ fn isObjectInit(vm: *Vm, init: Value) bool {
 pub fn kwDict(vm: *Vm, a: Args) Err!Value {
     if (a.names.len == 0) return .none;
     const d = try coll.newDict(vm, @intCast(a.names.len));
-    for (a.names, a.kw) |n, v| try coll.dictSet(vm, d.asRef(), n, v);
+    for (a.names, a.kw) |n, v| try kwSet(vm, d.asRef(), n, v);
     return d;
+}
+
+/// Stores a keyword argument in a `**kwargs` dict. A name of a str subclass keeps its object
+/// but takes the hash of its text, since a call cannot run its Python `__hash__` here.
+fn kwSet(vm: *Vm, d: u32, key: Value, value: Value) Err!void {
+    const cell = text.cellOf(vm, key);
+    assert(cell != 0);
+    const hash = try ops.hashOf(vm, key) orelse text.hashStr(vm, cell);
+    try coll.dictSetHashed(vm, d, key, value, hash);
 }
 
 fn qualname(vm: *Vm, func: u32) []const u8 {
@@ -372,7 +382,7 @@ fn bind(vm: *Vm, func: u32, c: u32, frame: u32, self: Value, a0: Args) Err!void 
             if (dest.* != .empty) return vm.typeError("{s}() got multiple values for argument '{s}'", .{ qualname(vm, func), text.slice(vm, key) });
             dest.* = value;
         } else if (kwdict) |d| {
-            try coll.dictSet(vm, d, key, value);
+            try kwSet(vm, d, key, value);
         } else if (findParam(vm, c, key, 0, posonly) != null) {
             return vm.typeError("{s}() got some positional-only arguments passed as keyword arguments: '{s}'", .{ qualname(vm, func), text.slice(vm, key) });
         } else {
