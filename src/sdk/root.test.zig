@@ -5364,3 +5364,19 @@ test "py: a UDP datagram past 65,507 bytes fails with EMSGSIZE" {
         \\print(s.sendto(b'x' * 65507, s.getsockname()), len(s.recv(70000)))
     , 0, "[Errno 90] Message too long\n65507 65507\n", "");
 }
+
+// Lane C: the runtime, introspection and tools.
+
+test "py: a socket's descriptor answers posix.get_inheritable and posix.get_blocking" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    try expectPython(box.py,
+        \\import _socket, posix
+        \\a, b = _socket.socketpair()
+        \\s = _socket.socket()
+        \\d = _socket.dup(s.fileno())
+        \\print(posix.get_inheritable(a.fileno()), posix.get_inheritable(d), posix.get_blocking(d))
+        \\posix.set_inheritable(s.fileno(), True)
+        \\print(posix.get_inheritable(s.fileno()))
+    , 0, "False False True\nTrue\n", "");
+}

@@ -915,6 +915,11 @@ def dup2(fd, fd2, inheritable=True):
 
 def _known(fd):
     if fd not in (0, 1, 2) or fd in _fds:
+        # A socket's descriptor lives in `_socket`'s table, not in the files' table.
+        _fd_arg(fd)
+        sock = _sys.modules.get("_socket")
+        if sock is not None and fd in sock._meta:
+            return
         _fd(fd)
 
 
