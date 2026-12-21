@@ -5635,3 +5635,448 @@ test "py: a UDP datagram past 65,507 bytes fails with EMSGSIZE" {
         \\print(s.sendto(b'x' * 65507, s.getsockname()), len(s.recv(70000)))
     , 0, "[Errno 90] Message too long\n65507 65507\n", "");
 }
+
+test "py: a class's private parameters and locals bind under their mangled names" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A keyword-only default keeps the mangled name its parameter binds.
+    try expectPython(box.py,
+        \\class C:
+        \\    def f(self, __y=2, *, __z=3):
+        \\        __x = 1
+        \\        return sorted(locals()), __x + __y + __z
+        \\print(C().f(), C.f.__kwdefaults__)
+    , 0, "(['_C__x', '_C__y', '_C__z', 'self'], 6) {'_C__z': 3}\n", "");
+}
+
+test "py: _operator._compare_digest stays unbound on a class" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // `test_hmac` stores it as a class attribute and calls it through `self`.
+    try expectPython(box.py,
+        \\import _operator
+        \\class C:
+        \\    digest = _operator._compare_digest
+        \\print(C().digest(b'a', b'a'), C.digest is _operator._compare_digest)
+    , 0, "True True\n", "");
+}
+
+test "py: str() and format() call a subclass's own __str__" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // An empty spec formats through `str`, and `object.__str__` reads `__repr__`.
+    try expectPython(box.py,
+        \\class S(str):
+        \\    def __str__(self): return 'Z'
+        \\class I(int):
+        \\    def __str__(self): return 'X'
+        \\class O(str):
+        \\    __str__ = object.__str__
+        \\    def __repr__(self): return 'R'
+        \\print(str(S('a')), format(S('a')), f'{I(1)}', format(I(1), 'd'), str(O('a')))
+    , 0, "Z Z X 1 R\n", "");
+}
+
+test "py: del on a class runs its metaclass's __delattr__" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A missing class attribute reports the class as a type object.
+    try expectPython(box.py,
+        \\class Meta(type):
+        \\    def __delattr__(cls, name):
+        \\        print('guard', name)
+        \\class C(metaclass=Meta):
+        \\    x = 1
+        \\del C.x
+        \\class D: pass
+        \\try:
+        \\    del D.missing
+        \\except AttributeError as e:
+        \\    print(e)
+    , 0, "guard x\ntype object 'D' has no attribute 'missing'\n", "");
+}
+
+test "py: a method descriptor binds through __get__" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // `enum` treats a member that shadows `str.title` as a descriptor only when it has one.
+    try expectPython(box.py,
+        \\title = str.__dict__['title']
+        \\print(title.__get__('ab')(), title.__get__(None, str) is str.title)
+        \\try:
+        \\    title.__get__(1)
+        \\except TypeError as e:
+        \\    print(e)
+    , 0, "Ab True\ndescriptor 'title' for 'str' objects doesn't apply to a 'int' object\n", "");
+}
+
+test "py: vars() without arguments returns a class body's namespace" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A store through the result defines a class attribute.
+    try expectPython(box.py,
+        \\class N:
+        \\    ns = vars()
+        \\    ns['made'] = 1
+        \\print(N.made)
+    , 0, "1\n", "");
+}
+
+test "py: type.__setattr__ through a metaclass hook sets __qualname__" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // `EnumType.__setattr__` defers to `super().__setattr__`, which writes the class's field.
+    try expectPython(box.py,
+        \\class Meta(type):
+        \\    def __setattr__(cls, name, value):
+        \\        super().__setattr__(name, value)
+        \\class E(metaclass=Meta):
+        \\    pass
+        \\E.__qualname__ = 'Outer.E'
+        \\print(E.__qualname__, E.__dict__.get('__qualname__'))
+    , 0, "Outer.E None\n", "");
+}
+
+test "py: str() checks the types of its encoding and errors" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Both checks run before any decoding.
+    try expectPython(box.py,
+        \\for args in ((len,), ('ascii', 9)):
+        \\    try:
+        \\        str(b'2', *args)
+        \\    except TypeError as e:
+        \\        print(e)
+    , 0, "str() argument 'encoding' must be str, not builtin_function_or_method\n" ++
+        "str() argument 'errors' must be str, not int\n", "");
+}
+
+test "py: a set subclass orders against a set by its keys" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A subclass's instance is no builtin, so the comparison runs through set's own dunders.
+    try expectPython(box.py,
+        \\class SetSubclass(set): pass
+        \\print(set() >= SetSubclass(), SetSubclass([1]) < set([1, 2]))
+        \\print(frozenset([1]) != SetSubclass([1]))
+    , 0, "True True\nFalse\n", "");
+}
+
+test "py: printf-style %a, %r and float conversions match ascii() and format()" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The native path formats these, and the prelude keeps the flags it lacks.
+    try expectPython(box.py,
+        \\print('%a|%r|%.12g|%5.2f|%e|%-6.1f|%g' % ('é', 'x', 1/3, 2.5, 10, -0.25, 1e20))
+        \\print(ascii('é\U0001f600\u3000'), '%s %.3g' % (1.5, 2))
+    , 0, "'\\xe9'|'x'|0.333333333333| 2.50|1.000000e+01|-0.2  |1e+20\n" ++
+        "'\\xe9\\U0001f600\\u3000' 1.5 2\n", "");
+}
+
+test "py: _lzma writes LZMA1 as liblzma does and runs delta and x86 filter chains" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Three literals and the end marker match liblzma's bytes, which find no match to code.
+    try expectPython(box.py,
+        \\import _lzma
+        \\c = _lzma.LZMACompressor(_lzma.FORMAT_ALONE)
+        \\d = c.compress(b'abc') + c.flush()
+        \\print(d.hex())
+        \\x = _lzma.LZMADecompressor()
+        \\print(x.decompress(d), x.eof, x.check)
+        \\f = [{'id': _lzma.FILTER_DELTA, 'dist': 4}, {'id': _lzma.FILTER_X86},
+        \\     {'id': _lzma.FILTER_LZMA1}]
+        \\data = b'\xe8\x10\x00\x00\x00' * 3 + bytes(range(40))
+        \\c = _lzma.LZMACompressor(_lzma.FORMAT_RAW, filters=f)
+        \\x = _lzma.LZMADecompressor(_lzma.FORMAT_RAW, filters=f)
+        \\print(x.decompress(c.compress(data) + c.flush()) == data)
+        \\print(_lzma._decode_filter_properties(_lzma.FILTER_LZMA1, b']\x00\x00\x80\x00'))
+        \\c = _lzma.LZMACompressor(_lzma.FORMAT_ALONE)
+        \\print(_lzma.LZMADecompressor().decompress(c.compress(bytes(999)) + c.flush()) == bytes(999))
+    , 0, "5d00008000ffffffffffffffff00309888a44a8e9ffff6638000\nb'abc' True 0\nTrue\n" ++
+        "{'id': 4611686018427387905, 'lc': 3, 'lp': 0, 'pb': 2, 'dict_size': 8388608}\nTrue\n", "");
+}
+
+test "py: appending text to a file of other bytes leaves them unread" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // zipfile's tests append text to an archive, whose bytes are no UTF-8.
+    try expectPython(box.py,
+        \\open('archive', 'wb').write(b'PK\xfb\xff')
+        \\with open('archive', 'a', encoding='utf-8') as f:
+        \\    f.write('\r\n')
+        \\print(open('archive', 'rb').read())
+    , 0, "b'PK\\xfb\\xff\\r\\n'\n", "");
+}
+
+test "py: getattr takes a str subclass name that hashes as str" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A base's `__hash__` marks the class, though `str.__hash__` comes first, as in StrEnum.
+    try expectPython(box.py,
+        \\class Base:
+        \\    def __hash__(self): return 0
+        \\class Name(str, Base): pass
+        \\class C: pass
+        \\c = C()
+        \\c.openssl = 1
+        \\print(getattr(c, Name('openssl')), hasattr(c, Name('openssl')), getattr(c, Name('x'), 0))
+        \\setattr(c, Name('openssl'), 2)
+        \\print(c.openssl)
+        \\delattr(c, Name('openssl'))
+        \\print(hasattr(c, 'openssl'))
+    , 0, "1 True 0\n2\nFalse\n", "");
+}
+
+test "py: operator.index refuses an object without __index__ with a TypeError" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The type's `__index__` decides, so None raises no AttributeError.
+    try expectPython(box.py,
+        \\import _operator
+        \\class N:
+        \\    def __index__(self): return 7
+        \\print(_operator.index(N()), _operator.index(True))
+        \\for v in (None, 2.5):
+        \\    try: _operator.index(v)
+        \\    except TypeError as e: print(e)
+    , 0, "7 1\n'NoneType' object cannot be interpreted as an integer\n" ++
+        "'float' object cannot be interpreted as an integer\n", "");
+}
+
+test "py: _hashlib computes HMAC, PBKDF2 and scrypt, and its types refuse attributes" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The key of 100 bytes passes MD5's block, so HMAC hashes it first.
+    try expectPython(box.py,
+        \\import _hashlib, hashlib, _md5
+        \\h = _hashlib.hmac_new(b'key', b'The quick brown fox', digestmod='sha256')
+        \\c = h.copy()
+        \\c.update(b'!')
+        \\print(h.name, h.hexdigest(), c.hexdigest()[:16])
+        \\print(_hashlib.hmac_digest(b'k' * 100, b'msg', _hashlib.openssl_md5).hex())
+        \\print(hashlib.pbkdf2_hmac('sha1', b'password', b'salt', 2).hex())
+        \\print(_hashlib.scrypt(b'password', salt=b'NaCl', n=16, r=2, p=3, dklen=24).hex())
+        \\try:
+        \\    _md5.MD5Type.value = 1
+        \\except TypeError as e:
+        \\    print('immutable type' in str(e))
+        \\try:
+        \\    _hashlib.HMAC()
+        \\except TypeError as e:
+        \\    print(e)
+    , 0, "hmac-sha256 203d1e5cedd2d18f8c5a3beff0bd9c1ebcb97097dfcb288c46b00c9227fde2c0 " ++
+        "5de193cc776e3bac\na908a4d5326a80f4b50c9a1951513b67\n" ++
+        "ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957\n" ++
+        "6c8185aa3a0815f887ade75aa9d70b1732181a1bc1515e8d\nTrue\n" ++
+        "cannot create '_hashlib.HMAC' instances\n", "");
+}
+
+test "py: mmap maps a file through to its bytes and keeps an anonymous map in memory" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // A shared map writes the file at once, so the file shows the change before close.
+    try expectPython(box.py,
+        \\import mmap
+        \\with open('data', 'wb') as f:
+        \\    f.write(b'0123456789' * 2)
+        \\with open('data', 'r+b') as f:
+        \\    m = mmap.mmap(f.fileno(), 0)
+        \\m[0:3] = b'abc'
+        \\m.seek(5)
+        \\print(m.read(3), m.find(b'9'), m.rfind(b'9'), m[::7], len(m))
+        \\print(open('data', 'rb').read(6))
+        \\m.resize(4)
+        \\m.close()
+        \\print(open('data', 'rb').read(), m.closed, repr(m))
+        \\a = mmap.mmap(-1, 8)
+        \\a.write(b'xyz')
+        \\a.move(4, 0, 3)
+        \\print(a[:], list(a)[:2], a.find(b'z', 3))
+        \\r = mmap.mmap(-1, 4, access=mmap.ACCESS_READ)
+        \\try:
+        \\    r[0] = 1
+        \\except TypeError as e:
+        \\    print(e)
+    , 0, "b'567' 9 19 b'a74' 20\nb'abc345'\nb'abc3' True <mmap.mmap closed=True>\n" ++
+        "b'xyz\\x00xyz\\x00' [b'x', b'y'] 6\nmmap can't modify a readonly memory map.\n", "");
+}
+
+test "py: str and bytes split from the right, check arity and bound their searches" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Bytes count no 0x1C as whitespace and no \v as a line break, where str counts both.
+    try expectPython(box.py,
+        \\import sys
+        \\print('abbbc'.rsplit('bb'), b'abbbc'.rsplit(b'bb'), '  a  b'.rsplit(None, 1))
+        \\print(b'a\x1cb'.split(), b'a\x0bb\rc'.splitlines(), 'ab'.rfind('b', sys.maxsize + 1, 0))
+        \\for call in (lambda: 'abc'.islower(42), lambda: 'a\tb'.expandtabs(4, 5),
+        \\             lambda: 'abc'.removeprefix('a', 'b')):
+        \\    try:
+        \\        call()
+        \\    except TypeError as e:
+        \\        print(type(e).__name__)
+        \\for call in (lambda: b'abc'.startswith([b'a']), lambda: b'abc'.find(1.5)):
+        \\    try:
+        \\        call()
+        \\    except TypeError as e:
+        \\        print(e)
+        \\try:
+        \\    b'abc'.find(sys.maxsize + 1)
+        \\except ValueError as e:
+        \\    print(e)
+    , 0, "['ab', 'c'] [b'ab', b'c'] ['  a', 'b']\n[b'a\\x1cb'] [b'a\\x0bb', b'c'] -1\n" ++
+        "TypeError\nTypeError\nTypeError\n" ++
+        "startswith first arg must be bytes or a tuple of bytes, not list\n" ++
+        "argument should be integer or bytes-like object, not 'float'\n" ++
+        "byte must be in range(0, 256)\n", "");
+}
+
+test "py: bytearray repeats and appends in place, and bytes parse and print hex as CPython" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // An object with __index__ stands for a byte, and %T names a class by module.
+    try expectPython(box.py,
+        \\class Index:
+        \\    def __index__(self):
+        \\        return 104
+        \\class Sub(bytearray):
+        \\    pass
+        \\class Fake:
+        \\    __module__ = 'shop'
+        \\x = b'xy'
+        \\b = bytearray(b'ab')
+        \\alias = b
+        \\b *= 2
+        \\b.append(Index())
+        \\b.remove(Index())
+        \\print(alias is b, b, bytes([Index(), 105]), repr(Sub(b'x')), x * 1 is x)
+        \\print(b'\xb9\x01\xef'.hex(sep=':', bytes_per_sep=2), bytes.fromhex(' 1a\x0b2B '))
+        \\for call in (lambda: bytes.fromhex('a\x1c'), lambda: bytes.fromhex('abc'),
+        \\             lambda: b'a'.hex('\xff'), lambda: b'%x' % Fake()):
+        \\    try:
+        \\        call()
+        \\    except (TypeError, ValueError) as e:
+        \\        print(type(e).__name__, e)
+    , 0, "True bytearray(b'abab') b'hi' Sub(b'x') True\nb9:01ef b'\\x1a+'\n" ++
+        "ValueError non-hexadecimal number found in fromhex() arg at position 1\n" ++
+        "ValueError fromhex() arg must contain an even number of hexadecimal digits\n" ++
+        "ValueError sep must be ASCII.\n" ++
+        "TypeError format argument: %x requires an integer, not shop.Fake\n", "");
+}
+
+test "py: open refuses a trailing slash on a path that names no directory" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // shutil.copyfile turns the IsADirectoryError of a missing directory into FileNotFoundError.
+    try expectPython(box.py,
+        \\open('notes', 'w').write('x')
+        \\for path, mode in (('missing/', 'w'), ('missing/', 'r'), ('notes/', 'w'), ('notes/', 'r')):
+        \\    try:
+        \\        open(path, mode)
+        \\    except OSError as e:
+        \\        print(type(e).__name__, e.errno)
+    , 0, "IsADirectoryError 21\nFileNotFoundError 2\nIsADirectoryError 21\nNotADirectoryError 20\n", "");
+}
+
+test "py: unicodedata finds a name by its hash and raises CPython's errors for other arguments" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Lookups ignore case, and aliases and computed names bypass the index.
+    try expectPython(box.py,
+        \\import unicodedata as u
+        \\print(u.lookup('latin small letter sharp s'), u.lookup('BYTE ORDER MARK') == '\ufeff')
+        \\print(u.lookup('CJK UNIFIED IDEOGRAPH-4E00'), u.name(u.lookup('Snowman')), u.category('\u2603'))
+        \\try:
+        \\    u.lookup('NO SUCH CHARACTER NAME')
+        \\except KeyError as e:
+        \\    print(e)
+        \\for call in (lambda: u.category(65), lambda: u.numeric('ab')):
+        \\    try:
+        \\        call()
+        \\    except TypeError as e:
+        \\        print(e)
+        \\print(u.numeric('\u00bd'), u.decimal('7'), u.digit('x', None), u.mirrored('('))
+    , 0, "\xc3\x9f True\n\xe4\xb8\x80 SNOWMAN So\n" ++
+        "\"undefined character name 'NO SUCH CHARACTER NAME'\"\n" ++
+        "category() argument must be a unicode character, not int\n" ++
+        "numeric(): argument 1 must be a unicode character, not a string of length 2\n" ++
+        "0.5 7 None 1\n", "");
+}
+
+test "py: unicodedata and str.isidentifier read XID_Start and XID_Continue" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Each character pairs its XID_Start bit with its XID_Continue bit.
+    try expectPython(box.py,
+        \\import unicodedata as u
+        \\cs = '\u2118\u309b\u0e33\uff9e\u00b7\u037a\u1885\u0710\u2e2f\ufe72\ufe73'
+        \\print(''.join('%d%d' % (u.isxidstart(c), u.isxidcontinue(c)) for c in cs))
+        \\print('\u2118x'.isidentifier(), 'a\u00b7'.isidentifier(), '\u00b7a'.isidentifier(),
+        \\      'a\U0001F600'.isidentifier())
+        \\try:
+        \\    u.isxidcontinue('xx')
+        \\except TypeError as e:
+        \\    print(e)
+    , 0, "1100010101001111000011\nTrue True False False\n" ++
+        "isxidcontinue(): argument must be a unicode character, not a string of length 2\n", "");
+}
+
+test "py: unicodedata, fsum and bisect take their native paths with CPython's results" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Names resume a scan in order, a lookup prefers the name index, and errors match CPython.
+    try expectPython(box.py,
+        \\import unicodedata as u, math, _bisect as bisect
+        \\print(u.name('\u00e9'), u.name('\u00e8'), u.name('\u00e9'),
+        \\      u.lookup('LATIN SMALL LETTER E WITH GRAVE') == '\u00e8')
+        \\class S(str): pass
+        \\r = u.normalize('NFC', S('abc'))
+        \\print(type(r).__name__, u.is_normalized('NFD', '\u00e9'), u.ucd_3_2_0.category('\u0221'))
+        \\for call in (lambda: u.category(), lambda: u.digit('x', 1, 2), lambda: u.normalize('NFC', 5)):
+        \\    try:
+        \\        call()
+        \\    except TypeError as e:
+        \\        print(e)
+        \\print(math.fsum([1e100, 1.0, -1e100, 1e-100, 1e50, -1.0, -1e50]), math.fsum((0.1,) * 10))
+        \\for bad in ([1e308, 1e308], [math.inf, -math.inf]):
+        \\    try:
+        \\        math.fsum(bad)
+        \\    except (OverflowError, ValueError) as e:
+        \\        print(type(e).__name__, e)
+        \\print(bisect.bisect_left([1, 2, 2, 3], 2), bisect.bisect_right([1, 2, 2, 3], 2, 5))
+        \\print('%.12g|%.12g' % (1 / 3, 2.5e-7))
+    , 0, "LATIN SMALL LETTER E WITH ACUTE LATIN SMALL LETTER E WITH GRAVE " ++
+        "LATIN SMALL LETTER E WITH ACUTE True\n" ++
+        "str False Cn\n" ++
+        "unicodedata.category() takes exactly one argument (0 given)\n" ++
+        "digit expected at most 2 arguments, got 3\n" ++
+        "normalize() argument 2 must be str, not int\n" ++
+        "1e-100 1.0\n" ++
+        "OverflowError intermediate overflow in fsum\n" ++
+        "ValueError -inf + inf in fsum\n" ++
+        "1 5\n" ++
+        "0.333333333333|2.5e-07\n", "");
+}
+
+test "py: _queue offers a SimpleQueue and _uuid reports no system generator" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A get that finds nothing raises Empty at once, after its timeout, or for a bad timeout.
+    try expectPython(box.py,
+        \\import _queue, _uuid
+        \\q = _queue.SimpleQueue()
+        \\q.put(1)
+        \\q.put_nowait(2)
+        \\print(q.qsize(), q.empty(), q.get(), q.get_nowait(), q.empty())
+        \\for call in (lambda: q.get(block=False), lambda: q.get(timeout=0.01),
+        \\             lambda: q.get(timeout=-1)):
+        \\    try:
+        \\        call()
+        \\    except (_queue.Empty, ValueError) as e:
+        \\        print(type(e).__name__, e)
+        \\print(type(q).__module__, _queue.SimpleQueue[int], _uuid.has_stable_extractable_node)
+    , 0, "2 False 1 2 True\nEmpty \nEmpty \n" ++
+        "ValueError 'timeout' must be a non-negative number\n" ++
+        "_queue _queue.SimpleQueue[int] 0\n", "");
+}

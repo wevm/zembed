@@ -3,6 +3,7 @@
 //! names the algorithm, and the rest holds fixed-width little-endian fields that read the
 //! same on every host. Each native copies the state into a local, runs the algorithm and
 //! copies it back, and rejects a state of the wrong length or with an impossible field.
+//! `scrypt_romix` runs scrypt's memory-hard mix (RFC 7914) in a bytearray the caller sizes.
 const std = @import("std");
 const assert = std.debug.assert;
 const vm_mod = @import("vm.zig");
@@ -31,6 +32,7 @@ pub const entries = [_]Entry{
     native("blake2_new", blake2New),
     native("hash_update", hashUpdate),
     native("hash_digest", hashDigest),
+    native("scrypt_romix", scryptRomix),
 };
 
 /// The algorithms. The numbers are the `algo` arguments the library modules pass.
@@ -663,4 +665,76 @@ fn hashDigest(vm: *Vm, a: Args) Err!Value {
         .blake2s => blake2Digest(Blake2s, vm, st.bytes),
         else => spongeDigest(vm, st, a.at(1)),
     };
+}
+
+/// Salsa20/8's core (RFC 7914, section 3) on one 64-byte block in place.
+fn salsa8(block: *[64]u8) void {
+    var in: [16]u32 = undefined;
+    for (&in, 0..) |*w, i| w.* = std.mem.readInt(u32, block[i * 4 ..][0..4], .little);
+    var x = in;
+    var round: u32 = 0;
+    while (round < 8) : (round += 2) {
+        inline for (.{
+            .{ 4, 0, 12, 7 },   .{ 8, 4, 0, 9 },    .{ 12, 8, 4, 13 },   .{ 0, 12, 8, 18 },
+            .{ 9, 5, 1, 7 },    .{ 13, 9, 5, 9 },   .{ 1, 13, 9, 13 },   .{ 5, 1, 13, 18 },
+            .{ 14, 10, 6, 7 },  .{ 2, 14, 10, 9 },  .{ 6, 2, 14, 13 },   .{ 10, 6, 2, 18 },
+            .{ 3, 15, 11, 7 },  .{ 7, 3, 15, 9 },   .{ 11, 7, 3, 13 },   .{ 15, 11, 7, 18 },
+            .{ 1, 0, 3, 7 },    .{ 2, 1, 0, 9 },    .{ 3, 2, 1, 13 },    .{ 0, 3, 2, 18 },
+            .{ 6, 5, 4, 7 },    .{ 7, 6, 5, 9 },    .{ 4, 7, 6, 13 },    .{ 5, 4, 7, 18 },
+            .{ 11, 10, 9, 7 },  .{ 8, 11, 10, 9 },  .{ 9, 8, 11, 13 },   .{ 10, 9, 8, 18 },
+            .{ 12, 15, 14, 7 }, .{ 13, 12, 15, 9 }, .{ 14, 13, 12, 13 }, .{ 15, 14, 13, 18 },
+        }) |q| x[q[0]] ^= std.math.rotl(u32, x[q[1]] +% x[q[2]], q[3]);
+    }
+    for (&x, in, 0..) |*w, v, i| {
+        w.* +%= v;
+        std.mem.writeInt(u32, block[i * 4 ..][0..4], w.*, .little);
+    }
+    assert(round == 8);
+}
+
+/// scryptBlockMix (RFC 7914, section 4): mixes the `2 * r` blocks of `x` through `y`.
+fn blockMix(x: []u8, y: []u8) void {
+    assert(x.len == y.len);
+    assert(x.len % 128 == 0);
+    const blocks = x.len / 64;
+    var t: [64]u8 = x[x.len - 64 ..][0..64].*;
+    for (0..blocks) |i| {
+        for (&t, x[i * 64 ..][0..64]) |*a, b| a.* ^= b;
+        salsa8(&t);
+        const at = if (i % 2 == 0) i / 2 else blocks / 2 + i / 2;
+        y[at * 64 ..][0..64].* = t;
+    }
+    @memcpy(x, y);
+}
+
+/// `scrypt_romix(work, n)`: scryptROMix (RFC 7914, section 5) on the block `B` at the start
+/// of `work`, a bytearray of `128 * r * (n + 2)` bytes that also holds the scratch `Y` and
+/// `V`. `n` is a power of two above 1. The result replaces `B`.
+fn scryptRomix(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "scrypt_romix", 2, 2);
+    const work_v = a.at(0);
+    if (!work_v.isRef() or vm.heap.kind(work_v.asRef()) != .bytearray) {
+        return vm.typeError("scrypt_romix() needs a bytearray", .{});
+    }
+    const n: usize = @intCast(try intArg(vm, a.at(1), 1 << 30));
+    if (n < 2 or n & (n - 1) != 0) return vm.raiseMsg(.ValueError, "n must be a power of 2");
+    const work = seq.bytesOf(vm, work_v);
+    const unit = 128 * (n + 2);
+    if (work.len == 0 or work.len % unit != 0) return vm.raiseMsg(.ValueError, "bad scrypt work");
+    const len = work.len / unit * 128;
+    try vm.charge(n * len / 32);
+    const x = work[0..len];
+    const y = work[len .. 2 * len];
+    const v = work[2 * len ..];
+    for (0..n) |i| {
+        @memcpy(v[i * len ..][0..len], x);
+        blockMix(x, y);
+    }
+    for (0..n) |_| {
+        const j: usize = @intCast(std.mem.readInt(u64, x[len - 64 ..][0..8], .little) & (n - 1));
+        for (x, v[j * len ..][0..len]) |*b, c| b.* ^= c;
+        blockMix(x, y);
+    }
+    assert(v.len == n * len);
+    return .none;
 }

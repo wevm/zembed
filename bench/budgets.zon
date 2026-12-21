@@ -169,5 +169,16 @@
     // Operation IDs on backend changes, as in the core module above, took it to 4,900,791.
     // A check for a stop between the slices of an entered script took it to 4,901,213 bytes.
     // The grouped order of a torn failed report, as in the core module, took it to 4,901,312.
-    .core_py_wasm_bytes = 4_901_400,
+    // Lane B's library work, from 4,883,476: Private-name mangling in the symbol table, enum's
+    // class protocol, native `%a`, `%r` and float formats, set subclass ordering, an LZMA1
+    // encoder and decoder loop, and the delta, x86 and IA-64 filters took it to 4,894,159.
+    // The `_hashlib` module with HMAC, PBKDF2 and scrypt's ROMix, and frozen hash types,
+    // took it to 4,901,199, the `mmap` module to 4,907,164, and the arity checks of str's
+    // methods and the bytes search messages to 4,908,601. In-place bytearray repetition,
+    // `__index__` bytes and CPython's fromhex and hex separator checks took it to 4,910,170.
+    // The hashed unicodedata name index took it to 4,914,917, and XID identifiers to 4,915,950.
+    // Native unicodedata functions for both versions and a native fsum took it to 4,926,164,
+    // and the `_queue` and `_uuid` modules to 4,927,861.
+    // MEASURED
+    .core_py_wasm_bytes = 5_000_000,
 }

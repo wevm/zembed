@@ -117,6 +117,15 @@ def _tname(o):
     return type(o).__name__
 
 
+def _tfull(o):
+    # The fully qualified name of CPython's %T, which leaves out builtins and __main__.
+    t = type(o)
+    m = t.__module__
+    if m in ("builtins", "__main__") or not isinstance(m, str):
+        return t.__qualname__
+    return "%s.%s" % (m, t.__qualname__)
+
+
 def _exc_line(e):
     t = type(e)
     name = t.__qualname__
@@ -1819,7 +1828,9 @@ def _str_join(sep, it):
 def _str_rsplit(s, sep, maxsplit):
     if sep is None:
         parts = s.split()
-        if maxsplit < 0 or maxsplit >= len(parts) - 1:
+        # With splits to spare, every word stands alone. Otherwise the last piece keeps
+        # its leading whitespace.
+        if maxsplit < 0 or maxsplit >= len(parts):
             return parts
         # Split from the right on runs of whitespace.
         out = []
@@ -1856,6 +1867,10 @@ def _str_rsplit(s, sep, maxsplit):
 
 
 def _str_decode(cls, x, encoding, errors):
+    if encoding is not None and not isinstance(encoding, str):
+        raise TypeError("str() argument 'encoding' must be str, not %s" % _tname(encoding))
+    if errors is not None and not isinstance(errors, str):
+        raise TypeError("str() argument 'errors' must be str, not %s" % _tname(errors))
     if isinstance(x, str):
         raise TypeError("decoding str is not supported")
     if not isinstance(x, (bytes, bytearray)):
@@ -1978,10 +1993,17 @@ def _bytes_affix(b, prefix, end, start, stop):
 
 def _bytes_hex_sep(b, sep, per):
     h = bytes(b).hex()
-    if isinstance(sep, bytes):
-        sep = sep.decode()
+    if isinstance(sep, (bytes, bytearray)):
+        if len(sep) != 1:
+            raise ValueError("sep must be length 1.")
+        sep = chr(sep[0])
+    elif not isinstance(sep, str):
+        raise TypeError("sep must be str or bytes.")
     if len(sep) != 1:
         raise ValueError("sep must be length 1.")
+    if ord(sep) > 127:
+        raise ValueError("sep must be ASCII.")
+    per = _index(per)
     pairs = [h[i:i + 2] for i in range(0, len(h), 2)]
     if per == 0:
         return "".join(pairs)
@@ -2021,7 +2043,7 @@ def _pct_int(v, conv, label):
     t = type(v)
     if conv in "xXo":
         if _lookup(t, "__index__", _MISSING) is _MISSING:
-            raise TypeError("%s: %%%s requires an integer, not %s" % (label, conv, _tname(v)))
+            raise TypeError("%s: %%%s requires an integer, not %s" % (label, conv, _tfull(v)))
         return _index(v)
     if isinstance(v, int):
         return int.__index__(v)
@@ -2031,7 +2053,7 @@ def _pct_int(v, conv, label):
         return _index(v)
     if _lookup(t, "__int__", _MISSING) is not _MISSING:
         return int(v)
-    raise TypeError("%s: %%%s requires a real number, not %s" % (label, conv, _tname(v)))
+    raise TypeError("%s: %%%s requires a real number, not %s" % (label, conv, _tfull(v)))
 
 
 def _pct_float(v, conv, label):
@@ -2042,7 +2064,7 @@ def _pct_float(v, conv, label):
         return float(v)
     if _lookup(t, "__index__", _MISSING) is not _MISSING:
         return float(_index(v))
-    raise TypeError("%s: %%%s requires a real number, not %s" % (label, conv, _tname(v)))
+    raise TypeError("%s: %%%s requires a real number, not %s" % (label, conv, _tfull(v)))
 
 
 def _pct_unexpected(c, is_bytes):
@@ -2213,7 +2235,7 @@ def _pct_char(v, is_bytes, label):
                             % (label, _tname(v), len(v)))
         if _lookup(type(v), "__index__", _MISSING) is _MISSING:
             raise TypeError("%s: %%c requires an integer in range(256) or a single byte, not %s"
-                            % (label, _tname(v)))
+                            % (label, _tfull(v)))
         o = _index(v)
         if not 0 <= o < 256:
             raise OverflowError("%s: %%c argument not in range(256)" % label)
@@ -2224,7 +2246,7 @@ def _pct_char(v, is_bytes, label):
                             % (label, len(v)))
         return str.__str__(v)
     if _lookup(type(v), "__index__", _MISSING) is _MISSING:
-        raise TypeError("%s: %%c requires an integer or a unicode character, not %s" % (label, _tname(v)))
+        raise TypeError("%s: %%c requires an integer or a unicode character, not %s" % (label, _tfull(v)))
     o = _index(v)
     if not 0 <= o <= 0x10FFFF:
         raise OverflowError("%s: %%c argument not in range(0x110000)" % label)
@@ -2336,28 +2358,33 @@ def _lt(a, b):
 
 
 def _fsum_from(f, x, it):
-    # Neumaier's compensated sum, as CPython's sum() adds floats.
+    # Neumaier's compensated sum, as CPython's sum() adds floats. The caller found `x` an int
+    # or a float. One loop drains `it`, since each `for` over a Python iterator calls __iter__.
     c = 0.0
-    while True:
-        if type(x) is float or type(x) is int:
+    x = float(x)
+    t = f + x
+    if (f if f >= 0.0 else -f) >= (x if x >= 0.0 else -x):
+        c += (f - t) + x
+    else:
+        c += (x - t) + f
+    f = t
+    for x in it:
+        tx = type(x)
+        if tx is int:
             x = float(x)
-            t = f + x
-            if (f if f >= 0.0 else -f) >= (x if x >= 0.0 else -x):
-                c += (f - t) + x
-            else:
-                c += (x - t) + f
-            f = t
-        else:
+        elif tx is not float:
             if c and c - c == 0.0:
                 f += c
             result = f + x
             for y in it:
                 result = result + y
             return result
-        for x in it:
-            break
+        t = f + x
+        if (f if f >= 0.0 else -f) >= (x if x >= 0.0 else -x):
+            c += (f - t) + x
         else:
-            break
+            c += (x - t) + f
+        f = t
     if c and c - c == 0.0:
         f += c
     return f
@@ -2843,9 +2870,15 @@ def _slice_repr(self):
 
 
 # Bytes methods run the str method on a text whose bytes above 127 map to private-use
-# characters, which have no case and are neither letters, digits nor spaces.
+# characters, which have no case and are neither letters, digits nor spaces. So do the
+# separators 0x1C to 0x1F, which str counts as whitespace and bytes does not.
 def _b2s(b):
-    return "".join([chr(c) if c < 128 else chr(0xE000 + c) for c in b])
+    return "".join([chr(c) if c < 128 and not 0x1C <= c <= 0x1F else chr(0xE000 + c)
+                    for c in b])
+
+
+# Bytes split lines only at \n and \r, where str also splits at \v and \f.
+_BYTES_LINES = {0x0B: 0xE00B, 0x0C: 0xE00C}
 
 
 def _s2b(s, cls):
@@ -2883,6 +2916,8 @@ def _bytes_method(name):
     def method(self, *args, **kwargs):
         cls = bytearray if isinstance(self, bytearray) else bytes
         s = _b2s(self)
+        if name == "splitlines":
+            s = s.translate(_BYTES_LINES)
         args = tuple([_bytes_arg(a) for a in args])
         # A search takes a byte value as its needle.
         if name in _BYTE_NEEDLE and args and not isinstance(args[0], str):
@@ -2927,23 +2962,33 @@ def _bytes_join(self, items):
 
 
 def _bytes_fromhex(cls, s):
-    if isinstance(s, (bytes, bytearray)):
-        s = s.decode()
+    if not isinstance(s, str):
+        if isinstance(s, (bytes, bytearray)) or _lookup(type(s), "__buffer__", _MISSING) is not _MISSING:
+            s = bytes(memoryview(s)).decode("latin-1")
+        else:
+            raise TypeError("fromhex() argument must be str or bytes-like, not %s" % _tname(s))
+    # Only ASCII whitespace separates digits, as CPython's Py_ISSPACE.
     out = []
     i = 0
     n = len(s)
     while i < n:
-        if s[i].isspace():
+        if s[i] in " \t\n\r\x0b\x0c":
             i += 1
             continue
-        if i + 1 >= n or s[i + 1].isspace():
-            raise ValueError("non-hexadecimal number found in fromhex() arg at position %d" % (i + 1 if i + 1 < n else i))
-        try:
-            out.append(int(s[i:i + 2], 16))
-        except ValueError:
-            raise ValueError("non-hexadecimal number found in fromhex() arg at position %d" % i) from None
+        top = _HEX_DIGITS.find(s[i].lower()) if s[i].isascii() else -1
+        if top < 0:
+            raise ValueError("non-hexadecimal number found in fromhex() arg at position %d" % i)
+        if i + 1 >= n:
+            raise ValueError("fromhex() arg must contain an even number of hexadecimal digits")
+        bot = _HEX_DIGITS.find(s[i + 1].lower()) if s[i + 1].isascii() else -1
+        if bot < 0:
+            raise ValueError("non-hexadecimal number found in fromhex() arg at position %d" % (i + 1))
+        out.append(top * 16 + bot)
         i += 2
     return cls(bytes(out))
+
+
+_HEX_DIGITS = "0123456789abcdef"
 
 
 def _exec_buffer(src, g, l, is_eval):
@@ -3761,18 +3806,7 @@ _SELF_MATCH = (bool, bytearray, bytes, dict, float, frozenset, int, list, set, s
 @_export
 def ascii(o):
     r = repr(o)
-    out = []
-    for c in r:
-        o2 = ord(c)
-        if o2 < 0x80:
-            out.append(c)
-        elif o2 < 0x100:
-            out.append("\\x%02x" % o2)
-        elif o2 < 0x10000:
-            out.append("\\u%04x" % o2)
-        else:
-            out.append("\\U%08x" % o2)
-    return "".join(out)
+    return r if r.isascii() else _native.str_ascii(r)
 
 
 @_export
@@ -3802,11 +3836,11 @@ def min(*args, key=None, default=_MISSING):
 
 @_export
 def sum(iterable, /, start=0):
-    if isinstance(start, str):
-        raise TypeError("sum() can't sum strings [use ''.join(seq) instead]")
-    if isinstance(start, bytes):
-        raise TypeError("sum() can't sum bytes [use b''.join(seq) instead]")
-    if isinstance(start, bytearray):
+    if isinstance(start, (str, bytes, bytearray)):
+        if isinstance(start, str):
+            raise TypeError("sum() can't sum strings [use ''.join(seq) instead]")
+        if isinstance(start, bytes):
+            raise TypeError("sum() can't sum bytes [use b''.join(seq) instead]")
         raise TypeError("sum() can't sum bytearray [use b''.join(seq) instead]")
     result = _native.sum_items(iterable, start)
     if result is not None:
@@ -3839,7 +3873,8 @@ def any(iterable):
 @_export
 def vars(*args):
     if not args:
-        raise TypeError("vars() without arguments is not supported here")
+        # `vars()` is the caller's `locals()`: a class body's own namespace.
+        return sys._getframe(1).f_locals
     if len(args) > 1:
         raise TypeError("vars expected at most 1 argument, got %d" % len(args))
     try:
@@ -3971,11 +4006,16 @@ class map:
         self._f = func
         self._its = [iter(i) for i in iterables]
         self._strict = strict
+        # The iterator of a lenient map over one iterable, which `__next__` reads first.
+        self._one = self._its[0] if len(self._its) == 1 and not strict else None
 
     def __iter__(self):
         return self
 
     def __next__(self):
+        one = self._one
+        if one is not None:
+            return self._f(next(one))
         if self._strict:
             return self._f(*_zip_next(self, "map"))
         if len(self._its) == 1:
@@ -3989,6 +4029,8 @@ class map:
 
     def __setstate__(self, state):
         self._strict = bool(state)
+        if self._strict:
+            self._one = None
 
 
 @_export
@@ -4654,12 +4696,14 @@ def _ba_insert(b, i, v):
 
 
 def _ba_remove(b, v):
-    data = list(b)
-    try:
-        data.remove(v)
-    except ValueError:
-        raise ValueError("value not found in bytearray") from None
-    _native.bytearray_set(b, bytes(data))
+    v = _index(v)
+    if not 0 <= v < 256:
+        raise ValueError("byte must be in range(0, 256)")
+    data = bytes(b)
+    i = data.find(v)
+    if i < 0:
+        raise ValueError("value not found in bytearray")
+    _native.bytearray_set(b, data[:i] + data[i + 1:])
 
 
 def _ba_reverse(b):
@@ -4679,6 +4723,10 @@ def _ba_iadd(b, other):
 
 def _ba_mul(b, n):
     return bytearray(bytes(b) * n)
+
+
+def _ba_append(b, v):
+    b.append(_index(v))
 
 
 def _ba_imul(b, n):
@@ -4775,6 +4823,16 @@ class _File:
         self._writable = "w" in mode or "a" in mode or "x" in mode or "+" in mode
         self._append = "a" in mode
         self._closed = False
+        if isinstance(path, (str, bytes)) and path[-1:] in ("/", b"/"):
+            # A trailing slash names a directory. Linux's open refuses to create one and
+            # finds no directory at a file's path.
+            st = _native.file_stat(self._full)
+            if type(st) is int or not st[0]:
+                if "r" not in mode:
+                    raise IsADirectoryError(21, "Is a directory", path)
+                if type(st) is int:
+                    raise FileNotFoundError(2, "No such file or directory", path)
+                raise NotADirectoryError(20, "Not a directory", path)
         if "r" in mode:
             data = _fs(_native.file_read(self._full), path)
         else:
@@ -4802,7 +4860,13 @@ class _File:
                     _native.file_chmod(self._full, 0o666 & ~_umask[0])
                 data = b""
         self._writes = _writes.get(self._full, 0)
-        self._fast = [data if binary else self._decode(data), 0, self._mode_of(), 0, 0, 0, 0]
+        if not binary and self._append and not self._readable:
+            # Appending never reads the old text, which need not decode, as zipfile's
+            # archives with text appended show.
+            text = data.decode(self._encoding, "surrogateescape")
+        else:
+            text = data if binary else self._decode(data)
+        self._fast = [text, 0, self._mode_of(), 0, 0, 0, 0]
 
     # `_fast` holds [data, byte position, newline mode, iterating, 0, 0, position], which
     # `nat_io.zig` reads: text files read lines, `readline` and `read` natively. A byte
@@ -7396,7 +7460,7 @@ for _t in (enumerate, slice, staticmethod, classmethod):
 
 
 def _type_check_mutable(cls, name):
-    if _native.class_layout(cls) & (1 << 8):
+    if _native.class_layout(cls) & ((1 << 8) | (1 << 14)):
         raise TypeError("cannot set '%s' attribute of immutable type '%s'" % (name, cls.__name__))
 
 

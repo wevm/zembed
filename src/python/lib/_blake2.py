@@ -202,3 +202,9 @@ class blake2s(_Blake2):
     PERSON_SIZE = BLAKE2S_PERSON_SIZE
     MAX_KEY_SIZE = BLAKE2S_MAX_KEY_SIZE
     MAX_DIGEST_SIZE = BLAKE2S_MAX_DIGEST_SIZE
+
+
+# The hash types refuse new attributes, as C types do.
+for _cls in (_Blake2, blake2b, blake2s):
+    _native.freeze_class(_cls)
+del _cls

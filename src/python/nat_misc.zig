@@ -130,6 +130,7 @@ pub const entries = [_]Entry{
     prop(.method_descriptor, "__name__", builtinName),
     prop(.method_descriptor, "__qualname__", descriptorQualname),
     prop(.method_descriptor, "__objclass__", descriptorObjclass),
+    m(.method_descriptor, "__get__", descriptorGet),
     m(.generator, "send", genSend),
     m(.generator, "throw", genThrowWarn),
     m(.generator, "_throw", genThrow),
@@ -274,6 +275,7 @@ pub const entries = [_]Entry{
     native("set_discard_hashed", setDiscardHashed),
     native("class_dict", classDict),
     native("set_abstract", setAbstract),
+    native("freeze_class", freezeClass),
     native("class_layout", classLayout),
 };
 
@@ -764,6 +766,21 @@ fn descriptorObjclass(vm: *Vm, a: Args) Err!Value {
     return .ref(vm.class(e.owner.class));
 }
 
+/// `method_descriptor.__get__`: the method bound to an instance of its class, or itself
+/// when read through the class.
+fn descriptorGet(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "__get__", 2, 3);
+    const obj = a.at(1);
+    if (obj == .none) return a.at(0);
+    const e = natives.all[@intCast(vm.heap.field(a.at(0).asRef(), 0).asSmall())];
+    if (e.owner == .class and !object.isInstance(vm, obj, vm.class(e.owner.class))) {
+        const what = .{ e.name, object.className(vm, vm.class(e.owner.class)), object.typeName(vm, obj) };
+        return vm.typeError("descriptor '{s}' for '{s}' objects doesn't apply to a '{s}' object", what);
+    }
+    assert(a.at(0).isRef());
+    return object.bindNative(vm, a.at(0), obj);
+}
+
 fn builtinName(vm: *Vm, a: Args) Err!Value {
     const idx: u32 = @intCast(vm.heap.field(a.at(0).asRef(), 0).asSmall());
     return text.intern(vm, natives.all[idx].name);
@@ -1194,6 +1211,17 @@ fn setAbstract(vm: *Vm, a: Args) Err!Value {
     const flag = vm_mod.abstract_class;
     f.* = Value.small(if (a.at(1) == .true) f.asSmall() | flag else f.asSmall() & ~flag).?;
     return .none;
+}
+
+/// `freeze_class(cls)`: make assignment to the attributes of `cls` fail, as on a C module's
+/// type. Returns `cls`, so a decorator can apply it.
+fn freezeClass(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 1 or !object.isClass(vm, a.at(0))) return vm.typeError("freeze_class() takes a class", .{});
+    const f = vm.heap.field(a.at(0).asRef(), vm_mod.K.layout);
+    assert(f.isSmall());
+    f.* = Value.small(f.asSmall() | vm_mod.immutable_class).?;
+    assert(object.isImmutableClass(vm, a.at(0).asRef()));
+    return a.at(0);
 }
 
 /// `class_layout(cls)`: the class's layout word, its instance kind and the flag bits above it.

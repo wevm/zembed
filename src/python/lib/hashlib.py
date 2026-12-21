@@ -51,13 +51,14 @@ More condensed:
 
 # Ported from CPython 3.14's Lib/hashlib.py (PSF license) through RustPython's copy. The
 # machine has no OpenSSL, so every algorithm comes from the builtin modules, as in a CPython
-# built without `_hashlib`, and `pbkdf2_hmac` and `scrypt` are absent.
+# built without OpenSSL, and `pbkdf2_hmac` comes from the emulated `_hashlib`.
 
 import _blake2
 import _md5
 import _sha1
 import _sha2
 import _sha3
+from _hashlib import pbkdf2_hmac
 
 __always_supported = ('md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512',
                       'blake2b', 'blake2s',
@@ -68,7 +69,7 @@ algorithms_guaranteed = set(__always_supported)
 algorithms_available = set(__always_supported)
 
 __all__ = __always_supported + ('new', 'algorithms_guaranteed',
-                                'algorithms_available', 'file_digest')
+                                'algorithms_available', 'file_digest', 'pbkdf2_hmac')
 
 md5 = _md5.md5
 sha1 = _sha1.sha1

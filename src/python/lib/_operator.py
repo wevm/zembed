@@ -45,6 +45,8 @@ def _compare_digest(a, b, /):
 # module's functions replace these there, and `_keep_unbound` makes these behave as its
 # builtins do, so `operator.add` stays unbound on a class.
 from builtins import abs as _abs
+import _native
+_prelude_index = _native.prelude["_index"]
 
 
 def lt(a, b):
@@ -96,7 +98,7 @@ def floordiv(a, b):
     return a // b
 
 def index(a):
-    return a.__index__()
+    return _prelude_index(a)
 
 def inv(a):
     return ~a
@@ -269,6 +271,7 @@ def _keep_unbound():
     for k, v in list(ns.items()):
         if not k.startswith("_") and type(v) is type(_keep_unbound) and v.__globals__ is ns:
             _native.unbound(v)
+    _native.unbound(_compare_digest)
 
 
 _keep_unbound()

@@ -832,16 +832,3 @@ pub fn isUpperCp(c: u21) bool {
 pub fn isLowerCp(c: u21) bool {
     return upperCp(c) != c or c == 0xdf or c == 0x138 or c == 0x149;
 }
-
-pub fn isIdentifier(s: []const u8) bool {
-    if (s.len == 0) return false;
-    var i: usize = 0;
-    var first = true;
-    while (i < s.len) {
-        const c = nextCp(s, &i);
-        const ok = c == '_' or isAlphaCp(c) or (!first and isDigitCp(c)) or (c >= 0x80 and !first and c != 0xb7 and !isSpace(c));
-        if (!ok) return false;
-        first = false;
-    }
-    return true;
-}

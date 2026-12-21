@@ -261,8 +261,12 @@ fn objectSetattr(vm: *Vm, a: Args) Err!Value {
     const key = a.at(1);
     if (!text.isStr(vm, key)) return vm.typeError("attribute name must be string, not '{s}'", .{object.typeName(vm, key)});
     if (object.isClass(vm, a.at(0))) {
-        try coll.dictSet(vm, vm.heap.field(a.at(0).asRef(), K.dict).asRef(), key, a.at(2));
-        return .none;
+        const cls = a.at(0).asRef();
+        if (object.isImmutableClass(vm, cls)) {
+            const what = .{ text.slice(vm, key), object.className(vm, cls) };
+            return vm.typeError("cannot set '{s}' attribute of immutable type '{s}'", what);
+        }
+        return tail(vm, try object.typeSetAttr(vm, cls, key, a.at(2)));
     }
     return tail(vm, try object.genericSetAttr(vm, a.at(0), key, a.at(2)));
 }
@@ -271,6 +275,16 @@ fn objectDelattr(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "__delattr__", 2, 2);
     const self = a.at(0);
     const key = a.at(1);
+    if (object.isClass(vm, self) and text.isStr(vm, key)) {
+        if (object.isImmutableClass(vm, self.asRef())) {
+            const what = .{ text.slice(vm, key), object.className(vm, self.asRef()) };
+            return vm.typeError("cannot delete '{s}' attribute of immutable type '{s}'", what);
+        }
+        const found = try object.instanceDelete(vm, self, key) orelse false;
+        if (found) return .none;
+        const shown = .{ object.className(vm, self.asRef()), text.slice(vm, key) };
+        return vm.raiseFmt(.AttributeError, "type object '{s}' has no attribute '{s}'", shown);
+    }
     const fmt = "'{s}' object has no attribute '{s}'";
     const shown = .{ object.typeName(vm, self), text.slice(vm, key) };
     const found = try object.instanceDelete(vm, self, key) orelse
@@ -713,10 +727,28 @@ fn callable(vm: *Vm, a: Args) Err!Value {
     return .boolean(try object.isCallable(vm, a.at(0)));
 }
 
+/// An attribute name as an exact str when its class hashes and compares as `str` does, as
+/// a `StrEnum` member does. Such a name finds the same entries, and the natives that look it
+/// up need no Python hash.
+fn attrName(vm: *Vm, key: Value) Err!Value {
+    assert(text.isStr(vm, key));
+    if (text.isExactStr(vm, key)) return key;
+    const cls = object.classOf(vm, key);
+    const str_cls = vm.class(.str);
+    for ([_]Value{ vm.name(.__hash__), vm.name(.__eq__) }) |name| {
+        const own = try object.lookupClass(vm, str_cls, name);
+        if (try object.lookupClass(vm, cls, name) != own) return key;
+    }
+    const exact = try text.newStr(vm, text.slice(vm, key));
+    assert(text.isExactStr(vm, exact));
+    return exact;
+}
+
 fn getattr(vm: *Vm, a: Args) Err!Value {
     if (a.count() < 2 or a.count() > 3) return vm.typeError("getattr expected at least 2 arguments, got {d}", .{a.count()});
-    const key = a.at(1);
-    if (!text.isStr(vm, key)) return vm.typeError("attribute name must be string, not '{s}'", .{object.typeName(vm, key)});
+    const raw = a.at(1);
+    if (!text.isStr(vm, raw)) return vm.typeError("attribute name must be string, not '{s}'", .{object.typeName(vm, raw)});
+    const key = try attrName(vm, raw);
     if (a.count() == 2) return tail(vm, try object.getAttr(vm, a.at(0), key));
     const outcome = object.getAttr(vm, a.at(0), key) catch |err| {
         if (err == error.Raise and object.isInstance(vm, vm.roots.exc, vm.class(.AttributeError))) {
@@ -734,8 +766,9 @@ fn getattr(vm: *Vm, a: Args) Err!Value {
 
 fn setattr(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "setattr", 3, 3);
-    const key = a.at(1);
-    if (!text.isStr(vm, key)) return vm.typeError("attribute name must be string, not '{s}'", .{object.typeName(vm, key)});
+    const raw = a.at(1);
+    if (!text.isStr(vm, raw)) return vm.typeError("attribute name must be string, not '{s}'", .{object.typeName(vm, raw)});
+    const key = try attrName(vm, raw);
     const outcome = try object.setAttr(vm, a.at(0), try text.internValue(vm, key), a.at(2));
     _ = try tail(vm, outcome);
     return .none;
@@ -743,16 +776,18 @@ fn setattr(vm: *Vm, a: Args) Err!Value {
 
 fn delattr(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "delattr", 2, 2);
-    const key = a.at(1);
-    if (!text.isStr(vm, key)) return vm.typeError("attribute name must be string, not '{s}'", .{object.typeName(vm, key)});
+    const raw = a.at(1);
+    if (!text.isStr(vm, raw)) return vm.typeError("attribute name must be string, not '{s}'", .{object.typeName(vm, raw)});
+    const key = try attrName(vm, raw);
     _ = try tail(vm, try object.delAttr(vm, a.at(0), key));
     return .none;
 }
 
 fn hasattr(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "hasattr", 2, 2);
-    const key = a.at(1);
-    if (!text.isStr(vm, key)) return vm.typeError("attribute name must be string, not '{s}'", .{object.typeName(vm, key)});
+    const raw = a.at(1);
+    if (!text.isStr(vm, raw)) return vm.typeError("attribute name must be string, not '{s}'", .{object.typeName(vm, raw)});
+    const key = try attrName(vm, raw);
     const outcome = object.getAttr(vm, a.at(0), key) catch |err| {
         if (err == error.Raise and object.isInstance(vm, vm.roots.exc, vm.class(.AttributeError))) {
             vm.roots.exc = .none;

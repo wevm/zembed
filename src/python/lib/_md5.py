@@ -67,13 +67,18 @@ class _Hash:
     def block_size(self):
         return self._block_size
 
-    def update(self, *args, **kwargs):
+    def update(self, data=_buffer, /, *args, **kwargs):
+        # Exact bytes skip the checks and the conversion, since a caller may feed many small
+        # pieces. `_buffer` marks a missing argument, since no caller passes it.
+        if type(data) is bytes and not args and not kwargs:
+            _native.hash_update(self._state, data)
+            return
         if kwargs:
             raise TypeError("%s.update() takes no keyword arguments" % type(self).__name__)
-        if len(args) != 1:
+        if data is _buffer or args:
             raise TypeError("%s.update() takes exactly one argument (%d given)"
-                            % (type(self).__name__, len(args)))
-        _native.hash_update(self._state, _buffer(args[0]))
+                            % (type(self).__name__, len(args) + (data is not _buffer)))
+        _native.hash_update(self._state, _buffer(data))
 
     def digest(self, *args):
         if args:
@@ -115,3 +120,8 @@ MD5Type = md5
 def md5(*args, **kwargs):
     """Return a new MD5 hash object; optionally initialized with a string."""
     return _make(MD5Type, "md5", args, kwargs)
+
+
+# The hash types refuse new attributes, as C types do.
+_native.freeze_class(_Hash)
+_native.freeze_class(MD5Type)

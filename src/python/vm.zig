@@ -299,6 +299,8 @@ pub const abstract_class: i64 = 1 << 11;
 pub const final_class: i64 = 1 << 12;
 /// Its instances accept weak references.
 pub const weakrefable: i64 = 1 << 13;
+/// Its own attributes refuse assignment, as a C module's types do. Subclasses do not inherit it.
+pub const immutable_class: i64 = 1 << 14;
 /// The number of slot cells after the dict cell of an instance, above this bit.
 pub const slot_shift = 16;
 
