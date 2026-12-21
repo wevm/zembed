@@ -1856,6 +1856,10 @@ def _str_rsplit(s, sep, maxsplit):
 
 
 def _str_decode(cls, x, encoding, errors):
+    if encoding is not None and not isinstance(encoding, str):
+        raise TypeError("str() argument 'encoding' must be str, not %s" % _tname(encoding))
+    if errors is not None and not isinstance(errors, str):
+        raise TypeError("str() argument 'errors' must be str, not %s" % _tname(errors))
     if isinstance(x, str):
         raise TypeError("decoding str is not supported")
     if not isinstance(x, (bytes, bytearray)):
@@ -3839,7 +3843,8 @@ def any(iterable):
 @_export
 def vars(*args):
     if not args:
-        raise TypeError("vars() without arguments is not supported here")
+        # `vars()` is the caller's `locals()`: a class body's own namespace.
+        return sys._getframe(1).f_locals
     if len(args) > 1:
         raise TypeError("vars expected at most 1 argument, got %d" % len(args))
     try:

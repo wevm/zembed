@@ -186,8 +186,20 @@ fn strNew(vm: *Vm, a: Args) Err!Value {
         return vm.preludeTail("_str_decode", &.{ cls, x, if (encoding == .empty) Value.none else encoding, if (errors == .empty) Value.none else errors });
     }
     if (try ops.nativeStr(vm, x)) |r| return nat_num.boxAs(vm, cls.asRef(), r);
-    if (text.isStr(vm, x)) return nat_num.boxAs(vm, cls.asRef(), try text.newStr(vm, text.slice(vm, x)));
+    if (text.isStr(vm, x) and try strOwnStr(vm, x)) {
+        return nat_num.boxAs(vm, cls.asRef(), try text.newStr(vm, text.slice(vm, x)));
+    }
     return vm.preludeTail("_str_slow", &.{ cls, x });
+}
+
+/// Whether the class of `v` takes `__str__` from `str` itself rather than from Python or
+/// from `object`, whose `__str__` reads `__repr__`.
+fn strOwnStr(vm: *Vm, v: Value) Err!bool {
+    const name = vm.name(.__str__);
+    const found = try object.lookupClass(vm, object.classOf(vm, v), name) orelse return true;
+    const own = try object.lookupClass(vm, vm.class(.str), name) orelse return false;
+    assert(own.isRef());
+    return found == own;
 }
 
 fn strRepr(vm: *Vm, a: Args) Err!Value {
@@ -213,6 +225,10 @@ fn strLen(vm: *Vm, a: Args) Err!Value {
 fn strFormat(vm: *Vm, a: Args) Err!Value {
     const v = try self(vm, a, "__format__");
     try natives.methodArity(vm, a, "__format__", 1, 1);
+    // An empty spec formats a subclass's instance through its own `__str__`.
+    if (!text.isExactStr(vm, v) and text.isStr(vm, a.at(1)) and text.slice(vm, a.at(1)).len == 0) {
+        return vm.preludeTail("str", &.{a.at(0)});
+    }
     return text.formatStr(vm, text.slice(vm, v), try strArg(vm, a.at(1), "format spec"));
 }
 

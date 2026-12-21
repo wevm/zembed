@@ -477,7 +477,7 @@ fn isMethodNative(vm: *Vm, v: Value) bool {
     return classOf(vm, v) == vm.class(.method_descriptor);
 }
 
-fn bindNative(vm: *Vm, native: Value, self: Value) Err!Value {
+pub fn bindNative(vm: *Vm, native: Value, self: Value) Err!Value {
     const off = native.asRef();
     const n = try vm.heap.allocValues(.native, vm.class(.builtin_function), 3, .none);
     vm.heap.field(n, 0).* = vm.heap.field(off, 0).*;
@@ -740,6 +740,14 @@ fn attributeError(vm: *Vm, obj: Value, key: Value) Err {
     return vm.throw(e);
 }
 
+/// A class's missing attribute, as CPython's `type_setattro` reports it.
+fn classAttributeError(vm: *Vm, obj: Value, key: Value) Err {
+    assert(isClass(vm, obj));
+    assert(key.isRef());
+    const n = text.slice(vm, key);
+    return vm.raiseFmt(.AttributeError, "type object '{s}' has no attribute '{s}'", .{ className(vm, obj.asRef()), n });
+}
+
 fn getModuleAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
     const d = moduleDict(vm, obj.asRef());
     if (try coll.dictGet(vm, d, key)) |v| return .{ .value = v };
@@ -821,14 +829,7 @@ pub fn setAttr(vm: *Vm, obj: Value, key: Value, value: Value) Err!Outcome {
                 return call_mod.prepare(vm, hook, .empty, &.{ obj, key, value }, .none);
             };
         }
-        // The class's abstract flag follows `__abstractmethods__`, which the prelude sets.
-        if (std.mem.eql(u8, text.slice(vm, key), "__abstractmethods__")) {
-            return discard(try vm.preludeCall("_type_abstract_set", &.{ obj, value }));
-        }
-        if (try setClassName(vm, cls, key, value)) return .none;
-        try coll.dictSet(vm, vm.heap.field(cls, K.dict).asRef(), key, value);
-        noteSpecial(vm, cls, key);
-        return .none;
+        return typeSetAttr(vm, cls, key, value);
     }
     const cls = classOf(vm, obj);
     if (!isBuiltinClass(vm, cls)) {
@@ -837,6 +838,20 @@ pub fn setAttr(vm: *Vm, obj: Value, key: Value, value: Value) Err!Outcome {
         };
     }
     return genericSetAttr(vm, obj, key, value);
+}
+
+/// `type.__setattr__` on a class that is not builtin, after any metaclass hook.
+pub fn typeSetAttr(vm: *Vm, cls: u32, key: Value, value: Value) Err!Outcome {
+    assert(!isBuiltinClass(vm, cls));
+    assert(text.isStr(vm, key));
+    // The class's abstract flag follows `__abstractmethods__`, which the prelude sets.
+    if (std.mem.eql(u8, text.slice(vm, key), "__abstractmethods__")) {
+        return discard(try vm.preludeCall("_type_abstract_set", &.{ .ref(cls), value }));
+    }
+    if (try setClassName(vm, cls, key, value)) return .none;
+    try coll.dictSet(vm, vm.heap.field(cls, K.dict).asRef(), key, value);
+    noteSpecial(vm, cls, key);
+    return .none;
 }
 
 /// Stores a class's `__name__` or `__qualname__` in the class, as CPython's type setters
@@ -935,6 +950,13 @@ pub fn delAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
             return discard(try call_mod.prepare(vm, hook, .empty, &.{ obj, key }, .none));
         };
     }
+    // A metaclass's own `__delattr__` deletes a class's attributes, as `EnumType`'s guards
+    // its members.
+    if (isClass(vm, obj) and !isBuiltinClass(vm, cls)) {
+        if (try lookupClass(vm, cls, vm.name(.__delattr__))) |hook| if (!isKind(vm, hook, .native)) {
+            return discard(try call_mod.prepare(vm, hook, .empty, &.{ obj, key }, .none));
+        };
+    }
     // A property on a builtin class, which the prelude installs, deletes through its fdel too.
     if (!isClass(vm, obj)) {
         if (try lookupClass(vm, cls, key)) |attr| if (slots.isMember(vm, attr)) {
@@ -968,9 +990,10 @@ pub fn delAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
         if (try setInstanceDict(vm, obj, try coll.newDict(vm, 0))) return .none;
     }
     const found = try instanceDelete(vm, obj, key) orelse {
-        if (isClass(vm, obj)) return attributeError(vm, obj, key);
+        if (isClass(vm, obj)) return classAttributeError(vm, obj, key);
         return noDict(vm, obj, key);
     };
+    if (!found and isClass(vm, obj)) return classAttributeError(vm, obj, key);
     if (!found) return attributeError(vm, obj, key);
     return .none;
 }

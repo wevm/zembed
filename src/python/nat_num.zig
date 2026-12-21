@@ -445,6 +445,10 @@ fn numFormat(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "__format__", 2, 2);
     const spec = a.at(1);
     if (!text.isStr(vm, spec)) return vm.typeError("format() argument 2 must be str, not {s}", .{object.typeName(vm, spec)});
+    // An empty spec formats a subclass's instance as `str` does, through its own `__str__`.
+    if (text.slice(vm, spec).len == 0 and unboxed(vm, a.at(0)) != a.at(0)) {
+        return vm.preludeTail("str", &.{a.at(0)});
+    }
     var v = unboxed(vm, a.at(0));
     if (v.isBool()) {
         if (text.slice(vm, spec).len == 0) return text.newStr(vm, if (v == .true) "True" else "False");

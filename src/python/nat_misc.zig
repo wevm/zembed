@@ -130,6 +130,7 @@ pub const entries = [_]Entry{
     prop(.method_descriptor, "__name__", builtinName),
     prop(.method_descriptor, "__qualname__", descriptorQualname),
     prop(.method_descriptor, "__objclass__", descriptorObjclass),
+    m(.method_descriptor, "__get__", descriptorGet),
     m(.generator, "send", genSend),
     m(.generator, "throw", genThrowWarn),
     m(.generator, "_throw", genThrow),
@@ -762,6 +763,21 @@ fn descriptorObjclass(vm: *Vm, a: Args) Err!Value {
     // A method of the `_native` module belongs to no builtin class and reports `object`.
     if (e.owner != .class) return .ref(vm.class(.object));
     return .ref(vm.class(e.owner.class));
+}
+
+/// `method_descriptor.__get__`: the method bound to an instance of its class, or itself
+/// when read through the class.
+fn descriptorGet(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "__get__", 2, 3);
+    const obj = a.at(1);
+    if (obj == .none) return a.at(0);
+    const e = natives.all[@intCast(vm.heap.field(a.at(0).asRef(), 0).asSmall())];
+    if (e.owner == .class and !object.isInstance(vm, obj, vm.class(e.owner.class))) {
+        const what = .{ e.name, object.className(vm, vm.class(e.owner.class)), object.typeName(vm, obj) };
+        return vm.typeError("descriptor '{s}' for '{s}' objects doesn't apply to a '{s}' object", what);
+    }
+    assert(a.at(0).isRef());
+    return object.bindNative(vm, a.at(0), obj);
 }
 
 fn builtinName(vm: *Vm, a: Args) Err!Value {

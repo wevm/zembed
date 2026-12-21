@@ -5389,3 +5389,93 @@ test "py: _operator._compare_digest stays unbound on a class" {
         \\print(C().digest(b'a', b'a'), C.digest is _operator._compare_digest)
     , 0, "True True\n", "");
 }
+
+test "py: str() and format() call a subclass's own __str__" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // An empty spec formats through `str`, and `object.__str__` reads `__repr__`.
+    try expectPython(box.py,
+        \\class S(str):
+        \\    def __str__(self): return 'Z'
+        \\class I(int):
+        \\    def __str__(self): return 'X'
+        \\class O(str):
+        \\    __str__ = object.__str__
+        \\    def __repr__(self): return 'R'
+        \\print(str(S('a')), format(S('a')), f'{I(1)}', format(I(1), 'd'), str(O('a')))
+    , 0, "Z Z X 1 R\n", "");
+}
+
+test "py: del on a class runs its metaclass's __delattr__" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A missing class attribute reports the class as a type object.
+    try expectPython(box.py,
+        \\class Meta(type):
+        \\    def __delattr__(cls, name):
+        \\        print('guard', name)
+        \\class C(metaclass=Meta):
+        \\    x = 1
+        \\del C.x
+        \\class D: pass
+        \\try:
+        \\    del D.missing
+        \\except AttributeError as e:
+        \\    print(e)
+    , 0, "guard x\ntype object 'D' has no attribute 'missing'\n", "");
+}
+
+test "py: a method descriptor binds through __get__" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // `enum` treats a member that shadows `str.title` as a descriptor only when it has one.
+    try expectPython(box.py,
+        \\title = str.__dict__['title']
+        \\print(title.__get__('ab')(), title.__get__(None, str) is str.title)
+        \\try:
+        \\    title.__get__(1)
+        \\except TypeError as e:
+        \\    print(e)
+    , 0, "Ab True\ndescriptor 'title' for 'str' objects doesn't apply to a 'int' object\n", "");
+}
+
+test "py: vars() without arguments returns a class body's namespace" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A store through the result defines a class attribute.
+    try expectPython(box.py,
+        \\class N:
+        \\    ns = vars()
+        \\    ns['made'] = 1
+        \\print(N.made)
+    , 0, "1\n", "");
+}
+
+test "py: type.__setattr__ through a metaclass hook sets __qualname__" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // `EnumType.__setattr__` defers to `super().__setattr__`, which writes the class's field.
+    try expectPython(box.py,
+        \\class Meta(type):
+        \\    def __setattr__(cls, name, value):
+        \\        super().__setattr__(name, value)
+        \\class E(metaclass=Meta):
+        \\    pass
+        \\E.__qualname__ = 'Outer.E'
+        \\print(E.__qualname__, E.__dict__.get('__qualname__'))
+    , 0, "Outer.E None\n", "");
+}
+
+test "py: str() checks the types of its encoding and errors" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Both checks run before any decoding.
+    try expectPython(box.py,
+        \\for args in ((len,), ('ascii', 9)):
+        \\    try:
+        \\        str(b'2', *args)
+        \\    except TypeError as e:
+        \\        print(e)
+    , 0, "str() argument 'encoding' must be str, not builtin_function_or_method\n" ++
+        "str() argument 'errors' must be str, not int\n", "");
+}

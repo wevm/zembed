@@ -261,8 +261,12 @@ fn objectSetattr(vm: *Vm, a: Args) Err!Value {
     const key = a.at(1);
     if (!text.isStr(vm, key)) return vm.typeError("attribute name must be string, not '{s}'", .{object.typeName(vm, key)});
     if (object.isClass(vm, a.at(0))) {
-        try coll.dictSet(vm, vm.heap.field(a.at(0).asRef(), K.dict).asRef(), key, a.at(2));
-        return .none;
+        const cls = a.at(0).asRef();
+        if (object.isBuiltinClass(vm, cls)) {
+            const what = .{ text.slice(vm, key), object.className(vm, cls) };
+            return vm.typeError("cannot set '{s}' attribute of immutable type '{s}'", what);
+        }
+        return tail(vm, try object.typeSetAttr(vm, cls, key, a.at(2)));
     }
     return tail(vm, try object.genericSetAttr(vm, a.at(0), key, a.at(2)));
 }
@@ -271,6 +275,16 @@ fn objectDelattr(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "__delattr__", 2, 2);
     const self = a.at(0);
     const key = a.at(1);
+    if (object.isClass(vm, self) and text.isStr(vm, key)) {
+        if (object.isBuiltinClass(vm, self.asRef())) {
+            const what = .{ text.slice(vm, key), object.className(vm, self.asRef()) };
+            return vm.typeError("cannot delete '{s}' attribute of immutable type '{s}'", what);
+        }
+        const found = try object.instanceDelete(vm, self, key) orelse false;
+        if (found) return .none;
+        const shown = .{ object.className(vm, self.asRef()), text.slice(vm, key) };
+        return vm.raiseFmt(.AttributeError, "type object '{s}' has no attribute '{s}'", shown);
+    }
     const fmt = "'{s}' object has no attribute '{s}'";
     const shown = .{ object.typeName(vm, self), text.slice(vm, key) };
     const found = try object.instanceDelete(vm, self, key) orelse
