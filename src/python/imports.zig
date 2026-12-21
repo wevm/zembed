@@ -78,17 +78,32 @@ pub fn syntaxError(vm: *Vm, source: []const u8, filename: []const u8, failure: c
     replaceInvalid(vm.gpa, line_text, &shown) catch return vm.raiseMsg(.MemoryError, "");
     const lt = try text.newStr(vm, shown.items);
     const line: Value = Value.small(failure.line).?;
-    const details = try object.newTuple(vm, &.{ fname, line, .none, lt, .none, .none });
+    const offset: Value = Value.small(errorOffset(line_text, failure.col)).?;
+    const details = try object.newTuple(vm, &.{ fname, line, offset, lt, .none, .none });
     const cls: vm_mod.Cls = if (failure.indentation) .IndentationError else .SyntaxError;
     const e = try object.newException(vm, vm.class(cls), &.{ msg, details });
     try object.setExcAttr(vm, e, try text.intern(vm, "msg"), msg);
     try object.setExcAttr(vm, e, try text.intern(vm, "filename"), fname);
     try object.setExcAttr(vm, e, try text.intern(vm, "lineno"), line);
-    try object.setExcAttr(vm, e, try text.intern(vm, "offset"), .none);
+    try object.setExcAttr(vm, e, try text.intern(vm, "offset"), offset);
     try object.setExcAttr(vm, e, try text.intern(vm, "text"), lt);
     try object.setExcAttr(vm, e, try text.intern(vm, "end_lineno"), .none);
     try object.setExcAttr(vm, e, try text.intern(vm, "end_offset"), .none);
     return vm.throw(e);
+}
+
+/// The 1-based character offset of byte column `col` (1-based) in `line_text`. A failure
+/// that names only its line points at the line's first character that is not a space.
+fn errorOffset(line_text: []const u8, col: u32) u32 {
+    const end: usize = if (col == 0)
+        line_text.len - std.mem.trimStart(u8, line_text, " \t\x0c").len
+    else
+        @min(col - 1, line_text.len);
+    var chars: u32 = 0;
+    // Each UTF-8 character has one byte that is not a continuation byte.
+    for (line_text[0..end]) |b| chars += @intFromBool(b & 0xC0 != 0x80);
+    assert(chars <= end);
+    return chars + 1;
 }
 
 /// Appends `bytes` to `out` with each sequence that is not UTF-8 replaced by U+FFFD.

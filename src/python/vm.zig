@@ -2520,6 +2520,17 @@ pub const Vm = struct {
                 }
                 try vm.loadGlobal(frame, key, .{ .code = c, .pc = pc, .next = next });
             },
+            .load_from_classdict_or_deref => {
+                const cell = vm.cellAt(frame, c, arg & 0xFFFF);
+                const ns = vm.heap.field(vm.cellAt(frame, c, arg >> 16), 0).*;
+                if (ns.isRef() and vm.heap.kind(ns.asRef()) == .dict) {
+                    const key = vm.derefName(c, arg & 0xFFFF);
+                    if (try coll.dictGetAny(vm, ns.asRef(), key)) |v| return vm.push1(0, v, next);
+                }
+                const v = vm.heap.field(cell, 0).*;
+                if (v == .empty) return vm.unboundDeref(c, arg & 0xFFFF);
+                vm.push1(0, v, next);
+            },
             .store_classdict => {
                 const ns = vm.namesDict(frame);
                 vm.heap.field(vm.cellAt(frame, c, arg), 0).* = .ref(ns);
@@ -3836,6 +3847,16 @@ pub const Vm = struct {
     fn unboundLocal(vm: *Vm, c: u32, index: u32) Err {
         const n = object.tupleItems(vm, vm.heap.field(c, C.varnames).asRef())[index - vm.localsBase(c)];
         return vm.raiseFmt(.UnboundLocalError, "cannot access local variable '{s}' where it is not associated with a value", .{text.slice(vm, n)});
+    }
+
+    /// The name of the cell or free variable `index` of code `c`.
+    fn derefName(vm: *Vm, c: u32, index: u32) Value {
+        const cells = vm.heap.field(c, C.cellvars).asRef();
+        const ncells = object.tupleLen(vm, cells);
+        if (index < ncells) return object.tupleItems(vm, cells)[index];
+        const frees = vm.heap.field(c, C.freevars).asRef();
+        assert(index - ncells < object.tupleLen(vm, frees));
+        return object.tupleItems(vm, frees)[index - ncells];
     }
 
     fn unboundDeref(vm: *Vm, c: u32, index: u32) Err {

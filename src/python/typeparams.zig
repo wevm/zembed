@@ -61,16 +61,37 @@ const Builder = struct {
         return b.stmt(.{ .assign = .{ .targets = targets, .value = value } });
     }
 
-    /// `lambda format=1: body`, an evaluator that `_typing` calls on first use.
+    /// `lambda format=1, /: body`, an evaluator that `_typing` calls on first use.
     fn evaluator(b: Builder, body: ?*Expr) Error!*Expr {
         const e = body orelse return b.typing("_unset");
+        const args = try b.formatOnly();
+        return b.expr(.{ .lambda = .{ .args = args, .body = try b.guard(e), .evaluator = true } });
+    }
+
+    /// The parameters `(format=1, /)` of an evaluator, as CPython compiles them.
+    fn formatOnly(b: Builder) Error!*ast.Arguments {
         const args = try b.gpa.create(ast.Arguments);
         const one = try b.expr(.{ .constant = .{ .int = "1" } });
         args.* = .{
-            .args = try b.gpa.dupe(ast.Arg, &.{.{ .name = "format", .line = b.line }}),
+            .posonly = try b.gpa.dupe(ast.Arg, &.{.{ .name = "format", .line = b.line }}),
             .defaults = try b.gpa.dupe(*Expr, &.{one}),
         };
-        return b.expr(.{ .lambda = .{ .args = args, .body = e } });
+        assert(args.defaults.len == 1);
+        return args;
+    }
+
+    /// `body if format <= 2 else .tp._not_implemented()`: formats past
+    /// VALUE_WITH_FAKE_GLOBALS raise NotImplementedError, which `annotationlib` emulates.
+    fn guard(b: Builder, body: *Expr) Error!*Expr {
+        const two = try b.expr(.{ .constant = .{ .int = "2" } });
+        const cond = try b.expr(.{ .compare = .{
+            .left = try b.name("format"),
+            .ops = try b.gpa.dupe(ast.CmpOp, &.{.le}),
+            .rights = try b.gpa.dupe(*Expr, &.{two}),
+        } });
+        const refuse = try b.call(try b.typing("_not_implemented"), &.{});
+        assert(cond.kind == .compare);
+        return b.expr(.{ .if_exp = .{ .cond = cond, .body = body, .else_body = refuse } });
     }
 };
 
@@ -166,20 +187,15 @@ pub fn alias(gpa: Allocator, name: []const u8, params: []const Param, value: *Ex
         try makeParam(b, &body, param);
         try names.append(gpa, try b.name(param.name));
     }
-    const args = try gpa.create(ast.Arguments);
-    const one = try b.expr(.{ .constant = .{ .int = "1" } });
-    args.* = .{
-        .args = try gpa.dupe(ast.Arg, &.{.{ .name = "format", .line = line }}),
-        .defaults = try gpa.dupe(*Expr, &.{one}),
-    };
-    const ret = try b.stmt(.{ .@"return" = value });
+    const ret = try b.stmt(.{ .@"return" = try b.guard(value) });
     try body.append(gpa, try b.stmt(.{ .function = .{
         .name = name,
-        .args = args,
+        .args = try b.formatOnly(),
         .body = try gpa.dupe(*Stmt, &.{ret}),
         .decorators = &.{},
         .returns = null,
         .is_async = false,
+        .evaluator = true,
     } }));
     const tuple = if (params.len > 0) try b.expr(.{ .tuple = names.items }) else try b.expr(.{ .constant = .none });
     const make = try b.call(try b.typing("_make_typealias"), &.{ try b.str(name), tuple, try b.name(name) });

@@ -198,6 +198,7 @@ pub const entries = [_]Entry{
     .{ .owner = .{ .class = .module }, .name = "__new__", .func = moduleNew, .kind = .static },
     m(.module, "__init__", moduleInit),
     m(.module, "__repr__", moduleRepr),
+    .{ .owner = .{ .class = .cell }, .name = "__new__", .func = cellNew, .kind = .static, .min = 1 },
     prop(.cell, "cell_contents", cellContents),
     setter(.cell, "cell_contents", fieldSetter(.cell, 0)),
     deleter(.cell, "cell_contents", cellClear),
@@ -1257,6 +1258,18 @@ fn cellClear(vm: *Vm, a: Args) Err!Value {
     // Deleting the contents of an empty cell succeeds, as in CPython 3.15.
     vm.heap.field(a.at(0).asRef(), 0).* = .empty;
     return .none;
+}
+
+/// `CellType(contents)`, a cell that holds `contents`, or an empty one.
+fn cellNew(vm: *Vm, a: Args) Err!Value {
+    assert(a.count() >= 1);
+    if (a.count() > 2) {
+        return vm.typeError("cell expected at most 1 argument, got {d}", .{a.count() - 1});
+    }
+    const c = try vm.heap.allocValues(.cell, vm.class(.cell), 1, .empty);
+    if (a.count() == 2) vm.heap.field(c, 0).* = a.at(1);
+    assert(vm.heap.kind(c) == .cell);
+    return .ref(c);
 }
 
 fn makeCell(vm: *Vm, a: Args) Err!Value {

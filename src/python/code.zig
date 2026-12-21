@@ -42,6 +42,9 @@ pub const Op = enum(u8) {
     /// An annotation scope's read of a name: the class namespace in the `__classdict__` cell
     /// (`arg >> 16`), then the globals and builtins (name `arg & 0xFFFF`).
     load_from_classdict,
+    /// An annotation scope's read of a free variable: the class namespace in the
+    /// `__classdict__` cell (`arg >> 16`), then the variable's own cell (`arg & 0xFFFF`).
+    load_from_classdict_or_deref,
     /// Store the class body's namespace in its `__classdict__` cell `arg`.
     store_classdict,
     load_attr,

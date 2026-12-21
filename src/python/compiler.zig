@@ -61,6 +61,8 @@ pub const Error = error{ SyntaxError, IndentationError, OutOfMemory };
 pub const Failure = struct {
     message: []const u8 = "",
     line: u32 = 0,
+    /// The 1-based byte column on `line`, or 0 when only the line is known.
+    col: u32 = 0,
     indentation: bool = false,
     /// An input: the module may await at its top level, as `PyCF_ALLOW_TOP_LEVEL_AWAIT` allows.
     top_await: bool = false,
@@ -305,7 +307,7 @@ fn checkEncoding(gpa: Allocator, source: []const u8, failure: *Failure) Error!vo
 fn fromParser(err: anyerror, p: ?*parser_mod.Parser, failure: *Failure) Error { // tidy: vtable
     if (err == error.OutOfMemory) return error.OutOfMemory;
     if (p) |parser| {
-        failure.* = .{ .message = parser.message(), .line = parser.errorLine() };
+        failure.* = .{ .message = parser.message(), .line = parser.errorLine(), .col = parser.errorCol() };
     } else failure.* = .{ .message = "invalid syntax", .line = 1 };
     failure.indentation = err == error.IndentationError;
     return error.SyntaxError;
@@ -411,7 +413,7 @@ const Compiler = struct {
         return switch (op) {
             .nop, .store_classdict, .jump, .delete_fast, .delete_deref, .delete_global, .delete_name, .unary_op, .get_iter, .get_yield_from_iter, .get_awaitable, .get_aiter, .setup_finally, .pop_block, .list_to_tuple, .async_gen_wrap, .generator_check, .swap, .print_expr => if (op == .print_expr) -1 else 0,
             .pop_top, .store_fast, .store_cell, .store_deref, .store_global, .store_name, .delete_attr, .pop_jump_if_false, .pop_jump_if_true, .return_value, .import_star, .list_append, .set_add, .list_extend, .set_update, .dict_update, .dict_merge, .pop_jump_if_none, .pop_jump_if_not_none => -1,
-            .copy, .load_const, .load_fast, .load_fast_and_clear, .swap_cell, .load_deref, .load_closure, .load_global, .load_name, .load_classderef, .load_from_classdict, .load_build_class, .load_assertion_error, .get_len, .match_mapping, .match_sequence, .match_keys, .get_anext, .before_with, .before_async_with => 1,
+            .copy, .load_const, .load_fast, .load_fast_and_clear, .swap_cell, .load_deref, .load_closure, .load_global, .load_name, .load_classderef, .load_from_classdict, .load_from_classdict_or_deref, .load_build_class, .load_assertion_error, .get_len, .match_mapping, .match_sequence, .match_keys, .get_anext, .before_with, .before_async_with => 1,
             .load_attr, .yield_value, .return_const, .setup_class => 0,
             .load_method => 1,
             .store_attr, .map_add, .delete_subscr => -2,
@@ -671,6 +673,13 @@ const Compiler = struct {
                 const index = s.derefIndex(name).?;
                 if (access == .load and s.kind == .class) {
                     try c.emit(.load_classderef, (try c.nameIndex(name)) | (index << 16));
+                    return;
+                }
+                // A type parameter's own scope binds it in a cell, which the class cannot shadow.
+                const own = b == .cell or std.mem.eql(u8, name, "__classdict__");
+                if (access == .load and s.class_annotate and !own) {
+                    const classdict = s.derefIndex("__classdict__").?;
+                    try c.emit(.load_from_classdict_or_deref, index | (classdict << 16));
                     return;
                 }
                 try c.emit(switch (access) {

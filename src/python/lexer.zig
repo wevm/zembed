@@ -37,6 +37,8 @@ pub const Lexer = struct {
     /// The message and line of the first error, for the caller's SyntaxError.
     message: []const u8 = "",
     error_line: u32 = 0,
+    /// The 1-based byte column of the first error on its line, or 0 when unknown.
+    error_col: u32 = 0,
 
     pub fn init(src: []const u8) Lexer {
         assert(src.len < std.math.maxInt(u32));
@@ -51,6 +53,7 @@ pub const Lexer = struct {
         if (l.message.len == 0) {
             l.message = message;
             l.error_line = l.line;
+            l.error_col = l.colOf(@min(l.pos, @as(u32, @intCast(l.src.len)))) + 1;
         }
         return error.SyntaxError;
     }

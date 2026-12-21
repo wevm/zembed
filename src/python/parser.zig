@@ -54,6 +54,11 @@ pub const Parser = struct {
     /// ends the node built next.
     last_line: u32 = 1,
     last_col: u32 = 0,
+    /// The byte offset in the source just past that token.
+    last_end: u32 = 0,
+    /// The module imports `annotations` from `__future__`, so annotations stay their source
+    /// text (PEP 563).
+    future_annotations: bool = false,
 
     /// A node's start: the line and column of its first token.
     pub const Pos = struct { line: u32, col: u32 };
@@ -76,6 +81,11 @@ pub const Parser = struct {
         return if (p.lex.message.len != 0) p.lex.message else "invalid syntax";
     }
 
+    /// The 1-based byte column of the error, or 0 when the error names only its line.
+    pub fn errorCol(p: *const Parser) u32 {
+        return if (p.lex.error_line != 0) p.lex.error_col else p.tok.col + 1;
+    }
+
     pub fn errorLine(p: *const Parser) u32 {
         return if (p.lex.error_line != 0) p.lex.error_line else p.tok.line;
     }
@@ -93,6 +103,7 @@ pub const Parser = struct {
             else
                 text;
             p.lex.error_line = p.tok.line;
+            p.lex.error_col = p.tok.col + 1;
         }
         return error.SyntaxError;
     }
@@ -103,6 +114,7 @@ pub const Parser = struct {
             .name, .number, .string, .op => {
                 p.last_line = t.end_line;
                 p.last_col = t.end_col;
+                p.last_end = p.offsetAfter(t);
             },
             .newline, .indent, .dedent, .end => {},
         }
@@ -140,7 +152,8 @@ pub const Parser = struct {
 
     fn expectOp(p: *Parser, text: []const u8) Error!void {
         if (!try p.takeOp(text)) {
-            if (std.mem.eql(u8, text, ":")) return p.fail("expected ':'");
+            const after: Pos = .{ .line = p.last_line, .col = p.last_col };
+            if (std.mem.eql(u8, text, ":")) return p.failPos(after, "expected ':'");
             return p.fail("invalid syntax");
         }
     }
@@ -152,6 +165,39 @@ pub const Parser = struct {
     fn identifier(p: *Parser) Error![]const u8 {
         if (p.tok.kind != .name or isKeyword(p.tok.text)) return p.fail("invalid syntax");
         return (try p.advance()).text;
+    }
+
+    /// Fails with `text` at `pos`, the start of the node it names, as CPython reports it.
+    fn failPos(p: *Parser, pos: Pos, text: []const u8) Error {
+        assert(pos.line >= 1);
+        const first = p.lex.message.len == 0;
+        const err = p.fail(text);
+        if (first) {
+            p.lex.error_line = pos.line;
+            p.lex.error_col = pos.col + 1;
+        }
+        return err;
+    }
+
+    /// The byte offset in the source just past `t`, or 0 for text from elsewhere.
+    fn offsetAfter(p: *const Parser, t: Token) u32 {
+        const base = @intFromPtr(p.lex.src.ptr);
+        const at_byte = @intFromPtr(t.text.ptr);
+        if (at_byte < base or at_byte + t.text.len > base + p.lex.src.len) return 0;
+        const end: u32 = @intCast(at_byte - base + t.text.len);
+        assert(end <= p.lex.src.len);
+        return end;
+    }
+
+    /// An annotation, which `from __future__ import annotations` keeps as its source text.
+    fn annotationExpr(p: *Parser) Error!*Expr {
+        const line = p.here();
+        const start = p.offsetAfter(p.tok) -| @as(u32, @intCast(p.tok.text.len));
+        const e = try p.expression();
+        if (!p.future_annotations or p.ast_mode or p.last_end <= start) return e;
+        const source = p.lex.src[start..p.last_end];
+        assert(source.len > 0);
+        return p.new(line, .{ .constant = .{ .str = source } });
     }
 
     fn here(p: *const Parser) Pos {
@@ -447,7 +493,7 @@ pub const Parser = struct {
         try p.expectOp("(");
         const args = try p.parameters(")", true);
         try p.expectOp(")");
-        const returns = if (try p.takeOp("->")) try p.expression() else null;
+        const returns = if (try p.takeOp("->")) try p.annotationExpr() else null;
         const loops = p.loops;
         const star_block = p.star_block;
         p.loops = 0;
@@ -481,14 +527,29 @@ pub const Parser = struct {
                 .paramspec
             else if (try p.takeOp("*")) .typevartuple else .typevar;
             const name = try p.identifier();
-            const bound = if (kind == .typevar and try p.takeOp(":")) try p.expression() else null;
+            for (list.items) |prev| if (std.mem.eql(u8, prev.name, name)) {
+                return p.fail(try p.gpa.print("duplicate type parameter '{s}'", .{name}));
+            };
+            const bound_at = p.here();
+            const bound = if (try p.takeOp(":")) try p.expression() else null;
+            if (bound) |b| if (kind != .typevar) {
+                const what = if (b.kind == .tuple) "constraints" else "bound";
+                const who = if (kind == .paramspec) "ParamSpec" else "TypeVarTuple";
+                return p.failPos(bound_at, try p.gpa.print("cannot use {s} with {s}", .{ what, who }));
+            };
             var default: ?*Expr = null;
             if (try p.takeOp("=")) {
+                if (kind != .typevartuple and p.isOp("*")) return p.fail("invalid syntax");
                 default = if (kind == .typevartuple and p.isOp("*"))
                     try p.starredItem()
                 else
                     try p.expression();
             }
+            if (default == null) for (list.items) |prev| {
+                if (prev.default == null) continue;
+                const fmt = "non-default type parameter '{s}' follows default type parameter";
+                return p.fail(try p.gpa.print(fmt, .{name}));
+            };
             try list.append(p.gpa, .{
                 .name = name,
                 .kind = kind,
@@ -593,7 +654,7 @@ pub const Parser = struct {
         const name = try p.identifier();
         var annotation: ?*Expr = null;
         if (try p.takeOp(":")) {
-            annotation = if (p.isOp("*")) try p.starredItem() else try p.expression();
+            annotation = if (p.isOp("*")) try p.starredItem() else try p.annotationExpr();
         }
         return .{ .name = name, .annotation = annotation, .line = line.line, .span = p.spanFrom(line) };
     }
@@ -630,7 +691,7 @@ pub const Parser = struct {
     fn param(p: *Parser, annotated: bool) Error!ast.Arg {
         const line = p.here();
         const name = try p.identifier();
-        const annotation = if (annotated and try p.takeOp(":")) try p.expression() else null;
+        const annotation = if (annotated and try p.takeOp(":")) try p.annotationExpr() else null;
         return .{ .name = name, .annotation = annotation, .line = line.line, .span = p.spanFrom(line) };
     }
 
@@ -708,7 +769,7 @@ pub const Parser = struct {
 
     fn returnStmt(p: *Parser) Error!*Stmt {
         const line = at(try p.advance());
-        if (p.functions == 0 and !p.ast_mode) return p.fail("'return' outside function");
+        if (p.functions == 0 and !p.ast_mode) return p.failPos(line, "'return' outside function");
         if (p.star_block and !p.ast_mode) return p.fail(star_exit);
         const value = if (p.tok.kind == .newline or p.isOp(";")) null else try p.starExpressions();
         return p.stmt(line, .{ .@"return" = value });
@@ -790,6 +851,9 @@ pub const Parser = struct {
             }
             if (paren) try p.expectOp(")");
         }
+        if (module_name) |m| if (std.mem.eql(u8, m, "__future__")) for (names.items) |a| {
+            if (std.mem.eql(u8, a.name, "annotations")) p.future_annotations = true;
+        };
         return p.stmt(line, .{ .import_from = .{ .module = module_name, .names = names.items, .level = level } });
     }
 
@@ -823,7 +887,7 @@ pub const Parser = struct {
                     .subscript => {},
                     else => return p.fail("illegal target for annotation"),
                 }
-                const annotation = try p.expression();
+                const annotation = try p.annotationExpr();
                 const value = if (try p.takeOp("=")) try p.assignValue() else null;
                 const simple_name = first.kind == .name and !first.parens;
                 return p.stmt(line, .{ .ann_assign = .{
@@ -847,7 +911,7 @@ pub const Parser = struct {
         const single = targets.items.len == 1 and value.kind != .tuple and value.kind != .starred;
         if (single) if (hereName(first)) |what| {
             const fmt = "cannot assign to {s} here. Maybe you meant '==' instead of '='?";
-            return p.fail(try p.gpa.print(fmt, .{what}));
+            return p.failPos(startOf(first), try p.gpa.print(fmt, .{what}));
         };
         for (targets.items) |t| try p.checkTarget(t, true);
         return p.stmt(line, .{ .assign = .{ .targets = targets.items, .value = value } });
@@ -908,7 +972,9 @@ pub const Parser = struct {
             .attribute => |a| a.name,
             else => return,
         };
-        if (std.mem.eql(u8, n, "__debug__")) return p.fail(try p.gpa.print("cannot {s} __debug__", .{verb}));
+        if (std.mem.eql(u8, n, "__debug__")) {
+            return p.failPos(startOf(e), try p.gpa.print("cannot {s} __debug__", .{verb}));
+        }
     }
 
     fn checkDelete(p: *Parser, e: *Expr) Error!void {
@@ -916,7 +982,10 @@ pub const Parser = struct {
             .tuple, .list => |items| for (items) |item| try p.checkDelete(item),
             .name, .attribute => try p.checkDebug(e, "delete"),
             .subscript => {},
-            else => return p.fail(try p.gpa.print("cannot delete {s}", .{exprName(e) orelse "starred"})),
+            else => {
+                const what = exprName(e) orelse "starred";
+                return p.failPos(startOf(e), try p.gpa.print("cannot delete {s}", .{what}));
+            },
         }
     }
 
@@ -934,17 +1003,21 @@ pub const Parser = struct {
                 for (items) |item| try p.checkTarget(item, true);
             },
             .starred => |inner| try p.checkTarget(inner, multiple),
-            .yield, .yield_from => return p.fail("assignment to yield expression not possible"),
+            .yield, .yield_from => {
+                return p.failPos(startOf(e), "assignment to yield expression not possible");
+            },
             else => {
                 if (!multiple) return p.augFail(e);
-                return p.fail(try p.gpa.print("cannot assign to {s}", .{exprName(e).?}));
+                const msg = try p.gpa.print("cannot assign to {s}", .{exprName(e).?});
+                return p.failPos(startOf(e), msg);
             },
         }
     }
 
     fn augFail(p: *Parser, e: *const Expr) Error {
         const what = exprName(e) orelse if (e.kind == .list) "list" else "tuple";
-        return p.fail(try p.gpa.print("'{s}' is an illegal expression for augmented assignment", .{what}));
+        const fmt = "'{s}' is an illegal expression for augmented assignment";
+        return p.failPos(startOf(e), try p.gpa.print(fmt, .{what}));
     }
 
     fn targetList(p: *Parser) Error!*Expr {
@@ -1271,7 +1344,7 @@ pub const Parser = struct {
             } else if (p.tok.kind == .name and !isKeyword(p.tok.text) and isAssign(try p.peek())) {
                 const name = (try p.advance()).text;
                 for (kws.items) |k| if (k.name) |n| if (std.mem.eql(u8, n, name)) {
-                    return p.fail(try p.gpa.print("keyword argument repeated: {s}", .{name}));
+                    return p.failPos(line, try p.gpa.print("keyword argument repeated: {s}", .{name}));
                 };
                 _ = try p.advance();
                 const value = try p.expression();
@@ -1772,6 +1845,7 @@ pub const Parser = struct {
         assert(line >= 1);
         const err = p.fail(text);
         p.lex.error_line = line;
+        p.lex.error_col = 0;
         return err;
     }
 
@@ -1800,6 +1874,7 @@ pub const Parser = struct {
                     p.lex.message = "invalid syntax. Perhaps you forgot a comma?";
                 }
                 p.lex.error_line = start.line;
+                p.lex.error_col = start.col + 1;
             }
             return err;
         };

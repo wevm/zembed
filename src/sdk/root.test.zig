@@ -5494,3 +5494,91 @@ test "py: an invalid target or keyword reports CPython's syntax message" {
         \\
     , "");
 }
+
+test "py: an annotation scope in a class reads the class's names" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Annotations and type parameter scopes read the class namespace first (PEP 649, PEP 695).
+    try expectPython(box.py,
+        \\class C:
+        \\    x = int
+        \\    T = "class"
+        \\    def m(self, a: x): pass
+        \\    def g[T](self, a: x) -> T: pass
+        \\    type Alias = x
+        \\print(C.m.__annotations__, C.g.__annotations__, C.Alias.__value__)
+        \\def f[T: int](): pass
+        \\T, = f.__type_params__
+        \\bound = T.evaluate_bound
+        \\print(bound.__defaults__, bound.__code__.co_posonlyargcount, bound(2))
+        \\try:
+        \\    bound(4)
+        \\except NotImplementedError:
+        \\    print('NotImplementedError')
+        \\def cell():
+        \\    v = 0
+        \\    return (lambda: v).__closure__[0]
+        \\print(type(cell())(5).cell_contents)
+        \\for src in ['def f[**A: str](): pass', 'def f[T=int, U](): pass', 'def f[A, *A](): pass']:
+        \\    try:
+        \\        compile(src, 's', 'exec')
+        \\    except SyntaxError as e:
+        \\        print(e.msg)
+    , 0,
+        \\{'a': <class 'int'>} {'a': <class 'int'>, 'return': 'class'} <class 'int'>
+        \\(1,) 1 <class 'int'>
+        \\NotImplementedError
+        \\5
+        \\cannot use bound with ParamSpec
+        \\non-default type parameter 'U' follows default type parameter
+        \\duplicate type parameter 'A'
+        \\
+    , "");
+}
+
+test "py: a future import keeps annotations as their source text" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The names stay unevaluated, so an undefined one raises nothing (PEP 563). The sandbox's
+    // library has no `__future__`, so the source supplies the module the statement imports.
+    try expectPython(box.py,
+        \\import sys, types
+        \\sys.modules['__future__'] = types.ModuleType('__future__')
+        \\sys.modules['__future__'].annotations = None
+        \\exec('''from __future__ import annotations
+        \\def f(x: Undefined[int], *a: 'q') -> List[int]: pass
+        \\print(f.__annotations__)
+        \\class C:
+        \\    a: Missing | None = 3
+        \\print(C.__annotations__['a'])
+        \\''', {})
+    , 0,
+        \\{'x': 'Undefined[int]', 'a': "'q'", 'return': 'List[int]'}
+        \\Missing | None
+        \\
+    , "");
+}
+
+test "py: a SyntaxError reports the offset CPython reports" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Each offset is the one CPython 3.15 reports, a 1-based column of the line.
+    try expectPython(box.py,
+        \\for src in ['x = 1 +', 'f(a=1, a=2)', 'def f[**A: str](): pass', 'x = )',
+        \\            'if x\n  pass', 'a b', 'return 1', 'del f()']:
+        \\    try:
+        \\        compile(src, 's', 'exec')
+        \\    except SyntaxError as e:
+        \\        print(e.lineno, e.offset)
+    , 0,
+        \\1 8
+        \\1 8
+        \\1 10
+        \\1 5
+        \\1 5
+        \\1 3
+        \\1 1
+        \\1 5
+        \\
+    , "");
+}
