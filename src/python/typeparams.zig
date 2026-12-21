@@ -151,6 +151,42 @@ pub fn wrap(gpa: Allocator, params: []const Param, inner: *Stmt, decorators: []*
     return bind(b, inner_name, body.items, decorators);
 }
 
+/// Lowers `type name[params] = value` to a call of its annotation scope, which defines the
+/// function that computes the value and returns `_typing._make_typealias` over it. The value
+/// evaluates on first access, as CPython's does.
+pub fn alias(gpa: Allocator, name: []const u8, params: []const Param, value: *Expr, line: u32) Error!*Stmt {
+    assert(name.len > 0);
+    assert(line >= 1);
+    const b: Builder = .{ .gpa = gpa, .line = line };
+    var body: std.ArrayList(*Stmt) = .empty;
+    const import = try b.call(try b.name("__import__"), &.{try b.str("_typing")});
+    try body.append(gpa, try b.assign(try b.name(".tp"), import));
+    var names: std.ArrayList(*Expr) = .empty;
+    for (params) |param| {
+        try makeParam(b, &body, param);
+        try names.append(gpa, try b.name(param.name));
+    }
+    const args = try gpa.create(ast.Arguments);
+    const one = try b.expr(.{ .constant = .{ .int = "1" } });
+    args.* = .{
+        .args = try gpa.dupe(ast.Arg, &.{.{ .name = "format", .line = line }}),
+        .defaults = try gpa.dupe(*Expr, &.{one}),
+    };
+    const ret = try b.stmt(.{ .@"return" = value });
+    try body.append(gpa, try b.stmt(.{ .function = .{
+        .name = name,
+        .args = args,
+        .body = try gpa.dupe(*Stmt, &.{ret}),
+        .decorators = &.{},
+        .returns = null,
+        .is_async = false,
+    } }));
+    const tuple = if (params.len > 0) try b.expr(.{ .tuple = names.items }) else try b.expr(.{ .constant = .none });
+    const make = try b.call(try b.typing("_make_typealias"), &.{ try b.str(name), tuple, try b.name(name) });
+    try body.append(gpa, try b.stmt(.{ .@"return" = make }));
+    return bind(b, name, body.items, &.{});
+}
+
 /// `def <scope>(): ...`, then `name = decorators(<scope>())`, then `del <scope>`, in an
 /// `if True:` block that holds the three statements.
 fn bind(b: Builder, inner_name: []const u8, body: []*Stmt, decorators: []*Expr) Error!*Stmt {

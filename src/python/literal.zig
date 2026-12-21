@@ -246,7 +246,8 @@ pub fn fieldEnd(body: []const u8, start: u32) ?FieldEnd {
     return null;
 }
 
-fn skipString(body: []const u8, start: u32) ?u32 {
+/// The index past the string literal that opens at `start`, or null when it does not close.
+pub fn skipString(body: []const u8, start: u32) ?u32 {
     const q = body[start];
     const triple = start + 2 < body.len and body[start + 1] == q and body[start + 2] == q;
     var i = start + @as(u32, if (triple) 3 else 1);

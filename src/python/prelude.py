@@ -1469,6 +1469,16 @@ def _importlib():
         import _imp
         boot._install(sys, _imp)
         external._install(boot)
+        # Modules imported before the bootstrap came from source files, as CPython's are.
+        for name, module in list(sys.modules.items()):
+            path = getattr(module, "__file__", None)
+            if name == "__main__" or getattr(module, "__spec__", 0) is not None or not path:
+                continue
+            spec = external.spec_from_file_location(name, path)
+            if spec is not None:
+                module.__spec__ = spec
+                if getattr(module, "__loader__", 0) is None:
+                    module.__loader__ = spec.loader
         # The installed bootstrap stands for CPython's frozen one, which `zipimport` imports.
         # CPython puts `zipimport` first on `sys.path_hooks` and goes on without it if it fails.
         sys.modules.setdefault("_frozen_importlib", boot)

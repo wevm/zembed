@@ -698,6 +698,7 @@ pub const Parser = struct {
         const params: []ast.TypeParam = if (p.isOp("[")) try p.typeParams() else &.{};
         try p.expectOp("=");
         const v = try p.expression();
+        if (!p.ast_mode) return typeparams.alias(p.gpa, alias_name.kind.name, params, v, line.line);
         return p.stmt(line, .{ .type_alias = .{ .name = alias_name, .params = params, .value = v } });
     }
 
@@ -1564,7 +1565,8 @@ pub const Parser = struct {
         assert(body[i - 1] == '{');
         const end = strings.fieldEnd(body, i) orelse return p.fail("f-string: expecting '}'");
         const expr_end = end.expr;
-        var src = body[i..expr_end];
+        const raw = body[i..expr_end];
+        var src = try stripComments(p.gpa, raw);
         var debug = false;
         // A backslash before a newline continues the expression, so it ends no `=`.
         const trimmed = std.mem.trimEnd(u8, src, " \t\r\n\\");
@@ -1573,7 +1575,7 @@ pub const Parser = struct {
         {
             debug = true;
             try pending.text.appendSlice(p.gpa, src);
-            pending.mark(posIn(t, src.ptr), posIn(t, src.ptr + src.len));
+            pending.mark(posIn(t, raw.ptr), posIn(t, raw.ptr + raw.len));
             src = trimmed[0 .. trimmed.len - 1];
         }
         try p.flushPending(pending, parts);
@@ -1581,7 +1583,7 @@ pub const Parser = struct {
             const close_line = posIn(t, body.ptr + end.close).line;
             return p.failAt("f-string: valid expression required before '}'", close_line);
         }
-        const value = try p.subExpression(src, posIn(t, src.ptr));
+        const value = try p.subExpression(src, posIn(t, raw.ptr));
         var conversion: u8 = 0;
         var j = expr_end;
         if (body[j] == '!') {
@@ -1610,6 +1612,30 @@ pub const Parser = struct {
             .span = .{ .col = open.col, .end_line = close.line, .end_col = close.col },
         } });
         return end.close + 1;
+    }
+
+    /// The expression text `src` of a field without its comments, which run from a `#` outside
+    /// a string to the end of the line, as CPython drops them from an `=` field's text.
+    fn stripComments(gpa: Allocator, src: []const u8) Error![]const u8 {
+        if (std.mem.indexOfScalar(u8, src, '#') == null) return src;
+        assert(src.len > 0);
+        var out: std.ArrayList(u8) = .empty;
+        var i: u32 = 0;
+        while (i < src.len) {
+            const c = src[i];
+            if (c == '"' or c == '\'') {
+                const end = strings.skipString(src, i) orelse @as(u32, @intCast(src.len));
+                try out.appendSlice(gpa, src[i..end]);
+                i = end;
+            } else if (c == '#') {
+                i = @intCast(std.mem.indexOfScalarPos(u8, src, i, '\n') orelse src.len);
+            } else {
+                try out.append(gpa, c);
+                i += 1;
+            }
+        }
+        assert(out.items.len <= src.len);
+        return out.items;
     }
 
     /// Reads the conversion after the `!` at `j` into `conversion`, and returns the index of
@@ -1643,11 +1669,9 @@ pub const Parser = struct {
 
     /// Parses the expression `src` of a replacement field, which starts at `start`.
     fn subExpression(p: *Parser, src: []const u8, start: Pos) Error!*Expr {
-        // Spaces after the parenthesis put the expression at its column. The space after it
-        // keeps a trailing backslash from joining the closing line.
-        const pad = try p.gpa.alloc(u8, @max(start.col, 1) - 1);
-        @memset(pad, ' ');
-        const wrapped = try std.mem.concat(p.gpa, u8, &.{ "(", pad, src, " \n)" });
+        // The column base puts the expression at its column after the parenthesis. The space
+        // after it keeps a trailing backslash from joining the closing line.
+        const wrapped = try std.mem.concat(p.gpa, u8, &.{ "(", src, " \n)" });
         var sub: Parser = .{
             .gpa = p.gpa,
             .lex = .init(wrapped),
@@ -1657,6 +1681,7 @@ pub const Parser = struct {
             .last_line = start.line,
         };
         sub.lex.line = start.line;
+        sub.lex.col_base = @max(start.col, 1) - 1;
         sub.tok = try sub.lex.next();
         const e = sub.starExpressions() catch |err| {
             if (p.lex.message.len == 0) {
@@ -1747,6 +1772,7 @@ pub const Parser = struct {
         }
         if (try p.takeWord("as")) {
             const name = try p.identifier();
+            if (std.mem.eql(u8, name, "_")) return p.fail("cannot use '_' as a target");
             return p.pat(line, .{ .as = .{ .pattern = first, .name = name } });
         }
         return first;
@@ -1757,7 +1783,11 @@ pub const Parser = struct {
         if (try p.takeOp("(")) {
             if (try p.takeOp(")")) return p.pat(line, .{ .sequence = &.{} });
             const inner = try p.patternAs();
-            if (try p.takeOp(")")) return inner;
+            if (try p.takeOp(")")) {
+                // A star needs a comma to make a sequence, as `(*x,)` does.
+                if (inner.kind == .star) return p.fail("cannot use starred expression here");
+                return inner;
+            }
             var items: std.ArrayList(*ast.Pattern) = .empty;
             try items.append(p.gpa, inner);
             while (try p.takeOp(",")) {
@@ -1835,8 +1865,11 @@ pub const Parser = struct {
         var pats: std.ArrayList(*ast.Pattern) = .empty;
         var rest: ?[]const u8 = null;
         while (!p.isOp("}")) {
+            // The `**` capture comes last and names a variable.
+            if (rest != null) return p.fail("invalid syntax");
             if (try p.takeOp("**")) {
                 rest = try p.identifier();
+                if (std.mem.eql(u8, rest.?, "_")) return p.fail("invalid syntax");
             } else {
                 const key = if (p.isWord("None") or p.isWord("True") or p.isWord("False")) try p.atom() else try p.bitwiseOr();
                 try keys.append(p.gpa, key);

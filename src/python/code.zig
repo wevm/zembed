@@ -209,6 +209,8 @@ pub const flags = struct {
     pub const generator: u32 = 32;
     pub const coroutine: u32 = 128;
     pub const async_generator: u32 = 512;
+    /// The first constant is the docstring, as CPython's `CO_HAS_DOCSTRING`.
+    pub const has_docstring: u32 = 0x4000000;
     /// A class body, which returns its `__class__` cell.
     pub const class_body: u32 = 1 << 16;
     /// A module or exec body, whose names live in a dict.

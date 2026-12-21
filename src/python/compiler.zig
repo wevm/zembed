@@ -6,6 +6,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const ast = @import("ast.zig");
 const typeparams = @import("typeparams.zig");
+const patcheck = @import("patcheck.zig");
 const code = @import("code.zig");
 const symtable = @import("symtable.zig");
 const parser_mod = @import("parser.zig");
@@ -1742,8 +1743,11 @@ const Compiler = struct {
     ) Error!void {
         var flag: u32 = 0;
         if (args.defaults.len > 0) {
-            for (args.defaults) |d| try c.expr(d);
-            try c.emit(.build_tuple, @intCast(args.defaults.len));
+            // Constant defaults load as one tuple, as CPython folds them.
+            if (try c.constTuple(args.defaults)) |k| try c.loadConst(k) else {
+                for (args.defaults) |d| try c.expr(d);
+                try c.emit(.build_tuple, @intCast(args.defaults.len));
+            }
             flag |= 1;
         }
         var kwcount: u32 = 0;
@@ -1781,7 +1785,6 @@ const Compiler = struct {
         };
         try sub.prologue();
         if (lambda_body) |e| {
-            try sub.loadConst(.none);
             try sub.expr(e);
             if (scope.generator) {
                 try sub.op0(.pop_top);
@@ -1789,9 +1792,10 @@ const Compiler = struct {
             }
             try sub.op0(.return_value);
         } else {
-            if (docString(if (fbody.len > 0) fbody[0] else undefined)) |doc| {
-                if (fbody.len > 0) _ = try sub.constIndex(.{ .str = try cleanDoc(c.gpa, doc) });
-            } else _ = try sub.constIndex(.none);
+            if (fbody.len > 0) if (docString(fbody[0])) |doc| {
+                _ = try sub.constIndex(.{ .str = try cleanDoc(c.gpa, doc) });
+                unit.flags |= code.flags.has_docstring;
+            };
             try sub.stmts(fbody);
             const exit = sub.here();
             try sub.loadConst(.none);
@@ -1913,6 +1917,7 @@ const Compiler = struct {
     }
 
     fn matchStmt(c: *Compiler, subject: *Expr, cases: []ast.Case) Error!void {
+        if (try patcheck.cases(c.gpa, cases)) |problem| return c.fail(problem.message, problem.line);
         try c.expr(subject);
         var ends: std.ArrayList(u32) = .empty;
         for (cases, 0..) |case, i| {
@@ -2048,14 +2053,15 @@ const Compiler = struct {
         for (m.keys) |k| try c.expr(k);
         try c.emit(.build_tuple, @intCast(m.keys.len));
         try c.op0(.match_keys);
-        // Stack: subject, keys, values or None.
+        // Stack: subject, keys, values or None. The jump pops its test, so it tests a copy.
+        try c.emit(.copy, 1);
         const ok = try c.jumpFrom(.pop_jump_if_not_none);
         try c.op0(.pop_top);
         try c.op0(.pop_top);
+        try c.op0(.pop_top);
         try fails.append(c.gpa, try c.jumpFrom(.jump));
-        c.depth += 2;
+        c.depth += 3;
         c.patch(ok);
-        c.depth += 1;
         try c.emit(.unpack_sequence, @intCast(m.keys.len));
         for (m.patterns, 0..) |item, i| {
             const remaining: u32 = @intCast(m.patterns.len - i - 1);
@@ -2071,10 +2077,18 @@ const Compiler = struct {
         }
         // Stack: subject, keys.
         if (m.rest) |rest| {
-            try c.emit(.load_global, try c.nameIndex("__match_rest__"));
+            // The rest is a new dict of the subject's items without the matched keys.
+            try c.emit(.build_map, 0);
             try c.emit(.swap, 3);
-            try c.emit(.swap, 2);
-            try c.emit(.call, 2);
+            try c.emit(.dict_update, 2);
+            for (0..m.keys.len) |i| {
+                try c.emit(.copy, 2);
+                try c.emit(.copy, 2);
+                try c.loadConst(.{ .int = try c.gpa.print("{d}", .{i}) });
+                try c.op0(.binary_subscr);
+                try c.op0(.delete_subscr);
+            }
+            try c.op0(.pop_top);
             try c.nameOp(rest, .store);
         } else {
             try c.op0(.pop_top);
@@ -2088,11 +2102,13 @@ const Compiler = struct {
         for (k.names, names) |n, *dest| dest.* = .{ .str = n };
         try c.loadConst(.{ .tuple = names });
         try c.emit(.match_class, @intCast(k.patterns.len));
-        // Stack: tuple of attributes or None.
+        // Stack: tuple of attributes or None. The jump pops its test, so it tests a copy.
+        try c.emit(.copy, 1);
         const ok = try c.jumpFrom(.pop_jump_if_not_none);
+        try c.op0(.pop_top);
         try fails.append(c.gpa, try c.jumpFrom(.jump));
-        c.patch(ok);
         c.depth += 1;
+        c.patch(ok);
         const total = k.patterns.len + k.kw_patterns.len;
         try c.emit(.unpack_sequence, @intCast(total));
         var i: usize = 0;

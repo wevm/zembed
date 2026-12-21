@@ -9,6 +9,7 @@ const coll = @import("coll.zig");
 const text = @import("text.zig");
 const natives = @import("natives.zig");
 const slots = @import("slots.zig");
+const code_flags = @import("code.zig").flags;
 
 const Vm = vm_mod.Vm;
 const Value = heap_mod.Value;
@@ -1015,8 +1016,8 @@ pub fn makeFunction(vm: *Vm, frame: u32, flags: u32) Err!Value {
     v[Fn.annotate] = annotations;
     v[Fn.module] = try coll.dictGet(vm, globals.asRef(), vm.name(.__name__)) orelse .none;
     const consts = tupleItems(vm, vm.heap.field(c.asRef(), vm_mod.C.consts).asRef());
-    const is_fn = vm.codeInt(c.asRef(), vm_mod.C.flags) & @import("code.zig").flags.optimized != 0;
-    v[Fn.doc] = if (is_fn and consts.len > 0 and text.isStr(vm, consts[0])) consts[0] else .none;
+    const has_doc = vm.codeInt(c.asRef(), vm_mod.C.flags) & code_flags.has_docstring != 0;
+    v[Fn.doc] = if (has_doc and consts.len > 0) consts[0] else .none;
     return .ref(f);
 }
 

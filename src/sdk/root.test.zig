@@ -5364,3 +5364,45 @@ test "py: a UDP datagram past 65,507 bytes fails with EMSGSIZE" {
         \\print(s.sendto(b'x' * 65507, s.getsockname()), len(s.recv(70000)))
     , 0, "[Errno 90] Message too long\n65507 65507\n", "");
 }
+
+// Lane A: the compiler, code objects and tracing.
+
+test "py: class and mapping patterns bind their parts and refuse conflicting names" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The checks run before any code is emitted, as CPython's compiler runs them.
+    try expectPython(box.py,
+        \\match {"a": 1, "b": 2}:
+        \\    case {"a": 1, **rest}: print(rest)
+        \\match True:
+        \\    case bool(z): print(z)
+        \\for src in ["case a | 'a': pass", "case [a, [b] | [c]]: pass", "case {0: _, False: _}: pass"]:
+        \\    try:
+        \\        compile("match x:\n    " + src + "\n", "<t>", "exec")
+        \\    except SyntaxError as e:
+        \\        print(e.msg)
+    , 0,
+        \\{'b': 2}
+        \\True
+        \\name capture 'a' makes remaining patterns unreachable
+        \\alternative patterns bind different names
+        \\mapping pattern checks duplicate key (False)
+        \\
+    , "");
+}
+
+test "py: a type alias evaluates lazily and a docstring is a flagged constant" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A comment ends a field's line in a single-quoted f-string, and `=` drops it.
+    try expectPython(box.py,
+        \\type Pair[T] = tuple[T, T]
+        \\print(Pair.__value__, Pair.__type_params__, Pair.__name__)
+        \\def f(a=1, b=2): pass
+        \\def g():
+        \\    "doc"
+        \\print(f.__doc__, g.__doc__, f.__code__.co_consts, (lambda: "x").__code__.co_consts)
+        \\print(f"{1+2 = # sum
+        \\}")
+    , 0, "tuple[T, T] (T,) Pair\nNone doc (None,) ('x',)\n1+2 = \n3\n", "");
+}
