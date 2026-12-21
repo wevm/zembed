@@ -220,7 +220,7 @@ pub const entries = [_]Entry{
     .{ .owner = .{ .class = .module }, .name = "__new__", .func = moduleNew, .kind = .static },
     m(.module, "__init__", moduleInit),
     m(.module, "__repr__", moduleRepr),
-    .{ .owner = .{ .class = .cell }, .name = "__new__", .func = cellNew, .kind = .static },
+    .{ .owner = .{ .class = .cell }, .name = "__new__", .func = cellNew, .kind = .static, .min = 1 },
     prop(.cell, "cell_contents", cellContents),
     setter(.cell, "cell_contents", fieldSetter(.cell, 0)),
     deleter(.cell, "cell_contents", cellClear),
@@ -255,6 +255,7 @@ pub const entries = [_]Entry{
     native("fuel_alarm", fuelAlarm),
     native("unbound", unboundFn),
     native("trace_set", traceSet),
+    native("recursion_limit", recursionLimit),
     native("trace_pause", tracePause),
     native("trace_opcodes", traceOpcodes),
     native("frame_jump", frameJump),
@@ -1386,6 +1387,18 @@ fn cellClear(vm: *Vm, a: Args) Err!Value {
     return .none;
 }
 
+/// `CellType(contents)`, a cell that holds `contents`, or an empty one.
+fn cellNew(vm: *Vm, a: Args) Err!Value {
+    assert(a.count() >= 1);
+    if (a.count() > 2) {
+        return vm.typeError("cell expected at most 1 argument, got {d}", .{a.count() - 1});
+    }
+    const c = try vm.heap.allocValues(.cell, vm.class(.cell), 1, .empty);
+    if (a.count() == 2) vm.heap.field(c, 0).* = a.at(1);
+    assert(vm.heap.kind(c) == .cell);
+    return .ref(c);
+}
+
 fn makeCell(vm: *Vm, a: Args) Err!Value {
     const c = try vm.heap.allocValues(.cell, vm.class(.cell), 1, .empty);
     if (a.count() > 0) vm.heap.field(c, 0).* = a.at(0);
@@ -1871,6 +1884,23 @@ fn unboundFn(vm: *Vm, a: Args) Err!Value {
     if (a.count() != 1 or !isKind(vm, a.at(0), .function)) return vm.typeError("unbound() takes a function", .{});
     vm.heap.header(a.at(0).asRef()).flags |= heap_mod.unbound;
     return a.at(0);
+}
+
+/// `recursion_limit(n)`: bounds the depth of Python frames at `n`, or at the machine's own
+/// bound when that is lower. The caller's prelude frame does not count, as in CPython, where
+/// the function is native.
+fn recursionLimit(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 1 or !a.at(0).isSmall()) return vm.typeError("recursion_limit() takes an int", .{});
+    const n = a.at(0).asSmall();
+    assert(vm.depth >= 1);
+    const depth: i64 = vm.depth - 1;
+    if (n <= depth) {
+        const fmt = "cannot set the recursion limit to {d} at the recursion depth {d}: the limit is too low";
+        return vm.raiseFmt(.RecursionError, fmt, .{ n, depth });
+    }
+    vm.recursion_limit = @intCast(@min(n, vm_mod.max_depth));
+    assert(vm.recursion_limit > depth);
+    return .none;
 }
 
 /// `trace_set(on)`: turn event reports for `sys.settrace` and `sys.setprofile` on or off.

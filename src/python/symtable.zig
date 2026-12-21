@@ -5,6 +5,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const ast = @import("ast.zig");
+const typeparams = @import("typeparams.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Kind = enum { module, class, function, comprehension };
@@ -189,6 +190,15 @@ pub const Table = struct {
         return s;
     }
 
+    /// Whether an annotation scope opened here reads a class's names: the current scope is
+    /// a type parameter list's scope that reads them.
+    fn seesClass(t: *const Table) bool {
+        const s = t.current;
+        if (!s.class_annotate) return false;
+        assert(s.kind == .function);
+        return std.mem.startsWith(u8, s.name, typeparams.scope_prefix);
+    }
+
     fn defaults(t: *Table, args: *const ast.Arguments) Error!void {
         for (args.defaults) |d| try t.expr(d);
         for (args.kw_defaults) |d| if (d) |e| try t.expr(e);
@@ -207,6 +217,7 @@ pub const Table = struct {
         if (!any) return null;
         // A statement's address is 8-aligned, so the next byte is a key no other scope uses.
         const s = try t.open(.function, "__annotate__", key + 1, line);
+        s.class_annotate = t.current.kind == .class or t.seesClass();
         const saved = t.current;
         t.current = s;
         defer t.current = saved;
@@ -323,7 +334,8 @@ pub const Table = struct {
             },
             .import_from => |f| for (f.names) |alias| {
                 if (std.mem.eql(u8, alias.name, "*")) {
-                    if (t.current.kind != .module) return t.fail("import * only allowed at module level", s.line);
+                    // The compiler reports a lazy star import with its own message.
+                    if (t.current.kind != .module and !s.lazy) return t.fail("import * only allowed at module level", s.line);
                     continue;
                 }
                 try t.add(alias.asname orelse alias.name, def_local, s.line);
@@ -353,6 +365,10 @@ pub const Table = struct {
         for (f.decorators) |d| try t.expr(d);
         const ann = try t.annotate(key, f.args, f.returns, line);
         const s = try t.function(key, f.name, f.args, line, .function);
+        // A type parameter list's scope reads its class's names (PEP 695).
+        const generic = std.mem.startsWith(u8, f.name, typeparams.scope_prefix);
+        if (generic) s.class_annotate = t.current.kind == .class;
+        if (f.evaluator) s.class_annotate = t.seesClass();
         s.annotate = ann;
         s.coroutine = f.is_async;
         try t.add(f.name, def_local, line);
@@ -472,6 +488,7 @@ pub const Table = struct {
             .dict_comp => |c| try t.comprehension(e, c.generators, &.{ c.key, c.value }),
             .lambda => |l| {
                 const s = try t.function(@intFromPtr(e), "<lambda>", l.args, e.line, .function);
+                if (l.evaluator) s.class_annotate = t.seesClass();
                 const saved = t.current;
                 t.current = s;
                 defer t.current = saved;

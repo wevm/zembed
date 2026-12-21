@@ -113,12 +113,17 @@ def _variance_repr(param):
     return "~" + param._name
 
 
+def _not_implemented():
+    # A compiled evaluator refuses formats past VALUE_WITH_FAKE_GLOBALS, as CPython's do.
+    raise NotImplementedError
+
+
 def _lazy(param, field, evaluate):
     # A lazy field calls its evaluator once and keeps the result.
     value = getattr(param, field)
     if value is not _unset:
         return value
-    value = getattr(param, evaluate)()
+    value = getattr(param, evaluate)(1)
     object.__setattr__(param, field, value)
     return value
 
@@ -691,7 +696,7 @@ See PEP 695 for more information.
     @property
     def __value__(self):
         if self._value is _unset:
-            object.__setattr__(self, "_value", self._compute_value())
+            object.__setattr__(self, "_value", self._compute_value(1))
         return self._value
 
     @property

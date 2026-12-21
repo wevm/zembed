@@ -49,6 +49,14 @@ class _Slotted:
 MemberDescriptorType = type(_Slotted.member)
 del _Slotted
 ModuleType = type(_sys)
+# A lazy import of a loaded module stays lazy, and the filter stays off while it is made.
+_filter = _sys.get_lazy_imports_filter()
+_sys.set_lazy_imports_filter(None)
+try:
+    LazyImportType = type(__lazy_import__("sys"))
+finally:
+    _sys.set_lazy_imports_filter(_filter)
+del _filter
 NoneType = type(None)
 EllipsisType = type(Ellipsis)
 NotImplementedType = type(NotImplemented)

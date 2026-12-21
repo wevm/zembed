@@ -6,6 +6,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const ast = @import("ast.zig");
 const typeparams = @import("typeparams.zig");
+const patcheck = @import("patcheck.zig");
 const code = @import("code.zig");
 const symtable = @import("symtable.zig");
 const parser_mod = @import("parser.zig");
@@ -63,6 +64,8 @@ pub const Error = error{ SyntaxError, IndentationError, OutOfMemory };
 pub const Failure = struct {
     message: []const u8 = "",
     line: u32 = 0,
+    /// The 1-based byte column on `line`, or 0 when only the line is known.
+    col: u32 = 0,
     indentation: bool = false,
     /// An input: the module may await at its top level, as `PyCF_ALLOW_TOP_LEVEL_AWAIT` allows.
     top_await: bool = false,
@@ -328,7 +331,7 @@ fn checkEncoding(gpa: Allocator, source: []const u8, failure: *Failure) Error!vo
 fn fromParser(err: anyerror, p: ?*parser_mod.Parser, failure: *Failure) Error { // tidy: vtable
     if (err == error.OutOfMemory) return error.OutOfMemory;
     if (p) |parser| {
-        failure.* = .{ .message = parser.message(), .line = parser.errorLine() };
+        failure.* = .{ .message = parser.message(), .line = parser.errorLine(), .col = parser.errorCol() };
     } else failure.* = .{ .message = "invalid syntax", .line = 1 };
     failure.indentation = err == error.IndentationError;
     return error.SyntaxError;
@@ -412,6 +415,8 @@ const Compiler = struct {
     static_attrs: ?*std.ArrayList([]const u8) = null,
     /// A class body's own `__static_attributes__`, which the scopes inside it fill.
     class_attrs: ?*std.ArrayList([]const u8) = null,
+    /// The `try` statements around the code being compiled, where imports stay eager.
+    in_try: u32 = 0,
 
     /// Whether `await`, `async for` and `async with` may appear here: in an async function, or
     /// at the top level of a module compiled with `PyCF_ALLOW_TOP_LEVEL_AWAIT`.
@@ -437,7 +442,7 @@ const Compiler = struct {
         return switch (op) {
             .nop, .store_classdict, .jump, .delete_fast, .delete_deref, .delete_global, .delete_name, .unary_op, .get_iter, .get_yield_from_iter, .get_awaitable, .get_aiter, .setup_finally, .pop_block, .list_to_tuple, .async_gen_wrap, .generator_check, .swap, .print_expr => if (op == .print_expr) -1 else 0,
             .pop_top, .store_fast, .store_cell, .store_deref, .store_global, .store_name, .delete_attr, .pop_jump_if_false, .pop_jump_if_true, .return_value, .import_star, .list_append, .set_add, .list_extend, .set_update, .dict_update, .dict_merge, .pop_jump_if_none, .pop_jump_if_not_none => -1,
-            .copy, .load_const, .load_fast, .load_fast_and_clear, .swap_cell, .load_deref, .load_closure, .load_global, .load_name, .load_classderef, .load_from_classdict, .load_build_class, .load_assertion_error, .get_len, .match_mapping, .match_sequence, .match_keys, .get_anext, .before_with, .before_async_with => 1,
+            .copy, .load_const, .load_fast, .load_fast_and_clear, .swap_cell, .load_deref, .load_closure, .load_global, .load_name, .load_classderef, .load_from_classdict, .load_from_classdict_or_deref, .load_build_class, .load_assertion_error, .get_len, .match_mapping, .match_sequence, .match_keys, .get_anext, .before_with, .before_async_with => 1,
             .load_attr, .yield_value, .return_const, .setup_class => 0,
             .load_method => 1,
             .store_attr, .map_add, .delete_subscr => -2,
@@ -698,6 +703,13 @@ const Compiler = struct {
                 const index = s.derefIndex(name).?;
                 if (access == .load and s.kind == .class) {
                     try c.emit(.load_classderef, (try c.nameIndex(name)) | (index << 16));
+                    return;
+                }
+                // A type parameter's own scope binds it in a cell, which the class cannot shadow.
+                const own = b == .cell or std.mem.eql(u8, name, "__classdict__");
+                if (access == .load and s.class_annotate and !own) {
+                    const classdict = s.derefIndex("__classdict__").?;
+                    try c.emit(.load_from_classdict_or_deref, index | (classdict << 16));
                     return;
                 }
                 try c.emit(switch (access) {
@@ -1084,8 +1096,17 @@ const Compiler = struct {
                 try c.emit(.raise, 1);
                 for (ok.items) |at| c.patch(at);
             },
-            .import => |names| try c.importStmt(names),
-            .import_from => |f| try c.importFrom(f.module, f.names, f.level),
+            .import => |names| try c.importStmt(names, try c.importFlags(s)),
+            .import_from => |f| {
+                if (s.lazy and f.module != null and std.mem.eql(u8, f.module.?, "__future__")) {
+                    return c.fail("lazy from __future__ import is not allowed", s.line);
+                }
+                const flags = try c.importFlags(s);
+                if (s.lazy and f.names.len == 1 and std.mem.eql(u8, f.names[0].name, "*")) {
+                    return c.fail("lazy from ... import * is not allowed", s.line);
+                }
+                try c.importFrom(f.module, f.names, f.level, flags);
+            },
             .global, .nonlocal => {},
             .match => |m| try c.matchStmt(m.subject, m.cases),
         }
@@ -1488,6 +1509,8 @@ const Compiler = struct {
     }
 
     fn tryStmt(c: *Compiler, t: anytype) Error!void {
+        c.in_try += 1;
+        defer c.in_try -= 1;
         if (t.final.len != 0) return c.tryFinally(t);
         return c.tryExcept(t.body, t.handlers, t.else_body, t.star);
     }
@@ -1708,11 +1731,35 @@ const Compiler = struct {
         try c.op0(.pop_top);
     }
 
-    fn importStmt(c: *Compiler, names: []ast.Alias) Error!void {
+    /// The flags of an import statement's `import_name`: an explicit `lazy` import, or one at
+    /// module level outside a `try`, which `sys.set_lazy_imports("all")` and
+    /// `__lazy_modules__` may make lazy (PEP 810).
+    fn importFlags(c: *Compiler, s: *const Stmt) Error!u32 {
+        const at_module = c.scope.kind == .module;
+        if (s.lazy) {
+            const from = s.kind == .import_from;
+            if (c.scope.kind == .class) return c.fail(if (from)
+                "lazy from ... import not allowed inside classes"
+            else
+                "lazy import not allowed inside classes", s.line);
+            if (!at_module) return c.fail(if (from)
+                "lazy from ... import not allowed inside functions"
+            else
+                "lazy import not allowed inside functions", s.line);
+            if (c.in_try > 0) return c.fail(if (from)
+                "lazy from ... import not allowed inside try/except blocks"
+            else
+                "lazy import not allowed inside try/except blocks", s.line);
+            return code.import_lazy;
+        }
+        return if (at_module and c.in_try == 0) code.import_eligible else 0;
+    }
+
+    fn importStmt(c: *Compiler, names: []ast.Alias, flags: u32) Error!void {
         for (names) |alias| {
             try c.loadConst(.{ .int = "0" });
             try c.loadConst(.none);
-            try c.emit(.import_name, try c.nameIndex(alias.name));
+            try c.emit(.import_name, try c.nameIndex(alias.name) | flags);
             if (alias.asname) |as| {
                 var rest = alias.name;
                 while (std.mem.indexOfScalar(u8, rest, '.')) |dot| {
@@ -1730,15 +1777,17 @@ const Compiler = struct {
         }
     }
 
-    fn importFrom(c: *Compiler, module_name: ?[]const u8, names: []ast.Alias, level: u32) Error!void {
+    fn importFrom(c: *Compiler, module_name: ?[]const u8, names: []ast.Alias, level: u32, flags: u32) Error!void {
         var digits: [12]u8 = undefined;
         const level_text = std.fmt.bufPrint(&digits, "{d}", .{level}) catch unreachable;
         try c.loadConst(.{ .int = try c.gpa.dupe(u8, level_text) });
         const list = try c.gpa.alloc(Const, names.len);
         for (names, list) |alias, *dest| dest.* = .{ .str = alias.name };
         try c.loadConst(.{ .tuple = list });
-        try c.emit(.import_name, try c.nameIndex(module_name orelse ""));
-        if (names.len == 1 and std.mem.eql(u8, names[0].name, "*")) {
+        const star = names.len == 1 and std.mem.eql(u8, names[0].name, "*");
+        // A star import binds every name now, so it stays eager.
+        try c.emit(.import_name, try c.nameIndex(module_name orelse "") | if (star) 0 else flags);
+        if (star) {
             try c.op0(.import_star);
             return;
         }
@@ -1797,8 +1846,11 @@ const Compiler = struct {
     ) Error!void {
         var flag: u32 = 0;
         if (args.defaults.len > 0) {
-            for (args.defaults) |d| try c.expr(d);
-            try c.emit(.build_tuple, @intCast(args.defaults.len));
+            // Constant defaults load as one tuple, as CPython folds them.
+            if (try c.constTuple(args.defaults)) |k| try c.loadConst(k) else {
+                for (args.defaults) |d| try c.expr(d);
+                try c.emit(.build_tuple, @intCast(args.defaults.len));
+            }
             flag |= 1;
         }
         var kwcount: u32 = 0;
@@ -1837,7 +1889,6 @@ const Compiler = struct {
         };
         try sub.prologue();
         if (lambda_body) |e| {
-            try sub.loadConst(.none);
             try sub.expr(e);
             if (scope.generator) {
                 try sub.op0(.pop_top);
@@ -1845,9 +1896,10 @@ const Compiler = struct {
             }
             try sub.op0(.return_value);
         } else {
-            if (docString(if (fbody.len > 0) fbody[0] else undefined)) |doc| {
-                if (fbody.len > 0) _ = try sub.constIndex(.{ .str = try cleanDoc(c.gpa, doc) });
-            } else _ = try sub.constIndex(.none);
+            if (fbody.len > 0) if (docString(fbody[0])) |doc| {
+                _ = try sub.constIndex(.{ .str = try cleanDoc(c.gpa, doc) });
+                unit.flags |= code.flags.has_docstring;
+            };
             try sub.stmts(fbody);
             const exit = sub.here();
             try sub.loadConst(.none);
@@ -1976,6 +2028,7 @@ const Compiler = struct {
     }
 
     fn matchStmt(c: *Compiler, subject: *Expr, cases: []ast.Case) Error!void {
+        if (try patcheck.cases(c.gpa, cases)) |problem| return c.fail(problem.message, problem.line);
         try c.expr(subject);
         var ends: std.ArrayList(u32) = .empty;
         for (cases, 0..) |case, i| {
@@ -2111,16 +2164,15 @@ const Compiler = struct {
         for (m.keys) |k| try c.expr(k);
         try c.emit(.build_tuple, @intCast(m.keys.len));
         try c.op0(.match_keys);
-        // Stack: subject, keys, values or None. The jump pops the copy it tests.
+        // Stack: subject, keys, values or None. The jump pops its test, so it tests a copy.
         try c.emit(.copy, 1);
         const ok = try c.jumpFrom(.pop_jump_if_not_none);
         try c.op0(.pop_top);
         try c.op0(.pop_top);
         try c.op0(.pop_top);
         try fails.append(c.gpa, try c.jumpFrom(.jump));
-        c.depth += 2;
+        c.depth += 3;
         c.patch(ok);
-        c.depth += 1;
         try c.emit(.unpack_sequence, @intCast(m.keys.len));
         for (m.patterns, 0..) |item, i| {
             const remaining: u32 = @intCast(m.patterns.len - i - 1);
@@ -2160,13 +2212,13 @@ const Compiler = struct {
         for (k.names, names) |n, *dest| dest.* = .{ .str = n };
         try c.loadConst(.{ .tuple = names });
         try c.emit(.match_class, @intCast(k.patterns.len));
-        // Stack: tuple of attributes or None. The jump pops the copy it tests.
+        // Stack: tuple of attributes or None. The jump pops its test, so it tests a copy.
         try c.emit(.copy, 1);
         const ok = try c.jumpFrom(.pop_jump_if_not_none);
         try c.op0(.pop_top);
         try fails.append(c.gpa, try c.jumpFrom(.jump));
-        c.patch(ok);
         c.depth += 1;
+        c.patch(ok);
         const total = k.patterns.len + k.kw_patterns.len;
         try c.emit(.unpack_sequence, @intCast(total));
         var i: usize = 0;

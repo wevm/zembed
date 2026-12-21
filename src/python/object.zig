@@ -9,6 +9,7 @@ const coll = @import("coll.zig");
 const text = @import("text.zig");
 const natives = @import("natives.zig");
 const slots = @import("slots.zig");
+const code_flags = @import("code.zig").flags;
 
 const Vm = vm_mod.Vm;
 const Value = heap_mod.Value;
@@ -762,7 +763,11 @@ fn classAttributeError(vm: *Vm, obj: Value, key: Value) Err {
 
 fn getModuleAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
     const d = moduleDict(vm, obj.asRef());
-    if (try coll.dictGet(vm, d, key)) |v| return .{ .value = v };
+    if (try coll.dictGet(vm, d, key)) |v| {
+        // A lazy import the module binds imports on its first read from outside (PEP 810).
+        if (try vm.isLazyImport(v)) return vm.preludeCall("_lazy_reify_attr", &.{ .ref(d), key, v });
+        return .{ .value = v };
+    }
     if (std.mem.eql(u8, text.slice(vm, key), "__dict__")) return .{ .value = .ref(d) };
     if (std.mem.eql(u8, text.slice(vm, key), "__class__")) return .{ .value = .ref(classOf(vm, obj)) };
     // A module's annotations come from its `__annotate__` on first read (PEP 649).
@@ -772,6 +777,8 @@ fn getModuleAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
     // The module type's attributes come next, as CPython's generic lookup finds `__dir__`.
     const cls = classOf(vm, obj);
     if (try lookupClass(vm, cls, key)) |a| return bind(vm, a, obj, cls);
+    // A pending lazy submodule answers before the module's `__getattr__` (PEP 810).
+    if (vm.lazy_imports) return vm.preludeCall("_lazy_module_getattr", &.{ obj, key });
     if (try coll.dictGet(vm, d, vm.name(.__getattr__))) |hook| return call_mod.prepare(vm, hook, .empty, &.{key}, .none);
     const mname = try coll.dictGet(vm, d, vm.name(.__name__)) orelse Value.none;
     // A module with a spec names the likely cause in its message, as CPython's module getattr.
@@ -1080,8 +1087,8 @@ pub fn makeFunction(vm: *Vm, frame: u32, flags: u32) Err!Value {
     v[Fn.annotate] = annotations;
     v[Fn.module] = try coll.dictGet(vm, globals.asRef(), vm.name(.__name__)) orelse .none;
     const consts = tupleItems(vm, vm.heap.field(c.asRef(), vm_mod.C.consts).asRef());
-    const is_fn = vm.codeInt(c.asRef(), vm_mod.C.flags) & @import("code.zig").flags.optimized != 0;
-    v[Fn.doc] = if (is_fn and consts.len > 0 and text.isStr(vm, consts[0])) consts[0] else .none;
+    const has_doc = vm.codeInt(c.asRef(), vm_mod.C.flags) & code_flags.has_docstring != 0;
+    v[Fn.doc] = if (has_doc and consts.len > 0) consts[0] else .none;
     return .ref(f);
 }
 

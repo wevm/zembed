@@ -179,7 +179,6 @@
     // The hashed unicodedata name index took it to 4,914,917, and XID identifiers to 4,915,950.
     // Native unicodedata functions for both versions and a native fsum took it to 4,926,164,
     // and the `_queue` and `_uuid` modules to 4,927,861.
-    // MEASURED
     // three merged lanes to 4,883,476.
     // Lane C's PEP 263 source decoding, the shared `__dict__` and `__weakref__` descriptors
     // and `__static_attributes__` in every class dict of the image took it to 4,901,636.
@@ -191,6 +190,11 @@
     // Import errors that name a circular import or a shadowed module took it to 4,925,665.
     // Type checks of `object.__new__`, set subclass comparisons and call errors: 4,928,212.
     // A method descriptor's `__get__` and CPython's receiver messages took it to 4,929,130.
-    // MEASURED
+    // Lane A's compiler work, from 4,883,476: The checks of `match` patterns, the lowering of `type`
+    // statements and the comments of f-string fields took it to 4,893,705. PEP 810 lazy
+    // imports, the recursion limit and CPython's target messages took it to 4,910,341.
+    // Class-scope annotation scopes, PEP 563 source annotations and syntax error offsets
+    // took it to 4,913,914.
+    // Together the three round two lanes measure MEASURED.
     .core_py_wasm_bytes = 5_000_000,
 }

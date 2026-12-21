@@ -6089,6 +6089,29 @@ test "py: compile and exec decode bytes by their PEP 263 declaration" {
         \\'ascii' codec can't decode byte 0xc3 in position 15: ordinal not in range(128) 0
         \\encoding problem: iso-8859-1 with BOM 1
         \\Non-UTF-8 code starting with '\xff' on line 2, but no encoding declared 2
+
+// Lane A: the compiler, code objects and tracing.
+
+test "py: class and mapping patterns bind their parts and refuse conflicting names" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The checks run before any code is emitted, as CPython's compiler runs them.
+    try expectPython(box.py,
+        \\match {"a": 1, "b": 2}:
+        \\    case {"a": 1, **rest}: print(rest)
+        \\match True:
+        \\    case bool(z): print(z)
+        \\for src in ["case a | 'a': pass", "case [a, [b] | [c]]: pass", "case {0: _, False: _}: pass"]:
+        \\    try:
+        \\        compile("match x:\n    " + src + "\n", "<t>", "exec")
+        \\    except SyntaxError as e:
+        \\        print(e.msg)
+    , 0,
+        \\{'b': 2}
+        \\True
+        \\name capture 'a' makes remaining patterns unreachable
+        \\alternative patterns bind different names
+        \\mapping pattern checks duplicate key (False)
         \\
     , "");
 }
@@ -6370,6 +6393,48 @@ test "py: isinstance reads a proxy's __class__, and special methods bind through
         \\['f', 'obj']
         \\got 10
         \\4
+
+test "py: a type alias evaluates lazily and a docstring is a flagged constant" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A comment ends a field's line in a single-quoted f-string, and `=` drops it.
+    try expectPython(box.py,
+        \\type Pair[T] = tuple[T, T]
+        \\print(Pair.__value__, Pair.__type_params__, Pair.__name__)
+        \\def f(a=1, b=2): pass
+        \\def g():
+        \\    "doc"
+        \\print(f.__doc__, g.__doc__, f.__code__.co_consts, (lambda: "x").__code__.co_consts)
+        \\print(f"{1+2 = # sum
+        \\}")
+    , 0, "tuple[T, T] (T,) Pair\nNone doc (None,) ('x',)\n1+2 = \n3\n", "");
+}
+
+test "py: a lazy import binds a placeholder that the first read imports" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The read replaces the binding, and `lazy` is refused outside module level (PEP 810).
+    try expectPython(box.py,
+        \\import sys, types
+        \\lazy import json
+        \\lazy from json import dumps
+        \\print(type(globals()['json']) is types.LazyImportType, 'json' in sys.lazy_modules)
+        \\print(dumps([1]), type(globals()['json']).__name__, 'json' in sys.lazy_modules)
+        \\print(json.loads('2'), type(globals()['json']).__name__)
+        \\try:
+        \\    exec("lazy import os", {}, {})
+        \\except SyntaxError as e:
+        \\    print(e)
+        \\try:
+        \\    compile("def f():\n    lazy import os\n", "<t>", "exec")
+        \\except SyntaxError as e:
+        \\    print(e.msg)
+    , 0,
+        \\True True
+        \\[1] lazy_import False
+        \\2 module
+        \\'lazy import' is only allowed at module level
+        \\lazy import not allowed inside functions
         \\
     , "");
 }
@@ -6612,6 +6677,35 @@ test "py: a method descriptor binds through __get__ and names a wrong receiver" 
         \\descriptor 'add' for 'set' objects doesn't apply to a 'int' object
         \\descriptor '__repr__' requires a 'int' object but received a 'str'
         \\__get__(None, None) is invalid
+
+test "py: setrecursionlimit refuses a limit below the depth and bounds recursion" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython raises when the new limit does not exceed the current depth.
+    try expectPython(box.py,
+        \\import sys
+        \\def inner():
+        \\    try:
+        \\        sys.setrecursionlimit(1)
+        \\    except RecursionError as e:
+        \\        print(type(e).__name__, str(e).split(' to ')[0])
+        \\old = sys.getrecursionlimit()
+        \\inner()
+        \\sys.setrecursionlimit(80)
+        \\print(sys.getrecursionlimit())
+        \\def down(n):
+        \\    return down(n + 1)
+        \\try:
+        \\    down(0)
+        \\except RecursionError as e:
+        \\    print('RecursionError', e)
+        \\sys.setrecursionlimit(old)
+        \\print(sys.getrecursionlimit() == old)
+    , 0,
+        \\RecursionError cannot set the recursion limit
+        \\80
+        \\RecursionError maximum recursion depth exceeded
+        \\True
         \\
     , "");
 }
@@ -6627,6 +6721,118 @@ test "py: deleting a function's defaults leaves None" {
         \\print(area.__defaults__, area.__kwdefaults__)
     , 0,
         \\None None
+
+test "py: an invalid target or keyword reports CPython's syntax message" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Each message is the one CPython 3.15 reports for the source.
+    try expectPython(box.py,
+        \\for src in ['def f():\n    lazy from os import *', 'class C:\n    lazy from os import path',
+        \\            'del *x', 'def __debug__(): pass', 'f(a=1, a=2)', 'x + 1 += 1', 'del f()',
+        \\            '(x < y) = 1', 'x < y = 1', 'f() = 1']:
+        \\    try:
+        \\        compile(src, 's', 'exec')
+        \\    except SyntaxError as e:
+        \\        print(e.msg)
+    , 0,
+        \\lazy from ... import not allowed inside functions
+        \\lazy from ... import not allowed inside classes
+        \\cannot delete starred
+        \\cannot assign to __debug__
+        \\keyword argument repeated: a
+        \\'expression' is an illegal expression for augmented assignment
+        \\cannot delete function call
+        \\cannot assign to comparison here. Maybe you meant '==' instead of '='?
+        \\cannot assign to comparison
+        \\cannot assign to function call here. Maybe you meant '==' instead of '='?
+        \\
+    , "");
+}
+
+test "py: an annotation scope in a class reads the class's names" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Annotations and type parameter scopes read the class namespace first (PEP 649, PEP 695).
+    try expectPython(box.py,
+        \\class C:
+        \\    x = int
+        \\    T = "class"
+        \\    def m(self, a: x): pass
+        \\    def g[T](self, a: x) -> T: pass
+        \\    type Alias = x
+        \\print(C.m.__annotations__, C.g.__annotations__, C.Alias.__value__)
+        \\def f[T: int](): pass
+        \\T, = f.__type_params__
+        \\bound = T.evaluate_bound
+        \\print(bound.__defaults__, bound.__code__.co_posonlyargcount, bound(2))
+        \\try:
+        \\    bound(4)
+        \\except NotImplementedError:
+        \\    print('NotImplementedError')
+        \\def cell():
+        \\    v = 0
+        \\    return (lambda: v).__closure__[0]
+        \\print(type(cell())(5).cell_contents)
+        \\for src in ['def f[**A: str](): pass', 'def f[T=int, U](): pass', 'def f[A, *A](): pass']:
+        \\    try:
+        \\        compile(src, 's', 'exec')
+        \\    except SyntaxError as e:
+        \\        print(e.msg)
+    , 0,
+        \\{'a': <class 'int'>} {'a': <class 'int'>, 'return': 'class'} <class 'int'>
+        \\(1,) 1 <class 'int'>
+        \\NotImplementedError
+        \\5
+        \\cannot use bound with ParamSpec
+        \\non-default type parameter 'U' follows default type parameter
+        \\duplicate type parameter 'A'
+        \\
+    , "");
+}
+
+test "py: a future import keeps annotations as their source text" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The names stay unevaluated, so an undefined one raises nothing (PEP 563). The sandbox's
+    // library has no `__future__`, so the source supplies the module the statement imports.
+    try expectPython(box.py,
+        \\import sys, types
+        \\sys.modules['__future__'] = types.ModuleType('__future__')
+        \\sys.modules['__future__'].annotations = None
+        \\exec('''from __future__ import annotations
+        \\def f(x: Undefined[int], *a: 'q') -> List[int]: pass
+        \\print(f.__annotations__)
+        \\class C:
+        \\    a: Missing | None = 3
+        \\print(C.__annotations__['a'])
+        \\''', {})
+    , 0,
+        \\{'x': 'Undefined[int]', 'a': "'q'", 'return': 'List[int]'}
+        \\Missing | None
+        \\
+    , "");
+}
+
+test "py: a SyntaxError reports the offset CPython reports" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Each offset is the one CPython 3.15 reports, a 1-based column of the line.
+    try expectPython(box.py,
+        \\for src in ['x = 1 +', 'f(a=1, a=2)', 'def f[**A: str](): pass', 'x = )',
+        \\            'if x\n  pass', 'a b', 'return 1', 'del f()']:
+        \\    try:
+        \\        compile(src, 's', 'exec')
+        \\    except SyntaxError as e:
+        \\        print(e.lineno, e.offset)
+    , 0,
+        \\1 8
+        \\1 8
+        \\1 10
+        \\1 5
+        \\1 5
+        \\1 3
+        \\1 1
+        \\1 5
         \\
     , "");
 }

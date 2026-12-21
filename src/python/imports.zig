@@ -79,17 +79,32 @@ pub fn syntaxError(vm: *Vm, source: []const u8, filename: []const u8, failure: c
     replaceInvalid(vm.gpa, line_text, &shown) catch return vm.raiseMsg(.MemoryError, "");
     const lt = try text.newStr(vm, shown.items);
     const line: Value = Value.small(failure.line).?;
-    const details = try object.newTuple(vm, &.{ fname, line, .none, lt, .none, .none });
+    const offset: Value = Value.small(errorOffset(line_text, failure.col)).?;
+    const details = try object.newTuple(vm, &.{ fname, line, offset, lt, .none, .none });
     const cls: vm_mod.Cls = if (failure.indentation) .IndentationError else .SyntaxError;
     const e = try object.newException(vm, vm.class(cls), &.{ msg, details });
     try object.setExcAttr(vm, e, try text.intern(vm, "msg"), msg);
     try object.setExcAttr(vm, e, try text.intern(vm, "filename"), fname);
     try object.setExcAttr(vm, e, try text.intern(vm, "lineno"), line);
-    try object.setExcAttr(vm, e, try text.intern(vm, "offset"), .none);
+    try object.setExcAttr(vm, e, try text.intern(vm, "offset"), offset);
     try object.setExcAttr(vm, e, try text.intern(vm, "text"), lt);
     try object.setExcAttr(vm, e, try text.intern(vm, "end_lineno"), .none);
     try object.setExcAttr(vm, e, try text.intern(vm, "end_offset"), .none);
     return vm.throw(e);
+}
+
+/// The 1-based character offset of byte column `col` (1-based) in `line_text`. A failure
+/// that names only its line points at the line's first character that is not a space.
+fn errorOffset(line_text: []const u8, col: u32) u32 {
+    const end: usize = if (col == 0)
+        line_text.len - std.mem.trimStart(u8, line_text, " \t\x0c").len
+    else
+        @min(col - 1, line_text.len);
+    var chars: u32 = 0;
+    // Each UTF-8 character has one byte that is not a continuation byte.
+    for (line_text[0..end]) |b| chars += @intFromBool(b & 0xC0 != 0x80);
+    assert(chars <= end);
+    return chars + 1;
 }
 
 /// Appends `bytes` to `out` with each sequence that is not UTF-8 replaced by U+FFFD.
@@ -368,6 +383,25 @@ pub fn importName(vm: *Vm, frame: u32, name: Value, fromlist: Value, level: Valu
         return @import("call.zig").prepare(vm, hook, .empty, &args, .none);
     }
     return importModule(vm, globals, name, fromlist, level);
+}
+
+/// `import_name` of a `lazy` import, or of one the lazy imports mode may make lazy: the
+/// prelude decides when the statement is explicit, the mode is "all", or the globals name
+/// `__lazy_modules__`, and the import is eager otherwise (PEP 810).
+pub fn lazyImportName(vm: *Vm, frame: u32, name: Value, fromlist: Value, level: Value, explicit: bool) Err!Outcome {
+    const globals = vm.heap.field(frame, F.globals).asRef();
+    assert(globals != 0);
+    const state = try vm.preludeValue("_lazy_state");
+    assert(state.isRef());
+    const all = coll.listItems(vm, state.asRef())[0] == .true;
+    const compat = try coll.dictGet(vm, globals, try text.intern(vm, "__lazy_modules__")) != null;
+    const locals = vm.heap.field(frame, F.locals).*;
+    // Code that `exec` runs with its own locals, as in a function or class, imports eagerly.
+    const own_locals = locals.isRef() and locals.asRef() != globals;
+    if (!explicit and (own_locals or (!all and !compat))) return importName(vm, frame, name, fromlist, level);
+    vm.lazy_imports = true;
+    const args = [_]Value{ name, .ref(globals), locals, fromlist, level, .boolean(explicit) };
+    return vm.preludeCall("_lazy_import_name", &args);
 }
 
 pub fn importModule(vm: *Vm, globals: u32, name: Value, fromlist: Value, level: Value) Err!Outcome {
@@ -728,9 +762,12 @@ fn absolutePath(vm: *Vm, path: []const u8) Err![]const u8 {
 /// `import_from`: the module's own entry or the submodule `sys.modules` holds under the full
 /// name, and otherwise the prelude's lookup, which names the likely cause when it fails.
 pub fn importFrom(vm: *Vm, module: Value, name: Value) Err!Outcome {
-    if (!isModule(vm, module)) return vm.preludeCall("_import_from", &.{ module, name });
+const library_names = [_][]const u8{ "_import_from", "_lazy_from" };
     const d = object.moduleDict(vm, module.asRef());
-    if (try coll.dictGet(vm, d, name)) |v| return .{ .value = v };
+    if (try coll.dictGet(vm, d, name)) |v| {
+        if (try vm.isLazyImport(v)) return vm.preludeCall("_lazy_reify_attr", &.{ .ref(d), name, v });
+        return .{ .value = v };
+    }
     const mname = try coll.dictGet(vm, d, vm.name(.__name__)) orelse Value.none;
     if (text.isStr(vm, mname)) {
         var buf: [512]u8 = undefined;

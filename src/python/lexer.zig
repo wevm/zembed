@@ -26,6 +26,8 @@ pub const Lexer = struct {
     pos: u32 = 0,
     line: u32 = 1,
     line_start: u32 = 0,
+    /// Columns before the source's first line, for a field's expression inside a string.
+    col_base: u32 = 0,
     /// Open brackets. Inside them newlines and indentation are insignificant.
     depth: u32 = 0,
     indents: [100]u32 = undefined,
@@ -35,6 +37,8 @@ pub const Lexer = struct {
     /// The message and line of the first error, for the caller's SyntaxError.
     message: []const u8 = "",
     error_line: u32 = 0,
+    /// The 1-based byte column of the first error on its line, or 0 when unknown.
+    error_col: u32 = 0,
 
     pub fn init(src: []const u8) Lexer {
         assert(src.len < std.math.maxInt(u32));
@@ -49,6 +53,7 @@ pub const Lexer = struct {
         if (l.message.len == 0) {
             l.message = message;
             l.error_line = l.line;
+            l.error_col = l.colOf(@min(l.pos, @as(u32, @intCast(l.src.len)))) + 1;
         }
         return error.SyntaxError;
     }
@@ -58,10 +63,17 @@ pub const Lexer = struct {
         return if (i < l.src.len) l.src[i] else 0;
     }
 
+    /// The column of byte `pos` on the current line.
+    fn colOf(l: *const Lexer, pos: u32) u32 {
+        assert(pos <= l.src.len);
+        const base = if (l.line_start == 0) l.col_base else 0;
+        return (pos -| l.line_start) + base;
+    }
+
     fn token(l: *const Lexer, kind: Kind, start: u32) Token {
         assert(start <= l.pos);
         assert(l.pos - start < std.math.maxInt(u32));
-        const col = start -| l.line_start;
+        const col = l.colOf(start);
         return .{
             .kind = kind,
             .text = l.src[start..l.pos],
@@ -278,14 +290,14 @@ pub const Lexer = struct {
         const q = l.src[l.pos];
         const triple = l.peekByte(1) == q and l.peekByte(2) == q;
         const line = l.line;
-        const col = start - l.line_start;
+        const col = l.colOf(start);
         l.pos += if (triple) 3 else 1;
         try l.stringBody(q, triple, raw, kind);
         // A string that spans lines starts where its prefix does, as CPython's token does.
         var t = l.token(.string, start);
         t.line = line;
         t.col = col;
-        t.end_col = l.pos - l.line_start;
+        t.end_col = l.colOf(l.pos);
         assert(t.end_line >= t.line);
         return t;
     }
@@ -306,8 +318,10 @@ pub const Lexer = struct {
             const c = l.src[l.pos];
             if (braces > 0 and !spec and c == '#') {
                 // A comment in a field's expression runs to the end of the line (PEP 701).
-                if (!triple) return l.fail("'{' was never closed");
+                // A single-quoted field continues on the next line, so a comment that reaches
+                // the end of the source leaves its brace open.
                 while (l.pos < l.src.len and l.src[l.pos] != '\n' and l.src[l.pos] != '\r') l.pos += 1;
+                if (!triple and l.pos >= l.src.len) return l.fail("'{' was never closed");
                 continue;
             }
             if (braces > 0 and (c == '"' or c == '\'')) {

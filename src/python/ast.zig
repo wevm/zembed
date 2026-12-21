@@ -120,7 +120,8 @@ pub const Expr = struct {
         set_comp: Comp,
         generator: Comp,
         dict_comp: struct { key: *Expr, value: *Expr, generators: []Comprehension },
-        lambda: struct { args: *Arguments, body: *Expr },
+        /// An `evaluator` is a lazy bound, constraint or default of a type parameter.
+        lambda: struct { args: *Arguments, body: *Expr, evaluator: bool = false },
         if_exp: struct { cond: *Expr, body: *Expr, else_body: *Expr },
         named: struct { target: []const u8, value: *Expr },
         yield: ?*Expr,
@@ -234,6 +235,8 @@ pub const Stmt = struct {
         is_async: bool,
         /// Kept only by a tree for `ast`. The parser lowers a list for the compiler.
         type_params: []TypeParam = &.{},
+        /// The lowered value function of a `type` statement, an annotation scope.
+        evaluator: bool = false,
     };
 };
 

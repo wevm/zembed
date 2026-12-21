@@ -402,11 +402,14 @@ fn buildStmt(d: *Decoder, cls: Cls, f: []Slot, loc: Loc) Error!Slot {
             .targets = try d.exprs(f[0]),
             .value = try getExpr(d, f[1]),
         } }),
-        .TypeAlias => return d.newStmt(loc, .{ .type_alias = .{
-            .name = try getExpr(d, f[0]),
-            .params = try d.listOf(ast.TypeParam, f[1], getTypeParam),
-            .value = try getExpr(d, f[2]),
-        } }),
+        .TypeAlias => {
+            // The statement lowers to its annotation scope, as the parser lowers it.
+            const name = try getExpr(d, f[0]);
+            if (name.kind != .name) return error.Malformed;
+            const params = try d.listOf(ast.TypeParam, f[1], getTypeParam);
+            const line = @max(loc.line, 1);
+            return .{ .stmt = try typeparams.alias(d.gpa, name.kind.name, params, try getExpr(d, f[2]), line) };
+        },
         .AugAssign => return d.newStmt(loc, .{ .aug_assign = .{
             .target = try getExpr(d, f[0]),
             .op = try binOp(try getSingle(d, f[1])),

@@ -2,6 +2,13 @@
 //! bytes: the opcode byte, three spare bytes, and a little-endian `u32` operand at offset 4,
 //! zero when `hasArg` fails. The loop decodes a word with one aligned load. Jump operands are
 //! absolute byte offsets into the code's bytecode, so each is a multiple of `inst_size`.
+//!
+//! `co_code` exposes these words, not CPython's bytecode, and code objects have no
+//! `co_exceptiontable` or `_varname_from_oparg`, so `dis` cannot read them. `test_dis` and
+//! `test_peepholer` assert CPython's compiler output (specialized and borrowed loads,
+//! superinstructions, inline caches, its exception table), which this compiler never emits.
+//! A view translated into CPython's opcodes would describe code that does not run, so both
+//! suites stay a reported gap.
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -42,6 +49,9 @@ pub const Op = enum(u8) {
     /// An annotation scope's read of a name: the class namespace in the `__classdict__` cell
     /// (`arg >> 16`), then the globals and builtins (name `arg & 0xFFFF`).
     load_from_classdict,
+    /// An annotation scope's read of a free variable: the class namespace in the
+    /// `__classdict__` cell (`arg >> 16`), then the variable's own cell (`arg & 0xFFFF`).
+    load_from_classdict_or_deref,
     /// Store the class body's namespace in its `__classdict__` cell `arg`.
     store_classdict,
     load_attr,
@@ -179,6 +189,13 @@ pub const Op = enum(u8) {
     }
 };
 
+/// `import_name` operand flags above the name index: the statement is a `lazy` import.
+pub const import_lazy: u32 = 1 << 24;
+/// The import is at module level outside a `try`, so the lazy imports mode may apply.
+pub const import_eligible: u32 = 1 << 25;
+/// The bits of an `import_name` operand that index its name.
+pub const import_name_mask: u32 = (1 << 24) - 1;
+
 /// A code object's frame layout, computed once when the code is built. Offsets index a
 /// frame's values.
 pub const Layout = extern struct {
@@ -209,6 +226,8 @@ pub const flags = struct {
     pub const generator: u32 = 32;
     pub const coroutine: u32 = 128;
     pub const async_generator: u32 = 512;
+    /// The first constant is the docstring, as CPython's `CO_HAS_DOCSTRING`.
+    pub const has_docstring: u32 = 0x4000000;
     /// A class body, which returns its `__class__` cell.
     pub const class_body: u32 = 1 << 16;
     /// A module or exec body, whose names live in a dict.
