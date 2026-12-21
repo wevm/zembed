@@ -421,7 +421,6 @@ const Disk = struct {
             .modify_timestamp = .{ .new = .{ .nanoseconds = mtime_ns } },
         }) catch |e| return mapErr(e);
     }
-
 };
 
 /// The wall clock's start, 1 January 2026.

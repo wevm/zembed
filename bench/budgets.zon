@@ -138,6 +138,6 @@
     // `pread` and `pwrite`, and the compiler's docstring cleanup took it to 4,880,096.
     // CPython's chaining and warning for `throw`, the exit hooks that join threads and run
     // atexit callbacks, str subclass keywords and the C rules of `functools.partial` took the
-    // three merged lanes to BATCH2.
+    // three merged lanes to 4,883,476.
     .core_py_wasm_bytes = 4_885_000,
 }
