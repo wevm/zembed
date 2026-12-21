@@ -122,6 +122,7 @@
     // stream a pipe to 4,810,095. CPython 3.15's base32, base85 and Ascii85 codecs in
     // `binascii.py` took it from 4,809,365 to 4,812,563. Ranged descriptor reads, positional
     // writes, `zipimport` on `sys.path_hooks` and a directory or zip file as the script took
-    // it to 4,815,360.
-    .core_py_wasm_bytes = 4_817_000,
+    // it to 4,815,360. BytesIO's read and write natives, sequence iterator pickling, private
+    // method reduce and frozendict pickling took it to 4,819,979.
+    .core_py_wasm_bytes = 4_822_000,
 }

@@ -2046,6 +2046,31 @@ test "py: a comparison of a float and a big int that collects keeps its order" {
     , 0, "6000\n", "");
 }
 
+test "py: a sequence iterator and a private method pickle by their state" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A str iterator reports its index in characters, and a list iterator ends below 0.
+    try expectPython(box.py,
+        \\it = iter([1, 2, 3])
+        \\it.__setstate__(-1)
+        \\s = iter("a\u00e9\u20acx")
+        \\next(s)
+        \\next(s)
+        \\r = s.__reduce__()
+        \\t = iter("a\u00e9\u20acx")
+        \\t.__setstate__(r[2])
+        \\print(list(it), r[2], ascii(list(t)), iter(b"ab").__reduce__()[1])
+        \\class Account:
+        \\    def __init__(self):
+        \\        self.n = 7
+        \\    def __balance(self):
+        \\        return self.n
+        \\    def method(self):
+        \\        return self.__balance
+        \\print(Account().method().__reduce__()[1][1])
+    , 0, "[] 2 ['\\u20ac', 'x'] (b'ab',)\n_Account__balance\n", "");
+}
+
 test "py: close ends a run between slices" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();

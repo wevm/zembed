@@ -5012,8 +5012,19 @@ class frozendict:
             return "%s()" % type(self).__name__
         return "%s(%r)" % (type(self).__name__, self._d)
 
-    def __reduce__(self):
-        return (type(self), (self._d,))
+    # A frozendict pickles as `__newobj__` on a fresh copy of its items, as CPython's
+    # does, so a value that holds the frozendict sees its items when the copy is loaded.
+    def __reduce_ex__(self, protocol):
+        if protocol < 2:
+            raise TypeError("cannot pickle %r object" % type(self).__name__)
+        return object.__reduce_ex__(self, protocol)
+
+    def __getnewargs__(self):
+        return (dict(self._d),)
+
+    def __getstate__(self):
+        d = {k: v for k, v in self.__dict__.items() if k != "_d" and k != "_h"}
+        return d or None
 
     def __class_getitem__(cls, item):
         return _generic_alias(cls, item) if "_generic_alias" in globals() else cls
@@ -6222,8 +6233,16 @@ class _ReduceProbe:
 
 
 def _method_reduce(self):
-    # A bound method pickles as getattr on its receiver, as CPython's `method_reduce`.
-    return (getattr, (self.__self__, self.__func__.__name__))
+    # A bound method pickles as getattr on its receiver, as CPython's `method_reduce`. A
+    # private name is mangled with the receiver's class, or the receiver when it is a class.
+    s = self.__self__
+    name = self.__func__.__name__
+    if (type(name) is str and len(name) > 2 and name[:2] == "__" and name[-2:] != "__"
+            and "." not in name):
+        owner = (s if isinstance(s, type) else type(s)).__name__.lstrip("_")
+        if owner:
+            name = "_" + owner + name
+    return (getattr, (s, name))
 
 
 def _descriptor_reduce(self):
@@ -6232,6 +6251,36 @@ def _descriptor_reduce(self):
 
 
 _native.class_dict_set(type(_ReduceProbe().method), "__reduce__", _method_reduce)
+
+
+def _seqiter_reducer(empty):
+    # A sequence iterator pickles as `iter` on its sequence and its index, and an ended one
+    # as `iter` on an empty sequence, as CPython's iterators do.
+    def __reduce__(self):
+        st = _native.iter_state(self)
+        if st is None:
+            return (iter, (empty(),))
+        return (iter, (st[0],), st[1])
+    return __reduce__
+
+
+def _seqiter_setstate(self, index):
+    _native.iter_set_index(self, index)
+
+
+for _seq, _empty in (([], list), ((), tuple), ("", str), (b"", tuple)):
+    _native.class_dict_set(type(iter(_seq)), "__reduce__", _seqiter_reducer(_empty))
+    _native.class_dict_set(type(iter(_seq)), "__setstate__", _seqiter_setstate)
+del _seq, _empty
+
+
+def _refuse_reduce(self, protocol=0):
+    # CPython refuses an object whose type keeps C state beyond its instance dict.
+    raise TypeError("cannot pickle %r object" % type(self).__name__)
+
+
+for _t in (staticmethod, classmethod):
+    _native.class_dict_set(_t, "__reduce_ex__", _refuse_reduce)
 _native.class_dict_set(type(list.append), "__reduce__", _descriptor_reduce)
 _native.class_dict_set(type(...), "__reduce__", lambda self: "Ellipsis")
 _native.class_dict_set(type(NotImplemented), "__reduce__", lambda self: "NotImplemented")
