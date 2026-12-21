@@ -8,12 +8,24 @@ on:
 # them. These jobs run everything else once a day. The author of a commit that turns them red
 # fixes it forward.
 jobs:
-  # The Linux suites outside Verify: tools, examples, laws, corpora, the gate seeds, every Intl
-  # parity case (Verify samples every eighth), and the size budget of the macOS cell.
+  # The Linux suites outside Verify, one per job: every tool and lab compiled, the corpora and
+  # module graphs, every Intl parity case (Verify samples every eighth), migration and Wasm
+  # hosts, Wasm sizes, and the size budget of the macOS cell. The simulation jobs below run the
+  # gate seeds.
   linux:
-    name: Linux
+    name: Linux · ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: tools, group: check-tools }
+          - { name: corpora, group: test-corpora }
+          - { name: Intl parity, group: 'test:zig:intl-parity' }
+          - { name: Wasm hosts, group: test-hosts }
+          - { name: Wasm sizes, group: 'wasm budget' }
+          - { name: macOS size, group: 'budget-native -Dtarget=aarch64-macos' }
+    timeout-minutes: 7
 
     steps:
       - name: Clone repository
@@ -22,7 +34,7 @@ jobs:
       - name: Install tools
         uses: ./.github/actions/tools
         with:
-          cache: nightly-linux
+          cache: nightly-linux-${{ matrix.name }}
 
       - name: Install Node
         uses: actions/setup-node@v4
@@ -30,18 +42,87 @@ jobs:
           node-version: '24'
 
       - name: Run tests
-        run: |
-          "$ZIG" build test:zig:checks test-corpora test:zig:simulation test:zig:intl-parity -j4 \
-            -Dwasm-opt="$WASM_OPT" --error-style minimal
-          "$ZIG" build budget-native -Dtarget=aarch64-macos -j4 --error-style minimal
+        run: '"$ZIG" build ${{ matrix.group }} -j4 -Dwasm-opt="$WASM_OPT" --error-style minimal'
 
-  # The TypeScript suites and the suites across every SDK on the shipped core modules, their
-  # size budgets, migration and Wasm hosts, the Rust tests on the Node image with Intl, and the
-  # TypeScript compiler comparison.
-  sdks:
-    name: SDKs
+  # Verify cross-compiles the arm64 cell. Exercise Darwin itself on a native runner here: every
+  # tool compiled, the examples, benchmarks, jsdiff, the C ABI host, migration and sizes. Style,
+  # laws and the corpora's parsers do not depend on the platform, and Linux checks them.
+  macos:
+    name: macOS · ${{ matrix.name }}
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - { name: tools, group: check-tools }
+          - { name: examples 1, group: 'examples -Dexamples-shard=0/4' }
+          - { name: examples 2, group: 'examples -Dexamples-shard=1/4' }
+          - { name: examples 3, group: 'examples -Dexamples-shard=2/4' }
+          - { name: examples 4, group: 'examples -Dexamples-shard=3/4' }
+          - { name: benchmarks, group: test-benchmarks }
+          - { name: jsdiff, group: 'jsdiff test-abi' }
+          - { name: WebAssembly, group: 'test:zig:wasm' }
+    timeout-minutes: 7
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: nightly-macos-${{ matrix.name }}
+
+      # Node 22 crashes in WASI fd_write on macOS arm64 during snapshot migration.
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Run tests
+        run: '"$ZIG" build ${{ matrix.group }} -j3 -Dwasm-opt="$WASM_OPT" --error-style minimal'
+
+  # The eighteen shipped core modules, one library and Intl choice per job, which the SDK and
+  # Swift jobs stage.
+  core:
+    name: Core modules · ${{ matrix.lib }}${{ matrix.intl && ' Intl' || '' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        intl: [false, true]
+        lib: [esnext, web, node]
+    timeout-minutes: 7
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: core
+
+      - name: Build modules
+        run: |
+          "$ZIG" build core-wasm -Dcore-lib=${{ matrix.lib }} -Dcore-intl=${{ matrix.intl }} \
+            -Dwasm-opt="$WASM_OPT" --error-style minimal
+
+      - name: Upload modules
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-wasm-${{ matrix.lib }}-${{ matrix.intl }}
+          path: zig-out/core-wasm
+          retention-days: 1
+
+  # The TypeScript suites and the suites across every SDK on the shipped core modules, with
+  # their size budgets.
+  sdks:
+    name: SDKs · suites
+    needs: core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
 
     steps:
       - name: Clone repository
@@ -70,16 +151,12 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Build modules
-        run: '"$ZIG" build core-wasm -j4 -Dwasm-opt="$WASM_OPT" --error-style minimal'
-
-      # The Swift job's TypeScript worker runs on these modules.
-      - name: Upload modules
-        uses: actions/upload-artifact@v4
+      - name: Download modules
+        uses: actions/download-artifact@v4
         with:
-          name: core-wasm
-          path: zig-out/core-wasm
-          retention-days: 1
+          merge-multiple: true
+          path: ${{ runner.temp }}/core-wasm
+          pattern: core-wasm-*
 
       # Cargo builds Debug native cores, which compile in seconds where ReleaseSafe takes minutes.
       - name: Run tests
@@ -87,21 +164,21 @@ jobs:
           ZEMBED_CORE_OPTIMIZE: Debug
         run: |
           export PATH="$(dirname "$ZIG"):$PATH"
-          zig build test:sdk test:zig:wasm test:ts:conformance -j4 -Dwasm-opt="$WASM_OPT" \
+          zig build test:sdk -j4 -Dcore-wasm="$RUNNER_TEMP/core-wasm" -Dwasm-opt="$WASM_OPT" \
             --error-style minimal
 
-      # Its build script runs Zig, which fails beside the suites above, so it runs alone.
-      - name: Run Rust with Intl
-        run: |
-          export PATH="$(dirname "$ZIG"):$PATH"
-          zig build test:rust:intl -j2 --error-style minimal
-
-  # test262, the bash and Python corpora, the Zig SDK suites, the simulation and module graphs
-  # under kcov, then one line floor for src/sdk and one for src over their merged reports.
-  coverage:
-    name: Coverage
+  # The Rust tests on the Node image with Intl, and the TypeScript compiler's latency and its
+  # comparison with the pinned upstreams.
+  sdk:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Rust · Node Intl, group: 'test:rust:intl', jobs: 2 }
+          - { name: TypeScript compiler · latency, group: 'test:ts:conformance', jobs: 4 }
+    timeout-minutes: 7
 
     steps:
       - name: Clone repository
@@ -110,77 +187,10 @@ jobs:
       - name: Install tools
         uses: ./.github/actions/tools
         with:
-          cache: coverage
-
-      - name: Install kcov
-        uses: ./.github/actions/kcov
-
-      - name: Run JavaScript conformance
-        run: '"$ZIG" build test:js -Dtest262-kcov --error-style minimal'
-
-      - name: Run shell conformance
-        run: |
-          "$ZIG" build test:shell:conformance -Dshell-kcov -Dshell-jobs=4 --error-style minimal
-
-      - name: Run Python conformance
-        run: |
-          "$ZIG" build test:python:conformance -Dpython-kcov -Dpython-jobs=4 --error-style minimal
-
-      - name: Trace programs
-        run: '"$ZIG" build coverage-zig -j4 --error-style minimal'
-
-      - name: Check coverage
-        run: |
-          "$ZIG" build test:zig:coverage -j4 -Dtest262-coverage="$PWD/zig-out/coverage/test262" \
-            -Dtest262-coverage="$PWD/zig-out/coverage/shell" \
-            -Dtest262-coverage="$PWD/zig-out/coverage/python" \
-            -Dzig-coverage="$PWD/zig-out/coverage/zig" --error-style minimal
-
-  # Verify cross-compiles the arm64 cell. Exercise Darwin itself on a native runner here.
-  macos:
-    name: macOS
-    runs-on: macos-15
-    timeout-minutes: 60
-
-    steps:
-      - name: Clone repository
-        uses: actions/checkout@v4
-
-      - name: Install tools
-        uses: ./.github/actions/tools
-        with:
-          cache: nightly-macos
-
-      # Node 22 crashes in WASI fd_write on macOS arm64 during snapshot migration.
-      - name: Install Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Run tests
-        run: |
-          "$ZIG" build test:zig:checks test:zig:e2e test:zig:simulation test:zig:wasm -j3 \
-            -Dwasm-opt="$WASM_OPT" --error-style minimal
-
-  # The Swift SDK suite with a Swift worker beside the TypeScript, Zig and Rust ones, on the
-  # SDKs job's core modules, and an iOS build. Verify runs the Swift tests and examples.
-  swift:
-    name: Swift
-    needs: sdks
-    if: ${{ !cancelled() }}
-    runs-on: macos-15
-    timeout-minutes: 60
-
-    steps:
-      - name: Clone repository
-        uses: actions/checkout@v4
-
-      - name: Install tools
-        uses: ./.github/actions/tools
-        with:
-          cache: swift-nightly
+          cache: nightly-${{ matrix.group }}
 
       - name: Cache Rust
+        if: matrix.group == 'test:rust:intl'
         uses: actions/cache@v4
         with:
           key: rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
@@ -193,19 +203,67 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Run tests
+        run: |
+          export PATH="$(dirname "$ZIG"):$PATH"
+          zig build ${{ matrix.group }} -j${{ matrix.jobs }} -Dwasm-opt="$WASM_OPT" \
+            --error-style minimal
+
+  # The Swift SDK suite with a Swift worker beside the TypeScript, Zig and Rust ones, on the
+  # shipped core modules, and an iOS build. Verify runs the Swift tests and examples.
+  swift:
+    name: Swift · ${{ matrix.name }}
+    needs: core
+    if: ${{ !cancelled() }}
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        name: [parity, iOS]
+    timeout-minutes: 7
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: swift-nightly-${{ matrix.name }}
+
+      - name: Cache Rust
+        if: matrix.name == 'parity'
+        uses: actions/cache@v4
+        with:
+          key: rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
+          path: |
+            ~/.rustup/toolchains
+            ~/.rustup/update-hashes
+
+      - name: Install Node
+        if: matrix.name == 'parity'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
       - name: Install pnpm
+        if: matrix.name == 'parity'
         uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
         with:
           package_json_file: bindings/ts/package.json
 
       - name: Download modules
+        if: matrix.name == 'parity'
         uses: actions/download-artifact@v4
         with:
-          name: core-wasm
+          merge-multiple: true
           path: ${{ runner.temp }}/core-wasm
+          pattern: core-wasm-*
 
       # The SDK suite's TypeScript worker runs this package build on the downloaded modules.
       - name: Build TypeScript
+        if: matrix.name == 'parity'
         working-directory: bindings/ts
         env:
           ZEMBED_CORE_WASM: ${{ runner.temp }}/core-wasm
@@ -216,6 +274,7 @@ jobs:
       # Cargo builds the Rust worker's Debug core while Zig builds the Swift library and the Zig
       # worker, so the three compiles share the runner's cores.
       - name: Build workers
+        if: matrix.name == 'parity'
         env:
           ZEMBED_CORE_OPTIMIZE: Debug
         run: |
@@ -232,25 +291,130 @@ jobs:
           wait "$node"
           swift build --package-path bindings/swift --product Parity
 
-      # A worker that hangs fails its case after a minute, and the step after 10 minutes.
+      # A worker that hangs fails its case after a minute.
       - name: Compare SDKs
-        timeout-minutes: 10
+        if: matrix.name == 'parity'
         env:
           ZEMBED_NODE_PARITY: target/node/debug/examples/parity,zig-out/node/bin/sdk-parity
           ZEMBED_SWIFT_PARITY: bindings/swift/.build/debug/Parity
         run: node tests/sdk/parity.ts
 
       - name: Build for iOS
+        if: matrix.name == 'iOS'
         run: |
           "$ZIG" build swift -j3 -Dswift-optimize=debug \
             -Dswift-target=macos-arm64,macos-x86_64,ios-arm64,ios-arm64-simulator --error-style minimal
           cd bindings/swift
           xcodebuild build -quiet -scheme Zembed -destination 'generic/platform=iOS Simulator'
 
+  # test262, and the bash and Python corpora, under kcov, in parts that the report job merges.
+  conformance:
+    name: Coverage · ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: test262 1, kind: test262, args: 'test:js -Dtest262-kcov -Dtest262-shard=0/2' }
+          - { name: test262 2, kind: test262, args: 'test:js -Dtest262-kcov -Dtest262-shard=1/2' }
+          - { name: shell, kind: shell, args: 'test:shell:conformance -Dshell-kcov -Dshell-jobs=4' }
+          - { name: Python, kind: python, args: 'test:python:conformance -Dpython-kcov -Dpython-jobs=4' }
+    timeout-minutes: 7
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: coverage
+
+      - name: Install kcov
+        uses: ./.github/actions/kcov
+
+      - name: Run tests
+        run: '"$ZIG" build ${{ matrix.args }} --error-style minimal'
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.kind }}-${{ strategy.job-index }}
+          path: zig-out/coverage/${{ matrix.kind }}
+          retention-days: 1
+
+  # The Zig SDK suites, the simulation and module graphs under kcov, beside the corpora.
+  zig-coverage:
+    name: Coverage · Zig
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: coverage
+
+      - name: Install kcov
+        uses: ./.github/actions/kcov
+
+      - name: Trace programs
+        run: '"$ZIG" build coverage-zig -j4 --error-style minimal'
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: zig-coverage
+          path: zig-out/coverage/zig
+          retention-days: 1
+
+  # One line floor for src/sdk and one for src over the merged reports.
+  coverage:
+    name: Coverage · report
+    needs: [conformance, zig-coverage]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: coverage
+
+      - name: Install kcov
+        uses: ./.github/actions/kcov
+
+      - name: Download corpora coverage
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/corpora
+          pattern: coverage-*
+
+      - name: Download Zig coverage
+        uses: actions/download-artifact@v4
+        with:
+          name: zig-coverage
+          path: ${{ runner.temp }}/zig
+
+      - name: Check coverage
+        run: |
+          shards=()
+          for dir in "$RUNNER_TEMP"/corpora/*/; do
+            shards+=("-Dtest262-coverage=$dir")
+          done
+          "$ZIG" build test:zig:coverage -j4 "${shards[@]}" -Dzig-coverage="$RUNNER_TEMP/zig" \
+            --error-style minimal
+
   sessions:
     name: Session benchmarks
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 7
 
     steps:
       - name: Clone repository
@@ -277,11 +441,22 @@ jobs:
           "$ZIG" build bench -- --rounds 12 --session-baseline "$PWD/reference/zig-out/bin/zembed-cell"
 
   # The TLA+ models at full bounds, the labs along their state graphs, each packet's planted
-  # bugs, and the Lean proofs.
+  # bugs in four shards, and the Lean proofs.
   packets:
-    name: Models and proofs
+    name: Models · ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: specs, args: 'spec -Dfull' }
+          - { name: labs, args: 'lab -Dfull' }
+          - { name: mutations 1, args: 'mutate -Dpackets=cellrun,jobs,modules,takeover,mounts -Dmutate-shard=0/4' }
+          - { name: mutations 2, args: 'mutate -Dpackets=cellrun,jobs,modules,takeover,mounts -Dmutate-shard=1/4' }
+          - { name: mutations 3, args: 'mutate -Dpackets=cellrun,jobs,modules,takeover,mounts -Dmutate-shard=2/4' }
+          - { name: mutations 4, args: 'mutate -Dpackets=cellrun,jobs,modules,takeover,mounts -Dmutate-shard=3/4' }
+          - { name: proofs, args: 'proofs', lean: true }
+    timeout-minutes: 7
 
     steps:
       - name: Clone repository
@@ -297,16 +472,15 @@ jobs:
         uses: ./.github/actions/tools
         with:
           cache: packets
-          lean: 'true'
+          lean: ${{ matrix.lean && 'true' || 'false' }}
 
       - name: Check models
         run: |
-          tla=(-Dtla2tools="$TLA2TOOLS_JAR" -Djava="$JAVA_HOME/bin/java" --summary failures)
-          "$ZIG" build spec -Dfull "${tla[@]}"
-          "$ZIG" build lab -Dfull "${tla[@]}"
-          "$ZIG" build mutate -Dpackets=cellrun,jobs,modules,takeover,mounts "${tla[@]}"
-          "$ZIG" build proofs -Dlean="$LEAN" "${tla[@]}"
+          "$ZIG" build ${{ matrix.args }} -Dtla2tools="$TLA2TOOLS_JAR" -Djava="$JAVA_HOME/bin/java" \
+            ${{ matrix.lean && '-Dlean="$LEAN"' || '' }} --summary failures
 
+  # Each planted bug of the simulations and the integration packets. An integration mutant
+  # compiles a patched tree and takes about 4 minutes, so each shard holds about one.
   mutations:
     name: Mutations · ${{ matrix.name }}
     runs-on: ubuntu-24.04
@@ -314,10 +488,39 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: simulation, args: 'mutate -Dpackets=sim-zembed,sim-inspect,sim-shell -j3' }
-          - { name: integration 1, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=0/2' }
-          - { name: integration 2, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=1/2' }
-    timeout-minutes: 90
+          - { name: simulation 1, args: 'mutate -Dpackets=sim-zembed,sim-inspect,sim-shell -Dmutate-shard=0/12' }
+          - { name: simulation 2, args: 'mutate -Dpackets=sim-zembed,sim-inspect,sim-shell -Dmutate-shard=1/12' }
+          - { name: simulation 3, args: 'mutate -Dpackets=sim-zembed,sim-inspect,sim-shell -Dmutate-shard=2/12' }
+          - { name: simulation 4, args: 'mutate -Dpackets=sim-zembed,sim-inspect,sim-shell -Dmutate-shard=3/12' }
+          - { name: simulation 5, args: 'mutate -Dpackets=sim-zembed,sim-inspect,sim-shell -Dmutate-shard=4/12' }
+          - { name: simulation 6, args: 'mutate -Dpackets=sim-zembed,sim-inspect,sim-shell -Dmutate-shard=5/12' }
+          - { name: simulation 7, args: 'mutate -Dpackets=sim-zembed,sim-inspect,sim-shell -Dmutate-shard=6/12' }
+          - { name: simulation 8, args: 'mutate -Dpackets=sim-zembed,sim-inspect,sim-shell -Dmutate-shard=7/12' }
+          - { name: simulation 9, args: 'mutate -Dpackets=sim-zembed,sim-inspect,sim-shell -Dmutate-shard=8/12' }
+          - { name: simulation 10, args: 'mutate -Dpackets=sim-zembed,sim-inspect,sim-shell -Dmutate-shard=9/12' }
+          - { name: simulation 11, args: 'mutate -Dpackets=sim-zembed,sim-inspect,sim-shell -Dmutate-shard=10/12' }
+          - { name: simulation 12, args: 'mutate -Dpackets=sim-zembed,sim-inspect,sim-shell -Dmutate-shard=11/12' }
+          - { name: integration 1, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=0/20' }
+          - { name: integration 2, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=1/20' }
+          - { name: integration 3, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=2/20' }
+          - { name: integration 4, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=3/20' }
+          - { name: integration 5, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=4/20' }
+          - { name: integration 6, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=5/20' }
+          - { name: integration 7, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=6/20' }
+          - { name: integration 8, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=7/20' }
+          - { name: integration 9, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=8/20' }
+          - { name: integration 10, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=9/20' }
+          - { name: integration 11, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=10/20' }
+          - { name: integration 12, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=11/20' }
+          - { name: integration 13, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=12/20' }
+          - { name: integration 14, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=13/20' }
+          - { name: integration 15, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=14/20' }
+          - { name: integration 16, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=15/20' }
+          - { name: integration 17, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=16/20' }
+          - { name: integration 18, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=17/20' }
+          - { name: integration 19, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=18/20' }
+          - { name: integration 20, args: 'mutants -Dpackets=cellrun,jobs,modules -Dmutate-shard=19/20' }
+    timeout-minutes: 7
 
     steps:
       - name: Clone repository
@@ -331,16 +534,23 @@ jobs:
       - name: Test mutations
         run: '"$ZIG" build ${{ matrix.args }} --summary failures'
 
+  # Every seed of each simulation on both platforms, one simulation per job, so a job compiles
+  # one simulation.
   full:
-    name: Simulation · ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    name: Simulation · Linux ${{ matrix.name }}
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: Linux, os: ubuntu-24.04 }
-          - { name: macOS, os: macos-15 }
-    timeout-minutes: 45
+          - { name: zembed 1, only: zembed, shard: 0/2 }
+          - { name: zembed 2, only: zembed, shard: 1/2 }
+          - { name: shell, only: shell, shard: 0/1 }
+          - { name: inspect, only: inspect, shard: 0/1 }
+          - { name: store, only: store, shard: 0/1 }
+          - { name: durability, only: durability, shard: 0/1 }
+          - { name: budget, only: budget, shard: 0/1 }
+    timeout-minutes: 7
 
     steps:
       - name: Clone repository
@@ -349,22 +559,55 @@ jobs:
       - name: Install tools
         uses: ./.github/actions/tools
         with:
-          cache: sim
+          cache: sim-${{ matrix.only }}
 
       - name: Run simulation
-        run: '"$ZIG" build sim -Dfull -j3 --summary failures'
+        run: |
+          "$ZIG" build sim -Dfull -Dsim-only=${{ matrix.only }} -Dsim-shard=${{ matrix.shard }} \
+            -j4 --summary failures
 
-  # The date selects a new range of 2,000,000 seeds each night, half per shard.
+  # Nightly's macOS jobs run at most four at a time, which leaves a Team plan macOS runner to a
+  # release that starts meanwhile.
+  full-macos:
+    name: Simulation · macOS ${{ matrix.name }}
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - { name: zembed 1, only: zembed, shard: 0/2 }
+          - { name: zembed 2, only: zembed, shard: 1/2 }
+          - { name: shell, only: shell, shard: 0/1 }
+          - { name: inspect, only: inspect, shard: 0/1 }
+          - { name: store, only: store, shard: 0/1 }
+          - { name: durability, only: durability, shard: 0/1 }
+          - { name: budget, only: budget, shard: 0/1 }
+    timeout-minutes: 7
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: sim-${{ matrix.only }}
+
+      - name: Run simulation
+        run: |
+          "$ZIG" build sim -Dfull -Dsim-only=${{ matrix.only }} -Dsim-shard=${{ matrix.shard }} \
+            -j4 --summary failures
+
+  # The date selects a new range of 2,000,000 seeds each night, 200,000 per shard.
   typescript:
-    name: TypeScript compiler · ${{ matrix.name }}
+    name: TypeScript compiler · ${{ matrix.shard }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: 1, shard: 0 }
-          - { name: 2, shard: 1 }
-    timeout-minutes: 60
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    timeout-minutes: 7
 
     steps:
       - name: Clone repository
@@ -383,11 +626,13 @@ jobs:
       - name: Compare compilers
         run: |
           npm install --prefix "$RUNNER_TEMP" --ignore-scripts typescript@6.0.3
-          first=$(( ( $(date -u +%s) / 86400 % 2147 * 8 + ${{ matrix.shard }} * 4 ) * 250000 ))
+          first=$(( ( $(date -u +%s) / 86400 % 2147 * 10 + ${{ matrix.shard }} - 1 ) * 200000 ))
           NODE_PATH="$RUNNER_TEMP/node_modules" "$ZIG" build type-parity \
-            -Dtype-seed="$first" -Dtype-count=1000000
+            -Dtype-seed="$first" -Dtype-count=200000
 
-  # The date selects a new range of 20,000 seeds each night, 4,000 per shard.
+  # The date selects a new range of 20,000 seeds of each simulation each night, one simulation
+  # per job, so a job compiles one simulation. The budget simulation's 60 seeds cover every
+  # schedule, so it runs only in the full jobs.
   sim:
     name: Simulation · seeds ${{ matrix.name }}
     runs-on: ubuntu-24.04
@@ -395,12 +640,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: 1, shard: 0/5 }
-          - { name: 2, shard: 1/5 }
-          - { name: 3, shard: 2/5 }
-          - { name: 4, shard: 3/5 }
-          - { name: 5, shard: 4/5 }
-    timeout-minutes: 90
+          - { name: zembed 1, only: zembed, shard: 0/6 }
+          - { name: zembed 2, only: zembed, shard: 1/6 }
+          - { name: zembed 3, only: zembed, shard: 2/6 }
+          - { name: zembed 4, only: zembed, shard: 3/6 }
+          - { name: zembed 5, only: zembed, shard: 4/6 }
+          - { name: zembed 6, only: zembed, shard: 5/6 }
+          - { name: shell 1, only: shell, shard: 0/4 }
+          - { name: shell 2, only: shell, shard: 1/4 }
+          - { name: shell 3, only: shell, shard: 2/4 }
+          - { name: shell 4, only: shell, shard: 3/4 }
+          - { name: inspect, only: inspect, shard: 0/1 }
+          - { name: store, only: store, shard: 0/1 }
+          - { name: durability 1, only: durability, shard: 0/2 }
+          - { name: durability 2, only: durability, shard: 1/2 }
+    timeout-minutes: 7
 
     steps:
       - name: Clone repository
@@ -409,16 +663,22 @@ jobs:
       - name: Install tools
         uses: ./.github/actions/tools
         with:
-          cache: nightly
+          cache: sim-${{ matrix.only }}
 
       - name: Run simulation
-        run: '"$ZIG" build sim -Dseed=$(( $(date +%s) / 86400 * 1000000 )) -Dseeds=20000 -Dsim-shard=${{ matrix.shard }} --summary failures'
+        run: |
+          "$ZIG" build sim -Dseed=$(( $(date +%s) / 86400 * 1000000 )) -Dseeds=20000 \
+            -Dsim-only=${{ matrix.only }} -Dsim-shard=${{ matrix.shard }} -j4 --summary failures
 
   # Zig can exit 0 after a fuzz failure, so check the report too.
   fuzz:
-    name: Fuzzing
+    name: Fuzzing · ${{ matrix.target }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [snapshot, store, typescript]
+    timeout-minutes: 7
 
     steps:
       - name: Clone repository
@@ -432,25 +692,19 @@ jobs:
       - name: Fuzz inputs
         run: |
           set -o pipefail
-          for target in fuzz-snapshot fuzz-store fuzz-typescript; do
-            "$ZIG" build "$target" --fuzz=10K 2>&1 | tee -a fuzz.log
-          done
+          "$ZIG" build fuzz-${{ matrix.target }} --fuzz=10K 2>&1 | tee fuzz.log
           ! grep -qE 'failed with error|failed without output|terminated with signal' fuzz.log
 
   # CPython's regression tests from RustPython's Lib at the oracle.lock pin, against the tests
   # RustPython passes, with tests/python/regrtest/expected-failures.txt as the ratchet.
   python-regrtest:
-    name: Python regrtest · ${{ matrix.name }}
+    name: Python regrtest · ${{ matrix.shard }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: 1, shard: 0 }
-          - { name: 2, shard: 1 }
-          - { name: 3, shard: 2 }
-          - { name: 4, shard: 3 }
-    timeout-minutes: 60
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    timeout-minutes: 7
 
     steps:
       - name: Clone repository
@@ -476,14 +730,14 @@ jobs:
 
       - name: Run tests
         run: |
-          "$ZIG" build test:python:regrtest -Dpyregr-shard=${{ matrix.shard }}/4 \
-            -Dpyregr-jobs=2 --error-style minimal
+          "$ZIG" build test:python:regrtest -Dpyregr-shard=$(( ${{ matrix.shard }} - 1 ))/20 \
+            -Dpyregr-jobs=4 --error-style minimal
 
   # Build both programs for baseline x86-64. The timing runner can have a different CPU.
   metric-tools:
     name: Metrics · build
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 7
 
     steps:
       - name: Clone repository
@@ -512,7 +766,7 @@ jobs:
     name: Metrics · Wasm
     needs: metric-tools
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 7
     permissions:
       contents: read
 
@@ -562,7 +816,7 @@ jobs:
       id-token: write
       pages: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 7
 
     steps:
       # The report draws each metric's trend from main's earlier notes, so the clone takes the
