@@ -1210,29 +1210,9 @@ pub fn build(b: *std.Build) void {
             .{ .name = "jsgen", .module = b.createModule(.{ .root_source_file = b.path("tools/jsgen.zig"), .target = b.graph.host, .optimize = sim_mode }) },
         } }) });
         check.dependOn(&exe.step);
-        const first = sim_seed orelse 0;
         const count = sim_seeds orelse if (sim_seed != null) 1 else if (full) sim.seeds else sim.gate_seeds;
-        // Shard I of N runs the Ith of N equal parts of the range, the last one shorter.
-        const chunk = std.math.divCeil(u64, count, sim_shard.count) catch unreachable;
-        const skip = @min(count, chunk * sim_shard.index);
-        // Three workers share one full-run binary. The build runner limits concurrency with -j.
-        const length = @min(chunk, count - skip);
-        if (length == 0) std.debug.panic("empty simulation shard", .{});
-        const batch = if (full) std.math.divCeil(u64, length, 3) catch unreachable else length;
-        var start: u64 = 0;
-        while (start < length) {
-            const size = @min(batch, length - start);
-            const run = b.addRunArtifact(exe);
-            run.setCwd(b.path("."));
-            run.addArg(b.fmt("{d}", .{first + skip + start}));
-            run.addArg(b.fmt("{d}", .{size}));
-            if (sim_seed != null and sim_seeds == null) {
-                run.addArg("--trace");
-                run.has_side_effects = true;
-            } else _ = parallel(run);
-            sim_step.dependOn(&run.step);
-            start += size;
-        }
+        if (simRuns(b, sim_step, exe, .{ .first = sim_seed orelse 0, .count = count, .shard = sim_shard, .trace = sim_seed != null and sim_seeds == null }) == 0)
+            std.debug.panic("empty simulation shard", .{});
         if (sim_seed == null and sim_shard.index == 0) for (sim.failed_seeds) |failed| {
             const run = parallel(b.addRunArtifact(exe));
             run.setCwd(b.path("."));
@@ -1283,10 +1263,7 @@ pub fn build(b: *std.Build) void {
             },
         }) });
         check.dependOn(&exe.step);
-        const run = b.addRunArtifact(exe);
-        run.addArg(b.fmt("{d}", .{sim_seed orelse 0}));
-        run.addArg(b.fmt("{d}", .{sim_seeds orelse if (sim_seed != null) 1 else if (full) shell_sim.seeds else shell_sim.gate_seeds}));
-        sim_step.dependOn(&parallel(run).step);
+        _ = simRuns(b, sim_step, exe, .{ .first = sim_seed orelse 0, .count = sim_seeds orelse if (sim_seed != null) 1 else if (full) shell_sim.seeds else shell_sim.gate_seeds, .shard = sim_shard, .trace = false, .cwd = false });
         if (selected(only_packets, "sim-shell")) {
             var offset: u32 = 0;
             for (shell_sim.tables) |table| {
@@ -1319,10 +1296,7 @@ pub fn build(b: *std.Build) void {
             },
         }) });
         check.dependOn(&exe.step);
-        const run = b.addRunArtifact(exe);
-        run.addArg(b.fmt("{d}", .{sim_seed orelse 0}));
-        run.addArg(b.fmt("{d}", .{sim_seeds orelse if (sim_seed != null) 1 else if (full) inspect_sim.seeds else inspect_sim.gate_seeds}));
-        sim_step.dependOn(&parallel(run).step);
+        _ = simRuns(b, sim_step, exe, .{ .first = sim_seed orelse 0, .count = sim_seeds orelse if (sim_seed != null) 1 else if (full) inspect_sim.seeds else inspect_sim.gate_seeds, .shard = sim_shard, .trace = false, .cwd = false });
         if (selected(only_packets, "sim-inspect")) {
             var offset: u32 = 0;
             for (inspect_sim.tables) |table| {
@@ -1359,15 +1333,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "sdk", .module = store_sdk }},
         }) });
         check.dependOn(&exe.step);
-        const run = b.addRunArtifact(exe);
-        run.setCwd(b.path("."));
-        run.addArg(b.fmt("{d}", .{sim_seed orelse 0}));
-        run.addArg(b.fmt("{d}", .{sim_seeds orelse if (sim_seed != null) 1 else if (full) store_sim.seeds else store_sim.gate_seeds}));
-        if (sim_seed != null and sim_seeds == null) {
-            run.addArg("--trace");
-            run.has_side_effects = true;
-        } else _ = parallel(run);
-        sim_step.dependOn(&run.step);
+        _ = simRuns(b, sim_step, exe, .{ .first = sim_seed orelse 0, .count = sim_seeds orelse if (sim_seed != null) 1 else if (full) store_sim.seeds else store_sim.gate_seeds, .shard = sim_shard, .trace = sim_seed != null and sim_seeds == null });
     }
 
     // The durable handoff simulation (tests/sim/durability.zig): two Brain steps with a kill
@@ -1402,16 +1368,9 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "sdk", .module = durable_sdk }},
         }) });
         check.dependOn(&exe.step);
-        const run = b.addRunArtifact(exe);
-        run.setCwd(b.path("."));
-        run.addArg(b.fmt("{d}", .{sim_seed orelse 0}));
-        run.addArg(b.fmt("{d}", .{sim_seeds orelse if (sim_seed != null) 1 else seeds}));
-        if (sim_seed != null and sim_seeds == null) {
-            run.addArg("--trace");
-            run.has_side_effects = true;
-        } else _ = parallel(run);
-        sim_step.dependOn(&run.step);
-        b.step("sim-durability", "Kill one Brain step at each boundary across JavaScript, shell and Python").dependOn(&run.step);
+        const own = b.step("sim-durability", "Kill one Brain step at each boundary across JavaScript, shell and Python");
+        _ = simRuns(b, own, exe, .{ .first = sim_seed orelse 0, .count = sim_seeds orelse if (sim_seed != null) 1 else seeds, .shard = sim_shard, .trace = sim_seed != null and sim_seeds == null });
+        sim_step.dependOn(own);
     }
 
     // The call tree's budget simulation (tests/sim/budget.zig): fans, chains and manual shells
@@ -1440,15 +1399,9 @@ pub fn build(b: *std.Build) void {
             .imports = &.{.{ .name = "sdk", .module = budget_sdk }},
         }) });
         check.dependOn(&exe.step);
-        const run = b.addRunArtifact(exe);
-        run.addArg(b.fmt("{d}", .{sim_seed orelse 0}));
-        run.addArg(b.fmt("{d}", .{sim_seeds orelse if (sim_seed != null) 1 else seeds}));
-        if (sim_seed != null and sim_seeds == null) {
-            run.addArg("--trace");
-            run.has_side_effects = true;
-        } else _ = parallel(run);
-        sim_step.dependOn(&run.step);
-        b.step("sim-budget", "Spend one budget across a tree of JavaScript, shell and Python").dependOn(&run.step);
+        const own = b.step("sim-budget", "Spend one budget across a tree of JavaScript, shell and Python");
+        _ = simRuns(b, own, exe, .{ .first = sim_seed orelse 0, .count = sim_seeds orelse if (sim_seed != null) 1 else seeds, .shard = sim_shard, .trace = sim_seed != null and sim_seeds == null, .cwd = false });
+        sim_step.dependOn(own);
     }
 
     // Sizes against bench/budgets.zon: the stripped ReleaseSafe cell and the wasm module.
@@ -1804,6 +1757,31 @@ fn plantAll(b: *std.Build, planted: Planted) u32 {
         planted.step.dependOn(&run.step);
     }
     return bugs;
+}
+
+const SimRuns = struct { first: u64, count: u64, shard: Shard, trace: bool, cwd: bool = true };
+
+/// Adds shard `shard` of seeds `first` to `first + count` to `step`, in eight runs of one binary
+/// so -j keeps every core busy and a slow batch holds one core. A traced replay is one run.
+/// Returns how many seeds the shard holds, the last shard fewer.
+fn simRuns(b: *std.Build, step: *std.Build.Step, exe: *std.Build.Step.Compile, sim: SimRuns) u64 {
+    const chunk = std.math.divCeil(u64, sim.count, sim.shard.count) catch unreachable;
+    const skip = @min(sim.count, chunk * sim.shard.index);
+    const length = @min(chunk, sim.count - skip);
+    const batch = @max(1, std.math.divCeil(u64, length, 8) catch unreachable);
+    var start: u64 = 0;
+    while (start < length) : (start += batch) {
+        const run = b.addRunArtifact(exe);
+        if (sim.cwd) run.setCwd(b.path("."));
+        run.addArg(b.fmt("{d}", .{sim.first + skip + start}));
+        run.addArg(b.fmt("{d}", .{@min(batch, length - start)}));
+        if (sim.trace) {
+            run.addArg("--trace");
+            run.has_side_effects = true;
+        } else _ = parallel(run);
+        step.dependOn(&run.step);
+    }
+    return length;
 }
 
 /// `run` as a check that runs every time, beside other steps. A run step that inherits stdio
