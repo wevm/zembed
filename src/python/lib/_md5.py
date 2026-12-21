@@ -115,3 +115,8 @@ MD5Type = md5
 def md5(*args, **kwargs):
     """Return a new MD5 hash object; optionally initialized with a string."""
     return _make(MD5Type, "md5", args, kwargs)
+
+
+# The hash types refuse new attributes, as C types do.
+_native.freeze_class(_Hash)
+_native.freeze_class(MD5Type)

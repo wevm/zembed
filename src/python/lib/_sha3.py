@@ -199,3 +199,10 @@ class shake_256(_Shake):
 Return a new SHAKE hash object."""
     __slots__ = ()
     _algo, _rate = 11, 136
+
+
+# The hash types refuse new attributes, as C types do.
+for _cls in (_Sponge, _Fixed, _Shake, sha3_224, sha3_256, sha3_384, sha3_512, shake_128,
+             shake_256):
+    _native.freeze_class(_cls)
+del _cls

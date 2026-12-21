@@ -111,6 +111,11 @@ pub fn isBuiltinClass(vm: *const Vm, cls: u32) bool {
     return layout(vm, cls) & vm_mod.builtin_class != 0;
 }
 
+/// Whether assignment to the attributes of class `cls` fails: a builtin or frozen class.
+pub fn isImmutableClass(vm: *const Vm, cls: u32) bool {
+    return layout(vm, cls) & (vm_mod.builtin_class | vm_mod.immutable_class) != 0;
+}
+
 pub fn mro(vm: *const Vm, cls: u32) []Value {
     return tupleItems(vm, vm.heap.field(cls, K.mro).asRef());
 }
@@ -820,7 +825,7 @@ pub fn setAttr(vm: *Vm, obj: Value, key: Value, value: Value) Err!Outcome {
     try vm.charge(1);
     if (isClass(vm, obj)) {
         const cls = obj.asRef();
-        if (isBuiltinClass(vm, cls)) {
+        if (isImmutableClass(vm, cls)) {
             return vm.typeError("cannot set '{s}' attribute of immutable type '{s}'", .{ text.slice(vm, key), className(vm, cls) });
         }
         const meta = classOf(vm, obj);
@@ -972,7 +977,7 @@ pub fn delAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
             return discard(try vm.preludeCall("_descr_delete", &.{ attr, obj }));
         };
     }
-    if (isClass(vm, obj) and isBuiltinClass(vm, obj.asRef())) {
+    if (isClass(vm, obj) and isImmutableClass(vm, obj.asRef())) {
         return vm.typeError("cannot delete '{s}' attribute of immutable type '{s}'", .{ text.slice(vm, key), className(vm, obj.asRef()) });
     }
     if (isClass(vm, obj)) {

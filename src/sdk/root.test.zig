@@ -5572,3 +5572,31 @@ test "py: operator.index refuses an object without __index__ with a TypeError" {
     , 0, "7 1\n'NoneType' object cannot be interpreted as an integer\n" ++
         "'float' object cannot be interpreted as an integer\n", "");
 }
+
+test "py: _hashlib computes HMAC, PBKDF2 and scrypt, and its types refuse attributes" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The key of 100 bytes passes MD5's block, so HMAC hashes it first.
+    try expectPython(box.py,
+        \\import _hashlib, hashlib, _md5
+        \\h = _hashlib.hmac_new(b'key', b'The quick brown fox', digestmod='sha256')
+        \\c = h.copy()
+        \\c.update(b'!')
+        \\print(h.name, h.hexdigest(), c.hexdigest()[:16])
+        \\print(_hashlib.hmac_digest(b'k' * 100, b'msg', _hashlib.openssl_md5).hex())
+        \\print(hashlib.pbkdf2_hmac('sha1', b'password', b'salt', 2).hex())
+        \\print(_hashlib.scrypt(b'password', salt=b'NaCl', n=16, r=2, p=3, dklen=24).hex())
+        \\try:
+        \\    _md5.MD5Type.value = 1
+        \\except TypeError as e:
+        \\    print('immutable type' in str(e))
+        \\try:
+        \\    _hashlib.HMAC()
+        \\except TypeError as e:
+        \\    print(e)
+    , 0, "hmac-sha256 203d1e5cedd2d18f8c5a3beff0bd9c1ebcb97097dfcb288c46b00c9227fde2c0 " ++
+        "5de193cc776e3bac\na908a4d5326a80f4b50c9a1951513b67\n" ++
+        "ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957\n" ++
+        "6c8185aa3a0815f887ade75aa9d70b1732181a1bc1515e8d\nTrue\n" ++
+        "cannot create '_hashlib.HMAC' instances\n", "");
+}

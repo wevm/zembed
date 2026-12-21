@@ -141,5 +141,7 @@
     // three merged lanes to 4,883,476. Private-name mangling in the symbol table, enum's
     // class protocol, native `%a`, `%r` and float formats, set subclass ordering, an LZMA1
     // encoder and decoder loop, and the delta, x86 and IA-64 filters took it to 4,894,159.
-    .core_py_wasm_bytes = 4_895_000,
+    // The `_hashlib` module with HMAC, PBKDF2 and scrypt's ROMix, and frozen hash types,
+    // took it to 4,901,199.
+    .core_py_wasm_bytes = 4_902_000,
 }

@@ -7396,7 +7396,7 @@ for _t in (enumerate, slice, staticmethod, classmethod):
 
 
 def _type_check_mutable(cls, name):
-    if _native.class_layout(cls) & (1 << 8):
+    if _native.class_layout(cls) & ((1 << 8) | (1 << 14)):
         raise TypeError("cannot set '%s' attribute of immutable type '%s'" % (name, cls.__name__))
 
 

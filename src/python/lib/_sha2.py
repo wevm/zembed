@@ -142,3 +142,9 @@ def sha384(*args, **kwargs):
 def sha512(*args, **kwargs):
     """Return a new SHA-512 hash object; optionally initialized with a string."""
     return _make(SHA512Type, "sha512", args, kwargs)
+
+
+# The hash types refuse new attributes, as C types do.
+for _cls in (_Hash, SHA224Type, SHA256Type, SHA384Type, SHA512Type):
+    _native.freeze_class(_cls)
+del _cls

@@ -275,6 +275,7 @@ pub const entries = [_]Entry{
     native("set_discard_hashed", setDiscardHashed),
     native("class_dict", classDict),
     native("set_abstract", setAbstract),
+    native("freeze_class", freezeClass),
     native("class_layout", classLayout),
 };
 
@@ -1210,6 +1211,17 @@ fn setAbstract(vm: *Vm, a: Args) Err!Value {
     const flag = vm_mod.abstract_class;
     f.* = Value.small(if (a.at(1) == .true) f.asSmall() | flag else f.asSmall() & ~flag).?;
     return .none;
+}
+
+/// `freeze_class(cls)`: make assignment to the attributes of `cls` fail, as on a C module's
+/// type. Returns `cls`, so a decorator can apply it.
+fn freezeClass(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 1 or !object.isClass(vm, a.at(0))) return vm.typeError("freeze_class() takes a class", .{});
+    const f = vm.heap.field(a.at(0).asRef(), vm_mod.K.layout);
+    assert(f.isSmall());
+    f.* = Value.small(f.asSmall() | vm_mod.immutable_class).?;
+    assert(object.isImmutableClass(vm, a.at(0).asRef()));
+    return a.at(0);
 }
 
 /// `class_layout(cls)`: the class's layout word, its instance kind and the flag bits above it.

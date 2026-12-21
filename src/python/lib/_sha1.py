@@ -115,3 +115,8 @@ SHA1Type = sha1
 def sha1(*args, **kwargs):
     """Return a new SHA1 hash object; optionally initialized with a string."""
     return _make(SHA1Type, "sha1", args, kwargs)
+
+
+# The hash types refuse new attributes, as C types do.
+_native.freeze_class(_Hash)
+_native.freeze_class(SHA1Type)

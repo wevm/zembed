@@ -262,7 +262,7 @@ fn objectSetattr(vm: *Vm, a: Args) Err!Value {
     if (!text.isStr(vm, key)) return vm.typeError("attribute name must be string, not '{s}'", .{object.typeName(vm, key)});
     if (object.isClass(vm, a.at(0))) {
         const cls = a.at(0).asRef();
-        if (object.isBuiltinClass(vm, cls)) {
+        if (object.isImmutableClass(vm, cls)) {
             const what = .{ text.slice(vm, key), object.className(vm, cls) };
             return vm.typeError("cannot set '{s}' attribute of immutable type '{s}'", what);
         }
@@ -276,7 +276,7 @@ fn objectDelattr(vm: *Vm, a: Args) Err!Value {
     const self = a.at(0);
     const key = a.at(1);
     if (object.isClass(vm, self) and text.isStr(vm, key)) {
-        if (object.isBuiltinClass(vm, self.asRef())) {
+        if (object.isImmutableClass(vm, self.asRef())) {
             const what = .{ text.slice(vm, key), object.className(vm, self.asRef()) };
             return vm.typeError("cannot delete '{s}' attribute of immutable type '{s}'", what);
         }
