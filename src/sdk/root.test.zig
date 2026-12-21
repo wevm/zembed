@@ -2162,6 +2162,20 @@ test "py: _bz2 reads libbzip2's streams and writes its own" {
     , 0, "b'BZh1' b'' True\nTrue True\nb'hello' b'tail'\nInvalid data stream\n", "");
 }
 
+test "py: a file keeps its bytes name and truncate extends it" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // `truncate` at a position past the end fills the gap with zeros. CPython 3.15 printed
+    // this.
+    try expectPython(box.py,
+        \\with open(b'stock.bin', 'wb') as f:
+        \\    f.write(b'ab')
+        \\    f.seek(5)
+        \\    f.truncate()
+        \\print(f.name, open('stock.bin', 'rb').read())
+    , 0, "b'stock.bin' b'ab\\x00\\x00\\x00'\n", "");
+}
+
 test "py: a read of stdin that collects keeps its input" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

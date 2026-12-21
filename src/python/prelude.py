@@ -4993,7 +4993,11 @@ class _File:
             size = self._pos
         if self._writes != _writes.get(self._full, 0):
             self._reload()
-        self._data = self._data[:size]
+        if size < 0:
+            raise OSError(22, "Invalid argument")
+        # A size past the end extends the file with zeros, as `ftruncate` does.
+        pad = (b"\0" if self._binary else "\0") * max(0, size - len(self._data))
+        self._data = self._data[:size] + pad
         self._rewrite()
         return size
 
@@ -5089,7 +5093,11 @@ def open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None,
     path = _fspath(file)
     mode = mode.replace("t", "")
     kind = _TextFile if not binary else _RandomFile if "+" in mode else _ReaderFile if "r" in mode else _WriterFile
-    return kind(path, mode, binary, encoding, errors, newline)
+    f = kind(path, mode, binary, encoding, errors, newline)
+    if isinstance(file, bytes):
+        # A file opened by a bytes path keeps that path as its name, as CPython's does.
+        f.name = file
+    return f
 
 
 # The kinds of file `open` returns, which `_io` registers as the classes CPython's `open`
