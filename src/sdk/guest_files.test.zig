@@ -401,6 +401,10 @@ const Memory = struct {
     /// The operation ID of the current request, and each change as `ID op path` lines.
     operation: []const u8 = "",
     changes: std.ArrayList(u8) = .empty,
+    /// Set by each read, so a test learns that a script reached its read.
+    opened: ?*std.Io.Event = null,
+    /// Awaited by each read before it answers, so a test acts while the script is inside it.
+    proceed: ?*std.Io.Event = null,
     const directory = "\x00dir";
 
     fn get(ctx: ?*anyopaque) *Memory {
@@ -432,6 +436,8 @@ const Memory = struct {
         const self = get(ctx);
         self.calls += 1;
         self.reads += 1;
+        if (self.opened) |opened| opened.set(io);
+        if (self.proceed) |proceed| proceed.waitTimeout(io, host.timeout) catch return error.Storage;
         if (self.pending > 0) {
             self.pending -= 1;
             return error.Pending;
@@ -1025,6 +1031,57 @@ test "lazy files: exec waits on an unloaded file and repeats no write" {
     defer manual.deinit();
     try expectEqualStrings("manual\n", manual.output[0].text);
     try expectEqual(0, repo.pending);
+}
+
+test "lazy files: a revocation or cancellation stops a script inside its pass" {
+    // Each script reads a.txt, whose backend read holds the script until the test has begun
+    // its stop, then loops for many slices before it writes /work/after. A pass that never
+    // checks between slices finishes the loop and writes the file.
+    const Stop = enum { revoke, cancel };
+    const cases = [_]struct { stop: Stop, source: []const u8 }{
+        .{ .stop = .revoke, .source =
+        \\await tools.sh.exec('cat a.txt; i=0; while [ $i -lt 2000000 ]; do i=$((i+1)); done; echo x > /work/after')
+        },
+        .{ .stop = .cancel, .source =
+        \\await tools.sh.exec('cat a.txt; i=0; while [ $i -lt 2000000 ]; do i=$((i+1)); done; echo x > /work/after')
+        },
+        .{ .stop = .revoke, .source =
+        \\await tools.py.exec("open('a.txt').read()\nfor i in range(3000000): pass\nopen('/work/after', 'w').write('x')")
+        },
+    };
+    for (cases) |case| {
+        var repo: Memory = .{};
+        defer repo.deinit();
+        try repo.put("/a.txt", "go\n");
+        var opened: std.Io.Event = .unset;
+        var proceed: std.Io.Event = .unset;
+        repo.opened = &opened;
+        repo.proceed = &proceed;
+        const mounts: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
+        var box = try Sandbox.create(gpa, io, .{
+            .limits = .{ .fuel = 10_000_000_000 },
+            .tools = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = mounts }) },
+            .cwd = "/repo",
+        });
+        defer box.deinit();
+        const view = try box.scope(.{});
+        var active = try io.concurrent(Sandbox.Scoped.exec, .{ view.js, case.source, .{} });
+        defer if (active.cancel(io)) |run| {
+            var owned = run;
+            owned.deinit();
+        } else |_| {};
+        try opened.waitTimeout(io, host.timeout);
+        proceed.set(io);
+        switch (case.stop) {
+            .revoke => {
+                view.revoke();
+                try expectError(error.Canceled, active.await(io));
+            },
+            .cancel => try expectError(error.Canceled, active.cancel(io)),
+        }
+        var buf: [8]u8 = undefined;
+        try expectEqualStrings("NotFound", readBack(&box, "/work/after", &buf));
+    }
 }
 
 test "apply: merges a Hand's edits against its base, all or none" {

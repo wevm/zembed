@@ -58,10 +58,10 @@ A nested script past any bound rejects its caller's call with `Limit`: fuel, mem
 share, a level, a call past 256, or a reply past the tree's 64 MiB of exchanged JSON. The reply
 counts whether the machine runs the script or the calling cell enters it. The caller
 continues, since it kept half its fuel. The same
-script on an owner's view fails with `limit`, as before. Revoking a handler's view stops its
-script between slices, as it stops a cell. A script that a cell's `tools.sh.exec` enters runs
-each pass under the sandbox lock and checks for a close only before the pass. Its loan bounds
-how long a cancellation waits.
+script on an owner's view fails with `limit`, as before. A close, a revocation or a
+cancellation stops a nested script between slices of about 4 ms, as it stops a cell. A script
+entered in its calling cell holds the sandbox lock during its pass, so it steps aside for a
+waiting close or revocation before it checks.
 
 ## Laws and invariants
 

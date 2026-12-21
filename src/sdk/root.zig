@@ -1900,6 +1900,26 @@ const Script = struct {
         s: *Script,
         file: Call = undefined,
 
+        // The pass holds the owner's lock. A revocation or close that waits on it gets in
+        // before the check, and a cancellation of the task that runs the pass ends it too.
+        fn interrupted(ctx: *anyopaque) bool {
+            const f: *Frame = @ptrCast(@alignCast(ctx));
+            const runtime = f.cell.runtime;
+            const shared = runtime.shared;
+            if (shared.stopping.load(.acquire) != 0) {
+                shared.mutex.unlock(shared.io);
+                shared.letStop();
+                shared.mutex.lockUncancelable(shared.io);
+            }
+            if (runtime.policy.closedLocked()) return true;
+            shared.io.checkCancel() catch {
+                // The run's driver reports the cancellation at its next check.
+                shared.io.recancel();
+                return true;
+            };
+            return false;
+        }
+
         fn registered(ctx: *anyopaque, name: []const u8) bool {
             const f: *Frame = @ptrCast(@alignCast(ctx));
             const runtime = f.cell.runtime;
@@ -2039,6 +2059,7 @@ const Script = struct {
             .issue = Frame.issue,
             .record = Frame.record,
             .registered = Frame.registered,
+            .interrupted = Frame.interrupted,
             .spawned = s.parent == null,
         };
         const ran = pass.run(s.language, input);
@@ -4394,9 +4415,9 @@ pub const Sandbox = struct {
         identity: [16]u8 = @splat(0),
         mutex: Io.Mutex = .init,
         closed: Io.Event = .unset,
-        /// Revocations waiting on `mutex`. A script's slices step aside for them, since the
-        /// mutex does not queue its waiters and a script retakes it at once.
-        revoking: std.atomic.Value(u32) = .init(0),
+        /// Revocations and closes waiting on `mutex`. A script's slices step aside for them,
+        /// since the mutex does not queue its waiters and a script retakes it at once.
+        stopping: std.atomic.Value(u32) = .init(0),
         active: std.DoublyLinkedList = .{},
         pending: u32 = 0,
         slots: [max_pending]?*Branch = @splat(null),
@@ -4596,6 +4617,12 @@ pub const Sandbox = struct {
             defer self.mutex.unlock(self.io);
             assert(self.pending > 0);
             self.pending -= 1;
+        }
+
+        // Waits while a revocation or close waits on `mutex`. The caller holds no lock.
+        fn letStop(self: *Shared) void {
+            if (comptime is_wasm) return;
+            while (self.stopping.load(.acquire) != 0) std.Thread.yield() catch {};
         }
 
         fn wakeClosed(self: *Shared) void {
@@ -5209,6 +5236,8 @@ pub const Sandbox = struct {
 
     pub fn close(self: Sandbox) void {
         const shared = self.owner;
+        _ = shared.stopping.fetchAdd(1, .acquire);
+        defer _ = shared.stopping.fetchSub(1, .release);
         shared.mutex.lockUncancelable(shared.io);
         defer shared.mutex.unlock(shared.io);
         if (shared.closed.isSet()) return;
@@ -5451,8 +5480,8 @@ pub const Sandbox = struct {
 
         fn revoke(self: Link) void {
             const b = self.branch();
-            _ = b.shared.revoking.fetchAdd(1, .acquire);
-            defer _ = b.shared.revoking.fetchSub(1, .release);
+            _ = b.shared.stopping.fetchAdd(1, .acquire);
+            defer _ = b.shared.stopping.fetchSub(1, .release);
             b.shared.mutex.lockUncancelable(b.shared.io);
             defer b.shared.mutex.unlock(b.shared.io);
             if (!self.valid()) return;
@@ -5879,8 +5908,7 @@ pub const Sandbox = struct {
             }
         };
 
-        /// Steps of every shell process in one slice, about 4 ms of `while :; do :; done`.
-        const shell_steps: u64 = 1 << 16;
+        const shell_steps = script.shell_steps;
 
         /// Runs one slice. Returns the result at the end, or null when the slice ran out.
         /// The caller owns the result.
@@ -5918,11 +5946,8 @@ pub const Sandbox = struct {
         pub fn finish(self: *Stepping) Admission!Shell.Result {
             while (true) {
                 if (try self.step()) |execution| return execution;
-                // A revocation waiting on the lock would otherwise wait out the whole loan.
-                const owner = self.link.branch().shared;
-                if (comptime !is_wasm) while (owner.revoking.load(.acquire) != 0) {
-                    std.Thread.yield() catch {};
-                };
+                // A revocation or close waiting on the lock would otherwise wait out the loan.
+                self.link.branch().shared.letStop();
             }
         }
 

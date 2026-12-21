@@ -85,6 +85,9 @@ pub const Journal = struct {
     }
 };
 
+/// Steps of every shell process in one slice, about 4 ms of `while :; do :; done`.
+pub const shell_steps: u64 = 1 << 16;
+
 pub const Pass = struct {
     gpa: Allocator,
     arena: Allocator,
@@ -107,6 +110,9 @@ pub const Pass = struct {
     issue: *const fn (*anyopaque, Kind, Bytes, Bytes) Error!?Reply,
     record: *const fn (*anyopaque, Reply) Error!void,
     registered: *const fn (*anyopaque, Bytes) bool,
+    /// True once a close, a revocation or a cancellation must end the pass. The pass asks
+    /// after each slice of the shell or Python and then fails with `error.Closed`.
+    interrupted: *const fn (*anyopaque) bool,
     // The volume's `after` hook borrows the quoted digest from `before`.
     file_input: [2 + 2 * @sizeOf(Digest)]u8 = undefined,
     stopped: bool = false,
@@ -136,7 +142,7 @@ pub const Pass = struct {
                 argv[0] = "-c";
                 argv[1] = input.source;
                 @memcpy(argv[2..][0..input.argv.len], input.argv);
-                var result = try shell.process(p.gpa, .{
+                const running = try shell.Running.create(p.gpa, .{
                     .argv = argv[0 .. input.argv.len + 2],
                     .stdin = input.stdin,
                     .env = p.env,
@@ -146,6 +152,13 @@ pub const Pass = struct {
                     .memory = p.memory,
                     .host = .{ .context = p, .command = command, .stopped = &p.stopped },
                 });
+                defer running.destroy();
+                while (!running.advance(shell_steps)) {
+                    if (!p.interrupted(p.context)) continue;
+                    p.left = running.fuelLeft();
+                    return error.Closed;
+                }
+                var result = try running.finish();
                 defer result.deinit();
                 p.left = result.fuel_left;
                 if (result.limited) p.stop(error.Limit);
@@ -201,7 +214,11 @@ pub const Pass = struct {
             // The call waits for its reply, which the next pass replays.
             if (p.stopped) return p.finish(0, "", "");
         }
-        while (!running.advance()) {}
+        while (!running.advance()) {
+            if (!p.interrupted(p.context)) continue;
+            p.left = running.fuelLeft();
+            return error.Closed;
+        }
         assert(running.result != null);
         p.left = running.fuelLeft();
         var result = try running.finish();
@@ -267,10 +284,14 @@ pub const Pass = struct {
             };
         } else return error.Limit;
         defer running.destroy();
-        while (!running.advance()) {}
+        const ended = while (!running.advance()) {
+            if (p.interrupted(p.context)) break false;
+        } else true;
         const left = running.fuelLeft();
         assert(left <= lent);
         call.fuel.* -= lent - left;
+        // The shell's next slice ends the pass, as `run` does.
+        if (!ended) return error.Closed;
         return running.finish();
     }
 

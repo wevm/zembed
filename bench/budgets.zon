@@ -96,7 +96,8 @@
     // processes and a `python -c` that borrows from the shell took it to 3,036,623 bytes. The
     // charge of an entered script's reply to the call tree took it to 3,036,831 bytes.
     // Operation IDs on backend changes, as in the core module above, took it to 3,044,420.
-    .core_sh_wasm_bytes = 3_044_500,
+    // A check for a stop between the slices of an entered script took it to 3,044,682 bytes.
+    .core_sh_wasm_bytes = 3_044_700,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -158,5 +159,6 @@
     // Nested scripts that borrow their cell's budget, as in the shell module above, and
     // Python's level count took it to 4,892,550.
     // Operation IDs on backend changes, as in the core module above, took it to 4,900,791.
-    .core_py_wasm_bytes = 4_900_800,
+    // A check for a stop between the slices of an entered script took it to 4,901,213 bytes.
+    .core_py_wasm_bytes = 4_901_300,
 }
