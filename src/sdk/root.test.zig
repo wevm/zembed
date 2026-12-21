@@ -4863,6 +4863,48 @@ test "py: except* splits a group among its clauses and raises the rest again" {
         "naked ExceptionGroup('', (ValueError(7),))\n", "");
 }
 
+test "py: a child reads its stdin after the parent writes it" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The waiting thread lets the main one write and close the child's stdin first, and the
+    // child reads bytes that are not UTF-8. A full non-blocking pipe stops a write short.
+    try expectPython(box.py,
+        \\import _posixsubprocess, _thread, posix, sys
+        \\exe = sys.executable.encode()
+        \\code = b'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()[::-1])'
+        \\r0, w0 = posix.pipe()
+        \\r1, w1 = posix.pipe()
+        \\er, ew = posix.pipe()
+        \\pid = _posixsubprocess.fork_exec(
+        \\    [exe, b'-c', code], [exe], True, (ew,), None, None, r0, w0, r1, w1, -1, -1, er, ew,
+        \\    False, False, -1, None, None, -1, -1, None)
+        \\for fd in (r0, w1, ew, er):
+        \\    posix.close(fd)
+        \\exited = []
+        \\started, done = _thread.allocate_lock(), _thread.allocate_lock()
+        \\started.acquire()
+        \\done.acquire()
+        \\def wait():
+        \\    started.release()
+        \\    exited.append(posix.waitid(posix.P_PID, pid, posix.WEXITED | posix.WNOWAIT).si_status)
+        \\    done.release()
+        \\_thread.start_new_thread(wait, ())
+        \\started.acquire()
+        \\posix.write(w0, b'\xed\xb2\x80abc\xe2')
+        \\posix.close(w0)
+        \\done.acquire()
+        \\print(exited, posix.read(r1, 100))
+        \\posix.waitpid(pid, 0)
+        \\r, w = posix.pipe()
+        \\posix.set_blocking(w, False)
+        \\print(posix.write(w, b'x' * 100000))
+        \\try:
+        \\    posix.write(w, b'y')
+        \\except BlockingIOError as e:
+        \\    print('full', e.errno)
+    , 0, "[0] b'\\xe2cba\\x80\\xb2\\xed'\n65536\nfull 11\n", "");
+}
+
 test "py: epoll reports an edge-triggered socket once per rising event" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

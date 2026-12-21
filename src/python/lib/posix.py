@@ -372,6 +372,9 @@ class _Pipe:
 
 # Pipe ends by descriptor: [pipe, is the write end, blocking].
 _pipes = {}
+# The bytes a pipe holds before a non-blocking write stops short, as on Linux. A blocking
+# write never stops, since no reader runs while the writer waits.
+_PIPE_SIZE = 65536
 
 
 def pipe():
@@ -416,6 +419,11 @@ def _pipe_write(end, b):
         raise OSError(9, "Bad file descriptor")
     if p.readers == 0:
         raise BrokenPipeError(32, "Broken pipe")
+    if not end[2]:
+        room = _PIPE_SIZE - len(p.data)
+        if room <= 0 and len(b):
+            raise BlockingIOError(11, "Resource temporarily unavailable")
+        b = b[:room]
     p.data += b
     return len(b)
 
@@ -474,7 +482,7 @@ def _data(f):
 def read(fd, n):
     if fd == 0 and 0 not in _fds or _fds.get(fd, (None,))[0] == "<stdin>":
         if not _stdin:
-            _stdin.append(_native.read_stdin(False).encode("utf-8", "surrogateescape"))
+            _stdin.append(_native.read_stdin(False, -1, True))
         out = _stdin[0][:n] if n >= 0 else _stdin[0]
         _stdin[0] = _stdin[0][len(out):]
         return out
@@ -954,7 +962,7 @@ _next_pid = [100]
 
 
 class _Proc:
-    __slots__ = ("argv", "cwd", "env", "fds", "status")
+    __slots__ = ("argv", "cwd", "env", "fds", "status", "running")
 
     def __init__(self, argv, cwd, env, fds):
         self.argv = argv
@@ -962,6 +970,8 @@ class _Proc:
         self.env = env
         self.fds = fds
         self.status = None
+        # Another thread preempted this child's run, which ends before it is waited for.
+        self.running = False
 
 
 def _spawn(argv, cwd, env, stdin, stdout, stderr):
@@ -1010,17 +1020,32 @@ def _deliver(fd, data, own):
 def _run(proc):
     if proc.status is not None:
         return
+    if proc.running:
+        import _thread
+        _thread._wait(lambda: proc.status is not None)
+        return
+    proc.running = True
     stdin, stdout, stderr = proc.fds
     merge = stderr == stdout and stdout > 2
     path = [p for p in __import__("sys").path if isinstance(p, str)]
     code, out, err = _native.run_python(proc.argv, proc.cwd, proc.env, _child_input(stdin), merge, path)
-    proc.status = -code if code < 0 else (code & 0xFF) << 8
+    if proc.status is not None:
+        # A kill during the run closed the child's descriptors and dropped its output.
+        return
     _deliver(stdout, out, 1)
     if not merge:
         _deliver(stderr, err, 2)
     for fd in set(proc.fds):
         if fd > 2:
             close(fd)
+    proc.status = -code if code < 0 else (code & 0xFF) << 8
+
+
+def _run_consumers_of(pipe):
+    """Run the pending children that read `pipe` as their stdin."""
+    for proc in list(_procs.values()):
+        if proc.status is None and _pipes.get(proc.fds[0], (None,))[0] is pipe:
+            _run(proc)
 
 
 def _run_readers_of(pipe):
@@ -1058,8 +1083,55 @@ def wait4(pid, options):
     return pid, status, None
 
 
-def waitid(*args, **kwargs):
-    raise ChildProcessError(10, "No child processes")
+class waitid_result(tuple):
+    n_sequence_fields = n_fields = 5
+    n_unnamed_fields = 0
+    __match_args__ = ("si_pid", "si_uid", "si_signo", "si_status", "si_code")
+
+    def __new__(cls, seq):
+        seq = tuple(seq)
+        if len(seq) != 5:
+            raise TypeError("posix.waitid_result() takes a 5-sequence (%d-sequence given)"
+                            % len(seq))
+        return tuple.__new__(cls, seq)
+
+    def __repr__(self):
+        shown = ", ".join("%s=%r" % (f, v) for f, v in zip(self.__match_args__, self))
+        return "posix.waitid_result(%s)" % shown
+
+    si_pid = property(lambda self: self[0])
+    si_uid = property(lambda self: self[1])
+    si_signo = property(lambda self: self[2])
+    si_status = property(lambda self: self[3])
+    si_code = property(lambda self: self[4])
+
+
+def waitid(idtype, id, options, /):
+    """Wait for a child to exit. The other threads run first while they can, so a parent
+    thread writes and closes the child's stdin pipe, or reads its output, before the child
+    runs. When none can continue, the child runs with the bytes written so far."""
+    if idtype == P_ALL:
+        pending = list(_procs)
+        if not pending:
+            raise ChildProcessError(10, "No child processes")
+        id = pending[0]
+    elif idtype != P_PID or id not in _procs:
+        raise ChildProcessError(10, "No child processes")
+    proc = _procs[id]
+    if proc.status is None:
+        if options & WNOHANG:
+            return None
+        end = _pipes.get(proc.fds[0])
+        import _thread
+        while proc.status is None and end is not None and end[0].writers and _thread._pass():
+            pass
+        _run(proc)
+    if not options & WNOWAIT:
+        del _procs[id]
+    status = proc.status
+    if status & 0x7F:
+        return waitid_result((id, getuid(), 17, status & 0x7F, CLD_KILLED))
+    return waitid_result((id, getuid(), 17, status >> 8, CLD_EXITED))
 
 
 def kill(pid, sig):

@@ -134,6 +134,21 @@ def _yield():
         _busy[0] = False
 
 
+def _pass():
+    """Let another thread that can continue run, and report whether one ran. Unlike
+    `_yield`, it also runs inside a thread that another thread's wait switched to."""
+    _busy[0] = True
+    try:
+        me = _current[0]
+        other = _next(me)
+        if other is None:
+            return False
+        _switch(me, other)
+        return True
+    finally:
+        _busy[0] = False
+
+
 def _sleep(secs):
     """`time.sleep`: other threads run while the current one sleeps."""
     if len(_threads) < 2:

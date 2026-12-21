@@ -4245,7 +4245,7 @@ class _TextIO:
 
     @property
     def buffer(self):
-        return _BinaryOut(self._fd)
+        return _BinaryIn(self._fd) if self._fd == 0 else _BinaryOut(self._fd)
 
 
 # The standard streams show as CPython's `_io.TextIOWrapper`.
@@ -4265,6 +4265,61 @@ class _BinaryOut:
 
     def fileno(self):
         return self._fd
+
+
+class _BinaryIn:
+    # The standard input's bytes, as CPython's `sys.stdin.buffer` reads them. `posix` keeps
+    # what it read, so a byte count cuts the stream where CPython's would.
+    name = "<stdin>"
+    mode = "rb"
+    closed = False
+
+    def __init__(self, fd):
+        self._fd = fd
+
+    def read(self, n=-1):
+        import posix
+        return posix.read(self._fd, -1 if n is None else n.__index__())
+
+    read1 = read
+
+    def readline(self, n=-1):
+        import posix
+        n = -1 if n is None else n.__index__()
+        out = bytearray()
+        while n < 0 or len(out) < n:
+            c = posix.read(self._fd, 1)
+            out += c
+            if not c or c == b"\n":
+                break
+        return bytes(out)
+
+    def readlines(self):
+        return list(iter(self.readline, b""))
+
+    def readinto(self, b):
+        m = memoryview(b).cast("B")
+        data = self.read(len(m))
+        m[:len(data)] = data
+        return len(data)
+
+    def __iter__(self):
+        return iter(self.readline, b"")
+
+    def fileno(self):
+        return self._fd
+
+    def readable(self):
+        return True
+
+    def writable(self):
+        return False
+
+    def isatty(self):
+        return False
+
+    def __repr__(self):
+        return "<_io.BufferedReader name='<stdin>'>"
 
 
 _method_type = type(_TextIO(1, "").write)
