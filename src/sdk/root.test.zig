@@ -5537,3 +5537,22 @@ test "py: appending text to a file of other bytes leaves them unread" {
         \\print(open('archive', 'rb').read())
     , 0, "b'PK\\xfb\\xff\\r\\n'\n", "");
 }
+
+test "py: getattr takes a str subclass name that hashes as str" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A base's `__hash__` marks the class, though `str.__hash__` comes first, as in StrEnum.
+    try expectPython(box.py,
+        \\class Base:
+        \\    def __hash__(self): return 0
+        \\class Name(str, Base): pass
+        \\class C: pass
+        \\c = C()
+        \\c.openssl = 1
+        \\print(getattr(c, Name('openssl')), hasattr(c, Name('openssl')), getattr(c, Name('x'), 0))
+        \\setattr(c, Name('openssl'), 2)
+        \\print(c.openssl)
+        \\delattr(c, Name('openssl'))
+        \\print(hasattr(c, 'openssl'))
+    , 0, "1 True 0\n2\nFalse\n", "");
+}
