@@ -138,6 +138,8 @@
     // `pread` and `pwrite`, and the compiler's docstring cleanup took it to 4,880,096.
     // CPython's chaining and warning for `throw`, the exit hooks that join threads and run
     // atexit callbacks, str subclass keywords and the C rules of `functools.partial` took the
-    // three merged lanes to 4,883,476.
-    .core_py_wasm_bytes = 4_885_000,
+    // three merged lanes to 4,883,476. Private-name mangling in the symbol table, enum's
+    // class protocol, native `%a`, `%r` and float formats, set subclass ordering, an LZMA1
+    // encoder and decoder loop, and the delta, x86 and IA-64 filters took it to 4,894,159.
+    .core_py_wasm_bytes = 4_895_000,
 }

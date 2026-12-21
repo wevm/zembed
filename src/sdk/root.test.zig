@@ -5502,6 +5502,30 @@ test "py: printf-style %a, %r and float conversions match ascii() and format()" 
         "'\\xe9\\U0001f600\\u3000' 1.5 2\n", "");
 }
 
+test "py: _lzma writes LZMA1 as liblzma does and runs delta and x86 filter chains" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Three literals and the end marker match liblzma's bytes, which find no match to code.
+    try expectPython(box.py,
+        \\import _lzma
+        \\c = _lzma.LZMACompressor(_lzma.FORMAT_ALONE)
+        \\d = c.compress(b'abc') + c.flush()
+        \\print(d.hex())
+        \\x = _lzma.LZMADecompressor()
+        \\print(x.decompress(d), x.eof, x.check)
+        \\f = [{'id': _lzma.FILTER_DELTA, 'dist': 4}, {'id': _lzma.FILTER_X86},
+        \\     {'id': _lzma.FILTER_LZMA1}]
+        \\data = b'\xe8\x10\x00\x00\x00' * 3 + bytes(range(40))
+        \\c = _lzma.LZMACompressor(_lzma.FORMAT_RAW, filters=f)
+        \\x = _lzma.LZMADecompressor(_lzma.FORMAT_RAW, filters=f)
+        \\print(x.decompress(c.compress(data) + c.flush()) == data)
+        \\print(_lzma._decode_filter_properties(_lzma.FILTER_LZMA1, b']\x00\x00\x80\x00'))
+        \\c = _lzma.LZMACompressor(_lzma.FORMAT_ALONE)
+        \\print(_lzma.LZMADecompressor().decompress(c.compress(bytes(999)) + c.flush()) == bytes(999))
+    , 0, "5d00008000ffffffffffffffff00309888a44a8e9ffff6638000\nb'abc' True 0\nTrue\n" ++
+        "{'id': 4611686018427387905, 'lc': 3, 'lp': 0, 'pb': 2, 'dict_size': 8388608}\nTrue\n", "");
+}
+
 test "py: appending text to a file of other bytes leaves them unread" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
