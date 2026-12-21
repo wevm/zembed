@@ -5750,3 +5750,40 @@ test "py: unicodedata and str.isidentifier read XID_Start and XID_Continue" {
     , 0, "1100010101001111000011\nTrue True False False\n" ++
         "isxidcontinue(): argument must be a unicode character, not a string of length 2\n", "");
 }
+
+test "py: unicodedata, fsum and bisect take their native paths with CPython's results" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Names resume a scan in order, a lookup prefers the name index, and errors match CPython.
+    try expectPython(box.py,
+        \\import unicodedata as u, math, _bisect as bisect
+        \\print(u.name('\u00e9'), u.name('\u00e8'), u.name('\u00e9'),
+        \\      u.lookup('LATIN SMALL LETTER E WITH GRAVE') == '\u00e8')
+        \\class S(str): pass
+        \\r = u.normalize('NFC', S('abc'))
+        \\print(type(r).__name__, u.is_normalized('NFD', '\u00e9'), u.ucd_3_2_0.category('\u0221'))
+        \\for call in (lambda: u.category(), lambda: u.digit('x', 1, 2), lambda: u.normalize('NFC', 5)):
+        \\    try:
+        \\        call()
+        \\    except TypeError as e:
+        \\        print(e)
+        \\print(math.fsum([1e100, 1.0, -1e100, 1e-100, 1e50, -1.0, -1e50]), math.fsum((0.1,) * 10))
+        \\for bad in ([1e308, 1e308], [math.inf, -math.inf]):
+        \\    try:
+        \\        math.fsum(bad)
+        \\    except (OverflowError, ValueError) as e:
+        \\        print(type(e).__name__, e)
+        \\print(bisect.bisect_left([1, 2, 2, 3], 2), bisect.bisect_right([1, 2, 2, 3], 2, 5))
+        \\print('%.12g|%.12g' % (1 / 3, 2.5e-7))
+    , 0, "LATIN SMALL LETTER E WITH ACUTE LATIN SMALL LETTER E WITH GRAVE " ++
+        "LATIN SMALL LETTER E WITH ACUTE True\n" ++
+        "str False Cn\n" ++
+        "unicodedata.category() takes exactly one argument (0 given)\n" ++
+        "digit expected at most 2 arguments, got 3\n" ++
+        "normalize() argument 2 must be str, not int\n" ++
+        "1e-100 1.0\n" ++
+        "OverflowError intermediate overflow in fsum\n" ++
+        "ValueError -inf + inf in fsum\n" ++
+        "1 5\n" ++
+        "0.333333333333|2.5e-07\n", "");
+}

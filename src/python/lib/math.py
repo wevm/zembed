@@ -49,7 +49,9 @@ def _one(op):
     msg = _DOMAIN.get(op)
 
     def f(x):
-        x = _f(x)
+        # A float skips the conversion call, which the hot callers of `exp` and `sqrt` pass.
+        if type(x) is not float:
+            x = _f(x)
         try:
             return _native.math1(op, x)
         except ValueError:
@@ -361,14 +363,16 @@ def prod(iterable, *, start=1):
 
 
 def fsum(iterable):
-    # Shewchuk's algorithm with exact partials, as CPython's msum.
+    # Shewchuk's algorithm with exact partials, as CPython's msum. A list or tuple of floats
+    # and small ints runs natively.
+    r = _native.fsum_fast(iterable)
+    if r is not NotImplemented:
+        return r
     partials = []
     special = 0.0
+    inf_sum = 0.0
     for x in iterable:
-        x = _f(x)
-        if x != x or x == inf or x == -inf:
-            special += x
-            continue
+        x = xsave = _f(x)
         i = 0
         for y in partials:
             if abs(x) < abs(y):
@@ -379,8 +383,20 @@ def fsum(iterable):
                 partials[i] = lo
                 i += 1
             x = hi
-        partials[i:] = [x]
+        del partials[i:]
+        if x != x or x == inf or x == -inf:
+            # A finite item that leaves a non-finite total overflowed on the way.
+            if not (xsave != xsave or xsave == inf or xsave == -inf):
+                raise OverflowError("intermediate overflow in fsum")
+            if xsave == inf or xsave == -inf:
+                inf_sum += xsave
+            special += xsave
+            partials.clear()
+        elif x:
+            partials.append(x)
     if special:
+        if inf_sum != inf_sum:
+            raise ValueError("-inf + inf in fsum")
         return special
     n = len(partials)
     hi = 0.0

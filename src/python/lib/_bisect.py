@@ -1,7 +1,8 @@
 """Bisection algorithms, as CPython's `_bisect` module.
 
 A search over an exact list or tuple whose compared items are all ints and floats or all
-strs runs natively in `nat_rand.zig`. Any other search, and every search with a `key`,
+strs runs natively in `nat_rand.zig`. A search of a whole list with an int `lo` skips the
+argument checks, which such a call always passes. Any other search, and every search with a `key`,
 runs CPython's algorithm here, with the same comparisons in the same order.
 """
 import _native
@@ -111,6 +112,10 @@ def _insert(a, index, x):
 
 def bisect_right(a=_missing, x=_missing, lo=0, hi=None, *args, key=None, **kw):
     """Return the index where to insert item x in list a, assuming a is sorted."""
+    if hi is None and key is None and type(a) is list and type(lo) is int and lo >= 0:
+        r = _native.bisect_fast(a, x, lo, len(a), True)
+        if r is not NotImplemented and x is not _missing and not args and not kw:
+            return r
     if x is _missing or args or kw:
         _signature_error("bisect_right", args, kw, a, x)
     lo, hi = _bounds(lo, hi)
@@ -119,6 +124,10 @@ def bisect_right(a=_missing, x=_missing, lo=0, hi=None, *args, key=None, **kw):
 
 def bisect_left(a=_missing, x=_missing, lo=0, hi=None, *args, key=None, **kw):
     """Return the index where to insert item x in list a, assuming a is sorted."""
+    if hi is None and key is None and type(a) is list and type(lo) is int and lo >= 0:
+        r = _native.bisect_fast(a, x, lo, len(a), False)
+        if r is not NotImplemented and x is not _missing and not args and not kw:
+            return r
     if x is _missing or args or kw:
         _signature_error("bisect_left", args, kw, a, x)
     lo, hi = _bounds(lo, hi)

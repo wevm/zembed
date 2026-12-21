@@ -2358,28 +2358,33 @@ def _lt(a, b):
 
 
 def _fsum_from(f, x, it):
-    # Neumaier's compensated sum, as CPython's sum() adds floats.
+    # Neumaier's compensated sum, as CPython's sum() adds floats. The caller found `x` an int
+    # or a float. One loop drains `it`, since each `for` over a Python iterator calls __iter__.
     c = 0.0
-    while True:
-        if type(x) is float or type(x) is int:
+    x = float(x)
+    t = f + x
+    if (f if f >= 0.0 else -f) >= (x if x >= 0.0 else -x):
+        c += (f - t) + x
+    else:
+        c += (x - t) + f
+    f = t
+    for x in it:
+        tx = type(x)
+        if tx is int:
             x = float(x)
-            t = f + x
-            if (f if f >= 0.0 else -f) >= (x if x >= 0.0 else -x):
-                c += (f - t) + x
-            else:
-                c += (x - t) + f
-            f = t
-        else:
+        elif tx is not float:
             if c and c - c == 0.0:
                 f += c
             result = f + x
             for y in it:
                 result = result + y
             return result
-        for x in it:
-            break
+        t = f + x
+        if (f if f >= 0.0 else -f) >= (x if x >= 0.0 else -x):
+            c += (f - t) + x
         else:
-            break
+            c += (x - t) + f
+        f = t
     if c and c - c == 0.0:
         f += c
     return f
@@ -3831,11 +3836,11 @@ def min(*args, key=None, default=_MISSING):
 
 @_export
 def sum(iterable, /, start=0):
-    if isinstance(start, str):
-        raise TypeError("sum() can't sum strings [use ''.join(seq) instead]")
-    if isinstance(start, bytes):
-        raise TypeError("sum() can't sum bytes [use b''.join(seq) instead]")
-    if isinstance(start, bytearray):
+    if isinstance(start, (str, bytes, bytearray)):
+        if isinstance(start, str):
+            raise TypeError("sum() can't sum strings [use ''.join(seq) instead]")
+        if isinstance(start, bytes):
+            raise TypeError("sum() can't sum bytes [use b''.join(seq) instead]")
         raise TypeError("sum() can't sum bytearray [use b''.join(seq) instead]")
     result = _native.sum_items(iterable, start)
     if result is not None:
@@ -4001,11 +4006,16 @@ class map:
         self._f = func
         self._its = [iter(i) for i in iterables]
         self._strict = strict
+        # The iterator of a lenient map over one iterable, which `__next__` reads first.
+        self._one = self._its[0] if len(self._its) == 1 and not strict else None
 
     def __iter__(self):
         return self
 
     def __next__(self):
+        one = self._one
+        if one is not None:
+            return self._f(next(one))
         if self._strict:
             return self._f(*_zip_next(self, "map"))
         if len(self._its) == 1:
@@ -4019,6 +4029,8 @@ class map:
 
     def __setstate__(self, state):
         self._strict = bool(state)
+        if self._strict:
+            self._one = None
 
 
 @_export

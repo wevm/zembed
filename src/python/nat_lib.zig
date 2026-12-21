@@ -29,6 +29,7 @@ pub const entries = [_]Entry{
     native("math2", math2),
     native("math_fma", mathFma),
     native("math_norm", mathNorm),
+    native("fsum_fast", fsumFast),
     native("float_bits", floatBits),
     native("bits_float", bitsFloat),
     native("gc_collect", gcCollect),
@@ -549,6 +550,92 @@ fn mathNorm(vm: *Vm, a: Args) Err!Value {
     if (nan) return .float(std.math.nan(f64));
     if (max == 0 or items.len == 1) return .float(max);
     return .float(norm(items, max));
+}
+
+/// `fsum_fast(items)`: `math.fsum` of an exact list or tuple of floats and small ints, by
+/// CPython's `msum` with exact partials. Returns NotImplemented for another argument or an
+/// item of another type, and when the partials outgrow `fsum_partials`. It charges
+/// `n / 16 + 1` units of fuel for `n` items, as `sum_items` does.
+fn fsumFast(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "fsum_fast", 1, 1);
+    const arg = a.at(0);
+    const items = (try coll.fastItems(vm, arg)) orelse return .not_implemented;
+    const cls = object.classOf(vm, arg);
+    if (cls != vm.class(.list) and cls != vm.class(.tuple)) return .not_implemented;
+    try vm.charge(items.len / 16 + 1);
+    var p: [fsum_partials]f64 = undefined;
+    var n: usize = 0;
+    var special: f64 = 0;
+    var inf_sum: f64 = 0;
+    for (items) |v| {
+        const xsave: f64 = if (v.isFloat()) v.asFloat() else if (v.isSmall())
+            @floatFromInt(v.asSmall())
+        else
+            return .not_implemented;
+        var x = xsave;
+        var i: usize = 0;
+        for (p[0..n]) |y0| {
+            var y = y0;
+            if (@abs(x) < @abs(y)) std.mem.swap(f64, &x, &y);
+            const hi = x + y;
+            const lo = y - (hi - x);
+            if (lo != 0) {
+                p[i] = lo;
+                i += 1;
+            }
+            x = hi;
+        }
+        n = i;
+        if (x == 0) continue;
+        if (!std.math.isFinite(x)) {
+            // A finite item that leaves a non-finite total overflowed on the way.
+            if (std.math.isFinite(xsave)) {
+                return vm.raiseMsg(.OverflowError, "intermediate overflow in fsum");
+            }
+            if (std.math.isInf(xsave)) inf_sum += xsave;
+            special += xsave;
+            n = 0;
+            continue;
+        }
+        if (n == fsum_partials) return .not_implemented;
+        p[n] = x;
+        n += 1;
+    }
+    assert(n <= fsum_partials);
+    if (special != 0) {
+        if (std.math.isNan(inf_sum)) return vm.raiseMsg(.ValueError, "-inf + inf in fsum");
+        return .float(special);
+    }
+    return .float(fsumRound(p[0..n]));
+}
+
+/// The partials `fsum_fast` holds on its stack. Doubles allow more, which no realistic sum
+/// reaches, and a sum that does falls back to `math.fsum`'s loop in Python.
+const fsum_partials = 64;
+
+/// The correctly rounded sum of nonoverlapping `p` in increasing magnitude, as `msum` ends.
+fn fsumRound(p: []const f64) f64 {
+    var n = p.len;
+    if (n == 0) return 0;
+    n -= 1;
+    var hi = p[n];
+    var lo: f64 = 0;
+    while (n > 0) {
+        const x = hi;
+        n -= 1;
+        const y = p[n];
+        assert(@abs(y) < @abs(x));
+        hi = x + y;
+        lo = y - (hi - x);
+        if (lo != 0) break;
+    }
+    // Half-even rounding across partials: the next partial breaks a tie in `lo`.
+    if (n > 0 and ((lo < 0 and p[n - 1] < 0) or (lo > 0 and p[n - 1] > 0))) {
+        const y = lo * 2;
+        const x = hi + y;
+        if (y == x - hi) hi = x;
+    }
+    return hi;
 }
 
 /// The norm of finite `items` whose largest magnitude is `max > 0`. Scaling by a power of two

@@ -48,7 +48,7 @@ def _c_partial(base, recursive_repr):
     kw_get = slots["keywords"].__get__
 
     class partial(base):
-        __slots__ = ("_ready",)
+        __slots__ = ("_ready", "_fast")
         __doc__ = base.__doc__
         func = readonly("func")
         args = readonly("args")
@@ -62,16 +62,30 @@ def _c_partial(base, recursive_repr):
         def __new__(cls, func, /, *args, **keywords):
             self = base.__new__(cls, func, *args, **keywords)
             self._ready = True
+            self._remember()
             return self
+
+        def _remember(self):
+            # A partial without placeholders calls its function with its arguments first,
+            # which `_fast` holds so a call skips the slot reads. Its keywords dict can gain
+            # items later, so a call checks that it stays empty.
+            fast = self._phcount == 0
+            self._fast = (func_get(self, base), args_get(self, base), kw_get(self, base)) \
+                if fast else None
 
         def __setstate__(self, state):
             self._ready = False
+            self._fast = None
             try:
                 base.__setstate__(self, state)
             finally:
                 self._ready = True
+            self._remember()
 
         def __call__(self, /, *args, **keywords):
+            fast = self._fast
+            if fast is not None and not keywords and not fast[2]:
+                return fast[0](*fast[1], *args)
             # The slots read directly, since a call is the hot path of a partial.
             func, pto_args, kw = func_get(self, base), args_get(self, base), kw_get(self, base)
             phcount = self._phcount

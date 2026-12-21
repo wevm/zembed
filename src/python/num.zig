@@ -804,6 +804,13 @@ pub fn floatRepr(vm: *Vm, x: f64) Err!Value {
 
 /// Digits of round-half-even(ax * 10^s) for a positive finite float, exactly.
 fn roundScaled(vm: *Vm, ax: f64, s: i32) Err![]u8 {
+    // Most `%g` and `repr`-sized scales fit 128 bits and skip the big-number division.
+    if (s >= 0) {
+        var small: [20]u8 = undefined;
+        if (roundScaledSmall(ax, @intCast(s), &small)) |d| {
+            return vm.gpa.dupe(u8, d) catch return vm.raiseMsg(.MemoryError, "");
+        }
+    }
     const bits: u64 = @bitCast(ax);
     const raw_exp: i32 = @intCast((bits >> 52) & 0x7ff);
     var mant: u64 = bits & ((1 << 52) - 1);
