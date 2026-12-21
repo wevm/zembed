@@ -142,6 +142,7 @@
     // Lane C's PEP 263 source decoding, the shared `__dict__` and `__weakref__` descriptors
     // and `__static_attributes__` in every class dict of the image took it to 4,901,636.
     // Lane C's interval timer, bounded stream buffers, passed descriptors and IPv6
-    // ancillary data in `_socket` took it to 4,904,606.
-    .core_py_wasm_bytes = 4_906_000,
+    // ancillary data in `_socket` took it to 4,904,606. Its argument checks, RFC 5952 text
+    // for IPv6 addresses and dual-stack listeners took it to 4,907,000.
+    .core_py_wasm_bytes = 4_908_000,
 }

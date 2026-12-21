@@ -158,19 +158,27 @@ def _loopback(family, address, what):
     Any host off this machine raises PermissionError: the sandbox reaches no network."""
     if family == AF_UNIX:
         if isinstance(address, str):
-            path = address.encode()
+            path = address.encode("utf-8", "surrogateescape")
         elif isinstance(address, (bytes, bytearray, memoryview)):
             path = bytes(address)
         else:
             raise TypeError("%s(): AF_UNIX address must be str or bytes, not %s"
                             % (what, type(address).__name__))
-        return path, address if isinstance(address, str) else path
+        # Linux's `sun_path` holds 108 bytes, and an empty bind takes a free abstract name.
+        if len(path) > 108:
+            raise OSError("AF_UNIX path too long")
+        if not path and what == "bind":
+            _next_port[0] += 1
+            path = b"\0%05x" % (_next_port[0] & 0xFFFFF)
+        return path, path if path[:1] == b"\0" else path.decode("utf-8", "surrogateescape")
     if not isinstance(address, tuple):
         raise TypeError("%s(): AF_INET%s address must be tuple, not %s"
                         % (what, "6" if family == AF_INET6 else "", type(address).__name__))
     if family == AF_INET6:
         if not 2 <= len(address) <= 4:
             raise TypeError("AF_INET6 address must be a tuple (host, port[, flowinfo[, scopeid]])")
+        if len(address) > 2 and not 0 <= address[2] <= 0xFFFFF:
+            raise OverflowError("%s(): flowinfo must be 0-1048575." % what)
     elif len(address) != 2:
         raise TypeError("AF_INET address must be a pair (host, port)")
     host, port = address[0], address[1]
@@ -199,6 +207,50 @@ def _loopback(family, address, what):
     else:
         raise gaierror(-3, "Temporary failure in name resolution")
     return port, (host, port)
+
+
+def _v6_pack(text):
+    """The 16 bytes of an IPv6 address in text, or None, as inet_pton reads it."""
+    head, gap, tail = text.partition("::")
+    if "::" in tail:
+        return None
+    groups = []
+    for part in (head, tail):
+        words = part.split(":") if part else []
+        if words and "." in words[-1]:
+            if not _is_ipv4(words[-1]) or words[-1].count(".") != 3:
+                return None
+            v4 = bytes(int(n) for n in words.pop().split("."))
+            words += ["%x" % (v4[0] << 8 | v4[1]), "%x" % (v4[2] << 8 | v4[3])]
+        for w in words:
+            if not 1 <= len(w) <= 4 or w.strip("0123456789abcdefABCDEF"):
+                return None
+        groups.append([int(w, 16) for w in words])
+    count = len(groups[0]) + len(groups[1])
+    if count > 8 or (gap and count == 8) or (not gap and count != 8):
+        return None
+    words = groups[0] + [0] * (8 - count) + groups[1]
+    return b"".join(w.to_bytes(2, "big") for w in words)
+
+
+def _v6_text(packed):
+    """An IPv6 address in RFC 5952 form: lowercase, the longest run of zero words cut."""
+    words = [packed[i] << 8 | packed[i + 1] for i in range(0, 16, 2)]
+    best, at = 1, -1
+    i = 0
+    while i < 8:
+        j = i
+        while j < 8 and words[j] == 0:
+            j += 1
+        if j - i > best:
+            best, at = j - i, i
+        i = j + 1
+    if words[:6] == [0, 0, 0, 0, 0, 0xFFFF]:
+        return "::ffff:%d.%d.%d.%d" % tuple(packed[12:])
+    text = ["%x" % w for w in words]
+    if at < 0:
+        return ":".join(text)
+    return ":".join(text[:at]) + "::" + ":".join(text[at + best:])
 
 
 def _is_ipv4(host):
@@ -250,6 +302,8 @@ class socket:
     __slots__ = ("_family", "_type", "_proto", "_fd", "_timeout")
 
     def __init__(self, family=-1, type=-1, proto=-1, fileno=None):
+        if fileno is not None:
+            fileno = _socket_fd(fileno)
         if fileno is not None and fileno in _meta:
             known = _meta[fileno]
             family = known[0] if family == -1 else family
@@ -281,6 +335,8 @@ class socket:
     def close(self):
         fd, self._fd = self._fd, -1
         if fd >= 0:
+            if fd not in _meta:
+                raise OSError(_errno.EBADF, "Bad file descriptor")
             _close(fd)
 
     def _end(self, what):
@@ -347,6 +403,14 @@ class socket:
         if fd in _pairs:
             return _errno.EISCONN
         listener = _bound.get(_bind_key(fd, key))
+        mapped = False
+        if listener is None and self._family == AF_INET:
+            # Linux's IPv6 wildcard listener takes IPv4 too unless IPV6_V6ONLY is set.
+            listener = _bound.get(("stream", AF_INET6, key))
+            mapped = listener is not None
+            if mapped and (_local[listener][0] != "::" or _options.get(listener, {}).get(
+                    (IPPROTO_IPV6, IPV6_V6ONLY))):
+                listener = None
         if listener is None or listener not in _backlog:
             return _errno.ECONNREFUSED
         _autobind(fd)
@@ -361,11 +425,15 @@ class socket:
         _local[server] = here
         _peer[server] = _local[fd]
         _peer[fd] = here
-        _backlog[listener].append((server, _local[fd]))
+        if mapped:
+            _local[server] = ("::ffff:" + remote[0], key, 0, 0)
+            _peer[server] = ("::ffff:" + _local[fd][0], _local[fd][1], 0, 0)
+            _peer[fd] = remote
+        _backlog[listener].append((server, _peer[server]))
         return 0
 
     def send(self, data, flags=0, /):
-        data = memoryview(data).cast("B")
+        data = _buffer(data)
         if self._fd in _datagrams:
             if self._fd not in _peer:
                 raise OSError(_errno.EDESTADDRREQ, "Destination address required")
@@ -376,6 +444,10 @@ class socket:
         end = self._end("send")
         _wait(self, lambda: _room(end), flags)
         peer = _pairs.get(end.peer)
+        if peer is None and not end.write_shut and self._family != AF_UNIX and not end.read_shut:
+            # A TCP send after the peer closed succeeds once, and its reset fails the next.
+            end.read_shut = True
+            return len(data)
         if end.write_shut or peer is None or peer.read_shut:
             raise BrokenPipeError(_errno.EPIPE, "Broken pipe")
         n = min(len(data), _stream_buffer - len(peer.inbox))
@@ -383,15 +455,19 @@ class socket:
         return n
 
     def sendall(self, data, flags=0, /):
-        data = memoryview(data).cast("B")
+        data = _buffer(data)
         while data:
             data = data[self.send(data, flags):]
 
-    def sendto(self, data, flags_or_address, address=None, /, *, _extra=None):
+    def sendto(self, data, *args, _extra=None):
+        if not 1 <= len(args) <= 2:
+            raise TypeError("sendto() takes 2 or 3 arguments (%d given)" % (len(args) + 1))
+        address = args[-1]
+        if len(args) == 2:
+            import _operator
+            _operator.index(args[0])
+        data = bytes(_buffer(data))
         self._check()
-        if address is None:
-            address = flags_or_address
-        data = bytes(memoryview(data).cast("B"))
         if self._fd not in _datagrams:
             return self.send(data)
         # An IP datagram holds at most 65,535 bytes with its headers, as Linux's UDP enforces.
@@ -544,19 +620,37 @@ class socket:
         return self._timeout
 
     def settimeout(self, value):
-        if value is not None:
-            value = float(value)
-            if value < 0:
-                raise ValueError("Timeout value out of range")
+        value = _timeout_of(value)
+        self._check()
         self._timeout = value
 
     def getblocking(self):
         return self._timeout != 0.0
 
     def setblocking(self, flag):
+        self._check()
         self._timeout = None if flag else 0.0
 
-    def setsockopt(self, level, option, value, optlen=None, /):
+    def setsockopt(self, level, option, *rest):
+        if not 1 <= len(rest) <= 2:
+            raise TypeError("setsockopt() takes at %s arguments (%d given)"
+                            % ("least 3" if not rest else "most 4", len(rest) + 2))
+        value = rest[0]
+        optlen = rest[1] if len(rest) == 2 else None
+        for n in (level, option) + ((value,) if isinstance(value, int) else ()):
+            if not -1 << 31 <= n < 1 << 31:
+                raise OverflowError("Python int too large to convert to C long")
+        if value is None and optlen is None:
+            raise TypeError("setsockopt() requires 4 arguments when the third argument is None")
+        if value is not None and optlen is not None:
+            raise TypeError("setsockopt() only takes 4 arguments when the third argument is None"
+                            " (got %s)" % type(value).__name__)
+        if not isinstance(value, int) and value is not None:
+            try:
+                value = bytes(memoryview(value))
+            except TypeError:
+                raise TypeError("socket option should be int, bytes-like object or None (got %s)"
+                                % type(value).__name__) from None
         self._check()
         _options.setdefault(self._fd, {})[(level, option)] = value
 
@@ -583,7 +677,7 @@ class socket:
         return bytes(value)[:buflen].ljust(buflen, b"\0") if len(value) < buflen else bytes(value)[:buflen]
 
     def _check(self):
-        if self._fd < 0:
+        if self._fd not in _meta:
             raise OSError(_errno.EBADF, "Bad file descriptor")
 
     def __repr__(self):
@@ -675,6 +769,31 @@ def _fds_in(fds, space):
     return anc, MSG_CTRUNC if len(kept) < len(fds) or (fds and room <= 0) else 0
 
 
+def _buffer(data):
+    """A byte view of `data`, with the TypeError CPython's socket calls raise."""
+    try:
+        return memoryview(data).cast("B")
+    except TypeError:
+        raise TypeError("a bytes-like object is required, not '%s'"
+                        % type(data).__name__) from None
+
+
+def _socket_fd(fileno):
+    """Check a descriptor that `socket(fileno=...)` wraps, as CPython's getsockopt probe does."""
+    import _operator
+    fileno = _operator.index(fileno)
+    if fileno < 0:
+        raise ValueError("negative file descriptor")
+    if fileno not in _meta:
+        import posix
+        try:
+            posix.fstat(fileno)
+        except OSError:
+            raise OSError(_errno.EBADF, "Bad file descriptor") from None
+        raise OSError(_errno.ENOTSOCK, "Socket operation on non-socket")
+    return fileno
+
+
 def _close(fd):
     """Release a descriptor: its binding, its pending connections and its stream end."""
     for k in [k for k, v in _bound.items() if v == fd]:
@@ -692,7 +811,11 @@ def _host_of(host):
         return "127.0.0.1"
     if isinstance(host, bytes):
         host = host.decode()
-    if _is_ipv4(host) or ":" in host:
+    if _is_ipv4(host):
+        return host
+    if ":" in host:
+        if _v6_pack(host.partition("%")[0]) is None:
+            raise gaierror(-2, "Name or service not known")
         return host
     raise gaierror(-3, "Temporary failure in name resolution")
 
@@ -703,8 +826,11 @@ _services = {"echo": 7, "ftp": 21, "ssh": 22, "telnet": 23, "smtp": 25, "domain"
 
 def getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
     if isinstance(port, str):
+        port.encode()
         if port.isdigit():
             port = int(port)
+        elif flags & AI_NUMERICSERV:
+            raise gaierror(-2, "Name or service not known")
         elif port in _services:
             port = _services[port]
         else:
@@ -724,6 +850,11 @@ def getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
     else:
         addr = _host_of(host)
     fam = AF_INET6 if ":" in addr else AF_INET
+    scope = 0
+    if fam == AF_INET6 and addr not in ("::", "::1"):
+        addr, _, name = _host_of(addr).partition("%")
+        addr = _v6_text(_v6_pack(addr))
+        scope = 0 if not name else int(name) if name.isdigit() else if_nametoindex(name)
     if family not in (0, fam):
         raise gaierror(-9, "Address family for hostname not supported")
     out = []
@@ -732,7 +863,7 @@ def getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
             continue
         if proto and p != proto:
             continue
-        sockaddr = (addr, port, 0, 0) if fam == AF_INET6 else (addr, port)
+        sockaddr = (addr, port, 0, scope) if fam == AF_INET6 else (addr, port)
         out.append((fam, t, p, "", sockaddr))
     return out
 
@@ -757,9 +888,19 @@ def gethostbyaddr(ip):
 def getnameinfo(sockaddr, flags, /):
     if not isinstance(sockaddr, tuple) or len(sockaddr) < 2:
         raise TypeError("getnameinfo() argument 1 must be a tuple")
+    if len(sockaddr) > 2 and not 0 <= sockaddr[2] <= 0xFFFFF:
+        raise OverflowError("getnameinfo(): flowinfo must be 0-1048575.")
     host = _host_of(sockaddr[0])
-    return ("localhost" if host.startswith("127.") and not flags & NI_NUMERICHOST else host,
-            str(sockaddr[1]))
+    if ":" in host:
+        host = _v6_text(_v6_pack(host))
+        if len(sockaddr) > 3 and sockaddr[3]:
+            host += "%" + if_indextoname(sockaddr[3])
+    elif host.startswith("127.") and not flags & NI_NUMERICHOST:
+        host = "localhost"
+    service = str(sockaddr[1])
+    if not flags & NI_NUMERICSERV:
+        service = next((k for k, v in _services.items() if v == sockaddr[1]), service)
+    return host, service
 
 
 def getservbyname(name, proto=None, /):
@@ -793,12 +934,16 @@ def if_nameindex():
 
 
 def if_nametoindex(name, /):
-    if name != "lo":
-        raise OSError("no interface with this name")
+    if not isinstance(name, (str, bytes)):
+        raise TypeError("expected str, bytes or os.PathLike object, not %s"
+                        % type(name).__name__)
+    if name not in ("lo", b"lo"):
+        raise OSError(_errno.ENODEV, "No such device")
     return 1
 
 
 def if_indextoname(index, /):
+    index = _unsigned(index, 32, "unsigned int")
     if index != 1:
         raise OSError(_errno.ENXIO, "No such device or address")
     return "lo"
@@ -813,14 +958,42 @@ def getdefaulttimeout():
 
 
 def setdefaulttimeout(value):
-    if value is not None:
-        value = float(value)
-        if value < 0:
-            raise ValueError("Timeout value out of range")
-    _default_timeout[0] = value
+    _default_timeout[0] = _timeout_of(value)
+
+
+def _timeout_of(value):
+    """A timeout in seconds from None, an int or a float, as CPython's parser checks it."""
+    if value is None:
+        return None
+    convert = getattr(type(value), "__float__", None)
+    if not isinstance(value, int) and convert is None:
+        raise TypeError("must be real number, not %s" % type(value).__name__)
+    value = float(value)
+    if value != value:
+        raise ValueError("Invalid value NaN (not a number)")
+    if value > 9223372036.0:
+        raise OverflowError("timestamp out of range for C PyTime_t")
+    if value < 0:
+        raise ValueError("Timeout value out of range")
+    return value
+
+
+def _unsigned(value, bits, name):
+    """`value` as a C unsigned integer of `bits` bits, with CPython's conversion errors."""
+    import _operator
+    value = _operator.index(value)
+    if value < 0:
+        raise ValueError("Cannot convert negative int")
+    if value >> bits:
+        raise OverflowError("Python int too large for C %s" % name)
+    return value
 
 
 def close(fd):
+    import _operator
+    fd = _operator.index(fd)
+    if fd not in _meta:
+        raise OSError(_errno.EBADF, "Bad file descriptor")
     _close(fd)
 
 
@@ -834,8 +1007,7 @@ def dup(fd):
 
 
 def htons(x):
-    if not 0 <= x < 1 << 16:
-        raise OverflowError("htons: Python int too large to convert to C 16-bit unsigned integer")
+    x = _unsigned(x, 16, "uint16_t")
     return ((x & 0xFF) << 8) | (x >> 8)
 
 
@@ -843,8 +1015,7 @@ ntohs = htons
 
 
 def htonl(x):
-    if not 0 <= x < 1 << 32:
-        raise OverflowError("int larger than 32 bits")
+    x = _unsigned(x, 32, "uint32_t")
     return int.from_bytes(x.to_bytes(4, "big"), "little")
 
 
@@ -879,11 +1050,10 @@ def inet_pton(family, s):
             raise OSError("illegal IP address string passed to inet_pton")
         return bytes(int(p) for p in parts)
     if family == AF_INET6:
-        import ipaddress
-        try:
-            return ipaddress.IPv6Address(s).packed
-        except ValueError:
-            raise OSError("illegal IP address string passed to inet_pton") from None
+        packed = _v6_pack(s)
+        if packed is None:
+            raise OSError("illegal IP address string passed to inet_pton")
+        return packed
     raise OSError(_errno.EAFNOSUPPORT, "Address family not supported by protocol")
 
 
@@ -896,16 +1066,20 @@ def inet_ntop(family, b):
     if family == AF_INET6:
         if len(b) != 16:
             raise ValueError("invalid length of packed IP address string")
-        import ipaddress
-        return str(ipaddress.IPv6Address(b))
+        return _v6_text(b)
     raise ValueError("unknown address family %d" % family)
 
 
+# A control message's length is a C int on Linux, as `socklen_t` limits CPython's check.
 def CMSG_LEN(length):
+    if not 0 <= length <= 0x7FFFFFFF - 16:
+        raise OverflowError("CMSG_LEN() argument out of range")
     return 16 + length
 
 
 def CMSG_SPACE(length):
+    if not 0 <= length <= 0x7FFFFFFF - 24:
+        raise OverflowError("CMSG_SPACE() argument out of range")
     return 16 + ((length + 7) & ~7)
 
 

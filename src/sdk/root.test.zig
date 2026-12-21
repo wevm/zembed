@@ -5563,3 +5563,74 @@ test "py: sendmsg passes descriptors and IPv6 hop limits, and recvmsg truncates 
         \\
     , "");
 }
+
+test "py: _socket checks its arguments and descriptors, and answers IPv4 on an IPv6 listener" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A TCP send after the peer closed succeeds once, and the next raises EPIPE.
+    try expectPython(box.py,
+        \\import _socket, posix
+        \\def t(f, *a):
+        \\    try:
+        \\        print(repr(f(*a)))
+        \\    except Exception as e:
+        \\        print(type(e).__name__, e)
+        \\t(_socket.htons, -1); t(_socket.htonl, 1 << 32); t(_socket.CMSG_LEN, -1)
+        \\t(_socket.getnameinfo, ('::1', 0, 0xffffffff), 0)
+        \\t(_socket.getnameinfo, ('ff02::1de:c0:face:8D', 1234, 0, 1), 3)
+        \\t(_socket.getaddrinfo, 'FF02::1DE:C0:FACE:8D%lo', 1234, _socket.AF_INET6, _socket.SOCK_DGRAM)
+        \\t(_socket.inet_ntop, _socket.AF_INET6, _socket.inet_pton(_socket.AF_INET6, '2001:DB8:0:0:1:0:0:1'))
+        \\t(_socket.gethostbyaddr, '::1::2'); t(_socket.if_indextoname, 2 ** 40); t(_socket.if_nametoindex, 'eth9')
+        \\s = _socket.socket()
+        \\t(s.setsockopt, 1, 2, 2 ** 100); t(s.setsockopt, 1, 2, {}); t(s.settimeout, 'spam')
+        \\t(_socket.socket, -1, -1, -1, 4.5); t(_socket.socket, -1, -1, -1, -3); t(_socket.socket, -1, -1, -1, 999)
+        \\r, w = posix.pipe()
+        \\t(_socket.socket, -1, -1, -1, r)
+        \\_socket.close(s.fileno())
+        \\t(s.setblocking, False); t(s.close); t(_socket.close, -1)
+        \\d = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+        \\t(d.sendto, '\u2620', ('127.0.0.1', 9)); t(d.sendto, b'x', 0, None)
+        \\u = _socket.socket(_socket.AF_UNIX)
+        \\u.bind('')
+        \\print(type(u.getsockname()).__name__, len(u.getsockname()), u.getsockname()[:1])
+        \\listener = _socket.socket(_socket.AF_INET6)
+        \\listener.bind(('::', 0))
+        \\listener.listen()
+        \\client = _socket.socket()
+        \\client.connect(('127.0.0.1', listener.getsockname()[1]))
+        \\fd, addr = listener._accept()
+        \\server = _socket.socket(_socket.AF_INET6, _socket.SOCK_STREAM, 0, fd)
+        \\print(addr[0], server.getsockname()[0])
+        \\client.close()
+        \\print(server.send(b'first'))
+        \\t(server.send, b'second')
+    , 0,
+        \\ValueError Cannot convert negative int
+        \\OverflowError Python int too large for C uint32_t
+        \\OverflowError CMSG_LEN() argument out of range
+        \\OverflowError getnameinfo(): flowinfo must be 0-1048575.
+        \\('ff02::1de:c0:face:8d%lo', '1234')
+        \\[(10, 2, 17, '', ('ff02::1de:c0:face:8d', 1234, 0, 1))]
+        \\'2001:db8::1:0:0:1'
+        \\gaierror [Errno -2] Name or service not known
+        \\OverflowError Python int too large for C unsigned int
+        \\OSError [Errno 19] No such device
+        \\OverflowError Python int too large to convert to C long
+        \\TypeError socket option should be int, bytes-like object or None (got dict)
+        \\TypeError must be real number, not str
+        \\TypeError 'float' object cannot be interpreted as an integer
+        \\ValueError negative file descriptor
+        \\OSError [Errno 9] Bad file descriptor
+        \\OSError [Errno 88] Socket operation on non-socket
+        \\OSError [Errno 9] Bad file descriptor
+        \\OSError [Errno 9] Bad file descriptor
+        \\OSError [Errno 9] Bad file descriptor
+        \\TypeError a bytes-like object is required, not 'str'
+        \\TypeError sendto(): AF_INET address must be tuple, not NoneType
+        \\bytes 6 b'\x00'
+        \\::ffff:127.0.0.1 ::ffff:127.0.0.1
+        \\5
+        \\BrokenPipeError [Errno 32] Broken pipe
+        \\
+    , "");
+}
