@@ -3098,7 +3098,9 @@ class StringIO(TextIOBase):
         return (self.getvalue(), self._newline, self._pos, dict(d) if d else None)
 
     def __setstate__(self, state):
-        self._check()
+        # Unpickling sets the state of an object that `__init__` never ran on.
+        if getattr(self, "_closed", False):
+            self._check()
         if not isinstance(state, tuple) or len(state) != 4:
             raise TypeError("%s.__setstate__ argument should be 4-tuple, got %s"
                             % (type(self).__name__, type(state).__name__))

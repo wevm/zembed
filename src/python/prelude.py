@@ -4216,6 +4216,9 @@ _B.ExceptionGroup = ExceptionGroup
 # Standard streams.
 
 class _TextIO:
+    # No newline kind has been read yet, as in a `TextIOWrapper` before its first read.
+    newlines = None
+
     def __init__(self, fd, name):
         self._fd = fd
         self.name = name

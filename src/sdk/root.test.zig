@@ -2112,6 +2112,14 @@ test "py: posix resolves a relative path against a directory descriptor" {
     , 0, "['jan.csv'] 9\n[('feb.csv', True)]\n[] True\n", "");
 }
 
+test "py: stdin reports that it has read no newlines" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A `TextIOWrapper` reports `newlines` as None before it reads one. CPython 3.15 printed
+    // this.
+    try expectPython(box.py, "import sys\nprint(sys.stdin.newlines)", 0, "None\n", "");
+}
+
 test "py: a read of stdin that collects keeps its input" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
