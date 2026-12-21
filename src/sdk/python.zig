@@ -7,6 +7,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const python = @import("python");
 const volume = @import("files");
+const unit = @import("unit");
 
 const Allocator = std.mem.Allocator;
 
@@ -73,9 +74,66 @@ pub fn run(gpa: Allocator, invocation: Invocation) Error!Execution {
     return running.finish();
 }
 
-/// A run that the caller steps one slice of fuel at a time. The machine points into the
-/// value, so it lives on the heap.
-pub const Running = struct {
+/// A split core runs Python in its own unit (src/abi/unit.zig), whose `python` module marks it.
+const split = @hasDecl(python, "split");
+
+/// The types a split core's units pass each other by pointer.
+pub const unit_types = [_]type{ Invocation, Execution, volume.Access, Host, Allocator };
+
+/// A run that the caller steps one slice of fuel at a time.
+pub const Running = if (split) Remote else Local;
+
+extern fn zembed_python_create(*const unit.Layout, *const Allocator, *const Invocation, *?*Remote) unit.Status;
+extern fn zembed_python_advance(*Remote) bool;
+extern fn zembed_python_finish(*Remote, *Execution) unit.Status;
+extern fn zembed_python_fuel(*const Remote) u64;
+extern fn zembed_python_missing(*Remote, *const Allocator, [*]const u8, u64, *?[]const []const u8) unit.Status;
+extern fn zembed_python_destroy(*Remote) void;
+
+/// A run in Python's unit (src/sdk/python_unit.zig), stepped as `Local` is.
+const Remote = opaque {
+    comptime {
+        _ = unit.host;
+    }
+
+    pub fn create(gpa: Allocator, invocation: Invocation) Error!*Remote {
+        assert(invocation.fuel > 0);
+        assert(invocation.argv.len <= max_argv);
+        var out: ?*Remote = null;
+        const own = comptime unit.layout(&unit_types);
+        try unit.check(zembed_python_create(&own, &gpa, &invocation, &out));
+        return out.?;
+    }
+
+    pub fn advance(self: *Remote) bool {
+        return zembed_python_advance(self);
+    }
+
+    pub fn fuelLeft(self: *const Remote) u64 {
+        return zembed_python_fuel(self);
+    }
+
+    pub fn finish(self: *Remote) Error!Execution {
+        var out: Execution = undefined;
+        try unit.check(zembed_python_finish(self, &out));
+        assert(out.stdout.len + out.stderr.len <= out.bytes.len);
+        return out;
+    }
+
+    pub fn missing(self: *Remote, arena: Allocator, source: []const u8) Error!?[]const []const u8 {
+        assert(source.len <= std.math.maxInt(u32));
+        var names: ?[]const []const u8 = null;
+        try unit.check(zembed_python_missing(self, &arena, source.ptr, source.len, &names));
+        return names;
+    }
+
+    pub fn destroy(self: *Remote) void {
+        zembed_python_destroy(self);
+    }
+};
+
+/// A run on this unit's machine. The machine points into the value, so it lives on the heap.
+const Local = struct {
     gpa: Allocator,
     memory: []align(8) u8,
     marks: []u32,

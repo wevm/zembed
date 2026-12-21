@@ -449,6 +449,41 @@ pub const Volume = struct {
         return .{ .space = .{ .gpa = gpa } };
     }
 
+    /// An empty volume on the heap, for a caller that reaches volumes only by pointer, as a
+    /// split core's shell does (src/files/split.zig).
+    pub fn create(gpa: Allocator) Allocator.Error!*Volume {
+        const self = try gpa.create(Volume);
+        self.* = .init(gpa);
+        assert(self.root.len > 0);
+        return self;
+    }
+
+    /// Frees a volume from `create`.
+    pub fn destroy(self: *Volume) void {
+        const gpa = self.space.gpa;
+        self.deinit();
+        gpa.destroy(self);
+    }
+
+    /// Installs `trace`, or removes the hook for null. The volume copies it.
+    pub fn setTrace(self: *Volume, trace: ?*const Trace) void {
+        assert(trace == null or self.trace == null);
+        self.trace = if (trace) |t| t.* else null;
+    }
+
+    /// The clock of the latest request that set one, in nanoseconds since the Unix epoch.
+    pub fn currentTime(self: *const Volume) i64 {
+        assert(self.root.len > 0);
+        return self.now;
+    }
+
+    /// The canonical path the volume's root stands for.
+    pub fn rootPath(self: *const Volume) Bytes {
+        assert(self.root.len > 0);
+        assert(self.root[0] == '/');
+        return self.root;
+    }
+
     pub fn deinit(self: *Volume) void {
         const gpa = self.space.gpa;
         var it = self.names.keyIterator();

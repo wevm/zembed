@@ -1252,7 +1252,7 @@ pub const Shell = struct {
     /// The shell's clock now, in nanoseconds since the epoch, without advancing it.
     pub fn clockNow(sh: *const Shell) i64 {
         assert(sh.frames.items.len <= max_frames);
-        const now = if (sh.tree) |t| @max(sh.now, t.now) else sh.now;
+        const now = if (sh.tree) |t| @max(sh.now, t.currentTime()) else sh.now;
         assert(now >= sh.now);
         return now;
     }
@@ -1260,7 +1260,7 @@ pub const Shell = struct {
     /// Advances the clock for a write and returns the time the write stamps.
     pub fn tick(sh: *Shell) i64 {
         assert(sh.frames.items.len <= max_frames);
-        const base = if (sh.tree) |t| @max(sh.now, t.now) else sh.now;
+        const base = if (sh.tree) |t| @max(sh.now, t.currentTime()) else sh.now;
         sh.now = base +| tick_ns;
         assert(sh.now >= base);
         return sh.now;

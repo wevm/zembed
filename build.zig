@@ -1949,6 +1949,23 @@ fn coreLibrary(
         },
     });
     const volume = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig"), .target = target, .optimize = optimize });
+    // A native core compiles the SDK, the shell and Python as three units, so LLVM builds them
+    // at once (src/abi/unit.zig), and the library only archives them. The SDK's unit sees the
+    // other two through facades. A Wasm core stays one unit, which inlines across all three.
+    const split = !target.result.cpu.arch.isWasm();
+    const unit = b.createModule(.{ .root_source_file = b.path("src/abi/unit.zig"), .imports = &.{.{ .name = "files", .module = volume }} });
+    const shell_impl = shellModule(b, volume);
+    const shell = if (!with_shell) b.createModule(.{
+        .root_source_file = b.path("src/shell/none.zig"),
+        .imports = &.{.{ .name = "files", .module = volume }},
+    }) else if (split) b.createModule(.{
+        .root_source_file = b.path("src/shell/split.zig"),
+        .imports = &.{ .{ .name = "shell_impl", .module = shell_impl }, .{ .name = "unit", .module = unit } },
+    }) else shell_impl;
+    const python = if (!with_python) pythonNone(b) else if (split) b.createModule(.{
+        .root_source_file = b.path("src/python/split.zig"),
+        .imports = &.{.{ .name = "python_impl", .module = pythonImport(b) }},
+    }) else pythonImport(b);
     const sdk = b.createModule(.{
         .root_source_file = b.path("src/sdk/root.zig"),
         .target = target,
@@ -1957,21 +1974,17 @@ fn coreLibrary(
             .{ .name = "backend", .module = backend },
             .{ .name = "abi", .module = abi },
             .{ .name = "files", .module = volume },
-            .{ .name = "shell", .module = if (with_shell) shellModule(b, volume) else b.createModule(.{
-                .root_source_file = b.path("src/shell/none.zig"),
-                .imports = &.{.{ .name = "files", .module = volume }},
-            }) },
-            .{ .name = "python", .module = if (with_python) pythonImport(b) else pythonNone(b) },
+            .{ .name = "shell", .module = shell },
+            .{ .name = "python", .module = python },
+            .{ .name = "unit", .module = unit },
         },
     });
-    const lib = b.addLibrary(.{ .name = "zembedcore", .root_module = b.createModule(.{
-        .root_source_file = b.path("src/abi/exports.zig"),
-        .target = target,
-        .optimize = optimize,
-        .pic = true,
-        .strip = optimize != .debug,
-        .imports = &.{ .{ .name = "sdk", .module = sdk }, .{ .name = "abi", .module = abi }, .{ .name = "js", .module = engine }, .{ .name = "cell", .module = backend } },
-    }) });
+    const root = coreModule(b, target, optimize, "src/abi/exports.zig", &.{
+        .{ .name = "sdk", .module = sdk },
+        .{ .name = "abi", .module = abi },
+        .{ .name = "js", .module = engine },
+        .{ .name = "cell", .module = backend },
+    });
     // A SQLite store links the host's sqlite3, so only a core built with `-Dsqlite` opens one.
     const options = b.addOptions();
     options.addOption(bool, "sqlite", sqlite);
@@ -1983,10 +1996,56 @@ fn coreLibrary(
     const cache_init = !js_host and target.result.os.tag == .freestanding and
         target.result.cpu.arch.isWasm() and (b.option(bool, "core-cache-init", "Reuse linked image setup only if the prelude and host binding have no external effects or inputs") orelse false);
     options.addOption(bool, "cache_init", cache_init);
-    lib.root_module.addOptions("config", options);
+    root.addOptions("config", options);
+    const lib = b.addLibrary(.{
+        .name = "zembedcore",
+        .root_module = if (split) b.createModule(.{ .target = target, .optimize = optimize, .pic = true }) else root,
+    });
     lib.link_function_sections = true;
     lib.bundle_compiler_rt = true;
+    if (!split) return lib;
+    lib.root_module.addObject(coreUnit(b, "zembedcore-sdk", root));
+    // The shell's and Python's units reach the SDK's volumes through a facade.
+    const files = b.createModule(.{
+        .root_source_file = b.path("src/files/split.zig"),
+        .imports = &.{ .{ .name = "files_impl", .module = volume }, .{ .name = "unit", .module = unit } },
+    });
+    if (with_shell) lib.root_module.addObject(coreUnit(b, "zembedcore-shell", coreModule(b, target, optimize, "src/shell/unit.zig", &.{
+        .{ .name = "shell", .module = shellModule(b, files) },
+        .{ .name = "unit", .module = unit },
+    })));
+    if (with_python) {
+        // Python's unit is one object, so C sources that call into src/python join its module.
+        const python_unit = coreModule(b, target, optimize, "src/sdk/python_unit.zig", &.{
+            .{ .name = "sdk_python", .module = b.createModule(.{ .root_source_file = b.path("src/sdk/python.zig"), .imports = &.{
+                .{ .name = "python", .module = pythonImport(b) },
+                .{ .name = "files", .module = files },
+                .{ .name = "unit", .module = unit },
+            } }) },
+            .{ .name = "unit", .module = unit },
+        });
+        lib.root_module.addObject(coreUnit(b, "zembedcore-python", python_unit));
+    }
     return lib;
+}
+
+/// The root module of one of a core's units.
+fn coreModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, root: []const u8, imports: []const std.Build.Module.Import) *std.Build.Module {
+    return b.createModule(.{
+        .root_source_file = b.path(root),
+        .target = target,
+        .optimize = optimize,
+        .pic = true,
+        .strip = optimize != .debug,
+        .imports = imports,
+    });
+}
+
+/// One unit of a split core (src/abi/unit.zig), which the core's library archives.
+fn coreUnit(b: *std.Build, name: []const u8, root: *std.Build.Module) *std.Build.Step.Compile {
+    const object = b.addObject(.{ .name = name, .root_module = root });
+    object.link_function_sections = true;
+    return object;
 }
 
 /// The interpreters a core module for JavaScript hosts links beside JavaScript.

@@ -76,6 +76,9 @@ pub const Invocation = struct {
     host: ?Host = null,
 };
 
+/// The types a split core's units pass each other by pointer (src/abi/unit.zig).
+pub const unit_types = [_]type{ Invocation, Execution, Inspection, InspectOptions, Report, Call, Host, volume.Access, Allocator };
+
 /// Refuses an allocation that would hold more than `left` bytes at once.
 const Budget = struct {
     parent: Allocator,
@@ -166,13 +169,16 @@ pub fn inspect(
     const running = try Running.create(allocator, shell);
     defer running.destroy();
     const sh = &running.proc.sh;
-    var probe = volume.Volume.init(allocator);
-    defer probe.deinit();
-    probe.trace = .{ .context = sh, .before = refuse, .after = settle };
+    // On the heap and traced by method, since a split core's shell reaches volumes only by
+    // pointer (src/files/split.zig).
+    const probe = try volume.Volume.create(allocator);
+    defer probe.destroy();
+    var trace: volume.Volume.Trace = .{ .context = sh, .before = refuse, .after = settle };
+    probe.setTrace(&trace);
     var arena = std.heap.ArenaAllocator.init(allocator);
     errdefer arena.deinit();
     const copy = try arena.allocator().dupe(u8, source);
-    const report = inspector.run(sh, &probe, arena.allocator(), copy, options) catch |e|
+    const report = inspector.run(sh, probe, arena.allocator(), copy, options) catch |e|
         return switch (e) {
             error.OutOfMemory => error.OutOfMemory,
             else => error.Limit,

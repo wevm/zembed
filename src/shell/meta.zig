@@ -575,7 +575,7 @@ fn within(p: Bytes, dir: Bytes) bool {
 /// The clock's current time in nanoseconds, without advancing it.
 fn now(sh: *Shell) i64 {
     assert(sh.frames.items.len <= interp.max_frames);
-    const t = if (sh.tree) |tree| @max(sh.now, tree.now) else sh.now;
+    const t = if (sh.tree) |tree| @max(sh.now, tree.currentTime()) else sh.now;
     assert(t >= sh.now);
     return t;
 }

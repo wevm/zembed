@@ -1109,7 +1109,7 @@ const Inspector = struct {
         try ins.chdir(s.cwd);
         const full = try sh.resolve(sh.alloc(), target);
         // No command creates or removes a directory outside the write grants, or the root.
-        const root = if (ins.real) |t| eql(full, t.root) else false;
+        const root = if (ins.real) |t| eql(full, t.rootPath()) else false;
         const made = s.wrote or ins.mayName(full);
         if (made and !root and files.allows(sh.access.write, full)) return null;
         if (!sh.isDir(sh.alloc(), full)) return s.cwd;

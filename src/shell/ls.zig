@@ -656,7 +656,7 @@ fn timeText(sh: *Shell, o: *const Options, ns: i64) Error!Bytes {
     assert(ns <= std.math.maxInt(i64));
     const a = sh.alloc();
     const secs = @divFloor(ns, std.time.ns_per_s);
-    const now_s = @divFloor(@max(sh.now, if (sh.tree) |t| t.now else 0), std.time.ns_per_s);
+    const now_s = @divFloor(@max(sh.now, if (sh.tree) |t| t.currentTime() else 0), std.time.ns_per_s);
     const recent = secs <= now_s and now_s - secs < half_year;
     const fmt: Bytes = switch (o.style) {
         .full_iso => return meta.fullTime(a, ns),

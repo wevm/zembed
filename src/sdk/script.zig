@@ -219,7 +219,8 @@ pub const Pass = struct {
             p.left = running.fuelLeft();
             return error.Closed;
         }
-        assert(running.result != null);
+        // An ended run answers `advance` with true and runs nothing.
+        assert(running.advance());
         p.left = running.fuelLeft();
         var result = try running.finish();
         defer result.deinit();
