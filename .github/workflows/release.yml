@@ -774,9 +774,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.publish }}
+        # One upload at a time took 35 s for the 60 assets, so a draft takes them eight at a time
+        # and turns public once it holds them all.
         run: |
-          gh release create "$TAG" dist/* --verify-tag --title "$TAG" \
+          gh release create "$TAG" --draft --verify-tag --title "$TAG" \
             --notes-file "$RUNNER_TEMP/artifacts/release-plan/notes.md"
+          find dist -type f -print0 | xargs -0 -n 4 -P 8 gh release upload "$TAG" --clobber
+          gh release edit "$TAG" --draft=false
 
   # The packaged crate on a runner without Zig, which downloads its core from the published
   # release, then crates.io when the repository holds a token for it.
