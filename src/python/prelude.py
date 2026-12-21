@@ -3765,18 +3765,7 @@ _SELF_MATCH = (bool, bytearray, bytes, dict, float, frozenset, int, list, set, s
 @_export
 def ascii(o):
     r = repr(o)
-    out = []
-    for c in r:
-        o2 = ord(c)
-        if o2 < 0x80:
-            out.append(c)
-        elif o2 < 0x100:
-            out.append("\\x%02x" % o2)
-        elif o2 < 0x10000:
-            out.append("\\u%04x" % o2)
-        else:
-            out.append("\\U%08x" % o2)
-    return "".join(out)
+    return r if r.isascii() else _native.str_ascii(r)
 
 
 @_export

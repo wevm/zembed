@@ -43,6 +43,10 @@ def _c_partial(base, recursive_repr):
             slot.__set__(self, value)
         return property(get, set)
 
+    func_get = slots["func"].__get__
+    args_get = slots["args"].__get__
+    kw_get = slots["keywords"].__get__
+
     class partial(base):
         __slots__ = ("_ready",)
         __doc__ = base.__doc__
@@ -68,7 +72,8 @@ def _c_partial(base, recursive_repr):
                 self._ready = True
 
         def __call__(self, /, *args, **keywords):
-            func, pto_args, kw = self.func, self.args, self.keywords
+            # The slots read directly, since a call is the hot path of a partial.
+            func, pto_args, kw = func_get(self, base), args_get(self, base), kw_get(self, base)
             phcount = self._phcount
             if phcount:
                 try:

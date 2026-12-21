@@ -147,6 +147,7 @@ pub const entries = [_]Entry{
     ba("pop", bytearrayPop),
     ba("clear", bytearrayClear),
     .{ .owner = .native, .name = "str_intern", .func = strIntern, .kind = .function },
+    .{ .owner = .native, .name = "str_ascii", .func = strAscii, .kind = .function },
     .{ .owner = .native, .name = "bytes_from_list", .func = bytesFromList, .kind = .function },
     .{ .owner = .native, .name = "bytearray_from_list", .func = bytearrayFromList, .kind = .function },
     .{ .owner = .native, .name = "bytearray_set", .func = bytearraySet, .kind = .function },
@@ -1500,7 +1501,7 @@ pub fn percentFast(vm: *Vm, fmt_v: Value, args: Value) Err!?Value {
     assert(text.isStr(vm, fmt_v));
     const single = [1]Value{args};
     const items: []const Value = if (args.isRef() and vm.heap.kind(args.asRef()) == .tuple and
-        object.classOf(vm, args) == vm.class(.tuple)) object.tupleItems(vm, args.asRef()) else if (exactInt(vm, args) or text.isExactStr(vm, args)) &single else return null;
+        object.classOf(vm, args) == vm.class(.tuple)) object.tupleItems(vm, args.asRef()) else if (exactInt(vm, args) or args.isFloat() or text.isExactStr(vm, args)) &single else return null;
     var out = text.Buf.init(vm);
     defer out.deinit();
     var body = text.Buf.init(vm);
@@ -1529,7 +1530,20 @@ pub fn percentFast(vm: *Vm, fmt_v: Value, args: Value) Err!?Value {
             if (i - digits_at < 5) width = width * 10 + (fmt[i] - '0');
         }
         if (i - digits_at > 4 or i >= fmt.len) return null;
+        // A precision of up to 2 digits applies to the float conversions only.
+        var prec: ?u8 = null;
+        if (fmt[i] == '.') {
+            i += 1;
+            const prec_at = i;
+            var p: u8 = 0;
+            while (i < fmt.len and fmt[i] >= '0' and fmt[i] <= '9') : (i += 1) {
+                if (i - prec_at < 2) p = p * 10 + (fmt[i] - '0');
+            }
+            if (i - prec_at > 2 or i >= fmt.len) return null;
+            prec = p;
+        }
         const conv = fmt[i];
+        if (prec != null and std.mem.indexOfScalar(u8, "eEfFgG", conv) == null) return null;
         i += 1;
         if (conv == '%') {
             if (i != j + 2) return null;
@@ -1551,6 +1565,28 @@ pub fn percentFast(vm: *Vm, fmt_v: Value, args: Value) Err!?Value {
                     chars = body.items().len;
                 } else return null;
                 zero = false;
+            },
+            'r', 'a' => {
+                if (exactInt(vm, v)) {
+                    try num.formatInt(vm, &body, v, .{ .kind = 'd' });
+                } else if (text.isExactStr(vm, v)) {
+                    const r = try text.reprOf(vm, v);
+                    if (conv == 'a') try writeAscii(&body, text.slice(vm, r)) else try body.add(text.slice(vm, r));
+                } else return null;
+                chars = text.countChars(body.items());
+                zero = false;
+            },
+            'e', 'E', 'f', 'F', 'g', 'G' => {
+                if (!v.isFloat() and !v.isSmall()) return null;
+                const f: f64 = if (v.isFloat()) v.asFloat() else @floatFromInt(v.asSmall());
+                // A zero pad of a non-finite value pads with spaces, which this path skips.
+                if (zero and !std.math.isFinite(f)) return null;
+                var spec_buf: [8]u8 = undefined;
+                const spec = std.fmt.bufPrint(&spec_buf, ".{d}{c}", .{ prec orelse 6, conv }) catch
+                    unreachable;
+                const r = try num.format(vm, Value.float(f), spec) orelse return null;
+                try body.add(text.slice(vm, r));
+                chars = body.items().len;
             },
             'd', 'i', 'x', 'X', 'o' => {
                 if (!exactInt(vm, v)) return null;
@@ -1585,6 +1621,35 @@ fn exactInt(vm: *Vm, v: Value) bool {
 
 /// `_native.str_intern(s)`: the interned str equal to the exact str `s`, which the names in
 /// compiled code share, as `sys.intern` returns.
+/// Writes `s` with each character above 127 escaped as `ascii()` writes it.
+fn writeAscii(out: *text.Buf, bytes: []const u8) Err!void {
+    var i: usize = 0;
+    while (i < bytes.len) {
+        const c = text.nextCp(bytes, &i);
+        if (c < 0x80) {
+            try out.byte(@intCast(c));
+        } else if (c < 0x100) {
+            try out.print("\\x{x:0>2}", .{c});
+        } else if (c < 0x10000) {
+            try out.print("\\u{x:0>4}", .{c});
+        } else {
+            try out.print("\\U{x:0>8}", .{c});
+        }
+    }
+    assert(i == bytes.len);
+}
+
+/// `str_ascii(text)`: the text with every character above 127 escaped, the step `ascii()`
+/// takes after `repr()`.
+fn strAscii(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "str_ascii", 1, 1);
+    if (!text.isStr(vm, a.at(0))) return vm.typeError("str_ascii() takes a str", .{});
+    var out = text.Buf.init(vm);
+    defer out.deinit();
+    try writeAscii(&out, text.slice(vm, a.at(0)));
+    return out.toStr();
+}
+
 fn strIntern(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "str_intern", 1, 1);
     const v = a.at(0);

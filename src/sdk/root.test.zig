@@ -5490,3 +5490,14 @@ test "py: a set subclass orders against a set by its keys" {
         \\print(frozenset([1]) != SetSubclass([1]))
     , 0, "True True\nFalse\n", "");
 }
+
+test "py: printf-style %a, %r and float conversions match ascii() and format()" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The native path formats these, and the prelude keeps the flags it lacks.
+    try expectPython(box.py,
+        \\print('%a|%r|%.12g|%5.2f|%e|%-6.1f|%g' % ('é', 'x', 1/3, 2.5, 10, -0.25, 1e20))
+        \\print(ascii('é\U0001f600\u3000'), '%s %.3g' % (1.5, 2))
+    , 0, "'\\xe9'|'x'|0.333333333333| 2.50|1.000000e+01|-0.2  |1e+20\n" ++
+        "'\\xe9\\U0001f600\\u3000' 1.5 2\n", "");
+}

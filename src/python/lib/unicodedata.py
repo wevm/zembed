@@ -88,6 +88,11 @@ class UCD:
         return f
 
     def normalize(self, form, unistr, /):
+        # Exact strings skip the argument checks, since a caller may normalize every character.
+        if type(unistr) is str and type(form) is str:
+            f = _FORMS.get(form)
+            if f is not None:
+                return _native.ucd_normalize(f, unistr, self._old)
         f = self._form("normalize", form, unistr)
         r = _native.ucd_normalize(f, unistr, self._old)
         if type(unistr) is not str and r is unistr:
@@ -95,6 +100,10 @@ class UCD:
         return r
 
     def is_normalized(self, form, unistr, /):
+        if type(unistr) is str and type(form) is str:
+            f = _FORMS.get(form)
+            if f is not None:
+                return _native.ucd_normalize(f, unistr, self._old) == unistr
         f = self._form("is_normalized", form, unistr)
         return _native.ucd_normalize(f, unistr, self._old) == unistr
 
