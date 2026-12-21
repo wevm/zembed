@@ -1419,6 +1419,8 @@ pub fn build(b: *std.Build) void {
     // every schedule, and the budget packet's planted bugs name `sim-budget`.
     {
         const seeds: u64 = 60;
+        // Each seed here once failed, in CI or by hand, and runs with the first seeds.
+        const failed_seeds = [_]u64{20808018462};
         const backend = jsCellModule(b, b.graph.host, sim_mode, realm_stored);
         const files = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig"), .target = b.graph.host, .optimize = sim_mode });
         const budget_sdk = b.createModule(.{
@@ -1448,7 +1450,14 @@ pub fn build(b: *std.Build) void {
             run.has_side_effects = true;
         } else _ = parallel(run);
         sim_step.dependOn(&run.step);
-        b.step("sim-budget", "Spend one budget across a tree of JavaScript, shell and Python").dependOn(&run.step);
+        const budget_step = b.step("sim-budget", "Spend one budget across a tree of JavaScript, shell and Python");
+        budget_step.dependOn(&run.step);
+        if (sim_seed == null) for (failed_seeds) |failed| {
+            const again = parallel(b.addRunArtifact(exe));
+            again.addArgs(&.{ b.fmt("{d}", .{failed}), "1" });
+            sim_step.dependOn(&again.step);
+            budget_step.dependOn(&again.step);
+        };
     }
 
     // Sizes against bench/budgets.zon: the stripped ReleaseSafe cell and the wasm module.

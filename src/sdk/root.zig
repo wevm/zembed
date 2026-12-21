@@ -3845,7 +3845,18 @@ const Report = struct {
         const tags = "costmlny";
         var total: u32 = 0;
         for (lengths) |length| total += length;
-        const order = report.order orelse blk: {
+        const order = pick: {
+            if (report.order) |given| {
+                if (report.@"error" == null) break :pick given;
+                // A hard stop can land between the prelude's push to a list and its push to
+                // the order, so a failed run's order can disagree with its lists. Its events
+                // then follow the grouped order.
+                var counted: u32 = 0;
+                for (lengths, tags) |length, tag| {
+                    if (std.mem.countScalar(u8, given, tag) == length) counted += length;
+                }
+                if (counted == total and given.len == total) break :pick given;
+            }
             const grouped = try gpa.alloc(u8, total);
             var offset: u32 = 0;
             for (lengths, tags) |length, tag| {
@@ -3853,7 +3864,7 @@ const Report = struct {
                 offset += length;
             }
             assert(offset == total);
-            break :blk grouped;
+            break :pick grouped;
         };
         if (order.len != total) return error.InvalidReport;
         const items = try gpa.alloc(Event, total);

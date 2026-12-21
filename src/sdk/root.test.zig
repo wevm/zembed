@@ -3269,6 +3269,34 @@ test "exec: distinguishes guest exceptions from real fuel and heap limits" {
     try expectEqual(sdk.Status.ok, cell.state().status);
 }
 
+test "exec: a fuel stop between a call's two records reports the limit" {
+    // The prelude records a call in its list and then in the event order. A stop between the
+    // two, at 528 fuel on the default image, failed with InvalidReport. Every budget from 100 to
+    // 2,000 now ends ok or with the fuel limit.
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{
+        sdk.javascript(.{}),
+        sdk.tool(.{ .name = "market", .actions = &.{.{ .name = "price", .run = host.price }} }),
+    } });
+    defer box.deinit();
+    const source =
+        \\const [a, b] = await Promise.all([tools.market.price(1), tools.market.price(2)])
+        \\text(a + b)
+    ;
+    var limited: u32 = 0;
+    for (100..2_001) |fuel| {
+        if (box.js.exec(source, .{ .limits = .{ .fuel = fuel } })) |run| {
+            var finished = run;
+            defer finished.deinit();
+            try host.expectOnly(finished, "42");
+        } else |err| {
+            try expectEqual(error.Limited, err);
+            limited += 1;
+        }
+    }
+    try expect(limited > 0);
+    try expect(limited < 1_901);
+}
+
 test "exec: stops at the cumulative action limit before dispatching a partial batch" {
     var counter: host.Counter = .{};
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{

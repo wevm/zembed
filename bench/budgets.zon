@@ -66,7 +66,9 @@
     // Operation IDs on backend changes, with the C ABI's `operate` hook and the ID each change
     // carries through the volume, took it from 1,427,414 to 1,433,059 bytes: about 5,580 in
     // code and one function, no data.
-    .core_wasm_bytes = 1_433_100,
+    // A failed report whose order disagrees with its lists, which takes the grouped order,
+    // took it from 1,433,093 to 1,433,192 bytes.
+    .core_wasm_bytes = 1_433_200,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -99,7 +101,8 @@
     // charge of an entered script's reply to the call tree took it to 3,036,831 bytes.
     // Operation IDs on backend changes, as in the core module above, took it to 3,044,420.
     // A check for a stop between the slices of an entered script took it to 3,044,682 bytes.
-    .core_sh_wasm_bytes = 3_044_700,
+    // The grouped order of a torn failed report, as in the core module, took it to 3,044,781.
+    .core_sh_wasm_bytes = 3_044_800,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -162,5 +165,6 @@
     // Python's level count took it to 4,892,550.
     // Operation IDs on backend changes, as in the core module above, took it to 4,900,791.
     // A check for a stop between the slices of an entered script took it to 4,901,213 bytes.
-    .core_py_wasm_bytes = 4_901_300,
+    // The grouped order of a torn failed report, as in the core module, took it to 4,901,312.
+    .core_py_wasm_bytes = 4_901_400,
 }
