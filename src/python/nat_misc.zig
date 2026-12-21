@@ -130,6 +130,7 @@ pub const entries = [_]Entry{
     prop(.method_descriptor, "__name__", builtinName),
     prop(.method_descriptor, "__qualname__", descriptorQualname),
     prop(.method_descriptor, "__objclass__", descriptorObjclass),
+    m(.method_descriptor, "__get__", descriptorGet),
     m(.generator, "send", genSend),
     m(.generator, "throw", genThrowWarn),
     m(.generator, "_throw", genThrow),
@@ -775,6 +776,29 @@ fn descriptorObjclass(vm: *Vm, a: Args) Err!Value {
     // A method of the `_native` module belongs to no builtin class and reports `object`.
     if (e.owner != .class) return .ref(vm.class(.object));
     return .ref(vm.class(e.owner.class));
+}
+
+/// `descr.__get__(obj, owner=None)`: the method bound to `obj`, or the descriptor itself for
+/// a class, as CPython's `method_get` behind `wrap_descr_get`.
+fn descriptorGet(vm: *Vm, a: Args) Err!Value {
+    if (a.count() < 2 or a.count() > 3) {
+        return vm.typeError("expected 1 or 2 arguments, got {d}", .{a.count() -| 1});
+    }
+    const d = a.at(0);
+    const obj = a.at(1);
+    const owner = if (a.count() > 2) a.at(2) else Value.none;
+    if (obj == .none) {
+        if (owner == .none) return vm.typeError("__get__(None, None) is invalid", .{});
+        return d;
+    }
+    const cls = (try descriptorObjclass(vm, a)).asRef();
+    if (!object.isInstance(vm, obj, cls)) {
+        const idx: u32 = @intCast(vm.heap.field(d.asRef(), 0).asSmall());
+        return vm.typeError("descriptor '{s}' for '{s}' objects doesn't apply to a '{s}' object", .{
+            natives.all[idx].name, object.className(vm, cls), object.typeName(vm, obj),
+        });
+    }
+    return object.bindNative(vm, d, obj);
 }
 
 fn builtinName(vm: *Vm, a: Args) Err!Value {

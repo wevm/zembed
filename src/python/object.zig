@@ -477,7 +477,8 @@ fn isMethodNative(vm: *Vm, v: Value) bool {
     return classOf(vm, v) == vm.class(.method_descriptor);
 }
 
-fn bindNative(vm: *Vm, native: Value, self: Value) Err!Value {
+/// A method descriptor bound to `self`, as a builtin method.
+pub fn bindNative(vm: *Vm, native: Value, self: Value) Err!Value {
     const off = native.asRef();
     const n = try vm.heap.allocValues(.native, vm.class(.builtin_function), 3, .none);
     vm.heap.field(n, 0).* = vm.heap.field(off, 0).*;

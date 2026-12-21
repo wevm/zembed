@@ -5877,3 +5877,29 @@ test "py: a call reports keyword errors before extra positional arguments" {
         \\
     , "");
 }
+
+test "py: a method descriptor binds through __get__ and names a wrong receiver" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A slot wrapper and a method word a wrong receiver differently, as in CPython.
+    try expectPython(box.py,
+        \\bound = str.lower.__get__('ABC')
+        \\print(bound(), type(bound).__name__, bound.__self__)
+        \\print(str.lower.__get__(None, str) is str.lower)
+        \\calls = (lambda: set.add(0, 1), lambda: set.add.__get__(0), lambda: int.__repr__('x'),
+        \\         lambda: str.lower.__get__(None, None))
+        \\for call in calls:
+        \\    try:
+        \\        call()
+        \\    except TypeError as e:
+        \\        print(e)
+    , 0,
+        \\abc builtin_function_or_method ABC
+        \\True
+        \\descriptor 'add' for 'set' objects doesn't apply to a 'int' object
+        \\descriptor 'add' for 'set' objects doesn't apply to a 'int' object
+        \\descriptor '__repr__' requires a 'int' object but received a 'str'
+        \\__get__(None, None) is invalid
+        \\
+    , "");
+}

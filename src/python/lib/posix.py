@@ -149,16 +149,16 @@ def _stat(t, full):
                         a / 1e9, m / 1e9, c / 1e9, a, m, c))
 
 
-def fspath(p):
-    if isinstance(p, (str, bytes)):
-        return p
-    f = getattr(type(p), "__fspath__", None)
+def fspath(path):
+    if isinstance(path, (str, bytes)):
+        return path
+    f = getattr(type(path), "__fspath__", None)
     if f is None:
-        raise TypeError("expected str, bytes or os.PathLike object, not " + type(p).__name__)
-    r = f(p)
+        raise TypeError("expected str, bytes or os.PathLike object, not " + type(path).__name__)
+    r = f(path)
     if not isinstance(r, (str, bytes)):
         raise TypeError("expected %s.__fspath__() to return str or bytes, not %s"
-                        % (type(p).__name__, type(r).__name__))
+                        % (type(path).__name__, type(r).__name__))
     return r
 
 
@@ -218,43 +218,43 @@ def getcwdb():
     return _cwd[0].encode()
 
 
-def chdir(p):
-    if isinstance(p, int):
-        f = _fd(p)
+def chdir(path):
+    if isinstance(path, int):
+        f = _fd(path)
         if not f[3]:
             raise NotADirectoryError(20, "Not a directory")
         _cwd[0] = f[0]
         return
-    full = _full(p)
-    t = _fs(_native.file_stat(full), p)
+    full = _full(path)
+    t = _fs(_native.file_stat(full), path)
     if not t[0]:
-        raise NotADirectoryError(20, "Not a directory", p)
+        raise NotADirectoryError(20, "Not a directory", path)
     _cwd[0] = full
 
 
-def stat(p, *, dir_fd=None, follow_symlinks=True):
-    _path_t(p, "stat", True)
-    if isinstance(p, int):
-        return fstat(p)
-    full = _at(p, dir_fd)
+def stat(path, *, dir_fd=None, follow_symlinks=True):
+    _path_t(path, "stat", True)
+    if isinstance(path, int):
+        return fstat(path)
+    full = _at(path, dir_fd)
     if full == _EXECUTABLE:
         return stat_result((0o100755, 0, 0, 1, 0, 0, 0, 0, 0, 0))
     if full == "/dev/null":
         # The device `open` serves on every host.
         return stat_result((0o020666, 0, 0, 1, 0, 0, 0, 0, 0, 0))
     describe = _native.file_stat if follow_symlinks else _native.file_lstat
-    return _stat(_fs(describe(full), p), full)
+    return _stat(_fs(describe(full), path), full)
 
 
-def lstat(p, *, dir_fd=None):
-    _path_t(p, "lstat", False)
-    return stat(p, dir_fd=dir_fd, follow_symlinks=False)
+def lstat(path, *, dir_fd=None):
+    _path_t(path, "lstat", False)
+    return stat(path, dir_fd=dir_fd, follow_symlinks=False)
 
 
-def access(p, mode, *, dir_fd=None, effective_ids=False, follow_symlinks=True):
-    """Whether `p` exists. A directory is searchable, but no file is executable, since the
+def access(path, mode, *, dir_fd=None, effective_ids=False, follow_symlinks=True):
+    """Whether `path` exists. A directory is searchable, but no file is executable, since the
     sandbox runs no programs but nested interpreters, which `_posixsubprocess` starts."""
-    full = _at(p, dir_fd)
+    full = _at(path, dir_fd)
     if full == _EXECUTABLE:
         return not (mode & W_OK)
     t = (_native.file_stat if follow_symlinks else _native.file_lstat)(full)
@@ -359,26 +359,26 @@ class _Scan:
         pass
 
 
-def scandir(p="."):
-    return _Scan(p if isinstance(p, int) else fspath(p))
+def scandir(path="."):
+    return _Scan(path if isinstance(path, int) else fspath(path))
 
 
-def mkdir(p, mode=0o777, *, dir_fd=None):
-    full = _at(p, dir_fd)
+def mkdir(path, mode=0o777, *, dir_fd=None):
+    full = _at(path, dir_fd)
     if type(_native.file_stat(full)) is not int:
-        raise FileExistsError(17, "File exists", p)
-    _fs(_native.file_mkdir(full), p)
+        raise FileExistsError(17, "File exists", path)
+    _fs(_native.file_mkdir(full), path)
     _create_mode(full, mode)
 
 
-def remove(p, *, dir_fd=None):
-    full = _at(p, dir_fd)
+def remove(path, *, dir_fd=None):
+    full = _at(path, dir_fd)
     # A descriptor open on the file keeps its bytes, as an unlinked inode lives while a
     # descriptor refers to it. The descriptors' entries take the bytes before the volume
     # drops them.
     opened = [f for f in _fds.values() if f[0] == full and not f[3]]
     data = _native.file_read(full) if opened else None
-    _fs(_native.file_remove(full, False), p)
+    _fs(_native.file_remove(full, False), path)
     _native.wrote(full)
     if type(data) is not int and opened:
         mem = bytearray(data)
@@ -390,8 +390,8 @@ def remove(p, *, dir_fd=None):
 unlink = remove
 
 
-def rmdir(p, *, dir_fd=None):
-    _fs(_native.file_remove(_at(p, dir_fd), True), p)
+def rmdir(path, *, dir_fd=None):
+    _fs(_native.file_remove(_at(path, dir_fd), True), path)
 
 
 def rename(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
@@ -409,16 +409,16 @@ def replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
     rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
 
-def chmod(p, mode, *, dir_fd=None, follow_symlinks=True):
+def chmod(path, mode, *, dir_fd=None, follow_symlinks=True):
     if not isinstance(mode, int):
         raise TypeError("'%s' object cannot be interpreted as an integer" % type(mode).__name__)
-    if isinstance(p, int):
-        return fchmod(p, mode)
-    full = _at(p, dir_fd)
-    if not follow_symlinks and _fs(_native.file_lstat(full), p)[4]:
+    if isinstance(path, int):
+        return fchmod(path, mode)
+    full = _at(path, dir_fd)
+    if not follow_symlinks and _fs(_native.file_lstat(full), path)[4]:
         # Linux keeps no mode on a symbolic link.
-        raise OSError(95, "Operation not supported", p)
-    _fs(_native.file_chmod(full, mode), p)
+        raise OSError(95, "Operation not supported", path)
+    _fs(_native.file_chmod(full, mode), path)
 
 
 def fchmod(fd, mode):
@@ -428,26 +428,26 @@ def fchmod(fd, mode):
     _fs(_native.file_chmod(f[0], mode), f[0])
 
 
-def chown(p, uid, gid, *, dir_fd=None, follow_symlinks=True):
+def chown(path, uid, gid, *, dir_fd=None, follow_symlinks=True):
     """Set the owner and group, where -1 keeps one. A host without owners keeps the ones it
     reports and refuses any other with EPERM."""
-    if isinstance(p, int):
-        return fchown(p, uid, gid)
+    if isinstance(path, int):
+        return fchown(path, uid, gid)
     for v in (uid, gid):
         if not isinstance(v, int):
             raise TypeError("'%s' object cannot be interpreted as an integer" % type(v).__name__)
-    full = _at(p, dir_fd)
+    full = _at(path, dir_fd)
     describe = _native.file_stat if follow_symlinks else _native.file_lstat
-    st = _stat(_fs(describe(full), p), full)
+    st = _stat(_fs(describe(full), path), full)
     uid = st.st_uid if uid == -1 else uid
     gid = st.st_gid if gid == -1 else gid
     if (uid, gid) == (st.st_uid, st.st_gid):
         return
-    _fs(_native.file_chown(full, uid, gid), p)
+    _fs(_native.file_chown(full, uid, gid), path)
 
 
-def lchown(p, uid, gid):
-    chown(p, uid, gid, follow_symlinks=False)
+def lchown(path, uid, gid):
+    chown(path, uid, gid, follow_symlinks=False)
 
 
 def fchown(fd, uid, gid):
@@ -457,7 +457,7 @@ def fchown(fd, uid, gid):
     chown(f[0], uid, gid)
 
 
-def utime(p, times=None, *, ns=None, dir_fd=None, follow_symlinks=True):
+def utime(path, times=None, *, ns=None, dir_fd=None, follow_symlinks=True):
     if times is not None and ns is not None:
         raise ValueError("utime: you may specify either 'times' or 'ns' but not both")
     if ns is not None:
@@ -474,22 +474,22 @@ def utime(p, times=None, *, ns=None, dir_fd=None, follow_symlinks=True):
         atime, mtime = (int(t * 1_000_000_000) for t in times)
     else:
         atime = mtime = __import__("time").time_ns()
-    if isinstance(p, int):
-        full = _fd(p)[0]
+    if isinstance(path, int):
+        full = _fd(path)[0]
         if full.startswith("<"):
             return
     else:
-        full = _at(p, dir_fd)
+        full = _at(path, dir_fd)
     if not follow_symlinks:
         # The host sets the times of the file a link names, never of the link.
         raise NotImplementedError("utime: follow_symlinks unavailable on this platform")
-    _fs(_native.file_stat(full), p)
-    _fs(_native.file_utime(full, atime, mtime), p)
+    _fs(_native.file_stat(full), path)
+    _fs(_native.file_utime(full, atime, mtime), path)
 
 
-def readlink(p, *, dir_fd=None):
-    target = _fs(_native.file_readlink(_at(p, dir_fd)), p)
-    if isinstance(fspath(p), bytes):
+def readlink(path, *, dir_fd=None):
+    target = _fs(_native.file_readlink(_at(path, dir_fd)), path)
+    if isinstance(fspath(path), bytes):
         return target.encode("utf-8", "surrogateescape")
     return target
 
@@ -824,10 +824,10 @@ def ftruncate(fd, length):
     _store(f, data[:length] + b"\0" * max(0, length - len(data)), False)
 
 
-def truncate(p, length):
-    if isinstance(p, int):
-        return ftruncate(p, length)
-    fd = open(p, O_WRONLY)
+def truncate(path, length):
+    if isinstance(path, int):
+        return ftruncate(path, length)
+    fd = open(path, O_WRONLY)
     try:
         ftruncate(fd, length)
     finally:

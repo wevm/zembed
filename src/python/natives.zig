@@ -86,6 +86,22 @@ const object_init = blk: {
     @compileError("object.__init__ is not registered");
 };
 
+/// The special methods CPython implements as slot wrappers, from `slotdefs` in typeobject.c.
+const slot_names = [_][]const u8{
+    "__getattribute__", "__getattr__", "__setattr__", "__delattr__", "__repr__", "__hash__",
+    "__call__", "__str__", "__lt__", "__le__", "__eq__", "__ne__", "__gt__", "__ge__", "__iter__",
+    "__next__", "__get__", "__set__", "__delete__", "__init__", "__del__", "__buffer__",
+    "__release_buffer__", "__await__", "__aiter__", "__anext__", "__add__", "__radd__", "__sub__",
+    "__rsub__", "__mul__", "__rmul__", "__mod__", "__rmod__", "__divmod__", "__rdivmod__",
+    "__pow__", "__rpow__", "__neg__", "__pos__", "__abs__", "__bool__", "__invert__", "__lshift__",
+    "__rlshift__", "__rshift__", "__rrshift__", "__and__", "__rand__", "__xor__", "__rxor__",
+    "__or__", "__ror__", "__int__", "__float__", "__iadd__", "__isub__", "__imul__", "__imod__",
+    "__ipow__", "__ilshift__", "__irshift__", "__iand__", "__ixor__", "__ior__", "__floordiv__",
+    "__rfloordiv__", "__truediv__", "__rtruediv__", "__ifloordiv__", "__itruediv__", "__index__",
+    "__matmul__", "__rmatmul__", "__imatmul__", "__len__", "__getitem__", "__setitem__",
+    "__delitem__", "__contains__",
+};
+
 pub fn call(vm: *Vm, index: u32, a: Args) Err!Value {
     assert(index < all.len);
     try vm.charge(1);
@@ -99,7 +115,12 @@ pub fn call(vm: *Vm, index: u32, a: Args) Err!Value {
     if (e.kind == .method and e.owner == .class and !object.isInstance(vm, a.at(0), vm.class(e.owner.class))) {
         // A method reads its receiver's layout, so a receiver of another class stops here.
         const owner = object.className(vm, vm.class(e.owner.class));
-        return vm.typeError("descriptor '{s}' requires a '{s}' object but received a '{s}'", .{ e.name, owner, object.typeName(vm, a.at(0)) });
+        const shown = object.typeName(vm, a.at(0));
+        // A slot wrapper words it as CPython's `wrapperdescr_call`, a method as `descr_check`.
+        for (slot_names) |n| if (std.mem.eql(u8, n, e.name)) {
+            return vm.typeError("descriptor '{s}' requires a '{s}' object but received a '{s}'", .{ e.name, owner, shown });
+        };
+        return vm.typeError("descriptor '{s}' for '{s}' objects doesn't apply to a '{s}' object", .{ e.name, owner, shown });
     }
     if (e.kind == .static and e.owner == .class and a.count() > 0 and comptime_new[index]) {
         // Each `__new__` reads argument 0 as a class it may instantiate.

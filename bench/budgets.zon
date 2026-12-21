@@ -148,5 +148,6 @@
     // The `__class__` check of `isinstance` and special descriptors took it to 4,922,203.
     // Import errors that name a circular import or a shadowed module took it to 4,925,665.
     // Type checks of `object.__new__`, set subclass comparisons and call errors: 4,928,212.
-    .core_py_wasm_bytes = 4_929_000,
+    // A method descriptor's `__get__` and CPython's receiver messages took it to 4,929,130.
+    .core_py_wasm_bytes = 4_930_000,
 }
