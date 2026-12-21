@@ -144,6 +144,9 @@ pub fn boot(vm: *Vm) StartError!void {
     }
     vm.done = null;
     vm.depth = 0;
+    // The prelude's run ended through the exit hooks, which a user's run starts again.
+    vm.exit_hooks_ran = false;
+    vm.report_status = 1;
     gc.collect(vm);
     vm.collections = 0;
     fresh(&vm.heap);

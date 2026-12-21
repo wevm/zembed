@@ -4935,6 +4935,19 @@ test "py: a throw chains only to an exception its generators handle" {
         "instance exception may not have a separate value\n", "");
 }
 
+test "py: atexit callbacks run when the program ends" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The callbacks run last registered first, after `sys.exit`, which keeps its status.
+    try expectPython(box.py,
+        \\import atexit, sys
+        \\atexit.register(print, "saved")
+        \\atexit.register(lambda: print("first"))
+        \\print("working")
+        \\sys.exit(4)
+    , 4, "working\nfirst\nsaved\n", "");
+}
+
 test "py: select and poll wake when another thread makes a socket readable" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

@@ -196,6 +196,26 @@ def _report(e):
     _native.write(2, "".join(out))
 
 
+def _exit_hooks():
+    # The end of the run, as CPython's finalization: `threading._shutdown` runs its atexit
+    # calls and waits for the threads that are not daemons, then the atexit callbacks run.
+    mods = sys.modules
+    threading = mods.get("threading")
+    if threading is not None:
+        try:
+            threading._shutdown()
+        except BaseException as e:
+            out = ["Exception ignored on threading shutdown:\n"]
+            _format_chain(e, out, [])
+            _native.write(2, "".join(out))
+    atexit = mods.get("atexit")
+    if atexit is not None:
+        try:
+            atexit._run_exitfuncs()
+        except BaseException:
+            pass
+
+
 def _report_exit(code):
     try:
         sys.stdout.flush()

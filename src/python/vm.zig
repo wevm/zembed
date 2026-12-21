@@ -713,6 +713,8 @@ pub const Vm = struct {
     /// `gc.collect()` asked for a collection, which runs when its call returns `NeedGc`.
     gc_requested: bool = false,
     report_status: u8 = 1,
+    /// The run's exit hooks started, so the next end of a `report` frame ends the run.
+    exit_hooks_ran: bool = false,
     /// A dict probe met a key with the probe's hash whose `__eq__` is Python, so a miss is not
     /// final and the caller takes its Python path.
     eq_deferred: bool = false,
@@ -3786,11 +3788,12 @@ pub const Vm = struct {
             return vm.raiseFmt(.TypeError, "__init__() should return None, not '{s}'", .{object.typeName(vm, value)});
         }
         if (mode == .top or mode == .report) {
+            const status = if (mode == .report) vm.report_status else 0;
+            // The hooks' frame exists before the pop, so a collection retries the return whole.
+            const hooks = try vm.exitHooks();
             vm.roots.frame = 0;
             vm.depth -= 1;
-            vm.flush();
-            vm.done = .{ .status = if (mode == .report) vm.report_status else 0 };
-            return;
+            return vm.finish(hooks, status);
         }
         if (mode == .first or mode == .hash) return vm.deliverProtocol(frame, mode, value);
         const extra = vm.heap.field(frame, F.extra).*;
@@ -3921,7 +3924,7 @@ pub const Vm = struct {
         // ends the loop that drives the generator.
         if (vm.heap.field(frame, F.gen).* != .none) try call_mod.generatorRaised(vm, frame);
         const e = vm.roots.exc;
-        if (mode == .top) return vm.uncaught(frame, e);
+        if (mode == .top) return vm.uncaught(e);
         if (mode == .report) {
             // The reporter itself failed. End the run without another report.
             vm.roots.frame = 0;
@@ -3950,11 +3953,18 @@ pub const Vm = struct {
         // The caller adds its own traceback entry as the exception passes through.
     }
 
-    fn uncaught(vm: *Vm, frame: u32, e: Value) Err!void {
+    fn uncaught(vm: *Vm, e: Value) Err!void {
         if (object.isInstance(vm, e, vm.class(.SystemExit))) {
+            const hooks = vm.exitHooks() catch |err| switch (err) {
+                error.NeedGc => {
+                    vm.reraise = true;
+                    return err;
+                },
+                else => return err,
+            };
             vm.unwinding = false;
             vm.roots.exc = .none;
-            return vm.dispatchExit(frame, e);
+            return vm.dispatchExit(e, hooks);
         }
         vm.report_status = 1;
         const outcome = vm.preludeCall("_report", &.{e}) catch |err| switch (err) {
@@ -3991,23 +4001,20 @@ pub const Vm = struct {
         vm.done = .{ .status = 1 };
     }
 
-    fn dispatchExit(vm: *Vm, frame: u32, e: Value) Err!void {
-        _ = frame;
+    fn dispatchExit(vm: *Vm, e: Value, hooks: ?u32) Err!void {
         const raw = object.exitCode(vm, e);
         // A bool is an int, so `sys.exit(False)` exits with status 0.
         const code_value: Value = if (raw.isBool()) Value.small(@intFromBool(raw == .true)).? else raw;
         if (code_value.isSmall()) {
             vm.roots.frame = 0;
-            vm.flush();
-            vm.done = .{ .status = @truncate(@as(u64, @bitCast(code_value.asSmall()))) };
-            return;
+            return vm.finish(hooks, @truncate(@as(u64, @bitCast(code_value.asSmall()))));
         }
         if (code_value == .none) {
             vm.roots.frame = 0;
-            vm.flush();
-            vm.done = .{ .status = 0 };
-            return;
+            return vm.finish(hooks, 0);
         }
+        // The report's frame ends in `deliver`, which starts the hooks then.
+        if (hooks != null) vm.exit_hooks_ran = false;
         vm.report_status = 1;
         const outcome = try vm.preludeCall("_report_exit", &.{code_value});
         vm.roots.frame = 0;
@@ -4021,6 +4028,33 @@ pub const Vm = struct {
                 vm.done = .{ .status = 1 };
             },
         }
+    }
+
+    /// The frame of the prelude's `_exit_hooks`, which waits for non-daemon threads and runs
+    /// the atexit callbacks as CPython's finalization does, or null once they started.
+    fn exitHooks(vm: *Vm) Err!?u32 {
+        if (vm.exit_hooks_ran) return null;
+        const outcome = try vm.preludeCall("_exit_hooks", &.{});
+        vm.exit_hooks_ran = true;
+        return switch (outcome) {
+            .frame => |f| f,
+            else => null,
+        };
+    }
+
+    /// End the run with `status`, after the hooks' frame when there is one. The current frame
+    /// is already gone.
+    fn finish(vm: *Vm, hooks: ?u32, status: u8) void {
+        assert(vm.roots.frame == 0);
+        if (hooks) |f| {
+            assert(vm.exit_hooks_ran);
+            vm.report_status = status;
+            vm.enter(f, .report, 0);
+            vm.heap.field(f, F.back).* = .none;
+            return;
+        }
+        vm.flush();
+        vm.done = .{ .status = status };
     }
 
     /// Flush `sys.stdout` and `sys.stderr` buffers kept in Python. The natives write through.
