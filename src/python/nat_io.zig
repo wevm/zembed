@@ -34,6 +34,8 @@ pub const entries = [_]Entry{
     native("io_text_readline", textReadline),
     native("io_text_read", textRead),
     native("io_utf8_check", utf8Check),
+    native("io_bytes_read", bytesRead),
+    native("io_bytes_write", bytesWrite),
 };
 
 /// The fields of a text file's fast state list `_fast`, which the prelude's `_File` and
@@ -383,4 +385,64 @@ pub fn utf8Kind(data: []const u8) ?bool {
     if (!std.unicode.utf8ValidateSlice(data[i..])) return null;
     assert(i < data.len);
     return false;
+}
+
+/// A `BytesIO` state list `[buffer, pos]`: its bytearray and its small, non-negative
+/// position, or null for any other value, which the caller leaves to Python.
+fn bytesState(vm: *Vm, v: Value) ?[]Value {
+    if (!v.isRef() or vm.heap.kind(v.asRef()) != .list) return null;
+    const items = coll.listItems(vm, v.asRef());
+    if (items.len != 2) return null;
+    const buf = items[0];
+    if (!buf.isRef() or vm.heap.kind(buf.asRef()) != .bytearray) return null;
+    if (!items[1].isSmall() or items[1].asSmall() < 0) return null;
+    return items;
+}
+
+/// `_native.io_bytes_read(state, n)`: the next `n` bytes of a `BytesIO`, or all the rest for
+/// a negative `n`, with the position moved past them. Returns None for a state or size that
+/// Python reads. One native step, so a green thread never sees half a read.
+fn bytesRead(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "io_bytes_read", 2, 2);
+    const items = bytesState(vm, a.at(0)) orelse return .none;
+    if (!a.at(1).isSmall()) return .none;
+    const n = a.at(1).asSmall();
+    const data = seq.bytesOf(vm, items[0]);
+    const pos: usize = @intCast(items[1].asSmall());
+    if (pos >= data.len) return seq.newBytes(vm, "");
+    const end: usize = if (n < 0) data.len else @min(data.len, pos + @as(usize, @intCast(n)));
+    try vm.charge((end - pos) / 16 + 1);
+    const out = try seq.newBytes(vm, seq.bytesOf(vm, items[0])[pos..end]);
+    assert(end >= pos);
+    items[1] = Value.small(end).?;
+    return out;
+}
+
+/// `_native.io_bytes_write(state, data)`: writes bytes or a bytearray other than the buffer
+/// at the position of a `BytesIO`, pads a gap with zero bytes, and returns the count. It
+/// reserves the buffer before any change, so a failed reservation leaves the state as it
+/// was. Returns None for a state or data that Python writes.
+fn bytesWrite(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "io_bytes_write", 2, 2);
+    const items = bytesState(vm, a.at(0)) orelse return .none;
+    const src = a.at(1);
+    if (!src.isRef() or src == items[0]) return .none;
+    const sk = vm.heap.kind(src.asRef());
+    if (sk != .bytes and sk != .bytearray) return .none;
+    const ba = items[0].asRef();
+    const n = seq.bytesOf(vm, src).len;
+    const pos: usize = @intCast(items[1].asSmall());
+    const len = seq.bytesOf(vm, items[0]).len;
+    const end = pos + n;
+    if (n == 0) return Value.small(0).?;
+    if (Value.small(end) == null) return .none;
+    try vm.charge(n / 16 + 1);
+    try seq.bytearrayReserve(vm, ba, @max(len, end));
+    const dst = vm.heap.data(vm.heap.field(ba, 1).asRef());
+    if (pos > len) @memset(dst[len..pos], 0);
+    @memcpy(dst[pos..end], seq.bytesOf(vm, src));
+    if (end > len) seq.bytearraySetLen(vm, ba, end);
+    items[1] = Value.small(end).?;
+    assert(seq.bytesOf(vm, items[0]).len >= end);
+    return Value.small(n).?;
 }

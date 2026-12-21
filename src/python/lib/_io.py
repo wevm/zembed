@@ -876,7 +876,16 @@ class BytesIO(BufferedIOBase):
 
         with self._lock:
             self._buffer = buf
-            self._pos = 0
+            # The natives read and write the buffer and position through this one list.
+            self._st = [buf, 0]
+
+    @property
+    def _pos(self):
+        return self._st[1]
+
+    @_pos.setter
+    def _pos(self, pos):
+        self._st[1] = pos
 
     def __getstate__(self):
         if self.closed:
@@ -884,10 +893,14 @@ class BytesIO(BufferedIOBase):
         with self._lock:
             state = self.__dict__.copy()
         del state['_lock']
+        state['_pos'] = state.pop('_st')[1]
         return state
 
     def __setstate__(self, state):
+        state = dict(state)
+        pos = state.pop('_pos', 0)
         self.__dict__.update(state)
+        self._st = [self._buffer, pos]
         self._lock = Lock()
 
     def getvalue(self):
@@ -924,6 +937,9 @@ class BytesIO(BufferedIOBase):
                 raise TypeError(f"{size!r} is not an integer")
             else:
                 size = size_index()
+        got = _native.io_bytes_read(self._st, size)
+        if got is not None:
+            return got
 
         with self._lock:
             buf = self._buffer
@@ -949,6 +965,9 @@ class BytesIO(BufferedIOBase):
         # Bytes need no view, which a pickle's many small writes would build each time.
         if self._IOBase__closed:
             raise ValueError("write to closed file")
+        n = _native.io_bytes_write(self._st, b)
+        if n is not None:
+            return n
         n = len(b)
         if n == 0:
             return 0
@@ -1008,7 +1027,7 @@ class BytesIO(BufferedIOBase):
     def tell(self):
         if self._IOBase__closed:
             raise ValueError("tell on closed file")
-        return self._pos
+        return self._st[1]
 
     def truncate(self, pos=None):
         if self.closed:
