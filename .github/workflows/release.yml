@@ -138,12 +138,15 @@ jobs:
           retention-days: 1
 
   # One native core of the Rust crate per job: one target and one image, cross-compiled by Zig
-  # from the checked commit with its image recorded in the same build. One ReleaseSafe library
-  # takes 2 to 5 minutes on one core.
+  # from the checked commit with its image recorded in the same build. The SDK, the shell and
+  # Python compile as three units at once, so one ReleaseSafe library takes 1.5 to 3.5 minutes.
   cores:
     name: Cores · ${{ matrix.target.label }} · ${{ matrix.image.name }}
-    needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.publish }}
+    # The builds start with Plan, not after it, and name their artifacts by the commit they
+    # built, so a later job downloads only the commit Plan chose.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -169,7 +172,11 @@ jobs:
       - name: Clone repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: ${{ github.event.workflow_run.head_sha || inputs.ref }}
+
+      - name: Name commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -179,7 +186,7 @@ jobs:
       - name: Build core
         env:
           LIB: ${{ matrix.target.lib }}
-          NAME: zembedcore-${{ needs.plan.outputs.publish }}-${{ matrix.target.rust }}-${{ matrix.image.name }}
+          NAME: zembedcore-${{ matrix.target.rust }}-${{ matrix.image.name }}
         run: |
           "$ZIG" build core -Doptimize=ReleaseSafe -Dcpu=baseline -Dtarget=${{ matrix.target.zig }} \
             ${{ matrix.image.flags }} --prefix out --error-style minimal
@@ -189,15 +196,18 @@ jobs:
       - name: Upload core
         uses: actions/upload-artifact@v4
         with:
-          name: native-${{ matrix.target.rust }}-${{ matrix.image.name }}
+          name: native-${{ steps.commit.outputs.sha }}-${{ matrix.target.rust }}-${{ matrix.image.name }}
           path: dist
           retention-days: 1
 
   # The cell for each platform the release ships it on.
   cells:
     name: Cell · ${{ matrix.target.label }}
-    needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.publish }}
+    # The builds start with Plan, not after it, and name their artifacts by the commit they
+    # built, so a later job downloads only the commit Plan chose.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -214,7 +224,11 @@ jobs:
       - name: Clone repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: ${{ github.event.workflow_run.head_sha || inputs.ref }}
+
+      - name: Name commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -223,18 +237,17 @@ jobs:
 
       - name: Build cell
         env:
-          TAG: ${{ needs.plan.outputs.publish }}
           TARGET: ${{ matrix.target.zig }}
         run: |
           "$ZIG" build install -Doptimize=ReleaseSafe -Dtarget="$TARGET" -Dcpu=baseline \
             -p cell --error-style minimal
           mkdir cell-dist
-          tar -czf "cell-dist/zembed-cell-$TAG-$TARGET.tar.gz" -C cell/bin zembed-cell
+          tar -czf "cell-dist/zembed-cell-$TARGET.tar.gz" -C cell/bin zembed-cell
 
       - name: Upload cell
         uses: actions/upload-artifact@v4
         with:
-          name: cell-${{ matrix.target.zig }}
+          name: cell-${{ steps.commit.outputs.sha }}-${{ matrix.target.zig }}
           path: cell-dist
           retention-days: 1
 
@@ -242,8 +255,11 @@ jobs:
   # through `wasm-opt -Oz`. A job's three modules share their images and build side by side.
   modules:
     name: Core modules · ${{ matrix.lib }}${{ matrix.intl && ' Intl' || '' }}
-    needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.publish }}
+    # The builds start with Plan, not after it, and name their artifacts by the commit they
+    # built, so a later job downloads only the commit Plan chose.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -257,7 +273,11 @@ jobs:
       - name: Clone repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: ${{ github.event.workflow_run.head_sha || inputs.ref }}
+
+      - name: Name commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -272,7 +292,7 @@ jobs:
       - name: Upload modules
         uses: actions/upload-artifact@v4
         with:
-          name: core-wasm-${{ matrix.lib }}-${{ matrix.intl }}
+          name: core-wasm-${{ steps.commit.outputs.sha }}-${{ matrix.lib }}-${{ matrix.intl }}
           path: zig-out/core-wasm
           retention-days: 1
 
@@ -280,8 +300,11 @@ jobs:
   # by Zig on Linux as the macOS Rust cores are.
   swift-libraries:
     name: Swift library · ${{ matrix.target }}
-    needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.publish }}
+    # The builds start with Plan, not after it, and name their artifacts by the commit they
+    # built, so a later job downloads only the commit Plan chose.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -294,7 +317,11 @@ jobs:
       - name: Clone repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: ${{ github.event.workflow_run.head_sha || inputs.ref }}
+
+      - name: Name commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -308,7 +335,7 @@ jobs:
       - name: Upload library
         uses: actions/upload-artifact@v4
         with:
-          name: swift-library-${{ matrix.target }}
+          name: swift-library-${{ steps.commit.outputs.sha }}-${{ matrix.target }}
           path: out/swift
           retention-days: 1
 
@@ -317,7 +344,7 @@ jobs:
   swift:
     name: Swift xcframework
     needs: [plan, swift-libraries]
-    if: ${{ !cancelled() && needs.swift-libraries.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan.outputs.publish && needs.swift-libraries.result == 'success' }}
     permissions:
       contents: read
     runs-on: macos-15
@@ -339,7 +366,7 @@ jobs:
         with:
           merge-multiple: true
           path: ${{ runner.temp }}/swift
-          pattern: swift-library-*
+          pattern: swift-library-${{ needs.plan.outputs.sha }}-*
 
       - name: Pack xcframework
         run: |
@@ -365,7 +392,7 @@ jobs:
   package:
     name: Package crate
     needs: [plan, cores]
-    if: ${{ !cancelled() && needs.cores.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan.outputs.publish && needs.cores.result == 'success' }}
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -388,12 +415,18 @@ jobs:
         with:
           merge-multiple: true
           path: ${{ runner.temp }}/cores
-          pattern: native-*
+          pattern: native-${{ needs.plan.outputs.sha }}-*
 
       - name: Pin cores
+        env:
+          TAG: ${{ needs.plan.outputs.publish }}
         run: |
           tar -xf "$RUNNER_TEMP/plan/files.tar"
           test "$(find "$RUNNER_TEMP/cores" -type f | wc -l)" = 36
+          # The builds name no tag, since they start before Plan chooses it.
+          for file in "$RUNNER_TEMP/cores"/zembedcore-*; do
+            mv "$file" "$RUNNER_TEMP/cores/zembedcore-$TAG-${file##*/zembedcore-}"
+          done
           (cd "$RUNNER_TEMP/cores" && sha256sum zembedcore-*) > bindings/rust/cores.sha256
           # A resumed release already tagged its checksums, which must match these libraries.
           if git tag --points-at HEAD | grep -Fxq "${{ needs.plan.outputs.publish }}"; then
@@ -460,7 +493,7 @@ jobs:
         with:
           merge-multiple: true
           path: cores
-          pattern: native-${{ matrix.target }}-*
+          pattern: native-${{ needs.plan.outputs.sha }}-${{ matrix.target }}-*
 
       - name: Download aarch64 core
         if: matrix.target == 'x86_64-unknown-linux-gnu'
@@ -468,7 +501,17 @@ jobs:
         with:
           merge-multiple: true
           path: arm
-          pattern: native-aarch64-unknown-linux-gnu-*
+          pattern: native-${{ needs.plan.outputs.sha }}-aarch64-unknown-linux-gnu-*
+
+      # The builds name no tag, since they start before Plan chooses it.
+      - name: Name cores
+        env:
+          TAG: ${{ needs.plan.outputs.publish }}
+        run: |
+          for file in cores/zembedcore-* arm/zembedcore-*; do
+            [ -e "$file" ] || continue
+            mv "$file" "${file%%/*}/zembedcore-$TAG-${file#*/zembedcore-}"
+          done
 
       - name: Install Rust
         run: |
@@ -496,6 +539,13 @@ jobs:
           cp repo/bindings/rust/examples/sandbox.rs consumer/src/main.rs
           echo "zembed = { path = '$crate' }" >> consumer/Cargo.toml
           cargo run --manifest-path consumer/Cargo.toml --release --target ${{ matrix.target }}
+          # The shell and Python run in units of their own beside the SDK's (src/abi/unit.zig),
+          # so each target runs a script of each.
+          cp -r repo/bindings/rust/examples/support consumer/src/
+          for example in shell python; do
+            cp "repo/bindings/rust/examples/$example.rs" consumer/src/main.rs
+            cargo run --manifest-path consumer/Cargo.toml --release --target ${{ matrix.target }}
+          done
 
       # A runtime image on the Node and Intl core, as an application with its own setup uses.
       - name: Build Node and Intl
@@ -536,7 +586,7 @@ jobs:
   npm:
     name: Pack npm package
     needs: [plan, modules]
-    if: ${{ !cancelled() && needs.modules.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan.outputs.publish && needs.modules.result == 'success' }}
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -577,7 +627,7 @@ jobs:
         with:
           merge-multiple: true
           path: ${{ runner.temp }}/core-wasm
-          pattern: core-wasm-*
+          pattern: core-wasm-${{ needs.plan.outputs.sha }}-*
 
       - name: Pack package
         env:
@@ -654,14 +704,14 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: ${{ runner.temp }}/artifacts
-          pattern: cell-*
+          pattern: cell-${{ needs.plan.outputs.sha }}-*
 
       - name: Download cores
         uses: actions/download-artifact@v4
         with:
           merge-multiple: true
           path: ${{ runner.temp }}/artifacts/cores
-          pattern: native-*
+          pattern: native-${{ needs.plan.outputs.sha }}-*
 
       # The checksums match the Package crate job's, which hashes the same libraries the same way.
       - name: Build release assets
@@ -671,6 +721,13 @@ jobs:
           artifacts=$RUNNER_TEMP/artifacts
           tar -xf "$artifacts/release-plan/files.tar"
           test "$(find "$artifacts/cores" -type f | wc -l)" = 36
+          # The builds name no tag, since they start before Plan chooses it.
+          for file in "$artifacts"/cores/zembedcore-*; do
+            mv "$file" "${file%/*}/zembedcore-$TAG-${file##*/zembedcore-}"
+          done
+          for file in "$artifacts"/cell-*/zembed-cell-*; do
+            mv "$file" "${file%/*}/zembed-cell-$TAG-${file##*/zembed-cell-}"
+          done
           (cd "$artifacts/cores" && sha256sum zembedcore-*) > bindings/rust/cores.sha256
           mkdir dist
           cp "$artifacts"/cell-*/* "$artifacts"/cores/* "$artifacts"/npm/assets/* dist/
@@ -721,8 +778,8 @@ jobs:
           gh release create "$TAG" dist/* --verify-tag --title "$TAG" \
             --notes-file "$RUNNER_TEMP/artifacts/release-plan/notes.md"
 
-  # The packaged crate in a clean container that downloads its core from the published release,
-  # then crates.io when the repository holds a token for it.
+  # The packaged crate on a runner without Zig, which downloads its core from the published
+  # release, then crates.io when the repository holds a token for it.
   crates-io:
     name: Publish crate
     needs: [plan, crate, publish]
@@ -730,7 +787,6 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    container: rust:1
     timeout-minutes: 7
 
     steps:
