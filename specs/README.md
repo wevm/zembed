@@ -60,6 +60,7 @@ alone does not establish SDK support.
 - [004 · Publication and handoff](core/004-handoff/README.md) and [005 · Store with live volumes](core/005-store/README.md#a-store-and-a-live-volume-proposal)
 - [SH-000 · Shell and utilities](shell/000-overview/README.md), [direct commands](shell/000-overview/README.md#direct-commands) and [HTTP transport](shell/000-overview/README.md#http-transport)
 - [PY-000 · Python interpreter](python/000-overview/README.md)
+- [PY-001 · C API](python/001-c-api/README.md)
 
 ---
 

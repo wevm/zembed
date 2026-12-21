@@ -57,6 +57,7 @@ const models = [_]struct { name: []const u8, dir: []const u8, mutants: bool = fa
     .{ .name = "abi", .dir = "specs/core/006-host-abi", .lean = false },
     .{ .name = "durability", .dir = "specs/core/009-durability", .mutants = true, .lean = false },
     .{ .name = "budget", .dir = "specs/core/011-budget", .mutants = true, .lean = false },
+    .{ .name = "capi", .dir = "specs/python/001-c-api", .lean = false },
 };
 
 const packets = [_]Packet{

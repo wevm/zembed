@@ -1,0 +1,117 @@
+# PY-001. C API
+
+**The Python core implements CPython 3.13's C API, so a consumer can link C extensions such as numpy into its own build of the core while the interpreter keeps its moving heap, fuel, limits and purity.**
+
+## Motivation
+
+Agents import numpy and pandas early. Both are C extensions written against CPython's C API, and neither runs without it. The interpreter cannot meet that API as CPython does, for four reasons.
+
+- C holds `PyObject*` in its own statics, arrays and buffers. No collector can see or rewrite them, but Zembed's collector moves every cell of the arena.
+- A native that allocates must change no state before its last allocation, because the instruction reruns after a collection. C code cannot follow that rule.
+- The engine allocates nothing after init and reaches the host only through its callbacks. C code calls `malloc`, `fopen` and `time`.
+- A run pauses between fuel slices and returns to the host. A C frame cannot pause, on Wasm or natively.
+
+Zembed ships the bridge. Consumers ship the extensions and link them with `-Dpy-ext=DIR`. A build without that option contains none of this chapter's code.
+
+## Design
+
+### Two heaps
+
+```text
+ guest arena (moves)                  C heap (never moves)
++-------------------------+          +------------------------------+
+| list cell  @0x4f10      |<-------+ | mirror  hdr{handle=3}        |
+| int  cell  @0x5a08      |        | |   ob_refcnt=2 ob_type=&List  |
+| C instance @0x6c40      |        | |   ob_item -> [m1, m2]        |
+|   cptr=0x00a0 ----------+------+ | +------------------------------+
++-------------------------+      | |
+ handle table (a root)           | | +------------------------------+
+  [3] = ref 0x4f10 ---------------+ +-| ndarray hdr{handle=0}        |
+  a collection rewrites entries     | |   ob_refcnt=1 data shape ... |
+                                      +------------------------------+
+```
+
+The host supplies a second buffer at open, the C heap, beside the arena. A bounded allocator serves `malloc`, `PyMem_*` and every C-side object from it. Its size is a limit. Exhaustion returns NULL to C, which raises `MemoryError`.
+
+A guest object that crosses into C gets a mirror: a struct with CPython 3.13's layout, behind a hidden 16-byte header. The header holds an index into the handle table. Each entry of the table is a `Value` that the collector treats as a root and rewrites when it moves the cell. C never holds an arena offset.
+
+The mirror table maps a guest cell's identity (`Header.id`, which survives moves) to its mirror, so one guest object has one `PyObject*` while its mirror lives. A mirror lives while its C reference count is above zero. When the count reaches zero, the mirror and its handle are freed at once, as CPython frees an object. Mirrors of classes and modules never die.
+
+Immutable values copy their state into the mirror: `str` as a compact string of its kind, `bytes`, `int` as 30-bit digits, `float` and `complex`, and `tuple` with mirrors of its items. `list` mirrors keep an item array that the bridge synchronizes at each crossing and on each `PyList_*` write. `dict` mirrors expose only `ma_used`.
+
+An object that C creates, such as an ndarray, lives in the C heap. Its guest twin is an instance that holds the C pointer as a C-heap offset and owns one C reference. When the collector frees the twin, its finalizer drops that reference.
+
+### Types
+
+The 33 static builtin types (`PyLong_Type` and the others) are data symbols of the bridge, bound one to one to the guest's builtin classes. Every guest class that C sees gets a type struct with the right `tp_flags`, since macros such as `PyLong_Check` read them. Its slots forward to the guest's special methods.
+
+A C type, from `PyType_Ready` or `PyType_FromSpec`, becomes a guest class. Its `tp_methods`, `tp_members`, `tp_getset` and slots become guest attributes that call the C function through one trampoline. On Wasm, the trampoline reads each function's parameter count from the arity table, so a callback declared with fewer parameters does not trap.
+
+### Calls into C
+
+An instruction that calls a C function runs it exactly once, even when the instruction reruns.
+
+```text
+CALL c_func(args)
+  1. convert args to mirrors (may need a collection: rerun, nothing called yet)
+  2. call C once; C may call back into Python (nested run) or collect in place
+  3. store the result as a pending C pointer, keyed by frame id and pc
+  4. convert the result to a guest value (may need a collection: rerun)
+  5. on rerun, step 1 finds the pending result and skips to step 4
+```
+
+Inside C, an allocation in the arena that finds it full collects in place. That is safe because C holds only handles and mirrors. Any collection or nested run inside a C call makes the calling instruction rerun after C returns, so no Zig frame reads an offset that moved.
+
+### Python inside C
+
+C calls back into Python through `PyObject_Call` and its relatives. The bridge runs the callee in a nested run of the interpreter loop that stops when the callee's frame returns. A nested run never pauses, never switches threads and never waits for the host. It charges fuel as usual. A nested run that exhausts the fuel raises a fuel exception that C propagates as an error, and the outer instruction ends the run with a fuel stop. A tool call inside a nested run raises `RuntimeError`.
+
+### Fuel, limits and cancellation
+
+Every API call charges one unit of fuel and checks for cancellation. A loop that makes no API call charges through `Zembed_Charge(n)`, which Zembed's patches call every 4,096 elements in numpy's sorts and ufunc loops. An unpatched loop runs unmetered between API calls.
+
+### Snapshots
+
+A cell refuses to snapshot once any C extension has loaded. The C heap holds absolute pointers into itself and into the binary's static data, so it has no relocatable form.
+
+### Threads
+
+A cell runs on one thread. The GIL functions do nothing, and `PyGILState_Check` returns 1.
+
+## Laws and invariants
+
+The prefix `X` names this chapter's laws. X1 to X3 are state invariants of the heaps, X4 and X5 are transition rules of calls, and X6 and X7 are bounds.
+
+- **X1. A guest object stays alive while C holds a reference to its mirror.** Inv `Alive`. Mutation `spec:unrooted`.
+- **X2. Every live mirror's handle names its guest object's current cell, after any collection.** Inv `Current`. Mutation `spec:stale`.
+- **X3. No mirror outlives its last C reference.** Inv `NoIdleMirror`. Mutation `spec:leak`.
+- **X4. An instruction calls its C function at most once, however often it reruns.** Inv `ExactlyOnce`. Mutation `spec:recall`.
+- **X5. A run never pauses, switches threads or waits for the host while a C frame is on its stack.** Inv `NoPauseInC`. Mutation `spec:pause`.
+- **X6. No cell takes a snapshot after a C extension loads.** Inv `NoSnapshotLoaded`. Mutation `spec:snap`.
+- **X7. The C heap never holds more bytes than its buffer.** Inv `Bounded`. Mutation `spec:overrun`.
+
+## Alternatives
+
+- **Pin guest cells that cross into C.** A pinned cell would let C hold an arena pointer directly. The compacting collector would then need a free-list path around pinned cells, and a long-lived ndarray base would fragment the arena forever. Mirrors cost a copy per crossing instead.
+- **HPy handles everywhere.** HPy gives C opaque handles and fits a moving collector exactly. numpy and pandas do not build against HPy, so it would not run the extensions agents use.
+- **Rerun the C call after a collection.** This would match the other natives. C has side effects, such as filling an array or printing, so a second call is wrong.
+- **Run C on its own stack and pause it.** A pausable C stack needs stack switching. Wasm lacks it in the targets Zembed supports, and native coroutines would break the engine's purity.
+
+## Verification
+
+- `Capi.tla` model-checks X1 to X7 with two objects, three collections and a C heap that holds one mirror. Each law has a mutation config that TLC must reject by its invariant.
+- `tests/sim/capi.zig` runs the test extension under drawn fuel slices, forced collections, allocation failures and a full C heap, and checks each law as a property.
+- The conformance corpus is CPython's `Lib/test/test_capi`, run against CPython's `_testcapi` built into a test-only core, with an expected-failures ratchet.
+- Nightly builds pinned numpy and pandas sources into a core and scores part of their test suites.
+
+## References
+
+- The bridge: `src/python/capi/`. The C runtime: `src/python/capi/rt/`.
+- [PY-000 · Python interpreter](../000-overview/README.md).
+
+### Prior art
+
+- [CPython 3.13 C API](https://docs.python.org/3.13/c-api/index.html) defines the functions, macros and layouts the bridge implements.
+- [Nanocode's python-capi](https://github.com/nanocodexyz/nanocode/tree/5bfbc0e87ba0d6c3ff497194c800f8f28afd32bd/crates/core/python-capi) bridges the same API to RustPython with mirrors and a C heap, which this design adapts to a moving collector.
+- [PyPy's cpyext](https://doc.pypy.org/en/latest/discussion/rawrefcount.html) pairs a moving collector with C objects through raw reference counts, the model for the handle table.
+- [HPy](https://hpyproject.org/) shows the handle discipline a moving collector needs, which the mirrors apply inside the bridge.

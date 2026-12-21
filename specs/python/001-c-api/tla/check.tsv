@@ -1,0 +1,13 @@
+# spec	config	expect	[deep]
+Capi	capi	-
+Capi	capi-deep	-	deep
+Capi	capi-mutation-unrooted	Alive
+Capi	capi-mutation-stale	Current
+Capi	capi-mutation-leak	NoIdleMirror
+Capi	capi-mutation-recall	ExactlyOnce
+Capi	capi-mutation-pause	NoPauseInC
+Capi	capi-mutation-snap	NoSnapshotLoaded
+Capi	capi-mutation-overrun	Bounded
+Capi	capi-witness-rerun	NoRerun
+Capi	capi-witness-full-heap	NoFullHeap
+Capi	capi-witness-moved-mirror	NoMovedMirror
