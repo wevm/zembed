@@ -5364,3 +5364,16 @@ test "py: a UDP datagram past 65,507 bytes fails with EMSGSIZE" {
         \\print(s.sendto(b'x' * 65507, s.getsockname()), len(s.recv(70000)))
     , 0, "[Errno 90] Message too long\n65507 65507\n", "");
 }
+
+test "py: a class's private parameters and locals bind under their mangled names" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A keyword-only default keeps the mangled name its parameter binds.
+    try expectPython(box.py,
+        \\class C:
+        \\    def f(self, __y=2, *, __z=3):
+        \\        __x = 1
+        \\        return sorted(locals()), __x + __y + __z
+        \\print(C().f(), C.f.__kwdefaults__)
+    , 0, "(['_C__x', '_C__y', '_C__z', 'self'], 6) {'_C__z': 3}\n", "");
+}

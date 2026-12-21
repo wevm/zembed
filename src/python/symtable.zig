@@ -94,6 +94,9 @@ pub const Table = struct {
     line: u32 = 0,
     /// The expression nesting being walked, bounded by `ast.max_nest`.
     nest: u32 = 0,
+    /// The innermost enclosing class's name, which private names take as the compiler's
+    /// `mangle` writes them, so each scope binds a private name under its mangled form.
+    private: []const u8 = "",
 
     /// Builds the scopes of `module` into `t`, which starts as `.{ .gpa = gpa }`. On a syntax
     /// error `t.message` and `t.line` describe it.
@@ -124,26 +127,39 @@ pub const Table = struct {
         return s;
     }
 
-    fn add(t: *Table, name: []const u8, flag: u8, line: u32) Error!void {
+    /// `__x` in a class `C`, or in a scope nested in it, becomes `_C__x`.
+    fn mangle(t: *Table, name: []const u8) Error![]const u8 {
+        if (t.private.len == 0) return name;
+        if (name.len < 3 or !std.mem.startsWith(u8, name, "__")) return name;
+        if (std.mem.endsWith(u8, name, "__") or std.mem.indexOfScalar(u8, name, '.') != null) return name;
+        const cls = std.mem.trimStart(u8, t.private, "_");
+        if (cls.len == 0) return name;
+        const mangled = try std.mem.concat(t.gpa, u8, &.{ "_", cls, name });
+        assert(mangled.len > name.len);
+        return mangled;
+    }
+
+    fn add(t: *Table, raw: []const u8, flag: u8, line: u32) Error!void {
+        const name = try t.mangle(raw);
         const s = t.current;
         const entry = try s.flags.getOrPut(t.gpa, name);
         if (!entry.found_existing) entry.value_ptr.* = 0;
         const old = entry.value_ptr.*;
         if (flag == def_global or flag == def_nonlocal) {
             const word = if (flag == def_global) "global" else "nonlocal";
-            if (old & def_param != 0) return t.fail(try t.gpa.print("name '{s}' is parameter and {s}", .{ name, word }), line);
+            if (old & def_param != 0) return t.fail(try t.gpa.print("name '{s}' is parameter and {s}", .{ raw, word }), line);
             const other: u8 = if (flag == def_global) def_nonlocal else def_global;
             if (old & other != 0) {
                 const first = if (flag == def_global) "nonlocal" else "global";
-                return t.fail(try t.gpa.print("name '{s}' is {s} and {s}", .{ name, first, word }), line);
+                return t.fail(try t.gpa.print("name '{s}' is {s} and {s}", .{ raw, first, word }), line);
             }
             if (old & (def_local | use | def_annot) != 0) {
                 const how = if (old & use != 0) "used" else if (old & def_annot != 0) "annotated" else "assigned to";
-                return t.fail(try t.gpa.print("name '{s}' is {s} before {s} declaration", .{ name, how, word }), line);
+                return t.fail(try t.gpa.print("name '{s}' is {s} before {s} declaration", .{ raw, how, word }), line);
             }
         }
         if (flag == def_param and old & def_param != 0)
-            return t.fail(try t.gpa.print("duplicate argument '{s}' in function definition", .{name}), line);
+            return t.fail(try t.gpa.print("duplicate argument '{s}' in function definition", .{raw}), line);
         entry.value_ptr.* = old | flag;
         if ((flag == def_local or flag == def_param or flag == def_annot) and t.current.kind != .module and t.current.kind != .class) {
             if (t.current.localIndex(name) == null) try t.current.varnames.append(t.gpa, name);
@@ -349,6 +365,9 @@ pub const Table = struct {
         for (c.keywords) |k| try t.expr(k.value);
         const scope = try t.open(.class, c.name, @intFromPtr(s), s.line);
         try t.add(c.name, def_local, s.line);
+        const outer = t.private;
+        t.private = c.name;
+        defer t.private = outer;
         try t.body(scope, c.body);
     }
 
@@ -463,8 +482,10 @@ pub const Table = struct {
                 try t.expr(i.body);
                 try t.expr(i.else_body);
             },
-            .named => |n| {
-                try t.expr(n.value);
+            .named => |named| {
+                try t.expr(named.value);
+                var n = named;
+                n.target = try t.mangle(named.target);
                 var inside = t.current;
                 while (inside.kind == .comprehension) : (inside = inside.parent.?) {
                     if ((inside.flags.get(n.target) orelse 0) & def_iter != 0) {
@@ -549,7 +570,7 @@ pub const Table = struct {
     fn markIter(t: *Table, target: *ast.Expr) Error!void {
         switch (target.kind) {
             .name => |n| {
-                const entry = try t.current.flags.getOrPut(t.gpa, n);
+                const entry = try t.current.flags.getOrPut(t.gpa, try t.mangle(n));
                 assert(entry.found_existing);
                 entry.value_ptr.* |= def_iter;
             },
