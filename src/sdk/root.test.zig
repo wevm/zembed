@@ -2200,6 +2200,21 @@ test "py: a text file reports the default chunk size" {
     , 0, "8192\n", "");
 }
 
+test "py: a text file writes its newline and binary mode refuses one" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\with open('notes.txt', 'w', newline='\r\n') as f:
+        \\    print(f.write('a\nb'))
+        \\print(open('notes.txt', 'rb').read())
+        \\try:
+        \\    open('notes.txt', 'rb', newline='')
+        \\except ValueError as e:
+        \\    print(e)
+    , 0, "3\nb'a\\r\\nb'\nbinary mode doesn't take a newline argument\n", "");
+}
+
 test "py: a read of stdin that collects keeps its input" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

@@ -4930,6 +4930,10 @@ class _File:
             s = bytes(s)
         elif not isinstance(s, str):
             raise TypeError("write() argument must be str, not %s" % _tname(s))
+        n = len(s)
+        if not self._binary and self._newline in ("\r", "\r\n"):
+            # The text keeps the translated endings, as a file in this mode reads them.
+            s = s.replace("\n", self._newline)
         if self._writes != _writes.get(self._full, 0):
             self._reload()
         if self._append:
@@ -4939,14 +4943,14 @@ class _File:
             self._mark()
             self._data += s
             self._pos += len(s)
-            return len(s)
+            return n
         d = self._data
         if self._pos > len(d):
             d = d + ((b"\0" if self._binary else "\0") * (self._pos - len(d)))
         self._data = d[:self._pos] + s + d[self._pos + len(s):]
         self._pos += len(s)
         self._rewrite()
-        return len(s)
+        return n
 
     def _encode(self, s):
         return s if self._binary else s.encode(self._encoding, self._errors)
@@ -5078,6 +5082,14 @@ def open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None,
         raise ValueError("can't have text and binary mode at once")
     if binary and encoding is not None:
         raise ValueError("binary mode doesn't take an encoding argument")
+    if binary and errors is not None:
+        raise ValueError("binary mode doesn't take an errors argument")
+    if binary and newline is not None:
+        raise ValueError("binary mode doesn't take a newline argument")
+    if newline is not None and not isinstance(newline, str):
+        raise TypeError("open() argument 'newline' must be str or None, not %s" % _tname(newline))
+    if newline not in (None, "", "\n", "\r", "\r\n"):
+        raise ValueError("illegal newline value: %s" % newline)
     # A descriptor, a device or the interpreter's own program goes through `_io` and `posix`,
     # which keep the descriptor table. `_io` needs the standard library's `abc`, so without
     # it a device or the program opens as a file of its own, and a descriptor stays unknown.
