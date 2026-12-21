@@ -2140,6 +2140,28 @@ test "py: posix reads at an offset, keeps inheritance and checks its arguments" 
         "OSError [Errno 9] Bad file descriptor\n", "");
 }
 
+test "py: _bz2 reads libbzip2's streams and writes its own" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The stream is CPython 3.15's `bz2.compress(b'hello')`, and a changed byte of its block
+    // CRC fails the check. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\import _bz2
+        \\c = _bz2.BZ2Compressor(1)
+        \\packed = c.compress(b'invoice ' * 40) + c.flush()
+        \\d = _bz2.BZ2Decompressor()
+        \\print(packed[:4], d.decompress(packed[:20]), d.needs_input)
+        \\print(d.decompress(packed[20:]) == b'invoice ' * 40, d.eof)
+        \\real = bytes.fromhex('425a68393141592653591931653d00000081000244a000219a68334d07338bb9229c28480c98b29e80')
+        \\d = _bz2.BZ2Decompressor()
+        \\print(d.decompress(real + b'tail'), d.unused_data)
+        \\try:
+        \\    _bz2.BZ2Decompressor().decompress(real[:10] + bytes([real[10] ^ 1]) + real[11:])
+        \\except OSError as e:
+        \\    print(e)
+    , 0, "b'BZh1' b'' True\nTrue True\nb'hello' b'tail'\nInvalid data stream\n", "");
+}
+
 test "py: a read of stdin that collects keeps its input" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

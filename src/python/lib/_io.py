@@ -1105,6 +1105,11 @@ class BufferedReader(_BufferedIOMixin):
         mode. If size is negative, read until EOF or until read() would
         block.
         """
+        if size is not None:
+            if not hasattr(type(size), "__index__"):
+                raise TypeError("argument should be integer or None, not '%s'"
+                                % type(size).__name__)
+            size = size.__index__()
         if size is not None and size < -1:
             raise ValueError("invalid number of bytes to read")
         with self._read_lock:
