@@ -123,6 +123,7 @@
     // `binascii.py` took it from 4,809,365 to 4,812,563. Ranged descriptor reads, positional
     // writes, `zipimport` on `sys.path_hooks` and a directory or zip file as the script took
     // it to 4,815,360. BytesIO's read and write natives, sequence iterator pickling, private
-    // method reduce and frozendict pickling took it to 4,819,979.
-    .core_py_wasm_bytes = 4_822_000,
+    // method reduce and frozendict pickling took it to 4,819,979. Bytearray subclass dicts,
+    // `sys.intern`, `del f.__module__` and the unpacking messages took it to 4,822,558.
+    .core_py_wasm_bytes = 4_824_000,
 }

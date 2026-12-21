@@ -2071,6 +2071,34 @@ test "py: a sequence iterator and a private method pickle by their state" {
     , 0, "[] 2 ['\\u20ac', 'x'] (b'ab',)\n_Account__balance\n", "");
 }
 
+test "py: an unpacking names its value and a global class qualifies at module level" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.15 words both unpacking errors as "Value after", and interns equal names.
+    try expectPython(box.py,
+        \\def outer():
+        \\    global Ledger
+        \\    class Ledger:
+        \\        pass
+        \\    return Ledger
+        \\def post(*entries, **fields):
+        \\    pass
+        \\for bad in ("post(*7)", "post(**7)", "[*7]"):
+        \\    try:
+        \\        eval(bad)
+        \\    except TypeError as e:
+        \\        print(e)
+        \\import sys
+        \\print(outer().__qualname__, sys.intern("led" + "ger".lower()) is sys.intern("ledger"))
+    , 0,
+        \\Value after * must be an iterable, not int
+        \\Value after ** must be a mapping, not int
+        \\Value after * must be an iterable, not int
+        \\Ledger True
+        \\
+    , "");
+}
+
 test "py: close ends a run between slices" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();

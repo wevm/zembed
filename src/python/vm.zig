@@ -2547,7 +2547,7 @@ pub const Vm = struct {
             },
             .set_add => try vm.dispatchVoid(1, coll.setAddValue(vm, vm.peek(arg + 1), vm.peek(1)), next),
             .map_add => try vm.dispatchVoid(2, coll.dictSetValue(vm, vm.peek(arg + 2), vm.peek(2), vm.peek(1)), next),
-            .list_extend => try vm.dispatchVoid(1, coll.listExtendValue(vm, vm.peek(arg + 1), vm.peek(1)), next),
+            .list_extend => try vm.dispatchVoid(1, coll.starExtendValue(vm, vm.peek(arg + 1), vm.peek(1)), next),
             .set_update => try vm.dispatchVoid(1, coll.setUpdateValue(vm, vm.peek(arg + 1), vm.peek(1)), next),
             .dict_update => try vm.dispatchVoid(1, coll.dictUpdateValue(vm, vm.peek(arg + 1), vm.peek(1)), next),
             .dict_merge => try vm.dispatchVoid(1, coll.dictMergeValue(vm, vm.peek(2), vm.peek(1)), next),

@@ -918,8 +918,10 @@ class BytesIO(BufferedIOBase):
         return memoryview(self._buffer)
 
     def close(self):
+        # Dropping the buffer keeps it intact for a view that `getbuffer` returned.
         if self._buffer is not None:
-            self._buffer.clear()
+            self._buffer = None
+            self._st = None
         super().close()
 
     def read(self, size=-1):

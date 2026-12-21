@@ -108,6 +108,7 @@ pub const entries = [_]Entry{
     setter(.function, "__kwdefaults__", fieldSetter(.function, Fn.kwdefaults)),
     setter(.function, "__code__", fieldSetter(.function, Fn.code_)),
     setter(.function, "__module__", fieldSetter(.function, Fn.module)),
+    deleter(.function, "__module__", functionClearModule),
     setter(.function, "__doc__", fieldSetter(.function, Fn.doc)),
     setter(.function, "__dict__", fieldSetter(.function, Fn.dict)),
     setter(.function, "__annotations__", functionSetAnnotations),
@@ -595,6 +596,15 @@ fn functionClosure(vm: *Vm, a: Args) Err!Value {
 
 fn functionModule(vm: *Vm, a: Args) Err!Value {
     return fnField(vm, a, Fn.module);
+}
+
+/// `del f.__module__` leaves None, as CPython's member descriptor reads a cleared slot.
+fn functionClearModule(vm: *Vm, a: Args) Err!Value {
+    assert(a.count() == 1);
+    const f = a.at(0);
+    if (!isKind(vm, f, .function)) return vm.typeError("descriptor applied to the wrong type", .{});
+    vm.heap.field(f.asRef(), Fn.module).* = .none;
+    return .none;
 }
 
 fn functionDoc(vm: *Vm, a: Args) Err!Value {

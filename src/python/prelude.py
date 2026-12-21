@@ -946,7 +946,7 @@ def _dict_update_kw(d, other, kw):
 
 def _dict_merge(d, other):
     if not hasattr(other, "keys"):
-        raise TypeError("argument after ** must be a mapping, not %s" % _tname(other))
+        raise TypeError("Value after ** must be a mapping, not %s" % _tname(other))
     for k in other.keys():
         if not isinstance(k, str):
             raise TypeError("keywords must be strings")
@@ -1103,6 +1103,19 @@ def _repr_items(v):
 
 def _list_extend(l, it):
     for x in it:
+        list.append(l, x)
+
+
+def _star_extend(l, it):
+    try:
+        i = iter(it)
+    except TypeError:
+        t = type(it)
+        if _lookup(t, "__iter__", _MISSING) is _MISSING and \
+                _lookup(t, "__getitem__", _MISSING) is _MISSING:
+            raise TypeError("Value after * must be an iterable, not %s" % _tname(it)) from None
+        raise
+    for x in i:
         list.append(l, x)
 
 
@@ -2917,7 +2930,7 @@ def _sys_exit(code=None, /):
 def _sys_intern(s):
     if type(s) is not str:
         raise TypeError("intern() argument must be str, not %s" % _tname(s))
-    return s
+    return _native.str_intern(s)
 
 
 def _sys_getrecursionlimit():
@@ -5584,8 +5597,8 @@ def _object_reduce(self, protocol=0):
 
 
 def _object_reduce_ex(self, protocol=0):
-    reduce = getattr(type(self), "__reduce__", None)
-    if reduce is not None and reduce is not _object_reduce_method:
+    # An overriding `__reduce__`, even None, runs, as CPython's `object.__reduce_ex__`.
+    if getattr(type(self), "__reduce__", None) is not _object_reduce_method:
         return self.__reduce__()
     return _object_reduce(self, protocol)
 
@@ -5897,7 +5910,7 @@ class memoryview:
     """Create a new memoryview object which references the given object."""
 
     __slots__ = ("_obj", "_root", "_fmt", "_format", "_itemsize", "_start", "_n", "_step",
-                 "_readonly", "_released", "_exports", "_shape", "_export")
+                 "_readonly", "_released", "_exports", "_shape", "_export", "_base")
 
     def __new__(cls, object):
         self = _object_new(cls)
@@ -5946,6 +5959,13 @@ class memoryview:
             self._shape = None
         else:
             raise TypeError("memoryview: a bytes-like object is required, not '%s'" % _tname(object))
+        # `obj` reports the exporter at the base of a chain of views, as CPython's does.
+        if isinstance(object, memoryview):
+            self._base = object._base
+        elif self._export is not None:
+            self._base = self._export._base
+        else:
+            self._base = object
         self._obj = object
         self._released = False
         self._exports = 0
@@ -6173,7 +6193,7 @@ class memoryview:
             return name(self)
         return property(get)
 
-    obj = _info(lambda self: self._obj)
+    obj = _info(lambda self: self._base)
     nbytes = _info(lambda self: self._n * self._itemsize)
     readonly = _info(lambda self: self._readonly)
     itemsize = _info(lambda self: self._itemsize)

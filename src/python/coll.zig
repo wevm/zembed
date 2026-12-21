@@ -110,6 +110,16 @@ pub fn fastItems(vm: *Vm, v: Value) Err!?[]Value {
 }
 
 pub fn listExtendValue(vm: *Vm, list: Value, iterable: Value) Err!Outcome {
+    return extendWith(vm, list, iterable, "_list_extend");
+}
+
+/// Extends a list with the iterable of a `*` unpacking, whose slow path names the unpacking
+/// in its TypeError for a value that is not iterable.
+pub fn starExtendValue(vm: *Vm, list: Value, iterable: Value) Err!Outcome {
+    return extendWith(vm, list, iterable, "_star_extend");
+}
+
+fn extendWith(vm: *Vm, list: Value, iterable: Value, comptime helper: []const u8) Err!Outcome {
     const l = list.asRef();
     if (try fastItems(vm, iterable)) |items| {
         if (items.len == 0) return .none;
@@ -121,7 +131,7 @@ pub fn listExtendValue(vm: *Vm, list: Value, iterable: Value) Err!Outcome {
         vm.heap.field(l, L.len).* = Value.small(n + again.len).?;
         return .none;
     }
-    return vm.preludeCall("_list_extend", &.{ list, iterable });
+    return vm.preludeCall(helper, &.{ list, iterable });
 }
 
 // Dicts: [used, entries, index, count]. `entries` holds hash, key and value triples, `count`

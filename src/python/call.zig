@@ -79,7 +79,7 @@ pub fn prepareStack(vm: *Vm, callee: Value, self: Value, args: []const Value, na
 pub fn prepare(vm: *Vm, callee: Value, self: Value, args: []const Value, kwargs: Value) Err!Outcome {
     if (kwargs == .none) return prepareWith(vm, callee, self, .{ .pos = args });
     if (!kwargs.isRef() or vm.heap.kind(kwargs.asRef()) != .dict) {
-        return vm.typeError("argument after ** must be a mapping, not {s}", .{object.typeName(vm, kwargs)});
+        return vm.typeError("Value after ** must be a mapping, not {s}", .{object.typeName(vm, kwargs)});
     }
     var names_buf: [256]Value = undefined;
     var values_buf: [256]Value = undefined;

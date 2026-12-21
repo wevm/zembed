@@ -58,9 +58,13 @@ pub fn newBytearray(vm: *Vm, cls: u32, data: []const u8) Err!Value {
         @memcpy(vm.heap.data(r), data);
         break :blk .ref(r);
     };
-    const ba = try vm.heap.allocValues(.bytearray, cls, 3, .none);
+    // An instance of a subclass keeps its instance dict in a last cell, as a list's does.
+    const extra_dict = cls != vm.class(.bytearray);
+    const ba = try vm.heap.allocValues(.bytearray, cls, if (extra_dict) 4 else 3, .none);
     vm.heap.field(ba, 0).* = Value.small(data.len).?;
     vm.heap.field(ba, 1).* = buf;
+    if (extra_dict) vm.heap.header(ba).flags |= heap_mod.has_dict;
+    assert(vm.heap.values(ba).len >= 3);
     return .ref(ba);
 }
 
