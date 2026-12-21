@@ -2215,6 +2215,21 @@ test "py: a text file writes its newline and binary mode refuses one" {
     , 0, "3\nb'a\\r\\nb'\nbinary mode doesn't take a newline argument\n", "");
 }
 
+test "py: a docstring loses its common indentation" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The compiler expands tabs and strips the margin. CPython 3.15 printed this.
+    try expectPython(box.py,
+        \\def restock():
+        \\    """   Order more stock.
+        \\        Check the supplier.
+        \\    Then pay."""
+        \\class Ledger:
+        \\    "\tTotals\n\t  by day\n\t"
+        \\print(repr(restock.__doc__), repr(Ledger.__doc__))
+    , 0, "'Order more stock.\\n    Check the supplier.\\nThen pay.' 'Totals\\nby day\\n'\n", "");
+}
+
 test "py: a read of stdin that collects keeps its input" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

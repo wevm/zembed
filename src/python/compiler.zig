@@ -899,7 +899,7 @@ const Compiler = struct {
         if (doc and list.len > 0) {
             if (docString(list[0])) |text| {
                 c.line = list[0].line;
-                try c.loadConst(.{ .str = text });
+                try c.loadConst(.{ .str = try cleanDoc(c.gpa, text) });
                 try c.nameOp("__doc__", .store);
                 rest = list[1..];
             }
@@ -912,6 +912,65 @@ const Compiler = struct {
         const e = s.kind.expr;
         if (e.kind != .constant or e.kind.constant != .str) return null;
         return e.kind.constant.str;
+    }
+
+    /// The docstring `text` as CPython's compiler stores it: tabs expanded to columns of eight,
+    /// the first line's leading spaces removed, and the margin that the later lines with text
+    /// share removed from every later line. The tree keeps the text as written.
+    fn cleanDoc(gpa: std.mem.Allocator, text: []const u8) Error![]const u8 {
+        const tabs = std.mem.count(u8, text, "\t");
+        const doc = if (tabs == 0) text else expand: {
+            const out = try gpa.alloc(u8, text.len + tabs * 7);
+            var n: usize = 0;
+            var col: usize = 0;
+            for (text) |b| {
+                if (b == '\t') {
+                    const pad = 8 - col % 8;
+                    @memset(out[n..][0..pad], ' ');
+                    n += pad;
+                    col += pad;
+                    continue;
+                }
+                out[n] = b;
+                n += 1;
+                // A column holds one character, so a UTF-8 continuation byte adds none.
+                if (b == '\n' or b == '\r') col = 0 else if (b & 0xc0 != 0x80) col += 1;
+            }
+            assert(n <= out.len);
+            break :expand out[0..n];
+        };
+        const first_end = std.mem.indexOfScalar(u8, doc, '\n') orelse doc.len;
+        var margin: usize = std.math.maxInt(usize);
+        var i = first_end;
+        while (i < doc.len) {
+            assert(doc[i] == '\n');
+            i += 1;
+            const start = i;
+            while (i < doc.len and doc[i] == ' ') i += 1;
+            if (i < doc.len and doc[i] != '\n') margin = @min(margin, i - start);
+            while (i < doc.len and doc[i] != '\n') i += 1;
+        }
+        if (margin == std.math.maxInt(usize)) margin = 0;
+        var lead: usize = 0;
+        while (lead < first_end and doc[lead] == ' ') lead += 1;
+        if (lead == 0 and margin == 0) return doc;
+        const out = try gpa.alloc(u8, doc.len);
+        var n = first_end - lead;
+        @memcpy(out[0..n], doc[lead..first_end]);
+        i = first_end;
+        while (i < doc.len) {
+            out[n] = '\n';
+            n += 1;
+            i += 1;
+            var skipped: usize = 0;
+            while (skipped < margin and i < doc.len and doc[i] == ' ') : (skipped += 1) i += 1;
+            const end = std.mem.indexOfScalarPos(u8, doc, i, '\n') orelse doc.len;
+            @memcpy(out[n..][0 .. end - i], doc[i..end]);
+            n += end - i;
+            i = end;
+        }
+        assert(n <= doc.len);
+        return out[0..n];
     }
 
     fn stmts(c: *Compiler, list: []*Stmt) Error!void {
@@ -1731,7 +1790,7 @@ const Compiler = struct {
             try sub.op0(.return_value);
         } else {
             if (docString(if (fbody.len > 0) fbody[0] else undefined)) |doc| {
-                if (fbody.len > 0) _ = try sub.constIndex(.{ .str = doc });
+                if (fbody.len > 0) _ = try sub.constIndex(.{ .str = try cleanDoc(c.gpa, doc) });
             } else _ = try sub.constIndex(.none);
             try sub.stmts(fbody);
             const exit = sub.here();

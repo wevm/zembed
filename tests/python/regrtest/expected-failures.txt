@@ -5762,7 +5762,6 @@ test.test_pathlib.test_pathlib.PathSubclassTest.test_group
 test.test_pathlib.test_pathlib.PathSubclassTest.test_home
 test.test_pathlib.test_pathlib.PathSubclassTest.test_is_fifo_true
 test.test_pathlib.test_pathlib.PathSubclassTest.test_is_socket_true
-test.test_pathlib.test_pathlib.PathSubclassTest.test_matches_writablepath_docstrings
 test.test_pathlib.test_pathlib.PathSubclassTest.test_owner
 test.test_pathlib.test_pathlib.PathSubclassTest.test_with_segments
 test.test_pathlib.test_pathlib.PathTest.test_copy_dir_no_read_permission
@@ -5773,7 +5772,6 @@ test.test_pathlib.test_pathlib.PathTest.test_group
 test.test_pathlib.test_pathlib.PathTest.test_home
 test.test_pathlib.test_pathlib.PathTest.test_is_fifo_true
 test.test_pathlib.test_pathlib.PathTest.test_is_socket_true
-test.test_pathlib.test_pathlib.PathTest.test_matches_writablepath_docstrings
 test.test_pathlib.test_pathlib.PathTest.test_owner
 test.test_pathlib.test_pathlib.PathTest.test_with_segments
 test.test_pathlib.test_pathlib.PosixPathTest.test_copy_dir_no_read_permission
@@ -5784,7 +5782,6 @@ test.test_pathlib.test_pathlib.PosixPathTest.test_group
 test.test_pathlib.test_pathlib.PosixPathTest.test_home
 test.test_pathlib.test_pathlib.PosixPathTest.test_is_fifo_true
 test.test_pathlib.test_pathlib.PosixPathTest.test_is_socket_true
-test.test_pathlib.test_pathlib.PosixPathTest.test_matches_writablepath_docstrings
 test.test_pathlib.test_pathlib.PosixPathTest.test_owner
 test.test_pathlib.test_pathlib.PosixPathTest.test_with_segments
 test.test_pathlib.test_pathlib.PureWindowsPathTest.test_eq_windows
