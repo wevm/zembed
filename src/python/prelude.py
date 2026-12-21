@@ -777,6 +777,19 @@ def _gen_exc_value(typ, val):
     return exc
 
 
+def _gen_throw_warn(g, args):
+    import types, warnings
+    warnings.warn("the (type, exc, tb) signature of throw() is deprecated, use the single-arg "
+                  "signature instead.", DeprecationWarning, stacklevel=2)
+    typ, val = args[0], args[1]
+    tb = args[2] if len(args) > 2 else None
+    if tb is not None and type(tb) is not types.TracebackType:
+        raise TypeError("throw() third argument must be a traceback object")
+    if isinstance(typ, BaseException) and val is not None:
+        raise TypeError("instance exception may not have a separate value")
+    return type(g)._throw(g, *args)
+
+
 def _gen_throw_value(g, typ, val):
     return g.throw(_gen_exc_value(typ, val))
 

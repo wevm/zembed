@@ -131,7 +131,8 @@ pub const entries = [_]Entry{
     prop(.method_descriptor, "__qualname__", descriptorQualname),
     prop(.method_descriptor, "__objclass__", descriptorObjclass),
     m(.generator, "send", genSend),
-    m(.generator, "throw", genThrow),
+    m(.generator, "throw", genThrowWarn),
+    m(.generator, "_throw", genThrow),
     m(.generator, "__next__", genNext),
     m(.generator, "__iter__", genIter),
     m(.generator, "__repr__", genRepr),
@@ -143,7 +144,8 @@ pub const entries = [_]Entry{
     prop(.generator, "gi_suspended", genSuspended),
     prop(.generator, "gi_yieldfrom", genYieldfrom),
     m(.coroutine, "send", genSend),
-    m(.coroutine, "throw", genThrow),
+    m(.coroutine, "throw", genThrowWarn),
+    m(.coroutine, "_throw", genThrow),
     m(.coroutine, "__repr__", genRepr),
     prop(.coroutine, "__name__", genName),
     prop(.coroutine, "__qualname__", genQualname),
@@ -798,6 +800,18 @@ fn genNext(vm: *Vm, a: Args) Err!Value {
 fn genIter(vm: *Vm, a: Args) Err!Value {
     _ = vm;
     return a.at(0);
+}
+
+/// `throw`: as `genThrow`, after a DeprecationWarning for the `(type, exc, tb)` signature,
+/// which CPython issues for any second argument. The prelude warns and calls `_throw`.
+fn genThrowWarn(vm: *Vm, a: Args) Err!Value {
+    if (a.count() <= 2 or a.count() > 4) return genThrow(vm, a);
+    _ = try genSelf(vm, a);
+    assert(a.count() >= 3);
+    var buf: [3]Value = undefined;
+    for (buf[0 .. a.count() - 1], 1..) |*v, i| v.* = a.at(i);
+    const rest = try object.newTuple(vm, buf[0 .. a.count() - 1]);
+    return vm.preludeTail("_gen_throw_warn", &.{ a.at(0), rest });
 }
 
 /// `throw(exc)`: raise `exc` inside the generator at its yield, as if the yield raised it.

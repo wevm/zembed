@@ -2759,10 +2759,10 @@ pub const Vm = struct {
         if (vm.throw_into != .none) {
             const raised = vm.delegateThrow();
             // The loop unwinds next, from the resumed frame, unless `_gen_throw_yf` runs. The
-            // exception chains to the innermost handled one, as CPython's `throw` chains it to
-            // the generator's exception state.
+            // exception chains to the one the delegation chain handles, as CPython's `throw`
+            // chains it to the generators' exception state, never to their caller's.
             if (raised) {
-                object.setContext(vm, vm.throw_into, vm.roots.handled);
+                if (vm.chainHandles(frame)) object.setContext(vm, vm.throw_into, vm.roots.handled);
                 vm.roots.exc = vm.throw_into;
             }
             vm.throw_into = .none;
@@ -2810,6 +2810,21 @@ pub const Vm = struct {
     /// it, so the delegate's return, exception or yield reaches it as from that `send`. The
     /// innermost frame runs `throw_via` the same way when its delegate takes the exception
     /// through Python code, and the result is false, since no frame raises the exception.
+    /// Whether a frame of the delegation chain from the current frame up to `outer` suspended
+    /// in an `except` block, so that `roots.handled` holds a generator's exception.
+    fn chainHandles(vm: *Vm, outer: u32) bool {
+        var frame = vm.roots.frame;
+        var rounds: u32 = 0;
+        while (rounds < max_depth) : (rounds += 1) {
+            if (call_mod.inExcept(vm, frame)) return true;
+            if (frame == outer) return false;
+            const back = vm.heap.field(frame, F.back).*;
+            assert(back != .none);
+            frame = back.asRef();
+        }
+        return false;
+    }
+
     fn delegateThrow(vm: *Vm) bool {
         const closing = vm.throwCloses(vm.throw_into);
         var rounds: u32 = 0;

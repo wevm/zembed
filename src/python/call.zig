@@ -545,6 +545,13 @@ pub fn enterExcState(vm: *Vm, g: u32, frame: u32) void {
     vm.heap.field(g, G.exc).* = .none;
 }
 
+/// Whether generator frame `frame` suspended in an `except` block, so the handled exception
+/// is its own and not its caller's.
+pub fn inExcept(vm: *Vm, frame: u32) bool {
+    assert(vm.heap.kind(frame) == .frame);
+    return outerExcept(vm, frame) != null;
+}
+
 /// A generator that suspends in an `except` block keeps its exception, and its caller sees
 /// its own again.
 fn leaveExcState(vm: *Vm, g: u32, frame: u32) void {
