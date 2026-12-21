@@ -903,6 +903,56 @@ text(a + approved + tools.ledger.total() + fs.readFileSync('/work/log', 'utf8'))
   process.stdout.write(`Differential (${count}): a scoped script's variables, grants, pipe bound and transport.\n`)
 }
 
+// A cell's nested scripts borrow half the fuel it holds and repay what they leave, so they
+// share its 2,000,000 fuel. The loop needs more than 400,000 alone and fits in 1,000,000. Two
+// endless scripts spend 1,000,000 and 500,000, so the loop's loan of at most 250,000 runs out
+// and the cell settles an `echo` with what remains. A script sits one level below its cell,
+// and a cell 16 levels down stops at its first call, as at a `js.exec`.
+{
+  const loop = 'i=0; while [ $i -lt 40000 ]; do i=$((i+1)); done'
+  await using box = await Sandbox.create({
+    limits: { fuel: 10_000_000_000 },
+    tools: [javascript(), fs(), sh(), python()],
+  })
+  const alone = async (fuel: number) =>
+    box.scope({ limits: { fuel } }).sh.exec(loop).then(
+      () => 'ok',
+      (error: Sandbox.HostError) => error.code,
+    )
+  const nested = await box.scope({ limits: { fuel: 2_000_000 } }).js.exec(`
+    const why = e => e.message
+    const a = await tools.sh.exec('while :; do :; done').catch(why)
+    const b = await tools.py.exec('while True: pass').catch(why)
+    const c = await tools.sh.exec('${loop}').then(() => 'ok', why)
+    const d = await tools.sh.exec('echo $((6 * 7))').then(r => r.stdout.trim(), why)
+    text([a, b, c, d].join('/'))`)
+  // Each cell in the chain starts a copy of itself one level down and passes up its text.
+  const depth = await box.js.exec(`
+    const chain = \`import * as cell from 'zembed:cell'
+    const c = cell.context
+    if (c.n > 0) {
+      const r = await tools.js.exec(c.chain, { context: { ...c, n: c.n - 1 } })
+      text(r.status === 'ok' ? r.output[0].text : r.status + ':' + r.limit)
+    } else text(await tools.sh.exec('echo sh').then(r => r.stdout.trim(), e => e.message))\`
+    const level = async n => {
+      const r = await tools.js.exec(chain, { context: { chain, n: n - 1 } })
+      return r.status === 'ok' ? r.output[0].text : r.status
+    }
+    text([await level(15), await level(16)].join('/'))`)
+  const first = (run: { output: readonly { type: string; text?: string }[] }) =>
+    run.output[0]?.type === 'text' ? run.output[0].text : 'none'
+  const line =
+    `alone:${await alone(400_000)}/${await alone(1_000_000)}|nested:${first(nested)}|depth:${first(depth)}`
+  assert.equal(line, 'alone:limit/ok|nested:Limit/Limit/Limit/42|depth:sh/limited:operations')
+  for (const path of [rust, zig, ...(swift ? [swift] : [])])
+    assert.equal(
+      child.execFileSync(path, ['--nested-budget'], { encoding: 'utf8', input: '', timeout: 120000 }),
+      line,
+      path,
+    )
+  process.stdout.write(`Differential (${count}): nested scripts share their cell's fuel and levels.\n`)
+}
+
 // Shell and Python share one stored tree with JavaScript. Each script's edits commit before
 // its result or wait leaves, so a new owner reads them with no checkpoint, the takeover fences
 // the old owner's next script, and a shell wait resumes once under its journaled operation ID.

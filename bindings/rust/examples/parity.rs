@@ -65,6 +65,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--shell-bounds") {
         return shell_bounds(&mut out);
     }
+    if source.as_deref() == Some("--nested-budget") {
+        return nested_budget(&mut out);
+    }
     if source.as_deref() == Some("--live") {
         return live(&mut out);
     }
@@ -1290,6 +1293,74 @@ fn shell_bounds(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> 
         flat(guest),
         flat(&push.stdout),
         flat(&push.stderr),
+    )?;
+    Ok(())
+}
+
+/// The shared budget case: a cell's nested scripts share its fuel and count as levels, as
+/// `--nested-budget` in tests/sdk/parity.ts describes.
+fn nested_budget(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    const LOOP: &str = "i=0; while [ $i -lt 40000 ]; do i=$((i+1)); done";
+    let sandbox = Sandbox::create(sandbox::Create {
+        limits: sandbox::Limits {
+            fuel: Some(10_000_000_000),
+            ..Default::default()
+        },
+        tools: vec![
+            sandbox::javascript(),
+            sandbox::fs(),
+            sandbox::sh(),
+            sandbox::python(),
+        ],
+        ..sandbox::Create::default()
+    })?;
+    let scoped = |fuel: u64| {
+        sandbox.scope(sandbox::Scope {
+            limits: sandbox::Limits {
+                fuel: Some(fuel),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    };
+    let mut alone = Vec::new();
+    for fuel in [400_000, 1_000_000] {
+        alone.push(match block(scoped(fuel)?.sh.exec(LOOP)) {
+            Ok(_) => "ok",
+            Err(sandbox::HostError::Limit) => "limit",
+            Err(error) => return Err(error.into()),
+        });
+    }
+    let nested = block(scoped(2_000_000)?.js.exec(&format!(
+        "const why = e => e.message\n\
+         const a = await tools.sh.exec('while :; do :; done').catch(why)\n\
+         const b = await tools.py.exec('while True: pass').catch(why)\n\
+         const c = await tools.sh.exec('{LOOP}').then(() => 'ok', why)\n\
+         const d = await tools.sh.exec('echo $((6 * 7))').then(r => r.stdout.trim(), why)\n\
+         text([a, b, c, d].join('/'))"
+    )))?;
+    let depth = block(sandbox.js.exec(concat!(
+        "const chain = `import * as cell from 'zembed:cell'\n",
+        "const c = cell.context\n",
+        "if (c.n > 0) {\n",
+        "  const r = await tools.js.exec(c.chain, { context: { ...c, n: c.n - 1 } })\n",
+        "  text(r.status === 'ok' ? r.output[0].text : r.status + ':' + r.limit)\n",
+        "} else text(await tools.sh.exec('echo sh').then(r => r.stdout.trim(), e => e.message))`\n",
+        "const level = async n => {\n",
+        "  const r = await tools.js.exec(chain, { context: { chain, n: n - 1 } })\n",
+        "  return r.status === 'ok' ? r.output[0].text : r.status\n",
+        "}\n",
+        "text([await level(15), await level(16)].join('/'))",
+    )))?;
+    let (Some(Output::Text(nested)), Some(Output::Text(depth))) =
+        (nested.output.first(), depth.output.first())
+    else {
+        return Err("expected text".into());
+    };
+    write!(
+        out,
+        "alone:{}|nested:{nested}|depth:{depth}",
+        alone.join("/")
     )?;
     Ok(())
 }

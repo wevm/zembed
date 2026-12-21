@@ -19,6 +19,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len == 2 and std.mem.eql(u8, args[1], "--stored-scripts")) return storedScripts(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--blocked-sync")) return blockedSync(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--shell-bounds")) return shellBounds(init);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--nested-budget")) return nestedBudget(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--locales")) return locales(init);
     var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
@@ -1165,6 +1166,57 @@ fn shellBounds(init: std.process.Init) !void {
         try flat(u8, arena, guest, "\n", "/"),
         try flat(u8, arena, push.stdout, "\n", "/"),
         try flat(u8, arena, push.stderr, "\n", "/"),
+    });
+    try std.Io.File.stdout().writeStreamingAll(init.io, line);
+}
+
+// A cell's nested scripts share its fuel and count as levels, as `--nested-budget` in
+// tests/sdk/parity.ts describes.
+fn nestedBudget(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    const counter = "i=0; while [ $i -lt 40000 ]; do i=$((i+1)); done";
+    var box = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .limits = .{ .fuel = 10_000_000_000 },
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() },
+    });
+    defer box.deinit();
+    var alone: [2][]const u8 = undefined;
+    for ([_]u64{ 400_000, 1_000_000 }, &alone) |fuel, *outcome| {
+        const view = try box.scope(.{ .limits = .{ .fuel = fuel } });
+        outcome.* = if (view.sh.exec(counter)) |result| blk: {
+            var ran = result;
+            ran.deinit();
+            break :blk "ok";
+        } else |err| if (err == error.Limit) "limit" else "other";
+    }
+    const view = try box.scope(.{ .limits = .{ .fuel = 2_000_000 } });
+    var nested = try view.js.exec(
+        \\const why = e => e.message
+        \\const a = await tools.sh.exec('while :; do :; done').catch(why)
+        \\const b = await tools.py.exec('while True: pass').catch(why)
+        \\const c = await tools.sh.exec('
+    ++ counter ++
+        \\').then(() => 'ok', why)
+        \\const d = await tools.sh.exec('echo $((6 * 7))').then(r => r.stdout.trim(), why)
+        \\text([a, b, c, d].join('/'))
+    , .{});
+    defer nested.deinit();
+    var depth = try box.js.exec(
+        \\const chain = `import * as cell from 'zembed:cell'
+        \\const c = cell.context
+        \\if (c.n > 0) {
+        \\  const r = await tools.js.exec(c.chain, { context: { ...c, n: c.n - 1 } })
+        \\  text(r.status === 'ok' ? r.output[0].text : r.status + ':' + r.limit)
+        \\} else text(await tools.sh.exec('echo sh').then(r => r.stdout.trim(), e => e.message))`
+        \\const level = async n => {
+        \\  const r = await tools.js.exec(chain, { context: { chain, n: n - 1 } })
+        \\  return r.status === 'ok' ? r.output[0].text : r.status
+        \\}
+        \\text([await level(15), await level(16)].join('/'))
+    , .{});
+    defer depth.deinit();
+    const line = try arena.print("alone:{s}/{s}|nested:{s}|depth:{s}", .{
+        alone[0], alone[1], nested.output[0].text, depth.output[0].text,
     });
     try std.Io.File.stdout().writeStreamingAll(init.io, line);
 }

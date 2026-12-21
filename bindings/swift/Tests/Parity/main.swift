@@ -582,6 +582,51 @@ func shellBounds() async throws {
       + "|push:\(flat(push.stdout + push.stderr))")
 }
 
+// A cell's nested scripts borrow half the fuel it holds and repay what they leave, so they share
+// its 2,000,000 fuel, and a script sits one level below its cell.
+func nestedBudget() async throws {
+  let loop = "i=0; while [ $i -lt 40000 ]; do i=$((i+1)); done"
+  let sandbox = try await Sandbox.create(
+    Create(tools: [javascript(), fs(), sh(), python()], fuel: 10_000_000_000))
+  let alone = { (fuel: UInt64) async throws -> String in
+    do {
+      _ = try await sandbox.scope(Scope(fuel: fuel)).sh.exec(loop)
+      return "ok"
+    } catch HostError.limit {
+      return "limit"
+    }
+  }
+  let nested = try firstText(
+    try await sandbox.scope(Scope(fuel: 2_000_000)).js.exec(
+      #"""
+      const why = e => e.message
+      const a = await tools.sh.exec('while :; do :; done').catch(why)
+      const b = await tools.py.exec('while True: pass').catch(why)
+      const c = await tools.sh.exec('\#(loop)').then(() => 'ok', why)
+      const d = await tools.sh.exec('echo $((6 * 7))').then(r => r.stdout.trim(), why)
+      text([a, b, c, d].join('/'))
+      """#
+    ).output)
+  // Each cell in the chain starts a copy of itself one level down and passes up its text.
+  let depth = try firstText(
+    try await sandbox.js.exec(
+      #"""
+      const chain = `import * as cell from 'zembed:cell'
+      const c = cell.context
+      if (c.n > 0) {
+        const r = await tools.js.exec(c.chain, { context: { ...c, n: c.n - 1 } })
+        text(r.status === 'ok' ? r.output[0].text : r.status + ':' + r.limit)
+      } else text(await tools.sh.exec('echo sh').then(r => r.stdout.trim(), e => e.message))`
+      const level = async n => {
+        const r = await tools.js.exec(chain, { context: { chain, n: n - 1 } })
+        return r.status === 'ok' ? r.output[0].text : r.status
+      }
+      text([await level(15), await level(16)].join('/'))
+      """#
+    ).output)
+  write("alone:\(try await alone(400_000))/\(try await alone(1_000_000))|nested:\(nested)|depth:\(depth)")
+}
+
 // Shell and Python commit to a store without a checkpoint, a takeover fences the old owner,
 // and a shell wait resumes in the new owner under its journaled operation ID.
 func storedScripts() async throws {
@@ -933,6 +978,7 @@ case "--async-backend": try await asyncBackend()
 case "--lazy-script": try await lazyScript()
 case "--blocked-sync": try await blockedSync()
 case "--shell-bounds": try await shellBounds()
+case "--nested-budget": try await nestedBudget()
 case "--github": try await githubRepository()
 case "--live": try await liveMount()
 case "--handoff": try await handoff()
