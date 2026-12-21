@@ -1416,8 +1416,15 @@ def _match_class(subject, cls, nargs, names):
 
 # Imports.
 
+# The bootstrap that imports go through, installed once as CPython's frozen one is.
+_import_boot = [None]
+
+
 def _importlib():
-    # Once `importlib` has loaded its bootstrap, imports go through it, as in CPython.
+    # Once `importlib` has loaded its bootstrap, imports go through it, as in CPython. A fresh
+    # copy that a test imports later stays a module and never joins `sys.meta_path`.
+    if _import_boot[0] is not None:
+        return _import_boot[0]
     boot = sys.modules.get("importlib._bootstrap")
     if boot is None:
         return None
@@ -1450,6 +1457,7 @@ def _importlib():
             _codecs.lookup("utf-8")
         except (ImportError, LookupError):
             pass
+    _import_boot[0] = boot
     return boot
 
 
@@ -2528,7 +2536,7 @@ def _exc_attr(name):
 
 
 
-def _str_format(self, *args, **kwargs):
+def _str_format(self, /, *args, **kwargs):
     if not isinstance(self, str):
         raise TypeError("descriptor 'format' for 'str' objects doesn't apply to a '%s' object" % _tname(self))
     return _vformat(self, args, kwargs, [0, 0], 2)
@@ -4548,7 +4556,7 @@ _Namespace.__module__ = "types"
 sys.version_info = _VersionInfo((3, 15, 0, "alpha", 0))
 sys.version = "3.15.0a0 (main) [Zembed]"
 sys.hexversion = 0x030F00A0
-sys.implementation = _Namespace(name="cpython", cache_tag=None, version=sys.version_info, _multiarch="x86_64-linux-gnu", hexversion=0x030F00A0)
+sys.implementation = _Namespace(name="cpython", cache_tag="zembed-315", version=sys.version_info, _multiarch="x86_64-linux-gnu", hexversion=0x030F00A0)
 sys.byteorder = "little"
 sys.maxsize = 9223372036854775807
 sys.maxunicode = 1114111

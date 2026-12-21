@@ -2067,6 +2067,19 @@ test "py: _lzma reads and writes xz streams and binascii codes base85" {
         "Corrupt input data\nb'dT(xJ' b'sbt.'\n", "");
 }
 
+test "py: putenv leaves posix.environ and format takes self as a field" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // `putenv` changes the environment a child receives, not the copy taken at start. CPython
+    // 3.15 printed this.
+    try expectPython(box.py,
+        \\import posix
+        \\posix.putenv('REGION', 'eu')
+        \\print(b'REGION' in posix.environ)
+        \\print('{self}-{0}'.format('sku', self='cart'))
+    , 0, "False\ncart-sku\n", "");
+}
+
 test "py: a read of stdin that collects keeps its input" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
