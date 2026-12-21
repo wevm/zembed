@@ -936,8 +936,8 @@ await tools.fs.rename({ path: 'b', dest: 'd/b' })`,
   )
   const nested = await view.js.exec(
     `const s = await tools.sh.exec('echo "$STAGE:\${TOKEN-unset}"; echo pwn > /work/etc/hosts; cd /work/etc && (pwd)')
-    const fit = await tools.sh.exec('yes | head -c 2097152 > n; cat n | tail -c 4194304 | wc -c')
-    const past = await tools.sh.exec('echo >> n; cat n | tail -c 4194304 | wc -c').then(() => 'ran', e => e.message)
+    const fit = await tools.sh.exec('yes | head -c 1048576 > n; cat n | tail -c 4194304 | wc -c')
+    const past = await tools.sh.exec('yes | head -c 2097153 > n; cat n | tail -c 4194304 | wc -c').then(() => 'ran', e => e.message)
     text(s.exitCode + ':' + s.stdout + s.stderr + fit.stdout + past)`,
   )
   const push = await view.sh.exec(
@@ -952,7 +952,7 @@ await tools.fs.rename({ path: 'b', dest: 'd/b' })`,
     line,
     'env:0:prod:unset//work/app/kept/:sh: line 1: link: Permission denied/|at:2097152/|over:limit' +
       '|stream:1048576/1999999/2000000/2/|whole:limit' +
-      '|nested:0:prod:unset//work/etc/sh: line 1: /work/etc/hosts: Permission denied/2097152/Limit' +
+      '|nested:0:prod:unset//work/etc/sh: line 1: /work/etc/hosts: Permission denied/1048576/Limit' +
       "|push:128/git: 'remote-https' is not a git command. See 'git --help'./fatal: remote helper 'https' aborted session/",
   )
   for (const path of [rust, zig, ...(swift ? [swift] : [])])

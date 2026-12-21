@@ -1259,8 +1259,8 @@ fn shellBounds(init: std.process.Init) !void {
     } else |err| if (err == error.Limit) "limit" else "other";
     var nested = try view.js.exec(
         \\const s = await tools.sh.exec('echo "$STAGE:${TOKEN-unset}"; echo pwn > /work/etc/hosts; cd /work/etc && (pwd)')
-        \\    const fit = await tools.sh.exec('yes | head -c 2097152 > n; cat n | tail -c 4194304 | wc -c')
-        \\    const past = await tools.sh.exec('echo >> n; cat n | tail -c 4194304 | wc -c').then(() => 'ran', e => e.message)
+        \\    const fit = await tools.sh.exec('yes | head -c 1048576 > n; cat n | tail -c 4194304 | wc -c')
+        \\    const past = await tools.sh.exec('yes | head -c 2097153 > n; cat n | tail -c 4194304 | wc -c').then(() => 'ran', e => e.message)
         \\    text(s.exitCode + ':' + s.stdout + s.stderr + fit.stdout + past)
     , .{});
     defer nested.deinit();
