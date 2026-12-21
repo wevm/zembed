@@ -2342,6 +2342,30 @@ test "py: an unpacking names its value and a global class qualifies at module le
     , "");
 }
 
+test "py: a str subclass key with its own hash passes, merges and compares" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A keyword of a str subclass keeps working in a call, and a merge runs its `__eq__`.
+    try expectPython(box.py,
+        \\class Code(str):
+        \\    def __hash__(self):
+        \\        return str.__hash__(self)
+        \\def order(**fields):
+        \\    return fields
+        \\fields = order(sku=1, **{Code("qty"): 2})
+        \\print(fields == {"sku": 1, "qty": 2}, {"sku": 1, "qty": 2} == fields)
+        \\class Strict(str):
+        \\    def __eq__(self, other):
+        \\        raise RuntimeError("compared")
+        \\    def __hash__(self):
+        \\        return str.__hash__(self)
+        \\try:
+        \\    {"qty": 1, **{Strict("qty"): 2}}
+        \\except RuntimeError as e:
+        \\    print(e)
+    , 0, "True True\ncompared\n", "");
+}
+
 test "py: close ends a run between slices" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();

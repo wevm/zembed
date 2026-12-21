@@ -244,7 +244,11 @@ fn dictEq(vm: *Vm, a: u32, b: u32) Err!?bool {
     if (coll.dictLen(vm, a) != coll.dictLen(vm, b)) return false;
     var it = coll.DictIter.init(vm, a);
     while (it.next(vm)) |e| {
-        const other = try coll.dictGetHashed(vm, b, e.key, e.hash) orelse return false;
+        vm.eq_deferred = false;
+        const found = try coll.dictGetHashed(vm, b, e.key, e.hash);
+        // A key whose equality needs Python leaves the comparison to Python.
+        if (found == null and vm.eq_deferred) return null;
+        const other = found orelse return false;
         if (other == e.value) continue;
         const r = try eqNative(vm, e.value, other) orelse return null;
         if (!r) return false;

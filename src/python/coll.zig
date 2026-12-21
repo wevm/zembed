@@ -548,9 +548,12 @@ pub fn dictSetValue(vm: *Vm, dict: Value, key: Value, value: Value) Err!Outcome 
 
 pub fn dictUpdateValue(vm: *Vm, dict: Value, other: Value) Err!Outcome {
     if (other.isRef() and vm.heap.kind(other.asRef()) == .dict and object.classOf(vm, other) == vm.class(.dict)) {
+        // A key whose equality needs Python sends the whole update there. Storing a key
+        // again stores the same value, so the keys stored before stay as they were.
         var it = DictIter.init(vm, other.asRef());
-        while (it.next(vm)) |entry| try dictSetHashed(vm, dict.asRef(), entry.key, entry.value, entry.hash);
-        return .none;
+        while (it.next(vm)) |entry| {
+            if (!try dictSetIfNative(vm, dict.asRef(), entry.key, entry.value, entry.hash)) break;
+        } else return .none;
     }
     return vm.preludeCall("_dict_update", &.{ dict, other });
 }
@@ -565,7 +568,7 @@ pub fn dictMergeValue(vm: *Vm, dict: Value, other: Value) Err!Outcome {
         var check = DictIter.init(vm, other.asRef());
         while (check.next(vm)) |entry| {
             if (!text.isStr(vm, entry.key)) return vm.raiseMsg(.TypeError, "keywords must be strings");
-            if (try dictGet(vm, d, entry.key) != null) {
+            if (try dictGetHashed(vm, d, entry.key, entry.hash) != null) {
                 return vm.typeError("got multiple values for keyword argument '{s}'", .{text.slice(vm, entry.key)});
             }
         }
