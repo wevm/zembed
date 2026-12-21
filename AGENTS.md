@@ -70,7 +70,7 @@ Three workflows split the checks.
 | Nightly (`nightly.yml`) | daily at 15:41 UTC, and dispatch | everything else: full test262, shell and Python under kcov, coverage, corpora, simulations, size budgets, the TypeScript suites and SDK parity on the shipped core modules, macOS, Swift parity and iOS, models, proofs, mutations, fuzzing, regrtest and metrics |
 | Release (`release.yml`) | Verify passing on a push to `main`, and dispatch | the SDK assets of the commit that passed, then the tag, npm, the GitHub release and crates.io |
 
-Verify jobs stay under 5 minutes. Nightly and Release jobs may run longer, with fewer jobs that repeat less setup.
+Verify jobs stay under 5 minutes, and every Nightly and Release job under 7, which `timeout-minutes: 7` enforces. Release finishes in under 7 minutes. A job that outgrows its budget splits into shards or one suite per job, named `Area · part` with one-based shard numbers.
 
 - **Release publishes each push to `main` that passes Verify.** Nightly does not gate a release. A dispatch releases a commit only once Verify passed on it. Pushes close together release once, with every commit since the last tag.
 - **Finish an unfinished release with a new dispatch on the tag's parent commit.** A rerun of failed jobs reuses the old plan, which names the commit before the tag, so its publish step builds a second release commit and fails on the existing tag. `gh workflow run release.yml -R wevm/zembed -f ref=$(git rev-parse vX.Y.Z^)` resumes from the tag.
@@ -90,12 +90,12 @@ A dry run builds and checks every asset without tagging or publishing, and runs 
 
 | Area | Narrow check before pushing | Nightly job |
 | --- | --- | --- |
-| The engine (`src/*.zig`, `builtins.js`, `modules.js`) | `zig build test:js -Dtest262-only=built-ins/RegExp` for the touched area, `zig build jsmod`, `zig build sim` | Coverage, Linux |
-| Promises, modules or the run protocol | `zig build mutate -Dpackets=jobs`, `modules` or `cellrun` with `-Dtla2tools=` | Models and proofs |
-| The cell (`src/cell`) | `zig build mutate -Dpackets=sim-zembed -Dmutate-shard=0/5` | Mutations · simulation |
+| The engine (`src/*.zig`, `builtins.js`, `modules.js`) | `zig build test:js -Dtest262-only=built-ins/RegExp` for the touched area, `zig build jsmod`, `zig build sim` | Coverage, Linux, Simulation |
+| Promises, modules or the run protocol | `zig build mutate -Dpackets=jobs`, `modules` or `cellrun` with `-Dtla2tools=` | Models |
+| The cell (`src/cell`) | `zig build mutate -Dpackets=sim-zembed -Dmutate-shard=0/5` | Mutations · simulation, Simulation |
 | The shell (`src/shell`) | `zig build test:shell:conformance -Dshell-only=oils/` for the touched suite, `zig build mutate -Dpackets=sim-shell -Dmutate-shard=0/9` | Coverage, Mutations · simulation |
 | Python (`src/python`) | `zig build test:python:conformance -Dpython-only=basics/`, `zig build test:python:regrtest -Dpyregr-only=test_json` | Coverage, Python regrtest |
-| Files and the store (`src/files`, `src/sdk`) | `zig build test:zig:sdk -Dsdk-filter=TEXT`, `zig build mutate -Dpackets=mounts` | Linux, Models and proofs |
+| Files and the store (`src/files`, `src/sdk`) | `zig build test:zig:sdk -Dsdk-filter=TEXT`, `zig build mutate -Dpackets=mounts` | Linux, Models |
 | A module or binary that can grow | `zig build budget`, and `zig build budget-intl` for the core modules | SDKs |
 | Intl (`src/intl`, `src/lib/intl`) | `zig build test:js -Dtest262-only=intl402/NumberFormat` for the touched area, `zig build test:zig:intl-parity`, `zig build budget budget-intl`, and the Swift parity run on a Mac | Coverage, Linux, SDKs, Swift |
 | Host APIs or bindings | `zig build test:ts:e2e` for TypeScript, `zig build test:sdk:conformance`, and for Swift `swift test` and `ZEMBED_SWIFT_PARITY=bindings/swift/.build/debug/Parity node tests/sdk/parity.ts` on a Mac | SDKs, Swift |
