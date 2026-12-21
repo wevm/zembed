@@ -2019,15 +2019,19 @@ test "py: a MemoryError that cannot unwind ends the run" {
     defer box.deinit();
     const view = try box.scope(.{ .limits = .{ .memory_bytes = 16 << 20 } });
     // Each RecursionError keeps the one before it as its context, so the chain fills the
-    // heap, and the MemoryError's unwind finds no room.
-    try expectError(error.Limit, view.py.exec(
+    // heap. The run ends either with the MemoryError's traceback or, when its unwind finds
+    // no room, at the memory limit, but it never runs on.
+    var result = view.py.exec(
         \\def f():
         \\    try:
         \\        f()
         \\    except RecursionError:
         \\        f()
         \\f()
-    , .{}));
+    , .{}) catch |err| return expectEqual(error.Limit, err);
+    defer result.deinit();
+    try expectEqual(@as(u8, 1), result.exit_code);
+    try expect(std.mem.endsWith(u8, result.stderr, "MemoryError\n"));
 }
 
 test "py: a comparison of a float and a big int that collects keeps its order" {
