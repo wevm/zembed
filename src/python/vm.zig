@@ -2620,7 +2620,10 @@ pub const Vm = struct {
                 vm.commit(1, &.{}, next);
             },
             .check_exc_match => try vm.dispatch(1, object.excMatchKeep(vm, vm.peek(2), vm.peek(1)), next, pc),
-            .check_eg_match => try vm.dispatch(1, object.excMatchKeep(vm, vm.peek(2), vm.peek(1)), next, pc),
+            .check_eg_match => {
+                const helper: []const u8 = if (arg == 0) "_eg_match" else "_eg_reraise";
+                try vm.dispatch(2, vm.preludeCall(helper, &.{ vm.peek(2), vm.peek(1) }), next, pc);
+            },
             .exc_args => {
                 const e = vm.peek(arg);
                 const t: Value = .ref(object.classOf(vm, e));
@@ -2755,8 +2758,13 @@ pub const Vm = struct {
         vm.depth += 1;
         if (vm.throw_into != .none) {
             const raised = vm.delegateThrow();
-            // The loop unwinds next, from the resumed frame, unless `_gen_throw_yf` runs.
-            if (raised) vm.roots.exc = vm.throw_into;
+            // The loop unwinds next, from the resumed frame, unless `_gen_throw_yf` runs. The
+            // exception chains to the innermost handled one, as CPython's `throw` chains it to
+            // the generator's exception state.
+            if (raised) {
+                object.setContext(vm, vm.throw_into, vm.roots.handled);
+                vm.roots.exc = vm.throw_into;
+            }
             vm.throw_into = .none;
             vm.throw_via = .none;
             vm.reraise = false;

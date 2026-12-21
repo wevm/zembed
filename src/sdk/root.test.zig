@@ -4867,3 +4867,177 @@ test "operation ids: the run's id, then each enclosing call number, stable acros
     try expectEqual(16 + "/1".len, first.pending[0].operation_id.len);
     try expect(std.mem.endsWith(u8, first.pending[0].operation_id, "/1"));
 }
+
+test "py: an exception thrown into a generator chains to its handled exception" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The delegate holds no exception, so the throw chains to its delegator's KeyError.
+    try expectPython(box.py,
+        \\def sub():
+        \\    yield 1
+        \\def g():
+        \\    try:
+        \\        raise KeyError(3)
+        \\    except KeyError:
+        \\        yield from sub()
+        \\c = g(); next(c)
+        \\try:
+        \\    c.throw(TypeError)
+        \\except TypeError as e:
+        \\    print(repr(e.__context__))
+    , 0, "KeyError(3)\n", "");
+}
+
+test "py: select and poll wake when another thread makes a socket readable" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The writer sleeps first, so each wait blocks until the writer thread runs.
+    try expectPython(box.py,
+        \\import _socket, _thread, select, time
+        \\a, b = _socket.socketpair()
+        \\done = _thread.allocate_lock()
+        \\def later(data):
+        \\    time.sleep(0.5)
+        \\    b.send(data)
+        \\done.acquire()
+        \\_thread.start_new_thread(lambda: (later(b'x'), done.release()), ())
+        \\r, w, x = select.select([a], [], [], 10)
+        \\print(r == [a], a.recv(1))
+        \\done.acquire()
+        \\p = select.poll()
+        \\p.register(a, select.POLLIN)
+        \\_thread.start_new_thread(lambda: (later(b'y'), done.release()), ())
+        \\print(p.poll(10000) == [(a.fileno(), select.POLLIN)], a.recv(1))
+        \\done.acquire()
+    , 0, "True b'x'\nTrue b'y'\n", "");
+}
+
+test "py: except* splits a group among its clauses and raises the rest again" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A clause that raises again keeps the group's shape, and a new exception joins the rest.
+    try expectPython(box.py,
+        \\def f():
+        \\    try:
+        \\        raise ExceptionGroup("eg", [ValueError(1), TypeError(2), ValueError(3)])
+        \\    except* ValueError as e:
+        \\        print("match", repr(e))
+        \\        raise
+        \\    except* TypeError:
+        \\        pass
+        \\try:
+        \\    f()
+        \\except ExceptionGroup as e:
+        \\    print("out", repr(e))
+        \\def g():
+        \\    try:
+        \\        raise ExceptionGroup("eg", [ValueError(1), TypeError(2)])
+        \\    except* ValueError:
+        \\        raise KeyError(5)
+        \\try:
+        \\    g()
+        \\except ExceptionGroup as e:
+        \\    print("out2", repr(e), repr(e.exceptions[0].__context__))
+        \\try:
+        \\    raise ValueError(7)
+        \\except* ValueError as e:
+        \\    print("naked", repr(e))
+    , 0, "match ExceptionGroup('eg', [ValueError(1), ValueError(3)])\n" ++
+        "out ExceptionGroup('eg', [ValueError(1), ValueError(3)])\n" ++
+        "out2 ExceptionGroup('', [KeyError(5), ExceptionGroup('eg', [TypeError(2)])])" ++
+        " ExceptionGroup('eg', [ValueError(1)])\n" ++
+        "naked ExceptionGroup('', (ValueError(7),))\n", "");
+}
+
+test "py: a child reads its stdin after the parent writes it" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The waiting thread lets the main one write and close the child's stdin first, and the
+    // child reads bytes that are not UTF-8. A full non-blocking pipe stops a write short.
+    try expectPython(box.py,
+        \\import _posixsubprocess, _thread, posix, sys
+        \\exe = sys.executable.encode()
+        \\code = b'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()[::-1])'
+        \\r0, w0 = posix.pipe()
+        \\r1, w1 = posix.pipe()
+        \\er, ew = posix.pipe()
+        \\pid = _posixsubprocess.fork_exec(
+        \\    [exe, b'-c', code], [exe], True, (ew,), None, None, r0, w0, r1, w1, -1, -1, er, ew,
+        \\    False, False, -1, None, None, -1, -1, None)
+        \\for fd in (r0, w1, ew, er):
+        \\    posix.close(fd)
+        \\exited = []
+        \\started, done = _thread.allocate_lock(), _thread.allocate_lock()
+        \\started.acquire()
+        \\done.acquire()
+        \\def wait():
+        \\    started.release()
+        \\    exited.append(posix.waitid(posix.P_PID, pid, posix.WEXITED | posix.WNOWAIT).si_status)
+        \\    done.release()
+        \\_thread.start_new_thread(wait, ())
+        \\started.acquire()
+        \\posix.write(w0, b'\xed\xb2\x80abc\xe2')
+        \\posix.close(w0)
+        \\done.acquire()
+        \\print(exited, posix.read(r1, 100))
+        \\posix.waitpid(pid, 0)
+        \\r, w = posix.pipe()
+        \\posix.set_blocking(w, False)
+        \\print(posix.write(w, b'x' * 100000))
+        \\try:
+        \\    posix.write(w, b'y')
+        \\except BlockingIOError as e:
+        \\    print('full', e.errno)
+    , 0, "[0] b'\\xe2cba\\x80\\xb2\\xed'\n65536\nfull 11\n", "");
+}
+
+test "py: epoll reports an edge-triggered socket once per rising event" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The second poll finds no new edge, and `fromfd` shares the interest list.
+    try expectPython(box.py,
+        \\import _socket, select
+        \\a, b = _socket.socketpair()
+        \\ep = select.epoll()
+        \\ep.register(a.fileno(), select.EPOLLIN | select.EPOLLOUT | select.EPOLLET)
+        \\print(ep.poll(0) == [(a.fileno(), select.EPOLLOUT)], ep.poll(0))
+        \\b.send(b'x')
+        \\print(ep.poll(0) == [(a.fileno(), select.EPOLLIN | select.EPOLLOUT)])
+        \\shared = select.epoll.fromfd(ep.fileno())
+        \\shared.unregister(a.fileno())
+        \\print(ep.poll(0))
+        \\ep.close()
+        \\print(ep.closed)
+    , 0, "True []\nTrue\n[]\nTrue\n", "");
+}
+
+test "py: a nested interpreter's flags follow its options and environment" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // `-E` hides PYTHONDEVMODE, and `-I` isolates the child and keeps its path safe.
+    try expectPython(box.py,
+        \\import _native, sys
+        \\fields = 'dev_mode ignore_environment isolated safe_path'.split()
+        \\show = f'import sys; print(*(getattr(sys.flags, n) for n in {fields!r}))'
+        \\for opts in ([], ['-E'], ['-I', '-X', 'dev']):
+        \\    argv = [sys.executable] + opts + ['-c', show]
+        \\    r = _native.run_python(argv, '/work', ['PYTHONDEVMODE=1'], b'', False, [])
+        \\    print(r[1].decode(), end='')
+    , 0, "True 0 0 False\nFalse 1 0 False\nTrue 1 1 True\n", "");
+}
+
+test "py: a UDP datagram past 65,507 bytes fails with EMSGSIZE" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The largest IPv4 payload still arrives whole.
+    try expectPython(box.py,
+        \\import _socket
+        \\s = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+        \\s.bind(('127.0.0.1', 0))
+        \\try:
+        \\    s.sendto(b'x' * 65508, s.getsockname())
+        \\except OSError as e:
+        \\    print(e)
+        \\print(s.sendto(b'x' * 65507, s.getsockname()), len(s.recv(70000)))
+    , 0, "[Errno 90] Message too long\n65507 65507\n", "");
+}

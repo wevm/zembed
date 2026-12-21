@@ -28,6 +28,9 @@ pub fn isKeyword(name: []const u8) bool {
     return false;
 }
 
+/// The error of a `break`, `continue` or `return` that would leave an `except*` clause.
+const star_exit = "'break', 'continue' and 'return' cannot appear in an except* block";
+
 pub const Parser = struct {
     gpa: Allocator,
     lex: lexer.Lexer,
@@ -38,6 +41,9 @@ pub const Parser = struct {
     /// The expression nesting being parsed, bounded by `ast.max_nest`.
     nest: u32 = 0,
     loops: u32 = 0,
+    /// Directly inside an `except*` clause body, which `break`, `continue` and `return` may
+    /// not leave. A loop, function or class body inside it clears it.
+    star_block: bool = false,
     /// Inside a t-string, whose errors name it in place of an f-string.
     template: bool = false,
     /// Build the tree `ast.parse` returns: keep type parameters, type aliases, t-strings and
@@ -316,7 +322,10 @@ pub const Parser = struct {
         const line = at(try p.advance());
         const cond = try p.namedExpression();
         p.loops += 1;
+        const star_block = p.star_block;
+        p.star_block = false;
         const body = try p.block();
+        p.star_block = star_block;
         p.loops -= 1;
         const else_body = if (try p.takeWord("else")) try p.block() else @as([]*Stmt, &.{});
         return p.stmt(line, .{ .@"while" = .{ .cond = cond, .body = body, .else_body = else_body } });
@@ -328,7 +337,10 @@ pub const Parser = struct {
         try p.expectWord("in");
         const iter = try p.starExpressions();
         p.loops += 1;
+        const star_block = p.star_block;
+        p.star_block = false;
         const body = try p.block();
+        p.star_block = star_block;
         p.loops -= 1;
         const else_body = if (try p.takeWord("else")) try p.block() else @as([]*Stmt, &.{});
         return p.stmt(line, .{ .@"for" = .{
@@ -347,8 +359,14 @@ pub const Parser = struct {
         var star = false;
         while (p.isWord("except")) {
             const hline = at(try p.advance());
-            if (try p.takeOp("*")) star = true;
+            const this_star = try p.takeOp("*");
+            if (handlers.items.len > 0 and this_star != star) {
+                const both = "cannot have both 'except' and 'except*' on the same 'try'";
+                return p.failAt(both, hline.line);
+            }
+            star = this_star;
             var h: ast.Handler = .{ .type = null, .name = null, .body = &.{}, .line = hline.line };
+            if (star and p.isOp(":")) return p.fail("expected one or more exception types");
             if (!p.isOp(":")) {
                 h.type = try p.expression();
                 if (p.isOp(",")) {
@@ -359,7 +377,10 @@ pub const Parser = struct {
                 }
                 if (try p.takeWord("as")) h.name = try p.identifier();
             }
+            const star_block = p.star_block;
+            p.star_block = star;
             h.body = try p.block();
+            p.star_block = star_block;
             h.span = p.spanFrom(hline);
             try handlers.append(p.gpa, h);
         }
@@ -427,11 +448,14 @@ pub const Parser = struct {
         try p.expectOp(")");
         const returns = if (try p.takeOp("->")) try p.expression() else null;
         const loops = p.loops;
+        const star_block = p.star_block;
         p.loops = 0;
+        p.star_block = false;
         p.functions += 1;
         const body = try p.block();
         p.functions -= 1;
         p.loops = loops;
+        p.star_block = star_block;
         const keep = tparams.len == 0 or p.ast_mode;
         const def = try p.stmt(line, .{ .function = .{
             .name = name,
@@ -491,11 +515,14 @@ pub const Parser = struct {
         }
         const loops = p.loops;
         const functions = p.functions;
+        const star_block = p.star_block;
         p.loops = 0;
         p.functions = 0;
+        p.star_block = false;
         const body = try p.block();
         p.loops = loops;
         p.functions = functions;
+        p.star_block = star_block;
         const keep = tparams.len == 0 or p.ast_mode;
         const class = try p.stmt(line, .{ .class = .{
             .name = name,
@@ -615,11 +642,13 @@ pub const Parser = struct {
             }
             if (std.mem.eql(u8, w, "break")) {
                 _ = try p.advance();
+                if (p.star_block and !p.ast_mode) return p.fail(star_exit);
                 if (p.loops == 0 and !p.ast_mode) return p.fail("'break' outside loop");
                 return p.stmt(line, .@"break");
             }
             if (std.mem.eql(u8, w, "continue")) {
                 _ = try p.advance();
+                if (p.star_block and !p.ast_mode) return p.fail(star_exit);
                 if (p.loops == 0 and !p.ast_mode) return p.fail("'continue' not properly in loop");
                 return p.stmt(line, .@"continue");
             }
@@ -675,6 +704,7 @@ pub const Parser = struct {
     fn returnStmt(p: *Parser) Error!*Stmt {
         const line = at(try p.advance());
         if (p.functions == 0 and !p.ast_mode) return p.fail("'return' outside function");
+        if (p.star_block and !p.ast_mode) return p.fail(star_exit);
         const value = if (p.tok.kind == .newline or p.isOp(";")) null else try p.starExpressions();
         return p.stmt(line, .{ .@"return" = value });
     }

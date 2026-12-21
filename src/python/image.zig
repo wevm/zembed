@@ -27,7 +27,7 @@ const Value = heap_mod.Value;
 const Heap = heap_mod.Heap;
 
 /// The image format's version, bumped with each change to its layout or the heap's encoding.
-const version: u32 = 3;
+const version: u32 = 4;
 const magic: u32 = 0x4950_595A;
 
 pub const Error = error{ Invalid, OutOfMemory };

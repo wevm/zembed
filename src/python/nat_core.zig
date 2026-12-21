@@ -1010,8 +1010,15 @@ fn tool(vm: *Vm, a: Args) Err!Value {
 
 fn readStdin(vm: *Vm, a: Args) Err!Value {
     // The rest of stdin, or one line when the first argument is true, cut to the count of code
-    // points the second names when it is not negative, as a text stream counts.
+    // points the second names when it is not negative, as a text stream counts. A true third
+    // argument returns the rest as bytes, since stdin need not be UTF-8.
     const line = a.count() > 0 and a.at(0) == .true;
+    if (a.count() > 2 and a.at(2) == .true) {
+        const data = try seq.newBytes(vm, vm.stdin[vm.stdin_pos..]);
+        vm.stdin_pos = @intCast(vm.stdin.len);
+        assert(vm.stdin_pos == vm.stdin.len);
+        return data;
+    }
     const size: i64 = if (a.count() > 1 and a.at(1).isSmall()) a.at(1).asSmall() else -1;
     const rest = vm.stdin[vm.stdin_pos..];
     var n = rest.len;

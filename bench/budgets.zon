@@ -127,5 +127,12 @@
     // it to 4,815,360. BytesIO's read and write natives, sequence iterator pickling, private
     // method reduce and frozendict pickling took it to 4,819,979. Bytearray subclass dicts,
     // `sys.intern`, `del f.__module__` and the unpacking messages took it to 4,822,558.
-    .core_py_wasm_bytes = 4_824_000,
+    // Separately from those, the library modules _asyncio, _interpreters and
+    // _interpqueues, a select that waits on the thread scheduler, and `except*` (its compiler
+    // path and the prelude's `_eg_match` and `_eg_reraise`) took it to 4,814,014, and
+    // `select.epoll` to 4,815,311. The record types of `_remote_debugging` took it to
+    // 4,816,162. A binary `sys.stdin.buffer`, bounded non-blocking pipes and a `waitid` that
+    // lets other threads write a child's stdin first took it from 4,810,095 to 4,819,633.
+    // Together they measure BATCH.
+    .core_py_wasm_bytes = 4_834_000,
 }
