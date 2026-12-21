@@ -2092,6 +2092,26 @@ test "py: marshal signs code after its hash module becomes unimportable" {
     , 0, "42\n", "");
 }
 
+test "py: posix resolves a relative path against a directory descriptor" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Each call names its file relative to `orders`, not the working directory. CPython 3.15
+    // printed this.
+    try expectPython(box.py,
+        \\import posix
+        \\posix.mkdir('orders')
+        \\fd = posix.open('orders', posix.O_RDONLY)
+        \\w = posix.open('jan.csv', posix.O_WRONLY | posix.O_CREAT, dir_fd=fd)
+        \\posix.write(w, b'id,total\n')
+        \\posix.close(w)
+        \\print(posix.listdir(fd), posix.stat('jan.csv', dir_fd=fd).st_size)
+        \\posix.rename('jan.csv', 'feb.csv', src_dir_fd=fd, dst_dir_fd=fd)
+        \\print([(e.name, e.is_file()) for e in posix.scandir(fd)])
+        \\posix.unlink('feb.csv', dir_fd=fd)
+        \\print(posix.listdir('orders'), 'HAVE_OPENAT' in posix._have_functions)
+    , 0, "['jan.csv'] 9\n[('feb.csv', True)]\n[] True\n", "");
+}
+
 test "py: a read of stdin that collects keeps its input" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
