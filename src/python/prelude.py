@@ -196,6 +196,26 @@ def _report(e):
     _native.write(2, "".join(out))
 
 
+def _exit_hooks():
+    # The end of the run, as CPython's finalization: `threading._shutdown` runs its atexit
+    # calls and waits for the threads that are not daemons, then the atexit callbacks run.
+    mods = sys.modules
+    threading = mods.get("threading")
+    if threading is not None:
+        try:
+            threading._shutdown()
+        except BaseException as e:
+            out = ["Exception ignored on threading shutdown:\n"]
+            _format_chain(e, out, [])
+            _native.write(2, "".join(out))
+    atexit = mods.get("atexit")
+    if atexit is not None:
+        try:
+            atexit._run_exitfuncs()
+        except BaseException:
+            pass
+
+
 def _report_exit(code):
     try:
         sys.stdout.flush()
@@ -775,6 +795,19 @@ def _gen_exc_value(typ, val):
         raise TypeError("calling %r should have returned an instance of BaseException, not %s"
                         % (typ, _tname(exc)))
     return exc
+
+
+def _gen_throw_warn(g, args):
+    import types, warnings
+    warnings.warn("the (type, exc, tb) signature of throw() is deprecated, use the single-arg "
+                  "signature instead.", DeprecationWarning, stacklevel=2)
+    typ, val = args[0], args[1]
+    tb = args[2] if len(args) > 2 else None
+    if tb is not None and type(tb) is not types.TracebackType:
+        raise TypeError("throw() third argument must be a traceback object")
+    if isinstance(typ, BaseException) and val is not None:
+        raise TypeError("instance exception may not have a separate value")
+    return type(g)._throw(g, *args)
 
 
 def _gen_throw_value(g, typ, val):

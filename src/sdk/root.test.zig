@@ -5155,6 +5155,62 @@ test "py: an exception thrown into a generator chains to its handled exception" 
     , 0, "KeyError(3)\n", "");
 }
 
+test "py: a throw chains only to an exception its generators handle" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The caller's KeyError(1) is not the generator's, so KeyError(2) keeps no context. The
+    // three-argument form warns and checks its value and traceback.
+    try expectPython(box.py,
+        \\import warnings
+        \\def g(exc):
+        \\    try:
+        \\        yield
+        \\    finally:
+        \\        raise exc
+        \\x = g(KeyError(3))
+        \\next(x)
+        \\try:
+        \\    raise KeyError(1)
+        \\except KeyError:
+        \\    try:
+        \\        x.throw(KeyError(2))
+        \\    except KeyError as e:
+        \\        print(repr(e), repr(e.__context__), repr(e.__context__.__context__))
+        \\def h():
+        \\    yield
+        \\with warnings.catch_warnings(record=True) as seen:
+        \\    warnings.simplefilter('always')
+        \\    y = h()
+        \\    next(y)
+        \\    try:
+        \\        y.throw(ValueError, ValueError(5), None)
+        \\    except ValueError as e:
+        \\        print(repr(e), seen[0].category.__name__)
+        \\    for args in [(ValueError, ValueError(6), 32), (ValueError(7), ValueError(8))]:
+        \\        y = h()
+        \\        next(y)
+        \\        try:
+        \\            y.throw(*args)
+        \\        except TypeError as e:
+        \\            print(e)
+    , 0, "KeyError(3) KeyError(2) None\nValueError(5) DeprecationWarning\n" ++
+        "throw() third argument must be a traceback object\n" ++
+        "instance exception may not have a separate value\n", "");
+}
+
+test "py: atexit callbacks run when the program ends" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The callbacks run last registered first, after `sys.exit`, which keeps its status.
+    try expectPython(box.py,
+        \\import atexit, sys
+        \\atexit.register(print, "saved")
+        \\atexit.register(lambda: print("first"))
+        \\print("working")
+        \\sys.exit(4)
+    , 4, "working\nfirst\nsaved\n", "");
+}
+
 test "py: select and poll wake when another thread makes a socket readable" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

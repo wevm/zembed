@@ -17,7 +17,7 @@ _next_ident = [1]
 
 
 class _Thread:
-    __slots__ = ("ident", "rec", "handle", "ready", "deadline", "error", "done")
+    __slots__ = ("ident", "rec", "handle", "ready", "deadline", "error", "done", "daemon")
 
     def __init__(self, ident, rec, handle):
         self.ident = ident
@@ -29,6 +29,8 @@ class _Thread:
         self.deadline = None
         self.error = None
         self.done = False
+        # The interpreter's exit waits only for threads that are not daemons.
+        self.daemon = True
 
 
 _main = _Thread(_main_ident, [None, None, 1, True], None)
@@ -375,9 +377,13 @@ def _make_thread_handle(ident):
 
 
 def _shutdown():
-    """Wait for every thread but the main thread, as the interpreter does at exit."""
+    """Wait for every thread that is not a daemon, as the interpreter does at exit. A thread
+    that can never end leaves the wait, where CPython's process would hang."""
     me = _current[0]
-    _wait(lambda: all(t is me or t.done for t in _threads))
+    try:
+        _wait(lambda: all(t is me or t.daemon or t.done for t in _threads))
+    except RuntimeError:
+        pass
 
 
 def _bootstrap(t, function, args, kwargs):
@@ -423,10 +429,11 @@ def _finish(t):
         return
 
 
-def _start(function, args, kwargs, handle):
+def _start(function, args, kwargs, handle, daemon=True):
     _next_ident[0] += 1
     ident = _next_ident[0]
     t = _Thread(ident, [None, None, 1, False], handle)
+    t.daemon = daemon
     if handle is not None:
         handle.ident = ident
         handle._done = False
@@ -456,7 +463,7 @@ def start_joinable_thread(function, handle=None, daemon=True):
         handle = _ThreadHandle(None)
     elif not handle._done or handle.ident is not None:
         raise RuntimeError("thread already started")
-    _start(function, (), {}, handle)
+    _start(function, (), {}, handle, bool(daemon))
     return handle
 
 

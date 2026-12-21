@@ -136,5 +136,8 @@
     // Together they measure 4,836,363. Natives for links, modes and owners on the host's
     // files, the `_lzma` and `_bz2` codecs, the bytecode cache, descriptor-relative paths,
     // `pread` and `pwrite`, and the compiler's docstring cleanup took it to 4,880,096.
-    .core_py_wasm_bytes = 4_880_500,
+    // CPython's chaining and warning for `throw`, the exit hooks that join threads and run
+    // atexit callbacks, str subclass keywords and the C rules of `functools.partial` took the
+    // three merged lanes to BATCH2.
+    .core_py_wasm_bytes = 4_885_000,
 }
