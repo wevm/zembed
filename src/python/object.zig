@@ -539,7 +539,7 @@ pub fn getAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
             const attr = if (custom) null else try lookupClass(vm, cls, key);
             const descriptor = if (attr) |a| try isDataDescriptor(vm, a) else false;
             if (custom or descriptor) return vm.preludeCall("_getattr_hooked", &.{ obj, key, hook });
-        } else if (custom) return call_mod.prepare(vm, ga.?, .empty, &.{ obj, key }, .none);
+        } else if (custom) return vm.preludeCall("_getattribute_call", &.{ obj, key, ga.? });
     }
     return lookupAttr(vm, obj, key, true);
 }
@@ -670,7 +670,7 @@ fn lookupAttr(vm: *Vm, obj: Value, key: Value, hooked: bool) Err!Outcome {
     if (isKind(vm, obj, .method)) return getAttr(vm, vm.heap.field(obj.asRef(), 0).*, key);
     if (hooked and !isBuiltinClass(vm, cls)) {
         if (try lookupClass(vm, cls, vm.name(.__getattr__))) |hook| {
-            return call_mod.prepare(vm, hook, .empty, &.{ obj, key }, .none);
+            return vm.preludeCall("_getattr_hook", &.{ obj, key, hook });
         }
     }
     return attributeError(vm, obj, key);
@@ -733,6 +733,12 @@ fn attributeError(vm: *Vm, obj: Value, key: Value) Err {
     const n = text.slice(vm, key);
     var buf: [512]u8 = undefined;
     const msg = std.fmt.bufPrint(&buf, "'{s}' object has no attribute '{s}'", .{ typeName(vm, obj), n }) catch "attribute missing";
+    return attributeErrorMsg(vm, obj, key, msg);
+}
+
+/// Raise AttributeError with `msg`, naming the attribute and the object for suggestions.
+fn attributeErrorMsg(vm: *Vm, obj: Value, key: Value, msg: []const u8) Err {
+    assert(msg.len > 0);
     const s = try text.newStr(vm, msg);
     const e = try newException(vm, vm.class(.AttributeError), &.{s});
     try setExcAttr(vm, e, vm.name(.name), key);
@@ -749,10 +755,15 @@ fn getModuleAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
     if (key == vm.name(.__annotations__) or std.mem.eql(u8, text.slice(vm, key), "__annotations__")) {
         return vm.preludeCall("_module_annotations", &.{obj});
     }
+    // The module type's attributes come next, as CPython's generic lookup finds `__dir__`.
+    const cls = classOf(vm, obj);
+    if (try lookupClass(vm, cls, key)) |a| return bind(vm, a, obj, cls);
     if (try coll.dictGet(vm, d, vm.name(.__getattr__))) |hook| return call_mod.prepare(vm, hook, .empty, &.{key}, .none);
     const mname = try coll.dictGet(vm, d, vm.name(.__name__)) orelse Value.none;
     const shown = if (text.isStr(vm, mname)) text.slice(vm, mname) else "?";
-    return vm.raiseFmt(.AttributeError, "module '{s}' has no attribute '{s}'", .{ shown, text.slice(vm, key) });
+    var buf: [512]u8 = undefined;
+    const msg = std.fmt.bufPrint(&buf, "module '{s}' has no attribute '{s}'", .{ shown, text.slice(vm, key) }) catch "attribute missing";
+    return attributeErrorMsg(vm, obj, key, msg);
 }
 
 fn getClassAttr(vm: *Vm, cls: u32, key: Value) Err!Outcome {
@@ -774,7 +785,9 @@ fn getClassAttr(vm: *Vm, cls: u32, key: Value) Err!Outcome {
             return call_mod.prepare(vm, hook, .empty, &.{ .ref(cls), key }, .none);
         }
     }
-    return vm.raiseFmt(.AttributeError, "type object '{s}' has no attribute '{s}'", .{ className(vm, cls), text.slice(vm, key) });
+    var buf: [512]u8 = undefined;
+    const msg = std.fmt.bufPrint(&buf, "type object '{s}' has no attribute '{s}'", .{ className(vm, cls), text.slice(vm, key) }) catch "attribute missing";
+    return attributeErrorMsg(vm, .ref(cls), key, msg);
 }
 
 /// The attribute for `load_method`: a function or native method found on the class and not
@@ -1324,6 +1337,11 @@ pub fn setContext(vm: *Vm, e: Value, handled: Value) void {
 /// Prepend a traceback entry for `frame`, as an exception passes through it.
 pub fn addTraceback(vm: *Vm, e: Value, frame: u32) Err!void {
     if (!isException(vm, e)) return;
+    // The prelude stands for CPython's C code, whose calls leave no traceback entry.
+    const file = vm.heap.field(vm.codeOf(frame), vm_mod.C.filename).*;
+    if (file.isRef() and vm.heap.kind(file.asRef()) == .str) {
+        if (std.mem.eql(u8, vm.heap.text(file.asRef()), "<prelude>")) return;
+    }
     const entry = try vm.heap.allocValues(.tuple, vm.class(.traceback), 3, .none);
     vm.heap.header(frame).flags |= heap_mod.escaped;
     const v = vm.heap.values(entry);

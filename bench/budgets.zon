@@ -143,6 +143,7 @@
     // and `__static_attributes__` in every class dict of the image took it to 4,901,636.
     // Lane C's interval timer, bounded stream buffers, passed descriptors and IPv6
     // ancillary data in `_socket` took it to 4,904,606. Its argument checks, RFC 5952 text
-    // for IPv6 addresses and dual-stack listeners took it to 4,907,000.
-    .core_py_wasm_bytes = 4_908_000,
+    // for IPv6 addresses and dual-stack listeners took it to 4,907,000. CPython's module
+    // names, `_suggestions`, NFKC names and the coroutine docstrings took it to 4,920,535.
+    .core_py_wasm_bytes = 4_921_500,
 }

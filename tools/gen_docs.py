@@ -5,8 +5,8 @@ Run it from the repository root with the oracle interpreter:
 
     ~/.local/bin/python3.15 tools/gen_docs.py
 
-The script reads each class and function of the `builtins` module, and the classes of
-`None`, `NotImplemented` and `...`. A class contributes a
+The script reads each class and function of the `builtins` module, the classes of
+`None`, `NotImplemented` and `...`, and the generator and coroutine types. A class contributes a
 record for itself and one for each method, class method, static method and descriptor in
 its own `__dict__`. The prelude's `_builtin_doc` inflates the file on the first request for
 the `__doc__` or `__text_signature__` of a builtin, so startup never reads it.
@@ -18,6 +18,7 @@ is its name.
 """
 import builtins
 import sys
+import types
 import zlib
 
 assert sys.version_info[:2] == (3, 15), "run with the CPython 3.15 oracle"
@@ -40,7 +41,9 @@ def field(value):
 def records():
     """Each record as a (key, signature, doc) triple, in the order of `builtins`."""
     seen = set()
-    singletons = [(t.__name__, t) for t in (type(None), type(NotImplemented), type(...))]
+    singletons = [(t.__name__, t) for t in (type(None), type(NotImplemented), type(...),
+                                            types.GeneratorType, types.CoroutineType,
+                                            types.AsyncGeneratorType)]
     for name, value in list(vars(builtins).items()) + singletons:
         if isinstance(value, type):
             if value.__name__ in seen:

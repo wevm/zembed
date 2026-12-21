@@ -771,6 +771,7 @@ def _g():
 
 
 def _gen_close(g):
+    "close() -> raise GeneratorExit inside generator."
     state = _native.gen_state(g)
     if state == 0 or state == 3:
         _native.gen_close(g)
@@ -3638,7 +3639,12 @@ async def _coroutine_probe():
 
 _co = _coroutine_probe()
 _coroutine_type = type(_co)
-_native.class_dict_set(_coroutine_type, "close", _gen_close)
+def _coroutine_close(coro):
+    "close() -> raise GeneratorExit inside coroutine."
+    return _gen_close(coro)
+
+
+_native.class_dict_set(_coroutine_type, "close", _coroutine_close)
 _co.close()
 del _co
 
@@ -4687,7 +4693,8 @@ class _Namespace:
         self.__dict__.update(kwargs)
 
     def __eq__(self, other):
-        if isinstance(self, _Namespace) and isinstance(other, _Namespace):
+        # The real types decide, as CPython's type check ignores a `__class__` attribute.
+        if issubclass(type(self), _Namespace) and issubclass(type(other), _Namespace):
             return self.__dict__ == other.__dict__
         return NotImplemented
 
@@ -5573,7 +5580,41 @@ def _sys_setup():
     sys.path_hooks = []
     sys.path_importer_cache = {}
     sys.lazy_modules = set()
-    sys.stdlib_module_names = frozenset()
+    # CPython 3.15's standard library modules, which tracebacks name in import hints.
+    sys.stdlib_module_names = frozenset((
+        "__future__ _abc _aix_support _android_support _apple_support _ast _ast_unparse "
+        "_asyncio _bisect _blake2 _bz2 _codecs _codecs_cn _codecs_hk _codecs_iso2022 "
+        "_codecs_jp _codecs_kr _codecs_tw _collections _collections_abc _colorize "
+        "_compat_pickle _contextvars _csv _ctypes _curses _curses_panel _datetime _dbm "
+        "_decimal _elementtree _frozen_importlib _frozen_importlib_external _functools _gdbm "
+        "_hashlib _heapq _hmac _imp _interpchannels _interpqueues _interpreters _io "
+        "_ios_support _json _locale _lsprof _lzma _markupbase _math_integer _md5 "
+        "_multibytecodec _multiprocessing _opcode _opcode_metadata _operator _osx_support "
+        "_overlapped _pickle _posixshmem _posixsubprocess _py_abc _py_warnings _pydatetime "
+        "_pydecimal _pyio _pylong _pyrepl _queue _random _remote_debugging _scproxy _sha1 "
+        "_sha2 _sha3 _signal _sitebuiltins _socket _sqlite3 _sre _ssl _stat _statistics "
+        "_string _strptime _struct _suggestions _symtable _sysconfig _thread _threading_local "
+        "_tkinter _tokenize _tracemalloc _types _typing _uuid _warnings _weakref _weakrefset "
+        "_winapi _wmi _zoneinfo _zstd abc annotationlib antigravity argparse array ast "
+        "asyncio atexit base64 bdb binascii bisect builtins bz2 cProfile calendar cmath cmd "
+        "code codecs codeop collections colorsys compileall compression concurrent "
+        "configparser contextlib contextvars copy copyreg csv ctypes curses dataclasses "
+        "datetime dbm decimal difflib dis doctest email encodings ensurepip enum errno "
+        "faulthandler fcntl filecmp fileinput fnmatch fractions ftplib functools gc "
+        "genericpath getopt getpass gettext glob graphlib grp gzip hashlib heapq hmac html "
+        "http idlelib imaplib importlib inspect io ipaddress itertools json keyword linecache "
+        "locale logging lzma mailbox marshal math mimetypes mmap modulefinder msvcrt "
+        "multiprocessing netrc nt ntpath nturl2path numbers opcode operator optparse os "
+        "pathlib pdb pickle pickletools pkgutil platform plistlib poplib posix posixpath "
+        "pprint profile profiling pstats pty pwd py_compile pyclbr pydoc pydoc_data pyexpat "
+        "queue quopri random re readline reprlib resource rlcompleter runpy sched secrets "
+        "select selectors shelve shlex shutil signal site smtplib socket socketserver sqlite3 "
+        "ssl stat statistics string stringprep struct subprocess symtable sys sysconfig "
+        "syslog tabnanny tarfile tempfile termios textwrap this threading time timeit tkinter "
+        "token tokenize tomllib trace traceback tracemalloc tty turtle turtledemo types "
+        "typing unicodedata unittest urllib uuid venv warnings wave weakref webbrowser winreg "
+        "winsound wsgiref xml xmlrpc zipapp zipfile zipimport zlib zoneinfo "
+    ).split())
     sys._stdlib_dir = None
     state = {"trace": None, "profile": None, "max_str": 4300, "switch": 0.005, "hooks": [],
              "asyncgen": (None, None), "coro_depth": 0, "lazy": "normal", "lazy_filter": None}
@@ -6204,9 +6245,34 @@ _native.class_dict_set(type, "__annotate__", property(_type_annotate_get, _type_
 
 def _getattr_hooked(obj, name, hook):
     try:
-        return type(obj).__getattribute__(obj, name)
+        return _getattribute_call(obj, name, type(obj).__getattribute__)
     except AttributeError:
+        pass
+    return _getattr_hook(obj, name, hook)
+
+
+def _getattribute_call(obj, name, getattribute):
+    try:
+        return _call_dunder(getattribute, obj, name)
+    except AttributeError as e:
+        _attr_context(e, obj, name)
+        raise
+
+
+def _getattr_hook(obj, name, hook):
+    try:
         return _call_dunder(hook, obj, name)
+    except AttributeError as e:
+        _attr_context(e, obj, name)
+        raise
+
+
+def _attr_context(e, obj, name):
+    # A failed lookup names its attribute and object for suggestions, unless the error
+    # already does, as CPython's `_PyObject_SetAttributeErrorContext`.
+    if e.name is None and e.obj is None:
+        e.name = name
+        e.obj = obj
 
 
 def _fn_annotations(f):

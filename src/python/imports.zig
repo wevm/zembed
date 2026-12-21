@@ -18,6 +18,7 @@ const compiler = @import("compiler.zig");
 const ast = @import("ast.zig");
 const natives = @import("natives.zig");
 const parser = @import("parser.zig");
+const nat_ucd = @import("nat_ucd.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -29,7 +30,7 @@ const C = vm_mod.C;
 const F = vm_mod.F;
 
 /// Library modules written in Python and built into the machine, from `lib/<name>.py`.
-const library_names = [_][]const u8{ "select", "_posixsubprocess", "_socket", "_ast", "_asyncio", "_bisect", "_blake2", "_codecs", "_codecs_cn", "_codecs_hk", "_codecs_iso2022", "_codecs_jp", "_codecs_kr", "_codecs_tw", "_collections", "_contextvars", "_csv", "csv", "_datetime", "_functools", "linecache", "_py_warnings", "warnings", "_heapq", "_imp", "_interpqueues", "_interpreters", "_io", "_json", "_md5", "_multibytecodec", "_opcode", "_operator", "_pickle", "_random", "_remote_debugging", "_sha1", "_sha2", "_sha3", "_signal", "_sre", "_string", "_struct", "_sysconfigdata__linux_x86_64-linux-gnu", "_thread", "_tokenize", "token", "tokenize", "_types", "_typing", "_warnings", "_weakref", "array", "atexit", "binascii", "collections", "errno", "faulthandler", "gc", "heapq", "io", "itertools", "hashlib", "marshal", "math", "os", "posix", "posixpath", "platform", "pyexpat", "random", "resource", "string", "string.templatelib", "termios", "struct", "time", "types", "unicodedata", "zlib", "_lzma", "_bz2", "json", "json.decoder", "json.encoder", "json.scanner", "re", "re._casefix", "re._compiler", "re._constants", "re._parser", "unittest", "cmath", "asyncio", "traceback", "weakref", "pydoc" };
+const library_names = [_][]const u8{ "select", "_posixsubprocess", "_socket", "_ast", "_asyncio", "_bisect", "_blake2", "_codecs", "_codecs_cn", "_codecs_hk", "_codecs_iso2022", "_codecs_jp", "_codecs_kr", "_codecs_tw", "_collections", "_contextvars", "_csv", "csv", "_datetime", "_functools", "linecache", "_py_warnings", "warnings", "_heapq", "_imp", "_interpqueues", "_interpreters", "_io", "_json", "_md5", "_multibytecodec", "_opcode", "_operator", "_pickle", "_random", "_remote_debugging", "_sha1", "_sha2", "_sha3", "_signal", "_sre", "_string", "_struct", "_suggestions", "_sysconfigdata__linux_x86_64-linux-gnu", "_thread", "_tokenize", "token", "tokenize", "_types", "_typing", "_warnings", "_weakref", "array", "atexit", "binascii", "collections", "errno", "faulthandler", "gc", "heapq", "io", "itertools", "hashlib", "marshal", "math", "os", "posix", "posixpath", "platform", "pyexpat", "random", "resource", "string", "string.templatelib", "termios", "struct", "time", "types", "unicodedata", "zlib", "_lzma", "_bz2", "json", "json.decoder", "json.encoder", "json.scanner", "re", "re._casefix", "re._compiler", "re._constants", "re._parser", "unittest", "cmath", "asyncio", "traceback", "weakref", "pydoc" };
 
 const library = blk: {
     var out: [library_names.len]struct { name: []const u8, source: []const u8 } = undefined;
@@ -158,7 +159,7 @@ pub fn materialize(vm: *Vm, unit: *const compiler.Unit, filename: Value, depth: 
         .ncells = ncells,
     };
     @memcpy(vm.heap.data(layout), std.mem.asBytes(&lay));
-    const v_name = try text.intern(vm, unit.name);
+    const v_name = try nat_ucd.identifier(vm, unit.name);
     const v_qualname = try text.newStr(vm, unit.qualname);
     const f = vm.heap.values(c);
     f[C.bytecode] = .ref(bc);
@@ -188,7 +189,7 @@ fn nameTuple(vm: *Vm, names: []const []const u8) Err!Value {
     if (names.len == 0) return object.newTuple(vm, &.{});
     const t = try vm.heap.allocValues(.tuple, vm.class(.tuple), @intCast(names.len), .none);
     for (names, 0..) |n, i| {
-        const s = try text.intern(vm, n);
+        const s = try nat_ucd.identifier(vm, n);
         vm.heap.values(t)[i] = s;
     }
     return .ref(t);
@@ -204,6 +205,7 @@ fn constValue(vm: *Vm, k: compiler.Const, filename: Value, depth: u32) Err!Value
         .float => |x| .float(x),
         .imag => |x| try ops.newComplex(vm, 0, x),
         .str => |s| if (isIdentifier(s)) try text.intern(vm, s) else try text.newStr(vm, s),
+        .name => |s| try nat_ucd.identifier(vm, s),
         .bytes => |b| try seq.newBytes(vm, b),
         .code => |u| .ref(try materialize(vm, u, filename, depth + 1)),
         .tuple => |items| blk: {

@@ -27,6 +27,9 @@ pub const Const = union(enum) {
     float: f64,
     imag: f64,
     str: []const u8,
+    /// An identifier as a string, such as a keyword argument's name, which the machine
+    /// normalizes to NFKC as it does names (PEP 3131).
+    name: []const u8,
     bytes: []const u8,
     code: *Unit,
     tuple: []Const,
@@ -648,6 +651,7 @@ const Compiler = struct {
             .float => |x| @as(u64, @bitCast(x)) == @as(u64, @bitCast(b.float)),
             .imag => |x| @as(u64, @bitCast(x)) == @as(u64, @bitCast(b.imag)),
             .str => |x| std.mem.eql(u8, x, b.str),
+            .name => |x| std.mem.eql(u8, x, b.name),
             .bytes => |x| std.mem.eql(u8, x, b.bytes),
             .code => |x| x == b.code,
             .tuple => false,
@@ -1952,8 +1956,9 @@ const Compiler = struct {
         if (scope.classdict_cell) try sub.emit(.store_classdict, scope.derefIndex("__classdict__").?);
         try sub.bodyAnnotate(cl.body, "__annotate_func__", s.line);
         try sub.body(cl.body, true);
-        try sub.staticAttributes(attrs.items);
+        // The epilogue follows each exit, so its return reports the line that ran last.
         const exit = sub.here();
+        try sub.staticAttributes(attrs.items);
         if (scope.class_cell) {
             try sub.emit(.load_closure, scope.derefIndex("__class__").?);
             try sub.emit(.copy, 1);
@@ -2506,7 +2511,7 @@ const Compiler = struct {
             const names = try c.gpa.alloc(Const, kws.len);
             for (kws, names) |k, *dest| {
                 try c.expr(k.value);
-                dest.* = .{ .str = k.name.? };
+                dest.* = .{ .name = k.name.? };
             }
             try c.loadConst(.{ .tuple = names });
             return c.emit(.call_kw, n);
@@ -2527,7 +2532,7 @@ const Compiler = struct {
         try c.emit(.build_map, 0);
         for (kws) |k| {
             if (k.name) |name| {
-                try c.loadConst(.{ .str = name });
+                try c.loadConst(.{ .name = name });
                 try c.expr(k.value);
                 try c.emit(.build_map, 1);
             } else try c.expr(k.value);

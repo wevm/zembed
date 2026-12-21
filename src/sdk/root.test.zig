@@ -5634,3 +5634,32 @@ test "py: _socket checks its arguments and descriptors, and answers IPv4 on an I
         \\
     , "");
 }
+
+test "py: a failed lookup names its attribute and object, and identifiers normalize to NFKC" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The prelude's call of `__getattr__` leaves no traceback entry, as C code leaves none.
+    try expectPython(box.py,
+        \\import sys, _suggestions
+        \\class A:
+        \\    blech = None
+        \\    def __getattr__(self, attr):
+        \\        raise AttributeError()
+        \\try:
+        \\    A().bluch
+        \\except AttributeError as e:
+        \\    tb, depth = e.__traceback__, 0
+        \\    while tb:
+        \\        tb, depth = tb.tb_next, depth + 1
+        \\    print(e.name, type(e.obj).__name__, depth)
+        \\class B:
+        \\    pass
+        \\try:
+        \\    B.missing
+        \\except AttributeError as e:
+        \\    print(e.name, e.obj is B)
+        \\ﬁⁿₐˡᵢᶻₐᵗᵢᵒₙ = 3
+        \\print(finalization, 'path' in sys.__dir__(), 'io' in sys.stdlib_module_names)
+        \\print(_suggestions._generate_suggestions(dir(''), 'trim'))
+    , 0, "bluch A 2\nmissing True\n3 True True\nstrip\n", "");
+}

@@ -551,6 +551,20 @@ fn ucdNormalize(vm: *Vm, a: Args) Err!Value {
     return out.toStr();
 }
 
+/// The interned name of an identifier in NFKC, as the parser normalizes a non-ASCII name
+/// (PEP 3131).
+pub fn identifier(vm: *Vm, s: []const u8) Err!Value {
+    const ascii = for (s) |c| {
+        if (c >= 0x80) break false;
+    } else true;
+    if (ascii or quickYes(s, qc_bits[2], false)) return text.intern(vm, s);
+    var out = Buf.init(vm);
+    defer out.deinit();
+    try normalize(vm, s, .{ .compose = true, .compat = true, .old = false }, &out);
+    assert(out.items().len > 0);
+    return text.intern(vm, out.items());
+}
+
 /// Whether the quick check proves `s` already normalized: every character's check is Yes
 /// and the combining classes never fall. Unicode 3.2.0 normalizes with the current data
 /// except for its corrections, so the check holds for it too.
