@@ -5556,3 +5556,19 @@ test "py: getattr takes a str subclass name that hashes as str" {
         \\print(hasattr(c, 'openssl'))
     , 0, "1 True 0\n2\nFalse\n", "");
 }
+
+test "py: operator.index refuses an object without __index__ with a TypeError" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The type's `__index__` decides, so None raises no AttributeError.
+    try expectPython(box.py,
+        \\import _operator
+        \\class N:
+        \\    def __index__(self): return 7
+        \\print(_operator.index(N()), _operator.index(True))
+        \\for v in (None, 2.5):
+        \\    try: _operator.index(v)
+        \\    except TypeError as e: print(e)
+    , 0, "7 1\n'NoneType' object cannot be interpreted as an integer\n" ++
+        "'float' object cannot be interpreted as an integer\n", "");
+}
