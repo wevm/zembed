@@ -63,7 +63,7 @@ jobs:
   # The TypeScript suites need the eighteen core modules, about 25 runner-minutes, so Nightly
   # runs them and the suites across every SDK.
   sdks:
-    name: SDKs (${{ matrix.image }})
+    name: SDKs · ${{ matrix.image }}
     needs: changes
     if: needs.changes.outputs.changed == 'true'
     concurrency:
@@ -278,10 +278,10 @@ jobs:
       matrix:
         include:
           # Style, laws and the example programs, half each. Nightly compiles every tool and lab.
-          - { name: Linux Checks, group: 'tidy trace examples -Dexamples-shard=0/2' }
-          - { name: Linux Examples, group: 'examples -Dexamples-shard=1/2' }
+          - { name: Linux · checks, group: 'tidy trace examples -Dexamples-shard=0/2' }
+          - { name: Linux · examples, group: 'examples -Dexamples-shard=1/2' }
           # The benchmark and jsdiff share the stripped native cell.
-          - { name: Linux Tests, group: 'test-benchmarks jsdiff' }
+          - { name: Linux · tests, group: 'test-benchmarks jsdiff' }
     runs-on: ubuntu-24.04
     timeout-minutes: 10
 

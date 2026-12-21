@@ -181,7 +181,7 @@ jobs:
   # checked commit, with the cell for that platform. One library takes 2 to 4 minutes on one
   # core, so three build at once.
   cores:
-    name: Cores (${{ matrix.target.rust }})
+    name: Cores · ${{ matrix.target.label }}
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.publish }}
     permissions:
@@ -190,12 +190,12 @@ jobs:
     strategy:
       matrix:
         target:
-          - { rust: x86_64-unknown-linux-gnu, zig: x86_64-linux-gnu, lib: libzembedcore.a, cell: x86_64-linux-musl }
-          - { rust: aarch64-unknown-linux-gnu, zig: aarch64-linux-gnu, lib: libzembedcore.a, cell: aarch64-linux-musl }
-          - { rust: x86_64-apple-darwin, zig: x86_64-macos.11.0, lib: libzembedcore.a, cell: x86_64-macos }
-          - { rust: aarch64-apple-darwin, zig: aarch64-macos.11.0, lib: libzembedcore.a, cell: aarch64-macos }
-          - { rust: x86_64-pc-windows-msvc, zig: x86_64-windows-msvc, lib: zembedcore.lib, cell: '' }
-          - { rust: aarch64-pc-windows-msvc, zig: aarch64-windows-msvc, lib: zembedcore.lib, cell: '' }
+          - { label: Linux x64, rust: x86_64-unknown-linux-gnu, zig: x86_64-linux-gnu, lib: libzembedcore.a, cell: x86_64-linux-musl }
+          - { label: Linux arm64, rust: aarch64-unknown-linux-gnu, zig: aarch64-linux-gnu, lib: libzembedcore.a, cell: aarch64-linux-musl }
+          - { label: macOS x64, rust: x86_64-apple-darwin, zig: x86_64-macos.11.0, lib: libzembedcore.a, cell: x86_64-macos }
+          - { label: macOS arm64, rust: aarch64-apple-darwin, zig: aarch64-macos.11.0, lib: libzembedcore.a, cell: aarch64-macos }
+          - { label: Windows x64, rust: x86_64-pc-windows-msvc, zig: x86_64-windows-msvc, lib: zembedcore.lib, cell: '' }
+          - { label: Windows arm64, rust: aarch64-pc-windows-msvc, zig: aarch64-windows-msvc, lib: zembedcore.lib, cell: '' }
     timeout-minutes: 30
 
     steps:
@@ -399,7 +399,7 @@ jobs:
   # or the repository. Linux runs in a clean container and plants the failures build.rs must
   # report: a wrong checksum, a library for another target, and a target the release lacks.
   crate:
-    name: Crate (${{ matrix.target }})
+    name: Crate · ${{ matrix.label }}
     needs: [plan, package]
     if: ${{ !cancelled() && needs.package.result == 'success' }}
     permissions:
@@ -410,12 +410,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, container: 'rust:1-slim' }
-          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
-          - { target: x86_64-apple-darwin, runner: macos-15-intel }
-          - { target: aarch64-apple-darwin, runner: macos-15 }
-          - { target: x86_64-pc-windows-msvc, runner: windows-2025 }
-          - { target: aarch64-pc-windows-msvc, runner: windows-11-arm }
+          - { label: Linux x64, target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, container: 'rust:1-slim' }
+          - { label: Linux arm64, target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+          - { label: macOS x64, target: x86_64-apple-darwin, runner: macos-15-intel }
+          - { label: macOS arm64, target: aarch64-apple-darwin, runner: macos-15 }
+          - { label: Windows x64, target: x86_64-pc-windows-msvc, runner: windows-2025 }
+          - { label: Windows arm64, target: aarch64-pc-windows-msvc, runner: windows-11-arm }
     timeout-minutes: 10
     defaults:
       run:
