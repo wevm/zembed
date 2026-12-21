@@ -4796,7 +4796,13 @@ class _File:
                     _native.file_chmod(self._full, 0o666 & ~_umask[0])
                 data = b""
         self._writes = _writes.get(self._full, 0)
-        self._fast = [data if binary else self._decode(data), 0, self._mode_of(), 0, 0, 0, 0]
+        if not binary and self._append and not self._readable:
+            # Appending never reads the old text, which need not decode, as zipfile's
+            # archives with text appended show.
+            text = data.decode(self._encoding, "surrogateescape")
+        else:
+            text = data if binary else self._decode(data)
+        self._fast = [text, 0, self._mode_of(), 0, 0, 0, 0]
 
     # `_fast` holds [data, byte position, newline mode, iterating, 0, 0, position], which
     # `nat_io.zig` reads: text files read lines, `readline` and `read` natively. A byte

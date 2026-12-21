@@ -5501,3 +5501,15 @@ test "py: printf-style %a, %r and float conversions match ascii() and format()" 
     , 0, "'\\xe9'|'x'|0.333333333333| 2.50|1.000000e+01|-0.2  |1e+20\n" ++
         "'\\xe9\\U0001f600\\u3000' 1.5 2\n", "");
 }
+
+test "py: appending text to a file of other bytes leaves them unread" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // zipfile's tests append text to an archive, whose bytes are no UTF-8.
+    try expectPython(box.py,
+        \\open('archive', 'wb').write(b'PK\xfb\xff')
+        \\with open('archive', 'a', encoding='utf-8') as f:
+        \\    f.write('\r\n')
+        \\print(open('archive', 'rb').read())
+    , 0, "b'PK\\xfb\\xff\\r\\n'\n", "");
+}
