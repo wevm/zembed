@@ -506,7 +506,8 @@ pub const Table = struct {
                 var inside = t.current;
                 while (inside.kind == .comprehension) : (inside = inside.parent.?) {
                     if ((inside.flags.get(n.target) orelse 0) & def_iter != 0) {
-                        return t.fail(try t.gpa.print("assignment expression cannot rebind comprehension iteration variable '{s}'", .{n.target}), e.line);
+                        // The message names the variable as written, as CPython's does.
+                        return t.fail(try t.gpa.print("assignment expression cannot rebind comprehension iteration variable '{s}'", .{named.target}), e.line);
                     }
                 }
                 // An assignment expression in a comprehension binds in the enclosing function.

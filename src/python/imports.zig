@@ -79,8 +79,15 @@ pub fn syntaxError(vm: *Vm, source: []const u8, filename: []const u8, failure: c
     replaceInvalid(vm.gpa, line_text, &shown) catch return vm.raiseMsg(.MemoryError, "");
     const lt = try text.newStr(vm, shown.items);
     const line: Value = Value.small(failure.line).?;
-    const offset: Value = Value.small(errorOffset(line_text, failure.col)).?;
-    const details = try object.newTuple(vm, &.{ fname, line, offset, lt, .none, .none });
+    const offset: Value = Value.small(if (failure.indentation)
+        indentOffset(line_text, failure.message)
+    else
+        errorOffset(line_text, failure.col)).?;
+    // An indentation error ends at -1 on its line, as CPython's tokenizer reports it, so a
+    // traceback draws no caret under it.
+    const end_line: Value = if (failure.indentation) line else .none;
+    const end_offset: Value = if (failure.indentation) Value.small(-1).? else .none;
+    const details = try object.newTuple(vm, &.{ fname, line, offset, lt, end_line, end_offset });
     const cls: vm_mod.Cls = if (failure.indentation) .IndentationError else .SyntaxError;
     const e = try object.newException(vm, vm.class(cls), &.{ msg, details });
     try object.setExcAttr(vm, e, try text.intern(vm, "msg"), msg);
@@ -88,9 +95,20 @@ pub fn syntaxError(vm: *Vm, source: []const u8, filename: []const u8, failure: c
     try object.setExcAttr(vm, e, try text.intern(vm, "lineno"), line);
     try object.setExcAttr(vm, e, try text.intern(vm, "offset"), offset);
     try object.setExcAttr(vm, e, try text.intern(vm, "text"), lt);
-    try object.setExcAttr(vm, e, try text.intern(vm, "end_lineno"), .none);
-    try object.setExcAttr(vm, e, try text.intern(vm, "end_offset"), .none);
+    try object.setExcAttr(vm, e, try text.intern(vm, "end_lineno"), end_line);
+    try object.setExcAttr(vm, e, try text.intern(vm, "end_offset"), end_offset);
     return vm.throw(e);
+}
+
+/// The offset CPython's tokenizer gives an indentation error: past the line for an unindent
+/// that matches no outer level, and the indent's width for an unexpected indent.
+fn indentOffset(line_text: []const u8, message: []const u8) u32 {
+    const body = std.mem.trimStart(u8, line_text, " \t\x0c");
+    assert(body.len <= line_text.len);
+    if (std.mem.startsWith(u8, message, "unindent")) return errorOffset(line_text, @intCast(line_text.len + 1));
+    const width: u32 = @intCast(line_text.len - body.len);
+    assert(width <= line_text.len);
+    return @max(width, 1);
 }
 
 /// The 1-based character offset of byte column `col` (1-based) in `line_text`. A failure

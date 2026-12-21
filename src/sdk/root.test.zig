@@ -6867,3 +6867,24 @@ test "py: deleting a class's missing attribute names it and the class for sugges
     , 0, "type object 'C' has no attribute 'foo' foo True\n" ++
         "'C' object has no attribute 'foo' foo True\n", "");
 }
+
+test "py: indentation errors end at -1 and codec handlers check an error's real type" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    try expectPython(box.py,
+        \\import _codecs
+        \\for src in ("  1", "if 1:\n    1\n  2"):
+        \\    try:
+        \\        compile(src, "<s>", "exec")
+        \\    except IndentationError as e:
+        \\        print(e.msg, e.offset, e.end_lineno, e.end_offset)
+        \\class Fake(Exception):
+        \\    __class__ = UnicodeEncodeError
+        \\try:
+        \\    _codecs.lookup_error("replace")(Fake())
+        \\except TypeError as e:
+        \\    print(e)
+    , 0, "unexpected indent 2 1 -1\n" ++
+        "unindent does not match any outer indentation level 4 3 -1\n" ++
+        "don't know how to handle Fake in error callback\n", "");
+}

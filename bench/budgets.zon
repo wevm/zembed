@@ -195,5 +195,6 @@
     // Class-scope annotation scopes, PEP 563 source annotations and syntax error offsets
     // took it to 4,913,914.
     // Together the three round two lanes measure 5,021,780.
-    .core_py_wasm_bytes = 5_022_000,
+    // The fixes of their merge took it to 5,022,569.
+    .core_py_wasm_bytes = 5_023_000,
 }

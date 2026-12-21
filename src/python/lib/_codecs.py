@@ -157,7 +157,7 @@ def _wrong(exc):
 
 
 def _strict_errors(exc, /):
-    if isinstance(exc, BaseException):
+    if issubclass(type(exc), BaseException):
         raise exc
     raise TypeError("codec must pass exception instance")
 
@@ -182,8 +182,10 @@ def _span(exc):
 
 
 def _kind(exc, *kinds):
+    # The real type decides, as CPython's C handlers check it, so a `__class__` that claims a
+    # Unicode error does not pass.
     for k in kinds:
-        if isinstance(exc, k):
+        if issubclass(type(exc), k):
             return k
     raise _wrong(exc)
 
