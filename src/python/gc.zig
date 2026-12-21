@@ -481,7 +481,7 @@ const Finder = struct {
         const hd = vm.heap.header(off);
         assert(hd.mark == 0);
         if (hd.flags & heap_mod.finalized != 0 or hd.cls == 0) return false;
-        if (hd.kind == .generator) return suspendedInTry(vm, off) or hookedOpen(vm, off);
+        if (hd.kind == .generator) return suspendedInTry(vm, off) or hookedOpen(vm, off) or unawaited(vm, off);
         if (object.isBuiltinClass(vm, hd.cls)) return false;
         for (f.memo[0..f.len]) |e| if (e.cls == hd.cls) return e.del;
         const del = definesDel(vm, hd.cls);
@@ -503,6 +503,12 @@ fn definesDel(vm: *Vm, cls: u32) bool {
         if (found != null) return true;
     }
     return false;
+}
+
+/// Whether a coroutine never started, so its finalizer warns that it was never awaited.
+fn unawaited(vm: *Vm, g: u32) bool {
+    if (vm.heap.header(g).cls != vm.class(.coroutine)) return false;
+    return vm.heap.field(g, call_mod.G.state).* == Value.small(call_mod.created).?;
 }
 
 /// Whether an async generator that ran its firstiter hook has not finished.

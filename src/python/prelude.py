@@ -5924,10 +5924,24 @@ def _finalize():
         _native.gc_finalize_done()
 
 
+def _warn_unawaited(coro):
+    # A coroutine collected before it started warns through `warnings`, as CPython's
+    # `_PyErr_WarnUnawaitedCoroutine` does, and falls back to a plain RuntimeWarning.
+    w = sys.modules.get("warnings")
+    f = getattr(w, "_warn_unawaited_coroutine", None)
+    if f is not None:
+        f(coro)
+        return
+    import _warnings
+    _warnings.warn("coroutine '%s' was never awaited" % coro.__qualname__, RuntimeWarning, 1)
+
+
 def _finalize_one(o):
     t = type(o)
     try:
-        if t.__name__ in ("generator", "coroutine") and t.__module__ == "builtins":
+        if t is _coroutine_type and _native.gen_state(o) == 0:
+            _warn_unawaited(o)
+        elif t.__name__ in ("generator", "coroutine") and t.__module__ == "builtins":
             o.close()
         elif t.__name__ == "async_generator" and t.__module__ == "builtins":
             hook = _agen_finalizers.pop(id(o), None)
@@ -7460,6 +7474,8 @@ def _gen_state_name(self):
 
 
 _native.class_dict_set(_generator_type, "gi_state", property(_gen_state_name))
+# The run records no coroutine origins, as CPython with an origin tracking depth of 0.
+_native.class_dict_set(_coroutine_type, "cr_origin", property(lambda self: None))
 _native.class_dict_set(_coroutine_type, "cr_state",
                        property(lambda self: "CORO_" + _GEN_STATES[_native.gen_state(self)][4:]))
 _native.class_dict_set(_generator_type, "__class_getitem__", classmethod(_class_getitem))

@@ -53,6 +53,18 @@ fn fieldSetter(comptime kind: heap_mod.Kind, comptime field: u32) natives.Fn {
     }.set;
 }
 
+/// A deleter that stores None in `field`, as CPython's `func_set_defaults` does for a delete.
+fn fieldClearer(comptime kind: heap_mod.Kind, comptime field: u32) natives.Fn {
+    return struct {
+        fn clear(vm: *Vm, a: Args) Err!Value {
+            const o = a.at(0);
+            if (!isKind(vm, o, kind)) return vm.typeError("descriptor applied to the wrong type", .{});
+            vm.heap.field(o.asRef(), field).* = .none;
+            return .none;
+        }
+    }.clear;
+}
+
 fn deleter(comptime cls: Cls, comptime name: []const u8, comptime f: natives.Fn) Entry {
     return .{ .owner = .{ .class = cls }, .name = name, .func = f, .kind = .deleter };
 }
@@ -109,6 +121,8 @@ pub const entries = [_]Entry{
     setter(.function, "__code__", fieldSetter(.function, Fn.code_)),
     setter(.function, "__module__", fieldSetter(.function, Fn.module)),
     deleter(.function, "__module__", functionClearModule),
+    deleter(.function, "__defaults__", fieldClearer(.function, Fn.defaults)),
+    deleter(.function, "__kwdefaults__", fieldClearer(.function, Fn.kwdefaults)),
     setter(.function, "__doc__", fieldSetter(.function, Fn.doc)),
     setter(.function, "__dict__", fieldSetter(.function, Fn.dict)),
     setter(.function, "__annotations__", functionSetAnnotations),

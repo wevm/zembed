@@ -5903,3 +5903,18 @@ test "py: a method descriptor binds through __get__ and names a wrong receiver" 
         \\
     , "");
 }
+
+test "py: deleting a function's defaults leaves None" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A delete stores None, as CPython's `func_set_defaults` does.
+    try expectPython(box.py,
+        \\def area(width=1, *, unit='m'):
+        \\    return width
+        \\del area.__defaults__, area.__kwdefaults__
+        \\print(area.__defaults__, area.__kwdefaults__)
+    , 0,
+        \\None None
+        \\
+    , "");
+}
