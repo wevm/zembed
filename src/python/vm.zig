@@ -730,8 +730,9 @@ pub const Vm = struct {
     /// The prelude's `_gen_throw_yf` generator that delivers `throw_into` to a delegate that
     /// is not a suspended generator, which the innermost delegating frame runs in its place.
     throw_via: Value = .none,
-    /// A class call keeps `object.__init__`, so `object.__new__` refuses arguments.
-    strict_new: bool = false,
+    /// How `object.__new__` treats arguments: a class call that keeps `object.__init__`
+    /// refuses them, another class call accepts them, and a direct call checks the class.
+    new_mode: enum { direct, lenient, strict } = .direct,
     /// Containers whose repr is running, for `[...]` on recursion.
     repr_stack: [64]u32 = undefined,
     repr_depth: u32 = 0,

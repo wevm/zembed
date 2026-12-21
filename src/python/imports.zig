@@ -209,6 +209,8 @@ fn constValue(vm: *Vm, k: compiler.Const, filename: Value, depth: u32) Err!Value
         .bytes => |b| try seq.newBytes(vm, b),
         .code => |u| .ref(try materialize(vm, u, filename, depth + 1)),
         .tuple => |items| blk: {
+            // Every empty tuple constant is the shared empty tuple, as in CPython.
+            if (items.len == 0) break :blk try object.newTuple(vm, &.{});
             const t = try vm.heap.allocValues(.tuple, vm.class(.tuple), @intCast(items.len), .none);
             for (items, 0..) |item, i| {
                 const v = try constValue(vm, item, filename, depth + 1);

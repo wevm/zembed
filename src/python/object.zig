@@ -1066,6 +1066,10 @@ pub fn computeMro(vm: *Vm, cls: u32, bases: []const Value) Err!Value {
     var seqs: [32][]const Value = undefined;
     var starts: [32]u32 = @splat(0);
     if (bases.len + 1 > seqs.len) return vm.raiseMsg(.TypeError, "too many base classes");
+    // A base listed twice is refused before any merge, as CPython's `check_duplicates`.
+    for (bases, 0..) |b, i| for (bases[i + 1 ..]) |other| if (b == other) {
+        return vm.raiseFmt(.TypeError, "duplicate base class {s}", .{className(vm, b.asRef())});
+    };
     for (bases, 0..) |b, i| seqs[i] = mro(vm, b.asRef());
     seqs[bases.len] = bases;
     const nseq = bases.len + 1;

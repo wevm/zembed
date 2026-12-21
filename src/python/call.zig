@@ -366,8 +366,6 @@ fn bind(vm: *Vm, func: u32, c: u32, frame: u32, self: Value, a0: Args) Err!void 
         };
         vm.heap.values(frame)[base + slot] = t;
         slot += 1;
-    } else if (npos > argcount) {
-        return tooMany(vm, func, c, npos);
     }
     var kwdict: ?u32 = null;
     if (flags & code.flags.varkeywords != 0) {
@@ -388,6 +386,12 @@ fn bind(vm: *Vm, func: u32, c: u32, frame: u32, self: Value, a0: Args) Err!void 
         } else {
             return vm.typeError("{s}() got an unexpected keyword argument '{s}'", .{ qualname(vm, func), text.slice(vm, key) });
         }
+    }
+    // Keyword errors come before extra positional arguments, as in CPython's frame setup.
+    if (npos > argcount and flags & code.flags.varargs == 0) {
+        var kwonly_given: u32 = 0;
+        for (vm.heap.values(frame)[base + argcount ..][0..kwonly]) |v| kwonly_given += @intFromBool(v != .empty);
+        return tooMany(vm, func, c, .{ .given = npos, .kwonly_given = kwonly_given });
     }
     try fillDefaults(vm, func, c, frame, argcount, kwonly);
 }
@@ -454,17 +458,27 @@ fn missingArgs(vm: *Vm, func: u32, c: u32, missing: []const u32, kind: []const u
     return vm.raiseMsg(.TypeError, w.buffered());
 }
 
-fn tooMany(vm: *Vm, func: u32, c: u32, given: u32) Err {
+const TooMany = struct { given: u32, kwonly_given: u32 };
+
+/// The TypeError of extra positional arguments, with CPython's count of the keyword-only
+/// arguments the call also passed.
+fn tooMany(vm: *Vm, func: u32, c: u32, n: TooMany) Err {
     const argcount = vm.codeInt(c, C.argcount);
+    assert(n.given > argcount);
     const defaults = vm.heap.field(func, Fn.defaults).*;
     const nd: u32 = if (defaults == .none) 0 else object.tupleLen(vm, defaults.asRef());
-    const q = qualname(vm, func);
-    const was: []const u8 = if (given == 1) "was" else "were";
-    if (nd > 0) {
-        return vm.typeError("{s}() takes from {d} to {d} positional arguments but {d} {s} given", .{ q, argcount - nd, argcount, given, was });
-    }
-    const plural: []const u8 = if (argcount == 1) "" else "s";
-    return vm.typeError("{s}() takes {d} positional argument{s} but {d} {s} given", .{ q, argcount, plural, given, was });
+    var sig_buf: [48]u8 = undefined;
+    const sig = if (nd > 0)
+        std.fmt.bufPrint(&sig_buf, "from {d} to {d}", .{ argcount - nd, argcount }) catch ""
+    else
+        std.fmt.bufPrint(&sig_buf, "{d}", .{argcount}) catch "";
+    const plural: []const u8 = if (nd > 0 or argcount != 1) "s" else "";
+    var kw_buf: [96]u8 = undefined;
+    const kw = if (n.kwonly_given == 0) "" else std.fmt.bufPrint(&kw_buf, " positional argument{s} (and {d} keyword-only argument{s})", .{
+        if (n.given != 1) "s" else "", n.kwonly_given, if (n.kwonly_given != 1) "s" else "",
+    }) catch "";
+    const was: []const u8 = if (n.given == 1 and n.kwonly_given == 0) "was" else "were";
+    return vm.typeError("{s}() takes {s} positional argument{s} but {d}{s} {s} given", .{ qualname(vm, func), sig, plural, n.given, kw, was });
 }
 
 fn makeCells(vm: *Vm, func: u32, c: u32, frame: u32) Err!void {

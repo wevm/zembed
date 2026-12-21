@@ -1172,21 +1172,27 @@ pub fn nativeCompare(vm: *Vm, op: CmpOp, a0: Value, b0: Value) Err!?Value {
     if ((ka == .bytes or ka == .bytearray) and (kb == .bytes or kb == .bytearray)) {
         return .boolean(cmpResult(op, fromOrder(std.mem.order(u8, seq.bytesOf(vm, a), seq.bytesOf(vm, b)))));
     }
-    if ((ka == .set or ka == .frozenset) and (kb == .set or kb == .frozenset)) {
-        if (!coll.setsNative(vm, a.asRef(), b.asRef())) return null;
-        const la = coll.setLen(vm, a.asRef());
-        const lb = coll.setLen(vm, b.asRef());
-        return .boolean(switch (op) {
-            .eq => la == lb and try subset(vm, a.asRef(), b.asRef()),
-            .ne => !(la == lb and try subset(vm, a.asRef(), b.asRef())),
-            .le => la <= lb and try subset(vm, a.asRef(), b.asRef()),
-            .lt => la < lb and try subset(vm, a.asRef(), b.asRef()),
-            .ge => la >= lb and try subset(vm, b.asRef(), a.asRef()),
-            .gt => la > lb and try subset(vm, b.asRef(), a.asRef()),
-        });
-    }
+    if ((ka == .set or ka == .frozenset) and (kb == .set or kb == .frozenset)) return setCompare(vm, op, a, b);
     if ((ka == .tuple or ka == .list) and kb == ka) return seqCompare(vm, op, a, b);
     return null;
+}
+
+/// The comparison of two sets, of any class, whose keys need no Python, or null otherwise.
+/// It reads only the keys, as CPython's `set_richcompare` does for any set subclass.
+pub fn setCompare(vm: *Vm, op: CmpOp, a: Value, b: Value) Err!?Value {
+    assert(a.isRef());
+    assert(b.isRef());
+    if (!coll.setsNative(vm, a.asRef(), b.asRef())) return null;
+    const la = coll.setLen(vm, a.asRef());
+    const lb = coll.setLen(vm, b.asRef());
+    return .boolean(switch (op) {
+        .eq => la == lb and try subset(vm, a.asRef(), b.asRef()),
+        .ne => !(la == lb and try subset(vm, a.asRef(), b.asRef())),
+        .le => la <= lb and try subset(vm, a.asRef(), b.asRef()),
+        .lt => la < lb and try subset(vm, a.asRef(), b.asRef()),
+        .ge => la >= lb and try subset(vm, b.asRef(), a.asRef()),
+        .gt => la > lb and try subset(vm, b.asRef(), a.asRef()),
+    });
 }
 
 fn seqCompare(vm: *Vm, op: CmpOp, a: Value, b: Value) Err!?Value {

@@ -146,8 +146,8 @@ pub fn isObjectNew(index: u32) bool {
 /// `object.__init__`, `object.__new__` refuses arguments as CPython does.
 pub fn construct(vm: *Vm, new_fn: Value, cls: u32, a: Args, init_is_object: bool) Err!Value {
     const index: u32 = @intCast(vm.heap.field(new_fn.asRef(), 0).asSmall());
-    vm.strict_new = init_is_object;
-    defer vm.strict_new = false;
+    vm.new_mode = if (init_is_object) .strict else .lenient;
+    defer vm.new_mode = .direct;
     var buf: [64]Value = undefined;
     const pos = try call_mod.prepend(vm, &buf, .ref(cls), a.pos);
     return call(vm, index, .{ .pos = pos, .names = a.names, .kw = a.kw });

@@ -147,5 +147,6 @@
     // names, `_suggestions`, NFKC names and the coroutine docstrings took it to 4,920,535.
     // The `__class__` check of `isinstance` and special descriptors took it to 4,922,203.
     // Import errors that name a circular import or a shadowed module took it to 4,925,665.
-    .core_py_wasm_bytes = 4_926_000,
+    // Type checks of `object.__new__`, set subclass comparisons and call errors: 4,928,212.
+    .core_py_wasm_bytes = 4_929_000,
 }

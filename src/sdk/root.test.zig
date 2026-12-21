@@ -5763,3 +5763,117 @@ test "py: a failed module lookup or from import names its likely cause" {
         \\
     , "");
 }
+
+test "py: object.__new__, slots and three-argument pow check their types as CPython does" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Duplicate bases and extra arguments refuse, and a subclass's own methods take over.
+    try expectPython(box.py,
+        \\class Base:
+        \\    pass
+        \\try:
+        \\    type('Twice', (Base, Base), {})
+        \\except TypeError as e:
+        \\    print(e)
+        \\class Plain:
+        \\    pass
+        \\class WithNew:
+        \\    def __new__(cls, size):
+        \\        return object.__new__(cls)
+        \\for cls in (Plain, WithNew):
+        \\    try:
+        \\        object.__new__(cls, 5)
+        \\    except TypeError as e:
+        \\        print(e)
+        \\class Point:
+        \\    __module__ = 'shapes'
+        \\    __slots__ = ('x',)
+        \\try:
+        \\    Point().x
+        \\except AttributeError as e:
+        \\    print(e)
+        \\class Octets(str):
+        \\    def __str__(self):
+        \\        return 'hex:' + self.encode('ascii').hex()
+        \\print(str(Octets('A')))
+        \\class Mod(int):
+        \\    def __rpow__(self, other, mod=None):
+        \\        return ('rpow', other, int(self), mod)
+        \\print(pow(2, Mod(3), 5))
+        \\for call in (lambda: int(x=1), lambda: (7).__pow__()):
+        \\    try:
+        \\        call()
+        \\    except TypeError as e:
+        \\        print(e)
+    , 0,
+        \\duplicate base class Base
+        \\Plain() takes no arguments
+        \\object.__new__() takes exactly one argument (the type to instantiate)
+        \\'shapes.Point' object has no attribute 'x'
+        \\hex:41
+        \\('rpow', 2, 3, 5)
+        \\int() got an unexpected keyword argument 'x'
+        \\expected 1 or 2 arguments, got 0
+        \\
+    , "");
+}
+
+test "py: containers refuse hashing, empty tuples are shared and set subclasses compare" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // `Hashable` reads `list.__hash__`, and a set subclass compares by its keys.
+    try expectPython(box.py,
+        \\import _typing
+        \\print(list.__dict__['__hash__'], dict.__dict__['__hash__'])
+        \\class UserId:
+        \\    __call__ = _typing._idfunc
+        \\print(UserId()(5))
+        \\def fallback(value=()):
+        \\    return value
+        \\empty = ()
+        \\print(fallback() is empty, tuple() is empty)
+        \\try:
+        \\    iter(int | str)
+        \\except TypeError:
+        \\    print('union is not iterable')
+        \\class Tags(set):
+        \\    pass
+        \\print({'a', 'b'} >= Tags({'a'}), Tags({'a'}) < frozenset('ab'))
+    , 0,
+        \\None None
+        \\5
+        \\True True
+        \\union is not iterable
+        \\True True
+        \\
+    , "");
+}
+
+test "py: a call reports keyword errors before extra positional arguments" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The count of extra positional arguments names the keyword-only arguments passed too.
+    try expectPython(box.py,
+        \\def area(width, height=1, *, unit='m'):
+        \\    return width * height
+        \\def scale(factor):
+        \\    return factor
+        \\calls = (lambda: area(1, 2, 3), lambda: area(1, 2, 3, unit='cm'), lambda: scale(1, 2),
+        \\         lambda: scale(1, 2, factor=3), lambda: scale(1, bogus=2), lambda: (lambda: 0)(1, x=1),
+        \\         lambda: area(1, 2, 3, 4, unit='cm'))
+        \\for call in calls:
+        \\    try:
+        \\        call()
+        \\    except TypeError as e:
+        \\        print(e)
+    , 0,
+        \\area() takes from 1 to 2 positional arguments but 3 were given
+        \\area() takes from 1 to 2 positional arguments but 3 positional arguments (and 1 keyword-only argument) were given
+        \\scale() takes 1 positional argument but 2 were given
+        \\scale() got multiple values for argument 'factor'
+        \\scale() got an unexpected keyword argument 'bogus'
+        \\<lambda>.<locals>.<lambda>() got an unexpected keyword argument 'x'
+        \\area() takes from 1 to 2 positional arguments but 4 positional arguments (and 1 keyword-only argument) were given
+        \\
+    , "");
+}

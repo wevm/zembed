@@ -478,10 +478,12 @@ def _str_of(v):
 
 
 def _str_slow(cls, x):
+    # `str(x)` returns what `__str__` returns, a subclass included, as CPython's does. A
+    # subclass of str starts from an exact copy.
     r = _str_of(x)
     if cls is str:
-        return r if type(r) is str else str.__new__(str, r)
-    return str.__new__(cls, r)
+        return r
+    return str.__new__(cls, r if type(r) is str else str.__str__(r))
 
 
 def _hash_slow(v):
@@ -1831,9 +1833,27 @@ def _mod_inverse(a, m):
 
 
 def _pow3(base, exp, mod):
-    f = _lookup(type(base), "__pow__", _MISSING)
+    # The exponent's `__rpow__` takes the modulus too, first when its type subclasses the
+    # base's, as CPython's `ternary_op` does since 3.14.
+    tb = type(base)
+    te = type(exp)
+    f = _lookup(tb, "__pow__", _MISSING)
+    g = _MISSING
+    if te is not tb:
+        g = _lookup(te, "__rpow__", _MISSING)
+        if g is _lookup(tb, "__rpow__", _MISSING):
+            g = _MISSING
+    if g is not _MISSING and issubclass(te, tb):
+        r = _call_dunder(g, exp, base, mod)
+        if r is not NotImplemented:
+            return r
+        g = _MISSING
     if f is not _MISSING:
         r = _call_dunder(f, base, exp, mod)
+        if r is not NotImplemented:
+            return r
+    if g is not _MISSING:
+        r = _call_dunder(g, exp, base, mod)
         if r is not NotImplemented:
             return r
     if all(isinstance(v, (int, float)) for v in (base, exp, mod)):
@@ -3562,6 +3582,9 @@ E.g. for int | str"""
         newargs = _subs_parameters(self, self._args, self.__parameters__, item)
         return _union_from_tuple(newargs)
 
+    # CPython's union subscripts as a mapping, so `__getitem__` makes no sequence to iterate.
+    __iter__ = None
+
     def __mro_entries__(self, bases):
         raise TypeError("Cannot subclass %r" % (self,))
 
@@ -4691,6 +4714,9 @@ for _t in (type({}.keys()), type({}.items())):
                    ("__hash__", None)):
         _native.class_dict_set(_t, _n, _f)
 _native.class_dict_set(slice, "__repr__", _slice_repr)
+# The mutable containers hold `__hash__ = None`, which `collections.abc.Hashable` reads.
+for _t in (list, dict, set, bytearray):
+    _native.class_dict_set(_t, "__hash__", None)
 
 
 def _super_repr(s):

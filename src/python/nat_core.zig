@@ -156,9 +156,25 @@ fn objectNew(vm: *Vm, a: Args) Err!Value {
     if (a.count() == 0) return vm.typeError("object.__new__(): not enough arguments", .{});
     const cls = a.at(0);
     if (!object.isClass(vm, cls)) return vm.typeError("object.__new__(X): X is not a type object ({s})", .{object.typeName(vm, cls)});
-    if (vm.strict_new and (a.count() > 1 or a.names.len > 0)) {
-        return vm.typeError("{s}() takes no arguments", .{object.className(vm, cls.asRef())});
-    }
+    const mode = vm.new_mode;
+    vm.new_mode = .direct;
+    if (a.count() > 1 or a.names.len > 0) switch (mode) {
+        .strict => return vm.typeError("{s}() takes no arguments", .{object.className(vm, cls.asRef())}),
+        .lenient => {},
+        // A direct call refuses arguments when the class overrides `__new__` or keeps
+        // `object.__init__`, as CPython's `object_new`.
+        .direct => {
+            const base = vm.heap.field(vm.class(.object), K.dict).asRef();
+            const new = try object.lookupClass(vm, cls.asRef(), vm.name(.__new__));
+            if (new != try coll.dictGet(vm, base, vm.name(.__new__))) {
+                return vm.typeError("object.__new__() takes exactly one argument (the type to instantiate)", .{});
+            }
+            const init = try object.lookupClass(vm, cls.asRef(), vm.name(.__init__));
+            if (init == try coll.dictGet(vm, base, vm.name(.__init__))) {
+                return vm.typeError("{s}() takes no arguments", .{object.className(vm, cls.asRef())});
+            }
+        },
+    };
     if (object.layout(vm, cls.asRef()) & vm_mod.abstract_class != 0) {
         return vm.preludeTail("_abstract_error", &.{cls});
     }
@@ -1166,6 +1182,7 @@ fn classDictSet(vm: *Vm, a: Args) Err!Value {
         }
     }
     try coll.dictSet(vm, vm.heap.field(cls, K.dict).asRef(), a.at(1), a.at(2));
-    object.noteSpecialPublic(vm, cls, a.at(1));
+    // A builtin class that refuses hashing keeps its native equality, and so do its subclasses.
+    if (a.at(2) != .none or !object.isBuiltinClass(vm, cls)) object.noteSpecialPublic(vm, cls, a.at(1));
     return .none;
 }

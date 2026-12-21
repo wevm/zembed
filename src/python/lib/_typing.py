@@ -17,6 +17,8 @@ Union = type(int | str)
 _GenericAlias = type(list[int])
 
 
+# CPython's `_idfunc` is a builtin, which binds no receiver as `NewType.__call__`.
+@staticmethod
 def _idfunc(x, /):
     return x
 

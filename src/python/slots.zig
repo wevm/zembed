@@ -258,9 +258,20 @@ pub fn get(vm: *Vm, d: u32, obj: Value) Err!Value {
     const v = try load(vm, d, obj.asRef());
     if (v != .empty) return v;
     const name = text.slice(vm, vm.heap.field(d, M.name).*);
-    return vm.raiseFmt(.AttributeError, "'{s}' object has no attribute '{s}'", .{
-        object.typeName(vm, obj), name,
-    });
+    // CPython names the type in full, its module first unless that is `builtins` or
+    // `__main__`, as its `%T` format does.
+    const cls = object.classOf(vm, obj);
+    const K = vm_mod.K;
+    const qual = vm.heap.field(cls, K.qualname).*;
+    const shown = if (text.isStr(vm, qual)) text.slice(vm, qual) else object.className(vm, cls);
+    const module = try coll.dictGet(vm, vm.heap.field(cls, K.dict).asRef(), vm.name(.__module__)) orelse Value.none;
+    if (text.isStr(vm, module)) {
+        const mod_name = text.slice(vm, module);
+        if (!std.mem.eql(u8, mod_name, "builtins") and !std.mem.eql(u8, mod_name, "__main__")) {
+            return vm.raiseFmt(.AttributeError, "'{s}.{s}' object has no attribute '{s}'", .{ mod_name, shown, name });
+        }
+    }
+    return vm.raiseFmt(.AttributeError, "'{s}' object has no attribute '{s}'", .{ shown, name });
 }
 
 /// Stores `value` in the member's slot of `obj`, or clears the slot when `value` is empty.

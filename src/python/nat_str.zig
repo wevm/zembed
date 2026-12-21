@@ -186,7 +186,10 @@ fn strNew(vm: *Vm, a: Args) Err!Value {
         return vm.preludeTail("_str_decode", &.{ cls, x, if (encoding == .empty) Value.none else encoding, if (errors == .empty) Value.none else errors });
     }
     if (try ops.nativeStr(vm, x)) |r| return nat_num.boxAs(vm, cls.asRef(), r);
-    if (text.isStr(vm, x)) return nat_num.boxAs(vm, cls.asRef(), try text.newStr(vm, text.slice(vm, x)));
+    // A subclass of str converts through its own `__str__`, which may override str's.
+    if (text.isStr(vm, x) and object.classOf(vm, x) == vm.class(.str)) {
+        return nat_num.boxAs(vm, cls.asRef(), try text.newStr(vm, text.slice(vm, x)));
+    }
     return vm.preludeTail("_str_slow", &.{ cls, x });
 }
 
