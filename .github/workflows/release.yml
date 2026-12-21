@@ -13,22 +13,26 @@ on:
   workflow_run:
     branches: [main]
     types: [completed]
-    workflows: [Nightly]
+    workflows: [Verify]
 
-# One release at a time, and a later trigger never cancels a release that has started.
+# One release at a time, and a later trigger never cancels a release that has started. Verify
+# runs on pull requests too, and those runs skip in a group of their own, so they never replace
+# a pending release of main.
 concurrency:
   cancel-in-progress: false
-  group: release
+  group: >-
+    ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event != 'push' &&
+    format('release-skip-{0}', github.run_id) || 'release' }}
 
 jobs:
-  # The commit to release and whether a Nightly run already passed on it. A scheduled Nightly
-  # that passed starts this workflow for its own commit. A dispatch names any ref.
+  # The commit to release. Verify's success on a push to main starts this workflow for that
+  # commit. A dispatch names any ref, and releases it only once Verify passed on it.
   gate:
-    name: Check Nightly
+    name: Check Verify
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'schedule')
+      github.event.workflow_run.event == 'push')
     permissions:
       actions: read
       contents: read
@@ -39,7 +43,7 @@ jobs:
       sha: ${{ steps.gate.outputs.sha }}
 
     steps:
-      - name: Find Nightly
+      - name: Find Verify
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
@@ -47,41 +51,26 @@ jobs:
           RUN_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           if [[ $GITHUB_EVENT_NAME == workflow_run ]]; then
-            sha=$RUN_SHA
-          else
-            sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$REF" --jq .sha)
+            echo "sha=$RUN_SHA" >> "$GITHUB_OUTPUT"
+            echo 'passed=true' >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?head_sha=$sha&status=success&per_page=1" \
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$REF" --jq .sha)
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/verify.yml/runs?head_sha=$sha&status=success&per_page=1" \
             --jq .total_count)
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "passed=$([[ $runs != 0 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-          echo "Commit $sha has $runs passing Nightly runs." | tee -a "$GITHUB_STEP_SUMMARY"
-
-  # A commit without a passing Nightly runs the same checks here first.
-  nightly:
-    name: Nightly
-    needs: gate
-    if: needs.gate.outputs.passed == 'false'
-    # The metrics job skips inside Release, but a called workflow may not ask for more.
-    permissions:
-      contents: write
-      deployments: write
-      id-token: write
-      pages: write
-    secrets: inherit
-    uses: ./.github/workflows/nightly.yml
-    with:
-      ref: ${{ needs.gate.outputs.sha }}
+          echo "Commit $sha has $runs passing Verify runs." | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The version, changelog and manifests of the next release, which later jobs apply to their
   # checkout, and each image's recording, which the cores link. A run with nothing to release
   # skips every other job. A dry run continues after failed checks, since it publishes nothing.
   plan:
     name: Plan release
-    needs: [gate, nightly]
+    needs: gate
     if: >-
       !cancelled() && needs.gate.result == 'success' &&
-      (needs.gate.outputs.passed == 'true' || needs.nightly.result == 'success' || inputs.dry-run)
+      (needs.gate.outputs.passed == 'true' || inputs.dry-run)
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -522,11 +511,10 @@ jobs:
 
   publish:
     name: Publish SDKs
-    needs: [gate, nightly, plan, cores, modules, crate, swift]
-    # Every check passed on this commit, in an earlier Nightly run or in this run's.
+    needs: [gate, plan, cores, modules, crate, swift]
+    # Verify passed on this commit.
     if: >-
-      !cancelled() && !inputs.dry-run &&
-      (needs.gate.outputs.passed == 'true' || needs.nightly.result == 'success') &&
+      !cancelled() && !inputs.dry-run && needs.gate.outputs.passed == 'true' &&
       needs.cores.result == 'success' && needs.modules.result == 'success' &&
       needs.crate.result == 'success' && needs.swift.result == 'success'
     permissions:

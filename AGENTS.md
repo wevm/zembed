@@ -62,17 +62,17 @@ uphill                             # Cells, Benchmarks, Wasm and the packs
 
 ## CI
 
-Three workflows split the checks. A push to `main` costs at most 30 runner-minutes.
+Three workflows split the checks.
 
 | Workflow | Trigger | Runs |
 | --- | --- | --- |
 | Verify (`verify.yml`) | each push and pull request | tidy, laws, examples, jsdiff, benchmark smoke, the Zig SDK suite, TypeScript lint and types, Rust, Swift tests, and a sample of test262, shell and Python |
-| Nightly (`nightly.yml`) | daily at 15:41 UTC, dispatch, and Release | everything else: full test262, shell and Python under kcov, coverage, corpora, simulations, size budgets, the TypeScript suites and SDK parity on the shipped core modules, macOS, Swift parity and iOS, models, proofs, mutations, fuzzing, regrtest and metrics |
-| Release (`release.yml`) | a passing scheduled Nightly, and dispatch | the SDK assets of the commit that passed, then the tag, npm, the GitHub release and crates.io |
+| Nightly (`nightly.yml`) | daily at 15:41 UTC, and dispatch | everything else: full test262, shell and Python under kcov, coverage, corpora, simulations, size budgets, the TypeScript suites and SDK parity on the shipped core modules, macOS, Swift parity and iOS, models, proofs, mutations, fuzzing, regrtest and metrics |
+| Release (`release.yml`) | Verify passing on a push to `main`, and dispatch | the SDK assets of the commit that passed, then the tag, npm, the GitHub release and crates.io |
 
 Verify jobs stay under 5 minutes. Nightly and Release jobs may run longer, with fewer jobs that repeat less setup.
 
-- **Release publishes only a commit whose Nightly passed.** A dispatch on a commit without a passing Nightly run first runs Nightly as a called workflow.
+- **Release publishes each push to `main` that passes Verify.** Nightly does not gate a release. A dispatch releases a commit only once Verify passed on it. Pushes close together release once, with every commit since the last tag.
 - **Finish an unfinished release with a new dispatch on the tag's parent commit.** A rerun of failed jobs reuses the old plan, which names the commit before the tag, so its publish step builds a second release commit and fails on the existing tag. `gh workflow run release.yml -R wevm/zembed -f ref=$(git rev-parse vX.Y.Z^)` resumes from the tag.
 - **npm's trusted publisher names `release.yml`.** npm checks the file name of the top-level workflow, not the called one. A move of `npm publish` to another top-level workflow needs the same change on npmjs.com, or the publish fails with `ENEEDAUTH`.
 - **Before pushing, run the narrow Nightly checks for the touched area.** Run one named target or prefix from the table below, never `verify` or a whole suite.
@@ -86,7 +86,7 @@ gh workflow run release.yml -R wevm/zembed -f ref=main
 gh workflow run release.yml -R wevm/zembed -f ref=main -f dry-run=true
 ```
 
-A dry run builds and checks every asset without tagging or publishing, and continues past failed Nightly checks.
+A dry run builds and checks every asset without tagging or publishing, and runs on a commit without a passing Verify.
 
 | Area | Narrow check before pushing | Nightly job |
 | --- | --- | --- |
@@ -362,7 +362,7 @@ Citation keys:
 
 ## Host APIs
 
-- **One release.** Release publishes all three SDKs from the commits since the last tag, once a day after Nightly passes and on dispatch (see [CI](#ci)). Write imperative subjects for the generated release notes. Mark a breaking change with `!` before the colon, as in `feat(cell)!: remove an option`. This bumps the minor version and resets the patch. Other releases bump the patch. Only the tag carries the version commit.
+- **One release.** Release publishes all three SDKs from the commits since the last tag, on each push to `main` that passes Verify and on dispatch (see [CI](#ci)). Write imperative subjects for the generated release notes. Mark a breaking change with `!` before the colon, as in `feat(cell)!: remove an option`. This bumps the minor version and resets the patch. Other releases bump the patch. Only the tag carries the version commit.
 - **One table.** Add a shared code, name or bound to `src/abi/contract.zon`, then run `zig build abi`. Never write one by hand in an SDK. `zig build tidy` fails on a stale table.
 - **One contract.** Mirror the Zig, TypeScript, Rust and Swift APIs in the same change. Match defaults, limits, status codes, events, errors and snapshot behavior. Use each language's casing. Document language constraints in both affected modules and the commit body.
 - **Tool names.** Use established Unix command names (`sh`, `grep`) and Node or Bun API names (`fs`, `readFile`, `readdir`). Match the name to the behavior. Reserve implementation names such as `bash` and `node` for compatible runtimes.
