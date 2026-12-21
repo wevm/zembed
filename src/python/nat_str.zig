@@ -9,6 +9,7 @@ const heap_mod = @import("heap.zig");
 const natives = @import("natives.zig");
 const nat_num = @import("nat_num.zig");
 const nat_codecs = @import("nat_codecs.zig");
+const nat_ucd = @import("nat_ucd.zig");
 const object = @import("object.zig");
 const coll = @import("coll.zig");
 const text = @import("text.zig");
@@ -1029,7 +1030,7 @@ fn strIsprintable(vm: *Vm, a: Args) Err!Value {
 
 fn strIsidentifier(vm: *Vm, a: Args) Err!Value {
     const v = try self(vm, a, "isidentifier");
-    return .boolean(text.isIdentifier(text.slice(vm, v)));
+    return .boolean(nat_ucd.isIdentifier(text.slice(vm, v)));
 }
 
 fn caseTest(vm: *Vm, a: Args, name: []const u8, upper: bool) Err!Value {

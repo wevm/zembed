@@ -5732,3 +5732,21 @@ test "py: unicodedata finds a name by its hash and raises CPython's errors for o
         "numeric(): argument 1 must be a unicode character, not a string of length 2\n" ++
         "0.5 7 None 1\n", "");
 }
+
+test "py: unicodedata and str.isidentifier read XID_Start and XID_Continue" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Each character pairs its XID_Start bit with its XID_Continue bit.
+    try expectPython(box.py,
+        \\import unicodedata as u
+        \\cs = '\u2118\u309b\u0e33\uff9e\u00b7\u037a\u1885\u0710\u2e2f\ufe72\ufe73'
+        \\print(''.join('%d%d' % (u.isxidstart(c), u.isxidcontinue(c)) for c in cs))
+        \\print('\u2118x'.isidentifier(), 'a\u00b7'.isidentifier(), '\u00b7a'.isidentifier(),
+        \\      'a\U0001F600'.isidentifier())
+        \\try:
+        \\    u.isxidcontinue('xx')
+        \\except TypeError as e:
+        \\    print(e)
+    , 0, "1100010101001111000011\nTrue True False False\n" ++
+        "isxidcontinue(): argument must be a unicode character, not a string of length 2\n", "");
+}

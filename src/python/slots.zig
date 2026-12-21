@@ -6,6 +6,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const vm_mod = @import("vm.zig");
 const heap_mod = @import("heap.zig");
+const nat_ucd = @import("nat_ucd.zig");
 const natives = @import("natives.zig");
 const object = @import("object.zig");
 const coll = @import("coll.zig");
@@ -379,7 +380,7 @@ pub fn classLayout(
             return vm.typeError("__slots__ items must be strings, not '{s}'", .{shown});
         }
         const s = text.slice(vm, n);
-        if (!text.isIdentifier(s)) return vm.typeError("__slots__ must be identifiers", .{});
+        if (!nat_ucd.isIdentifier(s)) return vm.typeError("__slots__ must be identifiers", .{});
         if (std.mem.eql(u8, s, "__dict__")) {
             if (info.dict or add_dict) {
                 return vm.typeError("__dict__ slot disallowed: we already got one", .{});

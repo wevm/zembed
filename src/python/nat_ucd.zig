@@ -53,6 +53,7 @@ pub const entries = [_]Entry{
     native("ucd_name", ucdName),
     native("ucd_lookup", ucdLookup),
     native("ucd_normalize", ucdNormalize),
+    native("ucd_xid", ucdXid),
 };
 
 /// Name `i` of value list `list` (categories, bidirectional classes, widths, tags).
@@ -107,6 +108,48 @@ fn record(cp: u21) Record {
 /// The canonical combining class of `cp`.
 pub fn combining(cp: u21) u8 {
     return record(cp).ccc;
+}
+
+/// The code points of Other_ID_Continue in Unicode 17.0.0 outside U+1369 to U+1371.
+const xid_extra = [_]u21{ 0xb7, 0x387, 0x19da, 0x200c, 0x200d, 0x30fb, 0xff65 };
+
+/// The letters that NFKC closure or Pattern_Syntax removes from XID_Start and XID_Continue.
+const xid_removed = [_]u21{ 0x37a, 0x2e2f, 0xfdfa, 0xfdfb };
+
+/// Whether `cp` is XID_Start (`start`) or XID_Continue, derived from its general category
+/// and the exception lists of DerivedCoreProperties.txt in Unicode 17.0.0.
+pub fn isXid(cp: u21, start: bool) bool {
+    if (cp < 0x80) {
+        const c: u8 = @intCast(cp);
+        if (start) return std.ascii.isAlphabetic(c);
+        return std.ascii.isAlphanumeric(c) or c == '_';
+    }
+    for (xid_removed) |r| if (cp == r) return false;
+    if (cp >= 0xfc5e and cp <= 0xfc63) return false;
+    if (cp >= 0xfe70 and cp <= 0xfe7e and cp % 2 == 0) return false;
+    // These four NFKC to sequences that start with a nonspacing mark.
+    for ([_]u21{ 0xe33, 0xeb3, 0xff9e, 0xff9f }) |r| if (start and cp == r) return false;
+    if (cp == 0x1885 or cp == 0x1886 or cp == 0x2118 or cp == 0x212e) return true;
+    const cat = valueName(0, record(cp).cat);
+    assert(cat.len == 2);
+    if (cat[0] == 'L' or std.mem.eql(u8, cat, "Nl")) return true;
+    if (start) return false;
+    if (cp >= 0x1369 and cp <= 0x1371) return true;
+    for (xid_extra) |x| if (cp == x) return true;
+    for ([_][]const u8{ "Mn", "Mc", "Nd", "Pc" }) |c| if (std.mem.eql(u8, cat, c)) return true;
+    return false;
+}
+
+/// Whether UTF-8 `s` is an identifier as `str.isidentifier` defines it: an XID_Start
+/// character or `_`, then XID_Continue characters.
+pub fn isIdentifier(s: []const u8) bool {
+    if (s.len == 0) return false;
+    var i: usize = 0;
+    const first = text.nextCp(s, &i);
+    if (first != '_' and !isXid(first, true)) return false;
+    while (i < s.len) if (!isXid(text.nextCp(s, &i), false)) return false;
+    assert(i == s.len);
+    return true;
 }
 
 /// A failure to read the database: no memory, or a stream that does not inflate.
@@ -552,6 +595,13 @@ fn ucdRecord(vm: *Vm, a: Args) Err!Value {
         try text.newStr(vm, valueName(2, r.eaw)),
         Value.small(@intFromBool(r.mirrored)).?,
     });
+}
+
+/// `ucd_xid(char, start)`: whether the character is XID_Start (`start`) or XID_Continue.
+fn ucdXid(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "ucd_xid", 2, 2);
+    const cp = try cpArg(vm, a.at(0));
+    return .boolean(isXid(cp, a.at(1) == .true));
 }
 
 /// `ucd_numeric(char, old)`: `(numeric, decimal, digit)`, each None when the character has none.

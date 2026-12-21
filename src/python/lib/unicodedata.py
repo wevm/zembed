@@ -189,3 +189,20 @@ numeric = _db.numeric
 normalize = _db.normalize
 is_normalized = _db.is_normalized
 del _db
+
+
+# CPython offers the identifier properties only for the current version, not on `UCD`.
+def isxidstart(chr, /):
+    try:
+        return _native.ucd_xid(chr, True)
+    except TypeError:
+        _cp("isxidstart", chr)
+        raise
+
+
+def isxidcontinue(chr, /):
+    try:
+        return _native.ucd_xid(chr, False)
+    except TypeError:
+        _cp("isxidcontinue", chr)
+        raise

@@ -7176,7 +7176,6 @@ test.test_str.StrTest.test_isalnum
 test.test_str.StrTest.test_isalpha
 test.test_str.StrTest.test_isdecimal
 test.test_str.StrTest.test_isdigit
-test.test_str.StrTest.test_isidentifier
 test.test_str.StrTest.test_islower
 test.test_str.StrTest.test_isnumeric
 test.test_str.StrTest.test_isprintable_invariant
@@ -7186,7 +7185,6 @@ test.test_str.StrTest.test_lower
 test.test_str.StrTest.test_maketrans_translate
 test.test_str.StrTest.test_mul
 test.test_str.StrTest.test_str_invalid_call
-test.test_str.StrTest.test_surrogates
 test.test_str.StrTest.test_swapcase
 test.test_str.StrTest.test_title
 test.test_str.StrTest.test_upper
@@ -8034,8 +8032,6 @@ test.test_unicodedata.UnicodeFunctionsTest.test_extended_pictographic
 test.test_unicodedata.UnicodeFunctionsTest.test_grapheme_break
 test.test_unicodedata.UnicodeFunctionsTest.test_grapheme_cluster_break
 test.test_unicodedata.UnicodeFunctionsTest.test_indic_conjunct_break
-test.test_unicodedata.UnicodeFunctionsTest.test_isxidcontinue
-test.test_unicodedata.UnicodeFunctionsTest.test_isxidstart
 test.test_unicodedata.UnicodeMethodsTest.test_method_checksum
 test.test_unicodedata.UnicodeMiscTest.test_bug_4971
 test.test_unicodedata.UnicodeMiscTest.test_failed_import_during_compiling
