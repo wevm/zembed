@@ -31,7 +31,12 @@ const Class = heap_mod.Class;
 
 /// `NeedJs`: an instruction met an object whose conversion to a primitive runs JavaScript. It
 /// changed nothing, and the run loop converts `Vm.need_value` in JavaScript and runs it again.
-pub const Error = error{ NeedGc, Throw, NeedJs };
+/// `NeedHost`: a synchronous host call blocked on an answer the host sends later. It changed
+/// nothing, and the run stops as a fuel pause does, so the call runs again once answered.
+pub const Error = error{ NeedGc, Throw, NeedJs, NeedHost };
+
+/// The bit of a synchronous host reply's length that marks a blocked call (`Vm.sync_call`).
+pub const sync_blocked: u32 = 1 << 31;
 
 /// The native an image's scripts call through `Vm.image_call`.
 /// `realm` prepares a child realm before its initializers run.
@@ -353,7 +358,9 @@ pub const Vm = struct {
     /// `Date` reads the time from the host at each call instead. The engine reads no clock.
     now_ms: f64 = 0,
     clock: ?*const fn () f64 = null,
-    /// The host rebinds these after restore. No guest value contains a host address.
+    /// The host rebinds these after restore. No guest value contains a host address. A reply
+    /// length with `sync_blocked` set means the call waits on the host: the output holds the
+    /// call to report, `{"tool":...,"input":...}`, in the low bits' bytes.
     sync_ctx: ?*anyopaque = null,
     sync_call: ?*const fn (?*anyopaque, [*]const u8, u32, [*]u8, u32) callconv(.c) u32 = null,
     /// The natives an image's own scripts call, which the host of that image binds: its
@@ -1327,6 +1334,14 @@ fn tagNeedsJs(vm: *Vm, v: Value, f: Value) Error!bool {
         .proxy => true,
         .accessor => |a| vm.obj(a).value.isObject() and vm.obj(vm.obj(a).value).class != .native,
     };
+}
+
+/// Sets the exception for a `NeedHost` where no run can stop, as when the host calls the
+/// synchronous native directly. Only a run between two instructions can wait on the host.
+pub fn hostCallError(vm: *Vm) void {
+    vm.exception = vm.newError(vm.realm.type_error, "a synchronous host call cannot wait here") catch
+        Value.object(vm.realm.oom);
+    assert(vm.exception.isObject());
 }
 
 /// Sets the exception for a `NeedJs` that no instruction can run again, as when the host calls

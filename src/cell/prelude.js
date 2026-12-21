@@ -124,6 +124,19 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
     }
   }
 
+  // A synchronous host call that waits on the host takes the next call ID and joins the
+  // report as a call. The engine keeps its ID in slot 16 until the answer arrives.
+  let blocked
+  slot[15] = (text) => {
+    const { input, tool } = JSON.parse(text)
+    if (typeof tool !== 'string' || typeof input !== 'string') throw new TypeError('Invalid blocked call')
+    overlap()
+    blocked = { id: slot[11]++, input, tool }
+    pending.push(blocked)
+    if (order) order.push('c')
+    return blocked.id
+  }
+
   const stringify = (value) => {
     if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return String(value)
     try {
@@ -300,7 +313,9 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
       waiting() {
         overlap()
         const stores = [...own].map(([key, value]) => ({ key, value }))
-        return JSON.stringify({ calls: [...waiters.values()].map((w) => w.call), output: [], stores })
+        const calls = [...waiters.values()].map((w) => w.call)
+        if (typeof slot[16] === 'number') calls.push(blocked)
+        return JSON.stringify({ calls, output: [], stores })
       },
     }),
   })
@@ -346,7 +361,8 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
             if (typeof host !== 'function')
               throw new TypeError(`${name}.${action} is synchronous and needs the web or node library`)
             const reply = host('tool', [name, action, input === undefined ? null : input])
-            if (reply === null || typeof reply !== 'object' || !('value' in reply)) throw new Error('Tool failed')
+            if (reply === null || typeof reply !== 'object') throw new Error('Tool failed')
+            if (!('value' in reply)) throw new Error(typeof reply.message === 'string' ? reply.message : 'Tool failed')
             return reply.value
           }
           const call = slot[8][name + '.' + action]

@@ -12,6 +12,8 @@ Cellrun	cellrun-mutation-forget-stage	ResumesStage
 Cellrun	cellrun-mutation-proceed-after-end	EndsAreFinal
 Cellrun	cellrun-mutation-slice-zero-starves	CellEnds
 Cellrun	cellrun-mutation-thaw-loses-stage	ResumesStage
+Cellrun	cellrun-mutation-answer-reruns	AnswerResumes
 Cellrun	cellrun-witness-thaw-then-done	WitnessThawThenDone
 Cellrun	cellrun-witness-budget-fail	WitnessBudgetFail
 Cellrun	cellrun-witness-paused-jobs	WitnessPausedJobs
+Cellrun	cellrun-witness-blocked-thaw	WitnessBlockedThaw

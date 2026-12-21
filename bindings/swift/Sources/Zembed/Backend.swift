@@ -252,7 +252,8 @@ public enum BackendReply: Sendable, Equatable {
 
 /// A backend whose storage needs a wait, such as a network call. The sandbox awaits each
 /// `load` and keeps its answer in the core, so each request reaches the backend once. A guest's
-/// synchronous Node call on a request still waiting throws `EAGAIN` before any effect.
+/// synchronous Node call on a request still waiting stops the cell at the call on an `fs.load`
+/// wait, which `exec` and `next()` settle once the answer lands.
 public protocol AsyncBackend: Backend {
   /// Answers one request, or throws a `BackendError`.
   func load(_ request: BackendRequest) async throws -> BackendReply

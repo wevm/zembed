@@ -124,7 +124,7 @@ export const limits = ['none', 'fuel', 'memoryBytes', 'operations', 'outputBytes
 
 /** Defaults and bounds. */
 export const bounds = {
-  specVersion: 6,
+  specVersion: 7,
   memoryBytes: 67108864,
   minMemoryBytes: 2097152,
   maxChecks: 1000000,

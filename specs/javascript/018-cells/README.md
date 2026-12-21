@@ -26,9 +26,10 @@ The **phase** determines which events the cell accepts. The **stage** identifies
 | `running` | `ran` | Interpret the engine outcome in the current stage. |
 | `paused` | `proceed` | Continue the saved stage. |
 | `waiting` | `resolve` | Enter the settlement stage for a nested call. |
+| `blocked` | `resolve` | Continue the saved stage with the blocked call's answer. |
 | `done`, `failed` | No execution event | Retain the terminal phase. |
 
-`snapshot` is an additional event in every stopped phase: `paused`, `waiting`, `done` and `failed`. It writes state without advancing execution. The protocol refuses all other phase and event combinations without changing state.
+`snapshot` is an additional event in every stopped phase: `paused`, `waiting`, `blocked`, `done` and `failed`. It writes state without advancing execution. The protocol refuses all other phase and event combinations without changing state.
 
 ### Fuel accounting
 
@@ -66,6 +67,35 @@ flowchart TD
 A fuel pause can interrupt any of the three running stages. `proceed` resumes that
 stage, so it never substitutes a new settlement for an interrupted one.
 
+### Blocked calls
+
+A synchronous host call, such as Node's `readFileSync` or a `sync` tool, returns its
+answer inside one instruction. When the host cannot answer at once, the native
+reports the call and fails with `NeedHost`. The run loop restores the instruction's
+fuel and stops as a fuel pause does, so the call has spent nothing.
+
+The cell then enters `blocked` and keeps the stage. The prelude gives the call the
+next call ID and adds it to the stop's report, after the run's earlier effects. The
+call's ID waits in slot 16, which a snapshot keeps with the stopped frames.
+
+```text
+ guest: const n = fs.readFileSync('a')        host
+   native asks the host ---------------------> pending
+   NeedHost: fuel back, run stops
+   blocked, report: call 7 fs.load ---------> journals call 7
+                                       <----- resolve 7
+   slot 16 holds [{"value":null}], stage continues
+   native runs again with the answer ------> answers from the loaded backend
+   n holds the bytes, the run goes on
+```
+
+The answer to the blocked call continues the saved stage with a fresh grant, as
+`proceed` does. The call runs again and reads the answer from slot 16, so the host
+never receives the original request twice. An answer to another call while the cell
+is blocked waits in the cell, outside the heap. The cell settles those answers in
+arrival order once it waits again, and the last stop reports every effect since the
+block. A snapshot refuses while such answers wait.
+
 ### Process boundary
 
 The [native process](../../../src/cell/main.zig) exposes a narrower protocol than `Cell`.
@@ -90,7 +120,7 @@ cell's own stores, with empty output. It does not repeat earlier output or settl
 
 ## Laws and invariants
 
-`C` identifies **cell protocol** laws. The number is a stable reference shared by the model, implementation and tests. C1 through C5 are state invariants. C6 constrains transitions out of terminal states. C7 concerns eventual termination.
+`C` identifies **cell protocol** laws. The number is a stable reference shared by the model, implementation and tests. C1 through C5 and C8 are state invariants. C6 constrains transitions out of terminal states. C7 concerns eventual termination.
 
 - **C1. A run never holds more fuel than a slice, when the cell runs in slices.** Inv `FuelBounded`. Mutation `spec:fuel_past_slice`, `code:fuel_past_slice`. Test `sim:zembed`.
 - **C2. The fuel the engine holds, its overdraft, and what it spent make the budget, across pauses, snapshots, and thaws.** Inv `BudgetConserved`. Mutation `spec:lose_overdraft`, `code:lose_overdraft`. Test `sim:zembed`.
@@ -99,6 +129,7 @@ cell's own stores, with empty output. It does not repeat earlier output or settl
 - **C5. A paused cell continues the stage the engine stopped in, also after a thaw.** Inv `ResumesStage`. Mutation `spec:forget_stage`, `code:forget_stage`. Test `sim:zembed`.
 - **C6. An ended cell stays ended.** Property `EndsAreFinal`. Mutation `spec:proceed_after_end`, `code:proceed_after_end`. Test `sim:zembed`.
 - **C7. Every cell ends.** Property `CellEnds` under weak fairness of the host's calls and the engine's returns. Mutation `spec:slice_zero_starves`, `code:slice_zero_starves`. Test `sim:zembed`.
+- **C8. A blocked cell continues the stage its call blocked in, only on that call's answer, also after a thaw.** Inv `AnswerResumes`. Mutation `spec:answer_reruns`, `code:answer_reruns`. Test `sim:durability`.
 
 ## Alternatives
 

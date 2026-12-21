@@ -78,6 +78,16 @@ pub fn run(vm: *Vm, floor: u32) Status {
             vm.fuel -= 1;
         }
         step(vm, bytes, pc, &back_edges) catch |err| switch (err) {
+            // The blocked call runs again on `proceed` and spends its fuel then. The host reads
+            // the block from the cell's slots, apart from a pause on spent fuel.
+            error.NeedHost => {
+                vm.fuel = fuel;
+                vm.fuel_overdraft = overdraft;
+                vm.fuel_charged = charged;
+                vm.gc_retry = false;
+                assert(vm.fp == depth);
+                return .out_of_fuel;
+            },
             error.NeedJs => {
                 // The instruction runs again once JavaScript converted the value, and spends
                 // its fuel then.
@@ -89,7 +99,7 @@ pub fn run(vm: *Vm, floor: u32) Status {
                 convert(vm, depth, pc) catch |e| switch (e) {
                     error.NeedGc => gc.collect(vm),
                     error.Throw => if (unwind(vm, floor)) |status| return status,
-                    error.NeedJs => unreachable,
+                    error.NeedJs, error.NeedHost => unreachable,
                 };
                 continue;
             },
@@ -944,7 +954,7 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
             }
             generator.yieldValue(vm, pc + bc.size(.yield), sp - 1) catch |err| switch (err) {
                 error.NeedGc => return .step,
-                error.Throw, error.NeedJs => unreachable,
+                error.Throw, error.NeedJs, error.NeedHost => unreachable,
             };
             f = vm.frame();
             if (f.epoch != vm.collections) cacheCode(vm, f);

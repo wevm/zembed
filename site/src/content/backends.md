@@ -50,11 +50,11 @@ The shell and Python wait on a read-only mount too, in `exec` and `spawn`, and s
 
 A spawned cell's answers record each wait, so a replay never loads the file again. A writable backend keeps no journal, so a script fails an unloaded read there with an I/O error.
 
-A synchronous Node call such as `readFileSync` cannot wait. On a path whose answer has not landed, it throws `EAGAIN` before any effect, and the backend loads the answer meanwhile. A read, list or stat answer then serves later calls, synchronous ones too, until the next change through a backend. Zig backends answer synchronously.
+A synchronous Node call such as `readFileSync` on a path whose answer has not landed stops the cell inside the call. The cell waits on an `fs.load` call, which `exec` and `next()` settle once the backend answers. The call then returns at the same point. A read, list or stat answer serves later calls, synchronous ones too, until the next change through a backend. Zig backends answer synchronously.
 
 **GitHub repositories.** `github({ owner, repo, ref, token, preload, fetch })` from `zembed/backends` mounts a repository read-only. The core pins the ref's commit and loads the file list with one recursive Git Trees call. Each file loads on its first read from that commit, checked against its blob SHA. `changes` reports the commit as `version`.
 
-The pin happens during create, so listings and `stat` answer at once. `preload` lists globs whose files load during create, for synchronous readers such as `readFileSync`. A synchronous Node read of another file throws `EAGAIN` until an asynchronous read loads it. A missing repository fails create with `not-found`.
+The pin happens during create, so listings and `stat` answer at once. `preload` lists globs whose files load during create, for synchronous readers such as `readFileSync`. A synchronous Node read of another file waits for its load. A missing repository fails create with `not-found`.
 
 TypeScript sends each request through `fetch`, which defaults to the global one. Rust takes `zembed::backends::github(Repository, fetch)` and creates through `Sandbox::create_async`. Swift takes `GitHub(Repository(...))` over `URLSession` by default, and every Swift create is async. Zig takes `sdk.github.GitHub.init` with a `Fetcher`, and its create pins at once. A tree GitHub truncates loads one directory at a time.
 

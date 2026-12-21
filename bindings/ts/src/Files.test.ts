@@ -558,21 +558,19 @@ describe('shared volume', () => {
     expect(calls.filter((call) => call === 'write /b.ts')).toStrictEqual(['write /b.ts'])
     expect(new Set(calls).size).toBe(calls.length)
     expect(new TextDecoder().decode(app.entries.get('/b.ts') as Uint8Array)).toBe('B')
-    // Guest tools and node:fs/promises wait. A sync Node call fails before any effect.
+    // Guest tools and node:fs/promises wait. A sync Node call waits inside the call.
     const run = await box.js.exec(`
       const node = require('node:fs')
       const out = [await tools.fs.readFile('b.ts', 'utf8')]
       out.push(await require('node:fs/promises').readFile('c.ts', 'utf8'))
       // A loaded answer serves sync calls until the next change.
-      out.push(node.readFileSync('c.ts', 'utf8'))
-      for (const call of [() => node.readFileSync('d.ts', 'utf8'), () => node.mkdirSync('e')])
-        try { call() } catch (e) { out.push(e.code, e.message.includes('node:fs/promises')) }
+      out.push(node.readFileSync('c.ts', 'utf8'), node.readFileSync('d.ts', 'utf8'))
+      node.mkdirSync('e')
+      out.push(node.statSync('e').isDirectory())
       text(JSON.stringify(out))
     `)
-    expect(run.output).toStrictEqual([
-      { text: '["B","C","C","EAGAIN",true,"EAGAIN",true]', type: 'text' },
-    ])
-    expect(app.entries.has('/e')).toBe(false)
+    expect(run.output).toStrictEqual([{ text: '["B","C","C","D",true]', type: 'text' }])
+    expect(calls.filter((call) => call === 'mkdir /e')).toStrictEqual(['mkdir /e'])
     expect(calls.filter((call) => call === 'read /c.ts')).toStrictEqual(['read /c.ts'])
     // A rejected promise reports its code, as a throw does.
     await expect(box.fs.stat('locked')).rejects.toMatchObject({ code: 'busy' })
@@ -623,14 +621,14 @@ describe('shared volume', () => {
     const run = await box.js.exec(`
       const node = require('node:fs')
       const out = [node.readdirSync('.').join(), node.readFileSync('README.md', 'utf8')]
-      try { node.readFileSync('src/a.ts', 'utf8') } catch (e) { out.push(e.code) }
+      out.push(node.readFileSync('src/a.ts', 'utf8'))
       out.push(await require('node:fs/promises').readFile('src/a.ts', 'utf8'))
       out.push(node.readFileSync('src/a.ts', 'utf8'))
       text(JSON.stringify(out))
     `)
     expect(run.output).toStrictEqual([
       {
-        text: '["README.md,src","hi\\n","EAGAIN","export const a = 1\\n","export const a = 1\\n"]',
+        text: '["README.md,src","hi\\n","export const a = 1\\n","export const a = 1\\n","export const a = 1\\n"]',
         type: 'text',
       },
     ])

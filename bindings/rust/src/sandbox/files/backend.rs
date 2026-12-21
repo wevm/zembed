@@ -223,8 +223,8 @@ pub trait Backend: Send + Sync {
     }
     /// Answer one request. The default answers at once through the methods above. Return
     /// [`Answer::Later`] to answer from storage that needs a wait, such as a network call. A
-    /// synchronous guest call on a request still waiting fails, as a guest's sync Node call
-    /// does in the other SDKs.
+    /// synchronous guest call on a request still waiting stops the cell at the call on an
+    /// `fs.load` wait, which `exec` and `next()` settle once the answer lands.
     fn call(&self, request: &Request) -> Answer {
         Answer::Now(match request {
             Request::Read(path) => self.read(path).map(Reply::Data),

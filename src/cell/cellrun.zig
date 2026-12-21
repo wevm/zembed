@@ -30,6 +30,9 @@ pub const Phase = enum(u8) {
     waiting,
     done,
     failed,
+    /// A run stopped inside a synchronous host call, which waits on its answer. The stage
+    /// stays, and the answer continues it (C5).
+    blocked,
 };
 
 /// What a run is, and so what a paused cell continues.
@@ -44,6 +47,8 @@ pub const Outcome = enum(u8) {
     out_of_memory,
     /// The prelude's `resolve` found no waiting call with the id the host named.
     unknown_call,
+    /// A synchronous host call blocked between two instructions with its fuel unspent.
+    blocked,
 };
 
 /// The state of the cell's module promise after the jobs drained.
@@ -64,7 +69,8 @@ pub const Event = union(enum) {
     ran: struct { outcome: Outcome, left: u64, settled: Settled = .pending },
     /// The host continues a paused cell, with the budget left.
     proceed: u64,
-    /// The host settles a nested call of a waiting cell, with the budget left.
+    /// The host settles a nested call of a waiting cell, or answers the call a blocked cell
+    /// waits on, with the budget left.
     resolve: u64,
     /// The host asks to write a snapshot.
     snapshot,
@@ -129,17 +135,18 @@ fn decide(state: *State, event: Event) Plan {
         // C4: proceed only on a paused cell, which continues the stage it stopped in (C5).
         .proceed => |left| {
             if (state.phase != .paused) return .refused;
-            assert(state.stage != .none);
-            return begin(state, state.stage, left);
+            return continueStage(state, left);
         },
-        // C4: a nested call settles only while the cell waits, never on a paused cell.
+        // C4: a nested call settles only while the cell waits, never on a paused cell. A
+        // blocked cell's answer continues the stage the call blocked in (C5).
         .resolve => |left| {
+            if (state.phase == .blocked) return continueStage(state, left);
             if (state.phase != .waiting) return .refused;
             return begin(state, .resolve, left);
         },
         // C4: a snapshot only between runs, at a stop. An ended cell may still write one.
         .snapshot => return switch (state.phase) {
-            .paused, .waiting, .done, .failed => .write,
+            .paused, .waiting, .blocked, .done, .failed => .write,
             .idle, .running => .refused,
         },
         .ran => |r| {
@@ -147,6 +154,13 @@ fn decide(state: *State, event: Event) Plan {
             return ran(state, r.outcome, r.left, r.settled);
         },
     }
+}
+
+/// Continues the stage a paused or blocked cell stopped in, as the engine holds it (C5).
+fn continueStage(state: *State, left: u64) Plan {
+    assert(state.phase == .paused or state.phase == .blocked);
+    assert(state.stage != .none);
+    return begin(state, state.stage, left);
 }
 
 fn begin(state: *State, stage: Stage, left: u64) Plan {
@@ -178,6 +192,11 @@ fn ran(state: *State, outcome: Outcome, left: u64, settled: Settled) Plan {
             assert(state.slice != 0);
             state.phase = .paused;
             return .{ .stop = .{ .phase = .paused } };
+        },
+        // The engine kept the fuel of the blocked call, so the budget left is the run's.
+        .blocked => {
+            state.phase = .blocked;
+            return .{ .stop = .{ .phase = .blocked } };
         },
         .exited => return stop(state, .{ .phase = .done }),
         .unknown_call => {

@@ -242,6 +242,9 @@ const Adapter = struct {
     tape: ?*Tape = null,
     /// A storage failure ends the host step even if the guest catches the file exception.
     failure: ?Error = null,
+    /// A manual cell's synchronous call that no action answers waits on the host, as an
+    /// asynchronous call does. An automatic cell denies it.
+    manual: bool = false,
 
     // A session turn that names its tools keeps only those synchronous tools.
     fn keep(self: *Adapter, gpa: Allocator, tools: ?Sandbox.Names) Allocator.Error!void {
@@ -272,6 +275,8 @@ const Adapter = struct {
             return 0;
         var writer = Io.Writer.fixed(output[0..capacity]);
         self.answer(gpa, request[0], request[1], &writer) catch |err| {
+            // The output holds the call that waits, which the cell reports to the host.
+            if (err == error.Blocked) return backend.sync_blocked | @as(u32, @intCast(writer.buffered().len));
             switch (err) {
                 error.Storage, error.OwnershipLost, error.Uncertain, error.Corrupt => |failure| self.failure = failure,
                 error.WriteFailed, error.OutOfMemory => if (self.tape) |tape| {
@@ -294,7 +299,53 @@ const Adapter = struct {
         if (self.failure) |err| return err;
         if (eql(op, "fs")) return self.file(gpa, input, out);
         if (eql(op, "tool")) return self.tool(gpa, input, out);
+        if (eql(op, "resume")) return self.resumed(gpa, input, out);
         return self.source(gpa, op, input, out);
+    }
+
+    /// Writes the call a blocked synchronous call waits on, which the host answers: its tool
+    /// and its input as JSON text.
+    fn blocked(tool_name: []const u8, input: []const u8, out: *Io.Writer) error{ Blocked, WriteFailed } {
+        out.end = 0;
+        try out.print("{{\"tool\":{f},\"input\":{f}}}", .{
+            std.json.fmt(tool_name, .{}),
+            std.json.fmt(input, .{}),
+        });
+        return error.Blocked;
+    }
+
+    /// Whether a replay recorded a wait at the cursor: an answer to a call, which the replay
+    /// settles once the cell reports the call. A synchronous answer there answers at once.
+    fn replayedWait(tape: *const Tape) bool {
+        assert(tape.replay.len != 0);
+        if (tape.cursor == tape.replay.len) return false;
+        const recorded = tape.replay[tape.cursor];
+        return !recorded.sync and recorded.call.id != 0 and recorded.clock.len == 0;
+    }
+
+    /// The call a blocked synchronous call made, run again with the host's answer, as
+    /// `[answer, [op, input]]`. A tool's answer is its reply, so the action never runs. A file
+    /// call waited on its backend, so it runs again and reads the answer that landed.
+    fn resumed(self: Adapter, gpa: Allocator, input: std.json.Value, out: *Io.Writer) !void {
+        if (input != .array or input.array.items.len != 2) return error.Denied;
+        const reply = input.array.items[0];
+        const made = input.array.items[1];
+        if (reply != .object or made != .array or made.array.items.len != 2) return error.Denied;
+        if (made.array.items[0] != .string) return error.Denied;
+        const op = made.array.items[0].string;
+        const message = reply.object.get("message");
+        if (eql(op, "tool")) {
+            if (message) |text| {
+                if (text != .string) return error.Denied;
+                return out.print("{{\"failed\":true,\"message\":{f}}}", .{std.json.fmt(text.string, .{})});
+            }
+            const value = reply.object.get("value") orelse return error.Denied;
+            return out.print("{{\"value\":{f}}}", .{std.json.fmt(value, .{})});
+        }
+        if (!eql(op, "fs")) return error.Denied;
+        // A rejected wait fails the file call as an I/O error.
+        if (message != null) return out.writeAll("{\"error\":\"EIO\"}");
+        return self.file(gpa, made.array.items[1], out);
     }
 
     fn file(self: Adapter, gpa: Allocator, input: std.json.Value, out: *Io.Writer) !void {
@@ -305,11 +356,15 @@ const Adapter = struct {
             .input = try std.json.Stringify.valueAlloc(gpa, input, .{}),
         };
         if (tape.replay.len != 0) {
+            // The run waited on the backend here, and the replay settles that wait.
+            if (replayedWait(tape)) return blocked("fs.load", made.input, out);
             const reply = try tape.syncReply(gpa, made);
             if (reply.message != null) return error.Denied;
             return out.writeAll(reply.value);
         }
         self.fileReply(gpa, input, out) catch |err| {
+            // A wait records its answer when the host settles it, and the call runs again.
+            if (err == error.Blocked) return err;
             try tape.keep(.{ .call = made, .sync = true, .message = "File failed" });
             return err;
         };
@@ -328,7 +383,11 @@ const Adapter = struct {
                 error.Loop => "ELOOP",
                 error.CrossDevice => "EXDEV",
                 error.Busy => "EBUSY",
-                error.Pending => "EAGAIN",
+                // A backend still loads the path before any effect, so the call waits on it.
+                error.Pending => {
+                    const text = try std.json.Stringify.valueAlloc(gpa, input, .{});
+                    return blocked("fs.load", text, out);
+                },
                 else => return err,
             };
             out.end = 0;
@@ -393,35 +452,40 @@ const Adapter = struct {
         if (!Sandbox.contains(policy.grants.tools, spec.name)) return error.Denied;
         if (self.kept) |kept| if (!kept[index]) return error.Denied;
         if (policy.branch == null) return error.Denied;
-        for (spec.actions) |handler| {
-            if (!eql(handler.name, method.string)) continue;
+        const handler = for (spec.actions) |item| {
+            if (eql(item.name, method.string)) break item;
+        } else {
+            // A manual cell's host answers an action no handler supplies, as for an
+            // asynchronous call.
+            if (!self.manual) return error.Denied;
+            const name_text = try gpa.print("{s}.{s}", .{ spec.name, method.string });
             const json = try std.json.Stringify.valueAlloc(gpa, input.array.items[2], .{});
-            const made: Call = .{
-                .id = 0,
-                .tool = try gpa.print("{s}.{s}", .{ spec.name, handler.name }),
-                .input = json,
-            };
-            const tape = self.tape orelse return self.run(handler, made, gpa, out);
-            // A replay returns the recorded reply without running the action.
-            if (tape.replay.len != 0) {
-                const recorded = try tape.syncReply(gpa, made);
-                if (recorded.message != null) return out.writeAll("{\"failed\":true}");
-                return out.print("{{\"value\":{s}}}", .{recorded.value});
-            }
-            const start = out.end;
-            try self.run(handler, made, gpa, out);
-            const reply = out.buffered()[start..];
-            assert(reply.len != 0);
-            const failed = std.mem.eql(u8, reply, "{\"failed\":true}");
-            try tape.keep(.{
-                .call = made,
-                .sync = true,
-                .value = if (failed) "null" else reply["{\"value\":".len .. reply.len - 1],
-                .message = if (failed) "Tool failed" else null,
-            });
-            return;
+            return blocked(name_text, json, out);
+        };
+        const json = try std.json.Stringify.valueAlloc(gpa, input.array.items[2], .{});
+        const made: Call = .{
+            .id = 0,
+            .tool = try gpa.print("{s}.{s}", .{ spec.name, handler.name }),
+            .input = json,
+        };
+        const tape = self.tape orelse return self.run(handler, made, gpa, out);
+        // A replay returns the recorded reply without running the action.
+        if (tape.replay.len != 0) {
+            const recorded = try tape.syncReply(gpa, made);
+            if (recorded.message != null) return out.writeAll("{\"failed\":true}");
+            return out.print("{{\"value\":{s}}}", .{recorded.value});
         }
-        return error.Denied;
+        const start = out.end;
+        try self.run(handler, made, gpa, out);
+        const reply = out.buffered()[start..];
+        assert(reply.len != 0);
+        const failed = std.mem.eql(u8, reply, "{\"failed\":true}");
+        try tape.keep(.{
+            .call = made,
+            .sync = true,
+            .value = if (failed) "null" else reply["{\"value\":".len .. reply.len - 1],
+            .message = if (failed) "Tool failed" else null,
+        });
     }
 
     fn run(self: Adapter, handler: Sandbox.Action, made: Call, gpa: Allocator, out: *Io.Writer) !void {
@@ -1037,6 +1101,7 @@ const CellContext = struct {
             answers: []const Cell.Answered = &.{},
             timers: Cell.Timers = .auto,
             previous: ?*Cell = null,
+            manual: bool = false,
         },
     ) Error!Cell {
         // The previous cell goes whether or not the new one takes its memory.
@@ -1108,8 +1173,10 @@ const CellContext = struct {
                 // The tape replays before the first step, which can make synchronous calls.
                 (try cell.record()).replay = turn.answers;
             }
-            // The first step already decides whether an idle cell keeps waiting.
+            // The first step already decides whether an idle cell keeps waiting, and whether an
+            // unsupplied synchronous call waits on the host.
             cell.timers = turn.timers;
+            cell.setManual(turn.manual);
             cell.raw.?.stored = stored_text.written();
             defer cell.raw.?.stored = &.{};
             try cell.update(cell.raw.?.startWithLanguage(context, turn.source, runtime.language(turn.typescript)));
@@ -1209,7 +1276,8 @@ const CellContext = struct {
         // A session turn reports only its own writes, so only a cell recovers its stores.
         cell.restored = !session;
         switch (cell.raw.?.run.phase) {
-            .waiting => {
+            // A blocked cell waits on its blocked call beside its other calls.
+            .waiting, .blocked => {
                 if (!cell.raw.?.writeWaiting()) return error.InvalidReport;
                 try cell.update(.waiting);
                 // The pending list carries the calls. Only the stored values become events.
@@ -1548,6 +1616,7 @@ pub const Session = struct {
             else
                 true;
             try adapter.keep(cell.runtime.allocator, options.tools);
+            adapter.manual = !automatic;
         }
         const gpa = cell.runtime.allocator;
         const names = if (options.tools) |tools| try gpa.print("{f}", .{std.json.fmt(tools, .{})}) else "";
@@ -2172,7 +2241,7 @@ const Checkpoint = struct {
         }
         cell.current.events = &.{};
         cell.restored = false;
-        cell.manual = true;
+        cell.setManual(true);
         cell.timers = saved.timers;
         cell.settled = saved.settled;
         return cell;
@@ -2280,6 +2349,12 @@ pub const Cell = struct {
         try cell.runScript(s);
         if (options.answers.len != 0) try cell.replay();
         return cell;
+    }
+
+    // The adapter turns a manual cell's unsupplied synchronous call into a wait on the host.
+    fn setManual(cell: *Cell, manual: bool) void {
+        cell.manual = manual;
+        if (cell.adapter) |adapter| adapter.manual = manual;
     }
 
     fn enter(cell: *Cell, index: u32, lang: script.Language) Error!void {
@@ -2718,6 +2793,8 @@ pub const Cell = struct {
         if (cell.raw) |raw| if (raw.session) return error.Unsupported;
         const loop = cell.loop orelse return error.NotPaused;
         if (cell.busy()) return error.Busy;
+        // Answers a blocked cell holds settle only after its blocked call, outside any snapshot.
+        if (cell.raw) |raw| if (raw.deferred.items.len != 0) return error.Busy;
         if (cell.current.status != .waiting or !loop.returned or loop.yielded != cell.settled)
             return error.NotPaused;
         const shared = cell.runtime.shared;
@@ -6497,9 +6574,10 @@ pub const Sandbox = struct {
                 .answers = options.answers,
                 .timers = options.timers,
                 .previous = options.previous,
+                .manual = true,
             });
             errdefer cell.deinit();
-            cell.manual = true;
+            assert(cell.manual);
             try cell.nameRun(options.id);
             if (options.answers.len != 0) try cell.replay();
             return cell;
@@ -6517,7 +6595,7 @@ pub const Sandbox = struct {
         /// Restore with a heap size and tighter budgets within the runtime's ceilings.
         pub fn restoreWith(self: *const JavaScript, snapshot: []const u8, limits: Limits) Error!Cell {
             var cell = try self.session.runtime.thaw(snapshot, false, limits);
-            cell.manual = true;
+            cell.setManual(true);
             cell.unnamed = true;
             return cell;
         }
@@ -7760,7 +7838,7 @@ pub const Sandbox = struct {
                     try m.respond(node, call.id, &stopped);
                     return true;
                 }
-                child.cell.manual = m.loop != null and node.cell.manual;
+                child.cell.setManual(m.loop != null and node.cell.manual);
                 child.cell.timers = node.cell.timers;
             }
             errdefer if (!adopted) child.cell.deinit();

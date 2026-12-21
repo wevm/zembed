@@ -157,23 +157,61 @@ fn sandbox(vm: *Vm, _: Value, args: []const Value) Error!Value {
     }
     const callback = vm.sync_call orelse return .undefined;
     const gpa = vm.compile_gpa orelse return .undefined;
+    const slots = hostSlots(vm);
+    // The answer to this call, once the host sent it. The step after a fast native call runs
+    // a call that just blocked again, and it blocks again without asking the host.
+    const answer: ?Value = if (slots) |slot| blk: {
+        const state = slot[host_slot];
+        if (state.isString()) return error.NeedHost;
+        if (state == .undefined) break :blk null;
+        if (!state.isObject() or vm.obj(state).class != .array) return .undefined;
+        const held = vm.elements(state);
+        if (held.len != 1 or !held[0].isString()) return .undefined;
+        break :blk held[0];
+    } else null;
     const bound = 1 << 20;
-    const size = vm.heap.strLen(input.payload());
+    const extra = if (answer) |a| vm.heap.strLen(a.payload()) + 16 else 0;
+    const size = vm.heap.strLen(input.payload()) + extra;
     if (size > bound) return .undefined;
     var local: [512]u8 = undefined;
     const request = if (size <= local.len / 3) &local else gpa.alloc(u8, @min(bound, size * 3)) catch return .undefined;
     defer if (request.ptr != &local) gpa.free(request);
     var writer = std.Io.Writer.fixed(request);
+    // An answered call reaches the host as `["resume",[answer,request]]`, which runs nothing
+    // the answer settles.
+    if (answer) |a| {
+        writer.writeAll("[\"resume\",[") catch return .undefined;
+        vm.heap.writeUtf8(a.payload(), &writer) catch return .undefined;
+        writer.writeByte(',') catch return .undefined;
+    }
     vm.heap.writeUtf8(input.payload(), &writer) catch return .undefined;
+    if (answer != null) writer.writeAll("]]") catch return .undefined;
     const bytes = writer.buffered();
+    // The answer is spent once the request holds it.
+    if (answer != null) slots.?[host_slot] = .undefined;
     var small: [128]u8 = undefined;
     const scalar = std.mem.endsWith(u8, bytes, ",null]") and !std.mem.startsWith(u8, bytes, "[\"info\"");
     const reply = if (scalar) &small else gpa.alloc(u8, bound) catch return .undefined;
     defer if (!scalar) gpa.free(reply);
-    const len = callback(vm.sync_ctx, bytes.ptr, @intCast(bytes.len), reply.ptr, @intCast(reply.len));
+    const raw = callback(vm.sync_ctx, bytes.ptr, @intCast(bytes.len), reply.ptr, @intCast(reply.len));
+    const len = raw & ~vm_mod.sync_blocked;
     if (len == 0 or len > reply.len) return .undefined;
     // A GC retry after dispatch would repeat a workspace mutation or entropy draw.
-    return .string(vm.heap.utf8(reply[0..len]) catch return .undefined);
+    const text: Value = .string(vm.heap.utf8(reply[0..len]) catch return .undefined);
+    if (raw & vm_mod.sync_blocked == 0) return text;
+    // A blocked call waits in the cell's slots, which a snapshot keeps.
+    const slot = slots orelse return .undefined;
+    slot[host_slot] = text;
+    return error.NeedHost;
+}
+
+/// The cell's slot array, or null outside a cell.
+fn hostSlots(vm: *Vm) ?[]Value {
+    const shared = vm.extra_roots[3];
+    if (!shared.isObject() or vm.obj(shared).class != .array) return null;
+    const slot = vm.elementsMut(shared);
+    if (slot.len != cell_slots) return null;
+    return slot;
 }
 
 /// Answers a `["bytes",N]` request from the seed with the JSON array the host would send, or
@@ -232,7 +270,16 @@ fn imageSha256(vm: *Vm, _: Value, args: []const Value) Error!Value {
 // A contiguous run of calls to one tool shares the name and first id. Keep the
 // input/promise pairs on the traced heap so a pause can snapshot the entire batch.
 /// The entries of the array the cell prelude shares with the engine, `extra_roots[3]`.
-pub const cell_slots = 15;
+pub const cell_slots = 17;
+
+/// The prelude's function that reports a blocked synchronous call: it takes the call and
+/// returns its ID.
+pub const block_slot = 15;
+
+/// A blocked synchronous call's state: undefined, the call the host reported while the run
+/// stops, its ID while the cell waits on it, then a one-element array of the host's answer
+/// until the call runs again.
+pub const host_slot = 16;
 
 pub const packed_calls = @hasDecl(@import("root"), "reuse_modules") and @import("root").reuse_modules;
 

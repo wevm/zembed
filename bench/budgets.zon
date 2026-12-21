@@ -14,13 +14,16 @@
     // Thaw's checks of realm fields, saved realm records, queued jobs and natives took it from
     // 867,878 to 869,777 bytes, and the typed cell from 887,549 to 889,448.
     // Heap write marks, on-demand heap growth and the LZMA decoder took it to 871,031 bytes.
-    .wasm_bytes = 872_000,
+    // A synchronous call that blocks the cell (the native's `NeedHost`, the `blocked` phase,
+    // held answers and the prelude's report) took it from 871,557 to 875,841 bytes: 3,786 in
+    // code across 8 functions and 490 in data.
+    .wasm_bytes = 876_000,
     // Only the typed cell builds runtime images (`zcc_image_build`). Freezing a runtime
     // image's code and strings (`gc.partitionImage`) took it from 889,477 to 890,328 bytes.
     // Heap write marks, heap growth and the LZMA decoder took the typed cell to 891,541 bytes.
     // Host buffers at the heap's 16 bytes, with the built image moved to one, took it to
-    // 892,130 bytes.
-    .typed_wasm_bytes = 892_500,
+    // 892,130 bytes. Blocking synchronous calls, as above, took it from 892,402 to 896,684.
+    .typed_wasm_bytes = 897_000,
     // The esnext core module with Intl and Temporal, which the TypeScript SDK loads only on
     // request. Its realm holds 50 MiB of heap, with the English date patterns already parsed.
     // The whole sandbox core around the realm took it from 7,051,486 to 7,441,889 bytes. The
@@ -54,7 +57,9 @@
     // Heap write marks, heap growth and the LZMA decoder took it from 1,408,761 to 1,412,717 bytes.
     // Host-supplied locale files (the `locales` wire field, its base64 decode, the header and
     // SHA-256 check, and the refusal text) took it from 1,412,891 to 1,420,506 bytes.
-    .core_wasm_bytes = 1_421_000,
+    // Blocking synchronous calls, with the adapter's resumed call and its `fs.load` wait,
+    // took it from 1,420,962 to 1,426,601 bytes: 5,023 in code across 9 functions, 607 in data.
+    .core_wasm_bytes = 1_427_000,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -80,8 +85,9 @@
     // and a remote that opens only at its path took it to 3,019,957 bytes. Host-supplied locale
     // files, as in the core module above, took it to 3,027,808 bytes. Collator's realm hook took
     // it to 3,027,965 bytes, and `Compiler.addConst` finding number constants in its string map
-    // instead of scanning every constant took it to 3,028,114 bytes.
-    .core_sh_wasm_bytes = 3_028_200,
+    // instead of scanning every constant took it to 3,028,114 bytes. Blocking synchronous
+    // calls, as in the core module above, took it to 3,033,720 bytes.
+    .core_sh_wasm_bytes = 3_033_800,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -138,6 +144,7 @@
     // `pread` and `pwrite`, and the compiler's docstring cleanup took it to 4,880,096.
     // CPython's chaining and warning for `throw`, the exit hooks that join threads and run
     // atexit callbacks, str subclass keywords and the C rules of `functools.partial` took the
-    // three merged lanes to 4,883,476.
-    .core_py_wasm_bytes = 4_885_000,
+    // three merged lanes to 4,883,476. Blocking synchronous calls, as in the core module
+    // above, took it to 4,889,084.
+    .core_py_wasm_bytes = 4_890_000,
 }

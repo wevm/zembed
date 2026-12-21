@@ -3725,7 +3725,7 @@ test "checkpoint: refuse another release's format, spec version and fingerprint 
     const saved = try order.checkpoint();
     defer gpa.free(saved);
     try expectEqualStrings("ZCP5", saved[0..4]);
-    try expectEqual(6, sdk.spec_version);
+    try expectEqual(7, sdk.spec_version);
     try expectEqual(sdk.spec_version, std.mem.readInt(u32, saved[4..8], .little));
     try expectEqual(sdk.fingerprint, std.mem.readInt(u64, saved[8..16], .little));
     try expect(sdk.fingerprint != 0);
@@ -4415,6 +4415,64 @@ fn replaySync(seeded: sdk.Deterministic) !void {
     for (bad) |answered|
         try expectError(error.Diverged, box.js.spawn(source, .{ .deterministic = seeded, .answers = answered, .id = "replay-1" }));
     try expectEqual(4, music.tracks);
+}
+
+test "sync: a manual cell waits on an unsupplied sync call and resumes at the call" {
+    if (!config.node) return error.SkipZigTest;
+    var music: Music = .{};
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.javascript(.{}), sdk.tool(.{
+        .name = "music",
+        .sync = true,
+        .actions = &.{.{ .name = "track", .run = Music.track, .context = &music }},
+    }) } });
+    defer box.deinit();
+    // No action answers `tempo`, so its host answers it while the cell waits. The supplied
+    // `track` still answers at once.
+    const source =
+        \\text('start')
+        \\const early = tools.ask('early')
+        \\const bpm = tools.music.tempo('song')
+        \\let refused = ''
+        \\try { tools.music.tempo('loud') } catch (error) { refused = error.message }
+        \\text(JSON.stringify([bpm, refused, tools.music.track('kick'), await early]))
+    ;
+    const seeded: sdk.Deterministic = .{ .seed = 9, .started_at = 0 };
+    var cell = try box.js.spawn(source, .{ .deterministic = seeded, .id = "turn-1" });
+    defer cell.deinit();
+    var state = cell.state();
+    try expectEqual(.waiting, state.status);
+    try expectEqual(2, state.pending.len);
+    try expectEqualStrings("ask", state.pending[0].tool);
+    try expectEqualStrings("music.tempo", state.pending[1].tool);
+    try expectEqualStrings("\"song\"", state.pending[1].input);
+    try expectEqual(2, state.pending[1].id);
+    // The stop reports the output before the call, then both calls in issue order.
+    try expectEqual(3, state.events.len);
+    try host.expectEvent(state.events, 0, "start");
+    // An answer to the earlier call waits in the cell until the blocked call resumes.
+    try cell.resolve(.{ .id = 1, .value = "\"e\"" });
+    state = cell.state();
+    try expectEqual(.waiting, state.status);
+    try expectEqual(1, state.pending.len);
+    try expectEqual(0, state.events.len);
+    try cell.resolve(.{ .id = 2, .value = "120" });
+    state = cell.state();
+    try expectEqual(1, state.pending.len);
+    try expectEqualStrings("\"loud\"", state.pending[0].input);
+    try cell.reject(.{ .id = 3, .message = "too loud" });
+    state = cell.state();
+    try expectEqual(.ok, state.status);
+    try host.expectEvent(state.events, 0, "[120,\"too loud\",\"kick!\",\"e\"]");
+    try expectEqual(1, music.tracks);
+    // A replay answers the waits from the answers and runs no action again.
+    var answers = cell.takeAnswers();
+    defer answers.deinit();
+    var again = try box.js.spawn(source, .{ .deterministic = seeded, .answers = answers.items, .id = "turn-1" });
+    defer again.deinit();
+    try expectEqual(.ok, again.state().status);
+    try expectEqual(1, music.tracks);
+    // An automatic run denies the unsupplied call, as it denies an unknown asynchronous one.
+    try host.expectRun(box.js, "try { tools.music.tempo('x') } catch (error) { text(error.message) }", "Host operation denied");
 }
 
 test "spawn: next needs an answer each pass, and manual timers stay with the host" {

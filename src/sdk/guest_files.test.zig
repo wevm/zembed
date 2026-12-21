@@ -839,6 +839,65 @@ test "lazy files: a script waits on an unloaded file, and a replay never loads i
     try expectEqualStrings("after\n", readBack(&box, "/work/log", &buf));
 }
 
+test "lazy files: a synchronous Node read waits on its backend and replays without it" {
+    if (!config.node) return error.SkipZigTest;
+    var repo: Memory = .{};
+    defer repo.deinit();
+    try repo.put("/a.txt", "lazy\n");
+    const mounts: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{ .mounts = mounts }) },
+        .cwd = "/repo",
+    });
+    defer box.deinit();
+    const source =
+        \\const fs = require('node:fs')
+        \\fs.appendFileSync('/work/log', 'w')
+        \\text(fs.readFileSync('a.txt', 'utf8'))
+    ;
+    // Each answer that has not landed stops the cell at the call, which waits on `fs.load`.
+    repo.pending = 2;
+    var cell = try box.js.spawn(source, .{});
+    defer cell.deinit();
+    for (0..2) |_| {
+        const state = cell.state();
+        try expectEqual(.waiting, state.status);
+        try expectEqual(1, state.pending.len);
+        try expectEqualStrings("fs.load", state.pending[0].tool);
+        try expect(std.mem.indexOf(u8, state.pending[0].input, "a.txt") != null);
+        try cell.resolve(.{ .id = state.pending[0].id });
+    }
+    try expectEqual(.ok, cell.state().status);
+    try host.expectEvent(cell.state().events, 0, "lazy\n");
+    var buf: [8]u8 = undefined;
+    // The append before the read ran once, though the read stopped the cell twice.
+    try expectEqualStrings("w", readBack(&box, "/work/log", &buf));
+    // An automatic run waits on the same loads, and a deterministic one replays them from
+    // its answers on a backend that never answers.
+    repo.pending = 2;
+    try host.expectRun(box.js, "text(require('node:fs').readFileSync('a.txt', 'utf8'))", "lazy\n");
+    const seed: sdk.Deterministic = .{ .seed = 5, .started_at = 0 };
+    repo.pending = 2;
+    var recorded = try box.js.spawn(source, .{ .deterministic = seed, .id = "turn-1" });
+    defer recorded.deinit();
+    try expect(try recorded.next() == null);
+    var answers = recorded.takeAnswers();
+    defer answers.deinit();
+    var other: Memory = .{};
+    defer other.deinit();
+    other.pending = std.math.maxInt(u32);
+    const silent: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&other, "A") }};
+    var next = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{ .mounts = silent }) },
+        .cwd = "/repo",
+    });
+    defer next.deinit();
+    var replay = try next.js.spawn(source, .{ .deterministic = seed, .answers = answers.items, .id = "turn-1" });
+    defer replay.deinit();
+    try expectEqual(.ok, replay.state().status);
+    try expectEqual(0, other.calls);
+}
+
 test "lazy files: exec waits on an unloaded file and repeats no write" {
     var repo: Memory = .{};
     defer repo.deinit();

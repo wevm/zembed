@@ -126,6 +126,7 @@ pub fn call(engine: *Vm, f: Value, this: Value, args: []const Value) Outcome {
     if (engine.obj(f).class == .native) {
         const result = builtins.invokeNative(engine, f, this, args) catch |err| {
             if (err == error.NeedJs) vm.conversionError(engine);
+            if (err == error.NeedHost) vm.hostCallError(engine);
             engine.sp = base;
             return .{ .threw = engine.exception };
         };
@@ -161,8 +162,9 @@ pub fn call(engine: *Vm, f: Value, this: Value, args: []const Value) Outcome {
                 retried = true;
                 continue;
             },
-            error.Throw, error.NeedJs => {
+            error.Throw, error.NeedJs, error.NeedHost => {
                 if (err == error.NeedJs) vm.conversionError(engine);
+                if (err == error.NeedHost) vm.hostCallError(engine);
                 engine.sp = base;
                 return .{ .threw = engine.exception };
             },

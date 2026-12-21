@@ -819,6 +819,10 @@ const Prepared = struct {
 };
 
 pub const Language = enum { js, ts };
+
+/// The bit a host's synchronous reply length sets when the call waits on the host
+/// (`Cell.setHost`). The output then holds the call to report, `{"tool":...,"input":...}`.
+pub const sync_blocked = js.vm.sync_blocked;
 pub const Sources = js.vm.Sources;
 
 pub const Cell = struct {
@@ -846,6 +850,13 @@ pub const Cell = struct {
     run: cellrun.State,
     /// The last resolve named no call the cell waits on.
     unknown: bool = false,
+    /// Answers to other calls that arrived while a synchronous call blocked, oldest first,
+    /// each in the cell's allocator. They settle in this order once the cell waits again, and
+    /// a snapshot never holds them.
+    deferred: std.ArrayList(Deferred) = .empty,
+    /// A stop skipped its report while answers waited, so the effects since the last report
+    /// go into the next one.
+    quiet: bool = false,
     /// A hard stop has a machine-readable cause independent of guest exception text.
     limit: Limit = .none,
     all: js.Buffers = undefined,
@@ -854,6 +865,15 @@ pub const Cell = struct {
     mapped: bool,
 
     pub const Limit = enum(u8) { none, fuel, memory };
+
+    /// One answer a blocked cell holds: the call, its JSON value, and whether it rejects.
+    const Deferred = struct { id: u32, json: []u8, failed: bool };
+
+    fn dropDeferred(cell: *Cell) void {
+        for (cell.deferred.items) |item| cell.gpa.free(item.json);
+        cell.deferred.clearAndFree(cell.gpa);
+        assert(cell.deferred.items.len == 0);
+    }
 
     /// Each suspended caller lends fuel to its children. All live heaps count against
     /// every enclosing ceiling, except their frozen image, which every cell shares: Linux
@@ -932,7 +952,8 @@ pub const Cell = struct {
     /// part of the root's budget, including compilation and prelude initialization.
     pub fn share(cell: *Cell) Error!*Tree {
         if (cell.tree) |tree| return tree;
-        if (cell.run.phase != .waiting) return error.UnknownCall;
+        // A blocked cell has stopped as a waiting one has.
+        if (cell.run.phase != .waiting and cell.run.phase != .blocked) return error.UnknownCall;
         const tree = try Tree.create(cell.ceiling(), cell.left(), cell.limits.image, cell.limits.locales);
         cell.tree = tree;
         cell.held = tree.resize(0, cell.used());
@@ -952,7 +973,7 @@ pub const Cell = struct {
     /// of the parent's saved fuel. Reserve live heap bytes against every enclosing ceiling.
     pub fn rejoin(cell: *Cell, parent: *Tree, memory: u64, fuel: u64) (Error || ThawError)!void {
         assert(cell.tree == null);
-        assert(cell.run.phase == .waiting);
+        assert(cell.run.phase == .waiting or cell.run.phase == .blocked);
         if (parent.depth >= 16 or memory < cell.ceiling()) return error.InvalidSnapshot;
         const tree = try Tree.create(memory, fuel, parent.image, parent.locales);
         parent.retain();
@@ -1178,6 +1199,7 @@ pub const Cell = struct {
             cell.source = &.{};
         }
         cell.unknown = false;
+        cell.dropDeferred();
         cell.limit = .none;
         cell.session = false;
         cell.run = .{ .slice = cell.limits.slice };
@@ -1312,6 +1334,7 @@ pub const Cell = struct {
 
     pub fn close(cell: *Cell) void {
         cell.detach();
+        cell.dropDeferred();
         cell.report_bytes.deinit(cell.gpa);
         if (cell.prepared) |image| image.releaseImage(cell.gpa);
         cell.gpa.free(cell.source);
@@ -1678,6 +1701,7 @@ pub const Cell = struct {
         var runs: u32 = 0;
         while (runs < 2) : (runs += 1) {
             if (outcome == .syntax) return cell.stopAt(cellrun.step(&cell.run, .{ .ran = .{ .outcome = .threw, .left = cell.left() } }).stop, outcome);
+            if (outcome == .out_of_fuel and cell.blocking()) return cell.stopBlocked();
             const stage = cell.run.stage;
             if (stage == .module and outcome == .value) engine.extra_roots[0] = outcome.value;
             const kind: cellrun.Outcome = switch (outcome) {
@@ -1704,6 +1728,44 @@ pub const Cell = struct {
             }
         }
         unreachable;
+    }
+
+    /// Whether the run stopped on a synchronous call that blocked, which `stopBlocked` reports.
+    fn blocking(cell: *Cell) bool {
+        const root = cell.vm.extra_roots[3];
+        if (!root.isObject()) return false;
+        return cell.vm.elements(root)[js.builtins.host_slot].isString();
+    }
+
+    /// Stops at the synchronous call the run blocked on. The prelude's `block` gives the call
+    /// its ID and adds it to the report beside the run's earlier effects. Both run above the
+    /// stopped frames as the host's own work, which counts against no budget.
+    fn stopBlocked(cell: *Cell) State {
+        const engine = cell.vm;
+        const plan = cellrun.step(&cell.run, .{ .ran = .{ .outcome = .blocked, .left = cell.left() } });
+        assert(plan == .stop);
+        assert(plan.stop.phase == .blocked);
+        const fuel = engine.fuel;
+        engine.fuel = std.math.maxInt(u64);
+        defer engine.fuel = fuel;
+        const slot = engine.elements(engine.extra_roots[3]);
+        const named = js.call(engine, slot[js.builtins.block_slot], .undefined, &.{slot[js.builtins.host_slot]});
+        const id = switch (named) {
+            .value => |v| v,
+            else => return cell.endBlocked(cell.fail(.sandbox)),
+        };
+        if (!id.isNumber()) return cell.endBlocked(cell.fail(.sandbox));
+        engine.elementsMut(engine.extra_roots[3])[js.builtins.host_slot] = id;
+        if (!cell.writeReport(null)) return cell.endBlocked(cell.fail(.memory));
+        return .waiting;
+    }
+
+    /// A blocked cell that cannot report its call ends there.
+    fn endBlocked(cell: *Cell, stop: State) State {
+        assert(stop == .failed);
+        cell.run.phase = .failed;
+        cell.run.stage = .none;
+        return stop;
     }
 
     // The fast slot holds a lone call. Overlap moves it into the prelude's waiter map.
@@ -1741,6 +1803,11 @@ pub const Cell = struct {
             .waiting, .done => {
                 if (cell.session and outcome == .exited) return cell.fail(.exited);
                 if (st.phase == .done and outcome != .exited) if (cell.keepValue()) |stop| return stop;
+                // A held answer settles next, and the last stop reports every effect.
+                if (st.phase == .waiting and cell.deferred.items.len != 0) {
+                    cell.quiet = true;
+                    return .waiting;
+                }
                 if (!cell.writeReport(null)) return cell.fail(.memory);
                 return if (st.phase == .done) .done else .waiting;
             },
@@ -1754,7 +1821,8 @@ pub const Cell = struct {
                     break :blk cell.failWith(engine.obj(engine.extra_roots[0]).value);
                 },
             },
-            .idle, .running => unreachable,
+            // A blocked run stops in `stopBlocked`, never through a plan's stop.
+            .idle, .running, .blocked => unreachable,
         }
     }
 
@@ -1787,6 +1855,10 @@ pub const Cell = struct {
 
     /// Continues a paused cell with its next slice, until it finishes, waits, or pauses again.
     pub fn proceed(cell: *Cell) Error!State {
+        return cell.drain(try cell.nextSlice());
+    }
+
+    fn nextSlice(cell: *Cell) Error!State {
         const lent = cell.enter();
         defer cell.leave(lent);
         const plan = cellrun.step(&cell.run, .{ .proceed = cell.left() });
@@ -1814,6 +1886,8 @@ pub const Cell = struct {
     /// The enclosing checkpoint must preserve every sibling, waiter and fuel loan together.
     pub fn snapshotBranch(cell: *Cell, w: *std.Io.Writer) std.Io.Writer.Error!void {
         if (cell.session and cell.run.phase == .failed) return error.WriteFailed;
+        // Held answers live outside the heap, so no snapshot can carry them.
+        if (cell.deferred.items.len != 0) return error.WriteFailed;
         if (cellrun.step(&cell.run, .snapshot) != .write) return error.WriteFailed;
         // The heap goes out up to its top, so garbage would travel too: a cell holding 20,000
         // small objects wrote 5.1 MB without a collection. A collection marks the whole realm,
@@ -1878,7 +1952,7 @@ pub const Cell = struct {
         const kind = cell.vm.paused.kind;
         const stage = cell.run.stage;
         const consistent = switch (cell.run.phase) {
-            .paused => switch (stage) {
+            .paused, .blocked => switch (stage) {
                 .none => false,
                 .module, .resolve => kind == .call,
                 .jobs => kind == .jobs,
@@ -1919,12 +1993,19 @@ pub const Cell = struct {
     fn rootsValid(cell: *const Cell) bool {
         const vm = cell.vm;
         const roots = vm.extra_roots;
-        const in_module = cell.run.phase == .paused and cell.run.stage == .module;
+        const stopped = cell.run.phase == .paused or cell.run.phase == .blocked;
+        const in_module = stopped and cell.run.stage == .module;
         if (!roots[0].isObject() and !(in_module and roots[0] == .undefined)) return false;
         if (!roots[1].isObject() or roots[2] != .undefined) return false;
         if (!roots[3].isObject() or vm.obj(roots[3]).class != .array) return false;
         const slot = vm.elements(roots[3]);
         if (slot.len != js.builtins.cell_slots or !slot[12].isObject() or vm.obj(slot[12]).class != .map) return false;
+        // Only a blocked cell holds a blocked call's ID, a whole number the prelude issued.
+        const host = slot[js.builtins.host_slot];
+        if ((cell.run.phase == .blocked) != host.isNumber()) return false;
+        if (host != .undefined and !host.isNumber()) return false;
+        if (host.isNumber() and !(host.asNumber() >= 1 and host.asNumber() <= std.math.maxInt(u32) and
+            @trunc(host.asNumber()) == host.asNumber())) return false;
         if (slot[0] == .undefined) return true;
         if (!slot[1].isString() or !slot[3].isObject()) return false;
         if (!slot[0].isNumber() or !(slot[0].asNumber() >= 1) or
@@ -1946,8 +2027,89 @@ pub const Cell = struct {
     }
 
     /// Settles nested call `id` with the JSON value `json` and runs the cell until it finishes
-    /// or waits again.
+    /// or waits again. A blocked cell continues only on its blocked call's answer. It holds
+    /// an answer to any other call until it waits again, and reports no new effect for it.
     pub fn resolve(cell: *Cell, id: u32, json: []const u8, failed: bool) Error!State {
+        if (cell.run.phase == .blocked) {
+            if (!cell.blockedOn(id)) return cell.hold(id, json, failed);
+            return cell.drain(try cell.answer(json, failed));
+        }
+        return cell.drain(try cell.settle(id, json, failed));
+    }
+
+    /// The most answers a blocked cell holds, one per call it can wait on.
+    const max_deferred: u32 = 1 << 16;
+
+    fn blockedOn(cell: *const Cell, id: u32) bool {
+        assert(cell.run.phase == .blocked);
+        const held = cell.vm.elements(cell.vm.extra_roots[3])[js.builtins.host_slot];
+        assert(held.isNumber());
+        return held.asNumber() == @as(f64, @floatFromInt(id));
+    }
+
+    fn hold(cell: *Cell, id: u32, json: []const u8, failed: bool) Error!State {
+        assert(cell.run.phase == .blocked);
+        if (cell.deferred.items.len >= max_deferred) return error.OutOfMemory;
+        try cell.deferred.ensureUnusedCapacity(cell.gpa, 1);
+        const copy = try cell.gpa.dupe(u8, json);
+        cell.deferred.appendAssumeCapacity(.{ .id = id, .json = copy, .failed = failed });
+        cell.simple = null;
+        cell.report_bytes.clearRetainingCapacity();
+        try cell.report_bytes.appendSlice(cell.gpa, "{\"calls\":[],\"output\":[]}");
+        return .waiting;
+    }
+
+    /// Answers the blocked call: its envelope, `{"value":...}` or `{"message":...}`, waits in
+    /// the host slot for the call that runs again, and the stage it blocked in continues.
+    fn answer(cell: *Cell, json: []const u8, failed: bool) Error!State {
+        const lent = cell.enter();
+        defer cell.leave(lent);
+        const engine = cell.vm;
+        const plan = cellrun.step(&cell.run, .{ .resolve = cell.left() });
+        assert(plan == .run);
+        const key: []const u8 = if (failed) "{\"message\":" else "{\"value\":";
+        const envelope = try std.mem.concat(cell.gpa, u8, &.{ key, json, "}" });
+        defer cell.gpa.free(envelope);
+        const text = cell.heapString(envelope) orelse return cell.after(.out_of_memory);
+        engine.extra_roots[2] = text;
+        defer engine.extra_roots[2] = .undefined;
+        var attempt: u32 = 0;
+        var retry: js.gc.Retry = .{};
+        const held = while (attempt < 2) : (attempt += 1) {
+            break engine.newArray(1) catch {
+                collectFor(engine, &attempt, &retry);
+                continue;
+            };
+        } else return cell.after(.out_of_memory);
+        engine.elementsMut(held)[0] = engine.extra_roots[2];
+        engine.elementsMut(engine.extra_roots[3])[js.builtins.host_slot] = held;
+        cell.setFuel(plan);
+        cell.unknown = false;
+        return cell.after(js.proceed(engine));
+    }
+
+    /// Settles the answers a blocked cell held, in arrival order, while the cell waits. A call
+    /// that no longer waits, such as a cleared timer, takes no answer. The last stop reports
+    /// every effect since the block.
+    fn drain(cell: *Cell, first: State) Error!State {
+        var state = first;
+        var count = cell.deferred.items.len;
+        while (count > 0 and state == .waiting and cell.run.phase == .waiting) : (count -= 1) {
+            const item = cell.deferred.orderedRemove(0);
+            defer cell.gpa.free(item.json);
+            state = cell.settle(item.id, item.json, item.failed) catch |err| switch (err) {
+                error.UnknownCall => .waiting,
+                else => return err,
+            };
+        }
+        if (cell.quiet and state == .waiting and cell.run.phase == .waiting) {
+            if (!cell.writeReport(null)) return cell.fail(.memory);
+        }
+        assert(cell.deferred.items.len == 0 or cell.run.phase != .waiting);
+        return state;
+    }
+
+    fn settle(cell: *Cell, id: u32, json: []const u8, failed: bool) Error!State {
         const lent = cell.enter();
         defer cell.leave(lent);
         const engine = cell.vm;
@@ -1974,7 +2136,7 @@ pub const Cell = struct {
                     js.gc.collect(engine);
                     continue;
                 },
-                error.NeedJs => break,
+                error.NeedJs, error.NeedHost => break,
                 error.Throw => return cell.after(.{ .threw = engine.exception }),
             };
             if (pair != null and slot[2].asNumber() > 1) {
@@ -2012,7 +2174,7 @@ pub const Cell = struct {
                     collectFor(engine, &attempt, &retry);
                     continue;
                 },
-                error.Throw, error.NeedJs => null,
+                error.Throw, error.NeedJs, error.NeedHost => null,
             };
         }
         return null;
@@ -2033,7 +2195,7 @@ pub const Cell = struct {
                     collectFor(engine, &attempt, &retry);
                     continue;
                 },
-                error.Throw, error.NeedJs => return null,
+                error.Throw, error.NeedJs, error.NeedHost => return null,
             };
             // A thawed `__zc` comes from outside, so its method may be any value.
             return if (js.vm.isCallable(engine, f)) f else null;
@@ -2046,7 +2208,7 @@ pub const Cell = struct {
     /// the report cannot be written. It runs JavaScript, so a snapshot after it differs from the
     /// one the cell thawed from.
     pub fn writeWaiting(cell: *Cell) bool {
-        if (cell.run.phase != .waiting) return false;
+        if (cell.run.phase != .waiting and cell.run.phase != .blocked) return false;
         const engine = cell.vm;
         // The report is the host's own work, which counts against no budget.
         const fuel = engine.fuel;
@@ -2055,7 +2217,8 @@ pub const Cell = struct {
         const f = cell.zcMethod("waiting") orelse return false;
         const r = js.call(engine, f, engine.extra_roots[1], &.{});
         if (r != .value or !r.value.isString()) return false;
-        assert(engine.fp == 0);
+        // A blocked cell's stopped frames stay below the report's.
+        assert(engine.fp == 0 or cell.run.phase == .blocked);
         return cell.copyOut(r.value.payload());
     }
 
@@ -2066,7 +2229,14 @@ pub const Cell = struct {
 
     fn global(cell: *Cell, name: []const u8) js.vm.Error!Value {
         const engine = cell.vm;
-        return js.vm.getProp(engine, Value.object(engine.realm.global), try engine.key(name));
+        // The key's allocation retries after one collection, so a seeded failure during boot
+        // meets a retry. A full heap still fails the second attempt.
+        const key = engine.key(name) catch |err| key: {
+            if (err != error.NeedGc) return err;
+            js.gc.collect(engine);
+            break :key try engine.key(name);
+        };
+        return js.vm.getProp(engine, Value.object(engine.realm.global), key);
     }
 
     fn preludeArgs(cell: *Cell) js.vm.Error![6]Value {
@@ -2099,6 +2269,7 @@ pub const Cell = struct {
     /// Writes the report with `error_json`, an encoded JSON string, as its error.
     fn writeReportJson(cell: *Cell, error_json: ?[]const u8) bool {
         cell.simple = null;
+        cell.quiet = false;
         const engine = cell.vm;
         // The report is the host's own work, which counts against no budget.
         const fuel = engine.fuel;

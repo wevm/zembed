@@ -34,6 +34,7 @@ const Lab = struct {
     budget_failed: bool = false,
     engine_at: cellrun.Stage = .none,
     resumed: bool = true,
+    answered: bool = true,
     last_kind: []const u8 = "none",
     last_at: cellrun.Phase = .idle,
     resolves: u32 = 0,
@@ -100,6 +101,22 @@ const Lab = struct {
         if (is(label, "Resolve")) {
             lab.resolves += 1;
             return lab.begin("resolve", .{ .resolve = lab.left() });
+        }
+        if (is(label, "Answer")) {
+            lab.resolves += 1;
+            if (!lab.begin("resolve", .{ .resolve = lab.left() })) return false;
+            lab.answered = lab.answered and lab.state.stage == lab.engine_at;
+            return true;
+        }
+        if (is(label, "Block")) {
+            const stage = lab.state.stage;
+            const plan = cellrun.step(
+                &lab.state,
+                .{ .ran = .{ .outcome = .blocked, .left = lab.left() } },
+            );
+            if (plan != .stop or plan.stop.phase != .blocked) return false;
+            lab.engine_at = stage;
+            return true;
         }
         if (is(label, "SpendFuel")) {
             lab.fuel -= 1;
@@ -186,6 +203,7 @@ fn refines(lab: Lab, node: graph.Node, buf: []u8) ?[]const u8 {
     if (!std.mem.eql(u8, reason, node.get("reason"))) return "reason";
     if (!std.mem.eql(u8, @tagName(lab.engine_at), node.get("engineAt"))) return "engineAt";
     if (lab.resumed != node.boolean("resumed")) return "resumed";
+    if (lab.answered != node.boolean("answered")) return "answered";
     const host = std.fmt.bufPrint(
         buf,
         "[kind |-> \\\"{s}\\\", at |-> \\\"{s}\\\"]",
@@ -206,7 +224,8 @@ fn probe(lab: Lab) ?[]const u8 {
     const left = lab.left();
     if (s.phase != .idle and !refused(s, .{ .start = left })) return "start";
     if (s.phase != .paused and !refused(s, .{ .proceed = left })) return "proceed";
-    if (s.phase != .waiting and !refused(s, .{ .resolve = left })) return "resolve";
+    const settles = s.phase == .waiting or s.phase == .blocked;
+    if (!settles and !refused(s, .{ .resolve = left })) return "resolve";
     if ((s.phase == .idle or s.phase == .running) and !refused(s, .snapshot)) return "snapshot";
     if (s.phase != .running and !refused(s, .{ .ran = .{ .outcome = .value, .left = left } }))
         return "ran";

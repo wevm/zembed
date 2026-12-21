@@ -41,8 +41,8 @@
     {
       "id": "forget_stage",
       "breaks": "C5",
-      "find": "            return begin(state, state.stage, left);",
-      "replace": "            return begin(state, .module, left);",
+      "find": "    return begin(state, state.stage, left);",
+      "replace": "    return begin(state, .module, left);",
       "check": [
         "sim"
       ]
@@ -63,6 +63,15 @@
       "replace": "    const now = @min(slice, left);",
       "check": [
         "sim"
+      ]
+    },
+    {
+      "id": "answer_reruns",
+      "breaks": "C8",
+      "find": "            if (state.phase == .blocked) return continueStage(state, left);",
+      "replace": "            if (state.phase == .blocked) return begin(state, .resolve, left);",
+      "check": [
+        "sim-durability"
       ]
     }
   ]

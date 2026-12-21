@@ -595,18 +595,23 @@ fn backends_that_answer_later_run_each_call_once() -> Result<(), Box<dyn std::er
     #[cfg(feature = "node")]
     {
         // A loaded answer serves sync calls until the next change. A sync call on an unloaded
-        // path fails before any effect.
+        // path waits inside the call, and its effect lands once.
         let run = wait(owner.js.exec(
             r"
             const node = require('node:fs')
-            const out = [node.readFileSync('c.ts', 'utf8')]
-            for (const call of [() => node.readFileSync('d.ts', 'utf8'), () => node.mkdirSync('e')])
-              try { call() } catch (e) { out.push(e.code) }
+            const out = [node.readFileSync('c.ts', 'utf8'), node.readFileSync('d.ts', 'utf8')]
+            node.mkdirSync('e')
+            out.push(node.statSync('e').isDirectory())
             text(out.join())
         ",
         ))?;
-        assert_eq!(run.output, vec![Output::Text("C,EAGAIN,EAGAIN".into())]);
-        assert_eq!(remote.files.get("/e"), None);
+        assert_eq!(run.output, vec![Output::Text("C,D,true".into())]);
+        let made = remote
+            .calls()
+            .iter()
+            .filter(|call| *call == "mkdir /e")
+            .count();
+        assert_eq!(made, 1);
     }
     let reads = remote.calls().clone();
     assert_eq!(reads.iter().filter(|call| *call == "read /c.ts").count(), 1);

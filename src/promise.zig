@@ -231,8 +231,9 @@ pub fn runJobs(vm: *Vm) vm_mod.Status {
                 retried = true;
                 continue;
             },
-            error.Throw, error.NeedJs => blk: {
+            error.Throw, error.NeedJs, error.NeedHost => blk: {
                 if (err == error.NeedJs) vm_mod.conversionError(vm);
+                if (err == error.NeedHost) vm_mod.hostCallError(vm);
                 // A job that threw before it entered a frame is consumed, or the loop would
                 // run it again without spending fuel.
                 if (vm.fp == 0 and vm.job_head == head) {

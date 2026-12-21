@@ -6,8 +6,8 @@ import type * as Live from './Live.js'
  * serves one mount beside it. Paths are absolute and relative to the root (`/work` by default)
  * or the mount point, so `/work/src/a` arrives as `/src/a` and the root as `/`. Every call is
  * synchronous, or returns a promise that a guest's asynchronous file calls and the host's file
- * calls wait on. A synchronous Node call on a path whose answer has not landed fails with
- * `EAGAIN` before any effect. Throw an error whose `code` is `ENOENT`, `EEXIST`, `ENOTDIR`,
+ * calls wait on. A synchronous Node call on a path whose answer has not landed stops the cell
+ * at the call on an `fs.load` wait, which `exec` and `next()` settle once the answer lands. Throw an error whose `code` is `ENOENT`, `EEXIST`, `ENOTDIR`,
  * `EISDIR`, `ENOTEMPTY`, `EACCES`, `EXDEV` or `EBUSY`, and a guest reads the same code. Throw
  * `EINVAL` for a name the host cannot store, which reports `invalid-path`. Any other throw
  * reports `storage`. `stat` may report a symbolic link, whose `read` returns its target, and

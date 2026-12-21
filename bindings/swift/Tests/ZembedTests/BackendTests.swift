@@ -182,17 +182,17 @@ final class Remote: AsyncBackend, @unchecked Sendable {
   #expect(read.output == [.text("C")])
   if node {
     // A loaded answer serves sync calls until the next change. A sync call on an unloaded
-    // path fails before any effect.
+    // path waits inside the call, and its effect lands once.
     let run = try await sandbox.js.exec(
       """
       const node = require('node:fs')
-      const out = [node.readFileSync('c.ts', 'utf8')]
-      for (const call of [() => node.readFileSync('d.ts', 'utf8'), () => node.mkdirSync('e')])
-        try { call() } catch (e) { out.push(e.code) }
+      const out = [node.readFileSync('c.ts', 'utf8'), node.readFileSync('d.ts', 'utf8')]
+      node.mkdirSync('e')
+      out.push(node.statSync('e').isDirectory())
       text(out.join())
       """)
-    #expect(run.output == [.text("C,EAGAIN,EAGAIN")])
-    #expect(!remote.files.paths.contains("/e"))
+    #expect(run.output == [.text("C,D,true")])
+    #expect(remote.calls.filter { $0 == "mkdir /e" }.count == 1)
   }
   #expect(remote.calls.filter { $0 == "read /c.ts" }.count == 1)
   // A refusal that lands later reports its code, as one at once does.
