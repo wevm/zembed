@@ -5,8 +5,9 @@
 //!
 //! The oracle: no panic, no safety-check trap and no failed assertion, a run that ends with
 //! status 0, a bridge that verifies afterwards (laws X1, X2, X3, X5 and X7), and as many
-//! mirrors after the program as before it, since the program releases every reference it
-//! takes (law X3).
+//! objects in the C heap after the program and three full collections as before it, since
+//! the program releases every reference it takes and the collections free the cycles it
+//! built (law X3).
 //!
 //! `zig build test-corpora` runs the committed corpus (`tests/python/capi/fuzz.txt`) once,
 //! and `zig build fuzz-capi --fuzz=N` searches. Entries are split by a line `%%`.
@@ -24,8 +25,10 @@ const c_heap_bytes = 4 << 20;
 const mark_slots = 1 << 14;
 
 /// The script that runs a program twice: empty, so every mirror the import makes exists,
-/// then the program itself, from the bytes the host appends as a literal.
+/// then the program itself, from the bytes the host appends as a literal. The collections
+/// after it free its cycles and run the finalizers of the twins in them.
 const prelude = "import _capi_test as t\nt.fuzz(b'')\nt.fuzz(";
+const postlude = ")\nimport gc\nfor _ in range(3): gc.collect()\n";
 
 fn runOne(input: Bytes, empty: u32) !void {
     const gpa = testing.allocator;
@@ -39,7 +42,7 @@ fn runOne(input: Bytes, empty: u32) !void {
     defer source.deinit(gpa);
     try source.appendSlice(gpa, prelude);
     try literal(gpa, &source, input);
-    try source.appendSlice(gpa, ")\n");
+    try source.appendSlice(gpa, postlude);
     const machine = try gpa.create(python.Machine);
     defer gpa.destroy(machine);
     try machine.init(.{ .memory = memory, .marks = marks, .gpa = gpa, .fuel = fuel, .c_heap = c_heap });
@@ -58,11 +61,11 @@ fn runOne(input: Bytes, empty: u32) !void {
         std.debug.print("capi fuzz: {s}\n", .{broken});
         return error.Unverified;
     }
-    try testing.expectEqual(empty, b.mirrors.len);
+    try testing.expectEqual(empty, b.objectCount());
 }
 
-/// The mirrors a machine holds after it ran the empty program twice.
-fn emptyMirrors() !u32 {
+/// The objects a machine's C heap holds after it ran the empty program twice.
+fn emptyObjects() !u32 {
     const gpa = testing.allocator;
     const memory = try gpa.alignedAlloc(u8, .@"8", heap_bytes);
     defer gpa.free(memory);
@@ -74,13 +77,13 @@ fn emptyMirrors() !u32 {
     defer gpa.destroy(machine);
     try machine.init(.{ .memory = memory, .marks = marks, .gpa = gpa, .fuel = fuel, .c_heap = c_heap });
     defer machine.deinit();
-    try machine.start(prelude ++ "b'')\n", "<fuzz>");
+    try machine.start(prelude ++ "b''" ++ postlude, "<fuzz>");
     switch (machine.run(fuel + 1)) {
         .done => |r| try testing.expectEqual(@as(u8, 0), r.status),
         .paused => return error.RunPastFuel,
     }
     const b = python.capiBridge(&machine.vm) orelse return error.NoBridge;
-    return b.mirrors.len;
+    return b.objectCount();
 }
 
 /// Append `bytes` as a Python bytes literal of hex escapes.
@@ -115,5 +118,5 @@ fn corpus(arena: std.mem.Allocator, text: Bytes) ![]const Bytes {
 test "fuzz: capi" {
     var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer arena.deinit();
-    try testing.fuzz(try emptyMirrors(), searchOne, .{ .corpus = try corpus(arena.allocator(), @embedFile("fuzz.txt")) });
+    try testing.fuzz(try emptyObjects(), searchOne, .{ .corpus = try corpus(arena.allocator(), @embedFile("fuzz.txt")) });
 }

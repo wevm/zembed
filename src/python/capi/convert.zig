@@ -145,7 +145,7 @@ pub fn moduleExtra(o: *Object) *ModuleExtra {
     return @ptrCast(@alignCast(base + @sizeOf(Object)));
 }
 
-fn isImmortal(o: *const Object) bool {
+pub fn isImmortal(o: *const Object) bool {
     if (@sizeOf(usize) == 8) return @as(i32, @truncate(o.refcnt)) < 0;
     return o.refcnt == abi.immortal;
 }
@@ -893,7 +893,8 @@ fn staticTwin(b: *Bridge, o: *Object) Err!Value {
 pub fn deallocMirror(b: *Bridge, o: *Object) void {
     assert(b.heap.contains(o));
     const hd = b.heap.header(o);
-    if (hd.kind == .mirror) {
+    // A mirror the cycle pass freed has no handle (cycles.zig).
+    if (hd.kind == .mirror and hd.handle != 0) {
         const v = b.value(hd.handle);
         if (v.isRef()) b.mirrors.remove(b.vm.heap.identity(v.asRef()));
         b.freeHandle(hd.handle);

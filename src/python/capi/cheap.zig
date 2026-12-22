@@ -187,6 +187,7 @@ pub const Heap = struct {
         hd.kind = .raw;
         hd.flags = 0;
         hd.handle = 0;
+        hd.pad = 0;
         h.used += hd.size;
     }
 
@@ -287,6 +288,23 @@ pub const Heap = struct {
         hd.handle = keep.handle;
         hd.flags = keep.flags;
         return fresh;
+    }
+
+    /// A walk over the blocks in address order, which `step` advances.
+    pub const Walk = struct { off: u32 = 16 };
+
+    /// The payload of the next block in use, or null after the last. Nothing may allocate or
+    /// free in the heap while a walk runs.
+    pub fn step(h: *const Heap, w: *Walk) ?*anyopaque {
+        while (w.off < h.top) {
+            const hd = h.at(w.off);
+            assert(hd.size >= min_block);
+            const p: *anyopaque = &h.bytes[w.off + 16];
+            w.off += hd.size;
+            if (hd.used == 1) return p;
+        }
+        assert(w.off == h.top);
+        return null;
     }
 
     /// Check every block's size links and the free lists, for the simulation.

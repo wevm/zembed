@@ -1,5 +1,5 @@
 /* The test extension's types: a static type with every kind of attribute and the number
-   and sequence slots, and a heap type from a spec. */
+   and sequence slots, a heap type from a spec, and a node that a collector traverses. */
 
 typedef struct {
     PyObject_HEAD
@@ -384,6 +384,60 @@ static PyTypeObject CelsiusType = {
     .tp_new = celsius_new,
 };
 
+/* A node that holds one object, with `tp_traverse` and `tp_clear`, so nodes that hold
+   each other form a cycle that only a collector frees. */
+
+typedef struct {
+    PyObject_HEAD
+    PyObject *value;
+} NodeObject;
+
+static PyObject *node_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
+    static char *keywords[] = {"value", NULL};
+    PyObject *value = Py_None;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|O:Node", keywords, &value))
+        return NULL;
+    NodeObject *self = (NodeObject *)type->tp_alloc(type, 0);
+    if (!self)
+        return NULL;
+    self->value = Py_NewRef(value);
+    return (PyObject *)self;
+}
+
+static int node_traverse(PyObject *op, visitproc visit, void *arg) {
+    Py_VISIT(((NodeObject *)op)->value);
+    return 0;
+}
+
+static int node_clear(PyObject *op) {
+    Py_CLEAR(((NodeObject *)op)->value);
+    return 0;
+}
+
+static void node_dealloc(PyObject *op) {
+    PyObject_GC_UnTrack(op);
+    node_clear(op);
+    Py_TYPE(op)->tp_free(op);
+}
+
+static PyMemberDef node_members[] = {
+    {"value", Py_T_OBJECT_EX, offsetof(NodeObject, value), 0, NULL},
+    {NULL, 0, 0, 0, NULL},
+};
+
+static PyTypeObject NodeType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_capi_test.Node",
+    .tp_basicsize = sizeof(NodeObject),
+    .tp_dealloc = node_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,
+    .tp_doc = "A node that holds one object.",
+    .tp_traverse = node_traverse,
+    .tp_clear = node_clear,
+    .tp_members = node_members,
+    .tp_new = node_new,
+};
+
 static int add_types(PyObject *module) {
     CelsiusType.tp_base = &PyFloat_Type;
     if (PyType_Ready(&CelsiusType) < 0)
@@ -414,6 +468,10 @@ static int add_types(PyObject *module) {
     if (PyType_Ready(&CounterType) < 0)
         return -1;
     if (PyModule_AddObjectRef(module, "Counter", (PyObject *)&CounterType) < 0)
+        return -1;
+    if (PyType_Ready(&NodeType) < 0)
+        return -1;
+    if (PyModule_AddObjectRef(module, "Node", (PyObject *)&NodeType) < 0)
         return -1;
     PyObject *point = PyType_FromSpec(&point_spec);
     if (!point)

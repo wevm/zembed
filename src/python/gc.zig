@@ -111,6 +111,15 @@ fn markRootValue(m: *Marker, v: *Value) void {
     m.markValue(v.*);
 }
 
+fn markCell(m: *Marker, offset: u32) void {
+    assert(offset != 0);
+    m.mark(offset);
+}
+
+fn markReached(m: *Marker) void {
+    markAll(m.heap, m);
+}
+
 /// The count of a traced cell's values that hold live data. A frame's slots above its stack
 /// pointer hold popped values, which are garbage.
 fn liveCount(hd: *const heap_mod.Header, all: []const Value) usize {
@@ -212,8 +221,11 @@ fn collectCells(vm: *Vm, minor: bool) void {
     h.frames = @splat(0);
     var m: Marker = .{ .heap = h, .stack = vm.marks };
     if (minor) m.floor = scanOld(h, &m);
+    // A full collection frees cycles through C API mirrors and C objects (law X3).
+    const cycles = capi.enabled and !minor and capi.beginCycles(vm);
     eachRoot(vm, &m, markRoot, markRootValue);
     markAll(h, &m);
+    if (cycles) capi.markCycles(vm, &m, markCell, markReached);
     var plan = sweep(vm, &m);
     // A resurrection can mark cells the sweep passed as dead, so offsets are assigned again
     // and the later passes walk every cell.
@@ -230,6 +242,7 @@ fn collectCells(vm: *Vm, minor: bool) void {
     // Lookups during the collection cached offsets from before the slide.
     vm.attr_epoch +%= 1;
     vm.move_epoch +%= 1;
+    if (cycles) capi.endCycles(vm);
 }
 
 /// Read each old cell once as a root: mark the young cells it refers to and record their

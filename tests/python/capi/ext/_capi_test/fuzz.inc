@@ -1,9 +1,13 @@
 /* The fuzz target's interpreter (tests/python/capi/fuzz.zig): each byte of the input picks
    an API call on a pool of owned references, as an extension makes them, and forged objects
    with a builtin type but a raw block must fail to cross with an exception, not a crash.
-   Every reference the program takes it releases, so the bridge holds no mirror after. */
+   Every reference the program takes it releases. Lists that hold themselves and nodes that
+   hold each other form cycles, which the next full collection frees, so the bridge holds no
+   object after it. */
 
 #define FUZZ_SLOTS 8
+
+static PyTypeObject NodeType;
 
 typedef struct {
     const unsigned char *at;
@@ -72,7 +76,7 @@ static void fuzz_forged(Fuzz *f) {
 static void fuzz_step(Fuzz *f, PyObject *gc) {
     char text[16];
     unsigned n;
-    switch (fuzz_byte(f) % 16) {
+    switch (fuzz_byte(f) % 18) {
     case 0:
         fuzz_store(f, PyLong_FromLongLong((long long)(signed char)fuzz_byte(f) << (fuzz_byte(f) % 56)));
         break;
@@ -105,12 +109,10 @@ static void fuzz_step(Fuzz *f, PyObject *gc) {
         break;
     }
     case 7: {
-        /* Only a scalar joins a list: a list that holds itself is a cycle of mirrors, which
-           the bridge has no collector for. */
+        /* Any object joins a list, the list itself too, which makes a cycle. */
         PyObject *l = fuzz_slot(f);
         PyObject *item = fuzz_slot(f);
-        int scalar = !PyList_Check(item) && !PyTuple_Check(item) && !PyDict_Check(item);
-        if (PyList_Check(l) && scalar && PyList_Append(l, item) < 0)
+        if (PyList_Check(l) && PyList_Append(l, item) < 0)
             PyErr_Clear();
         break;
     }
@@ -136,6 +138,17 @@ static void fuzz_step(Fuzz *f, PyObject *gc) {
     case 14:
         fuzz_store(f, PyNumber_Add(fuzz_slot(f), fuzz_slot(f)));
         break;
+    case 15:
+        fuzz_store(f, PyObject_CallFunctionObjArgs((PyObject *)&NodeType, fuzz_slot(f), NULL));
+        break;
+    case 16: {
+        /* A node takes any object, another node or itself too, which makes a cycle. */
+        PyObject *node = fuzz_slot(f);
+        PyObject *value = fuzz_slot(f);
+        if (Py_IS_TYPE(node, &NodeType) && PyObject_SetAttrString(node, "value", value) < 0)
+            PyErr_Clear();
+        break;
+    }
     default:
         if (PyObject_RichCompareBool(fuzz_slot(f), fuzz_slot(f), (int)(fuzz_byte(f) % 6)) < 0)
             PyErr_Clear();

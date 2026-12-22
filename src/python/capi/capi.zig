@@ -12,6 +12,7 @@ const Value = heap_mod.Value;
 pub const enabled: bool = @import("python_capi").enabled;
 
 const bridge = if (enabled) @import("bridge.zig") else struct {};
+const cycles = if (enabled) @import("cycles.zig") else struct {};
 
 /// Give the machine a bridge over the C heap `buffer`, which may be empty.
 pub fn attach(vm: *Vm, buffer: []align(16) u8) void {
@@ -106,6 +107,32 @@ pub fn rerun(vm: *Vm) bool {
 pub fn beforeCollect(vm: *Vm) void {
     if (!enabled) return;
     bridge.prune(vm);
+}
+
+/// Start the cycle pass of a full collection before it marks, and return whether it runs
+/// (law X3). Each internal mirror's handle then roots nothing until `markCycles` reaches it.
+pub fn beginCycles(vm: *Vm) bool {
+    if (!enabled) unreachable;
+    const b = bridge.of(vm) orelse return false;
+    return cycles.begin(b);
+}
+
+/// Reach the mirrors and C objects that the guest's marks keep, marking their guest cells
+/// with `mark` and all those reach with `drain`, then free the handles of the rest.
+pub fn markCycles(
+    vm: *Vm,
+    context: anytype,
+    comptime mark: anytype,
+    comptime drain: anytype,
+) void {
+    if (!enabled) unreachable;
+    cycles.mark(bridge.of(vm).?, context, mark, drain);
+}
+
+/// Free the garbage cycles the pass found, once the collection moved its cells.
+pub fn endCycles(vm: *Vm) void {
+    if (!enabled) unreachable;
+    cycles.end(bridge.of(vm).?);
 }
 
 /// Whether the running instruction waits to commit a stored C result, so finalizers wait.

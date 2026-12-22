@@ -43,6 +43,27 @@ A dict mirror holds a reference to each mirror that C stores in it with `PyDict_
 
 An object that C creates, such as an ndarray, lives in the C heap. Its guest twin is an instance that holds the C pointer as a C-heap offset and owns one C reference. When the collector frees the twin, its finalizer drops that reference.
 
+### Cycles
+
+A list mirror holds references to its items' mirrors, and each mirror's handle roots its guest object. A list that holds itself keeps its own mirror alive once C has seen it, and so does any cycle through mirrors and C objects. Reference counts never free such a cycle.
+
+```text
+ guest arena                     C heap
++--------------+   handle    +---------------------+
+| list  @0x4f10|<------------| mirror  ob_refcnt=1 |<-+
+|  [0] -> self |             |   ob_item[0] -------+--+
++--------------+             +---------------------+
+ C dropped its reference: the count of 1 is the list's own item
+```
+
+A full collection runs a cycle pass around its mark, as CPython's collector subtracts the references its containers hold. The pass tracks every mirror of a guest cell, every C instance and every container C builds. It subtracts each reference a tracked object holds on another: list, tuple and dict mirror items, `tp_traverse`, and a twin's reference to its instance. An object with a count left has a reference from outside and is reached.
+
+The handle of an unreached mirror roots nothing during the mark. A mirror becomes reached when its guest cell is marked, an instance when its twin is marked, and any object when a reached object references it. A reached mirror roots its guest cell again, so reachability passes between the heaps until nothing changes.
+
+The rest is garbage. Each garbage mirror loses its handle before the sweep, so its guest object dies in the same collection. After the cells move, the pass holds each garbage object, clears its references (`tp_clear` for an instance), and drops the holds, which frees them.
+
+A twin's instance dies only through the twin's finalizer. When nothing else reaches an instance, the pass queues its twin's finalizer and keeps the instance for this collection, so a cycle through a twin frees over two collections. The pass takes two arrays of one pointer per tracked object from the C heap, and a collection that finds no room skips it.
+
 ### Types
 
 The 51 static builtin types (`PyLong_Type` and the others) are data symbols of the bridge, bound one to one to the guest's builtin classes or to classes of the bridge's helpers. `PyCapsule_Type` is a C type of the bridge instead, so the death of a capsule's twin runs its destructor.
@@ -99,11 +120,11 @@ A cell runs on one thread. The GIL functions do nothing, and `PyGILState_Check` 
 
 ## Laws and invariants
 
-The prefix `X` names this chapter's laws. X1 to X3 are state invariants of the heaps, X4 and X5 are transition rules of calls, and X6 and X7 are bounds.
+The prefix `X` names this chapter's laws. X1 to X3 are state invariants of the heaps, X3 after each full collection, X4 and X5 are transition rules of calls, and X6 and X7 are bounds.
 
 - **X1. A guest object stays alive while C holds a reference to its mirror.** Inv `Alive`. Mutation `spec:unrooted`, `code:unrooted`. Test `sim:capi`.
 - **X2. Every live mirror's handle names its guest object's current cell, after any collection.** Inv `Current`. Mutation `spec:stale`, `code:stale_roots`. Test `sim:capi`.
-- **X3. No mirror outlives its last C reference.** Inv `NoIdleMirror`. Mutation `spec:leak`, `code:leak`. Test `sim:capi`.
+- **X3. No mirror outlives its last reference from outside a garbage cycle.** Inv `NoIdleMirror`. Mutation `spec:leak`, `spec:cycle`, `code:leak`, `code:cycle`. Test `sim:capi`.
 - **X4. An instruction calls its C function at most once, however often it reruns.** Inv `ExactlyOnce`. Mutation `spec:recall`, `spec:switch`, `code:recall`, `code:switch_rerun`. Test `sim:capi`.
 - **X5. A run never pauses, switches threads or waits for the host while a C frame is on its stack.** Inv `NoPauseInC`. Mutation `spec:pause`, `code:nested_runs_on`. Test `sim:capi`.
 - **X6. No cell takes a snapshot after a C extension loads.** Inv `NoSnapshotLoaded`. Mutation `spec:snap`, `code:snapshot_loaded`. Test `sim:capi`.
@@ -118,8 +139,8 @@ The prefix `X` names this chapter's laws. X1 to X3 are state invariants of the h
 
 ## Verification
 
-- `Capi.tla` model-checks X1 to X7 with two objects, three collections and a C heap that holds one mirror. Each law has a mutation config that TLC must reject by its invariant.
-- `tests/sim/capi.zig` runs the test extension under drawn fuel slices, forced collections, allocation failures and a full C heap, and checks each law as a property.
+- `Capi.tla` model-checks X1 to X7 with two objects, three collections and a C heap that holds two mirrors, which may reference each other. Each law has a mutation config that TLC must reject by its invariant.
+- `tests/sim/capi.zig` runs the test extension under drawn fuel slices, forced collections, allocation failures, a full C heap and preemption slices, and checks each law as a property. Its scripts build garbage cycles through lists and C nodes, and let other threads run inside C.
 - `zig build test:zig:capi` runs the test extension's cases through the Zig SDK. `test:zig:capi-core` runs them through a native core library's C ABI, and `test:ts:capi` through a wasm core and the TypeScript SDK. Each compares the output with CPython 3.15's.
 - The conformance corpus is CPython's `Lib/test/test_capi`, run against CPython's `_testcapi` built into a test-only core, with an expected-failures ratchet.
 - Nightly builds pinned numpy and pandas sources into a core and scores part of their test suites.

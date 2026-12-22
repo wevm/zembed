@@ -33,6 +33,16 @@
       ]
     },
     {
+      "id": "cycle",
+      "breaks": "X3",
+      "file": "src/python/gc.zig",
+      "find": "    const cycles = capi.enabled and !minor and capi.beginCycles(vm);\n",
+      "replace": "    const cycles = false;\n",
+      "check": [
+        "sim-capi"
+      ]
+    },
+    {
       "id": "recall",
       "breaks": "X4",
       "file": "src/python/capi/bridge.zig",

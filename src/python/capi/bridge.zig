@@ -25,6 +25,7 @@ const types = @import("types.zig");
 const invoke = @import("invoke.zig");
 const api = @import("api.zig");
 const hooks = @import("hooks.zig");
+const cycles = @import("cycles.zig");
 
 const Vm = vm_mod.Vm;
 const Err = vm_mod.Err;
@@ -119,6 +120,8 @@ pub const Bridge = struct {
     fuel_out: bool = false,
     /// Collections the bridge ran in place inside C.
     collections: u64 = 0,
+    /// The arrays of the cycle pass while a full collection runs it.
+    cycles: cycles.State = .{},
     /// The files C opened through the runtime (hooks.zig).
     files: hooks.Files = @splat(.{}),
     /// The jump buffer of the innermost guard, which `zembed_rt_abort` unwinds to.
@@ -215,6 +218,19 @@ pub const Bridge = struct {
             if (b.vm.heap.header(v.asRef()).id != slot.key) return "a mirror's handle names another cell";
         }
         return null;
+    }
+
+    /// The objects in the C heap: mirrors, C instances, and the values and containers C
+    /// built, for the fuzz target's check that a program leaves none behind (law X3).
+    pub fn objectCount(b: *const Bridge) u32 {
+        var n: u32 = 0;
+        var w: cheap.Heap.Walk = .{};
+        while (b.heap.step(&w)) |p| switch (b.heap.header(p).kind) {
+            .mirror, .instance, .value, .pending => n += 1,
+            .raw, .ctype, .aligned => {},
+        };
+        assert(w.off == b.heap.top);
+        return n;
     }
 
     pub fn addCallable(b: *Bridge, c: Callable) ?u32 {

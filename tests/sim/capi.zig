@@ -13,6 +13,8 @@
 //! - The bridge verifies after every slice: each mirror has a C reference (X3) and a handle
 //!   that names the guest cell of its identity (X1, X2), no C frame is open at a pause (X5),
 //!   and the C heap stays in its buffer with its block links intact (X7).
+//! - A run with room and no fault prints no `leaked`: a list that holds itself and nodes that
+//!   hold each other, once C dropped them, die within three full collections (law X3).
 //! - The guest heap verifies after each collection between slices.
 //! - A machine that loaded the extension refuses its image (X6).
 //! - A schedule with a fault ends with a status, never a crash.
@@ -47,6 +49,8 @@ const snippets = [_][]const u8{
     "import gc\ngc.collect()\nprint(t.held(), t.tick())\n",
     "try:\n    t.call_with(lambda x: [x] * {0} + 1, {1})\nexcept TypeError as e:\n    print('TypeError', e)\n",
     "t.release()\nprint(t.held(), t.kw_fast({0}, a={1}))\n",
+    "import weakref, gc\nclass P: pass\np = P()\nloop = [p, 'x' * {0}]\nloop.append(loop)\nt.hold((loop, {1}))\nt.release()\nr = weakref.ref(p)\ndel p, loop\nfor _ in range(3): gc.collect()\nprint('leaked' if r() is not None else 'freed')\n",
+    "import weakref, gc\nclass P: pass\np = P()\na = t.Node()\nb = t.Node(a)\na.value = [b, p, {0}]\nb.value = (a, b) if {2} % 2 else a\nr = weakref.ref(p)\ndel a, b, p\nfor _ in range(3): gc.collect()\nprint('leaked' if r() is not None else 'freed')\n",
     "import threading, _thread, gc\nw = threading.Thread(target=lambda: sum(range({0} * 10)))\nw.start()\nn0 = t.tick()\nt.call_with(lambda x: (t.tick(), _thread._yield(), [0] * x, gc.collect()), {1})\nprint('once' if t.tick() - n0 == 2 else 'recalled')\nw.join()\n",
 };
 
@@ -121,11 +125,13 @@ fn draw(rng: std.Random) Schedule {
         .memory = if (rng.uintLessThan(u32, 3) == 0) 12 << 20 else 32 << 20,
         .c_heap = heaps[rng.uintLessThan(usize, heaps.len)],
         .fail_after = if (rng.uintLessThan(u32, 4) == 0) rng.intRangeAtMost(u64, 1, 3_000) else 0,
-        .preempt = if (rng.boolean()) rng.intRangeAtMost(u32, 20, 3_000) else 0,
+        // A slice below what a switch itself spends, about 300 units, leaves the threads no
+        // fuel to progress, so the draw starts above it.
+        .preempt = if (rng.boolean()) rng.intRangeAtMost(u32, 1_000, 5_000) else 0,
     };
 }
 
-const Failure = error{ Unverified, Unequal, Snapshot, Crash, Recalled };
+const Failure = error{ Unverified, Unequal, Snapshot, Crash, Recalled, Leaked };
 
 /// Run `source` under `schedule`, checking the bridge and the heap after every slice.
 fn run(gpa: Allocator, arena: Allocator, source: []const u8, schedule: Schedule, rng: std.Random) !Outcome {
@@ -187,6 +193,14 @@ fn check(m: *python.Machine, b: anytype, slice: u64, collected: bool) Failure!vo
     }
 }
 
+/// Law X3: a run with room and no fault freed every garbage cycle its script built. A fault
+/// may skip the cycle pass, which needs room in the C heap.
+fn freed(seed: u64, stdout: []const u8) Failure!void {
+    if (std.mem.indexOf(u8, stdout, "leaked") == null) return;
+    std.debug.print("capi sim: seed {d}: a garbage cycle outlived its collections\n", .{seed});
+    return error.Leaked;
+}
+
 fn runSeed(gpa: Allocator, seed: u64, trace: bool) !void {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
@@ -200,6 +214,7 @@ fn runSeed(gpa: Allocator, seed: u64, trace: bool) !void {
     if (trace) std.debug.print("seed {d}:\n{s}", .{ seed, source });
     const ref = try run(gpa, arena, source, reference, rng);
     if (trace) std.debug.print("reference:\n{s}", .{ref.stdout});
+    try freed(seed, ref.stdout);
     if (ref.status != 0 or ref.limited) {
         std.debug.print("capi sim: seed {d}: the reference ended with {d}:\n{s}\n", .{ seed, ref.status, ref.stdout });
         return error.Crash;
@@ -210,6 +225,7 @@ fn runSeed(gpa: Allocator, seed: u64, trace: bool) !void {
         const o = try run(gpa, arena, source, s, rng);
         if (trace) std.debug.print("  ended {d}, {s}\n", .{ o.status, if (s.clean()) "compared" else "faulted" });
         if (!s.clean()) continue;
+        try freed(seed, o.stdout);
         if (o.status != ref.status or !std.mem.eql(u8, o.stdout, ref.stdout)) {
             std.debug.print("capi sim: seed {d}: {any} ended {d} and printed\n{s}{s}instead of\n{s}\n", .{ seed, s, o.status, o.stdout, o.stderr, ref.stdout });
             return error.Unequal;

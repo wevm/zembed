@@ -4,6 +4,7 @@ Capi	capi-deep	-	deep
 Capi	capi-mutation-unrooted	Alive
 Capi	capi-mutation-stale	Current
 Capi	capi-mutation-leak	NoIdleMirror
+Capi	capi-mutation-cycle	NoIdleMirror
 Capi	capi-mutation-recall	ExactlyOnce
 Capi	capi-mutation-switch	ExactlyOnce
 Capi	capi-mutation-pause	NoPauseInC
@@ -12,3 +13,4 @@ Capi	capi-mutation-overrun	Bounded
 Capi	capi-witness-rerun	NoRerun
 Capi	capi-witness-full-heap	NoFullHeap
 Capi	capi-witness-moved-mirror	NoMovedMirror
+Capi	capi-witness-cycle	NoGarbageCycle
