@@ -212,7 +212,7 @@ pub fn collect(vm: *Vm) void {
 
 fn collectCells(vm: *Vm, minor: bool) void {
     const h = &vm.heap;
-    if (capi.enabled) capi.beforeCollect(vm);
+    if (capi.enabled) capi.beforeCollect(vm, minor);
     // Cells move, so cached class lookups name stale offsets.
     vm.attr_epoch +%= 1;
     vm.move_epoch +%= 1;

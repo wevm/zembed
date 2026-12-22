@@ -27,3 +27,10 @@ gc.collect()
 print(t.held())
 t.release()
 print(t.sum_fast(*range(100)))
+# C instances that own large buffers die only through their twins' finalizers, so the C
+# heap's growth asks for collections, as a loop of numpy arrays does.
+total = 0
+for i in range(400):
+    blob = t.Blob(200_000)
+    total += len(blob)
+print(total)

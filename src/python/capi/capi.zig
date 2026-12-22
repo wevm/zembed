@@ -103,10 +103,11 @@ pub fn rerun(vm: *Vm) bool {
     return bridge.takeRerun(vm);
 }
 
-/// Drop the stored results of C calls whose instructions finished, before a collection.
-pub fn beforeCollect(vm: *Vm) void {
+/// Drop the stored results of C calls whose instructions finished, before a collection, and
+/// measure the C heap's growth from a full one.
+pub fn beforeCollect(vm: *Vm, minor: bool) void {
     if (!enabled) return;
-    bridge.prune(vm);
+    bridge.beforeCollect(vm, minor);
 }
 
 /// Start the cycle pass of a full collection before it marks, and return whether it runs

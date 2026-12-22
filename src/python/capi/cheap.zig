@@ -14,7 +14,8 @@
 //! links. `free`, `realloc`, `take` and `verify` check both and panic with the block's offset,
 //! so a write past a block or into a freed one stops at the next check instead of corrupting
 //! the free lists. A freed block first waits in a quarantine of the last `quarantine_len`
-//! frees, filled except for an object's type, so a stale write names the type it hit.
+//! frees, at most a 16th of the buffer, filled except for an object's type, so a stale write
+//! names the type it hit.
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -89,9 +90,13 @@ pub const Heap = struct {
     /// Refuse every allocation after this many, for the simulation. Zero is off.
     fail_after: u64 = 0,
     allocations: u64 = 0,
-    /// The offsets of the blocks in quarantine, as a ring, in checking mode.
+    /// The offsets of the blocks in quarantine, oldest first from `quarantine_head`, as a
+    /// ring, in checking mode.
     quarantine: [quarantine_len]u32 = @splat(0),
-    quarantine_next: u32 = 0,
+    quarantine_head: u32 = 0,
+    quarantine_count: u32 = 0,
+    /// The bytes of the blocks in quarantine, which stay under a 16th of the buffer.
+    quarantine_bytes: u64 = 0,
 
     pub fn init(buffer: []align(16) u8) Heap {
         assert(buffer.len <= std.math.maxInt(u32));
@@ -296,22 +301,35 @@ pub const Heap = struct {
         return std.mem.span(name.* orelse return "?");
     }
 
-    /// Fill the block in use at `off` and hold it in quarantine, returning the block it
-    /// pushes out, or 0. An object keeps its type word.
-    fn hold(h: *Heap, off: u32) u32 {
+    /// Fill the block in use at `off` and hold it in quarantine, after the oldest blocks
+    /// leave it to make room. An object keeps its type word.
+    fn hold(h: *Heap, off: u32) void {
         comptime assert(checked);
         const hd = h.at(off);
         assert(hd.used == 1);
         assert(hd.pad != held);
+        while (h.quarantine_count == quarantine_len or
+            h.quarantine_bytes + hd.size > h.bytes.len / 16) h.evict();
         hd.pad = held;
         const keep: u32 = if (isObject(hd.kind)) 16 else 0;
         @memset(h.bytes[off + 16 .. off + 16 + keep / 2], dead_byte);
         @memset(h.bytes[off + 16 + keep .. off + hd.size], dead_byte);
-        const slot = &h.quarantine[h.quarantine_next];
-        h.quarantine_next = (h.quarantine_next + 1) % quarantine_len;
-        const out = slot.*;
-        slot.* = off;
-        return out;
+        h.quarantine[(h.quarantine_head + h.quarantine_count) % quarantine_len] = off;
+        h.quarantine_count += 1;
+        h.quarantine_bytes += hd.size;
+    }
+
+    /// Return the oldest block in quarantine to the free lists, once its fill holds.
+    fn evict(h: *Heap) void {
+        comptime assert(checked);
+        assert(h.quarantine_count > 0);
+        const off = h.quarantine[h.quarantine_head];
+        h.quarantine_head = (h.quarantine_head + 1) % quarantine_len;
+        h.quarantine_count -= 1;
+        if (!h.still(off)) h.fault(off, "a freed block was written");
+        h.quarantine_bytes -= h.at(off).size;
+        h.at(off).pad = 0;
+        h.release(off);
     }
 
     /// Whether the block in quarantine at `off` still holds its fill.
@@ -409,11 +427,9 @@ pub const Heap = struct {
         if (!checked) return h.release(off);
         if (hd.pad == held) h.fault(off, "a block was freed twice");
         if (!h.sealed(off)) h.fault(off, "a block was written past its end");
-        const out = h.hold(off);
-        if (out == 0) return;
-        if (!h.still(out)) h.fault(out, "a freed block was written");
-        h.at(out).pad = 0;
-        h.release(out);
+        // A block too large for the quarantine returns at once, filled as free.
+        if (hd.size > h.bytes.len / 16) return h.release(off);
+        h.hold(off);
     }
 
     /// Return the block in use at `start` to the free lists or the untouched tail.

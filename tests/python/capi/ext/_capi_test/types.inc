@@ -395,6 +395,54 @@ static PyTypeObject CountdownType = {
     .tp_new = countdown_new,
 };
 
+/* A C instance that owns a large buffer, as an ndarray owns its data, freed with it. */
+typedef struct {
+    PyObject_HEAD
+    char *data;
+    Py_ssize_t size;
+} BlobObject;
+
+static PyObject *blob_new(PyTypeObject *type, PyObject *args, PyObject *kwds) {
+    (void)kwds;
+    Py_ssize_t size = 0;
+    if (!PyArg_ParseTuple(args, "n:Blob", &size))
+        return NULL;
+    BlobObject *self = (BlobObject *)type->tp_alloc(type, 0);
+    if (!self)
+        return NULL;
+    self->data = PyMem_Malloc((size_t)size);
+    if (!self->data) {
+        Py_DECREF(self);
+        return PyErr_NoMemory();
+    }
+    memset(self->data, 1, (size_t)size);
+    self->size = size;
+    return (PyObject *)self;
+}
+
+static void blob_dealloc(PyObject *op) {
+    PyMem_Free(((BlobObject *)op)->data);
+    Py_TYPE(op)->tp_free(op);
+}
+
+static Py_ssize_t blob_length(PyObject *op) {
+    return ((BlobObject *)op)->size;
+}
+
+static PySequenceMethods blob_as_sequence = {
+    .sq_length = blob_length,
+};
+
+static PyTypeObject BlobType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_capi_test.Blob",
+    .tp_basicsize = sizeof(BlobObject),
+    .tp_dealloc = blob_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_as_sequence = &blob_as_sequence,
+    .tp_new = blob_new,
+};
+
 /* A static type with only mapping slots, as numpy's dtype, which C reads as no sequence. */
 static Py_ssize_t table_length(PyObject *op) {
     (void)op;
@@ -722,6 +770,10 @@ static int add_types(PyObject *module) {
     if (PyType_Ready(&CountdownType) < 0)
         return -1;
     if (PyModule_AddObjectRef(module, "Countdown", (PyObject *)&CountdownType) < 0)
+        return -1;
+    if (PyType_Ready(&BlobType) < 0)
+        return -1;
+    if (PyModule_AddObjectRef(module, "Blob", (PyObject *)&BlobType) < 0)
         return -1;
     if (PyType_Ready(&TableType) < 0)
         return -1;

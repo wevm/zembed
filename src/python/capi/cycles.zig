@@ -272,7 +272,7 @@ fn scan(b: *Bridge) u32 {
 
 /// Queue the finalizer of each unmarked twin of an unreached instance, as the sweep would,
 /// and keep it with its instance. A full queue keeps the twin unqueued for a later
-/// collection. Returns how many instances it reached.
+/// collection, which `Bridge.deferred` asks for. Returns how many instances it reached.
 fn resurrect(b: *Bridge, context: anytype, comptime markCell: anytype) u32 {
     const st = &b.cycles;
     const vm = b.vm;
@@ -287,7 +287,7 @@ fn resurrect(b: *Bridge, context: anytype, comptime markCell: anytype) u32 {
                 th.flags |= heap_mod.finalized;
                 vm.final_queue[vm.final_len] = t;
                 vm.final_len += 1;
-            }
+            } else if (th.flags & heap_mod.finalized == 0) b.deferred = true;
             markCell(context, t);
         }
         // An instance with a handle dies only through its twin, so the pass never frees it.

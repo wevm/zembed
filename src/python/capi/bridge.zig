@@ -121,6 +121,11 @@ pub const Bridge = struct {
     fuel_out: bool = false,
     /// Collections the bridge ran in place inside C.
     collections: u64 = 0,
+    /// The C heap's bytes in use when the last full collection began, which `press` measures
+    /// growth from.
+    pressure_base: u64 = 0,
+    /// A full collection deferred finalizers since the last one began.
+    deferred: bool = false,
     /// The arrays of the cycle pass while a full collection runs it.
     cycles: cycles.State = .{},
     /// The files C opened through the runtime (hooks.zig).
@@ -408,6 +413,17 @@ pub fn prune(vm: *Vm) void {
     assert(kept <= max_pending);
 }
 
+/// Prepare for a collection: prune the finished results, and measure the C heap's growth
+/// from a full collection on, since a minor one never reaches the twins it promoted.
+pub fn beforeCollect(vm: *Vm, minor: bool) void {
+    const b = of(vm) orelse return;
+    if (!minor) {
+        b.pressure_base = b.heap.used;
+        b.deferred = false;
+    }
+    prune(vm);
+}
+
 /// Whether the running instruction stored a C result that its rerun commits. Nothing may run
 /// before that rerun: a finalizer would spend fuel, so the rerun's key would miss the entry
 /// and call C again (law X4).
@@ -479,6 +495,8 @@ pub fn call(vm: *Vm, index: u32, a: Args) Err!Value {
         b.rerun = true;
         return error.NeedGc;
     }
+    // The rerun after the collection commits the stored result (law X4).
+    if (press(b)) return error.NeedGc;
     return commit(b, vm, slot);
 }
 
@@ -542,6 +560,25 @@ pub fn finishCall(b: *Bridge, slot: *Pending) void {
         slot.result = .{ .err = true };
     }
     slot.exc = b.newHandle(err);
+}
+
+/// Whether the instruction whose C call returned asks for a full collection before its rerun
+/// commits the result: the C heap grew by an eighth of its buffer since the last full one
+/// began, or the finalizers ran that a full collection queued while it deferred more. C
+/// objects that only a twin keeps, such as numpy's arrays, die through the twin's finalizer,
+/// and the guest heap alone never fills for them, as PyPy's cpyext adds memory pressure for
+/// C allocations. Only a call outside C asks, so the finalizers run before the next one.
+fn press(b: *Bridge) bool {
+    const vm = b.vm;
+    if (vm.final_deferred) b.deferred = true;
+    // A retry after a collection that asks for another fails as out of memory.
+    if (b.depth != 0 or vm.retry_after_gc) return false;
+    const grown = b.heap.used -| b.pressure_base;
+    const drained = b.deferred and vm.final_len == 0 and !vm.finalizing;
+    if (grown <= b.heap.bytes.len / 8 and !drained) return false;
+    vm.heap.full_due = true;
+    assert(b.rerun == false);
+    return true;
 }
 
 fn commit(b: *Bridge, vm: *Vm, p: *Pending) Err!Value {
