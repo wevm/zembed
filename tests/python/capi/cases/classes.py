@@ -100,3 +100,11 @@ class Mixed(Mixin, t.Counter):
 
 m = Mixed(7, step=3, label="m")
 print(m.kind(), m.count, m.step, m.label, m.incr(2), m)
+# An iterator that ends with NULL and no exception leaves no C result waiting on a rerun,
+# so a loop that ends many of them never fills the table of waiting C calls.
+total = 0
+for i in range(200):
+    total += sum(t.Countdown(3))
+    for v in t.Countdown(2):
+        total += v
+print(total, list(t.Countdown(4)), next(t.Countdown(0), "empty"))

@@ -25,3 +25,4 @@ class True instance
 class instance
 Counter Counter.doubled Twice the count. None
 mixed 7 3 m 13 Counter(13, step=3, label='m')
+1800 [4, 3, 2, 1] empty

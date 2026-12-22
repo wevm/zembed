@@ -394,14 +394,15 @@ fn freePending(b: *Bridge) ?*Pending {
     return null;
 }
 
-/// Release each consumed entry whose instruction finished, before a collection marks: its
-/// frame left the chain of running frames or moved past the call. No rerun can commit it
-/// again, and its handle would keep the result alive (law X3).
+/// Release each entry whose instruction finished, before a collection marks: its frame left
+/// the chain of running frames or moved past the call. No rerun can commit it again, and its
+/// handle would keep the result alive (law X3). An entry its instruction never consumed, such
+/// as the NULL that ends a C iterator, goes too, or the table fills.
 pub fn prune(vm: *Vm) void {
     const b = of(vm) orelse return;
     var kept: u32 = 0;
     for (&b.pending) |*p| {
-        if (!p.used or !p.consumed or p.frame == 0) continue;
+        if (!p.used or p.frame == 0) continue;
         if (onChain(vm, p.frame, p.pc)) kept += 1 else releasePending(b, p);
     }
     assert(kept <= max_pending);

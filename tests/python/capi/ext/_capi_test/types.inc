@@ -360,6 +360,41 @@ static PyTypeObject SquaresType = {
     .tp_new = PyType_GenericNew,
 };
 
+/* An iterator whose tp_iternext ends with NULL and no exception, as numpy's flat iterators
+   and Cython generators end. */
+typedef struct {
+    PyObject_HEAD
+    long left;
+} CountdownObject;
+
+static PyObject *countdown_new(PyTypeObject *type, PyObject *args, PyObject *kwds) {
+    (void)kwds;
+    long left = 0;
+    if (!PyArg_ParseTuple(args, "l:Countdown", &left))
+        return NULL;
+    CountdownObject *self = (CountdownObject *)type->tp_alloc(type, 0);
+    if (self)
+        self->left = left;
+    return (PyObject *)self;
+}
+
+static PyObject *countdown_next(PyObject *op) {
+    CountdownObject *self = (CountdownObject *)op;
+    if (self->left <= 0)
+        return NULL;
+    return PyLong_FromLong(self->left--);
+}
+
+static PyTypeObject CountdownType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_capi_test.Countdown",
+    .tp_basicsize = sizeof(CountdownObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_iter = PyObject_SelfIter,
+    .tp_iternext = countdown_next,
+    .tp_new = countdown_new,
+};
+
 /* A static subclass of float whose tp_new calls float's, as numpy's float64 does. */
 static PyObject *celsius_new(PyTypeObject *type, PyObject *args, PyObject *kwds) {
     return PyFloat_Type.tp_new(type, args, kwds);
@@ -610,6 +645,10 @@ static int add_types(PyObject *module) {
     if (PyType_Ready(&SquaresType) < 0)
         return -1;
     if (PyModule_AddObjectRef(module, "Squares", (PyObject *)&SquaresType) < 0)
+        return -1;
+    if (PyType_Ready(&CountdownType) < 0)
+        return -1;
+    if (PyModule_AddObjectRef(module, "Countdown", (PyObject *)&CountdownType) < 0)
         return -1;
     MetaType.tp_base = &PyType_Type;
     SubTaggedType.tp_base = &TaggedType;
