@@ -421,6 +421,7 @@ pub fn prune(vm: *Vm) void {
 pub fn beforeCollect(vm: *Vm, minor: bool) void {
     const b = of(vm) orelse return;
     if (!minor) {
+        b.heap.sweep();
         b.pressure_base = b.heap.used;
         b.deferred = false;
     }
@@ -462,7 +463,13 @@ fn releasePending(b: *Bridge, p: *Pending) void {
     assert(p.used);
     if (p.value != 0) b.freeHandle(p.value);
     if (p.exc != 0) b.freeHandle(p.exc);
-    if (p.result.obj) |o| convert.decref(o);
+    // The last reference runs the type's deallocator, whose C API calls need the bridge,
+    // also when a collection or a top-level call releases the entry.
+    if (p.result.obj) |o| {
+        const scope = Scope.enter(b, b.vm);
+        defer scope.leave();
+        convert.decref(o);
+    }
     p.* = .{};
 }
 

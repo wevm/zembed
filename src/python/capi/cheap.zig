@@ -25,8 +25,9 @@ pub const checked: bool = @import("python_capi").checked;
 const red: u32 = if (checked) 16 else 0;
 /// The fill after a payload in use.
 const red_byte: u8 = 0xfd;
-/// The fill of a free block after its links.
-const dead_byte: u8 = 0xdb;
+/// The fill of a free block after its links. It stays below 0x80, so a stale `Py_DECREF`
+/// reads a positive count and writes it, where a negative one reads as immortal.
+const dead_byte: u8 = 0x6b;
 /// The freed blocks that wait, still in use to the lists, before they return to them.
 const quarantine_len: u32 = if (checked) 4096 else 0;
 /// The `pad` of a block in quarantine.
@@ -241,6 +242,27 @@ pub const Heap = struct {
         if (size < min_block or size % 16 != 0 or size > h.top - off) return false;
         for (h.bytes[off + 24 .. off + size]) |byte| if (byte != dead_byte) return false;
         return true;
+    }
+
+    /// Stop at the first block whose red zone or fill broke. Checking mode sweeps the heap
+    /// before each full collection, so a write past a block that C never frees stops too.
+    pub fn sweep(h: *const Heap) void {
+        if (!checked) return;
+        var off: u32 = 16;
+        var n: u32 = 0;
+        while (off < h.top) : (n += 1) {
+            assert(n <= h.bytes.len / min_block);
+            const hd = h.at(off);
+            assert(hd.size >= min_block);
+            const broken = if (hd.used == 0)
+                !h.dead(off)
+            else if (hd.pad == held) !h.still(off) else !h.sealed(off);
+            if (broken and hd.used == 1 and hd.pad != held) {
+                h.fault(off, "a block was written past its end");
+            }
+            if (broken) h.fault(off, "a freed block was written");
+            off += hd.size;
+        }
     }
 
     /// Stop on a broken red zone or free fill: C wrote past a block or into a freed one. The
