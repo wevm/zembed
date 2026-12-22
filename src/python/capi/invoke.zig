@@ -334,6 +334,26 @@ fn int(i: isize) Ret {
     return .{ .int = i, .is_int = true, .err = i < 0 };
 }
 
+/// The tp_new that makes an instance of `sub`: its solid base's, the nearest type in its chain
+/// of bases that no Python class mirrors. CPython's type call takes the tp_new a class
+/// inherits from that base, whichever C base's `__new__` comes first in its MRO. pandas'
+/// MultiIndexUIntEngine lists BaseMultiIndexCodesEngine first and takes UInt64Engine's layout,
+/// whose tp_new alone sets the vtable that its `__init__` calls through.
+fn newOf(b: *Bridge, c: Callable, sub: *Object) *const anyopaque {
+    const meta = sub.ty orelse return c.func.?;
+    if (meta.flags & abi.tpflags_type_subclass == 0) return c.func.?;
+    var t: *abi.Type = @ptrCast(@alignCast(sub));
+    var steps: u32 = 0;
+    while (b.heap.contains(t) and b.heap.header(t).kind == .mirror) : (steps += 1) {
+        assert(steps < 1024);
+        t = t.base_type orelse return c.func.?;
+    }
+    if (t == &convert.s.PyBaseObject_Type) return c.func.?;
+    const new = t.new orelse return c.func.?;
+    assert(c.kind == .new);
+    return @ptrCast(new);
+}
+
 /// Call C once with the prepared frame.
 pub fn run(b: *Bridge, c: Callable, f: *Frame) Ret {
     return switch (c.kind) {
@@ -342,7 +362,7 @@ pub fn run(b: *Bridge, c: Callable, f: *Frame) Ret {
         .setter => int(cast.call(*const fn (?*Object, ?*Object, ?*anyopaque) callconv(.c) c_int, c.func.?, .{ f.self, f.extra, c.data })),
         .member_get => obj(api.memberGet(b, f.self.?, @ptrCast(@alignCast(c.data.?)))),
         .member_set => int(api.memberSet(b, f.self.?, @ptrCast(@alignCast(c.data.?)), f.extra)),
-        .new => obj(cast.call(ObjFn3, c.func.?, .{ f.self, f.args, f.kwargs })),
+        .new => obj(cast.call(ObjFn3, newOf(b, c, f.self.?), .{ f.self, f.args, f.kwargs })),
         .init => int(cast.call(CIntFn3, c.func.?, .{ f.self, f.args, f.kwargs })),
         .finalize => blk: {
             api.dropTwin(b, f.self.?);

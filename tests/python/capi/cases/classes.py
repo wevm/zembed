@@ -100,6 +100,16 @@ class Mixed(Mixin, t.Counter):
 
 m = Mixed(7, step=3, label="m")
 print(m.kind(), m.count, m.step, m.label, m.incr(2), m)
+
+
+# A class makes its instances with its solid base's tp_new, though another C base's __new__
+# comes first in its MRO, as pandas' MultiIndexUIntEngine does.
+class Both(t.Plain, t.Counter):
+    pass
+
+
+both = Both(5, step=2)
+print(both.count, both.step, both)
 # A C type is a sequence by sq_item and a mapping by mp_subscript, as numpy's dtype, which
 # has only mapping slots, reads as no sequence.
 print(t.protocols(t.Table()), t.protocols(t.Squares()), t.protocols(t.Counter()))

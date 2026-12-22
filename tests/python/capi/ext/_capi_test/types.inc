@@ -530,6 +530,15 @@ static PyTypeObject TableType = {
     .tp_new = PyType_GenericNew,
 };
 
+/* A static base with no fields and its own tp_new, as pandas' BaseMultiIndexCodesEngine. */
+static PyTypeObject PlainType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_capi_test.Plain",
+    .tp_basicsize = sizeof(PyObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+    .tp_new = PyType_GenericNew,
+};
+
 /* Whether C reads `arg` as a sequence and as a mapping. */
 static PyObject *protocols(PyObject *module, PyObject *arg) {
     (void)module;
@@ -844,6 +853,10 @@ static int add_types(PyObject *module) {
     if (PyType_Ready(&TableType) < 0)
         return -1;
     if (PyModule_AddObjectRef(module, "Table", (PyObject *)&TableType) < 0)
+        return -1;
+    if (PyType_Ready(&PlainType) < 0)
+        return -1;
+    if (PyModule_AddObjectRef(module, "Plain", (PyObject *)&PlainType) < 0)
         return -1;
     if (PyModule_AddFunctions(module, type_functions) < 0)
         return -1;

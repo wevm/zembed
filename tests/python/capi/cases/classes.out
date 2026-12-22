@@ -25,6 +25,7 @@ class True instance
 class instance
 Counter Counter.doubled Twice the count. None
 mixed 7 3 m 13 Counter(13, step=3, label='m')
+5 2 Counter(5, step=2, label='unnamed')
 (0, 1) (1, 0) (1, 0)
 (1, 1) (0, 1) (1, 1) (1, 1) (0, 0)
 (1, 1)
