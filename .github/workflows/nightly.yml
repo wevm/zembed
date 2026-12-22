@@ -10,7 +10,7 @@ on:
 jobs:
   # The Linux suites outside Verify, one per job: every tool and lab compiled, the corpora and
   # module graphs, every Intl parity case (Verify samples every eighth), migration and Wasm
-  # hosts, Wasm sizes, and the size budget of the macOS cell. The simulation jobs below run the
+  # hosts, Wasm sizes, the size budget of the macOS cell, and the C API bridge. The simulation jobs below run the
   # gate seeds.
   linux:
     name: Linux · ${{ matrix.name }}
@@ -25,6 +25,11 @@ jobs:
           - { name: Wasm hosts, group: test-hosts }
           - { name: Wasm sizes, group: 'wasm budget' }
           - { name: macOS size, group: 'budget-native -Dtarget=aarch64-macos' }
+          # The C API bridge on the test extension: in process with its runtime and sim, then
+          # end to end through a native core's C ABI and a wasm core's TypeScript SDK.
+          - { name: C API, group: 'test:zig:capi sim-capi test:python:capi-rt' }
+          - { name: C API core, group: 'test:zig:capi-core' }
+          - { name: C API wasm, group: 'test:ts:capi' }
     timeout-minutes: 7
 
     steps:

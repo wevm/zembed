@@ -15,6 +15,7 @@ const abi = @import("abi.zig");
 const bridge = @import("bridge.zig");
 const convert = @import("convert.zig");
 const api = @import("api.zig");
+const cast = @import("cast.zig");
 
 const Vm = vm_mod.Vm;
 const Err = vm_mod.Err;
@@ -277,8 +278,10 @@ fn prepareSlot(b: *Bridge, c: Callable, a: Args, f: *Frame) Err!void {
         return;
     }
     if (c.slot == .item or c.slot == .set_seq_item or c.slot == .del_seq_item) {
-        f.index = num.toI64(vm, a.at(1)) orelse
+        const i = num.toI64(vm, a.at(1)) orelse
             return vm.typeError("sequence index must be integer, not '{s}'", .{@import("../object.zig").typeName(vm, a.at(1))});
+        f.index = std.math.cast(isize, i) orelse
+            return vm.raiseMsg(.IndexError, "cannot fit 'int' into an index-sized integer");
     }
     f.self = try mirror(b, f, a.at(0));
     if (n >= 1) f.args = try mirror(b, f, a.at(1));
@@ -296,10 +299,6 @@ pub fn release(b: *Bridge, f: *Frame) void {
 fn kwCount(f: *const Frame) usize {
     const names = f.kwnames orelse return 0;
     return convert.tupleItems(names).len;
-}
-
-fn cast(comptime T: type, p: ?*const anyopaque) T {
-    return @ptrCast(@alignCast(p.?));
 }
 
 const ObjFn1 = *const fn (?*Object) callconv(.c) ?*Object;
@@ -322,12 +321,12 @@ fn int(i: isize) Ret {
 pub fn run(b: *Bridge, c: Callable, f: *Frame) Ret {
     return switch (c.kind) {
         .function => runFunction(c, f),
-        .getter => obj(cast(*const fn (?*Object, ?*anyopaque) callconv(.c) ?*Object, c.func)(f.self, c.data)),
-        .setter => int(cast(*const fn (?*Object, ?*Object, ?*anyopaque) callconv(.c) c_int, c.func)(f.self, f.extra, c.data)),
+        .getter => obj(cast.call(*const fn (?*Object, ?*anyopaque) callconv(.c) ?*Object, c.func.?, .{ f.self, c.data })),
+        .setter => int(cast.call(*const fn (?*Object, ?*Object, ?*anyopaque) callconv(.c) c_int, c.func.?, .{ f.self, f.extra, c.data })),
         .member_get => obj(api.memberGet(b, f.self.?, @ptrCast(@alignCast(c.data.?)))),
         .member_set => int(api.memberSet(b, f.self.?, @ptrCast(@alignCast(c.data.?)), f.extra)),
-        .new => obj(cast(ObjFn3, c.func)(f.self, f.args, f.kwargs)),
-        .init => int(cast(CIntFn3, c.func)(f.self, f.args, f.kwargs)),
+        .new => obj(cast.call(ObjFn3, c.func.?, .{ f.self, f.args, f.kwargs })),
+        .init => int(cast.call(CIntFn3, c.func.?, .{ f.self, f.args, f.kwargs })),
         .finalize => blk: {
             api.dropTwin(b, f.self.?);
             break :blk .{ .obj = convert.none() };
@@ -340,48 +339,48 @@ fn runFunction(c: Callable, f: *Frame) Ret {
     const vec = f.vector();
     const conv = c.flags & (abi.meth_varargs | abi.meth_fastcall | abi.meth_noargs | abi.meth_o | abi.meth_keywords);
     return obj(switch (conv) {
-        abi.meth_noargs, abi.meth_o, abi.meth_varargs => cast(ObjFn2, c.func)(f.self, f.args),
-        abi.meth_varargs | abi.meth_keywords => cast(ObjFn3, c.func)(f.self, f.args, f.kwargs),
-        abi.meth_fastcall => cast(*const fn (?*Object, [*]?*Object, isize) callconv(.c) ?*Object, c.func)(f.self, vec, @intCast(f.nargs)),
-        abi.meth_fastcall | abi.meth_keywords => cast(*const fn (?*Object, [*]?*Object, isize, ?*Object) callconv(.c) ?*Object, c.func)(f.self, vec, @intCast(f.nargs), f.kwnames),
+        abi.meth_noargs, abi.meth_o, abi.meth_varargs => cast.call(ObjFn2, c.func.?, .{ f.self, f.args }),
+        abi.meth_varargs | abi.meth_keywords => cast.call(ObjFn3, c.func.?, .{ f.self, f.args, f.kwargs }),
+        abi.meth_fastcall => cast.call(*const fn (?*Object, [*]?*Object, isize) callconv(.c) ?*Object, c.func.?, .{ f.self, vec, @as(isize, @intCast(f.nargs)) }),
+        abi.meth_fastcall | abi.meth_keywords => cast.call(*const fn (?*Object, [*]?*Object, isize, ?*Object) callconv(.c) ?*Object, c.func.?, .{ f.self, vec, @as(isize, @intCast(f.nargs)), f.kwnames }),
         else => unreachable,
     });
 }
 
 fn runSlot(c: Callable, f: *Frame) Ret {
     return switch (c.slot) {
-        .unary, .next => obj(cast(ObjFn1, c.func)(f.self)),
+        .unary, .next => obj(cast.call(ObjFn1, c.func.?, .{f.self})),
         .hash => blk: {
-            const h = cast(IntFn1, c.func)(f.self);
+            const h = cast.call(IntFn1, c.func.?, .{f.self});
             break :blk .{ .int = h, .is_int = true, .err = h == -1 };
         },
-        .length => int(cast(IntFn1, c.func)(f.self)),
-        .call => obj(cast(ObjFn3, c.func)(f.self, f.args, f.kwargs)),
-        .richcompare => obj(cast(*const fn (?*Object, ?*Object, c_int) callconv(.c) ?*Object, c.func)(f.self, f.args, c.op)),
-        .binary => obj(cast(ObjFn2, c.func)(f.self, f.args)),
-        .binary_r => obj(cast(ObjFn2, c.func)(f.args, f.self)),
-        .ternary => obj(cast(ObjFn3, c.func)(f.self, f.args, f.extra orelse convert.none())),
-        .ternary_r => obj(cast(ObjFn3, c.func)(f.args, f.self, f.extra orelse convert.none())),
+        .length => int(cast.call(IntFn1, c.func.?, .{f.self})),
+        .call => obj(cast.call(ObjFn3, c.func.?, .{ f.self, f.args, f.kwargs })),
+        .richcompare => obj(cast.call(*const fn (?*Object, ?*Object, c_int) callconv(.c) ?*Object, c.func.?, .{ f.self, f.args, c.op })),
+        .binary => obj(cast.call(ObjFn2, c.func.?, .{ f.self, f.args })),
+        .binary_r => obj(cast.call(ObjFn2, c.func.?, .{ f.args, f.self })),
+        .ternary => obj(cast.call(ObjFn3, c.func.?, .{ f.self, f.args, f.extra orelse convert.none() })),
+        .ternary_r => obj(cast.call(ObjFn3, c.func.?, .{ f.args, f.self, f.extra orelse convert.none() })),
         .item => blk: {
             var i = f.index;
             if (i < 0 and c.aux != null) {
-                const n = cast(IntFn1, c.aux)(f.self);
+                const n = cast.call(IntFn1, c.aux.?, .{f.self});
                 if (n < 0) break :blk .{ .err = true };
                 i += n;
             }
-            break :blk obj(cast(*const fn (?*Object, isize) callconv(.c) ?*Object, c.func)(f.self, i));
+            break :blk obj(cast.call(*const fn (?*Object, isize) callconv(.c) ?*Object, c.func.?, .{ f.self, i }));
         },
-        .setitem => int(cast(CIntFn3, c.func)(f.self, f.args, f.extra)),
-        .delitem => int(cast(CIntFn3, c.func)(f.self, f.args, null)),
-        .set_seq_item => int(cast(*const fn (?*Object, isize, ?*Object) callconv(.c) c_int, c.func)(f.self, f.index, f.extra)),
-        .del_seq_item => int(cast(*const fn (?*Object, isize, ?*Object) callconv(.c) c_int, c.func)(f.self, f.index, null)),
-        .contains => int(cast(CIntFn2, c.func)(f.self, f.args)),
-        .inquiry => int(cast(CIntFn1, c.func)(f.self)),
-        .setattr => int(cast(CIntFn3, c.func)(f.self, f.args, f.extra)),
-        .delattr => int(cast(CIntFn3, c.func)(f.self, f.args, null)),
-        .descr_get => obj(cast(ObjFn3, c.func)(f.self, f.args, f.extra)),
-        .descr_set => int(cast(CIntFn3, c.func)(f.self, f.args, f.extra)),
-        .descr_delete => int(cast(CIntFn3, c.func)(f.self, f.args, null)),
+        .setitem => int(cast.call(CIntFn3, c.func.?, .{ f.self, f.args, f.extra })),
+        .delitem => int(cast.call(CIntFn3, c.func.?, .{ f.self, f.args, null })),
+        .set_seq_item => int(cast.call(*const fn (?*Object, isize, ?*Object) callconv(.c) c_int, c.func.?, .{ f.self, f.index, f.extra })),
+        .del_seq_item => int(cast.call(*const fn (?*Object, isize, ?*Object) callconv(.c) c_int, c.func.?, .{ f.self, f.index, null })),
+        .contains => int(cast.call(CIntFn2, c.func.?, .{ f.self, f.args })),
+        .inquiry => int(cast.call(CIntFn1, c.func.?, .{f.self})),
+        .setattr => int(cast.call(CIntFn3, c.func.?, .{ f.self, f.args, f.extra })),
+        .delattr => int(cast.call(CIntFn3, c.func.?, .{ f.self, f.args, null })),
+        .descr_get => obj(cast.call(ObjFn3, c.func.?, .{ f.self, f.args, f.extra })),
+        .descr_set => int(cast.call(CIntFn3, c.func.?, .{ f.self, f.args, f.extra })),
+        .descr_delete => int(cast.call(CIntFn3, c.func.?, .{ f.self, f.args, null })),
     };
 }
 

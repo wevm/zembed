@@ -10,6 +10,7 @@ const object = @import("../object.zig");
 const coll = @import("../coll.zig");
 const text = @import("../text.zig");
 const abi = @import("abi.zig");
+const cast = @import("cast.zig");
 const cheap = @import("cheap.zig");
 const bridge = @import("bridge.zig");
 const convert = @import("convert.zig");
@@ -97,7 +98,7 @@ pub export fn zembed_mirror_dealloc(o: *Object) void {
 /// The deallocator a C type without its own takes: free the object through its type.
 pub export fn zembed_instance_dealloc(o: *Object) void {
     const ty = o.ty.?;
-    if (ty.free) |f| f(o) else PyObject_Free(o);
+    if (ty.free) |f| cast.call(@TypeOf(f), f, .{o}) else PyObject_Free(o);
     if (ty.flags & abi.tpflags_heaptype != 0) convert.decref(@ptrCast(ty));
 }
 
@@ -275,7 +276,7 @@ pub export fn PyType_GenericNew(ty: *abi.Type, args: ?*Object, kwargs: ?*Object)
     _ = args;
     _ = kwargs;
     const f = ty.alloc orelse return PyType_GenericAlloc(ty, 0);
-    return f(ty, 0);
+    return cast.call(@TypeOf(f), f, .{ ty, @as(abi.Ssize, 0) });
 }
 
 pub export fn PyType_Ready(ty: *abi.Type) c_int {
@@ -544,7 +545,7 @@ pub export fn PyException_SetTraceback(e: ?*Object, tb: ?*Object) c_int {
 /// and multi-phase init returns a definition that becomes a module here.
 pub fn initModule(b: *Bridge, ext: bridge.Extension) ?*Object {
     const init = ext.init orelse return null;
-    const result = init() orelse return null;
+    const result = cast.call(@TypeOf(init), init, .{}) orelse return null;
     if (result.ty != &s.PyModuleDef_Type) return result;
     const def: *abi.ModuleDef = @ptrCast(result);
     const name = PyUnicode_FromString(std.mem.span(ext.name.?)) orelse return null;
@@ -621,8 +622,8 @@ pub export fn PyModule_FromDefAndSpec2(def: *abi.ModuleDef, spec: *Object, api_v
         var i: usize = 0;
         while (slots[i].slot != 0) : (i += 1) {
             if (slots[i].slot != abi.mod_create) continue;
-            const create: *const fn (*Object, *abi.ModuleDef) callconv(.c) ?*Object = @ptrCast(@alignCast(slots[i].value.?));
-            return create(spec, def);
+            const Create = *const fn (*Object, *abi.ModuleDef) callconv(.c) ?*Object;
+            return cast.call(Create, slots[i].value.?, .{ spec, def });
         }
     }
     const n = getAttrString(b, spec, "name") orelse return null;
@@ -639,8 +640,8 @@ pub export fn PyModule_ExecDef(m: *Object, def: *abi.ModuleDef) c_int {
     var i: usize = 0;
     while (slots[i].slot != 0) : (i += 1) {
         if (slots[i].slot != abi.mod_exec) continue;
-        const exec: *const fn (*Object) callconv(.c) c_int = @ptrCast(@alignCast(slots[i].value.?));
-        if (exec(m) < 0) return -1;
+        const Exec = *const fn (*Object) callconv(.c) c_int;
+        if (cast.call(Exec, slots[i].value.?, .{m}) < 0) return -1;
     }
     return 0;
 }

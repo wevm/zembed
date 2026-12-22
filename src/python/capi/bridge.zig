@@ -24,6 +24,7 @@ const convert = @import("convert.zig");
 const types = @import("types.zig");
 const invoke = @import("invoke.zig");
 const api = @import("api.zig");
+const hooks = @import("hooks.zig");
 
 const Vm = vm_mod.Vm;
 const Err = vm_mod.Err;
@@ -70,6 +71,8 @@ const Pending = struct {
     exc: u32 = 0,
     fuel_after: u64 = 0,
     limit: bool = false,
+    /// The C code called `zembed_rt_abort`, whose message `Bridge.abort_message` holds.
+    aborted: bool = false,
     age: u64 = 0,
 };
 
@@ -116,6 +119,13 @@ pub const Bridge = struct {
     fuel_out: bool = false,
     /// Collections the bridge ran in place inside C.
     collections: u64 = 0,
+    /// The files C opened through the runtime (hooks.zig).
+    files: hooks.Files = @splat(.{}),
+    /// The jump buffer of the innermost guard, which `zembed_rt_abort` unwinds to.
+    guard: ?*anyopaque = null,
+    /// The message of the last abort, which its call raises as `SystemError`.
+    abort_message: [hooks.max_message]u8 = undefined,
+    abort_len: u32 = 0,
 
     pub fn value(b: *const Bridge, h: u32) Value {
         assert(h != 0);
@@ -421,10 +431,9 @@ pub fn call(vm: *Vm, index: u32, a: Args) Err!Value {
     };
     slot.* = key;
     const moved = vm.move_epoch;
-    b.depth += 1;
     // Law X4: the only call of the C function for this instruction.
-    slot.result = invoke.run(b, b.callables[k], &frame);
-    b.depth -= 1;
+    var run: Run = .{ .b = b, .callable = b.callables[k], .frame = &frame };
+    guarded(b, &run, slot);
     invoke.release(b, &frame);
     finishCall(b, slot);
     if (vm.move_epoch != moved) {
@@ -432,6 +441,49 @@ pub fn call(vm: *Vm, index: u32, a: Args) Err!Value {
         return error.NeedGc;
     }
     return commit(b, vm, slot);
+}
+
+/// One call into C that a guard runs: a callable with its frame, or an extension's init.
+const Run = struct {
+    b: *Bridge,
+    callable: Callable = undefined,
+    frame: ?*invoke.Frame = null,
+    extension: ?Extension = null,
+    result: invoke.Ret = .{},
+
+    fn body(context: ?*anyopaque) callconv(.c) void {
+        const r: *Run = @ptrCast(@alignCast(context.?));
+        if (r.frame) |f| {
+            r.result = invoke.run(r.b, r.callable, f);
+        } else {
+            r.result = .{ .obj = api.initModule(r.b, r.extension.?) };
+        }
+    }
+};
+
+extern fn zembed_guard(
+    body: *const fn (?*anyopaque) callconv(.c) void,
+    context: ?*anyopaque,
+    slot: *?*anyopaque,
+) c_int;
+
+/// Run C under a guard and store its result in `slot`. An abort unwinds C to the guard: the
+/// bridge restores its depth and current machine, drops any error C set, and the call raises
+/// `SystemError`. The extension may hold half-built state and leak what its frames held.
+fn guarded(b: *Bridge, run: *Run, slot: *Pending) void {
+    const depth = b.depth;
+    b.depth += 1;
+    const aborted = zembed_guard(Run.body, run, &b.guard) != 0;
+    b.depth = depth;
+    if (!aborted) {
+        slot.result = run.result;
+        return;
+    }
+    current = b;
+    b.setValue(error_slot, .none);
+    slot.result = .{ .err = true };
+    slot.aborted = true;
+    assert(b.depth == depth);
 }
 
 /// Record what the C call left: its result, the error indicator, and the fuel.
@@ -459,6 +511,12 @@ fn commit(b: *Bridge, vm: *Vm, p: *Pending) Err!Value {
     if (p.limit) {
         p.consumed = true;
         return error.Limit;
+    }
+    if (p.aborted) {
+        const msg = b.abort_message[0..b.abort_len];
+        const err = vm.raiseFmt(.SystemError, "{s}", .{msg});
+        if (err == error.Raise) p.consumed = true;
+        return err;
     }
     if (p.exc != 0) {
         p.consumed = true;
@@ -737,9 +795,8 @@ fn initExtension(b: *Bridge, vm: *Vm, index: u32, key: Pending) Err!Value {
     slot.* = key;
     slot.callable = extension_base + index;
     const moved = vm.move_epoch;
-    b.depth += 1;
-    slot.result = .{ .obj = api.initModule(b, list[index]) };
-    b.depth -= 1;
+    var run: Run = .{ .b = b, .extension = list[index] };
+    guarded(b, &run, slot);
     finishCall(b, slot);
     if (vm.move_epoch != moved) {
         b.rerun = true;

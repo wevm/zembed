@@ -4,6 +4,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const abi = @import("abi.zig");
+const cast = @import("cast.zig");
 const convert = @import("convert.zig");
 const api = @import("api.zig");
 
@@ -66,7 +67,7 @@ pub export fn PyBuffer_FillInfo(view: ?*Buffer, obj: ?*Object, buf: ?*anyopaque,
 pub export fn PyObject_GetBuffer(o: *Object, view: *Buffer, flags: c_int) c_int {
     const ty = o.ty orelse return noBuffer(o);
     if (ty.as_buffer) |procs| {
-        if (procs.get) |get| return @as(GetBuffer, @ptrCast(get))(o, view, flags);
+        if (procs.get) |get| return cast.call(GetBuffer, get, .{ o, view, flags });
     }
     if (ty.flags & abi.tpflags_bytes_subclass != 0) {
         const by: *abi.Bytes = @ptrCast(o);
@@ -91,7 +92,7 @@ pub export fn PyObject_CheckBuffer(o: *Object) c_int {
 pub export fn PyBuffer_Release(view: *Buffer) void {
     const o = view.obj orelse return;
     if (o.ty) |ty| if (ty.as_buffer) |procs| if (procs.release) |release| {
-        @as(ReleaseBuffer, @ptrCast(release))(o, view);
+        cast.call(ReleaseBuffer, release, .{ o, view });
     };
     view.obj = null;
     convert.decref(o);

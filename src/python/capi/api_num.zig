@@ -268,11 +268,11 @@ pub export fn PyFloat_FromDouble(x: f64) ?*Object {
 
 pub export fn PyFloat_AsDouble(o: *Object) f64 {
     const ty = o.ty orelse return -1.0;
-    if (ty == &s.PyFloat_Type) return @as(*abi.Float, @ptrCast(o)).value;
+    if (ty == &s.PyFloat_Type) return @as(*abi.Float, @ptrCast(@alignCast(o))).value;
     const f = helper("as_double", &.{o}) orelse return -1.0;
     defer convert.decref(f);
     assert(f.ty == &s.PyFloat_Type);
-    return @as(*abi.Float, @ptrCast(f)).value;
+    return @as(*abi.Float, @ptrCast(@alignCast(f))).value;
 }
 
 pub export fn PyFloat_FromString(o: *Object) ?*Object {
@@ -291,7 +291,7 @@ pub export fn PyComplex_FromDoubles(real: f64, imag: f64) ?*Object {
     const b = api.enter();
     const o = convert.newObject(b, @sizeOf(abi.Complex), &s.PyComplex_Type, .value) orelse
         return noMemory(b);
-    const c: *abi.Complex = @ptrCast(o);
+    const c: *abi.Complex = @ptrCast(@alignCast(o));
     c.real = real;
     c.imag = imag;
     return o;
@@ -309,13 +309,13 @@ fn asComplex(o: *Object) ?*Object {
 pub export fn PyComplex_RealAsDouble(o: *Object) f64 {
     const c = asComplex(o) orelse return -1.0;
     defer convert.decref(c);
-    return @as(*abi.Complex, @ptrCast(c)).real;
+    return @as(*abi.Complex, @ptrCast(@alignCast(c))).real;
 }
 
 pub export fn PyComplex_ImagAsDouble(o: *Object) f64 {
     const c = asComplex(o) orelse return -1.0;
     defer convert.decref(c);
-    return @as(*abi.Complex, @ptrCast(c)).imag;
+    return @as(*abi.Complex, @ptrCast(@alignCast(c))).imag;
 }
 
 /// The guest's binary operator `name` on two objects.

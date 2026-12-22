@@ -1,0 +1,8 @@
+one parameter
+('line 1\nline 2\nline 3\n', 19, b'3', 1)
+'line X\nline 2\nline 3\n'
+21
+before C
+C says héllo (6)
+after C
+(1, 1)

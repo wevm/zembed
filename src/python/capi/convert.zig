@@ -16,6 +16,7 @@ const text = @import("../text.zig");
 const seq = @import("../seq.zig");
 const num = @import("../num.zig");
 const abi = @import("abi.zig");
+const cast = @import("cast.zig");
 const cheap = @import("cheap.zig");
 const bridge = @import("bridge.zig");
 const types = @import("types.zig");
@@ -115,7 +116,7 @@ pub fn decref(o: *Object) void {
 /// Free an object whose count reached zero, through its type's deallocator (law X3).
 pub fn dealloc(o: *Object) void {
     const ty = o.ty orelse return;
-    if (ty.dealloc) |d| return d(o);
+    if (ty.dealloc) |d| return cast.call(@TypeOf(d), d, .{o});
     const b = bridge.get();
     if (b.heap.contains(o)) b.heap.free(o);
 }
@@ -176,7 +177,7 @@ fn single(b: *Bridge, v: Value) ?*Object {
     const off = v.asRef();
     const id = vm.heap.identity(off);
     if (b.mirrors.get(id)) |addr| {
-        const o: *Object = @ptrFromInt(addr);
+        const o: *Object = @ptrFromInt(@as(usize, @intCast(addr)));
         incref(o);
         return o;
     }
@@ -233,7 +234,7 @@ pub fn newTuple(b: *Bridge, n: u32, ty: *abi.Type, kind: cheap.Kind) ?*Object {
     const size = @offsetOf(abi.Tuple, "items") + @as(usize, @max(n, 1)) * @sizeOf(usize);
     const o = newObject(b, size, ty, kind) orelse return null;
     const t: *abi.Tuple = @ptrCast(o);
-    t.base.size = n;
+    t.base.size = @intCast(n);
     const items: [*]?*Object = &t.items;
     @memset(items[0..@max(n, 1)], null);
     setShape(b.heap.header(o), .tuple);
@@ -256,8 +257,8 @@ fn listMirror(b: *Bridge, n: u32, ty: *abi.Type) ?*Object {
 pub fn newList(b: *Bridge, n: u32, ty: *abi.Type, kind: cheap.Kind) ?*Object {
     const o = newObject(b, @sizeOf(abi.List), ty, kind) orelse return null;
     const l: *abi.List = @ptrCast(o);
-    l.base.size = n;
-    l.allocated = n;
+    l.base.size = @intCast(n);
+    l.allocated = @intCast(n);
     l.items = null;
     setShape(b.heap.header(o), .list);
     if (n == 0) return o;
@@ -286,9 +287,9 @@ pub fn syncList(b: *Bridge, o: *Object) bool {
         const size = @as(usize, @max(n, 1)) * @sizeOf(usize);
         const raw = if (l.items) |old| b.heap.realloc(@ptrCast(old), size) else b.heap.alloc(size);
         l.items = @ptrCast(@alignCast(raw orelse return false));
-        l.allocated = @max(n, 1);
+        l.allocated = @intCast(@max(n, 1));
     }
-    l.base.size = n;
+    l.base.size = @intCast(n);
     @memset(l.items.?[0..n], null);
     if (n == 0) return true;
     hd.flags |= unfilled;
@@ -303,8 +304,8 @@ pub fn listItems(o: *Object) []?*Object {
 
 fn dictMirror(b: *Bridge, n: u32, ty: *abi.Type) ?*Object {
     const o = newObject(b, @sizeOf(abi.Dict) + @sizeOf(DictExtra), ty, .mirror) orelse return null;
-    const d: *abi.Dict = @ptrCast(o);
-    d.used = n;
+    const d: *abi.Dict = @ptrCast(@alignCast(o));
+    d.used = @intCast(n);
     d.watcher_tag = 0;
     d.keys = null;
     d.values = null;
@@ -422,14 +423,14 @@ fn bigMirror(b: *Bridge, v: Value, ty: *abi.Type) ?*Object {
 
 pub fn newFloat(b: *Bridge, x: f64) ?*Object {
     const o = newObject(b, @sizeOf(abi.Float), &s.PyFloat_Type, .value) orelse return null;
-    @as(*abi.Float, @ptrCast(o)).value = x;
+    @as(*abi.Float, @ptrCast(@alignCast(o))).value = x;
     return o;
 }
 
 fn complexMirror(b: *Bridge, v: Value, ty: *abi.Type) ?*Object {
     const vm = b.vm;
     const o = newObject(b, @sizeOf(abi.Complex), ty, .mirror) orelse return null;
-    const c: *abi.Complex = @ptrCast(o);
+    const c: *abi.Complex = @ptrCast(@alignCast(o));
     c.real = vm.heap.field(v.asRef(), 0).asFloat();
     c.imag = vm.heap.field(v.asRef(), 1).asFloat();
     return o;
@@ -584,9 +585,9 @@ pub fn fromC(b: *Bridge, o: *Object) Err!Value {
 /// The guest value of an object with no twin: an int, a float or a complex C made.
 fn valueOf(b: *Bridge, o: *Object) Err!Value {
     const vm = b.vm;
-    if (o.ty == &s.PyFloat_Type) return Value.float(@as(*abi.Float, @ptrCast(o)).value);
+    if (o.ty == &s.PyFloat_Type) return Value.float(@as(*abi.Float, @ptrCast(@alignCast(o))).value);
     if (o.ty == &s.PyComplex_Type) {
-        const c: *abi.Complex = @ptrCast(o);
+        const c: *abi.Complex = @ptrCast(@alignCast(o));
         const cell = try vm.heap.allocValues(.complex, vm.class(.complex), 2, .none);
         vm.heap.field(cell, 0).* = Value.float(c.real);
         vm.heap.field(cell, 1).* = Value.float(c.imag);
@@ -669,7 +670,7 @@ fn peek(b: *Bridge, o: *Object) Value {
         .mirror, .ctype => b.value(hd.handle),
         .instance => b.vm.heap.field(b.value(hd.handle).asRef(), 0).*,
         .value => if (o.ty == &s.PyFloat_Type)
-            Value.float(@as(*abi.Float, @ptrCast(o)).value)
+            Value.float(@as(*abi.Float, @ptrCast(@alignCast(o))).value)
         else
             smallLong(o),
         else => unreachable,

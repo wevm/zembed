@@ -147,7 +147,12 @@ pub export fn PyObject_Format(o: *Object, spec: ?*Object) ?*Object {
 pub export fn PyObject_Hash(o: *Object) Ssize {
     const r = helper("hash", &.{o}) orelse return -1;
     defer convert.decref(r);
-    return @import("api_num.zig").PyLong_AsSsize_t(r);
+    const full = @import("api_num.zig").PyLong_AsLongLong(r);
+    if (full == -1 and api.PyErr_Occurred() != null) return -1;
+    // The guest hashes in 64 bits. A 32-bit `Py_hash_t` keeps the low half, so every hash
+    // C reads fits it, and -1 stays the error value.
+    const h: Ssize = @truncate(full);
+    return if (h == -1) -2 else h;
 }
 
 pub export fn PyObject_HashNotImplemented(o: *Object) Ssize {

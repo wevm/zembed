@@ -5,14 +5,16 @@
 //!
 //! Usage: `capi_prefix PREFIX IN OUT [IN OUT]...`. The tool collects the names that any input
 //! defines with global or weak binding, then renames each definition and reference to those
-//! names in every input. Names that start with `zembed_rt_` keep their names, since the bridge
-//! defines or reads them. References to names that no input defines, such as `Py*` and
+//! names in every input. Names that start with `zembed_`, `Py` or `_Py` keep their names,
+//! since the bridge's Zig side defines or reads them: the runtime's hooks, the bridge's C
+//! statics and the C API itself. References to names that no input defines, such as
 //! `_Unwind_*`, also keep their names. A renamed string goes at the end of a new string table,
 //! so the old table and its shared suffixes stay intact.
 const std = @import("std");
 const assert = std.debug.assert;
 
-const kept = "zembed_rt_";
+/// The prefixes of names the bridge's Zig side shares with C, which keep their names.
+const kept = [_][]const u8{ "zembed_", "Py", "_Py" };
 
 const Format = enum { elf, macho };
 
@@ -42,7 +44,7 @@ pub fn main(init: std.process.Init) !void {
         const bytes = try cwd.readFileAlloc(init.io, args[2 + 2 * i], arena, .limited(512 << 20));
         object.* = try parse(arena, bytes);
         for (object.entries) |entry| {
-            if (entry.defined and !std.mem.startsWith(u8, bare(object.format, entry.name), kept))
+            if (entry.defined and !isKept(bare(object.format, entry.name)))
                 try defined.put(arena, entry.name, {});
         }
     }
@@ -50,6 +52,13 @@ pub fn main(init: std.process.Init) !void {
         const out = try rename(arena, object, prefix, &defined);
         try cwd.writeFile(init.io, .{ .sub_path = args[3 + 2 * i], .data = out });
     }
+}
+
+/// Whether a defined name keeps its name, because Zig code outside the inputs uses it.
+fn isKept(name: []const u8) bool {
+    for (kept) |start| if (std.mem.startsWith(u8, name, start)) return true;
+    assert(name.len > 0);
+    return false;
 }
 
 /// Returns a name without Mach-O's leading underscore.

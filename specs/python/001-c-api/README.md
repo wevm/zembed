@@ -64,6 +64,14 @@ CALL c_func(args)
 
 Inside C, an allocation in the arena that finds it full collects in place. That is safe because C holds only handles and mirrors. Any collection or nested run inside a C call makes the calling instruction rerun after C returns, so no Zig frame reads an offset that moved.
 
+### The C runtime's hooks
+
+C extensions call libc, and the runtime under them reaches the host only through the hooks of `src/python/capi/rt/zembed_rt.h`. The bridge serves them from the machine's own host, so C sees what the guest's Python sees.
+
+- **Files.** Descriptors 0 to 2 are the guest's stdin, stdout and stderr. An open names a path on the machine's `Files` host, under the view's grants, joined to the working directory. Each read and write goes to the host at once.
+- **Clock.** Clock 0 reads the host's wall clock and clock 1 its monotonic clock, as the guest's `time` reads them.
+- **Abort.** The bridge runs each call into C under a guard, a `setjmp` in `c/guard.c`. `abort`, `exit` and a failed C++ throw unwind C to the innermost guard with `longjmp`, and the call raises `SystemError`. The C frames past the guard never resume. The extension may hold half-built state, and the references those frames held leak.
+
 ### Python inside C
 
 C calls back into Python through `PyObject_Call` and its relatives. The bridge runs the callee in a nested run of the interpreter loop that stops when the callee's frame returns. A nested run never pauses, never switches threads and never waits for the host. It charges fuel as usual. A nested run that exhausts the fuel raises a fuel exception that C propagates as an error, and the outer instruction ends the run with a fuel stop. A tool call inside a nested run raises `RuntimeError`.
@@ -103,6 +111,7 @@ The prefix `X` names this chapter's laws. X1 to X3 are state invariants of the h
 
 - `Capi.tla` model-checks X1 to X7 with two objects, three collections and a C heap that holds one mirror. Each law has a mutation config that TLC must reject by its invariant.
 - `tests/sim/capi.zig` runs the test extension under drawn fuel slices, forced collections, allocation failures and a full C heap, and checks each law as a property.
+- `zig build test:zig:capi` runs the test extension's cases through the Zig SDK. `test:zig:capi-core` runs them through a native core library's C ABI, and `test:ts:capi` through a wasm core and the TypeScript SDK. Each compares the output with CPython 3.15's.
 - The conformance corpus is CPython's `Lib/test/test_capi`, run against CPython's `_testcapi` built into a test-only core, with an expected-failures ratchet.
 - Nightly builds pinned numpy and pandas sources into a core and scores part of their test suites.
 

@@ -234,7 +234,7 @@ pub fn isCType(b: *Bridge, ty: *abi.Type) bool {
 /// for it and each base in its method resolution order. Uses only the C heap.
 pub fn typeOf(b: *Bridge, cls: u32) ?*abi.Type {
     const vm = b.vm;
-    if (b.mirrors.get(vm.heap.identity(cls))) |addr| return @ptrFromInt(addr);
+    if (b.mirrors.get(vm.heap.identity(cls))) |addr| return @ptrFromInt(@as(usize, @intCast(addr)));
     const order = object.mro(vm, cls);
     var i = order.len;
     while (i > 0) {
@@ -244,7 +244,7 @@ pub fn typeOf(b: *Bridge, cls: u32) ?*abi.Type {
         _ = newTypeMirror(b, c) orelse return null;
     }
     const addr = b.mirrors.get(vm.heap.identity(cls)) orelse return null;
-    return @ptrFromInt(addr);
+    return @ptrFromInt(@as(usize, @intCast(addr)));
 }
 
 fn newTypeMirror(b: *Bridge, cls: u32) ?*abi.Type {
@@ -252,7 +252,7 @@ fn newTypeMirror(b: *Bridge, cls: u32) ?*abi.Type {
     const bases = object.tupleItems(vm, vm.heap.field(cls, K.bases).asRef());
     const base: *abi.Type = if (bases.len == 0) &s.PyBaseObject_Type else blk: {
         const addr = b.mirrors.get(vm.heap.identity(bases[0].asRef())) orelse return null;
-        break :blk @ptrFromInt(addr);
+        break :blk @ptrFromInt(@as(usize, @intCast(addr)));
     };
     const name = object.className(vm, cls);
     const raw = b.heap.alloc(@sizeOf(abi.Type) + name.len + 1) orelse return null;

@@ -291,7 +291,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "abi", .module = abi_module },
             .{ .name = "files", .module = volume },
             .{ .name = "shell", .module = shell },
-            .{ .name = "python", .module = pythonImport(b) },
+            .{ .name = "python", .module = pythonImport(b, false) },
         },
     });
     const zembed_cell = b.addExecutable(.{ .name = "zembed-cell", .root_module = b.createModule(.{ .root_source_file = b.path("src/cell/main.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "backend", .module = cell }} }) });
@@ -342,7 +342,7 @@ pub fn build(b: *std.Build) void {
     // SDKs link.
     // Bare Wasm decompresses its image at start instead of linking the larger stored form.
     const extra = b.option(Interpreters, "core-interpreters", "Link none, sh or py (both) beside JavaScript in the static library") orelse .py;
-    const core_lib = coreLibrary(b, target, optimize, if (bare_wasm) realm_image else realm_stored, abi_module, with_sqlite, extra != .none, extra == .py, false);
+    const core_lib = coreLibrary(b, target, optimize, if (bare_wasm) realm_image else realm_stored, abi_module, with_sqlite, extra != .none, extra == .py, false, capi.extensionDir(b));
     const core_step = b.step("core", "Build the sandbox core's static C library and header");
     core_step.dependOn(&b.addInstallArtifact(core_lib, .{}).step);
     core_step.dependOn(&b.addInstallFile(b.path("include/zembed.h"), "include/zembed.h").step);
@@ -382,7 +382,7 @@ pub fn build(b: *std.Build) void {
             .{ .cwd_relative = b.fmt("{s}/{s}/libzembedcore.a", .{ dir, entry.name }) }
         else built: {
             // Apple platforms ship libsqlite3, which the modulemap links, so Swift opens SQLite stores.
-            const core = coreLibrary(b, b.resolveTargetQuery(entry.query), swift_optimize, realm_stored, abi_module, true, true, true, false);
+            const core = coreLibrary(b, b.resolveTargetQuery(entry.query), swift_optimize, realm_stored, abi_module, true, true, true, false, capi.extensionDir(b));
             const install = b.addInstallArtifact(core, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("swift/{s}", .{entry.name}) } } });
             swift_step.dependOn(&install.step);
             break :built core.getEmittedBin();
@@ -454,7 +454,7 @@ pub fn build(b: *std.Build) void {
                 const output = if (prebuilt) |dir|
                     std.Build.LazyPath{ .cwd_relative = b.pathJoin(&.{ dir, file }) }
                 else
-                    coreWasm(b, wasm_core_target, wasm_opt, pack, other_images.compressed, abi_module, name, with_shell, with_python);
+                    coreWasm(b, wasm_core_target, wasm_opt, pack, other_images.compressed, abi_module, name, with_shell, with_python, capi.extensionDir(b));
                 core_wasm_step.dependOn(&b.addInstallFileWithDir(output, .{ .custom = "core-wasm" }, file).step);
                 if (other.lib == .esnext and !other.intl) core_wasm_paths[
                     switch (interpreters) {
@@ -466,6 +466,21 @@ pub fn build(b: *std.Build) void {
                 if (other.lib == .esnext and other.intl and !with_shell) core_wasm_paths[2] = output;
             }
         }
+
+        // The C API bridge end to end on the wasm core: the Python core module with the test
+        // extension of tests/python/capi/ext, through the TypeScript SDK's sources, against
+        // the cases CPython 3.15 recorded.
+        const ext = b.root.joinString(b.allocator, "tests/python/capi/ext") catch @panic("out of memory");
+        const capi_core = coreWasm(b, wasm_core_target, wasm_opt, pack, images.compressed, abi_module, "zembed-core-py", true, true, ext);
+        const capi_ts = b.addSystemCommand(&.{ "node", "--no-warnings", "--import" });
+        capi_ts.addFileArg(b.path("bindings/ts/scripts/resolve.ts"));
+        capi_ts.addFileArg(b.path("bindings/ts/test/capi.ts"));
+        capi_ts.addFileArg(capi_core);
+        capi_ts.addDirectoryArg(b.path("tests/python/capi/cases"));
+        capi_ts.addDirectoryArg(b.path("bindings/ts/src"));
+        capi_ts.expectExitCode(0);
+        b.step("test:ts:capi", "The C API bridge on the wasm core through the TypeScript SDK").dependOn(&capi_ts.step);
+        b.step("capi-wasm", "Build the Python core module with the C API test extension").dependOn(&b.addInstallFileWithDir(capi_core, .{ .custom = "capi-wasm" }, "zembed-core-py.wasm").step);
     }
     const check = b.step("check", "Compile everything, run nothing");
     // The examples and simulation already compile their own programs in CI.
@@ -523,6 +538,24 @@ pub fn build(b: *std.Build) void {
     b.step("test-abi", "Drive the core's C ABI as a host whose answers land early").dependOn(
         &b.addRunArtifact(abi_host).step,
     );
+
+    // The C API bridge end to end through the native core's C ABI: a core library with the
+    // test extension of tests/python/capi/ext, against the cases CPython 3.15 recorded. The
+    // runtime's C++ half unwinds through the host's unwinder, so the host links libc++.
+    {
+        const ext = b.root.joinString(b.allocator, "tests/python/capi/ext") catch @panic("out of memory");
+        const capi_core = coreLibrary(b, b.graph.host, .Debug, realm_stored, abi_module, false, true, true, false, ext);
+        const capi_host = b.addTest(.{ .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/sdk/capi_core.zig"),
+            .target = b.graph.host,
+            .optimize = .Debug,
+            .link_libc = true,
+            .link_libcpp = true,
+        }) });
+        capi_host.root_module.linkLibrary(capi_core);
+        capi_host.root_module.addAnonymousImport("capi_cases", .{ .root_source_file = b.path("tests/python/capi/cases.zig") });
+        b.step("test:zig:capi-core", "The C API bridge through the native core's C ABI on the test extension").dependOn(&b.addRunArtifact(capi_host).step);
+    }
 
     const checkpoint_fuzz = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/sdk/checkpoint_fuzz.zig"),
@@ -1901,13 +1934,14 @@ fn capitalized(b: *std.Build, name: []const u8) []const u8 {
     return out;
 }
 
-/// The Python interpreter for a module that imports it, which sets its target and mode.
-fn pythonImport(b: *std.Build) *std.Build.Module {
+/// The Python interpreter for a module that imports it, which sets its target and mode, with
+/// the C API bridge when `bridge` is set.
+fn pythonImport(b: *std.Build, bridge: bool) *std.Build.Module {
     return b.createModule(.{
         .root_source_file = b.path("src/python/root.zig"),
         .imports = &.{
             .{ .name = "python_image", .module = pythonImage(b) },
-            .{ .name = "python_capi", .module = capiOptions(b, false) },
+            .{ .name = "python_capi", .module = capiOptions(b, bridge) },
         },
     });
 }
@@ -1925,47 +1959,21 @@ fn capiOptions(b: *std.Build, enabled: bool) *std.Build.Module {
 }
 
 /// The Python interpreter with the C API bridge and the test extension of
-/// tests/python/capi/ext, which the registry `zembed_rt_extensions` names.
+/// tests/python/capi/ext, compiled through the C runtime as a core with `-Dpy-ext` is. The
+/// runtime's C++ half unwinds through the host's unwinder, as in a Rust or Swift host, so the
+/// test host links libc++ beside it.
 fn pythonCapiModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
     const module = b.createModule(.{
         .root_source_file = b.path("src/python/root.zig"),
         .target = target,
         .optimize = optimize,
-        .link_libc = true,
-        // The C API casts function pointers between their declared types, as CPython does.
-        .sanitize_c = .off,
+        .link_libcpp = true,
         .imports = &.{
             .{ .name = "python_image", .module = pythonImage(b) },
             .{ .name = "python_capi", .module = capiOptions(b, true) },
         },
     });
-    // The C sources sit in a module of their own, which the fuzzer leaves uninstrumented: its
-    // runtime counts only Zig code, and C coverage counters break its tables.
-    const c_sources = b.createModule(.{
-        .root_source_file = b.addWriteFiles().add("capi_c.zig", "//! The C API's C sources.\n"),
-        .target = target,
-        .optimize = optimize,
-        .link_libc = true,
-        .sanitize_c = .off,
-        .fuzz = false,
-    });
-    c_sources.addIncludePath(b.path("src/python/capi/include/cpython"));
-    c_sources.addIncludePath(b.path("src/python/capi/include"));
-    const flags: []const []const u8 = &.{ "-std=c11", "-fno-strict-aliasing", "-fwrapv" };
-    c_sources.addCSourceFiles(.{ .root = b.path("src/python/capi/c"), .files = &.{ "statics.c", "varargs.c", "spec.c", "layout.c", "capsule.c", "derived.c" }, .flags = flags });
-    c_sources.addCSourceFiles(.{ .root = b.path("tests/python/capi/ext/_capi_test"), .files = &.{"_capi_test.c"}, .flags = flags });
-    const registry = b.addWriteFiles().add("registry.c",
-        \\#include <stddef.h>
-        \\typedef struct { const char *name; void *(*init)(void); } zembed_extension;
-        \\extern void *PyInit__capi_test(void);
-        \\const zembed_extension zembed_rt_extensions[] = {
-        \\    {"_capi_test", PyInit__capi_test},
-        \\    {NULL, NULL},
-        \\};
-        \\
-    );
-    c_sources.addCSourceFile(.{ .file = registry, .flags = flags });
-    module.addImport("capi_c", c_sources);
+    capi.linkDir(b, module, b.root.joinString(b.allocator, "tests/python/capi/ext") catch @panic("out of memory"));
     return module;
 }
 
@@ -2035,8 +2043,9 @@ fn coreWasm(
     name: []const u8,
     with_shell: bool,
     with_python: bool,
+    extensions: ?[]const u8,
 ) std.Build.LazyPath {
-    const lib = coreLibrary(b, target, .small, realm, abi, false, with_shell, with_python, true);
+    const lib = coreLibrary(b, target, .small, realm, abi, false, with_shell, with_python, true, extensions);
     const core_wasm = b.addExecutable(.{ .name = name, .root_module = lib.root_module });
     core_wasm.entry = .disabled;
     core_wasm.rdynamic = true;
@@ -2052,7 +2061,7 @@ fn coreWasm(
         "--enable-call-indirect-overlong", "--const-hoisting",        "--reorder-functions",               "--reorder-locals",
         "--low-memory-unused",
     });
-    if (with_python and capi.extensionDir(b) != null) run.addArg("--enable-exception-handling");
+    if (with_python and extensions != null) run.addArg("--enable-exception-handling");
     run.addArtifactArg(core_wasm);
     run.addArg("-o");
     const file = b.fmt("{s}.wasm", .{name});
@@ -2076,6 +2085,8 @@ fn coreLibrary(
     with_shell: bool,
     with_python: bool,
     js_host: bool,
+    /// The directory of C extensions the Python core links with the C API bridge, or null.
+    extensions: ?[]const u8,
 ) *std.Build.Step.Compile {
     const engine = b.createModule(.{ .root_source_file = b.path("src/zembed.zig"), .target = target, .optimize = optimize });
     const backend = b.createModule(.{
@@ -2106,8 +2117,8 @@ fn coreLibrary(
     }) else shell_impl;
     const python = if (!with_python) pythonNone(b) else if (split) b.createModule(.{
         .root_source_file = b.path("src/python/split.zig"),
-        .imports = &.{.{ .name = "python_impl", .module = pythonImport(b) }},
-    }) else pythonImport(b);
+        .imports = &.{.{ .name = "python_impl", .module = pythonImport(b, extensions != null) }},
+    }) else pythonImport(b, extensions != null);
     const sdk = b.createModule(.{
         .root_source_file = b.path("src/sdk/root.zig"),
         .target = target,
@@ -2146,7 +2157,7 @@ fn coreLibrary(
     lib.link_function_sections = true;
     lib.bundle_compiler_rt = true;
     if (!split) {
-        if (with_python) capi.link(b, lib.root_module);
+        if (with_python) if (extensions) |dir| capi.linkDir(b, lib.root_module, dir);
         return lib;
     }
     lib.root_module.addObject(coreUnit(b, "zembedcore-sdk", root));
@@ -2163,13 +2174,13 @@ fn coreLibrary(
         // Python's unit is one object, so C sources that call into src/python join its module.
         const python_unit = coreModule(b, target, optimize, "src/sdk/python_unit.zig", &.{
             .{ .name = "sdk_python", .module = b.createModule(.{ .root_source_file = b.path("src/sdk/python.zig"), .imports = &.{
-                .{ .name = "python", .module = pythonImport(b) },
+                .{ .name = "python", .module = pythonImport(b, extensions != null) },
                 .{ .name = "files", .module = files },
                 .{ .name = "unit", .module = unit },
             } }) },
             .{ .name = "unit", .module = unit },
         });
-        capi.link(b, python_unit);
+        if (extensions) |dir| capi.linkDir(b, python_unit, dir);
         lib.root_module.addObject(coreUnit(b, "zembedcore-python", python_unit));
     }
     return lib;

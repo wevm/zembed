@@ -439,7 +439,7 @@ pub export fn PyDict_Next(d: *Object, pos: *Ssize, key: ?*?*Object, value: ?*?*O
     if (!convert.lend(b, d, v)) return 0;
     if (key) |out| out.* = k;
     if (value) |out| out.* = v;
-    pos.* = f.next;
+    pos.* = @intCast(f.next);
     return 1;
 }
 

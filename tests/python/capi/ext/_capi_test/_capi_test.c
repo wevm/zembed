@@ -6,6 +6,9 @@
 #include <errno.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
 
 static PyObject *CapiError;
 
@@ -456,6 +459,113 @@ static PyObject *context_var(PyObject *module, PyObject *arg) {
     return Py_BuildValue("(ONN)", before ? Py_True : Py_False, fallback, after);
 }
 
+/* The C runtime's host hooks: files, the standard streams, the clock and abort. */
+
+/* A METH_NOARGS function declared with one parameter, as many extensions write them. Wasm
+   calls it with the one parameter its type declares. */
+static PyObject *noargs_one(PyObject *module) {
+    (void)module;
+    return PyUnicode_FromString("one parameter");
+}
+
+/* Writes, appends, overwrites one byte and reads back a file through stdio. */
+static PyObject *file_round_trip(PyObject *module, PyObject *arg) {
+    (void)module;
+    const char *path = PyUnicode_AsUTF8(arg);
+    if (!path)
+        return NULL;
+    FILE *f = fopen(path, "w");
+    if (!f)
+        return PyErr_SetFromErrno(PyExc_OSError);
+    fprintf(f, "line %d\n", 1);
+    fputs("line 2\n", f);
+    fclose(f);
+    f = fopen(path, "a");
+    if (!f)
+        return PyErr_SetFromErrno(PyExc_OSError);
+    fputs("line 3\n", f);
+    fclose(f);
+    f = fopen(path, "r+");
+    if (!f)
+        return PyErr_SetFromErrno(PyExc_OSError);
+    char buf[64] = {0};
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fseek(f, 5, SEEK_SET);
+    fputc('X', f);
+    fseek(f, -2, SEEK_END);
+    long near_end = ftell(f);
+    int last = fgetc(f);
+    fclose(f);
+    errno = 0;
+    FILE *missing = fopen("no-such-dir/no-such-file", "r");
+    int missing_errno = errno;
+    if (missing)
+        fclose(missing);
+    return Py_BuildValue("(s#lci)", buf, (Py_ssize_t)n, near_end, last, missing_errno == ENOENT);
+}
+
+/* Prints a line on C's stdout. */
+static PyObject *c_print(PyObject *module, PyObject *arg) {
+    (void)module;
+    const char *text = PyUnicode_AsUTF8(arg);
+    if (!text)
+        return NULL;
+    printf("C says %s (%d)\n", text, (int)strlen(text));
+    fflush(stdout);
+    Py_RETURN_NONE;
+}
+
+/* Prints a line on C's stderr. */
+static PyObject *c_warn(PyObject *module, PyObject *arg) {
+    (void)module;
+    const char *text = PyUnicode_AsUTF8(arg);
+    if (!text)
+        return NULL;
+    fprintf(stderr, "C warns %s\n", text);
+    fflush(stderr);
+    Py_RETURN_NONE;
+}
+
+/* Reads at most n bytes of stdin through stdio. */
+static PyObject *c_read_stdin(PyObject *module, PyObject *arg) {
+    (void)module;
+    char buf[256];
+    long n = PyLong_AsLong(arg);
+    if (n < 0 || n > (long)sizeof buf)
+        n = sizeof buf;
+    size_t got = fread(buf, 1, (size_t)n, stdin);
+    return PyBytes_FromStringAndSize(buf, (Py_ssize_t)got);
+}
+
+/* Whether the wall clock reads a time after 2023, and the monotonic clock never goes back. */
+static PyObject *c_clock(PyObject *module, PyObject *unused) {
+    (void)module;
+    (void)unused;
+    struct timespec first, second;
+    time_t now = time(NULL);
+    clock_gettime(CLOCK_MONOTONIC, &first);
+    clock_gettime(CLOCK_MONOTONIC, &second);
+    int forward = second.tv_sec > first.tv_sec ||
+        (second.tv_sec == first.tv_sec && second.tv_nsec >= first.tv_nsec);
+    return Py_BuildValue("(ii)", now > 1700000000, forward);
+}
+
+/* Calls abort(), which ends a CPython process. */
+static PyObject *c_abort(PyObject *module, PyObject *unused) {
+    (void)module;
+    (void)unused;
+    abort();
+}
+
+/* Calls a callable, drops any error it raised, then calls abort(). */
+static PyObject *c_abort_after(PyObject *module, PyObject *callable) {
+    (void)module;
+    PyObject *result = PyObject_CallNoArgs(callable);
+    Py_XDECREF(result);
+    PyErr_Clear();
+    abort();
+}
+
 #include "fuzz.inc"
 
 static PyMethodDef module_methods[] = {
@@ -493,6 +603,14 @@ static PyMethodDef module_methods[] = {
     {"file_descriptor", file_descriptor, METH_O, NULL},
     {"context_var", context_var, METH_O, NULL},
     {"print_object", print_object, METH_VARARGS, NULL},
+    {"noargs_one", (PyCFunction)(void (*)(void))noargs_one, METH_NOARGS, NULL},
+    {"file_round_trip", file_round_trip, METH_O, NULL},
+    {"c_print", c_print, METH_O, NULL},
+    {"c_warn", c_warn, METH_O, NULL},
+    {"c_read_stdin", c_read_stdin, METH_O, NULL},
+    {"c_clock", c_clock, METH_NOARGS, NULL},
+    {"c_abort", c_abort, METH_NOARGS, NULL},
+    {"c_abort_after", c_abort_after, METH_O, NULL},
     {"fuzz", fuzz, METH_O, NULL},
     {NULL, NULL, 0, NULL},
 };

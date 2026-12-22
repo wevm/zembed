@@ -48,3 +48,46 @@ test "capi: capsules with names, contexts and destructors" {
 test "capi: number parsing, hashes, errno errors and guest constructors" {
     try expectCase(cases.all[6]);
 }
+
+test "capi: the runtime's files, stdout, clock and a callback of fewer parameters" {
+    try expectCase(cases.all[7]);
+}
+
+// CPython reads the same streams, so these expectations are the bytes each call moves.
+test "capi: the runtime's stdin and stderr are the guest's" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    const view = try box.scope(.{ .limits = .{ .fuel = 100_000_000, .memory_bytes = 64 << 20 } });
+    var result = try view.py.exec(
+        \\import _capi_test as t
+        \\print(t.c_read_stdin(4), t.c_read_stdin(100))
+        \\t.c_warn("once")
+    , .{ .stdin = "abcdefg\n" });
+    defer result.deinit();
+    try testing.expectEqualStrings("b'abcd' b'efg\\n'\n", result.stdout);
+    try testing.expectEqualStrings("C warns once\n", result.stderr);
+}
+
+// CPython ends the process on abort(). Zembed's contract (zembed_rt.h) raises SystemError
+// instead, at the C call that aborted, and the extension keeps working after it.
+test "capi: abort raises SystemError at the C call, nested or not" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    const view = try box.scope(.{ .limits = .{ .fuel = 100_000_000, .memory_bytes = 64 << 20 } });
+    var result = try view.py.exec(
+        \\import _capi_test as t
+        \\nested = lambda: t.call_with(lambda _: t.c_abort(), 0)
+        \\after = lambda: t.c_abort_after(t.c_abort)
+        \\for call in [t.c_abort, nested, after, t.c_abort]:
+        \\    try:
+        \\        call()
+        \\    except SystemError as e:
+        \\        print(type(e).__name__, e)
+        \\print(t.version(), t.call_with(lambda _: t.version(), 0))
+    , .{});
+    defer result.deinit();
+    const line = "SystemError abort() called from C or C++ code\n";
+    const expected = line ++ line ++ line ++ line ++ "capi-test 1 capi-test 1\n";
+    try testing.expectEqualStrings(expected, result.stdout);
+    try testing.expectEqualStrings("", result.stderr);
+}

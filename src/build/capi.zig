@@ -21,6 +21,10 @@ const musl_sources = @embedFile("../python/capi/rt/musl.txt");
 /// The libc++, libc++abi, libunwind and wasi-libc sources in Zig's tree, relative to `lib`.
 /// A path that names wasm compiles only for wasm.
 const lib_sources = @embedFile("../python/capi/rt/cxx.txt");
+/// The bridge's C sources in `src/python/capi/c`, an unnamed unit beside the extensions.
+const bridge_sources = [_][]const u8{
+    "capsule.c", "derived.c", "guard.c", "layout.c", "spec.c", "statics.c", "varargs.c",
+};
 const rt_sources = [_][]const u8{
     "arity.c", "cxx.c", "libc.c", "setjmp.c", "stdio.c", "stdlib.c", "string.c",
 };
@@ -93,11 +97,19 @@ pub fn extensionDir(b: *Build) ?[]const u8 {
     return b.option([]const u8, "py-ext", description);
 }
 
-/// Links the extensions of `-Dpy-ext` and the C runtime into `module`, the module of a
-/// Python core that holds the interpreter. A core without the option stays as it was.
-pub fn link(b: *Build, module: *Build.Module) void {
-    const dir = extensionDir(b) orelse return;
-    linkUnits(b, module, extensions(b, dir));
+/// Links the extensions in `dir`, the bridge's C sources and the C runtime into `module`,
+/// the module of a Python core that holds the interpreter. A core without extensions never
+/// calls it, so it stays as it was.
+pub fn linkDir(b: *Build, module: *Build.Module, dir: []const u8) void {
+    const found = extensions(b, dir);
+    const units = b.allocator.alloc(Unit, found.len + 1) catch @panic("OOM");
+    units[0] = .{
+        .root = b.path("src/python/capi/c"),
+        .files = &bridge_sources,
+        .flags = &.{ "-std=c11", "-fno-strict-aliasing", "-fwrapv" },
+    };
+    @memcpy(units[1..], found);
+    linkUnits(b, module, units);
 }
 
 /// Links `units`, the C runtime and their registry into `module`.
