@@ -7135,3 +7135,43 @@ test "py: struct packs into and unpacks from any buffer, as CPython's buffer pro
         \\
     , "");
 }
+
+test "py: a ModuleType subclass's __getattr__ answers after the module's own lookup" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.15 prints these: the PEP 562 hook in the module's dict answers first.
+    try expectPython(box.py,
+        \\import sys, types
+        \\class Lazy(types.ModuleType):
+        \\    def __getattr__(self, name):
+        \\        if name.startswith("_"):
+        \\            raise AttributeError(name)
+        \\        return "loaded " + name
+        \\lazy = Lazy("lazy")
+        \\lazy.kept = 1
+        \\print(lazy.kept, lazy.numpy, getattr(lazy, "pandas"), hasattr(lazy, "_hidden"))
+        \\sys.modules["lazy"] = lazy
+        \\from lazy import scipy
+        \\print(scipy)
+        \\plain = types.ModuleType("plain")
+        \\plain.__getattr__ = lambda name: "pep 562 " + name
+        \\print(plain.anything)
+        \\class Both(types.ModuleType):
+        \\    def __getattr__(self, name):
+        \\        return "class " + name
+        \\both = Both("both")
+        \\both.__getattr__ = lambda name: "module " + name
+        \\print(both.first)
+        \\try:
+        \\    types.ModuleType("bare").missing
+        \\except AttributeError as e:
+        \\    print(e)
+    , 0,
+        \\1 loaded numpy loaded pandas False
+        \\loaded scipy
+        \\pep 562 anything
+        \\module first
+        \\module 'bare' has no attribute 'missing'
+        \\
+    , "");
+}

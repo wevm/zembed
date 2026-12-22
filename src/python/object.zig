@@ -534,20 +534,25 @@ pub fn isCallable(vm: *Vm, v: Value) Err!bool {
 pub fn getAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
     try vm.charge(1);
     if (isClass(vm, obj)) return getClassAttr(vm, obj.asRef(), key);
-    if (isKind(vm, obj, .module)) return getModuleAttr(vm, obj, key);
     if (isKind(vm, obj, .super)) return superGetAttr(vm, obj, key);
     const cls = classOf(vm, obj);
+    const module = isKind(vm, obj, .module);
     if (!isBuiltinClass(vm, cls)) {
         const ga = try lookupClass(vm, cls, vm.name(.__getattribute__));
         const custom = if (ga) |g| !isKind(vm, g, .native) else false;
         // An AttributeError from `__getattribute__` or a data descriptor falls back to
-        // `__getattr__`, as CPython's `slot_tp_getattr_hook`.
+        // `__getattr__`, as CPython's `slot_tp_getattr_hook`. A ModuleType subclass's hook
+        // follows the module's own lookup, which ends in its PEP 562 `__getattr__`.
         if (try lookupClass(vm, cls, vm.name(.__getattr__))) |hook| {
-            const attr = if (custom) null else try lookupClass(vm, cls, key);
+            const attr = if (custom or module) null else try lookupClass(vm, cls, key);
             const descriptor = if (attr) |a| try isDataDescriptor(vm, a) else false;
-            if (custom or descriptor) return vm.preludeCall("_getattr_hooked", &.{ obj, key, hook });
+            if (custom or descriptor or module) {
+                return vm.preludeCall("_getattr_hooked", &.{ obj, key, hook });
+            }
         } else if (custom) return vm.preludeCall("_getattribute_call", &.{ obj, key, ga.? });
     }
+    assert(!isClass(vm, obj));
+    if (module) return getModuleAttr(vm, obj, key);
     return lookupAttr(vm, obj, key, true);
 }
 
