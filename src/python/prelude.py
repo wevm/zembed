@@ -618,6 +618,9 @@ def _contains(c, item):
 
 
 def _contains_slow(c, item):
+    # A dict or set finds a key whose hash runs in Python by its hash, never by a scan.
+    if isinstance(c, (dict, set, frozenset)):
+        return _key_in(c, item, _hash(item)) is not _MISSING
     for x in c:
         if x is item or x == item:
             return True

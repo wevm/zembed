@@ -6932,6 +6932,24 @@ test "py: the packed standard library runs datetime, functools, typing, dataclas
     , "");
 }
 
+test "py: a dict or set finds a key with a Python hash by its hash, not by equality alone" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    // CPython 3.15 prints these: an equal key with another hash is absent.
+    try expectPython(box.py,
+        \\class Key:
+        \\    def __hash__(self):
+        \\        return 7
+        \\    def __eq__(self, other):
+        \\        return other == "O"
+        \\d = {"O": 1}
+        \\print(Key() in d, Key() in {"O"}, Key() in frozenset({"O"}))
+        \\print(Key() in d.keys(), d.get(Key()))
+        \\d[Key()] = 2
+        \\print(Key() in d, len(d))
+    , 0, "False False False\nFalse None\nTrue 2\n", "");
+}
+
 test "py: pathlib from the packed standard library walks the volume" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();

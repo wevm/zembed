@@ -223,8 +223,12 @@ fn delitemDunder(vm: *Vm, a: Args) Err!Value {
 
 fn containsDunder(vm: *Vm, a: Args) Err!Value {
     try natives.methodArity(vm, a, "__contains__", 1, 1);
-    if (try seq.nativeContains(vm, base(vm, a.at(0)), a.at(1))) |r| return .boolean(r);
-    return vm.preludeTail("_contains_slow", &.{ a.at(0), a.at(1) });
+    const b = base(vm, a.at(0));
+    if (try seq.nativeContains(vm, b, a.at(1))) |r| return .boolean(r);
+    // A keys view looks the key up in its dict, by its hash.
+    const keys = b.isRef() and vm.heap.kind(b.asRef()) == .view and vm.heap.field(b.asRef(), 1).asSmall() == 0;
+    const target = if (keys) vm.heap.field(b.asRef(), 0).* else a.at(0);
+    return vm.preludeTail("_contains_slow", &.{ target, a.at(1) });
 }
 
 fn iterDunder(vm: *Vm, a: Args) Err!Value {
