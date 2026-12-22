@@ -5,6 +5,7 @@
 typedef struct {
     PyDateTime_DateTime base;
     long long ticks;
+    long long year;
 } MomentObject;
 
 static PyTypeObject MomentType;
@@ -18,6 +19,7 @@ static PyObject *moment_new(PyTypeObject *type, PyObject *args, PyObject *kwargs
     ((MomentObject *)self)->ticks = PyDateTime_GET_YEAR(self) * 10000LL +
                                     PyDateTime_GET_MONTH(self) * 100 +
                                     PyDateTime_GET_DAY(self);
+    ((MomentObject *)self)->year = PyDateTime_GET_YEAR(self);
     return self;
 }
 
@@ -31,12 +33,19 @@ static PyMethodDef moment_methods[] = {
     {NULL, NULL, 0, NULL},
 };
 
+/* A member named like a slot of the guest's datetime, as pandas' _Timestamp has _year. */
+static PyMemberDef moment_members[] = {
+    {"_year", Py_T_LONGLONG, offsetof(MomentObject, year), Py_READONLY, NULL},
+    {NULL, 0, 0, 0, NULL},
+};
+
 static PyTypeObject MomentType = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name = "_capi_test.Moment",
     .tp_basicsize = sizeof(MomentObject),
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
     .tp_methods = moment_methods,
+    .tp_members = moment_members,
     /* CPython's datetime_alloc allocates only its own struct, so the C field needs this. */
     .tp_alloc = PyType_GenericAlloc,
     .tp_new = moment_new,

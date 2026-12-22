@@ -17,7 +17,7 @@ class Deadline(datetime):
 print(t.datetime_fields(Deadline(2030, 1, 2, 3, 4, 5)))
 Moment = t.moment_type()
 m = Moment(2025, 7, 14, 9, 30, tzinfo=east)
-print(type(m).__name__, m.ticks(), m.year, m.hour, m.isoformat())
+print(type(m).__name__, m.ticks(), m._year, m.hour, m.isoformat())
 print(t.datetime_fields(m), m == datetime(2025, 7, 14, 9, 30, tzinfo=east))
 
 

@@ -125,7 +125,21 @@ def new_exception(name, base, ns):
 
 
 def datetime_new(base, cls, args, kwargs):
-    return base.__new__(cls, *(args or ()), **(kwargs or {}))
+    # The value comes from the datetime class itself, and its slots move through the class's
+    # own descriptors, since a C subclass may name a member like a slot, as pandas' _year.
+    made = base.__new__(base, *(args or ()), **(kwargs or {}))
+    if cls is base or type(made) is not base:
+        return made
+    obj = object.__new__(cls)
+    for klass in base.__mro__:
+        names = klass.__dict__.get("__slots__", ())
+        for name in (names,) if type(names) is str else names:
+            d = klass.__dict__[name]
+            try:
+                d.__set__(obj, d.__get__(made, base))
+            except AttributeError:
+                pass
+    return obj
 
 
 def warn(message, category):
