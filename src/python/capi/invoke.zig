@@ -55,6 +55,10 @@ pub const Slot = enum(u8) {
     descr_get,
     descr_set,
     descr_delete,
+    /// `bf_getbuffer` behind `__buffer__`: the bridge's export returns a memoryview.
+    buffer,
+    /// `bf_releasebuffer` behind `__release_buffer__`, which releases that memoryview's export.
+    release_buffer,
 };
 
 pub const Callable = struct {
@@ -259,6 +263,7 @@ fn slotArity(s: Slot) [2]usize {
         .unary, .next, .hash, .length, .inquiry => .{ 0, 0 },
         .call => .{ 0, std.math.maxInt(usize) },
         .binary, .binary_r, .richcompare, .item, .delitem, .del_seq_item, .contains, .delattr, .descr_delete => .{ 1, 1 },
+        .buffer, .release_buffer => .{ 1, 1 },
         .setitem, .set_seq_item, .setattr, .descr_set => .{ 2, 2 },
         .ternary, .ternary_r => .{ 1, 2 },
         .descr_get => .{ 1, 2 },
@@ -304,6 +309,9 @@ fn kwCount(f: *const Frame) usize {
     return convert.tupleItems(names).len;
 }
 
+extern fn zembed_buffer_export(exporter: *Object, flags: *Object) callconv(.c) ?*Object;
+extern fn zembed_buffer_release(exporter: *Object, view: *Object) callconv(.c) ?*Object;
+
 const ObjFn1 = *const fn (?*Object) callconv(.c) ?*Object;
 const ObjFn2 = *const fn (?*Object, ?*Object) callconv(.c) ?*Object;
 const ObjFn3 = *const fn (?*Object, ?*Object, ?*Object) callconv(.c) ?*Object;
@@ -311,6 +319,10 @@ const IntFn1 = *const fn (?*Object) callconv(.c) isize;
 const CIntFn1 = *const fn (?*Object) callconv(.c) c_int;
 const CIntFn2 = *const fn (?*Object, ?*Object) callconv(.c) c_int;
 const CIntFn3 = *const fn (?*Object, ?*Object, ?*Object) callconv(.c) c_int;
+
+fn orNull(o: ?*Object) ?*Object {
+    return if (o == convert.none()) null else o;
+}
 
 fn obj(o: ?*Object) Ret {
     return .{ .obj = o };
@@ -381,9 +393,12 @@ fn runSlot(c: Callable, f: *Frame) Ret {
         .inquiry => int(cast.call(CIntFn1, c.func.?, .{f.self})),
         .setattr => int(cast.call(CIntFn3, c.func.?, .{ f.self, f.args, f.extra })),
         .delattr => int(cast.call(CIntFn3, c.func.?, .{ f.self, f.args, null })),
-        .descr_get => obj(cast.call(ObjFn3, c.func.?, .{ f.self, f.args, f.extra })),
+        // `__get__` passes None as NULL, as CPython's wrapper does for `tp_descr_get`.
+        .descr_get => obj(cast.call(ObjFn3, c.func.?, .{ f.self, orNull(f.args), orNull(f.extra) })),
         .descr_set => int(cast.call(CIntFn3, c.func.?, .{ f.self, f.args, f.extra })),
         .descr_delete => int(cast.call(CIntFn3, c.func.?, .{ f.self, f.args, null })),
+        .buffer => obj(zembed_buffer_export(f.self.?, f.args.?)),
+        .release_buffer => obj(zembed_buffer_release(f.self.?, f.args.?)),
     };
 }
 

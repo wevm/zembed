@@ -36,7 +36,61 @@ def set_builtin_module(f, module):
 import _native
 
 _native.class_dict_set(type(len), "__module__", property(_builtin_module_get, _builtin_module_set))
-del _native
+
+# The tp_flags of each C type, which its `__flags__` reports, so a static type lacks
+# Py_TPFLAGS_HEAPTYPE. Other classes keep the interpreter's flags.
+_c_type_flags = {}
+_type_flags = type.__dict__["__flags__"].fget
+
+
+def _flags_get(cls):
+    try:
+        return _c_type_flags[cls]
+    except KeyError:
+        return _type_flags(cls)
+
+
+def set_type_flags(cls, flags):
+    _c_type_flags[cls] = flags
+
+
+_native.class_dict_set(type, "__flags__", property(_flags_get))
+
+
+# The sizes and offsets of each type's struct, which `type_sizes` (c/cython.c) reads.
+def _type_size(field):
+    return property(lambda cls: type_sizes(cls)[field])
+
+
+for _field, _name in enumerate(("__basicsize__", "__itemsize__", "__dictoffset__",
+                                "__weaklistoffset__")):
+    _native.class_dict_set(type, _name, _type_size(_field))
+
+
+# `types.CodeType(...)` with CPython 3.11's 18 arguments, which Cython calls for the code of
+# each function it compiles. The code of an empty function with the same parameters, file,
+# first line and names stands in, since the interpreter runs no other bytecode.
+def _code_new(cls, argcount, posonlyargcount, kwonlyargcount, nlocals, stacksize, flags,
+              codestring, constants, names, varnames, filename, name, qualname, firstlineno,
+              linetable, exceptiontable, freevars=(), cellvars=()):
+    params = list(varnames[:argcount])
+    if posonlyargcount:
+        params.insert(posonlyargcount, "/")
+    at = argcount
+    if flags & 0x04:
+        params.append("*" + varnames[argcount + kwonlyargcount])
+    elif kwonlyargcount:
+        params.append("*")
+    params.extend(varnames[at:at + kwonlyargcount])
+    if flags & 0x08:
+        params.append("**" + varnames[argcount + kwonlyargcount + bool(flags & 0x04)])
+    module = compile("def f(%s): pass\n" % ", ".join(params), filename, "exec")
+    code = [c for c in module.co_consts if isinstance(c, cls)][0]
+    return code.replace(co_name=name, co_qualname=qualname, co_firstlineno=max(firstlineno, 1))
+
+
+_native.class_dict_set(type(_code_new.__code__), "__new__", staticmethod(_code_new))
+del _native, _field, _name
 
 
 def make_class(name, base, ns, meta):

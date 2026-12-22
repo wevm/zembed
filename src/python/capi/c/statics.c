@@ -209,3 +209,6 @@ const unsigned char _Py_ascii_whitespace[128] = {
     [0x09] = 1, [0x0A] = 1, [0x0B] = 1, [0x0C] = 1, [0x0D] = 1,
     [0x1C] = 1, [0x1D] = 1, [0x1E] = 1, [0x1F] = 1, [0x20] = 1,
 };
+
+/* The bytes of an empty bytearray, which PyByteArray_AS_STRING reads inline. */
+char _PyByteArray_empty_string[] = "";

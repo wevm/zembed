@@ -724,7 +724,34 @@ static PyObject *passed_view_len(PyObject *module, PyObject *arg) {
     return PyLong_FromSsize_t(PyMemoryView_GET_BUFFER(arg)->len);
 }
 
+/* The sum of the bytes `arg` exports, as numpy's frombuffer reads them after the release. */
+static PyObject *buffer_sum(PyObject *module, PyObject *arg) {
+    (void)module;
+    Py_buffer view;
+    if (PyObject_GetBuffer(arg, &view, PyBUF_SIMPLE) < 0)
+        return NULL;
+    const unsigned char *data = view.buf;
+    Py_ssize_t len = view.len;
+    int readonly = view.readonly;
+    PyBuffer_Release(&view);
+    long sum = 0;
+    for (Py_ssize_t i = 0; i < len; i++)
+        sum += data[i];
+    return Py_BuildValue("lni", sum, len, readonly);
+}
+
+/* A bytearray's first byte and size through the macros that read its struct. */
+static PyObject *bytearray_head(PyObject *module, PyObject *arg) {
+    (void)module;
+    if (!PyByteArray_Check(arg))
+        return PyErr_Format(PyExc_TypeError, "expected bytearray");
+    Py_ssize_t n = PyByteArray_GET_SIZE(arg);
+    int head = n ? (unsigned char)PyByteArray_AS_STRING(arg)[0] : -1;
+    return Py_BuildValue("in", head, PyByteArray_Size(arg));
+}
+
 #include "fuzz.inc"
+#include "cython.inc"
 
 static PyMethodDef module_methods[] = {
     {"version", version, METH_NOARGS, "Return the extension's version."},
@@ -777,6 +804,9 @@ static PyMethodDef module_methods[] = {
     {"main_interpreter", main_interpreter, METH_NOARGS, NULL},
     {"kept_default", kept_default, METH_O, NULL},
     {"view_len", view_len, METH_O, NULL},
+    {"buffer_sum", buffer_sum, METH_O, NULL},
+    CYTHON_METHODS
+    {"bytearray_head", bytearray_head, METH_O, NULL},
     {"passed_view_len", passed_view_len, METH_O, NULL},
     {"fuzz", fuzz, METH_O, NULL},
     {NULL, NULL, 0, NULL},

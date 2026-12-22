@@ -1,0 +1,171 @@
+/* The C API functions that Cython's generated modules call beyond numpy's core. */
+
+static PyObject *sets(PyObject *module, PyObject *items) {
+    (void)module;
+    PyObject *s = PySet_New(items);
+    if (!s)
+        return NULL;
+    PyObject *one = PyLong_FromLong(1), *nine = PyLong_FromLong(9);
+    int added = PySet_Add(s, nine);
+    int had = PySet_Contains(s, one);
+    int gone = PySet_Discard(s, one);
+    int again = PySet_Discard(s, one);
+    Py_ssize_t size = PySet_Size(s);
+    PyObject *frozen = PyFrozenSet_New(s);
+    Py_DECREF(one);
+    Py_DECREF(nine);
+    PyObject *r = Py_BuildValue("(iiiinNN)", added, had, gone, again, size, s, frozen);
+    return r;
+}
+
+static PyObject *weakrefs(PyObject *module, PyObject *target) {
+    (void)module;
+    PyObject *ref = PyWeakref_NewRef(target, NULL);
+    if (!ref)
+        return NULL;
+    PyObject *alive = NULL;
+    int found = PyWeakref_GetRef(ref, &alive);
+    PyObject *r = Py_BuildValue("(iO)", found, alive == target ? Py_True : Py_False);
+    Py_XDECREF(alive);
+    Py_DECREF(ref);
+    return r;
+}
+
+static PyObject *doubles(PyObject *module, PyObject *arg) {
+    (void)module;
+    double v = PyFloat_AsDouble(arg);
+    if (v == -1.0 && PyErr_Occurred())
+        return NULL;
+    char *r = PyOS_double_to_string(v, 'r', 0, 0, NULL);
+    char *f = PyOS_double_to_string(v, 'f', 2, Py_DTSF_SIGN, NULL);
+    char *g = PyOS_double_to_string(v, 'g', 12, Py_DTSF_ADD_DOT_0, NULL);
+    PyObject *out = r && f && g ? Py_BuildValue("(sss)", r, f, g) : NULL;
+    PyMem_Free(r);
+    PyMem_Free(f);
+    PyMem_Free(g);
+    return out;
+}
+
+static PyObject *strings(PyObject *module, PyObject *s) {
+    (void)module;
+    PyObject *sub = PyUnicode_FromString("an");
+    Py_ssize_t find = PyUnicode_Find(s, sub, 0, PyUnicode_GetLength(s), 1);
+    Py_ssize_t rfind = PyUnicode_Find(s, sub, 0, PyUnicode_GetLength(s), -1);
+    Py_DECREF(sub);
+    Py_ssize_t ch = PyUnicode_FindChar(s, 'a', 2, PyUnicode_GetLength(s), 1);
+    Py_ssize_t rch = PyUnicode_FindChar(s, 'a', 0, -1, -1);
+    wchar_t wide[] = {0x3b1, 0x3b2, 'c', 0};
+    PyObject *w = PyUnicode_FromWideChar(wide, -1);
+    PyObject *ascii = PyUnicode_DecodeASCII("plain", 5, NULL);
+    PyObject *local = PyUnicode_DecodeLocale("caf\xc3\xa9", NULL);
+    PyObject *back = local ? PyUnicode_EncodeLocale(local, NULL) : NULL;
+    return Py_BuildValue("(nnnnNNNN)", find, rfind, ch, rch, w, ascii, local, back);
+}
+
+static PyObject *imports(PyObject *module, PyObject *name) {
+    (void)module;
+    PyObject *got = PyImport_GetModule(name);
+    if (!got && PyErr_Occurred())
+        return NULL;
+    PyObject *missing_name = PyUnicode_FromString("no_such_module_here");
+    PyObject *missing = PyImport_GetModule(missing_name);
+    Py_DECREF(missing_name);
+    PyObject *made = PyImport_AddModuleRef("_capi_made");
+    PyObject *same = PyImport_AddModuleRef("_capi_made");
+    PyObject *fromlist = Py_BuildValue("(s)", "join");
+    PyObject *path = PyImport_ImportModuleLevelObject(name, NULL, NULL, fromlist, 0);
+    Py_DECREF(fromlist);
+    PyObject *modules = PyImport_GetModuleDict();
+    PyObject *r = Py_BuildValue("(OOOOOO)", got ? Py_True : Py_False,
+                                missing ? Py_True : Py_False, made == same ? Py_True : Py_False,
+                                path ? path : Py_None,
+                                modules && PyDict_Check(modules) ? Py_True : Py_False,
+                                made ? made : Py_None);
+    Py_XDECREF(got);
+    Py_XDECREF(made);
+    Py_XDECREF(same);
+    Py_XDECREF(path);
+    return r;
+}
+
+/* Saves the handled exception, replaces it, reads it back and restores it, as Cython's
+   try statements do. */
+static PyObject *exc_info(PyObject *module, PyObject *replacement) {
+    (void)module;
+    PyObject *t, *v, *tb;
+    PyErr_GetExcInfo(&t, &v, &tb);
+    PyObject *saved = v ? Py_NewRef(v) : Py_NewRef(Py_None);
+    PyErr_SetHandledException(replacement);
+    PyObject *now = PyErr_GetHandledException();
+    PyObject *args = now ? PyException_GetArgs(now) : NULL;
+    if (now)
+        PyException_SetArgs(now, args);
+    PyObject *trace = now ? PyException_GetTraceback(now) : NULL;
+    PyErr_SetExcInfo(t, v, tb);
+    PyObject *after = PyErr_GetHandledException();
+    PyObject *r = Py_BuildValue("(NOOOO)", saved, args ? args : Py_None,
+                                trace ? Py_True : Py_False, after ? after : Py_None,
+                                now == replacement ? Py_True : Py_False);
+    Py_XDECREF(now);
+    Py_XDECREF(args);
+    Py_XDECREF(trace);
+    Py_XDECREF(after);
+    return r;
+}
+
+static PyObject *bound_twice(PyObject *self, PyObject *arg) {
+    return Py_BuildValue("(OO)", self ? self : Py_None, arg);
+}
+
+static PyMethodDef bound_def = {"bound_twice", bound_twice, METH_O, NULL};
+
+static PyObject *methods(PyObject *module, PyObject *self) {
+    (void)module;
+    PyObject *name = PyUnicode_FromString("_capi_test");
+    PyObject *f = PyCMethod_New(&bound_def, self, name, NULL);
+    Py_DECREF(name);
+    if (!f)
+        return NULL;
+    int same = PyCFunction_GetFunction(f) == (PyCFunction)bound_twice;
+    return Py_BuildValue("(Ni)", f, same);
+}
+
+static PyObject *keywords(PyObject *module, PyObject *kwargs) {
+    (void)module;
+    int ok = PyArg_ValidateKeywordArguments(kwargs);
+    if (!ok)
+        return NULL;
+    PyThread_type_lock lock = PyThread_allocate_lock();
+    int first = PyThread_acquire_lock(lock, 1);
+    int second = PyThread_acquire_lock(lock, 0);
+    PyThread_release_lock(lock);
+    int third = PyThread_acquire_lock(lock, 0);
+    PyThread_free_lock(lock);
+    return Py_BuildValue("(iiii)", ok, first, second, third);
+}
+
+static PyObject *evaluate(PyObject *module, PyObject *source) {
+    (void)module;
+    const char *text = PyUnicode_AsUTF8(source);
+    if (!text)
+        return NULL;
+    PyObject *code = Py_CompileString(text, "<capi>", Py_eval_input);
+    if (!code)
+        return NULL;
+    PyObject *globals = PyDict_New();
+    PyObject *r = PyEval_EvalCode(code, globals, globals);
+    Py_DECREF(globals);
+    Py_DECREF(code);
+    return r;
+}
+
+#define CYTHON_METHODS                                  \
+    {"sets", sets, METH_O, NULL},                       \
+    {"weakrefs", weakrefs, METH_O, NULL},               \
+    {"doubles", doubles, METH_O, NULL},                 \
+    {"strings", strings, METH_O, NULL},                 \
+    {"imports", imports, METH_O, NULL},                 \
+    {"exc_info", exc_info, METH_O, NULL},               \
+    {"methods", methods, METH_O, NULL},                 \
+    {"keywords", keywords, METH_O, NULL},               \
+    {"evaluate", evaluate, METH_O, NULL},

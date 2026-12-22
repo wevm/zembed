@@ -237,6 +237,15 @@ pub const Bytes = extern struct {
     data: [1]u8,
 };
 
+/// `PyByteArrayObject`, whose `ob_start` the `PyByteArray_AS_STRING` macro reads.
+pub const ByteArray = extern struct {
+    base: VarObject,
+    alloc: Ssize,
+    bytes: ?[*]u8,
+    start: ?[*]u8,
+    exports: Ssize,
+};
+
 pub const Tuple = extern struct {
     base: VarObject,
     items: [1]?*Object,

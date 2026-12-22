@@ -473,6 +473,49 @@ pub export fn PyErr_GetHandledException() ?*Object {
     return convert.toC(b, h);
 }
 
+/// Make `exc`, or none, the exception that `sys.exc_info` reports, as an `except` block
+/// does. The guest's root holds the exception, so C keeps its reference.
+pub export fn PyErr_SetHandledException(exc: ?*Object) void {
+    const b = enter();
+    const e = exc orelse {
+        b.vm.roots.handled = .none;
+        return;
+    };
+    const v = value(b, e) orelse return;
+    b.vm.roots.handled = if (v == .none) .none else v;
+}
+
+pub export fn PyErr_GetExcInfo(ty: *?*Object, v: *?*Object, tb: *?*Object) void {
+    const e = PyErr_GetHandledException();
+    v.* = e;
+    ty.* = null;
+    tb.* = null;
+    const p = e orelse return;
+    const t: *Object = @ptrCast(p.ty.?);
+    convert.incref(t);
+    ty.* = t;
+    tb.* = PyException_GetTraceback(p);
+}
+
+/// Set the handled exception from its value, as CPython 3.11 and later do. The type and
+/// traceback follow from the value, and the call steals all three references.
+pub export fn PyErr_SetExcInfo(ty: ?*Object, v: ?*Object, tb: ?*Object) void {
+    PyErr_SetHandledException(v);
+    if (ty) |t| convert.decref(t);
+    if (v) |e| convert.decref(e);
+    if (tb) |t| convert.decref(t);
+}
+
+pub export fn PyException_GetTraceback(e: *Object) ?*Object {
+    const b = enter();
+    const tb = getAttrString(b, e, "__traceback__") orelse return null;
+    if (tb == convert.none()) {
+        convert.decref(tb);
+        return null;
+    }
+    return tb;
+}
+
 pub export fn PyErr_GivenExceptionMatches(given: ?*Object, exc: ?*Object) c_int {
     const b = enter();
     const g = given orelse return 0;
@@ -712,6 +755,43 @@ fn moduleFunction(ctx: FunctionCtx, b: *Bridge) Err!Value {
     const d = object.moduleDict(vm, (try convert.fromC(b, ctx.module)).asRef());
     try coll.dictSet(vm, d, try text.intern(vm, ctx.name), f);
     return f;
+}
+
+const BoundCtx = struct { index: u32, name: []const u8, self: ?*Object };
+
+fn boundFunction(ctx: BoundCtx, b: *Bridge) Err!Value {
+    const vm = b.vm;
+    const f = try types.nativeCell(vm, ctx.index, ctx.name, .builtin_function);
+    // A function without a receiver passes None as its self, where CPython passes NULL.
+    const self: Value = if (ctx.self) |o| try convert.fromC(b, o) else .none;
+    vm.heap.field(f.asRef(), 1).* = self;
+    return f;
+}
+
+/// A builtin function of the definition `ml` bound to `self`, whose `__module__` names
+/// `module`. A class for METH_METHOD has no effect, since the bridge passes none.
+pub export fn PyCMethod_New(ml: *abi.MethodDef, self: ?*Object, module: ?*Object, cls: ?*Object) ?*Object {
+    _ = cls;
+    const b = enter();
+    const name = ml.name orelse {
+        raise(b, .SystemError, "PyCMethod_New needs a named definition");
+        return null;
+    };
+    const index = b.addCallable(.{ .kind = .function, .flags = ml.flags, .func = ml.meth, .def = ml, .name = name }) orelse
+        return PyErr_NoMemory();
+    const ctx: BoundCtx = .{ .index = index, .name = std.mem.span(name), .self = self };
+    const f = convert.toC(b, bridge.guest(b, ctx, boundFunction) orelse return null) orelse return null;
+    const m = module orelse return f;
+    const set = bridge.callHelper(b, "set_builtin_module", &.{ f, m }) orelse {
+        convert.decref(f);
+        return null;
+    };
+    convert.decref(set);
+    return f;
+}
+
+pub export fn PyCFunction_NewEx(ml: *abi.MethodDef, self: ?*Object, module: ?*Object) ?*Object {
+    return PyCMethod_New(ml, self, module, null);
 }
 
 pub export fn PyModule_AddFunctions(m: *Object, methods: [*]abi.MethodDef) c_int {

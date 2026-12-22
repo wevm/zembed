@@ -364,17 +364,31 @@ fn findPending(b: *Bridge, key: Pending) ?*Pending {
     return null;
 }
 
-/// A free entry, or the oldest consumed one, or null when every entry waits on a rerun.
+/// A free entry, or null when every entry waits on a rerun. A full table first releases the
+/// entries of finished instructions, and only then the oldest consumed entry. An entry of
+/// an instruction in flight must stay: a type call runs `__new__` and then `__init__` in one
+/// instruction, and a rerun after `__init__` collects must find the instance `__new__` made
+/// (law X4).
 fn claimPending(b: *Bridge) ?*Pending {
+    if (freePending(b)) |p| return p;
+    prune(b.vm);
+    if (freePending(b)) |p| return p;
     var oldest: ?*Pending = null;
     for (&b.pending) |*p| {
-        if (!p.used) return p;
+        assert(p.used);
         if (!p.consumed) continue;
         if (oldest == null or p.age < oldest.?.age) oldest = p;
     }
     const p = oldest orelse return null;
     releasePending(b, p);
     return p;
+}
+
+fn freePending(b: *Bridge) ?*Pending {
+    for (&b.pending) |*p| {
+        if (!p.used) return p;
+    }
+    return null;
 }
 
 /// Release each consumed entry whose instruction finished, before a collection marks: its
@@ -828,6 +842,27 @@ fn initExtension(b: *Bridge, vm: *Vm, index: u32, key: Pending) Err!Value {
 
 const helpers_source = @embedFile("helpers.py");
 
+extern const zembed_helper_methods: abi.MethodDef;
+
+/// Bind the C functions of `c/cython.c` that the helpers call into the helpers' module. A
+/// rerun after a collection skips the functions it already bound.
+fn bindHelperMethods(b: *Bridge, vm: *Vm) Err!void {
+    const defs: [*]const abi.MethodDef = @ptrCast(&zembed_helper_methods);
+    var i: u32 = 0;
+    while (defs[i].name) |name| : (i += 1) {
+        assert(i < 16);
+        const d = b.value(helpers_slot).asRef();
+        const key = try text.intern(vm, std.mem.span(name));
+        if (try coll.dictGet(vm, d, key) != null) continue;
+        const def = &defs[i];
+        const index = b.addCallable(.{ .kind = .function, .flags = def.flags, .func = def.meth, .def = @constCast(def), .name = name }) orelse
+            return vm.raiseMsg(.MemoryError, "");
+        const f = try types.nativeCell(vm, index, std.mem.span(name), .builtin_function);
+        vm.heap.field(f.asRef(), 1).* = .none;
+        try coll.dictSet(vm, b.value(helpers_slot).asRef(), key, f);
+    }
+}
+
 /// Start the bridge on its first extension: check the layouts, compile the helpers, and bind
 /// the static types to the guest's classes. It may run Python and collect.
 fn start(b: *Bridge, vm: *Vm) Err!void {
@@ -849,6 +884,7 @@ fn start(b: *Bridge, vm: *Vm) Err!void {
             .memory => return vm.raiseMsg(.MemoryError, ""),
         }
     }
+    try bindHelperMethods(b, vm);
     if (b.value(fuel_slot) == .none) {
         const msg = try text.newStr(vm, "the fuel ran out inside a C extension");
         b.setValue(fuel_slot, try object.newException(vm, vm.class(.RuntimeError), &.{msg}));

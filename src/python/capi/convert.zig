@@ -64,7 +64,7 @@ pub fn boolean(b: bool) *Object {
 }
 
 /// What a mirror holds after its CPython struct, in `Header.flags` bits 4 to 6.
-pub const Shape = enum(u3) { plain, tuple, list, dict, module, native };
+pub const Shape = enum(u3) { plain, tuple, list, dict, module, native, bytearray };
 
 /// A flag: a container mirror whose items the fill loop has yet to set.
 const unfilled: u8 = 8;
@@ -196,6 +196,12 @@ pub fn toC(b: *Bridge, v: Value) ?*Object {
         decref(root);
         return noMemory(b);
     }
+    // A bytearray mirror copies its bytes again at each crossing, as a list reads its items.
+    if (hd.kind == .mirror and shapeOf(hd) == .bytearray) {
+        if (syncByteArray(b, root)) return root;
+        decref(root);
+        return noMemory(b);
+    }
     if (hd.flags & unfilled == 0) return root;
     if (!fill(b, root)) {
         decref(root);
@@ -248,6 +254,14 @@ fn newMirror(b: *Bridge, v: Value, id: u32) ?*Object {
         .complex => complexMirror(b, v, ty),
         .native => nativeMirror(b, v, ty),
         .property => if (ty == &s.PyGetSetDescr_Type) nativeMirror(b, v, ty) else newObject(b, @sizeOf(Object), ty, .mirror),
+        .bytearray => blk: {
+            const m = newObject(b, @sizeOf(abi.ByteArray), ty, .mirror) orelse break :blk null;
+            const ba: *abi.ByteArray = @ptrCast(m);
+            ba.* = .{ .base = ba.base, .alloc = 0, .bytes = null, .start = null, .exports = 0 };
+            ba.base.size = 0;
+            setShape(b.heap.header(m), .bytearray);
+            break :blk m;
+        },
         .module => blk: {
             const m = newObject(b, @sizeOf(Object) + @sizeOf(ModuleExtra), ty, .mirror) orelse break :blk null;
             moduleExtra(m).* = .{};
@@ -914,9 +928,40 @@ pub fn deallocMirror(b: *Bridge, o: *Object) void {
                 b.heap.free(@ptrCast(lent));
             }
         },
+        .bytearray => {
+            const ba: *abi.ByteArray = @ptrCast(o);
+            if (ba.bytes) |bytes| b.heap.free(@ptrCast(bytes));
+        },
         .plain, .module, .native => {},
     }
     b.heap.free(o);
+}
+
+/// Copy the guest bytearray's bytes into the C copy its mirror owns, which the mirror frees
+/// when it dies. A guest bytearray moves with each collection, so C reads and exports the
+/// copy, and C's writes to it never reach the guest. While an export holds the copy, it
+/// keeps its address, so a longer bytearray refreshes nothing. Returns false when the C
+/// heap is full.
+pub fn syncByteArray(b: *Bridge, o: *Object) bool {
+    const hd = b.heap.header(o);
+    assert(hd.kind == .mirror);
+    assert(shapeOf(hd) == .bytearray);
+    const ba: *abi.ByteArray = @ptrCast(o);
+    const data = seq.bytesOf(b.vm, b.value(hd.handle));
+    const n: abi.Ssize = @intCast(data.len);
+    if (n + 1 > ba.alloc) {
+        if (ba.exports > 0) return true;
+        const raw = if (ba.bytes) |old| b.heap.realloc(@ptrCast(old), data.len + 1) else b.heap.alloc(data.len + 1);
+        const fresh: [*]u8 = @ptrCast(raw orelse return false);
+        ba.bytes = fresh;
+        ba.start = fresh;
+        ba.alloc = n + 1;
+    }
+    const bytes = ba.bytes.?;
+    @memcpy(bytes[0..data.len], data);
+    bytes[data.len] = 0;
+    ba.base.size = n;
+    return true;
 }
 
 /// Keep one reference to `item` in the dict mirror `d` until `d` dies, so a borrowed result

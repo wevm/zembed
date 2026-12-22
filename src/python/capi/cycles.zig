@@ -163,7 +163,7 @@ fn references(b: *Bridge, o: *Object, mode: Mode) void {
             const extra = convert.dictExtra(o);
             if (extra.lent) |lent| for (lent[0..extra.lent_len]) |item| step(&ctx, item);
         },
-        .plain, .module, .native => {},
+        .plain, .module, .native, .bytearray => {},
     }
     if (hd.kind != .instance) return;
     const ty = o.ty.?;
@@ -368,7 +368,7 @@ fn clear(b: *Bridge, o: *Object) void {
             if (extra.lent) |lent| for (lent[0..extra.lent_len]) |*item| drop(item);
             extra.lent_len = 0;
         },
-        .plain, .module, .native => {},
+        .plain, .module, .native, .bytearray => {},
     }
     if (hd.kind != .instance) return;
     const ty = o.ty.?;

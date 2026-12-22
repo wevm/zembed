@@ -384,6 +384,153 @@ static PyTypeObject CelsiusType = {
     .tp_new = celsius_new,
 };
 
+/* A 2 by 3 grid of int that exports its cells through the buffer protocol, with shape,
+   strides and format, and counts the exports it has not released. A transposed grid
+   exports the same cells with swapped strides, and a frozen one exports them read-only. */
+typedef struct {
+    PyObject_HEAD
+    int cells[6];
+    Py_ssize_t shape[2];
+    Py_ssize_t strides[2];
+    int exports;
+    int frozen;
+} GridObject;
+
+static PyObject *grid_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
+    static char *keywords[] = {"transposed", "frozen", NULL};
+    int transposed = 0, frozen = 0;
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|pp:Grid", keywords, &transposed, &frozen))
+        return NULL;
+    GridObject *self = (GridObject *)type->tp_alloc(type, 0);
+    if (!self)
+        return NULL;
+    for (int i = 0; i < 6; i++)
+        self->cells[i] = i * 10;
+    self->shape[0] = transposed ? 3 : 2;
+    self->shape[1] = transposed ? 2 : 3;
+    self->strides[0] = transposed ? sizeof(int) : 3 * sizeof(int);
+    self->strides[1] = transposed ? 3 * sizeof(int) : sizeof(int);
+    self->frozen = frozen;
+    return (PyObject *)self;
+}
+
+static int grid_getbuffer(PyObject *op, Py_buffer *view, int flags) {
+    GridObject *self = (GridObject *)op;
+    if ((flags & PyBUF_WRITABLE) == PyBUF_WRITABLE && self->frozen) {
+        PyErr_SetString(PyExc_BufferError, "Grid is frozen");
+        return -1;
+    }
+    view->buf = self->cells;
+    view->obj = Py_NewRef(op);
+    view->len = sizeof(self->cells);
+    view->itemsize = sizeof(int);
+    view->readonly = self->frozen;
+    view->ndim = 2;
+    view->format = (flags & PyBUF_FORMAT) ? "i" : NULL;
+    view->shape = self->shape;
+    view->strides = self->strides;
+    view->suboffsets = NULL;
+    view->internal = NULL;
+    self->exports++;
+    return 0;
+}
+
+static void grid_releasebuffer(PyObject *op, Py_buffer *view) {
+    (void)view;
+    ((GridObject *)op)->exports--;
+}
+
+static PyBufferProcs grid_as_buffer = {
+    .bf_getbuffer = grid_getbuffer,
+    .bf_releasebuffer = grid_releasebuffer,
+};
+
+static PyObject *grid_get(PyObject *op, PyObject *arg) {
+    Py_ssize_t i = PyLong_AsSsize_t(arg);
+    if (i == -1 && PyErr_Occurred())
+        return NULL;
+    if (i < 0 || i >= 6) {
+        PyErr_SetString(PyExc_IndexError, "Grid index out of range");
+        return NULL;
+    }
+    return PyLong_FromLong(((GridObject *)op)->cells[i]);
+}
+
+static PyMethodDef grid_methods[] = {
+    {"get", grid_get, METH_O, NULL},
+    {NULL, NULL, 0, NULL},
+};
+
+static PyMemberDef grid_members[] = {
+    {"exports", Py_T_INT, offsetof(GridObject, exports), Py_READONLY, NULL},
+    {NULL, 0, 0, 0, NULL},
+};
+
+static PyTypeObject GridType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_capi_test.Grid",
+    .tp_basicsize = sizeof(GridObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_as_buffer = &grid_as_buffer,
+    .tp_methods = grid_methods,
+    .tp_members = grid_members,
+    .tp_new = grid_new,
+};
+
+/* A type whose tp_init calls its argument 80 times, so the C calls of one type call fill the
+   bridge's table of results that wait for a rerun. */
+typedef struct {
+    PyObject_HEAD
+    int primed;
+} PrimedObject;
+
+static int primed_init(PyObject *op, PyObject *args, PyObject *kwargs) {
+    PyObject *hook;
+    if (!PyArg_ParseTuple(args, "O:Primed", &hook))
+        return -1;
+    for (int i = 0; i < 80; i++) {
+        PyObject *r = PyObject_CallNoArgs(hook);
+        if (!r)
+            return -1;
+        Py_DECREF(r);
+    }
+    ((PrimedObject *)op)->primed++;
+    return 0;
+}
+
+static PyMemberDef primed_members[] = {
+    {"primed", Py_T_INT, offsetof(PrimedObject, primed), Py_READONLY, NULL},
+    {NULL, 0, 0, 0, NULL},
+};
+
+static PyTypeObject PrimedType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_capi_test.Primed",
+    .tp_basicsize = sizeof(PrimedObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_init = primed_init,
+    .tp_members = primed_members,
+    .tp_new = PyType_GenericNew,
+};
+
+/* A descriptor that reports whether `tp_descr_get` saw an instance or NULL, as a function
+   bound or unbound does. */
+static PyObject *described_get(PyObject *self, PyObject *obj, PyObject *type) {
+    (void)self;
+    if (obj == NULL)
+        return Py_BuildValue("(sO)", "class", type ? type : Py_None);
+    return Py_BuildValue("(sO)", "instance", obj);
+}
+
+static PyTypeObject DescribedType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_capi_test.Described",
+    .tp_basicsize = sizeof(PyObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_descr_get = described_get,
+    .tp_new = PyType_GenericNew,
+};
+
 /* A node that holds one object, with `tp_traverse` and `tp_clear`, so nodes that hold
    each other form a cycle that only a collector frees. */
 
@@ -439,10 +586,26 @@ static PyTypeObject NodeType = {
 };
 
 static int add_types(PyObject *module) {
+    if (PyType_Ready(&DescribedType) < 0)
+        return -1;
+    if (PyModule_AddObjectRef(module, "Described", (PyObject *)&DescribedType) < 0)
+        return -1;
+    if (PyType_Ready(&PrimedType) < 0)
+        return -1;
+    if (PyModule_AddObjectRef(module, "Primed", (PyObject *)&PrimedType) < 0)
+        return -1;
+    if (PyType_Ready(&GridType) < 0)
+        return -1;
+    if (PyModule_AddObjectRef(module, "Grid", (PyObject *)&GridType) < 0)
+        return -1;
     CelsiusType.tp_base = &PyFloat_Type;
     if (PyType_Ready(&CelsiusType) < 0)
         return -1;
     if (PyModule_AddObjectRef(module, "Celsius", (PyObject *)&CelsiusType) < 0)
+        return -1;
+    if (PyType_Ready(&NodeType) < 0)
+        return -1;
+    if (PyModule_AddObjectRef(module, "Node", (PyObject *)&NodeType) < 0)
         return -1;
     if (PyType_Ready(&SquaresType) < 0)
         return -1;
@@ -468,10 +631,6 @@ static int add_types(PyObject *module) {
     if (PyType_Ready(&CounterType) < 0)
         return -1;
     if (PyModule_AddObjectRef(module, "Counter", (PyObject *)&CounterType) < 0)
-        return -1;
-    if (PyType_Ready(&NodeType) < 0)
-        return -1;
-    if (PyModule_AddObjectRef(module, "Node", (PyObject *)&NodeType) < 0)
         return -1;
     PyObject *point = PyType_FromSpec(&point_spec);
     if (!point)

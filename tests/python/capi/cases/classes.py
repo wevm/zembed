@@ -55,3 +55,30 @@ print(list(t.Squares()), [v for v in t.Squares()])
 # A C subclass of float made through float's tp_new holds its value on both sides.
 c = t.Celsius("21.5")
 print(c, float(c), c + 1, c.kelvin(), isinstance(c, float), type(c).__name__, t.Celsius())
+# A static type lacks Py_TPFLAGS_HEAPTYPE in __flags__, and a type from a spec carries it.
+heap = 1 << 9
+print(t.Counter.__flags__ & heap, t.Point.__flags__ & heap, Sub.__flags__ & heap)
+print(t.Counter.__flags__ & (1 << 8), t.Counter.__flags__ & (1 << 12))
+# A type call whose __init__ makes more C calls than the bridge keeps results for, and
+# collects at the end, so the call reruns: __new__ must not run again.
+import gc
+calls = []
+
+
+def hook():
+    calls.append(t.version())
+    if len(calls) == 80:
+        gc.collect()
+
+
+p = t.Primed(hook)
+print(p.primed, len(calls), type(p).__name__)
+# A C descriptor's tp_descr_get receives NULL for the instance of a class access.
+
+
+class Owner:
+    attr = t.Described()
+
+
+print(Owner.attr[0], Owner.attr[1] is Owner, Owner().attr[0])
+print(t.Described().__get__(None, int)[0], t.Described().__get__(5)[0])

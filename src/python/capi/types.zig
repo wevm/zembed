@@ -418,6 +418,8 @@ fn readyOne(b: *Bridge, t: *abi.Type) c_int {
     if (t.dealloc == null) t.dealloc = @ptrCast(&zembed_instance_dealloc);
     if (t.new == null and heap_type and base == &s.PyBaseObject_Type) t.new = @ptrCast(&PyType_GenericNew);
     t.flags |= base.flags & inherited_flags;
+    // A static type is immutable, as CPython's `type_ready` marks it.
+    if (!heap_type) t.flags |= abi.tpflags_immutabletype;
     var entries: Entries = .{};
     defer entries.deinit(b);
     if (!collect(b, t, &entries, !c_base)) return failMsg(b, "the C heap is full");
@@ -460,11 +462,23 @@ fn register(b: *Bridge, t: *abi.Type) c_int {
         hd.flags |= cheap.immortal;
     } else if (!b.foreign.put(&b.heap, @intFromPtr(t), h | ctype_bit)) return failMsg(b, "the C heap is full");
     if (!b.mirrors.put(&b.heap, vm.heap.identity(cls.asRef()), @intFromPtr(t))) return failMsg(b, "the C heap is full");
-    // A C type refuses new attributes, as CPython's static types do.
-    const layout = vm.heap.field(cls.asRef(), K.layout);
-    layout.* = Value.small(layout.asSmall() | vm_mod.immutable_class).?;
+    // A static type refuses new attributes, as CPython's do, and a type from a spec refuses
+    // them only with Py_TPFLAGS_IMMUTABLETYPE.
+    if (t.flags & abi.tpflags_immutabletype != 0) {
+        const layout = vm.heap.field(cls.asRef(), K.layout);
+        layout.* = Value.small(layout.asSmall() | vm_mod.immutable_class).?;
+    }
     t.flags |= abi.tpflags_ready;
     t.dict = convert.toC(b, vm.heap.field(cls.asRef(), K.dict).*);
+    // C reads `tp_bases` and `tp_mro` of a ready type, as Cython's vtable merge does. Each
+    // conversion may collect, so the class comes from its handle again.
+    t.bases = convert.toC(b, vm.heap.field(b.value(h).asRef(), K.bases).*) orelse return -1;
+    t.mro = convert.toC(b, vm.heap.field(b.value(h).asRef(), K.mro).*) orelse return -1;
+    // `__flags__` reports the struct's flags, so a static type lacks Py_TPFLAGS_HEAPTYPE.
+    const flags = PyLong_FromUnsignedLong(t.flags) orelse return -1;
+    defer convert.decref(flags);
+    const set = bridge.callHelper(b, "set_type_flags", &.{ @ptrCast(t), flags }) orelse return -1;
+    convert.decref(set);
     return 0;
 }
 
@@ -541,6 +555,8 @@ const slot_defs = [_]SlotDef{
     .{ .dunder = "__pow__", .slot = .ternary, .get = num("power") },
     .{ .dunder = "__rpow__", .slot = .ternary_r, .get = num("power") },
     .{ .dunder = "__ipow__", .slot = .ternary, .get = num("inplace_power") },
+    .{ .dunder = "__buffer__", .slot = .buffer, .get = tableSlot("as_buffer", "get") },
+    .{ .dunder = "__release_buffer__", .slot = .release_buffer, .get = tableSlot("as_buffer", "release") },
 } ++ binary("__add__", "__radd__", "add") ++ binary("__sub__", "__rsub__", "subtract") ++
     binary("__mul__", "__rmul__", "multiply") ++ binary("__mod__", "__rmod__", "remainder") ++
     binary("__divmod__", "__rdivmod__", "divmod") ++ binary("__lshift__", "__rlshift__", "lshift") ++
@@ -743,3 +759,4 @@ extern fn PyObject_GenericGetAttr(*Object, *Object) callconv(.c) ?*Object;
 extern fn PyObject_GenericSetAttr(*Object, *Object, ?*Object) callconv(.c) c_int;
 extern fn PyObject_HashNotImplemented(*Object) callconv(.c) abi.Ssize;
 extern fn zembed_instance_dealloc(*Object) callconv(.c) void;
+extern fn PyLong_FromUnsignedLong(c_ulong) callconv(.c) ?*Object;

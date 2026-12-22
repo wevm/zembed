@@ -4,7 +4,9 @@
 //!
 //! An extension directory is named by its dotted module name. It holds optional `sources`,
 //! `defines`, `includes` and `flags` files, one entry per line. Without `sources` it compiles
-//! each C and C++ file at its top level.
+//! each C and C++ file at its top level. A directory whose name holds a `-`, such as
+//! `lib-pandas`, is no module name: it is a library of helper code that extensions link, with
+//! no registry entry.
 //!
 //! Wasm cores compile each extension source twice: `tools/capi_arity.zig` reads the first
 //! object and writes a source that appends the table of its address-taken functions. Native
@@ -23,8 +25,8 @@ const musl_sources = @embedFile("../python/capi/rt/musl.txt");
 const lib_sources = @embedFile("../python/capi/rt/cxx.txt");
 /// The bridge's C sources in `src/python/capi/c`, an unnamed unit beside the extensions.
 const bridge_sources = [_][]const u8{
-    "capsule.c", "datetime.c", "derived.c", "guard.c", "layout.c", "spec.c", "statics.c",
-    "varargs.c",
+    "buffer.c", "capsule.c", "cython.c",  "datetime.c", "derived.c", "guard.c", "layout.c",
+    "spec.c",   "statics.c", "varargs.c",
 };
 const rt_sources = [_][]const u8{
     "arity.c", "cxx.c", "libc.c", "setjmp.c", "stdio.c", "stdlib.c", "string.c",
@@ -165,24 +167,37 @@ fn extensions(b: *Build, dir: []const u8) []const Unit {
     return units;
 }
 
-/// Reads one extension directory: its sources, and its flags with the PyInit rename.
+/// Reads one extension directory: its sources, and its flags with the PyInit rename. A
+/// library takes neither the rename nor its subdirectories as include paths.
 fn extension(b: *Build, dir: []const u8, name: []const u8) Unit {
+    const library = std.mem.indexOfScalar(u8, name, '-') != null;
     const last = if (std.mem.lastIndexOfScalar(u8, name, '.')) |dot| name[dot + 1 ..] else name;
     var flags: Strings = .{ .b = b };
-    flags.add(b.fmt("-DPyInit_{s}={s}", .{ last, initName(b, name) }));
+    if (!library) flags.add(b.fmt("-DPyInit_{s}={s}", .{ last, initName(b, name) }));
     flags.addAll(&.{ "-I", dir });
     const listing = list(b, dir);
-    for (listing.dirs) |sub| flags.addAll(&.{ "-I", b.pathJoin(&.{ dir, sub }) });
-    for (lines(b, dir, "includes")) |line| flags.addAll(&.{ "-I", b.pathJoin(&.{ dir, line }) });
+    if (!library) {
+        for (listing.dirs) |sub| flags.addAll(&.{ "-I", b.pathJoin(&.{ dir, sub }) });
+    }
+    for (lines(b, dir, "includes")) |line| flags.addAll(&.{ "-I", resolved(b, dir, line) });
     for (lines(b, dir, "defines")) |line| flags.add(b.fmt("-D{s}", .{line}));
     flags.addAll(lines(b, dir, "flags"));
     const listed = lines(b, dir, "sources");
     return .{
-        .name = name,
+        .name = if (library) null else name,
         .root = .{ .cwd_relative = dir },
         .files = if (listed.len != 0) listed else listing.sources,
         .flags = flags.list.items,
     };
+}
+
+/// Returns `dir/sub` with its links and `..` resolved, as the file system resolves them. A
+/// compiler's dependency file names an include beside a linked directory, and the build
+/// reads such a name without the link, so a `..` past the link would name another file.
+fn resolved(b: *Build, dir: []const u8, sub: []const u8) []const u8 {
+    const path = b.pathJoin(&.{ dir, sub });
+    const cwd = std.Io.Dir.cwd();
+    return cwd.realPathFileAlloc(b.graph.io, path, b.allocator) catch path;
 }
 
 const Listing = struct {

@@ -1,0 +1,13 @@
+(0, 1, 1, 0, 3) [2, 3, 9] [2, 3, 9] set frozenset
+(1, True)
+('2.5', '+2.50', '2.5') ('1e+22', '+10000000000000000000000.00', '1e+22') ('-0.1', '-0.10', '-0.1')
+(1, 3, 3, 3, 'αβc', 'plain', 'café', b'caf\xc3\xa9')
+(True, False, True) os True module _capi_made True
+(KeyError('outer'), ('inner', 2), False, KeyError('outer'), True) 'outer'
+(None, ('alone',), False, None, True)
+('receiver', 7) bound_twice _capi_test 1
+(1, 1, 0, 1)
+TypeError: keywords must be strings
+42 [0, 2, 4]
+True 0 True
+made made made.py 12 2 1 ('a', 'b', 'c', 'args', 'kw')

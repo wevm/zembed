@@ -69,6 +69,14 @@ test "capi: collections free cycles through mirrors and C objects" {
     try expectCase(cases.all[11]);
 }
 
+test "capi: a C type's buffer export reads through memoryview, bytes and struct" {
+    try expectCase(cases.all[12]);
+}
+
+test "capi: the functions Cython's modules call beyond numpy's core" {
+    try expectCase(cases.all[13]);
+}
+
 // CPython returns each length, 3 and 2. The bridge's memoryviews hold no Py_buffer, so
 // PyMemoryView_GET_BUFFER stops its C call with SystemError (derived.c).
 test "capi: memoryview buffers in C refuse without a crash" {

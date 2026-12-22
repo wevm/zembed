@@ -28,4 +28,6 @@ pub const all = [_]Case{
     .{ .name = "imports", .source = @embedFile("cases/imports.py"), .expected = @embedFile("cases/imports.out") },
     .{ .name = "threads", .source = @embedFile("cases/threads.py"), .expected = @embedFile("cases/threads.out") },
     .{ .name = "cycles", .source = @embedFile("cases/cycles.py"), .expected = @embedFile("cases/cycles.out") },
+    .{ .name = "buffers", .source = @embedFile("cases/buffers.py"), .expected = @embedFile("cases/buffers.out") },
+    .{ .name = "cython", .source = @embedFile("cases/cython.py"), .expected = @embedFile("cases/cython.out") },
 };
