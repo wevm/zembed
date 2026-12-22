@@ -215,8 +215,8 @@ class deque:
             return "deque(%r)" % (self._v,)
         return "deque(%r, maxlen=%d)" % (self._v, self._maxlen)
 
-    def __class_getitem__(cls, item):
-        return cls
+    # A subscript returns a generic alias, as `deque[int]` does in CPython.
+    __class_getitem__ = classmethod(type(list[int]))
 
 
 class defaultdict(dict):

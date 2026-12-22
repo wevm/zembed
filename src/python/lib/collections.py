@@ -16,6 +16,7 @@ def __getattr__(name):
         found = _user_classes()
         for key, cls in found.items():
             cls.__module__ = "collections"
+            cls.__qualname__ = key
             globals()[key] = cls
         return found[name]
     raise AttributeError("module 'collections' has no attribute %r" % name)
@@ -239,6 +240,9 @@ class ChainMap:
 
     def __repr__(self):
         return "%s(%s)" % (type(self).__name__, ", ".join(map(repr, self.maps)))
+
+    # A subscript returns a generic alias, as `ChainMap[K, V]` does in CPython.
+    __class_getitem__ = classmethod(type(list[int]))
 
 
 def namedtuple(typename, field_names, *, rename=False, defaults=None, module=None):

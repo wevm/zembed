@@ -7136,6 +7136,34 @@ test "py: struct packs into and unpacks from any buffer, as CPython's buffer pro
     , "");
 }
 
+test "py: collections, weakref, os and builtin generics subscript to a generic alias" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.15 prints these. A subclass of `ChainMap[K, V]` is pandas' `DeepChainMap`.
+    try expectPython(box.py,
+        \\import collections, os, types, typing, weakref
+        \\from string.templatelib import Template
+        \\K = typing.TypeVar("K")
+        \\V = typing.TypeVar("V")
+        \\class Scope(collections.ChainMap[K, V]):
+        \\    pass
+        \\print(collections.ChainMap[K, V], Scope.__orig_bases__, Scope({"a": 1})["a"])
+        \\print(collections.deque[int], collections.UserDict[str, int], collections.UserList[int])
+        \\print(frozendict[str, int], types.MappingProxyType[str, int])
+        \\print(types.CoroutineType[int, int, int])
+        \\print(weakref.WeakKeyDictionary[K, V], weakref.WeakSet[int].__args__, Template[int])
+        \\print(os.PathLike[str], os.stat_result[int], os.DirEntry[str].__origin__.__name__)
+    , 0,
+        \\collections.ChainMap[~K, ~V] (collections.ChainMap[~K, ~V],) 1
+        \\collections.deque[int] collections.UserDict[str, int] collections.UserList[int]
+        \\frozendict[str, int] mappingproxy[str, int]
+        \\coroutine[int, int, int]
+        \\weakref.WeakKeyDictionary[~K, ~V] (<class 'int'>,) string.templatelib.Template[int]
+        \\os.PathLike[str] os.stat_result[int] DirEntry
+        \\
+    , "");
+}
+
 test "py: a ModuleType subclass's __getattr__ answers after the module's own lookup" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

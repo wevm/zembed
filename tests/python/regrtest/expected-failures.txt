@@ -2387,9 +2387,7 @@ test.test_genericalias.BaseTest.test_copy
 test.test_genericalias.BaseTest.test_dir
 test.test_genericalias.BaseTest.test_evil_repr3
 test.test_genericalias.BaseTest.test_pickle
-test.test_genericalias.BaseTest.test_subscriptable
 test.test_genericalias.BaseTest.test_type_subclass_generic
-test.test_genericalias.BaseTest.test_weakref
 test.test_genericclass.TestClassGetitem.test_class_getitem_errors_2
 test.test_genericclass.TestClassGetitem.test_class_getitem_metaclass_first
 test.test_genericclass.TestMROEntry.test_mro_entry_type_call

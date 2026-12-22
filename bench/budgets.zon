@@ -200,5 +200,7 @@
     // CPython 3.15's pure-Python standard library, 321 modules in `stdlib.bin` (4,899,913 bytes
     // of source without comments, packed by LZMA to 1,091,141), took it to 6,135,285 with
     // `_abc`, the stand-ins' new names and `python3` scripts in the shell.
-    .core_py_wasm_bytes = 6_136_000,
+    // Generic aliases of ChainMap, deque and five other classes and a ModuleType subclass's
+    // `__getattr__` took it to 6,136,146.
+    .core_py_wasm_bytes = 6_137_000,
 }

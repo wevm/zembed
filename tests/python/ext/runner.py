@@ -845,10 +845,6 @@ def _gaps():
         stub = types.ModuleType("ctypes")
         stub.WinError = lambda code=None: OSError(code)
         sys.modules["ctypes"] = stub
-    # Zembed's ChainMap lacks __class_getitem__, which pandas' scope module subscripts.
-    import collections
-    if "__class_getitem__" not in vars(collections.ChainMap):
-        collections.ChainMap.__class_getitem__ = classmethod(types.GenericAlias)
 
 
 def main(argv):

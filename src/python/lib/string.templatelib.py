@@ -1,7 +1,12 @@
 """Template strings (PEP 750): the types `t"..."` builds and their helpers."""
 
+import _native
+
 Template = type(t"")
 Interpolation = type(t"{0}".interpolations[0])
+# A subscript returns a generic alias, as `Template[str]` does in CPython.
+_native.class_dict_set(Template, "__class_getitem__", classmethod(type(list[int])))
+_native.class_dict_set(Interpolation, "__class_getitem__", classmethod(type(list[int])))
 
 
 def convert(obj, /, conversion):

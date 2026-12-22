@@ -5874,7 +5874,7 @@ class frozendict:
         return d or None
 
     def __class_getitem__(cls, item):
-        return _generic_alias(cls, item) if "_generic_alias" in globals() else cls
+        return _GenericAlias(cls, item)
 
 
 _export(frozendict)
@@ -8168,7 +8168,8 @@ def _type_type_params_set(cls, value):
 _native.class_dict_set(type(_g), "__type_params__", property(_type_params_get, _fn_type_params_set))
 _native.class_dict_set(type, "__type_params__", property(_type_params_get, _type_type_params_set))
 _native.class_dict_set(classmethod, "__repr__", lambda self: "<classmethod(%r)>" % (self.__func__,))
-for _t in (enumerate, slice, staticmethod, classmethod):
+for _t in (enumerate, slice, staticmethod, classmethod, _MappingProxy, _coroutine_type,
+           _async_generator_type):
     _native.class_dict_set(_t, "__class_getitem__", classmethod(_class_getitem))
 
 

@@ -150,6 +150,8 @@ _missing = object()
 class WeakValueDictionary(_Mapping):
     """Mapping class that references values weakly."""
 
+    __class_getitem__ = classmethod(type(list[int]))
+
     def __init__(self, other=(), /, **kw):
         def remove(wr, selfref=ref(self), _atomic_removal=_remove_dead_weakref):
             self = selfref()
@@ -245,6 +247,8 @@ class KeyedRef(ref):
 class WeakKeyDictionary(_Mapping):
     """Mapping class that references keys weakly."""
 
+    __class_getitem__ = classmethod(type(list[int]))
+
     def __init__(self, dict=None):
         self.data = {}
 
@@ -328,6 +332,8 @@ class WeakKeyDictionary(_Mapping):
 
 class WeakSet:
     """A set that references its items weakly."""
+
+    __class_getitem__ = classmethod(type(list[int]))
 
     def __init__(self, data=None):
         self.data = set()

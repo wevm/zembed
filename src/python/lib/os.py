@@ -33,6 +33,8 @@ supports_bytes_environ = True
 
 
 class stat_result:
+    __class_getitem__ = classmethod(type(list[int]))
+
     def __init__(self, t, full=""):
         self.st_mode = (0o040000 if t[0] else 0o100000) | t[3]
         self.st_size = t[1] if not t[0] else 0
@@ -89,6 +91,8 @@ def listdir(p="."):
 
 
 class DirEntry:
+    __class_getitem__ = classmethod(type(list[int]))
+
     def __init__(self, parent, name):
         self.name = name
         # The path joins as `os.path.join` does, so a parent that ends in a slash adds none.
@@ -292,6 +296,7 @@ def _path_like():
         __class_getitem__ = classmethod(GenericAlias)
 
     PathLike.__module__ = "os"
+    PathLike.__qualname__ = "PathLike"
     return PathLike
 
 
