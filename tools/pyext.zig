@@ -132,7 +132,7 @@ fn runModule(arena: Allocator, sandbox: *Sandbox, module: Bytes) !Bytes {
     const source = try arena.print(
         \\import sys
         \\sys.argv = ["runner.py", "/work/site", "{s}"]
-        \\exec(compile(open("/work/runner.py").read(), "/work/runner.py", "exec"), {{"__name__": "__main__"}})
+        \\exec(compile(open("/work/runner.py").read(), "/work/runner.py", "exec"), {{"__name__": "__main__", "lines_path": "/work/lines.txt"}})
     , .{module});
     var job: ?*Job = null;
     if (zembed_sandbox_py(sandbox, str(source), str(""), &job) != 0) return error.Py;
@@ -146,7 +146,15 @@ fn runModule(arena: Allocator, sandbox: *Sandbox, module: Bytes) !Bytes {
         if (std.mem.indexOf(u8, text, "\"result\"") != null) break;
     }
     var result: Buf = .{};
-    if (zembed_job_result(job.?, &result) != 0 or result.ptr == null) return "\n\x1eDONE no result\n";
+    if (zembed_job_result(job.?, &result) != 0 or result.ptr == null) {
+        // A run that hit its fuel or memory limit returns no output, so the lines the runner
+        // also wrote to a file score the tests that finished before it.
+        var lines: Buf = .{};
+        const code = zembed_sandbox_fs_bytes(sandbox, str("readFile"), str("{\"path\":\"/work/lines.txt\"}"), str(""), &lines);
+        defer zembed_free(lines);
+        const text = if (code == 0 and lines.ptr != null) try arena.dupe(u8, lines.ptr.?[0..lines.len]) else "";
+        return arena.print("{s}\n\x1eDONE no result, a limit stopped the run\n", .{text});
+    }
     const Result = struct { exitCode: i32 = 0, stdout: Bytes = "", stderr: Bytes = "" };
     const parsed = try std.json.parseFromSliceLeaky(Result, arena, result.ptr.?[0..result.len], .{ .ignore_unknown_fields = true });
     const tail = parsed.stderr[parsed.stderr.len -| 300..];

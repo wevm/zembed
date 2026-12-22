@@ -10,7 +10,8 @@ test: a record separator, then PASS, FAIL, ERROR, SKIP, XFAIL or XPASS and the t
 name parameters as pytest's default ids do, so they stay the same from run to run.
 
 The same file runs under CPython with the same numpy and pandas, which records the tests that
-pass there (`cpython-passing.txt`).
+pass there (`cpython-passing.txt`). A global `lines_path` names a file that receives the lines
+too.
 """
 
 import os
@@ -18,8 +19,7 @@ import sys
 import types
 import warnings
 
-# Zembed loads numpy's extension wrongly once `importlib` is imported, so `main` imports
-# numpy and pandas before these modules.
+# `main` imports these modules after numpy and pandas.
 contextlib = importlib = inspect = math = re = None
 
 try:
@@ -30,6 +30,10 @@ except ImportError:
 # Each test's fuel when the interpreter offers an alarm, so one test that never ends fails
 # alone, and the module goes on to the next.
 test_fuel = 400_000_000
+
+# The file that `tools/pyext.zig` names in the global `lines_path`, which receives each
+# result line too, so the tests that finish before a run's fuel or memory limit still count.
+_lines = open(lines_path, "w") if "lines_path" in globals() else None
 
 
 class Skipped(BaseException):
@@ -716,8 +720,12 @@ def _say(kind, tid, err=None):
     why = why.replace("\n", " ").replace("\x1e", " ")
     if len(why) > 320:
         why = why[:100] + " ... " + why[-200:]
-    sys.__stdout__.write("\n\x1e%s %s%s\n" % (kind, tid, why))
+    line = "\n\x1e%s %s%s\n" % (kind, tid, why)
+    sys.__stdout__.write(line)
     sys.__stdout__.flush()
+    if _lines is not None:
+        _lines.write(line)
+        _lines.flush()
 
 
 def _skip_reason(case, module):
