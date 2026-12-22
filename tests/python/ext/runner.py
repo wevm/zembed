@@ -837,21 +837,10 @@ def run_module(site, path, base_fixtures):
             _run_case(case, module, fixtures)
 
 
-def _gaps():
-    # Zembed has no ctypes FFI, and pandas.errors imports ctypes only for WinError.
-    try:
-        import ctypes
-    except ImportError:
-        stub = types.ModuleType("ctypes")
-        stub.WinError = lambda code=None: OSError(code)
-        sys.modules["ctypes"] = stub
-
-
 def main(argv):
     global contextlib, importlib, inspect, math, re
     site = argv[1]
     sys.path.insert(0, site)
-    _gaps()
     import numpy
     if any(path.startswith("pandas/") for path in argv[2:]):
         import pandas

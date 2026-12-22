@@ -7261,3 +7261,34 @@ test "py: unittest is CPython's package, with case, util and mock" {
         \\
     , "");
 }
+
+test "py: ctypes holds the simple C types and their sizes, without foreign calls" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.15 prints these on x86_64 Linux. pandas imports ctypes unconditionally.
+    try expectPython(box.py,
+        \\import ctypes as c
+        \\print(c.sizeof(c.c_int), c.sizeof(c.c_long), c.sizeof(c.c_void_p))
+        \\print(c.alignment(c.c_double), c.c_longlong is c.c_long, c.c_size_t.__name__)
+        \\print(c.c_int(2**32 + 5), c.c_int8(200).value, c.c_float(1.1).value)
+        \\print(c.c_bool(5), c.c_char(97), c.c_void_p(0).value, c.c_double(2))
+        \\class Count(c.c_uint16):
+        \\    pass
+        \\print(Count(-1).value, c.sizeof(Count(3)), repr(Count(3)).startswith("<Count object at"))
+        \\for bad in (lambda: c.c_int(1.5), lambda: c.c_wchar("ab"), lambda: c.sizeof(3)):
+        \\    try:
+        \\        bad()
+        \\    except TypeError as e:
+        \\        print(e)
+    , 0,
+        \\4 8 8
+        \\8 True c_ulong
+        \\c_int(5) -56 1.100000023841858
+        \\c_bool(True) c_char(b'a') None c_double(2.0)
+        \\65535 2 True
+        \\'float' object cannot be interpreted as an integer
+        \\a unicode character expected, not a string of length 2
+        \\this type has no size
+        \\
+    , "");
+}
