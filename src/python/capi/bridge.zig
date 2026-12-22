@@ -881,6 +881,10 @@ pub fn importExtension(vm: *Vm, module: []const u8) Err!?Value {
         try coll.dictSet(vm, vm.roots.modules, try text.newStr(vm, module), m);
         return m;
     }
+    // The key holds the fuel at the instruction's start, which every rerun restores. The
+    // bridge's start spends fuel only on the first pass, so a key taken after it would miss
+    // the stored module, and the init would run again.
+    const key = keyOf(vm, extension_base + index);
     if (!b.started) {
         const moved = vm.move_epoch;
         try start(b, vm);
@@ -891,7 +895,6 @@ pub fn importExtension(vm: *Vm, module: []const u8) Err!?Value {
     }
     // Law X6: from here the machine holds C state that no snapshot can carry.
     b.loaded_any = true;
-    const key = keyOf(vm, extension_base + index);
     const m = if (findPending(b, key)) |p| try commit(b, vm, p) else try initExtension(b, vm, index, key);
     try coll.dictSet(vm, vm.roots.modules, try text.newStr(vm, module), m);
     if (b.modules[index] == 0) b.modules[index] = b.newHandle(m);

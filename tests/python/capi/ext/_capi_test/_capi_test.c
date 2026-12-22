@@ -822,7 +822,37 @@ static struct PyModuleDef module_def = {
     NULL, NULL, NULL, NULL,
 };
 
+/* Count the inits in `sys._capi_test_inits`, which an interpreter runs once, after a full
+   collection, as an init that imports modules may run one. */
+static int count_init(void) {
+    PyObject *gc = PyImport_ImportModule("gc");
+    if (!gc)
+        return -1;
+    PyObject *collected = PyObject_CallMethod(gc, "collect", NULL);
+    Py_DECREF(gc);
+    if (!collected)
+        return -1;
+    Py_DECREF(collected);
+    PyObject *sys = PyImport_ImportModule("sys");
+    if (!sys)
+        return -1;
+    long count = 1;
+    PyObject *old = PyObject_GetAttrString(sys, "_capi_test_inits");
+    if (old) {
+        count += PyLong_AsLong(old);
+        Py_DECREF(old);
+    } else
+        PyErr_Clear();
+    PyObject *now = PyLong_FromLong(count);
+    int status = now ? PyObject_SetAttrString(sys, "_capi_test_inits", now) : -1;
+    Py_XDECREF(now);
+    Py_DECREF(sys);
+    return status;
+}
+
 PyMODINIT_FUNC PyInit__capi_test(void) {
+    if (count_init() < 0)
+        return NULL;
     PyObject *module = PyModule_Create(&module_def);
     if (!module)
         return NULL;

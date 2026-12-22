@@ -1,6 +1,6 @@
 capi-test 1 _capi_test True
 _capi_test
-True 42
+True 42 1
 datetime.date(2024, 2, 29)
 datetime.datetime(2024, 2, 29, 13, 45, 30, 250, tzinfo=datetime.timezone.utc)
 datetime.timedelta(days=1, seconds=30, microseconds=5)
