@@ -109,6 +109,8 @@ pub const Frame = struct {
     heap_vec: ?[*]?*Object = null,
     nargs: usize = 0,
     kwnames: ?*Object = null,
+    /// The identity of the twin whose finalizer runs.
+    twin: u32 = 0,
     owned: [max_owned]?*Object = @splat(null),
     owned_len: u32 = 0,
 
@@ -142,9 +144,23 @@ pub fn prepare(b: *Bridge, c: Callable, a: Args, f: *Frame) Err!void {
     const vm = b.vm;
     switch (c.kind) {
         .function => return prepareFunction(b, c, a, f),
-        .getter, .member_get, .finalize => {
+        .getter, .member_get => {
             if (a.count() != 1) return vm.typeError("{s} expects one object", .{std.mem.span(c.name)});
             f.self = try mirror(b, f, a.at(0));
+        },
+        .finalize => {
+            if (a.count() != 1) return vm.typeError("{s} expects one object", .{std.mem.span(c.name)});
+            // The twin's own entry in the mirror table names the instance it holds. A twin
+            // without one holds no reference, and a new mirror would give C a struct that
+            // lacks the instance's fields.
+            const twin = a.at(0);
+            if (!twin.isRef()) return;
+            const id = vm.heap.identity(twin.asRef());
+            const addr = b.mirrors.get(id) orelse return;
+            const o: *Object = @ptrFromInt(@as(usize, @intCast(addr)));
+            convert.incref(o);
+            f.self = f.own(o);
+            f.twin = id;
         },
         .setter, .member_set => {
             if (a.count() < 1 or a.count() > 2) return vm.typeError("{s} expects an object and a value", .{std.mem.span(c.name)});
@@ -365,7 +381,7 @@ pub fn run(b: *Bridge, c: Callable, f: *Frame) Ret {
         .new => obj(cast.call(ObjFn3, newOf(b, c, f.self.?), .{ f.self, f.args, f.kwargs })),
         .init => int(cast.call(CIntFn3, c.func.?, .{ f.self, f.args, f.kwargs })),
         .finalize => blk: {
-            api.dropTwin(b, f.self.?);
+            if (f.self) |o| api.dropTwin(b, o, f.twin);
             break :blk .{ .obj = convert.none() };
         },
         .slot => runSlot(c, f),

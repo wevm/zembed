@@ -1065,16 +1065,21 @@ pub fn memberSet(b: *Bridge, o: *Object, m: *const abi.MemberDef, v: ?*Object) c
     return 0;
 }
 
-/// The twin of `o` died: drop its reference and its entry, so the next crossing makes a new
-/// twin (law X3).
-pub fn dropTwin(b: *Bridge, o: *Object) void {
+/// The twin with identity `twin` died: drop its reference and its entry, so the next crossing
+/// makes a new twin (law X3).
+pub fn dropTwin(b: *Bridge, o: *Object, twin: u32) void {
+    assert(twin != 0);
+    b.mirrors.remove(twin);
     if (b.heap.contains(o)) {
         const hd = b.heap.header(o);
         if (hd.kind == .instance and hd.handle != 0) {
+            // A collection can queue a twin's finalizer after C returned its instance again,
+            // which then took a new twin. The instance keeps the handle of the new one.
             const t = b.vm.heap.field(b.value(hd.handle).asRef(), 0).*;
-            if (t.isRef()) b.mirrors.remove(b.vm.heap.identity(t.asRef()));
-            b.freeHandle(hd.handle);
-            hd.handle = 0;
+            if (!t.isRef() or b.vm.heap.identity(t.asRef()) == twin) {
+                b.freeHandle(hd.handle);
+                hd.handle = 0;
+            }
         }
     }
     convert.decref(o);

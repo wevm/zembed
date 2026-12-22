@@ -272,7 +272,7 @@ fn newMirror(b: *Bridge, v: Value, id: u32) ?*Object {
         else => if (datetime.kindOf(b, ty)) |kind|
             datetime.mirror(b, v, ty, kind)
         else
-            newObject(b, @sizeOf(Object), ty, .mirror),
+            plainMirror(b, ty),
     } orelse return null;
     const hd = b.heap.header(o);
     hd.kind = .mirror;
@@ -289,6 +289,16 @@ fn newMirror(b: *Bridge, v: Value, id: u32) ?*Object {
         hd.flags |= cheap.immortal;
     }
     return o;
+}
+
+/// A mirror with no fields past the object's header. An instance of a C type with a larger
+/// struct stands for C memory and crosses only as its twin, so in checking mode the bridge
+/// stops there before C reads fields that this block lacks.
+fn plainMirror(b: *Bridge, ty: *abi.Type) ?*Object {
+    if (cheap.checked and ty.basicsize > @sizeOf(Object) and types.isCType(b, ty)) {
+        std.debug.panic("C API: an instance of {s} crossed without its C struct", .{ty.name});
+    }
+    return newObject(b, @sizeOf(Object), ty, .mirror);
 }
 
 fn tupleMirror(b: *Bridge, n: u32, ty: *abi.Type) ?*Object {
@@ -889,13 +899,15 @@ fn strValue(b: *Bridge, o: *Object) Err!Value {
 }
 
 /// The twin of the C instance `o`: the guest instance that stands for it and holds one
-/// reference to it, made on its first crossing and again after the last one died.
+/// reference to it, made on its first crossing and again after the last one died. A twin in
+/// the finalizer queue counts as dead, since its finalizer drops its reference whatever runs
+/// before it.
 fn twin(b: *Bridge, o: *Object) Err!Value {
     const vm = b.vm;
     const hd = b.heap.header(o);
     if (hd.handle != 0) {
         const t = vm.heap.field(b.value(hd.handle).asRef(), 0).*;
-        if (t != .none) return t;
+        if (t.isRef() and vm.heap.header(t.asRef()).flags & heap_mod.finalized == 0) return t;
     }
     const obj = try newTwin(b, o);
     try bindTwin(b, o, obj);
@@ -941,7 +953,7 @@ fn staticTwin(b: *Bridge, o: *Object) Err!Value {
     const addr = @intFromPtr(o);
     if (b.foreign.get(addr)) |entry| {
         const t = vm.heap.field(b.value(@intCast(entry & 0xFFFF_FFFF)).asRef(), 0).*;
-        if (t != .none) return t;
+        if (t.isRef() and vm.heap.header(t.asRef()).flags & heap_mod.finalized == 0) return t;
     }
     const obj = try newTwin(b, o);
     const weak = try vm.heap.allocValues(.weakcell, 0, 1, .none);

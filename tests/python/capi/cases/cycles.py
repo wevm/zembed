@@ -78,3 +78,22 @@ total = t.Pooled(1).value + t.Pooled(2).value
 collect()
 pooled = [t.Pooled(v) for v in (10, 20, 30, 40)]
 print("pooled", total, [p.value for p in pooled], len({id(p) for p in pooled}))
+
+# A collection inside a C call finds a twin unreachable while C still holds its instance,
+# and the call returns that instance before the twin's finalizer runs. The instance keeps
+# its state after the finalizer, as the object CPython returns does.
+holder = t.Node(t.Counter(count=5, step=2))
+
+
+def grab(node):
+    collect()
+    return node.value
+
+
+counter = t.call_with(grab, holder)
+collect()
+counter.incr(times=3)
+print("returned", counter.count, counter.step, counter is holder.value)
+del counter
+collect()
+print("held", holder.value.count)

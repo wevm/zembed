@@ -7,3 +7,5 @@ held True Probe
 kept True True Probe
 kept freed True
 pooled 3 [10, 20, 30, 40] 4
+returned 11 2 True
+held 11
