@@ -267,7 +267,7 @@ PyObject *PyContextVar_New(const char *name, PyObject *def) {
 /* Store the variable's value, or `default_value`, or the variable's own default, or NULL
    when it has none of them, in `value`. */
 int PyContextVar_Get(PyObject *var, PyObject *default_value, PyObject **value) {
-    *value = default_value ? PyObject_CallMethod(var, "get", "O", default_value)
+    *value = default_value ? PyObject_CallMethod(var, "get", "(O)", default_value)
                            : PyObject_CallMethod(var, "get", NULL);
     if (*value)
         return 0;
@@ -279,7 +279,7 @@ int PyContextVar_Get(PyObject *var, PyObject *default_value, PyObject **value) {
 }
 
 PyObject *PyContextVar_Set(PyObject *var, PyObject *value) {
-    return PyObject_CallMethod(var, "set", "O", value);
+    return PyObject_CallMethod(var, "set", "(O)", value);
 }
 
 /* Write the repr of `op`, or its str with Py_PRINT_RAW, to the guest's sys.stdout or
@@ -296,7 +296,7 @@ int PyObject_Print(PyObject *op, FILE *fp, int flags) {
     if (!text)
         return -1;
     PyObject *file = PySys_GetObject(stream);
-    PyObject *written = file ? PyObject_CallMethod(file, "write", "O", text) : NULL;
+    PyObject *written = file ? PyObject_CallMethod(file, "write", "(O)", text) : NULL;
     if (!file)
         PyErr_Format(PyExc_RuntimeError, "lost sys.%s", stream);
     Py_DECREF(text);

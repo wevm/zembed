@@ -59,6 +59,7 @@ for bad in [-1, "x"]:
     except (ValueError, TypeError) as e:
         print(type(e).__name__, e)
 print(t.context_var("set"))
+print(t.context_var(("a", "pair")))
 for raw in (False, True):
     sys.stdout.flush()
     t.print_object("caf\u00e9", raw)

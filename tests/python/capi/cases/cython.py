@@ -4,7 +4,7 @@ import os
 import sys
 
 r = t.sets([1, 2, 3])
-print(r[:5], sorted(r[5]), sorted(r[6]), type(r[5]).__name__, type(r[6]).__name__)
+print(r[:5], sorted(r[5], key=str), sorted(r[6], key=str), type(r[5]).__name__, type(r[6]).__name__)
 
 
 class Box:

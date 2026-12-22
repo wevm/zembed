@@ -7,6 +7,14 @@ static PyObject *sets(PyObject *module, PyObject *items) {
         return NULL;
     PyObject *one = PyLong_FromLong(1), *nine = PyLong_FromLong(9);
     int added = PySet_Add(s, nine);
+    /* A tuple key stays one argument of `add`. */
+    PyObject *pair = PyTuple_Pack(2, one, nine);
+    if (!pair || PySet_Add(s, pair) < 0) {
+        Py_XDECREF(pair);
+        Py_DECREF(s);
+        return NULL;
+    }
+    Py_DECREF(pair);
     int had = PySet_Contains(s, one);
     int gone = PySet_Discard(s, one);
     int again = PySet_Discard(s, one);

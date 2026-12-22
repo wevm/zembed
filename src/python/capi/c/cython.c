@@ -246,9 +246,10 @@ PyObject *PyFrozenSet_New(PyObject *iterable) {
     return new_set(&PyFrozenSet_Type, iterable);
 }
 
-/* Calls `set.name(s, key)` and returns 0, or -1 with the error set. */
+/* Calls `set.name(s, key)` and returns 0, or -1 with the error set. The format "(O)" keeps
+   a tuple key one argument, where "O" would spread its items. */
 static int set_call(PyObject *s, const char *name, PyObject *key) {
-    PyObject *r = PyObject_CallMethod(s, name, "O", key);
+    PyObject *r = PyObject_CallMethod(s, name, "(O)", key);
     if (!r)
         return -1;
     Py_DECREF(r);

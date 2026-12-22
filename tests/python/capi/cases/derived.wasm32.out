@@ -62,5 +62,6 @@ OSError 0 Error
 ValueError file descriptor cannot be a negative integer (-1)
 TypeError argument must be an int, or have a fileno() method.
 (False, 'set', 'set')
+(False, ('a', 'pair'), ('a', 'pair'))
 'café'
 café
