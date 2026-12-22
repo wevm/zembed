@@ -142,6 +142,10 @@ def datetime_new(base, cls, args, kwargs):
     return obj
 
 
+def subclass_new(base, cls, args, kwargs):
+    return base.__new__(cls, *(args or ()), **(kwargs or {}))
+
+
 def warn(message, category):
     import warnings
 

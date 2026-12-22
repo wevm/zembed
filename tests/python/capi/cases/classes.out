@@ -25,4 +25,9 @@ class True instance
 class instance
 Counter Counter.doubled Twice the count. None
 mixed 7 3 m 13 Counter(13, step=3, label='m')
+(0, 1) (1, 0) (1, 0)
+(1, 1) (0, 1) (1, 1) (1, 1) (0, 0)
+(1, 1)
+north 'north' Label True NORTH 5 7
+True str 5 chars 5 bytes 'north' True ['a', 'b']
 1800 [4, 3, 2, 1] empty

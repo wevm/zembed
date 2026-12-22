@@ -584,10 +584,50 @@ pub fn strKind(o: *Object) u32 {
 
 pub fn strData(o: *Object) [*]u8 {
     const a: *abi.Ascii = @ptrCast(o);
+    if (!compact(a)) return @as(*abi.Unicode, @ptrCast(o)).data.?;
     const ascii = (a.state >> 6) & 1 == 1;
     const base: [*]u8 = @ptrCast(o);
     const head: usize = if (ascii) @sizeOf(abi.Ascii) else @sizeOf(abi.Compact);
     return base + head;
+}
+
+/// Whether a string holds its characters after its header. A C subclass's instance holds
+/// them in a separate compact string, which `strData` reads.
+fn compact(a: *const abi.Ascii) bool {
+    return a.state == 0 or (a.state >> 5) & 1 == 1;
+}
+
+/// Fill the `PyUnicodeObject` fields of `o`, an instance of a C subclass of str, with the
+/// string `bytes` of `chars` code points, kept in a separate compact string as CPython keeps
+/// a subclass's characters apart. `deallocMirror` frees it. Returns false when the C heap
+/// is full.
+pub fn fillStr(b: *Bridge, o: *Object, bytes: []const u8, chars: u32) bool {
+    assert(o.ty.?.basicsize >= @sizeOf(abi.Unicode));
+    const holder = strMirror(b, bytes, chars, &s.PyUnicode_Type) orelse return false;
+    b.heap.header(holder).kind = .raw;
+    const h: *abi.Compact = @ptrCast(holder);
+    const u: *abi.Unicode = @ptrCast(o);
+    u.data = strData(holder);
+    u.base.base.length = h.base.length;
+    u.base.base.hash = -1;
+    u.base.base.state = h.base.state & ~@as(u32, 1 << 5);
+    const ascii = (h.base.state >> 6) & 1 == 1;
+    u.base.utf8_length = if (ascii) h.base.length else h.utf8_length;
+    u.base.utf8 = if (ascii) @ptrCast(u.data.?) else h.utf8;
+    assert(!compact(&u.base.base));
+    return true;
+}
+
+/// Free the separate characters of a C subclass instance of str, which `fillStr` made.
+fn freeStr(b: *Bridge, o: *Object) void {
+    const a: *abi.Ascii = @ptrCast(o);
+    if (compact(a)) return;
+    const data = @as(*abi.Unicode, @ptrCast(o)).data orelse return;
+    const ascii = (a.state >> 6) & 1 == 1;
+    const head: usize = if (ascii) @sizeOf(abi.Ascii) else @sizeOf(abi.Compact);
+    const holder: *Object = @ptrCast(@alignCast(data - head));
+    assert(b.heap.contains(holder));
+    b.heap.free(holder);
 }
 
 /// Code point `i` of a compact string.
@@ -947,6 +987,7 @@ pub fn deallocMirror(b: *Bridge, o: *Object) void {
         },
         .plain, .module, .native => {},
     }
+    if (o.ty) |ty| if (ty.flags & abi.tpflags_unicode_subclass != 0) freeStr(b, o);
     b.heap.free(o);
 }
 

@@ -16,6 +16,7 @@ const bridge = @import("bridge.zig");
 const convert = @import("convert.zig");
 const invoke = @import("invoke.zig");
 const api = @import("api.zig");
+const api_str = @import("api_str.zig");
 const datetime = @import("datetime.zig");
 
 const Vm = vm_mod.Vm;
@@ -105,6 +106,7 @@ pub fn start(b: *Bridge) Err!void {
     // A C subclass of float or complex calls its base's `tp_new`.
     s.PyFloat_Type.new = @ptrCast(&zembed_float_new);
     s.PyComplex_Type.new = @ptrCast(&zembed_complex_new);
+    s.PyUnicode_Type.new = @ptrCast(&api_str.zembed_str_new);
     // Bases after every binding, so each base type is known.
     inline for (.{ &zembed_types, &zembed_exceptions }) |list_ptr| {
         const list: [*]const Binding = @ptrCast(list_ptr);

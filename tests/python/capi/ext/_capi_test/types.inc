@@ -395,6 +395,37 @@ static PyTypeObject CountdownType = {
     .tp_new = countdown_new,
 };
 
+/* A static type with only mapping slots, as numpy's dtype, which C reads as no sequence. */
+static Py_ssize_t table_length(PyObject *op) {
+    (void)op;
+    return 0;
+}
+
+static PyObject *table_subscript(PyObject *op, PyObject *key) {
+    (void)op;
+    return Py_NewRef(key);
+}
+
+static PyMappingMethods table_as_mapping = {
+    .mp_length = table_length,
+    .mp_subscript = table_subscript,
+};
+
+static PyTypeObject TableType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_capi_test.Table",
+    .tp_basicsize = sizeof(PyObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_as_mapping = &table_as_mapping,
+    .tp_new = PyType_GenericNew,
+};
+
+/* Whether C reads `arg` as a sequence and as a mapping. */
+static PyObject *protocols(PyObject *module, PyObject *arg) {
+    (void)module;
+    return Py_BuildValue("(ii)", PySequence_Check(arg), PyMapping_Check(arg));
+}
+
 /* A static subclass of float whose tp_new calls float's, as numpy's float64 does. */
 static PyObject *celsius_new(PyTypeObject *type, PyObject *args, PyObject *kwds) {
     return PyFloat_Type.tp_new(type, args, kwds);
@@ -417,6 +448,38 @@ static PyTypeObject CelsiusType = {
     .tp_flags = Py_TPFLAGS_DEFAULT,
     .tp_methods = celsius_methods,
     .tp_new = celsius_new,
+};
+
+/* A static subclass of str with a C field, whose tp_new calls str's, as numpy's str_ does. */
+typedef struct {
+    PyUnicodeObject base;
+    long tag;
+} LabelObject;
+
+static PyObject *label_new(PyTypeObject *type, PyObject *args, PyObject *kwds) {
+    PyObject *self = PyUnicode_Type.tp_new(type, args, kwds);
+    if (self)
+        ((LabelObject *)self)->tag = 7;
+    return self;
+}
+
+static PyObject *label_tag(PyObject *self, PyObject *unused) {
+    (void)unused;
+    return PyLong_FromLong(((LabelObject *)self)->tag);
+}
+
+static PyMethodDef label_methods[] = {
+    {"tag", label_tag, METH_NOARGS, NULL},
+    {NULL, NULL, 0, NULL},
+};
+
+static PyTypeObject LabelType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_capi_test.Label",
+    .tp_basicsize = sizeof(LabelObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_methods = label_methods,
+    .tp_new = label_new,
 };
 
 /* A 2 by 3 grid of int that exports its cells through the buffer protocol, with shape,
@@ -620,6 +683,11 @@ static PyTypeObject NodeType = {
     .tp_new = node_new,
 };
 
+static PyMethodDef type_functions[] = {
+    {"protocols", protocols, METH_O, NULL},
+    {NULL, NULL, 0, NULL},
+};
+
 static int add_types(PyObject *module) {
     if (PyType_Ready(&DescribedType) < 0)
         return -1;
@@ -638,6 +706,11 @@ static int add_types(PyObject *module) {
         return -1;
     if (PyModule_AddObjectRef(module, "Celsius", (PyObject *)&CelsiusType) < 0)
         return -1;
+    LabelType.tp_base = &PyUnicode_Type;
+    if (PyType_Ready(&LabelType) < 0)
+        return -1;
+    if (PyModule_AddObjectRef(module, "Label", (PyObject *)&LabelType) < 0)
+        return -1;
     if (PyType_Ready(&NodeType) < 0)
         return -1;
     if (PyModule_AddObjectRef(module, "Node", (PyObject *)&NodeType) < 0)
@@ -649,6 +722,12 @@ static int add_types(PyObject *module) {
     if (PyType_Ready(&CountdownType) < 0)
         return -1;
     if (PyModule_AddObjectRef(module, "Countdown", (PyObject *)&CountdownType) < 0)
+        return -1;
+    if (PyType_Ready(&TableType) < 0)
+        return -1;
+    if (PyModule_AddObjectRef(module, "Table", (PyObject *)&TableType) < 0)
+        return -1;
+    if (PyModule_AddFunctions(module, type_functions) < 0)
         return -1;
     MetaType.tp_base = &PyType_Type;
     SubTaggedType.tp_base = &TaggedType;

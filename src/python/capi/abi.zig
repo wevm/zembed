@@ -287,6 +287,13 @@ pub const Compact = extern struct {
     utf8: ?[*:0]u8,
 };
 
+/// `PyUnicodeObject`: a string whose characters live apart from it, as an instance of a C
+/// subclass of str holds them.
+pub const Unicode = extern struct {
+    base: Compact,
+    data: ?[*]u8,
+};
+
 /// The bits of `Ascii.state`: interned (2), kind (3), compact, ascii, statically allocated.
 pub fn stringState(kind: u32, ascii: bool) u32 {
     assert(kind == 1 or kind == 2 or kind == 4);

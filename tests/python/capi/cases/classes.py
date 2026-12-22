@@ -100,6 +100,15 @@ class Mixed(Mixin, t.Counter):
 
 m = Mixed(7, step=3, label="m")
 print(m.kind(), m.count, m.step, m.label, m.incr(2), m)
+# A C type is a sequence by sq_item and a mapping by mp_subscript, as numpy's dtype, which
+# has only mapping slots, reads as no sequence.
+print(t.protocols(t.Table()), t.protocols(t.Squares()), t.protocols(t.Counter()))
+print(t.protocols([1]), t.protocols({}), t.protocols((1,)), t.protocols("ab"), t.protocols(5))
+print(t.protocols(range(2)))
+# A C subclass of str calls str's tp_new and keeps its own field, as numpy's str_ does.
+lab = t.Label("north")
+print(lab, repr(lab), type(lab).__name__, isinstance(lab, str), lab.upper(), len(lab), lab.tag())
+print(lab == "north", t.describe(lab), t.Label() == "", sorted([t.Label("b"), "a"]))
 # An iterator that ends with NULL and no exception leaves no C result waiting on a rerun,
 # so a loop that ends many of them never fills the table of waiting C calls.
 total = 0

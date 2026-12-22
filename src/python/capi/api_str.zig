@@ -11,6 +11,8 @@ const convert = @import("convert.zig");
 const api = @import("api.zig");
 const api_object = @import("api_object.zig");
 const api_num = @import("api_num.zig");
+const types = @import("types.zig");
+const vm_mod = @import("../vm.zig");
 
 const Object = abi.Object;
 const Bridge = bridge.Bridge;
@@ -475,4 +477,43 @@ pub export fn PyBytes_Concat(p: *?*Object, w: ?*Object) void {
 pub export fn PyBytes_ConcatAndDel(p: *?*Object, w: ?*Object) void {
     PyBytes_Concat(p, w);
     if (w) |other| convert.decref(other);
+}
+
+extern fn PyType_GenericAlloc(*abi.Type, Ssize) callconv(.c) ?*Object;
+
+/// `tp_new` of str. str itself and a guest subclass build the value through a call. A C
+/// subclass, such as numpy's `str_`, receives the struct its `tp_alloc` returns as the twin
+/// of the instance `str.__new__` makes, with the string's fields filled as CPython fills a
+/// subclass's, so its C fields and the string stand for one value.
+pub export fn zembed_str_new(subtype: *abi.Type, args: ?*Object, kwargs: ?*Object) ?*Object {
+    const b = api.enter();
+    const base: *Object = @ptrCast(&s.PyUnicode_Type);
+    const call_args = [_]*Object{ base, @ptrCast(subtype), args orelse convert.none(), kwargs orelse convert.none() };
+    if (!types.isCType(b, subtype)) return bridge.callHelper(b, "subclass_new", &call_args);
+    if (!bridge.callHelperSlot(b, "subclass_new", &call_args)) return null;
+    defer b.setValue(bridge.result_slot, .none);
+    const alloc: *const fn (*abi.Type, Ssize) callconv(.c) ?*Object = subtype.alloc orelse &PyType_GenericAlloc;
+    const o = alloc(subtype, 0) orelse return null;
+    assert(o.ty == subtype);
+    bridge.guest(b, o, adoptTwin) orelse {
+        convert.decref(o);
+        return null;
+    };
+    return o;
+}
+
+/// Make the helper's result the twin of `o`.
+fn adoptTwin(o: *Object, b: *Bridge) vm_mod.Err!void {
+    const vm = b.vm;
+    const made = b.value(bridge.result_slot);
+    if (!text.isStr(vm, made)) return vm.raiseMsg(.SystemError, "str.__new__ returned no string");
+    if (o.ty.?.basicsize < @sizeOf(abi.Unicode)) {
+        return vm.raiseMsg(.SystemError, "a str subclass is smaller than str");
+    }
+    // A retry after a collection finds the fields filled.
+    const filled = @as(*abi.Ascii, @ptrCast(o)).state != 0;
+    if (!filled and !convert.fillStr(b, o, text.slice(vm, made), text.len(vm, made))) {
+        return vm.raiseMsg(.MemoryError, "the C heap is full");
+    }
+    try convert.bindTwin(b, o, made);
 }

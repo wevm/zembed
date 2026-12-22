@@ -15,6 +15,7 @@ const api = @import("api.zig");
 const api_object = @import("api_object.zig");
 const api_num = @import("api_num.zig");
 const api_str = @import("api_str.zig");
+const types = @import("types.zig");
 
 const Err = vm_mod.Err;
 const Value = heap_mod.Value;
@@ -492,9 +493,20 @@ pub export fn PyDictProxy_New(d: *Object) ?*Object {
 
 pub export fn PySequence_Check(o: *Object) c_int {
     if (o.ty == &s.PyDict_Type) return 0;
+    // A C type is a sequence by its `sq_item` slot alone, so numpy reads a dtype, which has
+    // only `mp_subscript`, as a scalar, as CPython does.
+    if (cSlots(o)) |ty| return @intFromBool(if (ty.as_sequence) |q| q.item != null else false);
     const r = helperBool("is_sequence", &.{o});
     if (r < 0) api.PyErr_Clear();
     return @max(r, 0);
+}
+
+/// The type of `o` when C defined it, whose slots then answer the protocol checks.
+fn cSlots(o: *Object) ?*abi.Type {
+    const ty = o.ty orelse return null;
+    if (!types.isCType(bridge.get(), ty)) return null;
+    assert(ty != &s.PyDict_Type);
+    return ty;
 }
 
 pub export fn PySequence_Size(o: *Object) Ssize {
@@ -624,6 +636,7 @@ pub export fn PySeqIter_New(o: *Object) ?*Object {
 }
 
 pub export fn PyMapping_Check(o: *Object) c_int {
+    if (cSlots(o)) |ty| return @intFromBool(if (ty.as_mapping) |m| m.subscript != null else false);
     const r = helperBool("is_mapping", &.{o});
     if (r < 0) api.PyErr_Clear();
     return @max(r, 0);
