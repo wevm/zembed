@@ -297,9 +297,11 @@ fn prepareSlot(b: *Bridge, c: Callable, a: Args, f: *Frame) Err!void {
 }
 
 pub fn release(b: *Bridge, f: *Frame) void {
+    // The keyword names are among the owned objects, so their count comes first.
+    const count = f.nargs + kwCount(f);
     for (f.owned[0..f.owned_len]) |o| convert.decref(o.?);
     const vec = f.vector();
-    for (vec[0 .. f.nargs + kwCount(f)]) |o| if (o) |p| convert.decref(p);
+    for (vec[0..count]) |o| if (o) |p| convert.decref(p);
     if (f.heap_vec) |v| b.heap.free(@ptrCast(v));
     f.* = .{};
 }

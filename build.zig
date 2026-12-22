@@ -1982,8 +1982,22 @@ fn capiOptions(b: *std.Build, enabled: bool) *std.Build.Module {
     if (b.modules.get(name)) |module| return module;
     const options = b.addOptions();
     options.addOption(bool, "enabled", enabled);
+    const check = enabled and (b.option(bool, "capi-check", "Check red zones around each C heap block of a core built with -Dpy-ext") orelse false);
+    options.addOption(bool, "checked", check);
     const module = options.createModule();
     b.modules.put(b.graph.arena, name, module) catch @panic("out of memory");
+    return module;
+}
+
+/// The `python_capi` options of the test extension's builds, which always check the C
+/// heap's red zones (src/python/capi/cheap.zig).
+fn capiCheckedOptions(b: *std.Build) *std.Build.Module {
+    if (b.modules.get("python-capi-checked")) |module| return module;
+    const options = b.addOptions();
+    options.addOption(bool, "enabled", true);
+    options.addOption(bool, "checked", true);
+    const module = options.createModule();
+    b.modules.put(b.graph.arena, "python-capi-checked", module) catch @panic("out of memory");
     return module;
 }
 
@@ -1999,7 +2013,7 @@ fn pythonCapiModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
         .link_libcpp = true,
         .imports = &.{
             .{ .name = "python_image", .module = pythonImage(b) },
-            .{ .name = "python_capi", .module = capiOptions(b, true) },
+            .{ .name = "python_capi", .module = capiCheckedOptions(b) },
         },
     });
     capi.linkDir(b, module, b.root.joinString(b.allocator, "tests/python/capi/ext") catch @panic("out of memory"));

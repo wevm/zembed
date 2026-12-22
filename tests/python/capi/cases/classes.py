@@ -85,3 +85,18 @@ print(t.Described().__get__(None, int)[0], t.Described().__get__(5)[0])
 # A getset descriptor names its class, which its __qualname__ and __doc__ read.
 d = t.Counter.__dict__["doubled"]
 print(d.__objclass__.__name__, d.__qualname__, d.__doc__, repr(t.Meta.__dict__["tag"].__doc__))
+# A class whose C base is not its first base still lays out the C struct, as pandas' Block
+# extends its Cython base after a mixin.
+
+
+class Mixin:
+    def kind(self):
+        return "mixed"
+
+
+class Mixed(Mixin, t.Counter):
+    pass
+
+
+m = Mixed(7, step=3, label="m")
+print(m.kind(), m.count, m.step, m.label, m.incr(2), m)

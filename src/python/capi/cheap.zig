@@ -7,8 +7,29 @@
 //! two. A free coalesces with both neighbours through the size fields, and a block that ends
 //! at `top` returns to the untouched tail, so the heap touches only bytes C used.
 //! Exhaustion returns null and never writes past the buffer (law X7).
+//!
+//! In checking mode, which `-Dcapi-check` selects and the test extension's builds always use,
+//! each block in use ends in a red zone: a fill pattern after the payload and the payload's
+//! requested size in the last four bytes. A free block holds another pattern after its
+//! links. `free`, `realloc`, `take` and `verify` check both and panic with the block's offset,
+//! so a write past a block or into a freed one stops at the next check instead of corrupting
+//! the free lists. A freed block first waits in a quarantine of the last `quarantine_len`
+//! frees, filled except for an object's type, so a stale write names the type it hit.
 const std = @import("std");
 const assert = std.debug.assert;
+
+/// Whether blocks carry red zones and free blocks a fill pattern.
+pub const checked: bool = @import("python_capi").checked;
+/// The bytes a red zone adds to a block: the requested size and at least 12 bytes of fill.
+const red: u32 = if (checked) 16 else 0;
+/// The fill after a payload in use.
+const red_byte: u8 = 0xfd;
+/// The fill of a free block after its links.
+const dead_byte: u8 = 0xdb;
+/// The freed blocks that wait, still in use to the lists, before they return to them.
+const quarantine_len: u32 = if (checked) 4096 else 0;
+/// The `pad` of a block in quarantine.
+const held: u8 = 0x5a;
 
 /// What a block holds, which the bridge reads to convert a `PyObject*`.
 pub const Kind = enum(u8) {
@@ -68,6 +89,9 @@ pub const Heap = struct {
     /// Refuse every allocation after this many, for the simulation. Zero is off.
     fail_after: u64 = 0,
     allocations: u64 = 0,
+    /// The offsets of the blocks in quarantine, as a ring, in checking mode.
+    quarantine: [quarantine_len]u32 = @splat(0),
+    quarantine_next: u32 = 0,
 
     pub fn init(buffer: []align(16) u8) Heap {
         assert(buffer.len <= std.math.maxInt(u32));
@@ -136,8 +160,15 @@ pub const Heap = struct {
         if (h.bins[bin] == 0) h.nonempty[bin / 64] &= ~(@as(u64, 1) << @intCast(bin % 64));
     }
 
-    /// A free block of at least `size` bytes from the lists, unlinked, or 0.
+    /// A free block of at least `size` bytes from the lists, unlinked, or 0. In checking
+    /// mode the block must still hold its fill.
     fn take(h: *Heap, size: u32) u32 {
+        const off = h.takeFree(size);
+        if (checked and off != 0 and !h.dead(off)) h.fault(off, "a freed block was written");
+        return off;
+    }
+
+    fn takeFree(h: *Heap, size: u32) u32 {
         var bin = binOf(size);
         if (bin >= exact_bins) {
             var off = h.bins[bin];
@@ -171,6 +202,130 @@ pub const Heap = struct {
         return 0;
     }
 
+    /// Fill the red zone of the block at `off` after a payload of `n` bytes.
+    fn seal(h: *Heap, off: u32, n: u32) void {
+        comptime assert(checked);
+        const end = off + h.at(off).size;
+        assert(n + 16 + red <= h.at(off).size);
+        @memset(h.bytes[off + 16 + n .. end - 4], red_byte);
+        std.mem.writeInt(u32, h.bytes[end - 4 ..][0..4], n, .little);
+    }
+
+    /// The payload bytes the block at `off` holds: its requested size in checking mode.
+    fn limit(h: *const Heap, off: u32) u32 {
+        const size = h.at(off).size;
+        if (!checked) return size - 16;
+        return std.mem.readInt(u32, h.bytes[off + size - 4 ..][0..4], .little);
+    }
+
+    /// Whether the red zone of the block in use at `off` holds its fill.
+    fn sealed(h: *const Heap, off: u32) bool {
+        comptime assert(checked);
+        const size = h.at(off).size;
+        const n = h.limit(off);
+        if (n > size - 16 - red) return false;
+        for (h.bytes[off + 16 + n .. off + size - 4]) |byte| if (byte != red_byte) return false;
+        return true;
+    }
+
+    /// Whether the free block at `off` holds its fill after its links.
+    fn dead(h: *const Heap, off: u32) bool {
+        comptime assert(checked);
+        assert(h.at(off).used == 0);
+        const size = h.at(off).size;
+        if (size < min_block or size % 16 != 0 or size > h.top - off) return false;
+        for (h.bytes[off + 24 .. off + size]) |byte| if (byte != dead_byte) return false;
+        return true;
+    }
+
+    /// Stop on a broken red zone or free fill: C wrote past a block or into a freed one. The
+    /// report names the first changed byte and, for an object in quarantine, its type.
+    fn fault(h: *const Heap, off: u32, what: []const u8) noreturn {
+        comptime assert(checked);
+        const hd = h.at(off);
+        const end = @min(off +| @max(hd.size, min_block), h.top);
+        // A payload in use, a free block's links and a held object's type word hold no fill.
+        const skip: [2]u32 = skip: {
+            if (hd.pad == held) break :skip if (isObject(hd.kind)) .{ 24, 32 } else .{ 16, 16 };
+            if (hd.used == 1) break :skip .{ 16, 16 + @min(h.limit(off), hd.size -| 16) };
+            break :skip .{ 16, 24 };
+        };
+        const first = for (h.bytes[off + 16 .. end], off + 16..) |byte, i| {
+            if (i >= off + skip[0] and i < off + skip[1]) continue;
+            if (byte != red_byte and byte != dead_byte) break i;
+        } else end;
+        const room = first + 8 <= h.top;
+        const word = if (room) std.mem.readInt(u64, h.bytes[first..][0..8], .little) else 0;
+        const name = if (hd.pad == held and isObject(hd.kind)) h.typeName(off) else "?";
+        const before = h.blockBefore(off);
+        const bh = h.at(before);
+        const bname = if (bh.used == 1 and isObject(bh.kind)) h.typeName(before) else "?";
+        std.debug.panic("C heap: {s} at offset {d} ({d} bytes, kind {t}, handle {d}, type {s}): " ++
+            "byte {d} holds {x}. The block before at {d}: {d} bytes, used {d}, payload {d}, " ++
+            "type {s}", .{
+            what,   off,     hd.size, hd.kind,         hd.handle, name, first -| (off + 16), word,
+            before, bh.size, bh.used, h.limit(before), bname,
+        });
+    }
+
+    /// The block whose end is `off`, found by a walk from the first block, or 16.
+    fn blockBefore(h: *const Heap, off: u32) u32 {
+        var at_off: u32 = 16;
+        var steps: u32 = 0;
+        while (at_off < off and steps < 1 << 24) : (steps += 1) {
+            const size = h.at(at_off).size;
+            if (size < min_block or at_off + size >= off) return at_off;
+            at_off += size;
+        }
+        return 16;
+    }
+
+    fn isObject(kind: Kind) bool {
+        return switch (kind) {
+            .mirror, .value, .pending, .instance, .ctype => true,
+            .raw, .aligned => false,
+        };
+    }
+
+    /// The `tp_name` of the type an object in quarantine kept.
+    fn typeName(h: *const Heap, off: u32) []const u8 {
+        const ty = std.mem.readInt(usize, h.bytes[off + 24 ..][0..@sizeOf(usize)], .little);
+        if (ty == 0 or ty % @alignOf(usize) != 0) return "?";
+        if (ty >> 47 != 0) return "?";
+        const name: *const ?[*:0]const u8 = @ptrFromInt(ty + 3 * @sizeOf(usize));
+        return std.mem.span(name.* orelse return "?");
+    }
+
+    /// Fill the block in use at `off` and hold it in quarantine, returning the block it
+    /// pushes out, or 0. An object keeps its type word.
+    fn hold(h: *Heap, off: u32) u32 {
+        comptime assert(checked);
+        const hd = h.at(off);
+        assert(hd.used == 1);
+        assert(hd.pad != held);
+        hd.pad = held;
+        const keep: u32 = if (isObject(hd.kind)) 16 else 0;
+        @memset(h.bytes[off + 16 .. off + 16 + keep / 2], dead_byte);
+        @memset(h.bytes[off + 16 + keep .. off + hd.size], dead_byte);
+        const slot = &h.quarantine[h.quarantine_next];
+        h.quarantine_next = (h.quarantine_next + 1) % quarantine_len;
+        const out = slot.*;
+        slot.* = off;
+        return out;
+    }
+
+    /// Whether the block in quarantine at `off` still holds its fill.
+    fn still(h: *const Heap, off: u32) bool {
+        comptime assert(checked);
+        const hd = h.at(off);
+        assert(hd.pad == held);
+        if (hd.size < min_block or hd.size % 16 != 0 or hd.size > h.top - off) return false;
+        const keep: u32 = if (isObject(hd.kind)) 16 else 0;
+        for (h.bytes[off + 16 .. off + 16 + keep / 2]) |byte| if (byte != dead_byte) return false;
+        for (h.bytes[off + 16 + keep .. off + hd.size]) |byte| if (byte != dead_byte) return false;
+        return true;
+    }
+
     /// Mark the block at `off` used, splitting off a tail when it holds more than `size`.
     fn claim(h: *Heap, off: u32, size: u32) void {
         const hd = h.at(off);
@@ -202,7 +357,7 @@ pub const Heap = struct {
         h.allocations += 1;
         if (h.fail_after != 0 and h.allocations > h.fail_after) return null;
         if (n > h.bytes.len) return null;
-        const size: u32 = @max(min_block, std.mem.alignForward(u32, @intCast(n + 16), 16));
+        const size: u32 = @max(min_block, std.mem.alignForward(u32, @intCast(n + 16 + red), 16));
         var off = h.take(size);
         if (off == 0) {
             // Law X7: the heap grows into its tail only while the block fits the buffer.
@@ -213,6 +368,7 @@ pub const Heap = struct {
             h.last = size;
         }
         h.claim(off, size);
+        if (checked) h.seal(off, @intCast(n));
         assert(h.top <= h.bytes.len);
         return @alignCast(h.bytes[off + 16 ..].ptr);
     }
@@ -226,7 +382,7 @@ pub const Heap = struct {
         const p = std.mem.alignForward(usize, base + 16, alignment);
         const pad: *Header = @ptrFromInt(p - 16);
         pad.* = .{ .size = 0, .prev = 0, .handle = @intCast(p - base), .kind = .aligned, .flags = 0, .used = 1, .pad = 0 };
-        assert(p + n <= base + h.header(raw).size - 16);
+        assert(p + n <= base + h.capacity(raw));
         return @ptrFromInt(p);
     }
 
@@ -240,7 +396,8 @@ pub const Heap = struct {
     /// The bytes the payload at `p` may hold.
     pub fn capacity(h: *const Heap, p: *anyopaque) usize {
         const block = h.blockOf(p);
-        const end = @intFromPtr(block) + h.header(block).size - 16;
+        const end = @intFromPtr(block) + h.limit(h.offsetOf(h.header(block)));
+        assert(end >= @intFromPtr(p));
         return end - @intFromPtr(p);
     }
 
@@ -248,18 +405,35 @@ pub const Heap = struct {
         const block = h.blockOf(p);
         const hd = h.header(block);
         assert(hd.used == 1);
-        var off = h.offsetOf(hd);
+        const off = h.offsetOf(hd);
+        if (!checked) return h.release(off);
+        if (hd.pad == held) h.fault(off, "a block was freed twice");
+        if (!h.sealed(off)) h.fault(off, "a block was written past its end");
+        const out = h.hold(off);
+        if (out == 0) return;
+        if (!h.still(out)) h.fault(out, "a freed block was written");
+        h.at(out).pad = 0;
+        h.release(out);
+    }
+
+    /// Return the block in use at `start` to the free lists or the untouched tail.
+    fn release(h: *Heap, start: u32) void {
+        const hd = h.at(start);
+        assert(hd.used == 1);
+        var off = start;
         h.used -= hd.size;
         hd.used = 0;
         hd.kind = .raw;
         // Coalesce with the next block, then with the previous one.
         const next = off + hd.size;
         if (next < h.top and h.at(next).used == 0) {
+            if (checked and !h.dead(next)) h.fault(next, "a freed block was written");
             h.unlink(next);
             hd.size += h.at(next).size;
         }
         if (hd.prev != 0 and h.at(off - hd.prev).used == 0) {
             const before = off - hd.prev;
+            if (checked and !h.dead(before)) h.fault(before, "a freed block was written");
             h.unlink(before);
             h.at(before).size += hd.size;
             off = before;
@@ -271,15 +445,26 @@ pub const Heap = struct {
             return;
         }
         h.fixNext(off);
+        if (checked) @memset(h.bytes[off + 24 .. off + h.at(off).size], dead_byte);
         h.push(off);
     }
 
     /// Resize the payload at `p`, moving it when it cannot grow in place, or return null and
     /// leave it as it was.
     pub fn realloc(h: *Heap, p: *anyopaque, n: usize) ?[*]u8 {
-        if (n <= h.capacity(p)) return @ptrCast(p);
+        if (!checked and n <= h.capacity(p)) return @ptrCast(p);
+        if (checked) {
+            const block = h.blockOf(p);
+            const off = h.offsetOf(h.header(block));
+            if (!h.sealed(off)) h.fault(off, "a block was written past its end");
+            const start = @intFromPtr(p) - @intFromPtr(block);
+            if (start + n + 16 + red <= h.at(off).size) {
+                h.seal(off, @intCast(start + n));
+                return @ptrCast(p);
+            }
+        }
         const fresh = h.alloc(n) orelse return null;
-        const old = h.capacity(p);
+        const old = @min(n, h.capacity(p));
         @memcpy(fresh[0..old], @as([*]const u8, @ptrCast(p))[0..old]);
         const keep = h.header(h.blockOf(p)).*;
         h.free(p);
@@ -301,7 +486,7 @@ pub const Heap = struct {
             assert(hd.size >= min_block);
             const p: *anyopaque = &h.bytes[w.off + 16];
             w.off += hd.size;
-            if (hd.used == 1) return p;
+            if (hd.used == 1 and hd.pad != held) return p;
         }
         assert(w.off == h.top);
         return null;
@@ -316,6 +501,10 @@ pub const Heap = struct {
             const hd = h.at(off);
             if (hd.size < min_block or hd.size % 16 != 0) return false;
             if (hd.prev != prev) return false;
+            if (hd.size > h.top - off) return false;
+            if (checked and hd.used == 1 and hd.pad == held and !h.still(off)) return false;
+            if (checked and hd.used == 1 and hd.pad != held and !h.sealed(off)) return false;
+            if (checked and hd.used == 0 and !h.dead(off)) return false;
             if (hd.used == 1) used += hd.size;
             prev = hd.size;
             off += hd.size;

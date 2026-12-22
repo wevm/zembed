@@ -255,11 +255,7 @@ pub fn typeOf(b: *Bridge, cls: u32) ?*abi.Type {
 
 fn newTypeMirror(b: *Bridge, cls: u32) ?*abi.Type {
     const vm = b.vm;
-    const bases = object.tupleItems(vm, vm.heap.field(cls, K.bases).asRef());
-    const base: *abi.Type = if (bases.len == 0) &s.PyBaseObject_Type else blk: {
-        const addr = b.mirrors.get(vm.heap.identity(bases[0].asRef())) orelse return null;
-        break :blk @ptrFromInt(@as(usize, @intCast(addr)));
-    };
+    const base = bestBase(b, cls) orelse return null;
     const name = object.className(vm, cls);
     const raw = b.heap.alloc(@sizeOf(abi.Type) + name.len + 1) orelse return null;
     const t: *abi.Type = @ptrCast(raw);
@@ -287,6 +283,22 @@ fn newTypeMirror(b: *Bridge, cls: u32) ?*abi.Type {
     if (meta != vm.class(.type)) t.base.base.ty = typeOf(b, meta) orelse return null;
     assert(t.base.base.ty != null);
     return t;
+}
+
+/// The base whose layout the class's instances extend: of its bases' mirrors, the one with
+/// the largest instance, first on a tie, as CPython's `best_base` picks the solid base. A
+/// class such as `class Block(PandasObject, libinternals.Block)` takes its C base's struct.
+fn bestBase(b: *Bridge, cls: u32) ?*abi.Type {
+    const vm = b.vm;
+    const bases = object.tupleItems(vm, vm.heap.field(cls, K.bases).asRef());
+    var best: *abi.Type = &s.PyBaseObject_Type;
+    for (bases, 0..) |base, i| {
+        const addr = b.mirrors.get(vm.heap.identity(base.asRef())) orelse return null;
+        const t: *abi.Type = @ptrFromInt(@as(usize, @intCast(addr)));
+        if (i == 0 or t.basicsize > best.basicsize) best = t;
+    }
+    assert(best.basicsize >= @sizeOf(Object));
+    return best;
 }
 
 const inherited_flags = abi.tpflags_long_subclass | abi.tpflags_list_subclass |
