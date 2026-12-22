@@ -7203,3 +7203,61 @@ test "py: a ModuleType subclass's __getattr__ answers after the module's own loo
         \\
     , "");
 }
+
+test "py: unittest is CPython's package, with case, util and mock" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.15 prints these, with the filter the script applies to its own report.
+    try expectPython(box.py,
+        \\import io, os, re, unittest
+        \\from unittest import mock
+        \\from unittest.case import SkipTest
+        \\from unittest.util import safe_repr
+        \\print(SkipTest is unittest.SkipTest, safe_repr("x" * 90, short=True)[-20:])
+        \\prices = mock.MagicMock()
+        \\prices.lookup.return_value = 3
+        \\print(prices.lookup("apple"), prices.lookup.call_args, prices.lookup.call_count)
+        \\with mock.patch("os.getcwd", return_value="/patched"):
+        \\    print(os.getcwd())
+        \\class Cart(unittest.TestCase):
+        \\    def test_total(self):
+        \\        self.assertEqual([1, 2, 3], [1, 2, 4])
+        \\    @mock.patch("os.getcwd", return_value="/x")
+        \\    def test_patched(self, getcwd):
+        \\        self.assertEqual(os.getcwd(), "/x")
+        \\out = io.StringIO()
+        \\suite = unittest.defaultTestLoader.loadTestsFromTestCase(Cart)
+        \\unittest.TextTestRunner(stream=out, verbosity=0).run(suite)
+        \\# Source lines and carets depend on the file, so the filter drops them and the path.
+        \\for line in out.getvalue().splitlines():
+        \\    if not line.startswith("    "):
+        \\        print(re.sub(r'File ".*"|in [0-9.]+s$', "F", line))
+    , 0,
+        \\True xxxxx [truncated]...
+        \\3 call('apple') 1
+        \\/patched
+        \\======================================================================
+        \\FAIL: test_total (__main__.Cart.test_total)
+        \\----------------------------------------------------------------------
+        \\Traceback (most recent call last):
+        \\  F, line 13, in test_total
+        \\AssertionError: Lists differ: [1, 2, 3] != [1, 2, 4]
+        \\
+        \\First differing element 2:
+        \\3
+        \\4
+        \\
+        \\- [1, 2, 3]
+        \\?        ^
+        \\
+        \\+ [1, 2, 4]
+        \\?        ^
+        \\
+        \\
+        \\----------------------------------------------------------------------
+        \\Ran 2 tests F
+        \\
+        \\FAILED (failures=1)
+        \\
+    , "");
+}

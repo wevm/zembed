@@ -202,5 +202,7 @@
     // `_abc`, the stand-ins' new names and `python3` scripts in the shell.
     // Generic aliases of ChainMap, deque and five other classes and a ModuleType subclass's
     // `__getattr__` took it to 6,136,146.
-    .core_py_wasm_bytes = 6_137_000,
+    // CPython 3.15's `unittest` package, 13 modules that grow `stdlib.bin` by 52,809 bytes,
+    // in place of the 32,650-byte stand-in, took it to 6,180,380.
+    .core_py_wasm_bytes = 6_181_000,
 }

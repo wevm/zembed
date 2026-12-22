@@ -855,10 +855,6 @@ def main(argv):
     import numpy
     if any(path.startswith("pandas/") for path in argv[2:]):
         import pandas
-    # Zembed's unittest is one module, and numpy.testing imports SkipTest from unittest.case.
-    import unittest
-    if not hasattr(unittest, "__path__"):
-        sys.modules.setdefault("unittest.case", unittest)
     import contextlib
     import importlib
     import inspect

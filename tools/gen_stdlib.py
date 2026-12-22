@@ -5,11 +5,12 @@ Run it from the repository root with the oracle interpreter:
 
     ~/.local/bin/python3.15 tools/gen_stdlib.py
 
-`MODULES` lists the modules. It is the import closure of numpy, pandas, dateutil and the
-modules agent scripts import, over CPython 3.15's `Lib`, without the modules the machine
-provides itself, `tracemalloc`, `compression.zstd` and `concurrent.futures.process`, whose C
-modules (`_tracemalloc`, `_zstd` and `multiprocessing`'s) the machine lacks. The codecs of
-`encodings` join it, except the Windows ones.
+`MODULES` lists the modules. It is the import closure of numpy, pandas, dateutil, the
+`unittest` package their tests import and the modules agent scripts import, over CPython
+3.15's `Lib`, without the modules the machine provides itself, `tracemalloc`,
+`compression.zstd` and `concurrent.futures.process`, whose C modules (`_tracemalloc`, `_zstd`
+and `multiprocessing`'s) the machine lacks. The codecs of `encodings` join it, except the
+Windows ones.
 
 The script copies each module's source without its comments and the blanks before them, so
 every line keeps its number and every token its column. It checks that each stripped source
@@ -58,7 +59,9 @@ mimetypes netrc ntpath numbers opcode operator optparse pathlib pathlib._os pdb 
 pkgutil plistlib pprint py_compile queue quopri reprlib rlcompleter runpy sched secrets
 selectors shlex shutil signal site smtplib socket socketserver stat statistics subprocess
 sysconfig tarfile tempfile textwrap threading timeit tomllib tomllib._parser tomllib._re
-tomllib._types typing urllib urllib.error urllib.parse urllib.request urllib.response uuid
+tomllib._types typing unittest unittest.__main__ unittest._log unittest.async_case
+unittest.case unittest.loader unittest.main unittest.mock unittest.result unittest.runner
+unittest.signals unittest.suite unittest.util urllib urllib.error urllib.parse urllib.request urllib.response uuid
 wave xml xml.dom xml.dom.NodeFilter xml.dom.domreg xml.dom.expatbuilder xml.dom.minicompat
 xml.dom.minidom xml.dom.pulldom xml.dom.xmlbuilder xml.etree xml.etree.ElementPath
 xml.etree.ElementTree xml.parsers xml.parsers.expat xml.sax xml.sax._exceptions

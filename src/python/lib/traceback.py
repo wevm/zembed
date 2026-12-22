@@ -276,7 +276,7 @@ class TracebackException:
     def __str__(self):
         return self._str
 
-    def format_exception_only(self, *, show_group=False, _depth=0):
+    def format_exception_only(self, *, show_group=False, _depth=0, colorize=False):
         if self.exc_type is None:
             yield _format_final_exc_line(None, self._str)
             return
@@ -312,7 +312,7 @@ class TracebackException:
         msg = self.msg or "<no detail available>"
         yield "{}: {}{}\n".format(stype, msg, filename_suffix)
 
-    def format(self, *, chain=True, _ctx=None):
+    def format(self, *, chain=True, _ctx=None, colorize=False):
         output = []
         exc = self
         while exc:
@@ -339,7 +339,7 @@ class TracebackException:
                 yield from exc.stack.format()
             yield from exc.format_exception_only()
 
-    def print(self, *, file=None, chain=True):
+    def print(self, *, file=None, chain=True, colorize=False):
         if file is None:
             file = sys.stderr
         for line in self.format(chain=chain):
