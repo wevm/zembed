@@ -21,4 +21,6 @@ pub const all = [_]Case{
     .{ .name = "errors", .source = @embedFile("cases/errors.py"), .expected = @embedFile("cases/errors.out") },
     .{ .name = "classes", .source = @embedFile("cases/classes.py"), .expected = @embedFile("cases/classes.out") },
     .{ .name = "memory", .source = @embedFile("cases/memory.py"), .expected = @embedFile("cases/memory.out") },
+    .{ .name = "capsules", .source = @embedFile("cases/capsules.py"), .expected = @embedFile("cases/capsules.out") },
+    .{ .name = "derived", .source = @embedFile("cases/derived.py"), .expected = @embedFile("cases/derived.out") },
 };

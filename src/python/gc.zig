@@ -20,6 +20,7 @@ const heap_mod = @import("heap.zig");
 const object = @import("object.zig");
 const coll = @import("coll.zig");
 const call_mod = @import("call.zig");
+const capi = @import("capi/capi.zig");
 
 const Vm = vm_mod.Vm;
 const Value = heap_mod.Value;
@@ -202,6 +203,7 @@ pub fn collect(vm: *Vm) void {
 
 fn collectCells(vm: *Vm, minor: bool) void {
     const h = &vm.heap;
+    if (capi.enabled) capi.beforeCollect(vm);
     // Cells move, so cached class lookups name stale offsets.
     vm.attr_epoch +%= 1;
     vm.move_epoch +%= 1;

@@ -884,7 +884,8 @@ pub const Vm = struct {
             if (vm.fuel <= floor) return .paused;
             if (vm.preempt_slice != 0 and vm.fuel <= vm.preempt_at) vm.preempt();
             if (vm.alarm_at != 0 and vm.fuel <= vm.alarm_at) vm.alarm();
-            if (vm.final_len != 0 and !vm.unwinding) vm.finalize();
+            if (vm.final_len != 0 and !vm.unwinding and
+                !(capi.enabled and capi.awaitsRerun(vm))) vm.finalize();
             const outcome = if (vm.unwinding) blk: {
                 const before = vm.fuel;
                 vm.fuel -= 1;

@@ -40,3 +40,11 @@ test "capi: a static type and a heap type" {
 test "capi: callbacks that collect and objects C holds" {
     try expectCase(cases.all[4]);
 }
+
+test "capi: capsules with names, contexts and destructors" {
+    try expectCase(cases.all[5]);
+}
+
+test "capi: number parsing, hashes, errno errors and guest constructors" {
+    try expectCase(cases.all[6]);
+}

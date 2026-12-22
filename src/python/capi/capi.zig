@@ -102,6 +102,18 @@ pub fn rerun(vm: *Vm) bool {
     return bridge.takeRerun(vm);
 }
 
+/// Drop the stored results of C calls whose instructions finished, before a collection.
+pub fn beforeCollect(vm: *Vm) void {
+    if (!enabled) return;
+    bridge.prune(vm);
+}
+
+/// Whether the running instruction waits to commit a stored C result, so finalizers wait.
+pub fn awaitsRerun(vm: *Vm) bool {
+    if (!enabled) return false;
+    return bridge.awaitsRerun(vm);
+}
+
 /// Whether a C frame is on the run's stack, where tool calls and host waits refuse (law X5).
 pub fn inC(vm: *const Vm) bool {
     if (!enabled) return false;

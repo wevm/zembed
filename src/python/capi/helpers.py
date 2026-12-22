@@ -16,10 +16,6 @@ def make_class(name, base, ns):
     return type(name, (base,), ns)
 
 
-class PyCapsule:
-    __slots__ = ()
-
-
 mappingproxy = type(type.__dict__)
 callable_iterator = type(iter(lambda: 0, 0))
 wrapper_descriptor = type(object.__init__)

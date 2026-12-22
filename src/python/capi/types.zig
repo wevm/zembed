@@ -116,9 +116,12 @@ fn bindingClass(b: *Bridge, name: []const u8) Err!?Value {
     const vm = b.vm;
     if (name.len == 0) return null;
     if (std.mem.startsWith(u8, name, "helper:")) return try bridge.helperValue(b, name["helper:".len..]);
-    if (std.meta.stringToEnum(vm_mod.Cls, name)) |c| return .ref(vm.class(c));
+    // The builtins come first: the prelude replaces some classes, such as `memoryview`, and
+    // guest code makes instances of the replacement.
     const builtins = vm.roots.builtins;
-    return try coll.dictGet(vm, builtins, try text.intern(vm, name));
+    if (try coll.dictGet(vm, builtins, try text.intern(vm, name))) |v| return v;
+    if (std.meta.stringToEnum(vm_mod.Cls, name)) |c| return .ref(vm.class(c));
+    return null;
 }
 
 fn bindStatic(b: *Bridge, ty: *abi.Type, cls: Value) Err!void {

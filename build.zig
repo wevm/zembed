@@ -58,7 +58,7 @@ const models = [_]struct { name: []const u8, dir: []const u8, mutants: bool = fa
     .{ .name = "abi", .dir = "specs/core/006-host-abi", .lean = false },
     .{ .name = "durability", .dir = "specs/core/009-durability", .mutants = true, .lean = false },
     .{ .name = "budget", .dir = "specs/core/011-budget", .mutants = true, .lean = false },
-    .{ .name = "capi", .dir = "specs/python/001-c-api", .lean = false },
+    .{ .name = "capi", .dir = "specs/python/001-c-api", .mutants = true, .lean = false },
 };
 
 const packets = [_]Packet{
@@ -1447,6 +1447,46 @@ pub fn build(b: *std.Build) void {
         b.step("test:zig:capi", "The C API bridge through the Zig SDK on the test extension").dependOn(&b.addRunArtifact(capi_tests).step);
     }
 
+    // The C API bridge's simulation (tests/sim/capi.zig): scripts against the test extension
+    // under drawn fuel slices, collections, C heap faults and small heaps. The capi packet's
+    // planted bugs name `sim-capi`.
+    {
+        const seeds: u64 = 40;
+        const exe = b.addExecutable(.{ .name = "capi_sim", .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/sim/capi.zig"),
+            .target = b.graph.host,
+            .optimize = sim_mode,
+            .imports = &.{.{ .name = "python", .module = pythonCapiModule(b, b.graph.host, sim_mode) }},
+        }) });
+        check.dependOn(&exe.step);
+        const own = b.step("sim-capi", "Run C extension scripts under drawn collections, slices and C heap faults");
+        _ = simRuns(b, own, exe, .{ .first = sim_seed orelse 0, .count = sim_seeds orelse if (sim_seed != null) 1 else seeds, .shard = sim_shard, .trace = sim_seed != null and sim_seeds == null, .cwd = false });
+        // Seeds that once failed: 292 read a null work stack after a C heap fault in `commit`.
+        if (sim_seed == null and sim_shard.index == 0) for ([_]u64{292}) |failed| {
+            const run = parallel(b.addRunArtifact(exe));
+            run.addArgs(&.{ b.fmt("{d}", .{failed}), "1" });
+            own.dependOn(&run.step);
+        };
+        if (selected(sim_only, "capi")) sim_step.dependOn(own);
+    }
+
+    // The C API bridge's fuzz target (tests/python/capi/fuzz.zig): programs of C API calls
+    // that the test extension runs. test-corpora runs its corpus, and fuzz-capi searches.
+    {
+        const capi_fuzz = b.addTest(.{
+            .name = "capi-fuzz",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/python/capi/fuzz.zig"),
+                .target = b.graph.host,
+                .optimize = .ReleaseSafe,
+                .imports = &.{.{ .name = "python", .module = pythonCapiModule(b, b.graph.host, .ReleaseSafe) }},
+            }),
+        });
+        const capi_corpus = b.addRunArtifact(capi_fuzz);
+        b.step("fuzz-capi", "Fuzz the C API bridge: zig build fuzz-capi --fuzz[=N]").dependOn(&capi_corpus.step);
+        corpora.dependOn(&capi_corpus.step);
+    }
+
     // Sizes against bench/budgets.zon: the stripped ReleaseSafe cell and the wasm module.
     const budget_cell = if (target.query.isNative()) diff_zembed else cross: {
         const backend = jsCellModule(b, target, .ReleaseSafe, realm_stored);
@@ -1899,11 +1939,21 @@ fn pythonCapiModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
             .{ .name = "python_capi", .module = capiOptions(b, true) },
         },
     });
-    module.addIncludePath(b.path("src/python/capi/include/cpython"));
-    module.addIncludePath(b.path("src/python/capi/include"));
+    // The C sources sit in a module of their own, which the fuzzer leaves uninstrumented: its
+    // runtime counts only Zig code, and C coverage counters break its tables.
+    const c_sources = b.createModule(.{
+        .root_source_file = b.addWriteFiles().add("capi_c.zig", "//! The C API's C sources.\n"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .sanitize_c = .off,
+        .fuzz = false,
+    });
+    c_sources.addIncludePath(b.path("src/python/capi/include/cpython"));
+    c_sources.addIncludePath(b.path("src/python/capi/include"));
     const flags: []const []const u8 = &.{ "-std=c11", "-fno-strict-aliasing", "-fwrapv" };
-    module.addCSourceFiles(.{ .root = b.path("src/python/capi/c"), .files = &.{ "statics.c", "varargs.c", "spec.c", "layout.c" }, .flags = flags });
-    module.addCSourceFiles(.{ .root = b.path("tests/python/capi/ext/_capi_test"), .files = &.{"_capi_test.c"}, .flags = flags });
+    c_sources.addCSourceFiles(.{ .root = b.path("src/python/capi/c"), .files = &.{ "statics.c", "varargs.c", "spec.c", "layout.c", "capsule.c", "derived.c" }, .flags = flags });
+    c_sources.addCSourceFiles(.{ .root = b.path("tests/python/capi/ext/_capi_test"), .files = &.{"_capi_test.c"}, .flags = flags });
     const registry = b.addWriteFiles().add("registry.c",
         \\#include <stddef.h>
         \\typedef struct { const char *name; void *(*init)(void); } zembed_extension;
@@ -1914,7 +1964,8 @@ fn pythonCapiModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
         \\};
         \\
     );
-    module.addCSourceFile(.{ .file = registry, .flags = flags });
+    c_sources.addCSourceFile(.{ .file = registry, .flags = flags });
+    module.addImport("capi_c", c_sources);
     return module;
 }
 

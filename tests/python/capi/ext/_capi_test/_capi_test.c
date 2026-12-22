@@ -3,7 +3,9 @@
    output the cases in tests/python/capi/cases record. */
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
+#include <errno.h>
 #include <stddef.h>
+#include <stdio.h>
 
 static PyObject *CapiError;
 
@@ -11,6 +13,7 @@ static PyObject *CapiError;
 typedef struct {
     PyObject *held;
     long ticks;
+    long freed;
 } State;
 
 static State *state_of(PyObject *module) {
@@ -290,6 +293,171 @@ static PyObject *release(PyObject *module, PyObject *unused) {
     Py_RETURN_NONE;
 }
 
+/* Capsules: a pointer with a name and a context, and a destructor that counts its calls in
+   the module state the context names. */
+static const long capsule_values[] = {7, 11};
+
+static void capsule_freed(PyObject *capsule) {
+    State *state = PyCapsule_GetContext(capsule);
+    if (state)
+        state->freed++;
+}
+
+static PyObject *capsule(PyObject *module, PyObject *arg) {
+    long which = PyLong_AsLong(arg);
+    if (which == -1 && PyErr_Occurred())
+        return NULL;
+    PyObject *c = PyCapsule_New((void *)&capsule_values[which & 1], "_capi_test.value", capsule_freed);
+    if (c && PyCapsule_SetContext(c, state_of(module)) < 0)
+        Py_CLEAR(c);
+    return c;
+}
+
+static PyObject *capsule_read(PyObject *module, PyObject *arg) {
+    (void)module;
+    const long *p = PyCapsule_GetPointer(arg, "_capi_test.value");
+    if (!p)
+        return NULL;
+    return Py_BuildValue("(lsii)", *p, PyCapsule_GetName(arg), PyCapsule_IsValid(arg, "_capi_test.value"),
+                         PyCapsule_IsValid(arg, "_capi_test.other"));
+}
+
+static PyObject *capsule_rename(PyObject *module, PyObject *arg) {
+    (void)module;
+    if (PyCapsule_SetPointer(arg, (void *)&capsule_values[1]) < 0 ||
+        PyCapsule_SetName(arg, "_capi_test.other") < 0)
+        return NULL;
+    const long *p = PyCapsule_GetPointer(arg, "_capi_test.other");
+    return p ? PyLong_FromLong(*p) : NULL;
+}
+
+static PyObject *capsule_import(PyObject *module, PyObject *unused) {
+    (void)module;
+    (void)unused;
+    const long *p = PyCapsule_Import("_capi_test.CAPSULE", 0);
+    return p ? PyLong_FromLong(*p) : NULL;
+}
+
+static PyObject *freed(PyObject *module, PyObject *unused) {
+    (void)unused;
+    return PyLong_FromLong(state_of(module)->freed);
+}
+
+/* Number parsing as the C library would do it, and the constructors that call guest types. */
+static PyObject *parse_int(PyObject *module, PyObject *args) {
+    const char *text;
+    int base;
+    (void)module;
+    if (!PyArg_ParseTuple(args, "si", &text, &base))
+        return NULL;
+    char *end;
+    errno = 0;
+    long value = PyOS_strtol(text, &end, base);
+    int range = errno == ERANGE;
+    errno = 0;
+    unsigned long u = PyOS_strtoul(text, NULL, base);
+    return Py_BuildValue("(lnik)", value, (Py_ssize_t)(end - text), range, u);
+}
+
+static PyObject *parse_float(PyObject *module, PyObject *args) {
+    const char *text;
+    int whole;
+    (void)module;
+    if (!PyArg_ParseTuple(args, "sp", &text, &whole))
+        return NULL;
+    char *end;
+    double x = PyOS_string_to_double(text, whole ? NULL : &end, whole ? PyExc_OverflowError : NULL);
+    if (x == -1.0 && PyErr_Occurred())
+        return NULL;
+    if (whole)
+        return PyFloat_FromDouble(x);
+    return Py_BuildValue("(dn)", x, (Py_ssize_t)(end - text));
+}
+
+static PyObject *numbers(PyObject *module, PyObject *arg) {
+    (void)module;
+    Py_complex c = PyComplex_AsCComplex(arg);
+    if (c.real == -1.0 && PyErr_Occurred())
+        return NULL;
+    c.imag *= 2;
+    PyObject *twice = PyComplex_FromCComplex(c);
+    PyObject *sign = PyLong_Check(arg) ? PyLong_FromLong(_PyLong_Sign(arg)) : Py_NewRef(Py_None);
+    PyObject *hash = PyFloat_Check(arg) ? PyLong_FromSsize_t(_Py_HashDouble(arg, PyFloat_AsDouble(arg)) ==
+                                                             PyObject_Hash(arg))
+                                        : Py_NewRef(Py_None);
+    return Py_BuildValue("(NNN)", twice, sign, hash);
+}
+
+static PyObject *from_text(PyObject *module, PyObject *args) {
+    PyObject *text;
+    int base;
+    (void)module;
+    if (!PyArg_ParseTuple(args, "Ui", &text, &base))
+        return NULL;
+    return PyLong_FromUnicodeObject(text, base);
+}
+
+static PyObject *errno_error(PyObject *module, PyObject *arg) {
+    (void)module;
+    errno = (int)PyLong_AsLong(arg);
+    return PyErr_SetFromErrno(PyExc_OSError);
+}
+
+static PyObject *wrap(PyObject *module, PyObject *args) {
+    PyObject *func, *self, *origin, *params, *buffer;
+    (void)module;
+    if (!PyArg_ParseTuple(args, "OOOOO", &func, &self, &origin, &params, &buffer))
+        return NULL;
+    PyObject *method = PyMethod_New(func, self);
+    PyObject *alias = Py_GenericAlias(origin, params);
+    PyObject *view = PyMemoryView_FromObject(buffer);
+    return Py_BuildValue("(NNN)", method, alias, view);
+}
+
+static PyObject *file_descriptor(PyObject *module, PyObject *arg) {
+    (void)module;
+    int fd = PyObject_AsFileDescriptor(arg);
+    return fd < 0 ? NULL : PyLong_FromLong(fd);
+}
+
+/* Print through the C API, then flush the C stream so the order matches the guest's. */
+static PyObject *print_object(PyObject *module, PyObject *args) {
+    PyObject *o;
+    int raw;
+    (void)module;
+    if (!PyArg_ParseTuple(args, "Op", &o, &raw))
+        return NULL;
+    int failed = PyObject_Print(o, stdout, raw ? Py_PRINT_RAW : 0);
+    fflush(stdout);
+    if (failed < 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+/* A context variable: its value before and after a set, and through a default. */
+static PyObject *context_var(PyObject *module, PyObject *arg) {
+    (void)module;
+    PyObject *var = PyContextVar_New("_capi_test.var", NULL);
+    if (!var)
+        return NULL;
+    PyObject *before, *fallback, *after;
+    if (PyContextVar_Get(var, NULL, &before) < 0 || PyContextVar_Get(var, arg, &fallback) < 0) {
+        Py_DECREF(var);
+        return NULL;
+    }
+    PyObject *token = PyContextVar_Set(var, arg);
+    if (!token || PyContextVar_Get(var, NULL, &after) < 0) {
+        Py_XDECREF(token);
+        Py_DECREF(var);
+        return NULL;
+    }
+    Py_DECREF(token);
+    Py_DECREF(var);
+    return Py_BuildValue("(ONN)", before ? Py_True : Py_False, fallback, after);
+}
+
+#include "fuzz.inc"
+
 static PyMethodDef module_methods[] = {
     {"version", version, METH_NOARGS, "Return the extension's version."},
     {"double_it", double_it, METH_O, NULL},
@@ -311,6 +479,21 @@ static PyMethodDef module_methods[] = {
     {"held", held, METH_NOARGS, NULL},
     {"release", release, METH_NOARGS, NULL},
     {"tick", tick, METH_NOARGS, NULL},
+    {"capsule", capsule, METH_O, NULL},
+    {"capsule_read", capsule_read, METH_O, NULL},
+    {"capsule_rename", capsule_rename, METH_O, NULL},
+    {"capsule_import", capsule_import, METH_NOARGS, NULL},
+    {"freed", freed, METH_NOARGS, NULL},
+    {"parse_int", parse_int, METH_VARARGS, NULL},
+    {"parse_float", parse_float, METH_VARARGS, NULL},
+    {"numbers", numbers, METH_O, NULL},
+    {"from_text", from_text, METH_VARARGS, NULL},
+    {"errno_error", errno_error, METH_O, NULL},
+    {"wrap", wrap, METH_VARARGS, NULL},
+    {"file_descriptor", file_descriptor, METH_O, NULL},
+    {"context_var", context_var, METH_O, NULL},
+    {"print_object", print_object, METH_VARARGS, NULL},
+    {"fuzz", fuzz, METH_O, NULL},
     {NULL, NULL, 0, NULL},
 };
 
@@ -330,6 +513,8 @@ PyMODINIT_FUNC PyInit__capi_test(void) {
     if (!CapiError || PyModule_AddObjectRef(module, "Error", CapiError) < 0)
         goto fail;
     if (add_types(module) < 0)
+        goto fail;
+    if (PyModule_Add(module, "CAPSULE", PyCapsule_New((void *)&capsule_values[0], "_capi_test.CAPSULE", NULL)) < 0)
         goto fail;
     if (PyModule_AddIntConstant(module, "ANSWER", 42) < 0)
         goto fail;

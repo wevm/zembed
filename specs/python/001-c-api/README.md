@@ -43,7 +43,9 @@ An object that C creates, such as an ndarray, lives in the C heap. Its guest twi
 
 ### Types
 
-The 33 static builtin types (`PyLong_Type` and the others) are data symbols of the bridge, bound one to one to the guest's builtin classes. Every guest class that C sees gets a type struct with the right `tp_flags`, since macros such as `PyLong_Check` read them. Its slots forward to the guest's special methods.
+The 51 static builtin types (`PyLong_Type` and the others) are data symbols of the bridge, bound one to one to the guest's builtin classes or to classes of the bridge's helpers. `PyCapsule_Type` is a C type of the bridge instead, so the death of a capsule's twin runs its destructor.
+
+Every guest class that C sees gets a type struct with the right `tp_flags`, since macros such as `PyLong_Check` read them. Its slots forward to the guest's special methods.
 
 A C type, from `PyType_Ready` or `PyType_FromSpec`, becomes a guest class. Its `tp_methods`, `tp_members`, `tp_getset` and slots become guest attributes that call the C function through one trampoline. On Wasm, the trampoline reads each function's parameter count from the arity table, so a callback declared with fewer parameters does not trap.
 
@@ -82,13 +84,13 @@ A cell runs on one thread. The GIL functions do nothing, and `PyGILState_Check` 
 
 The prefix `X` names this chapter's laws. X1 to X3 are state invariants of the heaps, X4 and X5 are transition rules of calls, and X6 and X7 are bounds.
 
-- **X1. A guest object stays alive while C holds a reference to its mirror.** Inv `Alive`. Mutation `spec:unrooted`.
-- **X2. Every live mirror's handle names its guest object's current cell, after any collection.** Inv `Current`. Mutation `spec:stale`.
-- **X3. No mirror outlives its last C reference.** Inv `NoIdleMirror`. Mutation `spec:leak`.
-- **X4. An instruction calls its C function at most once, however often it reruns.** Inv `ExactlyOnce`. Mutation `spec:recall`.
-- **X5. A run never pauses, switches threads or waits for the host while a C frame is on its stack.** Inv `NoPauseInC`. Mutation `spec:pause`.
-- **X6. No cell takes a snapshot after a C extension loads.** Inv `NoSnapshotLoaded`. Mutation `spec:snap`.
-- **X7. The C heap never holds more bytes than its buffer.** Inv `Bounded`. Mutation `spec:overrun`.
+- **X1. A guest object stays alive while C holds a reference to its mirror.** Inv `Alive`. Mutation `spec:unrooted`, `code:unrooted`. Test `sim:capi`.
+- **X2. Every live mirror's handle names its guest object's current cell, after any collection.** Inv `Current`. Mutation `spec:stale`, `code:stale_roots`. Test `sim:capi`.
+- **X3. No mirror outlives its last C reference.** Inv `NoIdleMirror`. Mutation `spec:leak`, `code:leak`. Test `sim:capi`.
+- **X4. An instruction calls its C function at most once, however often it reruns.** Inv `ExactlyOnce`. Mutation `spec:recall`, `code:recall`. Test `sim:capi`.
+- **X5. A run never pauses, switches threads or waits for the host while a C frame is on its stack.** Inv `NoPauseInC`. Mutation `spec:pause`, `code:nested_runs_on`. Test `sim:capi`.
+- **X6. No cell takes a snapshot after a C extension loads.** Inv `NoSnapshotLoaded`. Mutation `spec:snap`, `code:snapshot_loaded`. Test `sim:capi`.
+- **X7. The C heap never holds more bytes than its buffer.** Inv `Bounded`. Mutation `spec:overrun`, `code:overrun`. Test `sim:capi`.
 
 ## Alternatives
 

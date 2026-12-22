@@ -338,13 +338,21 @@ pub export fn PyErr_SetNone(ty: *Object) void {
     setObject(enter(), ty, convert.none());
 }
 
-/// Set the indicator to `ty(v)`, or to `v` when it already is an instance of `ty`.
+/// Set the indicator to `ty(v)`, or to `ty(*v)` for a tuple, as CPython creates it, or to `v`
+/// when it already is an instance of `ty`.
 fn setObject(b: *Bridge, ty: *Object, v: *Object) void {
     const vm = b.vm;
     const cls = value(b, ty) orelse return;
     const inst = value(b, v) orelse return;
     if (object.isClass(vm, cls) and object.isInstance(vm, inst, cls.asRef())) return bridge.setError(b, inst);
-    const args: []const *Object = if (v == convert.none()) &.{} else &.{v};
+    const tuple = b.heap.contains(v) and convert.shapeOf(b.heap.header(v)) == .tuple;
+    if (tuple) for (convert.tupleItems(v)) |item| assert(item != null);
+    const args: []const *Object = if (v == convert.none())
+        &.{}
+    else if (tuple)
+        @ptrCast(convert.tupleItems(v))
+    else
+        &.{v};
     const made = bridge.callPython(b, ty, args, null) orelse return;
     defer convert.decref(made);
     const e = value(b, made) orelse return;

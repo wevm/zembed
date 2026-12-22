@@ -1,0 +1,76 @@
+{
+  "about": "Planted bugs in the C API bridge, each against a law of specs/python/001-c-api/README.md. tests/sim/capi.zig, which the sim-capi step runs, must catch each one. tools/mutate.zig applies one at a time to a copy of the tree and requires a failure.",
+  "file": "src/python/capi/bridge.zig",
+  "code": [
+    {
+      "id": "unrooted",
+      "breaks": "X1",
+      "file": "src/python/capi/bridge.zig",
+      "find": "        vm.extra_roots = b.handles[0..b.handle_cap];",
+      "replace": "        vm.extra_roots = b.handles[0..first_free_slot];",
+      "check": [
+        "sim-capi"
+      ]
+    },
+    {
+      "id": "stale_roots",
+      "breaks": "X2",
+      "file": "src/python/capi/bridge.zig",
+      "find": "        b.vm.extra_roots = b.handles[0..cap];\n",
+      "replace": "",
+      "check": [
+        "sim-capi"
+      ]
+    },
+    {
+      "id": "leak",
+      "breaks": "X3",
+      "file": "src/python/capi/convert.zig",
+      "find": "    if (o.refcnt == 0) dealloc(o);",
+      "replace": "",
+      "check": [
+        "sim-capi"
+      ]
+    },
+    {
+      "id": "recall",
+      "breaks": "X4",
+      "file": "src/python/capi/bridge.zig",
+      "find": "    if (findPending(b, key)) |p| return commit(b, vm, p);\n",
+      "replace": "",
+      "check": [
+        "sim-capi"
+      ]
+    },
+    {
+      "id": "nested_runs_on",
+      "breaks": "X5",
+      "file": "src/python/vm.zig",
+      "find": "            if (capi.enabled and capi.stopping(vm)) return;\n",
+      "replace": "",
+      "check": [
+        "sim-capi"
+      ]
+    },
+    {
+      "id": "snapshot_loaded",
+      "breaks": "X6",
+      "file": "src/python/root.zig",
+      "find": "        if (capi.enabled and capi.loaded(&m.vm)) return error.ExtensionLoaded;\n",
+      "replace": "",
+      "check": [
+        "sim-capi"
+      ]
+    },
+    {
+      "id": "overrun",
+      "breaks": "X7",
+      "file": "src/python/capi/cheap.zig",
+      "find": "            if (size > h.bytes.len - h.top) return null;\n",
+      "replace": "",
+      "check": [
+        "sim-capi"
+      ]
+    }
+  ]
+}

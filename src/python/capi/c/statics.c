@@ -148,7 +148,6 @@ void *zembed_slots[] = {
     X(_PyNone_Type, "NoneType", "none_type", PyObject, 0) \
     X(PyEllipsis_Type, "ellipsis", "ellipsis", PyObject, 0) \
     X(_PyNotImplemented_Type, "NotImplementedType", "not_implemented_type", PyObject, 0) \
-    X(PyCapsule_Type, "PyCapsule", "helper:PyCapsule", PyObject, 0) \
     X(PyDictProxy_Type, "mappingproxy", "helper:mappingproxy", PyObject, 0) \
     X(PyCallIter_Type, "callable_iterator", "helper:callable_iterator", PyObject, 0) \
     X(PyWrapperDescr_Type, "wrapper_descriptor", "helper:wrapper_descriptor", PyObject, 0) \

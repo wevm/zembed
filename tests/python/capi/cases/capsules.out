@@ -1,0 +1,12 @@
+PyCapsule PyCapsule
+True
+(7, '_capi_test.value', 1, 0)
+(11, '_capi_test.value', 1, 0)
+11
+ValueError PyCapsule_GetPointer called with incorrect name
+ValueError PyCapsule_GetPointer called with invalid PyCapsule object
+ValueError PyCapsule_GetPointer called with incorrect name
+7
+(11, '_capi_test.value', 1, 0)
+51
+52

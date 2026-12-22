@@ -320,6 +320,9 @@ fn fill(b: *Bridge, root: *Object) bool {
     if (!work.push(b, root)) return false;
     while (work.pop()) |c| {
         const hd = b.heap.header(c);
+        // A new mirror that a container holds twice enters the stack twice, and a second
+        // fill would overwrite the references the first one took.
+        if (hd.flags & unfilled == 0) continue;
         hd.flags &= ~unfilled;
         const v = b.value(hd.handle);
         const items = guestItems(b.vm, v);
@@ -695,10 +698,11 @@ fn children(b: *Bridge, o: *Object) []?*Object {
 fn commit(b: *Bridge, root: *Object) Err!void {
     var work: Stack = .{};
     defer work.deinit(b);
+    // The stack has items once its first push succeeds, which the cleanup below reads.
+    if (!work.push(b, root)) return memoryError(b);
     errdefer for (work.items.?[0..work.len]) |c| {
         b.heap.header(c).flags &= ~visiting;
     };
-    if (!work.push(b, root)) return memoryError(b);
     while (work.len > 0) {
         const c = work.items.?[work.len - 1];
         const hd = b.heap.header(c);

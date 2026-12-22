@@ -183,12 +183,14 @@ pub const Bridge = struct {
         b.vm.fuel -= n;
     }
 
-    /// Check what the bridge keeps between C calls, for the simulation. Every mirror has a
-    /// C reference (law X3) and a handle that names the guest cell of its identity (laws X1
-    /// and X2), no C frame is open (law X5), and the C heap stays in its buffer (law X7).
-    pub fn verify(b: *const Bridge) bool {
-        if (b.depth != 0) return false;
-        if (b.heap.top > b.heap.bytes.len or !b.heap.verify()) return false;
+    /// Check what the bridge keeps between C calls, for the simulation, and return the
+    /// broken rule or null. Every mirror has a C reference (law X3) and a handle that names
+    /// the guest cell of its identity (laws X1 and X2), no C frame is open (law X5), and the
+    /// C heap stays in its buffer (law X7).
+    pub fn verify(b: *const Bridge) ?[]const u8 {
+        if (b.depth != 0) return "a C frame is open between slices";
+        if (b.heap.top > b.heap.bytes.len) return "the C heap passed its buffer";
+        if (!b.heap.verify()) return "the C heap's block links are broken";
         var i: u32 = 0;
         while (i < b.mirrors.cap) : (i += 1) {
             const slot = b.mirrors.at(i) orelse continue;
@@ -196,13 +198,13 @@ pub const Bridge = struct {
             if (!b.heap.contains(o)) continue;
             const hd = b.heap.header(o);
             if (hd.kind != .mirror) continue;
-            if (o.refcnt < 1) return false;
-            if (hd.handle < first_free_slot or hd.handle >= b.handle_top) return false;
+            if (o.refcnt < 1) return "a mirror outlived its last reference";
+            if (hd.handle < first_free_slot or hd.handle >= b.handle_top) return "a mirror has no handle";
             const v = b.handles[hd.handle];
-            if (!v.isRef() or v.asRef() >= b.vm.heap.top) return false;
-            if (b.vm.heap.header(v.asRef()).id != slot.key) return false;
+            if (!v.isRef() or v.asRef() >= b.vm.heap.top) return "a mirror's handle names no cell";
+            if (b.vm.heap.header(v.asRef()).id != slot.key) return "a mirror's handle names another cell";
         }
-        return b.mirrors.len <= b.handle_top;
+        return null;
     }
 
     pub fn addCallable(b: *Bridge, c: Callable) ?u32 {
@@ -342,6 +344,50 @@ fn claimPending(b: *Bridge) ?*Pending {
     const p = oldest orelse return null;
     releasePending(b, p);
     return p;
+}
+
+/// Release each consumed entry whose instruction finished, before a collection marks: its
+/// frame left the chain of running frames or moved past the call. No rerun can commit it
+/// again, and its handle would keep the result alive (law X3).
+pub fn prune(vm: *Vm) void {
+    const b = of(vm) orelse return;
+    var kept: u32 = 0;
+    for (&b.pending) |*p| {
+        if (!p.used or !p.consumed or p.frame == 0) continue;
+        if (onChain(vm, p.frame, p.pc)) kept += 1 else releasePending(b, p);
+    }
+    assert(kept <= max_pending);
+}
+
+/// Whether the running instruction stored a C result that its rerun commits. Nothing may run
+/// before that rerun: a finalizer would spend fuel, so the rerun's key would miss the entry
+/// and call C again (law X4).
+pub fn awaitsRerun(vm: *Vm) bool {
+    const b = of(vm) orelse return false;
+    const frame = vm.roots.frame;
+    if (frame == 0) return false;
+    const id = vm.heap.identity(frame);
+    const pc = vm.frameInt(frame, vm_mod.F.pc);
+    for (&b.pending) |*p| {
+        if (p.used and !p.consumed and p.frame == id and p.pc == pc) return true;
+    }
+    assert(id != 0);
+    return false;
+}
+
+/// Whether the frame with identity `id` runs at `pc` on the current chain. A chain longer
+/// than the bound counts as a match, which keeps the entry.
+fn onChain(vm: *Vm, id: u32, pc: u32) bool {
+    const max_chain: u32 = 1 << 20;
+    var f = vm.roots.frame;
+    var n: u32 = 0;
+    while (f != 0 and n < max_chain) : (n += 1) {
+        if (vm.heap.identity(f) == id) return vm.frameInt(f, vm_mod.F.pc) == pc;
+        const back = vm.heap.field(f, vm_mod.F.back).*;
+        f = if (back == .none) 0 else back.asRef();
+    }
+    assert(n <= max_chain);
+    return n == max_chain;
 }
 
 fn releasePending(b: *Bridge, p: *Pending) void {
