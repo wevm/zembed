@@ -609,6 +609,10 @@ const slot_defs = [_]SlotDef{
     .{ .dunder = "__imatmul__", .slot = .binary, .get = num("inplace_matrix_multiply") },
 };
 
+/// The class dict key that marks a C type whose `__getitem__` serves mappings alone. The
+/// prelude's `_iter` reads it.
+const mapping_only = "__zembed_mapping__";
+
 /// Whether `f` is one of the bridge's own forwarders, which a C type inherits from a static
 /// type and which the guest class already provides.
 fn isForwarder(f: ?*const anyopaque) bool {
@@ -666,6 +670,13 @@ fn collect(b: *Bridge, t: *abi.Type, entries: *Entries, own_finalizer: bool) boo
     }
     if (t.hash == @as(abi.Hash, @ptrCast(&PyObject_HashNotImplemented))) {
         if (!entries.add(b, .{ .name = "__hash__", .how = .none })) return false;
+    }
+    // A C type whose `__getitem__` is `mp_subscript` alone is no sequence, so iteration
+    // never falls back to it, as numpy's scalars stay out of `tuple(x)` in CPython.
+    const item = tableSlot("as_sequence", "item")(t);
+    const subscript = tableSlot("as_mapping", "subscript")(t);
+    if (t.iter == null and item == null and !isForwarder(subscript)) {
+        if (!entries.add(b, .{ .name = mapping_only, .how = .none })) return false;
     }
     if (t.init) |f| if (!isForwarder(@ptrCast(f))) {
         if (!addCallable(b, entries, "__init__", .method, .{ .kind = .init, .func = @ptrCast(f), .ty = t, .name = "__init__" })) return false;

@@ -532,6 +532,15 @@ def _hash_tuple(t):
     return acc
 
 
+def _mapping_only(t):
+    # The C API bridge marks a C type whose __getitem__ is a mapping's subscript alone.
+    for k in t.__mro__:
+        d = _native.class_dict(k)
+        if "__getitem__" in d:
+            return "__zembed_mapping__" in d
+    return False
+
+
 def _iter(v):
     t = type(v)
     f = _lookup(t, "__iter__", _MISSING)
@@ -539,7 +548,7 @@ def _iter(v):
         raise TypeError("'%s' object is not iterable" % t.__name__)
     if f is _MISSING:
         g = _lookup(t, "__getitem__", _MISSING)
-        if g is _MISSING or g is None:
+        if g is _MISSING or g is None or _mapping_only(t):
             raise TypeError("'%s' object is not iterable" % t.__name__)
         return _SeqIter(v)
     r = _call_dunder(f, v)

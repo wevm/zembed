@@ -105,6 +105,11 @@ print(m.kind(), m.count, m.step, m.label, m.incr(2), m)
 print(t.protocols(t.Table()), t.protocols(t.Squares()), t.protocols(t.Counter()))
 print(t.protocols([1]), t.protocols({}), t.protocols((1,)), t.protocols("ab"), t.protocols(5))
 print(t.protocols(range(2)))
+# A type with mapping slots alone is not iterable, as np.tile reads a numpy scalar as one count.
+try:
+    tuple(t.Table())
+except TypeError as e:
+    print("iterate", type(e).__name__)
 # A C subclass of str calls str's tp_new and keeps its own field, as numpy's str_ does.
 lab = t.Label("north")
 print(lab, repr(lab), type(lab).__name__, isinstance(lab, str), lab.upper(), len(lab), lab.tag())
