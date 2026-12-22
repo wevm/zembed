@@ -494,9 +494,52 @@ pub fn isLibrary(vm: *Vm, a: natives.Args) Err!Value {
     assert(a.count() == 1);
     if (!text.isStr(vm, a.at(0))) return vm.typeError("name must be str", .{});
     const name = text.slice(vm, a.at(0));
+    // A C extension the build links loads when importlib's BuiltinImporter asks for it, so
+    // `_imp.create_builtin` finds it in `sys.modules`, as CPython loads a built-in extension.
+    if (capi.enabled and capi.isExtension(vm, name)) {
+        _ = try capi.importExtension(vm, name);
+        try listBuiltin(vm, a.at(0));
+        return .true;
+    }
     for (stand_ins) |n| if (std.mem.eql(u8, n, name)) return .false;
     inline for (library) |lib| if (std.mem.eql(u8, lib.name, name)) return .true;
     return .false;
+}
+
+/// Add the extension `name` to `sys.builtin_module_names` in order, which importlib's
+/// BuiltinImporter checks, as CPython lists an extension its build links.
+fn listBuiltin(vm: *Vm, name: Value) Err!void {
+    const max_names = 1024;
+    const sys_module = try loaded(vm, "sys") orelse return;
+    const d = object.moduleDict(vm, sys_module.asRef());
+    const key = try text.intern(vm, "builtin_module_names");
+    const old = try coll.dictGet(vm, d, key) orelse return;
+    if (!old.isRef() or vm.heap.kind(old.asRef()) != .tuple) return;
+    const items = object.tupleItems(vm, old.asRef());
+    if (items.len >= max_names) return;
+    const wanted = text.slice(vm, name);
+    var buf: [max_names]Value = undefined;
+    var n: usize = 0;
+    var placed = false;
+    for (items) |item| {
+        const here = if (text.isStr(vm, item)) text.slice(vm, item) else "";
+        if (std.mem.eql(u8, here, wanted)) return;
+        if (!placed and std.mem.lessThan(u8, wanted, here)) {
+            buf[n] = name;
+            n += 1;
+            placed = true;
+        }
+        buf[n] = item;
+        n += 1;
+    }
+    if (!placed) {
+        buf[n] = name;
+        n += 1;
+    }
+    assert(n == items.len + 1);
+    // Nothing changes before the store, so a rerun after a collection builds it again.
+    const fresh = try object.newTuple(vm, buf[0..n]);
+    try coll.dictSet(vm, d, key, fresh);
 }
 
 /// `library_names()`: the names `is_library` accepts, sorted, for `sys.builtin_module_names`.

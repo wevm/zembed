@@ -136,8 +136,13 @@ int PyCapsule_SetContext(PyObject *o, void *context) {
 }
 
 /* The pointer of the capsule at the dotted path `name`: a module, then its attributes. */
+void *zembed_datetime_capi(void);
+
 void *PyCapsule_Import(const char *name, int no_block) {
     (void)no_block;
+    /* The guest's datetime is pure Python, so the bridge supplies its capsule (datetime.c). */
+    if (strcmp(name, "datetime.datetime_CAPI") == 0)
+        return zembed_datetime_capi();
     size_t len = strlen(name);
     char *path = PyMem_Malloc(len + 1);
     if (!path)

@@ -12,8 +12,37 @@ def call(f, args, kwargs):
     return f(*args, **kwargs)
 
 
-def make_class(name, base, ns):
-    return type(name, (base,), ns)
+# The __module__ of each C function, which CPython keeps in its m_module. The interpreter's
+# own builtins have none, so reading theirs raises AttributeError as before.
+_builtin_modules = {}
+
+
+def _builtin_module_get(f):
+    try:
+        return _builtin_modules[f]
+    except KeyError:
+        raise AttributeError(
+            "'builtin_function_or_method' object has no attribute '__module__'") from None
+
+
+def _builtin_module_set(f, module):
+    _builtin_modules[f] = module
+
+
+def set_builtin_module(f, module):
+    _builtin_modules[f] = module
+
+
+import _native
+
+_native.class_dict_set(type(len), "__module__", property(_builtin_module_get, _builtin_module_set))
+del _native
+
+
+def make_class(name, base, ns, meta):
+    if meta is None:
+        return type(name, (base,), ns)
+    return type.__new__(meta, name, (base,), ns)
 
 
 mappingproxy = type(type.__dict__)
@@ -142,6 +171,19 @@ def setitem(o, k, v):
 
 def delitem(o, k):
     del o[k]
+
+
+def seq_iter(o):
+    # The sequence protocol's iterator, which reads o[0], o[1] and on until IndexError or
+    # StopIteration without calling __iter__, since a type's tp_iter may return it.
+    i = 0
+    while True:
+        try:
+            v = o[i]
+        except (IndexError, StopIteration):
+            return
+        yield v
+        i += 1
 
 
 def contains(o, v):

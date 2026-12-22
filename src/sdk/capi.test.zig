@@ -53,6 +53,36 @@ test "capi: the runtime's files, stdout, clock and a callback of fewer parameter
     try expectCase(cases.all[7]);
 }
 
+test "capi: Py_UNICODE_ISSPACE and a block a constructor allocated at load" {
+    try expectCase(cases.all[8]);
+}
+
+test "capi: an extension imports through importlib" {
+    try expectCase(cases.all[9]);
+}
+
+// CPython returns each length, 3 and 2. The bridge's memoryviews hold no Py_buffer, so
+// PyMemoryView_GET_BUFFER stops its C call with SystemError (derived.c).
+test "capi: memoryview buffers in C refuse without a crash" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    const view = try box.scope(.{ .limits = .{ .fuel = 100_000_000, .memory_bytes = 64 << 20 } });
+    var result = try view.py.exec(
+        \\import _capi_test as t
+        \\for call in [lambda: t.view_len(b"abc"), lambda: t.passed_view_len(memoryview(b"xy"))]:
+        \\    try:
+        \\        call()
+        \\    except SystemError as e:
+        \\        print(type(e).__name__, e)
+    , .{});
+    defer result.deinit();
+    try testing.expectEqualStrings(
+        \\SystemError PyMemoryView_GET_BUFFER is not supported
+        \\SystemError PyMemoryView_GET_BUFFER is not supported
+        \\
+    , result.stdout);
+}
+
 // CPython reads the same streams, so these expectations are the bytes each call moves.
 test "capi: the runtime's stdin and stderr are the guest's" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });

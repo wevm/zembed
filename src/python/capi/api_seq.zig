@@ -280,8 +280,25 @@ pub export fn PyDict_New() ?*Object {
     return convert.toC(b, d);
 }
 
+/// Store `v` under `key`. The dict holds the mirror of `v` from then on, as CPython's dict
+/// holds its value, so C may keep the pointer after its own reference ends.
 pub export fn PyDict_SetItem(d: *Object, key: *Object, v: *Object) c_int {
-    return helperVoid("setitem", &.{ d, key, v });
+    if (helperVoid("setitem", &.{ d, key, v }) < 0) return -1;
+    return hold(d, v);
+}
+
+/// Keep the mirror `v` alive while the dict mirror `d` lives, as the dict holds the value:
+/// 0, or -1 with MemoryError set.
+fn hold(d: *Object, v: *Object) c_int {
+    const b = bridge.get();
+    if (!b.heap.contains(v) or b.heap.header(v).kind != .mirror) return 0;
+    convert.incref(v);
+    if (!convert.lend(b, d, v)) {
+        convert.decref(v);
+        _ = noMemory(b);
+        return -1;
+    }
+    return 0;
 }
 
 pub export fn PyDict_SetItemString(d: *Object, key: [*:0]const u8, v: *Object) c_int {
@@ -410,6 +427,10 @@ pub export fn PyDict_SetDefaultRef(d: *Object, key: *Object, v: *Object, result:
     const had = PyDict_Contains(d, key);
     if (had < 0) return -1;
     const r = helper("setdefault", &.{ d, key, v }) orelse return -1;
+    if (hold(d, r) < 0) {
+        convert.decref(r);
+        return -1;
+    }
     if (result) |out| out.* = r else convert.decref(r);
     return had;
 }
@@ -574,8 +595,10 @@ pub export fn PySequence_Fast(o: *Object, msg: [*:0]const u8) ?*Object {
     return r;
 }
 
+/// An iterator over `o[0]`, `o[1]` and on. It never calls `__iter__`, since a type's
+/// `tp_iter` may return this iterator.
 pub export fn PySeqIter_New(o: *Object) ?*Object {
-    return helper("iter", &.{o});
+    return helper("seq_iter", &.{o});
 }
 
 pub export fn PyMapping_Check(o: *Object) c_int {

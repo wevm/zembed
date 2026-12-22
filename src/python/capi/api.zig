@@ -127,17 +127,68 @@ fn free(p: ?*anyopaque) void {
     b.heap.free(old);
 }
 
+/// The heap of C that runs outside every machine: constructors of C++ globals, which a
+/// native host runs as it loads and a wasm host as it instantiates, and their destructors
+/// at exit. It belongs to the process, so a spin lock serializes it: a machine on another
+/// thread may free a global's block.
+const Process = struct {
+    const size = 1 << 20;
+    var buffer: [size]u8 align(16) = @splat(0);
+    var heap: ?cheap.Heap = null;
+    var lock: std.atomic.Value(bool) = .init(false);
+
+    fn acquire() *cheap.Heap {
+        while (lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) {
+            std.atomic.spinLoopHint();
+        }
+        if (heap == null) heap = .init(&buffer);
+        assert(lock.load(.monotonic));
+        return &heap.?;
+    }
+
+    fn release() void {
+        assert(lock.load(.monotonic));
+        lock.store(false, .release);
+    }
+
+    fn owns(p: *const anyopaque) bool {
+        const a = @intFromPtr(p);
+        const base = @intFromPtr(&buffer);
+        return a >= base and a < base + size;
+    }
+};
+
 pub export fn zembed_rt_alloc(size: usize, alignment: usize) ?*anyopaque {
-    const b = bridge.get();
+    const b = bridge.running() orelse {
+        const h = Process.acquire();
+        defer Process.release();
+        return h.allocAligned(@max(size, 1), @max(alignment, 1));
+    };
     return b.heap.allocAligned(@max(size, 1), @max(alignment, 1));
 }
 
 pub export fn zembed_rt_realloc(p: ?*anyopaque, size: usize) ?*anyopaque {
+    const old = p orelse return zembed_rt_alloc(size, 16);
+    if (Process.owns(old)) {
+        const h = Process.acquire();
+        defer Process.release();
+        return @ptrCast(h.realloc(old, @max(size, 1)));
+    }
+    if (bridge.running() == null) return null;
     return realloc(p, size);
 }
 
+/// Free a block of either heap. A machine's block freed outside its C calls, by a global's
+/// destructor at exit, leaks with its machine's buffer.
 pub export fn zembed_rt_free(p: ?*anyopaque) void {
-    free(p);
+    const old = p orelse return;
+    if (Process.owns(old)) {
+        const h = Process.acquire();
+        defer Process.release();
+        return h.free(old);
+    }
+    if (bridge.running() == null) return;
+    free(old);
 }
 
 pub export fn PyMem_Malloc(n: usize) ?*anyopaque {
@@ -665,17 +716,24 @@ fn moduleFunction(ctx: FunctionCtx, b: *Bridge) Err!Value {
 
 pub export fn PyModule_AddFunctions(m: *Object, methods: [*]abi.MethodDef) c_int {
     const b = enter();
+    const module = std.mem.span(PyModule_GetName(m) orelse return -1);
+    const module_name = PyModule_GetNameObject(m) orelse return -1;
+    defer convert.decref(module_name);
     var i: usize = 0;
     while (methods[i].name) |name| : (i += 1) {
         const def = methods[i];
-        const index = b.addCallable(.{ .kind = .function, .flags = def.flags, .func = def.meth, .name = name }) orelse {
+        const index = b.addCallable(.{ .kind = .function, .flags = def.flags, .func = def.meth, .def = &methods[i], .name = name }) orelse {
             _ = PyErr_NoMemory();
             return -1;
         };
-        _ = bridge.guest(b, FunctionCtx{ .index = index, .name = std.mem.span(name), .module = m }, moduleFunction) orelse return -1;
+        const ctx: FunctionCtx = .{ .index = index, .name = std.mem.span(name), .module = m };
+        const f = convert.toC(b, bridge.guest(b, ctx, moduleFunction) orelse return -1) orelse return -1;
+        defer convert.decref(f);
+        // A C function names its module in `__module__`, as CPython's `m_module` does.
+        const set = bridge.callHelper(b, "set_builtin_module", &.{ f, module_name }) orelse return -1;
+        convert.decref(set);
         if (def.doc) |doc| {
-            const module = PyModule_GetName(m) orelse return -1;
-            if (registerDoc(b, std.mem.span(module), std.mem.span(name), doc) < 0) return -1;
+            if (registerDoc(b, module, std.mem.span(name), doc) < 0) return -1;
         }
     }
     return 0;

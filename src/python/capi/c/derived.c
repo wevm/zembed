@@ -195,8 +195,18 @@ PyObject *PyLong_FromUnicodeObject(PyObject *u, int base) {
     return PyObject_CallFunction((PyObject *)&PyLong_Type, "Oi", u, base);
 }
 
+_Noreturn void zembed_rt_abort(const char *message);
+
 PyObject *PyMemoryView_FromObject(PyObject *base) {
     return PyObject_CallOneArg((PyObject *)&PyMemoryView_Type, base);
+}
+
+/* The bridge's memoryview mirrors hold no Py_buffer, and the caller reads the one this
+   returns at once, so the C call stops and raises SystemError (zembed_rt_abort). CPython
+   returns the view's buffer. */
+Py_buffer *_PyMemoryView_GetBuffer(PyObject *op) {
+    (void)op;
+    zembed_rt_abort("PyMemoryView_GET_BUFFER is not supported");
 }
 
 PyObject *PyMethod_New(PyObject *func, PyObject *self) {
@@ -294,4 +304,28 @@ int PyObject_Print(PyObject *op, FILE *fp, int flags) {
         return -1;
     Py_DECREF(written);
     return 0;
+}
+
+/* The tp_new of float and complex, which a C subclass calls as its base's, as numpy's
+   scalar types do. The guest type builds the value, and a subclass instance copies the
+   value's fields after the object header. */
+static PyObject *value_new(PyTypeObject *builtin, PyTypeObject *type, PyObject *args,
+                           PyObject *kwds) {
+    PyObject *value = PyObject_Call((PyObject *)builtin, args, kwds);
+    if (value == NULL || type == builtin)
+        return value;
+    PyObject *self = type->tp_alloc(type, 0);
+    if (self != NULL)
+        memcpy((char *)self + sizeof(PyObject), (char *)value + sizeof(PyObject),
+               (size_t)builtin->tp_basicsize - sizeof(PyObject));
+    Py_DECREF(value);
+    return self;
+}
+
+PyObject *zembed_float_new(PyTypeObject *type, PyObject *args, PyObject *kwds) {
+    return value_new(&PyFloat_Type, type, args, kwds);
+}
+
+PyObject *zembed_complex_new(PyTypeObject *type, PyObject *args, PyObject *kwds) {
+    return value_new(&PyComplex_Type, type, args, kwds);
 }

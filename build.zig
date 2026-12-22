@@ -2171,7 +2171,6 @@ fn coreLibrary(
         .{ .name = "unit", .module = unit },
     })));
     if (with_python) {
-        // Python's unit is one object, so C sources that call into src/python join its module.
         const python_unit = coreModule(b, target, optimize, "src/sdk/python_unit.zig", &.{
             .{ .name = "sdk_python", .module = b.createModule(.{ .root_source_file = b.path("src/sdk/python.zig"), .imports = &.{
                 .{ .name = "python", .module = pythonImport(b, extensions != null) },
@@ -2180,8 +2179,11 @@ fn coreLibrary(
             } }) },
             .{ .name = "unit", .module = unit },
         });
-        if (extensions) |dir| capi.linkDir(b, python_unit, dir);
         lib.root_module.addObject(coreUnit(b, "zembedcore-python", python_unit));
+        // The C objects join the archive beside the unit. Merged into the unit, Zig's own
+        // ELF linker took 12 minutes in Debug for the test extension, in time quadratic in
+        // their count.
+        if (extensions) |dir| capi.linkDir(b, lib.root_module, dir);
     }
     return lib;
 }

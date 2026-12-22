@@ -202,3 +202,10 @@ PyObject _Py_EllipsisObject = SINGLETON(PyEllipsis_Type);
 PyObject _Py_NotImplementedStruct = SINGLETON(_PyNotImplemented_Type);
 PyLongObject _Py_FalseStruct = {SINGLETON(PyBool_Type), {1, {0}}};
 PyLongObject _Py_TrueStruct = {SINGLETON(PyBool_Type), {1 << _PyLong_NON_SIZE_BITS, {1}}};
+
+/* Whether each ASCII character is whitespace, which Py_UNICODE_ISSPACE reads inline: tab to
+   carriage return, the four separators 0x1C to 0x1F, and space. */
+const unsigned char _Py_ascii_whitespace[128] = {
+    [0x09] = 1, [0x0A] = 1, [0x0B] = 1, [0x0C] = 1, [0x0D] = 1,
+    [0x1C] = 1, [0x1D] = 1, [0x1E] = 1, [0x1F] = 1, [0x20] = 1,
+};

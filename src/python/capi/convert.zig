@@ -15,6 +15,7 @@ const coll = @import("../coll.zig");
 const text = @import("../text.zig");
 const seq = @import("../seq.zig");
 const num = @import("../num.zig");
+const nat_num = @import("../nat_num.zig");
 const abi = @import("abi.zig");
 const cast = @import("cast.zig");
 const cheap = @import("cheap.zig");
@@ -48,6 +49,10 @@ pub const s = struct {
     pub extern var PyModule_Type: abi.Type;
     pub extern var PyModuleDef_Type: abi.Type;
     pub extern var PyCapsule_Type: abi.Type;
+    pub extern var PyMethodDescr_Type: abi.Type;
+    pub extern var PyGetSetDescr_Type: abi.Type;
+    pub extern var PyMemberDescr_Type: abi.Type;
+    pub extern var PyWrapperDescr_Type: abi.Type;
 };
 
 pub fn none() *Object {
@@ -59,7 +64,7 @@ pub fn boolean(b: bool) *Object {
 }
 
 /// What a mirror holds after its CPython struct, in `Header.flags` bits 4 to 6.
-pub const Shape = enum(u3) { plain, tuple, list, dict, module };
+pub const Shape = enum(u3) { plain, tuple, list, dict, module, native };
 
 /// A flag: a container mirror whose items the fill loop has yet to set.
 const unfilled: u8 = 8;
@@ -85,6 +90,50 @@ pub const ModuleExtra = extern struct {
     def: ?*abi.ModuleDef = null,
     state: ?*anyopaque = null,
 };
+
+/// The five words the mirror of a C function or descriptor keeps after its `PyObject`. A
+/// builtin function reads them as `PyCFunctionObject` (`m_ml` first). A descriptor reads
+/// them as `PyDescr_COMMON` (`d_type` first) and its definition (`d_method`, `d_getset` or
+/// `d_member` fourth). The definitions are those C registered, and null for objects the
+/// interpreter defines. The names, self and module stay null, which departs from CPython,
+/// so C reads those through calls.
+const native_words = 5;
+
+/// The callable that the native cell `cell` names, or null for an interpreter native.
+fn callableOf(b: *Bridge, cell: Value) ?bridge.Callable {
+    if (!cell.isRef() or b.vm.heap.kind(cell.asRef()) != .native) return null;
+    const index_value = b.vm.heap.field(cell.asRef(), 0).*;
+    assert(index_value.isSmall());
+    const index = index_value.asSmall();
+    if (index < bridge.first_index or index - bridge.first_index >= b.callable_len) return null;
+    return b.callables[@intCast(index - bridge.first_index)];
+}
+
+/// The mirror of a native function or of a getset descriptor, whose getter names the C
+/// definition. A descriptor of a member reads as `member_descriptor`, as in CPython.
+fn nativeMirror(b: *Bridge, v: Value, ty: *abi.Type) ?*Object {
+    const off = v.asRef();
+    const descr = b.vm.heap.kind(off) == .property;
+    const c = callableOf(b, if (descr) b.vm.heap.field(off, 0).* else v);
+    const member = if (c) |k| k.kind == .member_get else false;
+    // A type slot's descriptor reads as `wrapper_descriptor`, as in CPython.
+    const slot = if (c) |k| k.kind != .function and ty == &s.PyMethodDescr_Type else false;
+    const shown = if (member) &s.PyMemberDescr_Type else if (slot) &s.PyWrapperDescr_Type else ty;
+    const size = @sizeOf(Object) + native_words * @sizeOf(usize);
+    const o = newObject(b, size, shown, .mirror) orelse return null;
+    const base: [*]u8 = @ptrCast(o);
+    const words: *[native_words]?*anyopaque = @ptrCast(@alignCast(base + @sizeOf(Object)));
+    words.* = @splat(null);
+    setShape(b.heap.header(o), .native);
+    const k = c orelse return o;
+    if (!descr and ty != &s.PyMethodDescr_Type) {
+        words[0] = k.def;
+        return o;
+    }
+    words[0] = k.ty;
+    if (!slot) words[3] = if (member) k.data else k.def;
+    return o;
+}
 
 pub fn dictExtra(o: *Object) *DictExtra {
     const base: [*]u8 = @ptrCast(o);
@@ -197,6 +246,8 @@ fn newMirror(b: *Bridge, v: Value, id: u32) ?*Object {
         .list => listMirror(b, coll.listLen(vm, off), ty),
         .dict => dictMirror(b, coll.dictLen(vm, off), ty),
         .complex => complexMirror(b, v, ty),
+        .native => nativeMirror(b, v, ty),
+        .property => if (ty == &s.PyGetSetDescr_Type) nativeMirror(b, v, ty) else newObject(b, @sizeOf(Object), ty, .mirror),
         .module => blk: {
             const m = newObject(b, @sizeOf(Object) + @sizeOf(ModuleExtra), ty, .mirror) orelse break :blk null;
             moduleExtra(m).* = .{};
@@ -584,16 +635,21 @@ pub fn fromC(b: *Bridge, o: *Object) Err!Value {
 
 /// The guest value of an object with no twin: an int, a float or a complex C made.
 fn valueOf(b: *Bridge, o: *Object) Err!Value {
-    const vm = b.vm;
-    if (o.ty == &s.PyFloat_Type) return Value.float(@as(*abi.Float, @ptrCast(@alignCast(o))).value);
-    if (o.ty == &s.PyComplex_Type) {
-        const c: *abi.Complex = @ptrCast(@alignCast(o));
-        const cell = try vm.heap.allocValues(.complex, vm.class(.complex), 2, .none);
-        vm.heap.field(cell, 0).* = Value.float(c.real);
-        vm.heap.field(cell, 1).* = Value.float(c.imag);
-        return .ref(cell);
-    }
+    if (o.ty == &s.PyFloat_Type or o.ty == &s.PyComplex_Type) return payloadOf(b, o, o.ty.?);
     return longValue(b, o);
+}
+
+/// The guest float or complex that `o` holds in the layout of `base`, `PyFloat_Type` or
+/// `PyComplex_Type`.
+fn payloadOf(b: *Bridge, o: *Object, base: *abi.Type) Err!Value {
+    const vm = b.vm;
+    if (base == &s.PyFloat_Type) return Value.float(@as(*abi.Float, @ptrCast(@alignCast(o))).value);
+    assert(base == &s.PyComplex_Type);
+    const c: *abi.Complex = @ptrCast(@alignCast(o));
+    const cell = try vm.heap.allocValues(.complex, vm.class(.complex), 2, .none);
+    vm.heap.field(cell, 0).* = Value.float(c.real);
+    vm.heap.field(cell, 1).* = Value.float(c.imag);
+    return .ref(cell);
 }
 
 /// The guest int of a `PyLongObject`.
@@ -797,6 +853,18 @@ fn twin(b: *Bridge, o: *Object) Err!Value {
 
 fn newTwin(b: *Bridge, o: *Object) Err!Value {
     const cls = try types.classOfReady(b, o.ty.?);
+    if (object.layoutKind(b.vm, cls.asRef()) == .instance) return object.newInstance(b.vm, cls.asRef());
+    // A C subclass of float or complex boxes the value its struct holds, as a Python
+    // subclass boxes the value its `__new__` received.
+    var t: ?*abi.Type = o.ty;
+    var depth: u32 = 0;
+    while (t) |cur| : (t = cur.base_type) {
+        depth += 1;
+        assert(depth <= 64);
+        if (cur == &s.PyFloat_Type or cur == &s.PyComplex_Type) {
+            return nat_num.boxAs(b.vm, cls.asRef(), try payloadOf(b, o, cur));
+        }
+    }
     return object.newInstance(b.vm, cls.asRef());
 }
 
@@ -845,7 +913,7 @@ pub fn deallocMirror(b: *Bridge, o: *Object) void {
                 b.heap.free(@ptrCast(lent));
             }
         },
-        .plain, .module => {},
+        .plain, .module, .native => {},
     }
     b.heap.free(o);
 }

@@ -3,6 +3,7 @@
    output the cases in tests/python/capi/cases record. */
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
+#include <datetime.h>
 #include <errno.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -566,6 +567,163 @@ static PyObject *c_abort_after(PyObject *module, PyObject *callable) {
     abort();
 }
 
+/* A text a constructor allocates as the extension loads, before any interpreter runs, as
+   C++ globals do. */
+static char *loaded;
+
+__attribute__((constructor)) static void load_text(void) {
+    loaded = malloc(8);
+    if (loaded)
+        memcpy(loaded, "loaded", 7);
+}
+
+static PyObject *loaded_text(PyObject *module, PyObject *unused) {
+    (void)module;
+    (void)unused;
+    if (!loaded)
+        Py_RETURN_NONE;
+    char *grown = realloc(loaded, 16);
+    if (!grown)
+        return PyErr_NoMemory();
+    loaded = grown;
+    strcat(loaded, " once");
+    PyObject *text = PyUnicode_FromString(loaded);
+    free(loaded);
+    loaded = NULL;
+    return text;
+}
+
+/* Values built through the datetime module's C API capsule, and its type checks. */
+static PyObject *datetime_api(PyObject *module, PyObject *arg) {
+    (void)module;
+    PyDateTime_IMPORT;
+    if (!PyDateTimeAPI)
+        return NULL;
+    PyObject *date = PyDate_FromDate(2024, 2, 29);
+    PyObject *moment = PyDateTimeAPI->DateTime_FromDateAndTime(
+        2024, 2, 29, 13, 45, 30, 250, PyDateTimeAPI->TimeZone_UTC, PyDateTimeAPI->DateTimeType);
+    PyObject *delta = PyDelta_FromDSU(1, 30, 5);
+    PyObject *clock = PyTime_FromTime(7, 8, 9, 10);
+    if (!date || !moment || !delta || !clock)
+        return NULL;
+    PyObject *checks = Py_BuildValue("(iiiiii)", PyDate_Check(date), PyDate_Check(moment),
+                                     PyDateTime_Check(date), PyDelta_Check(delta),
+                                     PyTime_Check(clock), PyDate_Check(arg));
+    return Py_BuildValue("(NNNNN)", date, moment, delta, clock, checks);
+}
+
+/* Which code points Py_UNICODE_ISSPACE counts as whitespace, inline for ASCII. */
+static PyObject *is_space(PyObject *module, PyObject *arg) {
+    (void)module;
+    if (!PyUnicode_Check(arg))
+        return PyErr_Format(PyExc_TypeError, "expected str");
+    Py_ssize_t n = PyUnicode_GetLength(arg);
+    PyObject *out = PyTuple_New(n);
+    if (!out)
+        return NULL;
+    for (Py_ssize_t i = 0; i < n; i++)
+        PyTuple_SET_ITEM(out, i, PyBool_FromLong(Py_UNICODE_ISSPACE(PyUnicode_READ_CHAR(arg, i))));
+    return out;
+}
+
+/* The length of an object's buffer through a memoryview made in C. */
+/* Stores a new dict in `owner`, keeps only the pointer the owner lends, then fills it, as a
+   registry kept in a static does. */
+static PyObject *registry(PyObject *module, PyObject *owner) {
+    (void)module;
+    PyObject *reg = PyDict_New();
+    if (reg == NULL)
+        return NULL;
+    int err = PyDict_SetItemString(owner, "registry", reg);
+    Py_DECREF(reg);
+    if (err != 0)
+        return NULL;
+    for (int i = 0; i < 4; i++) {
+        PyObject *name = PyUnicode_FromFormat("entry%d", i);
+        if (name == NULL)
+            return NULL;
+        PyObject *found = PyDict_GetItem(reg, name);
+        if (found == NULL && PyErr_Occurred()) {
+            Py_DECREF(name);
+            return NULL;
+        }
+        err = PyDict_SetItem(reg, name, name);
+        Py_DECREF(name);
+        if (err != 0)
+            return NULL;
+    }
+    return PyBool_FromLong(PyErr_Occurred() == NULL);
+}
+
+/* The definition behind a builtin function or a descriptor, read from the object's struct
+   as numpy's add_docstring does. */
+static PyObject *method_def(PyObject *module, PyObject *callable) {
+    (void)module;
+    PyMethodDef *def = NULL;
+    if (Py_TYPE(callable) == &PyCFunction_Type)
+        def = ((PyCFunctionObject *)callable)->m_ml;
+    else if (Py_TYPE(callable) == &PyMethodDescr_Type)
+        def = ((PyMethodDescrObject *)callable)->d_method;
+    else if (Py_TYPE(callable) == &PyGetSetDescr_Type) {
+        PyGetSetDef *getset = ((PyGetSetDescrObject *)callable)->d_getset;
+        return Py_BuildValue("(ssO)", "getset", getset->name, PyDescr_TYPE(callable));
+    } else if (Py_TYPE(callable) == &PyMemberDescr_Type) {
+        PyMemberDef *member = ((PyMemberDescrObject *)callable)->d_member;
+        return Py_BuildValue("(ssi)", "member", member->name, member->type);
+    } else
+        Py_RETURN_NONE;
+    if (def == NULL)
+        return PyUnicode_FromString("no definition");
+    return Py_BuildValue("(si)", def->ml_name, def->ml_flags & (METH_O | METH_NOARGS));
+}
+
+/* Whether the thread state names the main interpreter, as numpy's reload guard checks. */
+static PyObject *main_interpreter(PyObject *module, PyObject *unused) {
+    (void)module;
+    (void)unused;
+    PyInterpreterState *main = PyInterpreterState_Main();
+    return Py_BuildValue("(OO)", PyThreadState_Get()->interp == main ? Py_True : Py_False,
+                         PyInterpreterState_Get() == main ? Py_True : Py_False);
+}
+
+/* Stores a new tuple through PyDict_SetDefaultRef with no result, keeps only its pointer,
+   then reads it after other objects come and go, as numpy's dispatch cache does. */
+static PyObject *kept_default(PyObject *module, PyObject *owner) {
+    (void)module;
+    PyObject *entry = Py_BuildValue("(si)", "entry", 7);
+    if (entry == NULL)
+        return NULL;
+    int found = PyDict_SetDefaultRef(owner, Py_None, entry, NULL);
+    Py_DECREF(entry);
+    if (found < 0)
+        return NULL;
+    for (int i = 0; i < 4; i++) {
+        PyObject *churn = Py_BuildValue("(ii)", i, i);
+        if (churn == NULL)
+            return NULL;
+        Py_DECREF(churn);
+    }
+    return Py_NewRef(PyTuple_GET_ITEM(entry, 0));
+}
+
+static PyObject *view_len(PyObject *module, PyObject *arg) {
+    (void)module;
+    PyObject *view = PyMemoryView_FromObject(arg);
+    if (!view)
+        return NULL;
+    Py_ssize_t len = PyMemoryView_GET_BUFFER(view)->len;
+    Py_DECREF(view);
+    return PyLong_FromSsize_t(len);
+}
+
+/* The length of a memoryview's buffer that Python passed to C. */
+static PyObject *passed_view_len(PyObject *module, PyObject *arg) {
+    (void)module;
+    if (!PyMemoryView_Check(arg))
+        return PyErr_Format(PyExc_TypeError, "expected memoryview");
+    return PyLong_FromSsize_t(PyMemoryView_GET_BUFFER(arg)->len);
+}
+
 #include "fuzz.inc"
 
 static PyMethodDef module_methods[] = {
@@ -611,6 +769,15 @@ static PyMethodDef module_methods[] = {
     {"c_clock", c_clock, METH_NOARGS, NULL},
     {"c_abort", c_abort, METH_NOARGS, NULL},
     {"c_abort_after", c_abort_after, METH_O, NULL},
+    {"is_space", is_space, METH_O, NULL},
+    {"datetime_api", datetime_api, METH_O, NULL},
+    {"loaded_text", loaded_text, METH_NOARGS, NULL},
+    {"registry", registry, METH_O, NULL},
+    {"method_def", method_def, METH_O, NULL},
+    {"main_interpreter", main_interpreter, METH_NOARGS, NULL},
+    {"kept_default", kept_default, METH_O, NULL},
+    {"view_len", view_len, METH_O, NULL},
+    {"passed_view_len", passed_view_len, METH_O, NULL},
     {"fuzz", fuzz, METH_O, NULL},
     {NULL, NULL, 0, NULL},
 };

@@ -235,7 +235,182 @@ static PyType_Spec point_spec = {
     "_capi_test.Point", sizeof(PointObject), 0, Py_TPFLAGS_DEFAULT, point_slots,
 };
 
+/* A static type whose instances keep a dict, read through PyObject_GenericGetDict as a
+   getset, as numpy's dispatcher type does. */
+typedef struct {
+    PyObject_HEAD
+    PyObject *dict;
+} AttrsObject;
+
+static void attrs_dealloc(PyObject *op) {
+    Py_XDECREF(((AttrsObject *)op)->dict);
+    Py_TYPE(op)->tp_free(op);
+}
+
+static PyGetSetDef attrs_getset[] = {
+    {"__dict__", PyObject_GenericGetDict, NULL, NULL, NULL},
+    {NULL, NULL, NULL, NULL, NULL},
+};
+
+static PyTypeObject AttrsType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_capi_test.Attrs",
+    .tp_basicsize = sizeof(AttrsObject),
+    .tp_dealloc = attrs_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_getset = attrs_getset,
+    .tp_dictoffset = offsetof(AttrsObject, dict),
+    .tp_new = PyType_GenericNew,
+};
+
+/* A static type that Python calls through PyVectorcall_Call, its tp_call, which reads the
+   function each instance stores, as numpy's dispatcher type does. */
+typedef struct {
+    PyObject_HEAD
+    vectorcallfunc vectorcall;
+} CallerObject;
+
+static PyObject *caller_vectorcall(PyObject *op, PyObject *const *args, size_t nargsf,
+                                   PyObject *kwnames) {
+    (void)op;
+    Py_ssize_t n = PyVectorcall_NARGS(nargsf);
+    Py_ssize_t nk = kwnames ? PyTuple_GET_SIZE(kwnames) : 0;
+    PyObject *values = PyTuple_New(n + nk);
+    if (!values)
+        return NULL;
+    for (Py_ssize_t i = 0; i < n + nk; i++)
+        PyTuple_SET_ITEM(values, i, Py_NewRef(args[i]));
+    return Py_BuildValue("(nOO)", n, kwnames ? kwnames : Py_None, values);
+}
+
+static PyObject *caller_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
+    (void)args;
+    (void)kwargs;
+    CallerObject *self = (CallerObject *)type->tp_alloc(type, 0);
+    if (self)
+        self->vectorcall = caller_vectorcall;
+    return (PyObject *)self;
+}
+
+static PyTypeObject CallerType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_capi_test.Caller",
+    .tp_basicsize = sizeof(CallerObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_VECTORCALL,
+    .tp_call = PyVectorcall_Call,
+    .tp_vectorcall_offset = offsetof(CallerObject, vectorcall),
+    .tp_new = caller_new,
+};
+
+/* A static metatype with a getset, the metatype of a static type and through it of the
+   type's subclass, as numpy's `_DTypeMeta` is of its DType classes. */
+static PyObject *meta_tag(PyObject *self, void *closure) {
+    (void)closure;
+    return PyUnicode_FromFormat("tag of %s", ((PyTypeObject *)self)->tp_name);
+}
+
+static PyGetSetDef meta_getset[] = {
+    {"tag", meta_tag, NULL, NULL, NULL},
+    {NULL, NULL, NULL, NULL, NULL},
+};
+
+static PyTypeObject MetaType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_capi_test.Meta",
+    .tp_basicsize = sizeof(PyHeapTypeObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_getset = meta_getset,
+};
+
+static PyTypeObject TaggedType = {
+    PyVarObject_HEAD_INIT(&MetaType, 0)
+    .tp_name = "_capi_test.Tagged",
+    .tp_basicsize = sizeof(PyObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+};
+
+static PyTypeObject SubTaggedType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_capi_test.SubTagged",
+    .tp_basicsize = sizeof(PyObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+};
+
+/* A static type whose tp_iter returns PySeqIter_New(self), as numpy's arrays do. */
+static PyObject *squares_item(PyObject *op, Py_ssize_t i) {
+    (void)op;
+    if (i >= 3) {
+        PyErr_SetString(PyExc_IndexError, "Squares index out of range");
+        return NULL;
+    }
+    return PyLong_FromSsize_t(i * i);
+}
+
+static PySequenceMethods squares_as_sequence = {
+    .sq_item = squares_item,
+};
+
+static PyTypeObject SquaresType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_capi_test.Squares",
+    .tp_basicsize = sizeof(PyObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_as_sequence = &squares_as_sequence,
+    .tp_iter = PySeqIter_New,
+    .tp_new = PyType_GenericNew,
+};
+
+/* A static subclass of float whose tp_new calls float's, as numpy's float64 does. */
+static PyObject *celsius_new(PyTypeObject *type, PyObject *args, PyObject *kwds) {
+    return PyFloat_Type.tp_new(type, args, kwds);
+}
+
+static PyObject *celsius_kelvin(PyObject *self, PyObject *unused) {
+    (void)unused;
+    return PyFloat_FromDouble(PyFloat_AS_DOUBLE(self) + 273.15);
+}
+
+static PyMethodDef celsius_methods[] = {
+    {"kelvin", celsius_kelvin, METH_NOARGS, NULL},
+    {NULL, NULL, 0, NULL},
+};
+
+static PyTypeObject CelsiusType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_capi_test.Celsius",
+    .tp_basicsize = sizeof(PyFloatObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_methods = celsius_methods,
+    .tp_new = celsius_new,
+};
+
 static int add_types(PyObject *module) {
+    CelsiusType.tp_base = &PyFloat_Type;
+    if (PyType_Ready(&CelsiusType) < 0)
+        return -1;
+    if (PyModule_AddObjectRef(module, "Celsius", (PyObject *)&CelsiusType) < 0)
+        return -1;
+    if (PyType_Ready(&SquaresType) < 0)
+        return -1;
+    if (PyModule_AddObjectRef(module, "Squares", (PyObject *)&SquaresType) < 0)
+        return -1;
+    MetaType.tp_base = &PyType_Type;
+    SubTaggedType.tp_base = &TaggedType;
+    if (PyType_Ready(&MetaType) < 0 || PyType_Ready(&TaggedType) < 0 ||
+        PyType_Ready(&SubTaggedType) < 0)
+        return -1;
+    if (PyModule_AddObjectRef(module, "Meta", (PyObject *)&MetaType) < 0 ||
+        PyModule_AddObjectRef(module, "Tagged", (PyObject *)&TaggedType) < 0 ||
+        PyModule_AddObjectRef(module, "SubTagged", (PyObject *)&SubTaggedType) < 0)
+        return -1;
+    if (PyType_Ready(&CallerType) < 0)
+        return -1;
+    if (PyModule_AddObjectRef(module, "Caller", (PyObject *)&CallerType) < 0)
+        return -1;
+    if (PyType_Ready(&AttrsType) < 0)
+        return -1;
+    if (PyModule_AddObjectRef(module, "Attrs", (PyObject *)&AttrsType) < 0)
+        return -1;
     if (PyType_Ready(&CounterType) < 0)
         return -1;
     if (PyModule_AddObjectRef(module, "Counter", (PyObject *)&CounterType) < 0)

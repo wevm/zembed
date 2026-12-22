@@ -270,6 +270,11 @@ fn init(buffer: []align(16) u8) ?*Bridge {
     return b;
 }
 
+/// The bridge of the machine whose C code runs now, or null outside every C call.
+pub fn running() ?*Bridge {
+    return current;
+}
+
 /// The bridge of the machine whose C code runs now.
 pub fn get() *Bridge {
     return current orelse @panic("a C API function ran outside a C call");

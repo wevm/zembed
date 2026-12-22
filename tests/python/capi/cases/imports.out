@@ -1,0 +1,9 @@
+capi-test 1 _capi_test True
+_capi_test
+True 42
+datetime.date(2024, 2, 29)
+datetime.datetime(2024, 2, 29, 13, 45, 30, 250, tzinfo=datetime.timezone.utc)
+datetime.timedelta(days=1, seconds=30, microseconds=5)
+datetime.time(7, 8, 9, 10)
+(1, 1, 0, 1, 1, 0)
+(1, 1, 0, 1, 1, 1)

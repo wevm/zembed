@@ -70,6 +70,9 @@ pub const Callable = struct {
     data: ?*anyopaque = null,
     /// The second function of a slot that needs two, such as `sq_length` for `sq_item`.
     aux: ?*const anyopaque = null,
+    /// The definition C registered, a `PyMethodDef` or a `PyGetSetDef`, which the mirror of
+    /// the function or descriptor lends C.
+    def: ?*anyopaque = null,
     name: [*:0]const u8,
 };
 

@@ -23,7 +23,8 @@ const musl_sources = @embedFile("../python/capi/rt/musl.txt");
 const lib_sources = @embedFile("../python/capi/rt/cxx.txt");
 /// The bridge's C sources in `src/python/capi/c`, an unnamed unit beside the extensions.
 const bridge_sources = [_][]const u8{
-    "capsule.c", "derived.c", "guard.c", "layout.c", "spec.c", "statics.c", "varargs.c",
+    "capsule.c", "datetime.c", "derived.c", "guard.c", "layout.c", "spec.c", "statics.c",
+    "varargs.c",
 };
 const rt_sources = [_][]const u8{
     "arity.c", "cxx.c", "libc.c", "setjmp.c", "stdio.c", "stdlib.c", "string.c",

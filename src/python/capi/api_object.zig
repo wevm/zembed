@@ -7,6 +7,7 @@ const vm_mod = @import("../vm.zig");
 const heap_mod = @import("../heap.zig");
 const object = @import("../object.zig");
 const abi = @import("abi.zig");
+const cast = @import("cast.zig");
 const cheap = @import("cheap.zig");
 const bridge = @import("bridge.zig");
 const convert = @import("convert.zig");
@@ -118,9 +119,23 @@ pub export fn PyObject_GenericSetAttr(o: *Object, name: *Object, v: ?*Object) c_
     return helperVoid("generic_setattr", &.{ o, name, p });
 }
 
+/// The instance dict of `o`, created on first read. It reads the guest twin's dict without
+/// a lookup, since a type's `__dict__` getset that calls this would otherwise call itself.
 pub export fn PyObject_GenericGetDict(o: *Object, context: ?*anyopaque) ?*Object {
     _ = context;
-    return PyObject_GetAttrString(o, "__dict__");
+    const b = api.enter();
+    const d = bridge.guest(b, o, struct {
+        fn f(c: *Object, br: *Bridge) vm_mod.Err!Value {
+            const v = try convert.fromC(br, c);
+            const dict = try object.ensureDict(br.vm, v) orelse {
+                const shown = object.typeName(br.vm, v);
+                return br.vm.raiseFmt(.AttributeError, "'{s}' object has no attribute '__dict__'", .{shown});
+            };
+            assert(dict != 0);
+            return .ref(dict);
+        }
+    }.f) orelse return null;
+    return convert.toC(b, d);
 }
 
 pub export fn PyObject_Repr(o: *Object) ?*Object {
@@ -247,8 +262,49 @@ pub export fn PyObject_VectorcallMethod(name: *Object, args: [*]const *Object, n
     return PyObject_Vectorcall(method, args + 1, n - 1, kwnames);
 }
 
+const VectorcallFn = *const fn (*Object, [*]const *Object, usize, ?*Object) callconv(.c) ?*Object;
+
+/// The widest call `PyVectorcall_Call` passes, positional and keyword arguments together.
+const max_vector_args = 64;
+
+/// Call the vectorcall function that `callable` stores at its type's offset, with the
+/// arguments of a tuple and a dict. A type's `tp_call` is often this function, so it must
+/// not call the object again through Python.
 pub export fn PyVectorcall_Call(callable: *Object, tuple: *Object, kwargs: ?*Object) ?*Object {
-    return PyObject_Call(callable, tuple, kwargs);
+    const b = api.enter();
+    const ty = callable.ty.?;
+    const offset = ty.vectorcall_offset;
+    const base: [*]const u8 = @ptrCast(callable);
+    const func: ?VectorcallFn = if (offset > 0)
+        @as(*const ?VectorcallFn, @ptrCast(@alignCast(base + @as(usize, @intCast(offset))))).*
+    else
+        null;
+    const f = func orelse {
+        api.raise(b, .TypeError, "the object does not support vectorcall");
+        return null;
+    };
+    const n: usize = @intCast(api_seq.PyTuple_Size(tuple));
+    const nk: usize = if (kwargs) |d| @intCast(api_seq.PyDict_Size(d)) else 0;
+    if (n + nk > max_vector_args) {
+        api.raise(b, .SystemError, "a vectorcall passes too many arguments");
+        return null;
+    }
+    var argv: [max_vector_args]*Object = undefined;
+    for (argv[0..n], 0..) |*slot, i| slot.* = api_seq.PyTuple_GetItem(tuple, @intCast(i)) orelse return null;
+    if (nk == 0) return cast.call(VectorcallFn, f, .{ callable, &argv, n, null });
+    const names = api_seq.PyTuple_New(@intCast(nk)) orelse return null;
+    defer convert.decref(names);
+    var pos: Ssize = 0;
+    var k: ?*Object = null;
+    var v: ?*Object = null;
+    var i: usize = 0;
+    while (i < nk and api_seq.PyDict_Next(kwargs.?, &pos, &k, &v) != 0) : (i += 1) {
+        convert.incref(k.?);
+        _ = api_seq.PyTuple_SetItem(names, @intCast(i), k.?);
+        argv[n + i] = v.?;
+    }
+    assert(i == nk);
+    return cast.call(VectorcallFn, f, .{ callable, &argv, n, names });
 }
 
 pub export fn PyObject_Type(o: *Object) ?*Object {
@@ -403,7 +459,19 @@ pub export fn PyGILState_Check() c_int {
     return 1;
 }
 
-var thread_state: [64]usize = @splat(0);
+/// The one interpreter's state, which C compares by address only.
+var interp_state: [64]usize = @splat(0);
+
+/// The one thread's state. C reads `interp` from it, as `PyThreadState_Get()->interp`, and
+/// expects the main interpreter there.
+const ThreadState = extern struct {
+    prev: ?*anyopaque = null,
+    next: ?*anyopaque = null,
+    interp: *anyopaque,
+    rest: [61]usize = @splat(0),
+};
+
+var thread_state: ThreadState = .{ .interp = &interp_state };
 
 pub export fn PyEval_SaveThread() ?*anyopaque {
     return &thread_state;
@@ -418,11 +486,11 @@ pub export fn PyThreadState_Get() ?*anyopaque {
 }
 
 pub export fn PyInterpreterState_Get() ?*anyopaque {
-    return &thread_state;
+    return &interp_state;
 }
 
 pub export fn PyInterpreterState_Main() ?*anyopaque {
-    return &thread_state;
+    return &interp_state;
 }
 
 pub export fn PyMutex_Lock(m: *u8) void {

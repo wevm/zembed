@@ -31,6 +31,8 @@ const Binding = extern struct {
 };
 
 extern const zembed_types: Binding;
+extern fn zembed_float_new(ty: *abi.Type, args: ?*abi.Object, kwds: ?*abi.Object) callconv(.c) ?*abi.Object;
+extern fn zembed_complex_new(ty: *abi.Type, args: ?*abi.Object, kwds: ?*abi.Object) callconv(.c) ?*abi.Object;
 extern const zembed_exceptions: Binding;
 extern const zembed_layout: abi.Ssize;
 extern var zembed_number: abi.NumberMethods;
@@ -99,6 +101,9 @@ pub fn start(b: *Bridge) Err!void {
             at += 1;
         }
     }
+    // A C subclass of float or complex calls its base's `tp_new`.
+    s.PyFloat_Type.new = @ptrCast(&zembed_float_new);
+    s.PyComplex_Type.new = @ptrCast(&zembed_complex_new);
     // Bases after every binding, so each base type is known.
     inline for (.{ &zembed_types, &zembed_exceptions }) |list_ptr| {
         const list: [*]const Binding = @ptrCast(list_ptr);
@@ -401,7 +406,8 @@ const Entries = struct {
 fn readyOne(b: *Bridge, t: *abi.Type) c_int {
     const base = t.base_type orelse &s.PyBaseObject_Type;
     t.base_type = base;
-    if (t.base.base.ty == null) t.base.base.ty = &s.PyType_Type;
+    // A type without a metatype takes its base's, as CPython's `type_ready` does.
+    if (t.base.base.ty == null) t.base.base.ty = base.base.base.ty orelse &s.PyType_Type;
     t.base.base.refcnt = abi.immortal;
     const c_base = isCType(b, base);
     const heap_type = t.flags & abi.tpflags_heaptype != 0;
@@ -590,7 +596,7 @@ fn collect(b: *Bridge, t: *abi.Type, entries: *Entries, own_finalizer: bool) boo
             const how: @FieldType(Entry, "how") = if (m.flags & abi.meth_class != 0)
                 .classmethod
             else if (m.flags & abi.meth_static != 0) .staticmethod else .method;
-            if (!addCallable(b, entries, name, how, .{ .kind = .function, .flags = m.flags, .func = m.meth, .ty = t, .name = name })) return false;
+            if (!addCallable(b, entries, name, how, .{ .kind = .function, .flags = m.flags, .func = m.meth, .ty = t, .def = &methods[i], .name = name })) return false;
             if (m.doc) |doc| {
                 const full = std.mem.span(t.name);
                 const short = if (std.mem.lastIndexOfScalar(u8, full, '.')) |dot| full[dot + 1 ..] else full;
@@ -633,7 +639,7 @@ fn collectGetsets(b: *Bridge, t: *abi.Type, entries: *Entries) bool {
     var i: usize = 0;
     while (getsets[i].name) |name| : (i += 1) {
         const g = getsets[i];
-        const get = b.addCallable(.{ .kind = .getter, .func = @ptrCast(g.get), .ty = t, .data = g.closure, .name = name }) orelse return false;
+        const get = b.addCallable(.{ .kind = .getter, .func = @ptrCast(g.get), .ty = t, .data = g.closure, .def = &getsets[i], .name = name }) orelse return false;
         const set: u32 = if (g.set) |f|
             b.addCallable(.{ .kind = .setter, .func = @ptrCast(f), .ty = t, .data = g.closure, .name = name }) orelse return false
         else
@@ -718,7 +724,10 @@ fn prepareClass(ctx: ClassCtx, b: *Bridge) Err!vm_mod.Vm.Outcome {
     const base = try classOfReady(b, ctx.base);
     const helper = try bridge.helperValue(b, "make_class");
     const name = try text.newStr(vm, short);
-    return call_mod.prepare(vm, helper, .empty, &.{ name, base, .ref(d) }, .none);
+    // A C metatype, such as numpy's `_DTypeMeta`, becomes the class's metaclass.
+    const meta_type = ctx.t.base.base.ty orelse &s.PyType_Type;
+    const meta: Value = if (meta_type == &s.PyType_Type) .none else classValue(b, meta_type) orelse .none;
+    return call_mod.prepare(vm, helper, .empty, &.{ name, base, .ref(d), meta }, .none);
 }
 
 /// A type's doc without the signature CPython's `__text_signature__` takes from its head.

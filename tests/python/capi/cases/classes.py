@@ -40,3 +40,18 @@ try:
     t.Point("a")
 except TypeError as e:
     print("TypeError:", e)
+# A dict that a getset reads through PyObject_GenericGetDict, as functools.update_wrapper does.
+import functools
+a = functools.update_wrapper(t.Attrs(), t.method_def)
+a.extra = 1
+print(a.__name__, a.__module__, a.__wrapped__ is t.method_def, sorted(a.__dict__))
+# A call through PyVectorcall_Call, a type's tp_call that reads the instance's function.
+caller = t.Caller()
+print(caller(), caller(1, "two"), caller(3, key=4, other=5))
+# A C metatype is the metaclass of its types and of their subclasses.
+print(type(t.Tagged) is t.Meta, type(t.SubTagged) is t.Meta, t.Tagged.tag, t.SubTagged.tag)
+# A tp_iter that returns PySeqIter_New(self) iterates by index.
+print(list(t.Squares()), [v for v in t.Squares()])
+# A C subclass of float made through float's tp_new holds its value on both sides.
+c = t.Celsius("21.5")
+print(c, float(c), c + 1, c.kelvin(), isinstance(c, float), type(c).__name__, t.Celsius())

@@ -39,6 +39,8 @@ The mirror table maps a guest cell's identity (`Header.id`, which survives moves
 
 Immutable values copy their state into the mirror: `str` as a compact string of its kind, `bytes`, `int` as 30-bit digits, `float` and `complex`, and `tuple` with mirrors of its items. `list` mirrors keep an item array that the bridge synchronizes at each crossing and on each `PyList_*` write. `dict` mirrors expose only `ma_used`.
 
+A dict mirror holds a reference to each mirror that C stores in it with `PyDict_SetItem` or `PyDict_SetDefaultRef`. C may then keep a pointer the dict lends after its own reference ends, as numpy's caches do. The held mirrors live until the dict mirror dies.
+
 An object that C creates, such as an ndarray, lives in the C heap. Its guest twin is an instance that holds the C pointer as a C-heap offset and owns one C reference. When the collector frees the twin, its finalizer drops that reference.
 
 ### Types
@@ -47,7 +49,9 @@ The 51 static builtin types (`PyLong_Type` and the others) are data symbols of t
 
 Every guest class that C sees gets a type struct with the right `tp_flags`, since macros such as `PyLong_Check` read them. Its slots forward to the guest's special methods.
 
-A C type, from `PyType_Ready` or `PyType_FromSpec`, becomes a guest class. Its `tp_methods`, `tp_members`, `tp_getset` and slots become guest attributes that call the C function through one trampoline. On Wasm, the trampoline reads each function's parameter count from the arity table, so a callback declared with fewer parameters does not trap.
+C reads some objects' fields without a call, so their mirrors carry them. A builtin function's mirror has `m_ml`, and a descriptor's mirror has `d_type` and its definition (`d_method`, `d_getset` or `d_member`). Each points at the definition the extension registered. The names, self and module stay NULL.
+
+A C type, from `PyType_Ready` or `PyType_FromSpec`, becomes a guest class. Its `tp_methods`, `tp_members`, `tp_getset` and slots become guest attributes that call the C function through one trampoline. On Wasm, the trampoline reads each function's parameter count from the arity table, so a callback declared with fewer parameters does not trap. A C metatype in `ob_type` becomes the class's metaclass, and a type without one takes its base's. A C subclass of `float` or `complex` boxes the value its struct holds, and `PyFloat_Type.tp_new` builds that struct.
 
 ### Calls into C
 
@@ -71,6 +75,11 @@ C extensions call libc, and the runtime under them reaches the host only through
 - **Files.** Descriptors 0 to 2 are the guest's stdin, stdout and stderr. An open names a path on the machine's `Files` host, under the view's grants, joined to the working directory. Each read and write goes to the host at once.
 - **Clock.** Clock 0 reads the host's wall clock and clock 1 its monotonic clock, as the guest's `time` reads them.
 - **Abort.** The bridge runs each call into C under a guard, a `setjmp` in `c/guard.c`. `abort`, `exit` and a failed C++ throw unwind C to the innermost guard with `longjmp`, and the call raises `SystemError`. The C frames past the guard never resume. The extension may hold half-built state, and the references those frames held leak.
+- **Memory before a call.** C++ global constructors run as the module loads, and destructors run at exit, outside any call. Their `malloc` takes a 1 MiB process heap behind a spin lock. A block of a machine's C heap that C frees outside a call leaks.
+
+### Imports
+
+An extension that the build links imports through `importlib` once it loads. The import adds the name to `sys.builtin_module_names`, so the builtin importer finds it. `PyCapsule_Import("datetime.datetime_CAPI")` returns a struct that the bridge builds from the guest's `datetime` classes.
 
 ### Python inside C
 

@@ -17,3 +17,12 @@ list now 2 last Ellipsis [1, Ellipsis]
 (0, -1180591620717411303424, 1393796574908163946345982392040522594123776)
 (18446744073709551611, 5, 25)
 (255, -255, 65025)
+True ['entry0', 'entry1', 'entry2', 'entry3']
+True ['entry0', 'entry1', 'entry2', 'entry3']
+entry
+('method_def', 8) ('incr', 0) None
+_capi_test
+_capi_test.renamed
+('getset', 'doubled', <class '_capi_test.Counter'>) ('member', 'x', 4)
+None None
+(True, True)
