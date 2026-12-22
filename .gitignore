@@ -11,3 +11,4 @@ vendor/rustpython
 .amp/portals/*
 /bindings/swift/.build/
 /bindings/swift/.swiftpm/
+zig-pkg/

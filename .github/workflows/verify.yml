@@ -238,6 +238,36 @@ jobs:
 
   # A sample of each conformance corpus: every 16th test262 test, the agent shell cases, and
   # every 8th Python case, without kcov. Nightly runs each corpus whole under kcov.
+  # The package a consumer fetches, packed as GitHub archives a commit, then Python run from it
+  # (tests/package). It fails when `.paths` in build.zig.zon leaves out a file the build needs.
+  package:
+    name: Package · Zig
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
+    concurrency:
+      cancel-in-progress: true
+      group: verify-package-${{ github.event_name == 'push' && github.run_id || github.ref }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: package
+
+      - name: Run package
+        working-directory: tests/package
+        run: |
+          # From the root: `git archive` in a subdirectory archives only that directory.
+          git -C "$GITHUB_WORKSPACE" archive --format=tar.gz --prefix=zembed/ \
+            -o "$RUNNER_TEMP/zembed.tar.gz" HEAD
+          "$ZIG" fetch --save=zembed "$RUNNER_TEMP/zembed.tar.gz"
+          "$ZIG" build run --error-style minimal
+
   conformance:
     name: Conformance sample
     needs: changes

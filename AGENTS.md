@@ -319,6 +319,7 @@ Citation keys:
 
 - **GitHub Actions.** Separate YAML sections, jobs and steps with blank lines. Capitalize workflow, action and job display names. Give every step a one- to three-word label, such as `Clone repository` or `Check types`.
 - **Zero dependencies in `build.zig.zon`.** Dependencies "inevitably lead to supply chain attacks, safety and performance risk, and slow install times" (TS L476-L493). fx's `.dependencies = .{}` matches. No other engine links into any build.
+- **List every file a consumer's build reads in `.paths` of `build.zig.zon`.** The repository's own builds never notice a missing one. v0.38.1 shipped without `tools/pyimage.zig`, so a consumer could not build Python. Verify's `Package · Zig` job fetches the archive of the commit into `tests/package` and runs Python from it.
 - **Tooling is Zig.** Write tools as `tools/*.zig` run by the build, not system tools (TS L476-L493, build system docs, Generating Files). A shell script is allowed only as a bootstrap before a Zig binary exists or as a thin wrapper with no logic.
 - **Expose `standardTargetOptions` and `standardOptimizeOption`, and pass config through `b.addOptions()`** ([build system docs](https://ziglang.org/learn/build-system/)). "Libraries should not dictate the consumer's optimization mode" (fx `references/testing-build-size.md`).
 - **Give each concern a named step.** TB has `check`, `test:unit`, `fuzz`, `vopr`, `ci`, and `test:fmt` (TB `build.zig#L152-L185`). ZLS has `check`. zempo has `tidy`. Ours are listed under **Commands**.

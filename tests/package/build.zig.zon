@@ -1,0 +1,9 @@
+.{
+    .name = .zembed_consumer,
+    .version = "0.0.0",
+    .fingerprint = 0x7255f5379283f297,
+    .minimum_zig_version = "0.17.1",
+    // Verify adds zembed with `zig fetch --save=zembed` on the archive of the commit it checks.
+    .dependencies = .{},
+    .paths = .{""},
+}
