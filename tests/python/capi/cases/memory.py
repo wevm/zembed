@@ -34,3 +34,7 @@ for i in range(400):
     blob = t.Blob(200_000)
     total += len(blob)
 print(total)
+# A native that calls C many times collects only after it returns, so its rerun never replays
+# the items that the map already took.
+sizes = list(map(len, map(t.Blob, [40_000] * 300)))
+print(len(sizes), sum(sizes))

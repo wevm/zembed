@@ -126,6 +126,9 @@ pub const Bridge = struct {
     pressure_base: u64 = 0,
     /// A full collection deferred finalizers since the last one began.
     deferred: bool = false,
+    /// A C call asked for a full collection, which the run loop starts before the next
+    /// instruction.
+    press_due: bool = false,
     /// The arrays of the cycle pass while a full collection runs it.
     cycles: cycles.State = .{},
     /// The files C opened through the runtime (hooks.zig).
@@ -495,8 +498,7 @@ pub fn call(vm: *Vm, index: u32, a: Args) Err!Value {
         b.rerun = true;
         return error.NeedGc;
     }
-    // The rerun after the collection commits the stored result (law X4).
-    if (press(b)) return error.NeedGc;
+    if (press(b)) b.press_due = true;
     return commit(b, vm, slot);
 }
 
@@ -562,23 +564,38 @@ pub fn finishCall(b: *Bridge, slot: *Pending) void {
     slot.exc = b.newHandle(err);
 }
 
-/// Whether the instruction whose C call returned asks for a full collection before its rerun
-/// commits the result: the C heap grew by an eighth of its buffer since the last full one
-/// began, or the finalizers ran that a full collection queued while it deferred more. C
-/// objects that only a twin keeps, such as numpy's arrays, die through the twin's finalizer,
-/// and the guest heap alone never fills for them, as PyPy's cpyext adds memory pressure for
-/// C allocations. Only a call outside C asks, so the finalizers run before the next one.
+/// Whether the C call that returned asks for a full collection before the next instruction:
+/// the C heap grew by an eighth of its buffer since the last full one began, or the
+/// finalizers ran that a full collection queued while it deferred more. C objects that only a
+/// twin keeps, such as numpy's arrays, die through the twin's finalizer, and the guest heap
+/// alone never fills for them, as PyPy's cpyext adds memory pressure for C allocations. Only
+/// a call outside C asks. The collection waits for the instruction to end, since a native
+/// that calls C several times, such as `sorted` with a C key, cannot rerun them all.
 fn press(b: *Bridge) bool {
     const vm = b.vm;
     if (vm.final_deferred) b.deferred = true;
-    // A retry after a collection that asks for another fails as out of memory.
-    if (b.depth != 0 or vm.retry_after_gc) return false;
+    if (b.depth != 0) return false;
     const grown = b.heap.used -| b.pressure_base;
     const drained = b.deferred and vm.final_len == 0 and !vm.finalizing;
     if (grown <= b.heap.bytes.len / 8 and !drained) return false;
-    vm.heap.full_due = true;
     assert(b.rerun == false);
+    assert(b.depth == 0);
     return true;
+}
+
+/// Whether a C call asked for a full collection that has not started yet.
+pub fn pressed(vm: *const Vm) bool {
+    const b = of(vm) orelse return false;
+    return b.press_due;
+}
+
+/// Clear the request for a full collection, and report whether one was due.
+pub fn takePress(vm: *Vm) bool {
+    const b = of(vm) orelse return false;
+    const due = b.press_due;
+    b.press_due = false;
+    assert(!b.press_due);
+    return due;
 }
 
 fn commit(b: *Bridge, vm: *Vm, p: *Pending) Err!Value {

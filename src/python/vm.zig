@@ -887,6 +887,12 @@ pub const Vm = struct {
             if (vm.fuel <= floor) return .paused;
             if (vm.preempt_slice != 0 and vm.fuel <= vm.preempt_at) vm.preempt();
             if (vm.alarm_at != 0 and vm.fuel <= vm.alarm_at) vm.alarm();
+            // A C call that grew the C heap collects between instructions, where C holds
+            // nothing on its stack, and its finalizers run next.
+            if (capi.enabled and !capi.awaitsRerun(vm) and capi.takePress(vm)) {
+                gc.collect(vm);
+                vm.collections += 1;
+            }
             if (vm.final_len != 0 and !vm.unwinding and
                 !(capi.enabled and capi.awaitsRerun(vm))) vm.finalize();
             const outcome = if (vm.unwinding) blk: {
@@ -1237,6 +1243,7 @@ pub const Vm = struct {
             if (vm.done != null or vm.unwinding or vm.throw_into != .none) return;
             if (vm.switch_pending or vm.trace_set) return;
             if (capi.enabled and capi.stopping(vm)) return;
+            if (capi.enabled and capi.pressed(vm)) return;
             if (vm.roots.frame == frame) {
                 r.pc = vm.frameInt(frame, F.pc);
                 r.s = vm.frameInt(frame, F.sp);

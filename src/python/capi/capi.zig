@@ -26,6 +26,18 @@ pub fn bridgeOf(vm: *const Vm) if (enabled) ?*bridge.Bridge else void {
     return bridge.of(vm);
 }
 
+/// Whether a C call asked for a full collection before the next instruction.
+pub fn pressed(vm: *const Vm) bool {
+    if (!enabled) unreachable;
+    return bridge.pressed(vm);
+}
+
+/// Clear the request for a full collection, and report whether one was due.
+pub fn takePress(vm: *Vm) bool {
+    if (!enabled) unreachable;
+    return bridge.takePress(vm);
+}
+
 /// Whether the nested run of a C call ends, because its frame returned or raised (law X5).
 pub fn stopping(vm: *const Vm) bool {
     if (!enabled) unreachable;
