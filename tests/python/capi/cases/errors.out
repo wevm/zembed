@@ -6,3 +6,11 @@ KeyError passed through: 'missing'
 LookupError: boom 7
 ababab
 ZeroDivisionError: division by zero
+frames: ['<module>', 'boom']
+frames: ['<module>', '__add__']
+TypeError: '_capi_test.Table' object is not iterable
+TypeError: object of type '_capi_test.Plain' has no len()
+TypeError: '_capi_test.Plain' object is not subscriptable
+TypeError: unsupported operand type(s) for +: '_capi_test.Plain' and 'int'
+AttributeError: '_capi_test.Plain' object has no attribute 'missing'
+PlainPlain

@@ -58,7 +58,16 @@ pub const entries = [_]Entry{
     prop("__objclass__", memberObjclass),
     prop("__doc__", memberDoc),
     .{ .owner = .native, .name = "weakrefable", .func = weakrefable, .kind = .function },
+    .{ .owner = .native, .name = "tp_name", .func = tpName, .kind = .function },
 };
+
+/// `tp_name(cls)`: the name messages print for `cls`, which is a C type's dotted name and
+/// otherwise its `__name__`.
+fn tpName(vm: *Vm, a: Args) Err!Value {
+    const cls = a.at(0);
+    if (!object.isClass(vm, cls)) return vm.typeError("tp_name() needs a class", .{});
+    return vm.heap.field(cls.asRef(), vm_mod.K.name).*;
+}
 
 /// `weakrefable(cls)`: whether instances of `cls` accept weak references. A class whose
 /// `__slots__` leaves out `__weakref__` refuses them, and so does `object`.

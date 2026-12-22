@@ -121,7 +121,7 @@ def _type_call(cls, args, kwargs):
 
 
 def _tname(o):
-    return type(o).__name__
+    return _native.tp_name(type(o))
 
 
 def _tfull(o):
@@ -346,7 +346,7 @@ def _binary(a, b, op, inplace, stage=0):
     if op == 9 and ta is _builtin_type and getattr(a, "__name__", "") == "print":
         raise TypeError("unsupported operand type(s) for >>: 'builtin_function_or_method' and '%s'. "
                         "Did you mean \"print(<message>, file=<output_stream>)\"?" % tb.__name__)
-    raise TypeError("unsupported operand type(s) for %s: '%s' and '%s'" % (sym, ta.__name__, tb.__name__))
+    raise TypeError("unsupported operand type(s) for %s: '%s' and '%s'" % (sym, _native.tp_name(ta), _native.tp_name(tb)))
 
 
 _CMP = (
@@ -545,11 +545,11 @@ def _iter(v):
     t = type(v)
     f = _lookup(t, "__iter__", _MISSING)
     if f is None:
-        raise TypeError("'%s' object is not iterable" % t.__name__)
+        raise TypeError("'%s' object is not iterable" % _native.tp_name(t))
     if f is _MISSING:
         g = _lookup(t, "__getitem__", _MISSING)
         if g is _MISSING or g is None or _mapping_only(t):
-            raise TypeError("'%s' object is not iterable" % t.__name__)
+            raise TypeError("'%s' object is not iterable" % _native.tp_name(t))
         return _SeqIter(v)
     r = _call_dunder(f, v)
     if _lookup(type(r), "__next__", _MISSING) is _MISSING:
@@ -619,7 +619,7 @@ def _contains(c, item):
         return bool(_call_dunder(f, c, item))
     t = type(c)
     if _lookup(t, "__iter__", _MISSING) is _MISSING and _lookup(t, "__getitem__", _MISSING) is _MISSING:
-        raise TypeError("argument of type '%s' is not a container or iterable" % t.__name__)
+        raise TypeError("argument of type '%s' is not a container or iterable" % _native.tp_name(t))
     for x in c:
         if x is item or x == item:
             return True
@@ -1832,7 +1832,7 @@ def _divmod(a, b):
         r = _call_dunder(g, b, a)
         if r is not NotImplemented:
             return r
-    raise TypeError("unsupported operand type(s) for divmod(): '%s' and '%s'" % (ta.__name__, tb.__name__))
+    raise TypeError("unsupported operand type(s) for divmod(): '%s' and '%s'" % (_native.tp_name(ta), _native.tp_name(tb)))
 
 
 def _pow2(base, exp):

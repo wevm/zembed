@@ -305,6 +305,9 @@ pub const final_class: i64 = 1 << 12;
 pub const weakrefable: i64 = 1 << 13;
 /// Its own attributes refuse assignment, as a C module's types do. Subclasses do not inherit it.
 pub const immutable_class: i64 = 1 << 14;
+/// Its name field holds a C type's dotted `tp_name`, which messages print, and `__name__`
+/// reads the part after the last dot, as CPython keeps both. Subclasses do not inherit it.
+pub const dotted_name: i64 = 1 << 15;
 /// The number of slot cells after the dict cell of an instance, above this bit.
 pub const slot_shift = 16;
 
@@ -2205,12 +2208,13 @@ pub const Vm = struct {
     }
 
     /// Whether tracing reports events of a frame: code from a file, an `exec` source or the
-    /// REPL, not the prelude or a library module, which stand for CPython's C code.
+    /// REPL, not the prelude, the C API helpers or a library module, which stand for C code.
     pub fn traceable(vm: *const Vm, frame: u32) bool {
         const file = vm.heap.field(vm.codeOf(frame), C.filename).*;
         if (!file.isRef() or vm.heap.kind(file.asRef()) != .str) return false;
         const t = vm.heap.text(file.asRef());
         if (std.mem.eql(u8, t, "<prelude>")) return false;
+        if (capi.enabled and std.mem.eql(u8, t, "<capi>")) return false;
         return std.mem.indexOfScalar(u8, t, '/') != null or (t.len > 0 and t[0] == '<') or std.mem.endsWith(u8, t, ".py");
     }
 

@@ -10,6 +10,7 @@ const text = @import("text.zig");
 const natives = @import("natives.zig");
 const slots = @import("slots.zig");
 const code_flags = @import("code.zig").flags;
+const capi = @import("capi/capi.zig");
 
 const Vm = vm_mod.Vm;
 const Value = heap_mod.Value;
@@ -933,6 +934,11 @@ fn setClassName(vm: *Vm, cls: u32, key: Value, value: Value) Err!bool {
         return vm.raiseMsg(.ValueError, "type name must not contain null characters");
     }
     vm.heap.field(cls, field).* = value;
+    // A new `__name__` is the whole name, as CPython's setter replaces `tp_name` too.
+    if (capi.enabled and field == K.name) {
+        const l = vm.heap.field(cls, K.layout);
+        l.* = Value.small(l.asSmall() & ~vm_mod.dotted_name).?;
+    }
     assert(isClass(vm, .ref(cls)));
     return true;
 }
@@ -1398,10 +1404,13 @@ pub fn setContext(vm: *Vm, e: Value, handled: Value) void {
 /// Prepend a traceback entry for `frame`, as an exception passes through it.
 pub fn addTraceback(vm: *Vm, e: Value, frame: u32) Err!void {
     if (!isException(vm, e)) return;
-    // The prelude stands for CPython's C code, whose calls leave no traceback entry.
+    // The prelude and the C API bridge's helpers stand for CPython's C code, whose calls
+    // leave no traceback entry.
     const file = vm.heap.field(vm.codeOf(frame), vm_mod.C.filename).*;
     if (file.isRef() and vm.heap.kind(file.asRef()) == .str) {
-        if (std.mem.eql(u8, vm.heap.text(file.asRef()), "<prelude>")) return;
+        const name = vm.heap.text(file.asRef());
+        if (std.mem.eql(u8, name, "<prelude>")) return;
+        if (capi.enabled and std.mem.eql(u8, name, "<capi>")) return;
     }
     const entry = try vm.heap.allocValues(.tuple, vm.class(.traceback), 3, .none);
     vm.heap.header(frame).flags |= heap_mod.escaped;

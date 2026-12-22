@@ -456,7 +456,12 @@ fn typeMro(vm: *Vm, a: Args) Err!Value {
 }
 
 fn typeName(vm: *Vm, a: Args) Err!Value {
-    return vm.heap.field(a.at(0).asRef(), K.name).*;
+    const cls = a.at(0).asRef();
+    const name = vm.heap.field(cls, K.name).*;
+    if (!capi.enabled or object.layout(vm, cls) & vm_mod.dotted_name == 0) return name;
+    const full = text.slice(vm, name);
+    const dot = std.mem.lastIndexOfScalar(u8, full, '.') orelse return name;
+    return text.newStr(vm, full[dot + 1 ..]);
 }
 
 fn typeQualname(vm: *Vm, a: Args) Err!Value {

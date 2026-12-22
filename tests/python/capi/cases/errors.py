@@ -30,3 +30,35 @@ try:
     t.map_calls(lambda i: 10 // (3 - i), 5)
 except ZeroDivisionError as e:
     print("ZeroDivisionError:", e)
+
+# A traceback through C holds the Python frames alone, and an error names a C type by its
+# tp_name, as CPython's messages do.
+import traceback
+
+try:
+    t.call_with(boom, 8)
+except LookupError as e:
+    print("frames:", [frame.name for frame in traceback.extract_tb(e.__traceback__)])
+
+
+class Grumpy:
+    def __add__(self, other):
+        raise ArithmeticError("no adding")
+
+
+try:
+    t.double_it(Grumpy())
+except ArithmeticError as e:
+    print("frames:", [frame.name for frame in traceback.extract_tb(e.__traceback__)])
+for op in (
+    lambda: list(t.Table()),
+    lambda: len(t.Plain()),
+    lambda: t.Plain()[0],
+    lambda: t.Plain() + 1,
+    lambda: t.Plain().missing,
+    lambda: t.Plain().__class__.__name__ + t.Plain().__class__.__qualname__,
+):
+    try:
+        print(op())
+    except (TypeError, AttributeError) as e:
+        print(type(e).__name__ + ":", e)

@@ -497,6 +497,11 @@ fn register(b: *Bridge, t: *abi.Type) c_int {
         const layout = vm.heap.field(cls.asRef(), K.layout);
         layout.* = Value.small(layout.asSmall() | vm_mod.immutable_class).?;
     }
+    // Messages name a C type by its dotted `tp_name`, as CPython's do.
+    if (std.mem.indexOfScalar(u8, std.mem.span(t.name), '.') != null) {
+        const layout = vm.heap.field(cls.asRef(), K.layout);
+        layout.* = Value.small(layout.asSmall() | vm_mod.dotted_name).?;
+    }
     // A struct with a weak reference list accepts weak references, as CPython's type checks.
     if (t.weaklistoffset != 0) {
         const layout = vm.heap.field(cls.asRef(), K.layout);
@@ -790,7 +795,8 @@ fn prepareClass(ctx: ClassCtx, b: *Bridge) Err!vm_mod.Vm.Outcome {
     if (ctx.t.dictoffset == 0) try coll.dictSet(vm, d, try text.intern(vm, "__slots__"), try @import("../object.zig").newTuple(vm, &.{}));
     const base = try classOfReady(b, ctx.base);
     const helper = try bridge.helperValue(b, "make_class");
-    const name = try text.newStr(vm, short);
+    // The class keeps the whole `tp_name` for messages, and `__name__` reads its last part.
+    const name = try text.newStr(vm, full);
     // A C metatype, such as numpy's `_DTypeMeta`, becomes the class's metaclass.
     const meta_type = ctx.t.base.base.ty orelse &s.PyType_Type;
     const meta: Value = if (meta_type == &s.PyType_Type) .none else classValue(b, meta_type) orelse .none;
