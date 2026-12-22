@@ -21,6 +21,7 @@ const cast = @import("cast.zig");
 const cheap = @import("cheap.zig");
 const bridge = @import("bridge.zig");
 const types = @import("types.zig");
+const datetime = @import("datetime.zig");
 
 const Vm = vm_mod.Vm;
 const Err = vm_mod.Err;
@@ -268,7 +269,10 @@ fn newMirror(b: *Bridge, v: Value, id: u32) ?*Object {
             setShape(b.heap.header(m), .module);
             break :blk m;
         },
-        else => newObject(b, @sizeOf(Object), ty, .mirror),
+        else => if (datetime.kindOf(b, ty)) |kind|
+            datetime.mirror(b, v, ty, kind)
+        else
+            newObject(b, @sizeOf(Object), ty, .mirror),
     } orelse return null;
     const hd = b.heap.header(o);
     hd.kind = .mirror;
@@ -854,6 +858,16 @@ fn twin(b: *Bridge, o: *Object) Err!Value {
         if (t != .none) return t;
     }
     const obj = try newTwin(b, o);
+    try bindTwin(b, o, obj);
+    return obj;
+}
+
+/// Make the guest instance `obj` the twin of the C instance `o`, which holds one reference
+/// to `o` from then on.
+pub fn bindTwin(b: *Bridge, o: *Object, obj: Value) Err!void {
+    const vm = b.vm;
+    const hd = b.heap.header(o);
+    assert(obj.isRef());
     const weak = try vm.heap.allocValues(.weakcell, 0, 1, .none);
     vm.heap.field(weak, 0).* = obj;
     if (hd.handle == 0) {
@@ -862,7 +876,6 @@ fn twin(b: *Bridge, o: *Object) Err!Value {
     } else b.setValue(hd.handle, .ref(weak));
     if (!b.mirrors.put(&b.heap, vm.heap.identity(obj.asRef()), @intFromPtr(o))) return memoryError(b);
     incref(o);
-    return obj;
 }
 
 fn newTwin(b: *Bridge, o: *Object) Err!Value {

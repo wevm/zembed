@@ -1,0 +1,10 @@
+(1, 1, 1, 1)
+('date', 2024, 2, 29)
+('datetime', 1999, 12, 31, 23, 59, 58, 123456, 1, datetime.timezone(datetime.timedelta(seconds=19800), 'IST'))
+('time', 7, 8, 9, 654321, 0, None)
+('timedelta', -3, 75, 9)
+('datetime', 2030, 1, 2, 3, 4, 5, 0, 0, None)
+Moment 20250714 2025 9 2025-07-14T09:30:00+05:30
+('datetime', 2025, 7, 14, 9, 30, 0, 0, 0, datetime.timezone(datetime.timedelta(seconds=19800), 'IST')) True
+shift 20260301 at 22:00 True (2026, 3, 1)
+2026-03-02T22:00:00 5

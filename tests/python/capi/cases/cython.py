@@ -38,3 +38,7 @@ c = type(co)(co.co_argcount, co.co_posonlyargcount, co.co_kwonlyargcount, co.co_
              co.co_varnames, "made.py", "made", "made", 12, b"", b"")
 print(c.co_name, c.co_qualname, c.co_filename, c.co_firstlineno, c.co_argcount,
       c.co_kwonlyargcount, c.co_varnames)
+# A class made in C takes its base's metaclass and the namespace its __prepare__ returns.
+import enum
+Level = t.make_class(enum.IntEnum)
+print(type(Level).__name__, list(Level), Level.HIGH > Level.LOW, Level(5).name)

@@ -30,4 +30,5 @@ pub const all = [_]Case{
     .{ .name = "cycles", .source = @embedFile("cases/cycles.py"), .expected = @embedFile("cases/cycles.out") },
     .{ .name = "buffers", .source = @embedFile("cases/buffers.py"), .expected = @embedFile("cases/buffers.out") },
     .{ .name = "cython", .source = @embedFile("cases/cython.py"), .expected = @embedFile("cases/cython.out") },
+    .{ .name = "datetimes", .source = @embedFile("cases/datetimes.py"), .expected = @embedFile("cases/datetimes.out") },
 };

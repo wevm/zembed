@@ -16,6 +16,7 @@ const bridge = @import("bridge.zig");
 const convert = @import("convert.zig");
 const invoke = @import("invoke.zig");
 const api = @import("api.zig");
+const datetime = @import("datetime.zig");
 
 const Vm = vm_mod.Vm;
 const Err = vm_mod.Err;
@@ -271,6 +272,7 @@ fn newTypeMirror(b: *Bridge, cls: u32) ?*abi.Type {
     inherit(t, base);
     t.flags = (base.flags & inherited_flags) | abi.tpflags_heaptype | abi.tpflags_basetype | abi.tpflags_ready;
     t.base_type = base;
+    datetime.register(b, t, cls);
     if (t.dealloc == null) t.dealloc = @ptrCast(&zembed_mirror_dealloc);
     fillMirror(b, t, cls);
     const hd = b.heap.header(t);
@@ -279,6 +281,11 @@ fn newTypeMirror(b: *Bridge, cls: u32) ?*abi.Type {
     hd.handle = b.newHandle(.ref(cls));
     if (hd.handle == 0) return null;
     if (!b.mirrors.put(&b.heap, vm.heap.identity(cls), @intFromPtr(t))) return null;
+    // A metaclass, such as enum's `EnumType`, becomes the mirror's type, so C finds its
+    // `__prepare__` as Cython's class creation does.
+    const meta = vm.heap.header(cls).cls;
+    if (meta != vm.class(.type)) t.base.base.ty = typeOf(b, meta) orelse return null;
+    assert(t.base.base.ty != null);
     return t;
 }
 
@@ -462,6 +469,14 @@ fn register(b: *Bridge, t: *abi.Type) c_int {
         hd.flags |= cheap.immortal;
     } else if (!b.foreign.put(&b.heap, @intFromPtr(t), h | ctype_bit)) return failMsg(b, "the C heap is full");
     if (!b.mirrors.put(&b.heap, vm.heap.identity(cls.asRef()), @intFromPtr(t))) return failMsg(b, "the C heap is full");
+    // Each getset descriptor names the class as its `__objclass__`, which its `__doc__` and
+    // `__qualname__` read, now that the class exists.
+    var it = coll.DictIter.init(vm, vm.heap.field(cls.asRef(), K.dict).asRef());
+    while (it.next(vm)) |e| {
+        if (!e.value.isRef() or vm.heap.kind(e.value.asRef()) != .property) continue;
+        const owner = vm.heap.field(e.value.asRef(), 3);
+        if (vm.heap.header(e.value.asRef()).cls == vm.class(.getset_descriptor) and owner.* == .none) owner.* = cls;
+    }
     // A static type refuses new attributes, as CPython's do, and a type from a spec refuses
     // them only with Py_TPFLAGS_IMMUTABLETYPE.
     if (t.flags & abi.tpflags_immutabletype != 0) {
@@ -661,6 +676,12 @@ fn collectGetsets(b: *Bridge, t: *abi.Type, entries: *Entries) bool {
         else
             0;
         if (!entries.add(b, .{ .name = name, .how = .property, .index = get, .setter = set })) return false;
+        // A getset's doc answers its `__doc__` under the class's name, as a method's does.
+        if (g.doc) |doc| {
+            const full = std.mem.span(t.name);
+            const short = if (std.mem.lastIndexOfScalar(u8, full, '.')) |dot| full[dot + 1 ..] else full;
+            if (api.registerDoc(b, short, std.mem.span(name), doc) < 0) return false;
+        }
     }
     return true;
 }

@@ -12,6 +12,12 @@ static PyObject *sets(PyObject *module, PyObject *items) {
     int again = PySet_Discard(s, one);
     Py_ssize_t size = PySet_Size(s);
     PyObject *frozen = PyFrozenSet_New(s);
+    /* Cython fills a new frozenset of constants in place. */
+    if (!frozen || PySet_Add(frozen, one) < 0) {
+        Py_DECREF(s);
+        Py_XDECREF(frozen);
+        return NULL;
+    }
     Py_DECREF(one);
     Py_DECREF(nine);
     PyObject *r = Py_BuildValue("(iiiinNN)", added, had, gone, again, size, s, frozen);
@@ -159,7 +165,34 @@ static PyObject *evaluate(PyObject *module, PyObject *source) {
     return r;
 }
 
+/* Creates class `Level(base)` with members LOW and HIGH as Cython does: the metaclass is
+   the base's type, whose __prepare__ makes the namespace the call receives. */
+static PyObject *make_class(PyObject *module, PyObject *base) {
+    (void)module;
+    PyObject *meta = (PyObject *)Py_TYPE(base);
+    PyObject *bases = PyTuple_Pack(1, base);
+    PyObject *name = PyUnicode_FromString("Level");
+    PyObject *prepare = bases && name ? PyObject_GetAttrString(meta, "__prepare__") : NULL;
+    PyObject *ns = prepare ? PyObject_CallFunctionObjArgs(prepare, name, bases, NULL) : NULL;
+    PyObject *low = PyLong_FromLong(1), *high = PyLong_FromLong(5);
+    PyObject *low_key = PyUnicode_FromString("LOW"), *high_key = PyUnicode_FromString("HIGH");
+    PyObject *cls = NULL;
+    if (ns && PyObject_SetItem(ns, low_key, low) == 0 &&
+        PyObject_SetItem(ns, high_key, high) == 0)
+        cls = PyObject_CallFunctionObjArgs(meta, name, bases, ns, NULL);
+    Py_XDECREF(low_key);
+    Py_XDECREF(high_key);
+    Py_XDECREF(low);
+    Py_XDECREF(high);
+    Py_XDECREF(ns);
+    Py_XDECREF(prepare);
+    Py_XDECREF(name);
+    Py_XDECREF(bases);
+    return cls;
+}
+
 #define CYTHON_METHODS                                  \
+    {"make_class", make_class, METH_O, NULL},           \
     {"sets", sets, METH_O, NULL},                       \
     {"weakrefs", weakrefs, METH_O, NULL},               \
     {"doubles", doubles, METH_O, NULL},                 \

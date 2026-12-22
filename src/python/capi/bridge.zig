@@ -26,6 +26,7 @@ const invoke = @import("invoke.zig");
 const api = @import("api.zig");
 const hooks = @import("hooks.zig");
 const cycles = @import("cycles.zig");
+const datetime = @import("datetime.zig");
 
 const Vm = vm_mod.Vm;
 const Err = vm_mod.Err;
@@ -129,6 +130,8 @@ pub const Bridge = struct {
     /// The message of the last abort, which its call raises as `SystemError`.
     abort_message: [hooks.max_message]u8 = undefined,
     abort_len: u32 = 0,
+    /// The datetime classes' type mirrors and slot cells (datetime.zig).
+    datetime: datetime.Classes = .{},
 
     pub fn value(b: *const Bridge, h: u32) Value {
         assert(h != 0);
@@ -727,6 +730,18 @@ pub fn callHelper(b: *Bridge, name: []const u8, args: []const *Object) ?*Object 
         .frame => |frame| runFrame(b, frame),
         .none => convert.none(),
     };
+}
+
+/// Call the helper `name` as `callHelper` does, and leave its result in `result_slot`
+/// instead of crossing it. Returns false with the error indicator set when it raised.
+pub fn callHelperSlot(b: *Bridge, name: []const u8, args: []const *Object) bool {
+    const outcome = guest(b, HelperCtx{ .name = name, .args = args }, prepareHelper) orelse return false;
+    switch (outcome) {
+        .value => |v| b.setValue(result_slot, v),
+        .frame => |frame| return runFrameValue(b, frame),
+        .none => b.setValue(result_slot, .none),
+    }
+    return true;
 }
 
 /// Run a prepared frame and leave its result in `result_slot`. Returns false with the error

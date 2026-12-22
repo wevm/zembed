@@ -23,3 +23,4 @@ True True tag of _capi_test.Tagged tag of _capi_test.SubTagged
 1 80 Primed
 class True instance
 class instance
+Counter Counter.doubled Twice the count. None

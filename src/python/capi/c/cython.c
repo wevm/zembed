@@ -255,7 +255,12 @@ static int set_call(PyObject *s, const char *name, PyObject *key) {
     return 0;
 }
 
+int zembed_frozenset_add(PyObject *s, PyObject *key);
+
+/* A frozenset takes the key in place, since C fills a new one before it escapes. */
 int PySet_Add(PyObject *s, PyObject *key) {
+    if (PyObject_TypeCheck(s, &PyFrozenSet_Type))
+        return zembed_frozenset_add(s, key);
     return set_call(s, "add", key);
 }
 

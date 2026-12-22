@@ -1,8 +1,9 @@
 /* The datetime module's C API capsule, "datetime.datetime_CAPI", which CPython's _datetime
  * module exports and the guest's pure-Python datetime lacks. PyCapsule_Import builds it on
  * each import of its name (capsule.c): the types are the guest's classes, and each
- * constructor calls its class. The objects stay guest objects, so the PyDateTime_GET_*
- * macros, which read CPython's packed fields, read nothing meaningful.
+ * constructor calls its class. A mirror of a date, datetime, time or timedelta holds
+ * CPython's packed fields, which datetime.zig reads from the guest object's slots, so the
+ * PyDateTime_GET_* macros read the object's values.
  *
  * The struct is one per process, as an extension's statics are, and an import rebinds it
  * to the importing machine's classes. */
@@ -116,4 +117,73 @@ PyDateTime_CAPI *zembed_datetime_capi(void) {
         return NULL;
     api = bound;
     return &api;
+}
+
+/* The size of CPython's struct for `kind`: 0 date, 1 datetime, 2 time, 3 timedelta. */
+Py_ssize_t zembed_datetime_size(int kind) {
+    switch (kind) {
+    case 0:
+        return sizeof(PyDateTime_Date);
+    case 1:
+        return sizeof(PyDateTime_DateTime);
+    case 2:
+        return sizeof(PyDateTime_Time);
+    default:
+        return sizeof(PyDateTime_Delta);
+    }
+}
+
+/* Writes the values of `kind` into the object's CPython struct, as CPython's constructors
+   pack them. The values come in the order datetime.zig lists the slots, and the struct
+   takes the reference to `tz`. */
+void zembed_datetime_pack(PyObject *o, int kind, const long long *v, PyObject *tz) {
+    if (kind == 3) {
+        PyDateTime_Delta *d = (PyDateTime_Delta *)o;
+        d->hashcode = -1;
+        d->days = (int)v[0];
+        d->seconds = (int)v[1];
+        d->microseconds = (int)v[2];
+        return;
+    }
+    if (kind == 2) {
+        PyDateTime_Time *t = (PyDateTime_Time *)o;
+        t->hashcode = -1;
+        t->data[0] = (unsigned char)v[0];
+        t->data[1] = (unsigned char)v[1];
+        t->data[2] = (unsigned char)v[2];
+        t->data[3] = (unsigned char)(v[3] >> 16);
+        t->data[4] = (unsigned char)(v[3] >> 8);
+        t->data[5] = (unsigned char)v[3];
+        t->fold = (unsigned char)v[4];
+        t->hastzinfo = tz != NULL;
+        t->tzinfo = tz;
+        return;
+    }
+    PyDateTime_DateTime *d = (PyDateTime_DateTime *)o;
+    d->hashcode = -1;
+    d->data[0] = (unsigned char)(v[0] >> 8);
+    d->data[1] = (unsigned char)v[0];
+    d->data[2] = (unsigned char)v[1];
+    d->data[3] = (unsigned char)v[2];
+    d->hastzinfo = 0;
+    if (kind == 0)
+        return;
+    d->data[4] = (unsigned char)v[3];
+    d->data[5] = (unsigned char)v[4];
+    d->data[6] = (unsigned char)v[5];
+    d->data[7] = (unsigned char)(v[6] >> 16);
+    d->data[8] = (unsigned char)(v[6] >> 8);
+    d->data[9] = (unsigned char)v[6];
+    d->fold = (unsigned char)v[7];
+    d->hastzinfo = tz != NULL;
+    d->tzinfo = tz;
+}
+
+/* The tzinfo reference the struct of `kind` holds, or NULL. */
+PyObject *zembed_datetime_tzinfo(PyObject *o, int kind) {
+    if (kind == 1 && ((PyDateTime_DateTime *)o)->hastzinfo)
+        return ((PyDateTime_DateTime *)o)->tzinfo;
+    if (kind == 2 && ((PyDateTime_Time *)o)->hastzinfo)
+        return ((PyDateTime_Time *)o)->tzinfo;
+    return NULL;
 }

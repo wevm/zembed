@@ -82,3 +82,6 @@ class Owner:
 
 print(Owner.attr[0], Owner.attr[1] is Owner, Owner().attr[0])
 print(t.Described().__get__(None, int)[0], t.Described().__get__(5)[0])
+# A getset descriptor names its class, which its __qualname__ and __doc__ read.
+d = t.Counter.__dict__["doubled"]
+print(d.__objclass__.__name__, d.__qualname__, d.__doc__, repr(t.Meta.__dict__["tag"].__doc__))

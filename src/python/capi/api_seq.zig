@@ -7,6 +7,7 @@ const assert = std.debug.assert;
 const vm_mod = @import("../vm.zig");
 const heap_mod = @import("../heap.zig");
 const coll = @import("../coll.zig");
+const ops = @import("../ops.zig");
 const abi = @import("abi.zig");
 const bridge = @import("bridge.zig");
 const convert = @import("convert.zig");
@@ -462,6 +463,27 @@ pub export fn PyDict_Next(d: *Object, pos: *Ssize, key: ?*?*Object, value: ?*?*O
     if (value) |out| out.* = v;
     pos.* = @intCast(f.next);
     return 1;
+}
+
+const SetAddCtx = struct { s: *Object, key: *Object };
+
+fn frozensetAdd(ctx: SetAddCtx, b: *Bridge) Err!void {
+    const set = try convert.fromC(b, ctx.s);
+    assert(set.isRef());
+    assert(b.vm.heap.kind(set.asRef()) == .frozenset);
+    const key = try convert.fromC(b, ctx.key);
+    // A key whose class defines __hash__ in Python takes a call that C cannot make here.
+    const hash = try ops.hashOf(b.vm, key) orelse
+        return b.vm.typeError("frozenset item needs a built-in hash", .{});
+    try coll.setAddHashed(b.vm, set.asRef(), key, hash);
+}
+
+/// Add `key` to the frozenset `s` in place: 0, or -1 with the error set. C builds a
+/// frozenset this way before any other code sees it, as CPython's PySet_Add allows.
+pub export fn zembed_frozenset_add(set: *Object, key: *Object) c_int {
+    const b = api.enter();
+    bridge.guest(b, SetAddCtx{ .s = set, .key = key }, frozensetAdd) orelse return -1;
+    return 0;
 }
 
 pub export fn PyDictProxy_New(d: *Object) ?*Object {

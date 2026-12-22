@@ -77,6 +77,10 @@ test "capi: the functions Cython's modules call beyond numpy's core" {
     try expectCase(cases.all[13]);
 }
 
+test "capi: the datetime classes have CPython's structs, and a C subclass keeps its fields" {
+    try expectCase(cases.all[14]);
+}
+
 // CPython returns each length, 3 and 2. The bridge's memoryviews hold no Py_buffer, so
 // PyMemoryView_GET_BUFFER stops its C call with SystemError (derived.c).
 test "capi: memoryview buffers in C refuse without a crash" {

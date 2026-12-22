@@ -752,6 +752,7 @@ static PyObject *bytearray_head(PyObject *module, PyObject *arg) {
 
 #include "fuzz.inc"
 #include "cython.inc"
+#include "datetimes.inc"
 
 static PyMethodDef module_methods[] = {
     {"version", version, METH_NOARGS, "Return the extension's version."},
@@ -806,6 +807,7 @@ static PyMethodDef module_methods[] = {
     {"view_len", view_len, METH_O, NULL},
     {"buffer_sum", buffer_sum, METH_O, NULL},
     CYTHON_METHODS
+    DATETIME_METHODS
     {"bytearray_head", bytearray_head, METH_O, NULL},
     {"passed_view_len", passed_view_len, METH_O, NULL},
     {"fuzz", fuzz, METH_O, NULL},
