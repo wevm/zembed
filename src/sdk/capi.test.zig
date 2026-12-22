@@ -61,6 +61,10 @@ test "capi: an extension imports through importlib" {
     try expectCase(cases.all[9]);
 }
 
+test "capi: a thread switch inside C waits for the call's rerun" {
+    try expectCase(cases.all[10]);
+}
+
 // CPython returns each length, 3 and 2. The bridge's memoryviews hold no Py_buffer, so
 // PyMemoryView_GET_BUFFER stops its C call with SystemError (derived.c).
 test "capi: memoryview buffers in C refuse without a crash" {

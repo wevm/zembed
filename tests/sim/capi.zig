@@ -8,6 +8,8 @@
 //! - Equal runs: a schedule with room and no fault prints what the reference printed, so an
 //!   object C held across collections reads the same (law X1), and the counter of C calls
 //!   reads the same however often an instruction reran (law X4).
+//! - No run prints `recalled`: a callback inside C asks for a thread switch and collects, and
+//!   the C call's count shows it ran once (law X4). Schedules draw the preemption slice too.
 //! - The bridge verifies after every slice: each mirror has a C reference (X3) and a handle
 //!   that names the guest cell of its identity (X1, X2), no C frame is open at a pause (X5),
 //!   and the C heap stays in its buffer with its block links intact (X7).
@@ -45,6 +47,7 @@ const snippets = [_][]const u8{
     "import gc\ngc.collect()\nprint(t.held(), t.tick())\n",
     "try:\n    t.call_with(lambda x: [x] * {0} + 1, {1})\nexcept TypeError as e:\n    print('TypeError', e)\n",
     "t.release()\nprint(t.held(), t.kw_fast({0}, a={1}))\n",
+    "import threading, _thread, gc\nw = threading.Thread(target=lambda: sum(range({0} * 10)))\nw.start()\nn0 = t.tick()\nt.call_with(lambda x: (t.tick(), _thread._yield(), [0] * x, gc.collect()), {1})\nprint('once' if t.tick() - n0 == 2 else 'recalled')\nw.join()\n",
 };
 
 /// One schedule's draws.
@@ -56,6 +59,8 @@ const Schedule = struct {
     c_heap: usize,
     /// Fail C heap allocations after this many, or never at 0.
     fail_after: u64,
+    /// The fuel between preemptions of Python threads, or the interpreter's own at 0.
+    preempt: u32,
 
     /// Whether the run must print what the reference printed.
     fn clean(s: Schedule) bool {
@@ -69,6 +74,7 @@ const reference: Schedule = .{
     .memory = 64 << 20,
     .c_heap = 4 << 20,
     .fail_after = 0,
+    .preempt = 0,
 };
 
 /// What a run printed and how it ended.
@@ -115,10 +121,11 @@ fn draw(rng: std.Random) Schedule {
         .memory = if (rng.uintLessThan(u32, 3) == 0) 12 << 20 else 32 << 20,
         .c_heap = heaps[rng.uintLessThan(usize, heaps.len)],
         .fail_after = if (rng.uintLessThan(u32, 4) == 0) rng.intRangeAtMost(u64, 1, 3_000) else 0,
+        .preempt = if (rng.boolean()) rng.intRangeAtMost(u32, 20, 3_000) else 0,
     };
 }
 
-const Failure = error{ Unverified, Unequal, Snapshot, Crash };
+const Failure = error{ Unverified, Unequal, Snapshot, Crash, Recalled };
 
 /// Run `source` under `schedule`, checking the bridge and the heap after every slice.
 fn run(gpa: Allocator, arena: Allocator, source: []const u8, schedule: Schedule, rng: std.Random) !Outcome {
@@ -134,7 +141,10 @@ fn run(gpa: Allocator, arena: Allocator, source: []const u8, schedule: Schedule,
     defer m.deinit();
     const b = python.capiBridge(&m.vm) orelse return error.Unverified;
     if (schedule.fail_after != 0) b.heap.fail_after = b.heap.allocations + schedule.fail_after;
-    try m.start(source, "<sim>");
+    // A drawn preemption slice moves thread switches to other instructions, among them the
+    // reruns that commit a C call's result.
+    const text = if (schedule.preempt == 0) source else try arena.print("import _thread\n_thread._slice = {d}\n{s}", .{ schedule.preempt, source });
+    try m.start(text, "<sim>");
     var slices: u64 = 0;
     const result = while (true) : (slices += 1) {
         switch (m.run(schedule.slice)) {
@@ -155,6 +165,11 @@ fn run(gpa: Allocator, arena: Allocator, source: []const u8, schedule: Schedule,
         var buf: [64]u8 = undefined;
         var w = Writer.fixed(&buf);
         if (m.writeImage(&w)) |_| return error.Snapshot else |err| if (err != error.ExtensionLoaded) return error.Snapshot;
+    }
+    // Law X4: a script's count of C calls never shows a call the bridge repeated.
+    if (std.mem.indexOf(u8, m.stdout(), "recalled") != null) {
+        std.debug.print("capi sim: a C function ran twice for one instruction\n", .{});
+        return error.Recalled;
     }
     return .{ .status = result.status, .limited = result.limited != null, .stdout = try arena.dupe(u8, m.stdout()), .stderr = try arena.dupe(u8, m.stderr()) };
 }

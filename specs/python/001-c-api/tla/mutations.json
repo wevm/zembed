@@ -43,6 +43,16 @@
       ]
     },
     {
+      "id": "switch_rerun",
+      "breaks": "X4",
+      "file": "src/python/vm.zig",
+      "find": "            if (vm.switch_pending and !(capi.enabled and capi.awaitsRerun(vm))) vm.switchThreads();\n",
+      "replace": "            if (vm.switch_pending) vm.switchThreads();\n",
+      "check": [
+        "sim-capi"
+      ]
+    },
+    {
       "id": "nested_runs_on",
       "breaks": "X5",
       "file": "src/python/vm.zig",

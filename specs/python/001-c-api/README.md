@@ -83,7 +83,7 @@ An extension that the build links imports through `importlib` once it loads. The
 
 ### Python inside C
 
-C calls back into Python through `PyObject_Call` and its relatives. The bridge runs the callee in a nested run of the interpreter loop that stops when the callee's frame returns. A nested run never pauses, never switches threads and never waits for the host. It charges fuel as usual. A nested run that exhausts the fuel raises a fuel exception that C propagates as an error, and the outer instruction ends the run with a fuel stop. A tool call inside a nested run raises `RuntimeError`.
+C calls back into Python through `PyObject_Call` and its relatives. The bridge runs the callee in a nested run of the interpreter loop that stops when the callee's frame returns. A nested run never pauses, never switches threads and never waits for the host, and it charges fuel as usual. A thread switch that Python inside C asks for waits until the instruction that called C commits its result, since another thread would spend fuel and the rerun would call C again. A nested run that exhausts the fuel raises a fuel exception that C propagates as an error, and the outer instruction ends the run with a fuel stop. A tool call inside a nested run raises `RuntimeError`.
 
 ### Fuel, limits and cancellation
 
@@ -104,7 +104,7 @@ The prefix `X` names this chapter's laws. X1 to X3 are state invariants of the h
 - **X1. A guest object stays alive while C holds a reference to its mirror.** Inv `Alive`. Mutation `spec:unrooted`, `code:unrooted`. Test `sim:capi`.
 - **X2. Every live mirror's handle names its guest object's current cell, after any collection.** Inv `Current`. Mutation `spec:stale`, `code:stale_roots`. Test `sim:capi`.
 - **X3. No mirror outlives its last C reference.** Inv `NoIdleMirror`. Mutation `spec:leak`, `code:leak`. Test `sim:capi`.
-- **X4. An instruction calls its C function at most once, however often it reruns.** Inv `ExactlyOnce`. Mutation `spec:recall`, `code:recall`. Test `sim:capi`.
+- **X4. An instruction calls its C function at most once, however often it reruns.** Inv `ExactlyOnce`. Mutation `spec:recall`, `spec:switch`, `code:recall`, `code:switch_rerun`. Test `sim:capi`.
 - **X5. A run never pauses, switches threads or waits for the host while a C frame is on its stack.** Inv `NoPauseInC`. Mutation `spec:pause`, `code:nested_runs_on`. Test `sim:capi`.
 - **X6. No cell takes a snapshot after a C extension loads.** Inv `NoSnapshotLoaded`. Mutation `spec:snap`, `code:snapshot_loaded`. Test `sim:capi`.
 - **X7. The C heap never holds more bytes than its buffer.** Inv `Bounded`. Mutation `spec:overrun`, `code:overrun`. Test `sim:capi`.

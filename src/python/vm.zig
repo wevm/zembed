@@ -878,7 +878,10 @@ pub const Vm = struct {
     pub fn run(vm: *Vm, slice: u64) Stop {
         const floor = vm.fuel -| slice;
         while (true) {
-            if (vm.switch_pending) vm.switchThreads();
+            // A switch that Python inside C asked for waits until the instruction that called
+            // C commits its stored result. Another thread would spend fuel, so the rerun's key
+            // would miss the result and call C again (law X4).
+            if (vm.switch_pending and !(capi.enabled and capi.awaitsRerun(vm))) vm.switchThreads();
             if (vm.done) |result| return .{ .done = result };
             if (vm.fuel == 0) return vm.limit(.fuel);
             if (vm.fuel <= floor) return .paused;

@@ -102,6 +102,16 @@ Commit ==
     /\ phase' = "idle" /\ pending' = FALSE /\ calls' = 0
     /\ UNCHANGED <<cell, rooted, mirrored, rc, handle, cbytes, collections, paused, loaded, snapped>>
 
+\* Another thread runs between instructions and spends fuel, so a rerun after
+\* it no longer finds the pending result. "switch" lets a switch that Python
+\* inside C asked for run before the rerun that commits the result.
+Switch ==
+    /\ ~paused
+    /\ phase = "idle" \/ (Bug = "switch" /\ phase = "rerun")
+    /\ pending' = (phase # "rerun" /\ pending)
+    /\ UNCHANGED <<cell, rooted, mirrored, rc, handle, cbytes, collections,
+                   phase, calls, paused, loaded, snapped>>
+
 \* The run returns to the host between instructions. "pause" also lets it
 \* return while C is on the stack.
 Pause ==
@@ -124,7 +134,7 @@ Snapshot ==
 
 Next ==
     \/ \E o \in Objects : Cross(o) \/ Release(o) \/ Drop(o)
-    \/ Collect \/ Call \/ Commit \/ Pause \/ Resume \/ Snapshot
+    \/ Collect \/ Call \/ Commit \/ Switch \/ Pause \/ Resume \/ Snapshot
 
 Spec == Init /\ [][Next]_vars
 
