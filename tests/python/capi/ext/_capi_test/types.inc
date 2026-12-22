@@ -443,6 +443,68 @@ static PyTypeObject BlobType = {
     .tp_new = blob_new,
 };
 
+/* A type that keeps dead instances in a freelist for its next tp_new, as Cython's
+   @cython.freelist types do. A pooled instance has a count of zero. */
+typedef struct {
+    PyObject_HEAD
+    long value;
+} PooledObject;
+
+static PyTypeObject PooledType;
+static PyObject *pooled_free[16];
+static int pooled_count = 0;
+
+static PyObject *pooled_new(PyTypeObject *type, PyObject *args, PyObject *kwds) {
+    (void)kwds;
+    long value = 0;
+    if (!PyArg_ParseTuple(args, "l:Pooled", &value))
+        return NULL;
+    PyObject *o;
+    if (type == &PooledType && pooled_count > 0) {
+        o = pooled_free[--pooled_count];
+        memset(o, 0, sizeof(PooledObject));
+        (void)PyObject_INIT(o, type);
+        PyObject_GC_Track(o);
+    } else {
+        o = type->tp_alloc(type, 0);
+        if (!o)
+            return NULL;
+    }
+    ((PooledObject *)o)->value = value;
+    return o;
+}
+
+static int pooled_traverse(PyObject *op, visitproc visit, void *arg) {
+    (void)op;
+    (void)visit;
+    (void)arg;
+    return 0;
+}
+
+static void pooled_dealloc(PyObject *op) {
+    PyObject_GC_UnTrack(op);
+    if (Py_TYPE(op) == &PooledType && pooled_count < 16)
+        pooled_free[pooled_count++] = op;
+    else
+        Py_TYPE(op)->tp_free(op);
+}
+
+static PyMemberDef pooled_members[] = {
+    {"value", Py_T_LONG, offsetof(PooledObject, value), Py_READONLY, NULL},
+    {NULL, 0, 0, 0, NULL},
+};
+
+static PyTypeObject PooledType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "_capi_test.Pooled",
+    .tp_basicsize = sizeof(PooledObject),
+    .tp_dealloc = pooled_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,
+    .tp_traverse = pooled_traverse,
+    .tp_members = pooled_members,
+    .tp_new = pooled_new,
+};
+
 /* A static type with only mapping slots, as numpy's dtype, which C reads as no sequence. */
 static Py_ssize_t table_length(PyObject *op) {
     (void)op;
@@ -774,6 +836,10 @@ static int add_types(PyObject *module) {
     if (PyType_Ready(&BlobType) < 0)
         return -1;
     if (PyModule_AddObjectRef(module, "Blob", (PyObject *)&BlobType) < 0)
+        return -1;
+    if (PyType_Ready(&PooledType) < 0)
+        return -1;
+    if (PyModule_AddObjectRef(module, "Pooled", (PyObject *)&PooledType) < 0)
         return -1;
     if (PyType_Ready(&TableType) < 0)
         return -1;

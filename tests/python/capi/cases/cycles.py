@@ -71,3 +71,10 @@ ref = weakref.ref(kept[0])
 del kept
 collect()
 print("kept freed", ref() is None)
+
+# Instances a C type keeps in its freelist have a count of zero, so a full collection never
+# frees one again, as CPython's collector never sees an untracked object.
+total = t.Pooled(1).value + t.Pooled(2).value
+collect()
+pooled = [t.Pooled(v) for v in (10, 20, 30, 40)]
+print("pooled", total, [p.value for p in pooled], len({id(p) for p in pooled}))

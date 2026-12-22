@@ -68,6 +68,9 @@ fn trackable(b: *const Bridge, p: *anyopaque) ?cheap.Kind {
     assert(hd.used == 1);
     const o: *Object = @ptrCast(@alignCast(p));
     if (hd.flags & cheap.immortal != 0 or convert.isImmortal(o)) return null;
+    // A dead instance that its type keeps in a freelist, as Cython's freelists do, has no
+    // count, and the pass must not free it a second time.
+    if (o.refcnt == 0) return null;
     switch (hd.kind) {
         .mirror => {
             if (hd.handle == 0 or hd.handle >= b.handle_top) return null;

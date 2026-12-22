@@ -6,3 +6,4 @@ node freed True
 held True Probe
 kept True True Probe
 kept freed True
+pooled 3 [10, 20, 30, 40] 4
