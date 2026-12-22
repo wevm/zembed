@@ -7097,3 +7097,41 @@ test "py: the shell runs python3 scripts, stdin and modules as CPython's command
     try expectEqualStrings("", parsed.value.stderr);
     try expectEqual(0, parsed.value.exitCode);
 }
+
+// Lane PI: interpreter gaps that numpy and pandas hit.
+
+test "py: struct packs into and unpacks from any buffer, as CPython's buffer protocol" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.15 prints these: a view with an offset, an array and a `__buffer__` class.
+    try expectPython(box.py,
+        \\import array, struct
+        \\raw = bytearray(8)
+        \\struct.pack_into("<i", memoryview(raw)[2:6], 0, -2)
+        \\print(raw.hex())
+        \\numbers = array.array("h", [1, 2, 3])
+        \\struct.Struct("<h").pack_into(numbers, 2, 99)
+        \\print(numbers, struct.unpack_from("<2h", numbers, 2))
+        \\print(struct.unpack_from("<h", memoryview(numbers)[1:], 2))
+        \\class Packet:
+        \\    def __buffer__(self, flags):
+        \\        return memoryview(b"\x05\x00")
+        \\print(struct.unpack("<h", Packet()))
+        \\try:
+        \\    struct.pack_into("<h", memoryview(b"read"), 0, 1)
+        \\except TypeError as e:
+        \\    print(e)
+        \\try:
+        \\    struct.unpack_from("<h", "text")
+        \\except TypeError as e:
+        \\    print(e)
+    , 0,
+        \\0000feffffff0000
+        \\array('h', [1, 99, 3]) (99, 3)
+        \\(3,)
+        \\(5,)
+        \\pack_into() argument 2 must be read-write bytes-like object, not memoryview
+        \\a bytes-like object is required, not 'str'
+        \\
+    , "");
+}

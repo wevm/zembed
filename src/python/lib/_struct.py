@@ -20,13 +20,17 @@ def _format_key(format):
     return format
 
 
+def _exports(buffer):
+    """Whether the buffer argument exports its memory, as a memoryview, an array or a C type."""
+    return isinstance(buffer, memoryview) or getattr(type(buffer), "__buffer__", None) is not None
+
+
 def _buffer(buffer):
-    """The bytes of a readable buffer argument."""
+    """The bytes of a readable buffer argument: any object that exports its memory."""
     if isinstance(buffer, (bytes, bytearray)):
         return buffer
-    tobytes = getattr(type(buffer), "tobytes", None)
-    if tobytes is not None and not isinstance(buffer, str):
-        return tobytes(buffer)
+    if _exports(buffer):
+        return memoryview(buffer).tobytes()
     raise TypeError("a bytes-like object is required, not '%s'" % type(buffer).__name__)
 
 
@@ -136,15 +140,21 @@ class Struct:
         self._pack_into(buffer, offset, values, 1)
 
     def _pack_into(self, buffer, offset, values, argno):
+        # A writable export, such as a memoryview with an offset or an array, takes the bytes
+        # through a byte view of its memory.
+        target = buffer
         if not isinstance(buffer, bytearray):
-            raise TypeError("pack_into() argument %d must be read-write bytes-like object, not %s"
-                            % (argno, type(buffer).__name__))
+            view = memoryview(buffer) if _exports(buffer) else None
+            if view is None or view.readonly:
+                raise TypeError("pack_into() argument %d must be read-write bytes-like object, "
+                                "not %s" % (argno, type(buffer).__name__))
+            target = view.cast("B")
         offset = _index(offset)
         if len(values) != self._len:
             raise error("pack_into expected %d items for packing (got %d)"
                         % (self._len, len(values)))
         size = self._size
-        n = len(buffer)
+        n = len(target)
         if offset < 0:
             if offset + size > 0:
                 raise error("no space to pack %d bytes at offset %d" % (size, offset))
@@ -155,7 +165,10 @@ class Struct:
             raise error("pack_into requires a buffer of at least %d bytes for packing %d bytes "
                         "at offset %d (actual buffer size is %d)"
                         % (size + offset, size, offset, n))
-        self._pack(values, buffer, offset)
+        if target is buffer:
+            self._pack(values, buffer, offset)
+        else:
+            target[offset:offset + size] = self._pack(values, None, 0)
 
     def unpack(self, buffer, /):
         """Return a tuple containing unpacked values."""
