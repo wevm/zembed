@@ -738,6 +738,131 @@ jobs:
           "$ZIG" build test:python:regrtest -Dpyregr-shard=$(( ${{ matrix.shard }} - 1 ))/20 \
             -Dpyregr-jobs=4 --error-style minimal
 
+  # numpy's and pandas' own tests on a native core with Nanocode's extension builds, at the
+  # oracle.lock pins, against the tests CPython 3.15 passes, with
+  # tests/python/ext/expected-failures.txt as the ratchet. One job builds the runner.
+  python-ext-build:
+    name: Python ext · build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Read pin
+        id: pin
+        run: echo "revision=$(awk '$1 == "nanocode" { print $3 }' oracle.lock)" >> "$GITHUB_OUTPUT"
+
+      - name: Clone Nanocode
+        uses: actions/checkout@v4
+        with:
+          path: vendor/nanocode
+          persist-credentials: false
+          ref: ${{ steps.pin.outputs.revision }}
+          repository: nanocodexyz/nanocode
+          sparse-checkout: |
+            crates/core/python-capi/ext
+            crates/core/python-capi/lib
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: nightly-python-ext
+
+      # Each numpy and pandas extension is a build directory, and pandas' helper C is a
+      # library unit, whose name holds a dash.
+      - name: Link extensions
+        run: |
+          capi="$PWD/vendor/nanocode/crates/core/python-capi"
+          mkdir -p vendor/ext vendor/site vendor/trees
+          for d in "$capi"/ext/numpy.* "$capi"/ext/pandas.*; do
+            [ "$(basename "$d")" = numpy._simd ] || ln -s "$d" vendor/ext/
+          done
+          ln -s "$capi/lib/pandas" vendor/ext/lib-pandas
+          ln -s "$capi/lib/pandas-moments" vendor/ext/lib-pandas-moments
+
+      # A cold build of the extensions took 400 s at -j2 on a loaded 4-core machine, so the
+      # job keeps Zig's project cache, and a build that stops at 5 minutes saves its progress
+      # for the next night.
+      - name: Restore build cache
+        uses: actions/cache/restore@v4
+        with:
+          key: pyext-${{ steps.pin.outputs.revision }}-${{ github.sha }}
+          path: .zig-cache
+          restore-keys: pyext-${{ steps.pin.outputs.revision }}-
+
+      - name: Build runner
+        run: |
+          timeout 300 "$ZIG" build pyext -Dpy-ext="$PWD/vendor/ext" -Dpyext-site=vendor/site \
+            -Dpyext-tests=vendor/trees -j4 -p out --error-style minimal
+
+      - name: Save build cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          key: pyext-${{ steps.pin.outputs.revision }}-${{ github.sha }}
+          path: .zig-cache
+
+      - name: Upload runner
+        uses: actions/upload-artifact@v4
+        with:
+          name: pyext
+          path: out/bin/pyext
+          retention-days: 1
+
+  python-ext:
+    name: Python ext · ${{ matrix.shard }}
+    needs: python-ext-build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    timeout-minutes: 7
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Read pins
+        id: pin
+        run: |
+          for name in nanocode numpy pandas; do
+            echo "$name=$(awk -v n="$name" '$1 == n { print $3 }' oracle.lock)" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Clone Nanocode
+        uses: actions/checkout@v4
+        with:
+          path: vendor/nanocode
+          persist-credentials: false
+          ref: ${{ steps.pin.outputs.nanocode }}
+          repository: nanocodexyz/nanocode
+          sparse-checkout: crates/core/python/site
+
+      # Nanocode's packages leave out the test directories, which come from the tags.
+      - name: Fetch tests
+        run: |
+          mkdir -p vendor/trees
+          for repo in numpy/numpy:numpy:${{ steps.pin.outputs.numpy }} \
+              pandas-dev/pandas:pandas:${{ steps.pin.outputs.pandas }}; do
+            IFS=: read -r slug name tag <<< "$repo"
+            curl -fsSL "https://github.com/$slug/archive/refs/tags/$tag.tar.gz" |
+              tar -xz -C vendor/trees --strip-components=1 "$name-${tag#v}/$name"
+          done
+
+      - name: Download runner
+        uses: actions/download-artifact@v4
+        with:
+          name: pyext
+
+      - name: Run tests
+        run: |
+          chmod +x pyext
+          ./pyext tests/python/ext vendor/nanocode/crates/core/python/site vendor/trees \
+            --shard $(( ${{ matrix.shard }} - 1 ))/2
+
   # Build both programs for baseline x86-64. The timing runner can have a different CPU.
   metric-tools:
     name: Metrics · build

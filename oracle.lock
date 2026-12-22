@@ -7,3 +7,6 @@ wpt        https://github.com/web-platform-tests/wpt c154e12b61df783fb65da501f1b
 rustpython https://github.com/RustPython/RustPython b20b72ce6b86d565f1163703a4c6ecf078e6a97b   none
 tla2tools  https://github.com/tlaplus/tlaplus        v1.8.0                                     67f9575c3b9ef7a0787b1bded34812862ffe79d711298e5a75b1a77720b19928
 lean       https://github.com/leanprover/lean4       v4.36.0                                    2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb
+nanocode   https://github.com/nanocodexyz/nanocode   5bfbc0e87ba0d6c3ff497194c800f8f28afd32bd   none
+numpy      https://github.com/numpy/numpy            v2.5.5                                     none
+pandas     https://github.com/pandas-dev/pandas      v3.1.1                                     none

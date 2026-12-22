@@ -557,6 +557,35 @@ pub fn build(b: *std.Build) void {
         b.step("test:zig:capi-core", "The C API bridge through the native core's C ABI on the test extension").dependOn(&b.addRunArtifact(capi_host).step);
     }
 
+    // numpy's and pandas' own tests on a native core with the extensions of -Dpy-ext, scored
+    // against the tests CPython 3.15 passes (tools/pyext.zig, tests/python/ext).
+    {
+        const step = b.step("test:python:ext", "Score numpy's and pandas' tests on a core built with -Dpy-ext");
+        const site = b.option([]const u8, "pyext-site", "The pure-Python packages numpy and pandas import");
+        const trees = b.option([]const u8, "pyext-tests", "The upstream numpy and pandas trees, with their tests");
+        const ext = capi.extensionDir(b);
+        if (ext != null and site != null and trees != null) {
+            const ext_core = coreLibrary(b, b.graph.host, .ReleaseSafe, realm_stored, abi_module, false, true, true, false, ext);
+            const exe = b.addExecutable(.{ .name = "pyext", .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/pyext.zig"),
+                .target = b.graph.host,
+                .optimize = .ReleaseSafe,
+                .link_libc = true,
+                .link_libcpp = true,
+            }) });
+            exe.root_module.linkLibrary(ext_core);
+            const run = b.addRunArtifact(exe);
+            run.setCwd(b.path("."));
+            run.has_side_effects = true;
+            run.addArgs(&.{ "tests/python/ext", site.?, trees.? });
+            if (b.option(bool, "pyext-update", "Rewrite the numpy and pandas expected failures and score") orelse false) run.addArg("--update");
+            if (b.option([]const u8, "pyext-only", "Run the test modules whose path starts with one of the comma-separated PREFIXES")) |prefix| run.addArgs(&.{ "--only", prefix });
+            if (b.option([]const u8, "pyext-shard", "Run one shard of the test modules: K/N")) |shard| run.addArgs(&.{ "--shard", shard });
+            step.dependOn(&run.step);
+            b.step("pyext", "Build the numpy and pandas test runner").dependOn(&b.addInstallArtifact(exe, .{}).step);
+        } else step.dependOn(&b.addFail("test:python:ext needs -Dpy-ext, -Dpyext-site and -Dpyext-tests").step);
+    }
+
     const checkpoint_fuzz = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/sdk/checkpoint_fuzz.zig"),
         .target = target,

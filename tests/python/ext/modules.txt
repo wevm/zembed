@@ -1,0 +1,14 @@
+numpy/fft/tests/test_helper.py
+numpy/fft/tests/test_pocketfft.py
+numpy/lib/tests/test_arraysetops.py
+numpy/_core/tests/test_shape_base.py
+numpy/polynomial/tests/test_polynomial.py
+numpy/random/tests/test_generator_mt19937.py
+numpy/_core/tests/test_numeric.py
+pandas/tests/tslibs/test_parsing.py
+pandas/tests/test_sorting.py
+pandas/tests/series/test_constructors.py
+pandas/tests/frame/test_constructors.py
+pandas/tests/reshape/test_pivot.py
+pandas/tests/frame/methods/test_describe.py
+pandas/tests/io/formats/test_to_csv.py

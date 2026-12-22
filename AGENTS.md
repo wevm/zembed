@@ -29,6 +29,7 @@ zig build core-wasm                # the sandbox core's modules for the TypeScri
 zig build core-wasm -Dcore-lib=web -Dcore-intl=true   # one library's modules, which -Dcore-wasm=DIR stages
 zig build core-wasm -Dpy-ext=DIR   # each C extension directory in DIR, and the C runtime, in the Python core
 zig build test:python:capi-rt      # the C runtime's program natively and on wasm against the host's libc
+zig build test:python:ext -Dpy-ext=DIR -Dpyext-site=SITE -Dpyext-tests=TREES   # numpy's and pandas' tests
 zig build bench-files -Doptimize=ReleaseSafe   # warm private file operations through the Zig SDK
 zig build budget                   # the sizes of zembed-cell and the wasm against bench/budgets.zon
 zig build spec lab -Dtla2tools=$JAR -Djava=$(which java)   # TLC verdict tables and the lab walks
@@ -69,7 +70,7 @@ Three workflows split the checks.
 | Workflow | Trigger | Runs |
 | --- | --- | --- |
 | Verify (`verify.yml`) | each push and pull request | tidy, laws, examples, jsdiff, benchmark smoke, the Zig SDK suite, TypeScript lint and types, Rust, Swift tests, and a sample of test262, shell and Python |
-| Nightly (`nightly.yml`) | daily at 15:41 UTC, and dispatch | everything else: full test262, shell and Python under kcov, coverage, corpora, simulations, size budgets, the TypeScript suites and SDK parity on the shipped core modules, macOS, Swift parity and iOS, models, proofs, mutations, fuzzing, regrtest and metrics |
+| Nightly (`nightly.yml`) | daily at 15:41 UTC, and dispatch | everything else: full test262, shell and Python under kcov, coverage, corpora, simulations, size budgets, the TypeScript suites and SDK parity on the shipped core modules, macOS, Swift parity and iOS, models, proofs, mutations, fuzzing, regrtest, numpy and pandas tests, and metrics |
 | Release (`release.yml`) | Verify passing on a push to `main`, and dispatch | the SDK assets of the commit that passed, then the tag, npm, the GitHub release and crates.io |
 
 Verify jobs stay under 5 minutes, and every Nightly and Release job under 7, which `timeout-minutes: 7` enforces. Release finishes in under 7 minutes. A job that outgrows its budget splits into shards or one suite per job, named `Area · part` with one-based shard numbers.
