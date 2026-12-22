@@ -102,12 +102,6 @@ PyObject *PyEval_EvalCode(PyObject *code, PyObject *globals, PyObject *locals) {
     return r;
 }
 
-/* The guest's traceback records Python frames only, so a C frame adds no entry. */
-int PyTraceBack_Here(PyFrameObject *frame) {
-    (void)frame;
-    return 0;
-}
-
 int PyArg_ValidateKeywordArguments(PyObject *kwargs) {
     if (!PyDict_Check(kwargs)) {
         PyErr_BadInternalCall();

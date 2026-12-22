@@ -42,3 +42,6 @@ print(c.co_name, c.co_qualname, c.co_filename, c.co_firstlineno, c.co_argcount,
 import enum
 Level = t.make_class(enum.IntEnum)
 print(type(Level).__name__, list(Level), Level.HIGH > Level.LOW, Level(5).name)
+# A C error carries the traceback entry of the frame that Cython's limited API passes.
+exc, tb = t.traceback_here("timezones.pyx")
+print(repr(exc), tb.tb_frame.f_code.co_filename, tb.tb_next is None)

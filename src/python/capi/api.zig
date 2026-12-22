@@ -506,6 +506,27 @@ pub export fn PyErr_SetExcInfo(ty: ?*Object, v: ?*Object, tb: ?*Object) void {
     if (tb) |t| convert.decref(t);
 }
 
+/// Prepend an entry for `frame` to the raised exception's traceback, as CPython does. Cython's
+/// limited API passes the frame of its `_getframe()` code, named after the C function and
+/// its line. Its `__Pyx_GetException` then reads the traceback and releases it unchecked.
+pub export fn PyTraceBack_Here(frame: ?*Object) c_int {
+    const b = enter();
+    const f = frame orelse return 0;
+    bridge.guest(b, f, tracebackHere) orelse return -1;
+    return 0;
+}
+
+fn tracebackHere(frame: *Object, b: *Bridge) Err!void {
+    const vm = b.vm;
+    const e = b.value(bridge.error_slot);
+    if (e == .none or !object.isException(vm, e)) return;
+    const f = value(b, frame) orelse return;
+    if (!f.isRef() or vm.heap.kind(f.asRef()) != .frame) return;
+    assert(e.isRef());
+    assert(f.asRef() != 0);
+    try object.addTraceback(vm, e, f.asRef());
+}
+
 pub export fn PyException_GetTraceback(e: *Object) ?*Object {
     const b = enter();
     const tb = getAttrString(b, e, "__traceback__") orelse return null;

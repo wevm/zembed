@@ -199,7 +199,38 @@ static PyObject *make_class(PyObject *module, PyObject *base) {
     return cls;
 }
 
+/* An error with the traceback entry that Cython's limited API adds: the frame of compiled
+   `_getframe()` code, then the exception fetched with its traceback, which Cython releases
+   without a check. */
+static PyObject *traceback_here(PyObject *module, PyObject *filename) {
+    (void)module;
+    PyObject *code = Py_CompileString("_getframe()", PyUnicode_AsUTF8(filename), Py_eval_input);
+    PyObject *d = code ? PyDict_New() : NULL;
+    if (!d || PyDict_SetItemString(d, "_getframe", PySys_GetObject("_getframe")) < 0) {
+        Py_XDECREF(code);
+        Py_XDECREF(d);
+        return NULL;
+    }
+    PyObject *frame = PyEval_EvalCode(code, d, d);
+    Py_DECREF(code);
+    Py_DECREF(d);
+    if (!frame)
+        return NULL;
+    PyErr_SetString(PyExc_ValueError, "parse failed");
+    PyTraceBack_Here((PyFrameObject *)frame);
+    Py_DECREF(frame);
+    PyObject *exc = PyErr_GetRaisedException();
+    PyObject *tb = PyException_GetTraceback(exc);
+    if (!tb) {
+        Py_DECREF(exc);
+        Py_RETURN_NONE;
+    }
+    PyObject *r = Py_BuildValue("(NN)", exc, tb);
+    return r;
+}
+
 #define CYTHON_METHODS                                  \
+    {"traceback_here", traceback_here, METH_O, NULL},   \
     {"make_class", make_class, METH_O, NULL},           \
     {"sets", sets, METH_O, NULL},                       \
     {"weakrefs", weakrefs, METH_O, NULL},               \
