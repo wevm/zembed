@@ -9,3 +9,6 @@ kept freed True
 pooled 3 [10, 20, 30, 40] 4
 returned 11 2 True
 held 11
+same twin True
+young twin True 200000
+weak True

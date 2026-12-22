@@ -12,7 +12,8 @@
 //!    restored, and each internal mirror's handle stops rooting its guest object.
 //! 2. `mark` reaches internal objects from the guest's marks and the reached objects: a
 //!    mirror whose guest cell is marked, an instance whose twin is marked, and each target of
-//!    a reached object. A reached mirror roots its guest object again. When nothing more is
+//!    a reached object. A reached mirror roots its guest object again, and a reached
+//!    instance marks its twin, so the twin lives while its instance does. When nothing more is
 //!    reached, each unmarked twin of an unreached instance joins the finalizer queue, as the
 //!    sweep would queue it, and keeps its instance with all that it reaches. Each mirror
 //!    still unreached loses its handle and its entry, so its guest object dies with it.
@@ -237,6 +238,23 @@ pub fn mark(
     condemn(b);
 }
 
+/// Mark the twin of each C instance that a reference besides its twin's holds, in a
+/// collection without the pass. Only the pass can tell a reference from outside from one
+/// that garbage holds, so until it runs a twin lives while its instance has another holder.
+pub fn keepTwins(b: *Bridge, context: anytype, comptime markCell: anytype) void {
+    assert(b.heap.top <= b.heap.bytes.len);
+    var walk: cheap.Heap.Walk = .{};
+    var n: u32 = 0;
+    while (b.heap.step(&walk)) |p| : (n += 1) {
+        assert(n < b.heap.bytes.len / 32);
+        const hd = b.heap.header(p);
+        if (hd.kind != .instance or hd.handle == 0) continue;
+        const o: *Object = @ptrCast(@alignCast(p));
+        if (convert.isImmortal(o) or o.refcnt <= 1) continue;
+        if (twinOf(b, o)) |t| markCell(context, t);
+    }
+}
+
 /// Pop the work stack: mark each reached mirror's guest cell and reach what each holds.
 fn follow(b: *Bridge, context: anytype, comptime markCell: anytype) void {
     const st = &b.cycles;
@@ -247,6 +265,9 @@ fn follow(b: *Bridge, context: anytype, comptime markCell: anytype) void {
         const o = st.work[st.top];
         const hd = b.heap.header(o);
         if (hd.kind == .mirror) markCell(context, b.handles[hd.handle].asRef());
+        // A reached instance keeps its twin, since CPython's object stays one object while
+        // any reference holds it.
+        if (hd.kind == .instance) if (twinOf(b, o)) |t| markCell(context, t);
         references(b, o, .reach);
     }
 }

@@ -497,6 +497,11 @@ fn register(b: *Bridge, t: *abi.Type) c_int {
         const layout = vm.heap.field(cls.asRef(), K.layout);
         layout.* = Value.small(layout.asSmall() | vm_mod.immutable_class).?;
     }
+    // A struct with a weak reference list accepts weak references, as CPython's type checks.
+    if (t.weaklistoffset != 0) {
+        const layout = vm.heap.field(cls.asRef(), K.layout);
+        layout.* = Value.small(layout.asSmall() | vm_mod.weakrefable).?;
+    }
     t.flags |= abi.tpflags_ready;
     t.dict = convert.toC(b, vm.heap.field(cls.asRef(), K.dict).*);
     // C reads `tp_bases` and `tp_mro` of a ready type, as Cython's vtable merge does. Each

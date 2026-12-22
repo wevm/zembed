@@ -749,11 +749,12 @@ static PyTypeObject DescribedType = {
 };
 
 /* A node that holds one object, with `tp_traverse` and `tp_clear`, so nodes that hold
-   each other form a cycle that only a collector frees. */
+   each other form a cycle that only a collector frees. It accepts weak references. */
 
 typedef struct {
     PyObject_HEAD
     PyObject *value;
+    PyObject *weakrefs;
 } NodeObject;
 
 static PyObject *node_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {
@@ -780,6 +781,8 @@ static int node_clear(PyObject *op) {
 
 static void node_dealloc(PyObject *op) {
     PyObject_GC_UnTrack(op);
+    if (((NodeObject *)op)->weakrefs)
+        PyObject_ClearWeakRefs(op);
     node_clear(op);
     Py_TYPE(op)->tp_free(op);
 }
@@ -798,6 +801,7 @@ static PyTypeObject NodeType = {
     .tp_doc = "A node that holds one object.",
     .tp_traverse = node_traverse,
     .tp_clear = node_clear,
+    .tp_weaklistoffset = offsetof(NodeObject, weakrefs),
     .tp_members = node_members,
     .tp_new = node_new,
 };

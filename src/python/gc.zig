@@ -139,6 +139,7 @@ const link_slot: u32 = 4;
 /// `start`, the first young cell.
 const Plan = struct {
     heap: *Heap,
+    vm: *Vm,
     start: u32,
     to: u32,
     /// The new offset of the first cell allocated after the last collection: the cells below
@@ -162,12 +163,21 @@ fn fixRootValue(p: *const Plan, v: *Value) void {
 }
 
 /// Clear a live weak cell whose referent no mark reached. Marks are complete by then, and
-/// the cells below `fixed` are live though their marks are already cleared.
+/// the cells below `fixed` are live though their marks are already cleared. The twin of a C
+/// instance that waits for its finalizer counts as dead too, below `fixed` as well, since
+/// the cycle pass queues it unknown to the sweep. Its finalizer releases the instance, as
+/// CPython clears an object's weak references before its finalizer runs.
 fn clearDead(p: *const Plan, cell: u32) void {
     const v = p.heap.field(cell, 0);
     assert(p.heap.kind(cell) == .weakcell);
-    if (!v.isRef() or v.asRef() < p.fixed) return;
-    if (p.heap.header(v.asRef()).mark == 0) v.* = .none;
+    if (!v.isRef()) return;
+    const hd = p.heap.header(v.asRef());
+    if (capi.enabled and hd.flags & heap_mod.finalized != 0 and capi.isTwin(p.vm, v.asRef())) {
+        v.* = .none;
+        return;
+    }
+    if (v.asRef() < p.fixed) return;
+    if (hd.mark == 0) v.* = .none;
 }
 
 /// The offset of the cell after a dead cell at `off`. After a sweep that resurrected
@@ -225,7 +235,9 @@ fn collectCells(vm: *Vm, minor: bool) void {
     const cycles = capi.enabled and !minor and capi.beginCycles(vm);
     eachRoot(vm, &m, markRoot, markRootValue);
     markAll(h, &m);
-    if (cycles) capi.markCycles(vm, &m, markCell, markReached);
+    if (cycles) capi.markCycles(vm, &m, markCell, markReached) else if (capi.enabled) {
+        capi.keepTwins(vm, &m, markCell, markReached);
+    }
     var plan = sweep(vm, &m);
     // A resurrection can mark cells the sweep passed as dead, so offsets are assigned again
     // and the later passes walk every cell.
@@ -381,6 +393,7 @@ fn sweep(vm: *Vm, m: *Marker) Plan {
     // Offsets change when a resurrection assigns them again, so no cell becomes old then.
     var plan: Plan = .{
         .heap = h,
+        .vm = vm,
         .start = start,
         .to = to,
         .old = start,

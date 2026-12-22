@@ -272,7 +272,7 @@ fn newMirror(b: *Bridge, v: Value, id: u32) ?*Object {
         else => if (datetime.kindOf(b, ty)) |kind|
             datetime.mirror(b, v, ty, kind)
         else
-            plainMirror(b, ty),
+            plainMirror(b, v, ty),
     } orelse return null;
     const hd = b.heap.header(o);
     hd.kind = .mirror;
@@ -291,14 +291,28 @@ fn newMirror(b: *Bridge, v: Value, id: u32) ?*Object {
     return o;
 }
 
-/// A mirror with no fields past the object's header. An instance of a C type with a larger
-/// struct stands for C memory and crosses only as its twin, so in checking mode the bridge
-/// stops there before C reads fields that this block lacks.
-fn plainMirror(b: *Bridge, ty: *abi.Type) ?*Object {
-    if (cheap.checked and ty.basicsize > @sizeOf(Object) and types.isCType(b, ty)) {
-        std.debug.panic("C API: an instance of {s} crossed without its C struct", .{ty.name});
-    }
+/// A mirror with no fields past the object's header. An instance of a class whose C base
+/// has a larger struct stands for C memory and crosses only as its twin, so in checking
+/// mode the bridge stops there before C reads fields that this block lacks.
+fn plainMirror(b: *Bridge, v: Value, ty: *abi.Type) ?*Object {
+    if (cheap.checked) if (cBase(b, ty)) |base| if (base.basicsize > @sizeOf(Object)) {
+        const finalized = b.vm.heap.header(v.asRef()).flags & heap_mod.finalized != 0;
+        std.debug.panic("C API: an instance of {s} crossed without its C struct " ++
+            "(its finalizer queued: {})", .{ ty.name, finalized });
+    };
     return newObject(b, @sizeOf(Object), ty, .mirror);
+}
+
+/// The first C type among `ty` and its bases, or null.
+fn cBase(b: *Bridge, ty: *abi.Type) ?*abi.Type {
+    var t: ?*abi.Type = ty;
+    var depth: u32 = 0;
+    while (t) |cur| : (t = cur.base_type) {
+        depth += 1;
+        assert(depth <= 64);
+        if (types.isCType(b, cur)) return cur;
+    }
+    return null;
 }
 
 fn tupleMirror(b: *Bridge, n: u32, ty: *abi.Type) ?*Object {
@@ -912,6 +926,18 @@ fn twin(b: *Bridge, o: *Object) Err!Value {
     const obj = try newTwin(b, o);
     try bindTwin(b, o, obj);
     return obj;
+}
+
+/// Whether the guest cell at `off` is a twin whose entry still names its instance: one in
+/// the C heap, or a static object outside it.
+pub fn isTwin(b: *Bridge, off: u32) bool {
+    const id = b.vm.heap.header(off).id;
+    if (id == 0) return false;
+    const addr = b.mirrors.get(id) orelse return false;
+    const o: *Object = @ptrFromInt(@as(usize, @intCast(addr)));
+    if (b.heap.contains(o)) return b.heap.header(o).kind == .instance;
+    const entry = b.foreign.get(addr) orelse return false;
+    return entry & weak_bit != 0;
 }
 
 /// Make the guest instance `obj` the twin of the C instance `o`, which holds one reference

@@ -13,6 +13,7 @@ pub const enabled: bool = @import("python_capi").enabled;
 
 const bridge = if (enabled) @import("bridge.zig") else struct {};
 const cycles = if (enabled) @import("cycles.zig") else struct {};
+const convert = if (enabled) @import("convert.zig") else struct {};
 
 /// Give the machine a bridge over the C heap `buffer`, which may be empty.
 pub fn attach(vm: *Vm, buffer: []align(16) u8) void {
@@ -140,6 +141,23 @@ pub fn markCycles(
 ) void {
     if (!enabled) unreachable;
     cycles.mark(bridge.of(vm).?, context, mark, drain);
+}
+
+/// Whether the guest cell at `off` is the twin of a C instance, which holds a reference to
+/// it until the twin's finalizer drops it.
+pub fn isTwin(vm: *Vm, off: u32) bool {
+    if (!enabled) unreachable;
+    const b = bridge.of(vm) orelse return false;
+    return convert.isTwin(b, off);
+}
+
+/// Keep the twins of C instances that another reference holds, in a collection without the
+/// cycle pass, marking each with `mark` and all it reaches with `drain`.
+pub fn keepTwins(vm: *Vm, context: anytype, comptime mark: anytype, comptime drain: anytype) void {
+    if (!enabled) unreachable;
+    const b = bridge.of(vm) orelse return;
+    cycles.keepTwins(b, context, mark);
+    drain(context);
 }
 
 /// Free the garbage cycles the pass found, once the collection moved its cells.

@@ -97,3 +97,22 @@ print("returned", counter.count, counter.step, counter is holder.value)
 del counter
 collect()
 print("held", holder.value.count)
+
+# An instance that C still holds keeps its twin through every collection, so the object
+# keeps its identity, as CPython's one object does.
+first = id(holder.value)
+collect()
+print("same twin", id(holder.value) == first)
+fresh = t.Node(t.Counter(count=3))
+first = id(fresh.value)
+junk = [str(i) * 3 for i in range(200000)]
+print("young twin", id(fresh.value) == first, len(junk))
+
+# A weak reference to an instance dies with it, before the next collection, so C never
+# reads a twin whose finalizer released its instance.
+node = t.Node(5)
+ref = weakref.ref(node)
+collect()
+del node
+gc.collect()
+print("weak", ref() is None)

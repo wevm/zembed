@@ -64,6 +64,10 @@ The rest is garbage. Each garbage mirror loses its handle before the sweep, so i
 
 A twin's instance dies only through the twin's finalizer. When nothing else reaches an instance, the pass queues its twin's finalizer and keeps the instance for this collection, so a cycle through a twin frees over two collections. The pass takes two arrays of one pointer per tracked object from the C heap, and a collection that finds no room skips it.
 
+A reached instance marks its twin, so the twin lives while C or a reached object holds the instance, and the object keeps its identity. A collection without the pass marks the twin of each instance whose count exceeds one.
+
+A twin in the finalizer queue counts as dead. Its weak references clear in that collection, and the next crossing of its instance makes a new twin.
+
 ### Types
 
 The 51 static builtin types (`PyLong_Type` and the others) are data symbols of the bridge, bound one to one to the guest's builtin classes or to classes of the bridge's helpers. `PyCapsule_Type` is a C type of the bridge instead, so the death of a capsule's twin runs its destructor.
