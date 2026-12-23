@@ -1252,8 +1252,10 @@ pub fn build(b: *std.Build) void {
     // Nightly runs each simulation in its own jobs, so a job compiles one simulation.
     const sim_only = b.option([]const u8, "sim-only", "Run only these comma-separated simulations: zembed, shell, inspect, store, durability, budget");
     // ReleaseSafe, as shipped, with every safety check: 400 seeds took 79 s with the build on 4
-    // cores, where a Debug build took 4 minutes to run them.
-    const sim_mode: std.builtin.OptimizeMode = .ReleaseSafe;
+    // cores, where a Debug build took 4 minutes to run them. A planted bug whose check runs few
+    // seeds takes Debug: the durability sim compiled in 8 s and ran its 129 seeds in 5 s, where
+    // its ReleaseSafe compile took 4 minutes.
+    const sim_mode = b.option(std.builtin.OptimizeMode, "sim-optimize", "Mode of the simulations (default safe)") orelse .safe;
     // Each seed runs one cell five times or so, about 50 ms in Debug. Odd seeds walk the cases of
     // tests/js, so 200 seeds reach the first 100. `mutate_seeds` covers each planted bug's first
     // failing seed about twice over. Each seed in `failed_seeds` once failed, in CI or by hand,

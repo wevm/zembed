@@ -78,7 +78,8 @@
       "find": "            if (state.phase == .blocked) return continueStage(state, left);",
       "replace": "            if (state.phase == .blocked) return begin(state, .resolve, left);",
       "check": [
-        "sim-durability"
+        "sim-durability",
+        "-Dsim-optimize=debug"
       ]
     }
   ]
