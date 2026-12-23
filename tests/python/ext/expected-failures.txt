@@ -141,7 +141,6 @@ pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_index_with_nan_da
 pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_index_with_nan_dates[True]
 pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_integer_columns
 pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_no_values
-pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_number_of_levels_larger_than_int32_warns[False]
 pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_table_datetime_warning
 pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_table_ea_dtype_cannot_hold_na_margins
 pandas/tests/reshape/test_pivot.py::TestPivotTable::test_pivot_table_empty_aggfunc[False]
