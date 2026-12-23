@@ -5540,6 +5540,29 @@ test "py: each thread reads and sets its own context variables" {
     , "");
 }
 
+test "py: a finalizer that closes a socket runs before every thread waits" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython runs `__del__` at `del`, which closes `b` and ends the reader's `recv`. Here a
+    // collection runs the finalizer once every thread waits.
+    try expectPython(box.py,
+        \\import socket, threading
+        \\class Holder:
+        \\    def __init__(self, sock):
+        \\        self.sock = sock
+        \\    def __del__(self):
+        \\        self.sock.close()
+        \\a, b = socket.socketpair()
+        \\h = Holder(b)
+        \\got = []
+        \\t = threading.Thread(target=lambda: got.append(a.recv(10)))
+        \\t.start()
+        \\del b, h
+        \\t.join()
+        \\print(got)
+    , 0, "[b'']\n", "");
+}
+
 test "py: except* splits a group among its clauses and raises the rest again" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

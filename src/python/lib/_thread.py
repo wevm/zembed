@@ -105,6 +105,7 @@ def _wait(ready, timeout=None):
     me.ready = ready
     me.deadline = deadline
     _busy[0] = True
+    collected = False
     try:
         while True:
             if me.error is not None:
@@ -129,6 +130,14 @@ def _wait(ready, timeout=None):
                 continue
             soonest = _earliest(me)
             if soonest is None:
+                # CPython frees an unreachable socket or file at once, and its finalizer, which
+                # runs before the next instruction here, can wake a waiting thread: a closed
+                # socket ends a server's read. Only a wait that a collection leaves stuck fails.
+                if not collected:
+                    collected = True
+                    import gc
+                    gc.collect()
+                    continue
                 raise RuntimeError("deadlock: every thread is waiting and none can wake it")
             _advance(soonest - _now())
     finally:
@@ -194,9 +203,19 @@ def _check_acquire(blocking, timeout):
         raise OverflowError("timeout value is too large")
 
 
+def _wait_for(lock, ready, timeout):
+    """`_wait` on `ready`, counting the current thread among `lock`'s waiters."""
+    lock._waiters += 1
+    try:
+        return _wait(ready, timeout)
+    finally:
+        lock._waiters -= 1
+
+
 class LockType:
     def __init__(self):
         self._locked = False
+        self._waiters = 0
 
     def acquire(self, blocking=True, timeout=-1):
         _check_acquire(blocking, timeout)
@@ -205,7 +224,7 @@ class LockType:
             return True
         if not blocking:
             return False
-        if not _wait(lambda: not self._locked, None if timeout == -1 else timeout):
+        if not _wait_for(self, lambda: not self._locked, None if timeout == -1 else timeout):
             return False
         self._locked = True
         return True
@@ -216,6 +235,11 @@ class LockType:
         if not self._locked:
             raise RuntimeError("release unlocked lock")
         self._locked = False
+        # A release lets a thread that blocked on the lock take it. A preemption that lands
+        # while a thread holds a lock gives the waiting thread a turn that ends at once, and a
+        # loop that takes the lock again before the next preemption would starve it.
+        if self._waiters:
+            _yield()
 
     release_lock = release
 
@@ -226,6 +250,7 @@ class LockType:
 
     def _at_fork_reinit(self):
         self._locked = False
+        self._waiters = 0
 
     def __enter__(self):
         # A free lock takes no argument checks, since `with` passes none.
@@ -238,6 +263,8 @@ class LockType:
         if not self._locked:
             raise RuntimeError("release unlocked lock")
         self._locked = False
+        if self._waiters:
+            _yield()
 
     def __repr__(self):
         return "<%s %s object at %#x>" % ("locked" if self._locked else "unlocked",
