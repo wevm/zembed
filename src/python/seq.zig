@@ -92,7 +92,7 @@ pub fn bytearrayExtend(vm: *Vm, ba: u32, other: Value) Err!void {
     try bytearrayReserve(vm, ba, n + m);
     const src = bytesOf(vm, other);
     const dst = vm.heap.data(vm.heap.field(ba, 1).asRef());
-    std.mem.copyForwards(u8, dst[n .. n + m], src);
+    @memmove(dst[n .. n + m], src);
     bytearraySetLen(vm, ba, n + m);
 }
 
@@ -601,7 +601,7 @@ fn listSetSlice(vm: *Vm, l: u32, s: u32, v: Value) Err!bool {
     const arr = vm.heap.values(vm.heap.field(l, coll.L.items).asRef());
     if (m > hi - lo) {
         std.mem.copyBackwards(Value, arr[lo + m .. new_len], arr[hi..n]);
-    } else if (m < hi - lo) std.mem.copyForwards(Value, arr[lo + m .. new_len], arr[hi..n]);
+    } else if (m < hi - lo) @memmove(arr[lo + m .. new_len], arr[hi..n]);
     @memcpy(arr[lo .. lo + m], object.tupleItems(vm, copy.asRef()));
     if (new_len < n) @memset(arr[new_len..n], .none);
     vm.heap.field(l, coll.L.len).* = Value.small(new_len).?;
@@ -618,7 +618,7 @@ pub fn nativeDelItem(vm: *Vm, o: Value, k: Value) Err!bool {
                 const n = coll.listLen(vm, l);
                 const at: u32 = @intCast(normalize(vm, i, n, "list assignment") catch return vm.raiseMsg(.IndexError, "list assignment index out of range"));
                 const arr = coll.listItems(vm, l);
-                std.mem.copyForwards(Value, arr[at .. n - 1], arr[at + 1 .. n]);
+                @memmove(arr[at .. n - 1], arr[at + 1 .. n]);
                 coll.listSetLen(vm, l, n - 1);
                 return true;
             }
@@ -660,7 +660,7 @@ pub fn nativeDelItem(vm: *Vm, o: Value, k: Value) Err!bool {
             if (try indexArg(vm, k)) |i| {
                 const data = bytesOf(vm, o);
                 const at = normalize(vm, i, data.len, "bytearray") catch return vm.raiseMsg(.IndexError, "bytearray index out of range");
-                std.mem.copyForwards(u8, data[at .. data.len - 1], data[at + 1 ..]);
+                @memmove(data[at .. data.len - 1], data[at + 1 ..]);
                 bytearraySetLen(vm, o.asRef(), data.len - 1);
                 return true;
             }

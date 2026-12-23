@@ -1859,7 +1859,7 @@ pub const Vm = struct {
         if (new_len > arr.len) return false;
         if (m > hi_at - lo_at) {
             std.mem.copyBackwards(Value, arr[lo_at + m .. new_len], arr[hi_at..n]);
-        } else if (m < hi_at - lo_at) std.mem.copyForwards(Value, arr[lo_at + m .. new_len], arr[hi_at..n]);
+        } else if (m < hi_at - lo_at) @memmove(arr[lo_at + m .. new_len], arr[hi_at..n]);
         @memcpy(arr[lo_at .. lo_at + m], src);
         if (new_len < n) @memset(arr[new_len..n], .none);
         lv[coll.L.len] = num_fast.makeSmall(new_len).?;

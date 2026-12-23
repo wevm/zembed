@@ -1558,7 +1558,7 @@ fn bytearrayPop(vm: *Vm, a: Args) Err!Value {
     if (i < 0 or i >= n) return vm.raiseMsg(.IndexError, "pop index out of range");
     const at: usize = @intCast(i);
     const v = data[at];
-    std.mem.copyForwards(u8, data[at .. data.len - 1], data[at + 1 ..]);
+    @memmove(data[at .. data.len - 1], data[at + 1 ..]);
     seq.bytearraySetLen(vm, ba_v.asRef(), data.len - 1);
     return Value.small(v).?;
 }
@@ -1593,7 +1593,7 @@ fn bytearrayDelitem(vm: *Vm, a: Args) Err!Value {
     if (j < 0 or j >= n) return vm.raiseMsg(.IndexError, "bytearray index out of range");
     const d = vm.heap.data(vm.heap.field(ba_v.asRef(), 1).asRef());
     const k: usize = @intCast(j);
-    std.mem.copyForwards(u8, d[k .. data.len - 1], d[k + 1 .. data.len]);
+    @memmove(d[k .. data.len - 1], d[k + 1 .. data.len]);
     seq.bytearraySetLen(vm, ba_v.asRef(), data.len - 1);
     return .none;
 }
@@ -1627,7 +1627,7 @@ fn bytearraySet(vm: *Vm, a: Args) Err!Value {
     try seq.bytearrayReserve(vm, ba_v, n);
     if (n > 0) {
         const d = vm.heap.data(vm.heap.field(ba_v, 1).asRef());
-        std.mem.copyForwards(u8, d[0..n], seq.bytesOf(vm, a.at(1)));
+        @memmove(d[0..n], seq.bytesOf(vm, a.at(1)));
     }
     seq.bytearraySetLen(vm, ba_v, n);
     return .none;

@@ -531,7 +531,7 @@ fn listPop(vm: *Vm, a: Args) Err!Value {
     const at: u32 = @intCast(i);
     const arr = coll.listItems(vm, l);
     const v = arr[at];
-    std.mem.copyForwards(Value, arr[at .. n - 1], arr[at + 1 .. n]);
+    @memmove(arr[at .. n - 1], arr[at + 1 .. n]);
     coll.listSetLen(vm, l, n - 1);
     return v;
 }
@@ -547,7 +547,7 @@ fn listRemove(vm: *Vm, a: Args) Err!Value {
         if (eq) {
             const n = coll.listLen(vm, l);
             const arr = coll.listItems(vm, l);
-            std.mem.copyForwards(Value, arr[i .. n - 1], arr[i + 1 .. n]);
+            @memmove(arr[i .. n - 1], arr[i + 1 .. n]);
             coll.listSetLen(vm, l, n - 1);
             return .none;
         }

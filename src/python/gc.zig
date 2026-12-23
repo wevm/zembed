@@ -463,6 +463,11 @@ fn slide(p: *const Plan) void {
     const h = p.heap;
     var off: u32 = p.fixed;
     const top = h.top;
+    // Live cells that sit next to each other move together, so each run of them costs one
+    // `@memmove`. A run keeps the distance between its old and new offsets.
+    var run_from: u32 = off;
+    var run_to: u32 = off;
+    var run_len: u32 = 0;
     while (off < top) {
         const hd = h.header(off);
         if (hd.mark == 0) {
@@ -474,10 +479,28 @@ fn slide(p: *const Plan) void {
         assert(dest <= off);
         hd.mark = 0;
         hd.forward = 0;
-        if (dest != off) std.mem.copyForwards(u8, h.bytes[dest .. dest + size], h.bytes[off .. off + size]);
+        if (run_len != 0 and run_from + run_len == off) {
+            // Cells that sat next to each other land next to each other.
+            assert(run_to + run_len == dest);
+            run_len += size;
+        } else {
+            moveRun(h, run_to, run_from, run_len);
+            run_from = off;
+            run_to = dest;
+            run_len = size;
+        }
         off += size;
     }
+    moveRun(h, run_to, run_from, run_len);
     assert(off == top);
+}
+
+/// Moves `len` bytes from `from` down to `to`, where the ranges may overlap.
+fn moveRun(h: *Heap, to: u32, from: u32, len: u32) void {
+    assert(to <= from);
+    assert(from + len <= h.top);
+    if (len == 0 or to == from) return;
+    @memmove(h.bytes[to..][0..len], h.bytes[from..][0..len]);
 }
 
 /// Drain the mark stack, and after an overflow rescan marked cells until no mark is lost.

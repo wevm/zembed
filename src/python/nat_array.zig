@@ -602,7 +602,7 @@ fn drop(vm: *Vm, a: Args) Err!Value {
             removed += 1;
             continue;
         }
-        std.mem.copyForwards(u8, data[w * s.size ..][0..s.size], data[r * s.size ..][0..s.size]);
+        @memmove(data[w * s.size ..][0..s.size], data[r * s.size ..][0..s.size]);
         w += 1;
     }
     assert(removed == s.n);
