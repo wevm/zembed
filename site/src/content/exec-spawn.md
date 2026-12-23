@@ -1,19 +1,23 @@
 # Exec and spawn
 
-Zembed runs a script in two ways. `exec` is automatic: the sandbox runs the script to the end and returns a [result](#errors). `spawn` is manual: the harness drives a live cell and answers the calls the sandbox cannot.
+`exec` runs a script to the end, and `spawn` lets the harness drive the cell and answer calls.
 
-|Question|`exec`|`spawn`|
+```mermaid
+flowchart LR
+  missing["Missing tool call"] -->|"exec"| denied["Run stops · denied"]
+  missing -->|"spawn"| pending["state.pending"]
+  pending -->|"harness resolves"| resumed["Run resumes"]
+```
+
+A tool passed to `Sandbox.create` is supplied, and so are the defaults `js` and `fs`. A tool without a handler, or one a [view](#scopes) leaves out, is missing.
+
+|The guest calls|`exec`|`spawn` with `for await`|
 |---|---|---|
-|Who drives the run|The sandbox, to the end|The harness, with `for await`|
-|A tool the sandbox supplies|Runs|Runs inside the loop|
-|A tool the sandbox lacks|Fails the run with `denied`|Returns to the harness as a pending call|
-|Snapshot and replay|No|Yes|
+|A supplied tool|Runs it|Runs it inside the loop|
+|A missing tool|Stops with `denied`|Yields it in `state.pending`|
+|`setTimeout`|Fires it|Fires it, unless `timers` is `manual`|
 
-**A tool passed to `Sandbox.create` is supplied.** The sandbox holds its handler, so both modes run it, synchronous or async, and return its value to the guest. The defaults `js` and `fs` count too.
-
-**A tool the guest calls without a handler is missing.** Guest code can call any name under `tools`, such as `tools.approve()`. `exec` has no one to ask, so it stops the run. `spawn` passes the call to the harness and waits for its answer.
-
-**Example: stop at a missing tool with `exec`.** The sandbox supplies `weather` but not `approve`. Watch where the run stops.
+**Example: stop at a missing tool with `exec`.** The sandbox supplies `weather` but not `approve`.
 
 ```ts
 // Run a script whose second tool the sandbox lacks.
@@ -108,9 +112,9 @@ do {
 }
 ```
 
-The sandbox runs `weather` and prints `sunny`. The run then stops with `denied`, names `approve` in `tool` and keeps the output printed before the stop.
+The run prints `sunny`, then stops with `denied`, names `approve` in `tool` and keeps the output.
 
-**Example: answer the missing tool with `spawn`.** The same sandbox runs the same script. The loop runs `weather` itself and yields only `approve`.
+**Example: answer the missing tool with `spawn`.** The loop runs `weather` itself and yields only `approve`.
 
 ```ts
 // Run the same script and answer the call the sandbox lacks.
@@ -197,25 +201,12 @@ let run = try cell.result()!.get()
 precondition(run.output == [.text("sunny"), .text("true")])
 ```
 
-The loop yields once, with `approve` and its input. The harness answers `true`, and the result holds `sunny`, then `true`.
+The harness answers `true`, and the result holds `sunny`, then `true`.
 
-**Every call the guest makes takes one of these paths.**
+**A session turn rejects a missing tool inside the guest.** The guest can catch the error, and the turn continues.
 
-|The guest calls|`exec`|`spawn` with `for await`|
-|---|---|---|
-|A supplied tool, synchronous or async|Runs it and returns the value|Runs it inside the loop and returns the value|
-|A tool the sandbox lacks|Stops with `denied` and names it in `tool`|Yields it in `state.pending` for `resolve` or `reject`|
-|`setTimeout`|Fires it at the deadline|Fires it inside the loop, unless `timers` is `manual`|
-|A file outside the permissions|Throws an error the guest can catch|Throws an error the guest can catch|
-
-**The loop runs supplied tools, not `resolve`.** A cell driven by hand without `for await` lists supplied calls in `state.pending` too, and the harness answers them itself.
-
-**A view narrows what counts as supplied.** A tool that a [`scope`](#scopes) view or the `tools` option of `exec` leaves out is missing for that run, even when `Sandbox.create` registered it.
-
-**A session turn rejects a missing tool inside the guest.** `session.exec` runs supplied tools and fires [timers](#timers) like `exec`. A missing tool throws an error the guest can catch, and the turn continues.
-
-**Use `exec` when the sandbox owns every tool.** One call returns the result, and a missing tool is a bug the result names. Use `spawn` when the harness keeps its own permission checks, journal or dispatch, or needs a [snapshot](#snapshots) between calls.
+**Use `exec` when the sandbox owns every tool.** Use `spawn` when the harness keeps its own checks or needs a [snapshot](#snapshots).
 
 > **Manual cells**
 >
-> [Manual cells](#manual) covers the loop in full: answering calls by hand, rejecting them, owning timers and replaying a cell from its answers.
+> [Manual cells](#manual) covers the loop in full: answering calls by hand, rejecting them and owning timers. [Replay](#replay) covers replaying a cell.

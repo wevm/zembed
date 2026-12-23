@@ -1,23 +1,19 @@
 # Permissions
 
-Permissions decide what the installed tools may reach: file paths, environment variables and network hosts. Pass them to `Sandbox.create`, and narrow them on a [view](#scopes). Permissions grant access and never install a tool.
+Permissions decide which file paths, environment variables and network hosts the installed tools may reach.
 
-|Field|Grants|Default|
-|---|---|---|
-|`read`|Reading files at or under each absolute path|`['/work']`|
-|`write`|Changing files at or under each absolute path|`['/work']`|
-|`env`|Keeping only these [environment variable](#environment) names|Every variable the sandbox was given|
-|`net`|Guest `fetch` to these exact hostnames over HTTPS, through the [network](#network) tool|`[]`|
+```mermaid
+flowchart LR
+  call["Tool call"] --> check["Check grant<br/>path · variable · host"]
+  check -->|"granted"| resource["Resource"]
+  check -->|"refused"| error["Error the<br/>script can catch"]
+```
 
-**File roots.** A value that names `read` or `write` replaces both lists, so `{ read: [], write: [] }` denies all file access. A value with only `env` or `net` leaves the file roots unchanged. Guarded edits need read access as well as write access.
+`read` and `write` list absolute path roots, `/work` by default. Naming either replaces both. `env` keeps the named [variables](#environment), and `net` lists exact HTTPS hosts for the [network](#network) tool.
 
-**Refusals.** A refused path or host throws an error inside the script, which the script can catch, and the run continues.
+Pass permissions to `Sandbox.create` and narrow them on a [view](#scopes). They never install a tool. A refused path or host throws inside the script, and the run continues.
 
-A refused path reads `Tool failed` in TypeScript and `Denied` in Zig and Rust. A refused host reads `Denied` in every SDK. A call to a tool the view lacks stops the run with `denied` instead, as [Scopes and views](#scopes) shows.
-
-**Network hosts.** A hostname is lowercase letters, digits, dots and hyphens. A host grant requires the [network](#network) tool, which sends each hop through the application's transport. The sandbox rechecks each redirect, follows at most five and reads at most 1 MiB.
-
-**Example: allow one output file.** The script may read all of `/work` but write only `/work/report.txt`. Its write to a notes file throws inside the script.
+**Example: allow one output file.** The script may write only `/work/report.txt`, so its notes write throws.
 
 ```ts
 // Write the report, then try to write notes beside it.
@@ -112,9 +108,9 @@ let result = try await sandbox.js.exec(
 precondition(result.output == [.text("notes.txt refused")])
 ```
 
-The report write succeeds, and the script catches the refused notes write and prints `notes.txt refused`.
+The report write succeeds, and the script prints `notes.txt refused`.
 
-**Example: narrow the allowed hosts.** The owner allows a price API and an image CDN through one transport. A pricing view keeps only the API, so asking for the CDN again fails.
+**Example: narrow the allowed hosts.** A pricing view keeps only the price API, so asking for the image CDN again fails.
 
 ```ts
 // Keep one host on a view, then ask for the other again.
@@ -209,7 +205,7 @@ do {
 }
 ```
 
-The wider scope fails with `denied`, since the pricing view no longer holds `images.example.com`.
+The wider scope fails with `denied`.
 
 > **Tools carry authority**
 >

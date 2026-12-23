@@ -1,18 +1,18 @@
 # Run JavaScript
 
-`sandbox.js.exec(source, options?)` runs one JavaScript module to the end and returns its [result](#errors). A harness uses it for one-off scripts that need no state from an earlier run. [Exec and spawn](#exec-spawn) covers the manual alternative.
+`sandbox.js.exec` runs one JavaScript module in a fresh cell and returns its [result](#errors).
 
-Each call creates a cell, runs it to the end and releases it. The module starts with fresh globals and may use top-level `await`. It reaches [tools](#guest-tools) within the sandbox's [permissions](#permissions) and [limits](#limits).
+```mermaid
+flowchart LR
+  source["Source"] --> cell["Cell"]
+  cell -->|"last expression"| value["value"]
+  cell -->|"text, image"| output["output"]
+  cell -->|"console"| logs["logs"]
+```
 
-A top-level `return`, or else the module's last expression statement, sets `result.value`, which crosses as JSON. A promise there is awaited first. A value that `JSON.stringify` omits, such as a function, leaves no value, and one it refuses, such as a BigInt or a cycle, fails the run with a `TypeError`.
+The module starts with fresh globals and may use top-level `await`. Its top-level `return` or last expression becomes `result.value`, as JSON. `text` and `image` emit the items the model reads, in order. `console` writes lines to `result.logs`.
 
-The guest calls `text(value)` and `image(dataUrl, detail?)` for content the model reads. `result.output` lists every item in emission order. `text` serializes objects and arrays as JSON. `image` takes a base64 data URL and a detail of `auto`, `low`, `high` or `original`, with `high` as the default. Codex's `audio`, `generatedImage` and `content` add their items too, and `notify(text)` emits a `notice` event.
-
-`console.log`, `info`, `warn`, `error` and `debug` write lines to `result.logs`, apart from the output. Each line joins its arguments with spaces and prints an error with its stack.
-
-A fresh run fires [timers](#timers). It ends once no promise remains pending and drops a timer that has not fired.
-
-**Example: return a quote.** The module's last expression is an object, and `result.value` holds it.
+**Example: return a quote.** The module's last expression is an object.
 
 ```ts
 // Return a quote to the host as JSON.
@@ -66,9 +66,9 @@ precondition(result.value == ["units": 2, "total": 42])
 precondition(result.logs[0].text == "pricing")
 ```
 
-The run ends with `ok`, the value `{"units":2,"total":42}`, one log line and no output items.
+The run ends with `ok`, the value `{"units":2,"total":42}` and the log line `pricing`.
 
-**Example: emit a chart with a caption.** The output keeps the image and the text in the order the guest emits them.
+**Example: emit a chart with a caption.** The output keeps the order of the guest's calls.
 
 ```ts
 // Emit a chart, then its caption.
@@ -152,7 +152,7 @@ precondition(
 
 The output holds the chart with detail `low`, then the caption `Sales by month`.
 
-**Example: start each run with fresh globals.** The first run fills a cart, and the second run finds no `cart` global.
+**Example: start each run with fresh globals.** The first run sets a `cart` global.
 
 ```ts
 // The second run cannot read the first run's cart.
@@ -191,8 +191,78 @@ let next = try await sandbox.js.exec("text(typeof cart)") // [!code highlight]
 precondition(next.output == [.text("undefined")])
 ```
 
-The second run emits `undefined`. Use a [session](#sessions) to keep globals across turns.
+The second run emits `undefined`. A [session](#sessions) keeps globals across turns.
 
-> **Exec and spawn**
+**Await what a timer settles.** `setTimeout` fires at its deadline. A run ends once no promise remains pending and drops timers that have not fired.
+
+**Example: back off before a retry.** The guest awaits a promise that a 10 ms timer settles.
+
+```ts
+// Back off for 10 ms, then report the retry.
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+const session = sandbox.js.session.create()
+
+// [!code highlight:4]
+const result = await session.exec(`
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  text('retrying')
+`)
+console.log(result.output) // [{ text: 'retrying', type: 'text' }]
+```
+
+```zig
+// Back off for 10 ms, then report the retry.
+var session = try sandbox.js.session.create(.{});
+defer session.deinit();
+
+// [!code highlight:4]
+var result = try session.exec(
+    \\await new Promise((resolve) => setTimeout(resolve, 10))
+    \\text('retrying')
+, .{});
+defer result.deinit();
+
+std.debug.print("{s}\n", .{result.output[0].text}); // retrying
+```
+
+```rust
+// Back off for 10 ms, then report the retry.
+let mut session = sandbox.js.new_session()?;
+
+// [!code highlight:8]
+let result = session
+    .exec(
+        "
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        text('retrying')
+        ",
+    )
+    .await?;
+
+assert_eq!(
+    result.output,
+    [zembed::Output::Text("retrying".into())]
+);
+```
+
+```swift
+// Back off for 10 ms, then report the retry.
+let session = try sandbox.js.session.create()
+
+// [!code highlight:5]
+let result = try await session.exec(
+  """
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  text('retrying')
+  """)
+
+precondition(result.output == [.text("retrying")])
+```
+
+The turn emits `retrying` once the timer fires.
+
+> **Manual timers**
 >
-> `exec` is the automatic mode: it runs to the end without the harness. [Exec and spawn](#exec-spawn) compares it with manual `spawn` and shows what happens to a tool the sandbox lacks.
+> A [manual cell](#manual) fires timers in its `for await` loop. With `timers: 'manual'`, each arrives as a `timer` call, which the host resolves with `null` at its deadline.

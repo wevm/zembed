@@ -1,20 +1,19 @@
-# Cell inputs
+# Inputs
 
-A harness can pass JSON data to a cell beside its source. The source stays fixed, so the host never escapes or interpolates values into code.
+A cell reads JSON and binary data beside its source, so the host never interpolates values into code.
 
-Pass `context` to `sandbox.js.exec`, `sandbox.js.spawn` or `sandbox.js.session.create`. The host serializes it apart from the source, up to 1 MiB. A larger context fails with `invalid-limit` in TypeScript, `error.Limit` in Zig, `Error::Limit` in Rust and `HostError.limit` in Swift.
+```mermaid
+flowchart LR
+  source["Source"] --> cell["Cell"]
+  context["context · JSON"] -->|"cell.context"| cell
+  bytes["bytes · handles"] -->|"cell.bytes.take"| cell
+```
 
-The guest imports `zembed:cell` and reads `cell.context`. The value is deeply frozen, so an assignment to it throws. It reads `undefined` when the host passes no context.
+Pass `context` and `bytes` to `exec`, `spawn` or `session.create`. The guest imports `zembed:cell` to read them. A session shares its inputs across turns, and a [snapshot](#snapshots) keeps them. A child run from `tools.js.exec` receives only the inputs its parent passes.
 
-A session shares one context across all its turns. A [snapshot](#snapshots) keeps the context. A child run that the guest starts with `tools.js.exec` does not inherit it, and no other cell sees it. The guest passes a child its own with `tools.js.exec(source, { context })`, under the same 1 MiB cap.
+**Context is frozen JSON of up to 1 MiB.** An assignment to it throws, and it reads `undefined` when the host passes none.
 
-|Input|TypeScript|Zig|Rust|Swift|
-|---|---|---|---|---|
-|Context|`context: Json`|`.context` as JSON text|`context(Value)` on `Exec` or `SpawnOptions`|`context:` on `Exec` or `SpawnOptions`|
-|Session context|`session.create({ context })`|`SessionOptions.context`|`SessionOptions::context(Value)`|`SessionOptions(context:)`|
-|Oversize context|`invalid-limit`|`error.Limit`|`Error::Limit`|`HostError.limit`|
-
-**Example: read a cart from the context.** The source never changes, and each cell reads its customer and items from `cell.context`.
+**Example: read a cart from the context.** The source stays fixed, and only the context changes.
 
 ```ts
 // The source stays fixed. Only the context changes between cells.
@@ -91,6 +90,97 @@ precondition(
 
 The cell ends with `ok` and emits `Ada has 2 items`.
 
-> **Binary data**
+**Each byte handle is single use.** `take` returns a `Uint8Array` and deletes the handle. A cell holds at most 256 handles and 8 MiB.
+
+**Example: measure an uploaded CSV file.** The script takes seven bytes of orders, then tries again.
+
+```ts
+// The script takes the handle once, and a second take throws.
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+
+// [!code highlight:12]
+const cell = sandbox.js.spawn(
+  `
+  import * as cell from 'zembed:cell'
+  const orders = cell.bytes.take('orders.csv')
+  try {
+    cell.bytes.take('orders.csv')
+  } catch (error) {
+    text(orders.length + ' ' + error.name)
+  }
+`,
+  { bytes: { 'orders.csv': new TextEncoder().encode('Ada,42\n') } },
+)
+
+console.log(cell.state.events)
+// [{ text: '7 TypeError', type: 'text' }]
+```
+
+```zig
+// The script takes the handle once, and a second take throws.
+// [!code highlight:11]
+var cell = try sandbox.js.spawn(
+    \\import * as cell from 'zembed:cell'
+    \\const orders = cell.bytes.take('orders.csv')
+    \\try {
+    \\  cell.bytes.take('orders.csv')
+    \\} catch (error) {
+    \\  text(orders.length + ' ' + error.name)
+    \\}
+, .{ .bytes = &.{
+    .{ .name = "orders.csv", .data = "Ada,42\n" },
+} });
+defer cell.deinit();
+
+std.debug.print("{s}\n", .{cell.state().events[0].output.text});
+// 7 TypeError
+```
+
+```rust
+// The script takes the handle once, and a second take throws.
+use zembed::{Event, Output, SpawnOptions};
+// [!code highlight:12]
+let cell = sandbox.js.spawn_with(
+    "
+    import * as cell from 'zembed:cell'
+    const orders = cell.bytes.take('orders.csv')
+    try {
+      cell.bytes.take('orders.csv')
+    } catch (error) {
+      text(orders.length + ' ' + error.name)
+    }
+    ",
+    SpawnOptions::default().bytes("orders.csv", b"Ada,42\n"),
+)?;
+
+assert_eq!(
+    cell.state().events,
+    [Event::Output(Output::Text("7 TypeError".into()))]
+);
+```
+
+```swift
+// The script takes the handle once, and a second take throws.
+// [!code highlight:11]
+let cell = try sandbox.js.spawn(
+  """
+  import * as cell from 'zembed:cell'
+  const orders = cell.bytes.take('orders.csv')
+  try {
+    cell.bytes.take('orders.csv')
+  } catch (error) {
+    text(orders.length + ' ' + error.name)
+  }
+  """,
+  SpawnOptions(bytes: ["orders.csv": Array("Ada,42\n".utf8)]))
+
+precondition(cell.state.events == [.output(.text("7 TypeError"))])
+```
+
+The script prints `7 TypeError`: the file's length, then the error from the second take.
+
+> **JSON or bytes**
 >
-> Pass binary data with [`bytes`](#bytes) instead of a number array in `context`.
+> Use `context` for structured data and `bytes` for binary data. A number array in `context` costs up to eight heap bytes per byte.

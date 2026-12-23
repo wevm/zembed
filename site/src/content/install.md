@@ -1,10 +1,8 @@
 # Getting started
 
-Install one SDK, create a sandbox and run a script. The script calls `text` to send its answer back to the application.
+Install one SDK, create a sandbox and run a script that sends its answer back with `text`.
 
-The SDKs share one release. TypeScript needs Node.js 23.6 or later, and Node.js 24 for `await using`. The Zig SDK builds the engine with Zig 0.17.1, so Zig must be on `PATH`.
-
-Swift needs Swift 6 and Xcode 16. Each release ships `Zembed.xcframework`, so Swift needs no Zig. The Rust crate of a tagged release links a [prebuilt core](#rust-sdk) for Linux, macOS and Windows, so Rust needs no Zig either.
+TypeScript needs Node.js 23.6, or 24 for `await using`. Zig needs Zig 0.17.1 on `PATH`. Rust links a [prebuilt core](#rust-sdk), and Swift needs Swift 6 and Xcode 16.
 
 ```sh
 # TypeScript.
@@ -21,7 +19,7 @@ cargo add --git https://github.com/wevm/zembed --tag v0.34.1 zembed
 # .package(url: "https://github.com/wevm/zembed", from: "0.25.12")
 ```
 
-**Example: total an order.** Each program creates a sandbox and runs one script that adds two prices. The script returns its answer through `text`.
+**Example: total an order.** Each program runs one script that adds two prices.
 
 ```ts
 // Run one script. Save as main.ts and run `node main.ts`.
@@ -87,11 +85,9 @@ let result = try await sandbox.js.exec(
 precondition(result.output == [.text("42")])
 ```
 
-The [result](#errors) reports `ok` with one text item, `42`. Each program closes the sandbox when it ends.
+The [result](#errors) reports `ok` with one text item, `42`.
 
-The Zig tabs on later pages run inside this `main`, and the Rust tabs inside this `run` function. The Swift tabs run as top-level code in `main.swift`. Each assumes a `sandbox` created as above unless the example creates its own.
-
-Next, [register a custom tool](#custom-tools), [grant permissions](#permissions) or [set resource limits](#limits).
+**Later tabs run inside these programs.** Zig tabs run inside this `main`, Rust tabs inside `run`, and Swift tabs in `main.swift`. Each assumes this `sandbox` unless it creates its own.
 
 > **Host and guest**
 >

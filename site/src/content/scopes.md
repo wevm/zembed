@@ -1,16 +1,21 @@
 # Scopes and views
 
-`scope` returns a view: a narrower handle on the same sandbox for one task. A view shares the owner's files and tools but cannot close the sandbox or regain anything its parent lacks.
+`scope` returns a view: a narrower handle on the same sandbox for one task.
 
-A scope can narrow four things. `tools` keeps only the named tools, including `js` and `fs`, and `tools: []` disables every tool. `limits` lowers the ceilings, and `permissions` narrows file roots, variables and hosts. `cwd` moves the directory for relative paths. An omitted field inherits the parent's value, and asking for more than the parent has throws `denied`.
+```mermaid
+block-beta
+  columns 1
+  block:owner["Owner · sandbox ceiling"]
+    columns 1
+    block:view["View · inherited or lower"]
+      run["Run · one request"]
+    end
+  end
+```
 
-One run can narrow further with the same `tools` and `limits` options, without changing later runs. A view without `js` rejects `exec` before the guest starts.
+A scope narrows `tools`, `limits`, `permissions` and `cwd`. An omitted field inherits the parent's value, and asking for more than the parent holds throws `denied`. One run narrows `tools` and `limits` again without changing later runs.
 
-`revoke()` cancels the view's active runs and refuses new work. Its descendants expire with it, while the owner and sibling views keep their grants. Revocation cannot undo a write that already happened.
-
-![The owner sets the ceiling. A view can only narrow it, and one run can narrow it again.](/scope.svg)
-
-**Example: drop a tool for one run.** The sandbox installs a market tool, but one run keeps only JavaScript. The run's call to the market stops it.
+**Example: drop a tool for one run.** The run keeps only JavaScript, so its call to the market stops it.
 
 ```ts
 // Run one script without the market tool.
@@ -99,7 +104,14 @@ do {
 
 The run stops with `denied` and names `market.price`.
 
-**Example: revoke a finished task.** A subtask works on a narrower view made from the task's view. Revoking the task's view expires both.
+```mermaid
+flowchart LR
+  revoke["task.revoke()"] --> task["Task view<br/>expires"]
+  task --> subtask["Subtask view<br/>expires"]
+  revoke -.-> owner["Owner keeps<br/>its grants"]
+```
+
+**Example: revoke a finished task.** `revoke()` cancels a view's runs and expires the views made from it. The owner and siblings keep their grants.
 
 ```ts
 // Revoke a task's view, then use its subtask's view.
@@ -158,4 +170,4 @@ The subtask's view fails with `closed`.
 
 > **Share one sandbox**
 >
-> Give each task its own view of one sandbox. The tasks share files and tools, and revoking one leaves the others running.
+> Give each task its own view of one sandbox. Revocation never undoes a finished write.

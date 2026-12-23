@@ -1,21 +1,16 @@
 # Node fs compatibility
 
-The Node library lets scripts written for Node read and write the virtual filesystem. A harness can run model code that imports `node:fs` without rewriting it for `tools.fs`.
+The Node library lets scripts written for Node read and write the virtual filesystem.
 
-Enable the library with `javascript({ lib: ['node'] })` in TypeScript, `-Dlib=node` in Zig and Swift or the `node` feature in Rust. One adapter then serves `require('fs')`, static imports and dynamic imports, with or without the `node:` prefix. `fs`, `fs/promises` and the callback API all reach the files that the host and `tools.fs` see.
+Enable the `node` [library](#libraries). Then `require('fs')`, `node:fs` and `fs/promises` reach the host's files, in promise, synchronous and callback forms.
 
-The table compares the promise methods with [Node 26.13.1](https://nodejs.org/download/release/v26.13.1/docs/api/fs.html). The synchronous and callback forms of each method behave the same way.
-
-|`fs/promises` methods|Behavior on the virtual filesystem|
+|Methods|Behavior|
 |---|---|
-|`access`, `appendFile`, `copyFile`, `cp`, `mkdir`, `mkdtemp`, `open`, `readFile`, `readdir`, `realpath`, `rename`, `rm`, `rmdir`, `stat`, `truncate`, `unlink`, `writeFile`|Read and change the shared files and directories. A handle from `open` belongs to the run that opened it. The synchronous bridge limits each message to 1 MiB.|
-|`chmod`, `chown`, `utimes`, `lutimes`, `lstat`, `link`, `readlink`, `symlink`|Read and change the [metadata](#files) that the host and the shell see. A loop of links reports `ELOOP`, and `readlink` on a file reports `EINVAL`.|
-|`lchmod`, `lchown`|Follow the link and change its target. `lutimes` sets the times of the link itself.|
-|`glob`, `opendir`, `statfs`, `watch`, `mkdtempDisposable`|Absent. Call `tools.fs.glob` for pattern matches.|
+|`readFile`, `writeFile`, `open`, `mkdir`, `rename`, `rm`, `stat` and the other file calls|Read and change the shared tree|
+|`chmod`, `chown`, `utimes`, `lstat`, `link`, `readlink`, `symlink`|Read and change shared [metadata](#files)|
+|`glob`, `opendir`, `statfs`, `watch`, `mkdtempDisposable`|Absent. Call `tools.fs.glob` instead.|
 
-Paths follow the [virtual filesystem](#files) rules. Relative paths start at `cwd`. With a TypeScript [store](#persistence), a [manual cell](#manual) waits for writes to commit at `next()`. A deterministic replay reads the original answers without repeating the writes.
-
-**Example: read through Node, write through the tool.** The host seeds a price. The script reads it with `node:fs/promises` and saves a total with `tools.fs`.
+**Example: read through Node, write through the tool.** The script reads a price with `node:fs/promises` and saves a total with `tools.fs`.
 
 ```ts
 // Enable the Node library, then mix Node calls with the fs tool.
@@ -111,6 +106,8 @@ precondition(total == Array("42".utf8))
 
 The host reads `42` from `/work/total`.
 
+**The synchronous bridge caps messages.** Each message holds at most 1 MiB.
+
 > **Fresh globals**
 >
-> Each fresh run loads the adapter again, so file handles end with the run. File contents and metadata persist in the virtual filesystem until the sandbox closes.
+> Each fresh run loads the adapter again, so file handles end with the run. File contents persist until the sandbox closes.

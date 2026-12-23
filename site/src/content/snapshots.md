@@ -1,18 +1,242 @@
-# Snapshots and restore
+# Checkpoints and snapshots
 
-For ordinary recovery, save a [checkpoint](#manual) at a wait from `next()`. It keeps the pending calls, output, limits and workspace identity together. A raw snapshot copies one JavaScript realm. It cannot represent a live JavaScript, shell or Python child.
+A checkpoint saves a cell at a wait, so another sandbox can restore it and continue.
 
-`cell.snapshot()` returns the bytes for a standalone cell or a manual turn. `session.snapshot()` also works while the session is idle. The snapshot keeps pending promises, variables, the stack, the [context](#inputs) and the remaining fuel budget. It stays valid after the original cell closes.
+```mermaid
+flowchart LR
+  a["Worker A"] -->|"wait"| cp["Checkpoint"]
+  cp -->|"restore"| b["Worker B"]
+  b -->|"next()"| done["Continues"]
+```
 
-`sandbox.js.restore({ snapshot })` resumes a standalone cell, and `sandbox.js.session.restore({ snapshot })` resumes a session. A restored waiting cell lists its outstanding calls in `pending` without emitting them again as events. Match each call to its original ID before answering it.
+`checkpoint()` at a wait from `next()` keeps the pending calls, output, remaining budgets, timer policy and unread answers. A raw `snapshot()` copies one JavaScript realm with its promises, stack, [context](#inputs) and fuel. A snapshot holds no host authority, so the restoring [view](#scopes) supplies files, variables and tools.
 
-A restored paused cell can show empty `events` and `pending`. Call `proceed()` until the next wait reveals any call from before the pause.
+**Restore with replies in delivery order.** Restore checks each reply against the saved wait before the guest runs. A duplicate or unknown ID fails with `unknown-call`, and a partial list leaves the other calls open.
 
-**Restore through the view that should own the cell.** A snapshot holds no host authority. The restoring sandbox or scope supplies the file roots, variables and tools. To narrow a restored cell, restore it through `scope({ permissions })`.
+**Example: resume an order when its freight quote arrives.** The checkpoint keeps the subtotal and the unanswered request together.
 
-**Restore with the release that wrote the snapshot.** A snapshot moves between the TypeScript, Zig, Rust and Swift SDKs. Restore refuses a snapshot from another build or image with `stale-snapshot` (`error.StaleSnapshot`, `Error::StaleSnapshot`, `HostError.staleSnapshot`), so keep that build until every waiting cell settles. Damaged bytes fail with `invalid-snapshot`. To outlive a release, keep a deterministic cell's [answers](#manual) and replay them.
+```ts
+// Save the order before requesting freight.
+import { Sandbox } from 'zembed'
 
-The TypeScript `restore` takes `limits` and Rust `restore_with_limits` takes `Limits`, to restrict the saved budget or choose the heap size.
+await using sandbox = await Sandbox.create()
+using order = sandbox.js.spawn(`
+  const subtotal = 48
+  return subtotal + await tools.freight('Lisbon')`)
+
+const { id } = (await order.next())!.pending[0]!
+const checkpoint = await order.checkpoint() // [!code highlight]
+
+// [!code highlight:4]
+using resumed = sandbox.js.restore({
+  checkpoint,
+  replies: [{ id, value: 7 }],
+})
+await resumed.next()
+
+const result = resumed.result
+if (result?.status === 'ok') console.log(result.value) // 55
+```
+
+```zig
+// Save the order before requesting freight.
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
+defer sandbox.deinit();
+const id, const checkpoint = save: {
+    var order = try sandbox.js.spawn(
+        \\const subtotal = 48
+        \\return subtotal + await tools.freight('Lisbon')
+    , .{});
+    defer order.deinit();
+    const wait = (try order.next()).?;
+    break :save .{ wait.pending[0].id, try order.checkpoint() }; // [!code highlight]
+};
+defer init.gpa.free(checkpoint);
+
+// [!code highlight:3]
+var resumed = try sandbox.js.restoreCheckpoint(checkpoint, &.{
+    .{ .resolve = .{ .id = id, .value = "7" } },
+});
+defer resumed.deinit();
+_ = try resumed.next();
+
+var result = try resumed.result(null);
+defer result.deinit();
+try std.testing.expectEqualStrings("55", result.value.?);
+```
+
+```rust
+// Save the order before requesting freight.
+use zembed::{Reply, Sandbox, json};
+
+let sandbox = Sandbox::new()?;
+let (id, checkpoint) = {
+    let mut order = sandbox.js.spawn(
+        "const subtotal = 48
+         return subtotal + await tools.freight('Lisbon')",
+    )?;
+    let wait = order.next().await?.ok_or("missing wait")?;
+    let id = wait.pending.first().ok_or("missing quote")?.id();
+    (id, order.checkpoint()?) // [!code highlight]
+};
+
+// [!code highlight:8]
+let mut resumed = sandbox.js.restore_checkpoint(
+    &checkpoint,
+    &[Reply::Resolve {
+        id,
+        value: json!(7),
+        now: None,
+    }],
+)?;
+resumed.next().await?;
+
+let result = resumed.result().ok_or("missing order")??;
+assert_eq!(result.value, Some(json!(55)));
+```
+
+```swift
+// Save the order before requesting freight.
+import Zembed
+
+let sandbox = try await Sandbox.create()
+let id: UInt32
+let checkpoint: [UInt8]
+do {
+  let order = try sandbox.js.spawn("""
+    const subtotal = 48
+    return subtotal + await tools.freight('Lisbon')
+    """)
+  id = try await order.next()!.pending[0].id
+  checkpoint = try order.checkpoint() // [!code highlight]
+}
+
+// [!code highlight:3]
+let resumed = try sandbox.js.restore(
+  checkpoint: checkpoint, replies: [.resolve(id, 7)]
+)
+_ = try await resumed.next()
+
+let result = try resumed.result()!.get()
+precondition(result.value == 55)
+```
+
+The first `next()` delivers the quote, and the order totals `55`. Without replies, `next()` returns the original calls.
+
+**Restore into a fresh sandbox with the same tools, grants and mounts.** Without a store, the checkpoint carries the private files. A different workspace, mount version or tool declaration fails with `stale-snapshot`. Capture outside a wait fails with `not-paused`.
+
+**Save the outer cell.** When a shell or Python child waits, the outer `next()` returns its request. Answer the distinct IDs in the outer `pending` list.
+
+**Example: quote a parcel without sharing the order.** The shell starts Python, and the harness sees only the freight request for Lisbon.
+
+```ts
+// Quote the destination without passing the carrier the order.
+import { Sandbox } from 'zembed'
+import { python, sh } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({
+  tools: [sh(), python()],
+})
+using order = sandbox.sh.spawn(`
+  python -c 'print(48 + int(tools.freight("Lisbon")))'`)
+
+for await (const state of order) {
+  const call = state.pending[0]!
+  if (
+    call.type === 'tool' &&
+    call.name === 'freight' &&
+    call.input === 'Lisbon'
+  )
+    order.resolve({ id: call.id, value: '7' }) // [!code highlight]
+  else order.reject({ id: call.id, message: 'No quote' })
+}
+
+console.log(order.result?.value?.stdout.trim()) // 55
+```
+
+```zig
+// Quote the destination without passing the carrier the order.
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .tools = &.{ sdk.sh(), sdk.python() },
+});
+defer sandbox.deinit();
+var order = try sandbox.sh.spawn(
+    \\python -c 'print(48 + int(tools.freight("Lisbon")))'
+, .{});
+defer order.deinit();
+
+while (try order.next()) |state| {
+    const call = state.pending[0];
+    if (std.mem.eql(u8, call.tool, "freight") and
+        std.mem.eql(u8, call.input, "\"Lisbon\""))
+    {
+        try order.resolve(.{ .id = call.id, .value = "\"7\"" }); // [!code highlight]
+    } else try order.reject(.{ .id = call.id, .message = "No quote" });
+}
+
+var result = try order.result(null);
+defer result.deinit();
+try std.testing.expectEqualStrings(
+    \\{"exitCode":0,"stderr":"","stdout":"55\n"}
+, result.value.?);
+```
+
+```rust
+// Quote the destination without passing the carrier the order.
+use zembed::{Call, Sandbox, sandbox};
+
+let sandbox = Sandbox::create(
+    sandbox::Create::default()
+        .tools(vec![sandbox::sh(), sandbox::python()]),
+)?;
+let mut order = sandbox.sh.spawn(
+    r#"python -c 'print(48 + int(tools.freight("Lisbon")))'"#,
+)?;
+
+while let Some(state) = order.next().await? {
+    let call = state.pending.first().ok_or("missing quote")?;
+    let id = call.id();
+    if matches!(call, Call::Tool { tool, input, .. }
+        if tool == "freight" && input == "Lisbon")
+    {
+        order.resolve(id, "7")?; // [!code highlight]
+    } else {
+        order.reject(id, "No quote")?;
+    }
+}
+
+let result = order.result().ok_or("missing order")??;
+assert_eq!(
+    result.value.as_ref().and_then(|v| v.get("stdout")),
+    Some(&zembed::json!("55\n"))
+);
+```
+
+```swift
+// Quote the destination without passing the carrier the order.
+import Zembed
+
+let sandbox = try await Sandbox.create(Create(tools: [sh(), python()]))
+let order = try sandbox.sh.spawn("""
+  python -c 'print(48 + int(tools.freight("Lisbon")))'
+  """)
+
+while let state = try await order.next() {
+  let call = state.pending[0]
+  if case .tool(let id, "freight", .string("Lisbon"), _) = call {
+    try order.resolve(id, "7") // [!code highlight]
+  } else {
+    try order.reject(call.id, "No quote")
+  }
+}
+
+let result = try order.result()!.get()
+precondition(result.value?["stdout"] == "55\n")
+```
+
+Python adds the quote to the subtotal, and the shell prints `55`.
+
+**Exchange edits at a live wait.** On a [read-only mount](#backends), apply a Hand's edits with `sandbox.fs.apply('/repo', edits, { base })` before answering. `apply` changes every file or none, and a conflict leaves the sandbox as it was.
 
 **Example: approve a refund after restore.** The original cell closes while it waits, and the restored copy receives the approval.
 
@@ -92,6 +316,6 @@ precondition(state.events == [.output(.text("approved"))])
 
 The restored cell still waits on `approve`. After the answer it emits `approved` and ends with `ok`.
 
-> **Checkpoint**
+> **Keep it with the Brain**
 >
-> A snapshot needs a `paused` or `waiting` cell, or an idle session. Store the bytes with the host's journal of external calls, as [Recovery](#recovery) describes.
+> Authenticate the bytes against the tenant and run, since the checksum detects damage only. Store them with the journal of external calls, as [Recovery](#recovery) describes.

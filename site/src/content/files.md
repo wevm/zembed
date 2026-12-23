@@ -1,34 +1,27 @@
 # Virtual filesystem
 
-The virtual filesystem holds the files a task works on, which the application and its scripts share. A harness can seed inputs, let an agent edit them in a script, and read the results without an interpreter.
+The virtual filesystem holds a task's files in `/work`, where the host and every script read the same bytes.
 
-Every sandbox with the `fs` tool holds one virtual filesystem, starting in `/work`. The host reaches it through `sandbox.fs`. Scripts reach the same files through `sandbox.fs` and, with the Node library, through `node:fs`, `fs/promises` and `require('fs')`. A write from any of them is visible to the others at once.
+```mermaid
+flowchart LR
+  host["Host<br/>sandbox.fs"] --> work["/work"]
+  js["JavaScript<br/>tools.fs"] --> work
+  shell["Shell"] --> work
+  python["Python"] --> work
+```
 
-No host file is reachable. Every path resolves under `/work`, and a host call outside it fails with `denied`. In a script, the same call throws an error the script can catch.
+Every sandbox with the `fs` tool holds one tree, and a write from any side is visible to the others at once. No host file is reachable. A path outside `/work` fails with `denied`, and a script can catch the same error. Relative paths start at the view's `cwd`.
 
-Relative paths start at the view's `cwd`, which defaults to `/work`. A [scope](#scopes) can move `cwd` and narrow the read and write roots.
+|Operation|Calls|
+|---|---|
+|Read|`readFile`, `readText`|
+|Write|`writeFile`, `writeText`, `appendFile`, [`edit`](#edits)|
+|Inspect|`stat`, `lstat`, `access`, `realpath`|
+|Metadata and links|`chmod`, `chown`, `utimes`, `lutimes`, `symlink`, `readlink`, `link`|
+|List|`readdir`, `glob`|
+|Change the tree|`mkdir`, `mkdtemp`, `rename`, `copyFile`, `cp`, `rm`, `unlink`, `truncate`, and `rmdir` outside TypeScript|
 
-The host API needs no interpreter, so a lite sandbox with only `fs()` edits files without loading JavaScript. Seed initial files with `files` at creation, keyed by absolute paths under `/work`. Missing parent directories appear with them.
-
-By default the files live in an in-memory tree that the sandbox owns, and they last until it closes. A [store](#persistence) keeps that tree across owners. A [backend](#backends) replaces the tree with host storage, such as a project directory.
-
-|Operation|TypeScript|Zig|Rust|Swift|
-|---|---|---|---|---|
-|Read bytes|`readFile(path)`|`readFile(.{ .path, .buffer })`|`read_file(path, range)`|`readFile(path, offset:, length:)`|
-|Read text lines|`readText(path)`|`readText(.{ .path, .buffer })`|`read_text(path, lines)`|`readText(path, startLine:, lineCount:)`|
-|Write bytes|`writeFile(path, data)`|`writeFile(.{ .path, .data })`|`write_file(path, data, mode)`|`writeFile(path, bytes:, mode:)`|
-|Create or replace text|`writeText(path or file, text)`|`writeText(.{ .target, .text })`|`write_text(target, text)`|`writeText(path or file, text)`|
-|Append|`appendFile(path, data)`|`appendFile(.{ .path, .data })`|`append_file(path, data)`|`appendFile(path, text)`|
-|[Guarded edit](#edits)|`edit(file, { oldText, newText })`|`edit(.{ .file, .old_text, .new_text })`|`edit(file, old, new, all)`|`edit(file, oldText:, newText:)`|
-|Inspect|`stat`, `access`, `realpath`|`stat`, `access`, `realpath`|`stat`, `access`, `realpath`|`stat`, `access`, `realpath`|
-|Metadata|`lstat`, `chmod`, `chown`, `utimes`, `lutimes`|The same|The same|The same|
-|Links|`symlink`, `readlink`, `link`|The same|The same|The same|
-|List|`readdir`, `glob`|`readdir`, `readdirWithFileTypes`, `glob`|`readdir`, `readdir_with_file_types`, `glob`|`readdir`, `readdirWithFileTypes`, `glob`|
-|Change the tree|`mkdir`, `mkdtemp`, `rename`, `copyFile`, `cp`, `rm`, `unlink`, `truncate`|The same, plus `rmdir`|The same in snake case, plus `rmdir`|The same, plus `rmdir`|
-
-`glob` matches paths within the view. A `*` matches characters within one path component and `?` matches one character. A whole-component `**` matches any number of directories, as in `**/*.txt`.
-
-**Example: write a to-do list on the host.** The host writes a file by a relative path and reads it back with its absolute path.
+**Example: write a to-do list on the host.** The host writes by a relative path and reads the absolute path back.
 
 ```ts
 // Relative paths start in /work.
@@ -93,7 +86,7 @@ print(todo.text, path) // ship v2 /work/todo.txt
 
 The host reads `ship v2` back from `/work/todo.txt`.
 
-**Example: total an invoice in a script.** The script writes the total to a new directory. The host finds the file with `glob` and reads the match.
+**Example: total an invoice in a script.** The script writes a total, and the host finds it with `glob`.
 
 ```ts
 // The script and the host share one virtual filesystem.
@@ -176,17 +169,13 @@ let total = try await sandbox.fs.readFile(matches[0], encoding: "utf8")
 precondition(total == "4200")
 ```
 
-`glob` finds `report/total.txt`, and the host reads `4200` from it. The file stays until the sandbox closes, or longer with a [store](#persistence).
+The host reads `4200` from `report/total.txt`.
 
-**Metadata.** Each file and directory keeps Node's `Stats` fields: `mode`, `nlink`, `uid`, `gid`, `atimeMs`, `mtimeMs`, `ctimeMs` and `birthtimeMs`. The [shell](#shell), `tools.fs` and Node `fs` read the same values, so `ls -l`, `test -x` and `stat` agree.
+**Files live in memory by default.** They last until the sandbox closes. A [store](#persistence) keeps them across owners, and a [backend](#backends) moves them to host storage.
 
-A write stamps `mtimeMs` and `ctimeMs` from the sandbox's [clock](#clocks). A deterministic cell stamps its own clock, so a replay writes the same times. Reads leave `atimeMs` unchanged. `chown` stores the ids and enforces no ownership.
+**Metadata is shared.** Each entry keeps Node's `Stats` fields, so the [shell](#shell), `tools.fs` and Node `fs` agree. Writes stamp times from the sandbox's [clock](#environment), and `chown` stores ids without enforcing them.
 
-`symlink(target, path)` stores the target as bytes. Every call except `lstat`, `lutimes`, `readlink`, `unlink` and `rename` follows links, at most 40 in a row, and then fails with `loop`. Each link followed needs the read or write grant for its target too, so a link never leaves a grant or `/work`. `link(path, dest)` adds a second name for the same bytes and metadata.
-
-A [store](#persistence) preserves private files and metadata. A [checkpoint](#manual) records the committed roots or, without a store, copies the private files. A [backend](#backends) keeps no metadata and reports defaults.
-
-**Example: mark a script executable and link to it.**
+**Example: mark a script executable and link to it.** The link reports its target's metadata.
 
 ```ts
 // chmod, utimes and links change only metadata.
@@ -254,8 +243,8 @@ print(String(stat.mode, radix: 8), Int(stat.mtimeMs), link.type)
 // 100755 1000 symlink
 ```
 
-The link reports the script's mode and time, and `lstat` describes the link itself.
+The link reports mode `100755` and time `1000`, and `lstat` reports `symlink`.
 
 > **Bounds**
 >
-> One virtual filesystem holds up to 16,384 entries. A file holds up to 16 MiB, and a path up to 4,096 bytes.
+> One filesystem holds up to 16,384 entries. A file holds up to 16 MiB, and a path up to 4,096 bytes. Calls follow at most 40 links in a row.

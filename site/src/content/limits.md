@@ -1,35 +1,22 @@
-# Resource limits
+# Limits and cancellation
 
-Limits bound how much work and memory one run may use. Set them on the sandbox, lower them on a [view](#scopes), and lower them again for a single run.
+Limits stop a run that works too hard. Cancellation stops a run that takes too long.
+
+```mermaid
+flowchart LR
+  run["Run"] -->|"fuel runs out"| fuel["limited · fuel"]
+  run -->|"heap fills"| heap["limited · memoryBytes"]
+  run -->|"host cancels"| cancelled["cancelled"]
+```
 
 |Limit|Counts|Default|Ceiling|
 |---|---|---|---|
-|`fuel`|Interpreter work, including setup|100 million units|10 billion units|
-|`memoryBytes`|The guest heap|64 MiB|64 MiB, at least 2 MiB|
+|`fuel`|Interpreter work|100 million units|10 billion units|
+|`memoryBytes`|The guest heap|64 MiB|64 MiB|
 
-Fuel counts what the interpreter does, not elapsed time. A slow host tool costs no fuel, so use [cancellation](#cancellation) to bound time. A sandbox may raise its fuel up to the ceiling, and a scope can only lower what its sandbox grants.
+Set limits on the sandbox, lower them on a [view](#scopes), then lower them again for one run. Fuel counts work, not time, so a slow tool costs nothing.
 
-A nested run draws on its parent's memory. Every realm shares its image's frozen code and strings, a custom image's included, so they count once, and a Node realm with Intl fits beside its child.
-
-A native host reserves the whole heap up front and commits pages as the heap touches them. In WebAssembly, linear memory never shrinks, so the heap starts small and grows on demand. It leaves the frozen code and strings out, since every realm reads them from the image.
-
-|WebAssembly heap|Size|
-|---|---|
-|First size|The realm, two collection windows of 896 KiB and a 64 KiB reserve|
-|Each step|At least half the heap's own bytes, in whole 64 KiB pages|
-|Ceiling|`memoryBytes`, 64 MiB by default|
-
-Below its collection budget, the heap grows in place of a collection, so it collects as often as a full-size heap. Past the budget it collects first and grows only for what stays live. A run that needs more than `memoryBytes` stops with `limited` and names `memoryBytes`.
-
-A step can move the heap, which then briefly holds its old and new bytes. Earlier releases reserved all of `memoryBytes` in linear memory for each cell. Linear memory and resident size now follow the heap a run uses, so a host that sized an isolate by `memoryBytes` sees smaller numbers.
-
-A checkpoint restores only in a sandbox with the grants that saved it, fuel included. To restore a checkpoint saved under the former default, create the sandbox with 10 billion units of fuel.
-
-Every run also has fixed caps. A run and the actions and nested runs it starts make at most 256 action calls, nest at most 16 levels and exchange at most 64 MiB of JSON. A run emits at most 16 MiB of output. Reaching a cap stops the run with `limited` and names `operations` or `outputBytes`.
-
-Fresh runs take an exact positive fuel count. Manual cells and sessions need at least 20,000 fuel and round the ceiling down to whole 10,000-unit intervals. A [slice](#slices) decides when the host regains control within that budget.
-
-**Example: stop a busy wait.** The script waits on a flag that nothing sets, and the loop never awaits. One run caps its own fuel at 100,000 units.
+**Example: stop a busy wait.** The loop never awaits. One run caps its fuel at 100,000 units.
 
 ```ts
 // Cap one run's fuel and stop a loop that never awaits.
@@ -96,13 +83,11 @@ do {
 }
 ```
 
-The run stops at its ceiling of 100,000 units and reports `fuel`.
+The run stops and reports `fuel`.
 
-## Nested scripts
+**Nested scripts borrow fuel.** `tools.sh.exec` and `tools.py.exec` borrow half of what the run holds and return the rest.
 
-A script that a run starts through `tools.sh.exec` or `tools.py.exec` borrows half the fuel the run holds and returns what it leaves. Its heap comes out of the run's memory, and it counts as one level toward the 16. A `python -c` inside the shell borrows from the shell the same way.
-
-**Example: stop a hung build.** The cell runs a build script that never ends, then a lint. The cell holds 2,000,000 units of fuel.
+**Example: stop a hung build.** The build never ends. The lint after it still runs.
 
 ```ts
 // Stop a hung build script at the fuel of its cell.
@@ -173,8 +158,78 @@ guard case .text(let text) = result.output.first else { fatalError("expected tex
 print(text, terminator: "") // Limit clean
 ```
 
-The build stops at its loan of half the cell's remaining fuel with `Limit`, and the lint runs on what the cell kept.
+The build fails with `Limit`, and the lint runs on the fuel the cell kept.
 
-> **Restore**
+**Cancel to bound time.** TypeScript takes an `AbortSignal`. Zig cancels the `Io` task, Rust awaits a future in `Exec::cancel`, and Swift cancels the task. Other runs keep going, and a write that already happened stays.
+
+**Example: stop a stuck script.** The host cancels a loop, then runs the next script.
+
+```ts
+// Cancel a stuck run, then start the next one.
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+const stop = new AbortController()
+
+// [!code highlight:4]
+const stuck = sandbox.js.exec('while (true) {}', {
+  signal: stop.signal,
+})
+stop.abort()
+
+const next = await sandbox.js.exec("text('ready')")
+console.log((await stuck).status, next.output)
+// cancelled [{ text: 'ready', type: 'text' }]
+```
+
+```zig
+// Cancel a stuck run, then start the next one.
+var stuck = try init.io.concurrent(sdk.Sandbox.JavaScript.exec, .{
+    sandbox.js, "while (true) {}", .{},
+});
+if (stuck.cancel(init.io)) |finished| { // [!code highlight:4]
+    var result = finished;
+    result.deinit();
+} else |err| if (err != error.Canceled) return err;
+
+var next = try sandbox.js.exec("text('ready')", .{});
+defer next.deinit();
+std.debug.print("{s}\n", .{next.output[0].text}); // ready
+```
+
+```rust
+// Cancel a stuck run, then start the next one.
+// A ready future cancels the run at its first check.
+// [!code highlight:7]
+let stuck = sandbox
+    .js
+    .exec_with(
+        "while (true) {}",
+        sandbox::Exec::default().cancel(std::future::ready(())),
+    )
+    .await;
+
+let next = sandbox.js.exec("text('ready')").await?;
+assert!(matches!(stuck, Err(zembed::RunError::Cancelled { .. })));
+assert_eq!(next.output, [zembed::Output::Text("ready".into())]);
+```
+
+```swift
+// Cancel a stuck run, then start the next one.
+// A cancelled task stops the run at its first check.
+// [!code highlight:2]
+let stuck = Task { try await sandbox.js.exec("while (true) {}") }
+stuck.cancel()
+
+let next = try await sandbox.js.exec("text('ready')")
+guard case .failure(RunError.cancelled) = await stuck.result else {
+  fatalError("expected a cancelled run")
+}
+precondition(next.output == [.text("ready")])
+```
+
+The stuck run reports `cancelled`, and the next one prints `ready`.
+
+> **Fixed caps**
 >
-> A restored cell keeps the fuel it already spent. The [fuel research](https://github.com/wevm/zembed/tree/934955c/specs/javascript/032-sandbox/research) explains the arithmetic.
+> Every run makes at most 256 action calls, nests 16 levels deep and emits 16 MiB of output. [Limits in detail](#caps) lists every cap.

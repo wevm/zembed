@@ -1,16 +1,22 @@
 # Why Zembed
 
-An agent works best when it writes code. One script can call several actions, filter their results and return only what the model needs. Zembed lets a harness run that code without giving the agent a machine.
+Zembed runs the code an agent writes inside the application, without giving the agent a machine.
 
-**The agent writes the code, and the harness decides what it reaches.** A script calls only the [tools](#tools) the harness installs. [Permissions](#permissions) grant files, environment variables and hosts. A [view](#scopes) narrows them for one task.
+```mermaid
+flowchart LR
+  model["Model"] -->|"script"| run
+  subgraph box["Sandbox"]
+    run["Run"] --> price["price"]
+    run --> tax["tax"]
+  end
+  run -->|"one number"| model
+```
 
-**The sandbox runs inside the application.** The TypeScript SDK runs it on WebAssembly. The Zig, Rust and Swift SDKs run it natively. The harness creates and closes it like any other object, with no process or service to manage.
+**The harness decides what a script reaches.** Scripts call only installed [tools](#tools). [Permissions](#permissions) grant files, variables and hosts. [Limits](#limits) bound the work.
 
-**Limits hold whatever the code does.** [Fuel and heap ceilings](#limits) stop a runaway loop or allocation. The harness can [cancel](#cancellation) a run from outside at any time.
+**The sandbox lives in the process.** TypeScript runs it on WebAssembly. Zig, Rust and Swift run it natively.
 
-**Work resumes without running a tool twice.** A [snapshot](#snapshots) keeps a suspended computation as bytes. Another process can restore it and answer the call it waited on.
-
-**Example: return only the total.** The script looks up a price and a tax rate, then sends one number back. Neither tool result reaches the model.
+**Example: return only the total.** The script looks up a price and a tax rate, then sends one number back.
 
 ```ts
 // The script prices an order and returns only the total.
@@ -114,4 +120,4 @@ The script prints `42`. The model reads one number instead of two tool results.
 
 > **Division of work**
 >
-> The application owns model calls, approvals and [external effects](#recovery). The sandbox decides what a script can reach and how much work it can do.
+> The application owns model calls, approvals and [external effects](#recovery). The sandbox decides what a script reaches and how much work it does.

@@ -1,31 +1,30 @@
 # Recovery
 
-A [checkpoint](#manual) preserves a standalone cell at a wait from `next()`. The Brain keeps a durable journal beside it. Only the journal or the external service can confirm whether a Hand finished the work.
+A journal beside each checkpoint lets a new worker deliver each recorded reply once.
 
-1. **Record intent.** Commit the checkpoint, journal position and authorized requests in one transaction. Check the previous generation to exclude competing workers. Scope each call ID to its tenant and run.
-2. **Release the cell.** Close the cell and sandbox. Send a Hand only its request and stable operation ID. A Hand never needs the checkpoint, conversation or sandbox.
-3. **Record the outcome.** Match the operation ID and input before accepting a reply. If the outcome is unknown, reconcile with the service. Never retry solely because a reply went missing.
-4. **Resume the outer cell.** Pass the checkpoint and recorded replies in delivery order. The first `next()` continues the guest. Commit the next wait or final result before retiring the previous generation.
+```mermaid
+flowchart LR
+  match["Match call<br/>to journal"] -->|"outcome saved"| deliver["Deliver once"]
+  match -->|"intent only"| reconcile["Reconcile"]
+```
 
-**One commit for the Brain.** Without a store, `checkpoint()` captures the private tree and edits over pinned read-only mounts. Restore into a fresh sandbox with the same grants, tools and mount versions. Omit seed files. A crash before the next commit discards unpublished edits.
+1. **Record intent.** Commit the [checkpoint](#snapshots), journal position and requests in one transaction. Check the previous generation.
+2. **Release the cell.** Close the sandbox. Send a Hand only its request and stable operation ID.
+3. **Record the outcome.** Match the operation ID and input. If the outcome is unknown, reconcile with the service instead of retrying.
+4. **Resume.** Restore with the recorded replies in delivery order, then commit the next wait.
 
-**Separate commits with a store.** Suppose a guest appends a line and the Brain crashes before the next checkpoint. The old checkpoint now fails with `stale-snapshot`. Check the committed file before recovery. Restarting the source could append the line twice.
+|Last commit|Next step|
+|---|---|
+|`ready`|Claim the request. Only the winner sends it.|
+|`claimed`|Look up the receipt. Without one, stop with `uncertain`.|
+|`answered`|Restore and deliver the recorded reply.|
+|Final result|Return it without a sandbox.|
 
-**Checkpoints across releases.** A checkpoint records three things: its byte format, the sandbox spec version and the engine fingerprint. A release resumes a checkpoint whose three fields match its own. It refuses any other before the guest runs, so no call repeats and no file changes.
+**A store commits files separately.** If the Brain crashes after a guest appends a line, the old checkpoint fails with `stale-snapshot`. Check the committed file first, since restarting the source could append the line twice.
 
-The spec version moves only when a resumed run would behave differently, such as a new fuel charge, operation ID or shell call order. Package releases that keep behavior keep it. Read it as `Sandbox.specVersion`, `sdk.spec_version`, `zembed::SPEC_VERSION` or `Bounds.specVersion`.
+**A checkpoint resumes only on a matching release.** A mismatched byte `format`, `spec-version` or engine `fingerprint` throws `incompatible` before the guest runs. Zembed never migrates a checkpoint, so finish the run with the old release or replay it.
 
-The fingerprint moves when the engine's bytecode, heap layout or built-in realm changes. A shell or Python checkpoint holds no realm, so it records no fingerprint and survives those releases.
-
-|Refusal|Cause|What to do|
-|---|---|---|
-|`format`|An older or newer checkpoint layout|Finish the run with the release that wrote it, or replay it from the journal.|
-|`spec-version`|A behavior change between the two releases|The same. The [versioning spec](https://github.com/wevm/zembed/blob/main/specs/core/010-versioning/README.md) lists what moves it.|
-|`fingerprint`|An engine change under a JavaScript realm|The same. A checkpoint without a JavaScript realm never refuses for this reason.|
-
-TypeScript throws `Errors.IncompatibleError` with code `incompatible` and the `reason` above. Rust returns `Error::Incompatible`, Swift throws `HostError.incompatible`, and Zig returns one of `sdk.Incompatible`. Zembed never migrates an old checkpoint. Store the spec version beside each checkpoint to drain old runs before an upgrade.
-
-**Example: quote an order again after an upgrade.** The stored checkpoint carries the previous release's format byte. The restore refuses it before the guest runs, so the worker starts the order over from its source.
+**Example: quote an order again after an upgrade.** The checkpoint carries the previous release's format byte, so the worker starts over.
 
 ```ts
 // Start the order over when another release wrote its checkpoint.
@@ -117,28 +116,11 @@ do {
 }
 ```
 
-The restarted order waits on `tools.freight` again, and answering it with 7 returns 55. A real store reads the bytes back instead of editing them.
+The restore prints `format`, and the restarted order waits on `tools.freight` again.
 
-**Protect effects between waits.** A registered action runs automatically and can run again after a crash. A synchronous action can even run before a file write in the same step commits. Reserve these actions for pure work or services that deduplicate requests.
+**Protect effects between waits.** A registered action runs automatically and can run again after a crash. Reserve it for pure work or services that deduplicate, and leave other effects for the Brain.
 
-For other effects, leave the request for the Brain. Authenticate checkpoints and replies against the tenant, run and generation. The checkpoint checksum detects damage only.
-
-The [coding agent](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/brain.ts) leaves both `model.edit` and `ci.test` for the Brain. It commits each wait and its request to the same SQLite record. The test runner receives one source file, the base revision and an operation ID.
-
-**Recover by tenant and run ID.** Supply the source only for a new run. The [journal](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/support/Journal.ts) checks the base revision, the record signature and the current generation before it advances.
-
-| Last commit | Next step |
-| --- | --- |
-| `ready` | Claim the request. Only the worker that wins the claim can send it. |
-| `claimed` | Look up the provider's receipt. Without a matching outcome, stop with `uncertain`. |
-| `answered` | Restore a fresh sandbox and deliver the recorded reply. Never send the request again. |
-| Final result | Return it without opening a sandbox. |
-
-Each provider needs a durable claim and receipt under the same operation ID. Authenticate both connections. Keep keys outside the databases. A signature detects changes to a record. It cannot detect rollback of the entire database or hide its contents.
-
-**Sessions use [snapshots](#snapshots).** A session snapshot keeps the JavaScript realm. The host must also preserve its grants, workspace and results.
-
-**Example: deliver a recorded refusal after restore.** The first worker saves a session while a refund call is pending. A replacement worker restores it and delivers the recorded refusal without calling the payment service again.
+**Example: deliver a recorded refusal after restore.** A replacement worker restores a session and delivers the refusal without calling the payment service.
 
 ```ts
 // Save a session at a wait, then answer the restored turn.
@@ -217,7 +199,7 @@ let state = try active.reject(id, "Declined") // [!code highlight]
 precondition(state.status == .failed)
 ```
 
-The guest does not catch the refusal, so the turn ends with `failed`. The example keeps only the call ID as its journal. A durable host also checks the run, the operation and the input against its journal.
+The guest does not catch the refusal, so the turn ends with `failed`.
 
 > **Application contract**
 >

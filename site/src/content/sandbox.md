@@ -1,14 +1,17 @@
 # Create a sandbox
 
-`Sandbox.create()` returns the owner of a new sandbox. The default sandbox installs JavaScript and a virtual filesystem that starts in `/work`.
+`Sandbox.create()` returns the owner of a new sandbox with JavaScript and a filesystem in `/work`.
 
-The owner is the only handle that can close the sandbox, start a session or restore a snapshot. Keep it in the application. Pass a [view](#scopes) to code that only needs to run tools.
+```mermaid
+flowchart LR
+  create["Sandbox.create()"] --> owner["Owner"]
+  owner -->|"scope"| view["View"]
+  owner -->|"close"| closed["Runs, views<br/>and cells end"]
+```
 
-Closing the owner stops active runs and invalidates every view, session and cell. Closing twice is safe. In TypeScript, `await using` closes the sandbox when the block ends. In Zig, `defer sandbox.deinit()` closes and frees it. In Rust and Swift, `sandbox.close()` closes it.
+Only the owner closes the sandbox, starts a session or restores a snapshot. Pass a [view](#scopes) to code that runs tools. Closing the owner stops active runs and ends every view, session and cell.
 
-`capabilities` reports what a sandbox or view can reach. `languages` lists interpreters, and `tools` lists custom tools in registration order. `limits`, `env` and `net` report the effective grants. `cwd` and `permissions` appear only when the view includes `fs`.
-
-**Example: inspect a worker's access.** The owner caps the heap, and a view lowers the fuel ceiling.
+**Example: inspect a worker's access.** The owner caps the heap, and a view lowers the fuel. `capabilities` reports what the view reaches.
 
 ```ts
 // Read the grants a view inherits before passing it to a worker.
@@ -64,10 +67,8 @@ let limits = try worker.capabilities()
 print(limits.fuel, limits.memoryBytes) // 100000 8388608
 ```
 
-Each of the worker's runs gets at most 100,000 fuel units and the owner's 8 MiB heap.
-
-Without a [store](#persistence), closing the owner discards the files. To choose exactly which tools a sandbox installs, see [Install tools](#install-tools).
+Each worker run gets at most 100,000 fuel units and the owner's 8 MiB heap.
 
 > **One owner**
 >
-> Views share the owner's files and tools. Revoking a view ends its access without closing the owner or its siblings.
+> Views share the owner's files and tools. Without a [store](#persistence), closing the owner discards the files.

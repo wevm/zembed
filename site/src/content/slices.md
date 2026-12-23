@@ -1,14 +1,18 @@
 # Slices
 
-A slice returns control to the host after a fixed amount of interpreter work, even when the guest never awaits. A harness uses slices to share execution time across cells or to save a long computation midway.
+A slice returns control to the host after a fixed amount of fuel, even when the guest never awaits.
 
-Set `limits.slice` to a positive fuel amount on `sandbox.js.spawn` or `session.spawn`. The cell stops with `paused` each time a slice runs out. Call `proceed()` to run the next slice, or take a [snapshot](#snapshots) first.
+```mermaid
+flowchart LR
+  slice["Slice<br/>1,001 fuel"] -->|"paused"| host["Host"]
+  host -->|"proceed"| slice
+  slice -->|"done"| ok["ok"]
+  slice -->|"budget spent"| limited["limited"]
+```
 
-Every slice draws from one fuel budget, set with `limits.maxChecks`. Each check adds 10,000 fuel to the first 10,000. The cell stops with `limited` once the budget runs out, however many slices it took.
+Set `limits.slice` on `spawn`. The cell stops with `paused` when a slice runs out, and `proceed()` runs the next one. Every slice draws from one budget set by `limits.maxChecks`. A pause carries no events.
 
-A pause carries no events. The final events arrive at the next `waiting` or terminal stop.
-
-**Example: run a long sum in slices.** The loop never awaits, yet the cell pauses every 1,001 fuel units until the sum is done.
+**Example: run a long sum in slices.** The loop never awaits, yet the cell pauses every 1,001 fuel units.
 
 ```ts
 // Sum the integers from 1 through 10,000 in slices of 1,001 fuel.
@@ -86,8 +90,8 @@ while sum.state.status == .paused {
 precondition(sum.state.events == [.output(.text("50005000"))])
 ```
 
-After the last slice the cell ends with `ok` and emits `50005000`, the sum of the integers from 1 through 10,000.
+After the last slice the cell ends with `ok` and emits `50005000`.
 
 > **Scheduling**
 >
-> A host can run another cell between two calls to `proceed`. A fresh `exec` run and a `session.exec` turn slice at 10,000 fuel units by default and resume on their own.
+> A host can run another cell, or take a [snapshot](#snapshots), between two calls to `proceed`.

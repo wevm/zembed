@@ -1,27 +1,18 @@
 # Custom tools
 
-A custom tool exposes application actions to the host and its scripts. A harness registers each action once, and every granted caller reaches the same handler.
+A custom tool exposes application actions to the host and its scripts, one handler per action.
 
-Register a tool with `tool({ name, actions })` from `zembed/tools`. Zig passes `sdk.tool(.{ .name, .actions })`, where each action names a `run` callback and an optional `context`. Rust chains `sandbox::tool(name).action(name, handler)` and installs it with `Sandbox::with_tool` or `Create::tools`. Swift chains `tool(name).action(name) { invocation, input in ... }` and installs it with `Sandbox.with` or `Create(tools:)`.
+```mermaid
+flowchart LR
+  input["Caller input"] --> check["Input type"]
+  check -->|"valid"| handler["Handler"]
+  handler -->|"JSON value"| caller["Caller"]
+  check -->|"wrong shape"| rejected["Rejected"]
+```
 
-A handler runs with the host's authority, outside the sandbox. Its input is JSON from the caller, often a script the model wrote. Give each action an input type, so the SDK rejects a wrong shape before the handler runs, and return only JSON.
+A handler runs with the host's authority, outside the sandbox. Its input is JSON from the caller, often model-written code. Give each action an input type, so the SDK rejects a wrong shape before the handler runs.
 
-|Language|Input type|Handler receives|Rejects with|
-|---|---|---|---|
-|TypeScript|`{ input, run }` with any [Standard Schema](https://standardschema.dev), such as Zod|`input` and an `Invocation` with `id`, `sandbox` and `signal`|`throw new Errors.ActionError(message)`|
-|Zig|`sdk.action(Input, run)`, parsed by `std.json`|`context`, `io`, an `Invocation` and the parsed `Input`|`.{ .message = ... }`|
-|Rust|Any `Deserialize` type, parsed by serde|An `Invocation` with `id` and `sandbox`, then the input|`Err(ActionError)`|
-|Swift|Any `Decodable` type, decoded by `JSONDecoder`|An `Invocation` with `id` and `sandbox`, then the input|`throw ToolError(message)`|
-
-A mismatch rejects the call with the parser's message: the schema's issues in TypeScript, `Invalid input: ` and serde's message in Rust, `Invalid input: ` and the decoding error in Swift, and `Invalid input: ` and the parse error's name in Zig. An untyped handler receives raw JSON: a plain function in TypeScript, `zembed::Value` in Rust, `Json` in Swift, and `Invocation.input` in Zig.
-
-The invocation's `sandbox` is a scoped view with the caller's grants, not the owner. It expires when the handler returns. TypeScript's `signal` aborts when the caller stops or the action returns. Zig handlers observe cancellation through `io`, and Rust drops the handler's future.
-
-A script never sees host exceptions. In TypeScript, a throw reaches the guest as `Tool failed` unless it is an `Errors.ActionError`. Zig and Rust send a handler's message verbatim. Their other host errors reach the guest as `Tool failed`, and a refusal as `Denied`. Leave private host details out of every message a guest can read. A direct host call receives the original error.
-
-A [scope](#permissions) grants a whole tool, never one action. Put actions that need different grants in separate tools, such as `catalog` for reads and `orders` for writes.
-
-**Example: type the input.** The `quote` action accepts a whole number of units. The script prints one quote, then catches the rejection of a string.
+**Example: type the input.** `quote` accepts a whole number of units, and the script catches the rejection of a string.
 
 ```ts
 // Parse the input before the handler uses it.
@@ -141,7 +132,7 @@ precondition(result.output == [.text("42"), .text("rejected")])
 
 The script prints `42`, then `rejected`. The handler never sees the string.
 
-**Example: run a script from a handler.** The `bundle` action prices two units with a script it starts through its invocation's `sandbox`. That script calls `market.price` with the caller's grants and limits.
+**Example: run a script from a handler.** `bundle` starts a script through its invocation's `sandbox`, a view with the caller's grants.
 
 ```ts
 // Run a nested script through the invocation's view, not the owner.
@@ -268,9 +259,9 @@ let bundle = try await sandbox.invoke("market.bundle")
 print(bundle) // 42
 ```
 
-The host receives the bundle price, `42`. The nested script counts against the same call tree as the action that started it.
+The host receives the bundle price, `42`. The nested script shares the action's call tree.
 
-**Example: answer without `await`.** A `sync` tool answers during the guest's step, so the script reads each ledger entry number at once. Its handlers take only the input and return a JSON value, not a promise. Sync tools need the `web` or `node` library.
+**Example: answer without `await`.** A `sync` tool answers during the guest's step, so the script reads each ledger entry number at once. Sync tools need the `web` or `node` library.
 
 ```ts
 // Answer each call during the guest's step, without a promise.
@@ -394,9 +385,9 @@ let result = try await sandbox.js.exec(
 precondition(result.output == [.text("0,1")])
 ```
 
-The script prints `0,1`, the entry numbers of `coffee` and `tea`. A throw, a promise or an invalid value raises `Tool failed` in the guest. A session turn that names its tools keeps only those sync tools. Manual cells receive them too, and a [deterministic cell](#manual) records each call's answer. In a manual cell, a sync action that no handler supplies [waits on the harness](#manual) inside the call. A Rust tool cannot mix sync and async actions.
+The script prints `0,1`, the entry numbers of `coffee` and `tea`. A throw, a promise or an invalid value raises `Tool failed` in the guest.
 
-**Example: declare the tools to a model.** `declarations()` returns one TypeScript declaration of the tools a sandbox or view grants, built-ins included. Each action's description becomes a doc comment, and its JSON Schema becomes its input type. TypeScript reads the schema through [Standard JSON Schema](https://standardschema.dev), which Zod 4.2+, ArkType and Valibot implement. Zig and Rust pass JSON Schema text.
+**Example: declare the tools to a model.** `declarations()` returns one TypeScript declaration of the granted tools. Each description becomes a doc comment, and each JSON Schema becomes an input type.
 
 ```ts
 // Declare the market tool from its schema and description.
@@ -490,7 +481,7 @@ let sandbox = try await Sandbox.createLite(
 print(try sandbox.declarations()) // [!code highlight]
 ```
 
-Each tab prints the same declaration, since the three SDKs share one renderer:
+Each tab prints the same declaration:
 
 ```text
 declare const tools: {
@@ -501,13 +492,13 @@ declare const tools: {
 };
 ```
 
-The renderer follows Codex CLI's rules for JSON Schema. An action without a schema takes an optional `unknown` input. Every action returns `Promise<unknown>`, or `unknown` in a `sync` tool, since no tool declares its output. A `net` grant adds a `fetch` declaration that names its hosts. A [view](#scopes) declares only the tools it keeps. Cells erase types and never check them, so check code against the declaration in the host.
+A [view](#scopes) declares only the tools it keeps. Cells erase types, so the host checks code against the declaration.
 
-**Handler limits.** A sandbox shares 256 handler slots across all its views. A direct call reports `limit` while every slot is busy. In TypeScript, a handler that ignores its `signal` keeps its slot until it returns.
+**Errors stay in the host.** A guest reads `Tool failed` for a host exception, unless the handler rejects with its own message. Keep private details out of that message.
 
-One invocation tree, from the first call through every nested action and script, permits 256 calls, 16 levels and 64 MiB of JSON inputs and replies.
+**A scope grants a whole tool.** Put actions that need different grants in separate tools, such as `catalog` for reads and `orders` for writes.
 
-A settled call frees its slot but still counts toward the tree's totals. A handler's file operations also count as calls. A run that exceeds a total reports `limited` with limit `operations`.
+**Handlers share 256 slots.** All views of a sandbox share them, and a direct call reports `limit` while every slot is busy.
 
 > **Host authority**
 >

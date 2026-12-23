@@ -1,8 +1,8 @@
 # Swift SDK
 
-The Swift SDK runs the sandbox natively on macOS 14 and iOS 17 or later. It needs Swift 6 and Xcode 16 or later.
+The Swift SDK runs the sandbox natively on macOS 14 and iOS 17, with Swift 6 and Xcode 16.
 
-Each release ships `Zembed.xcframework` with the default `esnext` library. Add the package by version, depend on its `Zembed` product and import `Zembed`.
+Each release ships `Zembed.xcframework` with the default `esnext` library. Depend on the `Zembed` product.
 
 ```swift
 // Package.swift: resolve the release's xcframework by URL and checksum.
@@ -16,7 +16,7 @@ targets: [
 ]
 ```
 
-Another library needs a local build. Run `zig build swift` in a zembed checkout with Zig 0.17.1 and the options below, then add `bindings/swift` as a local package.
+**Other libraries need a local build.** Run `zig build swift` with Zig 0.17.1 and an option below, then add `bindings/swift` as a local package.
 
 |Option|Links|
 |---|---|
@@ -25,17 +25,7 @@ Another library needs a local build. Run `zig build swift` in a zembed checkout 
 |`-Dlib=node`|The Node library, which includes `web`|
 |`-Dintl=true`|`Intl` and `Temporal`|
 
-The build options choose the linked library, as Cargo features do for Rust. A Swift package cannot pass features to a binary target. List the libraries a sandbox needs in `JavaScriptOptions.lib`. Creation throws `HostError.unsupported` for one the build does not link.
-
-**Runs and actions.** Every run is `async throws`, so await it from a task. It returns a `Run` or throws a `RunError` that keeps the output before the stop.
-
-An action is an `async` closure that takes the invocation and the input, `Json` or any `Decodable` type, and returns a `Json` value. Throw `ToolError` to reject the guest's call with its message. Task cancellation stops a run at its next check.
-
-`Json` carries values as `JSON.parse` and `JSON.stringify` do. A `JsonObject` keeps keys in insertion order, and `text` writes numbers as `Number.prototype.toString`, such as `1e-7` and `1e+21`. Values from the core round-trip byte for byte.
-
-**Errors.** A request that cannot start throws `HostError`, such as `.denied`, `.closed` or `.staleSnapshot`. A run that stops early throws `RunError`: `.failed`, `.denied`, `.limited`, `.cancelled` or `.host`.
-
-**Views.** A scoped view runs fresh scripts but does not spawn or restore cells and sessions, as in the other SDKs. Those stay on the owner.
+**Runs and actions.** A run returns a `Run` or throws a `RunError` with the output before the stop. An action takes `Json` or a `Decodable` input and throws `ToolError` to reject the call.
 
 **Example: quote a price with shipping.** One tool holds both actions, and the script calls them in parallel.
 

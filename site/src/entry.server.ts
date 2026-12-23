@@ -10,6 +10,17 @@ const files = import.meta.glob<string>('./content/*.md', {
   import: 'default',
   query: '?raw',
 })
+/** Merged sections keep their old URLs and serve the section that absorbed them. */
+const moved: Record<string, string> = {
+  bytes: 'inputs',
+  cancellation: 'limits',
+  clocks: 'environment',
+  imports: 'guest-tools',
+  'install-tools': 'tools',
+  'session-events': 'messages',
+  storage: 'sessions',
+  timers: 'javascript',
+}
 const intro = `# zembed\n\n> ${Manual.description}\n\n`
 const chapters = (entries: readonly (string | { planned: string })[]) =>
   entries.filter((entry) => typeof entry === 'string')
@@ -73,7 +84,8 @@ export default {
 
     const { preview, search, type } = negotiate(request)
     const preferred = preview || search ? undefined : type
-    const id = /^\/docs\/([\w-]+)(?:\.md|\/)?$/.exec(pathname)?.[1]
+    const requested = /^\/docs\/([\w-]+)(?:\.md|\/)?$/.exec(pathname)?.[1]
+    const id = requested && Object.hasOwn(moved, requested) ? moved[requested] : requested
     if (id && Object.hasOwn(files, `./content/${id}.md`)) {
       const explicit = pathname.endsWith('.md') && !preview
       if (explicit || preferred)

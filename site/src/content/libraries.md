@@ -1,21 +1,25 @@
 # Libraries
 
-A library decides which APIs a cell's globals and modules offer. A harness picks the smallest library that covers its scripts.
+A library decides which globals and modules a cell offers.
 
-The TypeScript host takes tsconfig `lib` names in `javascript({ lib })`. Zig, Rust and Swift hosts name the same libraries in `JavaScriptOptions.lib`, `JavaScriptOptions::lib` and `JavaScriptOptions(lib:)`.
+```mermaid
+block-beta
+  columns 1
+  block:node["node · Node modules, process"]
+    columns 1
+    block:web["web · TextEncoder, URL, fetch"]
+      esnext["esnext · the language, text, tools"]
+    end
+  end
+```
 
-|Library|What the cell can use|
-|---|---|
-|`esnext`|The language, `text`, `image`, `load`, `store` and the tool proxy. The default.|
-|`web`|`esnext` plus Web APIs such as `TextEncoder`, `URL`, `crypto` and `fetch`.|
-|`node`|`web` plus a subset of Node modules and a synthetic `process`.|
-|`esnext.intl`, `esnext.temporal`|`Intl` and `Temporal`, added to any library above. See [Intl and Temporal](#intl).|
+Each library holds the one inside it. `esnext` is the default. `esnext.intl` adds [Intl and Temporal](#intl) to any of them.
 
-**A library supplies APIs and grants nothing.** Node's `fs` reads and writes the same virtual filesystem as `tools.fs`, within the file roots. `process.env` reads the variables the sandbox passes in `env`, never the host's environment. Guest `fetch` reaches only the hosts in [`permissions.net`](#permissions), through the transport of the [network](#network) tool.
+**A library supplies APIs and grants nothing.** Node's `fs` reads the virtual filesystem, and `process.env` reads only the sandbox's `env`. Guest `fetch` reaches only the hosts in [`permissions.net`](#permissions).
 
-**Native hosts pick the library at build time.** A Zig build links one image, selected with `zig build -Dlib=web` or `-Dlib=node`. A Rust build enables the `web` or `node` feature, and `node` includes `web`. A Swift xcframework takes `-Dlib` from `zig build swift`. Creation fails with `error.Unsupported`, `HostError::Unsupported` or `HostError.unsupported` when `lib` names a library the build lacks.
+**Native hosts pick the library at build time.** Zig and Swift build with `-Dlib`, and Rust enables a feature. Creation fails as unsupported when the build lacks the library.
 
-**Example: measure UTF-8 text under `web`.** `TextEncoder` comes with the `web` library, which the sandbox names.
+**Example: measure UTF-8 text under `web`.** `TextEncoder` comes with `web`.
 
 ```ts
 // Name the Web library, then measure a string in UTF-8.
@@ -81,7 +85,7 @@ precondition(result.output == [.text("5")])
 
 The run emits `5`, since `é` takes two bytes in UTF-8.
 
-**Example: read a release file and the stage under `node`.** Node's `fs` and `process.env` read only what the sandbox seeds.
+**Example: read a release file and the stage under `node`.** Node reads only what the sandbox seeds.
 
 ```ts
 // Seed a release file and a stage, then read both through Node.
@@ -176,8 +180,8 @@ let result = try await sandbox.js.exec(
 precondition(result.output == [.text(#"["1.4.2","production"]"#)])
 ```
 
-The run emits `["1.4.2","production"]`. The file comes from the virtual filesystem and the variable from `env`, never from the host process.
+The run emits `["1.4.2","production"]`.
 
 > **Node subset**
 >
-> The `node` library covers common modules such as `fs`, `path`, `buffer`, `events` and `crypto`. Test a package before relying on it, since some Node APIs do not exist in a cell.
+> The `node` library covers common modules such as `fs`, `path`, `buffer`, `events` and `crypto`. Test a package first, since some Node APIs do not exist in a cell.

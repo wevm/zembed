@@ -1,23 +1,24 @@
 # Network
 
-A script reaches the network only through a transport the application registers, and only for the hosts in [`permissions.net`](#permissions). The sandbox opens no sockets itself.
+A script reaches the network only through a host transport, and only for hosts in [`permissions.net`](#permissions).
 
-Register the transport with `network({ transport })` from `zembed/tools`. Zig passes `sdk.network(.{ .send })`, Rust passes `sandbox::network(transport)`, and Swift passes `network { request in ... }`. The tool installs the namespace `net`, which guest `fetch` calls. Guest `fetch` needs the `web` or `node` [library](#libraries).
+```mermaid
+flowchart LR
+  fetch["fetch"] --> grant["Grant check<br/>https, exact host"]
+  grant --> transport["Host transport"]
+  transport -->|"redirect, at most 5"| grant
+```
 
-The transport sends one hop and never follows a redirect itself. In TypeScript it takes a `Request` and returns a `Response`, so `fetch` fits. In Zig, Rust and Swift it takes a URL and returns a status, a `Location` value and the body.
+Register the transport with `network()`. Guest `fetch` needs the `web` or `node` [library](#libraries). The transport sends one hop and never follows a redirect itself.
 
-**Every hop passes the grant before the transport sees it.** The sandbox checks the first URL and each redirect target the same way.
-
-|Check|Refusal|
+|Check on every hop|Refusal|
 |---|---|
-|The URL uses `https`, with no credentials and no port other than 443.|`Denied`|
-|The hostname is exactly one of `permissions.net`.|`Denied`|
-|A 301, 302, 303, 307 or 308 with a `Location` value is followed at most five times.|`Denied`|
-|The final body holds at most 1 MiB.|`Limit`|
+|`https`, no credentials, port 443|`Denied`|
+|Hostname exactly in `permissions.net`|`Denied`|
+|At most five redirects|`Denied`|
+|Final body at most 1 MiB|`Limit`|
 
-Guest `fetch` rejects a refusal with a `TypeError` whose `cause.message` holds the reason. A `net` grant without a registered transport fails creation with `unsupported`, `error.Unsupported` or `HostError::Unsupported`. A [scope](#scopes) that drops `net` stops a run that calls `fetch` with `denied`.
-
-**Example: fetch a price.** The script fetches a unit price from the granted host and prints the total for two units. The transport answers locally.
+**Example: fetch a price.** The transport answers locally with a unit price.
 
 ```ts
 // Register a transport, then fetch through it from a script.
@@ -126,20 +127,16 @@ precondition(result.output == [.text("42")])
 
 The transport sees one request, and the script prints `42`.
 
-**A store keeps network receipts.** A sandbox with a [store](#persistence) keeps them beside its private files. Name a run with `exec(source, { id })`, `.id` in Zig, `Exec::id` in Rust or `Exec(id:)` in Swift. Each hop of that run is saved under the name, the order of its `fetch` calls and the hop.
-
-The sandbox claims a hop in the store before the transport sends it, then saves the reply before the script reads it. A rerun with the same name, even on a new owner after `Sandbox.restore`, follows these rules:
+**A store keeps network receipts.** Name a run with `id`, and each hop saves under that name and its position. The sandbox claims a hop before sending and saves the reply before the script reads it.
 
 |Store holds|Rerun|
 |---|---|
-|A saved reply|Returns it without sending.|
-|A claim without a reply|Refuses with `Uncertain` and never sends again.|
-|Another URL at the same position|Refuses with `Conflict`.|
-|Nothing|Sends and saves the hop.|
+|A saved reply|Returns it without sending|
+|A claim without a reply|Refuses with `Uncertain`|
+|Another URL at that position|Refuses with `Conflict`|
+|Nothing|Sends and saves the hop|
 
-A claim without a reply means the process died after the claim, the transport failed or the reply was lost. The request may have reached the host, so the sandbox never repeats it on its own. Run under a new name to send again. A name requires a store, and an unnamed run saves nothing.
-
-**Example: rerun a job after its owner restarts.** The first owner fetches a price under `job-1`. A new owner reruns the job and reads the saved reply, so the transport sees one request.
+**Example: rerun a job after its owner restarts.** A new owner reruns `job-1` and reads the saved reply.
 
 ```ts
 // Save the hop under a name, then replay it on a new owner.
@@ -241,20 +238,10 @@ let result = try await second.js.exec(job, Exec(id: "job-1")) // [!code highligh
 precondition(result.output == [.text("21")])
 ```
 
-The second owner prints `21` from the store, and the transport counts one request.
+The second owner prints `21`, and the transport counts one request.
 
-**A new owner fences the old one.** Each owner of a store takes a higher generation when it opens. An older owner that claims or saves a hop after a newer owner opened the store stops with `OwnershipLost`, and its transport sends nothing.
-
-**A new owner settles a lost reply from evidence.** The application checks the remote host, then records what it found. A rerun returns the recorded reply, or sends the hop again after `null`.
-
-|Call|Effect|
-|---|---|
-|`sandbox.net.uncertain()`|Lists older owners' claims without a reply, with the name, position, hop and URL.|
-|`sandbox.net.reconcile(id, reply)`|Saves the reply the host confirms.|
-|`sandbox.net.reconcile(id, null)`|Releases a request that never arrived.|
-
-The live owner cannot settle its own claim (`Denied`). Rust calls them through `sandbox.net()`, and Swift's `reconcile` takes a `Response`.
+**Settle a lost reply from evidence.** `sandbox.net.uncertain()` lists older owners' open claims. `sandbox.net.reconcile(id, reply)` saves the confirmed reply, and `null` releases a request that never arrived.
 
 > **A transport carries authority**
 >
-> The transport runs with the host's authority. The sandbox checks the URL, but the transport decides which headers, proxies and certificates a request uses.
+> The transport runs with the host's authority. The sandbox checks the URL, but the transport chooses headers, proxies and certificates.

@@ -1,14 +1,18 @@
 # Intl and Temporal
 
-A harness can format dates, numbers and lists with `Intl` and compute calendar dates with `Temporal`. Both come from one optional image that a sandbox requests by name.
+One optional image adds `Intl` for formatting and `Temporal` for calendar dates to a sandbox that names it.
 
-`lib` takes `esnext.intl` and `esnext.temporal`. Either name selects the same image, which holds both APIs. Combine it with `web` or `node`, for example `javascript({ lib: ['node', 'esnext.intl'] })`. A sandbox without either name has no `Intl` and no `Temporal`.
+```mermaid
+flowchart LR
+  file["de.zint"] -->|"locales"| sandbox["Sandbox<br/>one copy"]
+  sandbox -->|"de-DE"| cells["Every cell"]
+```
 
-**The TypeScript host loads the image only when requested.** It fetches the typed Intl module for a sandbox that names the library and never for any other. A custom `image` or `module` without Intl fails with `Library mismatch.` when `lib` asks for it.
+`lib` takes `esnext.intl` or `esnext.temporal`, and either name selects the image with both APIs. Combine it with `web` or `node`. The TypeScript host fetches the image only for a sandbox that names it. Native hosts link it at build time with `-Dintl=true` or the Rust `intl` feature.
 
-**Native hosts link the image at build time.** Zig and the Swift xcframework build with `-Dintl=true`, and Rust enables the `intl` feature. `JavaScriptOptions.lib` in Zig and `JavaScriptOptions::lib` in Rust name the libraries a sandbox needs. Swift names them in `JavaScriptOptions(lib:)`. Creation fails with `error.Unsupported`, `HostError::Unsupported` or `HostError.unsupported` when the build lacks one.
+**The image costs only the sandboxes that request it.** Each typed Intl module takes about 7 MB, and its realm holds 50 MiB of heap.
 
-**Example: compute and format an invoice due date.** `Temporal` adds 30 days to the issue date, and `Intl` writes the result in US English.
+**Example: compute and format an invoice due date.** `Temporal` adds 30 days, and `Intl` writes the date in US English.
 
 ```ts
 // Add Intl and Temporal to the Node library.
@@ -97,17 +101,9 @@ precondition(result.output == [.text("January 14, 2027")])
 
 The run emits `January 14, 2027`.
 
-**The image costs only the sandboxes that request it.** Each typed Intl module is about 7 MB, and its realm holds 50 MiB of heap. Each cell therefore needs a `memoryBytes` limit above 50 MiB. A native `zembed-cell` built with `-Dintl` grows from 2.3 MB to 58 MB.
+**Locales arrive as files.** Numbers and plural rules format in English and in each locale whose file the host passes in `locales`. The TypeScript package ships the 59 files as `zembed/intl/<tag>.zint`. A file with a wrong tag or checksum fails creation with `invalid-locale`.
 
-**English dates start parsed.** The image parses the English date patterns at build time, so the first English `DateTimeFormat` of a fresh run took 4.1 ms. A locale script parses its own patterns while its image builds.
-
-## Locales
-
-**Numbers, plural rules and locales format natively.** `Intl.NumberFormat`, `Intl.PluralRules`, `Intl.Locale`, `Intl.getCanonicalLocales` and `toLocaleString` on numbers run in the engine. Plural rules cover every CLDR language. A sandbox formats numbers in English and in each locale whose file its host supplies.
-
-**A host supplies a locale file at creation.** `locales` maps each tag to its file, one of the 59 that `src/intl/data` holds. The TypeScript package ships them as `zembed/intl/<tag>.zint`, which a Worker imports as data. A file whose header names another tag, or whose body fails its SHA-256, fails creation with `invalid-locale`.
-
-**Example: format an invoice total in German.** The sandbox reads `de.zint` and formats the total with its separators.
+**Example: format an invoice total in German.** The sandbox reads `de.zint` and formats the total with German separators.
 
 ```ts
 // Supply German number data to the Intl module.
@@ -115,11 +111,15 @@ import * as Fs from 'node:fs/promises'
 import { Sandbox } from 'zembed'
 import { javascript } from 'zembed/tools'
 
-const de = await Fs.readFile(new URL(import.meta.resolve('zembed/intl/de.zint')))
+const de = await Fs.readFile(
+  new URL(import.meta.resolve('zembed/intl/de.zint')),
+)
 await using sandbox = await Sandbox.create({
   tools: [javascript({ lib: ['esnext.intl'], locales: { de } })], // [!code highlight]
 })
-const result = await sandbox.js.exec(`text(new Intl.NumberFormat('de-DE').format(1234.5))`)
+const result = await sandbox.js.exec(
+  `text(new Intl.NumberFormat('de-DE').format(1234.5))`,
+)
 console.log(result.output)
 // [{ text: '1.234,5', type: 'text' }]
 ```
@@ -152,15 +152,9 @@ let sandbox = try await Sandbox.create(
   ]))
 ```
 
-**A locale without a file falls back to English.** `new Intl.NumberFormat('de-DE').format(1234.5)` returns `1,234.5` in a sandbox without `de`, its `resolvedOptions().locale` reads `en-US`, and `supportedLocalesOf('de-DE')` returns an empty list.
+The run emits `1.234,5`. Without `de`, the same call returns `1,234.5`, since a locale without a file falls back to English.
 
-**A snapshot binds its locale files.** It records each file's tag and SHA-256. A restore under other, missing or extra files fails with `stale-snapshot` in TypeScript and `StaleSnapshot` elsewhere, and the message names the cause: `locale de-DE differs`, `locale de-DE missing` or `locale fr extra`.
-
-**Each file costs its size once per sandbox.** A Wasm sandbox copies each file into its linear memory at creation, and every cell reads that copy. `de.zint` takes 19,370 bytes, and the largest file, `zh.zint`, 169,082. The Intl module carries only its English files, 208,280 bytes, and the root collation order, 300,492 bytes. Native builds embed all 59 locales, but a sandbox still serves only English and its supplied files, so both targets format alike.
-
-**A native host names every built-in locale at once.** `locales.builtin` serves the 59 embedded files in place. Creation skips each file's SHA-256, which `zig build tidy` checks. It took 6 µs, as without locales, against 1,103 µs for the files by hand (ReleaseSafe median).
-
-**The shortcut binds snapshots as the files do.** A snapshot records the same 59 tags and sums as the files supplied by hand. It restores in a Wasm sandbox given those files, and the reverse. TypeScript has no shortcut, since its module embeds English alone.
+**A native host names every built-in locale at once.** `locales.builtin` serves the 59 files the native build embeds.
 
 ```zig
 // Serve every locale the native build embeds.
@@ -183,11 +177,11 @@ let builtin = Sandbox::with_tool(sandbox::JavaScriptOptions {
 let builtin = try await Sandbox.create(Create(tools: [javascript(JavaScriptOptions(locales: .builtin))]))
 ```
 
-Dates, lists and relative times format English only, and every other locale falls back to it. The collator orders text by the Unicode root order, and a locale file adds its language's tailoring, so a sandbox without `de` sorts German by the root order.
+**A snapshot binds its locale files.** A restore under other, missing or extra files fails with `stale-snapshot`, and the message names the locale.
 
-**A runtime image adds a locale.** `src/lib/intl/locales/<tag>.js` registers one locale's plural rules, numbers, dates, relative time and lists. Pass it to an image build, and every cell of a sandbox on that image formats the locale.
+**Dates, lists and relative times format English only.** A runtime image adds a locale from its script in `src/lib/intl/locales/<tag>.js`.
 
-**Example: format an invoice total in German.** The image starts from the linked Intl realm and runs the German script once.
+**Example: format a German date with an image.** The image runs the German script once on the linked Intl realm.
 
 ```ts
 // Build an image that adds German to the Intl module.
@@ -225,9 +219,7 @@ let german = Sandbox::with_tool(sandbox::JavaScriptOptions {
 })?;
 ```
 
-`new Intl.DateTimeFormat('de-DE', { timeZone: 'UTC', dateStyle: 'long' }).format(0)` then returns `1. Januar 1970`, where the linked image returns `January 1, 1970`.
-
-**A build links a locale for every sandbox.** Pass its script after the Intl scripts, as in `zig build -Dintl=true -Dimage-script=src/lib/intl/locales/de.js`. A locale without a script needs its tag in `extra` in `src/lib/intl/build.mjs` and a run of the generators that `src/lib/intl/README.md` names.
+A long `de-DE` date of `0` then returns `1. Januar 1970`, where the linked image returns `January 1, 1970`.
 
 > **First use**
 >

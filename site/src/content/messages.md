@@ -1,14 +1,20 @@
-# Messages
+# Messages and events
 
-A script can send the host one-way messages while it runs, such as progress updates, without ending the run or waiting for an answer. The guest imports `zembed:cell` and calls `cell.emit(name, data)`.
+A guest sends the host one-way messages with `cell.emit`, and session listeners observe every effect of a turn.
 
-Each message arrives as a `message` event with its `name` and JSON `data`, in order with the cell's other effects. A [manual cell](#manual) lists it in `state.events`. A [session](#sessions) turn delivers it to [listeners](#session-events).
+```mermaid
+sequenceDiagram
+  participant Guest
+  participant Host as Host listener
+  Guest->>Host: cell.emit progress 25
+  Note over Guest: run continues
+  Guest->>Host: cell.emit progress 50
+  Note over Guest: text done, run ends
+```
 
-`js.exec` and `session.exec` deliver it to the run's `onEvent` hook, `on_event` in Zig and Rust. It never joins the run's `output`, but an automatic run charges its name and data to the output budget.
+Each message arrives as a `message` event with its `name` and JSON `data`, in order with the cell's other effects. It never joins the output. A child from `tools.js.exec` sends its messages to the same host.
 
-A child that a script starts with `tools.js.exec` sends its messages to the same host listeners and hook, in order with the parent's own, at any depth. The guest throws a `TypeError` for an empty name or for data JSON cannot represent. A [snapshot](#snapshots) keeps nothing of a message that already left the cell.
-
-**Example: report progress from a cell.** The message arrives as an event, in order before the text.
+**Example: report progress from a cell.** The guest imports `zembed:cell` and emits before its text.
 
 ```ts
 // The host reads the message beside the output.
@@ -90,7 +96,9 @@ precondition(
 
 The events hold the `progress` message with `{"percent":50}`, then the text `done`.
 
-**Example: listen for progress in a session.** A listener receives each message, and the turn's output keeps only the text.
+**Listeners observe and never answer.** `session.on` registers one for an event type, such as `message`, `text`, `tool` or `timer`, or `event` for all. Listeners run in registration order before the driver dispatches a call.
+
+**Example: listen for progress in a session.** A listener receives each message of the turn.
 
 ```ts
 // Record progress messages across a session turn.
@@ -196,6 +204,106 @@ precondition(result.output == [.text("done")])
 ```
 
 The listener records `25`, `50` and `100`, and the output holds only `done`.
+
+**Example: log one turn's tool calls, then unsubscribe.** Two turns quote a price, and the listener sees only the first.
+
+```ts
+// Log the tool calls of one turn, then stop listening.
+import { Sandbox } from 'zembed'
+import { tool } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({
+  tools: [tool({ name: 'market', actions: { price: () => 21 } })],
+})
+const session = sandbox.js.session.create()
+const quote = 'text(await tools.market.price())'
+
+// [!code highlight:3]
+const unsubscribe = session.on('tool', (event) => {
+  console.log(event.type, event.name) // tool market.price
+})
+await session.exec(quote)
+unsubscribe() // [!code highlight]
+await session.exec(quote)
+```
+
+```zig
+// Log the tool calls of one turn, then stop listening.
+const Host = struct {
+    fn price(
+        _: ?*anyopaque,
+        _: std.Io,
+        _: sdk.Invocation,
+    ) std.Io.Cancelable!sdk.Answer {
+        return .{ .value = "21" };
+    }
+
+    fn log(_: ?*anyopaque, event: sdk.Event) void {
+        std.debug.print("tool {s}\n", .{event.call.tool});
+        // tool market.price
+    }
+};
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .tools = &.{sdk.tool(.{
+        .name = "market",
+        .actions = &.{.{ .name = "price", .run = Host.price }},
+    })},
+});
+defer sandbox.deinit();
+var session = try sandbox.js.session.create(.{});
+defer session.deinit();
+const quote = "text(await tools.market.price())";
+
+const id = try session.on(.tool, null, Host.log); // [!code highlight]
+var first = try session.exec(quote, .{});
+defer first.deinit();
+session.off(id); // [!code highlight]
+var second = try session.exec(quote, .{});
+defer second.deinit();
+```
+
+```rust
+// Log the tool calls of one turn, then stop listening.
+use zembed::{Call, Event, EventKind, json};
+let sandbox = Sandbox::with_tool(
+    sandbox::tool("market")
+        .action("price", |_, _: zembed::Value| async {
+            Ok(json!(21))
+        }),
+)?;
+let mut session = sandbox.js.new_session()?;
+let quote = "text(await tools.market.price())";
+
+// [!code highlight:5]
+let subscription = session.on(EventKind::Tool, |event| {
+    if let Event::Call(Call::Tool { tool, .. }) = event {
+        println!("tool {tool}"); // tool market.price
+    }
+});
+session.exec(quote).await?;
+drop(subscription); // [!code highlight]
+session.exec(quote).await?;
+```
+
+```swift
+// Log the tool calls of one turn, then stop listening.
+let sandbox = try await Sandbox.with(
+  tool("market").action("price") { _, _ in 21 })
+let session = try sandbox.js.session.create()
+let quote = "text(await tools.market.price())"
+
+// [!code highlight:5]
+var subscription: Subscription? = session.on(.tool) { event in
+  if case .call(.tool(_, let name, _, _)) = event {
+    print("tool \(name)") // tool market.price
+  }
+}
+_ = try await session.exec(quote)
+subscription = nil // [!code highlight]
+_ = try await session.exec(quote)
+```
+
+The listener logs `tool market.price` once.
 
 > **One way**
 >

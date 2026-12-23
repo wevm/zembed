@@ -9,50 +9,41 @@
   ],
   "Sandbox": [
     "sandbox",
-    "errors",
-    "permissions",
     "scopes",
+    "permissions",
     "limits",
-    "cancellation",
     "environment",
-    "clocks",
-    "persistence",
-    "typescript-sdk",
-    "zig-sdk",
-    "rust-sdk",
-    "swift-sdk"
+    "errors"
   ],
   "Tools": [
     "tools",
-    "install-tools",
     "custom-tools",
-    "guest-tools",
-    "imports"
+    "guest-tools"
   ],
   "JavaScript": [
     "javascript",
     "exec-spawn",
-    "manual",
     "typescript",
     "libraries",
     "intl",
     "inputs",
-    "bytes",
-    "messages",
     "sessions",
-    "storage",
-    "timers",
-    "session-events",
-    "slices",
-    "snapshots",
-    "recovery",
+    "messages",
     "images",
     { "planned": "Image API" }
+  ],
+  "Durable runs": [
+    "manual",
+    "snapshots",
+    "replay",
+    "slices",
+    "recovery"
   ],
   "Filesystem": [
     "files",
     "edits",
     "node-fs",
+    "persistence",
     "backends",
     { "planned": "Mounts" }
   ],
@@ -65,5 +56,16 @@
   ],
   "Network": [
     "network"
+  ],
+  "SDKs": [
+    "typescript-sdk",
+    "zig-sdk",
+    "rust-sdk",
+    "swift-sdk"
+  ],
+  "Reference": [
+    "codes",
+    "caps",
+    "backend-contract"
   ]
 }

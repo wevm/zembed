@@ -1,16 +1,27 @@
 # Persistence
 
-A store keeps the virtual filesystem, including what shell and Python scripts write, and the results of guarded edits after the owner closes. Without one, closing the owner discards the files. A store never gives a script access to host files.
+A store keeps the virtual filesystem and edit receipts after the owner closes.
 
-|Store|What survives|Use it to|
-|---|---|---|
-|None|Nothing after the owner closes|Run throwaway work|
-|`memory()`|A new owner in the same process with the same store object|Hand files to a new owner|
-|`sqlite(db, { key })`|A new process with the same database and key|Recover files after a restart|
+```mermaid
+sequenceDiagram
+  participant One as Process one
+  participant Store as Store
+  participant Two as Process two
+  One->>Store: create and write
+  Note over One: crash
+  Two->>Store: restore
+  Store-->>Two: files and receipts
+```
 
-`Sandbox.create` creates a stored sandbox, and `Sandbox.restore` verifies its files and claims ownership. Both use the ID `default` unless the host passes `id`. Restore with the original ID, working directory and permissions. Only creation accepts seed files. JavaScript state does not survive, so keep [session snapshots](#snapshots) separately.
+|Store|What survives|
+|---|---|
+|None|Nothing after the owner closes|
+|`memory()`|A new owner in the same process|
+|`sqlite(db, { key })`|A new process with the same database and key|
 
-**Example: retry an edit after a lost reply.** The first owner changes `draft` to `final` in a status file, and its reply is lost. A new owner appends ` (approved)`, then repeats the same request.
+`Sandbox.restore` verifies the files and claims ownership. Restore with the original `id`, working directory and permissions. JavaScript state needs [snapshots](#snapshots).
+
+**Example: retry an edit after a lost reply.** A new owner repeats the lost request.
 
 ```ts
 // Edit a file, restore the store, then repeat the same edit.
@@ -141,9 +152,9 @@ let text = try await next.fs.readText("status.md").text
 print(retry, text) // committed final (approved)
 ```
 
-The retry returns `committed` at the original version, and the file holds `final (approved)`. After the claim, the first owner's file calls fail with `ownership-lost`.
+The retry returns `committed`, and the file holds `final (approved)`. The first owner's calls now fail with `ownership-lost`.
 
-**Example: keep script edits after a crash.** The shell writes a build number and Python raises it. The first owner never checkpoints, and a new owner's JavaScript reads the result.
+**Example: keep script edits after a crash.** The first owner never checkpoints.
 
 ```ts
 // Keep shell and Python edits, then read them from a new owner.
@@ -254,30 +265,9 @@ guard case .text(let build) = run.output.first else {
 print(build) // 128
 ```
 
-The new owner reads `128`. Each script's edits commit in one swap before its result, its wait on a call or a checkpoint reaches the host, and any `fs` call commits them first too. A crash between those points loses the script's unreported edits whole, never part of one.
+The new owner reads `128`. A script's edits commit in one swap before its result or wait reaches the host.
 
-A checkpoint of a shell or Python wait binds the stored files, so `sandbox.sh.restore({ checkpoint })` on a new owner resumes the wait without repeating a write. A takeover fails the old owner's next script with `ownership-lost` before it commits or issues a call. Follow [Recovery](#recovery) to journal each wait.
-
-**Retry rules.** Save the file reference, the edit and the request before sending. Start each stream at sequence 1, and save the result before advancing it. The sandbox keeps the latest receipt for each of up to 32 streams. Plain writes and appends have no receipt.
-
-|Result|What the host does|
-|---|---|
-|`already-exists` or `not-found`|Checks the ID. Creation never replaces a sandbox, and restore never creates one.|
-|`ownership-lost`|Stops using the old owner and its views.|
-|`uncertain`|Stops using the owner, restores, then retries a guarded edit with the exact original input.|
-|`mismatch`, `gap` or `retired`|Checks the input and sequence. A changed, skipped or retired request cannot recover the old result.|
-|`corrupt`|Checks the key and database. Restore refuses a damaged file.|
-
-**SQLite.** Give each tenant one database and one random 32-byte key, kept outside the database. The key authenticates the contents but does not encrypt them or detect a rollback to an older valid copy. Keep the database open until every owner closes.
-
-|Host|Open the store|
-|---|---|
-|Node.js|Pass a `DatabaseSync` from `node:sqlite` to `sqlite(db, { key })` from `zembed/stores`.|
-|Zig|Link `sqlite3` and call `try sdk.stores.sqlite(path, key)`. Call `store.deinit()` last.|
-|Rust|Enable the `sqlite` feature and call `sandbox::Store::sqlite(path, &key)?`.|
-|Swift|Call `try Store.sqlite(path: path, key: key)`. Apple platforms ship `sqlite3`.|
-
-**Example: recover a file in a second process.** The first run creates the sandbox and the second restores it. Both print `ready`.
+**Example: recover a file in a second process.** The first run creates the sandbox and the second restores it.
 
 ```ts
 // Create the sandbox on the first run, and restore it after.
@@ -362,7 +352,19 @@ let sandbox =
 print(try await sandbox.fs.readText("status").text) // ready
 ```
 
-Both stores keep old blocks, so long-lived SQLite sandboxes need disk monitoring. Run synchronous database calls off the main event loop.
+Both runs print `ready`.
+
+|Result|Host action|
+|---|---|
+|`already-exists`, `not-found`|Check the ID.|
+|`ownership-lost`|Stop using the old owner and its views.|
+|`uncertain`|Restore, then retry the guarded edit with the original input.|
+|`mismatch`, `gap`, `retired`|Check the input and sequence.|
+|`corrupt`|Check the key and database.|
+
+**Save before sending.** Save the file, the edit and the request first. The sandbox keeps the latest receipt of up to 32 streams.
+
+**Keep the key outside the database.** Use one database and one random 32-byte key per tenant. The key authenticates but does not encrypt.
 
 > **What restore covers**
 >

@@ -1,12 +1,20 @@
 # Custom images
 
-A custom image runs trusted setup code once, so every cell starts with shared helpers already defined. A harness uses one to preload libraries or domain objects without paying their setup cost per cell.
+A custom image runs trusted setup code once, so every cell starts with shared helpers defined.
 
-`Image.build` runs setup scripts on the bundled realm and returns the result as bytes. A sandbox that registers `javascript({ image })` starts every fresh run, session, manual cell and guest child from that state. Each cell mutates its own copy.
+```mermaid
+flowchart LR
+  setup["Setup scripts"] -->|"run once"| image["Image"]
+  image --> a["Cell"]
+  image --> b["Cell"]
+  image --> c["Cell"]
+```
 
-**Keep setup synchronous and deterministic.** Scripts run in order as global code and define shared names on `globalThis`. The builder rejects scripts that leave queued jobs, read the clock or call `Math.random`. Setup shares 100 million fuel units and a 64 MiB heap by default.
+`Image.build` runs setup scripts on the bundled realm and returns bytes. A sandbox with `javascript({ image })` starts every run, session, manual cell and guest child from that state. Each cell mutates its own copy.
 
-**Example: preload a currency formatter.** The setup script defines `money` once, and every cell calls it without defining it.
+**Keep setup synchronous and deterministic.** The builder rejects scripts that leave queued jobs, read the clock or call `Math.random`.
+
+**Example: preload a currency formatter.** The setup script defines `money` once.
 
 ```ts
 // Setup runs once. Each cell starts from its result.
@@ -88,27 +96,11 @@ precondition(result.output == [.text("$42.00")])
 
 The cell emits `$42.00` from a formatter it never defined.
 
-|Step|TypeScript|Zig|Rust|Swift|
-|---|---|---|---|---|
-|Build|`Image.build({ scripts, lib, memoryBytes })`|`sdk.images.build(gpa, .{ .scripts, .memory_bytes, .diagnostic })`|`image::build(&BuildOptions { scripts, memory_bytes })`|`Images.build(scripts, memoryBytes:)`|
-|Check|`Image.validate(image)`|`sdk.images.validate(image)`|`image::validate(&image)`|`Images.validate(image)`|
-|Use|`javascript({ image })`|`sdk.javascript(.{ .image = image })`|`JavaScriptOptions { image: Some(..) }`|`JavaScriptOptions(image:)`|
-|Setup failure|`image-setup`|`error.ClockDuringSetup` and the other setup errors|`HostError::ImageSetup(text)`|`HostError.imageSetup(text)`|
-|Rejected image|`invalid-image`|`error.InvalidImage`|`HostError::InvalidImage`|`HostError.invalidImage`|
+**Images check their realm.** An image records its library and a hash of the realm it grew from. Creation rejects an image from another engine build or library. The bytes run on every host.
 
-**Images check their realm.** An image records its library and a hash of the bundled realm it grew from. `validate` and sandbox creation reject an image from another engine build or library, and an image whose heap fails its checksum. The bytes stay the same across hosts, so an image built in Rust runs in TypeScript and Zig.
+**Build-time images link setup into the cell.** Pass one `-Dimage-script=PATH` per script to `zig build`, in order. `-Dimage-contract=ID` names the host operations, and a cell refuses snapshots of another contract.
 
-**Nested runs share the image's code and strings.** The memory budget counts them once, so a guest's nested run fits the 64 MiB default on an Intl image. On Linux each cell keeps a private copy of a runtime image's shared bytes, so resident memory exceeds what the budget counts.
-
-**TypeScript picks the module from the image.** An image built with `lib: ['web']` loads the Web module, and a `lib` option that disagrees with the image throws. A native build links one library, so it accepts only images of that library.
-
-**Build-time images link setup into the cell itself.** Pass one `-Dimage-script=PATH` per setup script to `zig build`, in execution order. The same rules apply, with 2 billion fuel units, and each script may hold up to 16 MiB.
-
-**Change the contract ID when tool semantics change.** `-Dimage-contract=ID` names the host operations that snapshots expect. A cell built with another contract refuses those snapshots, so an old checkpoint never resumes against changed tools.
-
-Each host loads a build-time image its own way. TypeScript passes the compiled module as the `module` option of `javascript()`. Zig links the image into the `sdk` module of the same build. Rust reads `ZEMBED_IMAGE_SCRIPTS`, a list of absolute paths, and `ZEMBED_IMAGE_CONTRACT` when its build script runs. Swift links the image into the xcframework of the same `zig build swift`.
-
-**Example: build a ledger image.** The setup script [`examples/image.js`](https://github.com/wevm/zembed/blob/main/examples/image.js) defines a `ledger` that starts at five. Build it once per host from the zembed source root.
+**Example: build a ledger image.** The setup script [`examples/image.js`](https://github.com/wevm/zembed/blob/main/examples/image.js) defines a `ledger` that starts at five. Build it once per host.
 
 ```sh
 # TypeScript: the core modules for the module option.
@@ -121,7 +113,7 @@ ZEMBED_IMAGE_SCRIPTS="$PWD/examples/image.js" ZEMBED_IMAGE_CONTRACT=ledger-1 car
 zig build swift -Dimage-script=examples/image.js -Dimage-contract=ledger-1
 ```
 
-Each program then runs a script that calls the image's `ledger`.
+Each program then calls the image's `ledger`.
 
 ```ts
 // Load the custom core and call the image's ledger.
@@ -162,8 +154,8 @@ let result = try await sandbox.js.exec("text(ledger.add(7))") // [!code highligh
 precondition(result.output == [.text("12")])
 ```
 
-The cell adds seven to the starting balance of five and emits `12`. A second cell starts at five again. [`examples/image.zig`](https://github.com/wevm/zembed/blob/main/examples/image.zig) moves a snapshot of the image between processes.
+The cell adds seven to five and emits `12`. A second cell starts at five again.
 
 > **Deferred scripts**
 >
-> A build-time script that starts with the line `// Deferred initializer.` stays compressed outside the heap. A later setup script captures `globalThis.__zembedScript` and calls it with the deferred script's index to run it in a cell.
+> A build-time script that starts with `// Deferred initializer.` stays compressed outside the heap. A later setup script calls `globalThis.__zembedScript` with its index to run it.

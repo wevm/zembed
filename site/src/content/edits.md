@@ -1,25 +1,24 @@
 # Guarded edits
 
-A guarded edit changes a file only if it still matches what the caller read. A harness uses it to apply an agent's edit without overwriting a change it never saw.
+A guarded edit changes a file only if it still matches what the caller read.
 
-`readText(path)` returns the requested lines and a `file`. The `file` is an observation: the absolute path, the version of the file at the read, and the byte range the lines cover. It grants nothing, and a host can serialize it and pass it on.
+```mermaid
+flowchart LR
+  read["readText<br/>file + version"] --> edit["edit"]
+  edit -->|"version matches"| committed["committed"]
+  edit -->|"file changed"| conflict["conflict"]
+```
 
-`edit(file, { oldText, newText })` replaces one exact match of `oldText` within the observed lines. `replaceAll: true` replaces every match, and it requires an observation of the whole file. `writeText(file, text)` replaces the whole observed file in one step.
+`readText` returns the lines and a `file` that records the path, version and range. `edit(file, { oldText, newText })` replaces one exact match within those lines. `writeText(file, text)` replaces the whole observed file.
 
 |Status|Meaning|
 |---|---|
-|`committed`|The change is published, with the new `version` and the changed `paths`|
-|`conflict`|The file changed or was replaced since the read, and nothing changed|
-|`no-match`|`oldText` does not occur in the observed lines|
-|`ambiguous`|`oldText` occurs more than once and `replaceAll` is off|
+|`committed`|Published, with the new `version` and the changed `paths`|
+|`conflict`|The file changed since the read, and nothing changed|
+|`no-match`|`oldText` is not in the observed lines|
+|`ambiguous`|`oldText` occurs more than once without `replaceAll`|
 
-An edit fails with `conflict` when the file changed after the read, through any caller. Writes to other files leave the observation valid. After a `conflict`, read the file again and decide whether the edit still applies.
-
-The host, guest `tools.fs` and every view share one order of commits. Zig and Rust return the same statuses as the tagged unions `Commit` and `files::Commit`, and Swift as the `Commit` enum.
-
-**Retries with receipts.** With a [store](#persistence), pass `request: { stream, sequence }` to `edit`. A retry with the same observation and request returns the original result instead of applying the edit twice. Zig passes `.request`, and Rust calls `edit_with_request`.
-
-**Example: commit a price edit, then refuse a stale one.** The host reads a price and writes an unrelated file. The first edit commits, and a second edit with the same observation fails.
+**Example: commit a price edit, then refuse a stale one.** Writes to other files leave the observation valid.
 
 ```ts
 // An observation stays valid until its own file changes.
@@ -106,6 +105,8 @@ print(first, second) // committed conflict
 
 The first edit commits and the second reports `conflict`, so the file keeps `24`.
 
+**Retries return receipts.** With a [store](#persistence), pass `request: { stream, sequence }`. A retry with the same observation and request returns the original result.
+
 > **Scripts too**
 >
-> Guest code gets the same guarantee. `await sandbox.fs.edit(file, { oldText, newText })` in a script returns the same statuses as the host call.
+> The host, guest `tools.fs` and every view share one order of commits. A script's edit returns the same statuses.

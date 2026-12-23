@@ -29,10 +29,11 @@ test('the HTML, directory and full manual share every chapter in reading order',
   assert.equal(titles.length, ids.length)
   assert.deepEqual([...index.matchAll(/^- \[([^\]]+)\]/gm)].map((m) => m[1]), titles)
   const groups = [...html.matchAll(/role="tablist"(.*?)<\/div>/gs)]
+  // Tabs keep the host order. The chapter loop below decides which pages may drop a host.
   for (const group of groups) {
-    assert.deepEqual([...group[1]!.matchAll(/>(\w+)<\/button>/g)].map((m) => m[1]), [
-      'TypeScript', 'Zig', 'Rust', 'Swift',
-    ])
+    const tabs = [...group[1]!.matchAll(/>(\w+)<\/button>/g)].map((m) => m[1]!)
+    assert.deepEqual(tabs, ['TypeScript', 'Zig', 'Rust', 'Swift'].filter((t) => tabs.includes(t)))
+    assert.ok(tabs.length >= 3, tabs.join())
   }
   const paths = [...index.matchAll(/\]\(([^)]+\.md)\)/g)].map((match) => match[1]!)
   assert.deepEqual(
@@ -57,6 +58,12 @@ test('the HTML, directory and full manual share every chapter in reading order',
     for (const run of examples(chapter)) {
       if (run.every((language) => !['rust', 'swift', 'ts', 'zig'].includes(language))) continue
       if (id.endsWith('-sdk') && run.length === 1) continue
+      // Intl's built-in locales exist only on native hosts, and Swift builds no runtime image.
+      if (id === 'intl' && run.length === 3) {
+        assert.deepEqual(run, ['ts', 'zig', 'rust', 'swift'].filter((l) => run.includes(l)), id)
+        tabbed++
+        continue
+      }
       assert.deepEqual(run, ['ts', 'zig', 'rust', 'swift'], id)
       tabbed++
     }
@@ -87,7 +94,7 @@ test('browsers land at the section and agents receive Markdown', async () => {
   for (const agent of ['curl/8', 'ClaudeBot', 'GPTBot']) {
     const response = await fetch(url, { headers: { 'user-agent': agent } })
     assert.match(response.headers.get('vary')!, /Accept, User-Agent/i)
-    assert.match(await response.text(), /^# Snapshots and restore/)
+    assert.match(await response.text(), /^# Checkpoints and snapshots/)
   }
   const headers = { accept: 'text/plain;q=0.9,text/html;q=0.6' }
   const head = await fetch(url, { headers, method: 'HEAD' })
@@ -98,4 +105,8 @@ test('browsers land at the section and agents receive Markdown', async () => {
     assert.match(response.headers.get('content-type')!, /^text\/html/)
   }
   assert.equal((await fetch(`${origin}/docs/missing.md`)).status, 404)
+  // A merged section's old URL serves the section that absorbed it.
+  const merged = await fetch(`${origin}/docs/cancellation`, { redirect: 'manual' })
+  assert.equal(merged.headers.get('location'), '/#limits')
+  assert.match(await (await fetch(`${origin}/docs/timers.md`)).text(), /^# Run JavaScript/)
 })

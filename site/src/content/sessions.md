@@ -1,16 +1,22 @@
 # Sessions
 
-A session keeps one JavaScript realm across turns, so a harness can build state step by step. Globals, closures and [stored values](#storage) persist from one turn to the next.
+A session keeps one JavaScript realm across turns, with its globals, closures and stored values.
 
-`sandbox.js.session.create(options?)` allocates the realm and runs nothing. `session.exec(source, options?)` drives one turn to the end, dispatches its tool calls and returns a [result](#errors). Each turn has its own output and its own fuel budget. `session.spawn` starts a [manual turn](#manual) instead.
+```mermaid
+sequenceDiagram
+  participant App as Application
+  participant Session as Session realm
+  App->>Session: create with stored
+  App->>Session: exec turn 1
+  Session-->>App: result.stored
+  App->>App: merge writes
+  App->>Session: exec turn 2
+  Session-->>App: result.stored
+```
 
-**A session runs one turn at a time.** A second turn while one runs fails with `busy` in TypeScript and `SessionUnavailable` in Zig and Rust and `HostError.sessionUnavailable` in Swift. An uncaught guest exception fails the turn and leaves the realm usable.
+Each turn has its own output and fuel. A session runs one turn at a time, and a second turn fails with `busy`. An uncaught exception fails the turn and leaves the realm usable.
 
-**Restore a trusted checkpoint after a hard stop.** A fuel stop, a cancellation or an abandoned manual turn leaves the session unavailable. `session.snapshot()` copies the realm while it is idle, paused or waiting. `sandbox.js.session.restore({ snapshot })` resumes the copy in a new session.
-
-After a restore, settle the restored turn through `session.current` before starting another one. An idle session has no current turn. Close each session with `session.close()`, which also clears its [listeners](#session-events).
-
-**Example: carry a cart between turns.** The first turn creates a global cart, and the second turn adds to it.
+**Example: carry a cart between turns.** The first turn creates a global cart, and the second adds to it.
 
 ```ts
 // The second turn reads the cart the first turn built.
@@ -72,7 +78,9 @@ let receipt = try await session.exec(
 precondition(receipt.output == [.text("tea + jam")])
 ```
 
-The second turn finds the cart intact and emits `tea + jam`.
+The second turn emits `tea + jam`.
+
+**Restore a snapshot after a hard stop.** A fuel stop or a cancellation leaves the session unavailable. `session.snapshot()` copies an idle realm, and `restore` resumes it.
 
 **Example: restore a ticket counter.** The closure keeps its private counter across the snapshot.
 
@@ -144,8 +152,86 @@ let ticket = try await resumed.exec("text(nextTicket())")
 precondition(ticket.output == [.text("42")])
 ```
 
-The restored closure still holds `last`, so the first restored turn emits ticket `42`.
+The first restored turn emits ticket `42`.
+
+**Stored values cross as JSON.** The guest reads with `load` and writes with `store`. `result.stored` holds only the turn's writes, so merge them into the application's copy.
+
+**Example: count an invoice and merge the result.** The turn changes one of two seeded keys.
+
+```ts
+// Seed two keys, change one, and merge the turn's writes.
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+const saved = { currency: 'EUR', invoices: 41 }
+const session = sandbox.js.session.create({ stored: saved }) // [!code highlight]
+
+const turn = await session.exec(
+  `store('invoices', load('invoices') + 1)`,
+)
+console.log({ ...saved, ...turn.stored }) // [!code highlight]
+// { currency: 'EUR', invoices: 42 }
+```
+
+```zig
+// Seed two keys, change one, and read the turn's writes.
+// [!code highlight:4]
+var session = try sandbox.js.session.create(.{ .stored = &.{
+    .{ .key = "currency", .value = "\"EUR\"" },
+    .{ .key = "invoices", .value = "41" },
+} });
+defer session.deinit();
+
+var turn = try session.exec(
+    "store('invoices', load('invoices') + 1)",
+    .{},
+);
+defer turn.deinit();
+
+const write = turn.stored[0]; // [!code highlight]
+std.debug.print("{s}={s}\n", .{ write.key, write.value });
+// invoices=42
+```
+
+```rust
+// Seed two keys, change one, and merge the turn's writes.
+use zembed::{SessionOptions, Stored, json};
+let mut saved: Stored = [
+    ("currency".into(), json!("EUR")),
+    ("invoices".into(), json!(41)),
+]
+.into_iter()
+.collect();
+// [!code highlight:4]
+let mut session = sandbox
+    .js
+    .session()
+    .create(SessionOptions::default().stored(saved.clone()))?;
+
+let turn = session
+    .exec("store('invoices', load('invoices') + 1)")
+    .await?;
+
+saved.extend(turn.stored); // [!code highlight]
+println!("{}", json!(saved)); // {"currency":"EUR","invoices":42}
+```
+
+```swift
+// Seed two keys, change one, and merge the turn's writes.
+var saved: [String: Json] = ["currency": "EUR", "invoices": 41]
+// [!code highlight:2]
+let session = try sandbox.js.session.create(
+  SessionOptions(stored: saved))
+
+let turn = try await session.exec(
+  "store('invoices', load('invoices') + 1)")
+
+for field in turn.stored { saved[field.key] = field.value } // [!code highlight]
+print(Json.object(saved)) // {"currency":"EUR","invoices":42}
+```
+
+The merged values hold `invoices: 42` and keep `currency: "EUR"`. Zig prints the single write, `invoices=42`.
 
 > **Object identity**
 >
-> A snapshot keeps the whole realm, so two variables that refer to one object still share it after restore. Saving each variable as separate JSON would split them.
+> A snapshot keeps the whole realm, so two variables that refer to one object still share it after restore.

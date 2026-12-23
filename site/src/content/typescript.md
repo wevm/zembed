@@ -1,14 +1,10 @@
 # TypeScript
 
-A harness can send TypeScript to a cell without a build step. The cell erases the types and runs the remaining JavaScript.
+Every cell accepts erasable TypeScript, erases the types and runs the remaining JavaScript.
 
-Every run, manual cell and session turn accepts JavaScript and erasable TypeScript by default. Erasable syntax covers annotations, interfaces and type aliases. Enums and parameter properties need code generation, so the cell rejects them.
+Annotations, interfaces and type aliases erase. Enums and parameter properties need code generation, so the cell rejects them. The cell never checks types.
 
-Pass `typescript: false` to `sandbox.js.spawn`, `session.spawn` or `session.exec` to parse one module as plain JavaScript. Zig takes `.typescript = false`, Rust takes `.typescript(false)`, and Swift takes `typescript: false` on `SpawnOptions` or `TurnOptions`. Register `javascript({ typescript: false })` from `zembed/tools` to make plain JavaScript the default.
-
-The cell never checks types. Run a type checker on the host when the harness needs diagnostics.
-
-**Example: run a typed module.** The source annotates `price` as a `number`, and the cell erases the annotation before the run.
+**Example: run a typed module.** The source annotates `price` as a `number`.
 
 ```ts
 // Fresh runs accept type annotations by default.
@@ -57,7 +53,7 @@ precondition(result.output == [.text("42")])
 
 The run emits `42`.
 
-**Example: mix languages in a session.** A typed turn defines `quote`, and a turn that opts out of TypeScript calls it.
+**Example: mix languages in a session.** A typed turn defines `quote`, and a turn with `typescript: false` calls it.
 
 ```ts
 // Define a typed quote, then call it from a JavaScript turn.
@@ -125,8 +121,8 @@ let next = try await session.exec(
 precondition(next.output == [.text("42")])
 ```
 
-The second turn parses as JavaScript, calls `quote(2)` and emits `42`.
+The second turn parses as JavaScript and emits `42`.
 
-> **Typed images**
+> **Plain JavaScript**
 >
-> `javascript({ typescript: false })` loads the smaller module without the TypeScript parser. A request for `typescript: true` on that module throws `unsupported-language`.
+> `javascript({ typescript: false })` loads the smaller module without the TypeScript parser. A request for `typescript: true` then throws `unsupported-language`.
