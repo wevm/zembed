@@ -25,18 +25,18 @@ Zembed against the fastest rival on each workload, one section per tool. Every r
 
 | Against | Operation time |
 | :--- | ---: |
-| Node VFS | 1.42× slower, 1 of 8 |
-| memfs | 1.55× slower, 0 of 8 |
-| just-bash | 3.42× faster, 2 of 4 |
-| tmpfs | 2.27× faster, 5 of 8 |
+| Node VFS | 1.04× slower, 3 of 8 |
+| memfs | 1.16× slower, 4 of 8 |
+| just-bash | 3.64× faster, 2 of 4 |
+| tmpfs | 2.98× faster, 6 of 8 |
 
 | TypeScript on WebAssembly | Zembed | Best rival (100%) | Difference |
 | :--- | ---: | ---: | ---: |
-| Read a 64 KiB file | 23.7 µs | 12.1 µs · Node VFS | 1.96× slower |
-| Replace a 64 KiB file | 23.9 µs | 11.4 µs · Node VFS | 2.09× slower |
-| Replace an 8 MiB file | 3.6 ms | 1.8 ms · Node VFS | 2.00× slower |
-| Append a 64 B line to a log | 6.39 µs | 3.24 µs · memfs | 1.97× slower |
-| List 16 entries | 8.7 µs | 2.25 µs · Node VFS | 3.86× slower |
+| Read a 64 KiB file | 19.6 µs | 13.1 µs · Node VFS | 1.49× slower |
+| Replace a 64 KiB file | 11.3 µs | 15.1 µs · Node VFS | **1.34× faster** |
+| Replace an 8 MiB file | 1.31 ms | 1.4 ms · Node VFS | **1.07× faster** |
+| Append a 64 B line to a log | 5.42 µs | 3.23 µs · memfs | 1.68× slower |
+| List 16 entries | 7.97 µs | 2.3 µs · Node VFS | 3.47× slower |
 
 **Native file systems.** Zig reuses a caller buffer for reads, and Rust returns a new vector. Each SDK faces the library beside it in its language, over nine trials.
 
@@ -50,13 +50,13 @@ Zembed against the fastest rival on each workload, one section per tool. Every r
 
 | Rust SDK | Zembed | Wasmer virtual-fs (100%) | Difference |
 | :--- | ---: | ---: | ---: |
-| Read 64 B | 1.94 µs | 260 ns | 7.47× slower |
-| Read 64 KiB | 57.2 µs | 3.78 µs | 15.11× slower |
-| Append 64 B | 2 µs | 213 ns | 9.40× slower |
-| Replace a 64 KiB file | 4.15 µs | 1.91 µs | 2.17× slower |
-| Replace an 8 MiB file | 761 µs | 709 µs | 1.07× slower |
+| Read 64 B | 949 ns | 236 ns | 4.01× slower |
+| Read 64 KiB | 5.88 µs | 3.48 µs | 1.69× slower |
+| Append 64 B | 1.69 µs | 209 ns | 8.07× slower |
+| Replace a 64 KiB file | 3.68 µs | 1.78 µs | 2.06× slower |
+| Replace an 8 MiB file | 707 µs | 679 µs | 1.04× slower |
 
-The TypeScript and Rust SDKs reach the files through the C ABI's byte bridge, and the Zig SDK calls them directly. just-bash shares the caller's buffers, so the read and replace rows leave it out.
+The TypeScript and Rust SDKs reach the files through the C ABI's byte bridge, which encodes each request as JSON, and the Zig SDK calls them directly. just-bash shares the caller's buffers, so the read and replace rows leave it out.
 
 **Shell.** bash 5.3, dash 0.5.12 and psh `234d9a99` ran natively, and psh and just-bash 3.6.5 on Node.js. 73 scripts, 10 fresh processes each, matched bash 5.3's output.
 

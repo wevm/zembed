@@ -36,4 +36,4 @@ Node VFS and memfs accept `{ flag: 'wx' }`, which protects creation but not a la
 
 > **Matched rows only**
 >
-> Each speed claim comes from a matched benchmark row on one machine. The [benchmark README](https://github.com/wevm/zembed/blob/934955c/bench/README.md#private-filesystem) lists the method, the filesystem timings and raw results.
+> Each speed claim comes from a matched benchmark row on one machine. [Benchmarks](#benchmarks) lists the filesystem timings, and links the method and raw results.

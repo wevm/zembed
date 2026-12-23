@@ -184,6 +184,8 @@ buffers, so subtracting its time cannot isolate the cost of a line lookup.
 
 TypeScript awaits each call and owns every returned array. It compares aligned reads with
 `Uint8Array.slice`. It does not run the native replacement, shifted read or reset append batches.
+`pnpm bench:files` runs it in `test:ts:e2e`. The run fails when a 64 KiB read costs more than
+three `copy-64k` medians or a 64 KiB `replace-ascii` more than 1.5.
 
 ## Compare file systems for JavaScript hosts
 
