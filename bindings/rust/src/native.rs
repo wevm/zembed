@@ -725,13 +725,88 @@ impl Wake for Wakers {
     }
 }
 
+/// Serializes one owner's core calls. The thread that holds it may call again from a host
+/// callback: the call then reaches the core, which refuses it as `Busy`, where a plain mutex
+/// would wait on its own thread forever. A handle dropped inside a callback releases when the
+/// outer call returns, since the core may still be stepping beside it.
+struct Steps {
+    mutex: Mutex<()>,
+    /// The mark of the thread that holds `mutex`, or 0.
+    holder: AtomicU64,
+    /// Releases deferred from inside a callback, which the holder runs before it unlocks.
+    deferred: Mutex<Vec<Deferred>>,
+}
+
+/// A core release that waits for the outer call to return.
+struct Deferred {
+    release: unsafe extern "C" fn(*mut c_void),
+    raw: NonNull<c_void>,
+}
+
+// SAFETY: A deferred handle has no other owner, and only the thread holding `Steps` releases it.
+unsafe impl Send for Deferred {}
+
+/// A held step lock, or a reentrant call from the thread that holds it.
+pub(crate) struct Step<'a> {
+    steps: &'a Steps,
+    held: Option<MutexGuard<'a, ()>>,
+}
+
+impl Step<'_> {
+    /// Releases `raw` now, or after the outer call when this call came from a callback.
+    fn release(&self, release: unsafe extern "C" fn(*mut c_void), raw: NonNull<c_void>) {
+        if self.held.is_some() {
+            // SAFETY: The caller passes the release of the handle it owns, and this thread holds
+            // the step lock, so no core call uses the handle.
+            unsafe { release(raw.as_ptr()) };
+            return;
+        }
+        let mut deferred = self
+            .steps
+            .deferred
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        deferred.push(Deferred { release, raw });
+    }
+}
+
+impl Drop for Step<'_> {
+    fn drop(&mut self) {
+        if self.held.is_none() {
+            return;
+        }
+        let deferred = std::mem::take(
+            &mut *self
+                .steps
+                .deferred
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for item in deferred {
+            // SAFETY: Each deferred handle had one owner, which gave it up, and this thread
+            // still holds the step lock outside every callback.
+            unsafe { (item.release)(item.raw.as_ptr()) };
+        }
+        self.steps.holder.store(0, Ordering::Release);
+    }
+}
+
+/// A mark for the current thread, never 0.
+fn thread_mark() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    thread_local! {
+        static MARK: u64 = NEXT.fetch_add(1, Ordering::Relaxed);
+    }
+    MARK.with(|mark| *mark)
+}
+
 /// One sandbox: the core's owner handle, the host it borrows and a lock that serializes steps,
 /// since the core routes a session's events through the job that steps.
 pub(crate) struct Owner {
     raw: NonNull<c_void>,
     /// The core keeps a pointer to this host until the owner closes.
     host: Box<Host>,
-    steps: Mutex<()>,
+    steps: Steps,
     /// Advances on close, revocation and each job's release, which wake every waiting drive.
     generation: AtomicU64,
     wakers: Mutex<Vec<Waker>>,
@@ -740,7 +815,8 @@ pub(crate) struct Owner {
 }
 
 // SAFETY: The core guards each sandbox with its own mutex, and `steps` serializes the calls
-// that route events through the box.
+// that route events through the box. A reentrant call runs on the holding thread, inside a
+// callback, where the core refuses it as `Busy`.
 unsafe impl Send for Owner {}
 // SAFETY: As above.
 unsafe impl Sync for Owner {}
@@ -785,7 +861,11 @@ impl Owner {
         Ok(Arc::new(Self {
             raw,
             host,
-            steps: Mutex::new(()),
+            steps: Steps {
+                mutex: Mutex::new(()),
+                holder: AtomicU64::new(0),
+                deferred: Mutex::new(Vec::new()),
+            },
             generation: AtomicU64::new(0),
             wakers: Mutex::new(Vec::new()),
             _store: store,
@@ -865,8 +945,25 @@ impl Owner {
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, ()> {
-        self.steps.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> Step<'_> {
+        let mark = thread_mark();
+        // Only this thread writes its own mark, so a match means it holds the lock now.
+        if self.steps.holder.load(Ordering::Acquire) == mark {
+            return Step {
+                steps: &self.steps,
+                held: None,
+            };
+        }
+        let held = self
+            .steps
+            .mutex
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.steps.holder.store(mark, Ordering::Release);
+        Step {
+            steps: &self.steps,
+            held: Some(held),
+        }
     }
 }
 
@@ -1317,9 +1414,8 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _steps = self.owner.lock();
-        // SAFETY: The session has one owner, this one.
-        unsafe { zembed_session_release(self.raw.as_ptr()) };
+        // The session has one owner, this one.
+        self.owner.lock().release(zembed_session_release, self.raw);
     }
 }
 
@@ -1480,11 +1576,8 @@ impl Job {
 
 impl Drop for Job {
     fn drop(&mut self) {
-        {
-            let _steps = self.owner.lock();
-            // SAFETY: The job has one owner, this one.
-            unsafe { zembed_job_release(self.ptr()) };
-        }
+        // The job has one owner, this one.
+        self.owner.lock().release(zembed_job_release, self.raw);
         // A released invoke or run expires the views it lent.
         self.owner.wake();
     }

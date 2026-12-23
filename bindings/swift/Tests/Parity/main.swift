@@ -442,6 +442,37 @@ func cellLimits() async throws {
   write("limits:\(attempt(1 << 32)),\(attempt((1 << 32) - 1))|")
 }
 
+// A call from inside a host callback reaches the core, which refuses it as busy.
+func reentrant() async throws {
+  final class Holder: @unchecked Sendable {
+    let lock = NSLock()
+    var sandbox: Sandbox?
+    var seen: String?
+  }
+  let holder = Holder()
+  let sandbox = try await Sandbox.create(
+    Create(
+      tools: [javascript()],
+      clock: Clock(
+        wall: {
+          if let sandbox = holder.lock.withLock({ holder.sandbox }) {
+            var named = "ok"
+            do {
+              _ = try sandbox.js.spawn("text(1)")
+            } catch {
+              named = String("\(error)".prefix { $0 != "(" })
+            }
+            holder.lock.withLock { holder.seen = holder.seen ?? named }
+          }
+          return 77
+        }, monotonic: { 1 })))
+  holder.lock.withLock { holder.sandbox = sandbox }
+  // A manual cell runs its first slice inside `spawn`, during the sandbox's call.
+  let cell = try sandbox.js.spawn("text(Date.now())")
+  guard case .output(.text(let text))? = cell.state.events.first else { throw ParityError("no text") }
+  write("reentrant:\(text),\(holder.lock.withLock { holder.seen ?? "" })|")
+}
+
 // Print the name each SDK raises for one status of every fold in the contract's `errors` table:
 // a file status, an image, a policy, a limit, a snapshot, two cell-only statuses, a spawn and a
 // restore below the heap floor, and a finished cell's snapshot.
@@ -1159,6 +1190,7 @@ case "--replies": try await failedCalls()
 case "--limits": try await cellLimits()
 case "--times": try await fileTimes()
 case "--errors": try await errorNames()
+case "--reentrant": try await reentrant()
 case "--cancel": try await cancelledRun()
 case "--abandoned-turn": try await abandonedTurn()
 case "--manual": try await manual(rest[0], rest[1], stdin())

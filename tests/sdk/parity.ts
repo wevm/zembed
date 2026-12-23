@@ -906,8 +906,9 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   process.stdout.write(`Differential (${count - 1}): a session lent to one turn.\n`)
 }
 
-// A call from inside a host callback reaches the core, which refuses it as busy. Rust holds
-// its own lock across a callback, so only a JavaScript host can call back in.
+// A call from inside a host callback reaches the core, which refuses it as busy. Rust's step
+// lock lets its holding thread call again, so its callback reaches the core too. A worker that
+// waited on its own lock would fail the bounded wait.
 {
   const holder: { box?: Sandbox; seen?: string } = {}
   await using box = await Sandbox.create({
@@ -926,9 +927,17 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
     tools: [javascript()],
   })
   holder.box = box
-  const run = await box.js.exec('text(Date.now())')
-  assert.deepEqual([run.output, holder.seen], [[{ text: '77', type: 'text' }], 'busy'])
-  process.stdout.write('Conformance-tested: a reentrant call refuses as busy.\n')
+  // A manual cell runs its first slice inside `spawn`, which Rust's step lock guards.
+  const cell = box.js.spawn('text(Date.now())')
+  assert.deepEqual([cell.state.events, holder.seen], [[{ text: '77', type: 'text' }], 'busy'])
+  cell.close()
+  for (const [path, name] of [[rust, 'Busy'], ...(swift ? [[swift, 'busy']] : [])])
+    assert.equal(
+      child.execFileSync(path, ['--reentrant'], { encoding: 'utf8', input: '', timeout: 60000 }),
+      `reentrant:77,${name}|`,
+      path,
+    )
+  process.stdout.write(`Differential (${count - 1}): a reentrant call refuses as busy.\n`)
 }
 
 // The core bounds what a JavaScript store returns and names the refusal of each exchange.

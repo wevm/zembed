@@ -41,6 +41,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--errors") {
         return error_names(&mut out);
     }
+    if source.as_deref() == Some("--reentrant") {
+        return reentrant(&mut out);
+    }
     if source.as_deref() == Some("--cancel") {
         return cancelled_run(&mut out);
     }
@@ -2002,6 +2005,44 @@ fn error_names(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     ]
     .map(|named| named.err().unwrap_or_else(|| "ok".into()));
     write!(out, "errors:{}|", names.join(","))?;
+    Ok(())
+}
+
+/// A call from inside a host callback reaches the core, which refuses it as busy, so the
+/// callback's thread never waits on its own lock.
+fn reentrant(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let holder = std::sync::Arc::new(std::sync::OnceLock::<Sandbox>::new());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+    let (inner, noted) = (std::sync::Arc::clone(&holder), std::sync::Arc::clone(&seen));
+    let sandbox = Sandbox::create(sandbox::Create {
+        clock: Some(zembed::Clock {
+            wall: std::sync::Arc::new(move || {
+                if let Some(sandbox) = inner.get() {
+                    let named = sandbox.js.spawn("text(1)").map(drop).map_err(name);
+                    let mut slot = noted
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    slot.get_or_insert(named.err().unwrap_or_else(|| "ok".into()));
+                }
+                77.0
+            }),
+            monotonic: std::sync::Arc::new(|| 1.0),
+        }),
+        tools: vec![sandbox::javascript()],
+        ..sandbox::Create::default()
+    })?;
+    let sandbox = holder.get_or_init(|| sandbox);
+    // A manual cell runs its first slice inside `spawn`, which holds the step lock.
+    let cell = sandbox.js.spawn("text(Date.now())")?;
+    let text = match cell.state().events.first() {
+        Some(Event::Output(Output::Text(text))) => text.clone(),
+        _ => String::new(),
+    };
+    let named = seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    write!(out, "reentrant:{text},{}|", named.unwrap_or_default())?;
     Ok(())
 }
 
