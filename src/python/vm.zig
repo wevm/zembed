@@ -3257,8 +3257,12 @@ pub const Vm = struct {
 
     const Site = struct { code: u32, pc: u32, next: u32 };
 
+    /// The entry of the global site at `c` and `pc`. One way and a hash of two independent
+    /// products keep this lookup short, since every module-level name read and write takes it:
+    /// a two-way set cost for_range 7% and int_loop 3%.
     fn globalEntry(vm: *Vm, c: u32, pc: u32) *GlobalEntry {
-        return findWay(&vm.global_cache, c, pc);
+        const at = ((c *% 0x9E3779B1) ^ (pc *% 0x85EBCA77)) >> 16 & (global_cache_len - 1);
+        return &vm.global_cache[at];
     }
 
     /// The value a `load_global` at `pc` found before, when its entry still holds `key`. The
@@ -3356,7 +3360,7 @@ pub const Vm = struct {
         }
         // The lookups above allocate nothing, so no collection moved the offsets recorded.
         assert(entry.epoch == vm.move_epoch);
-        claimWay(&vm.global_cache, site.code, site.pc).* = entry;
+        vm.globalEntry(site.code, site.pc).* = entry;
     }
 
     /// The live entry of the attribute site at `c` and `pc` for instances of `cls`, or null.
