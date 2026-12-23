@@ -153,7 +153,8 @@
     // The binary file calls took it to 3,076,376. The calls add 2.6 KB, and LLVM inlines the
     // shell arena's bump allocation into each generic error and print path, such as
     // `builtins.fail`, `fd` and `find`, about 50 B per instance.
-    .core_sh_wasm_bytes = 3_076_400,
+    // A redirected volume file read straight into its input took it to 3,076,655.
+    .core_sh_wasm_bytes = 3_076_700,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -268,5 +269,6 @@
     // The 400-node cap on single-caller inlining took it to 6,176,337.
     // Restoring every stored overlay before any publishes its claim added 50 bytes.
     // The binary file calls and the shell's inlined allocation took it to 6,212,176.
-    .core_py_wasm_bytes = 6_212_200,
+    // A redirected volume file read straight into its input took it to 6,212,455.
+    .core_py_wasm_bytes = 6_212_500,
 }

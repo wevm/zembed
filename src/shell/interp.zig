@@ -4440,14 +4440,22 @@ pub const Shell = struct {
     fn newIn(sh: *Shell, index: u32, data: Bytes) Error!*In {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
-        const in = try sh.gpa.create(In);
         // A raw copy skips the fill of a buffer that the copy overwrites at once.
-        const copy = if (data.len == 0) "" else reserve(sh.gpa, data.len) catch |e| {
-            sh.gpa.destroy(in);
+        const copy = if (data.len == 0) "" else try reserve(sh.gpa, data.len);
+        if (data.len > 0) @memcpy(@constCast(copy), data);
+        return sh.adoptIn(index, copy);
+    }
+
+    /// Wraps `data`, empty or from `reserve` on the shell's allocator, in an input that owns
+    /// it from here on, also when this fails.
+    fn adoptIn(sh: *Shell, index: u32, data: Bytes) Error!*In {
+        assert(sh.frames.items.len <= max_frames);
+        assert(index < sh.frames.items.len);
+        const in = sh.gpa.create(In) catch |e| {
+            if (data.len > 0) unreserve(sh.gpa, @constCast(data));
             return e;
         };
-        if (data.len > 0) @memcpy(@constCast(copy), data);
-        in.* = .{ .data = copy };
+        in.* = .{ .data = data };
         _ = try sh.own(index, .{ .in = in });
         return in;
     }
@@ -4702,12 +4710,17 @@ pub const Shell = struct {
             in.directory = true;
             return sh.setFd(index, fd, .{ .in = in });
         }
-        const data = sh.readPath(a, path) catch |e| blk: {
-            if (op == .read_write and e == error.NotFound) break :blk "";
-            sh.report("{s}: {s}", .{ path, ioMessage(sh.openError(path, e, false)) });
+        // A volume file reads straight into the input's buffer, which takes it without a copy.
+        const plain = !std.mem.startsWith(u8, path, "/dev/") and
+            !std.mem.startsWith(u8, path, "/proc/") and !std.mem.eql(u8, path, "/etc/passwd");
+        const read = if (plain) sh.readFile(sh.gpa, path) else sh.readPath(a, path);
+        const data = read catch |e| blk: {
+            const err = if (plain and sh.isDir(a, path)) error.IsDirectory else e;
+            if (op == .read_write and err == error.NotFound) break :blk "";
+            sh.report("{s}: {s}", .{ path, ioMessage(sh.openError(path, err, false)) });
             return error.Redirect;
         };
-        const in = try sh.newIn(index, data);
+        const in = if (plain) try sh.adoptIn(index, data) else try sh.newIn(index, data);
         if (op == .read) return sh.setFd(index, fd, .{ .in = in });
         _ = sh.fileOp(.append, path, "") catch {};
         const o = try sh.newOut(index, .file, try sh.gpa.dupe(u8, path));
