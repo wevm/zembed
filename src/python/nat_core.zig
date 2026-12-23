@@ -333,7 +333,10 @@ fn objectSetClass(vm: *Vm, a: Args) Err!Value {
     if (!object.isClass(vm, new)) return vm.typeError("__class__ must be set to a class, not '{s}' object", .{object.typeName(vm, new)});
     const old = object.classOf(vm, obj);
     const module = obj.isRef() and vm.heap.kind(obj.asRef()) == .module;
-    if (!obj.isRef() or (object.isBuiltinClass(vm, old) and !module) or object.isBuiltinClass(vm, new.asRef())) {
+    // A module may take any ModuleType class, `module` itself included, as a lazy loader's
+    // module takes `module` back at its first read (CPython's compatible_for_assignment).
+    const modules = module and object.isSubclass(vm, new.asRef(), vm.class(.module));
+    if (!obj.isRef() or (!modules and (object.isBuiltinClass(vm, old) or object.isBuiltinClass(vm, new.asRef())))) {
         return vm.typeError("__class__ assignment only supported for mutable types or ModuleType subclasses", .{});
     }
     const same_slots = try slots.sameLayout(vm, old, new.asRef());

@@ -7260,6 +7260,34 @@ test "py: a ModuleType subclass's __getattr__ answers after the module's own loo
     , "");
 }
 
+test "py: a lazy module takes the module class back at its first read" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // `_LazyModule.__getattribute__` sets `__class__` to `module`, a built-in class, which
+    // CPython allows between ModuleType classes and refuses for any other.
+    try expectPython(box.py,
+        \\import importlib.abc, importlib.util, sys
+        \\class Loader(importlib.abc.Loader):
+        \\    def exec_module(self, module):
+        \\        module.answer = 42
+        \\spec = importlib.util.spec_from_loader("lazy_mod", importlib.util.LazyLoader(Loader()))
+        \\module = importlib.util.module_from_spec(spec)
+        \\sys.modules["lazy_mod"] = module
+        \\spec.loader.exec_module(module)
+        \\print(type(module).__name__)
+        \\print(module.answer, type(module).__name__)
+        \\try:
+        \\    module.__class__ = int
+        \\except TypeError as e:
+        \\    print(e)
+    , 0,
+        \\_LazyModule
+        \\42 module
+        \\__class__ assignment only supported for mutable types or ModuleType subclasses
+        \\
+    , "");
+}
+
 test "py: unittest is CPython's package, with case, util and mock" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
