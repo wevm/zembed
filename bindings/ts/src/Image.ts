@@ -22,18 +22,17 @@ import * as Core from './internal/Core.js'
  * ```
  */
 export async function build(options: build.Options): Promise<Uint8Array> {
-  const { lib, memoryBytes = 64 << 20, module, scripts } = options
+  const { lib, memoryBytes, module, scripts } = options
   if (!Array.isArray(scripts) || scripts.some((script) => typeof script !== 'string'))
     throw new TypeError('Expected setup scripts.')
-  if (!Number.isSafeInteger(memoryBytes) || memoryBytes < 2 << 20 || memoryBytes > 0xffffffff)
-    throw new TypeError('Invalid memoryBytes.')
   const core = await instance({ ...(lib ? { lib } : {}), ...(module ? { module } : {}) })
-  const { bytes, status } = core.with([JSON.stringify(scripts)], (text) =>
+  const { bytes, status } = core.with([JSON.stringify({ memoryBytes, scripts })], (text) =>
     core.buffer((out) => core.exports.zembed_images_build(text, out)),
   )
-  // A failed setup returns its error's name and message.
-  if (Core.statusOf(status) === 'failed')
-    throw new Errors.HostError('image-setup', new TextDecoder().decode(bytes))
+  // A failed setup returns its error's name and message. The core checks the heap's range.
+  const name = Core.statusOf(status)
+  if (name === 'failed') throw new Errors.HostError('image-setup', new TextDecoder().decode(bytes))
+  if (name === 'limit' || name === 'invalid-json') throw new TypeError('Invalid memoryBytes.')
   if (status) throw new Errors.HostError('out-of-memory', 'Cannot build the image.')
   return bytes
 }

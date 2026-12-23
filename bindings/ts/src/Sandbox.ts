@@ -1175,7 +1175,8 @@ function scripts(handle: Handle, language: 'sh' | 'py'): Cell.Scripts<ShellTypes
       const { deterministic } = options
       const json = JSON.stringify({
         ...options,
-        deterministic: deterministic && { ...deterministic, seed: Number(deterministic.seed) },
+        // The core reads a seed's decimal text, so a bigint above 2^53 keeps every bit.
+        deterministic: deterministic && { ...deterministic, seed: String(deterministic.seed) },
         language,
       })
       const { core } = handle.machine
@@ -1395,8 +1396,9 @@ function spawnJson(options: Cell.spawn.Options) {
     ...options,
     bytes: handles(options.bytes, () => cellError('invalid-policy')),
     context: context(options.context),
+    // The core reads a seed's decimal text, so a bigint above 2^53 keeps every bit.
     deterministic: deterministic && {
-      seed: Number(deterministic.seed),
+      seed: String(deterministic.seed),
       startedAt: deterministic.startedAt,
     },
     limits: cellLimits(options.limits),

@@ -146,6 +146,20 @@ describe('build', () => {
       expect((error as Errors.HostError).message.startsWith(message)).toBe(true)
     }
   })
+
+  test('bounds setup by memoryBytes', async () => {
+    // Eight MiB of numbers fit the default 64 MiB heap and overflow a 4 MiB one.
+    const scripts = ['globalThis.prices = new Float64Array(1 << 20)']
+    await expect(Image.build({ scripts })).resolves.toBeInstanceOf(Uint8Array)
+    await expect(Image.build({ memoryBytes: 4 << 20, scripts })).rejects.toMatchObject({
+      code: 'image-setup',
+    })
+    // The core refuses a heap below 2 MiB or above 4 GiB, and a fraction.
+    for (const memoryBytes of [(2 << 20) - 1, 2 ** 32, (4 << 20) + 0.5])
+      await expect(Image.build({ memoryBytes, scripts: [] })).rejects.toThrow(
+        'Invalid memoryBytes.',
+      )
+  })
 })
 
 describe('validate', () => {

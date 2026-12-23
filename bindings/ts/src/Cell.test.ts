@@ -982,6 +982,14 @@ text(JSON.stringify([...before, Date.now(), performance.now(), bytes, Math.rando
     expect(() => sandbox.js.spawn('', { deterministic: { seed: 1, startedAt: -1 } })).toThrow(
       expect.objectContaining({ code: 'invalid-limit' }),
     )
+    // A bigint seed keeps every bit, though 2^60 and 2^60 + 1 round to one double.
+    const draw = (seed: bigint) => {
+      using drawn = sandbox.js.spawn('text(Math.random())', {
+        deterministic: { seed, startedAt: 0 },
+      })
+      return drawn.state.events
+    }
+    expect(draw(2n ** 60n)).not.toStrictEqual(draw(2n ** 60n + 1n))
   })
 
   test('replays Node observations without reading or appending again', async () => {

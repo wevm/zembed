@@ -140,7 +140,8 @@ public struct Scoped: Sendable {
 
 /// A repeatable cell's seed and start time. The cell's clock reads the sandbox's clock in whole
 /// milliseconds, never earlier than `startedAt` or a settled call's `now`, and records each
-/// reading in its answers. `Math.random` and crypto bytes draw from `seed`.
+/// reading in its answers. `Math.random` and crypto bytes draw from `seed`, which crosses as
+/// decimal text so every bit reaches the core.
 public struct Deterministic: Sendable {
   public var seed: UInt64
   /// Milliseconds since the Unix epoch.
@@ -216,7 +217,7 @@ public struct SpawnOptions: Sendable {
     if let context { fields["context"] = context }
     if let typescript { fields["typescript"] = .bool(typescript) }
     if let deterministic {
-      fields["deterministic"] = ["seed": .number(Double(deterministic.seed)), "startedAt": .number(deterministic.startedAt)]
+      fields["deterministic"] = ["seed": .string(String(deterministic.seed)), "startedAt": .number(deterministic.startedAt)]
     }
     return .object(fields)
   }
@@ -302,7 +303,7 @@ public struct ScriptOptions: Sendable {
     ]
     if let id { fields["id"] = .string(id) }
     if let deterministic {
-      fields["deterministic"] = ["seed": .number(Double(deterministic.seed)), "startedAt": .number(deterministic.startedAt)]
+      fields["deterministic"] = ["seed": .string(String(deterministic.seed)), "startedAt": .number(deterministic.startedAt)]
     }
     return .object(fields)
   }
@@ -661,13 +662,14 @@ public final class Subscription: Sendable {
 /// Runtime images: the linked realm after trusted setup scripts ran once.
 public enum Images {
   /// Runs the scripts once, in order, as sloppy-mode global code, and returns the image every
-  /// cell of a sandbox can restore. `memoryBytes` sizes the setup heap, at least 2 MiB. Throws
-  /// `imageSetup` when a script throws, reads the clock or `Math.random`, or leaves a job.
-  public static func build(_ scripts: [String], memoryBytes: UInt64 = 64 << 20) throws -> [UInt8] {
+  /// cell of a sandbox can restore. `memoryBytes` sizes the setup heap, at least 2 MiB and 64
+  /// MiB by default. Throws `imageSetup` when a script throws, reads the clock or
+  /// `Math.random`, or leaves a job.
+  public static func build(_ scripts: [String], memoryBytes: UInt64? = nil) throws -> [UInt8] {
     var out = zembed_buf(ptr: nil, len: 0)
-    let options = Json.object([
-      "scripts": .array(scripts.map { .string($0) }), "memoryBytes": .number(Double(memoryBytes)),
-    ]).text
+    var fields: JsonObject = ["scripts": .array(scripts.map { .string($0) })]
+    if let memoryBytes { fields["memoryBytes"] = .number(Double(memoryBytes)) }
+    let options = Json.object(fields).text
     let status = Core.with(options) { zembed_images_build($0, &out) }
     let bytes = Core.take(out)
     if status == 0 { return bytes }
