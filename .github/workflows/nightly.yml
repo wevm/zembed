@@ -673,8 +673,9 @@ jobs:
 
   # The date selects a new range of 20,000 seeds of each simulation each night, one simulation
   # per job, so a job compiles one simulation. A zembed shard of a sixth took up to 7 minutes,
-  # so zembed runs in eighths. The budget simulation's 60 seeds cover every
-  # schedule, so it runs only in the full jobs.
+  # so zembed runs in eighths. A shell shard of a quarter took up to 7 minutes, so the shell
+  # runs in sixths. The budget simulation's 60 seeds cover every schedule, so it runs only in
+  # the full jobs.
   sim:
     name: Simulation · seeds ${{ matrix.name }}
     runs-on: ubuntu-24.04
@@ -690,10 +691,12 @@ jobs:
           - { name: zembed 6, only: zembed, shard: 5/8 }
           - { name: zembed 7, only: zembed, shard: 6/8 }
           - { name: zembed 8, only: zembed, shard: 7/8 }
-          - { name: shell 1, only: shell, shard: 0/4 }
-          - { name: shell 2, only: shell, shard: 1/4 }
-          - { name: shell 3, only: shell, shard: 2/4 }
-          - { name: shell 4, only: shell, shard: 3/4 }
+          - { name: shell 1, only: shell, shard: 0/6 }
+          - { name: shell 2, only: shell, shard: 1/6 }
+          - { name: shell 3, only: shell, shard: 2/6 }
+          - { name: shell 4, only: shell, shard: 3/6 }
+          - { name: shell 5, only: shell, shard: 4/6 }
+          - { name: shell 6, only: shell, shard: 5/6 }
           - { name: inspect, only: inspect, shard: 0/1 }
           - { name: store, only: store, shard: 0/1 }
           - { name: durability 1, only: durability, shard: 0/2 }
