@@ -371,8 +371,22 @@ jobs:
       - name: Pack xcframework
         run: |
           "$ZIG" build swift -Dswift-libs="$RUNNER_TEMP/swift" --error-style minimal
-          ditto -c -k --sequesterRsrc --keepParent zig-out/swift/Zembed.xcframework \
-            Zembed.xcframework.zip
+          # Fixed timestamps and a sorted file list make the zip, and its checksum, reproducible.
+          # xcodebuild lists the libraries in Info.plist in a different order on each run, so the
+          # list is sorted too.
+          cd zig-out/swift
+          python3 - <<'EOF'
+          import plistlib
+          path = 'Zembed.xcframework/Info.plist'
+          with open(path, 'rb') as f:
+              info = plistlib.load(f)
+          info['AvailableLibraries'].sort(key=lambda library: library['LibraryIdentifier'])
+          with open(path, 'wb') as f:
+              plistlib.dump(info, f, sort_keys=True)
+          EOF
+          find Zembed.xcframework -exec touch -h -t 198001010000 {} +
+          find Zembed.xcframework | LC_ALL=C sort |
+            zip -X -y -q -@ "$GITHUB_WORKSPACE/Zembed.xcframework.zip"
 
       - name: Run example
         working-directory: bindings/swift
@@ -716,6 +730,7 @@ jobs:
       # The checksums match the Package crate job's, which hashes the same libraries the same way.
       - name: Build release assets
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.publish }}
         run: |
           artifacts=$RUNNER_TEMP/artifacts
@@ -734,6 +749,11 @@ jobs:
           # SwiftPM's checksum of a binary target is the zip's SHA-256.
           zip="Zembed-$TAG.xcframework.zip"
           cp "$artifacts/swift-xcframework/Zembed.xcframework.zip" "dist/$zip"
+          # A resumed release keeps the zip its tag's Package.swift already names, if uploaded.
+          if git tag --points-at HEAD | grep -Fxq "$TAG" &&
+            gh release download "$TAG" -p "$zip" -D "$RUNNER_TEMP/uploaded" 2>/dev/null; then
+            cp "$RUNNER_TEMP/uploaded/$zip" "dist/$zip"
+          fi
           checksum=$(sha256sum "dist/$zip" | cut -d' ' -f1)
           url="https://github.com/wevm/zembed/releases/download/$TAG/$zip"
           sed -i -E "s|^let xcframework = \".*\"$|let xcframework = \"$url\"|" Package.swift
