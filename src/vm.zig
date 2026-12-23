@@ -542,13 +542,15 @@ pub const Vm = struct {
     pub fn newPlainObject(vm: *Vm, proto: u32, room: u32) Error!Value {
         assert(room <= heap_mod.max_inline);
         if (room == 0) return vm.newObject(proto, .plain);
-        const at = try vm.heap.alloc(.object, heap_mod.inline_props + room * @sizeOf(Prop));
+        // Every object cell holds a whole `Object`, so a table of one entry has room for two.
+        const table = heap_mod.inline_props + room * @sizeOf(Prop);
+        const payload = @max(@sizeOf(heap_mod.Object) - 16, table);
+        const at = try vm.heap.alloc(.object, payload);
         const o = vm.heap.objMut(at);
         o.class = .plain;
         o.proto = proto;
         o.props = at + heap_mod.inline_props;
-        o.cap = room;
-        assert(vm.heap.header(at).size >= 48 + room * @sizeOf(Prop));
+        assert(vm.heap.capacity(at) >= room);
         return Value.object(at);
     }
 
@@ -790,7 +792,7 @@ pub fn dataValue(vm: *Vm, p: Prop) Value {
 pub fn props(vm: *Vm, at: u32) []const Prop {
     const o = vm.heap.obj(at);
     if (o.props == 0) return &.{};
-    assert(o.count <= o.cap);
+    assert(o.count <= vm.heap.capacity(at));
     // A props cell and an inline table both hold their entries 16 bytes past `props`.
     const base: [*]const Prop = @ptrCast(@alignCast(&vm.heap.bytes[o.props + 16]));
     return base[0..o.count];
@@ -800,7 +802,7 @@ pub fn props(vm: *Vm, at: u32) []const Prop {
 pub fn propsMut(vm: *Vm, at: u32) []Prop {
     const o = vm.heap.obj(at);
     if (o.props == 0) return &.{};
-    vm.heap.mark(o.props, 16 + o.cap * @sizeOf(Prop));
+    vm.heap.mark(o.props, 16 + vm.heap.capacity(at) * @sizeOf(Prop));
     return @constCast(props(vm, at));
 }
 
@@ -988,8 +990,9 @@ pub fn setOwn(vm: *Vm, target: Value, k: u32, v: Value, flags: u32) Error!void {
         return;
     }
     const o = vm.heap.obj(at);
-    if (o.count == o.cap) {
-        const cap = @max(4, o.cap * 2);
+    const room = vm.heap.capacity(at);
+    if (o.count == room) {
+        const cap = @max(4, room * 2);
         const cell = try vm.heap.rawCell(.props, cap * @sizeOf(Prop));
         @memcpy(vm.heap.rawMut(Prop, cell)[0..o.count], props(vm, at));
         const fresh = vm.heap.objMut(at);
@@ -1005,7 +1008,7 @@ pub fn setOwn(vm: *Vm, target: Value, k: u32, v: Value, flags: u32) Error!void {
     const fresh = vm.heap.objMut(at);
     if (at == vm.realm.object and arrayIndex(vm, k) != null) fresh.bits |= heap_mod.indexed;
     fresh.count += 1;
-    assert(fresh.count <= fresh.cap);
+    assert(fresh.count <= vm.heap.capacity(at));
     propsMut(vm, at)[fresh.count - 1] = .{ .key = k, .flags = flags, .value = v };
 }
 

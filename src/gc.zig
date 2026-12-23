@@ -713,14 +713,14 @@ fn objectFields(ctx: *Ctx, comptime mode: Mode, at: u32) void {
 fn inlineProps(ctx: *Ctx, comptime mode: Mode, at: u32) void {
     const heap = &ctx.vm.heap;
     const o = heap.objMut(at);
-    const fits = o.class == .plain and o.count <= o.cap and
-        @as(u64, o.cap) * @sizeOf(heap_mod.Prop) + 48 <= heap.header(at).size;
+    const fits = o.class == .plain and
+        @as(u64, o.count) * @sizeOf(heap_mod.Prop) + 32 <= heap.header(at).size;
     if (!fits) {
         assert(mode == .check);
         ctx.bad += 1;
         return;
     }
-    const base: [*]heap_mod.Prop = @ptrCast(@alignCast(&heap.bytes[at + 48]));
+    const base: [*]heap_mod.Prop = @ptrCast(@alignCast(&heap.bytes[at + 32]));
     for (base[0..o.count]) |*p| {
         ref(ctx, mode, &p.key);
         value(ctx, mode, &p.value);

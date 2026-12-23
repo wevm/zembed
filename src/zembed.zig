@@ -86,7 +86,7 @@ pub const image_magic_stored: u32 = 0x7a6a7373;
 /// instead of copying, on systems with pages up to 16 KiB. The padding holds the compacted
 /// prelude, so the offset is two such pages: one left the prelude 28 bytes of room.
 pub const stored_heap_offset: u32 = 32 << 10;
-pub const image_version: u32 = 14;
+pub const image_version: u32 = 15;
 /// The digest of the engine's representation, which a checkpoint's fingerprint covers
 /// (`fingerprint.zig`).
 pub const layout: u64 = @import("fingerprint.zig").digest(image_version);

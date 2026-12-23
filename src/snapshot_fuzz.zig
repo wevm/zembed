@@ -135,9 +135,8 @@ fn plant(heap: []u8, find: Find) !void {
                 std.mem.writeInt(u32, heap[at + 44 ..][0..4], b + 1, .little);
                 return;
             },
-            // An inline table whose room runs past its object's cell.
+            // An inline table whose count runs past its object's cell.
             .inline_cap => if (inline_table) {
-                std.mem.writeInt(u32, heap[at + 32 ..][0..4], 0x0fff_ffff, .little);
                 std.mem.writeInt(u32, heap[at + 28 ..][0..4], 0x0fff_ffff, .little);
                 return;
             },

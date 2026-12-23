@@ -236,17 +236,17 @@ pub const Object = extern struct {
 
 comptime {
     assert(@sizeOf(Object) == 64);
-    // An inline property table starts where `value` does, after the fields every class uses.
-    assert(@offsetOf(Object, "value") == inline_props + 16);
+    // An inline property table starts at `cap`, after the fields a plain object uses.
+    assert(@offsetOf(Object, "cap") == inline_props + 16);
 }
 
 /// An object whose `props` is its own offset plus `inline_props` holds its property table in
-/// its own cell, from byte 48, where a plain object leaves `value`, `d`, and the bytes past them
-/// unused. `cap` entries fit there. An object literal and a parsed JSON object get one sized to
-/// their keys, so a small object is one cell, not two. Adding past `cap` moves the table to a
-/// props cell.
-pub const inline_props: u32 = 32;
-/// The most entries an inline table holds: 176 bytes of object, where a props cell would add its
+/// its own cell, from byte 32, over `cap`, `a`, `b`, `c`, `value`, `d`, and the bytes past them,
+/// which a plain object leaves unused. The cell's size sets the table's capacity
+/// (`Heap.capacity`). An object literal and a parsed JSON object get one sized to their keys, so
+/// a small object is one cell, not two. Adding past the capacity moves the table to a props cell.
+pub const inline_props: u32 = 16;
+/// The most entries an inline table holds: 160 bytes of object, where a props cell would add its
 /// own header.
 pub const max_inline: u32 = 8;
 
@@ -547,6 +547,14 @@ pub const Heap = struct {
     pub fn headerMut(heap: *Heap, at: u32) callconv(hot) *Header {
         heap.wrote(at);
         return @constCast(heap.header(at));
+    }
+
+    /// The entries the property table of object `at` holds: the cell's room for an inline
+    /// table, or `cap` for a props cell.
+    pub fn capacity(heap: *Heap, at: u32) callconv(hot) u32 {
+        const o = heap.obj(at);
+        if (o.props != at + inline_props) return o.cap;
+        return (heap.header(at).size - 32) / @sizeOf(Prop);
     }
 
     pub fn obj(heap: *Heap, at: u32) callconv(hot) *const Object {

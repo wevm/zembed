@@ -511,8 +511,8 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
             if (!threaded) return .step;
             const object = stack[sp - 2];
             const o = vm.objMut(object);
-            assert(o.count < o.cap);
             assert(o.props == object.payload() + heap_mod.inline_props);
+            assert(o.count < vm.heap.capacity(object.payload()));
             const k = consts[u16At(bytes, pc + 1)];
             o.count += 1;
             vm_mod.propsMut(vm, object.payload())[o.count - 1] = .{
@@ -1401,8 +1401,8 @@ fn storeData(vm: *Vm, base: Value, k: u32, v: Value, absent: *[32]u32) bool {
         p.value = v;
         return true;
     }
-    if (o.count == o.cap) {
-        if (o.cap != 0) return false;
+    if (o.count == vm.heap.capacity(base.payload())) {
+        if (o.props != 0) return false;
         o.props = vm.heap.rawCell(.props, 4 * @sizeOf(heap_mod.Prop)) catch return false;
         o.cap = 4;
     }

@@ -751,7 +751,7 @@ fn closeObject(vm: *Vm, items: []const Value) Error!Value {
         vm.objMut(o).props = cell;
         vm.objMut(o).cap = pairs;
     }
-    assert(vm.obj(o).cap == pairs);
+    assert(vm.heap.capacity(o.payload()) >= pairs);
     vm.heap.mark(vm.obj(o).props, 16 + pairs * @sizeOf(heap_mod.Prop));
     const base: [*]heap_mod.Prop = @ptrCast(@alignCast(&vm.heap.bytes[vm.obj(o).props + 16]));
     const props = base[0..pairs];
