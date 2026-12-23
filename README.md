@@ -106,13 +106,13 @@ The SDKs share one [release](https://github.com/wevm/zembed/releases). The [Type
 
 ```sh
 # TypeScript.
-npm install zembed
+npm install zembed@0.41.18
 
 # Zig.
-zig fetch --save git+https://github.com/wevm/zembed.git
+zig fetch --save git+https://github.com/wevm/zembed.git#v0.41.18
 
 # Rust.
-cargo add --git https://github.com/wevm/zembed zembed
+cargo add --git https://github.com/wevm/zembed --tag v0.41.18 zembed
 
 # Swift: add this dependency to Package.swift, then depend on the "Zembed" product.
 # .package(url: "https://github.com/wevm/zembed", from: "0.25.12")
