@@ -4,79 +4,79 @@ Each row compares Zembed with the fastest rival on that workload. The rival is 1
 
 [JavaScript](#javascript) · [File system](#file-system) · [Shell](#shell) · [Python](#python) · [Notes](#notes)
 
-One Linux 6.1 x86-64 machine ran every section: an Intel Xeon at 2.60 GHz with four virtual CPUs, pinned with `taskset`, on 23 December 2026 at Zembed [`e75ca42`](https://github.com/wevm/zembed/commit/e75ca422ca210c3142257baaadc0e485abf5715e). The shell section ran on the same machine type on 17 December at [`6dd6518`](https://github.com/wevm/zembed/commit/6dd6518c).
+One Linux 6.1 x86-64 machine ran every section: an Intel Xeon at 2.60 GHz with four virtual CPUs, pinned with `taskset`, on 23 December 2026 at Zembed [`e75ca42`](https://github.com/wevm/zembed/commit/e75ca422ca210c3142257baaadc0e485abf5715e), and the JavaScript section later that day. The shell section ran on the same machine type on 17 December at [`6dd6518`](https://github.com/wevm/zembed/commit/6dd6518c).
 
 ## JavaScript
 
-Rivals: djs `21eda41a` · QuickJS `1febd3c` · Ibex `97a44c3`. 29 scripts, 12 fresh processes each, outputs checked.
+Rivals: djs `21eda41a` · QuickJS `1febd3c` · Ibex `97a44c3`. 29 scripts, 12 fresh processes each, outputs checked, at Zembed [`0675d63`](https://github.com/wevm/zembed/commit/0675d635). The host ran slower than for the other sections, so compare ratios rather than times across sections.
 
 | Against | Wall time | CPU time | Peak RSS |
 | :--- | ---: | ---: | ---: |
-| djs | 3.57× faster, 29 of 29 | 4.25× less, 29 of 29 | 1.81× smaller, 28 of 29 |
-| Ibex | 3.65× faster, 28 of 29 | 4.40× less, 28 of 29 | 3.74× smaller, 29 of 29 |
-| QuickJS | 2.69× faster, 28 of 29 | 3.21× less, 28 of 29 | 1.45× smaller, 28 of 29 |
+| djs | 4.07× faster, 29 of 29 | 4.88× less, 29 of 29 | 1.86× smaller, 29 of 29 |
+| Ibex | 3.89× faster, 29 of 29 | 4.70× less, 29 of 29 | 3.85× smaller, 29 of 29 |
+| QuickJS | 3.03× faster, 28 of 29 | 3.62× less, 28 of 29 | 1.50× smaller, 28 of 29 |
 
 | Wall time | Zembed | Best rival (100%) | Difference |
 | :--- | ---: | ---: | ---: |
-| Start and print 1 | 837 µs | 1.24 ms · QuickJS | **1.49× faster** |
-| 3 million loop iterations | 1.35 ms | 70.1 ms · Ibex | **52.05× faster** |
-| Function calls | 5.61 ms | 5.89 ms · QuickJS | **1.05× faster** |
-| 40,000 JSON rows | 24.8 ms | 32.4 ms · Ibex | **1.30× faster** |
-| Match and replace | 10.2 ms | 10.7 ms · djs | **1.05× faster** |
-| Join, split and search strings | 16.2 ms | 17.1 ms · QuickJS | **1.05× faster** |
-| Fill a Map and sort its objects | 172 ms | 263 ms · QuickJS | **1.53× faster** |
-| 50,000 promise waits | 8.31 ms | 15 ms · djs | **1.81× faster** |
-| Search a log line 1,000 times | 6.39 ms | 27.6 ms · djs | **4.31× faster** |
-| Keep 100,000 objects live | 15.4 ms | 18.4 ms · Ibex | **1.20× faster** |
-| Touch one 16 MiB buffer | 7.09 ms | 8.86 ms · QuickJS | **1.25× faster** |
-| Rotate 160 batches of 5,000 objects | 183 ms | 93.9 ms · Ibex | 1.95× slower |
-| Cycle through 64 buffers | 38.7 ms | 50.3 ms · Ibex | **1.30× faster** |
+| Start and print 1 | 1.16 ms | 1.7 ms · QuickJS | **1.46× faster** |
+| 3 million loop iterations | 1.5 ms | 77.1 ms · Ibex | **51.28× faster** |
+| Function calls | 9.11 ms | 10.7 ms · QuickJS | **1.17× faster** |
+| 40,000 JSON rows | 29.8 ms | 43.5 ms · Ibex | **1.46× faster** |
+| Match and replace | 13.4 ms | 12.9 ms · QuickJS | 1.04× slower |
+| Join, split and search strings | 21.9 ms | 22.8 ms · QuickJS | **1.04× faster** |
+| Fill a Map and sort its objects | 212 ms | 349 ms · QuickJS | **1.64× faster** |
+| 50,000 promise waits | 9.81 ms | 20.7 ms · djs | **2.11× faster** |
+| Search a log line 1,000 times | 7.63 ms | 35.8 ms · djs | **4.69× faster** |
+| Keep 100,000 objects live | 12.3 ms | 23.6 ms · Ibex | **1.91× faster** |
+| Touch one 16 MiB buffer | 8.61 ms | 10.9 ms · QuickJS | **1.27× faster** |
+| Rotate 160 batches of 5,000 objects | 119 ms | 121 ms · Ibex | **1.02× faster** |
+| Cycle through 64 buffers | 45 ms | 72.3 ms · Ibex | **1.61× faster** |
 
 <details><summary>CPU time and peak RSS</summary>
 
 | CPU time | Zembed | Best rival (100%) | Difference |
 | :--- | ---: | ---: | ---: |
-| Start and print 1 | 468 µs | 1.1 ms · QuickJS | **2.35× less** |
-| 3 million loop iterations | 735 µs | 69.9 ms · Ibex | **95.06× less** |
-| Function calls | 5.17 ms | 5.74 ms · QuickJS | **1.11× less** |
-| 40,000 JSON rows | 24.3 ms | 32.2 ms · Ibex | **1.33× less** |
-| Match and replace | 9.7 ms | 10.5 ms · djs | **1.08× less** |
-| Join, split and search strings | 15.7 ms | 16.9 ms · QuickJS | **1.07× less** |
-| Fill a Map and sort its objects | 172 ms | 262 ms · QuickJS | **1.52× less** |
-| 50,000 promise waits | 7.77 ms | 14.8 ms · djs | **1.91× less** |
-| Search a log line 1,000 times | 5.7 ms | 27.1 ms · djs | **4.76× less** |
-| Keep 100,000 objects live | 14.2 ms | 18 ms · Ibex | **1.27× less** |
-| Touch one 16 MiB buffer | 6.42 ms | 8.29 ms · QuickJS | **1.29× less** |
-| Rotate 160 batches of 5,000 objects | 181 ms | 93.3 ms · Ibex | 1.94× more |
-| Cycle through 64 buffers | 37.8 ms | 49.8 ms · Ibex | **1.32× less** |
+| Start and print 1 | 622 µs | 1.52 ms · QuickJS | **2.44× less** |
+| 3 million loop iterations | 803 µs | 76.1 ms · Ibex | **94.76× less** |
+| Function calls | 8.35 ms | 10.4 ms · QuickJS | **1.25× less** |
+| 40,000 JSON rows | 29 ms | 43.1 ms · Ibex | **1.49× less** |
+| Match and replace | 12.7 ms | 12.7 ms · QuickJS | 1.00× more |
+| Join, split and search strings | 21.3 ms | 22.6 ms · QuickJS | **1.06× less** |
+| Fill a Map and sort its objects | 211 ms | 348 ms · QuickJS | **1.65× less** |
+| 50,000 promise waits | 9.19 ms | 20.4 ms · djs | **2.23× less** |
+| Search a log line 1,000 times | 6.99 ms | 35.5 ms · djs | **5.08× less** |
+| Keep 100,000 objects live | 11.6 ms | 23.2 ms · Ibex | **2.00× less** |
+| Touch one 16 MiB buffer | 7.91 ms | 10.6 ms · QuickJS | **1.35× less** |
+| Rotate 160 batches of 5,000 objects | 118 ms | 121 ms · Ibex | **1.03× less** |
+| Cycle through 64 buffers | 44.3 ms | 71.5 ms · Ibex | **1.61× less** |
 
 | Peak RSS | Zembed | Best rival (100%) | Difference |
 | :--- | ---: | ---: | ---: |
-| Start and print 1 | 2.14 MiB | 3.9 MiB · QuickJS | **1.82× smaller** |
-| 3 million loop iterations | 2.15 MiB | 3.96 MiB · QuickJS | **1.85× smaller** |
-| Function calls | 2.15 MiB | 3.93 MiB · QuickJS | **1.83× smaller** |
-| 40,000 JSON rows | 5.03 MiB | 5.26 MiB · QuickJS | **1.04× smaller** |
-| Match and replace | 4.78 MiB | 5.41 MiB · QuickJS | **1.13× smaller** |
-| Join, split and search strings | 6.97 MiB | 8.01 MiB · QuickJS | **1.15× smaller** |
-| Fill a Map and sort its objects | 24.5 MiB | 24.8 MiB · QuickJS | **1.01× smaller** |
-| 50,000 promise waits | 3.09 MiB | 3.93 MiB · QuickJS | **1.27× smaller** |
-| Search a log line 1,000 times | 2.41 MiB | 4.08 MiB · QuickJS | **1.69× smaller** |
-| Keep 100,000 objects live | 11.2 MiB | 12.7 MiB · djs | **1.14× smaller** |
+| Start and print 1 | 2.07 MiB | 3.89 MiB · QuickJS | **1.87× smaller** |
+| 3 million loop iterations | 2.09 MiB | 3.93 MiB · QuickJS | **1.88× smaller** |
+| Function calls | 2.08 MiB | 3.92 MiB · QuickJS | **1.89× smaller** |
+| 40,000 JSON rows | 4.95 MiB | 5.27 MiB · QuickJS | **1.06× smaller** |
+| Match and replace | 4.8 MiB | 5.41 MiB · QuickJS | **1.13× smaller** |
+| Join, split and search strings | 7.05 MiB | 8.02 MiB · QuickJS | **1.14× smaller** |
+| Fill a Map and sort its objects | 21.9 MiB | 24.8 MiB · QuickJS | **1.13× smaller** |
+| 50,000 promise waits | 3.11 MiB | 3.96 MiB · QuickJS | **1.27× smaller** |
+| Search a log line 1,000 times | 2.34 MiB | 4.03 MiB · QuickJS | **1.72× smaller** |
+| Keep 100,000 objects live | 9.9 MiB | 12.7 MiB · djs | **1.28× smaller** |
 | Touch one 16 MiB buffer | 18.2 MiB | 19.7 MiB · QuickJS | **1.08× smaller** |
-| Rotate 160 batches of 5,000 objects | 10.3 MiB | 7.37 MiB · QuickJS | 1.40× larger |
-| Cycle through 64 buffers | 20.2 MiB | 22 MiB · QuickJS | **1.09× smaller** |
+| Rotate 160 batches of 5,000 objects | 9.02 MiB | 7.37 MiB · QuickJS | 1.22× larger |
+| Cycle through 64 buffers | 20.5 MiB | 21.9 MiB · QuickJS | **1.07× smaller** |
 
 </details>
 
 | Snapshot with 20,000 live objects | Zembed | djs (100%) | Difference |
 | :--- | ---: | ---: | ---: |
-| Start, build and write | 16.8 ms | 21.0 ms | **1.25× faster** |
-| Snapshot size | 306,507 B | 603,178 B | **1.97× smaller** |
-| Restore and finish in a fresh process | 4.33 ms | 32.9 ms | **7.59× faster** |
+| Start, build and write | 13.1 ms | 26.2 ms | **2.00× faster** |
+| Snapshot size | 109,699 B | 603,178 B | **5.50× smaller** |
+| Restore and finish in a fresh process | 4.69 ms | 38.7 ms | **8.25× faster** |
 
 | Stripped executable | Bytes |
 | :--- | ---: |
-| Zembed `zembed-cell` | **2,437,976** |
+| Zembed `zembed-cell` | **2,452,792** |
 | QuickJS `qjs` | 2,887,960 |
 | djs | 4,184,760 |
 | Ibex | 11,897,736 |

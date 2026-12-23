@@ -8,18 +8,18 @@ Zembed against the fastest rival on each workload, one section per tool. Every r
 
 | Against | Wall time | CPU time | Peak RSS |
 | :--- | ---: | ---: | ---: |
-| djs | 3.57× faster, 29 of 29 | 4.25× less, 29 of 29 | 1.81× smaller, 28 of 29 |
-| Ibex | 3.65× faster, 28 of 29 | 4.40× less, 28 of 29 | 3.74× smaller, 29 of 29 |
-| QuickJS | 2.69× faster, 28 of 29 | 3.21× less, 28 of 29 | 1.45× smaller, 28 of 29 |
+| djs | 4.07× faster, 29 of 29 | 4.88× less, 29 of 29 | 1.86× smaller, 29 of 29 |
+| Ibex | 3.89× faster, 29 of 29 | 4.70× less, 29 of 29 | 3.85× smaller, 29 of 29 |
+| QuickJS | 3.03× faster, 28 of 29 | 3.62× less, 28 of 29 | 1.50× smaller, 28 of 29 |
 
 | Wall time | Zembed | Best rival (100%) | Difference |
 | :--- | ---: | ---: | ---: |
-| Start and print 1 | 837 µs | 1.24 ms · QuickJS | **1.49× faster** |
-| 40,000 JSON rows | 24.8 ms | 32.4 ms · Ibex | **1.30× faster** |
-| 50,000 promise waits | 8.31 ms | 15 ms · djs | **1.81× faster** |
-| Fill a Map and sort its objects | 172 ms | 263 ms · QuickJS | **1.53× faster** |
-| Restore a snapshot and finish | 4.33 ms | 32.9 ms · djs | **7.59× faster** |
-| Rotate 160 batches of 5,000 objects | 183 ms | 93.9 ms · Ibex | 1.95× slower |
+| Start and print 1 | 1.16 ms | 1.7 ms · QuickJS | **1.46× faster** |
+| 40,000 JSON rows | 29.8 ms | 43.5 ms · Ibex | **1.46× faster** |
+| 50,000 promise waits | 9.81 ms | 20.7 ms · djs | **2.11× faster** |
+| Fill a Map and sort its objects | 212 ms | 349 ms · QuickJS | **1.64× faster** |
+| Restore a snapshot and finish | 4.69 ms | 38.7 ms · djs | **8.25× faster** |
+| Rotate 160 batches of 5,000 objects | 119 ms | 121 ms · Ibex | **1.02× faster** |
 
 **File system.** Each rival is an in-memory file system a Node.js harness can hold in its own process: Node 26.15.1's VFS, memfs 4.80.1 and just-bash 3.6.5's `InMemoryFs`. tmpfs through `node:fs` is the kernel's, with no sandbox. Each call awaits a promise and owns its result.
 

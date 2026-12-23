@@ -50,7 +50,7 @@ def chart(file, title, xlabel, ylabel, series, *, ticks=None):
 def medians(records):
     samples = [row for row in records
                if row['wall_ms'] and not row['case'].startswith(('snapshot-', 'session-', 'soak-'))]
-    print('# Median results by script at `e75ca42`\n')
+    print('# Median results by script at `0675d63`\n')
     print('Twelve [runs](samples.csv) per engine. Bold marks the lowest median.')
     print('Each line ranks one engine’s medians independently. Compare the same script by row.')
     for field, label in [('cpu_ms', 'CPU (ms)'), ('peak_mib', 'Peak RSS (MiB)'),
