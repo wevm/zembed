@@ -141,11 +141,13 @@ Rivals: bash 5.3.9 · dash 0.5.12 · psh `234d9a99` natively, and psh and just-b
 
 Script time leaves out process start and sandbox creation. Wall time runs from spawn to exit. Each sandbox reads the 1,455-file fixture from disk when a script opens a file, as the native shells do, and keeps the script's edits in memory. Zembed mounts a read-only backend, and just-bash its `OverlayFs`.
 
+Every shell's `cp-mv-rm` samples come from a later run of that script alone, after the overlay stopped asking the backend below directories it made.
+
 | Against | Script time | Wall time | CPU time | Peak RSS |
 | :--- | ---: | ---: | ---: | ---: |
-| bash | 4.16× faster, 73 of 73 | 2.86× faster, 72 of 73 | 3.42× less, 72 of 73 | 1.16× larger, 43 of 73 |
-| dash | 2.86× faster, 49 of 49 | 1.81× faster, 46 of 49 | 2.25× less, 48 of 49 | 1.33× larger, 8 of 49 |
-| psh | 3.48× faster, 72 of 72 | 2.38× faster, 71 of 72 | 2.58× less, 72 of 72 | 1.78× smaller, 63 of 72 |
+| bash | 4.17× faster, 73 of 73 | 2.87× faster, 72 of 73 | 3.43× less, 72 of 73 | 1.16× larger, 43 of 73 |
+| dash | 2.87× faster, 49 of 49 | 1.82× faster, 46 of 49 | 2.26× less, 48 of 49 | 1.34× larger, 8 of 49 |
+| psh | 3.49× faster, 72 of 72 | 2.39× faster, 71 of 72 | 2.58× less, 72 of 72 | 1.79× smaller, 63 of 72 |
 
 | Script time | Zembed | Best rival (100%) | Difference |
 | :--- | ---: | ---: | ---: |
@@ -181,8 +183,8 @@ Script time leaves out process start and sandbox creation. Wall time runs from s
 
 | Against | Script time | Wall time | CPU time | Peak RSS |
 | :--- | ---: | ---: | ---: | ---: |
-| psh | 1.42× faster, 58 of 69 | 1.43× faster, 60 of 69 | 1.49× less, 60 of 69 | 1.16× smaller, 66 of 69 |
-| just-bash | 4.24× faster, 57 of 57 | 3.20× faster, 57 of 57 | 3.10× less, 57 of 57 | 1.54× smaller, 57 of 57 |
+| psh | 1.43× faster, 58 of 69 | 1.44× faster, 61 of 69 | 1.49× less, 61 of 69 | 1.16× smaller, 66 of 69 |
+| just-bash | 4.28× faster, 57 of 57 | 3.22× faster, 57 of 57 | 3.12× less, 57 of 57 | 1.54× smaller, 57 of 57 |
 
 | Wall time | Zembed | Best rival (100%) | Difference |
 | :--- | ---: | ---: | ---: |
@@ -201,7 +203,7 @@ Script time leaves out process start and sandbox creation. Wall time runs from s
 | Sandboxed shell download | Bytes | Gzip bytes |
 | :--- | ---: | ---: |
 | just-bash `dist/bundle/browser.js` | 1,314,287 | **369,813** |
-| Zembed `zembed-core-sh.wasm` and the SDK | 3,225,732 | 1,523,784 |
+| Zembed `zembed-core-sh.wasm` and the SDK | 3,226,417 | 1,524,279 |
 | psh `psh.wasm` and `js/psh.mjs` | 5,634,076 | 1,948,474 |
 
 [All medians](shells.md) · [Raw samples](shells.csv) · [Method, pins and cases](shells/README.md)

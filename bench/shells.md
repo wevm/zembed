@@ -12,8 +12,8 @@
 | :--- | ---: | ---: | ---: |
 | Matched bash 5.3 | 75 | 71 | 59 |
 | Lowest script time | 59 | 12 | 2 |
-| Lowest wall time | 64 | 9 | 0 |
-| Lowest CPU | 64 | 9 | 0 |
+| Lowest wall time | 65 | 8 | 0 |
+| Lowest CPU | 65 | 8 | 0 |
 | Lowest peak RSS | 70 | 3 | 0 |
 
 | Bun, 75 cases | zembed | psh | just-bash |
@@ -333,7 +333,7 @@ differs from bash 5.3 or a run over 60 s. `n/a` marks a shell without the syntax
 | head and tail | 4.57 | 3.39 | **2.16** | 8.89 | 14.9 | 24.3 | 61.7 | 12.0 | 20.3 | 70.5 |
 | diff -u after a sed rewrite | 7.10 | 5.46 | **0.64** | 3.59 | 23.3 | 25.5 | 66.1 | 10.0 | 16.2 | 95.9 |
 | git init, add, commit, status, diff, log, commit | 144 | 133 | **78.4** | 138 | 305 | fails | fails | 277 | fails | fails |
-| cp -r, mv, rm -rf over the source tree | 74.7 | 71.4 | **62.2** | 84.6 | 327 | 186 | 1,559 | 299 | 134 | 1,281 |
+| cp -r, mv, rm -rf over the source tree | 80.6 | 75.8 | **55.1** | 91.6 | 214 | 212 | 1,739 | 190 | 131 | 1,237 |
 
 | Process wall (ms) | bash 5.3 | dash | zembed | psh | zembed (node) | psh (node) | just-bash (node) | zembed (bun) | psh (bun) | just-bash (bun) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -359,7 +359,7 @@ differs from bash 5.3 or a run over 60 s. `n/a` marks a shell without the syntax
 | head and tail | 4.57 | 3.39 | **3.30** | 8.89 | 83.3 | 141 | 223 | 104 | 156 | 120 |
 | diff -u after a sed rewrite | 7.10 | 5.46 | **1.55** | 3.59 | 92.7 | 139 | 226 | 98.0 | 159 | 145 |
 | git init, add, commit, status, diff, log, commit | 144 | 133 | **79.7** | 138 | 379 | fails | fails | 369 | fails | fails |
-| cp -r, mv, rm -rf over the source tree | 74.7 | 71.4 | **63.7** | 84.6 | 400 | 294 | 1,720 | 393 | 284 | 1,331 |
+| cp -r, mv, rm -rf over the source tree | 80.6 | 75.8 | **56.6** | 91.6 | 291 | 330 | 1,923 | 290 | 279 | 1,288 |
 
 | Process CPU (ms) | bash 5.3 | dash | zembed | psh | zembed (node) | psh (node) | just-bash (node) | zembed (bun) | psh (bun) | just-bash (bun) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -385,7 +385,7 @@ differs from bash 5.3 or a run over 60 s. `n/a` marks a shell without the syntax
 | head and tail | 4.44 | 3.20 | **3.08** | 8.86 | 93.0 | 182 | 267 | 112 | 187 | 137 |
 | diff -u after a sed rewrite | 9.05 | 7.03 | **1.34** | 3.63 | 104 | 181 | 272 | 112 | 192 | 175 |
 | git init, add, commit, status, diff, log, commit | 135 | 121 | **78.8** | 126 | 492 | fails | fails | 602 | fails | fails |
-| cp -r, mv, rm -rf over the source tree | 76.6 | 73.0 | **63.2** | 84.2 | 501 | 395 | 1,911 | 590 | 431 | 1,666 |
+| cp -r, mv, rm -rf over the source tree | 82.6 | 77.4 | **55.7** | 89.0 | 381 | 444 | 2,108 | 459 | 420 | 1,623 |
 
 | Peak RSS (MiB) | bash 5.3 | dash | zembed | psh | zembed (node) | psh (node) | just-bash (node) | zembed (bun) | psh (bun) | just-bash (bun) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -411,7 +411,7 @@ differs from bash 5.3 or a run over 60 s. `n/a` marks a shell without the syntax
 | head and tail | 3.49 | **3.43** | 5.68 | 8.29 | 75.2 | 94.2 | 112 | 65.3 | 97.0 | 69.8 |
 | diff -u after a sed rewrite | 3.49 | **3.43** | 3.88 | 8.84 | 66.9 | 88.4 | 91.7 | 59.9 | 90.0 | 56.9 |
 | git init, add, commit, status, diff, log, commit | 4.93 | **4.91** | 13.2 | 8.37 | 93.0 | fails | fails | 97.5 | fails | fails |
-| cp -r, mv, rm -rf over the source tree | 3.50 | **3.44** | 11.7 | 9.78 | 90.0 | 101 | 134 | 81.8 | 125 | 98.1 |
+| cp -r, mv, rm -rf over the source tree | 3.33 | **2.63** | 11.5 | 9.73 | 89.6 | 100 | 134 | 78.5 | 125 | 98.8 |
 
 ## Errors
 
