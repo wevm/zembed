@@ -586,7 +586,7 @@ text(JSON.stringify([t, Date.now(), p, a]))";
     let run = json!([[1000, 1], [1001, 2], [1002, 2]]);
     // A frozen clock would spin the loop until these checks run out.
     let limits = Limits {
-        max_checks: 1000,
+        max_checks: Some(1000),
         ..Limits::default()
     };
     let mut cell = sandbox
@@ -844,7 +844,7 @@ fn settlement_and_restore_check_their_preconditions() -> Result<(), Box<dyn std:
     let snapshot = cell.snapshot()?;
     // The engine reserves at least 1 MiB of heap and never rounds a ceiling up.
     let floor = Limits {
-        memory_bytes: (1 << 20) - 1,
+        memory_bytes: Some((1 << 20) - 1),
         ..Limits::default()
     };
     assert!(matches!(
@@ -854,7 +854,7 @@ fn settlement_and_restore_check_their_preconditions() -> Result<(), Box<dyn std:
     let mut larger = sandbox.js.restore_with_limits(
         &snapshot,
         Limits {
-            memory_bytes: 32 << 20,
+            memory_bytes: Some(32 << 20),
             ..Limits::default()
         },
     )?;
@@ -889,7 +889,7 @@ fn spawn_options_select_language_budget_and_heap() -> Result<(), Box<dyn std::er
     let array = "const a = new Array(500000).fill(0.5); text(a.length)";
     let small = SpawnOptions {
         limits: Limits {
-            memory_bytes: 2 << 20,
+            memory_bytes: Some(2 << 20),
             ..Limits::default()
         },
         ..SpawnOptions::default()
@@ -1409,7 +1409,7 @@ fn spawn_seeds_stored_values_and_keeps_write_order() -> Result<(), Box<dyn std::
     let source = "store('z', load('b')); store('y', load('a'))";
     let options = SpawnOptions {
         stored,
-        storage_bytes: 64,
+        storage_bytes: Some(64),
         ..Default::default()
     };
     let mut cell = sandbox.js.spawn_with(source, options)?;
@@ -1417,7 +1417,7 @@ fn spawn_seeds_stored_values_and_keeps_write_order() -> Result<(), Box<dyn std::
     let run = cell.result().ok_or("expected a result")??;
     assert_eq!(serde_json::to_string(&run.stored)?, r#"{"z":1,"y":2}"#);
     let full = SpawnOptions {
-        storage_bytes: 64,
+        storage_bytes: Some(64),
         ..Default::default()
     };
     let mut cell = sandbox.js.spawn_with("store('k', 'x'.repeat(100))", full)?;

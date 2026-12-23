@@ -924,12 +924,34 @@ fn a_runtime_image_nests_within_the_default_memory() -> Result<(), Box<dyn std::
 }
 
 #[test]
+fn cells_and_sessions_inherit_the_tools_storage() -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::create(sandbox::Create {
+        tools: vec![
+            sandbox::JavaScriptOptions {
+                storage_bytes: Some(2 << 20),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    })?;
+    // 1.5 MiB fits the tool's 2 MiB room and overflows the core's default of 1 MiB.
+    let source = "store('x', 'x'.repeat(3 << 19)); text(1)";
+    let cell = sandbox.js.spawn(source)?;
+    assert_eq!(cell.state().status, Status::Ok);
+    let mut session = sandbox.js.new_session()?;
+    let turn = wait(session.exec(source))?;
+    assert_eq!(turn.output, [Output::Text("1".into())]);
+    Ok(())
+}
+
+#[test]
 fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::create(sandbox::Create {
         tools: vec![
             sandbox::JavaScriptOptions {
                 limits: Limits {
-                    max_checks: 1,
+                    max_checks: Some(1),
                     ..Default::default()
                 },
                 storage_bytes: Some(1),
@@ -940,7 +962,7 @@ fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::
         ..Default::default()
     })?;
     let script = "for(let i=0;i<100000;i++){} text(1)";
-    for max_checks in [0, 10, Limits::default().max_checks] {
+    for max_checks in [0, 10, 1_000_000] {
         let mut session = sandbox.js.new_session()?;
         let result = wait(session.exec_with(
             script,
@@ -978,7 +1000,7 @@ fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::
     let full = sandbox.js.spawn_with(
         "store('x', 1)",
         SpawnOptions {
-            storage_bytes: 200,
+            storage_bytes: Some(200),
             ..Default::default()
         },
     )?;
@@ -988,7 +1010,7 @@ fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::
             "",
             SpawnOptions {
                 limits: Limits {
-                    memory_bytes: (1 << 20) - 1,
+                    memory_bytes: Some((1 << 20) - 1),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -1307,7 +1329,7 @@ fn a_zero_check_ceiling_inherits_the_machine_fuel() -> Result<(), Box<dyn std::e
         tools: vec![
             sandbox::JavaScriptOptions {
                 limits: Limits {
-                    max_checks: 0,
+                    max_checks: Some(0),
                     ..Default::default()
                 },
                 ..Default::default()

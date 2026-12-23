@@ -130,7 +130,7 @@ fn session_exhaustion_requires_restore() -> Result<(), Box<dyn std::error::Error
     let sandbox = Sandbox::new()?;
     let mut session = sandbox.js.session().create(SessionOptions {
         limits: Limits {
-            max_checks: 1,
+            max_checks: Some(1),
             ..Default::default()
         },
         ..Default::default()

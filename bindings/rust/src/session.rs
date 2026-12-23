@@ -19,8 +19,9 @@ pub struct SessionOptions<'a> {
     pub context: Option<Value>,
     /// Single-use binary inputs for the realm, as for `SpawnOptions::bytes`.
     pub bytes: crate::Bytes,
-    /// Room for writes across all turns.
-    pub storage_bytes: u32,
+    /// Room for writes across all turns. `None` inherits the tool's room, or the core's 1 MiB
+    /// without one.
+    pub storage_bytes: Option<u32>,
 }
 
 impl Default for SessionOptions<'_> {
@@ -31,7 +32,7 @@ impl Default for SessionOptions<'_> {
             all_tools: None,
             context: None,
             bytes: crate::Bytes::new(),
-            storage_bytes: 1 << 20,
+            storage_bytes: None,
         }
     }
 }
@@ -105,8 +106,10 @@ impl<'r> Sessions<'r> {
             "bytes": sandbox::handles(&options.bytes),
             "limits": sandbox::cell_limits(options.limits),
             "stored": options.stored,
-            "storageBytes": options.storage_bytes,
         });
+        if let Some(bytes) = options.storage_bytes {
+            crate::set(&mut json, "storageBytes", bytes);
+        }
         if let Some(tools) = options.all_tools {
             crate::set(
                 &mut json,

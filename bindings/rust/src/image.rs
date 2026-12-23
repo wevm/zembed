@@ -3,21 +3,12 @@ use crate::native;
 use crate::sandbox::HostError;
 
 /// Options for [`build`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct BuildOptions {
     /// Trusted scripts that run once, in order, as sloppy-mode global code.
     pub scripts: Vec<String>,
-    /// The setup heap in bytes. Defaults to 64 MiB.
-    pub memory_bytes: u64,
-}
-
-impl Default for BuildOptions {
-    fn default() -> Self {
-        Self {
-            scripts: Vec::new(),
-            memory_bytes: 64 << 20,
-        }
-    }
+    /// The setup heap in bytes. `None` takes the core's default of 64 MiB.
+    pub memory_bytes: Option<u64>,
 }
 
 /// Run setup scripts once on this build's linked realm and return the result as an image.
@@ -25,11 +16,9 @@ impl Default for BuildOptions {
 ///
 /// # Errors
 /// Returns [`HostError::ImageSetup`] when a script throws, fails to parse, reads the clock or
-/// `Math.random`, leaves a queued job or uses more than 100 million units of fuel.
+/// `Math.random`, leaves a queued job or uses more than 100 million units of fuel. The core
+/// returns [`HostError::Limit`] for a heap below 2 MiB or past the 32-bit offset range.
 pub fn build(options: &BuildOptions) -> Result<Vec<u8>, HostError> {
-    if options.memory_bytes < 2 << 20 || options.memory_bytes > u64::from(u32::MAX) {
-        return Err(HostError::Limit);
-    }
     let scripts: Vec<&str> = options.scripts.iter().map(String::as_str).collect();
     native::build_image(options.memory_bytes, &scripts)?.map_err(HostError::ImageSetup)
 }

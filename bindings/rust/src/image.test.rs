@@ -96,7 +96,7 @@ fn damaged_images_and_impure_setup_are_refused() -> Result<(), Box<dyn std::erro
     for memory_bytes in [(2 << 20) - 1, u64::from(u32::MAX) + 1] {
         let refused = image::build(&image::BuildOptions {
             scripts: Vec::new(),
-            memory_bytes,
+            memory_bytes: Some(memory_bytes),
         });
         assert_eq!(refused, Err(sandbox::HostError::Limit));
     }

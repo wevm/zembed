@@ -687,18 +687,18 @@ fn limits(value: Limits) -> Value {
     Value::Object(fields)
 }
 
-/// Cell limits in the core's form. Fields at their defaults inherit the tool's.
+/// Cell limits in the core's form. A field left `None` inherits the tool's, and the core
+/// holds the defaults.
 pub(crate) fn cell_limits(value: crate::Limits) -> Value {
-    let default = crate::Limits::default();
     let mut fields = serde_json::Map::new();
-    if value.memory_bytes != default.memory_bytes {
-        fields.insert("memoryBytes".into(), value.memory_bytes.into());
+    if let Some(bytes) = value.memory_bytes {
+        fields.insert("memoryBytes".into(), bytes.into());
     }
-    if value.max_checks != default.max_checks {
-        fields.insert("maxChecks".into(), value.max_checks.into());
+    if let Some(checks) = value.max_checks {
+        fields.insert("maxChecks".into(), checks.into());
     }
-    if value.slice != default.slice {
-        fields.insert("slice".into(), value.slice.into());
+    if let Some(fuel) = value.slice {
+        fields.insert("slice".into(), fuel.into());
     }
     Value::Object(fields)
 }

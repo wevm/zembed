@@ -1626,11 +1626,14 @@ impl Store {
 
 /// Runs trusted setup scripts once and returns the image, or the setup error's text.
 pub(crate) fn build_image(
-    memory_bytes: u64,
+    memory_bytes: Option<u64>,
     scripts: &[&str],
 ) -> Result<Result<Vec<u8>, String>, HostError> {
-    let options =
-        serde_json::json!({ "scripts": scripts, "memoryBytes": memory_bytes }).to_string();
+    let mut options = serde_json::json!({ "scripts": scripts });
+    if let Some(bytes) = memory_bytes {
+        crate::set(&mut options, "memoryBytes", bytes);
+    }
+    let options = options.to_string();
     // SAFETY: The options outlive the call, and the core fills `out`.
     let (code, out) =
         filled(|out| unsafe { zembed_images_build(Str::of(options.as_bytes()), out) });

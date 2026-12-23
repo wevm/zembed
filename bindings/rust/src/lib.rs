@@ -61,26 +61,17 @@ impl Random {
 /// A source of random bytes for web crypto and Node.
 pub type ByteSource = Arc<dyn Fn(&mut [u8]) -> bool + Send + Sync>;
 
-/// Limits apply to one cell. The engine reserves at least 1 MiB of heap.
-#[derive(Debug, Clone, Copy)]
-#[repr(C)]
+/// Limits apply to one cell. The engine reserves at least 1 MiB of heap. A field left `None`
+/// inherits the tool's ceiling, or the core's default without one.
+#[derive(Debug, Default, Clone, Copy)]
 pub struct Limits {
-    /// Heap capacity in bytes. Defaults to 64 MiB.
-    pub memory_bytes: u64,
-    /// Zero inherits the ceiling. Each check adds 10,000 fuel to the initial 10,000.
-    pub max_checks: u64,
-    /// Fuel per slice. Zero disables pauses.
-    pub slice: u64,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            memory_bytes: 64 << 20,
-            max_checks: 1_000_000,
-            slice: 0,
-        }
-    }
+    /// Heap capacity in bytes. The core's default is 64 MiB.
+    pub memory_bytes: Option<u64>,
+    /// Zero inherits the ceiling. Each check adds 10,000 fuel to the initial 10,000. The
+    /// core's default is 1,000,000.
+    pub max_checks: Option<u64>,
+    /// Fuel per slice. Zero disables pauses, as the core's default does.
+    pub slice: Option<u64>,
 }
 
 /// Single-use binary inputs by name.
@@ -167,8 +158,9 @@ pub struct SpawnOptions<'a> {
     /// Immutable JSON for this cell alone, read as `context` from `zembed:cell`.
     /// At most 1 MiB once serialized. Snapshots keep it.
     pub context: Option<Value>,
-    /// Room for new writes, in the prelude's units of key and JSON string length.
-    pub storage_bytes: u32,
+    /// Room for new writes, in the prelude's units of key and JSON string length. `None`
+    /// inherits the tool's room, or the core's 1 MiB without one.
+    pub storage_bytes: Option<u32>,
     /// Seed the clock and `Math.random` so a replay with the same answers repeats the run.
     /// `None` reads the sandbox's clock and random sources.
     pub deterministic: Option<Deterministic>,
@@ -273,7 +265,7 @@ impl Default for SpawnOptions<'_> {
             all_tools: None,
             bytes: Bytes::new(),
             context: None,
-            storage_bytes: 1 << 20,
+            storage_bytes: None,
             deterministic: None,
             timers: Timers::Auto,
             answers: Vec::new(),
@@ -314,7 +306,7 @@ impl<'a> SpawnOptions<'a> {
     /// Set the fuel per slice.
     #[must_use]
     pub const fn slice(mut self, fuel: u64) -> Self {
-        self.limits.slice = fuel;
+        self.limits.slice = Some(fuel);
         self
     }
 
@@ -342,7 +334,7 @@ impl<'a> SpawnOptions<'a> {
     /// Set the maximum number of fuel checks.
     #[must_use]
     pub const fn max_checks(mut self, checks: u64) -> Self {
-        self.limits.max_checks = checks;
+        self.limits.max_checks = Some(checks);
         self
     }
 
@@ -1136,7 +1128,8 @@ fn spawn_json(options: SpawnOptions<'_>) -> Result<String, Error> {
         #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         limits: Value,
-        storage_bytes: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        storage_bytes: Option<u32>,
         #[serde(skip_serializing_if = "Stored::is_empty")]
         stored: Stored,
         #[serde(skip_serializing_if = "Option::is_none")]

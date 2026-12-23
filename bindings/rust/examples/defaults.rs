@@ -9,7 +9,7 @@ use zembed::{Output, Sandbox, SessionOptions, sandbox};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut js = sandbox::JavaScriptOptions::default();
-    js.limits.max_checks = 10;
+    js.limits.max_checks = Some(10);
     let sandbox = Sandbox::create(sandbox::Create {
         env: [
             ("LABEL".into(), "hello".into()),

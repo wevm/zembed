@@ -236,7 +236,7 @@ fn cancellation_and_limits() -> Result<(), Box<dyn std::error::Error>> {
     let full = sandbox.js.spawn_with(
         "store('x', 1)",
         SpawnOptions {
-            storage_bytes: 1,
+            storage_bytes: Some(1),
             ..Default::default()
         },
     )?;
