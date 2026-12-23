@@ -7,7 +7,7 @@ use std::{
 };
 use vfs::{FileSystem as _, MemoryFS};
 use virtual_fs::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, FileSystem as _, mem_fs};
-use zembed::{Os, os};
+use zembed::{Sandbox, sandbox};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const PATH: &str = "/work/log";
@@ -17,7 +17,7 @@ const APPENDS: usize = 128;
 const WINDOW: usize = 64 << 10;
 
 enum Store {
-    Zembed(Os),
+    Zembed(Box<Sandbox>),
     Vfs(MemoryFS),
     Wasmer(mem_fs::FileSystem),
 }
@@ -25,9 +25,9 @@ enum Store {
 impl Store {
     fn open(name: &str) -> Result<Self> {
         Ok(match name {
-            "zembed" => Self::Zembed(Os::create_lite(
-                os::Create::default().tools(vec![os::fs()]),
-            )?),
+            "zembed" => Self::Zembed(Box::new(Sandbox::create_lite(
+                sandbox::Create::default().tools(vec![sandbox::fs()]),
+            )?)),
             "vfs" => {
                 let fs = MemoryFS::new();
                 fs.create_dir("/work")?;
@@ -47,7 +47,8 @@ impl Store {
         match self {
             Self::Zembed(os) => Ok(os
                 .fs
-                .read_file(PATH.as_bytes(), Some((offset as u64, len.try_into()?)))?),
+                .read_file(PATH.as_bytes(), Some((offset as u64, len.try_into()?)))
+                .await?),
             Self::Vfs(fs) => {
                 let mut file = fs.open_file(PATH)?;
                 file.seek(at)?;
@@ -75,12 +76,13 @@ impl Store {
         match self {
             Self::Zembed(os) => {
                 let commit = if append {
-                    os.fs.append_file(PATH.as_bytes(), data)?
+                    os.fs.append_file(PATH.as_bytes(), data).await?
                 } else {
                     os.fs
-                        .write_file(PATH.as_bytes(), data, os::files::Mode::Replace)?
+                        .write_file(PATH.as_bytes(), data, sandbox::files::Mode::Replace)
+                        .await?
                 };
-                assert!(matches!(commit, os::files::Commit::Committed { .. }));
+                assert!(matches!(commit, sandbox::files::Commit::Committed { .. }));
             }
             Self::Vfs(fs) => {
                 // Dropping a MemoryFS writer publishes it. An extra flush copies the file twice.
@@ -105,9 +107,9 @@ impl Store {
         Ok(())
     }
 
-    fn size(&self) -> Result<usize> {
+    async fn size(&self) -> Result<usize> {
         Ok(match self {
-            Self::Zembed(os) => os.fs.read_file(PATH.as_bytes(), None)?.len(),
+            Self::Zembed(os) => os.fs.read_file(PATH.as_bytes(), None).await?.len(),
             Self::Vfs(fs) => fs.metadata(PATH)?.len.try_into()?,
             Self::Wasmer(fs) => fs.metadata(PATH.as_ref())?.len.try_into()?,
         })
@@ -189,9 +191,9 @@ async fn writes(store: &Store, name: &str, data: &[u8]) -> Result<()> {
             assert!(store.read(0, data.len()).await? == expected);
             if op == "append-64" {
                 assert!(store.read(data.len(), rounds * 64).await? == data[..rounds * 64]);
-                assert_eq!(store.size()?, data.len() + rounds * 64);
+                assert_eq!(store.size().await?, data.len() + rounds * 64);
             } else {
-                assert_eq!(store.size()?, data.len());
+                assert_eq!(store.size().await?, data.len());
             }
         }
         report(name, data.len(), op, times)?;
@@ -212,7 +214,8 @@ fn main() -> Result<()> {
             let store = Store::open(&name)?;
             if let Store::Zembed(os) = &store {
                 os.fs
-                    .write_file(PATH.as_bytes(), &data, os::files::Mode::Create)?;
+                    .write_file(PATH.as_bytes(), &data, sandbox::files::Mode::Create)
+                    .await?;
             } else {
                 store.write(&data, false).await?;
             }

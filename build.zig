@@ -1656,6 +1656,27 @@ pub fn build(b: *std.Build) void {
         .{ .name = "sdk", .module = shell_sdk },
     });
     shell_host.root_module.strip = true;
+    // The Python benchmark (bench/python): Zembed's Python through the Zig SDK, beside
+    // CPython, PyPy, RustPython and MicroPython.
+    const python_host = hostTool(b, "bench-python-host", "bench/python/host.zig", &.{
+        .{ .name = "sdk", .module = b.createModule(.{
+            .root_source_file = b.path("src/sdk/root.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+            .imports = &.{
+                .{ .name = "backend", .module = host_cell },
+                .{ .name = "abi", .module = abiModule(b) },
+                .{ .name = "files", .module = shell_files },
+                .{ .name = "shell", .module = shellModule(b, shell_files) },
+                .{ .name = "python", .module = pythonImport(b, false) },
+            },
+        }) },
+    });
+    python_host.root_module.strip = true;
+    const python_bench_step = b.step("bench-python", "Install Zembed's host for bench/python/run.py");
+    python_bench_step.dependOn(&b.addInstallArtifact(python_host, .{}).step);
+    const python_usage = hostTool(b, "bench-python-usage", "bench/python/usage.zig", &.{});
+    python_bench_step.dependOn(&b.addInstallArtifact(python_usage, .{}).step);
     const shell_runner = hostTool(b, "shell-metrics", "bench/shells/runner.zig", &.{});
     for ([_]*std.Build.Step.Compile{ shell_host, shell_runner }) |exe| {
         binaries.dependOn(&b.addInstallArtifact(exe, .{}).step);

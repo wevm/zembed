@@ -16,7 +16,7 @@ const Store = struct {
 
     pub fn init(process: std.process.Init) !Store {
         return .{ .box = try sdk.Sandbox.createLite(process.gpa, process.io, .{
-            .tools = &.{sdk.fs()},
+            .tools = &.{sdk.fs(.{})},
             .files = &.{.{ .path = workload.path, .data = "" }},
         }) };
     }
@@ -58,7 +58,7 @@ pub fn main(init: std.process.Init) !void {
         const line = data[0..64];
         const expected = data[size - 128 ..][0..64];
         var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
-            .tools = &.{sdk.fs()},
+            .tools = &.{sdk.fs(.{})},
             .files = &.{.{ .path = "/work/log", .data = data }},
         });
         defer box.deinit();

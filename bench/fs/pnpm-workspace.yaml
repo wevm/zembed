@@ -1,0 +1,10 @@
+packages:
+  - '.'
+
+catalog:
+  just-bash: '3.6.5'
+  memfs: '4.80.1'
+
+# just-bash 3.6.5 is the latest release at the pin, younger than pnpm's minimum release age.
+minimumReleaseAgeExclude:
+  - just-bash@3.6.5

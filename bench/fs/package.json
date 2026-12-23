@@ -1,0 +1,9 @@
+{
+  "name": "zembed-fs-bench",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "just-bash": "catalog:",
+    "memfs": "catalog:"
+  }
+}
