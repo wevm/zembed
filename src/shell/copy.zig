@@ -210,7 +210,7 @@ fn copyOne(sh: *Shell, o: *const Options, src: Bytes, dest: Bytes) Error!u8 {
     if (o.parents) if (std.fs.path.dirname(dest)) |d| {
         _ = builtins.volumeOp(sh, .{ .op = .mkdir, .path = d, .whole = true }) catch {};
     };
-    if (!st.whole) return copyEntry(sh, o, src, dest, true);
+    if (!st.whole) return copyEntry(sh, o, src, dest, .{ .top = true });
     return copyTree(sh, o, src, dest);
 }
 
@@ -244,9 +244,16 @@ fn copyTree(sh: *Shell, o: *const Options, src: Bytes, dest: Bytes) Error!u8 {
         const top = count == 0;
         const l = sh.lstat(a, p[0]) orelse continue;
         const link = meta.isLink(l.meta.mode) and !o.follow and !top;
-        const st = if (link) l else sh.stat(a, p[0]) orelse l;
+        // A stat follows only a link, so an entry that is not one keeps its lstat, except
+        // the directory that stands for /tmp, whose stat adds the sticky bit.
+        const tmp = sh.tmp.len > 0 and eql(try sh.resolve(a, p[0]), sh.tmp);
+        const followed: ??files.Reply = if (link)
+            null
+        else if (!meta.isLink(l.meta.mode) and !tmp) l else sh.stat(a, p[0]);
+        const st = (followed orelse null) orelse l;
         if (!st.whole or link) {
-            status |= try copyEntry(sh, o, p[0], p[1], top);
+            const known: Known = .{ .top = top, .lstat = l, .stat = followed };
+            status |= try copyEntry(sh, o, p[0], p[1], known);
             continue;
         }
         if (!sh.isDir(a, p[1])) {
@@ -287,12 +294,24 @@ fn setMode(sh: *Shell, o: *const Options, path: Bytes, m: files.Meta, base: u32)
     });
 }
 
+/// What a tree walk already read about an entry, so its copy asks the volume once.
+const Known = struct {
+    /// Whether the entry is an operand rather than a file inside a tree.
+    top: bool,
+    /// The entry's lstat, or null to read it.
+    lstat: ?files.Reply = null,
+    /// The entry's stat, which is null when it fails, or null to read it.
+    stat: ??files.Reply = null,
+};
+
 /// Copies one file or link. A link stays a link with `-P`, `-d`, `-a` or inside `-R`.
-fn copyEntry(sh: *Shell, o: *const Options, src: Bytes, dest: Bytes, top: bool) Error!u8 {
+fn copyEntry(sh: *Shell, o: *const Options, src: Bytes, dest: Bytes, known: Known) Error!u8 {
     assert(src.len <= max_len);
     assert(dest.len <= max_len);
+    assert(known.lstat != null or known.stat == null);
     const a = sh.alloc();
-    const l = sh.lstat(a, src) orelse return fail(
+    const top = known.top;
+    const l = known.lstat orelse sh.lstat(a, src) orelse return fail(
         sh,
         "cp",
         "cannot stat '{s}': No such file or directory",
@@ -321,7 +340,7 @@ fn copyEntry(sh: *Shell, o: *const Options, src: Bytes, dest: Bytes, top: bool) 
         );
         return 0;
     }
-    const st = sh.stat(a, src) orelse return fail(
+    const st = (known.stat orelse sh.stat(a, src)) orelse return fail(
         sh,
         "cp",
         "cannot stat '{s}': No such file or directory",
