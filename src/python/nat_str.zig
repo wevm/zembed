@@ -839,6 +839,13 @@ fn caseMap(mode: CaseMode, bytes: []const u8, out: ?[]u8) ?struct { usize, usize
     return .{ at, chars };
 }
 
+comptime {
+    for ([_]u21{ 0x800, 0xd800, 0xefff, 0x10000, 0x10ffff }) |c| {
+        assert(text.upperCp(c) == c);
+        assert(text.lowerCp(c) == c);
+    }
+}
+
 /// `caseMap` for upper and lower case into `out`, a byte at a time with no calls for ASCII
 /// and no copy calls for the short pieces of other code points.
 fn simpleCase(upper: bool, bytes: []const u8, out: []u8) ?struct { usize, usize } {
@@ -849,11 +856,14 @@ fn simpleCase(upper: bool, bytes: []const u8, out: []u8) ?struct { usize, usize 
     var chars: usize = 0;
     while (i < bytes.len) {
         if (i + 16 <= bytes.len and at + 16 <= out.len) {
-            // The ASCII bytes before the first other byte of the next sixteen map at once.
+            // The ASCII bytes before the first other byte of the next sixteen map at once. All
+            // sixteen lanes are stored, and the pieces after the ASCII ones overwrite the rest,
+            // since every later write starts at or past the new `at`.
             const x: V = bytes[i..][0..16].*;
             const wide: u16 = @bitCast(x >= @as(V, @splat(0x80)));
             const k: usize = if (wide == 0) 16 else @ctz(wide);
-            asciiCase(out[at..][0..k], bytes[i..][0..k], upper);
+            const hit = (x -% @as(V, @splat(from))) < @as(V, @splat(26));
+            out[at..][0..16].* = @select(u8, hit, x ^ @as(V, @splat(0x20)), x);
             i += k;
             at += k;
             chars += k;
@@ -868,6 +878,18 @@ fn simpleCase(upper: bool, bytes: []const u8, out: []u8) ?struct { usize, usize 
             continue;
         }
         assert(bytes[i] >= 0x80);
+        const lead = bytes[i];
+        // Neither mapping changes a code point from U+0800 to U+EFFF, whose lead bytes are
+        // 0xE0 to 0xEE, or past U+FFFF, so those sequences keep their bytes undecoded.
+        if ((lead >= 0xe0 and lead <= 0xee) or lead >= 0xf0) {
+            const n: usize = if (lead >= 0xf0) 4 else 3;
+            if (at + n > out.len) return null;
+            for (bytes[i..][0..n], out[at..][0..n]) |x, *y| y.* = x;
+            i += n;
+            at += n;
+            chars += 1;
+            continue;
+        }
         const start = i;
         const c = text.nextCp(bytes, &i);
         chars += 1;

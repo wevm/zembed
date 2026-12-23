@@ -29,6 +29,24 @@ fn findShort(hay: []const u8, needle: []const u8, from: usize) ?usize {
     if (needle.len > hay.len or from > hay.len - needle.len) return null;
     const last = needle.len - 1;
     var i = from + last;
+    if (last != 0) {
+        // Sixteen candidates at a time: only a start whose first and last bytes both match
+        // compares the rest, so a frequent lead byte costs no scan call of its own.
+        const V = @Vector(16, u8);
+        const first: V = @splat(needle[0]);
+        const final: V = @splat(needle[last]);
+        var start = from;
+        while (start + last + 16 <= hay.len) : (start += 16) {
+            const a: V = hay[start..][0..16].*;
+            const b: V = hay[start + last ..][0..16].*;
+            var mask: u16 = @bitCast((a == first) & (b == final));
+            while (mask != 0) : (mask &= mask - 1) {
+                const at = start + @ctz(mask);
+                if (std.mem.eql(u8, hay[at + 1 ..][0 .. last - 1], needle[1..last])) return at;
+            }
+        }
+        i = start + last;
+    }
     while (std.mem.indexOfScalarPos(u8, hay, i, needle[last])) |at| {
         const start = at - last;
         if (std.mem.eql(u8, hay[start..at], needle[0..last])) return start;
