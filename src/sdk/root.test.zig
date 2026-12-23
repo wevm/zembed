@@ -1617,6 +1617,72 @@ test "py: operators, hashes, properties and generators enter Python frames direc
     , "");
 }
 
+test "py: cached sites, quick instructions and native sorts keep CPython's results" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // One attribute site reads three classes, a fused `super()` refuses a foreign receiver,
+    // a dict probe defers to a key's Python `__eq__`, a builtin class call runs a Python
+    // `__init__`, and a keyed sort of 40 items keeps equal keys in order. CPython 3.14
+    // printed each line.
+    try expectPython(box.py,
+        \\class A:
+        \\    def f(s): return 'A'
+        \\class B(A):
+        \\    def f(s): return 'B' + super().f()
+        \\class C:
+        \\    def __init__(s, v): s.v = v
+        \\class D(C): pass
+        \\class E:
+        \\    __slots__ = ('v',)
+        \\    def __init__(s, v): s.v = v
+        \\class K(str):
+        \\    def __eq__(s, o): return True
+        \\    def __hash__(s): return hash('y')
+        \\class N(Exception):
+        \\    def __init__(s, a): super().__init__(a * 2)
+        \\objs = [C(1), D(2), E(3), C(4), D(5), E(6)]
+        \\print([o.v for o in objs], [type(o).__name__ for o in objs][:3])
+        \\try: B.f(A())
+        \\except TypeError as e: print(type(e).__name__)
+        \\print([B().f() for _ in range(2)], len('abc'), len({1: 2}), len(range(5)))
+        \\s = {1, 'a'}; d = {'k': 1, 2: 'two'}
+        \\print('a' in s, 3 not in s, 2 in d, 'z' in d, d['k'], d[2])
+        \\d[2] = 'II'; d['new'] = 0
+        \\try: d[3]
+        \\except KeyError as e: print('KeyError', e)
+        \\p = {K('x'): 1}
+        \\print('y' in p, 'y' in {'x': 1})
+        \\t = (1, 2, 3); a, b, c = t; x, y = [y for y in 'pq']
+        \\print(a + b + c, x, y, (a, b) == (1, 2))
+        \\try: a, b = t
+        \\except ValueError as e: print(e)
+        \\print(str(12), float(3), int('7'), tuple([1]), N(4).args, repr(KeyError('k')))
+        \\pairs = [(2, 'b'), (1, 'z'), (2, 'a'), (1, 'y')]
+        \\print(sorted(pairs), sorted(pairs, key=lambda q: q[0]))
+        \\print(sorted(range(40), key=lambda i: -(i % 3))[10:20])
+        \\try: sorted([(1, 2), (1, 'x')])
+        \\except TypeError as e: print(e)
+        \\print('ÉÀß€'.upper(), 'ŒÉ'.lower(), 'xyabcdefghijklmnopqrstuabcz'.find('abcz'))
+        \\print('a' * 40 + 'b' in 'a' * 80 + 'b', 'a' * 40 + 'c' in 'a' * 80 + 'b')
+    , 0,
+        \\[1, 2, 3, 4, 5, 6] ['C', 'D', 'E']
+        \\TypeError
+        \\['BA', 'BA'] 3 1 5
+        \\True True True False 1 two
+        \\KeyError 3
+        \\True False
+        \\6 p q True
+        \\too many values to unpack (expected 2, got 3)
+        \\12 3.0 7 (1,) (8,) KeyError('k')
+        \\[(1, 'y'), (1, 'z'), (2, 'a'), (2, 'b')] [(1, 'z'), (1, 'y'), (2, 'b'), (2, 'a')]
+        \\[32, 35, 38, 1, 4, 7, 10, 13, 16, 19]
+        \\'<' not supported between instances of 'str' and 'int'
+        \\ÉÀSS€ œé 23
+        \\True False
+        \\
+    , "");
+}
+
 test "py: inline attributes keep their order when an instance takes a dict" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

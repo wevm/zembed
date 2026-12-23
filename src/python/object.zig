@@ -142,16 +142,19 @@ pub fn lookupClass(vm: *Vm, cls: u32, key: Value) Err!?Value {
         vm.heap.header(key.asRef()).flags & heap_mod.interned != 0;
     if (!cached) return lookupMro(vm, cls, key);
     const name = key.asRef();
-    const at = ((cls *% 0x9E3779B1) ^ (name *% 0x85EBCA77)) >> 16 & (vm_mod.attr_cache_len - 1);
-    const e = &vm.attr_cache[at];
-    if (e.epoch == vm.attr_epoch and e.cls == cls and e.name == name) {
+    // Two ways per set: a hit in either answers, and a miss moves the first way's entry to
+    // the second, so two lookups that share a set both stay.
+    const at = vm_mod.cacheSlot(cls, name, vm_mod.attr_cache_len / 2) * 2;
+    const ways = vm.attr_cache[at..][0..2];
+    for (ways) |*e| if (e.epoch == vm.attr_epoch and e.cls == cls and e.name == name) {
         return if (e.value == .empty) null else e.value;
-    }
+    };
     // A lookup can run `__eq__`, which may change a class dict, so the entry takes the epoch
     // from before it and lapses at once after such a change.
     const epoch = vm.attr_epoch;
     const found = try lookupMro(vm, cls, key);
-    vm.attr_cache[at] = .{ .epoch = epoch, .cls = cls, .name = name, .value = found orelse .empty };
+    ways[1] = ways[0];
+    ways[0] = .{ .epoch = epoch, .cls = cls, .name = name, .value = found orelse .empty };
     return found;
 }
 

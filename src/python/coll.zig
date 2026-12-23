@@ -342,6 +342,13 @@ pub fn dictCandidates(vm: *Vm, d: u32, hash: i64, out: u32) Err!void {
     }
 }
 
+/// The value slot of `key` in dict `d`, or null when `d` lacks it or the probe fails, which
+/// a caller's slow path then repeats. Allocates nothing.
+pub fn dictValueSlot(vm: *Vm, d: u32, key: Value, hash: i64) ?*Value {
+    const at = (find(vm, d, key, fold(hash)) catch return null) orelse return null;
+    return &entries(vm, d)[at * 3 + 2];
+}
+
 /// Store `value` under `key` unless a key of the same hash needs a Python `__eq__` to tell,
 /// and report whether it stored. A false return leaves the dict unchanged.
 pub fn dictSetIfNative(vm: *Vm, d: u32, key: Value, value: Value, hash: i64) Err!bool {

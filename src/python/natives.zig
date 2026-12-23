@@ -176,6 +176,20 @@ pub fn isObjectNew(index: u32) bool {
     return index == object_new;
 }
 
+/// The index of the builtin `len`, which a quick call answers for builtin containers.
+const builtin_len = blk: {
+    @setEvalBranchQuota(1_000_000);
+    for (all, 0..) |e, i| {
+        if (e.owner == .builtins and std.mem.eql(u8, e.name, "len")) break :blk i;
+    }
+    @compileError("len is not registered");
+};
+
+/// Whether the native at `index` is the builtin `len`.
+pub fn isLen(index: u32) bool {
+    return index == builtin_len;
+}
+
 /// Runs a native `__new__` for a class call: `new(cls, *args)`. When the class keeps
 /// `object.__init__`, `object.__new__` refuses arguments as CPython does.
 pub fn construct(vm: *Vm, new_fn: Value, cls: u32, a: Args, init_is_object: bool) Err!Value {

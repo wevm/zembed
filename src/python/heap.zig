@@ -357,6 +357,18 @@ pub const Heap = struct {
         return offset;
     }
 
+    /// `bump` for the machine's quick instructions, which take the slow path instead of
+    /// asking for a collection: null leaves the heap as it was.
+    pub inline fn tryBump(h: *Heap, kind_: Kind, cls: u32, size: u32) ?u32 {
+        assert(size % 8 == 0);
+        if (h.top > h.limit or size > h.limit - h.top) return null;
+        const offset = h.top;
+        h.top += size;
+        h.header(offset).* = .{ .kind = kind_, .mark = 0, .flags = 0, .size = size, .cls = cls, .forward = 0, .id = 0, .link = 0 };
+        assert(h.top <= h.bytes.len);
+        return offset;
+    }
+
     /// Allocates a traced cell of `count` values without writing them. The caller sets every
     /// value a collection reads before the next allocation: a frame sets those below its stack
     /// pointer, and the collector reads no value above it.

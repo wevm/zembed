@@ -403,6 +403,9 @@ fn bind(vm: *Vm, func: u32, c: u32, frame: u32, self: Value, a0: Args) Err!void 
 
 fn findParam(vm: *Vm, c: u32, key: Value, from: u32, to: u32) ?u32 {
     const names = object.tupleItems(vm, vm.heap.field(c, C.varnames).asRef());
+    // A keyword the compiler interned is the parameter's own string, so identity decides
+    // most calls before any text compares.
+    for (names[from..to], from..) |name, at| if (name == key) return @intCast(at);
     const k = text.slice(vm, key);
     var i = from;
     while (i < to) : (i += 1) {

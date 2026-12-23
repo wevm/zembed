@@ -604,6 +604,63 @@ pub const GlobalEntry = struct {
     builtin_at: u32 = 0,
 };
 
+/// The slot of the pair `a`, `b` in a cache of `len` entries, for 8-byte aligned offsets
+/// such as a code object and a program counter. The pair's two parts mix before a
+/// multiplication, whose top bits spread consecutive program counters of one code over
+/// distinct slots.
+pub inline fn cacheSlot(a: u32, b: u32, comptime len: u32) u32 {
+    comptime assert(std.math.isPowerOfTwo(len));
+    const x = (((a >> 3) *% 0x9E3779B1) ^ (b >> 3)) *% 0x85EBCA77;
+    const shift: u5 = comptime @intCast(@as(u32, 32) - std.math.log2_int(u32, len));
+    return x >> shift;
+}
+
+/// The way of a two-way site cache that holds the site at `c` and `pc`, or else the second
+/// way of its set, which the caller's own check of the code and program counter rejects.
+/// The first way holds the newest site, so a hit there costs one comparison.
+inline fn findWay(table: anytype, c: u32, pc: u32) *@TypeOf(table[0]) {
+    const i = cacheSlot(c, pc, table.len / 2) * 2;
+    if (table[i].code == c and table[i].pc == pc) return &table[i];
+    return &table[i + 1];
+}
+
+/// The way to record the site at `c` and `pc` in: the way that holds it, or else the first
+/// way after its entry moves to the second, so the two most recent sites of a set stay.
+inline fn claimWay(table: anytype, c: u32, pc: u32) *@TypeOf(table[0]) {
+    const i = cacheSlot(c, pc, table.len / 2) * 2;
+    if (table[i].code == c and table[i].pc == pc) return &table[i];
+    if (table[i + 1].code == c and table[i + 1].pc == pc) return &table[i + 1];
+    table[i + 1] = table[i];
+    return &table[i];
+}
+
+/// The ways of the polymorphic site caches: one set holds a site's entries for up to four
+/// receiver classes, as a polymorphic inline cache does.
+pub const site_ways = 4;
+
+/// The set of `site_ways` entries of a polymorphic site cache that may hold the site at `c`
+/// and `pc`, newest first.
+inline fn siteSet(table: anytype, c: u32, pc: u32) *[site_ways]@TypeOf(table[0]) {
+    const i = cacheSlot(c, pc, table.len / site_ways) * site_ways;
+    return table[i..][0..site_ways];
+}
+
+/// The entry to record the site at `c` and `pc` for the receiver class or owner `owner` in:
+/// the entry that holds that pair, or else the newest after the others age by one, which
+/// drops the oldest of the set.
+inline fn claimSite(table: anytype, c: u32, pc: u32, owner: u32) *@TypeOf(table[0]) {
+    const set = siteSet(table, c, pc);
+    for (set) |*e| if (e.code == c and e.pc == pc and siteOwner(e) == owner) return e;
+    var i: usize = site_ways - 1;
+    while (i > 0) : (i -= 1) set[i] = set[i - 1];
+    return &set[0];
+}
+
+/// The class or owner an entry of a polymorphic site cache records.
+inline fn siteOwner(e: anytype) u32 {
+    return if (@hasField(@TypeOf(e.*), "owner")) e.owner else e.cls;
+}
+
 pub const in_builtins = std.math.maxInt(u32);
 
 /// The static key cache's entries, a power of two.
@@ -621,6 +678,19 @@ pub const NewSite = struct {
     code: u32 = 0,
     pc: u32 = 0,
     cls: u32 = 0,
+    init: Value = .empty,
+};
+
+/// The classes `callBuiltinClass` remembers, a power of two.
+pub const class_site_len = 32;
+
+/// A class whose call runs its native `__new__` and `__init__`, which `callBuiltinClass`
+/// found.
+pub const ClassSite = struct {
+    epoch: u64 = 0,
+    cls: u32 = 0,
+    new: Value = .empty,
+    /// The native `__init__`, or `empty` for `object.__init__`.
     init: Value = .empty,
 };
 
@@ -654,7 +724,7 @@ pub const AttrSite = struct {
     where: object.Where = .dict,
 };
 
-pub const method_site_len = 256;
+pub const method_site_len = 512;
 
 /// Where a `load_method` instruction last found its attribute: an entry of a module's dict,
 /// or a method of an instance's class that the instance's inline attributes did not shadow. An entry
@@ -731,6 +801,8 @@ pub const Vm = struct {
     /// Class calls by code and program counter, which hold while their epoch equals
     /// `attr_epoch`.
     new_sites: [new_site_len]NewSite = @splat(.{}),
+    /// Builtin class calls by class, which hold while their epoch equals `attr_epoch`.
+    class_sites: [class_site_len]ClassSite = @splat(.{}),
     move_epoch: u64 = 1,
     /// Force a collection before every Nth allocation retry, for the simulation.
     gc_stress: u32 = 0,
@@ -1235,6 +1307,14 @@ pub const Vm = struct {
                     continue;
                 }
             }
+            // A `super()` call and the `load_method` after it run fused as well, under the
+            // same rule.
+            if (exit == slow_code and op == .call and fuel > fast_floor + fused_super_cost - 1) {
+                if (vm.quickSuper(&r, @truncate(w >> 32))) {
+                    fuel -= fused_super_cost;
+                    continue;
+                }
+            }
             const frame = vm.roots.frame;
             r.save(vm);
             vm.fuel = fuel - 1;
@@ -1327,8 +1407,9 @@ pub const Vm = struct {
     fn costOf(op: Op) u64 {
         return switch (op) {
             .binary_op, .inplace_op, .compare_op, .for_iter, .binary_subscr, .store_subscr, .load_attr, .store_attr => 2,
-            // The slow path charges one unit in the loop and one in `ops.unary`.
-            .unary_op => 2,
+            // The slow path charges one unit in the loop and one in `ops.unary` or
+            // `ops.contains`.
+            .unary_op, .contains_op => 2,
             else => 1,
         };
     }
@@ -1343,7 +1424,7 @@ pub const Vm = struct {
     /// Whether `quick` handles some cases of the instruction.
     fn hasQuick(op: Op) bool {
         return switch (op) {
-            .nop, .pop_top, .copy, .swap, .load_const, .load_fast, .store_fast, .load_deref, .store_deref, .jump, .store_attr, .load_attr, .load_name, .store_name, .store_global, .load_global, .pop_jump_if_false, .pop_jump_if_true, .pop_jump_if_none, .pop_jump_if_not_none, .is_op, .binary_op, .inplace_op, .compare_op, .unary_op, .binary_subscr, .store_subscr, .for_iter, .list_append, .call, .call_method, .return_value, .return_const, .load_method => true,
+            .nop, .pop_top, .copy, .swap, .load_const, .load_fast, .store_fast, .load_deref, .store_deref, .jump, .store_attr, .load_attr, .load_name, .store_name, .store_global, .load_global, .pop_jump_if_false, .pop_jump_if_true, .pop_jump_if_none, .pop_jump_if_not_none, .is_op, .contains_op, .binary_op, .inplace_op, .compare_op, .unary_op, .binary_subscr, .store_subscr, .build_tuple, .unpack_sequence, .for_iter, .list_append, .call, .call_method, .return_value, .return_const, .load_method => true,
             else => false,
         };
     }
@@ -1472,17 +1553,46 @@ pub const Vm = struct {
                 const o: code.UnaryOp = @fromBackingInt(@as(u8, @intCast(arg)));
                 vals[r.s - 1] = @call(hot_call, num_fast.unary, .{ o, vals[r.s - 1] }) orelse return null;
             },
-            .binary_subscr => {
-                const items = vm.quickItems(vals[r.s - 2], true) orelse return null;
-                const at = quickIndex(vals[r.s - 1], items.len) orelse return null;
+            .contains_op => {
+                const found = vm.quickContains(vals[r.s - 1], vals[r.s - 2]) orelse return null;
                 r.s -= 1;
-                vals[r.s - 1] = items[at];
+                vals[r.s - 1] = .boolean(found != (arg == 1));
+            },
+            .binary_subscr => {
+                const o = vals[r.s - 2];
+                const k = vals[r.s - 1];
+                const v = if (vm.quickItems(o, true)) |items| blk: {
+                    const at = quickIndex(k, items.len) orelse return null;
+                    break :blk items[at];
+                } else (vm.quickDictSlot(o, k, false) orelse return null).*;
+                r.s -= 1;
+                vals[r.s - 1] = v;
             },
             .store_subscr => {
-                const items = vm.quickItems(vals[r.s - 2], false) orelse return null;
-                const at = quickIndex(vals[r.s - 1], items.len) orelse return null;
-                items[at] = vals[r.s - 3];
+                const o = vals[r.s - 2];
+                const k = vals[r.s - 1];
+                const slot = if (vm.quickItems(o, false)) |items| blk: {
+                    const at = quickIndex(k, items.len) orelse return null;
+                    break :blk &items[at];
+                } else vm.quickDictSlot(o, k, true) orelse return null;
+                slot.* = vals[r.s - 3];
                 r.s -= 3;
+            },
+            .build_tuple => {
+                if (arg == 0) return null;
+                const size: u32 = @sizeOf(heap_mod.Header) + arg * 8;
+                const t = vm.heap.tryBump(.tuple, vm.class(.tuple), size) orelse return null;
+                copyValues(vm.cellValues(t), vals[r.s - arg .. r.s]);
+                r.s -= arg - 1;
+                vals[r.s - 1] = makeRef(t);
+            },
+            .unpack_sequence => {
+                // The items replace the sequence, the first on top, as `unpack` pushes them.
+                const items = vm.quickItems(vals[r.s - 1], true) orelse return null;
+                if (items.len != arg) return null;
+                r.s -= 1;
+                for (0..arg) |i| vals[r.s + i] = items[arg - 1 - i];
+                r.s += arg;
             },
             .for_iter => {
                 const v = vm.quickNext(vals[r.s - 1]) orelse return null;
@@ -1496,6 +1606,43 @@ pub const Vm = struct {
             else => return null,
         }
         return next;
+    }
+
+    /// Whether an exact set, frozenset or dict holds `item`, a small int or an exact str, as
+    /// `seq.nativeContains` probes it, or null for the slow path: another container or item,
+    /// a set with keys that compare in Python, or a dict probe that met such a key. Neither
+    /// item's hash runs Python, so a probe that fails changed nothing the slow path reads.
+    fn quickContains(vm: *Vm, container: Value, item: Value) ?bool {
+        if (!container.isRef()) return null;
+        if (!item.isSmall() and !(item.isRef() and vm.cellHeader(refOf(item)).kind == .str)) return null;
+        const off = refOf(container);
+        const cls = vm.cellHeader(off).cls;
+        const is_set = cls == vm.class(.set) or cls == vm.class(.frozenset);
+        if (!is_set and cls != vm.class(.dict)) return null;
+        const hash = (ops.hashOf(vm, item) catch return null).?;
+        if (is_set) {
+            if (coll.setPythonKeys(vm, off)) return null;
+            return (coll.setFind(vm, off, item, hash) catch return null) != null;
+        }
+        vm.eq_deferred = false;
+        const found = (coll.dictGetHashed(vm, off, item, hash) catch return null) != null;
+        if (!found and vm.eq_deferred) return null;
+        return found;
+    }
+
+    /// The value slot of the key `k`, a small int or an exact str, in the exact dict `d`, as
+    /// `seq.nativeGetItem` and `seq.nativeSetItem` find it, or null for the slow path: another
+    /// object or key, a missing key, or for a store a class's dict, whose changes the class
+    /// lookups track.
+    fn quickDictSlot(vm: *Vm, d: Value, k: Value, store: bool) ?*Value {
+        if (!d.isRef()) return null;
+        if (!k.isSmall() and !(k.isRef() and vm.cellHeader(refOf(k)).kind == .str)) return null;
+        const off = refOf(d);
+        const hd = vm.cellHeader(off);
+        if (hd.cls != vm.class(.dict)) return null;
+        if (store and hd.flags & heap_mod.class_dict != 0) return null;
+        const hash = (ops.hashOf(vm, k) catch return null).?;
+        return coll.dictValueSlot(vm, off, k, hash);
     }
 
     /// The items of an exact list, or of an exact tuple when `tuples` holds, for a subscript
@@ -1542,6 +1689,52 @@ pub const Vm = struct {
     /// The fuel of a `build_slice` that `quickSlice` runs with the subscript after it: one
     /// unit for the slice, and two for the subscript, as `exec` and `ops` charge them.
     const fused_slice_cost: u8 = 3;
+
+    /// The fuel of a zero-argument `super()` call, one unit in the loop and one for each of
+    /// `super.__new__` and `super.__init__`, and of the `load_method` after it, one unit in
+    /// the loop and the one `loadMethod` charges for a super method.
+    const fused_super_cost: u8 = 5;
+
+    /// A zero-argument `super()` call whose next instruction is a `load_method` of a method
+    /// function, run as both instructions with no super object: the function and the frame's
+    /// first argument replace the call, as `loadMethod` pushes them through `superMethod`.
+    /// It finds the class and the receiver as `super.__new__` does, and the function as
+    /// `superFind` does. Returns false and changes nothing for anything else, such as a first
+    /// argument in a cell, a class receiver, or an attribute that is not a method function.
+    fn quickSuper(vm: *Vm, r: *Regs, argc: u32) bool {
+        if (argc != 0 or r.vals[r.s - 1] != makeRef(vm.class(.super))) return false;
+        const w = word(r.bytes, r.pc + code.inst_size);
+        if (@as(u8, @truncate(w)) != @backingInt(Op.load_method)) return false;
+        const c = r.codeOff();
+        const cv = vm.cellValues(c);
+        const lay = vm.codeLayout(cv);
+        if (lay.argcount == 0 or lay.ncells != 0) return false;
+        const obj = r.vals[lay.locals_base];
+        if (obj == .empty or object.isClass(vm, obj)) return false;
+        const free = vm.tupleValues(refOf(cv[C.freevars]));
+        const class_value = for (free, 0..) |name_value, i| {
+            if (!std.mem.eql(u8, text.slice(vm, name_value), "__class__")) continue;
+            const cell = r.vals[lay.cells_base + i];
+            if (!cell.isRef()) return false;
+            break vm.cellValues(refOf(cell))[0];
+        } else return false;
+        if (!object.isClass(vm, class_value) or !object.isInstance(vm, obj, refOf(class_value))) return false;
+        const key = vm.nameAt(c, @truncate(w >> 32));
+        if (std.mem.eql(u8, text.slice(vm, key), "__class__")) return false;
+        const order = object.mro(vm, object.classOf(vm, obj));
+        const at = std.mem.indexOfScalar(Value, order, class_value) orelse order.len;
+        const found = for (order[@min(at + 1, order.len)..]) |base| {
+            const d = vm.cellValues(refOf(base))[K.dict];
+            if (coll.dictGet(vm, refOf(d), key) catch return false) |v| break v;
+        } else return false;
+        if (!found.isRef() or vm.cellHeader(refOf(found)).kind != .function) return false;
+        if (vm.cellHeader(refOf(found)).flags & heap_mod.unbound != 0) return false;
+        r.vals[r.s - 1] = found;
+        r.vals[r.s] = obj;
+        r.s += 1;
+        r.pc += 2 * code.inst_size;
+        return true;
+    }
 
     /// A `build_slice` whose next instruction reads a slice of an exact list or tuple, or
     /// assigns an exact list or tuple to a slice of an exact list, run as both instructions
@@ -1686,7 +1879,30 @@ pub const Vm = struct {
                 const site: CallSite = .{ .base = base, .next = next, .args = r.vals[first..r.s] };
                 return if (vm.quickEnter(r, refOf(callee), site)) 1 else 0;
             },
-            .class => return if (!method) vm.quickNew(r, base, next) else 0,
+            .class => {
+                if (method) return 0;
+                // `type(x)` pushes the class of `x`, as `call.callClassInner` answers it
+                // before any lookup, and charges the instruction's unit alone.
+                if (argc == 1 and refOf(callee) == vm.class(.type)) {
+                    r.vals[base] = makeRef(object.classOf(vm, r.vals[base + 1]));
+                    r.s = base + 1;
+                    r.pc = next;
+                    return 1;
+                }
+                return vm.quickNew(r, base, next);
+            },
+            .native => {
+                // `len(x)` of a builtin container pushes its length, as the native computes
+                // it, and charges the instruction's unit and the native's.
+                if (argc != 1 or first + 1 != r.s) return 0;
+                const nv = vm.cellValues(refOf(callee));
+                if (nv[1] != .empty or !natives.isLen(@intCast(num_fast.smallOf(nv[0]).?))) return 0;
+                const n = ops.len(vm, r.vals[first]) orelse return 0;
+                r.vals[base] = Value.small(n) orelse return 0;
+                r.s = base + 1;
+                r.pc = next;
+                return 2;
+            },
             else => return 0,
         }
     }
@@ -1721,8 +1937,7 @@ pub const Vm = struct {
     }
 
     fn newSite(vm: *Vm, c: u32, pc: u32) *NewSite {
-        const at = ((c *% 0x85EBCA77) ^ (pc *% 0xC2B2AE35)) >> 16 & (new_site_len - 1);
-        return &vm.new_sites[at];
+        return findWay(&vm.new_sites, c, pc);
     }
 
     /// The `__init__` of `cls` when `quickNew` may call the class: a plain class of `type`
@@ -1745,7 +1960,7 @@ pub const Vm = struct {
         const init = init0 orelse return null;
         if (!init.isRef() or vm.cellHeader(refOf(init)).kind != .function) return null;
         if (vm.attr_epoch != epoch) return init;
-        vm.newSite(c, pc).* = .{ .epoch = epoch, .code = c, .pc = pc, .cls = cls, .init = init };
+        claimWay(&vm.new_sites, c, pc).* = .{ .epoch = epoch, .code = c, .pc = pc, .cls = cls, .init = init };
         return init;
     }
 
@@ -2059,13 +2274,12 @@ pub const Vm = struct {
     /// instruction's second unit. Returns false and changes nothing otherwise.
     fn quickProperty(vm: *Vm, r: *Regs, next: u32) bool {
         const c = r.codeOff();
-        const e = vm.attrSite(c, r.pc);
-        if (e.epoch != vm.attr_epoch or e.code != c or e.pc != r.pc) return false;
-        if (e.where != .property) return false;
         const obj = r.vals[r.s - 1];
         if (!obj.isRef() or vm.depth >= max_depth) return false;
         const hd = vm.cellHeader(refOf(obj));
-        if (hd.kind != .instance or hd.cls != e.cls) return false;
+        if (hd.kind != .instance) return false;
+        const e = vm.attrSite(c, r.pc, hd.cls) orelse return false;
+        if (e.where != .property) return false;
         // The property's getter is read at each hit, since `property.__init__` may run again.
         const fget = vm.cellValues(refOf(e.key))[0];
         if (!fget.isRef() or vm.cellHeader(refOf(fget)).kind != .function) return false;
@@ -3044,8 +3258,7 @@ pub const Vm = struct {
     const Site = struct { code: u32, pc: u32, next: u32 };
 
     fn globalEntry(vm: *Vm, c: u32, pc: u32) *GlobalEntry {
-        const at = ((c *% 0x9E3779B1) ^ (pc *% 0x85EBCA77)) >> 16 & (global_cache_len - 1);
-        return &vm.global_cache[at];
+        return findWay(&vm.global_cache, c, pc);
     }
 
     /// The value a `load_global` at `pc` found before, when its entry still holds `key`. The
@@ -3143,24 +3356,26 @@ pub const Vm = struct {
         }
         // The lookups above allocate nothing, so no collection moved the offsets recorded.
         assert(entry.epoch == vm.move_epoch);
-        vm.globalEntry(site.code, site.pc).* = entry;
+        claimWay(&vm.global_cache, site.code, site.pc).* = entry;
     }
 
-    fn attrSite(vm: *Vm, c: u32, pc: u32) *AttrSite {
-        const at = ((c *% 0x85EBCA77) ^ (pc *% 0x9E3779B1)) >> 16 & (attr_site_len - 1);
-        return &vm.attr_sites[at];
+    /// The live entry of the attribute site at `c` and `pc` for instances of `cls`, or null.
+    fn attrSite(vm: *Vm, c: u32, pc: u32, cls: u32) ?*AttrSite {
+        for (siteSet(&vm.attr_sites, c, pc)) |*e| {
+            if (e.epoch == vm.attr_epoch and e.code == c and e.pc == pc and e.cls == cls) return e;
+        }
+        return null;
     }
 
     /// The instance attribute a `load_attr` at `pc` read before, when the object has the same
     /// class, no class dict changed, and the attribute is still in the same place: an inline
     /// value below the instance's count, a set slot cell, or the same dict entry.
     fn cachedAttr(vm: *Vm, obj: Value, c: u32, pc: u32) ?Value {
-        const e = vm.attrSite(c, pc);
-        if (e.epoch != vm.attr_epoch or e.code != c or e.pc != pc) return null;
         if (!obj.isRef()) return null;
         const off = obj.asRef();
         const hd = vm.cellHeader(off);
-        if (hd.kind != .instance or hd.cls != e.cls) return null;
+        if (hd.kind != .instance) return null;
+        const e = vm.attrSite(c, pc, hd.cls) orelse return null;
         const all = vm.cellValues(off);
         switch (e.where) {
             .values => {
@@ -3189,15 +3404,14 @@ pub const Vm = struct {
     fn rememberAttr(vm: *Vm, obj: Value, key: Value, c: u32, pc: u32) Err!void {
         const epoch = vm.attr_epoch;
         const plain = try object.plainInstanceAttr(vm, obj, key) orelse {
-            // A live property site keeps its class, so a site that reads several classes
-            // does not look each one up again.
-            const site = vm.attrSite(c, pc);
-            const live = site.epoch == epoch and site.code == c and site.pc == pc;
-            if (live and site.where == .property) return;
+            if (!obj.isRef()) return;
+            const cls = vm.cellHeader(refOf(obj)).cls;
+            // A live property entry stays, so a read its getter left to the slow path does
+            // not look the property up again.
+            if (vm.attrSite(c, pc, cls)) |site| if (site.where == .property) return;
             const prop = try object.plainProperty(vm, obj, key) orelse return;
             if (vm.attr_epoch != epoch) return;
-            const cls = vm.cellHeader(refOf(obj)).cls;
-            site.* = .{
+            claimSite(&vm.attr_sites, c, pc, cls).* = .{
                 .epoch = epoch,
                 .code = c,
                 .pc = pc,
@@ -3208,7 +3422,7 @@ pub const Vm = struct {
             return;
         };
         if (vm.attr_epoch != epoch) return;
-        vm.attrSite(c, pc).* = .{
+        claimSite(&vm.attr_sites, c, pc, plain.cls).* = .{
             .epoch = epoch,
             .code = c,
             .pc = pc,
@@ -3225,12 +3439,11 @@ pub const Vm = struct {
     /// place. An inline instance that holds exactly the keys before the site's key and has
     /// room appends it, as the slow path would, since the class's shared keys only grow.
     fn cachedStore(vm: *Vm, obj: Value, c: u32, pc: u32) ?*Value {
-        const e = vm.attrSite(c, pc);
-        if (e.epoch != vm.attr_epoch or e.code != c or e.pc != pc) return null;
         if (!obj.isRef()) return null;
         const off = obj.asRef();
         const hd = vm.cellHeader(off);
-        if (hd.kind != .instance or hd.cls != e.cls) return null;
+        if (hd.kind != .instance) return null;
+        const e = vm.attrSite(c, pc, hd.cls) orelse return null;
         const all = vm.cellValues(off);
         switch (e.where) {
             .values => {
@@ -3259,11 +3472,11 @@ pub const Vm = struct {
     /// stores pay for the lookup once per epoch, not once per store.
     fn rememberStore(vm: *Vm, obj: Value, key: Value, c: u32, pc: u32) Err!void {
         const epoch = vm.attr_epoch;
-        const e = vm.attrSite(c, pc);
-        if (e.epoch == epoch and e.code == c and e.pc == pc) return;
+        if (!obj.isRef()) return;
+        if (vm.attrSite(c, pc, vm.cellHeader(refOf(obj)).cls) != null) return;
         const plain = try object.plainInstanceStore(vm, obj, key) orelse return;
         if (vm.attr_epoch != epoch) return;
-        vm.attrSite(c, pc).* = .{
+        claimSite(&vm.attr_sites, c, pc, plain.cls).* = .{
             .epoch = epoch,
             .code = c,
             .pc = pc,
@@ -3302,7 +3515,7 @@ pub const Vm = struct {
         if (vm.cellHeader(refOf(key)).flags & heap_mod.interned == 0) return;
         if (vm.attr_epoch != epoch) return;
         assert(unshadowed <= keys.len);
-        vm.methodSite(site.code, site.pc).* = .{
+        claimSite(&vm.method_sites, site.code, site.pc, cls).* = .{
             .epoch = epoch,
             .code = site.code,
             .pc = site.pc,
@@ -3329,7 +3542,7 @@ pub const Vm = struct {
         if (!text.isExactStr(vm, key)) return;
         if (vm.cellHeader(refOf(key)).flags & heap_mod.interned == 0) return;
         if (vm.attr_epoch != epoch) return;
-        vm.methodSite(site.code, site.pc).* = .{
+        claimSite(&vm.method_sites, site.code, site.pc, hd.cls).* = .{
             .epoch = epoch,
             .code = site.code,
             .pc = site.pc,
@@ -3498,11 +3711,6 @@ pub const Vm = struct {
         }
     }
 
-    fn methodSite(vm: *Vm, c: u32, pc: u32) *MethodSite {
-        const at = ((c *% 0x9E3779B1) ^ (pc *% 0xC2B2AE35)) >> 16 & (method_site_len - 1);
-        return &vm.method_sites[at];
-    }
-
     /// Record where a module attribute that `load_method` read lives in the module's dict,
     /// when the dict holds the same interned key there.
     fn rememberModuleAttr(vm: *Vm, receiver: Value, key: Value, site: Site) Err!void {
@@ -3512,7 +3720,7 @@ pub const Vm = struct {
         if (ev == .none) return;
         const at = try coll.dictIndex(vm, d, key) orelse return;
         if (coll.entries(vm, d)[at * 3 + 1] != key) return;
-        vm.methodSite(site.code, site.pc).* = .{ .epoch = vm.attr_epoch, .code = site.code, .pc = site.pc, .key = key, .owner = d, .entries = refOf(ev), .at = at };
+        claimSite(&vm.method_sites, site.code, site.pc, d).* = .{ .epoch = vm.attr_epoch, .code = site.code, .pc = site.pc, .key = key, .owner = d, .entries = refOf(ev), .at = at };
     }
 
     /// A `load_method` that a site answers: a module's attribute, which charges as `getAttr`
@@ -3521,8 +3729,17 @@ pub const Vm = struct {
         const recv = r.vals[r.s - 1];
         if (!recv.isRef()) return 0;
         const c = r.codeOff();
-        const e = vm.methodSite(c, r.pc);
-        if (e.epoch != vm.attr_epoch or e.code != c or e.pc != r.pc) return 0;
+        // The set holds the site's entries for several receiver classes.
+        for (siteSet(&vm.method_sites, c, r.pc)) |*e| {
+            if (e.epoch != vm.attr_epoch or e.code != c or e.pc != r.pc) continue;
+            const charged = vm.methodHit(r, e, recv);
+            if (charged != 0) return charged;
+        }
+        return 0;
+    }
+
+    /// `quickMethod` for the live entry `e` of the site, or 0 when it does not answer `recv`.
+    inline fn methodHit(vm: *Vm, r: *Regs, e: *const MethodSite, recv: Value) u8 {
         const hd = vm.cellHeader(refOf(recv));
         const rv = vm.cellValues(refOf(recv));
         if (e.method == .empty) {
@@ -3671,6 +3888,7 @@ pub const Vm = struct {
             };
         }
         if (names == null) if (try vm.callNative(callee, .empty, args, .{ .pop = argc + 1, .next = next })) return;
+        if (names == null) if (try vm.callBuiltinClass(callee, args, .{ .pop = argc + 1, .next = next })) return;
         const outcome = call_mod.prepareStack(vm, callee, .empty, args, if (names) |n| .ref(n) else .none) catch |err| switch (err) {
             error.TailCall => try vm.prepareTail(),
             else => return err,
@@ -3716,6 +3934,72 @@ pub const Vm = struct {
             else => return err,
         };
         vm.push1(at.pop, v, at.next);
+        return true;
+    }
+
+    /// A call of a class of `type` whose `__new__` and `__init__` are native, such as
+    /// `str(i)`, `float(i)` or an exception class, with positional arguments. It runs both as
+    /// `call.callClassInner` does: `__new__`'s result whatever its class, and `__init__` only
+    /// on an instance of the class, skipping `object.__init__`. The class's two methods stay
+    /// in `class_sites` while no class dict changes. Returns false for any other callee.
+    fn callBuiltinClass(vm: *Vm, callee: Value, args: []const Value, at: Commit) Err!bool {
+        if (!callee.isRef()) return false;
+        const cls = refOf(callee);
+        const hd = vm.cellHeader(cls);
+        // `type(x)` and a metaclass's `__call__` take `call.callClassInner`.
+        if (hd.kind != .class or hd.cls != vm.class(.type) or cls == vm.class(.type)) return false;
+        const site = &vm.class_sites[cacheSlot(cls, 0, class_site_len)];
+        if (site.epoch != vm.attr_epoch or site.cls != cls) {
+            const epoch = vm.attr_epoch;
+            const found = try object.lookupClass(vm, cls, vm.name(.__new__)) orelse return false;
+            const new = if (found.isRef() and vm.cellHeader(refOf(found)).kind == .staticmethod)
+                vm.cellValues(refOf(found))[0]
+            else
+                found;
+            if (!new.isRef() or vm.cellHeader(refOf(new)).kind != .native) return false;
+            var init: Value = .empty;
+            if (try object.lookupClass(vm, cls, vm.name(.__init__))) |i| {
+                if (!i.isRef() or vm.cellHeader(refOf(i)).kind != .native) return false;
+                if (!natives.isObjectInit(@intCast(num_fast.smallOf(vm.cellValues(refOf(i))[0]).?))) {
+                    // A metaclass with its own `__init__` finishes in the prelude.
+                    if (object.isSubclass(vm, cls, vm.class(.type))) return false;
+                    init = i;
+                }
+            }
+            if (vm.attr_epoch != epoch) return false;
+            site.* = .{ .epoch = epoch, .cls = cls, .new = new, .init = init };
+        }
+        assert(vm.cellHeader(refOf(site.new)).kind == .native);
+        const init = site.init;
+        const instance = natives.construct(vm, site.new, cls, .{ .pos = args }, init == .empty) catch |err| switch (err) {
+            error.TailCall => {
+                try vm.finishCall(at.pop, try vm.prepareTail(), at.next);
+                return true;
+            },
+            else => return err,
+        };
+        if (init == .empty or !object.isInstance(vm, instance, cls)) {
+            vm.push1(at.pop, instance, at.next);
+            return true;
+        }
+        const index: u32 = @intCast(num_fast.smallOf(vm.cellValues(refOf(init))[0]).?);
+        _ = natives.call(vm, index, .{ .self = instance, .pos = args }) catch |err| switch (err) {
+            // A native `__init__` that needs Python runs it as the class call's init frame.
+            error.TailCall => {
+                const outcome = try vm.prepareTail();
+                switch (outcome) {
+                    .frame => |f| {
+                        vm.setFrameInt(f, F.mode, @backingInt(Mode.init));
+                        vm.heap.field(f, F.extra).* = instance;
+                        try vm.finishCall(at.pop, outcome, at.next);
+                    },
+                    else => vm.push1(at.pop, instance, at.next),
+                }
+                return true;
+            },
+            else => return err,
+        };
+        vm.push1(at.pop, instance, at.next);
         return true;
     }
 
