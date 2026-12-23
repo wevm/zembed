@@ -1,17 +1,17 @@
-# Reproduce the Code Mode results
+# Reproduce the benchmarks
 
-Linux 6.1.190+ x86-64, Intel Xeon at 2.60 GHz, four virtual CPUs. `taskset` pinned the runner and every child to logical CPU 2. The runs used one engine at a time on 13 December 2026.
+Linux 6.1.190+ x86-64, Intel Xeon at 2.60 GHz, four virtual CPUs. `taskset` pinned the runner and every child to logical CPU 2. The JavaScript, file system and Python runs used one engine at a time on 23 December 2026, with nothing else running.
 
 | Engine | Source | Build | Entry point |
 | --- | --- | --- | --- |
-| zembed | [780eaa2](https://github.com/wevm/zembed/commit/780eaa2a564fd53446de1baad5d7c5fd218cf505) | Zig 0.17.1 ReleaseSafe, stripped | `zembed-cell` |
+| zembed | [e75ca42](https://github.com/wevm/zembed/commit/e75ca422ca210c3142257baaadc0e485abf5715e) | Zig 0.17.1 ReleaseSafe, stripped | `zembed-cell` |
 | djs | [21eda41a](https://github.com/earendil-works/djs/commit/21eda41a0258f8a9501971e0ecf0936f5e5fecdc) | Rust 1.100.1 release | `djs run --body FILE` |
 | Ibex | [97a44c3](https://github.com/expo/ibex/commit/97a44c31605b5dae1cf242d926b9dfde4b27aa4d) | Rust 1.100.1 release | `ibex run --bundler native FILE` |
 | QuickJS | [1febd3c](https://github.com/bellard/quickjs/commit/1febd3c32a91a246a452428b33020a4a5ebc2c21) | GCC 14.2.0, `make qjs` | `qjs -m FILE` |
 
 ## Run the suite
 
-For the measured engine and runner, use [the report checkout](https://github.com/wevm/zembed/tree/d157e7f069fc59fa60acdcaa03f4922ea014269a). Its engine matches `780eaa2`. The four engines run JavaScript. A separate Wasm probe compares the two compiler modes.
+Run the suite from this checkout. The four engines run JavaScript. A separate Wasm probe compares the two compiler modes.
 
 ```sh
 # Build the three file engines in sibling directories.
@@ -32,10 +32,10 @@ QJS="$PWD/../quickjs/qjs"
 zig build -Doptimize=ReleaseSafe
 ZEMBED_SAMPLES="$PWD/bench/samples.csv" taskset -c 2 zig build bench -- \
   --rounds 12 --djs "$DJS" --ibex "$IBEX" --qjs "$QJS"
-ZEMBED_SAMPLES="$PWD/bench/soak.csv" taskset -c 2 zig build bench -- --filter soak --rounds 12
 
 # Rebuild the charts and print the medians from the checked-in CSV files alone.
 uv run --with matplotlib==3.11.2 python bench/plot.py > bench/results.md
+python3 bench/summary.py javascript
 ```
 
 On current main, `zig build bench -- --format markdown --rounds 16 --djs "$DJS" --ibex "$IBEX" --qjs "$QJS"` prints the root README tables with ratios from one run.
@@ -137,6 +137,9 @@ for backend in zembed wasmer vfs; do
     --bench files -- "$backend"
 done
 
+# Collect nine rotated trials into bench/fs-native.csv, then print the tables.
+python3 bench/summary.py fs
+
 # Measure the TypeScript host separately after the SDK build in AGENTS.md.
 taskset -c 2 node --import ./bindings/ts/scripts/resolve.ts bindings/ts/scripts/files.ts
 ```
@@ -181,6 +184,62 @@ buffers, so subtracting its time cannot isolate the cost of a line lookup.
 
 TypeScript awaits each call and owns every returned array. It compares aligned reads with
 `Uint8Array.slice`. It does not run the native replacement, shifted read or reset append batches.
+
+## Compare file systems for JavaScript hosts
+
+[`fs/compare.mjs`](fs/compare.mjs) runs the same path calls on five in-memory file systems that a Node.js harness can hold in its own process. Each trial starts a fresh process per backend and rotates the first backend.
+
+| Backend | Version | Why it is a rival |
+| --- | --- | --- |
+| Zembed `sandbox.fs` | this checkout, `zembed-core` Wasm with `wasm-opt -Oz` | The sandbox's private files through the TypeScript SDK |
+| Node VFS | Node.js 26.15.1, `node:vfs` `create().promises` behind `--experimental-vfs` | Node's own in-memory file system |
+| memfs | 4.80.1, `new Volume().promises` | The most used in-memory `fs` for Node.js |
+| just-bash | 3.6.5, `InMemoryFs` | The file system of the sandboxed bash in the shell comparison |
+| tmpfs | Linux 6.1, `/dev/shm` through `node:fs/promises` | The kernel's memory file system, with no sandbox |
+
+Each child seeds 1,457 files: 384 source files of 2 KiB in 24 directories, 1,071 small documents, a 64 KiB file and an 8 MiB file of distinct 64-byte lines. One warm-up batch checks every result's SHA-256 against the source bytes. The median of seven batch means follows. After the batches, each file must hold its original bytes and the log every appended line.
+
+```sh
+# Compile the SDK as the package ships, then run seven trials on two cores.
+pnpm --dir bench/fs install
+zig build core-wasm -Dcore-lib=esnext -Dcore-intl=false -Dwasm-opt="$WASM_OPT"
+cp zig-out/core-wasm/*.wasm bindings/ts/src/internal/
+pnpm --dir bindings/ts exec tsc --noEmit false --declaration false --outDir /tmp/zembed-ts
+cp bindings/ts/src/internal/*.wasm /tmp/zembed-ts/src/internal/
+ZEMBED_BENCH_TS=/tmp/zembed-ts taskset -c 2,3 node --experimental-vfs bench/fs/compare.mjs 7 \
+  > bench/fs.csv
+python3 bench/summary.py fs
+```
+
+Every call awaits a promise. Zembed, Node VFS, memfs and tmpfs return a new buffer per read and copy each write. just-bash keeps the caller's buffer on write and returns its stored buffer on read, so its reads and replacements copy nothing. Node VFS and just-bash copy the whole file on each append, so the 64-byte append grows with the file to 2 MiB.
+
+## Reproduce the Python results
+
+[`python/run.py`](python/run.py) runs the 39 [workloads](python/workloads) in a fresh process per sample, five rounds per interpreter, with a rotating first interpreter. CPython runs each workload once before timing, and its stdout and status set the expected SHA-256. A sample that differs or runs past 60 s fails, and the runner stops timing that interpreter on that workload.
+
+| Interpreter | Version | Build | Command |
+| --- | --- | --- | --- |
+| Zembed | this checkout | Zig 0.17.1 ReleaseSafe, stripped | [`python/host.zig`](python/host.zig): `Sandbox.create` with `python()`, then `sandbox.py.exec` |
+| CPython | 3.14.7 | `uv python install 3.14` | `python3.14 FILE` |
+| PyPy | 7.3.23 for Python 3.11.15 | `uv python install pypy3.11` | `pypy3.11 FILE` |
+| RustPython | 0.6.0 | `cargo install rustpython --locked`, Rust 1.100.1 | `rustpython FILE` |
+| MicroPython | 1.29.0 | `make -C ports/unix MICROPY_PY_FFI=0`, GCC 14.2.0 | `micropython -X heapsize=128M FILE` |
+
+Zembed runs at the SDK's ceilings, 10 billion fuel and a 64 MiB heap. MicroPython's default heap of 2 MiB fails most workloads, so it runs with 128 MiB. [`python/usage.zig`](python/usage.zig) starts each command and reports its CPU and peak RSS. Linux counts the exec caller's resident set as a child's starting peak, so a Python runner would add its own 17 MiB to every sample.
+
+```sh
+# Install the rivals, build Zembed's host, then run five rounds on one core.
+uv python install 3.14 pypy3.11
+cargo install rustpython --locked --root ../rp
+git clone --depth 1 -b v1.29.0 https://github.com/micropython/micropython ../mp
+make -C ../mp/ports/unix submodules && make -C ../mp/ports/unix MICROPY_PY_FFI=0
+zig build bench-python
+taskset -c 2 python3 bench/python/run.py --rounds 5 --samples bench/python.csv \
+  zembed=zig-out/bin/bench-python-host cpython="$(uv python find 3.14)" \
+  pypy="$(uv python find pypy3.11)" rustpython=../rp/bin/rustpython \
+  micropython="../mp/ports/unix/build-standard/micropython -X heapsize=128M"
+python3 bench/summary.py python
+```
 
 ## Other measurements
 
@@ -240,3 +299,25 @@ uv run --with matplotlib==3.11.2 python bench/shells/plot.py > bench/shells.md
 ```
 
 The samples in `bench/shells.csv` hold one row per run: spawn-to-exit wall time, child CPU and peak RSS from `wait4`, and the host's own sandbox creation and script times. Native rows have no host times, so their script time is the wall time. A warm case's row also holds the median of its later runs. The traces in `bench/shells/trace.csv` sum RSS and cumulative CPU over each process tree every 5 ms.
+
+## Uphill compares each workload separately
+
+Cells keeps its 15 series, including native startup, seven CPU scripts, thaw and the gzip download. Benchmarks adds the remaining 35 native times and all 44 Wasm times. Wasm counts raw bytes after optimization for both shipped modules.
+
+Native execution covers elapsed time for scripts and snapshot writes, and child CPU for sessions. Wasm execution times starts, resolutions, snapshot writes and thaws without Node startup or pipe waits. Both hosts check the same results. The three soak cases stay opt-in.
+
+Each host reports wall time from spawn to exit and peak RSS for all 44 workloads. Each workload runs in a fresh process, including separate processes for snapshot write and thaw. Both Wasm process metrics include Node. The separate Wasm execution series retains one shared reactor per round.
+
+Each workload has [wall time and peak RSS targets](../.agents/uphill/uphill.baseline.yaml) for both hosts. Uphill scores all four metrics but excludes them from the category average to avoid counting elapsed time twice.
+
+Uphill compares each item in eight alternating pairs. CI flags time or RSS increases of at least 20% with agreement in seven pairs, missing measurements or process targets and any bundle growth.
+
+The PR comment covers Cells, Benchmarks and Wasm. Open Benchmarks in the HTML report and expand a metric for individual workloads. The Source metrics job compares the other categories and uploads its report separately. Main records all categories in one note.
+
+CI runs isolated Wasm processes on a separate runner. It alternates revisions in Uphill's order and appends one sample per revision per round. Both revisions use the same benchmark driver and their own engines.
+
+```sh
+# Compare two revisions with the benchmark driver, then check the individual changes.
+npx --yes uphill@0.0.15 --compare HEAD
+jq -e -f bench/regressions.jq .uphill/report.json
+```

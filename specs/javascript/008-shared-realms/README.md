@@ -154,7 +154,7 @@ costs a scan of the mutable image even if the cell changed no bytes.
 | Caller storage | [Migration workload](../../../tests/migration/main.zig) and [comparison](../../../tests/migration/check.mjs) | `roots` checks the private prototype across restore, its absence after recycle and guard bytes around the supplied block. |
 | Global state | [Object cases](../../../tests/js/objects.js) and [recorded replies](../../../tests/js/objects.out) | [jsdiff](../../../tools/jsdiff.zig) compares `realm-pollute` and `realm-fresh` with their recorded outputs. |
 
-The [Linux measurements](../../../bench/README.md#memory-across-live-cells) report median process
+The [Linux measurements](https://github.com/wevm/zembed/blob/e75ca42/bench/README.md#memory-across-live-cells) report median process
 proportional set size over three alternating pairs. This metric divides a shared page among
 its mappings. At 10,000 waiting cells the shared build used 591.21 MiB against 5,582.79 MiB
 at `ec7fd12`. These observations do not bound arbitrary write patterns.

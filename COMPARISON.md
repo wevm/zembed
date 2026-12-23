@@ -70,7 +70,7 @@ Node VFS requires `--experimental-vfs`. Both Node VFS and memfs accept `{ flag: 
 
 ### Performance
 
-The [benchmarks](bench/README.md#private-filesystem) measure operations by path on a warm in-memory file.
+The [benchmarks](bench/README.md#file-system) measure operations by path on a warm in-memory file.
 Reads and appends start with an 8 MiB file. Each table shows median times on one Linux x86-64 core.
 The last column divides the lowest competing median in each row by zembed’s before rounding.
 
