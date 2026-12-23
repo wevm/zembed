@@ -1,6 +1,8 @@
 /**
  * Measure owned Wasm range reads and versioned edits through the public SDK. A 64 KiB read or
  * replace fails the run when it costs more than a few plain copies of 64 KiB in the same process.
+ * A probe sandbox first fails the run when a small file call crosses as JSON or a whole read
+ * copies its bytes twice.
  * @module
  */
 import * as assert from 'node:assert/strict'
@@ -11,6 +13,76 @@ const encoder = new TextEncoder()
 const rounds = 4096
 const samples = 7
 const medians = new Map<string, number>()
+
+// One probe sandbox counts the core's export calls and the bytes each asks the core to
+// allocate. Small file calls must cross as binary calls, never as JSON, and a whole read of
+// 8 MiB must make one span call without staging the file in the core's memory.
+{
+  const calls = new Map<string, number>()
+  let reserved = 0
+  const instantiate = WebAssembly.instantiate
+  type Exported = WebAssembly.ExportValue
+  const count = (name: string, value: Exported): Exported => {
+    if (typeof value !== 'function') return value
+    return (...input: number[]) => {
+      calls.set(name, (calls.get(name) ?? 0) + 1)
+      if (name === 'zembed_alloc' || name === 'zembed_sink_reserve') reserved += input.at(-1)!
+      return (value as (...input: number[]) => unknown)(...input)
+    }
+  }
+  WebAssembly.instantiate = (async (module: WebAssembly.Module, imports) => {
+    const instance = await instantiate(module, imports)
+    const entries = Object.entries(instance.exports).map(([name, value]) => [
+      name,
+      count(name, value),
+    ])
+    return { exports: Object.fromEntries(entries) }
+  }) as typeof WebAssembly.instantiate
+  const size = 8 << 20
+  const large = new Uint8Array(size)
+  for (let i = 0; i < size / 64; i++) encoder.encodeInto(line(i), large.subarray(i * 64))
+  const probe = await (async () => {
+    try {
+      return await Sandbox.create({ files: { '/work/big': large }, tools: [fs()] })
+    } finally {
+      WebAssembly.instantiate = instantiate
+    }
+  })()
+  await using os = probe
+  const small = encoder.encode('small')
+  calls.clear()
+  await os.fs.writeFile('small', small)
+  await os.fs.writeFile('text', 'small')
+  await os.fs.appendFile('small', small)
+  await os.fs.readFile('small')
+  await os.fs.readFile('big', { range: { length: 64, offset: 64n } })
+  await os.fs.stat('small')
+  await os.fs.lstat('small')
+  await os.fs.readdir('.')
+  const bridged = [...calls.keys()].filter((name) => /^zembed_(sandbox|wasm)_fs/.test(name))
+  assert.deepEqual(bridged.sort(), [
+    'zembed_sandbox_fs_readdir',
+    'zembed_sandbox_fs_stat',
+    'zembed_sandbox_fs_write',
+    'zembed_wasm_fs_read',
+    'zembed_wasm_fs_write',
+  ])
+  calls.clear()
+  reserved = 0
+  const before = process.memoryUsage().arrayBuffers
+  const whole = await os.fs.readFile('big')
+  const after = process.memoryUsage().arrayBuffers
+  assert.equal(whole.length, size)
+  assert.equal(whole.buffer.byteLength, size)
+  assert.equal(whole[size - 1], 10)
+  assert.deepEqual(
+    [...calls.entries()].filter(([name]) => name.includes('_fs')),
+    [['zembed_wasm_fs_read', 1]],
+  )
+  assert.ok(reserved < 4096, `a whole read reserved ${reserved} bytes in the core`)
+  // One copy adds the result's bytes. A second copy outside the core adds as many again.
+  assert.ok(after - before < size * 1.5, `a whole read added ${after - before} bytes`)
+}
 
 function line(index: number) {
   return `A${index.toString(16).padStart(8, '0')}${'x'.repeat(54)}\n`
