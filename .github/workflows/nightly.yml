@@ -776,10 +776,14 @@ jobs:
 
   # numpy's and pandas' own tests on a native core with Nanocode's extension builds, at the
   # oracle.lock pins, against the tests CPython 3.15 passes, with
-  # tests/python/ext/expected-failures.txt as the ratchet. One job builds the runner.
+  # tests/python/ext/expected-failures.txt as the ratchet. Up to three parts build the runner.
   python-ext-build:
-    name: Python ext · build
+    name: Python ext · build ${{ matrix.part }}
     runs-on: ubuntu-24.04
+    strategy:
+      max-parallel: 1
+      matrix:
+        part: [1, 2, 3]
     timeout-minutes: 7
 
     steps:
@@ -818,32 +822,62 @@ jobs:
           ln -s "$capi/lib/pandas" vendor/ext/lib-pandas
           ln -s "$capi/lib/pandas-moments" vendor/ext/lib-pandas-moments
 
-      # A cold build of the extensions took 400 s at -j2 on a loaded 4-core machine, so the
-      # job keeps Zig's project cache, and a build that stops at 5 minutes saves its progress
-      # for the next night.
+      # A cold build of the extensions took 400 s at -j2 on a loaded 4-core machine, so each
+      # part stops at 5 minutes and keeps Zig's project and global caches. The next part
+      # continues from them, and the next night starts from the last one. The tools' cache of
+      # the global one saves once per key, which a stopped part would leave half built. A key
+      # that ends in `built` holds a finished runner, so a later part of the run skips it.
       - name: Restore build cache
+        id: restore
         uses: actions/cache/restore@v4
         with:
           key: pyext-${{ steps.pin.outputs.revision }}-${{ github.sha }}
-          path: .zig-cache
+          path: |
+            .zig-cache
+            ${{ runner.temp }}/zig-global
           restore-keys: pyext-${{ steps.pin.outputs.revision }}-
 
-      - name: Build runner
+      - name: Check progress
+        id: progress
+        env:
+          MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
+          RUN: -${{ github.run_id }}-${{ github.run_attempt }}-
         run: |
+          case "$MATCHED" in
+            *"$RUN"*-built) echo "done=true" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      # Only a timeout passes without a runner. Every other failure fails the part.
+      - name: Build runner
+        id: build
+        if: steps.progress.outputs.done != 'true'
+        run: |
+          status=0
           timeout 300 "$ZIG" build pyext -Dpy-ext="$PWD/vendor/ext" -Dpyext-site=vendor/site \
-            -Dpyext-tests=vendor/trees -j4 -p out --error-style minimal
+            -Dpyext-tests=vendor/trees -j4 -p out --error-style minimal || status=$?
+          if [ "$status" = 124 ]; then
+            echo "::notice::The build stopped at 5 minutes, and the next part continues it."
+            echo "state=partial" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [ "$status" = 0 ] && echo "state=built" >> "$GITHUB_OUTPUT"
+          exit "$status"
 
       - name: Save build cache
-        if: always()
+        if: always() && steps.progress.outputs.done != 'true'
         uses: actions/cache/save@v4
         with:
-          key: pyext-${{ steps.pin.outputs.revision }}-${{ github.sha }}
-          path: .zig-cache
+          key: pyext-${{ steps.pin.outputs.revision }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.part }}-${{ steps.build.outputs.state || 'failed' }}
+          path: |
+            .zig-cache
+            ${{ runner.temp }}/zig-global
 
       - name: Upload runner
+        if: steps.build.outputs.state == 'built'
         uses: actions/upload-artifact@v4
         with:
           name: pyext
+          overwrite: true
           path: out/bin/pyext
           retention-days: 1
 
