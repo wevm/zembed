@@ -215,7 +215,8 @@ jobs:
             --error-style minimal
 
   # The Swift SDK suite with a Swift worker beside the TypeScript, Zig and Rust ones, on the
-  # shipped core modules, and an iOS build. Verify runs the Swift tests and examples.
+  # shipped core modules, and an iOS build. Verify runs the Swift tests and examples. The workers
+  # build in one job and the suite runs in the next, since together they passed seven minutes.
   swift:
     name: Swift · ${{ matrix.name }}
     needs: core
@@ -225,7 +226,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        name: [parity, iOS]
+        name: [build, iOS]
     timeout-minutes: 7
 
     steps:
@@ -238,7 +239,7 @@ jobs:
           cache: swift-nightly-${{ matrix.name }}
 
       - name: Cache Rust
-        if: matrix.name == 'parity'
+        if: matrix.name == 'build'
         uses: actions/cache@v4
         with:
           key: rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
@@ -246,40 +247,10 @@ jobs:
             ~/.rustup/toolchains
             ~/.rustup/update-hashes
 
-      - name: Install Node
-        if: matrix.name == 'parity'
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Install pnpm
-        if: matrix.name == 'parity'
-        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
-        with:
-          package_json_file: bindings/ts/package.json
-
-      - name: Download modules
-        if: matrix.name == 'parity'
-        uses: actions/download-artifact@v4
-        with:
-          merge-multiple: true
-          path: ${{ runner.temp }}/core-wasm
-          pattern: core-wasm-*
-
-      # The SDK suite's TypeScript worker runs this package build on the downloaded modules.
-      - name: Build TypeScript
-        if: matrix.name == 'parity'
-        working-directory: bindings/ts
-        env:
-          ZEMBED_CORE_WASM: ${{ runner.temp }}/core-wasm
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm build
-
       # Cargo builds the Rust worker's Debug core while Zig builds the Swift library and the Zig
       # worker, so the three compiles share the runner's cores.
       - name: Build workers
-        if: matrix.name == 'parity'
+        if: matrix.name == 'build'
         env:
           ZEMBED_CORE_OPTIMIZE: Debug
         run: |
@@ -296,13 +267,20 @@ jobs:
           wait "$node"
           swift build --package-path bindings/swift --product Parity
 
-      # A worker that hangs fails its case after a minute.
-      - name: Compare SDKs
-        if: matrix.name == 'parity'
-        env:
-          ZEMBED_NODE_PARITY: target/node/debug/examples/parity,zig-out/node/bin/sdk-parity
-          ZEMBED_SWIFT_PARITY: bindings/swift/.build/debug/Parity
-        run: node tests/sdk/parity.ts
+      # A tar keeps the workers' paths and modes, which an artifact drops.
+      - name: Pack workers
+        if: matrix.name == 'build'
+        run: |
+          tar -cf workers.tar target/debug/examples/parity target/node/debug/examples/parity \
+            zig-out/bin/sdk-parity zig-out/node/bin/sdk-parity bindings/swift/.build/debug/Parity
+
+      - name: Upload workers
+        if: matrix.name == 'build'
+        uses: actions/upload-artifact@v4
+        with:
+          name: swift-workers
+          path: workers.tar
+          retention-days: 1
 
       - name: Build for iOS
         if: matrix.name == 'iOS'
@@ -311,6 +289,64 @@ jobs:
             -Dswift-target=macos-arm64,macos-x86_64,ios-arm64,ios-arm64-simulator --error-style minimal
           cd bindings/swift
           xcodebuild build -quiet -scheme Zembed -destination 'generic/platform=iOS Simulator'
+
+  swift-parity:
+    name: Swift · parity
+    needs: swift
+    if: ${{ !cancelled() }}
+    runs-on: macos-15
+    timeout-minutes: 7
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      # The TypeScript build stages the downloaded modules through `zig build ts-wasm`.
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: swift-nightly-parity
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install pnpm
+        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        with:
+          package_json_file: bindings/ts/package.json
+
+      - name: Download modules
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: ${{ runner.temp }}/core-wasm
+          pattern: core-wasm-*
+
+      # The SDK suite's TypeScript worker runs this package build on the downloaded modules.
+      - name: Build TypeScript
+        working-directory: bindings/ts
+        env:
+          ZEMBED_CORE_WASM: ${{ runner.temp }}/core-wasm
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Download workers
+        uses: actions/download-artifact@v4
+        with:
+          name: swift-workers
+
+      - name: Unpack workers
+        run: tar -xf workers.tar
+
+      # A worker that hangs fails its case after a minute.
+      - name: Compare SDKs
+        env:
+          ZEMBED_NODE_PARITY: target/node/debug/examples/parity,zig-out/node/bin/sdk-parity
+          ZEMBED_SWIFT_PARITY: bindings/swift/.build/debug/Parity
+        run: node tests/sdk/parity.ts
 
   # test262, and the bash and Python corpora, under kcov, in parts that the report job merges.
   conformance:
