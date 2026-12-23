@@ -2,7 +2,9 @@
 //! a private volume keeps every edit: written files, made directories and symbolic links under
 //! `/work/f`, a whiteout file under `/work/w` for each removed path the backend still holds,
 //! and a redirect under `/work/r` for each directory a rename moved. A whiteout hides the path
-//! and everything below it, so a directory made again lists only its own entries. A redirect
+//! and everything below it, so a directory made again lists only its own entries. A directory
+//! made where the backend held nothing is opaque too, so no lookup at or below it reaches the
+//! backend, as a pure upper directory in Linux overlayfs (M9 of `specs/core/008-mounts`). A redirect
 //! shows the backend's directory at another path without reading its files, as Linux overlayfs
 //! does with `redirect_dir`. Below a redirect, only whiteouts below its path hide entries.
 //! Private entries keep real modes and times. A copy-up starts from the backend's mode and
@@ -28,6 +30,9 @@ const whiteout_root = "/work/w";
 const redirect_root = "/work/r";
 const default_file = 0o644;
 const default_directory = 0o755;
+// The owner of an opaque private directory. The backend has no owners, so private entries
+// keep owner 0 and this one carries the mark through renames, snapshots and restores.
+const opaque_owner = 1;
 /// The record a store's owner writes with each staged apply, as `replace` describes.
 pub const applied_path = "/work/a";
 const Path = [volume.max_path + 8]u8;
@@ -58,6 +63,7 @@ pub const Overlay = struct {
         kind: Path,
         stat: Path,
         hidden: Path,
+        sealed: Path,
         lower: Path,
         read: [2]Path,
         list: [4]Path,
@@ -676,6 +682,26 @@ pub const Overlay = struct {
         return false;
     }
 
+    // Whether an opaque private directory sits at `path` or above it, longer than `floor`
+    // bytes, so the backend's entries there stay hidden (M9). Without `self_too`, only the
+    // directories above count. The walk stops at the first prefix the volume lacks.
+    fn opaqueAt(self: *Overlay, path: Bytes, floor: usize, self_too: bool) Failure!bool {
+        const full = try under(&self.scratch.sealed, files_root, path);
+        const last = if (self_too) full.len else std.mem.findScalarLast(u8, full, '/').?;
+        var end = files_root.len;
+        while (end < last) {
+            end = std.mem.findScalarPos(u8, full, end + 1, '/') orelse full.len;
+            assert(end <= last);
+            const prefix = full[0..end];
+            const slot = self.upper.names.get(prefix) orelse return false;
+            if (slot != directory) return false;
+            if (end <= files_root.len + floor) continue;
+            const meta = self.upper.dirs.get(prefix) orelse continue;
+            if (meta.uid == opaque_owner) return true;
+        }
+        return false;
+    }
+
     // Whether `hidden` answers false for every name directly below `path`: its walk stops at
     // a missing prefix of the whiteout path of `path`, before any whiteout.
     fn hidesNothingBelow(self: *Overlay, path: Bytes) Failure!bool {
@@ -787,6 +813,7 @@ pub const Overlay = struct {
             }
         }
         if (try self.hidden(path, floor, options.self_too)) return null;
+        if (try self.opaqueAt(path, floor, options.self_too)) return null;
         return mapped orelse path;
     }
 
@@ -903,8 +930,9 @@ pub const Overlay = struct {
     }
 
     // Make the private directories above `path`, or `path` itself too with `inclusive`. Each
-    // one the backend also holds starts with the backend's mode and times. Making a directory
-    // that exists does nothing, so a retry after `Pending` ends the same.
+    // one the backend also holds starts with the backend's mode and times, and each one it
+    // lacks is opaque (M9). Making a directory that exists does nothing, so a retry after
+    // `Pending` ends the same.
     fn makeDirectory(self: *Overlay, path: Bytes, inclusive: bool) Failure!void {
         const end = if (inclusive) path.len else std.mem.findScalarLast(u8, path, '/').?;
         var at: usize = 0;
@@ -920,7 +948,10 @@ pub const Overlay = struct {
             var buf: Path = undefined;
             const own = try under(&buf, files_root, prefix);
             _ = try self.apply(.{ .op = .mkdir, .path = own, .whole = true });
-            const found = st orelse continue;
+            const found = st orelse {
+                _ = try self.apply(.{ .op = .chown, .path = own, .start = opaque_owner });
+                continue;
+            };
             if (found.kind == .directory) try self.copyMeta(prefix, found);
         }
     }
@@ -1058,10 +1089,7 @@ pub const Overlay = struct {
     fn mkdir(context: ?*anyopaque, path: Bytes) Failure!void {
         const self = of(context);
         try self.warm(path);
-        try self.makeDirectory(path, false);
-        var buf: Path = undefined;
-        const own = try under(&buf, files_root, path);
-        _ = try self.apply(.{ .op = .mkdir, .path = own, .whole = true });
+        try self.makeDirectory(path, true);
     }
 
     fn symlink(context: ?*anyopaque, target: Bytes, path: Bytes) Failure!void {

@@ -97,7 +97,8 @@
     // Inlining a function with one caller only below 400 Binaryen nodes took it to 1,455,185.
     // Restoring every stored overlay before any publishes its claim took it to 1,455,235.
     // The binary file calls, slot seeding and upload writes took it to 1,460,037.
-    .core_wasm_bytes = 1_460_100,
+    // The overlay's opaque directories, which skip backend lookups, took it to 1,460,276.
+    .core_wasm_bytes = 1_460_300,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -154,7 +155,8 @@
     // shell arena's bump allocation into each generic error and print path, such as
     // `builtins.fail`, `fd` and `find`, about 50 B per instance.
     // A redirected volume file read straight into its input took it to 3,076,655.
-    .core_sh_wasm_bytes = 3_076_700,
+    // The overlay's opaque directories, as in the core module above, took it to 3,076,893.
+    .core_sh_wasm_bytes = 3_076_900,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -270,5 +272,6 @@
     // Restoring every stored overlay before any publishes its claim added 50 bytes.
     // The binary file calls and the shell's inlined allocation took it to 6,212,176.
     // A redirected volume file read straight into its input took it to 6,212,455.
-    .core_py_wasm_bytes = 6_212_500,
+    // The overlay's opaque directories, as in the core module, took it to 6,212,693.
+    .core_py_wasm_bytes = 6_212_700,
 }

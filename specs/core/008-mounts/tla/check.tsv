@@ -9,3 +9,6 @@ Mounts	mounts-mutation-drop-append	AppendRetries
 Mounts	mounts-mutation-overwrite	ReplacementConflicts
 Mounts	mounts-mutation-stall	FreshCommits
 Mounts	mounts-witness-replay	WitnessReplay
+Mounts	mounts-overlay	-
+Mounts	mounts-mutation-reach	OpaqueHides
+Mounts	mounts-witness-hidden	WitnessHidden

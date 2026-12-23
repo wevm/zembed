@@ -16,6 +16,7 @@ pub fn main(init: std.process.Init) !void {
     try checkRoot(init);
     try checkMounts(init);
     try checkOverlay(init);
+    try checkOpaque(init);
     try checkGitHub(init);
     try checkReserved(init);
     try checkReplacement(init);
@@ -141,6 +142,36 @@ fn checkOverlay(init: std.process.Init) !void {
     try checkStoredOverlay(init, lower);
 }
 
+// A directory made where the backend held nothing hides what the backend gains below it, so
+// files written there never ask the backend (M9 of specs/core/008-mounts).
+fn checkOpaque(init: std.process.Init) !void {
+    var repo: Memory = .{ .gpa = init.gpa };
+    defer repo.deinit();
+    var lower = repo.backend();
+    lower.write = null;
+    lower.mkdir = null;
+    lower.remove = null;
+    lower.rename = null;
+    var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+        .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = lower }} })},
+        .cwd = "/repo",
+    });
+    defer box.deinit();
+    try box.fs.mkdir(.{ .path = "out" });
+    const seed = repo.backend();
+    try seed.mkdir.?(&repo, "/out");
+    try seed.write.?(&repo, "/out/late.ts", "L");
+    const asks = repo.asks;
+    try box.fs.mkdir(.{ .path = "out/deep" });
+    _ = try box.fs.writeFile(.{ .path = "out/deep/a.ts", .data = "A" });
+    var buf: [64]u8 = undefined;
+    try expectError(error.NotFound, box.fs.readFile(.{ .path = "out/late.ts", .buffer = &buf }));
+    var names = try box.fs.readdir(.{ .path = "out", .buffer = &buf });
+    try equal("deep", names.next().?);
+    try expect(names.next() == null);
+    try expect(repo.asks == asks);
+}
+
 // A store keeps a read-only mount's edits, so a restore finds them again.
 fn checkStoredOverlay(init: std.process.Init, lower: sdk.Sandbox.Filesystem.Backend) !void {
     var store = try sdk.stores.memory(init.gpa, init.io);
@@ -238,6 +269,8 @@ fn transcript(init: std.process.Init, filesystem: sdk.Sandbox.Filesystem) !void 
 const Memory = struct {
     gpa: std.mem.Allocator,
     files: std.StringArrayHashMapUnmanaged(?[]u8) = .empty,
+    /// The reads, lists and stats the backend answered.
+    asks: u32 = 0,
     const Backend = sdk.Sandbox.Filesystem.Backend;
     const Failure = sdk.Sandbox.Filesystem.Failure;
 
@@ -282,6 +315,7 @@ const Memory = struct {
     }
 
     fn read(context: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Failure!void {
+        from(context).asks += 1;
         const entry = from(context).files.get(path) orelse return error.NotFound;
         const data = entry orelse return error.IsDirectory;
         out.writeAll(data) catch return error.Storage;
@@ -306,6 +340,7 @@ const Memory = struct {
 
     fn list(context: ?*anyopaque, path: []const u8, entries: *sdk.Sandbox.Filesystem.Entries) Failure!void {
         const self = from(context);
+        self.asks += 1;
         if (!std.mem.eql(u8, path, "/")) {
             const entry = self.files.get(path) orelse return error.NotFound;
             if (entry != null) return error.NotDirectory;
@@ -321,6 +356,7 @@ const Memory = struct {
     }
 
     fn stat(context: ?*anyopaque, path: []const u8) Failure!sdk.Sandbox.Filesystem.Stat {
+        from(context).asks += 1;
         if (std.mem.eql(u8, path, "/")) return .{ .kind = .directory };
         const entry = from(context).files.get(path) orelse return error.NotFound;
         const data = entry orelse return .{ .kind = .directory };

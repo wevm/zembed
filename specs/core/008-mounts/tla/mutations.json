@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs in src/files/live.zig, one per law of specs/core/008-mounts/README.md. The lab must catch each, and examples/live.zig, which the examples step runs, must catch each through its worker. tools/mutate.zig applies one at a time to a copy and requires a failure.",
+  "about": "Planted bugs in src/files/live.zig and src/files/overlay.zig, one per law of specs/core/008-mounts/README.md. The lab must catch each, and examples/live.zig, which the examples step runs, must catch each through its worker. tools/mutate.zig applies one at a time to a copy and requires a failure.",
   "file": "src/files/live.zig",
   "code": [
     {
@@ -57,6 +57,14 @@
       "find": "return .commit;",
       "replace": "return .retry;",
       "check": ["examples"]
+    },
+    {
+      "id": "reach",
+      "breaks": "M9",
+      "file": "src/files/overlay.zig",
+      "find": "        if (try self.opaqueAt(path, floor, options.self_too)) return null;\n",
+      "replace": "",
+      "check": ["examples", "-Dexamples-shard=4/25"]
     }
   ]
 }

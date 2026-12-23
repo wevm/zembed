@@ -35,9 +35,11 @@ A bulk call runs in order with stable per-file IDs and stops at the first failur
 
 A worker that answers later replies `Pending` through the backend callback, as an async fs backend does. The claim or effect fails with `Pending`, and the same call retried after the answer lands continues from the recorded answers. The worker sees each request once.
 
+A backend without change calls mounts under a copy-on-write overlay that keeps the sandbox's edits in memory. A directory made where the backend holds nothing is opaque, as a pure upper directory in Linux overlayfs. No lookup at or below it reaches the backend, so files the backend gains there later stay hidden. A copied-up directory still shows the backend's entries. A redirect below an opaque directory maps its own subtree to the backend.
+
 ## Laws and invariants
 
-M denotes one worker decision on an authorized request. Progress requires a responsive worker and a stable revision within the retry bound.
+M1 to M8 denote one worker decision on an authorized request. Progress requires a responsive worker and a stable revision within the retry bound. M9 governs the overlay of a read-only backend.
 
 - **M1. Reject a different binding before any other check.** Inv `BindingFirst`. Mutation `spec:skip_binding`, `code:skip_binding`. Test `example:live`.
 - **M2. Fence a stale epoch even on an exact replay.** Inv `EpochFirst`. Mutation `spec:skip_epoch`, `code:skip_epoch`. Test `example:live`.
@@ -47,6 +49,7 @@ M denotes one worker decision on an authorized request. Progress requires a resp
 - **M6. Retry a fresh append on a stale revision.** Inv `AppendRetries`. Mutation `spec:drop_append`, `code:drop_append`. Test `example:live`.
 - **M7. Reject a fresh replacement on a stale revision.** Inv `ReplacementConflicts`. Mutation `spec:overwrite`, `code:overwrite`. Test `example:live`.
 - **M8. Commit a fresh request at the current revision.** Inv `FreshCommits`. Mutation `spec:stall`, `code:stall`. Test `example:live`.
+- **M9. A directory made where the backend holds nothing hides what the backend later holds below it.** Inv `OpaqueHides`. Mutation `spec:reach`, `code:reach`. Test `example:files`.
 
 ## Alternatives
 
@@ -58,7 +61,7 @@ Mapping guest `writeFile` onto effects would need IDs that survive a restarted r
 
 The [Lean model](lean/Mounts.lean) proves three claims. A successful retry preserves every peer append. Replay preserves live bytes for every confirmed prefix. No accepted chain of scopes widens either right or the byte cap. These claims assume authenticated observations and exact journal matches.
 
-The [model](tla/Mounts.tla) covers all 96 observations, not the worker's transaction. The [lab](../../../tests/labs/mounts_lab.zig) walks 192 edges. The [Zig example](../../../examples/live.zig) crosses three peer positions with three delivery cuts and checks the resulting bytes and revision. `tests/sdk/parity.ts` runs one transcript through TypeScript, Zig, Rust and Swift.
+The [model](tla/Mounts.tla) covers all 96 observations, not the worker's transaction. Its overlay config walks one directory and one child under a backend that grows and shrinks between lookups. The [lab](../../../tests/labs/mounts_lab.zig) walks 192 edges. [`examples/files.zig`](../../../examples/files.zig) writes below an opaque directory, counts the backend's answers and reads a file the backend gained there. The [Zig example](../../../examples/live.zig) crosses three peer positions with three delivery cuts and checks the resulting bytes and revision. `tests/sdk/parity.ts` runs one transcript through TypeScript, Zig, Rust and Swift.
 
 ```sh
 # Run the decision lab, the planted bugs and the proofs.
