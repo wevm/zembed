@@ -4326,8 +4326,10 @@ def sum(iterable, /, start=0):
         return result
     result = start
     it = iter(iterable)
+    # Locals, since each global read of a builtin costs a cache check per item.
+    t, f, i = type, float, int
     for x in it:
-        if type(result) is float and (type(x) is float or type(x) is int):
+        if t(result) is f and (t(x) is f or t(x) is i):
             return _fsum_from(result, x, it)
         result = result + x
     return result
