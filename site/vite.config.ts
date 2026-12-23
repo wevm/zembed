@@ -5,6 +5,7 @@ import { tanstackStart } from '@tanstack/react-start/plugin/vite'
 import react from '@vitejs/plugin-react'
 import { marked } from 'marked'
 import MiniSearch from 'minisearch'
+import * as Ondine from 'ondine/compiler'
 import { defineConfig, type ViteDevServer } from 'vite'
 import { zyzz } from 'zyzz/vite'
 import contents from './src/contents.json' with { type: 'json' }
@@ -31,6 +32,16 @@ export default defineConfig(async () => {
         if (token.type === 'space') continue
         if (token.type !== 'code') {
           blocks.push(marked.parser([token]))
+          continue
+        }
+        // Ondine compiles each diagram once, and agents read its Mermaid source instead.
+        if (token.lang === 'mermaid') {
+          const { svg } = Ondine.render(token.text, {
+            fontSize: 14,
+            idPrefix: `${id}-${blocks.length}-`,
+            maxWidth: 640,
+          })
+          blocks.push(`<figure class="diagram">${svg}</figure>`)
           continue
         }
         const previous = blocks.at(-1)

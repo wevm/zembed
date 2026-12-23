@@ -91,6 +91,20 @@ global({
   '.example:has([role=tablist]) > button': { position: 'absolute', top: 0, right: 0 },
   'pre[role=tabpanel]': { marginTop: 0, borderTopLeftRadius: 0, borderTopRightRadius: 0 },
   'section img': { display: 'block', width: '100%', margin: '22px 0 6px' },
+  // Ondine reads its colors and strokes from these properties, so diagrams match the paper.
+  '.diagram': {
+    margin: '22px 0 24px',
+    '--ondine-bg': '#fffef7',
+    '--ondine-fg': '#22231f',
+    '--ondine-line': '#67645b',
+    '--ondine-border': '#67645b',
+    '--ondine-muted': '#66665e',
+    '--ondine-accent': '#974424',
+    '--ondine-surface-alt': '#f3f0e4',
+    '--ondine-stroke': '1.25px',
+    '--ondine-font': 'Mono, monospace',
+  },
+  '.diagram svg': { display: 'block', maxWidth: '100%', height: 'auto' },
   'section a:not(.line a)': {
     color: '#874223',
     textDecoration: 'underline #cdb6a5',
