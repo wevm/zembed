@@ -9,6 +9,9 @@ const std = @import("std");
 const assert = std.debug.assert;
 const sdk = @import("sdk");
 
+// Skip the 256 KiB signal stack that startup clears, as `zembed-cell` does.
+pub const std_options: std.Options = .{ .signal_stack_size = null };
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const arena = init.arena.allocator();
