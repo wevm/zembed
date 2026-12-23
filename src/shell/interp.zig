@@ -22,6 +22,9 @@ const arithmetic = @import("arith.zig");
 const glob = @import("glob.zig");
 const expand = @import("expand.zig");
 const builtins = @import("builtins.zig");
+/// A Wasm engine optimizes each hot function whole, so a dispatch loop keeps its arms out of line
+/// there. Native builds inline them, which ran `arith` 7% faster.
+const outline = if (@import("builtin").cpu.arch.isWasm()) .never_inline else .auto;
 const dirstack = @import("dirstack.zig");
 const metadata = @import("meta.zig");
 const printer = @import("print.zig");
@@ -2862,13 +2865,13 @@ pub const Shell = struct {
             };
             sh.fuel.* -= 1;
             if (sh.unwind != null) {
-                @call(.never_inline, unwindStep, .{sh});
+                @call(outline, unwindStep, .{sh});
                 continue;
             }
             if (!jobs.quiet(sh)) jobs.takePending(sh, true);
             if (sh.signal != 0) {
                 // The signal's unwind or trap runs before the frame on top takes a step.
-                try @call(.never_inline, deliverSignal, .{sh});
+                try @call(outline, deliverSignal, .{sh});
                 continue;
             }
             if (try sh.chldTrap()) continue;
@@ -2881,15 +2884,13 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const index = sh.frames.items.len - 1;
-        // Each kind stays its own function, so a Wasm engine optimizes only the kinds a script
-        // runs instead of one function that holds every kind's step.
         const at: u32 = @intCast(index);
         switch (sh.frames.items[index].kind) {
-            .program => try @call(.never_inline, stepProgram, .{ sh, at }),
-            .list => try @call(.never_inline, stepList, .{ sh, at }),
-            .pipeline => try @call(.never_inline, stepPipeline, .{ sh, at }),
-            .exec => @call(.never_inline, stepExec, .{ sh, at }) catch |e|
-                try @call(.never_inline, failed, .{ sh, e }),
+            .program => try @call(outline, stepProgram, .{ sh, at }),
+            .list => try @call(outline, stepList, .{ sh, at }),
+            .pipeline => try @call(outline, stepPipeline, .{ sh, at }),
+            .exec => @call(outline, stepExec, .{ sh, at }) catch |e|
+                try @call(outline, failed, .{ sh, e }),
             .call => |*c| {
                 if (!c.hidden and !c.returned) {
                     c.returned = true;
