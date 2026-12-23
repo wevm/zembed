@@ -3257,12 +3257,13 @@ pub const Vm = struct {
 
     const Site = struct { code: u32, pc: u32, next: u32 };
 
-    /// The entry of the global site at `c` and `pc`. One way and a hash of two independent
-    /// products keep this lookup short, since every module-level name read and write takes it:
-    /// a two-way set cost for_range 7% and int_loop 3%.
+    /// The entry of the global site at `c` and `pc`. Every module-level name read and write
+    /// takes this lookup, so it has one way and a hash of two independent products. Their top
+    /// bits pick the entry, since the low bits put consecutive sites of one code in a quarter
+    /// of the table, which halved tuples' speed.
     fn globalEntry(vm: *Vm, c: u32, pc: u32) *GlobalEntry {
-        const at = ((c *% 0x9E3779B1) ^ (pc *% 0x85EBCA77)) >> 16 & (global_cache_len - 1);
-        return &vm.global_cache[at];
+        const shift: u5 = comptime @intCast(@as(u32, 32) - std.math.log2_int(u32, global_cache_len));
+        return &vm.global_cache[((c *% 0x9E3779B1) ^ (pc *% 0x85EBCA77)) >> shift];
     }
 
     /// The value a `load_global` at `pc` found before, when its entry still holds `key`. The
