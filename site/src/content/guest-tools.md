@@ -8,10 +8,10 @@ sequenceDiagram
   participant S as Script
   participant T as Tools
   M->>S: code
-  S->>T: market.price()
-  T-->>S: 21
-  S->>T: fs.writeFile()
-  T-->>S: done
+  S->>T: first call
+  T-->>S: result
+  S->>T: second call
+  T-->>S: result
   S-->>M: printed text
 ```
 

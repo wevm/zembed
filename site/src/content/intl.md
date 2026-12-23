@@ -4,8 +4,8 @@ One optional image adds `Intl` for formatting and `Temporal` for calendar dates 
 
 ```mermaid
 flowchart LR
-  file["de.zint"] -->|"locales"| sandbox["Sandbox<br/>one copy"]
-  sandbox -->|"de-DE"| cells["Every cell"]
+  file["Locale file"] -->|"locales"| sandbox["Sandbox<br/>one copy"]
+  sandbox -->|"locale tag"| cells["Every cell"]
 ```
 
 `lib` takes `esnext.intl` or `esnext.temporal`, and either name selects the image with both APIs. Combine it with `web` or `node`. The TypeScript host fetches the image only for a sandbox that names it. Native hosts link it at build time with `-Dintl=true` or the Rust `intl` feature.

@@ -16,7 +16,7 @@ Place adjacent `ts`, `zig`, `rust` and `swift` fences under each example to crea
 
 Shiki highlights each example at build time in the page's colors (`src/Highlight.ts`). Mark the lines an example teaches with `// [!code highlight]`. The copy button and the Markdown responses drop these notations. Run `pnpm format` to format every example here and in the root README. Swift examples keep their text, since Linux has no Swift formatter. See the rules in the root `AGENTS.md` under Manual examples.
 
-A `mermaid` fence becomes a diagram. Ondine compiles it to SVG at build time in the page's colors, and the Markdown responses keep the Mermaid source. Keep a prose line between a diagram and an example's fences.
+A `mermaid` fence becomes a diagram. Ondine compiles it to SVG at build time in the page's colors, and the Markdown responses keep the Mermaid source. Keep a prose line between a diagram and an example's fences. A diagram names roles, such as Host, Script or Tool, and the examples name the use case.
 
 Explain the concept or API first. Keep scenarios inside examples that follow the explanation. Start each example with `**Example: short title.**` and keep its inputs, code and expected output together. The introduction describes the sandbox. Tool details belong in each tool's section.
 

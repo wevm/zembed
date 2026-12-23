@@ -4,8 +4,8 @@ Tools decide what an agent can do inside a sandbox.
 
 ```mermaid
 flowchart LR
-  host["Host<br/>sandbox.market.price()"] --> handler["One handler"]
-  guest["Script<br/>tools.market.price()"] --> handler
+  host["Host<br/>sandbox.tool.action()"] --> handler["One handler"]
+  guest["Script<br/>tools.tool.action()"] --> handler
 ```
 
 A tool is a named namespace of actions. The host and its scripts call an action by the same name and reach one handler, with the grants of the calling view.

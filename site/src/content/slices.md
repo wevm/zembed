@@ -4,7 +4,7 @@ A slice returns control to the host after a fixed amount of fuel, even when the 
 
 ```mermaid
 flowchart LR
-  slice["Slice<br/>1,001 fuel"] -->|"paused"| host["Host"]
+  slice["Slice<br/>fixed fuel"] -->|"paused"| host["Host"]
   host -->|"proceed"| slice
   slice -->|"done"| ok["ok"]
   slice -->|"budget spent"| limited["limited"]

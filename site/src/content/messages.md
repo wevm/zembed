@@ -6,10 +6,10 @@ A guest sends the host one-way messages with `cell.emit`, and session listeners 
 sequenceDiagram
   participant Guest
   participant Host as Host listener
-  Guest->>Host: cell.emit progress 25
+  Guest->>Host: cell.emit(name, data)
   Note over Guest: run continues
-  Guest->>Host: cell.emit progress 50
-  Note over Guest: text done, run ends
+  Guest->>Host: cell.emit(name, data)
+  Note over Guest: run ends
 ```
 
 Each message arrives as a `message` event with its `name` and JSON `data`, in order with the cell's other effects. It never joins the output. A child from `tools.js.exec` sends its messages to the same host.

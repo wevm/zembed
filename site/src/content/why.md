@@ -6,10 +6,10 @@ Zembed runs the code an agent writes inside the application, without giving the 
 flowchart LR
   model["Model"] -->|"script"| run
   subgraph box["Sandbox"]
-    run["Run"] --> price["price"]
-    run --> tax["tax"]
+    run["Run"] --> a["Tool"]
+    run --> b["Tool"]
   end
-  run -->|"one number"| model
+  run -->|"one result"| model
 ```
 
 **The harness decides what a script reaches.** Scripts call only installed [tools](#tools). [Permissions](#permissions) grant files, variables and hosts. [Limits](#limits) bound the work.
