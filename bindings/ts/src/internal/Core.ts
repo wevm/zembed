@@ -274,21 +274,30 @@ function bind(exports: Exports, busy: () => boolean) {
     if (!ptr) throw new RangeError('The sandbox core is out of memory.')
     return ptr
   }
-  // Lays out each argument as a pointer and length pair followed by its bytes.
-  function strs(args: readonly (string | Uint8Array)[]) {
-    const parts = args.map((arg) => (typeof arg === 'string' ? encoder.encode(arg) : arg))
-    const size = parts.reduce((total, part) => total + 8 + ((part.length + 7) & ~7), 0)
+  // Lays out each argument as a pointer and length pair followed by its bytes. A short string
+  // encodes straight into its slot, which holds three bytes per UTF-16 unit, its UTF-8 bound. A
+  // long one encodes first, so its slot takes only its own bytes from the heap.
+  function strs(input: readonly (string | Uint8Array)[]) {
+    const args = input.map((arg) =>
+      typeof arg === 'string' && arg.length > 4096 ? encoder.encode(arg) : arg,
+    )
+    const room = (arg: string | Uint8Array) =>
+      8 + (((typeof arg === 'string' ? arg.length * 3 : arg.length) + 7) & ~7)
+    const size = args.reduce((total, arg) => total + room(arg), 0)
     const base = alloc(size)
     const view = new DataView(exports.memory.buffer)
     const bytes = new Uint8Array(exports.memory.buffer)
     const addresses: number[] = []
     let at = base
-    for (const part of parts) {
+    for (const arg of args) {
+      const length =
+        typeof arg === 'string'
+          ? encoder.encodeInto(arg, bytes.subarray(at + 8, at + 8 + arg.length * 3)).written
+          : (bytes.set(arg, at + 8), arg.length)
       view.setUint32(at, at + 8, true)
-      view.setUint32(at + 4, part.length, true)
-      bytes.set(part, at + 8)
+      view.setUint32(at + 4, length, true)
       addresses.push(at)
-      at += 8 + ((part.length + 7) & ~7)
+      at += room(arg)
     }
     return { addresses, free: () => exports.zembed_dealloc(base, size) }
   }

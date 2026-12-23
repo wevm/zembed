@@ -437,13 +437,29 @@ pub fn Guest(comptime Files: type) type {
         // Guests name each option as Node does, so a listed key holds a string or an object,
         // and holds `null` only where `nullable` allows it.
         fn strict(gpa: Allocator, input: Bytes, comptime keys: []const []const u8, nullable: bool) !void {
-            const value = try parse(json.Value, gpa, input, .{});
-            if (value != .object) return error.InvalidJson;
-            inline for (keys) |key| if (value.object.get(key)) |item| switch (item) {
-                .string, .object => {},
-                .null => if (!nullable) return error.InvalidJson,
-                else => return error.InvalidJson,
-            };
+            // Tokens alone settle each listed key's type, with no tree of the whole input. The
+            // typed parse that follows rejects the rest, such as a duplicate key.
+            var scanner: json.Scanner = .initCompleteInput(gpa, input);
+            if (try scanner.next() != .object_begin) return error.InvalidJson;
+            var fields: u32 = 0;
+            while (true) : (fields += 1) {
+                assert(fields <= input.len);
+                const name = switch (try scanner.nextAlloc(gpa, .alloc_if_needed)) {
+                    .object_end => break,
+                    .string, .allocated_string => |name| name,
+                    else => return error.SyntaxError,
+                };
+                const listed = inline for (keys) |key| {
+                    if (std.mem.eql(u8, name, key)) break true;
+                } else false;
+                if (listed) switch (try scanner.peekNextTokenType()) {
+                    .string, .object_begin => {},
+                    .null => if (!nullable) return error.InvalidJson,
+                    else => return error.InvalidJson,
+                };
+                try scanner.skipValue();
+            }
+            if (try scanner.next() != .end_of_document) return error.SyntaxError;
         }
 
         // Decode maximal invalid subparts as replacement characters like Node's Buffer.
@@ -475,6 +491,13 @@ pub fn Guest(comptime Files: type) type {
         }
 
         const Range = struct { offset: u64, length: u32 };
+        // A host read in one typed parse: each option rejects `null`, as `strict` does, and
+        // an absent range reads the whole file.
+        const HostRead = struct {
+            path: Bytes,
+            encoding: enum { utf8, @"utf-8", buffer } = .buffer,
+            range: Range = .{ .offset = 0, .length = std.math.maxInt(u32) },
+        };
 
         // A reply buffer spans the whole limit, up to 16 MiB, and the volume returns only the
         // bytes it wrote. rawAlloc skips the fill that alloc writes in the safe modes, which
@@ -498,6 +521,45 @@ pub fn Guest(comptime Files: type) type {
             assert(data.len <= size);
             if (data.len > self.size) return error.Limit;
             return data;
+        }
+
+        /// A host's binary read, in one allocation of `gpa` that the caller frees with
+        /// `rawFree`. The volume copies the bytes straight into it, and raw calls skip the safe
+        /// modes' fill of bytes the read overwrites.
+        pub fn readOwned(self: Self, gpa: Allocator, input: Bytes) ![]u8 {
+            const r = parse(HostRead, self.scratch, input, .{}) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.InvalidJson,
+            };
+            // A read to the end takes the file's size, so its buffer never spans the whole
+            // limit, which the allocator could not shrink in place.
+            const len = if (r.range.length < volume.max_file) r.range.length else @min(
+                volume.max_file,
+                (try self.files.stat(.{ .path = r.path })).size,
+            );
+            const size = @min(self.size + 1, len);
+            const room = @max(size, 1);
+            const buffer = (gpa.rawAlloc(room, .@"1", @returnAddress()) orelse
+                return error.OutOfMemory)[0..room];
+            errdefer gpa.rawFree(buffer, .@"1", @returnAddress());
+            const data = try self.files.readFile(.{
+                .path = r.path,
+                .offset = r.range.offset,
+                .buffer = buffer[0..size],
+            });
+            assert(data.len <= size);
+            if (data.len > self.size) return error.Limit;
+            if (data.len == 0) {
+                gpa.rawFree(buffer, .@"1", @returnAddress());
+                return &.{};
+            }
+            assert(data.ptr == buffer.ptr);
+            if (gpa.rawResize(buffer, .@"1", data.len, @returnAddress())) return buffer[0..data.len];
+            const exact = gpa.rawAlloc(data.len, .@"1", @returnAddress()) orelse
+                return error.OutOfMemory;
+            @memcpy(exact[0..data.len], data);
+            gpa.rawFree(buffer, .@"1", @returnAddress());
+            return exact[0..data.len];
         }
 
         const Format = enum { glob, names, typed, workspace };

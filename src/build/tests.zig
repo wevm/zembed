@@ -149,7 +149,7 @@ fn hosts(b: *Build, wasm_opt: []const u8, prebuilt: ?[]const u8, toolchain: *Ste
         library.step.dependOn(&b.top_level_steps.get("ts-wasm").?.step);
         e2e.dependOn(&library.step);
     }
-    inline for (.{ "check", "check:types", "test:coverage", "example" }) |script| {
+    inline for (.{ "bench:files", "check", "check:types", "test:coverage", "example" }) |script| {
         // These tools print diagnostics on stdout, which expectExitCode discards.
         const run = b.addSystemCommand(&.{ "pnpm", script });
         run.step.name = "pnpm " ++ script;

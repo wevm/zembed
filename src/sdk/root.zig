@@ -6163,6 +6163,20 @@ pub const Sandbox = struct {
             };
             try dispatcher.dispatch(op, input, out);
         }
+        /// A host's binary `readFile`, as `hostBytes` reads it, in one allocation of `gpa` that
+        /// the caller frees with `rawFree`.
+        pub fn hostRead(self: Files, gpa: Allocator, input: []const u8) ![]u8 {
+            var arena = Arena.init(gpa);
+            defer arena.deinit();
+            const dispatcher: guest = .{
+                .files = self,
+                .scratch = arena.allocator(),
+                .size = volume.max_file,
+                .host = true,
+                .binary = true,
+            };
+            return dispatcher.readOwned(gpa, input);
+        }
         pub const File = struct {
             path: []const u8,
             version: Version,

@@ -558,6 +558,12 @@ describe('shared volume', () => {
     expect(calls.filter((call) => call === 'write /b.ts')).toStrictEqual(['write /b.ts'])
     expect(new Set(calls).size).toBe(calls.length)
     expect(new TextDecoder().decode(app.entries.get('/b.ts') as Uint8Array)).toBe('B')
+    // The retry after `pending` writes the bytes as they were at the call.
+    const bytes = new TextEncoder().encode('Z')
+    const writing = box.fs.writeFile('z.ts', bytes)
+    bytes.fill(0)
+    await writing
+    expect(new TextDecoder().decode(app.entries.get('/z.ts') as Uint8Array)).toBe('Z')
     // Guest tools and node:fs/promises wait. A sync Node call waits inside the call.
     const run = await box.js.exec(`
       const node = require('node:fs')

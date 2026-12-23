@@ -763,6 +763,28 @@ function fsBytes(handle: Handle, action: string, input: Record<string, unknown>,
 
 const encoder = new TextEncoder()
 
+// The %TypedArray% getters read internal slots, which no property of the array itself shadows.
+const typedArray = Object.getPrototypeOf(Uint8Array.prototype) as object
+const slots = Object.fromEntries(
+  ['buffer', 'byteOffset', 'length'].map((name) => [
+    name,
+    Object.getOwnPropertyDescriptor(typedArray, name)!.get!,
+  ]),
+) as Record<'buffer' | 'byteOffset' | 'length', (this: Uint8Array) => never>
+
+/** A fresh view of `value`'s bytes, or `unsupported` when `value` holds none. */
+function fresh(value: Uint8Array) {
+  try {
+    return new Uint8Array(
+      slots.buffer.call(value) as ArrayBufferLike,
+      slots.byteOffset.call(value) as number,
+      slots.length.call(value) as number,
+    )
+  } catch {
+    throw new HostError('unsupported')
+  }
+}
+
 function path(value: Bytes) {
   if (value instanceof Uint8Array) return new TextDecoder().decode(value)
   if (typeof value !== 'string') throw new HostError('unsupported')
@@ -844,11 +866,21 @@ function files(handle: Handle): Files {
   const write = async (action: string, input: Record<string, unknown>, value: Bytes) => {
     if (typeof value === 'string') return bytePaths(await fs(action, { ...input, data: value }))
     if (!(value instanceof Uint8Array)) throw new HostError('unsupported')
-    // The constructor reads the internal slots, so no getter on the caller's array runs.
-    const bytes = new Uint8Array(value)
+    // Without a store the write runs before this call returns, so a fresh view of the caller's
+    // bytes stands in for a copy. A store defers the write, so it takes a copy. Both read the
+    // internal slots, so no getter on the caller's array runs.
+    let bytes = machine.store ? new Uint8Array(value) : fresh(value)
     live(handle)
     const reply = await pended(machine, () =>
-      call(machine, () => fsBytes(handle, action, input, bytes)),
+      call(machine, () => {
+        try {
+          return fsBytes(handle, action, input, bytes)
+        } catch (error) {
+          // A retry runs after the caller resumes, so it writes the bytes as they are now.
+          bytes = new Uint8Array(bytes)
+          throw error
+        }
+      }),
     )
     return bytePaths(decode(reply))
   }

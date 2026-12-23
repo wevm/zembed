@@ -26,6 +26,66 @@ const Sandbox = sdk.Sandbox;
 // slowed Nanocode's reused store row by 10%.
 const gpa = if (builtin.single_threaded or freestanding) std.heap.wasm_allocator else std.heap.smp_allocator;
 const freestanding = builtin.os.tag == .freestanding;
+// Replies that hosts free through `zembed_free`. A native reply past 32 KiB is a page mapping
+// of its own, so a file read of 64 KiB paid a map, a fault per page and an unmap, half of
+// Rust's read time. `Spare` keeps one freed mapping for the next reply of the same pages.
+const reply_gpa: std.mem.Allocator = if (builtin.single_threaded or freestanding) gpa else .{
+    .ptr = undefined,
+    .vtable = &.{
+        .alloc = Spare.alloc,
+        .resize = Spare.resize,
+        .remap = Spare.remap,
+        .free = Spare.free,
+    },
+};
+
+/// One freed reply mapping of at most 1 MiB, which the next reply of the same page count
+/// takes. The mapping's first word holds its length while it waits.
+const Spare = struct {
+    var slot: std.atomic.Value(usize) = .init(0);
+    /// Below this, `smp_allocator` serves replies from slabs without a mapping.
+    const least = 32 << 10;
+    const most = 1 << 20;
+
+    fn pages(len: usize) usize {
+        return std.mem.alignForward(usize, len, std.heap.pageSize());
+    }
+
+    fn alloc(_: *anyopaque, len: usize, alignment: std.mem.Alignment, ret: usize) ?[*]u8 {
+        if (len > least and len <= most and alignment == .@"1") {
+            const address = slot.swap(0, .acq_rel);
+            if (address != 0) {
+                const ptr: [*]u8 = @ptrFromInt(address);
+                const held = std.mem.readInt(usize, ptr[0..@sizeOf(usize)], .little);
+                assert(held > least);
+                if (pages(held) == pages(len)) return ptr;
+                gpa.rawFree(ptr[0..held], .@"1", ret);
+            }
+        }
+        return gpa.rawAlloc(len, alignment, ret);
+    }
+
+    fn resize(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, ret: usize) bool {
+        return gpa.rawResize(memory, alignment, len, ret);
+    }
+
+    fn remap(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, ret: usize) ?[*]u8 {
+        return gpa.rawRemap(memory, alignment, len, ret);
+    }
+
+    fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret: usize) void {
+        if (memory.len > least and memory.len <= most and alignment == .@"1") {
+            std.mem.writeInt(usize, memory[0..@sizeOf(usize)], memory.len, .little);
+            const old = slot.swap(@intFromPtr(memory.ptr), .acq_rel);
+            if (old == 0) return;
+            const ptr: [*]u8 = @ptrFromInt(old);
+            const held = std.mem.readInt(usize, ptr[0..@sizeOf(usize)], .little);
+            assert(held > least);
+            return gpa.rawFree(ptr[0..held], .@"1", ret);
+        }
+        gpa.rawFree(memory, alignment, ret);
+    }
+};
 // A freestanding build has no threads, files or clock of its own, so it runs on `Plain`.
 const Runtime = if (freestanding) Plain else Io.Threaded;
 
@@ -222,7 +282,10 @@ fn snapshotted(writer: *Io.Writer.Allocating, out: *Buf) i32 {
 
 export fn zembed_free(buf: Buf) void {
     const ptr = buf.ptr orelse return;
-    gpa.free(ptr[0..buf.len]);
+    if (buf.len == 0) return;
+    // Every reply is bytes from `gpa`, which the host already copied. A raw free skips the
+    // safe modes' fill of the whole reply.
+    reply_gpa.rawFree(ptr[0..buf.len], .@"1", @returnAddress());
 }
 
 fn wallOf(context: ?*anyopaque) f64 {
@@ -541,6 +604,11 @@ export fn zembed_sandbox_net(handle: *Handle, action: Str, input: Str, out: *Buf
 }
 
 export fn zembed_sandbox_fs_bytes(handle: *Handle, action: Str, input: Str, data: Str, out: *Buf) i32 {
+    // A read replies with the file's bytes alone, which the volume copies into the reply.
+    if (std.mem.eql(u8, action.slice(), "readFile") and data.slice().len == 0) {
+        const bytes = handle.files().hostRead(reply_gpa, input.slice()) catch |err| return status(err);
+        return give(bytes, out);
+    }
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
     handle.files().hostBytes(gpa, action.slice(), input.slice(), data.slice(), &writer.writer) catch |err|

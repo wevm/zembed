@@ -1,4 +1,8 @@
-/** Measure owned Wasm range reads and versioned edits through the public SDK. @module */
+/**
+ * Measure owned Wasm range reads and versioned edits through the public SDK. A 64 KiB read or
+ * replace fails the run when it costs more than a few plain copies of 64 KiB in the same process.
+ * @module
+ */
 import * as assert from 'node:assert/strict'
 import { Sandbox } from 'zembed/lite'
 import { fs } from 'zembed/tools'
@@ -6,6 +10,7 @@ import { fs } from 'zembed/tools'
 const encoder = new TextEncoder()
 const rounds = 4096
 const samples = 7
+const medians = new Map<string, number>()
 
 function line(index: number) {
   return `A${index.toString(16).padStart(8, '0')}${'x'.repeat(54)}\n`
@@ -14,6 +19,7 @@ function line(index: number) {
 function report(times: number[], options: { op: string; size: number }) {
   const median = times.sort((a, b) => a - b)[Math.floor(samples / 2)]!
   process.stdout.write(`${options.size / 1024} KiB ${options.op} ${median.toFixed(1)} ns/op\n`)
+  medians.set(`${options.size / 1024} KiB ${options.op}`, median)
 }
 
 for (const size of [64 << 10, 8 << 20]) {
@@ -108,4 +114,15 @@ for (const size of [64 << 10, 8 << 20]) {
     }
     report(times, { op, size })
   }
+}
+
+// The bridge copies each side once, so a read or a replace stays near one plain copy. A JSON
+// detour or a defensive copy per call crosses these bounds.
+const copy = medians.get('64 KiB copy-64k')!
+for (const [op, bound] of [
+  ['64 KiB read-64k', 3],
+  ['64 KiB replace-ascii', 1.5],
+] as const) {
+  const ratio = medians.get(op)! / copy
+  assert.ok(ratio <= bound, `${op} costs ${ratio.toFixed(2)} copies of 64 KiB, above ${bound}`)
 }

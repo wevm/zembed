@@ -1,5 +1,6 @@
 {
   "scripts": {
+    "bench:files": "node --import ./scripts/resolve.ts scripts/files.ts",
     "build": "pnpm build:wasm && zile publish:prepare && zile publish:post",
     "build:wasm": "node scripts/wasm.ts",
     "check": "vp check",
