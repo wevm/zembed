@@ -33,8 +33,10 @@ class _Thread:
         self.done = False
         # The interpreter's exit waits only for threads that are not daemons.
         self.daemon = True
-        # The current context while another thread runs. A new thread starts in an empty one.
-        self.context = _contextvars.Context()
+        # The current context while another thread runs. `_start` gives a new thread an empty
+        # one. The module creates no context while it loads, since `-X lazy_imports=all`
+        # imports `_contextvars` at its first use, and that import needs this module's locks.
+        self.context = None
 
 
 _main = _Thread(_main_ident, [None, None, 1, True], None)
@@ -485,6 +487,7 @@ def _start(function, args, kwargs, handle, daemon=True):
     _next_ident[0] += 1
     ident = _next_ident[0]
     t = _Thread(ident, [None, None, 1, False], handle)
+    t.context = _contextvars.Context()
     t.daemon = daemon
     if handle is not None:
         handle.ident = ident
