@@ -565,10 +565,12 @@ pub fn build(b: *std.Build) void {
         const trees = b.option([]const u8, "pyext-tests", "The upstream numpy and pandas trees, with their tests");
         const ext = capi.extensionDir(b);
         if (ext != null and site != null and trees != null) {
-            const ext_core = coreLibrary(b, b.graph.host, .ReleaseSafe, realm_stored, abi_module, false, true, true, false, ext);
+            // The runner takes `-Dcpu`, since Nightly builds it on one machine and runs it on
+            // others whose CPUs may lack the builder's instructions.
+            const ext_core = coreLibrary(b, target, .ReleaseSafe, realm_stored, abi_module, false, true, true, false, ext);
             const exe = b.addExecutable(.{ .name = "pyext", .root_module = b.createModule(.{
                 .root_source_file = b.path("tools/pyext.zig"),
-                .target = b.graph.host,
+                .target = target,
                 .optimize = .ReleaseSafe,
                 .link_libc = true,
                 .link_libcpp = true,

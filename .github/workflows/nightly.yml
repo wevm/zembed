@@ -850,14 +850,17 @@ jobs:
             *"$RUN"*-built) echo "done=true" >> "$GITHUB_OUTPUT" ;;
           esac
 
-      # Only a timeout passes without a runner. Every other failure fails the part.
+      # Only a timeout passes without a runner. Every other failure fails the part. The score
+      # jobs run the runner on other machines, and x86_64-v3 runs on every runner's CPU, where
+      # a native build failed with an illegal instruction.
       - name: Build runner
         id: build
         if: steps.progress.outputs.done != 'true'
         run: |
           status=0
           timeout 300 "$ZIG" build pyext -Dpy-ext="$PWD/vendor/ext" -Dpyext-site=vendor/site \
-            -Dpyext-tests=vendor/trees -j4 -p out --error-style minimal || status=$?
+            -Dpyext-tests=vendor/trees -Dcpu=x86_64_v3 -j4 -p out --error-style minimal ||
+            status=$?
           if [ "$status" = 124 ]; then
             echo "::notice::The build stopped at 5 minutes, and the next part continues it."
             echo "state=partial" >> "$GITHUB_OUTPUT"
