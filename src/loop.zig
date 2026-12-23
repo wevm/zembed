@@ -280,13 +280,19 @@ fn foldCounter(loop: *const Loop, regs: *const [256]f64, locals: [*]Value, fuel:
 }
 
 // Only temporaries precede the write. Return to ordinary dispatch before an allocation
-// retry, a capacity change or a collection. No borrowed register survives a move.
+// retry, a Map's capacity change or a collection. No borrowed register survives a move.
+// An array grows here as `push` grows it, since allocation moves no cell.
 fn appendRecord(vm: *vm_mod.Vm, loop: *const Loop, regs: *const [256]f64, key: u8) bool {
     const dst = loop.output.?;
+    if (vm.heap.top - vm.pinned > vm.collect_after) return false;
+    const map = vm.obj(dst).class == .map;
+    if (!map and vm.obj(dst).b >= vm.obj(dst).c) {
+        if (vm.obj(dst).b >= vm_mod.max_elements) return false;
+        vm.reserve(dst, vm.obj(dst).b + 1) catch return false;
+    }
     const o = vm.objMut(dst);
-    const map = o.class == .map;
     const capacity = if (map) (vm.heap.header(o.a).size - 16) / 16 else o.c;
-    if (o.b >= capacity or vm.heap.top - vm.pinned > vm.collect_after) return false;
+    if (o.b >= capacity) return false;
     const l = &loop.record;
     const top = vm.heap.top;
     const row = vm.newPlainObject(vm.realm.object, l.count) catch return false;
