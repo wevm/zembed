@@ -360,9 +360,8 @@ pub fn buildImage(gpa: std.mem.Allocator, memory_bytes: u64, scripts: []const []
 const stack_values = 1 << 16;
 const frame_count = 4096;
 const handler_count = 4096;
-/// The fewest mark words a cell holds. A heap past 32 MiB holds one word per 512 bytes, so a
-/// snapshot check keeps a bitmap of its cell starts there (`gc.verify`). The words a collection
-/// does not reach stay untouched pages.
+/// The mark stack words a cell holds past the collector's bitmap and offset table, two words per
+/// 512 heap bytes (`gc.markWords`). The words a collection does not reach stay untouched pages.
 const mark_count = 1 << 16;
 const regexp_bytes = 1 << 18;
 
@@ -553,7 +552,7 @@ const Layout = struct {
         const page = if (is_wasm) 16 else std.heap.pageSize();
         const vm = std.mem.alignForward(u64, size, page);
         const buffers = std.mem.alignForward(u64, vm + @sizeOf(Vm), page);
-        const marks = @max(mark_count, (size + 511) / 512);
+        const marks = js.gc.markWords(size, mark_count);
         const end = buffers + stack_values * 8 + frame_count * @sizeOf(js.vm.Frame) +
             handler_count * @sizeOf(js.vm.Handler) + marks * 4 + regexp_bytes;
         if (end > std.math.maxInt(usize)) return error.OutOfMemory;
@@ -645,11 +644,12 @@ const Blocks = struct {
     }
 };
 
-/// The mark words of a growable heap: a bitmap of its cell starts for a snapshot check
-/// (`gc.verify`), and the collector's mark stack. They grow with the heap. A smaller mark stack
-/// only makes the collector rescan the heap when it overflows.
+/// The mark words of a growable heap: the collector's bitmap, offset table and mark stack
+/// (`gc.markWords`), which also hold a bitmap of its cell starts for a snapshot check
+/// (`gc.verify`). They grow with the heap. A smaller mark stack only makes the collector
+/// rescan the marked cells when it overflows.
 fn growableMarkWords(size: u64) u32 {
-    return @intCast(@max(mark_count / 4, (size + 511) / 512));
+    return @intCast(js.gc.markWords(size, mark_count / 4));
 }
 
 fn allocMarks(size: u64) ?[]u32 {
@@ -682,6 +682,14 @@ fn growHeap(heap: *js.heap.Heap, len: u32) bool {
     assert(len <= growth.ceiling);
     assert(heap.top >= growth.skip);
     const skip = growth.skip;
+    // The mark words cover the grown heap before it grows, as a collection needs all of them.
+    // They hold nothing between two collections.
+    const vm: *Vm = @alignCast(@fieldParentPtr("heap", heap));
+    if (vm.marks.len < growableMarkWords(len)) {
+        const marks = allocMarks(len) orelse return false;
+        freeBlock(std.mem.sliceAsBytes(vm.marks));
+        vm.marks = marks;
+    }
     const old: []align(16) u8 = @alignCast((heap.bytes.ptr + skip)[0 .. growth.size - skip]);
     const moved = if (host_blocks) blk: {
         // The host's allocator extends a block in place when free memory follows it.
@@ -707,14 +715,6 @@ fn growHeap(heap: *js.heap.Heap, len: u32) bool {
     heap.bytes = shift(moved, skip)[0..len];
     heap.growth.size = len;
     heap.limit = len - js.heap.reserve;
-    // The mark words cover the grown heap. They hold nothing between two collections.
-    const vm: *Vm = @alignCast(@fieldParentPtr("heap", heap));
-    if (vm.marks.len < growableMarkWords(len)) {
-        if (allocMarks(len)) |marks| {
-            freeBlock(std.mem.sliceAsBytes(vm.marks));
-            vm.marks = marks;
-        }
-    }
     return true;
 }
 

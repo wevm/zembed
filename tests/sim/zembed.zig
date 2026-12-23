@@ -11,7 +11,8 @@
 //! the bytes, as a host that a crash killed would. It may also force a collection with the heap
 //! check on. Half the schedules run on a small heap, which collects at other steps, and a
 //! quarter fail allocations at random though the heap has room (`Heap.inject`), so the engine
-//! collects and retries at every allocation a full heap could stop. The
+//! collects and retries at every allocation a full heap could stop. A quarter mark with a mark
+//! stack of at most 512 words, which overflows into the collector's pending bits. The
 //! host settles each nested call as `zig build jsdiff` does: `tools.fail` fails
 //! with its input and any other call resolves to it.
 //!
@@ -68,6 +69,9 @@ const Plan = struct {
     /// Out of 4096, the chance that an allocation fails though the heap has room, so the
     /// engine collects and retries the instruction (`Heap.inject`).
     inject_odds: u32 = 0,
+    /// The collector's mark stack in words, or null for the cell's own. A short stack
+    /// overflows, so marking traces the cells it could not queue from their pending bits.
+    mark_stack: ?u32 = null,
 };
 
 const default_memory = 64 << 20;
@@ -519,6 +523,7 @@ fn run(arena: std.mem.Allocator, source: []const u8, plan: Plan, rng: std.Random
     cell.vm.heap.inject = if (plan.inject_odds > 0) rng.int(u64) | 1 else 0;
     cell.vm.heap.inject_odds = plan.inject_odds;
     cell.vm.heap.inject_left = max_injected;
+    shrinkMarks(&cell, plan.mark_stack);
     fixClock(&cell);
     var state = cell.startWithLanguage(cell_mod.empty_context, source, plan.language);
     var queue: std.ArrayList(Call) = .empty;
@@ -592,6 +597,7 @@ fn chaos(cell: *Cell, limits: cell_mod.Limits, plan: Plan, rng: std.Random, tota
     thawed.vm.heap.inject = cell.vm.heap.inject;
     thawed.vm.heap.inject_odds = cell.vm.heap.inject_odds;
     thawed.vm.heap.inject_left = cell.vm.heap.inject_left;
+    shrinkMarks(&thawed, plan.mark_stack);
     var again: std.Io.Writer.Allocating = .init(gpa);
     defer again.deinit();
     try thawed.snapshot(&again.writer);
@@ -636,6 +642,14 @@ fn cellSource(arena: std.mem.Allocator, statements: []const []const u8) Failure!
 
 fn fixedClock() f64 {
     return 1_700_000_000_000;
+}
+
+/// Leaves the collector `stack` words of mark stack past its bitmap and offset table.
+fn shrinkMarks(cell: *Cell, stack: ?u32) void {
+    const words: usize = @intCast(js.gc.markWords(cell.vm.heap.bytes.len, stack orelse return));
+    assert(words <= cell.vm.marks.len);
+    cell.vm.marks = cell.vm.marks[0..words];
+    assert(cell.vm.marks.len == words);
 }
 
 /// Sets the cell's clocks to one fixed time, and turns the heap check on.
@@ -693,7 +707,7 @@ fn caseOf(arena: std.mem.Allocator, header: []const u8, body: []const u8) ![]con
 }
 
 fn schedule(rng: std.Random, budget: u64) Plan {
-    return .{
+    var plan: Plan = .{
         .budget = budget,
         .slice = switch (rng.uintLessThan(u32, 4)) {
             0 => 1 + rng.uintLessThan(u64, 8),
@@ -711,4 +725,8 @@ fn schedule(rng: std.Random, budget: u64) Plan {
         // meets no injected failure and so every rate finishes.
         .inject_odds = if (rng.uintLessThan(u32, 4) == 0) @as(u32, 1) << rng.uintLessThan(u5, 11) else 0,
     };
+    // A quarter of the schedules, those whose slice is a multiple of 4, mark with a stack of
+    // 64 to 512 words, without a draw that would change the other seeds' schedules.
+    if (plan.slice % 4 == 0) plan.mark_stack = @as(u32, 64) << @intCast(plan.slice / 4 % 4);
+    return plan;
 }

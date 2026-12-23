@@ -31,7 +31,7 @@ pub fn main(init: std.process.Init) !void {
     defer gpa.free(frames);
     const handlers = try gpa.alloc(js.vm.Handler, 256);
     defer gpa.free(handlers);
-    const marks = try gpa.alloc(u32, 1 << 16);
+    const marks = try gpa.alloc(u32, @intCast(js.gc.markWords(memory.len, 1 << 16)));
     defer gpa.free(marks);
     const regexp = try gpa.alloc(u8, 1 << 16);
     defer gpa.free(regexp);

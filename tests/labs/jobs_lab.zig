@@ -215,7 +215,7 @@ fn record(gpa: std.mem.Allocator, n: u32) !Engine {
         .stack = try gpa.alloc(Value, 1 << 12),
         .frames = try gpa.alloc(js.vm.Frame, 256),
         .handlers = try gpa.alloc(js.vm.Handler, 256),
-        .marks = try gpa.alloc(u32, 1 << 16),
+        .marks = try gpa.alloc(u32, @intCast(js.gc.markWords(8 << 20, 1 << 16))),
         .regexp = try gpa.alloc(u8, 1 << 16),
     };
     const vm = try gpa.create(Vm);

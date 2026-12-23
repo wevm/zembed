@@ -1,12 +1,16 @@
-//! Mark-compact collection of the heap (LISP2 sliding): mark from the roots, give each live
-//! cell its new offset in `Header.forward`, rewrite every reference, then slide the cells down
-//! in order. A typed array retry can leave one gap before a live store. New buffers can use
-//! that space until the next collection. The live cells keep their relative order.
+//! Mark-compact collection of the heap (sliding, with a mark bitmap): mark from the roots into
+//! a bitmap that covers every 16 bytes of a live cell, sum the live bytes per bitmap word into
+//! an offset table, then visit the live cells in address order once. That visit rewrites each
+//! cell's references through the table and slides each run of adjacent live cells down with one
+//! move. No pass reads a dead cell above the realm. A typed array retry can leave one gap
+//! before a live store. New buffers can use that space until the next collection. The live
+//! cells keep their relative order.
 //!
 //! It runs only between instructions, where every live value is in a root: the stack, the
-//! frames, the realm, the job queue, the pending exception, and `extra_roots`. The mark stack is
-//! the caller's fixed `marks` buffer. When it overflows, marking finishes by rescanning the heap
-//! for cells marked but not traced, so no input makes it allocate.
+//! frames, the realm, the job queue, the pending exception, and `extra_roots`. The caller's
+//! fixed `marks` buffer holds the bitmap, the table, and the mark stack (`markWords`). When the
+//! stack overflows, the table's words record each cell marked but not queued, and marking
+//! finishes by tracing those, so no input makes it allocate. Marking writes no header.
 //!
 //! A WeakMap or WeakSet holds its entries as ephemerons. Marking keeps an entry's value only
 //! once its key is live otherwise, repeating until no entry marks more, and then clears the
@@ -32,11 +36,26 @@ comptime {
     assert(@offsetOf(heap_mod.Object, "class") == 16);
 }
 
+/// A header's `mark`: `traced` only in a check without a starts bitmap, and in no collection.
+/// The bitmap alone records which cells are live.
 const unmarked: u8 = 0;
-const marked: u8 = 1;
 const traced: u8 = 2;
 
-const Mode = enum { mark, update, check, taint };
+/// What a field visit does: mark the targets, rewrite them through the offset table, rewrite
+/// them through `Header.forward` (an image's partition), check them, or taint the visiting cell.
+const Mode = enum { mark, update, relink, check, taint };
+
+/// The fewest mark stack words a collection keeps past its bitmap and offset table.
+const min_stack = 64;
+
+/// The `u32` words a heap of `len` bytes needs in `Vm.marks`: a bitmap word per 512 bytes, an
+/// offset table word per bitmap word, and `stack` words of mark stack. A longer stack only
+/// spares the collector rescans when it overflows.
+pub fn markWords(len: u64, stack: u32) u64 {
+    assert(stack >= min_stack);
+    assert(len <= std.math.maxInt(u32));
+    return 2 * ((len >> 9) + 1) + stack;
+}
 
 /// At image build time, partition a compact heap by reachability from code and strings.
 /// Returns how many reached cells stay mutable because they reach an object, which the
@@ -45,11 +64,11 @@ pub fn partitionImage(vm: *Vm, scratch: []u8) u32 {
     const heap = &vm.heap;
     assert(vm.pinned == 0);
     assert(scratch.len == heap.top);
-    var ctx: Ctx = .{ .vm = vm, .mode = .mark };
+    var ctx = beginMark(vm);
     var at: u32 = 16;
     while (at < heap.top) : (at += heap.header(at).size) {
         const kind = heap.header(at).kind;
-        if (kind == .code or kind == .string) ref(&ctx, &at);
+        if (kind == .code or kind == .string) ref(&ctx, .mark, &at);
     }
     finish(&ctx);
     const mutable = demoteMutable(&ctx);
@@ -60,7 +79,7 @@ pub fn partitionImage(vm: *Vm, scratch: []u8) u32 {
         at = 16;
         while (at < heap.top) : (at += heap.header(at).size) {
             const h = heap.headerMut(at);
-            if ((if (h.mark == traced) h.kind else heap_mod.Kind.object) != group) continue;
+            if ((if (ctx.marked(at)) h.kind else heap_mod.Kind.object) != group) continue;
             h.forward = next;
             next += h.size;
         }
@@ -68,12 +87,11 @@ pub fn partitionImage(vm: *Vm, scratch: []u8) u32 {
     }
     assert(next == heap.top);
     @memset(scratch[4..16], 0);
-    ctx.mode = .update;
-    roots(&ctx);
+    roots(&ctx, .relink);
     at = 16;
     while (at < heap.top) : (at += heap.header(at).size) {
         const h = heap.headerMut(at);
-        fields(&ctx, at);
+        fields(&ctx, .relink, at);
         h.mark = unmarked;
         @memcpy(scratch[h.forward..][0..h.size], heap.bytes[at..][0..h.size]);
     }
@@ -84,7 +102,6 @@ pub fn partitionImage(vm: *Vm, scratch: []u8) u32 {
 
 const Ctx = struct {
     vm: *Vm,
-    mode: Mode,
     top: u32 = 0,
     overflow: bool = false,
     bad: u32 = 0,
@@ -95,7 +112,98 @@ const Ctx = struct {
     /// In a check, one bit per 16 bytes of heap, set where a cell starts, when `Vm.marks` has
     /// room for it. Without it a check takes a `traced` mark byte as a cell's start.
     starts: ?[]const u32 = null,
+    /// One bit per 16 bytes from offset 0, set over every 16 bytes of each marked cell, so a
+    /// run of set bits is a run of adjacent live cells.
+    bits: []u32 = &.{},
+    /// For each bitmap word above `base`, the destination of the first 16 bytes it covers, less
+    /// 16 for each live granule below `base` in the same word.
+    table: []u32 = &.{},
+    /// The mark stack, the rest of `Vm.marks`.
+    stack: []u32 = &.{},
+    /// Whether `table` holds the pending bits: one at the start of each cell marked while the
+    /// stack was full, which marking traces before the table is built.
+    pending: bool = false,
+    frozen: u32 = 0,
+    /// Where sliding starts: cells below it keep their offsets.
+    base: u32 = 16,
+    /// The end of the live cells from `base` on that precede the first dead one, which keep
+    /// their offsets too.
+    stable: u32 = 16,
+    /// The live store that keeps its offset behind a free gap, and the gap's size.
+    gap_cell: u32 = std.math.maxInt(u32),
+    gap_extra: u32 = 0,
+    /// Large live byte stores in marking order, the candidates for `gap_cell`.
+    stores: [4]u32 = @splat(0),
+    store_count: u32 = 0,
+
+    fn marked(ctx: *const Ctx, at: u32) callconv(heap_mod.hot) bool {
+        return ctx.bits[at >> 9] >> @intCast((at >> 4) & 31) & 1 != 0;
+    }
+
+    /// The offset a live cell at `at` slides to.
+    fn forward(ctx: *const Ctx, at: u32) callconv(heap_mod.hot) u32 {
+        if (at < ctx.stable) return at;
+        const below = ctx.bits[at >> 9] & lowMask((at >> 4) & 31);
+        const to = ctx.table[at >> 9] + 16 * @as(u32, @popCount(below));
+        return if (at >= ctx.gap_cell) to + ctx.gap_extra else to;
+    }
+
+    /// The first live cell at or past `from`, a cell boundary, or the top when none is below
+    /// it. A plain offset, not an optional, keeps the hot loops' result in a register.
+    fn nextLive(ctx: *const Ctx, from: u32) u32 {
+        const top = ctx.vm.heap.top;
+        if (from >= top) return top;
+        const last = (top - 1) >> 9;
+        var w = from >> 9;
+        var word = ctx.bits[w] & ~lowMask((from >> 4) & 31);
+        while (word == 0) {
+            if (w >= last) return top;
+            w += 1;
+            word = ctx.bits[w];
+        }
+        return @min(top, (w << 9) + (@as(u32, @ctz(word)) << 4));
+    }
 };
+
+/// The bits below bit `n` of a word, for `n` below 32.
+fn lowMask(n: u32) u32 {
+    assert(n < 32);
+    return (@as(u32, 1) << @intCast(n)) - 1;
+}
+
+/// Sets or clears the bits of the 16-byte granules a cell of `size` bytes at `at` spans.
+fn fill(bits: []u32, at: u32, size: u32, set: bool) callconv(heap_mod.hot) void {
+    assert(size >= 16);
+    var g = at >> 4;
+    const end = g + (size >> 4);
+    while (g < end) {
+        const off = g & 31;
+        const n = @min(32 - off, end - g);
+        const mask = if (n == 32) ~@as(u32, 0) else lowMask(n) << @intCast(off);
+        if (set) bits[g >> 5] |= mask else bits[g >> 5] &= ~mask;
+        g += n;
+    }
+}
+
+/// A context for marking: the bitmap cleared over the mutable heap, the table after it, and
+/// the mark stack in the rest of `Vm.marks`.
+fn beginMark(vm: *Vm) Ctx {
+    const heap = &vm.heap;
+    // The bitmap and the table cover the whole heap, so the stack holds the words a host
+    // sized it for. Only the words up to the top need clearing.
+    const words = (heap.bytes.len >> 9) + 1;
+    assert(vm.marks.len >= markWords(heap.bytes.len, min_stack));
+    const bits = vm.marks[0..words];
+    @memset(bits[heap.frozen >> 9 .. (heap.top >> 9) + 1], 0);
+    return .{
+        .vm = vm,
+        .bits = bits,
+        .table = vm.marks[words..][0..words],
+        .stack = vm.marks[2 * words ..],
+        .frozen = heap.frozen,
+        .base = @max(vm.pinned, 16),
+    };
+}
 
 pub fn collect(vm: *Vm) void {
     const need = vm.heap.need;
@@ -136,12 +244,12 @@ pub const Retry = struct {
 };
 
 fn compactHeap(vm: *Vm) void {
-    var ctx: Ctx = .{ .vm = vm, .mode = .mark };
     vm.mark_top = 0;
     for (vm.frames[0..vm.fp]) |f| {
         liveness.prune(&vm.heap, f.code, f.pc, vm.stack[f.base..vm.sp], vm.marks);
     }
-    roots(&ctx);
+    var ctx = beginMark(vm);
+    roots(&ctx, .mark);
     finish(&ctx);
     // Each round marks at least one cell or ends, so the rounds are bounded by the heap.
     while (ephemerons(&ctx)) finish(&ctx);
@@ -149,12 +257,10 @@ fn compactHeap(vm: *Vm) void {
     if (ctx.sparse != 0) compact(&ctx);
     const before = vm.heap.top - vm.pinned;
     vm.buffer_gap = 0;
-    const live = forward(vm);
+    const live = buildTable(&ctx);
     vm.buffer_request = 0;
-    ctx.mode = .update;
-    roots(&ctx);
-    updateCells(&ctx);
-    slide(vm);
+    roots(&ctx, .update);
+    relocate(&ctx);
     assert(vm.heap.top == live);
     // A rotating live set can keep just over half the heap. Budget one replacement
     // plus a quarter for temporaries. Grow faster only if less than a fifth died.
@@ -168,65 +274,60 @@ fn compactHeap(vm: *Vm) void {
 }
 
 /// Visits every root reference.
-fn traceFrames(ctx: *Ctx, frames: []vm_mod.Frame) void {
+fn traceFrames(ctx: *Ctx, mode: Mode, frames: []vm_mod.Frame) void {
     for (frames) |*f| {
-        ref(ctx, &f.closure);
-        ref(ctx, &f.code);
-        value(ctx, &f.this);
-        value(ctx, &f.rest);
-        value(ctx, &f.args);
-        value(ctx, &f.new_target);
-        ref(ctx, &f.promise);
-        ref(ctx, &f.derived);
+        rootRef(ctx, mode, &f.closure);
+        rootRef(ctx, mode, &f.code);
+        rootValue(ctx, mode, &f.this);
+        rootValue(ctx, mode, &f.rest);
+        rootValue(ctx, mode, &f.args);
+        rootValue(ctx, mode, &f.new_target);
+        rootRef(ctx, mode, &f.promise);
+        rootRef(ctx, mode, &f.derived);
     }
 }
 
-fn roots(ctx: *Ctx) void {
+fn roots(ctx: *Ctx, mode: Mode) void {
     const vm = ctx.vm;
-    for (vm.stack[0..vm.sp]) |*v| value(ctx, v);
-    traceFrames(ctx, vm.frames[0..vm.fp]);
+    for (vm.stack[0..vm.sp]) |*v| rootValue(ctx, mode, v);
+    traceFrames(ctx, mode, vm.frames[0..vm.fp]);
     for (vm.agents) |*agent| {
-        for (agent.stack) |*v| value(ctx, v);
-        traceFrames(ctx, agent.frames);
-        value(ctx, &agent.exception);
+        for (agent.stack) |*v| rootValue(ctx, mode, v);
+        traceFrames(ctx, mode, agent.frames);
+        rootValue(ctx, mode, &agent.exception);
     }
-    value(ctx, &vm.entry);
+    rootValue(ctx, mode, &vm.entry);
     inline for (@typeInfo(vm_mod.Realm).@"struct".field_names) |name|
-        ref(ctx, &@field(vm.realm, name));
-    ref(ctx, &vm.jobs);
-    ref(ctx, &vm.pending_derived);
-    value(ctx, &vm.exception);
-    value(ctx, &vm.current_native);
-    for (&vm.extra_roots) |*v| value(ctx, v);
+        rootRef(ctx, mode, &@field(vm.realm, name));
+    rootRef(ctx, mode, &vm.jobs);
+    rootRef(ctx, mode, &vm.pending_derived);
+    rootValue(ctx, mode, &vm.exception);
+    rootValue(ctx, mode, &vm.current_native);
+    for (&vm.extra_roots) |*v| rootValue(ctx, mode, v);
 }
 
-fn value(ctx: *Ctx, v: *Value) void {
-    // A value from a snapshot may carry any bits, which `tag` asserts against.
-    const raw_tag: u16 = @truncate(@backingInt(v.*) >> 32);
-    if (ctx.mode == .check and !v.isNumber() and raw_tag > @backingInt(heap_mod.Tag.bigint)) {
-        ctx.bad += 1;
-        return;
+/// Visits one root reference out of line, with the mode chosen at run time: the roots hold
+/// about a hundred sites, and a visit inlined at each, per mode, grew the collector tenfold.
+noinline fn rootRef(ctx: *Ctx, mode: Mode, at: *u32) void {
+    switch (mode) {
+        inline else => |m| ref(ctx, m, at),
     }
+}
+
+/// Visits one root value out of line, as `rootRef` does.
+noinline fn rootValue(ctx: *Ctx, mode: Mode, v: *Value) void {
+    switch (mode) {
+        inline else => |m| value(ctx, m, v),
+    }
+}
+
+fn value(ctx: *Ctx, comptime mode: Mode, v: *Value) callconv(heap_mod.hot) void {
+    if (mode == .check) return checkValue(ctx, v);
     const t = v.tag() orelse return;
     if (t != .string and t != .object and t != .symbol and t != .bigint) return;
     var at = v.payload();
-    // A string, an object, and a symbol always name a cell (`Value.object` asserts it).
-    if (ctx.mode == .check and at == 0) {
-        ctx.bad += 1;
-        return;
-    }
-    const bad = ctx.bad;
-    ref(ctx, &at);
-    // A string or a symbol is a string cell, and a BigInt a raw bytes cell. An object value may
-    // also hold an engine's own raw or code cell, such as a closure's code in a constant.
-    if (ctx.mode == .check and ctx.bad == bad and at != 0 and t == .bigint) {
-        const h = ctx.vm.heap.header(at);
-        const bytes = @backingInt(heap_mod.RawKind.bytes);
-        if (h.kind != .raw or h.flags != bytes or h.len % 4 != 0 or h.pad > 1) ctx.bad += 1;
-    } else if (ctx.mode == .check and ctx.bad == bad and at != 0 and t != .object) {
-        if (ctx.vm.heap.header(at).kind != .string) ctx.bad += 1;
-    }
-    if (ctx.mode == .update) v.* = switch (t) {
+    ref(ctx, mode, &at);
+    if (mode == .update or mode == .relink) v.* = switch (t) {
         .string => Value.string(at),
         .symbol => Value.symbol(at),
         .bigint => Value.bigint(at),
@@ -234,48 +335,88 @@ fn value(ctx: *Ctx, v: *Value) void {
     };
 }
 
-fn ref(ctx: *Ctx, at: *u32) void {
+fn checkValue(ctx: *Ctx, v: *Value) void {
+    // A value from a snapshot may carry any bits, which `tag` asserts against.
+    const raw_tag: u16 = @truncate(@backingInt(v.*) >> 32);
+    if (!v.isNumber() and raw_tag > @backingInt(heap_mod.Tag.bigint)) {
+        ctx.bad += 1;
+        return;
+    }
+    const t = v.tag() orelse return;
+    if (t != .string and t != .object and t != .symbol and t != .bigint) return;
+    var at = v.payload();
+    // A string, an object, and a symbol always name a cell (`Value.object` asserts it).
+    if (at == 0) {
+        ctx.bad += 1;
+        return;
+    }
+    const bad = ctx.bad;
+    ref(ctx, .check, &at);
+    // A string or a symbol is a string cell, and a BigInt a raw bytes cell. An object value may
+    // also hold an engine's own raw or code cell, such as a closure's code in a constant.
+    if (ctx.bad == bad and t == .bigint) {
+        const h = ctx.vm.heap.header(at);
+        const bytes = @backingInt(heap_mod.RawKind.bytes);
+        if (h.kind != .raw or h.flags != bytes or h.len % 4 != 0 or h.pad > 1) ctx.bad += 1;
+    } else if (ctx.bad == bad and t != .object) {
+        if (ctx.vm.heap.header(at).kind != .string) ctx.bad += 1;
+    }
+}
+
+fn ref(ctx: *Ctx, comptime mode: Mode, at: *u32) callconv(heap_mod.hot) void {
     if (at.* == 0) return;
     const heap = &ctx.vm.heap;
-    switch (ctx.mode) {
-        .mark => {
-            if (at.* < heap.frozen) return;
-            const h = heap.headerMut(at.*);
-            if (h.mark != unmarked) return;
-            // Only symbols can act as weak keys among leaves. Keep those on the stack
-            // so ephemerons detects progress when a value makes another key live.
-            if ((h.kind == .string and h.flags & heap_mod.symbol_flag == 0) or
-                (h.kind == .raw and h.flags == @backingInt(heap_mod.RawKind.bytes)))
-            {
-                h.mark = traced;
-                return;
-            }
-            h.mark = marked;
-            if (ctx.top < ctx.vm.marks.len) {
-                ctx.vm.marks[ctx.top] = at.*;
-                ctx.top += 1;
-            } else ctx.overflow = true;
-        },
-        .update => at.* = heap.header(at.*).forward,
+    switch (mode) {
+        .mark => if (at.* >= ctx.frozen and !ctx.marked(at.*)) markCell(ctx, at.*),
+        .update => at.* = ctx.forward(at.*),
+        .relink => at.* = heap.header(at.*).forward,
         .check => {
             const ok = at.* % 16 == 0 and at.* >= 16 and at.* < heap.top and cellStart(ctx, at.*);
             if (!ok) ctx.bad += 1;
         },
-        .taint => if (heap.header(at.*).mark != traced) {
+        .taint => if (!ctx.marked(at.*)) {
             ctx.bad += 1;
         },
     }
+}
+
+/// Marks a mutable cell no earlier visit marked, and queues it unless it holds no reference.
+fn markCell(ctx: *Ctx, at: u32) void {
+    assert(at >= ctx.frozen);
+    assert(!ctx.marked(at));
+    const h = ctx.vm.heap.header(at);
+    fill(ctx.bits, at, h.size, true);
+    // Only symbols can act as weak keys among leaves. Keep those on the stack so ephemerons
+    // detects progress when a value makes another key live.
+    if (h.kind == .string and h.flags & heap_mod.symbol_flag == 0) return;
+    if (h.kind == .raw and h.flags == @backingInt(heap_mod.RawKind.bytes)) {
+        // A store that may keep its offset behind a gap for a buffer about to retry.
+        if (ctx.vm.buffer_request != 0 and h.size >= Vm.collection_window and
+            ctx.store_count < ctx.stores.len)
+        {
+            ctx.stores[ctx.store_count] = at;
+            ctx.store_count += 1;
+        }
+        return;
+    }
+    if (ctx.top < ctx.stack.len) {
+        ctx.stack[ctx.top] = at;
+        ctx.top += 1;
+        return;
+    }
+    if (!ctx.pending) @memset(ctx.table[0 .. (ctx.vm.heap.top >> 9) + 1], 0);
+    ctx.pending = true;
+    ctx.overflow = true;
+    ctx.table[at >> 9] |= @as(u32, 1) << @intCast((at >> 4) & 31);
 }
 
 /// Unmarks each object that code reaches, such as a tagged template's site, then each traced
 /// cell that refers to an unmarked one, directly or through others. No collection traces the
 /// frozen region, so a frozen cell must never refer to a mutable one. Returns the count.
 fn demoteMutable(ctx: *Ctx) u32 {
-    assert(ctx.mode == .mark);
     assert(ctx.top == 0);
+    assert(ctx.bits.len > 0);
     const heap = &ctx.vm.heap;
-    ctx.mode = .taint;
-    defer ctx.mode = .mark;
     var changed = true;
     var passes: u32 = 0;
     var count: u32 = 0;
@@ -286,11 +427,11 @@ fn demoteMutable(ctx: *Ctx) u32 {
         var at: u32 = 16;
         while (at < heap.top) : (at += heap.header(at).size) {
             const h = heap.headerMut(at);
-            if (h.mark != traced) continue;
+            if (!ctx.marked(at)) continue;
             ctx.bad = 0;
-            if (h.kind != .object) fields(ctx, at);
+            if (h.kind != .object) fields(ctx, .taint, at);
             if (h.kind != .object and ctx.bad == 0) continue;
-            h.mark = unmarked;
+            fill(ctx.bits, at, h.size, false);
             changed = true;
             count += 1;
         }
@@ -299,9 +440,8 @@ fn demoteMutable(ctx: *Ctx) u32 {
     return count;
 }
 
-/// Traces every marked cell, rescanning the heap after the mark stack overflowed.
+/// Traces every marked cell, rescanning the marked cells after the mark stack overflowed.
 fn finish(ctx: *Ctx) void {
-    assert(ctx.mode == .mark);
     drain(ctx);
     while (ctx.overflow) {
         ctx.overflow = false;
@@ -309,20 +449,21 @@ fn finish(ctx: *Ctx) void {
         drain(ctx);
     }
     assert(ctx.top == 0);
+    assert(!ctx.overflow);
 }
 
 /// Whether the key at `v`, an object or a symbol, is marked.
 fn keyLive(ctx: *Ctx, v: Value) bool {
-    assert(ctx.mode == .mark);
+    assert(ctx.bits.len > 0);
     assert(v != .hole);
     const t = v.tag() orelse return true;
     if (t != .object and t != .symbol) return true;
-    return v.payload() < ctx.vm.heap.frozen or ctx.vm.heap.header(v.payload()).mark != unmarked;
+    return v.payload() < ctx.frozen or ctx.marked(v.payload());
 }
 
 /// Marks the value of each weak entry whose key is marked. Whether it marked any cell.
 fn ephemerons(ctx: *Ctx) bool {
-    assert(ctx.mode == .mark);
+    assert(ctx.bits.len > 0);
     assert(ctx.top == 0);
     var at = ctx.weak;
     var progress = false;
@@ -334,7 +475,7 @@ fn ephemerons(ctx: *Ctx) bool {
         while (i < o.b) : (i += 1) {
             const k = entries[i * 2];
             if (k == .hole or !keyLive(ctx, k)) continue;
-            value(ctx, &entries[i * 2 + 1]);
+            value(ctx, .mark, &entries[i * 2 + 1]);
             if (ctx.top > 0 or ctx.overflow) progress = true;
         }
     }
@@ -344,7 +485,7 @@ fn ephemerons(ctx: *Ctx) bool {
 /// Drops the weak entries whose keys died and packs the rest at the front, since a weak
 /// table's order is never observable. Ends each table's link, as `d` holds no index now.
 fn clearDead(ctx: *Ctx) void {
-    assert(ctx.mode == .mark);
+    assert(ctx.bits.len > 0);
     assert(ctx.top == 0);
     var at = ctx.weak;
     var tables: u32 = 0;
@@ -386,13 +527,15 @@ fn sparse(o: *const heap_mod.Object) bool {
 /// into a collection's entries is an iterator's (`iter.start`), and natives hold one only
 /// within an instruction, so none is missed.
 fn compact(ctx: *Ctx) void {
-    assert(ctx.mode == .mark);
+    assert(ctx.bits.len > 0);
     const heap = &ctx.vm.heap;
-    var at: u32 = 16;
-    while (at < heap.top) : (at += heap.header(at).size) {
-        const h = heap.header(at);
-        if (h.mark == unmarked or h.kind != .object or heap.obj(at).class != .iter) continue;
-        const it = heap.objMut(at);
+    var at: u32 = @max(16, ctx.frozen);
+    var live = ctx.nextLive(at);
+    while (live < heap.top) : (live = ctx.nextLive(at)) {
+        at = live + heap.header(live).size;
+        const h = heap.header(live);
+        if (h.kind != .object or heap.obj(live).class != .iter) continue;
+        const it = heap.objMut(live);
         // Modes 0 to 2 are built-in iterators, whose `b` is a position. A user record's mode
         // starts at `protocol.user_min`.
         if (it.c > 2 or !it.value.isObject()) continue;
@@ -403,7 +546,7 @@ fn compact(ctx: *Ctx) void {
         for (0..@min(it.b, src.b)) |i| kept += @intFromBool(entries[i * 2] != .hole);
         it.b = kept;
     }
-    assert(at == heap.top);
+    assert(at <= heap.top);
     var c = ctx.sparse;
     while (c != 0) {
         const o = heap.objMut(c);
@@ -428,115 +571,117 @@ fn compact(ctx: *Ctx) void {
 fn drain(ctx: *Ctx) void {
     while (ctx.top > 0) {
         ctx.top -= 1;
-        const at = ctx.vm.marks[ctx.top];
-        ctx.vm.heap.headerMut(at).mark = traced;
-        fields(ctx, at);
+        fields(ctx, .mark, ctx.stack[ctx.top]);
     }
     assert(ctx.top == 0);
 }
 
+/// Traces each cell marked while the mark stack was full, clearing its pending bit.
 fn rescan(ctx: *Ctx) void {
-    var at: u32 = 16;
-    const heap = &ctx.vm.heap;
-    while (at < heap.top) {
-        const h = heap.headerMut(at);
-        const size = h.size;
-        if (h.mark == marked) {
-            h.mark = traced;
-            fields(ctx, at);
+    assert(ctx.pending);
+    assert(ctx.top == 0);
+    for (ctx.table[0 .. (ctx.vm.heap.top >> 9) + 1], 0..) |*word, w| {
+        while (word.* != 0) {
+            const bit: u5 = @intCast(@ctz(word.*));
+            word.* &= word.* - 1;
+            fields(ctx, .mark, (@as(u32, @intCast(w)) << 9) + (@as(u32, bit) << 4));
         }
-        at += size;
     }
-    assert(at == heap.top);
 }
 
 /// Visits the references a cell holds.
-fn fields(ctx: *Ctx, at: u32) void {
+fn fields(ctx: *Ctx, comptime mode: Mode, at: u32) void {
     const heap = &ctx.vm.heap;
     switch (heap.header(at).kind) {
         .string => {},
         .raw => switch (@as(heap_mod.RawKind, @fromBackingInt(heap.header(at).flags))) {
             .bytes => {},
-            .values => for (heap.rawMut(Value, at)) |*v| value(ctx, v),
+            .values => for (heap.rawMut(Value, at)) |*v| value(ctx, mode, v),
             .props => for (heap.rawMut(heap_mod.Prop, at)) |*p| {
-                ref(ctx, &p.key);
-                value(ctx, &p.value);
+                ref(ctx, mode, &p.key);
+                value(ctx, mode, &p.value);
             },
         },
         .code => {
             const c = heap.codeMut(at);
-            ref(ctx, &c.code);
-            ref(ctx, &c.consts);
-            ref(ctx, &c.caps);
-            ref(ctx, &c.lines);
-            ref(ctx, &c.name);
-            ref(ctx, &c.names);
-            ref(ctx, &c.text);
+            ref(ctx, mode, &c.code);
+            ref(ctx, mode, &c.consts);
+            ref(ctx, mode, &c.caps);
+            ref(ctx, mode, &c.lines);
+            ref(ctx, mode, &c.name);
+            ref(ctx, mode, &c.names);
+            ref(ctx, mode, &c.text);
         },
-        .object => objectFields(ctx, at),
+        .object => objectFields(ctx, mode, at),
     }
 }
 
-fn objectFields(ctx: *Ctx, at: u32) void {
+/// Marks a raw cell an object owns without tracing it, as its owner traces it in place.
+fn markOwned(ctx: *Ctx, at: u32) void {
+    assert(at >= ctx.frozen);
+    assert(!ctx.marked(at));
+    fill(ctx.bits, at, ctx.vm.heap.header(at).size, true);
+}
+
+fn objectFields(ctx: *Ctx, comptime mode: Mode, at: u32) void {
+    const updating = mode == .update or mode == .relink;
     const o = ctx.vm.heap.objMut(at);
-    if (o.class == .closure or o.class == .native or o.class == .regexp) ref(ctx, &o.pad2);
-    ref(ctx, &o.proto);
-    if (o.props != 0 and o.props == at + heap_mod.inline_props) return inlineProps(ctx, at);
-    ref(ctx, &o.props);
+    if (o.class == .closure or o.class == .native or o.class == .regexp) ref(ctx, mode, &o.pad2);
+    ref(ctx, mode, &o.proto);
+    if (o.props != 0 and o.props == at + heap_mod.inline_props) return inlineProps(ctx, mode, at);
+    ref(ctx, mode, &o.props);
     // `vm.props` reads `count` entries past `props` without the cell's header, so a checked
     // heap keeps them inside a props cell.
-    if (ctx.mode == .check and o.props != 0 and !propsFit(ctx.vm, o)) ctx.bad += 1;
+    if (mode == .check and o.props != 0 and !propsFit(ctx.vm, o)) ctx.bad += 1;
     // A collection's `b` entries, `c` of them live, index its entries cell (`natives.zig`), and
     // marking and lookups read them without checks.
     const table = switch (o.class) {
         .map, .set, .weakmap, .weakset, .registry => true,
         else => false,
     };
-    if (ctx.mode == .check and table and !entriesFit(ctx.vm, o)) ctx.bad += 1;
-    value(ctx, &o.value);
+    if (mode == .check and table and !entriesFit(ctx.vm, o)) ctx.bad += 1;
+    value(ctx, mode, &o.value);
     switch (o.class) {
         // Slots at and past an array's length are dead, though shrinking left their values:
         // marking clears them and traces the rest, so a popped value can die.
-        .array => if (ctx.mode == .mark and o.a != 0) {
-            const h = ctx.vm.heap.headerMut(o.a);
-            assert(h.mark == unmarked);
-            h.mark = traced;
+        .array => if (mode == .mark and o.a >= ctx.frozen and o.a != 0) {
+            markOwned(ctx, o.a);
             const elems = ctx.vm.heap.rawMut(Value, o.a);
             assert(o.c <= elems.len);
             for (elems[o.buffered()..]) |*e| e.* = .hole;
-            for (elems[0..o.buffered()]) |*e| value(ctx, e);
-        } else ref(ctx, &o.a),
-        .accessor, .dom_exception, .array_buffer => ref(ctx, &o.a),
+            for (elems[0..o.buffered()]) |*e| value(ctx, mode, e);
+        } else ref(ctx, mode, &o.a),
+        .accessor, .dom_exception, .array_buffer => ref(ctx, mode, &o.a),
         // Marking keeps a weak table's entries cell without tracing it (`ephemerons`).
-        .weakmap, .weakset, .registry => if (ctx.mode == .mark) {
-            if (o.a != 0) ctx.vm.heap.headerMut(o.a).mark = traced;
+        .weakmap, .weakset, .registry => if (mode == .mark) {
+            if (o.a >= ctx.frozen and o.a != 0) markOwned(ctx, o.a);
             o.d = ctx.weak;
             ctx.weak = at;
         } else {
-            ref(ctx, &o.a);
-            if (ctx.mode == .update) o.d = 0;
+            ref(ctx, mode, &o.a);
+            if (updating) o.d = 0;
         },
         .map, .set => {
-            ref(ctx, &o.a);
-            if (ctx.mode == .mark and sparse(o)) {
+            ref(ctx, mode, &o.a);
+            if (mode == .mark and sparse(o)) {
                 o.d = ctx.sparse;
                 ctx.sparse = at;
             }
             // The hash index (`natives.zig`, `index_min`) is never marked, so it is garbage
             // after this collection, and the moved keys hash anew: the next lookup builds it.
-            if (ctx.mode == .update) o.d = 0;
+            if (updating) o.d = 0;
         },
         .promise => {
-            ref(ctx, &o.a);
-            ref(ctx, &o.d);
+            ref(ctx, mode, &o.a);
+            ref(ctx, mode, &o.d);
         },
         .closure => {
-            ref(ctx, &o.a);
-            ref(ctx, &o.b);
-            ref(ctx, &o.d);
+            ref(ctx, mode, &o.a);
+            ref(ctx, mode, &o.b);
+            ref(ctx, mode, &o.d);
         },
         .proxy, .activation, .regexp => {
-            if (ctx.mode == .mark and o.class == .activation) {
+            if (mode == .mark and o.class == .activation) {
                 const h = &ctx.vm.heap;
                 const values = h.rawMut(Value, o.a);
                 const meta = h.raw(u32, o.b);
@@ -545,18 +690,18 @@ fn objectFields(ctx: *Ctx, at: u32) void {
                     values[1].payload(),
                     meta[0],
                     values[5..][0..meta[1]],
-                    ctx.vm.marks[ctx.top..],
+                    ctx.stack[ctx.top..],
                 );
             }
-            ref(ctx, &o.a);
-            ref(ctx, &o.b);
+            ref(ctx, mode, &o.a);
+            ref(ctx, mode, &o.b);
         },
         // An async generator's request queue (`__intrinsics.asyncState`).
-        .generator => ref(ctx, &o.d),
+        .generator => ref(ctx, mode, &o.d),
         .iter => {
-            ref(ctx, &o.a);
-            ref(ctx, &o.d);
-            if (o.bits & heap_mod.b_cell != 0) ref(ctx, &o.b);
+            ref(ctx, mode, &o.a);
+            ref(ctx, mode, &o.d);
+            if (o.bits & heap_mod.b_cell != 0) ref(ctx, mode, &o.b);
         },
         .plain, .native, .box, .err, .date, .weakref, .disposable, .typed, .data_view => {},
     }
@@ -565,29 +710,33 @@ fn objectFields(ctx: *Ctx, at: u32) void {
 /// Visits a plain object's inline property table (`heap.inline_props`), which moves with the
 /// object, so updating points `props` at the object's new offset. A table that overruns its
 /// cell, as a forged snapshot could hold, fails the check and is not read.
-fn inlineProps(ctx: *Ctx, at: u32) void {
+fn inlineProps(ctx: *Ctx, comptime mode: Mode, at: u32) void {
     const heap = &ctx.vm.heap;
     const o = heap.objMut(at);
     const fits = o.class == .plain and o.count <= o.cap and
         @as(u64, o.cap) * @sizeOf(heap_mod.Prop) + 48 <= heap.header(at).size;
     if (!fits) {
-        assert(ctx.mode == .check);
+        assert(mode == .check);
         ctx.bad += 1;
         return;
     }
     const base: [*]heap_mod.Prop = @ptrCast(@alignCast(&heap.bytes[at + 48]));
     for (base[0..o.count]) |*p| {
-        ref(ctx, &p.key);
-        value(ctx, &p.value);
+        ref(ctx, mode, &p.key);
+        value(ctx, mode, &p.value);
     }
-    if (ctx.mode == .update) o.props = heap.header(at).forward + heap_mod.inline_props;
+    switch (mode) {
+        .update => o.props = ctx.forward(at) + heap_mod.inline_props,
+        .relink => o.props = heap.header(at).forward + heap_mod.inline_props,
+        else => {},
+    }
     assert(o.props % 16 == 0);
 }
 
 /// Whether a cell starts at `at`, below the heap's top, during a check.
 fn cellStart(ctx: *const Ctx, at: u32) bool {
-    assert(ctx.mode == .check);
     assert(at < ctx.vm.heap.top);
+    assert(at % 16 == 0);
     const bits = ctx.starts orelse return ctx.vm.heap.header(at).mark == traced;
     return bits[at / 16 / 32] & (@as(u32, 1) << @intCast(at / 16 % 32)) != 0;
 }
@@ -612,94 +761,120 @@ fn propsFit(vm: *Vm, o: *const heap_mod.Object) bool {
     return o.count <= o.cap and @as(u64, o.cap) * @sizeOf(heap_mod.Prop) <= h.size - 16;
 }
 
-/// Gives each live cell its offset after sliding. Returns the new top. A live cell below
-/// `pinned` keeps its offset, and sliding starts at `pinned`.
-fn forward(vm: *Vm) u32 {
-    const heap = &vm.heap;
-    assert(vm.pinned <= heap.top);
-    var at: u32 = @max(16, heap.frozen);
-    while (at < vm.pinned) : (at += heap.header(at).size) {
-        const h = heap.headerMut(at);
-        if (h.mark != unmarked) h.forward = at;
-    }
-    assert(at == @max(vm.pinned, 16));
-    var to: u32 = at;
-    while (at < heap.top) {
-        const h = heap.headerMut(at);
-        if (h.mark == unmarked) {
-            // Update and slide can skip a whole discarded batch in one step.
-            const start = at;
-            at += h.size;
-            while (at < heap.top and heap.header(at).mark == unmarked) at += heap.header(at).size;
-            h.size = at - start;
-            continue;
+/// Fills the offset table from the bitmap and returns the new top. A live cell below `base`
+/// keeps its offset, and sliding starts at `base`. For a buffer about to retry, the first
+/// large store that a gap of its own size or the request's would precede keeps its offset.
+fn buildTable(ctx: *Ctx) u32 {
+    const heap = &ctx.vm.heap;
+    const base = ctx.base;
+    assert(base <= heap.top);
+    assert(ctx.top == 0);
+    ctx.stable = base;
+    if (base == heap.top) return base;
+    const first = base >> 9;
+    const last = (heap.top - 1) >> 9;
+    const word = ctx.bits[first];
+    const below = word & lowMask((base >> 4) & 31);
+    ctx.table[first] = base - 16 * @as(u32, @popCount(below));
+    var to = base + 16 * @as(u32, @popCount(word & ~below));
+    // While every granule so far is live, no cell has moved.
+    var dense = word | below == ~@as(u32, 0) or to == heap.top;
+    if (!dense) ctx.stable = (first << 9) + 16 * @as(u32, @ctz(~(word | below)));
+    for (ctx.table[first + 1 .. last + 1], ctx.bits[first + 1 .. last + 1], first + 1..) |*t, w, i| {
+        t.* = to;
+        to += 16 * @as(u32, @popCount(w));
+        if (dense and w != ~@as(u32, 0)) {
+            dense = false;
+            ctx.stable = @intCast((i << 9) + 16 * @as(u32, @ctz(~w)));
         }
+    }
+    if (dense) ctx.stable = to;
+    ctx.stable = @max(ctx.stable, base);
+    assert(ctx.stable <= to);
+    if (ctx.store_count == 0) return to;
+    // The lowest qualifying store wins, so one scan finds it without sorting.
+    var gap_cell: u32 = heap.top;
+    for (ctx.stores[0..ctx.store_count]) |at| {
+        if (at < base or at >= gap_cell) continue;
+        const dest = ctx.forward(at);
+        const size = heap.header(at).size;
         // A gap smaller than the live store forces another collection as sizes ramp up.
-        if (vm.buffer_request != 0 and vm.buffer_gap == 0 and
-            at - to >= @max(h.size, vm.buffer_request) and
-            h.size >= Vm.collection_window and h.kind == .raw and
-            h.flags == @backingInt(heap_mod.RawKind.bytes))
-        {
-            vm.buffer_gap = to;
-            to = at;
-        }
-        h.forward = to;
-        to += h.size;
-        at += h.size;
+        if (at - dest < @max(size, ctx.vm.buffer_request)) continue;
+        gap_cell = at;
     }
-    assert(to <= heap.top);
-    return to;
+    if (gap_cell == heap.top) return to;
+    ctx.vm.buffer_gap = ctx.forward(gap_cell);
+    ctx.gap_cell = gap_cell;
+    ctx.gap_extra = gap_cell - ctx.vm.buffer_gap;
+    return to + ctx.gap_extra;
 }
 
-fn updateCells(ctx: *Ctx) void {
+/// Rewrites the references of every live mutable cell through the offset table and clears its
+/// mark, then slides each run of adjacent live cells above `base` down with one move. A cell's
+/// rewrite reads only its own fields and the table, and each run moves only to bytes no later
+/// cell occupies, so one pass in address order does both. A dead cell below `base` stays where
+/// it is as a bytes cell, which holds no reference, so the heap stays walkable.
+fn relocate(ctx: *Ctx) void {
     const heap = &ctx.vm.heap;
     var at: u32 = @max(16, heap.frozen);
-    while (at < heap.top) {
-        const size = heap.header(at).size;
-        if (heap.header(at).mark != unmarked) fields(ctx, at);
-        at += size;
-    }
-    assert(at == heap.top);
-}
-
-/// Slides the live cells above `pinned` down in order. A dead cell below `pinned` stays where
-/// it is as a bytes cell, which holds no reference, so the heap stays walkable.
-fn slide(vm: *Vm) void {
-    const heap = &vm.heap;
-    var at: u32 = @max(16, heap.frozen);
-    while (at < vm.pinned) : (at += heap.header(at).size) {
-        const h = heap.headerMut(at);
-        if (h.mark != unmarked) {
-            assert(h.forward == at);
-            h.mark = unmarked;
+    while (at < ctx.base) : (at += heap.header(at).size) {
+        if (ctx.marked(at)) {
+            fields(ctx, .update, at);
             continue;
         }
+        const h = heap.headerMut(at);
         h.kind = .raw;
         h.flags = @backingInt(heap_mod.RawKind.bytes);
         h.len = 0;
     }
-    assert(at == @max(vm.pinned, 16));
+    assert(at == ctx.base);
     var to: u32 = at;
-    while (at < heap.top) {
-        const h = heap.header(at);
+    var run_from: u32 = at;
+    var run_to: u32 = at;
+    var run_len: u32 = 0;
+    var live = ctx.nextLive(at);
+    while (live < heap.top) : (live = ctx.nextLive(at)) {
+        const h = heap.header(live);
         const size = h.size;
-        const live = h.mark != unmarked;
-        if (live) {
-            if (h.forward > to) {
-                assert(to == vm.buffer_gap);
-                assert(h.forward == at);
-                heap.gap(to, at - to);
-                to = at;
+        assert(h.mark == unmarked);
+        if (h.kind != .string) fields(ctx, .update, live);
+        if (run_from + run_len != live or live == ctx.gap_cell) {
+            move(heap, run_to, run_from, run_len);
+            if (live == ctx.gap_cell) {
+                assert(to == ctx.vm.buffer_gap);
+                heap.gap(to, live - to);
+                to = live;
             }
-            assert(h.forward == to);
-            if (at != to) @memmove(heap.bytes[to..][0..size], heap.bytes[at..][0..size]);
-            heap.headerMut(to).mark = unmarked;
-            to += size;
+            run_from = live;
+            run_to = to;
+            run_len = 0;
         }
-        at += size;
+        run_len += size;
+        to += size;
+        at = live + size;
     }
+    move(heap, run_to, run_from, run_len);
     heap.top = to;
     assert(heap.top % 16 == 0);
+}
+
+/// Moves `len` bytes of adjacent cells from `from` down to `to`.
+fn move(heap: *Heap, to: u32, from: u32, len: u32) void {
+    assert(to <= from);
+    assert(from + len <= heap.top);
+    if (to != from and len != 0) @memmove(heap.bytes[to..][0..len], heap.bytes[from..][0..len]);
+}
+
+/// Copies the cell of `size` bytes at `from` down to `to` while its bytes are in cache from its
+/// rewrite. An ascending copy is safe for an overlapping move down.
+fn copyDown(bytes: []align(16) u8, to: u32, from: u32, size: u32) void {
+    assert(to <= from);
+    assert(size % 16 == 0);
+    if (to == from) return;
+    if (size > 256) return @memmove(bytes[to..][0..size], bytes[from..][0..size]);
+    const dst: [*]align(16) @Vector(16, u8) = @ptrCast(@alignCast(bytes.ptr + to));
+    const src: [*]align(16) const @Vector(16, u8) = @ptrCast(@alignCast(bytes.ptr + from));
+    for (0..size / 16) |i| dst[i] = src[i];
 }
 
 /// Whether the heap is well formed: every cell sound and every reference on a cell's start.
@@ -749,10 +924,10 @@ pub fn verifyHeap(vm: *Vm, decoder: anytype) bool {
         } else h.mark = traced;
         at += h.size;
     }
-    var ctx: Ctx = .{ .vm = vm, .mode = .check, .starts = starts };
-    roots(&ctx);
+    var ctx: Ctx = .{ .vm = vm, .starts = starts };
+    roots(&ctx, .check);
     at = 16;
-    while (at < heap.top) : (at += heap.header(at).size) fields(&ctx, at);
+    while (at < heap.top) : (at += heap.header(at).size) fields(&ctx, .check, at);
     if (starts == null) {
         at = 16;
         while (at < heap.top) : (at += heap.header(at).size) heap.headerMut(at).mark = unmarked;

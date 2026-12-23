@@ -9,6 +9,24 @@
       "replace": ""
     },
     {
+      "id": "pending_untraced",
+      "breaks": "marking traces each cell it marked while the mark stack was full",
+      "find": "            fields(ctx, .mark, (@as(u32, @intCast(w)) << 9) + (@as(u32, bit) << 4));\n",
+      "replace": "            _ = .{ w, bit };\n"
+    },
+    {
+      "id": "range_start_only",
+      "breaks": "a marked cell's bits cover all its bytes, so the offset table counts them",
+      "find": "    fill(ctx.bits, at, h.size, true);\n    // Only symbols",
+      "replace": "    fill(ctx.bits, at, if (ctx.vm.pinned == 0) h.size else 16, true);\n    // Only symbols"
+    },
+    {
+      "id": "table_ignores_pinned_word",
+      "breaks": "live realm cells in the word where sliding starts do not shift the first destination",
+      "find": "    ctx.table[first] = base - 16 * @as(u32, @popCount(below));\n",
+      "replace": "    ctx.table[first] = base;\n"
+    },
+    {
       "id": "stale_buffer_gap",
       "breaks": "a snapshot collection drops the free span before it moves live buffers",
       "find": "    vm.buffer_gap = 0;\n",

@@ -110,22 +110,22 @@ edges from roots. The frozen prefix forms a closed graph with stable offsets, so
 stops there without writing its headers. Mutable pinned cells still require tracing.
 
 ```text
-mutable header.mark during one collection
+the mark buffer during one collection, W = heap bytes / 512 + 1 words each
 
-0 unmarked  -- first discovery -->  1 marked  -- visit fields -->  2 traced
-                                         |                             |
-                                queued or awaiting              live until slide
-                                    a rescan                           |
-0 unmarked  <------------------------- reset after relocation ---------+
+| bitmap: 1 bit per 16 bytes | table: pending bits, then offsets | stack |
+  set over every 16 bytes      a bit per cell marked on a full      the
+  of each marked cell          stack, until marking ends            rest
 ```
 
-The first visit marks a cell before pushing its offset onto the host's fixed mark stack.
-Later visits do nothing, even around cycles. Draining pops offsets and changes each mark
-to `traced` before visiting outgoing fields.
+The first visit sets the bits of every 16 bytes the cell spans, read from its header,
+and pushes its offset onto the mark stack unless the cell holds no reference. Later visits
+do nothing, even around cycles. Draining pops offsets and visits outgoing fields. Marking
+writes no header.
 
-If the stack fills, discovery still sets the mark and records overflow. After draining,
-the collector scans the heap for marked but untraced cells and traces them in place.
-It drains and repeats on further overflow. A backwards edge can force another scan.
+If the stack fills, discovery still sets the cell's bits, and sets the bit of its start
+in the table words, which serve as a pending bitmap until marking ends. After draining,
+the collector traces each pending cell and clears its bit. It drains and repeats on
+further overflow.
 
 One field visitor serves marking, offset updates and structural checks. The header kind
 and object class decide which words are offsets, which are tagged values and which carry
@@ -139,8 +139,8 @@ no references.
 | Ordinary object | Follow prototype, property storage, value and class-specific fields. An iterator's `b` needs the `b_cell` flag to denote a reference. |
 | Inline property table | Visit only the used entries in the object. Recompute its interior marker instead of tracing it. |
 
-An array owns its elements cell. Marking treats that cell as traced, writes holes into
-slots at or above the logical length and visits only the prefix. Otherwise a shortened
+An array owns its elements cell. Marking marks that cell without queuing it, writes holes
+into slots at or above the logical length and visits only the prefix. Otherwise a shortened
 array could retain removed elements through spare capacity.
 
 ### Conditional reachability
@@ -155,15 +155,15 @@ flowchart TD
     C -->|Yes, trace its links| B
     C -->|No| D[Clear dead weak entries]
     D --> E[Assign destinations to survivors]
-    E --> F[Rewrite roots and fields]
-    F --> G[Slide movable cells together]
+    E --> F[Rewrite roots]
+    F --> G[Rewrite fields and slide movable cells together]
 ```
 
 An **ephemeron** is an entry that retains its value only when both its table and its key
 are reachable. A value that points back to its own key cannot keep the pair alive
 by that path alone.
 
-1. **Discover tables.** Marking links reachable WeakMaps and WeakSets through field `d`. It retains their entry storage as traced without following the pairs.
+1. **Discover tables.** Marking links reachable WeakMaps and WeakSets through field `d`. It marks their entry storage without queuing it or following the pairs.
 2. **Propagate.** For each nondeleted pair whose object or symbol key is frozen or marked, mark the value. Drain the newly discovered strong edges.
 3. **Repeat.** A value can expose another key or another table. Repeat until a pass discovers no new cell.
 4. **Clear.** Pack surviving pairs at the front, reset the used and live counts, clear the vacated slots and remove the temporary links.
@@ -190,7 +190,8 @@ lookup can rebuild an index from the surviving keys.
 
 A **forwarding offset** is a cell's destination after collection. Let $M=\max(16,\mathrm{pinned})$.
 For each live movable cell, the destination is $M$ plus the sizes of all earlier live
-movable cells. No destination exceeds its source.
+movable cells. No destination exceeds its source. Because the bitmap covers every 16
+bytes of each live cell, those sizes are 16 times a count of set bits.
 
 ```text
                               M                             old top
@@ -199,14 +200,15 @@ after   | frozen | pinned     | live A | live B | free ...
                                                 new top
 ```
 
-1. **Assign.** Write destinations into `Header.forward` in address order. Live mutable pinned cells forward to themselves. Frozen headers already carry their own offsets.
-2. **Rewrite.** Visit roots and live mutable fields while the old headers remain accessible. Replace each reference with its destination, preserving value tags.
-3. **Slide.** Copy live movable cells toward lower addresses in source order with overlap-safe moves. Clear survivor marks and set `top` to the end of the last survivor.
+1. **Assign.** For each bitmap word from $M$ on, record in the table the destination of its first 16 bytes: $M$ plus 16 times the set bits before it, less 16 for each live granule below $M$ in $M$'s own word. A cell's destination is its word's entry plus 16 times the set bits before it in that word. Cells below $M$ and frozen cells keep their offsets.
+2. **Rewrite roots.** Replace each root reference with its destination, preserving value tags.
+3. **Rewrite and slide.** Visit the live mutable cells in address order. Rewrite each cell's fields through the table, which reads only the cell and the table. Then copy each run of adjacent live movable cells toward lower addresses with one overlap-safe move, and set `top` to the end of the last survivor.
 
-During assignment, the first dead movable cell in each consecutive run takes the size of
-the whole run. Rewrite and slide then skip that run in one step.
+The third step reads no dead cell above $M$: the bitmap leads it from one live cell to the
+next. A run moves only into bytes that earlier cells left, so no later cell's bytes change
+before the pass rewrites them.
 
-A dead mutable pinned cell cannot leave a gap. Sliding reclassifies it as raw bytes of
+A dead mutable pinned cell cannot leave a gap. The pass reclassifies it as raw bytes of
 the same extent with zero used length. Its old contents no longer supply edges. The
 collection count advances, invalidating cached locations tied to the previous count.
 
@@ -216,8 +218,8 @@ collection count advances, invalidating cached locations tied to the previous co
 one start bit per 16 bytes and requires clear marks. A second pass checks root and field
 references against those starts, including references in cells outside the live graph.
 
-The cell host supplies at least one mark word per 512 heap bytes. With insufficient scratch
-and a frozen prefix the check fails. Without that prefix it can use temporary header marks,
+The cell host supplies two mark words per 512 heap bytes and a mark stack (`gc.markWords`),
+which a collection requires. With insufficient scratch and a frozen prefix the check fails. Without that prefix it can use temporary header marks,
 a weaker check because an interior byte can mimic a mark. This differs from marking overflow.
 
 ## Laws and invariants
@@ -235,7 +237,7 @@ a weaker check because an interior byte can mimic a mark. This differs from mark
 | --- | --- | --- |
 | Mark and sweep without movement | Stable offsets and no rewrite pass | Fragmentation can prevent a large allocation. Reusing gaps requires a different allocator. |
 | Copy survivors into another arena | Can traverse just reachable storage and use the copy as a queue | Requires space for a second live set and special treatment for the fixed prefix. |
-| Slide in place | One free tail, fixed scratch and stable survivor order | Several heap walks and a pause for updates and movement. |
+| Slide in place | One free tail, fixed scratch and stable survivor order | A mark pass and one pass over live cells, and a pause for updates and movement. |
 
 A **nursery** isolates recent allocations so a collection can skip older objects. An
 experimental nursery did not replace the sliding collector. Skipping older objects
@@ -260,6 +262,7 @@ work bounds, not measured pause times.
 | Root and retry schedules | The [simulation](../../../tests/sim/zembed.zig) forces collections at stops, checks `gc.verify`, compares fuel and replies and checks snapshot round trips. Small-heap and injected schedules exempt memory exhaustion from equality. |
 | Rotating buffers and rows | On Linux, [`rotatingHeap`](../../../tests/sim/zembed.zig) checks peak heap commitments above the realm against 20 MiB for buffers and 10 MiB for batches. |
 | Dead pinned storage | The [mutation table](../../../tests/sim/zembed_gc.mutations.json) omits the raw byte flag reset. The [simulation check](../../../tests/sim/zembed_check.sh) must detect it within 200 seeds. |
+| Overflow and offsets | A quarter of the simulation's schedules mark with a stack of 64 to 512 words. The same table skips pending cells, marks only a cell's first 16 bytes and drops the live granules below $M$ from the first table entry, and the simulation must detect each. |
 | Heap shape | The [snapshot target](../../../src/snapshot_fuzz.zig) edits a paused run, renews the checksum and checks accepted heaps before and after collection. It does not resume arbitrary edited code. |
 
 The [build](../../../build.zig) selects 400 gate seeds or 4,000 full seeds. Neither the
@@ -282,7 +285,7 @@ zig build fuzz-snapshot --fuzz=10K
 
 ## References
 
-- [Trace, rewrite, slide and verify](../../../src/gc.zig): `collect`, `roots`, `fields`, `finish`, `ephemerons`, `compact`, `forward`, `slide`, `verifyHeap`
+- [Trace, rewrite, slide and verify](../../../src/gc.zig): `collect`, `roots`, `fields`, `finish`, `ephemerons`, `compact`, `buildTable`, `relocate`, `verifyHeap`
 - [Local liveness](../../../src/liveness.zig): `prune`, `solve` and [instruction formats](../../../src/bytecode.zig)
 - [Frame and threshold state](../../../src/vm.zig), [dispatch](../../../src/run.zig) and [snapshot policy](../../../src/cell/cell.zig)
 - [Weak references, registry and collection indexes](../../../src/natives.zig)
