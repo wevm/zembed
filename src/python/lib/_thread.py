@@ -8,6 +8,7 @@ When no thread can continue, the earliest timeout expires at once on the sandbox
 RuntimeError instead of hanging.
 """
 
+import _contextvars
 import _native
 
 error = RuntimeError
@@ -17,7 +18,8 @@ _next_ident = [1]
 
 
 class _Thread:
-    __slots__ = ("ident", "rec", "handle", "ready", "deadline", "error", "done", "daemon")
+    __slots__ = ("ident", "rec", "handle", "ready", "deadline", "error", "done", "daemon",
+                 "context")
 
     def __init__(self, ident, rec, handle):
         self.ident = ident
@@ -31,6 +33,8 @@ class _Thread:
         self.done = False
         # The interpreter's exit waits only for threads that are not daemons.
         self.daemon = True
+        # The current context while another thread runs. A new thread starts in an empty one.
+        self.context = _contextvars.Context()
 
 
 _main = _Thread(_main_ident, [None, None, 1, True], None)
@@ -85,6 +89,8 @@ def _earliest(me):
 
 def _switch(me, other):
     _current[0] = other
+    me.context = _contextvars._current
+    _contextvars._current = other.context
     _native.thread_switch(me.rec, other.rec)
 
 
@@ -443,6 +449,7 @@ def _finish(t):
         if len(_threads) < 2:
             _native.thread_preempt(None, 0, None)
         _current[0] = other
+        _contextvars._current = other.context
         _native.thread_switch([None, None, 1, True], other.rec)
         return
 

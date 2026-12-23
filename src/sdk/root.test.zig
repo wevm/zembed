@@ -5507,6 +5507,39 @@ test "py: select and poll wake when another thread makes a socket readable" {
     , 0, "True b'x'\nTrue b'y'\n", "");
 }
 
+test "py: each thread reads and sets its own context variables" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The worker sets the variable and then waits, so the main thread reads it while the
+    // worker's context would still be current if the two threads shared one.
+    try expectPython(box.py,
+        \\import contextvars, threading
+        \\var = contextvars.ContextVar('v', default='unset')
+        \\var.set('main')
+        \\ready = threading.Event()
+        \\go = threading.Event()
+        \\def work():
+        \\    print('thread starts with', var.get())
+        \\    var.set('thread')
+        \\    ready.set()
+        \\    go.wait()
+        \\    print('thread sees', var.get())
+        \\t = threading.Thread(target=work)
+        \\t.start()
+        \\ready.wait()
+        \\print('main sees', var.get())
+        \\go.set()
+        \\t.join()
+        \\print('main sees', var.get())
+    , 0,
+        \\thread starts with unset
+        \\main sees main
+        \\thread sees thread
+        \\main sees main
+        \\
+    , "");
+}
+
 test "py: except* splits a group among its clauses and raises the rest again" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

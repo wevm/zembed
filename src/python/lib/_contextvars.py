@@ -1,7 +1,8 @@
-"""Context variables (PEP 567) for a single thread of control.
+"""Context variables (PEP 567), with one current context for each thread.
 
 A context maps variables to values. `Context.run` makes a context current for the length
-of a call, and the machine has one thread, so one current context suffices.
+of a call. `_current` holds the running thread's context, and `_thread` swaps it at each
+switch between threads.
 """
 
 __all__ = ("Context", "ContextVar", "Token", "copy_context")
