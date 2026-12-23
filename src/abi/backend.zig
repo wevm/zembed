@@ -58,6 +58,39 @@ const Asked = struct { op: u32, path: []u8, arg: []u8, changes: u64 };
 /// Late answers the table keeps at most, oldest dropped first.
 pub const max_answers = 1024;
 
+/// Marks the thread that runs a host callback inside a core call, so a call it makes back on
+/// the same sandbox refuses as `Busy`. Calls from other threads still reach the sandbox.
+pub const Guard = struct {
+    owner: std.atomic.Value(u32) = .init(0),
+
+    // A Wasm core runs one thread, and a native core names each thread by its id, folded
+    // into 1 to 2^31 - 1, since Wasm has no 64-bit atomics. Zero marks no callback.
+    fn thread() u32 {
+        if (@import("builtin").single_threaded) return 1;
+        const id: u64 = std.Thread.getCurrentId();
+        const mark: u32 = @intCast(id % 0x7fff_ffff + 1);
+        assert(mark != 0);
+        return mark;
+    }
+
+    /// Marks this thread until `leave` restores the mark `enter` returns.
+    pub fn enter(self: *Guard) u32 {
+        const me = thread();
+        assert(me != 0);
+        return self.owner.swap(me, .acq_rel);
+    }
+
+    pub fn leave(self: *Guard, was: u32) void {
+        assert(self.owner.load(.acquire) != 0);
+        self.owner.store(was, .release);
+    }
+
+    /// Whether this thread runs a host callback of the sandbox now.
+    pub fn held(self: *Guard) bool {
+        return self.owner.load(.acquire) == thread();
+    }
+};
+
 /// The host's callback and context. It outlives the sandbox that borrows it.
 pub const Remote = struct {
     gpa: Allocator,
@@ -65,6 +98,8 @@ pub const Remote = struct {
     call: Call,
     /// The backend's place among the fs tool's mounts.
     index: u32 = 0,
+    /// The sandbox's mark of a callback in progress.
+    guard: ?*Guard = null,
     /// Set once the host answered `Pending`. Only then does an operation keep its answers.
     recording: bool = false,
     /// The answers of the operation in flight, and the next one a retry replays.
@@ -300,7 +335,9 @@ pub const Remote = struct {
             // so the request awaits one before the host sees it.
             self.ask(op, path, arg) catch return error.Storage;
             const tagged = op | self.index << 8;
+            const was = if (self.guard) |guard| guard.enter() else 0;
             const asked = self.call(self.context, tagged, path.ptr, @intCast(path.len), arg.ptr, @intCast(arg.len), sink);
+            if (self.guard) |guard| guard.leave(was);
             if (asked != abi.backend.pending) self.withdraw(op, path, arg);
             break :code asked;
         };

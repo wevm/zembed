@@ -773,6 +773,66 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   process.stdout.write(`Differential (${count - 1}): option keys, limit values and file times.\n`)
 }
 
+// The core lends a session to one turn at a time. Another turn waits as busy, a finished
+// manual turn returns the session, and releasing a waiting turn closes the session. Rust and
+// Swift borrow or own their turns, so they check only the release.
+{
+  const code = (run: () => unknown) => {
+    try {
+      run()
+      return 'ok'
+    } catch (error) {
+      return (error as { code?: string }).code ?? 'other'
+    }
+  }
+  await using box = await Sandbox.create({ tools: [javascript()] })
+  const session = box.js.session.create()
+  const cell = session.spawn("text(await tools.ask('a'))")
+  const seen = [
+    code(() => session.spawn('text(1)')),
+    await session.exec('text(1)').then(() => 'ok', (error: { code?: string }) => error.code),
+  ]
+  cell.close()
+  seen.push(code(() => session.spawn('text(1)')), code(() => session.close()))
+  const other = box.js.session.create()
+  other.spawn('text(1)')
+  seen.push(code(() => other.spawn('text(2)')))
+  other.close()
+  assert.deepEqual(seen, ['busy', 'busy', 'closed', 'ok', 'ok'])
+  for (const path of [rust, ...(swift ? [swift] : [])])
+    assert.equal(
+      child.execFileSync(path, ['--abandoned-turn'], { encoding: 'utf8', input: '', timeout: 60000 }),
+      'session:closed|',
+      path,
+    )
+  process.stdout.write(`Differential (${count - 1}): a session lent to one turn.\n`)
+}
+
+// A call from inside a host callback reaches the core, which refuses it as busy. Rust holds
+// its own lock across a callback, so only a JavaScript host can call back in.
+{
+  const holder: { box?: Sandbox; seen?: string } = {}
+  await using box = await Sandbox.create({
+    clock: {
+      monotonic: () => 1,
+      wall: () => {
+        try {
+          holder.box?.js.spawn('text(1)').close()
+          holder.seen ??= 'ok'
+        } catch (error) {
+          holder.seen ??= (error as { code?: string }).code ?? 'other'
+        }
+        return 77
+      },
+    },
+    tools: [javascript()],
+  })
+  holder.box = box
+  const run = await box.js.exec('text(Date.now())')
+  assert.deepEqual([run.output, holder.seen], [[{ text: '77', type: 'text' }], 'busy'])
+  process.stdout.write('Conformance-tested: a reentrant call refuses as busy.\n')
+}
+
 // A backend that answers later reaches the core's answer table, so every SDK sends the
 // backend the same requests in the same order, and each write runs once. The host's call,
 // the guest's call and a refusal that lands later each wait for their answer.

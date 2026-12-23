@@ -712,7 +712,6 @@ function wrap(machine: Machine, raw: number, parent: AbortSignal): Handle {
 }
 
 function live(handle: Handle) {
-  if (handle.machine.core.busy()) throw cellError('busy')
   if (handle.signal.aborted || (handle as { expired?: boolean }).expired)
     throw new HostError('closed')
 }
@@ -1440,7 +1439,8 @@ function cell(handle: Handle, job: number, release?: (state: Cell.State) => void
     return view(decode(bytes) as unknown as Cell.State, published)
   }
   function active() {
-    if (running || machine.core.busy()) throw cellError('busy')
+    // The core refuses a call from inside one of its host callbacks as `busy`.
+    if (running) throw cellError('busy')
     if (closed || machine.controller.signal.aborted) throw cellError('closed')
   }
   function step(run: () => number) {
@@ -1544,30 +1544,22 @@ type Listener = { name: string; listener: (event: Cell.CellEvent) => void }
 function session(handle: Handle, raw: number): Cell.Session {
   const { machine } = handle
   const listeners: Listener[] = []
+  // A close releases the session's handle, so no later call reaches the core.
   let closed = false
-  let current: { job: number; cell: Cell.Cell } | undefined
-  // A turn borrows the session until it ends, so another turn or a close waits.
-  let running = false
-  let discarded = false
+  // The core refuses a call while a turn holds the session and after an abandoned turn. The
+  // manual turn the session last lent stays here, so its handle closes before the next.
+  let current: Cell.Cell | undefined
   function active() {
-    if (machine.core.busy()) throw cellError('busy')
-    if (closed || discarded || machine.controller.signal.aborted) throw cellError('closed')
+    if (closed || machine.controller.signal.aborted) throw cellError('closed')
   }
-  function idle() {
-    active()
-    if (running || pending()) throw cellError('busy')
-  }
-  function pending() {
-    if (!current) return false
-    const { status } = current.cell.state
-    // A finished turn returns the session, and its cell refuses later calls.
-    if (status === 'ok' || status === 'failed' || status === 'limited') {
-      const done = current
-      current = undefined
-      done.cell.close()
-      return false
-    }
-    return true
+  // A finished manual turn's cell can read its state only until the next turn starts, so it
+  // closes first. The core refuses the next turn while the cell's turn still runs.
+  function retire() {
+    const status = current?.state.status
+    if (status !== 'ok' && status !== 'failed' && status !== 'limited') return
+    const done = current
+    current = undefined
+    done?.close()
   }
   // A name and function pair registers once. Each registration removes only itself.
   function on(name: string, listener: (event: never) => void) {
@@ -1590,54 +1582,55 @@ function session(handle: Handle, raw: number): Cell.Session {
     return JSON.stringify({ ...options, onEvent: undefined, signal: undefined })
   }
   function claim(job: number) {
-    // Closing an unfinished turn discards the session, as its realm stopped mid-turn.
-    const entry = {
-      cell: cell(handle, job, (state) => {
-        if (state.status === 'waiting' || state.status === 'paused') discarded = true
-        current = undefined
-      }),
-      job,
-    }
-    current = entry
-    return entry.cell
+    // Closing an unfinished turn closes the session in the core, as its realm stopped mid-turn.
+    const lent = cell(handle, job, () => {
+      if (current === lent) current = undefined
+    })
+    current = lent
+    return lent
   }
   return {
     addEventListener: on as never,
     close() {
       if (closed) return
-      if (running || machine.core.busy()) throw cellError('busy')
+      // A manual turn closes first. The core refuses the close while an exec turn runs.
+      current?.close()
+      const status = machine.core.exports.zembed_session_close(raw)
+      if (Abi.statuses[status] === 'busy') throw cellError('busy')
       closed = true
-      current?.cell.close()
       listeners.length = 0
       machine.core.exports.zembed_session_release(raw)
     },
     get current() {
-      if (pending()) return current!.cell
       if (closed) return undefined
+      retire()
       const found = machine.core.handle((out) =>
         machine.core.exports.zembed_session_current(raw, out),
       )
+      // A lent turn that has not ended stays current.
+      if (Abi.statuses[found.status] === 'busy') return current
       if (found.status) return undefined
       return claim(found.handle)
     },
     async exec(source, options = {}) {
       if (typeof source !== 'string') throw new HostError('unsupported')
       const json = turn(options)
-      idle()
+      active()
+      // The core would start the turn and leave the session unavailable, so an aborted signal
+      // returns first.
       if (options.signal?.aborted) return cancelled
-      running = true
-      const job = await call(machine, () =>
-        jobOf(
+      const job = await call(machine, () => {
+        // A close during the store's refresh released the session.
+        active()
+        retire()
+        return jobOf(
           handle,
           (out) =>
             machine.core.with([source, json], (s, o) =>
               machine.core.exports.zembed_session_exec(raw, s, o, out),
             ),
           true,
-        ),
-      ).catch((error: unknown) => {
-        running = false
-        throw error
+        )
       })
       const onEvent = (event: Cell.CellEvent) => {
         // Listeners added during an event start with the next one.
@@ -1649,7 +1642,6 @@ function session(handle: Handle, raw: number): Cell.Session {
         const signal = AbortSignal.any([handle.signal, ...(options.signal ? [options.signal] : [])])
         return result(await drive(handle, job, { onEvent, signal }))
       } finally {
-        running = false
         machine.core.exports.zembed_job_release(job)
       }
     },
@@ -1668,7 +1660,8 @@ function session(handle: Handle, raw: number): Cell.Session {
     spawn(source, options = {}) {
       if (typeof source !== 'string') throw new HostError('unsupported')
       const json = turn(options)
-      idle()
+      active()
+      retire()
       machine.store?.ready()
       const job = jobOf(
         handle,

@@ -372,6 +372,9 @@ const api =
     \\int32_t zembed_session_spawn(zembed_session *session, zembed_str source, zembed_str options, zembed_job **out);
     \\int32_t zembed_session_snapshot(zembed_session *session, zembed_buf *out);
     \\int32_t zembed_session_current(zembed_session *session, zembed_job **out);
+    \\// Refuses every later call as Closed, or returns Busy while a turn holds the session. A
+    \\// session also closes when its host releases a manual turn at a pause or wait.
+    \\int32_t zembed_session_close(zembed_session *session);
     \\void zembed_session_release(zembed_session *session);
     \\// Runs what the core can do itself and writes {progress, events, work, state?, result?}.
     \\int32_t zembed_job_step(zembed_job *job, zembed_buf *out);

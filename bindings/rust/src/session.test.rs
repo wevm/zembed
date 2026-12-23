@@ -82,9 +82,10 @@ fn session_restores_active_turn_without_replay() -> Result<(), Box<dyn std::erro
     )?;
     assert_eq!(active.state().status, Status::Paused);
     let paused = active.snapshot()?;
+    // Dropping a paused turn closes the session, as its realm stopped mid-turn.
     drop(active);
-    assert_eq!(session.snapshot(), Err(Error::SessionUnavailable));
-    assert!(matches!(session.spawn(""), Err(Error::SessionUnavailable)));
+    assert_eq!(session.snapshot(), Err(Error::Closed));
+    assert!(matches!(session.spawn(""), Err(Error::Closed)));
     assert!(matches!(sandbox.js.restore(&paused), Err(Error::Restore)));
     let mut restored = sandbox.js.session().restore(&paused)?;
     let mut active = restored.current().ok_or(Error::SessionUnavailable)?;

@@ -459,6 +459,26 @@ func fileTimes() async throws {
   write("times:\(results.joined(separator: ","))|")
 }
 
+// Releasing a waiting turn closes its session in the core.
+func abandonedTurn() async throws {
+  let sandbox = try await Sandbox.create(Create(tools: [javascript()]))
+  let session = try sandbox.js.session.create()
+  do {
+    let turn = try session.spawn("text(await tools.ask('a'))")
+    guard turn.state.status == .waiting else { throw ParityError("expected a wait") }
+  }
+  let line: String
+  do {
+    _ = try session.spawn("text(1)")
+    line = "ok"
+  } catch HostError.closed {
+    line = "closed"
+  } catch {
+    line = "other"
+  }
+  write("session:\(line)|")
+}
+
 // A snapshot taken while the host still runs one of the cell's calls fails as busy.
 final class CellBox: @unchecked Sendable { var cell: Cell? }
 
@@ -1086,6 +1106,7 @@ case "--rules": try await rules()
 case "--replies": try await failedCalls()
 case "--limits": try await cellLimits()
 case "--times": try await fileTimes()
+case "--abandoned-turn": try await abandonedTurn()
 case "--manual": try await manual(rest[0], rest[1], stdin())
 case "--incompatible": try await incompatible(rest[0], stdin())
 case "--busy": try await busy()

@@ -14,7 +14,7 @@ sequenceDiagram
   Session-->>App: result.stored
 ```
 
-Each turn has its own output and fuel. A session runs one turn at a time, and a second turn fails with `busy`. An uncaught exception fails the turn and leaves the realm usable.
+Each turn has its own output and fuel. A session runs one turn at a time, and a second turn fails with `busy` (`HostError.busy` in Swift). An uncaught exception fails the turn and leaves the realm usable.
 
 **Example: carry a cart between turns.** The first turn creates a global cart, and the second adds to it.
 

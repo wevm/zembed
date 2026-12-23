@@ -38,6 +38,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--times") {
         return file_times(&mut out);
     }
+    if source.as_deref() == Some("--abandoned-turn") {
+        return abandoned_turn(&mut out);
+    }
     if source.as_deref() == Some("--python") {
         // Python reads and writes the seeded file with `x` on stdin.
         let sandbox = Sandbox::create(
@@ -1927,6 +1930,22 @@ fn file_times(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     };
     let line = [f64::NAN, 9.3e12, 9.2e12].map(attempt).join(",");
     write!(out, "times:{line}|")?;
+    Ok(())
+}
+
+/// Dropping a waiting turn closes its session in the core.
+fn abandoned_turn(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::new()?;
+    let mut session = sandbox.js.new_session()?;
+    let turn = session.spawn("text(await tools.ask('a'))")?;
+    assert_eq!(turn.state().status, Status::Waiting);
+    drop(turn);
+    let line = match session.spawn("text(1)") {
+        Ok(_) => "ok",
+        Err(Error::Closed) => "closed",
+        Err(_) => "other",
+    };
+    write!(out, "session:{line}|")?;
     Ok(())
 }
 

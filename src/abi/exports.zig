@@ -208,6 +208,9 @@ const Box = struct {
     host: Host,
     /// The job whose step runs now. Session events reach it through the JavaScript hook.
     sink: ?*Job = null,
+    /// A host callback runs inside a core call on this box. Every call on the box that could
+    /// run guest code or change a cell returns `Busy` on that thread until it returns.
+    calling: backend.Guard = .{},
     /// The host's file storage, one per backend, in the arena. Each keeps a pending call's
     /// answers on the heap.
     remotes: std.ArrayList(*backend.Remote) = .empty,
@@ -244,7 +247,37 @@ const Handle = struct {
     }
 };
 
-const Session = struct { box: *Box, session: sdk.Session };
+/// A session and the turn that borrows it. A turn of `zembed_session_exec` holds the session
+/// until its job goes, and a manual turn until it ends. Abandoning a manual turn at a pause or
+/// wait, or a close, refuses every later call as `Closed`.
+const Session = struct {
+    box: *Box,
+    session: sdk.Session,
+    turn: ?*Job = null,
+    closed: bool = false,
+
+    /// The status that refuses a call on the session, or null when the session is free. A
+    /// manual turn that ended returns the session, and its job stays the host's.
+    fn refusal(self: *Session) ?i32 {
+        if (self.closed) return comptime index("Closed");
+        const job = self.turn orelse return null;
+        assert(job.session == self);
+        if (job.kind == .turn and self.session.current() == null) {
+            job.session = null;
+            self.turn = null;
+            return null;
+        }
+        return comptime index("Busy");
+    }
+
+    /// Lends the session to the turn `job` runs.
+    fn lend(self: *Session, job: *Job) void {
+        assert(self.turn == null);
+        assert(job.session == null);
+        self.turn = job;
+        job.session = self;
+    }
+};
 
 // A run, a turn or a cell, with the events its steps gathered for the host.
 const Job = struct {
@@ -261,6 +294,8 @@ const Job = struct {
     cursor: ?sdk.Cell.Cursor = null,
     /// The result the `done` step wrote, which every later step repeats.
     result: ?[]const u8 = null,
+    /// The session this turn borrows until the job goes or the turn ends.
+    session: ?*Session = null,
 
     fn cell(job: *Job) sdk.Error!*sdk.Cell {
         return switch (job.kind) {
@@ -304,21 +339,29 @@ export fn zembed_free(buf: Buf) void {
 
 fn wallOf(context: ?*anyopaque) f64 {
     const box: *Box = @ptrCast(@alignCast(context.?));
+    const was = box.calling.enter();
+    defer box.calling.leave(was);
     return box.host.wall.?(box.host.context);
 }
 
 fn monotonicOf(context: ?*anyopaque) f64 {
     const box: *Box = @ptrCast(@alignCast(context.?));
+    const was = box.calling.enter();
+    defer box.calling.leave(was);
     return box.host.monotonic.?(box.host.context);
 }
 
 fn numberOf(context: ?*anyopaque) f64 {
     const box: *Box = @ptrCast(@alignCast(context.?));
+    const was = box.calling.enter();
+    defer box.calling.leave(was);
     return box.host.number.?(box.host.context);
 }
 
 fn bytesOf(context: ?*anyopaque, out: []u8) bool {
     const box: *Box = @ptrCast(@alignCast(context.?));
+    const was = box.calling.enter();
+    defer box.calling.leave(was);
     return box.host.bytes.?(box.host.context, out.ptr, out.len);
 }
 
@@ -329,7 +372,9 @@ fn runAction(context: ?*anyopaque, _: Io, call: sdk.Invocation) Io.Cancelable!sd
     const box: *Box = @ptrCast(@alignCast(action.owner.?));
     const answer = box.host.sync_tool orelse return .{ .message = "Unsupported" };
     var reply: Str = .{ .ptr = null, .len = 0 };
+    const was = box.calling.enter();
     const code = answer(box.host.context, .of(action.qualified), .of(call.input), &reply);
+    box.calling.leave(was);
     // Code 2 is a failure without a message, whose text the core writes for every SDK.
     if (code != 0 and code != 1) return .{ .message = "Tool failed" };
     const text = call.allocator.dupe(u8, reply.slice()) catch return .{ .message = "Tool failed" };
@@ -427,7 +472,13 @@ fn remoteAt(box: *Box, place: u32) wire.BackendError!*backend.Remote {
     const arena = box.arena.allocator();
     try box.remotes.ensureUnusedCapacity(arena, 1);
     const remote = try arena.create(backend.Remote);
-    remote.* = .{ .gpa = gpa, .context = box.host.context, .call = call, .index = place };
+    remote.* = .{
+        .gpa = gpa,
+        .context = box.host.context,
+        .call = call,
+        .index = place,
+        .guard = &box.calling,
+    };
     box.remotes.appendAssumeCapacity(remote);
     return remote;
 }
@@ -505,6 +556,7 @@ fn viewHandle(box: *Box, view: Sandbox.View) error{OutOfMemory}!*Handle {
 }
 
 export fn zembed_sandbox_scope(handle: *Handle, options: Str, out: *?*Handle) i32 {
+    if (handle.box.calling.held()) return comptime index("Busy");
     out.* = null;
     const box = handle.box;
     // A scope's slices live as long as the sandbox, as the owner's arena keeps them.
@@ -567,6 +619,7 @@ export fn zembed_store_release(store: *sdk.Sandbox.Store) void {
 
 /// Writes the view's effective grants in the TypeScript SDK's `Capabilities` shape.
 export fn zembed_sandbox_capabilities(handle: *Handle, out: *Buf) i32 {
+    if (handle.box.calling.held()) return comptime index("Busy");
     const caps = if (handle.view) |v| v.capabilities else handle.box.sandbox.capabilities;
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
@@ -575,12 +628,14 @@ export fn zembed_sandbox_capabilities(handle: *Handle, out: *Buf) i32 {
 }
 
 export fn zembed_sandbox_declarations(handle: *Handle, out: *Buf) i32 {
+    if (handle.box.calling.held()) return comptime index("Busy");
     const text = (if (handle.view) |v| v.declarations(gpa) else handle.box.sandbox.declarations(gpa)) catch
         return comptime index("OutOfMemory");
     return give(text, out);
 }
 
 export fn zembed_sandbox_fs(handle: *Handle, action: Str, input: Str, out: *Buf) i32 {
+    if (handle.box.calling.held()) return comptime index("Busy");
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
     handle.files().hostCall(gpa, action.slice(), input.slice(), &writer.writer) catch |err|
@@ -592,6 +647,7 @@ export fn zembed_sandbox_fs(handle: *Handle, action: Str, input: Str, out: *Buf)
 /// `reconcile` settles one from `{id, reply}`, where `reply` is `{status, body, location?}`
 /// with a base64 body, or null when the request never left. A view refuses with `Denied`.
 export fn zembed_sandbox_net(handle: *Handle, action: Str, input: Str, out: *Buf) i32 {
+    if (handle.box.calling.held()) return comptime index("Busy");
     if (handle.view != null) return comptime index("Denied");
     var arena = Arena.init(gpa);
     defer arena.deinit();
@@ -622,6 +678,7 @@ export fn zembed_sandbox_net(handle: *Handle, action: Str, input: Str, out: *Buf
 }
 
 export fn zembed_sandbox_fs_bytes(handle: *Handle, action: Str, input: Str, data: Str, out: *Buf) i32 {
+    if (handle.box.calling.held()) return comptime index("Busy");
     // A read replies with the file's bytes alone, which the volume copies into the reply.
     if (std.mem.eql(u8, action.slice(), "readFile") and data.slice().len == 0) {
         const bytes = handle.files().hostRead(reply_gpa, input.slice()) catch |err| return status(err);
@@ -639,6 +696,7 @@ export fn zembed_sandbox_fs_bytes(handle: *Handle, action: Str, input: Str, data
 /// With no lazy mount each step runs one slice and reports `slice` until the end, and a
 /// close between steps ends the job with `Closed`.
 export fn zembed_sandbox_sh(handle: *Handle, source: Str, out: *?*Job) i32 {
+    if (handle.box.calling.held()) return comptime index("Busy");
     out.* = null;
     const job = newJob(handle.box) catch return comptime index("OutOfMemory");
     const started = handle.shell().start(source.slice()) catch |err| {
@@ -661,6 +719,7 @@ export fn zembed_sandbox_sh(handle: *Handle, source: Str, out: *?*Job) i32 {
 /// Writes the JSON report of each command `source` can run on the view, without running any.
 /// `exec` is 0 for `spawn`'s verdicts and 1 for `exec`'s.
 export fn zembed_sandbox_sh_inspect(handle: *Handle, source: Str, exec: u32, out: *Buf) i32 {
+    if (handle.box.calling.held()) return comptime index("Busy");
     if (exec > 1) return comptime index("Invalid");
     const options: Sandbox.Shell.Inspect = .{ .exec = exec == 1 };
     var inspection = handle.shell().inspect(source.slice(), options) catch |err|
@@ -675,6 +734,7 @@ export fn zembed_sandbox_sh_inspect(handle: *Handle, source: Str, exec: u32, out
 /// `options` is `{"stdin":string,"argv":[string]}` with both fields optional, or empty. The
 /// job runs as `zembed_sandbox_sh` describes.
 export fn zembed_sandbox_py(handle: *Handle, source: Str, options: Str, out: *?*Job) i32 {
+    if (handle.box.calling.held()) return comptime index("Busy");
     out.* = null;
     const job = newJob(handle.box) catch return comptime index("OutOfMemory");
     const Options = struct { stdin: []const u8 = "", argv: []const []const u8 = &.{} };
@@ -726,6 +786,7 @@ fn dropJob(job: *Job) void {
 }
 
 export fn zembed_sandbox_exec(handle: *Handle, source: Str, options: Str, out: *?*Job) i32 {
+    if (handle.box.calling.held()) return comptime index("Busy");
     out.* = null;
     const job = newJob(handle.box) catch return comptime index("OutOfMemory");
     var exec = wire.parseExec(job.arena.allocator(), options.slice()) catch |err| {
@@ -744,12 +805,14 @@ export fn zembed_sandbox_exec(handle: *Handle, source: Str, options: Str, out: *
 }
 
 export fn zembed_sandbox_spawn(handle: *Handle, source: Str, options: Str, out: *?*Job) i32 {
+    if (handle.box.calling.held()) return comptime index("Busy");
     return spawnJob(handle, source, options, null, out);
 }
 
 /// Spawns as `zembed_sandbox_spawn` and consumes `previous`, a finished cell of the same
 /// sandbox. The new cell takes its memory when its limits and image match.
 export fn zembed_sandbox_spawn_reusing(handle: *Handle, source: Str, options: Str, previous: ?*Job, out: *?*Job) i32 {
+    if (handle.box.calling.held()) return comptime index("Busy");
     return spawnJob(handle, source, options, previous, out);
 }
 
@@ -783,6 +846,7 @@ fn spawnJob(handle: *Handle, source: Str, options: Str, previous: ?*Job, out: *?
 }
 
 export fn zembed_sandbox_restore(handle: *Handle, snapshot: Str, options: Str, out: *?*Job) i32 {
+    if (handle.box.calling.held()) return comptime index("Busy");
     out.* = null;
     const box = handle.box;
     if (handle.view != null) return comptime index("Unsupported");
@@ -807,6 +871,7 @@ export fn zembed_sandbox_restore_checkpoint(
     replies: Str,
     out: *?*Job,
 ) i32 {
+    if (handle.box.calling.held()) return comptime index("Busy");
     out.* = null;
     if (handle.view != null) return comptime index("Unsupported");
     const lang = std.meta.stringToEnum(wire.Language, language.slice()) orelse
@@ -831,6 +896,7 @@ export fn zembed_sandbox_restore_checkpoint(
 }
 
 export fn zembed_session_create(handle: *Handle, options: Str, out: *?*Session) i32 {
+    if (handle.box.calling.held()) return comptime index("Busy");
     out.* = null;
     const box = handle.box;
     if (handle.view != null) return comptime index("Unsupported");
@@ -846,6 +912,7 @@ export fn zembed_session_create(handle: *Handle, options: Str, out: *?*Session) 
 }
 
 export fn zembed_session_restore(handle: *Handle, snapshot: Str, options: Str, out: *?*Session) i32 {
+    if (handle.box.calling.held()) return comptime index("Busy");
     out.* = null;
     const box = handle.box;
     if (handle.view != null) return comptime index("Unsupported");
@@ -863,11 +930,26 @@ export fn zembed_session_restore(handle: *Handle, snapshot: Str, options: Str, o
 }
 
 export fn zembed_session_release(session: *Session) void {
+    // A turn's job may outlive the session, and its release then finds no session.
+    if (session.turn) |job| job.session = null;
     session.session.deinit();
     gpa.destroy(session);
 }
 
+/// Refuses every later call on the session as `Closed`, or returns `Busy` while a turn holds
+/// it. A manual turn that ended no longer holds it. Closing twice succeeds.
+export fn zembed_session_close(session: *Session) i32 {
+    if (session.box.calling.held()) return comptime index("Busy");
+    if (session.refusal()) |code| if (code != comptime index("Closed")) return code;
+    session.closed = true;
+    assert(session.turn == null);
+    return 0;
+}
+
 export fn zembed_session_snapshot(session: *Session, out: *Buf) i32 {
+    if (session.box.calling.held()) return comptime index("Busy");
+    // A session writes its active manual turn, so only a close refuses here.
+    if (session.closed) return comptime index("Closed");
     // The SDK reports every refusal as a failed write, so name the session's state first.
     const inner = &session.session;
     if (inner.cell.runtime.shared.closed.isSet()) return comptime index("Closed");
@@ -880,16 +962,21 @@ export fn zembed_session_snapshot(session: *Session, out: *Buf) i32 {
 
 /// Claims the manual turn a restored session holds at a pause or wait, or returns NotPaused.
 export fn zembed_session_current(session: *Session, out: *?*Job) i32 {
+    if (session.box.calling.held()) return comptime index("Busy");
     out.* = null;
+    if (session.refusal()) |code| return code;
     const turn = session.session.current() orelse return comptime index("NotPaused");
     const job = newJob(session.box) catch return comptime index("OutOfMemory");
     job.kind = .{ .turn = turn };
+    session.lend(job);
     out.* = job;
     return 0;
 }
 
 export fn zembed_session_exec(session: *Session, source: Str, options: Str, out: *?*Job) i32 {
+    if (session.box.calling.held()) return comptime index("Busy");
     out.* = null;
+    if (session.refusal()) |code| return code;
     const job = newJob(session.box) catch return comptime index("OutOfMemory");
     const turn = wire.parseTurn(job.arena.allocator(), options.slice()) catch |err| {
         dropJob(job);
@@ -902,12 +989,15 @@ export fn zembed_session_exec(session: *Session, source: Str, options: Str, out:
         return cellStatus(err);
     };
     job.kind = .{ .steps = steps };
+    session.lend(job);
     out.* = job;
     return 0;
 }
 
 export fn zembed_session_spawn(session: *Session, source: Str, options: Str, out: *?*Job) i32 {
+    if (session.box.calling.held()) return comptime index("Busy");
     out.* = null;
+    if (session.refusal()) |code| return code;
     const job = newJob(session.box) catch return comptime index("OutOfMemory");
     const turn = wire.parseTurn(job.arena.allocator(), options.slice()) catch |err| {
         dropJob(job);
@@ -918,6 +1008,8 @@ export fn zembed_session_spawn(session: *Session, source: Str, options: Str, out
         return cellStatus(err);
     };
     job.kind = .{ .turn = spawned };
+    // A turn that ends during its first pass never holds the session.
+    if (session.session.current() != null) session.lend(job);
     out.* = job;
     return 0;
 }
@@ -925,6 +1017,7 @@ export fn zembed_session_spawn(session: *Session, source: Str, options: Str, out
 /// Starts `invoke` on a view. The first step reports the handler as tool work with token 1,
 /// and the step after its settle reports `{"value":...}` or `{"message":...}` as the result.
 export fn zembed_sandbox_invoke(handle: *Handle, name: Str, input: Str, out: *?*Job) i32 {
+    if (handle.box.calling.held()) return comptime index("Busy");
     out.* = null;
     const job = newJob(handle.box) catch return comptime index("OutOfMemory");
     // The host frees its strings when this returns, and the work item reports them later.
@@ -969,6 +1062,12 @@ export fn zembed_sandbox_invoke(handle: *Handle, name: Str, input: Str, out: *?*
 }
 
 export fn zembed_job_release(job: *Job) void {
+    if (job.session) |session| {
+        assert(session.turn == job);
+        // A manual turn abandoned at a pause or wait leaves its realm mid-turn.
+        if (job.kind == .turn and session.session.current() != null) session.closed = true;
+        session.turn = null;
+    }
     switch (job.kind) {
         .invoke => |invoke| invoke.pending.deinit(),
         .steps => |steps| steps.deinit(),
@@ -980,6 +1079,7 @@ export fn zembed_job_release(job: *Job) void {
 }
 
 export fn zembed_job_step(job: *Job, out: *Buf) i32 {
+    if (job.box.calling.held()) return comptime index("Busy");
     job.box.sink = job;
     defer job.box.sink = null;
     var writer = Io.Writer.Allocating.init(gpa);
@@ -1100,6 +1200,7 @@ fn writeWork(job: *Job, out: *Io.Writer, item: Sandbox.Work) !void {
 }
 
 export fn zembed_job_settle(job: *Job, token: u64, reply: Str) i32 {
+    if (job.box.calling.held()) return comptime index("Busy");
     job.box.sink = job;
     defer job.box.sink = null;
     const answer = wire.parseReply(job.arena.allocator(), gpa, reply.slice()) catch |err| return status(err);
@@ -1130,6 +1231,7 @@ export fn zembed_job_state(job: *Job, out: *Buf) i32 {
 }
 
 export fn zembed_job_delta(job: *Job, out: *Buf) i32 {
+    if (job.box.calling.held()) return comptime index("Busy");
     return report(job, out, !job.idle);
 }
 
@@ -1152,6 +1254,7 @@ fn moment(now: f64) ?f64 {
 }
 
 export fn zembed_job_resolve(job: *Job, id: u32, value: Str, now: f64) i32 {
+    if (job.box.calling.held()) return comptime index("Busy");
     const cell = job.cell() catch |err| return cellStatus(err);
     job.idle = false;
     const text = value.slice();
@@ -1161,6 +1264,7 @@ export fn zembed_job_resolve(job: *Job, id: u32, value: Str, now: f64) i32 {
 }
 
 export fn zembed_job_reject(job: *Job, id: u32, message: Str, now: f64) i32 {
+    if (job.box.calling.held()) return comptime index("Busy");
     const cell = job.cell() catch |err| return cellStatus(err);
     job.idle = false;
     cell.reject(.{ .id = id, .message = message.slice(), .now = moment(now) }) catch |err|
@@ -1169,6 +1273,7 @@ export fn zembed_job_reject(job: *Job, id: u32, message: Str, now: f64) i32 {
 }
 
 export fn zembed_job_proceed(job: *Job) i32 {
+    if (job.box.calling.held()) return comptime index("Busy");
     const cell = job.cell() catch |err| return cellStatus(err);
     job.idle = false;
     cell.proceed() catch |err| return cellStatus(err);
@@ -1176,11 +1281,13 @@ export fn zembed_job_proceed(job: *Job) i32 {
 }
 
 export fn zembed_job_checkpoint(job: *Job, out: *Buf) i32 {
+    if (job.box.calling.held()) return comptime index("Busy");
     if (job.kind != .cell) return comptime index("Unsupported");
     return give(job.kind.cell.checkpoint() catch |err| return cellStatus(err), out);
 }
 
 export fn zembed_job_snapshot(job: *Job, out: *Buf) i32 {
+    if (job.box.calling.held()) return comptime index("Busy");
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
     const cell: *sdk.Cell = switch (job.kind) {
@@ -1202,6 +1309,7 @@ export fn zembed_job_snapshot(job: *Job, out: *Buf) i32 {
 }
 
 export fn zembed_job_answers(job: *Job, out: *Buf) i32 {
+    if (job.box.calling.held()) return comptime index("Busy");
     const cell = job.cell() catch |err| return cellStatus(err);
     var answers = cell.takeAnswers();
     defer answers.deinit();

@@ -118,6 +118,7 @@ export type Exports = {
   zembed_job_checkpoint(job: number, out: number): number
   zembed_job_snapshot(job: number, out: number): number
   zembed_job_answers(job: number, out: number): number
+  zembed_session_close(session: number): number
   zembed_job_release(job: number): void
   zembed_images_build(scripts: number, out: number): number
   zembed_images_check(image: number): number
@@ -182,16 +183,6 @@ export type Instance = ReturnType<typeof bind>
 /** Instantiates `module` with `host` as its only sandbox's callbacks. */
 export async function instantiate(module: WebAssembly.Module, host: Host) {
   let core: Instance | undefined
-  // A callback runs inside a core call, which a nested call must not reenter.
-  let depth = 0
-  function inside<T>(run: () => T): T {
-    depth++
-    try {
-      return run()
-    } finally {
-      depth--
-    }
-  }
   const decoder = new TextDecoder()
   const text = (ptr: number, len: number) =>
     decoder.decode(new Uint8Array(core!.exports.memory.buffer, ptr >>> 0, len >>> 0))
@@ -205,12 +196,12 @@ export async function instantiate(module: WebAssembly.Module, host: Host) {
       zembed_seed: () => crypto.getRandomValues(seed)[0]!,
     },
     zembed: {
-      host_wall: () => inside(() => safe(() => host.clock!.wall())),
-      host_monotonic: () => inside(() => safe(() => host.clock!.monotonic())),
-      host_number: () => inside(() => safe(() => host.number!())),
+      host_wall: () => safe(() => host.clock!.wall()),
+      host_monotonic: () => safe(() => host.clock!.monotonic()),
+      host_number: () => safe(() => host.number!()),
       host_bytes(_context: number, ptr: number, len: number) {
         try {
-          const bytes = inside(() => host.bytes!(len >>> 0))
+          const bytes = host.bytes!(len >>> 0)
           if (!(bytes instanceof Uint8Array) || bytes.length !== len >>> 0) return 0
           new Uint8Array(core!.exports.memory.buffer, ptr >>> 0, len >>> 0).set(bytes)
           return 1
@@ -220,11 +211,9 @@ export async function instantiate(module: WebAssembly.Module, host: Host) {
       },
       host_sync(_context: number, name: number, input: number, out: number) {
         const words = new Uint32Array(core!.exports.memory.buffer)
-        const result = inside(() =>
-          host.sync!(
-            text(words[name >>> 2]!, words[(name >>> 2) + 1]!),
-            text(words[input >>> 2]!, words[(input >>> 2) + 1]!),
-          ),
+        const result = host.sync!(
+          text(words[name >>> 2]!, words[(name >>> 2) + 1]!),
+          text(words[input >>> 2]!, words[(input >>> 2) + 1]!),
         )
         if (reply) core!.exports.zembed_dealloc(...reply)
         const bytes = new TextEncoder().encode(result.reply ?? '')
@@ -247,7 +236,7 @@ export async function instantiate(module: WebAssembly.Module, host: Host) {
         const memory = () => core!.exports.memory.buffer
         const name = text(path, pathLength)
         const data = new Uint8Array(memory(), arg >>> 0, argLength >>> 0).slice()
-        const answer = inside(() => host.backend!(op, name, data))
+        const answer = host.backend!(op, name, data)
         const bytes = answer.reply
         if (bytes?.length) {
           const at = core!.exports.zembed_sink_reserve(sink, bytes.length) >>> 0
@@ -258,7 +247,7 @@ export async function instantiate(module: WebAssembly.Module, host: Host) {
       },
     },
   })
-  core = bind(instance.exports as unknown as Exports, () => depth > 0)
+  core = bind(instance.exports as unknown as Exports)
   return core
 }
 
@@ -271,7 +260,7 @@ function safe(read: () => number) {
   }
 }
 
-function bind(exports: Exports, busy: () => boolean) {
+function bind(exports: Exports) {
   const encoder = new TextEncoder()
   function alloc(len: number) {
     const ptr = exports.zembed_alloc(len) >>> 0
@@ -307,8 +296,6 @@ function bind(exports: Exports, busy: () => boolean) {
   }
   return {
     alloc,
-    /** True while a host callback runs inside a core call. */
-    busy,
     exports,
     /** Calls `run` with each argument's address, then frees them. */
     with<T>(args: readonly (string | Uint8Array)[], run: (...addresses: number[]) => T): T {

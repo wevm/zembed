@@ -271,7 +271,8 @@ impl<'r> Session<'r> {
     }
 }
 
-/// Exclusive access to one turn. Dropping a paused or waiting turn abandons the session.
+/// Exclusive access to one turn. Dropping a paused or waiting turn closes the session, whose
+/// later calls return [`Error::Closed`].
 pub struct Turn<'s> {
     cell: Cell,
     session: PhantomData<&'s mut ()>,
