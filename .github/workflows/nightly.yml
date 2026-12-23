@@ -672,7 +672,8 @@ jobs:
             -Dtype-seed="$first" -Dtype-count=200000
 
   # The date selects a new range of 20,000 seeds of each simulation each night, one simulation
-  # per job, so a job compiles one simulation. The budget simulation's 60 seeds cover every
+  # per job, so a job compiles one simulation. A zembed shard of a sixth took up to 7 minutes,
+  # so zembed runs in eighths. The budget simulation's 60 seeds cover every
   # schedule, so it runs only in the full jobs.
   sim:
     name: Simulation · seeds ${{ matrix.name }}
@@ -681,12 +682,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: zembed 1, only: zembed, shard: 0/6 }
-          - { name: zembed 2, only: zembed, shard: 1/6 }
-          - { name: zembed 3, only: zembed, shard: 2/6 }
-          - { name: zembed 4, only: zembed, shard: 3/6 }
-          - { name: zembed 5, only: zembed, shard: 4/6 }
-          - { name: zembed 6, only: zembed, shard: 5/6 }
+          - { name: zembed 1, only: zembed, shard: 0/8 }
+          - { name: zembed 2, only: zembed, shard: 1/8 }
+          - { name: zembed 3, only: zembed, shard: 2/8 }
+          - { name: zembed 4, only: zembed, shard: 3/8 }
+          - { name: zembed 5, only: zembed, shard: 4/8 }
+          - { name: zembed 6, only: zembed, shard: 5/8 }
+          - { name: zembed 7, only: zembed, shard: 6/8 }
+          - { name: zembed 8, only: zembed, shard: 7/8 }
           - { name: shell 1, only: shell, shard: 0/4 }
           - { name: shell 2, only: shell, shard: 1/4 }
           - { name: shell 3, only: shell, shard: 2/4 }
