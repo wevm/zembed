@@ -5943,15 +5943,22 @@ pub const Sandbox = struct {
                     if (!running.advance(shell_steps)) return null;
                     try CellContext.commit(owner);
                     var execution = try running.finish();
-                    defer execution.deinit();
                     // As a Python run that spends its fuel, a script that met a bound fails.
-                    if (execution.limited) return error.Limit;
+                    if (execution.limited) {
+                        execution.deinit();
+                        return error.Limit;
+                    }
                     assert(execution.stdout.len <= execution.storage.bytes.len);
-                    return try ownStreams(owner.allocator, .{
-                        .status = execution.exit_code,
+                    // The result takes the run's storage, which the owner's allocator holds and
+                    // both free raw, so a large output costs no second copy.
+                    assert(execution.storage.allocator.ptr == owner.allocator.ptr);
+                    return .{
+                        .exit_code = execution.exit_code,
                         .stdout = execution.stdout,
                         .stderr = execution.stderr,
-                    });
+                        .bytes = execution.storage.bytes,
+                        .allocator = execution.storage.allocator,
+                    };
                 },
                 .py => |running| if (comptime sdk_python.available) {
                     if (!running.advance()) return null;

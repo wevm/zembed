@@ -19,7 +19,7 @@ pub const Execution = struct {
     signal: u8 = 0,
     limited: bool = false,
     fuel_left: u64 = 0,
-    storage: struct { bytes: []u8 },
+    storage: struct { allocator: Allocator, bytes: []u8 },
 
     pub fn deinit(self: *Execution) void {
         self.* = undefined;
