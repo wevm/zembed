@@ -553,8 +553,10 @@ fn suspendedInTry(vm: *Vm, g: u32) bool {
     return vm.frameInt(frame.asRef(), vm_mod.F.bp) > 0;
 }
 
-/// Check the heap's structure: cells tile the heap and every reference points at a cell.
-/// Returns false on the first broken cell. For the simulation and tests.
+/// Check the heap's structure: cells tile the heap and every live reference points at a cell.
+/// A frame's slots above its stack pointer hold popped values, which a collection neither
+/// traces nor moves (`liveCount`). Returns false on the first broken cell. For the simulation
+/// and tests.
 pub fn verify(vm: *Vm) bool {
     const h = &vm.heap;
     var off: u32 = Heap.first;
@@ -574,7 +576,8 @@ pub fn verify(vm: *Vm) bool {
         if (hd.link != 0 and (hd.kind != .str or !inHeap(h, hd.link))) return false;
         if (hd.link != 0 and h.kind(hd.link) != .raw) return false;
         if (!hd.kind.traced()) continue;
-        for (h.values(off)) |v| if (v.isRef() and !inHeap(h, v.asRef())) return false;
+        const all = h.values(off);
+        for (all[0..liveCount(hd, all)]) |v| if (v.isRef() and !inHeap(h, v.asRef())) return false;
     }
     return cells > 0;
 }
