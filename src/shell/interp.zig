@@ -2862,13 +2862,13 @@ pub const Shell = struct {
             };
             sh.fuel.* -= 1;
             if (sh.unwind != null) {
-                sh.unwindStep();
+                @call(.never_inline, unwindStep, .{sh});
                 continue;
             }
             if (!jobs.quiet(sh)) jobs.takePending(sh, true);
             if (sh.signal != 0) {
                 // The signal's unwind or trap runs before the frame on top takes a step.
-                try sh.deliverSignal();
+                try @call(.never_inline, deliverSignal, .{sh});
                 continue;
             }
             if (try sh.chldTrap()) continue;
@@ -2881,11 +2881,15 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const index = sh.frames.items.len - 1;
+        // Each kind stays its own function, so a Wasm engine optimizes only the kinds a script
+        // runs instead of one function that holds every kind's step.
+        const at: u32 = @intCast(index);
         switch (sh.frames.items[index].kind) {
-            .program => try sh.stepProgram(@intCast(index)),
-            .list => try sh.stepList(@intCast(index)),
-            .pipeline => try sh.stepPipeline(@intCast(index)),
-            .exec => sh.stepExec(@intCast(index)) catch |e| try sh.failed(e),
+            .program => try @call(.never_inline, stepProgram, .{ sh, at }),
+            .list => try @call(.never_inline, stepList, .{ sh, at }),
+            .pipeline => try @call(.never_inline, stepPipeline, .{ sh, at }),
+            .exec => @call(.never_inline, stepExec, .{ sh, at }) catch |e|
+                try @call(.never_inline, failed, .{ sh, e }),
             .call => |*c| {
                 if (!c.hidden and !c.returned) {
                     c.returned = true;

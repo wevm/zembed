@@ -94,7 +94,8 @@
     // and to 1,449,846 beside the row tracing.
     // Beside the backend read cache and chunked shell reads, it measured 1,454,510.
     // Drawing the machine identity on its first use added 81 bytes.
-    .core_wasm_bytes = 1_454_700,
+    // Inlining a function with one caller only below 400 Binaryen nodes took it to 1,455,185.
+    .core_wasm_bytes = 1_455_200,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -144,7 +145,9 @@
     // and to 3,031,720 beside the row tracing.
     // Beside the backend read cache and chunked shell reads, it measured 3,040,050.
     // The machine identity drawn on its first use added 81 bytes.
-    .core_sh_wasm_bytes = 3_040_200,
+    // The 400-node cap on single-caller inlining, with the step and expansion kinds out of
+    // line, took it to 3,041,549, and `Process.advance` from 35,587 to 3,486 bytes of body.
+    .core_sh_wasm_bytes = 3_041_600,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -256,5 +259,6 @@
     // Beside the row tracing, the Python core measured 6,164,144.
     // Beside the backend read cache and chunked shell reads, it measured 6,172,484.
     // The machine identity drawn on its first use added 81 bytes.
-    .core_py_wasm_bytes = 6_174_800,
+    // The 400-node cap on single-caller inlining took it to 6,176,337.
+    .core_py_wasm_bytes = 6_176_400,
 }

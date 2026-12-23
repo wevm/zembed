@@ -194,10 +194,13 @@ pub const Expander = struct {
             if (e.tasks.items.len == floor) return;
             assert(e.tasks.items.len != floor);
             const t = &e.tasks.items[e.tasks.items.len - 1];
+            // Each kind stays its own function, so a Wasm engine optimizes only the kinds a
+            // script runs instead of one function that holds all three.
+            const index: u32 = @intCast(e.tasks.items.len - 1);
             switch (t.*) {
-                .word => try stepWord(e, @intCast(e.tasks.items.len - 1)),
-                .param => try stepParam(e, @intCast(e.tasks.items.len - 1)),
-                .arith => try stepArith(e, @intCast(e.tasks.items.len - 1)),
+                .word => try @call(.never_inline, stepWord, .{ e, index }),
+                .param => try @call(.never_inline, stepParam, .{ e, index }),
+                .arith => try @call(.never_inline, stepArith, .{ e, index }),
             }
         }
         return error.Limit;

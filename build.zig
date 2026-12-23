@@ -2122,12 +2122,14 @@ fn coreWasm(
     core_wasm.root_module.unwind_tables = .none;
     // Data and host buffers start above the 16 MiB downward stack. Leave the bottom
     // KiB unused and hoist repeated constants before the final function ordering.
+    // A function with one caller inlines only below 400 nodes, so a Wasm engine optimizes
+    // the hot paths of a dispatch loop without compiling every cold path inside it.
     const run = b.addSystemCommand(&.{
-        wasm_opt,                          "-Oz",                     "--converge",                        "--strip-debug",
-        "--strip-producers",               "--enable-simd",           "--enable-bulk-memory",              "--enable-sign-ext",
-        "--enable-mutable-globals",        "--enable-extended-const", "--enable-nontrapping-float-to-int", "--enable-multivalue",
-        "--enable-call-indirect-overlong", "--const-hoisting",        "--reorder-functions",               "--reorder-locals",
-        "--low-memory-unused",
+        wasm_opt,                            "-Oz",                 "-ocimfs",                         "400",
+        "--converge",                        "--strip-debug",       "--strip-producers",               "--enable-simd",
+        "--enable-bulk-memory",              "--enable-sign-ext",   "--enable-mutable-globals",        "--enable-extended-const",
+        "--enable-nontrapping-float-to-int", "--enable-multivalue", "--enable-call-indirect-overlong", "--const-hoisting",
+        "--reorder-functions",               "--reorder-locals",    "--low-memory-unused",
     });
     if (with_python and extensions != null) run.addArg("--enable-exception-handling");
     run.addArtifactArg(core_wasm);
