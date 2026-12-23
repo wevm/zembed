@@ -285,10 +285,11 @@ fn foldCounter(loop: *const Loop, regs: *const [256]f64, locals: [*]Value, fuel:
 fn appendRecord(vm: *vm_mod.Vm, loop: *const Loop, regs: *const [256]f64, key: u8) bool {
     const dst = loop.output.?;
     if (vm.heap.top - vm.pinned > vm.collect_after) return false;
-    const map = vm.obj(dst).class == .map;
-    if (!map and vm.obj(dst).b >= vm.obj(dst).c) {
-        if (vm.obj(dst).b >= vm_mod.max_elements) return false;
-        vm.reserve(dst, vm.obj(dst).b + 1) catch return false;
+    const before = vm.obj(dst);
+    const map = before.class == .map;
+    if (!map and before.b >= before.c) {
+        if (before.b >= vm_mod.max_elements) return false;
+        vm.reserve(dst, before.b + 1) catch return false;
     }
     const o = vm.objMut(dst);
     const capacity = if (map) (vm.heap.header(o.a).size - 16) / 16 else o.c;
@@ -326,6 +327,7 @@ fn appendRecord(vm: *vm_mod.Vm, loop: *const Loop, regs: *const [256]f64, key: u
 // Match the single allocation in ops.concatInt. Other numbers need ordinary conversion.
 fn prefixed(vm: *vm_mod.Vm, prefix: u32, x: f64) ?Value {
     if (!(@abs(x) <= 9007199254740992.0) or @trunc(x) != x) return null;
+    if (x >= 0 and x < 4294967296.0) return prefixedSmall(vm, prefix, @intFromFloat(x));
     const text = vm.heap.narrow(prefix);
     var buf: [40]u8 = undefined;
     const digits = @import("number.zig").toString(x, &buf);
@@ -335,6 +337,40 @@ fn prefixed(vm: *vm_mod.Vm, prefix: u32, x: f64) ?Value {
     const out = vm.heap.narrowMut(at);
     @memcpy(out[0..text.len], text);
     @memcpy(out[text.len..], digits);
+    return Value.string(at);
+}
+
+/// `prefixed` for an integer below 2^32, which includes -0: writes its digits into the string
+/// in place, two at a time, and copies a short prefix without a call.
+fn prefixedSmall(vm: *vm_mod.Vm, prefix: u32, x: u32) ?Value {
+    var digits: u32 = 1;
+    var rest = x;
+    while (rest >= 10) : (rest /= 10) digits += 1;
+    assert(digits <= 10);
+    const text = vm.heap.narrow(prefix);
+    assert(text.len <= (1 << 30) - 32);
+    const len: u32 = @intCast(text.len);
+    const at = vm.heap.stringBuffer(len + digits, false) catch return null;
+    const out = vm.heap.narrowMut(at);
+    if (len <= 16) {
+        for (out[0..len], text) |*o, c| o.* = c;
+    } else @memcpy(out[0..len], text);
+    var m = x;
+    var p = len + digits;
+    while (m >= 100) : (m /= 100) {
+        p -= 2;
+        out[p] = @intCast('0' + m % 100 / 10);
+        out[p + 1] = @intCast('0' + m % 10);
+    }
+    if (m >= 10) {
+        out[p - 2] = @intCast('0' + m / 10);
+        out[p - 1] = @intCast('0' + m % 10);
+        p -= 2;
+    } else {
+        out[p - 1] = @intCast('0' + m);
+        p -= 1;
+    }
+    assert(p == len);
     return Value.string(at);
 }
 

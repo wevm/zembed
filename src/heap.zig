@@ -408,11 +408,11 @@ pub const Heap = struct {
     }
 
     /// A new cell of `kind` with `payload` bytes after its header, zeroed.
-    pub fn alloc(heap: *Heap, kind: Kind, payload: u32) Error!u32 {
+    pub fn alloc(heap: *Heap, kind: Kind, payload: u32) callconv(hot) Error!u32 {
         return heap.allocate(kind, payload, true);
     }
 
-    fn allocate(heap: *Heap, kind: Kind, payload: u32, clear: bool) Error!u32 {
+    fn allocate(heap: *Heap, kind: Kind, payload: u32, clear: bool) callconv(hot) Error!u32 {
         assert(heap.top % 16 == 0);
         const size = std.mem.alignForward(u64, @as(u64, payload) + 16, 16);
         if (heap.top + size > heap.limit) {
@@ -637,7 +637,7 @@ pub const Heap = struct {
 
     /// The caller fills every unit before another allocation or safepoint. Only the
     /// header and padding need clearing, including for a snapshot after this instruction.
-    pub fn stringBuffer(heap: *Heap, len: u32, is_wide: bool) Error!u32 {
+    pub fn stringBuffer(heap: *Heap, len: u32, is_wide: bool) callconv(hot) Error!u32 {
         assert(len <= std.math.maxInt(u32) / 2);
         const at = try heap.allocate(.string, if (is_wide) len * 2 else len, false);
         const h = heap.headerMut(at);

@@ -255,3 +255,18 @@ for (const src of ['return { set a(...x) {} }', 'class C { set a(...x) {} }', 'r
 //= class C { set a(...x) {} } | SyntaxError
 //= return { set a(x, y) {} } | SyntaxError
 //= return { set a(x = 1) {} }.a | ok
+//@ record-labels
+const labelled = []
+const spans = [[0, 1200], [4294967000, 4294967400], [-150, 150], [0.5, 300.5], [-0, 300]]
+for (const [start, end] of spans) {
+  const rows = []
+  for (let i = start; i < end; i++) rows.push({ v: 'p' + i, w: i })
+  labelled.push(rows)
+}
+const [counts, wide, signed, halves, zero] = labelled
+p(counts[0].v, counts[9].v, counts[10].v, counts[99].v, counts[100].v, counts[999].v, counts[1000].v, counts[1199].v)
+p(wide[294].v, wide[295].v, wide[296].v, wide[399].v)
+p(signed[148].v, signed[149].v, signed[150].v, signed[151].v, halves[299].v, zero[0].v, zero[299].v)
+//= p0 | p9 | p10 | p99 | p100 | p999 | p1000 | p1199
+//= p4294967294 | p4294967295 | p4294967296 | p4294967399
+//= p-2 | p-1 | p0 | p1 | p299.5 | p0 | p299

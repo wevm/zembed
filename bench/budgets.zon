@@ -88,7 +88,8 @@
     // inline tables, growth and row tracing to 1,446,263.
     // The backend read cache, in-place unlink and typed listings, which serve a lazily mounted
     // tree without whole-file stats and rereads, took it to 1,450,568.
-    .core_wasm_bytes = 1_450_600,
+    // A record's integer label, written in place, took it to 1,450,929.
+    .core_wasm_bytes = 1_451_000,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -132,7 +133,8 @@
     // growth and row tracing to 3,028,174.
     // The backend read cache and typed listings, as in the core module, with chunked reads in
     // head, tail and sed and walks by listed kinds, took it to 3,036,153.
-    .core_sh_wasm_bytes = 3_036_200,
+    // A record's integer label, as in the core module above, took it to 3,036,516.
+    .core_sh_wasm_bytes = 3_036_600,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -238,5 +240,6 @@
     // The core-first moves, merged onto the file bridge fix, measured 6,160,612.
     // The backend read cache, typed listings and chunked shell reads, as in the core with the
     // shell, took it to 6,168,539.
-    .core_py_wasm_bytes = 6_168_600,
+    // A record's integer label, as in the core module above, took it to 6,168,899.
+    .core_py_wasm_bytes = 6_169_000,
 }
