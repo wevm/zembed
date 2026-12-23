@@ -692,7 +692,8 @@ pub fn isExactTuple(vm: *const Vm, v: Value) bool {
     return vm.heap.kind(v.asRef()) == .tuple and object.classOf(vm, v) == vm.class(.tuple);
 }
 
-fn scalarNum(v: Value) f64 {
+/// A small int, bool or float as an `f64`, as `tupleLess` compares numbers of one kind.
+pub fn scalarNum(v: Value) f64 {
     assert(!v.isRef());
     if (v.isFloat()) return v.asFloat();
     if (v.isBool()) return if (v == .true) 1 else 0;

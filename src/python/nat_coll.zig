@@ -679,7 +679,9 @@ fn sortValues(vm: *Vm, items: []Value, keys: ?[]Value, reverse: bool) Err!bool {
         defer vm.gpa.free(perm);
         for (perm, 0..) |*p, i| p.* = @intCast(i);
         const ctx: KeyCtx = .{ .vm = vm, .keys = ks, .kind = kind.?, .reverse = reverse };
-        std.sort.block(u32, perm, ctx, KeyCtx.less);
+        const spare = vm.gpa.alloc(u32, ks.len) catch return vm.raiseMsg(.MemoryError, "");
+        defer vm.gpa.free(spare);
+        mergeSort(u32, perm, spare, ctx, KeyCtx.less);
         const tmp = vm.gpa.alloc(Value, items.len) catch return vm.raiseMsg(.MemoryError, "");
         defer vm.gpa.free(tmp);
         for (perm, 0..) |p, i| tmp[i] = items[p];
@@ -687,8 +689,62 @@ fn sortValues(vm: *Vm, items: []Value, keys: ?[]Value, reverse: bool) Err!bool {
         return true;
     }
     const ctx: ValCtx = .{ .vm = vm, .kind = kind.?, .reverse = reverse };
-    std.sort.block(Value, items, ctx, ValCtx.less);
+    const spare = vm.gpa.alloc(Value, items.len) catch return vm.raiseMsg(.MemoryError, "");
+    defer vm.gpa.free(spare);
+    mergeSort(Value, items, spare, ctx, ValCtx.less);
     return true;
+}
+
+/// The items each insertion sort of `mergeSort` orders before the merges.
+const sort_run = 16;
+
+/// A stable sort of `items` through `spare`, a buffer of the same length: insertion sorts of
+/// `sort_run` items, then rounds that merge pairs of sorted runs into the other buffer. A pair
+/// already in order copies without comparisons, as a merge sort on runs skips it.
+fn mergeSort(comptime T: type, items: []T, spare: []T, ctx: anytype, comptime less: fn (@TypeOf(ctx), T, T) bool) void {
+    assert(spare.len == items.len);
+    var start: usize = 0;
+    while (start < items.len) : (start += sort_run) {
+        std.sort.insertion(T, items[start..@min(start + sort_run, items.len)], ctx, less);
+    }
+    var src = items;
+    var dst = spare;
+    var width: usize = sort_run;
+    while (width < items.len) : (width *= 2) {
+        var lo: usize = 0;
+        while (lo < items.len) : (lo += 2 * width) {
+            const mid = @min(lo + width, items.len);
+            const hi = @min(lo + 2 * width, items.len);
+            mergeRuns(T, src[lo..mid], src[mid..hi], dst[lo..hi], ctx, less);
+        }
+        std.mem.swap([]T, &src, &dst);
+    }
+    if (src.ptr != items.ptr) @memcpy(items, src);
+}
+
+/// Merges the sorted runs `a` and `b` into `out`, taking from `a` while `b`'s item is not
+/// less, so equal items keep their order.
+fn mergeRuns(comptime T: type, a: []const T, b: []const T, out: []T, ctx: anytype, comptime less: fn (@TypeOf(ctx), T, T) bool) void {
+    assert(out.len == a.len + b.len);
+    if (a.len == 0 or b.len == 0 or !less(ctx, b[0], a[a.len - 1])) {
+        @memcpy(out[0..a.len], a);
+        @memcpy(out[a.len..], b);
+        return;
+    }
+    var i: usize = 0;
+    var j: usize = 0;
+    var k: usize = 0;
+    while (i < a.len and j < b.len) : (k += 1) {
+        if (less(ctx, b[j], a[i])) {
+            out[k] = b[j];
+            j += 1;
+        } else {
+            out[k] = a[i];
+            i += 1;
+        }
+    }
+    @memcpy(out[k..][0 .. a.len - i], a[i..]);
+    @memcpy(out[k + a.len - i ..], b[j..]);
 }
 
 fn keyLess(vm: *const Vm, kind: SortKind, x: Value, y: Value) bool {
@@ -704,9 +760,31 @@ fn keyLess(vm: *const Vm, kind: SortKind, x: Value, y: Value) bool {
             return fx < fy;
         },
         .str => return std.mem.order(u8, vm.heap.text(x.asRef()), vm.heap.text(y.asRef())) == .lt,
-        // `tupleKeysNative` checked every pair before the sort began.
-        .tuple => return seq.tupleLess(vm, x, y).?,
+        .tuple => return tupleKeyLess(vm, x, y),
     }
+}
+
+/// `seq.tupleLess` for keys that `tupleKeysNative` admitted, whose items at each position
+/// are all numbers or all exact strs, none a NaN, so no pair needs its kinds checked again.
+/// Identical items compare equal, as `==` finds them.
+fn tupleKeyLess(vm: *const Vm, x: Value, y: Value) bool {
+    const xs = object.tupleItems(vm, x.asRef());
+    const ys = object.tupleItems(vm, y.asRef());
+    const n = @min(xs.len, ys.len);
+    for (xs[0..n], ys[0..n]) |a, b| {
+        if (a == b) continue;
+        if (a.isSmall() and b.isSmall()) return a.asSmall() < b.asSmall();
+        if (a.isRef()) {
+            assert(b.isRef());
+            const o = std.mem.order(u8, vm.heap.text(a.asRef()), vm.heap.text(b.asRef()));
+            if (o != .eq) return o == .lt;
+            continue;
+        }
+        const fa = seq.scalarNum(a);
+        const fb = seq.scalarNum(b);
+        if (fa != fb) return fa < fb;
+    }
+    return xs.len < ys.len;
 }
 
 const ValCtx = struct {
