@@ -89,25 +89,29 @@ Rivals for JavaScript hosts: Node VFS (Node.js 26.15.1) · memfs 4.80.1 · just-
 
 | Against | Operation time |
 | :--- | ---: |
-| Node VFS | 1.04× slower, 3 of 8 |
-| memfs | 1.16× slower, 4 of 8 |
-| just-bash | 3.64× faster, 2 of 4 |
-| tmpfs | 2.98× faster, 6 of 8 |
+| Node VFS | 2.33× faster, 5 of 8 |
+| memfs | 2.14× faster, 8 of 8 |
+| just-bash | 11.07× faster, 4 of 4 |
+| tmpfs | 7.18× faster, 8 of 8 |
 
 | Operation | Zembed | Best rival (100%) | Difference |
 | :--- | ---: | ---: | ---: |
-| Read a 64 KiB file | 19.6 µs | 13.1 µs · Node VFS | 1.49× slower |
-| Read an 8 MiB file | 3.25 ms | 1.36 ms · Node VFS | 2.38× slower |
-| Replace a 64 KiB file | 11.3 µs | 15.1 µs · Node VFS | **1.34× faster** |
-| Replace an 8 MiB file | 1.31 ms | 1.4 ms · Node VFS | **1.07× faster** |
-| Append a 64 B line to a log | 5.42 µs | 3.23 µs · memfs | 1.68× slower |
-| stat a file | 6.52 µs | 1.47 µs · just-bash | 4.42× slower |
-| List 16 entries | 7.97 µs | 2.3 µs · Node VFS | 3.47× slower |
-| Seed 1,457 files | 151 ms | 48.6 ms · Node VFS | 3.12× slower |
+| Read a 64 KiB file | 14.3 µs | 12.1 µs · Node VFS | 1.18× slower |
+| Read an 8 MiB file | 1.47 ms | 1.49 ms · Node VFS | **1.01× faster** |
+| Replace a 64 KiB file | 3.71 µs | 13.6 µs · Node VFS | **3.66× faster** |
+| Replace an 8 MiB file | 749 µs | 1.69 ms · Node VFS | **2.26× faster** |
+| Append a 64 B line to a log | 2.65 µs | 3.1 µs · memfs | **1.17× faster** |
+| stat a file | 1.27 µs | 1.54 µs · just-bash | **1.21× faster** |
+| List 16 entries | 2.8 µs | 2.06 µs · Node VFS | 1.36× slower |
+| Seed 1,457 files | 67 ms | 50.7 ms · Node VFS | 1.32× slower |
 
 | Peak RSS | Zembed | Best rival (100%) | Difference |
 | :--- | ---: | ---: | ---: |
-| Whole run, all operations | 402 MiB | 167 MiB · tmpfs | 2.41× larger |
+| Whole run, all operations | 326 MiB | 167 MiB · tmpfs | 1.96× larger |
+
+| CPU time | Zembed | Best rival (100%) | Difference |
+| :--- | ---: | ---: | ---: |
+| Whole run, all operations | 2.20 s | 3.46 s · memfs | **1.58× less** |
 
 **Native SDKs.** Zig reuses a caller buffer for reads, and Rust returns a new vector. Each SDK faces the library beside it in its language, 9 trials each.
 
@@ -122,12 +126,12 @@ Rivals for JavaScript hosts: Node VFS (Node.js 26.15.1) · memfs 4.80.1 · just-
 
 | Rust SDK | Zembed | Best rival (100%) | Difference |
 | :--- | ---: | ---: | ---: |
-| Read 64 B | 949 ns | 236 ns · Wasmer virtual-fs | 4.01× slower |
-| Read 64 KiB | 5.88 µs | 3.48 µs · Wasmer virtual-fs | 1.69× slower |
-| Read 64 KiB, offset by 1 B | 6.15 µs | 3.45 µs · Wasmer virtual-fs | 1.78× slower |
-| Append 64 B | 1.69 µs | 209 ns · Wasmer virtual-fs | 8.07× slower |
-| Replace a 64 KiB file | 3.68 µs | 1.78 µs · Wasmer virtual-fs | 2.06× slower |
-| Replace an 8 MiB file | 707 µs | 679 µs · Wasmer virtual-fs | 1.04× slower |
+| Read 64 B | 152 ns | 260 ns · Wasmer virtual-fs | **1.71× faster** |
+| Read 64 KiB | 3.83 µs | 3.71 µs · Wasmer virtual-fs | 1.03× slower |
+| Read 64 KiB, offset by 1 B | 3.92 µs | 3.84 µs · Wasmer virtual-fs | 1.02× slower |
+| Append 64 B | 183 ns | 213 ns · Wasmer virtual-fs | **1.16× faster** |
+| Replace a 64 KiB file | 1.9 µs | 1.94 µs · Wasmer virtual-fs | **1.03× faster** |
+| Replace an 8 MiB file | 718 µs | 698 µs · Wasmer virtual-fs | 1.03× slower |
 
 [Raw samples](fs.csv) · [Native samples](fs-native.csv) · [Method and rivals](METHOD.md#compare-file-systems-for-javascript-hosts) · [Native method](METHOD.md#measure-private-files)
 
@@ -265,7 +269,7 @@ Rivals: CPython 3.14.7 · PyPy 7.3.23 · RustPython 0.6.0 · MicroPython 1.29.0.
 - **Python RSS.** Zembed's Python host also holds the JavaScript engine and the shell, about 6.5 MiB at start against MicroPython's 3.8 MiB.
 - **just-bash buffers.** just-bash keeps the caller's buffer on write and returns its stored buffer on read. Its reads and replacements copy nothing, so the file system tables leave them out.
 - **Appends.** Node VFS and just-bash copy the whole file on each append, so their 64-byte append slows as the log grows to 2 MiB.
-- **File system bridges.** The TypeScript and Rust SDKs reach the private files through the C ABI's byte bridge, and the Zig SDK calls them directly. Each call still encodes its request as JSON, so a 64 B read costs about 1 µs in Rust against Wasmer's 0.24 µs. A TypeScript read copies twice, once inside the core and once out of WebAssembly, where Node VFS copies once.
+- **File system bridges.** All three SDKs read, write, stat and list through binary C ABI calls, and a TypeScript read copies each byte once, out of the volume's pages. A TypeScript write without a store copies straight into the pages. The rows Zembed still loses are a fresh allocation per 64 KiB read, a cold module at seeding, and read results that wait for collection in RSS.
 - **Shell seeding.** Zembed's shell holds every seeded byte in memory, about 25 MiB for the 1,455-file fixture. Native shells read files from disk on demand.
 - **Versions.** djs and Ibex build with Rust 1.100.1, QuickJS and MicroPython with GCC 14.2.0, and Zembed with Zig 0.17.1 ReleaseSafe.
 
