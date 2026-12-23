@@ -176,6 +176,12 @@ fn fill(bits: []u32, at: u32, size: u32, set: bool) callconv(heap_mod.hot) void 
     assert(size >= 16);
     var g = at >> 4;
     const end = g + (size >> 4);
+    // Most cells span granules of one word.
+    if ((g & 31) + (size >> 4) < 32) {
+        const mask = lowMask(size >> 4) << @intCast(g & 31);
+        if (set) bits[g >> 5] |= mask else bits[g >> 5] &= ~mask;
+        return;
+    }
     while (g < end) {
         const off = g & 31;
         const n = @min(32 - off, end - g);
@@ -654,7 +660,19 @@ fn objectFields(ctx: *Ctx, comptime mode: Mode, at: u32) void {
             const elems = ctx.vm.heap.rawMut(Value, o.a);
             assert(o.c <= elems.len);
             for (elems[o.buffered()..]) |*e| e.* = .hole;
-            for (elems[0..o.buffered()]) |*e| value(ctx, mode, e);
+            for (elems[0..o.buffered()]) |*e| {
+                const before = ctx.top;
+                value(ctx, mode, e);
+                // An element with an inline table is traced at once, while it is in cache, and
+                // pushes only its own values.
+                if (ctx.top == before) continue;
+                const el = ctx.stack[before];
+                if (ctx.vm.heap.header(el).kind != .object) continue;
+                const eo = ctx.vm.heap.obj(el);
+                if (eo.class != .plain or eo.props != el + heap_mod.inline_props) continue;
+                ctx.top = before;
+                inlineProps(ctx, mode, el);
+            }
         } else ref(ctx, mode, &o.a),
         .accessor, .dom_exception, .array_buffer => ref(ctx, mode, &o.a),
         // Marking keeps a weak table's entries cell without tracing it (`ephemerons`).
@@ -868,18 +886,6 @@ fn move(heap: *Heap, to: u32, from: u32, len: u32) void {
     assert(to <= from);
     assert(from + len <= heap.top);
     if (to != from and len != 0) @memmove(heap.bytes[to..][0..len], heap.bytes[from..][0..len]);
-}
-
-/// Copies the cell of `size` bytes at `from` down to `to` while its bytes are in cache from its
-/// rewrite. An ascending copy is safe for an overlapping move down.
-fn copyDown(bytes: []align(16) u8, to: u32, from: u32, size: u32) void {
-    assert(to <= from);
-    assert(size % 16 == 0);
-    if (to == from) return;
-    if (size > 256) return @memmove(bytes[to..][0..size], bytes[from..][0..size]);
-    const dst: [*]align(16) @Vector(16, u8) = @ptrCast(@alignCast(bytes.ptr + to));
-    const src: [*]align(16) const @Vector(16, u8) = @ptrCast(@alignCast(bytes.ptr + from));
-    for (0..size / 16) |i| dst[i] = src[i];
 }
 
 /// Whether the heap is well formed: every cell sound and every reference on a cell's start.
