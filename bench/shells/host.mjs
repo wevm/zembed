@@ -93,7 +93,12 @@ async function opener(name) {
     }
     return async () => {
       const overlay = empty ? {} : { fs: new OverlayFs({ mountPoint: '/work', root: dir }) }
-      const bash = new Bash({ cwd: '/work', env, executionLimits, ...overlay })
+      // Bun's file reads under OverlayFs construct a FinalizationRegistry, which just-bash's
+      // defense in depth blocks unless the host lists it, as its own error message advises.
+      const defenseInDepth = process.versions.bun
+        ? { excludeViolationTypes: ['finalization_registry'] }
+        : undefined
+      const bash = new Bash({ cwd: '/work', defenseInDepth, env, executionLimits, ...overlay })
       return {
         close: () => {},
         exec: async (source) => {
