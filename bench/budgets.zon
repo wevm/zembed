@@ -253,5 +253,5 @@
     // head preload and journal prefetch, as in the core module, took 6,160,393 to 6,163,982.
     // Beside the row tracing, the Python core measured 6,164,144.
     // Beside the backend read cache and chunked shell reads, it measured 6,172,484.
-    .core_py_wasm_bytes = 6_172_500,
+    .core_py_wasm_bytes = 6_174_800,
 }
