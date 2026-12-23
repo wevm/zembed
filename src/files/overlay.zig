@@ -49,6 +49,19 @@ pub const Overlay = struct {
     commit: ?Commit = null,
     /// The sandbox clock the mounting volume sent last, which stamps private edits.
     now: i64 = 0,
+    /// Paths for the calls that run on every lookup. A stack buffer of that size costs a
+    /// 4 KiB fill per call in ReleaseSafe. Each function owns its buffers, and none of them
+    /// reaches itself again while it holds one.
+    scratch: Scratch = undefined,
+
+    const Scratch = struct {
+        kind: Path,
+        stat: Path,
+        hidden: Path,
+        lower: Path,
+        read: [2]Path,
+        list: [4]Path,
+    };
 
     pub const Commit = struct {
         context: *anyopaque,
@@ -619,8 +632,7 @@ pub const Overlay = struct {
 
     // The kind of the private entry at `path`, if any.
     fn upperKind(self: *Overlay, path: Bytes) Failure!?volume.Kind {
-        var buf: Path = undefined;
-        const slot = self.upper.names.get(try under(&buf, files_root, path)) orelse {
+        const slot = self.upper.names.get(try under(&self.scratch.kind, files_root, path)) orelse {
             if (path.len == 1) return .directory;
             return null;
         };
@@ -630,8 +642,8 @@ pub const Overlay = struct {
 
     // The private entry's kind, size, mode and times. It never follows a link.
     fn upperStat(self: *Overlay, path: Bytes, kind: volume.Kind) Failure!Stat {
-        var buf: Path = undefined;
-        const reply = try self.apply(.{ .op = .lstat, .path = try under(&buf, files_root, path) });
+        const at = try under(&self.scratch.stat, files_root, path);
+        const reply = try self.apply(.{ .op = .lstat, .path = at });
         const size: u64 = if (kind == .directory) 0 else reply.count;
         return .{
             .kind = kind,
@@ -645,13 +657,37 @@ pub const Overlay = struct {
     // Whether a whiteout covers `path` or a directory above it, longer than `floor` bytes.
     // Without `self_too`, only the directories above count.
     fn hidden(self: *Overlay, path: Bytes, floor: usize, self_too: bool) Failure!bool {
-        var buf: Path = undefined;
-        const full = try under(&buf, whiteout_root, path);
-        var end = full.len;
-        if (!self_too) end = std.mem.findScalarLast(u8, full, '/').?;
-        while (end > whiteout_root.len + floor) {
-            if (self.markAt(full[0..end]) == .whiteout) return true;
-            end = std.mem.findScalarLast(u8, full[0..end], '/').?;
+        const full = try under(&self.scratch.hidden, whiteout_root, path);
+        const last = if (self_too) full.len else std.mem.findScalarLast(u8, full, '/').?;
+        // The private volume holds a file only below its directories, so the walk goes down
+        // from `/work/w` and stops at the first prefix that holds nothing. Without whiteouts
+        // that costs one lookup instead of one per directory above the path.
+        var end = whiteout_root.len;
+        while (end < last) {
+            end = std.mem.findScalarPos(u8, full, end + 1, '/') orelse full.len;
+            assert(end <= last);
+            const prefix = full[0..end];
+            const counts = end > whiteout_root.len + floor;
+            const slot = self.upper.names.get(prefix) orelse return false;
+            // A whiteout file hides everything below it, and nothing lies below it.
+            if (slot != directory) return counts;
+            if (counts and self.markAt(prefix) == .whiteout) return true;
+        }
+        return false;
+    }
+
+    // Whether `hidden` answers false for every name directly below `path`: its walk stops at
+    // a missing prefix of the whiteout path of `path`, before any whiteout.
+    fn hidesNothingBelow(self: *Overlay, path: Bytes) Failure!bool {
+        if (self.upper.names.get(whiteout_root) == null) return true;
+        const full = try under(&self.scratch.hidden, whiteout_root, path);
+        var end = whiteout_root.len;
+        while (end < full.len) {
+            end = std.mem.findScalarPos(u8, full, end + 1, '/') orelse full.len;
+            const prefix = full[0..end];
+            const slot = self.upper.names.get(prefix) orelse return true;
+            if (slot != directory) return false;
+            if (self.markAt(prefix) == .whiteout) return false;
         }
         return false;
     }
@@ -760,8 +796,7 @@ pub const Overlay = struct {
     }
 
     fn lowerStatWith(self: *Overlay, path: Bytes, options: Lookup) Failure!?Stat {
-        var buf: Path = undefined;
-        const lower = try self.lowerOf(path, &buf, options) orelse return null;
+        const lower = try self.lowerOf(path, &self.scratch.lower, options) orelse return null;
         return self.lower.stat(self.lower.context, lower) catch |failure| switch (failure) {
             error.NotFound => null,
             else => failure,
@@ -936,17 +971,16 @@ pub const Overlay = struct {
         const self = of(context);
         if (try self.upperKind(path)) |kind| {
             if (kind == .directory) return error.IsDirectory;
-            var buf: Path = undefined;
             const reply = try self.apply(.{
                 .op = if (kind == .link) .readlink else .read,
-                .path = try under(&buf, files_root, path),
+                .path = try under(&self.scratch.read[0], files_root, path),
                 .end = std.math.maxInt(u32),
             });
             out.writeAll(reply.data) catch return error.Storage;
             return;
         }
-        var buf: Path = undefined;
-        const lower = try self.lowerOf(path, &buf, .{}) orelse return error.NotFound;
+        const lower = try self.lowerOf(path, &self.scratch.read[1], .{}) orelse
+            return error.NotFound;
         return self.lower.read(self.lower.context, lower, out);
     }
 
@@ -961,8 +995,7 @@ pub const Overlay = struct {
         const self = of(context);
         const kind = try self.upperKind(path);
         if (kind != null and kind != .directory) return error.NotDirectory;
-        var lower_buf: Path = undefined;
-        const lower_path = try self.lowerOf(path, &lower_buf, .{});
+        const lower_path = try self.lowerOf(path, &self.scratch.list[0], .{});
         if (kind == null and lower_path == null) return error.NotFound;
         // The backend's entries come first, and the volume's replace any of the same name.
         var lower: Entries = .{ .gpa = entries.gpa };
@@ -972,28 +1005,27 @@ pub const Overlay = struct {
         if (lower_path) |at| self.lower.list(self.lower.context, at, &lower) catch |failure| {
             if (failure != error.NotFound or kind == null or path.len == 1) return failure;
         };
-        var buf: Path = undefined;
-        const base = try under(&buf, files_root, path);
-        var it = self.upper.names.iterator();
-        while (it.next()) |entry| {
-            const key = entry.key_ptr.*;
-            if (key.len <= base.len + 1 or !std.mem.startsWith(u8, key, base)) continue;
-            if (key[base.len] != '/') continue;
-            const name = key[base.len + 1 ..];
-            if (std.mem.findScalar(u8, name, '/') != null) continue;
-            const slot = entry.value_ptr.*;
+        const base = try under(&self.scratch.list[1], files_root, path);
+        var kids = self.upper.children(base) catch return error.Storage;
+        while (kids.next()) |kid| {
+            const name = kid.name;
+            const slot = kid.slot;
             const child: volume.Kind = if (slot == directory)
                 .directory
             else if (self.upper.files.items[slot].meta.isLink()) .link else .file;
             try entries.add(name, child);
         }
-        var child: Path = undefined;
+        // A directory the volume lacks holds no private names, and one no whiteout reaches
+        // hides none, so a pristine directory takes its listing as the backend gives it.
+        const private = kind != null;
+        const hiding = !try self.hidesNothingBelow(path);
         for (lower.items.items) |item| {
-            const full = try concat(&child, path, item.name);
-            if (try self.upperKind(full) != null) continue;
-            if (try self.hidden(full, 0, true)) {
-                var mapped: Path = undefined;
-                if (try self.lowerOf(full, &mapped, .{}) == null) continue;
+            if (private or hiding) {
+                const full = try concat(&self.scratch.list[2], path, item.name);
+                if (private and try self.upperKind(full) != null) continue;
+                if (hiding and try self.hidden(full, 0, true)) {
+                    if (try self.lowerOf(full, &self.scratch.list[3], .{}) == null) continue;
+                }
             }
             try entries.add(item.name, item.kind);
         }

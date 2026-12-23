@@ -571,6 +571,25 @@ test "backend: serves host files, guest tools.fs and Node fs from one backend" {
     try expectError(error.Closed, nested.checkpoint());
 }
 
+test "backend: a ranged read continues from one fetch and a read from the start fetches again" {
+    var memory: Memory = .{};
+    defer memory.deinit();
+    try memory.put("/log", "abcdefgh");
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.fs(.{ .backend = memory.backend() })} });
+    defer box.deinit();
+    var buf: [4]u8 = undefined;
+    try expectEqualStrings("abcd", try box.fs.readFile(.{ .path = "log", .buffer = &buf }));
+    try expectEqualStrings("efgh", try box.fs.readFile(.{ .path = "log", .offset = 4, .buffer = &buf }));
+    try expectEqual(1, memory.reads);
+    // A change outside the sandbox reaches the next read from the start.
+    try memory.put("/log", "ABCDEFGH");
+    try expectEqualStrings("ABCD", try box.fs.readFile(.{ .path = "log", .buffer = &buf }));
+    try expectEqualStrings("EFGH", try box.fs.readFile(.{ .path = "log", .offset = 4, .buffer = &buf }));
+    // A write through the sandbox reaches the next read at any offset.
+    _ = try box.fs.writeFile(.{ .path = "log", .data = "12345678" });
+    try expectEqualStrings("5678", try box.fs.readFile(.{ .path = "log", .offset = 4, .buffer = &buf }));
+}
+
 test "backend: each change carries the operation ID of the guest call that makes it" {
     if (!config.node) return error.SkipZigTest;
     var memory: Memory = .{};

@@ -270,6 +270,35 @@ fn lowerBound(keys: []const Bytes, name: Bytes) u32 {
     return @intCast(lo);
 }
 
+// The first index from `from` whose key does not lie below `dir`, in sorted `keys`. Every
+// key below `dir` sorts before `dir` with the byte after `/`, which is `0`, appended.
+fn pastSubtree(keys: []const Bytes, from: u32, dir: Bytes) u32 {
+    assert(from <= keys.len);
+    assert(dir.len > 0);
+    var lo: usize = from;
+    var hi: usize = keys.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        const key = keys[mid];
+        const n = @min(key.len, dir.len);
+        const before = switch (std.mem.order(u8, key[0..n], dir[0..n])) {
+            .lt => true,
+            .gt => false,
+            .eq => key.len <= dir.len or key[dir.len] < '0',
+        };
+        if (before) lo = mid + 1 else hi = mid;
+    }
+    assert(lo >= from);
+    return @intCast(lo);
+}
+
+// One name of a listing and its kind letter.
+const Listed = struct { name: Bytes, kind: u8 };
+
+fn lessListed(_: void, a: Listed, b: Listed) bool {
+    return std.mem.lessThan(u8, a.name, b.name);
+}
+
 fn less(_: void, a: Bytes, b: Bytes) bool {
     return std.mem.lessThan(u8, a, b);
 }
@@ -401,6 +430,17 @@ pub const Volume = struct {
 
     // Borrowed names outlive removal. Charge them to the owner's name budget.
     const Entry = struct { name: Bytes, slot: u32 };
+    // One stat that resolution read, by the slice it asked about. A null stat is a miss.
+    const StatHit = struct { path: Bytes, stat: ?Stat };
+    // The last backend file the volume read, in buffers it keeps across reads, so a later
+    // fetch touches no fresh pages. `context` names the backend that served the bytes, and
+    // `valid` says whether they still stand for `path`.
+    const Cached = struct {
+        context: ?*anyopaque = null,
+        path: std.ArrayList(u8) = .empty,
+        data: std.ArrayList(u8) = .empty,
+        valid: bool = false,
+    };
 
     trace: ?Trace = null,
     space: blocks.Space,
@@ -435,7 +475,12 @@ pub const Volume = struct {
     hops: [2][max_path]u8 = undefined,
     // The stat that resolution read for the path it returned, which the next stat of the same
     // slice takes once instead of asking the backend again.
-    stat_hit: ?struct { path: Bytes, stat: ?Stat } = null,
+    stat_hit: [2]?StatHit = .{ null, null },
+    /// The whole backend file the last read fetched, which the reads after it at later
+    /// offsets take instead of asking the backend again. A read from offset 0 fetches again,
+    /// so each new reader sees the backend's current bytes. A change to the path or above it,
+    /// or a stat of another size, drops the copy.
+    cached: Cached = .{},
     /// The names in byte order, borrowed from `names`, so a listing reads only the names
     /// that share its directory's prefix instead of every name.
     sorted: std.ArrayList(Bytes) = .empty,
@@ -496,6 +541,9 @@ pub const Volume = struct {
         for (self.files.items) |*file| file.blocks.deinit(gpa);
         self.files.deinit(gpa);
         self.remote_path.deinit(gpa);
+        self.cached.path.deinit(gpa);
+        if (self.cached.data.capacity > 0)
+            gpa.rawFree(self.cached.data.allocatedSlice(), .@"1", @returnAddress());
         for (self.mounts.items) |m| gpa.free(m.path);
         self.mounts.deinit(gpa);
         if (self.root.ptr != default_root.ptr) gpa.free(self.root);
@@ -891,6 +939,9 @@ pub const Volume = struct {
         const gpa = self.space.gpa;
         var found: std.ArrayList(Bytes) = .empty;
         defer found.deinit(gpa);
+        // A listing's names with their kinds, which `joinNames` sorts and writes.
+        var listed: std.ArrayList(Listed) = .empty;
+        defer listed.deinit(gpa);
         var len: u32 = 0;
         var fuel: u32 = 32 << 20;
         const keys = if (r.op == .list) try self.sortedNames() else null;
@@ -914,12 +965,15 @@ pub const Volume = struct {
             if (found.items.len != 0) len += 1;
             len += @intCast(relative.len);
             try found.append(gpa, relative);
+            if (r.op == .list)
+                try listed.append(gpa, .{ .name = relative, .kind = self.kindOf(key) });
         }
         if (r.op == .list) {
             const known = found.items.len;
             try self.childNames(gpa, path, &found);
-            for (found.items[known..], known..) |name, i|
-                len += @intCast(name.len + @intFromBool(i != 0));
+            for (found.items[known..]) |name|
+                try listed.append(gpa, .{ .name = name, .kind = 'd' });
+            return self.joinNames(listed.items, r.whole, r.output);
         }
         if (len == 0) return .{};
         const dest = switch (r.output) {
@@ -947,6 +1001,57 @@ pub const Volume = struct {
     /// The sorted names when a listing has run since the last change, or null before. A
     /// script that changes a name between listings keeps the scan, which costs less than a
     /// sort per listing.
+    /// The names directly below one directory, with their slots.
+    pub const Children = struct {
+        base: Bytes,
+        names: *const Names,
+        keys: ?[]const Bytes,
+        at: u32 = 0,
+        it: Names.Iterator,
+
+        /// The next child's name below `base` and its slot. With fresh sorted names the
+        /// children come in byte order, and a binary search skips each child's subtree.
+        pub fn next(c: *Children) ?Entry {
+            const base = c.base;
+            for (0..max_entries + 1) |_| {
+                const key, const slot = if (c.keys) |keys| blk: {
+                    if (c.at >= keys.len or !std.mem.startsWith(u8, keys[c.at], base))
+                        return null;
+                    c.at += 1;
+                    break :blk .{ keys[c.at - 1], @as(u32, 0) };
+                } else blk: {
+                    const e = c.it.next() orelse return null;
+                    break :blk .{ e.key_ptr.*, e.value_ptr.* };
+                };
+                if (!below(base, key)) continue;
+                const name = key[base.len + 1 ..];
+                const slash = std.mem.findScalar(u8, name, '/') orelse {
+                    if (c.keys == null) return .{ .name = name, .slot = slot };
+                    return .{ .name = name, .slot = c.names.get(key).? };
+                };
+                // The names below one child form one run of the sorted names.
+                if (c.keys) |keys| c.at = pastSubtree(keys, c.at, key[0 .. base.len + 1 + slash]);
+            }
+            unreachable;
+        }
+    };
+
+    /// Iterates the names directly below `base`. A change to the volume ends the iteration's
+    /// validity.
+    pub fn children(self: *Volume, base: Bytes) Error!Children {
+        assert(base.len > 1);
+        assert(base[0] == '/');
+        const keys = try self.sortedNames();
+        const start = if (keys) |k| lowerBound(k, base) else 0;
+        return .{
+            .base = base,
+            .names = &self.names,
+            .keys = keys,
+            .at = start,
+            .it = self.names.iterator(),
+        };
+    }
+
     fn sortedNames(self: *Volume) Error!?[]const Bytes {
         if (self.sorted_at == self.changes) return self.sorted.items;
         if (self.listed_at != self.changes) {
@@ -989,13 +1094,17 @@ pub const Volume = struct {
             return err;
         };
         const dir = slot == directory;
+        if (r.op == .remove and !dir) {
+            if (r.start & 4 != 0) return error.NotDirectory;
+            return self.unlink(source, slot);
+        }
         if (r.op == .remove) {
-            if (!dir and r.start & 4 != 0) return error.NotDirectory;
             if (dir and r.start & 2 != 0) return error.IsDirectory;
             if (dir and !r.whole) {
                 if (r.start & 4 == 0) return error.IsDirectory;
                 if (self.hasChildren(source)) return error.NotEmpty;
             }
+            if (!self.hasChildren(source)) return self.unlinkDirectory(source);
         } else {
             if (r.op == .copy and dir and (!r.whole or r.start & 2 == 0))
                 return error.IsDirectory;
@@ -1010,6 +1119,60 @@ pub const Volume = struct {
                 return error.NotEmpty;
         }
         return self.stageTree(r, source, dest);
+    }
+
+    // Removes one name of a file in place, where `stageTree` would copy every name. The last
+    // name frees the file's pages, and the last slot moves into its place, so `files` stays
+    // dense. Each step after the reservation cannot fail.
+    fn unlink(self: *Volume, source: Bytes, slot: u32) Error!Reply {
+        assert(slot != directory);
+        assert(slot < self.files.items.len);
+        try self.retired.ensureUnusedCapacity(self.space.gpa, 1);
+        errdefer comptime unreachable;
+        const removed = self.names.fetchRemove(source).?;
+        self.retired.appendAssumeCapacity(removed.key);
+        const file = &self.files.items[slot];
+        if (file.meta.nlink > 1) {
+            file.meta.nlink -= 1;
+        } else {
+            self.symlinks -= @intFromBool(file.meta.isLink());
+            file.discard(&self.space);
+            const last: u32 = @intCast(self.files.items.len - 1);
+            if (slot != last) {
+                file.* = self.files.items[last];
+                var values = self.names.valueIterator();
+                while (values.next()) |value| {
+                    if (value.* == last) value.* = slot;
+                }
+            }
+            self.files.items.len = last;
+        }
+        self.revision += 1;
+        self.changes += 1;
+        self.last = .{ .name = "", .slot = 0 };
+        self.touchParent(removed.key);
+        assert(self.files.items.len <= self.names.count());
+        assert(self.space.live <= blocks.max_pages);
+        return .{ .revision = self.revision };
+    }
+
+    // Removes one empty directory in place, as `unlink` removes a file.
+    fn unlinkDirectory(self: *Volume, source: Bytes) Error!Reply {
+        assert(source.len > self.root.len);
+        assert(self.names.get(source).? == directory);
+        try self.retired.ensureUnusedCapacity(self.space.gpa, 1);
+        errdefer comptime unreachable;
+        const removed = self.names.fetchRemove(source).?;
+        self.retired.appendAssumeCapacity(removed.key);
+        const gone = self.dirs.remove(removed.key);
+        assert(gone);
+        const parent = removed.key[0..std.mem.findScalarLast(u8, removed.key, '/').?];
+        self.dirMeta(parent).nlink -= 1;
+        self.revision += 1;
+        self.changes += 1;
+        self.last = .{ .name = "", .slot = 0 };
+        self.touchParent(removed.key);
+        return .{ .revision = self.revision };
     }
 
     // Mark copied slots in the private table until their pages exist. A rename
@@ -1435,14 +1598,14 @@ pub const Volume = struct {
         var names: std.ArrayList(Bytes) = .empty;
         defer names.deinit(gpa);
         try self.childNames(gpa, path, &names);
-        var kept: u32 = 0;
+        var listed: std.ArrayList(Listed) = .empty;
+        defer listed.deinit(gpa);
         var buf: [max_path]u8 = undefined;
         for (names.items) |name| {
             if (!visible(access, try join(&buf, path, name))) continue;
-            names.items[kept] = name;
-            kept += 1;
+            try listed.append(gpa, .{ .name = name, .kind = 'd' });
         }
-        return self.joinNames(names.items[0..kept], r.output);
+        return self.joinNames(listed.items, r.whole, r.output);
     }
 
     // Whether a grant covers `path` or lies below it.
@@ -1465,7 +1628,17 @@ pub const Volume = struct {
     fn routed(self: *Volume, access: Access, r: Request, start: Bytes) Error!Reply {
         var literal = start;
         var hops: u32 = 0;
-        self.stat_hit = null;
+        self.stat_hit = .{ null, null };
+        if (self.cached.valid) if (!observes(r.op)) {
+            const c = self.cached;
+            const touched = [_]Bytes{ start, r.a };
+            for (touched) |p| {
+                if (p.len == 0) continue;
+                if (!std.mem.eql(u8, p, c.path.items) and !below(p, c.path.items)) continue;
+                self.forget();
+                break;
+            }
+        };
         const followed: ?Bytes = while (self.mounts.items.len != 0) : (hops += 1) {
             if (hops > max_hops) return error.Loop;
             switch (self.targetOf(literal)) {
@@ -1590,6 +1763,52 @@ pub const Volume = struct {
         return if (path.len == self.current.path.len) "/" else path[self.current.path.len..];
     }
 
+    // Whether `op` leaves every path as it was.
+    fn observes(op: Operation) bool {
+        return switch (op) {
+            .read, .text, .stat, .lstat, .list, .glob, .readlink => true,
+            else => false,
+        };
+    }
+
+    fn forget(self: *Volume) void {
+        self.cached.valid = false;
+    }
+
+    // The bytes of the backend file at `path`, which `found` describes. They stay in `cached`
+    // until the next fetch, so they last at least until the next request.
+    fn remoteBytes(self: *Volume, path: Bytes, found: Stat, r: Request) Error!Bytes {
+        assert(found.kind != .directory);
+        const c = &self.cached;
+        const context = self.current.backend.context;
+        if (c.valid and r.op == .read and r.start > 0 and c.context == context and
+            c.data.items.len == found.size and std.mem.eql(u8, c.path.items, path))
+            return c.data.items;
+        const gpa = self.space.gpa;
+        c.valid = false;
+        try c.path.ensureTotalCapacity(gpa, path.len);
+        // Raw memory skips the safe-mode fill of a buffer the read overwrites.
+        const size: usize = @intCast(@min(found.size, max_file));
+        if (c.data.capacity < size) {
+            const raw = gpa.rawAlloc(size, .@"1", @returnAddress()) orelse
+                return error.OutOfMemory;
+            if (c.data.capacity > 0) gpa.rawFree(c.data.allocatedSlice(), .@"1", @returnAddress());
+            c.data = .initBuffer(raw[0..size]);
+        }
+        c.data.items.len = 0;
+        var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &c.data);
+        defer c.data = out.toArrayList();
+        const backend = self.current.backend;
+        backend.read(backend.context, self.hostPath(path), &out.writer) catch |failure|
+            return remoteFailure(failure);
+        if (out.written().len > max_file) return error.Limit;
+        c.path.clearRetainingCapacity();
+        c.path.appendSliceAssumeCapacity(path);
+        c.context = context;
+        c.valid = true;
+        return out.written();
+    }
+
     // A version names exact bytes, so an unchanged file keeps its version across calls.
     fn checksum(data: Bytes) u32 {
         return std.hash.Crc32.hash(data) | 1;
@@ -1597,10 +1816,11 @@ pub const Volume = struct {
 
     fn remoteStat(self: *Volume, path: Bytes) Error!?Stat {
         if (path.len == self.current.path.len) return .{ .kind = .directory };
-        if (self.stat_hit) |hit| {
-            self.stat_hit = null;
-            if (hit.path.ptr == path.ptr and hit.path.len == path.len) return hit.stat;
-        }
+        for (&self.stat_hit) |*slot| if (slot.*) |hit| {
+            if (hit.path.ptr != path.ptr or hit.path.len != path.len) continue;
+            slot.* = null;
+            return hit.stat;
+        };
         const backend = self.current.backend;
         const st = backend.stat(backend.context, self.hostPath(path)) catch |failure| {
             if (failure == error.NotFound) return null;
@@ -1625,17 +1845,23 @@ pub const Volume = struct {
             const st = try self.remoteStat(current);
             const link_end: usize = if (st) |found| blk: {
                 if (found.kind != .link or !last) {
-                    self.stat_hit = .{ .path = current, .stat = st };
+                    self.stat_hit = .{ .{ .path = current, .stat = st }, null };
                     return current;
                 }
                 break :blk current.len;
             } else blk: {
+                // The miss and the directory above it answer the request's own stats, such
+                // as the ones `remoteMissing` makes, without asking the backend again.
+                self.stat_hit = .{ .{ .path = current, .stat = null }, null };
                 var end = current.len;
                 while (true) {
                     end = std.mem.findScalarLast(u8, current[0..end], '/').?;
                     if (end <= mount_path.len) return current;
                     const up = try self.remoteStat(current[0..end]) orelse continue;
-                    if (up.kind != .link) return current;
+                    if (up.kind != .link) {
+                        self.stat_hit[1] = .{ .path = current[0..end], .stat = up };
+                        return current;
+                    }
                     break :blk end;
                 }
             };
@@ -1707,6 +1933,13 @@ pub const Volume = struct {
     }
 
     fn remoteMissing(self: *Volume, path: Bytes) Error {
+        // A directory above the path resolves every component above it, so only a missing
+        // parent or one that is no directory needs the walk from the top.
+        const parent = std.mem.findScalarLast(u8, path, '/').?;
+        if (parent > self.current.path.len) {
+            const st = self.remoteStat(path[0..parent]) catch |err| return err;
+            if (st) |found| if (found.kind == .directory) return error.NotFound;
+        }
         var at: u32 = @intCast(self.current.path.len + 1);
         while (std.mem.findScalarPos(u8, path, at, '/')) |i| {
             const st = (self.remoteStat(path[0..i]) catch |err| return err) orelse
@@ -1721,11 +1954,18 @@ pub const Volume = struct {
         // A caller can pass back the path of the previous reply.
         if (path.ptr == self.remote_path.items.ptr and path.len == self.remote_path.items.len)
             return path;
-        var copy: [max_path]u8 = undefined;
         if (path.len > max_path) return error.Limit;
-        @memcpy(copy[0..path.len], path);
+        // A slice of the previous reply's path moves down in place. Any other path cannot
+        // overlap the buffer, which a stack copy would cost a 4 KiB fill per call to keep.
+        const old = self.remote_path.items;
+        const start = @intFromPtr(old.ptr);
+        if (@intFromPtr(path.ptr) >= start and @intFromPtr(path.ptr) < start + old.len) {
+            std.mem.copyForwards(u8, old[0..path.len], path);
+            self.remote_path.items.len = path.len;
+            return self.remote_path.items;
+        }
         self.remote_path.clearRetainingCapacity();
-        try self.remote_path.appendSlice(self.space.gpa, copy[0..path.len]);
+        try self.remote_path.appendSlice(self.space.gpa, path);
         return self.remote_path.items;
     }
 
@@ -1879,12 +2119,13 @@ pub const Volume = struct {
         };
         const gpa = self.space.gpa;
         if (reading) {
-            if (st == null) return self.remoteMissing(path);
-            const data = try self.remoteRead(path);
-            defer gpa.free(data);
+            const found = st orelse return self.remoteMissing(path);
+            const data = try self.remoteBytes(path, found, r);
             if (r.op == .read) {
                 const from = @min(r.start, data.len);
                 const end = @min(data.len, from +| r.end);
+                // A borrowed reply lasts until the next request, and so does `cached`.
+                if (r.output == .borrow) return .{ .data = data[from..end] };
                 return .{ .data = try self.emit(data[from..end], r.output) };
             }
             var reply = try self.remoteText(data, r);
@@ -1936,7 +2177,7 @@ pub const Volume = struct {
         if (r.op == .list) {
             const st = try self.remoteStat(path) orelse return self.remoteMissing(path);
             if (st.kind != .directory) return error.NotDirectory;
-            return self.remoteEnumerate(path, r.output);
+            return self.remoteEnumerate(path, r);
         }
         if (r.op == .stat or r.op == .lstat or r.op == .readlink) {
             if (path.len == self.current.path.len) {
@@ -1954,15 +2195,9 @@ pub const Volume = struct {
             const name = try self.remoteName(path);
             const meta = self.statMeta(st);
             if (st.kind == .directory) return .{ .path = name, .whole = true, .meta = meta };
-            if (st.kind == .link) return .{ .path = name, .count = @intCast(st.size), .meta = meta };
-            const data = try self.remoteRead(path);
-            defer self.space.gpa.free(data);
-            return .{
-                .path = name,
-                .count = @intCast(data.len),
-                .revision = checksum(data),
-                .meta = meta,
-            };
+            // A file's revision comes from its bytes, which only `text` reads. A stat asks
+            // the backend for nothing more, so its reply carries the size alone.
+            return .{ .path = name, .count = @intCast(st.size), .meta = meta };
         }
         if (r.op == .mkdir) return self.remoteDirectory(access, path, r.whole);
         if (path.len == self.current.path.len) return error.Denied;
@@ -2064,25 +2299,50 @@ pub const Volume = struct {
         }
     }
 
-    fn remoteEnumerate(self: *Volume, path: Bytes, output: blocks.Output) Error!Reply {
+    fn remoteEnumerate(self: *Volume, path: Bytes, r: Request) Error!Reply {
         var entries = try self.remoteList(path);
         defer entries.deinit();
         const gpa = self.space.gpa;
         var names: std.ArrayList(Bytes) = .empty;
         defer names.deinit(gpa);
-        for (entries.items.items) |item| try names.append(gpa, item.name);
+        var listed: std.ArrayList(Listed) = .empty;
+        defer listed.deinit(gpa);
+        for (entries.items.items) |item| {
+            try names.append(gpa, item.name);
+            const kind: u8 = switch (item.kind) {
+                .directory => 'd',
+                .link => 'l',
+                .file => 'f',
+            };
+            try listed.append(gpa, .{ .name = item.name, .kind = kind });
+        }
+        const known = names.items.len;
         try self.childNames(gpa, path, &names);
-        return self.joinNames(names.items, output);
+        for (names.items[known..]) |name| try listed.append(gpa, .{ .name = name, .kind = 'd' });
+        return self.joinNames(listed.items, r.whole, r.output);
     }
 
-    fn joinNames(self: *Volume, names: []Bytes, output: blocks.Output) Error!Reply {
+    // The kind letter of the entry named `key`, as a typed listing writes it.
+    fn kindOf(self: *const Volume, key: Bytes) u8 {
+        const slot = self.names.get(key).?;
+        if (slot == directory) return 'd';
+        const mode = self.files.items[slot].meta.mode & mode_type;
+        if (mode == mode_link) return 'l';
+        return if (mode == mode_fifo) 'p' else 'f';
+    }
+
+    // A listing's names in byte order, joined by NUL. A typed listing writes each name's kind
+    // letter before it: `d` for a directory, `l` for a link, `p` for a FIFO and `f` otherwise.
+    fn joinNames(self: *Volume, names: []Listed, typed: bool, output: blocks.Output) Error!Reply {
         if (names.len == 0) return .{};
-        std.sort.heap(Bytes, names, {}, less);
+        std.sort.heap(Listed, names, {}, lessListed);
+        const gpa = self.space.gpa;
         var joined: std.ArrayList(u8) = .empty;
-        defer joined.deinit(self.space.gpa);
-        for (names, 0..) |name, i| {
-            if (i != 0) try joined.append(self.space.gpa, 0);
-            try joined.appendSlice(self.space.gpa, name);
+        defer joined.deinit(gpa);
+        for (names, 0..) |n, i| {
+            if (i != 0) try joined.append(gpa, 0);
+            if (typed) try joined.append(gpa, n.kind);
+            try joined.appendSlice(gpa, n.name);
         }
         return .{ .data = try self.emit(joined.items, output), .count = @intCast(names.len) };
     }
@@ -2100,7 +2360,7 @@ pub const Volume = struct {
         defer arena.deinit();
         const scratch = arena.allocator();
         var queue: std.ArrayList(Bytes) = .empty;
-        var found: std.ArrayList(Bytes) = .empty;
+        var found: std.ArrayList(Listed) = .empty;
         try queue.append(scratch, walk);
         var fuel: u32 = 32 << 20;
         var seen: u32 = 0;
@@ -2118,10 +2378,10 @@ pub const Volume = struct {
                 if (!allows(access.read, child)) continue;
                 const relative = child[skip..];
                 if (try glob(path[skip..], relative, &fuel))
-                    try found.append(scratch, relative);
+                    try found.append(scratch, .{ .name = relative, .kind = 'f' });
             }
         }
-        return self.joinNames(found.items, r.output);
+        return self.joinNames(found.items, false, r.output);
     }
 
     fn remoteTransfer(self: *Volume, access: Access, r: Request, source: Bytes) Error!Reply {
