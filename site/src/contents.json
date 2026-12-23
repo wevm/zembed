@@ -29,8 +29,7 @@
     "inputs",
     "sessions",
     "messages",
-    "images",
-    { "planned": "Image API" }
+    "images"
   ],
   "Durable runs": [
     "manual",
@@ -44,12 +43,10 @@
     "edits",
     "node-fs",
     "persistence",
-    "backends",
-    { "planned": "Mounts" }
+    "backends"
   ],
   "Shell": [
-    "shell",
-    { "planned": "Checkpoints" }
+    "shell"
   ],
   "Python": [
     "python"
