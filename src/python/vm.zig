@@ -3257,20 +3257,42 @@ pub const Vm = struct {
 
     const Site = struct { code: u32, pc: u32, next: u32 };
 
-    /// The entry of the global site at `c` and `pc`. Every module-level name read and write
-    /// takes this lookup, so it has one way and a hash of two independent products. Their top
-    /// bits pick the entry, since the low bits put consecutive sites of one code in a quarter
-    /// of the table, which halved tuples' speed.
-    fn globalEntry(vm: *Vm, c: u32, pc: u32) *GlobalEntry {
+    /// The home entry of the global site at `c` and `pc`. Every module-level name read and
+    /// write takes this lookup, so its hash is two independent products. Their top bits pick
+    /// the entry, since the low bits put consecutive sites of one code in a quarter of the
+    /// table, which halved tuples' speed. A site whose home another site holds takes the
+    /// neighbor entry, `home ^ 1`. Two hot sites with one home, as a loop's global and a
+    /// builtin in a method it calls, then both hit. Readers check the neighbor only after the
+    /// home misses, so a site in its home costs what it cost in a one-way table.
+    fn globalHome(c: u32, pc: u32) u32 {
         const shift: u5 = comptime @intCast(@as(u32, 32) - std.math.log2_int(u32, global_cache_len));
-        return &vm.global_cache[((c *% 0x9E3779B1) ^ (pc *% 0x85EBCA77)) >> shift];
+        return ((c *% 0x9E3779B1) ^ (pc *% 0x85EBCA77)) >> shift;
+    }
+
+    /// The entry to record the site at `c` and `pc` in. A live entry of another site in the
+    /// home moves to the neighbor, so the newest site keeps the home.
+    fn claimGlobal(vm: *Vm, c: u32, pc: u32) *GlobalEntry {
+        const home = globalHome(c, pc);
+        const e = &vm.global_cache[home];
+        const n = &vm.global_cache[home ^ 1];
+        if (n.code == c and n.pc == pc) return n;
+        if (e.epoch == vm.move_epoch and e.code != 0 and (e.code != c or e.pc != pc)) n.* = e.*;
+        return e;
     }
 
     /// The value a `load_global` at `pc` found before, when its entry still holds `key`. The
     /// epoch proves no collection moved the cells the entry names, and the dict's entries
     /// field proves the dict kept the array the entry indexes.
     fn cachedGlobal(vm: *Vm, globals: u32, c: u32, pc: u32) ?Value {
-        const e = vm.globalEntry(c, pc);
+        const home = globalHome(c, pc);
+        const e = &vm.global_cache[home];
+        const n = &vm.global_cache[home ^ 1];
+        if (e.code != c or e.pc != pc) return @call(.never_inline, globalAt, .{ vm, n, globals, c, pc });
+        return @call(.always_inline, globalAt, .{ vm, e, globals, c, pc });
+    }
+
+    /// The value the entry `e` of the site at `c` and `pc` holds, as `cachedGlobal` reads it.
+    fn globalAt(vm: *Vm, e: *const GlobalEntry, globals: u32, c: u32, pc: u32) ?Value {
         if (e.epoch != vm.move_epoch or e.code != c or e.pc != pc or e.globals != globals) return null;
         const gv = vm.cellValues(globals);
         if (gv[coll.D.entries] != Value.ref(e.entries)) return null;
@@ -3307,7 +3329,15 @@ pub const Vm = struct {
 
     /// The value slot a store at `pc` wrote before, when the globals still hold its key there.
     fn cachedSlot(vm: *Vm, globals: u32, c: u32, pc: u32) ?*Value {
-        const e = vm.globalEntry(c, pc);
+        const home = globalHome(c, pc);
+        const e = &vm.global_cache[home];
+        const n = &vm.global_cache[home ^ 1];
+        if (e.code != c or e.pc != pc) return @call(.never_inline, slotAt, .{ vm, n, globals, c, pc });
+        return @call(.always_inline, slotAt, .{ vm, e, globals, c, pc });
+    }
+
+    /// The value slot the entry `e` of the site at `c` and `pc` names, as `cachedSlot` reads it.
+    fn slotAt(vm: *Vm, e: *GlobalEntry, globals: u32, c: u32, pc: u32) ?*Value {
         if (e.epoch != vm.move_epoch or e.code != c or e.pc != pc or e.globals != globals) return null;
         if (e.at == in_builtins) return null;
         if (vm.cellValues(globals)[coll.D.entries] != Value.ref(e.entries)) return null;
@@ -3361,7 +3391,7 @@ pub const Vm = struct {
         }
         // The lookups above allocate nothing, so no collection moved the offsets recorded.
         assert(entry.epoch == vm.move_epoch);
-        vm.globalEntry(site.code, site.pc).* = entry;
+        vm.claimGlobal(site.code, site.pc).* = entry;
     }
 
     /// The live entry of the attribute site at `c` and `pc` for instances of `cls`, or null.
