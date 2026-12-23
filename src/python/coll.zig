@@ -738,6 +738,10 @@ pub const S = struct {
 const linear_probes = 9;
 const min_size = 8;
 
+/// How the per-key set functions read their fields: inlined in native builds, where set
+/// algebra reads them for each key, and called in WebAssembly, where copies cost module bytes.
+const key_call: std.builtin.CallModifier = if (@import("builtin").cpu.arch.isWasm()) .auto else .always_inline;
+
 fn sInt(vm: *const Vm, s: u32, f: u32) u32 {
     return @intCast(vm.heap.field(s, f).asSmall());
 }
@@ -874,11 +878,11 @@ fn markKey(vm: *Vm, s: u32, key: Value) void {
 pub fn setAddHashed(vm: *Vm, s: u32, key: Value, hash_in: i64) Err!void {
     const hash = fold(hash_in);
     // Reserve a resize before touching the table, so a failed allocation changes nothing.
-    const fill = sInt(vm, s, S.fill);
-    const mask = sInt(vm, s, S.mask);
+    const fill = @call(key_call, sInt, .{ vm, s, S.fill });
+    const mask = @call(key_call, sInt, .{ vm, s, S.mask });
     if (@as(u64, fill + 1) * 5 >= @as(u64, mask) * 3) {
         if (try setFind(vm, s, key, hash) != null) return;
-        const used = sInt(vm, s, S.used) + 1;
+        const used = @call(key_call, sInt, .{ vm, s, S.used }) + 1;
         // Insert into a copy of the table that has room, then resize as CPython does after it.
         try setResizeAfterAdd(vm, s, key, hash, if (used > 50000) used * 2 else used * 4);
         return;
@@ -915,11 +919,11 @@ fn setResizeAfterAdd(vm: *Vm, s: u32, key: Value, hash_in: i64, minused: u64) Er
 // Insert without resizing. Returns false when the key was present.
 fn setInsert(vm: *Vm, s: u32, key: Value, hash_in: i64) Err!bool {
     const hash = fold(hash_in);
-    const mask: u64 = sInt(vm, s, S.mask);
+    const mask: u64 = @call(key_call, sInt, .{ vm, s, S.mask });
     var perturb: u64 = @bitCast(hash);
     var i: u64 = perturb & mask;
     var freeslot: ?u64 = null;
-    const table = setTable(vm, s);
+    const table = @call(key_call, setTable, .{ vm, s });
     while (true) {
         var probes: u32 = if (i + linear_probes <= mask) linear_probes else 0;
         var j = i;
@@ -929,8 +933,12 @@ fn setInsert(vm: *Vm, s: u32, key: Value, hash_in: i64) Err!bool {
                 const slot = freeslot orelse j;
                 table[@intCast(2 * slot)] = Value.small(hash).?;
                 table[@intCast(2 * slot + 1)] = key;
-                sSet(vm, s, S.used, sInt(vm, s, S.used) + 1);
-                if (freeslot == null) sSet(vm, s, S.fill, sInt(vm, s, S.fill) + 1);
+                const used = @call(key_call, sInt, .{ vm, s, S.used });
+                @call(key_call, sSet, .{ vm, s, S.used, used + 1 });
+                if (freeslot == null) {
+                    const fill = @call(key_call, sInt, .{ vm, s, S.fill });
+                    @call(key_call, sSet, .{ vm, s, S.fill, fill + 1 });
+                }
                 markKey(vm, s, key);
                 return true;
             }
@@ -952,10 +960,10 @@ fn setInsert(vm: *Vm, s: u32, key: Value, hash_in: i64) Err!bool {
 /// The table slot holding `key`, or null.
 pub fn setFind(vm: *Vm, s: u32, key: Value, hash_in: i64) Err!?u32 {
     const hash = fold(hash_in);
-    const mask: u64 = sInt(vm, s, S.mask);
+    const mask: u64 = @call(key_call, sInt, .{ vm, s, S.mask });
     var perturb: u64 = @bitCast(hash);
     var i: u64 = perturb & mask;
-    const table = setTable(vm, s);
+    const table = @call(key_call, setTable, .{ vm, s });
     while (true) {
         var probes: u32 = if (i + linear_probes <= mask) linear_probes else 0;
         var j = i;
@@ -1015,8 +1023,8 @@ pub const SetIter = struct {
     i: u32 = 0,
 
     pub fn next(it: *SetIter, vm: *Vm) ?Entry {
-        const table = setTable(vm, it.s);
-        const size = sInt(vm, it.s, S.mask) + 1;
+        const table = @call(key_call, setTable, .{ vm, it.s });
+        const size = @call(key_call, sInt, .{ vm, it.s, S.mask }) + 1;
         while (it.i < size) {
             const at = it.i;
             it.i += 1;
