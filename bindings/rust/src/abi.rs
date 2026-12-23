@@ -198,6 +198,8 @@ pub(crate) mod bounds {
     pub(crate) const IMAGE_STAMP_OFFSET: u64 = 24;
     pub(crate) const IMAGE_STAMP_MAGIC: u64 = 2_053_796_713;
     pub(crate) const IMAGE_STAMP_INTL: u64 = 4;
+    pub(crate) const MAX_STORE_HEAD_BYTES: u64 = 4096;
+    pub(crate) const MAX_STORE_BLOCK_BYTES: u64 = 5_242_880;
 }
 
 /// The error a private volume or shell status names, or `None` when it succeeds.

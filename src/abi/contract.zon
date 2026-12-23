@@ -68,6 +68,10 @@
     // `Action` in src/files/live.zig). `zembed_live_decide` takes and returns these codes.
     .live_records = .{ "Vacant", "Intent", "Saved" },
     .live_actions = .{ "RejectBinding", "Fenced", "Conflict", "Uncertain", "Replay", "Retry", "Commit" },
+    // A JavaScript store's answer to an exchange, which `zembed_store_exchanged` takes. `Stored`
+    // carries a new token, and `Unknown` covers a refusal, a thrown error and a reply the host
+    // cannot read.
+    .store_outcomes = .{ "Stored", "Conflict", "Replayed", "Unknown" },
     // A cell's stop after a step (`State` in src/cell/cell.zig).
     .states = .{ "Waiting", "Ok", "Failed", "Paused" },
     // The resource that stopped a run. The engine reports codes 1 and 2. TypeScript spells
@@ -239,5 +243,8 @@
         .{ .name = "image_stamp_offset", .value = 24 },
         .{ .name = "image_stamp_magic", .value = 2053796713 },
         .{ .name = "image_stamp_intl", .value = 4 },
+        // The largest head and block a JavaScript store may return. A larger one is corrupt.
+        .{ .name = "max_store_head_bytes", .value = 4096 },
+        .{ .name = "max_store_block_bytes", .value = 5242880 },
     },
 }

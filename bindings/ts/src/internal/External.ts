@@ -6,6 +6,7 @@
  */
 import type { Block, Store } from '../Sandbox.js'
 import { HostError } from '../Sandbox.js'
+import * as Abi from './Abi.js'
 import type * as Core from './Core.js'
 
 /** One sandbox's store driver. */
@@ -56,13 +57,13 @@ export function open(core: Core.Instance, store: Store) {
   async function refresh(...ids: readonly string[]) {
     for (const id of ids) {
       const head = await read(() => store.load(id))
+      // The core refuses a head past its bound as corrupt.
       if (
         head !== null &&
         (!head ||
           typeof head.token !== 'string' ||
           !head.token ||
-          !(head.head instanceof Uint8Array) ||
-          head.head.length > 4096)
+          !(head.head instanceof Uint8Array))
       )
         throw new HostError('corrupt')
       const status = (() => {
@@ -73,6 +74,7 @@ export function open(core: Core.Instance, store: Store) {
           exports.zembed_store_head(raw, name, number, bytes),
         )
       })()
+      if (Abi.statuses[status] === 'corrupt') throw new HostError('corrupt')
       if (status) throw new HostError('storage')
       heads.set(id, head && head.head)
     }
@@ -85,7 +87,7 @@ export function open(core: Core.Instance, store: Store) {
     const digest = bytes.slice(0, 32)
     const id = new TextDecoder().decode(bytes.slice(32))
     const block = await read(() => store.readBlock({ digest, id }))
-    if (!(block instanceof Uint8Array) || block.length > 5 << 20) throw new HostError('corrupt')
+    if (!(block instanceof Uint8Array)) throw new HostError('corrupt')
     feed(block)
     // A block of another digest leaves the miss in place.
     const again = core.buffer((out) => exports.zembed_store_missing(raw, out)).bytes
@@ -94,9 +96,11 @@ export function open(core: Core.Instance, store: Store) {
     return true
   }
 
+  // The core refuses a block past its bound as corrupt.
   function feed(block: Uint8Array) {
-    if (core.with([block], (data) => exports.zembed_store_block(raw, data)))
-      throw new HostError('storage')
+    const status = core.with([block], (data) => exports.zembed_store_block(raw, data))
+    if (Abi.statuses[status] === 'corrupt') throw new HostError('corrupt')
+    if (status) throw new HostError('storage')
   }
 
   function outbox() {
@@ -173,23 +177,24 @@ export function open(core: Core.Instance, store: Store) {
   }) {
     const { blocks, expected, head, id, local } = options
     const parent = expected === 0n ? null : table(id).texts.get(expected)
-    try {
-      if (parent === undefined) throw new HostError('uncertain')
+    const { storeOutcomes } = Abi
+    // The core names the refusal of each answer. A new token must differ from its parent.
+    const [outcome, token] = await (async (): Promise<readonly [number, string?]> => {
+      if (parent === undefined) return [storeOutcomes.unknown]
       const result = await store.compareExchange({ blocks, expected: parent, head, id })
-      if (result.status === 'conflict' || result.status === 'replayed')
-        throw new HostError(parent === null ? 'already-exists' : 'ownership-lost')
-      if (
-        result.status !== 'stored' ||
-        typeof result.token !== 'string' ||
-        !result.token ||
-        result.token === parent
-      )
-        throw new HostError('uncertain')
-      bind(id, local, result.token)
-    } catch (error) {
+      if (result.status === 'conflict') return [storeOutcomes.conflict]
+      if (result.status === 'replayed') return [storeOutcomes.replayed]
+      if (result.status !== 'stored') return [storeOutcomes.unknown]
+      if (typeof result.token !== 'string' || !result.token || result.token === parent)
+        return [storeOutcomes.unknown]
+      return [storeOutcomes.stored, result.token]
+    })().catch((error: unknown) => {
       if (error instanceof HostError) throw error
-      throw new HostError('uncertain')
-    }
+      return [storeOutcomes.unknown] as const
+    })
+    const status = exports.zembed_store_exchanged(raw, expected, outcome)
+    if (status) throw new HostError(Abi.statuses[status] as HostError['code'])
+    bind(id, local, token!)
   }
 
   return {
@@ -201,7 +206,7 @@ export function open(core: Core.Instance, store: Store) {
     /** Reads one block of `id` from the store. */
     read: async (id: string, digest: Uint8Array) => {
       const block = await read(() => store.readBlock({ digest, id }))
-      if (!(block instanceof Uint8Array) || block.length > 5 << 20) throw new HostError('corrupt')
+      if (!(block instanceof Uint8Array)) throw new HostError('corrupt')
       return block
     },
     flush,

@@ -865,6 +865,27 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   process.stdout.write('Conformance-tested: a reentrant call refuses as busy.\n')
 }
 
+// The core bounds what a JavaScript store returns and names the refusal of each exchange.
+{
+  const outcome = async (store: ReturnType<typeof memory>) => {
+    try {
+      await using _box = await Sandbox.create({ store })
+      return 'ok'
+    } catch (error) {
+      return (error as { code?: string }).code ?? 'other'
+    }
+  }
+  const base = memory()
+  const seen = [
+    await outcome({ ...base, load: async () => ({ head: new Uint8Array(4097), token: 't' }) }),
+    await outcome({ ...base, compareExchange: async () => ({ status: 'conflict' as const }) }),
+    await outcome({ ...base, compareExchange: async () => ({ status: 'uncertain' as const }) }),
+    await outcome(memory()),
+  ]
+  assert.deepEqual(seen, ['corrupt', 'already-exists', 'uncertain', 'ok'])
+  process.stdout.write('Conformance-tested: store bounds and exchange outcomes.\n')
+}
+
 // A backend that answers later reaches the core's answer table, so every SDK sends the
 // backend the same requests in the same order, and each write runs once. The host's call,
 // the guest's call and a refusal that lands later each wait for their answer.

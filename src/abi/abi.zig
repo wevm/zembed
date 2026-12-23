@@ -124,6 +124,14 @@ pub const live_action = struct {
     pub const commit: i32 = 6;
 };
 
+/// A JavaScript store's answer to an exchange.
+pub const store_outcome = struct {
+    pub const stored: u32 = 0;
+    pub const conflict: u32 = 1;
+    pub const replayed: u32 = 2;
+    pub const unknown: u32 = 3;
+};
+
 /// The resource that stopped a run.
 pub const limit = struct {
     pub const none: u32 = 0;
@@ -166,6 +174,8 @@ pub const bounds = struct {
     pub const image_stamp_offset: u64 = 24;
     pub const image_stamp_magic: u64 = 2_053_796_713;
     pub const image_stamp_intl: u64 = 4;
+    pub const max_store_head_bytes: u64 = 4096;
+    pub const max_store_block_bytes: u64 = 5_242_880;
 };
 
 /// Libraries a JavaScript tool selects.

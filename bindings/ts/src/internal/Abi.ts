@@ -106,6 +106,14 @@ export const states = {
   paused: 3,
 } as const
 
+/** A store's answer to an exchange, as the host reports it. */
+export const storeOutcomes = {
+  stored: 0,
+  conflict: 1,
+  replayed: 2,
+  unknown: 3,
+} as const
+
 /** A live mount worker's journal entry, by code. */
 export const liveRecords = ['Vacant', 'Intent', 'Saved'] as const
 /** A live mount worker's decision, by code. */
@@ -155,6 +163,8 @@ export const bounds = {
   imageStampOffset: 24,
   imageStampMagic: 2053796713,
   imageStampIntl: 4,
+  maxStoreHeadBytes: 4096,
+  maxStoreBlockBytes: 5242880,
 } as const
 
 /** Libraries a JavaScript tool selects. */

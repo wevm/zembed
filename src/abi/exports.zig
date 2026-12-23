@@ -1611,16 +1611,20 @@ const js = struct {
         return 0;
     }
 
-    /// Feeds the store's head for `id`, or its absence when `bytes` is null.
+    /// Feeds the store's head for `id`, or its absence when `bytes` is null. A head past
+    /// `max_store_head_bytes` is corrupt.
     fn storeHead(store: *sdk.Sandbox.Store, id: *const Str, token: u64, bytes: ?*const Str) callconv(.c) i32 {
         const head = if (bytes) |b| b.slice() else null;
         if (id.len == 0 or (head != null and token == 0)) return comptime index("Unsupported");
+        if (head) |h| if (h.len > abi.bounds.max_store_head_bytes) return comptime index("Corrupt");
         External.of(store).feedHead(id.slice(), token, head) catch |err| return status(err);
         return 0;
     }
 
-    /// Feeds a block the host read. A read finds it by its SHA-256 digest.
+    /// Feeds a block the host read. A read finds it by its SHA-256 digest. A block past
+    /// `max_store_block_bytes` is corrupt.
     fn storeBlock(store: *sdk.Sandbox.Store, data: *const Str) callconv(.c) i32 {
+        if (data.len > abi.bounds.max_store_block_bytes) return comptime index("Corrupt");
         External.of(store).feedBlock(data.slice()) catch |err| return status(err);
         return 0;
     }
@@ -1648,6 +1652,24 @@ const js = struct {
     fn storeFence(store: *sdk.Sandbox.Store) callconv(.c) void {
         External.of(store).fenced = true;
     }
+
+    /// Takes the store's answer to an outbox exchange whose expected token was `expected`, as
+    /// a `store_outcomes` code. A stored head returns 0. A conflict or replay of a first head
+    /// returns `AlreadyExists`, and of a later head `OwnershipLost`. Any other answer returns
+    /// `Uncertain`. Each refusal fences the store.
+    fn storeExchanged(store: *sdk.Sandbox.Store, expected: u64, outcome: u32) callconv(.c) i32 {
+        const code: i32 = switch (outcome) {
+            abi.store_outcome.stored => return 0,
+            abi.store_outcome.conflict, abi.store_outcome.replayed => if (expected == 0)
+                comptime index("AlreadyExists")
+            else
+                comptime index("OwnershipLost"),
+            else => comptime index("Uncertain"),
+        };
+        External.of(store).fenced = true;
+        assert(code != 0);
+        return code;
+    }
 };
 
 comptime {
@@ -1662,5 +1684,6 @@ comptime {
         @export(&js.storeMissing, .{ .name = "zembed_store_missing" });
         @export(&js.storeOutbox, .{ .name = "zembed_store_outbox" });
         @export(&js.storeFence, .{ .name = "zembed_store_fence" });
+        @export(&js.storeExchanged, .{ .name = "zembed_store_exchanged" });
     }
 }

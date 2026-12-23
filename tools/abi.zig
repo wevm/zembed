@@ -15,6 +15,7 @@ const Contract = struct {
     states: []const []const u8,
     live_records: []const []const u8,
     live_actions: []const []const u8,
+    store_outcomes: []const []const u8,
     limits: []const []const u8,
     libraries: []const []const u8,
     events: []const []const u8,
@@ -468,6 +469,8 @@ fn writeZig(out: *Writer, c: Contract) Writer.Error!void {
     for (c.live_records, 0..) |name, i| try out.print("    pub const {f}: u32 = {d};\n", .{ cased(name, .snake), i });
     try out.writeAll("};\n\n/// A live mount worker's decision.\npub const live_action = struct {\n");
     for (c.live_actions, 0..) |name, i| try out.print("    pub const {f}: i32 = {d};\n", .{ cased(name, .snake), i });
+    try out.writeAll("};\n\n/// A JavaScript store's answer to an exchange.\npub const store_outcome = struct {\n");
+    for (c.store_outcomes, 0..) |name, i| try out.print("    pub const {f}: u32 = {d};\n", .{ cased(name, .snake), i });
     try out.writeAll("};\n\n/// The resource that stopped a run.\npub const limit = struct {\n");
     for (c.limits, 0..) |name, i| try out.print("    pub const {f}: u32 = {d};\n", .{ cased(name, .snake), i });
     try out.writeAll("};\n\n/// Defaults and bounds.\npub const bounds = struct {\n");
@@ -542,6 +545,8 @@ fn writeTs(out: *Writer, c: Contract) Writer.Error!void {
     for (c.backend_failures, 0..) |name, i| try out.print("  {f}: {d},\n", .{ cased(name, .camel), i });
     try out.writeAll("} as const\n\n/** A cell's stop after a step. */\nexport const states = {\n");
     for (c.states, 0..) |name, i| try out.print("  {f}: {d},\n", .{ cased(name, .camel), i });
+    try out.writeAll("} as const\n\n/** A store's answer to an exchange, as the host reports it. */\nexport const storeOutcomes = {\n");
+    for (c.store_outcomes, 0..) |name, i| try out.print("  {f}: {d},\n", .{ cased(name, .camel), i });
     try out.writeAll("} as const\n\n");
     try writeTsNames(out, "A live mount worker's journal entry, by code.", "liveRecords", c.live_records);
     try writeTsNames(out, "A live mount worker's decision, by code.", "liveActions", c.live_actions);

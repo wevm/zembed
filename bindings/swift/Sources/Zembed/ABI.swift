@@ -190,4 +190,6 @@ public enum Bounds {
   public static let imageStampOffset: UInt64 = 24
   public static let imageStampMagic: UInt64 = 2_053_796_713
   public static let imageStampIntl: UInt64 = 4
+  public static let maxStoreHeadBytes: UInt64 = 4096
+  public static let maxStoreBlockBytes: UInt64 = 5_242_880
 }
