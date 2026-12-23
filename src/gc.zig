@@ -137,11 +137,17 @@ const Ctx = struct {
     store_count: u32 = 0,
 
     fn marked(ctx: *const Ctx, at: u32) callconv(heap_mod.hot) bool {
+        // Unchecked: `beginMark` asserted that the bitmap and table cover the heap, and `at` names
+        // a cell below the top (`verify` checks thawed bytes with checks on).
+        @setRuntimeSafety(false);
         return ctx.bits[at >> 9] >> @intCast((at >> 4) & 31) & 1 != 0;
     }
 
     /// The offset a live cell at `at` slides to.
     fn forward(ctx: *const Ctx, at: u32) callconv(heap_mod.hot) u32 {
+        // Unchecked: `beginMark` asserted that the bitmap and table cover the heap, and `at` names
+        // a live cell below the top.
+        @setRuntimeSafety(false);
         if (at < ctx.stable) return at;
         const below = ctx.bits[at >> 9] & lowMask((at >> 4) & 31);
         const to = ctx.table[at >> 9] + 16 * @as(u32, @popCount(below));
@@ -151,6 +157,8 @@ const Ctx = struct {
     /// The first live cell at or past `from`, a cell boundary, or the top when none is below
     /// it. A plain offset, not an optional, keeps the hot loops' result in a register.
     fn nextLive(ctx: *const Ctx, from: u32) u32 {
+        // Unchecked: the scan stops at the word of the top, which the bitmap covers.
+        @setRuntimeSafety(false);
         const top = ctx.vm.heap.top;
         if (from >= top) return top;
         const last = (top - 1) >> 9;
@@ -165,6 +173,12 @@ const Ctx = struct {
     }
 };
 
+/// Whether a mode keeps the build's runtime checks: every mode but marking and updating, which
+/// a collection runs over a heap whose references name its cells.
+fn checked(comptime mode: Mode) bool {
+    return mode != .mark and mode != .update;
+}
+
 /// The bits below bit `n` of a word, for `n` below 32.
 fn lowMask(n: u32) u32 {
     assert(n < 32);
@@ -173,6 +187,8 @@ fn lowMask(n: u32) u32 {
 
 /// Sets or clears the bits of the 16-byte granules a cell of `size` bytes at `at` spans.
 fn fill(bits: []u32, at: u32, size: u32, set: bool) callconv(heap_mod.hot) void {
+    // Unchecked: the cell at `at` of `size` bytes ends at or below the top, which `bits` covers.
+    @setRuntimeSafety(false);
     assert(size >= 16);
     var g = at >> 4;
     const end = g + (size >> 4);
@@ -333,6 +349,9 @@ noinline fn rootValue(ctx: *Ctx, mode: Mode, v: *Value) void {
 }
 
 fn value(ctx: *Ctx, comptime mode: Mode, v: *Value) callconv(heap_mod.hot) void {
+    // Unchecked in marking and updating: they walk cells the engine built or `verify` passed,
+    // whose references name cells below the top. Other modes keep the build's checks.
+    @setRuntimeSafety(comptime checked(mode) and std.debug.runtime_safety);
     if (mode == .check) return checkValue(ctx, v);
     const t = v.tag() orelse return;
     if (t != .string and t != .object and t != .symbol and t != .bigint) return;
@@ -375,6 +394,9 @@ fn checkValue(ctx: *Ctx, v: *Value) void {
 }
 
 fn ref(ctx: *Ctx, comptime mode: Mode, at: *u32) callconv(heap_mod.hot) void {
+    // Unchecked in marking and updating: they walk cells the engine built or `verify` passed,
+    // whose references name cells below the top. Other modes keep the build's checks.
+    @setRuntimeSafety(comptime checked(mode) and std.debug.runtime_safety);
     if (at.* == 0) return;
     const heap = &ctx.vm.heap;
     switch (mode) {
@@ -393,6 +415,9 @@ fn ref(ctx: *Ctx, comptime mode: Mode, at: *u32) callconv(heap_mod.hot) void {
 
 /// Marks a mutable cell no earlier visit marked, and queues it unless it holds no reference.
 fn markCell(ctx: *Ctx, at: u32) void {
+    // Unchecked: `at` names an unmarked cell below the top, and the stack index is bounded
+    // by the length check below.
+    @setRuntimeSafety(false);
     assert(at >= ctx.frozen);
     assert(!ctx.marked(at));
     const h = ctx.vm.heap.header(at);
@@ -602,6 +627,9 @@ fn rescan(ctx: *Ctx) void {
 
 /// Visits the references a cell holds.
 fn fields(ctx: *Ctx, comptime mode: Mode, at: u32) void {
+    // Unchecked in marking and updating: they walk cells the engine built or `verify` passed,
+    // whose references name cells below the top. Other modes keep the build's checks.
+    @setRuntimeSafety(comptime checked(mode) and std.debug.runtime_safety);
     const heap = &ctx.vm.heap;
     switch (heap.header(at).kind) {
         .string => {},
@@ -635,6 +663,9 @@ fn markOwned(ctx: *Ctx, at: u32) void {
 }
 
 fn objectFields(ctx: *Ctx, comptime mode: Mode, at: u32) void {
+    // Unchecked in marking and updating: they walk cells the engine built or `verify` passed,
+    // whose references name cells below the top. Other modes keep the build's checks.
+    @setRuntimeSafety(comptime checked(mode) and std.debug.runtime_safety);
     const updating = mode == .update or mode == .relink;
     const o = ctx.vm.heap.objMut(at);
     if (o.class == .closure or o.class == .native or o.class == .regexp) ref(ctx, mode, &o.pad2);
@@ -734,6 +765,9 @@ fn objectFields(ctx: *Ctx, comptime mode: Mode, at: u32) void {
 /// object, so updating points `props` at the object's new offset. A table that overruns its
 /// cell, as a forged snapshot could hold, fails the check and is not read.
 fn inlineProps(ctx: *Ctx, comptime mode: Mode, at: u32) void {
+    // Unchecked in marking and updating: they walk cells the engine built or `verify` passed,
+    // whose references name cells below the top. Other modes keep the build's checks.
+    @setRuntimeSafety(comptime checked(mode) and std.debug.runtime_safety);
     const heap = &ctx.vm.heap;
     const o = heap.objMut(at);
     const fits = o.class == .plain and
@@ -803,7 +837,8 @@ fn buildTable(ctx: *Ctx) u32 {
     // While every granule so far is live, no cell has moved.
     var dense = word | below == ~@as(u32, 0) or to == heap.top;
     if (!dense) ctx.stable = (first << 9) + 16 * @as(u32, @ctz(~(word | below)));
-    for (ctx.table[first + 1 .. last + 1], ctx.bits[first + 1 .. last + 1], first + 1..) |*t, w, i| {
+    const words = ctx.bits[first + 1 .. last + 1];
+    for (ctx.table[first + 1 .. last + 1], words, first + 1..) |*t, w, i| {
         t.* = to;
         to += 16 * @as(u32, @popCount(w));
         if (dense and w != ~@as(u32, 0)) {
@@ -838,6 +873,9 @@ fn buildTable(ctx: *Ctx) u32 {
 /// cell occupies, so one pass in address order does both. A dead cell below `base` stays where
 /// it is as a bytes cell, which holds no reference, so the heap stays walkable.
 fn relocate(ctx: *Ctx) void {
+    // Unchecked: every offset the loop visits is a cell start below the top, from the bitmap,
+    // and each run moves to bytes below its source.
+    @setRuntimeSafety(false);
     const heap = &ctx.vm.heap;
     var at: u32 = @max(16, heap.frozen);
     while (at < ctx.base) : (at += heap.header(at).size) {
