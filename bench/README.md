@@ -137,71 +137,71 @@ Rivals for JavaScript hosts: Node VFS (Node.js 26.15.1) · memfs 4.80.1 · just-
 
 ## Shell
 
-Rivals: bash 5.3 · dash 0.5.12 · psh `234d9a99` natively, and psh and just-bash 3.6.5 on Node.js 26.13.1. 73 scripts, 10 fresh processes each, outputs checked against bash 5.3.
+Rivals: bash 5.3.9 · dash 0.5.12 · psh `234d9a99` natively, and psh and just-bash 3.6.5 on Node.js 26.15.1. 73 scripts, 10 fresh processes each, outputs checked against bash 5.3.
 
-Script time leaves out process start and sandbox creation. Wall time runs from spawn to exit and includes Zembed seeding 1,455 files into memory, while the native shells start in a copy made before the clock starts.
+Script time leaves out process start and sandbox creation. Wall time runs from spawn to exit. Each sandbox reads the 1,455-file fixture from disk when a script opens a file, as the native shells do, and keeps the script's edits in memory. Zembed mounts a read-only backend, and just-bash its `OverlayFs`.
 
 | Against | Script time | Wall time | CPU time | Peak RSS |
 | :--- | ---: | ---: | ---: | ---: |
-| bash | 4.37× faster, 73 of 73 | 1.08× faster, 35 of 73 | 1.24× less, 37 of 73 | 3.41× larger, 23 of 73 |
-| dash | 2.87× faster, 49 of 49 | 2.18× slower, 11 of 49 | 1.87× more, 14 of 49 | 5.91× larger, 1 of 49 |
-| psh | 3.62× faster, 72 of 72 | 1.14× slower, 34 of 72 | 1.09× more, 34 of 72 | 1.70× larger, 23 of 72 |
+| bash | 4.16× faster, 73 of 73 | 2.86× faster, 72 of 73 | 3.42× less, 72 of 73 | 1.16× larger, 43 of 73 |
+| dash | 2.86× faster, 49 of 49 | 1.81× faster, 46 of 49 | 2.25× less, 48 of 49 | 1.33× larger, 8 of 49 |
+| psh | 3.48× faster, 72 of 72 | 2.38× faster, 71 of 72 | 2.58× less, 72 of 72 | 1.78× smaller, 63 of 72 |
 
 | Script time | Zembed | Best rival (100%) | Difference |
 | :--- | ---: | ---: | ---: |
-| Start and run true | 175 µs | 1.26 ms · dash | **7.19× faster** |
-| Start with 1,455 files, run true | 136 µs | 1.28 ms · dash | **9.48× faster** |
-| true 100,000 times | 32 ms | 35.3 ms · dash | **1.11× faster** |
-| 200,000 arithmetic updates | 233 ms | 461 ms · bash | **1.98× faster** |
-| Recursive fib 20 | 72.8 ms | 157 ms · psh | **2.15× faster** |
-| $(basename) and $(dirname), 384 files | 9.36 ms | 13 ms · psh | **1.39× faster** |
-| grep -rn TODO src | 3.43 ms | 8.2 ms · dash | **2.39× faster** |
-| tr a-z A-Z on 1 MiB | 2.09 ms | 4.03 ms · dash | **1.93× faster** |
-| jq group_by, 8,000 events | 26.7 ms | 43 ms · psh | **1.61× faster** |
-| awk group-by, 20,000 rows | 12.1 ms | 12.2 ms · dash | **1.01× faster** |
-| Ten-stage pipeline over a log | 27.6 ms | 28.7 ms · dash | **1.04× faster** |
-| git init, add, commit, diff, log | 52 ms | 117 ms · psh | **2.24× faster** |
+| Start and run true | 156 µs | 1.11 ms · dash | **7.08× faster** |
+| Start with 1,455 files, run true | 144 µs | 1.16 ms · dash | **8.09× faster** |
+| true 100,000 times | 38.8 ms | 40.2 ms · dash | **1.03× faster** |
+| 200,000 arithmetic updates | 281 ms | 539 ms · bash | **1.92× faster** |
+| Recursive fib 20 | 91.6 ms | 172 ms · psh | **1.88× faster** |
+| $(basename) and $(dirname), 384 files | 10.9 ms | 15.2 ms · psh | **1.39× faster** |
+| grep -rn TODO src | 5.25 ms | 8.11 ms · dash | **1.54× faster** |
+| tr a-z A-Z on 1 MiB | 1.79 ms | 3.62 ms · dash | **2.03× faster** |
+| jq group_by, 8,000 events | 27.4 ms | 43.1 ms · psh | **1.57× faster** |
+| awk group-by, 20,000 rows | 12.4 ms | 13.8 ms · bash | **1.11× faster** |
+| Ten-stage pipeline over a log | 28.9 ms | 31.3 ms · dash | **1.08× faster** |
+| git init, add, commit, diff, log | 78.4 ms | 133 ms · dash | **1.70× faster** |
 
 | Wall time | Zembed | Best rival (100%) | Difference |
 | :--- | ---: | ---: | ---: |
-| Start and run true | 1.29 ms | 1.26 ms · dash | 1.03× slower |
-| Start with 1,455 files, run true | 19.8 ms | 1.28 ms · dash | 15.42× slower |
-| true 100,000 times | 33.6 ms | 35.3 ms · dash | **1.05× faster** |
-| 200,000 arithmetic updates | 234 ms | 461 ms · bash | **1.97× faster** |
-| Recursive fib 20 | 73.9 ms | 157 ms · psh | **2.12× faster** |
-| $(basename) and $(dirname), 384 files | 28.8 ms | 13 ms · psh | 2.21× slower |
-| grep -rn TODO src | 23.6 ms | 8.2 ms · dash | 2.88× slower |
-| tr a-z A-Z on 1 MiB | 24.1 ms | 4.03 ms · dash | 5.99× slower |
-| jq group_by, 8,000 events | 46.3 ms | 43 ms · psh | 1.08× slower |
-| awk group-by, 20,000 rows | 32.7 ms | 12.2 ms · dash | 2.68× slower |
-| Ten-stage pipeline over a log | 47.6 ms | 28.7 ms · dash | 1.66× slower |
-| git init, add, commit, diff, log | 72.3 ms | 117 ms · psh | **1.61× faster** |
+| Start and run true | 919 µs | 1.11 ms · dash | **1.21× faster** |
+| Start with 1,455 files, run true | 981 µs | 1.16 ms · dash | **1.18× faster** |
+| true 100,000 times | 40 ms | 40.2 ms · dash | **1.01× faster** |
+| 200,000 arithmetic updates | 282 ms | 539 ms · bash | **1.91× faster** |
+| Recursive fib 20 | 92.5 ms | 172 ms · psh | **1.86× faster** |
+| $(basename) and $(dirname), 384 files | 11.8 ms | 15.2 ms · psh | **1.29× faster** |
+| grep -rn TODO src | 6.16 ms | 8.11 ms · dash | **1.32× faster** |
+| tr a-z A-Z on 1 MiB | 4.12 ms | 3.62 ms · dash | 1.14× slower |
+| jq group_by, 8,000 events | 28.4 ms | 43.1 ms · psh | **1.52× faster** |
+| awk group-by, 20,000 rows | 13.5 ms | 13.8 ms · bash | **1.02× faster** |
+| Ten-stage pipeline over a log | 30 ms | 31.3 ms · dash | **1.04× faster** |
+| git init, add, commit, diff, log | 79.7 ms | 133 ms · dash | **1.67× faster** |
 
 **On Node.js.** Zembed and psh run as WebAssembly, just-bash as JavaScript.
 
 | Against | Script time | Wall time | CPU time | Peak RSS |
 | :--- | ---: | ---: | ---: | ---: |
-| psh | 1.66× faster, 63 of 69 | 1.26× slower, 15 of 69 | 1.26× more, 15 of 69 | 1.43× larger, 2 of 69 |
-| just-bash | 4.48× faster, 57 of 57 | 1.86× faster, 56 of 57 | 1.79× less, 57 of 57 | 1.01× larger, 21 of 57 |
+| psh | 1.42× faster, 58 of 69 | 1.43× faster, 60 of 69 | 1.49× less, 60 of 69 | 1.16× smaller, 66 of 69 |
+| just-bash | 4.24× faster, 57 of 57 | 3.20× faster, 57 of 57 | 3.10× less, 57 of 57 | 1.54× smaller, 57 of 57 |
 
 | Wall time | Zembed | Best rival (100%) | Difference |
 | :--- | ---: | ---: | ---: |
-| Start and run true | 84.9 ms | 66.1 ms · psh | 1.28× slower |
-| Start with 1,455 files, run true | 222 ms | 121 ms · psh | 1.84× slower |
-| true 100,000 times | 187 ms | 344 ms · psh | **1.84× faster** |
-| 200,000 arithmetic updates | 594 ms | 1.06 s · psh | **1.79× faster** |
-| Recursive fib 20 | 338 ms | 431 ms · psh | **1.27× faster** |
-| $(basename) and $(dirname), 384 files | 311 ms | 164 ms · psh | 1.90× slower |
-| grep -rn TODO src | 237 ms | 164 ms · psh | 1.45× slower |
-| tr a-z A-Z on 1 MiB | 247 ms | 167 ms · psh | 1.48× slower |
-| jq group_by, 8,000 events | 316 ms | 219 ms · psh | 1.44× slower |
-| awk group-by, 20,000 rows | 270 ms | 188 ms · psh | 1.44× slower |
-| Ten-stage pipeline over a log | 300 ms | 321 ms · psh | **1.07× faster** |
+| Start and run true | 73.3 ms | 68 ms · psh | 1.08× slower |
+| Start with 1,455 files, run true | 80.5 ms | 121 ms · psh | **1.50× faster** |
+| true 100,000 times | 186 ms | 348 ms · psh | **1.87× faster** |
+| 200,000 arithmetic updates | 678 ms | 1.12 s · psh | **1.66× faster** |
+| Recursive fib 20 | 326 ms | 465 ms · psh | **1.43× faster** |
+| $(basename) and $(dirname), 384 files | 177 ms | 174 ms · psh | 1.02× slower |
+| grep -rn TODO src | 123 ms | 168 ms · psh | **1.37× faster** |
+| tr a-z A-Z on 1 MiB | 109 ms | 175 ms · psh | **1.60× faster** |
+| jq group_by, 8,000 events | 144 ms | 226 ms · psh | **1.57× faster** |
+| awk group-by, 20,000 rows | 118 ms | 193 ms · psh | **1.65× faster** |
+| Ten-stage pipeline over a log | 181 ms | 340 ms · psh | **1.88× faster** |
 
 | Sandboxed shell download | Bytes | Gzip bytes |
 | :--- | ---: | ---: |
 | just-bash `dist/bundle/browser.js` | 1,314,287 | **369,813** |
-| Zembed `zembed-core-sh.wasm` and the SDK | 3,047,101 | 1,447,183 |
+| Zembed `zembed-core-sh.wasm` and the SDK | 3,225,732 | 1,523,784 |
 | psh `psh.wasm` and `js/psh.mjs` | 5,634,076 | 1,948,474 |
 
 [All medians](shells.md) · [Raw samples](shells.csv) · [Method, pins and cases](shells/README.md)
@@ -270,12 +270,12 @@ Rivals: CPython 3.14.7 · PyPy 7.3.23 · RustPython 0.6.0 · MicroPython 1.29.0.
 - **just-bash buffers.** just-bash keeps the caller's buffer on write and returns its stored buffer on read. Its reads and replacements copy nothing, so the file system tables leave them out.
 - **Appends.** Node VFS and just-bash copy the whole file on each append, so their 64-byte append slows as the log grows to 2 MiB.
 - **File system bridges.** All three SDKs read, write, stat and list through binary C ABI calls, and a TypeScript read copies each byte once, out of the volume's pages. A TypeScript write without a store copies straight into the pages. The rows Zembed still loses are a fresh allocation per 64 KiB read, a cold module at seeding, and read results that wait for collection in RSS.
-- **Shell seeding.** Zembed's shell holds every seeded byte in memory, about 25 MiB for the 1,455-file fixture. Native shells read files from disk on demand.
+- **Shell fixture.** Zembed's shell reads the 1,455-file fixture through a read-only backend, so a script pays only for the files it opens. The volume caches what it reads, so a script that reads a 3 MiB file holds it whole, where dash streams 4 KiB at a time.
 - **Versions.** djs and Ibex build with Rust 1.100.1, QuickJS and MicroPython with GCC 14.2.0, and Zembed with Zig 0.17.1 ReleaseSafe.
 
 ### Traces
 
-Memory and CPU over elapsed time, one line per engine, with one idle second before exit. The JavaScript traces come from `780eaa2`, the shell traces from `6dd6518`.
+Memory and CPU over elapsed time, one line per engine, with one idle second before exit. The JavaScript traces come from `780eaa2`, the shell traces from `4488d89`.
 
 ![Resident memory over elapsed time during buffer rotation](charts/pages.png)
 

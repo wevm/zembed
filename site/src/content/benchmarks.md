@@ -61,17 +61,17 @@ Zembed against the fastest rival on each workload, one section per tool. Every r
 
 All three SDKs read, write, stat and list through binary calls with no JSON, and TypeScript seeds its files the same way. The Rust rows Zembed trails sit within the spread of nine trials. just-bash shares the caller's buffers, so the read and replace rows leave it out.
 
-**Shell.** bash 5.3, dash 0.5.12 and psh `234d9a99` ran natively, and psh and just-bash 3.6.5 on Node.js. 73 scripts, 10 fresh processes each, matched bash 5.3's output.
+**Shell.** bash 5.3.9, dash 0.5.12 and psh `234d9a99` ran natively, and psh and just-bash 3.6.5 on Node.js 26.15.1. 73 scripts, 10 fresh processes each, matched bash 5.3's output.
 
 | Against | Script time | Wall time | Peak RSS |
 | :--- | ---: | ---: | ---: |
-| bash, native | 4.37× faster, 73 of 73 | 1.08× faster, 35 of 73 | 3.41× larger, 23 of 73 |
-| dash, native | 2.87× faster, 49 of 49 | 2.18× slower, 11 of 49 | 5.91× larger, 1 of 49 |
-| psh, native | 3.62× faster, 72 of 72 | 1.14× slower, 34 of 72 | 1.70× larger, 23 of 72 |
-| psh, Node.js | 1.66× faster, 63 of 69 | 1.26× slower, 15 of 69 | 1.43× larger, 2 of 69 |
-| just-bash, Node.js | 4.48× faster, 57 of 57 | 1.86× faster, 56 of 57 | 1.01× larger, 21 of 57 |
+| bash, native | 4.16× faster, 73 of 73 | 2.86× faster, 72 of 73 | 1.16× larger, 43 of 73 |
+| dash, native | 2.86× faster, 49 of 49 | 1.81× faster, 46 of 49 | 1.33× larger, 8 of 49 |
+| psh, native | 3.48× faster, 72 of 72 | 2.38× faster, 71 of 72 | 1.78× smaller, 63 of 72 |
+| psh, Node.js | 1.42× faster, 58 of 69 | 1.43× faster, 60 of 69 | 1.16× smaller, 66 of 69 |
+| just-bash, Node.js | 4.24× faster, 57 of 57 | 3.20× faster, 57 of 57 | 1.54× smaller, 57 of 57 |
 
-Script time leaves out process start and sandbox creation. Wall time includes Zembed seeding 1,455 files into memory, while the native shells start in a copy made before the clock starts.
+Script time leaves out process start and sandbox creation. Each sandbox reads the 1,455-file fixture from disk when a script opens a file, as the native shells do: Zembed through a read-only backend and just-bash through its `OverlayFs`.
 
 **Python.** CPython 3.14.7, PyPy 7.3.23, RustPython 0.6.0 and MicroPython 1.29.0 ran 39 workloads, 5 fresh processes each, matched against CPython's output.
 

@@ -53,7 +53,7 @@ The imported cases keep each project's commands and inputs. Three changes apply 
 
 ## Method
 
-- **One process per sample.** The runner spawns each script, times spawn to exit and reads CPU and peak RSS from `wait4`. Native bash, dash and psh run in a fresh copy of the fixture, and the sandboxes seed theirs in memory.
+- **One process per sample.** The runner spawns each script, times spawn to exit and reads CPU and peak RSS from `wait4`. Native bash, dash and psh run in a fresh copy of the fixture. The sandboxes read the same copy through a read-only backend (Zembed) or `OverlayFs` (just-bash) and keep edits in memory.
 - **Script time.** Each host also reports its own time for creating the sandbox and for the script. Native shells report spawn to exit, since the process is the shell.
 - **Warm starts.** The `-warm` cases create a fresh sandbox again in a process that already ran one and report the median of the later runs.
 - **Checked results.** [`expected.txt`](expected.txt) holds the stdout length, SHA-256 and status of bash 5.3, which ran each case twice with equal results. A case that differs, or runs over 60 s, counts as failed, and the runner stops timing that shell on it.
