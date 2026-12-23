@@ -1969,3 +1969,152 @@ fn python_serves_guests_through_tools_py_exec() -> Result<(), sandbox::HostError
     );
     Ok(())
 }
+
+/// Host callbacks that call their sandbox again, as a clock or random source wrapped by an app
+/// might.
+struct Reentry {
+    sandbox: std::sync::OnceLock<Sandbox>,
+    armed: std::sync::Mutex<Option<&'static str>>,
+    seen: std::sync::Mutex<Vec<String>>,
+    parked: std::sync::Mutex<Vec<zembed::Cell>>,
+}
+
+impl Reentry {
+    /// Spawns from inside the callback named `kind` when armed for it, then drops every parked
+    /// handle there.
+    fn enter(&self, kind: &'static str) {
+        let mut armed = self
+            .armed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *armed != Some(kind) {
+            return;
+        }
+        *armed = None;
+        drop(armed);
+        let Some(sandbox) = self.sandbox.get() else {
+            return;
+        };
+        let named = match sandbox.js.spawn("text(1)") {
+            Ok(_) => "ok".to_owned(),
+            Err(error) => format!("{error:?}"),
+        };
+        self.seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(format!("{kind}:{named}"));
+        drop(std::mem::take(
+            &mut *self
+                .parked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        ));
+    }
+
+    fn arm(&self, kind: &'static str) {
+        *self
+            .armed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(kind);
+    }
+}
+
+#[test]
+fn host_callbacks_reach_the_core_and_release_dropped_handles_after_the_call() {
+    // A callback that waits on its own call's lock hangs, so the calls run on a thread and the
+    // test fails at the bound.
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    thread::spawn(move || {
+        assert!(
+            tx.send(reenter_every_callback().map_err(|error| error.to_string()))
+                .is_ok()
+        );
+    });
+    assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok(Ok(())));
+}
+
+fn reenter_every_callback() -> Result<(), Box<dyn std::error::Error>> {
+    let reentry = std::sync::Arc::new(Reentry {
+        sandbox: std::sync::OnceLock::new(),
+        armed: std::sync::Mutex::new(None),
+        seen: std::sync::Mutex::new(Vec::new()),
+        parked: std::sync::Mutex::new(Vec::new()),
+    });
+    let (wall, monotonic, number, bytes) = (
+        std::sync::Arc::clone(&reentry),
+        std::sync::Arc::clone(&reentry),
+        std::sync::Arc::clone(&reentry),
+        std::sync::Arc::clone(&reentry),
+    );
+    let created = Sandbox::create(sandbox::Create {
+        clock: Some(zembed::Clock {
+            wall: std::sync::Arc::new(move || {
+                wall.enter("wall");
+                77.0
+            }),
+            monotonic: std::sync::Arc::new(move || {
+                monotonic.enter("monotonic");
+                5.0
+            }),
+        }),
+        random: Some(zembed::Random {
+            number: Some(std::sync::Arc::new(move || {
+                number.enter("number");
+                0.5
+            })),
+            bytes: std::sync::Arc::new(move |filled| {
+                bytes.enter("bytes");
+                filled.fill(7);
+                true
+            }),
+        }),
+        tools: vec![sandbox::javascript()],
+        ..sandbox::Create::default()
+    })?;
+    let sandbox = reentry.sandbox.get_or_init(|| created);
+    // A manual cell runs its first slice inside `spawn`, so each callback runs under the call.
+    let mut sources = vec![
+        ("wall", "text(Date.now())", "77"),
+        ("monotonic", "text(performance.now())", "0"),
+        ("number", "text(Math.random())", "0.5"),
+    ];
+    // Guests reach the byte source through `crypto`, which the `web` bridge installs.
+    if cfg!(feature = "web") {
+        sources.push((
+            "bytes",
+            "text(crypto.getRandomValues(new Uint8Array(1))[0])",
+            "7",
+        ));
+    }
+    for &(kind, source, text) in &sources {
+        let parked = [sandbox.js.spawn("text(0)")?, sandbox.js.spawn("text(1)")?];
+        reentry
+            .parked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(parked);
+        reentry.arm(kind);
+        let cell = sandbox.js.spawn(source)?;
+        assert_eq!(cell.state().status, Status::Ok);
+        assert_eq!(
+            cell.state().events,
+            [zembed::Event::Output(Output::Text(text.into()))]
+        );
+    }
+    assert_eq!(
+        *reentry
+            .seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        sources
+            .iter()
+            .map(|(kind, _, _)| format!("{kind}:Busy"))
+            .collect::<Vec<_>>()
+    );
+    // The handles dropped inside the callbacks released, so the sandbox still runs.
+    assert_eq!(
+        wait(sandbox.js.exec("text(2)"))?.output,
+        [Output::Text("2".into())]
+    );
+    Ok(())
+}
