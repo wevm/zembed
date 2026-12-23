@@ -315,9 +315,13 @@ fn runAction(context: ?*anyopaque, _: Io, call: sdk.Invocation) Io.Cancelable!sd
     const box: *Box = @ptrCast(@alignCast(action.owner.?));
     const answer = box.host.sync_tool orelse return .{ .message = "Unsupported" };
     var reply: Str = .{ .ptr = null, .len = 0 };
-    const failed = answer(box.host.context, .of(action.qualified), .of(call.input), &reply);
+    const code = answer(box.host.context, .of(action.qualified), .of(call.input), &reply);
+    // Code 2 is a failure without a message, whose text the core writes for every SDK.
+    if (code != 0 and code != 1) return .{ .message = "Tool failed" };
     const text = call.allocator.dupe(u8, reply.slice()) catch return .{ .message = "Tool failed" };
-    if (failed != 0) return .{ .message = text };
+    assert(code >= 0);
+    assert(code <= 1);
+    if (code == 1) return .{ .message = text };
     return .{ .value = text };
 }
 

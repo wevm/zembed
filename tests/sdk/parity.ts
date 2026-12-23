@@ -9,7 +9,7 @@ import * as crypto from 'node:crypto'
 import * as nodeFs from 'node:fs'
 import * as nodeOs from 'node:os'
 import * as nodePath from 'node:path'
-import { type Files, Image, type Live, Sandbox, type State } from '../../bindings/ts/dist/index.js'
+import { Errors, type Files, Image, type Live, Sandbox, type State } from '../../bindings/ts/dist/index.js'
 import { github, live } from '../../bindings/ts/dist/backends/index.js'
 import { memory } from '../../bindings/ts/dist/stores/index.js'
 import { fs, javascript, network, python, sh, tool } from '../../bindings/ts/dist/tools/index.js'
@@ -664,6 +664,36 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   if (swift)
     assert.equal(child.execFileSync(swift, ['--busy'], { encoding: 'utf8', input: '', timeout: 60000 }), 'busy:busy')
   process.stdout.write(`Differential (${count}): core rules for results, ids, tools and snapshots.\n`)
+}
+
+// The core owns the text of a failed call, and each SDK on the C ABI forwards only its host's
+// outcome. An action that throws a plain error reads as the core's `Tool failed`, while an
+// action error keeps its own message. Rust's action errors always carry a message, and the Zig
+// SDK is the core's own API, so both skip the case.
+{
+  await using box = await Sandbox.create({
+    tools: [
+      javascript(),
+      tool({
+        actions: {
+          fail: () => { throw new Error('private') },
+          late: () => { throw new Errors.ActionError('late') },
+        },
+        name: 't',
+      }),
+    ],
+  })
+  const run = await box.js.exec(
+    'text([await tools.t.fail().catch((e) => e.message), await tools.t.late().catch((e) => e.message)])',
+  )
+  const line = `failed:${run.output[0]?.type === 'text' ? run.output[0].text : 'none'}|`
+  assert.equal(line, 'failed:["Tool failed","late"]|')
+  if (swift)
+    assert.equal(
+      child.execFileSync(swift, ['--replies'], { encoding: 'utf8', input: '', timeout: 60000 }),
+      line,
+    )
+  process.stdout.write(`Differential (${swift ? 2 : 1}): the core's text for a failed call.\n`)
 }
 
 // A backend that answers later reaches the core's answer table, so every SDK sends the

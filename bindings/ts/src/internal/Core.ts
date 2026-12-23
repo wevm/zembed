@@ -28,8 +28,11 @@ export type Host = {
   readonly clock?: { monotonic: () => number; wall: () => number }
   /** Draws a number in [0, 1). */
   readonly number?: () => number
-  /** Runs a synchronous action by its qualified name with JSON input. */
-  readonly sync?: (name: string, input: string) => { failed: boolean; reply: string }
+  /**
+   * Runs a synchronous action by its qualified name with JSON input. A failure without a reply
+   * reads as `Tool failed`, which the core writes.
+   */
+  readonly sync?: (name: string, input: string) => { failed: boolean; reply?: string }
 }
 
 /** A backend reply. */
@@ -224,12 +227,13 @@ export async function instantiate(module: WebAssembly.Module, host: Host) {
           ),
         )
         if (reply) core!.exports.zembed_dealloc(...reply)
-        const bytes = new TextEncoder().encode(result.reply)
+        const bytes = new TextEncoder().encode(result.reply ?? '')
         const ptr = core!.alloc(bytes.length)
         reply = [ptr, bytes.length]
         new Uint8Array(core!.exports.memory.buffer, ptr, bytes.length).set(bytes)
         new Uint32Array(core!.exports.memory.buffer, out >>> 0, 2).set([ptr, bytes.length])
-        return result.failed ? 1 : 0
+        if (!result.failed) return 0
+        return result.reply === undefined ? 2 : 1
       },
       host_backend(
         _context: number,

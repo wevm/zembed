@@ -411,6 +411,21 @@ func rules() async throws {
   write(line)
 }
 
+// The core's text for a failed call, as tests/sdk/parity.ts checks it. A thrown error that is
+// not a `ToolError` is a failure without a message.
+func failedCalls() async throws {
+  let sandbox = try await Sandbox.create(
+    Create(tools: [
+      javascript(),
+      tool("t")
+        .action("fail") { _, _ in throw ParityError("private") }
+        .action("late") { _, _ in throw ToolError("late") },
+    ]))
+  let run = try await sandbox.js.exec(
+    "text([await tools.t.fail().catch((e) => e.message), await tools.t.late().catch((e) => e.message)])")
+  write("failed:\(try firstText(run.output))|")
+}
+
 // A snapshot taken while the host still runs one of the cell's calls fails as busy.
 final class CellBox: @unchecked Sendable { var cell: Cell? }
 
@@ -1035,6 +1050,7 @@ case "--declarations": try await declarations()
 case "--locales": try await locales()
 case "--sources": try await sources(rest.first ?? "")
 case "--rules": try await rules()
+case "--replies": try await failedCalls()
 case "--manual": try await manual(rest[0], rest[1], stdin())
 case "--incompatible": try await incompatible(rest[0], stdin())
 case "--busy": try await busy()

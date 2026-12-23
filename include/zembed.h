@@ -232,8 +232,9 @@ typedef struct {
   double (*monotonic)(void *context);
   double (*number)(void *context);
   bool (*bytes)(void *context, uint8_t *out, size_t len);
-  // Answers a synchronous action with 0 and a JSON value, or 1 and a message. The reply
-  // stays valid until the next call on this context.
+  // Answers a synchronous action with 0 and a JSON value, 1 and a message, or 2 for a
+  // failure the core reports as "Tool failed". The reply stays valid until the next call
+  // on this context.
   int32_t (*sync_tool)(void *context, zembed_str name, zembed_str input, zembed_str *reply);
   // Serves an fs tool's storage. Bits 8 and up of `op` hold the backend's index: 0 for
   // `backend`, or its place in `mounts`. A change's path ends with a zero byte and the
@@ -296,6 +297,9 @@ void zembed_session_release(zembed_session *session);
 // Runs what the core can do itself and writes {progress, events, work, state?, result?}.
 int32_t zembed_job_step(zembed_job *job, zembed_buf *out);
 // Settles one work token with {value}, {message}, {fired} or {status, location, body}.
+// {failed: true} reports a failed tool or fetch as "Tool failed", and {unsupported: true}
+// a fetch the host cannot send. A fetch's body may stop one byte past max_body_bytes,
+// which the core reports as "Limit".
 int32_t zembed_job_settle(zembed_job *job, uint64_t token, zembed_str reply);
 // The last idle pass with its events, or the stop after a call.
 int32_t zembed_job_state(zembed_job *job, zembed_buf *out);

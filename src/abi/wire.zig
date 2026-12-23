@@ -608,6 +608,15 @@ pub fn parseReply(arena: Allocator, gpa: Allocator, text: []const u8) !sdk.WorkR
     if (json != .object) return error.InvalidJson;
     const object = json.object;
     if (object.get("fired") != null) return .fired;
+    // The core writes the text of a host's failure, so every SDK reports it alike.
+    if (object.get("failed")) |failed| {
+        if (failed != .bool or !failed.bool) return error.InvalidJson;
+        return .{ .answer = .{ .message = "Tool failed" } };
+    }
+    if (object.get("unsupported")) |unsupported| {
+        if (unsupported != .bool or !unsupported.bool) return error.InvalidJson;
+        return .{ .fetched = .{ .message = "Unsupported" } };
+    }
     if (object.get("message")) |message| {
         if (message != .string) return error.InvalidJson;
         if (object.get("status") != null) return .{ .fetched = .{ .message = message.string } };

@@ -381,9 +381,7 @@ impl Work {
             _ => {
                 let reply = match Invocation::adopt(item, shared, owner) {
                     Some((name, invocation, input)) => shared.run(&name, invocation, input),
-                    None => Box::pin(std::future::ready(
-                        serde_json::json!({ "message": "Tool failed" }).to_string(),
-                    )),
+                    None => Box::pin(std::future::ready("{\"failed\":true}".to_owned())),
                 };
                 self.replies.insert(token, reply);
             }
@@ -432,9 +430,7 @@ impl Work {
 
 fn fetch(shared: &Shared, url: String) -> Reply {
     let Some(transport) = shared.transport() else {
-        return Box::pin(std::future::ready(
-            serde_json::json!({ "status": 0, "message": "Unsupported" }).to_string(),
-        ));
+        return Box::pin(std::future::ready("{\"unsupported\":true}".to_owned()));
     };
     let sending = transport(crate::net::Request { url });
     Box::pin(async move {

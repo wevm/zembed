@@ -910,9 +910,7 @@ impl Shared {
         input: Value,
     ) -> Pin<Box<dyn Future<Output = String> + Send>> {
         let Some(handler) = self.actions.get(name) else {
-            return Box::pin(std::future::ready(
-                serde_json::json!({ "message": "Tool failed" }).to_string(),
-            ));
+            return Box::pin(std::future::ready("{\"failed\":true}".to_owned()));
         };
         let future = handler(invocation, input);
         Box::pin(async move {

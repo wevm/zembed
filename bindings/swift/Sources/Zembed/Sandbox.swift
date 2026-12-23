@@ -309,8 +309,9 @@ final class HostBox: @unchecked Sendable {
         failed = 1
         answer = error.message
       } catch {
-        failed = 1
-        answer = "Tool failed"
+        // The core writes the text of a failure without a message.
+        failed = 2
+        answer = ""
       }
       box.reply = Array(answer.utf8)
       box.reply.withUnsafeBufferPointer { reply!.pointee = zembed_str(ptr: $0.baseAddress, len: $0.count) }

@@ -652,7 +652,7 @@ async function run(
   const action = tool?.actions[name.slice(dot + 1)]
   const view = wrap(handle.machine, item.view ?? 0, signal)
   try {
-    if (!action) return '{"message":"Tool failed"}'
+    if (!action) return '{"failed":true}'
     let scoped: Invocation['sandbox'] | undefined
     const value = await action(item.input ?? null, {
       id: item.id ?? 0,
@@ -666,7 +666,7 @@ async function run(
   } catch (error) {
     thrown?.(error)
     if (error instanceof Errors.ActionError) return JSON.stringify({ message: error.message })
-    return '{"message":"Tool failed"}'
+    return '{"failed":true}'
   } finally {
     // The view expires with its action, so a retained handle refuses later calls.
     ;(view as { expired?: boolean }).expired = true
@@ -692,13 +692,14 @@ async function sleep(delay: number, signal: AbortSignal) {
   }
 }
 
-// One checked hop. The core already checked the URL against the grant.
+// One checked hop. The core already checked the URL against the grant, and it refuses a body
+// past its bound, so the read stops one byte after it.
 async function fetchHop(
   transport: Network['transport'] | undefined,
   url: string,
   signal: AbortSignal,
 ): Promise<string> {
-  if (!transport) return '{"status":0,"message":"Unsupported"}'
+  if (!transport) return '{"unsupported":true}'
   try {
     const request = new Request(url, { credentials: 'omit', redirect: 'manual', signal })
     const response = await transport(request)
@@ -706,23 +707,24 @@ async function fetchHop(
     const reader = response.body?.getReader()
     const chunks: Uint8Array[] = []
     let size = 0
-    while (reader) {
+    while (reader && size <= Abi.bounds.maxBodyBytes) {
       const chunk = await reader.read()
       if (chunk.done) break
       size += chunk.value.length
-      if (size > Abi.bounds.maxBodyBytes) {
-        await reader.cancel()
-        return '{"status":0,"message":"Limit"}'
-      }
       chunks.push(chunk.value)
     }
+    if (size > Abi.bounds.maxBodyBytes) {
+      await reader?.cancel()
+      size = Abi.bounds.maxBodyBytes + 1
+    }
     const body = new Uint8Array(size)
-    for (let offset = 0, i = 0; i < chunks.length; offset += chunks[i]!.length, i++)
-      body.set(chunks[i]!, offset)
+    for (let offset = 0, i = 0; offset < size; offset += chunks[i]!.length, i++)
+      body.set(chunks[i]!.subarray(0, size - offset), offset)
     return JSON.stringify({ body: base64(body), location, status: response.status })
   } catch (error) {
-    const message = error instanceof Errors.ActionError ? error.message : 'Tool failed'
-    return JSON.stringify({ message, status: 0 })
+    if (error instanceof Errors.ActionError)
+      return JSON.stringify({ message: error.message, status: 0 })
+    return '{"failed":true}'
   }
 }
 
@@ -2188,8 +2190,8 @@ function syncTool(custom: readonly Captured[], name: string, input: string) {
     if (reply === undefined) throw new Error('undefined')
     return { failed: false, reply }
   } catch (error) {
-    const message = error instanceof Errors.ActionError ? error.message : 'Tool failed'
-    return { failed: true, reply: message }
+    if (error instanceof Errors.ActionError) return { failed: true, reply: error.message }
+    return { failed: true }
   }
 }
 

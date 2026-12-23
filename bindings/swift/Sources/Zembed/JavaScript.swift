@@ -74,7 +74,7 @@ enum Driver {
       let url = item["url"]?.string ?? ""
       let transport = handle.shared.transport
       group.addTask {
-        guard let transport else { return (token, "{\"status\":0,\"message\":\"Unsupported\"}") }
+        guard let transport else { return (token, "{\"unsupported\":true}") }
         do {
           let response = try await transport(Request(url: url, maxBody: Bounds.maxBodyBytes))
           let reply: Json = [
@@ -85,7 +85,7 @@ enum Driver {
         } catch let error as ToolError {
           return (token, Json.object(["status": 0, "message": .string(error.message)]).text)
         } catch {
-          return (token, "{\"status\":0,\"message\":\"Tool failed\"}")
+          return (token, "{\"failed\":true}")
         }
       }
     default:
@@ -98,14 +98,14 @@ enum Driver {
       let input = item["input"] ?? .null
       let action = handle.shared.actions[name]
       group.addTask {
-        guard let action else { return (token, "{\"message\":\"Tool failed\"}") }
+        guard let action else { return (token, "{\"failed\":true}") }
         do {
           let value = try await action(invocation, input)
           return (token, Json.object(["value": value]).text)
         } catch let error as ToolError {
           return (token, Json.object(["message": .string(error.message)]).text)
         } catch {
-          return (token, "{\"message\":\"Tool failed\"}")
+          return (token, "{\"failed\":true}")
         }
       }
     }

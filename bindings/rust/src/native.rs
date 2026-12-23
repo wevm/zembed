@@ -394,7 +394,8 @@ extern "C" fn sync_tool(context: *mut c_void, name: Str, input: Str, out: *mut S
     let (code, text) = match guard(None, || handler.map(|run| run(input))) {
         Some(Ok(value)) => (0, value.to_string()),
         Some(Err(error)) => (1, error.0),
-        None => (1, "Tool failed".to_owned()),
+        // The core writes the text of a failure without a message.
+        None => (2, String::new()),
     };
     let mut reply = host.reply.lock().unwrap_or_else(PoisonError::into_inner);
     *reply = text.into_bytes();

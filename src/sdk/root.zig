@@ -7678,7 +7678,18 @@ pub const Sandbox = struct {
                     defer m.free(flight);
                     m.retire(grant);
                     const job = node.job;
-                    const reply_answer = reply.answer;
+                    // A host may answer a tool with a fetch's failure, which reads as its own.
+                    const reply_answer: Answer = switch (reply) {
+                        .answer => |answered| answered,
+                        .fetched => |network_reply| failed: {
+                            m.discard(reply);
+                            break :failed .{ .message = switch (network_reply) {
+                                .message => |text| text,
+                                .response => "Tool failed",
+                            } };
+                        },
+                        .fired => .{ .message = "Tool failed" },
+                    };
                     const size = switch (reply_answer) {
                         inline else => |data| data.len,
                     };
@@ -7687,7 +7698,15 @@ pub const Sandbox = struct {
                     const text = if (job.policy.closed()) "Tool failed" else "Limit";
                     try m.answer(node, flight.id, .{ .message = text });
                 },
-                .fetch => |state| try m.landed(node, flight.id, state, reply.fetched),
+                // A host may answer a fetch with a tool's failure, as `{"failed":true}` does.
+                .fetch => |state| try m.landed(node, flight.id, state, switch (reply) {
+                    .fetched => |network_reply| network_reply,
+                    .answer => |answered| .{ .message = switch (answered) {
+                        .message => |text| text,
+                        .value => "Tool failed",
+                    } },
+                    .fired => .{ .message = "Tool failed" },
+                }),
             }
         }
 
