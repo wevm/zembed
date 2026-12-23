@@ -861,6 +861,12 @@ fn simpleCase(upper: bool, bytes: []const u8, out: []u8) ?struct { usize, usize 
             // since every later write starts at or past the new `at`.
             const x: V = bytes[i..][0..16].*;
             const wide: u16 = @bitCast(x >= @as(V, @splat(0x80)));
+            if (wide != 0) if (latinChunk(upper, bytes, i, out[at..][0..16])) |done| {
+                i += done.bytes;
+                at += done.bytes;
+                chars += done.chars;
+                continue;
+            };
             const k: usize = if (wide == 0) 16 else @ctz(wide);
             const hit = (x -% @as(V, @splat(from))) < @as(V, @splat(26));
             out[at..][0..16].* = @select(u8, hit, x ^ @as(V, @splat(0x20)), x);
@@ -910,6 +916,52 @@ fn simpleCase(upper: bool, bytes: []const u8, out: []u8) ?struct { usize, usize 
     }
     assert(chars <= at);
     return .{ at, chars };
+}
+
+/// Maps the sixteen bytes of `bytes` at `i`, which starts a code point, into `out` and returns
+/// the bytes before a sequence that ends past them, with their code point count, when every
+/// two-byte sequence among them is Latin-1. ASCII letters flip one bit, and the Latin-1
+/// letters change their second byte by 0x20, as `text.upperCp` and `text.lowerCp` map them.
+/// Other sequences keep their bytes: U+0080 to U+00BF, three-byte sequences below U+F000, and
+/// four-byte ones. Returns null and writes
+/// nothing when a sequence needs `simpleCase`'s other paths: a lead from 0xC4 to 0xDF, 0xEF,
+/// or the upper case of µ, ß and ÿ, which change their length or lead.
+fn latinChunk(upper: bool, bytes: []const u8, i: usize, out: *[16]u8) ?struct { bytes: usize, chars: usize } {
+    const V = @Vector(16, u8);
+    const x: V = bytes[i..][0..16].*;
+    // The byte before each lane. The byte before `i` ends a code point, so it is no lead.
+    const prev: V = if (i > 0) bytes[i - 1 ..][0..16].* else std.simd.shiftElementsRight(x, 1, 0);
+    const splat = struct {
+        fn of(b: u8) V {
+            return @splat(b);
+        }
+    }.of;
+    const other_lead = ((x -% splat(0xc4)) < splat(0x1c)) | (x == splat(0xef));
+    const after_c3 = prev == splat(0xc3);
+    const special = if (upper)
+        (after_c3 & ((x == splat(0xbf)) | (x == splat(0x9f)))) |
+            ((prev == splat(0xc2)) & (x == splat(0xb5)))
+    else
+        @as(@Vector(16, bool), @splat(false));
+    if (@reduce(.Or, other_lead | special)) return null;
+    const from: u8 = if (upper) 'a' else 'A';
+    const ascii = (x -% splat(from)) < splat(26);
+    // Upper case moves U+00E0 to U+00FE down, and lower case U+00C0 to U+00DE up, past × and ÷.
+    const low: u8 = if (upper) 0xa0 else 0x80;
+    const latin = after_c3 & ((x -% splat(low)) < splat(0x1f)) & (x != splat(low + 0x17));
+    const shifted = if (upper) x -% splat(0x20) else x +% splat(0x20);
+    out.* = @select(u8, latin, shifted, @select(u8, ascii, x ^ splat(0x20), x));
+    // A sequence that ends past the lanes waits for the next pass, which starts at its lead.
+    // The lanes stored past it hold its bytes, which that pass rewrites.
+    const tail = bytes[i + 13 ..][0..3];
+    const n: usize = if (tail[2] >= 0xc0) 15 else if (tail[1] >= 0xe0) 14 else if (tail[0] >= 0xf0)
+        13
+    else
+        16;
+    const continuation: u16 = @bitCast((x & splat(0xc0)) == splat(0x80));
+    const kept: u16 = @truncate((@as(u17, 1) << @intCast(n)) - 1);
+    assert(n >= 13);
+    return .{ .bytes = n, .chars = n - @popCount(continuation & kept) };
 }
 
 /// The ASCII upper or lower case of `src` into `dst`, sixteen bytes at a time.

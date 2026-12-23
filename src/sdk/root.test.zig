@@ -1721,6 +1721,29 @@ test "py: native sorts order str and tuple keys by their prefixes as CPython doe
     , 0, "85b98d5446e5b10e14d2c210984e5cd96c76ba3bd063cdd448569d190b1091b0\n", "");
 }
 
+test "py: upper and lower map latin-1 text sixteen bytes at a time as CPython does" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // 400 seeded strs mix ASCII, Latin-1 letters with µ, ß, ÿ, × and ÷, CJK, a four-byte
+    // character and fullwidth letters, so chunks end inside sequences and fall back. CPython
+    // 3.14 printed the digest of their cases and lengths.
+    try expectPython(box.py,
+        \\import hashlib
+        \\seed = 777
+        \\def rnd(n):
+        \\    global seed
+        \\    seed = (seed * 1103515245 + 12345) % 2147483648
+        \\    return seed % n
+        \\pool = 'aZ ïéüÿßµ×÷ÀÞàþ日本語€ĀŁωЖ𝄞ｆＦı\x7f\x80'
+        \\out = []
+        \\for t in range(400):
+        \\    s = ''.join(pool[rnd(len(pool))] if rnd(3) else 'abcXYZ'[rnd(6)] for _ in range(rnd(70)))
+        \\    out.append(s.upper()); out.append(s.lower())
+        \\    out.append(str(len(s.upper())) + ',' + str(len(s.lower())))
+        \\print(hashlib.sha256('\n'.join(out).encode()).hexdigest())
+    , 0, "6b01614eea2d2d5ae16e85c864ef41cff84ee68ae2cdcaa5c606a63bf5174c67\n", "");
+}
+
 test "py: inline attributes keep their order when an instance takes a dict" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
