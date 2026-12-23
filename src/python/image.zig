@@ -213,10 +213,14 @@ pub fn restore(vm: *Vm, image: []const u8) Error!void {
     if (header.top > vm.heap.bytes.len) return error.OutOfMemory;
     const heap = vm.heap.bytes[0..header.top];
     @memcpy(heap, image[prefix_len..]);
-    var sum = std.hash.Wyhash.init(key);
-    sum.update(image[@sizeOf(Header)..prefix_len]);
-    sum.update(heap);
-    if (sum.final() != header.sum) return error.Invalid;
+    // The embedded image is the build's own recording, read from the binary's read-only
+    // data, so only an image from elsewhere pays for the hash of its 1.5 MB.
+    if (image.ptr != embedded.bytes.ptr) {
+        var sum = std.hash.Wyhash.init(key);
+        sum.update(image[@sizeOf(Header)..prefix_len]);
+        sum.update(heap);
+        if (sum.final() != header.sum) return error.Invalid;
+    }
     const info = @typeInfo(Roots).@"struct";
     inline for (info.field_names, info.field_types) |name, T| {
         try readRoot(T, &@field(vm.roots, name), &reader);
