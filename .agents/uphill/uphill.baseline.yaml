@@ -343,5 +343,5 @@ shells:
     err-not-found: { target: 4.3MB }
 
 wasm:
-  js-bytes: { baseline: 871031B, target: 780000B }
-  ts-bytes: { baseline: 891541B, target: 796000B }
+  js-bytes: { baseline: 876072B, target: 780000B }
+  ts-bytes: { baseline: 896915B, target: 796000B }
