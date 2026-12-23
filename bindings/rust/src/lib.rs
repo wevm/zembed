@@ -679,11 +679,12 @@ pub enum Error {
     Closed,
     /// The machine lacks the requested tool.
     Denied,
-    /// The machine cannot admit a cell within the requested budget.
+    /// The machine cannot admit a cell within the requested budget, or a snapshot or restore
+    /// exceeds its memory.
     Limit,
-    /// Native cell allocation failed.
+    /// The core returned no handle for a new cell or session.
     Open,
-    /// Snapshot or image data failed validation, or a snapshot exceeds available memory.
+    /// Snapshot or image data failed validation.
     Restore,
     /// A replayed answer finds another call, or the run ended before the answers did.
     Diverged,
@@ -692,8 +693,6 @@ pub enum Error {
     StaleSnapshot(Refusal),
     /// Another release wrote the checkpoint, for this reason. Nothing ran.
     Incompatible(Incompatibility),
-    /// The cell cannot write a snapshot.
-    Snapshot,
     /// Finish a restored turn or restore a checkpoint after failure or abandonment.
     SessionUnavailable,
     /// No call awaits this answer.
@@ -748,7 +747,6 @@ impl fmt::Display for Error {
             Self::Incompatible(Incompatibility::Fingerprint) => {
                 "checkpoint has another engine fingerprint"
             }
-            Self::Snapshot => "cannot snapshot cell",
             Self::SessionUnavailable => "session unavailable",
             Self::UnknownCall => "cell does not wait on this call",
             Self::NotPaused => "cell is not paused",
@@ -1200,7 +1198,8 @@ impl sandbox::JavaScript {
     /// and the cell keeps waiting when nothing is pending, as under [`Timers::Manual`].
     ///
     /// # Errors
-    /// Returns an error for invalid snapshots or insufficient heap space.
+    /// Returns [`Error::Restore`] for invalid snapshots and [`Error::Limit`] for insufficient heap
+    /// space.
     pub fn restore(&self, snapshot: &[u8]) -> Result<Cell, Error> {
         self.restore_with_limits(snapshot, Limits::default())
     }
@@ -1218,7 +1217,8 @@ impl sandbox::JavaScript {
     /// defaults inherit the tool's.
     ///
     /// # Errors
-    /// Returns an error for invalid snapshots or insufficient heap space.
+    /// Returns [`Error::Restore`] for invalid snapshots and [`Error::Limit`] for insufficient heap
+    /// space.
     pub fn restore_with_limits(&self, snapshot: &[u8], limits: Limits) -> Result<Cell, Error> {
         let options = json!({ "limits": sandbox::cell_limits(limits) }).to_string();
         let job = self.view.handle.restore(snapshot, &options)?;
@@ -1373,7 +1373,8 @@ impl Cell {
     /// Return the raw portable snapshot of a waiting or paused cell.
     ///
     /// # Errors
-    /// Returns an error after termination or when the snapshot exceeds 8 MiB.
+    /// Returns [`Error::NotPaused`] after termination and [`Error::Limit`] when the snapshot
+    /// exceeds 8 MiB.
     pub fn snapshot(&mut self) -> Result<Vec<u8>, Error> {
         self.job.snapshot()
     }

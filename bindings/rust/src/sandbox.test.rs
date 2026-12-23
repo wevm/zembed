@@ -1016,7 +1016,7 @@ fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::
                 ..Default::default()
             }
         ),
-        Err(Error::Open)
+        Err(Error::Limit)
     ));
     Ok(())
 }

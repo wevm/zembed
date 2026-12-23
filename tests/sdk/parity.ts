@@ -777,7 +777,9 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
 // Every SDK names a status's error from the contract's `errors` table, which `zig build abi`
 // writes into each SDK. One status of each fold: a file status, `exists`, an image, a policy a
 // sandbox call reads as `unsupported`, a range a cell call reads as `limit`, a damaged snapshot
-// a cell call reads as `restore`, and two cell-only statuses. TypeScript raises a sandbox call's
+// a cell call reads as `restore`, two cell-only statuses, a spawn and a restore below the heap
+// floor, and a finished cell's snapshot. Rust once named the last three `Open`, `Restore` and
+// `Snapshot`. TypeScript raises a sandbox call's
 // code as `Sandbox.HostError` and a cell call's as `Errors.HostError`, as Rust's `HostError`
 // and `Error` do.
 {
@@ -797,6 +799,10 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
     tools: [fs(), javascript()],
   })
   const done = box.js.spawn('text(1)')
+  const waiting = box.js.spawn('text(await tools.a())')
+  const snapshot = waiting.snapshot()
+  waiting.close()
+  const floor = { memoryBytes: (1 << 20) - 1 }
   const seen = [
     await named(() => box.fs.readText('missing')),
     await named(() => box.fs.copyFile('a', 'b', { exclusive: true })),
@@ -806,11 +812,15 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
     await named(() => box.js.restore({ snapshot: text('not a snapshot') })),
     await named(() => done.proceed()),
     await named(() => done.resolve({ id: 1, value: null })),
+    await named(() => box.js.spawn('text(1)', { limits: floor })),
+    await named(() => box.js.restore({ limits: floor, snapshot })),
+    await named(() => done.snapshot()),
   ]
   done.close()
   assert.deepEqual(seen, [
     'host:not-found', 'host:exists', 'host:invalid-image', 'host:unsupported',
     'cell:limit', 'cell:restore', 'cell:not-paused', 'cell:unknown-call',
+    'cell:limit', 'cell:limit', 'cell:not-paused',
   ])
   const codes = seen.map((item) => item.slice(item.indexOf(':') + 1))
   const cased = (code: string, first: boolean) =>

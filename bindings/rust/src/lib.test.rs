@@ -268,7 +268,7 @@ fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
         [Event::Output(Output::Text(r#"[4,"denied"]"#.into()))]
     );
     assert_eq!(cell.state().status, Status::Ok);
-    assert_eq!(cell.snapshot(), Err(Error::Snapshot));
+    assert_eq!(cell.snapshot(), Err(Error::NotPaused));
     Ok(())
 }
 
@@ -849,7 +849,7 @@ fn settlement_and_restore_check_their_preconditions() -> Result<(), Box<dyn std:
     };
     assert!(matches!(
         sandbox.js.restore_with_limits(&snapshot, floor),
-        Err(Error::Restore)
+        Err(Error::Limit)
     ));
     let mut larger = sandbox.js.restore_with_limits(
         &snapshot,
@@ -916,7 +916,7 @@ fn oversized_snapshots_and_reports_fail_with_their_limit() -> Result<(), Box<dyn
         .js
         .spawn("globalThis.keep = Array.from({ length: 3 << 19 }, Math.random); await tools.a()")?;
     assert_eq!(large.state().status, Status::Waiting);
-    assert!(matches!(large.snapshot(), Err(Error::Snapshot)));
+    assert_eq!(large.snapshot(), Err(Error::Limit));
     assert!(matches!(
         sandbox.js.spawn("text('x'.repeat(17 << 20))"),
         Err(Error::ReportLimit)
@@ -944,7 +944,6 @@ fn errors_read_as_distinct_lowercase_messages() {
         Error::Restore,
         Error::Diverged,
         Error::StaleSnapshot(Refusal::default()),
-        Error::Snapshot,
         Error::SessionUnavailable,
         Error::UnknownCall,
         Error::NotPaused,

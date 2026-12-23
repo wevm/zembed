@@ -443,7 +443,8 @@ func cellLimits() async throws {
 }
 
 // Print the name each SDK raises for one status of every fold in the contract's `errors` table:
-// a file status, an image, a policy, a limit, a snapshot and two cell-only statuses.
+// a file status, an image, a policy, a limit, a snapshot, two cell-only statuses, a spawn and a
+// restore below the heap floor, and a finished cell's snapshot.
 func errorNames() async throws {
   let sandbox = try await Sandbox.create(
     Create(tools: [fs(), javascript()], files: [("/work/a", Array("a".utf8)), ("/work/b", Array("b".utf8))]))
@@ -468,6 +469,11 @@ func errorNames() async throws {
   names.append(await name { _ = try sandbox.js.restore(Array("not a snapshot".utf8)) })
   names.append(await name { try done.proceed() })
   names.append(await name { try done.resolve(1) })
+  let waiting = try sandbox.js.spawn("text(await tools.a())")
+  let snapshot = try waiting.snapshot()
+  names.append(await name { _ = try sandbox.js.spawn("text(1)", SpawnOptions(memoryBytes: (1 << 20) - 1)) })
+  names.append(await name { _ = try sandbox.js.restore(snapshot, memoryBytes: (1 << 20) - 1) })
+  names.append(await name { _ = try done.snapshot() })
   write("errors:\(names.joined(separator: ","))|")
 }
 

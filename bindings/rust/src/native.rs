@@ -206,14 +206,6 @@ unsafe extern "C" {
     fn zembed_free(buf: Buf);
 }
 
-/// A snapshot that needs more heap than the limits allow fails as a restore.
-fn restore_error(code: i32) -> Error {
-    match code {
-        status::OUT_OF_MEMORY => Error::Restore,
-        other => cell_error(other),
-    }
-}
-
 fn check(code: i32) -> Result<(), HostError> {
     host_error(code).map_or(Ok(()), Err)
 }
@@ -1166,10 +1158,7 @@ impl Handle {
         if released {
             self.owner.wake();
         }
-        job.map_err(|code| match code {
-            status::OUT_OF_MEMORY => Error::Open,
-            other => cell_error(other),
-        })
+        job.map_err(cell_error)
     }
 
     pub(crate) fn restore(&self, snapshot: &[u8], options: &str) -> Result<Job, Error> {
@@ -1188,7 +1177,7 @@ impl Handle {
 
     /// A restore's error, whose `StaleSnapshot` carries the core's locale refusal.
     fn restore_error(&self, code: i32) -> Error {
-        match restore_error(code) {
+        match cell_error(code) {
             Error::StaleSnapshot(_) => {
                 // SAFETY: The handle is live, and `filled` frees the buffer the core wrote.
                 let (_, text) = filled(|out| unsafe { zembed_sandbox_refusal(self.ptr(), out) });
@@ -1471,10 +1460,7 @@ impl Job {
         let _steps = self.owner.lock();
         // SAFETY: The job is live, and the core fills `out`.
         let (code, bytes) = filled(|out| unsafe { zembed_job_snapshot(self.ptr(), out) });
-        checked(code).map_err(|error| match error {
-            Error::Closed | Error::Busy | Error::Unsupported => error,
-            _ => Error::Snapshot,
-        })?;
+        checked(code)?;
         Ok(bytes)
     }
 

@@ -1940,7 +1940,8 @@ fn file_times(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Prints the name each SDK raises for one status of every fold in the contract's `errors`
-/// table: a file status, an image, a policy, a limit, a snapshot and two cell-only statuses.
+/// table: a file status, an image, a policy, a limit, a snapshot, two cell-only statuses, a
+/// spawn and a restore below the heap floor, and a finished cell's snapshot.
 fn error_names(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::create(
         sandbox::Create::default()
@@ -1958,6 +1959,12 @@ fn error_names(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
         ..sandbox::JavaScriptOptions::default()
     };
     let mut done = sandbox.js.spawn("text(1)")?;
+    let mut waiting = sandbox.js.spawn("text(await tools.a())")?;
+    let snapshot = waiting.snapshot()?;
+    let floor = zembed::Limits {
+        memory_bytes: Some((1 << 20) - 1),
+        ..zembed::Limits::default()
+    };
     let names = [
         block(sandbox.fs.read_text("missing", None))
             .map(drop)
@@ -1977,6 +1984,21 @@ fn error_names(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
             .map_err(name),
         done.proceed().map(drop).map_err(name),
         done.resolve(1, json!(null)).map(drop).map_err(name),
+        (sandbox.js.spawn_with(
+            "text(1)",
+            SpawnOptions {
+                limits: floor,
+                ..SpawnOptions::default()
+            },
+        ))
+        .map(drop)
+        .map_err(name),
+        sandbox
+            .js
+            .restore_with_limits(&snapshot, floor)
+            .map(drop)
+            .map_err(name),
+        done.snapshot().map(drop).map_err(name),
     ]
     .map(|named| named.err().unwrap_or_else(|| "ok".into()));
     write!(out, "errors:{}|", names.join(","))?;
