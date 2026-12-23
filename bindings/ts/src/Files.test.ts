@@ -388,6 +388,41 @@ describe('shared volume', () => {
     expect(await second.fs.readFile('/repo/order', 'utf8')).toBe('55')
   })
 
+  test('restores every stored overlay before any claims its head', async () => {
+    const base = memory()
+    const claims: string[] = []
+    // A fresh cache misses each overlay's blocks, so the open refuses with `gap` and retries.
+    const store: Sandbox.Store = {
+      ...base,
+      compareExchange(options) {
+        claims.push(options.id)
+        return base.compareExchange(options)
+      },
+    }
+    const readOnly = (seed: Record<string, string>) => {
+      const { list, read, stat } = tree(seed).backend
+      return { list, read, stat, version: 'base' }
+    }
+    const mounts = {
+      '/repo': readOnly({ '/order': '48' }),
+      '/docs': readOnly({ '/guide.md': 'G' }),
+    }
+    const tools = [fs({ mounts })] as const
+    {
+      await using first = await Sandbox.create({ store, tools })
+      await first.fs.writeFile('/repo/order', '55')
+      await first.fs.writeFile('/docs/guide.md', 'H')
+    }
+    claims.length = 0
+    await using next = await Sandbox.restore({ store, tools })
+    // One claim of each head: no proposal of a refused open reaches the store.
+    expect(claims).toStrictEqual(['default\x1fmount:/repo', 'default\x1fmount:/docs', 'default'])
+    expect(await next.fs.readFile('/repo/order', 'utf8')).toBe('55')
+    expect(await next.fs.readFile('/docs/guide.md', 'utf8')).toBe('H')
+    await next.fs.writeFile('/docs/guide.md', 'I')
+    expect(claims.slice(3)).toStrictEqual(['default\x1fmount:/docs'])
+  })
+
   test('keeps edits to a read-only backend in the private tree', async () => {
     const repo = tree({ '/a.ts': 'A', '/old.ts': 'O', '/docs/guide.md': 'G' })
     repo.entries.set('/docs', 'directory')

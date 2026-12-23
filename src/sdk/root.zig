@@ -4535,7 +4535,9 @@ pub const Sandbox = struct {
         }
 
         // Each overlay keeps its edits under its own head, the sandbox id, a unit separator and the
-        // mount path, so a restore finds them again.
+        // mount path, so a restore finds them again. Every overlay restores before any publishes:
+        // a store that answers between core calls refuses a missing block with `Gap`, and a
+        // claim published before that refusal would reach the store from an open that failed.
         fn storeOverlays(
             self: *Shared,
             store: *stores.Store,
@@ -4559,7 +4561,11 @@ pub const Sandbox = struct {
                         return err,
                     else => return err,
                 };
+                assert(item.stored != null);
+            }
+            for (self.overlays.items) |*item| {
                 try item.stored.?.publish();
+                assert(item.stored.?.image.pending == 0);
                 item.overlay.commit = .{ .context = item.stored.?, .apply = commitOverlay, .replace = replaceOverlay };
             }
         }
