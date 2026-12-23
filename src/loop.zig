@@ -297,8 +297,12 @@ fn appendRecord(vm: *vm_mod.Vm, loop: *const Loop, regs: *const [256]f64, key: u
     const l = &loop.record;
     const top = vm.heap.top;
     const row = vm.newPlainObject(vm.realm.object, l.count) catch return false;
-    vm.objMut(row).count = l.count;
-    for (vm_mod.propsMut(vm, row.payload()), 0..) |*p, pos| {
+    const ro = vm.objMut(row);
+    ro.count = l.count;
+    // A fresh row lies above the realm, so its inline table needs no page marks.
+    assert(row.payload() >= vm.pinned);
+    const table: [*]@import("heap.zig").Prop = @ptrCast(@alignCast(&vm.heap.bytes[ro.props + 16]));
+    for (table[0..l.count], 0..) |*p, pos| {
         const x = regs[l.values[pos]];
         const value = if (l.prefix[pos] == 0)
             Value.number(x)
@@ -352,6 +356,9 @@ fn prefixedSmall(vm: *vm_mod.Vm, prefix: u32, x: u32) ?Value {
     const len: u32 = @intCast(text.len);
     const at = vm.heap.stringBuffer(len + digits, false) catch return null;
     const out = vm.heap.narrowMut(at);
+    assert(out.len == len + digits);
+    // Unchecked: the writes below stay within `out`, whose length the assertion fixed.
+    @setRuntimeSafety(false);
     if (len <= 16) {
         for (out[0..len], text) |*o, c| o.* = c;
     } else @memcpy(out[0..len], text);
