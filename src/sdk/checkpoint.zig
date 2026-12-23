@@ -15,7 +15,8 @@ pub fn string(w: *Writer, bytes: Bytes) Writer.Error!void {
 pub fn workspace(shared: anytype, limit: u32) (Error || error{Limit})![]u8 {
     var data = Writer.Allocating.init(shared.allocator);
     defer data.deinit();
-    data.writer.writeAll(&shared.identity) catch return error.OutOfMemory;
+    const identity = shared.machine();
+    data.writer.writeAll(&identity) catch return error.OutOfMemory;
     for (0..shared.overlays.items.len + 1) |i| {
         const tree = if (i == 0) &shared.tree.? else &shared.overlays.items[i - 1].overlay.upper;
         var size: u64 = data.written().len;

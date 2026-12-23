@@ -4464,7 +4464,9 @@ pub const Sandbox = struct {
         /// Why the last restore refused its snapshot's locales, such as `locale fr extra`.
         refusal: [refusal_bytes]u8 = undefined,
         refusal_len: u8 = 0,
-        identity: [16]u8 = @splat(0),
+        /// The machine that stamps file versions and store heads, drawn on first use, so a
+        /// sandbox that never reads it never loads the host's entropy.
+        identity: ?[16]u8 = null,
         mutex: Io.Mutex = .init,
         closed: Io.Event = .unset,
         /// Revocations and closes waiting on `mutex`. A script's slices step aside for them,
@@ -4523,6 +4525,15 @@ pub const Sandbox = struct {
             if (gap) return error.Gap;
         }
 
+        pub fn machine(self: *Shared) [16]u8 {
+            if (self.identity) |identity| return identity;
+            var identity: [16]u8 = undefined;
+            self.io.random(&identity);
+            self.identity = identity;
+            assert(self.identity != null);
+            return identity;
+        }
+
         // Each overlay keeps its edits under its own head, the sandbox id, a unit separator and the
         // mount path, so a restore finds them again.
         fn storeOverlays(
@@ -4539,11 +4550,11 @@ pub const Sandbox = struct {
                 const upper = &item.overlay.upper;
                 const open = stores.Owner.open;
                 const gpa = self.allocator;
-                const opened = open(gpa, store, name, self.identity, .{}, upper, claim);
+                const opened = open(gpa, store, name, self.machine(), .{}, upper, claim);
                 item.stored = opened catch |err| switch (err) {
                     // A mount that a stored sandbox did not have starts empty.
                     error.NotFound => if (claim)
-                        try open(gpa, store, name, self.identity, .{}, upper, false)
+                        try open(gpa, store, name, self.machine(), .{}, upper, false)
                     else
                         return err,
                     else => return err,
@@ -5131,7 +5142,6 @@ pub const Sandbox = struct {
         errdefer shared.dropOverlays();
         errdefer if (shared.stored) |store| store.deinit();
         if (files) {
-            io.random(&shared.identity);
             shared.tree = .init(gpa);
             if (external) |remote|
                 try shared.tree.?.setRoot(fs_root, try shared.writable(fs_root, remote));
@@ -5158,7 +5168,7 @@ pub const Sandbox = struct {
                 var read: [volume.max_roots]u8 = undefined;
                 var write: [volume.max_roots]u8 = undefined;
                 try shared.preload(store, options.id orelse "default");
-                shared.stored = try stores.Owner.open(gpa, store, options.id orelse "default", shared.identity, .{
+                shared.stored = try stores.Owner.open(gpa, store, options.id orelse "default", shared.machine(), .{
                     .cwd = options.cwd orelse "/work",
                     .read = if (filesNamed(options.permissions)) |p| try Policy.roots(&read, p.read orelse &.{}) else "/work",
                     .write = if (filesNamed(options.permissions)) |p| try Policy.roots(&write, p.write orelse &.{}) else "/work",
@@ -6542,7 +6552,7 @@ pub const Sandbox = struct {
                 .file = .{
                     .path = reply.path,
                     .version = .{
-                        .machine = self.view.branch().shared.identity,
+                        .machine = self.view.branch().shared.machine(),
                         .revision = reply.revision,
                     },
                     .start_byte = reply.start,
@@ -6556,7 +6566,7 @@ pub const Sandbox = struct {
         }
 
         fn change(self: *const Files, input: volume.Request, file: ?File, retry: ?volume.storage.Request) Admission!Commit {
-            const identity = self.view.branch().shared.identity;
+            const identity = self.view.branch().shared.machine();
             var request = input;
             if (file) |f| {
                 if (std.mem.eql(u8, &identity, &f.version.machine))

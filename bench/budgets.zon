@@ -93,7 +93,8 @@
     // head preload, journal prefetch and miss list moved from TypeScript took it to 1,449,568,
     // and to 1,449,846 beside the row tracing.
     // Beside the backend read cache and chunked shell reads, it measured 1,454,510.
-    .core_wasm_bytes = 1_454_600,
+    // Drawing the machine identity on its first use added 81 bytes.
+    .core_wasm_bytes = 1_454_700,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -142,7 +143,8 @@
     // preload and journal prefetch, as in the core module, took it to 3,031,440,
     // and to 3,031,720 beside the row tracing.
     // Beside the backend read cache and chunked shell reads, it measured 3,040,050.
-    .core_sh_wasm_bytes = 3_040_100,
+    // The machine identity drawn on its first use added 81 bytes.
+    .core_sh_wasm_bytes = 3_040_200,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -253,5 +255,6 @@
     // head preload and journal prefetch, as in the core module, took 6,160,393 to 6,163,982.
     // Beside the row tracing, the Python core measured 6,164,144.
     // Beside the backend read cache and chunked shell reads, it measured 6,172,484.
+    // The machine identity drawn on its first use added 81 bytes.
     .core_py_wasm_bytes = 6_174_800,
 }
