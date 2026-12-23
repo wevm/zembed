@@ -1,6 +1,6 @@
 # Benchmarks
 
-Zembed against the fastest rival on each workload, one section per tool. Every result counted only after its output matched the reference.
+Zembed against the fastest rival on each workload, one section per tool. Every result counted only after its output matched the reference. This page lists Zembed's wins by at least 5%, and the [benchmark README](https://github.com/wevm/zembed/blob/main/bench/README.md) holds every result.
 
 **How to read the tables.** "Against" rows give the geometric mean of Zembed's factor over every workload both ran, then Zembed's wins. Workload rows name the fastest rival as 100%. One Linux x86-64 machine, an Intel Xeon at 2.60 GHz pinned to one core, ran every section.
 
@@ -19,7 +19,6 @@ Zembed against the fastest rival on each workload, one section per tool. Every r
 | 50,000 promise waits | 9.81 ms | 20.7 ms · djs | **2.11× faster** |
 | Fill a Map and sort its objects | 212 ms | 349 ms · QuickJS | **1.64× faster** |
 | Restore a snapshot and finish | 4.69 ms | 38.7 ms · djs | **8.25× faster** |
-| Rotate 160 batches of 5,000 objects | 119 ms | 121 ms · Ibex | **1.02× faster** |
 
 **File system.** Each rival is an in-memory file system a Node.js harness can hold in its own process: Node 26.15.1's VFS, memfs 4.80.1 and just-bash 3.6.5's `InMemoryFs`. tmpfs through `node:fs` is the kernel's, with no sandbox. Each call awaits a promise and owns its result.
 
@@ -32,14 +31,10 @@ Zembed against the fastest rival on each workload, one section per tool. Every r
 
 | TypeScript on WebAssembly | Zembed | Best rival (100%) | Difference |
 | :--- | ---: | ---: | ---: |
-| Read a 64 KiB file | 14.3 µs | 12.1 µs · Node VFS | 1.18× slower |
-| Read an 8 MiB file | 1.47 ms | 1.49 ms · Node VFS | **1.01× faster** |
 | Replace a 64 KiB file | 3.71 µs | 13.6 µs · Node VFS | **3.66× faster** |
 | Replace an 8 MiB file | 749 µs | 1.69 ms · Node VFS | **2.26× faster** |
 | Append a 64 B line to a log | 2.65 µs | 3.1 µs · memfs | **1.17× faster** |
 | stat a file | 1.27 µs | 1.54 µs · just-bash | **1.21× faster** |
-| List 16 entries | 2.8 µs | 2.06 µs · Node VFS | 1.36× slower |
-| Seed 1,457 files | 67 ms | 50.7 ms · Node VFS | 1.32× slower |
 
 **Native file systems.** Zig reuses a caller buffer for reads, and Rust returns a new vector. Each SDK faces the library beside it in its language, over nine trials.
 
@@ -54,19 +49,16 @@ Zembed against the fastest rival on each workload, one section per tool. Every r
 | Rust SDK | Zembed | Wasmer virtual-fs (100%) | Difference |
 | :--- | ---: | ---: | ---: |
 | Read 64 B | 152 ns | 260 ns | **1.71× faster** |
-| Read 64 KiB | 3.83 µs | 3.71 µs | 1.03× slower |
 | Append 64 B | 183 ns | 213 ns | **1.16× faster** |
-| Replace a 64 KiB file | 1.9 µs | 1.94 µs | **1.03× faster** |
-| Replace an 8 MiB file | 718 µs | 698 µs | 1.03× slower |
 
-All three SDKs read, write, stat and list through binary calls with no JSON, and TypeScript seeds its files the same way. The Rust rows Zembed trails sit within the spread of nine trials. just-bash shares the caller's buffers, so the read and replace rows leave it out.
+All three SDKs read, write, stat and list through binary calls with no JSON, and TypeScript seeds its files the same way. just-bash shares the caller's buffers, so the read and replace rows leave it out.
 
 **Shell.** bash 5.3.9, dash 0.5.12 and psh `234d9a99` ran natively, and psh and just-bash 3.6.5 on Node.js 26.15.1. 73 scripts, 10 fresh processes each, matched bash 5.3's output.
 
 | Against | Script time | Wall time | Peak RSS |
 | :--- | ---: | ---: | ---: |
-| bash, native | 4.17× faster, 73 of 73 | 2.87× faster, 72 of 73 | 1.16× larger, 43 of 73 |
-| dash, native | 2.87× faster, 49 of 49 | 1.82× faster, 46 of 49 | 1.34× larger, 8 of 49 |
+| bash, native | 4.17× faster, 73 of 73 | 2.87× faster, 72 of 73 | — |
+| dash, native | 2.87× faster, 49 of 49 | 1.82× faster, 46 of 49 | — |
 | psh, native | 3.49× faster, 72 of 72 | 2.39× faster, 71 of 72 | 1.79× smaller, 63 of 72 |
 | psh, Node.js | 1.43× faster, 58 of 69 | 1.44× faster, 61 of 69 | 1.16× smaller, 66 of 69 |
 | just-bash, Node.js | 4.28× faster, 57 of 57 | 3.22× faster, 57 of 57 | 1.54× smaller, 57 of 57 |
@@ -77,8 +69,8 @@ Script time leaves out process start and sandbox creation. Each sandbox reads th
 
 | Against | Wall time | CPU time | Peak RSS |
 | :--- | ---: | ---: | ---: |
-| CPython | 1.21× slower, 12 of 39 | 1.19× more, 12 of 39 | 1.22× smaller, 26 of 39 |
-| PyPy | 1.42× slower, 11 of 39 | 1.40× more, 11 of 39 | 6.92× smaller, 39 of 39 |
+| CPython | — | — | 1.22× smaller, 26 of 39 |
+| PyPy | — | — | 6.92× smaller, 39 of 39 |
 | RustPython | 3.65× faster, 39 of 39 | 3.75× less, 39 of 39 | 5.26× smaller, 39 of 39 |
 | MicroPython | 1.70× faster, 21 of 32 | 1.70× less, 21 of 32 | 1.96× smaller, 21 of 32 |
 
