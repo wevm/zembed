@@ -1783,6 +1783,57 @@ test "py: inline attributes keep their order when an instance takes a dict" {
     , "");
 }
 
+test "py: small dicts call __eq__ in CPython's order and 200,000 records fit 64 MiB" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    const view = try box.scope(.{ .limits = .{ .fuel = 100_000_000, .memory_bytes = 64 << 20 } });
+    // Keys of one hash meet `__eq__` in probe order. An insert after a delete takes the
+    // deleted key's slot, as CPython's `find_empty_slot` reuses it, so a dict that grows its
+    // table without that slot calls `__eq__` on a key CPython never reaches. The records
+    // needed 409 bytes each with an index table per dict and ran out of the heap. CPython
+    // 3.14 printed every line.
+    try expectPython(view.py,
+        \\log = []
+        \\class K:
+        \\    def __init__(self, n): self.n = n
+        \\    def __hash__(self): return 7
+        \\    def __eq__(self, o):
+        \\        log.append((self.n, o.n))
+        \\        return self.n == o.n
+        \\a, b, c, d = K(1), K(2), K(3), K(4)
+        \\m = {a: 1, b: 2, c: 3}
+        \\del m[b]
+        \\m[d] = 4
+        \\log.clear()
+        \\print(K(4) in m, log)
+        \\m = {a: 1, b: 2}
+        \\del m[a]
+        \\m[a] = 5
+        \\log.clear()
+        \\print(K(1) in m, log, list(m.values()))
+        \\e = {}
+        \\for i in range(8):
+        \\    e["k%d" % i] = i
+        \\    if i % 3 == 2:
+        \\        del e["k%d" % (i - 1)]
+        \\print(e, e.popitem(), len(e))
+        \\def f(**kw): return sorted(kw.items())
+        \\h = {"x": 1, "y": 2}
+        \\del h["x"]
+        \\print(f(**h, **{"z": 3}), f(**{"p": 1}, **h))
+        \\recs = [{"id": i, "name": "u" + str(i), "tags": [i % 3, i % 5]}
+        \\        for i in range(200000)]
+        \\print(len(recs), sum(r["id"] for r in recs if 2 in r["tags"]))
+    , 0,
+        \\True [(1, 4), (4, 4)]
+        \\True [(1, 1)] [2, 5]
+        \\{'k0': 0, 'k2': 2, 'k3': 3, 'k5': 5, 'k6': 6} ('k7', 7) 5
+        \\[('y', 2), ('z', 3)] [('p', 1), ('y', 2)]
+        \\200000 9333153334
+        \\
+    , "");
+}
+
 test "py: repeated concatenation keeps every string it made" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

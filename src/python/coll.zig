@@ -1,5 +1,6 @@
 //! Lists, dicts and sets. A dict keeps insertion order in an entries array, with an index
-//! table of `u32` slots. A set follows CPython's `setobject.c` probe sequence, resize rule and
+//! table of `u32` slots once it outgrows `small_cap` entries or deletes one. A smaller dict
+//! scans its entries. A set follows CPython's `setobject.c` probe sequence, resize rule and
 //! merge paths exactly, since a set's iteration order is its table order.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -210,6 +211,25 @@ pub fn entries(vm: *const Vm, d: u32) []Value {
     return vm.heap.values(e.asRef());
 }
 
+/// The most entries a dict holds without an index table. Such a dict scans its entries, which
+/// for a few keys costs about what a probe does and saves the table's cell, as 200,000 small
+/// records need. A small dict has no deleted entry before the next insert, which rebuilds it
+/// with an index, so keys of one hash lie in the order a probe chain visits them, and a
+/// Python `__eq__` runs in CPython's order.
+const small_cap = 5;
+
+/// The first entry at or after `from` whose hash is `hash`, in a dict without an index table,
+/// or null when none of its `count` entries matches.
+fn scanSmall(e: []const Value, count: u32, from: u32, hash: i64) ?u32 {
+    assert(count * 3 <= e.len);
+    assert(count <= small_cap);
+    var at = from;
+    while (at < count) : (at += 1) {
+        if (e[at * 3 + 1] != .empty and e[at * 3].asSmall() == hash) return at;
+    }
+    return null;
+}
+
 fn slots(vm: *const Vm, d: u32) []u32 {
     const ix = vm.heap.field(d, D.index).*;
     if (ix == .none) return &.{};
@@ -223,8 +243,43 @@ pub fn newDictCls(vm: *Vm, cls: u32, capacity: u32, extra_dict: bool) Err!Value 
     vm.heap.field(d, D.used).* = Value.small(0).?;
     vm.heap.field(d, D.count).* = Value.small(0).?;
     if (extra_dict) vm.heap.header(d).flags |= heap_mod.has_dict;
-    if (capacity > 0) try dictResize(vm, d, capacity);
+    if (capacity > small_cap) {
+        try dictResize(vm, d, capacity);
+    } else if (capacity > 0) try growSmall(vm, d, capacity);
     return .ref(d);
+}
+
+/// Give a small dict with a deleted entry the index table of 8 slots that CPython's dict
+/// of that size has, with its entries at `small_cap`. Each entry takes the first free slot of
+/// its probe sequence in order, and a deleted one leaves a dummy, so the next insert reuses
+/// the slot as CPython's `find_empty_slot` does.
+fn indexSmall(vm: *Vm, d: u32) Err!void {
+    assert(slots(vm, d).len == 0);
+    if (entries(vm, d).len / 3 < small_cap) try growSmall(vm, d, small_cap);
+    const ix = try vm.heap.newRaw(.raw, 0, 8 * 4);
+    const table: [*]u32 = @ptrCast(@alignCast(vm.heap.data(ix).ptr));
+    const e = entries(vm, d);
+    const count = dictCount(vm, d);
+    assert(count <= small_cap);
+    var i: u32 = 0;
+    while (i < count) : (i += 1) {
+        const slot = probeFree(table[0..8], e[i * 3].asSmall());
+        table[slot] = if (e[i * 3 + 1] == .empty) deleted else i + 1;
+    }
+    vm.heap.field(d, D.index).* = .ref(ix);
+}
+
+/// Move the entries of a dict without an index table to an array of `cap` entries, which
+/// keeps each entry's position.
+fn growSmall(vm: *Vm, d: u32, cap: u32) Err!void {
+    assert(cap <= small_cap);
+    assert(slots(vm, d).len == 0);
+    const e = try vm.heap.allocValues(.array, 0, cap * 3, .empty);
+    const old = entries(vm, d);
+    const count = dictCount(vm, d);
+    assert(count <= cap);
+    @memcpy(vm.heap.values(e)[0 .. count * 3], old[0 .. count * 3]);
+    vm.heap.field(d, D.entries).* = .ref(e);
 }
 
 pub fn newDict(vm: *Vm, capacity: u32) Err!Value {
@@ -295,11 +350,21 @@ fn probeInsert(table: []u32, hash_in: i64) u32 {
 fn find(vm: *Vm, d: u32, key: Value, hash_in: i64) Err!?u32 {
     const hash = fold(hash_in);
     const table = slots(vm, d);
-    if (table.len == 0) return null;
+    const e = entries(vm, d);
+    if (table.len == 0) {
+        var from: u32 = 0;
+        while (scanSmall(e, dictCount(vm, d), from, hash)) |at| : (from = at + 1) {
+            const k = e[at * 3 + 1];
+            if (k == key) return at;
+            const eq = try ops.eqNative(vm, k, key);
+            if (eq == true) return at;
+            if (eq == null) vm.eq_deferred = true;
+        }
+        return null;
+    }
     const mask: u64 = table.len - 1;
     var perturb: u64 = @bitCast(hash);
     var i: u64 = perturb & mask;
-    const e = entries(vm, d);
     while (true) {
         const s = table[@intCast(i)];
         if (s == 0) return null;
@@ -323,7 +388,13 @@ fn find(vm: *Vm, d: u32, key: Value, hash_in: i64) Err!?u32 {
 /// hold the key, so the work is the chain's length, not the dict's.
 pub fn dictCandidates(vm: *Vm, d: u32, hash: i64, out: u32) Err!void {
     const table = slots(vm, d);
-    if (table.len == 0) return;
+    if (table.len == 0) {
+        var from: u32 = 0;
+        while (scanSmall(entries(vm, d), dictCount(vm, d), from, hash)) |at| : (from = at + 1) {
+            try listAppend(vm, out, entries(vm, d)[at * 3 + 1]);
+        }
+        return;
+    }
     const mask: u64 = table.len - 1;
     var perturb: u64 = @bitCast(hash);
     var i: u64 = perturb & mask;
@@ -362,11 +433,18 @@ pub fn dictSetIfNative(vm: *Vm, d: u32, key: Value, value: Value, hash: i64) Err
 pub fn dictFindStr(vm: *Vm, d: u32, bytes: []const u8, hash_in: i64) ?Value {
     const hash = fold(hash_in);
     const table = slots(vm, d);
-    if (table.len == 0) return null;
+    const e = entries(vm, d);
+    if (table.len == 0) {
+        var from: u32 = 0;
+        while (scanSmall(e, dictCount(vm, d), from, hash)) |at| : (from = at + 1) {
+            const k = e[at * 3 + 1];
+            if (text.isExactStr(vm, k) and std.mem.eql(u8, text.slice(vm, k), bytes)) return k;
+        }
+        return null;
+    }
     const mask: u64 = table.len - 1;
     var perturb: u64 = @bitCast(hash);
     var i: u64 = perturb & mask;
-    const e = entries(vm, d);
     while (true) {
         const s = table[@intCast(i)];
         if (s == 0) return null;
@@ -380,6 +458,12 @@ pub fn dictFindStr(vm: *Vm, d: u32, bytes: []const u8, hash_in: i64) ?Value {
         perturb >>= 5;
         i = (i * 5 + perturb + 1) & mask;
     }
+}
+
+/// Marks the index slot of entry `at` deleted, in a dict that has an index table.
+fn unindex(vm: *Vm, d: u32, at: u32, hash: i64) void {
+    if (slots(vm, d).len == 0) return;
+    slots(vm, d)[slotOf(vm, d, at, hash)] = deleted;
 }
 
 fn slotOf(vm: *Vm, d: u32, entry: u32, hash_in: i64) u32 {
@@ -412,8 +496,7 @@ pub fn dictDeleteHashed(vm: *Vm, d: u32, key: Value, hash_in: i64) Err!bool {
     const hash = fold(hash_in);
     if (dictLen(vm, d) == 0) return false;
     const at = try find(vm, d, key, hash) orelse return false;
-    const slot = slotOf(vm, d, at, hash);
-    slots(vm, d)[slot] = deleted;
+    unindex(vm, d, at, hash);
     clearEntry(vm, entries(vm, d), at);
     vm.heap.field(d, D.used).* = Value.small(dictLen(vm, d) - 1).?;
     return true;
@@ -452,8 +535,11 @@ pub fn dictSetHashed(vm: *Vm, d: u32, key: Value, value: Value, hash_in: i64) Er
     }
     if (reusesTail(vm, d, key, value, hash)) return;
     var count = dictCount(vm, d);
-    const cap: u32 = @intCast(entries(vm, d).len / 3);
-    if (count == cap) {
+    if (slots(vm, d).len == 0 and count != dictLen(vm, d)) try indexSmall(vm, d);
+    const room: u32 = @intCast(entries(vm, d).len / 3);
+    if (slots(vm, d).len == 0 and count == room and count < small_cap) {
+        try growSmall(vm, d, @min(small_cap, @max(2, count * 2)));
+    } else if (count == room) {
         try dictResize(vm, d, dictLen(vm, d) + 1 + (dictLen(vm, d) >> 1));
         count = dictCount(vm, d);
     }
@@ -461,8 +547,7 @@ pub fn dictSetHashed(vm: *Vm, d: u32, key: Value, value: Value, hash_in: i64) Er
     e[count * 3] = Value.small(hash).?;
     e[count * 3 + 1] = key;
     e[count * 3 + 2] = value;
-    const slot = probeInsert(slots(vm, d), hash);
-    slots(vm, d)[slot] = count + 1;
+    if (slots(vm, d).len != 0) slots(vm, d)[probeInsert(slots(vm, d), hash)] = count + 1;
     vm.heap.field(d, D.count).* = Value.small(count + 1).?;
     vm.heap.field(d, D.used).* = Value.small(dictLen(vm, d) + 1).?;
 }
@@ -478,10 +563,11 @@ fn reusesTail(vm: *Vm, d: u32, key: Value, value: Value, hash: i64) bool {
     const e = entries(vm, d);
     const t = (count - 1) * 3;
     if (e[t + 1] != .empty or e[t + 2] != key or e[t].asSmall() != hash) return false;
+    // A small dict with another deleted entry takes an index first, as `small_cap` requires.
+    if (slots(vm, d).len == 0 and dictLen(vm, d) + 1 != count) return false;
     e[t + 1] = key;
     e[t + 2] = value;
-    const slot = probeInsert(slots(vm, d), hash);
-    slots(vm, d)[slot] = count;
+    if (slots(vm, d).len != 0) slots(vm, d)[probeInsert(slots(vm, d), hash)] = count;
     vm.heap.field(d, D.used).* = Value.small(dictLen(vm, d) + 1).?;
     assert(dictLen(vm, d) <= count);
     return true;
@@ -515,8 +601,7 @@ pub fn dictDelete(vm: *Vm, d: u32, key: Value) Err!bool {
     if (dictLen(vm, d) == 0) return false;
     const hash = try nativeHash(vm, key);
     const at = try find(vm, d, key, hash) orelse return false;
-    const slot = slotOf(vm, d, at, hash);
-    slots(vm, d)[slot] = deleted;
+    unindex(vm, d, at, hash);
     clearEntry(vm, entries(vm, d), at);
     vm.heap.field(d, D.used).* = Value.small(dictLen(vm, d) - 1).?;
     return true;
@@ -625,6 +710,8 @@ pub fn dictMergeValue(vm: *Vm, dict: Value, other: Value) Err!Outcome {
             }
         }
         const added = dictLen(vm, other.asRef());
+        // A small dict with a deleted entry takes its index table here as well.
+        if (slots(vm, d).len == 0 and dictCount(vm, d) != dictLen(vm, d)) try indexSmall(vm, d);
         if (dictCount(vm, d) + added > entries(vm, d).len / 3) try dictResize(vm, d, dictLen(vm, d) + added);
         const before = dictLen(vm, d);
         var it = DictIter.init(vm, other.asRef());
