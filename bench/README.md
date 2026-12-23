@@ -208,49 +208,49 @@ Rivals: CPython 3.14.7 · PyPy 7.3.23 · RustPython 0.6.0 · MicroPython 1.29.0.
 
 | Against | Wall time | CPU time | Peak RSS |
 | :--- | ---: | ---: | ---: |
-| CPython | 1.44× slower, 9 of 38 | 1.43× more, 9 of 38 | 1.20× smaller, 23 of 38 |
-| PyPy | 1.71× slower, 9 of 38 | 1.70× more, 9 of 38 | 6.92× smaller, 38 of 38 |
-| RustPython | 3.05× faster, 38 of 38 | 3.12× less, 38 of 38 | 5.18× smaller, 38 of 38 |
-| MicroPython | 1.48× faster, 16 of 31 | 1.47× less, 16 of 31 | 1.95× smaller, 21 of 31 |
+| CPython | 1.23× slower, 12 of 38 | 1.21× more, 12 of 38 | 1.24× smaller, 26 of 38 |
+| PyPy | 1.41× slower, 11 of 38 | 1.40× more, 11 of 38 | 7.15× smaller, 38 of 38 |
+| RustPython | 3.72× faster, 38 of 38 | 3.82× less, 38 of 38 | 5.36× smaller, 38 of 38 |
+| MicroPython | 1.76× faster, 21 of 31 | 1.77× less, 21 of 31 | 2.03× smaller, 21 of 31 |
 
 | Wall time | Zembed | Best rival (100%) | Difference |
 | :--- | ---: | ---: | ---: |
-| Start and exit | 2.76 ms | 2.56 ms · MicroPython | 1.08× slower |
-| Recursive fib 30 | 190 ms | 74.2 ms · PyPy | 2.57× slower |
-| Integer loop | 225 ms | 35.1 ms · PyPy | 6.43× slower |
-| n-body floats | 657 ms | 69.9 ms · PyPy | 9.40× slower |
-| 400,000 string appends | 107 ms | 2.93 s · RustPython | **27.28× faster** |
-| String methods | 544 ms | 173 ms · CPython | 3.15× slower |
-| Dict operations | 378 ms | 124 ms · PyPy | 3.06× slower |
-| Sort with a key | 299 ms | 204 ms · CPython | 1.47× slower |
-| Generators | 196 ms | 60.1 ms · CPython | 3.26× slower |
-| Raise and catch | 168 ms | 65.4 ms · CPython | 2.57× slower |
-| Allocate objects | 138 ms | 71.1 ms · PyPy | 1.94× slower |
-| 200,000 dicts | fails | 154 ms · PyPy | n/a |
+| Start and exit | 2.34 ms | 2.48 ms · MicroPython | **1.06× faster** |
+| Recursive fib 30 | 178 ms | 68.4 ms · PyPy | 2.61× slower |
+| Integer loop | 223 ms | 33.1 ms · PyPy | 6.74× slower |
+| n-body floats | 568 ms | 64.2 ms · PyPy | 8.84× slower |
+| 400,000 string appends | 108 ms | 2.93 s · RustPython | **27.11× faster** |
+| String methods | 449 ms | 217 ms · CPython | 2.07× slower |
+| Dict operations | 316 ms | 120 ms · PyPy | 2.63× slower |
+| Sort with a key | 153 ms | 197 ms · CPython | **1.29× faster** |
+| Generators | 181 ms | 66.2 ms · CPython | 2.73× slower |
+| Raise and catch | 170 ms | 64.2 ms · CPython | 2.65× slower |
+| Allocate objects | 119 ms | 67.7 ms · PyPy | 1.76× slower |
+| 200,000 dicts | fails | 163 ms · PyPy | n/a |
 
 <details><summary>Peak RSS</summary>
 
 | Peak RSS | Zembed | Best rival (100%) | Difference |
 | :--- | ---: | ---: | ---: |
-| Start and exit | 6.54 MiB | 3.77 MiB · MicroPython | 1.73× larger |
-| Recursive fib 30 | 6.75 MiB | 3.84 MiB · MicroPython | 1.76× larger |
-| Integer loop | 6.74 MiB | 3.78 MiB · MicroPython | 1.78× larger |
-| n-body floats | 11.7 MiB | 10.7 MiB · CPython | 1.09× larger |
-| 400,000 string appends | 11 MiB | 11.8 MiB · CPython | **1.07× smaller** |
-| String methods | 11.3 MiB | 12 MiB · CPython | **1.06× smaller** |
-| Dict operations | 18.3 MiB | 16.9 MiB · CPython | 1.08× larger |
-| Sort with a key | 29.7 MiB | 33.9 MiB · CPython | **1.14× smaller** |
-| Generators | 6.96 MiB | 3.78 MiB · MicroPython | 1.84× larger |
-| Raise and catch | 11.1 MiB | 10.2 MiB · CPython | 1.08× larger |
-| Allocate objects | 29.9 MiB | 34.4 MiB · MicroPython | **1.15× smaller** |
-| 200,000 dicts | fails | 60.7 MiB · MicroPython | n/a |
+| Start and exit | 6.27 MiB | 3.83 MiB · MicroPython | 1.64× larger |
+| Recursive fib 30 | 6.42 MiB | 3.83 MiB · MicroPython | 1.68× larger |
+| Integer loop | 6.41 MiB | 3.77 MiB · MicroPython | 1.70× larger |
+| n-body floats | 11.4 MiB | 10.7 MiB · CPython | 1.06× larger |
+| 400,000 string appends | 10.6 MiB | 11.7 MiB · CPython | **1.11× smaller** |
+| String methods | 10.8 MiB | 11.9 MiB · CPython | **1.10× smaller** |
+| Dict operations | 17.8 MiB | 16.8 MiB · CPython | 1.06× larger |
+| Sort with a key | 33.8 MiB | 33.9 MiB · CPython | **1.00× smaller** |
+| Generators | 6.43 MiB | 3.77 MiB · MicroPython | 1.71× larger |
+| Raise and catch | 10.8 MiB | 10.2 MiB · CPython | 1.06× larger |
+| Allocate objects | 29.7 MiB | 34.4 MiB · MicroPython | **1.16× smaller** |
+| 200,000 dicts | fails | 60.8 MiB · MicroPython | n/a |
 
 </details>
 
 | Executable, stripped | Bytes | Standard library on disk |
 | :--- | ---: | ---: |
 | MicroPython `micropython` | **830,776** | built in, a subset |
-| Zembed `bench-python-host`, with JavaScript and the shell | 13,149,832 | built in |
+| Zembed `bench-python-host`, with JavaScript and the shell | 13,174,792 | built in |
 | CPython `python3.14` | 29,219,680 | 26 MB |
 | RustPython `rustpython` | 35,523,984 | 17 MB |
 | PyPy `libpypy3.11-c.so` | 64,883,440 | 63 MB |

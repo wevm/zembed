@@ -74,10 +74,10 @@ Script time leaves out process start and sandbox creation. Wall time includes Ze
 
 | Against | Wall time | CPU time | Peak RSS |
 | :--- | ---: | ---: | ---: |
-| CPython | 1.44× slower, 9 of 38 | 1.43× more, 9 of 38 | 1.20× smaller, 23 of 38 |
-| PyPy | 1.71× slower, 9 of 38 | 1.70× more, 9 of 38 | 6.92× smaller, 38 of 38 |
-| RustPython | 3.05× faster, 38 of 38 | 3.12× less, 38 of 38 | 5.18× smaller, 38 of 38 |
-| MicroPython | 1.48× faster, 16 of 31 | 1.47× less, 16 of 31 | 1.95× smaller, 21 of 31 |
+| CPython | 1.23× slower, 12 of 38 | 1.21× more, 12 of 38 | 1.24× smaller, 26 of 38 |
+| PyPy | 1.41× slower, 11 of 38 | 1.40× more, 11 of 38 | 7.15× smaller, 38 of 38 |
+| RustPython | 3.72× faster, 38 of 38 | 3.82× less, 38 of 38 | 5.36× smaller, 38 of 38 |
+| MicroPython | 1.76× faster, 21 of 31 | 1.77× less, 21 of 31 | 2.03× smaller, 21 of 31 |
 
 Zembed runs Python at the SDK's 64 MiB heap ceiling, so the workload of 200,000 dicts fails. MicroPython fails seven workloads on output or time.
 
