@@ -140,7 +140,8 @@ pub fn main(init: std.process.Init) !void {
 }
 
 /// The Linux host commits through the highest allocation, even after a collection.
-/// Allow 20 MiB for two buffers of at most 8 MiB and 10 MiB for five batches of rows.
+/// Allow 20 MiB for two buffers of at most 8 MiB and 7 MiB for five batches of rows, which
+/// hold about 2.7 MB: a window still filling must not take the fastest growth.
 fn rotatingHeap() !void {
     const buffers =
         \\let last
@@ -160,7 +161,7 @@ fn rotatingHeap() !void {
         \\  ring[k % 4] = rows
         \\}
     ;
-    for ([_][]const u8{ buffers, batches }, [_]u32{ 20, 10 }) |source, mib| {
+    for ([_][]const u8{ buffers, batches }, [_]u32{ 20, 7 }) |source, mib| {
         var cell = try Cell.open(.{});
         defer cell.close();
         if (cell.start(cell_mod.empty_context, source) != .done) return error.Diverged;

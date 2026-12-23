@@ -392,6 +392,8 @@ pub const Vm = struct {
     collections: u32 = 0,
     /// Soft collection threshold in bytes above the pinned realm, independent of the hard cap.
     collect_after: u32 = collection_window,
+    /// Whether the last collection kept more than four fifths of the heap.
+    grew: bool = false,
     /// Largest successful projection of heap use above the realm for a large buffer.
     buffer_peak: u32 = 0,
     /// Aligned store size for a length constructor about to retry, or zero.

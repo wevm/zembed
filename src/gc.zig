@@ -258,15 +258,20 @@ fn compactHeap(vm: *Vm) void {
     const before = vm.heap.top - vm.pinned;
     vm.buffer_gap = 0;
     const live = buildTable(&ctx);
+    const retry = vm.buffer_request != 0;
     vm.buffer_request = 0;
     roots(&ctx, .update);
     relocate(&ctx);
     assert(vm.heap.top == live);
     // A rotating live set can keep just over half the heap. Budget one replacement
-    // plus a quarter for temporaries. Grow faster only if less than a fifth died.
+    // plus a quarter for temporaries. Grow faster only if less than a fifth died twice in a
+    // row, as a window still filling keeps most of its first heap, or before a large store's
+    // retry, which sizes the heap for the store.
     const gap = if (vm.buffer_gap == 0) 0 else vm.heap.header(vm.buffer_gap).size;
     const kept = live - vm.pinned - gap;
-    const growth = if (kept > before - before / 5) kept *| 4 else kept +| kept / 4;
+    const grew = kept > before - before / 5;
+    const growth = if (grew and (vm.grew or retry)) kept *| 4 else kept +| kept / 4;
+    vm.grew = grew;
     vm.collect_after = kept +| @max(growth, Vm.collection_window);
     vm.collections += 1;
     vm.heap.inject_hold = true;

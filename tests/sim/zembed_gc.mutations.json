@@ -31,6 +31,12 @@
       "breaks": "a snapshot collection drops the free span before it moves live buffers",
       "find": "    vm.buffer_gap = 0;\n",
       "replace": "    if (vm.buffer_request != 0) vm.buffer_gap = 0;\n"
+    },
+    {
+      "id": "filling_window_fastest",
+      "breaks": "a window still filling grows the heap by a quarter, not fourfold",
+      "find": "if (grew and (vm.grew or retry)) kept",
+      "replace": "if (grew and (retry or !retry)) kept"
     }
   ]
 }
