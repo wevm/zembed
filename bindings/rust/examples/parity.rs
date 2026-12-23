@@ -35,6 +35,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--limits") {
         return cell_limits(&mut out);
     }
+    if source.as_deref() == Some("--times") {
+        return file_times(&mut out);
+    }
     if source.as_deref() == Some("--python") {
         // Python reads and writes the seeded file with `x` on stdin.
         let sandbox = Sandbox::create(
@@ -1907,6 +1910,23 @@ fn cell_limits(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
         attempt(1 << 32),
         attempt((1 << 32) - 1)
     )?;
+    Ok(())
+}
+
+/// The core refuses a host's file time that is not finite or lies past the year 2262.
+fn file_times(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::create(
+        sandbox::Create::default()
+            .tools(vec![sandbox::fs()])
+            .files(vec![("/work/a".into(), b"a".to_vec())]),
+    )?;
+    let attempt = |ms: f64| match block(sandbox.fs.utimes(b"a", ms, 0.0)) {
+        Ok(()) => "ok",
+        Err(sandbox::HostError::InvalidRange) => "refused",
+        Err(_) => "other",
+    };
+    let line = [f64::NAN, 9.3e12, 9.2e12].map(attempt).join(",");
+    write!(out, "times:{line}|")?;
     Ok(())
 }
 

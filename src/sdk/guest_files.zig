@@ -88,6 +88,19 @@ pub fn Guest(comptime Files: type) type {
             }
         };
 
+        /// A time in seconds as milliseconds. A host's time must be finite and within the
+        /// volume's nanoseconds, which end in the year 2262. A host's JSON writes a time that
+        /// is not finite as null. A guest's time saturates, as before.
+        fn millis(self: Self, seconds: ?f64) error{ InvalidRange, UnexpectedToken }!f64 {
+            const max_ms = 9.2e12;
+            const value = seconds orelse
+                return if (self.host) error.InvalidRange else error.UnexpectedToken;
+            const ms = value * 1000;
+            if (self.host and !(@abs(ms) <= max_ms)) return error.InvalidRange;
+            assert(!self.host or std.math.isFinite(ms));
+            return ms;
+        }
+
         fn encode(self: Self, version: Files.Version) !Bytes {
             return self.scratch.print("{x}:{d}", .{ &version.machine, version.revision });
         }
@@ -219,12 +232,12 @@ pub fn Guest(comptime Files: type) type {
                 .symlink => try files.symlink(try parse(Files.Symlink, gpa, input, .{})),
                 .utimes, .lutimes => {
                     // Node's numeric times count seconds.
-                    const Times = struct { path: Bytes, atime: f64, mtime: f64 };
+                    const Times = struct { path: Bytes, atime: ?f64, mtime: ?f64 };
                     const r = try parse(Times, gpa, input, .{});
                     const times: Files.Utimes = .{
                         .path = r.path,
-                        .atime_ms = r.atime * 1000,
-                        .mtime_ms = r.mtime * 1000,
+                        .atime_ms = try self.millis(r.atime),
+                        .mtime_ms = try self.millis(r.mtime),
                     };
                     if (action == .lutimes) try files.lutimes(times) else try files.utimes(times);
                 },

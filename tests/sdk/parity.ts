@@ -729,6 +729,50 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   process.stdout.write(`Differential (${count - 1}): a cell's policy and limit refusals.\n`)
 }
 
+// The core refuses a sandbox's, a view's or a run's option it does not know and a limit that is
+// not a whole number, so TypeScript forwards what its caller passed. Rust and Swift type their
+// options. The core also refuses a host's file time that is not finite or lies past the year
+// 2262, which every SDK sends in its own unit.
+{
+  const code = async (run: () => unknown) => {
+    try {
+      const value = (await run()) as { [Symbol.asyncDispose]?: () => Promise<void> }
+      await value?.[Symbol.asyncDispose]?.()
+      return 'ok'
+    } catch (error) {
+      return (error as { code?: string }).code ?? 'other'
+    }
+  }
+  await using box = await Sandbox.create({ files: { '/work/a': 'a' }, tools: [fs(), javascript()] })
+  const options = [
+    await code(() => Sandbox.create({ bogus: 1, tools: [javascript()] } as never)),
+    await code(() => Sandbox.create({ limits: { fuel: 1.5 }, tools: [javascript()] })),
+    await code(() => Sandbox.create({ tools: [javascript({ limits: { memoryBytes: 1 << 19 } })] })),
+    await code(() => box.scope({ bogus: 1 } as never)),
+    await code(() => box.scope({ permissions: { bogus: [] } } as never)),
+    await code(() => box.scope({ limits: { memoryBytes: NaN } })),
+    await code(() => box.js.exec('text(1)', { bogus: 1 } as never)),
+    await code(() => box.js.exec('text(1)', { limits: { fuel: 1.5 } })),
+    await code(() => box.js.exec('text(1)', { limits: { fuel: 1_000_000 } })),
+  ]
+  assert.deepEqual(options, [
+    'unsupported', 'limit', 'invalid-policy',
+    'unsupported', 'unsupported', 'limit',
+    'unsupported', 'limit', 'ok',
+  ])
+  const times: string[] = []
+  for (const seconds of [NaN, 9.3e9, 9.2e9]) times.push(await code(() => box.fs.utimes('a', seconds, 0)))
+  const line = `times:${times.map((item) => item === 'invalid-range' ? 'refused' : item).join(',')}|`
+  assert.equal(line, 'times:refused,refused,ok|')
+  for (const path of [rust, ...(swift ? [swift] : [])])
+    assert.equal(
+      child.execFileSync(path, ['--times'], { encoding: 'utf8', input: '', timeout: 60000 }),
+      line,
+      path,
+    )
+  process.stdout.write(`Differential (${count - 1}): option keys, limit values and file times.\n`)
+}
+
 // A backend that answers later reaches the core's answer table, so every SDK sends the
 // backend the same requests in the same order, and each write runs once. The host's call,
 // the guest's call and a refusal that lands later each wait for their answer.

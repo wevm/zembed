@@ -442,6 +442,23 @@ func cellLimits() async throws {
   write("limits:\(attempt(1 << 32)),\(attempt((1 << 32) - 1))|")
 }
 
+// The core refuses a host's file time that is not finite or lies past the year 2262.
+func fileTimes() async throws {
+  let sandbox = try await Sandbox.create(Create(tools: [fs()], files: [("/work/a", Array("a".utf8))]))
+  var results: [String] = []
+  for seconds in [Double.nan, 9.3e9, 9.2e9] {
+    do {
+      try await sandbox.fs.utimes("a", atime: seconds, mtime: 0)
+      results.append("ok")
+    } catch HostError.invalidRange {
+      results.append("refused")
+    } catch {
+      results.append("other")
+    }
+  }
+  write("times:\(results.joined(separator: ","))|")
+}
+
 // A snapshot taken while the host still runs one of the cell's calls fails as busy.
 final class CellBox: @unchecked Sendable { var cell: Cell? }
 
@@ -1068,6 +1085,7 @@ case "--sources": try await sources(rest.first ?? "")
 case "--rules": try await rules()
 case "--replies": try await failedCalls()
 case "--limits": try await cellLimits()
+case "--times": try await fileTimes()
 case "--manual": try await manual(rest[0], rest[1], stdin())
 case "--incompatible": try await incompatible(rest[0], stdin())
 case "--busy": try await busy()

@@ -427,23 +427,6 @@ function check(status: number, cell = false) {
   if (status) throw failure(status, cell)
 }
 
-/** Checks ceilings against `base`. A scope or run can only lower them. */
-function ceiling(limits: Limits | undefined, base: Required<Limits>) {
-  if (limits === undefined) return {}
-  keys(limits, ['fuel', 'memoryBytes'])
-  const { fuel = base.fuel, memoryBytes = base.memoryBytes } = limits
-  if (
-    !Number.isSafeInteger(fuel) ||
-    fuel <= 0 ||
-    fuel > base.fuel ||
-    !Number.isSafeInteger(memoryBytes) ||
-    memoryBytes < Abi.bounds.minMemoryBytes ||
-    memoryBytes > base.memoryBytes
-  )
-    throw new HostError('limit')
-  return limits
-}
-
 /** Checks that a cell's context crosses as JSON. */
 function context(value: Json | undefined) {
   if (value !== undefined && JSON.stringify(value) === undefined) throw cellError('invalid-json')
@@ -1013,26 +996,24 @@ function javascript(handle: Handle): Namespaces['js'] {
   return {
     async exec(source, options = {}) {
       live(handle)
-      keys(options, ['bytes', 'context', 'id', 'limits', 'onEvent', 'tools', 'signal'])
       if (
         typeof source !== 'string' ||
         (options.signal !== undefined && !(options.signal instanceof AbortSignal)) ||
         (options.onEvent !== undefined && typeof options.onEvent !== 'function')
       )
         throw new HostError('unsupported')
-      ceiling(options.limits, handle.limits())
       names(options.tools)
       // A run takes a cell's inputs, under the same bounds.
       const text = JSON.stringify(options.context)
       if (text !== undefined && encoder.encode(text).length > Abi.bounds.maxContextBytes)
         throw cellError('invalid-limit')
       const { core } = machine
+      // The core refuses an unknown key and checks each limit against the view's.
       const json = JSON.stringify({
+        ...options,
         bytes: handles(options.bytes),
-        context: options.context,
-        id: options.id,
-        limits: options.limits ?? {},
-        tools: options.tools,
+        onEvent: undefined,
+        signal: undefined,
       })
       if (options.signal?.aborted) return cancelled
       if (options.id !== undefined && machine.store) await journal(machine)
@@ -1324,13 +1305,10 @@ function view(handle: Handle): Installed {
     ...(machine.shell && { sh: shell(handle) }),
     scope(options) {
       live(handle)
-      keys(options, ['cwd', 'limits', 'permissions', 'tools'])
-      ceiling(options.limits, caps.limits)
+      // The core refuses an unknown key and checks each limit against the parent's.
       names(options.tools)
-      if (options.permissions !== undefined) {
-        keys(options.permissions, ['env', 'net', 'read', 'write'])
+      if (options.permissions && typeof options.permissions === 'object')
         for (const list of Object.values(options.permissions)) names(list)
-      }
       // The returned view's closures must not capture the instance, which a close releases.
       const scoped = scopeHandle(handle, options)
       check(scoped.status)
@@ -2182,18 +2160,8 @@ async function hex(text: string) {
 }
 
 async function install(options: create.Options, includeDefaults: boolean, claim = false) {
-  keys(options, [
-    'clock',
-    'cwd',
-    'env',
-    'files',
-    'id',
-    'limits',
-    'permissions',
-    'random',
-    'tools',
-    'store',
-  ])
+  if (!options || typeof options !== 'object' || Array.isArray(options))
+    throw new HostError('unsupported')
   const sourced = sources(options)
   const { store, id = store ? 'default' : undefined } = options
   if (
@@ -2205,7 +2173,6 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
       id.includes('\0'))
   )
     throw new HostError('unsupported')
-  ceiling(options.limits, { fuel: Abi.bounds.maxFuel, memoryBytes: Abi.bounds.memoryBytes })
   if (
     (claim && options.files !== undefined) ||
     (!store && (claim || 'id' in options || 'store' in options))
@@ -2234,17 +2201,6 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     fs ??= { name: 'fs' }
   }
   if (js) keys(js, ['cells', 'name'])
-  if (js?.cells.limits !== undefined) {
-    const { maxChecks = 0, memoryBytes = Abi.bounds.memoryBytes, slice = 0 } = js.cells.limits
-    if (
-      ![maxChecks, memoryBytes, slice].every(
-        (value) => Number.isSafeInteger(value) && value >= 0,
-      ) ||
-      memoryBytes < 1 << 20 ||
-      memoryBytes > 0xffffffff
-    )
-      throw cellError('invalid-policy')
-  }
   if (fs) keys(fs, ['backend', 'module', 'mounts', 'name', 'root'])
   else {
     keys(options, ['clock', 'env', 'limits', 'permissions', 'random', 'tools'])
@@ -2279,7 +2235,10 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     ...(js && !tools.includes(js) ? [js] : []),
     ...(fs && !tools.includes(fs) ? [fs] : []),
   ]
+  // The core refuses an unknown key and checks the limits against its ceilings.
   const json = JSON.stringify({
+    ...options,
+    clock: undefined,
     cwd: options.cwd,
     env: Object.entries(env).map(([name, value]) => ({ name, value })),
     files: Object.entries(options.files ?? {}).map(([name, bytes]) => ({
@@ -2290,7 +2249,9 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     limits: options.limits ?? {},
     lite: !includeDefaults,
     permissions: options.permissions && { ...options.permissions, net: allowed },
+    random: undefined,
     restore: claim,
+    store: undefined,
     tools: installed.map((item) => toolJson(item, custom)),
   })
   const selection = select([...(js ? [js] : []), ...(sh ? [sh] : []), ...(py ? [py] : [])])

@@ -604,14 +604,8 @@ impl Files {
         atime_ms: f64,
         mtime_ms: f64,
     ) -> Result<(), HostError> {
-        if !atime_ms.is_finite()
-            || !mtime_ms.is_finite()
-            || atime_ms.abs() > 9.2e12
-            || mtime_ms.abs() > 9.2e12
-        {
-            return Err(HostError::InvalidRange);
-        }
-        // Node's numeric times count seconds.
+        // Node's numeric times count seconds. The core refuses a time that is not finite, which
+        // JSON writes as null, or past the year 2262.
         let input =
             json!({ "path": path(bytes), "atime": atime_ms / 1000.0, "mtime": mtime_ms / 1000.0 });
         self.call(action, &input).await.map(drop)

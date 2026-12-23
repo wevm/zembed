@@ -73,7 +73,8 @@ const ToolJson = struct {
     live: []const u32 = &.{},
     liveBindings: Names = &.{},
     liveBytes: []const u32 = &.{},
-    limits: CellLimits = .{},
+    /// A JavaScript tool's cell limits, which `toolLimits` checks.
+    limits: ?Value = null,
     storageBytes: ?u32 = null,
 };
 const LocaleJson = struct { tag: []const u8, data: Borrowed };
@@ -103,8 +104,8 @@ const CreateJson = struct {
     tools: []const ToolJson = &.{},
     files: []const struct { path: []const u8, data: []const u8 } = &.{},
     cwd: ?[]const u8 = null,
-    permissions: ?Permissions = null,
-    limits: ScopeLimits = .{},
+    permissions: ?Value = null,
+    limits: ?Value = null,
     env: []const Sandbox.Variable = &.{},
     id: ?[]const u8 = null,
     lite: bool = false,
@@ -120,9 +121,94 @@ pub fn decode(arena: Allocator, text: []const u8) error{ InvalidJson, OutOfMemor
     return data;
 }
 
-fn permissions(value: ?Permissions) ?Sandbox.Permissions {
-    const p = value orelse return null;
+/// Read a sandbox's or a view's grants. A key other than read, write, env and net, or a list
+/// that is not of strings, is an option the sandbox does not support.
+fn permissions(
+    arena: Allocator,
+    value: ?Value,
+) error{ Unsupported, OutOfMemory }!?Sandbox.Permissions {
+    const item = value orelse return null;
+    if (item == .null) return null;
+    const p = std.json.parseFromValueLeaky(Permissions, arena, item, strict_options) catch |err|
+        return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.Unsupported,
+        };
+    assert(item == .object);
     return .{ .read = p.read, .write = p.write, .env = p.env, .net = p.net };
+}
+
+/// Read a run's, a view's or a sandbox's limits. An unknown key is an option the sandbox does
+/// not support, and a value that is not a whole number in range is a limit it refuses. The
+/// SDK then checks each limit against its parent's.
+fn scopeLimits(value: ?Value) error{ Unsupported, Limit }!ScopeLimits {
+    const item = value orelse return .{};
+    if (item == .null) return .{};
+    if (item != .object) return error.Unsupported;
+    var limits: ScopeLimits = .{};
+    var it = item.object.iterator();
+    while (it.next()) |entry| {
+        const key = entry.key_ptr.*;
+        if (std.mem.eql(u8, key, "fuel")) {
+            limits.fuel = wholeNumber(entry.value_ptr.*, std.math.maxInt(u64)) orelse return error.Limit;
+        } else if (std.mem.eql(u8, key, "memoryBytes")) {
+            const amount = wholeNumber(entry.value_ptr.*, std.math.maxInt(u32)) orelse return error.Limit;
+            limits.memoryBytes = @intCast(amount);
+        } else return error.Unsupported;
+    }
+    assert(limits.memoryBytes == null or limits.memoryBytes.? <= std.math.maxInt(u32));
+    return limits;
+}
+
+/// A JSON number that is a whole number from 0 to `max`, or null for any other value. A host
+/// may write a whole number as a float, as Swift's encoder of doubles does.
+fn wholeNumber(value: Value, max: u64) ?u64 {
+    assert(max >= std.math.maxInt(u32));
+    switch (value) {
+        .integer => |n| return if (n >= 0 and n <= max) @intCast(n) else null,
+        .float => |f| {
+            const top: f64 = @floatFromInt(max);
+            if (!(f >= 0) or f > top or @trunc(f) != f) return null;
+            return @min(max, std.math.lossyCast(u64, f));
+        },
+        .number_string => |text| {
+            const n = std.fmt.parseUnsigned(u64, text, 10) catch return null;
+            return if (n <= max) n else null;
+        },
+        else => return null,
+    }
+}
+
+/// Refuse a key that `T` does not declare at the top level of `text`, which already parsed.
+/// The scan skips each value, so a large list of files costs no second parse.
+fn knownKeys(
+    comptime T: type,
+    arena: Allocator,
+    text: []const u8,
+) error{ Unsupported, InvalidJson, OutOfMemory }!void {
+    var scanner = std.json.Scanner.initCompleteInput(arena, text);
+    defer scanner.deinit();
+    const open = scanner.next() catch return error.InvalidJson;
+    if (open != .object_begin) return error.InvalidJson;
+    while (true) {
+        const token = scanner.nextAlloc(arena, .alloc_if_needed) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.InvalidJson,
+        };
+        const key = switch (token) {
+            .object_end => return,
+            .string, .allocated_string => |name| name,
+            else => return error.InvalidJson,
+        };
+        const known = inline for (comptime std.meta.fieldNames(T)) |declared| {
+            if (std.mem.eql(u8, declared, key)) break true;
+        } else false;
+        if (!known) return error.Unsupported;
+        scanner.skipValue() catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.InvalidJson,
+        };
+    }
 }
 
 /// Parse `zembed_sandbox_create` options into the Zig SDK's `Create`. Locale files decode
@@ -132,6 +218,9 @@ pub fn parseCreate(arena: Allocator, scratch: Allocator, text: []const u8, hooks
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidJson,
     };
+    // Nested tools keep keys an older core ignores, so only the top level refuses one.
+    try knownKeys(CreateJson, arena, text);
+    const limits = try scopeLimits(json.limits);
     // A full sandbox without a JavaScript tool gets the default one, which needs the event hook.
     const implied = !json.lite and for (json.tools) |item| {
         if (std.mem.eql(u8, item.type, "javascript")) break false;
@@ -147,8 +236,8 @@ pub fn parseCreate(arena: Allocator, scratch: Allocator, text: []const u8, hooks
         .tools = tools,
         .files = files,
         .cwd = json.cwd,
-        .permissions = permissions(json.permissions),
-        .limits = .{ .fuel = json.limits.fuel, .memory_bytes = json.limits.memoryBytes },
+        .permissions = try permissions(arena, json.permissions),
+        .limits = .{ .fuel = limits.fuel, .memory_bytes = limits.memoryBytes },
         .env = json.env,
     } };
 }
@@ -221,15 +310,16 @@ fn parseTool(arena: Allocator, scratch: Allocator, item: ToolJson, hooks: Hooks)
                 error.InvalidJson => return error.InvalidLocale,
             },
         };
+        const limits = try toolLimits(item.limits);
         return sdk.javascript(.{
             .typescript = item.typescript,
             .lib = lib,
             .image = if (item.image) |data| try decode(arena, data) else null,
             .locales = if (!is_wasm and namesBuiltin(item)) sdk.locales.builtin else locales,
             .limits = .{
-                .memory_bytes = item.limits.memoryBytes,
-                .max_checks = item.limits.maxChecks,
-                .slice = item.limits.slice,
+                .memory_bytes = limits.memoryBytes,
+                .max_checks = limits.maxChecks,
+                .slice = limits.slice,
             },
             .storage_bytes = item.storageBytes,
             .context = hooks.owner,
@@ -290,29 +380,52 @@ fn parseTool(arena: Allocator, scratch: Allocator, item: ToolJson, hooks: Hooks)
     return sdk.tool(.{ .name = item.name, .actions = actions, .sync = sync });
 }
 
+/// A JavaScript tool's limits: a cell's, with a heap of at least 1 MiB. The tool refuses any
+/// other key or value as its policy.
+fn toolLimits(value: ?Value) error{InvalidPolicy}!CellLimits {
+    const limits = cellLimits(value, true) catch return error.InvalidPolicy;
+    if (limits.memoryBytes) |n| if (n < 1 << 20) return error.InvalidPolicy;
+    assert(limits.memoryBytes == null or limits.memoryBytes.? <= std.math.maxInt(u32));
+    return limits;
+}
+
 const ScopeJson = struct {
     cwd: ?[]const u8 = null,
-    permissions: ?Permissions = null,
+    permissions: ?Value = null,
     tools: ?Names = null,
-    limits: ScopeLimits = .{},
+    limits: ?Value = null,
 };
 
-/// Parse `zembed_sandbox_scope` options.
+/// Parse `zembed_sandbox_scope` options. An unknown key or a value of the wrong type is an
+/// option the view does not support.
 pub fn parseScope(arena: Allocator, text: []const u8) !Sandbox.Scope {
-    const json = try parseOr(ScopeJson, arena, text);
+    const json = try parseStrict(ScopeJson, arena, text);
+    const limits = try scopeLimits(json.limits);
     return .{
         .cwd = json.cwd,
-        .permissions = permissions(json.permissions),
+        .permissions = try permissions(arena, json.permissions),
         .tools = json.tools,
-        .limits = .{ .fuel = json.limits.fuel, .memory_bytes = json.limits.memoryBytes },
+        .limits = .{ .fuel = limits.fuel, .memory_bytes = limits.memoryBytes },
     };
 }
 
-fn parseOr(comptime T: type, arena: Allocator, text: []const u8) error{ InvalidJson, OutOfMemory }!T {
+const strict_options: std.json.ParseOptions = .{
+    .allocate = .alloc_always,
+    .ignore_unknown_fields = false,
+};
+
+/// Parse a run's or a view's options. An unknown key or a value of the wrong type is
+/// unsupported, and only text that is not JSON reads as such.
+fn parseStrict(
+    comptime T: type,
+    arena: Allocator,
+    text: []const u8,
+) error{ InvalidJson, Unsupported, OutOfMemory }!T {
     if (text.len == 0) return .{};
-    return std.json.parseFromSliceLeaky(T, arena, text, parse_options) catch |err| switch (err) {
+    return std.json.parseFromSliceLeaky(T, arena, text, strict_options) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        else => error.InvalidJson,
+        error.SyntaxError, error.UnexpectedEndOfInput => error.InvalidJson,
+        else => error.Unsupported,
     };
 }
 
@@ -341,18 +454,20 @@ const ExecJson = struct {
     context: ?Value = null,
     bytes: ?Value = null,
     tools: ?Names = null,
-    limits: ScopeLimits = .{},
+    limits: ?Value = null,
 };
 
-/// Parse `zembed_sandbox_exec` options. The exporter sets the event hook.
+/// Parse `zembed_sandbox_exec` options, as strictly as a view's. The exporter sets the event
+/// hook.
 pub fn parseExec(arena: Allocator, text: []const u8) !Sandbox.Exec {
-    const json = try parseOr(ExecJson, arena, text);
+    const json = try parseStrict(ExecJson, arena, text);
+    const limits = try scopeLimits(json.limits);
     return .{
         .id = json.id,
         .context = try context(arena, json.context),
         .bytes = try handles(arena, json.bytes),
         .tools = json.tools,
-        .limits = .{ .fuel = json.limits.fuel, .memory_bytes = json.limits.memoryBytes },
+        .limits = .{ .fuel = limits.fuel, .memory_bytes = limits.memoryBytes },
     };
 }
 
@@ -366,11 +481,7 @@ fn parseCell(
     text: []const u8,
 ) error{ InvalidJson, InvalidPolicy, OutOfMemory }!T {
     if (text.len == 0) return .{};
-    const strict: std.json.ParseOptions = .{
-        .allocate = .alloc_always,
-        .ignore_unknown_fields = false,
-    };
-    return std.json.parseFromSliceLeaky(T, arena, text, strict) catch |err| switch (err) {
+    return std.json.parseFromSliceLeaky(T, arena, text, strict_options) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.SyntaxError, error.UnexpectedEndOfInput => error.InvalidJson,
         else => error.InvalidPolicy,
@@ -402,15 +513,9 @@ fn cellLimits(value: ?Value, heap: bool) error{ InvalidPolicy, InvalidLimit }!Ce
 }
 
 fn cellLimit(value: Value) error{InvalidLimit}!u64 {
-    const max: f64 = std.math.maxInt(u32);
-    const amount: f64 = switch (value) {
-        .integer => |n| @floatFromInt(n),
-        .float => |f| f,
-        else => return error.InvalidLimit,
-    };
-    if (!(amount >= 0) or amount > max or @trunc(amount) != amount) return error.InvalidLimit;
-    assert(amount <= max);
-    return @intFromFloat(amount);
+    const amount = wholeNumber(value, std.math.maxInt(u32)) orelse return error.InvalidLimit;
+    assert(amount <= std.math.maxInt(u32));
+    return amount;
 }
 
 /// Both start and restore accept exactly these language names on the wire.
