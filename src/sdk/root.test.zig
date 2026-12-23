@@ -1683,6 +1683,44 @@ test "py: cached sites, quick instructions and native sorts keep CPython's resul
     , "");
 }
 
+test "py: native sorts order str and tuple keys by their prefixes as CPython does" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // 300 seeded sorts of strs that share seven bytes or hold NULs, numbers of every kind
+    // with -0.0, and tuples of zero to three items, each forward and reversed. CPython 3.14
+    // printed the digest of their orders.
+    try expectPython(box.py,
+        \\import hashlib
+        \\seed = 12345
+        \\def rnd(n):
+        \\    global seed
+        \\    seed = (seed * 1103515245 + 12345) % 2147483648
+        \\    return seed % n
+        \\def rstr():
+        \\    base = ['abcdefg', 'abcdefgh', 'abc', '', 'abcdefg\x00', 'ab\x00'][rnd(6)]
+        \\    return base + ''.join(['a', 'b', '\x00', 'é', '日', 'z'][rnd(6)] for _ in range(rnd(4)))
+        \\def rnum():
+        \\    k = rnd(6)
+        \\    if k == 0: return rnd(7) - 3
+        \\    if k == 1: return (rnd(7) - 3) * 0.5
+        \\    if k == 2: return -0.0 if rnd(2) else 0.0
+        \\    if k == 3: return bool(rnd(2))
+        \\    if k == 4: return (rnd(3) - 1) * (2 ** 43 - 1)
+        \\    return float(rnd(5) - 2)
+        \\shapes = [lambda: rstr(), lambda: (rstr(), rnum()), lambda: (rnum(), rstr(), rnd(3)),
+        \\          lambda: tuple(rnum() for _ in range(rnd(3))), lambda: tuple(rstr() for _ in range(rnd(3)))]
+        \\out = []
+        \\for trial in range(300):
+        \\    n = rnd(60) + 2
+        \\    shape = shapes[rnd(5)]
+        \\    keys = [shape() for _ in range(n)]
+        \\    rev = bool(rnd(2))
+        \\    out.append(repr(sorted(range(n), key=lambda i: keys[i], reverse=rev)))
+        \\    out.append(repr(sorted(keys, reverse=rev)))
+        \\print(hashlib.sha256('\n'.join(out).encode()).hexdigest())
+    , 0, "85b98d5446e5b10e14d2c210984e5cd96c76ba3bd063cdd448569d190b1091b0\n", "");
+}
+
 test "py: inline attributes keep their order when an instance takes a dict" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();

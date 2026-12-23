@@ -673,6 +673,7 @@ fn sortValues(vm: *Vm, items: []Value, keys: ?[]Value, reverse: bool) Err!bool {
         const depth: u64 = std.math.log2_int_ceil(usize, ks.len);
         try vm.charge(ks.len * depth / 16 + 1);
     }
+    if (kind != .float) return sortEntries(vm, items, ks, kind.?, reverse);
     if (keys != null) {
         // Sort an index permutation, then apply it.
         const perm = vm.gpa.alloc(u32, ks.len) catch return vm.raiseMsg(.MemoryError, "");
@@ -694,6 +695,81 @@ fn sortValues(vm: *Vm, items: []Value, keys: ?[]Value, reverse: bool) Err!bool {
     mergeSort(Value, items, spare, ctx, ValCtx.less);
     return true;
 }
+
+/// A str or tuple key in `sortEntries`: order-preserving prefixes of the key, or of a tuple
+/// key's first two items, beside the key's index.
+const SortEntry = struct { pre: u64, pre2: u64, at: u32 };
+
+/// Sorts `items` by the str or tuple keys `ks`, which may be `items` itself, through entries
+/// that hold prefixes of each key, so a comparison reads the heap only when they tie. A
+/// smaller prefix means a smaller key. A tuple key's second prefix decides only when equal
+/// first prefixes prove the first items equal, and keys whose prefixes all tie compare in full.
+fn sortEntries(vm: *Vm, items: []Value, ks: []const Value, kind: SortKind, reverse: bool) Err!bool {
+    assert(kind != .float);
+    assert(items.len == ks.len);
+    const sorted_keys = vm.gpa.alloc(SortEntry, 2 * ks.len) catch return vm.raiseMsg(.MemoryError, "");
+    defer vm.gpa.free(sorted_keys);
+    const tmp = vm.gpa.alloc(Value, items.len) catch return vm.raiseMsg(.MemoryError, "");
+    defer vm.gpa.free(tmp);
+    // Every first item has one kind, which `tupleKeysNative` checked.
+    var first_str = kind == .str;
+    for (sorted_keys[0..ks.len], ks, 0..) |*e, k, i| {
+        if (kind == .str) {
+            e.* = .{ .pre = sortPrefix(vm, k), .pre2 = 0, .at = @intCast(i) };
+            continue;
+        }
+        const kv = object.tupleItems(vm, k.asRef());
+        // An absent item's prefix of 0 is the least, and a tie compares in full.
+        const first = if (kv.len > 0) kv[0] else Value.empty;
+        if (first.isRef()) first_str = true;
+        e.* = .{
+            .pre = sortPrefix(vm, first),
+            .pre2 = sortPrefix(vm, if (kv.len > 1) kv[1] else Value.empty),
+            .at = @intCast(i),
+        };
+    }
+    const ctx: EntryCtx = .{ .vm = vm, .keys = ks, .kind = kind, .reverse = reverse, .first_str = first_str };
+    mergeSort(SortEntry, sorted_keys[0..ks.len], sorted_keys[ks.len..], ctx, EntryCtx.less);
+    for (sorted_keys[0..ks.len], tmp) |e, *t| t.* = items[e.at];
+    @memcpy(items, tmp);
+    return true;
+}
+
+/// An order-preserving 64-bit prefix of a scalar key item, or 0 for `empty`. A str's prefix
+/// holds its first seven bytes, big-endian, above its length capped at 8, so two prefixes that
+/// tie below 8 belong to equal strs. A number's prefix holds the bits of its `f64` in the
+/// order of its value, and small ints convert exactly, so equal numbers alone share one.
+fn sortPrefix(vm: *const Vm, v: Value) u64 {
+    if (v == .empty) return 0;
+    if (v.isRef()) {
+        const t = vm.heap.text(v.asRef());
+        var b: [8]u8 = @splat(0);
+        const n = @min(t.len, 7);
+        @memcpy(b[0..n], t[0..n]);
+        b[7] = @intCast(@min(t.len, 8));
+        return std.mem.readInt(u64, &b, .big);
+    }
+    const f = seq.scalarNum(v);
+    assert(!std.math.isNan(f));
+    const bits: u64 = @bitCast(if (f == 0) @as(f64, 0) else f);
+    return if (bits >> 63 != 0) ~bits else bits | (1 << 63);
+}
+
+const EntryCtx = struct {
+    vm: *Vm,
+    keys: []const Value,
+    kind: SortKind,
+    reverse: bool,
+    /// The first items are strs, whose prefixes prove equality only below a length of 8.
+    first_str: bool,
+    fn less(c: EntryCtx, x: SortEntry, y: SortEntry) bool {
+        const a, const b = if (c.reverse) .{ y, x } else .{ x, y };
+        if (a.pre != b.pre) return a.pre < b.pre;
+        const exact = !c.first_str or a.pre & 0xff < 8;
+        if (exact and a.pre2 != b.pre2) return a.pre2 < b.pre2;
+        return keyLess(c.vm, c.kind, c.keys[a.at], c.keys[b.at]);
+    }
+};
 
 /// The items each insertion sort of `mergeSort` orders before the merges.
 const sort_run = 16;
