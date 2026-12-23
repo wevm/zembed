@@ -4,8 +4,10 @@
  *
  * node host.mjs SHELL DIR SCRIPT REPORT [RUNS]
  *
- * Each run creates a sandbox that holds every file below DIR under `/work`, then runs SCRIPT
- * there. DIR `-` seeds no files. The first run's stdout and stderr go to this process's, and
+ * Each run creates a sandbox that shows every file below DIR under `/work`, then runs SCRIPT
+ * there. Zembed and just-bash read DIR on demand through a read-only layer that keeps the
+ * script's edits in memory. psh's in-memory host receives a copy of every file. DIR `-` seeds
+ * no files. The first run's stdout and stderr go to this process's, and
  * its status becomes the exit code. REPORT receives the nanoseconds of creation and of the
  * script, one line per run.
  */
@@ -14,7 +16,7 @@ import * as path from 'node:path'
 
 const [, , shell, dir, scriptPath, reportPath, runsText = '1'] = process.argv
 const script = fs.readFileSync(scriptPath, 'utf8')
-const files = dir === '-' ? [] : walk(dir)
+const empty = dir === '-'
 const runs = Number(runsText)
 const env = { LC_ALL: 'C', TZ: 'UTC' }
 const open = await opener(shell)
@@ -31,6 +33,27 @@ function walk(root) {
     .sort(([a], [b]) => Number(a > b) - Number(a < b))
 }
 
+/**
+ * A read-only Zembed backend over `root`. Node's errors carry the codes the SDK maps, such as
+ * `ENOENT`, and the sandbox keeps every edit in its own tree.
+ */
+function disk(root) {
+  const host = (file) => path.join(root, file)
+  const kind = (stat) => (stat.isDirectory() ? 'directory' : 'file')
+  return {
+    list: (file) =>
+      fs.readdirSync(host(file), { withFileTypes: true }).map((entry) => ({
+        name: entry.name,
+        type: kind(entry),
+      })),
+    read: (file) => fs.readFileSync(host(file)),
+    stat: (file) => {
+      const stat = fs.statSync(host(file))
+      return { size: stat.isDirectory() ? 0 : stat.size, type: kind(stat) }
+    },
+  }
+}
+
 /** A function that creates one sandbox and returns its `exec` and `close`. */
 async function opener(name) {
   if (name === 'zembed') {
@@ -38,13 +61,13 @@ async function opener(name) {
     const root = process.env.ZEMBED_BENCH_TS
     if (!root) throw new Error('ZEMBED_BENCH_TS names the compiled TypeScript SDK')
     const { Sandbox } = await import(path.join(root, 'src/index.js'))
-    const { sh } = await import(path.join(root, 'src/tools/index.js'))
+    const { fs: files, sh } = await import(path.join(root, 'src/tools/index.js'))
+    const backend = empty ? undefined : disk(dir)
     return async () => {
       const sandbox = await Sandbox.create({
-        files: Object.fromEntries(files),
         // The SDK's ceilings: 10 billion fuel, and the default 64 MiB heap.
         limits: { fuel: 10_000_000_000 },
-        tools: [sh()],
+        tools: backend ? [sh(), files({ backend })] : [sh()],
       })
       return {
         close: () => sandbox.close(),
@@ -56,7 +79,7 @@ async function opener(name) {
     }
   }
   if (name === 'just-bash') {
-    const { Bash } = await import('just-bash')
+    const { Bash, OverlayFs } = await import('just-bash')
     const big = 2 ** 31 - 1
     const executionLimits = {
       maxArrayElements: big,
@@ -69,8 +92,8 @@ async function opener(name) {
       maxWorkUnits: big,
     }
     return async () => {
-      const seeded = Object.fromEntries(files)
-      const bash = new Bash({ cwd: '/work', env, executionLimits, files: seeded })
+      const overlay = empty ? {} : { fs: new OverlayFs({ mountPoint: '/work', root: dir }) }
+      const bash = new Bash({ cwd: '/work', env, executionLimits, ...overlay })
       return {
         close: () => {},
         exec: async (source) => {
@@ -86,9 +109,11 @@ async function opener(name) {
     const { loadPsh } = await import(path.join(root, 'js/psh.mjs'))
     const bytes = fs.readFileSync(path.join(root, 'target/wasm/psh.wasm'))
     let compiled
+    let files
     return async () => {
       compiled ??= await WebAssembly.compile(bytes)
       const psh = await loadPsh(compiled)
+      files ??= empty ? [] : walk(dir)
       for (const [file, data] of files) psh.host.fs.writeFile(file, data)
       return {
         close: () => {},
