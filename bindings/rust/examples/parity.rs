@@ -32,6 +32,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--rules") {
         return rules(&mut out);
     }
+    if source.as_deref() == Some("--limits") {
+        return cell_limits(&mut out);
+    }
     if source.as_deref() == Some("--python") {
         // Python reads and writes the seeded file with `x` on stdin.
         let sandbox = Sandbox::create(
@@ -1881,6 +1884,29 @@ fn rules(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
         .map(|(_, name)| *name)
         .collect();
     write!(out, "libraries:{}", linked.join(","))?;
+    Ok(())
+}
+
+/// A cell limit outside 0 to 2^32 - 1, which the core refuses, as tests/sdk/parity.ts checks.
+fn cell_limits(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::create(sandbox::Create {
+        tools: vec![sandbox::javascript()],
+        ..sandbox::Create::default()
+    })?;
+    let attempt = |slice: u64| match sandbox
+        .js
+        .spawn_with("text(1)", SpawnOptions::default().slice(slice))
+    {
+        Ok(_) => "ok",
+        Err(Error::Limit) => "refused",
+        Err(_) => "other",
+    };
+    write!(
+        out,
+        "limits:{},{}|",
+        attempt(1 << 32),
+        attempt((1 << 32) - 1)
+    )?;
     Ok(())
 }
 

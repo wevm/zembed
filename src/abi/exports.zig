@@ -179,6 +179,20 @@ fn status(err: anytype) i32 {
     return comptime index("Other");
 }
 
+/// The status of a cell call's error. A cell names each limit it refuses `InvalidLimit`, so
+/// no SDK reads a cell's `Limit` apart from a sandbox's.
+fn cellStatus(err: anytype) i32 {
+    return cellCode(status(err));
+}
+
+// One copy for every error set, so the mapping adds no code per call site.
+fn cellCode(code: i32) i32 {
+    assert(code >= 0);
+    assert(code < abi.statuses.len);
+    if (code == comptime index("Limit")) return comptime index("InvalidLimit");
+    return code;
+}
+
 fn index(comptime name: []const u8) i32 {
     inline for (abi.statuses, 0..) |item, code| {
         if (comptime std.mem.eql(u8, item, name)) return code;
@@ -761,7 +775,7 @@ fn spawnJob(handle: *Handle, source: Str, options: Str, previous: ?*Job, out: *?
     };
     const cell = wire.spawn(&box.sandbox, job.arena.allocator(), source.slice(), options.slice(), old) catch |err| {
         dropJob(job);
-        return status(err);
+        return cellStatus(err);
     };
     job.kind = .{ .cell = cell };
     out.* = job;
@@ -775,11 +789,11 @@ export fn zembed_sandbox_restore(handle: *Handle, snapshot: Str, options: Str, o
     const job = newJob(box) catch return comptime index("OutOfMemory");
     const limits = wire.parseRestore(job.arena.allocator(), options.slice()) catch |err| {
         dropJob(job);
-        return status(err);
+        return cellStatus(err);
     };
     const cell = box.sandbox.js.restoreWith(snapshot.slice(), limits) catch |err| {
         dropJob(job);
-        return status(err);
+        return cellStatus(err);
     };
     job.kind = .{ .cell = cell };
     out.* = job;
@@ -799,7 +813,8 @@ export fn zembed_sandbox_restore_checkpoint(
         return comptime index("Unsupported");
     var arena = Arena.init(gpa);
     defer arena.deinit();
-    const queued = wire.deliveries(arena.allocator(), replies.slice()) catch |err| return status(err);
+    const queued = wire.deliveries(arena.allocator(), replies.slice()) catch |err|
+        return cellStatus(err);
     const job = newJob(handle.box) catch return comptime index("OutOfMemory");
     const sandbox = &handle.box.sandbox;
     const cell = switch (lang) {
@@ -808,7 +823,7 @@ export fn zembed_sandbox_restore_checkpoint(
         .py => sandbox.py.restoreCheckpoint(bytes.slice(), queued),
     } catch |err| {
         dropJob(job);
-        return status(err);
+        return cellStatus(err);
     };
     job.kind = .{ .cell = cell };
     out.* = job;
@@ -819,11 +834,12 @@ export fn zembed_session_create(handle: *Handle, options: Str, out: *?*Session) 
     out.* = null;
     const box = handle.box;
     if (handle.view != null) return comptime index("Unsupported");
-    const parsed = wire.parseSession(box.arena.allocator(), options.slice()) catch |err| return status(err);
+    const parsed = wire.parseSession(box.arena.allocator(), options.slice()) catch |err|
+        return cellStatus(err);
     const session = gpa.create(Session) catch return comptime index("OutOfMemory");
     session.* = .{ .box = box, .session = box.sandbox.js.session.create(parsed) catch |err| {
         gpa.destroy(session);
-        return status(err);
+        return cellStatus(err);
     } };
     out.* = session;
     return 0;
@@ -835,11 +851,12 @@ export fn zembed_session_restore(handle: *Handle, snapshot: Str, options: Str, o
     if (handle.view != null) return comptime index("Unsupported");
     var scratch = Arena.init(gpa);
     defer scratch.deinit();
-    const limits = wire.parseRestore(scratch.allocator(), options.slice()) catch |err| return status(err);
+    const limits = wire.parseRestore(scratch.allocator(), options.slice()) catch |err|
+        return cellStatus(err);
     const session = gpa.create(Session) catch return comptime index("OutOfMemory");
     session.* = .{ .box = box, .session = box.sandbox.js.session.restoreWith(snapshot.slice(), limits) catch |err| {
         gpa.destroy(session);
-        return status(err);
+        return cellStatus(err);
     } };
     out.* = session;
     return 0;
@@ -876,13 +893,13 @@ export fn zembed_session_exec(session: *Session, source: Str, options: Str, out:
     const job = newJob(session.box) catch return comptime index("OutOfMemory");
     const turn = wire.parseTurn(job.arena.allocator(), options.slice()) catch |err| {
         dropJob(job);
-        return status(err);
+        return cellStatus(err);
     };
     session.box.sink = job;
     defer session.box.sink = null;
     const steps = session.session.begin(source.slice(), turn) catch |err| {
         dropJob(job);
-        return status(err);
+        return cellStatus(err);
     };
     job.kind = .{ .steps = steps };
     out.* = job;
@@ -894,11 +911,11 @@ export fn zembed_session_spawn(session: *Session, source: Str, options: Str, out
     const job = newJob(session.box) catch return comptime index("OutOfMemory");
     const turn = wire.parseTurn(job.arena.allocator(), options.slice()) catch |err| {
         dropJob(job);
-        return status(err);
+        return cellStatus(err);
     };
     const spawned = session.session.spawn(source.slice(), turn) catch |err| {
         dropJob(job);
-        return status(err);
+        return cellStatus(err);
     };
     job.kind = .{ .turn = spawned };
     out.* = job;
@@ -967,7 +984,10 @@ export fn zembed_job_step(job: *Job, out: *Buf) i32 {
     defer job.box.sink = null;
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
-    step(job, &writer.writer) catch |err| return status(err);
+    step(job, &writer.writer) catch |err| return switch (job.kind) {
+        .cell, .turn => cellStatus(err),
+        .steps, .invoke, .script => status(err),
+    };
     return written(&writer, out);
 }
 
@@ -1115,7 +1135,7 @@ export fn zembed_job_delta(job: *Job, out: *Buf) i32 {
 
 // Publish the cursor only after the caller owns the update. A failed write loses no edit.
 fn report(job: *Job, out: *Buf, incremental: bool) i32 {
-    const cell = job.cell() catch |err| return status(err);
+    const cell = job.cell() catch |err| return cellStatus(err);
     var cursor = job.cursor;
     var removed: ?[]const u32 = null;
     const state = if (incremental) cell.delta(&cursor, &removed) else if (job.idle) cell.pass() else cell.state();
@@ -1132,31 +1152,32 @@ fn moment(now: f64) ?f64 {
 }
 
 export fn zembed_job_resolve(job: *Job, id: u32, value: Str, now: f64) i32 {
-    const cell = job.cell() catch |err| return status(err);
+    const cell = job.cell() catch |err| return cellStatus(err);
     job.idle = false;
     const text = value.slice();
     cell.resolve(.{ .id = id, .value = if (text.len == 0) "null" else text, .now = moment(now) }) catch |err|
-        return status(err);
+        return cellStatus(err);
     return 0;
 }
 
 export fn zembed_job_reject(job: *Job, id: u32, message: Str, now: f64) i32 {
-    const cell = job.cell() catch |err| return status(err);
+    const cell = job.cell() catch |err| return cellStatus(err);
     job.idle = false;
-    cell.reject(.{ .id = id, .message = message.slice(), .now = moment(now) }) catch |err| return status(err);
+    cell.reject(.{ .id = id, .message = message.slice(), .now = moment(now) }) catch |err|
+        return cellStatus(err);
     return 0;
 }
 
 export fn zembed_job_proceed(job: *Job) i32 {
-    const cell = job.cell() catch |err| return status(err);
+    const cell = job.cell() catch |err| return cellStatus(err);
     job.idle = false;
-    cell.proceed() catch |err| return status(err);
+    cell.proceed() catch |err| return cellStatus(err);
     return 0;
 }
 
 export fn zembed_job_checkpoint(job: *Job, out: *Buf) i32 {
     if (job.kind != .cell) return comptime index("Unsupported");
-    return give(job.kind.cell.checkpoint() catch |err| return status(err), out);
+    return give(job.kind.cell.checkpoint() catch |err| return cellStatus(err), out);
 }
 
 export fn zembed_job_snapshot(job: *Job, out: *Buf) i32 {
@@ -1176,12 +1197,12 @@ export fn zembed_job_snapshot(job: *Job, out: *Buf) i32 {
     if (cell.busy()) return comptime index("Busy");
     if (cell.raw == null or cell.scripts.items.len != 0) return comptime index("Unsupported");
     if (cell.loop) |loop| if (loop.machine.nodes.items.len > 1) return comptime index("Unsupported");
-    cell.snapshot(&writer.writer) catch return comptime index("Limit");
+    cell.snapshot(&writer.writer) catch return comptime index("InvalidLimit");
     return snapshotted(&writer, out);
 }
 
 export fn zembed_job_answers(job: *Job, out: *Buf) i32 {
-    const cell = job.cell() catch |err| return status(err);
+    const cell = job.cell() catch |err| return cellStatus(err);
     var answers = cell.takeAnswers();
     defer answers.deinit();
     var writer = Io.Writer.Allocating.init(gpa);

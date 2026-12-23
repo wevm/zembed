@@ -52,6 +52,8 @@ public enum HostError: Error, Equatable, Sendable {
   case unavailable
   case invalid
   case invalidLocale
+  case invalidPolicy
+  case invalidLimit
   /// A restore refused a checkpoint another release wrote, for this reason.
   case incompatible(Incompatibility)
   /// Image setup failed. The text holds the setup error's name and message.
@@ -115,6 +117,8 @@ func hostError(_ status: Int32) -> HostError? {
   case 49: return .incompatible(.specVersion)
   case 50: return .incompatible(.fingerprint)
   case 51: return .invalidLocale
+  case 52: return .invalidPolicy
+  case 53: return .invalidLimit
   default: return .other
   }
 }

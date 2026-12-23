@@ -357,6 +357,62 @@ pub fn parseExec(arena: Allocator, text: []const u8) !Sandbox.Exec {
 }
 
 const CellLimits = struct { memoryBytes: ?u64 = null, maxChecks: ?u64 = null, slice: ?u64 = null };
+
+/// Parse a cell's options. An unknown key or a value of the wrong type is a policy the cell
+/// cannot apply, so every SDK refuses it alike. Only text that is not JSON reads as such.
+fn parseCell(
+    comptime T: type,
+    arena: Allocator,
+    text: []const u8,
+) error{ InvalidJson, InvalidPolicy, OutOfMemory }!T {
+    if (text.len == 0) return .{};
+    const strict: std.json.ParseOptions = .{
+        .allocate = .alloc_always,
+        .ignore_unknown_fields = false,
+    };
+    return std.json.parseFromSliceLeaky(T, arena, text, strict) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.SyntaxError, error.UnexpectedEndOfInput => error.InvalidJson,
+        else => error.InvalidPolicy,
+    };
+}
+
+/// Read a cell's limits. An unknown key is an invalid policy, and a value that is not an
+/// integer from 0 to 2^32 - 1 is an invalid limit. A turn keeps its session's heap, so it
+/// passes `heap` false and refuses `memoryBytes`.
+fn cellLimits(value: ?Value, heap: bool) error{ InvalidPolicy, InvalidLimit }!CellLimits {
+    const item = value orelse return .{};
+    if (item != .object) return error.InvalidPolicy;
+    var limits: CellLimits = .{};
+    var it = item.object.iterator();
+    while (it.next()) |entry| {
+        const key = entry.key_ptr.*;
+        const slot = if (heap and std.mem.eql(u8, key, "memoryBytes"))
+            &limits.memoryBytes
+        else if (std.mem.eql(u8, key, "maxChecks"))
+            &limits.maxChecks
+        else if (std.mem.eql(u8, key, "slice"))
+            &limits.slice
+        else
+            return error.InvalidPolicy;
+        slot.* = try cellLimit(entry.value_ptr.*);
+    }
+    assert(heap or limits.memoryBytes == null);
+    return limits;
+}
+
+fn cellLimit(value: Value) error{InvalidLimit}!u64 {
+    const max: f64 = std.math.maxInt(u32);
+    const amount: f64 = switch (value) {
+        .integer => |n| @floatFromInt(n),
+        .float => |f| f,
+        else => return error.InvalidLimit,
+    };
+    if (!(amount >= 0) or amount > max or @trunc(amount) != amount) return error.InvalidLimit;
+    assert(amount <= max);
+    return @intFromFloat(amount);
+}
+
 /// Both start and restore accept exactly these language names on the wire.
 pub const Language = enum { js, sh, py };
 /// A JSON value kept as its text, so a spawn passes it on without decoding and writing it again.
@@ -385,7 +441,7 @@ const SpawnJson = struct {
     bytes: ?Value = null,
     deterministic: ?struct { seed: u64, startedAt: f64 } = null,
     typescript: ?bool = null,
-    limits: ?CellLimits = null,
+    limits: ?Value = null,
     stored: ?Value = null,
     storageBytes: ?u32 = null,
     timers: ?[]const u8 = null,
@@ -413,7 +469,7 @@ pub fn spawn(box: *sdk.Sandbox, arena: Allocator, source: []const u8, text: []co
     // from its call, so only the paths before that free it here.
     var spare = previous;
     errdefer if (spare) |old| old.deinit();
-    const json = try parseOr(SpawnJson, arena, text);
+    const json = try parseCell(SpawnJson, arena, text);
     const answers = try arena.alloc(sdk.Cell.Answered, json.answers.len);
     for (json.answers, answers) |item, *answer| answer.* = try parseAnswer(arena, item);
     const seed: ?sdk.Deterministic = if (json.deterministic) |d|
@@ -438,7 +494,7 @@ pub fn spawn(box: *sdk.Sandbox, arena: Allocator, source: []const u8, text: []co
         return box.py.spawn(source, options);
     }
     if (json.stdin != null or json.argv != null) return error.Unsupported;
-    const limits = json.limits orelse CellLimits{};
+    const limits = try cellLimits(json.limits, true);
     const all_tools = if (json.allTools) |raw| raw.text else "[]";
     const cell_context = if (json.context) |raw| raw.text else null;
     const bytes = try handles(arena, json.bytes);
@@ -450,7 +506,11 @@ pub fn spawn(box: *sdk.Sandbox, arena: Allocator, source: []const u8, text: []co
         .bytes = bytes,
         .deterministic = seed,
         .typescript = json.typescript,
-        .limits = .{ .memory_bytes = limits.memoryBytes, .max_checks = limits.maxChecks, .slice = limits.slice },
+        .limits = .{
+            .memory_bytes = limits.memoryBytes,
+            .max_checks = limits.maxChecks,
+            .slice = limits.slice,
+        },
         .stored = stored,
         .storage_bytes = json.storageBytes,
         .timers = if (std.mem.eql(u8, json.timers orelse "auto", "manual")) .manual else .auto,
@@ -555,31 +615,43 @@ pub fn deliveries(arena: Allocator, text: []const u8) ![]const sdk.Cell.Delivery
     return result;
 }
 
-const RestoreJson = struct { limits: CellLimits = .{} };
+const RestoreJson = struct { limits: ?Value = null };
 
 /// Parse restore options: the heap size and tighter budgets.
 pub fn parseRestore(arena: Allocator, text: []const u8) !sdk.Limits {
-    const json = try parseOr(RestoreJson, arena, text);
-    return .{ .memory_bytes = json.limits.memoryBytes, .max_checks = json.limits.maxChecks, .slice = json.limits.slice };
+    const json = try parseCell(RestoreJson, arena, text);
+    const limits = try cellLimits(json.limits, true);
+    return .{
+        .memory_bytes = limits.memoryBytes,
+        .max_checks = limits.maxChecks,
+        .slice = limits.slice,
+    };
 }
 
 const SessionJson = struct {
     allTools: ?Value = null,
     context: ?Value = null,
     bytes: ?Value = null,
-    limits: CellLimits = .{},
+    limits: ?Value = null,
     stored: ?Value = null,
     storageBytes: ?u32 = null,
+    /// Each driver of a turn fires its timers, so a session accepts this option and ignores it.
+    timers: ?[]const u8 = null,
 };
 
 /// Parse `zembed_session_create` options.
 pub fn parseSession(arena: Allocator, text: []const u8) !sdk.SessionOptions {
-    const json = try parseOr(SessionJson, arena, text);
+    const json = try parseCell(SessionJson, arena, text);
+    const limits = try cellLimits(json.limits, true);
     return .{
         .all_tools = try context(arena, json.allTools) orelse "[]",
         .context = try context(arena, json.context),
         .bytes = try handles(arena, json.bytes),
-        .limits = .{ .memory_bytes = json.limits.memoryBytes, .max_checks = json.limits.maxChecks, .slice = json.limits.slice },
+        .limits = .{
+            .memory_bytes = limits.memoryBytes,
+            .max_checks = limits.maxChecks,
+            .slice = limits.slice,
+        },
         .stored = try storedValues(arena, json.stored),
         .storage_bytes = json.storageBytes,
     };
@@ -588,17 +660,27 @@ pub fn parseSession(arena: Allocator, text: []const u8) !sdk.SessionOptions {
 const TurnJson = struct {
     typescript: ?bool = null,
     tools: ?Names = null,
-    limits: struct { maxChecks: ?u64 = null, slice: ?u64 = null } = .{},
+    limits: ?Value = null,
 };
 
-/// Parse a session turn's options.
+/// Parse a session turn's options. A turn keeps its session's heap.
 pub fn parseTurn(arena: Allocator, text: []const u8) !sdk.TurnOptions {
-    const json = try parseOr(TurnJson, arena, text);
+    const json = try parseCell(TurnJson, arena, text);
+    const limits = try cellLimits(json.limits, false);
+    if (json.tools) |tools| try distinct(tools);
     return .{
         .typescript = json.typescript,
         .tools = json.tools,
-        .limits = .{ .max_checks = json.limits.maxChecks, .slice = json.limits.slice },
+        .limits = .{ .max_checks = limits.maxChecks, .slice = limits.slice },
     };
+}
+
+/// A turn's tool list names each tool once, and no name is empty.
+fn distinct(tools: Names) error{InvalidPolicy}!void {
+    for (tools, 0..) |name, i| {
+        if (name.len == 0) return error.InvalidPolicy;
+        for (tools[0..i]) |earlier| if (std.mem.eql(u8, earlier, name)) return error.InvalidPolicy;
+    }
 }
 
 /// Parse the reply to one work item. A response's location and body come from `gpa`, which

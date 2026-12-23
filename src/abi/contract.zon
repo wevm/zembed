@@ -103,6 +103,8 @@
         "IncompatibleFingerprint",
         // A JavaScript tool's locale file is damaged, names another tag, or repeats one.
         "InvalidLocale",
+        // A cell's options hold a key it cannot apply, or a limit out of its range.
+        "InvalidPolicy",    "InvalidLimit",
     },
     // Why a restore refuses a checkpoint another release wrote, as specs/core/010-versioning
     // defines them. The status `Incompatible` plus each name reports it, and every SDK raises

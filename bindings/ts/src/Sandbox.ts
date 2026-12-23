@@ -364,7 +364,9 @@ const cellCodes: readonly string[] = [
   'diverged',
   'invalid-image',
   'invalid-json',
+  'invalid-limit',
   'invalid-locale',
+  'invalid-policy',
   'invalid-report',
   'invalid-snapshot',
   'not-paused',
@@ -404,15 +406,13 @@ function cellError(code: Errors.Code) {
 }
 
 /**
- * The error of a C ABI status. A cell call reports `closed` and `limit` as a cell's host
- * failures. A sandbox call reports malformed JSON as `unsupported` and exhausted memory as
- * `limit`.
+ * The error of a C ABI status. A cell call reports `closed` as a cell's host failure. A sandbox
+ * call reports malformed JSON as `unsupported` and exhausted memory as `limit`.
  */
 function failure(status: number, cell = false): Error {
   const reason = Abi.incompatibilities[status as keyof typeof Abi.incompatibilities]
   if (reason) return new Errors.IncompatibleError(reason)
   const name = Abi.statuses[status] ?? 'other'
-  if (cell && name === 'limit') return cellError('invalid-limit')
   if (!cell && name === 'invalid-json') return new HostError('unsupported')
   if (!cell && name === 'out-of-memory') return new HostError('limit')
   if (cellCodes.includes(name) || (cell && name === 'closed')) return cellError(name as Errors.Code)
@@ -441,16 +441,6 @@ function ceiling(limits: Limits | undefined, base: Required<Limits>) {
     memoryBytes > base.memoryBytes
   )
     throw new HostError('limit')
-  return limits
-}
-
-/** Checks a cell's limits before the core reads them as unsigned integers. */
-function cellLimits(limits: Cell.Limits | undefined) {
-  if (limits === undefined) return {}
-  policy(limits, ['maxChecks', 'memoryBytes', 'slice'])
-  for (const value of Object.values(limits))
-    if (value !== undefined && (!Number.isSafeInteger(value) || value < 0 || value > 0xffffffff))
-      throw cellError('invalid-limit')
   return limits
 }
 
@@ -1377,20 +1367,8 @@ type Installed = Partial<Namespaces> & {
   scope(options: Scope): Installed & { revoke(): void }
 }
 
+// The core refuses an unknown key and checks each limit's range, so the options pass whole.
 function spawnJson(options: Cell.spawn.Options) {
-  policy(options, [
-    'allTools',
-    'answers',
-    'bytes',
-    'context',
-    'deterministic',
-    'id',
-    'limits',
-    'storageBytes',
-    'stored',
-    'timers',
-    'typescript',
-  ])
   const { deterministic } = options
   return JSON.stringify({
     ...options,
@@ -1401,7 +1379,6 @@ function spawnJson(options: Cell.spawn.Options) {
       seed: String(deterministic.seed),
       startedAt: deterministic.startedAt,
     },
-    limits: cellLimits(options.limits),
   })
 }
 
@@ -1415,7 +1392,7 @@ function policy(input: object, allowed: readonly string[]) {
 }
 
 function restoreJson(options: { limits?: Cell.Limits }) {
-  return JSON.stringify({ limits: cellLimits(options.limits) })
+  return JSON.stringify({ limits: options.limits })
 }
 
 function snapshotOf(input: { snapshot: Uint8Array }) {
@@ -1630,20 +1607,9 @@ function session(handle: Handle, raw: number): Cell.Session {
     const index = listeners.findIndex((entry) => entry.name === name && entry.listener === listener)
     if (index >= 0) listeners.splice(index, 1)
   }
-  function turn(options: { limits?: object; tools?: readonly string[]; typescript?: boolean }) {
-    policy(options, ['limits', 'onEvent', 'signal', 'tools', 'typescript'])
-    try {
-      names(options.tools)
-    } catch {
-      throw cellError('invalid-policy')
-    }
-    // A turn keeps the session's heap.
-    if (options.limits !== undefined) policy(options.limits, ['maxChecks', 'slice'])
-    return JSON.stringify({
-      limits: cellLimits(options.limits),
-      tools: options.tools,
-      typescript: options.typescript,
-    })
+  // The core refuses an unknown key, a turn's heap and a repeated or empty tool name.
+  function turn(options: object) {
+    return JSON.stringify({ ...options, onEvent: undefined, signal: undefined })
   }
   function claim(job: number) {
     // Closing an unfinished turn discards the session, as its realm stopped mid-turn.
@@ -1760,20 +1726,10 @@ function cells(handle: Handle): Cells {
     session: {
       create(options = {}) {
         live(handle)
-        policy(options, [
-          'allTools',
-          'bytes',
-          'context',
-          'limits',
-          'storageBytes',
-          'stored',
-          'timers',
-        ])
         const json = JSON.stringify({
           ...options,
           bytes: handles(options.bytes, () => cellError('invalid-policy')),
           context: context(options.context),
-          limits: cellLimits(options.limits),
         })
         const raw = jobOf(
           handle,

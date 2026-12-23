@@ -74,7 +74,9 @@
     // it to 1,433,244 bytes.
     // The retried rejection of an async frame, as in the cell above, took it to 1,433,393.
     // The file bridge's direct read reply and token checks (643d1450) took it to 1,437,325.
-    .core_wasm_bytes = 1_437_400,
+    // The core's text for a failed tool or fetch, and strict cell options with the InvalidPolicy
+    // and InvalidLimit statuses, which moved those rules out of the SDKs, took it to 1,435,789.
+    .core_wasm_bytes = 1_435_850,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -112,7 +114,8 @@
     // `python3 FILE`, `python3 -` and `python3 -m` in `shell.pythonCommand` took it to 3,044,943.
     // The retried rejection of an async frame, as in the core module, took it to 3,045,069.
     // The file bridge's direct read reply and token checks (643d1450) took it to 3,048,996.
-    .core_sh_wasm_bytes = 3_049_000,
+    // The failed-call texts and strict cell options, as in the core module, took it to 3,047,502.
+    .core_sh_wasm_bytes = 3_047_560,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -214,5 +217,6 @@
     // The retried rejection of an async frame, a module's switch back to `module`, one current
     // context per thread and the lock hand-off took it to 6,183,472.
     // The file bridge's direct read reply and token checks (643d1450) took it to 6,187,489.
-    .core_py_wasm_bytes = 6_187_500,
+    // The failed-call texts and strict cell options, as in the core module, took it to 6,185,331.
+    .core_py_wasm_bytes = 6_185_400,
 }

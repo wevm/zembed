@@ -11,7 +11,7 @@ flowchart LR
 
 Pass `context` and `bytes` to `exec`, `spawn` or `session.create`. The guest imports `zembed:cell` to read them. A session shares its inputs across turns, and a [snapshot](#snapshots) keeps them. A child run from `tools.js.exec` receives only the inputs its parent passes.
 
-**Context is frozen JSON of up to 1 MiB.** An assignment to it throws, and it reads `undefined` when the host passes none.
+**Context is frozen JSON of up to 1 MiB.** An assignment to it throws, and it reads `undefined` when the host passes none. A larger context fails with `invalid-limit` in TypeScript, `error.Limit` in Zig and `Error::Limit` in Rust. Swift throws `HostError.limit` from `exec` and `HostError.invalidLimit` from `spawn` and sessions.
 
 **Example: read a cart from the context.** The source stays fixed, and only the context changes.
 

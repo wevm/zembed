@@ -426,6 +426,22 @@ func failedCalls() async throws {
   write("failed:\(try firstText(run.output))|")
 }
 
+// A cell limit outside 0 to 2^32 - 1, which the core refuses, as tests/sdk/parity.ts checks.
+func cellLimits() async throws {
+  let sandbox = try await Sandbox.create(Create(tools: [javascript()]))
+  let attempt = { (slice: UInt64) -> String in
+    do {
+      _ = try sandbox.js.spawn("text(1)", SpawnOptions(slice: slice))
+      return "ok"
+    } catch HostError.invalidLimit {
+      return "refused"
+    } catch {
+      return "other"
+    }
+  }
+  write("limits:\(attempt(1 << 32)),\(attempt((1 << 32) - 1))|")
+}
+
 // A snapshot taken while the host still runs one of the cell's calls fails as busy.
 final class CellBox: @unchecked Sendable { var cell: Cell? }
 
@@ -1051,6 +1067,7 @@ case "--locales": try await locales()
 case "--sources": try await sources(rest.first ?? "")
 case "--rules": try await rules()
 case "--replies": try await failedCalls()
+case "--limits": try await cellLimits()
 case "--manual": try await manual(rest[0], rest[1], stdin())
 case "--incompatible": try await incompatible(rest[0], stdin())
 case "--busy": try await busy()

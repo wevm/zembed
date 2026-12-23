@@ -696,6 +696,39 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   process.stdout.write(`Differential (${swift ? 2 : 1}): the core's text for a failed call.\n`)
 }
 
+// The core refuses a cell option it cannot apply and a limit outside 0 to 2^32 - 1, so every
+// SDK on the C ABI refuses alike. A turn keeps its session's heap, so it refuses memoryBytes.
+// Rust and Swift type their options, so they check only the range, and Rust reads the
+// refusal as its `Error::Limit`.
+{
+  await using box = await Sandbox.create({ tools: [javascript()] })
+  const attempt = (run: () => { close(): void }) => {
+    try {
+      run().close()
+      return 'ok'
+    } catch (error) {
+      return (error as { code?: string }).code ?? 'other'
+    }
+  }
+  const session = box.js.session.create()
+  const policies = [
+    attempt(() => box.js.spawn('text(1)', { bogus: 1 } as never)),
+    attempt(() => session.spawn('text(1)', { limits: { memoryBytes: 4 << 20 } } as never)),
+  ]
+  session.close()
+  const limits = [2 ** 32, 2 ** 32 - 1].map((slice) =>
+    attempt(() => box.js.spawn('text(1)', { limits: { slice } })))
+  assert.deepEqual([...policies, ...limits], ['invalid-policy', 'invalid-policy', 'invalid-limit', 'ok'])
+  const line = `limits:${limits.map((code) => code === 'invalid-limit' ? 'refused' : code).join(',')}|`
+  for (const path of [rust, ...(swift ? [swift] : [])])
+    assert.equal(
+      child.execFileSync(path, ['--limits'], { encoding: 'utf8', input: '', timeout: 60000 }),
+      line,
+      path,
+    )
+  process.stdout.write(`Differential (${count - 1}): a cell's policy and limit refusals.\n`)
+}
+
 // A backend that answers later reaches the core's answer table, so every SDK sends the
 // backend the same requests in the same order, and each write runs once. The host's call,
 // the guest's call and a refusal that lands later each wait for their answer.

@@ -210,7 +210,9 @@ pub(crate) fn host_error(code: i32) -> Option<HostError> {
     Some(match code {
         status::OK => return None,
         status::DENIED | status::CAPABILITY_DENIED => HostError::Denied,
-        status::LIMIT | status::OUT_OF_MEMORY | status::LIMITED => HostError::Limit,
+        status::LIMIT | status::INVALID_LIMIT | status::OUT_OF_MEMORY | status::LIMITED => {
+            HostError::Limit
+        }
         status::CLOSED => HostError::Closed,
         status::INVALID_IMAGE => HostError::InvalidImage,
         status::INVALID_LOCALE => HostError::InvalidLocale,
@@ -239,9 +241,11 @@ pub(crate) fn host_error(code: i32) -> Option<HostError> {
         status::FENCED => HostError::Fenced,
         status::UNAVAILABLE => HostError::Unavailable,
         status::INVALID => HostError::Invalid,
-        status::UNSUPPORTED | status::OTHER | status::INVALID_JSON | status::FAILED => {
-            HostError::Unsupported
-        }
+        status::UNSUPPORTED
+        | status::OTHER
+        | status::INVALID_JSON
+        | status::INVALID_POLICY
+        | status::FAILED => HostError::Unsupported,
         other => HostError::Driver(cell_error(other)),
     })
 }
@@ -251,7 +255,9 @@ pub(crate) fn cell_error(code: i32) -> Error {
     match code {
         status::CLOSED => Error::Closed,
         status::DENIED | status::CAPABILITY_DENIED => Error::Denied,
-        status::LIMIT | status::OUT_OF_MEMORY | status::LIMITED => Error::Limit,
+        status::LIMIT | status::INVALID_LIMIT | status::OUT_OF_MEMORY | status::LIMITED => {
+            Error::Limit
+        }
         status::INVALID_SNAPSHOT => Error::Restore,
         status::STALE_SNAPSHOT => Error::StaleSnapshot(crate::Refusal::default()),
         status::DIVERGED => Error::Diverged,
@@ -262,7 +268,7 @@ pub(crate) fn cell_error(code: i32) -> Error {
         status::CANCELED => Error::Canceled,
         status::TIMER_LIMIT => Error::TimerLimit,
         status::REPORT_LIMIT => Error::ReportLimit,
-        status::INVALID_JSON => Error::InvalidJson,
+        status::INVALID_JSON | status::INVALID_POLICY => Error::InvalidJson,
         status::INVALID_REPORT => Error::InvalidReport,
         status::BUSY => Error::Busy,
         status::OWNERSHIP_LOST => Error::OwnershipLost,
