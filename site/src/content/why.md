@@ -9,7 +9,7 @@ flowchart LR
     run["Run"] --> a["Tool"]
     run --> b["Tool"]
   end
-  run -->|"one result"| model
+  run -->|"output"| model
 ```
 
 **The harness decides what a script reaches.** Scripts call only installed [tools](#tools). [Permissions](#permissions) grant files, variables and hosts. [Limits](#limits) bound the work.
