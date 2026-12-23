@@ -163,6 +163,9 @@ pub const bounds = struct {
     pub const max_live_bytes: u64 = 16_777_216;
     pub const max_live_path: u64 = 4096;
     pub const image_heap_offset: u64 = 32_768;
+    pub const image_stamp_offset: u64 = 24;
+    pub const image_stamp_magic: u64 = 2_053_796_713;
+    pub const image_stamp_intl: u64 = 4;
 };
 
 /// Libraries a JavaScript tool selects.

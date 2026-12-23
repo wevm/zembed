@@ -1396,6 +1396,9 @@ comptime {
     assert(@sizeOf(Buf) == 2 * @sizeOf(usize));
     // TypeScript reads a runtime image's library before it loads a core, at this offset.
     assert(abi.bounds.image_heap_offset == @import("js").stored_heap_offset);
+    // It reads the stamp's magic and library word just before the heap.
+    assert(abi.bounds.image_stamp_offset == @import("cell").stamp_offset);
+    assert(abi.bounds.image_stamp_magic == @import("cell").stamp_magic);
 }
 
 // A JavaScript host passes numbers, not function pointers, so the core of a JavaScript host

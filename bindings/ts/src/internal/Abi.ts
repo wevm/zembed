@@ -152,6 +152,9 @@ export const bounds = {
   maxLiveBytes: 16777216,
   maxLivePath: 4096,
   imageHeapOffset: 32768,
+  imageStampOffset: 24,
+  imageStampMagic: 2053796713,
+  imageStampIntl: 4,
 } as const
 
 /** Libraries a JavaScript tool selects. */

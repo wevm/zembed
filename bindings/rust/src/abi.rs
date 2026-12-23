@@ -195,6 +195,9 @@ pub(crate) mod bounds {
     pub(crate) const MAX_LIVE_BYTES: u64 = 16_777_216;
     pub(crate) const MAX_LIVE_PATH: u64 = 4096;
     pub(crate) const IMAGE_HEAP_OFFSET: u64 = 32_768;
+    pub(crate) const IMAGE_STAMP_OFFSET: u64 = 24;
+    pub(crate) const IMAGE_STAMP_MAGIC: u64 = 2_053_796_713;
+    pub(crate) const IMAGE_STAMP_INTL: u64 = 4;
 }
 
 /// The error a private volume or shell status names, or `None` when it succeeds.

@@ -282,8 +282,14 @@ pub const fingerprint: u64 = std.hash.Wyhash.hash(
 /// build's fingerprint, the library (`lib | intl << 2`) 20 bytes before the heap, the hash of
 /// the linked realm it grew from, and a checksum of its own heap.
 const Stamp = extern struct { engine: u64, magic: u32, library: u32, base: u64, sum: u64 };
-const stamp_magic: u32 = 0x7a6a7369;
+pub const stamp_magic: u32 = 0x7a6a7369;
+/// How many bytes before the heap the stamp's magic starts. The library word follows it.
+pub const stamp_offset = @sizeOf(Stamp) - @offsetOf(Stamp, "magic");
 const stamp_seed: u64 = 0x7a656d6265642d69;
+comptime {
+    assert(@offsetOf(Stamp, "library") == @offsetOf(Stamp, "magic") + 4);
+    assert(stamp_offset == 24);
+}
 const library_word: u32 = image_library.lib | @as(u32, @intFromBool(image_library.intl)) << 2;
 
 pub const ImageError = error{ OutOfMemory, InvalidImage };

@@ -204,6 +204,9 @@
 #define ZEMBED_MAX_LIVE_BYTES 16777216ull
 #define ZEMBED_MAX_LIVE_PATH 4096ull
 #define ZEMBED_IMAGE_HEAP_OFFSET 32768ull
+#define ZEMBED_IMAGE_STAMP_OFFSET 24ull
+#define ZEMBED_IMAGE_STAMP_MAGIC 2053796713ull
+#define ZEMBED_IMAGE_STAMP_INTL 4ull
 
 #include <stdbool.h>
 #include <stddef.h>

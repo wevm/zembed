@@ -233,5 +233,11 @@
         // The offset of a stored image's heap. A runtime image records its library just before
         // it, which TypeScript reads to pick a core module before it loads one.
         .{ .name = "image_heap_offset", .value = 32768 },
+        // A runtime image's stamp holds its magic this many bytes before the heap, then the
+        // library word as a little-endian u32: the library in its low two bits (0 for esnext,
+        // 1 for web, 2 for node) and Intl in the bit `image_stamp_intl`.
+        .{ .name = "image_stamp_offset", .value = 24 },
+        .{ .name = "image_stamp_magic", .value = 2053796713 },
+        .{ .name = "image_stamp_intl", .value = 4 },
     },
 }
