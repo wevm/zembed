@@ -24,10 +24,10 @@ const Bytes = []const u8;
 
 /// Each module's heap, mark stack and fuel. CPython's suite allocates freely. Fuel ends a
 /// module at the same instruction on every machine, so the ratchet does not depend on speed.
-/// Every module that finished in the first full run used less than 3,000,000,000.
+/// test_pickle used between 2,990,000,000 and 3,000,000,000, so the cap leaves it a third more.
 const heap_bytes = 1 << 30;
 const mark_slots = 1 << 20;
-const module_fuel = 3_000_000_000;
+const module_fuel = 4_000_000_000;
 /// Fuel between writes of a module's output.
 const slice_fuel = 200_000_000;
 /// A module still running after this is killed, and none of its tests pass, since how far it
