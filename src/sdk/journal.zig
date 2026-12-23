@@ -186,6 +186,44 @@ pub fn uncertain(owner: *Owner, arena: Allocator) stores.Error![]const Uncertain
     return out.items;
 }
 
+/// Reads every entry and saved reply of every chain, so the steps of a named run find them
+/// without a store call. A store that answers only between core calls refuses each block it
+/// lacks with `Gap` and records it. The walk then goes on with the other chains and replies, so
+/// one pass names every block the next pass can reach. Reads change nothing, so the host feeds
+/// the blocks and calls again until no `Gap` remains.
+pub fn prefetch(owner: *Owner, arena: Allocator) stores.Error!void {
+    var gap = false;
+    for (0..storage.chains) |chain| {
+        walk(owner, arena, chain, &gap) catch |err| switch (err) {
+            error.Gap => gap = true,
+            else => return err,
+        };
+    }
+    if (gap) return error.Gap;
+}
+
+// Each claim adds one entry to its chain, and a reply or a settlement at most one more, as
+// `find` bounds it. A missing reply marks `gap` and the walk goes on.
+fn walk(owner: *Owner, arena: Allocator, chain: usize, gap: *bool) stores.Error!void {
+    assert(chain < storage.chains);
+    var cursor = owner.image.roots[chain];
+    var id = storeId(owner, arena, chain) catch return error.OutOfMemory;
+    var left = 3 * @as(u64, owner.image.hops) + 1;
+    while (cursor) |digest| : (left -= 1) {
+        if (left == 0) return error.Corrupt;
+        const row = try entryAt(owner, arena, id, digest);
+        if (row.outcome) |text| {
+            _ = read(owner, arena, id, try parseDigest(text)) catch |err| switch (err) {
+                error.Gap => gap.* = true,
+                else => return err,
+            };
+        }
+        if (row.legacy) id = legacyId(owner, arena) catch return error.OutOfMemory;
+        cursor = if (row.previous) |text| try parseDigest(text) else null;
+    }
+    assert(left <= 3 * @as(u64, owner.image.hops) + 1);
+}
+
 /// Settles one uncertain hop from evidence the host found outside the sandbox. A reply saves
 /// it for every rerun. Null records that the request never left, so the next run may send it.
 /// Refuses a hop that is unknown (`NotFound`), already settled (`AlreadyExists`) or claimed by
@@ -289,7 +327,12 @@ fn parseDigest(text: Bytes) stores.Error!storage.Digest {
 }
 
 fn legacyId(owner: *const Owner, arena: Allocator) ![]const u8 {
-    const machine = hex(storage.digest(owner.id));
+    return legacyName(arena, owner.id);
+}
+
+/// The store ID of the legacy journal of machine `id`, which `adopt` reads at a restore.
+pub fn legacyName(arena: Allocator, id: Bytes) Allocator.Error![]const u8 {
+    const machine = hex(storage.digest(id));
     return arena.print("\x00net:{s}", .{&machine});
 }
 

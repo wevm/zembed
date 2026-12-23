@@ -58,6 +58,8 @@ export type Exports = {
   zembed_store_head(store: number, id: number, token: bigint, bytes: number): number
   zembed_store_block(store: number, data: number): number
   zembed_store_missing(store: number, out: number): number
+  zembed_store_heads(sandbox: number, out: number): number
+  zembed_store_prefetch(sandbox: number): number
   zembed_store_outbox(store: number, out: number): number
   zembed_store_fence(store: number): void
   zembed_store_exchanged(store: number, expected: bigint, outcome: number): number

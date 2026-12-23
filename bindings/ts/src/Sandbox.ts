@@ -263,7 +263,7 @@ type Machine = {
   controller: AbortController
   /** Wakes each driver, so a close or revocation ends its run at the next step. */
   drivers: Set<() => void>
-  /** The machine id and its journal, whose heads the store refreshes before each call. */
+  /** The store IDs whose heads the store refreshes before each call, as the core names them. */
   heads: readonly string[]
   readonly store: External.Driver | undefined
   /** The answers fs backends still owe, which a file call that pended waits on. */
@@ -956,7 +956,7 @@ function javascript(handle: Handle): Namespaces['js'] {
       })
       // An aborted signal returns before the core starts a run, its journal reads included.
       if (options.signal?.aborted) return cancelled
-      if (options.id !== undefined && machine.store) await journal(machine)
+      if (options.id !== undefined && machine.store) await journal(handle)
       const job = await call(machine, () =>
         jobOf(handle, (out) =>
           core.with([source, json], (s, o) =>
@@ -974,49 +974,25 @@ function javascript(handle: Handle): Namespaces['js'] {
   }
 }
 
-// A named run reads its journal during steps, so every block of the journal enters the cache.
-// The head holds the journal's roots after its fixed fields (`seal` in src/files/storage.zig):
-// the claim count, a bit per chain with a root, a bit per legacy root, then each root.
-async function journal(machine: Machine) {
-  const { store } = machine
-  const id = machine.heads[0]
-  if (!store || !id) throw new HostError('unsupported')
-  const legacy = `\0net:${await hex(id)}`
+// A named run reads its journal during steps that cannot wait for the store, so the core walks
+// the journal first and names each block it lacks (`zembed_store_prefetch`).
+async function journal(handle: Handle) {
+  const { core, store } = handle.machine
+  if (!store) throw new HostError('unsupported')
   await store.serial(async () => {
-    await store.refresh(id)
-    const head = store.head(id)
-    if (!head || new TextDecoder().decode(head.subarray(0, 4)) !== 'ZFS2') return
-    const view = new DataView(head.buffer, head.byteOffset, head.byteLength)
-    const hops = view.getUint32(96, true)
-    const present = view.getUint32(100, true)
-    const old = view.getUint32(104, true)
-    let at = 108
-    for (let chain = 0; chain < 32; chain++) {
-      if (!((present >>> chain) & 1)) continue
-      let where = (old >>> chain) & 1 ? legacy : id
-      let cursor: string | undefined = hexOf(head.subarray(at, (at += 32)))
-      for (let left = 3 * hops + 1; cursor && left > 0; left--) {
-        const row = JSON.parse(new TextDecoder().decode(await block(store, where, cursor))) as {
-          legacy?: boolean
-          outcome?: string | null
-          previous?: string | null
-        }
-        if (row.outcome) await block(store, where, row.outcome)
-        if (row.legacy) where = legacy
-        cursor = row.previous ?? undefined
-      }
+    await store.refresh(...handle.machine.heads)
+    while (true) {
+      const status = core.exports.zembed_store_prefetch(handle.raw)
+      if (Abi.statuses[status] === 'gap' && (await store.fill())) continue
+      return check(status)
     }
   })
-}
-
-function hexOf(bytes: Uint8Array) {
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
 function receipts(machine: Machine, handle: Handle): Net {
   async function run(action: string, input: Json) {
     live(handle)
-    await journal(machine)
+    await journal(handle)
     const { core } = machine
     const { bytes, status } = await call(machine, () =>
       core.with([action, JSON.stringify(input)], (name, text) =>
@@ -1046,13 +1022,6 @@ function receipts(machine: Machine, handle: Handle): Net {
       return Object.freeze(decode(await run('uncertain', null)) as Net.Uncertain[])
     },
   }
-}
-
-async function block(store: External.Driver, id: string, name: string) {
-  const digest = Uint8Array.from(name.match(/../g) ?? [], (pair) => parseInt(pair, 16))
-  const bytes = await store.read(id, digest)
-  store.feed(bytes)
-  return bytes
 }
 
 function restoreCheckpoint(handle: Handle, options: Cell.Recovery & { language: Name }) {
@@ -2088,11 +2057,6 @@ function host(
   } satisfies Core.Host
 }
 
-async function hex(text: string) {
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text)))
-  return [...digest].map((byte) => byte.toString(16).padStart(2, '0')).join('')
-}
-
 async function install(options: create.Options, includeDefaults: boolean, claim = false) {
   if (!options || typeof options !== 'object' || Array.isArray(options))
     throw new HostError('unsupported')
@@ -2202,18 +2166,13 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     (custom.some((tool) => tool.sync) ? 8 : 0) |
     (backends.length ? 16 : 0)
   let driver = store && External.open(instance, store)
-  // Each read-only mount keeps its edits under its own head: the id, a unit separator, the path.
-  const overlays = Object.entries(mounts ?? {}).filter(([, mount]) => !mount.write && !mount.live)
-  const heads = id === undefined ? [] : [id, ...overlays.map(([path]) => `${id}\x1fmount:${path}`)]
-  // A restore of a head older than the journal adopts the legacy journal's head once.
-  const legacy = id === undefined ? [] : [`\0net:${await hex(id)}`]
   const owner = await (async (core: Core.Instance, driver: External.Driver | undefined) => {
     if (!driver)
       return core.handle((out) =>
         core.with([json], (text) => core.exports.zembed_wasm_open(text, 1, flags, 0, out)),
       )
-    await driver.refresh(...heads, ...legacy)
-    // A restore reads each block it misses, then opens again.
+    // An open loads every head before it changes anything. It names each head and block it
+    // misses, and the host feeds them and opens again.
     while (true) {
       const opened = core.handle((out) =>
         core.with([json], (text) => core.exports.zembed_wasm_open(text, 1, flags, driver.raw, out)),
@@ -2233,7 +2192,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     },
     drivers: new Set(),
     files: !!fs,
-    heads,
+    heads: driver ? driver.heads(owner.handle) : [],
     js: !!js,
     loads: pending,
     python: !!py,

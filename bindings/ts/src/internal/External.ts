@@ -1,7 +1,8 @@
 /**
  * Drives the core's external store (src/abi/external.zig) on an asynchronous `Store`. The host
- * feeds heads and blocks before each core call and sends the outbox after it, before any event,
- * work item or result leaves the call. A refused proposal fences the cache.
+ * feeds the heads the core names before each core call, and each head or block a refused read
+ * names before the retry. It sends the outbox after the call, before any event, work item or
+ * result leaves it. A refused proposal fences the cache.
  * @module
  */
 import type { Block, Store } from '../Sandbox.js'
@@ -26,8 +27,6 @@ export function open(core: Core.Instance, store: Store) {
   // Core tokens of each id, by store token. Fed heads take numbers above 2^40.
   const tokens = new Map<string, { numbers: Map<string, bigint>; texts: Map<bigint, string> }>()
   let fresh = 1n << 40n
-  // The head bytes each refresh read, by id.
-  const heads = new Map<string, Uint8Array | null>()
   let tail: Promise<unknown> = Promise.resolve()
   let pending = 0
   let failure: HostError | undefined
@@ -76,24 +75,45 @@ export function open(core: Core.Instance, store: Store) {
         )
       })()
       if (status) throw Failure.of(status)
-      heads.set(id, head && head.head)
     }
   }
 
-  /** Reads the block the last core call missed and feeds it. Returns false without a miss. */
+  /**
+   * Feeds each head and block the last refused reads named (`zembed_store_missing`). Returns
+   * false without a miss. A block of another digest leaves its miss in place, so it is corrupt.
+   */
   async function fill() {
+    const misses = missing()
+    for (const miss of misses) {
+      if (!miss.digest) {
+        await refresh(miss.id)
+        continue
+      }
+      const { digest, id } = miss
+      const block = await read(() => store.readBlock({ digest, id }))
+      if (!(block instanceof Uint8Array)) throw new HostError('corrupt')
+      feed(block)
+    }
+    const left = missing()
+    if (left.some((miss) => misses.some((was) => same(was, miss)))) throw new HostError('corrupt')
+    return misses.length > 0
+  }
+
+  // Each miss: a kind byte (0 for a block, 1 for a head), a block's digest, the id's length
+  // as a little-endian u32, then the id.
+  function missing() {
     const { bytes } = core.buffer((out) => exports.zembed_store_missing(raw, out))
-    if (!bytes.length) return false
-    const digest = bytes.slice(0, 32)
-    const id = new TextDecoder().decode(bytes.slice(32))
-    const block = await read(() => store.readBlock({ digest, id }))
-    if (!(block instanceof Uint8Array)) throw new HostError('corrupt')
-    feed(block)
-    // A block of another digest leaves the miss in place.
-    const again = core.buffer((out) => exports.zembed_store_missing(raw, out)).bytes
-    if (again.length && again.slice(0, 32).every((byte, i) => byte === digest[i]))
-      throw new HostError('corrupt')
-    return true
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    const misses: { digest?: Uint8Array; id: string }[] = []
+    let at = 0
+    while (at < bytes.length) {
+      const block = bytes[at++] === 0
+      const digest = block ? bytes.slice(at, (at += 32)) : undefined
+      const length = view.getUint32(at, true)
+      const id = new TextDecoder().decode(bytes.subarray(at + 4, (at += 4 + length)))
+      misses.push(digest ? { digest, id } : { id })
+    }
+    return misses
   }
 
   // The core refuses a block past its bound as corrupt.
@@ -198,15 +218,17 @@ export function open(core: Core.Instance, store: Store) {
 
   return {
     defer,
-    feed,
     fill,
-    /** The head bytes the last refresh of `id` read. */
-    head: (id: string) => heads.get(id) ?? null,
-    /** Reads one block of `id` from the store. */
-    read: async (id: string, digest: Uint8Array) => {
-      const block = await read(() => store.readBlock({ digest, id }))
-      if (!(block instanceof Uint8Array)) throw new HostError('corrupt')
-      return block
+    /** The store IDs whose heads the core checks before each call of the sandbox `handle`. */
+    heads(handle: number) {
+      const { bytes } = core.buffer((out) => exports.zembed_store_heads(handle, out))
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      const ids: string[] = []
+      for (let at = 0; at < bytes.length;) {
+        const length = view.getUint32(at, true)
+        ids.push(new TextDecoder().decode(bytes.subarray(at + 4, (at += 4 + length))))
+      }
+      return ids
     },
     flush,
     raw,
@@ -235,6 +257,11 @@ export function open(core: Core.Instance, store: Store) {
       if (failure) throw failure
     },
   }
+}
+
+function same(a: { digest?: Uint8Array; id: string }, b: { digest?: Uint8Array; id: string }) {
+  if (!a.digest || !b.digest) return !a.digest && !b.digest && a.id === b.id
+  return a.digest.every((byte, i) => byte === b.digest![i])
 }
 
 async function read<T>(operation: () => Promise<T>) {

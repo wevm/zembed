@@ -1,8 +1,10 @@
 //! A store whose tenant lives in a JavaScript host, which answers only asynchronously. The core
 //! reads a cache of heads and blocks that the host feeds, and queues each write in an outbox
 //! that the host sends to its store after the core call returns (group commit). A read past
-//! the cache refuses with `Gap` and records the missing block, which the host fetches before
-//! it retries. A proposal the store refuses fences the cache, so every later call refuses.
+//! the cache refuses with `Gap` and records the missing head or block, which the host fetches
+//! before it retries. Only calls that read before they change anything retry: an open loads
+//! every head first, and `journal.prefetch` reads a named run's receipts before the run. A
+//! proposal the store refuses fences the cache, so every later call refuses.
 //!
 //! Departure: a guest sees a commit before the store acknowledges it. The host flushes the
 //! outbox before any event, work item or result leaves the core call, so no effect escapes
@@ -19,6 +21,12 @@ const Sha = std.crypto.hash.sha2.Sha256;
 
 /// Each tenant's latest head the host fed or the core proposed.
 const Head = struct { token: u64, bytes: []u8 };
+/// A read the cache could not answer: a block by its digest, or the head of `id` when the
+/// digest is null.
+pub const Miss = struct { digest: ?Digest, id: []u8 };
+/// One pass of `journal.prefetch` misses at most a row and a reply of each chain, and an open
+/// at most one head per overlay and two more. Later misses refuse without a record.
+const max_misses = 1024;
 
 /// The cache and outbox of one JavaScript store.
 pub const External = struct {
@@ -28,9 +36,8 @@ pub const External = struct {
     blocks: std.AutoHashMapUnmanaged(Digest, []u8) = .empty,
     /// Encoded writes and exchanges in the order the core made them.
     outbox: std.ArrayList(u8) = .empty,
-    /// The last block a read missed, and its machine id.
-    missing: ?Digest = null,
-    missing_id: std.ArrayList(u8) = .empty,
+    /// The reads that refused with `Gap` since the host last fed what they named.
+    misses: std.ArrayList(Miss) = .empty,
     /// Tokens the core assigns to its own proposals. The host numbers fed heads above 2^40.
     counter: u64 = 0,
     fenced: bool = false,
@@ -69,7 +76,8 @@ pub const External = struct {
         while (blocks.next()) |data| gpa.free(data.*);
         self.blocks.deinit(gpa);
         self.outbox.deinit(gpa);
-        self.missing_id.deinit(gpa);
+        for (self.misses.items) |item| gpa.free(item.id);
+        self.misses.deinit(gpa);
         gpa.destroy(self);
     }
 
@@ -89,6 +97,8 @@ pub const External = struct {
             };
         }
         entry.value_ptr.* = owned;
+        self.answer(null, id);
+        assert(self.heads.contains(id));
     }
 
     /// Caches a block the host read, under its own digest. Clears the miss it answers.
@@ -96,9 +106,7 @@ pub const External = struct {
         var digest: Digest = undefined;
         Sha.hash(data, &digest, .{});
         try self.keep(digest, data);
-        if (self.missing) |want| {
-            if (std.mem.eql(u8, &want, &digest)) self.missing = null;
-        }
+        self.answer(digest, "");
         assert(self.blocks.contains(digest));
     }
 
@@ -112,8 +120,11 @@ pub const External = struct {
     fn load(context: *anyopaque, gpa: Allocator, id: Bytes) Error!?stores.Store.Head {
         const self = get(context);
         if (self.fenced) return error.OwnershipLost;
-        // The host feeds each head before the call that reads it, so a missing one is a bug.
-        const entry = self.heads.get(id) orelse return error.Storage;
+        // The host feeds a head it was asked for, and the caller retries.
+        const entry = self.heads.get(id) orelse {
+            try self.miss(null, id);
+            return error.Gap;
+        };
         const head = entry orelse return null;
         assert(head.token != 0);
         return .{ .token = head.token, .bytes = try gpa.dupe(u8, head.bytes) };
@@ -123,10 +134,38 @@ pub const External = struct {
         const self = get(context);
         if (self.fenced) return error.OwnershipLost;
         if (self.blocks.get(digest)) |data| return gpa.dupe(u8, data);
-        self.missing_id.clearRetainingCapacity();
-        try self.missing_id.appendSlice(self.gpa, id);
-        self.missing = digest;
+        try self.miss(digest, id);
         return error.Gap;
+    }
+
+    // Records one refused read once. A head miss names its id, a block miss its digest.
+    fn miss(self: *External, digest: ?Digest, id: Bytes) Error!void {
+        for (self.misses.items) |item| {
+            if (same(item, digest, id)) return;
+        }
+        if (self.misses.items.len == max_misses) return;
+        try self.misses.ensureUnusedCapacity(self.gpa, 1);
+        self.misses.appendAssumeCapacity(.{ .digest = digest, .id = try self.gpa.dupe(u8, id) });
+        assert(self.misses.items.len <= max_misses);
+    }
+
+    // Drops the misses a fed head or block answers.
+    fn answer(self: *External, digest: ?Digest, id: Bytes) void {
+        var at: usize = 0;
+        while (at < self.misses.items.len) {
+            const item = self.misses.items[at];
+            if (same(item, digest, id)) {
+                self.gpa.free(item.id);
+                _ = self.misses.orderedRemove(at);
+            } else at += 1;
+        }
+        assert(at == self.misses.items.len);
+    }
+
+    // A block miss matches by digest alone, since every id shares one block space.
+    fn same(item: Miss, digest: ?Digest, id: Bytes) bool {
+        if (digest) |d| return item.digest != null and std.mem.eql(u8, &item.digest.?, &d);
+        return item.digest == null and std.mem.eql(u8, item.id, id);
     }
 
     fn writeBlocks(context: *anyopaque, id: Bytes, blocks: []const stores.Block) Error!void {

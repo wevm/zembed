@@ -89,7 +89,11 @@
     // The backend read cache, in-place unlink and typed listings, which serve a lazily mounted
     // tree without whole-file stats and rereads, took it to 1,450,568.
     // A record's integer label, written in place, took it to 1,450,929.
-    .core_wasm_bytes = 1_451_000,
+    // 1,441,170. The bitmap collector, as in the cell above, took it to 1,445,983. The store's
+    // head preload, journal prefetch and miss list moved from TypeScript took it to 1,449,568,
+    // and to 1,449,846 beside the row tracing.
+    // Beside the backend read cache and chunked shell reads, it measured 1,454,510.
+    .core_wasm_bytes = 1_454_600,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -134,7 +138,11 @@
     // The backend read cache and typed listings, as in the core module, with chunked reads in
     // head, tail and sed and walks by listed kinds, took it to 3,036,153.
     // A record's integer label, as in the core module above, took it to 3,036,516.
-    .core_sh_wasm_bytes = 3_036_600,
+    // The bitmap collector, as in the cell above, took it to 3,027,889. The store's head
+    // preload and journal prefetch, as in the core module, took it to 3,031,440,
+    // and to 3,031,720 beside the row tracing.
+    // Beside the backend read cache and chunked shell reads, it measured 3,040,050.
+    .core_sh_wasm_bytes = 3_040_100,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -241,5 +249,9 @@
     // The backend read cache, typed listings and chunked shell reads, as in the core with the
     // shell, took it to 6,168,539.
     // A record's integer label, as in the core module above, took it to 6,168,899.
-    .core_py_wasm_bytes = 6_169_000,
+    // The core-first moves, merged onto the file bridge fix, measured 6,160,612. The store's
+    // head preload and journal prefetch, as in the core module, took 6,160,393 to 6,163,982.
+    // Beside the row tracing, the Python core measured 6,164,144.
+    // Beside the backend read cache and chunked shell reads, it measured 6,172,484.
+    .core_py_wasm_bytes = 6_172_500,
 }

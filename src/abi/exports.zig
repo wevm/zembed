@@ -1629,14 +1629,48 @@ const js = struct {
         return 0;
     }
 
-    /// Writes the missing block's digest and then its machine id, or nothing without a miss.
+    /// Writes each read that refused with `Gap`: a kind byte, 0 for a block and 1 for a head,
+    /// a block's 32-byte digest, then the id's length as a little-endian u32 and the id.
+    /// Writes nothing without a miss. Feeding a head or block drops the misses it answers.
     fn storeMissing(store: *sdk.Sandbox.Store, out: *Buf) callconv(.c) i32 {
         out.* = .{ .ptr = null, .len = 0 };
         const self = External.of(store);
-        const digest = self.missing orelse return 0;
-        const bytes = std.mem.concat(gpa, u8, &.{ &digest, self.missing_id.items }) catch
-            return comptime index("OutOfMemory");
-        return give(bytes, out);
+        if (self.misses.items.len == 0) return 0;
+        var writer = Io.Writer.Allocating.init(gpa);
+        defer writer.deinit();
+        for (self.misses.items) |miss| {
+            const w = &writer.writer;
+            w.writeByte(if (miss.digest == null) 1 else 0) catch return comptime index("OutOfMemory");
+            if (miss.digest) |digest| w.writeAll(&digest) catch return comptime index("OutOfMemory");
+            w.writeInt(u32, @intCast(miss.id.len), .little) catch return comptime index("OutOfMemory");
+            w.writeAll(miss.id) catch return comptime index("OutOfMemory");
+        }
+        return written(&writer, out);
+    }
+
+    /// Writes the store IDs whose heads the owners check before each call, each as its length
+    /// as a little-endian u32 and its bytes. The host feeds their heads before every call.
+    fn storeHeads(handle: *Handle, out: *Buf) callconv(.c) i32 {
+        out.* = .{ .ptr = null, .len = 0 };
+        var arena = Arena.init(gpa);
+        defer arena.deinit();
+        const ids = handle.box.sandbox.heads(arena.allocator()) catch return comptime index("OutOfMemory");
+        var writer = Io.Writer.Allocating.init(gpa);
+        defer writer.deinit();
+        for (ids) |id| {
+            writer.writer.writeInt(u32, @intCast(id.len), .little) catch return comptime index("OutOfMemory");
+            writer.writer.writeAll(id) catch return comptime index("OutOfMemory");
+        }
+        return written(&writer, out);
+    }
+
+    /// Reads the machine's receipts into the cache before a named run of any view
+    /// (`journal.prefetch`). Returns `Gap` while a reachable block is missing: the host feeds
+    /// the misses and calls again.
+    fn storePrefetch(handle: *Handle) callconv(.c) i32 {
+        if (handle.box.calling.held()) return comptime index("Busy");
+        handle.box.sandbox.net.prefetch() catch |err| return status(err);
+        return 0;
     }
 
     /// Moves the queued writes and exchanges to the host, which sends them in order.
@@ -1682,6 +1716,8 @@ comptime {
         @export(&js.storeHead, .{ .name = "zembed_store_head" });
         @export(&js.storeBlock, .{ .name = "zembed_store_block" });
         @export(&js.storeMissing, .{ .name = "zembed_store_missing" });
+        @export(&js.storeHeads, .{ .name = "zembed_store_heads" });
+        @export(&js.storePrefetch, .{ .name = "zembed_store_prefetch" });
         @export(&js.storeOutbox, .{ .name = "zembed_store_outbox" });
         @export(&js.storeFence, .{ .name = "zembed_store_fence" });
         @export(&js.storeExchanged, .{ .name = "zembed_store_exchanged" });

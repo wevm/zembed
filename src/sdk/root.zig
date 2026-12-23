@@ -4358,6 +4358,24 @@ pub const Sandbox = struct {
     net: Net,
     capabilities: Capabilities,
 
+    /// The store IDs whose heads the owners check before each call: the machine's, then each
+    /// overlay's. A host whose store answers only between core calls feeds them first. The
+    /// slices live in `arena`.
+    pub fn heads(self: *const Sandbox, arena: Allocator) Allocator.Error![]const []const u8 {
+        const shared = self.owner;
+        shared.mutex.lockUncancelable(shared.io);
+        defer shared.mutex.unlock(shared.io);
+        const machine = shared.stored orelse return &.{};
+        var list: std.ArrayList([]const u8) = .empty;
+        try list.append(arena, try arena.dupe(u8, machine.id));
+        for (shared.overlays.items) |item| {
+            const owner = item.stored orelse continue;
+            try list.append(arena, try arena.dupe(u8, owner.id));
+        }
+        assert(list.items.len <= 1 + shared.overlays.items.len);
+        return list.items;
+    }
+
     const Names = []const []const u8;
 
     /// Only the owner holds receipts. A scoped view or a guest can neither list nor settle one.
@@ -4392,6 +4410,21 @@ pub const Sandbox = struct {
             var scratch: Arena = .init(shared.allocator);
             defer scratch.deinit();
             try journal.reconcile(owner, scratch.allocator(), id, reply);
+        }
+
+        /// Reads every receipt into a store that answers only between core calls, so a named
+        /// run's steps find them (`journal.prefetch`). Returns `Gap` while the store lacks a
+        /// block the walk can reach. Without a store or a network tool nothing reads them.
+        pub fn prefetch(self: Net) Admission!void {
+            const shared = self.owner;
+            shared.mutex.lockUncancelable(shared.io);
+            defer shared.mutex.unlock(shared.io);
+            if (shared.closed.isSet()) return error.Closed;
+            if (shared.network == null) return;
+            const owner = shared.stored orelse return;
+            var scratch: Arena = .init(shared.allocator);
+            defer scratch.deinit();
+            try journal.prefetch(owner, scratch.allocator());
         }
 
         fn stored(self: Net) Admission!*stores.Owner {
@@ -4458,6 +4491,36 @@ pub const Sandbox = struct {
             var total: u64 = if (self.tree) |*tree| tree.revision else return null;
             for (self.overlays.items) |item| total += item.overlay.upper.revision - item.initial;
             return total;
+        }
+
+        // A store that answers only between core calls refuses each head it lacks with `Gap`.
+        // The open loads every head it reads before it changes anything: the machine's, the
+        // legacy journal's and each overlay's. One refusal then names them all, and a retry
+        // finds no proposal of the refused open.
+        fn preload(self: *Shared, store: *stores.Store, id: []const u8) Admission!void {
+            var scratch: Arena = .init(self.allocator);
+            defer scratch.deinit();
+            const arena = scratch.allocator();
+            var names: std.ArrayList([]const u8) = .empty;
+            try names.append(arena, id);
+            try names.append(arena, try journal.legacyName(arena, id));
+            for (self.overlays.items) |item| {
+                try names.append(arena, try arena.print("{s}\x1fmount:{s}", .{ id, item.path }));
+            }
+            assert(names.items.len == 2 + self.overlays.items.len);
+            var gap = false;
+            for (names.items) |name| {
+                if (!store.lock.tryLock()) return error.Storage;
+                defer store.lock.unlock();
+                _ = store.vtable.load(store.context, arena, name) catch |err| switch (err) {
+                    error.Gap => {
+                        gap = true;
+                        continue;
+                    },
+                    else => return err,
+                };
+            }
+            if (gap) return error.Gap;
         }
 
         // Each overlay keeps its edits under its own head, the sandbox id, a unit separator and the
@@ -5094,6 +5157,7 @@ pub const Sandbox = struct {
             if (options.store) |store| {
                 var read: [volume.max_roots]u8 = undefined;
                 var write: [volume.max_roots]u8 = undefined;
+                try shared.preload(store, options.id orelse "default");
                 shared.stored = try stores.Owner.open(gpa, store, options.id orelse "default", shared.identity, .{
                     .cwd = options.cwd orelse "/work",
                     .read = if (filesNamed(options.permissions)) |p| try Policy.roots(&read, p.read orelse &.{}) else "/work",
