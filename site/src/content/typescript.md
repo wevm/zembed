@@ -125,4 +125,4 @@ The second turn parses as JavaScript and emits `42`.
 
 > **Plain JavaScript**
 >
-> `javascript({ typescript: false })` loads the smaller module without the TypeScript parser. A request for `typescript: true` then throws `unsupported-language`.
+> `javascript({ typescript: false })` loads the smaller module without the TypeScript parser. A request for `typescript: true` then throws `unsupported`.

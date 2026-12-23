@@ -4,7 +4,7 @@
     unsafe_code,
     reason = "The Rust SDK drives the sandbox core through its C ABI."
 )]
-use crate::abi::{backend as reply, backend_op, bounds, status};
+use crate::abi::{backend as reply, backend_op, bounds, cell_error, host_error, status};
 use crate::sandbox::{
     HostError, SyncHandler,
     files::backend::{Answer, Backend, Failure, Kind, Reply, Request, Stat},
@@ -204,81 +204,6 @@ unsafe extern "C" {
     fn zembed_live_release(live: *mut c_void);
     fn zembed_live_decide(flags: u32, record: u32) -> i32;
     fn zembed_free(buf: Buf);
-}
-
-/// The host error a core status names, or `None` for success.
-pub(crate) fn host_error(code: i32) -> Option<HostError> {
-    Some(match code {
-        status::OK => return None,
-        status::DENIED | status::CAPABILITY_DENIED => HostError::Denied,
-        status::LIMIT | status::INVALID_LIMIT | status::OUT_OF_MEMORY | status::LIMITED => {
-            HostError::Limit
-        }
-        status::CLOSED => HostError::Closed,
-        status::INVALID_IMAGE => HostError::InvalidImage,
-        status::INVALID_LOCALE => HostError::InvalidLocale,
-        status::INVALID_PATH => HostError::InvalidPath,
-        status::NOT_FOUND => HostError::NotFound,
-        status::EXISTS => HostError::Exists,
-        status::NOT_DIRECTORY => HostError::NotDirectory,
-        status::IS_DIRECTORY => HostError::IsDirectory,
-        status::NOT_EMPTY => HostError::NotEmpty,
-        status::SYNTAX => HostError::Syntax,
-        status::INVALID_RANGE => HostError::InvalidRange,
-        status::INVALID_TEXT => HostError::InvalidText,
-        status::LOOP => HostError::Loop,
-        status::CROSS_DEVICE => HostError::CrossDevice,
-        status::BUSY => HostError::Busy,
-        status::PENDING => HostError::Pending,
-        status::STORAGE => HostError::Storage,
-        status::ALREADY_EXISTS => HostError::AlreadyExists,
-        status::CORRUPT => HostError::Corrupt,
-        status::UNCERTAIN => HostError::Uncertain,
-        status::GAP => HostError::Gap,
-        status::MISMATCH => HostError::Mismatch,
-        status::OWNERSHIP_LOST => HostError::OwnershipLost,
-        status::RETIRED => HostError::Retired,
-        status::CONFLICT => HostError::Conflict,
-        status::FENCED => HostError::Fenced,
-        status::UNAVAILABLE => HostError::Unavailable,
-        status::INVALID => HostError::Invalid,
-        status::UNSUPPORTED
-        | status::OTHER
-        | status::INVALID_JSON
-        | status::INVALID_POLICY
-        | status::FAILED => HostError::Unsupported,
-        other => HostError::Driver(cell_error(other)),
-    })
-}
-
-/// The cell error a core status names. Success never reaches it.
-pub(crate) fn cell_error(code: i32) -> Error {
-    match code {
-        status::CLOSED => Error::Closed,
-        status::DENIED | status::CAPABILITY_DENIED => Error::Denied,
-        status::LIMIT | status::INVALID_LIMIT | status::OUT_OF_MEMORY | status::LIMITED => {
-            Error::Limit
-        }
-        status::INVALID_SNAPSHOT => Error::Restore,
-        status::STALE_SNAPSHOT => Error::StaleSnapshot(crate::Refusal::default()),
-        status::DIVERGED => Error::Diverged,
-        status::SESSION_UNAVAILABLE => Error::SessionUnavailable,
-        status::UNKNOWN_CALL => Error::UnknownCall,
-        status::NOT_PAUSED => Error::NotPaused,
-        status::UNANSWERED => Error::Unanswered,
-        status::CANCELED => Error::Canceled,
-        status::TIMER_LIMIT => Error::TimerLimit,
-        status::REPORT_LIMIT => Error::ReportLimit,
-        status::INVALID_JSON | status::INVALID_POLICY => Error::InvalidJson,
-        status::INVALID_REPORT => Error::InvalidReport,
-        status::BUSY => Error::Busy,
-        status::OWNERSHIP_LOST => Error::OwnershipLost,
-        status::STORAGE => Error::Storage,
-        status::UNCERTAIN => Error::Uncertain,
-        status::CORRUPT => Error::Corrupt,
-        status::UNSUPPORTED => Error::Unsupported,
-        other => crate::abi::incompatibility(other).map_or(Error::Open, Error::Incompatible),
-    }
 }
 
 /// A snapshot that needs more heap than the limits allow fails as a restore.

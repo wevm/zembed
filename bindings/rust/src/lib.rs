@@ -683,7 +683,7 @@ pub enum Error {
     Limit,
     /// Native cell allocation failed.
     Open,
-    /// Snapshot data failed validation or exceeds available memory.
+    /// Snapshot or image data failed validation, or a snapshot exceeds available memory.
     Restore,
     /// A replayed answer finds another call, or the run ended before the answers did.
     Diverged,
@@ -700,7 +700,8 @@ pub enum Error {
     UnknownCall,
     /// Only a paused cell accepts `proceed`.
     NotPaused,
-    /// The value does not match the pending call's reply format.
+    /// The value does not match the pending call's reply format, or the options hold a key the
+    /// cell cannot apply.
     InvalidJson,
     /// Native data does not match the report format.
     InvalidReport,
@@ -724,7 +725,8 @@ pub enum Error {
     Uncertain,
     /// The stored workspace failed validation.
     Corrupt,
-    /// This operation cannot capture the cell or its workspace.
+    /// This operation cannot capture the cell or its workspace, or the core refused it for a
+    /// reason this enum does not name.
     Unsupported,
 }
 

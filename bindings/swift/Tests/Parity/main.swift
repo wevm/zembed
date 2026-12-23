@@ -433,13 +433,42 @@ func cellLimits() async throws {
     do {
       _ = try sandbox.js.spawn("text(1)", SpawnOptions(slice: slice))
       return "ok"
-    } catch HostError.invalidLimit {
-      return "refused"
+    } catch HostError.limit {
+      return "limit"
     } catch {
       return "other"
     }
   }
   write("limits:\(attempt(1 << 32)),\(attempt((1 << 32) - 1))|")
+}
+
+// Print the name each SDK raises for one status of every fold in the contract's `errors` table:
+// a file status, an image, a policy, a limit, a snapshot and two cell-only statuses.
+func errorNames() async throws {
+  let sandbox = try await Sandbox.create(
+    Create(tools: [fs(), javascript()], files: [("/work/a", Array("a".utf8)), ("/work/b", Array("b".utf8))]))
+  let done = try sandbox.js.spawn("text(1)")
+  func name(_ run: () async throws -> Void) async -> String {
+    do {
+      try await run()
+      return "ok"
+    } catch {
+      return String("\(error)".prefix { $0 != "(" })
+    }
+  }
+  var names: [String] = []
+  names.append(await name { _ = try await sandbox.fs.readText("missing") })
+  names.append(await name { try await sandbox.fs.copyFile("a", to: "b", exclusive: true) })
+  names.append(await name { try Images.validate(Array("not an image".utf8)) })
+  names.append(
+    await name {
+      _ = try await Sandbox.create(Create(tools: [javascript(JavaScriptOptions(memoryBytes: 1 << 19))]))
+    })
+  names.append(await name { _ = try sandbox.js.spawn("text(1)", SpawnOptions(slice: 1 << 32)) })
+  names.append(await name { _ = try sandbox.js.restore(Array("not a snapshot".utf8)) })
+  names.append(await name { try done.proceed() })
+  names.append(await name { try done.resolve(1) })
+  write("errors:\(names.joined(separator: ","))|")
 }
 
 // The core refuses a host's file time that is not finite or lies past the year 2262.
@@ -1123,6 +1152,7 @@ case "--rules": try await rules()
 case "--replies": try await failedCalls()
 case "--limits": try await cellLimits()
 case "--times": try await fileTimes()
+case "--errors": try await errorNames()
 case "--cancel": try await cancelledRun()
 case "--abandoned-turn": try await abandonedTurn()
 case "--manual": try await manual(rest[0], rest[1], stdin())

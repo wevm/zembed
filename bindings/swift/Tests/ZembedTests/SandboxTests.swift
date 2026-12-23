@@ -387,24 +387,24 @@ final class MemoryBackend: Backend, @unchecked Sendable {
   await #expect(throws: RunError.self) { try await session.exec("for (;;) {}") }
   let cell = try sandbox.js.spawn("text(String(load('n') * 2))", SpawnOptions(stored: ["n": 21]))
   while try await cell.next() != nil {}
-  guard case .success(let run) = cell.result() else { throw HostError.failed }
+  guard case .success(let run) = cell.result() else { throw HostError.unsupported }
   #expect(run.output == [.text("42")])
   // A write past the room fails the run.
   let tight = try sandbox.js.spawn("store('big', 'x'.repeat(4096))", SpawnOptions(storageBytes: 1024))
   while try await tight.next() != nil {}
-  guard case .failure = tight.result() else { throw HostError.failed }
+  guard case .failure = tight.result() else { throw HostError.unsupported }
 }
 
 @Test func filesReturnCommitsRangesTypesAndCopies() async throws {
   let sandbox = try await Sandbox.createLite(Create(tools: [fs()], files: [("/work/a.txt", Array("0123456789".utf8))]))
   #expect(try await sandbox.fs.readFile("a.txt", offset: 2, length: 3) == Array("234".utf8))
   guard case .committed(let paths, let version) = try await sandbox.fs.writeFile("b.txt", "B") else {
-    throw HostError.failed
+    throw HostError.unsupported
   }
   #expect(paths == ["/work/b.txt"])
   #expect(try await sandbox.fs.writeFile("b.txt", "C", mode: .create) == .conflict)
   let appended = try await sandbox.fs.appendFile("b.txt", "D")
-  guard case .committed(_, let after) = appended else { throw HostError.failed }
+  guard case .committed(_, let after) = appended else { throw HostError.unsupported }
   #expect(after.revision > version.revision)
   #expect(after.incarnation == version.incarnation)
   #expect("\(appended)" == "committed")

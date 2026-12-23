@@ -3,30 +3,13 @@
  * reject a call with a message for the guest.
  * @module
  */
+import type * as Abi from './internal/Abi.js'
 
-/** Host operation that failed before the cell could return its next state. */
-export type Code =
-  | 'busy'
-  | 'closed'
-  | 'diverged'
-  | 'image-setup'
-  | 'incompatible'
-  | 'invalid-image'
-  | 'invalid-json'
-  | 'invalid-limit'
-  | 'invalid-locale'
-  | 'invalid-policy'
-  | 'invalid-report'
-  | 'invalid-snapshot'
-  | 'not-paused'
-  | 'out-of-memory'
-  | 'report-limit'
-  | 'session-unavailable'
-  | 'stale-snapshot'
-  | 'timer-limit'
-  | 'unanswered'
-  | 'unknown-call'
-  | 'unsupported-language'
+/**
+ * Host operation that failed before the cell could return its next state: a cell call's code
+ * from the contract's `errors` table, or `image-setup` for a failed image script.
+ */
+export type Code = Abi.CellCode | 'image-setup'
 
 /**
  * Thrown by an action handler to reject a call with this message. The guest receives the

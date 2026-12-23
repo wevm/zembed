@@ -154,11 +154,14 @@ describe('build', () => {
     await expect(Image.build({ memoryBytes: 4 << 20, scripts })).rejects.toMatchObject({
       code: 'image-setup',
     })
-    // The core refuses a heap below 2 MiB or above 4 GiB, and a fraction.
-    for (const memoryBytes of [(2 << 20) - 1, 2 ** 32, (4 << 20) + 0.5])
-      await expect(Image.build({ memoryBytes, scripts: [] })).rejects.toThrow(
-        'Invalid memoryBytes.',
+    // The core refuses a heap below 2 MiB or above 4 GiB as a limit, and a fraction as JSON.
+    for (const memoryBytes of [(2 << 20) - 1, 2 ** 32])
+      await expect(Image.build({ memoryBytes, scripts: [] })).rejects.toStrictEqual(
+        new Sandbox.HostError('limit'),
       )
+    await expect(Image.build({ memoryBytes: (4 << 20) + 0.5, scripts: [] })).rejects.toStrictEqual(
+      new Sandbox.HostError('unsupported'),
+    )
   })
 })
 

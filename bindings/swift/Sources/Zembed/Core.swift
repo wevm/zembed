@@ -4,8 +4,9 @@ import Foundation
 // Calls into the C ABI. The core borrows each argument for one call and allocates each result,
 // which these helpers copy and free.
 enum Core {
-  static func check(_ status: Int32) throws {
-    if let error = hostError(status) { throw error }
+  /// Throws a failed status's error. A cell call raises the cell's name from the contract.
+  static func check(_ status: Int32, cell: Bool = false) throws {
+    if let error = hostError(status, cell: cell) { throw error }
   }
 
   static func with<T>(_ text: String, _ body: (zembed_str) throws -> T) rethrows -> T {
@@ -37,11 +38,13 @@ enum Core {
   }
 
   /// Runs a call that fills a buffer, then returns its bytes or throws its status.
-  static func buffer(_ call: (UnsafeMutablePointer<zembed_buf>) -> Int32) throws -> [UInt8] {
+  static func buffer(
+    cell: Bool = false, _ call: (UnsafeMutablePointer<zembed_buf>) -> Int32
+  ) throws -> [UInt8] {
     var out = zembed_buf(ptr: nil, len: 0)
     let status = call(&out)
     let bytes = take(out)
-    try check(status)
+    try check(status, cell: cell)
     return bytes
   }
 }

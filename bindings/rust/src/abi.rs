@@ -233,13 +233,100 @@ pub(crate) fn file_error(status: u32) -> Option<crate::sandbox::HostError> {
     }
 }
 
-/// The reason a status refuses a checkpoint another release wrote, or `None`.
-pub(crate) fn incompatibility(status: i32) -> Option<crate::Incompatibility> {
-    use crate::Incompatibility;
-    match status {
-        48 => Some(Incompatibility::Format),
-        49 => Some(Incompatibility::SpecVersion),
-        50 => Some(Incompatibility::Fingerprint),
-        _ => None,
+/// The sandbox error a status names, or `None` for success. An unknown status reads as
+/// `Other`.
+#[rustfmt::skip]
+pub(crate) fn host_error(code: i32) -> Option<crate::sandbox::HostError> {
+    use crate::sandbox::HostError;
+    Some(match code {
+        status::OK => return None,
+        status::DENIED
+        | status::CAPABILITY_DENIED => HostError::Denied,
+        status::LIMITED
+        | status::LIMIT
+        | status::OUT_OF_MEMORY
+        | status::INVALID_LIMIT => HostError::Limit,
+        status::CANCELED
+        | status::NOT_PAUSED
+        | status::UNKNOWN_CALL
+        | status::UNANSWERED
+        | status::DIVERGED
+        | status::SESSION_UNAVAILABLE
+        | status::INVALID_SNAPSHOT
+        | status::STALE_SNAPSHOT
+        | status::TIMER_LIMIT
+        | status::REPORT_LIMIT
+        | status::INVALID_REPORT
+        | status::INCOMPATIBLE_FORMAT
+        | status::INCOMPATIBLE_SPEC_VERSION
+        | status::INCOMPATIBLE_FINGERPRINT => HostError::Driver(cell_error(code)),
+        status::CLOSED => HostError::Closed,
+        status::INVALID_IMAGE => HostError::InvalidImage,
+        status::INVALID_PATH => HostError::InvalidPath,
+        status::NOT_FOUND => HostError::NotFound,
+        status::EXISTS => HostError::Exists,
+        status::NOT_DIRECTORY => HostError::NotDirectory,
+        status::IS_DIRECTORY => HostError::IsDirectory,
+        status::NOT_EMPTY => HostError::NotEmpty,
+        status::SYNTAX => HostError::Syntax,
+        status::INVALID_RANGE => HostError::InvalidRange,
+        status::INVALID_TEXT => HostError::InvalidText,
+        status::LOOP => HostError::Loop,
+        status::STORAGE => HostError::Storage,
+        status::ALREADY_EXISTS => HostError::AlreadyExists,
+        status::CORRUPT => HostError::Corrupt,
+        status::UNCERTAIN => HostError::Uncertain,
+        status::GAP => HostError::Gap,
+        status::MISMATCH => HostError::Mismatch,
+        status::OWNERSHIP_LOST => HostError::OwnershipLost,
+        status::RETIRED => HostError::Retired,
+        status::BUSY => HostError::Busy,
+        status::CROSS_DEVICE => HostError::CrossDevice,
+        status::PENDING => HostError::Pending,
+        status::CONFLICT => HostError::Conflict,
+        status::FENCED => HostError::Fenced,
+        status::UNAVAILABLE => HostError::Unavailable,
+        status::INVALID => HostError::Invalid,
+        status::INVALID_LOCALE => HostError::InvalidLocale,
+        _ => HostError::Unsupported,
+    })
+}
+
+/// The cell error a status names. Success never reaches it, and an unknown status reads as
+/// `Other`.
+#[rustfmt::skip]
+pub(crate) fn cell_error(code: i32) -> crate::Error {
+    use crate::{Error, Incompatibility, Refusal};
+    match code {
+        status::DENIED
+        | status::CAPABILITY_DENIED => Error::Denied,
+        status::LIMITED
+        | status::LIMIT
+        | status::OUT_OF_MEMORY
+        | status::INVALID_LIMIT => Error::Limit,
+        status::CANCELED => Error::Canceled,
+        status::CLOSED => Error::Closed,
+        status::INVALID_JSON
+        | status::INVALID_POLICY => Error::InvalidJson,
+        status::NOT_PAUSED => Error::NotPaused,
+        status::UNKNOWN_CALL => Error::UnknownCall,
+        status::UNANSWERED => Error::Unanswered,
+        status::DIVERGED => Error::Diverged,
+        status::SESSION_UNAVAILABLE => Error::SessionUnavailable,
+        status::INVALID_IMAGE
+        | status::INVALID_SNAPSHOT => Error::Restore,
+        status::STALE_SNAPSHOT => Error::StaleSnapshot(Refusal::default()),
+        status::STORAGE => Error::Storage,
+        status::CORRUPT => Error::Corrupt,
+        status::UNCERTAIN => Error::Uncertain,
+        status::OWNERSHIP_LOST => Error::OwnershipLost,
+        status::TIMER_LIMIT => Error::TimerLimit,
+        status::REPORT_LIMIT => Error::ReportLimit,
+        status::INVALID_REPORT => Error::InvalidReport,
+        status::BUSY => Error::Busy,
+        status::INCOMPATIBLE_FORMAT => Error::Incompatible(Incompatibility::Format),
+        status::INCOMPATIBLE_SPEC_VERSION => Error::Incompatible(Incompatibility::SpecVersion),
+        status::INCOMPATIBLE_FINGERPRINT => Error::Incompatible(Incompatibility::Fingerprint),
+        _ => Error::Unsupported,
     }
 }

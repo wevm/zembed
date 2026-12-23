@@ -1135,12 +1135,12 @@ describe('cp', () => {
       tools: [fs()],
     })
     await expect(os.fs.copyFile('a', 'b', { exclusive: true })).rejects.toThrow(
-      new Sandbox.HostError('already-exists'),
+      new Sandbox.HostError('exists'),
     )
     await os.fs.copyFile('a', 'c', { exclusive: true })
     // Without force, cp refuses to replace a destination, as in the Rust and Zig hosts.
     await expect(os.fs.cp('a', 'b', { force: false })).rejects.toThrow(
-      new Sandbox.HostError('already-exists'),
+      new Sandbox.HostError('exists'),
     )
     await os.fs.cp('d', 'f', { recursive: true })
     await os.fs.rm('missing', { force: true })

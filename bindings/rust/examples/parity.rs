@@ -38,6 +38,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--times") {
         return file_times(&mut out);
     }
+    if source.as_deref() == Some("--errors") {
+        return error_names(&mut out);
+    }
     if source.as_deref() == Some("--cancel") {
         return cancelled_run(&mut out);
     }
@@ -1907,7 +1910,7 @@ fn cell_limits(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
         .spawn_with("text(1)", SpawnOptions::default().slice(slice))
     {
         Ok(_) => "ok",
-        Err(Error::Limit) => "refused",
+        Err(Error::Limit) => "limit",
         Err(_) => "other",
     };
     write!(
@@ -1934,6 +1937,57 @@ fn file_times(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let line = [f64::NAN, 9.3e12, 9.2e12].map(attempt).join(",");
     write!(out, "times:{line}|")?;
     Ok(())
+}
+
+/// Prints the name each SDK raises for one status of every fold in the contract's `errors`
+/// table: a file status, an image, a policy, a limit, a snapshot and two cell-only statuses.
+fn error_names(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::create(
+        sandbox::Create::default()
+            .tools(vec![sandbox::fs(), sandbox::javascript()])
+            .files(vec![
+                ("/work/a".into(), b"a".to_vec()),
+                ("/work/b".into(), b"b".to_vec()),
+            ]),
+    )?;
+    let policy = sandbox::JavaScriptOptions {
+        limits: zembed::Limits {
+            memory_bytes: Some(1 << 19),
+            ..zembed::Limits::default()
+        },
+        ..sandbox::JavaScriptOptions::default()
+    };
+    let mut done = sandbox.js.spawn("text(1)")?;
+    let names = [
+        block(sandbox.fs.read_text("missing", None))
+            .map(drop)
+            .map_err(name),
+        block(sandbox.fs.copy_file(b"a", b"b", true)).map_err(name),
+        zembed::image::validate(b"not an image").map_err(name),
+        Sandbox::with_tool(policy).map(drop).map_err(name),
+        (sandbox
+            .js
+            .spawn_with("text(1)", SpawnOptions::default().slice(1 << 32)))
+        .map(drop)
+        .map_err(name),
+        sandbox
+            .js
+            .restore(b"not a snapshot")
+            .map(drop)
+            .map_err(name),
+        done.proceed().map(drop).map_err(name),
+        done.resolve(1, json!(null)).map(drop).map_err(name),
+    ]
+    .map(|named| named.err().unwrap_or_else(|| "ok".into()));
+    write!(out, "errors:{}|", names.join(","))?;
+    Ok(())
+}
+
+/// The variant an error names, without its value, and the cell's error inside `Driver`.
+fn name(error: impl std::fmt::Debug) -> String {
+    let text = format!("{error:?}");
+    let inner = text.strip_prefix("Driver(").unwrap_or(&text);
+    inner.split('(').next().unwrap_or_default().to_owned()
 }
 
 /// A run whose signal already fired ends with the core's cancelled result.

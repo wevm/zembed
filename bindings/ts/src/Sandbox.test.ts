@@ -897,7 +897,7 @@ describe('exec', () => {
     await using small = await Sandbox.create({ limits: { fuel: 19_999 }, tools: [javascript()] })
     const source = 'text(42)'
     expect((await small.js.exec(source)).status).toBe('ok')
-    const limit = expect.objectContaining({ code: 'invalid-limit' })
+    const limit = expect.objectContaining({ code: 'limit' })
     expect(() => small.js.spawn(source)).toThrow(limit)
     expect(() => small.js.session.create()).toThrow(limit)
 

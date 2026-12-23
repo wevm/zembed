@@ -21,6 +21,7 @@ import type {
 import * as Abi from './internal/Abi.js'
 import * as Core from './internal/Core.js'
 import * as External from './internal/External.js'
+import * as Failure from './internal/Failure.js'
 import * as Errors from './Errors.js'
 import type * as Live from './Live.js'
 import type * as PythonTypes from './Python.js'
@@ -358,78 +359,15 @@ function parse(schema: StandardSchema, run: Definition['run']) {
   }
 }
 
-// Statuses that name a cell's host failure keep the `Errors.HostError` codes.
-const cellCodes: readonly string[] = [
-  'busy',
-  'diverged',
-  'invalid-image',
-  'invalid-json',
-  'invalid-limit',
-  'invalid-locale',
-  'invalid-policy',
-  'invalid-report',
-  'invalid-snapshot',
-  'not-paused',
-  'out-of-memory',
-  'report-limit',
-  'session-unavailable',
-  'stale-snapshot',
-  'timer-limit',
-  'unanswered',
-  'unknown-call',
-]
-
-// The message of each cell failure.
-const messages: Readonly<Record<string, string>> = {
-  busy: 'The runtime or session is busy.',
-  closed: 'Cell is closed.',
-  diverged: 'A synchronous tool call differs from its answer.',
-  'invalid-image': 'The image does not match this module.',
-  'invalid-json': 'Expected a JSON value.',
-  'invalid-limit': 'Invalid cell limit.',
-  'invalid-locale': 'A locale file is damaged, names another tag or repeats one.',
-  'invalid-policy': 'Invalid cell policy.',
-  'invalid-report': 'Invalid cell report.',
-  'invalid-snapshot': 'Invalid cell snapshot.',
-  'not-paused': 'Cell is not paused.',
-  'out-of-memory': 'Cannot open the cell.',
-  'report-limit': 'Report exceeds 16 MiB.',
-  'session-unavailable': 'Restore a checkpoint.',
-  'stale-snapshot': 'The build, image, workspace, grants or locales changed.',
-  'timer-limit': 'Invalid timer delay.',
-  unanswered: 'Answer a pending call before the next pass.',
-  'unknown-call': 'No such pending call.',
-}
-
-function cellError(code: Errors.Code) {
-  return new Errors.HostError(code, messages[code] ?? code)
-}
-
-/**
- * The error of a C ABI status. A cell call reports `closed` as a cell's host failure. A sandbox
- * call reports malformed JSON as `unsupported` and exhausted memory as `limit`.
- */
-function failure(status: number, cell = false): Error {
-  const reason = Abi.incompatibilities[status as keyof typeof Abi.incompatibilities]
-  if (reason) return new Errors.IncompatibleError(reason)
-  const name = Abi.statuses[status] ?? 'other'
-  if (!cell && name === 'invalid-json') return new HostError('unsupported')
-  if (!cell && name === 'out-of-memory') return new HostError('limit')
-  if (cellCodes.includes(name) || (cell && name === 'closed')) return cellError(name as Errors.Code)
-  if (name === 'capability-denied') return new HostError('denied')
-  if (name === 'exists') return new HostError('already-exists')
-  if (name === 'failed' || name === 'limited' || name === 'canceled' || name === 'other')
-    return new HostError('unsupported')
-  return new HostError(name as HostError['code'])
-}
-
+/** Throws the error of a failed C ABI status. A cell call raises the cell's error. */
 function check(status: number, cell = false) {
-  if (status) throw failure(status, cell)
+  if (status) throw Failure.of(status, cell)
 }
 
 /** Checks that a cell's context crosses as JSON. */
 function context(value: Json | undefined) {
-  if (value !== undefined && JSON.stringify(value) === undefined) throw cellError('invalid-json')
+  if (value !== undefined && JSON.stringify(value) === undefined)
+    throw Failure.named('invalid-json', true)
   return value
 }
 
@@ -502,7 +440,9 @@ function stale(handle: Handle) {
   const { core } = handle.machine
   const { bytes } = core.buffer((out) => core.exports.zembed_sandbox_refusal(handle.raw, out))
   const reason = new TextDecoder().decode(bytes)
-  return reason ? new Errors.HostError('stale-snapshot', reason) : cellError('stale-snapshot')
+  return reason
+    ? new Errors.HostError('stale-snapshot', reason)
+    : Failure.named('stale-snapshot', true)
 }
 
 const cancelled: Result = Object.freeze({
@@ -1005,7 +945,7 @@ function javascript(handle: Handle): Namespaces['js'] {
       // A run takes a cell's inputs, under the same bounds.
       const text = JSON.stringify(options.context)
       if (text !== undefined && encoder.encode(text).length > Abi.bounds.maxContextBytes)
-        throw cellError('invalid-limit')
+        throw Failure.named('invalid-limit')
       const { core } = machine
       // The core refuses an unknown key and checks each limit against the view's.
       const json = JSON.stringify({
@@ -1119,7 +1059,7 @@ function restoreCheckpoint(handle: Handle, options: Cell.Recovery & { language: 
   live(handle)
   const { core, store } = handle.machine
   store?.ready()
-  if (!(options.checkpoint instanceof Uint8Array)) throw cellError('invalid-snapshot')
+  if (!(options.checkpoint instanceof Uint8Array)) throw Failure.named('invalid-snapshot', true)
   const job = jobOf(
     handle,
     (out) =>
@@ -1350,7 +1290,7 @@ function spawnJson(options: Cell.spawn.Options) {
   const { deterministic } = options
   return JSON.stringify({
     ...options,
-    bytes: handles(options.bytes, () => cellError('invalid-policy')),
+    bytes: handles(options.bytes, () => Failure.named('invalid-policy', true)),
     context: context(options.context),
     // The core reads a seed's decimal text, so a bigint above 2^53 keeps every bit.
     deterministic: deterministic && {
@@ -1365,7 +1305,7 @@ function policy(input: object, allowed: readonly string[]) {
   try {
     keys(input, allowed)
   } catch {
-    throw cellError('invalid-policy')
+    throw Failure.named('invalid-policy', true)
   }
 }
 
@@ -1375,7 +1315,7 @@ function restoreJson(options: { limits?: Cell.Limits }) {
 
 function snapshotOf(input: { snapshot: Uint8Array }) {
   if (!input || typeof input !== 'object' || !(input.snapshot instanceof Uint8Array))
-    throw new Errors.HostError('invalid-snapshot', 'invalid-snapshot')
+    throw Failure.named('invalid-snapshot', true)
   return input.snapshot
 }
 
@@ -1441,8 +1381,8 @@ function cell(handle: Handle, job: number, release?: (state: Cell.State) => void
   }
   function active() {
     // The core refuses a call from inside one of its host callbacks as `busy`.
-    if (running) throw cellError('busy')
-    if (closed || machine.controller.signal.aborted) throw cellError('closed')
+    if (running) throw Failure.named('busy', true)
+    if (closed || machine.controller.signal.aborted) throw Failure.named('closed', true)
   }
   function step(run: () => number) {
     active()
@@ -1454,7 +1394,7 @@ function cell(handle: Handle, job: number, release?: (state: Cell.State) => void
   }
   function close() {
     if (closed) return
-    if (running) throw cellError('busy')
+    if (running) throw Failure.named('busy', true)
     closed = read()
     machine.core.exports.zembed_job_release(job)
     release?.(closed)
@@ -1513,7 +1453,7 @@ function cell(handle: Handle, job: number, release?: (state: Cell.State) => void
       return bytes
     },
     get state() {
-      if (machine.controller.signal.aborted) throw cellError('closed')
+      if (machine.controller.signal.aborted) throw Failure.named('closed', true)
       machine.store?.ready()
       return read()
     },
@@ -1551,7 +1491,7 @@ function session(handle: Handle, raw: number): Cell.Session {
   // manual turn the session last lent stays here, so its handle closes before the next.
   let current: Cell.Cell | undefined
   function active() {
-    if (closed || machine.controller.signal.aborted) throw cellError('closed')
+    if (closed || machine.controller.signal.aborted) throw Failure.named('closed', true)
   }
   // A finished manual turn's cell can read its state only until the next turn starts, so it
   // closes first. The core refuses the next turn while the cell's turn still runs.
@@ -1597,7 +1537,7 @@ function session(handle: Handle, raw: number): Cell.Session {
       // A manual turn closes first. The core refuses the close while an exec turn runs.
       current?.close()
       const status = machine.core.exports.zembed_session_close(raw)
-      if (Abi.statuses[status] === 'busy') throw cellError('busy')
+      if (Abi.statuses[status] === 'busy') throw Failure.named('busy', true)
       closed = true
       listeners.length = 0
       machine.core.exports.zembed_session_release(raw)
@@ -1700,7 +1640,7 @@ function cells(handle: Handle): Cells {
         live(handle)
         const json = JSON.stringify({
           ...options,
-          bytes: handles(options.bytes, () => cellError('invalid-policy')),
+          bytes: handles(options.bytes, () => Failure.named('invalid-policy', true)),
           context: context(options.context),
         })
         const raw = jobOf(
@@ -1776,7 +1716,7 @@ function select(tools: Tools): Core.Selection {
   const image = js?.cells.image
   if (image) {
     const recorded = Core.stamp(image)
-    if (!recorded) throw new Errors.HostError('invalid-image', 'Invalid image.')
+    if (!recorded) throw Failure.named('invalid-image')
     if (js.cells.lib && (lib !== recorded.lib || (intl && !recorded.intl)))
       throw new TypeError('Library mismatch.')
     return { intl: recorded.intl, lib: recorded.lib, python, shell }
@@ -2545,36 +2485,8 @@ export declare namespace create {
 
 /** Failure to admit a request. */
 export class HostError extends Error {
-  /** Stable rejection code. */
-  readonly code:
-    | 'already-exists'
-    | 'busy'
-    | 'closed'
-    | 'conflict'
-    | 'corrupt'
-    | 'cross-device'
-    | 'denied'
-    | 'fenced'
-    | 'gap'
-    | 'invalid'
-    | 'invalid-path'
-    | 'invalid-range'
-    | 'invalid-text'
-    | 'is-directory'
-    | 'limit'
-    | 'loop'
-    | 'mismatch'
-    | 'not-directory'
-    | 'not-empty'
-    | 'not-found'
-    | 'ownership-lost'
-    | 'pending'
-    | 'retired'
-    | 'storage'
-    | 'syntax'
-    | 'unavailable'
-    | 'uncertain'
-    | 'unsupported'
+  /** Stable rejection code, a sandbox call's code from the contract's `errors` table. */
+  readonly code: Abi.HostCode
   /** Error class identifier. */
   override readonly name = 'Sandbox.HostError'
 

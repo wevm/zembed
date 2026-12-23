@@ -3,7 +3,7 @@
 // differs. Never renumber a code: snapshots, stores and older hosts read them.
 //
 // A name is PascalCase. Rust and Zig use it as written, Swift in lowerCamelCase, and
-// TypeScript in kebab-case unless the table says camel or the entry sets `ts`.
+// TypeScript in kebab-case unless the table says camel.
 .{
     // Statuses of a private volume or shell call, as each SDK's file calls return them. Codes 0
     // to 3 succeed.
@@ -18,8 +18,7 @@
         .{ .code = 11, .name = "NotDirectory" },
         .{ .code = 12, .name = "IsDirectory" },
         .{ .code = 13, .name = "NotEmpty" },
-        // TypeScript reads an existing entry as `already-exists`, as a stored machine's.
-        .{ .code = 14, .name = "Exists", .ts = "already-exists" },
+        .{ .code = 14, .name = "Exists" },
         .{ .code = 15, .name = "Syntax" },
         .{ .code = 16, .name = "Loop" },
         // A rename or link across two mounts, as `EXDEV`.
@@ -114,6 +113,66 @@
     // defines them. The status `Incompatible` plus each name reports it, and every SDK raises
     // one error that carries the reason.
     .incompatibilities = .{ "Format", "SpecVersion", "Fingerprint" },
+    // The error of each status, in status order. `host` names what a sandbox call raises, as
+    // Rust's `HostError` does, and `Driver` raises the cell's error inside it. `cell` names what a
+    // cell call raises, as Rust's `Error` does, and `message` is its text. TypeScript raises
+    // `Sandbox.HostError` and `Errors.HostError` by the same two columns, and Swift's `HostError`
+    // holds every name. An unknown status reads as `Other`.
+    .errors = .{
+        .{ .status = "Denied", .host = "Denied", .cell = "Denied", .message = "Missing or expanded permission." },
+        .{ .status = "Failed", .host = "Unsupported", .cell = "Unsupported", .message = "The core call failed." },
+        .{ .status = "Limited", .host = "Limit", .cell = "Limit", .message = "A run reached a resource ceiling." },
+        .{ .status = "Canceled", .host = "Driver", .cell = "Canceled", .message = "The host interrupted the run." },
+        .{ .status = "Limit", .host = "Limit", .cell = "Limit", .message = "Zero, too small or expanded resource limit." },
+        .{ .status = "Closed", .host = "Closed", .cell = "Closed", .message = "Cell is closed." },
+        .{ .status = "InvalidJson", .host = "Unsupported", .cell = "InvalidJson", .message = "Expected a JSON value." },
+        .{ .status = "Unsupported", .host = "Unsupported", .cell = "Unsupported", .message = "The core does not support this request." },
+        .{ .status = "NotPaused", .host = "Driver", .cell = "NotPaused", .message = "Cell is not paused." },
+        .{ .status = "UnknownCall", .host = "Driver", .cell = "UnknownCall", .message = "No such pending call." },
+        .{ .status = "Unanswered", .host = "Driver", .cell = "Unanswered", .message = "Answer a pending call before the next pass." },
+        .{ .status = "Diverged", .host = "Driver", .cell = "Diverged", .message = "A synchronous tool call differs from its answer." },
+        .{ .status = "SessionUnavailable", .host = "Driver", .cell = "SessionUnavailable", .message = "Restore a checkpoint." },
+        .{ .status = "InvalidImage", .host = "InvalidImage", .cell = "Restore", .message = "The image does not match this module." },
+        .{ .status = "InvalidSnapshot", .host = "Driver", .cell = "Restore", .message = "Invalid cell snapshot." },
+        .{ .status = "StaleSnapshot", .host = "Driver", .cell = "StaleSnapshot", .message = "The build, image, workspace, grants or locales changed." },
+        .{ .status = "CapabilityDenied", .host = "Denied", .cell = "Denied", .message = "The view lacks this capability." },
+        .{ .status = "OutOfMemory", .host = "Limit", .cell = "Limit", .message = "The core ran out of memory." },
+        .{ .status = "InvalidPath", .host = "InvalidPath", .cell = "Unsupported", .message = "The name is not a canonical virtual path." },
+        .{ .status = "NotFound", .host = "NotFound", .cell = "Unsupported", .message = "A file or parent directory does not exist." },
+        .{ .status = "Exists", .host = "Exists", .cell = "Unsupported", .message = "An exclusive operation found an existing entry." },
+        .{ .status = "NotDirectory", .host = "NotDirectory", .cell = "Unsupported", .message = "A path component is not a directory." },
+        .{ .status = "IsDirectory", .host = "IsDirectory", .cell = "Unsupported", .message = "The operation requires a regular file." },
+        .{ .status = "NotEmpty", .host = "NotEmpty", .cell = "Unsupported", .message = "A directory still contains entries." },
+        .{ .status = "Syntax", .host = "Syntax", .cell = "Unsupported", .message = "Malformed shell source." },
+        .{ .status = "Other", .host = "Unsupported", .cell = "Unsupported", .message = "The core reported an error without a name." },
+        .{ .status = "InvalidRange", .host = "InvalidRange", .cell = "Unsupported", .message = "The window does not cover the required lines." },
+        .{ .status = "InvalidText", .host = "InvalidText", .cell = "Unsupported", .message = "Invalid UTF-8 or an empty edit pattern." },
+        .{ .status = "Loop", .host = "Loop", .cell = "Unsupported", .message = "A path follows more than 40 symbolic links." },
+        .{ .status = "Storage", .host = "Storage", .cell = "Storage", .message = "The store refused the operation." },
+        .{ .status = "AlreadyExists", .host = "AlreadyExists", .cell = "Unsupported", .message = "A stored entry already holds this name." },
+        .{ .status = "Corrupt", .host = "Corrupt", .cell = "Corrupt", .message = "A stored object failed authentication or validation." },
+        .{ .status = "Uncertain", .host = "Uncertain", .cell = "Uncertain", .message = "The store could not confirm a commit." },
+        .{ .status = "Gap", .host = "Gap", .cell = "Unsupported", .message = "A request skipped a sequence number." },
+        .{ .status = "Mismatch", .host = "Mismatch", .cell = "Unsupported", .message = "The saved request names different inputs." },
+        .{ .status = "OwnershipLost", .host = "OwnershipLost", .cell = "OwnershipLost", .message = "A later owner claimed the workspace." },
+        .{ .status = "Retired", .host = "Retired", .cell = "Unsupported", .message = "A later request replaced this receipt." },
+        .{ .status = "TimerLimit", .host = "Driver", .cell = "TimerLimit", .message = "Invalid timer delay." },
+        .{ .status = "ReportLimit", .host = "Driver", .cell = "ReportLimit", .message = "Report exceeds 16 MiB." },
+        .{ .status = "InvalidReport", .host = "Driver", .cell = "InvalidReport", .message = "Invalid cell report." },
+        .{ .status = "Busy", .host = "Busy", .cell = "Busy", .message = "The runtime or session is busy." },
+        .{ .status = "CrossDevice", .host = "CrossDevice", .cell = "Unsupported", .message = "A rename or link names two mounts." },
+        .{ .status = "Pending", .host = "Pending", .cell = "Unsupported", .message = "A backend still owes an answer." },
+        .{ .status = "Conflict", .host = "Conflict", .cell = "Unsupported", .message = "A live mount worker refused a reused ID or a stale revision." },
+        .{ .status = "Fenced", .host = "Fenced", .cell = "Unsupported", .message = "A newer claim of the live mount fenced this session." },
+        .{ .status = "Unavailable", .host = "Unavailable", .cell = "Unsupported", .message = "A live mount worker cannot answer now." },
+        .{ .status = "Invalid", .host = "Invalid", .cell = "Unsupported", .message = "A live mount request or reply is malformed." },
+        .{ .status = "IncompatibleFormat", .host = "Driver", .cell = "Incompatible", .message = "The checkpoint has another format." },
+        .{ .status = "IncompatibleSpecVersion", .host = "Driver", .cell = "Incompatible", .message = "The checkpoint has another spec version." },
+        .{ .status = "IncompatibleFingerprint", .host = "Driver", .cell = "Incompatible", .message = "The checkpoint has another fingerprint." },
+        .{ .status = "InvalidLocale", .host = "InvalidLocale", .cell = "Unsupported", .message = "A locale file is damaged, names another tag or repeats one." },
+        .{ .status = "InvalidPolicy", .host = "Unsupported", .cell = "InvalidJson", .message = "Invalid cell policy." },
+        .{ .status = "InvalidLimit", .host = "Limit", .cell = "Limit", .message = "Invalid cell limit." },
+    },
     // The public API, by concept. `zig build abi-check` requires each SDK to declare every
     // concept in its casing, unless `missing` names it, and fails on a stale `missing`.
     .surface = .{

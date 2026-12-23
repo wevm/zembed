@@ -21,9 +21,13 @@ Each run ends in one status, and each request that cannot start throws one code.
 |`closed`|The owner closed or the view was revoked.|
 |`denied`|A scope asked for a tool, path, variable or host its parent lacks.|
 |`limit`|A ceiling is out of range, or all 256 action slots are busy.|
-|`unsupported`|An option is malformed, or the build lacks a requested library.|
+|`unsupported`|An option is malformed or names a key the core cannot apply, or the build lacks a requested library.|
+|`invalid-image`|The image came from another engine build or library, or its bytes are damaged.|
+|`invalid-locale`|A locale file is damaged, names another tag or repeats one.|
 
-**Cell errors.** Manual cells and sessions throw `Errors.HostError` for misuse of their own protocol. [`Image.build`](#images), `Image.validate` and `Sandbox.create` with an image throw it for image errors.
+**Cell errors.** Manual cells and sessions throw `Errors.HostError` for misuse of their own protocol. A sandbox call throws it too when the code belongs to the cell, such as `restore` or `stale-snapshot`. [`Image.build`](#images) throws it for a failed setup script.
+
+**One table names every error.** The contract's `errors` table maps each core status to a sandbox call's name and a cell call's name. TypeScript's two classes, Rust's `HostError` and `Error`, and Swift's `HostError` take their names from it.
 
 |Cell error code|What to check|
 |---|---|
@@ -32,17 +36,14 @@ Each run ends in one status, and each request that cannot start throws one code.
 |`session-unavailable`|The session failed to start. Restore the last usable checkpoint.|
 |`not-paused`|`proceed` only follows a pause.|
 |`unknown-call`|The ID is not pending. A settled or cleared call takes no answer.|
-|`invalid-snapshot`|The bytes are damaged, or the heap ceiling or phase does not match.|
+|`restore`|The snapshot or image bytes are damaged, or the heap ceiling or phase does not match.|
 |`stale-snapshot`|The workspace, grants or image changed since the checkpoint, or another build wrote a session snapshot.|
 |`incompatible`|Another release wrote the checkpoint. `reason` names its `format`, `spec-version` or `fingerprint`. See [recovery](#recovery).|
 |`diverged`|A replay met a call or a clock read that its answers do not match, or the run ended first.|
-|`invalid-image`|The image came from another engine build or library, or its bytes are damaged.|
 |`image-setup`|A setup script failed. The message starts with the setup error's name.|
-|`invalid-policy`|The library selection, grants or inherited limits are invalid.|
-|`invalid-limit`|A numeric limit is out of range.|
-|`unsupported-language`|The runtime lacks the TypeScript parser.|
-|`invalid-json`|A value at the host boundary is not JSON.|
-|`out-of-memory`|Live data exceeds the heap.|
+|`invalid-json`|A value at the host boundary is not JSON, or a cell option names a key the cell cannot apply.|
+|`limit`|A numeric limit is out of range, or live data exceeds the heap.|
+|`unsupported`|The cell cannot capture its state, or the core refused the call for a reason without its own code.|
 |`report-limit`|A manual cell emitted too much between two stops. An automatic run returns `limited` with `outputBytes` instead.|
 |`timer-limit`|A timer delay or the number of timers is out of range.|
 |`invalid-report`|The bridge and wasm module versions differ.|

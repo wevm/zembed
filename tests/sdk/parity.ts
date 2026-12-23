@@ -698,8 +698,9 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
 
 // The core refuses a cell option it cannot apply and a limit outside 0 to 2^32 - 1, so every
 // SDK on the C ABI refuses alike. A turn keeps its session's heap, so it refuses memoryBytes.
-// Rust and Swift type their options, so they check only the range, and Rust reads the
-// refusal as its `Error::Limit`.
+// Rust and Swift type their options, so they check only the range. Every SDK names the
+// refusals from the contract's `errors` table: a cell call reads a policy as `invalid-json`
+// and a range as `limit`.
 {
   await using box = await Sandbox.create({ tools: [javascript()] })
   const attempt = (run: () => { close(): void }) => {
@@ -718,8 +719,8 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   session.close()
   const limits = [2 ** 32, 2 ** 32 - 1].map((slice) =>
     attempt(() => box.js.spawn('text(1)', { limits: { slice } })))
-  assert.deepEqual([...policies, ...limits], ['invalid-policy', 'invalid-policy', 'invalid-limit', 'ok'])
-  const line = `limits:${limits.map((code) => code === 'invalid-limit' ? 'refused' : code).join(',')}|`
+  assert.deepEqual([...policies, ...limits], ['invalid-json', 'invalid-json', 'limit', 'ok'])
+  const line = `limits:${limits.join(',')}|`
   for (const path of [rust, ...(swift ? [swift] : [])])
     assert.equal(
       child.execFileSync(path, ['--limits'], { encoding: 'utf8', input: '', timeout: 60000 }),
@@ -756,7 +757,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
     await code(() => box.js.exec('text(1)', { limits: { fuel: 1_000_000 } })),
   ]
   assert.deepEqual(options, [
-    'unsupported', 'limit', 'invalid-policy',
+    'unsupported', 'limit', 'unsupported',
     'unsupported', 'unsupported', 'limit',
     'unsupported', 'limit', 'ok',
   ])
@@ -771,6 +772,61 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
       path,
     )
   process.stdout.write(`Differential (${count - 1}): option keys, limit values and file times.\n`)
+}
+
+// Every SDK names a status's error from the contract's `errors` table, which `zig build abi`
+// writes into each SDK. One status of each fold: a file status, `exists`, an image, a policy a
+// sandbox call reads as `unsupported`, a range a cell call reads as `limit`, a damaged snapshot
+// a cell call reads as `restore`, and two cell-only statuses. TypeScript raises a sandbox call's
+// code as `Sandbox.HostError` and a cell call's as `Errors.HostError`, as Rust's `HostError`
+// and `Error` do.
+{
+  const named = async (run: () => unknown) => {
+    try {
+      await run()
+      return 'ok'
+    } catch (error) {
+      const { code } = error as { code?: string }
+      if (error instanceof Sandbox.HostError) return `host:${code}`
+      return error instanceof Errors.HostError ? `cell:${code}` : 'other'
+    }
+  }
+  const text = (value: string) => new TextEncoder().encode(value)
+  await using box = await Sandbox.create({
+    files: { '/work/a': 'a', '/work/b': 'b' },
+    tools: [fs(), javascript()],
+  })
+  const done = box.js.spawn('text(1)')
+  const seen = [
+    await named(() => box.fs.readText('missing')),
+    await named(() => box.fs.copyFile('a', 'b', { exclusive: true })),
+    await named(() => Image.validate(text('not an image'))),
+    await named(() => Sandbox.create({ tools: [javascript({ limits: { memoryBytes: 1 << 19 } })] })),
+    await named(() => box.js.spawn('text(1)', { limits: { slice: 2 ** 32 } })),
+    await named(() => box.js.restore({ snapshot: text('not a snapshot') })),
+    await named(() => done.proceed()),
+    await named(() => done.resolve({ id: 1, value: null })),
+  ]
+  done.close()
+  assert.deepEqual(seen, [
+    'host:not-found', 'host:exists', 'host:invalid-image', 'host:unsupported',
+    'cell:limit', 'cell:restore', 'cell:not-paused', 'cell:unknown-call',
+  ])
+  const codes = seen.map((item) => item.slice(item.indexOf(':') + 1))
+  const cased = (code: string, first: boolean) =>
+    code.replace(/(^|-)([a-z])/g, (_, dash: string, letter: string) =>
+      dash || first ? letter.toUpperCase() : letter)
+  const expected = [
+    [rust, codes.map((code) => cased(code, true))],
+    ...(swift ? [[swift, codes.map((code) => cased(code, false))] as const] : []),
+  ] as const
+  for (const [path, names] of expected)
+    assert.equal(
+      child.execFileSync(path, ['--errors'], { encoding: 'utf8', input: '', timeout: 60000 }),
+      `errors:${names.join(',')}|`,
+      path,
+    )
+  process.stdout.write(`Differential (${count - 1}): error names from the contract's errors table.\n`)
 }
 
 // The core ends a cancelled run with its own result: no output, logs or stored values, and a

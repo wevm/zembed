@@ -5,6 +5,7 @@
 import type { CellOptions } from './Cell.js'
 import * as Errors from './Errors.js'
 import * as Core from './internal/Core.js'
+import * as Failure from './internal/Failure.js'
 
 /**
  * Run trusted setup scripts once on a bundled realm and return the result as an image.
@@ -30,10 +31,9 @@ export async function build(options: build.Options): Promise<Uint8Array> {
     core.buffer((out) => core.exports.zembed_images_build(text, out)),
   )
   // A failed setup returns its error's name and message. The core checks the heap's range.
-  const name = Core.statusOf(status)
-  if (name === 'failed') throw new Errors.HostError('image-setup', new TextDecoder().decode(bytes))
-  if (name === 'limit' || name === 'invalid-json') throw new TypeError('Invalid memoryBytes.')
-  if (status) throw new Errors.HostError('out-of-memory', 'Cannot build the image.')
+  if (Core.statusOf(status) === 'failed')
+    throw new Errors.HostError('image-setup', new TextDecoder().decode(bytes))
+  if (status) throw Failure.of(status)
   return bytes
 }
 
@@ -51,7 +51,7 @@ async function instance(options: {
   }
   if (options.image) {
     const recorded = Core.stamp(options.image)
-    if (!recorded) throw new Errors.HostError('invalid-image', 'Invalid image.')
+    if (!recorded) throw Failure.named('invalid-image')
     ;({ intl, lib } = recorded)
   }
   const module = options.module ?? (await Core.compile({ intl, lib, python: false, shell: false }))
@@ -75,7 +75,7 @@ export declare namespace build {
 
 /**
  * Check that `image` came from `build` on this package's module for its library. Throws
- * `Errors.HostError` code `invalid-image` for an image from another version, library or
+ * `Sandbox.HostError` code `invalid-image` for an image from another version, library or
  * module, or with damaged bytes. `Sandbox.create` runs the same check.
  * @example
  * ```ts
@@ -90,7 +90,7 @@ export async function validate(image: Uint8Array, options: validate.Options = {}
   const { module } = options
   const core = await instance({ image, ...(module ? { module } : {}) })
   const status = core.with([image], (bytes) => core.exports.zembed_images_check(bytes))
-  if (status) throw new Errors.HostError('invalid-image', 'The image does not match this module.')
+  if (status) throw Failure.of(status)
 }
 
 /** Image validation options. */

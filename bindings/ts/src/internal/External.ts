@@ -8,6 +8,7 @@ import type { Block, Store } from '../Sandbox.js'
 import { HostError } from '../Sandbox.js'
 import * as Abi from './Abi.js'
 import type * as Core from './Core.js'
+import * as Failure from './Failure.js'
 
 /** One sandbox's store driver. */
 export type Driver = ReturnType<typeof open>
@@ -20,7 +21,7 @@ export function open(core: Core.Instance, store: Store) {
   const opened = core.handle((out) =>
     core.with([store.key], (key) => exports.zembed_store_external(key + 8, out)),
   )
-  if (opened.status) throw new HostError('storage')
+  if (opened.status) throw Failure.of(opened.status)
   const raw = opened.handle
   // Core tokens of each id, by store token. Fed heads take numbers above 2^40.
   const tokens = new Map<string, { numbers: Map<string, bigint>; texts: Map<bigint, string> }>()
@@ -74,8 +75,7 @@ export function open(core: Core.Instance, store: Store) {
           exports.zembed_store_head(raw, name, number, bytes),
         )
       })()
-      if (Abi.statuses[status] === 'corrupt') throw new HostError('corrupt')
-      if (status) throw new HostError('storage')
+      if (status) throw Failure.of(status)
       heads.set(id, head && head.head)
     }
   }
@@ -99,13 +99,12 @@ export function open(core: Core.Instance, store: Store) {
   // The core refuses a block past its bound as corrupt.
   function feed(block: Uint8Array) {
     const status = core.with([block], (data) => exports.zembed_store_block(raw, data))
-    if (Abi.statuses[status] === 'corrupt') throw new HostError('corrupt')
-    if (status) throw new HostError('storage')
+    if (status) throw Failure.of(status)
   }
 
   function outbox() {
     const { bytes, status } = core.buffer((out) => exports.zembed_store_outbox(raw, out))
-    if (status) throw new HostError('storage')
+    if (status) throw Failure.of(status)
     return bytes
   }
 
@@ -193,7 +192,7 @@ export function open(core: Core.Instance, store: Store) {
       return [storeOutcomes.unknown] as const
     })
     const status = exports.zembed_store_exchanged(raw, expected, outcome)
-    if (status) throw new HostError(Abi.statuses[status] as HostError['code'])
+    if (status) throw Failure.of(status)
     bind(id, local, token!)
   }
 

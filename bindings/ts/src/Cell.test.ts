@@ -81,9 +81,9 @@ describe('create', () => {
     expect(() => os.scope({ permissions: { env: ['HOME'] } })).toThrow('denied')
     await expect(Sandbox.create({ env: { 'A=B': 'x' } })).rejects.toThrow('unsupported')
     // @ts-expect-error Untyped callers cannot install callbacks or use a stale allowlist.
-    await expect(turn(os, { source, programs: [] })).rejects.toThrow('policy')
+    await expect(turn(os, { source, programs: [] })).rejects.toMatchObject({ code: 'invalid-json' })
     // @ts-expect-error Even registered callbacks cannot replace the list of names.
-    await expect(turn(os, { source, tools })).rejects.toThrow('policy')
+    await expect(turn(os, { source, tools })).rejects.toMatchObject({ code: 'invalid-json' })
     expect(
       (await turn(os, { source, tools: ['js', 'catalog'], limits: { maxChecks: 3 } })).output,
     ).toStrictEqual([{ type: 'text', text: '["found","test"]' }])
@@ -166,13 +166,13 @@ describe('create', () => {
     })
     await expect(
       Sandbox.create({ tools: [javascript({ limits: { memoryBytes: 0 } })] }),
-    ).rejects.toThrow('policy')
+    ).rejects.toMatchObject({ code: 'unsupported' })
     await expect(
       Sandbox.create({ tools: [javascript({ limits: { memoryBytes: 2 ** 32 } })] }),
-    ).rejects.toThrow('policy')
+    ).rejects.toMatchObject({ code: 'unsupported' })
     await expect(
       Sandbox.create({ tools: [javascript({ limits: { maxChecks: -1 } })] }),
-    ).rejects.toThrow('policy')
+    ).rejects.toMatchObject({ code: 'unsupported' })
     // An out-of-range number reads as 0. A short byte reply throws in the guest.
     const bad = await turn(os, {
       source: `text(Math.random())
@@ -211,7 +211,7 @@ describe('create', () => {
     await expect(
       // @ts-expect-error Reject legacy tools on untyped calls.
       turn(os, { source: '', tools: { __zembedFetch: () => null } }),
-    ).rejects.toThrow('policy')
+    ).rejects.toMatchObject({ code: 'invalid-json' })
   })
 
   test('selects the syntax and keeps cells independent on one supplied module', async () => {
@@ -237,7 +237,7 @@ describe('create', () => {
     }
     expect(() => cell.snapshot()).toThrow('closed')
     expect(() => sandbox.js.restore({ snapshot: new Uint8Array(10) })).toThrow(
-      expect.objectContaining({ code: 'invalid-snapshot' }),
+      expect.objectContaining({ code: 'restore' }),
     )
   })
 })
@@ -738,7 +738,7 @@ describe('restore', () => {
     const [a, b] = (await cell.next())!.pending
     expect(a).toMatchObject({ input: 'a', name: 'check' })
     expect(b).toMatchObject({ input: 'b', name: 'check' })
-    expect(() => cell.snapshot()).toThrow('unsupported')
+    expect(() => cell.snapshot()).toThrow(expect.objectContaining({ code: 'unsupported' }))
     const saved = await cell.checkpoint()
     expect(() => box.js.restore({ checkpoint: saved, replies: [{ id: 1, value: 0 }] })).toThrow(
       expect.objectContaining({ code: 'unknown-call' }),
@@ -812,7 +812,7 @@ describe('restore', () => {
     const resumed = next.js.restore({ checkpoint })
     checkpoint.fill(0)
     expect(() => next.js.restore({ checkpoint })).toThrow(
-      expect.objectContaining({ code: 'invalid-snapshot' }),
+      expect.objectContaining({ code: 'restore' }),
     )
     expect(await resumed.next()).toStrictEqual({ ...wait, events: [] })
     resumed.resolve({ id: 1, value: 7 })
@@ -977,10 +977,10 @@ text(JSON.stringify([...before, Date.now(), performance.now(), bytes, Math.rando
       restored.close()
     }
     expect(() => sandbox.js.spawn('', { deterministic: { seed: 0, startedAt: 0 } })).toThrow(
-      expect.objectContaining({ code: 'invalid-limit' }),
+      expect.objectContaining({ code: 'limit' }),
     )
     expect(() => sandbox.js.spawn('', { deterministic: { seed: 1, startedAt: -1 } })).toThrow(
-      expect.objectContaining({ code: 'invalid-limit' }),
+      expect.objectContaining({ code: 'limit' }),
     )
     // A bigint seed keeps every bit, though 2^60 and 2^60 + 1 round to one double.
     const draw = (seed: bigint) => {
@@ -1174,7 +1174,7 @@ text(JSON.stringify([k, r, a, e, f, b, Date.now(), end, tools.music.track('hat')
         sandbox.js.spawn(source, { answers: list, deterministic, id: 'turn-7' }),
       ).toThrow(expect.objectContaining({ code: 'diverged' }))
     expect(() => sandbox.js.spawn(source, { answers: stored })).toThrow(
-      expect.objectContaining({ code: 'invalid-limit' }),
+      expect.objectContaining({ code: 'limit' }),
     )
     // Without the run's ID, a replay would issue fresh operation IDs for calls a Hand has seen.
     expect(() => sandbox.js.spawn(source, { answers: stored, deterministic })).toThrow(
@@ -1979,8 +1979,12 @@ describe('sessions', () => {
         status: 'ok',
       })
       expect(calls).toBe(0)
-      await expect(restored.exec(source, { tools: ['missing'] })).rejects.toThrow('denied')
-      await expect(restored.exec(source, { tools: ['market'] })).rejects.toThrow('denied')
+      await expect(restored.exec(source, { tools: ['missing'] })).rejects.toMatchObject({
+        code: 'denied',
+      })
+      await expect(restored.exec(source, { tools: ['market'] })).rejects.toMatchObject({
+        code: 'denied',
+      })
       const cases = [
         { tools: ['js', 'market'], text: 'Tool failed' },
         { tools: ['js', 'rates'], text: 'Unknown tool: market.price' },
@@ -2324,7 +2328,9 @@ describe('sessions', () => {
       const limits = { memoryBytes: 1 << 20, maxChecks: 30 }
       expect(() => session.spawn(source, { limits })).toThrow('policy')
       // @ts-expect-error A turn cannot register handlers.
-      await expect(session.exec(source, { tools: { add: () => 1 } })).rejects.toThrow('policy')
+      await expect(session.exec(source, { tools: { add: () => 1 } })).rejects.toMatchObject({
+        code: 'invalid-json',
+      })
       expect(await session.exec(source)).toStrictEqual({
         logs: [],
         output: [{ text: '77', type: 'text' }],
@@ -2368,7 +2374,7 @@ describe('zembed:cell', () => {
     expect(full.state.events).toStrictEqual([{ text: String((1 << 20) - 2), type: 'text' }])
     full.close()
     expect(() => sandbox.js.spawn(length, { context: 'x'.repeat((1 << 20) - 1) })).toThrow(
-      expect.objectContaining({ code: 'invalid-limit' }),
+      expect.objectContaining({ code: 'limit' }),
     )
     // @ts-expect-error A function is not JSON.
     expect(() => sandbox.js.spawn(length, { context: () => 1 })).toThrow(
@@ -2446,7 +2452,7 @@ describe('zembed:cell', () => {
     expect(events).toStrictEqual(['message', 'text'])
     await expect(
       sandbox.js.exec('text(1)', { context: 'x'.repeat(1 << 20) }),
-    ).rejects.toMatchObject({ code: 'invalid-limit' })
+    ).rejects.toMatchObject({ code: 'limit' })
     // @ts-expect-error The hook must be a function.
     await expect(sandbox.js.exec('text(1)', { onEvent: 1 })).rejects.toThrow('unsupported')
   })
@@ -2492,15 +2498,15 @@ describe('zembed:cell', () => {
     expect(full.state.events).toStrictEqual([{ text: String((8 << 20) - 1), type: 'text' }])
     full.close()
     expect(() => sandbox.js.spawn(size, { bytes: { x: new Uint8Array(8 << 20) } })).toThrow(
-      expect.objectContaining({ code: 'invalid-limit' }),
+      expect.objectContaining({ code: 'limit' }),
     )
     const many = Object.fromEntries(Array.from({ length: 257 }, (_, i) => [i, new Uint8Array()]))
     expect(() => sandbox.js.spawn(size, { bytes: many })).toThrow(
-      expect.objectContaining({ code: 'invalid-limit' }),
+      expect.objectContaining({ code: 'limit' }),
     )
     // @ts-expect-error Handles hold bytes, not numbers.
     expect(() => sandbox.js.spawn(size, { bytes: { x: [1] } })).toThrow(
-      expect.objectContaining({ code: 'invalid-policy' }),
+      expect.objectContaining({ code: 'invalid-json' }),
     )
   })
 })

@@ -12,7 +12,7 @@ export const fileErrors = {
   11: 'not-directory',
   12: 'is-directory',
   13: 'not-empty',
-  14: 'already-exists',
+  14: 'exists',
   15: 'syntax',
   16: 'loop',
   17: 'cross-device',
@@ -278,3 +278,334 @@ export const incompatibilities = {
   49: 'spec-version',
   50: 'fingerprint',
 } as const
+
+/**
+ * The error of each status, by code: the code a sandbox call raises, or null where it raises
+ * the cell's, the code a cell call raises and its message. An unknown status reads as `other`.
+ */
+export const errors = {
+  1: {
+    cell: 'denied',
+    host: 'denied',
+    message: 'Missing or expanded permission.',
+  },
+  2: {
+    cell: 'unsupported',
+    host: 'unsupported',
+    message: 'The core call failed.',
+  },
+  3: {
+    cell: 'limit',
+    host: 'limit',
+    message: 'A run reached a resource ceiling.',
+  },
+  4: {
+    cell: 'canceled',
+    host: null,
+    message: 'The host interrupted the run.',
+  },
+  5: {
+    cell: 'limit',
+    host: 'limit',
+    message: 'Zero, too small or expanded resource limit.',
+  },
+  6: {
+    cell: 'closed',
+    host: 'closed',
+    message: 'Cell is closed.',
+  },
+  7: {
+    cell: 'invalid-json',
+    host: 'unsupported',
+    message: 'Expected a JSON value.',
+  },
+  8: {
+    cell: 'unsupported',
+    host: 'unsupported',
+    message: 'The core does not support this request.',
+  },
+  9: {
+    cell: 'not-paused',
+    host: null,
+    message: 'Cell is not paused.',
+  },
+  10: {
+    cell: 'unknown-call',
+    host: null,
+    message: 'No such pending call.',
+  },
+  11: {
+    cell: 'unanswered',
+    host: null,
+    message: 'Answer a pending call before the next pass.',
+  },
+  12: {
+    cell: 'diverged',
+    host: null,
+    message: 'A synchronous tool call differs from its answer.',
+  },
+  13: {
+    cell: 'session-unavailable',
+    host: null,
+    message: 'Restore a checkpoint.',
+  },
+  14: {
+    cell: 'restore',
+    host: 'invalid-image',
+    message: 'The image does not match this module.',
+  },
+  15: {
+    cell: 'restore',
+    host: null,
+    message: 'Invalid cell snapshot.',
+  },
+  16: {
+    cell: 'stale-snapshot',
+    host: null,
+    message: 'The build, image, workspace, grants or locales changed.',
+  },
+  17: {
+    cell: 'denied',
+    host: 'denied',
+    message: 'The view lacks this capability.',
+  },
+  18: {
+    cell: 'limit',
+    host: 'limit',
+    message: 'The core ran out of memory.',
+  },
+  19: {
+    cell: 'unsupported',
+    host: 'invalid-path',
+    message: 'The name is not a canonical virtual path.',
+  },
+  20: {
+    cell: 'unsupported',
+    host: 'not-found',
+    message: 'A file or parent directory does not exist.',
+  },
+  21: {
+    cell: 'unsupported',
+    host: 'exists',
+    message: 'An exclusive operation found an existing entry.',
+  },
+  22: {
+    cell: 'unsupported',
+    host: 'not-directory',
+    message: 'A path component is not a directory.',
+  },
+  23: {
+    cell: 'unsupported',
+    host: 'is-directory',
+    message: 'The operation requires a regular file.',
+  },
+  24: {
+    cell: 'unsupported',
+    host: 'not-empty',
+    message: 'A directory still contains entries.',
+  },
+  25: {
+    cell: 'unsupported',
+    host: 'syntax',
+    message: 'Malformed shell source.',
+  },
+  26: {
+    cell: 'unsupported',
+    host: 'unsupported',
+    message: 'The core reported an error without a name.',
+  },
+  27: {
+    cell: 'unsupported',
+    host: 'invalid-range',
+    message: 'The window does not cover the required lines.',
+  },
+  28: {
+    cell: 'unsupported',
+    host: 'invalid-text',
+    message: 'Invalid UTF-8 or an empty edit pattern.',
+  },
+  29: {
+    cell: 'unsupported',
+    host: 'loop',
+    message: 'A path follows more than 40 symbolic links.',
+  },
+  30: {
+    cell: 'storage',
+    host: 'storage',
+    message: 'The store refused the operation.',
+  },
+  31: {
+    cell: 'unsupported',
+    host: 'already-exists',
+    message: 'A stored entry already holds this name.',
+  },
+  32: {
+    cell: 'corrupt',
+    host: 'corrupt',
+    message: 'A stored object failed authentication or validation.',
+  },
+  33: {
+    cell: 'uncertain',
+    host: 'uncertain',
+    message: 'The store could not confirm a commit.',
+  },
+  34: {
+    cell: 'unsupported',
+    host: 'gap',
+    message: 'A request skipped a sequence number.',
+  },
+  35: {
+    cell: 'unsupported',
+    host: 'mismatch',
+    message: 'The saved request names different inputs.',
+  },
+  36: {
+    cell: 'ownership-lost',
+    host: 'ownership-lost',
+    message: 'A later owner claimed the workspace.',
+  },
+  37: {
+    cell: 'unsupported',
+    host: 'retired',
+    message: 'A later request replaced this receipt.',
+  },
+  38: {
+    cell: 'timer-limit',
+    host: null,
+    message: 'Invalid timer delay.',
+  },
+  39: {
+    cell: 'report-limit',
+    host: null,
+    message: 'Report exceeds 16 MiB.',
+  },
+  40: {
+    cell: 'invalid-report',
+    host: null,
+    message: 'Invalid cell report.',
+  },
+  41: {
+    cell: 'busy',
+    host: 'busy',
+    message: 'The runtime or session is busy.',
+  },
+  42: {
+    cell: 'unsupported',
+    host: 'cross-device',
+    message: 'A rename or link names two mounts.',
+  },
+  43: {
+    cell: 'unsupported',
+    host: 'pending',
+    message: 'A backend still owes an answer.',
+  },
+  44: {
+    cell: 'unsupported',
+    host: 'conflict',
+    message: 'A live mount worker refused a reused ID or a stale revision.',
+  },
+  45: {
+    cell: 'unsupported',
+    host: 'fenced',
+    message: 'A newer claim of the live mount fenced this session.',
+  },
+  46: {
+    cell: 'unsupported',
+    host: 'unavailable',
+    message: 'A live mount worker cannot answer now.',
+  },
+  47: {
+    cell: 'unsupported',
+    host: 'invalid',
+    message: 'A live mount request or reply is malformed.',
+  },
+  48: {
+    cell: 'incompatible',
+    host: null,
+    message: 'The checkpoint has another format.',
+  },
+  49: {
+    cell: 'incompatible',
+    host: null,
+    message: 'The checkpoint has another spec version.',
+  },
+  50: {
+    cell: 'incompatible',
+    host: null,
+    message: 'The checkpoint has another fingerprint.',
+  },
+  51: {
+    cell: 'unsupported',
+    host: 'invalid-locale',
+    message: 'A locale file is damaged, names another tag or repeats one.',
+  },
+  52: {
+    cell: 'invalid-json',
+    host: 'unsupported',
+    message: 'Invalid cell policy.',
+  },
+  53: {
+    cell: 'limit',
+    host: 'limit',
+    message: 'Invalid cell limit.',
+  },
+} as const
+
+/** The codes a sandbox call raises. */
+export type HostCode =
+  | 'already-exists'
+  | 'busy'
+  | 'closed'
+  | 'conflict'
+  | 'corrupt'
+  | 'cross-device'
+  | 'denied'
+  | 'exists'
+  | 'fenced'
+  | 'gap'
+  | 'invalid'
+  | 'invalid-image'
+  | 'invalid-locale'
+  | 'invalid-path'
+  | 'invalid-range'
+  | 'invalid-text'
+  | 'is-directory'
+  | 'limit'
+  | 'loop'
+  | 'mismatch'
+  | 'not-directory'
+  | 'not-empty'
+  | 'not-found'
+  | 'ownership-lost'
+  | 'pending'
+  | 'retired'
+  | 'storage'
+  | 'syntax'
+  | 'unavailable'
+  | 'uncertain'
+  | 'unsupported'
+
+/** The codes a cell call raises. */
+export type CellCode =
+  | 'busy'
+  | 'canceled'
+  | 'closed'
+  | 'corrupt'
+  | 'denied'
+  | 'diverged'
+  | 'incompatible'
+  | 'invalid-json'
+  | 'invalid-report'
+  | 'limit'
+  | 'not-paused'
+  | 'ownership-lost'
+  | 'report-limit'
+  | 'restore'
+  | 'session-unavailable'
+  | 'stale-snapshot'
+  | 'storage'
+  | 'timer-limit'
+  | 'unanswered'
+  | 'uncertain'
+  | 'unknown-call'
+  | 'unsupported'

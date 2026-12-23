@@ -53,7 +53,7 @@ enum Driver {
           }
           continue
         }
-        try Core.check(Core.with(reply) { zembed_job_settle(job, token, $0) })
+        try Core.check(Core.with(reply) { zembed_job_settle(job, token, $0) }, cell: true)
       }
     }
   }
@@ -251,11 +251,11 @@ public enum Reply: Sendable {
 extension Handle {
   /// Throws a restore's status. A stale snapshot carries the core's locale refusal, if any.
   func checkRestore(_ status: Int32) throws {
-    if case .staleSnapshot(_)? = hostError(status) {
+    if case .staleSnapshot(_)? = hostError(status, cell: true) {
       let text = (try? Core.buffer { zembed_sandbox_refusal(raw, $0) }) ?? []
       throw HostError.staleSnapshot(String(decoding: text, as: UTF8.self))
     }
-    try Core.check(status)
+    try Core.check(status, cell: true)
   }
 
   func spawn(_ source: String, options: Json) throws -> Cell {
@@ -263,7 +263,7 @@ extension Handle {
     let status = Core.with(source) { text in
       Core.with(options.text) { zembed_sandbox_spawn(raw, text, $0, &job) }
     }
-    try Core.check(status)
+    try Core.check(status, cell: true)
     return Cell(job: job!, handle: self)
   }
 
@@ -407,39 +407,39 @@ public final class Cell: @unchecked Sendable {
   /// Settles one call with a JSON value. A timer needs only its id.
   @discardableResult
   public func resolve(_ id: UInt32, _ value: Json = .null, now: Double? = nil) throws -> State {
-    try Core.check(Core.with(value.text) { zembed_job_resolve(job, id, $0, now ?? .nan) })
+    try Core.check(Core.with(value.text) { zembed_job_resolve(job, id, $0, now ?? .nan) }, cell: true)
     return state
   }
 
   /// Rejects one call with a message the guest reads.
   @discardableResult
   public func reject(_ id: UInt32, _ message: String, now: Double? = nil) throws -> State {
-    try Core.check(Core.with(message) { zembed_job_reject(job, id, $0, now ?? .nan) })
+    try Core.check(Core.with(message) { zembed_job_reject(job, id, $0, now ?? .nan) }, cell: true)
     return state
   }
 
   /// Continues a paused cell to its next stop.
   @discardableResult
   public func proceed() throws -> State {
-    try Core.check(zembed_job_proceed(job))
+    try Core.check(zembed_job_proceed(job), cell: true)
     return state
   }
 
   /// Copies a wait from `next`, including accumulated results and unread answers.
   /// Authenticate the bytes before restoring them.
   public func checkpoint() throws -> [UInt8] {
-    try Core.buffer { zembed_job_checkpoint(job, $0) }
+    try Core.buffer(cell: true) { zembed_job_checkpoint(job, $0) }
   }
 
   /// The cell's snapshot at a pause or wait. Throws `busy` while the host still runs one of
   /// its calls.
   public func snapshot() throws -> [UInt8] {
-    try Core.buffer { zembed_job_snapshot(job, $0) }
+    try Core.buffer(cell: true) { zembed_job_snapshot(job, $0) }
   }
 
   /// Moves out the answers a deterministic cell recorded.
   public func takeAnswers() throws -> [Answer] {
-    let json = Json(parsing: Data(try Core.buffer { zembed_job_answers(job, $0) })) ?? .null
+    let json = Json(parsing: Data(try Core.buffer(cell: true) { zembed_job_answers(job, $0) })) ?? .null
     return (json.array ?? []).map { Answer($0) }
   }
 
@@ -550,7 +550,7 @@ public struct Sessions: Sendable {
   public func create(_ options: SessionOptions = SessionOptions()) throws -> Session {
     var raw: OpaquePointer?
     let status = Core.with(options.json.text) { zembed_session_create(handle.raw, $0, &raw) }
-    try Core.check(status)
+    try Core.check(status, cell: true)
     return Session(raw: raw!, handle: handle)
   }
 
@@ -588,7 +588,7 @@ public final class Session: @unchecked Sendable {
     let status = Core.with(source) { text in
       Core.with(options.json.text) { zembed_session_exec(raw, text, $0, &job) }
     }
-    try Core.check(status)
+    try Core.check(status, cell: true)
     let own = options.onEvent
     return try await Driver.finish(job!, handle: handle) { [self] event in
       notify(event)
@@ -602,7 +602,7 @@ public final class Session: @unchecked Sendable {
     let status = Core.with(source) { text in
       Core.with(options.json.text) { zembed_session_spawn(raw, text, $0, &job) }
     }
-    try Core.check(status)
+    try Core.check(status, cell: true)
     return Cell(job: job!, handle: handle)
   }
 
@@ -610,8 +610,8 @@ public final class Session: @unchecked Sendable {
   public func current() throws -> Cell? {
     var job: OpaquePointer?
     let status = zembed_session_current(raw, &job)
-    if status == 9 { return nil }
-    try Core.check(status)
+    if hostError(status, cell: true) == .notPaused { return nil }
+    try Core.check(status, cell: true)
     return Cell(job: job!, handle: handle)
   }
 
@@ -632,7 +632,7 @@ public final class Session: @unchecked Sendable {
 
   /// The session's snapshot when idle or at a manual turn's stop.
   public func snapshot() throws -> [UInt8] {
-    try Core.buffer { zembed_session_snapshot(raw, $0) }
+    try Core.buffer(cell: true) { zembed_session_snapshot(raw, $0) }
   }
 }
 

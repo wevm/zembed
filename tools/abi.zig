@@ -5,7 +5,10 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 
-const Coded = struct { code: u32, name: []const u8, ts: ?[]const u8 = null };
+const Coded = struct { code: u32, name: []const u8 };
+/// One status's error: the name a sandbox call raises (`Driver` raises the cell's), the name a
+/// cell call raises, and its message.
+const Fold = struct { status: []const u8, host: []const u8, cell: []const u8, message: []const u8 };
 const Bound = struct { name: []const u8, value: u64 };
 const Contract = struct {
     file_errors: []const Coded,
@@ -23,6 +26,7 @@ const Contract = struct {
     reserved_names: []const []const u8,
     statuses: []const []const u8,
     incompatibilities: []const []const u8,
+    errors: []const Fold,
     bounds: []const Bound,
     surface: []const Concept,
 };
@@ -198,6 +202,17 @@ fn validate(contract: Contract) void {
     assert(contract.bounds.len > 0);
     assert(contract.incompatibilities.len > 0);
     for (contract.incompatibilities) |reason| assert(incompatibleStatus(contract, reason) != null);
+    // One row per status after `Ok`, in status order. A payload's name needs the cell's error.
+    assert(contract.errors.len + 1 == contract.statuses.len);
+    for (contract.errors, contract.statuses[1..]) |row, name| {
+        assert(std.mem.eql(u8, row.status, name));
+        assert(row.message.len > 0);
+        assert(std.mem.indexOfScalar(u8, row.message, '\'') == null);
+        assert((incompatibility(contract, name) != null) == std.mem.eql(u8, row.cell, "Incompatible"));
+        assert(!std.mem.eql(u8, row.cell, "Driver"));
+        if (payload(row.cell)) assert(std.mem.eql(u8, row.host, "Driver"));
+    }
+    assert(std.mem.eql(u8, other(contract).status, "Other"));
     for (contract.file_errors, 0..) |a, i| {
         assert(a.code > 3);
         for (contract.file_errors[i + 1 ..]) |b| {
@@ -205,6 +220,25 @@ fn validate(contract: Contract) void {
             assert(!std.mem.eql(u8, a.name, b.name));
         }
     }
+}
+
+/// Whether an error of this name carries a value, so only a cell's error holds it.
+fn payload(name: []const u8) bool {
+    return std.mem.eql(u8, name, "StaleSnapshot") or std.mem.eql(u8, name, "Incompatible");
+}
+
+/// The row an unknown status reads as.
+fn other(contract: Contract) Fold {
+    for (contract.errors) |row| {
+        if (std.mem.eql(u8, row.status, "Other")) return row;
+    }
+    unreachable;
+}
+
+/// The name a status raises in Swift's one enum: the cell's where the sandbox call raises it.
+fn swiftName(row: Fold, cell: bool) []const u8 {
+    if (cell or std.mem.eql(u8, row.host, "Driver")) return row.cell;
+    return row.host;
 }
 
 /// The code of the status that reports `reason`, named `Incompatible` plus the reason.
@@ -260,6 +294,12 @@ const Cased = struct {
         }
     }
 };
+
+fn writeSwiftError(out: *Writer, c: Contract, row: Fold, name: []const u8) Writer.Error!void {
+    if (incompatibility(c, row.status)) |reason| return out.print(".incompatible(.{f})", .{cased(reason, .camel)});
+    if (std.mem.eql(u8, name, "StaleSnapshot")) return out.writeAll(".staleSnapshot(\"\")");
+    return out.print(".{f}", .{cased(name, .camel)});
+}
 
 /// Writes a number with `_` between groups of three digits, as clippy and zig fmt read best.
 fn grouped(value: u64) Grouped {
@@ -520,23 +560,61 @@ fn writeRust(out: *Writer, c: Contract) Writer.Error!void {
         try out.print("        {d} => Some(HostError::{s}),\n", .{ e.code, e.name });
     }
     try out.writeAll("        _ => Some(HostError::Unsupported),\n    }\n}\n");
-    try out.writeAll("\n/// The reason a status refuses a checkpoint another release wrote, or `None`.\n");
-    try out.writeAll("pub(crate) fn incompatibility(status: i32) -> Option<crate::Incompatibility> {\n");
-    try out.writeAll("    use crate::Incompatibility;\n    match status {\n");
-    for (c.incompatibilities) |reason| {
-        try out.print("        {d} => Some(Incompatibility::{s}),\n", .{ incompatibleStatus(c, reason).?, reason });
+    try out.writeAll("\n/// The sandbox error a status names, or `None` for success. An unknown status reads as\n");
+    try out.writeAll("/// `Other`.\n#[rustfmt::skip]\n");
+    try out.writeAll("pub(crate) fn host_error(code: i32) -> Option<crate::sandbox::HostError> {\n");
+    try out.writeAll("    use crate::sandbox::HostError;\n    Some(match code {\n        status::OK => return None,\n");
+    try writeRustArms(out, c, false);
+    try out.writeAll("    })\n}\n\n/// The cell error a status names. Success never reaches it, and an unknown status reads as\n");
+    try out.writeAll("/// `Other`.\n#[rustfmt::skip]\npub(crate) fn cell_error(code: i32) -> crate::Error {\n");
+    try out.writeAll("    use crate::{Error, Incompatibility, Refusal};\n    match code {\n");
+    try writeRustArms(out, c, true);
+    try out.writeAll("    }\n}\n");
+}
+
+// One arm per error, with each status that raises it. The group of `Other` is the last arm, so
+// its statuses need no pattern.
+fn writeRustArms(out: *Writer, c: Contract, cell: bool) Writer.Error!void {
+    const fallback = other(c);
+    for (c.errors, 0..) |row, i| {
+        if (sameRust(row, fallback, cell)) continue;
+        const first = for (c.errors[0..i]) |earlier| {
+            if (sameRust(earlier, row, cell)) break false;
+        } else true;
+        if (!first) continue;
+        try out.print("        status::{f}", .{cased(row.status, .upper)});
+        for (c.errors[i + 1 ..]) |member| {
+            if (sameRust(member, row, cell)) try out.print("\n        | status::{f}", .{cased(member.status, .upper)});
+        }
+        try out.writeAll(" => ");
+        try writeRustError(out, c, row, cell);
+        try out.writeAll(",\n");
     }
-    try out.writeAll("        _ => None,\n    }\n}\n");
+    try out.writeAll("        _ => ");
+    try writeRustError(out, c, fallback, cell);
+    try out.writeAll(",\n");
+}
+
+fn sameRust(a: Fold, b: Fold, cell: bool) bool {
+    if (!cell) return std.mem.eql(u8, a.host, b.host);
+    if (std.mem.eql(u8, a.cell, "Incompatible")) return std.mem.eql(u8, a.status, b.status);
+    return std.mem.eql(u8, a.cell, b.cell);
+}
+
+fn writeRustError(out: *Writer, c: Contract, row: Fold, cell: bool) Writer.Error!void {
+    if (!cell) {
+        if (std.mem.eql(u8, row.host, "Driver")) return out.writeAll("HostError::Driver(cell_error(code))");
+        return out.print("HostError::{s}", .{row.host});
+    }
+    if (incompatibility(c, row.status)) |reason| return out.print("Error::Incompatible(Incompatibility::{s})", .{reason});
+    if (std.mem.eql(u8, row.cell, "StaleSnapshot")) return out.writeAll("Error::StaleSnapshot(Refusal::default())");
+    return out.print("Error::{s}", .{row.cell});
 }
 
 fn writeTs(out: *Writer, c: Contract) Writer.Error!void {
     try out.print("/** {s} @module */\n\n", .{banner});
     try out.writeAll("/** Errors of a private volume or shell status. Codes 0 to 3 succeed. */\nexport const fileErrors = {\n");
-    for (c.file_errors) |e| {
-        if (e.ts) |ts| {
-            try out.print("  {d}: '{s}',\n", .{ e.code, ts });
-        } else try out.print("  {d}: '{f}',\n", .{ e.code, cased(e.name, .kebab) });
-    }
+    for (c.file_errors) |e| try out.print("  {d}: '{f}',\n", .{ e.code, cased(e.name, .kebab) });
     try out.writeAll("} as const\n\n/** Operations of a private volume call. */\nexport const fileOps = {\n");
     for (c.file_ops, 0..) |name, i| try out.print("  {f}: {d},\n", .{ cased(name, .camel), i });
     try out.writeAll("} as const\n\n/** Calls to a host fs backend. */\nexport const backendOps = {\n");
@@ -567,7 +645,47 @@ fn writeTs(out: *Writer, c: Contract) Writer.Error!void {
     for (c.incompatibilities) |reason| {
         try out.print("  {d}: '{f}',\n", .{ incompatibleStatus(c, reason).?, cased(reason, .kebab) });
     }
-    try out.writeAll("} as const\n");
+    try out.writeAll("} as const\n\n/**\n");
+    try out.writeAll(" * The error of each status, by code: the code a sandbox call raises, or null where it raises\n");
+    try out.writeAll(" * the cell's, the code a cell call raises and its message. An unknown status reads as `other`.\n");
+    try out.writeAll(" */\nexport const errors = {\n");
+    for (c.errors, 1..) |row, code| {
+        try out.print("  {d}: {{\n    cell: '{f}',\n", .{ code, cased(row.cell, .kebab) });
+        if (std.mem.eql(u8, row.host, "Driver")) {
+            try out.writeAll("    host: null,\n");
+        } else try out.print("    host: '{f}',\n", .{cased(row.host, .kebab)});
+        try out.print("    message: '{s}',\n  }},\n", .{row.message});
+    }
+    try out.writeAll("} as const\n\n/** The codes a sandbox call raises. */\nexport type HostCode =\n");
+    try writeTsUnion(out, c, false);
+    try out.writeAll("\n/** The codes a cell call raises. */\nexport type CellCode =\n");
+    try writeTsUnion(out, c, true);
+}
+
+// Each code of one column once, in byte order, as the formatter keeps a long union.
+fn writeTsUnion(out: *Writer, c: Contract, cell: bool) Writer.Error!void {
+    var last: ?[]const u8 = null;
+    while (true) {
+        var next: ?[]const u8 = null;
+        for (c.errors) |row| {
+            const name = if (cell) row.cell else row.host;
+            if (!cell and std.mem.eql(u8, name, "Driver")) continue;
+            if (last) |l| if (!kebabLess(l, name)) continue;
+            if (next) |n| if (!kebabLess(name, n)) continue;
+            next = name;
+        }
+        last = next orelse return;
+        try out.print("  | '{f}'\n", .{cased(last.?, .kebab)});
+    }
+}
+
+// Orders two names by their kebab-case spelling.
+fn kebabLess(a: []const u8, b: []const u8) bool {
+    var left: [64]u8 = undefined;
+    var right: [64]u8 = undefined;
+    const x = std.fmt.bufPrint(&left, "{f}", .{cased(a, .kebab)}) catch unreachable;
+    const y = std.fmt.bufPrint(&right, "{f}", .{cased(b, .kebab)}) catch unreachable;
+    return std.mem.order(u8, x, y) == .lt;
 }
 
 // Matches the formatter: one line when it fits in 100 columns, otherwise one name per line.
@@ -588,28 +706,49 @@ fn writeTsNames(out: *Writer, doc: []const u8, name: []const u8, names: []const 
 
 fn writeSwift(out: *Writer, c: Contract) Writer.Error!void {
     try out.print("// {s}\n\n", .{banner});
-    try out.writeAll("/// A failure to admit or drive a run, one case per C ABI status.\npublic enum HostError: Error, Equatable, Sendable {\n");
-    for (c.statuses[1..]) |name| {
-        if (std.mem.eql(u8, name, "StaleSnapshot")) {
-            try out.writeAll("  /// The build, image, workspace, grants or locales changed. The text names a locale\n");
-            try out.writeAll("  /// refusal, such as `locale fr extra`, and is empty for any other cause.\n");
-            try out.writeAll("  case staleSnapshot(String)\n");
-        } else if (incompatibility(c, name) == null) try out.print("  case {f}\n", .{cased(name, .camel)});
+    try out.writeAll("/// A failure to admit or drive a run. A sandbox call and a cell call each name a status's\n");
+    try out.writeAll("/// error by one column of the contract's `errors`, as Rust's `HostError` and `Error` do.\n");
+    try out.writeAll("public enum HostError: Error, Equatable, Sendable {\n");
+    for (c.errors, 0..) |row, i| {
+        for ([_][]const u8{ swiftName(row, false), row.cell }, 0..) |name, column| {
+            if (std.mem.eql(u8, name, "Incompatible")) continue;
+            const seen = for (c.errors[0 .. i + 1], 0..) |earlier, j| {
+                if (j == i and column == 0) break false;
+                if (std.mem.eql(u8, swiftName(earlier, false), name)) break true;
+                if (j < i and std.mem.eql(u8, earlier.cell, name)) break true;
+            } else false;
+            if (seen) continue;
+            if (std.mem.eql(u8, name, "StaleSnapshot")) {
+                try out.writeAll("  /// The build, image, workspace, grants or locales changed. The text names a locale\n");
+                try out.writeAll("  /// refusal, such as `locale fr extra`, and is empty for any other cause.\n");
+                try out.writeAll("  case staleSnapshot(String)\n");
+            } else try out.print("  case {f}\n", .{cased(name, .camel)});
+        }
     }
     try out.writeAll("  /// A restore refused a checkpoint another release wrote, for this reason.\n");
     try out.writeAll("  case incompatible(Incompatibility)\n");
     try out.writeAll("  /// Image setup failed. The text holds the setup error's name and message.\n");
     try out.writeAll("  case imageSetup(String)\n");
     try out.writeAll("  /// An invoked action failed with this message.\n  case action(String)\n}\n\n");
-    try out.writeAll("/// The error a C ABI status names, or nil when it succeeds.\nfunc hostError(_ status: Int32) -> HostError? {\n  switch status {\n  case 0: return nil\n");
-    for (c.statuses[1..], 1..) |name, i| {
-        if (incompatibility(c, name)) |reason| {
-            try out.print("  case {d}: return .incompatible(.{f})\n", .{ i, cased(reason, .camel) });
-        } else if (std.mem.eql(u8, name, "StaleSnapshot")) {
-            try out.print("  case {d}: return .staleSnapshot(\"\")\n", .{i});
-        } else try out.print("  case {d}: return .{f}\n", .{ i, cased(name, .camel) });
+    try out.writeAll("/// The error a C ABI status names, or nil when it succeeds. A cell call reads the cell's name,\n");
+    try out.writeAll("/// and an unknown status reads as `Other`.\n");
+    try out.writeAll("func hostError(_ status: Int32, cell: Bool = false) -> HostError? {\n  switch status {\n  case 0: return nil\n");
+    for (c.errors, 1..) |row, code| {
+        const host = swiftName(row, false);
+        if (std.mem.eql(u8, host, row.cell)) {
+            try out.print("  case {d}: return ", .{code});
+            try writeSwiftError(out, c, row, row.cell);
+        } else {
+            try out.print("  case {d}: return cell ? ", .{code});
+            try writeSwiftError(out, c, row, row.cell);
+            try out.writeAll(" : ");
+            try writeSwiftError(out, c, row, host);
+        }
+        try out.writeAll("\n");
     }
-    try out.writeAll("  default: return .other\n  }\n}\n\n");
+    try out.writeAll("  default: return ");
+    try writeSwiftError(out, c, other(c), other(c).cell);
+    try out.writeAll("\n  }\n}\n\n");
     try out.writeAll("/// Why a restore refuses a checkpoint another release wrote (specs/core/010-versioning).\n");
     try out.writeAll("public enum Incompatibility: Equatable, Sendable {\n");
     for (c.incompatibilities) |reason| try out.print("  case {f}\n", .{cased(reason, .camel)});
