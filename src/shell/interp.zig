@@ -1329,13 +1329,22 @@ pub const Shell = struct {
     pub fn volumeFile(sh: *Shell, a: Allocator, path: Bytes) ?Bytes {
         assert(sh.frames.items.len <= max_frames);
         const tree = sh.tree orelse return null;
+        const full = sh.volumePath(a, path) orelse return null;
+        const reply = tree.apply(sh.access_(), .{ .op = .stat, .path = full }) catch return null;
+        if (reply.meta.mode & files.mode_type != files.mode_file) return null;
+        return full;
+    }
+
+    /// The resolved path of `path` when the volume serves it, or null for the devices, /proc
+    /// and /etc/passwd that `readPath` serves. It asks the volume nothing.
+    pub fn volumePath(sh: *Shell, a: Allocator, path: Bytes) ?Bytes {
+        assert(sh.frames.items.len <= max_frames);
+        assert(path.len <= max_len);
         const full = sh.resolve(a, path) catch return null;
         if (std.mem.startsWith(u8, full, "/dev/") or std.mem.startsWith(u8, full, "/proc/")) {
             return null;
         }
         if (std.mem.eql(u8, full, "/etc/passwd")) return null;
-        const reply = tree.apply(sh.access_(), .{ .op = .stat, .path = full }) catch return null;
-        if (reply.meta.mode & files.mode_type != files.mode_file) return null;
         return full;
     }
 
@@ -1435,6 +1444,30 @@ pub const Shell = struct {
         assert(sh.timeout_count <= max_timeouts);
         const reply = sh.stat(a, if (path.len == 0) "." else path) orelse return false;
         return reply.whole;
+    }
+
+    /// One name of a directory and its kind letter: `d` for a directory, `l` for a link, `p`
+    /// for a FIFO and `f` otherwise.
+    pub const Named = struct { name: Bytes, kind: u8 };
+
+    /// Lists the names in a directory with their kinds, sorted, as a directory's entries
+    /// report their types. A missing directory has none.
+    pub fn listKinds(sh: *Shell, a: Allocator, dir: Bytes) Error![]const Named {
+        assert(sh.frames.items.len <= max_frames);
+        const tree = sh.tree orelse return &.{};
+        const full = try sh.resolve(a, if (dir.len == 0) "." else dir);
+        const r: files.Request = .{ .op = .list, .path = full, .whole = true };
+        const reply = tree.apply(sh.access_(), r) catch return &.{};
+        if (reply.count == 0) return &.{};
+        const list = try a.alloc(Named, reply.count);
+        var it = std.mem.splitScalar(u8, reply.data, 0);
+        for (list) |*named| {
+            const piece = it.next().?;
+            assert(piece.len > 1);
+            named.* = .{ .name = try a.dupe(u8, piece[1..]), .kind = piece[0] };
+        }
+        assert(it.next() == null);
+        return list;
     }
 
     /// Lists the names in a directory, sorted. A missing directory has none.
@@ -4509,9 +4542,13 @@ pub const Shell = struct {
             in.pos = @intCast(in.data.len);
             return rest;
         }
-        if (sh.isDir(a, path)) return error.IsDirectory;
-        if (borrow) return sh.fileOp(.read, path, "");
-        return sh.readFile(a, path);
+        // A file reads in one request. A failed read asks whether the path is a directory,
+        // which also covers the system directories that `stat` shows outside the volume.
+        const read = if (borrow) sh.fileOp(.read, path, "") else sh.readFile(a, path);
+        return read catch |err| {
+            if (sh.isDir(a, path)) return error.IsDirectory;
+            return err;
+        };
     }
 
     fn redirectTarget(sh: *Shell, index: u32, r: syntax.Redirect) Error!Bytes {

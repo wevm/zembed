@@ -590,6 +590,29 @@ test "backend: a ranged read continues from one fetch and a read from the start 
     try expectEqualStrings("5678", try box.fs.readFile(.{ .path = "log", .offset = 4, .buffer = &buf }));
 }
 
+test "backend: head, tail and sed read a large file in chunks from one fetch" {
+    var memory: Memory = .{};
+    defer memory.deinit();
+    // The lines 1 to 100000 take 588,895 bytes, so each end below spans several chunks.
+    var lines: std.ArrayList(u8) = .empty;
+    defer lines.deinit(gpa);
+    for (1..100_001) |n| try lines.print(gpa, "{d}\n", .{n});
+    try memory.put("/n", lines.items);
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.sh(), sdk.fs(.{ .backend = memory.backend() }) },
+    });
+    defer box.deinit();
+    // Line 30000 ends at byte 168,894, past the first chunk of 131,072.
+    var run = try box.sh.exec(
+        \\head -n 30000 n | tail -n 1; tail -n 40000 n | head -n 1; tail -c 7 n
+        \\head -c 200000 n | wc -c; sed -n '29999,30001p;30001q' n; sed -n '$=' n
+    );
+    defer run.deinit();
+    try expectEqualStrings("30000\n60001\n100000\n200000\n29999\n30000\n30001\n100000\n", run.stdout);
+    // Each read from the start fetches the file again: the heads and each sed.
+    try expectEqual(4, memory.reads);
+}
+
 test "backend: each change carries the operation ID of the guest call that makes it" {
     if (!config.node) return error.SkipZigTest;
     var memory: Memory = .{};

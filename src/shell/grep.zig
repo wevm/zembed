@@ -13,7 +13,6 @@ const interp = @import("interp.zig");
 const regex = @import("regex.zig");
 const glob = @import("glob.zig");
 const scan = @import("scan.zig");
-const meta = @import("meta.zig");
 const jobs = @import("jobs.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
@@ -991,8 +990,24 @@ fn leading(r: *Run, lines: []const Bytes, name: ?Bytes, k: u32, at: u32, last: *
     }
 }
 
+/// The inputs of a search, and for each whether a walk found it a regular file, which needs
+/// no further stat.
+const Inputs = struct {
+    paths: std.ArrayList(Bytes) = .empty,
+    regular: std.ArrayList(bool) = .empty,
+
+    fn append(in: *Inputs, a: std.mem.Allocator, path: Bytes, regular: bool) Error!void {
+        assert(in.paths.items.len == in.regular.items.len);
+        try in.paths.append(a, path);
+        try in.regular.append(a, regular);
+        assert(in.paths.items.len == in.regular.items.len);
+    }
+};
+
+const Found = struct { path: Bytes, regular: bool };
+
 /// The files a recursive search reads under a path, in name order.
-fn walk(sh: *Shell, o: *const Options, root: Bytes, out: *std.ArrayList(Bytes)) Error!void {
+fn walk(sh: *Shell, o: *const Options, root: Bytes, out: *Inputs) Error!void {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
@@ -1001,23 +1016,31 @@ fn walk(sh: *Shell, o: *const Options, root: Bytes, out: *std.ArrayList(Bytes)) 
     assert(todo.items.len > 0);
     for (0..1 << 16) |_| {
         const dir = todo.pop() orelse return;
-        const names = try sh.listDir(a, dir);
+        const names = try sh.listKinds(a, dir);
         var k = names.len;
         var subdirs: std.ArrayList(Bytes) = .empty;
-        var found: std.ArrayList(Bytes) = .empty;
+        var found: std.ArrayList(Found) = .empty;
         while (k > 0) {
             k -= 1;
+            const name = names[k].name;
             const path = if (std.mem.eql(u8, dir, ".") and !std.mem.eql(u8, root, "."))
-                names[k]
+                name
             else
-                try a.print("{s}/{s}", .{ std.mem.trimEnd(u8, dir, "/"), names[k] });
-            if (!o.deref) if (sh.lstat(a, path)) |l| if (meta.isLink(l.meta.mode)) continue;
-            if (sh.isDir(a, path)) {
-                if (!try skippedDir(sh, o, names[k])) try subdirs.append(a, path);
-            } else if (try wanted(sh, o, names[k])) try found.append(a, path);
+                try a.print("{s}/{s}", .{ std.mem.trimEnd(u8, dir, "/"), name });
+            // The listing's kind answers as a directory entry's type does, and only a link
+            // that -R follows needs a stat.
+            const kind = names[k].kind;
+            if (kind == 'l' and !o.deref) continue;
+            const st = if (kind == 'l') sh.stat(a, path) else null;
+            const is_dir = if (kind == 'l') (if (st) |r| r.whole else false) else kind == 'd';
+            if (is_dir) {
+                if (!try skippedDir(sh, o, name)) try subdirs.append(a, path);
+            } else if (try wanted(sh, o, name)) {
+                try found.append(a, .{ .path = path, .regular = kind == 'f' });
+            }
         }
-        std.mem.reverse(Bytes, found.items);
-        try out.appendSlice(a, found.items);
+        std.mem.reverse(Found, found.items);
+        for (found.items) |item| try out.append(a, item.path, item.regular);
         try todo.appendSlice(a, subdirs.items);
     }
     return error.Limit;
@@ -1073,13 +1096,13 @@ pub fn grep(sh: *Shell, argv: []const Bytes) Error!u8 {
     var r: Run = .{ .sh = sh, .o = &o, .m = &m };
     if (o.color) r.colors = parseColors(sh.scalar("GREP_COLORS") orelse "");
     const a = sh.alloc();
-    var inputs: std.ArrayList(Bytes) = .empty;
+    var inputs: Inputs = .{};
     var dirs = o.files.items.len == 0 and o.recursive;
-    if (o.files.items.len == 0 and !o.recursive) try inputs.append(a, "-");
+    if (o.files.items.len == 0 and !o.recursive) try inputs.append(a, "-", false);
     if (dirs) {
         try walk(sh, &o, ".", &inputs);
         // GNU grep names files under the implicit operand without a leading `./`.
-        for (inputs.items) |*f| if (std.mem.startsWith(u8, f.*, "./")) {
+        for (inputs.paths.items) |*f| if (std.mem.startsWith(u8, f.*, "./")) {
             f.* = f.*[2..];
         };
     }
@@ -1087,16 +1110,16 @@ pub fn grep(sh: *Shell, argv: []const Bytes) Error!u8 {
         if (o.recursive and sh.isDir(a, f)) {
             dirs = true;
             try walk(sh, &o, f, &inputs);
-        } else if (try wanted(sh, &o, f)) try inputs.append(a, f);
+        } else if (try wanted(sh, &o, f)) try inputs.append(a, f, false);
     }
-    const many = inputs.items.len > 1 or dirs or o.files.items.len > 1;
-    if (try onPipe(&r, argv, inputs.items, many)) |status| return status;
+    const many = inputs.paths.items.len > 1 or dirs or o.files.items.len > 1;
+    if (try onPipe(&r, argv, inputs.paths.items, many)) |status| return status;
     var status: u8 = 1;
     var failed = false;
-    for (inputs.items) |f| {
+    for (inputs.paths.items, inputs.regular.items) |f, regular| {
         const stdin = std.mem.eql(u8, f, "-");
         const label = if (stdin) o.label else f;
-        if (!stdin and sh.isDir(a, f)) {
+        if (!stdin and !regular and sh.isDir(a, f)) {
             if (o.skip_dirs) continue;
             if (!o.silent) write(sh, 2, try a.print("grep: {s}: Is a directory\n", .{f}));
             failed = true;
@@ -1105,7 +1128,9 @@ pub fn grep(sh: *Shell, argv: []const Bytes) Error!u8 {
         const show = o.names orelse many;
         const mark = r.out.items.len;
         const at = anchor(&r);
-        const full = if (stdin or at == null) null else sh.volumeFile(a, f);
+        const full = if (stdin or at == null)
+            null
+        else if (regular) sh.volumePath(a, f) else sh.volumeFile(a, f);
         if (full) |path| {
             const st = try searchChunks(&r, path, if (show) label else null, at.?);
             if (st.binary and o.skip_binary) {

@@ -209,20 +209,28 @@ pub fn walk(r: *const Repo, ig: *Ignore) Error![]Found {
     var stack: std.ArrayList(Bytes) = .empty;
     try stack.append(r.a, "");
     assert(stack.items.len > 0);
-    try loadIgnore(r, ig, "");
+    if (r.readFile(try r.path("info/exclude"))) |text| try ig.load(r.a, "", text);
     var steps: u32 = 0;
     while (stack.pop()) |dir| : (steps += 1) {
         if (steps >= max_walk) return error.Limit;
-        for (try r.sh.listDir(r.a, try r.workPath(dir))) |name| {
+        const names = try r.sh.listKinds(r.a, try r.workPath(dir));
+        // A directory's rules cover only the names below it, which the loop below reaches
+        // first. A `.gitignore` the listing lacks is missing.
+        for (names) |named| if (std.mem.eql(u8, named.name, ".gitignore")) {
+            try loadIgnore(r, ig, dir);
+        };
+        for (names) |named| {
+            const name = named.name;
             if (std.mem.eql(u8, name, ".git")) continue;
             const rel = if (dir.len == 0) name else try r.a.print("{s}/{s}", .{ dir, name });
-            const is_dir = r.sh.isDir(r.a, try r.workPath(rel));
+            // The listing's kind answers for any name but a link, which the walk follows.
+            const is_dir = if (named.kind == 'l')
+                r.sh.isDir(r.a, try r.workPath(rel))
+            else
+                named.kind == 'd';
             const ign = try ig.ignored(r.a, rel, is_dir);
             try out.append(r.a, .{ .path = rel, .dir = is_dir, .ignored = ign });
-            if (is_dir and !ign) {
-                try loadIgnore(r, ig, rel);
-                try stack.append(r.a, rel);
-            }
+            if (is_dir and !ign) try stack.append(r.a, rel);
         }
     }
     std.mem.sort(Found, out.items, {}, lessFound);
@@ -238,9 +246,6 @@ fn lessFound(_: void, x: Found, y: Found) bool {
 fn loadIgnore(r: *const Repo, ig: *Ignore, dir: Bytes) Error!void {
     assert(r.work != null);
     assert(dir.len <= max_len);
-    if (dir.len == 0) {
-        if (r.readFile(try r.path("info/exclude"))) |text| try ig.load(r.a, "", text);
-    }
     const file = try r.workPath(if (dir.len == 0) ".gitignore" else try r.a.print(
         "{s}/.gitignore",
         .{dir},
@@ -253,7 +258,6 @@ pub fn workBlob(r: *const Repo, rel: Bytes) Error!?Item {
     assert(rel.len > 0);
     assert(r.work != null);
     const abs = try r.workPath(rel);
-    if (r.sh.isDir(r.a, abs)) return null;
     const data = r.readFile(abs) orelse return null;
     return .{ .path = rel, .mode = object.mode_file, .oid = object.name(.blob, data) };
 }

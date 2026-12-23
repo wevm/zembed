@@ -51,7 +51,7 @@ pub const Repo = struct {
     pub fn readFile(r: *const Repo, abs: Bytes) ?Bytes {
         assert(abs.len > 0);
         assert(abs[0] == '/');
-        if (r.sh.isDir(r.a, abs)) return null;
+        // A directory fails to read, so the read alone answers.
         return r.sh.readFile(r.a, abs) catch null;
     }
 

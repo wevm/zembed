@@ -113,6 +113,8 @@ const Find = struct {
     /// Which links the walk follows: `P` none, `H` the start paths, `L` every one.
     follow: u8 = 'P',
     now: i64 = 0,
+    /// Whether the kinds a listing reports answer every test, so the walk stats no child.
+    kinds: bool = false,
 };
 
 const Frame = struct { n: u32, stage: u8 };
@@ -147,6 +149,7 @@ pub fn find(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     while (k < argv.len and !startsExpression(argv[k])) : (k += 1) try paths.append(f.a, argv[k]);
     if (paths.items.len == 0) try paths.append(f.a, ".");
     if (try parse(&f, argv[k..])) |status| return status;
+    f.kinds = f.follow != 'L' and !needsStat(&f);
     if (f.script != null) try f.script.?.appendSlice(f.a, "( __find_status=0\n");
     f.stack = try f.a.alloc(Frame, f.nodes.items.len + 1);
     for (paths.items) |p| {
@@ -533,6 +536,42 @@ fn join(f: *Find, dir: Bytes, name: Bytes) Error!Bytes {
 
 const Entry = struct { file: File, done: bool = false };
 
+/// Whether a test reads more of a file than its kind, as GNU find stats a file only for
+/// such a test, and otherwise takes the type its directory entry reports.
+fn needsStat(f: *const Find) bool {
+    assert(f.nodes.items.len <= max_len);
+    for (f.nodes.items) |node| switch (node.op) {
+        .empty, .size, .printf, .time, .newer, .perm, .links, .uid, .gid, .executable => {
+            return true;
+        },
+        else => {},
+    };
+    return false;
+}
+
+/// A child's entry from the kind its directory's listing reports, with no stat. Null for a
+/// kind the listing leaves unknown.
+fn fileOfKind(path: Bytes, start: Bytes, depth: u32, kind: u8) ?File {
+    assert(path.len > 0);
+    assert(depth > 0);
+    const mode: u32 = switch (kind) {
+        'd' => files.mode_directory,
+        'l' => files.mode_link,
+        'p' => files.mode_fifo,
+        'f' => files.mode_file,
+        else => return null,
+    };
+    return .{
+        .path = path,
+        .start = start,
+        .depth = depth,
+        .dir = kind == 'd',
+        .size = 0,
+        .meta = .{ .mode = mode },
+        .link = kind == 'l',
+    };
+}
+
 /// Reads one file's entry: through a link where the walk follows it, and the link itself
 /// where it does not or where the link dangles.
 fn fileAt(f: *Find, path: Bytes, start: Bytes, depth: u32) ?File {
@@ -582,12 +621,14 @@ fn walk(f: *Find, start: Bytes) Error!void {
             try visit(f, e.file);
             continue;
         }
-        const names = try f.sh.listDir(f.a, e.file.path);
+        const names = try f.sh.listKinds(f.a, e.file.path);
         var k = names.len;
         while (k > 0) {
             k -= 1;
-            const path = try join(f, e.file.path, names[k]);
-            const child = fileAt(f, path, start, e.file.depth + 1) orelse continue;
+            const path = try join(f, e.file.path, names[k].name);
+            const depth = e.file.depth + 1;
+            const typed = if (f.kinds) fileOfKind(path, start, depth, names[k].kind) else null;
+            const child = typed orelse fileAt(f, path, start, depth) orelse continue;
             if (child.dir and f.follow == 'L' and try looped(f, child)) continue;
             try stack.append(f.a, .{ .file = child });
         }

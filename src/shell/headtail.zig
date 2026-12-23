@@ -381,7 +381,9 @@ fn runParsed(sh: *Shell, o: *Options) Error!u8 {
             if (!stdin) break :blk "";
             break :blk if (exact) sh.takeSome(o.count) else sh.takeInput();
         };
-        const data = if (stdin) taken else sh.readPath(a, path) catch |e| {
+        const ranged = if (stdin or o.other_end) null else try ends(sh, o, path);
+        const opened: Error!Bytes = if (stdin) taken else ranged orelse sh.readPath(a, path);
+        const data = opened catch |e| {
             status = 1;
             const name = o.name();
             // An empty name opens nothing, where the volume resolves it to the directory.
@@ -403,13 +405,71 @@ fn runParsed(sh: *Shell, o: *Options) Error!u8 {
             try sh.print(1, "{s}==> {s} <==\n", .{ gap, name });
         }
         shown += 1;
-        const part = slice(o, data);
+        const part = if (ranged != null) data else slice(o, data);
         if (stdin and !o.tail and !o.other_end and !o.bytes) sh.giveBack(unread(sh, data, part));
         try sh.write(1, part);
     }
     if (o.follow and follow) return timeout.sleep(sh, &.{ "sleep", "inf" });
     assert(shown <= o.files.items.len);
     return status;
+}
+
+/// The bytes a ranged read of a volume file asks for at once.
+const chunk_bytes = 128 << 10;
+
+/// The part of the volume file `path` that head's first records or bytes or tail's last ones
+/// select, read in chunks from the end it prints instead of whole. Null when `path` is no
+/// volume file, which `readPath` then reads or reports. The bytes are the shell's, since a
+/// borrowed chunk lasts only until the next volume request, which the write can make.
+fn ends(sh: *Shell, o: *const Options, path: Bytes) Error!?Bytes {
+    assert(!o.other_end);
+    assert(o.end == '\n' or o.end == 0);
+    const a = sh.alloc();
+    const full = sh.volumeFile(a, path) orelse return null;
+    if (!o.tail) return try first(sh, o, full);
+    const size: u32 = @intCast((sh.stat(a, full) orelse return null).count);
+    if (o.bytes) {
+        const begin: u32 = @intCast(size -| o.count);
+        if (begin == size) return "";
+        return try a.dupe(u8, try sh.readRange(full, begin, size - begin));
+    }
+    // A window that grows from the end until it holds the last records, or the whole file.
+    var span: u32 = chunk_bytes;
+    for (0..33) |_| {
+        const begin = size -| span;
+        if (begin == size) return "";
+        const data = try sh.readRange(full, begin, size - begin);
+        assert(data.len == size - begin);
+        const cut = backward(data, o.count, o.end);
+        if (begin == 0 or cut > 0) return try a.dupe(u8, data[cut..]);
+        span = std.math.mul(u32, span, 2) catch size;
+    }
+    unreachable;
+}
+
+/// head's first records or bytes of the volume file `full`, read in chunks begin its start.
+fn first(sh: *Shell, o: *const Options, full: Bytes) Error!Bytes {
+    assert(!o.tail);
+    assert(full.len > 0);
+    var out: std.ArrayList(u8) = .empty;
+    var left = o.count;
+    var offset: u32 = 0;
+    for (0..max_len / chunk_bytes + 1) |_| {
+        if (left == 0) break;
+        const data = try sh.readRange(full, offset, chunk_bytes);
+        offset += @intCast(data.len);
+        const records: u64 = if (o.bytes) data.len else scan.count(data, o.end);
+        if (records >= left) {
+            const cut: u32 = if (o.bytes) @intCast(left) else scan.nth(data, o.end, left);
+            try out.appendSlice(sh.alloc(), data[0..cut]);
+            break;
+        }
+        try out.appendSlice(sh.alloc(), data);
+        left -= records;
+        if (data.len < chunk_bytes) break;
+    }
+    assert(out.items.len <= max_len);
+    return out.items;
 }
 
 /// The bytes of standard input after what head printed that it leaves unread: none of a

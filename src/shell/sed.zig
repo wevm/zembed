@@ -582,6 +582,40 @@ const Input = struct {
     name: Bytes,
     /// The first line of each file in a joined stream, for `F`.
     bounds: []const Bound = &.{},
+    /// The volume file `body` grows from as lines are needed, when the input reads lazily.
+    lazy: ?*Lazy = null,
+};
+
+/// A volume file read in chunks as the script needs lines, so a script that quits early
+/// reads no further. Each chunk lands in `raw`, which the size at open reserves untouched,
+/// since a borrowed chunk lasts only until the next volume request.
+const Lazy = struct {
+    full: Bytes,
+    offset: u32 = 0,
+    raw: std.ArrayList(u8),
+    done: bool = false,
+
+    const chunk_bytes = 128 << 10;
+
+    fn open(sh: *Shell, full: Bytes) Error!Lazy {
+        assert(full.len > 0);
+        const reply = sh.stat(sh.alloc(), full) orelse return error.NotFound;
+        const size: u32 = @intCast(@max(reply.count, 1));
+        const buf = sh.alloc().rawAlloc(size, .@"1", @returnAddress()) orelse
+            return error.OutOfMemory;
+        assert(size > 0);
+        return .{ .full = full, .raw = .initBuffer(buf[0..size]) };
+    }
+
+    /// Reads the next chunk, or marks the end.
+    fn load(l: *Lazy, sh: *Shell) Error!void {
+        assert(!l.done);
+        assert(l.offset == l.raw.items.len);
+        const data = try sh.readRange(l.full, l.offset, chunk_bytes);
+        try l.raw.appendSlice(sh.alloc(), data);
+        l.offset += @intCast(data.len);
+        l.done = data.len < chunk_bytes;
+    }
 };
 
 /// Where a file starts in a joined stream.
@@ -618,10 +652,13 @@ const Exec = struct {
     missing: bool = false,
     readers: std.ArrayList(Reader) = .empty,
 
-    fn isLast(x: *const Exec) bool {
+    fn isLast(x: *Exec) Error!bool {
         assert(x.sh.frames.items.len <= interp.max_frames);
         assert(x.pattern.items.len <= max_len);
-        return x.pos >= x.input.count;
+        const l = x.input.lazy orelse return x.pos >= x.input.count;
+        // A line starts at `at` when a byte lies there. The last line ended at or past it.
+        while (!l.done and x.input.at >= l.raw.items.len) try l.load(x.sh);
+        return x.input.at >= l.raw.items.len;
     }
 
     fn emit(x: *Exec, text: Bytes, newline: bool) Error!void {
@@ -650,7 +687,11 @@ const Exec = struct {
     fn emitPattern(x: *Exec) Error!void {
         assert(x.sh.frames.items.len <= interp.max_frames);
         assert(x.pattern.items.len <= max_len);
-        const bare = x.isLast() and x.input.bare_end;
+        const last = try x.isLast();
+        const bare = if (x.input.lazy) |l|
+            last and l.raw.items.len > 0 and l.raw.items[l.raw.items.len - 1] != x.delim
+        else
+            last and x.input.bare_end;
         try x.emit(x.pattern.items, !bare);
     }
 };
@@ -663,7 +704,7 @@ fn matchAddr(x: *Exec, addr: Addr) Error!bool {
     assert(x.pattern.items.len <= max_len);
     return switch (addr) {
         .line => |n| x.lineno == n,
-        .last => x.isLast(),
+        .last => try x.isLast(),
         .re => |r| blk: {
             const re = r orelse x.last_re orelse return false;
             x.last_re = re;
@@ -716,7 +757,7 @@ fn selectRange(x: *Exec, cmd: *Cmd) Error!bool {
             cmd.end = if (n == 0) x.lineno else (x.lineno + n - 1) / n * n;
             if (cmd.end <= x.lineno) cmd.active = false;
         },
-        .last => if (x.isLast()) {
+        .last => if (try x.isLast()) {
             cmd.active = false;
         },
         else => if (zero and try matchAddr(x, a2)) {
@@ -977,13 +1018,13 @@ fn step2(x: *Exec, cmd: *const Cmd) Error!Flow {
             try x.emit(x.pattern.items[0..nl], true);
         },
         'n' => {
-            if (x.isLast()) return if (x.o.posix) .end_quiet else .end_print;
+            if (try x.isLast()) return if (x.o.posix) .end_quiet else .end_print;
             if (!x.o.quiet) try x.emitPattern();
             try flushQueue(x);
             try readLine(x, false);
         },
         'N' => {
-            if (x.isLast()) return if (x.o.posix) .end_quiet else .end_print;
+            if (try x.isLast()) return if (x.o.posix) .end_quiet else .end_print;
             try readLine(x, true);
         },
         'q' => {
@@ -1041,6 +1082,9 @@ fn readLine(x: *Exec, append: bool) Error!void {
     const a = x.sh.alloc();
     assert(x.pos < x.input.count);
     const in = &x.input;
+    if (in.lazy) |l| while (!l.done and
+        std.mem.findScalarPos(u8, l.raw.items, in.at, x.delim) == null) try l.load(x.sh);
+    if (in.lazy) |l| in.body = l.raw.items;
     const found = std.mem.findScalarPos(u8, in.body, in.at, x.delim);
     const end: u32 = @intCast(found orelse in.body.len);
     const line = in.body[in.at..end];
@@ -1069,7 +1113,7 @@ fn runStream(x: *Exec) Error!void {
     assert(x.pattern.items.len <= max_len);
     var restart = false;
     const bound = x.cmds.len * 64 + 1024;
-    while (restart or !x.isLast()) {
+    while (restart or !(try x.isLast())) {
         if (!restart) try readLine(x, false);
         restart = false;
         x.replaced = false;
@@ -1083,7 +1127,7 @@ fn runStream(x: *Exec) Error!void {
         } else flow = .end_print;
         if ((flow == .end_print or flow == .quit) and !x.o.quiet) try x.emitPattern();
         try flushQueue(x);
-        if (flow == .restart) restart = x.pattern.items.len > 0 or !x.isLast();
+        if (flow == .restart) restart = x.pattern.items.len > 0 or !(try x.isLast());
         if (flow == .restart and x.pattern.items.len == 0) restart = false;
         if (x.quit != null) return;
         assert(x.quit == null);
@@ -1339,7 +1383,22 @@ pub fn sed(sh: *Shell, argv: []const Bytes) Error!u8 {
         .writes = &writes,
         .delim = delim,
     };
-    for (o.files.items) |f| {
+    const stdin = o.files.items.len == 1 and std.mem.eql(u8, o.files.items[0], "-");
+    const lazy_file = if (each or o.files.items.len != 1 or stdin) null else sh.volumeFile(
+        a,
+        o.files.items[0],
+    );
+    if (lazy_file) |full| {
+        // One volume file runs as its lines are read, in chunks from the volume.
+        var lazy = try Lazy.open(sh, full);
+        x.input = .{ .bare_end = false, .name = "-", .lazy = &lazy };
+        // Each line holds at least one byte, so the size bounds the count for the step limit.
+        x.input.count = @intCast(@min(@as(u64, lazy.raw.capacity) + 1, std.math.maxInt(u32)));
+        try bounds.append(a, .{ .line = 0, .name = o.files.items[0] });
+        x.input.bounds = bounds.items;
+        try runStream(&x);
+        x.input.lazy = null;
+    } else for (o.files.items) |f| {
         const data = (if (std.mem.eql(u8, f, "-")) sh.takeInput() else sh.readPath(a, f)) catch {
             _ = fail(sh, "can't read {s}: No such file or directory", .{f});
             status = 2;

@@ -15,7 +15,6 @@ const assert = std.debug.assert;
 const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
-const files = @import("files");
 const interp = @import("interp.zig");
 const regex = @import("regex.zig");
 const Shell = interp.Shell;
@@ -219,6 +218,7 @@ fn push(a: Allocator, chain: ?*const Chain, m: Matcher) Allocator.Error!?*const 
 }
 
 /// Adds the ignore files of one directory to the chain, the strongest last so it is first.
+/// `names`, the directory's listing when the walk has it, skips the files it lacks.
 fn load(
     sh: *Shell,
     a: Allocator,
@@ -226,35 +226,33 @@ fn load(
     abs: Bytes,
     git: bool,
     o: *const Options,
+    names: ?[]const Shell.Named,
 ) interp.Error!?*const Chain {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     var c = chain;
-    const read = struct {
-        fn f(s: *Shell, al: Allocator, path: Bytes) ?Bytes {
-            assert(s.frames.items.len <= interp.max_frames);
-            assert(s.timeout_count <= interp.max_timeouts);
-            if (s.isDir(al, path)) return null;
-            return s.readPath(al, path) catch null;
-        }
-    }.f;
-    if (o.vcs and git) {
-        const info = try join(a, abs, ".git/info/exclude");
-        if (read(sh, a, info)) |t| c = try push(
-            a,
-            c,
-            .{ .base = abs, .rules = try parseRules(a, t) },
-        );
-        if (read(sh, a, try join(a, abs, ".gitignore"))) |t|
-            c = try push(a, c, .{ .base = abs, .rules = try parseRules(a, t) });
-    }
-    if (o.dot) {
-        if (read(sh, a, try join(a, abs, ".ignore"))) |t|
-            c = try push(a, c, .{ .base = abs, .rules = try parseRules(a, t) });
-        if (read(sh, a, try join(a, abs, o.own))) |t|
-            c = try push(a, c, .{ .base = abs, .rules = try parseRules(a, t) });
+    const ignores: [4]struct { name: Bytes, path: Bytes, on: bool } = .{
+        .{ .name = ".git", .path = ".git/info/exclude", .on = o.vcs and git },
+        .{ .name = ".gitignore", .path = ".gitignore", .on = o.vcs and git },
+        .{ .name = ".ignore", .path = ".ignore", .on = o.dot },
+        .{ .name = o.own, .path = o.own, .on = o.dot },
+    };
+    for (ignores) |file| {
+        if (!file.on) continue;
+        if (names) |listed| if (!contains(listed, file.name)) continue;
+        // A directory fails to read, so one request answers both questions.
+        const text = sh.readPath(a, try join(a, abs, file.path)) catch continue;
+        c = try push(a, c, .{ .base = abs, .rules = try parseRules(a, text) });
     }
     return c;
+}
+
+/// Whether the listing `names` holds `name`.
+fn contains(names: []const Shell.Named, name: Bytes) bool {
+    assert(name.len > 0);
+    assert(names.len <= max_len);
+    for (names) |listed| if (std.mem.eql(u8, listed.name, name)) return true;
+    return false;
 }
 
 fn isRepo(sh: *Shell, a: Allocator, abs: Bytes) interp.Error!bool {
@@ -294,7 +292,7 @@ fn rootChain(
     assert(k > 0);
     while (k > 1) {
         k -= 1;
-        chain = try load(sh, a, chain, ancestors.items[k], git, o);
+        chain = try load(sh, a, chain, ancestors.items[k], git, o, null);
     }
     return .{ .chain = chain, .git = git };
 }
@@ -331,21 +329,23 @@ pub fn walk(
         if (out.items.len > 1 << 20) return error.Limit;
         const deeper = if (o.max_depth) |m| f.depth < m else true;
         if (!f.dir or !deeper) continue;
-        const git = f.git or try isRepo(sh, a, f.abs);
-        const chain = try load(sh, a, f.chain, f.abs, git, o);
-        const names = try sh.listDir(a, f.abs);
+        const names = try sh.listKinds(a, f.abs);
+        // A name the listing lacks is missing, so only a listed `.git` needs the stat.
+        const git = f.git or (contains(names, ".git") and try isRepo(sh, a, f.abs));
+        const chain = try load(sh, a, f.chain, f.abs, git, o, names);
         var k = names.len;
         while (k > 0) {
             k -= 1;
-            const name = names[k];
+            const name = names[k].name;
             if (!o.hidden and name[0] == '.') continue;
             const child = try join(a, f.abs, name);
             // The walk takes a link as a name of its own unless it follows links, as the
-            // `ignore` crate's WalkBuilder::follow_links decides.
-            const l = sh.lstat(a, child);
-            const is_link = if (l) |r| r.meta.mode & files.mode_type == files.mode_link else false;
-            const link = is_link and (!o.follow or sh.stat(a, child) == null);
-            const dir = !link and sh.isDir(a, child);
+            // `ignore` crate's WalkBuilder::follow_links decides. The listing's kind answers
+            // for any other name, as a directory entry's type does.
+            const is_link = names[k].kind == 'l';
+            const followed = if (is_link and o.follow) sh.stat(a, child) else null;
+            const link = is_link and followed == null;
+            const dir = if (followed) |r| r.whole else names[k].kind == 'd';
             const ignored = decide(a, chain, child, dir) catch null;
             if (ignored orelse false) continue;
             try stack.append(a, .{

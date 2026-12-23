@@ -40,12 +40,8 @@ fn union2(a: Allocator, x: []const Item, y: []const Item) Error![]Item {
     assert(y.len <= max_len);
     var out: std.ArrayList(Item) = .empty;
     try out.appendSlice(a, x);
-    for (y) |item| {
-        const found = for (x) |o| {
-            if (std.mem.eql(u8, o.path, item.path)) break true;
-        } else false;
-        if (!found) try out.append(a, item);
-    }
+    const known = try pathSet(a, x);
+    for (y) |item| if (!known.contains(item.path)) try out.append(a, item);
     work.sortItems(out.items);
     return out.items;
 }
@@ -55,9 +51,10 @@ fn untracked(r: *const Repo, index_items: []const Item, collapse: bool) Error![]
     assert(index_items.len <= max_len);
     var ig: work.Ignore = .{};
     var out: std.ArrayList(Bytes) = .empty;
+    const known = try pathSet(r.a, index_items);
     for (try work.walk(r, &ig)) |f| {
         if (f.ignored or f.dir) continue;
-        if (tracked(index_items, f.path)) continue;
+        if (known.contains(f.path)) continue;
         const shown = if (collapse) try collapsed(r.a, index_items, f.path) else f.path;
         if (out.items.len > 0 and std.mem.eql(u8, out.items[out.items.len - 1], shown)) continue;
         try out.append(r.a, shown);
@@ -66,11 +63,14 @@ fn untracked(r: *const Repo, index_items: []const Item, collapse: bool) Error![]
     return out.items;
 }
 
-fn tracked(items: []const Item, path: Bytes) bool {
+/// The paths of `items`, so a walk asks about each file at once instead of scanning them.
+fn pathSet(a: Allocator, items: []const Item) Error!std.StringHashMapUnmanaged(void) {
     assert(items.len <= max_len);
-    assert(path.len <= max_len);
-    for (items) |i| if (std.mem.eql(u8, i.path, path)) return true;
-    return false;
+    var set: std.StringHashMapUnmanaged(void) = .empty;
+    try set.ensureTotalCapacity(a, @intCast(items.len));
+    for (items) |i| set.putAssumeCapacity(i.path, {});
+    assert(set.count() <= items.len);
+    return set;
 }
 
 fn collapsed(a: Allocator, items: []const Item, path: Bytes) Error!Bytes {
@@ -474,8 +474,9 @@ pub fn lsFiles(c: *Ctx, args: []const Bytes) Error!u8 {
     var list: std.ArrayList(Bytes) = .empty;
     if (others) {
         var ig: work.Ignore = .{};
+        const known = try pathSet(c.a, idx);
         for (try work.walk(&r, &ig)) |f| {
-            if (f.dir or tracked(idx, f.path)) continue;
+            if (f.dir or known.contains(f.path)) continue;
             if (standard and f.ignored) continue;
             try list.append(c.a, f.path);
         }
