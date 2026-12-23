@@ -1218,6 +1218,20 @@ export fn zembed_job_settle(job: *Job, token: u64, reply: Str) i32 {
     return 0;
 }
 
+/// Cancels a run of `zembed_sandbox_exec` or `zembed_session_exec`. The next step reports the
+/// core's cancelled result, and a settle after it changes nothing. A run that already ended
+/// keeps its result. Another job refuses as `Unsupported`, and its host stops driving it.
+export fn zembed_job_cancel(job: *Job) i32 {
+    if (job.box.calling.held()) return comptime index("Busy");
+    const steps = switch (job.kind) {
+        .steps => |steps| steps,
+        .invoke, .cell, .turn, .script => return comptime index("Unsupported"),
+    };
+    steps.cancel();
+    assert(job.kind == .steps);
+    return 0;
+}
+
 /// Writes the result the `done` step reported, or fails with `NotPaused` before it.
 export fn zembed_job_result(job: *Job, out: *Buf) i32 {
     const result = job.result orelse return comptime index("NotPaused");

@@ -1370,6 +1370,14 @@ pub const Steps = struct {
         steps.outcome = .stopped(steps.shared.allocator, ending);
     }
 
+    /// Stop the run for its caller. The next `step` returns `done` with a cancelled outcome,
+    /// and a later settle changes nothing. A run that already ended keeps its outcome. A
+    /// session's turn stops mid-run, so the session stays unavailable until a restore.
+    pub fn cancel(steps: *Steps) void {
+        if (steps.outcome == null) steps.stop(.cancelled);
+        assert(steps.outcome != null);
+    }
+
     pub fn deinit(steps: *Steps) void {
         const gpa = steps.shared.allocator;
         if (steps.attached) steps.job.detach();

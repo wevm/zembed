@@ -458,13 +458,18 @@ pub(crate) async fn drive(
     let mut work = Work::default();
     let mut seen = shared.generation();
     // A signal that is already complete stops the job before it emits an event or starts work.
+    // The core ends an exec run with its cancelled result, and another job stops here.
+    let mut stopped = false;
     if let Some(signal) = &mut cancel
         && signal
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))
             .is_ready()
     {
-        return Err(Error::Canceled.into());
+        if job.cancel().is_err() {
+            return Err(Error::Canceled.into());
+        }
+        stopped = true;
     }
     loop {
         let step = job.step()?;
@@ -496,11 +501,14 @@ pub(crate) async fn drive(
         // Return control between steps, so a slice loop never starves the executor.
         let slice = step.get("progress").and_then(Value::as_str) == Some("slice");
         let mut yielded = false;
+        let mut fired = false;
         let next = poll_fn(|cx| {
-            if let Some(signal) = &mut cancel
+            if !stopped
+                && let Some(signal) = &mut cancel
                 && signal.as_mut().poll(cx).is_ready()
             {
-                return Poll::Ready(Err(Error::Canceled));
+                fired = true;
+                return Poll::Ready(Ok(None));
             }
             if slice {
                 if yielded {
@@ -517,6 +525,13 @@ pub(crate) async fn drive(
             work.poll(cx).map(|reply| reply.map(Some))
         })
         .await?;
+        // A run the core cancels reports its cancelled result on the next step.
+        if fired {
+            if job.cancel().is_err() {
+                return Err(Error::Canceled.into());
+            }
+            stopped = true;
+        }
         seen = shared.generation();
         if let Some((token, reply)) = next {
             job.settle(token, &reply)?;

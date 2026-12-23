@@ -118,6 +118,7 @@ export type Exports = {
   zembed_job_checkpoint(job: number, out: number): number
   zembed_job_snapshot(job: number, out: number): number
   zembed_job_answers(job: number, out: number): number
+  zembed_job_cancel(job: number): number
   zembed_session_close(session: number): number
   zembed_job_release(job: number): void
   zembed_images_build(scripts: number, out: number): number

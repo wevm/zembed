@@ -773,6 +773,38 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   process.stdout.write(`Differential (${count - 1}): option keys, limit values and file times.\n`)
 }
 
+// The core ends a cancelled run with its own result: no output, logs or stored values, and a
+// tool's late reply changes nothing. TypeScript aborts during a call, and Rust and Swift
+// cancel before the first step.
+{
+  const controller = new AbortController()
+  await using box = await Sandbox.create({
+    tools: [
+      javascript(),
+      tool({
+        actions: {
+          hold: () => {
+            controller.abort()
+            return new Promise(() => {})
+          },
+        },
+        name: 'clock',
+      }),
+    ],
+  })
+  const run = await box.js.exec("text('started'); await tools.clock.hold(); text('late')", {
+    signal: controller.signal,
+  })
+  assert.deepEqual(run, { logs: [], output: [], status: 'cancelled', stored: {} })
+  for (const path of [rust, ...(swift ? [swift] : [])])
+    assert.equal(
+      child.execFileSync(path, ['--cancel'], { encoding: 'utf8', input: '', timeout: 60000 }),
+      'cancel:cancelled|',
+      path,
+    )
+  process.stdout.write(`Differential (${count - 1}): the core's cancelled result.\n`)
+}
+
 // The core lends a session to one turn at a time. Another turn waits as busy, a finished
 // manual turn returns the session, and releasing a waiting turn closes the session. Rust and
 // Swift borrow or own their turns, so they check only the release.

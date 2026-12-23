@@ -318,6 +318,9 @@ int32_t zembed_job_state(zembed_job *job, zembed_buf *out);
 int32_t zembed_job_delta(zembed_job *job, zembed_buf *out);
 // The result the done step reported, which every later step repeats.
 int32_t zembed_job_result(zembed_job *job, zembed_buf *out);
+// Cancels an exec run, whose next step reports the cancelled result. A run that ended
+// keeps its result, and another job returns Unsupported.
+int32_t zembed_job_cancel(zembed_job *job);
 // A NaN `now` leaves a deterministic cell's clock where it is.
 int32_t zembed_job_resolve(zembed_job *job, uint32_t id, zembed_str value, double now);
 int32_t zembed_job_reject(zembed_job *job, uint32_t id, zembed_str message, double now);

@@ -538,7 +538,8 @@ async function drive(
   options.signal?.addEventListener('abort', waker)
   try {
     while (true) {
-      if (options.signal?.aborted) return undefined
+      // The core ends an exec run with its cancelled result, and another job stops here.
+      if (options.signal?.aborted && core.exports.zembed_job_cancel(job)) return undefined
       // A settle can commit, as a fetch reply finishes its receipt, so it shares the step's call.
       const replies = settled.splice(0)
       const { bytes, status } = await call(machine, () => {
@@ -982,12 +983,11 @@ function files(handle: Handle): Files {
   }
 }
 
-// Result JSON already has the shape of `Result`. A stop without one reads as cancelled.
+// Result JSON already has the shape of `Result`, the core's cancelled result included. A cell
+// the core cannot cancel stops without one, which reads as cancelled.
 function result(stop: Stop | undefined): Result {
   if (!stop || !('done' in stop)) return cancelled
-  const value = stop.done as Result
-  if (value?.status === 'cancelled') return cancelled
-  return value
+  return stop.done as Result
 }
 
 function javascript(handle: Handle): Namespaces['js'] {
@@ -1014,6 +1014,7 @@ function javascript(handle: Handle): Namespaces['js'] {
         onEvent: undefined,
         signal: undefined,
       })
+      // An aborted signal returns before the core starts a run, its journal reads included.
       if (options.signal?.aborted) return cancelled
       if (options.id !== undefined && machine.store) await journal(machine)
       const job = await call(machine, () =>

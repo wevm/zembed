@@ -178,6 +178,7 @@ unsafe extern "C" {
     fn zembed_job_settle(job: *mut c_void, token: u64, reply: Str) -> i32;
     fn zembed_job_delta(job: *mut c_void, out: *mut Buf) -> i32;
     fn zembed_job_result(job: *mut c_void, out: *mut Buf) -> i32;
+    fn zembed_job_cancel(job: *mut c_void) -> i32;
     fn zembed_job_resolve(job: *mut c_void, id: u32, value: Str, now: f64) -> i32;
     fn zembed_job_reject(job: *mut c_void, id: u32, message: Str, now: f64) -> i32;
     fn zembed_job_proceed(job: *mut c_void) -> i32;
@@ -1525,6 +1526,14 @@ impl Job {
                 now.unwrap_or(f64::NAN),
             )
         })
+    }
+
+    /// Cancel an exec run, whose next step reports the core's cancelled result. Another job
+    /// returns `Error::Unsupported`.
+    pub(crate) fn cancel(&self) -> Result<(), Error> {
+        let _steps = self.owner.lock();
+        // SAFETY: The job is live.
+        checked(unsafe { zembed_job_cancel(self.ptr()) })
     }
 
     pub(crate) fn proceed(&self) -> Result<(), Error> {

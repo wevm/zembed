@@ -38,6 +38,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--times") {
         return file_times(&mut out);
     }
+    if source.as_deref() == Some("--cancel") {
+        return cancelled_run(&mut out);
+    }
     if source.as_deref() == Some("--abandoned-turn") {
         return abandoned_turn(&mut out);
     }
@@ -1930,6 +1933,30 @@ fn file_times(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     };
     let line = [f64::NAN, 9.3e12, 9.2e12].map(attempt).join(",");
     write!(out, "times:{line}|")?;
+    Ok(())
+}
+
+/// A run whose signal already fired ends with the core's cancelled result.
+fn cancelled_run(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::create(sandbox::Create {
+        tools: vec![sandbox::javascript()],
+        ..sandbox::Create::default()
+    })?;
+    let run = block(sandbox.js.exec_with(
+        "text('started')",
+        sandbox::Exec {
+            cancel: Some(Box::pin(std::future::ready(()))),
+            ..sandbox::Exec::default()
+        },
+    ));
+    let line = match run {
+        Ok(_) => "ok",
+        Err(RunError::Cancelled { output, logs }) if output.is_empty() && logs.is_empty() => {
+            "cancelled"
+        }
+        Err(_) => "other",
+    };
+    write!(out, "cancel:{line}|")?;
     Ok(())
 }
 

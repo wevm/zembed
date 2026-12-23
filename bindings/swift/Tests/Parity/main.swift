@@ -459,6 +459,23 @@ func fileTimes() async throws {
   write("times:\(results.joined(separator: ","))|")
 }
 
+// A run whose task is already cancelled ends with the core's cancelled result.
+func cancelledRun() async throws {
+  let sandbox = try await Sandbox.create(Create(tools: [javascript()]))
+  let task = Task { () -> String in
+    withUnsafeCurrentTask { $0?.cancel() }
+    do {
+      _ = try await sandbox.js.exec("text('started')")
+      return "ok"
+    } catch RunError.cancelled {
+      return "cancelled"
+    } catch {
+      return "other"
+    }
+  }
+  write("cancel:\(await task.value)|")
+}
+
 // Releasing a waiting turn closes its session in the core.
 func abandonedTurn() async throws {
   let sandbox = try await Sandbox.create(Create(tools: [javascript()]))
@@ -1106,6 +1123,7 @@ case "--rules": try await rules()
 case "--replies": try await failedCalls()
 case "--limits": try await cellLimits()
 case "--times": try await fileTimes()
+case "--cancel": try await cancelledRun()
 case "--abandoned-turn": try await abandonedTurn()
 case "--manual": try await manual(rest[0], rest[1], stdin())
 case "--incompatible": try await incompatible(rest[0], stdin())

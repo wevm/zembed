@@ -26,7 +26,8 @@ enum Driver {
         return (0, "{}")
       }
       while true {
-        if Task.isCancelled { throw RunError.cancelled }
+        // The core ends an exec run with its cancelled result, and another job stops here.
+        if Task.isCancelled, zembed_job_cancel(job) != 0 { throw RunError.cancelled }
         var out = zembed_buf(ptr: nil, len: 0)
         let status = zembed_job_step(job, &out)
         let step = Core.json(out)
@@ -40,7 +41,10 @@ enum Driver {
         default: break
         }
         // A child throws only when cancellation interrupts its wait.
-        guard let (token, reply) = try? await group.next(), !Task.isCancelled else { throw RunError.cancelled }
+        guard let (token, reply) = try? await group.next(), !Task.isCancelled else {
+          if Task.isCancelled, zembed_job_cancel(job) == 0 { continue }
+          throw RunError.cancelled
+        }
         if token == 0 {
           group.addTask {
             var events = wake.stream.makeAsyncIterator()
