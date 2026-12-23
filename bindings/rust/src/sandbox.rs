@@ -1169,7 +1169,11 @@ impl Sandbox {
             installed.sync,
             installed.backends,
         );
-        let files: Vec<&[u8]> = options.files.iter().map(|(_, data)| data.as_slice()).collect();
+        let files: Vec<&[u8]> = options
+            .files
+            .iter()
+            .map(|(_, data)| data.as_slice())
+            .collect();
         let owner = Owner::open(&json.to_string(), &files, host, options.store)?;
         let shared = Arc::new(Shared {
             owner: Arc::clone(&owner),
