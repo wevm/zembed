@@ -27,6 +27,20 @@ public struct Stat: Sendable, Equatable {
     ctimeMs = json["ctimeMs"]?.number ?? 0
     birthtimeMs = json["birthtimeMs"]?.number ?? 0
   }
+
+  // `zembed_stat`: type 0 is a file, 1 a directory and 2 a symbolic link.
+  init(_ raw: zembed_stat) {
+    type = [Kind.file, .directory, .symlink][Int(min(raw.type, 2))]
+    size = UInt64(raw.size)
+    mode = raw.mode
+    uid = raw.uid
+    gid = raw.gid
+    nlink = raw.nlink
+    atimeMs = raw.atime_ms
+    mtimeMs = raw.mtime_ms
+    ctimeMs = raw.ctime_ms
+    birthtimeMs = raw.birthtime_ms
+  }
 }
 
 /// One private volume revision: the machine's 16-byte incarnation and a revision number.
@@ -190,26 +204,61 @@ public struct Files: Sendable {
     return Json(parsing: Data(bytes)) ?? .null
   }
 
-  /// File bytes cross the core raw: a write's payload beside its options, a read's reply as is.
-  private func bytes(_ action: String, _ input: Json, _ data: [UInt8]) async throws -> [UInt8] {
+  // A binary read or listing copies into one host allocation, which the core sizes once
+  // while it holds the sandbox's lock.
+  private func reserved(_ call: (UnsafePointer<zembed_reserve>, UnsafeMutablePointer<zembed_str>) -> Int32) throws -> [UInt8] {
+    final class Lent { var bytes: UnsafeMutablePointer<UInt8>?; var count = 0 }
+    let lent = Lent()
+    defer { lent.bytes?.deallocate() }
+    var reserve = zembed_reserve(
+      context: Unmanaged.passUnretained(lent).toOpaque(),
+      allocate: { context, len in
+        let lent = Unmanaged<Lent>.fromOpaque(context!).takeUnretainedValue()
+        lent.bytes = UnsafeMutablePointer<UInt8>.allocate(capacity: max(Int(len), 1))
+        lent.count = Int(len)
+        return lent.bytes
+      })
+    var out = zembed_str()
+    try Core.check(call(&reserve, &out))
+    guard let bytes = lent.bytes else { return [] }
+    return Array(UnsafeBufferPointer(start: bytes, count: lent.count))
+  }
+
+  // A write's bytes and its commit cross the core with no JSON.
+  private func write(_ mode: UInt32, _ path: String, _ data: [UInt8]) async throws -> Commit {
     try await handle.pended {
-      try Core.with(action) { name in
-        try Core.with(input.text) { text in
-          try Core.with(data) { raw in
-            try Core.buffer { zembed_sandbox_fs_bytes(handle.raw, name, text, raw, $0) }
-          }
+      try Core.with(path) { name in
+        try Core.with(data) { raw in
+          var commit = zembed_commit()
+          try Core.check(zembed_sandbox_fs_write(handle.raw, mode, name, raw, &commit))
+          if commit.status != 0 { return .conflict }
+          let token = withUnsafeBytes(of: commit.incarnation) { $0.map { String(format: "%02x", $0) }.joined() }
+          let written = withUnsafeBytes(of: commit.path) { String(decoding: $0.prefix(Int(commit.path_len)), as: UTF8.self) }
+          return .committed(paths: [written], version: Version(token: "\(token):\(commit.revision)"))
         }
+      }
+    }
+  }
+
+  private func stat(_ path: String, follow: UInt32) async throws -> Stat {
+    try await handle.pended {
+      try Core.with(path) { name in
+        var out = zembed_stat()
+        try Core.check(zembed_sandbox_fs_stat(handle.raw, name, follow, &out))
+        return Stat(out)
       }
     }
   }
 
   /// Reads the whole file, or up to `length` bytes at `offset`.
   public func readFile(_ path: String, offset: UInt64? = nil, length: UInt32? = nil) async throws -> [UInt8] {
-    var input: JsonObject = ["path": .string(path), "encoding": "buffer"]
-    if offset != nil || length != nil {
-      input["range"] = ["offset": .number(Double(offset ?? 0)), "length": .number(Double(length ?? UInt32.max))]
+    try await handle.pended {
+      try Core.with(path) { name in
+        try reserved { reserve, out in
+          zembed_sandbox_fs_read(handle.raw, name, offset ?? 0, length ?? UInt32.max, reserve, out)
+        }
+      }
     }
-    return try await bytes("readFile", .object(input), [])
   }
 
   /// Reads a whole file as UTF-8.
@@ -257,8 +306,8 @@ public struct Files: Sendable {
 
   @discardableResult
   public func writeFile(_ path: String, bytes: [UInt8], mode: WriteMode = .upsert) async throws -> Commit {
-    let reply = try await self.bytes("writeFile", ["path": .string(path), "mode": .string(mode.rawValue)], bytes)
-    return Commit(Json(parsing: Data(reply)) ?? .null)
+    let modes: [WriteMode: UInt32] = [.upsert: 0, .create: 1, .replace: 2]
+    return try await write(modes[mode]!, path, bytes)
   }
 
   /// Appends at the end of a file, creating a missing file under an existing directory.
@@ -269,18 +318,25 @@ public struct Files: Sendable {
 
   @discardableResult
   public func appendFile(_ path: String, bytes: [UInt8]) async throws -> Commit {
-    Commit(Json(parsing: Data(try await self.bytes("appendFile", ["path": .string(path)], bytes))) ?? .null)
+    try await write(3, path, bytes)
   }
 
-  public func stat(_ path: String) async throws -> Stat { Stat(try await call("stat", ["path": .string(path)])) }
-  public func lstat(_ path: String) async throws -> Stat { Stat(try await call("lstat", ["path": .string(path)])) }
+  public func stat(_ path: String) async throws -> Stat { try await stat(path, follow: 1) }
+  public func lstat(_ path: String) async throws -> Stat { try await stat(path, follow: 0) }
   public func access(_ path: String) async throws { try await call("access", ["path": .string(path)]) }
   public func realpath(_ path: String) async throws -> String { try await call("realpath", ["path": .string(path)]).string ?? "" }
   public func mkdtemp(_ prefix: String) async throws -> String { try await call("mkdtemp", ["path": .string(prefix)]).string ?? "" }
   public func readlink(_ path: String) async throws -> String { try await call("readlink", ["path": .string(path)]).string ?? "" }
 
   public func readdir(_ path: String) async throws -> [String] {
-    (try await call("readdir", ["path": .string(path)]).array ?? []).compactMap(\.string)
+    let names = try await handle.pended {
+      try Core.with(path) { name in
+        try reserved { reserve, out in zembed_sandbox_fs_readdir(handle.raw, name, reserve, out) }
+      }
+    }
+    return names.isEmpty ? [] : names.split(separator: 0, omittingEmptySubsequences: false).map {
+      String(decoding: $0, as: UTF8.self)
+    }
   }
 
   /// Lists a directory with each entry's type, as Node's `withFileTypes` does.

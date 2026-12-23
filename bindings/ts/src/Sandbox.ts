@@ -16,6 +16,7 @@ import type {
   Permissions,
   Repository,
   Stat,
+  Stats,
   WholeFile,
 } from './Files.js'
 import * as Abi from './internal/Abi.js'
@@ -666,14 +667,103 @@ function fsCall(handle: Handle, action: string, input: Record<string, unknown>) 
   return bytes.length ? decode(bytes) : null
 }
 
-// File bytes cross the core raw: a write's payload as its own argument, a read's reply as is.
-function fsBytes(handle: Handle, action: string, input: Record<string, unknown>, data: Uint8Array) {
+// The binary file calls read their outputs before another call can change the volume. A read
+// lists the spans of the volume's pages, each an address and a length, and copies each byte
+// once, straight out of the pages.
+function fileRead(handle: Handle, p: string, offset: bigint, length: number) {
   const { core } = handle.machine
-  const { bytes, status } = core.with([action, JSON.stringify(input), data], (name, text, raw) =>
-    core.buffer((out) => core.exports.zembed_sandbox_fs_bytes(handle.raw, name, text, raw!, out)),
+  return core.path(p, (at, out) => {
+    check(core.exports.zembed_wasm_fs_read(handle.raw, at, offset, length, out))
+    const { bytes, words } = core.memory()
+    const list = words.getUint32(out, true)
+    const end = list + words.getUint32(out + 4, true)
+    let size = 0
+    for (let span = list; span < end; span += 8) size += words.getUint32(span + 4, true)
+    const data = owned(size)
+    for (let span = list, to = 0; span < end; span += 8) {
+      const ptr = words.getUint32(span, true)
+      const len = words.getUint32(span + 4, true)
+      data.set(bytes.subarray(ptr, ptr + len), to)
+      to += len
+    }
+    return data
+  })
+}
+
+// Every span overwrites the whole result, so a large read skips the zero fill of a new array
+// where the host offers unfilled memory, as Node's own readFile does. The allocation is never
+// pooled, so its buffer holds only the result.
+const unfilled = (globalThis as { Buffer?: { allocUnsafeSlow(size: number): Uint8Array } }).Buffer
+function owned(size: number) {
+  if (size < 65536 || !unfilled) return new Uint8Array(size)
+  return new Uint8Array(unfilled.allocUnsafeSlow(size).buffer, 0, size)
+}
+
+const fileTypes = ['file', 'directory', 'symlink'] as const
+
+// `zembed_stat`: four f64 times, then size, type, mode, nlink, uid and gid as u32s.
+function fileStat(handle: Handle, p: string, follow: number): Stats {
+  const { core } = handle.machine
+  return core.path(p, (at, out) => {
+    check(core.exports.zembed_sandbox_fs_stat(handle.raw, at, follow, out))
+    const { words } = core.memory()
+    return {
+      atimeMs: words.getFloat64(out, true),
+      birthtimeMs: words.getFloat64(out + 24, true),
+      ctimeMs: words.getFloat64(out + 16, true),
+      gid: words.getUint32(out + 52, true),
+      mode: words.getUint32(out + 40, true),
+      mtimeMs: words.getFloat64(out + 8, true),
+      nlink: words.getUint32(out + 44, true),
+      size: words.getUint32(out + 32, true),
+      type: fileTypes[words.getUint32(out + 36, true)]!,
+      uid: words.getUint32(out + 48, true),
+    }
+  })
+}
+
+const decoder = new TextDecoder()
+const writeModes = ['upsert', 'create', 'replace', 'append']
+
+function fileNames(handle: Handle, p: string) {
+  const { core } = handle.machine
+  return core.path(p, (at, out) => {
+    check(core.exports.zembed_sandbox_fs_readdir(handle.raw, at, 0, out))
+    const { bytes, words } = core.memory()
+    const ptr = words.getUint32(out, true)
+    const length = words.getUint32(out + 4, true)
+    return length ? decoder.decode(bytes.subarray(ptr, ptr + length)).split('\0') : []
+  })
+}
+
+const hexes = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, '0'))
+
+// `zembed_commit`: status, revision, the 16-byte incarnation, the path's length and its bytes.
+// Without a store, the core asks for each page's bytes through `host_upload`, so the bytes
+// cross once, straight into the volume. Text, appends and a store's writes stage them first.
+function fileWrite(handle: Handle, mode: number, p: string, data: string | Uint8Array) {
+  const { core, store } = handle.machine
+  const run = (write: (at: number, out: number) => number) =>
+    core.path(p, (at, out) => {
+      check(write(at, out))
+      const { bytes, words } = core.memory()
+      if (words.getUint32(out, true) !== 0) return { status: 'conflict' as const }
+      let version = ''
+      for (let i = 8; i < 24; i++) version += hexes[bytes[out + i]!]
+      const length = words.getUint32(out + 24, true)
+      return {
+        paths: [bytes.slice(out + 28, out + 28 + length)],
+        status: 'committed' as const,
+        version: `${version}:${words.getUint32(out + 4, true)}`,
+      }
+    })
+  if (typeof data !== 'string' && mode !== 3 && !store)
+    return core.upload(data, () =>
+      run((at, out) => core.exports.zembed_wasm_fs_write(handle.raw, mode, at, data.length, out)),
+    )
+  return core.with([data], (raw) =>
+    run((at, out) => core.exports.zembed_sandbox_fs_write(handle.raw, mode, at, raw!, out)),
   )
-  check(status)
-  return bytes
 }
 
 const encoder = new TextEncoder()
@@ -777,27 +867,31 @@ function files(handle: Handle): Files {
     live(handle)
     return pended(machine, () => call(machine, () => fsCall(handle, action, input)))
   }
-  // A string writes as text, and a byte array writes through the raw channel.
+  // Bytes and well-formed text write through the binary call, ill-formed text as JSON.
   const write = async (action: string, input: Record<string, unknown>, value: Bytes) => {
-    if (typeof value === 'string') return bytePaths(await fs(action, { ...input, data: value }))
+    if (typeof value === 'string' && !value.isWellFormed())
+      return bytePaths(await fs(action, { ...input, data: value }))
+    const mode = writeModes.indexOf(action === 'appendFile' ? 'append' : (input.mode as string))
+    if (mode < 0) return bytePaths(await fs(action, { ...input, data: value }))
+    if (typeof value === 'string') {
+      live(handle)
+      return direct(machine, () => fileWrite(handle, mode, input.path as string, value))
+    }
     if (!(value instanceof Uint8Array)) throw new HostError('unsupported')
     // Without a store the write runs before this call returns, so a fresh view of the caller's
     // bytes stands in for a copy. A store defers the write, so it takes a copy. Both read the
     // internal slots, so no getter on the caller's array runs.
     let bytes = machine.store ? new Uint8Array(value) : fresh(value)
     live(handle)
-    const reply = await pended(machine, () =>
-      call(machine, () => {
-        try {
-          return fsBytes(handle, action, input, bytes)
-        } catch (error) {
-          // A retry runs after the caller resumes, so it writes the bytes as they are now.
-          bytes = new Uint8Array(bytes)
-          throw error
-        }
-      }),
-    )
-    return bytePaths(decode(reply))
+    return direct(machine, () => {
+      try {
+        return fileWrite(handle, mode, input.path as string, bytes)
+      } catch (error) {
+        // A retry runs after the caller resumes, so it writes the bytes as they are now.
+        bytes = new Uint8Array(bytes)
+        throw error
+      }
+    })
   }
   const done = async (pending: Promise<unknown>) => {
     await pending
@@ -869,12 +963,21 @@ function files(handle: Handle): Files {
     edit: async (file, options) => (await fs('edit', { ...options, file })) as never,
     glob: async (pattern) => (await fs('glob', { path: pattern })) as string[],
     link: (p, dest) => done(fs('link', { dest, path: p })),
-    lstat: async (p) => (await fs('lstat', { path: p })) as never,
+    lstat: async (p) => {
+      if (typeof p !== 'string') return (await fs('lstat', { path: p })) as never
+      live(handle)
+      return direct(machine, () => fileStat(handle, p, 0))
+    },
     lutimes: (p, atime, mtime) =>
       done(fs('lutimes', { atime: seconds(atime), mtime: seconds(mtime), path: p })),
     mkdir: (p, options = {}) => done(fs('mkdir', { ...options, path: p })),
     mkdtemp: async (prefix) => (await fs('mkdtemp', { path: prefix })) as string,
-    readdir: async (p, options = {}) => (await fs('readdir', { ...options, path: p })) as never,
+    readdir: async (p, options = {}) => {
+      if (options.withFileTypes !== undefined || typeof p !== 'string')
+        return (await fs('readdir', { ...options, path: p })) as never
+      live(handle)
+      return direct(machine, () => fileNames(handle, p)) as never
+    },
     readFile: async (p, options) => {
       if (options === 'utf8')
         return (await fs('readFile', { encoding: 'utf8', path: path(p) })) as never
@@ -888,13 +991,11 @@ function files(handle: Handle): Files {
       )
         throw new HostError('invalid-range')
       // The core reads a 64-bit offset. Past 2^53 no file reaches, so the read is empty.
-      const offset = range && (range.offset > 2n ** 53n ? 2 ** 53 : Number(range.offset))
-      const input = range && { length: range.length, offset }
-      const read = { encoding: 'buffer', path: path(p), range: input }
+      const offset = range ? (range.offset > 2n ** 53n ? 2n ** 53n : range.offset) : 0n
+      const length = range ? Math.min(range.length, 0xffffffff) : 0xffffffff
+      const name = path(p)
       live(handle)
-      return (await pended(machine, () =>
-        call(machine, () => fsBytes(handle, 'readFile', read, new Uint8Array())),
-      )) as never
+      return direct(machine, () => fileRead(handle, name, offset, length)) as never
     },
     readlink: async (p) => (await fs('readlink', { path: p })) as string,
     readText: async (p, options = {}) => (await fs('readText', { ...options, path: p })) as never,
@@ -902,7 +1003,11 @@ function files(handle: Handle): Files {
     rename: (p, dest) => done(fs('rename', { dest, path: p })),
     rm: (p, options = {}) => done(fs('rm', { ...options, path: p })),
     rmdir: (p, options = {}) => done(fs('rmdir', { ...options, path: p })),
-    stat: async (p) => (await fs('stat', { path: p })) as never,
+    stat: async (p) => {
+      if (typeof p !== 'string') return (await fs('stat', { path: p })) as never
+      live(handle)
+      return direct(machine, () => fileStat(handle, p, 1))
+    },
     symlink: (target, p) => done(fs('symlink', { path: p, target })),
     truncate: async (p, length = 0) => {
       if (!Number.isSafeInteger(length) || length < 0) throw new HostError('invalid-range')
@@ -1812,6 +1917,18 @@ type Loads = {
   waiting: Set<Promise<void>>
 }
 
+// Runs a file call at once when no store orders it, so a call that the core answers adds no
+// promise of its own. A `pending` refusal falls back to the retries of `pended`.
+function direct<T>(machine: Machine, run: () => T): T | Promise<T> {
+  if (machine.store) return pended(machine, () => call(machine, run))
+  try {
+    return run()
+  } catch (error) {
+    if (!(error instanceof HostError) || error.code !== 'pending') throw error
+    return machine.loads.wait().then(() => pended(machine, run, 1))
+  }
+}
+
 function loads(): Loads {
   const state: Loads = {
     async wait() {
@@ -1823,8 +1940,8 @@ function loads(): Loads {
 }
 
 // Retries a file call the core refused with `pending` once the answers it waits on land.
-async function pended<T>(machine: Machine, run: () => Promise<T>): Promise<T> {
-  for (let tries = 0; ; tries++) {
+async function pended<T>(machine: Machine, run: () => T | Promise<T>, from = 0): Promise<T> {
+  for (let tries = from; ; tries++) {
     try {
       return await run()
     } catch (error) {
@@ -2139,10 +2256,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     clock: undefined,
     cwd: options.cwd,
     env: Object.entries(env).map(([name, value]) => ({ name, value })),
-    files: Object.entries(options.files ?? {}).map(([name, bytes]) => ({
-      data: base64(typeof bytes === 'string' ? encoder.encode(bytes) : bytes),
-      path: name,
-    })),
+    files: Object.keys(options.files ?? {}).map((name, slot) => ({ path: name, slot })),
     id,
     limits: options.limits ?? {},
     lite: !includeDefaults,
@@ -2152,6 +2266,11 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     store: undefined,
     tools: installed.map((item) => toolJson(item, custom)),
   })
+  // Each file's bytes go to the core by slot. The copies capture them before the first await,
+  // as the options' other values are.
+  const seeds = Object.values(options.files ?? {}).map((bytes) =>
+    typeof bytes === 'string' ? encoder.encode(bytes) : new Uint8Array(bytes),
+  )
   const selection = select([...(js ? [js] : []), ...(sh ? [sh] : []), ...(py ? [py] : [])])
   const module = js?.cells.module ?? fs?.module ?? (await Core.compile(selection))
   // Only `instance` and `driver` hold the module after this, and a close clears both.
@@ -2166,17 +2285,27 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     (custom.some((tool) => tool.sync) ? 8 : 0) |
     (backends.length ? 16 : 0)
   let driver = store && External.open(instance, store)
+  // The core reads the slots from a list of the spans `with` lays out.
+  const open = (core: Core.Instance, store: number, out: number) =>
+    core.with([json, ...seeds], (text, ...slots) => {
+      const size = 8 + slots.length * 8
+      const list = core.alloc(size)
+      try {
+        const { bytes, words } = core.memory()
+        words.setUint32(list, slots.length ? list + 8 : 0, true)
+        words.setUint32(list + 4, slots.length * 8, true)
+        slots.forEach((slot, i) => bytes.copyWithin(list + 8 + i * 8, slot, slot + 8))
+        return core.exports.zembed_wasm_open(text, list, 1, flags, store, out)
+      } finally {
+        core.exports.zembed_dealloc(list, size)
+      }
+    })
   const owner = await (async (core: Core.Instance, driver: External.Driver | undefined) => {
-    if (!driver)
-      return core.handle((out) =>
-        core.with([json], (text) => core.exports.zembed_wasm_open(text, 1, flags, 0, out)),
-      )
+    if (!driver) return core.handle((out) => open(core, 0, out))
     // An open loads every head before it changes anything. It names each head and block it
     // misses, and the host feeds them and opens again.
     while (true) {
-      const opened = core.handle((out) =>
-        core.with([json], (text) => core.exports.zembed_wasm_open(text, 1, flags, driver.raw, out)),
-      )
+      const opened = core.handle((out) => open(core, driver.raw, out))
       if (Abi.statuses[opened.status] === 'gap' && (await driver.fill())) continue
       if (!opened.status) await driver.flush()
       return opened

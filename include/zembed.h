@@ -203,6 +203,7 @@
 #define ZEMBED_BACKEND_STAT_BYTES 22ull
 #define ZEMBED_MAX_LIVE_BYTES 16777216ull
 #define ZEMBED_MAX_LIVE_PATH 4096ull
+#define ZEMBED_MAX_PATH 4096ull
 #define ZEMBED_IMAGE_HEAP_OFFSET 32768ull
 #define ZEMBED_IMAGE_STAMP_OFFSET 24ull
 #define ZEMBED_IMAGE_STAMP_MAGIC 2053796713ull
@@ -248,6 +249,9 @@ typedef struct {
   // operation ID of the guest call that makes it, empty outside a journaled call.
   uint32_t (*backend)(void *context, uint32_t op, const uint8_t *path, uint32_t path_len,
                       const uint8_t *arg, uint32_t arg_len, zembed_sink *sink);
+  // The bytes of each file the options name by `slot`, read only during the create call.
+  const zembed_str *files;
+  uint32_t files_len;
 } zembed_host;
 
 int32_t zembed_sandbox_create(zembed_str options, const zembed_host *host, zembed_sandbox **out);
@@ -270,6 +274,31 @@ int32_t zembed_sandbox_fs(zembed_sandbox *view, zembed_str action, zembed_str in
 // The owner's network receipts: "uncertain" lists lost hops, "reconcile" settles one.
 int32_t zembed_sandbox_net(zembed_sandbox *sandbox, zembed_str action, zembed_str input, zembed_buf *out);
 int32_t zembed_sandbox_fs_bytes(zembed_sandbox *view, zembed_str action, zembed_str input, zembed_str data, zembed_buf *out);
+// A host allocation a binary read fills. The core asks once, for the exact length, and
+// `allocate` must not reenter the core.
+typedef struct { void *context; uint8_t *(*allocate)(void *context, uint32_t len); } zembed_reserve;
+// A binary write's outcome: status 0 for committed and 1 for a conflict, the new version
+// and the path the volume wrote.
+typedef struct {
+  uint32_t status;
+  uint32_t revision;
+  uint8_t incarnation[16];
+  uint32_t path_len;
+  uint8_t path[ZEMBED_MAX_PATH];
+} zembed_commit;
+// A binary stat. `type` is 0 for a file, 1 for a directory and 2 for a symbolic link.
+typedef struct {
+  double atime_ms, mtime_ms, ctime_ms, birthtime_ms;
+  uint32_t size, type, mode, nlink, uid, gid;
+} zembed_stat;
+// File calls with no JSON. A read or listing with a reservation copies into it once.
+// Without one, `out` borrows the volume's bytes until the next call on the sandbox, which
+// only a single-threaded host can rely on. `length` UINT32_MAX reads to the end. A write's
+// `mode` is 0 to create or replace, 1 to create, 2 to replace and 3 to append.
+int32_t zembed_sandbox_fs_read(zembed_sandbox *view, zembed_str path, uint64_t offset, uint32_t length, const zembed_reserve *reserve, zembed_str *out);
+int32_t zembed_sandbox_fs_write(zembed_sandbox *view, uint32_t mode, zembed_str path, zembed_str data, zembed_commit *out);
+int32_t zembed_sandbox_fs_stat(zembed_sandbox *view, zembed_str path, uint32_t follow, zembed_stat *out);
+int32_t zembed_sandbox_fs_readdir(zembed_sandbox *view, zembed_str path, const zembed_reserve *reserve, zembed_str *out);
 // Runs a shell script as `sh -c`, in a job that zembed_job_step drives. A read of an
 // unloaded lazy file reports a "load" work item. Without a lazy mount each step runs one
 // slice and reports "slice", and a close between steps ends the job with Closed. The

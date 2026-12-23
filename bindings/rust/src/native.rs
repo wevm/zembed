@@ -83,6 +83,8 @@ struct RawHost {
     bytes: Option<extern "C" fn(*mut c_void, *mut u8, usize) -> bool>,
     sync_tool: Option<extern "C" fn(*mut c_void, Str, Str, *mut Str) -> i32>,
     backend: Option<Serve>,
+    files: *const Str,
+    files_len: u32,
 }
 
 // SAFETY: Every declaration matches include/zembed.h, which `zig build abi` checks against the
@@ -105,12 +107,28 @@ unsafe extern "C" {
     fn zembed_sandbox_declarations(view: *mut c_void, out: *mut Buf) -> i32;
     fn zembed_sandbox_fs(view: *mut c_void, action: Str, input: Str, out: *mut Buf) -> i32;
     fn zembed_sandbox_net(sandbox: *mut c_void, action: Str, input: Str, out: *mut Buf) -> i32;
-    fn zembed_sandbox_fs_bytes(
+    fn zembed_sandbox_fs_read(
         view: *mut c_void,
-        action: Str,
-        input: Str,
+        path: Str,
+        offset: u64,
+        length: u32,
+        reserve: *const Reserve,
+        out: *mut Str,
+    ) -> i32;
+    fn zembed_sandbox_fs_write(
+        view: *mut c_void,
+        mode: u32,
+        path: Str,
         data: Str,
-        out: *mut Buf,
+        out: *mut Commit,
+    ) -> i32;
+    fn zembed_sandbox_fs_stat(view: *mut c_void, path: Str, follow: u32, out: *mut FileStat)
+    -> i32;
+    fn zembed_sandbox_fs_readdir(
+        view: *mut c_void,
+        path: Str,
+        reserve: *const Reserve,
+        out: *mut Str,
     ) -> i32;
     fn zembed_sandbox_sh(view: *mut c_void, source: Str, out: *mut *mut c_void) -> i32;
     fn zembed_sandbox_sh_inspect(view: *mut c_void, source: Str, exec: u32, out: *mut Buf) -> i32;
@@ -219,6 +237,78 @@ fn checked(code: i32) -> Result<(), Error> {
 }
 
 // Runs a call that fills a buffer and returns the buffer's bytes with the status.
+/// `zembed_reserve`: the core asks once for the exact length and copies the bytes in.
+#[repr(C)]
+struct Reserve {
+    context: *mut c_void,
+    allocate: extern "C" fn(*mut c_void, u32) -> *mut u8,
+}
+
+extern "C" fn reserve(context: *mut c_void, len: u32) -> *mut u8 {
+    // SAFETY: `context` is the empty vector that `reserved` lends for one call, and the core
+    // calls this at most once during it.
+    let data = unsafe { &mut *context.cast::<Vec<u8>>() };
+    let Ok(len) = usize::try_from(len) else {
+        return ptr::null_mut();
+    };
+    if data.try_reserve_exact(len).is_err() {
+        return ptr::null_mut();
+    }
+    data.as_mut_ptr()
+}
+
+// Runs a binary read or listing whose bytes the core copies into one fresh vector.
+fn reserved(call: impl FnOnce(*const Reserve, *mut Str) -> i32) -> Result<Vec<u8>, HostError> {
+    let mut data = Vec::new();
+    let lent = Reserve {
+        context: (&raw mut data).cast(),
+        allocate: reserve,
+    };
+    let mut out = Str::of(&[]);
+    check(call(&raw const lent, &raw mut out))?;
+    if out.len == 0 {
+        return Ok(Vec::new());
+    }
+    if out.ptr != data.as_ptr() || out.len > data.capacity() {
+        return Err(HostError::Invalid);
+    }
+    // SAFETY: The core wrote `out.len` bytes at the start of the vector's allocation, which
+    // the check above confirms it reserved.
+    unsafe { data.set_len(out.len) };
+    Ok(data)
+}
+
+const _: () = assert!(crate::abi::bounds::MAX_PATH == 4096);
+
+/// `zembed_commit`: a binary write's outcome.
+#[repr(C)]
+pub(crate) struct Commit {
+    status: u32,
+    revision: u32,
+    incarnation: [u8; 16],
+    path_len: u32,
+    path: [u8; 4096],
+}
+
+/// A committed binary write: its path and version, or `None` for a conflict.
+pub(crate) type Wrote = Option<(Vec<u8>, [u8; 16], u32)>;
+
+/// `zembed_stat`: a binary stat. `kind` is 0 for a file, 1 for a directory, 2 for a link.
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct FileStat {
+    pub(crate) atime_ms: f64,
+    pub(crate) mtime_ms: f64,
+    pub(crate) ctime_ms: f64,
+    pub(crate) birthtime_ms: f64,
+    pub(crate) size: u32,
+    pub(crate) kind: u32,
+    pub(crate) mode: u32,
+    pub(crate) nlink: u32,
+    pub(crate) uid: u32,
+    pub(crate) gid: u32,
+}
+
 fn filled(call: impl FnOnce(*mut Buf) -> i32) -> (i32, Vec<u8>) {
     let mut out = Buf::empty();
     let code = call(&raw mut out);
@@ -822,14 +912,17 @@ unsafe impl Send for Owner {}
 unsafe impl Sync for Owner {}
 
 impl Owner {
-    /// Creates or restores a sandbox from its JSON options.
+    /// Creates or restores a sandbox from its JSON options, whose files name their bytes by
+    /// their index in `files`.
     pub(crate) fn open(
         options: &str,
+        files: &[&[u8]],
         host: Host,
         store: Option<Store>,
     ) -> Result<Arc<Self>, HostError> {
         let host = Box::new(host);
         let context = ptr::from_ref::<Host>(&host).cast_mut().cast::<c_void>();
+        let slots: Vec<Str> = files.iter().map(|data| Str::of(data)).collect();
         let raw_host = RawHost {
             size: u32::try_from(size_of::<RawHost>()).unwrap_or(u32::MAX),
             context,
@@ -844,11 +937,14 @@ impl Owner {
             bytes: (host.random.is_some() || cfg!(target_arch = "wasm32")).then_some(bytes as _),
             sync_tool: (!host.sync.is_empty()).then_some(sync_tool as _),
             backend: (!host.backends.is_empty()).then_some(serve as Serve),
+            files: slots.as_ptr(),
+            files_len: u32::try_from(slots.len()).map_err(|_| HostError::Limit)?,
         };
         let store_raw = store.as_ref().map_or(ptr::null_mut(), |s| s.0.0.as_ptr());
         let mut out = ptr::null_mut();
-        // SAFETY: The options and host struct live for the call. The core copies the struct
-        // and keeps `context`, which the returned owner keeps alive in `host`.
+        // SAFETY: The options, the file slots and the host struct live for the call. The core
+        // copies the struct, reads the slots only during the call and keeps `context`, which
+        // the returned owner keeps alive in `host`.
         check(unsafe {
             zembed_sandbox_open(
                 Str::of(options.as_bytes()),
@@ -1123,29 +1219,90 @@ impl Handle {
         Ok(out)
     }
 
-    /// Write `data` raw for `writeFile` and `appendFile`, or return a `readFile`'s raw bytes.
-    pub(crate) async fn fs_bytes(
+    /// Reads at most `length` bytes of `path` from `offset`, copied once into a new vector.
+    pub(crate) async fn file_read(
         &self,
-        action: &str,
-        input: &str,
-        data: &[u8],
+        path: &[u8],
+        offset: u64,
+        length: u32,
     ) -> Result<Vec<u8>, HostError> {
-        self.pended(|| self.fs_bytes_now(action, input, data)).await
+        self.pended(|| {
+            // SAFETY: The handle is live, the path outlives the call, and `reserved` lends a
+            // reservation and an output that outlive it.
+            reserved(|lent, out| unsafe {
+                zembed_sandbox_fs_read(self.ptr(), Str::of(path), offset, length, lent, out)
+            })
+        })
+        .await
     }
 
-    fn fs_bytes_now(&self, action: &str, input: &str, data: &[u8]) -> Result<Vec<u8>, HostError> {
-        // SAFETY: The handle is live, and every slice outlives the call.
-        let (code, out) = filled(|out| unsafe {
-            zembed_sandbox_fs_bytes(
-                self.ptr(),
-                Str::of(action.as_bytes()),
-                Str::of(input.as_bytes()),
-                Str::of(data),
-                out,
-            )
-        });
-        check(code)?;
-        Ok(out)
+    /// Writes `data` to `path`. `mode` is 0 to create or replace, 1 to create, 2 to replace
+    /// and 3 to append.
+    pub(crate) async fn file_write(
+        &self,
+        mode: u32,
+        path: &[u8],
+        data: &[u8],
+    ) -> Result<Wrote, HostError> {
+        self.pended(|| {
+            // The core writes the status and path length of every write, and the version and
+            // path of a commit, so no byte of the 4 KiB path is cleared first.
+            let mut out = std::mem::MaybeUninit::<Commit>::uninit();
+            // SAFETY: The handle is live, both slices outlive the call, and the core writes
+            // only within `out`.
+            check(unsafe {
+                zembed_sandbox_fs_write(
+                    self.ptr(),
+                    mode,
+                    Str::of(path),
+                    Str::of(data),
+                    out.as_mut_ptr(),
+                )
+            })?;
+            let out = out.as_ptr();
+            // SAFETY: A successful call wrote `status`.
+            if unsafe { (*out).status } != 0 {
+                return Ok(None);
+            }
+            // SAFETY: A commit wrote the revision, the incarnation, the path length and that
+            // many path bytes.
+            let (revision, incarnation, len) =
+                unsafe { ((*out).revision, (*out).incarnation, (*out).path_len) };
+            let len = usize::try_from(len).map_err(|_| HostError::Invalid)?;
+            if len > 4096 {
+                return Err(HostError::Invalid);
+            }
+            // SAFETY: The first `len` path bytes are initialized and within the array.
+            let written =
+                unsafe { std::slice::from_raw_parts((&raw const (*out).path).cast::<u8>(), len) };
+            Ok(Some((written.to_vec(), incarnation, revision)))
+        })
+        .await
+    }
+
+    /// Describes `path`, following a final link when `follow` holds.
+    pub(crate) async fn file_stat(&self, path: &[u8], follow: bool) -> Result<FileStat, HostError> {
+        self.pended(|| {
+            let mut out = FileStat::default();
+            // SAFETY: The handle is live, the path outlives the call, and the core writes only
+            // within `out`.
+            check(unsafe {
+                zembed_sandbox_fs_stat(self.ptr(), Str::of(path), u32::from(follow), &raw mut out)
+            })?;
+            Ok(out)
+        })
+        .await
+    }
+
+    /// A directory's names in byte order, each after a zero byte but the first.
+    pub(crate) async fn file_names(&self, path: &[u8]) -> Result<Vec<u8>, HostError> {
+        self.pended(|| {
+            // SAFETY: As in `file_read`.
+            reserved(|lent, out| unsafe {
+                zembed_sandbox_fs_readdir(self.ptr(), Str::of(path), lent, out)
+            })
+        })
+        .await
     }
 
     /// A job that `run::drive` runs to `{exitCode, stderr, stdout}`. It reports a load

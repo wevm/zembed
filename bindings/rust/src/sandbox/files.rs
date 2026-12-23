@@ -289,10 +289,6 @@ fn number(value: Option<&Value>) -> u32 {
         .unwrap_or_default()
 }
 
-fn float(value: Option<&Value>) -> f64 {
-    value.and_then(Value::as_f64).unwrap_or_default()
-}
-
 // A path crosses as a string when it is UTF-8 and as its bytes otherwise.
 fn path(bytes: &[u8]) -> Value {
     std::str::from_utf8(bytes).map_or_else(|_| bytes.to_vec().into(), Value::from)
@@ -526,7 +522,7 @@ impl Files {
     }
 
     async fn stats(&self, action: &str, bytes: &[u8]) -> Result<Stat, HostError> {
-        let stat = self.call(action, &json!({ "path": path(bytes) })).await?;
+        let stat = self.handle.file_stat(bytes, action == "stat").await?;
         // The volume's canonical name: the link itself for lstat, the target for stat.
         let canonical = if action == "lstat" {
             let (parent, name) = match bytes.iter().rposition(|&b| b == b'/') {
@@ -548,16 +544,20 @@ impl Files {
         };
         Ok(Stat {
             path: canonical,
-            size: number(stat.get("size")),
-            kind: FileType::parse(stat.get("type")),
-            mode: number(stat.get("mode")),
-            nlink: number(stat.get("nlink")),
-            uid: number(stat.get("uid")),
-            gid: number(stat.get("gid")),
-            atime_ms: float(stat.get("atimeMs")),
-            mtime_ms: float(stat.get("mtimeMs")),
-            ctime_ms: float(stat.get("ctimeMs")),
-            birthtime_ms: float(stat.get("birthtimeMs")),
+            size: stat.size,
+            kind: match stat.kind {
+                1 => FileType::Directory,
+                2 => FileType::Symlink,
+                _ => FileType::File,
+            },
+            mode: stat.mode,
+            nlink: stat.nlink,
+            uid: stat.uid,
+            gid: stat.gid,
+            atime_ms: stat.atime_ms,
+            mtime_ms: stat.mtime_ms,
+            ctime_ms: stat.ctime_ms,
+            birthtime_ms: stat.birthtime_ms,
         })
     }
 
@@ -690,11 +690,11 @@ impl Files {
     /// # Errors
     /// Rejects closed views and absent, non-directory or denied paths.
     pub async fn readdir(&self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, HostError> {
-        Ok(names(
-            &self
-                .call("readdir", &json!({ "path": path(bytes) }))
-                .await?,
-        ))
+        let names = self.handle.file_names(bytes).await?;
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(names.split(|&byte| byte == 0).map(<[u8]>::to_vec).collect())
     }
 
     /// Inspect each child in directory order. A symbolic link reports itself.
@@ -843,17 +843,8 @@ impl Files {
         bytes: &[u8],
         range: Option<(u64, u32)>,
     ) -> Result<Vec<u8>, HostError> {
-        let mut input = json!({ "path": path(bytes) });
-        if let Some((offset, length)) = range {
-            crate::set(
-                &mut input,
-                "range",
-                json!({ "offset": offset, "length": length }),
-            );
-        }
-        self.handle
-            .fs_bytes("readFile", &input.to_string(), &[])
-            .await
+        let (offset, length) = range.unwrap_or((0, u32::MAX));
+        self.handle.file_read(bytes, offset, length).await
     }
 
     /// Decode the whole file as Node does, replacing invalid UTF-8 with U+FFFD.
@@ -899,8 +890,7 @@ impl Files {
     /// # Errors
     /// Rejects closed or denied writes, absent parents and exhausted capacity.
     pub async fn append_file(&self, bytes: &[u8], data: &[u8]) -> Result<Commit, HostError> {
-        let input = json!({ "path": path(bytes) });
-        self.write("appendFile", &input, data).await
+        self.write(3, bytes, data).await
     }
 
     /// Create or unconditionally replace a file.
@@ -913,21 +903,25 @@ impl Files {
         mode: Mode,
     ) -> Result<Commit, HostError> {
         let mode = match mode {
-            Mode::Create => "create",
-            Mode::Replace => "replace",
-            Mode::Upsert => "upsert",
+            Mode::Upsert => 0,
+            Mode::Create => 1,
+            Mode::Replace => 2,
         };
-        let input = json!({ "path": path(bytes), "mode": mode });
-        self.write("writeFile", &input, data).await
+        self.write(mode, bytes, data).await
     }
 
-    // The bytes cross the core raw, beside the JSON options.
-    async fn write(&self, action: &str, input: &Value, data: &[u8]) -> Result<Commit, HostError> {
-        let reply = self
-            .handle
-            .fs_bytes(action, &input.to_string(), data)
-            .await?;
-        Ok(Commit::parse(&crate::native::json(&reply)))
+    // The bytes and the commit cross the core with no JSON.
+    async fn write(&self, mode: u32, bytes: &[u8], data: &[u8]) -> Result<Commit, HostError> {
+        Ok(match self.handle.file_write(mode, bytes, data).await? {
+            Some((path, incarnation, revision)) => Commit::Committed {
+                paths: [path],
+                version: Version {
+                    incarnation,
+                    revision,
+                },
+            },
+            None => Commit::Conflict,
+        })
     }
 
     /// Create a new file or replace a whole observed file.

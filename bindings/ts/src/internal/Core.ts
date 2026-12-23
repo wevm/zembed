@@ -47,6 +47,7 @@ export type Exports = {
   zembed_sink_reserve(sink: number, len: number): number
   zembed_wasm_open(
     options: number,
+    files: number,
     context: number,
     flags: number,
     store: number,
@@ -76,6 +77,23 @@ export type Exports = {
     view: number,
     action: number,
     input: number,
+    data: number,
+    out: number,
+  ): number
+  zembed_wasm_fs_read(
+    view: number,
+    path: number,
+    offset: bigint,
+    length: number,
+    out: number,
+  ): number
+  zembed_wasm_fs_write(view: number, mode: number, path: number, len: number, out: number): number
+  zembed_sandbox_fs_readdir(view: number, path: number, reserve: number, out: number): number
+  zembed_sandbox_fs_stat(view: number, path: number, follow: number, out: number): number
+  zembed_sandbox_fs_write(
+    view: number,
+    mode: number,
+    path: number,
     data: number,
     out: number,
   ): number
@@ -228,6 +246,8 @@ export async function instantiate(module: WebAssembly.Module, host: Host) {
         if (!result.failed) return 0
         return result.reply === undefined ? 2 : 1
       },
+      host_upload: (dest: number, start: number, len: number) =>
+        core!.uploaded(dest >>> 0, start >>> 0, len >>> 0),
       host_backend(
         _context: number,
         op: number,
@@ -298,9 +318,66 @@ function bind(exports: Exports) {
     }
     return { addresses, free: () => exports.zembed_dealloc(base, size) }
   }
+  // One region serves every binary file call: its output, the largest being a commit, then
+  // the path's pointer and length and its bytes. File calls never reenter the core.
+  const output = 4128
+  let region = 0
+  let room = 0
+  // The bytes an upload write copies from, set only during that call.
+  let source: Uint8Array | undefined
+  let memory = exports.memory.buffer
+  let bytes = new Uint8Array(memory)
+  let words = new DataView(memory)
+  function views() {
+    if (exports.memory.buffer === memory) return
+    memory = exports.memory.buffer
+    bytes = new Uint8Array(memory)
+    words = new DataView(memory)
+  }
   return {
     alloc,
     exports,
+    /** The core's memory as bytes and as words, refreshed after growth. */
+    memory() {
+      views()
+      return { bytes, words }
+    },
+    /**
+     * Calls `run` with `path` laid out in the file region and the region's output address. A
+     * path holds at most 4096 bytes, so the region grows only for a refused path.
+     */
+    path<T>(path: string | Uint8Array, run: (path: number, out: number) => T): T {
+      const need = output + 8 + (typeof path === 'string' ? path.length * 3 : path.length)
+      if (need > room) {
+        if (room) exports.zembed_dealloc(region, room)
+        room = 0
+        region = alloc(Math.max(need, 8192))
+        room = Math.max(need, 8192)
+      }
+      views()
+      const at = region + output
+      const length =
+        typeof path === 'string'
+          ? encoder.encodeInto(path, bytes.subarray(at + 8, region + room)).written
+          : (bytes.set(path, at + 8), path.length)
+      words.setUint32(at, at + 8, true)
+      words.setUint32(at + 4, length, true)
+      return run(at, region)
+    },
+    /** Runs `run` while the core's `host_upload` calls copy from `data`. */
+    upload<T>(data: Uint8Array, run: () => T): T {
+      source = data
+      try {
+        return run()
+      } finally {
+        source = undefined
+      }
+    },
+    /** Copies `len` bytes of the current upload at `start` into the core's memory at `dest`. */
+    uploaded(dest: number, start: number, len: number) {
+      views()
+      bytes.set(source!.subarray(start, start + len), dest)
+    },
     /** Calls `run` with each argument's address, then frees them. */
     with<T>(args: readonly (string | Uint8Array)[], run: (...addresses: number[]) => T): T {
       const { addresses, free } = strs(args)

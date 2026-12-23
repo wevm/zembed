@@ -159,6 +159,7 @@ export const bounds = {
   backendStatBytes: 22,
   maxLiveBytes: 16777216,
   maxLivePath: 4096,
+  maxPath: 4096,
   imageHeapOffset: 32768,
   imageStampOffset: 24,
   imageStampMagic: 2053796713,

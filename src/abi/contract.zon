@@ -293,6 +293,8 @@
         // The largest body and reply of one live mount effect, and the longest path it names.
         .{ .name = "max_live_bytes", .value = 16777216 },
         .{ .name = "max_live_path", .value = 4096 },
+        // The longest path a binary file call returns in its commit.
+        .{ .name = "max_path", .value = 4096 },
         // The offset of a stored image's heap. A runtime image records its library just before
         // it, which TypeScript reads to pick a core module before it loads one.
         .{ .name = "image_heap_offset", .value = 32768 },

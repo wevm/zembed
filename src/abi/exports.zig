@@ -168,6 +168,9 @@ const Host = extern struct {
     sync_tool: ?*const fn (?*anyopaque, Str, Str, *Str) callconv(.c) i32,
     /// Serves an fs tool created with `backend`. See `src/abi/backend.zig`.
     backend: ?backend.Call,
+    /// The bytes of each file the options name by `slot`, read only during the create call.
+    files: ?[*]const Str,
+    files_len: u32,
 };
 
 /// The status of an error, by its name in the contract's table.
@@ -216,6 +219,8 @@ const Box = struct {
     remotes: std.ArrayList(*backend.Remote) = .empty,
     /// The GitHub repositories the core serves, each fetching through one of `remotes`.
     repos: std.ArrayList(*sdk.github.GitHub) = .empty,
+    /// The page spans of the last read a JavaScript host made through `zembed_wasm_fs_read`.
+    runs: Sandbox.Files.Runs = .{ .gpa = gpa },
     /// Live view handles. Each holds the box until released.
     views: u32 = 0,
     released: bool = false,
@@ -419,8 +424,14 @@ export fn zembed_sandbox_open(options: Str, host: ?*const Host, store: ?*sdk.San
         .threaded = .init(gpa, .{}),
         .arena = .init(gpa),
         .sandbox = undefined,
-        .host = if (host) |h| h.* else std.mem.zeroes(Host),
+        .host = std.mem.zeroes(Host),
     };
+    // A host built against an older header passes a shorter struct, whose missing fields
+    // read as null.
+    if (host) |h| {
+        const known = @min(h.size, @sizeOf(Host));
+        @memcpy(std.mem.asBytes(&box.host)[0..known], std.mem.asBytes(h)[0..known]);
+    }
     const created = create(box, options.slice(), store) catch |err| {
         dropArena(box);
         box.threaded.deinit();
@@ -428,6 +439,8 @@ export fn zembed_sandbox_open(options: Str, host: ?*const Host, store: ?*sdk.San
         return status(err);
     };
     box.sandbox = created;
+    box.host.files = null;
+    box.host.files_len = 0;
     const handle = gpa.create(Handle) catch {
         box.sandbox.deinit();
         dropArena(box);
@@ -487,6 +500,7 @@ fn remoteAt(box: *Box, place: u32) wire.BackendError!*backend.Remote {
 fn dropArena(box: *Box) void {
     for (box.repos.items) |repo| repo.deinit();
     for (box.remotes.items) |remote| remote.deinit();
+    box.runs.spans.deinit(gpa);
     box.arena.deinit();
 }
 
@@ -503,6 +517,7 @@ fn create(box: *Box, text: []const u8, store: ?*sdk.Sandbox.Store) !Sandbox {
         .backend = if (box.host.backend != null) remoteOf else null,
         .github = if (box.host.backend != null) githubOf else null,
         .worker = if (box.host.backend != null) workerOf else null,
+        .slots = try slotsOf(arena, box.host),
     });
     var options = parsed.create;
     options.store = store;
@@ -520,6 +535,15 @@ fn create(box: *Box, text: []const u8, store: ?*sdk.Sandbox.Store) !Sandbox {
     }
     if (parsed.restore) return Sandbox.restore(gpa, io, options);
     return Sandbox.create(gpa, io, options);
+}
+
+// The host's file slots as slices, which point at its bytes in place.
+fn slotsOf(arena: Allocator, host: Host) ![]const []const u8 {
+    const files = host.files orelse return &.{};
+    const slots = try arena.alloc([]const u8, host.files_len);
+    for (files[0..host.files_len], slots) |file, *slot| slot.* = file.slice();
+    assert(slots.len == host.files_len);
+    return slots;
 }
 
 fn retire(box: *Box) void {
@@ -689,6 +713,133 @@ export fn zembed_sandbox_fs_bytes(handle: *Handle, action: Str, input: Str, data
     handle.files().hostBytes(gpa, action.slice(), input.slice(), data.slice(), &writer.writer) catch |err|
         return status(err);
     return written(&writer, out);
+}
+
+/// A binary write's outcome: `status` 0 for committed and 1 for a conflict, then the new
+/// version and the path the volume wrote.
+const Commit = extern struct {
+    status: u32,
+    revision: u32,
+    incarnation: [16]u8,
+    path_len: u32,
+    path: [abi.bounds.max_path]u8,
+};
+
+/// A binary `stat`. `type` is 0 for a file, 1 for a directory and 2 for a symbolic link.
+const Stat = extern struct {
+    atime_ms: f64,
+    mtime_ms: f64,
+    ctime_ms: f64,
+    birthtime_ms: f64,
+    size: u32,
+    type: u32,
+    mode: u32,
+    nlink: u32,
+    uid: u32,
+    gid: u32,
+};
+
+fn outputOf(reserve: ?*const Sandbox.Files.Reserve) Sandbox.Files.Sink {
+    return if (reserve) |r| .{ .reserve = r } else .borrow;
+}
+
+/// Reads at most `length` bytes of `path` from `offset`, with no JSON. With a reservation the
+/// core copies the bytes into the host's allocation. Without one, `out` borrows the volume's
+/// bytes until the next call on the sandbox, which only a single-threaded host can rely on.
+export fn zembed_sandbox_fs_read(
+    handle: *Handle,
+    path: Str,
+    offset: u64,
+    length: u32,
+    reserve: ?*const Sandbox.Files.Reserve,
+    out: *Str,
+) i32 {
+    out.* = .{ .ptr = null, .len = 0 };
+    const data = handle.files().readWindow(.{
+        .path = path.slice(),
+        .offset = offset,
+        .length = length,
+        .output = outputOf(reserve),
+    }) catch |err| return status(err);
+    assert(data.len <= length);
+    out.* = Str.of(data);
+    return 0;
+}
+
+/// Writes `data` to `path` with no JSON. `mode` 0 creates or replaces, 1 only creates, 2 only
+/// replaces, and 3 appends.
+export fn zembed_sandbox_fs_write(handle: *Handle, mode: u32, path: Str, data: Str, out: *Commit) i32 {
+    if (mode > 3) return comptime index("Invalid");
+    const files = handle.files();
+    const result = (if (mode == 3)
+        files.appendFile(.{ .path = path.slice(), .data = data.slice() })
+    else
+        files.writeFile(.{
+            .path = path.slice(),
+            .data = data.slice(),
+            .mode = switch (mode) {
+                0 => .upsert,
+                1 => .create,
+                else => .replace,
+            },
+        })) catch |err| return status(err);
+    return commit(result, out);
+}
+
+// Writes a binary write's outcome into `out`.
+fn commit(result: Sandbox.Files.Commit, out: *Commit) i32 {
+    out.status = @backingInt(std.meta.activeTag(result));
+    out.path_len = 0;
+    const committed = switch (result) {
+        .committed => |c| c,
+        else => return 0,
+    };
+    const target = committed.paths[0];
+    assert(target.len <= out.path.len);
+    out.revision = committed.version.revision;
+    out.incarnation = committed.version.machine;
+    out.path_len = @intCast(target.len);
+    @memcpy(out.path[0..target.len], target);
+    return 0;
+}
+
+/// Describes `path` with no JSON, following a final symbolic link when `follow` is 1.
+export fn zembed_sandbox_fs_stat(handle: *Handle, path: Str, follow: u32, out: *Stat) i32 {
+    if (follow > 1) return comptime index("Invalid");
+    const files = handle.files();
+    const options: Sandbox.Files.Path = .{ .path = path.slice() };
+    const stat = (if (follow == 1) files.stat(options) else files.lstat(options)) catch |err|
+        return status(err);
+    out.* = .{
+        .atime_ms = stat.atime_ms,
+        .mtime_ms = stat.mtime_ms,
+        .ctime_ms = stat.ctime_ms,
+        .birthtime_ms = stat.birthtime_ms,
+        .size = stat.size,
+        .type = @backingInt(stat.type),
+        .mode = stat.mode,
+        .nlink = stat.nlink,
+        .uid = stat.uid,
+        .gid = stat.gid,
+    };
+    return 0;
+}
+
+/// Lists a directory's names with no JSON, in byte order and each after a zero byte but the
+/// first, into `out` as `zembed_sandbox_fs_read` returns bytes. A name that is not UTF-8
+/// fails with `InvalidText`, as `readdir` does.
+export fn zembed_sandbox_fs_readdir(
+    handle: *Handle,
+    path: Str,
+    reserve: ?*const Sandbox.Files.Reserve,
+    out: *Str,
+) i32 {
+    out.* = .{ .ptr = null, .len = 0 };
+    const names = handle.files().names(path.slice(), outputOf(reserve)) catch |err|
+        return status(err);
+    if (!std.unicode.utf8ValidateSlice(names)) return comptime index("InvalidText");
+    out.* = Str.of(names);
+    return 0;
 }
 
 /// A job the host drives with `zembed_job_step`. Its result is `{exitCode, stderr, stdout}`.
@@ -1531,6 +1682,7 @@ const js = struct {
     extern "zembed" fn host_number(context: u32) f64;
     extern "zembed" fn host_bytes(context: u32, ptr: [*]u8, len: usize) bool;
     extern "zembed" fn host_sync(context: u32, name: *const Str, input: *const Str, out: *Str) i32;
+    extern "zembed" fn host_upload(dest: [*]u8, start: u32, len: u32) void;
     extern "zembed" fn host_backend(context: u32, op: u32, path: [*]const u8, path_len: u32, arg: [*]const u8, arg_len: u32, sink: *backend.Sink) u32;
 
     // The flags of `zembed_wasm_open`, one per callback the host serves.
@@ -1573,7 +1725,7 @@ const js = struct {
     }
 
     /// Opens a sandbox whose callbacks call the imports with `context`, one per bit of `flags`.
-    fn open(options: *const Str, context: u32, flags: u32, store: ?*sdk.Sandbox.Store, out: *?*Handle) callconv(.c) i32 {
+    fn open(options: *const Str, files: *const Buf, context: u32, flags: u32, store: ?*sdk.Sandbox.Store, out: *?*Handle) callconv(.c) i32 {
         // Context 0 reads as a null pointer, so the host numbers its sandboxes from 1.
         assert(context != 0);
         assert(flags < 32);
@@ -1586,8 +1738,52 @@ const js = struct {
             .bytes = if (flags & flag_bytes != 0) fill else null,
             .sync_tool = if (flags & flag_sync != 0) syncTool else null,
             .backend = if (flags & flag_files != 0) serve else null,
+            // `files` lists the slots as `Str`s, and its length counts their bytes.
+            .files = if (files.ptr) |ptr| @ptrCast(@alignCast(ptr)) else null,
+            .files_len = @intCast(files.len / @sizeOf(Str)),
         };
         return zembed_sandbox_open(options.*, &host, store, out);
+    }
+
+    fn upload(dest: [*]u8, start: u32, len: u32) callconv(.c) void {
+        host_upload(dest, start, len);
+    }
+
+    /// Writes as `zembed_sandbox_fs_write` does, with `len` bytes the host copies straight into
+    /// the volume's pages through `host_upload`, so no buffer stages them. An append, mode 3,
+    /// and a sandbox with a store refuse it with `Unsupported`.
+    fn fsWrite(handle: *Handle, mode: u32, path: *const Str, len: u32, out: *Commit) callconv(.c) i32 {
+        if (mode > 3) return comptime index("Invalid");
+        if (mode == 3) return comptime index("Unsupported");
+        const result = handle.files().writeUpload(.{
+            .path = path.slice(),
+            .upload = .{ .len = len, .copy = upload },
+            .mode = switch (mode) {
+                0 => .upsert,
+                1 => .create,
+                else => .replace,
+            },
+        }) catch |err| return status(err);
+        return commit(result, out);
+    }
+
+    /// Reads as `zembed_sandbox_fs_read` does without a reservation, and lists in `out` the
+    /// address and length of each span of the volume's own bytes. The host copies them before
+    /// its next call, so the read copies each byte once, into the host's array.
+    fn fsRead(handle: *Handle, path: *const Str, offset: u64, length: u32, out: *Buf) callconv(.c) i32 {
+        out.* = .{ .ptr = null, .len = 0 };
+        const runs = &handle.box.runs;
+        _ = runs.only("") catch unreachable;
+        _ = handle.files().readWindow(.{
+            .path = path.slice(),
+            .offset = offset,
+            .length = length,
+            .output = .{ .runs = runs },
+        }) catch |err| return status(err);
+        assert(runs.len <= length);
+        const spans = std.mem.sliceAsBytes(runs.spans.items);
+        out.* = .{ .ptr = @constCast(spans.ptr), .len = spans.len };
+        return 0;
     }
 
     const External = @import("external.zig").External;
@@ -1712,6 +1908,8 @@ comptime {
         @export(&js.alloc, .{ .name = "zembed_alloc" });
         @export(&js.dealloc, .{ .name = "zembed_dealloc" });
         @export(&js.open, .{ .name = "zembed_wasm_open" });
+        @export(&js.fsWrite, .{ .name = "zembed_wasm_fs_write" });
+        @export(&js.fsRead, .{ .name = "zembed_wasm_fs_read" });
         @export(&js.storeExternal, .{ .name = "zembed_store_external" });
         @export(&js.storeHead, .{ .name = "zembed_store_head" });
         @export(&js.storeBlock, .{ .name = "zembed_store_block" });

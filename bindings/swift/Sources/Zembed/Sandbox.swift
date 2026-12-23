@@ -147,7 +147,7 @@ public struct Create: Sendable {
     if let memoryBytes { limits["memoryBytes"] = .number(Double(memoryBytes)) }
     var fields: JsonObject = [
       "tools": .array(tools.map(\.json)),
-      "files": .array(files.map { ["path": .string($0.path), "data": .string(Base64.encode($0.data))] }),
+      "files": .array(files.indices.map { ["path": .string(files[$0].path), "slot": .number(Double($0))] }),
       "limits": .object(limits),
       "env": .array(env.keys.sorted().map { ["name": .string($0), "value": .string(env[$0]!)] }),
       "lite": .bool(lite), "restore": .bool(restore),
@@ -454,8 +454,21 @@ public final class Sandbox: @unchecked Sendable {
     let shared = Shared(create: options)
     var host = shared.host.host()
     var raw: OpaquePointer?
-    let status = Core.with(options.json(lite: lite, restore: restore).text) { text in
-      zembed_sandbox_open(text, &host, options.store?.raw, &raw)
+    // Each file's bytes go to the core by slot, as spans of one joined array.
+    let joined = options.files.flatMap(\.data)
+    let status = joined.withUnsafeBufferPointer { bytes in
+      var at = 0
+      let slots = options.files.map { file in
+        defer { at += file.data.count }
+        return zembed_str(ptr: bytes.baseAddress.map { $0 + at }, len: file.data.count)
+      }
+      return slots.withUnsafeBufferPointer { list in
+        host.files = list.baseAddress
+        host.files_len = UInt32(list.count)
+        return Core.with(options.json(lite: lite, restore: restore).text) { text in
+          zembed_sandbox_open(text, &host, options.store?.raw, &raw)
+        }
+      }
     }
     try Core.check(status)
     handle = Handle(raw: raw!, shared: shared, owner: nil, store: options.store)

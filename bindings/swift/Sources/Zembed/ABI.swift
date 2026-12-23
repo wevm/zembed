@@ -181,6 +181,7 @@ public enum Bounds {
   public static let backendStatBytes: UInt64 = 22
   public static let maxLiveBytes: UInt64 = 16_777_216
   public static let maxLivePath: UInt64 = 4096
+  public static let maxPath: UInt64 = 4096
   public static let imageHeapOffset: UInt64 = 32_768
   public static let imageStampOffset: UInt64 = 24
   public static let imageStampMagic: UInt64 = 2_053_796_713

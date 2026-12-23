@@ -23,6 +23,9 @@ pub const max_path = 4096;
 pub const max_roots = 8192;
 pub const max_file = blocks.max_file;
 pub const Reserve = blocks.Reserve;
+pub const Output = blocks.Output;
+pub const Runs = blocks.Runs;
+pub const Upload = blocks.Upload;
 pub const Meta = blocks.Meta;
 pub const mode_type = blocks.mode_type;
 pub const mode_file = blocks.mode_file;
@@ -258,15 +261,24 @@ fn below(base: Bytes, path: Bytes) bool {
     return path.len > base.len and path[base.len] == '/' and std.mem.startsWith(u8, path, base);
 }
 
-/// The first index of `keys`, which are sorted, whose name is not less than `name`.
-fn lowerBound(keys: []const Bytes, name: Bytes) u32 {
+/// The first index of `keys`, which are sorted, whose name is not less than `base` followed
+/// by `byte`. It compares each name once, without joining the two.
+fn joinedBound(keys: []const Bytes, base: Bytes, byte: u8) u32 {
     var lo: usize = 0;
     var hi: usize = keys.len;
     while (lo < hi) {
         const mid = lo + (hi - lo) / 2;
-        if (std.mem.lessThan(u8, keys[mid], name)) lo = mid + 1 else hi = mid;
+        const key = keys[mid];
+        const n = @min(key.len, base.len);
+        const before = switch (std.mem.order(u8, key[0..n], base[0..n])) {
+            .lt => true,
+            .gt => false,
+            .eq => key.len <= base.len or key[base.len] < byte,
+        };
+        if (before) lo = mid + 1 else hi = mid;
     }
     assert(lo <= keys.len);
+    assert(lo == keys.len or !std.mem.lessThan(u8, keys[lo], base));
     return @intCast(lo);
 }
 
@@ -408,7 +420,15 @@ fn subset(volume: *const Volume, roots: Bytes, child: Bytes) Error!void {
 // only a bucket selector. File identity always requires exact byte equality.
 const NameContext = struct {
     pub fn hash(_: @This(), name: Bytes) u64 {
-        return std.hash.Fnv1a_64.hash(name);
+        // FNV-1a leaves the top bits, which the map keeps as each slot's fingerprint, nearly
+        // equal for paths that differ near the end. murmur3's finalizer spreads every byte
+        // over all 64 bits with 64-bit multiplies only.
+        var h = std.hash.Fnv1a_64.hash(name);
+        h ^= h >> 33;
+        h *%= 0xff51afd7ed558ccd;
+        h ^= h >> 33;
+        h *%= 0xc4ceb9fe1a85ec53;
+        return h ^ (h >> 33);
     }
 
     pub fn eql(_: @This(), a: Bytes, b: Bytes) bool {
@@ -945,16 +965,22 @@ pub const Volume = struct {
         var len: u32 = 0;
         var fuel: u32 = 32 << 20;
         const keys = if (r.op == .list) try self.sortedNames() else null;
-        // Names below `base` start with it, and so lie in one run of the sorted names.
-        var next: u32 = if (keys) |k| lowerBound(k, base) else 0;
+        // Names below `base` start with `base/`, so they fill the run of sorted names from
+        // `base/` up to `base0`, as '0' follows '/'. Every name in the run is below `base`.
+        const root = base.len == 1;
+        var next: u32 = if (keys) |k| (if (root) 0 else joinedBound(k, base, '/')) else 0;
+        const stop: u32 = if (keys) |k| (if (root) @intCast(k.len) else joinedBound(k, base, '0')) else 0;
+        assert(next <= stop);
         var it = self.names.keyIterator();
         for (0..self.names.count() + 1) |_| {
             const key: Bytes = if (keys) |k| blk: {
-                if (next >= k.len or !std.mem.startsWith(u8, k[next], base)) break;
+                if (next == stop) break;
                 next += 1;
                 break :blk k[next - 1];
             } else (it.next() orelse break).*;
-            if (!below(base, key)) continue;
+            if ((keys == null or root) and !below(base, key)) continue;
+            assert(key.len > base.len);
+            assert(key[if (root) 0 else base.len] == '/');
             const relative = key[base.len + 1 ..];
             if (r.op == .list) {
                 if (std.mem.findScalar(u8, relative, '/') != null) continue;
@@ -965,21 +991,25 @@ pub const Volume = struct {
             if (found.items.len != 0) len += 1;
             len += @intCast(relative.len);
             try found.append(gpa, relative);
+            // Only a typed listing writes kinds, so an untyped one skips the lookup per name.
             if (r.op == .list)
-                try listed.append(gpa, .{ .name = relative, .kind = self.kindOf(key) });
+                try listed.append(gpa, .{ .name = relative, .kind = if (r.whole) self.kindOf(key) else 0 });
         }
         if (r.op == .list) {
             const known = found.items.len;
             try self.childNames(gpa, path, &found);
             for (found.items[known..]) |name|
                 try listed.append(gpa, .{ .name = name, .kind = 'd' });
-            return self.joinNames(listed.items, r.whole, r.output);
+            // Children of one sorted run are already in byte order, so only a mount's name or
+            // an unsorted scan needs the sort.
+            const sorted = keys != null and found.items.len == known;
+            return self.joinNames(listed.items, .{ .typed = r.whole, .sorted = sorted }, r.output);
         }
         if (len == 0) return .{};
         const dest = switch (r.output) {
             .buffer => |buf| if (len <= buf.len) buf[0..len] else return error.Limit,
             .reserve => |res| (res.allocate(res.context, len) orelse return error.OutOfMemory)[0..len],
-            .borrow => blk: {
+            .borrow, .runs => blk: {
                 try self.space.scratch.resize(gpa, len);
                 break :blk self.space.scratch.items;
             },
@@ -995,6 +1025,7 @@ pub const Volume = struct {
             at += @intCast(name.len);
         }
         assert(at == len);
+        if (r.output == .runs) return .{ .data = try r.output.runs.only(dest), .count = @intCast(found.items.len) };
         return .{ .data = dest, .count = @intCast(found.items.len) };
     }
 
@@ -1042,7 +1073,7 @@ pub const Volume = struct {
         assert(base.len > 1);
         assert(base[0] == '/');
         const keys = try self.sortedNames();
-        const start = if (keys) |k| lowerBound(k, base) else 0;
+        const start = if (keys) |k| joinedBound(k, base, '/') else 0;
         return .{
             .base = base,
             .names = &self.names,
@@ -1605,7 +1636,7 @@ pub const Volume = struct {
             if (!visible(access, try join(&buf, path, name))) continue;
             try listed.append(gpa, .{ .name = name, .kind = 'd' });
         }
-        return self.joinNames(listed.items, r.whole, r.output);
+        return self.joinNames(listed.items, .{ .typed = r.whole }, r.output);
     }
 
     // Whether a grant covers `path` or lies below it.
@@ -1977,6 +2008,12 @@ pub const Volume = struct {
                 try self.space.scratch.resize(self.space.gpa, data.len);
                 break :blk self.space.scratch.items;
             },
+            // The caller's data outlives this call only in scratch.
+            .runs => |runs| {
+                try self.space.scratch.resize(self.space.gpa, data.len);
+                @memcpy(self.space.scratch.items, data);
+                return runs.only(self.space.scratch.items);
+            },
         };
         @memcpy(dest, data);
         return dest;
@@ -2319,7 +2356,7 @@ pub const Volume = struct {
         const known = names.items.len;
         try self.childNames(gpa, path, &names);
         for (names.items[known..]) |name| try listed.append(gpa, .{ .name = name, .kind = 'd' });
-        return self.joinNames(listed.items, r.whole, r.output);
+        return self.joinNames(listed.items, .{ .typed = r.whole }, r.output);
     }
 
     // The kind letter of the entry named `key`, as a typed listing writes it.
@@ -2333,18 +2370,40 @@ pub const Volume = struct {
 
     // A listing's names in byte order, joined by NUL. A typed listing writes each name's kind
     // letter before it: `d` for a directory, `l` for a link, `p` for a FIFO and `f` otherwise.
-    fn joinNames(self: *Volume, names: []Listed, typed: bool, output: blocks.Output) Error!Reply {
+    const Join = struct { typed: bool = false, sorted: bool = false };
+
+    // Writes the names NUL-joined straight into the output, each after its kind when typed.
+    fn joinNames(self: *Volume, names: []Listed, options: Join, output: blocks.Output) Error!Reply {
         if (names.len == 0) return .{};
-        std.sort.heap(Listed, names, {}, lessListed);
-        const gpa = self.space.gpa;
-        var joined: std.ArrayList(u8) = .empty;
-        defer joined.deinit(gpa);
+        if (options.sorted) {
+            assert(std.sort.isSorted(Listed, names[0..@min(names.len, 2)], {}, lessListed));
+        } else std.sort.heap(Listed, names, {}, lessListed);
+        var len: usize = names.len - 1;
+        for (names) |n| len += n.name.len + @intFromBool(options.typed);
+        const dest = switch (output) {
+            .buffer => |buf| if (len <= buf.len) buf[0..len] else return error.Limit,
+            .reserve => |res| (res.allocate(res.context, @intCast(len)) orelse return error.OutOfMemory)[0..len],
+            .borrow, .runs => blk: {
+                try self.space.scratch.resize(self.space.gpa, len);
+                break :blk self.space.scratch.items;
+            },
+        };
+        var at: usize = 0;
         for (names, 0..) |n, i| {
-            if (i != 0) try joined.append(gpa, 0);
-            if (typed) try joined.append(gpa, n.kind);
-            try joined.appendSlice(gpa, n.name);
+            if (i != 0) {
+                dest[at] = 0;
+                at += 1;
+            }
+            if (options.typed) {
+                dest[at] = n.kind;
+                at += 1;
+            }
+            @memcpy(dest[at..][0..n.name.len], n.name);
+            at += n.name.len;
         }
-        return .{ .data = try self.emit(joined.items, output), .count = @intCast(names.len) };
+        assert(at == len);
+        const data = if (output == .runs) try output.runs.only(dest) else dest;
+        return .{ .data = data, .count = @intCast(names.len) };
     }
 
     // Walk breadth first with a fixed entry budget. The backend owns no recursion.
@@ -2381,7 +2440,7 @@ pub const Volume = struct {
                     try found.append(scratch, .{ .name = relative, .kind = 'f' });
             }
         }
-        return self.joinNames(found.items, false, r.output);
+        return self.joinNames(found.items, .{}, r.output);
     }
 
     fn remoteTransfer(self: *Volume, access: Access, r: Request, source: Bytes) Error!Reply {

@@ -1144,8 +1144,8 @@ impl Sandbox {
         let repositories = installed.repositories;
         let mut json = serde_json::json!({
             "tools": installed.tools,
-            "files": options.files.iter().map(|(path, data)| {
-                serde_json::json!({ "path": path, "data": crate::base64(data) })
+            "files": options.files.iter().enumerate().map(|(slot, (path, _))| {
+                serde_json::json!({ "path": path, "slot": slot })
             }).collect::<Vec<_>>(),
             "limits": limits(options.limits),
             "env": options.env.iter().map(|(name, value)| {
@@ -1169,7 +1169,8 @@ impl Sandbox {
             installed.sync,
             installed.backends,
         );
-        let owner = Owner::open(&json.to_string(), host, options.store)?;
+        let files: Vec<&[u8]> = options.files.iter().map(|(_, data)| data.as_slice()).collect();
+        let owner = Owner::open(&json.to_string(), &files, host, options.store)?;
         let shared = Arc::new(Shared {
             owner: Arc::clone(&owner),
             actions: installed.actions,

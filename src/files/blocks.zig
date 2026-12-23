@@ -102,13 +102,30 @@ pub const max_file = 16 << 20;
 
 pub const Error = error{ OutOfMemory, Limit, InvalidText, InvalidRange };
 
-/// A native owner can reserve the exact result once a read needs more than one span.
+/// A native owner reserves the exact result, which the read copies into even from one span.
 /// The allocation must remain exclusive until the read returns.
 pub const Reserve = extern struct {
     context: *anyopaque,
     allocate: *const fn (*anyopaque, u32) callconv(.c) ?[*]u8,
 };
-pub const Output = union(enum) { borrow, buffer: []u8, reserve: *const Reserve };
+pub const Output = union(enum) { borrow, buffer: []u8, reserve: *const Reserve, runs: *Runs };
+
+/// A single-threaded host's read: the spans of the volume's own bytes, which the host copies
+/// before its next call, so the read itself copies nothing. `len` totals the spans.
+pub const Runs = struct {
+    gpa: Allocator,
+    spans: std.ArrayList([]const u8) = .empty,
+    len: u32 = 0,
+
+    /// Lists `data` as the only span, for a reply the volume built elsewhere.
+    pub fn only(self: *Runs, data: []const u8) Error![]const u8 {
+        self.spans.clearRetainingCapacity();
+        self.len = @intCast(data.len);
+        if (data.len != 0) try self.spans.append(self.gpa, data);
+        assert(self.spans.items.len <= 1);
+        return "";
+    }
+};
 
 /// The host lends a fixed byte range for one call. The copy must not fail or reenter.
 pub const Upload = struct {
@@ -379,6 +396,7 @@ pub const File = struct {
     pub fn range(self: File, space: *Space, start: u32, end: u32, output: Output) Error![]const u8 {
         assert(start <= end);
         assert(end <= self.size());
+        if (output == .runs) return self.spans(start, end, output.runs);
         if (start == end) return "";
         var i = self.locate(.end, start);
         const len = end - start;
@@ -392,7 +410,9 @@ pub const File = struct {
                 self.live()[i].page.data == ptr + (self.offset(i) - pos)) i += 1;
             const next = @min(end, self.offset(i));
             if (pos == start) {
-                if (output != .buffer and next == end) return ptr[0..len];
+                // A reservation always takes a copy, which a native host makes under the owner's
+                // lock. Only a borrow returns the pages themselves.
+                if (output == .borrow and next == end) return ptr[0..len];
                 dest = switch (output) {
                     .buffer => |buf| if (len <= buf.len) buf[0..len] else return error.Limit,
                     .reserve => |r| (r.allocate(r.context, len) orelse return error.OutOfMemory)[0..len],
@@ -400,12 +420,33 @@ pub const File = struct {
                         try space.scratch.resize(space.gpa, len);
                         break :blk space.scratch.items;
                     },
+                    .runs => unreachable,
                 };
             }
             @memcpy(dest[pos - start .. next - start], ptr[0 .. next - pos]);
             pos = next;
         }
         return dest;
+    }
+
+    // Lists each run of adjacent pages that `range` would copy.
+    fn spans(self: File, start: u32, end: u32, runs: *Runs) Error![]const u8 {
+        runs.spans.clearRetainingCapacity();
+        runs.len = end - start;
+        var i = if (start == end) 0 else self.locate(.end, start);
+        var pos = start;
+        while (pos < end) {
+            const ptr = self.live()[i].page.data + (pos - self.offset(i));
+            i += 1;
+            while (self.offset(i) < end and
+                self.live()[i].page.data == ptr + (self.offset(i) - pos)) i += 1;
+            const next = @min(end, self.offset(i));
+            assert(next > pos);
+            try runs.spans.append(runs.gpa, ptr[0 .. next - pos]);
+            pos = next;
+        }
+        assert(runs.spans.items.len <= self.live().len);
+        return "";
     }
 
     fn index(self: *File, stream: ?[]const u8) void {

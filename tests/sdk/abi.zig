@@ -22,12 +22,43 @@ const Host = extern struct {
     backend: ?*const fn (?*anyopaque, u32, [*]const u8, u32, [*]const u8, u32, *Sink) callconv(.c) u32,
 };
 
+/// The current `zembed_host`, whose files the options name by slot.
+const Seeding = extern struct {
+    host: Host,
+    files: ?[*]const Str,
+    files_len: u32,
+};
+const Reserve = extern struct {
+    context: ?*anyopaque,
+    allocate: *const fn (?*anyopaque, u32) callconv(.c) ?[*]u8,
+};
+const Commit = extern struct {
+    status: u32,
+    revision: u32,
+    incarnation: [16]u8,
+    path_len: u32,
+    path: [4096]u8,
+};
+const Stat = extern struct {
+    times: [4]f64,
+    size: u32,
+    type: u32,
+    mode: u32,
+    nlink: u32,
+    uid: u32,
+    gid: u32,
+};
+
 extern fn zembed_sandbox_open(options: Str, host: *const Host, store: ?*anyopaque, out: *?*Sandbox) i32;
 extern fn zembed_sandbox_spawn(view: *Sandbox, source: Str, options: Str, out: *?*Job) i32;
 extern fn zembed_job_resolve(job: *Job, id: u32, value: Str, now: f64) i32;
 extern fn zembed_job_state(job: *Job, out: *Buf) i32;
 extern fn zembed_job_delta(job: *Job, out: *Buf) i32;
 extern fn zembed_job_release(job: *Job) void;
+extern fn zembed_sandbox_fs_read(view: *Sandbox, path: Str, offset: u64, length: u32, reserve: ?*const Reserve, out: *Str) i32;
+extern fn zembed_sandbox_fs_write(view: *Sandbox, mode: u32, path: Str, data: Str, out: *Commit) i32;
+extern fn zembed_sandbox_fs_stat(view: *Sandbox, path: Str, follow: u32, out: *Stat) i32;
+extern fn zembed_sandbox_fs_readdir(view: *Sandbox, path: Str, reserve: ?*const Reserve, out: *Str) i32;
 extern fn zembed_sandbox_fs_bytes(view: *Sandbox, action: Str, input: Str, data: Str, out: *Buf) i32;
 extern fn zembed_backend_answer(sandbox: *Sandbox, op: u32, path: Str, arg: Str, code: u32, reply: Str) i32;
 extern fn zembed_sink_reserve(sink: *Sink, len: u32) ?[*]u8;
@@ -41,7 +72,10 @@ const op_stat: u32 = 3;
 const backend_ok: u32 = 0;
 const backend_not_found: u32 = 1;
 const backend_pending: u32 = 10;
+const status_invalid_json: i32 = 7;
+const status_not_found: i32 = 20;
 const status_pending: i32 = 43;
+const mode_append: u32 = 3;
 const max_backend_retries: u32 = 64;
 
 fn str(bytes: []const u8) Str {
@@ -183,4 +217,88 @@ test "a full read never consumes edits and a skipped edit starts a new base" {
     try testing.expectEqual(0, zembed_job_delta(job.?, &report));
     defer zembed_free(report);
     try testing.expectEqualStrings(full.ptr.?[0..full.len], report.ptr.?[0..report.len]);
+}
+
+/// A reservation into one fixed buffer, which a read fills once.
+const Fixed = struct {
+    buf: [16384]u8 = undefined,
+    asked: u32 = 0,
+
+    fn allocate(context: ?*anyopaque, len: u32) callconv(.c) ?[*]u8 {
+        const self: *Fixed = @ptrCast(@alignCast(context.?));
+        assert(self.asked == 0);
+        self.asked = len;
+        if (len > self.buf.len) return null;
+        return &self.buf;
+    }
+};
+
+test "files seed by slot and the binary file calls read, append, stat and list them" {
+    // The long file crosses pages, so its read joins several runs of the volume.
+    var long: [9000]u8 = undefined;
+    for (&long, 0..) |*byte, i| byte.* = @intCast('a' + i % 26);
+    const slots = [_]Str{ str(&long), str("x"), str("y"), str("z"), str("w") };
+    const seeding: Seeding = .{
+        .host = .{ .size = @sizeOf(Seeding), .context = null, .backend = null },
+        .files = &slots,
+        .files_len = slots.len,
+    };
+    // `m1-x` sorts before `m1/`, and `m10` after it, so a listing of `m1` must skip both.
+    const options =
+        \\{"files":[{"path":"/work/m1/long","slot":0},{"path":"/work/m1/b","slot":1},
+        \\{"path":"/work/m1-x","slot":2},{"path":"/work/m10/c","slot":3},
+        \\{"path":"/work/m1/d/e","slot":4}]}
+    ;
+    var box: ?*Sandbox = null;
+    try testing.expectEqual(0, zembed_sandbox_open(str(options), &seeding.host, null, &box));
+    defer zembed_sandbox_release(box.?);
+
+    var fixed: Fixed = .{};
+    const reserve: Reserve = .{ .context = &fixed, .allocate = Fixed.allocate };
+    var out: Str = .{ .ptr = null, .len = 0 };
+    try testing.expectEqual(0, zembed_sandbox_fs_read(box.?, str("/work/m1/long"), 0, std.math.maxInt(u32), &reserve, &out));
+    try testing.expectEqual(long.len, fixed.asked);
+    try testing.expectEqualSlices(u8, &long, out.ptr.?[0..out.len]);
+
+    var commit: Commit = undefined;
+    try testing.expectEqual(0, zembed_sandbox_fs_write(box.?, mode_append, str("/work/m1/b"), str("yz"), &commit));
+    try testing.expectEqual(0, commit.status);
+    var stat: Stat = undefined;
+    try testing.expectEqual(0, zembed_sandbox_fs_stat(box.?, str("/work/m1/b"), 1, &stat));
+    try testing.expectEqual(3, stat.size);
+    try testing.expectEqual(0, stat.type);
+    try testing.expectEqual(status_not_found, zembed_sandbox_fs_stat(box.?, str("/work/m1/none"), 1, &stat));
+
+    // The first listing scans the names, and the second reads the sorted run.
+    for (0..2) |_| {
+        try testing.expectEqual(0, zembed_sandbox_fs_readdir(box.?, str("/work/m1"), null, &out));
+        try testing.expectEqualStrings("b\x00d\x00long", out.ptr.?[0..out.len]);
+    }
+    try testing.expectEqual(0, zembed_sandbox_fs_readdir(box.?, str("/work"), null, &out));
+    try testing.expectEqualStrings("m1\x00m1-x\x00m10", out.ptr.?[0..out.len]);
+}
+
+test "a file that names a missing slot or both forms is invalid" {
+    const slots = [_]Str{str("x")};
+    const seeding: Seeding = .{
+        .host = .{ .size = @sizeOf(Seeding), .context = null, .backend = null },
+        .files = &slots,
+        .files_len = slots.len,
+    };
+    const refused = [_][]const u8{
+        \\{"files":[{"path":"/work/a","slot":1}]}
+        ,
+        \\{"files":[{"path":"/work/a","slot":0,"data":"eA=="}]}
+    };
+    for (refused) |options| {
+        var box: ?*Sandbox = null;
+        try testing.expectEqual(status_invalid_json, zembed_sandbox_open(str(options), &seeding.host, null, &box));
+        try testing.expectEqual(null, box);
+    }
+    // A host built against the older header passes no slots, so a slot names nothing.
+    const older: Host = .{ .size = @sizeOf(Host), .context = null, .backend = null };
+    var box: ?*Sandbox = null;
+    try testing.expectEqual(status_invalid_json, zembed_sandbox_open(str(
+        \\{"files":[{"path":"/work/a","slot":0}]}
+    ), &older, null, &box));
 }

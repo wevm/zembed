@@ -34,6 +34,8 @@ pub const Hooks = struct {
     github: ?*const fn (*anyopaque, u32, sdk.github.Options) BackendError!Sandbox.Filesystem.Backend = null,
     /// The worker of a live mount at a place, which the host's backend callback answers.
     worker: ?*const fn (*anyopaque, u32) BackendError!sdk.live.Worker = null,
+    /// The bytes of files that name a slot. They outlive the create call.
+    slots: []const []const u8 = &.{},
 };
 
 pub const BackendError = error{ OutOfMemory, Unsupported };
@@ -102,7 +104,8 @@ const GitHubJson = struct {
 };
 const CreateJson = struct {
     tools: []const ToolJson = &.{},
-    files: []const struct { path: []const u8, data: []const u8 } = &.{},
+    // A file holds base64 `data`, or the `slot` of the host's binary files.
+    files: []const struct { path: []const u8, data: []const u8 = "", slot: ?u32 = null } = &.{},
     cwd: ?[]const u8 = null,
     permissions: ?Value = null,
     limits: ?Value = null,
@@ -229,7 +232,14 @@ pub fn parseCreate(arena: Allocator, scratch: Allocator, text: []const u8, hooks
     for (json.tools, tools[0..json.tools.len]) |item, *tool| tool.* = try parseTool(arena, scratch, item, hooks);
     if (implied) tools[json.tools.len] = try parseTool(arena, scratch, .{ .type = "javascript" }, hooks);
     const files = try arena.alloc(Sandbox.Seed, json.files.len);
-    for (json.files, files) |item, *seed| seed.* = .{ .path = item.path, .data = try decode(arena, item.data) };
+    for (json.files, files) |item, *seed| seed.* = .{
+        .path = item.path,
+        .data = if (item.slot) |slot| data: {
+            // A slot names the host's bytes in place, so a file never carries both forms.
+            if (item.data.len != 0 or slot >= hooks.slots.len) return error.InvalidJson;
+            break :data hooks.slots[slot];
+        } else try decode(arena, item.data),
+    };
     assert(tools.len >= json.tools.len);
     return .{ .lite = json.lite, .restore = json.restore, .create = .{
         .id = json.id,

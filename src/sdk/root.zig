@@ -6333,7 +6333,14 @@ pub const Sandbox = struct {
                 assert(meter.calls <= max_pending);
             }
             var stamped = request;
-            stamped.time = self.time orelse owner.fileTime();
+            // A read stamps nothing, so it skips the host's clock. A null time keeps the
+            // volume's last one, and a store still receives a time for every request.
+            const reads = switch (request.op) {
+                .read, .text, .stat, .list, .glob, .readlink => true,
+                else => false,
+            };
+            stamped.time = self.time orelse
+                if (reads and owner.stored == null) null else owner.fileTime();
             stamped.operation = self.operation;
             if (owner.stored) |store| return store.apply(&owner.tree.?, p.access, stamped, retry);
             if (retry != null) return error.Unsupported;
@@ -6545,6 +6552,42 @@ pub const Sandbox = struct {
             return reply.data;
         }
 
+        /// A host's allocation that a read fills: the core asks once for the exact length.
+        pub const Reserve = volume.Reserve;
+        pub const Sink = volume.Output;
+        pub const Runs = volume.Runs;
+        pub const Window = struct {
+            path: []const u8,
+            offset: u64 = 0,
+            length: u32 = std.math.maxInt(u32),
+            /// The host's reservation, or bytes borrowed from the volume until its next call.
+            output: Sink = .borrow,
+        };
+
+        /// Read at most `length` bytes from `offset` into `output`. A host that holds borrowed
+        /// bytes past the call must make no other call on the sandbox first.
+        pub fn readWindow(self: *const Files, options: Window) Admission![]const u8 {
+            assert(options.output != .buffer);
+            const reply = try self.call(.{
+                .op = .read,
+                .path = options.path,
+                .start = @intCast(@min(options.offset, volume.max_file)),
+                .end = @min(options.length, volume.max_file),
+                .output = options.output,
+            }, null);
+            assert(reply.data.len <= options.length);
+            return reply.data;
+        }
+
+        /// A directory's names in byte order, each after a zero byte but the first, in
+        /// `output` as `readWindow` returns bytes.
+        pub fn names(self: *const Files, path: []const u8, output: Sink) Admission![]const u8 {
+            assert(output != .buffer);
+            const reply = try self.call(.{ .op = .list, .path = path, .output = output }, null);
+            assert(reply.count == 0 or reply.data.len >= reply.count);
+            return reply.data;
+        }
+
         /// Refuse the entire window if the caller's buffer is too small.
         pub fn readText(self: *const Files, options: Lines) Admission!Text {
             const reply = try self.call(.{
@@ -6595,6 +6638,29 @@ pub const Sandbox = struct {
 
         pub fn appendFile(self: *const Files, options: Seed) Admission!Commit {
             return self.change(.{ .op = .append, .path = options.path, .a = options.data }, null, null);
+        }
+
+        /// Bytes the host copies into the volume's pages: `copy(dest, start, len)`.
+        pub const Upload = volume.Upload;
+        pub const WriteUpload = struct {
+            path: []const u8,
+            upload: Upload,
+            mode: enum { create, replace, upsert } = .upsert,
+        };
+
+        /// Writes as `writeFile` does, with bytes the upload copies straight into
+        /// the volume's pages. Only a Wasm host without a store calls it, since a store records
+        /// the bytes themselves.
+        pub fn writeUpload(self: *const Files, options: WriteUpload) Admission!Commit {
+            if (self.view.branch().shared.stored != null) return error.Unsupported;
+            var request: volume.Request = .{ .op = switch (options.mode) {
+                .create => .put,
+                .replace => .overwrite,
+                .upsert => .upsert,
+            }, .path = options.path };
+            request.upload = options.upload;
+            assert(request.a.len == 0);
+            return self.change(request, null, null);
         }
 
         pub fn writeFile(self: *const Files, options: Write) Admission!Commit {
