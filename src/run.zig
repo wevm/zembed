@@ -2280,17 +2280,47 @@ fn settleAbrupt(vm: *Vm, f: Frame, exception: Value) bool {
     const is_async = isAsync(vm, f);
     const settles = f.flags & (vm_mod.flag_job | vm_mod.flag_executor) != 0 and f.derived != 0;
     if (!is_async and !settles) return false;
-    // A rejection that cannot allocate its jobs lets the exception keep unwinding.
+    assert(vm.frame().promise == f.promise);
+    // A rejection whose jobs need a collection collects and runs again, as an instruction
+    // does: skipped, it would leave the code that awaits the promise pending with an empty
+    // queue. The frame and `vm.exception` keep both promises and the exception through the
+    // collection, which may move them. Only a rejection that still cannot allocate after a
+    // collection, or past the heap's growth, lets the exception keep unwinding.
+    vm.exception = exception;
+    var retry: gc.Retry = .{};
+    var attempt: u32 = 0;
+    while (attempt < max_settle_attempts) : (attempt += 1) {
+        rejectAbrupt(vm, vm.frame().*, is_async, settles) catch |err| switch (err) {
+            error.NeedGc => {
+                if (!retry.round(vm) and attempt > 0) return false;
+                continue;
+            },
+            else => return false,
+        };
+        finishFrame(vm, .undefined);
+        return true;
+    }
+    return false;
+}
+
+/// The collections one abrupt settlement may run: each but the first grows the heap.
+const max_settle_attempts = 32;
+
+/// Rejects the promise a frame that threw settles with `vm.exception`. Each step allocates
+/// its jobs before it settles, and a settled promise ignores a second settlement, so a step
+/// that failed runs again whole.
+fn rejectAbrupt(vm: *Vm, f: Frame, is_async: bool, settles: bool) Error!void {
+    assert(is_async or settles);
+    assert(vm.fp > 0);
+    const exception = vm.exception;
     if (is_async) {
-        promise.reject(vm, Value.object(f.promise), exception) catch return false;
+        try promise.reject(vm, Value.object(f.promise), exception);
         if (settles and f.flags & vm_mod.flag_job != 0) {
-            promise.resolve(vm, Value.object(f.derived), Value.object(f.promise)) catch return false;
+            try promise.resolve(vm, Value.object(f.derived), Value.object(f.promise));
         }
     } else if (!promise.executorResolved(vm, Value.object(f.derived))) {
-        promise.reject(vm, Value.object(f.derived), exception) catch return false;
+        try promise.reject(vm, Value.object(f.derived), exception);
     }
-    finishFrame(vm, .undefined);
-    return true;
 }
 
 fn finishFrameQuiet(vm: *Vm) void {

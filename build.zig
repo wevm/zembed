@@ -1261,7 +1261,7 @@ pub fn build(b: *std.Build) void {
     // failing seed about twice over. Each seed in `failed_seeds` once failed, in CI or by hand,
     // and runs with the gate seeds.
     const Sim = struct { seeds: u64, gate_seeds: u64, failed_seeds: []const u64, mutate_seeds: u64, tables: []const []const u8 };
-    const sim: Sim = .{ .seeds = 4000, .gate_seeds = 400, .failed_seeds = &.{ 444813797, 1719070223, 20808018199 }, .mutate_seeds = 200, .tables = &.{
+    const sim: Sim = .{ .seeds = 4000, .gate_seeds = 400, .failed_seeds = &.{ 444813797, 1719070223, 20808018199, 20809018476 }, .mutate_seeds = 200, .tables = &.{
         "tests/sim/zembed",
         "specs/javascript/018-cells/dst/zembed_cell",
         "tests/sim/zembed_engine",
