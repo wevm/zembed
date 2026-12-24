@@ -126,6 +126,38 @@ fn declarations_cover_granted_tools_and_refuse_bad_schemas() -> Result<(), sandb
 }
 
 #[test]
+fn search_finds_granted_actions_by_words() -> Result<(), Box<dyn std::error::Error>> {
+    let slack = |name: &str| {
+        sandbox::tool(name)
+            .action("list_users", |_, _: zembed::Value| async { Ok(json!([])) })
+            .description("Lists the workspace's users.")
+            .action("post_message", |_, _: zembed::Value| async { Ok(json!(1)) })
+            .description("Posts a message to a channel.")
+    };
+    let owner = Sandbox::create(sandbox::Create::default().tools(vec![
+        sandbox::javascript(),
+        slack("slack"),
+        sandbox::search(),
+    ]))?;
+    // Words rank matches only, and a query without words lists every action by path.
+    let script = "const paths = async (q) => (await search(q)).items.map((item) => item.path)
+text(JSON.stringify([await paths('post message'), await paths(null)]))";
+    assert_eq!(
+        wait(owner.js.exec(script))?.output,
+        [Output::Text(
+            r#"[["tools.slack.post_message"],["tools.slack.list_users","tools.slack.post_message"]]"#
+                .into()
+        )]
+    );
+
+    // A custom tool named `search` would shadow the guest's search.
+    let clash =
+        Sandbox::create(sandbox::Create::default().tools(vec![slack("search"), sandbox::search()]));
+    assert_eq!(clash.err(), Some(sandbox::HostError::Unsupported));
+    Ok(())
+}
+
+#[test]
 fn nested_tools_keep_the_callers_roots_and_grants() -> Result<(), sandbox::HostError> {
     // A handler reads through its invocation view, which keeps the caller's roots and grants.
     let owner = Sandbox::with_tool(sandbox::tool("market").action(
