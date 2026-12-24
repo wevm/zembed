@@ -56,6 +56,7 @@ enum ToolKind {
     JavaScript(Box<JavaScriptOptions>),
     Network(crate::net::Transport),
     Python,
+    Search,
     Shell,
     Filesystem(FsOptions),
 }
@@ -102,6 +103,15 @@ pub fn sh() -> Tool {
 #[must_use]
 pub fn python() -> Tool {
     Tool(ToolKind::Python)
+}
+
+/// Give guests `search`, which ranks the custom tool actions of a run's view for a query by
+/// their names, descriptions and parameter names. A harness can declare a few tools to its
+/// model and let scripts find the rest. A custom tool named `search` beside it fails creation as
+/// [`HostError::Unsupported`].
+#[must_use]
+pub fn search() -> Tool {
+    Tool(ToolKind::Search)
 }
 
 /// Let guest `fetch` reach the hosts in `permissions.net` through `transport`. The sandbox
@@ -783,6 +793,7 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
                 serde_json::json!({ "type": "network" })
             }
             ToolKind::Python => serde_json::json!({ "type": "py" }),
+            ToolKind::Search => serde_json::json!({ "type": "search" }),
             ToolKind::Shell => serde_json::json!({ "type": "sh" }),
             ToolKind::Filesystem(options) => {
                 let backend = options.backend.is_some();

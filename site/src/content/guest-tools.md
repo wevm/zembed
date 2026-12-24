@@ -15,7 +15,7 @@ sequenceDiagram
   S-->>M: printed text
 ```
 
-Guest code reaches each granted tool under the global `tools`, or imports it from `'zembed'`. No tool name becomes a global. `tools.js.exec(source)` starts a child script with fresh globals and the caller's tools, limits and call tree.
+Guest code reaches each granted tool under the global `tools`, or imports it from `'zembed'`. No tool name becomes a global, except `search` from [`search()`](#custom-tools), which `tools.search` also calls. `tools.js.exec(source)` starts a child script with fresh globals and the caller's tools, limits and call tree.
 
 **Example: share a file between a parent and a child.** The child saves a unit price, and the parent quotes two units.
 

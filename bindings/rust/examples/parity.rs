@@ -684,6 +684,7 @@ fn declarations(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> 
                     .sync_action("track", |_: zembed::Value| Ok(json!(null)))
                     .description("Plays */ now")
                     .schema(r##"{"$ref":"#/$defs/Label","enum":["A"],"$defs":{"Label":{"type":"string"}}}"##),
+                sandbox::search(),
         ],
         ..sandbox::Create::default()
     })?;

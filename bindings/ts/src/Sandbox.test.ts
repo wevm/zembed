@@ -1,7 +1,7 @@
 /** Drive the installed JavaScript interpreter through its owner and narrower views. @module */
 import { type CellEvent, Errors, type Json, Sandbox } from 'zembed'
 import { Sandbox as Lite } from 'zembed/lite'
-import { fs, javascript, tool } from 'zembed/tools'
+import { fs, javascript, search, tool } from 'zembed/tools'
 import { z } from 'zod'
 import { memory } from 'zembed/stores'
 import * as child from 'node:child_process'
@@ -1088,6 +1088,45 @@ describe('declarations', () => {
     const result = child.spawnSync(tsc, ['-p', dir.path], { encoding: 'utf8' })
     return result.status === 0 ? 'ok' : result.stdout
   }
+
+  test("declare search, whose calls type-check and find the view's actions", async () => {
+    const slack = tool({
+      actions: {
+        list_users: { description: "Lists the workspace's users.", run: () => [] },
+        post_message: {
+          description: 'Posts a message to a channel.',
+          input: z.object({ channel: z.string(), text: z.string() }),
+          run: () => 'sent',
+        },
+      },
+      name: 'slack',
+    })
+    await using sandbox = await Sandbox.create({ tools: [slack, search()] })
+    const guest = `const found = await search('post message')
+const page = await tools.search({ limit: 1, namespace: 'slack', offset: 1 })
+const next: number | undefined = page.next?.offset
+text([found.items[0]?.signature, page.items.map((item) => item.path), page.remaining, next])`
+    const header = 'export {}\ndeclare function text(value: unknown): void\n'
+    expect(check(await sandbox.declarations(), header + guest)).toBe('ok')
+    expect(check(await sandbox.declarations(), `${header}await search({ query: 1 })`)).toContain(
+      'TS2322',
+    )
+    const run = await sandbox.js.exec(guest)
+    expect(run.output).toStrictEqual([
+      {
+        text:
+          '["tools.slack.post_message(input: { channel: string; text: string; }): Promise<unknown>",' +
+          '["tools.slack.post_message"],0,null]',
+        type: 'text',
+      },
+    ])
+    // A view without the name leaves `search` to the host, and a custom tool cannot take it.
+    const narrow = sandbox.scope({ tools: ['js', 'slack'] })
+    expect((await narrow.js.exec('await search()')).status).toBe('failed')
+    await expect(
+      Sandbox.create({ tools: [tool({ actions: { a: () => 1 }, name: 'search' }), search()] }),
+    ).rejects.toThrow(new Sandbox.HostError('unsupported'))
+  })
 
   test('declare the guest API a real cell runs, and a type checker rejects a wrong call', async () => {
     await using sandbox = await Sandbox.create({

@@ -584,6 +584,7 @@ fn declarations(init: std.process.Init) !void {
                 ,
                 .run = ignore,
             }} }),
+            sdk.search(),
         },
     });
     defer box.deinit();

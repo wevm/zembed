@@ -26,7 +26,8 @@
     // 32, the filling window's growth and tracing an array's rows at once took it to 879,397.
     // Waiting for promises in a tool call's input (`cellHolds`, the JSON walk's stop at a
     // promise and the prelude's `settled`) took it from 879,397 to 881,324 bytes.
-    .wasm_bytes = 881_400,
+    // The prelude's global `search` took it to 881,475.
+    .wasm_bytes = 881_500,
     // Only the typed cell builds runtime images (`zcc_image_build`). Freezing a runtime
     // image's code and strings (`gc.partitionImage`) took it from 889,477 to 890,328 bytes.
     // Heap write marks, heap growth and the LZMA decoder took the typed cell to 891,541 bytes.
@@ -35,7 +36,8 @@
     // The bitmap collector, as above, took it from 896,915 to 901,557, and the inline tables,
     // growth and row tracing, as above, to 901,831.
     // Waiting for promises in a tool call's input, as above, took it from 901,831 to 903,749.
-    .typed_wasm_bytes = 903_800,
+    // The prelude's global `search` took it to 903,899.
+    .typed_wasm_bytes = 903_900,
     // The esnext core module with Intl and Temporal, which the TypeScript SDK loads only on
     // request. Its realm holds 50 MiB of heap, with the English date patterns already parsed.
     // The whole sandbox core around the realm took it from 7,051,486 to 7,441,889 bytes. The
@@ -103,7 +105,10 @@
     // The overlay's opaque directories, which skip backend lookups, took it to 1,460,276.
     // Waiting for promises in a tool call's input, as in the cell above, took it from
     // 1,460,276 to 1,462,113 bytes.
-    .core_wasm_bytes = 1_462_200,
+    // Guest `search` (field-weighted BM25 over the view's custom actions) took it to 1,471,814.
+    // The search costs 8.8 KB: pdq sort took 14.5 KB more and per-term hash maps 2.5 KB more,
+    // so it sorts with heap sort and numbers each word once.
+    .core_wasm_bytes = 1_472_000,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -163,7 +168,8 @@
     // The overlay's opaque directories, as in the core module above, took it to 3,076,893.
     // `cp -r` that reuses each entry's lstat for its copy took it to 3,077,340.
     // Waiting for promises in a tool call's input took it from 3,077,340 to 3,079,178 bytes.
-    .core_sh_wasm_bytes = 3_079_300,
+    // Guest `search`, as in the core module, took it to 3,088,712.
+    .core_sh_wasm_bytes = 3_088_800,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -282,5 +288,6 @@
     // The overlay's opaque directories, as in the core module, took it to 6,212,693.
     // `cp -r` that reuses each entry's lstat, as in the shell module, took it to 6,213,138.
     // Waiting for promises in a tool call's input took it from 6,213,138 to 6,214,934 bytes.
-    .core_py_wasm_bytes = 6_215_000,
+    // Guest `search`, as in the core module, took it to 6,224,504.
+    .core_py_wasm_bytes = 6_224_600,
 }

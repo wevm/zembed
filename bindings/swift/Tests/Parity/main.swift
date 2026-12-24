@@ -297,6 +297,7 @@ func declarations() async throws {
           "track", description: "Plays */ now",
           schema: ##"{"$ref":"#/$defs/Label","enum":["A"],"$defs":{"Label":{"type":"string"}}}"##
         ) { _ in nil },
+        search(),
       ],
       permissions: Permissions(net: ["api.example.org"])))
   write(try sandbox.declarations())

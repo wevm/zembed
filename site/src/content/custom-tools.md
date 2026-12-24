@@ -494,6 +494,137 @@ declare const tools: {
 
 A [view](#scopes) declares only the tools it keeps. Cells erase types, so the host checks code against the declaration.
 
+**Example: let scripts find the tools.** A model reads every declared tool on every turn, so a large catalog costs context. With `search()`, a script ranks the view's custom actions by its words, as OpenCode's Code Mode searches its catalog.
+
+```ts
+// Find the action that posts a message, then read its path.
+import { Sandbox } from 'zembed'
+import { search, tool } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({
+  tools: [
+    tool({
+      name: 'slack',
+      actions: {
+        list_users: {
+          description: "Lists the workspace's users.",
+          run: () => ['ada'],
+        },
+        post_message: {
+          description: 'Posts a message to a channel.',
+          run: () => 'sent',
+        },
+      },
+    }),
+    search(), // [!code highlight]
+  ],
+})
+
+const result = await sandbox.js.exec(`
+  const { items } = await search('post a message')
+  text(items[0].path)
+`)
+console.log(result.output)
+// [{ type: 'text', text: 'tools.slack.post_message' }]
+```
+
+```zig
+// Find the action that posts a message, then read its path.
+const Slack = struct {
+    fn users(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        return .{ .value = "[\"ada\"]" };
+    }
+
+    fn post(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        return .{ .value = "\"sent\"" };
+    }
+};
+
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .tools = &.{
+        sdk.tool(.{ .name = "slack", .actions = &.{
+            .{
+                .name = "list_users",
+                .description = "Lists the workspace's users.",
+                .run = Slack.users,
+            },
+            .{
+                .name = "post_message",
+                .description = "Posts a message to a channel.",
+                .run = Slack.post,
+            },
+        } }),
+        sdk.search(), // [!code highlight]
+    },
+});
+defer sandbox.deinit();
+
+var result = try sandbox.js.exec(
+    \\const { items } = await search('post a message')
+    \\text(items[0].path)
+, .{});
+defer result.deinit();
+std.debug.print("{s}\n", .{result.output[0].text});
+// tools.slack.post_message
+```
+
+```rust
+// Find the action that posts a message, then read its path.
+let sandbox =
+    Sandbox::create(sandbox::Create::default().tools(vec![
+    sandbox::tool("slack")
+        .action("list_users", |_, _: zembed::Value| async {
+            Ok(zembed::json!(["ada"]))
+        })
+        .description("Lists the workspace's users.")
+        .action("post_message", |_, _: zembed::Value| async {
+            Ok(zembed::json!("sent"))
+        })
+        .description("Posts a message to a channel."),
+    sandbox::search(), // [!code highlight]
+]))?;
+
+let result = sandbox
+    .js
+    .exec(
+        "const { items } = await search('post a message')
+        text(items[0].path)",
+    )
+    .await?;
+assert_eq!(
+    result.output,
+    [zembed::Output::Text("tools.slack.post_message".into())]
+);
+```
+
+```swift
+// Find the action that posts a message, then read its path.
+let sandbox = try await Sandbox.create(
+  Create(tools: [
+    tool("slack")
+      .action(
+        "list_users",
+        description: "Lists the workspace's users."
+      ) { _, _ in ["ada"] }
+      .action(
+        "post_message",
+        description: "Posts a message to a channel."
+      ) { _, _ in "sent" },
+    search(), // [!code highlight]
+  ]))
+
+let result = try await sandbox.js.exec(
+  """
+  const { items } = await search('post a message')
+  text(items[0].path)
+  """)
+precondition(result.output == [.text("tools.slack.post_message")])
+```
+
+The script prints `tools.slack.post_message`. Each item also holds the action's `signature` and `description`, and `search({ namespace: 'slack' })` lists one tool's actions, ten to a page.
+
+**Pin a few tools, find the rest.** Show the model the declaration of a narrower view, such as `sandbox.scope({ tools: ['js', 'slack', 'search'] }).declarations()`, and run its scripts on the full sandbox. `search` finds only custom actions the run's view grants, so a narrower view also narrows what it finds. A query that names a path, such as `tools.slack.post_message`, returns that action alone.
+
 **Errors stay in the host.** A guest reads `Tool failed` for a host exception, unless the handler rejects with its own message. Keep private details out of that message.
 
 **A scope grants a whole tool.** Put actions that need different grants in separate tools, such as `catalog` for reads and `orders` for writes.

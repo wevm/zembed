@@ -141,6 +141,7 @@ The Intl module formats English, and `javascript({ locales })` supplies other lo
 | [JavaScript](#javascript) | Run code and call other tools | ✅ |
 | [Filesystem](#filesystem) | Access and use files in a virtual filesystem | ✅ |
 | [Custom tools](#custom-tools) | Expose application actions | 🔌 |
+| [Search](#search) | Let scripts find custom actions by words | 🔌 |
 | [Network](#network) | Let scripts fetch from granted hosts | 🔌 |
 | [Shell](#shell) | Run commands in a virtual shell | 🔌 |
 | [Python](#python) | Run Python on the private files | 🔌 |
@@ -204,6 +205,28 @@ console.log(result.output)
 ```
 
 Guides: [custom tools and declarations](https://zembed.sh/docs/custom-tools) · [install tools](https://zembed.sh/docs/install-tools)
+
+### Search
+
+A script finds custom actions by words, so a model needs only a few tools declared. Ranking follows [OpenCode's Code Mode](https://github.com/anomalyco/opencode): field-weighted BM25 over each action's name, tool, description and parameter names.
+
+```ts
+import { Sandbox } from 'zembed'
+import { search, tool } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({
+  tools: [tool({ name: 'slack', actions: { post_message: () => 'sent' } }), search()],
+})
+
+// The script finds the action by words, then calls it by its path.
+const result = await sandbox.js.exec(`
+  const { items } = await search('post message')
+  text(items[0].path + ' ' + await tools.slack.post_message())
+`)
+console.log(result.output) // [{ type: 'text', text: 'tools.slack.post_message sent' }]
+```
+
+Guides: [let scripts find the tools](https://zembed.sh/docs/custom-tools)
 
 ### Network
 

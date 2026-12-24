@@ -39,6 +39,8 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport, h
       }
     }
     if (data.all_tools !== undefined) g.ALL_TOOLS = data.all_tools
+    // `search` is a flat tool name, so the global calls it through the proxy.
+    if (data.grants?.includes('search')) g.search = (query) => g.tools.search(query)
     left = data.room
     for (const entry of data.stored) values.set(entry.key, entry.value)
     slot[11] = 1

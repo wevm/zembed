@@ -6,7 +6,8 @@
 //! `fs`, then each custom tool. An action's description becomes its doc comment. Its input is
 //! its schema as `typeOf` renders it, or an optional `unknown` without a schema. An action
 //! returns `Promise<unknown>`, or `unknown` in a synchronous tool, since no tool declares an
-//! output schema. A `net` grant declares the guest's `fetch` after `tools`, with its hosts.
+//! output schema. A `net` grant declares the guest's `fetch` after `tools`, with its hosts. A
+//! `search` grant declares `search` last in `tools`, and again as a global function.
 //! The declarations describe the tools to a model and to a type checker the host runs. Cells
 //! erase types and never check them.
 //!
@@ -67,6 +68,8 @@ pub const Grants = struct {
     fs: bool = false,
     /// The hosts guest `fetch` reaches, or null without `net`.
     net: ?[]const []const u8 = null,
+    /// Guests call `search` (`search.zig`).
+    search: bool = false,
     tools: []const Tool = &.{},
 };
 
@@ -74,14 +77,16 @@ pub const Grants = struct {
 pub fn write(arena: Allocator, grants: Grants) Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(arena, "declare const tools: {");
-    if (grants.js or grants.py or grants.sh or grants.fs or grants.tools.len > 0)
+    if (grants.js or grants.py or grants.sh or grants.fs or grants.search or grants.tools.len > 0)
         try out.append(arena, '\n');
     if (grants.js) try out.appendSlice(arena, js_declaration);
     if (grants.py) try out.appendSlice(arena, py_declaration);
     if (grants.sh) try out.appendSlice(arena, sh_declaration);
     if (grants.fs) try out.appendSlice(arena, fs_declaration);
     for (grants.tools) |tool| try appendTool(arena, &out, tool);
+    if (grants.search) try out.appendSlice(arena, search_member);
     try out.appendSlice(arena, "};\n");
+    if (grants.search) try out.appendSlice(arena, search_global);
     if (grants.net) |hosts| {
         try out.appendSlice(arena, "/** Reaches ");
         if (hosts.len == 0) try out.appendSlice(arena, "no host");
@@ -130,6 +135,7 @@ pub fn writeJson(arena: Allocator, document: []const u8) Error![]const u8 {
         .sh = try boolOf(root, "sh"),
         .fs = try boolOf(root, "fs"),
         .net = net,
+        .search = try boolOf(root, "search"),
         .tools = tools,
     });
 }
@@ -356,13 +362,44 @@ const fs_declaration =
     \\
 ;
 
+/// `search` as a member of `tools`, and as a global function, with properties in name order
+/// as `typeOf` writes them.
+const search_member =
+    \\  /** Finds tool actions by words, a `tools.<tool>.<action>` path, or a tool's `namespace`. */
+    \\  search(query: string | {
+    \\    limit?: number;
+    \\    namespace?: string;
+    \\    offset?: number;
+    \\    query?: string;
+    \\  }): Promise<{
+    \\    items: { description: string; path: string; signature: string; }[];
+    \\    next: { offset: number; } | null;
+    \\    remaining: number;
+    \\  }>;
+    \\
+;
+const search_global =
+    \\/** Finds tool actions by words, a `tools.<tool>.<action>` path, or a tool's `namespace`. */
+    \\declare function search(query: string | {
+    \\  limit?: number;
+    \\  namespace?: string;
+    \\  offset?: number;
+    \\  query?: string;
+    \\}): Promise<{
+    \\  items: { description: string; path: string; signature: string; }[];
+    \\  next: { offset: number; } | null;
+    \\  remaining: number;
+    \\}>;
+    \\
+;
+
 const fetch_declaration =
     \\declare function fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
     \\
 ;
 
 /// A JSON value whose strings and numbers are slices of the schema or the arena.
-const Node = union(enum) {
+pub const Node = union(enum) {
     null,
     bool: bool,
     number: []const u8,
@@ -373,7 +410,7 @@ const Node = union(enum) {
     const Member = struct { key: []const u8, value: Node };
 
     /// The value of `key`, the last one when the object repeats it, as serde keeps.
-    fn get(n: Node, key: []const u8) ?Node {
+    pub fn get(n: Node, key: []const u8) ?Node {
         if (n != .object) return null;
         var i = n.object.len;
         while (i > 0) {
@@ -397,7 +434,7 @@ const Open = struct {
 };
 
 /// The JSON text `bytes` as a tree, with an explicit stack of open containers.
-fn parse(arena: Allocator, bytes: []const u8) Error!Node {
+pub fn parse(arena: Allocator, bytes: []const u8) Error!Node {
     var scanner: std.json.Scanner = .initCompleteInput(arena, bytes);
     var open: std.ArrayList(Open) = .empty;
     while (true) {

@@ -371,6 +371,7 @@ fn parseTool(arena: Allocator, scratch: Allocator, item: ToolJson, hooks: Hooks)
     if (eql(u8, item.type, "sh")) return sdk.sh();
     if (eql(u8, item.type, "py")) return sdk.python();
     if (eql(u8, item.type, "network")) return sdk.network(.{ .send = hooks.send });
+    if (eql(u8, item.type, "search")) return sdk.search();
     if (!eql(u8, item.type, "tool")) return error.Unsupported;
     // The core marks a whole tool synchronous, so its actions agree or the tool fails.
     const sync = item.actions.len != 0 and item.actions[0].sync;

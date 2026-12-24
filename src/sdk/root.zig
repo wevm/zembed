@@ -16,6 +16,7 @@ pub const journal = @import("journal.zig");
 /// The TypeScript renderer `Sandbox.declarations` uses, for hosts that declare their own tools.
 pub const declarations = sdk_declarations;
 const sdk_declarations = @import("declarations.zig");
+const sdk_search = @import("search.zig");
 pub const stores = @import("stores.zig");
 /// A read-only fs backend that serves a GitHub repository at a pinned commit.
 pub const github = @import("github.zig");
@@ -4327,6 +4328,14 @@ pub fn network(options: Sandbox.Network) Sandbox.Tool {
     return .{ .net = options };
 }
 
+/// Give guests `search`, which ranks the custom tool actions of a run's view for a query, as
+/// OpenCode's Code Mode searches its catalog. A harness can declare a few tools to its model
+/// and let scripts find the rest. A custom tool named `search` beside it fails with
+/// `error.Unsupported`, since the guest name `tools.search` would mean both.
+pub fn search() Sandbox.Tool {
+    return .search;
+}
+
 /// Install the /work tree without an interpreter. A backend replaces the private tree.
 pub fn fs(options: Sandbox.Filesystem) Sandbox.Tool {
     return .{ .fs = options };
@@ -4443,6 +4452,8 @@ pub const Sandbox = struct {
         custom: []const Custom = &.{},
         /// The only path from guest `fetch` to the network.
         network: ?Network = null,
+        /// Whether guests call `search` (`sdk.search()`).
+        search: bool = false,
         typescript: bool,
         js: JavaScript,
         has_js: bool,
@@ -4750,6 +4761,7 @@ pub const Sandbox = struct {
         sh,
         py,
         net: Network,
+        search,
         custom: Custom,
     };
     /// One transport that sends a checked hop and never follows a redirect itself.
@@ -5026,6 +5038,7 @@ pub const Sandbox = struct {
                 "js",           "fs",           "sh", "py",     "net",    "scope", "close",
                 "capabilities", "declarations", "id", "invoke", "revoke",
             }, spec.name) or contains(names.items, spec.name)) return error.Unsupported;
+            if (shared.search and std.mem.eql(u8, spec.name, "search")) return error.Unsupported;
             const name = try gpa.dupe(u8, spec.name);
             const actions = try gpa.dupe(Action, spec.actions);
             for (actions, 0..) |*item, i| {
@@ -5048,6 +5061,7 @@ pub const Sandbox = struct {
         }
         shared.custom = custom.items;
         if (shared.network != null) try names.append(gpa, "net");
+        if (shared.search) try names.append(gpa, "search");
         return names.items;
     }
 
@@ -5080,6 +5094,7 @@ pub const Sandbox = struct {
         var transport: ?Network = null;
         var has_shell = false;
         var has_python = false;
+        var has_search = false;
         for (options.tools) |entry| switch (entry) {
             .js => |opts| if (js != null) return error.Unsupported else {
                 js = opts;
@@ -5099,6 +5114,9 @@ pub const Sandbox = struct {
             },
             .py => if (has_python or !sdk_python.available) return error.Unsupported else {
                 has_python = true;
+            },
+            .search => if (has_search) return error.Unsupported else {
+                has_search = true;
             },
             .custom => {},
         };
@@ -5133,6 +5151,7 @@ pub const Sandbox = struct {
             .clock = options.clock,
             .random = options.random,
             .network = transport,
+            .search = has_search,
         };
         errdefer shared.arena.deinit();
         if (javascript_options.image) |bytes| {
@@ -5315,12 +5334,42 @@ pub const Sandbox = struct {
             .sh = contains(capabilities.languages, "sh"),
             .fs = capabilities.permissions != null,
             .net = if (contains(capabilities.tools, "net")) capabilities.net else null,
+            .search = contains(capabilities.tools, "search"),
             .tools = tools.items,
         }) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             error.InvalidSchema => unreachable,
         };
         return gpa.dupe(u8, text);
+    }
+
+    /// The custom actions `granted` names, for `search`. The entries live in `arena` and
+    /// borrow the registration.
+    fn searchEntries(
+        arena: Allocator,
+        shared: *const Shared,
+        granted: Names,
+    ) Allocator.Error![]sdk_search.Entry {
+        // A set, since a scan of the grants for each tool grows with the square of the tools.
+        var names: std.StringHashMapUnmanaged(u32) = .empty;
+        for (granted) |name| try names.put(arena, name, 0);
+        var entries: std.ArrayList(sdk_search.Entry) = .empty;
+        var tools: u32 = 0;
+        for (shared.custom) |spec| {
+            if (!names.contains(spec.name)) continue;
+            tools += 1;
+            for (spec.actions) |item| try entries.append(arena, .{
+                .tool = spec.name,
+                .action = item.name,
+                .description = item.description,
+                .schema = item.schema,
+                .sync = spec.sync,
+            });
+        }
+        // Registration refuses a tool without actions.
+        assert(entries.items.len >= tools);
+        assert(tools <= granted.len);
+        return entries.items;
     }
 
     /// Invoke a custom action. Its reply borrows the input or the provider's bytes.
@@ -7250,7 +7299,15 @@ pub const Sandbox = struct {
             assert(shared.active.first != &self.node);
         }
 
-        const Route = union(enum) { files: guest.Action, load, exec, script: script.Language, net, custom: Action };
+        const Route = union(enum) {
+            files: guest.Action,
+            load,
+            exec,
+            script: script.Language,
+            net,
+            search,
+            custom: Action,
+        };
 
         fn output(self: *Job, amount: u64) bool {
             self.shared.mutex.lockUncancelable(self.shared.io);
@@ -7279,6 +7336,9 @@ pub const Sandbox = struct {
 
         fn action(self: *Job, call: Call) ?Route {
             if (!self.actions) return null;
+            // A flat name, so a harness's own `search` reaches the host without the tool.
+            if (self.shared.search and std.mem.eql(u8, call.tool, "search") and
+                contains(self.policy.grants.tools, "search")) return .search;
             const dot = std.mem.indexOfScalar(u8, call.tool, '.') orelse return null;
             const name = call.tool[0..dot];
             if (contains(self.policy.grants.languages, "js") and std.mem.eql(u8, call.tool, "js.exec"))
@@ -8121,6 +8181,7 @@ pub const Sandbox = struct {
                         break :blk try m.interpret(node, call, lang);
                     },
                     .net => try m.fetch(node, call),
+                    .search => try m.search(node, call),
                     .custom => |handler| try m.tool(node, call, handler),
                 };
                 if (settled) return;
@@ -8158,6 +8219,33 @@ pub const Sandbox = struct {
                     else => break :result Job.fileRefusal(err),
                 };
                 owned = bytes;
+                if (!job.charge(bytes.len, false)) break :result .{ .message = "Limit" };
+                break :result .{ .value = bytes };
+            };
+            try m.answer(node, call.id, result);
+            return true;
+        }
+
+        /// Answers `search` from the custom actions the view grants (`sdk_search`).
+        fn search(m: *Machine, node: *Node, call: Call) Error!bool {
+            const job = node.job;
+            assert(m.shared.search);
+            assert(std.mem.eql(u8, call.tool, "search"));
+            var arena = Arena.init(m.shared.allocator);
+            defer arena.deinit();
+            const scratch = arena.allocator();
+            const result: Answer = result: {
+                const request = sdk_search.parseRequest(scratch, call.input) catch |err|
+                    break :result switch (err) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        error.InvalidInput => .{ .message = "Invalid search input" },
+                    };
+                const granted = job.policy.grants.tools;
+                const entries = try Sandbox.searchEntries(scratch, m.shared, granted);
+                const bytes = sdk_search.run(scratch, entries, request) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.InvalidInput => unreachable,
+                };
                 if (!job.charge(bytes.len, false)) break :result .{ .message = "Limit" };
                 break :result .{ .value = bytes };
             };

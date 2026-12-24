@@ -271,6 +271,30 @@ export function python(): Python {
   return Object.freeze({ name: 'py' })
 }
 
+/** The guest's `search` over the custom tools of each run's view. */
+export type Search = {
+  /** Guest name, which `scope({ tools })` can drop. */
+  readonly name: 'search'
+}
+
+/**
+ * Give guests `search`, which ranks the custom tool actions of a run's view for a query, as
+ * OpenCode's Code Mode searches its catalog. A harness can declare a few tools to its model and
+ * let scripts find the rest. A custom tool named `search` beside it throws `unsupported`.
+ * @example
+ * ```ts
+ * import { Sandbox } from 'zembed'
+ * import { search, tool } from 'zembed/tools'
+ * await using sandbox = await Sandbox.create({
+ *   tools: [tool({ actions: { post: () => 'sent' }, name: 'slack' }), search()],
+ * })
+ * await sandbox.js.exec('return (await search("post")).items[0].path')
+ * ```
+ */
+export function search(): Search {
+  return Object.freeze({ name: 'search' })
+}
+
 /**
  * Send one HTTPS request and return its response without following redirects. The sandbox
  * builds each `Request` with `redirect: 'manual'` and `credentials: 'omit'`, so `fetch` fits.

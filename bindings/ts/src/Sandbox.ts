@@ -34,6 +34,7 @@ import type {
   JavaScript,
   Network,
   Python,
+  Search,
   Shell,
   StandardSchema,
   Tool,
@@ -213,9 +214,9 @@ type Builtins =
   | readonly [JavaScript, Filesystem]
 type Default = Builtins[number]['name']
 type Name = Default | 'sh' | 'py'
-type Tools = readonly (Filesystem | JavaScript | Network | Python | Shell | Tool)[]
+type Tools = readonly (Filesystem | JavaScript | Network | Python | Search | Shell | Tool)[]
 type Valid<P extends Tools> =
-  Extract<P[number], Network | Python | Shell | Tool> extends never ? Builtins : Tools
+  Extract<P[number], Network | Python | Search | Shell | Tool> extends never ? Builtins : Tools
 type Selected<P extends Tools> = Extract<
   P[number],
   Filesystem | JavaScript | Python | Shell
@@ -304,7 +305,7 @@ function capture(tools: Tools) {
   const result: Captured[] = []
   for (const item of tools) {
     if (!item || typeof item !== 'object') throw new HostError('unsupported')
-    if (['fs', 'js', 'net', 'py', 'sh'].includes(item.name)) continue
+    if (['fs', 'js', 'net', 'py', 'sh'].includes(item.name) || builtinSearch(item)) continue
     if (
       !('actions' in item) ||
       !item.actions ||
@@ -1771,6 +1772,11 @@ function sources(options: Sources): Sources {
   return { ...(clock && { clock }), ...(random && { random }) }
 }
 
+// A custom tool may take the name `search` too, and the core refuses the pair.
+function builtinSearch(item: Tools[number]): item is Search {
+  return item.name === 'search' && !('actions' in item)
+}
+
 /** The module a sandbox's tools select: its library, Intl and interpreters. */
 function select(tools: Tools): Core.Selection {
   const js = tools.find((item): item is JavaScript => item?.name === 'js')
@@ -1869,6 +1875,7 @@ function toolJson(item: Tools[number], custom: readonly Captured[]): Json {
   if (item.name === 'sh') return { type: 'sh' }
   if (item.name === 'py') return { type: 'py' }
   if (item.name === 'net') return { type: 'network' }
+  if (builtinSearch(item)) return { type: 'search' }
   const tool = custom.find((entry) => entry.name === item.name)!
   return {
     actions: Object.entries(tool.actions).map(([name, { description, input }]) => {
@@ -2200,10 +2207,18 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   const net = tools.find((p): p is Network => p?.name === 'net')
   const sh = tools.find((p): p is Shell => p?.name === 'sh')
   const py = tools.find((p): p is Python => p?.name === 'py')
+  const found = tools.find((p) => p && builtinSearch(p))
   const custom = capture(tools)
   const counted =
-    Number(!!fs) + Number(!!js) + Number(!!net) + Number(!!sh) + Number(!!py) + custom.length
+    Number(!!fs) +
+    Number(!!js) +
+    Number(!!net) +
+    Number(!!sh) +
+    Number(!!py) +
+    Number(!!found) +
+    custom.length
   if (counted !== tools.length) throw new HostError('unsupported')
+  if (found) keys(found, ['name'])
   if (sh) keys(sh, ['name'])
   if (py) keys(py, ['name'])
   if (net) keys(net, ['name', 'transport'])

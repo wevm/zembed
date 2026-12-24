@@ -132,8 +132,8 @@ struct ActionSpec: Sendable {
   var sync: SyncHandler? = nil
 }
 
-/// A tool a sandbox registers: JavaScript, files, the shell, Python, the network or custom
-/// actions.
+/// A tool a sandbox registers: JavaScript, files, the shell, Python, the network, search or
+/// custom actions.
 public struct Tool: Sendable {
   enum Kind: Sendable {
     case javascript(JavaScriptOptions)
@@ -141,6 +141,7 @@ public struct Tool: Sendable {
     case sh
     case py
     case network(Transport)
+    case search
     case custom(name: String, actions: [ActionSpec])
   }
 
@@ -248,6 +249,7 @@ public struct Tool: Sendable {
     case .sh: return ["type": "sh"]
     case .py: return ["type": "py"]
     case .network: return ["type": "network"]
+    case .search: return ["type": "search"]
     case .custom(let name, let actions):
       return [
         "type": "tool", "name": .string(name),
@@ -299,6 +301,13 @@ public func sh() -> Tool {
 /// With a store, a source's edits commit as the shell's do.
 public func python() -> Tool {
   Tool(kind: .py)
+}
+
+/// Guest `search`, which ranks the custom tool actions of a run's view for a query, as OpenCode's
+/// Code Mode searches its catalog. A harness can declare a few tools to its model and let scripts
+/// find the rest. A custom tool named `search` beside it throws `HostError.unsupported`.
+public func search() -> Tool {
+  Tool(kind: .search)
 }
 
 /// Guest `fetch` through `transport`, checked against the sandbox's `net` grant at every hop.

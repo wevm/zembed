@@ -12,7 +12,7 @@ import * as nodePath from 'node:path'
 import { Errors, type Files, Image, type Live, Sandbox, type State } from '../../bindings/ts/dist/index.js'
 import { github, live } from '../../bindings/ts/dist/backends/index.js'
 import { memory } from '../../bindings/ts/dist/stores/index.js'
-import { fs, javascript, network, python, sh, tool } from '../../bindings/ts/dist/tools/index.js'
+import { fs, javascript, network, python, search, sh, tool } from '../../bindings/ts/dist/tools/index.js'
 
 await using os = await Sandbox.create({ tools: [javascript({ typescript: true })] })
 const cases = [
@@ -2153,7 +2153,29 @@ const declared = `declare const tools: {
     /** Plays *\\/ now */
     track(input: (string) & ("A")): unknown;
   };
+  /** Finds tool actions by words, a \`tools.<tool>.<action>\` path, or a tool's \`namespace\`. */
+  search(query: string | {
+    limit?: number;
+    namespace?: string;
+    offset?: number;
+    query?: string;
+  }): Promise<{
+    items: { description: string; path: string; signature: string; }[];
+    next: { offset: number; } | null;
+    remaining: number;
+  }>;
 };
+/** Finds tool actions by words, a \`tools.<tool>.<action>\` path, or a tool's \`namespace\`. */
+declare function search(query: string | {
+  limit?: number;
+  namespace?: string;
+  offset?: number;
+  query?: string;
+}): Promise<{
+  items: { description: string; path: string; signature: string; }[];
+  next: { offset: number; } | null;
+  remaining: number;
+}>;
 /** Reaches only api.example.org over HTTPS. */
 declare function fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
 `
@@ -2199,6 +2221,7 @@ await using declaring = await Sandbox.createLite({
       name: 'music',
       sync: true,
     }),
+    search(),
   ],
 })
 const hosts: Record<string, string> = { wasm: await declaring.declarations() }

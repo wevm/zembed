@@ -2824,6 +2824,132 @@ test "registration: grants the named tool and nothing else" {
     try expectError(error.InvalidJson, box.invoke(.{ .name = "market.echo", .input = "[" }));
 }
 
+test "search: ranks the view's custom actions as OpenCode ranks its catalog" {
+    const actions = struct {
+        const slack = [_]Sandbox.Action{
+            .{
+                .name = "post_message",
+                .description = "Posts a message to a channel.",
+                .schema = "{\"type\":\"object\",\"properties\":{\"channel\":{},\"text\":{}}}",
+                .run = host.echo,
+            },
+            .{ .name = "list_users", .description = "Lists the workspace's users.", .run = host.echo },
+            .{ .name = "list_user_groups", .description = "Lists user groups.", .run = host.echo },
+            // Equal scores, so the shorter name ranks first against path order.
+            .{ .name = "accept_invite_link", .description = "Joins a channel.", .run = host.echo },
+            .{ .name = "join", .description = "Joins a channel.", .run = host.echo },
+        };
+        const mail = [_]Sandbox.Action{
+            .{
+                .name = "send_message",
+                .description = "Sends an email message.",
+                .schema = "{\"type\":\"object\",\"properties\":{\"to\":{},\"subject\":{},\"body\":{}}}",
+                .run = host.echo,
+            },
+            .{
+                .name = "list_messages",
+                .description = "Lists messages in a mailbox.",
+                .schema = "{\"type\":\"object\",\"properties\":{\"folder\":{\"type\":\"string\"}}}",
+                .run = host.echo,
+            },
+        };
+        // A camel-case name counts its words for the brevity boost, as a snake-case one does.
+        const crm = [_]Sandbox.Action{
+            .{ .name = "findContact", .description = "Finds a person.", .run = host.echo },
+            .{ .name = "lookup", .description = "Finds a person.", .run = host.echo },
+        };
+        const terminal = [_]Sandbox.Action{.{
+            .name = "run",
+            .description = "Runs a command.",
+            .schema = "{\"type\":\"object\",\"properties\":{\"command\":{}}}",
+            .run = host.echo,
+        }};
+    };
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{
+        sdk.tool(.{ .name = "slack", .actions = &actions.slack }),
+        sdk.tool(.{ .name = "mail", .actions = &actions.mail }),
+        sdk.tool(.{ .name = "terminal", .actions = &actions.terminal }),
+        sdk.tool(.{ .name = "crm", .actions = &actions.crm }),
+        sdk.search(),
+    } });
+    defer box.deinit();
+    // The orders come from OpenCode's own `rank` at c16e89ba, run on the same catalog.
+    const ranked =
+        \\const paths = async (q) => (await search(q)).items.map((item) => item.path.slice(6)).join(' ')
+        \\const queries = ['post message', 'users', 'term', 'list', 'messages', '!!!', 'channel',
+        \\  'person', 'contact']
+        \\const lines = []
+        \\for (const q of queries) lines.push(`${q}: ${await paths(q)}`)
+        \\lines.push((await tools.search('send email')).items[0].path)
+        \\const elsewhere = await search({ query: 'tools.mail.send_message', namespace: 'slack' })
+        \\lines.push(elsewhere.items.map((item) => item.path).join(' '))
+        \\text(lines.join('\n'))
+    ;
+    try host.expectRun(box.js, ranked,
+        \\post message: slack.post_message mail.send_message mail.list_messages
+        \\users: slack.list_users slack.list_user_groups
+        \\term: terminal.run
+        \\list: mail.list_messages slack.list_users slack.list_user_groups
+        \\messages: mail.send_message mail.list_messages slack.post_message
+        \\!!!: crm.findContact crm.lookup mail.list_messages mail.send_message slack.accept_invite_link slack.join slack.list_user_groups slack.list_users slack.post_message terminal.run
+        \\channel: slack.join slack.accept_invite_link slack.post_message
+        \\person: crm.lookup crm.findContact
+        \\contact: crm.findContact
+        \\tools.mail.send_message
+        \\tools.slack.post_message
+    );
+    // An exact path returns its action alone, and a namespace keeps one tool's actions.
+    const item =
+        \\{"path":"tools.mail.list_messages","signature":"tools.mail.list_messages(input:
+    ++ " { folder?: string; }): Promise<unknown>\",\"description\":\"Lists messages in a mailbox.\"}";
+    var exact = try box.js.exec("return await search('tools.mail.list_messages')", .{});
+    defer exact.deinit();
+    try expectEqualStrings("{\"items\":[" ++ item ++ "],\"remaining\":0,\"next\":null}", exact.value.?);
+    var first = try box.js.exec("return await search({ namespace: 'mail', limit: 1 })", .{});
+    defer first.deinit();
+    try expectEqualStrings("{\"items\":[" ++ item ++ "],\"remaining\":1,\"next\":{\"offset\":1}}", first.value.?);
+    var paged = try box.js.exec(
+        \\const page = await search({ query: 'list', namespace: 'slack', offset: 1 })
+        \\return [page.items.map((i) => i.signature), page.remaining, page.next]
+    , .{});
+    defer paged.deinit();
+    try expectEqualStrings(
+        \\[["tools.slack.list_user_groups(input?: unknown): Promise<unknown>"],0,null]
+    , paged.value.?);
+    var invalid = try box.js.exec(
+        \\const out = []
+        \\for (const q of [42, { limit: 0 }, { limit: 51 }, { query: 'x', extra: 1 }])
+        \\  out.push(await search(q).catch((e) => e.message))
+        \\return out
+    , .{});
+    defer invalid.deinit();
+    const refused = "\"Invalid search input\"";
+    try expectEqualStrings("[" ++ refused ++ "," ++ refused ++ "," ++ refused ++ "," ++ refused ++ "]", invalid.value.?);
+
+    // A view finds only the tools it grants, and without `search` the name reaches the host.
+    const narrow = try box.scope(.{ .tools = &.{ "js", "mail", "search" } });
+    var scoped = try narrow.js.exec("return (await search('message')).items.map((i) => i.path)", .{});
+    defer scoped.deinit();
+    try expectEqualStrings("[\"tools.mail.send_message\",\"tools.mail.list_messages\"]", scoped.value.?);
+    const blind = try box.scope(.{ .tools = &.{ "js", "mail" } });
+    try expectExecError(error.Denied, blind.js.exec("await tools.search('message')", .{}));
+    const declared = try narrow.declarations(gpa);
+    defer gpa.free(declared);
+    try expect(std.mem.indexOf(u8, declared, "\n  search(query: string | {\n") != null);
+    try expect(std.mem.indexOf(u8, declared, "};\n/** Finds tool actions") != null);
+    const plain = try blind.declarations(gpa);
+    defer gpa.free(plain);
+    try expect(std.mem.indexOf(u8, plain, "search") == null);
+
+    // `tools.search` cannot name both the guest's search and a custom tool.
+    const own = sdk.tool(.{ .name = "search", .actions = &actions.terminal });
+    try expectError(error.Unsupported, Sandbox.createLite(gpa, io, .{ .tools = &.{ own, sdk.search() } }));
+    try expectError(error.Unsupported, Sandbox.createLite(gpa, io, .{ .tools = &.{ sdk.search(), sdk.search() } }));
+    var mine = try Sandbox.create(gpa, io, .{ .tools = &.{own} });
+    defer mine.deinit();
+    try host.expectRun(mine.js, "text(await tools.search.run(7))", "7");
+}
+
 test "declarations: declares only granted tools and refuses schemas that are not JSON" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
         .name = "market",
