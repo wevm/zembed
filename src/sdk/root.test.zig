@@ -4809,6 +4809,61 @@ fn replaySync(seeded: sdk.Deterministic) !void {
     try expectEqual(4, music.tracks);
 }
 
+const Quotes = struct {
+    last: [64]u8 = undefined,
+    len: usize = 0,
+
+    // Keep the last input, so the test reads what the action received.
+    fn quote(ctx: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        const self: *Quotes = @ptrCast(@alignCast(ctx.?));
+        self.len = @min(call.input.len, self.last.len);
+        @memcpy(self.last[0..self.len], call.input[0..self.len]);
+        return .{ .value = "21" };
+    }
+};
+
+test "tools: an action receives the values of the promises in its input" {
+    var quotes: Quotes = .{};
+    const market = sdk.tool(.{
+        .name = "market",
+        .actions = &.{.{ .name = "quote", .run = Quotes.quote, .context = &quotes }},
+    });
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{market} });
+    defer box.deinit();
+    // An unawaited call's promise passes as an input, as models often write it.
+    var result = try box.js.exec(
+        \\const units = tools.market.quote(1)
+        \\await tools.fs.writeFile('n.txt', units.then(String))
+        \\await tools.market.quote({ units, more: [Promise.resolve(2)] })
+        \\const late = Promise.reject(Error('late'))
+        \\const refused = await tools.market.quote(late).catch((e) => e.message)
+        \\const bytes = await tools.fs.readFile(Promise.resolve('n.txt'))
+        \\return [await tools.fs.readFile('n.txt', 'utf8'), bytes.length, refused]
+    , .{});
+    defer result.deinit();
+    try expectEqualStrings("[\"21\",2,\"late\"]", result.value.?);
+    try expectEqualStrings("{\"units\":21,\"more\":[2]}", quotes.last[0..quotes.len]);
+    // Only the Node image carries the bridge that synchronous tools need.
+    if (!config.node) return;
+    var music: Music = .{};
+    var sync_box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+        .name = "music",
+        .sync = true,
+        .actions = &.{.{ .name = "track", .run = Music.track, .context = &music }},
+    })} });
+    defer sync_box.deinit();
+    var refused = try sync_box.js.exec(
+        "try { tools.music.track(Promise.resolve('kick')) } catch (e) { return e.message }",
+        .{},
+    );
+    defer refused.deinit();
+    try expectEqualStrings(
+        "\"music.track is synchronous and cannot wait for a promise in its input\"",
+        refused.value.?,
+    );
+    try expectEqual(0, music.tracks);
+}
+
 test "sync: a manual cell waits on an unsupplied sync call and resumes at the call" {
     if (!config.node) return error.SkipZigTest;
     var music: Music = .{};

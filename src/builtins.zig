@@ -80,6 +80,7 @@ pub const table = [_]Native{
     errors.table ++ web.table ++ sum.table ++ proxy.table ++ promise.table ++ typed.table ++ [_]Native{
     .{ .path = "__intrinsics.cellCall", .len = 3, .f = cellCall },
     .{ .path = "__intrinsics.cellSettle", .len = 3, .f = cellSettle },
+    .{ .path = "__intrinsics.cellHolds", .len = 1, .f = cellHolds },
     .{ .path = "%ImageSha256%", .len = 1, .f = imageSha256 },
     .{ .path = "%Sandbox%", .len = 1, .f = sandbox },
     .{ .path = "%ImageScript%", .len = 1, .f = imageScript },
@@ -294,7 +295,13 @@ fn cellCall(vm: *Vm, _: Value, args: []const Value) Error!Value {
     // Only a grouped report distinguishes an omitted argument from JSON null.
     const input = args[2];
     if (input == .undefined) return .undefined;
-    const text = try json.run(vm, input, .{ .gap = 0, .replacer_keys = .undefined }, 0) orelse return .undefined;
+    // A promise in the input sends the call to the prelude, which waits for it.
+    const options: json.Options = .{
+        .gap = 0,
+        .replacer_keys = .undefined,
+        .stop_at_promise = true,
+    };
+    const text = try json.run(vm, input, options, 0) orelse return .undefined;
     if (!text.isString()) return .undefined;
     const p = try promise.create(vm);
     if (!more) {
@@ -313,6 +320,62 @@ fn cellCall(vm: *Vm, _: Value, args: []const Value) Error!Value {
         slot[2] = Value.number(@floatFromInt(n / 2 + 1));
     }
     return p;
+}
+
+/// The most levels `cellHolds` descends, past any tool input a script writes by hand.
+const holds_depth = 64;
+/// The most members `cellHolds` reads, so a subtree shared many times bounds the walk.
+const holds_members: u32 = 1 << 24;
+
+/// `__intrinsics.cellHolds(value)`: whether `value` is a promise or holds one in the arrays
+/// and plain data objects under it, the containers the prelude copies to wait for it. A promise
+/// deeper than `holds_depth` levels, past `holds_members` members, behind a getter, or in a
+/// class instance is not found, and it crosses as `{}`, as `JSON.stringify` writes it.
+fn cellHolds(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    const Level = struct { v: Value, i: u32 };
+    var levels: [holds_depth]Level = undefined;
+    var depth: u32 = 0;
+    var budget = holds_members;
+    var next = arg(args, 0);
+    while (true) {
+        assert(depth <= holds_depth);
+        if (next.isObject()) {
+            const o = vm.obj(next);
+            if (o.class == .promise) return .true;
+            const plain = o.class == .plain and o.bits & heap_mod.has_accessor == 0 and
+                (o.proto == 0 or o.proto == vm.realm.object);
+            const fresh = for (levels[0..depth]) |l| {
+                if (l.v == next) break false;
+            } else true;
+            if ((plain or o.class == .array) and fresh and depth < holds_depth) {
+                levels[depth] = .{ .v = next, .i = 0 };
+                depth += 1;
+            }
+        }
+        next = member: while (depth > 0) {
+            const level = &levels[depth - 1];
+            const is_array = vm.obj(level.v).class == .array;
+            // A hole past the buffered elements holds no promise.
+            const count: u32 = if (is_array)
+                @intCast(vm.elements(level.v).len)
+            else
+                vm.obj(level.v).count;
+            if (level.i == count or budget == 0) {
+                depth -= 1;
+                continue;
+            }
+            budget -= 1;
+            const i = level.i;
+            level.i += 1;
+            if (is_array) break :member vm.elements(level.v)[i];
+            // JSON writes the visible string keys only.
+            const p = vm_mod.props(vm, level.v.payload())[i];
+            if (p.flags & (vm_mod.prop_hidden | vm_mod.prop_private) != 0) continue;
+            if (vm.heap.isSym(p.key)) continue;
+            assert(p.flags & vm_mod.prop_accessor == 0);
+            break :member vm_mod.dataValue(vm, p);
+        } else return .false;
+    }
 }
 
 fn cellSettle(vm: *Vm, _: Value, args: []const Value) Error!Value {

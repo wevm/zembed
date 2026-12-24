@@ -919,6 +919,8 @@ const Sink = struct {
     /// A direct walk met what it cannot write in place: a wide unit, no room, or a value whose
     /// writing allocates.
     failed: bool = false,
+    /// A promise ends the walk with a retry, as `Options.stop_at_promise` asks.
+    stop_at_promise: bool = false,
 
     const Prefix = struct { key: u32 = 0, start: u32 = 0, len: u32 = 0 };
 
@@ -974,7 +976,9 @@ const Sink = struct {
 
 /// The indentation and the property list of a `stringify` call. `gap` counts spaces, or with
 /// bit 31 set counts the units of the gap string, at most 10.
-pub const Options = struct { gap: u32, replacer_keys: Value };
+/// `stop_at_promise` sends a value holding a promise to JavaScript, as a `toJSON` does, so a
+/// tool call waits for the promise instead of sending `{}`.
+pub const Options = struct { gap: u32, replacer_keys: Value, stop_at_promise: bool = false };
 
 /// How a walk ended: with output, with no JSON form, or at a call it must leave to JavaScript.
 const Outcome = enum { written, absent, retry };
@@ -1023,14 +1027,21 @@ pub fn run(vm: *Vm, v: Value, options: Options, gap_str: u32) Error!?Value {
         .result => |r| return r,
         .measure => {},
     };
-    var count: Sink = .{ .vm = vm, .to_json = to_json };
+    const stop = options.stop_at_promise;
+    var count: Sink = .{ .vm = vm, .to_json = to_json, .stop_at_promise = stop };
     switch (try walk(vm, v, options, gap_str, &count)) {
         .written => {},
         .absent => return .undefined,
         .retry => return null,
     }
     const out = try vm.heap.newString(count.len, count.wide);
-    var fill: Sink = .{ .vm = vm, .to_json = to_json, .out = out, .write = true };
+    var fill: Sink = .{
+        .vm = vm,
+        .to_json = to_json,
+        .out = out,
+        .write = true,
+        .stop_at_promise = stop,
+    };
     const again = try walk(vm, v, options, gap_str, &fill);
     assert(again == .written);
     assert(fill.len == count.len);
@@ -1052,6 +1063,7 @@ fn direct(vm: *Vm, v: Value, options: Options, gap_str: u32, to_json: u32) Error
         .direct = true,
         .base = vm.heap.bytes.ptr + top + 16,
         .cap = room - 32,
+        .stop_at_promise = options.stop_at_promise,
     };
     const outcome = try walk(vm, v, options, gap_str, &sink);
     assert(vm.heap.top == top);
@@ -1150,6 +1162,7 @@ fn prepareObject(vm: *Vm, v: Value, sink: *Sink) Error!?Value {
     if (vm.obj(v).bits & heap_mod.has_accessor != 0) return null;
     // A proxy's traps run only in JavaScript.
     if (vm.obj(v).class == .proxy) return null;
+    if (sink.stop_at_promise and vm.obj(v).class == .promise) return null;
     const to_json = switch (try toJsonOf(vm, v, sink)) {
         .value => |f| f,
         .accessor, .proxy => return null,

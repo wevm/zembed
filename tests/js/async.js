@@ -107,3 +107,9 @@ const proto = Object.getPrototypeOf((async function* () {})())
 const out = []
 for (const o of [Object.create(proto), (function* () {})(), {}]) { try { await proto.next.call(o) } catch (e) { out.push(e.name) } }
 text(n + ' ' + out.join())
+//@ tool-input-promises
+const a = tools.echo(1)
+const all = tools.echo({ a, b: [Promise.resolve(2), { c: 'c' }], d: Promise.resolve(3) })
+show(await all)
+let r; try { await tools.echo({ e: Promise.reject(new Error('no')) }) } catch (e) { r = e.message }
+show([r, await tools.echo(Promise.resolve([4]))])

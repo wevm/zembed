@@ -2306,7 +2306,7 @@ pub const Cell = struct {
         return js.vm.getProp(engine, Value.object(engine.realm.global), key);
     }
 
-    fn preludeArgs(cell: *Cell) js.vm.Error![6]Value {
+    fn preludeArgs(cell: *Cell) js.vm.Error![7]Value {
         const engine = cell.vm;
         assert(engine.fp == 0);
         assert(engine.extra_roots[3] == .undefined);
@@ -2318,6 +2318,7 @@ pub const Cell = struct {
             try js.builtins.newNative(engine, js.builtins.nativeId("__intrinsics.cellCall")),
             try js.builtins.newNative(engine, js.builtins.nativeId("__intrinsics.cellSettle")),
             if (engine.realm.modules == 0) .undefined else Value.object(engine.realm.modules),
+            try js.builtins.newNative(engine, js.builtins.nativeId("__intrinsics.cellHolds")),
         };
     }
 

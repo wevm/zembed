@@ -278,6 +278,8 @@ The run reports `market.price` as the refused call, and the output keeps `start`
 
 **Imports follow the grants.** A static import of a tool outside the grants fails before the script starts, with status `failed`.
 
+**A promise in an input settles first.** A call waits for each promise in its input's arrays and plain objects, so `tools.market.quote({ units: tools.cart.count() })` sends the count, not `{}`. A rejected promise rejects the call before the tool runs. A synchronous tool throws a `TypeError` instead, since it cannot wait.
+
 **A child's writes stay.** Files a child writes stay in the [virtual filesystem](#files), and a failed child does not roll them back.
 
 > **Refused files**

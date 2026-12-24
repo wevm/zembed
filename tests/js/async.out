@@ -60,3 +60,8 @@
 {"status":1,"report":{"calls":[],"output":[{"text":"[\"caught done getter\",\"{\\\"done\\\":true}\",\"closed\",\"TypeError\",\"throw result\",\"tick\",\"then\",\"get return\",\"SyntaxError\",\"ok\"]","type":"text"}]}}
 //@ async-gen-discarded 7436a144afee3afa
 {"status":1,"report":{"calls":[],"output":[{"text":"19999900000 TypeError,TypeError,TypeError","type":"text"}]}}
+//@ tool-input-promises 46d5d09fe55ea276
+{"status":0,"report":{"calls":[{"id":1,"input":"1","tool":"echo"}],"output":[]}}
+{"status":0,"report":{"calls":[{"id":2,"input":"{\"a\":1,\"b\":[2,{\"c\":\"c\"}],\"d\":3}","tool":"echo"}],"output":[]}}
+{"status":0,"report":{"calls":[{"id":3,"input":"[4]","tool":"echo"}],"output":[{"text":"{\"a\":1,\"b\":[2,{\"c\":\"c\"}],\"d\":3}","type":"text"}]}}
+{"status":1,"report":{"calls":[],"output":[{"text":"[\"no\",[4]]","type":"text"}]}}

@@ -1,4 +1,4 @@
-globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
+globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport, holds) {
   'use strict'
   let pending = []
   const waiters = new Map()
@@ -320,6 +320,19 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
     }),
   })
 
+  // A tool input with each promise that `holds` finds replaced by its value, as the JSON the
+  // host receives. A model often passes an unawaited call's promise, which JSON writes as `{}`.
+  // A rejection rejects the copy, so the call never reaches the host.
+  const settled = async (input) => {
+    for (let round = 0; round < 16; round++) {
+      if (!holds(input)) return input
+      const found = []
+      const text = JSON.stringify([input], (_, v) => v instanceof Promise ? { '\u0000': found.push(v) - 1 } : v)
+      const values = await Promise.all(found)
+      input = JSON.parse(text, (_, v) => v !== null && typeof v === 'object' && '\u0000' in v ? values[v['\u0000']] : v)[0]
+    }
+    throw new TypeError('A tool input still holds a promise after 16 rounds of waiting')
+  }
   // The action handler of the last tool name read. Each new name replaces it.
   let named
   let actions
@@ -334,6 +347,11 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
         try {
           const promise = callHost(id, name, input)
           if (promise) return promise
+          // The call takes its ID once its input settles, so the host sees each call once.
+          if (holds(input)) {
+            slot[11]--
+            return settled(input).then((value) => slot[8][name](value))
+          }
           if (order && input === undefined) {
             if (slot[0] !== undefined) overlap()
             const empty = callHost(id, name, null)
@@ -360,6 +378,8 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
             const host = g.__zembedHost
             if (typeof host !== 'function')
               throw new TypeError(`${name}.${action} is synchronous and needs the web or node library`)
+            if (holds(input))
+              throw new TypeError(`${name}.${action} is synchronous and cannot wait for a promise in its input`)
             const reply = host('tool', [name, action, input === undefined ? null : input])
             if (reply === null || typeof reply !== 'object') throw new Error('Tool failed')
             if (!('value' in reply)) throw new Error(typeof reply.message === 'string' ? reply.message : 'Tool failed')
@@ -378,7 +398,8 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
           }
           if (name === 'py' && action === 'exec') return (source, options) => call({ ...options, source })
           if (name !== 'fs') return call
-          return (path, value, options) => {
+          // A promise argument settles before the wrapper shapes the input around it.
+          const shaped = (path, value, options) => {
             const object = path !== null && typeof path === 'object'
             if (object && value === undefined) return call(path)
             switch (action) {
@@ -400,6 +421,10 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
             }[action] ?? '').split(' ')
             return call(a ? { path, [a]: value, ...(b ? { [b]: options } : options) } : { path, ...value })
           }
+          return (path, value, options) =>
+            path instanceof Promise || value instanceof Promise || options instanceof Promise
+              ? Promise.all([path, value, options]).then((a) => shaped(a[0], a[1], a[2]))
+              : shaped(path, value, options)
         },
       }
       named = name
