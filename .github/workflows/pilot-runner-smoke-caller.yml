@@ -1,0 +1,8 @@
+name: Pilot runner smoke caller
+on:
+  push:
+    branches: [pilot-runner-smoke]
+permissions: {}
+jobs:
+  smoke:
+    uses: wevm/zembed/.github/workflows/pilot-runner-smoke.yml@5221c23f529ea1c0ba76b052370b963f593c6a45
