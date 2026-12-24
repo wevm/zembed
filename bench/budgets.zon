@@ -10,7 +10,9 @@
     // and Linux from 2,390,888 to 2,428,984.
     // A synchronous call that blocks the cell took macOS from 2,482,384 to 2,498,800 bytes, and
     // Linux from 2,430,056 to 2,437,992.
-    .cell_bytes = 2_500_000,
+    // Waiting for promises in a tool call's input crossed a 16 KiB arm64 page: macOS went from
+    // 2,498,800 to 2,515,216 bytes. Linux measures 2,458,008 with the guest `search`.
+    .cell_bytes = 2_520_000,
     // Both cells carry realm creation and script evaluation. Locale images remain optional.
     // Return values, console and Codex's output helpers took it from 863,759 to 866,976 bytes.
     // Thaw's checks of realm fields, saved realm records, queued jobs and natives took it from
