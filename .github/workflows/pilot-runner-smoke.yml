@@ -1,0 +1,11 @@
+name: Pilot runner smoke
+on:
+  workflow_call:
+permissions: {}
+jobs:
+  smoke:
+    runs-on: {group: pilot-trusted}
+    timeout-minutes: 5
+    steps:
+      - name: Verify runner
+        run: echo "pilot runner smoke"
