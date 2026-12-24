@@ -7,6 +7,14 @@ on:
 concurrency: update-test262
 
 jobs:
+  # Every Linux selector starts with literal false. No grant can enable it.
+  route:
+    permissions: {}
+    uses: ./.github/workflows/linux-route.yml
+    with:
+      caller: test262
+      grant: ${{ vars.LINUX_APPROVAL_TEST262 || '{}' }}
+
   check:
     name: Check upstream vectors
     outputs:
@@ -15,11 +23,19 @@ jobs:
       revision: ${{ steps.upstream.outputs.revision }}
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled()
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|check|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
@@ -32,8 +48,15 @@ jobs:
         id: upstream
         run: '"$ZIG" build test262-upstream -- "$GITHUB_OUTPUT"'
 
+      - name: Check upstream
+        if: runner.environment == 'self-hosted' && steps.upstream.outputs.revision
+        env:
+          EXPECTED: ${{ needs.route.outputs.upstream }}
+          ACTUAL: ${{ steps.upstream.outputs.revision }}
+        run: test -n "$EXPECTED" && test "$ACTUAL" = "$EXPECTED"
+
       - name: Clone Test262
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: steps.upstream.outputs.revision
         with:
           path: vendor/test262
@@ -50,17 +73,26 @@ jobs:
 
   propose:
     name: Propose the verified pin
-    needs: check
-    if: needs.check.outputs.revision
+    needs: [route, check]
+    if: >-
+      !cancelled() &&
+      needs.check.result == 'success' &&
+      (needs.check.outputs.revision)
     permissions:
       actions: write
       contents: write
       pull-requests: write
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|propose|') &&
+      needs.check.outputs.revision == needs.route.outputs.upstream &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-write-isolated"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 

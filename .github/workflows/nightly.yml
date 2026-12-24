@@ -8,13 +8,29 @@ on:
 # them. These jobs run everything else once a day. The author of a commit that turns them red
 # fixes it forward.
 jobs:
+  # Every Linux selector starts with literal false. No grant can enable it.
+  route:
+    permissions: {}
+    uses: ./.github/workflows/linux-route.yml
+    with:
+      caller: nightly
+      grant: ${{ vars.LINUX_APPROVAL_NIGHTLY || '{}' }}
+
   # The Linux suites outside Verify, one per job: every tool and lab compiled, the corpora and
   # module graphs, every Intl parity case (Verify samples every eighth), migration and Wasm
   # hosts, Wasm sizes, the size budget of the macOS cell, and the C API bridge. The simulation jobs below run the
   # gate seeds.
   linux:
     name: Linux · ${{ matrix.name }}
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled()
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|linux|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -34,7 +50,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -42,7 +58,7 @@ jobs:
           cache: nightly-linux-${{ matrix.name }}
 
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
 
@@ -52,7 +68,15 @@ jobs:
   # The eighteen shipped core modules, one library and Intl choice per job, for the SDK suites.
   core:
     name: Core modules · ${{ matrix.lib }}${{ matrix.intl && ' Intl' || '' }}
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled()
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|core|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -62,7 +86,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -75,7 +99,7 @@ jobs:
             -Dwasm-opt="$WASM_OPT" --error-style minimal
 
       - name: Upload modules
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: core-wasm-${{ matrix.lib }}-${{ matrix.intl }}
           path: zig-out/core-wasm
@@ -85,13 +109,21 @@ jobs:
   # their size budgets.
   sdks:
     name: SDKs · suites
-    needs: core
-    runs-on: ubuntu-24.04
+    needs: [route, core]
+    if: >-
+      !cancelled() &&
+      needs.core.result == 'success'
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|sdks|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     timeout-minutes: 7
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -99,9 +131,9 @@ jobs:
           cache: nightly-sdks
 
       - name: Cache Rust
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          key: rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ runner.environment == 'self-hosted' && format('isolated-{0}-{1}-', github.run_id, github.job) || '' }}rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
           path: |
             ~/.rustup/toolchains
             ~/.rustup/update-hashes
@@ -112,12 +144,12 @@ jobs:
           package_json_file: bindings/ts/package.json
 
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
 
       - name: Download modules
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           merge-multiple: true
           path: ${{ runner.temp }}/core-wasm
@@ -136,7 +168,15 @@ jobs:
   # comparison with the pinned upstreams.
   sdk:
     name: ${{ matrix.name }}
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled()
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|sdk|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -147,7 +187,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -156,15 +196,15 @@ jobs:
 
       - name: Cache Rust
         if: matrix.group == 'test:rust:intl'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          key: rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ runner.environment == 'self-hosted' && format('isolated-{0}-{1}-', github.run_id, github.job) || '' }}rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
           path: |
             ~/.rustup/toolchains
             ~/.rustup/update-hashes
 
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
 
@@ -177,7 +217,15 @@ jobs:
   # test262, and the bash and Python corpora, under kcov, in parts that the report job merges.
   conformance:
     name: Coverage · ${{ matrix.name }}
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled()
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|conformance|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -190,7 +238,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -204,7 +252,7 @@ jobs:
         run: '"$ZIG" build ${{ matrix.args }} --error-style minimal'
 
       - name: Upload coverage
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: coverage-${{ matrix.kind }}-${{ strategy.job-index }}
           path: zig-out/coverage/${{ matrix.kind }}
@@ -213,12 +261,20 @@ jobs:
   # The Zig SDK suites, the simulation and module graphs under kcov, beside the corpora.
   zig-coverage:
     name: Coverage · Zig
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled()
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|zig-coverage|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     timeout-minutes: 7
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -232,7 +288,7 @@ jobs:
         run: '"$ZIG" build coverage-zig -j4 --error-style minimal'
 
       - name: Upload coverage
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: zig-coverage
           path: zig-out/coverage/zig
@@ -241,13 +297,22 @@ jobs:
   # One line floor for src/sdk and one for src over the merged reports.
   coverage:
     name: Coverage · report
-    needs: [conformance, zig-coverage]
-    runs-on: ubuntu-24.04
+    needs: [route, conformance, zig-coverage]
+    if: >-
+      !cancelled() &&
+      needs.conformance.result == 'success' &&
+      needs.zig-coverage.result == 'success'
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|coverage|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     timeout-minutes: 7
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -258,13 +323,13 @@ jobs:
         uses: ./.github/actions/kcov
 
       - name: Download corpora coverage
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: ${{ runner.temp }}/corpora
           pattern: coverage-*
 
       - name: Download Zig coverage
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: zig-coverage
           path: ${{ runner.temp }}/zig
@@ -280,12 +345,20 @@ jobs:
 
   sessions:
     name: Session benchmarks
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled()
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|sessions|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     timeout-minutes: 7
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -294,7 +367,7 @@ jobs:
 
       # Both releases run on the same CPU against a fixed reference.
       - name: Clone reference
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: reference
           ref: 70127847dfbd54e400569898edb430450827efd6
@@ -311,7 +384,15 @@ jobs:
   # bugs in four shards, and the Lean proofs.
   packets:
     name: Models · ${{ matrix.name }}
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled()
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|packets|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -327,10 +408,10 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '21'
@@ -350,7 +431,15 @@ jobs:
   # compiles a patched tree and takes about 4 minutes, so each shard holds about one.
   mutations:
     name: Mutations · ${{ matrix.name }}
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled()
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|mutations|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -391,7 +480,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -404,7 +493,15 @@ jobs:
   # Every seed of each simulation on Linux, one simulation per job.
   full:
     name: Simulation · Linux ${{ matrix.name }}
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled()
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|full|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -420,7 +517,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -435,7 +532,15 @@ jobs:
   # The date selects a new range of 2,000,000 seeds each night, 200,000 per shard.
   typescript:
     name: TypeScript compiler · ${{ matrix.shard }}
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled()
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|typescript|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -444,7 +549,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -452,7 +557,7 @@ jobs:
           cache: typescript
 
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
 
@@ -470,7 +575,15 @@ jobs:
   # the full jobs.
   sim:
     name: Simulation · seeds ${{ matrix.name }}
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled()
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|sim|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -497,7 +610,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -512,7 +625,15 @@ jobs:
   # Zig can exit 0 after a fuzz failure, so check the report too.
   fuzz:
     name: Fuzzing · ${{ matrix.target }}
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled()
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|fuzz|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -521,7 +642,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -538,7 +659,15 @@ jobs:
   # RustPython passes, with tests/python/regrtest/expected-failures.txt as the ratchet.
   python-regrtest:
     name: Python regrtest · ${{ matrix.shard }}
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled()
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|python-regrtest|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -547,14 +676,14 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Read pin
         id: pin
         run: echo "revision=$(awk '$1 == "rustpython" { print $3 }' oracle.lock)" >> "$GITHUB_OUTPUT"
 
       - name: Clone RustPython
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: vendor/rustpython
           persist-credentials: false
@@ -577,7 +706,15 @@ jobs:
   # tests/python/ext/expected-failures.txt as the ratchet. Up to three parts build the runner.
   python-ext-build:
     name: Python ext · build ${{ matrix.part }}
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled()
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|python-ext-build|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     strategy:
       max-parallel: 1
       matrix:
@@ -586,14 +723,14 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Read pin
         id: pin
         run: echo "revision=$(awk '$1 == "nanocode" { print $3 }' oracle.lock)" >> "$GITHUB_OUTPUT"
 
       - name: Clone Nanocode
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: vendor/nanocode
           persist-credentials: false
@@ -627,13 +764,13 @@ jobs:
       # that ends in `built` holds a finished runner, so a later part of the run skips it.
       - name: Restore build cache
         id: restore
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          key: pyext-${{ steps.pin.outputs.revision }}-${{ github.sha }}
+          key: ${{ runner.environment == 'self-hosted' && format('isolated-{0}-{1}-', github.run_id, github.job) || '' }}pyext-${{ steps.pin.outputs.revision }}-${{ github.sha }}
           path: |
             .zig-cache
             ${{ runner.temp }}/zig-global
-          restore-keys: pyext-${{ steps.pin.outputs.revision }}-
+          restore-keys: ${{ runner.environment == 'self-hosted' && format('isolated-{0}-{1}-', github.run_id, github.job) || '' }}pyext-${{ steps.pin.outputs.revision }}-
 
       - name: Check progress
         id: progress
@@ -666,16 +803,16 @@ jobs:
 
       - name: Save build cache
         if: always() && steps.progress.outputs.done != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          key: pyext-${{ steps.pin.outputs.revision }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.part }}-${{ steps.build.outputs.state || 'failed' }}
+          key: ${{ runner.environment == 'self-hosted' && format('isolated-{0}-{1}-', github.run_id, github.job) || '' }}pyext-${{ steps.pin.outputs.revision }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.part }}-${{ steps.build.outputs.state || 'failed' }}
           path: |
             .zig-cache
             ${{ runner.temp }}/zig-global
 
       - name: Upload runner
         if: steps.build.outputs.state == 'built'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pyext
           overwrite: true
@@ -684,8 +821,16 @@ jobs:
 
   python-ext:
     name: Python ext · ${{ matrix.shard }}
-    needs: python-ext-build
-    runs-on: ubuntu-24.04
+    needs: [route, python-ext-build]
+    if: >-
+      !cancelled() &&
+      needs.python-ext-build.result == 'success'
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|python-ext|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -694,7 +839,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Read pins
         id: pin
@@ -704,7 +849,7 @@ jobs:
           done
 
       - name: Clone Nanocode
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: vendor/nanocode
           persist-credentials: false
@@ -714,17 +859,27 @@ jobs:
 
       # Nanocode's packages leave out the test directories, which come from the tags.
       - name: Fetch tests
+        env:
+          EXECUTOR: ${{ runner.environment }}
+          NUMPY: ${{ needs.route.outputs.numpy }}
+          PANDAS: ${{ needs.route.outputs.pandas }}
         run: |
           mkdir -p vendor/trees
           for repo in numpy/numpy:numpy:${{ steps.pin.outputs.numpy }} \
               pandas-dev/pandas:pandas:${{ steps.pin.outputs.pandas }}; do
             IFS=: read -r slug name tag <<< "$repo"
-            curl -fsSL "https://github.com/$slug/archive/refs/tags/$tag.tar.gz" |
-              tar -xz -C vendor/trees --strip-components=1 "$name-${tag#v}/$name"
+            archive="$RUNNER_TEMP/$name.tar.gz"
+            curl -fsSL "https://github.com/$slug/archive/refs/tags/$tag.tar.gz" -o "$archive"
+            if [[ "$EXECUTOR" != github-hosted ]]; then
+              key=${name^^}
+              test -n "${!key}"
+              echo "${!key}  $archive" | sha256sum --check --strict
+            fi
+            tar -xzf "$archive" -C vendor/trees --strip-components=1 "$name-${tag#v}/$name"
           done
 
       - name: Download runner
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: pyext
 
@@ -737,12 +892,20 @@ jobs:
   # Build both programs for baseline x86-64. The timing runner can have a different CPU.
   metric-tools:
     name: Metrics · build
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled()
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|metric-tools|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     timeout-minutes: 7
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -756,7 +919,7 @@ jobs:
           tar -C "$RUNNER_TEMP/programs" -cf programs.tar .
 
       - name: Upload programs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: metric-tools
           path: programs.tar
@@ -765,20 +928,28 @@ jobs:
   # A fresh Node process per workload, on its own runner.
   wasm-processes:
     name: Metrics · Wasm
-    needs: metric-tools
-    runs-on: ubuntu-24.04
+    needs: [route, metric-tools]
+    if: >-
+      !cancelled() &&
+      needs.metric-tools.result == 'success'
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|wasm-processes|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     timeout-minutes: 7
     permissions:
       contents: read
 
     steps:
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
 
       - name: Download programs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: metric-tools
 
@@ -795,7 +966,7 @@ jobs:
           done
 
       - name: Upload samples
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: wasm-samples
           path: samples/
@@ -804,7 +975,7 @@ jobs:
   # Uphill records every category in one note on the commit and publishes trends.
   metrics:
     name: Metrics · report
-    needs: [metric-tools, wasm-processes]
+    needs: [route, metric-tools, wasm-processes]
     # One run pushes notes and gh-pages at a time.
     concurrency:
       cancel-in-progress: false
@@ -816,14 +987,23 @@ jobs:
       deployments: write
       id-token: write
       pages: write
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled() &&
+      needs.metric-tools.result == 'success' &&
+      needs.wasm-processes.result == 'success'
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|metrics|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-write-isolated"]') || 'ubuntu-24.04' }}
     timeout-minutes: 7
 
     steps:
       # The report draws each metric's trend from main's earlier notes, so the clone takes the
       # whole history.
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
@@ -834,7 +1014,7 @@ jobs:
 
       # The packs that .agents/uphill/uphill.yaml pins install their linters with Bun.
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
 
@@ -844,13 +1024,13 @@ jobs:
           bun-version: '1.4.4'
 
       - name: Download programs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: metric-tools
           path: ${{ runner.temp }}
 
       - name: Download Wasm process samples
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: wasm-samples
           path: ${{ runner.temp }}/samples
@@ -871,7 +1051,7 @@ jobs:
           echo "$cpu, $(nproc) cores" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Run Uphill
-        uses: wevm/uphill@v0.0.15
+        uses: wevm/uphill@ead4c312ff3ab700c3210975347931c3ae14b09e # v0.0.15
         env:
           # The Rust pack runs `cargo doc`, which needs no core library (bindings/rust/build.rs).
           DOCS_RS: '1'
@@ -892,18 +1072,18 @@ jobs:
           git worktree add "$RUNNER_TEMP/pages" FETCH_HEAD
 
       - name: Upload report
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: ${{ runner.temp }}/pages
 
       - name: Deploy report
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
 
       - name: Check regressions
         run: jq -e -f bench/regressions.jq .uphill/report.json
 
       - name: Upload baselines
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           include-hidden-files: true

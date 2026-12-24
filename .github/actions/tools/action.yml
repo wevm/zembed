@@ -36,22 +36,22 @@ runs:
 
     - name: Cache build runner
       if: github.event_name != 'workflow_dispatch' || github.workflow != 'Verify'
-      uses: actions/cache@v4
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
-        key: zig-runner-${{ runner.os }}-${{ runner.arch }}-${{ steps.cpu.outputs.id }}-${{ hashFiles('tools/ci/install.sh') }}
+        key: ${{ runner.environment == 'self-hosted' && format('isolated-{0}-{1}-', github.run_id, github.job) || '' }}zig-runner-${{ runner.os }}-${{ runner.arch }}-${{ steps.cpu.outputs.id }}-${{ hashFiles('tools/ci/install.sh') }}
         path: ${{ runner.temp }}/zig-global
 
     # The global cache changes only with the compiler, so one key per pin and job part, restored
     # over the build runner. The project's .zig-cache is not cached.
     - name: Cache Zig
       if: github.event_name != 'workflow_dispatch' || github.workflow != 'Verify'
-      uses: actions/cache@v4
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
-        key: zig-global-${{ runner.os }}-${{ inputs.cache }}~${{ hashFiles('tools/ci/install.sh') }}
+        key: ${{ runner.environment == 'self-hosted' && format('isolated-{0}-{1}-', github.run_id, github.job) || '' }}zig-global-${{ runner.os }}-${{ inputs.cache }}~${{ hashFiles('tools/ci/install.sh') }}
         path: ${{ runner.temp }}/zig-global
         # A job that times out on a cold cache never saves one, so an edit to install.sh starts
         # from the job's previous cache. Zig keys its entries by compiler version. The `~` ends
         # the job part, so `release` prefers its own cache to `release-swift`'s.
         restore-keys: |
-          zig-global-${{ runner.os }}-${{ inputs.cache }}~
-          zig-global-${{ runner.os }}-${{ inputs.cache }}-
+          ${{ runner.environment == 'self-hosted' && format('isolated-{0}-{1}-', github.run_id, github.job) || '' }}zig-global-${{ runner.os }}-${{ inputs.cache }}~
+          ${{ runner.environment == 'self-hosted' && format('isolated-{0}-{1}-', github.run_id, github.job) || '' }}zig-global-${{ runner.os }}-${{ inputs.cache }}-

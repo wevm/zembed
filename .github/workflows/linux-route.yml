@@ -1,0 +1,179 @@
+name: Linux routing
+on:
+  workflow_call:
+    inputs:
+      caller:
+        required: true
+        type: string
+      grant:
+        required: true
+        type: string
+    outputs:
+      selected:
+        value: ${{ jobs.admit.outputs.selected }}
+      upstream:
+        value: ${{ jobs.admit.outputs.upstream }}
+      numpy:
+        value: ${{ jobs.admit.outputs.numpy }}
+      pandas:
+        value: ${{ jobs.admit.outputs.pandas }}
+
+jobs:
+  admit:
+    name: Check Linux approval
+    outputs:
+      selected: ${{ steps.route.outputs.selected }}
+      upstream: ${{ steps.route.outputs.upstream }}
+      numpy: ${{ steps.route.outputs.numpy }}
+      pandas: ${{ steps.route.outputs.pandas }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+
+    steps:
+      # No checkout, secrets, network calls or event data interpolated into code.
+      - name: Check approval
+        id: route
+        # Review only. Each caller independently forces hosted runners.
+        if: ${{ false }}
+        continue-on-error: true
+        env:
+          CALLER: ${{ inputs.caller }}
+          FLEET: ${{ vars.LINUX_ISOLATED_FLEET }}
+          GRANT: ${{ inputs.grant }}
+          PROTECTED: ${{ toJSON(github.ref_protected) }}
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+          import time
+
+          env = os.environ
+          repo = "wevm/zembed"
+          repo_id = "1493383111"
+          dependencies = {'nightly': {'coverage': ['conformance', 'zig-coverage'],
+                       'metrics': ['metric-tools', 'wasm-processes'],
+                       'python-ext': ['python-ext-build'],
+                       'sdks': ['core'],
+                       'wasm-processes': ['metric-tools']},
+           'release': {'crate': ['plan', 'package'],
+                       'crates-io': ['plan', 'crate', 'publish'],
+                       'npm': ['plan', 'modules'],
+                       'package': ['plan', 'cores'],
+                       'publish': ['plan', 'cells', 'cores', 'npm']},
+           'site': {},
+           'test262': {'propose': ['check']},
+           'verify': {'conformance': ['changes'],
+                      'package': ['changes'],
+                      'sdk': ['changes'],
+                      'sdks': ['changes'],
+                      'verify': ['changes']}}
+          dynamic = {'nightly': {'python-ext': {'numpy': 64, 'pandas': 64}},
+           'test262': {'check': {'upstream': 40}}}
+          events = {'nightly': ['schedule', 'workflow_dispatch'],
+           'release': ['workflow_dispatch', 'workflow_run'],
+           'site': ['push', 'workflow_dispatch'],
+           'test262': ['schedule', 'workflow_dispatch'],
+           'verify': ['push', 'workflow_dispatch']}
+          jobs = {'nightly': ['linux', 'core', 'sdks', 'sdk', 'conformance', 'zig-coverage',
+                       'coverage', 'sessions', 'packets', 'mutations', 'full', 'typescript',
+                       'sim', 'fuzz', 'python-regrtest', 'python-ext-build', 'python-ext',
+                       'metric-tools', 'wasm-processes', 'metrics'],
+           'release': ['plan', 'cores', 'cells', 'modules', 'swift-libraries', 'package',
+                       'crate', 'npm', 'publish', 'crates-io'],
+           'site': ['deploy'],
+           'test262': ['check', 'propose'],
+           'verify': ['changes', 'sdks', 'sdk', 'package', 'conformance', 'verify']}
+
+
+          def unique(pairs):
+              result = dict(pairs)
+              if len(result) != len(pairs):
+                  raise ValueError("duplicate field")
+              return result
+
+
+          def hexid(value, size):
+              return isinstance(value, str) and re.fullmatch("[0-9a-f]{%d}" % size, value) and value != "0" * size
+
+
+          def admit():
+              name = env["CALLER"]
+              event = env["GITHUB_EVENT_NAME"]
+              sha = env["GITHUB_SHA"]
+              if not (name in events and event in events[name] and hexid(sha, 40)
+                      and env["GITHUB_REPOSITORY"] == repo and env["GITHUB_REPOSITORY_ID"] == repo_id
+                      and env["GITHUB_REF"] == "refs/heads/main" and env["GITHUB_REF_TYPE"] == "branch"
+                      and env["PROTECTED"] == "true" and env["GITHUB_RUN_ATTEMPT"] == "1"
+                      and env["GITHUB_WORKFLOW_SHA"] == sha
+                      and env["GITHUB_WORKFLOW_REF"] == f"{repo}/.github/workflows/{name}.yml@refs/heads/main"):
+                  return {}
+              with open(env["GITHUB_EVENT_PATH"]) as source:
+                  data = json.load(source)
+              if event == "push":
+                  if data["after"] != sha or any(data[k] is not False for k in ("created", "deleted", "forced")):
+                      return {}
+              elif event == "workflow_run":
+                  run = data["workflow_run"]
+                  if not (data["action"] == "completed" and run["event"] == "push"
+                          and run["conclusion"] == "success" and run["head_branch"] == "main"
+                          and run["head_sha"] == sha and run["path"] == ".github/workflows/verify.yml"
+                          and str(run["head_repository"]["id"]) == repo_id
+                          and run["head_repository"]["full_name"] == repo and run["run_attempt"] == 1):
+                      return {}
+              elif event == "workflow_dispatch":
+                  inputs = data.get("inputs") or {}
+                  if name == "release":
+                      if inputs != {"ref": sha, "dry-run": "true"}:
+                          return {}
+                  elif inputs:
+                      return {}
+              elif event != "schedule":
+                  return {}
+
+              # Two separate controls. Neither supplies executable text or runner labels.
+              fleet = env["FLEET"]
+              grant = json.loads(env["GRANT"], object_pairs_hook=unique)
+              if not (hexid(fleet, 64) and grant["fleet"] == fleet and grant["repository"] == repo
+                      and grant["workflow"] == name and grant["event"] == event and grant["sha"] == sha
+                      and type(grant["expires"]) is int and 0 < grant["expires"] - time.time() <= 86400
+                      and hexid(grant["review"], 64) and isinstance(grant["jobs"], list)
+                      and set(grant["jobs"]) <= set(jobs[name])):
+                  return {}
+
+              if event == "workflow_run" and (str(run["id"]) != grant["verify_run"]
+                                              or str(run["workflow_id"]) != grant["verify_workflow"]):
+                  return {}
+              selected = set(grant["jobs"])
+              outputs = {}
+              # Never run unreviewed upstream bytes. Bind moving inputs before use.
+              for job, keys in dynamic.get(name, {}).items():
+                  if job in selected:
+                      if all(hexid(grant.get(k), size) for k, size in keys.items()):
+                          outputs.update({k: grant[k] for k in keys})
+                      else:
+                          selected.remove(job)
+              # A resumed tag has its own tree. Only a fresh release can use this fleet.
+              if name == "release" and grant.get("resume") != "none":
+                  return {}
+              if name == "test262" and "check" not in selected:
+                  selected.discard("propose")
+              # A consumer cannot opt in independently of its Linux producers.
+              while True:
+                  keep = {job for job in selected if set(dependencies[name].get(job, [])) <= selected}
+                  if keep == selected:
+                      break
+                  selected = keep
+              outputs["selected"] = "|" + "|".join(sorted(selected)) + "|"
+              return outputs
+
+
+          try:
+              result = admit()
+          except (KeyError, ValueError, TypeError, OSError, RecursionError):
+              result = {}
+          with open(env["GITHUB_OUTPUT"], "a") as out:
+              for key, value in result.items():
+                  print(f"{key}={value}", file=out)
+
+permissions: {}

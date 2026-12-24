@@ -13,6 +13,14 @@ concurrency:
   group: verify-${{ github.event_name == 'push' && github.run_id || github.ref }}
 
 jobs:
+  # Every Linux selector starts with literal false. No grant can enable it.
+  route:
+    permissions: {}
+    uses: ./.github/workflows/linux-route.yml
+    with:
+      caller: verify
+      grant: ${{ vars.LINUX_APPROVAL_VERIFY || '{}' }}
+
   changes:
     name: Check inputs
     # A slow comparison must not enqueue older checks after their replacements.
@@ -21,20 +29,28 @@ jobs:
       queue: max
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled()
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|changes|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     timeout-minutes: 3
     outputs:
       changed: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.diff.outputs.changed }}
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: ${{ github.event_name == 'push' }}
 
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
 
@@ -64,12 +80,20 @@ jobs:
   # runs them and the suites across every SDK.
   sdks:
     name: SDKs · ${{ matrix.image }}
-    needs: changes
-    if: needs.changes.outputs.changed == 'true'
+    needs: [route, changes]
+    if: >-
+      !cancelled() &&
+      needs.changes.result == 'success' &&
+      (needs.changes.outputs.changed == 'true')
     concurrency:
       cancel-in-progress: true
       group: verify-SDKs-${{ matrix.image }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|sdks|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     # One image's suite per job keeps each under 5 minutes.
     strategy:
       fail-fast: false
@@ -79,7 +103,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -94,7 +118,7 @@ jobs:
 
       - name: Install Node
         if: matrix.image == 'esnext'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
 
@@ -111,12 +135,20 @@ jobs:
 
   sdk:
     name: ${{ matrix.name }}
-    needs: changes
-    if: needs.changes.outputs.changed == 'true'
+    needs: [route, changes]
+    if: >-
+      !cancelled() &&
+      needs.changes.result == 'success' &&
+      (needs.changes.outputs.changed == 'true')
     concurrency:
       cancel-in-progress: true
       group: verify-${{ matrix.name }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|sdk|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -126,7 +158,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -136,9 +168,9 @@ jobs:
       # Rustup installs the pinned toolchain in about 100 s.
       - name: Cache Rust
         if: startsWith(matrix.group, 'test:rust')
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          key: rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
+          key: ${{ runner.environment == 'self-hosted' && format('isolated-{0}-{1}-', github.run_id, github.job) || '' }}rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
           path: |
             ~/.rustup/toolchains
             ~/.rustup/update-hashes
@@ -155,7 +187,7 @@ jobs:
           tar xzf llvm-cov.tar.gz -C "$HOME/.cargo/bin"
 
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
 
@@ -173,17 +205,25 @@ jobs:
   # (tests/package). It fails when `.paths` in build.zig.zon leaves out a file the build needs.
   package:
     name: Package · Zig
-    needs: changes
-    if: needs.changes.outputs.changed == 'true'
+    needs: [route, changes]
+    if: >-
+      !cancelled() &&
+      needs.changes.result == 'success' &&
+      (needs.changes.outputs.changed == 'true')
     concurrency:
       cancel-in-progress: true
       group: verify-package-${{ github.event_name == 'push' && github.run_id || github.ref }}
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|package|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     timeout-minutes: 7
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -201,18 +241,26 @@ jobs:
 
   conformance:
     name: Conformance sample
-    needs: changes
-    if: github.event_name == 'pull_request' || needs.changes.outputs.changed == 'true'
+    needs: [route, changes]
+    if: >-
+      !cancelled() &&
+      needs.changes.result == 'success' &&
+      (github.event_name == 'pull_request' || needs.changes.outputs.changed == 'true')
     concurrency:
       cancel-in-progress: true
       group: verify-conformance-${{ github.event_name == 'push' && github.run_id || github.ref }}
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|conformance|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
 
     steps:
       - name: Clone repository
         if: needs.changes.outputs.changed == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         if: needs.changes.outputs.changed == 'true'
@@ -229,8 +277,11 @@ jobs:
 
   verify:
     name: ${{ matrix.name }}
-    needs: changes
-    if: github.event_name == 'pull_request' || needs.changes.outputs.changed == 'true'
+    needs: [route, changes]
+    if: >-
+      !cancelled() &&
+      needs.changes.result == 'success' &&
+      (github.event_name == 'pull_request' || needs.changes.outputs.changed == 'true')
     concurrency:
       cancel-in-progress: true
       group: verify-${{ github.event_name == 'push' && github.run_id || github.ref }}-${{ matrix.name }}
@@ -243,13 +294,18 @@ jobs:
           - { name: Linux · examples, group: 'examples -Dexamples-shard=1/2' }
           # The benchmark and jsdiff share the stripped native cell.
           - { name: Linux · tests, group: 'test-benchmarks jsdiff' }
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|verify|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-build-isolated"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
 
     steps:
       - name: Clone repository
         if: needs.changes.outputs.changed == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install tools
         if: needs.changes.outputs.changed == 'true'
@@ -258,7 +314,7 @@ jobs:
           cache: verify-${{ matrix.name }}
 
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: needs.changes.outputs.changed == 'true'
         with:
           node-version: '24'

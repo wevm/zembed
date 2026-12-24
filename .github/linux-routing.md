@@ -1,45 +1,39 @@
-# Linux runner proposal for zembed
+# Linux runner routing
 
-All Linux jobs stay on GitHub-hosted runners. The pilot is disabled and has no
-approved revisions. No workflow accepts a runner selector or an opt-in flag.
+**No existing Linux job migrates.** Every conditional runner choice starts
+with a literal false, and the reusable workflow skips its approval step.
+Repository variables and approvals cannot activate the proposal. Existing
+hosted triggers, including previews and publishing, still apply.
 
-## Candidate
+## Proposed policy
 
-A separate pilot could repeat the **Verify / verify** matrix for vetted commits.
-Keep the hosted checks authoritative and keep pilot artifacts and caches out
-of the release path. A failed or missing trust check skips only the pilot.
+Each workflow adds a hosted route job. The original jobs keep their hosted
+fallback and their original dependencies. The route job can add latency.
+Failure or missing approval selects the hosted runner. An infrastructure
+failure can still affect the overall workflow result. An unavailable runner
+after assignment would queue the job without automatic hosted failover.
 
-## Admission before runner allocation
+Keep PRs, forks, arbitrary dispatches, tag resumes, reruns and unverifiable
+revisions hosted. Only consider reviewed first attempts on protected main.
+Require the exact repository, caller, event and workflow SHA. Approve schedules
+and input-free manual runs separately. For releases, require a matching
+successful Verify push or an explicit dry run at that exact SHA. Unexpected
+resumes must stop before an isolated checkout of the tag. Preserve the
+original hosted release path and all Mac and Windows runner choices.
 
-Use a trusted control path outside the revision under test. Require every
-condition below before routing to the pilot-trusted group.
+## Before any activation
 
-- Match the exact repository ID and wevm/zembed name, job, pinned workflow
-  identity and approved workflow SHA. Restrict access independently of the
-  workflow code. A runner label alone cannot enforce this.
-- Accept only an ordinary push to the protected branch refs/heads/main.
-  Verify enforced review rules and bypass restrictions. Reject forced or
-  deleted refs and require the event SHA to match the push after SHA.
-- Require independent approval for that source SHA, workflow SHA, dependency
-  digests and run attempt. Check out that exact SHA without input overrides.
-  Reject stale approvals, missing data and unreviewed reruns.
-
-Keep PRs, forks, merge queues, tag pushes, schedules, manual dispatches and
-workflow_run events hosted. A dispatch can select another ref. A release
-can check out an input ref or an upstream SHA.
-
-## Conditions before enabling a pilot
-
-1. Obtain separate approval for narrowly scoped repository and workflow
-   access. The current group permits only pinned smoke workflows and excludes
-   public repositories. Keep the pilot disabled while that policy applies.
-2. Review all executable inputs, including local actions, scripts, fixtures,
-   tests and transitive dependencies. Pin actions to full reviewed SHAs,
-   verify tool downloads and image digests, and replace privileged runtime
-   installation with a vetted image.
-3. Use fresh isolated capacity or independently verify full reprovisioning
-   between jobs. Persistent workspace, credentials and cache state can cross
-   trust boundaries. Exclude untrusted artifacts and caches, restrict network
-   and host access, and verify Linux x64 tool and resource compatibility.
-4. Use read-only permissions, disable persisted checkout credentials and
-   withhold publishing rights, secrets and OIDC. Review any installer token use.
+- Obtain independent approval for narrowly scoped group access to the pinned
+  callers. Keep the current smoke-only and public repository restrictions.
+  A label or an editable workflow cannot secure a runner.
+- Independently verify the source, toolchain, action pins, dependencies,
+  image and artifact producers. The review digest only passes a format check.
+  A fleet variable cannot attest the worker. Bind review to a single run,
+  enforce expiry and revocation, and prevent replay.
+- Use disposable isolated workers or verify full reprovisioning between jobs.
+  Separate build, container, release and write access. Isolate caches, network,
+  workspaces, credentials and OIDC. Cache prefixes do not authenticate inputs.
+- Verify runner architecture, installed tools, disk, privilege assumptions,
+  matrix capacity and timeouts. Test failure, cancellation, artifact integrity
+  and release behavior under native Actions before any source change to enable
+  routing. Local expression models cannot establish those guarantees.

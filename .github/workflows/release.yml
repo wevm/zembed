@@ -25,6 +25,14 @@ concurrency:
     format('release-skip-{0}', github.run_id) || 'release' }}
 
 jobs:
+  # Every Linux selector starts with literal false. No grant can enable it.
+  route:
+    permissions: {}
+    uses: ./.github/workflows/linux-route.yml
+    with:
+      caller: release
+      grant: ${{ vars.LINUX_APPROVAL_RELEASE || '{}' }}
+
   # The commit to release, and the version, changelog and manifests of the next release, which
   # later jobs apply to their checkout. Verify's success on a push to main starts this workflow
   # for that commit. A dispatch names any ref and publishes it only once Verify passed on it. A
@@ -33,13 +41,18 @@ jobs:
   plan:
     name: Plan release
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push')
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
     permissions:
       actions: read
       contents: read
-    runs-on: ubuntu-24.04
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|plan|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-release-isolated"]') || 'ubuntu-24.04' }}
     timeout-minutes: 7
     outputs:
       passed: ${{ steps.verify.outputs.passed }}
@@ -69,10 +82,10 @@ jobs:
 
       - name: Clone repository
         if: steps.verify.outputs.passed == 'true' || inputs.dry-run
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-          ref: ${{ steps.verify.outputs.sha }}
+          ref: ${{ runner.environment == 'self-hosted' && github.sha || (steps.verify.outputs.sha) }}
 
       - name: Install pnpm
         if: steps.verify.outputs.passed == 'true' || inputs.dry-run
@@ -82,7 +95,7 @@ jobs:
 
       - name: Install Node
         if: steps.verify.outputs.passed == 'true' || inputs.dry-run
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
 
@@ -95,6 +108,7 @@ jobs:
         id: plan
         env:
           DRY_RUN: ${{ inputs.dry-run }}
+          EXECUTOR: ${{ runner.environment }}
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.verify.outputs.sha }}
         run: |
@@ -108,6 +122,11 @@ jobs:
             # Resume a run interrupted between pushing its tag and creating the release.
             if [[ $(git rev-parse "$tag^") != "$SHA" ]]; then
               echo "::error::Rerun the unfinished release for $tag before this commit."
+              exit 1
+            fi
+            # A resume needs the tag checkout and its own artifact chain.
+            if [[ "$EXECUTOR" != github-hosted ]]; then
+              echo "::error::Resume releases only on GitHub-hosted runners."
               exit 1
             fi
             git checkout --detach "$tag"
@@ -131,7 +150,7 @@ jobs:
 
       - name: Upload plan
         if: steps.plan.outputs.publish
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-plan
           path: ${{ runner.temp }}/plan
@@ -145,11 +164,17 @@ jobs:
     # The builds start with Plan, not after it, and name their artifacts by the commit they
     # built, so a later job downloads only the commit Plan chose.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|cores|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-release-isolated"]') || 'ubuntu-24.04' }}
     strategy:
       matrix:
         target:
@@ -170,9 +195,9 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || inputs.ref }}
+          ref: ${{ runner.environment == 'self-hosted' && github.sha || (github.event.workflow_run.head_sha || inputs.ref) }}
 
       - name: Name commit
         id: commit
@@ -194,7 +219,7 @@ jobs:
           cp "out/lib/$LIB" "dist/$NAME.${LIB##*.}"
 
       - name: Upload core
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-${{ steps.commit.outputs.sha }}-${{ matrix.target.rust }}-${{ matrix.image.name }}
           path: dist
@@ -206,11 +231,17 @@ jobs:
     # The builds start with Plan, not after it, and name their artifacts by the commit they
     # built, so a later job downloads only the commit Plan chose.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|cells|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-release-isolated"]') || 'ubuntu-24.04' }}
     strategy:
       matrix:
         target:
@@ -222,9 +253,9 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || inputs.ref }}
+          ref: ${{ runner.environment == 'self-hosted' && github.sha || (github.event.workflow_run.head_sha || inputs.ref) }}
 
       - name: Name commit
         id: commit
@@ -245,7 +276,7 @@ jobs:
           tar -czf "cell-dist/zembed-cell-$TARGET.tar.gz" -C cell/bin zembed-cell
 
       - name: Upload cell
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cell-${{ steps.commit.outputs.sha }}-${{ matrix.target.zig }}
           path: cell-dist
@@ -258,11 +289,17 @@ jobs:
     # The builds start with Plan, not after it, and name their artifacts by the commit they
     # built, so a later job downloads only the commit Plan chose.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|modules|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-release-isolated"]') || 'ubuntu-24.04' }}
     strategy:
       matrix:
         intl: [false, true]
@@ -271,9 +308,9 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || inputs.ref }}
+          ref: ${{ runner.environment == 'self-hosted' && github.sha || (github.event.workflow_run.head_sha || inputs.ref) }}
 
       - name: Name commit
         id: commit
@@ -290,7 +327,7 @@ jobs:
             -Dwasm-opt="$WASM_OPT" --error-style minimal
 
       - name: Upload modules
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: core-wasm-${{ steps.commit.outputs.sha }}-${{ matrix.lib }}-${{ matrix.intl }}
           path: zig-out/core-wasm
@@ -303,11 +340,17 @@ jobs:
     # The builds start with Plan, not after it, and name their artifacts by the commit they
     # built, so a later job downloads only the commit Plan chose.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+      !cancelled() &&
+      (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
+    needs: route
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|swift-libraries|') &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-release-isolated"]') || 'ubuntu-24.04' }}
     strategy:
       matrix:
         target: [macos-arm64, macos-x86_64, ios-arm64, ios-arm64-simulator]
@@ -315,9 +358,9 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha || inputs.ref }}
+          ref: ${{ runner.environment == 'self-hosted' && github.sha || (github.event.workflow_run.head_sha || inputs.ref) }}
 
       - name: Name commit
         id: commit
@@ -333,7 +376,7 @@ jobs:
           "$ZIG" build swift -Dswift-target=${{ matrix.target }} --prefix out --error-style minimal
 
       - name: Upload library
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: swift-library-${{ steps.commit.outputs.sha }}-${{ matrix.target }}
           path: out/swift
@@ -405,27 +448,34 @@ jobs:
   # the libraries above, so a package that needs the repository fails here.
   package:
     name: Package crate
-    needs: [plan, cores]
+    needs: [route, plan, cores]
     if: ${{ !cancelled() && needs.plan.outputs.publish && needs.cores.result == 'success' }}
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|package|') &&
+      needs.plan.outputs.sha == github.sha &&
+      needs.plan.outputs.ref == github.sha &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-release-isolated"]') || 'ubuntu-24.04' }}
     timeout-minutes: 7
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ needs.plan.outputs.ref }}
+          ref: ${{ runner.environment == 'self-hosted' && github.sha || (needs.plan.outputs.ref) }}
 
       - name: Download plan
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-plan
           path: ${{ runner.temp }}/plan
 
       - name: Download cores
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           merge-multiple: true
           path: ${{ runner.temp }}/cores
@@ -456,7 +506,7 @@ jobs:
           cp target/package/zembed-*.crate bindings/rust/cores.sha256 dist/
 
       - name: Upload crate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rust-crate
           path: dist
@@ -467,11 +517,20 @@ jobs:
   # report: a wrong checksum, a library for another target, and a target the release lacks.
   crate:
     name: Crate · ${{ matrix.label }}
-    needs: [plan, package]
+    needs: [route, plan, package]
     if: ${{ !cancelled() && needs.package.result == 'success' }}
     permissions:
       contents: read
-    runs-on: ${{ matrix.runner }}
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|crate|') &&
+      needs.plan.outputs.sha == github.sha &&
+      needs.plan.outputs.ref == github.sha &&
+      (matrix.runner == 'ubuntu-24.04' && fromJSON('["self-hosted","linux","x64","wevm-zembed-release-isolated"]') ||
+       matrix.runner == 'ubuntu-24.04-arm' && fromJSON('["self-hosted","linux","arm64","wevm-zembed-release-isolated"]')) ||
+      matrix.runner }}
     container: ${{ matrix.container }}
     strategy:
       fail-fast: false
@@ -490,20 +549,20 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: repo
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: ${{ runner.environment == 'self-hosted' && github.sha || (needs.plan.outputs.sha) }}
           sparse-checkout: bindings/rust/examples
 
       - name: Download crate
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: rust-crate
           path: crate
 
       - name: Download cores
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           merge-multiple: true
           path: cores
@@ -511,7 +570,7 @@ jobs:
 
       - name: Download aarch64 core
         if: matrix.target == 'x86_64-unknown-linux-gnu'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           merge-multiple: true
           path: arm
@@ -599,18 +658,25 @@ jobs:
   # modules the GitHub release ships. Publish only uploads it.
   npm:
     name: Pack npm package
-    needs: [plan, modules]
+    needs: [route, plan, modules]
     if: ${{ !cancelled() && needs.plan.outputs.publish && needs.modules.result == 'success' }}
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|npm|') &&
+      needs.plan.outputs.sha == github.sha &&
+      needs.plan.outputs.ref == github.sha &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-release-isolated"]') || 'ubuntu-24.04' }}
     timeout-minutes: 7
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ needs.plan.outputs.ref }}
+          ref: ${{ runner.environment == 'self-hosted' && github.sha || (needs.plan.outputs.ref) }}
 
       - name: Install pnpm
         uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
@@ -618,7 +684,7 @@ jobs:
           package_json_file: bindings/ts/package.json
 
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
 
@@ -631,13 +697,13 @@ jobs:
           cache: release
 
       - name: Download plan
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-plan
           path: ${{ runner.temp }}/plan
 
       - name: Download modules
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           merge-multiple: true
           path: ${{ runner.temp }}/core-wasm
@@ -661,7 +727,7 @@ jobs:
           done
 
       - name: Upload package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: npm-package
           path: npm
@@ -671,7 +737,7 @@ jobs:
   # not these.
   publish:
     name: Publish SDKs
-    needs: [plan, cells, cores, npm, swift]
+    needs: [route, plan, cells, cores, npm, swift]
     # Verify passed on this commit.
     if: >-
       !cancelled() && !inputs.dry-run && needs.plan.outputs.passed == 'true' &&
@@ -680,48 +746,55 @@ jobs:
     permissions:
       contents: write
       id-token: write
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|publish|') &&
+      needs.plan.outputs.sha == github.sha &&
+      needs.plan.outputs.ref == github.sha &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-write-isolated"]') || 'ubuntu-24.04' }}
     timeout-minutes: 7
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-          ref: ${{ needs.plan.outputs.ref }}
+          ref: ${{ runner.environment == 'self-hosted' && github.sha || (needs.plan.outputs.ref) }}
 
       # npm's trusted publishing needs npm 11.5 or later, which Node 24 ships.
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
 
       - name: Download plan
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: release-plan
           path: ${{ runner.temp }}/artifacts/release-plan
 
       - name: Download package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: npm-package
           path: ${{ runner.temp }}/artifacts/npm
 
       - name: Download xcframework
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: swift-xcframework
           path: ${{ runner.temp }}/artifacts/swift-xcframework
 
       - name: Download cells
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: ${{ runner.temp }}/artifacts
           pattern: cell-${{ needs.plan.outputs.sha }}-*
 
       - name: Download cores
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           merge-multiple: true
           path: ${{ runner.temp }}/artifacts/cores
@@ -806,23 +879,30 @@ jobs:
   # release, then crates.io when the repository holds a token for it.
   crates-io:
     name: Publish crate
-    needs: [plan, crate, publish]
+    needs: [route, plan, crate, publish]
     if: ${{ !cancelled() && needs.crate.result == 'success' && needs.publish.result == 'success' }}
     permissions:
       contents: read
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ false &&
+      github.run_attempt == '1' &&
+      needs.route.result == 'success' &&
+      contains(needs.route.outputs.selected, '|crates-io|') &&
+      needs.plan.outputs.sha == github.sha &&
+      needs.plan.outputs.ref == github.sha &&
+      fromJSON('["self-hosted","linux","x64","wevm-zembed-write-isolated"]') || 'ubuntu-24.04' }}
     timeout-minutes: 7
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: repo
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: ${{ runner.environment == 'self-hosted' && github.sha || (needs.plan.outputs.sha) }}
           sparse-checkout: bindings/rust/examples
 
       - name: Download crate
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: rust-crate
           path: crate
