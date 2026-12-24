@@ -1,0 +1,90 @@
+name: Linux pilot
+on:
+  push:
+    branches: [main]
+
+# Hosted workflows remain authoritative. No pilot outputs feed releases.
+jobs:
+  admission:
+    name: Check admission
+    if: vars.PILOT_APPROVED_SHA != '' && github.event_name == 'push'
+    outputs:
+      approved: ${{ steps.check.outputs.approved }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+
+    steps:
+      - name: Check revision
+        id: check
+        env:
+          AFTER: ${{ github.event.after }}
+          APPROVED_SHA: ${{ vars.PILOT_APPROVED_SHA }}
+          CREATED: ${{ toJSON(github.event.created) }}
+          DELETED: ${{ toJSON(github.event.deleted) }}
+          FORCED: ${{ toJSON(github.event.forced) }}
+          PROTECTED: ${{ toJSON(github.ref_protected) }}
+          REPO_ID: ${{ github.repository_id }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        shell: bash
+        run: |
+          set -eu
+          approved=false
+          if [[ "$GITHUB_REPOSITORY" == 'wevm/zembed' &&
+                "$REPO_ID" == '1493383111' &&
+                "$GITHUB_EVENT_NAME" == push &&
+                "$GITHUB_REF" == refs/heads/main &&
+                "$GITHUB_REF_TYPE" == branch &&
+                "$GITHUB_RUN_ATTEMPT" == 1 &&
+                "$PROTECTED" == true &&
+                "$CREATED" == false && "$DELETED" == false && "$FORCED" == false &&
+                "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ &&
+                "$AFTER" == "$GITHUB_SHA" &&
+                "$WORKFLOW_SHA" == "$GITHUB_SHA" &&
+                "$APPROVED_SHA" == "$GITHUB_SHA" ]]; then
+            approved=true
+          fi
+          echo "approved=$approved" >> "$GITHUB_OUTPUT"
+
+  pilot:
+    name: Pilot · ${{ matrix.name }}
+    needs: admission
+    # Keep the literal false until isolated capacity, pinned access, vetted inputs
+    # and mandatory per-run environment review are in place.
+    if: >-
+      false &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == '1' &&
+      needs.admission.result == 'success' && needs.admission.outputs.approved == 'true'
+    environment: linux-pilot-review
+    runs-on:
+      group: pilot-trusted
+      labels: pilot-linux-x64
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: Linux · checks, group: tidy trace examples -Dexamples-shard=0/2}
+          - {name: Linux · examples, group: examples -Dexamples-shard=1/2}
+          - {name: Linux · tests, group: test-benchmarks jsdiff}
+    timeout-minutes: 20
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+
+      # The isolated image supplies the vetted toolchain and dependency closure.
+      - name: Run checks
+        env:
+          ZIG: /opt/pilot/bin/zig
+          WASM_OPT: /opt/pilot/bin/wasm-opt
+        shell: bash
+        run: |
+          set -eu
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          "$ZIG" build ${{ matrix.group }} -j4 -Dwasm-opt="$WASM_OPT" --error-style minimal
+
+permissions:
+  contents: read
