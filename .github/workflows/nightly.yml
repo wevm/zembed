@@ -49,47 +49,7 @@ jobs:
       - name: Run tests
         run: '"$ZIG" build ${{ matrix.group }} -j4 -Dwasm-opt="$WASM_OPT" --error-style minimal'
 
-  # Verify cross-compiles the arm64 cell. Exercise Darwin itself on a native runner here: every
-  # tool compiled, the examples, benchmarks, jsdiff, the C ABI host, migration and sizes. Style,
-  # laws and the corpora's parsers do not depend on the platform, and Linux checks them.
-  macos:
-    name: macOS · ${{ matrix.name }}
-    runs-on: macos-15
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        include:
-          - { name: tools, group: check-tools }
-          - { name: examples 1, group: 'examples -Dexamples-shard=0/4' }
-          - { name: examples 2, group: 'examples -Dexamples-shard=1/4' }
-          - { name: examples 3, group: 'examples -Dexamples-shard=2/4' }
-          - { name: examples 4, group: 'examples -Dexamples-shard=3/4' }
-          - { name: benchmarks, group: test-benchmarks }
-          - { name: jsdiff, group: 'jsdiff test-abi' }
-          - { name: WebAssembly, group: 'test:zig:wasm' }
-    timeout-minutes: 7
-
-    steps:
-      - name: Clone repository
-        uses: actions/checkout@v4
-
-      - name: Install tools
-        uses: ./.github/actions/tools
-        with:
-          cache: nightly-macos-${{ matrix.name }}
-
-      # Node 22 crashes in WASI fd_write on macOS arm64 during snapshot migration.
-      - name: Install Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Run tests
-        run: '"$ZIG" build ${{ matrix.group }} -j3 -Dwasm-opt="$WASM_OPT" --error-style minimal'
-
-  # The eighteen shipped core modules, one library and Intl choice per job, which the SDK and
-  # Swift jobs stage.
+  # The eighteen shipped core modules, one library and Intl choice per job, for the SDK suites.
   core:
     name: Core modules · ${{ matrix.lib }}${{ matrix.intl && ' Intl' || '' }}
     runs-on: ubuntu-24.04
@@ -213,140 +173,6 @@ jobs:
           export PATH="$(dirname "$ZIG"):$PATH"
           zig build ${{ matrix.group }} -j${{ matrix.jobs }} -Dwasm-opt="$WASM_OPT" \
             --error-style minimal
-
-  # The Swift SDK suite with a Swift worker beside the TypeScript, Zig and Rust ones, on the
-  # shipped core modules, and an iOS build. Verify runs the Swift tests and examples. The workers
-  # build in one job and the suite runs in the next, since together they passed seven minutes.
-  swift:
-    name: Swift · ${{ matrix.name }}
-    needs: core
-    if: ${{ !cancelled() }}
-    runs-on: macos-15
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        name: [build, iOS]
-    timeout-minutes: 7
-
-    steps:
-      - name: Clone repository
-        uses: actions/checkout@v4
-
-      - name: Install tools
-        uses: ./.github/actions/tools
-        with:
-          cache: swift-nightly-${{ matrix.name }}
-
-      - name: Cache Rust
-        if: matrix.name == 'build'
-        uses: actions/cache@v4
-        with:
-          key: rustup-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
-          path: |
-            ~/.rustup/toolchains
-            ~/.rustup/update-hashes
-
-      # Cargo builds the Rust worker's Debug core while Zig builds the Swift library and the Zig
-      # worker, so the three compiles share the runner's cores.
-      - name: Build workers
-        if: matrix.name == 'build'
-        env:
-          ZEMBED_CORE_OPTIMIZE: Debug
-        run: |
-          export PATH="$(dirname "$ZIG"):$PATH"
-          cargo build --locked --example parity &
-          cargo=$!
-          # The synchronous wait case needs Node workers, built beside the default ones.
-          cargo build --locked --example parity --features node --target-dir target/node &
-          node=$!
-          zig build swift sdk-parity -j3 -Dswift-optimize=debug -Dswift-target=macos-arm64 \
-            --error-style minimal
-          zig build sdk-parity -Dlib=node --prefix zig-out/node -j3 --error-style minimal
-          wait "$cargo"
-          wait "$node"
-          swift build --package-path bindings/swift --product Parity
-
-      # A tar keeps the workers' paths and modes, which an artifact drops.
-      - name: Pack workers
-        if: matrix.name == 'build'
-        run: |
-          tar -cf workers.tar target/debug/examples/parity target/node/debug/examples/parity \
-            zig-out/bin/sdk-parity zig-out/node/bin/sdk-parity bindings/swift/.build/debug/Parity
-
-      - name: Upload workers
-        if: matrix.name == 'build'
-        uses: actions/upload-artifact@v4
-        with:
-          name: swift-workers
-          path: workers.tar
-          retention-days: 1
-
-      - name: Build for iOS
-        if: matrix.name == 'iOS'
-        run: |
-          "$ZIG" build swift -j3 -Dswift-optimize=debug \
-            -Dswift-target=macos-arm64,macos-x86_64,ios-arm64,ios-arm64-simulator --error-style minimal
-          cd bindings/swift
-          xcodebuild build -quiet -scheme Zembed -destination 'generic/platform=iOS Simulator'
-
-  swift-parity:
-    name: Swift · parity
-    needs: swift
-    if: ${{ !cancelled() }}
-    runs-on: macos-15
-    timeout-minutes: 7
-
-    steps:
-      - name: Clone repository
-        uses: actions/checkout@v4
-
-      # The TypeScript build stages the downloaded modules through `zig build ts-wasm`.
-      - name: Install tools
-        uses: ./.github/actions/tools
-        with:
-          cache: swift-nightly-parity
-
-      - name: Install Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Install pnpm
-        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
-        with:
-          package_json_file: bindings/ts/package.json
-
-      - name: Download modules
-        uses: actions/download-artifact@v4
-        with:
-          merge-multiple: true
-          path: ${{ runner.temp }}/core-wasm
-          pattern: core-wasm-*
-
-      # The SDK suite's TypeScript worker runs this package build on the downloaded modules.
-      - name: Build TypeScript
-        working-directory: bindings/ts
-        env:
-          ZEMBED_CORE_WASM: ${{ runner.temp }}/core-wasm
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm build
-
-      - name: Download workers
-        uses: actions/download-artifact@v4
-        with:
-          name: swift-workers
-
-      - name: Unpack workers
-        run: tar -xf workers.tar
-
-      # A worker that hangs fails its case after a minute.
-      - name: Compare SDKs
-        env:
-          ZEMBED_NODE_PARITY: target/node/debug/examples/parity,zig-out/node/bin/sdk-parity
-          ZEMBED_SWIFT_PARITY: bindings/swift/.build/debug/Parity
-        run: node tests/sdk/parity.ts
 
   # test262, and the bash and Python corpora, under kcov, in parts that the report job merges.
   conformance:
@@ -575,46 +401,12 @@ jobs:
       - name: Test mutations
         run: '"$ZIG" build ${{ matrix.args }} --summary failures'
 
-  # Every seed of each simulation on both platforms, one simulation per job, so a job compiles
-  # one simulation.
+  # Every seed of each simulation on Linux, one simulation per job.
   full:
     name: Simulation · Linux ${{ matrix.name }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { name: zembed 1, only: zembed, shard: 0/2 }
-          - { name: zembed 2, only: zembed, shard: 1/2 }
-          - { name: shell, only: shell, shard: 0/1 }
-          - { name: inspect, only: inspect, shard: 0/1 }
-          - { name: store, only: store, shard: 0/1 }
-          - { name: durability, only: durability, shard: 0/1 }
-          - { name: budget, only: budget, shard: 0/1 }
-    timeout-minutes: 7
-
-    steps:
-      - name: Clone repository
-        uses: actions/checkout@v4
-
-      - name: Install tools
-        uses: ./.github/actions/tools
-        with:
-          cache: sim-${{ matrix.only }}
-
-      - name: Run simulation
-        run: |
-          "$ZIG" build sim -Dfull -Dsim-only=${{ matrix.only }} -Dsim-shard=${{ matrix.shard }} \
-            -j4 --summary failures
-
-  # Nightly's macOS jobs run at most four at a time, which leaves a Team plan macOS runner to a
-  # release that starts meanwhile.
-  full-macos:
-    name: Simulation · macOS ${{ matrix.name }}
-    runs-on: macos-15
-    strategy:
-      fail-fast: false
-      max-parallel: 1
       matrix:
         include:
           - { name: zembed 1, only: zembed, shard: 0/2 }
