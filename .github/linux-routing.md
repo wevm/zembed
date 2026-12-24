@@ -1,18 +1,18 @@
 # Linux runner proposal for zembed
 
-All Linux jobs stay on GitHub-hosted runners. The pilot is disabled and has no
+All Linux jobs stay on GitHub-hosted runners. Self-hosted routing is disabled and has no
 approved revisions. No workflow accepts a runner selector or an opt-in flag.
 
 ## Candidate
 
-A separate pilot could repeat the **Verify / verify** matrix for vetted commits.
-Keep the hosted checks authoritative and keep pilot artifacts and caches out
-of the release path. A failed or missing trust check skips only the pilot.
+A separate self-hosted check could repeat the **Verify / verify** matrix for vetted commits.
+Keep the hosted checks authoritative and keep self-hosted artifacts and caches out
+of the release path. A failed or missing trust check skips only the self-hosted check.
 
 ## Admission before runner allocation
 
 Use a trusted control path outside the revision under test. Require every
-condition below before routing to the pilot-trusted group.
+condition below before routing to dedicated self-hosted workers. Keep the smoke group excluded.
 
 - Match the exact repository ID and wevm/zembed name, job, pinned workflow
   identity and approved workflow SHA. Restrict access independently of the
@@ -28,11 +28,11 @@ Keep PRs, forks, merge queues, tag pushes, schedules, manual dispatches and
 workflow_run events hosted. A dispatch can select another ref. A release
 can check out an input ref or an upstream SHA.
 
-## Conditions before enabling a pilot
+## Conditions before enabling self-hosted checks
 
 1. Obtain separate approval for narrowly scoped repository and workflow
    access. The current group permits only pinned smoke workflows and excludes
-   public repositories. Keep the pilot disabled while that policy applies.
+   public repositories. Keep self-hosted routing disabled while that policy applies.
 2. Review all executable inputs, including local actions, scripts, fixtures,
    tests and transitive dependencies. Pin actions to full reviewed SHAs,
    verify tool downloads and image digests, and replace privileged runtime
