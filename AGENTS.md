@@ -493,6 +493,8 @@ These rules govern the code blocks in `site/src/content`. Shiki highlights them 
 - **State the change, not the reason,** in the codebase's identifiers.
 - **A `fix:` commit adds or edits a test source:** a case in `tests/js`, a sim seed or property, or a planted bug.
 - **Push small commits to `main`,** one logical change each. Verify runs the fast gates on each push, and Nightly runs the rest.
+- **Address every open automated review comment before merging, for up to five rounds.** Codex comments on a pull request's lines. A lower Uphill score or a Socket alert counts as a comment too. Fix each problem, or reply with the reason it stays. A round is one push and the reviews it brings. After the fifth round, merge and list what remains open in a comment.
+- **Merge without waiting for a review that has not arrived.** Whoever merged the pull request still handles its late comments, in a follow-up pull request. A follow-up continues the same count of rounds.
 - **Never commit generated output:** `zig-out/`, `.zig-cache/`, `vendor/test262/`, or `/tmp` graphs.
 
 ### Release notes
