@@ -5,8 +5,8 @@ mod support;
 use std::{future::poll_fn, task::Poll};
 use support::wait;
 use zembed::{
-    Error, ExecOptions, Output, RunError, Sandbox, SessionOptions, SpawnOptions, Status, json,
-    sandbox,
+    Error, ExecOptions, Output, RunError, Runtime, SessionOptions, SpawnOptions, Status, json,
+    runtime,
 };
 
 #[test]
@@ -23,12 +23,12 @@ fn concurrent_tools_and_timers() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
     };
-    let sandbox = Sandbox::with_tool(
-        sandbox::tool("market")
+    let runtime = Runtime::with_tool(
+        runtime::tool("market")
             .action("slow", slow)
             .action("echo", |_, input| async move { Ok(input) }),
     )?;
-    let mut session = sandbox.js.session().create(
+    let mut session = runtime.js.session().create(
         SessionOptions::default().stored(
             [("seed".into(), json!(9))]
                 .into_iter()
@@ -67,7 +67,7 @@ fn concurrent_tools_and_timers() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
+    let runtime = Runtime::new()?;
     // The expected strings come from the shared wire contract, not from this host.
     let source = r#"
         const show = async (code, options) => JSON.stringify(await tools.js.exec(code, options));
@@ -92,12 +92,12 @@ fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Erro
         r#"{"status":"ok","output":[],"logs":[],"stored":{},"value":[1,"a"]}"#,
     ];
     assert_eq!(
-        wait(sandbox.js.exec(source))?.output,
+        wait(runtime.js.exec(source))?.output,
         lines.map(|line| Output::Text(line.into()))
     );
     // A fresh run and its nested run fire timers. The run ends once no promise remains pending,
     // so the 50 ms timer never prints.
-    let timers = wait(sandbox.js.exec(
+    let timers = wait(runtime.js.exec(
         r#"
             setTimeout(() => text('late'), 50);
             await new Promise((resolve) => setTimeout(resolve, 1));
@@ -107,7 +107,7 @@ fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Erro
         "#,
     ))?;
     assert_eq!(timers.output, [Output::Text("fired:ok:nested".into())]);
-    let denied = wait(sandbox.js.exec("text(0); await tools.market.price()"));
+    let denied = wait(runtime.js.exec("text(0); await tools.market.price()"));
     assert_eq!(
         denied,
         Err(RunError::Denied {
@@ -123,7 +123,7 @@ fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Erro
     );
 
     // Sessions stop a refused child request as fresh runs do.
-    let mut session = sandbox.js.new_session()?;
+    let mut session = runtime.js.new_session()?;
     let denied = wait(session.exec_with(
         "text(0); await tools.js.exec('', {tools:['fs']})",
         ExecOptions {
@@ -140,7 +140,7 @@ fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Erro
             logs: vec![],
         })
     );
-    let mut session = sandbox.js.new_session()?;
+    let mut session = runtime.js.new_session()?;
     let invalid = wait(session.exec("text(0); await tools.js.exec('', {bogus:1})"));
     assert_eq!(
         invalid,
@@ -156,7 +156,7 @@ fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Erro
     );
     assert_eq!(
         wait(session.exec("")),
-        Err(RunError::Host(sandbox::HostError::Driver(
+        Err(RunError::Host(runtime::HostError::Driver(
             Error::SessionUnavailable
         )))
     );
@@ -165,10 +165,10 @@ fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Erro
 
 #[test]
 fn output_budget_spans_reports() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::with_tool(
-        sandbox::tool("market").action("next", |_, _: zembed::Value| async { Ok(json!(null)) }),
+    let runtime = Runtime::with_tool(
+        runtime::tool("market").action("next", |_, _: zembed::Value| async { Ok(json!(null)) }),
     )?;
-    let mut session = sandbox.js.new_session()?;
+    let mut session = runtime.js.new_session()?;
     let result = wait(session.exec(
         "const s='x'.repeat(1048576);
          for(let i=0;i<16;i++){text(s); await tools.market.next()}
@@ -177,7 +177,7 @@ fn output_budget_spans_reports() -> Result<(), Box<dyn std::error::Error>> {
          text('!')",
     ));
     let Err(RunError::Limited {
-        limit: sandbox::Limit::OutputBytes,
+        limit: runtime::Limit::OutputBytes,
         output,
         ..
     }) = result
@@ -190,9 +190,9 @@ fn output_budget_spans_reports() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn cancellation_and_limits() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
+    let runtime = Runtime::new()?;
     let mut first = true;
-    let mut session = sandbox.js.new_session()?;
+    let mut session = runtime.js.new_session()?;
     let result = wait(session.exec_with(
         "for (;;) {}",
         ExecOptions {
@@ -213,27 +213,27 @@ fn cancellation_and_limits() -> Result<(), Box<dyn std::error::Error>> {
             logs: vec![],
         })
     );
-    let mut session = sandbox.js.new_session()?;
+    let mut session = runtime.js.new_session()?;
     let result = wait(
         session.exec("text(1); for(let i=0;i<257;i++) tools.f(i); await new Promise(()=>{});"),
     );
     assert_eq!(
         result,
         Err(RunError::Limited {
-            limit: sandbox::Limit::Operations,
+            limit: runtime::Limit::Operations,
             output: vec![Output::Text("1".into())],
             stored: Box::default(),
             logs: vec![],
         })
     );
-    let stalled = sandbox.js.spawn("await new Promise(()=>{})")?;
+    let stalled = runtime.js.spawn("await new Promise(()=>{})")?;
     assert_eq!(stalled.state().status, Status::Failed);
     assert!(stalled.state().error.is_some());
     assert!(matches!(
-        sandbox.js.spawn("setTimeout(() => {}, 4294967296)"),
+        runtime.js.spawn("setTimeout(() => {}, 4294967296)"),
         Err(Error::TimerLimit)
     ));
-    let full = sandbox.js.spawn_with(
+    let full = runtime.js.spawn_with(
         "store('x', 1)",
         SpawnOptions {
             storage_bytes: Some(1),
@@ -268,12 +268,12 @@ fn spin(
 #[test]
 fn simultaneous_replies_and_timers_reach_the_guest_in_order()
 -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::with_tool(
-        sandbox::tool("market")
+    let runtime = Runtime::with_tool(
+        runtime::tool("market")
             .action("echo", |_, input| async move { Ok(input) })
             .action("spin", |_, _: zembed::Value| spin(200)),
     )?;
-    let mut session = sandbox.js.new_session()?;
+    let mut session = runtime.js.new_session()?;
     // Both echoes settle in one poll, so the second waits in the ready queue for the next turn.
     let both = wait(
         session.exec("text(await Promise.all([tools.market.echo(1), tools.market.echo(2)]))"),
@@ -305,7 +305,7 @@ fn simultaneous_replies_and_timers_reach_the_guest_in_order()
     assert_eq!(
         limited,
         Err(RunError::Limited {
-            limit: sandbox::Limit::Fuel,
+            limit: runtime::Limit::Fuel,
             output: vec![],
             stored: Box::default(),
             logs: vec![],
@@ -316,10 +316,10 @@ fn simultaneous_replies_and_timers_reach_the_guest_in_order()
 
 #[test]
 fn messages_share_the_output_budget() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::with_tool(
-        sandbox::tool("market").action("next", |_, _: zembed::Value| async { Ok(json!(null)) }),
+    let runtime = Runtime::with_tool(
+        runtime::tool("market").action("next", |_, _: zembed::Value| async { Ok(json!(null)) }),
     )?;
-    let mut session = sandbox.js.new_session()?;
+    let mut session = runtime.js.new_session()?;
     // The texts leave 8 bytes of the 16 MiB budget. A message costs its name and its JSON data,
     // so `a` and `null` fit in 5 bytes and `b` with `"xyz"` needs 6 more.
     let result = wait(session.exec(
@@ -331,7 +331,7 @@ fn messages_share_the_output_budget() -> Result<(), Box<dyn std::error::Error>> 
         cell.emit('a'); await tools.market.next(); cell.emit('b', 'xyz')",
     ));
     let Err(RunError::Limited {
-        limit: sandbox::Limit::OutputBytes,
+        limit: runtime::Limit::OutputBytes,
         output,
         ..
     }) = result
@@ -345,8 +345,8 @@ fn messages_share_the_output_budget() -> Result<(), Box<dyn std::error::Error>> 
 #[test]
 fn run_errors_expose_their_output_writes_and_cause() -> Result<(), Box<dyn std::error::Error>> {
     use std::error::Error as _;
-    let sandbox = Sandbox::new()?;
-    let mut session = sandbox.js.new_session()?;
+    let runtime = Runtime::new()?;
+    let mut session = runtime.js.new_session()?;
     let failed = wait(session.exec("text('a'); store('k', 1); throw new Error('boom')"));
     let Err(failed) = failed else {
         return Err("expected a failure".into());
@@ -379,14 +379,14 @@ fn run_errors_expose_their_output_writes_and_cause() -> Result<(), Box<dyn std::
     };
     assert_eq!(limited.output(), [Output::Text("b".into())]);
     assert!(limited.to_string().contains("fuel"));
-    let fresh = wait(sandbox.js.exec_with(
+    let fresh = wait(runtime.js.exec_with(
         "text('c'); for (;;) {}",
-        sandbox::Exec::default().fuel(50_000),
+        runtime::Exec::default().fuel(50_000),
     ));
     assert_eq!(
         fresh,
         Err(RunError::Limited {
-            limit: sandbox::Limit::Fuel,
+            limit: runtime::Limit::Fuel,
             output: vec![Output::Text("c".into())],
             stored: Box::default(),
             logs: vec![],
@@ -396,14 +396,14 @@ fn run_errors_expose_their_output_writes_and_cause() -> Result<(), Box<dyn std::
         output: vec![],
         logs: vec![],
     };
-    let host = RunError::Host(sandbox::HostError::Denied);
+    let host = RunError::Host(runtime::HostError::Denied);
     for error in [&cancelled, &host] {
         assert_eq!(error.output(), []);
         assert_eq!(error.stored(), &zembed::Stored::new());
     }
     let cause = host.source().map(ToString::to_string);
-    assert_eq!(cause, Some(sandbox::HostError::Denied.to_string()));
-    assert_eq!(host.to_string(), sandbox::HostError::Denied.to_string());
+    assert_eq!(cause, Some(runtime::HostError::Denied.to_string()));
+    assert_eq!(host.to_string(), runtime::HostError::Denied.to_string());
     assert!(cancelled.to_string().contains("cancel"));
     let action = zembed::ActionError::from("verbatim");
     assert_eq!(action.to_string(), "verbatim");
@@ -412,7 +412,7 @@ fn run_errors_expose_their_output_writes_and_cause() -> Result<(), Box<dyn std::
 
 #[test]
 fn a_first_report_over_the_bound_is_an_output_limit() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
+    let runtime = Runtime::new()?;
     // A 17 MiB text exceeds the 16 MiB report bound before any wait ends a report.
     let source = "text('x'.repeat(17 << 20))";
     // Report only the stop's kind and size, since the output itself is 17 MiB.
@@ -421,8 +421,8 @@ fn a_first_report_over_the_bound_is_an_output_limit() -> Result<(), Box<dyn std:
         Err(other) => format!("{other:?}"),
         Ok(run) => format!("ok {}", run.output.len()),
     };
-    assert_eq!(kind(wait(sandbox.js.exec(source))), "OutputBytes 0");
-    let mut session = sandbox.js.new_session()?;
+    assert_eq!(kind(wait(runtime.js.exec(source))), "OutputBytes 0");
+    let mut session = runtime.js.new_session()?;
     assert_eq!(kind(wait(session.exec(source))), "OutputBytes 0");
     Ok(())
 }
@@ -434,15 +434,15 @@ fn a_heap_below_the_image_is_a_memory_limit() -> Result<(), Box<dyn std::error::
         scripts: vec!["globalThis.kept = 'x'.repeat(4 << 20) + '!'".into()],
         ..Default::default()
     })?;
-    let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
+    let runtime = Runtime::with_tool(runtime::JavaScriptOptions {
         image: Some(image.into()),
         ..Default::default()
     })?;
     let exec = |memory_bytes| {
-        wait(sandbox.js.exec_with(
+        wait(runtime.js.exec_with(
             "text(kept.length)",
-            sandbox::Exec {
-                limits: sandbox::Limits {
+            runtime::Exec {
+                limits: runtime::Limits {
                     memory_bytes: Some(memory_bytes),
                     ..Default::default()
                 },
@@ -453,7 +453,7 @@ fn a_heap_below_the_image_is_a_memory_limit() -> Result<(), Box<dyn std::error::
     assert_eq!(
         exec(2 << 20),
         Err(RunError::Limited {
-            limit: sandbox::Limit::MemoryBytes,
+            limit: runtime::Limit::MemoryBytes,
             output: vec![],
             stored: Box::default(),
             logs: vec![],
@@ -462,7 +462,7 @@ fn a_heap_below_the_image_is_a_memory_limit() -> Result<(), Box<dyn std::error::
     let run = exec(32 << 20)?;
     assert_eq!(run.output, [Output::Text("4194305".into())]);
     // A guest child with the same heap stops at the same limit.
-    let child = wait(sandbox.js.exec(
+    let child = wait(runtime.js.exec(
         "const c = await tools.js.exec('text(1)', { limits: { memoryBytes: 2097152 } })
         text(c.status + ' ' + c.limit)",
     ))?;
@@ -473,9 +473,9 @@ fn a_heap_below_the_image_is_a_memory_limit() -> Result<(), Box<dyn std::error::
 #[test]
 fn runs_return_their_value_logs_and_notices() -> Result<(), Box<dyn std::error::Error>> {
     use zembed::{Event, Log, LogLevel};
-    let sandbox = Sandbox::new()?;
+    let runtime = Runtime::new()?;
     let value = |source: &str| -> Result<Option<zembed::Value>, RunError> {
-        Ok(wait(sandbox.js.exec(source))?.value)
+        Ok(wait(runtime.js.exec(source))?.value)
     };
     // A top-level `return` wins over a later expression, and the last expression is the fallback.
     assert_eq!(value("return 42")?, Some(json!(42)));
@@ -493,10 +493,10 @@ fn runs_return_their_value_logs_and_notices() -> Result<(), Box<dyn std::error::
     assert_eq!(value("const x = 1")?, None);
     assert_eq!(value("undefined")?, None);
     assert_eq!(value("return () => 1")?, None);
-    let mut session = sandbox.js.new_session()?;
+    let mut session = runtime.js.new_session()?;
     assert_eq!(wait(session.exec("1 + 1"))?.value, Some(json!(2)));
     // A value JSON refuses fails the run with the contract's message.
-    let Err(RunError::Failed { error, output, .. }) = wait(sandbox.js.exec("text('a'); 10n"))
+    let Err(RunError::Failed { error, output, .. }) = wait(runtime.js.exec("text('a'); 10n"))
     else {
         return Err("expected a failed run".into());
     };
@@ -508,11 +508,11 @@ fn runs_return_their_value_logs_and_notices() -> Result<(), Box<dyn std::error::
 
     // Each console line joins its arguments with spaces. A notice never enters the output.
     let mut events = Vec::new();
-    let run = wait(sandbox.js.exec_with(
+    let run = wait(runtime.js.exec_with(
         "console.log('a', 1, {b: 2}, [1], null, undefined)
         const e = new Error('e'); e.stack = 'custom stack'; console.error(e)
         notify('note'); audio('data:audio/wav;base64,AA=='); console.debug('d')",
-        sandbox::Exec::default().on_event(|event| events.push(event.clone())),
+        runtime::Exec::default().on_event(|event| events.push(event.clone())),
     ))?;
     let log = |level, text: &str| Log {
         level,
@@ -550,7 +550,7 @@ fn runs_return_their_value_logs_and_notices() -> Result<(), Box<dyn std::error::
     assert_eq!(LogLevel::Warn.name(), "warn");
 
     // A nested run returns its value and logs to the parent, which reads them as JSON.
-    let nested = wait(sandbox.js.exec(
+    let nested = wait(runtime.js.exec(
         "const child = await tools.js.exec(\"console.info('i'); 6 * 7\")
         const plain = await tools.js.exec('text(1)')
         return [child.value, child.logs, 'value' in plain]",
@@ -560,24 +560,24 @@ fn runs_return_their_value_logs_and_notices() -> Result<(), Box<dyn std::error::
         Some(json!([42, [{"level": "info", "text": "i"}], false]))
     );
     // A failed run keeps the logs before its failure.
-    let failed = wait(sandbox.js.exec("console.warn('w'); throw 1"));
+    let failed = wait(runtime.js.exec("console.warn('w'); throw 1"));
     let Err(failed) = failed else {
         return Err("expected a failure".into());
     };
     assert_eq!(failed.logs(), [log(LogLevel::Warn, "w")]);
-    assert_eq!(RunError::Host(sandbox::HostError::Denied).logs(), []);
+    assert_eq!(RunError::Host(runtime::HostError::Denied).logs(), []);
     Ok(())
 }
 
 #[test]
 fn logs_notices_and_values_share_the_output_budget() -> Result<(), Box<dyn std::error::Error>> {
     use zembed::{Log, LogLevel};
-    let sandbox = Sandbox::with_tool(
-        sandbox::tool("market").action("next", |_, _: zembed::Value| async { Ok(json!(null)) }),
+    let runtime = Runtime::with_tool(
+        runtime::tool("market").action("next", |_, _: zembed::Value| async { Ok(json!(null)) }),
     )?;
     // The texts leave 8 bytes of the 16 MiB budget, each in its own report.
     let run = |tail: &str| {
-        wait(sandbox.js.exec(&format!(
+        wait(runtime.js.exec(&format!(
             "const s = 'x'.repeat(1048576)
             for (let i = 0; i < 16; i++) {{
               text(i < 15 ? s : s.slice(8)); await tools.market.next()

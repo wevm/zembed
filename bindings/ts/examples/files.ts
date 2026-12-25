@@ -1,26 +1,26 @@
 /** Edit one observed file without starting an interpreter, then read its metadata. @module */
 import { github, live } from 'zembed/backends'
-import { Sandbox } from 'zembed/lite'
+import { Runtime } from 'zembed/lite'
 import { fs } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   files: { '/work/price.txt': '19' },
   tools: [fs()],
 })
 
-const reader = sandbox.scope({ permissions: { read: ['/work/price.txt'] } })
+const reader = runtime.scope({ permissions: { read: ['/work/price.txt'] } })
 const { file } = await reader.fs.readText('price.txt')
 reader.revoke()
-const result = await sandbox.fs.edit(file, { oldText: '19', newText: '21' })
+const result = await runtime.fs.edit(file, { oldText: '19', newText: '21' })
 console.log(result.status)
 
 // The volume keeps modes, times and links, as `ls -l` and `test -x` read them.
-await sandbox.fs.chmod('price.txt', 0o600)
-await sandbox.fs.utimes('price.txt', new Date(0), new Date(1_000))
-await sandbox.fs.symlink('price.txt', 'latest')
-await sandbox.fs.link('price.txt', 'copy.txt')
-const { mode, mtimeMs, nlink } = await sandbox.fs.stat('latest')
-console.log(mode.toString(8), mtimeMs, nlink, (await sandbox.fs.lstat('latest')).type)
+await runtime.fs.chmod('price.txt', 0o600)
+await runtime.fs.utimes('price.txt', new Date(0), new Date(1_000))
+await runtime.fs.symlink('price.txt', 'latest')
+await runtime.fs.link('price.txt', 'copy.txt')
+const { mode, mtimeMs, nlink } = await runtime.fs.stat('latest')
+console.log(mode.toString(8), mtimeMs, nlink, (await runtime.fs.lstat('latest')).type)
 
 // A GitHub mount pins its tree and preloads at create. A harness routes its requests, as this
 // fetch does with a one-file repository whose blob SHA is from `git hash-object`.
@@ -37,13 +37,13 @@ const fetch = async (url: string | URL | Request) => {
   return new Response(null, { status: 404 })
 }
 const repo = github({ fetch, owner: 'wevm', preload: ['*.md'], ref: commit, repo: 'demo' })
-await using mounted = await Sandbox.create({ tools: [fs({ mounts: { '/repo': repo } })] })
+await using mounted = await Runtime.create({ tools: [fs({ mounts: { '/repo': repo } })] })
 await mounted.fs.writeFile('/repo/README.md', 'edited')
 const base = await mounted.fs.changes('/repo')
 console.log(base.version === commit)
 
 // A Hand starts from the Brain's edits, and its reply lands against that base, all or none.
-await using hand = await Sandbox.create({ tools: [fs({ mounts: { '/repo': repo } })] })
+await using hand = await Runtime.create({ tools: [fs({ mounts: { '/repo': repo } })] })
 await hand.fs.apply('/repo', base, { base: await hand.fs.changes('/repo') })
 await hand.fs.writeFile('/repo/NOTES.md', 'tested')
 const applied = await mounted.fs.apply('/repo', await hand.fs.changes('/repo'), { base })
@@ -53,7 +53,7 @@ console.log(applied.status, applied.paths) // committed [ '/NOTES.md' ]
 // with the same ID returns the saved reply instead of appending twice.
 const saved = new Map<string, { bytes: Uint8Array; revision: number }>()
 let log = { bytes: new TextEncoder().encode('started\n'), revision: 1 }
-await using shared = await Sandbox.create({
+await using shared = await Runtime.create({
   tools: [
     fs({
       mounts: {

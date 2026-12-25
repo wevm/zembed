@@ -1,5 +1,5 @@
 /**
- * Shell scripts on a sandbox's private files.
+ * Shell scripts on a runtime's private files.
  * @module
  */
 import type { Scripts } from './Cell.js'
@@ -14,7 +14,7 @@ export type Result = {
   readonly stdout: string
 }
 
-/** The `sh` namespace of a sandbox or view. */
+/** The `sh` namespace of a runtime or view. */
 export type Shell = Scripts<Result> & {
   /**
    * Run a script to its end as `sh -c` runs it, with the view's file grants, fuel and
@@ -44,7 +44,7 @@ export type Inspect = {
 
 /**
  * What runs a command: a builtin, a function of the script, a utility the shell provides or
- * `python -c` when `spawn` runs Python in the sandbox, a registered tool, the host (`unknown`, which `spawn` sends as `sh.command` and `exec` ends
+ * `python -c` when `spawn` runs Python in the runtime, a registered tool, the host (`unknown`, which `spawn` sends as `sh.command` and `exec` ends
  * with status 127), or only a run (`dynamic`). `redirection` is a command of redirections
  * and assignments alone.
  */

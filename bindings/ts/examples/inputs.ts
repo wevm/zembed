@@ -2,12 +2,12 @@
  * Attach JSON context and single-use bytes to one cell, and receive its messages as events.
  * @module
  */
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 
 // The source stays fixed. Only the context changes between cells.
-const cell = sandbox.js.spawn(
+const cell = runtime.js.spawn(
   `import * as cell from 'zembed:cell'
   const data = cell.bytes.take('input')
   cell.emit('progress', { user: cell.context.user, length: data.length })

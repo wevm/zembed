@@ -2,7 +2,7 @@
 
 Follow the [Uphill rules](.agents/uphill/rules.md), which `uphill rules --write` rewrites from each metric's `description`: @.agents/uphill/rules.md
 
-Zembed is an embeddable sandbox for agent harnesses. `Sandbox` runs JavaScript in a fresh cell with scoped tools and limits. The standalone engine does no I/O and takes every buffer from its host. The [machine overview](specs/core/000-overview/) separates the SDK from proposed contracts.
+Zembed is an embeddable runtime for agent code. `Runtime` runs JavaScript in a fresh cell with scoped tools and limits. The standalone engine does no I/O and takes every buffer from its host. The [machine overview](specs/core/000-overview/) separates the SDK from proposed contracts.
 
 > **Keep lessons with their subject.** Update this file for workflow corrections and conventions in the same change. Put hard-won tool and environment facts in **Learned facts**. Keep design research with the [specs](#documents).
 
@@ -25,7 +25,7 @@ zig build tidy                     # layering, purity, banned and deprecated API
 zig build abi                      # each SDK's codes, names and bounds from src/abi/contract.zon
 zig build trace                    # every law has an invariant, a mutation, and a test
 zig build wasm                     # the engine's cell for JavaScript hosts through wasm-opt -Oz
-zig build core-wasm                # the sandbox core's modules for the TypeScript SDK
+zig build core-wasm                # the runtime core's modules for the TypeScript SDK
 zig build core-wasm -Dcore-lib=web -Dcore-intl=true   # one library's modules, which -Dcore-wasm=DIR stages
 zig build core-wasm -Dpy-ext=DIR   # each C extension directory in DIR, and the C runtime, in the Python core
 zig build test:python:capi-rt      # the C runtime's program natively and on wasm against the host's libc
@@ -197,12 +197,13 @@ vendor/          test262, checked out by `zig build test262`, never committed
 - **`zig build tidy` enforces the layering.** A file directly under `src` imports only `std`, `builtin`, `root`, and its siblings, and uses no `std.Io` beyond an in-memory `Writer` or `Reader`, no clock, entropy, process, thread, or page allocator. `src/cell/cellrun.zig` imports only `std`.
 - **The host owns every effect.** The cell reads the clock and entropy, and the host settles nested calls. The engine never opens a file, a socket, or a process, so the same code runs natively and in wasm.
 - **Decisions live in a `step`.** `cellrun.step` takes a state and an event and returns a plan, and the cell carries it out. That is what lets a lab rebuild state from plans alone.
-- **Tools.** Write the shell, its utilities and the Python interpreter from scratch in Zig. Use other implementations only for comparison. Tools share sandbox grants and limits and own their continuations. Never fall back to host executables.
-- **Public modules.** Use `Sandbox` as the only SDK entry point for execution. Keep the standalone Zig `zembed` and `cell` modules independent of `Sandbox`.
+- **Tools.** Write the shell, its utilities and the Python interpreter from scratch in Zig. Use other implementations only for comparison. Tools share runtime grants and limits and own their continuations. Never fall back to host executables.
+- **The runtime.** "The runtime" always names a `Runtime`, which holds the tools, files, grants and limits. Qualify every other meaning: the C runtime of the Python extensions, the host (Node.js, Bun or a browser) and a setup image. Use "sandboxed" and "sandboxing" only for the limits on what code reaches.
+- **Public modules.** Use `Runtime` as the only SDK entry point for execution. Keep the standalone Zig `zembed` and `cell` modules independent of `Runtime`.
 
 ## Proof packets
 
-Keep sandbox chapters in `specs/core/` without an `os-` prefix. Put interpreter chapters in `specs/javascript/`, `specs/shell/` or `specs/python/`. Number each series from `000` for its overview. Link each chapter from the [index](specs/README.md).
+Keep runtime chapters in `specs/core/` without an `os-` prefix. Put interpreter chapters in `specs/javascript/`, `specs/shell/` or `specs/python/`. Number each series from `000` for its overview. Link each chapter from the [index](specs/README.md).
 
 Keep each packet with its chapter. Keep law IDs and `-Dpackets` names independent of chapter numbers. For example, `cellrun` selects `specs/javascript/018-cells/` and `execution` selects `specs/core/001-execution/`.
 
@@ -369,9 +370,9 @@ Citation keys:
 - **One release.** Release publishes all three SDKs from the commits since the last tag, on each push to `main` that passes Verify and on dispatch (see [CI](#ci)). Write imperative subjects for the generated release notes. Mark a breaking change with `!` before the colon, as in `feat(cell)!: remove an option`. This bumps the minor version and resets the patch. Other releases bump the patch. Only the tag carries the version commit.
 - **One table.** Add a shared code, name or bound to `src/abi/contract.zon`, then run `zig build abi`. Never write one by hand in an SDK. `zig build tidy` fails on a stale table.
 - **One contract.** Mirror the Zig, TypeScript, Rust and Swift APIs in the same change. Match defaults, limits, status codes, events, errors and snapshot behavior. Use each language's casing. Document language constraints in both affected modules and the commit body.
-- **Tool names.** Use established Unix command names (`sh`, `grep`) and Node or Bun API names (`fs`, `readFile`, `readdir`). Match the name to the behavior. Reserve implementation names such as `bash` and `node` for compatible runtimes.
+- **Tool names.** Use established Unix command names (`sh`, `grep`) and Node or Bun API names (`fs`, `readFile`, `readdir`). Match the name to the behavior. Reserve implementation names such as `bash` and `node` for compatible implementations.
 - **Registration.** Register tools through `tools` and define custom actions with `tool()`. Guests call `tools.name.action()`.
-- **Swift.** `bindings/swift` drives the sandbox core through its C ABI (`include/zembed.h`, `src/abi`). `zig build swift` builds `Zembed.xcframework` with the image `-Dlib` selects, since a Swift package cannot pass features to a binary target. Each release uploads the default image's xcframework, and the tagged root `Package.swift` names its URL and checksum.
+- **Swift.** `bindings/swift` drives the runtime core through its C ABI (`include/zembed.h`, `src/abi`). `zig build swift` builds `Zembed.xcframework` with the image `-Dlib` selects, since a Swift package cannot pass features to a binary target. Each release uploads the default image's xcframework, and the tagged root `Package.swift` names its URL and checksum.
 - **One engine.** Keep execution, fuel, snapshot validation and call state in Zig. Never dispatch an outstanding call again on restore.
 - **The C ABI is the source of truth.** Every rule an SDK applies lives behind `include/zembed.h`. This covers validation, defaults, derived values, refusals, error mapping and cached state.
 - **Bindings are thin.** A binding builds and parses the wire JSON and maps statuses to its error type. It also bridges host callbacks and offers language types such as `Decodable` or serde inputs.
@@ -379,9 +380,9 @@ Citation keys:
 - **Parity means parity with the core.** Compare each SDK with the C ABI, not with another SDK. A gap in one SDK is a missing call, never a copy of another SDK's logic. Close it in the same change: the contract's `missing` list records old gaps and never covers new work, and a Swift change runs `swift test` on a Mac satellite.
 - **Reply order.** When a host checkpoints queued results, save their delivery order and cursor with the cell. Sorting by call ID can change the winner of `Promise.race` and the next tool call, even when every call receives the right value.
 - **Wide waits.** Keep a drain in issue order without a scan, shift or full report per answer. Check growth from 1,000 to 10,000 calls in FIFO, reverse and shuffled order through every SDK. Measure bridge bytes in `test-abi` as well as elapsed time in `test:sdk:conformance`.
-- **Shared conformance.** Ship each new or changed sandbox primitive with shared success and failure cases in the same change. Extend [the SDK suite](tests/sdk/parity.ts) across TypeScript, Zig, Rust and Swift. The Swift worker runs only where `ZEMBED_SWIFT_PARITY` names it, as the Swift CI job does. Exercise each affected public path. Manual settlement does not test automatic dispatch.
+- **Shared conformance.** Ship each new or changed runtime primitive with shared success and failure cases in the same change. Extend [the SDK suite](tests/sdk/parity.ts) across TypeScript, Zig, Rust and Swift. The Swift worker runs only where `ZEMBED_SWIFT_PARITY` names it, as the Swift CI job does. Exercise each affected public path. Manual settlement does not test automatic dispatch.
 - **One comparison.** Use identical sources, limits and host replies. Compare each stop, output, pending call, stored value and host effect. At a limit, check both sides of the boundary and which effects never ran. Explain each normalization. Test snapshot transfer across hosts, not just round trips on one host.
-- **Examples.** Pair each shared feature with runnable examples in `examples/`, `bindings/ts/examples/`, `bindings/rust/examples/` and `bindings/swift/Examples/`. Show the call through `Sandbox` in the feature's guide under `site/src/content`, not in the README. Copy whole lines from the examples.
+- **Examples.** Pair each shared feature with runnable examples in `examples/`, `bindings/ts/examples/`, `bindings/rust/examples/` and `bindings/swift/Examples/`. Show the call through `Runtime` in the feature's guide under `site/src/content`, not in the README. Copy whole lines from the examples.
 - **Uphill.** Apply the language rules in `.agents/uphill/rules.md` to their own bindings. Run `npx --yes uphill@0.0.15` from the root with Bun, Cargo, Clippy and rustfmt available. The TypeScript pack reads the Git index. The Rust pack requires a root Cargo workspace with `bindings/rust` as a member.
 
 ```sh
@@ -413,7 +414,7 @@ zig build test:sdk:conformance
 ## Abstractions
 
 - **Start concrete, extract later.** Wait for three concrete uses before a general helper unless a hard boundary already exists.
-- **Inline arguments.** In code and examples, inline single-use values and write options directly at every call site. Share the resource, not a `config` object. Write `Sandbox.create({ store, tools: [javascript()] })` and `Sandbox.restore({ store, tools: [javascript()] })`.
+- **Inline arguments.** In code and examples, inline single-use values and write options directly at every call site. Share the resource, not a `config` object. Write `Runtime.create({ store, tools: [javascript()] })` and `Runtime.restore({ store, tools: [javascript()] })`.
 - **Prefer duplication over the wrong abstraction.** An abstraction that needs a flag or a mode per call site is the wrong one. Inline it.
 - **One authoritative copy.** Limits, texts, schemas, and constants live in one place and everything else derives from them.
 - **No wrapper that only renames.** A new layer must narrow a capability or add a contract.
@@ -438,7 +439,7 @@ These rules govern Markdown, code comments, doc comments, error messages, commit
 Apply its writing rules, not its dictionary.
 
 - Use the short, common word: "use", "start", "before", "about", not "utilize", "commence", "prior to", "approximately". Technical names are always valid.
-- Use one word for one thing, and give each word one meaning. Do not switch synonyms for variety. The terms here are engine, realm, cell, host, run, slice, fuel, snapshot, packet, law, and oracle.
+- Use one word for one thing, and give each word one meaning. Do not switch synonyms for variety. The terms here are runtime, engine, realm, cell, host, run, slice, fuel, snapshot, packet, law, and oracle.
 - Keep an instruction to 20 words or fewer and a description to 25. Give one instruction per sentence.
 - Put a condition before the instruction it controls: "If Java is missing, run `tools/ci/install.sh` first."
 - Use the active voice. Use the passive only when the agent is unknown or not important.
@@ -449,14 +450,14 @@ Apply its writing rules, not its dictionary.
 ### Documents
 
 - Headings use sentence case. Headings in `AGENTS.md` are short labels. No questions or gerunds.
-- **Specs.** Follow `specs/template.md`. Define observable behavior independently of test cases. Turn downstream requirements into sandbox or tool contracts without naming or linking the consuming harness.
+- **Specs.** Follow `specs/template.md`. Define observable behavior independently of test cases. Turn downstream requirements into runtime or tool contracts without naming or linking the consuming harness.
 - **Research.** Link the chapter's `research/README.md` under `### Research` in its references. Open the paper with the design problem, the alternatives and why one fits. Explain its tradeoffs and what would change the recommendation. Keep guarantees in the spec.
 - **Research diagrams.** Open each research paper and supporting study with a concrete ASCII diagram after the problem statement. In the paper, trace one example through the design before `## Evidence`. In a study, show the experiment and its control. Label the decision, what changes and the observable result. Distinguish proposals and rejected paths from current behavior.
 - **Diagram review.** Use a `text` fence, spaces and at most 76 columns. Read the diagram without the surrounding prose. Check arrow alignment, values and outcomes against the cited source.
 - **Evidence.** Put sources, experiments and measurements under `## Evidence` at the end of the paper. Link longer studies in `research/evidence/` from that section. Cite primary sources and revisions. Include the workload, controls, results, limits and reproduction steps. Distinguish prototypes from SDK behavior.
 - **README.** It holds only Overview, Quick Prompt, Usage (one example per SDK), Installation and Tools. Each tool gets one example and a `Guides:` line of links. Every other feature, guide, recipe, recovery flow, manual-cell loop or second example goes in the manual under `site/src/content`, and the README at most links it. Moving a section out of the README is the fix, never adding a heading. `zig build tidy` rejects any other section or a second example per tool.
 - **Tools.** Show each tool inline in the README with one example. Mark future tools as planned in the table and in each placeholder snippet.
-- **Usage examples.** Each TypeScript example must stand alone. Include imports, `await using sandbox = await Sandbox.create({ ... })` with inline options and the tool call. Copy each `zig` block verbatim from a program in `examples/`.
+- **Usage examples.** Each TypeScript example must stand alone. Include imports, `await using runtime = await Runtime.create({ ... })` with inline options and the tool call. Copy each `zig` block verbatim from a program in `examples/`.
 - Keep a paragraph to one topic. In a record, at most six sentences. In a guide or README, two or three sentences and at most 50 words.
 - Use bullets for enumerable content, tables for comparisons and mappings, and a numbered list for steps. Start each item of a list of topics with a bold label.
 - Check facts against the code. Update docs and doc comments in the same change as the behavior. Run each available example and check placeholders against their specs.
@@ -471,8 +472,8 @@ These rules govern the code blocks in `site/src/content`. Shiki highlights them 
 - **Gallery walk.** Open each chapter with what it offers in one or two sentences. Introduce each example with a bold title and one sentence on what to watch for. Follow it with one sentence on the result.
 - **Masterpiece.** Give each example one idea and a task a real application performs, such as a price lookup, a file edit or a restored call. Use real names, never `foo`, `x` or `test`. Show the result with one print or one assertion, not a chain of checks.
 - **Composition.** The three tabs show the same task in the same order, with the same names where each language allows. The highlighted lines are the subject of the piece.
-- **Inline tools.** Define each tool inside the sandbox creator: `Sandbox.create({ tools: [tool({ ... })] })`, `.tools = &.{sdk.tool(.{ ... })}` and `Sandbox::with_tool(sandbox::tool(...))`. Never bind a tool to its own const first. Zig action functions and context structs stay outside, since the language needs them.
-- **No dangling consts.** Write a value that is used once at its use: `sandbox.js.exec('text(6 * 7)')`, not `const source = 'text(6 * 7)'` followed by `exec(source)`. Bind a name only for a value used twice, a result the example reads, or state a closure captures.
+- **Inline tools.** Define each tool inside the runtime creator: `Runtime.create({ tools: [tool({ ... })] })`, `.tools = &.{sdk.tool(.{ ... })}` and `Runtime::with_tool(runtime::tool(...))`. Never bind a tool to its own const first. Zig action functions and context structs stay outside, since the language needs them.
+- **No dangling consts.** Write a value that is used once at its use: `runtime.js.exec('text(6 * 7)')`, not `const source = 'text(6 * 7)'` followed by `exec(source)`. Bind a name only for a value used twice, a result the example reads, or state a closure captures.
 
 - **Tabs.** Give each example adjacent `ts`, `zig`, `rust` and `swift` fences. Only an SDK's own page shows one language.
 - **Concise.** Show only what the example teaches. Leave out checks, helpers and options it does not need. Keep each tab under about 40 lines.
@@ -532,7 +533,7 @@ Release example:
 - **ReleaseSafe fills undefined stack buffers.** Zig 0.17.1 wrote 4 KiB of `0xaa` on every `Volume.apply`, even for absolute paths. Check the generated code before putting a large scratch array on a hot path.
 - **ReleaseSafe fills every `alloc` and `free` too.** The shell's 32 MiB scratch cost 12 ms and 32 MiB of RSS per run, and each utility call wrote 7 MiB. Reserve a large buffer with `rawAlloc`, as `interp.reserve` does.
 - **ReleaseSafe also fills on `dupe`, `create`, `free` and `clearRetainingCapacity`.** The parser's root list of 100,000 commands paid three fills of 7 MB each in psh-true, and a 64 KB stderr buffer per utility call filled 50 MB in subst-paths. Copy with `rawAlloc` and `@memcpy`, free with `rawFree`, and set `items.len = 0`. An `init:` block with runtime safety off does not help: the assignment of `undefined` fills the variable outside the block, as `syntax.scan` still does. An early return that skips the buffer is reliable.
-- **The realm occupies part of the guest heap.** Check the smallest `Sandbox` heap with `cargo test --features node --test sandbox machine`. The Node image alone exceeds 1 MiB, which suffices for the default image.
+- **The realm occupies part of the guest heap.** Check the smallest `Runtime` heap with `cargo test --features node --test runtime machine`. The Node image alone exceeds 1 MiB, which suffices for the default image.
 - **A closure can outlive its source slot.** Reusing `sources[2]` across turns leaves `Function.prototype.toString` with offsets into unrelated text. Keep the source on the heap with the script's code.
 - **`jsdiff` hashes comments too.** After a comment edit, recompute the first 16 SHA-256 digits over the source that `caseOf` joins. Keep the recorded replies intact.
 - **An array in the test262 host inherits the test's setters.** Two Promise cases install a throwing setter on `Array.prototype[0]`. The host keeps output in a string so `$DONE` can report success without a call to that setter.

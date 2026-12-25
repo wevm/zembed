@@ -1,5 +1,5 @@
 /** Prototype factories for the SQLite experiments only. @module */
-import type * as Sandbox from './Sandbox.js'
+import type * as Runtime from './Runtime.js'
 
 /** Open a dedicated IndexedDB database. Close the connection after the last owner stops. */
 export function indexedDb(options: indexedDb.Options): Promise<indexedDb.Store>
@@ -12,17 +12,17 @@ export declare namespace indexedDb {
     name: string
   }
   /** Only the factory caller can release the underlying connection. */
-  type Store = Sandbox.Store & {
+  type Store = Runtime.Store & {
     /** Stop accepting operations without deleting any data. */
     close(): void
   }
 }
 
 /** Keep machines across owner changes only while this store instance survives. */
-export function memory(): Sandbox.Store
+export function memory(): Runtime.Store
 
 /** Borrow a local, synchronous SQLite connection. The caller closes it. */
-export function sqlite(database: sqlite.Database, options?: sqlite.Options): Sandbox.Store
+export function sqlite(database: sqlite.Database, options?: sqlite.Options): Runtime.Store
 
 /** The SQLite adapter accepts a structural host connection, such as Node's DatabaseSync. */
 export declare namespace sqlite {
@@ -40,7 +40,7 @@ export declare namespace sqlite {
       run(...values: readonly (string | Uint8Array)[]): { changes: number | bigint }
     }
   }
-  /** The host binds one tenant before passing the store to Sandbox. */
+  /** The host binds one tenant before passing the store to Runtime. */
   type Options = {
     /** Supply a nonempty authenticated tenant on shared databases. Omit for a dedicated file. */
     tenant?: string

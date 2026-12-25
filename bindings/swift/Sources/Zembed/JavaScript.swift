@@ -97,7 +97,7 @@ enum Driver {
       let raw = OpaquePointer(bitPattern: UInt(item["view"]?.number ?? 0))!
       let view = View(handle: Handle(raw: raw, shared: handle.shared, owner: handle.owner ?? handle))
       let invocation = Invocation(
-        sandbox: view, id: UInt32(item["id"]?.number ?? 0), name: name, omitted: item["omitted"] == .bool(true),
+        runtime: view, id: UInt32(item["id"]?.number ?? 0), name: name, omitted: item["omitted"] == .bool(true),
         operationId: item["operationId"]?.string ?? "")
       let input = item["input"] ?? .null
       let action = handle.shared.actions[name]
@@ -135,14 +135,14 @@ public struct Scoped: Sendable {
   public func exec(_ source: String, _ options: Exec = Exec()) async throws -> Run {
     var job: OpaquePointer?
     let status = Core.with(source) { text in
-      Core.with(options.json.text) { zembed_sandbox_exec(handle.raw, text, $0, &job) }
+      Core.with(options.json.text) { zembed_runtime_exec(handle.raw, text, $0, &job) }
     }
     if let error = hostError(status) { throw error }
     return try await Driver.finish(job!, handle: handle, onEvent: options.onEvent)
   }
 }
 
-/// A repeatable cell's seed and start time. The cell's clock reads the sandbox's clock in whole
+/// A repeatable cell's seed and start time. The cell's clock reads the runtime's clock in whole
 /// milliseconds, never earlier than `startedAt` or a settled call's `now`, and records each
 /// reading in its answers. `Math.random` and crypto bytes draw from `seed`, which crosses as
 /// decimal text so every bit reaches the core.
@@ -174,7 +174,7 @@ public struct SpawnOptions: Sendable {
   public var slice: UInt64? = nil
   /// Initial values for `load`, in the order `Object.entries` lists them.
   public var stored: JsonObject = [:]
-  /// Room in bytes for additional writes. Defaults to the sandbox's, 1,048,576 bytes.
+  /// Room in bytes for additional writes. Defaults to the runtime's, 1,048,576 bytes.
   public var storageBytes: UInt32? = nil
   public var timers: Timers = .auto
   /// Answers from `Cell.takeAnswers` to replay before `spawn` returns. A waiting first stop
@@ -252,7 +252,7 @@ extension Handle {
   /// Throws a restore's status. A stale snapshot carries the core's locale refusal, if any.
   func checkRestore(_ status: Int32) throws {
     if case .staleSnapshot(_)? = hostError(status, cell: true) {
-      let text = (try? Core.buffer { zembed_sandbox_refusal(raw, $0) }) ?? []
+      let text = (try? Core.buffer { zembed_runtime_refusal(raw, $0) }) ?? []
       throw HostError.staleSnapshot(String(decoding: text, as: UTF8.self))
     }
     try Core.check(status, cell: true)
@@ -261,7 +261,7 @@ extension Handle {
   func spawn(_ source: String, options: Json) throws -> Cell {
     var job: OpaquePointer?
     let status = Core.with(source) { text in
-      Core.with(options.text) { zembed_sandbox_spawn(raw, text, $0, &job) }
+      Core.with(options.text) { zembed_runtime_spawn(raw, text, $0, &job) }
     }
     try Core.check(status, cell: true)
     return Cell(job: job!, handle: self)
@@ -272,7 +272,7 @@ extension Handle {
     try checkRestore(Core.with(language) { name in
       Core.with(checkpoint) { bytes in
         Core.with(Json.array(replies.map(\.json)).text) {
-          zembed_sandbox_restore_checkpoint(raw, name, bytes, $0, &job)
+          zembed_runtime_restore_checkpoint(raw, name, bytes, $0, &job)
         }
       }
     })
@@ -363,14 +363,14 @@ public struct JavaScript: Sendable {
   }
 
   /// Restores a cell's snapshot. Outstanding calls stay pending and never run again. The limits
-  /// choose the heap size and narrow the saved budget within the sandbox's ceilings.
+  /// choose the heap size and narrow the saved budget within the runtime's ceilings.
   public func restore(
     _ snapshot: [UInt8], memoryBytes: UInt64? = nil, maxChecks: UInt64? = nil, slice: UInt64? = nil
   ) throws -> Cell {
     var job: OpaquePointer?
     let options = restoreOptions(memoryBytes: memoryBytes, maxChecks: maxChecks, slice: slice)
     let status = Core.with(snapshot) { bytes in
-      Core.with(options) { zembed_sandbox_restore(handle.raw, bytes, $0, &job) }
+      Core.with(options) { zembed_runtime_restore(handle.raw, bytes, $0, &job) }
     }
     try handle.checkRestore(status)
     return Cell(job: job!, handle: handle)
@@ -443,7 +443,7 @@ public final class Cell: @unchecked Sendable {
     return (json.array ?? []).map { Answer($0) }
   }
 
-  /// Runs the sandbox's tools and timers until only the host's calls remain, then returns the
+  /// Runs the runtime's tools and timers until only the host's calls remain, then returns the
   /// state, or nil once the cell ends. Settle at least one call before the next `next`.
   public func next() async throws -> State? {
     if result() != nil { return nil }
@@ -554,7 +554,7 @@ public struct Sessions: Sendable {
     return Session(raw: raw!, handle: handle)
   }
 
-  /// Restores a session under this sandbox's grants. Outstanding calls never run again.
+  /// Restores a session under this runtime's grants. Outstanding calls never run again.
   public func restore(
     _ snapshot: [UInt8], memoryBytes: UInt64? = nil, maxChecks: UInt64? = nil, slice: UInt64? = nil
   ) throws -> Session {
@@ -663,10 +663,10 @@ public final class Subscription: Sendable {
   deinit { cancel() }
 }
 
-/// Runtime images: the linked realm after trusted setup scripts ran once.
+/// Setup images: the linked realm after trusted setup scripts ran once.
 public enum Images {
   /// Runs the scripts once, in order, as sloppy-mode global code, and returns the image every
-  /// cell of a sandbox can restore. `memoryBytes` sizes the setup heap, at least 2 MiB and 64
+  /// cell of a runtime can restore. `memoryBytes` sizes the setup heap, at least 2 MiB and 64
   /// MiB by default. Throws `imageSetup` when a script throws, reads the clock or
   /// `Math.random`, or leaves a job.
   public static func build(_ scripts: [String], memoryBytes: UInt64? = nil) throws -> [UInt8] {

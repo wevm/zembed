@@ -6,7 +6,7 @@ use std::{
     io::{self, Write},
     path::Path,
 };
-use zembed::{Call, Error, Event, Output, Sandbox, SpawnOptions, State, Status, Value, json};
+use zembed::{Call, Error, Event, Output, Runtime, SpawnOptions, State, Status, Value, json};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -70,8 +70,8 @@ fn print(events: &[Event]) -> io::Result<()> {
 
 // Std has no portable way to send itself SIGKILL, so each cut aborts with SIGABRT.
 fn worker(cut: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let mut cell = sandbox.js.spawn_with(
+    let runtime = Runtime::new()?;
+    let mut cell = runtime.js.spawn_with(
         "text(await tools.append('42'))",
         SpawnOptions {
             id: Some("crash".into()),
@@ -107,8 +107,8 @@ fn worker(cut: &str) -> Result<(), Box<dyn std::error::Error>> {
 
 fn resume(dir: &Path, peer: &str, policy: &str) -> Result<(), Box<dyn std::error::Error>> {
     let file = dir.join("log");
-    let sandbox = Sandbox::new()?;
-    let mut cell = sandbox.js.restore(&fs::read(dir.join("snapshot"))?)?;
+    let runtime = Runtime::new()?;
+    let mut cell = runtime.js.restore(&fs::read(dir.join("snapshot"))?)?;
     let restored = State {
         status: Status::Waiting,
         events: vec![],

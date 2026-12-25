@@ -80,7 +80,7 @@
     .libraries = .{ "esnext", "esnext.intl", "esnext.temporal", "node", "web" },
     // Event types in a report, by their TypeScript spelling.
     .events = .{ "tool", "timer", "timer-cleared", "message", "text", "image", "audio", "store", "log", "notice", "yield" },
-    // Names a custom tool cannot take, since the sandbox or the guest proxy owns them.
+    // Names a custom tool cannot take, since the runtime or the guest proxy owns them.
     .reserved_tools = .{ "js", "fs", "sh", "py", "net", "scope", "close", "capabilities", "declarations", "id", "invoke", "revoke" },
     .reserved_names = .{
         "then",             "__proto__",        "constructor",          "toString",
@@ -113,10 +113,10 @@
     // defines them. The status `Incompatible` plus each name reports it, and every SDK raises
     // one error that carries the reason.
     .incompatibilities = .{ "Format", "SpecVersion", "Fingerprint" },
-    // The error of each status, in status order. `host` names what a sandbox call raises, as
+    // The error of each status, in status order. `host` names what a runtime call raises, as
     // Rust's `HostError` does, and `Driver` raises the cell's error inside it. `cell` names what a
     // cell call raises, as Rust's `Error` does, and `message` is its text. TypeScript raises
-    // `Sandbox.HostError` and `Errors.HostError` by the same two columns, and Swift's `HostError`
+    // `Runtime.HostError` and `Errors.HostError` by the same two columns, and Swift's `HostError`
     // holds every name. An unknown status reads as `Other`.
     .errors = .{
         .{ .status = "Denied", .host = "Denied", .cell = "Denied", .message = "Missing or expanded permission." },
@@ -176,7 +176,7 @@
     // The public API, by concept. `zig build abi-check` requires each SDK to declare every
     // concept in its casing, unless `missing` names it, and fails on a stale `missing`.
     .surface = .{
-        .{ .name = "Sandbox", .kind = .type },
+        .{ .name = "Runtime", .kind = .type },
         .{ .name = "Create" },
         .{ .name = "CreateLite" },
         .{ .name = "Restore" },
@@ -258,13 +258,13 @@
     },
     // Defaults and bounds, by their Rust and Zig names.
     .bounds = .{
-        // The sandbox spec version every checkpoint records. It changes only with behavior a
+        // The Zembed spec version every checkpoint records. It changes only with behavior a
         // guest or host observes (specs/core/010-versioning).
         .{ .name = "spec_version", .value = 7 },
         .{ .name = "memory_bytes", .value = 67108864 },
         .{ .name = "min_memory_bytes", .value = 2097152 },
         .{ .name = "max_checks", .value = 1000000 },
-        // The fuel a sandbox grants when its host names none, and the most a host may grant.
+        // The fuel a runtime grants when its host names none, and the most a host may grant.
         .{ .name = "fuel", .value = 100000000 },
         .{ .name = "max_fuel", .value = 10000000000 },
         .{ .name = "fuel_per_check", .value = 10000 },
@@ -295,10 +295,10 @@
         .{ .name = "max_live_path", .value = 4096 },
         // The longest path a binary file call returns in its commit.
         .{ .name = "max_path", .value = 4096 },
-        // The offset of a stored image's heap. A runtime image records its library just before
+        // The offset of a stored image's heap. A setup image records its library just before
         // it, which TypeScript reads to pick a core module before it loads one.
         .{ .name = "image_heap_offset", .value = 32768 },
-        // A runtime image's stamp holds its magic this many bytes before the heap, then the
+        // A setup image's stamp holds its magic this many bytes before the heap, then the
         // library word as a little-endian u32: the library in its low two bits (0 for esnext,
         // 1 for web, 2 for node) and Intl in the bit `image_stamp_intl`.
         .{ .name = "image_stamp_offset", .value = 24 },

@@ -1,4 +1,4 @@
-/** Private files owned by a single sandbox. @module */
+/** Private files owned by a single runtime. @module */
 import type * as Live from './Live.js'
 
 /**
@@ -12,7 +12,7 @@ import type * as Live from './Live.js'
  * `EINVAL` for a name the host cannot store, which reports `invalid-path`. Any other throw
  * reports `storage`. `stat` may report a symbolic link, whose `read` returns its target, and
  * the entry's `mode` and `mtimeMs`. Missing fields default to mode `0o644` for a file, `0o755`
- * for a directory and `0o777` for a link, and to the sandbox's clock. A writable backend
+ * for a directory and `0o777` for a link, and to the runtime's clock. A writable backend
  * keeps no metadata changes, so `chmod`, `chown`, `utimes`, `symlink` and `link` throw
  * `unsupported`. A read-only backend's overlay keeps modes, times and links itself.
  */
@@ -21,7 +21,7 @@ export type Backend = {
   readonly list: (path: string) => Answer<readonly Entry[]>
   /**
    * A live mount, as `live()` from `zembed/backends` returns. Guest calls never reach it, and
-   * the sandbox calls none of the other methods. Only `claim` reaches its worker.
+   * the runtime calls none of the other methods. Only `claim` reaches its worker.
    */
   readonly live?: Live.Options | undefined
   /** Create one directory. The parent exists. */
@@ -31,8 +31,8 @@ export type Backend = {
   /** Remove a file or an empty directory. */
   readonly remove?: ((path: string, change: Backend.Change) => Answer<void>) | undefined
   /**
-   * A GitHub repository the sandbox serves itself, as `github()` from `zembed/backends`
-   * returns. The sandbox then calls none of the other methods and fetches through `fetch`.
+   * A GitHub repository the runtime serves itself, as `github()` from `zembed/backends`
+   * returns. The runtime then calls none of the other methods and fetches through `fetch`.
    */
   readonly repository?: Repository | undefined
   /** Move a path, replacing a file or an empty directory at the target. */
@@ -45,7 +45,7 @@ export type Backend = {
   readonly version?: string | undefined
   /**
    * Create or replace a file. The parent exists. A backend without `write` is read-only: the
-   * sandbox keeps every edit in its private tree and never calls `mkdir`, `remove` or
+   * runtime keeps every edit in its private tree and never calls `mkdir`, `remove` or
    * `rename`. `changes` reads the edits back and `apply` sets them.
    */
   readonly write?:
@@ -62,7 +62,7 @@ export declare namespace Backend {
      * call, or the cell's scope, `#` and the change's number for a Node file call, such as
      * `turn-7#3`. A replay, a restore and a takeover send a change again under the same ID, and
      * one call changes each path once. Key a receipt on the ID and the path to apply each
-     * change once. Empty outside a journaled call, such as a host's own `sandbox.fs` call.
+     * change once. Empty outside a journaled call, such as a host's own `runtime.fs` call.
      */
     operationId: string
   }
@@ -112,9 +112,9 @@ export type Repository = {
   readonly fetch?: typeof globalThis.fetch | undefined
   /** The account or organization. */
   readonly owner: string
-  /** Globs relative to the repository root whose files load during `Sandbox.create`. */
+  /** Globs relative to the repository root whose files load during `Runtime.create`. */
   readonly preload?: readonly string[] | undefined
-  /** A branch, tag or commit. Defaults to `HEAD`. The sandbox pins its commit once. */
+  /** A branch, tag or commit. Defaults to `HEAD`. The runtime pins its commit once. */
   readonly ref?: string | undefined
   /** The repository's name. */
   readonly repo: string
@@ -166,7 +166,7 @@ export type File = {
   readonly path: string
   /** First observed byte. */
   readonly startByte: number
-  /** Opaque sandbox and revision identity. */
+  /** Opaque runtime and revision identity. */
   readonly version: string
 } & ({ readonly whole: false } | { readonly whole: true })
 
@@ -180,7 +180,7 @@ export type Files = {
   access(path: string): Promise<void>
   /**
    * Apply a Hand's `changes` to the read-only mount at `mount` against the `base` record it
-   * started from, all or none. A path the Hand left as `base` showed it keeps this sandbox's
+   * started from, all or none. A path the Hand left as `base` showed it keeps this runtime's
    * newer edit, and a path `base` named that `changes` omits returns to the backend's view. A
    * path both sides changed differently, or a backend revision that differs from either
    * record's, returns `conflict` and changes nothing. A store commits every change at once.
@@ -289,7 +289,7 @@ export type Permissions = {
 }
 
 /**
- * Node's `Stats` fields as plain data. Writes stamp the sandbox's clock, or the host's without
+ * Node's `Stats` fields as plain data. Writes stamp the runtime's clock, or the host's without
  * one. Reads leave `atimeMs` unchanged.
  */
 export type Stats = {

@@ -1,4 +1,4 @@
-# 001. Sandbox execution
+# 001. Runtime execution
 
 **An owner installs tools, a view narrows access and a fresh JavaScript run returns one result under the caller's limits.**
 
@@ -12,12 +12,12 @@ A late reply must not settle an unrelated request.
 
 ### Tool admission
 
-`Sandbox.create()` installs `javascript()` and `fs()`. An explicit registration replaces the
+`Runtime.create()` installs `javascript()` and `fs()`. An explicit registration replaces the
 matching default. `zembed/lite` installs only the listed tools. A files-only host needs no
 interpreter image. Reject duplicate registrations and names that collide with built-in methods.
 
 `tool({ name: 'market', actions: { price: () => 21 } })` registers `market.price`.
-Host code calls `sandbox.market.price()`, and guest JavaScript calls `tools.market.price()`. Check every name in a guest batch
+Host code calls `runtime.market.price()`, and guest JavaScript calls `tools.market.price()`. Check every name in a guest batch
 before invoking the first handler. Separate actions into distinct tools if they need different grants.
 
 A handler accepts JSON input and returns a JSON value. Its invocation supplies a call ID,
@@ -56,15 +56,15 @@ Guest `tools.fs.readText({ path })` returns only `text` and `truncated`.
 
 ### JavaScript sessions
 
-`sandbox.js.exec(source)` starts with fresh globals. It accepts erasable TypeScript by
+`runtime.js.exec(source)` starts with fresh globals. It accepts erasable TypeScript by
 default. `javascript({ typescript: false })` disables it. Manual cells and session turns require
 `language: 'ts'` for TypeScript.
 
-`sandbox.js.session.create()` keeps one realm across [sequential turns](../../javascript/018-cells/README.md#session-turns).
-`sandbox.js.spawn` and `session.spawn` return manual cells. The host calls `proceed` on a pause
+`runtime.js.session.create()` keeps one realm across [sequential turns](../../javascript/018-cells/README.md#session-turns).
+`runtime.js.spawn` and `session.spawn` return manual cells. The host calls `proceed` on a pause
 and settles pending calls with `resolve` or `reject`. Manual settlement uses `tools`, not tool registration.
 
-`sandbox.js.restore` restores an independent cell. `sandbox.js.session.restore` restores an idle,
+`runtime.js.restore` restores an independent cell. `runtime.js.session.restore` restores an idle,
 paused or waiting session. An unfinished turn appears as `session.current` without dispatch.
 Reject another turn with `busy` until it ends. A snapshot grants no new [authority](../../javascript/032-sandbox/README.md).
 
@@ -73,7 +73,7 @@ Reject another turn with `busy` until it ends. A snapshot grants no new [authori
 Pass the source string first to `exec` and `spawn`. TypeScript accepts optional settings second.
 Zig requires the second argument. Rust uses `exec_with` and `spawn_with` for explicit options.
 
-At a wait, a guest can call `tools.js.exec(source, options)`, and a handler `sandbox.js.exec` on its scoped sandbox.
+At a wait, a guest can call `tools.js.exec(source, options)`, and a handler `runtime.js.exec` on its scoped runtime.
 Start a separate cell. Never enter a live VM from a synchronous callback. Keep the private volume,
 effective grants and cancellation ancestry. Deliver the child's receipt only to its immediate caller.
 
@@ -95,7 +95,7 @@ The [budget chapter](../011-budget/README.md) states the rule and its laws.
 | Cancel a fresh run | Stop that run before dispatch, between slices or at a wait. Leave the caller available for another run. |
 | `view.revoke()` | Stop work through that view and its descendants. Reject later use. Preserve the owner and sibling views. |
 | `session.close()` | Invalidate that session and its current turn. |
-| `sandbox.close()` | Stop active runs and invalidate all views, sessions and cells. Repeated close has no effect. |
+| `runtime.close()` | Stop active runs and invalidate all views, sessions and cells. Repeated close has no effect. |
 
 TypeScript accepts an `AbortSignal`, Rust a cancellation future and Zig cancellation of the
 `Io` task. Zig may propagate `error.Canceled`. A cancelled TypeScript `session.exec` rejects
@@ -153,7 +153,7 @@ the selection local while the owner retains the bindings.
 
 ## Verification
 
-The [host tests](../../../bindings/ts/src/Sandbox.test.ts) exercise scoped access, cancellation
+The [host tests](../../../bindings/ts/src/Runtime.test.ts) exercise scoped access, cancellation
 and owner shutdown. The [SDK suite](../../../tests/sdk/parity.ts) checks cell transfer separately.
 Neither a bounded model nor a proof of its arithmetic checks handler cooperation.
 

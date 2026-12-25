@@ -46,7 +46,7 @@
     },
     {
       "id": "python_ignored",
-      "breaks": "covered: spawn's host runs python -c in the sandbox, which reports as a utility",
+      "breaks": "covered: spawn's host runs python -c in the runtime, which reports as a utility",
       "find": "        if (ins.options.python and (eql(name, \"python\") or eql(name, \"python3\"))) {",
       "replace": "        if (false and (eql(name, \"python\") or eql(name, \"python3\"))) {"
     },
@@ -58,13 +58,13 @@
     },
     {
       "id": "python_source_to_host",
-      "breaks": "covered: spawn's host runs python -c with a source in the sandbox",
+      "breaks": "covered: spawn's host runs python -c with a source in the runtime",
       "find": "    if (eql(flag, \"-c\") or eql(flag, \"-m\")) return argv.len >= 3;",
       "replace": "    if (eql(flag, \"-c\") or eql(flag, \"-m\")) return argv.len >= 4;"
     },
     {
       "id": "python_script_to_host",
-      "breaks": "covered: spawn's host runs python with a script's path in the sandbox",
+      "breaks": "covered: spawn's host runs python with a script's path in the runtime",
       "find": "    return eql(flag, \"-\") or (flag.len > 0 and flag[0] != '-');",
       "replace": "    return eql(flag, \"-\");"
     }

@@ -31,7 +31,7 @@ pub fn workspace(shared: anytype, limit: u32) (Error || error{Limit})![]u8 {
     return data.toOwnedSlice();
 }
 
-/// Decode every volume before replacing any of them. The fresh sandbox owns the mounts,
+/// Decode every volume before replacing any of them. The fresh runtime owns the mounts,
 /// while the saved identity keeps the guest's guarded file observations valid.
 pub fn install(shared: anytype, bytes: Bytes) Error!void {
     if (bytes.len < 16) return error.InvalidSnapshot;

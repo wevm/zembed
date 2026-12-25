@@ -1,8 +1,8 @@
 # Backend contract
 
-A [backend](#backends) answers seven calls, and the sandbox builds every other file operation from them.
+A [backend](#backends) answers seven calls, and the runtime builds every other file operation from them.
 
-The sandbox sends `/work/src/a` as `/src/a` and the root as `/`. The root must stat as a directory. `cp`, `glob` and guarded edits all reduce to these calls.
+The runtime sends `/work/src/a` as `/src/a` and the root as `/`. The root must stat as a directory. `cp`, `glob` and guarded edits all reduce to these calls.
 
 |Call|Contract|
 |---|---|
@@ -20,13 +20,13 @@ The sandbox sends `/work/src/a` as `/src/a` and the root as `/`. The root must s
 |Denied, cross-device, busy|`EACCES`, `EXDEV`, `EBUSY`|
 |Any other failure|`storage`, never retried|
 
-**Operation IDs.** Each change a writable backend receives carries the ID of the guest call that makes it. A `tools.fs` call sends its call's ID, such as `turn-7/2`. A Node file call sends the cell's scope, `#` and the change's number, such as `turn-7#3`. A host `sandbox.fs` call sends an empty ID.
+**Operation IDs.** Each change a writable backend receives carries the ID of the guest call that makes it. A `tools.fs` call sends its call's ID, such as `turn-7/2`. A Node file call sends the cell's scope, `#` and the change's number, such as `turn-7#3`. A host `runtime.fs` call sends an empty ID.
 
 **Example: apply each invoice once.** The backend keys a receipt on the operation ID and path.
 
 ```ts
 // Key each change on its operation ID and path.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { fs, javascript } from 'zembed/tools'
 
 const invoices = new Map<string, Uint8Array>()
@@ -35,7 +35,7 @@ const missing = () => {
   throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
 }
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [
     javascript({ lib: ['node'] }),
     fs({
@@ -56,7 +56,7 @@ await using sandbox = await Sandbox.create({
   ],
 })
 
-const cell = sandbox.js.spawn(
+const cell = runtime.js.spawn(
   `require('node:fs').writeFileSync('invoice', 'paid')`,
   {
     id: 'turn-7',
@@ -77,18 +77,18 @@ pub fn main(init: std.process.Init) !void {
 
 fn receipts(init: std.process.Init) !void {
     var ledger: Ledger = .{};
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{ .backend = ledger.backend() }) },
     });
-    defer sandbox.deinit();
-    var cell = try sandbox.js.spawn("require('node:fs').writeFileSync('invoice', 'paid')", .{ .id = "turn-7" });
+    defer runtime.deinit();
+    var cell = try runtime.js.spawn("require('node:fs').writeFileSync('invoice', 'paid')", .{ .id = "turn-7" });
     defer cell.deinit();
     try std.testing.expectEqualStrings("turn-7#1 /invoice\n", ledger.receipts.buffered());
 }
 
 /// One file's storage, which applies a change only once per operation ID and path.
 const Ledger = struct {
-    const Fs = sdk.Sandbox.Filesystem;
+    const Fs = sdk.Runtime.Filesystem;
     operation: []const u8 = "",
     buffer: [256]u8 = undefined,
     receipts: std.Io.Writer = .fixed(&.{}),
@@ -162,8 +162,8 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 use zembed::{
-    Sandbox, SpawnOptions,
-    sandbox::{
+    Runtime, SpawnOptions,
+    runtime::{
         self,
         files::backend::{
             Answer, Backend, Entry, Failure, Kind, Reply, Request,
@@ -226,17 +226,17 @@ impl Backend for Ledger {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ledger = Arc::new(Ledger::default());
     let backend: Arc<dyn Backend> = ledger.clone();
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         tools: vec![
-            sandbox::javascript(),
-            sandbox::Tool::from(sandbox::FsOptions {
+            runtime::javascript(),
+            runtime::Tool::from(runtime::FsOptions {
                 backend: Some(backend),
                 ..Default::default()
             }),
         ],
         ..Default::default()
     })?;
-    sandbox.js.spawn_with(
+    runtime.js.spawn_with(
         "require('node:fs').writeFileSync('invoice', 'paid')",
         SpawnOptions {
             id: Some("turn-7".into()),
@@ -294,8 +294,8 @@ final class Ledger: Backend, @unchecked Sendable {
 }
 
 let ledger = Ledger()
-let sandbox = try await Sandbox.create(Create(tools: [javascript(), fs(backend: ledger)]))
-_ = try sandbox.js.spawn(
+let runtime = try await Runtime.create(Create(tools: [javascript(), fs(backend: ledger)]))
+_ = try runtime.js.spawn(
   "require('node:fs').writeFileSync('invoice', 'paid')", SpawnOptions(id: "turn-7"))
 precondition(ledger.receipts == ["turn-7#1 /invoice"])
 print("turn-7#1 /invoice")
@@ -303,9 +303,9 @@ print("turn-7#1 /invoice")
 
 The write lands once under `turn-7#1`, and a replay that sends it again finds the receipt.
 
-**Later answers.** A backend may answer after a wait. TypeScript returns a promise, Rust returns `Answer::Later` and Swift conforms to `AsyncBackend`. The sandbox keeps each answer, so each call runs once. On a read-only mount, the shell and Python restart from a journal after a load, so no write repeats. Zig backends answer synchronously.
+**Later answers.** A backend may answer after a wait. TypeScript returns a promise, Rust returns `Answer::Later` and Swift conforms to `AsyncBackend`. The runtime keeps each answer, so each call runs once. On a read-only mount, the shell and Python restart from a journal after a load, so no write repeats. Zig backends answer synchronously.
 
-**Metadata.** `stat` may report a mode and a modification time, and `stat` or `list` may report a symlink. Otherwise files report `0o100644`, directories `0o040755`, times the sandbox clock and owner 0. On a writable backend, `chmod`, `chown`, `utimes`, `symlink` and `link` fail with `unsupported`.
+**Metadata.** `stat` may report a mode and a modification time, and `stat` or `list` may report a symlink. Otherwise files report `0o100644`, directories `0o040755`, times the runtime clock and owner 0. On a writable backend, `chmod`, `chown`, `utimes`, `symlink` and `link` fail with `unsupported`.
 
 **Versions.** A CRC32 of each file's bytes names its version. An edit commits when its observation names the file's current bytes. Creation rejects a backend with a store, since backend edits keep no receipts.
 

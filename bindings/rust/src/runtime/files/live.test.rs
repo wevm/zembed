@@ -4,11 +4,11 @@ mod support;
 
 use std::sync::{Arc, Mutex, PoisonError};
 use support::{Block, wait};
-use zembed::sandbox::files::live::{
+use zembed::runtime::files::live::{
     self, Action, Answer, Binding, Grants, Observation, Op, Record, Refusal, Request,
 };
-use zembed::sandbox::{self, HostError};
-use zembed::{Sandbox, backends};
+use zembed::runtime::{self, HostError};
+use zembed::{Runtime, backends};
 
 fn binding() -> Binding {
     Binding {
@@ -136,10 +136,10 @@ impl live::Worker for Journal {
     }
 }
 
-fn create(journal: &Journal, max_bytes: u32) -> Result<Sandbox, HostError> {
-    Sandbox::create(sandbox::Create {
+fn create(journal: &Journal, max_bytes: u32) -> Result<Runtime, HostError> {
+    Runtime::create(runtime::Create {
         tools: vec![
-            sandbox::FsOptions {
+            runtime::FsOptions {
                 mounts: vec![(
                     "/w".into(),
                     Arc::new(backends::live(max_bytes, journal.clone()).binding(binding())),
@@ -241,8 +241,8 @@ fn fences_older_claims_and_replays_saved_replies() -> Result<(), HostError> {
 fn bounds_a_claim_by_the_view_the_path_and_the_cap() -> Result<(), HostError> {
     let journal = Journal::new(false);
     let owner = create(&journal, 4)?;
-    let reader = owner.scope(sandbox::Scope {
-        permissions: Some(sandbox::files::Permissions {
+    let reader = owner.scope(runtime::Scope {
+        permissions: Some(runtime::files::Permissions {
             read: Some(vec!["/w".into()]),
             write: Some(Vec::new()),
             ..Default::default()
@@ -273,7 +273,7 @@ fn bounds_a_claim_by_the_view_the_path_and_the_cap() -> Result<(), HostError> {
         owner.fs.claim("/work").block(),
         Err(HostError::NotFound)
     ));
-    let none = owner.scope(sandbox::Scope::default().tools(Vec::new()))?;
+    let none = owner.scope(runtime::Scope::default().tools(Vec::new()))?;
     assert!(matches!(
         none.fs.claim("/w").block(),
         Err(HostError::Denied)
@@ -281,7 +281,7 @@ fn bounds_a_claim_by_the_view_the_path_and_the_cap() -> Result<(), HostError> {
     // A rename into the mount fails before either side changes, as across any two mounts.
     owner
         .fs
-        .write_file(b"/work/a", b"A", sandbox::files::Mode::Upsert)
+        .write_file(b"/work/a", b"A", runtime::files::Mode::Upsert)
         .block()?;
     assert_eq!(
         owner.fs.rename(b"/work/a", b"/w/a").block(),
@@ -343,9 +343,9 @@ impl live::Worker for Plain {
 #[test]
 fn issues_epochs_and_fences_in_the_core_for_a_worker_with_only_execute() -> Result<(), HostError> {
     let worker = Plain::default();
-    let owner = Sandbox::create(sandbox::Create {
+    let owner = Runtime::create(runtime::Create {
         tools: vec![
-            sandbox::FsOptions {
+            runtime::FsOptions {
                 mounts: vec![("/w".into(), Arc::new(backends::live(16, worker.clone())))],
                 ..Default::default()
             }
@@ -364,9 +364,9 @@ fn issues_epochs_and_fences_in_the_core_for_a_worker_with_only_execute() -> Resu
     );
     // A bound mount skips the identity check of a worker without `binding`.
     let live = backends::live(16, worker.clone()).binding(binding());
-    let bound = Sandbox::create(sandbox::Create {
+    let bound = Runtime::create(runtime::Create {
         tools: vec![
-            sandbox::FsOptions {
+            runtime::FsOptions {
                 mounts: vec![("/w".into(), Arc::new(live))],
                 ..Default::default()
             }

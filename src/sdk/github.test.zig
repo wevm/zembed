@@ -5,7 +5,7 @@ const sdk = @import("sdk");
 const testing = std.testing;
 const gpa = testing.allocator;
 const io = testing.io;
-const Sandbox = sdk.Sandbox;
+const Runtime = sdk.Runtime;
 const expectEqual = testing.expectEqual;
 const expectEqualStrings = testing.expectEqualStrings;
 const expectError = testing.expectError;
@@ -42,7 +42,7 @@ const Recorded = struct {
         return .{ .context = self, .get = get };
     }
 
-    fn get(context: ?*anyopaque, url: []const u8, headers: []const u8, out: *std.Io.Writer) sdk.Sandbox.Filesystem.Failure!u16 {
+    fn get(context: ?*anyopaque, url: []const u8, headers: []const u8, out: *std.Io.Writer) sdk.Runtime.Filesystem.Failure!u16 {
         const self: *Recorded = @ptrCast(@alignCast(context.?));
         self.asked.append(gpa, gpa.dupe(u8, url) catch return error.Storage) catch return error.Storage;
         self.headers.clearRetainingCapacity();
@@ -69,7 +69,7 @@ test "github: create pins the commit, preloads, and each blob loads once" {
     defer recorded.deinit();
     var repo = try sdk.github.GitHub.init(gpa, .{ .owner = "wevm", .repo = "demo", .ref = "main", .token = "t0k", .preload = &.{"src/*.ts"} }, recorded.fetcher());
     defer repo.deinit();
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = repo.backend() }} })},
         .cwd = "/repo",
     });
@@ -118,7 +118,7 @@ test "github: a truncated tree loads one directory at a time" {
     // A 40-digit ref is the commit, so no request resolves it.
     var repo = try sdk.github.GitHub.init(gpa, .{ .owner = "wevm", .repo = "demo", .ref = commit }, recorded.fetcher());
     defer repo.deinit();
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = repo.backend() }} })},
     });
     defer box.deinit();
@@ -144,7 +144,7 @@ test "github: refuses a blob whose SHA differs and maps GitHub's statuses" {
     defer recorded.deinit();
     var repo = try sdk.github.GitHub.init(gpa, .{ .owner = "wevm", .repo = "demo", .ref = commit }, recorded.fetcher());
     defer repo.deinit();
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = repo.backend() }} })},
     });
     defer box.deinit();
@@ -157,7 +157,7 @@ test "github: refuses a blob whose SHA differs and maps GitHub's statuses" {
     var gone = try sdk.github.GitHub.init(gpa, .{ .owner = "wevm", .repo = "gone" }, missing.fetcher());
     defer gone.deinit();
     // Create pins the commit, so a missing repository fails it.
-    try expectError(error.NotFound, Sandbox.create(gpa, io, .{
+    try expectError(error.NotFound, Runtime.create(gpa, io, .{
         .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/gone", .backend = gone.backend() }} })},
     }));
     try missing.expectAsked(&.{"https://api.github.com/repos/wevm/gone/commits/HEAD"});

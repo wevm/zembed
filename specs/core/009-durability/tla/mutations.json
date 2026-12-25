@@ -6,7 +6,7 @@
       "id": "fresh_run_id",
       "breaks": "D1",
       "file": "src/sdk/root.zig",
-      "find": "        cell.run_id = try runtime.allocator.dupe(u8, saved.run);",
+      "find": "        cell.run_id = try view.allocator.dupe(u8, saved.run);",
       "replace": "        try cell.nameRun(null);",
       "check": [
         "sim-durability"

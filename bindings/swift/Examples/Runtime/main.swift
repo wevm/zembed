@@ -1,8 +1,8 @@
 // Run JavaScript with one granted price lookup.
 import Zembed
 
-let sandbox = try await Sandbox.with(tool("market").action("price") { _, _ in 21 })
-let view = try sandbox.scope(Scope(tools: ["js", "market"]))
+let runtime = try await Runtime.with(tool("market").action("price") { _, _ in 21 })
+let view = try runtime.scope(Scope(tools: ["js", "market"]))
 
 // The last expression is the answer. A guest exception or denial throws a RunError.
 let run = try await view.js.exec(

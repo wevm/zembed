@@ -95,7 +95,7 @@ Inside C, an allocation in the arena that finds it full collects in place. That 
 
 ### The C runtime's hooks
 
-C extensions call libc, and the runtime under them reaches the host only through the hooks of `src/python/capi/rt/zembed_rt.h`. The bridge serves them from the machine's own host, so C sees what the guest's Python sees.
+C extensions call libc, and the C runtime under them reaches the host only through the hooks of `src/python/capi/rt/zembed_rt.h`. The bridge serves them from the machine's own host, so C sees what the guest's Python sees.
 
 - **Files.** Descriptors 0 to 2 are the guest's stdin, stdout and stderr. An open names a path on the machine's `Files` host, under the view's grants, joined to the working directory. Each read and write goes to the host at once.
 - **Clock.** Clock 0 reads the host's wall clock and clock 1 its monotonic clock, as the guest's `time` reads them.

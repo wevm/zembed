@@ -39,7 +39,7 @@ export type Incompatibility = 'fingerprint' | 'format' | 'spec-version'
 
 /**
  * Thrown by a restore when another release wrote the checkpoint. Nothing ran. `reason` names
- * the field that differs, as the sandbox's versioning spec defines it.
+ * the field that differs, as Zembed's versioning spec defines it.
  */
 export class IncompatibleError extends HostError {
   /** Error class identifier. */

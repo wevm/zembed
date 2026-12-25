@@ -4,8 +4,8 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 use zembed::{
-    Sandbox, SpawnOptions,
-    sandbox::{
+    Runtime, SpawnOptions,
+    runtime::{
         self,
         files::backend::{Answer, Backend, Entry, Failure, Kind, Reply, Request, Stat},
     },
@@ -55,17 +55,17 @@ impl Backend for Ledger {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ledger = Arc::new(Ledger::default());
     let backend: Arc<dyn Backend> = ledger.clone();
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         tools: vec![
-            sandbox::javascript(),
-            sandbox::Tool::from(sandbox::FsOptions {
+            runtime::javascript(),
+            runtime::Tool::from(runtime::FsOptions {
                 backend: Some(backend),
                 ..Default::default()
             }),
         ],
         ..Default::default()
     })?;
-    sandbox.js.spawn_with(
+    runtime.js.spawn_with(
         "require('node:fs').writeFileSync('invoice', 'paid')",
         SpawnOptions {
             id: Some("turn-7".into()),

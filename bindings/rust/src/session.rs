@@ -2,7 +2,7 @@
 use crate::{
     Cell, Error, Event, ExecOptions, Limits, Run, RunError, State, Stored, Value, native,
     run::{self, Stop},
-    sandbox::{self, HostError, JavaScript},
+    runtime::{self, HostError, JavaScript},
 };
 use std::{marker::PhantomData, sync::Arc};
 
@@ -72,7 +72,7 @@ pub struct TurnLimits {
 /// A new module in an existing realm.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TurnOptions {
-    /// Erase TypeScript types before the turn. `None` follows the sandbox's setting.
+    /// Erase TypeScript types before the turn. `None` follows the runtime's setting.
     pub typescript: Option<bool>,
     /// Optional reductions to the session's per-turn budgets.
     pub limits: TurnLimits,
@@ -103,8 +103,8 @@ impl<'r> Sessions<'r> {
     /// Returns an error if allocation or realm initialization fails.
     pub fn create(&self, options: SessionOptions<'_>) -> Result<Session<'r>, Error> {
         let mut json = crate::json!({
-            "bytes": sandbox::handles(&options.bytes),
-            "limits": sandbox::cell_limits(options.limits),
+            "bytes": runtime::handles(&options.bytes),
+            "limits": runtime::cell_limits(options.limits),
             "stored": options.stored,
         });
         if let Some(bytes) = options.storage_bytes {
@@ -142,7 +142,7 @@ impl<'r> Sessions<'r> {
         snapshot: &[u8],
         limits: Limits,
     ) -> Result<Session<'r>, Error> {
-        let options = crate::json!({ "limits": sandbox::cell_limits(limits) }).to_string();
+        let options = crate::json!({ "limits": runtime::cell_limits(limits) }).to_string();
         let raw = self.0.view.handle.restore_session(snapshot, &options)?;
         Ok(Session::new(self.0, raw))
     }
@@ -150,7 +150,7 @@ impl<'r> Sessions<'r> {
 
 /// One realm. After a hard failure or abandonment, restore an earlier snapshot explicitly.
 pub struct Session<'r> {
-    runtime: &'r JavaScript,
+    js: &'r JavaScript,
     raw: native::Session,
     listeners: crate::listeners::Listeners,
 }
@@ -174,9 +174,9 @@ fn turn_json(options: TurnOptions, tools: Option<&Vec<String>>) -> String {
 }
 
 impl<'r> Session<'r> {
-    fn new(runtime: &'r JavaScript, raw: native::Session) -> Self {
+    fn new(js: &'r JavaScript, raw: native::Session) -> Self {
         Self {
-            runtime,
+            js,
             raw,
             listeners: crate::listeners::Listeners::default(),
         }
@@ -216,7 +216,7 @@ impl<'r> Session<'r> {
         let listeners = &mut self.listeners;
         let stop = run::drive(
             &job,
-            &self.runtime.view.shared,
+            &self.js.view.shared,
             |event| {
                 listeners.emit(&event);
                 if let Some(notify) = &mut on_event {
@@ -251,7 +251,7 @@ impl<'r> Session<'r> {
 
     fn turn(&mut self, job: native::Job) -> Result<Turn<'_>, Error> {
         Ok(Turn {
-            cell: Cell::new(job, Arc::clone(&self.runtime.view.shared))?,
+            cell: Cell::new(job, Arc::clone(&self.js.view.shared))?,
             session: PhantomData,
         })
     }

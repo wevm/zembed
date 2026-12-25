@@ -1,16 +1,16 @@
 /** Exercise private files through the public Wasm SDK. @module */
 import { github } from 'zembed/backends'
-import { Sandbox } from 'zembed/lite'
+import { Runtime } from 'zembed/lite'
 import { memory } from 'zembed/stores'
 import type { Files } from 'zembed'
 import { fs, javascript, sh } from 'zembed/tools'
 
-const denied = new Sandbox.HostError('denied')
+const denied = new Runtime.HostError('denied')
 const encoder = new TextEncoder()
 
 describe('shared volume', () => {
   test('shares files across nested modules, sync Node, manual cells and sessions', async () => {
-    await using box = await Sandbox.create({ tools: [fs(), javascript({ lib: ['node'] })] })
+    await using box = await Runtime.create({ tools: [fs(), javascript({ lib: ['node'] })] })
     await box.fs.writeFile('price', '21')
     const run = await box.js.exec(`
       import {fs,js} from 'zembed'
@@ -67,7 +67,7 @@ describe('shared volume', () => {
     `)
     expect(listing.output).toStrictEqual([{ type: 'text', text: 'true' }])
     await expect(box.fs.access('a')).rejects.toMatchObject({ code: 'not-found' })
-    await using other = await Sandbox.create({ tools: [fs()] })
+    await using other = await Runtime.create({ tools: [fs()] })
     await expect(other.fs.access('total')).rejects.toMatchObject({ code: 'not-found' })
   })
 
@@ -111,9 +111,9 @@ describe('shared volume', () => {
       write: (path, data) => void entries.set(path, data),
     }
     await expect(
-      Sandbox.create({ store: memory(), tools: [fs({ backend })] }),
+      Runtime.create({ store: memory(), tools: [fs({ backend })] }),
     ).rejects.toMatchObject({ code: 'unsupported' })
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       clock,
       files: { '/work/seed': 'S' },
       tools: [fs({ backend }), javascript({ lib: ['node'] })],
@@ -128,12 +128,12 @@ describe('shared volume', () => {
       text(JSON.stringify([node.readdirSync('src'), await tools.fs.readFile('seed', 'utf8')]))
     `)
     expect(run.output).toStrictEqual([{ text: '[["b","docs"],"S"]', type: 'text' }])
-    // Keys hold paths relative to /work, and a write outside the sandbox reaches the next read.
+    // Keys hold paths relative to /work, and a write outside the runtime reaches the next read.
     expect([...entries.keys()].sort()).toStrictEqual(['/seed', '/src', '/src/b', '/src/docs'])
     expect(new TextDecoder().decode(entries.get('/src/b') as Uint8Array)).toBe('guest+node')
     entries.set('/seed', new TextEncoder().encode('outside'))
     expect(await box.fs.readFile('seed', 'utf8')).toBe('outside')
-    // A backend keeps no metadata, so stat reports defaults at the sandbox clock.
+    // A backend keeps no metadata, so stat reports defaults at the runtime clock.
     expect(await box.fs.stat('seed')).toStrictEqual({
       atimeMs: now,
       birthtimeMs: now,
@@ -167,7 +167,7 @@ describe('shared volume', () => {
     offline = false
     entries.clear()
     // A backend can appear at the host's own path. A private tree cannot move.
-    await using repo = await Sandbox.create({
+    await using repo = await Runtime.create({
       files: { '/project/seed': '21' },
       tools: [fs({ backend, root: '/project' }), javascript({ lib: ['node'] })],
     })
@@ -180,11 +180,11 @@ describe('shared volume', () => {
     expect(moved.output).toStrictEqual([{ text: '["/project","/project/out"]', type: 'text' }])
     expect(new TextDecoder().decode(entries.get('/out') as Uint8Array)).toBe('42')
     await expect(repo.fs.readFile('/work/out')).rejects.toMatchObject({ code: 'denied' })
-    await expect(Sandbox.create({ tools: [fs({ root: '/project' })] })).rejects.toMatchObject({
+    await expect(Runtime.create({ tools: [fs({ root: '/project' })] })).rejects.toMatchObject({
       code: 'unsupported',
     })
     await expect(
-      Sandbox.create({ tools: [fs({ backend, root: '/project/' })] }),
+      Runtime.create({ tools: [fs({ backend, root: '/project/' })] }),
     ).rejects.toMatchObject({ code: 'invalid-path' })
   })
 
@@ -192,14 +192,14 @@ describe('shared volume', () => {
     const app = tree({ '/a.ts': 'A' })
     const docs = tree({})
     await expect(
-      Sandbox.create({ store: memory(), tools: [fs({ mounts: { '/repo': app.backend } })] }),
+      Runtime.create({ store: memory(), tools: [fs({ mounts: { '/repo': app.backend } })] }),
     ).rejects.toMatchObject({ code: 'unsupported' })
     await expect(
-      Sandbox.create({
+      Runtime.create({
         tools: [fs({ backend: app.backend, mounts: { '/repo': app.backend } })],
       }),
     ).rejects.toMatchObject({ code: 'unsupported' })
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       cwd: '/repos/app',
       files: { '/work/seed': 'S' },
       tools: [
@@ -260,7 +260,7 @@ describe('shared volume', () => {
   test('applies a Hand edit at a shell wait without repeating the earlier append', async () => {
     const repo = tree({ '/order': '48' })
     const { list, read, stat } = repo.backend
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       cwd: '/repo',
       tools: [fs({ mounts: { '/repo': { list, read, stat } } }), sh()],
     })
@@ -286,7 +286,7 @@ describe('shared volume', () => {
     }
 
     // A writable backend would publish the append outside the Brain's private edits.
-    await using direct = await Sandbox.create({
+    await using direct = await Runtime.create({
       cwd: '/repo',
       tools: [fs({ mounts: { '/repo': repo.backend } }), sh()],
     })
@@ -299,7 +299,7 @@ describe('shared volume', () => {
   test('restores the pinned overlay and applies a Hand reply before the script continues', async () => {
     const { list, read, stat } = tree({ '/order': '48', '/draft': 'old' }).backend
     const open = (version: string) =>
-      Sandbox.create({
+      Runtime.create({
         cwd: '/repo',
         tools: [fs({ mounts: { '/repo': { list, read, stat, version } } }), sh()],
       })
@@ -347,7 +347,7 @@ describe('shared volume', () => {
     // The last word crosses the boundary between two leaves of 32 pages each.
     const prefix = 'a'.repeat(32 * 4096 - 2)
     const tools = [fs(), javascript()] as const
-    await using first = await Sandbox.create({ tools })
+    await using first = await Runtime.create({ tools })
     await first.fs.writeFile('book', `${prefix}draft`)
     await first.fs.link('book', 'copy')
     using cell = first.js.spawn(`
@@ -358,7 +358,7 @@ describe('shared volume', () => {
     const checkpoint = await cell.checkpoint()
     await first.fs.appendFile('copy', '!')
 
-    await using next = await Sandbox.create({ tools })
+    await using next = await Runtime.create({ tools })
     using resumed = next.js.restore({ checkpoint, replies: [{ id, value: 'final' }] })
     expect(await next.fs.readFile('book', 'utf8')).toBe(`${prefix}draft`)
     expect(await resumed.next()).toBeUndefined()
@@ -373,11 +373,11 @@ describe('shared volume', () => {
     const store = memory()
     const lower = { list, read, stat, version: 'base' }
     const tools = [fs({ mounts: { '/repo': lower } }), javascript()] as const
-    await using first = await Sandbox.create({ store, tools })
+    await using first = await Runtime.create({ store, tools })
     using cell = first.js.spawn('await tools.review()')
     await cell.next()
     const checkpoint = await cell.checkpoint()
-    await using second = await Sandbox.restore({ store, tools })
+    await using second = await Runtime.restore({ store, tools })
     using restored = second.js.restore({ checkpoint })
     expect((await restored.next())?.pending).toMatchObject([{ name: 'review' }])
     await second.fs.writeFile('/repo/order', '55')
@@ -392,7 +392,7 @@ describe('shared volume', () => {
     const base = memory()
     const claims: string[] = []
     // A fresh cache misses each overlay's blocks, so the open refuses with `gap` and retries.
-    const store: Sandbox.Store = {
+    const store: Runtime.Store = {
       ...base,
       compareExchange(options) {
         claims.push(options.id)
@@ -409,12 +409,12 @@ describe('shared volume', () => {
     }
     const tools = [fs({ mounts })] as const
     {
-      await using first = await Sandbox.create({ store, tools })
+      await using first = await Runtime.create({ store, tools })
       await first.fs.writeFile('/repo/order', '55')
       await first.fs.writeFile('/docs/guide.md', 'H')
     }
     claims.length = 0
-    await using next = await Sandbox.restore({ store, tools })
+    await using next = await Runtime.restore({ store, tools })
     // One claim of each head: no proposal of a refused open reaches the store.
     expect(claims).toStrictEqual(['default\x1fmount:/repo', 'default\x1fmount:/docs', 'default'])
     expect(await next.fs.readFile('/repo/order', 'utf8')).toBe('55')
@@ -434,7 +434,7 @@ describe('shared volume', () => {
       stat,
       version: 'c0ffee',
     }
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       cwd: '/repo',
       tools: [fs({ mounts: { '/repo': lower } }), javascript({ lib: ['node'] })],
     })
@@ -467,8 +467,8 @@ describe('shared volume', () => {
       version: 'c0ffee',
     })
     await expect(box.fs.changes('/work')).rejects.toMatchObject({ code: 'not-found' })
-    // Another sandbox over the same backend reaches the same view by applying the edits.
-    await using copy = await Sandbox.create({ tools: [fs({ mounts: { '/repo': lower } })] })
+    // Another runtime over the same backend reaches the same view by applying the edits.
+    await using copy = await Runtime.create({ tools: [fs({ mounts: { '/repo': lower } })] })
     const base = await copy.fs.changes('/repo')
     expect(await copy.fs.apply('/repo', changes, { base })).toStrictEqual({
       paths: ['/a.ts', '/docs', '/manual', '/manual/guide.md', '/new', '/new/guide.md', '/old.ts'],
@@ -489,11 +489,11 @@ describe('shared volume', () => {
     const store = memory()
     const tools = [fs({ mounts: { '/repo': lower } })] as const
     {
-      await using first = await Sandbox.create({ store, tools })
+      await using first = await Runtime.create({ store, tools })
       await first.fs.writeFile('/repo/a.ts', 'kept')
       await first.fs.rm('/repo/old.ts')
     }
-    await using next = await Sandbox.restore({ store, tools })
+    await using next = await Runtime.restore({ store, tools })
     expect(await next.fs.readFile('/repo/a.ts', 'utf8')).toBe('kept')
     await expect(next.fs.access('/repo/old.ts')).rejects.toMatchObject({ code: 'not-found' })
   })
@@ -526,7 +526,7 @@ describe('shared volume', () => {
       version: 'v1',
     }
     const tools = [fs({ mounts: { '/repo': lower } }), javascript({ lib: ['node'] })] as const
-    await using box = await Sandbox.create({ cwd: '/repo', tools })
+    await using box = await Runtime.create({ cwd: '/repo', tools })
     expect(await box.fs.stat('sql/q.sql')).toMatchObject({ mode: 0o100755, mtimeMs: 1.7e12 })
     expect((await box.fs.lstat('latest')).mode).toBe(0o120777)
     expect(await box.fs.readlink('latest')).toBe('sql/q.sql')
@@ -560,8 +560,8 @@ describe('shared volume', () => {
       moved: { '/queries': '/sql' },
       version: 'v1',
     })
-    // Another sandbox over the same backend reaches the same view by applying the edits.
-    await using copy = await Sandbox.create({ cwd: '/repo', tools })
+    // Another runtime over the same backend reaches the same view by applying the edits.
+    await using copy = await Runtime.create({ cwd: '/repo', tools })
     reads.length = 0
     await copy.fs.apply('/repo', changes, { base: await copy.fs.changes('/repo') })
     expect(reads).toStrictEqual([])
@@ -583,7 +583,7 @@ describe('shared volume', () => {
         },
       ]),
     ) as unknown as Files.Backend
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       cwd: '/repo',
       tools: [fs({ mounts: { '/repo': later } }), javascript({ lib: ['node'] })],
     })
@@ -631,7 +631,7 @@ describe('shared volume', () => {
         return app.backend.write!(path, data, change)
       },
     }
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       tools: [fs({ backend }), javascript({ lib: ['node'] })],
     })
     // Node changes number on in the cell, and `tools.fs` takes its call's ID.
@@ -684,7 +684,7 @@ describe('shared volume', () => {
       return new Response(body ?? 'Not Found', { status: body === undefined ? 404 : 200 })
     }
     const repo = github({ fetch, owner: 'wevm', preload: ['*.md'], ref: 'main', repo: 'demo' })
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       cwd: '/repo',
       tools: [fs({ mounts: { '/repo': repo } }), javascript({ lib: ['node'] })],
     })
@@ -721,7 +721,7 @@ describe('shared volume', () => {
     auth.length = 0
     const gone = github({ fetch, owner: 'wevm', repo: 'gone', token: 't0k' })
     await expect(
-      Sandbox.create({ tools: [fs({ mounts: { '/gone': gone } })] }),
+      Runtime.create({ tools: [fs({ mounts: { '/gone': gone } })] }),
     ).rejects.toMatchObject({ code: 'not-found' })
     expect(auth).toStrictEqual(['Bearer t0k'])
   })
@@ -745,14 +745,14 @@ describe('shared volume', () => {
     }
     // The volume splits a root at each slash and refuses an empty, `.` or `..` part.
     for (const root of ['', '/', 'work', '/work/../etc', '/work/./a', '/work//a', '/a\\b', '/a\0b'])
-      await expect(Sandbox.create({ tools: [fs({ backend, root })] })).rejects.toMatchObject({
+      await expect(Runtime.create({ tools: [fs({ backend, root })] })).rejects.toMatchObject({
         code: 'invalid-path',
       })
     // @ts-expect-error Untyped callers can pass a root that is not a string.
-    await expect(Sandbox.create({ tools: [fs({ backend, root: 1 })] })).rejects.toMatchObject({
+    await expect(Runtime.create({ tools: [fs({ backend, root: 1 })] })).rejects.toMatchObject({
       code: 'unsupported',
     })
-    await using nested = await Sandbox.create({ tools: [fs({ backend, root: '/a/b' })] })
+    await using nested = await Runtime.create({ tools: [fs({ backend, root: '/a/b' })] })
     await nested.fs.writeFile('out', 'B')
     expect([...entries.keys()]).toStrictEqual(['/out'])
     expect(await nested.fs.realpath('out')).toBe('/a/b/out')
@@ -760,12 +760,12 @@ describe('shared volume', () => {
 
   test('rebinds Node to the new private volume and refuses sync writes to async stores', async () => {
     const tools = [fs(), javascript({ lib: ['node'] })] as const
-    await using first = await Sandbox.create({ tools, files: { '/work/n': 'old' } })
+    await using first = await Runtime.create({ tools, files: { '/work/n': 'old' } })
     const session = first.js.session.create()
     await session.exec(`globalThis.read=require('fs').readFileSync; text(read('n','utf8'))`)
     const snapshot = session.snapshot()
     session.close()
-    await using second = await Sandbox.create({ tools, files: { '/work/n': 'new' } })
+    await using second = await Runtime.create({ tools, files: { '/work/n': 'new' } })
     const restored = second.js.session.restore({ snapshot })
     try {
       expect((await restored.exec(`text(read('n','utf8'))`)).output).toStrictEqual([
@@ -774,7 +774,7 @@ describe('shared volume', () => {
     } finally {
       restored.close()
     }
-    await using stored = await Sandbox.create({ tools, store: memory() })
+    await using stored = await Runtime.create({ tools, store: memory() })
     // The core caches the store, so a synchronous write commits and the host sends it after the
     // step that made it.
     expect((await stored.js.exec(`require('fs').writeFileSync('n','sent')`)).status).toBe('ok')
@@ -784,7 +784,7 @@ describe('shared volume', () => {
   })
 
   test('checks both paths before rename and never reuses observations', async () => {
-    await using box = await Sandbox.create({ tools: [fs()] })
+    await using box = await Runtime.create({ tools: [fs()] })
     await box.fs.mkdir('dir/sub', { recursive: true })
     await box.fs.writeFile('dir/sub/x.txt', 'hello')
     const { file } = await box.fs.readText('dir/sub/x.txt')
@@ -823,13 +823,13 @@ describe('shared volume', () => {
   })
 })
 
-// A fixed sandbox clock: 2023-11-14T22:13:20Z.
+// A fixed runtime clock: 2023-11-14T22:13:20Z.
 const now = 1_700_000_000_000
 const clock = { monotonic: () => 5, wall: () => now }
 
 describe('metadata', () => {
-  test('stamps the sandbox clock and stores modes, owners, times and links', async () => {
-    await using box = await Sandbox.create({
+  test('stamps the runtime clock and stores modes, owners, times and links', async () => {
+    await using box = await Runtime.create({
       clock,
       files: { '/work/secret/key': 'k' },
       tools: [fs()],
@@ -874,10 +874,10 @@ describe('metadata', () => {
     await box.fs.lutimes('l', 2, 3)
     expect((await box.fs.lstat('l')).mtimeMs).toBe(3000)
     expect((await box.fs.stat('l')).mtimeMs).toBe(1_234_567_890_123)
-    await expect(box.fs.readlink('a')).rejects.toThrow(new Sandbox.HostError('invalid-path'))
+    await expect(box.fs.readlink('a')).rejects.toThrow(new Runtime.HostError('invalid-path'))
     await box.fs.symlink('y', 'x')
     await box.fs.symlink('/work/x', 'y')
-    await expect(box.fs.readFile('x')).rejects.toThrow(new Sandbox.HostError('loop'))
+    await expect(box.fs.readFile('x')).rejects.toThrow(new Runtime.HostError('loop'))
     // Both names share the bytes, and a write through either stamps the clock again.
     await box.fs.link('a', 'b')
     await box.fs.appendFile('b', '!')
@@ -910,7 +910,7 @@ describe('metadata', () => {
   test('survives a store and keeps guarded edits working', async () => {
     const store = memory()
     {
-      await using box = await Sandbox.create({
+      await using box = await Runtime.create({
         clock,
         files: { '/work/run.sh': 'echo one\n' },
         store,
@@ -924,7 +924,7 @@ describe('metadata', () => {
       await box.fs.link('run.sh', 'bin/hard')
       await box.fs.chown('bin/hard', 7, 8)
     }
-    await using next = await Sandbox.restore({ clock, store, tools: [fs()] })
+    await using next = await Runtime.restore({ clock, store, tools: [fs()] })
     expect(await next.fs.stat('bin/run')).toStrictEqual({
       atimeMs: 5,
       birthtimeMs: now,
@@ -951,7 +951,7 @@ describe('metadata', () => {
   })
 
   test('shows Node fs in a cell the same metadata and stamps the cell clock', async () => {
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       clock,
       files: { '/work/a': 'hi' },
       tools: [fs(), javascript({ lib: ['node'] })],
@@ -1024,7 +1024,7 @@ describe('metadata', () => {
       restored.close()
     }
     // A deterministic cell stamps its own clock, which a replay repeats. The clock never reads
-    // earlier than `startedAt`, which is past the sandbox clock.
+    // earlier than `startedAt`, which is past the runtime clock.
     const cell = box.js.spawn(`require('fs').writeFileSync('e', 'x')`, {
       deterministic: { seed: 1, startedAt: 1_800_000_000_000 },
     })
@@ -1035,7 +1035,7 @@ describe('metadata', () => {
 
 describe('scope', () => {
   test('checks each grant on a hot path and rereads mutable path bytes', async () => {
-    await using os = await Sandbox.create({
+    await using os = await Runtime.create({
       files: { '/work/a': 'A', '/work/b': 'B' },
       tools: [fs()],
     })
@@ -1056,7 +1056,7 @@ describe('scope', () => {
   test('captures policy and seed data before loading either tool', async () => {
     const read = ['/work/src']
     const seed = new Uint8Array([65])
-    const opening = Sandbox.create({
+    const opening = Runtime.create({
       cwd: '/work/src',
       files: { '/work/src/x': seed, '/work/src2/x': 'B' },
       permissions: { read, write: ['/work/src'] },
@@ -1095,32 +1095,32 @@ describe('scope', () => {
   })
 
   test('rejects invalid seeds, missing parents and malformed paths', async () => {
-    await expect(Sandbox.create({ files: { '/tmp/bad': 'x' }, tools: [fs()] })).rejects.toThrow(
+    await expect(Runtime.create({ files: { '/tmp/bad': 'x' }, tools: [fs()] })).rejects.toThrow(
       denied,
     )
     await expect(
-      Sandbox.create({ files: { '/work/a': 'a', '/work/a/b': 'b' }, tools: [fs()] }),
-    ).rejects.toThrow(new Sandbox.HostError('invalid-path'))
-    await using os = await Sandbox.create({ tools: [fs()] })
+      Runtime.create({ files: { '/work/a': 'a', '/work/a/b': 'b' }, tools: [fs()] }),
+    ).rejects.toThrow(new Runtime.HostError('invalid-path'))
+    await using os = await Runtime.create({ tools: [fs()] })
     expect('js' in os).toBe(false)
     for (const path of ['', 'a\0b', 'x//y', 'x/./y'])
       await expect(os.fs.writeText(path, 'x')).rejects.toThrow(
-        new Sandbox.HostError('invalid-path'),
+        new Runtime.HostError('invalid-path'),
       )
     // A private name may hold a backslash, as a POSIX file name may.
     await os.fs.writeText('x\\y', 'x')
     expect((await os.fs.readText('x\\y')).text).toBe('x')
     await expect(os.fs.appendFile('missing/log', 'x')).rejects.toThrow(
-      new Sandbox.HostError('not-found'),
+      new Runtime.HostError('not-found'),
     )
     expect(() => os.scope({ permissions: { read: ['/work\0/tmp'] } })).toThrow(
-      new Sandbox.HostError('invalid-path'),
+      new Runtime.HostError('invalid-path'),
     )
   })
 
   test('rejects malformed text, sizes, options and roots before the volume changes', async () => {
-    await using os = await Sandbox.create({ files: { '/work/a': 'A' }, tools: [fs()] })
-    const code = (value: Sandbox.HostError['code']) => new Sandbox.HostError(value)
+    await using os = await Runtime.create({ files: { '/work/a': 'A' }, tools: [fs()] })
+    const code = (value: Runtime.HostError['code']) => new Runtime.HostError(value)
     await expect(os.fs.writeText('b', '\uD800')).rejects.toThrow(code('invalid-text'))
     await expect(os.fs.writeFile('b', 'x'.repeat((16 << 20) + 1))).rejects.toThrow(code('limit'))
     await expect(os.fs.writeFile('b', new Uint8Array((16 << 20) + 1))).rejects.toThrow(
@@ -1165,21 +1165,21 @@ describe('scope', () => {
 
 describe('cp', () => {
   test('refuses replacement without force and lists entries with their types', async () => {
-    await using os = await Sandbox.create({
+    await using os = await Runtime.create({
       files: { '/work/a': 'A', '/work/b': 'B', '/work/d/e': 'E' },
       tools: [fs()],
     })
     await expect(os.fs.copyFile('a', 'b', { exclusive: true })).rejects.toThrow(
-      new Sandbox.HostError('exists'),
+      new Runtime.HostError('exists'),
     )
     await os.fs.copyFile('a', 'c', { exclusive: true })
     // Without force, cp refuses to replace a destination, as in the Rust and Zig hosts.
     await expect(os.fs.cp('a', 'b', { force: false })).rejects.toThrow(
-      new Sandbox.HostError('exists'),
+      new Runtime.HostError('exists'),
     )
     await os.fs.cp('d', 'f', { recursive: true })
     await os.fs.rm('missing', { force: true })
-    await expect(os.fs.rm('missing')).rejects.toThrow(new Sandbox.HostError('not-found'))
+    await expect(os.fs.rm('missing')).rejects.toThrow(new Runtime.HostError('not-found'))
     expect(await os.fs.glob('*.none')).toStrictEqual([])
     expect(await os.fs.readdir('.', { withFileTypes: true })).toStrictEqual([
       { name: 'a', type: 'file' },
@@ -1202,7 +1202,7 @@ describe('edit', () => {
     const first = 'a'.repeat(4095) + '\n'
     const second = 'b'.repeat(4095) + '\n'
     const tail = 'tail\n'.repeat(40000)
-    await using os = await Sandbox.create({
+    await using os = await Runtime.create({
       files: { '/work/doc': first + second + tail },
       tools: [fs()],
     })
@@ -1229,7 +1229,7 @@ describe('edit', () => {
     const head = '\ufeff' + 'a'.repeat(4090) + '\r\n'
     const tail = 't\n'.repeat(6000) + 'end'
     const path = 'doc'
-    await using os = await Sandbox.create({
+    await using os = await Runtime.create({
       files: { '/work/doc': head + '猫\r\n' + tail },
       tools: [fs()],
     })
@@ -1265,7 +1265,7 @@ describe('edit', () => {
     const prefix = 'a'.repeat(7333)
     const oldText = prefix + '1220lnd'
     const keep = 'a'.repeat(131072) + '12i6ueu'
-    await using os = await Sandbox.create({
+    await using os = await Runtime.create({
       files: { '/work/log': `${keep}:${oldText}:${oldText}` },
       tools: [fs()],
     })
@@ -1278,8 +1278,8 @@ describe('edit', () => {
 
   test('checks machine identity, freshness, range and coverage before changing bytes', async () => {
     const path = 'a'
-    await using os = await Sandbox.create({ files: { '/work/a': 'aaa\naaa' }, tools: [fs()] })
-    await using other = await Sandbox.create({ files: { '/work/a': 'aaa\naaa' }, tools: [fs()] })
+    await using os = await Runtime.create({ files: { '/work/a': 'aaa\naaa' }, tools: [fs()] })
+    await using other = await Runtime.create({ files: { '/work/a': 'aaa\naaa' }, tools: [fs()] })
     const { file } = await os.fs.readText(path)
     if (!file.whole) throw Error('Expected the whole file.')
     const edit = { newText: 'bb', oldText: 'aa' }
@@ -1289,13 +1289,13 @@ describe('edit', () => {
     const partial = await os.fs.readText(path, { lineCount: 1 })
     const forged = { ...partial.file, whole: true as const }
     await expect(os.fs.writeText(forged, 'lost')).rejects.toThrow(
-      new Sandbox.HostError('invalid-range'),
+      new Runtime.HostError('invalid-range'),
     )
     await expect(os.fs.edit(forged, { ...edit, replaceAll: true })).rejects.toThrow(
-      new Sandbox.HostError('invalid-range'),
+      new Runtime.HostError('invalid-range'),
     )
     await expect(os.fs.edit(file, { ...edit, oldText: '' })).rejects.toThrow(
-      new Sandbox.HostError('invalid-text'),
+      new Runtime.HostError('invalid-text'),
     )
     expect((await os.fs.edit(file, { ...edit, replaceAll: true })).status).toBe('committed')
     const after = await os.fs.readText(path)
@@ -1308,7 +1308,7 @@ describe('edit', () => {
   })
 
   test('an absolute observation survives a change of directory, but not a racing edit', async () => {
-    await using os = await Sandbox.create({
+    await using os = await Runtime.create({
       files: { '/work/a/log': 'A', '/work/b/log': 'B' },
       tools: [fs()],
     })
@@ -1322,13 +1322,13 @@ describe('edit', () => {
     expect((await a.fs.readText('log')).text).toBe('Y')
     expect((await b.fs.readText('log')).text).toBe('B')
     await os.close()
-    await expect(a.fs.readFile('log')).rejects.toThrow(new Sandbox.HostError('closed'))
+    await expect(a.fs.readFile('log')).rejects.toThrow(new Runtime.HostError('closed'))
   })
 })
 
 describe('readFile', () => {
   test('returns owned binary ranges, checks text separately and handles split code points', async () => {
-    await using os = await Sandbox.create({ tools: [fs()] })
+    await using os = await Runtime.create({ tools: [fs()] })
     // Paths cross the core as UTF-8 text, so a byte path names valid UTF-8.
     const path = new Uint8Array([0xc3, 0xa9])
     const data = new Uint8Array([0, 255, 254])
@@ -1349,7 +1349,7 @@ describe('readFile', () => {
     expect(copy).toStrictEqual(new Uint8Array([255, 254]))
     expect(await os.fs.readFile(path)).toStrictEqual(new Uint8Array())
     await os.fs.appendFile('x', new Uint8Array([0xc3]))
-    await expect(os.fs.readText('x')).rejects.toThrow(new Sandbox.HostError('invalid-text'))
+    await expect(os.fs.readText('x')).rejects.toThrow(new Runtime.HostError('invalid-text'))
     const appended = await os.fs.appendFile('x', new Uint8Array([0xa9]))
     const { file, text } = await os.fs.readText('x')
     expect(text).toBe('é')
@@ -1364,25 +1364,25 @@ describe('readFile', () => {
     invalid[127] = 255
     await os.fs.writeFile('x', invalid, { mode: 'replace' })
     await expect(os.fs.readText('x', { lineCount: 1 })).rejects.toThrow(
-      new Sandbox.HostError('invalid-text'),
+      new Runtime.HostError('invalid-text'),
     )
     await expect(os.fs.readText('x', { startLine: 0 })).rejects.toThrow(
-      new Sandbox.HostError('invalid-range'),
+      new Runtime.HostError('invalid-range'),
     )
     await expect(os.fs.readFile(path, { range: { offset: -1n, length: 2 } })).rejects.toThrow(
-      new Sandbox.HostError('invalid-range'),
+      new Runtime.HostError('invalid-range'),
     )
   })
 
   test('leaves the old observation valid when a write exceeds the file limit', async () => {
-    await using os = await Sandbox.create({ tools: [fs()] })
+    await using os = await Runtime.create({ tools: [fs()] })
     const path = 'limit'
     await os.fs.appendFile(path, 'a\n'.repeat(8 << 20))
     const last = await os.fs.readText(path, { startLine: 8 << 20, lineCount: 1 })
     expect(last.text).toBe('a\n')
-    await expect(os.fs.appendFile(path, 'b')).rejects.toThrow(new Sandbox.HostError('limit'))
+    await expect(os.fs.appendFile(path, 'b')).rejects.toThrow(new Runtime.HostError('limit'))
     await expect(os.fs.edit(last.file, { oldText: 'a', newText: 'bb' })).rejects.toThrow(
-      new Sandbox.HostError('limit'),
+      new Runtime.HostError('limit'),
     )
     expect((await os.fs.edit(last.file, { oldText: 'a', newText: 'c' })).status).toBe('committed')
     expect(await os.fs.readFile(path, { range: { offset: 16777213n, length: 8 } })).toStrictEqual(
@@ -1393,7 +1393,7 @@ describe('readFile', () => {
 
 describe('writeFile', () => {
   test('copies a sliced input across disjoint pages without calling the owner', async () => {
-    await using os = await Sandbox.create({
+    await using os = await Runtime.create({
       files: { '/work/log': 'old', '/work/peer': 'keep' },
       tools: [fs()],
     })

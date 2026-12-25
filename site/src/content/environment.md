@@ -9,21 +9,21 @@ flowchart LR
   host["Host's own<br/>environment"] -.-x|"never"| run
 ```
 
-The host passes `env` to `Sandbox.create` as values and copies each one once. Scripts with the Node [library](#libraries) read them from `process.env`. `permissions.env` on a [view](#scopes) keeps only the named variables.
+The host passes `env` to `Runtime.create` as values and copies each one once. Scripts with the Node [library](#libraries) read them from `process.env`. `permissions.env` on a [view](#scopes) keeps only the named variables.
 
 **Example: hide an API key from a script.** A view keeps `REGION` and drops `API_KEY`.
 
 ```ts
 // Keep the region on a view, then read both in a script.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { javascript } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   env: { API_KEY: 'secret-key', REGION: 'eu-west-1' },
   tools: [javascript({ lib: ['node'] })],
 })
 
-const view = sandbox.scope({ permissions: { env: ['REGION'] } }) // [!code highlight]
+const view = runtime.scope({ permissions: { env: ['REGION'] } }) // [!code highlight]
 const result = await view.js.exec(
   'text([process.env.REGION, process.env.API_KEY ?? null])',
 )
@@ -35,17 +35,17 @@ console.log(result.output)
 ```zig
 // Keep the region on a view, then read both in a script.
 // Build with -Dlib=node.
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .env = &.{
         .{ .name = "API_KEY", .value = "secret-key" },
         .{ .name = "REGION", .value = "eu-west-1" },
     },
     .tools = &.{sdk.javascript(.{ .lib = &.{.node} })},
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
 // [!code highlight:3]
-const view = try sandbox.scope(.{
+const view = try runtime.scope(.{
     .permissions = .{ .env = &.{"REGION"} },
 });
 var result = try view.js.exec(
@@ -61,15 +61,15 @@ std.debug.print("{s}\n", .{result.output[0].text});
 ```rust
 // Keep the region on a view, then read both in a script.
 // Enable the node feature.
-let sandbox = Sandbox::create(sandbox::Create {
+let runtime = Runtime::create(runtime::Create {
     env: [
         ("API_KEY".into(), "secret-key".into()),
         ("REGION".into(), "eu-west-1".into()),
     ]
     .into(),
     tools: vec![
-        sandbox::JavaScriptOptions {
-            lib: vec![sandbox::Library::Node],
+        runtime::JavaScriptOptions {
+            lib: vec![runtime::Library::Node],
             ..Default::default()
         }
         .into(),
@@ -77,8 +77,8 @@ let sandbox = Sandbox::create(sandbox::Create {
     ..Default::default()
 })?;
 
-let view = sandbox.scope(sandbox::Scope {
-    permissions: Some(sandbox::files::Permissions {
+let view = runtime.scope(runtime::Scope {
+    permissions: Some(runtime::files::Permissions {
         env: Some(vec!["REGION".into()]), // [!code highlight]
         ..Default::default()
     }),
@@ -98,13 +98,13 @@ assert_eq!(
 ```swift
 // Keep the region on a view, then read both in a script.
 // Build the xcframework with -Dlib=node.
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(
     tools: [javascript(JavaScriptOptions(lib: [.node]))],
     env: ["API_KEY": "secret-key", "REGION": "eu-west-1"]))
 
 // [!code highlight:2]
-let view = try sandbox.scope(
+let view = try runtime.scope(
   Scope(permissions: Permissions(env: ["REGION"])))
 let result = try await view.js.exec(
   "text([process.env.REGION, process.env.API_KEY ?? null])")
@@ -120,10 +120,10 @@ The script prints `["eu-west-1",null]`, so the key never reaches it.
 
 ```ts
 // Replay the recorded time and draw, then stamp a receipt.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
 // [!code highlight:7]
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   clock: { monotonic: () => 0, wall: () => 1_767_225_600_000 },
   random: {
     bytes: (length: number) => new Uint8Array(length),
@@ -131,7 +131,7 @@ await using sandbox = await Sandbox.create({
   },
 })
 
-const result = await sandbox.js.exec(
+const result = await runtime.js.exec(
   'text([new Date().toISOString(), Math.random()])',
 )
 console.log(result.output)
@@ -155,14 +155,14 @@ const Journal = struct {
         return true;
     }
 };
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     // [!code highlight:2]
     .clock = .{ .wall = Journal.wall, .monotonic = Journal.monotonic },
     .random = .{ .number = Journal.number, .bytes = Journal.bytes },
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
-var result = try sandbox.js.exec(
+var result = try runtime.js.exec(
     "text([new Date().toISOString(), Math.random()])",
     .{},
 );
@@ -174,7 +174,7 @@ std.debug.print("{s}\n", .{result.output[0].text});
 ```rust
 // Replay the recorded time and draw, then stamp a receipt.
 use std::sync::Arc;
-let sandbox = Sandbox::create(sandbox::Create {
+let runtime = Runtime::create(runtime::Create {
     // [!code highlight:4]
     clock: Some(zembed::Clock {
         wall: Arc::new(|| 1_767_225_600_000.0),
@@ -190,7 +190,7 @@ let sandbox = Sandbox::create(sandbox::Create {
     ..Default::default()
 })?;
 
-let result = sandbox
+let result = runtime
     .js
     .exec("text([new Date().toISOString(), Math.random()])")
     .await?;
@@ -204,7 +204,7 @@ assert_eq!(
 
 ```swift
 // Replay the recorded time and draw, then stamp a receipt.
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(
     // [!code highlight]
     clock: Clock(wall: { 1_767_225_600_000 }, monotonic: { 0 }),
@@ -213,7 +213,7 @@ let sandbox = try await Sandbox.create(
       return true
     }))
 
-let result = try await sandbox.js.exec(
+let result = try await runtime.js.exec(
   "text([new Date().toISOString(), Math.random()])")
 precondition(
   result.output == [.text(#"["2026-01-01T00:00:00.000Z",0.25]"#)])

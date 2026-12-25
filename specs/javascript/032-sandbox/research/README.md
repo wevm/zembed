@@ -41,7 +41,7 @@ caps 0 through 2, at most three charges, one snapshot and one effect ID. The exa
 illustrates the arithmetic outside those bounds.
 
 The [verdict table](../tla/check.tsv) requires `reset` to violate `Budget`. The original
-search reached 24,354 distinct states at depth 8. The [host tests](../../../../bindings/ts/src/Sandbox.test.ts)
+search reached 24,354 distinct states at depth 8. The [host tests](../../../../bindings/ts/src/Runtime.test.ts)
 check callback selection and denial before batch dispatch. Neither the model nor these tests
 establish the integrity of a host's accounting journal.
 

@@ -42,10 +42,10 @@ Count the bytes in each optimized module before compression. Cells tracks the gz
 
 ## Shells
 
-Run shell scripts in Zembed's sandbox through the native Zig SDK: startup, interpreter work, agent tools, pipelines, and errors.
+Run shell scripts in Zembed's runtime through the native Zig SDK: startup, interpreter work, agent tools, pipelines, and errors.
 
-- Run each shell workload within its budget. Create the sandbox and start the script without filling memory it does not use.
-- Bound each shell workload's time from spawn to exit, including the files the sandbox seeds.
+- Run each shell workload within its budget. Create the runtime and start the script without filling memory it does not use.
+- Bound each shell workload's time from spawn to exit, including the files the runtime seeds.
 - Keep the peak resident memory of each shell workload small.
 
 ## Correctness

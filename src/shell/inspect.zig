@@ -166,7 +166,7 @@ pub const Options = struct {
     registered: ?*const fn (?*anyopaque, Bytes) bool = null,
     /// Whether the network grant allows `url`. Null leaves URLs out of the report.
     url: ?*const fn (?*anyopaque, Bytes) bool = null,
-    /// Whether the host runs each command `pythonCommand` names in the sandbox, which then
+    /// Whether the host runs each command `pythonCommand` names in the runtime, which then
     /// reports as a utility.
     python: bool = false,
 };
@@ -1026,7 +1026,7 @@ const Inspector = struct {
         };
     }
 
-    /// What answers a command the shell sends to its host: Python in the sandbox, a
+    /// What answers a command the shell sends to its host: Python in the runtime, a
     /// registered tool, or the host itself. Python's verdict needs the arguments.
     fn hosted(ins: *const Inspector, name: Bytes, argv: ?[]const Bytes) Found {
         assert(name.len <= max_len);

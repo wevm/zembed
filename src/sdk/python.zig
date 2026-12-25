@@ -1,4 +1,4 @@
-//! Python on the sandbox's private volume. `Running` builds a fresh machine in a heap the size
+//! Python on the runtime's private volume. `Running` builds a fresh machine in a heap the size
 //! of the view's memory limit, compiles the source as `__main__`, and runs it in slices of
 //! fuel. Every file operation goes through the volume with the view's access, so Python sees
 //! the files the host, JavaScript and the shell see, and a denied path fails as the volume
@@ -51,7 +51,7 @@ pub const Invocation = struct {
     /// The clocks and entropy `time`, `os.urandom` and `random` read, or none for a machine
     /// whose wall clock reads zero.
     host: ?Host = null,
-    /// The run's level in the sandbox's call tree. Its nested runs count from here toward
+    /// The run's level in the runtime's call tree. Its nested runs count from here toward
     /// the tree's limit of 16 levels.
     depth: u8 = 0,
     /// `sys.argv[0]`: `-c` for a source, `-` for one read from stdin, `-m` for a module the

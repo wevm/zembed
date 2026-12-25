@@ -53,7 +53,7 @@ Each row uses `path = '/work/price.txt'` and awaits each call. The examples assu
 
 | Filesystem | Read UTF-8 text | Write by path | List and move |
 | :--- | :--- | :--- | :--- |
-| [Zembed](bindings/ts/src/Files.ts) `sandbox.fs` | `readText({ path })` returns `text` and `file` | `writeText({ path, text })` creates only | Neither in `sandbox.fs` |
+| [Zembed](bindings/ts/src/Files.ts) `runtime.fs` | `readText({ path })` returns `text` and `file` | `writeText({ path, text })` creates only | Neither in `runtime.fs` |
 | [AgentOS 0.4.9](https://unpkg.com/@rivet-dev/agentos-core@0.4.9/dist/agent-os.d.ts) `os.filesystem` | Decode the bytes from `readFile(path)` | `writeFile(path, text)` creates or replaces | `readdir`, `move` |
 | [just-bash 3.6.4](https://unpkg.com/just-bash@3.6.4/dist/fs/in-memory-fs/in-memory-fs.d.ts) `InMemoryFs` | `readFile(path, 'utf8')` | `writeFile(path, text)` creates or replaces | `readdir`, `mv` |
 | [Node 26.13.1 VFS](https://github.com/nodejs/node/blob/v26.13.1/doc/api/vfs.md) `create().promises` | `readFile(path, 'utf8')` | `writeFile(path, text)` creates or replaces | `readdir`, `rename` |
@@ -66,7 +66,7 @@ Node VFS requires `--experimental-vfs`. Both Node VFS and memfs accept `{ flag: 
 | Read a range | Zembed | Alternative |
 | :--- | :--- | :--- |
 | Zig | [`readFile(.{ .path = path, .offset = at, .buffer = buf })`](src/sdk/root.zig) returns a slice of `buf` | [LatticeDB MemoryVfs](bench/storage/lattice.zig) opens a file, reads with `file.read(at, buf)` and closes it. |
-| Rust | [`read_file(path, Some((offset, len)))`](bindings/rust/src/sandbox/files.rs) returns a `Vec<u8>` | [Wasmer virtual-fs](bench/storage/files.rs) opens a handle, seeks and reads asynchronously into a buffer. |
+| Rust | [`read_file(path, Some((offset, len)))`](bindings/rust/src/runtime/files.rs) returns a `Vec<u8>` | [Wasmer virtual-fs](bench/storage/files.rs) opens a handle, seeks and reads asynchronously into a buffer. |
 
 ### Performance
 

@@ -31,7 +31,7 @@ if (!core || !cases || !source) throw new Error('usage: capi.ts CORE CASES SRC')
 const copy = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zembed-capi-'))
 await Fs.cp(source, copy, { filter: (from) => !from.endsWith('.wasm'), recursive: true })
 await Fs.copyFile(core, Path.join(copy, 'internal', 'zembed-core-py.wasm'))
-// The SDK loads its module beside its own source, so the copy is a runtime boundary.
+// The SDK loads its module beside its own source, so the copy is a module boundary.
 const zembed: typeof import('../src/index.js') = await import(
   Url.pathToFileURL(Path.join(copy, 'index.ts')).href
 )
@@ -68,7 +68,7 @@ const streams: Case = {
   stdout: "b'abcd' b'efg\\n'\n",
 }
 
-// CPython ends the process on abort(). The runtime's contract (zembed_rt.h) raises
+// CPython ends the process on abort(). The C runtime's contract (zembed_rt.h) raises
 // SystemError at the C call that aborted, and the extension keeps working after it.
 const aborted = 'SystemError abort() called from C or C++ code\n'
 const abort: Case = {
@@ -91,8 +91,8 @@ const abort: Case = {
 
 let failed = 0
 for (const item of [...recorded, streams, abort]) {
-  const box = await zembed.Sandbox.create({ tools: [tools.fs(), tools.python()] })
-  // A trap leaves the module unusable, so a run that throws keeps its sandbox open.
+  const box = await zembed.Runtime.create({ tools: [tools.fs(), tools.python()] })
+  // A trap leaves the module unusable, so a run that throws keeps its runtime open.
   const result = await box.py.exec(item.source, { stdin: item.stdin }).then(
     async (value) => {
       await box[Symbol.asyncDispose]()

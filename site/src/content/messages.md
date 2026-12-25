@@ -18,12 +18,12 @@ Each message arrives as a `message` event with its `name` and JSON `data`, in or
 
 ```ts
 // The host reads the message beside the output.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 
 // [!code highlight:5]
-const cell = sandbox.js.spawn(`
+const cell = runtime.js.spawn(`
   import * as cell from 'zembed:cell'
   cell.emit('progress', { percent: 50 })
   text('done')
@@ -36,7 +36,7 @@ console.log(cell.state.events)
 ```zig
 // The host reads the message beside the output.
 // [!code highlight:5]
-var cell = try sandbox.js.spawn(
+var cell = try runtime.js.spawn(
     \\import * as cell from 'zembed:cell'
     \\cell.emit('progress', { percent: 50 })
     \\text('done')
@@ -57,7 +57,7 @@ std.debug.print("{s} {s} {s}\n", .{
 // The host reads the message beside the output.
 use zembed::{Event, Output, json};
 // [!code highlight:7]
-let cell = sandbox.js.spawn(
+let cell = runtime.js.spawn(
     "
     import * as cell from 'zembed:cell'
     cell.emit('progress', { percent: 50 })
@@ -80,7 +80,7 @@ assert_eq!(
 ```swift
 // The host reads the message beside the output.
 // [!code highlight:6]
-let cell = try sandbox.js.spawn(
+let cell = try runtime.js.spawn(
   """
   import * as cell from 'zembed:cell'
   cell.emit('progress', { percent: 50 })
@@ -102,10 +102,10 @@ The events hold the `progress` message with `{"percent":50}`, then the text `don
 
 ```ts
 // Record progress messages across a session turn.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
-const session = sandbox.js.session.create()
+await using runtime = await Runtime.create()
+const session = runtime.js.session.create()
 const percents: unknown[] = []
 
 session.on('message', (event) => percents.push(event.data)) // [!code highlight]
@@ -133,7 +133,7 @@ const Progress = struct {
     }
 };
 var progress: Progress = .{};
-var session = try sandbox.js.session.create(.{});
+var session = try runtime.js.session.create(.{});
 defer session.deinit();
 
 _ = try session.on(.message, &progress, Progress.seen); // [!code highlight]
@@ -156,7 +156,7 @@ use std::sync::{Arc, Mutex};
 use zembed::{Event, EventKind, Output, json};
 let percents = Arc::new(Mutex::new(Vec::new()));
 let seen = percents.clone();
-let mut session = sandbox.js.new_session()?;
+let mut session = runtime.js.new_session()?;
 
 // [!code highlight:5]
 let _subscription = session.on(EventKind::Message, move |event| {
@@ -184,7 +184,7 @@ assert_eq!(result.output, [Output::Text("done".into())]);
 
 ```swift
 // Record progress messages across a session turn.
-let session = try sandbox.js.session.create()
+let session = try runtime.js.session.create()
 
 // [!code highlight:5]
 let subscription = session.on(.message) { event in
@@ -209,13 +209,13 @@ The listener records `25`, `50` and `100`, and the output holds only `done`.
 
 ```ts
 // Log the tool calls of one turn, then stop listening.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [tool({ name: 'market', actions: { price: () => 21 } })],
 })
-const session = sandbox.js.session.create()
+const session = runtime.js.session.create()
 const quote = 'text(await tools.market.price())'
 
 // [!code highlight:3]
@@ -243,14 +243,14 @@ const Host = struct {
         // tool market.price
     }
 };
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{sdk.tool(.{
         .name = "market",
         .actions = &.{.{ .name = "price", .run = Host.price }},
     })},
 });
-defer sandbox.deinit();
-var session = try sandbox.js.session.create(.{});
+defer runtime.deinit();
+var session = try runtime.js.session.create(.{});
 defer session.deinit();
 const quote = "text(await tools.market.price())";
 
@@ -265,13 +265,13 @@ defer second.deinit();
 ```rust
 // Log the tool calls of one turn, then stop listening.
 use zembed::{Call, Event, EventKind, json};
-let sandbox = Sandbox::with_tool(
-    sandbox::tool("market")
+let runtime = Runtime::with_tool(
+    runtime::tool("market")
         .action("price", |_, _: zembed::Value| async {
             Ok(json!(21))
         }),
 )?;
-let mut session = sandbox.js.new_session()?;
+let mut session = runtime.js.new_session()?;
 let quote = "text(await tools.market.price())";
 
 // [!code highlight:5]
@@ -287,9 +287,9 @@ session.exec(quote).await?;
 
 ```swift
 // Log the tool calls of one turn, then stop listening.
-let sandbox = try await Sandbox.with(
+let runtime = try await Runtime.with(
   tool("market").action("price") { _, _ in 21 })
-let session = try sandbox.js.session.create()
+let session = try runtime.js.session.create()
 let quote = "text(await tools.market.price())"
 
 // [!code highlight:5]

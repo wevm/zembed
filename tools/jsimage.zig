@@ -183,7 +183,7 @@ fn imageCall(vm: *js.vm.Vm, which: js.vm.ImageCall, args: []const js.heap.Value)
     };
 }
 
-/// The formatter over every locale the native build embeds. The builder binds no sandbox's set.
+/// The formatter over every locale the native build embeds. The builder binds no runtime's set.
 fn formatAll(locales: ?*const anyopaque, args: []const []const u8, out: []u8) ?u32 {
     assert(locales == null);
     assert(out.len > 1);

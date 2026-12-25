@@ -1,6 +1,6 @@
 # Swift SDK
 
-The Swift SDK runs the sandbox natively on macOS 14 and iOS 17, with Swift 6 and Xcode 16.
+The Swift SDK runs Zembed natively on macOS 14 and iOS 17, with Swift 6 and Xcode 16.
 
 Each release ships `Zembed.xcframework` with the default `esnext` library. Depend on the `Zembed` product.
 
@@ -33,14 +33,14 @@ targets: [
 // Register two actions on one tool, then await the run.
 import Zembed
 
-let sandbox = try await Sandbox.with(
+let runtime = try await Runtime.with(
   // [!code highlight:3]
   tool("market")
     .action("price") { _, _ in 40 }
     .action("shipping") { _, _ in 2 }
 )
 
-let run = try await sandbox.js.exec(
+let run = try await runtime.js.exec(
   """
   const [price, shipping] = await Promise.all([
     tools.market.price(),
@@ -50,15 +50,15 @@ let run = try await sandbox.js.exec(
   """)
 
 precondition(run.output == [.text("42")])
-sandbox.close()
+runtime.close()
 ```
 
-The script prints `42`. `sandbox.close()` stops any remaining runs.
+The script prints `42`. `runtime.close()` stops any remaining runs.
 
 ```sh
-# Build the xcframework, then run the sandbox example from the zembed checkout.
+# Build the xcframework, then run the runtime example from the zembed checkout.
 zig build swift
-swift run --package-path bindings/swift SandboxExample
+swift run --package-path bindings/swift RuntimeExample
 ```
 
 > **More programs**

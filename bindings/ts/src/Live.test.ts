@@ -1,7 +1,7 @@
 /** Exercise live mounts through the public Wasm SDK. @module */
 import { Live } from 'zembed'
 import { live } from 'zembed/backends'
-import { Sandbox } from 'zembed/lite'
+import { Runtime } from 'zembed/lite'
 import { fs, javascript, sh } from 'zembed/tools'
 
 const binding = { incarnation: 'one', provider: 'local', tenant: 'team', workspace: 'project' }
@@ -29,7 +29,7 @@ function journal(options: { later?: boolean } = {}) {
       answer(() => {
         state.calls.push(`claim ${grants.read} ${grants.write} ${grants.maxBytes}`)
         if (JSON.stringify(expected) !== JSON.stringify(state.actual))
-          throw new Sandbox.HostError('denied')
+          throw new Runtime.HostError('denied')
         return ++state.epoch
       }),
     execute: (epoch, request) =>
@@ -49,7 +49,7 @@ function journal(options: { later?: boolean } = {}) {
           revision: (request.expectedRevision ?? state.file.revision) === state.file.revision,
         })
         if (action === 'replay') return prior!.reply
-        if (action !== 'commit') throw new Sandbox.HostError(action as 'conflict')
+        if (action !== 'commit') throw new Runtime.HostError(action as 'conflict')
         const base = request.op === 'replace' ? new Uint8Array() : state.file.bytes
         const bytes = new Uint8Array([...base, ...request.bytes])
         const revision = state.file.revision + Number(request.op !== 'read')
@@ -68,7 +68,7 @@ const decided = { append: false, binding: true, epoch: true, exact: false, revis
 describe('claim', () => {
   test('refuses checkpoints and script replay without claiming a live mount', async () => {
     const { state, worker } = journal()
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       tools: [
         fs({ mounts: { '/w': live({ binding, maxBytes: 16, worker }) } }),
         javascript(),
@@ -86,7 +86,7 @@ describe('claim', () => {
 
   test('fences older claims and replays a saved reply after a peer writes', async () => {
     const { state, worker } = journal()
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       tools: [fs({ mounts: { '/w': live({ binding, maxBytes: 16, worker }) } }), javascript()],
     })
     // Guest calls never reach the worker, and creation claims nothing.
@@ -127,13 +127,13 @@ describe('claim', () => {
     ])
     await box.close()
     await expect(second.execute(read)).rejects.toMatchObject({ code: 'closed' })
-    // Closing a session after its sandbox closed releases nothing twice.
+    // Closing a session after its runtime closed releases nothing twice.
     second.close()
   })
 
   test('bounds a claim by the view, the path and the cap before the worker runs', async () => {
     const { state, worker } = journal()
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       tools: [fs({ mounts: { '/w': live({ binding, maxBytes: 4, worker }) } })],
     })
     const reader = box.scope({ permissions: { read: ['/w'], write: [] } })
@@ -163,7 +163,7 @@ describe('claim', () => {
 
   test('awaits a worker that answers later and runs each effect once', async () => {
     const { state, worker } = journal({ later: true })
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       tools: [fs({ mounts: { '/w': live({ binding, maxBytes: 16, worker }) } })],
     })
     const session = await box.fs.claim('/w')
@@ -186,7 +186,7 @@ describe('claim', () => {
     expect(() => live({ binding: null!, maxBytes: 4, worker: journal().worker })).toThrow(TypeError)
     let fault: () => Live.Reply = () => ({ bytes: encoder.encode('A'), revision: 1 })
     const worker: Live.Worker = { binding: () => binding, claim: () => 1, execute: () => fault() }
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       tools: [fs({ mounts: { '/w': live({ binding, maxBytes: 16, worker }) } })],
     })
     const session = await box.fs.claim('/w')
@@ -214,7 +214,7 @@ describe('claim', () => {
     const worker: Live.Worker = {
       execute: (epoch) => (epochs.push(epoch), { bytes: encoder.encode('A'), revision: 1 }),
     }
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       tools: [fs({ mounts: { '/w': live({ maxBytes: 16, worker }) } })],
     })
     const old = await box.fs.claim('/w')

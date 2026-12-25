@@ -1,11 +1,11 @@
-//! A simulation of Brain steps across the sandbox boundary (specs/core/009-durability),
+//! A simulation of Brain steps across the runtime boundary (specs/core/009-durability),
 //! through the public Zig SDK. Each cell seed picks a JavaScript, shell or Python cell that
 //! waits on two Hand calls, kept in memory or in a store, a step and a kill at that step.
 //! A fourth Brain makes its Hand calls and file calls synchronously, so each wait is a
 //! blocked call inside the module's first run. Each kill falls:
 //! between checkpoint and journal commit, before dispatch, after send, after reply, after
 //! apply, or after resolve and before the journal records the next step. A kill drops the
-//! Brain's sandbox and cell. The journal, the store and the Hand's receipts survive, and a
+//! Brain's runtime and cell. The journal, the store and the Hand's receipts survive, and a
 //! fresh owner resumes from the journal. Fourteen more seeds kill a stored apply after it
 //! returns and during its store commit, restore a raw snapshot, resume a nested child's call
 //! beside an action's calls, and replay a run's answers with and without its ID. For shell and
@@ -36,9 +36,9 @@
 const std = @import("std");
 const sdk = @import("sdk");
 const assert = std.debug.assert;
-const Sandbox = sdk.Sandbox;
+const Runtime = sdk.Runtime;
 const Cell = sdk.Cell;
-const Changes = Sandbox.Files.Changes;
+const Changes = Runtime.Files.Changes;
 const Allocator = std.mem.Allocator;
 
 /// `sync` is JavaScript whose Hand and file calls are synchronous.
@@ -108,7 +108,7 @@ fn handStatus(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sd
 
 /// The backend at revision "A", read-only: `/main` at "A", and `/d` holding `keep` at "K".
 const Pinned = struct {
-    const Fs = Sandbox.Filesystem;
+    const Fs = Runtime.Filesystem;
 
     fn read(_: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Fs.Failure!void {
         const data = if (std.mem.eql(u8, path, "/main"))
@@ -166,7 +166,7 @@ const Journal = struct {
     base: ?Changes = null,
     steps: [steps]Step = undefined,
     count: u32 = 0,
-    /// Set once a stored Brain's sandbox exists, so a later owner restores it.
+    /// Set once a stored Brain's runtime exists, so a later owner restores it.
     created: bool = false,
     done: ?[]const u8 = null,
 };
@@ -191,7 +191,7 @@ const Hand = struct {
             return saved.changes;
         }
         hand.runs += 1;
-        var box = try Sandbox.create(hand.gpa, hand.io, .{
+        var box = try Runtime.create(hand.gpa, hand.io, .{
             .tools = &.{sdk.fs(.{ .mounts = Pinned.mounts })},
             .cwd = "/repo",
         });
@@ -306,7 +306,7 @@ const Sim = struct {
         };
     }
 
-    fn spawn(sim: *const Sim, box: *Sandbox) !Cell {
+    fn spawn(sim: *const Sim, box: *Runtime) !Cell {
         return switch (sim.language) {
             .js, .sync => box.js.spawn(sim.source(), .{ .id = "turn-1" }),
             .sh => box.sh.spawn(sim.source(), .{ .id = "turn-1" }),
@@ -314,7 +314,7 @@ const Sim = struct {
         };
     }
 
-    fn restore(sim: *const Sim, box: *Sandbox, bytes: []const u8) !Cell {
+    fn restore(sim: *const Sim, box: *Runtime, bytes: []const u8) !Cell {
         return switch (sim.language) {
             .js, .sync => box.js.restoreCheckpoint(bytes, &.{}),
             .sh => box.sh.restoreCheckpoint(bytes, &.{}),
@@ -322,23 +322,23 @@ const Sim = struct {
         };
     }
 
-    /// A Brain's sandbox: fresh in memory, or the stored one a later owner restores.
-    fn open(sim: *Sim) !Sandbox {
-        const plain: []const Sandbox.Tool = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = Pinned.mounts }) };
+    /// A Brain's runtime: fresh in memory, or the stored one a later owner restores.
+    fn open(sim: *Sim) !Runtime {
+        const plain: []const Runtime.Tool = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = Pinned.mounts }) };
         // The sync Brain's `hand` is a synchronous tool whose `run` no action supplies.
-        const blocking: []const Sandbox.Tool = &.{ sdk.javascript(.{}), sdk.fs(.{ .mounts = Pinned.mounts }), hand_tool };
+        const blocking: []const Runtime.Tool = &.{ sdk.javascript(.{}), sdk.fs(.{ .mounts = Pinned.mounts }), hand_tool };
         const tools = if (sim.language == .sync) blocking else plain;
-        const store = sim.store orelse return Sandbox.create(sim.gpa, sim.io, .{ .tools = tools, .cwd = "/repo" });
+        const store = sim.store orelse return Runtime.create(sim.gpa, sim.io, .{ .tools = tools, .cwd = "/repo" });
         // A store's owner keeps the default working directory, so each source names absolute
         // paths.
-        if (sim.journal.created) return Sandbox.restore(sim.gpa, sim.io, .{ .store = store, .tools = tools });
-        const box = try Sandbox.create(sim.gpa, sim.io, .{ .store = store, .tools = tools });
+        if (sim.journal.created) return Runtime.restore(sim.gpa, sim.io, .{ .store = store, .tools = tools });
+        const box = try Runtime.create(sim.gpa, sim.io, .{ .store = store, .tools = tools });
         sim.journal.created = true;
         return box;
     }
 
     /// Applies the Hand's reply against the base the Hand started from.
-    fn apply(sim: *const Sim, box: *Sandbox, arena: Allocator, reply: Changes) !void {
+    fn apply(sim: *const Sim, box: *Runtime, arena: Allocator, reply: Changes) !void {
         const applied = try box.fs.apply(arena, "/repo", .{ .changes = reply, .base = sim.journal.base.? });
         if (applied.status == .committed) return;
         sim.note("apply returned {t} over {d} paths", .{ applied.status, applied.paths.len });
@@ -347,7 +347,7 @@ const Sim = struct {
 
     /// A restored stored Brain whose reply already landed steps only after the same apply
     /// repeats. Neither a step nor another apply first may unlock it (D2).
-    fn probe(sim: *const Sim, box: *Sandbox, arena: Allocator, cell: *Cell, call: u32) !void {
+    fn probe(sim: *const Sim, box: *Runtime, arena: Allocator, cell: *Cell, call: u32) !void {
         sim.totals.landed += 1;
         if (cell.resolve(.{ .id = call, .value = sim.answer() })) |_| return error.LandedUnchecked else |err| {
             if (err != error.StaleSnapshot) return err;
@@ -409,7 +409,7 @@ const Sim = struct {
 
     /// Sends step `index`'s waiting call to the Hand, applies its reply and resolves the call,
     /// killed at `cut`. The Hand keys receipts on the ID the resumed call carries (D1).
-    fn step(sim: *Sim, box: *Sandbox, arena: Allocator, cell: *Cell, call: sdk.Call, index: u32, cut: Cut) !void {
+    fn step(sim: *Sim, box: *Runtime, arena: Allocator, cell: *Cell, call: sdk.Call, index: u32, cut: Cut) !void {
         const journal = sim.journal;
         assert(index + 1 == journal.count);
         const entry = &journal.steps[index];
@@ -427,7 +427,7 @@ const Sim = struct {
         if (cut == .resolve) return Killed;
     }
 
-    fn finish(sim: *Sim, box: *Sandbox, cell: *Cell) !void {
+    fn finish(sim: *Sim, box: *Runtime, cell: *Cell) !void {
         const value = cell.state().value orelse return error.NoValue;
         // D4: the Hand removed `d` before making it again, so the backend's `d/keep` is gone.
         var buffer: [8]u8 = undefined;
@@ -523,12 +523,12 @@ fn stored(sim: *Sim, key: [32]u8, room: u32) !void {
     defer memory.deinit();
     var gate: Gate = .{ .inner = &memory };
     var store = gate.store();
-    const tools: []const Sandbox.Tool = &.{sdk.fs(.{ .mounts = Pinned.mounts })};
+    const tools: []const Runtime.Tool = &.{sdk.fs(.{ .mounts = Pinned.mounts })};
     var scratch = std.heap.ArenaAllocator.init(sim.gpa);
     defer scratch.deinit();
     const arena = scratch.allocator();
     const committed = owner: {
-        var box = try Sandbox.create(sim.gpa, sim.io, .{ .store = &store, .tools = tools });
+        var box = try Runtime.create(sim.gpa, sim.io, .{ .store = &store, .tools = tools });
         defer box.deinit();
         const base = try box.fs.changes(arena, "/repo");
         const changes = try sim.hand.execute("store/1", "build", base);
@@ -544,7 +544,7 @@ fn stored(sim: *Sim, key: [32]u8, room: u32) !void {
         }
     };
     gate.allowed = std.math.maxInt(u32);
-    var next = try Sandbox.restore(sim.gpa, sim.io, .{ .store = &store, .tools = tools });
+    var next = try Runtime.restore(sim.gpa, sim.io, .{ .store = &store, .tools = tools });
     defer next.deinit();
     var buffer: [8]u8 = undefined;
     const r1 = if (next.fs.readFile(.{ .path = "/repo/r1", .buffer = &buffer })) |_| true else |_| false;
@@ -562,12 +562,12 @@ fn stored(sim: *Sim, key: [32]u8, room: u32) !void {
 /// operation ID, so the Brain sends the journaled one again. A fresh ID would reach the Hand
 /// as a new operation (D1).
 fn raw(sim: *Sim) !void {
-    const tools: []const Sandbox.Tool = &.{sdk.javascript(.{})};
+    const tools: []const Runtime.Tool = &.{sdk.javascript(.{})};
     const source = "return await tools.hand.run('build')";
     var snapshot: std.Io.Writer.Allocating = .init(sim.gpa);
     defer snapshot.deinit();
     const operation = first: {
-        var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = tools });
+        var box = try Runtime.create(sim.gpa, sim.io, .{ .tools = tools });
         defer box.deinit();
         var cell = try box.js.spawn(source, .{ .id = "turn-1" });
         defer cell.deinit();
@@ -577,7 +577,7 @@ fn raw(sim: *Sim) !void {
         _ = try sim.hand.execute(id, "build", .{});
         break :first id;
     };
-    var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = tools });
+    var box = try Runtime.create(sim.gpa, sim.io, .{ .tools = tools });
     defer box.deinit();
     var cell = try box.js.restore(snapshot.written());
     defer cell.deinit();
@@ -612,7 +612,7 @@ const Seen = struct {
 
     fn nest(ctx: ?*anyopaque, io: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         _ = try leaf(ctx, io, call);
-        _ = call.sandbox.invoke(.{ .name = "ops.leaf" }) catch |err| switch (err) {
+        _ = call.runtime.invoke(.{ .name = "ops.leaf" }) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             else => return .{ .message = @errorName(err) },
         };
@@ -625,7 +625,7 @@ const Seen = struct {
 /// distinct IDs. A run named `turn-n/2` would issue the child's ID again (D1).
 fn nested(sim: *Sim) !void {
     var seen: Seen = .{ .arena = sim.journal.arena };
-    const tools: []const Sandbox.Tool = &.{
+    const tools: []const Runtime.Tool = &.{
         sdk.javascript(.{}),
         sdk.tool(.{ .name = "ops", .actions = &.{
             .{ .name = "leaf", .run = Seen.leaf, .context = &seen },
@@ -638,7 +638,7 @@ fn nested(sim: *Sim) !void {
         \\return await tools.ops.nest()
     ;
     const checkpoint = first: {
-        var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = tools });
+        var box = try Runtime.create(sim.gpa, sim.io, .{ .tools = tools });
         defer box.deinit();
         var cell = try box.js.spawn(source, .{ .id = "turn-n" });
         defer cell.deinit();
@@ -652,7 +652,7 @@ fn nested(sim: *Sim) !void {
         _ = try sim.hand.execute(b.operation_id, "b", .{});
         break :first kept;
     };
-    var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = tools });
+    var box = try Runtime.create(sim.gpa, sim.io, .{ .tools = tools });
     defer box.deinit();
     var cell = try box.js.restoreCheckpoint(checkpoint, &.{});
     defer cell.deinit();
@@ -682,14 +682,14 @@ fn nested(sim: *Sim) !void {
 /// run's ID issues the same ID. A replay without it must refuse, since a fresh ID would reach
 /// the Hand as a new operation (D1).
 fn replay(sim: *Sim, named: bool) !void {
-    const tools: []const Sandbox.Tool = &.{sdk.javascript(.{})};
+    const tools: []const Runtime.Tool = &.{sdk.javascript(.{})};
     const source =
         \\const a = await tools.hand.run('one')
         \\return a + await tools.hand.run('two')
     ;
     const deterministic: sdk.Deterministic = .{ .seed = 5, .started_at = 1000 };
     var answers = first: {
-        var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = tools });
+        var box = try Runtime.create(sim.gpa, sim.io, .{ .tools = tools });
         defer box.deinit();
         var cell = try box.js.spawn(source, .{ .id = "turn-r", .deterministic = deterministic });
         defer cell.deinit();
@@ -701,7 +701,7 @@ fn replay(sim: *Sim, named: bool) !void {
         break :first cell.takeAnswers();
     };
     defer answers.deinit();
-    var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = tools });
+    var box = try Runtime.create(sim.gpa, sim.io, .{ .tools = tools });
     defer box.deinit();
     const id: ?[]const u8 = if (named) "turn-r" else null;
     var cell = box.js.spawn(source, .{ .id = id, .deterministic = deterministic, .answers = answers.items }) catch |err| {
@@ -720,11 +720,11 @@ fn replay(sim: *Sim, named: bool) !void {
 
 /// The tools of a stored script's owner. A read-only mount makes `exec` run as a manual cell,
 /// which checks the head before each step.
-const script_tools: []const Sandbox.Tool = &.{ sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = Pinned.mounts }) };
+const script_tools: []const Runtime.Tool = &.{ sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = Pinned.mounts }) };
 /// Without a mount `exec` runs in slices, so only its commit fences a stale owner.
-const plain_tools: []const Sandbox.Tool = &.{ sdk.sh(), sdk.python(), sdk.fs(.{}) };
+const plain_tools: []const Runtime.Tool = &.{ sdk.sh(), sdk.python(), sdk.fs(.{}) };
 
-fn exists(box: *Sandbox, path: []const u8) !bool {
+fn exists(box: *Runtime, path: []const u8) !bool {
     var buffer: [8]u8 = undefined;
     _ = box.fs.readFile(.{ .path = path, .buffer = &buffer }) catch |err| {
         if (err == error.NotFound) return false;
@@ -733,7 +733,7 @@ fn exists(box: *Sandbox, path: []const u8) !bool {
     return true;
 }
 
-fn exec(box: *Sandbox, language: Language, source: []const u8) !Sandbox.Shell.Result {
+fn exec(box: *Runtime, language: Language, source: []const u8) !Runtime.Shell.Result {
     return switch (language) {
         .sh => box.sh.exec(source),
         .py => box.py.exec(source, .{}),
@@ -751,7 +751,7 @@ fn scriptWait(sim: *Sim, language: Language, key: [32]u8, room: u32) !void {
     var gate: Gate = .{ .inner = &memory };
     var store = gate.store();
     const exposed = owner: {
-        var box = try Sandbox.create(sim.gpa, sim.io, .{ .store = &store, .tools = script_tools });
+        var box = try Runtime.create(sim.gpa, sim.io, .{ .store = &store, .tools = script_tools });
         defer box.deinit();
         gate.allowed = gate.swaps + room;
         // The first pass runs at spawn, so its commit can refuse there or at `next`.
@@ -777,7 +777,7 @@ fn scriptWait(sim: *Sim, language: Language, key: [32]u8, room: u32) !void {
         break :owner true;
     };
     gate.allowed = std.math.maxInt(u32);
-    var next = try Sandbox.restore(sim.gpa, sim.io, .{ .store = &store, .tools = script_tools });
+    var next = try Runtime.restore(sim.gpa, sim.io, .{ .store = &store, .tools = script_tools });
     defer next.deinit();
     const a = try exists(&next, "/work/a");
     const b = try exists(&next, "/work/b");
@@ -807,7 +807,7 @@ fn sliceKilled(sim: *Sim, language: Language, key: [32]u8) !void {
     defer store.deinit();
     const slices = 3;
     {
-        var box = try Sandbox.create(sim.gpa, sim.io, .{ .store = &store, .tools = plain_tools });
+        var box = try Runtime.create(sim.gpa, sim.io, .{ .store = &store, .tools = plain_tools });
         defer box.deinit();
         var stepping = switch (language) {
             .sh => try box.sh.begin(source),
@@ -822,14 +822,14 @@ fn sliceKilled(sim: *Sim, language: Language, key: [32]u8) !void {
         };
     }
     {
-        var next = try Sandbox.restore(sim.gpa, sim.io, .{ .store = &store, .tools = plain_tools });
+        var next = try Runtime.restore(sim.gpa, sim.io, .{ .store = &store, .tools = plain_tools });
         defer next.deinit();
         if (try exists(&next, "/work/log")) return error.HalfApplied;
         // The rerun's result reaches the Brain, and its owner dies before any other call (D2).
         var rerun = try exec(&next, language, source);
         rerun.deinit();
     }
-    var last = try Sandbox.restore(sim.gpa, sim.io, .{ .store = &store, .tools = plain_tools });
+    var last = try Runtime.restore(sim.gpa, sim.io, .{ .store = &store, .tools = plain_tools });
     defer last.deinit();
     var buffer: [8]u8 = undefined;
     const log = last.fs.readFile(.{ .path = "/work/log", .buffer = &buffer }) catch |err| {
@@ -846,9 +846,9 @@ fn sliceKilled(sim: *Sim, language: Language, key: [32]u8) !void {
 fn stale(sim: *Sim, language: Language, key: [32]u8) !void {
     var store = try sdk.stores.memoryWithKey(sim.gpa, key);
     defer store.deinit();
-    var old = try Sandbox.create(sim.gpa, sim.io, .{ .store = &store, .tools = plain_tools });
+    var old = try Runtime.create(sim.gpa, sim.io, .{ .store = &store, .tools = plain_tools });
     defer old.deinit();
-    var next = try Sandbox.restore(sim.gpa, sim.io, .{ .store = &store, .tools = plain_tools });
+    var next = try Runtime.restore(sim.gpa, sim.io, .{ .store = &store, .tools = plain_tools });
     defer next.deinit();
     const append = switch (language) {
         .sh => "printf S >> /work/log",
@@ -878,7 +878,7 @@ const Lazy = struct {
     pending: u32 = 1,
     reads: u32 = 0,
 
-    fn read(ctx: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Sandbox.Filesystem.Failure!void {
+    fn read(ctx: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Runtime.Filesystem.Failure!void {
         const self: *Lazy = @ptrCast(@alignCast(ctx.?));
         self.reads += 1;
         if (self.pending > 0) {
@@ -888,7 +888,7 @@ const Lazy = struct {
         return Pinned.read(null, path, out);
     }
 
-    fn backend(self: *Lazy) Sandbox.Filesystem.Backend {
+    fn backend(self: *Lazy) Runtime.Filesystem.Backend {
         var lower = Pinned.backend;
         lower.context = self;
         lower.read = read;
@@ -904,8 +904,8 @@ fn syncLoad(sim: *Sim, key: [32]u8) !void {
     var memory = try sdk.stores.memoryWithKey(sim.gpa, key);
     defer memory.deinit();
     var lazy: Lazy = .{};
-    const mounts = [_]Sandbox.Filesystem.Mount{.{ .path = "/repo", .backend = lazy.backend() }};
-    const tools = [_]Sandbox.Tool{ sdk.javascript(.{}), sdk.fs(.{ .mounts = &mounts }) };
+    const mounts = [_]Runtime.Filesystem.Mount{.{ .path = "/repo", .backend = lazy.backend() }};
+    const tools = [_]Runtime.Tool{ sdk.javascript(.{}), sdk.fs(.{ .mounts = &mounts }) };
     const source =
         \\const fs = require('node:fs')
         \\fs.appendFileSync('/work/log', 'w')
@@ -914,7 +914,7 @@ fn syncLoad(sim: *Sim, key: [32]u8) !void {
     var snapshot: std.Io.Writer.Allocating = .init(sim.gpa);
     defer snapshot.deinit();
     {
-        var box = try Sandbox.create(sim.gpa, sim.io, .{ .store = &memory, .tools = &tools });
+        var box = try Runtime.create(sim.gpa, sim.io, .{ .store = &memory, .tools = &tools });
         defer box.deinit();
         var cell = try box.js.spawn(source, .{ .id = "turn-l" });
         defer cell.deinit();
@@ -923,7 +923,7 @@ fn syncLoad(sim: *Sim, key: [32]u8) !void {
         if (!std.mem.eql(u8, wait.pending[0].tool, "fs.load")) return error.WrongWait;
         try cell.snapshot(&snapshot.writer);
     }
-    var box = try Sandbox.restore(sim.gpa, sim.io, .{ .store = &memory, .tools = &tools });
+    var box = try Runtime.restore(sim.gpa, sim.io, .{ .store = &memory, .tools = &tools });
     defer box.deinit();
     var cell = try box.js.restore(snapshot.written());
     defer cell.deinit();
@@ -942,14 +942,14 @@ fn syncLoad(sim: *Sim, key: [32]u8) !void {
 /// heap, so a checkpoint refuses (D2). The Brain dies, and a fresh owner restores the
 /// journaled wait, answers both calls and sends the blocked call to the Hand once (D1).
 fn syncHeld(sim: *Sim) !void {
-    const tools: []const Sandbox.Tool = &.{ sdk.javascript(.{}), hand_tool };
+    const tools: []const Runtime.Tool = &.{ sdk.javascript(.{}), hand_tool };
     const source =
         \\const early = tools.ask('a')
         \\const b = tools.hand.run('build')
         \\return b + await early
     ;
     const journaled = first: {
-        var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = tools });
+        var box = try Runtime.create(sim.gpa, sim.io, .{ .tools = tools });
         defer box.deinit();
         var cell = try box.js.spawn(source, .{ .id = "turn-h" });
         defer cell.deinit();
@@ -967,7 +967,7 @@ fn syncHeld(sim: *Sim) !void {
         } else |err| if (err != error.Busy) return err;
         break :first kept;
     };
-    var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = tools });
+    var box = try Runtime.create(sim.gpa, sim.io, .{ .tools = tools });
     defer box.deinit();
     var cell = try box.js.restoreCheckpoint(journaled, &.{});
     defer cell.deinit();
@@ -991,7 +991,7 @@ fn syncHeld(sim: *Sim) !void {
 /// While `lost` is above zero, a write applies and then answers `Pending`, as a host whose
 /// reply never reached the Brain before it died.
 const Ledger = struct {
-    const Fs = Sandbox.Filesystem;
+    const Fs = Runtime.Filesystem;
     gpa: Allocator,
     notes: std.ArrayList(u8) = .empty,
     exists: bool = false,
@@ -1083,8 +1083,8 @@ const Ledger = struct {
 fn lostReply(sim: *Sim) !void {
     var ledger: Ledger = .{ .gpa = sim.gpa };
     defer ledger.deinit();
-    const mounts = [_]Sandbox.Filesystem.Mount{.{ .path = "/w", .backend = ledger.backend() }};
-    const tools = [_]Sandbox.Tool{ sdk.javascript(.{}), sdk.fs(.{ .mounts = &mounts }) };
+    const mounts = [_]Runtime.Filesystem.Mount{.{ .path = "/w", .backend = ledger.backend() }};
+    const tools = [_]Runtime.Tool{ sdk.javascript(.{}), sdk.fs(.{ .mounts = &mounts }) };
     const source =
         \\const fs = require('node:fs')
         \\const base = await tools.ask('base')
@@ -1095,7 +1095,7 @@ fn lostReply(sim: *Sim) !void {
     const seed: sdk.Deterministic = .{ .seed = 7, .started_at = 0 };
     var answers: Cell.Answers = undefined;
     {
-        var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = &tools });
+        var box = try Runtime.create(sim.gpa, sim.io, .{ .tools = &tools });
         defer box.deinit();
         var cell = try box.js.spawn(source, .{ .deterministic = seed, .id = "turn-w" });
         defer cell.deinit();
@@ -1110,7 +1110,7 @@ fn lostReply(sim: *Sim) !void {
     }
     defer answers.deinit();
     if (ledger.applied != 1) return error.WrongSend;
-    var box = try Sandbox.create(sim.gpa, sim.io, .{ .tools = &tools });
+    var box = try Runtime.create(sim.gpa, sim.io, .{ .tools = &tools });
     defer box.deinit();
     var cell = try box.js.spawn(source, .{ .deterministic = seed, .answers = answers.items, .id = "turn-w" });
     defer cell.deinit();

@@ -6,7 +6,7 @@ const assert = std.debug.assert;
 const is_wasm = @import("builtin").cpu.arch.isWasm();
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const Sandbox = sdk.Sandbox;
+const Runtime = sdk.Runtime;
 const Value = std.json.Value;
 const Names = []const []const u8;
 
@@ -22,16 +22,16 @@ pub const Action = struct {
     qualified: []const u8,
 };
 
-/// The callbacks a parsed sandbox needs from its exporter.
+/// The callbacks a parsed runtime needs from its exporter.
 pub const Hooks = struct {
     owner: *anyopaque,
     run: *const fn (?*anyopaque, Io, sdk.Invocation) Io.Cancelable!sdk.Answer,
-    send: *const fn (?*anyopaque, Io, Sandbox.Network.Hop) Io.Cancelable!Sandbox.Network.Reply,
+    send: *const fn (?*anyopaque, Io, Runtime.Network.Hop) Io.Cancelable!Runtime.Network.Reply,
     on_event: *const fn (?*anyopaque, sdk.Event) Io.Cancelable!void,
     /// The host's file storage by index: 0 for an fs tool's `backend`, or a mount's place.
-    backend: ?*const fn (*anyopaque, u32) BackendError!Sandbox.Filesystem.Backend = null,
+    backend: ?*const fn (*anyopaque, u32) BackendError!Runtime.Filesystem.Backend = null,
     /// A GitHub repository the core serves itself at a place, fetching through the host.
-    github: ?*const fn (*anyopaque, u32, sdk.github.Options) BackendError!Sandbox.Filesystem.Backend = null,
+    github: ?*const fn (*anyopaque, u32, sdk.github.Options) BackendError!Runtime.Filesystem.Backend = null,
     /// The worker of a live mount at a place, which the host's backend callback answers.
     worker: ?*const fn (*anyopaque, u32) BackendError!sdk.live.Worker = null,
     /// The bytes of files that name a slot. They outlive the create call.
@@ -40,7 +40,7 @@ pub const Hooks = struct {
 
 pub const BackendError = error{ OutOfMemory, Unsupported };
 
-pub const Created = struct { create: Sandbox.Create, lite: bool, restore: bool };
+pub const Created = struct { create: Runtime.Create, lite: bool, restore: bool };
 
 const Permissions = struct { read: ?Names = null, write: ?Names = null, env: ?Names = null, net: ?Names = null };
 const ScopeLimits = struct { fuel: ?u64 = null, memoryBytes: ?u32 = null };
@@ -82,7 +82,7 @@ const ToolJson = struct {
 const LocaleJson = struct { tag: []const u8, data: Borrowed };
 
 /// A JSON string borrowed from the options text when it holds no escape, as base64 never
-/// does, so a locale file's text takes no room in the sandbox's arena.
+/// does, so a locale file's text takes no room in the runtime's arena.
 const Borrowed = struct {
     text: []const u8,
 
@@ -109,7 +109,7 @@ const CreateJson = struct {
     cwd: ?[]const u8 = null,
     permissions: ?Value = null,
     limits: ?Value = null,
-    env: []const Sandbox.Variable = &.{},
+    env: []const Runtime.Variable = &.{},
     id: ?[]const u8 = null,
     lite: bool = false,
     restore: bool = false,
@@ -124,12 +124,12 @@ pub fn decode(arena: Allocator, text: []const u8) error{ InvalidJson, OutOfMemor
     return data;
 }
 
-/// Read a sandbox's or a view's grants. A key other than read, write, env and net, or a list
-/// that is not of strings, is an option the sandbox does not support.
+/// Read a runtime's or a view's grants. A key other than read, write, env and net, or a list
+/// that is not of strings, is an option the runtime does not support.
 fn permissions(
     arena: Allocator,
     value: ?Value,
-) error{ Unsupported, OutOfMemory }!?Sandbox.Permissions {
+) error{ Unsupported, OutOfMemory }!?Runtime.Permissions {
     const item = value orelse return null;
     if (item == .null) return null;
     const p = std.json.parseFromValueLeaky(Permissions, arena, item, strict_options) catch |err|
@@ -141,7 +141,7 @@ fn permissions(
     return .{ .read = p.read, .write = p.write, .env = p.env, .net = p.net };
 }
 
-/// Read a run's, a view's or a sandbox's limits. An unknown key is an option the sandbox does
+/// Read a run's, a view's or a runtime's limits. An unknown key is an option the runtime does
 /// not support, and a value that is not a whole number in range is a limit it refuses. The
 /// SDK then checks each limit against its parent's.
 fn scopeLimits(value: ?Value) error{ Unsupported, Limit }!ScopeLimits {
@@ -214,8 +214,8 @@ fn knownKeys(
     }
 }
 
-/// Parse `zembed_sandbox_create` options into the Zig SDK's `Create`. Locale files decode
-/// into `scratch`, which the caller may free once the sandbox copied them.
+/// Parse `zembed_runtime_create` options into the Zig SDK's `Create`. Locale files decode
+/// into `scratch`, which the caller may free once the runtime copied them.
 pub fn parseCreate(arena: Allocator, scratch: Allocator, text: []const u8, hooks: Hooks) !Created {
     const json = std.json.parseFromSliceLeaky(CreateJson, arena, text, parse_options) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -224,14 +224,14 @@ pub fn parseCreate(arena: Allocator, scratch: Allocator, text: []const u8, hooks
     // Nested tools keep keys an older core ignores, so only the top level refuses one.
     try knownKeys(CreateJson, arena, text);
     const limits = try scopeLimits(json.limits);
-    // A full sandbox without a JavaScript tool gets the default one, which needs the event hook.
+    // A full runtime without a JavaScript tool gets the default one, which needs the event hook.
     const implied = !json.lite and for (json.tools) |item| {
         if (std.mem.eql(u8, item.type, "javascript")) break false;
     } else true;
-    const tools = try arena.alloc(Sandbox.Tool, json.tools.len + @intFromBool(implied));
+    const tools = try arena.alloc(Runtime.Tool, json.tools.len + @intFromBool(implied));
     for (json.tools, tools[0..json.tools.len]) |item, *tool| tool.* = try parseTool(arena, scratch, item, hooks);
     if (implied) tools[json.tools.len] = try parseTool(arena, scratch, .{ .type = "javascript" }, hooks);
-    const files = try arena.alloc(Sandbox.Seed, json.files.len);
+    const files = try arena.alloc(Runtime.Seed, json.files.len);
     for (json.files, files) |item, *seed| seed.* = .{
         .path = item.path,
         .data = if (item.slot) |slot| data: {
@@ -259,13 +259,13 @@ fn schemaText(arena: Allocator, value: ?Value) !?[]const u8 {
     return try std.json.Stringify.valueAlloc(arena, schema, .{});
 }
 
-// A read-only backend has no change calls, so the sandbox mounts an overlay over it.
+// A read-only backend has no change calls, so the runtime mounts an overlay over it.
 fn served(
-    serve: *const fn (*anyopaque, u32) BackendError!Sandbox.Filesystem.Backend,
+    serve: *const fn (*anyopaque, u32) BackendError!Runtime.Filesystem.Backend,
     owner: *anyopaque,
     place: u32,
     read_only: []const u32,
-) BackendError!Sandbox.Filesystem.Backend {
+) BackendError!Runtime.Filesystem.Backend {
     var backend = try serve(owner, place);
     if (std.mem.findScalar(u32, read_only, place) == null) return backend;
     backend.write = null;
@@ -277,11 +277,11 @@ fn served(
 
 // The backend at `place`: a GitHub repository the core serves, or the host's own storage.
 fn mounted(
-    serve: *const fn (*anyopaque, u32) BackendError!Sandbox.Filesystem.Backend,
+    serve: *const fn (*anyopaque, u32) BackendError!Runtime.Filesystem.Backend,
     hooks: Hooks,
     item: ToolJson,
     place: u32,
-) BackendError!Sandbox.Filesystem.Backend {
+) BackendError!Runtime.Filesystem.Backend {
     for (item.github) |repo| if (repo.place == place) {
         const github = hooks.github orelse return error.Unsupported;
         return github(hooks.owner, place, .{
@@ -306,13 +306,13 @@ fn namesBuiltin(item: ToolJson) bool {
     return std.mem.eql(u8, item.locales[0].tag, builtin_tag) and item.locales[0].data.text.len == 0;
 }
 
-fn parseTool(arena: Allocator, scratch: Allocator, item: ToolJson, hooks: Hooks) !Sandbox.Tool {
+fn parseTool(arena: Allocator, scratch: Allocator, item: ToolJson, hooks: Hooks) !Runtime.Tool {
     const eql = std.mem.eql;
     if (eql(u8, item.type, "javascript")) {
-        const lib = try arena.alloc(Sandbox.Library, item.lib.len);
-        for (item.lib, lib) |name, *entry| entry.* = std.meta.stringToEnum(Sandbox.Library, name) orelse
+        const lib = try arena.alloc(Runtime.Library, item.lib.len);
+        for (item.lib, lib) |name, *entry| entry.* = std.meta.stringToEnum(Runtime.Library, name) orelse
             return error.Unsupported;
-        const locales = try arena.alloc(Sandbox.Locale, item.locales.len);
+        const locales = try arena.alloc(Runtime.Locale, item.locales.len);
         for (item.locales, locales) |entry, *locale| locale.* = .{
             .tag = entry.tag,
             .bytes = decode(scratch, entry.data.text) catch |err| switch (err) {
@@ -349,7 +349,7 @@ fn parseTool(arena: Allocator, scratch: Allocator, item: ToolJson, hooks: Hooks)
         if (item.liveBindings.len != item.live.len * 4 or item.liveBytes.len != item.live.len)
             return error.Unsupported;
         for (item.live) |place| if (item.backend or place >= places) return error.Unsupported;
-        const mounts = try arena.alloc(Sandbox.Filesystem.Mount, item.mounts.len);
+        const mounts = try arena.alloc(Runtime.Filesystem.Mount, item.mounts.len);
         for (item.mounts, mounts, 0..) |path, *entry, i| entry.* = for (item.live, 0..) |place, n| {
             if (place != i) continue;
             const worker = hooks.worker orelse return error.Unsupported;
@@ -375,7 +375,7 @@ fn parseTool(arena: Allocator, scratch: Allocator, item: ToolJson, hooks: Hooks)
     if (!eql(u8, item.type, "tool")) return error.Unsupported;
     // The core marks a whole tool synchronous, so its actions agree or the tool fails.
     const sync = item.actions.len != 0 and item.actions[0].sync;
-    const actions = try arena.alloc(Sandbox.Action, item.actions.len);
+    const actions = try arena.alloc(Runtime.Action, item.actions.len);
     for (item.actions, actions) |spec, *action| {
         if (spec.sync != sync) return error.Unsupported;
         const owner = try arena.create(Action);
@@ -407,9 +407,9 @@ const ScopeJson = struct {
     limits: ?Value = null,
 };
 
-/// Parse `zembed_sandbox_scope` options. An unknown key or a value of the wrong type is an
+/// Parse `zembed_runtime_scope` options. An unknown key or a value of the wrong type is an
 /// option the view does not support.
-pub fn parseScope(arena: Allocator, text: []const u8) !Sandbox.Scope {
+pub fn parseScope(arena: Allocator, text: []const u8) !Runtime.Scope {
     const json = try parseStrict(ScopeJson, arena, text);
     const limits = try scopeLimits(json.limits);
     return .{
@@ -468,9 +468,9 @@ const ExecJson = struct {
     limits: ?Value = null,
 };
 
-/// Parse `zembed_sandbox_exec` options, as strictly as a view's. The exporter sets the event
+/// Parse `zembed_runtime_exec` options, as strictly as a view's. The exporter sets the event
 /// hook.
-pub fn parseExec(arena: Allocator, text: []const u8) !Sandbox.Exec {
+pub fn parseExec(arena: Allocator, text: []const u8) !Runtime.Exec {
     const json = try parseStrict(ExecJson, arena, text);
     const limits = try scopeLimits(json.limits);
     return .{
@@ -580,7 +580,7 @@ fn storedValues(arena: Allocator, value: ?Value) ![]const sdk.Stored {
 }
 
 /// Start a manual cell with the selected interpreter and the common answer journal.
-pub fn spawn(box: *sdk.Sandbox, arena: Allocator, source: []const u8, text: []const u8, previous: ?*sdk.Cell) !sdk.Cell {
+pub fn spawn(box: *sdk.Runtime, arena: Allocator, source: []const u8, text: []const u8, previous: ?*sdk.Cell) !sdk.Cell {
     // The previous cell goes whether or not the new one takes its memory. `js.spawn` owns it
     // from its call, so only the paths before that free it here.
     var spare = previous;

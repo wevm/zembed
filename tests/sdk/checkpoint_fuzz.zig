@@ -6,7 +6,7 @@ const testing = std.testing;
 
 fn exercise(_: void, smith: *testing.Smith) anyerror!void { // tidy: vtable
     const gpa = testing.allocator;
-    var box = try sdk.Sandbox.create(gpa, testing.io, .{ .tools = &.{ sdk.sh(), sdk.fs(.{}) } });
+    var box = try sdk.Runtime.create(gpa, testing.io, .{ .tools = &.{ sdk.sh(), sdk.fs(.{}) } });
     defer box.deinit();
     var cell = try box.sh.spawn("printf A >> log; pack; send", .{
         .deterministic = .{ .seed = 42, .started_at = 1 },
@@ -24,7 +24,7 @@ fn exercise(_: void, smith: *testing.Smith) anyerror!void { // tidy: vtable
     saved[pos] ^= input[2];
     const size = if (input[2] == 0) pos else end;
     std.crypto.hash.sha2.Sha256.hash(saved[0..size], saved[size..][0..32], .{});
-    var next = try sdk.Sandbox.create(gpa, testing.io, .{ .tools = &.{ sdk.sh(), sdk.fs(.{}) } });
+    var next = try sdk.Runtime.create(gpa, testing.io, .{ .tools = &.{ sdk.sh(), sdk.fs(.{}) } });
     defer next.deinit();
     if (next.sh.restoreCheckpoint(saved[0 .. size + 32], &.{})) |recovered| {
         var resumed = recovered;

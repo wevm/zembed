@@ -119,7 +119,7 @@ pub const Owner = struct {
 
     /// Publishes every edit a script made to `tree` since the last head in one swap, so a
     /// kill leaves all of them or none (009-durability D3). The caller holds the file lock
-    /// and calls this before a script's result, wait or checkpoint leaves the sandbox (D2).
+    /// and calls this before a script's result, wait or checkpoint leaves the runtime (D2).
     pub fn sync(self: *Owner, tree: *fs.Volume) Error!void {
         if (tree.revision == self.image.revision) return;
         assert(tree.revision > self.image.revision);

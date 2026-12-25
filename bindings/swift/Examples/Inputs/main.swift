@@ -1,10 +1,10 @@
 // Attach JSON context and single-use bytes to one cell, and receive its messages as events.
 import Zembed
 
-let sandbox = try await Sandbox.create()
+let runtime = try await Runtime.create()
 
 // The source stays fixed. Only the context changes between cells.
-let cell = try sandbox.js.spawn(
+let cell = try runtime.js.spawn(
   """
   import * as cell from 'zembed:cell'
   const data = cell.bytes.take('input')

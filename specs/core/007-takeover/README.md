@@ -72,15 +72,15 @@ earlier owner wrote, and a rerun of the same named run reaches the same keys.
 A hop goes out only after its claim commits with `stored`. A lost commit reply or a takeover
 keeps the hop at home. A fenced owner's guest reads `OwnershipLost`.
 
-Reconciliation takes evidence from outside the sandbox, such as the provider's request log.
+Reconciliation takes evidence from outside the runtime, such as the provider's request log.
 A reply saves the outcome for every rerun. Evidence that the request never arrived releases
-the hop, and only then may a run send it again. The sandbox never infers either outcome.
+the hop, and only then may a run send it again. The runtime never infers either outcome.
 
 ```ts
 // A new owner settles what a crashed owner left uncertain.
-await using sandbox = await Sandbox.restore({ store, tools: [network({ transport })] })
-for (const hop of await sandbox.net.uncertain())
-  await sandbox.net.reconcile(hop.id, await provider.lookup(hop.url))
+await using runtime = await Runtime.restore({ store, tools: [network({ transport })] })
+for (const hop of await runtime.net.uncertain())
+  await runtime.net.reconcile(hop.id, await provider.lookup(hop.url))
 ```
 
 The live owner may still finish its own claim, so `uncertain` omits it and `reconcile`

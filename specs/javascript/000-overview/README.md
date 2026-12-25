@@ -14,10 +14,10 @@ cost of execution depend on the size of the whole live program.
 
 ## Design
 
-The [sandbox](../../core/000-overview/README.md) starts a fresh cell for each `sandbox.js.exec` call.
+The [runtime](../../core/000-overview/README.md) starts a fresh cell for each `runtime.js.exec` call.
 The cell owns the JavaScript continuation and charges [fuel](../013-fuel/README.md).
 The host sets the limit and decides which tools the cell may call. The owner can drive a cell
-manually with `sandbox.js.spawn` or keep a realm across turns with `sandbox.js.session.create()`.
+manually with `runtime.js.spawn` or keep a realm across turns with `runtime.js.session.create()`.
 
 ### Separate the machine from its host
 

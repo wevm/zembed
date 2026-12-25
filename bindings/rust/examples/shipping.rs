@@ -1,15 +1,15 @@
-//! Quote a parcel without sending the order or the sandbox to the carrier.
+//! Quote a parcel without sending the order or the runtime to the carrier.
 mod support;
-use zembed::{Call, Sandbox, sandbox};
+use zembed::{Call, Runtime, runtime};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     support::block_on(run())
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox =
-        Sandbox::create(sandbox::Create::default().tools(vec![sandbox::sh(), sandbox::python()]))?;
-    let mut order = sandbox
+    let runtime =
+        Runtime::create(runtime::Create::default().tools(vec![runtime::sh(), runtime::python()]))?;
+    let mut order = runtime
         .sh
         .spawn(r#"python -c 'print(48 + int(tools.freight("Lisbon")))'"#)?;
 

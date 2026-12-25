@@ -1,13 +1,13 @@
-//! Build, validate and start sandboxes from runtime images through the public `image` module.
+//! Build, validate and start runtimes from setup images through the public `image` module.
 #[path = "support.test.rs"]
 mod support;
 
 use std::sync::Arc;
 use support::wait;
-use zembed::{Output, Sandbox, SessionOptions, image, sandbox};
+use zembed::{Output, Runtime, SessionOptions, image, runtime};
 
 #[test]
-fn runtime_images_start_every_cell_from_setup() -> Result<(), Box<dyn std::error::Error>> {
+fn setup_images_start_every_cell_from_setup() -> Result<(), Box<dyn std::error::Error>> {
     let ledger = "(() => { let total = 5; globalThis.ledger = { add: (n) => total += n } })()";
     let bytes = image::build(&image::BuildOptions {
         scripts: vec![ledger.into(), "globalThis.rate = 2".into()],
@@ -15,22 +15,22 @@ fn runtime_images_start_every_cell_from_setup() -> Result<(), Box<dyn std::error
     })?;
     image::validate(&bytes)?;
     let shared: Arc<[u8]> = bytes.clone().into();
-    let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
+    let runtime = Runtime::with_tool(runtime::JavaScriptOptions {
         image: Some(Arc::clone(&shared)),
         ..Default::default()
     })?;
     // Each fresh run and child starts at the setup state, so the totals never accumulate.
     let text = |run: zembed::Run| run.output;
     for _ in 0..2 {
-        let run = wait(sandbox.js.exec("text(ledger.add(7) * rate)"))?;
+        let run = wait(runtime.js.exec("text(ledger.add(7) * rate)"))?;
         assert_eq!(text(run), [Output::Text("24".into())]);
     }
     let child = "const c = await tools.js.exec('text(ledger.add(1))'); text(c.output[0].text)";
     assert_eq!(
-        text(wait(sandbox.js.exec(child))?),
+        text(wait(runtime.js.exec(child))?),
         [Output::Text("6".into())]
     );
-    let mut session = sandbox.js.session().create(SessionOptions::default())?;
+    let mut session = runtime.js.session().create(SessionOptions::default())?;
     assert_eq!(
         text(wait(session.exec("text(ledger.add(1))"))?),
         [Output::Text("6".into())]
@@ -40,13 +40,13 @@ fn runtime_images_start_every_cell_from_setup() -> Result<(), Box<dyn std::error
         [Output::Text("7".into())]
     );
     let snapshot = session.snapshot()?;
-    let mut restored = sandbox.js.session().restore(&snapshot)?;
+    let mut restored = runtime.js.session().restore(&snapshot)?;
     assert_eq!(
         text(wait(restored.exec("text(ledger.add(1))"))?),
         [Output::Text("8".into())]
     );
-    // A sandbox on another image refuses the checkpoint as stale, not as damaged bytes.
-    let plain = Sandbox::with_tool(sandbox::JavaScriptOptions::default())?;
+    // A runtime on another image refuses the checkpoint as stale, not as damaged bytes.
+    let plain = Runtime::with_tool(runtime::JavaScriptOptions::default())?;
     assert!(matches!(
         plain.js.session().restore(&snapshot),
         Err(zembed::Error::StaleSnapshot(_))
@@ -68,12 +68,12 @@ fn damaged_images_and_impure_setup_are_refused() -> Result<(), Box<dyn std::erro
     }
     let truncated = bytes.get(..bytes.len() - 16).ok_or("short image")?;
     for bad in [damaged.as_slice(), truncated, &[0_u8; 4]] {
-        assert_eq!(image::validate(bad), Err(sandbox::HostError::InvalidImage));
-        let created = Sandbox::with_tool(sandbox::JavaScriptOptions {
+        assert_eq!(image::validate(bad), Err(runtime::HostError::InvalidImage));
+        let created = Runtime::with_tool(runtime::JavaScriptOptions {
             image: Some(bad.into()),
             ..Default::default()
         });
-        assert!(matches!(created, Err(sandbox::HostError::InvalidImage)));
+        assert!(matches!(created, Err(runtime::HostError::InvalidImage)));
     }
     for (script, name) in [
         ("Date.now()", "ClockDuringSetup: "),
@@ -88,7 +88,7 @@ fn damaged_images_and_impure_setup_are_refused() -> Result<(), Box<dyn std::erro
             ..Default::default()
         });
         assert!(
-            matches!(&failed, Err(sandbox::HostError::ImageSetup(text)) if text.starts_with(name)),
+            matches!(&failed, Err(runtime::HostError::ImageSetup(text)) if text.starts_with(name)),
             "{script}: {failed:?}"
         );
     }
@@ -98,26 +98,26 @@ fn damaged_images_and_impure_setup_are_refused() -> Result<(), Box<dyn std::erro
             scripts: Vec::new(),
             memory_bytes: Some(memory_bytes),
         });
-        assert_eq!(refused, Err(sandbox::HostError::Limit));
+        assert_eq!(refused, Err(runtime::HostError::Limit));
     }
     Ok(())
 }
 
 #[cfg(feature = "intl")]
 #[test]
-fn runtime_images_add_a_locale_beyond_the_default() -> Result<(), Box<dyn std::error::Error>> {
-    // The linked Intl image formats English. A locale script adds German to a runtime image.
+fn setup_images_add_a_locale_beyond_the_default() -> Result<(), Box<dyn std::error::Error>> {
+    // The linked Intl image formats English. A locale script adds German to a setup image.
     let bytes = image::build(&image::BuildOptions {
         scripts: vec![include_str!("../../../src/lib/intl/locales/de.js").into()],
         ..Default::default()
     })?;
-    let german = Sandbox::with_tool(sandbox::JavaScriptOptions {
+    let german = Runtime::with_tool(runtime::JavaScriptOptions {
         image: Some(bytes.into()),
         ..Default::default()
     })?;
-    let english = Sandbox::with_tool(sandbox::JavaScriptOptions::default())?;
+    let english = Runtime::with_tool(runtime::JavaScriptOptions::default())?;
     // Expected values follow ECMA-402 and CLDR's de data: phonebook order sorts ä as ae. The
-    // English sandbox sorts by the root order, ä before ad.
+    // English runtime sorts by the root order, ä before ad.
     let probe = "const utc = { timeZone: 'UTC', dateStyle: 'long' }
       text([new Intl.NumberFormat('de-DE').format(1234.5),
         new Intl.DateTimeFormat('de-DE', utc).format(0),

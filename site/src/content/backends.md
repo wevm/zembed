@@ -11,15 +11,15 @@ flowchart LR
   route --> live["Live mount"]
 ```
 
-Pass the backend to the `fs` tool. The host API, guest `tools.fs` and the [Node library](#node-fs) then read the same storage. The sandbox keeps no copy, so an outside change reaches the next read. A backend answers seven calls on paths relative to its root, listed in the [backend contract](#backend-contract). Set `root` to show it at another absolute path, such as `/project`.
+Pass the backend to the `fs` tool. The host API, guest `tools.fs` and the [Node library](#node-fs) then read the same storage. The runtime keeps no copy, so an outside change reaches the next read. A backend answers seven calls on paths relative to its root, listed in the [backend contract](#backend-contract). Set `root` to show it at another absolute path, such as `/project`.
 
 **Mounts.** Set `mounts` to show several backends at their own paths beside the private `/work` tree. A path reaches the mount with its longest whole-segment prefix, so `/repos/app` never serves `/repos/application`. A mount point appears in its parent's listing. A rename across mounts fails with `cross-device`, and removing a mount point fails with `busy`. Creation rejects `mounts` with `backend`, and [permissions](#permissions) apply on top of every backend.
 
-**Example: keep an invoice report in a map.** A script writes a total, and then the storage corrects the file outside the sandbox.
+**Example: keep an invoice report in a map.** A script writes a total, and then the storage corrects the file outside the runtime.
 
 ```ts
 // Keep /work in a Map. Each key is a path relative to /work.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import type { Files } from 'zembed'
 import { fs } from 'zembed/tools'
 
@@ -67,11 +67,11 @@ const backend: Files.Backend = {
   write: (path, data) => void entries.set(path, data),
 }
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [fs({ backend })], // [!code highlight]
 })
 
-await sandbox.js.exec(`
+await runtime.js.exec(`
   await tools.fs.mkdir('report')
   const cents = 1999 + 2201
   await tools.fs.writeFile('report/total.txt', String(cents))
@@ -80,7 +80,7 @@ await sandbox.js.exec(`
 const total = entries.get('/report/total.txt') as Uint8Array // [!code highlight]
 console.log(new TextDecoder().decode(total)) // 4200
 entries.set('/report/total.txt', new TextEncoder().encode('3900'))
-console.log(await sandbox.fs.readFile('report/total.txt', 'utf8'))
+console.log(await runtime.fs.readFile('report/total.txt', 'utf8'))
 // 3900
 ```
 
@@ -89,7 +89,7 @@ console.log(await sandbox.fs.readFile('report/total.txt', 'utf8'))
 const Memory = struct {
     gpa: std.mem.Allocator,
     files: std.StringArrayHashMapUnmanaged(?[]u8) = .empty,
-    const Failure = sdk.Sandbox.Filesystem.Failure;
+    const Failure = sdk.Runtime.Filesystem.Failure;
 
     fn deinit(self: *@This()) void {
         for (self.files.keys(), self.files.values()) |key, value| {
@@ -99,7 +99,7 @@ const Memory = struct {
         self.files.deinit(self.gpa);
     }
 
-    fn backend(self: *@This()) sdk.Sandbox.Filesystem.Backend {
+    fn backend(self: *@This()) sdk.Runtime.Filesystem.Backend {
         return .{
             .context = self,
             .read = read,
@@ -168,7 +168,7 @@ const Memory = struct {
     fn list(
         context: ?*anyopaque,
         path: []const u8,
-        entries: *sdk.Sandbox.Filesystem.Entries,
+        entries: *sdk.Runtime.Filesystem.Entries,
     ) Failure!void {
         const self = from(context);
         const base = if (std.mem.eql(u8, path, "/")) "" else path;
@@ -178,7 +178,7 @@ const Memory = struct {
             if (key[base.len] != '/') continue;
             const name = key[base.len + 1 ..];
             if (std.mem.findScalar(u8, name, '/') != null) continue;
-            const kind: sdk.Sandbox.Filesystem.Kind =
+            const kind: sdk.Runtime.Filesystem.Kind =
                 if (value == null) .directory else .file;
             try entries.add(name, kind);
         }
@@ -187,7 +187,7 @@ const Memory = struct {
     fn stat(
         context: ?*anyopaque,
         path: []const u8,
-    ) Failure!sdk.Sandbox.Filesystem.Stat {
+    ) Failure!sdk.Runtime.Filesystem.Stat {
         if (std.mem.eql(u8, path, "/"))
             return .{ .kind = .directory };
         const entry = from(context).files.get(path) orelse
@@ -231,12 +231,12 @@ const Memory = struct {
 };
 var memory: Memory = .{ .gpa = init.gpa };
 defer memory.deinit();
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{sdk.fs(.{ .backend = memory.backend() })}, // [!code highlight]
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
-var run = try sandbox.js.exec(
+var run = try runtime.js.exec(
     \\await tools.fs.mkdir('report')
     \\const cents = 1999 + 2201
     \\await tools.fs.writeFile('report/total.txt', String(cents))
@@ -247,7 +247,7 @@ const total = "/report/total.txt";
 std.debug.print("{s}\n", .{memory.files.get(total).?.?}); // 4200 // [!code highlight]
 try memory.put(total, try init.gpa.dupe(u8, "3900"));
 var buffer: [8]u8 = undefined;
-const data = try sandbox.fs.readFile(.{
+const data = try runtime.fs.readFile(.{
     .path = "report/total.txt",
     .buffer = &buffer,
 });
@@ -258,7 +258,7 @@ std.debug.print("{s}\n", .{data}); // 3900
 // Keep /work in a map. None marks a directory, and / is implicit.
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use zembed::sandbox::files::backend::{
+use zembed::runtime::files::backend::{
     Backend, Entry, Failure, Kind, Stat,
 };
 
@@ -376,12 +376,12 @@ impl Backend for Memory {
 }
 
 let storage = Arc::new(Memory::default());
-let sandbox = Sandbox::with_tool(sandbox::FsOptions {
+let runtime = Runtime::with_tool(runtime::FsOptions {
     backend: Some(storage.clone()), // [!code highlight]
     ..Default::default()
 })?;
 
-sandbox
+runtime
     .js
     .exec(
         "
@@ -396,7 +396,7 @@ let total = "/report/total.txt";
 assert_eq!(storage.map()[total], Some(b"4200".to_vec())); // [!code highlight]
 storage.map().insert(total.into(), Some(b"3900".to_vec()));
 assert_eq!(
-    sandbox.fs.read_file_utf8(b"report/total.txt").await?,
+    runtime.fs.read_file_utf8(b"report/total.txt").await?,
     "3900"
 );
 ```
@@ -466,9 +466,9 @@ final class Memory: Backend, @unchecked Sendable {
 }
 
 let storage = Memory()
-let sandbox = try await Sandbox.with(fs(backend: storage)) // [!code highlight]
+let runtime = try await Runtime.with(fs(backend: storage)) // [!code highlight]
 
-_ = try await sandbox.js.exec(
+_ = try await runtime.js.exec(
   """
   await tools.fs.mkdir('report')
   const cents = 1999 + 2201
@@ -478,30 +478,30 @@ _ = try await sandbox.js.exec(
 let total = "/report/total.txt"
 precondition(storage[total] == .some(Array("4200".utf8))) // [!code highlight]
 storage[total] = .some(Array("3900".utf8))
-let reread = try await sandbox.fs.readFile("report/total.txt", encoding: "utf8")
+let reread = try await runtime.fs.readFile("report/total.txt", encoding: "utf8")
 precondition(reread == "3900")
 ```
 
 The storage holds `4200` under `/report/total.txt`, with no `/work` prefix. After the storage writes `3900`, the host's next read returns `3900`.
 
-**Read-only mounts keep edits private.** A backend without `write` never changes, such as a repository at a pinned commit. The sandbox keeps writes, removals, renames and metadata changes there in its private tree. A file moves by copy, and a directory moves by redirect without reading its files. A removed path stays hidden. A store accepts only read-only mounts and saves those edits.
+**Read-only mounts keep edits private.** A backend without `write` never changes, such as a repository at a pinned commit. The runtime keeps writes, removals, renames and metadata changes there in its private tree. A file moves by copy, and a directory moves by redirect without reading its files. A removed path stays hidden. A store accepts only read-only mounts and saves those edits.
 
-**Changes travel as records.** `sandbox.fs.changes(mount)` returns the private edits and the backend's `version`. `sandbox.fs.apply(mount, changes, { base })` merges another sandbox's record, all or none. `base` is the record the other sandbox started from. A path both sides changed differently returns `conflict` and changes nothing. A [checkpoint](#snapshots) keeps edits over a read-only mount with a stable version.
+**Changes travel as records.** `runtime.fs.changes(mount)` returns the private edits and the backend's `version`. `runtime.fs.apply(mount, changes, { base })` merges another runtime's record, all or none. `base` is the record the other runtime started from. A path both sides changed differently returns `conflict` and changes nothing. A [checkpoint](#snapshots) keeps edits over a read-only mount with a stable version.
 
 **GitHub repositories.** `github({ owner, repo, ref, token, preload, fetch })` from `zembed/backends` mounts a repository read-only. Create pins the ref's commit and loads the file list in one Git Trees call. Each file loads on first read, checked against its blob SHA. `preload` loads matching files during create for synchronous readers such as `readFileSync`. A missing repository fails create with `not-found`. TypeScript sends each request through `fetch`, which defaults to the global one. A tree that GitHub truncates loads one directory at a time.
 
-**Live mounts.** `live({ maxBytes, worker, binding })` leaves a mount to one outside worker, which owns its files and effect journal. Guest calls receive `Denied` there. Only the host reaches the worker, through `sandbox.fs.claim(mount)`, which fences every older session with a new epoch. Each effect reads, appends or replaces one file under a caller-stable ID. A retry returns the saved reply, and a changed request under that ID fails with `conflict`.
+**Live mounts.** `live({ maxBytes, worker, binding })` leaves a mount to one outside worker, which owns its files and effect journal. Guest calls receive `Denied` there. Only the host reaches the worker, through `runtime.fs.claim(mount)`, which fences every older session with a new epoch. Each effect reads, appends or replaces one file under a caller-stable ID. A retry returns the saved reply, and a changed request under that ID fails with `conflict`.
 
 **Example: append to a notes log.** The host claims `/notes`, and the append reaches the worker.
 
 ```ts
 // Append to a notes log that an outside worker owns.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { live } from 'zembed/backends'
 import { fs } from 'zembed/tools'
 
 let log = new Uint8Array()
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [
     fs({
       mounts: {
@@ -519,7 +519,7 @@ await using sandbox = await Sandbox.create({
   ],
 })
 
-const session = await sandbox.fs.claim('/notes') // [!code highlight]
+const session = await runtime.fs.claim('/notes') // [!code highlight]
 const reply = await session.execute({
   bytes: new TextEncoder().encode('Paid invoice 42'),
   id: 'note-1',
@@ -544,15 +544,15 @@ const Log = struct {
         return .{ .bytes = bytes, .revision = 2 };
     }
 };
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/notes", .live = .{
         .max_bytes = 1024,
         .worker = .{ .execute = Log.execute },
     } }} })},
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
-const session = try sandbox.fs.claim("/notes"); // [!code highlight]
+const session = try runtime.fs.claim("/notes"); // [!code highlight]
 const reply = try session.execute(init.arena.allocator(), .{
     .id = "note-1",
     .path = "/notes/log",
@@ -565,7 +565,7 @@ std.debug.print("{s}\n", .{reply.bytes}); // Paid invoice 42
 ```rust
 // Append to a notes log that an outside worker owns.
 use std::sync::{Arc, Mutex};
-use zembed::sandbox::files::live::{
+use zembed::runtime::files::live::{
     Answer, Op, Reply, Request, Worker,
 };
 
@@ -582,7 +582,7 @@ impl Worker for Log {
     }
 }
 
-let sandbox = Sandbox::with_tool(sandbox::FsOptions {
+let runtime = Runtime::with_tool(runtime::FsOptions {
     mounts: vec![(
         "/notes".into(),
         Arc::new(zembed::backends::live(
@@ -593,7 +593,7 @@ let sandbox = Sandbox::with_tool(sandbox::FsOptions {
     ..Default::default()
 })?;
 
-let session = sandbox.fs.claim("/notes").await?; // [!code highlight]
+let session = runtime.fs.claim("/notes").await?; // [!code highlight]
 let reply = session
     .execute(&Request {
         id: "note-1".into(),
@@ -621,12 +621,12 @@ actor Log: LiveWorker {
   }
 }
 
-let sandbox = try await Sandbox.with(
+let runtime = try await Runtime.with(
   fs(mounts: [
     "/notes": live(maxBytes: 1024, worker: Log())
   ]))
 
-let session = try await sandbox.fs.claim("/notes") // [!code highlight]
+let session = try await runtime.fs.claim("/notes") // [!code highlight]
 let reply = try await session.execute(
   LiveRequest(
     id: "note-1", path: "/notes/log", op: .append,
@@ -638,4 +638,4 @@ The reply holds `Paid invoice 42`. A retry with ID `note-1` returns the saved re
 
 > **Host directories**
 >
-> The sandbox sends only canonical paths below `/`, without `.` or `..` components. A backend over a host directory still checks symlinks before it follows one.
+> The runtime sends only canonical paths below `/`, without `.` or `..` components. A backend over a host directory still checks symlinks before it follows one.

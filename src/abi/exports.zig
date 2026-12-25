@@ -1,4 +1,4 @@
-//! The sandbox core's C ABI (specs/core/006-host-abi), declared in include/zembed.h. Each
+//! The runtime core's C ABI (specs/core/006-host-abi), declared in include/zembed.h. Each
 //! export translates JSON and handles onto the Zig SDK and never decides a rule itself.
 //! Hosts drive runs, turns and cells by step and settle, so no export blocks on host work.
 const std = @import("std");
@@ -20,7 +20,7 @@ pub const cache_init = config.cache_init;
 pub const trust_recycle = true;
 const Io = std.Io;
 const Arena = std.heap.ArenaAllocator;
-const Sandbox = sdk.Sandbox;
+const Runtime = sdk.Runtime;
 // A single-threaded wasm build has no thread-safe allocator and needs none. Small allocations
 // stay in the core even when the host supplies blocks: a call into the host per allocation
 // slowed Nanocode's reused store row by 10%.
@@ -87,7 +87,7 @@ const Spare = struct {
     }
 };
 // A freestanding build has no threads, files or clock of its own, so it runs on `Plain`.
-const Runtime = if (freestanding) Plain else Io.Threaded;
+const Threads = if (freestanding) Plain else Io.Threaded;
 
 /// The `Io` of a freestanding build: one thread, no cancelation, and the embedder's clock and
 /// entropy. The embedder links `zembed_wall_ms`, `zembed_monotonic_ms` and `zembed_seed`.
@@ -183,7 +183,7 @@ fn status(err: anytype) i32 {
 }
 
 /// The status of a cell call's error. A cell names each limit it refuses `InvalidLimit`, so
-/// no SDK reads a cell's `Limit` apart from a sandbox's.
+/// no SDK reads a cell's `Limit` apart from a runtime's.
 fn cellStatus(err: anytype) i32 {
     return cellCode(status(err));
 }
@@ -203,11 +203,11 @@ fn index(comptime name: []const u8) i32 {
     @compileError("no status " ++ name);
 }
 
-// One sandbox: its I/O, the parsed options its slices borrow, and the host's callbacks.
+// One runtime: its I/O, the parsed options its slices borrow, and the host's callbacks.
 const Box = struct {
-    threaded: Runtime,
+    threaded: Threads,
     arena: Arena,
-    sandbox: Sandbox,
+    runtime: Runtime,
     host: Host,
     /// The job whose step runs now. Session events reach it through the JavaScript hook.
     sink: ?*Job = null,
@@ -220,35 +220,35 @@ const Box = struct {
     /// The GitHub repositories the core serves, each fetching through one of `remotes`.
     repos: std.ArrayList(*sdk.github.GitHub) = .empty,
     /// The page spans of the last read a JavaScript host made through `zembed_wasm_fs_read`.
-    runs: Sandbox.Files.Runs = .{ .gpa = gpa },
+    runs: Runtime.Files.Runs = .{ .gpa = gpa },
     /// Live view handles. Each holds the box until released.
     views: u32 = 0,
     released: bool = false,
 };
 
-/// A sandbox or one of its views. The owner handle holds the box.
+/// A runtime or one of its views. The owner handle holds the box.
 const Handle = struct {
     box: *Box,
-    view: ?Sandbox.View,
+    view: ?Runtime.View,
 
-    fn scoped(self: *const Handle) Sandbox.Scoped {
+    fn scoped(self: *const Handle) Runtime.Scoped {
         if (self.view) |view| return view.js;
-        return self.box.sandbox.js.scoped;
+        return self.box.runtime.js.scoped;
     }
 
-    fn files(self: *const Handle) Sandbox.Files {
+    fn files(self: *const Handle) Runtime.Files {
         if (self.view) |view| return view.fs;
-        return self.box.sandbox.fs;
+        return self.box.runtime.fs;
     }
 
-    fn shell(self: *const Handle) Sandbox.Shell {
+    fn shell(self: *const Handle) Runtime.Shell {
         if (self.view) |view| return view.sh;
-        return self.box.sandbox.sh;
+        return self.box.runtime.sh;
     }
 
-    fn python(self: *const Handle) Sandbox.Python {
+    fn python(self: *const Handle) Runtime.Python {
         if (self.view) |view| return view.py;
-        return self.box.sandbox.py;
+        return self.box.runtime.py;
     }
 };
 
@@ -288,7 +288,7 @@ const Session = struct {
 const Job = struct {
     box: *Box,
     arena: Arena,
-    kind: union(enum) { steps: *sdk.Steps, cell: sdk.Cell, turn: sdk.Turn, invoke: Invoke, script: Sandbox.Stepping },
+    kind: union(enum) { steps: *sdk.Steps, cell: sdk.Cell, turn: sdk.Turn, invoke: Invoke, script: Runtime.Stepping },
     /// A shell or Python run, whose result is the cell's value.
     exec: bool = false,
     events: Io.Writer.Allocating,
@@ -313,7 +313,7 @@ const Job = struct {
 
 // An admitted invoke: one tool work item, then the handler's answer.
 const Invoke = struct {
-    pending: *Sandbox.Invoking,
+    pending: *Runtime.Invoking,
     reported: bool = false,
     answer: ?sdk.Answer = null,
 };
@@ -389,7 +389,7 @@ fn runAction(context: ?*anyopaque, _: Io, call: sdk.Invocation) Io.Cancelable!sd
     return .{ .value = text };
 }
 
-fn unreachableSend(_: ?*anyopaque, _: Io, _: Sandbox.Network.Hop) Io.Cancelable!Sandbox.Network.Reply {
+fn unreachableSend(_: ?*anyopaque, _: Io, _: Runtime.Network.Hop) Io.Cancelable!Runtime.Network.Reply {
     return .{ .message = "Unsupported" };
 }
 
@@ -411,19 +411,19 @@ fn record(job: *Job, event: sdk.Event) void {
     job.count += 1;
 }
 
-export fn zembed_sandbox_create(options: Str, host: ?*const Host, out: *?*Handle) i32 {
-    return zembed_sandbox_open(options, host, null, out);
+export fn zembed_runtime_create(options: Str, host: ?*const Host, out: *?*Handle) i32 {
+    return zembed_runtime_open(options, host, null, out);
 }
 
-/// Creates or restores a sandbox whose private files persist in `store`. The host releases
-/// the store only after every sandbox on it.
-export fn zembed_sandbox_open(options: Str, host: ?*const Host, store: ?*sdk.Sandbox.Store, out: *?*Handle) i32 {
+/// Creates or restores a runtime whose private files persist in `store`. The host releases
+/// the store only after every runtime on it.
+export fn zembed_runtime_open(options: Str, host: ?*const Host, store: ?*sdk.Runtime.Store, out: *?*Handle) i32 {
     out.* = null;
     const box = gpa.create(Box) catch return comptime index("OutOfMemory");
     box.* = .{
         .threaded = .init(gpa, .{}),
         .arena = .init(gpa),
-        .sandbox = undefined,
+        .runtime = undefined,
         .host = std.mem.zeroes(Host),
     };
     // A host built against an older header passes a shorter struct, whose missing fields
@@ -438,11 +438,11 @@ export fn zembed_sandbox_open(options: Str, host: ?*const Host, store: ?*sdk.San
         gpa.destroy(box);
         return status(err);
     };
-    box.sandbox = created;
+    box.runtime = created;
     box.host.files = null;
     box.host.files_len = 0;
     const handle = gpa.create(Handle) catch {
-        box.sandbox.deinit();
+        box.runtime.deinit();
         dropArena(box);
         box.threaded.deinit();
         gpa.destroy(box);
@@ -454,7 +454,7 @@ export fn zembed_sandbox_open(options: Str, host: ?*const Host, store: ?*sdk.San
 }
 
 // The host's file storage at one index, which the volume borrows while the box lives.
-fn remoteOf(owner: *anyopaque, place: u32) wire.BackendError!sdk.Sandbox.Filesystem.Backend {
+fn remoteOf(owner: *anyopaque, place: u32) wire.BackendError!sdk.Runtime.Filesystem.Backend {
     const box: *Box = @ptrCast(@alignCast(owner));
     const remote = try remoteAt(box, place);
     return remote.backend();
@@ -468,7 +468,7 @@ fn workerOf(owner: *anyopaque, place: u32) wire.BackendError!sdk.live.Worker {
 }
 
 // A GitHub repository the core serves at one index. Its host only fetches.
-fn githubOf(owner: *anyopaque, place: u32, options: sdk.github.Options) wire.BackendError!sdk.Sandbox.Filesystem.Backend {
+fn githubOf(owner: *anyopaque, place: u32, options: sdk.github.Options) wire.BackendError!sdk.Runtime.Filesystem.Backend {
     const box: *Box = @ptrCast(@alignCast(owner));
     const remote = try remoteAt(box, place);
     const arena = box.arena.allocator();
@@ -504,9 +504,9 @@ fn dropArena(box: *Box) void {
     box.arena.deinit();
 }
 
-fn create(box: *Box, text: []const u8, store: ?*sdk.Sandbox.Store) !Sandbox {
+fn create(box: *Box, text: []const u8, store: ?*sdk.Runtime.Store) !Runtime {
     const arena = box.arena.allocator();
-    // The sandbox copies each locale file, so the decoded files go when create returns.
+    // The runtime copies each locale file, so the decoded files go when create returns.
     var scratch = Arena.init(gpa);
     defer scratch.deinit();
     const parsed = try wire.parseCreate(arena, scratch.allocator(), text, .{
@@ -530,11 +530,11 @@ fn create(box: *Box, text: []const u8, store: ?*sdk.Sandbox.Store) !Sandbox {
     };
     const io = box.threaded.io();
     if (parsed.lite) {
-        if (parsed.restore) return Sandbox.restoreLite(gpa, io, options);
-        return Sandbox.createLite(gpa, io, options);
+        if (parsed.restore) return Runtime.restoreLite(gpa, io, options);
+        return Runtime.createLite(gpa, io, options);
     }
-    if (parsed.restore) return Sandbox.restore(gpa, io, options);
-    return Sandbox.create(gpa, io, options);
+    if (parsed.restore) return Runtime.restore(gpa, io, options);
+    return Runtime.create(gpa, io, options);
 }
 
 // The host's file slots as slices, which point at its bytes in place.
@@ -548,13 +548,13 @@ fn slotsOf(arena: Allocator, host: Host) ![]const []const u8 {
 
 fn retire(box: *Box) void {
     if (!box.released or box.views != 0) return;
-    box.sandbox.deinit();
+    box.runtime.deinit();
     dropArena(box);
     box.threaded.deinit();
     gpa.destroy(box);
 }
 
-export fn zembed_sandbox_release(handle: *Handle) void {
+export fn zembed_runtime_release(handle: *Handle) void {
     const box = handle.box;
     if (handle.view == null) {
         box.released = true;
@@ -563,29 +563,29 @@ export fn zembed_sandbox_release(handle: *Handle) void {
     retire(box);
 }
 
-export fn zembed_sandbox_close(handle: *Handle) void {
-    handle.box.sandbox.close();
+export fn zembed_runtime_close(handle: *Handle) void {
+    handle.box.runtime.close();
 }
 
-export fn zembed_sandbox_revoke(handle: *Handle) void {
-    const view = handle.view orelse return handle.box.sandbox.close();
+export fn zembed_runtime_revoke(handle: *Handle) void {
+    const view = handle.view orelse return handle.box.runtime.close();
     view.revoke();
 }
 
-fn viewHandle(box: *Box, view: Sandbox.View) error{OutOfMemory}!*Handle {
+fn viewHandle(box: *Box, view: Runtime.View) error{OutOfMemory}!*Handle {
     const handle = try gpa.create(Handle);
     handle.* = .{ .box = box, .view = view };
     box.views += 1;
     return handle;
 }
 
-export fn zembed_sandbox_scope(handle: *Handle, options: Str, out: *?*Handle) i32 {
+export fn zembed_runtime_scope(handle: *Handle, options: Str, out: *?*Handle) i32 {
     if (handle.box.calling.held()) return comptime index("Busy");
     out.* = null;
     const box = handle.box;
-    // A scope's slices live as long as the sandbox, as the owner's arena keeps them.
+    // A scope's slices live as long as the runtime, as the owner's arena keeps them.
     const scope = wire.parseScope(box.arena.allocator(), options.slice()) catch |err| return status(err);
-    const view = (if (handle.view) |v| v.scope(scope) else box.sandbox.scope(scope)) catch |err|
+    const view = (if (handle.view) |v| v.scope(scope) else box.runtime.scope(scope)) catch |err|
         return status(err);
     out.* = viewHandle(box, view) catch return comptime index("OutOfMemory");
     return 0;
@@ -600,11 +600,11 @@ export fn zembed_sink_reserve(sink: *backend.Sink, len: u32) ?[*]u8 {
 /// Opens a store under a 32-byte key. A null path keeps files in this process, and a path
 /// opens SQLite in a core built with `-Dsqlite`. A null key draws one from the clock-free
 /// entropy of a temporary I/O instance.
-export fn zembed_store_open(path: ?[*:0]const u8, key: ?*const [32]u8, out: *?*sdk.Sandbox.Store) i32 {
+export fn zembed_store_open(path: ?[*:0]const u8, key: ?*const [32]u8, out: *?*sdk.Runtime.Store) i32 {
     out.* = null;
     var secret: [32]u8 = undefined;
     if (key) |k| secret = k.* else {
-        var threaded: Runtime = .init(gpa, .{});
+        var threaded: Threads = .init(gpa, .{});
         defer threaded.deinit();
         threaded.io().random(&secret);
     }
@@ -613,7 +613,7 @@ export fn zembed_store_open(path: ?[*:0]const u8, key: ?*const [32]u8, out: *?*s
         break :opened sdk.stores.sqlite(std.mem.span(p), secret);
     } else sdk.stores.memoryWithKey(gpa, secret);
     var value = opened catch |err| return status(err);
-    const store = gpa.create(sdk.Sandbox.Store) catch {
+    const store = gpa.create(sdk.Runtime.Store) catch {
         value.deinit();
         return comptime index("OutOfMemory");
     };
@@ -623,10 +623,10 @@ export fn zembed_store_open(path: ?[*:0]const u8, key: ?*const [32]u8, out: *?*s
 }
 
 /// A store that keeps private files in this process. Each store starts empty.
-export fn zembed_store_memory(out: *?*sdk.Sandbox.Store) i32 {
+export fn zembed_store_memory(out: *?*sdk.Runtime.Store) i32 {
     out.* = null;
-    const store = gpa.create(sdk.Sandbox.Store) catch return comptime index("OutOfMemory");
-    var threaded: Runtime = .init(gpa, .{});
+    const store = gpa.create(sdk.Runtime.Store) catch return comptime index("OutOfMemory");
+    var threaded: Threads = .init(gpa, .{});
     defer threaded.deinit();
     store.* = sdk.stores.memory(gpa, threaded.io()) catch {
         gpa.destroy(store);
@@ -636,29 +636,29 @@ export fn zembed_store_memory(out: *?*sdk.Sandbox.Store) i32 {
     return 0;
 }
 
-export fn zembed_store_release(store: *sdk.Sandbox.Store) void {
+export fn zembed_store_release(store: *sdk.Runtime.Store) void {
     store.deinit();
     gpa.destroy(store);
 }
 
 /// Writes the view's effective grants in the TypeScript SDK's `Capabilities` shape.
-export fn zembed_sandbox_capabilities(handle: *Handle, out: *Buf) i32 {
+export fn zembed_runtime_capabilities(handle: *Handle, out: *Buf) i32 {
     if (handle.box.calling.held()) return comptime index("Busy");
-    const caps = if (handle.view) |v| v.capabilities else handle.box.sandbox.capabilities;
+    const caps = if (handle.view) |v| v.capabilities else handle.box.runtime.capabilities;
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
     caps.write(&writer.writer) catch return comptime index("OutOfMemory");
     return written(&writer, out);
 }
 
-export fn zembed_sandbox_declarations(handle: *Handle, out: *Buf) i32 {
+export fn zembed_runtime_declarations(handle: *Handle, out: *Buf) i32 {
     if (handle.box.calling.held()) return comptime index("Busy");
-    const text = (if (handle.view) |v| v.declarations(gpa) else handle.box.sandbox.declarations(gpa)) catch
+    const text = (if (handle.view) |v| v.declarations(gpa) else handle.box.runtime.declarations(gpa)) catch
         return comptime index("OutOfMemory");
     return give(text, out);
 }
 
-export fn zembed_sandbox_fs(handle: *Handle, action: Str, input: Str, out: *Buf) i32 {
+export fn zembed_runtime_fs(handle: *Handle, action: Str, input: Str, out: *Buf) i32 {
     if (handle.box.calling.held()) return comptime index("Busy");
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
@@ -670,13 +670,13 @@ export fn zembed_sandbox_fs(handle: *Handle, action: Str, input: Str, out: *Buf)
 /// The owner's network receipts. `uncertain` writes the lost hops as a JSON array, and
 /// `reconcile` settles one from `{id, reply}`, where `reply` is `{status, body, location?}`
 /// with a base64 body, or null when the request never left. A view refuses with `Denied`.
-export fn zembed_sandbox_net(handle: *Handle, action: Str, input: Str, out: *Buf) i32 {
+export fn zembed_runtime_net(handle: *Handle, action: Str, input: Str, out: *Buf) i32 {
     if (handle.box.calling.held()) return comptime index("Busy");
     if (handle.view != null) return comptime index("Denied");
     var arena = Arena.init(gpa);
     defer arena.deinit();
     const scratch = arena.allocator();
-    const net = handle.box.sandbox.net;
+    const net = handle.box.runtime.net;
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
     if (std.mem.eql(u8, action.slice(), "uncertain")) {
@@ -692,7 +692,7 @@ export fn zembed_sandbox_net(handle: *Handle, action: Str, input: Str, out: *Buf
     };
     const json = std.json.parseFromSliceLeaky(Json, scratch, input.slice(), .{}) catch
         return comptime index("InvalidJson");
-    const reply: ?Sandbox.Net.Reply = if (json.reply) |r| .{
+    const reply: ?Runtime.Net.Reply = if (json.reply) |r| .{
         .status = r.status,
         .location = r.location,
         .body = wire.decode(scratch, r.body) catch return comptime index("InvalidJson"),
@@ -701,7 +701,7 @@ export fn zembed_sandbox_net(handle: *Handle, action: Str, input: Str, out: *Buf
     return written(&writer, out);
 }
 
-export fn zembed_sandbox_fs_bytes(handle: *Handle, action: Str, input: Str, data: Str, out: *Buf) i32 {
+export fn zembed_runtime_fs_bytes(handle: *Handle, action: Str, input: Str, data: Str, out: *Buf) i32 {
     if (handle.box.calling.held()) return comptime index("Busy");
     // A read replies with the file's bytes alone, which the volume copies into the reply.
     if (std.mem.eql(u8, action.slice(), "readFile") and data.slice().len == 0) {
@@ -739,19 +739,19 @@ const Stat = extern struct {
     gid: u32,
 };
 
-fn outputOf(reserve: ?*const Sandbox.Files.Reserve) Sandbox.Files.Sink {
+fn outputOf(reserve: ?*const Runtime.Files.Reserve) Runtime.Files.Sink {
     return if (reserve) |r| .{ .reserve = r } else .borrow;
 }
 
 /// Reads at most `length` bytes of `path` from `offset`, with no JSON. With a reservation the
 /// core copies the bytes into the host's allocation. Without one, `out` borrows the volume's
-/// bytes until the next call on the sandbox, which only a single-threaded host can rely on.
-export fn zembed_sandbox_fs_read(
+/// bytes until the next call on the runtime, which only a single-threaded host can rely on.
+export fn zembed_runtime_fs_read(
     handle: *Handle,
     path: Str,
     offset: u64,
     length: u32,
-    reserve: ?*const Sandbox.Files.Reserve,
+    reserve: ?*const Runtime.Files.Reserve,
     out: *Str,
 ) i32 {
     out.* = .{ .ptr = null, .len = 0 };
@@ -768,7 +768,7 @@ export fn zembed_sandbox_fs_read(
 
 /// Writes `data` to `path` with no JSON. `mode` 0 creates or replaces, 1 only creates, 2 only
 /// replaces, and 3 appends.
-export fn zembed_sandbox_fs_write(handle: *Handle, mode: u32, path: Str, data: Str, out: *Commit) i32 {
+export fn zembed_runtime_fs_write(handle: *Handle, mode: u32, path: Str, data: Str, out: *Commit) i32 {
     if (mode > 3) return comptime index("Invalid");
     const files = handle.files();
     const result = (if (mode == 3)
@@ -787,7 +787,7 @@ export fn zembed_sandbox_fs_write(handle: *Handle, mode: u32, path: Str, data: S
 }
 
 // Writes a binary write's outcome into `out`.
-fn commit(result: Sandbox.Files.Commit, out: *Commit) i32 {
+fn commit(result: Runtime.Files.Commit, out: *Commit) i32 {
     out.status = @backingInt(std.meta.activeTag(result));
     out.path_len = 0;
     const committed = switch (result) {
@@ -804,10 +804,10 @@ fn commit(result: Sandbox.Files.Commit, out: *Commit) i32 {
 }
 
 /// Describes `path` with no JSON, following a final symbolic link when `follow` is 1.
-export fn zembed_sandbox_fs_stat(handle: *Handle, path: Str, follow: u32, out: *Stat) i32 {
+export fn zembed_runtime_fs_stat(handle: *Handle, path: Str, follow: u32, out: *Stat) i32 {
     if (follow > 1) return comptime index("Invalid");
     const files = handle.files();
-    const options: Sandbox.Files.Path = .{ .path = path.slice() };
+    const options: Runtime.Files.Path = .{ .path = path.slice() };
     const stat = (if (follow == 1) files.stat(options) else files.lstat(options)) catch |err|
         return status(err);
     out.* = .{
@@ -826,12 +826,12 @@ export fn zembed_sandbox_fs_stat(handle: *Handle, path: Str, follow: u32, out: *
 }
 
 /// Lists a directory's names with no JSON, in byte order and each after a zero byte but the
-/// first, into `out` as `zembed_sandbox_fs_read` returns bytes. A name that is not UTF-8
+/// first, into `out` as `zembed_runtime_fs_read` returns bytes. A name that is not UTF-8
 /// fails with `InvalidText`, as `readdir` does.
-export fn zembed_sandbox_fs_readdir(
+export fn zembed_runtime_fs_readdir(
     handle: *Handle,
     path: Str,
-    reserve: ?*const Sandbox.Files.Reserve,
+    reserve: ?*const Runtime.Files.Reserve,
     out: *Str,
 ) i32 {
     out.* = .{ .ptr = null, .len = 0 };
@@ -846,7 +846,7 @@ export fn zembed_sandbox_fs_readdir(
 /// A read of an unloaded lazy file reports a `load`, and the run continues once it settles.
 /// With no lazy mount each step runs one slice and reports `slice` until the end, and a
 /// close between steps ends the job with `Closed`.
-export fn zembed_sandbox_sh(handle: *Handle, source: Str, out: *?*Job) i32 {
+export fn zembed_runtime_sh(handle: *Handle, source: Str, out: *?*Job) i32 {
     if (handle.box.calling.held()) return comptime index("Busy");
     out.* = null;
     const job = newJob(handle.box) catch return comptime index("OutOfMemory");
@@ -869,10 +869,10 @@ export fn zembed_sandbox_sh(handle: *Handle, source: Str, out: *?*Job) i32 {
 
 /// Writes the JSON report of each command `source` can run on the view, without running any.
 /// `exec` is 0 for `spawn`'s verdicts and 1 for `exec`'s.
-export fn zembed_sandbox_sh_inspect(handle: *Handle, source: Str, exec: u32, out: *Buf) i32 {
+export fn zembed_runtime_sh_inspect(handle: *Handle, source: Str, exec: u32, out: *Buf) i32 {
     if (handle.box.calling.held()) return comptime index("Busy");
     if (exec > 1) return comptime index("Invalid");
-    const options: Sandbox.Shell.Inspect = .{ .exec = exec == 1 };
+    const options: Runtime.Shell.Inspect = .{ .exec = exec == 1 };
     var inspection = handle.shell().inspect(source.slice(), options) catch |err|
         return status(err);
     defer inspection.deinit();
@@ -883,8 +883,8 @@ export fn zembed_sandbox_sh_inspect(handle: *Handle, source: Str, exec: u32, out
 }
 
 /// `options` is `{"stdin":string,"argv":[string]}` with both fields optional, or empty. The
-/// job runs as `zembed_sandbox_sh` describes.
-export fn zembed_sandbox_py(handle: *Handle, source: Str, options: Str, out: *?*Job) i32 {
+/// job runs as `zembed_runtime_sh` describes.
+export fn zembed_runtime_py(handle: *Handle, source: Str, options: Str, out: *?*Job) i32 {
     if (handle.box.calling.held()) return comptime index("Busy");
     out.* = null;
     const job = newJob(handle.box) catch return comptime index("OutOfMemory");
@@ -898,7 +898,7 @@ export fn zembed_sandbox_py(handle: *Handle, source: Str, options: Str, out: *?*
         dropJob(job);
         return comptime index("InvalidJson");
     };
-    const input: Sandbox.Python.Input = .{ .stdin = parsed.stdin, .argv = parsed.argv };
+    const input: Runtime.Python.Input = .{ .stdin = parsed.stdin, .argv = parsed.argv };
     const started = handle.python().start(source.slice(), input) catch |err| {
         dropJob(job);
         return status(err);
@@ -936,7 +936,7 @@ fn dropJob(job: *Job) void {
     gpa.destroy(job);
 }
 
-export fn zembed_sandbox_exec(handle: *Handle, source: Str, options: Str, out: *?*Job) i32 {
+export fn zembed_runtime_exec(handle: *Handle, source: Str, options: Str, out: *?*Job) i32 {
     if (handle.box.calling.held()) return comptime index("Busy");
     out.* = null;
     const job = newJob(handle.box) catch return comptime index("OutOfMemory");
@@ -955,14 +955,14 @@ export fn zembed_sandbox_exec(handle: *Handle, source: Str, options: Str, out: *
     return 0;
 }
 
-export fn zembed_sandbox_spawn(handle: *Handle, source: Str, options: Str, out: *?*Job) i32 {
+export fn zembed_runtime_spawn(handle: *Handle, source: Str, options: Str, out: *?*Job) i32 {
     if (handle.box.calling.held()) return comptime index("Busy");
     return spawnJob(handle, source, options, null, out);
 }
 
-/// Spawns as `zembed_sandbox_spawn` and consumes `previous`, a finished cell of the same
-/// sandbox. The new cell takes its memory when its limits and image match.
-export fn zembed_sandbox_spawn_reusing(handle: *Handle, source: Str, options: Str, previous: ?*Job, out: *?*Job) i32 {
+/// Spawns as `zembed_runtime_spawn` and consumes `previous`, a finished cell of the same
+/// runtime. The new cell takes its memory when its limits and image match.
+export fn zembed_runtime_spawn_reusing(handle: *Handle, source: Str, options: Str, previous: ?*Job, out: *?*Job) i32 {
     if (handle.box.calling.held()) return comptime index("Busy");
     return spawnJob(handle, source, options, previous, out);
 }
@@ -970,7 +970,7 @@ export fn zembed_sandbox_spawn_reusing(handle: *Handle, source: Str, options: St
 fn spawnJob(handle: *Handle, source: Str, options: Str, previous: ?*Job, out: *?*Job) i32 {
     out.* = null;
     const box = handle.box;
-    // Only a plain cell of this sandbox can lend its memory. Any other job closes as usual.
+    // Only a plain cell of this runtime can lend its memory. Any other job closes as usual.
     const old: ?*sdk.Cell = if (previous) |p| switch (p.kind) {
         .cell => |*c| if (p.box == box) c else null,
         else => null,
@@ -987,7 +987,7 @@ fn spawnJob(handle: *Handle, source: Str, options: Str, previous: ?*Job, out: *?
         if (old) |c| c.deinit();
         return comptime index("OutOfMemory");
     };
-    const cell = wire.spawn(&box.sandbox, job.arena.allocator(), source.slice(), options.slice(), old) catch |err| {
+    const cell = wire.spawn(&box.runtime, job.arena.allocator(), source.slice(), options.slice(), old) catch |err| {
         dropJob(job);
         return cellStatus(err);
     };
@@ -996,7 +996,7 @@ fn spawnJob(handle: *Handle, source: Str, options: Str, previous: ?*Job, out: *?
     return 0;
 }
 
-export fn zembed_sandbox_restore(handle: *Handle, snapshot: Str, options: Str, out: *?*Job) i32 {
+export fn zembed_runtime_restore(handle: *Handle, snapshot: Str, options: Str, out: *?*Job) i32 {
     if (handle.box.calling.held()) return comptime index("Busy");
     out.* = null;
     const box = handle.box;
@@ -1006,7 +1006,7 @@ export fn zembed_sandbox_restore(handle: *Handle, snapshot: Str, options: Str, o
         dropJob(job);
         return cellStatus(err);
     };
-    const cell = box.sandbox.js.restoreWith(snapshot.slice(), limits) catch |err| {
+    const cell = box.runtime.js.restoreWith(snapshot.slice(), limits) catch |err| {
         dropJob(job);
         return cellStatus(err);
     };
@@ -1015,7 +1015,7 @@ export fn zembed_sandbox_restore(handle: *Handle, snapshot: Str, options: Str, o
     return 0;
 }
 
-export fn zembed_sandbox_restore_checkpoint(
+export fn zembed_runtime_restore_checkpoint(
     handle: *Handle,
     language: Str,
     bytes: Str,
@@ -1032,11 +1032,11 @@ export fn zembed_sandbox_restore_checkpoint(
     const queued = wire.deliveries(arena.allocator(), replies.slice()) catch |err|
         return cellStatus(err);
     const job = newJob(handle.box) catch return comptime index("OutOfMemory");
-    const sandbox = &handle.box.sandbox;
+    const runtime = &handle.box.runtime;
     const cell = switch (lang) {
-        .js => sandbox.js.restoreCheckpoint(bytes.slice(), queued),
-        .sh => sandbox.sh.restoreCheckpoint(bytes.slice(), queued),
-        .py => sandbox.py.restoreCheckpoint(bytes.slice(), queued),
+        .js => runtime.js.restoreCheckpoint(bytes.slice(), queued),
+        .sh => runtime.sh.restoreCheckpoint(bytes.slice(), queued),
+        .py => runtime.py.restoreCheckpoint(bytes.slice(), queued),
     } catch |err| {
         dropJob(job);
         return cellStatus(err);
@@ -1054,7 +1054,7 @@ export fn zembed_session_create(handle: *Handle, options: Str, out: *?*Session) 
     const parsed = wire.parseSession(box.arena.allocator(), options.slice()) catch |err|
         return cellStatus(err);
     const session = gpa.create(Session) catch return comptime index("OutOfMemory");
-    session.* = .{ .box = box, .session = box.sandbox.js.session.create(parsed) catch |err| {
+    session.* = .{ .box = box, .session = box.runtime.js.session.create(parsed) catch |err| {
         gpa.destroy(session);
         return cellStatus(err);
     } };
@@ -1072,7 +1072,7 @@ export fn zembed_session_restore(handle: *Handle, snapshot: Str, options: Str, o
     const limits = wire.parseRestore(scratch.allocator(), options.slice()) catch |err|
         return cellStatus(err);
     const session = gpa.create(Session) catch return comptime index("OutOfMemory");
-    session.* = .{ .box = box, .session = box.sandbox.js.session.restoreWith(snapshot.slice(), limits) catch |err| {
+    session.* = .{ .box = box, .session = box.runtime.js.session.restoreWith(snapshot.slice(), limits) catch |err| {
         gpa.destroy(session);
         return cellStatus(err);
     } };
@@ -1103,7 +1103,7 @@ export fn zembed_session_snapshot(session: *Session, out: *Buf) i32 {
     if (session.closed) return comptime index("Closed");
     // The SDK reports every refusal as a failed write, so name the session's state first.
     const inner = &session.session;
-    if (inner.cell.runtime.shared.closed.isSet()) return comptime index("Closed");
+    if (inner.cell.view.shared.closed.isSet()) return comptime index("Closed");
     if (inner.unavailable) return comptime index("SessionUnavailable");
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
@@ -1167,7 +1167,7 @@ export fn zembed_session_spawn(session: *Session, source: Str, options: Str, out
 
 /// Starts `invoke` on a view. The first step reports the handler as tool work with token 1,
 /// and the step after its settle reports `{"value":...}` or `{"message":...}` as the result.
-export fn zembed_sandbox_invoke(handle: *Handle, name: Str, input: Str, out: *?*Job) i32 {
+export fn zembed_runtime_invoke(handle: *Handle, name: Str, input: Str, out: *?*Job) i32 {
     if (handle.box.calling.held()) return comptime index("Busy");
     out.* = null;
     const job = newJob(handle.box) catch return comptime index("OutOfMemory");
@@ -1181,8 +1181,8 @@ export fn zembed_sandbox_invoke(handle: *Handle, name: Str, input: Str, out: *?*
         dropJob(job);
         return comptime index("OutOfMemory");
     };
-    const options: Sandbox.Invoke = .{ .name = owned_name, .input = if (text.len == 0) null else text };
-    const admitted = if (handle.view) |view| Sandbox.Invoking.begin(view, options) else handle.box.sandbox.invoking(options);
+    const options: Runtime.Invoke = .{ .name = owned_name, .input = if (text.len == 0) null else text };
+    const admitted = if (handle.view) |view| Runtime.Invoking.begin(view, options) else handle.box.runtime.invoking(options);
     const pending = admitted catch |err| {
         dropJob(job);
         return status(err);
@@ -1196,7 +1196,7 @@ export fn zembed_sandbox_invoke(handle: *Handle, name: Str, input: Str, out: *?*
             zembed_job_release(job);
             return comptime index("Canceled");
         };
-        // The action answers from the sandbox's allocator. The job's arena keeps the copy.
+        // The action answers from the runtime's allocator. The job's arena keeps the copy.
         switch (answer) {
             inline else => |reply, tag| {
                 defer shared.allocator.free(reply);
@@ -1328,14 +1328,14 @@ fn step(job: *Job, out: *Io.Writer) !void {
     try out.writeByte('}');
 }
 
-fn writeWork(job: *Job, out: *Io.Writer, item: Sandbox.Work) !void {
+fn writeWork(job: *Job, out: *Io.Writer, item: Runtime.Work) !void {
     try out.print("{{\"token\":{d},", .{item.token});
     switch (item.kind) {
         .timer => |delay| try out.print("\"type\":\"timer\",\"delayMs\":{d}}}", .{delay}),
         .fetch => |url| try out.print("\"type\":\"fetch\",\"url\":{f}}}", .{std.json.fmt(url, .{})}),
         .load => try out.writeAll("\"type\":\"load\"}"),
         .tool => |call| {
-            const view = try viewHandle(job.box, call.invocation.sandbox);
+            const view = try viewHandle(job.box, call.invocation.runtime);
             try out.print("\"type\":\"tool\",\"id\":{d},\"name\":{f},\"input\":{s},", .{
                 call.invocation.id,
                 std.json.fmt(call.invocation.name, .{}),
@@ -1369,7 +1369,7 @@ export fn zembed_job_settle(job: *Job, token: u64, reply: Str) i32 {
     return 0;
 }
 
-/// Cancels a run of `zembed_sandbox_exec` or `zembed_session_exec`. The next step reports the
+/// Cancels a run of `zembed_runtime_exec` or `zembed_session_exec`. The next step reports the
 /// core's cancelled result, and a settle after it changes nothing. A run that already ended
 /// keeps its result. Another job refuses as `Unsupported`, and its host stops driving it.
 export fn zembed_job_cancel(job: *Job) i32 {
@@ -1461,7 +1461,7 @@ export fn zembed_job_snapshot(job: *Job, out: *Buf) i32 {
         .turn => |turn| turn.cell() catch return comptime index("SessionUnavailable"),
     };
     // The SDK reports every refusal as a failed write, so name the cell's state first.
-    if (cell.runtime.shared.closed.isSet()) return comptime index("Closed");
+    if (cell.view.shared.closed.isSet()) return comptime index("Closed");
     if (cell.loop) |loop| if (loop.broken) return comptime index("Closed");
     if (cell.current.status != .paused and cell.current.status != .waiting)
         return comptime index("NotPaused");
@@ -1497,7 +1497,7 @@ export fn zembed_backend_answer(handle: *Handle, op: u32, path: Str, arg: Str, c
 }
 
 /// One claim of a live mount, which holds its box until released.
-const Live = struct { box: *Box, session: Sandbox.Files.LiveSession };
+const Live = struct { box: *Box, session: Runtime.Files.LiveSession };
 
 /// Claims the live mount at `mount` for the view. A worker that answers later fails with
 /// `Pending`, and the host retries the same call once its answers land.
@@ -1598,8 +1598,8 @@ fn writeLibraries(out: *Io.Writer) Io.Writer.Error!void {
     try out.writeByte('[');
     var first = true;
     inline for (abi.libraries) |name| {
-        const library = comptime std.meta.stringToEnum(sdk.Sandbox.Library, name).?;
-        if (Sandbox.linked(library)) {
+        const library = comptime std.meta.stringToEnum(sdk.Runtime.Library, name).?;
+        if (Runtime.linked(library)) {
             if (!first) try out.writeByte(',');
             first = false;
             try out.print("\"{s}\"", .{name});
@@ -1608,21 +1608,21 @@ fn writeLibraries(out: *Io.Writer) Io.Writer.Error!void {
     try out.writeByte(']');
 }
 
-/// Writes the sandbox's store id as a JSON string, or `null` without a store.
-export fn zembed_sandbox_id(handle: *Handle, out: *Buf) i32 {
+/// Writes the runtime's store id as a JSON string, or `null` without a store.
+export fn zembed_runtime_id(handle: *Handle, out: *Buf) i32 {
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
-    std.json.Stringify.value(handle.box.sandbox.id, .{}, &writer.writer) catch
+    std.json.Stringify.value(handle.box.runtime.id, .{}, &writer.writer) catch
         return comptime index("OutOfMemory");
     return written(&writer, out);
 }
 
-/// Writes why the sandbox's last restore refused its snapshot's locales as UTF-8, such as
+/// Writes why the runtime's last restore refused its snapshot's locales as UTF-8, such as
 /// `locale fr extra`, or nothing when no locale refused it.
-export fn zembed_sandbox_refusal(handle: *Handle, out: *Buf) i32 {
+export fn zembed_runtime_refusal(handle: *Handle, out: *Buf) i32 {
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
-    writer.writer.writeAll(handle.box.sandbox.localeRefusal()) catch return comptime index("OutOfMemory");
+    writer.writer.writeAll(handle.box.runtime.localeRefusal()) catch return comptime index("OutOfMemory");
     return written(&writer, out);
 }
 
@@ -1667,7 +1667,7 @@ export fn zembed_images_build(scripts: Str, out: *Buf) i32 {
 comptime {
     assert(@sizeOf(Str) == 2 * @sizeOf(usize));
     assert(@sizeOf(Buf) == 2 * @sizeOf(usize));
-    // TypeScript reads a runtime image's library before it loads a core, at this offset.
+    // TypeScript reads a setup image's library before it loads a core, at this offset.
     assert(abi.bounds.image_heap_offset == @import("js").stored_heap_offset);
     // It reads the stamp's magic and library word just before the heap.
     assert(abi.bounds.image_stamp_offset == @import("cell").stamp_offset);
@@ -1724,9 +1724,9 @@ const js = struct {
         gpa.free(ptr[0..@max(len, 1)]);
     }
 
-    /// Opens a sandbox whose callbacks call the imports with `context`, one per bit of `flags`.
-    fn open(options: *const Str, files: *const Buf, context: u32, flags: u32, store: ?*sdk.Sandbox.Store, out: *?*Handle) callconv(.c) i32 {
-        // Context 0 reads as a null pointer, so the host numbers its sandboxes from 1.
+    /// Opens a runtime whose callbacks call the imports with `context`, one per bit of `flags`.
+    fn open(options: *const Str, files: *const Buf, context: u32, flags: u32, store: ?*sdk.Runtime.Store, out: *?*Handle) callconv(.c) i32 {
+        // Context 0 reads as a null pointer, so the host numbers its runtimes from 1.
         assert(context != 0);
         assert(flags < 32);
         const host: Host = .{
@@ -1742,16 +1742,16 @@ const js = struct {
             .files = if (files.ptr) |ptr| @ptrCast(@alignCast(ptr)) else null,
             .files_len = @intCast(files.len / @sizeOf(Str)),
         };
-        return zembed_sandbox_open(options.*, &host, store, out);
+        return zembed_runtime_open(options.*, &host, store, out);
     }
 
     fn upload(dest: [*]u8, start: u32, len: u32) callconv(.c) void {
         host_upload(dest, start, len);
     }
 
-    /// Writes as `zembed_sandbox_fs_write` does, with `len` bytes the host copies straight into
+    /// Writes as `zembed_runtime_fs_write` does, with `len` bytes the host copies straight into
     /// the volume's pages through `host_upload`, so no buffer stages them. An append, mode 3,
-    /// and a sandbox with a store refuse it with `Unsupported`.
+    /// and a runtime with a store refuse it with `Unsupported`.
     fn fsWrite(handle: *Handle, mode: u32, path: *const Str, len: u32, out: *Commit) callconv(.c) i32 {
         if (mode > 3) return comptime index("Invalid");
         if (mode == 3) return comptime index("Unsupported");
@@ -1767,7 +1767,7 @@ const js = struct {
         return commit(result, out);
     }
 
-    /// Reads as `zembed_sandbox_fs_read` does without a reservation, and lists in `out` the
+    /// Reads as `zembed_runtime_fs_read` does without a reservation, and lists in `out` the
     /// address and length of each span of the volume's own bytes. The host copies them before
     /// its next call, so the read copies each byte once, into the host's array.
     fn fsRead(handle: *Handle, path: *const Str, offset: u64, length: u32, out: *Buf) callconv(.c) i32 {
@@ -1796,9 +1796,9 @@ const js = struct {
     }
 
     /// Opens a store whose tenant lives in the host. See `src/abi/external.zig`.
-    fn storeExternal(key: *const [32]u8, out: *?*sdk.Sandbox.Store) callconv(.c) i32 {
+    fn storeExternal(key: *const [32]u8, out: *?*sdk.Runtime.Store) callconv(.c) i32 {
         out.* = null;
-        const store = gpa.create(sdk.Sandbox.Store) catch return comptime index("OutOfMemory");
+        const store = gpa.create(sdk.Runtime.Store) catch return comptime index("OutOfMemory");
         store.* = External.open(gpa, key.*) catch {
             gpa.destroy(store);
             return comptime index("OutOfMemory");
@@ -1809,7 +1809,7 @@ const js = struct {
 
     /// Feeds the store's head for `id`, or its absence when `bytes` is null. A head past
     /// `max_store_head_bytes` is corrupt.
-    fn storeHead(store: *sdk.Sandbox.Store, id: *const Str, token: u64, bytes: ?*const Str) callconv(.c) i32 {
+    fn storeHead(store: *sdk.Runtime.Store, id: *const Str, token: u64, bytes: ?*const Str) callconv(.c) i32 {
         const head = if (bytes) |b| b.slice() else null;
         if (id.len == 0 or (head != null and token == 0)) return comptime index("Unsupported");
         if (head) |h| if (h.len > abi.bounds.max_store_head_bytes) return comptime index("Corrupt");
@@ -1819,7 +1819,7 @@ const js = struct {
 
     /// Feeds a block the host read. A read finds it by its SHA-256 digest. A block past
     /// `max_store_block_bytes` is corrupt.
-    fn storeBlock(store: *sdk.Sandbox.Store, data: *const Str) callconv(.c) i32 {
+    fn storeBlock(store: *sdk.Runtime.Store, data: *const Str) callconv(.c) i32 {
         if (data.len > abi.bounds.max_store_block_bytes) return comptime index("Corrupt");
         External.of(store).feedBlock(data.slice()) catch |err| return status(err);
         return 0;
@@ -1828,7 +1828,7 @@ const js = struct {
     /// Writes each read that refused with `Gap`: a kind byte, 0 for a block and 1 for a head,
     /// a block's 32-byte digest, then the id's length as a little-endian u32 and the id.
     /// Writes nothing without a miss. Feeding a head or block drops the misses it answers.
-    fn storeMissing(store: *sdk.Sandbox.Store, out: *Buf) callconv(.c) i32 {
+    fn storeMissing(store: *sdk.Runtime.Store, out: *Buf) callconv(.c) i32 {
         out.* = .{ .ptr = null, .len = 0 };
         const self = External.of(store);
         if (self.misses.items.len == 0) return 0;
@@ -1850,7 +1850,7 @@ const js = struct {
         out.* = .{ .ptr = null, .len = 0 };
         var arena = Arena.init(gpa);
         defer arena.deinit();
-        const ids = handle.box.sandbox.heads(arena.allocator()) catch return comptime index("OutOfMemory");
+        const ids = handle.box.runtime.heads(arena.allocator()) catch return comptime index("OutOfMemory");
         var writer = Io.Writer.Allocating.init(gpa);
         defer writer.deinit();
         for (ids) |id| {
@@ -1865,12 +1865,12 @@ const js = struct {
     /// the misses and calls again.
     fn storePrefetch(handle: *Handle) callconv(.c) i32 {
         if (handle.box.calling.held()) return comptime index("Busy");
-        handle.box.sandbox.net.prefetch() catch |err| return status(err);
+        handle.box.runtime.net.prefetch() catch |err| return status(err);
         return 0;
     }
 
     /// Moves the queued writes and exchanges to the host, which sends them in order.
-    fn storeOutbox(store: *sdk.Sandbox.Store, out: *Buf) callconv(.c) i32 {
+    fn storeOutbox(store: *sdk.Runtime.Store, out: *Buf) callconv(.c) i32 {
         out.* = .{ .ptr = null, .len = 0 };
         const self = External.of(store);
         if (self.outbox.items.len == 0) return 0;
@@ -1879,7 +1879,7 @@ const js = struct {
     }
 
     /// Refuses every later call after the store refused a proposal.
-    fn storeFence(store: *sdk.Sandbox.Store) callconv(.c) void {
+    fn storeFence(store: *sdk.Runtime.Store) callconv(.c) void {
         External.of(store).fenced = true;
     }
 
@@ -1887,7 +1887,7 @@ const js = struct {
     /// a `store_outcomes` code. A stored head returns 0. A conflict or replay of a first head
     /// returns `AlreadyExists`, and of a later head `OwnershipLost`. Any other answer returns
     /// `Uncertain`. Each refusal fences the store.
-    fn storeExchanged(store: *sdk.Sandbox.Store, expected: u64, outcome: u32) callconv(.c) i32 {
+    fn storeExchanged(store: *sdk.Runtime.Store, expected: u64, outcome: u32) callconv(.c) i32 {
         const code: i32 = switch (outcome) {
             abi.store_outcome.stored => return 0,
             abi.store_outcome.conflict, abi.store_outcome.replayed => if (expected == 0)

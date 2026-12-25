@@ -1,12 +1,12 @@
-/** Keep the sandbox on the Brain. Journal both the model and the test runner. @module */
-import { Sandbox } from 'zembed'
+/** Keep the runtime on the Brain. Journal both the model and the test runner. @module */
+import { Runtime } from 'zembed'
 import * as Journal from './support/Journal.js'
 
 /** Supply source to start. Omit it to resume the same run after a restart. */
 export function repair(run: Journal.Run) {
   return Journal.drive(run, async (saved) => {
     const files = saved ? {} : { '/work/src/port.ts': run.source! }
-    await using box = await Sandbox.create({ files })
+    await using box = await Runtime.create({ files })
     using cell = saved ? box.js.restore(saved) : box.js.spawn(program)
 
     for await (const { pending } of cell) {

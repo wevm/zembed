@@ -87,7 +87,7 @@ append. If a peer advances the revision during a guarded edit, return `conflict`
 
 ### Live workspaces
 
-Attach `sandbox.fs`, JavaScript, shell utilities and Python to the same live provider. Support
+Attach `runtime.fs`, JavaScript, shell utilities and Python to the same live provider. Support
 creation, replacement, append, directory walks, metadata, links, rename, removal, transfers
 and ordered bulk writes. Keep file data as bytes. Verify transfer digests before publication.
 Refuse operations the provider cannot guarantee.
@@ -103,7 +103,7 @@ and one journal, even across a change of scheduler.
 
 ### File surfaces
 
-Register `fs()` from `zembed/tools` to expose `sandbox.fs` to the harness. Its
+Register `fs()` from `zembed/tools` to expose `runtime.fs` to the harness. Its
 [byte operations](../003-files/README.md#addressing-and-rights) and text methods share
 one directory, resolver, budget and permission policy. Neither path needs an interpreter.
 
@@ -119,7 +119,7 @@ across turns. A different working directory cannot redirect the edit.
 range short. A successful one-line read can have both flags false. Validate the range and
 coverage against the original revision. Never trust a flag as proof of a prior read.
 
-| `sandbox.fs` method | Contract |
+| `runtime.fs` method | Contract |
 | --- | --- |
 | `readText({ path, startLine, lineCount })` | Return a bounded window. Omit both line options to request the whole file. |
 | `edit({ file, oldText, newText })` | Replace one nonempty exact match within the returned range. Only a whole file permits `replaceAll: true`. |
@@ -152,7 +152,7 @@ an atomic patch. Do not expose raw writable views to an agent restricted to guar
 ### Direct private edits
 
 For a recoverable edit on an idle stored machine, the host saves the input and request identity
-before submission. The machine ID selects the workspace. The `request` field of `sandbox.fs.edit`
+before submission. The machine ID selects the workspace. The `request` field of `runtime.fs.edit`
 identifies the request across owners by `stream` and `sequence`. Neither grants access.
 
 Authorize the caller and target before disclosing any result. Match the [private receipt][slot]
@@ -168,7 +168,7 @@ input. Preserve exact read bytes, partial results, versions and errors on replay
 With a machine store, [bind the checkpoint](../004-handoff/README.md#mounts-on-restore) to
 the same effect ID. The provider owns the live commit. Only its reply or matching receipt
 can establish that outcome. Without a store, the host can recover its log but cannot resume
-the machine through `Sandbox.restore`.
+the machine through `Runtime.restore`.
 
 After a cut, recover the recorded outcome or report `uncertain` for an unresolved intent.
 Even an intent without proof of dispatch cannot justify a retry. A late answer may reconcile
@@ -241,7 +241,7 @@ zig build spec trace -Dpackets=volume -Dtla2tools="$TLA2TOOLS_JAR"
 ```
 
 The [seeded host](dst/worker.ts) checks the existing cell protocol and a SQLite driver.
-It does not exercise the proposed `Sandbox` filesystem. Seeds 0 through 11 start native and recover
+It does not exercise the proposed `Runtime` filesystem. Seeds 0 through 11 start native and recover
 on Wasm. Seeds 12 through 23 reverse the hosts. Each group crosses four peer timings with
 three `SIGKILL` points.
 
@@ -255,7 +255,7 @@ second dispatch. Each run checks the pending call, terminal output, dispatch log
 revision after a fresh open. The host simulates process death, not disk loss.
 
 The [public acceptance test](../../../tests/sdk/os.ts) runs on the packed SDK without an interpreter.
-[Zig](../../../examples/files.zig) and [Rust](../../../bindings/rust/src/sandbox/files.test.rs) run the same
+[Zig](../../../examples/files.zig) and [Rust](../../../bindings/rust/src/runtime/files.test.rs) run the same
 transcript, including a stale edit after the bytes revert.
 
 ```sh

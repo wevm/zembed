@@ -1,12 +1,12 @@
-//! Supply an Intl locale file to a sandbox, and refuse a snapshot in a sandbox without it.
+//! Supply an Intl locale file to a runtime, and refuse a snapshot in a runtime without it.
 const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
-    // A snapshot binds the tag and SHA-256 of each locale file its sandbox serves.
+    // A snapshot binds the tag and SHA-256 of each locale file its runtime serves.
     const de = try std.Io.Dir.cwd().readFileAlloc(init.io, "src/intl/data/de.zint", init.gpa, .limited(1 << 20));
     defer init.gpa.free(de);
-    var german = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var german = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{sdk.javascript(.{ .locales = &.{.{ .tag = "de", .bytes = de }} })},
     });
     defer german.deinit();
@@ -16,7 +16,7 @@ pub fn main(init: std.process.Init) !void {
     defer snapshot.deinit();
     try cell.snapshot(&snapshot.writer);
 
-    var plain = try sdk.Sandbox.create(init.gpa, init.io, .{});
+    var plain = try sdk.Runtime.create(init.gpa, init.io, .{});
     defer plain.deinit();
     if (plain.js.restore(snapshot.written())) |restored| {
         var kept = restored;
@@ -31,7 +31,7 @@ pub fn main(init: std.process.Init) !void {
     try stdout.interface.print("{s}\n", .{refusal});
 
     // A native host names every embedded locale at once, which binds all 59 tags.
-    var builtin = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var builtin = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{sdk.javascript(.{ .locales = sdk.locales.builtin })},
     });
     defer builtin.deinit();

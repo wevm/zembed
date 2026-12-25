@@ -60,7 +60,7 @@ counts whether the machine runs the script or the calling cell enters it. The ca
 continues, since it kept half its fuel. The same
 script on an owner's view fails with `limit`, as before. A close, a revocation or a
 cancellation stops a nested script between slices of about 4 ms, as it stops a cell. A script
-entered in its calling cell holds the sandbox lock during its pass, so it steps aside for a
+entered in its calling cell holds the runtime lock during its pass, so it steps aside for a
 waiting close or revocation before it checks.
 
 ## Laws and invariants

@@ -1,5 +1,5 @@
 //! Trusted setup scripts that a realm image records. `tools/jsimage.zig` runs them on a fresh
-//! realm at build time, and a cell runs them on a restored realm for a runtime image. Each
+//! realm at build time, and a cell runs them on a restored realm for a setup image. Each
 //! script runs once as source 3, which has no text at runtime. Setup must stay deterministic:
 //! it fails on a clock read, a random draw or a queued job, which every cell would repeat.
 //! At build time, a script that starts with `// Realm initializer.` also runs for each realm
@@ -31,7 +31,7 @@ pub const source_id = 3;
 /// image takes more than 10 million units.
 pub const fuel: u64 = 2_000_000_000;
 
-/// The fuel all scripts of one runtime image build share. It bounds the time a host spends on
+/// The fuel all scripts of one setup image build share. It bounds the time a host spends on
 /// a script that never ends, about one second in Wasm.
 pub const runtime_fuel: u64 = 100_000_000;
 
@@ -59,7 +59,7 @@ pub const Probe = struct {
 };
 
 /// The stage a setup runs in. Only a build-time image keeps `// Realm initializer.` scripts
-/// for every cell, which the Intl image needs. A runtime image runs them as plain scripts.
+/// for every cell, which the Intl image needs. A setup image runs them as plain scripts.
 pub const Stage = enum { build, runtime };
 
 /// Compiles and runs one script as source 3 on `engine`, whose journal is `probe.sources()`.

@@ -168,7 +168,7 @@ pub fn encodeStoredImage(
 }
 
 /// The bytes of the stored image of the realm `engine` holds, with `trailer` at the end of the
-/// padding before the heap, in memory from `gpa` that the caller owns. A runtime image records
+/// padding before the heap, in memory from `gpa` that the caller owns. A setup image records
 /// its base there, at an offset that does not depend on the realm's fields.
 pub fn storedImage(engine: *Vm, gpa: std.mem.Allocator, trailer: []const u8) error{OutOfMemory}![]u8 {
     assert(trailer.len <= stored_heap_offset - image_header);

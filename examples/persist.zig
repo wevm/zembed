@@ -5,25 +5,25 @@ const sdk = @import("sdk");
 pub fn main(init: std.process.Init) !void {
     var store = try sdk.stores.memory(init.gpa, init.io);
     defer store.deinit();
-    const tools: []const sdk.Sandbox.Tool = &.{
+    const tools: []const sdk.Runtime.Tool = &.{
         sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{}),
     };
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
         .store = &store,
         .tools = tools,
     });
-    defer sandbox.deinit();
+    defer runtime.deinit();
     // Shell and Python write a build number on the stored files.
-    var shell = try sandbox.sh.exec("printf 120 > build");
+    var shell = try runtime.sh.exec("printf 120 > build");
     shell.deinit();
-    var python = try sandbox.py.exec(
+    var python = try runtime.py.exec(
         \\n = int(open('build').read())
         \\open('build', 'w').write(str(n + 8))
     , .{});
     python.deinit();
 
     // Each script committed its edits, so a new owner needs no checkpoint.
-    var next = try sdk.Sandbox.restore(init.gpa, init.io, .{
+    var next = try sdk.Runtime.restore(init.gpa, init.io, .{
         .store = &store,
         .tools = tools,
     });

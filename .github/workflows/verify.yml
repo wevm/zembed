@@ -211,7 +211,7 @@ jobs:
           swift build
           swift test
           for example in Cell Checkpoint Declarations Defaults Deterministic Events Files Images \
-            Inputs Inspect Loop Pandas Persist Replay SandboxExample SessionExample Shell \
+            Inputs Inspect Loop Pandas Persist Replay RuntimeExample SessionExample Shell \
             StoreExample Upgrade Budget Search; do
             .build/debug/$example > /dev/null
           done

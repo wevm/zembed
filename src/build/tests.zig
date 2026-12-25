@@ -100,7 +100,7 @@ fn rust(b: *Build, toolchain: *Step) void {
         "cargo",     "test",
         "--locked",  "--features",
         "node,intl", "--test",
-        "sandbox",   "--",
+        "runtime",   "--",
         "--skip",    "child_validation_precedes_guest_effects",
         "--skip",    "guest_js_exec_returns_the_wire_form",
         "--skip",    "handler_runs_narrow_their_children",

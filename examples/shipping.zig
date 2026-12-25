@@ -1,13 +1,13 @@
-//! Quote a parcel without sending the order or the sandbox to the carrier.
+//! Quote a parcel without sending the order or the runtime to the carrier.
 const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{ sdk.sh(), sdk.python() },
     });
-    defer sandbox.deinit();
-    var order = try sandbox.sh.spawn(
+    defer runtime.deinit();
+    var order = try runtime.sh.spawn(
         \\python -c 'print(48 + int(tools.freight("Lisbon")))'
     , .{});
     defer order.deinit();

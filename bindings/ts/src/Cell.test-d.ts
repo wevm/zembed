@@ -2,14 +2,14 @@
  * Checks event narrowing and the tool boundary.
  * @module
  */
-import type { Cell, CellEvent, Json, Log, Sandbox, Result, Session } from 'zembed'
+import type { Cell, CellEvent, Json, Log, Runtime, Result, Session } from 'zembed'
 
 // @ts-expect-error Dispatch handlers stay internal to the engine.
 expectTypeOf<import('zembed').Tool>()
 // @ts-expect-error Lite exposes the same public cell types.
 expectTypeOf<import('zembed/lite').Tool>()
 
-declare const os: Sandbox.Sandbox
+declare const os: Runtime.Runtime
 const session = os.js.session.create()
 expectTypeOf(session).toEqualTypeOf<Session>()
 expectTypeOf(session.current).toEqualTypeOf<Cell | undefined>()
@@ -37,7 +37,7 @@ session.on('progress', () => {})
 session.off('timer', (item: Extract<CellEvent, { type: 'text' }>) => void item.text)
 expectTypeOf(os.js.spawn('')).toEqualTypeOf<Cell>()
 expectTypeOf(session.spawn('')).toEqualTypeOf<Cell>()
-declare const owner: Sandbox.Sandbox<'js' | 'py' | 'sh'>
+declare const owner: Runtime.Runtime<'js' | 'py' | 'sh'>
 declare const checkpoint: Uint8Array
 expectTypeOf(owner.js.restore({ checkpoint })).toEqualTypeOf<Cell>()
 expectTypeOf(owner.py.spawn('').checkpoint()).toEqualTypeOf<Promise<Uint8Array>>()

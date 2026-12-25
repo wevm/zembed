@@ -67,7 +67,7 @@ const has_scripts = @hasDecl(realm_image, "scripts") and realm_image.scripts.len
 // every locale natively, English alone in Wasm. Other images link none of it.
 const has_formatter = @hasDecl(realm_image, "formatter") and realm_image.formatter;
 const intl = @import("intl");
-/// The locales a sandbox's cell serves: the build's English files and the files its host
+/// The locales a runtime's cell serves: the build's English files and the files its host
 /// supplied (`intl.data.Set`).
 pub const Locales = intl.data.Set;
 /// One locale file a host supplied, which `checkLocale` accepted.
@@ -197,10 +197,10 @@ pub const Limits = struct {
     /// The seed of `Math.random`, or 0 to draw one from the system's entropy, so separate
     /// cells draw separate sequences. A thaw keeps the snapshot's.
     seed: u64 = 0,
-    /// A runtime image that `checkImage` accepted, or empty for the linked one. The cell
+    /// A setup image that `checkImage` accepted, or empty for the linked one. The cell
     /// borrows it until close.
     image: []const u8 = &.{},
-    /// The locales a sandbox's Intl formatter serves, or null for every embedded file. The
+    /// The locales a runtime's Intl formatter serves, or null for every embedded file. The
     /// cell borrows them until close.
     locales: ?*const Locales = null,
 };
@@ -272,13 +272,13 @@ pub const image_library: struct { lib: u32, intl: bool } = .{
 
 /// The fingerprint of this build's engine: the engine's representation (`js.layout`) and the
 /// realm every library's image grows from, which `jsimage` records. A checkpoint that holds a
-/// realm records it, and a runtime image's stamp does too (specs/core/010-versioning).
+/// realm records it, and a setup image's stamp does too (specs/core/010-versioning).
 pub const fingerprint: u64 = std.hash.Wyhash.hash(
     js.layout,
     std.mem.asBytes(&std.mem.nativeToLittle(u64, realm_image.engine)),
 );
 
-/// What a runtime image records at the end of its padding, 32 bytes before the heap: the
+/// What a setup image records at the end of its padding, 32 bytes before the heap: the
 /// build's fingerprint, the library (`lib | intl << 2`) 20 bytes before the heap, the hash of
 /// the linked realm it grew from, and a checksum of its own heap.
 const Stamp = extern struct { engine: u64, magic: u32, library: u32, base: u64, sum: u64 };
@@ -295,7 +295,7 @@ const library_word: u32 = image_library.lib | @as(u32, @intFromBool(image_librar
 pub const ImageError = error{ OutOfMemory, InvalidImage };
 pub const BuildError = Error || js.setup.Error;
 
-/// Accepts a runtime image `buildImage` wrote for this build's linked realm and library, or
+/// Accepts a setup image `buildImage` wrote for this build's linked realm and library, or
 /// returns `error.InvalidImage`. The check covers the format version, the build's
 /// fingerprint, the library, the linked realm and the heap's checksum. A cell trusts the image
 /// it accepted as setup code.
@@ -894,7 +894,7 @@ pub const Cell = struct {
         memory: u64,
         fuel: u64,
         depth: u32 = 0,
-        /// The runtime image each child restores, as `Limits.image`.
+        /// The setup image each child restores, as `Limits.image`.
         image: []const u8,
         /// The locales each child serves, as `Limits.locales`.
         locales: ?*const Locales,
@@ -1712,7 +1712,7 @@ pub const Cell = struct {
                 // stops the context setup below.
                 .out_of_fuel => return cell.fail(.fuel),
                 .out_of_memory => return cell.fail(.memory),
-                else => return cell.fail(.sandbox),
+                else => return cell.fail(.runtime),
             }
         }
         const input = cell.heapString(context) orelse return cell.fail(.memory);
@@ -1819,9 +1819,9 @@ pub const Cell = struct {
         const named = js.call(engine, slot[js.builtins.block_slot], .undefined, &.{slot[js.builtins.host_slot]});
         const id = switch (named) {
             .value => |v| v,
-            else => return cell.endBlocked(cell.fail(.sandbox)),
+            else => return cell.endBlocked(cell.fail(.runtime)),
         };
-        if (!id.isNumber()) return cell.endBlocked(cell.fail(.sandbox));
+        if (!id.isNumber()) return cell.endBlocked(cell.fail(.runtime));
         engine.elementsMut(engine.extra_roots[3])[js.builtins.host_slot] = id;
         if (!cell.writeReport(null)) return cell.endBlocked(cell.fail(.memory));
         return .waiting;
@@ -2576,13 +2576,13 @@ pub const Cell = struct {
         return Value.string(s);
     }
 
-    fn fail(cell: *Cell, comptime cause: enum { fuel, memory, exited, image, sandbox }) State {
+    fn fail(cell: *Cell, comptime cause: enum { fuel, memory, exited, image, runtime }) State {
         const message = switch (cause) {
             .fuel => "the cell ran past its step budget",
             .memory => "out of memory",
             .exited => "the session exited",
-            .image => "missing sandbox image",
-            .sandbox => "sandbox initialization failed",
+            .image => "missing setup image",
+            .runtime => "runtime initialization failed",
         };
         return cell.failure(switch (cause) {
             .fuel => .fuel,

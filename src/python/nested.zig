@@ -1,5 +1,5 @@
 //! Nested runs of the interpreter. `subprocess` starts `sys.executable` as a fresh machine in
-//! the same sandbox, so a child shares its parent's volume and clock and spends its fuel. No
+//! the same runtime, so a child shares its parent's volume and clock and spends its fuel. No
 //! host process starts. The child parses CPython's command line, runs to its end, and returns
 //! its exit status and output, which the parent's `posix` delivers to the child's pipes.
 const std = @import("std");
@@ -22,7 +22,7 @@ const Args = natives.Args;
 
 /// The deepest chain of nested runs.
 const max_nest: u8 = 4;
-/// The deepest level of the sandbox's call tree, `max_depth` in src/abi/contract.zon.
+/// The deepest level of the runtime's call tree, `max_depth` in src/abi/contract.zon.
 const max_level: u8 = 16;
 /// The most fuel a child spends after its prelude. A child runs inside one call of its
 /// parent, where no alarm interrupts it, so a child that never ends stops here as if killed.
@@ -137,7 +137,7 @@ fn strings(vm: *Vm, gpa: std.mem.Allocator, v: Value) Err![]const []const u8 {
 pub fn runPython(vm: *Vm, a: Args) Err!Value {
     if (a.count() != 6) return vm.typeError("run_python() takes 6 arguments", .{});
     if (vm.nest >= max_nest) return vm.raiseMsg(.BlockingIOError, "[Errno 11] Resource temporarily unavailable");
-    // A nested run is one more level of the sandbox's call tree, as a child cell is.
+    // A nested run is one more level of the runtime's call tree, as a child cell is.
     if (vm.level >= max_level) return error.Limit;
     var arena = std.heap.ArenaAllocator.init(vm.gpa);
     defer arena.deinit();

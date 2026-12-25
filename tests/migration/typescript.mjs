@@ -163,7 +163,7 @@ assert.equal(vm.zcc_resolve(cell, 1, ...put(Buffer.from('21')), 0), 1)
 assert.deepEqual(report(cell), done('42').report)
 vm.zcc_close(cell)
 
-// A runtime image's frozen cells resolve in place at the heap's 16 bytes. The typed module
+// A setup image's frozen cells resolve in place at the heap's 16 bytes. The typed module
 // refuses the image 8 bytes past an alignment and accepts it at one.
 const setup = Buffer.from('globalThis.answer = 42')
 const scripts = Buffer.alloc(4 + setup.length)

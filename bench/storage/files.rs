@@ -7,7 +7,7 @@ use std::{
 };
 use vfs::{FileSystem as _, MemoryFS};
 use virtual_fs::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, FileSystem as _, mem_fs};
-use zembed::{Sandbox, sandbox};
+use zembed::{Runtime, runtime};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const PATH: &str = "/work/log";
@@ -17,7 +17,7 @@ const APPENDS: usize = 128;
 const WINDOW: usize = 64 << 10;
 
 enum Store {
-    Zembed(Box<Sandbox>),
+    Zembed(Box<Runtime>),
     Vfs(MemoryFS),
     Wasmer(mem_fs::FileSystem),
 }
@@ -25,8 +25,8 @@ enum Store {
 impl Store {
     fn open(name: &str) -> Result<Self> {
         Ok(match name {
-            "zembed" => Self::Zembed(Box::new(Sandbox::create_lite(
-                sandbox::Create::default().tools(vec![sandbox::fs()]),
+            "zembed" => Self::Zembed(Box::new(Runtime::create_lite(
+                runtime::Create::default().tools(vec![runtime::fs()]),
             )?)),
             "vfs" => {
                 let fs = MemoryFS::new();
@@ -79,10 +79,10 @@ impl Store {
                     os.fs.append_file(PATH.as_bytes(), data).await?
                 } else {
                     os.fs
-                        .write_file(PATH.as_bytes(), data, sandbox::files::Mode::Replace)
+                        .write_file(PATH.as_bytes(), data, runtime::files::Mode::Replace)
                         .await?
                 };
-                assert!(matches!(commit, sandbox::files::Commit::Committed { .. }));
+                assert!(matches!(commit, runtime::files::Commit::Committed { .. }));
             }
             Self::Vfs(fs) => {
                 // Dropping a MemoryFS writer publishes it. An extra flush copies the file twice.
@@ -214,7 +214,7 @@ fn main() -> Result<()> {
             let store = Store::open(&name)?;
             if let Store::Zembed(os) = &store {
                 os.fs
-                    .write_file(PATH.as_bytes(), &data, sandbox::files::Mode::Create)
+                    .write_file(PATH.as_bytes(), &data, runtime::files::Mode::Create)
                     .await?;
             } else {
                 store.write(&data, false).await?;

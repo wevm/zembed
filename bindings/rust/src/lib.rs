@@ -1,4 +1,4 @@
-//! Drive JavaScript and TypeScript cells through the JavaScript tool on [`Sandbox`].
+//! Drive JavaScript and TypeScript cells through the JavaScript tool on [`Runtime`].
 //! On bare Wasm, install `WasmHost` before starting cells and drive timers through `spawn`.
 mod abi;
 pub mod backends;
@@ -7,14 +7,14 @@ mod listeners;
 mod native;
 pub mod net;
 mod run;
-pub mod sandbox;
+pub mod runtime;
 mod session;
 
 pub use listeners::{EventKind, Subscription};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use native::WasmHost;
 pub use run::{ActionError, EventHandler, ExecOptions, Run, RunError};
-pub use sandbox::Sandbox;
+pub use runtime::Runtime;
 pub use serde_json::{Value, json};
 pub use session::{Session, SessionOptions, Sessions, Turn, TurnLimits, TurnOptions};
 use std::{
@@ -143,7 +143,7 @@ pub type Stored = serde_json::Map<String, Value>;
 /// Inputs for one module with optional top-level await.
 #[derive(Debug, Clone)]
 pub struct SpawnOptions<'a> {
-    /// Erase TypeScript types before the run. `None` follows [`sandbox::JavaScriptOptions`].
+    /// Erase TypeScript types before the run. `None` follows [`runtime::JavaScriptOptions`].
     pub typescript: Option<bool>,
     /// Heap and execution budgets. Fields at their defaults inherit tool limits.
     pub limits: Limits,
@@ -162,7 +162,7 @@ pub struct SpawnOptions<'a> {
     /// inherits the tool's room, or the core's 1 MiB without one.
     pub storage_bytes: Option<u32>,
     /// Seed the clock and `Math.random` so a replay with the same answers repeats the run.
-    /// `None` reads the sandbox's clock and random sources.
+    /// `None` reads the runtime's clock and random sources.
     pub deterministic: Option<Deterministic>,
     /// Who fires timers when [`Cell::next`] drives the cell.
     pub timers: Timers,
@@ -243,7 +243,7 @@ pub enum Timers {
     Manual,
 }
 
-/// A repeatable cell. `Date` and `performance.now()` read the sandbox's clock in whole
+/// A repeatable cell. `Date` and `performance.now()` read the runtime's clock in whole
 /// milliseconds, never earlier than `started_at`, a settled call's `now` or an earlier read, and
 /// the cell records each reading in its answers. `performance.now()` counts from `started_at`,
 /// and `Math.random` and crypto bytes draw from `seed`. A snapshot keeps the clock and the
@@ -358,7 +358,7 @@ pub enum Status {
     /// The module threw or failed to parse. Read `State::error`.
     Failed,
     /// The engine stopped the module at a fuel or heap ceiling.
-    Limited(sandbox::Limit),
+    Limited(runtime::Limit),
 }
 
 /// A request from a cell to its host. Its JSON form matches the TypeScript `Call`.
@@ -619,7 +619,7 @@ pub struct State {
     pub value: Option<Value>,
 }
 
-/// The sandbox spec version this build implements and each checkpoint records. It changes only
+/// The Zembed spec version this build implements and each checkpoint records. It changes only
 /// with behavior a guest or host observes.
 #[expect(
     clippy::cast_possible_truncation,
@@ -632,7 +632,7 @@ pub const SPEC_VERSION: u32 = abi::bounds::SPEC_VERSION as u32;
 pub enum Incompatibility {
     /// The checkpoint has another byte format.
     Format,
-    /// The checkpoint records another sandbox spec version.
+    /// The checkpoint records another runtime spec version.
     SpecVersion,
     /// The checkpoint holds a realm another engine build wrote.
     Fingerprint,
@@ -1140,13 +1140,13 @@ fn spawn_json(options: SpawnOptions<'_>) -> Result<String, Error> {
     serde_json::to_string(&Spawn {
         all_tools: options.all_tools,
         answers: options.answers,
-        bytes: (!options.bytes.is_empty()).then(|| sandbox::handles(&options.bytes)),
+        bytes: (!options.bytes.is_empty()).then(|| runtime::handles(&options.bytes)),
         context: options.context,
         deterministic: options
             .deterministic
             .map(|seeded| json!({ "seed": seeded.seed, "startedAt": seeded.started_at })),
         id: options.id,
-        limits: sandbox::cell_limits(options.limits),
+        limits: runtime::cell_limits(options.limits),
         storage_bytes: options.storage_bytes,
         stored: options.stored,
         timers: matches!(options.timers, Timers::Manual).then_some("manual"),
@@ -1155,7 +1155,7 @@ fn spawn_json(options: SpawnOptions<'_>) -> Result<String, Error> {
     .map_err(|_| Error::InvalidJson)
 }
 
-impl sandbox::JavaScript {
+impl runtime::JavaScript {
     /// Run a module to the first pause, wait or end. The cell owns a copy of its source.
     ///
     /// # Errors
@@ -1220,7 +1220,7 @@ impl sandbox::JavaScript {
     /// Returns [`Error::Restore`] for invalid snapshots and [`Error::Limit`] for insufficient heap
     /// space.
     pub fn restore_with_limits(&self, snapshot: &[u8], limits: Limits) -> Result<Cell, Error> {
-        let options = json!({ "limits": sandbox::cell_limits(limits) }).to_string();
+        let options = json!({ "limits": runtime::cell_limits(limits) }).to_string();
         let job = self.view.handle.restore(snapshot, &options)?;
         Cell::new(job, Arc::clone(&self.view.shared))
     }
@@ -1229,13 +1229,13 @@ impl sandbox::JavaScript {
 /// An independent cell. Dropping the cell releases all native memory, even at a pause.
 pub struct Cell {
     job: native::Job,
-    shared: Arc<sandbox::Shared>,
+    shared: Arc<runtime::Shared>,
     /// The core's state as of the last call, which the borrows below read.
     state: State,
 }
 
 impl Cell {
-    fn new(job: native::Job, shared: Arc<sandbox::Shared>) -> Result<Self, Error> {
+    fn new(job: native::Job, shared: Arc<runtime::Shared>) -> Result<Self, Error> {
         let state = State::parse(&job.delta()?, Pending::default())?;
         Ok(Self { job, shared, state })
     }
@@ -1379,7 +1379,7 @@ impl Cell {
         self.job.snapshot()
     }
 
-    /// Run the sandbox's tools and timers until every pending call is the host's, then borrow
+    /// Run the runtime's tools and timers until every pending call is the host's, then borrow
     /// the state, or return `None` once the cell ends. No supplied call runs between returns, so
     /// a snapshot after `next` holds none. Settle at least one call before the next `next`, or
     /// it returns [`Error::Unanswered`]. The events gather every report since the last return.
@@ -1394,13 +1394,13 @@ impl Cell {
         match stop {
             Ok(run::Stop::Idle) => self.refresh().map(Some),
             Ok(run::Stop::Done(_)) => Ok(None),
-            Err(RunError::Host(sandbox::HostError::Driver(error))) => Err(error),
-            Err(RunError::Host(sandbox::HostError::Storage)) => Err(Error::Storage),
-            Err(RunError::Host(sandbox::HostError::Corrupt)) => Err(Error::Corrupt),
-            Err(RunError::Host(sandbox::HostError::Uncertain)) => Err(Error::Uncertain),
-            Err(RunError::Host(sandbox::HostError::OwnershipLost)) => Err(Error::OwnershipLost),
-            Err(RunError::Host(sandbox::HostError::Unsupported)) => Err(Error::Unsupported),
-            Err(RunError::Host(sandbox::HostError::Limit)) => Err(Error::Limit),
+            Err(RunError::Host(runtime::HostError::Driver(error))) => Err(error),
+            Err(RunError::Host(runtime::HostError::Storage)) => Err(Error::Storage),
+            Err(RunError::Host(runtime::HostError::Corrupt)) => Err(Error::Corrupt),
+            Err(RunError::Host(runtime::HostError::Uncertain)) => Err(Error::Uncertain),
+            Err(RunError::Host(runtime::HostError::OwnershipLost)) => Err(Error::OwnershipLost),
+            Err(RunError::Host(runtime::HostError::Unsupported)) => Err(Error::Unsupported),
+            Err(RunError::Host(runtime::HostError::Limit)) => Err(Error::Limit),
             Err(RunError::Cancelled { .. }) => Err(Error::Canceled),
             Err(_) => Err(Error::Closed),
         }

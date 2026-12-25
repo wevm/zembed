@@ -1,13 +1,13 @@
-/** Let the sandbox run its own tools and answer only the calls the harness owns. @module */
-import { Sandbox } from 'zembed'
+/** Let the runtime run its own tools and answer only the calls the harness owns. @module */
+import { Runtime } from 'zembed'
 import { tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [tool({ name: 'weather', actions: { today: () => 'sunny' } })],
 })
 
-// The sandbox supplies `weather`, so the loop runs it. `approve` reaches the harness.
-const cell = sandbox.js.spawn(`
+// The runtime supplies `weather`, so the loop runs it. `approve` reaches the harness.
+const cell = runtime.js.spawn(`
   const sky = await tools.weather.today()
   const ok = await tools.approve({ plan: 'picnic', sky })
   text(ok ? 'picnic is on' : 'stay in')`)

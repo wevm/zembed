@@ -281,7 +281,7 @@ export const incompatibilities = {
 } as const
 
 /**
- * The error of each status, by code: the code a sandbox call raises, or null where it raises
+ * The error of each status, by code: the code a runtime call raises, or null where it raises
  * the cell's, the code a cell call raises and its message. An unknown status reads as `other`.
  */
 export const errors = {
@@ -552,7 +552,7 @@ export const errors = {
   },
 } as const
 
-/** The codes a sandbox call raises. */
+/** The codes a runtime call raises. */
 export type HostCode =
   | 'already-exists'
   | 'busy'

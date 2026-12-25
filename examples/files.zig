@@ -28,8 +28,8 @@ pub fn main(init: std.process.Init) !void {
 fn checkRoot(init: std.process.Init) !void {
     var memory: Memory = .{ .gpa = init.gpa };
     defer memory.deinit();
-    const moved: sdk.Sandbox.Filesystem = .{ .backend = memory.backend(), .root = "/project" };
-    var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+    const moved: sdk.Runtime.Filesystem = .{ .backend = memory.backend(), .root = "/project" };
+    var box = try sdk.Runtime.createLite(init.gpa, init.io, .{
         .files = &.{.{ .path = "/project/seed", .data = "21" }},
         .tools = &.{ sdk.javascript(.{}), sdk.fs(moved) },
     });
@@ -46,8 +46,8 @@ fn checkRoot(init: std.process.Init) !void {
     var buf: [8]u8 = undefined;
     try equal("42", try box.fs.readFile(.{ .path = "/project/out", .buffer = &buf }));
     try expectError(error.Denied, box.fs.readFile(.{ .path = "/work/out", .buffer = &buf }));
-    const private: sdk.Sandbox.Filesystem = .{ .root = "/project" };
-    try expectError(error.Unsupported, sdk.Sandbox.createLite(init.gpa, init.io, .{
+    const private: sdk.Runtime.Filesystem = .{ .root = "/project" };
+    try expectError(error.Unsupported, sdk.Runtime.createLite(init.gpa, init.io, .{
         .tools = &.{sdk.fs(private)},
     }));
 }
@@ -58,7 +58,7 @@ fn checkMounts(init: std.process.Init) !void {
     defer app.deinit();
     var docs: Memory = .{ .gpa = init.gpa };
     defer docs.deinit();
-    var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+    var box = try sdk.Runtime.createLite(init.gpa, init.io, .{
         .tools = &.{sdk.fs(.{ .mounts = &.{
             .{ .path = "/repos/app", .backend = app.backend() },
             .{ .path = "/repos/docs", .backend = docs.backend() },
@@ -67,14 +67,14 @@ fn checkMounts(init: std.process.Init) !void {
     });
     defer box.deinit();
     _ = try box.fs.writeFile(.{ .path = "notes.md", .data = "ship it" });
-    const move: sdk.Sandbox.Files.Rename = .{ .path = "notes.md", .dest = "/repos/docs/notes.md" };
+    const move: sdk.Runtime.Files.Rename = .{ .path = "notes.md", .dest = "/repos/docs/notes.md" };
     try expectError(error.CrossDevice, box.fs.rename(move));
     try box.fs.copyFile(.{ .path = "notes.md", .dest = "/repos/docs/notes.md" });
     try expectError(error.Busy, box.fs.rm(.{ .path = "/repos/docs", .recursive = true }));
     try equal("ship it", docs.files.get("/notes.md").?.?);
 }
 
-// A backend without change calls stays read-only, and the sandbox keeps the edits.
+// A backend without change calls stays read-only, and the runtime keeps the edits.
 fn checkOverlay(init: std.process.Init) !void {
     var repo: Memory = .{ .gpa = init.gpa };
     defer repo.deinit();
@@ -88,7 +88,7 @@ fn checkOverlay(init: std.process.Init) !void {
     lower.mkdir = null;
     lower.remove = null;
     lower.rename = null;
-    var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+    var box = try sdk.Runtime.createLite(init.gpa, init.io, .{
         .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = lower }} })},
         .cwd = "/repo",
     });
@@ -124,8 +124,8 @@ fn checkOverlay(init: std.process.Init) !void {
     try equal("/docs", edits.moved[0].from);
     try equal("/manual", edits.moved[0].to);
     try expectError(error.NotFound, box.fs.changes(arena.allocator(), "/work"));
-    // Another sandbox over the same backend reaches the same view by applying the edits.
-    var copy = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+    // Another runtime over the same backend reaches the same view by applying the edits.
+    var copy = try sdk.Runtime.createLite(init.gpa, init.io, .{
         .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = lower }} })},
         .cwd = "/repo",
     });
@@ -152,7 +152,7 @@ fn checkOpaque(init: std.process.Init) !void {
     lower.mkdir = null;
     lower.remove = null;
     lower.rename = null;
-    var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+    var box = try sdk.Runtime.createLite(init.gpa, init.io, .{
         .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = lower }} })},
         .cwd = "/repo",
     });
@@ -173,19 +173,19 @@ fn checkOpaque(init: std.process.Init) !void {
 }
 
 // A store keeps a read-only mount's edits, so a restore finds them again.
-fn checkStoredOverlay(init: std.process.Init, lower: sdk.Sandbox.Filesystem.Backend) !void {
+fn checkStoredOverlay(init: std.process.Init, lower: sdk.Runtime.Filesystem.Backend) !void {
     var store = try sdk.stores.memory(init.gpa, init.io);
     defer store.deinit();
     const tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = lower }} })};
     {
-        const create: sdk.Sandbox.Create = .{ .store = &store, .tools = tools };
-        var box = try sdk.Sandbox.createLite(init.gpa, init.io, create);
+        const create: sdk.Runtime.Create = .{ .store = &store, .tools = tools };
+        var box = try sdk.Runtime.createLite(init.gpa, init.io, create);
         defer box.deinit();
         _ = try box.fs.writeFile(.{ .path = "/repo/a.ts", .data = "kept" });
         try box.fs.rm(.{ .path = "/repo/old.ts" });
         try box.fs.rename(.{ .path = "/repo/docs", .dest = "/repo/manual" });
     }
-    var box = try sdk.Sandbox.restoreLite(init.gpa, init.io, .{ .store = &store, .tools = tools });
+    var box = try sdk.Runtime.restoreLite(init.gpa, init.io, .{ .store = &store, .tools = tools });
     defer box.deinit();
     var buf: [16]u8 = undefined;
     try equal("kept", try box.fs.readFile(.{ .path = "/repo/a.ts", .buffer = &buf }));
@@ -194,27 +194,27 @@ fn checkStoredOverlay(init: std.process.Init, lower: sdk.Sandbox.Filesystem.Back
     // A writable mount keeps no receipts, so a store still refuses it.
     var repo: Memory = .{ .gpa = init.gpa };
     defer repo.deinit();
-    try expectError(error.Unsupported, sdk.Sandbox.createLite(init.gpa, init.io, .{
+    try expectError(error.Unsupported, sdk.Runtime.createLite(init.gpa, init.io, .{
         .store = &store,
         .id = "writable",
         .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = repo.backend() }} })},
     }));
 }
 
-fn transcript(init: std.process.Init, filesystem: sdk.Sandbox.Filesystem) !void {
-    var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+fn transcript(init: std.process.Init, filesystem: sdk.Runtime.Filesystem) !void {
+    var box = try sdk.Runtime.createLite(init.gpa, init.io, .{
         .files = &.{.{ .path = "/work/log", .data = "A" }},
         .tools = &.{sdk.fs(filesystem)},
     });
     defer box.deinit();
     const reader = try box.scope(.{ .permissions = .{ .read = &.{"/work"} } });
     var buf: [64]u8 = undefined;
-    const log: sdk.Sandbox.Files.Lines = .{ .path = "log", .buffer = &buf };
+    const log: sdk.Runtime.Files.Lines = .{ .path = "log", .buffer = &buf };
     try expect(box.capabilities.languages.len == 0);
     try expectError(error.CapabilityDenied, box.js.session.create(.{}));
     const first = try (try reader.scope(.{})).fs.readText(log);
     try equal("A", first.text);
-    var edit: sdk.Sandbox.Files.Edit = .{ .file = first.file, .old_text = "A", .new_text = "X" };
+    var edit: sdk.Runtime.Files.Edit = .{ .file = first.file, .old_text = "A", .new_text = "X" };
     try expectError(error.Denied, reader.fs.edit(edit));
     try expectError(error.Denied, reader.fs.appendFile(.{ .path = "log", .data = "B" }));
     const denied = try reader.scope(.{ .permissions = .{ .read = &.{}, .write = &.{} } });
@@ -246,7 +246,7 @@ fn transcript(init: std.process.Init, filesystem: sdk.Sandbox.Filesystem) !void 
         const undo = try reader.fs.readText(log);
         try expect(try box.fs.writeText(.{ .target = .{ .file = undo.file }, .text = "A" }) == .committed);
     }
-    const create: sdk.Sandbox.Files.WriteText = .{ .target = .{ .path = "lines" }, .text = "A\nA" };
+    const create: sdk.Runtime.Files.WriteText = .{ .target = .{ .path = "lines" }, .text = "A\nA" };
     try expect(try box.fs.writeText(create) == .committed);
     try expect(try box.fs.writeText(create) == .conflict);
     const line = try reader.fs.readText(.{
@@ -271,8 +271,8 @@ const Memory = struct {
     files: std.StringArrayHashMapUnmanaged(?[]u8) = .empty,
     /// The reads, lists and stats the backend answered.
     asks: u32 = 0,
-    const Backend = sdk.Sandbox.Filesystem.Backend;
-    const Failure = sdk.Sandbox.Filesystem.Failure;
+    const Backend = sdk.Runtime.Filesystem.Backend;
+    const Failure = sdk.Runtime.Filesystem.Failure;
 
     fn deinit(self: *Memory) void {
         for (self.files.keys(), self.files.values()) |key, value| {
@@ -338,7 +338,7 @@ const Memory = struct {
         self.files.put(self.gpa, key, copy) catch return error.Storage;
     }
 
-    fn list(context: ?*anyopaque, path: []const u8, entries: *sdk.Sandbox.Filesystem.Entries) Failure!void {
+    fn list(context: ?*anyopaque, path: []const u8, entries: *sdk.Runtime.Filesystem.Entries) Failure!void {
         const self = from(context);
         self.asks += 1;
         if (!std.mem.eql(u8, path, "/")) {
@@ -355,7 +355,7 @@ const Memory = struct {
         }
     }
 
-    fn stat(context: ?*anyopaque, path: []const u8) Failure!sdk.Sandbox.Filesystem.Stat {
+    fn stat(context: ?*anyopaque, path: []const u8) Failure!sdk.Runtime.Filesystem.Stat {
         from(context).asks += 1;
         if (std.mem.eql(u8, path, "/")) return .{ .kind = .directory };
         const entry = from(context).files.get(path) orelse return error.NotFound;
@@ -408,7 +408,7 @@ const Memory = struct {
     }
 };
 
-fn namespace(box: sdk.Sandbox, reader: sdk.Sandbox.View) !void {
+fn namespace(box: sdk.Runtime, reader: sdk.Runtime.View) !void {
     // Move and copy files without leaving the private volume.
     try box.fs.mkdir(.{ .path = "docs/pages", .recursive = true });
     _ = try box.fs.writeFile(.{ .path = "docs/pages/a", .data = "old" });
@@ -448,7 +448,7 @@ fn namespace(box: sdk.Sandbox, reader: sdk.Sandbox.View) !void {
 
 // The volume keeps modes, times and links, as `ls -l` and `test -x` read them.
 fn checkMetadata(init: std.process.Init) !void {
-    var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+    var box = try sdk.Runtime.createLite(init.gpa, init.io, .{
         .files = &.{.{ .path = "/work/price.txt", .data = "21" }},
         .tools = &.{sdk.fs(.{})},
     });
@@ -470,7 +470,7 @@ fn checkMetadata(init: std.process.Init) !void {
 // the caller's buffer. A failed large splice must leave the observation usable.
 fn checkReserved(init: std.process.Init) !void {
     var allocator = std.testing.FailingAllocator.init(init.gpa, .{});
-    var box = try sdk.Sandbox.createLite(allocator.allocator(), init.io, .{
+    var box = try sdk.Runtime.createLite(allocator.allocator(), init.io, .{
         .tools = &.{sdk.fs(.{})},
     });
     defer box.deinit();
@@ -491,19 +491,19 @@ fn checkReserved(init: std.process.Init) !void {
     allocator.fail_index = allocator.alloc_index;
     allocator.resize_fail_index = allocator.resize_index;
     var buf: [4]u8 = undefined;
-    const tail: sdk.Sandbox.Files.Lines = .{ .path = "b", .start_line = 2, .buffer = &buf };
+    const tail: sdk.Runtime.Files.Lines = .{ .path = "b", .start_line = 2, .buffer = &buf };
     try expectError(error.InvalidText, box.fs.readText(tail));
     for (data[8193..]) |byte| {
         try expect(try box.fs.appendFile(.{ .path = "b", .data = &.{byte} }) == .committed);
     }
     try equal(data[8191..], (try box.fs.readText(tail)).text);
-    const range: sdk.Sandbox.Files.Read = .{ .path = "a", .offset = 4094, .buffer = &buf };
+    const range: sdk.Runtime.Files.Read = .{ .path = "a", .offset = 4094, .buffer = &buf };
     try equal("1234", try box.fs.readFile(range));
     try expectError(error.Limit, box.fs.readText(.{ .path = "a", .buffer = &buf }));
     const line = try box.fs.readText(.{ .path = "a", .start_line = 2, .buffer = &buf });
     try equal("A\n", line.text);
     try expect(!allocator.has_induced_failure);
-    var edit: sdk.Sandbox.Files.Edit = .{ .file = line.file, .old_text = "A", .new_text = &data };
+    var edit: sdk.Runtime.Files.Edit = .{ .file = line.file, .old_text = "A", .new_text = &data };
     try expectError(error.OutOfMemory, box.fs.edit(edit));
     try expect(allocator.has_induced_failure);
     edit.new_text = "B";
@@ -541,7 +541,7 @@ fn checkReplacement(init: std.process.Init) !void {
     @memset(input, 'x');
     @memcpy(input[boundary - 2 .. size], "\n🐈");
     var allocator = std.testing.FailingAllocator.init(init.gpa, .{});
-    var box = try sdk.Sandbox.createLite(allocator.allocator(), init.io, .{
+    var box = try sdk.Runtime.createLite(allocator.allocator(), init.io, .{
         .tools = &.{sdk.fs(.{})},
         .files = &.{.{ .path = "/work/a", .data = input[0..size] }},
     });
@@ -558,7 +558,7 @@ fn checkReplacement(init: std.process.Init) !void {
     }));
     try equal("x", try box.fs.readFile(.{ .path = "a", .buffer = buf[0..1] }));
     input[63] = 0xff;
-    const change: sdk.Sandbox.Files.WriteText = .{
+    const change: sdk.Runtime.Files.WriteText = .{
         .target = .{ .file = original.file },
         .text = input[0..size],
     };
@@ -583,7 +583,7 @@ fn checkGitHub(init: std.process.Init) !void {
         .preload = &.{"*.md"},
     }, .{ .get = githubGet });
     defer repo.deinit();
-    var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+    var box = try sdk.Runtime.createLite(init.gpa, init.io, .{
         .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = repo.backend() }} })},
     });
     defer box.deinit();
@@ -601,7 +601,7 @@ fn githubGet(
     url: []const u8,
     _: []const u8,
     out: *std.Io.Writer,
-) sdk.Sandbox.Filesystem.Failure!u16 {
+) sdk.Runtime.Filesystem.Failure!u16 {
     const tree =
         \\{"truncated":false,"tree":[{"path":"README.md","type":"blob",
         \\"sha":"45b983be36b73c0788dc9cbcb76cbb80fc7bb057","size":3}]}

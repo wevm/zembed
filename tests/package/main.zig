@@ -8,13 +8,13 @@ const python_image = @import("python_image");
 pub fn main(init: std.process.Init) !void {
     if (python_image.bytes.len == 0) return error.EmptyPythonImage;
 
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
         .files = &.{.{ .path = "/work/order.csv", .data = "apple,3,0.5\npear,2,1.25\n" }},
         .tools = &.{ sdk.fs(.{}), sdk.python() },
     });
-    defer sandbox.deinit();
+    defer runtime.deinit();
 
-    var result = try sandbox.py.exec(
+    var result = try runtime.py.exec(
         \\rows = [line.split(',') for line in open('order.csv')]
         \\print(sum(int(n) * float(price) for _, n, price in rows))
     , .{});

@@ -3,12 +3,12 @@ const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
-    var full = try sdk.Sandbox.create(init.gpa, init.io, .{});
+    var full = try sdk.Runtime.create(init.gpa, init.io, .{});
     defer full.deinit();
     try std.testing.expect(full.capabilities.languages.len == 1);
     try std.testing.expect(full.capabilities.tools.len == 0);
     _ = try full.fs.writeFile(.{ .mode = .create, .path = "log", .data = "private" });
-    var empty = try sdk.Sandbox.createLite(init.gpa, init.io, .{});
+    var empty = try sdk.Runtime.createLite(init.gpa, init.io, .{});
     defer empty.deinit();
     try std.testing.expect(empty.capabilities.cwd == null);
     try std.testing.expect(empty.capabilities.permissions == null);
@@ -18,7 +18,7 @@ pub fn main(init: std.process.Init) !void {
     try checkReuse(init);
 
     var started: std.Io.Event = .unset;
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{
             sdk.tool(.{
                 .name = "market",
@@ -37,11 +37,11 @@ pub fn main(init: std.process.Init) !void {
             }),
         },
     });
-    defer sandbox.deinit();
-    _ = try sandbox.fs.writeFile(.{ .mode = .create, .path = "log", .data = "21" });
+    defer runtime.deinit();
+    _ = try runtime.fs.writeFile(.{ .mode = .create, .path = "log", .data = "21" });
 
     // Drop jobs and private files before sharing the view.
-    const view = try sandbox.scope(.{ .tools = &.{ "js", "market" } });
+    const view = try runtime.scope(.{ .tools = &.{ "js", "market" } });
     var result = try view.js.exec(
         "const n: number = 2; text(n * await tools.market.price())",
         .{},
@@ -65,20 +65,20 @@ pub fn main(init: std.process.Init) !void {
         return error.Unexpected;
 
     try checkScope(init.gpa, view);
-    try checkTools(init, sandbox, view);
-    try checkRevocation(init.io, sandbox, &started);
+    try checkTools(init, runtime, view);
+    try checkRevocation(init.io, runtime, &started);
     started.reset();
-    try checkClose(init.io, sandbox, view, &started);
+    try checkClose(init.io, runtime, view, &started);
 }
 
 fn checkClose(
     io: std.Io,
-    sandbox: sdk.Sandbox,
-    view: sdk.Sandbox.View,
+    runtime: sdk.Runtime,
+    view: sdk.Runtime.View,
     started: *std.Io.Event,
 ) !void {
-    var active = try io.concurrent(sdk.Sandbox.JavaScript.exec, .{
-        sandbox.js, "await tools.js.exec('await tools.jobs.hold()')", .{},
+    var active = try io.concurrent(sdk.Runtime.JavaScript.exec, .{
+        runtime.js, "await tools.js.exec('await tools.jobs.hold()')", .{},
     });
     defer if (active.cancel(io)) |run| {
         var owned = run;
@@ -88,21 +88,21 @@ fn checkClose(
         .clock = .awake,
         .raw = .fromSeconds(5),
     } });
-    sandbox.close();
+    runtime.close();
     try std.testing.expectError(error.Canceled, active.await(io));
     if (view.js.exec("text(1)", .{})) |_| return error.Unexpected else |err| {
         if (err != error.Closed) return err;
     }
 }
 
-fn checkRevocation(io: std.Io, sandbox: sdk.Sandbox, started: *std.Io.Event) !void {
+fn checkRevocation(io: std.Io, runtime: sdk.Runtime, started: *std.Io.Event) !void {
     const expectError = std.testing.expectError;
-    const parent = try sandbox.scope(.{
+    const parent = try runtime.scope(.{
         .permissions = .{ .read = &.{ "/work/log", "/work/copy" } },
         .limits = .{ .fuel = 1_000_000, .memory_bytes = 8 << 20 },
     });
     const child = try parent.scope(.{});
-    const sibling = try sandbox.scope(.{});
+    const sibling = try runtime.scope(.{});
     const grants = child.capabilities;
     try std.testing.expectEqualStrings("/work", grants.cwd.?);
     try std.testing.expectEqual(2, grants.permissions.?.read.len);
@@ -110,7 +110,7 @@ fn checkRevocation(io: std.Io, sandbox: sdk.Sandbox, started: *std.Io.Event) !vo
     try std.testing.expect(grants.permissions.?.write.len == 0);
     try std.testing.expectEqual(1_000_000, grants.limits.fuel);
     try std.testing.expectEqual(8 << 20, grants.limits.memory_bytes);
-    var active = try io.concurrent(sdk.Sandbox.Scoped.exec, .{
+    var active = try io.concurrent(sdk.Runtime.Scoped.exec, .{
         child.js, "await tools.js.exec('await tools.jobs.hold()')", .{},
     });
     defer if (active.cancel(io)) |run| {
@@ -126,7 +126,7 @@ fn checkRevocation(io: std.Io, sandbox: sdk.Sandbox, started: *std.Io.Event) !vo
     try expectError(error.Closed, child.js.exec("text(1)", .{}));
     try expectError(error.Closed, child.invoke(.{ .name = "market.price" }));
     var buf: [8]u8 = undefined;
-    const read: sdk.Sandbox.Files.Read = .{ .path = "log", .buffer = &buf };
+    const read: sdk.Runtime.Files.Read = .{ .path = "log", .buffer = &buf };
     try expectError(error.Closed, child.fs.readFile(read));
     try expectError(error.Closed, child.fs.appendFile(.{ .path = "log", .data = "bad" }));
     try std.testing.expectEqualStrings("21", try sibling.fs.readFile(read));
@@ -140,17 +140,17 @@ const Pool = struct {
     release: std.Io.Event = .unset,
     waiting: std.atomic.Value(u32) = .init(0),
     closed: std.atomic.Value(u32) = .init(0),
-    saved: ?sdk.Sandbox.View = null,
+    saved: ?sdk.Runtime.View = null,
 
     fn run(ctx: ?*anyopaque, io: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         const pool: *Pool = @ptrCast(@alignCast(ctx.?));
         if (call.id == 0) {
-            pool.saved = call.sandbox.scope(.{}) catch |err| return .{ .message = @errorName(err) };
+            pool.saved = call.runtime.scope(.{}) catch |err| return .{ .message = @errorName(err) };
             return .{ .value = "0" };
         }
         if (call.id < 16) {
-            const next: sdk.Sandbox.Invoke = .{ .name = call.name, .id = call.id + 1 };
-            return call.sandbox.invoke(next) catch |err| {
+            const next: sdk.Runtime.Invoke = .{ .name = call.name, .id = call.id + 1 };
+            return call.runtime.invoke(next) catch |err| {
                 if (err == error.Canceled) return error.Canceled;
                 return .{ .message = @errorName(err) };
             };
@@ -160,7 +160,7 @@ const Pool = struct {
         return .{ .value = "1" };
     }
 
-    fn start(pool: *Pool, view: sdk.Sandbox.View) std.Io.Cancelable!void {
+    fn start(pool: *Pool, view: sdk.Runtime.View) std.Io.Cancelable!void {
         _ = view.invoke(.{ .name = "pool.run" }) catch |err| {
             if (err == error.Canceled) return error.Canceled;
             if (err == error.Closed) _ = pool.closed.fetchAdd(1, .monotonic);
@@ -170,15 +170,15 @@ const Pool = struct {
 
 fn checkPending(init: std.process.Init) !void {
     var pool: Pool = .{};
-    const actions = &[_]sdk.Sandbox.Action{.{ .name = "run", .run = Pool.run, .context = &pool }};
-    try std.testing.expectError(error.Unsupported, sdk.Sandbox.createLite(init.gpa, init.io, .{
+    const actions = &[_]sdk.Runtime.Action{.{ .name = "run", .run = Pool.run, .context = &pool }};
+    try std.testing.expectError(error.Unsupported, sdk.Runtime.createLite(init.gpa, init.io, .{
         .tools = &.{sdk.tool(.{ .name = "revoke", .actions = actions })},
     }));
-    var owner = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+    var owner = try sdk.Runtime.createLite(init.gpa, init.io, .{
         .tools = &.{sdk.tool(.{ .name = "pool", .actions = actions })},
     });
     defer owner.deinit();
-    const save: sdk.Sandbox.Invoke = .{ .name = "pool.run", .id = 0 };
+    const save: sdk.Runtime.Invoke = .{ .name = "pool.run", .id = 0 };
     _ = try owner.invoke(save);
     try std.testing.expectError(error.Closed, pool.saved.?.invoke(save));
     const branch = try owner.scope(.{});
@@ -201,7 +201,7 @@ fn checkPending(init: std.process.Init) !void {
 
 fn checkReuse(init: std.process.Init) !void {
     const Saved = struct {
-        view: ?sdk.Sandbox.View = null,
+        view: ?sdk.Runtime.View = null,
 
         fn run(ctx: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
             const saved: *@This() = @ptrCast(@alignCast(ctx.?));
@@ -209,19 +209,19 @@ fn checkReuse(init: std.process.Init) !void {
                 // The slot is live again, but its earlier generation cannot revoke or use it.
                 old.revoke();
                 var buf: [1]u8 = undefined;
-                const read: sdk.Sandbox.Files.Read = .{ .path = "a", .buffer = &buf };
+                const read: sdk.Runtime.Files.Read = .{ .path = "a", .buffer = &buf };
                 if (old.fs.readFile(read)) |_| return .{ .message = "Stale read" } else |err| {
                     if (err != error.Closed) return .{ .message = @errorName(err) };
                 }
-                _ = call.sandbox.fs.readFile(read) catch |err|
+                _ = call.runtime.fs.readFile(read) catch |err|
                     return .{ .message = @errorName(err) };
-            } else saved.view = call.sandbox;
+            } else saved.view = call.runtime;
             return .{ .value = "1" };
         }
     };
     var saved: Saved = .{};
     var allocator = std.testing.FailingAllocator.init(init.gpa, .{});
-    var owner = try sdk.Sandbox.create(allocator.allocator(), init.io, .{
+    var owner = try sdk.Runtime.create(allocator.allocator(), init.io, .{
         .files = &.{.{ .path = "/work/a", .data = "a" }},
         .tools = &.{sdk.tool(.{
             .name = "test",
@@ -229,7 +229,7 @@ fn checkReuse(init: std.process.Init) !void {
         })},
     });
     defer owner.deinit();
-    const invoke: sdk.Sandbox.Invoke = .{ .name = "test.save" };
+    const invoke: sdk.Runtime.Invoke = .{ .name = "test.save" };
     _ = try owner.invoke(invoke);
     _ = try owner.invoke(invoke);
     const retained = allocator.allocated_bytes - allocator.freed_bytes;
@@ -243,7 +243,7 @@ fn checkReuse(init: std.process.Init) !void {
     try std.testing.expectError(error.Closed, saved.view.?.js.exec("text(1)", .{}));
 }
 
-fn checkScope(gpa: std.mem.Allocator, view: sdk.Sandbox.View) !void {
+fn checkScope(gpa: std.mem.Allocator, view: sdk.Runtime.View) !void {
     try std.testing.expect(view.capabilities.cwd == null);
     try std.testing.expect(view.capabilities.permissions == null);
     if (view.capabilities.tools.len != 1) return error.Unexpected;
@@ -300,11 +300,11 @@ fn checkScope(gpa: std.mem.Allocator, view: sdk.Sandbox.View) !void {
     try std.testing.expectEqual(sdk.Limit.fuel, diag.limit.?);
 }
 
-fn checkTools(init: std.process.Init, sandbox: sdk.Sandbox, view: sdk.Sandbox.View) !void {
+fn checkTools(init: std.process.Init, runtime: sdk.Runtime, view: sdk.Runtime.View) !void {
     const expectError = std.testing.expectError;
-    const native = try sandbox.invoke(.{ .name = "market.price" });
+    const native = try runtime.invoke(.{ .name = "market.price" });
     try std.testing.expectEqualStrings("21", native.value);
-    const written = try sandbox.invoke(.{ .name = "market.files" });
+    const written = try runtime.invoke(.{ .name = "market.files" });
     try std.testing.expectEqualStrings("255", written.value);
     try expectError(error.Denied, view.invoke(.{ .name = "jobs.hold" }));
     try expectError(error.InvalidJson, view.invoke(.{ .name = "market.price", .input = "[" }));
@@ -316,7 +316,7 @@ fn checkTools(init: std.process.Init, sandbox: sdk.Sandbox, view: sdk.Sandbox.Vi
     try std.testing.expectEqualStrings("63", wire.value);
     const confirmed = try view.invoke(.{ .name = "market.confirm", .input = "42" });
     try std.testing.expectEqualStrings("42", confirmed.value);
-    var session = try sandbox.js.session.create(.{});
+    var session = try runtime.js.session.create(.{});
     defer session.deinit();
     var child = try session.exec(
         \\const result = await tools.js.exec('text(await tools.market.confirm(42))')
@@ -333,28 +333,28 @@ fn checkTools(init: std.process.Init, sandbox: sdk.Sandbox, view: sdk.Sandbox.Vi
     }));
     try std.testing.expectEqualStrings("js.exec", diag.tool.?);
     // Reject the entire batch before the write when a sibling requests an invalid limit.
-    try expectError(error.Failed, sandbox.js.exec(
+    try expectError(error.Failed, runtime.js.exec(
         \\await Promise.all([
         \\  tools.fs.writeText('bad', 'partial'),
         \\  tools.js.exec('text(1)', {limits: {fuel: '42'}}).catch(() => 0),
         \\])
     , .{}));
-    _ = try sandbox.fs.writeFile(.{ .path = "bad", .data = "ok", .mode = .create });
+    _ = try runtime.fs.writeFile(.{ .path = "bad", .data = "ok", .mode = .create });
     try expectError(error.Limited, view.js.exec(
         \\text(await tools.market.batch())
         \\await tools.market.price()
     , .{ .diagnostics = &diag }));
     try std.testing.expectEqual(sdk.Limit.operations, diag.limit.?);
     try std.testing.expectEqualStrings("255", diag.output[0].text);
-    var files = try sandbox.js.exec(
+    var files = try runtime.js.exec(
         \\const file = await tools.fs.readText('log')
         \\await tools.fs.writeText('copy', file.text)
     , .{});
     defer files.deinit();
     var buf: [2]u8 = undefined;
-    const copy = try sandbox.fs.readFile(.{ .path = "copy", .buffer = &buf });
+    const copy = try runtime.fs.readFile(.{ .path = "copy", .buffer = &buf });
     try std.testing.expectEqualStrings("21", copy);
-    var plain = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+    var plain = try sdk.Runtime.createLite(init.gpa, init.io, .{
         .tools = &.{sdk.javascript(.{ .typescript = false })},
     });
     defer plain.deinit();
@@ -362,7 +362,7 @@ fn checkTools(init: std.process.Init, sandbox: sdk.Sandbox, view: sdk.Sandbox.Vi
 }
 
 fn confirm(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
-    var result = call.sandbox.js.exec("text(2 * await tools.market.price())", .{}) catch |err| {
+    var result = call.runtime.js.exec("text(2 * await tools.market.price())", .{}) catch |err| {
         if (err == error.Canceled) return error.Canceled;
         return .{ .message = @errorName(err) };
     };
@@ -384,7 +384,7 @@ fn bytes(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.
     if (!call.omitted) return .{ .message = &message };
     for (0..64) |i| {
         // The reply over budget fails the invoke with `error.Limit`, apart from any message.
-        const reply = call.sandbox.invoke(.{ .name = call.name, .input = "0" }) catch |err| {
+        const reply = call.runtime.invoke(.{ .name = call.name, .input = "0" }) catch |err| {
             if (err == error.Canceled) return error.Canceled;
             if (i == 63 and err == error.Limit) return .{ .value = "63" };
             return .{ .message = @errorName(err) };
@@ -396,7 +396,7 @@ fn bytes(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.
 
 fn depth(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
     if (call.id > 16) return .{ .message = "Unbounded depth" };
-    return call.sandbox.invoke(.{ .name = call.name, .id = call.id + 1 }) catch |err| {
+    return call.runtime.invoke(.{ .name = call.name, .id = call.id + 1 }) catch |err| {
         if (err == error.Canceled) return error.Canceled;
         if (err == error.Limit and call.id == 16) return .{ .value = "16" };
         return .{ .message = @errorName(err) };
@@ -404,12 +404,12 @@ fn depth(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.
 }
 
 fn batch(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
-    if (call.sandbox.scope(.{ .tools = &.{"fs"} })) |_| {
+    if (call.runtime.scope(.{ .tools = &.{"fs"} })) |_| {
         return .{ .message = "Unexpected grant" };
     } else |err| if (err != error.Denied) return .{ .message = @errorName(err) };
     // The outer action consumes one of the 256 calls.
     for (0..256) |i| {
-        _ = call.sandbox.invoke(.{ .name = "market.price" }) catch |err| {
+        _ = call.runtime.invoke(.{ .name = "market.price" }) catch |err| {
             if (err == error.Canceled) return error.Canceled;
             if (i == 255 and err == error.Limit) return .{ .value = "255" };
             return .{ .message = @errorName(err) };
@@ -421,7 +421,7 @@ fn batch(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.
 fn writeMany(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
     // File operations share the run's 256 calls with the outer action.
     for (0..256) |i| {
-        _ = call.sandbox.fs.writeFile(.{ .path = "budget", .data = "x" }) catch |err| {
+        _ = call.runtime.fs.writeFile(.{ .path = "budget", .data = "x" }) catch |err| {
             if (i == 255 and err == error.Limit) return .{ .value = "255" };
             return .{ .message = @errorName(err) };
         };

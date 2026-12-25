@@ -130,7 +130,7 @@ pub const Status = enum(u32) { ok, conflict, no_match, ambiguous };
 /// One entry kind in an external backend. A `link` reads as its target's path.
 pub const Kind = enum(u8) { file, directory, link };
 /// What a backend knows of one entry. A field left null reads as the default: permission bits
-/// 0o644 for a file, 0o755 for a directory and 0o777 for a link, and times at the sandbox clock.
+/// 0o644 for a file, 0o755 for a directory and 0o777 for a link, and times at the runtime clock.
 pub const Stat = struct {
     kind: Kind,
     size: u64 = 0,
@@ -201,7 +201,7 @@ pub const Backend = struct {
     /// Sets an entry's access and modification times in nanoseconds, on a final link itself.
     /// Null refuses with `Unsupported`.
     utimes: ?*const fn (?*anyopaque, Bytes, i64, i64) Failure!void = null,
-    /// Receives the sandbox clock in nanoseconds before each call that reaches the backend,
+    /// Receives the runtime clock in nanoseconds before each call that reaches the backend,
     /// so a backend that stamps times stamps the same ones on replay.
     clock: ?*const fn (?*anyopaque, i64) void = null,
     /// Receives the request's operation ID before each call that reaches the backend, as

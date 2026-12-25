@@ -8,7 +8,7 @@
 //!   [--samples CSV] [--scratch DIR] [--record]
 //!
 //! Native rows run `PATH SCRIPT` in a fresh copy of the fixture, except Zembed, whose host
-//! seeds a sandbox from the fixture. `--node` and `--bun` add Zembed's TypeScript SDK,
+//! seeds a runtime from the fixture. `--node` and `--bun` add Zembed's TypeScript SDK,
 //! just-bash and psh's Wasm module through `host.mjs`. `--record` runs bash twice per case,
 //! requires equal results, and rewrites `expected.txt`.
 //!
@@ -43,7 +43,7 @@ const Engine = struct {
     shell: []const u8,
     host: []const u8,
     argv: []const []const u8,
-    /// A host seeds its own sandbox and writes a report. A native shell runs in a copy.
+    /// A host seeds its own runtime and writes a report. A native shell runs in a copy.
     hosted: bool,
 };
 

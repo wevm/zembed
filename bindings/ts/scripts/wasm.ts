@@ -1,5 +1,5 @@
 /**
- * Build and stage the sandbox core's modules: each library, with and without Intl, and with and
+ * Build and stage the runtime core's modules: each library, with and without Intl, and with and
  * without the shell. `zig build ts-wasm` runs first, so a staged module never predates the core.
  * Stage the Intl locale files beside them, which the package exports as `zembed/intl/<tag>.zint`.
  * @module

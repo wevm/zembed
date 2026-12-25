@@ -14,7 +14,7 @@ Each run ends in one status, and each request that cannot start throws one code.
 
 **Stored values.** A session turn that stops early still reports the values it stored, since the next turn reads them. TypeScript returns them in `stored`, Rust in `RunError::stored()`, Swift in the `stored` of `.failed`, `.denied` and `.limited`, and Zig in `Diagnostics.stored`.
 
-**Host errors.** A request that cannot start throws instead of returning a result. TypeScript throws `Sandbox.HostError`, Rust returns `HostError`, Swift throws `HostError`, such as `HostError.closed`, and Zig returns an admission error.
+**Host errors.** A request that cannot start throws instead of returning a result. TypeScript throws `Runtime.HostError`, Rust returns `HostError`, Swift throws `HostError`, such as `HostError.closed`, and Zig returns an admission error.
 
 |Host error code|What to check|
 |---|---|
@@ -25,9 +25,9 @@ Each run ends in one status, and each request that cannot start throws one code.
 |`invalid-image`|The image came from another engine build or library, or its bytes are damaged.|
 |`invalid-locale`|A locale file is damaged, names another tag or repeats one.|
 
-**Cell errors.** Manual cells and sessions throw `Errors.HostError` for misuse of their own protocol. A sandbox call throws it too when the code belongs to the cell, such as `restore` or `stale-snapshot`. [`Image.build`](#images) throws it for a failed setup script.
+**Cell errors.** Manual cells and sessions throw `Errors.HostError` for misuse of their own protocol. A runtime call throws it too when the code belongs to the cell, such as `restore` or `stale-snapshot`. [`Image.build`](#images) throws it for a failed setup script.
 
-**One table names every error.** The contract's `errors` table maps each core status to a sandbox call's name and a cell call's name. TypeScript's two classes, Rust's `HostError` and `Error`, and Swift's `HostError` take their names from it.
+**One table names every error.** The contract's `errors` table maps each core status to a runtime call's name and a cell call's name. TypeScript's two classes, Rust's `HostError` and `Error`, and Swift's `HostError` take their names from it.
 
 |Cell error code|What to check|
 |---|---|

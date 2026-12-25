@@ -55,19 +55,19 @@ let readLog = LiveRequest(id: "read", path: "/w/log", op: .read)
 
 @Test func liveClaimsFenceOlderSessionsAndReplaySavedReplies() async throws {
   let journal = Journal()
-  let sandbox = try await Sandbox.create(
+  let runtime = try await Runtime.create(
     Create(tools: [javascript(), fs(mounts: ["/w": live(binding: original, maxBytes: 16, worker: journal)])]))
   // Guest calls never reach the worker, and creation claims nothing.
-  let guest = try await sandbox.js.exec(
+  let guest = try await runtime.js.exec(
     "try { await tools.fs.readFile('/w/log', 'utf8') } catch (e) { text(e.message) }")
   #expect(guest.output == [.text("Denied")])
   #expect(await journal.epoch == 0)
-  let first = try await sandbox.fs.claim("/w")
+  let first = try await runtime.fs.claim("/w")
   #expect(try await first.execute(append("b", "B")).bytes == Array("AB".utf8))
   await #expect(throws: HostError.conflict) {
     try await first.execute(LiveRequest(id: "stale", path: "/w/log", op: .replace, bytes: [88], expectedRevision: 1))
   }
-  let second = try await sandbox.fs.claim("/w")
+  let second = try await runtime.fs.claim("/w")
   await #expect(throws: HostError.fenced) { try await first.execute(append("b", "B")) }
   _ = try await second.execute(append("c", "C"))
   let replies = try await second.bulk([append("b", "B"), readLog])
@@ -79,22 +79,22 @@ let readLog = LiveRequest(id: "read", path: "/w/log", op: .read)
   // A worker that reports another binding never delivers its reply.
   await journal.rebind(LiveBinding(tenant: "team", provider: "local", workspace: "other", incarnation: "one"))
   await #expect(throws: HostError.denied) { try await second.execute(readLog) }
-  await #expect(throws: HostError.denied) { try await sandbox.fs.claim("/w") }
+  await #expect(throws: HostError.denied) { try await runtime.fs.claim("/w") }
   await journal.rebind(original)
   #expect(
     await journal.calls == [
       "claim true true 16", "append b /log", "replace stale /log", "claim true true 16", "append b /log",
       "append c /log", "append b /log", "read read /log", "append b /log",
     ])
-  sandbox.close()
+  runtime.close()
   await #expect(throws: HostError.closed) { try await second.execute(readLog) }
 }
 
 @Test func liveClaimsFollowTheViewThePathAndTheCap() async throws {
   let journal = Journal()
-  let sandbox = try await Sandbox.create(
+  let runtime = try await Runtime.create(
     Create(tools: [fs(mounts: ["/w": live(binding: original, maxBytes: 4, worker: journal)])]))
-  let reader = try sandbox.scope(Scope(permissions: Permissions(read: ["/w"], write: [])))
+  let reader = try runtime.scope(Scope(permissions: Permissions(read: ["/w"], write: [])))
   let session = try await reader.fs.claim("/w")
   await #expect(throws: HostError.denied) { try await session.execute(append("b", "B")) }
   await #expect(throws: HostError.invalid) {
@@ -103,13 +103,13 @@ let readLog = LiveRequest(id: "read", path: "/w/log", op: .read)
   await #expect(throws: HostError.denied) {
     try await session.execute(LiveRequest(id: "read", path: "/work/log", op: .read))
   }
-  let writer = try await sandbox.fs.claim("/w")
+  let writer = try await runtime.fs.claim("/w")
   await #expect(throws: HostError.limit) { try await writer.execute(append("b", "12345")) }
-  await #expect(throws: HostError.notFound) { try await sandbox.fs.claim("/work") }
-  await #expect(throws: HostError.denied) { try await sandbox.scope(Scope(tools: [])).fs.claim("/w") }
+  await #expect(throws: HostError.notFound) { try await runtime.fs.claim("/work") }
+  await #expect(throws: HostError.denied) { try await runtime.scope(Scope(tools: [])).fs.claim("/w") }
   // A rename into the mount fails before either side changes, as across any two mounts.
-  try await sandbox.fs.writeFile("/work/a", "A")
-  await #expect(throws: HostError.crossDevice) { try await sandbox.fs.rename("/work/a", to: "/w/a") }
+  try await runtime.fs.writeFile("/work/a", "A")
+  await #expect(throws: HostError.crossDevice) { try await runtime.fs.rename("/work/a", to: "/w/a") }
   #expect(await journal.calls == ["claim true false 4", "claim true true 4"])
 }
 
@@ -145,12 +145,12 @@ actor Plain: LiveWorker {
 
 @Test func liveWorkersWithOnlyExecuteTakeTheCoresEpochs() async throws {
   let worker = Plain()
-  let sandbox = try await Sandbox.create(
+  let runtime = try await Runtime.create(
     Create(tools: [fs(mounts: ["/w": live(maxBytes: 16, worker: worker)])]))
-  let old = try await sandbox.fs.claim("/w")
-  let current = try await sandbox.fs.claim("/w")
+  let old = try await runtime.fs.claim("/w")
+  let current = try await runtime.fs.claim("/w")
   await #expect(throws: HostError.fenced) { try await old.execute(readLog) }
   _ = try await current.execute(readLog)
-  _ = try await sandbox.fs.claim("/w").execute(readLog)
+  _ = try await runtime.fs.claim("/w").execute(readLog)
   #expect(await worker.epochs == [2, 3])
 }

@@ -2,14 +2,14 @@
  * Answer an agent's pandas script from the harness, as a Hand on the host would.
  * @module
  */
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { fs, python } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   files: { '/work/sales.csv': 'region,total\neast,5\nwest,7\neast,7\n' },
   tools: [fs(), python()],
 })
-using report = sandbox.py.spawn(`
+using report = runtime.py.spawn(`
 import pandas as pd
 sales = pd.read_csv('sales.csv')
 print(sales.groupby('region')['total'].sum())`)

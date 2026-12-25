@@ -1,8 +1,8 @@
 /**
- * Build a runtime image from a setup script and start every cell of a sandbox from it.
+ * Build a setup image from a setup script and start every cell of a runtime from it.
  * @module
  */
-import { Image, Sandbox } from 'zembed'
+import { Image, Runtime } from 'zembed'
 import { javascript } from 'zembed/tools'
 
 // Setup runs once. Each cell starts from its result.
@@ -11,6 +11,6 @@ const image = await Image.build({
 })
 await Image.validate(image)
 
-await using sandbox = await Sandbox.create({ tools: [javascript({ image })] })
-const result = await sandbox.js.exec('text(money(4200))')
+await using runtime = await Runtime.create({ tools: [javascript({ image })] })
+const result = await runtime.js.exec('text(money(4200))')
 console.log(result.output)

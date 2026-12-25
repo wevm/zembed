@@ -1,29 +1,29 @@
 # Intl and Temporal
 
-One optional image adds `Intl` for formatting and `Temporal` for calendar dates to a sandbox that names it.
+One optional image adds `Intl` for formatting and `Temporal` for calendar dates to a runtime that names it.
 
 ```mermaid
 flowchart LR
-  file["Locale file"] -->|"locales"| sandbox["Sandbox<br/>one copy"]
-  sandbox -->|"locale tag"| cells["Every cell"]
+  file["Locale file"] -->|"locales"| runtime["Runtime<br/>one copy"]
+  runtime -->|"locale tag"| cells["Every cell"]
 ```
 
-`lib` takes `esnext.intl` or `esnext.temporal`, and either name selects the image with both APIs. Combine it with `web` or `node`. The TypeScript host fetches the image only for a sandbox that names it. Native hosts link it at build time with `-Dintl=true` or the Rust `intl` feature.
+`lib` takes `esnext.intl` or `esnext.temporal`, and either name selects the image with both APIs. Combine it with `web` or `node`. The TypeScript host fetches the image only for a runtime that names it. Native hosts link it at build time with `-Dintl=true` or the Rust `intl` feature.
 
-**The image costs only the sandboxes that request it.** Each typed Intl module takes about 7 MB, and its realm holds 50 MiB of heap.
+**The image costs only the runtimes that request it.** Each typed Intl module takes about 7 MB, and its realm holds 50 MiB of heap.
 
 **Example: compute and format an invoice due date.** `Temporal` adds 30 days, and `Intl` writes the date in US English.
 
 ```ts
 // Add Intl and Temporal to the Node library.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { javascript } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [javascript({ lib: ['node', 'esnext.intl'] })], // [!code highlight]
 })
 
-const result = await sandbox.js.exec(`
+const result = await runtime.js.exec(`
   const issued = Temporal.PlainDate.from('2026-12-15')
   const due = issued.add({ days: 30 })
   const style = { dateStyle: 'long' }
@@ -36,12 +36,12 @@ console.log(result.output)
 ```zig
 // Add Intl and Temporal to the Node library.
 // Build with -Dlib=node -Dintl=true, or create fails.
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{sdk.javascript(.{ .lib = &.{ .node, .@"esnext.intl" } })}, // [!code highlight]
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
-var result = try sandbox.js.exec(
+var result = try runtime.js.exec(
     \\const issued = Temporal.PlainDate.from('2026-12-15')
     \\const due = issued.add({ days: 30 })
     \\const style = { dateStyle: 'long' }
@@ -56,13 +56,13 @@ std.debug.print("{s}\n", .{result.output[0].text});
 ```rust
 // Add Intl and Temporal to the Node library.
 // Enable the node and intl features, or creation fails.
-let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
+let runtime = Runtime::with_tool(runtime::JavaScriptOptions {
     // [!code highlight:1]
-    lib: vec![sandbox::Library::Node, sandbox::Library::EsnextIntl],
+    lib: vec![runtime::Library::Node, runtime::Library::EsnextIntl],
     ..Default::default()
 })?;
 
-let result = sandbox
+let result = runtime
     .js
     .exec(
         "
@@ -83,12 +83,12 @@ assert_eq!(
 ```swift
 // Add Intl and Temporal to the Node library.
 // Build with -Dlib=node -Dintl=true, or creation fails.
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(tools: [
     javascript(JavaScriptOptions(lib: [.node, .esnextIntl])) // [!code highlight]
   ]))
 
-let result = try await sandbox.js.exec(
+let result = try await runtime.js.exec(
   """
   const issued = Temporal.PlainDate.from('2026-12-15')
   const due = issued.add({ days: 30 })
@@ -103,21 +103,21 @@ The run emits `January 14, 2027`.
 
 **Locales arrive as files.** Numbers and plural rules format in English and in each locale whose file the host passes in `locales`. The TypeScript package ships the 59 files as `zembed/intl/<tag>.zint`. A file with a wrong tag or checksum fails creation with `invalid-locale`.
 
-**Example: format an invoice total in German.** The sandbox reads `de.zint` and formats the total with German separators.
+**Example: format an invoice total in German.** The runtime reads `de.zint` and formats the total with German separators.
 
 ```ts
 // Supply German number data to the Intl module.
 import * as Fs from 'node:fs/promises'
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { javascript } from 'zembed/tools'
 
 const de = await Fs.readFile(
   new URL(import.meta.resolve('zembed/intl/de.zint')),
 )
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [javascript({ lib: ['esnext.intl'], locales: { de } })], // [!code highlight]
 })
-const result = await sandbox.js.exec(
+const result = await runtime.js.exec(
   `text(new Intl.NumberFormat('de-DE').format(1234.5))`,
 )
 console.log(result.output)
@@ -126,19 +126,19 @@ console.log(result.output)
 
 ```zig
 // Supply German number data to the linked Intl realm.
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{sdk.javascript(.{
         .lib = &.{.@"esnext.intl"},
         .locales = &.{.{ .tag = "de", .bytes = de }}, // [!code highlight]
     })},
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 ```
 
 ```rust
 // Supply German number data to the linked Intl realm.
-let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
-    lib: vec![sandbox::Library::EsnextIntl],
+let runtime = Runtime::with_tool(runtime::JavaScriptOptions {
+    lib: vec![runtime::Library::EsnextIntl],
     locales: [("de".to_owned(), de.into())].into(), // [!code highlight]
     ..Default::default()
 })?;
@@ -146,7 +146,7 @@ let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
 
 ```swift
 // Supply German number data to the linked Intl realm.
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(tools: [
     javascript(JavaScriptOptions(lib: [.esnextIntl], locales: ["de": de])) // [!code highlight]
   ]))
@@ -158,7 +158,7 @@ The run emits `1.234,5`. Without `de`, the same call returns `1,234.5`, since a 
 
 ```zig
 // Serve every locale the native build embeds.
-var builtin = try sdk.Sandbox.create(init.gpa, init.io, .{
+var builtin = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{sdk.javascript(.{ .locales = sdk.locales.builtin })}, // [!code highlight]
 });
 defer builtin.deinit();
@@ -166,20 +166,20 @@ defer builtin.deinit();
 
 ```rust
 // Serve every locale the native core embeds.
-let builtin = Sandbox::with_tool(sandbox::JavaScriptOptions {
-    locales: sandbox::Locales::builtin(), // [!code highlight]
+let builtin = Runtime::with_tool(runtime::JavaScriptOptions {
+    locales: runtime::Locales::builtin(), // [!code highlight]
     ..Default::default()
 })?;
 ```
 
 ```swift
 // Serve every locale the native core embeds.
-let builtin = try await Sandbox.create(Create(tools: [javascript(JavaScriptOptions(locales: .builtin))]))
+let builtin = try await Runtime.create(Create(tools: [javascript(JavaScriptOptions(locales: .builtin))]))
 ```
 
 **A snapshot binds its locale files.** A restore under other, missing or extra files fails with `stale-snapshot`, and the message names the locale.
 
-**Dates, lists and relative times format English only.** A runtime image adds a locale from its script in `src/lib/intl/locales/<tag>.js`.
+**Dates, lists and relative times format English only.** A setup image adds a locale from its script in `src/lib/intl/locales/<tag>.js`.
 
 **Example: format a German date with an image.** The image runs the German script once on the linked Intl realm.
 
@@ -192,7 +192,7 @@ const image = await Image.build({
   lib: ['esnext.intl'],
   scripts: [german.toString()],
 })
-await using box = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [javascript({ image })],
 })
 ```
@@ -201,7 +201,7 @@ await using box = await Sandbox.create({
 // Build an image that adds German to the linked Intl realm.
 const image = try sdk.images.build(gpa, .{ .scripts = &.{@embedFile("intl_de")} });
 defer gpa.free(image);
-var german = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .image = image })} });
+var german = try Runtime.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .image = image })} });
 defer german.deinit();
 ```
 
@@ -213,7 +213,7 @@ let bytes = image::build(&image::BuildOptions {
     ],
     ..Default::default()
 })?;
-let german = Sandbox::with_tool(sandbox::JavaScriptOptions {
+let german = Runtime::with_tool(runtime::JavaScriptOptions {
     image: Some(bytes.into()),
     ..Default::default()
 })?;
@@ -223,4 +223,4 @@ A long `de-DE` date of `0` then returns `1. Januar 1970`, where the linked image
 
 > **First use**
 >
-> A TypeScript sandbox with `node` and Intl took 30 ms to create and 89 ms for its first run. Later fresh runs took a median of 2.4 ms.
+> A TypeScript runtime with `node` and Intl took 30 ms to create and 89 ms for its first run. Later fresh runs took a median of 2.4 ms.

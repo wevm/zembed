@@ -4,17 +4,17 @@ mod support;
 
 use support::wait;
 use zembed::{
-    Call, Error, Event, ExecOptions, Limits, Output, RunError, Sandbox, SessionOptions, State,
-    Status, TurnLimits, TurnOptions, json, sandbox,
+    Call, Error, Event, ExecOptions, Limits, Output, RunError, Runtime, SessionOptions, State,
+    Status, TurnLimits, TurnOptions, json, runtime,
 };
 
 #[test]
 fn session_exec_preserves_bindings_and_reports_only_turn_writes()
 -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::with_tool(
-        sandbox::tool("market").action("echo", |_, input| async move { Ok(input) }),
+    let runtime = Runtime::with_tool(
+        runtime::tool("market").action("echo", |_, input| async move { Ok(input) }),
     )?;
-    let mut session = sandbox.js.session().create(
+    let mut session = runtime.js.session().create(
         SessionOptions::default().stored(
             [("seed".into(), json!(3))]
                 .into_iter()
@@ -51,7 +51,7 @@ fn session_exec_preserves_bindings_and_reports_only_turn_writes()
             .is_some_and(|e| e.message.contains("oops"))
     );
     drop(failed);
-    let mut restored = sandbox.js.session().restore(&session.snapshot()?)?;
+    let mut restored = runtime.js.session().restore(&session.snapshot()?)?;
     assert!(restored.current().is_none());
     let next = wait(restored.exec("text(load('a')); store('b', bump())"))?;
     assert_eq!(
@@ -68,8 +68,8 @@ fn session_exec_preserves_bindings_and_reports_only_turn_writes()
 
 #[test]
 fn session_restores_active_turn_without_replay() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let mut session = sandbox.js.new_session()?;
+    let runtime = Runtime::new()?;
+    let mut session = runtime.js.new_session()?;
     let mut active = session.spawn_with(
         "let n=0; for(let i=1;i<=5000;i++) n+=i; n+=await tools.offset(1)",
         TurnOptions {
@@ -86,8 +86,8 @@ fn session_restores_active_turn_without_replay() -> Result<(), Box<dyn std::erro
     drop(active);
     assert_eq!(session.snapshot(), Err(Error::Closed));
     assert!(matches!(session.spawn(""), Err(Error::Closed)));
-    assert!(matches!(sandbox.js.restore(&paused), Err(Error::Restore)));
-    let mut restored = sandbox.js.session().restore(&paused)?;
+    assert!(matches!(runtime.js.restore(&paused), Err(Error::Restore)));
+    let mut restored = runtime.js.session().restore(&paused)?;
     let mut active = restored.current().ok_or(Error::SessionUnavailable)?;
     for _ in 0..256 {
         if active.proceed()?.status != Status::Paused {
@@ -95,7 +95,7 @@ fn session_restores_active_turn_without_replay() -> Result<(), Box<dyn std::erro
         }
     }
     assert_eq!(active.state().status, Status::Waiting);
-    let mut waiting = sandbox.js.session().restore(&active.snapshot()?)?;
+    let mut waiting = runtime.js.session().restore(&active.snapshot()?)?;
     assert!(matches!(waiting.spawn(""), Err(Error::SessionUnavailable)));
     let mut current = waiting.current().ok_or(Error::SessionUnavailable)?;
     assert_eq!(
@@ -128,8 +128,8 @@ fn session_restores_active_turn_without_replay() -> Result<(), Box<dyn std::erro
 
 #[test]
 fn session_exhaustion_requires_restore() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let mut session = sandbox.js.session().create(SessionOptions {
+    let runtime = Runtime::new()?;
+    let mut session = runtime.js.session().create(SessionOptions {
         limits: Limits {
             max_checks: Some(1),
             ..Default::default()
@@ -153,7 +153,7 @@ fn session_exhaustion_requires_restore() -> Result<(), Box<dyn std::error::Error
     assert_eq!(
         result,
         Err(RunError::Limited {
-            limit: sandbox::Limit::Fuel,
+            limit: runtime::Limit::Fuel,
             output: vec![],
             stored: Box::default(),
             logs: vec![],
@@ -161,7 +161,7 @@ fn session_exhaustion_requires_restore() -> Result<(), Box<dyn std::error::Error
     );
     assert_eq!(session.snapshot(), Err(Error::SessionUnavailable));
     assert!(matches!(session.spawn(""), Err(Error::SessionUnavailable)));
-    let mut restored = sandbox.js.session().restore(&before)?;
+    let mut restored = runtime.js.session().restore(&before)?;
     assert_eq!(
         restored.spawn("text(42)")?.state().events,
         [Event::Output(Output::Text("42".into()))]
@@ -173,20 +173,20 @@ fn session_exhaustion_requires_restore() -> Result<(), Box<dyn std::error::Error
 fn sync_tools_answer_without_await() -> Result<(), Box<dyn std::error::Error>> {
     let saved = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let kept = std::sync::Arc::clone(&saved);
-    let bytes = sandbox::tool("bytes").sync_action("put", move |input: zembed::Value| {
+    let bytes = runtime::tool("bytes").sync_action("put", move |input: zembed::Value| {
         let text = input.as_str().ok_or_else(|| String::from("text"))?;
         let mut list = kept.lock().map_err(|_poison| String::from("lock"))?;
         list.push(text.into());
         Ok(json!(list.len() - 1))
     });
-    let mixed = sandbox::tool("mixed")
+    let mixed = runtime::tool("mixed")
         .sync_action("a", |_: zembed::Value| Ok(json!(1)))
         .action("b", |_, _: zembed::Value| async { Ok(json!(2)) });
     assert!(matches!(
-        Sandbox::create(sandbox::Create::default().tools(vec![mixed])),
-        Err(sandbox::HostError::Unsupported)
+        Runtime::create(runtime::Create::default().tools(vec![mixed])),
+        Err(runtime::HostError::Unsupported)
     ));
-    let owner = Sandbox::create(sandbox::Create::default().tools(vec![bytes]))?;
+    let owner = Runtime::create(runtime::Create::default().tools(vec![bytes]))?;
     let source = r"
         const first = tools.bytes.put('a')
         let failed
@@ -222,12 +222,12 @@ fn sync_tools_answer_without_await() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn session_tools_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::with_tool(
-        sandbox::tool("market").action("echo", |_, input| async move { Ok(input) }),
+    let runtime = Runtime::with_tool(
+        runtime::tool("market").action("echo", |_, input| async move { Ok(input) }),
     )?;
     let script = "text(await tools.market.echo(7).catch(e=>e.message));
                   text(await tools.other().catch(e=>e.message))";
-    let mut session = sandbox.js.new_session()?;
+    let mut session = runtime.js.new_session()?;
     for (allow, first) in [
         (None, "7"),
         (Some(vec!["js".into()]), "Unknown tool: market.echo"),
@@ -254,8 +254,8 @@ fn session_tools_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn manual_turns_drain_reject_and_settle_raw_json() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let mut session = sandbox
+    let runtime = Runtime::new()?;
+    let mut session = runtime
         .js
         .session()
         .create(SessionOptions::default().bytes("in", [5]))?;
@@ -296,10 +296,10 @@ fn manual_turns_drain_reject_and_settle_raw_json() -> Result<(), Box<dyn std::er
 
 #[test]
 fn a_session_needs_js_and_an_open_owner() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::with_tool(
-        sandbox::tool("market").action("echo", |_, input| async move { Ok(input) }),
+    let runtime = Runtime::with_tool(
+        runtime::tool("market").action("echo", |_, input| async move { Ok(input) }),
     )?;
-    let mut session = sandbox.js.new_session()?;
+    let mut session = runtime.js.new_session()?;
     for tools in [vec!["market".into()], vec![]] {
         let result = wait(session.exec_with(
             "text(1)",
@@ -310,7 +310,7 @@ fn a_session_needs_js_and_an_open_owner() -> Result<(), Box<dyn std::error::Erro
         ));
         assert_eq!(
             result,
-            Err(RunError::Host(sandbox::HostError::Driver(Error::Denied)))
+            Err(RunError::Host(runtime::HostError::Driver(Error::Denied)))
         );
     }
     // A refused turn never starts, so the session stays available.
@@ -318,21 +318,21 @@ fn a_session_needs_js_and_an_open_owner() -> Result<(), Box<dyn std::error::Erro
         wait(session.exec("text(1)"))?.output,
         [Output::Text("1".into())]
     );
-    sandbox.close();
+    runtime.close();
     assert_eq!(
         wait(session.exec("text(1)")),
-        Err(RunError::Host(sandbox::HostError::Driver(Error::Closed)))
+        Err(RunError::Host(runtime::HostError::Driver(Error::Closed)))
     );
     assert_eq!(session.snapshot(), Err(Error::Closed));
     assert!(matches!(session.spawn(""), Err(Error::Closed)));
-    assert!(matches!(sandbox.js.new_session(), Err(Error::Closed)));
+    assert!(matches!(runtime.js.new_session(), Err(Error::Closed)));
     Ok(())
 }
 
 #[test]
 fn owner_close_cancels_a_waiting_turn() -> Result<(), Box<dyn std::error::Error>> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let owner = Sandbox::with_tool(sandbox::tool("market").action(
+    let owner = Runtime::with_tool(runtime::tool("market").action(
         "hold",
         move |_, _: zembed::Value| {
             assert!(tx.try_send(()).is_ok());

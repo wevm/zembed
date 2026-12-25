@@ -1,12 +1,12 @@
 /**
- * Loads one sandbox core module per sandbox and calls its C ABI. A `Str` or `Buf` argument
+ * Loads one runtime core module per runtime and calls its C ABI. A `Str` or `Buf` argument
  * crosses as the address of a pointer and length pair in the module's memory.
  * @module
  */
 import type * as Fs from 'node:fs/promises'
 import * as Abi from './Abi.js'
 
-/** The module a sandbox's options select. */
+/** The module a runtime's options select. */
 export type Selection = {
   /** Intl and Temporal. */
   readonly intl: boolean
@@ -18,7 +18,7 @@ export type Selection = {
   readonly shell: boolean
 }
 
-/** The host callbacks a sandbox serves. Each runs during a core call and must not throw. */
+/** The host callbacks a runtime serves. Each runs during a core call and must not throw. */
 export type Host = {
   /** Answers a fs backend call with a `backend` code and the reply bytes. */
   readonly backend?: (op: number, path: string, arg: Uint8Array) => Backend
@@ -59,21 +59,21 @@ export type Exports = {
   zembed_store_head(store: number, id: number, token: bigint, bytes: number): number
   zembed_store_block(store: number, data: number): number
   zembed_store_missing(store: number, out: number): number
-  zembed_store_heads(sandbox: number, out: number): number
-  zembed_store_prefetch(sandbox: number): number
+  zembed_store_heads(runtime: number, out: number): number
+  zembed_store_prefetch(runtime: number): number
   zembed_store_outbox(store: number, out: number): number
   zembed_store_fence(store: number): void
   zembed_store_exchanged(store: number, expected: bigint, outcome: number): number
-  zembed_sandbox_capabilities(view: number, out: number): number
-  zembed_sandbox_refusal(view: number, out: number): number
-  zembed_sandbox_scope(view: number, options: number, out: number): number
-  zembed_sandbox_revoke(view: number): void
-  zembed_sandbox_close(view: number): void
-  zembed_sandbox_release(view: number): void
-  zembed_sandbox_declarations(view: number, out: number): number
-  zembed_sandbox_fs(view: number, action: number, input: number, out: number): number
-  zembed_sandbox_net(sandbox: number, action: number, input: number, out: number): number
-  zembed_sandbox_fs_bytes(
+  zembed_runtime_capabilities(view: number, out: number): number
+  zembed_runtime_refusal(view: number, out: number): number
+  zembed_runtime_scope(view: number, options: number, out: number): number
+  zembed_runtime_revoke(view: number): void
+  zembed_runtime_close(view: number): void
+  zembed_runtime_release(view: number): void
+  zembed_runtime_declarations(view: number, out: number): number
+  zembed_runtime_fs(view: number, action: number, input: number, out: number): number
+  zembed_runtime_net(runtime: number, action: number, input: number, out: number): number
+  zembed_runtime_fs_bytes(
     view: number,
     action: number,
     input: number,
@@ -88,23 +88,23 @@ export type Exports = {
     out: number,
   ): number
   zembed_wasm_fs_write(view: number, mode: number, path: number, len: number, out: number): number
-  zembed_sandbox_fs_readdir(view: number, path: number, reserve: number, out: number): number
-  zembed_sandbox_fs_stat(view: number, path: number, follow: number, out: number): number
-  zembed_sandbox_fs_write(
+  zembed_runtime_fs_readdir(view: number, path: number, reserve: number, out: number): number
+  zembed_runtime_fs_stat(view: number, path: number, follow: number, out: number): number
+  zembed_runtime_fs_write(
     view: number,
     mode: number,
     path: number,
     data: number,
     out: number,
   ): number
-  zembed_sandbox_sh(view: number, source: number, out: number): number
-  zembed_sandbox_sh_inspect(view: number, source: number, exec: number, out: number): number
-  zembed_sandbox_py(view: number, source: number, options: number, out: number): number
-  zembed_sandbox_exec(view: number, source: number, options: number, out: number): number
-  zembed_sandbox_invoke(view: number, name: number, input: number, out: number): number
-  zembed_sandbox_spawn(view: number, source: number, options: number, out: number): number
-  zembed_sandbox_restore(view: number, snapshot: number, options: number, out: number): number
-  zembed_sandbox_restore_checkpoint(
+  zembed_runtime_sh(view: number, source: number, out: number): number
+  zembed_runtime_sh_inspect(view: number, source: number, exec: number, out: number): number
+  zembed_runtime_py(view: number, source: number, options: number, out: number): number
+  zembed_runtime_exec(view: number, source: number, options: number, out: number): number
+  zembed_runtime_invoke(view: number, name: number, input: number, out: number): number
+  zembed_runtime_spawn(view: number, source: number, options: number, out: number): number
+  zembed_runtime_restore(view: number, snapshot: number, options: number, out: number): number
+  zembed_runtime_restore_checkpoint(
     view: number,
     language: number,
     checkpoint: number,
@@ -122,7 +122,7 @@ export type Exports = {
   zembed_job_settle(job: number, token: bigint, reply: number): number
   zembed_job_delta(job: number, out: number): number
   zembed_backend_answer(
-    sandbox: number,
+    runtime: number,
     op: number,
     path: number,
     arg: number,
@@ -163,8 +163,8 @@ export function file(selection: Selection) {
 
 /** Fetches and compiles one packaged module, without importing Node APIs in a browser. */
 // The one module-scope cache, a departure from the rule that keeps only constants at module
-// scope. It holds at most one compiled module per file, eighteen in all, and no sandbox state,
-// so every sandbox and `prefetch` share each download and compilation.
+// scope. It holds at most one compiled module per file, eighteen in all, and no runtime state,
+// so every runtime and `prefetch` share each download and compilation.
 const compiled = new Map<string, Promise<WebAssembly.Module>>()
 
 /** Compiles the module `selection` names once per process. A failed load is not kept. */
@@ -189,7 +189,7 @@ async function load(name: string) {
   return WebAssembly.compile(await response.arrayBuffer())
 }
 
-/** The library a runtime image's stamp records before its heap, or undefined for other bytes. */
+/** The library a setup image's stamp records before its heap, or undefined for other bytes. */
 export function stamp(image: Uint8Array) {
   const { imageHeapOffset, imageStampIntl, imageStampMagic, imageStampOffset } = Abi.bounds
   if (image.length < imageHeapOffset) return undefined
@@ -202,7 +202,7 @@ export function stamp(image: Uint8Array) {
 /** One instance: its exports and the helpers that lay out arguments in its memory. */
 export type Instance = ReturnType<typeof bind>
 
-/** Instantiates `module` with `host` as its only sandbox's callbacks. */
+/** Instantiates `module` with `host` as its only runtime's callbacks. */
 export async function instantiate(module: WebAssembly.Module, host: Host) {
   let core: Instance | undefined
   const decoder = new TextDecoder()
@@ -288,7 +288,7 @@ function bind(exports: Exports) {
   const encoder = new TextEncoder()
   function alloc(len: number) {
     const ptr = exports.zembed_alloc(len) >>> 0
-    if (!ptr) throw new RangeError('The sandbox core is out of memory.')
+    if (!ptr) throw new RangeError('The runtime core is out of memory.')
     return ptr
   }
   // Lays out each argument as a pointer and length pair followed by its bytes. A short string

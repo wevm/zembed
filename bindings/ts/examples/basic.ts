@@ -2,10 +2,10 @@
  * Run a cell with one tool, then resume a separate cell from a snapshot.
  * @module
  */
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { javascript, tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   limits: { fuel: 10_000_000 },
   tools: [
     javascript({ typescript: true }),
@@ -13,13 +13,13 @@ await using sandbox = await Sandbox.create({
   ],
 })
 
-const result = await sandbox.js.exec(`return await tools.welcome.greet('Ada')`)
+const result = await runtime.js.exec(`return await tools.welcome.greet('Ada')`)
 if (result.status !== 'ok') throw new Error(`The cell ended ${result.status}.`)
 
 console.log(result.value) // 'Hello, Ada!'
 
 // Save a waiting cell and answer its original call without dispatching it twice.
-const cell = sandbox.js.spawn(`const n: number = await tools[ALL_TOOLS[0]](); text(n)`, {
+const cell = runtime.js.spawn(`const n: number = await tools[ALL_TOOLS[0]](); text(n)`, {
   allTools: ['lookup'],
 })
 
@@ -31,7 +31,7 @@ const snapshot = (() => {
   }
 })()
 
-const restored = sandbox.js.restore({ snapshot })
+const restored = runtime.js.restore({ snapshot })
 try {
   const call = restored.state.pending[0]
   if (!call) throw new Error('Expected a pending call.')
@@ -43,7 +43,7 @@ try {
 }
 
 // Keep a TypeScript closure alive for the next JavaScript turn.
-const session = sandbox.js.session.create()
+const session = runtime.js.session.create()
 const unsubscribe = session.on('text', (event) => console.log(event.text))
 
 try {

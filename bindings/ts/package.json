@@ -25,7 +25,7 @@
   "name": "zembed",
   "version": "0.0.0",
   "license": "MIT OR Apache-2.0",
-  "description": "Run JavaScript and TypeScript cells on zembed",
+  "description": "An embeddable runtime for agent code. Runs JavaScript, shell and Python inside your app, with access only to what you allow.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/wevm/zembed.git",

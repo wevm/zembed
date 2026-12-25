@@ -4,13 +4,13 @@ mod support;
 
 use std::sync::Arc;
 use support::{Block, wait};
-use zembed::{Event, Output, Sandbox, SpawnOptions, Status, json, sandbox};
+use zembed::{Event, Output, Runtime, SpawnOptions, Status, json, runtime};
 
 #[cfg(feature = "web")]
 #[test]
 fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error>> {
     use zembed::{Clock, Random};
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         clock: Some(Clock {
             wall: Arc::new(|| 1234.0),
             monotonic: Arc::new(|| 17.0),
@@ -22,24 +22,24 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error
                 true
             }),
         }),
-        tools: vec![sandbox::JavaScriptOptions::default().into()],
+        tools: vec![runtime::JavaScriptOptions::default().into()],
         ..Default::default()
     })?;
     let source = "text([Date.now(), performance.now(),
         Math.random(), crypto.getRandomValues(new Uint8Array(1))[0]])";
     // The monotonic source reads 17 at start, which becomes the time origin.
     let expected = [Event::Output(Output::Text("[1234,0,0.25,9]".into()))];
-    let mut cell = sandbox
+    let mut cell = runtime
         .js
         .spawn(&format!("await tools.resume(); {source}"))?;
-    let mut restored = sandbox.js.restore(&cell.snapshot()?)?;
+    let mut restored = runtime.js.restore(&cell.snapshot()?)?;
     assert_eq!(restored.state().events, []);
     let state = restored.resolve(1, json!(null))?;
     assert_eq!(state.status, Status::Ok, "{state:?}");
     assert_eq!(state.events, expected);
-    let fresh = wait(sandbox.js.exec(source))?;
+    let fresh = wait(runtime.js.exec(source))?;
     assert_eq!(fresh.output, [Output::Text("[1234,0,0.25,9]".into())]);
-    let recycled = sandbox
+    let recycled = runtime
         .js
         .spawn_reusing(source, SpawnOptions::default(), Some(cell))?;
     assert_eq!(recycled.state().events, expected);
@@ -49,18 +49,18 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error
 #[cfg(feature = "node")]
 #[test]
 fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         env: [("KEEP".into(), "yes".into()), ("DROP".into(), "no".into())].into(),
-        tools: vec![sandbox::JavaScriptOptions::default().into()],
+        tools: vec![runtime::JavaScriptOptions::default().into()],
         ..Default::default()
     })?;
-    sandbox
+    runtime
         .fs
-        .write_file(b"item", b"ok", sandbox::files::Mode::Create)
+        .write_file(b"item", b"ok", runtime::files::Mode::Create)
         .block()?;
     // A scope that reads one file sees no sibling and writes nothing.
-    let reader = sandbox.scope(sandbox::Scope {
-        permissions: Some(sandbox::files::Permissions {
+    let reader = runtime.scope(runtime::Scope {
+        permissions: Some(runtime::files::Permissions {
             read: Some(vec!["/work/item".into()]),
             write: Some(vec![]),
             ..Default::default()
@@ -80,27 +80,27 @@ fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::erro
             Output::Text("denied".into())
         ]
     );
-    assert_eq!(sandbox.fs.read_file(b"item", None).block()?, b"ok");
+    assert_eq!(runtime.fs.read_file(b"item", None).block()?, b"ok");
     // A scope keeps only the named variables and cannot add one the owner lacks.
-    let env = |names: &[&str]| sandbox::Scope {
-        permissions: Some(sandbox::files::Permissions {
+    let env = |names: &[&str]| runtime::Scope {
+        permissions: Some(runtime::files::Permissions {
             env: Some(names.iter().map(|&name| name.into()).collect()),
             ..Default::default()
         }),
         ..Default::default()
     };
-    let narrow = sandbox.scope(env(&["KEEP"]))?;
+    let narrow = runtime.scope(env(&["KEEP"]))?;
     assert_eq!(narrow.capabilities().env, ["KEEP"]);
     let read = "text([process.env.KEEP ?? null, process.env.DROP ?? null])";
     let scoped = wait(narrow.js.exec(read))?;
     assert_eq!(scoped.output, [Output::Text(r#"["yes",null]"#.into())]);
     assert_eq!(
         narrow.scope(env(&["DROP"])).err(),
-        Some(sandbox::HostError::Denied)
+        Some(runtime::HostError::Denied)
     );
     assert_eq!(
-        sandbox.scope(env(&["MISSING"])).err(),
-        Some(sandbox::HostError::Denied)
+        runtime.scope(env(&["MISSING"])).err(),
+        Some(runtime::HostError::Denied)
     );
     Ok(())
 }
@@ -108,8 +108,8 @@ fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::erro
 #[test]
 fn host_requests_outside_the_protocol_are_denied() -> Result<(), Box<dyn std::error::Error>> {
     // The bridge throws this message for every request the host declines.
-    let owner = Sandbox::create_lite(sandbox::Create {
-        tools: vec![sandbox::javascript()],
+    let owner = Runtime::create_lite(runtime::Create {
+        tools: vec![runtime::javascript()],
         ..Default::default()
     })?;
     let run = wait(owner.js.exec(
@@ -132,7 +132,7 @@ fn host_requests_outside_the_protocol_are_denied() -> Result<(), Box<dyn std::er
 
 #[test]
 fn a_failing_random_source_denies_crypto() -> Result<(), Box<dyn std::error::Error>> {
-    let owner = Sandbox::create(sandbox::Create {
+    let owner = Runtime::create(runtime::Create {
         random: Some(zembed::Random {
             number: None,
             bytes: Arc::new(|_| false),
@@ -157,7 +157,7 @@ fn a_failing_random_source_denies_crypto() -> Result<(), Box<dyn std::error::Err
 #[test]
 fn random_numbers_draw_from_bytes() -> Result<(), Box<dyn std::error::Error>> {
     // Bytes 1..=8 split as little-endian 0x04030201 >> 5 and 0x08070605 >> 6, over 2^53.
-    let owner = Sandbox::create(sandbox::Create {
+    let owner = Runtime::create(runtime::Create {
         random: Some(zembed::Random {
             number: None,
             bytes: Arc::new(|bytes| {

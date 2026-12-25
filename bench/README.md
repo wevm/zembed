@@ -85,7 +85,7 @@ Rivals: djs `21eda41a` · QuickJS `1febd3c` · Ibex `97a44c3`. 29 scripts, 12 fr
 
 ## File system
 
-Rivals for JavaScript hosts: Node VFS (Node.js 26.15.1) · memfs 4.80.1 · just-bash 3.6.5 `InMemoryFs` · tmpfs through `node:fs`. Each is an in-memory file system a Node.js harness can hold in its own process, and tmpfs is the kernel's, with no sandbox. 7 fresh processes per backend, every read checked by SHA-256.
+Rivals for JavaScript hosts: Node VFS (Node.js 26.15.1) · memfs 4.80.1 · just-bash 3.6.5 `InMemoryFs` · tmpfs through `node:fs`. Each is an in-memory file system a Node.js harness can hold in its own process, and tmpfs is the kernel's, with no sandboxing. 7 fresh processes per backend, every read checked by SHA-256.
 
 | Against | Operation time |
 | :--- | ---: |
@@ -139,7 +139,7 @@ Rivals for JavaScript hosts: Node VFS (Node.js 26.15.1) · memfs 4.80.1 · just-
 
 Rivals: bash 5.3.9 · dash 0.5.12 · psh `234d9a99` natively, and psh and just-bash 3.6.5 on Node.js 26.15.1. 73 scripts, 10 fresh processes each, outputs checked against bash 5.3.
 
-Script time leaves out process start and sandbox creation. Wall time runs from spawn to exit. Each sandbox reads the 1,455-file fixture from disk when a script opens a file, as the native shells do, and keeps the script's edits in memory. Zembed mounts a read-only backend, and just-bash its `OverlayFs`.
+Script time leaves out process start and runtime creation. Wall time runs from spawn to exit. Each sandboxed shell reads the 1,455-file fixture from disk when a script opens a file, as the native shells do, and keeps the script's edits in memory. Zembed mounts a read-only backend, and just-bash its `OverlayFs`.
 
 Every shell's `cp-mv-rm` samples come from a later run of that script alone, after the overlay stopped asking the backend below directories it made.
 

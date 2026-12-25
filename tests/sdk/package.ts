@@ -48,7 +48,7 @@ run('bindings/ts/examples/os.ts')
 run('bindings/ts/examples/prefetch.ts')
 run('bindings/ts/examples/store.ts')
 
-// A sandbox loads only the module its options select, so a files-only machine needs only the
+// A runtime loads only the module its options select, so a files-only machine needs only the
 // default module.
 const internal = path.join(consumer.path, 'node_modules/zembed/dist/internal')
 for (const name of fs.globSync('zembed-core-*.wasm', { cwd: internal }))

@@ -1,13 +1,13 @@
-// Answer a synchronous call that the sandbox does not supply, while the cell waits inside it.
+// Answer a synchronous call that the runtime does not supply, while the cell waits inside it.
 // Sync tools need an xcframework built with `zig build swift -Dlib=web`, as Rust needs its `web`
 // feature.
 import Zembed
 
-let sandbox = try await Sandbox.with(
+let runtime = try await Runtime.with(
   tool("ledger").syncAction("total") { _ in .number(42) })
 
 // The guest reads the approval without `await`, so the cell stops inside the call.
-let cell = try sandbox.js.spawn(
+let cell = try runtime.js.spawn(
   """
   const approved = tools.ledger.approve('coffee')
   text(approved ? tools.ledger.total() : 0)

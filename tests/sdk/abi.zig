@@ -1,4 +1,4 @@
-//! Drives the sandbox core through its C ABI (`include/zembed.h`), as the Rust and Swift SDKs
+//! Drives the runtime core through its C ABI (`include/zembed.h`), as the Rust and Swift SDKs
 //! do. A host may pass a late backend answer from another thread at any moment after the core
 //! calls its backend, even before the callback returns `Pending`.
 const std = @import("std");
@@ -7,7 +7,7 @@ const assert = std.debug.assert;
 
 const Str = extern struct { ptr: ?[*]const u8, len: usize };
 const Buf = extern struct { ptr: ?[*]u8, len: usize };
-const Sandbox = opaque {};
+const Runtime = opaque {};
 const Sink = opaque {};
 const Job = opaque {};
 
@@ -49,20 +49,20 @@ const Stat = extern struct {
     gid: u32,
 };
 
-extern fn zembed_sandbox_open(options: Str, host: *const Host, store: ?*anyopaque, out: *?*Sandbox) i32;
-extern fn zembed_sandbox_spawn(view: *Sandbox, source: Str, options: Str, out: *?*Job) i32;
+extern fn zembed_runtime_open(options: Str, host: *const Host, store: ?*anyopaque, out: *?*Runtime) i32;
+extern fn zembed_runtime_spawn(view: *Runtime, source: Str, options: Str, out: *?*Job) i32;
 extern fn zembed_job_resolve(job: *Job, id: u32, value: Str, now: f64) i32;
 extern fn zembed_job_state(job: *Job, out: *Buf) i32;
 extern fn zembed_job_delta(job: *Job, out: *Buf) i32;
 extern fn zembed_job_release(job: *Job) void;
-extern fn zembed_sandbox_fs_read(view: *Sandbox, path: Str, offset: u64, length: u32, reserve: ?*const Reserve, out: *Str) i32;
-extern fn zembed_sandbox_fs_write(view: *Sandbox, mode: u32, path: Str, data: Str, out: *Commit) i32;
-extern fn zembed_sandbox_fs_stat(view: *Sandbox, path: Str, follow: u32, out: *Stat) i32;
-extern fn zembed_sandbox_fs_readdir(view: *Sandbox, path: Str, reserve: ?*const Reserve, out: *Str) i32;
-extern fn zembed_sandbox_fs_bytes(view: *Sandbox, action: Str, input: Str, data: Str, out: *Buf) i32;
-extern fn zembed_backend_answer(sandbox: *Sandbox, op: u32, path: Str, arg: Str, code: u32, reply: Str) i32;
+extern fn zembed_runtime_fs_read(view: *Runtime, path: Str, offset: u64, length: u32, reserve: ?*const Reserve, out: *Str) i32;
+extern fn zembed_runtime_fs_write(view: *Runtime, mode: u32, path: Str, data: Str, out: *Commit) i32;
+extern fn zembed_runtime_fs_stat(view: *Runtime, path: Str, follow: u32, out: *Stat) i32;
+extern fn zembed_runtime_fs_readdir(view: *Runtime, path: Str, reserve: ?*const Reserve, out: *Str) i32;
+extern fn zembed_runtime_fs_bytes(view: *Runtime, action: Str, input: Str, data: Str, out: *Buf) i32;
+extern fn zembed_backend_answer(runtime: *Runtime, op: u32, path: Str, arg: Str, code: u32, reply: Str) i32;
 extern fn zembed_sink_reserve(sink: *Sink, len: u32) ?[*]u8;
-extern fn zembed_sandbox_release(view: *Sandbox) void;
+extern fn zembed_runtime_release(view: *Runtime) void;
 extern fn zembed_free(buf: Buf) void;
 
 // Values from `include/zembed.h` and the status table in `src/abi/contract.zon`.
@@ -84,7 +84,7 @@ fn str(bytes: []const u8) Str {
 
 /// A storage of one file, `/a`, whose worker answers on its own before it reports `Pending`.
 const Early = struct {
-    owner: ?*Sandbox = null,
+    owner: ?*Runtime = null,
     calls: u32 = 0,
 
     // The reply code and bytes for one storage call.
@@ -116,7 +116,7 @@ const Early = struct {
         const answer = reply(op & 0xff, path, &out);
         assert(answer.len <= out.len);
         self.calls += 1;
-        // Before the sandbox opens, no answer can land, so the reply goes back at once.
+        // Before the runtime opens, no answer can land, so the reply goes back at once.
         const owner = self.owner orelse {
             const into = zembed_sink_reserve(sink, answer.len) orelse return 7;
             @memcpy(into[0..answer.len], out[0..answer.len]);
@@ -134,15 +134,15 @@ test "a late answer that lands before the backend returns serves the retry" {
     const host: Host = .{ .size = @sizeOf(Host), .context = &early, .backend = Early.serve };
     const options = "{\"tools\":[{\"type\":\"fs\",\"backend\":true,\"mounts\":[],\"readOnly\":[0]," ++
         "\"live\":[],\"liveBindings\":[],\"liveBytes\":[],\"github\":[]}]}";
-    var owner: ?*Sandbox = null;
-    try testing.expectEqual(0, zembed_sandbox_open(str(options), &host, null, &owner));
-    defer zembed_sandbox_release(owner.?);
+    var owner: ?*Runtime = null;
+    try testing.expectEqual(0, zembed_runtime_open(str(options), &host, null, &owner));
+    defer zembed_runtime_release(owner.?);
     early.owner = owner;
     var out: Buf = .{ .ptr = null, .len = 0 };
     var tries: u32 = 0;
     // Each try replays the answers that landed, so the read finishes within the host's bound.
     const code = while (tries < max_backend_retries) : (tries += 1) {
-        const status = zembed_sandbox_fs_bytes(owner.?, str("readFile"), str("{\"path\":\"a\"}"), str(""), &out);
+        const status = zembed_runtime_fs_bytes(owner.?, str("readFile"), str("{\"path\":\"a\"}"), str(""), &out);
         if (status != status_pending) break status;
     } else status_pending;
     defer if (out.ptr != null) zembed_free(out);
@@ -153,16 +153,16 @@ test "a late answer that lands before the backend returns serves the retry" {
 
 test "the job bridge transfers a linear number of bytes across a wide drain" {
     const host: Host = .{ .size = @sizeOf(Host), .context = null, .backend = null };
-    var box: ?*Sandbox = null;
-    try testing.expectEqual(0, zembed_sandbox_open(str("{}"), &host, null, &box));
-    defer zembed_sandbox_release(box.?);
+    var box: ?*Runtime = null;
+    try testing.expectEqual(0, zembed_runtime_open(str("{}"), &host, null, &box));
+    defer zembed_runtime_release(box.?);
     const small = try drain(box.?, 1000);
     const large = try drain(box.?, 10000);
     // One extra digit per ID and input fits well below twice the change in width.
     try testing.expect(large < 20 * small);
 }
 
-fn drain(box: *Sandbox, width: u32) !u64 {
+fn drain(box: *Runtime, width: u32) !u64 {
     var buf: [256]u8 = undefined;
     const source = try std.fmt.bufPrint(&buf,
         \\const calls = []
@@ -170,7 +170,7 @@ fn drain(box: *Sandbox, width: u32) !u64 {
         \\await Promise.all(calls)
     , .{width});
     var job: ?*Job = null;
-    try testing.expectEqual(0, zembed_sandbox_spawn(box, str(source), str("{}"), &job));
+    try testing.expectEqual(0, zembed_runtime_spawn(box, str(source), str("{}"), &job));
     defer zembed_job_release(job.?);
     var total: u64 = 0;
     var id = width;
@@ -189,12 +189,12 @@ fn drain(box: *Sandbox, width: u32) !u64 {
 
 test "a full read never consumes edits and a skipped edit starts a new base" {
     const host: Host = .{ .size = @sizeOf(Host), .context = null, .backend = null };
-    var box: ?*Sandbox = null;
-    try testing.expectEqual(0, zembed_sandbox_open(str("{}"), &host, null, &box));
-    defer zembed_sandbox_release(box.?);
+    var box: ?*Runtime = null;
+    try testing.expectEqual(0, zembed_runtime_open(str("{}"), &host, null, &box));
+    defer zembed_runtime_release(box.?);
     const source = "const a=[]; for(let i=0;i<8;i++) a.push(tools.t(i)); await Promise.all(a)";
     var job: ?*Job = null;
-    try testing.expectEqual(0, zembed_sandbox_spawn(box.?, str(source), str("{}"), &job));
+    try testing.expectEqual(0, zembed_runtime_spawn(box.?, str(source), str("{}"), &job));
     defer zembed_job_release(job.?);
     var report: Buf = undefined;
     try testing.expectEqual(0, zembed_job_delta(job.?, &report));
@@ -249,32 +249,32 @@ test "files seed by slot and the binary file calls read, append, stat and list t
         \\{"path":"/work/m1-x","slot":2},{"path":"/work/m10/c","slot":3},
         \\{"path":"/work/m1/d/e","slot":4}]}
     ;
-    var box: ?*Sandbox = null;
-    try testing.expectEqual(0, zembed_sandbox_open(str(options), &seeding.host, null, &box));
-    defer zembed_sandbox_release(box.?);
+    var box: ?*Runtime = null;
+    try testing.expectEqual(0, zembed_runtime_open(str(options), &seeding.host, null, &box));
+    defer zembed_runtime_release(box.?);
 
     var fixed: Fixed = .{};
     const reserve: Reserve = .{ .context = &fixed, .allocate = Fixed.allocate };
     var out: Str = .{ .ptr = null, .len = 0 };
-    try testing.expectEqual(0, zembed_sandbox_fs_read(box.?, str("/work/m1/long"), 0, std.math.maxInt(u32), &reserve, &out));
+    try testing.expectEqual(0, zembed_runtime_fs_read(box.?, str("/work/m1/long"), 0, std.math.maxInt(u32), &reserve, &out));
     try testing.expectEqual(long.len, fixed.asked);
     try testing.expectEqualSlices(u8, &long, out.ptr.?[0..out.len]);
 
     var commit: Commit = undefined;
-    try testing.expectEqual(0, zembed_sandbox_fs_write(box.?, mode_append, str("/work/m1/b"), str("yz"), &commit));
+    try testing.expectEqual(0, zembed_runtime_fs_write(box.?, mode_append, str("/work/m1/b"), str("yz"), &commit));
     try testing.expectEqual(0, commit.status);
     var stat: Stat = undefined;
-    try testing.expectEqual(0, zembed_sandbox_fs_stat(box.?, str("/work/m1/b"), 1, &stat));
+    try testing.expectEqual(0, zembed_runtime_fs_stat(box.?, str("/work/m1/b"), 1, &stat));
     try testing.expectEqual(3, stat.size);
     try testing.expectEqual(0, stat.type);
-    try testing.expectEqual(status_not_found, zembed_sandbox_fs_stat(box.?, str("/work/m1/none"), 1, &stat));
+    try testing.expectEqual(status_not_found, zembed_runtime_fs_stat(box.?, str("/work/m1/none"), 1, &stat));
 
     // The first listing scans the names, and the second reads the sorted run.
     for (0..2) |_| {
-        try testing.expectEqual(0, zembed_sandbox_fs_readdir(box.?, str("/work/m1"), null, &out));
+        try testing.expectEqual(0, zembed_runtime_fs_readdir(box.?, str("/work/m1"), null, &out));
         try testing.expectEqualStrings("b\x00d\x00long", out.ptr.?[0..out.len]);
     }
-    try testing.expectEqual(0, zembed_sandbox_fs_readdir(box.?, str("/work"), null, &out));
+    try testing.expectEqual(0, zembed_runtime_fs_readdir(box.?, str("/work"), null, &out));
     try testing.expectEqualStrings("m1\x00m1-x\x00m10", out.ptr.?[0..out.len]);
 }
 
@@ -291,14 +291,14 @@ test "a file that names a missing slot or both forms is invalid" {
         \\{"files":[{"path":"/work/a","slot":0,"data":"eA=="}]}
     };
     for (refused) |options| {
-        var box: ?*Sandbox = null;
-        try testing.expectEqual(status_invalid_json, zembed_sandbox_open(str(options), &seeding.host, null, &box));
+        var box: ?*Runtime = null;
+        try testing.expectEqual(status_invalid_json, zembed_runtime_open(str(options), &seeding.host, null, &box));
         try testing.expectEqual(null, box);
     }
     // A host built against the older header passes no slots, so a slot names nothing.
     const older: Host = .{ .size = @sizeOf(Host), .context = null, .backend = null };
-    var box: ?*Sandbox = null;
-    try testing.expectEqual(status_invalid_json, zembed_sandbox_open(str(
+    var box: ?*Runtime = null;
+    try testing.expectEqual(status_invalid_json, zembed_runtime_open(str(
         \\{"files":[{"path":"/work/a","slot":0}]}
     ), &older, null, &box));
 }

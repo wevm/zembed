@@ -283,7 +283,7 @@ PyObject *PyContextVar_Set(PyObject *var, PyObject *value) {
 }
 
 /* Write the repr of `op`, or its str with Py_PRINT_RAW, to the guest's sys.stdout or
-   sys.stderr. The sandbox owns no host stream, so only those two FILEs name a target. */
+   sys.stderr. Zembed owns no host stream, so only those two FILEs name a target. */
 int PyObject_Print(PyObject *op, FILE *fp, int flags) {
     const char *stream = fp == stdout ? "stdout" : fp == stderr ? "stderr" : NULL;
     if (!stream) {

@@ -3,12 +3,12 @@ const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
         .files = &.{.{ .path = "/work/sales.csv", .data = "region,total\neast,5\nwest,7\neast,7\n" }},
         .tools = &.{ sdk.fs(.{}), sdk.python() },
     });
-    defer sandbox.deinit();
-    var report = try sandbox.py.spawn(
+    defer runtime.deinit();
+    var report = try runtime.py.spawn(
         \\import pandas as pd
         \\sales = pd.read_csv('sales.csv')
         \\print(sales.groupby('region')['total'].sum())

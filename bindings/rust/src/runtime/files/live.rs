@@ -116,7 +116,7 @@ pub struct Observation {
     pub append: bool,
 }
 
-/// The decision a worker applies within its transaction, as the sandbox core computes it.
+/// The decision a worker applies within its transaction, as the runtime core computes it.
 #[must_use]
 pub fn decide(observation: Observation) -> Action {
     use crate::abi::{live_action, live_record};
@@ -167,7 +167,7 @@ pub enum Refusal {
 /// A future that answers one worker call.
 pub type Later<T> = Pin<Box<dyn Future<Output = Result<T, Refusal>> + Send>>;
 
-/// How a worker answers a call: at once, or later through a future the sandbox polls.
+/// How a worker answers a call: at once, or later through a future the runtime polls.
 pub enum Answer<T> {
     /// The answer, at once.
     Now(Result<T, Refusal>),
@@ -184,7 +184,7 @@ pub trait Worker: Send + Sync {
     }
     /// Verify the binding and grants, fence every older epoch and return a positive epoch. The
     /// default answers [`Refusal::Unsupported`], and the core then issues epochs and fences
-    /// older sessions of this sandbox itself. `expected` is `None` for a mount without a
+    /// older sessions of this runtime itself. `expected` is `None` for a mount without a
     /// binding.
     fn claim(&self, _expected: Option<&Binding>, _grants: Grants) -> Answer<u32> {
         Answer::Now(Err(Refusal::Unsupported))

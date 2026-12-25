@@ -1,9 +1,9 @@
-/** Quote a parcel without sending the order or the sandbox to the carrier. @module */
-import { Sandbox } from 'zembed'
+/** Quote a parcel without sending the order or the runtime to the carrier. @module */
+import { Runtime } from 'zembed'
 import { python, sh } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({ tools: [sh(), python()] })
-using order = sandbox.sh.spawn(`
+await using runtime = await Runtime.create({ tools: [sh(), python()] })
+using order = runtime.sh.spawn(`
   python -c 'print(48 + int(tools.freight("Lisbon")))'`)
 
 for await (const state of order) {

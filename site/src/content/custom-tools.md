@@ -10,17 +10,17 @@ flowchart LR
   check -->|"wrong shape"| rejected["Rejected"]
 ```
 
-A handler runs with the host's authority, outside the sandbox. Its input is JSON from the caller, often model-written code. Give each action an input type, so the SDK rejects a wrong shape before the handler runs.
+A handler runs with the host's authority, outside the runtime. Its input is JSON from the caller, often model-written code. Give each action an input type, so the SDK rejects a wrong shape before the handler runs.
 
 **Example: type the input.** `quote` accepts a whole number of units, and the script catches the rejection of a string.
 
 ```ts
 // Parse the input before the handler uses it.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { tool } from 'zembed/tools'
 import { z } from 'zod'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [
     tool({
       name: 'market',
@@ -34,7 +34,7 @@ await using sandbox = await Sandbox.create({
   ],
 })
 
-const result = await sandbox.js.exec(`
+const result = await runtime.js.exec(`
   text(await tools.market.quote(2))
   try {
     await tools.market.quote('two')
@@ -54,7 +54,7 @@ const Market = struct {
     }
 };
 
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{sdk.tool(.{
         .name = "market",
         .actions = &.{.{
@@ -63,9 +63,9 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
         }},
     })},
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
-var result = try sandbox.js.exec(
+var result = try runtime.js.exec(
     \\text(await tools.market.quote(2))
     \\try {
     \\  await tools.market.quote('two')
@@ -80,12 +80,12 @@ std.debug.print("{s}\n", .{result.output[1].text}); // rejected
 
 ```rust
 // Parse the input before the handler uses it.
-let sandbox = Sandbox::with_tool(sandbox::tool("market").action(
+let runtime = Runtime::with_tool(runtime::tool("market").action(
     "quote",
     |_, units: u64| async move { Ok(zembed::json!(units * 21)) }, // [!code highlight]
 ))?;
 
-let result = sandbox
+let result = runtime
     .js
     .exec(
         "
@@ -109,7 +109,7 @@ assert_eq!(
 
 ```swift
 // Parse the input before the handler uses it.
-let sandbox = try await Sandbox.with(
+let runtime = try await Runtime.with(
   tool("market").action("quote") { _, input in
     // [!code highlight:3]
     guard let units = input.number else {
@@ -118,7 +118,7 @@ let sandbox = try await Sandbox.with(
     return .number(units * 21)
   })
 
-let result = try await sandbox.js.exec(
+let result = try await runtime.js.exec(
   """
   text(await tools.market.quote(2))
   try {
@@ -132,14 +132,14 @@ precondition(result.output == [.text("42"), .text("rejected")])
 
 The script prints `42`, then `rejected`. The handler never sees the string.
 
-**Example: run a script from a handler.** `bundle` starts a script through its invocation's `sandbox`, a view with the caller's grants.
+**Example: run a script from a handler.** `bundle` starts a script through its invocation's `runtime`, a view with the caller's grants.
 
 ```ts
 // Run a nested script through the invocation's view, not the owner.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [
     tool({
       name: 'market',
@@ -147,7 +147,7 @@ await using sandbox = await Sandbox.create({
         price: () => 21,
         async bundle(_, invocation) {
           // [!code highlight:3]
-          const result = await invocation.sandbox.js.exec(
+          const result = await invocation.runtime.js.exec(
             'text(2 * await tools.market.price())',
           )
           const [item] = result.output
@@ -158,7 +158,7 @@ await using sandbox = await Sandbox.create({
   ],
 })
 
-console.log(await sandbox.market.bundle()) // 42
+console.log(await runtime.market.bundle()) // 42
 ```
 
 ```zig
@@ -172,7 +172,7 @@ const Market = struct {
 
     fn bundle(context: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         const market: *@This() = @ptrCast(@alignCast(context.?));
-        var result = call.sandbox.js.exec( // [!code highlight:7]
+        var result = call.runtime.js.exec( // [!code highlight:7]
             "text(2 * await tools.market.price())",
             .{},
         ) catch |err| {
@@ -189,7 +189,7 @@ const Market = struct {
     }
 };
 var market: Market = .{};
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{sdk.tool(.{
         .name = "market",
         .actions = &.{
@@ -202,23 +202,23 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
         },
     })},
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
-const answer = try sandbox.invoke(.{ .name = "market.bundle" });
+const answer = try runtime.invoke(.{ .name = "market.bundle" });
 std.debug.print("{s}\n", .{answer.value}); // 42
 ```
 
 ```rust
 // Run a nested script through the invocation's view, not the owner.
-let sandbox = Sandbox::with_tool(
-    sandbox::tool("market")
+let runtime = Runtime::with_tool(
+    runtime::tool("market")
         .action("price", |_, _: zembed::Value| async {
             Ok(zembed::json!(21))
         })
         .action("bundle", |call, _: zembed::Value| async move {
             // [!code highlight:7]
             let output = call
-                .sandbox
+                .runtime
                 .js
                 .exec("text(2 * await tools.market.price())")
                 .await
@@ -236,18 +236,18 @@ let sandbox = Sandbox::with_tool(
 )?;
 
 let bundle =
-    sandbox.invoke("market.bundle", zembed::json!(null)).await?;
+    runtime.invoke("market.bundle", zembed::json!(null)).await?;
 assert_eq!(bundle, zembed::json!(42));
 ```
 
 ```swift
 // Run a nested script through the invocation's view, not the owner.
-let sandbox = try await Sandbox.with(
+let runtime = try await Runtime.with(
   tool("market")
     .action("price") { _, _ in 21 }
     .action("bundle") { call, _ in
       // [!code highlight:2]
-      let run = try await call.sandbox.js.exec(
+      let run = try await call.runtime.js.exec(
         "text(2 * await tools.market.price())")
       guard case .text(let text)? = run.output.first,
         let total = Double(text)
@@ -255,7 +255,7 @@ let sandbox = try await Sandbox.with(
       return .number(total)
     })
 
-let bundle = try await sandbox.invoke("market.bundle")
+let bundle = try await runtime.invoke("market.bundle")
 print(bundle) // 42
 ```
 
@@ -265,11 +265,11 @@ The host receives the bundle price, `42`. The nested script shares the action's 
 
 ```ts
 // Answer each call during the guest's step, without a promise.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { javascript, tool } from 'zembed/tools'
 
 const entries: string[] = []
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [
     javascript({ lib: ['web'] }),
     tool({
@@ -280,7 +280,7 @@ await using sandbox = await Sandbox.create({
   ],
 })
 
-const result = await sandbox.js.exec(`
+const result = await runtime.js.exec(`
   const coffee = tools.ledger.record('coffee')
   text([coffee, tools.ledger.record('tea')].join())
 `)
@@ -303,7 +303,7 @@ const Ledger = struct {
     }
 };
 var ledger: Ledger = .{};
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{sdk.tool(.{
         .name = "ledger",
         .sync = true, // [!code highlight]
@@ -314,9 +314,9 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
         }},
     })},
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
-var result = try sandbox.js.exec(
+var result = try runtime.js.exec(
     \\const coffee = tools.ledger.record('coffee')
     \\text([coffee, tools.ledger.record('tea')].join())
 , .{});
@@ -328,9 +328,9 @@ std.debug.print("{s}\n", .{result.output[0].text}); // 0,1
 // Answer each call during the guest's step, without a promise.
 // Enable the web or node feature.
 let entries = std::sync::Mutex::new(Vec::<String>::new());
-let sandbox = Sandbox::with_tool(
+let runtime = Runtime::with_tool(
     // [!code highlight:9]
-    sandbox::tool("ledger").sync_action(
+    runtime::tool("ledger").sync_action(
         "record",
         move |item: String| {
             let mut list =
@@ -341,7 +341,7 @@ let sandbox = Sandbox::with_tool(
     ),
 )?;
 
-let result = sandbox
+let result = runtime
     .js
     .exec(
         "
@@ -370,14 +370,14 @@ final class Ledger: @unchecked Sendable {
   }
 }
 let entries = Ledger()
-let sandbox = try await Sandbox.with(
+let runtime = try await Runtime.with(
   // [!code highlight:3]
   tool("ledger").syncAction("record") { item in
     .number(Double(entries.record(item.string ?? "")))
   }
 )
 
-let result = try await sandbox.js.exec(
+let result = try await runtime.js.exec(
   """
   const coffee = tools.ledger.record('coffee')
   text([coffee, tools.ledger.record('tea')].join())
@@ -391,11 +391,11 @@ The script prints `0,1`, the entry numbers of `coffee` and `tea`. A throw, a pro
 
 ```ts
 // Declare the market tool from its schema and description.
-import { Sandbox } from 'zembed/lite'
+import { Runtime } from 'zembed/lite'
 import { tool } from 'zembed/tools'
 import { z } from 'zod'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [
     tool({
       name: 'market',
@@ -412,7 +412,7 @@ await using sandbox = await Sandbox.create({
   ],
 })
 
-console.log(await sandbox.declarations()) // [!code highlight]
+console.log(await runtime.declarations()) // [!code highlight]
 ```
 
 ```zig
@@ -423,7 +423,7 @@ const Market = struct {
     }
 };
 
-var sandbox = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.createLite(init.gpa, init.io, .{
     .tools = &.{sdk.tool(.{
         .name = "market",
         .actions = &.{.{
@@ -437,18 +437,18 @@ var sandbox = try sdk.Sandbox.createLite(init.gpa, init.io, .{
         }},
     })},
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
-const declarations = try sandbox.declarations(init.gpa); // [!code highlight]
+const declarations = try runtime.declarations(init.gpa); // [!code highlight]
 defer init.gpa.free(declarations);
 std.debug.print("{s}", .{declarations});
 ```
 
 ```rust
 // Declare the market tool from its schema and description.
-let sandbox =
-    Sandbox::create_lite(sandbox::Create::default().tools(vec![
-        sandbox::tool("market")
+let runtime =
+    Runtime::create_lite(runtime::Create::default().tools(vec![
+        runtime::tool("market")
             .action("quote", |_, _: zembed::Value| async {
                 Ok(zembed::json!(42))
             })
@@ -459,12 +459,12 @@ let sandbox =
             ),
     ]))?;
 
-println!("{}", sandbox.declarations()?); // [!code highlight]
+println!("{}", runtime.declarations()?); // [!code highlight]
 ```
 
 ```swift
 // Declare the market tool from its schema and description.
-let sandbox = try await Sandbox.createLite(
+let runtime = try await Runtime.createLite(
   Create(tools: [
     tool("market").action(
       "quote",
@@ -478,7 +478,7 @@ let sandbox = try await Sandbox.createLite(
     ) { _, _ in 42 }
   ]))
 
-print(try sandbox.declarations()) // [!code highlight]
+print(try runtime.declarations()) // [!code highlight]
 ```
 
 Each tab prints the same declaration:
@@ -498,10 +498,10 @@ A [view](#scopes) declares only the tools it keeps. Cells erase types, so the ho
 
 ```ts
 // Find the action that posts a message, then read its path.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { search, tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [
     tool({
       name: 'slack',
@@ -520,7 +520,7 @@ await using sandbox = await Sandbox.create({
   ],
 })
 
-const result = await sandbox.js.exec(`
+const result = await runtime.js.exec(`
   const { items } = await search('post a message')
   text(items[0].path)
 `)
@@ -540,7 +540,7 @@ const Slack = struct {
     }
 };
 
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{
         sdk.tool(.{ .name = "slack", .actions = &.{
             .{
@@ -557,9 +557,9 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
         sdk.search(), // [!code highlight]
     },
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
-var result = try sandbox.js.exec(
+var result = try runtime.js.exec(
     \\const { items } = await search('post a message')
     \\text(items[0].path)
 , .{});
@@ -570,9 +570,9 @@ std.debug.print("{s}\n", .{result.output[0].text});
 
 ```rust
 // Find the action that posts a message, then read its path.
-let sandbox =
-    Sandbox::create(sandbox::Create::default().tools(vec![
-    sandbox::tool("slack")
+let runtime =
+    Runtime::create(runtime::Create::default().tools(vec![
+    runtime::tool("slack")
         .action("list_users", |_, _: zembed::Value| async {
             Ok(zembed::json!(["ada"]))
         })
@@ -581,10 +581,10 @@ let sandbox =
             Ok(zembed::json!("sent"))
         })
         .description("Posts a message to a channel."),
-    sandbox::search(), // [!code highlight]
+    runtime::search(), // [!code highlight]
 ]))?;
 
-let result = sandbox
+let result = runtime
     .js
     .exec(
         "const { items } = await search('post a message')
@@ -599,7 +599,7 @@ assert_eq!(
 
 ```swift
 // Find the action that posts a message, then read its path.
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(tools: [
     tool("slack")
       .action(
@@ -613,7 +613,7 @@ let sandbox = try await Sandbox.create(
     search(), // [!code highlight]
   ]))
 
-let result = try await sandbox.js.exec(
+let result = try await runtime.js.exec(
   """
   const { items } = await search('post a message')
   text(items[0].path)
@@ -623,13 +623,13 @@ precondition(result.output == [.text("tools.slack.post_message")])
 
 The script prints `tools.slack.post_message`. Each item also holds the action's `signature` and `description`, and `search({ namespace: 'slack' })` lists one tool's actions, ten to a page.
 
-**Pin a few tools, find the rest.** Show the model the declaration of a narrower view, such as `sandbox.scope({ tools: ['js', 'slack', 'search'] }).declarations()`, and run its scripts on the full sandbox. `search` finds only custom actions the run's view grants, so a narrower view also narrows what it finds. A query that names a path, such as `tools.slack.post_message`, returns that action alone.
+**Pin a few tools, find the rest.** Show the model the declaration of a narrower view, such as `runtime.scope({ tools: ['js', 'slack', 'search'] }).declarations()`, and run its scripts on the full runtime. `search` finds only custom actions the run's view grants, so a narrower view also narrows what it finds. A query that names a path, such as `tools.slack.post_message`, returns that action alone.
 
 **Errors stay in the host.** A guest reads `Tool failed` for a host exception, unless the handler rejects with its own message. Keep private details out of that message.
 
 **A scope grants a whole tool.** Put actions that need different grants in separate tools, such as `catalog` for reads and `orders` for writes.
 
-**Handlers share 256 slots.** All views of a sandbox share them, and a direct call reports `limit` while every slot is busy.
+**Handlers share 256 slots.** All views of a runtime share them, and a direct call reports `limit` while every slot is busy.
 
 > **Host authority**
 >

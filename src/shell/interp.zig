@@ -4672,7 +4672,7 @@ pub const Shell = struct {
     }
 
     /// The error bash meets opening a path the volume refuses: a path outside the shell's
-    /// tree exists only as a directory the sandbox shows, so reading it finds nothing, and
+    /// tree exists only as a directory the runtime shows, so reading it finds nothing, and
     /// a file created in a missing directory is missing too. A file at `/` stays refused.
     fn openError(sh: *Shell, path: Bytes, err: Error, writing: bool) Error {
         assert(path.len > 0);

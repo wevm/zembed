@@ -1,13 +1,13 @@
 # Specs
 
-Start with the [Sandbox overview](core/000-overview/README.md). Each chapter defines observable
+Start with the [Runtime overview](core/000-overview/README.md). Each chapter defines observable
 behavior. Its research paper explains the choices and reports evidence. A model or prototype
 alone does not establish SDK support.
 
-## Sandbox and tools
+## Runtime and tools
 
-- [000 · Sandbox overview](core/000-overview/README.md) covers ownership and state lifetime.
-- [001 · Sandbox execution](core/001-execution/README.md) defines [tools](core/001-execution/README.md#tool-admission), [scope](core/001-execution/README.md#scope), [cancellation](core/001-execution/README.md#cancellation), [limits](core/001-execution/README.md#limits) and [results](core/001-execution/README.md#results).
+- [000 · Runtime overview](core/000-overview/README.md) covers ownership and state lifetime.
+- [001 · Runtime execution](core/001-execution/README.md) defines [tools](core/001-execution/README.md#tool-admission), [scope](core/001-execution/README.md#scope), [cancellation](core/001-execution/README.md#cancellation), [limits](core/001-execution/README.md#limits) and [results](core/001-execution/README.md#results).
 - [002 · Private volume](core/002-volume/README.md#current-sdk) exposes [filesystem methods](core/002-volume/README.md#file-surfaces).
 - [003 · Private storage](core/003-files/README.md#current-private-storage) describes file data and space limits.
 - [005 · Durable store](core/005-store/README.md) covers private files, edit receipts and network receipts across owners.
@@ -52,7 +52,7 @@ alone does not establish SDK support.
 - [JS-029 · Realm images](javascript/029-realm-images/README.md)
 - [JS-030 · Restore validation](javascript/030-restore-validation/README.md)
 - [JS-031 · Prepared modules](javascript/031-prepared-modules/README.md)
-- [JS-032 · Sandbox](javascript/032-sandbox/README.md)
+- [JS-032 · Sandboxing](javascript/032-sandbox/README.md)
 
 ## Proposals
 

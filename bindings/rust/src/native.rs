@@ -1,11 +1,11 @@
-//! The only unsafe boundary: the sandbox core's C ABI in `include/zembed.h`. Each call lends
+//! The only unsafe boundary: the runtime core's C ABI in `include/zembed.h`. Each call lends
 //! its inputs for the call alone, and each core buffer moves into a `Vec` before it is freed.
 #![expect(
     unsafe_code,
-    reason = "The Rust SDK drives the sandbox core through its C ABI."
+    reason = "The Rust SDK drives the runtime core through its C ABI."
 )]
 use crate::abi::{backend as reply, backend_op, bounds, cell_error, host_error, status};
-use crate::sandbox::{
+use crate::runtime::{
     HostError, SyncHandler,
     files::backend::{Answer, Backend, Failure, Kind, Reply, Request, Stat},
     files::live,
@@ -90,7 +90,7 @@ struct RawHost {
 // SAFETY: Every declaration matches include/zembed.h, which `zig build abi` checks against the
 // exports. Handles are opaque pointers the core owns until their release call.
 unsafe extern "C" {
-    fn zembed_sandbox_open(
+    fn zembed_runtime_open(
         options: Str,
         host: *const RawHost,
         store: *mut c_void,
@@ -99,15 +99,15 @@ unsafe extern "C" {
     fn zembed_store_open(path: *const c_char, key: *const u8, out: *mut *mut c_void) -> i32;
     fn zembed_store_release(store: *mut c_void);
     fn zembed_sink_reserve(sink: *mut c_void, len: u32) -> *mut u8;
-    fn zembed_sandbox_capabilities(view: *mut c_void, out: *mut Buf) -> i32;
-    fn zembed_sandbox_scope(view: *mut c_void, options: Str, out: *mut *mut c_void) -> i32;
-    fn zembed_sandbox_revoke(view: *mut c_void);
-    fn zembed_sandbox_close(sandbox: *mut c_void);
-    fn zembed_sandbox_release(view: *mut c_void);
-    fn zembed_sandbox_declarations(view: *mut c_void, out: *mut Buf) -> i32;
-    fn zembed_sandbox_fs(view: *mut c_void, action: Str, input: Str, out: *mut Buf) -> i32;
-    fn zembed_sandbox_net(sandbox: *mut c_void, action: Str, input: Str, out: *mut Buf) -> i32;
-    fn zembed_sandbox_fs_read(
+    fn zembed_runtime_capabilities(view: *mut c_void, out: *mut Buf) -> i32;
+    fn zembed_runtime_scope(view: *mut c_void, options: Str, out: *mut *mut c_void) -> i32;
+    fn zembed_runtime_revoke(view: *mut c_void);
+    fn zembed_runtime_close(runtime: *mut c_void);
+    fn zembed_runtime_release(view: *mut c_void);
+    fn zembed_runtime_declarations(view: *mut c_void, out: *mut Buf) -> i32;
+    fn zembed_runtime_fs(view: *mut c_void, action: Str, input: Str, out: *mut Buf) -> i32;
+    fn zembed_runtime_net(runtime: *mut c_void, action: Str, input: Str, out: *mut Buf) -> i32;
+    fn zembed_runtime_fs_read(
         view: *mut c_void,
         path: Str,
         offset: u64,
@@ -115,64 +115,64 @@ unsafe extern "C" {
         reserve: *const Reserve,
         out: *mut Str,
     ) -> i32;
-    fn zembed_sandbox_fs_write(
+    fn zembed_runtime_fs_write(
         view: *mut c_void,
         mode: u32,
         path: Str,
         data: Str,
         out: *mut Commit,
     ) -> i32;
-    fn zembed_sandbox_fs_stat(view: *mut c_void, path: Str, follow: u32, out: *mut FileStat)
+    fn zembed_runtime_fs_stat(view: *mut c_void, path: Str, follow: u32, out: *mut FileStat)
     -> i32;
-    fn zembed_sandbox_fs_readdir(
+    fn zembed_runtime_fs_readdir(
         view: *mut c_void,
         path: Str,
         reserve: *const Reserve,
         out: *mut Str,
     ) -> i32;
-    fn zembed_sandbox_sh(view: *mut c_void, source: Str, out: *mut *mut c_void) -> i32;
-    fn zembed_sandbox_sh_inspect(view: *mut c_void, source: Str, exec: u32, out: *mut Buf) -> i32;
-    fn zembed_sandbox_py(
+    fn zembed_runtime_sh(view: *mut c_void, source: Str, out: *mut *mut c_void) -> i32;
+    fn zembed_runtime_sh_inspect(view: *mut c_void, source: Str, exec: u32, out: *mut Buf) -> i32;
+    fn zembed_runtime_py(
         view: *mut c_void,
         source: Str,
         options: Str,
         out: *mut *mut c_void,
     ) -> i32;
-    fn zembed_sandbox_exec(
+    fn zembed_runtime_exec(
         view: *mut c_void,
         source: Str,
         options: Str,
         out: *mut *mut c_void,
     ) -> i32;
-    fn zembed_sandbox_invoke(
+    fn zembed_runtime_invoke(
         view: *mut c_void,
         name: Str,
         input: Str,
         out: *mut *mut c_void,
     ) -> i32;
-    fn zembed_sandbox_spawn_reusing(
-        sandbox: *mut c_void,
+    fn zembed_runtime_spawn_reusing(
+        runtime: *mut c_void,
         source: Str,
         options: Str,
         previous: *mut c_void,
         out: *mut *mut c_void,
     ) -> i32;
-    fn zembed_sandbox_restore(
-        sandbox: *mut c_void,
+    fn zembed_runtime_restore(
+        runtime: *mut c_void,
         snapshot: Str,
         options: Str,
         out: *mut *mut c_void,
     ) -> i32;
-    fn zembed_sandbox_restore_checkpoint(
-        sandbox: *mut c_void,
+    fn zembed_runtime_restore_checkpoint(
+        runtime: *mut c_void,
         language: Str,
         checkpoint: Str,
         replies: Str,
         out: *mut *mut c_void,
     ) -> i32;
-    fn zembed_session_create(sandbox: *mut c_void, options: Str, out: *mut *mut c_void) -> i32;
+    fn zembed_session_create(runtime: *mut c_void, options: Str, out: *mut *mut c_void) -> i32;
     fn zembed_session_restore(
-        sandbox: *mut c_void,
+        runtime: *mut c_void,
         snapshot: Str,
         options: Str,
         out: *mut *mut c_void,
@@ -206,17 +206,17 @@ unsafe extern "C" {
     fn zembed_job_release(job: *mut c_void);
     fn zembed_images_build(scripts: Str, out: *mut Buf) -> i32;
     fn zembed_images_check(image: Str) -> i32;
-    fn zembed_sandbox_refusal(view: *mut c_void, out: *mut Buf) -> i32;
+    fn zembed_runtime_refusal(view: *mut c_void, out: *mut Buf) -> i32;
     fn zembed_libraries(out: *mut Buf) -> i32;
     fn zembed_backend_answer(
-        sandbox: *mut c_void,
+        runtime: *mut c_void,
         op: u32,
         path: Str,
         arg: Str,
         code: u32,
         reply: Str,
     ) -> i32;
-    fn zembed_sandbox_id(view: *mut c_void, out: *mut Buf) -> i32;
+    fn zembed_runtime_id(view: *mut c_void, out: *mut Buf) -> i32;
     fn zembed_live_claim(view: *mut c_void, mount: Str, out: *mut *mut c_void) -> i32;
     fn zembed_live_execute(live: *mut c_void, requests: Str, out: *mut Buf) -> i32;
     fn zembed_live_release(live: *mut c_void);
@@ -319,7 +319,7 @@ pub(crate) fn json(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).unwrap_or(Value::Null)
 }
 
-/// The callbacks one sandbox lends the core. The owner keeps it at a fixed address.
+/// The callbacks one runtime lends the core. The owner keeps it at a fixed address.
 pub(crate) struct Host {
     pub(crate) clock: Option<Clock>,
     pub(crate) random: Option<Random>,
@@ -352,7 +352,7 @@ impl Host {
 
     fn of<'a>(context: *mut c_void) -> &'a Self {
         // SAFETY: The core passes back the context the owner lent, which lives in the
-        // owner's `Box<Host>` until every handle on the sandbox is released.
+        // owner's `Box<Host>` until every handle on the runtime is released.
         unsafe { &*context.cast::<Self>() }
     }
 }
@@ -890,7 +890,7 @@ fn thread_mark() -> u64 {
     MARK.with(|mark| *mark)
 }
 
-/// One sandbox: the core's owner handle, the host it borrows and a lock that serializes steps,
+/// One runtime: the core's owner handle, the host it borrows and a lock that serializes steps,
 /// since the core routes a session's events through the job that steps.
 pub(crate) struct Owner {
     raw: NonNull<c_void>,
@@ -900,11 +900,11 @@ pub(crate) struct Owner {
     /// Advances on close, revocation and each job's release, which wake every waiting drive.
     generation: AtomicU64,
     wakers: Mutex<Vec<Waker>>,
-    /// The store outlives every sandbox on it.
+    /// The store outlives every runtime on it.
     _store: Option<Store>,
 }
 
-// SAFETY: The core guards each sandbox with its own mutex, and `steps` serializes the calls
+// SAFETY: The core guards each runtime with its own mutex, and `steps` serializes the calls
 // that route events through the box. A reentrant call runs on the holding thread, inside a
 // callback, where the core refuses it as `Busy`.
 unsafe impl Send for Owner {}
@@ -912,7 +912,7 @@ unsafe impl Send for Owner {}
 unsafe impl Sync for Owner {}
 
 impl Owner {
-    /// Creates or restores a sandbox from its JSON options, whose files name their bytes by
+    /// Creates or restores a runtime from its JSON options, whose files name their bytes by
     /// their index in `files`.
     pub(crate) fn open(
         options: &str,
@@ -946,7 +946,7 @@ impl Owner {
         // copies the struct, reads the slots only during the call and keeps `context`, which
         // the returned owner keeps alive in `host`.
         check(unsafe {
-            zembed_sandbox_open(
+            zembed_runtime_open(
                 Str::of(options.as_bytes()),
                 &raw const raw_host,
                 store_raw,
@@ -994,7 +994,7 @@ impl Owner {
     /// Stops every run and refuses later calls.
     pub(crate) fn close(&self) {
         // SAFETY: The owner handle stays valid until drop.
-        unsafe { zembed_sandbox_close(self.raw.as_ptr()) };
+        unsafe { zembed_runtime_close(self.raw.as_ptr()) };
     }
 
     /// Wait until every backend request that answers later has answered, and pass each
@@ -1020,7 +1020,7 @@ impl Owner {
             };
             let load = pending.remove(index);
             // The answer lands under the lock, so a drive that sees an empty set retries
-            // after every answer reached the core. A closed sandbox drops it.
+            // after every answer reached the core. A closed runtime drops it.
             // SAFETY: The owner handle stays valid until drop, and every slice outlives the
             // call.
             let _ = unsafe {
@@ -1066,7 +1066,7 @@ impl Owner {
 impl Drop for Owner {
     fn drop(&mut self) {
         // SAFETY: Every view and job holds an `Arc<Owner>`, so none outlives this release.
-        unsafe { zembed_sandbox_release(self.raw.as_ptr()) };
+        unsafe { zembed_runtime_release(self.raw.as_ptr()) };
     }
 }
 
@@ -1109,7 +1109,7 @@ impl Handle {
         let mut out = ptr::null_mut();
         // SAFETY: The handle is live, and the options outlive the call.
         check(unsafe {
-            zembed_sandbox_scope(self.ptr(), Str::of(options.as_bytes()), &raw mut out)
+            zembed_runtime_scope(self.ptr(), Str::of(options.as_bytes()), &raw mut out)
         })?;
         Ok(Self {
             raw: NonNull::new(out).ok_or(HostError::Unsupported)?,
@@ -1120,13 +1120,13 @@ impl Handle {
 
     pub(crate) fn revoke(&self) {
         // SAFETY: The handle is live.
-        unsafe { zembed_sandbox_revoke(self.ptr()) };
+        unsafe { zembed_runtime_revoke(self.ptr()) };
     }
 
-    /// The sandbox's store id, or `None` without a store.
+    /// The runtime's store id, or `None` without a store.
     pub(crate) fn id(&self) -> Option<String> {
         // SAFETY: The handle is live, and the core fills `out`.
-        let (code, out) = filled(|out| unsafe { zembed_sandbox_id(self.ptr(), out) });
+        let (code, out) = filled(|out| unsafe { zembed_runtime_id(self.ptr(), out) });
         if code != 0 {
             return None;
         }
@@ -1135,12 +1135,12 @@ impl Handle {
 
     pub(crate) fn capabilities(&self) -> Value {
         // SAFETY: The handle is live, and the core fills `out`.
-        json(&filled(|out| unsafe { zembed_sandbox_capabilities(self.ptr(), out) }).1)
+        json(&filled(|out| unsafe { zembed_runtime_capabilities(self.ptr(), out) }).1)
     }
 
     pub(crate) fn declarations(&self) -> Result<String, HostError> {
         // SAFETY: The handle is live, and the core fills `out`.
-        let (code, text) = filled(|out| unsafe { zembed_sandbox_declarations(self.ptr(), out) });
+        let (code, text) = filled(|out| unsafe { zembed_runtime_declarations(self.ptr(), out) });
         check(code)?;
         String::from_utf8(text).map_err(|_| HostError::Unsupported)
     }
@@ -1150,7 +1150,7 @@ impl Handle {
         let _steps = self.owner.lock();
         // SAFETY: The handle is live, the source outlives the call, and the core fills `out`.
         let (code, text) = filled(|out| unsafe {
-            zembed_sandbox_sh_inspect(self.ptr(), Str::of(source.as_bytes()), u32::from(exec), out)
+            zembed_runtime_sh_inspect(self.ptr(), Str::of(source.as_bytes()), u32::from(exec), out)
         });
         check(code)?;
         Ok(text)
@@ -1193,7 +1193,7 @@ impl Handle {
     fn fs_now(&self, action: &str, input: &str) -> Result<Value, HostError> {
         // SAFETY: The handle is live, and both strings outlive the call.
         let (code, out) = filled(|out| unsafe {
-            zembed_sandbox_fs(
+            zembed_runtime_fs(
                 self.ptr(),
                 Str::of(action.as_bytes()),
                 Str::of(input.as_bytes()),
@@ -1208,7 +1208,7 @@ impl Handle {
     pub(crate) fn net(&self, action: &str, input: &str) -> Result<Vec<u8>, HostError> {
         // SAFETY: The handle is live, and both strings outlive the call.
         let (code, out) = filled(|out| unsafe {
-            zembed_sandbox_net(
+            zembed_runtime_net(
                 self.ptr(),
                 Str::of(action.as_bytes()),
                 Str::of(input.as_bytes()),
@@ -1230,7 +1230,7 @@ impl Handle {
             // SAFETY: The handle is live, the path outlives the call, and `reserved` lends a
             // reservation and an output that outlive it.
             reserved(|lent, out| unsafe {
-                zembed_sandbox_fs_read(self.ptr(), Str::of(path), offset, length, lent, out)
+                zembed_runtime_fs_read(self.ptr(), Str::of(path), offset, length, lent, out)
             })
         })
         .await
@@ -1251,7 +1251,7 @@ impl Handle {
             // SAFETY: The handle is live, both slices outlive the call, and the core writes
             // only within `out`.
             check(unsafe {
-                zembed_sandbox_fs_write(
+                zembed_runtime_fs_write(
                     self.ptr(),
                     mode,
                     Str::of(path),
@@ -1287,7 +1287,7 @@ impl Handle {
             // SAFETY: The handle is live, the path outlives the call, and the core writes only
             // within `out`.
             check(unsafe {
-                zembed_sandbox_fs_stat(self.ptr(), Str::of(path), u32::from(follow), &raw mut out)
+                zembed_runtime_fs_stat(self.ptr(), Str::of(path), u32::from(follow), &raw mut out)
             })?;
             Ok(out)
         })
@@ -1299,7 +1299,7 @@ impl Handle {
         self.pended(|| {
             // SAFETY: As in `file_read`.
             reserved(|lent, out| unsafe {
-                zembed_sandbox_fs_readdir(self.ptr(), Str::of(path), lent, out)
+                zembed_runtime_fs_readdir(self.ptr(), Str::of(path), lent, out)
             })
         })
         .await
@@ -1312,7 +1312,7 @@ impl Handle {
             let _steps = self.owner.lock();
             // SAFETY: The handle is live, and the source outlives the call.
             self.job(|out| unsafe {
-                zembed_sandbox_sh(self.ptr(), Str::of(source.as_bytes()), out)
+                zembed_runtime_sh(self.ptr(), Str::of(source.as_bytes()), out)
             })
             .map_err(|code| host_error(code).unwrap_or(HostError::Unsupported))
         })
@@ -1325,7 +1325,7 @@ impl Handle {
             let _steps = self.owner.lock();
             // SAFETY: The handle is live, and the source and options outlive the call.
             self.job(|out| unsafe {
-                zembed_sandbox_py(
+                zembed_runtime_py(
                     self.ptr(),
                     Str::of(source.as_bytes()),
                     Str::of(options.as_bytes()),
@@ -1356,7 +1356,7 @@ impl Handle {
     pub(crate) fn exec(&self, source: &str, options: &str) -> Result<Job, HostError> {
         // SAFETY: The handle is live, and both strings outlive the call.
         self.job(|out| unsafe {
-            zembed_sandbox_exec(
+            zembed_runtime_exec(
                 self.ptr(),
                 Str::of(source.as_bytes()),
                 Str::of(options.as_bytes()),
@@ -1369,7 +1369,7 @@ impl Handle {
     pub(crate) fn invoke(&self, name: &str, input: &str) -> Result<Job, HostError> {
         // SAFETY: The handle is live, and the core copies both strings.
         self.job(|out| unsafe {
-            zembed_sandbox_invoke(
+            zembed_runtime_invoke(
                 self.ptr(),
                 Str::of(name.as_bytes()),
                 Str::of(input.as_bytes()),
@@ -1399,7 +1399,7 @@ impl Handle {
             // SAFETY: The handle is live, both strings outlive the call, and `previous` is a job
             // this owner released to the core above, or null.
             self.job(|out| unsafe {
-                zembed_sandbox_spawn_reusing(
+                zembed_runtime_spawn_reusing(
                     self.ptr(),
                     Str::of(source.as_bytes()),
                     Str::of(options.as_bytes()),
@@ -1419,7 +1419,7 @@ impl Handle {
         let _steps = self.owner.lock();
         // SAFETY: The handle is live, and the core copies the snapshot and options.
         self.job(|out| unsafe {
-            zembed_sandbox_restore(
+            zembed_runtime_restore(
                 self.ptr(),
                 Str::of(snapshot),
                 Str::of(options.as_bytes()),
@@ -1434,7 +1434,7 @@ impl Handle {
         match cell_error(code) {
             Error::StaleSnapshot(_) => {
                 // SAFETY: The handle is live, and `filled` frees the buffer the core wrote.
-                let (_, text) = filled(|out| unsafe { zembed_sandbox_refusal(self.ptr(), out) });
+                let (_, text) = filled(|out| unsafe { zembed_runtime_refusal(self.ptr(), out) });
                 Error::StaleSnapshot(crate::Refusal::of(&text))
             }
             other => other,
@@ -1451,7 +1451,7 @@ impl Handle {
         let _steps = self.owner.lock();
         // SAFETY: The live handle borrows the bytes only until the core returns.
         self.job(|out| unsafe {
-            zembed_sandbox_restore_checkpoint(
+            zembed_runtime_restore_checkpoint(
                 self.ptr(),
                 Str::of(language.as_bytes()),
                 Str::of(bytes),
@@ -1494,7 +1494,7 @@ impl Drop for Handle {
     fn drop(&mut self) {
         if self.view {
             // SAFETY: A view handle has one owner, this one.
-            unsafe { zembed_sandbox_release(self.ptr()) };
+            unsafe { zembed_runtime_release(self.ptr()) };
         }
     }
 }
@@ -1576,7 +1576,7 @@ impl Drop for Session {
     }
 }
 
-/// One claim of a live mount. It holds its sandbox's core until dropped.
+/// One claim of a live mount. It holds its runtime's core until dropped.
 pub(crate) struct LiveHandle {
     raw: NonNull<c_void>,
     owner: Arc<Owner>,
@@ -1749,12 +1749,12 @@ unsafe impl Sync for Storage {}
 
 impl Drop for Storage {
     fn drop(&mut self) {
-        // SAFETY: Each sandbox on the store holds a clone, so the last clone releases it.
+        // SAFETY: Each runtime on the store holds a clone, so the last clone releases it.
         unsafe { zembed_store_release(self.0.as_ptr()) };
     }
 }
 
-/// Private files that outlive a sandbox. Clones share one store.
+/// Private files that outlive a runtime. Clones share one store.
 #[derive(Clone)]
 pub struct Store(Arc<Storage>);
 
@@ -1826,7 +1826,7 @@ pub(crate) fn check_image(image: &[u8]) -> Result<(), HostError> {
     check(unsafe { zembed_images_check(Str::of(image)) })
 }
 
-/// Bare Wasm's clock and entropy. Install it before the first sandbox on bare Wasm.
+/// Bare Wasm's clock and entropy. Install it before the first runtime on bare Wasm.
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub struct WasmHost {
     /// Milliseconds since the Unix epoch.

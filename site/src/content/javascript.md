@@ -1,6 +1,6 @@
 # Run JavaScript
 
-`sandbox.js.exec` runs one JavaScript module in a fresh cell and returns its [result](#errors).
+`runtime.js.exec` runs one JavaScript module in a fresh cell and returns its [result](#errors).
 
 ```mermaid
 flowchart LR
@@ -16,12 +16,12 @@ The module starts with fresh globals and may use top-level `await`. Its top-leve
 
 ```ts
 // Return a quote to the host as JSON.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 
 // [!code highlight:3]
-const result = await sandbox.js.exec(
+const result = await runtime.js.exec(
   'console.log("pricing"); ({ units: 2, total: 2 * 21 })',
 )
 console.log(result.status, result.value, result.logs)
@@ -31,7 +31,7 @@ console.log(result.status, result.value, result.logs)
 ```zig
 // Return a quote to the host as JSON.
 // [!code highlight:4]
-var result = try sandbox.js.exec(
+var result = try runtime.js.exec(
     "console.log('pricing'); ({ units: 2, total: 2 * 21 })",
     .{},
 );
@@ -44,7 +44,7 @@ std.debug.print("{s} {s}\n", .{ result.value.?, result.logs[0].text });
 ```rust
 // Return a quote to the host as JSON.
 // [!code highlight:3]
-let result = sandbox
+let result = runtime
     .js
     .exec("console.log('pricing'); ({ units: 2, total: 2 * 21 })")
     .await?;
@@ -59,7 +59,7 @@ assert_eq!(result.logs[0].text, "pricing");
 ```swift
 // Return a quote to the host as JSON.
 // [!code highlight:2]
-let result = try await sandbox.js.exec(
+let result = try await runtime.js.exec(
   "console.log('pricing'); ({ units: 2, total: 2 * 21 })")
 
 precondition(result.value == ["units": 2, "total": 42])
@@ -72,12 +72,12 @@ The run ends with `ok`, the value `{"units":2,"total":42}` and the log line `pri
 
 ```ts
 // Emit a chart, then its caption.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 
 // [!code highlight:4]
-const result = await sandbox.js.exec(`
+const result = await runtime.js.exec(`
   image('data:image/png;base64,iVBORw0KGgo=', 'low')
   text('Sales by month')
 `)
@@ -95,7 +95,7 @@ console.log(result.output)
 ```zig
 // Emit a chart, then its caption.
 // [!code highlight:4]
-var result = try sandbox.js.exec(
+var result = try runtime.js.exec(
     \\image('data:image/png;base64,iVBORw0KGgo=', 'low')
     \\text('Sales by month')
 , .{});
@@ -111,7 +111,7 @@ std.debug.print("{s} {s}\n", .{
 ```rust
 // Emit a chart, then its caption.
 // [!code highlight:9]
-let result = sandbox
+let result = runtime
     .js
     .exec(
         "
@@ -136,7 +136,7 @@ assert_eq!(
 ```swift
 // Emit a chart, then its caption.
 // [!code highlight:5]
-let result = try await sandbox.js.exec(
+let result = try await runtime.js.exec(
   """
   image('data:image/png;base64,iVBORw0KGgo=', 'low')
   text('Sales by month')
@@ -156,20 +156,20 @@ The output holds the chart with detail `low`, then the caption `Sales by month`.
 
 ```ts
 // The second run cannot read the first run's cart.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 
-await sandbox.js.exec("globalThis.cart = ['tea']")
-const next = await sandbox.js.exec('text(typeof cart)') // [!code highlight]
+await runtime.js.exec("globalThis.cart = ['tea']")
+const next = await runtime.js.exec('text(typeof cart)') // [!code highlight]
 console.log(next.output) // [{ text: 'undefined', type: 'text' }]
 ```
 
 ```zig
 // The second run cannot read the first run's cart.
-var first = try sandbox.js.exec("globalThis.cart = ['tea']", .{});
+var first = try runtime.js.exec("globalThis.cart = ['tea']", .{});
 defer first.deinit();
-var next = try sandbox.js.exec("text(typeof cart)", .{}); // [!code highlight]
+var next = try runtime.js.exec("text(typeof cart)", .{}); // [!code highlight]
 defer next.deinit();
 
 std.debug.print("{s}\n", .{next.output[0].text}); // undefined
@@ -177,16 +177,16 @@ std.debug.print("{s}\n", .{next.output[0].text}); // undefined
 
 ```rust
 // The second run cannot read the first run's cart.
-sandbox.js.exec("globalThis.cart = ['tea']").await?;
-let next = sandbox.js.exec("text(typeof cart)").await?; // [!code highlight]
+runtime.js.exec("globalThis.cart = ['tea']").await?;
+let next = runtime.js.exec("text(typeof cart)").await?; // [!code highlight]
 
 assert_eq!(next.output, [zembed::Output::Text("undefined".into())]);
 ```
 
 ```swift
 // The second run cannot read the first run's cart.
-_ = try await sandbox.js.exec("globalThis.cart = ['tea']")
-let next = try await sandbox.js.exec("text(typeof cart)") // [!code highlight]
+_ = try await runtime.js.exec("globalThis.cart = ['tea']")
+let next = try await runtime.js.exec("text(typeof cart)") // [!code highlight]
 
 precondition(next.output == [.text("undefined")])
 ```
@@ -199,10 +199,10 @@ The second run emits `undefined`. A [session](#sessions) keeps globals across tu
 
 ```ts
 // Back off for 10 ms, then report the retry.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
-const session = sandbox.js.session.create()
+await using runtime = await Runtime.create()
+const session = runtime.js.session.create()
 
 // [!code highlight:4]
 const result = await session.exec(`
@@ -214,7 +214,7 @@ console.log(result.output) // [{ text: 'retrying', type: 'text' }]
 
 ```zig
 // Back off for 10 ms, then report the retry.
-var session = try sandbox.js.session.create(.{});
+var session = try runtime.js.session.create(.{});
 defer session.deinit();
 
 // [!code highlight:4]
@@ -229,7 +229,7 @@ std.debug.print("{s}\n", .{result.output[0].text}); // retrying
 
 ```rust
 // Back off for 10 ms, then report the retry.
-let mut session = sandbox.js.new_session()?;
+let mut session = runtime.js.new_session()?;
 
 // [!code highlight:8]
 let result = session
@@ -249,7 +249,7 @@ assert_eq!(
 
 ```swift
 // Back off for 10 ms, then report the retry.
-let session = try sandbox.js.session.create()
+let session = try runtime.js.session.create()
 
 // [!code highlight:5]
 let result = try await session.exec(

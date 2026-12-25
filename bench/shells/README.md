@@ -22,8 +22,8 @@ uv run --with matplotlib==3.11.2 python bench/shells/plot.py > bench/shells.md
 
 | Shell | Revision | Build | How a script runs |
 | --- | --- | --- | --- |
-| Zembed, native | this checkout | Zig 0.17.1 ReleaseSafe, stripped, `smp_allocator` | [`host.zig`](host.zig): `Sandbox.create` with `sh()`, then `sandbox.sh.exec` |
-| Zembed, Wasm | this checkout | `zembed-core-sh.wasm`, `wasm-opt -Oz`, the SDK compiled by `tsc` as the package ships | [`host.mjs`](host.mjs): the TypeScript SDK's `Sandbox.create` and `sh.exec` |
+| Zembed, native | this checkout | Zig 0.17.1 ReleaseSafe, stripped, `smp_allocator` | [`host.zig`](host.zig): `Runtime.create` with `sh()`, then `runtime.sh.exec` |
+| Zembed, Wasm | this checkout | `zembed-core-sh.wasm`, `wasm-opt -Oz`, the SDK compiled by `tsc` as the package ships | [`host.mjs`](host.mjs): the TypeScript SDK's `Runtime.create` and `sh.exec` |
 | just-bash | [3.6.5](https://github.com/vercel-labs/just-bash/tree/d24d395cb311cf79f074dbe87a8bacffc9b804f9) (`d24d395c`) | npm package, [`pnpm-lock.yaml`](pnpm-lock.yaml) | `new Bash({ files, cwd })` and `bash.exec` |
 | psh, native | [`234d9a99`](https://github.com/earendil-works/psh/tree/234d9a999dd82bed91046b018feedb2a2016a123) | Rust 1.100.1, `cargo build --release -p psh` | `psh SCRIPT` on a copy of the files |
 | psh, Wasm | `234d9a99` | `scripts/build-wasm`, profile `wasm` | `js/psh.mjs`: `loadPsh`, its in-memory host, `psh.run` |
@@ -53,9 +53,9 @@ The imported cases keep each project's commands and inputs. Three changes apply 
 
 ## Method
 
-- **One process per sample.** The runner spawns each script, times spawn to exit and reads CPU and peak RSS from `wait4`. Native bash, dash and psh run in a fresh copy of the fixture. The sandboxes read the same copy through a read-only backend (Zembed) or `OverlayFs` (just-bash) and keep edits in memory.
-- **Script time.** Each host also reports its own time for creating the sandbox and for the script. Native shells report spawn to exit, since the process is the shell.
-- **Warm starts.** The `-warm` cases create a fresh sandbox again in a process that already ran one and report the median of the later runs.
+- **One process per sample.** The runner spawns each script, times spawn to exit and reads CPU and peak RSS from `wait4`. Native bash, dash and psh run in a fresh copy of the fixture. The sandboxed shells read the same copy through a read-only backend (Zembed) or `OverlayFs` (just-bash) and keep edits in memory.
+- **Script time.** Each host also reports its own time for creating the runtime and for the script. Native shells report spawn to exit, since the process is the shell.
+- **Warm starts.** The `-warm` cases create a fresh runtime again in a process that already ran one and report the median of the later runs.
 - **Checked results.** [`expected.txt`](expected.txt) holds the stdout length, SHA-256 and status of bash 5.3, which ran each case twice with equal results. A case that differs, or runs over 60 s, counts as failed, and the runner stops timing that shell on it.
 - **Rotation.** Each round rotates the first shell by round and case.
 - **Uphill.** `zig build shell-metrics` runs Zembed's native host on the 17 `metric` cases.

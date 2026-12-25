@@ -2,7 +2,7 @@
 
 Run `zig build bench-shells` first: this reads its fixture and scripts from the scratch
 directory. Every line shows one idle second after the work: native shells run `sleep 1` after
-the script, and the sandbox hosts wait for `ZEMBED_BENCH_IDLE_MS`, since Zembed's `sleep`
+the script, and the runtime hosts wait for `ZEMBED_BENCH_IDLE_MS`, since Zembed's `sleep`
 advances its volume's clock without waiting. The observer sums RSS and CPU over the whole
 process tree every 5 ms, since bash and dash fork a process per external command. It writes
 bench/shells/trace.csv.

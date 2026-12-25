@@ -5,7 +5,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import * as sqlite from 'node:sqlite'
-import { Sandbox } from '../../../../bindings/ts/dist/index.js'
+import { Runtime } from '../../../../bindings/ts/dist/index.js'
 import { javascript } from '../../../../bindings/ts/dist/tools/index.js'
 import * as Store from './sqlite.ts'
 
@@ -64,7 +64,7 @@ function native(options: Run): Stop {
 
 async function drive(host: string, options: Run): Promise<Stop> {
   if (host === 'native') return native(options)
-  await using machine = await Sandbox.create({ tools: [javascript()] })
+  await using machine = await Runtime.create({ tools: [javascript()] })
   const { snapshot, replies } = options
   const cell = snapshot ? machine.js.restore({ snapshot }) : machine.js.spawn(source)
   try {

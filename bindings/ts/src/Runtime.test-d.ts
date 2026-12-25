@@ -1,19 +1,19 @@
 /** Check ownership and terminal receipt narrowing. @module */
-import { Sandbox, type Json } from 'zembed'
-import { Sandbox as Lite } from 'zembed/lite'
+import { Runtime, type Json } from 'zembed'
+import { Runtime as Lite } from 'zembed/lite'
 import { fs, javascript, network, tool } from 'zembed/tools'
 import { z } from 'zod'
 import { memory } from 'zembed/stores'
 
 const store = memory()
-expectTypeOf(store).toEqualTypeOf<Sandbox.Store>()
+expectTypeOf(store).toEqualTypeOf<Runtime.Store>()
 await using restored = await Lite.restore({ tools: [fs()], store })
 expectTypeOf(restored).not.toHaveProperty('js')
 expectTypeOf(restored.scope({})).not.toHaveProperty('store')
 // @ts-expect-error Restore requires an existing store.
-await Sandbox.restore({})
+await Runtime.restore({})
 // @ts-expect-error Only creation can seed files.
-await Sandbox.restore({ files: {}, store })
+await Runtime.restore({ files: {}, store })
 // @ts-expect-error A stored volume needs the filesystem tool.
 await Lite.restore({ tools: [javascript()], store })
 
@@ -24,20 +24,20 @@ await using os = await Lite.create({ tools: [javascript()] })
 expectTypeOf(os).not.toHaveProperty('fs')
 await using disk = await Lite.create({ tools: [fs()] })
 expectTypeOf(disk).not.toHaveProperty('js')
-await using both = await Sandbox.create()
+await using both = await Runtime.create()
 // A transport takes the shape of fetch. Guest fetch is the only caller, so the host's `net`
 // holds receipts and no fetch.
-await using online = await Sandbox.create({
+await using online = await Runtime.create({
   permissions: { net: ['api.example.org'] },
   tools: [network({ transport: fetch }), tool({ name: 'market', actions: { price: () => 21 } })],
 })
 expectTypeOf(online.net).not.toHaveProperty('fetch')
-expectTypeOf(online.net.uncertain()).toEqualTypeOf<Promise<readonly Sandbox.Net.Uncertain[]>>()
+expectTypeOf(online.net.uncertain()).toEqualTypeOf<Promise<readonly Runtime.Net.Uncertain[]>>()
 expectTypeOf(await online.market.price()).toEqualTypeOf<number>()
 // @ts-expect-error A network registration needs a transport.
 network({})
-expectTypeOf(Sandbox.create({ tools: [fs()] })).toEqualTypeOf<Promise<Sandbox.Sandbox>>()
-expectTypeOf(Lite.create({ tools: [javascript(), fs()] })).toEqualTypeOf<Promise<Sandbox.Sandbox>>()
+expectTypeOf(Runtime.create({ tools: [fs()] })).toEqualTypeOf<Promise<Runtime.Runtime>>()
+expectTypeOf(Lite.create({ tools: [javascript(), fs()] })).toEqualTypeOf<Promise<Runtime.Runtime>>()
 expectTypeOf(both.js).toEqualTypeOf(os.js)
 expectTypeOf(both.scope({}).fs).toEqualTypeOf(disk.fs)
 expectTypeOf(await disk.fs.readFile('log')).toEqualTypeOf<Uint8Array>()
@@ -55,9 +55,9 @@ await disk.fs.writeText(file, '')
 await disk.fs.edit(file, { oldText: 'a', newText: 'b', path: 'other' })
 if (file.whole) await disk.fs.writeText(file, 'new')
 // @ts-expect-error Each tool can register only once.
-await Sandbox.create({ tools: [fs(), fs()] })
+await Runtime.create({ tools: [fs(), fs()] })
 const market = tool({ actions: { price: (units: number) => units * 21 }, name: 'market' })
-await using owner = await Sandbox.create({ tools: [market] })
+await using owner = await Runtime.create({ tools: [market] })
 expectTypeOf(owner.market.price(2)).toEqualTypeOf<Promise<number>>()
 expectTypeOf(owner.scope({}).market).toEqualTypeOf(owner.market)
 // @ts-expect-error The price action accepts a number.
@@ -66,7 +66,7 @@ await owner.market.price('two')
 await owner.market.sell(2)
 expectTypeOf(owner.declarations()).toEqualTypeOf<Promise<string>>()
 expectTypeOf(owner.scope({}).declarations()).toEqualTypeOf<Promise<string>>()
-await using priced = await Sandbox.create({
+await using priced = await Runtime.create({
   tools: [
     tool({
       actions: {
@@ -112,7 +112,7 @@ os.scope({ programs: [] })
 const view = os.scope({ tools: ['js'] })
 expectTypeOf(view.revoke).toEqualTypeOf<() => void>()
 expectTypeOf(os).not.toHaveProperty('revoke')
-expectTypeOf<typeof import('zembed')>().not.toHaveProperty('Runtime')
+expectTypeOf<typeof import('zembed')>().not.toHaveProperty('Sandbox')
 // @ts-expect-error Only the owner can restore or drive cells.
 view.js.session.create()
 expectTypeOf(view).not.toExtend<AsyncDisposable>()
@@ -131,9 +131,9 @@ await os.js.exec('', { source: '' })
 // @ts-expect-error A view requires positional source.
 await view.js.exec({ source: '' })
 declare const invocation: import('zembed/tools').Invocation
-expectTypeOf(invocation.sandbox.js.exec('')).toEqualTypeOf<Promise<Sandbox.Result>>()
+expectTypeOf(invocation.runtime.js.exec('')).toEqualTypeOf<Promise<Runtime.Result>>()
 // @ts-expect-error Nested calls have no session methods.
-invocation.sandbox.js.session.create()
+invocation.runtime.js.session.create()
 const result = await view.js.exec('text(42)')
 expectTypeOf(result.stored).toEqualTypeOf<Readonly<Record<string, Json>>>()
 if (result.status === 'failed') {

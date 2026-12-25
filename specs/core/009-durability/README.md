@@ -3,7 +3,7 @@
 **A Brain journals each step, a Hand runs each operation once under its operation ID, and `fs.apply` lands a Hand's edits whole or not at all.**
 
 The [takeover chapter](../007-takeover/README.md) fences owners of one stored head. This
-chapter covers one Brain step that crosses the sandbox boundary: a wait, a Hand's operation,
+chapter covers one Brain step that crosses the runtime boundary: a wait, a Hand's operation,
 its reply and the edits it returns. The harness owns the journal. Zembed stays disposable.
 
 ## Motivation
@@ -74,7 +74,7 @@ new one, so the backend's entries below it stay deleted.
 A shell or Python script writes the private tree directly, one file operation at a time. A
 commit per operation would rewrite the catalog each time, so a script that writes n files
 would store O(n²) bytes. The owner instead publishes every edit since the last head in one
-swap at each point where the script's work leaves the sandbox:
+swap at each point where the script's work leaves the runtime:
 
 ```text
  script: printf 120 >> n; hand build; ...
@@ -116,7 +116,7 @@ first waits outside the heap until the blocked call returns, and a checkpoint re
 
 ### Backend changes
 
-A writable backend applies a change outside the sandbox, so a kill between its send and its
+A writable backend applies a change outside the runtime, so a kill between its send and its
 reply leaves the Brain unsure whether it landed. A restored wait sends the change again. Each
 change therefore carries the operation ID of the guest call that makes it:
 
@@ -125,7 +125,7 @@ change therefore carries the operation ID of the guest call that makes it:
 | A guest's `tools.fs` call, the run's second call | `turn-7/2` |
 | The third Node file change of run `turn-7` | `turn-7#3` |
 | The first Node file change of a child under call 2 | `turn-7/2#1` |
-| A host's own `sandbox.fs` call | empty |
+| A host's own `runtime.fs` call | empty |
 
 A Node file call is synchronous and takes no call number, so the guest's `fs` module counts
 the cell's changes in the heap. A checkpoint keeps the count, and a blocked call runs again

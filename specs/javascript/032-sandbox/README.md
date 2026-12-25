@@ -1,6 +1,6 @@
-# JS-032. Sandbox
+# JS-032. Sandboxing
 
-**The sandbox limits each cell to host grants and a cumulative budget across stops and restores.**
+**Sandboxing limits each cell to host grants and a cumulative budget across stops and restores.**
 
 ## Motivation
 
@@ -15,15 +15,15 @@ the durable journal, authentication of snapshots and the mapping of providers to
 
 ### Resolve authority
 
-The default image serves `esnext`. `web` adds Web APIs and `node` includes both plus a subset of Node modules. Build with `zig build -Dlib=node`, enable the `node` Cargo feature or use `Sandbox.create({ tools: [javascript({ lib: ['node'] })] })` in TypeScript.
+The default image serves `esnext`. `web` adds Web APIs and `node` includes both plus a subset of Node modules. Build with `zig build -Dlib=node`, enable the `node` Cargo feature or use `Runtime.create({ tools: [javascript({ lib: ['node'] })] })` in TypeScript.
 
 Node starts with private files and a synthetic environment. A workspace provider must confine resolved paths to its grants. Custom tools enforce their own policy.
 
 Registration fixes the library, image identity and available tools. Manual cells and sessions
-can narrow the tool's sandbox. Fresh `sandbox.js.exec` calls never inherit sandbox providers.
+can narrow the tool's grants. Fresh `runtime.js.exec` calls never inherit runtime providers.
 Guest inputs and tool metadata confer no authority.
 
-The model treats the tool map and sandbox grants independently. The SDK always supplies a
+The model treats the tool map and runtime grants independently. The SDK always supplies a
 ceiling for both. Omission at registration means an empty set, so only the last two rows apply.
 
 | Host ceiling | Run option | Effective grants |
@@ -34,7 +34,7 @@ ceiling for both. Omission at registration means an empty set, so only the last 
 | Present | Present | Intersection only |
 
 Tool grants identify host bindings, not just spellings. A narrower map cannot substitute
-a more powerful handler under an existing name. Sandbox grants identify builtin operations
+a more powerful handler under an existing name. Runtime grants identify builtin operations
 and their scopes. Intersect scopes as sets of permitted targets. Drop entries outside the ceiling.
 
 Calling a tool requires its own grant. It neither requires nor grants builtin resource access.
@@ -90,7 +90,7 @@ cannot reconcile it with durable records.
 
 ## Laws and invariants
 
-S identifies a sandbox safety law. S1 is a resolution rule. S2 through S7 constrain reachable
+S identifies a sandboxing law. S1 is a resolution rule. S2 through S7 constrain reachable
 states and transitions.
 
 - **S1. Resolve tools and builtins independently by the option table.** Inv `Policy`.
@@ -155,7 +155,7 @@ It does not check bridge code, handler identity, filesystem resolution, synchron
 fuel conversion, memory limits, multiple effects, snapshot authentication or stale snapshot reuse.
 Those require host integration checks.
 
-The [Sandbox host tests](../../../bindings/ts/src/Sandbox.test.ts) check the narrower JavaScript interface.
+The [Runtime host tests](../../../bindings/ts/src/Runtime.test.ts) check the narrower JavaScript interface.
 Registration grants exactly the supplied callbacks. Views and runs select names from the parent
 without replacing handlers. A denied call in a batch prevents dispatch of the entire batch.
 

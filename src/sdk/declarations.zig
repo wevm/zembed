@@ -1,6 +1,6 @@
-//! TypeScript declarations of a sandbox's tools, from each action's JSON Schema. Every SDK shares
+//! TypeScript declarations of a runtime's tools, from each action's JSON Schema. Every SDK shares
 //! this renderer: Zig calls `write`, and the others call `writeJson` through the core's
-//! `zembed_sandbox_declarations`.
+//! `zembed_runtime_declarations`.
 //!
 //! `write` declares the granted tools as one `declare const tools` in registration order: `js`,
 //! `fs`, then each custom tool. An action's description becomes its doc comment. Its input is
@@ -60,7 +60,7 @@ pub const Tool = struct {
     actions: []const Action,
 };
 
-/// What a sandbox or a view grants. `writeJson` reads a JSON document with these fields.
+/// What a runtime or a view grants. `writeJson` reads a JSON document with these fields.
 pub const Grants = struct {
     js: bool = false,
     py: bool = false,

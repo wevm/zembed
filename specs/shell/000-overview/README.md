@@ -10,7 +10,7 @@ make progress when one stage fills a pipe while another waits for a file.
 ## Design
 
 `sh()` registers the [shell](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/sh.html)
-and its utilities. `sandbox.sh.exec` accepts source. Implement the shell and utilities in Zig from
+and its utilities. `runtime.sh.exec` accepts source. Implement the shell and utilities in Zig from
 scratch. Use the same code on native and Wasm hosts.
 Document the supported syntax and options separately from Bash and GNU utility compatibility.
 
@@ -23,7 +23,7 @@ pipeline   open files | bounded pipes | wait tickets | remaining budget
 
 ### Direct commands
 
-The proposed `sandbox.command.exec({ name, args })` passes arguments literally. Only a shell
+The proposed `runtime.command.exec({ name, args })` passes arguments literally. Only a shell
 parses shell syntax. Resolve each name against the owner's registry, never the host's `PATH`.
 Reject empty, missing or conflicting names before effects. Check aliases against the same grant.
 
@@ -33,7 +33,7 @@ Report supported aliases, utilities and modes per target, not merely the content
 
 ### Script inspection
 
-`sandbox.sh.inspect({ source })` lets the harness choose one executor before dispatch. Use the
+`runtime.sh.inspect({ source })` lets the harness choose one executor before dispatch. Use the
 execution parser and the current view's command registry. Bound source bytes, nesting and
 work. Never expand a word, open a file, invoke a callback or run a command during inspection.
 
@@ -148,7 +148,7 @@ status, both output streams and final files on native and Wasm hosts.
 - **Nested calls.** Find `cargo` inside `echo "$(cargo build)"` and `timeout 5 cargo build`. Distinguish `"$cmd"`, `./build`, a local function and invalid syntax.
 - **Mixed case.** Deny `sort` and omit `cargo`. Neither executor runs `sort; cargo build`. Revocation after inspection still prevents execution.
 - **Descriptor order.** Redirect the producer's stdout to a file. The file receives the output and the pipe reader observes EOF.
-- **Redirection.** Sort `Zoe\nAda\n` into a private file. After exit zero, `sandbox.fs.readText` must return `Ada\nZoe\n` as text.
+- **Redirection.** Sort `Zoe\nAda\n` into a private file. After exit zero, `runtime.fs.readText` must return `Ada\nZoe\n` as text.
 - **Partial write.** Drain `A` before the producer receives its count for `AB`. The next write must offer only `B`.
 - **Denial.** Permit `sh` without `sort`. Neither a computed command name nor direct execution may run `sort`.
 - **Binary output.** Send `ff 00 41`, emit `note` on stderr and exit 7. Preserve both streams and the code.

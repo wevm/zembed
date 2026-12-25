@@ -8,8 +8,8 @@ use std::{
     thread::{self, Thread},
 };
 use zembed::{
-    Sandbox,
-    sandbox::{
+    Runtime,
+    runtime::{
         Create, Store,
         files::{Commit, EditRequest, Version},
     },
@@ -22,20 +22,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut key = [0; 32];
     std::io::stdin().read_exact(&mut key)?;
-    let sandbox = Sandbox::restore(Create {
+    let runtime = Runtime::restore(Create {
         store: Some(Store::sqlite(
             &std::env::args().nth(1).ok_or("database")?,
             &key,
         )?),
         ..Create::default()
     })?;
-    let mut file = sandbox.fs.read_text("log", None).await?.file;
+    let mut file = runtime.fs.read_text("log", None).await?.file;
     let (machine, revision) = file.version.stored().ok_or("missing identity")?;
     assert_eq!(revision, 3);
     file.version = Version::from_stored(machine, 2);
-    sandbox.fs.append_file(b"log", b"C").await?;
+    runtime.fs.append_file(b"log", b"C").await?;
     assert_eq!(
-        sandbox
+        runtime
             .fs
             .edit_with_request(
                 &file,

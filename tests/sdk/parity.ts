@@ -9,12 +9,12 @@ import * as crypto from 'node:crypto'
 import * as nodeFs from 'node:fs'
 import * as nodeOs from 'node:os'
 import * as nodePath from 'node:path'
-import { Errors, type Files, Image, type Live, Sandbox, type State } from '../../bindings/ts/dist/index.js'
+import { Errors, type Files, Image, type Live, Runtime, type State } from '../../bindings/ts/dist/index.js'
 import { github, live } from '../../bindings/ts/dist/backends/index.js'
 import { memory } from '../../bindings/ts/dist/stores/index.js'
 import { fs, javascript, network, python, search, sh, tool } from '../../bindings/ts/dist/tools/index.js'
 
-await using os = await Sandbox.create({ tools: [javascript({ typescript: true })] })
+await using os = await Runtime.create({ tools: [javascript({ typescript: true })] })
 const cases = [
   {
     source: `
@@ -44,7 +44,7 @@ const cases = [
     source: `
       let total: number = 0
       for (let i = 1; i <= 5000; ++i) total += i
-      text([total + await tools.market.offset(1), typeof sandbox === 'undefined'])`,
+      text([total + await tools.market.offset(1), typeof runtime === 'undefined'])`,
     slice: 500,
     start: 'paused[]',
     resume: 'paused[]waiting[1,]market.offset:1:1|ok[]text:[12502542,true]|',
@@ -346,7 +346,7 @@ for (const scenario of cases) {
 }
 process.stdout.write(`Differential (${count}): ${cases.length} scenarios across ${pairs}.\n`)
 
-// `next` runs the sandbox's timers and nested runs and yields only the host's calls, so each
+// `next` runs the runtime's timers and nested runs and yields only the host's calls, so each
 // SDK restores a checkpoint taken in another SDK's loop body and finishes it the same way.
 {
   const source = `
@@ -422,7 +422,7 @@ for (const [language, source, name, expected] of [
       assert.deepEqual(JSON.parse(reply.toString()), expected, `${language} on ${host}`)
       return new Uint8Array()
     }
-    await using box = await Sandbox.create({ tools: [javascript(), fs(), sh(), python()] })
+    await using box = await Runtime.create({ tools: [javascript(), fs(), sh(), python()] })
     const cell = checkpoint ? box[language].restore({ checkpoint }) : box[language].spawn(source)
     try {
       const wait = await cell.next()
@@ -453,7 +453,7 @@ for (const [language, source, name, expected] of [
 // Every SDK refuses another release's checkpoint before it runs anything, with one error that
 // names the field that differs. The header follows specs/core/010-versioning.
 {
-  await using box = await Sandbox.create({ tools: [javascript(), sh()] })
+  await using box = await Runtime.create({ tools: [javascript(), sh()] })
   const saved: Record<string, Uint8Array> = {}
   for (const [language, source] of [['js', 'await tools.quote(1)'], ['sh', 'quote 1']] as const) {
     using cell = box[language].spawn(source)
@@ -566,7 +566,7 @@ for (const n of [256, 255]) {
     await Promise.all(calls)`
   for (const path of Object.values(natives))
     child.execFileSync(path, ['--admission', source, script], { input: '', timeout: 10000 })
-  await using box = await Sandbox.create()
+  await using box = await Runtime.create()
   assert.deepEqual(await box.js.exec(script), {
     status: 'limited', limit: 'operations', output: [{ type: 'text', text: 'before' }], logs: [],
     stored: {},
@@ -575,10 +575,10 @@ for (const n of [256, 255]) {
 }
 process.stdout.write(`Differential (${count}): session grants and two action budget boundaries.\n`)
 
-// Every run kind on every host reads the sandbox's clock and random sources.
+// Every run kind on every host reads the runtime's clock and random sources.
 {
   const source = 'text([Date.now(), performance.now(), Math.random(), new Date().getTime()])'
-  await using box = await Sandbox.create({
+  await using box = await Runtime.create({
     clock: { monotonic: () => 17, wall: () => 1234 },
     random: { bytes: (n) => new Uint8Array(n).fill(9), number: () => 0.25 },
     tools: [javascript()],
@@ -612,7 +612,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
       const answer = child.execFileSync(path, ['--lib', ...entry.lib], { encoding: 'utf8', input: '', timeout: 60000 })
       assert.equal(answer, entry.native, `${path}: ${entry.lib.join(',')}`)
     }
-    await using box = await Sandbox.create({ tools: [javascript({ lib: entry.lib })] })
+    await using box = await Runtime.create({ tools: [javascript({ lib: entry.lib })] })
     assert.deepEqual((await box.js.exec('text(typeof Intl)')).output, [
       { type: 'text', text: entry.wasm },
     ])
@@ -626,7 +626,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
 // async actions, which the TypeScript and Zig APIs cannot express, and report the image's
 // libraries. The Zig SDK skips the case: its result transfers ownership once.
 {
-  await using box = await Sandbox.create({
+  await using box = await Runtime.create({
     tools: [javascript(), tool({ name: 't', actions: { a: () => { throw new Error('Limit') } } })],
   })
   const message = await box.t.a().then(
@@ -638,7 +638,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   const texts = [cell.result, cell.result].map((run) =>
     run?.output[0]?.type === 'text' ? run.output[0].text : 'none')
   cell.close()
-  await using stored = await Sandbox.create({ store: memory() })
+  await using stored = await Runtime.create({ store: memory() })
   const line = `message:${message}|result:${texts.map((text) => `${text},`).join('')}|id:${stored.id}|`
   assert.equal(line, 'message:action:Limit|result:1,1,|id:default|')
   for (const path of [rust, ...(swift ? [swift] : [])])
@@ -651,7 +651,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   // `&mut` borrow and Zig's blocking `next` rule it out at compile time.
   let seen = 'none'
   const holder: { cell?: ReturnType<typeof box.js.spawn> } = {}
-  await using busy = await Sandbox.create({
+  await using busy = await Runtime.create({
     tools: [javascript(), tool({ name: 't', actions: { wait: () => {
       try { holder.cell?.snapshot() } catch (error) { seen = (error as { code: string }).code }
       return 1
@@ -671,7 +671,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
 // action error keeps its own message. Rust's action errors always carry a message, and the Zig
 // SDK is the core's own API, so both skip the case.
 {
-  await using box = await Sandbox.create({
+  await using box = await Runtime.create({
     tools: [
       javascript(),
       tool({
@@ -702,7 +702,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
 // refusals from the contract's `errors` table: a cell call reads a policy as `invalid-json`
 // and a range as `limit`.
 {
-  await using box = await Sandbox.create({ tools: [javascript()] })
+  await using box = await Runtime.create({ tools: [javascript()] })
   const attempt = (run: () => { close(): void }) => {
     try {
       run().close()
@@ -730,7 +730,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   process.stdout.write(`Differential (${count - 1}): a cell's policy and limit refusals.\n`)
 }
 
-// The core refuses a sandbox's, a view's or a run's option it does not know and a limit that is
+// The core refuses a runtime's, a view's or a run's option it does not know and a limit that is
 // not a whole number, so TypeScript forwards what its caller passed. Rust and Swift type their
 // options. The core also refuses a host's file time that is not finite or lies past the year
 // 2262, which every SDK sends in its own unit.
@@ -744,11 +744,11 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
       return (error as { code?: string }).code ?? 'other'
     }
   }
-  await using box = await Sandbox.create({ files: { '/work/a': 'a' }, tools: [fs(), javascript()] })
+  await using box = await Runtime.create({ files: { '/work/a': 'a' }, tools: [fs(), javascript()] })
   const options = [
-    await code(() => Sandbox.create({ bogus: 1, tools: [javascript()] } as never)),
-    await code(() => Sandbox.create({ limits: { fuel: 1.5 }, tools: [javascript()] })),
-    await code(() => Sandbox.create({ tools: [javascript({ limits: { memoryBytes: 1 << 19 } })] })),
+    await code(() => Runtime.create({ bogus: 1, tools: [javascript()] } as never)),
+    await code(() => Runtime.create({ limits: { fuel: 1.5 }, tools: [javascript()] })),
+    await code(() => Runtime.create({ tools: [javascript({ limits: { memoryBytes: 1 << 19 } })] })),
     await code(() => box.scope({ bogus: 1 } as never)),
     await code(() => box.scope({ permissions: { bogus: [] } } as never)),
     await code(() => box.scope({ limits: { memoryBytes: NaN } })),
@@ -776,11 +776,11 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
 
 // Every SDK names a status's error from the contract's `errors` table, which `zig build abi`
 // writes into each SDK. One status of each fold: a file status, `exists`, an image, a policy a
-// sandbox call reads as `unsupported`, a range a cell call reads as `limit`, a damaged snapshot
+// runtime call reads as `unsupported`, a range a cell call reads as `limit`, a damaged snapshot
 // a cell call reads as `restore`, two cell-only statuses, a spawn and a restore below the heap
 // floor, and a finished cell's snapshot. Rust once named the last three `Open`, `Restore` and
-// `Snapshot`. TypeScript raises a sandbox call's
-// code as `Sandbox.HostError` and a cell call's as `Errors.HostError`, as Rust's `HostError`
+// `Snapshot`. TypeScript raises a runtime call's
+// code as `Runtime.HostError` and a cell call's as `Errors.HostError`, as Rust's `HostError`
 // and `Error` do.
 {
   const named = async (run: () => unknown) => {
@@ -789,12 +789,12 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
       return 'ok'
     } catch (error) {
       const { code } = error as { code?: string }
-      if (error instanceof Sandbox.HostError) return `host:${code}`
+      if (error instanceof Runtime.HostError) return `host:${code}`
       return error instanceof Errors.HostError ? `cell:${code}` : 'other'
     }
   }
   const text = (value: string) => new TextEncoder().encode(value)
-  await using box = await Sandbox.create({
+  await using box = await Runtime.create({
     files: { '/work/a': 'a', '/work/b': 'b' },
     tools: [fs(), javascript()],
   })
@@ -807,7 +807,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
     await named(() => box.fs.readText('missing')),
     await named(() => box.fs.copyFile('a', 'b', { exclusive: true })),
     await named(() => Image.validate(text('not an image'))),
-    await named(() => Sandbox.create({ tools: [javascript({ limits: { memoryBytes: 1 << 19 } })] })),
+    await named(() => Runtime.create({ tools: [javascript({ limits: { memoryBytes: 1 << 19 } })] })),
     await named(() => box.js.spawn('text(1)', { limits: { slice: 2 ** 32 } })),
     await named(() => box.js.restore({ snapshot: text('not a snapshot') })),
     await named(() => done.proceed()),
@@ -844,7 +844,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
 // cancel before the first step.
 {
   const controller = new AbortController()
-  await using box = await Sandbox.create({
+  await using box = await Runtime.create({
     tools: [
       javascript(),
       tool({
@@ -883,7 +883,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
       return (error as { code?: string }).code ?? 'other'
     }
   }
-  await using box = await Sandbox.create({ tools: [javascript()] })
+  await using box = await Runtime.create({ tools: [javascript()] })
   const session = box.js.session.create()
   const cell = session.spawn("text(await tools.ask('a'))")
   const seen = [
@@ -910,8 +910,8 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
 // lock lets its holding thread call again, so its callback reaches the core too. A worker that
 // waited on its own lock would fail the bounded wait.
 {
-  const holder: { box?: Sandbox; seen?: string } = {}
-  await using box = await Sandbox.create({
+  const holder: { box?: Runtime; seen?: string } = {}
+  await using box = await Runtime.create({
     clock: {
       monotonic: () => 1,
       wall: () => {
@@ -944,7 +944,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
 {
   const outcome = async (store: ReturnType<typeof memory>) => {
     try {
-      await using _box = await Sandbox.create({ store })
+      await using _box = await Runtime.create({ store })
       return 'ok'
     } catch (error) {
       return (error as { code?: string }).code ?? 'other'
@@ -991,7 +991,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
     write: (path: string, data: Uint8Array) => later(`write ${path}`, () =>
       void files.set(path, new TextDecoder().decode(data))),
   }
-  await using box = await Sandbox.create({
+  await using box = await Runtime.create({
     cwd: '/repo',
     tools: [javascript(), fs({ mounts: { '/repo': backend } })],
   })
@@ -1040,7 +1040,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
       return { size: (files.get(path) ?? missing()).length, type: 'file' as const }
     }),
   }
-  await using box = await Sandbox.create({
+  await using box = await Runtime.create({
     cwd: '/repo',
     tools: [javascript(), sh(), python(), fs({ mounts: { '/repo': backend } })],
   })
@@ -1102,7 +1102,7 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
     fs({ mounts: { '/repo': backend } }),
     tool({ actions: { total: () => 42 }, name: 'ledger', sync: true }),
   ]
-  await using box = await Sandbox.create({ cwd: '/repo', tools })
+  await using box = await Runtime.create({ cwd: '/repo', tools })
   using cell = box.js.spawn(
     `const fs = require('node:fs')
 fs.appendFileSync('/work/log', 'w')
@@ -1115,7 +1115,7 @@ text(a + approved + tools.ledger.total() + fs.readFileSync('/work/log', 'utf8'))
   const wait = (await cell.next())?.pending[0]
   if (wait?.type !== 'tool') throw new Error('Expected a blocked call.')
   const checkpoint = await cell.checkpoint()
-  await using next = await Sandbox.create({ cwd: '/repo', tools })
+  await using next = await Runtime.create({ cwd: '/repo', tools })
   using resumed = next.js.restore({ checkpoint })
   const again = (await resumed.next())?.pending[0]
   if (again?.type !== 'tool') throw new Error('Expected the blocked call.')
@@ -1176,7 +1176,7 @@ text(a + approved + tools.ledger.total() + fs.readFileSync('/work/log', 'utf8'))
       files.set(path, data)
     },
   }
-  await using box = await Sandbox.create({ tools: [fs({ backend }), javascript()] })
+  await using box = await Runtime.create({ tools: [fs({ backend }), javascript()] })
   using cell = box.js.spawn(
     `await tools.fs.writeFile({ path: 'b', data: '2' })
 await tools.fs.mkdir({ path: 'd' })
@@ -1204,7 +1204,7 @@ await tools.fs.rename({ path: 'b', dest: 'd/b' })`,
 // view's guest runs a nested script under the same variables, grants and bound, which it reads
 // as `Limit`, and git refuses a URL remote, since the shell has no network transport.
 {
-  await using box = await Sandbox.create({
+  await using box = await Runtime.create({
     cwd: '/work/app',
     env: { STAGE: 'prod', TOKEN: 't0' },
     files: { '/work/app/README': '', '/work/etc/hosts': 'kept\n' },
@@ -1220,14 +1220,14 @@ await tools.fs.rename({ path: 'b', dest: 'd/b' })`,
   const at = await view.sh.exec('yes | head -c 2097152 > at; cat at | tail -c 4194304 | wc -c')
   const over = await view.sh.exec('echo >> at; cat at | tail -c 4194304 | wc -c').then(
     () => 'ran',
-    (error: Sandbox.HostError) => error.code,
+    (error: Runtime.HostError) => error.code,
   )
   const stream = await view.sh.exec(
     'seq 1 2000000 | tail -c 1048576 | wc -c; seq 1 2000000 | tail -n 2; seq 1 1000000 | tail -n +999999 | wc -l',
   )
   const whole = await view.sh.exec('seq 1 2000000 | tail -c 2097152 | wc -c').then(
     () => 'ran',
-    (error: Sandbox.HostError) => error.code,
+    (error: Runtime.HostError) => error.code,
   )
   const nested = await view.js.exec(
     `const s = await tools.sh.exec('echo "$STAGE:\${TOKEN-unset}"; echo pwn > /work/etc/hosts; cd /work/etc && (pwd)')
@@ -1266,14 +1266,14 @@ await tools.fs.rename({ path: 'b', dest: 'd/b' })`,
 // and a cell 16 levels down stops at its first call, as at a `js.exec`.
 {
   const loop = 'i=0; while [ $i -lt 40000 ]; do i=$((i+1)); done'
-  await using box = await Sandbox.create({
+  await using box = await Runtime.create({
     limits: { fuel: 10_000_000_000 },
     tools: [javascript(), fs(), sh(), python()],
   })
   const alone = async (fuel: number) =>
     box.scope({ limits: { fuel } }).sh.exec(loop).then(
       () => 'ok',
-      (error: Sandbox.HostError) => error.code,
+      (error: Runtime.HostError) => error.code,
     )
   const nested = await box.scope({ limits: { fuel: 2_000_000 } }).js.exec(`
     const why = e => e.message
@@ -1316,7 +1316,7 @@ await tools.fs.rename({ path: 'b', dest: 'd/b' })`,
 {
   const store = memory()
   const tools = [javascript(), sh(), python(), fs()]
-  await using old = await Sandbox.create({ store, tools })
+  await using old = await Runtime.create({ store, tools })
   await old.sh.exec('printf 120 >> n')
   await old.py.exec("v = int(open('n').read())\nopen('n', 'w').write(str(v + 8))")
   using order = old.sh.spawn('printf A >> log; hand build; cat n log', { id: 'turn-1' })
@@ -1324,7 +1324,7 @@ await tools.fs.rename({ path: 'b', dest: 'd/b' })`,
   const operation = first?.type === 'tool' ? first.operationId : 'none'
   const checkpoint = await order.checkpoint()
   // The old owner dies at the pending action without closing.
-  await using next = await Sandbox.restore({ store, tools })
+  await using next = await Runtime.restore({ store, tools })
   const read = await next.js.exec("text(await tools.fs.readFile('n', 'utf8'))")
   const n = read.output[0]?.type === 'text' ? read.output[0].text : 'none'
   const fenced = await old.sh.exec('printf 9 >> n').then(
@@ -1381,11 +1381,11 @@ await tools.fs.rename({ path: 'b', dest: 'd/b' })`,
     return new Response(body ?? 'Not Found', { status: body === undefined ? 404 : 200 })
   }
   const repo = github({ fetch, owner: 'wevm', preload: ['*.md'], ref: 'main', repo: 'demo' })
-  await using box = await Sandbox.create({ cwd: '/repo', tools: [fs({ mounts: { '/repo': repo } })] })
+  await using box = await Runtime.create({ cwd: '/repo', tools: [fs({ mounts: { '/repo': repo } })] })
   const readme = (await box.fs.readFile('README.md', 'utf8')).trim()
   const a = (await box.fs.readFile('src/a.ts', 'utf8')).trim()
   const version = (await box.fs.changes('/repo')).version
-  const gone = await Sandbox.create({
+  const gone = await Runtime.create({
     tools: [fs({ mounts: { '/gone': github({ fetch, owner: 'wevm', repo: 'gone', token: 't0k' }) } })],
   }).then(
     () => 'none',
@@ -1438,7 +1438,7 @@ await tools.fs.rename({ path: 'b', dest: 'd/b' })`,
       return file
     },
   }
-  await using box = await Sandbox.create({
+  await using box = await Runtime.create({
     tools: [javascript(), fs({ mounts: { '/w': live({ binding, maxBytes: 16, worker }) } })],
   })
   const code = (promise: Promise<unknown>) =>
@@ -1463,7 +1463,7 @@ await tools.fs.rename({ path: 'b', dest: 'd/b' })`,
   const denied = await code((await reader.fs.claim('/w')).execute(append('e', 'E')))
   // A worker with only `execute` takes the core's epochs, and the core fences the old session.
   const epochs: number[] = []
-  await using plain = await Sandbox.create({
+  await using plain = await Runtime.create({
     tools: [fs({ mounts: { '/x': live({ binding, maxBytes: 16, worker: {
       execute: async (at: number) => (epochs.push(at), { bytes: new Uint8Array([65]), revision: 1 }),
     } }) } })],
@@ -1512,15 +1512,15 @@ await tools.fs.rename({ path: 'b', dest: 'd/b' })`,
         seen.push(operationId)
         return 1
       },
-      nest: async (_: unknown, { operationId, sandbox }) => {
+      nest: async (_: unknown, { operationId, runtime }) => {
         seen.push(operationId)
-        return await sandbox.ops!.leaf!()
+        return await runtime.ops!.leaf!()
       },
     },
   })
   const mount = () => fs({ mounts: { '/repo': backend } })
-  await using brain = await Sandbox.create({ cwd: '/repo', tools: [javascript(), mount(), ops] })
-  await using hand = await Sandbox.create({ cwd: '/repo', tools: [mount()] })
+  await using brain = await Runtime.create({ cwd: '/repo', tools: [javascript(), mount(), ops] })
+  await using hand = await Runtime.create({ cwd: '/repo', tools: [mount()] })
   await brain.js.exec(
     'await tools.ops.leaf(); await tools.js.exec("await tools.ops.leaf()"); await tools.ops.nest()',
     { id: 'turn-1' },
@@ -1583,7 +1583,7 @@ await tools.fs.rename({ path: 'b', dest: 'd/b' })`,
     },
     version: 'v1',
   }
-  await using box = await Sandbox.create({
+  await using box = await Runtime.create({
     cwd: '/repo',
     tools: [sh(), fs({ mounts: { '/repo': backend } })],
   })
@@ -1713,7 +1713,7 @@ print(n, input(), open('out.txt').read())`,
     },
     { source: 'import sys\nprint(sys.argv)\nsys.exit(4)', expected: "4|['-c']\n|" },
   ]
-  await using box = await Sandbox.create({
+  await using box = await Runtime.create({
     files: { '/work/data.txt': '3\n4\n' },
     tools: [fs(), python()],
   })
@@ -1731,7 +1731,7 @@ print(n, input(), open('out.txt').read())`,
 // Every SDK inspects one script through the core's shell parser, with no command run. The
 // expected lines are written by hand: `./ls` is a utility only in /bin, a function shadows `ls`,
 // GNU grep rejects `--bogus`, the write grant ends at /work, the network grant names one host,
-// spawn runs `python3 -c` in the sandbox and sends tools to their hosts, exec answers neither,
+// spawn runs `python3 -c` in the runtime and sends tools to their hosts, exec answers neither,
 // and `eval` hides what it runs. The function body is dynamic too, since it may run after `eval`.
 {
   const source = [
@@ -1761,7 +1761,7 @@ print(n, input(), open('out.txt').read())`,
       '8 - dynamic eval - [] []',
     ].join(';')
   const expected = `${line('tool', 'utility')}\n${line('unknown', 'unknown')}`
-  await using box = await Sandbox.create({
+  await using box = await Runtime.create({
     files: { '/work/a.txt': 'beta\n' },
     permissions: { net: ['api.example.org'] },
     tools: [
@@ -1793,7 +1793,7 @@ print(n, input(), open('out.txt').read())`,
   process.stdout.write(`Differential (${count}): an inspected script's commands and verdicts.\n`)
 }
 
-// Every host binds a sandbox's locale files into its snapshots, and every host refuses another
+// Every host binds a runtime's locale files into its snapshots, and every host refuses another
 // host's snapshot under other, missing or extra files with the core's words for the first cause.
 // A file whose body no longer matches its SHA-256, or whose header names another tag than its
 // key, fails creation. The relabeled file keeps de's body, so only its header tag differs. A
@@ -1829,7 +1829,7 @@ print(n, input(), open('out.txt').read())`,
   const wasmLocales: Host = async (entries, snapshot) => {
     if (entries === 'builtin') throw new Error('The Wasm host has no built-in locales.')
     const locales = Object.fromEntries(entries.map(([tag, name]) => [tag, files[name]!]))
-    const box = await Sandbox.create({ tools: [javascript({ locales })] }).catch(
+    const box = await Runtime.create({ tools: [javascript({ locales })] }).catch(
       (error: Error & { code?: string }) => error,
     )
     if (box instanceof Error) {
@@ -1881,7 +1881,7 @@ print(n, input(), open('out.txt').read())`,
   for (const [name, create] of Object.entries(localeHosts))
     for (const entries of [[['de-DE', 'damaged']], [['fr', 'german']]] as const)
       assert.equal(text(await create(entries)), 'invalid-locale', name)
-  // The tags sort with `ar` first, so a sandbox with fewer files misses it first, and a German
+  // The tags sort with `ar` first, so a runtime with fewer files misses it first, and a German
   // snapshot under the built-in set misses its relabeled tag.
   const byHand = builtin.map((tag) => [tag, `file-${tag}`] as const)
   const builtinRestores = [
@@ -1946,7 +1946,7 @@ print(n, input(), open('out.txt').read())`,
       })
       assert.equal(answer, entry.answer, path)
     }
-    const answer = await Sandbox.create({ tools: [javascript({ image: entry.image })] }).then(
+    const answer = await Runtime.create({ tools: [javascript({ image: entry.image })] }).then(
       async (box) => {
         await using _ = box
         const run = await box.js.exec('text(ledger.add(7) * rate)')
@@ -1985,10 +1985,10 @@ const nested = [
     expected: '[true,true,"42",["quotes/price.txt"]]',
   },
   {
-    // Granted tools stay under tools, so no tool name and no sandbox global exist.
+    // Granted tools stay under tools, so no tool name and no runtime global exist.
     source: `const child = await tools.js.exec(
-        'text([typeof js, typeof globalThis.fs, typeof sandbox])', {tools:['js']})
-      text([typeof sandbox, child.output[0].text])`,
+        'text([typeof js, typeof globalThis.fs, typeof runtime])', {tools:['js']})
+      text([typeof runtime, child.output[0].text])`,
     expected: '["undefined","[\\"undefined\\",\\"undefined\\",\\"undefined\\"]"]',
   },
   {
@@ -2188,7 +2188,7 @@ const schema = (json: Record<string, unknown>) => ({
     version: 1 as const,
   },
 })
-await using declaring = await Sandbox.createLite({
+await using declaring = await Runtime.createLite({
   permissions: { net: ['api.example.org'] },
   tools: [
     network({ transport: () => Promise.reject(new Error('Unreachable')) }),

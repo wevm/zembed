@@ -10,11 +10,11 @@ const source =
 ;
 
 pub fn main(init: std.process.Init) !void {
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
-    defer sandbox.deinit();
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{});
+    defer runtime.deinit();
     const seeded: sdk.Deterministic = .{ .seed = 7, .started_at = 1797292800000 };
 
-    var first = try sandbox.js.spawn(source, .{ .deterministic = seeded, .id = "release-1" });
+    var first = try runtime.js.spawn(source, .{ .deterministic = seeded, .id = "release-1" });
     defer first.deinit();
     try first.resolve(.{ .id = 1, .value = "\"1.4.0\"" });
     const note = first.state().pending[0].input;
@@ -22,7 +22,7 @@ pub fn main(init: std.process.Init) !void {
     defer answers.deinit();
 
     // The replay reads the recorded clock, so it publishes the same note.
-    var again = try sandbox.js.spawn(source, .{ .deterministic = seeded, .answers = answers.items, .id = "release-1" });
+    var again = try runtime.js.spawn(source, .{ .deterministic = seeded, .answers = answers.items, .id = "release-1" });
     defer again.deinit();
     if (!std.mem.eql(u8, again.state().pending[0].input, note)) return error.Unexpected;
     if (!std.mem.startsWith(u8, note, "\"1.4.0 tj1ffa ")) return error.Unexpected;

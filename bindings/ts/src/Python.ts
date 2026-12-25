@@ -1,5 +1,5 @@
 /**
- * Python on a sandbox's private files.
+ * Python on a runtime's private files.
  * @module
  */
 import type { Script, ScriptOptions, Scripts } from './Cell.js'
@@ -22,7 +22,7 @@ export type Options = {
   readonly stdin?: string | undefined
 }
 
-/** The `py` namespace of a sandbox or view. */
+/** The `py` namespace of a runtime or view. */
 export type Python = Scripts<Result> & {
   /**
    * Run a source to its end as `python -c` runs it, with the view's file grants, fuel and

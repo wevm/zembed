@@ -198,14 +198,14 @@ public struct Files: Sendable {
   public func call(_ action: String, _ input: Json) async throws -> Json {
     let bytes = try await handle.pended {
       try Core.with(action) { name in
-        try Core.with(input.text) { text in try Core.buffer { zembed_sandbox_fs(handle.raw, name, text, $0) } }
+        try Core.with(input.text) { text in try Core.buffer { zembed_runtime_fs(handle.raw, name, text, $0) } }
       }
     }
     return Json(parsing: Data(bytes)) ?? .null
   }
 
   // A binary read or listing copies into one host allocation, which the core sizes once
-  // while it holds the sandbox's lock.
+  // while it holds the runtime's lock.
   private func reserved(_ call: (UnsafePointer<zembed_reserve>, UnsafeMutablePointer<zembed_str>) -> Int32) throws -> [UInt8] {
     final class Lent { var bytes: UnsafeMutablePointer<UInt8>?; var count = 0 }
     let lent = Lent()
@@ -230,7 +230,7 @@ public struct Files: Sendable {
       try Core.with(path) { name in
         try Core.with(data) { raw in
           var commit = zembed_commit()
-          try Core.check(zembed_sandbox_fs_write(handle.raw, mode, name, raw, &commit))
+          try Core.check(zembed_runtime_fs_write(handle.raw, mode, name, raw, &commit))
           if commit.status != 0 { return .conflict }
           let token = withUnsafeBytes(of: commit.incarnation) { $0.map { String(format: "%02x", $0) }.joined() }
           let written = withUnsafeBytes(of: commit.path) { String(decoding: $0.prefix(Int(commit.path_len)), as: UTF8.self) }
@@ -244,7 +244,7 @@ public struct Files: Sendable {
     try await handle.pended {
       try Core.with(path) { name in
         var out = zembed_stat()
-        try Core.check(zembed_sandbox_fs_stat(handle.raw, name, follow, &out))
+        try Core.check(zembed_runtime_fs_stat(handle.raw, name, follow, &out))
         return Stat(out)
       }
     }
@@ -255,7 +255,7 @@ public struct Files: Sendable {
     try await handle.pended {
       try Core.with(path) { name in
         try reserved { reserve, out in
-          zembed_sandbox_fs_read(handle.raw, name, offset ?? 0, length ?? UInt32.max, reserve, out)
+          zembed_runtime_fs_read(handle.raw, name, offset ?? 0, length ?? UInt32.max, reserve, out)
         }
       }
     }
@@ -331,7 +331,7 @@ public struct Files: Sendable {
   public func readdir(_ path: String) async throws -> [String] {
     let names = try await handle.pended {
       try Core.with(path) { name in
-        try reserved { reserve, out in zembed_sandbox_fs_readdir(handle.raw, name, reserve, out) }
+        try reserved { reserve, out in zembed_runtime_fs_readdir(handle.raw, name, reserve, out) }
       }
     }
     return names.isEmpty ? [] : names.split(separator: 0, omittingEmptySubsequences: false).map {
@@ -412,7 +412,7 @@ public struct Files: Sendable {
     try await call("link", ["path": .string(existing), "dest": .string(path)])
   }
 
-  /// The edits to the read-only backend at `mount`, which the sandbox keeps in its private
+  /// The edits to the read-only backend at `mount`, which the runtime keeps in its private
   /// tree. Throws `HostError.notFound` for a path that names no read-only mount, and
   /// `HostError.denied` without a read grant on it.
   public func changes(_ mount: String) async throws -> Changes {
@@ -444,7 +444,7 @@ public struct Files: Sendable {
   }
 
   /// Applies a Hand's `changes` to the read-only mount at `mount` against the `base` record it
-  /// started from, all or none. A path the Hand left as `base` showed it keeps this sandbox's
+  /// started from, all or none. A path the Hand left as `base` showed it keeps this runtime's
   /// newer edit. A path both sides changed differently, or a backend revision that differs from
   /// either record's, returns `.conflict` and changes nothing. A store commits every change at
   /// once. Throws `HostError.denied` without a write grant on the mount.

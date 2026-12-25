@@ -5,7 +5,7 @@
 //! `Source` is the loader interface: a host returns a locale's file as a borrowed slice that
 //! outlives the call (`intl.callWith`). `Embedded(true)` holds every locale, as native builds
 //! link it, and `Embedded(false)` holds English alone, as Wasm modules link it. `Set` serves a
-//! sandbox: English from the build, then the files its host supplied, which `check` accepted.
+//! runtime: English from the build, then the files its host supplied, which `check` accepted.
 //! English and the locale tables are always embedded, so every source formats English.
 
 const std = @import("std");
@@ -198,7 +198,7 @@ pub const embedded: Source = Embedded(true).source;
 /// One locale file a host supplied, keyed by the tag its header names.
 pub const Supplied = struct { tag: []const u8, bytes: []const u8 };
 
-/// Every embedded locale as a list of supplied files, sorted by tag, which a native sandbox
+/// Every embedded locale as a list of supplied files, sorted by tag, which a native runtime
 /// takes without the per-file work of `check`. With `full`, each entry borrows its file from
 /// `Embedded(true)` in place. Without it, each holds only the file's 96-byte header, which
 /// binds a snapshot as the whole file does, for a build that links no formatter. The comptime
@@ -224,14 +224,14 @@ pub fn Builtin(comptime full: bool) type {
             break :blk items;
         };
 
-        /// The list, which outlives every sandbox.
+        /// The list, which outlives every runtime.
         pub const list: []const Supplied = &entries;
     };
 }
 
-/// A sandbox's locales: the build's English files, then the files its host supplied, sorted
+/// A runtime's locales: the build's English files, then the files its host supplied, sorted
 /// by tag. A supplied file replaces an embedded one of the same tag, and no other embedded
-/// file serves, so a sandbox formats alike on every target. The set borrows `list`.
+/// file serves, so a runtime formats alike on every target. The set borrows `list`.
 pub const Set = struct {
     list: []const Supplied = &.{},
 
@@ -261,7 +261,7 @@ pub const Set = struct {
     }
 };
 
-/// The most locale files one sandbox takes. It bounds every lookup over a `Set`.
+/// The most locale files one runtime takes. It bounds every lookup over a `Set`.
 pub const max_supplied: u32 = 256;
 
 pub const CheckError = error{InvalidLocale};

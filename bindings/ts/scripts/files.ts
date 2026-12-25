@@ -1,12 +1,12 @@
 /**
  * Measure owned Wasm range reads and versioned edits through the public SDK. A 64 KiB read or
  * replace fails the run when it costs more than a few plain copies of 64 KiB in the same process.
- * A probe sandbox first fails the run when a small file call crosses as JSON or a whole read
+ * A probe runtime first fails the run when a small file call crosses as JSON or a whole read
  * copies its bytes twice.
  * @module
  */
 import * as assert from 'node:assert/strict'
-import { Sandbox } from 'zembed/lite'
+import { Runtime } from 'zembed/lite'
 import { fs } from 'zembed/tools'
 
 const encoder = new TextEncoder()
@@ -14,7 +14,7 @@ const rounds = 4096
 const samples = 7
 const medians = new Map<string, number>()
 
-// One probe sandbox counts the core's export calls and the bytes each asks the core to
+// One probe runtime counts the core's export calls and the bytes each asks the core to
 // allocate. Small file calls must cross as binary calls, never as JSON, and a whole read of
 // 8 MiB must make one span call without staging the file in the core's memory.
 {
@@ -43,7 +43,7 @@ const medians = new Map<string, number>()
   for (let i = 0; i < size / 64; i++) encoder.encodeInto(line(i), large.subarray(i * 64))
   const probe = await (async () => {
     try {
-      return await Sandbox.create({ files: { '/work/big': large }, tools: [fs()] })
+      return await Runtime.create({ files: { '/work/big': large }, tools: [fs()] })
     } finally {
       WebAssembly.instantiate = instantiate
     }
@@ -59,11 +59,11 @@ const medians = new Map<string, number>()
   await os.fs.stat('small')
   await os.fs.lstat('small')
   await os.fs.readdir('.')
-  const bridged = [...calls.keys()].filter((name) => /^zembed_(sandbox|wasm)_fs/.test(name))
+  const bridged = [...calls.keys()].filter((name) => /^zembed_(runtime|wasm)_fs/.test(name))
   assert.deepEqual(bridged.sort(), [
-    'zembed_sandbox_fs_readdir',
-    'zembed_sandbox_fs_stat',
-    'zembed_sandbox_fs_write',
+    'zembed_runtime_fs_readdir',
+    'zembed_runtime_fs_stat',
+    'zembed_runtime_fs_write',
     'zembed_wasm_fs_read',
     'zembed_wasm_fs_write',
   ])
@@ -97,7 +97,7 @@ function report(times: number[], options: { op: string; size: number }) {
 for (const size of [64 << 10, 8 << 20]) {
   const source = new Uint8Array(size)
   for (let i = 0; i < size / 64; i++) encoder.encodeInto(line(i), source.subarray(i * 64))
-  await using os = await Sandbox.create({
+  await using os = await Runtime.create({
     files: { '/work/log': source },
     tools: [fs()],
   })
@@ -175,7 +175,7 @@ for (const size of [64 << 10, 8 << 20]) {
         } catch (error) {
           if (
             op !== 'replace-invalid' ||
-            !(error instanceof Sandbox.HostError) ||
+            !(error instanceof Runtime.HostError) ||
             error.code !== 'invalid-text'
           )
             throw error

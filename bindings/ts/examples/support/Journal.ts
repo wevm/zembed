@@ -1,6 +1,6 @@
 /** A coding agent's authenticated outbox and its providers' separate receipts. @module */
 import * as crypto from 'node:crypto'
-import { type Json, type Recovery, type Result, Sandbox } from 'zembed'
+import { type Json, type Recovery, type Result, Runtime } from 'zembed'
 
 type Answer = { message: string } | { value: Json }
 type Request = { input: Json; operationId: string }
@@ -21,7 +21,7 @@ export type Run = {
   /** Initial contents of the file under repair. */
   source?: string
   /** Built-in SQLite store with a tenant key outside the database. */
-  store: Sandbox.Store
+  store: Runtime.Store
   /** Authenticated tenant identity. */
   tenant: string
 }
@@ -38,14 +38,14 @@ type State = { base: string } & (
 
 // A disconnect can follow a successful commit or send. Never turn it into a guest refusal.
 function uncertain(cause: unknown): never {
-  if (cause instanceof Sandbox.HostError) throw cause
-  throw Object.assign(new Sandbox.HostError('uncertain'), { cause })
+  if (cause instanceof Runtime.HostError) throw cause
+  throw Object.assign(new Runtime.HostError('uncertain'), { cause })
 }
 
 // Only the token returned by a new exchange authorizes a send. A replayed proposal
 // might belong to a concurrent worker, even when every byte matches.
-async function open<T>(store: Sandbox.Store, scope: readonly string[]) {
-  if (store.key.length !== 32 || scope.some((name) => !name)) throw new Sandbox.HostError('denied')
+async function open<T>(store: Runtime.Store, scope: readonly string[]) {
+  if (store.key.length !== 32 || scope.some((name) => !name)) throw new Runtime.HostError('denied')
   const id = JSON.stringify(['repair', ...scope])
   // The SQLite adapter increments the token by one per commit. A valid old head under a
   // newer token must not authorize a second send. Protect the database from whole-file rollback.
@@ -66,16 +66,16 @@ async function open<T>(store: Sandbox.Store, scope: readonly string[]) {
       head.length !== 64 ||
       !crypto.timingSafeEqual(mac(digest, current.token), head.subarray(32))
     )
-      throw new Sandbox.HostError('corrupt')
+      throw new Runtime.HostError('corrupt')
     const data = await store.readBlock({ digest, id })
     if (!crypto.timingSafeEqual(digest, crypto.createHash('sha256').update(data).digest()))
-      throw new Sandbox.HostError('corrupt')
+      throw new Runtime.HostError('corrupt')
     return JSON.parse(Buffer.from(data).toString('utf8')) as T
   }
 
   async function commit(value: T) {
     const data = Buffer.from(JSON.stringify(value))
-    if (data.length > 32 << 20) throw new Sandbox.HostError('limit')
+    if (data.length > 32 << 20) throw new Runtime.HostError('limit')
     const digest = crypto.createHash('sha256').update(data).digest()
     const generation = String(Number(token) + 1)
     const head = Buffer.concat([digest, mac(digest, generation)])
@@ -87,9 +87,9 @@ async function open<T>(store: Sandbox.Store, scope: readonly string[]) {
         id,
       })
       .catch(uncertain)
-    if (result.status === 'uncertain') throw new Sandbox.HostError('uncertain')
-    if (result.status !== 'stored') throw new Sandbox.HostError('ownership-lost')
-    if (result.token !== generation) throw new Sandbox.HostError('unsupported')
+    if (result.status === 'uncertain') throw new Runtime.HostError('uncertain')
+    if (result.status !== 'stored') throw new Runtime.HostError('ownership-lost')
+    if (result.token !== generation) throw new Runtime.HostError('unsupported')
     token = result.token
   }
 
@@ -98,7 +98,7 @@ async function open<T>(store: Sandbox.Store, scope: readonly string[]) {
 
 /** Run on the provider with its own store. A lost outcome never permits another execution. */
 export function service(
-  store: Sandbox.Store,
+  store: Runtime.Store,
   perform: (request: Request) => Promise<Answer>,
 ): Service {
   async function receipt(request: Request) {
@@ -107,7 +107,7 @@ export function service(
       request.operationId,
     ])
     if (record.value && JSON.stringify(record.value.input) !== JSON.stringify(request.input))
-      throw new Sandbox.HostError('mismatch')
+      throw new Runtime.HostError('mismatch')
     return record
   }
   return {
@@ -115,7 +115,7 @@ export function service(
       const { operationId } = request
       const record = await receipt(request)
       if (record.value?.answer) return { answer: record.value.answer, operationId }
-      if (record.value) throw new Sandbox.HostError('uncertain')
+      if (record.value) throw new Runtime.HostError('uncertain')
       const input = structuredClone(request.input)
       await record.commit({ input })
       const answer = await perform(request)
@@ -136,10 +136,10 @@ export async function drive(
 ): Promise<Result> {
   const record = await open<State>(run.store, ['brain', run.tenant, run.id])
   let state = record.value
-  if (!state && run.source === undefined) throw new Sandbox.HostError('not-found')
-  if (state && run.source !== undefined) throw new Sandbox.HostError('already-exists')
+  if (!state && run.source === undefined) throw new Runtime.HostError('not-found')
+  if (state && run.source !== undefined) throw new Runtime.HostError('already-exists')
   // The base is part of the signed job, not a second namespace that can restart the same ID.
-  if (state && state.base !== run.base) throw new Sandbox.HostError('mismatch')
+  if (state && state.base !== run.base) throw new Runtime.HostError('mismatch')
   // One initial test, three proposals and three retests precede the terminal result.
   for (let pass = 0; pass < 8; pass++) {
     if (state && 'result' in state) return state.result
@@ -172,8 +172,8 @@ export async function drive(
     const reply = await (send ? provider.execute(request) : provider.lookup(request)).catch(
       uncertain,
     )
-    if (!reply) throw new Sandbox.HostError('uncertain')
-    if (reply.operationId !== wait.request.operationId) throw new Sandbox.HostError('mismatch')
+    if (!reply) throw new Runtime.HostError('uncertain')
+    if (reply.operationId !== wait.request.operationId) throw new Runtime.HostError('mismatch')
     const { answer } = reply
     if (
       !answer ||
@@ -184,9 +184,9 @@ export async function drive(
         ('message' in answer && typeof answer.message === 'string')
       )
     )
-      throw new Sandbox.HostError('mismatch')
+      throw new Runtime.HostError('mismatch')
     state = { answer, base: run.base, phase: 'answered', wait }
     await record.commit(state)
   }
-  throw new Sandbox.HostError('limit')
+  throw new Runtime.HostError('limit')
 }

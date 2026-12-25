@@ -16,7 +16,7 @@ pub struct Permissions {
     pub write: Option<Vec<String>>,
     /// Keep only these environment variable names.
     pub env: Option<Vec<String>>,
-    /// Exact hostnames that guest `fetch` may reach through [`crate::sandbox::network`].
+    /// Exact hostnames that guest `fetch` may reach through [`crate::runtime::network`].
     pub net: Option<Vec<String>>,
 }
 
@@ -221,7 +221,7 @@ impl FileType {
 }
 
 /// Metadata for one canonical byte path, with Node's `Stats` fields. Times are milliseconds
-/// since the Unix epoch. Writes stamp the sandbox's clock, or the host's without one.
+/// since the Unix epoch. Writes stamp the runtime's clock, or the host's without one.
 #[derive(Debug, PartialEq)]
 pub struct Stat {
     /// Absolute path.
@@ -398,7 +398,7 @@ impl Files {
         Ok(live::Session { handle })
     }
 
-    /// Read back the edits to the read-only backend at `mount`, which the sandbox keeps in
+    /// Read back the edits to the read-only backend at `mount`, which the runtime keeps in
     /// its private tree.
     /// # Errors
     /// Fails with [`HostError::NotFound`] when `mount` names no read-only mount, and with
@@ -472,7 +472,7 @@ impl Files {
     }
 
     /// Apply a Hand's `changes` to the read-only mount at `mount` against the `base` record it
-    /// started from, all or none. A path the Hand left as the base showed keeps this sandbox's
+    /// started from, all or none. A path the Hand left as the base showed keeps this runtime's
     /// newer edit. A path both sides changed differently, or a backend revision that differs
     /// from either record's, returns [`Applied::Conflict`] and changes nothing. A store commits
     /// every change at once. The backend never changes.

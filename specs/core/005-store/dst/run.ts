@@ -6,7 +6,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import * as util from 'node:util'
-import type * as Sandbox from './Sandbox.js'
+import type * as Runtime from './Runtime.js'
 import * as Store from './sqlite.ts'
 
 const exec = util.promisify(child.execFile)
@@ -18,7 +18,7 @@ const alternative = { ...proposed, head: Buffer.from('owner=A checkpoint=Q') }
 const takeover = Buffer.from('owner=B checkpoint=R')
 
 // A replacement host must select the same machine without a reply from the creator.
-function machineId(options: Sandbox.StoredOptions) {
+function machineId(options: Runtime.StoredOptions) {
   const { id = 'default' } = options
   if (typeof id !== 'string' || !id || !id.isWellFormed()) throw new Error('invalid-input')
   return id

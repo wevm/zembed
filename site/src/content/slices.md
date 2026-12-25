@@ -16,10 +16,10 @@ Set `limits.slice` on `spawn`. The cell stops with `paused` when a slice runs ou
 
 ```ts
 // Sum the integers from 1 through 10,000 in slices of 1,001 fuel.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
-const sum = sandbox.js.spawn(
+await using runtime = await Runtime.create()
+const sum = runtime.js.spawn(
   `
   let total = 0
   for (let i = 1; i <= 10000; i++) total += i
@@ -36,7 +36,7 @@ console.log(state.status, state.events)
 
 ```zig
 // Sum the integers from 1 through 10,000 in slices of 1,001 fuel.
-var sum = try sandbox.js.spawn(
+var sum = try runtime.js.spawn(
     \\let total = 0
     \\for (let i = 1; i <= 10000; i++) total += i
     \\text(total)
@@ -53,7 +53,7 @@ std.debug.print("{s}\n", .{sum.state().events[0].output.text});
 ```rust
 // Sum the integers from 1 through 10,000 in slices of 1,001 fuel.
 use zembed::{Event, Output, SpawnOptions, Status};
-let mut sum = sandbox.js.spawn_with(
+let mut sum = runtime.js.spawn_with(
     "
     let total = 0
     for (let i = 1; i <= 10000; i++) total += i
@@ -74,7 +74,7 @@ assert_eq!(
 
 ```swift
 // Sum the integers from 1 through 10,000 in slices of 1,001 fuel.
-let sum = try sandbox.js.spawn(
+let sum = try runtime.js.spawn(
   """
   let total = 0
   for (let i = 1; i <= 10000; i++) total += i

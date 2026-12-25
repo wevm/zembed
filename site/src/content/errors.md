@@ -19,11 +19,11 @@ A request that cannot start throws a host error instead of returning a result. [
 
 ```ts
 // Run a script that reports progress, then throws.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 
-const result = await sandbox.js.exec(`
+const result = await runtime.js.exec(`
   text('Checked 2 of 3 items')
   throw Error('No price for lamp')
 `)
@@ -40,7 +40,7 @@ if (result.status === 'failed')
 var diag: sdk.Diagnostics = .init(init.gpa);
 defer diag.deinit();
 
-try std.testing.expectError(error.Failed, sandbox.js.exec(
+try std.testing.expectError(error.Failed, runtime.js.exec(
     \\text('Checked 2 of 3 items')
     \\throw Error('No price for lamp')
 , .{ .diagnostics = &diag }));
@@ -56,7 +56,7 @@ std.debug.print("{s}\n{s}\n", .{
 
 ```rust
 // Run a script that reports progress, then throws.
-let failure = sandbox
+let failure = runtime
     .js
     .exec(
         "
@@ -81,7 +81,7 @@ assert_eq!(
 ```swift
 // Run a script that reports progress, then throws.
 do {
-  _ = try await sandbox.js.exec(
+  _ = try await runtime.js.exec(
     """
     text('Checked 2 of 3 items')
     throw Error('No price for lamp')

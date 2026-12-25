@@ -77,7 +77,7 @@ The module matrix checks both spellings of 20 modules, not every export.
 
 ## Generated inputs check all 65,536 byte pairs
 
-The [matrix](harness/matrices.mjs) compares whole and split UTF-8 decoding against the host Node runtime. Use Node 24.11.0 to match the pin.
+The [matrix](harness/matrices.mjs) compares whole and split UTF-8 decoding against the host Node release. Use Node 24.11.0 to match the pin.
 The Node image also checks `isAscii`, `isUtf8`, `readUInt16BE`, `readInt16LE` and `writeUInt16LE` on those same inputs.
 These inputs do not count as upstream cases.
 
@@ -94,6 +94,6 @@ Opaque paths encode only the last space before a query or fragment.
 Both `path/posix` spellings resolve through `require` and `import()`.
 The `timers.promises` getter and named export share the `timers/promises` module.
 
-The [sandbox](../../specs/javascript/032-sandbox/) deliberately restricts network requests, files, the environment and process creation.
+The runtime deliberately [restricts](../../specs/javascript/032-sandbox/) network requests, files, the environment and process creation.
 The checks require those restrictions independently of upstream compatibility.
 Browser contexts, non-UTF-8 codecs, Windows paths and real OS operations fall outside this corpus.

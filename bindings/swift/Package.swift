@@ -1,7 +1,7 @@
 // swift-tools-version:6.0
 import PackageDescription
 
-// Zembed for Swift: the sandbox core as a static library (`zig build swift`), driven through its
+// Zembed for Swift: the runtime core as a static library (`zig build swift`), driven through its
 // C ABI (include/zembed.h) as the Rust and TypeScript SDKs drive the same rules.
 let package = Package(
   name: "Zembed",
@@ -28,7 +28,7 @@ let package = Package(
     .executableTarget(name: "Network", dependencies: ["Zembed"], path: "Examples/Network"),
     .executableTarget(name: "Search", dependencies: ["Zembed"], path: "Examples/Search"),
     .executableTarget(name: "Replay", dependencies: ["Zembed"], path: "Examples/Replay"),
-    .executableTarget(name: "SandboxExample", dependencies: ["Zembed"], path: "Examples/Sandbox"),
+    .executableTarget(name: "RuntimeExample", dependencies: ["Zembed"], path: "Examples/Runtime"),
     .executableTarget(name: "SessionExample", dependencies: ["Zembed"], path: "Examples/Session"),
     .executableTarget(name: "Shipping", dependencies: ["Zembed"], path: "Examples/Shipping"),
     .executableTarget(name: "StoreExample", dependencies: ["Zembed"], path: "Examples/Store"),

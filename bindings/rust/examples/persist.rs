@@ -4,7 +4,7 @@ use std::{
     error::Error,
     io::{self, Write},
 };
-use zembed::{Output, Sandbox, sandbox};
+use zembed::{Output, Runtime, runtime};
 
 fn main() -> Result<(), Box<dyn Error>> {
     support::block_on(run())
@@ -12,25 +12,25 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 async fn run() -> Result<(), Box<dyn Error>> {
     // Shell and Python write a build number on the stored files.
-    let store = sandbox::Store::memory()?;
-    let create = || sandbox::Create {
+    let store = runtime::Store::memory()?;
+    let create = || runtime::Create {
         store: Some(store.clone()),
-        ..sandbox::Create::default().tools(vec![
-            sandbox::javascript(),
-            sandbox::sh(),
-            sandbox::python(),
-            sandbox::fs(),
+        ..runtime::Create::default().tools(vec![
+            runtime::javascript(),
+            runtime::sh(),
+            runtime::python(),
+            runtime::fs(),
         ])
     };
-    let sandbox = Sandbox::create(create())?;
-    sandbox.sh.exec("printf 120 > build").await?;
-    let options = sandbox::PythonOptions::default();
+    let runtime = Runtime::create(create())?;
+    runtime.sh.exec("printf 120 > build").await?;
+    let options = runtime::PythonOptions::default();
     let source = "n = int(open('build').read())
 open('build', 'w').write(str(n + 8))";
-    sandbox.py.exec(source, &options).await?;
+    runtime.py.exec(source, &options).await?;
 
     // Each script committed its edits, so a new owner needs no checkpoint.
-    let next = Sandbox::restore(create())?;
+    let next = Runtime::restore(create())?;
     let run = next
         .js
         .exec("text(await tools.fs.readFile('build', 'utf8'))")

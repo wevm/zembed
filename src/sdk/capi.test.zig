@@ -7,11 +7,11 @@ const cases = @import("capi_cases");
 const testing = std.testing;
 const gpa = testing.allocator;
 const io = testing.io;
-const Sandbox = sdk.Sandbox;
+const Runtime = sdk.Runtime;
 
-/// Run one case in a fresh sandbox and compare its output with CPython's.
+/// Run one case in a fresh runtime and compare its output with CPython's.
 fn expectCase(case: cases.Case) !void {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     const view = try box.scope(.{ .limits = .{ .fuel = 100_000_000, .memory_bytes = 64 << 20 } });
     var result = try view.py.exec(case.source, .{});
@@ -49,7 +49,7 @@ test "capi: number parsing, hashes, errno errors and guest constructors" {
     try expectCase(cases.all[6]);
 }
 
-test "capi: the runtime's files, stdout, clock and a callback of fewer parameters" {
+test "capi: the C runtime's files, stdout, clock and a callback of fewer parameters" {
     try expectCase(cases.all[7]);
 }
 
@@ -84,7 +84,7 @@ test "capi: the datetime classes have CPython's structs, and a C subclass keeps 
 // CPython returns each length, 3 and 2. The bridge's memoryviews hold no Py_buffer, so
 // PyMemoryView_GET_BUFFER stops its C call with SystemError (derived.c).
 test "capi: memoryview buffers in C refuse without a crash" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     const view = try box.scope(.{ .limits = .{ .fuel = 100_000_000, .memory_bytes = 64 << 20 } });
     var result = try view.py.exec(
@@ -104,8 +104,8 @@ test "capi: memoryview buffers in C refuse without a crash" {
 }
 
 // CPython reads the same streams, so these expectations are the bytes each call moves.
-test "capi: the runtime's stdin and stderr are the guest's" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+test "capi: the C runtime's stdin and stderr are the guest's" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     const view = try box.scope(.{ .limits = .{ .fuel = 100_000_000, .memory_bytes = 64 << 20 } });
     var result = try view.py.exec(
@@ -121,7 +121,7 @@ test "capi: the runtime's stdin and stderr are the guest's" {
 // CPython ends the process on abort(). Zembed's contract (zembed_rt.h) raises SystemError
 // instead, at the C call that aborted, and the extension keeps working after it.
 test "capi: abort raises SystemError at the C call, nested or not" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     const view = try box.scope(.{ .limits = .{ .fuel = 100_000_000, .memory_bytes = 64 << 20 } });
     var result = try view.py.exec(

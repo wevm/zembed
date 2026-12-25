@@ -5,7 +5,7 @@ const sdk = @import("sdk");
 const testing = std.testing;
 const gpa = testing.allocator;
 const io = testing.io;
-const Sandbox = sdk.Sandbox;
+const Runtime = sdk.Runtime;
 const expect = testing.expect;
 const expectEqualStrings = testing.expectEqualStrings;
 const expectError = testing.expectError;
@@ -50,15 +50,15 @@ test "sqlite: claims the file from a second connection and refuses a wrong key" 
     var store = try sdk.stores.sqlite(path, key);
     defer store.deinit();
     var buf: [8]u8 = undefined;
-    const log: Sandbox.Files.Lines = .{ .path = "log", .buffer = &buf };
-    var box = try Sandbox.create(gpa, io, .{
+    const log: Runtime.Files.Lines = .{ .path = "log", .buffer = &buf };
+    var box = try Runtime.create(gpa, io, .{
         .files = &.{ .{ .path = "/work/a", .data = "A" }, .{ .path = "/work/b", .data = "B" } },
         .store = &store,
     });
     defer box.deinit();
     _ = try box.fs.writeText(.{ .target = .{ .path = "log" }, .text = "A" });
     const file = (try box.fs.readText(log)).file;
-    const edit: Sandbox.Files.Edit = .{
+    const edit: Runtime.Files.Edit = .{
         .file = file,
         .old_text = "A",
         .new_text = "B",
@@ -67,7 +67,7 @@ test "sqlite: claims the file from a second connection and refuses a wrong key" 
     const first = try box.fs.edit(edit);
     var peer = try sdk.stores.sqlite(path, key);
     defer peer.deinit();
-    var next = try Sandbox.restore(gpa, io, .{ .store = &peer });
+    var next = try Runtime.restore(gpa, io, .{ .store = &peer });
     defer next.deinit();
     try expectError(error.OwnershipLost, box.fs.readText(log));
     try expectEqualStrings("B", (try next.fs.readText(log)).text);
@@ -75,7 +75,7 @@ test "sqlite: claims the file from a second connection and refuses a wrong key" 
     try expect(std.meta.eql(first.committed.version, replay.committed.version));
     var wrong = try sdk.stores.sqlite(path, @splat(4));
     defer wrong.deinit();
-    try expectError(error.Corrupt, Sandbox.restore(gpa, io, .{ .store = &wrong }));
+    try expectError(error.Corrupt, Runtime.restore(gpa, io, .{ .store = &wrong }));
 }
 
 test "sqlite: fences a failed publication and checks every block before claiming" {
@@ -86,7 +86,7 @@ test "sqlite: fences a failed publication and checks every block before claiming
     const key: [32]u8 = @splat(5);
     var store = try sdk.stores.sqlite(path, key);
     defer store.deinit();
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .files = &.{ .{ .path = "/work/a", .data = "A" }, .{ .path = "/work/b", .data = "B" } },
         .store = &store,
     });
@@ -103,17 +103,17 @@ test "sqlite: fences a failed publication and checks every block before claiming
     try expectError(error.OwnershipLost, box.fs.readFile(.{ .path = "a", .buffer = &buf }));
     try peer.run("DROP TRIGGER stop");
     {
-        var next = try Sandbox.restore(gpa, io, .{ .store = &store });
+        var next = try Runtime.restore(gpa, io, .{ .store = &store });
         defer next.deinit();
         try expectEqualStrings("A", try next.fs.readFile(.{ .path = "a", .buffer = &buf }));
     }
     // A damaged or missing block of an unrelated file refuses the whole claim.
     try peer.run("UPDATE zembed_blocks SET data=x'43' WHERE data=x'42'");
-    try expectError(error.Corrupt, Sandbox.restore(gpa, io, .{ .store = &store }));
+    try expectError(error.Corrupt, Runtime.restore(gpa, io, .{ .store = &store }));
     try peer.run("DELETE FROM zembed_blocks WHERE data=x'43'");
-    try expectError(error.Corrupt, Sandbox.restore(gpa, io, .{ .store = &store }));
+    try expectError(error.Corrupt, Runtime.restore(gpa, io, .{ .store = &store }));
     try peer.run("UPDATE zembed_heads SET token=0");
-    try expectError(error.Corrupt, Sandbox.restore(gpa, io, .{ .store = &store }));
+    try expectError(error.Corrupt, Runtime.restore(gpa, io, .{ .store = &store }));
     try peer.run("UPDATE zembed_heads SET token=1, body=x''");
-    try expectError(error.Corrupt, Sandbox.restore(gpa, io, .{ .store = &store }));
+    try expectError(error.Corrupt, Runtime.restore(gpa, io, .{ .store = &store }));
 }

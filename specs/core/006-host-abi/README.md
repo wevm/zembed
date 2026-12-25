@@ -1,6 +1,6 @@
 # 006. Host ABI
 
-**One Zig core owns the sandbox, and each SDK drives it by step and settle across a C ABI.**
+**One Zig core owns the runtime, and each SDK drives it by step and settle across a C ABI.**
 
 The core holds admission, grants, budgets, the run driver, sessions, cells and files. Each SDK
 adapts its language to the core and runs only the user's code and the host's effects.
@@ -33,7 +33,7 @@ job inside its parent. The host sees only the root, since a child's host calls s
 ### Work
 
 A work item is a host tool call, a `fetch` hop or a timer. Each has a token, unique within its
-sandbox. The host settles a token once with a JSON value or a rejection message.
+runtime. The host settles a token once with a JSON value or a rejection message.
 
 A step also returns after a fuel slice, so the host can cancel or yield between slices.
 Synchronous sources stay callbacks: the clock, random numbers, sync tools and fs backends.
@@ -99,4 +99,4 @@ zig build test-abi test:sdk:conformance
 ## References
 
 - [Contract](../../../src/abi/contract.zon) and [generator](../../../tools/abi.zig)
-- [Sandbox execution](../001-execution/README.md) and [cell driver](../../../src/cell/cellrun.zig)
+- [Runtime execution](../001-execution/README.md) and [cell driver](../../../src/cell/cellrun.zig)

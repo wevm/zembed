@@ -4,7 +4,7 @@
  *
  * node host.mjs SHELL DIR SCRIPT REPORT [RUNS]
  *
- * Each run creates a sandbox that shows every file below DIR under `/work`, then runs SCRIPT
+ * Each run creates a runtime that shows every file below DIR under `/work`, then runs SCRIPT
  * there. Zembed and just-bash read DIR on demand through a read-only layer that keeps the
  * script's edits in memory. psh's in-memory host receives a copy of every file. DIR `-` seeds
  * no files. The first run's stdout and stderr go to this process's, and
@@ -35,7 +35,7 @@ function walk(root) {
 
 /**
  * A read-only Zembed backend over `root`. Node's errors carry the codes the SDK maps, such as
- * `ENOENT`, and the sandbox keeps every edit in its own tree.
+ * `ENOENT`, and the runtime keeps every edit in its own tree.
  */
 function disk(root) {
   const host = (file) => path.join(root, file)
@@ -54,25 +54,25 @@ function disk(root) {
   }
 }
 
-/** A function that creates one sandbox and returns its `exec` and `close`. */
+/** A function that creates one runtime and returns its `exec` and `close`. */
 async function opener(name) {
   if (name === 'zembed') {
     // The SDK compiled to JavaScript, as the package ships: Node would strip types per import.
     const root = process.env.ZEMBED_BENCH_TS
     if (!root) throw new Error('ZEMBED_BENCH_TS names the compiled TypeScript SDK')
-    const { Sandbox } = await import(path.join(root, 'src/index.js'))
+    const { Runtime } = await import(path.join(root, 'src/index.js'))
     const { fs: files, sh } = await import(path.join(root, 'src/tools/index.js'))
     const backend = empty ? undefined : disk(dir)
     return async () => {
-      const sandbox = await Sandbox.create({
+      const runtime = await Runtime.create({
         // The SDK's ceilings: 10 billion fuel, and the default 64 MiB heap.
         limits: { fuel: 10_000_000_000 },
         tools: backend ? [sh(), files({ backend })] : [sh()],
       })
       return {
-        close: () => sandbox.close(),
+        close: () => runtime.close(),
         exec: async (source) => {
-          const result = await sandbox.sh.exec(source)
+          const result = await runtime.sh.exec(source)
           return { status: result.exitCode, stderr: result.stderr, stdout: result.stdout }
         },
       }
@@ -136,11 +136,11 @@ const lines = []
 let first
 for (let run = 0; run < runs; run++) {
   const start = process.hrtime.bigint()
-  const sandbox = await open()
+  const runtime = await open()
   const created = process.hrtime.bigint()
-  const result = await sandbox.exec(script)
+  const result = await runtime.exec(script)
   const done = process.hrtime.bigint()
-  await sandbox.close()
+  await runtime.close()
   lines.push(`${created - start} ${done - created}`)
   first ??= result
 }

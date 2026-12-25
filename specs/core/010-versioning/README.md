@@ -1,6 +1,6 @@
 # 010. Versioning
 
-**A checkpoint records its format, the sandbox spec version and the engine fingerprint, and a restore refuses one that another release wrote, before anything runs, with one error that names the reason.**
+**A checkpoint records its format, the Zembed spec version and the engine fingerprint, and a restore refuses one that another release wrote, before anything runs, with one error that names the reason.**
 
 The [durability chapter](../009-durability/README.md) resumes a wait on the same build. This
 chapter covers a wait that outlives a release. Zembed refuses such a checkpoint and never
@@ -29,7 +29,7 @@ checkpoint on every release.
 
 The spec version is separate from the package version. A release that changes no observable
 behavior keeps it, however many packages it ships. Every SDK reads it from the contract:
-`sdk.spec_version` in Zig, `Sandbox.specVersion` in TypeScript, `zembed::SPEC_VERSION` in Rust
+`sdk.spec_version` in Zig, `Runtime.specVersion` in TypeScript, `zembed::SPEC_VERSION` in Rust
 and `Bounds.specVersion` in Swift.
 
 ### What bumps the spec version
@@ -72,19 +72,19 @@ every release. Of 733 commits since 12 Dec 2026, 346 touched `src/shell` and 22 
 `src/cell/prelude.js` (`git log`). A library script still binds a snapshot through its base
 image hash, and a mismatch there reads as `StaleSnapshot`, a change of host configuration.
 
-A JavaScript tool's locale files bind a snapshot the same way. A snapshot of a sandbox with
+A JavaScript tool's locale files bind a snapshot the same way. A snapshot of a runtime with
 supplied locales ends with each file's 16-byte tag and its header's SHA-256, then the count
-and the magic `ZEMBLOC1`. A restore compares the list with its sandbox's files and refuses
+and the magic `ZEMBLOC1`. A restore compares the list with its runtime's files and refuses
 with `StaleSnapshot` at the first saved tag that differs or is missing, then at the first new
 tag. The refusal reads `locale TAG differs`, `locale TAG missing` or `locale TAG extra`, and
-`zembed_sandbox_refusal` returns it. A snapshot of a sandbox without locales carries no
-trailer, so its bytes and the checkpoint corpus stay unchanged. A native sandbox given
+`zembed_runtime_refusal` returns it. A snapshot of a runtime without locales carries no
+trailer, so its bytes and the checkpoint corpus stay unchanged. A native runtime given
 `locales.builtin` writes the same entries as one given the 59 files by hand, so its snapshots
-move to a Wasm sandbox given those files.
+move to a Wasm runtime given those files.
 
 A lone shell or Python root replays its script and depends on no engine layout. Its checkpoint
 records fingerprint 0, which every build accepts. Any frame that holds a JavaScript realm
-makes the checkpoint record the build's fingerprint. A runtime image's stamp records it too,
+makes the checkpoint record the build's fingerprint. A setup image's stamp records it too,
 and `checkImage` refuses another build's image with `InvalidImage`.
 
 ### Checkpoint format 5
@@ -108,7 +108,7 @@ Each frame holds these fields in order:
 | Field | Encoding |
 | --- | --- |
 | Binding | 32 bytes: SHA-256 of the grants, environment, custom tools and mounts |
-| Workspace | String: the private volumes, empty in child frames and stored sandboxes |
+| Workspace | String: the private volumes, empty in child frames and stored runtimes |
 | Run | String: the root's run ID, empty in child frames |
 | Parent, call | `u32` each: the parent frame and the call that spawned this one, 0 at the root |
 | Loan | Flag, then `u64` fuel the parent lent |

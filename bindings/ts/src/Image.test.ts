@@ -1,5 +1,5 @@
 import * as Fs from 'node:fs/promises'
-import { Errors, Image, Sandbox } from 'zembed'
+import { Errors, Image, Runtime } from 'zembed'
 import { javascript } from 'zembed/tools'
 
 // Setup state lands in the image. Each cell starts from it and drops its own changes.
@@ -16,13 +16,13 @@ describe('build', () => {
   test('starts every run kind and child from the setup state', async () => {
     const image = await Image.build({ scripts: [ledger, 'globalThis.rate = 2'] })
     await Image.validate(image)
-    await using box = await Sandbox.create({ tools: [javascript({ image })] })
+    await using box = await Runtime.create({ tools: [javascript({ image })] })
 
     const source = `text(ledger.add(7) * rate)`
     expect(text(await box.js.exec(source))).toBe('24')
     expect(text(await box.js.exec(source))).toBe('24')
     // The typed module builds the image, and the plain module restores the same realm.
-    await using untyped = await Sandbox.create({
+    await using untyped = await Runtime.create({
       tools: [javascript({ image, typescript: false })],
     })
     expect(text(await untyped.js.exec(source))).toBe('24')
@@ -48,8 +48,8 @@ describe('build', () => {
     } finally {
       resumed.close()
     }
-    // A snapshot binds to its image, so a sandbox without it refuses the checkpoint as stale.
-    await using plain = await Sandbox.create({ tools: [javascript()] })
+    // A snapshot binds to its image, so a runtime without it refuses the checkpoint as stale.
+    await using plain = await Runtime.create({ tools: [javascript()] })
     expect(() => plain.js.restore({ snapshot })).toThrow(
       expect.objectContaining({ code: 'stale-snapshot' }),
     )
@@ -63,11 +63,11 @@ describe('build', () => {
     )
     const de = await Fs.readFile(new URL('../../../src/intl/data/de.zint', import.meta.url))
     const image = await Image.build({ lib: ['esnext.intl'], scripts: [german.toString()] })
-    await using box = await Sandbox.create({ tools: [javascript({ image, locales: { de } })] })
-    await using plain = await Sandbox.create({ tools: [javascript({ lib: ['esnext.intl'] })] })
+    await using box = await Runtime.create({ tools: [javascript({ image, locales: { de } })] })
+    await using plain = await Runtime.create({ tools: [javascript({ lib: ['esnext.intl'] })] })
 
     // Expected values follow ECMA-402 and CLDR's de data: phonebook order sorts ä as ae. The
-    // plain sandbox falls back to English, as ResolveLocale does for a locale it lacks, and the
+    // plain runtime falls back to English, as ResolveLocale does for a locale it lacks, and the
     // root order sorts ä before ad.
     const probe = `const utc = { timeZone: 'UTC', dateStyle: 'long' }
       text([new Intl.NumberFormat('de-DE').format(1234.5),
@@ -81,7 +81,7 @@ describe('build', () => {
   test('formats a supplied locale and binds it into snapshots', async () => {
     const de = await Fs.readFile(new URL('../../../src/intl/data/de.zint', import.meta.url))
     const tools = [javascript({ lib: ['esnext.intl'], locales: { de } })] as const
-    await using box = await Sandbox.create({ tools })
+    await using box = await Runtime.create({ tools })
 
     // CLDR's de data groups thousands with a period and marks decimals with a comma.
     const cell = box.js.spawn(`const f = new Intl.NumberFormat('de-DE')
@@ -93,7 +93,7 @@ describe('build', () => {
     const snapshot = cell.snapshot()
     cell.close()
 
-    await using same = await Sandbox.create({ tools })
+    await using same = await Runtime.create({ tools })
     const resumed = same.js.restore({ snapshot })
     try {
       expect(resumed.resolve({ id: 1, value: 5678.25 }).events).toStrictEqual([
@@ -102,8 +102,8 @@ describe('build', () => {
     } finally {
       resumed.close()
     }
-    // A sandbox without the file refuses the snapshot and names the locale it lacks.
-    await using plain = await Sandbox.create({ tools: [javascript({ lib: ['esnext.intl'] })] })
+    // A runtime without the file refuses the snapshot and names the locale it lacks.
+    await using plain = await Runtime.create({ tools: [javascript({ lib: ['esnext.intl'] })] })
     expect(() => plain.js.restore({ snapshot })).toThrow(
       expect.objectContaining({ code: 'stale-snapshot', message: 'locale de missing' }),
     )
@@ -115,17 +115,17 @@ describe('build', () => {
     ).toBe('1,234.5|0')
     // A file under another tag's key fails creation.
     await expect(
-      Sandbox.create({ tools: [javascript({ lib: ['esnext.intl'], locales: { fr: de } })] }),
+      Runtime.create({ tools: [javascript({ lib: ['esnext.intl'], locales: { fr: de } })] }),
     ).rejects.toThrow(expect.objectContaining({ code: 'invalid-locale' }))
   }, 60_000)
 
   test('selects the module of the library the image grew from', async () => {
     const image = await Image.build({ lib: ['node'], scripts: ['globalThis.sep = "/"'] })
-    await using box = await Sandbox.create({ tools: [javascript({ image })] })
+    await using box = await Runtime.create({ tools: [javascript({ image })] })
     expect(
       text(await box.js.exec(`text(require('node:path').join('a', 'b') === 'a' + sep + 'b')`)),
     ).toBe('true')
-    await expect(Sandbox.create({ tools: [javascript({ image, lib: ['web'] })] })).rejects.toThrow(
+    await expect(Runtime.create({ tools: [javascript({ image, lib: ['web'] })] })).rejects.toThrow(
       'mismatch',
     )
   })
@@ -157,10 +157,10 @@ describe('build', () => {
     // The core refuses a heap below 2 MiB or above 4 GiB as a limit, and a fraction as JSON.
     for (const memoryBytes of [(2 << 20) - 1, 2 ** 32])
       await expect(Image.build({ memoryBytes, scripts: [] })).rejects.toStrictEqual(
-        new Sandbox.HostError('limit'),
+        new Runtime.HostError('limit'),
       )
     await expect(Image.build({ memoryBytes: (4 << 20) + 0.5, scripts: [] })).rejects.toStrictEqual(
-      new Sandbox.HostError('unsupported'),
+      new Runtime.HostError('unsupported'),
     )
   })
 })
@@ -182,7 +182,7 @@ describe('validate', () => {
     const refused = [damaged, base, engine, image.subarray(0, image.length - 16), new Uint8Array(4)]
     for (const bytes of refused) {
       await expect(Image.validate(bytes)).rejects.toMatchObject({ code: 'invalid-image' })
-      await expect(Sandbox.create({ tools: [javascript({ image: bytes })] })).rejects.toMatchObject(
+      await expect(Runtime.create({ tools: [javascript({ image: bytes })] })).rejects.toMatchObject(
         { code: 'invalid-image' },
       )
     }

@@ -1,6 +1,6 @@
-# 000. Sandbox overview
+# 000. Runtime overview
 
-**A `Sandbox` lets a host share tools and private files while restricting each caller's access and execution limits.**
+**A `Runtime` lets a host share tools and private files while restricting each caller's access and execution limits.**
 
 ## Motivation
 
@@ -9,12 +9,12 @@ The host needs to stop that request without closing the workspace or interruptin
 
 ## Design
 
-`Sandbox.create()` returns an owner with JavaScript and private files. The host registers
+`Runtime.create()` returns an owner with JavaScript and private files. The host registers
 custom actions at creation. It keeps the owner and delegates a [view](../001-execution/README.md#scope)
 to each caller. Views share the files, not a copy of them.
 
 ```text
-Host -> Sandbox.create({ tools, files, limits }) -> owner
+Host -> Runtime.create({ tools, files, limits }) -> owner
                                                        |
                                      scope({ permissions, tools })
                                                        |
@@ -27,13 +27,13 @@ Host -> Sandbox.create({ tools, files, limits }) -> owner
 
 ### Tools
 
-- **[JavaScript](../../javascript/000-overview/README.md).** `sandbox.js.exec` runs one module in a fresh cell. Only the owner can drive manual cells or keep a realm across session turns.
-- **[Filesystem](../002-volume/README.md#file-surfaces).** `sandbox.fs` reads and changes private files without starting an interpreter. The host can seed `/work` at creation. No path names a host file.
+- **[JavaScript](../../javascript/000-overview/README.md).** `runtime.js.exec` runs one module in a fresh cell. Only the owner can drive manual cells or keep a realm across session turns.
+- **[Filesystem](../002-volume/README.md#file-surfaces).** `runtime.fs` reads and changes private files without starting an interpreter. The host can seed `/work` at creation. No path names a host file.
 - **[Custom tools](../001-execution/README.md#tool-admission).** `tool()` registers named actions. Host code and guest JavaScript can call the same action. The handler runs with host authority and must enforce its own policy.
 
 The host owns the agent loop, approvals and external effects. The SDK checks grants and
 [limits](../001-execution/README.md#limits), delivers calls and reports results. The standalone
-Zig engine and cell also work without `Sandbox`.
+Zig engine and cell also work without `Runtime`.
 
 ### State and lifetime
 
@@ -44,7 +44,7 @@ Zig engine and cell also work without `Sandbox`.
 | Private files | One owner by default. A [store](../005-store/README.md) retains published files and edit receipts across claims. |
 | [Cell snapshot](../../javascript/015-snapshots/README.md) | The host retains the computation separately from files and external effects. |
 
-`Sandbox.restore` claims a stored workspace. It neither resumes JavaScript nor determines
+`Runtime.restore` claims a stored workspace. It neither resumes JavaScript nor determines
 whether a handler committed an external write. Restoring a cell does not roll back the workspace.
 
 ### Proposals
@@ -68,7 +68,7 @@ adds startup cost to file operations. A shared volume lets a files-only host omi
 ## Verification
 
 The [SDK examples](../../../README.md#usage) call `market.price` and emit `42`. The
-[scope tests](../../../bindings/ts/src/Sandbox.test.ts) distinguish inheritance from an empty grant.
+[scope tests](../../../bindings/ts/src/Runtime.test.ts) distinguish inheritance from an empty grant.
 The [delivery experiment](../005-store/dst/order.ts) compares the next edit across native and
 Wasm hosts. It does not establish execution recovery.
 
@@ -91,7 +91,7 @@ for interpreter dependencies. A faster workload cannot offset a slower one.
 
 ## References
 
-- SDKs: [Zig](../../../src/sdk/root.zig), [Rust](../../../bindings/rust/src/sandbox.rs) and [TypeScript](../../../bindings/ts/src/Sandbox.ts)
+- SDKs: [Zig](../../../src/sdk/root.zig), [Rust](../../../bindings/rust/src/runtime.rs) and [TypeScript](../../../bindings/ts/src/Runtime.ts)
 - [Execution](../001-execution/README.md) and [private storage](../003-files/README.md#current-private-storage)
 
 ### Prior art

@@ -57,7 +57,7 @@ public struct BackendEntry: Sendable, Equatable {
 
 /// What a path names and its size in bytes. Directories report zero, and a link counts its
 /// target's bytes. A `nil` field reads as the default: permission bits `0o644` for a file,
-/// `0o755` for a directory and `0o777` for a link, and the sandbox clock.
+/// `0o755` for a directory and `0o777` for a link, and the runtime clock.
 public struct BackendStat: Sendable, Equatable {
   public var kind: BackendEntry.Kind
   public var size: UInt64
@@ -80,7 +80,7 @@ public struct BackendStat: Sendable, Equatable {
 /// calls them during its step. Storage that needs a wait conforms to `AsyncBackend` instead.
 ///
 /// A backend that leaves out `write`, `mkdir`, `remove` and `rename` and reports `isReadOnly`
-/// stays read-only: the sandbox keeps every edit in its private tree, and `Files.changes`
+/// stays read-only: the runtime keeps every edit in its private tree, and `Files.changes`
 /// reads the edits back. A backend stores no metadata.
 public protocol Backend: Sendable {
   /// Returns a file's bytes.
@@ -105,14 +105,14 @@ public protocol Backend: Sendable {
   /// empty outside a journaled call, such as a host's own `Files` call. The default ignores it
   /// and calls the change method.
   func change(_ request: BackendRequest, operation: String) throws -> BackendReply
-  /// Whether the sandbox keeps the edits instead of calling the change methods.
+  /// Whether the runtime keeps the edits instead of calling the change methods.
   var isReadOnly: Bool { get }
   /// The revision the backend serves, such as a commit. `Files.changes` reports it.
   var version: String? { get }
-  /// A GitHub repository the sandbox serves itself, as `GitHub` reports. The sandbox then
+  /// A GitHub repository the runtime serves itself, as `GitHub` reports. The runtime then
   /// sends the backend only `BackendRequest.fetch` and keeps the backend read-only.
   var repository: Repository? { get }
-  /// A live mount, as `live` returns. The sandbox then calls none of the methods above and
+  /// A live mount, as `live` returns. The runtime then calls none of the methods above and
   /// reaches its worker only for a claim.
   var live: Live? { get }
 }
@@ -131,7 +131,7 @@ extension Backend {
   public var live: Live? { nil }
 }
 
-/// A GitHub repository at one ref, which the sandbox serves itself. An async create pins the
+/// A GitHub repository at one ref, which the runtime serves itself. An async create pins the
 /// ref's commit and loads the file list, then each file loads on its first read from the
 /// pinned commit and is checked against its blob SHA.
 public struct Repository: Sendable, Equatable {
@@ -143,7 +143,7 @@ public struct Repository: Sendable, Equatable {
   public var ref: String
   /// A token sent as `Authorization: Bearer`.
   public var token: String?
-  /// Globs relative to the repository root whose files load while the sandbox prepares.
+  /// Globs relative to the repository root whose files load while the runtime prepares.
   public var preload: [String]
 
   public init(owner: String, repo: String, ref: String = "HEAD", token: String? = nil, preload: [String] = []) {
@@ -231,7 +231,7 @@ public enum Applied: Sendable, Equatable {
   case conflict(paths: [String], version: String?)
 }
 
-/// One request the sandbox makes of a backend.
+/// One request the runtime makes of a backend.
 public enum BackendRequest: Sendable, Equatable {
   case read(String)
   case write(String, [UInt8])
@@ -261,7 +261,7 @@ public enum BackendReply: Sendable, Equatable {
   case response(status: UInt16, body: [UInt8])
 }
 
-/// A backend whose storage needs a wait, such as a network call. The sandbox awaits each
+/// A backend whose storage needs a wait, such as a network call. The runtime awaits each
 /// `load` and keeps its answer in the core, so each request reaches the backend once. A guest's
 /// synchronous Node call on a request still waiting stops the cell at the call on an `fs.load`
 /// wait, which `exec` and `next()` settle once the answer lands. A non-nil `version` answers at
@@ -430,7 +430,7 @@ func encode(_ op: UInt32, _ result: Result<BackendReply, any Error>) -> (UInt32,
 }
 
 /// The requests async backends still owe. Each answer goes to the core when it lands. An answer
-/// that lands while the core still opens the sandbox waits for `open`, and a closed sandbox drops
+/// that lands while the core still opens the runtime waits for `open`, and a closed runtime drops
 /// it.
 final class Loads: @unchecked Sendable {
   private struct Key: Hashable {
@@ -447,7 +447,7 @@ final class Loads: @unchecked Sendable {
 
   private let lock = NSLock()
   private var tasks: [Key: Task<Void, Never>] = [:]
-  /// The owner handle once the sandbox opens, and nil before and after.
+  /// The owner handle once the runtime opens, and nil before and after.
   private var owner: OpaquePointer?
   /// Answers that landed during the open, which asks a repository for its tree.
   private var early: [Landed] = []

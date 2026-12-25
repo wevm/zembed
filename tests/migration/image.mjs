@@ -25,5 +25,5 @@ for (const [from, to] of [[[native], portable], [portable, [native]]]) {
   assert.match(wrong.stderr.toString(), /error: StaleSnapshot/)
 }
 
-// Five initially and seven from the script. The default sandbox installs the filesystem.
+// Five initially and seven from the script. The default runtime installs the filesystem.
 assert.equal(child.execFileSync(sdk, { timeout: 20_000 }).toString(), '12')

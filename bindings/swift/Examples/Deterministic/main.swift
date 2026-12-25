@@ -9,15 +9,15 @@ let source = """
   """
 let seeded = Deterministic(seed: 7, startedAt: 1_797_292_800_000)
 
-let sandbox = try await Sandbox.create()
-let first = try sandbox.js.spawn(source, SpawnOptions(deterministic: seeded, id: "release-1"))
+let runtime = try await Runtime.create()
+let first = try runtime.js.spawn(source, SpawnOptions(deterministic: seeded, id: "release-1"))
 guard case .tool(_, "publish", let note, _, _)? = try first.resolve(1, "1.4.0").pending.first else {
   fatalError("expected the publish call")
 }
 let answers = try first.takeAnswers()
 
 // The replay reads the recorded clock, so it publishes the same note.
-let again = try sandbox.js.spawn(source, SpawnOptions(deterministic: seeded, answers: answers, id: "release-1"))
+let again = try runtime.js.spawn(source, SpawnOptions(deterministic: seeded, answers: answers, id: "release-1"))
 guard case .tool(_, "publish", let replayed, _, _)? = again.state.pending.first else {
   fatalError("expected the publish call")
 }

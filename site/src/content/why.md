@@ -5,7 +5,7 @@ Zembed runs the code an agent writes inside the application, without giving the 
 ```mermaid
 flowchart LR
   model["Model"] -->|"script"| run
-  subgraph box["Sandbox"]
+  subgraph runtime["Runtime"]
     run["Run"] --> a["Tool"]
     run --> b["Tool"]
   end
@@ -14,16 +14,16 @@ flowchart LR
 
 **The harness decides what a script reaches.** Scripts call only installed [tools](#tools). [Permissions](#permissions) grant files, variables and hosts. [Limits](#limits) bound the work.
 
-**The sandbox lives in the process.** TypeScript runs it on WebAssembly. Zig, Rust and Swift run it natively.
+**The runtime lives in the process.** TypeScript runs it on WebAssembly. Zig, Rust and Swift run it natively.
 
 **Example: return only the total.** The script looks up a price and a tax rate, then sends one number back.
 
 ```ts
 // The script prices an order and returns only the total.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [
     tool({
       name: 'shop',
@@ -33,7 +33,7 @@ await using sandbox = await Sandbox.create({
 })
 
 // [!code highlight:5]
-const quote = await sandbox.js.exec(`
+const quote = await runtime.js.exec(`
   const price = await tools.shop.price()
   const taxRate = await tools.shop.taxRate()
   text(price * (1 + taxRate))
@@ -52,7 +52,7 @@ const Shop = struct {
         return .{ .value = "0.05" };
     }
 };
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{sdk.tool(.{
         .name = "shop",
         .actions = &.{
@@ -61,10 +61,10 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
         },
     })},
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
 // [!code highlight:5]
-var quote = try sandbox.js.exec(
+var quote = try runtime.js.exec(
     \\const price = await tools.shop.price()
     \\const taxRate = await tools.shop.taxRate()
     \\text(price * (1 + taxRate))
@@ -75,8 +75,8 @@ std.debug.print("{s}\n", .{quote.output[0].text}); // 42
 
 ```rust
 // The script prices an order and returns only the total.
-let sandbox = Sandbox::with_tool(
-    sandbox::tool("shop")
+let runtime = Runtime::with_tool(
+    runtime::tool("shop")
         .action("price", |_, _: zembed::Value| async {
             Ok(zembed::json!(40))
         })
@@ -86,7 +86,7 @@ let sandbox = Sandbox::with_tool(
 )?;
 
 // [!code highlight:10]
-let quote = sandbox
+let quote = runtime
     .js
     .exec(
         "
@@ -101,13 +101,13 @@ assert_eq!(quote.output, [zembed::Output::Text("42".into())]);
 
 ```swift
 // The script prices an order and returns only the total.
-let sandbox = try await Sandbox.with(
+let runtime = try await Runtime.with(
   tool("shop")
     .action("price") { _, _ in 40 }
     .action("taxRate") { _, _ in 0.05 })
 
 // [!code highlight:6]
-let quote = try await sandbox.js.exec(
+let quote = try await runtime.js.exec(
   """
   const price = await tools.shop.price()
   const taxRate = await tools.shop.taxRate()
@@ -120,4 +120,4 @@ The script prints `42`. The model reads one number instead of two tool results.
 
 > **Division of work**
 >
-> The application owns model calls, approvals and [external effects](#recovery). The sandbox decides what a script reaches and how much work it does.
+> The application owns model calls, approvals and [external effects](#recovery). The runtime decides what a script reaches and how much work it does.

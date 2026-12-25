@@ -4,16 +4,16 @@ use std::{
     error::Error,
     io::{self, Write},
 };
-use zembed::{Sandbox, sandbox};
+use zembed::{Runtime, runtime};
 
 fn main() -> Result<(), Box<dyn Error>> {
     support::block_on(run())
 }
 
 async fn run() -> Result<(), Box<dyn Error>> {
-    let sandbox = Sandbox::create(
-        sandbox::Create::default()
-            .tools(vec![sandbox::fs(), sandbox::python()])
+    let runtime = Runtime::create(
+        runtime::Create::default()
+            .tools(vec![runtime::fs(), runtime::python()])
             .files(vec![(
                 "/work/order.csv".into(),
                 b"apple,3,0.5\npear,2,1.25\n".to_vec(),
@@ -21,14 +21,14 @@ async fn run() -> Result<(), Box<dyn Error>> {
     )?;
 
     // Python reads and writes the files the host sees. No code reaches the host.
-    let result = sandbox
+    let result = runtime
         .py
         .exec(
             "rows = [line.split(',') for line in open('order.csv')]\n\
          total = sum(int(n) * float(price) for _, n, price in rows)\n\
          open('total.txt', 'w').write(f'{total:.2f}')\n\
          print(total)",
-            &sandbox::PythonOptions::default(),
+            &runtime::PythonOptions::default(),
         )
         .await?;
     assert_eq!(result.stdout, "4.0\n");

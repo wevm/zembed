@@ -10,7 +10,7 @@ flowchart LR
   image --> c["Cell"]
 ```
 
-`Image.build` runs setup scripts on the bundled realm and returns bytes. A sandbox with `javascript({ image })` starts every run, session, manual cell and guest child from that state. Each cell mutates its own copy.
+`Image.build` runs setup scripts on the bundled realm and returns bytes. A runtime with `javascript({ image })` starts every run, session, manual cell and guest child from that state. Each cell mutates its own copy.
 
 **Keep setup synchronous and deterministic.** The builder rejects scripts that leave queued jobs, read the clock or call `Math.random`.
 
@@ -18,7 +18,7 @@ flowchart LR
 
 ```ts
 // Setup runs once. Each cell starts from its result.
-import { Image, Sandbox } from 'zembed'
+import { Image, Runtime } from 'zembed'
 import { javascript } from 'zembed/tools'
 
 // [!code highlight:6]
@@ -29,10 +29,10 @@ const image = await Image.build({
   ],
 })
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [javascript({ image })], // [!code highlight]
 })
-const result = await sandbox.js.exec('text(money(4200))')
+const result = await runtime.js.exec('text(money(4200))')
 console.log(result.output) // [{ text: '$42.00', type: 'text' }]
 ```
 
@@ -47,11 +47,11 @@ const image = try sdk.images.build(init.gpa, .{
 });
 defer init.gpa.free(image);
 
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{sdk.javascript(.{ .image = image })}, // [!code highlight]
 });
-defer sandbox.deinit();
-var result = try sandbox.js.exec("text(money(4200))", .{});
+defer runtime.deinit();
+var result = try runtime.js.exec("text(money(4200))", .{});
 defer result.deinit();
 
 std.debug.print("{s}\n", .{result.output[0].text}); // $42.00
@@ -70,11 +70,11 @@ let bytes = image::build(&image::BuildOptions {
     ..Default::default()
 })?;
 
-let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
+let runtime = Runtime::with_tool(runtime::JavaScriptOptions {
     image: Some(bytes.into()), // [!code highlight]
     ..Default::default()
 })?;
-let result = sandbox.js.exec("text(money(4200))").await?;
+let result = runtime.js.exec("text(money(4200))").await?;
 
 assert_eq!(result.output, [zembed::Output::Text("$42.00".into())]);
 ```
@@ -87,9 +87,9 @@ let bytes = try Images.build([
 ])
 
 // [!code highlight:2]
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(tools: [javascript(JavaScriptOptions(image: bytes))]))
-let result = try await sandbox.js.exec("text(money(4200))")
+let result = try await runtime.js.exec("text(money(4200))")
 
 precondition(result.output == [.text("$42.00")])
 ```
@@ -118,23 +118,23 @@ Each program then calls the image's `ledger`.
 ```ts
 // Load the custom core and call the image's ledger.
 import { readFile } from 'node:fs/promises'
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { javascript } from 'zembed/tools'
 
 const module = await WebAssembly.compile(
   await readFile('zig-out/ledger/core-wasm/zembed-core.wasm'),
 )
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [javascript({ module })],
 })
 
-const result = await sandbox.js.exec('text(ledger.add(7))') // [!code highlight]
+const result = await runtime.js.exec('text(ledger.add(7))') // [!code highlight]
 console.log(result.output) // [{ text: '12', type: 'text' }]
 ```
 
 ```zig
 // The sdk module of this build links the ledger image.
-var result = try sandbox.js.exec("text(ledger.add(7))", .{}); // [!code highlight]
+var result = try runtime.js.exec("text(ledger.add(7))", .{}); // [!code highlight]
 defer result.deinit();
 
 std.debug.print("{s}\n", .{result.output[0].text}); // 12
@@ -142,14 +142,14 @@ std.debug.print("{s}\n", .{result.output[0].text}); // 12
 
 ```rust
 // The crate built with ZEMBED_IMAGE_SCRIPTS links the ledger image.
-let result = sandbox.js.exec("text(ledger.add(7))").await?; // [!code highlight]
+let result = runtime.js.exec("text(ledger.add(7))").await?; // [!code highlight]
 
 assert_eq!(result.output, [zembed::Output::Text("12".into())]);
 ```
 
 ```swift
 // An xcframework built with -Dimage-script links the ledger image.
-let result = try await sandbox.js.exec("text(ledger.add(7))") // [!code highlight]
+let result = try await runtime.js.exec("text(ledger.add(7))") // [!code highlight]
 
 precondition(result.output == [.text("12")])
 ```

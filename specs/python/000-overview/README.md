@@ -10,7 +10,7 @@ could repeat an earlier effect.
 
 ## Design
 
-`python()` registers the interpreter. `sandbox.py.exec`, `python3` and `python` select the same tool.
+`python()` registers the interpreter. `runtime.py.exec`, `python3` and `python` select the same tool.
 Build the parser, compiler, virtual machine and builtins from scratch in Zig. Native and Wasm
 hosts run the same interpreter. Neither target needs a host Python installation.
 
@@ -56,7 +56,7 @@ Never search the host. Report unsupported nesting, streaming or handoff before s
 
 A host process can expose a different set of modules and files. An existing VM can suspend a
 thread without exposing the state of each builtin. Owning the interpreter lets the machine
-checkpoint that state without a native stack or a second runtime.
+checkpoint that state without a native stack or a second interpreter.
 
 ## Verification
 
@@ -65,7 +65,7 @@ changes for supported programs. The execution model alone does not check Python 
 
 - **Name binding.** Read a local before its assignment with a global of the same name. Expect `UnboundLocalError`.
 - **Continuation.** Pause a reduction after two unequal inputs. Restore on the other target and compare its result and fuel with uninterrupted execution.
-- **Shared files.** Change `19` to `21` with `sandbox.fs.edit`. Python must read the new value and emit `42` when it doubles the number.
+- **Shared files.** Change `19` to `21` with `runtime.fs.edit`. Python must read the new value and emit `42` when it doubles the number.
 - **Delayed import.** Append a marker before importing a module from a cold mount. Resume inside the import. Require one marker and one module initialization.
 - **Commands.** Run both aliases directly and from a pipeline. Compare `argv`, binary stdin, both output streams and `sys.exit(7)`. Cancel a blocked child.
 

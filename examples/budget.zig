@@ -3,14 +3,14 @@ const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.sh() },
     });
-    defer sandbox.deinit();
+    defer runtime.deinit();
 
     // Each script borrows half the fuel its cell holds, so the hung build stops at its loan
     // and the cell keeps the rest for the lint.
-    var result = try sandbox.js.exec(
+    var result = try runtime.js.exec(
         \\const build = await tools.sh.exec('while :; do :; done').catch(e => e.message)
         \\const lint = await tools.sh.exec('echo clean')
         \\text(build + ' ' + lint.stdout)

@@ -3,14 +3,14 @@ const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
         .files = &.{.{ .path = "/work/order.csv", .data = "apple,3,0.5\npear,2,1.25\n" }},
         .tools = &.{ sdk.fs(.{}), sdk.python() },
     });
-    defer sandbox.deinit();
+    defer runtime.deinit();
 
     // Python reads and writes the files the host sees. No code reaches the host.
-    var result = try sandbox.py.exec(
+    var result = try runtime.py.exec(
         \\rows = [line.split(',') for line in open('order.csv')]
         \\total = sum(int(n) * float(price) for _, n, price in rows)
         \\open('total.txt', 'w').write(f'{total:.2f}')

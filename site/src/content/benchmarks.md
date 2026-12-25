@@ -20,7 +20,7 @@ Zembed against the fastest rival on each workload, one section per tool. Every r
 | Fill a Map and sort its objects | 212 ms | 349 ms · QuickJS | **1.64× faster** |
 | Restore a snapshot and finish | 4.69 ms | 38.7 ms · djs | **8.25× faster** |
 
-**File system.** Each rival is an in-memory file system a Node.js harness can hold in its own process: Node 26.15.1's VFS, memfs 4.80.1 and just-bash 3.6.5's `InMemoryFs`. tmpfs through `node:fs` is the kernel's, with no sandbox. Each call awaits a promise and owns its result.
+**File system.** Each rival is an in-memory file system a Node.js harness can hold in its own process: Node 26.15.1's VFS, memfs 4.80.1 and just-bash 3.6.5's `InMemoryFs`. tmpfs through `node:fs` is the kernel's, with no sandboxing. Each call awaits a promise and owns its result.
 
 | Against | Operation time |
 | :--- | ---: |
@@ -63,7 +63,7 @@ All three SDKs read, write, stat and list through binary calls with no JSON, and
 | psh, Node.js | 1.43× faster, 58 of 69 | 1.44× faster, 61 of 69 | 1.16× smaller, 66 of 69 |
 | just-bash, Node.js | 4.28× faster, 57 of 57 | 3.22× faster, 57 of 57 | 1.54× smaller, 57 of 57 |
 
-Script time leaves out process start and sandbox creation. Each sandbox reads the 1,455-file fixture from disk when a script opens a file, as the native shells do: Zembed through a read-only backend and just-bash through its `OverlayFs`.
+Script time leaves out process start and runtime creation. Each sandboxed shell reads the 1,455-file fixture from disk when a script opens a file, as the native shells do: Zembed through a read-only backend and just-bash through its `OverlayFs`.
 
 **Python.** CPython 3.14.7, PyPy 7.3.23, RustPython 0.6.0 and MicroPython 1.29.0 ran 39 workloads, 5 fresh processes each, matched against CPython's output.
 

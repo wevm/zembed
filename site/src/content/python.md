@@ -1,6 +1,6 @@
 # Python
 
-Python runs sources on the sandbox's [private files](#files) with Zembed's own interpreter.
+Python runs sources on the runtime's [private files](#files) with Zembed's own interpreter.
 
 ```mermaid
 flowchart LR
@@ -15,16 +15,16 @@ Register it with `python()`. A source runs as `python -c SOURCE` runs in CPython
 
 ```ts
 // Total an order on the private files.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { fs, python } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   files: { '/work/order.csv': 'apple,3,0.5\npear,2,1.25\n' },
   tools: [fs(), python()],
 })
 
 // [!code highlight:6]
-const result = await sandbox.py.exec(`
+const result = await runtime.py.exec(`
 rows = [line.split(',') for line in open('order.csv')]
 total = sum(int(n) * float(price) for _, n, price in rows)
 open('total.txt', 'w').write(f'{total:.2f}')
@@ -34,17 +34,17 @@ console.log(result) // { exitCode: 0, stderr: '', stdout: '4.0\n' }
 
 ```zig
 // Total an order on the private files.
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .files = &.{.{
         .path = "/work/order.csv",
         .data = "apple,3,0.5\npear,2,1.25\n",
     }},
     .tools = &.{ sdk.fs(.{}), sdk.python() },
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
 // [!code highlight:6]
-var result = try sandbox.py.exec(
+var result = try runtime.py.exec(
     \\rows = [line.split(',') for line in open('order.csv')]
     \\total = sum(int(n) * float(price) for _, n, price in rows)
     \\open('total.txt', 'w').write(f'{total:.2f}')
@@ -56,9 +56,9 @@ std.debug.print("{s}", .{result.stdout}); // 4.0
 
 ```rust
 // Total an order on the private files.
-let sandbox = Sandbox::create(
-    sandbox::Create::default()
-        .tools(vec![sandbox::fs(), sandbox::python()])
+let runtime = Runtime::create(
+    runtime::Create::default()
+        .tools(vec![runtime::fs(), runtime::python()])
         .files(vec![(
             "/work/order.csv".into(),
             b"apple,3,0.5\npear,2,1.25\n".to_vec(),
@@ -66,14 +66,14 @@ let sandbox = Sandbox::create(
 )?;
 
 // [!code highlight:10]
-let result = sandbox
+let result = runtime
     .py
     .exec(
         "rows = [line.split(',') for line in open('order.csv')]\n\
      total = sum(int(n) * float(price) for _, n, price in rows)\n\
      open('total.txt', 'w').write(f'{total:.2f}')\n\
      print(total)",
-        &sandbox::PythonOptions::default(),
+        &runtime::PythonOptions::default(),
     )
     .await?;
 assert_eq!(result.stdout, "4.0\n");
@@ -81,13 +81,13 @@ assert_eq!(result.stdout, "4.0\n");
 
 ```swift
 // Total an order on the private files.
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(tools: [fs(), python()], files: [
     ("/work/order.csv", Array("apple,3,0.5\npear,2,1.25\n".utf8))
   ]))
 
 // [!code highlight:7]
-let result = try await sandbox.py.exec(
+let result = try await runtime.py.exec(
   """
   rows = [line.split(',') for line in open('order.csv')]
   total = sum(int(n) * float(price) for _, n, price in rows)
@@ -97,7 +97,7 @@ let result = try await sandbox.py.exec(
 precondition(result.stdout == "4.0\n")
 ```
 
-The source prints `4.0` and writes `total.txt`, which `sandbox.fs` and the [shell](#shell) read.
+The source prints `4.0` and writes `total.txt`, which `runtime.fs` and the [shell](#shell) read.
 
 **Failures follow CPython.** An uncaught exception prints its traceback and exits with status 1. A path outside the view's grants raises `PermissionError`. A source that exhausts its fuel or memory fails with `limit`.
 
@@ -107,16 +107,16 @@ The source prints `4.0` and writes `total.txt`, which `sandbox.fs` and the [shel
 
 ```ts
 // Answer an agent's pandas script from the harness.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { fs, python } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   files: {
     '/work/sales.csv': 'region,total\neast,5\nwest,7\neast,7\n',
   },
   tools: [fs(), python()],
 })
-using report = sandbox.py.spawn(`
+using report = runtime.py.spawn(`
 import pandas as pd
 sales = pd.read_csv('sales.csv')
 print(sales.groupby('region')['total'].sum())`)
@@ -144,15 +144,15 @@ if (report.result?.status === 'ok')
 
 ```zig
 // Answer an agent's pandas script from the harness.
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .files = &.{.{
         .path = "/work/sales.csv",
         .data = "region,total\neast,5\nwest,7\neast,7\n",
     }},
     .tools = &.{ sdk.fs(.{}), sdk.python() },
 });
-defer sandbox.deinit();
-var report = try sandbox.py.spawn(
+defer runtime.deinit();
+var report = try runtime.py.spawn(
     \\import pandas as pd
     \\sales = pd.read_csv('sales.csv')
     \\print(sales.groupby('region')['total'].sum())
@@ -176,15 +176,15 @@ try std.testing.expectEqualStrings(
 
 ```rust
 // Answer an agent's pandas script from the harness.
-let sandbox = Sandbox::create(
-    sandbox::Create::default()
-        .tools(vec![sandbox::fs(), sandbox::python()])
+let runtime = Runtime::create(
+    runtime::Create::default()
+        .tools(vec![runtime::fs(), runtime::python()])
         .files(vec![(
             "/work/sales.csv".into(),
             b"region,total\neast,5\nwest,7\neast,7\n".to_vec(),
         )]),
 )?;
-let mut report = sandbox.py.spawn(
+let mut report = runtime.py.spawn(
     "import pandas as pd\n\
      sales = pd.read_csv('sales.csv')\n\
      print(sales.groupby('region')['total'].sum())",
@@ -220,11 +220,11 @@ assert_eq!(
 
 ```swift
 // Answer an agent's pandas script from the harness.
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(tools: [fs(), python()], files: [
     ("/work/sales.csv", Array("region,total\neast,5\nwest,7\neast,7\n".utf8))
   ]))
-let report = try sandbox.py.spawn(
+let report = try runtime.py.spawn(
   """
   import pandas as pd
   sales = pd.read_csv('sales.csv')
@@ -245,8 +245,8 @@ let stdout = result.value?["stdout"]?.string
 precondition(stdout == "region\neast    12\nwest     7\nName: total, dtype: int64\n")
 ```
 
-The reply's stdout becomes the cell's result, and no line of the script ran in the sandbox.
+The reply's stdout becomes the cell's result, and no line of the script ran in Zembed.
 
 > **No host Python**
 >
-> The interpreter is part of the sandbox core, so a source never starts a host process. Only the harness decides where a yielded script runs.
+> The interpreter is part of Zembed's core, so a source never starts a host process. Only the harness decides where a yielded script runs.

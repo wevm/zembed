@@ -204,8 +204,8 @@ pub(crate) mod bounds {
 }
 
 /// The error a private volume or shell status names, or `None` when it succeeds.
-pub(crate) fn file_error(status: u32) -> Option<crate::sandbox::HostError> {
-    use crate::sandbox::HostError;
+pub(crate) fn file_error(status: u32) -> Option<crate::runtime::HostError> {
+    use crate::runtime::HostError;
     match status {
         0..=3 => None,
         4 => Some(HostError::Denied),
@@ -234,11 +234,11 @@ pub(crate) fn file_error(status: u32) -> Option<crate::sandbox::HostError> {
     }
 }
 
-/// The sandbox error a status names, or `None` for success. An unknown status reads as
+/// The runtime error a status names, or `None` for success. An unknown status reads as
 /// `Other`.
 #[rustfmt::skip]
-pub(crate) fn host_error(code: i32) -> Option<crate::sandbox::HostError> {
-    use crate::sandbox::HostError;
+pub(crate) fn host_error(code: i32) -> Option<crate::runtime::HostError> {
+    use crate::runtime::HostError;
     Some(match code {
         status::OK => return None,
         status::DENIED

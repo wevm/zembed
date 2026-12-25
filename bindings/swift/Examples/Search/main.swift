@@ -1,7 +1,7 @@
 // Let a script find the custom action it needs by words, as a model with many tools does.
 import Zembed
 
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(tools: [
     tool("slack")
       .action("list_users", description: "Lists the workspace's users.") { _, _ in ["ada"] }
@@ -10,7 +10,7 @@ let sandbox = try await Sandbox.create(
   ]))
 
 // The script ranks the actions by its words and reads the best one's path.
-let result = try await sandbox.js.exec(
+let result = try await runtime.js.exec(
   """
   const { items } = await search('post a message')
   text(items[0].path)

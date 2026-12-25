@@ -193,11 +193,11 @@ three `copy-64k` medians or a 64 KiB `replace-ascii` more than 1.5.
 
 | Backend | Version | Why it is a rival |
 | --- | --- | --- |
-| Zembed `sandbox.fs` | this checkout, `zembed-core` Wasm with `wasm-opt -Oz` | The sandbox's private files through the TypeScript SDK |
+| Zembed `runtime.fs` | this checkout, `zembed-core` Wasm with `wasm-opt -Oz` | The runtime's private files through the TypeScript SDK |
 | Node VFS | Node.js 26.15.1, `node:vfs` `create().promises` behind `--experimental-vfs` | Node's own in-memory file system |
 | memfs | 4.80.1, `new Volume().promises` | The most used in-memory `fs` for Node.js |
 | just-bash | 3.6.5, `InMemoryFs` | The file system of the sandboxed bash in the shell comparison |
-| tmpfs | Linux 6.1, `/dev/shm` through `node:fs/promises` | The kernel's memory file system, with no sandbox |
+| tmpfs | Linux 6.1, `/dev/shm` through `node:fs/promises` | The kernel's memory file system, with no sandboxing |
 
 Each child seeds 1,457 files: 384 source files of 2 KiB in 24 directories, 1,071 small documents, a 64 KiB file and an 8 MiB file of distinct 64-byte lines. One warm-up batch checks every result's SHA-256 against the source bytes. The median of seven batch means follows. After the batches, each file must hold its original bytes and the log every appended line.
 
@@ -221,7 +221,7 @@ Every call awaits a promise. Zembed, Node VFS, memfs and tmpfs return a new buff
 
 | Interpreter | Version | Build | Command |
 | --- | --- | --- | --- |
-| Zembed | this checkout | Zig 0.17.1 ReleaseSafe, stripped | [`python/host.zig`](python/host.zig): `Sandbox.create` with `python()`, then `sandbox.py.exec` |
+| Zembed | this checkout | Zig 0.17.1 ReleaseSafe, stripped | [`python/host.zig`](python/host.zig): `Runtime.create` with `python()`, then `runtime.py.exec` |
 | CPython | 3.14.7 | `uv python install 3.14` | `python3.14 FILE` |
 | PyPy | 7.3.23 for Python 3.11.15 | `uv python install pypy3.11` | `pypy3.11 FILE` |
 | RustPython | 0.6.0 | `cargo install rustpython --locked`, Rust 1.100.1 | `rustpython FILE` |
@@ -300,7 +300,7 @@ taskset -c 2,3 python3 bench/shells/trace.py /tmp/zembed-shells \
 uv run --with matplotlib==3.11.2 python bench/shells/plot.py > bench/shells.md
 ```
 
-The samples in `bench/shells.csv` hold one row per run: spawn-to-exit wall time, child CPU and peak RSS from `wait4`, and the host's own sandbox creation and script times. Native rows have no host times, so their script time is the wall time. A warm case's row also holds the median of its later runs. The traces in `bench/shells/trace.csv` sum RSS and cumulative CPU over each process tree every 5 ms.
+The samples in `bench/shells.csv` hold one row per run: spawn-to-exit wall time, child CPU and peak RSS from `wait4`, and the host's own runtime creation and script times. Native rows have no host times, so their script time is the wall time. A warm case's row also holds the median of its later runs. The traces in `bench/shells/trace.csv` sum RSS and cumulative CPU over each process tree every 5 ms.
 
 ## Uphill compares each workload separately
 

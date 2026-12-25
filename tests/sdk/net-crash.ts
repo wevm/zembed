@@ -11,7 +11,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { Sandbox } from '../../bindings/ts/dist/index.js'
+import { Runtime } from '../../bindings/ts/dist/index.js'
 import { sqlite } from '../../bindings/ts/dist/stores/index.js'
 import { javascript, network } from '../../bindings/ts/dist/tools/index.js'
 
@@ -40,7 +40,7 @@ function open(dir: string, cut?: Cut) {
   }
 }
 
-function options(dir: string, store: Sandbox.Store, cut?: Cut) {
+function options(dir: string, store: Runtime.Store, cut?: Cut) {
   return {
     permissions: { net: ['api.example.org'] },
     store,
@@ -61,8 +61,8 @@ function options(dir: string, store: Sandbox.Store, cut?: Cut) {
 
 async function worker(dir: string, cut: Cut) {
   const { store } = open(dir, cut)
-  await using sandbox = await Sandbox.create(options(dir, store, cut))
-  await sandbox.js.exec(source, { id: 'job-1' })
+  await using runtime = await Runtime.create(options(dir, store, cut))
+  await runtime.js.exec(source, { id: 'job-1' })
   assert.fail('The cut must kill the worker.')
 }
 
@@ -83,8 +83,8 @@ async function check(cut: Cut) {
     // A new owner takes over the store and reruns the same name.
     const { db, store } = open(dir)
     try {
-      await using sandbox = await Sandbox.restore(options(dir, store))
-      const result = await sandbox.js.exec(source, { id: 'job-1' })
+      await using runtime = await Runtime.restore(options(dir, store))
+      const result = await runtime.js.exec(source, { id: 'job-1' })
       const text = cut === 'receipt' ? '21' : 'Uncertain'
       assert.deepEqual(result.output, [{ text, type: 'text' }])
       assert.equal(fs.readFileSync(path.join(dir, 'sent'), 'utf8'), before)

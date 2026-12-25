@@ -1,7 +1,7 @@
 //! Host storage that replaces the private tree or serves one mount beside it. Paths are
 //! absolute and relative to the root (`/work` by default) or the mount point, so `/work/src/a`
 //! arrives as `/src/a` and the root as `/`. A backend answers through its methods at once, or
-//! overrides [`Backend::call`] to answer a request later with a future. The sandbox awaits the
+//! overrides [`Backend::call`] to answer a request later with a future. The runtime awaits the
 //! future and keeps its answer in the core, so each request reaches the backend once.
 
 use std::{future::Future, pin::Pin};
@@ -54,7 +54,7 @@ pub struct Entry {
 
 /// What a path names and its size in bytes. Directories report zero, and a link counts its
 /// target's bytes. A field left `None` reads as the default: permission bits `0o644` for a
-/// file, `0o755` for a directory and `0o777` for a link, and the sandbox clock.
+/// file, `0o755` for a directory and `0o777` for a link, and the runtime clock.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stat {
     /// What the path names.
@@ -67,7 +67,7 @@ pub struct Stat {
     pub modified: Option<std::time::SystemTime>,
 }
 
-/// One request the sandbox makes of a backend.
+/// One request the runtime makes of a backend.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// [`Backend::read`].
@@ -107,7 +107,7 @@ pub enum Reply {
     Response(u16, Vec<u8>),
 }
 
-/// A GitHub repository at one ref, which the sandbox serves itself. It pins the ref's commit
+/// A GitHub repository at one ref, which the runtime serves itself. It pins the ref's commit
 /// and loads the file list when an async create prepares it, then loads each file on its
 /// first read and checks it against its blob SHA.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -120,7 +120,7 @@ pub struct Repository {
     pub reference: String,
     /// A token sent as `Authorization: Bearer`.
     pub token: Option<String>,
-    /// Globs relative to the repository root whose files load while the sandbox prepares.
+    /// Globs relative to the repository root whose files load while the runtime prepares.
     pub preload: Vec<String>,
 }
 
@@ -131,11 +131,11 @@ pub type Later = Pin<Box<dyn Future<Output = Result<Reply, Failure>> + Send>>;
 pub enum Answer {
     /// The answer, at once.
     Now(Result<Reply, Failure>),
-    /// The answer, once the future completes. The sandbox polls it.
+    /// The answer, once the future completes. The runtime polls it.
     Later(Later),
 }
 
-/// Storage for every file call of one sandbox. Implement [`Backend::read`], [`Backend::list`]
+/// Storage for every file call of one runtime. Implement [`Backend::read`], [`Backend::list`]
 /// and [`Backend::stat`] to answer at once, or [`Backend::call`] to answer any request later.
 pub trait Backend: Send + Sync {
     /// Return a file's bytes.
@@ -201,7 +201,7 @@ pub trait Backend: Send + Sync {
         let _ = (source, target);
         Err(Failure::Denied)
     }
-    /// Whether the backend is read-only. The sandbox then keeps every edit in its private
+    /// Whether the backend is read-only. The runtime then keeps every edit in its private
     /// tree, never calls `write`, `mkdir`, `remove` or `rename`, and reports the edits through
     /// `Files::changes`. A backend that leaves out the change calls returns `true`.
     fn read_only(&self) -> bool {
@@ -211,12 +211,12 @@ pub trait Backend: Send + Sync {
     fn version(&self) -> Option<String> {
         None
     }
-    /// A GitHub repository the sandbox serves itself. The sandbox then sends this backend
+    /// A GitHub repository the runtime serves itself. The runtime then sends this backend
     /// only [`Request::Fetch`] and keeps the backend read-only.
     fn repository(&self) -> Option<Repository> {
         None
     }
-    /// A live mount, as [`crate::backends::live`] returns. The sandbox then calls none of the
+    /// A live mount, as [`crate::backends::live`] returns. The runtime then calls none of the
     /// methods above and reaches its worker only for a claim.
     fn live(&self) -> Option<&super::live::Live> {
         None
@@ -227,7 +227,7 @@ pub trait Backend: Send + Sync {
     /// call, such as `turn-7#3`. A replay, a restore and a takeover send a change again under
     /// the same ID, and one call changes each path once, so a backend that keys a receipt on the
     /// ID and the path applies each change once. The ID is empty outside a journaled call, such
-    /// as a host's own [`crate::sandbox::Files`] call. The default ignores it and answers
+    /// as a host's own [`crate::runtime::Files`] call. The default ignores it and answers
     /// through [`Backend::call`].
     fn change(&self, request: &Request, operation: &str) -> Answer {
         let _ = operation;

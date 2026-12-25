@@ -1,6 +1,6 @@
-//! Build a runtime image from a setup script and start every cell of a sandbox from it.
+//! Build a setup image from a setup script and start every cell of a runtime from it.
 use std::io::{self, Write};
-use zembed::{Event, Output, Sandbox, image, sandbox};
+use zembed::{Event, Output, Runtime, image, runtime};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Setup runs once. Each cell starts from its result.
@@ -10,11 +10,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     image::validate(&bytes)?;
 
-    let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
+    let runtime = Runtime::with_tool(runtime::JavaScriptOptions {
         image: Some(bytes.into()),
         ..Default::default()
     })?;
-    let cell = sandbox.js.spawn("text(money(4200))")?;
+    let cell = runtime.js.spawn("text(money(4200))")?;
     let [Event::Output(Output::Text(text))] = cell.state().events.as_slice() else {
         return Err("expected one text".into());
     };

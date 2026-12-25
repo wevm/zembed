@@ -1,8 +1,8 @@
-// Quote a parcel without sending the order or the sandbox to the carrier.
+// Quote a parcel without sending the order or the runtime to the carrier.
 import Zembed
 
-let sandbox = try await Sandbox.create(Create(tools: [sh(), python()]))
-let order = try sandbox.sh.spawn("""
+let runtime = try await Runtime.create(Create(tools: [sh(), python()]))
+let order = try runtime.sh.spawn("""
   python -c 'print(48 + int(tools.freight("Lisbon")))'
   """)
 

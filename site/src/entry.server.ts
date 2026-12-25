@@ -17,6 +17,7 @@ const moved: Record<string, string> = {
   clocks: 'environment',
   imports: 'guest-tools',
   'install-tools': 'tools',
+  sandbox: 'runtime',
   'session-events': 'messages',
   storage: 'sessions',
   timers: 'javascript',

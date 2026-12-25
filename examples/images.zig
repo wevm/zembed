@@ -1,4 +1,4 @@
-//! Build a runtime image from a setup script and start every cell of a sandbox from it.
+//! Build a setup image from a setup script and start every cell of a runtime from it.
 const std = @import("std");
 const sdk = @import("sdk");
 
@@ -10,11 +10,11 @@ pub fn main(init: std.process.Init) !void {
     defer init.gpa.free(image);
     try sdk.images.validate(image);
 
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{sdk.javascript(.{ .image = image })},
     });
-    defer sandbox.deinit();
-    var run = try sandbox.js.exec("text(money(4200))", .{});
+    defer runtime.deinit();
+    var run = try runtime.js.exec("text(money(4200))", .{});
     defer run.deinit();
 
     const text = run.output[0].text;

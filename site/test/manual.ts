@@ -13,11 +13,11 @@ test('the HTML, directory and full manual share every chapter in reading order',
   const full = await (await fetch(`${origin}/llms-full.txt`)).text()
   const ids = [...html.matchAll(/<section id="([\w-]+)"/g)].map((match) => match[1])
   assert.deepEqual(ids.slice(0, 6), ['why', 'install', 'concepts', 'comparison', 'benchmarks', 'faq'])
-  assert.match(full, /Sandbox\.create\(/)
-  assert.match(full, /sandbox\.market\.price\(\)/)
-  assert.match(full, /sandbox\.fs\.writeText\(/)
+  assert.match(full, /Runtime\.create\(/)
+  assert.match(full, /runtime\.market\.price\(\)/)
+  assert.match(full, /runtime\.fs\.writeText\(/)
   assert.match(full, /\w+\.revoke\(\)/)
-  assert.doesNotMatch(full, /(?:Os|Runtime)\.create\(|javascript\(\{\s*tools\b/)
+  assert.doesNotMatch(full, /(?:Os|Sandbox)\.create\(|javascript\(\{\s*tools\b/)
   assert.equal(new Set(ids).size, ids.length)
   // Shiki marks highlighted lines in the HTML, and agents never read the notation.
   assert.match(html, /<span class="row highlighted">/)
@@ -58,7 +58,7 @@ test('the HTML, directory and full manual share every chapter in reading order',
     for (const run of examples(chapter)) {
       if (run.every((language) => !['rust', 'swift', 'ts', 'zig'].includes(language))) continue
       if (id.endsWith('-sdk') && run.length === 1) continue
-      // Intl's built-in locales exist only on native hosts, and Swift builds no runtime image.
+      // Intl's built-in locales exist only on native hosts, and Swift builds no setup image.
       if (id === 'intl' && run.length === 3) {
         assert.deepEqual(run, ['ts', 'zig', 'rust', 'swift'].filter((l) => run.includes(l)), id)
         tabbed++
@@ -109,4 +109,6 @@ test('browsers land at the section and agents receive Markdown', async () => {
   const merged = await fetch(`${origin}/docs/cancellation`, { redirect: 'manual' })
   assert.equal(merged.headers.get('location'), '/#limits')
   assert.match(await (await fetch(`${origin}/docs/timers.md`)).text(), /^# Run JavaScript/)
+  // The chapter's old URL still serves it.
+  assert.match(await (await fetch(`${origin}/docs/sandbox.md`)).text(), /^# Create a runtime/)
 })

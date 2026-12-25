@@ -19,31 +19,31 @@ sequenceDiagram
 |`memory()`|A new owner in the same process|
 |`sqlite(db, { key })`|A new process with the same database and key|
 
-`Sandbox.restore` verifies the files and claims ownership. Restore with the original `id`, working directory and permissions. JavaScript state needs [snapshots](#snapshots).
+`Runtime.restore` verifies the files and claims ownership. Restore with the original `id`, working directory and permissions. JavaScript state needs [snapshots](#snapshots).
 
 **Example: retry an edit after a lost reply.** A new owner repeats the lost request.
 
 ```ts
 // Edit a file, restore the store, then repeat the same edit.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { memory } from 'zembed/stores'
 
 const store = memory()
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   files: { '/work/status.md': 'draft' },
   store,
 })
 
-const { file } = await sandbox.fs.readText('status.md')
+const { file } = await runtime.fs.readText('status.md')
 const edit = {
   newText: 'final',
   oldText: 'draft',
   request: { sequence: 1, stream: 'review' },
 }
-await sandbox.fs.edit(file, edit)
+await runtime.fs.edit(file, edit)
 
 // [!code highlight:3]
-await using next = await Sandbox.restore({ store })
+await using next = await Runtime.restore({ store })
 await next.fs.appendFile('status.md', ' (approved)')
 const retry = await next.fs.edit(file, edit)
 
@@ -55,27 +55,27 @@ console.log(retry.status, text) // committed final (approved)
 // Edit a file, restore the store, then repeat the same edit.
 var store = try sdk.stores.memory(init.gpa, init.io);
 defer store.deinit();
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .store = &store,
     .files = &.{.{ .path = "/work/status.md", .data = "draft" }},
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
 var buf: [32]u8 = undefined;
-const status: sdk.Sandbox.Files.Lines = .{
+const status: sdk.Runtime.Files.Lines = .{
     .path = "status.md",
     .buffer = &buf,
 };
-const edit: sdk.Sandbox.Files.Edit = .{
-    .file = (try sandbox.fs.readText(status)).file,
+const edit: sdk.Runtime.Files.Edit = .{
+    .file = (try runtime.fs.readText(status)).file,
     .old_text = "draft",
     .new_text = "final",
     .request = .{ .stream = "review", .sequence = 1 },
 };
-_ = try sandbox.fs.edit(edit);
+_ = try runtime.fs.edit(edit);
 
 // [!code highlight:9]
-var next = try sdk.Sandbox.restore(init.gpa, init.io, .{
+var next = try sdk.Runtime.restore(init.gpa, init.io, .{
     .store = &store,
 });
 defer next.deinit();
@@ -92,30 +92,30 @@ std.debug.print("{s} {s}\n", .{ @tagName(retry), text });
 
 ```rust
 // Edit a file, restore the store, then repeat the same edit.
-use zembed::sandbox::{
+use zembed::runtime::{
     Create, Store,
     files::{Commit, EditRequest},
 };
 
 let store = Store::memory()?;
-let sandbox = Sandbox::create(Create {
+let runtime = Runtime::create(Create {
     files: vec![("/work/status.md".into(), b"draft".to_vec())],
     store: Some(store.clone()),
     ..Create::default()
 })?;
 
-let file = sandbox.fs.read_text("status.md", None).await?.file;
+let file = runtime.fs.read_text("status.md", None).await?.file;
 let request = Some(EditRequest {
     stream: "review",
     sequence: 1,
 });
-sandbox
+runtime
     .fs
     .edit_with_request(&file, "draft", "final", false, request)
     .await?;
 
 // [!code highlight:8]
-let next = Sandbox::restore(Create {
+let next = Runtime::restore(Create {
     store: Some(store),
     ..Create::default()
 })?;
@@ -133,17 +133,17 @@ assert_eq!(text, "final (approved)");
 ```swift
 // Edit a file, restore the store, then repeat the same edit.
 let store = try Store.memory()
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(
     store: store, files: [("/work/status.md", Array("draft".utf8))]))
 
-let file = try await sandbox.fs.readText("status.md").file
+let file = try await runtime.fs.readText("status.md").file
 let request = EditRequest(stream: "review", sequence: 1)
-_ = try await sandbox.fs.edit(
+_ = try await runtime.fs.edit(
   file, oldText: "draft", newText: "final", request: request)
 
 // [!code highlight:4]
-let next = try await Sandbox.restore(Create(store: store))
+let next = try await Runtime.restore(Create(store: store))
 try await next.fs.appendFile("status.md", " (approved)")
 let retry = try await next.fs.edit(
   file, oldText: "draft", newText: "final", request: request)
@@ -158,19 +158,19 @@ The retry returns `committed`, and the file holds `final (approved)`. The first 
 
 ```ts
 // Keep shell and Python edits, then read them from a new owner.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { memory } from 'zembed/stores'
 import { fs, javascript, python, sh } from 'zembed/tools'
 
 const store = memory()
 const tools = [javascript(), sh(), python(), fs()]
-await using sandbox = await Sandbox.create({ store, tools })
+await using runtime = await Runtime.create({ store, tools })
 // [!code highlight:4]
-await sandbox.sh.exec('printf 120 > build')
-await sandbox.py.exec(`n = int(open('build').read())
+await runtime.sh.exec('printf 120 > build')
+await runtime.py.exec(`n = int(open('build').read())
 open('build', 'w').write(str(n + 8))`)
 
-await using next = await Sandbox.restore({ store, tools })
+await using next = await Runtime.restore({ store, tools })
 const run = await next.js.exec(
   "text(await tools.fs.readFile('build', 'utf8'))",
 )
@@ -181,24 +181,24 @@ console.log(run.output) // [{ type: 'text', text: '128' }]
 // Keep shell and Python edits, then read them from a new owner.
 var store = try sdk.stores.memory(init.gpa, init.io);
 defer store.deinit();
-const tools: []const sdk.Sandbox.Tool = &.{
+const tools: []const sdk.Runtime.Tool = &.{
     sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{}),
 };
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .store = &store,
     .tools = tools,
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 // [!code highlight:7]
-var shell = try sandbox.sh.exec("printf 120 > build");
+var shell = try runtime.sh.exec("printf 120 > build");
 shell.deinit();
-var python = try sandbox.py.exec(
+var python = try runtime.py.exec(
     \\n = int(open('build').read())
     \\open('build', 'w').write(str(n + 8))
 , .{});
 python.deinit();
 
-var next = try sdk.Sandbox.restore(init.gpa, init.io, .{
+var next = try sdk.Runtime.restore(init.gpa, init.io, .{
     .store = &store,
     .tools = tools,
 });
@@ -213,25 +213,25 @@ std.debug.print("{s}\n", .{run.output[0].text}); // 128
 
 ```rust
 // Keep shell and Python edits, then read them from a new owner.
-let store = sandbox::Store::memory()?;
-let create = || sandbox::Create {
+let store = runtime::Store::memory()?;
+let create = || runtime::Create {
     store: Some(store.clone()),
-    ..sandbox::Create::default().tools(vec![
-        sandbox::javascript(),
-        sandbox::sh(),
-        sandbox::python(),
-        sandbox::fs(),
+    ..runtime::Create::default().tools(vec![
+        runtime::javascript(),
+        runtime::sh(),
+        runtime::python(),
+        runtime::fs(),
     ])
 };
-let sandbox = Sandbox::create(create())?;
+let runtime = Runtime::create(create())?;
 // [!code highlight:5]
-sandbox.sh.exec("printf 120 > build").await?;
-let options = sandbox::PythonOptions::default();
+runtime.sh.exec("printf 120 > build").await?;
+let options = runtime::PythonOptions::default();
 let source = "n = int(open('build').read())
 open('build', 'w').write(str(n + 8))";
-sandbox.py.exec(source, &options).await?;
+runtime.py.exec(source, &options).await?;
 
-let next = Sandbox::restore(create())?;
+let next = Runtime::restore(create())?;
 let run = next
     .js
     .exec("text(await tools.fs.readFile('build', 'utf8'))")
@@ -246,16 +246,16 @@ writeln!(io::stdout(), "{build}")?; // 128
 // Keep shell and Python edits, then read them from a new owner.
 let store = try Store.memory()
 let tools = [javascript(), sh(), python(), fs()]
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(store: store, tools: tools))
 // [!code highlight:5]
-_ = try await sandbox.sh.exec("printf 120 > build")
-_ = try await sandbox.py.exec("""
+_ = try await runtime.sh.exec("printf 120 > build")
+_ = try await runtime.py.exec("""
   n = int(open('build').read())
   open('build', 'w').write(str(n + 8))
   """)
 
-let next = try await Sandbox.restore(
+let next = try await Runtime.restore(
   Create(store: store, tools: tools))
 let run = try await next.js.exec(
   "text(await tools.fs.readFile('build', 'utf8'))")
@@ -267,13 +267,13 @@ print(build) // 128
 
 The new owner reads `128`. A script's edits commit in one swap before its result or wait reaches the host.
 
-**Example: recover a file in a second process.** The first run creates the sandbox and the second restores it.
+**Example: recover a file in a second process.** The first run creates the runtime and the second restores it.
 
 ```ts
-// Create the sandbox on the first run, and restore it after.
+// Create the runtime on the first run, and restore it after.
 // Run `node work.ts create` once, then `node work.ts`.
 import { DatabaseSync } from 'node:sqlite'
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { sqlite } from 'zembed/stores'
 
 using db = new DatabaseSync('project.db')
@@ -282,34 +282,34 @@ const store = sqlite(db, {
   key: Buffer.from(process.env.STORE_KEY ?? '', 'hex'),
 })
 
-await using sandbox =
+await using runtime =
   process.argv[2] === 'create'
-    ? await Sandbox.create({
+    ? await Runtime.create({
         files: { '/work/status': 'ready' },
         store,
       })
-    : await Sandbox.restore({ store }) // [!code highlight]
+    : await Runtime.restore({ store }) // [!code highlight]
 
-console.log((await sandbox.fs.readText('status')).text) // ready
+console.log((await runtime.fs.readText('status')).text) // ready
 ```
 
 ```zig
-// Create the sandbox on the first run, and restore it after.
+// Create the runtime on the first run, and restore it after.
 // `key` holds 32 bytes, and `create` is true only on the first run.
 var store = try sdk.stores.sqlite("project.db", key);
 defer store.deinit();
 
-var sandbox = if (create)
-    try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = if (create)
+    try sdk.Runtime.create(init.gpa, init.io, .{
         .files = &.{.{ .path = "/work/status", .data = "ready" }},
         .store = &store,
     })
 else
-    try sdk.Sandbox.restore(init.gpa, init.io, .{ .store = &store }); // [!code highlight]
-defer sandbox.deinit();
+    try sdk.Runtime.restore(init.gpa, init.io, .{ .store = &store }); // [!code highlight]
+defer runtime.deinit();
 
 var buf: [16]u8 = undefined;
-const status = try sandbox.fs.readText(.{
+const status = try runtime.fs.readText(.{
     .path = "status",
     .buffer = &buf,
 });
@@ -317,39 +317,39 @@ std.debug.print("{s}\n", .{status.text}); // ready
 ```
 
 ```rust
-// Create the sandbox on the first run, and restore it after.
+// Create the runtime on the first run, and restore it after.
 // `key` holds 32 bytes, and `create` is true only on the first run.
-let store = sandbox::Store::sqlite("project.db", &key)?;
+let store = runtime::Store::sqlite("project.db", &key)?;
 
-let sandbox = if create {
-    Sandbox::create(sandbox::Create {
+let runtime = if create {
+    Runtime::create(runtime::Create {
         files: vec![("/work/status".into(), b"ready".to_vec())],
         store: Some(store),
-        ..sandbox::Create::default()
+        ..runtime::Create::default()
     })?
 } else {
     // [!code highlight:4]
-    Sandbox::restore(sandbox::Create {
+    Runtime::restore(runtime::Create {
         store: Some(store),
-        ..sandbox::Create::default()
+        ..runtime::Create::default()
     })?
 };
 
-println!("{}", sandbox.fs.read_text("status", None).await?.text); // ready
+println!("{}", runtime.fs.read_text("status", None).await?.text); // ready
 ```
 
 ```swift
-// Create the sandbox on the first run, and restore it after.
+// Create the runtime on the first run, and restore it after.
 // `key` holds 32 bytes, and `create` is true only on the first run.
 let store = try Store.sqlite(path: "project.db", key: key)
 
-let sandbox =
+let runtime =
   create
-  ? try await Sandbox.create(
+  ? try await Runtime.create(
     Create(store: store, files: [("/work/status", Array("ready".utf8))]))
-  : try await Sandbox.restore(Create(store: store)) // [!code highlight]
+  : try await Runtime.restore(Create(store: store)) // [!code highlight]
 
-print(try await sandbox.fs.readText("status").text) // ready
+print(try await runtime.fs.readText("status").text) // ready
 ```
 
 Both runs print `ready`.
@@ -362,7 +362,7 @@ Both runs print `ready`.
 |`mismatch`, `gap`, `retired`|Check the input and sequence.|
 |`corrupt`|Check the key and database.|
 
-**Save before sending.** Save the file, the edit and the request first. The sandbox keeps the latest receipt of up to 32 streams.
+**Save before sending.** Save the file, the edit and the request first. The runtime keeps the latest receipt of up to 32 streams.
 
 **Keep the key outside the database.** Use one database and one random 32-byte key per tenant. The key authenticates but does not encrypt.
 

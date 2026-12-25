@@ -338,12 +338,12 @@ pub fn build(b: *std.Build) void {
 
     const with_sqlite = b.option(bool, "sqlite", "Link the SQLite store adapter") orelse false;
 
-    // The sandbox core's C ABI (src/abi/exports.zig, include/zembed.h), which the Rust and Swift
+    // The runtime core's C ABI (src/abi/exports.zig, include/zembed.h), which the Rust and Swift
     // SDKs link.
     // Bare Wasm decompresses its image at start instead of linking the larger stored form.
     const extra = b.option(Interpreters, "core-interpreters", "Link none, sh or py (both) beside JavaScript in the static library") orelse .py;
     const core_lib = coreLibrary(b, target, optimize, if (bare_wasm) realm_image else realm_stored, abi_module, with_sqlite, extra != .none, extra == .py, false, capi.extensionDir(b));
-    const core_step = b.step("core", "Build the sandbox core's static C library and header");
+    const core_step = b.step("core", "Build the runtime core's static C library and header");
     core_step.dependOn(&b.addInstallArtifact(core_lib, .{}).step);
     core_step.dependOn(&b.addInstallFile(b.path("include/zembed.h"), "include/zembed.h").step);
 
@@ -409,17 +409,17 @@ pub fn build(b: *std.Build) void {
         .install_subdir = "Zembed.xcframework",
     }).step);
 
-    // The sandbox core for JavaScript hosts: the C ABI as a freestanding wasm reactor, one
+    // The runtime core for JavaScript hosts: the C ABI as a freestanding wasm reactor, one
     // module per library, Intl choice and interpreter choice, each through `wasm-opt -Oz`. The
     // `-py` module carries the shell and Python. The TypeScript SDK loads only the module a
-    // sandbox's options select.
+    // runtime's options select.
     {
         const wasm_core_target = b.resolveTargetQuery(.{
             .cpu_arch = .wasm32,
             .os_tag = .freestanding,
             .cpu_features_add = std.Target.wasm.featureSet(&.{.simd128}),
         });
-        const core_wasm_step = b.step("core-wasm", "Build the sandbox core's modules for JavaScript hosts");
+        const core_wasm_step = b.step("core-wasm", "Build the runtime core's modules for JavaScript hosts");
         ts_wasm.dependOn(core_wasm_step);
         // CI builds each library's modules in its own job, and the SDK jobs stage them.
         const only = b.option(Library, "core-lib", "Build only this library's core modules");
@@ -681,7 +681,7 @@ pub fn build(b: *std.Build) void {
         // kcov reads the line tables that LLVM writes, not those of the self-hosted backend.
         suite.*.use_llvm = true;
         suite.*.root_module.addOptions("config", suite_options);
-        // The locale test adds German to a runtime image from the script `build.mjs` writes.
+        // The locale test adds German to a setup image from the script `build.mjs` writes.
         suite.*.root_module.addAnonymousImport("intl_de", .{
             .root_source_file = b.path("src/lib/intl/locales/de.js"),
         });
@@ -773,7 +773,7 @@ pub fn build(b: *std.Build) void {
         });
         image_test.addArtifactArg(exe);
     }
-    // The default sandbox on the same image, whose loader replaces the esnext realm's.
+    // The default runtime on the same image, whose loader replaces the esnext realm's.
     {
         const backend = jsCellModule(b, b.graph.host, .ReleaseSafe, ledger.stored);
         const files = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
@@ -2097,7 +2097,7 @@ const swift_targets = [_]struct { name: []const u8, query: std.Target.Query }{
     .{ .name = "ios-arm64-simulator", .query = .{ .cpu_arch = .aarch64, .os_tag = .ios, .abi = .simulator, .os_version_min = .{ .semver = .{ .major = 17, .minor = 0, .patch = 0 } } } },
 };
 
-/// The sandbox core's static C library for `target`, in its own module graph so the engine
+/// The runtime core's static C library for `target`, in its own module graph so the engine
 /// compiles for that target.
 /// One core module for JavaScript hosts: the freestanding reactor through `wasm-opt -Oz`, with
 /// its data segments packed for the start function to expand.

@@ -8,10 +8,10 @@ const order =
 ;
 
 pub fn main(init: std.process.Init) !void {
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
-    defer sandbox.deinit();
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{});
+    defer runtime.deinit();
     const checkpoint = save: {
-        var saved = try sandbox.js.spawn(order, .{});
+        var saved = try runtime.js.spawn(order, .{});
         defer saved.deinit();
         _ = try saved.next();
         break :save try saved.checkpoint();
@@ -19,11 +19,11 @@ pub fn main(init: std.process.Init) !void {
     defer init.gpa.free(checkpoint);
     checkpoint[3] = '4'; // The format byte the previous release wrote.
 
-    const restored = sandbox.js.restoreCheckpoint(checkpoint, &.{});
+    const restored = runtime.js.restoreCheckpoint(checkpoint, &.{});
     var resumed = restored catch |err| switch (err) {
         error.IncompatibleFormat => again: {
             std.debug.print("{t}\n", .{err}); // IncompatibleFormat
-            break :again try sandbox.js.spawn(order, .{});
+            break :again try runtime.js.spawn(order, .{});
         },
         else => return err,
     };

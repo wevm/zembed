@@ -34,7 +34,7 @@
 //!   cell's next call.
 //! - `zcc_snapshot(cell) -> (len << 32) | ptr`: a waiting or paused cell, in memory
 //!   the host frees with `zcc_free(ptr, len)`, or 0 when the cell cannot write one.
-//! - `zcc_image_build(memory_bytes, scripts, len) -> (len << 32) | ptr` writes a runtime image
+//! - `zcc_image_build(memory_bytes, scripts, len) -> (len << 32) | ptr` writes a setup image
 //!   in modules with both parsers, and `zcc_image(ptr, len) -> 0` makes every later cell restore
 //!   it. An image must start at 16 bytes, as `zcc_allocate` and `zcc_image_build` return it.
 //! - `zcc_lib() -> 1 or 2` in Web and Node images, and `zcc_intl() -> 1` in images with Intl
@@ -92,7 +92,7 @@ fn bytesOf(ptr: ?[*]const u8, len: u32) []const u8 {
     return ptr.?[0..len];
 }
 
-/// Host buffers start at the heap's 16-byte alignment, which a runtime image needs, since a
+/// Host buffers start at the heap's 16-byte alignment, which a setup image needs, since a
 /// cell reads the image's frozen cells in place (`zcc_image`).
 const host_align: std.mem.Alignment = .@"16";
 
@@ -110,10 +110,10 @@ export fn zcc_free(ptr: ?[*]u8, len: u32) void {
     gpa.free(bytes[0..@max(len, 1)]);
 }
 
-/// The runtime image every later cell of this instance restores, empty for the linked one.
+/// The setup image every later cell of this instance restores, empty for the linked one.
 var image: []const u8 = &.{};
 
-/// Accepts a runtime image for every later cell: 0, -1 when `checkImage` refuses it or one is
+/// Accepts a setup image for every later cell: 0, -1 when `checkImage` refuses it or one is
 /// already set, or -2 without memory. On success the instance owns the buffer.
 export fn zcc_image(bytes: ?[*]const u8, len: u32) i32 {
     if (image.len != 0) return -1;

@@ -9,11 +9,11 @@ const sdk_python = @import("python.zig");
 const script = @import("script.zig");
 const checkpoint_wire = @import("checkpoint.zig");
 const has_scripts = !@hasDecl(shell, "unavailable") or sdk_python.available;
-const guest = @import("guest_files.zig").Guest(Sandbox.Files);
+const guest = @import("guest_files.zig").Guest(Runtime.Files);
 const net = @import("net.zig");
 /// Network receipts beside private files. The Rust bridge reuses it for its own hosts.
 pub const journal = @import("journal.zig");
-/// The TypeScript renderer `Sandbox.declarations` uses, for hosts that declare their own tools.
+/// The TypeScript renderer `Runtime.declarations` uses, for hosts that declare their own tools.
 pub const declarations = sdk_declarations;
 const sdk_declarations = @import("declarations.zig");
 const sdk_search = @import("search.zig");
@@ -22,7 +22,7 @@ pub const stores = @import("stores.zig");
 pub const github = @import("github.zig");
 /// A mount whose files an outside worker owns, with claim epochs and effect IDs.
 pub const live = @import("live.zig");
-/// The sandbox spec version this build implements and each checkpoint records. It changes
+/// The Zembed spec version this build implements and each checkpoint records. It changes
 /// only with behavior a guest or host observes (specs/core/010-versioning).
 pub const spec_version: u32 = abi.bounds.spec_version;
 /// This build's engine fingerprint, which a checkpoint that holds a JavaScript realm records.
@@ -73,7 +73,7 @@ pub const Limits = struct {
     }
 };
 
-// The private workspace a Node cell reads and writes, from the sandbox's permissions.
+// The private workspace a Node cell reads and writes, from the runtime's permissions.
 const Workspace = struct {
     cwd: ?[]const u8 = null,
     read: []const []const u8 = &.{},
@@ -81,7 +81,7 @@ const Workspace = struct {
 };
 
 /// Replaces `Date` and `performance.now()` in every run, for example with a replay journal.
-/// Both readers return milliseconds. The host owns `context` for the sandbox's lifetime.
+/// Both readers return milliseconds. The host owns `context` for the runtime's lifetime.
 pub const Clock = struct {
     context: ?*anyopaque = null,
     wall: *const fn (?*anyopaque) f64,
@@ -90,7 +90,7 @@ pub const Clock = struct {
 
 /// Replaces `Math.random()` with numbers in [0, 1) and fills `crypto` byte requests in every run.
 /// `bytes` returns false on failure. Without `number`, each number draws 53 bits from `bytes`.
-/// The host owns `context` for the sandbox's lifetime.
+/// The host owns `context` for the runtime's lifetime.
 pub const Random = struct {
     context: ?*anyopaque = null,
     number: ?*const fn (?*anyopaque) f64 = null,
@@ -119,7 +119,7 @@ const Tape = struct {
     lost: bool = false,
     /// The readings of the open clock run, the last answer, until another answer or a take.
     readings: std.ArrayList(Cell.Reading) = .empty,
-    /// The sandbox's clock, or the host's real clock when null.
+    /// The runtime's clock, or the host's real clock when null.
     clock: ?Clock,
     io: Io,
 
@@ -230,13 +230,13 @@ const Adapter = struct {
     io: Io,
     random: ?Random = null,
     /// The owner's variables and the names this cell's view keeps.
-    env: []const Sandbox.Variable = &.{},
-    names: Sandbox.Names = &.{},
+    env: []const Runtime.Variable = &.{},
+    names: Runtime.Names = &.{},
     workspace: Workspace = .{},
-    files: ?Sandbox.Files = null,
+    files: ?Runtime.Files = null,
     enabled: bool = true,
     /// The owner's tools and the cell's grants, for synchronous actions.
-    policy: ?*const Sandbox.Policy = null,
+    policy: ?*const Runtime.Policy = null,
     /// Synchronous tools this session turn keeps, by index into the owner's tools.
     kept: ?[]bool = null,
     /// The deterministic cell's answers, which record and replay its synchronous tool calls.
@@ -251,7 +251,7 @@ const Adapter = struct {
     run_id: []const u8 = "",
 
     // A session turn that names its tools keeps only those synchronous tools.
-    fn keep(self: *Adapter, gpa: Allocator, tools: ?Sandbox.Names) Allocator.Error!void {
+    fn keep(self: *Adapter, gpa: Allocator, tools: ?Runtime.Names) Allocator.Error!void {
         const policy = self.policy orelse return;
         const names = tools orelse {
             if (self.kept) |kept| gpa.free(kept);
@@ -260,7 +260,7 @@ const Adapter = struct {
         };
         const kept = self.kept orelse try gpa.alloc(bool, policy.shared.custom.len);
         self.kept = kept;
-        for (policy.shared.custom, kept) |spec, *slot| slot.* = Sandbox.contains(names, spec.name);
+        for (policy.shared.custom, kept) |spec, *slot| slot.* = Runtime.contains(names, spec.name);
     }
 
     fn call(
@@ -453,7 +453,7 @@ const Adapter = struct {
             if (spec.sync and eql(spec.name, name.string)) break i;
         } else return error.Denied;
         const spec = policy.shared.custom[index];
-        if (!Sandbox.contains(policy.grants.tools, spec.name)) return error.Denied;
+        if (!Runtime.contains(policy.grants.tools, spec.name)) return error.Denied;
         if (self.kept) |kept| if (!kept[index]) return error.Denied;
         if (policy.branch == null) return error.Denied;
         const handler = for (spec.actions) |item| {
@@ -492,10 +492,10 @@ const Adapter = struct {
         });
     }
 
-    fn run(self: Adapter, handler: Sandbox.Action, made: Call, gpa: Allocator, out: *Io.Writer) !void {
+    fn run(self: Adapter, handler: Runtime.Action, made: Call, gpa: Allocator, out: *Io.Writer) !void {
         assert(made.id == 0);
         const reply = handler.run(handler.context, self.io, .{
-            .sandbox = self.policy.?.borrow(),
+            .runtime = self.policy.?.borrow(),
             .id = made.id,
             .name = made.tool,
             .input = made.input,
@@ -610,7 +610,7 @@ pub const Status = enum { waiting, paused, ok, failed, limited };
 /// The bound that stopped a run.
 pub const Limit = enum { fuel, memory_bytes, operations, output_bytes };
 /// Every exec returns a `Run` or one of these errors. `Diagnostics` holds each stop's details.
-pub const ExecError = Sandbox.Admission || error{ Failed, Denied, Limited } || Io.Cancelable;
+pub const ExecError = Runtime.Admission || error{ Failed, Denied, Limited } || Io.Cancelable;
 
 /// A run that finished normally. Owns output and stored values until deinit.
 /// A fresh run stores nothing. A session turn holds its own writes, the last for each key.
@@ -697,9 +697,9 @@ pub const Diagnostics = struct {
 
 /// The room for one locale refusal: `locale `, a 16-byte tag and ` differs`.
 const refusal_bytes = 32;
-/// The trailer a snapshot of a sandbox with locales ends with: per locale, sorted by tag, its
+/// The trailer a snapshot of a runtime with locales ends with: per locale, sorted by tag, its
 /// zero-padded 16-byte tag and the SHA-256 its header holds, then the count as a little-endian
-/// u32 and this magic. A snapshot of a sandbox without locales carries none.
+/// u32 and this magic. A snapshot of a runtime without locales carries none.
 const locale_magic = "ZEMBLOC1";
 const locale_entry_bytes = 48;
 const locale_tag_bytes = 16;
@@ -708,7 +708,7 @@ const locale_sum_at = 40;
 /// Copies a host's locale files into `arena`, sorted by tag, after `backend.checkLocale`
 /// accepts each. A tag given twice is an invalid locale too. `locales.builtin` returns as it
 /// is, and each of its entries in another list is borrowed in place without the check.
-fn ownLocales(arena: Allocator, given: []const Sandbox.Locale) Error![]const backend.LocaleFile {
+fn ownLocales(arena: Allocator, given: []const Runtime.Locale) Error![]const backend.LocaleFile {
     if (given.len == 0) return &.{};
     // Wasm builds embed English alone, so they skip both shortcuts and link none of their code.
     if (comptime !is_wasm) {
@@ -740,14 +740,14 @@ fn ownLocales(arena: Allocator, given: []const Sandbox.Locale) Error![]const bac
 
 /// Whether `item` is an entry of `locales.builtin`, its bytes the embedded ones in place.
 /// The same address and length hold the same bytes, so the entry needs no check or copy.
-fn builtinEntry(item: Sandbox.Locale) bool {
+fn builtinEntry(item: Runtime.Locale) bool {
     comptime assert(!is_wasm);
     const order = struct {
-        fn compare(tag: []const u8, entry: Sandbox.Locale) std.math.Order {
+        fn compare(tag: []const u8, entry: Runtime.Locale) std.math.Order {
             return std.mem.order(u8, tag, entry.tag);
         }
     };
-    const at = std.sort.binarySearch(Sandbox.Locale, locales.builtin, item.tag, order.compare) orelse return false;
+    const at = std.sort.binarySearch(Runtime.Locale, locales.builtin, item.tag, order.compare) orelse return false;
     const known = locales.builtin[at].bytes;
     assert(std.mem.eql(u8, locales.builtin[at].tag, item.tag));
     assert(known.len >= 32 + locale_sum_at);
@@ -755,7 +755,7 @@ fn builtinEntry(item: Sandbox.Locale) bool {
 }
 
 /// Appends the locale trailer of `shared`'s locales to a snapshot, when it has any.
-fn writeLocales(shared: *const Sandbox.Shared, writer: *Io.Writer) Io.Writer.Error!void {
+fn writeLocales(shared: *const Runtime.Shared, writer: *Io.Writer) Io.Writer.Error!void {
     const list = shared.locales.list;
     if (list.len == 0) return;
     assert(list.len <= backend.max_locales);
@@ -773,7 +773,7 @@ fn writeLocales(shared: *const Sandbox.Shared, writer: *Io.Writer) Io.Writer.Err
 /// Returns `snapshot` without its locale trailer once its locales match `shared`'s. Each saved
 /// tag must hold the same SHA-256 here and no tag may be new, or the restore refuses with
 /// `StaleSnapshot` and records the first cause in `shared.refusal`.
-fn takeLocales(shared: *Sandbox.Shared, snapshot: []const u8) Error![]const u8 {
+fn takeLocales(shared: *Runtime.Shared, snapshot: []const u8) Error![]const u8 {
     shared.refusal_len = 0;
     const current = shared.locales.list;
     const trailed = snapshot.len >= 12 and std.mem.eql(u8, snapshot[snapshot.len - 8 ..], locale_magic);
@@ -807,8 +807,8 @@ fn takeLocales(shared: *Sandbox.Shared, snapshot: []const u8) Error![]const u8 {
     return snapshot[0..start];
 }
 
-/// Records `locale TAG cause` as the sandbox's refusal and returns `StaleSnapshot`.
-fn refuse(shared: *Sandbox.Shared, tag: []const u8, cause: []const u8) error{StaleSnapshot} {
+/// Records `locale TAG cause` as the runtime's refusal and returns `StaleSnapshot`.
+fn refuse(shared: *Runtime.Shared, tag: []const u8, cause: []const u8) error{StaleSnapshot} {
     assert(tag.len <= locale_tag_bytes);
     const text = std.fmt.bufPrint(&shared.refusal, "locale {s} {s}", .{ tag, cause }) catch unreachable;
     shared.refusal_len = @intCast(text.len);
@@ -972,7 +972,7 @@ pub const Options = struct {
     /// At most 1 MiB. Snapshots keep it. Null leaves `context` undefined.
     context: ?[]const u8 = null,
     /// Seed the clock and `Math.random` so a replay with the same answers repeats the run.
-    /// Null reads the sandbox's clock and random sources.
+    /// Null reads the runtime's clock and random sources.
     deterministic: ?Deterministic = null,
     /// Erase TypeScript types before the run. Null follows `JavaScriptOptions.typescript`.
     typescript: ?bool = null,
@@ -995,13 +995,13 @@ pub const Options = struct {
     /// the recorded run's ID, and returns `error.Diverged` without one. A checkpoint keeps it.
     /// An ID that holds `/` returns `error.Unsupported`. Null takes 16 random hex digits.
     id: ?[]const u8 = null,
-    /// A finished cell of the same sandbox whose memory the new cell may take. Spawn always
+    /// A finished cell of the same runtime whose memory the new cell may take. Spawn always
     /// deinits it. A cell whose limits or image differ, or that holds a session, leaves its
     /// memory to the allocator, and the new cell opens fresh memory as without this option.
     previous: ?*Cell = null,
 };
 
-/// A repeatable cell. `Date` and `performance.now()` read the sandbox's clock in whole
+/// A repeatable cell. `Date` and `performance.now()` read the runtime's clock in whole
 /// milliseconds, never earlier than `started_at`, a settled call's `now` or an earlier read, and
 /// the cell records each reading in its answers. `performance.now()` counts from `started_at`,
 /// and `Math.random` and crypto bytes draw from `seed`. A snapshot keeps the clock and the
@@ -1031,7 +1031,7 @@ pub const TurnOptions = struct {
     typescript: ?bool = null,
     limits: struct { max_checks: ?u64 = null, slice: ?u64 = null } = .{},
     /// Automatic turns may narrow the available tools. Include js to run the turn.
-    tools: ?Sandbox.Names = null,
+    tools: ?Runtime.Names = null,
     /// Only `exec` dispatches actions and events. A turn can narrow the session host.
     host: ?Host = null,
     /// Only `exec` fills it, when the turn returns `Failed`, `Denied` or `Limited`.
@@ -1040,8 +1040,8 @@ pub const TurnOptions = struct {
 
 const CellContext = struct {
     allocator: Allocator,
-    shared: *Sandbox.Shared,
-    policy: *const Sandbox.Policy,
+    shared: *Runtime.Shared,
+    policy: *const Runtime.Policy,
     config: Config = .{},
     interpreter: ?script.Language = null,
 
@@ -1053,20 +1053,20 @@ const CellContext = struct {
         restore_memory_bytes: ?u64 = null,
     };
 
-    /// A module is TypeScript unless the call or the sandbox opts out.
-    fn language(runtime: CellContext, typescript: ?bool) Language {
-        return if (typescript orelse runtime.shared.typescript) .ts else .js;
+    /// A module is TypeScript unless the call or the runtime opts out.
+    fn language(view: CellContext, typescript: ?bool) Language {
+        return if (typescript orelse view.shared.typescript) .ts else .js;
     }
 
-    fn check(runtime: CellContext) Error!void {
-        if (runtime.shared.closed.isSet()) return error.Closed;
-        if (runtime.interpreter != null) return;
-        if (!runtime.shared.has_js) return error.CapabilityDenied;
-        if (runtime.config.limits.max_checks == 0) return error.Limit;
+    fn check(view: CellContext) Error!void {
+        if (view.shared.closed.isSet()) return error.Closed;
+        if (view.interpreter != null) return;
+        if (!view.shared.has_js) return error.CapabilityDenied;
+        if (view.config.limits.max_checks == 0) return error.Limit;
     }
 
-    fn owner(runtime: CellContext, job: ?*Sandbox.Job) Error!void {
-        const shared = runtime.shared;
+    fn owner(view: CellContext, job: ?*Runtime.Job) Error!void {
+        const shared = view.shared;
         if (shared.stored == null and job == null) return;
         shared.mutex.lockUncancelable(shared.io);
         defer shared.mutex.unlock(shared.io);
@@ -1081,9 +1081,9 @@ const CellContext = struct {
     }
 
     // A script writes the private tree outside `apply`. Its edits since the last head publish
-    // in one swap before its result, wait or checkpoint leaves the sandbox, and a fenced owner
+    // in one swap before its result, wait or checkpoint leaves the runtime, and a fenced owner
     // fails here with `OwnershipLost` (009-durability D1, D2, D3). The caller holds the lock.
-    fn commit(shared: *Sandbox.Shared) Error!void {
+    fn commit(shared: *Runtime.Shared) Error!void {
         const stored = shared.stored orelse return;
         stored.sync(&shared.tree.?) catch |err| switch (err) {
             error.OwnershipLost, error.Uncertain, error.Corrupt, error.OutOfMemory, error.Limit => |e| return e,
@@ -1098,8 +1098,8 @@ const CellContext = struct {
         };
     }
 
-    fn scope(runtime: CellContext, request: ?Host) Error!Host {
-        const allowed = runtime.config.host;
+    fn scope(view: CellContext, request: ?Host) Error!Host {
+        const allowed = view.config.host;
         const host = request orelse return allowed;
         if (host.actions and !allowed.actions) return error.CapabilityDenied;
         if (host.on_event != null and host.on_event != allowed.on_event)
@@ -1111,7 +1111,7 @@ const CellContext = struct {
     }
 
     fn create(
-        runtime: CellContext,
+        view: CellContext,
         options: SessionOptions,
         first: ?struct {
             source: []const u8,
@@ -1130,7 +1130,7 @@ const CellContext = struct {
         // The previous cell goes whether or not the new one takes its memory.
         var spare: ?backend.Cell = if (first) |turn| if (turn.previous) |old| blk: {
             // Only an independent cell of this machine, never replayed, thawed or poisoned.
-            const lends = old.runtime.shared == runtime.shared and old.loop == null and
+            const lends = old.view.shared == view.shared and old.loop == null and
                 old.tape == null and !old.restored and !old.poisoned;
             const raw = old.surrender();
             if (lends) break :blk raw;
@@ -1141,25 +1141,25 @@ const CellContext = struct {
             break :blk null;
         } else null else null;
         defer if (spare) |*raw| raw.close();
-        try runtime.check();
-        var scoped = runtime;
-        const base = runtime.config;
-        scoped.config.host = try runtime.scope(options.host);
+        try view.check();
+        var scoped = view;
+        const base = view.config;
+        scoped.config.host = try view.scope(options.host);
         const room = options.storage_bytes orelse base.storage_bytes orelse 1 << 20;
         const storage = @min(room, base.storage_bytes orelse room);
         var limits = try base.limits.effective(options.limits);
-        limits.image = runtime.shared.image;
-        limits.locales = &runtime.shared.locales;
+        limits.image = view.shared.image;
+        limits.locales = &view.shared.locales;
         if (options.limits.max_checks != null) scoped.config.limits.max_checks = limits.max_checks;
         scoped.config.limits.slice = limits.slice;
-        const gpa = runtime.allocator;
+        const gpa = view.allocator;
         for (options.stored) |entry| {
             if (!std.unicode.utf8ValidateSlice(entry.key)) return error.InvalidJson;
             if (!try std.json.validate(gpa, entry.value)) return error.InvalidJson;
         }
         if (!try std.json.validate(gpa, options.all_tools)) return error.InvalidJson;
         try validateInputs(gpa, options.context, options.bytes);
-        const names = try runtime.policy.toolNames(gpa);
+        const names = try view.policy.toolNames(gpa);
         defer gpa.free(names);
         var init: Io.Writer.Allocating = .init(gpa);
         defer init.deinit();
@@ -1170,7 +1170,7 @@ const CellContext = struct {
             .storage = storage,
             .options = options,
             .names = names,
-            .policy = runtime.policy,
+            .policy = view.policy,
             .split = split,
         }) catch return error.OutOfMemory;
         const context = init.written();
@@ -1203,7 +1203,7 @@ const CellContext = struct {
             if (turn.named) try cell.nameRun(turn.id);
             cell.raw.?.stored = stored_text.written();
             defer cell.raw.?.stored = &.{};
-            try cell.update(cell.raw.?.startWithLanguage(context, turn.source, runtime.language(turn.typescript)));
+            try cell.update(cell.raw.?.startWithLanguage(context, turn.source, view.language(turn.typescript)));
         } else {
             if (cell.raw.?.initSession(context) != .done) return error.SessionUnavailable;
             cell.current.status = .ok;
@@ -1217,7 +1217,7 @@ const CellContext = struct {
         split: bool = false,
         options: SessionOptions,
         names: []const []const u8,
-        policy: *const Sandbox.Policy,
+        policy: *const Runtime.Policy,
     };
 
     // The prelude's initializer reads this JSON once. Handles travel as base64 strings.
@@ -1233,7 +1233,7 @@ const CellContext = struct {
         try out.writeAll(",\"sync\":[");
         var comma = false;
         for (init.policy.shared.custom) |spec| {
-            if (!spec.sync or !Sandbox.contains(init.policy.grants.tools, spec.name)) continue;
+            if (!spec.sync or !Runtime.contains(init.policy.grants.tools, spec.name)) continue;
             if (comma) try out.writeByte(',');
             try out.print("{f}", .{std.json.fmt(spec.name, .{})});
             comma = true;
@@ -1275,21 +1275,21 @@ const CellContext = struct {
         assert(total <= max_bytes);
     }
 
-    fn thaw(runtime: CellContext, saved: []const u8, session: bool, request: Limits) Error!Cell {
-        try runtime.check();
-        const snapshot = try takeLocales(runtime.shared, saved);
-        var limits = try runtime.config.limits.effective(.{
-            .memory_bytes = request.memory_bytes orelse runtime.config.restore_memory_bytes,
+    fn thaw(view: CellContext, saved: []const u8, session: bool, request: Limits) Error!Cell {
+        try view.check();
+        const snapshot = try takeLocales(view.shared, saved);
+        var limits = try view.config.limits.effective(.{
+            .memory_bytes = request.memory_bytes orelse view.config.restore_memory_bytes,
             .max_checks = request.max_checks orelse 0,
             .slice = request.slice,
         });
-        limits.image = runtime.shared.image;
-        limits.locales = &runtime.shared.locales;
+        limits.image = view.shared.image;
+        limits.locales = &view.shared.locales;
         const raw = if (session)
             try backend.Cell.thawSession(limits, snapshot)
         else
             try backend.Cell.thaw(limits, snapshot);
-        var cell = try Cell.init(runtime, raw);
+        var cell = try Cell.init(view, raw);
         errdefer cell.deinit();
         // Thaw recovers both halves of the unspent budget, including a paused slice.
         const vm = cell.raw.?.vm;
@@ -1328,28 +1328,28 @@ const sdk_progress = enum { done, waiting, idle, slice };
 /// The answer to one work item: an action's answer, a hop's reply whose location and body the
 /// run frees, or a fired timer.
 pub const WorkReply = sdk_reply;
-const sdk_reply = union(enum) { answer: Answer, fetched: Sandbox.Network.Reply, fired };
+const sdk_reply = union(enum) { answer: Answer, fetched: Runtime.Network.Reply, fired };
 
 /// A fresh run or session turn the host drives by step and settle (006-host-abi). After each
 /// step the host runs `work()` however it likes and settles each token once. The caller owns
 /// the steps and frees them with `deinit`, which drops any work still out.
 pub const Steps = struct {
-    shared: *Sandbox.Shared,
+    shared: *Runtime.Shared,
     scratch: Arena,
-    policy: Sandbox.Policy = undefined,
-    job: Sandbox.Job = undefined,
+    policy: Runtime.Policy = undefined,
+    job: Runtime.Job = undefined,
     /// A fresh run's own cell. A turn borrows its session's.
     owned: Cell = undefined,
     cell: ?*Cell = null,
     session: ?*Session = null,
-    machine: ?Sandbox.Machine = null,
+    machine: ?Runtime.Machine = null,
     outcome: ?Outcome = null,
     wake: Io.Event = .unset,
     attached: bool = false,
     /// A view's run holds one admission and charges its result to the enclosing call.
     metered: bool = false,
 
-    fn init(shared: *Sandbox.Shared) Error!*Steps {
+    fn init(shared: *Runtime.Shared) Error!*Steps {
         const steps = try shared.allocator.create(Steps);
         steps.* = .{ .shared = shared, .scratch = .init(shared.allocator) };
         assert(steps.machine == null);
@@ -1401,7 +1401,7 @@ pub const Steps = struct {
 
     /// The work reported since the last `take`, including hops a settle started. The host
     /// copies what it needs, then calls `take` before the next step.
-    pub fn work(steps: *const Steps) []const Sandbox.Work {
+    pub fn work(steps: *const Steps) []const Runtime.Work {
         const m = steps.machine orelse return &.{};
         return m.work.items;
     }
@@ -1489,15 +1489,15 @@ pub const Steps = struct {
 };
 
 pub const Sessions = struct {
-    runtime: CellContext,
+    view: CellContext,
 
     /// The caller owns the session. The machine and grant slices must outlive it.
     pub fn create(self: Sessions, options: SessionOptions) Error!Session {
-        return .{ .cell = try self.runtime.create(options, null) };
+        return .{ .cell = try self.view.create(options, null) };
     }
 
     /// Restore under the same or tighter runtime policy. The session copies the snapshot.
-    /// The snapshot carries no authority: the restoring sandbox's view supplies it.
+    /// The snapshot carries no authority: the restoring runtime's view supplies it.
     /// Use `current` to settle outstanding calls without dispatching them again.
     pub fn restore(self: Sessions, snapshot: []const u8) Error!Session {
         return self.restoreWith(snapshot, .{});
@@ -1505,7 +1505,7 @@ pub const Sessions = struct {
 
     /// Restore with a heap size and tighter budgets within the runtime's ceilings.
     pub fn restoreWith(self: Sessions, snapshot: []const u8, limits: Limits) Error!Session {
-        return .{ .cell = try self.runtime.thaw(snapshot, true, limits) };
+        return .{ .cell = try self.view.thaw(snapshot, true, limits) };
     }
 };
 
@@ -1533,11 +1533,11 @@ pub const Session = struct {
         context: ?*anyopaque,
         notify: *const fn (?*anyopaque, Event) void,
     ) Error!u64 {
-        try self.cell.runtime.check();
+        try self.cell.view.check();
         if (self.listeners.items.len == std.math.maxInt(u32)) return error.Limit;
         if (self.next_id == std.math.maxInt(u64)) return error.Limit;
         const id = self.next_id;
-        try self.listeners.append(self.cell.runtime.allocator, .{
+        try self.listeners.append(self.cell.view.allocator, .{
             .id = id,
             .kind = kind,
             .context = context,
@@ -1572,7 +1572,7 @@ pub const Session = struct {
     }
 
     pub fn deinit(self: *Session) void {
-        self.listeners.deinit(self.cell.runtime.allocator);
+        self.listeners.deinit(self.cell.view.allocator);
         self.cell.deinit();
         self.* = undefined;
     }
@@ -1590,15 +1590,15 @@ pub const Session = struct {
     /// Start a turn the caller drives by step and settle, as `exec` drives it. The caller owns
     /// the steps and finishes them once `step` returns `done`.
     pub fn begin(self: *Session, source: []const u8, options: TurnOptions) ExecError!*Steps {
-        const shared = self.cell.runtime.shared;
+        const shared = self.cell.view.shared;
         try shared.io.checkCancel();
-        const host = try self.cell.runtime.scope(options.host);
+        const host = try self.cell.view.scope(options.host);
         const steps = try Steps.init(shared);
         errdefer steps.deinit();
         steps.policy = try shared.js.scoped.link.snapshot(steps.scratch.allocator(), .{
             .tools = options.tools,
         });
-        if (!Sandbox.contains(steps.policy.grants.languages, "js")) return error.Denied;
+        if (!Runtime.contains(steps.policy.grants.languages, "js")) return error.Denied;
         steps.session = self;
         steps.cell = &self.cell;
         steps.job = .{
@@ -1626,16 +1626,16 @@ pub const Session = struct {
 
     /// The turn borrows the session until the next turn or session deinit.
     pub fn spawn(self: *Session, source: []const u8, options: TurnOptions) Error!Turn {
-        _ = try self.cell.runtime.scope(options.host);
+        _ = try self.cell.view.scope(options.host);
         try self.start(source, options, false);
         return .{ .session = self, .generation = self.generation };
     }
 
     fn start(self: *Session, source: []const u8, options: TurnOptions, automatic: bool) Error!void {
         const cell = &self.cell;
-        try cell.runtime.check();
+        try cell.view.check();
         if (self.unavailable or cell.raw.?.run.phase != .done) return error.SessionUnavailable;
-        const caps = cell.runtime.config.limits;
+        const caps = cell.view.config.limits;
         const limits = try caps.effective(.{
             .max_checks = options.limits.max_checks,
             .slice = options.limits.slice,
@@ -1644,18 +1644,18 @@ pub const Session = struct {
         if (cell.adapter) |adapter| {
             // A cached Node module must still respect this turn's grant.
             if (adapter.files != null) adapter.enabled = if (options.tools) |tools|
-                Sandbox.contains(tools, "fs")
+                Runtime.contains(tools, "fs")
             else
                 true;
-            try adapter.keep(cell.runtime.allocator, options.tools);
+            try adapter.keep(cell.view.allocator, options.tools);
             adapter.manual = !automatic;
         }
-        const gpa = cell.runtime.allocator;
+        const gpa = cell.view.allocator;
         const names = if (options.tools) |tools| try gpa.print("{f}", .{std.json.fmt(tools, .{})}) else "";
         defer gpa.free(names);
         const status = cell.raw.?.turn(
             source,
-            cell.runtime.language(options.typescript),
+            cell.view.language(options.typescript),
             limits.max_checks,
             slice,
             names,
@@ -1679,11 +1679,11 @@ pub const Session = struct {
 
     /// Write an idle session or an active manual turn. The caller flushes the writer.
     pub fn snapshot(self: *Session, writer: *Io.Writer) Io.Writer.Error!void {
-        if (self.cell.runtime.shared.closed.isSet()) return error.WriteFailed;
+        if (self.cell.view.shared.closed.isSet()) return error.WriteFailed;
         if (self.unavailable) return error.WriteFailed;
         if (self.cell.raw.?.run.phase != .done and self.current() == null) return error.WriteFailed;
         try self.cell.raw.?.snapshot(writer);
-        try writeLocales(self.cell.runtime.shared, writer);
+        try writeLocales(self.cell.view.shared, writer);
     }
 };
 
@@ -1782,7 +1782,7 @@ const Lender = union(enum) {
     /// The least heap a loan runs a script in, as a child cell needs.
     const least_heap = 2 << 20;
 
-    fn lend(self: Lender, limits: @FieldType(Sandbox.Capabilities, "limits")) error{Limit}!backend.Cell.Loan {
+    fn lend(self: Lender, limits: @FieldType(Runtime.Capabilities, "limits")) error{Limit}!backend.Cell.Loan {
         const loan = switch (self) {
             .cell => |cell| cell.lend(limits.memory_bytes, limits.fuel),
             .tree => |tree| tree.lend(limits.memory_bytes, limits.fuel),
@@ -1836,9 +1836,9 @@ const Script = struct {
     };
 
     fn create(cell: *Cell, lang: script.Language, parent: ?u32, input: []const u8) Error!*Script {
-        if (!Sandbox.contains(cell.runtime.policy.grants.languages, @tagName(lang)))
+        if (!Runtime.contains(cell.view.policy.grants.languages, @tagName(lang)))
             return error.CapabilityDenied;
-        const gpa = cell.runtime.allocator;
+        const gpa = cell.view.allocator;
         const s = try gpa.create(Script);
         s.* = .{ .arena = .init(gpa), .language = lang, .parent = parent, .input = "" };
         errdefer s.destroy();
@@ -1867,7 +1867,7 @@ const Script = struct {
     fn restore(cell: *Cell, saved: Saved) Error!void {
         if (saved.kind == .file or saved.leaf.timer_ms != null) return error.InvalidSnapshot;
         if (saved.leaf.id < first_leaf) return error.InvalidSnapshot;
-        if (!try std.json.validate(cell.runtime.allocator, saved.leaf.input)) return error.InvalidSnapshot;
+        if (!try std.json.validate(cell.view.allocator, saved.leaf.input)) return error.InvalidSnapshot;
         if (saved.leaf.id >= cell.next_leaf or cell.find(saved.leaf.id) != null)
             return error.InvalidSnapshot;
         if (saved.parent) |id| {
@@ -1913,14 +1913,14 @@ const Script = struct {
         // before the check, and a cancellation of the task that runs the pass ends it too.
         fn interrupted(ctx: *anyopaque) bool {
             const f: *Frame = @ptrCast(@alignCast(ctx));
-            const runtime = f.cell.runtime;
-            const shared = runtime.shared;
+            const view = f.cell.view;
+            const shared = view.shared;
             if (shared.stopping.load(.acquire) != 0) {
                 shared.mutex.unlock(shared.io);
                 shared.letStop();
                 shared.mutex.lockUncancelable(shared.io);
             }
-            if (runtime.policy.closedLocked()) return true;
+            if (view.policy.closedLocked()) return true;
             shared.io.checkCancel() catch {
                 // The run's driver reports the cancellation at its next check.
                 shared.io.recancel();
@@ -1931,8 +1931,8 @@ const Script = struct {
 
         fn registered(ctx: *anyopaque, name: []const u8) bool {
             const f: *Frame = @ptrCast(@alignCast(ctx));
-            const runtime = f.cell.runtime;
-            var job: Sandbox.Job = .{ .shared = runtime.shared, .policy = runtime.policy };
+            const view = f.cell.view;
+            var job: Runtime.Job = .{ .shared = view.shared, .policy = view.policy };
             const route = job.action(.{ .id = 0, .tool = name, .input = "null" }) orelse return false;
             return route == .custom;
         }
@@ -1956,7 +1956,7 @@ const Script = struct {
             const tape = cell.tape orelse return null;
             if (tape.replay.len == 0) return null;
             try f.loaded(input);
-            const saved = tape.syncReply(cell.runtime.allocator, f.file) catch
+            const saved = tape.syncReply(cell.view.allocator, f.file) catch
                 return error.Diverged;
             const scratch = cell.scratch.allocator();
             const parse = std.json.parseFromSliceLeaky;
@@ -1994,7 +1994,7 @@ const Script = struct {
             const recorded = tape.replay[tape.cursor];
             if (recorded.sync or recorded.clock.len != 0 or recorded.now != null) return null;
             if (recorded.call.id != call.id) return null;
-            const gpa = cell.runtime.allocator;
+            const gpa = cell.view.allocator;
             if (!(Cell.sameCall(gpa, call, recorded.call) catch return error.Diverged))
                 return error.Diverged;
             const arena = cell.scratch.allocator();
@@ -2014,7 +2014,7 @@ const Script = struct {
             const f: *Frame = @ptrCast(@alignCast(ctx));
             try f.s.observe(.file, f.file, reply);
             if (f.cell.tape) |tape| {
-                const gpa = f.cell.runtime.allocator;
+                const gpa = f.cell.view.allocator;
                 const bytes = try std.json.Stringify.valueAlloc(gpa, reply, .{});
                 defer gpa.free(bytes);
                 try tape.keep(.{ .call = f.file, .sync = true, .value = bytes });
@@ -2023,10 +2023,10 @@ const Script = struct {
     };
 
     fn run(s: *Script, cell: *Cell) Error!?[]const u8 {
-        const runtime = cell.runtime;
-        const shared = runtime.shared;
-        const policy = runtime.policy;
-        var scratch = Arena.init(runtime.allocator);
+        const view = cell.view;
+        const shared = view.shared;
+        const policy = view.policy;
+        var scratch = Arena.init(view.allocator);
         defer scratch.deinit();
         const parse = std.json.parseFromSliceLeaky;
         var input: script.Request = if (s.language == .sh and s.parent != null)
@@ -2052,7 +2052,7 @@ const Script = struct {
         const caller: ?Caller = if (lender) |from| .{ .lender = from, .depth = policy.depth } else null;
         const budget = try policy.scriptBudget(caller);
         var pass: script.Pass = .{
-            .gpa = runtime.allocator,
+            .gpa = view.allocator,
             .arena = scratch.allocator(),
             .tree = tree,
             .access = policy.access,
@@ -2062,7 +2062,7 @@ const Script = struct {
             .left = budget.fuel,
             .env = try policy.exported(scratch.allocator()),
             .environ = try policy.environ(scratch.allocator()),
-            .py = Sandbox.contains(policy.grants.languages, "py"),
+            .py = Runtime.contains(policy.grants.languages, "py"),
             .unread = s.observations.history(),
             .context = &frame,
             .issue = Frame.issue,
@@ -2146,13 +2146,13 @@ const Checkpoint = struct {
 
     // The caller holds the file lock. A takeover changes the token, not the committed roots.
     // With `before`, the overlay at that index binds the root its last staged apply replaced.
-    fn bind(runtime: CellContext, before: ?u32) Error!stores.Digest {
-        const shared = runtime.shared;
-        if (runtime.policy.closedLocked()) return error.Closed;
-        var data = Io.Writer.Allocating.init(runtime.allocator);
+    fn bind(view: CellContext, before: ?u32) Error!stores.Digest {
+        const shared = view.shared;
+        if (view.policy.closedLocked()) return error.Closed;
+        var data = Io.Writer.Allocating.init(view.allocator);
         defer data.deinit();
         const out = &data.writer;
-        runtime.policy.grants.write(out) catch return error.OutOfMemory;
+        view.policy.grants.write(out) catch return error.OutOfMemory;
         checkpoint_wire.bindings(out, shared) catch return error.OutOfMemory;
         if (shared.tree) |*tree| {
             if (!tree.private or tree.mounts.items.len != shared.overlays.items.len)
@@ -2163,8 +2163,8 @@ const Checkpoint = struct {
             }
             for (shared.overlays.items, 0..) |item, index| {
                 checkpoint_wire.string(out, item.path) catch return error.OutOfMemory;
-                defer Sandbox.Files.attempted(item.overlay, false);
-                var scratch = Arena.init(runtime.allocator);
+                defer Runtime.Files.attempted(item.overlay, false);
+                var scratch = Arena.init(view.allocator);
                 defer scratch.deinit();
                 const version = item.overlay.lowerVersion(scratch.allocator()) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
@@ -2193,8 +2193,8 @@ const Checkpoint = struct {
     // The digest of the one staged apply that moved an overlay's stored root past the
     // checkpoint's, or null. Each overlay whose last edit is such an apply is tried alone, so
     // the result names exactly one apply, which the restored run must apply again.
-    fn landed(saved: Checkpoint, runtime: CellContext) Error!?stores.Digest {
-        const shared = runtime.shared;
+    fn landed(saved: Checkpoint, view: CellContext) Error!?stores.Digest {
+        const shared = view.shared;
         if (shared.tree == null) return null;
         for (shared.overlays.items, 0..) |item, index| {
             if (item.stored == null) continue;
@@ -2202,7 +2202,7 @@ const Checkpoint = struct {
             if (record.len != landed_bytes) continue;
             const note: stores.Digest = record[36..landed_bytes].*;
             const at: u32 = @intCast(index);
-            if (std.mem.eql(u8, &saved.binding, &try bind(runtime, at))) return note;
+            if (std.mem.eql(u8, &saved.binding, &try bind(view, at))) return note;
         }
         return null;
     }
@@ -2215,22 +2215,22 @@ const Checkpoint = struct {
         out.writeInt(u32, owner.image.revision, .little) catch return error.OutOfMemory;
     }
 
-    fn capture(shared: *Sandbox.Shared) Error![]const u8 {
+    fn capture(shared: *Runtime.Shared) Error![]const u8 {
         if (shared.stored != null or shared.tree == null or shared.revision() == 1) return "";
         return checkpoint_wire.workspace(shared, backend.Cell.max_snapshot_bytes);
     }
 
     // Never roll back a live tree. A fresh Brain may adopt the entire record only after
-    // all other checks and allocations succeed, while no other driver uses the sandbox.
+    // all other checks and allocations succeed, while no other driver uses the runtime.
     fn attach(saved: Checkpoint, cell: *Cell) Error!void {
-        const shared = cell.runtime.shared;
+        const shared = cell.view.shared;
         shared.mutex.lockUncancelable(shared.io);
         defer shared.mutex.unlock(shared.io);
         // A stored overlay may hold one committed apply past the checkpoint's root.
-        const landed_note = if (std.mem.eql(u8, &saved.binding, &try bind(cell.runtime, null)))
+        const landed_note = if (std.mem.eql(u8, &saved.binding, &try bind(cell.view, null)))
             null
         else
-            try saved.landed(cell.runtime) orelse return error.StaleSnapshot;
+            try saved.landed(cell.view) orelse return error.StaleSnapshot;
         if (shared.tree == null or shared.stored != null) {
             if (saved.workspace.len != 0) return error.StaleSnapshot;
         } else if (shared.revision() != 1) {
@@ -2254,19 +2254,19 @@ const Checkpoint = struct {
         data.writer.writeInt(u32, 0, .little) catch return error.OutOfMemory;
         if (cell.raw) |*raw| {
             raw.snapshotBranch(&data.writer) catch return error.Limit;
-            writeLocales(cell.runtime.shared, &data.writer) catch return error.OutOfMemory;
+            writeLocales(cell.view.shared, &data.writer) catch return error.OutOfMemory;
         }
         const end = data.written().len;
         if (end + 32 > backend.Cell.max_snapshot_bytes) return error.Limit;
         std.mem.writeInt(u32, data.written()[at..][0..4], @intCast(end - at - 4), .little);
     }
 
-    fn restore(runtime: CellContext, data: []const u8, replies: []const Cell.Delivery) Error!Cell {
-        try runtime.check();
+    fn restore(view: CellContext, data: []const u8, replies: []const Cell.Delivery) Error!Cell {
+        try view.check();
         const recorded = try compatible(data);
         const count = std.mem.readInt(u32, data[16..20], .little);
         var rest = data[header .. data.len - 32];
-        var arena = Arena.init(runtime.allocator);
+        var arena = Arena.init(view.allocator);
         defer arena.deinit();
         const saved = try checkpoint_wire.read(Checkpoint, arena.allocator(), &rest, has_scripts);
         if (count == 0 or count - 1 > saved.calls) return error.InvalidSnapshot;
@@ -2275,20 +2275,20 @@ const Checkpoint = struct {
         // A checkpoint records the fingerprint exactly when one of its frames holds a realm.
         // Child frames are JavaScript, so only a lone interpreter root holds none.
         if ((recorded != 0) != (saved.vm.len != 0 or count > 1)) return error.InvalidSnapshot;
-        var cell = try saved.open(runtime);
+        var cell = try saved.open(view);
         errdefer cell.deinit();
-        cell.run_id = try runtime.allocator.dupe(u8, saved.run);
+        cell.run_id = try view.allocator.dupe(u8, saved.run);
         cell.unnamed = saved.run.len == 0;
         cell.named();
         const loop = try cell.start();
         const m = &loop.machine;
         try saved.recover(m.root());
-        const limits = runtime.policy.grants.limits;
+        const limits = view.policy.grants.limits;
         var available = limits.fuel;
         if (saved.loan) |fuel| {
             if (fuel > available or cell.raw == null) return error.InvalidSnapshot;
             available -= fuel;
-            loop.job.meter.tree = try backend.Cell.Tree.create(limits.memory_bytes, fuel, runtime.shared.image, &runtime.shared.locales);
+            loop.job.meter.tree = try backend.Cell.Tree.create(limits.memory_bytes, fuel, view.shared.image, &view.shared.locales);
         }
         // Recover the policy from the actual parent waiter, never from a serialized grant.
         while (m.nodes.items.len < count) {
@@ -2317,7 +2317,7 @@ const Checkpoint = struct {
         return cell;
     }
 
-    fn open(saved: Checkpoint, runtime: CellContext) Error!Cell {
+    fn open(saved: Checkpoint, view: CellContext) Error!Cell {
         if (saved.calls > max_pending or saved.bytes > 64 << 20 or saved.remaining > max_output)
             return error.InvalidSnapshot;
         if (saved.settled > std.math.maxInt(u32)) return error.InvalidSnapshot;
@@ -2325,16 +2325,16 @@ const Checkpoint = struct {
             return error.InvalidSnapshot;
         if (saved.pending.len > max_pending or saved.scripts.len > saved.pending.len)
             return error.InvalidSnapshot;
-        var cell = if (has_scripts and runtime.interpreter != null) blk: {
+        var cell = if (has_scripts and view.interpreter != null) blk: {
             if (saved.vm.len != 0 or saved.scripts.len != 1) return error.InvalidSnapshot;
-            if (saved.scripts[0].language != runtime.interpreter.?) return error.InvalidSnapshot;
+            if (saved.scripts[0].language != view.interpreter.?) return error.InvalidSnapshot;
             break :blk Cell{
-                .runtime = runtime,
-                .scratch = .init(runtime.allocator),
+                .view = view,
+                .scratch = .init(view.allocator),
                 .current = .{ .status = .waiting },
                 .steps = 1,
             };
-        } else try runtime.thaw(saved.vm, false, .{ .memory_bytes = saved.memory });
+        } else try view.thaw(saved.vm, false, .{ .memory_bytes = saved.memory });
         errdefer cell.deinit();
         if (cell.current.status != .waiting) return error.InvalidSnapshot;
         if (has_scripts and cell.raw == null and saved.deterministic) _ = try cell.record();
@@ -2359,7 +2359,7 @@ const Checkpoint = struct {
         return cell;
     }
 
-    fn recover(saved: Checkpoint, node: *Sandbox.Machine.Node) Error!void {
+    fn recover(saved: Checkpoint, node: *Runtime.Machine.Node) Error!void {
         const cell = node.cell;
         // Skip the saved report on the first pass, including command lookup. The first
         // settlement advances the report number and makes the next one eligible.
@@ -2369,7 +2369,7 @@ const Checkpoint = struct {
         meter.bytes = saved.bytes;
         meter.remaining = saved.remaining;
         if (saved.links.len > saved.pending.len) return error.InvalidSnapshot;
-        try node.links.appendSlice(cell.runtime.allocator, saved.links);
+        try node.links.appendSlice(cell.view.allocator, saved.links);
         const outcome = &node.outcome;
         const gpa = outcome.arena.allocator();
         for (saved.output) |item| try outcome.items.append(gpa, try Outcome.copy(gpa, item));
@@ -2396,7 +2396,7 @@ const Checkpoint = struct {
 };
 
 pub const Cell = struct {
-    runtime: CellContext,
+    view: CellContext,
     raw: ?backend.Cell = null,
     scripts: std.ArrayList(*Script) = .empty,
     next_leaf: u32 = first_leaf,
@@ -2436,21 +2436,21 @@ pub const Cell = struct {
     streams: ?script.Streams = null,
     /// The job of the machine that drives the cell. A script entered in the cell charges its
     /// reply to the job's meter, as `Machine.interpret` charges a script it runs itself.
-    job: ?*Sandbox.Job = null,
+    job: ?*Runtime.Job = null,
 
-    fn spawnScript(runtime: CellContext, source: []const u8, options: ScriptOptions) Error!Cell {
+    fn spawnScript(view: CellContext, source: []const u8, options: ScriptOptions) Error!Cell {
         const request: script.Request = .{ .source = source, .stdin = options.stdin, .argv = options.argv };
-        return spawnRequest(runtime, request, options);
+        return spawnRequest(view, request, options);
     }
 
-    fn spawnRequest(runtime: CellContext, request: script.Request, options: ScriptOptions) Error!Cell {
+    fn spawnRequest(view: CellContext, request: script.Request, options: ScriptOptions) Error!Cell {
         if (!has_scripts) return error.Unsupported;
-        try runtime.check();
+        try view.check();
         if (options.answers.len != 0 and options.deterministic == null) return error.Limit;
         // A replay must issue the recorded run's operation IDs, so it repeats the run's `id`.
         if (options.answers.len != 0 and options.id == null) return error.Diverged;
-        const gpa = runtime.allocator;
-        var cell: Cell = .{ .runtime = runtime, .scratch = .init(gpa), .manual = true };
+        const gpa = view.allocator;
+        var cell: Cell = .{ .view = view, .scratch = .init(gpa), .manual = true };
         errdefer cell.deinit();
         try cell.nameRun(options.id);
         if (options.deterministic) |seeded| {
@@ -2460,7 +2460,7 @@ pub const Cell = struct {
         }
         const input = try std.json.Stringify.valueAlloc(gpa, request, .{ .emit_null_optional_fields = false });
         defer gpa.free(input);
-        const s = try Script.create(&cell, runtime.interpreter.?, null, input);
+        const s = try Script.create(&cell, view.interpreter.?, null, input);
         try cell.runScript(s);
         if (options.answers.len != 0) try cell.replay();
         return cell;
@@ -2476,7 +2476,7 @@ pub const Cell = struct {
         const call = cell.calls.items[index];
         const s = try Script.create(cell, lang, call.id, call.input);
         if (cell.tape) |tape| {
-            const gpa = cell.runtime.allocator;
+            const gpa = cell.view.allocator;
             const input = try std.json.Stringify.valueAlloc(gpa, call, .{});
             defer gpa.free(input);
             const start_call: Call = .{ .id = 0, .tool = "script.start", .input = input };
@@ -2530,28 +2530,28 @@ pub const Cell = struct {
         }
     }
 
-    fn init(runtime: CellContext, raw: backend.Cell) Error!Cell {
+    fn init(view: CellContext, raw: backend.Cell) Error!Cell {
         var cell: Cell = .{
-            .runtime = runtime,
+            .view = view,
             .raw = raw,
-            .scratch = .init(runtime.allocator),
+            .scratch = .init(view.allocator),
         };
         errdefer cell.deinit();
         // A thawed deterministic cell keeps recording. `create` records for a fresh one.
         if (raw.vm.deterministic) _ = try cell.record();
-        cell.raw.?.setSources(runtime.shared.sources());
+        cell.raw.?.setSources(view.shared.sources());
         // Web and Node images supply a module loader before the prelude starts. A custom esnext
         // image can supply one too, but it has no binding to take the adapter.
-        const policy = runtime.policy;
+        const policy = view.policy;
         const private = policy.files and raw.vm.realm.modules != 0 and backend.image_library.lib != 0;
-        // Web and Node images take the adapter, so their crypto reads the sandbox's random source.
+        // Web and Node images take the adapter, so their crypto reads the runtime's random source.
         if (!private and !cell.raw.?.bindable()) return cell;
-        const adapter = try runtime.allocator.create(Adapter);
+        const adapter = try view.allocator.create(Adapter);
         adapter.* = .{
-            .allocator = runtime.allocator,
-            .io = runtime.shared.io,
-            .random = runtime.shared.random,
-            .env = runtime.shared.env,
+            .allocator = view.allocator,
+            .io = view.shared.io,
+            .random = view.shared.random,
+            .env = view.shared.env,
             .names = policy.grants.env,
             .policy = policy,
             .tape = cell.tape,
@@ -2583,9 +2583,9 @@ pub const Cell = struct {
         // Workers borrow the pending calls' strings, so the loop stops before they go.
         cell.drop();
         cell.clearCalls();
-        cell.calls.deinit(cell.runtime.allocator);
-        cell.removed.deinit(cell.runtime.allocator);
-        cell.runtime.allocator.free(cell.run_id);
+        cell.calls.deinit(cell.view.allocator);
+        cell.removed.deinit(cell.view.allocator);
+        cell.view.allocator.free(cell.run_id);
         cell.scratch.deinit();
         if (cell.tape != null or cell.scripts.capacity != 0 or cell.adapter != null)
             cell.releaseKept();
@@ -2600,13 +2600,13 @@ pub const Cell = struct {
         assert(cell.tape != null or cell.scripts.capacity != 0 or cell.adapter != null);
         if (cell.tape) |tape| {
             tape.arena.deinit();
-            cell.runtime.allocator.destroy(tape);
+            cell.view.allocator.destroy(tape);
         }
         for (cell.scripts.items) |s| s.destroy();
-        cell.scripts.deinit(cell.runtime.allocator);
+        cell.scripts.deinit(cell.view.allocator);
         if (cell.adapter) |adapter| {
-            if (adapter.kept) |kept| cell.runtime.allocator.free(kept);
-            cell.runtime.allocator.destroy(adapter);
+            if (adapter.kept) |kept| cell.view.allocator.free(kept);
+            cell.view.allocator.destroy(adapter);
         }
     }
 
@@ -2684,7 +2684,7 @@ pub const Cell = struct {
                     if (has_scripts) {
                         const target = loop.target(id);
                         if (target.node.cell.scriptAt(target.id)) |s|
-                            try s.kind.validate(cell.runtime.allocator, item.value);
+                            try s.kind.validate(cell.view.allocator, item.value);
                     }
                     copy.* = .{ .resolve = .{
                         .id = id,
@@ -2724,7 +2724,7 @@ pub const Cell = struct {
     };
 
     /// Consecutive clock reads that returned one reading: whole milliseconds since the Unix
-    /// epoch from the sandbox's clock or the host's. A busy loop adds about one per millisecond.
+    /// epoch from the runtime's clock or the host's. A busy loop adds about one per millisecond.
     pub const Reading = struct { ms: f64, count: u32 };
 
     /// Answers that `Cell.takeAnswers` moved out of a cell, all in one arena.
@@ -2740,14 +2740,14 @@ pub const Cell = struct {
 
     /// Settles one call with a JSON value. A timer needs only its id.
     pub fn resolve(cell: *Cell, answer: Resolution) Error!void {
-        if (!try std.json.validate(cell.runtime.allocator, answer.value)) return error.InvalidJson;
+        if (!try std.json.validate(cell.view.allocator, answer.value)) return error.InvalidJson;
         try cell.settle(answer.id, answer.value, false, answer.now);
     }
 
     /// Rejects one tool promise with a plain error message.
     pub fn reject(cell: *Cell, answer: Rejection) Error!void {
         if (!std.unicode.utf8ValidateSlice(answer.message)) return error.InvalidJson;
-        const gpa = cell.runtime.allocator;
+        const gpa = cell.view.allocator;
         const value = try std.json.Stringify.valueAlloc(gpa, answer.message, .{});
         defer gpa.free(value);
         try cell.settle(answer.id, value, true, answer.now);
@@ -2756,7 +2756,7 @@ pub const Cell = struct {
     /// Moves out the answers settled since the last take, oldest first, including the loop's
     /// and those a replay settled. Empty unless the cell is deterministic.
     pub fn takeAnswers(cell: *Cell) Answers {
-        const gpa = cell.runtime.allocator;
+        const gpa = cell.view.allocator;
         const tape = cell.tape orelse return .{ .arena = .init(gpa), .items = &.{} };
         const taken: Answers = .{ .arena = tape.arena, .items = tape.answers.items };
         tape.arena = .init(gpa);
@@ -2771,9 +2771,9 @@ pub const Cell = struct {
     // and the engine reads the clock through it.
     fn record(cell: *Cell) Error!*Tape {
         assert(cell.tape == null);
-        const gpa = cell.runtime.allocator;
+        const gpa = cell.view.allocator;
         const tape = try gpa.create(Tape);
-        const shared = cell.runtime.shared;
+        const shared = cell.view.shared;
         tape.* = .{ .arena = .init(gpa), .clock = shared.clock, .io = shared.io };
         cell.tape = tape;
         if (cell.adapter) |adapter| adapter.tape = tape;
@@ -2815,7 +2815,7 @@ pub const Cell = struct {
             if (answer.sync or answer.clock.len != 0) return error.Diverged;
             if (cell.current.status != .waiting) return error.Diverged;
             const index = cell.find(answer.call.id) orelse return error.Diverged;
-            if (!try sameCall(cell.runtime.allocator, cell.calls.items[index], answer.call))
+            if (!try sameCall(cell.view.allocator, cell.calls.items[index], answer.call))
                 return error.Diverged;
             tape.cursor += 1;
             if (answer.message) |message| {
@@ -2887,16 +2887,16 @@ pub const Cell = struct {
     }
 
     pub fn proceed(cell: *Cell) Error!void {
-        try cell.runtime.check();
+        try cell.view.check();
         if (cell.closed()) return error.Closed;
-        if (cell.manual) try cell.runtime.owner(if (cell.recovering) &cell.loop.?.job else null);
+        if (cell.manual) try cell.view.owner(if (cell.recovering) &cell.loop.?.job else null);
         if (cell.raw == null) return error.NotPaused;
         try cell.update(try cell.raw.?.proceed());
     }
 
     /// Writes only the backend snapshot. The caller owns and flushes the writer.
     pub fn snapshot(cell: *Cell, writer: *Io.Writer) Io.Writer.Error!void {
-        if (cell.runtime.shared.closed.isSet()) return error.WriteFailed;
+        if (cell.view.shared.closed.isSet()) return error.WriteFailed;
         if (cell.closed()) return error.WriteFailed;
         if (cell.busy()) return error.WriteFailed;
         if (cell.loop) |loop| if (loop.machine.nodes.items.len > 1) return error.WriteFailed;
@@ -2904,15 +2904,15 @@ pub const Cell = struct {
             return error.WriteFailed;
         if (cell.scripts.items.len != 0 or cell.raw == null) return error.WriteFailed;
         try cell.raw.?.snapshot(writer);
-        try writeLocales(cell.runtime.shared, writer);
+        try writeLocales(cell.view.shared, writer);
     }
 
     /// Copy the last clean wait, including the accumulated result and unread answers. The
-    /// caller owns the bytes and frees them with the sandbox allocator. Authenticate them
+    /// caller owns the bytes and frees them with the runtime allocator. Authenticate them
     /// with the run's identity before restore. The checksum detects damage, not substitution,
     /// and restore's checks refuse known forgeries without proving a forged heap sound.
     pub fn checkpoint(cell: *Cell) Error![]u8 {
-        try cell.runtime.check();
+        try cell.view.check();
         if (cell.closed()) return error.Closed;
         if (cell.raw) |raw| if (raw.session) return error.Unsupported;
         const loop = cell.loop orelse return error.NotPaused;
@@ -2921,11 +2921,11 @@ pub const Cell = struct {
         if (cell.raw) |raw| if (raw.deferred.items.len != 0) return error.Busy;
         if (cell.current.status != .waiting or !loop.returned or loop.yielded != cell.settled)
             return error.NotPaused;
-        const shared = cell.runtime.shared;
+        const shared = cell.view.shared;
         shared.mutex.lockUncancelable(shared.io);
         defer shared.mutex.unlock(shared.io);
         if (shared.revision() != loop.revision) return error.StaleSnapshot;
-        const binding = try Checkpoint.bind(cell.runtime, null);
+        const binding = try Checkpoint.bind(cell.view, null);
         const workspace = try Checkpoint.capture(shared);
         defer shared.allocator.free(workspace);
         var data = Io.Writer.Allocating.init(shared.allocator);
@@ -2940,7 +2940,7 @@ pub const Cell = struct {
         data.writer.writeInt(u32, count, .little) catch return error.OutOfMemory;
         for (loop.machine.nodes.items) |node| {
             const parent = if (node.parent) |p|
-                std.mem.indexOfScalar(*Sandbox.Machine.Node, loop.machine.nodes.items, p).?
+                std.mem.indexOfScalar(*Runtime.Machine.Node, loop.machine.nodes.items, p).?
             else
                 0;
             assert(node.parent != null or cell.run_id.len != 0 or cell.unnamed);
@@ -2952,7 +2952,7 @@ pub const Cell = struct {
     }
 
     fn saveFrame(
-        node: *Sandbox.Machine.Node,
+        node: *Runtime.Machine.Node,
         parent: u32,
         binding: stores.Digest,
         workspace: []const u8,
@@ -2961,8 +2961,8 @@ pub const Cell = struct {
         const cell = node.cell;
         const outcome = &node.outcome;
         const meter = &node.job.meter;
-        const scripts = try cell.runtime.allocator.alloc(Script.Saved, cell.scripts.items.len);
-        defer cell.runtime.allocator.free(scripts);
+        const scripts = try cell.view.allocator.alloc(Script.Saved, cell.scripts.items.len);
+        defer cell.view.allocator.free(scripts);
         for (cell.scripts.items, scripts) |s, *slot| slot.* = s.save();
         var pending: [max_pending]u32 = undefined;
         const calls = cell.pendingCalls();
@@ -3023,7 +3023,7 @@ pub const Cell = struct {
     // IDs apart, and a checkpoint keeps them.
     fn nameRun(cell: *Cell, id: ?[]const u8) Error!void {
         assert(cell.run_id.len == 0);
-        const gpa = cell.runtime.allocator;
+        const gpa = cell.view.allocator;
         if (id) |text| {
             if (!validRun(text)) return error.Unsupported;
             cell.run_id = try gpa.dupe(u8, text);
@@ -3031,7 +3031,7 @@ pub const Cell = struct {
             return;
         }
         var seed: [8]u8 = undefined;
-        cell.runtime.shared.io.random(&seed);
+        cell.view.shared.io.random(&seed);
         cell.run_id = try gpa.dupe(u8, &std.fmt.bytesToHex(seed, .lower));
         assert(cell.run_id.len == 16);
         cell.named();
@@ -3055,13 +3055,13 @@ pub const Cell = struct {
         assert(cell.run_id.len == 0);
         assert(id.len != 0);
         if (!journal.valid(id)) return error.Unsupported;
-        cell.run_id = try cell.runtime.allocator.dupe(u8, id);
+        cell.run_id = try cell.view.allocator.dupe(u8, id);
         cell.named();
     }
 
     pub const NextError = Error || Io.Cancelable || error{Unanswered};
 
-    /// Run the sandbox's tools and timers until every pending call is the host's, then return
+    /// Run the runtime's tools and timers until every pending call is the host's, then return
     /// the state, or null once the cell ends. No supplied call runs between returns, so a
     /// snapshot after `next` holds none. The host settles at least one call before the next
     /// `next`, or it returns `error.Unanswered`. The events gather every report since the last
@@ -3094,7 +3094,7 @@ pub const Cell = struct {
         const loop = try cell.start();
         if (loop.broken) return error.Closed;
         if (loop.done) return .done;
-        try cell.runtime.owner(if (cell.recovering) &loop.job else null);
+        try cell.view.owner(if (cell.recovering) &loop.job else null);
         errdefer loop.broken = true;
         const replies = loop.replies;
         loop.replies = &.{};
@@ -3118,7 +3118,7 @@ pub const Cell = struct {
                 try loop.expose(false);
                 try loop.list(cell.state().pending);
                 loop.yielded = cell.settled;
-                const shared = cell.runtime.shared;
+                const shared = cell.view.shared;
                 shared.mutex.lockUncancelable(shared.io);
                 defer shared.mutex.unlock(shared.io);
                 loop.revision = shared.revision();
@@ -3130,7 +3130,7 @@ pub const Cell = struct {
     }
 
     /// The work reported since the last `take`, including hops a settle started.
-    pub fn work(cell: *const Cell) []const Sandbox.Work {
+    pub fn work(cell: *const Cell) []const Runtime.Work {
         const loop = cell.loop orelse return &.{};
         return loop.machine.work.items;
     }
@@ -3195,22 +3195,22 @@ pub const Cell = struct {
             loop.machine.root().cell = cell;
             return loop;
         }
-        try cell.runtime.check();
-        const gpa = cell.runtime.allocator;
-        const shared = cell.runtime.shared;
+        try cell.view.check();
+        const gpa = cell.view.allocator;
+        const shared = cell.view.shared;
         const loop = try gpa.create(Loop);
         errdefer gpa.destroy(loop);
         loop.* = .{
-            .job = .{ .shared = shared, .policy = cell.runtime.policy },
+            .job = .{ .shared = shared, .policy = cell.view.policy },
             .machine = undefined,
             .driver = undefined,
             .arena = .init(gpa),
             .timers = cell.timers,
         };
-        loop.job.meter.limits = cell.runtime.policy.grants.limits;
+        loop.job.meter.limits = cell.view.policy.grants.limits;
         loop.driver = Driver.init(gpa, shared.io, &loop.wake);
         errdefer loop.driver.deinit();
-        loop.machine = try Sandbox.Machine.init(shared, &loop.job, cell);
+        loop.machine = try Runtime.Machine.init(shared, &loop.job, cell);
         loop.machine.loop = loop;
         loop.job.attach(&loop.wake);
         cell.loop = loop;
@@ -3226,7 +3226,7 @@ pub const Cell = struct {
 
     noinline fn dropLoop(cell: *Cell) void {
         const loop = cell.loop.?;
-        const gpa = cell.runtime.allocator;
+        const gpa = cell.view.allocator;
         loop.driver.deinit();
         loop.machine.deinit();
         loop.pending.deinit(gpa);
@@ -3238,10 +3238,10 @@ pub const Cell = struct {
     }
 
     // The loop never lends the cell's budget, since a lending cell cannot snapshot. A nested
-    // run takes its own budget from the sandbox's limits, as a direct host call does.
+    // run takes its own budget from the runtime's limits, as a direct host call does.
     const Loop = struct {
-        job: Sandbox.Job,
-        machine: Sandbox.Machine,
+        job: Runtime.Job,
+        machine: Runtime.Machine,
         driver: Driver,
         wake: Io.Event = .unset,
         /// Set after a pass returns, so the next pass starts with no events.
@@ -3269,7 +3269,7 @@ pub const Cell = struct {
             loop.returned = false;
         }
 
-        const Target = struct { node: *Sandbox.Machine.Node, id: u32 };
+        const Target = struct { node: *Runtime.Machine.Node, id: u32 };
 
         fn target(loop: *Loop, id: u32) Target {
             for (loop.machine.nodes.items[1..]) |node| {
@@ -3303,7 +3303,7 @@ pub const Cell = struct {
                     .input = input,
                 } });
             }
-            try node.links.append(root.runtime.allocator, .{ .local = to.id, .id = id });
+            try node.links.append(root.view.allocator, .{ .local = to.id, .id = id });
             return id;
         }
 
@@ -3311,7 +3311,7 @@ pub const Cell = struct {
         fn expose(loop: *Loop, restoring: bool) Error!void {
             const m = &loop.machine;
             const root = m.root().cell;
-            const gpa = root.runtime.allocator;
+            const gpa = root.view.allocator;
             loop.pending.clearRetainingCapacity();
             if (m.nodes.items.len == 1) return;
             for (m.nodes.items) |node| {
@@ -3368,7 +3368,7 @@ pub const Cell = struct {
             }
         }
 
-        fn collect(loop: *Loop, node: *Sandbox.Machine.Node) Error!bool {
+        fn collect(loop: *Loop, node: *Runtime.Machine.Node) Error!bool {
             assert(node.parent != null);
             const events = node.cell.current.events;
             defer node.cell.current.events = &.{};
@@ -3384,7 +3384,7 @@ pub const Cell = struct {
             return true;
         }
 
-        fn gather(loop: *Loop, outcome: *Outcome, job: *Sandbox.Job, events: []const Event) Error!bool {
+        fn gather(loop: *Loop, outcome: *Outcome, job: *Runtime.Job, events: []const Event) Error!bool {
             const scratch = loop.arena.allocator();
             for (events) |event| {
                 var copied = try copy(scratch, event);
@@ -3461,7 +3461,7 @@ pub const Cell = struct {
         const m = &loop.machine;
         assert(to.node.parent != null);
         if (cell.current.status != .waiting) return error.UnknownCall;
-        try cell.runtime.owner(if (cell.recovering) &loop.job else null);
+        try cell.view.owner(if (cell.recovering) &loop.job else null);
         const child = to.node.cell;
         const before = child.settled;
         child.local(to.id, value, failed, now) catch |err| {
@@ -3488,14 +3488,14 @@ pub const Cell = struct {
     }
 
     fn markRevision(cell: *Cell) void {
-        const shared = cell.runtime.shared;
+        const shared = cell.view.shared;
         shared.mutex.lockUncancelable(shared.io);
         defer shared.mutex.unlock(shared.io);
         cell.loop.?.job.recovery_revision = shared.revision();
     }
 
     fn local(cell: *Cell, id: u32, value: []const u8, failed: bool, now: ?f64) Error!void {
-        try cell.runtime.check();
+        try cell.view.check();
         if (cell.closed()) return error.Closed;
         if (cell.current.status != .waiting) return error.UnknownCall;
         const index = cell.find(id) orelse return error.UnknownCall;
@@ -3516,7 +3516,7 @@ pub const Cell = struct {
         const failed = reply.failed;
         const now = reply.now;
         assert(cell.calls.items[index].id == id);
-        if (cell.manual) try cell.runtime.owner(if (cell.recovering) &cell.loop.?.job else null);
+        if (cell.manual) try cell.view.owner(if (cell.recovering) &cell.loop.?.job else null);
         const before = cell.settled;
         defer if (cell.recovering and cell.settled != before) cell.markRevision();
         // The answer is copied before the engine reads it, so a failed copy settles nothing. It
@@ -3527,7 +3527,7 @@ pub const Cell = struct {
             if (cell.settled == before) _ = tape.answers.orderedRemove(at);
         };
         if (has_scripts) if (cell.scriptAt(id)) |s| {
-            if (!failed) try s.kind.validate(cell.runtime.allocator, value);
+            if (!failed) try s.kind.validate(cell.view.allocator, value);
             try s.observe(s.kind, s.leaf, .{ .value = value, .failed = failed });
             try cell.consume(index);
             if (now) |time| if (cell.raw) |*raw| raw.advance(time);
@@ -3617,8 +3617,8 @@ pub const Cell = struct {
     fn clearCalls(cell: *Cell) void {
         for (cell.calls.items) |call| {
             if (call.input.len == 0) continue;
-            cell.runtime.allocator.free(call.tool);
-            cell.runtime.allocator.free(call.input);
+            cell.view.allocator.free(call.tool);
+            cell.view.allocator.free(call.input);
         }
         cell.calls.clearRetainingCapacity();
         cell.reordered = false;
@@ -3640,8 +3640,8 @@ pub const Cell = struct {
         assert(index < cell.calls.items.len);
         const call = &cell.calls.items[index];
         assert(call.input.len != 0);
-        cell.runtime.allocator.free(call.tool);
-        cell.runtime.allocator.free(call.input);
+        cell.view.allocator.free(call.tool);
+        cell.view.allocator.free(call.input);
         // Every live input is JSON, including a timer's decimal delay.
         call.input = "";
         cell.removed.appendAssumeCapacity(index);
@@ -3650,7 +3650,7 @@ pub const Cell = struct {
 
     // Workers borrow these strings until settlement, even across intervening reports.
     fn remember(cell: *Cell, call: Call) error{ InvalidJson, OutOfMemory }!void {
-        const gpa = cell.runtime.allocator;
+        const gpa = cell.view.allocator;
         if (call.input.len == 0 or cell.find(call.id) != null) return error.InvalidJson;
         // Retired slots wait for the next new call, so a drain keeps every report a delta.
         // Compacting here keeps the slots within twice the live calls, plus one.
@@ -3751,7 +3751,7 @@ pub const Cell = struct {
 
     fn readReport(cell: *Cell) Error!Report {
         const bytes = cell.raw.?.report();
-        if (bytes.len > cell.runtime.config.max_report_bytes) return error.ReportLimit;
+        if (bytes.len > cell.view.config.max_report_bytes) return error.ReportLimit;
         // A single call batch or store copies its fields once, without decoding the envelope
         // the backend just wrote. A snapshot can move heap strings before the next step.
         const root = @import("root");
@@ -3906,7 +3906,7 @@ pub const Answer = union(enum) { value: []const u8, message: []const u8 };
 /// An action borrows its input and capability slices until return. Its view and descendants
 /// expire at return. Copy the handle, not a pointer to the callback's stack.
 pub const Invocation = struct {
-    sandbox: Sandbox.View,
+    runtime: Runtime.View,
     id: u32,
     name: []const u8,
     input: []const u8,
@@ -3994,7 +3994,7 @@ const Outcome = struct {
 
     // Charge an event to the output budget, then keep its output, log line or write.
     // False when the budget refuses it.
-    fn take(outcome: *Outcome, event: Event, run: *Sandbox.Job) Error!bool {
+    fn take(outcome: *Outcome, event: Event, run: *Runtime.Job) Error!bool {
         const amount = event.charge();
         if (amount != 0 and !run.output(amount)) return false;
         const gpa = outcome.arena.allocator();
@@ -4012,7 +4012,7 @@ const Outcome = struct {
     }
 
     // A finished run's value shares the output budget, as the report's other payloads do.
-    fn keep(outcome: *Outcome, state: State, run: *Sandbox.Job) Error!void {
+    fn keep(outcome: *Outcome, state: State, run: *Runtime.Job) Error!void {
         if (run.stop != null or state.status != .ok) return;
         const value = state.value orelse return;
         assert(value.len != 0);
@@ -4157,7 +4157,7 @@ const Driver = struct {
     buffer: []Completion,
     timers: std.ArrayList(Timer) = .empty,
 
-    const Machine = Sandbox.Machine;
+    const Machine = Runtime.Machine;
     const Timer = struct { token: u64, deadline: Io.Clock.Timestamp };
     const Completion = struct { token: u64, reply: Io.Cancelable!WorkReply };
 
@@ -4227,12 +4227,12 @@ const Driver = struct {
         };
     }
 
-    fn runTool(driver: *Driver, token: u64, handler: Sandbox.Action, call: Invocation) Io.Cancelable!void {
+    fn runTool(driver: *Driver, token: u64, handler: Runtime.Action, call: Invocation) Io.Cancelable!void {
         const answer = handler.run(handler.context, driver.io, call);
         driver.publish(token, if (answer) |value| .{ .answer = value } else |err| err);
     }
 
-    fn runFetch(driver: *Driver, token: u64, transport: Sandbox.Network, url: []const u8) Io.Cancelable!void {
+    fn runFetch(driver: *Driver, token: u64, transport: Runtime.Network, url: []const u8) Io.Cancelable!void {
         const reply = transport.send(transport.context, driver.io, .{ .url = url, .allocator = driver.gpa });
         driver.publish(token, if (reply) |value| .{ .fetched = value } else |err| err);
     }
@@ -4286,7 +4286,7 @@ const Driver = struct {
     }
 };
 
-/// Build runtime images from trusted setup scripts and check them before a sandbox runs one.
+/// Build setup images from trusted setup scripts and check them before a runtime runs one.
 pub const images = @import("image.zig");
 
 /// Locale sets a native host names instead of supplying files.
@@ -4295,36 +4295,36 @@ pub const locales = struct {
     /// for `JavaScriptOptions.locales`. Create borrows them in place and skips the per-file
     /// SHA-256, since each header's sum is checked at build time. Snapshots bind each tag and
     /// SHA-256 as supplying the same files by hand does, so a snapshot moves between this
-    /// sandbox and a Wasm sandbox given those files. A build without Intl holds only each
+    /// runtime and a Wasm runtime given those files. A build without Intl holds only each
     /// file's header, which binds alike. Wasm builds embed English alone, so naming this
     /// there fails to compile, and a Wasm host supplies the files.
-    pub const builtin: []const Sandbox.Locale = if (is_wasm)
+    pub const builtin: []const Runtime.Locale = if (is_wasm)
         @compileError("Wasm builds embed English alone: supply locale files instead")
     else
         &builtin_list;
 };
 
-// A distinct `Sandbox.Locale` keeps the wire parser's instance shared, so the list converts.
+// A distinct `Runtime.Locale` keeps the wire parser's instance shared, so the list converts.
 const builtin_list = blk: {
-    var list: [backend.builtin_locales.len]Sandbox.Locale = undefined;
+    var list: [backend.builtin_locales.len]Runtime.Locale = undefined;
     for (backend.builtin_locales, &list) |file, *entry| entry.* = .{ .tag = file.tag, .bytes = file.bytes };
     break :blk list;
 };
 
 /// Configure JavaScript cells and sessions.
-pub fn javascript(options: Sandbox.JavaScriptOptions) Sandbox.Tool {
+pub fn javascript(options: Runtime.JavaScriptOptions) Runtime.Tool {
     return .{ .js = options };
 }
 
 /// Register named actions. The machine copies names and borrows callback contexts.
-pub fn tool(options: Sandbox.Custom) Sandbox.Tool {
+pub fn tool(options: Runtime.Custom) Runtime.Tool {
     return .{ .custom = options };
 }
 
 /// Let guest `fetch` reach the hosts in `permissions.net` through `options.send`. The
-/// sandbox checks each hop, including every redirect, before the transport sees it. Guests
+/// runtime checks each hop, including every redirect, before the transport sees it. Guests
 /// need a web or Node image. A host grant without this tool fails with `error.Unsupported`.
-pub fn network(options: Sandbox.Network) Sandbox.Tool {
+pub fn network(options: Runtime.Network) Runtime.Tool {
     return .{ .net = options };
 }
 
@@ -4332,45 +4332,45 @@ pub fn network(options: Sandbox.Network) Sandbox.Tool {
 /// OpenCode's Code Mode searches its catalog. A harness can declare a few tools to its model
 /// and let scripts find the rest. A custom tool named `search` beside it fails with
 /// `error.Unsupported`, since the guest name `tools.search` would mean both.
-pub fn search() Sandbox.Tool {
+pub fn search() Runtime.Tool {
     return .search;
 }
 
 /// Install the /work tree without an interpreter. A backend replaces the private tree.
-pub fn fs(options: Sandbox.Filesystem) Sandbox.Tool {
+pub fn fs(options: Runtime.Filesystem) Runtime.Tool {
     return .{ .fs = options };
 }
 
 /// Install the shell and its utilities. A script reaches files only with `fs` in its view,
-/// and never a host program. A sandbox with a store refuses it with `error.Unsupported`.
-pub fn sh() Sandbox.Tool {
+/// and never a host program. A runtime with a store refuses it with `error.Unsupported`.
+pub fn sh() Runtime.Tool {
     return .sh;
 }
 
 /// Install Python. A source reaches files only with `fs` in its view, through the same volume
-/// the host, JavaScript and the shell use. A core built without Python, and a sandbox with a
+/// the host, JavaScript and the shell use. A core built without Python, and a runtime with a
 /// store, refuse it with `error.Unsupported`.
-pub fn python() Sandbox.Tool {
+pub fn python() Runtime.Tool {
     return .py;
 }
 
 /// A machine owns its tools. Only the owner can create sessions and restore snapshots.
 /// Close requests cancellation. Await active calls before deinit, which invalidates all borrows.
-pub const Sandbox = struct {
+pub const Runtime = struct {
     owner: *Shared,
     id: ?[]const u8,
     js: *const JavaScript,
     fs: Files,
     sh: Shell,
     py: Python,
-    /// The network receipts of named runs on a stored sandbox (specs/core/007-takeover).
+    /// The network receipts of named runs on a stored runtime (specs/core/007-takeover).
     net: Net,
     capabilities: Capabilities,
 
     /// The store IDs whose heads the owners check before each call: the machine's, then each
     /// overlay's. A host whose store answers only between core calls feeds them first. The
     /// slices live in `arena`.
-    pub fn heads(self: *const Sandbox, arena: Allocator) Allocator.Error![]const []const u8 {
+    pub fn heads(self: *const Runtime, arena: Allocator) Allocator.Error![]const []const u8 {
         const shared = self.owner;
         shared.mutex.lockUncancelable(shared.io);
         defer shared.mutex.unlock(shared.io);
@@ -4408,7 +4408,7 @@ pub const Sandbox = struct {
             return list;
         }
 
-        /// Settles the uncertain hop `id` from evidence outside the sandbox: the provider's
+        /// Settles the uncertain hop `id` from evidence outside the runtime: the provider's
         /// reply, or null when the request never reached it, so the next run may send it.
         /// Never settles a hop this owner claimed, since it may still finish (`Denied`).
         pub fn reconcile(self: Net, id: []const u8, reply: ?Reply) Admission!void {
@@ -4467,7 +4467,7 @@ pub const Sandbox = struct {
         env: []const Variable = &.{},
         clock: ?Clock = null,
         random: ?Random = null,
-        /// The runtime image every cell restores, owned by the arena, or empty.
+        /// The setup image every cell restores, owned by the arena, or empty.
         image: []const u8 = &.{},
         /// The locales every cell serves, sorted by tag, their bytes owned by the arena or
         /// borrowed from `locales.builtin`.
@@ -4476,7 +4476,7 @@ pub const Sandbox = struct {
         refusal: [refusal_bytes]u8 = undefined,
         refusal_len: u8 = 0,
         /// The machine that stamps file versions and store heads, drawn on first use, so a
-        /// sandbox that never reads it never loads the host's entropy.
+        /// runtime that never reads it never loads the host's entropy.
         identity: ?[16]u8 = null,
         mutex: Io.Mutex = .init,
         closed: Io.Event = .unset,
@@ -4486,7 +4486,7 @@ pub const Sandbox = struct {
         active: std.DoublyLinkedList = .{},
         pending: u32 = 0,
         slots: [max_pending]?*Branch = @splat(null),
-        /// The last work token any run of this sandbox issued (006-host-abi H3).
+        /// The last work token any run of this runtime issued (006-host-abi H3).
         tokens: u64 = 0,
 
         const Lived = struct { path: []const u8, live: live.Live, state: live.State = .{} };
@@ -4495,7 +4495,7 @@ pub const Sandbox = struct {
             path: []const u8,
             overlay: *volume.overlay.Overlay,
             initial: u32,
-            /// The store's owner of the overlay's edits, under the sandbox id and the path.
+            /// The store's owner of the overlay's edits, under the runtime id and the path.
             stored: ?*stores.Owner = null,
         };
 
@@ -4545,7 +4545,7 @@ pub const Sandbox = struct {
             return identity;
         }
 
-        // Each overlay keeps its edits under its own head, the sandbox id, a unit separator and the
+        // Each overlay keeps its edits under its own head, the runtime id, a unit separator and the
         // mount path, so a restore finds them again. Every overlay restores before any publishes:
         // a store that answers between core calls refuses a missing block with `Gap`, and a
         // claim published before that refusal would reach the store from an open that failed.
@@ -4565,7 +4565,7 @@ pub const Sandbox = struct {
                 const gpa = self.allocator;
                 const opened = open(gpa, store, name, self.machine(), .{}, upper, claim);
                 item.stored = opened catch |err| switch (err) {
-                    // A mount that a stored sandbox did not have starts empty.
+                    // A mount that a stored runtime did not have starts empty.
                     error.NotFound => if (claim)
                         try open(gpa, store, name, self.machine(), .{}, upper, false)
                     else
@@ -4663,7 +4663,7 @@ pub const Sandbox = struct {
             };
         }
 
-        // File times read the sandbox's clock, so a replay with the same clock repeats them.
+        // File times read the runtime's clock, so a replay with the same clock repeats them.
         fn fileTime(self: *Shared) i64 {
             if (self.clock) |clock| return volume.nanoseconds(clock.wall(clock.context));
             const now: i64 = @intCast(Io.Clock.real.now(self.io).nanoseconds);
@@ -4671,7 +4671,7 @@ pub const Sandbox = struct {
             return now;
         }
 
-        // Python reads the sandbox's clock and random source, as JavaScript does, and the
+        // Python reads the runtime's clock and random source, as JavaScript does, and the
         // host's clock and entropy without them.
         fn pythonClock(context: *anyopaque, which: sdk_python.Clock) i64 {
             const self: *Shared = @ptrCast(@alignCast(context));
@@ -4773,7 +4773,7 @@ pub const Sandbox = struct {
         pub const Hop = struct {
             /// An absolute `https` URL on a granted host.
             url: []const u8,
-            /// Allocates `Response.location` and `Response.body`. The sandbox frees both.
+            /// Allocates `Response.location` and `Response.body`. The runtime frees both.
             allocator: Allocator,
             /// A longer body rejects the request with `Limit`, so stop reading past it.
             max_body: u32 = net.max_body,
@@ -4861,7 +4861,7 @@ pub const Sandbox = struct {
         /// Libraries the guest needs. The build links one image (`-Dlib`, `-Dintl`), and
         /// create returns `error.Unsupported` for a library it lacks. Node includes Web.
         lib: []const Library = &.{},
-        /// A runtime image from `images.build`, which every cell restores. Create copies it and
+        /// A setup image from `images.build`, which every cell restores. Create copies it and
         /// returns `error.InvalidImage` when `images.validate` would refuse it.
         image: ?[]const u8 = null,
         /// Locale files for the Intl formatter beyond English, one per tag. Create copies
@@ -4929,7 +4929,7 @@ pub const Sandbox = struct {
         random: ?Random = null,
     };
     pub const Exec = struct {
-        /// Names this run and starts each operation ID of its calls. On a sandbox with a
+        /// Names this run and starts each operation ID of its calls. On a runtime with a
         /// store, each `fetch` hop is saved under the name, the order of the run's `fetch`
         /// calls and the hop. A rerun with the same name returns saved replies. A hop sent
         /// without a saved reply refuses as `Uncertain` and never goes out again. Null takes
@@ -4996,21 +4996,21 @@ pub const Sandbox = struct {
     }
 
     /// The allocator and I/O implementation must outlive this owner and all active runs.
-    pub fn create(gpa: Allocator, io: Io, options: Create) Admission!Sandbox {
+    pub fn create(gpa: Allocator, io: Io, options: Create) Admission!Runtime {
         return install(gpa, io, options, true, false);
     }
 
     /// Claim a stored private volume. JavaScript starts fresh, without replaying any work.
-    pub fn restore(gpa: Allocator, io: Io, options: Create) Admission!Sandbox {
+    pub fn restore(gpa: Allocator, io: Io, options: Create) Admission!Runtime {
         return install(gpa, io, options, true, true);
     }
 
     /// Install only explicit tools. An empty list grants neither files nor JavaScript.
-    pub fn createLite(gpa: Allocator, io: Io, options: Create) Admission!Sandbox {
+    pub fn createLite(gpa: Allocator, io: Io, options: Create) Admission!Runtime {
         return install(gpa, io, options, false, false);
     }
 
-    pub fn restoreLite(gpa: Allocator, io: Io, options: Create) Admission!Sandbox {
+    pub fn restoreLite(gpa: Allocator, io: Io, options: Create) Admission!Runtime {
         return install(gpa, io, options, false, true);
     }
 
@@ -5083,7 +5083,7 @@ pub const Sandbox = struct {
         options: Create,
         defaults: bool,
         claim: bool,
-    ) Admission!Sandbox {
+    ) Admission!Runtime {
         if (claim and options.files.len != 0) return error.Unsupported;
         if ((claim or options.id != null) and options.store == null) return error.Unsupported;
         var js: ?JavaScriptOptions = null;
@@ -5273,7 +5273,7 @@ pub const Sandbox = struct {
         limits.memory_bytes = @min(memory, limits.memory_bytes orelse memory);
         return .{
             .scoped = scoped,
-            .session = .{ .runtime = .{
+            .session = .{ .view = .{
                 .allocator = shared.allocator,
                 .shared = shared,
                 .policy = policy,
@@ -5293,21 +5293,21 @@ pub const Sandbox = struct {
     }
 
     /// The owner retains each view's grants until deinit. A view can revoke its own subtree.
-    /// Why the last restore on this sandbox refused its snapshot's locales: `locale TAG
+    /// Why the last restore on this runtime refused its snapshot's locales: `locale TAG
     /// differs`, `locale TAG missing` or `locale TAG extra`, or empty. A restore that returns
     /// `error.StaleSnapshot` for another reason leaves it empty.
-    pub fn localeRefusal(self: *const Sandbox) []const u8 {
+    pub fn localeRefusal(self: *const Runtime) []const u8 {
         const shared = self.owner;
         assert(shared.refusal_len <= refusal_bytes);
         return shared.refusal[0..shared.refusal_len];
     }
 
-    pub fn scope(self: Sandbox, options: Scope) Admission!View {
+    pub fn scope(self: Runtime, options: Scope) Admission!View {
         return self.js.scoped.link.scope(options);
     }
 
-    /// The TypeScript declaration of the tools this sandbox grants, owned by the caller.
-    pub fn declarations(self: Sandbox, gpa: Allocator) Allocator.Error![]u8 {
+    /// The TypeScript declaration of the tools this runtime grants, owned by the caller.
+    pub fn declarations(self: Runtime, gpa: Allocator) Allocator.Error![]u8 {
         return declare(self.owner, self.capabilities, gpa);
     }
 
@@ -5373,16 +5373,16 @@ pub const Sandbox = struct {
     }
 
     /// Invoke a custom action. Its reply borrows the input or the provider's bytes.
-    pub fn invoke(self: Sandbox, options: Invoke) (Admission || Io.Cancelable)!Answer {
+    pub fn invoke(self: Runtime, options: Invoke) (Admission || Io.Cancelable)!Answer {
         return self.js.scoped.link.branch().policy.?.borrow().invoke(options);
     }
 
     /// Admit `invoke` without running its handler. The caller owns the result.
-    pub fn invoking(self: Sandbox, options: Invoke) (Admission || Io.Cancelable)!*Invoking {
+    pub fn invoking(self: Runtime, options: Invoke) (Admission || Io.Cancelable)!*Invoking {
         return Invoking.begin(self.js.scoped.link.branch().policy.?.borrow(), options);
     }
 
-    pub fn close(self: Sandbox) void {
+    pub fn close(self: Runtime) void {
         const shared = self.owner;
         _ = shared.stopping.fetchAdd(1, .acquire);
         defer _ = shared.stopping.fetchSub(1, .release);
@@ -5393,7 +5393,7 @@ pub const Sandbox = struct {
         shared.wakeClosed();
     }
 
-    pub fn deinit(self: *Sandbox) void {
+    pub fn deinit(self: *Runtime) void {
         const shared = self.owner;
         self.close();
         assert(shared.active.first == null);
@@ -5503,7 +5503,7 @@ pub const Sandbox = struct {
                 if (std.mem.eql(u8, spec.name, tool_name)) break spec.sync;
             } else false;
             self.invocation = .{
-                .sandbox = child_view,
+                .runtime = child_view,
                 .id = call.id,
                 .name = call.tool,
                 .input = call.input,
@@ -5585,7 +5585,7 @@ pub const Sandbox = struct {
         fn waiting(self: Link, lang: script.Language, request: script.Request) Admission!?Cell {
             assert(request.exec == true);
             if (!has_scripts) return null;
-            const runtime: CellContext = runtime: {
+            const view: CellContext = view: {
                 const b = self.branch();
                 const shared = b.shared;
                 shared.mutex.lockUncancelable(shared.io);
@@ -5595,10 +5595,10 @@ pub const Sandbox = struct {
                 if (p.closedLocked()) return error.Closed;
                 if (!contains(p.grants.languages, @tagName(lang))) return error.Denied;
                 if (!shared.lazy(p)) return null;
-                break :runtime .{ .allocator = shared.allocator, .shared = shared, .policy = p, .interpreter = lang };
+                break :view .{ .allocator = shared.allocator, .shared = shared, .policy = p, .interpreter = lang };
             };
-            assert(runtime.interpreter != null);
-            return try Cell.spawnRequest(runtime, request, .{});
+            assert(view.interpreter != null);
+            return try Cell.spawnRequest(view, request, .{});
         }
 
         fn branch(self: Link) *Branch {
@@ -5674,7 +5674,7 @@ pub const Sandbox = struct {
 
         fn toolNames(self: Policy, gpa: Allocator) Allocator.Error!Names {
             const tools = self.grants.tools;
-            // Guests reach JavaScript and Python, not the shell, through `sandbox`.
+            // Guests reach JavaScript and Python, not the shell, through `tools`.
             const js: u32 = @intFromBool(contains(self.grants.languages, "js"));
             const py: u32 = @intFromBool(contains(self.grants.languages, "py"));
             const count = js + py + @intFromBool(self.files) + tools.len;
@@ -5967,7 +5967,7 @@ pub const Sandbox = struct {
         /// whether the utility takes its options and whether the grants allow each path and
         /// URL. The verdicts follow `spawn` unless `options.exec` asks for `exec`'s, whose
         /// host answers no command, so a tool or `python -c` is unknown there. The caller owns
-        /// the inspection and deinits it before the sandbox.
+        /// the inspection and deinits it before the runtime.
         pub fn inspect(self: Shell, source: []const u8, options: Inspect) Admission!Inspection {
             const b = self.link.branch();
             const owner = b.shared;
@@ -5979,7 +5979,7 @@ pub const Sandbox = struct {
             if (!contains(p.grants.languages, "sh")) return error.Denied;
             const files = p.files and owner.tree != null;
             const limits = p.grants.limits;
-            var job: Sandbox.Job = .{ .shared = owner, .policy = p };
+            var job: Runtime.Job = .{ .shared = owner, .policy = p };
             const spawned = !options.exec;
             const py = sdk_python.available and contains(p.grants.languages, "py");
             var scratch = Arena.init(owner.allocator);
@@ -6013,7 +6013,7 @@ pub const Sandbox = struct {
 
         /// Whether `name` routes to a tool the host registered on the view.
         fn registered(context: ?*anyopaque, name: []const u8) bool {
-            const job: *Sandbox.Job = @ptrCast(@alignCast(context.?));
+            const job: *Runtime.Job = @ptrCast(@alignCast(context.?));
             assert(name.len > 0);
             const route = job.action(.{ .id = 0, .tool = name, .input = "null" }) orelse
                 return false;
@@ -6022,7 +6022,7 @@ pub const Sandbox = struct {
 
         /// Whether the view's network grant names the host of `url`.
         fn granted(context: ?*anyopaque, url: []const u8) bool {
-            const job: *Sandbox.Job = @ptrCast(@alignCast(context.?));
+            const job: *Runtime.Job = @ptrCast(@alignCast(context.?));
             assert(url.len > 0);
             return net.granted(url, job.policy.grants.net);
         }
@@ -6257,7 +6257,7 @@ pub const Sandbox = struct {
         view: Link,
         /// Charges each operation to the enclosing run's calls. Only a handler's view sets it.
         metered: bool = false,
-        /// Nanoseconds that replace the sandbox's clock for this view's writes. Node `fs` in
+        /// Nanoseconds that replace the runtime's clock for this view's writes. Node `fs` in
         /// a cell sets the cell's own clock, which a deterministic cell repeats on replay.
         time: ?i64 = null,
         /// The operation ID that each change this view sends a backend carries, as
@@ -6399,7 +6399,7 @@ pub const Sandbox = struct {
         /// One read-only mount's edits, from `changes` or for `apply`.
         pub const Changes = volume.overlay.Overlay.Changes;
 
-        /// The edits to the read-only backend at `mount`, which the sandbox keeps in its
+        /// The edits to the read-only backend at `mount`, which the runtime keeps in its
         /// private tree. The arena owns the result. A path that names no read-only mount fails
         /// with `NotFound`, and a view without a read grant on it with `Denied`.
         pub fn changes(self: *const Files, arena: Allocator, mount: []const u8) Admission!Changes {
@@ -6415,7 +6415,7 @@ pub const Sandbox = struct {
 
         /// One Hand's edits and the record of the mount it started from.
         pub const Apply = struct {
-            /// The Hand's `changes`, read from its own sandbox.
+            /// The Hand's `changes`, read from its own runtime.
             changes: Changes,
             /// The record the Hand started from, as `changes` returned it here.
             base: Changes,
@@ -6432,7 +6432,7 @@ pub const Sandbox = struct {
         };
 
         /// Apply a Hand's edits to the read-only mount at `mount` against the base it started
-        /// from, all or none. A path the Hand left as the base showed keeps this sandbox's
+        /// from, all or none. A path the Hand left as the base showed keeps this runtime's
         /// newer edit. A path both sides changed differently, or a backend revision that
         /// differs from either record's, returns a conflict and changes nothing. A store
         /// commits every change at once. The backend never changes. A view without a write
@@ -6614,7 +6614,7 @@ pub const Sandbox = struct {
         };
 
         /// Read at most `length` bytes from `offset` into `output`. A host that holds borrowed
-        /// bytes past the call must make no other call on the sandbox first.
+        /// bytes past the call must make no other call on the runtime first.
         pub fn readWindow(self: *const Files, options: Window) Admission![]const u8 {
             assert(options.output != .buffer);
             const reply = try self.call(.{
@@ -7010,16 +7010,16 @@ pub const Sandbox = struct {
             // `create` takes the previous cell, so each return before it releases the cell here.
             var spare = options.previous;
             errdefer if (spare) |old| old.deinit();
-            try self.session.runtime.owner(null);
+            try self.session.view.owner(null);
             if (options.answers.len != 0 and options.deterministic == null) return error.Limit;
             // A replay must issue the recorded run's operation IDs, so it repeats the run's `id`.
             if (options.answers.len != 0 and options.id == null) return error.Diverged;
             // A sync answer's value reaches the guest as is, so it must be JSON.
             for (options.answers) |answer| if (answer.sync) {
-                if (!try std.json.validate(self.session.runtime.allocator, answer.value)) return error.InvalidJson;
+                if (!try std.json.validate(self.session.view.allocator, answer.value)) return error.InvalidJson;
             };
             spare = null;
-            var cell = try self.session.runtime.create(.{
+            var cell = try self.session.view.create(.{
                 .all_tools = options.all_tools,
                 .bytes = options.bytes,
                 .context = options.context,
@@ -7055,7 +7055,7 @@ pub const Sandbox = struct {
 
         /// Restore with a heap size and tighter budgets within the runtime's ceilings.
         pub fn restoreWith(self: *const JavaScript, snapshot: []const u8, limits: Limits) Error!Cell {
-            var cell = try self.session.runtime.thaw(snapshot, false, limits);
+            var cell = try self.session.view.thaw(snapshot, false, limits);
             cell.setManual(true);
             cell.unnamed = true;
             return cell;
@@ -7064,7 +7064,7 @@ pub const Sandbox = struct {
         /// The first `next` delivers journaled replies in order, or returns the saved wait
         /// without repeating its events. Changes to the workspace or grants refuse it.
         pub fn restoreCheckpoint(self: *const JavaScript, bytes: []const u8, replies: []const Cell.Delivery) Error!Cell {
-            return Checkpoint.restore(self.session.runtime, bytes, replies);
+            return Checkpoint.restore(self.session.view, bytes, replies);
         }
     };
 
@@ -7410,7 +7410,7 @@ pub const Sandbox = struct {
             var view = child.borrow();
             view.fs.metered = true;
             const answer = try handler.run(handler.context, self.shared.io, .{
-                .sandbox = view,
+                .runtime = view,
                 .id = call.id,
                 .name = call.tool,
                 .input = call.input,
@@ -7454,7 +7454,7 @@ pub const Sandbox = struct {
 
         const Receipts = struct { owner: *stores.Owner, run: []const u8, sequence: u32 };
 
-        // A named run on a stored sandbox numbers its fetch calls across the call tree.
+        // A named run on a stored runtime numbers its fetch calls across the call tree.
         fn receipts(self: *Job) ?Receipts {
             const shared = self.shared;
             shared.mutex.lockUncancelable(shared.io);
@@ -7568,7 +7568,7 @@ pub const Sandbox = struct {
         }
 
         /// `py.exec` from a guest: `{source, stdin?, argv?}` in, and `{exitCode, stdout, stderr}`
-        /// out, as `Sandbox.Python.run` runs it with the job's view. When a lazy file can make
+        /// out, as `Runtime.Python.run` runs it with the job's view. When a lazy file can make
         /// the script wait, `Machine.dispatch` enters it in the calling cell instead.
         fn python(self: *Job, input: []const u8, caller: Caller) ![]const u8 {
             const gpa = self.shared.allocator;
@@ -7585,7 +7585,7 @@ pub const Sandbox = struct {
                 error.OutOfMemory => error.OutOfMemory,
                 else => error.Unsupported,
             };
-            const python_view: Sandbox.Python = .{ .link = self.policy.branch.? };
+            const python_view: Runtime.Python = .{ .link = self.policy.branch.? };
             var stepping = try python_view.beginWith(request.source, .{
                 .stdin = request.stdin,
                 .argv = request.argv,
@@ -7597,7 +7597,7 @@ pub const Sandbox = struct {
         }
 
         /// `sh.exec` from a guest: the source as a JSON string in, and the reply `python`
-        /// returns, as `Sandbox.Shell.run` runs it with the job's view. A lazy mount enters it
+        /// returns, as `Runtime.Shell.run` runs it with the job's view. A lazy mount enters it
         /// in the calling cell, as `python` describes.
         fn sh(self: *Job, input: []const u8, caller: Caller) ![]const u8 {
             // A core without the shell never grants `sh`, so it links no script runner.
@@ -7611,7 +7611,7 @@ pub const Sandbox = struct {
                 error.OutOfMemory => error.OutOfMemory,
                 else => error.Unsupported,
             };
-            const shell_view: Sandbox.Shell = .{ .link = self.policy.branch.? };
+            const shell_view: Runtime.Shell = .{ .link = self.policy.branch.? };
             var stepping = try shell_view.beginWith(source, caller);
             defer stepping.deinit();
             var result = try stepping.finish();
@@ -7661,7 +7661,7 @@ pub const Sandbox = struct {
         }
     };
 
-    /// Host work the step core leaves to its owner. A token is unique within the sandbox.
+    /// Host work the step core leaves to its owner. A token is unique within the runtime.
     pub const Work = struct {
         token: u64,
         kind: Kind,
@@ -8241,7 +8241,7 @@ pub const Sandbox = struct {
                         error.InvalidInput => .{ .message = "Invalid search input" },
                     };
                 const granted = job.policy.grants.tools;
-                const entries = try Sandbox.searchEntries(scratch, m.shared, granted);
+                const entries = try Runtime.searchEntries(scratch, m.shared, granted);
                 const bytes = sdk_search.run(scratch, entries, request) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     error.InvalidInput => unreachable,
@@ -8335,7 +8335,7 @@ pub const Sandbox = struct {
             var view = grant.policy.borrow();
             view.fs.metered = true;
             try m.issue(node, call.id, kind, .{ .tool = .{ .action = handler, .invocation = .{
-                .sandbox = view,
+                .runtime = view,
                 .id = call.id,
                 .name = grant.tool,
                 .input = grant.input,
@@ -8513,7 +8513,7 @@ pub const Sandbox = struct {
                     try m.issue(node, id, .{ .fetch = state }, .{ .fetch = state.url });
                     return false;
                 };
-                // The sandbox's lock orders receipt commits with file commits on one head.
+                // The runtime's lock orders receipt commits with file commits on one head.
                 const claimed = claimed: {
                     const shared = m.shared;
                     shared.mutex.lockUncancelable(shared.io);

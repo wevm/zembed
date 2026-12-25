@@ -18,16 +18,16 @@ const read: L.Request = .{ .id = "read", .path = "/w/log", .op = .read };
 
 pub fn main(init: std.process.Init) !void {
     var worker = Worker{ .file = .{ .len = 0 } };
-    var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+    var runtime = try sdk.Runtime.createLite(init.gpa, init.io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{ .mounts = &.{.{ .path = "/w", .live = .{
             .binding = original,
             .max_bytes = 16,
             .worker = worker.adapter(),
         } }} }) },
     });
-    defer box.deinit();
+    defer runtime.deinit();
     // Guest calls never reach the worker, and installation claims nothing.
-    var guest = try box.js.exec(
+    var guest = try runtime.js.exec(
         \\try { await tools.fs.readFile('/w/log', 'utf8') } catch (error) { text(error.message) }
     , .{});
     defer guest.deinit();
@@ -36,7 +36,7 @@ pub fn main(init: std.process.Init) !void {
     var arena_state: std.heap.ArenaAllocator = .init(init.gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const old = try box.fs.claim("/w");
+    const old = try runtime.fs.claim("/w");
     try equal("AB", (try old.execute(arena, append)).bytes);
     try fails(error.Conflict, old.execute(arena, .{
         .id = "stale",
@@ -47,10 +47,10 @@ pub fn main(init: std.process.Init) !void {
     }));
     try equal("AB", worker.file.slice());
     worker.actual.workspace = "other";
-    try fails(error.Denied, box.fs.claim("/w"));
+    try fails(error.Denied, runtime.fs.claim("/w"));
     try expect(worker.epoch == 1);
     worker.actual = original;
-    const current = try box.fs.claim("/w");
+    const current = try runtime.fs.claim("/w");
     try fails(error.Fenced, old.execute(arena, append));
     _ = try current.execute(arena, .{ .id = "c", .path = "/w/log", .op = .append, .bytes = "C" });
     const saved = try current.execute(arena, append);
@@ -72,10 +72,10 @@ pub fn main(init: std.process.Init) !void {
     worker.transaction_binding = false;
     try fails(error.Denied, current.execute(arena, read));
     worker.transaction_binding = true;
-    try restrictions(&box, arena);
+    try restrictions(&runtime, arena);
     try schedules(init, arena);
     try defaults(init, arena);
-    box.close();
+    runtime.close();
     try fails(error.Closed, current.execute(arena, read));
     var line: [80]u8 = undefined;
     const text = try std.fmt.bufPrint(&line, "saved {s}, current {s}, fenced, denied\n", .{
@@ -85,11 +85,11 @@ pub fn main(init: std.process.Init) !void {
 }
 
 // A view's own grants bound its claim: no fs tool, no claim, and a reader cannot append.
-fn restrictions(box: *sdk.Sandbox, arena: std.mem.Allocator) !void {
-    const none = try box.scope(.{ .tools = &.{"js"} });
+fn restrictions(runtime: *sdk.Runtime, arena: std.mem.Allocator) !void {
+    const none = try runtime.scope(.{ .tools = &.{"js"} });
     try fails(error.Denied, none.fs.claim("/w"));
-    try fails(error.NotFound, box.fs.claim("/work"));
-    const reader = try box.scope(.{ .permissions = .{ .read = &.{"/w"}, .write = &.{} } });
+    try fails(error.NotFound, runtime.fs.claim("/work"));
+    const reader = try runtime.scope(.{ .permissions = .{ .read = &.{"/w"}, .write = &.{} } });
     const session = try reader.fs.claim("/w");
     try fails(error.Denied, session.execute(arena, append));
     try equal("ABC", (try session.execute(arena, read)).bytes);
@@ -100,7 +100,7 @@ fn restrictions(box: *sdk.Sandbox, arena: std.mem.Allocator) !void {
     try fails(error.Denied, session.execute(arena, invalid));
     invalid = append;
     invalid.bytes = "0123456789abcdefg";
-    try fails(error.Limit, (try box.fs.claim("/w")).execute(arena, invalid));
+    try fails(error.Limit, (try runtime.fs.claim("/w")).execute(arena, invalid));
 }
 
 // A worker with only `execute`, or one that answers `binding` and `claim` with `Unsupported`,
@@ -119,20 +119,20 @@ fn defaults(init: std.process.Init, arena: std.mem.Allocator) !void {
             adapter.binding = Plain.binding;
             adapter.claim = Plain.claim;
         }
-        var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+        var runtime = try sdk.Runtime.createLite(init.gpa, init.io, .{
             .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/w", .live = .{
                 .binding = if (case.bound) original else null,
                 .max_bytes = 16,
                 .worker = adapter,
             } }} })},
         });
-        defer box.deinit();
-        const old = try box.fs.claim("/w");
-        const current = try box.fs.claim("/w");
+        defer runtime.deinit();
+        const old = try runtime.fs.claim("/w");
+        const current = try runtime.fs.claim("/w");
         try fails(error.Fenced, old.execute(arena, read));
         try expect(worker.epochs.len == 0);
         _ = try current.execute(arena, read);
-        _ = try (try box.fs.claim("/w")).execute(arena, read);
+        _ = try (try runtime.fs.claim("/w")).execute(arena, read);
         try std.testing.expectEqualSlices(u32, &.{ 2, 3 }, worker.epochs.slice());
         try expect(worker.refusals == case.refusals);
     }
@@ -171,15 +171,15 @@ const Plain = struct {
 fn schedules(init: std.process.Init, arena: std.mem.Allocator) !void {
     for (0..3) |peer_at| for (0..3) |cut| {
         var worker = Worker{};
-        var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+        var runtime = try sdk.Runtime.createLite(init.gpa, init.io, .{
             .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/w", .live = .{
                 .binding = original,
                 .max_bytes = 16,
                 .worker = worker.adapter(),
             } }} })},
         });
-        defer box.deinit();
-        const first = try box.fs.claim("/w");
+        defer runtime.deinit();
+        const first = try runtime.fs.claim("/w");
         if (peer_at == 0) try worker.peer('B');
         worker.delayed = peer_at == 1;
         const requests = [_]L.Request{
@@ -188,7 +188,7 @@ fn schedules(init: std.process.Init, arena: std.mem.Allocator) !void {
         };
         _ = try first.bulk(arena, requests[0..cut]);
         if (peer_at == 2) try worker.peer('B');
-        _ = try (try box.fs.claim("/w")).bulk(arena, &requests);
+        _ = try (try runtime.fs.claim("/w")).bulk(arena, &requests);
         const expected = [_][]const u8{ "ABCD", "ACBD", "ACDB" };
         try equal(expected[if (peer_at == 2) cut else 0], worker.file.slice());
         try expect(worker.used == 2);

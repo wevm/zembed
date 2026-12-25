@@ -7,11 +7,11 @@ use std::{
     task::{Context, Poll, Wake},
     thread::{self, Thread},
 };
-use zembed::{Clock, Event, Output, Random, Sandbox, SpawnOptions, Status, sandbox};
+use zembed::{Clock, Event, Output, Random, Runtime, SpawnOptions, Status, runtime};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // These fixed values suit replay, not cryptographic use.
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         clock: Some(Clock {
             wall: Arc::new(|| 1_700_000_000_000.0),
             monotonic: Arc::new(|| 42.0),
@@ -23,14 +23,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 true
             }),
         }),
-        tools: vec![sandbox::JavaScriptOptions::default().into()],
-        ..sandbox::Create::default()
+        tools: vec![runtime::JavaScriptOptions::default().into()],
+        ..runtime::Create::default()
     })?;
     let source = "text([Date.now(), performance.now(), Math.random()]);
         text(crypto.getRandomValues(new Uint8Array(1))[0]);";
     // Fresh runs and manual cells read the same sources.
-    let fresh = block_on(sandbox.js.exec(source))?;
-    let cell = sandbox.js.spawn_with(source, SpawnOptions::default())?;
+    let fresh = block_on(runtime.js.exec(source))?;
+    let cell = runtime.js.spawn_with(source, SpawnOptions::default())?;
     let state = cell.state();
     let expected = [
         Output::Text("[1700000000000,0,0.25]".into()),

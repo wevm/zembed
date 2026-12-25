@@ -3,11 +3,11 @@ const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
-    defer sandbox.deinit();
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{});
+    defer runtime.deinit();
 
     // The source stays fixed. Only the context changes between cells.
-    var cell = try sandbox.js.spawn(
+    var cell = try runtime.js.spawn(
         \\import * as cell from 'zembed:cell'
         \\const data = cell.bytes.take('input')
         \\cell.emit('progress', { user: cell.context.user, length: data.length })

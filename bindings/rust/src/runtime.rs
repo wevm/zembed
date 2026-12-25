@@ -1,4 +1,4 @@
-//! Scoped JavaScript and private files on the sandbox core. Dropping the owner closes its
+//! Scoped JavaScript and private files on the runtime core. Dropping the owner closes its
 //! views. The core owns every grant, budget and rule, and this module translates.
 pub mod files;
 pub use crate::native::Store;
@@ -27,7 +27,7 @@ pub struct Invocation {
     /// call.
     pub operation_id: String,
     /// A scoped view that expires when the handler returns or its future drops.
-    pub sandbox: Arc<View>,
+    pub runtime: Arc<View>,
 }
 
 /// A synchronous action takes only its input and returns at once.
@@ -61,7 +61,7 @@ enum ToolKind {
     Filesystem(FsOptions),
 }
 
-/// Register the private filesystem. Use [`Sandbox::create_lite`] to omit JavaScript.
+/// Register the private filesystem. Use [`Runtime::create_lite`] to omit JavaScript.
 pub fn fs() -> Tool {
     FsOptions::default().into()
 }
@@ -114,7 +114,7 @@ pub fn search() -> Tool {
     Tool(ToolKind::Search)
 }
 
-/// Let guest `fetch` reach the hosts in `permissions.net` through `transport`. The sandbox
+/// Let guest `fetch` reach the hosts in `permissions.net` through `transport`. The runtime
 /// checks each hop, including every redirect, before the transport sees it, and follows at
 /// most five redirects. Guests need the `web` feature. A host grant without this tool fails
 /// creation as [`HostError::Unsupported`].
@@ -162,7 +162,7 @@ pub struct JavaScriptOptions {
     /// Libraries the guest needs. Creation returns [`HostError::Unsupported`] for a library
     /// this build does not link.
     pub lib: Vec<Library>,
-    /// A runtime image from [`crate::image::build`] that every cell starts from. Creation
+    /// A setup image from [`crate::image::build`] that every cell starts from. Creation
     /// returns [`HostError::InvalidImage`] for an image another build wrote.
     pub image: Option<Arc<[u8]>>,
     /// Intl locale files beyond English, or [`Locales::builtin`] for every locale the core
@@ -203,7 +203,7 @@ impl Locales {
     /// Every locale the native core embeds, all 59 files of `src/intl/data`. The core reads
     /// them in place, with no copy across the boundary and no SHA-256 at creation, and binds
     /// each tag and SHA-256 into snapshots as supplying the same files does. A snapshot taken
-    /// with them restores in a TypeScript sandbox given those 59 files, which the Wasm core
+    /// with them restores in a TypeScript runtime given those 59 files, which the Wasm core
     /// needs, since it embeds English alone.
     #[must_use]
     pub fn builtin() -> Self {
@@ -374,7 +374,7 @@ pub fn javascript() -> Tool {
 /// Per-run ceilings. An omitted field inherits its parent ceiling.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Positive fuel units including setup. A sandbox defaults to 100 million and grants at
+    /// Positive fuel units including setup. A runtime defaults to 100 million and grants at
     /// most ten billion. Manual cells and sessions need at least 20,000 and round down to
     /// multiples of 10,000.
     pub fuel: Option<u64>,
@@ -462,7 +462,7 @@ impl Scope {
 /// Inputs for a fresh JavaScript module.
 #[derive(Default)]
 pub struct Exec<'a> {
-    /// Name this run. Every operation ID of its calls starts with it. On a sandbox with a
+    /// Name this run. Every operation ID of its calls starts with it. On a runtime with a
     /// store, each `fetch` hop is saved under the name, the order of the run's `fetch` calls
     /// and the hop. A rerun with the same name returns saved replies. A hop sent without a
     /// saved reply refuses as `Uncertain` and never goes out again. Defaults to 16 random hex
@@ -613,7 +613,7 @@ pub enum HostError {
     Syntax,
     /// Invalid registration.
     Unsupported,
-    /// The runtime image belongs to another build or library, or its bytes are damaged.
+    /// The setup image belongs to another build or library, or its bytes are damaged.
     InvalidImage,
     /// A locale file is damaged, names another tag than its key, or repeats a tag.
     InvalidLocale,
@@ -887,7 +887,7 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
     Ok(out)
 }
 
-/// What a sandbox's views share: the core owner, the handlers it dispatches and the wakers of
+/// What a runtime's views share: the core owner, the handlers it dispatches and the wakers of
 /// the drives waiting on host work.
 pub(crate) struct Shared {
     pub(crate) owner: Arc<Owner>,
@@ -949,21 +949,21 @@ impl Invocation {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let sandbox = Arc::new(View::new(handle, Arc::clone(shared)));
+        let runtime = Arc::new(View::new(handle, Arc::clone(shared)));
         Some((
             name,
             Self {
                 id,
                 operation_id,
-                sandbox,
+                runtime,
             },
             input,
         ))
     }
 }
 
-/// Sandbox owner. Views share its tools and lifetime.
-pub struct Sandbox {
+/// Runtime owner. Views share its tools and lifetime.
+pub struct Runtime {
     /// The selected machine name, absent without a store.
     pub id: Option<String>,
     /// The owner can also drive cells and persistent sessions.
@@ -1051,7 +1051,7 @@ impl Deref for JavaScript {
     }
 }
 
-impl Sandbox {
+impl Runtime {
     /// Start JavaScript and private files with default ceilings.
     ///
     /// # Errors
@@ -1139,15 +1139,15 @@ impl Sandbox {
 
     // A synchronous open already prepared every repository whose backend answers at once.
     async fn prepared(options: Create, restore: bool, lite: bool) -> Result<Self, HostError> {
-        let (sandbox, repositories) = Self::open(options, restore, lite)?;
+        let (runtime, repositories) = Self::open(options, restore, lite)?;
         if repositories {
-            sandbox.fs.prepare().await?;
+            runtime.fs.prepare().await?;
         }
-        Ok(sandbox)
+        Ok(runtime)
     }
 
     fn install(options: Create, restore: bool, lite: bool) -> Result<Self, HostError> {
-        Self::open(options, restore, lite).map(|(sandbox, _)| sandbox)
+        Self::open(options, restore, lite).map(|(runtime, _)| runtime)
     }
 
     fn open(options: Create, restore: bool, lite: bool) -> Result<(Self, bool), HostError> {
@@ -1192,11 +1192,11 @@ impl Sandbox {
             network: installed.network,
         });
         let view = View::new(Handle::owner(&owner), shared);
-        let sandbox = Self {
+        let runtime = Self {
             id: view.handle.id(),
             js: JavaScript { view },
         };
-        Ok((sandbox, repositories))
+        Ok((runtime, repositories))
     }
 
     /// The owner's network receipts of named runs. Only the owner holds them.
@@ -1213,14 +1213,14 @@ impl Sandbox {
     }
 }
 
-impl Deref for Sandbox {
+impl Deref for Runtime {
     type Target = View;
     fn deref(&self) -> &View {
         &self.js.view
     }
 }
 
-impl Drop for Sandbox {
+impl Drop for Runtime {
     fn drop(&mut self) {
         self.close();
     }
@@ -1342,7 +1342,7 @@ pub enum CommandKind {
     Builtin,
     /// A function of the script.
     Function,
-    /// A utility the shell provides, or `python -c` when spawn runs Python in the sandbox.
+    /// A utility the shell provides, or `python -c` when spawn runs Python in the runtime.
     Utility,
     /// A tool the host registered.
     Tool,
@@ -1463,7 +1463,7 @@ impl Shell {
         serde_json::from_slice(&text).map_err(|_| HostError::Unsupported)
     }
 
-    /// Run one script on the view's files. The shell runs its utilities in the sandbox and
+    /// Run one script on the view's files. The shell runs its utilities in the runtime and
     /// never starts a host program.
     ///
     /// # Errors

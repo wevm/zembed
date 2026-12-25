@@ -3,7 +3,7 @@
 import Zembed
 
 // These fixed values suit replay, not cryptographic use.
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(
     tools: [javascript()],
     clock: Clock(wall: { 1_700_000_000_000 }, monotonic: { 42 }),
@@ -16,8 +16,8 @@ let source = """
   text(crypto.getRandomValues(new Uint8Array(1))[0]);
   """
 // Fresh runs and manual cells read the same sources.
-let fresh = try await sandbox.js.exec(source)
-let state = try sandbox.js.spawn(source).state
+let fresh = try await runtime.js.exec(source)
+let state = try runtime.js.spawn(source).state
 let expected: [Output] = [.text("[1700000000000,0,0.25]"), .text("7")]
 precondition(state.status == .ok)
 precondition(state.events == expected.map(Event.output))

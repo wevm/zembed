@@ -10,15 +10,15 @@ pub fn main(init: std.process.Init) !void {
     try input.interface.readSliceAll(&key);
     var store = try sdk.stores.sqlite(args[1], key);
     defer store.deinit();
-    var sandbox = try sdk.Sandbox.restore(init.gpa, init.io, .{ .store = &store });
-    defer sandbox.deinit();
+    var runtime = try sdk.Runtime.restore(init.gpa, init.io, .{ .store = &store });
+    defer runtime.deinit();
     var buf: [4]u8 = undefined;
-    const log: sdk.Sandbox.Files.Lines = .{ .path = "log", .buffer = &buf };
-    const current = try sandbox.fs.readText(log);
+    const log: sdk.Runtime.Files.Lines = .{ .path = "log", .buffer = &buf };
+    const current = try runtime.fs.readText(log);
     try std.testing.expectEqualStrings(args[2], current.text);
     var original = current.file;
     original.version.revision = 2;
-    const result = try sandbox.fs.edit(.{
+    const result = try runtime.fs.edit(.{
         .file = original,
         .old_text = "A",
         .new_text = "B",
@@ -26,5 +26,5 @@ pub fn main(init: std.process.Init) !void {
     });
     try std.testing.expect(result == .committed);
     try std.testing.expectEqual(3, result.committed.version.revision);
-    try std.testing.expectEqualStrings("B", (try sandbox.fs.readText(log)).text);
+    try std.testing.expectEqualStrings("B", (try runtime.fs.readText(log)).text);
 }

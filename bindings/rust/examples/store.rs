@@ -7,8 +7,8 @@ use std::{
     thread::{self, Thread},
 };
 use zembed::{
-    Sandbox,
-    sandbox::{Create, HostError, Store, files::EditRequest},
+    Runtime,
+    runtime::{Create, HostError, Store, files::EditRequest},
 };
 
 fn main() -> Result<(), HostError> {
@@ -29,26 +29,26 @@ async fn run() -> Result<(), HostError> {
     }
     .install();
     let store = Store::memory()?;
-    let sandbox = Sandbox::create(Create {
+    let runtime = Runtime::create(Create {
         files: vec![("/work/log".into(), b"A".to_vec())],
         store: Some(store.clone()),
         ..Create::default()
     })?;
-    let file = sandbox.fs.read_text("log", None).await?.file;
+    let file = runtime.fs.read_text("log", None).await?.file;
     let request = Some(EditRequest {
         stream: "review",
         sequence: 1,
     });
-    let first = sandbox
+    let first = runtime
         .fs
         .edit_with_request(&file, "A", "B", false, request)
         .await?;
-    let next = Sandbox::restore(Create {
+    let next = Runtime::restore(Create {
         store: Some(store),
         ..Create::default()
     })?;
     assert_eq!(
-        sandbox.fs.read_text("log", None).await,
+        runtime.fs.read_text("log", None).await,
         Err(HostError::OwnershipLost)
     );
     next.fs.append_file(b"log", b"C").await?;

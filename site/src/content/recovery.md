@@ -9,7 +9,7 @@ flowchart LR
 ```
 
 1. **Record intent.** Commit the [checkpoint](#snapshots), journal position and requests in one transaction. Check the previous generation.
-2. **Release the cell.** Close the sandbox. Send a Hand only its request and stable operation ID.
+2. **Release the cell.** Close the runtime. Send a Hand only its request and stable operation ID.
 3. **Record the outcome.** Match the operation ID and input. If the outcome is unknown, reconcile with the service instead of retrying.
 4. **Resume.** Restore with the recorded replies in delivery order, then commit the next wait.
 
@@ -18,7 +18,7 @@ flowchart LR
 |`ready`|Claim the request. Only the winner sends it.|
 |`claimed`|Look up the receipt. Without one, stop with `uncertain`.|
 |`answered`|Restore and deliver the recorded reply.|
-|Final result|Return it without a sandbox.|
+|Final result|Return it without a runtime.|
 
 **A store commits files separately.** If the Brain crashes after a guest appends a line, the old checkpoint fails with `stale-snapshot`. Check the committed file first, since restarting the source could append the line twice.
 
@@ -28,25 +28,25 @@ flowchart LR
 
 ```ts
 // Start the order over when another release wrote its checkpoint.
-import { Errors, Sandbox } from 'zembed'
+import { Errors, Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 const order = `
   const subtotal = 48
   return subtotal + await tools.freight('Lisbon')`
-using saved = sandbox.js.spawn(order)
+using saved = runtime.js.spawn(order)
 await saved.next()
 const checkpoint = await saved.checkpoint()
 checkpoint[3] = 0x34 // The format byte the previous release wrote.
 
 using resumed = (() => {
   try {
-    return sandbox.js.restore({ checkpoint })
+    return runtime.js.restore({ checkpoint })
   } catch (error) {
     // [!code highlight:3]
     if (!(error instanceof Errors.IncompatibleError)) throw error
     console.log(error.reason) // format
-    return sandbox.js.spawn(order)
+    return runtime.js.spawn(order)
   }
 })()
 ```
@@ -54,7 +54,7 @@ using resumed = (() => {
 ```zig
 // Start the order over when another release wrote its checkpoint.
 const checkpoint = save: {
-    var saved = try sandbox.js.spawn(order, .{});
+    var saved = try runtime.js.spawn(order, .{});
     defer saved.deinit();
     _ = try saved.next();
     break :save try saved.checkpoint();
@@ -62,12 +62,12 @@ const checkpoint = save: {
 defer init.gpa.free(checkpoint);
 checkpoint[3] = '4'; // The format byte the previous release wrote.
 
-const restored = sandbox.js.restoreCheckpoint(checkpoint, &.{});
+const restored = runtime.js.restoreCheckpoint(checkpoint, &.{});
 var resumed = restored catch |err| switch (err) {
     // [!code highlight:4]
     error.IncompatibleFormat => again: {
         std.debug.print("{t}\n", .{err}); // IncompatibleFormat
-        break :again try sandbox.js.spawn(order, .{});
+        break :again try runtime.js.spawn(order, .{});
     },
     else => return err,
 };
@@ -77,19 +77,19 @@ defer resumed.deinit();
 ```rust
 // Start the order over when another release wrote its checkpoint.
 let mut checkpoint = {
-    let mut saved = sandbox.js.spawn(order)?;
+    let mut saved = runtime.js.spawn(order)?;
     saved.next().await?;
     saved.checkpoint()?
 };
 // The format byte the previous release wrote.
 *checkpoint.get_mut(3).ok_or("short checkpoint")? = b'4';
 
-let restored = sandbox.js.restore_checkpoint(&checkpoint, &[]);
+let restored = runtime.js.restore_checkpoint(&checkpoint, &[]);
 let mut resumed = match restored {
     // [!code highlight:4]
     Err(Error::Incompatible(reason @ Incompatibility::Format)) => {
         writeln!(io::stdout(), "{reason:?}")?; // Format
-        sandbox.js.spawn(order)?
+        runtime.js.spawn(order)?
     }
     other => other?,
 };
@@ -99,7 +99,7 @@ let mut resumed = match restored {
 // Start the order over when another release wrote its checkpoint.
 var checkpoint: [UInt8]
 do {
-  let saved = try sandbox.js.spawn(order)
+  let saved = try runtime.js.spawn(order)
   _ = try await saved.next()
   checkpoint = try saved.checkpoint()
 }
@@ -108,11 +108,11 @@ checkpoint[3] = UInt8(ascii: "4")
 
 let resumed: Cell
 do {
-  resumed = try sandbox.js.restore(checkpoint: checkpoint)
+  resumed = try runtime.js.restore(checkpoint: checkpoint)
 // [!code highlight:3]
 } catch HostError.incompatible(let reason) where reason == .format {
   print(reason)  // format
-  resumed = try sandbox.js.spawn(order)
+  resumed = try runtime.js.spawn(order)
 }
 ```
 
@@ -124,16 +124,16 @@ The restore prints `format`, and the restarted order waits on `tools.freight` ag
 
 ```ts
 // Save a session at a wait, then answer the restored turn.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
-const session = sandbox.js.session.create()
+await using runtime = await Runtime.create()
+const session = runtime.js.session.create()
 const turn = session.spawn(`await tools.refund('order 1042')`)
 const id = turn.state.pending[0]!.id
 const snapshot = session.snapshot()
 session.close()
 
-const restored = sandbox.js.session.restore({ snapshot }) // [!code highlight]
+const restored = runtime.js.session.restore({ snapshot }) // [!code highlight]
 // [!code highlight:4]
 const state = restored.current!.reject({
   id,
@@ -147,7 +147,7 @@ console.log(state.status) // failed
 var bytes: std.Io.Writer.Allocating = .init(init.gpa);
 defer bytes.deinit();
 const id = save: {
-    var session = try sandbox.js.session.create(.{});
+    var session = try runtime.js.session.create(.{});
     defer session.deinit();
     var turn = try session.spawn(
         "await tools.refund('order 1042')",
@@ -158,7 +158,7 @@ const id = save: {
     break :save turn.state().pending[0].id;
 };
 
-var restored = try sandbox.js.session.restore(bytes.written()); // [!code highlight]
+var restored = try runtime.js.session.restore(bytes.written()); // [!code highlight]
 defer restored.deinit();
 var active = restored.current() orelse return error.MissingTurn;
 defer active.deinit();
@@ -169,14 +169,14 @@ std.debug.print("{t}\n", .{active.state().status}); // failed
 
 ```rust
 // Save a session at a wait, then answer the restored turn.
-let mut session = sandbox.js.new_session()?;
+let mut session = runtime.js.new_session()?;
 let mut turn = session.spawn("await tools.refund('order 1042')")?;
 let id = turn.state().pending[0].id();
 let bytes = turn.snapshot()?;
 drop(turn);
 drop(session);
 
-let mut restored = sandbox.js.session().restore(&bytes)?; // [!code highlight]
+let mut restored = runtime.js.session().restore(&bytes)?; // [!code highlight]
 let mut active = restored.current().ok_or("Missing turn")?;
 
 let state = active.reject(id, "Declined")?; // [!code highlight]
@@ -185,12 +185,12 @@ assert_eq!(state.status, zembed::Status::Failed);
 
 ```swift
 // Save a session at a wait, then answer the restored turn.
-let session = try sandbox.js.session.create()
+let session = try runtime.js.session.create()
 let turn = try session.spawn("await tools.refund('order 1042')")
 let id = turn.state.pending[0].id
 let bytes = try turn.snapshot()
 
-let restored = try sandbox.js.session.restore(bytes) // [!code highlight]
+let restored = try runtime.js.session.restore(bytes) // [!code highlight]
 guard let active = try restored.current() else {
   fatalError("Missing turn")
 }

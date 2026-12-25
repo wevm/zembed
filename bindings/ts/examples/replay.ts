@@ -1,7 +1,7 @@
 /** Rebuild a deterministic cell after a restart from its stored answers. @module */
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 
 // The harness keeps answers, not snapshots. The same seed and answers rebuild the cell.
 const source = `
@@ -12,13 +12,13 @@ const source = `
 const deterministic = { seed: 7, startedAt: Date.UTC(2026, 11, 15) }
 
 // The first process answers `version`, stores the answers and stops.
-const first = sandbox.js.spawn(source, { deterministic, id: 'release-1' })
+const first = runtime.js.spawn(source, { deterministic, id: 'release-1' })
 first.resolve({ id: 1, value: '1.4.0' })
 const stored = JSON.stringify(first.takeAnswers())
 first.close()
 
 // The next process replays them under the run's id and waits on `approve` again.
-const cell = sandbox.js.spawn(source, {
+const cell = runtime.js.spawn(source, {
   answers: JSON.parse(stored),
   deterministic,
   id: 'release-1',

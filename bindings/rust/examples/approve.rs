@@ -1,12 +1,12 @@
-//! Answer a synchronous call that the sandbox does not supply, while the cell waits inside it.
-use zembed::{Event, Output, Sandbox, sandbox};
+//! Answer a synchronous call that the runtime does not supply, while the cell waits inside it.
+use zembed::{Event, Output, Runtime, runtime};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::with_tool(
-        sandbox::tool("ledger").sync_action("total", |(): ()| Ok(zembed::json!(42))),
+    let runtime = Runtime::with_tool(
+        runtime::tool("ledger").sync_action("total", |(): ()| Ok(zembed::json!(42))),
     )?;
     // The guest reads the approval without `await`, so the cell stops inside the call.
-    let mut cell = sandbox.js.spawn(
+    let mut cell = runtime.js.spawn(
         "
     const approved = tools.ledger.approve('coffee')
     text(approved ? tools.ledger.total() : 0)

@@ -4,12 +4,12 @@ mod support;
 
 use std::sync::{Arc, Mutex, PoisonError};
 use support::wait;
-use zembed::{Event, ExecOptions, Sandbox};
+use zembed::{Event, ExecOptions, Runtime};
 
 #[test]
 fn session_listeners_detach_and_release_captures() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let mut session = sandbox.js.new_session()?;
+    let runtime = Runtime::new()?;
+    let mut session = runtime.js.new_session()?;
     let (send, recv) = std::sync::mpsc::sync_channel(6);
     let observe = |tag| {
         let send = send.clone();
@@ -110,11 +110,11 @@ fn one_event_per_kind() -> Vec<(zembed::EventKind, Event)> {
 
 #[test]
 fn each_listener_sees_only_its_kind() -> Result<(), Box<dyn std::error::Error>> {
-    use zembed::{EventKind, sandbox};
-    let sandbox = Sandbox::with_tool(
-        sandbox::tool("market").action("echo", |_, input| async move { Ok(input) }),
+    use zembed::{EventKind, runtime};
+    let runtime = Runtime::with_tool(
+        runtime::tool("market").action("echo", |_, input| async move { Ok(input) }),
     )?;
-    let mut session = sandbox.js.new_session()?;
+    let mut session = runtime.js.new_session()?;
     let seen = Arc::new(Mutex::new(Vec::new()));
     let kinds = [
         EventKind::Image,
@@ -156,8 +156,8 @@ fn each_listener_sees_only_its_kind() -> Result<(), Box<dyn std::error::Error>> 
 #[test]
 fn a_listener_can_detach_a_later_listener() -> Result<(), Box<dyn std::error::Error>> {
     use zembed::EventKind;
-    let sandbox = Sandbox::new()?;
-    let mut session = sandbox.js.new_session()?;
+    let runtime = Runtime::new()?;
+    let mut session = runtime.js.new_session()?;
     let later = Arc::new(Mutex::new(None));
     let detach = Arc::clone(&later);
     let first = session.on(EventKind::Text, move |_| {

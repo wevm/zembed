@@ -1,7 +1,7 @@
 /// <reference lib="esnext.disposable" preserve="true" />
 /**
- * Scope private files, JavaScript runs, manual cells and sessions to one owner. Each sandbox
- * runs on one instance of the sandbox core's wasm module, which owns every rule.
+ * Scope private files, JavaScript runs, manual cells and sessions to one owner. Each runtime
+ * runs on one instance of the runtime core's wasm module, which owns every rule.
  * @module
  */
 import type * as Cell from './Cell.js'
@@ -61,7 +61,7 @@ export type Capabilities = {
 export type Exec = Omit<Scope, 'cwd' | 'permissions'> &
   Pick<Cell.spawn.Options, 'bytes' | 'context'> & {
     /**
-     * Name this run. Every operation ID of its calls starts with it. On a sandbox with a store,
+     * Name this run. Every operation ID of its calls starts with it. On a runtime with a store,
      * each `fetch` hop is saved under the name, the order of the run's `fetch` calls and the
      * hop. A rerun with the same name returns saved replies. A hop sent without a saved reply
      * refuses as `Uncertain` and never goes out again. Defaults to 16 random hex digits, or to
@@ -79,7 +79,7 @@ export type Limits = {
   /**
    * Positive fuel units, including prelude setup. Fresh runs take exact fuel.
    * Cells and sessions require at least 20,000 and round down to multiples of 10,000.
-   * A sandbox grants at most 10,000,000,000.
+   * A runtime grants at most 10,000,000,000.
    * @default 100000000
    */
   fuel?: number
@@ -87,16 +87,16 @@ export type Limits = {
   memoryBytes?: number
 }
 
-/** Only the owner can close the sandbox. */
-export type Sandbox<name extends Name = Default, custom extends Tool = never> = Surface<
+/** Only the owner can close the runtime. */
+export type Runtime<name extends Name = Default, custom extends Tool = never> = Surface<
   name,
   custom
 > & {
-  /** Close the sandbox when an `await using` declaration leaves scope. */
+  /** Close the runtime when an `await using` declaration leaves scope. */
   [Symbol.asyncDispose](): Promise<void>
   /** Stop active runs and invalidate all views. Safe to call again. */
   close(): Promise<void>
-  /** The stored sandbox name, absent on a volatile sandbox. */
+  /** The stored runtime name, absent on a volatile runtime. */
   readonly id?: string
   /** The network receipts of named runs. Each call throws `unsupported` without a store. */
   readonly net: Net
@@ -117,14 +117,14 @@ export type Net = {
    * @example
    * ```ts
    * // List what an earlier owner left unsettled.
-   * import { Sandbox } from 'zembed'
+   * import { Runtime } from 'zembed'
    * import { memory } from 'zembed/stores'
    * import { network } from 'zembed/tools'
    *
    * const store = memory()
-   * await (await Sandbox.create({ store, tools: [network({ transport: fetch })] })).close()
-   * await using sandbox = await Sandbox.restore({ store, tools: [network({ transport: fetch })] })
-   * console.log(await sandbox.net.uncertain()) // []
+   * await (await Runtime.create({ store, tools: [network({ transport: fetch })] })).close()
+   * await using runtime = await Runtime.restore({ store, tools: [network({ transport: fetch })] })
+   * console.log(await runtime.net.uncertain()) // []
    * ```
    */
   uncertain(): Promise<readonly Net.Uncertain[]>
@@ -135,14 +135,14 @@ export type Net = {
    * @example
    * ```ts
    * // Save the reply the provider recorded for a lost hop.
-   * import { Sandbox } from 'zembed'
+   * import { Runtime } from 'zembed'
    * import { memory } from 'zembed/stores'
    * import { network } from 'zembed/tools'
    *
    * const store = memory()
-   * await using sandbox = await Sandbox.create({ store, tools: [network({ transport: fetch })] })
-   * for (const hop of await sandbox.net.uncertain())
-   *   await sandbox.net.reconcile(hop.id, { body: '21', status: 200 })
+   * await using runtime = await Runtime.create({ store, tools: [network({ transport: fetch })] })
+   * for (const hop of await runtime.net.uncertain())
+   *   await runtime.net.reconcile(hop.id, { body: '21', status: 200 })
    * ```
    */
   reconcile(id: string, reply: Net.Reply | null): Promise<void>
@@ -224,7 +224,7 @@ type Selected<P extends Tools> = Extract<
 type Namespaces = {
   /** Private files without a JavaScript interpreter. */
   readonly fs: Files
-  /** Each call starts with fresh globals and reads the sandbox's clock and random sources. */
+  /** Each call starts with fresh globals and reads the runtime's clock and random sources. */
   readonly js: {
     /** Reject invalid requests before dispatch. Guest failures return receipts. */
     exec(source: string, options?: Exec): Promise<Result>
@@ -259,7 +259,7 @@ type Surface<name extends Name, custom extends Tool> = Bound<custom> &
     scope(options: Scope): View<name, custom>
   }
 
-/** One sandbox: its core instance, its store and the host's handlers. */
+/** One runtime: its core instance, its store and the host's handlers. */
 type Machine = {
   readonly core: Core.Instance
   controller: AbortController
@@ -440,7 +440,7 @@ function jobOf(handle: Handle, run: (out: number) => number, cell = false) {
 /** A restore's `stale-snapshot`, whose message names a locale refusal when the core reports one. */
 function stale(handle: Handle) {
   const { core } = handle.machine
-  const { bytes } = core.buffer((out) => core.exports.zembed_sandbox_refusal(handle.raw, out))
+  const { bytes } = core.buffer((out) => core.exports.zembed_runtime_refusal(handle.raw, out))
   const reason = new TextDecoder().decode(bytes)
   return reason
     ? new Errors.HostError('stale-snapshot', reason)
@@ -569,13 +569,13 @@ async function run(
   const view = wrap(handle.machine, item.view ?? 0, signal)
   try {
     if (!action) return '{"failed":true}'
-    let scoped: Invocation['sandbox'] | undefined
+    let scoped: Invocation['runtime'] | undefined
     const value = await action(item.input ?? null, {
       id: item.id ?? 0,
       operationId: item.operationId ?? '',
       signal,
-      get sandbox() {
-        return (scoped ??= invocation(view) as Invocation['sandbox'])
+      get runtime() {
+        return (scoped ??= invocation(view) as Invocation['runtime'])
       },
     })
     return JSON.stringify({ value: value ?? null })
@@ -586,7 +586,7 @@ async function run(
   } finally {
     // The view expires with its action, so a retained handle refuses later calls.
     ;(view as { expired?: boolean }).expired = true
-    handle.machine.core.exports.zembed_sandbox_release(view.raw)
+    handle.machine.core.exports.zembed_runtime_release(view.raw)
   }
 }
 
@@ -662,7 +662,7 @@ function live(handle: Handle) {
 function fsCall(handle: Handle, action: string, input: Record<string, unknown>) {
   const { core } = handle.machine
   const { bytes, status } = core.with([action, JSON.stringify(input)], (name, text) =>
-    core.buffer((out) => core.exports.zembed_sandbox_fs(handle.raw, name, text, out)),
+    core.buffer((out) => core.exports.zembed_runtime_fs(handle.raw, name, text, out)),
   )
   check(status)
   return bytes.length ? decode(bytes) : null
@@ -706,7 +706,7 @@ const fileTypes = ['file', 'directory', 'symlink'] as const
 function fileStat(handle: Handle, p: string, follow: number): Stats {
   const { core } = handle.machine
   return core.path(p, (at, out) => {
-    check(core.exports.zembed_sandbox_fs_stat(handle.raw, at, follow, out))
+    check(core.exports.zembed_runtime_fs_stat(handle.raw, at, follow, out))
     const { words } = core.memory()
     return {
       atimeMs: words.getFloat64(out, true),
@@ -729,7 +729,7 @@ const writeModes = ['upsert', 'create', 'replace', 'append']
 function fileNames(handle: Handle, p: string) {
   const { core } = handle.machine
   return core.path(p, (at, out) => {
-    check(core.exports.zembed_sandbox_fs_readdir(handle.raw, at, 0, out))
+    check(core.exports.zembed_runtime_fs_readdir(handle.raw, at, 0, out))
     const { bytes, words } = core.memory()
     const ptr = words.getUint32(out, true)
     const length = words.getUint32(out + 4, true)
@@ -763,7 +763,7 @@ function fileWrite(handle: Handle, mode: number, p: string, data: string | Uint8
       run((at, out) => core.exports.zembed_wasm_fs_write(handle.raw, mode, at, data.length, out)),
     )
   return core.with([data], (raw) =>
-    run((at, out) => core.exports.zembed_sandbox_fs_write(handle.raw, mode, at, raw!, out)),
+    run((at, out) => core.exports.zembed_runtime_fs_write(handle.raw, mode, at, raw!, out)),
   )
 }
 
@@ -1066,7 +1066,7 @@ function javascript(handle: Handle): Namespaces['js'] {
       const job = await call(machine, () =>
         jobOf(handle, (out) =>
           core.with([source, json], (s, o) =>
-            core.exports.zembed_sandbox_exec(handle.raw, s, o, out),
+            core.exports.zembed_runtime_exec(handle.raw, s, o, out),
           ),
         ),
       )
@@ -1102,7 +1102,7 @@ function receipts(machine: Machine, handle: Handle): Net {
     const { core } = machine
     const { bytes, status } = await call(machine, () =>
       core.with([action, JSON.stringify(input)], (name, text) =>
-        core.buffer((out) => core.exports.zembed_sandbox_net(handle.raw, name, text, out)),
+        core.buffer((out) => core.exports.zembed_runtime_net(handle.raw, name, text, out)),
       ),
     )
     check(status)
@@ -1141,7 +1141,7 @@ function restoreCheckpoint(handle: Handle, options: Cell.Recovery & { language: 
       core.with(
         [options.language, options.checkpoint, JSON.stringify(options.replies ?? [])],
         (language, bytes, replies) =>
-          core.exports.zembed_sandbox_restore_checkpoint(handle.raw, language, bytes, replies, out),
+          core.exports.zembed_runtime_restore_checkpoint(handle.raw, language, bytes, replies, out),
       ),
     true,
   )
@@ -1170,7 +1170,7 @@ function scripts(handle: Handle, language: 'sh' | 'py'): Cell.Scripts<ShellTypes
         handle,
         (out) =>
           core.with([source, json], (s, o) =>
-            core.exports.zembed_sandbox_spawn(handle.raw, s, o, out),
+            core.exports.zembed_runtime_spawn(handle.raw, s, o, out),
           ),
         true,
       )
@@ -1186,7 +1186,7 @@ function shell(handle: Handle): Namespaces['sh'] {
       if (typeof source !== 'string') throw new HostError('invalid-text')
       const { core } = handle.machine
       return script<ShellTypes.Result>(handle, (out) =>
-        core.with([source], (text) => core.exports.zembed_sandbox_sh(handle.raw, text, out)),
+        core.with([source], (text) => core.exports.zembed_runtime_sh(handle.raw, text, out)),
       )
     },
     async inspect(source, options = {}) {
@@ -1197,7 +1197,7 @@ function shell(handle: Handle): Namespaces['sh'] {
       const { core } = handle.machine
       const { bytes, status } = await call(handle.machine, () =>
         core.with([source], (text) =>
-          core.buffer((out) => core.exports.zembed_sandbox_sh_inspect(handle.raw, text, exec, out)),
+          core.buffer((out) => core.exports.zembed_runtime_sh_inspect(handle.raw, text, exec, out)),
         ),
       )
       check(status)
@@ -1216,7 +1216,7 @@ function python(handle: Handle): Namespaces['py'] {
       const json = JSON.stringify({ argv: options.argv, stdin: options.stdin })
       return script<PythonTypes.Result>(handle, (out) =>
         core.with([source, json], (text, input) =>
-          core.exports.zembed_sandbox_py(handle.raw, text, input, out),
+          core.exports.zembed_runtime_py(handle.raw, text, input, out),
         ),
       )
     },
@@ -1242,7 +1242,7 @@ async function invoke(handle: Handle, name: string, input: Json | undefined) {
   const text = input === undefined ? '' : JSON.stringify(input)
   const job = await call(handle.machine, () =>
     jobOf(handle, (out) =>
-      core.with([name, text], (n, i) => core.exports.zembed_sandbox_invoke(handle.raw, n, i, out)),
+      core.with([name, text], (n, i) => core.exports.zembed_runtime_invoke(handle.raw, n, i, out)),
     ),
   )
   let thrown: { error: unknown } | undefined
@@ -1282,7 +1282,7 @@ function invocation(handle: Handle) {
 function capabilities(handle: Handle): Capabilities {
   const { core } = handle.machine
   const { bytes, status } = core.buffer((out) =>
-    core.exports.zembed_sandbox_capabilities(handle.raw, out),
+    core.exports.zembed_runtime_capabilities(handle.raw, out),
   )
   check(status)
   const json = decode(bytes) as Capabilities & { cwd: string | null; permissions: object | null }
@@ -1309,7 +1309,7 @@ function view(handle: Handle): Installed {
       live(handle)
       const { core } = machine
       const { bytes, status } = core.buffer((out) =>
-        core.exports.zembed_sandbox_declarations(handle.raw, out),
+        core.exports.zembed_runtime_declarations(handle.raw, out),
       )
       check(status)
       return new TextDecoder().decode(bytes)
@@ -1337,7 +1337,7 @@ function view(handle: Handle): Installed {
         ...view(child),
         revoke() {
           controller.abort()
-          machine.core.exports.zembed_sandbox_revoke(child.raw)
+          machine.core.exports.zembed_runtime_revoke(child.raw)
           for (const wake of machine.drivers) wake()
         },
       }
@@ -1350,7 +1350,7 @@ function scopeHandle(handle: Handle, options: Scope) {
   const { raw } = handle
   const json = JSON.stringify({ ...options, limits: options.limits ?? {} })
   return core.handle((out) =>
-    core.with([json], (text) => core.exports.zembed_sandbox_scope(raw, text, out)),
+    core.with([json], (text) => core.exports.zembed_runtime_scope(raw, text, out)),
   )
 }
 
@@ -1436,7 +1436,7 @@ function pendingViews() {
   }
 }
 
-// A manual cell over one job. Every method checks the cell and its sandbox first.
+// A manual cell over one job. Every method checks the cell and its runtime first.
 function cell(handle: Handle, job: number, release?: (state: Cell.State) => void): Cell.Cell {
   const { machine } = handle
   const view = pendingViews()
@@ -1704,7 +1704,7 @@ function cells(handle: Handle): Cells {
         handle,
         (out) =>
           handle.machine.core.with([snapshotOf(input), restoreJson(input)], (s, o) =>
-            handle.machine.core.exports.zembed_sandbox_restore(handle.raw, s, o, out),
+            handle.machine.core.exports.zembed_runtime_restore(handle.raw, s, o, out),
           ),
         true,
       )
@@ -1749,7 +1749,7 @@ function cells(handle: Handle): Cells {
         handle,
         (out) =>
           handle.machine.core.with([source, spawnJson(options)], (s, o) =>
-            handle.machine.core.exports.zembed_sandbox_spawn(handle.raw, s, o, out),
+            handle.machine.core.exports.zembed_runtime_spawn(handle.raw, s, o, out),
           ),
         true,
       )
@@ -1777,7 +1777,7 @@ function builtinSearch(item: Tools[number]): item is Search {
   return item.name === 'search' && !('actions' in item)
 }
 
-/** The module a sandbox's tools select: its library, Intl and interpreters. */
+/** The module a runtime's tools select: its library, Intl and interpreters. */
 function select(tools: Tools): Core.Selection {
   const js = tools.find((item): item is JavaScript => item?.name === 'js')
   const shell = tools.some((item) => item?.name === 'sh')
@@ -1806,14 +1806,14 @@ function select(tools: Tools): Core.Selection {
 
 /**
  * Fetch and compile the module that `create` with the same tools loads, ahead of the first
- * sandbox. Each module compiles once per process, and every sandbox that selects it reuses it.
+ * runtime. Each module compiles once per process, and every runtime that selects it reuses it.
  * @example
  * ```ts
- * import { Sandbox } from 'zembed'
+ * import { Runtime } from 'zembed'
  * import { javascript } from 'zembed/tools'
  *
- * await Sandbox.prefetch({ tools: [javascript({ lib: ['web'] })] })
- * await using sandbox = await Sandbox.create({ tools: [javascript({ lib: ['web'] })] })
+ * await Runtime.prefetch({ tools: [javascript({ lib: ['web'] })] })
+ * await using runtime = await Runtime.create({ tools: [javascript({ lib: ['web'] })] })
  * ```
  */
 export async function prefetch(options: prefetch.Options = {}): Promise<void> {
@@ -1824,7 +1824,7 @@ export async function prefetch(options: prefetch.Options = {}): Promise<void> {
 
 /** Prefetch options. */
 export declare namespace prefetch {
-  /** The tools of the sandboxes that will use the module. */
+  /** The tools of the runtimes that will use the module. */
   type Options = { tools?: Tools }
 }
 
@@ -1864,7 +1864,7 @@ function toolJson(item: Tools[number], custom: readonly Captured[]): Json {
       }),
       liveBytes: backends.flatMap(({ live }) => (live ? [live.maxBytes] : [])),
       mounts: Object.keys(fs.mounts ?? {}),
-      // A backend without `write` is read-only, and the sandbox keeps its edits.
+      // A backend without `write` is read-only, and the runtime keeps its edits.
       readOnly: backends
         .map((backend, place) => (backend.write || backend.live ? -1 : place))
         .filter((place) => place >= 0),
@@ -1917,7 +1917,7 @@ const failures: Readonly<Record<string, number>> = {
 
 /** The answers fs backends still owe. The core keeps each one once it lands. */
 type Loads = {
-  /** Passes a late answer to the core, once the sandbox exists. */
+  /** Passes a late answer to the core, once the runtime exists. */
   answer?: (op: number, name: string, arg: Uint8Array, reply: Core.Backend) => void
   /** Waits until every answer a backend owes has landed. */
   wait(): Promise<void>
@@ -2329,7 +2329,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   check(owner.status)
   const machine: Machine = {
     controller: new AbortController(),
-    // A closed sandbox drops its instance, so views it handed out retain no memory.
+    // A closed runtime drops its instance, so views it handed out retain no memory.
     get core() {
       if (!instance) throw new HostError('closed')
       return instance
@@ -2348,7 +2348,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     transport: net?.transport,
   }
   const handle = wrap(machine, owner.handle, machine.controller.signal)
-  // A closed sandbox drops answers that land later.
+  // A closed runtime drops answers that land later.
   pending.answer = (op, name, arg, answer) => {
     if (!instance) return
     const { code, reply = new Uint8Array() } = answer
@@ -2365,7 +2365,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     try {
       await driver?.close()
     } finally {
-      instance?.exports.zembed_sandbox_close(handle.raw)
+      instance?.exports.zembed_runtime_close(handle.raw)
       instance = undefined
       driver = undefined
     }
@@ -2391,15 +2391,15 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
 }
 
 /**
- * The sandbox spec version this build implements and each checkpoint records. It changes only
+ * The Zembed spec version this build implements and each checkpoint records. It changes only
  * with behavior a guest or host observes. A restore refuses a checkpoint of another version
  * with `Errors.IncompatibleError`.
  * @example
  * ```ts
  * // Label a stored checkpoint with the version that wrote it.
- * import { Sandbox } from 'zembed'
+ * import { Runtime } from 'zembed'
  *
- * console.log(Sandbox.specVersion) // 7
+ * console.log(Runtime.specVersion) // 7
  * ```
  */
 export const specVersion: number = Abi.bounds.specVersion
@@ -2410,36 +2410,36 @@ export const specVersion: number = Abi.bounds.specVersion
  * @example
  * ```ts
  * // Give JavaScript one price lookup.
- * import { Sandbox } from 'zembed'
+ * import { Runtime } from 'zembed'
  * import { tool } from 'zembed/tools'
  *
- * await using sandbox = await Sandbox.create({
+ * await using runtime = await Runtime.create({
  *   tools: [tool({ name: 'market', actions: { price: () => 21 } })],
  * })
- * await sandbox.js.exec('text(2 * await sandbox.market.price())')
+ * await runtime.js.exec('text(2 * await tools.market.price())')
  * ```
  */
 export function create<const P extends Tools = readonly []>(
   options?: create.Options<P>,
-): Promise<Sandbox<Default | Selected<P>, Extract<P[number], Tool>>>
+): Promise<Runtime<Default | Selected<P>, Extract<P[number], Tool>>>
 export function create(options: create.Options = {}) {
   return install(options, true)
 }
 
 /**
- * Install only explicit tools. The `zembed/lite` entry exports this as `Sandbox.create`.
+ * Install only explicit tools. The `zembed/lite` entry exports this as `Runtime.create`.
  * @example
  * ```ts
  * // Open a private volume without loading JavaScript.
- * import { Sandbox } from 'zembed/lite'
+ * import { Runtime } from 'zembed/lite'
  * import { fs } from 'zembed/tools'
- * await using sandbox = await Sandbox.create({ tools: [fs()] })
+ * await using runtime = await Runtime.create({ tools: [fs()] })
  * ```
  */
-export function createLite(options?: createLite.Options<readonly []>): Promise<Sandbox<never>>
+export function createLite(options?: createLite.Options<readonly []>): Promise<Runtime<never>>
 export function createLite<const P extends Tools>(
   options: createLite.Options<P>,
-): Promise<Sandbox<Selected<P>, Extract<P[number], Tool>>>
+): Promise<Runtime<Selected<P>, Extract<P[number], Tool>>>
 export function createLite(options: create.Options = {}) {
   return install(options, false)
 }
@@ -2456,42 +2456,42 @@ export declare namespace createLite {
  * Verify and claim private files and edit receipts. JavaScript starts fresh.
  * @example
  * ```ts
- * import { Sandbox } from 'zembed'
+ * import { Runtime } from 'zembed'
  * import { memory } from 'zembed/stores'
  * const store = memory()
- * await using sandbox = await Sandbox.create({ files: { '/work/log': 'A' }, store })
- * await using next = await Sandbox.restore({ store })
+ * await using runtime = await Runtime.create({ files: { '/work/log': 'A' }, store })
+ * await using next = await Runtime.restore({ store })
  * await next.fs.readText('log')
  * ```
  */
 export function restore<const P extends Tools = readonly []>(
   options: restore.Options<P>,
-): Promise<Sandbox<Default | Selected<P>, Extract<P[number], Tool>>>
+): Promise<Runtime<Default | Selected<P>, Extract<P[number], Tool>>>
 export function restore(options: restore.Options) {
   return install(options, true, true)
 }
 
-/** Restore never seeds files or creates a missing sandbox. */
+/** Restore never seeds files or creates a missing runtime. */
 export declare namespace restore {
   /** Use the same grants and initial directory as at creation. */
   type Options<P extends Tools = Tools> = Omit<create.Options<P>, 'files'> & { store: Store }
 }
 
 /**
- * Claim an existing sandbox with an explicit filesystem registration.
+ * Claim an existing runtime with an explicit filesystem registration.
  * @example
  * ```ts
- * import { Sandbox } from 'zembed/lite'
+ * import { Runtime } from 'zembed/lite'
  * import { fs } from 'zembed/tools'
  * import { memory } from 'zembed/stores'
  * const store = memory()
- * await using sandbox = await Sandbox.create({ tools: [fs()], store })
- * await using next = await Sandbox.restore({ tools: [fs()], store })
+ * await using runtime = await Runtime.create({ tools: [fs()], store })
+ * await using next = await Runtime.restore({ tools: [fs()], store })
  * ```
  */
 export function restoreLite<const P extends Tools>(
   options: restore.Options<P> & { tools: 'fs' extends Selected<P> ? P : never },
-): Promise<Sandbox<Selected<P>, Extract<P[number], Tool>>>
+): Promise<Runtime<Selected<P>, Extract<P[number], Tool>>>
 export function restoreLite(options: restore.Options) {
   return install(options, false, true)
 }
@@ -2561,11 +2561,11 @@ type FileOptions = {
   cwd?: string
   /** Seed absolute paths under /work, including their parent directories. */
   files?: Readonly<Record<string, Bytes>>
-  /** Select a stored sandbox by name. @default 'default' */
+  /** Select a stored runtime by name. @default 'default' */
   id?: string
   /** File access defaults to private reads and writes. */
   permissions?: Permissions
-  /** Keep private files and edit receipts across owners. Omit for a volatile sandbox. */
+  /** Keep private files and edit receipts across owners. Omit for a volatile runtime. */
   store?: Store
 }
 
@@ -2579,7 +2579,7 @@ export declare namespace create {
        * @default {}
        */
       env?: Readonly<Record<string, string>>
-      /** Set ceilings for every run on this sandbox. */
+      /** Set ceilings for every run on this runtime. */
       limits?: Limits
       /** Replace matching defaults and grant registered host calls. @default [] */
       tools?: P & Valid<P>
@@ -2588,10 +2588,10 @@ export declare namespace create {
 
 /** Failure to admit a request. */
 export class HostError extends Error {
-  /** Stable rejection code, a sandbox call's code from the contract's `errors` table. */
+  /** Stable rejection code, a runtime call's code from the contract's `errors` table. */
   readonly code: Abi.HostCode
   /** Error class identifier. */
-  override readonly name = 'Sandbox.HostError'
+  override readonly name = 'Runtime.HostError'
 
   constructor(code: HostError['code']) {
     super(code)

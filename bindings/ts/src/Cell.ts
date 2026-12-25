@@ -231,7 +231,7 @@ export type Recovery = {
  * A cell the host drives by hand, with `next()` or with `for await`. Close it even after a
  * failure.
  *
- * `next()` and the loop proceed through pauses and run the tools and timers the sandbox
+ * `next()` and the loop proceed through pauses and run the tools and timers the runtime
  * supplies. They stop only when every pending call is the host's. Save a standalone cell at
  * that wait with `checkpoint()`. Answer at least one call before the next pass. Leaving early
  * closes the cell, and `result` holds the outcome once the cell ends.
@@ -251,7 +251,7 @@ export type Cell = AsyncIterable<State, Result, undefined> &
     /** Release the cell. Closing a pending turn discards its session. Idempotent. */
     close(): void
     /**
-     * Run the sandbox's tools and timers until every pending call is the host's, then return the
+     * Run the runtime's tools and timers until every pending call is the host's, then return the
      * state, or undefined once the cell ends and `result` holds its outcome. Answer at least one
      * call before the next `next`, or it throws `unanswered` and closes the cell.
      */
@@ -286,7 +286,7 @@ export type Cell = AsyncIterable<State, Result, undefined> &
 
 /** Cell limits from src/cell/cell.zig. */
 export type Limits = {
-  /** Each check adds 10,000 fuel to the first 10,000. The sandbox ceiling always applies. */
+  /** Each check adds 10,000 fuel to the first 10,000. The runtime ceiling always applies. */
   maxChecks?: number
   /** Heap size in bytes. The engine reserves at least one MiB. @default 67108864 */
   memoryBytes?: number
@@ -351,7 +351,7 @@ export type Result = {
 )
 
 /**
- * The sandbox owner can suspend and restore cells. Host failures throw `Errors.HostError`.
+ * The runtime owner can suspend and restore cells. Host failures throw `Errors.HostError`.
  * The host limits each report to 16 MiB. A run permits 16 MiB of output and 256 pending calls.
  * The result counts UTF-8 payloads, at least one byte per chunk, not native object sizes.
  */
@@ -379,7 +379,7 @@ export type Script<Streams> = Cell & {
   readonly result: (Result & { value?: Streams }) | undefined
 }
 
-/** Manual execution on the sandbox owner. */
+/** Manual execution on the runtime owner. */
 export type Scripts<Streams> = {
   /** Resume at the saved call without starting the interpreter or a tool. */
   restore(options: Recovery): Script<Streams>
@@ -470,7 +470,7 @@ export declare namespace spawn {
      */
     context?: Json
     /**
-     * Repeat the run from the same answers. `Date` reads the sandbox's clock in whole
+     * Repeat the run from the same answers. `Date` reads the runtime's clock in whole
      * milliseconds, never earlier than `startedAt`, a settled call's `now` or an earlier read.
      * `performance.now()` counts from `startedAt`. Each read records its reading in the answers,
      * and a replay returns the recorded readings in order. `Math.random` and crypto bytes draw
@@ -485,7 +485,7 @@ export declare namespace spawn {
     id?: string
     /**
      * Erase TypeScript types before the run, or parse plain JavaScript with `false`. Defaults to
-     * the sandbox's `javascript({ typescript })`, which is true for the bundled modules.
+     * the runtime's `javascript({ typescript })`, which is true for the bundled modules.
      */
     typescript?: boolean
     /** Heap and instruction limits. */
@@ -519,7 +519,7 @@ export declare namespace exec {
 /** Image selection and defaults for manual cells and sessions. */
 export type CellOptions = {
   /**
-   * A runtime image from `Image.build`. It selects the module of the library it grew from,
+   * A setup image from `Image.build`. It selects the module of the library it grew from,
    * and every cell restores it. Throws `invalid-image` when the module rejects it.
    */
   image?: Uint8Array

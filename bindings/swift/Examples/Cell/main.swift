@@ -1,8 +1,8 @@
 // Resume a TypeScript module from a raw snapshot and supply its tool result.
 import Zembed
 
-let sandbox = try await Sandbox.create()
-let cell = try sandbox.js.spawn(
+let runtime = try await Runtime.create()
+let cell = try runtime.js.spawn(
   """
   const n: number = await tools[ALL_TOOLS[0]]({path: 'src'});
   let total = 0; for (let i = 1; i <= n; i++) total += i; text(total)
@@ -10,7 +10,7 @@ let cell = try sandbox.js.spawn(
   SpawnOptions(allTools: ["count"], slice: 1001))
 let snapshot = try cell.snapshot()
 
-let resumed = try sandbox.js.restore(snapshot)
+let resumed = try runtime.js.restore(snapshot)
 guard let call = resumed.state.pending.first else { fatalError("expected one pending call") }
 var status = try resumed.resolve(call.id, 10_000).status
 precondition(status == .paused)

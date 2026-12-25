@@ -17,12 +17,12 @@ Pass `context` and `bytes` to `exec`, `spawn` or `session.create`. The guest imp
 
 ```ts
 // The source stays fixed. Only the context changes between cells.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 
 // [!code highlight:8]
-const cell = sandbox.js.spawn(
+const cell = runtime.js.spawn(
   `
   import * as cell from 'zembed:cell'
   const { customer, items } = cell.context
@@ -38,7 +38,7 @@ console.log(cell.state.status, cell.state.events)
 ```zig
 // The source stays fixed. Only the context changes between cells.
 // [!code highlight:7]
-var cell = try sandbox.js.spawn(
+var cell = try runtime.js.spawn(
     \\import * as cell from 'zembed:cell'
     \\const { customer, items } = cell.context
     \\text(customer + ' has ' + items.length + ' items')
@@ -55,7 +55,7 @@ std.debug.print("{s}\n", .{cell.state().events[0].output.text});
 // The source stays fixed. Only the context changes between cells.
 use zembed::{Event, Output, SpawnOptions, json};
 // [!code highlight:10]
-let cell = sandbox.js.spawn_with(
+let cell = runtime.js.spawn_with(
     "
     import * as cell from 'zembed:cell'
     const { customer, items } = cell.context
@@ -75,7 +75,7 @@ assert_eq!(
 ```swift
 // The source stays fixed. Only the context changes between cells.
 // [!code highlight:8]
-let cell = try sandbox.js.spawn(
+let cell = try runtime.js.spawn(
   """
   import * as cell from 'zembed:cell'
   const { customer, items } = cell.context
@@ -96,12 +96,12 @@ The cell ends with `ok` and emits `Ada has 2 items`.
 
 ```ts
 // The script takes the handle once, and a second take throws.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 
 // [!code highlight:12]
-const cell = sandbox.js.spawn(
+const cell = runtime.js.spawn(
   `
   import * as cell from 'zembed:cell'
   const orders = cell.bytes.take('orders.csv')
@@ -121,7 +121,7 @@ console.log(cell.state.events)
 ```zig
 // The script takes the handle once, and a second take throws.
 // [!code highlight:11]
-var cell = try sandbox.js.spawn(
+var cell = try runtime.js.spawn(
     \\import * as cell from 'zembed:cell'
     \\const orders = cell.bytes.take('orders.csv')
     \\try {
@@ -142,7 +142,7 @@ std.debug.print("{s}\n", .{cell.state().events[0].output.text});
 // The script takes the handle once, and a second take throws.
 use zembed::{Event, Output, SpawnOptions};
 // [!code highlight:12]
-let cell = sandbox.js.spawn_with(
+let cell = runtime.js.spawn_with(
     "
     import * as cell from 'zembed:cell'
     const orders = cell.bytes.take('orders.csv')
@@ -164,7 +164,7 @@ assert_eq!(
 ```swift
 // The script takes the handle once, and a second take throws.
 // [!code highlight:11]
-let cell = try sandbox.js.spawn(
+let cell = try runtime.js.spawn(
   """
   import * as cell from 'zembed:cell'
   const orders = cell.bytes.take('orders.csv')

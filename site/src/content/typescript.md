@@ -8,12 +8,12 @@ Annotations, interfaces and type aliases erase. Enums and parameter properties n
 
 ```ts
 // Fresh runs accept type annotations by default.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 
 // [!code highlight:3]
-const result = await sandbox.js.exec(
+const result = await runtime.js.exec(
   'const price: number = 21; text(price * 2)',
 )
 console.log(result.output) // [{ text: '42', type: 'text' }]
@@ -22,7 +22,7 @@ console.log(result.output) // [{ text: '42', type: 'text' }]
 ```zig
 // Fresh runs accept type annotations by default.
 // [!code highlight:4]
-var result = try sandbox.js.exec(
+var result = try runtime.js.exec(
     "const price: number = 21; text(price * 2)",
     .{},
 );
@@ -34,7 +34,7 @@ std.debug.print("{s}\n", .{result.output[0].text}); // 42
 ```rust
 // Fresh runs accept type annotations by default.
 // [!code highlight:4]
-let result = sandbox
+let result = runtime
     .js
     .exec("const price: number = 21; text(price * 2)")
     .await?;
@@ -45,7 +45,7 @@ assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 ```swift
 // Fresh runs accept type annotations by default.
 // [!code highlight:2]
-let result = try await sandbox.js.exec(
+let result = try await runtime.js.exec(
   "const price: number = 21; text(price * 2)")
 
 precondition(result.output == [.text("42")])
@@ -57,10 +57,10 @@ The run emits `42`.
 
 ```ts
 // Define a typed quote, then call it from a JavaScript turn.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
-const session = sandbox.js.session.create()
+await using runtime = await Runtime.create()
+const session = runtime.js.session.create()
 
 // [!code highlight:6]
 await session.exec(
@@ -74,7 +74,7 @@ console.log(next.output) // [{ text: '42', type: 'text' }]
 
 ```zig
 // Define a typed quote, then call it from a JavaScript turn.
-var session = try sandbox.js.session.create(.{});
+var session = try runtime.js.session.create(.{});
 defer session.deinit();
 
 // [!code highlight:4]
@@ -92,7 +92,7 @@ std.debug.print("{s}\n", .{next.output[0].text}); // 42
 ```rust
 // Define a typed quote, then call it from a JavaScript turn.
 use zembed::ExecOptions;
-let mut session = sandbox.js.new_session()?;
+let mut session = runtime.js.new_session()?;
 
 // [!code highlight:9]
 session
@@ -110,7 +110,7 @@ assert_eq!(next.output, [zembed::Output::Text("42".into())]);
 
 ```swift
 // Define a typed quote, then call it from a JavaScript turn.
-let session = try sandbox.js.session.create()
+let session = try runtime.js.session.create()
 
 // [!code highlight:4]
 _ = try await session.exec(

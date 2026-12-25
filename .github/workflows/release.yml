@@ -550,7 +550,7 @@ jobs:
           ZEMBED_LIB_DIR=$(cd cores && (pwd -W 2> /dev/null || pwd))
           export ZEMBED_LIB_DIR
           cargo new --quiet --vcs none consumer
-          cp repo/bindings/rust/examples/sandbox.rs consumer/src/main.rs
+          cp repo/bindings/rust/examples/runtime.rs consumer/src/main.rs
           echo "zembed = { path = '$crate' }" >> consumer/Cargo.toml
           cargo run --manifest-path consumer/Cargo.toml --release --target ${{ matrix.target }}
           # The shell and Python run in units of their own beside the SDK's (src/abi/unit.zig),
@@ -561,7 +561,7 @@ jobs:
             cargo run --manifest-path consumer/Cargo.toml --release --target ${{ matrix.target }}
           done
 
-      # A runtime image on the Node and Intl core, as an application with its own setup uses.
+      # A setup image on the Node and Intl core, as an application with its own setup uses.
       - name: Build Node and Intl
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
@@ -831,7 +831,7 @@ jobs:
         run: |
           tar -xzf crate/zembed-*.crate -C crate
           cargo new --quiet --vcs none consumer
-          cp repo/bindings/rust/examples/sandbox.rs consumer/src/main.rs
+          cp repo/bindings/rust/examples/runtime.rs consumer/src/main.rs
           echo "zembed = { path = '$(cd crate/zembed-*/ && pwd)' }" >> consumer/Cargo.toml
           cargo run --manifest-path consumer/Cargo.toml --release
 

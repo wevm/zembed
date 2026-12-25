@@ -4,7 +4,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
-description = "Embeddable JavaScript, shell and Python sandbox for agent harnesses"
+description = "An embeddable runtime for agent code. Runs JavaScript, shell and Python inside your app, with access only to what you allow."
 repository = "https://github.com/wevm/zembed"
 links = "zembed"
 # The package links the release's prebuilt core, which build.rs checks against cores.sha256.
@@ -47,11 +47,11 @@ required-features = ["sqlite"]
 # Each module keeps its integration tests beside it. Every crate uses only the public API.
 [[test]]
 name = "files"
-path = "src/sandbox/files.test.rs"
+path = "src/runtime/files.test.rs"
 
 [[test]]
 name = "live"
-path = "src/sandbox/files/live.test.rs"
+path = "src/runtime/files/live.test.rs"
 
 [[test]]
 name = "image"
@@ -84,8 +84,8 @@ name = "run"
 path = "src/run.test.rs"
 
 [[test]]
-name = "sandbox"
-path = "src/sandbox.test.rs"
+name = "runtime"
+path = "src/runtime.test.rs"
 
 [[test]]
 name = "session"

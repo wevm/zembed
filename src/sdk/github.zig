@@ -5,7 +5,7 @@
 //! first read from `raw.githubusercontent.com` at the pinned commit, and the backend keeps
 //! them by blob SHA after it checks that SHA. The backend makes no request itself: a
 //! `Fetcher` performs each GET, and a fetcher that waits on its host returns `Pending`, so the
-//! volume call retries once the answer lands. A sandbox mounts the backend read-only, so its
+//! volume call retries once the answer lands. A runtime mounts the backend read-only, so its
 //! overlay keeps every edit.
 const std = @import("std");
 const volume = @import("files");

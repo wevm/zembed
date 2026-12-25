@@ -7,7 +7,7 @@ const repeat = host.repeat;
 const testing = std.testing;
 const gpa = testing.allocator;
 const io = testing.io;
-const Sandbox = sdk.Sandbox;
+const Runtime = sdk.Runtime;
 const expect = testing.expect;
 const expectEqual = testing.expectEqual;
 const expectEqualStrings = testing.expectEqualStrings;
@@ -16,17 +16,17 @@ const expectError = testing.expectError;
 test "memory: claims only the selected machine and keeps its writes" {
     var store = try sdk.stores.memory(gpa, io);
     defer store.deinit();
-    try expectError(error.Unsupported, Sandbox.create(gpa, io, .{ .id = "work" }));
-    try expectError(error.NotFound, Sandbox.restore(gpa, io, .{ .store = &store }));
+    try expectError(error.Unsupported, Runtime.create(gpa, io, .{ .id = "work" }));
+    try expectError(error.NotFound, Runtime.restore(gpa, io, .{ .store = &store }));
     {
-        var box = try Sandbox.createLite(gpa, io, .{
+        var box = try Runtime.createLite(gpa, io, .{
             .id = "work",
             .store = &store,
             .tools = &.{sdk.fs(.{})},
         });
         defer box.deinit();
         try expectEqualStrings("work", box.id.?);
-        try expectError(error.AlreadyExists, Sandbox.create(gpa, io, .{
+        try expectError(error.AlreadyExists, Runtime.create(gpa, io, .{
             .id = "work",
             .store = &store,
         }));
@@ -35,7 +35,7 @@ test "memory: claims only the selected machine and keeps its writes" {
         const view = try box.scope(.{});
         try expect(try view.fs.appendFile(.{ .path = "log", .data = "A" }) == .committed);
     }
-    var next = try Sandbox.restoreLite(gpa, io, .{
+    var next = try Runtime.restoreLite(gpa, io, .{
         .id = "work",
         .store = &store,
         .tools = &.{sdk.fs(.{})},
@@ -43,12 +43,12 @@ test "memory: claims only the selected machine and keeps its writes" {
     defer next.deinit();
     var buf: [4]u8 = undefined;
     try expectEqualStrings("\xffA", try next.fs.readFile(.{ .path = "log", .buffer = &buf }));
-    var other = try Sandbox.create(gpa, io, .{ .store = &store });
+    var other = try Runtime.create(gpa, io, .{ .store = &store });
     defer other.deinit();
     try expectEqualStrings("default", other.id.?);
     try expectError(error.NotFound, other.fs.readFile(.{ .path = "log", .buffer = &buf }));
     // A second claim of the same machine fences the first owner.
-    var claim = try Sandbox.restore(gpa, io, .{ .store = &store });
+    var claim = try Runtime.restore(gpa, io, .{ .store = &store });
     defer claim.deinit();
     try expectError(error.OwnershipLost, other.fs.appendFile(.{ .path = "log", .data = "x" }));
 }
@@ -56,15 +56,15 @@ test "memory: claims only the selected machine and keeps its writes" {
 test "memory: replays only the exact last edit with current permission" {
     var store = try sdk.stores.memory(gpa, io);
     defer store.deinit();
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .files = &.{.{ .path = "/work/log", .data = "A" }},
         .store = &store,
     });
     defer box.deinit();
     var buf: [8]u8 = undefined;
-    const log: Sandbox.Files.Lines = .{ .path = "log", .buffer = &buf };
+    const log: Runtime.Files.Lines = .{ .path = "log", .buffer = &buf };
     const file = (try box.fs.readText(log)).file;
-    const edit: Sandbox.Files.Edit = .{
+    const edit: Runtime.Files.Edit = .{
         .file = file,
         .old_text = "A",
         .new_text = "B",
@@ -72,13 +72,13 @@ test "memory: replays only the exact last edit with current permission" {
     };
     const result = try box.fs.edit(edit);
     try expect(result == .committed);
-    try expectError(error.Denied, Sandbox.restore(gpa, io, .{
+    try expectError(error.Denied, Runtime.restore(gpa, io, .{
         .store = &store,
         .permissions = .{ .read = &.{}, .write = &.{} },
     }));
     try expect(try box.fs.appendFile(.{ .path = "log", .data = "C" }) == .committed);
     {
-        var next = try Sandbox.restore(gpa, io, .{ .store = &store });
+        var next = try Runtime.restore(gpa, io, .{ .store = &store });
         defer next.deinit();
         try expectError(error.OwnershipLost, box.fs.readText(log));
         try expectError(error.OwnershipLost, box.fs.edit(edit));
@@ -96,12 +96,12 @@ test "memory: replays only the exact last edit with current permission" {
         second.request = .{ .stream = "a", .sequence = 2 };
         try expect(try next.fs.edit(second) == .conflict);
     }
-    var last = try Sandbox.restore(gpa, io, .{ .store = &store });
+    var last = try Runtime.restore(gpa, io, .{ .store = &store });
     defer last.deinit();
     try expectError(error.Retired, last.fs.edit(edit));
     try expectEqualStrings("BC", (try last.fs.readText(log)).text);
     // A plain volume has no journal for an edit request.
-    var plain = try Sandbox.create(gpa, io, .{ .files = &.{.{ .path = "/work/log", .data = "A" }} });
+    var plain = try Runtime.create(gpa, io, .{ .files = &.{.{ .path = "/work/log", .data = "A" }} });
     defer plain.deinit();
     var request = edit;
     request.file = (try plain.fs.readText(log)).file;
@@ -116,7 +116,7 @@ test "memory: preserves the suffix across leaf splits and tail extension" {
     const seed = try std.mem.concat(gpa, u8, &.{ "A\n", tail });
     defer gpa.free(seed);
     {
-        var box = try Sandbox.create(gpa, io, .{
+        var box = try Runtime.create(gpa, io, .{
             .files = &.{.{ .path = "/work/log", .data = seed }},
             .store = &store,
         });
@@ -132,7 +132,7 @@ test "memory: preserves the suffix across leaf splits and tail extension" {
             try expect(try box.fs.appendFile(.{ .path = "log", .data = "!" }) == .committed);
         }
     }
-    var next = try Sandbox.restore(gpa, io, .{ .store = &store });
+    var next = try Runtime.restore(gpa, io, .{ .store = &store });
     defer next.deinit();
     const buffer = try gpa.alloc(u8, 1 << 20);
     defer gpa.free(buffer);
@@ -145,12 +145,12 @@ test "memory: preserves the suffix across leaf splits and tail extension" {
     try expectEqual(1, end.line_count);
 }
 
-const tools: []const Sandbox.Tool = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() };
+const tools: []const Runtime.Tool = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() };
 
 test "memory: shell and Python edits survive the loss of their owner without a checkpoint" {
     var store = try sdk.stores.memory(gpa, io);
     defer store.deinit();
-    var box = try Sandbox.create(gpa, io, .{ .store = &store, .tools = tools });
+    var box = try Runtime.create(gpa, io, .{ .store = &store, .tools = tools });
     defer box.deinit();
     var appended = try box.sh.exec("printf 120 >> n");
     appended.deinit();
@@ -161,7 +161,7 @@ test "memory: shell and Python edits survive the loss of their owner without a c
     var cell = try box.js.spawn("await tools.hand.run('build')", .{ .id = "turn-1" });
     try expect(try cell.next() != null);
     cell.deinit();
-    var next = try Sandbox.restore(gpa, io, .{ .store = &store, .tools = tools });
+    var next = try Runtime.restore(gpa, io, .{ .store = &store, .tools = tools });
     defer next.deinit();
     try host.expectRun(next.js, "text(await tools.fs.readFile('n', 'utf8'))", "128");
     // The fenced owner's scripts commit nothing (009-durability D1).
@@ -172,14 +172,14 @@ test "memory: shell and Python edits survive the loss of their owner without a c
     try expectEqualStrings("128", cat.stdout);
 }
 
-test "memory: a shell checkpoint resumes in the stored sandbox without repeating its append" {
+test "memory: a shell checkpoint resumes in the stored runtime without repeating its append" {
     var store = try sdk.stores.memory(gpa, io);
     defer store.deinit();
     const source = "printf A >> log; hand build; cat log";
     var operation: [64]u8 = undefined;
     var named: []const u8 = "";
     const saved = first: {
-        var box = try Sandbox.create(gpa, io, .{ .store = &store, .tools = tools });
+        var box = try Runtime.create(gpa, io, .{ .store = &store, .tools = tools });
         defer box.deinit();
         var cell = try box.sh.spawn(source, .{ .id = "turn-1" });
         defer cell.deinit();
@@ -191,7 +191,7 @@ test "memory: a shell checkpoint resumes in the stored sandbox without repeating
         break :first try cell.checkpoint();
     };
     defer gpa.free(saved);
-    var next = try Sandbox.restore(gpa, io, .{ .store = &store, .tools = tools });
+    var next = try Runtime.restore(gpa, io, .{ .store = &store, .tools = tools });
     defer next.deinit();
     var cell = try next.sh.restoreCheckpoint(saved, &.{});
     defer cell.deinit();

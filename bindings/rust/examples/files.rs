@@ -6,51 +6,51 @@ use std::{
     task::{Context, Poll, Wake},
     thread::{self, Thread},
 };
-use zembed::sandbox::files::live::{self, Op, Reply, Request, Worker};
-use zembed::{Sandbox, sandbox};
+use zembed::runtime::files::live::{self, Op, Reply, Request, Worker};
+use zembed::{Runtime, runtime};
 
-fn main() -> Result<(), sandbox::HostError> {
+fn main() -> Result<(), runtime::HostError> {
     block_on(run())
 }
 
-async fn run() -> Result<(), sandbox::HostError> {
-    let sandbox = Sandbox::create_lite(
-        sandbox::Create::default()
-            .tools(vec![sandbox::fs()])
+async fn run() -> Result<(), runtime::HostError> {
+    let runtime = Runtime::create_lite(
+        runtime::Create::default()
+            .tools(vec![runtime::fs()])
             .files(vec![("/work/price.txt".into(), b"19".to_vec())]),
     )?;
-    let price = sandbox.fs.read_text("price.txt", None).await?;
-    let result = sandbox.fs.edit(&price.file, "19", "21", false).await?;
-    assert!(matches!(result, sandbox::files::Commit::Committed { .. }));
-    assert_eq!(sandbox.fs.read_file(b"price.txt", None).await?, b"21");
-    sandbox.fs.mkdir(b"archive", false).await?;
-    sandbox
+    let price = runtime.fs.read_text("price.txt", None).await?;
+    let result = runtime.fs.edit(&price.file, "19", "21", false).await?;
+    assert!(matches!(result, runtime::files::Commit::Committed { .. }));
+    assert_eq!(runtime.fs.read_file(b"price.txt", None).await?, b"21");
+    runtime.fs.mkdir(b"archive", false).await?;
+    runtime
         .fs
         .copy_file(b"price.txt", b"archive/price.txt", true)
         .await?;
-    assert_eq!(sandbox.fs.readdir(b"archive").await?, [b"price.txt"]);
-    assert_eq!(sandbox.fs.stat(b"archive/price.txt").await?.size, 2);
-    sandbox.fs.rm(b"archive", true, false).await?;
+    assert_eq!(runtime.fs.readdir(b"archive").await?, [b"price.txt"]);
+    assert_eq!(runtime.fs.stat(b"archive/price.txt").await?.size, 2);
+    runtime.fs.rm(b"archive", true, false).await?;
     // The volume keeps modes, times and links, as `ls -l` and `test -x` read them.
-    sandbox.fs.chmod(b"price.txt", 0o600).await?;
-    sandbox.fs.utimes(b"price.txt", 0.0, 1000.0).await?;
-    sandbox.fs.symlink(b"price.txt", b"latest").await?;
-    sandbox.fs.link(b"price.txt", b"copy.txt").await?;
-    let stat = sandbox.fs.stat(b"latest").await?;
+    runtime.fs.chmod(b"price.txt", 0o600).await?;
+    runtime.fs.utimes(b"price.txt", 0.0, 1000.0).await?;
+    runtime.fs.symlink(b"price.txt", b"latest").await?;
+    runtime.fs.link(b"price.txt", b"copy.txt").await?;
+    let stat = runtime.fs.stat(b"latest").await?;
     assert_eq!(
         (stat.mode, stat.mtime_ms, stat.nlink),
         (0o100_600, 1000.0, 2)
     );
-    let link = sandbox.fs.lstat(b"latest").await?;
-    assert_eq!(link.kind, sandbox::files::FileType::Symlink);
+    let link = runtime.fs.lstat(b"latest").await?;
+    assert_eq!(link.kind, runtime::files::FileType::Symlink);
     github().await?;
     notes_log().await
 }
 
 // A GitHub mount pins its tree and preloads at an async create. A harness routes its requests,
 // as this fetch does with a one-file repository whose blob SHA is from `git hash-object`.
-async fn github() -> Result<(), sandbox::HostError> {
-    use sandbox::files::backend::{Answer, Reply, Repository};
+async fn github() -> Result<(), runtime::HostError> {
+    use runtime::files::backend::{Answer, Reply, Repository};
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let repo = zembed::backends::github(
         Repository {
@@ -72,36 +72,36 @@ async fn github() -> Result<(), sandbox::HostError> {
             Answer::Now(Ok(Reply::Response(200, body.to_vec())))
         },
     );
-    let repo: Arc<dyn sandbox::files::backend::Backend> = Arc::new(repo);
-    let mount = || -> sandbox::Tool {
-        sandbox::FsOptions {
+    let repo: Arc<dyn runtime::files::backend::Backend> = Arc::new(repo);
+    let mount = || -> runtime::Tool {
+        runtime::FsOptions {
             mounts: vec![("/repo".into(), repo.clone())],
             ..Default::default()
         }
         .into()
     };
-    let sandbox =
-        Sandbox::create_lite_async(sandbox::Create::default().tools(vec![mount()])).await?;
-    assert_eq!(sandbox.fs.read_file_utf8(b"/repo/README.md").await?, "hi\n");
-    sandbox
+    let runtime =
+        Runtime::create_lite_async(runtime::Create::default().tools(vec![mount()])).await?;
+    assert_eq!(runtime.fs.read_file_utf8(b"/repo/README.md").await?, "hi\n");
+    runtime
         .fs
-        .write_file(b"/repo/README.md", b"edited", sandbox::files::Mode::Upsert)
+        .write_file(b"/repo/README.md", b"edited", runtime::files::Mode::Upsert)
         .await?;
-    let base = sandbox.fs.changes("/repo").await?;
+    let base = runtime.fs.changes("/repo").await?;
     assert_eq!(base.version.as_deref(), Some(commit));
     // A Hand starts from the Brain's edits, and its reply lands against that base, all or none.
-    let hand = Sandbox::create_lite_async(sandbox::Create::default().tools(vec![mount()])).await?;
+    let hand = Runtime::create_lite_async(runtime::Create::default().tools(vec![mount()])).await?;
     hand.fs
         .apply("/repo", &base, &hand.fs.changes("/repo").await?)
         .await?;
     hand.fs
-        .write_file(b"/repo/NOTES.md", b"tested", sandbox::files::Mode::Upsert)
+        .write_file(b"/repo/NOTES.md", b"tested", runtime::files::Mode::Upsert)
         .await?;
     let reply = hand.fs.changes("/repo").await?;
-    let applied = sandbox.fs.apply("/repo", &reply, &base).await?;
+    let applied = runtime.fs.apply("/repo", &reply, &base).await?;
     assert_eq!(
         applied,
-        sandbox::files::Applied::Committed {
+        runtime::files::Applied::Committed {
             paths: vec!["/NOTES.md".into()],
             version: Some(commit.into()),
         }
@@ -132,7 +132,7 @@ impl Worker for Notes {
 
 // A live mount leaves a file to one outside worker. A claim fences older sessions, and a retry
 // with the same ID returns the saved reply instead of appending twice.
-async fn notes_log() -> Result<(), sandbox::HostError> {
+async fn notes_log() -> Result<(), runtime::HostError> {
     let worker = Notes::default();
     *worker
         .0
@@ -144,8 +144,8 @@ async fn notes_log() -> Result<(), sandbox::HostError> {
         },
         Vec::new(),
     );
-    let sandbox = Sandbox::create_lite(sandbox::Create::default().tools(vec![
-        sandbox::FsOptions {
+    let runtime = Runtime::create_lite(runtime::Create::default().tools(vec![
+        runtime::FsOptions {
             mounts: vec![(
                 "/notes".into(),
                 Arc::new(zembed::backends::live(1024, worker)),
@@ -154,7 +154,7 @@ async fn notes_log() -> Result<(), sandbox::HostError> {
         }
         .into(),
     ]))?;
-    let session = sandbox.fs.claim("/notes").await?;
+    let session = runtime.fs.claim("/notes").await?;
     let note = Request {
         id: "note-1".into(),
         path: "/notes/log".into(),

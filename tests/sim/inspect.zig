@@ -11,7 +11,7 @@
 //! the code under test.
 //!
 //! The sim inspects the script, then runs it once. An even seed runs as the SDK's `spawn`
-//! does, with a host that runs `python -c` in the sandbox and answers the registered tools.
+//! does, with a host that runs `python -c` in the runtime and answers the registered tools.
 //! An odd seed runs as `exec` does, with no host, so every such command fails with status
 //! 127. The root declares `shell_dispatch`, so the interpreter reports the branch each
 //! command took (`Shell.dispatch`).
@@ -72,7 +72,7 @@ fn isTool(name: Bytes) bool {
     return false;
 }
 
-/// Whether the SDK's `spawn` host runs a command in the sandbox's Python: `python` or `python3`
+/// Whether the SDK's `spawn` host runs a command in the runtime's Python: `python` or `python3`
 /// with `-c` and a source, `-m` and a module, `-` or nothing for stdin, or a script's path
 /// (src/sdk/script.zig, `Pass.execute`), stated here without the shell.
 fn python(name: Bytes, args: []const Bytes) bool {
@@ -97,7 +97,7 @@ fn registered(ctx: ?*anyopaque, name: Bytes) bool {
     return isTool(name);
 }
 
-/// Answers as the SDK's `spawn` host does: Python runs `python -c` in the sandbox
+/// Answers as the SDK's `spawn` host does: Python runs `python -c` in the runtime
 /// (src/sdk/script.zig), a registered tool answers its name, and every other command is unknown.
 fn answer(ctx: ?*anyopaque, call: shell.Call, out: *std.Io.Writer, err: *std.Io.Writer) ?u8 {
     assert(ctx == null);

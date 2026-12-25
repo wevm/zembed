@@ -22,7 +22,7 @@ A record is a header line, `@@ <id> status=<n> out=<bytes> err=<bytes> flaky=<0|
 
 ## Groups
 
-`groups.txt` names the cases left out of the denominator, each with its reason. 19 need host sockets, which a sandbox never opens. 3 have CPython output that is not reproducible, and CPython crashes on 1. 1 prints CPython's own bytecode offsets, which no other implementation's code objects share. Every other case counts toward "matches CPython 3.15: N/M", including cases that need modules Zembed does not have yet.
+`groups.txt` names the cases left out of the denominator, each with its reason. 19 need host sockets, which Zembed never opens. 3 have CPython output that is not reproducible, and CPython crashes on 1. 1 prints CPython's own bytecode offsets, which no other implementation's code objects share. Every other case counts toward "matches CPython 3.15: N/M", including cases that need modules Zembed does not have yet.
 
 ## Files
 

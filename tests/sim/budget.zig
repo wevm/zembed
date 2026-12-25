@@ -18,7 +18,7 @@
 const std = @import("std");
 const sdk = @import("sdk");
 const assert = std.debug.assert;
-const Sandbox = sdk.Sandbox;
+const Runtime = sdk.Runtime;
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 
@@ -67,7 +67,7 @@ fn loop(out: *Writer, size: Size) Writer.Error!void {
 }
 
 /// Whether `size` ends alone on a view granted `fuel`.
-fn endsAlone(box: *Sandbox, size: Size, fuel: u64) !bool {
+fn endsAlone(box: *Runtime, size: Size, fuel: u64) !bool {
     assert(fuel > 0);
     var buf: [128]u8 = undefined;
     var source = Writer.fixed(&buf);
@@ -91,7 +91,7 @@ fn endsAlone(box: *Sandbox, size: Size, fuel: u64) !bool {
 }
 
 /// Measure each size's floor and ceiling to within 1% by bisection.
-fn calibrate(box: *Sandbox, sizes: []Size) !void {
+fn calibrate(box: *Runtime, sizes: []Size) !void {
     assert(sizes.len > 0);
     for (sizes) |*size| {
         var low: u64 = 1_000;
@@ -200,7 +200,7 @@ fn checkEnded(sim: *Sim, output: []const sdk.Output, fuel: u64) !void {
     if (!first) return error.Broken;
 }
 
-fn fan(sim: *Sim, box: *Sandbox, random: std.Random) !void {
+fn fan(sim: *Sim, box: *Runtime, random: std.Random) !void {
     var arena_state = std.heap.ArenaAllocator.init(sim.gpa);
     defer arena_state.deinit();
     const drawn = try drawFan(arena_state.allocator(), sim.sizes, random);
@@ -240,13 +240,13 @@ const Leaf = enum { sh, py, hop };
 /// or its refusal.
 fn hop(_: ?*anyopaque, _: std.Io, invocation: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
     assert(invocation.name.len > 0);
-    var result = invocation.sandbox.sh.exec("echo ran") catch |err| return .{ .message = @errorName(err) };
+    var result = invocation.runtime.sh.exec("echo ran") catch |err| return .{ .message = @errorName(err) };
     defer result.deinit();
     assert(result.exit_code == 0);
     return .{ .value = "\"ran\"" };
 }
 
-fn chain(sim: *Sim, box: *Sandbox, random: std.Random) !void {
+fn chain(sim: *Sim, box: *Runtime, random: std.Random) !void {
     const depth = random.intRangeAtMost(u32, 12, 16);
     const leaf = random.enumValue(Leaf);
     var buf: [1024]u8 = undefined;
@@ -266,7 +266,7 @@ fn chain(sim: *Sim, box: *Sandbox, random: std.Random) !void {
     if (depth + levels > 16) sim.totals.refused += 1;
 }
 
-fn shell(sim: *Sim, box: *Sandbox, random: std.Random) !void {
+fn shell(sim: *Sim, box: *Runtime, random: std.Random) !void {
     var buf: [1024]u8 = undefined;
     var source = Writer.fixed(&buf);
     var spent: u64 = 0;
@@ -288,9 +288,9 @@ fn shell(sim: *Sim, box: *Sandbox, random: std.Random) !void {
     try source.writeAll("wait; echo ended");
     const fuel = random.intRangeAtMost(u64, 600_000, 2_400_000);
     if (sim.trace) std.debug.print("  shell, fuel {d}, floors {d}\n{s}\n", .{ fuel, spent, source.buffered() });
-    // Only an owner spawns a manual script, so the shell gets its own sandbox.
+    // Only an owner spawns a manual script, so the shell gets its own runtime.
     _ = box;
-    var owner = try Sandbox.create(sim.gpa, sim.io, .{
+    var owner = try Runtime.create(sim.gpa, sim.io, .{
         .limits = .{ .fuel = fuel },
         .tools = &.{ sdk.fs(.{}), sdk.sh(), sdk.python() },
     });
@@ -308,7 +308,7 @@ fn shell(sim: *Sim, box: *Sandbox, random: std.Random) !void {
     sim.totals.ended += 1;
 }
 
-fn schedule(sim: *Sim, box: *Sandbox, seed: u64) !void {
+fn schedule(sim: *Sim, box: *Runtime, seed: u64) !void {
     var prng = std.Random.DefaultPrng.init(seed);
     const random = prng.random();
     const kind: Kind = @fromBackingInt(@intCast(seed % 3));
@@ -331,7 +331,7 @@ pub fn main(init: std.process.Init) !void {
     const count = try std.fmt.parseInt(u64, args[2], 10);
     const trace = args.len > 3 and std.mem.eql(u8, args[3], "--trace");
     const gpa = init.gpa;
-    var box = try Sandbox.create(gpa, init.io, .{
+    var box = try Runtime.create(gpa, init.io, .{
         .limits = .{ .fuel = 10_000_000_000 },
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python(), sdk.tool(.{
             .name = "hop",

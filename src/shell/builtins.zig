@@ -3720,7 +3720,7 @@ fn times(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
 }
 
 /// `suspend`, which a shell without job control refuses unless `-f` forces it, as bash's
-/// suspend_builtin does. The sandbox has no process group to stop, so a forced suspend returns.
+/// suspend_builtin does. The runtime has no process group to stop, so a forced suspend returns.
 fn suspendFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);

@@ -1,4 +1,4 @@
-/** @module Check library selection and sandbox state across recycled cells. */
+/** @module Check library selection and runtime state across recycled cells. */
 export function isolation(lib, { check, connected }) {
   const web = `text([typeof fetch, typeof Headers, typeof URL, typeof TextEncoder,
   typeof AbortController, typeof ReadableStream, typeof crypto])`

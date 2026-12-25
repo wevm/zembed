@@ -1,4 +1,4 @@
-//! Keep network receipts in the sandbox's stored head beside its private files
+//! Keep network receipts in the runtime's stored head beside its private files
 //! (specs/core/007-takeover). A hop is claimed before the transport sends it and finished after
 //! the reply arrives, so a rerun returns saved replies and never resends a hop whose reply was
 //! lost. Each claim and reply commits through the owner's head and token, so a takeover fences
@@ -224,7 +224,7 @@ fn walk(owner: *Owner, arena: Allocator, chain: usize, gap: *bool) stores.Error!
     assert(left <= 3 * @as(u64, owner.image.hops) + 1);
 }
 
-/// Settles one uncertain hop from evidence the host found outside the sandbox. A reply saves
+/// Settles one uncertain hop from evidence the host found outside the runtime. A reply saves
 /// it for every rerun. Null records that the request never left, so the next run may send it.
 /// Refuses a hop that is unknown (`NotFound`), already settled (`AlreadyExists`) or claimed by
 /// this owner, which may still finish it (`Denied`, G5).

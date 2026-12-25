@@ -1,7 +1,7 @@
-// Declare a sandbox's tools in TypeScript for a model or a host's type checker.
+// Declare a runtime's tools in TypeScript for a model or a host's type checker.
 import Zembed
 
-let sandbox = try await Sandbox.createLite(
+let runtime = try await Runtime.createLite(
   Create(tools: [
     tool("market").action(
       "quote", description: "Returns the price of `units` units in cents.",
@@ -10,4 +10,4 @@ let sandbox = try await Sandbox.createLite(
   ]))
 
 // Each action's schema becomes its input type, and its description a doc comment.
-print(try sandbox.declarations(), terminator: "")
+print(try runtime.declarations(), terminator: "")

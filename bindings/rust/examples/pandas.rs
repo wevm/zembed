@@ -4,22 +4,22 @@ use std::{
     error::Error,
     io::{self, Write},
 };
-use zembed::{Call, Sandbox, Value, json, sandbox};
+use zembed::{Call, Runtime, Value, json, runtime};
 
 fn main() -> Result<(), Box<dyn Error>> {
     support::block_on(run())
 }
 
 async fn run() -> Result<(), Box<dyn Error>> {
-    let sandbox = Sandbox::create(
-        sandbox::Create::default()
-            .tools(vec![sandbox::fs(), sandbox::python()])
+    let runtime = Runtime::create(
+        runtime::Create::default()
+            .tools(vec![runtime::fs(), runtime::python()])
             .files(vec![(
                 "/work/sales.csv".into(),
                 b"region,total\neast,5\nwest,7\neast,7\n".to_vec(),
             )]),
     )?;
-    let mut report = sandbox.py.spawn(
+    let mut report = runtime.py.spawn(
         "import pandas as pd\n\
          sales = pd.read_csv('sales.csv')\n\
          print(sales.groupby('region')['total'].sum())",

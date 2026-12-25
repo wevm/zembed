@@ -1,5 +1,5 @@
 /**
- * Builds runtime images from trusted setup scripts and checks them before a sandbox runs one.
+ * Builds setup images from trusted setup scripts and checks them before a runtime runs one.
  * @module
  */
 import type { CellOptions } from './Cell.js'
@@ -9,17 +9,17 @@ import * as Failure from './internal/Failure.js'
 
 /**
  * Run trusted setup scripts once on a bundled realm and return the result as an image.
- * Each sandbox that registers `javascript({ image })` starts every cell from it. Setup must be
+ * Each runtime that registers `javascript({ image })` starts every cell from it. Setup must be
  * synchronous and deterministic: a clock read, a random draw, a queued job or more than 100
  * million units of fuel fails it with `Errors.HostError` code `image-setup`.
  * @example
  * ```ts
- * import { Image, Sandbox } from 'zembed'
+ * import { Image, Runtime } from 'zembed'
  * import { javascript } from 'zembed/tools'
  *
  * const image = await Image.build({ scripts: ['globalThis.price = 21'] })
- * await using sandbox = await Sandbox.create({ tools: [javascript({ image })] })
- * await sandbox.js.exec('text(price * 2)')
+ * await using runtime = await Runtime.create({ tools: [javascript({ image })] })
+ * await runtime.js.exec('text(price * 2)')
  * ```
  */
 export async function build(options: build.Options): Promise<Uint8Array> {
@@ -75,8 +75,8 @@ export declare namespace build {
 
 /**
  * Check that `image` came from `build` on this package's module for its library. Throws
- * `Sandbox.HostError` code `invalid-image` for an image from another version, library or
- * module, or with damaged bytes. `Sandbox.create` runs the same check.
+ * `Runtime.HostError` code `invalid-image` for an image from another version, library or
+ * module, or with damaged bytes. `Runtime.create` runs the same check.
  * @example
  * ```ts
  * import { Image } from 'zembed'

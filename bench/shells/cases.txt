@@ -3,7 +3,7 @@
 # Each case starts at a `## case:` line, then names its fields, then its script. `title` labels
 # tables, `group` sorts cases into tables, and `from` names the project whose benchmark the case
 # copies. `fixture` is `none` or `repo`, the tree `fixture.zig` writes. `runs` repeats a fresh
-# sandbox and the script in one process, for warm starts. `repeat` writes the script's body that
+# runtime and the script in one process, for warm starts. `repeat` writes the script's body that
 # many times on one line. `metric` adds the case to Zembed's Uphill metrics, and `posix` marks a
 # script that dash runs too.
 #

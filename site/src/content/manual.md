@@ -17,7 +17,7 @@ stateDiagram-v2
   limited --> [*] : close
 ```
 
-`sandbox.js.spawn`, `sandbox.sh.spawn` and `sandbox.py.spawn` return a live cell at its first stop. `session.spawn` starts a manual turn in a [session](#sessions). `events` lists new effects since the last step, and `pending` lists outstanding calls in issue order. [Checkpoints](#snapshots) and [replay](#replay) build on this loop.
+`runtime.js.spawn`, `runtime.sh.spawn` and `runtime.py.spawn` return a live cell at its first stop. `session.spawn` starts a manual turn in a [session](#sessions). `events` lists new effects since the last step, and `pending` lists outstanding calls in issue order. [Checkpoints](#snapshots) and [replay](#replay) build on this loop.
 
 |Status|Next action|
 |---|---|
@@ -33,10 +33,10 @@ stateDiagram-v2
 
 ```ts
 // Read the pending call, then supply its answer.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
-const cell = sandbox.js.spawn(
+await using runtime = await Runtime.create()
+const cell = runtime.js.spawn(
   `text(await tools.market.price('ACME') * 2)`,
 )
 const call = cell.state.pending[0]!
@@ -49,7 +49,7 @@ cell.close()
 
 ```zig
 // Read the pending call, then supply its answer.
-var cell = try sandbox.js.spawn(
+var cell = try runtime.js.spawn(
     "text(await tools.market.price('ACME') * 2)",
     .{},
 );
@@ -64,7 +64,7 @@ std.debug.print("{s}\n", .{cell.state().events[0].output.text});
 ```rust
 // Read the pending call, then supply its answer.
 use zembed::{Event, Output};
-let mut cell = sandbox
+let mut cell = runtime
     .js
     .spawn("text(await tools.market.price('ACME') * 2)")?;
 let id = cell.state().pending[0].id();
@@ -78,7 +78,7 @@ assert_eq!(
 
 ```swift
 // Read the pending call, then supply its answer.
-let cell = try sandbox.js.spawn(
+let cell = try runtime.js.spawn(
   "text(await tools.market.price('ACME') * 2)")
 let id = cell.state.pending[0].id
 
@@ -92,10 +92,10 @@ The guest doubles the answer and emits `42`. No registered handler runs, since `
 
 ```ts
 // Reject the pending call with a message for the guest.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
-const cell = sandbox.js.spawn(`
+await using runtime = await Runtime.create()
+const cell = runtime.js.spawn(`
   try {
     await tools.customers.find('Ada')
   } catch (error) {
@@ -112,7 +112,7 @@ cell.close()
 
 ```zig
 // Reject the pending call with a message for the guest.
-var cell = try sandbox.js.spawn(
+var cell = try runtime.js.spawn(
     \\try {
     \\  await tools.customers.find('Ada')
     \\} catch (error) {
@@ -130,7 +130,7 @@ std.debug.print("{s}\n", .{cell.state().events[0].output.text});
 ```rust
 // Reject the pending call with a message for the guest.
 use zembed::{Event, Output};
-let mut cell = sandbox.js.spawn(
+let mut cell = runtime.js.spawn(
     "
     try {
       await tools.customers.find('Ada')
@@ -150,7 +150,7 @@ assert_eq!(
 
 ```swift
 // Reject the pending call with a message for the guest.
-let cell = try sandbox.js.spawn(
+let cell = try runtime.js.spawn(
   """
   try {
     await tools.customers.find('Ada')
@@ -168,14 +168,14 @@ The guest emits `CRM offline` and ends with `ok`. An uncaught rejection fails th
 
 **A synchronous call waits like an asynchronous one.** A `sync` action that no handler supplies stops the cell inside the call. The answer returns from the call at the same point.
 
-**Example: approve inside a synchronous call.** The guest reads `ledger.approve` without `await`, and the sandbox supplies only `ledger.total`.
+**Example: approve inside a synchronous call.** The guest reads `ledger.approve` without `await`, and the runtime supplies only `ledger.total`.
 
 ```ts
-// Answer the synchronous call the sandbox does not supply.
-import { Sandbox } from 'zembed'
+// Answer the synchronous call the runtime does not supply.
+import { Runtime } from 'zembed'
 import { javascript, tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [
     javascript({ lib: ['web'] }),
     tool({
@@ -185,7 +185,7 @@ await using sandbox = await Sandbox.create({
     }),
   ],
 })
-const cell = sandbox.js.spawn(`
+const cell = runtime.js.spawn(`
   const approved = tools.ledger.approve('coffee')
   text(approved ? tools.ledger.total() : 0)
 `)
@@ -197,17 +197,17 @@ cell.close()
 ```
 
 ```zig
-// Answer the synchronous call the sandbox does not supply.
+// Answer the synchronous call the runtime does not supply.
 // Build with the web or node library.
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{sdk.tool(.{
         .name = "ledger",
         .sync = true,
         .actions = &.{.{ .name = "total", .run = total }},
     })},
 });
-defer sandbox.deinit();
-var cell = try sandbox.js.spawn(
+defer runtime.deinit();
+var cell = try runtime.js.spawn(
     \\const approved = tools.ledger.approve('coffee')
     \\text(approved ? tools.ledger.total() : 0)
 , .{});
@@ -220,14 +220,14 @@ std.debug.print("{s}\n", .{cell.state().events[0].output.text}); // 42
 ```
 
 ```rust
-// Answer the synchronous call the sandbox does not supply.
+// Answer the synchronous call the runtime does not supply.
 // Enable the web or node feature.
 use zembed::{Event, Output};
-let sandbox = Sandbox::with_tool(
-    sandbox::tool("ledger")
+let runtime = Runtime::with_tool(
+    runtime::tool("ledger")
         .sync_action("total", |(): ()| Ok(zembed::json!(42))),
 )?;
-let mut cell = sandbox.js.spawn(
+let mut cell = runtime.js.spawn(
     "
     const approved = tools.ledger.approve('coffee')
     text(approved ? tools.ledger.total() : 0)
@@ -243,11 +243,11 @@ assert_eq!(
 ```
 
 ```swift
-// Answer the synchronous call the sandbox does not supply.
+// Answer the synchronous call the runtime does not supply.
 // Build with -Dlib=web or -Dlib=node.
-let sandbox = try await Sandbox.with(
+let runtime = try await Runtime.with(
   tool("ledger").syncAction("total") { _ in .number(42) })
-let cell = try sandbox.js.spawn(
+let cell = try runtime.js.spawn(
   """
   const approved = tools.ledger.approve('coffee')
   text(approved ? tools.ledger.total() : 0)
@@ -260,21 +260,21 @@ precondition(state.events == [.output(.text("42"))])
 
 The harness approves, and the guest emits `42` from the supplied `total`.
 
-**`for await` runs the sandbox's own tools.** It returns only the harness's calls. The loop proceeds through pauses, runs registered actions and file calls, and fires timers. A pass that answers nothing fails with `unanswered`. After the loop, `cell.result` holds what `exec` returns.
+**`for await` runs the runtime's own tools.** It returns only the harness's calls. The loop proceeds through pauses, runs registered actions and file calls, and fires timers. A pass that answers nothing fails with `unanswered`. After the loop, `cell.result` holds what `exec` returns.
 
 **Example: run the weather tool, ask the harness to approve.** The loop runs `weather`, so only `approve` reaches the harness.
 
 ```ts
-// Answer only the calls the sandbox cannot.
-import { Sandbox } from 'zembed'
+// Answer only the calls the runtime cannot.
+import { Runtime } from 'zembed'
 import { tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [
     tool({ name: 'weather', actions: { today: () => 'sunny' } }),
   ],
 })
-const cell = sandbox.js.spawn(`
+const cell = runtime.js.spawn(`
   const sky = await tools.weather.today()
   const ok = await tools.approve({ plan: 'picnic', sky })
   text(ok ? 'picnic is on' : 'stay in')`)
@@ -289,8 +289,8 @@ console.log(cell.result)
 ```
 
 ```zig
-// Answer only the calls the sandbox cannot.
-var cell = try sandbox.js.spawn(
+// Answer only the calls the runtime cannot.
+var cell = try runtime.js.spawn(
     \\const sky = await tools.weather.today()
     \\const ok = await tools.approve({ plan: 'picnic', sky })
     \\text(ok ? 'picnic is on' : 'stay in')
@@ -306,8 +306,8 @@ defer run.deinit();
 ```
 
 ```rust
-// Answer only the calls the sandbox cannot.
-let mut cell = sandbox.js.spawn(
+// Answer only the calls the runtime cannot.
+let mut cell = runtime.js.spawn(
     "const sky = await tools.weather.today()
      const ok = await tools.approve({ plan: 'picnic', sky })
      text(ok ? 'picnic is on' : 'stay in')",
@@ -325,8 +325,8 @@ let run = cell.result().ok_or("no result")??;
 ```
 
 ```swift
-// Answer only the calls the sandbox cannot.
-let cell = try sandbox.js.spawn(
+// Answer only the calls the runtime cannot.
+let cell = try runtime.js.spawn(
   """
   const sky = await tools.weather.today()
   const ok = await tools.approve({ plan: 'picnic', sky })

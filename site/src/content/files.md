@@ -4,13 +4,13 @@ The virtual filesystem holds a task's files in `/work`, where the host and every
 
 ```mermaid
 flowchart LR
-  host["Host<br/>sandbox.fs"] --> work["/work"]
+  host["Host<br/>runtime.fs"] --> work["/work"]
   js["JavaScript<br/>tools.fs"] --> work
   shell["Shell"] --> work
   python["Python"] --> work
 ```
 
-Every sandbox with the `fs` tool holds one tree, and a write from any side is visible to the others at once. No host file is reachable. A path outside `/work` fails with `denied`, and a script can catch the same error. Relative paths start at the view's `cwd`.
+Every runtime with the `fs` tool holds one tree, and a write from any side is visible to the others at once. No host file is reachable. A path outside `/work` fails with `denied`, and a script can catch the same error. Relative paths start at the view's `cwd`.
 
 |Operation|Calls|
 |---|---|
@@ -25,33 +25,33 @@ Every sandbox with the `fs` tool holds one tree, and a write from any side is vi
 
 ```ts
 // Relative paths start in /work.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 
-await sandbox.fs.writeText('todo.txt', 'ship v2') // [!code highlight]
-const { text } = await sandbox.fs.readText('todo.txt')
-const path = await sandbox.fs.realpath('todo.txt') // [!code highlight]
+await runtime.fs.writeText('todo.txt', 'ship v2') // [!code highlight]
+const { text } = await runtime.fs.readText('todo.txt')
+const path = await runtime.fs.realpath('todo.txt') // [!code highlight]
 
 console.log(text, path) // ship v2 /work/todo.txt
 ```
 
 ```zig
 // Relative paths start in /work.
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
-defer sandbox.deinit();
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{});
+defer runtime.deinit();
 var buffer: [64]u8 = undefined;
 
 // [!code highlight:4]
-_ = try sandbox.fs.writeText(.{
+_ = try runtime.fs.writeText(.{
     .target = .{ .path = "todo.txt" },
     .text = "ship v2",
 });
-const todo = try sandbox.fs.readText(.{
+const todo = try runtime.fs.readText(.{
     .path = "todo.txt",
     .buffer = &buffer,
 });
-const path = try sandbox.fs.realpath(.{ .path = "todo.txt" }); // [!code highlight]
+const path = try runtime.fs.realpath(.{ .path = "todo.txt" }); // [!code highlight]
 
 std.debug.print("{s} {s}\n", .{ todo.text, path });
 // ship v2 /work/todo.txt
@@ -59,15 +59,15 @@ std.debug.print("{s} {s}\n", .{ todo.text, path });
 
 ```rust
 // Relative paths start in /work.
-let sandbox = Sandbox::new()?;
+let runtime = Runtime::new()?;
 
 // [!code highlight:4]
-sandbox
+runtime
     .fs
-    .write_text(sandbox::files::Target::Path("todo.txt"), "ship v2")
+    .write_text(runtime::files::Target::Path("todo.txt"), "ship v2")
     .await?;
-let todo = sandbox.fs.read_text("todo.txt", None).await?;
-let path = sandbox.fs.realpath(b"todo.txt").await?; // [!code highlight]
+let todo = runtime.fs.read_text("todo.txt", None).await?;
+let path = runtime.fs.realpath(b"todo.txt").await?; // [!code highlight]
 
 println!("{} {}", todo.text, String::from_utf8_lossy(&path));
 // ship v2 /work/todo.txt
@@ -75,11 +75,11 @@ println!("{} {}", todo.text, String::from_utf8_lossy(&path));
 
 ```swift
 // Relative paths start in /work.
-let sandbox = try await Sandbox.create()
+let runtime = try await Runtime.create()
 
-_ = try await sandbox.fs.writeText("todo.txt", "ship v2") // [!code highlight]
-let todo = try await sandbox.fs.readText("todo.txt")
-let path = try await sandbox.fs.realpath("todo.txt") // [!code highlight]
+_ = try await runtime.fs.writeText("todo.txt", "ship v2") // [!code highlight]
+let todo = try await runtime.fs.readText("todo.txt")
+let path = try await runtime.fs.realpath("todo.txt") // [!code highlight]
 
 print(todo.text, path) // ship v2 /work/todo.txt
 ```
@@ -90,28 +90,28 @@ The host reads `ship v2` back from `/work/todo.txt`.
 
 ```ts
 // The script and the host share one virtual filesystem.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 
 // [!code highlight:5]
-await sandbox.js.exec(`
+await runtime.js.exec(`
   await tools.fs.mkdir('report')
   const cents = 1999 + 2201
   await tools.fs.writeFile('report/total.txt', String(cents))
 `)
 
-const [match] = await sandbox.fs.glob('**/*.txt')
-console.log(await sandbox.fs.readFile(match!, 'utf8')) // 4200
+const [match] = await runtime.fs.glob('**/*.txt')
+console.log(await runtime.fs.readFile(match!, 'utf8')) // 4200
 ```
 
 ```zig
 // The script and the host share one virtual filesystem.
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
-defer sandbox.deinit();
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{});
+defer runtime.deinit();
 
 // [!code highlight:5]
-var run = try sandbox.js.exec(
+var run = try runtime.js.exec(
     \\await tools.fs.mkdir('report')
     \\const cents = 1999 + 2201
     \\await tools.fs.writeFile('report/total.txt', String(cents))
@@ -119,12 +119,12 @@ var run = try sandbox.js.exec(
 defer run.deinit();
 
 var names: [64]u8 = undefined;
-var matches = try sandbox.fs.glob(.{
+var matches = try runtime.fs.glob(.{
     .path = "**/*.txt",
     .buffer = &names,
 });
 var buffer: [8]u8 = undefined;
-const total = try sandbox.fs.readFile(.{
+const total = try runtime.fs.readFile(.{
     .path = matches.next().?,
     .buffer = &buffer,
 });
@@ -133,10 +133,10 @@ std.debug.print("{s}\n", .{total}); // 4200
 
 ```rust
 // The script and the host share one virtual filesystem.
-let sandbox = Sandbox::new()?;
+let runtime = Runtime::new()?;
 
 // [!code highlight:10]
-sandbox
+runtime
     .js
     .exec(
         "
@@ -147,65 +147,65 @@ sandbox
     )
     .await?;
 
-let matches = sandbox.fs.glob(b"**/*.txt").await?;
-let total = sandbox.fs.read_file_utf8(&matches[0]).await?;
+let matches = runtime.fs.glob(b"**/*.txt").await?;
+let total = runtime.fs.read_file_utf8(&matches[0]).await?;
 assert_eq!(total, "4200");
 ```
 
 ```swift
 // The script and the host share one virtual filesystem.
-let sandbox = try await Sandbox.create()
+let runtime = try await Runtime.create()
 
 // [!code highlight:6]
-_ = try await sandbox.js.exec(
+_ = try await runtime.js.exec(
   """
   await tools.fs.mkdir('report')
   const cents = 1999 + 2201
   await tools.fs.writeFile('report/total.txt', String(cents))
   """)
 
-let matches = try await sandbox.fs.glob("**/*.txt")
-let total = try await sandbox.fs.readFile(matches[0], encoding: "utf8")
+let matches = try await runtime.fs.glob("**/*.txt")
+let total = try await runtime.fs.readFile(matches[0], encoding: "utf8")
 precondition(total == "4200")
 ```
 
 The host reads `4200` from `report/total.txt`.
 
-**Files live in memory by default.** They last until the sandbox closes. A [store](#persistence) keeps them across owners, and a [backend](#backends) moves them to host storage.
+**Files live in memory by default.** They last until the runtime closes. A [store](#persistence) keeps them across owners, and a [backend](#backends) moves them to host storage.
 
-**Metadata is shared.** Each entry keeps Node's `Stats` fields, so the [shell](#shell), `tools.fs` and Node `fs` agree. Writes stamp times from the sandbox's [clock](#environment), and `chown` stores ids without enforcing them.
+**Metadata is shared.** Each entry keeps Node's `Stats` fields, so the [shell](#shell), `tools.fs` and Node `fs` agree. Writes stamp times from the runtime's [clock](#environment), and `chown` stores ids without enforcing them.
 
 **Example: mark a script executable and link to it.** The link reports its target's metadata.
 
 ```ts
 // chmod, utimes and links change only metadata.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   files: { '/work/run.sh': 'echo hi' },
 })
 
-await sandbox.fs.chmod('run.sh', 0o755) // [!code highlight]
-await sandbox.fs.utimes('run.sh', new Date(0), new Date(1_000))
-await sandbox.fs.symlink('run.sh', 'latest') // [!code highlight]
-const { mode, mtimeMs } = await sandbox.fs.stat('latest')
-const { type } = await sandbox.fs.lstat('latest')
+await runtime.fs.chmod('run.sh', 0o755) // [!code highlight]
+await runtime.fs.utimes('run.sh', new Date(0), new Date(1_000))
+await runtime.fs.symlink('run.sh', 'latest') // [!code highlight]
+const { mode, mtimeMs } = await runtime.fs.stat('latest')
+const { type } = await runtime.fs.lstat('latest')
 
 console.log(mode.toString(8), mtimeMs, type) // 100755 1000 symlink
 ```
 
 ```zig
 // chmod, utimes and links change only metadata.
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .files = &.{.{ .path = "/work/run.sh", .data = "echo hi" }},
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
-try sandbox.fs.chmod(.{ .path = "run.sh", .mode = 0o755 }); // [!code highlight]
-try sandbox.fs.utimes(.{ .path = "run.sh", .atime_ms = 0, .mtime_ms = 1000 });
-try sandbox.fs.symlink(.{ .target = "run.sh", .path = "latest" }); // [!code highlight]
-const stat = try sandbox.fs.stat(.{ .path = "latest" });
-const link = try sandbox.fs.lstat(.{ .path = "latest" });
+try runtime.fs.chmod(.{ .path = "run.sh", .mode = 0o755 }); // [!code highlight]
+try runtime.fs.utimes(.{ .path = "run.sh", .atime_ms = 0, .mtime_ms = 1000 });
+try runtime.fs.symlink(.{ .target = "run.sh", .path = "latest" }); // [!code highlight]
+const stat = try runtime.fs.stat(.{ .path = "latest" });
+const link = try runtime.fs.lstat(.{ .path = "latest" });
 
 std.debug.print("{o} {d} {t}\n", .{ stat.mode, stat.mtime_ms, link.type });
 // 100755 1000 symlink
@@ -213,16 +213,16 @@ std.debug.print("{o} {d} {t}\n", .{ stat.mode, stat.mtime_ms, link.type });
 
 ```rust
 // chmod, utimes and links change only metadata.
-let sandbox = Sandbox::create(
-    sandbox::Create::default()
+let runtime = Runtime::create(
+    runtime::Create::default()
         .files(vec![("/work/run.sh".into(), b"echo hi".to_vec())]),
 )?;
 
-sandbox.fs.chmod(b"run.sh", 0o755).await?; // [!code highlight]
-sandbox.fs.utimes(b"run.sh", 0.0, 1000.0).await?;
-sandbox.fs.symlink(b"run.sh", b"latest").await?; // [!code highlight]
-let stat = sandbox.fs.stat(b"latest").await?;
-let link = sandbox.fs.lstat(b"latest").await?;
+runtime.fs.chmod(b"run.sh", 0o755).await?; // [!code highlight]
+runtime.fs.utimes(b"run.sh", 0.0, 1000.0).await?;
+runtime.fs.symlink(b"run.sh", b"latest").await?; // [!code highlight]
+let stat = runtime.fs.stat(b"latest").await?;
+let link = runtime.fs.lstat(b"latest").await?;
 
 println!("{:o} {} {:?}", stat.mode, stat.mtime_ms, link.kind);
 // 100755 1000 Symlink
@@ -230,14 +230,14 @@ println!("{:o} {} {:?}", stat.mode, stat.mtime_ms, link.kind);
 
 ```swift
 // chmod, utimes and links change only metadata.
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(files: [("/work/run.sh", Array("echo hi".utf8))]))
 
-try await sandbox.fs.chmod("run.sh", mode: 0o755) // [!code highlight]
-try await sandbox.fs.utimes("run.sh", atime: 0, mtime: 1)
-try await sandbox.fs.symlink("run.sh", path: "latest") // [!code highlight]
-let stat = try await sandbox.fs.stat("latest")
-let link = try await sandbox.fs.lstat("latest")
+try await runtime.fs.chmod("run.sh", mode: 0o755) // [!code highlight]
+try await runtime.fs.utimes("run.sh", atime: 0, mtime: 1)
+try await runtime.fs.symlink("run.sh", path: "latest") // [!code highlight]
+let stat = try await runtime.fs.stat("latest")
+let link = try await runtime.fs.lstat("latest")
 
 print(String(stat.mode, radix: 8), Int(stat.mtimeMs), link.type)
 // 100755 1000 symlink

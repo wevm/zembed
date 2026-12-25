@@ -28,7 +28,7 @@ const abi = @import("abi");
 const sdk = @import("sdk");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
-const Filesystem = sdk.Sandbox.Filesystem;
+const Filesystem = sdk.Runtime.Filesystem;
 
 /// The callback a host supplies. It fills the reply through `zembed_sink_reserve`.
 pub const Call = *const fn (?*anyopaque, u32, [*]const u8, u32, [*]const u8, u32, *Sink) callconv(.c) u32;
@@ -59,7 +59,7 @@ const Asked = struct { op: u32, path: []u8, arg: []u8, changes: u64 };
 pub const max_answers = 1024;
 
 /// Marks the thread that runs a host callback inside a core call, so a call it makes back on
-/// the same sandbox refuses as `Busy`. Calls from other threads still reach the sandbox.
+/// the same runtime refuses as `Busy`. Calls from other threads still reach the runtime.
 pub const Guard = struct {
     owner: std.atomic.Value(u32) = .init(0),
 
@@ -85,20 +85,20 @@ pub const Guard = struct {
         self.owner.store(was, .release);
     }
 
-    /// Whether this thread runs a host callback of the sandbox now.
+    /// Whether this thread runs a host callback of the runtime now.
     pub fn held(self: *Guard) bool {
         return self.owner.load(.acquire) == thread();
     }
 };
 
-/// The host's callback and context. It outlives the sandbox that borrows it.
+/// The host's callback and context. It outlives the runtime that borrows it.
 pub const Remote = struct {
     gpa: Allocator,
     context: ?*anyopaque,
     call: Call,
     /// The backend's place among the fs tool's mounts.
     index: u32 = 0,
-    /// The sandbox's mark of a callback in progress.
+    /// The runtime's mark of a callback in progress.
     guard: ?*Guard = null,
     /// Set once the host answered `Pending`. Only then does an operation keep its answers.
     recording: bool = false,

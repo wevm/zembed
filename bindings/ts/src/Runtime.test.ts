@@ -1,6 +1,6 @@
 /** Drive the installed JavaScript interpreter through its owner and narrower views. @module */
-import { type CellEvent, Errors, type Json, Sandbox } from 'zembed'
-import { Sandbox as Lite } from 'zembed/lite'
+import { type CellEvent, Errors, type Json, Runtime } from 'zembed'
+import { Runtime as Lite } from 'zembed/lite'
 import { fs, javascript, search, tool } from 'zembed/tools'
 import { z } from 'zod'
 import { memory } from 'zembed/stores'
@@ -19,8 +19,8 @@ const defaultFiles = {
 }
 
 describe('create', () => {
-  test('keeps tools under sandbox so no tool name clashes with a global', async () => {
-    await using box = await Sandbox.create({
+  test('keeps tools under runtime so no tool name clashes with a global', async () => {
+    await using box = await Runtime.create({
       tools: [javascript({ lib: ['web'] }), tool({ name: 'fetch', actions: { get: () => 21 } })],
     })
     const run = await box.js.exec(
@@ -38,31 +38,31 @@ describe('create', () => {
   })
 
   test('shares default tools with guests without widening views', async () => {
-    await using full = await Sandbox.create()
-    await using defaults = await Sandbox.create({ tools: [] })
-    await using disk = await Sandbox.create({ tools: [fs()] })
-    for (const sandbox of [full, defaults, disk]) {
-      expect(sandbox.capabilities).toStrictEqual({
+    await using full = await Runtime.create()
+    await using defaults = await Runtime.create({ tools: [] })
+    await using disk = await Runtime.create({ tools: [fs()] })
+    for (const runtime of [full, defaults, disk]) {
+      expect(runtime.capabilities).toStrictEqual({
         ...defaultFiles,
         tools: [],
         languages: ['js'],
       })
-      await sandbox.fs.writeText('x', 'private')
-      expect((await sandbox.fs.readText('x')).text).toBe('private')
-      expect(await sandbox.js.exec(`text(await tools.fs.readFile('x', 'utf8'))`)).toStrictEqual({
+      await runtime.fs.writeText('x', 'private')
+      expect((await runtime.fs.readText('x')).text).toBe('private')
+      expect(await runtime.js.exec(`text(await tools.fs.readFile('x', 'utf8'))`)).toStrictEqual({
         logs: [],
         output: [{ text: 'private', type: 'text' }],
         status: 'ok',
         stored: {},
       })
-      const disabled = sandbox.scope({ tools: [] })
-      await expect(disabled.fs.readFile('x')).rejects.toThrow(new Sandbox.HostError('denied'))
-      expect(() => disabled.scope({ tools: ['fs', 'js'] })).toThrow(new Sandbox.HostError('denied'))
+      const disabled = runtime.scope({ tools: [] })
+      await expect(disabled.fs.readFile('x')).rejects.toThrow(new Runtime.HostError('denied'))
+      expect(() => disabled.scope({ tools: ['fs', 'js'] })).toThrow(new Runtime.HostError('denied'))
     }
     await using empty = await Lite.create()
     expect('fs' in empty).toBe(false)
     expect('js' in empty).toBe(false)
-    expect(() => empty.scope({ tools: ['js'] })).toThrow(new Sandbox.HostError('denied'))
+    expect(() => empty.scope({ tools: ['js'] })).toThrow(new Runtime.HostError('denied'))
     await using js = await Lite.create({ tools: [javascript()] })
     expect('fs' in js).toBe(false)
     expect((await js.js.exec('text(42)')).status).toBe('ok')
@@ -72,8 +72,8 @@ describe('create', () => {
     const source = `const n: number = 21
       await tools.fs.writeText({ path: 'n', text: String(n * 2) })
       text((await tools.fs.readText({ path: 'n' })).text)`
-    await using owner = await Sandbox.create()
-    await using plain = await Sandbox.create({ tools: [javascript({ typescript: false })] })
+    await using owner = await Runtime.create()
+    await using plain = await Runtime.create({ tools: [javascript({ typescript: false })] })
     expect(await owner.js.exec(source)).toStrictEqual({
       logs: [],
       output: [{ type: 'text', text: '42' }],
@@ -86,60 +86,60 @@ describe('create', () => {
   })
 
   test('registration grants the named tool and nothing else', async () => {
-    const sandbox = await Sandbox.create({
+    const runtime = await Runtime.create({
       tools: [tool({ name: 'market', actions: { price: () => 21 } })],
     })
     try {
-      await sandbox.fs.writeText('price', '21')
-      expect(sandbox.capabilities).toStrictEqual({
+      await runtime.fs.writeText('price', '21')
+      expect(runtime.capabilities).toStrictEqual({
         ...defaultFiles,
         tools: ['market'],
         languages: ['js'],
       })
-      expect(await sandbox.js.exec('text(await tools.market.price())')).toStrictEqual({
+      expect(await runtime.js.exec('text(await tools.market.price())')).toStrictEqual({
         logs: [],
         output: [{ text: '21', type: 'text' }],
         status: 'ok',
         stored: {},
       })
-      expect(await sandbox.js.exec('await tools.other()')).toStrictEqual({
+      expect(await runtime.js.exec('await tools.other()')).toStrictEqual({
         logs: [],
         output: [],
         status: 'denied',
         stored: {},
         tool: 'other',
       })
-      expect(() => sandbox.scope({ tools: ['other'] })).toThrow(new Sandbox.HostError('denied'))
+      expect(() => runtime.scope({ tools: ['other'] })).toThrow(new Runtime.HostError('denied'))
     } finally {
-      await sandbox.close()
+      await runtime.close()
     }
   })
 
   test('rejects duplicate tools and unsupported options', async () => {
     // @ts-expect-error Untyped callers can request duplicate interpreters.
-    await expect(Sandbox.create({ tools: [javascript(), javascript()] })).rejects.toThrow(
-      new Sandbox.HostError('unsupported'),
+    await expect(Runtime.create({ tools: [javascript(), javascript()] })).rejects.toThrow(
+      new Runtime.HostError('unsupported'),
     )
     // @ts-expect-error The host cannot add a filesystem to a fresh run.
-    await expect(Sandbox.create({ mounts: {}, tools: [javascript()] })).rejects.toThrow(
-      new Sandbox.HostError('unsupported'),
+    await expect(Runtime.create({ mounts: {}, tools: [javascript()] })).rejects.toThrow(
+      new Runtime.HostError('unsupported'),
     )
     // @ts-expect-error The tool cannot grant itself host files.
-    expect(() => javascript({ mounts: {} })).toThrow(new Sandbox.HostError('unsupported'))
+    expect(() => javascript({ mounts: {} })).toThrow(new Runtime.HostError('unsupported'))
     await expect(
       // @ts-expect-error Private roots require the filesystem in lite.
       Lite.create({ permissions: { read: [] }, tools: [javascript()] }),
-    ).rejects.toThrow(new Sandbox.HostError('unsupported'))
+    ).rejects.toThrow(new Runtime.HostError('unsupported'))
     await expect(
-      Sandbox.create({ tools: [tool({ name: 'market', actions: { '': () => 1 } })] }),
-    ).rejects.toThrow(new Sandbox.HostError('unsupported'))
+      Runtime.create({ tools: [tool({ name: 'market', actions: { '': () => 1 } })] }),
+    ).rejects.toThrow(new Runtime.HostError('unsupported'))
     await expect(
-      Sandbox.create({ tools: [tool({ name: 'invoke', actions: { price: () => 1 } })] }),
-    ).rejects.toThrow(new Sandbox.HostError('unsupported'))
+      Runtime.create({ tools: [tool({ name: 'invoke', actions: { price: () => 1 } })] }),
+    ).rejects.toThrow(new Runtime.HostError('unsupported'))
   })
 
   test('rejects malformed tools, sources, grants and ceilings before creation', async () => {
-    const unsupported = new Sandbox.HostError('unsupported')
+    const unsupported = new Runtime.HostError('unsupported')
     const invalid = [
       { tools: 'js' },
       { tools: [null] },
@@ -164,7 +164,7 @@ describe('create', () => {
       { store: undefined },
     ]
     for (const options of invalid)
-      await expect(Sandbox.create(options as Sandbox.create.Options)).rejects.toThrow(unsupported)
+      await expect(Runtime.create(options as Runtime.create.Options)).rejects.toThrow(unsupported)
     for (const limits of [
       { fuel: 0 },
       { fuel: 1.5 },
@@ -172,42 +172,42 @@ describe('create', () => {
       { memoryBytes: (2 << 20) - 1 },
       { memoryBytes: (64 << 20) + 1 },
     ])
-      await expect(Sandbox.create({ limits })).rejects.toThrow(new Sandbox.HostError('limit'))
+      await expect(Runtime.create({ limits })).rejects.toThrow(new Runtime.HostError('limit'))
     // The default grants 100 million units, and a host may grant up to 10 billion.
-    await using busy = await Sandbox.create({ limits: { fuel: 10_000_000_000 } })
+    await using busy = await Runtime.create({ limits: { fuel: 10_000_000_000 } })
     expect(busy.capabilities.limits.fuel).toBe(10_000_000_000)
     await expect(
       // @ts-expect-error Restore never seeds files.
-      Sandbox.restore({ files: { '/work/a': 'A' }, store: memory() }),
+      Runtime.restore({ files: { '/work/a': 'A' }, store: memory() }),
     ).rejects.toThrow(unsupported)
     // @ts-expect-error Restore requires a store.
-    await expect(Sandbox.restore({})).rejects.toThrow(unsupported)
+    await expect(Runtime.restore({})).rejects.toThrow(unsupported)
     for (const options of [null, [], { image: 1, mode: 'x' }])
       // @ts-expect-error Untyped callers can pass any registration options.
       expect(() => fs(options)).toThrow(unsupported)
     // @ts-expect-error The syntax switch takes a boolean.
     expect(() => javascript({ typescript: 'yes' })).toThrow(unsupported)
   })
-  test('prefetches the module its tools select, which later sandboxes reuse', async () => {
+  test('prefetches the module its tools select, which later runtimes reuse', async () => {
     const tools = [javascript({ lib: ['web'] })] as const
-    expect(await Sandbox.prefetch({ tools })).toBeUndefined()
-    await using sandbox = await Sandbox.create({ tools })
-    const run = await sandbox.js.exec('text(new URL("/docs", "https://zembed.sh").href)')
+    expect(await Runtime.prefetch({ tools })).toBeUndefined()
+    await using runtime = await Runtime.create({ tools })
+    const run = await runtime.js.exec('text(new URL("/docs", "https://zembed.sh").href)')
     expect(run.output).toStrictEqual([{ type: 'text', text: 'https://zembed.sh/docs' }])
     // @ts-expect-error Untyped callers can pass a tool that is not a list.
-    await expect(Sandbox.prefetch({ tools: tools[0] })).rejects.toThrow(
-      new Sandbox.HostError('unsupported'),
+    await expect(Runtime.prefetch({ tools: tools[0] })).rejects.toThrow(
+      new Runtime.HostError('unsupported'),
     )
   })
 })
 
 describe('scope', () => {
   test('validates each grant and narrows environment names', async () => {
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       env: { A: '1', B: '2' },
       tools: [javascript({ lib: ['node'] })],
     })
-    const unsupported = new Sandbox.HostError('unsupported')
+    const unsupported = new Runtime.HostError('unsupported')
     for (const options of [
       { permissions: { net: 'example.org' } },
       { permissions: { env: ['A', 'A'] } },
@@ -216,12 +216,12 @@ describe('scope', () => {
       { tools: 'js' },
       { mounts: {} },
     ])
-      expect(() => box.scope(options as Sandbox.Scope)).toThrow(unsupported)
+      expect(() => box.scope(options as Runtime.Scope)).toThrow(unsupported)
     expect(() => box.scope({ permissions: { env: ['HOME'] } })).toThrow(
-      new Sandbox.HostError('denied'),
+      new Runtime.HostError('denied'),
     )
     for (const fuel of [100_000_001, 10_000_000_001])
-      expect(() => box.scope({ limits: { fuel } })).toThrow(new Sandbox.HostError('limit'))
+      expect(() => box.scope({ limits: { fuel } })).toThrow(new Runtime.HostError('limit'))
     const view = box.scope({ permissions: { env: ['B'] } })
     expect(view.capabilities.env).toStrictEqual(['B'])
     expect(await view.js.exec('text(process.env.A + process.env.B)')).toStrictEqual({
@@ -231,7 +231,7 @@ describe('scope', () => {
       stored: {},
     })
     await using lite = await Lite.create({ tools: [javascript()] })
-    // A sandbox without files has no directory.
+    // A runtime without files has no directory.
     expect(() => lite.scope({ cwd: '/work' })).toThrow(unsupported)
     expect(() => lite.scope({ permissions: { read: [] } })).toThrow(unsupported)
   })
@@ -246,7 +246,7 @@ describe('scope', () => {
         async save(_, context) {
           entered.resolve(context.signal)
           await release.promise
-          const write = context.sandbox.fs.writeText('n', 'stale')
+          const write = context.runtime.fs.writeText('n', 'stale')
           settled.resolve(
             write.then(
               (result) => result.status,
@@ -257,7 +257,7 @@ describe('scope', () => {
         },
       },
     })
-    await using owner = await Sandbox.create({ tools: [job] })
+    await using owner = await Runtime.create({ tools: [job] })
     const parent = owner.scope({})
     const child = parent.scope({})
     const sibling = owner.scope({})
@@ -269,14 +269,14 @@ describe('scope', () => {
     expect(signal.aborted).toBe(true)
     expect(await run).toStrictEqual({ logs: [], output: [], status: 'cancelled', stored: {} })
     expect(await settled.promise).toBe('closed')
-    expect(() => child.scope({})).toThrow(new Sandbox.HostError('closed'))
+    expect(() => child.scope({})).toThrow(new Runtime.HostError('closed'))
     await expect(child.js.exec('text(0)')).rejects.toMatchObject({ code: 'closed' })
     await sibling.fs.writeText('n', 'fresh')
     expect((await owner.fs.readText('n')).text).toBe('fresh')
   })
 
   test('rechecks a queued private write before changing the stored volume', async () => {
-    await using owner = await Sandbox.create({ store: memory(), files: { '/work/n': 'A' } })
+    await using owner = await Runtime.create({ store: memory(), files: { '/work/n': 'A' } })
     const branch = owner.scope({})
     const pending = branch.scope({}).fs.appendFile('n', 'B')
     branch.revoke()
@@ -327,13 +327,13 @@ describe('scope', () => {
       name: 'report',
       actions: {
         async load(_, context) {
-          const read = () => context.sandbox.fs.readText('data')
+          const read = () => context.runtime.fs.readText('data')
           saved.resolve(read)
           return (await read()).text
         },
       },
     })
-    await using owner = await Sandbox.create({ files: { '/work/data': '21' }, tools: [report] })
+    await using owner = await Runtime.create({ files: { '/work/data': '21' }, tools: [report] })
     expect(await owner.report.load(null)).toBe('21')
     const retained = await saved.promise
     await expect(retained()).rejects.toThrow()
@@ -354,13 +354,13 @@ describe('scope', () => {
       name: 'batch',
       actions: {
         async run(count: number, context) {
-          for (let i = 0; i < count; i++) await context.sandbox.leaf!.tick!()
+          for (let i = 0; i < count; i++) await context.runtime.leaf!.tick!()
           return calls
         },
       },
     })
-    await using owner = await Sandbox.create({ tools: [batch, leaf] })
-    await expect(owner.batch.run(256)).rejects.toThrow(new Sandbox.HostError('limit'))
+    await using owner = await Runtime.create({ tools: [batch, leaf] })
+    await expect(owner.batch.run(256)).rejects.toThrow(new Runtime.HostError('limit'))
     expect(calls).toBe(255)
     expect(await owner.batch.run(1)).toBe(256)
   })
@@ -374,11 +374,11 @@ describe('scope', () => {
         return 21
       },
     }
-    const owner = Sandbox.create({ tools: [tool({ name: 'market', actions: tools })] })
+    const owner = Runtime.create({ tools: [tool({ name: 'market', actions: tools })] })
     tools.price = () => 99
-    const sandbox = await owner
+    const runtime = await owner
     try {
-      const view = sandbox.scope({ tools: grants })
+      const view = runtime.scope({ tools: grants })
       grants.length = 0
       expect('close' in view).toBe(false)
       expect(view.capabilities).toStrictEqual({
@@ -420,7 +420,7 @@ describe('scope', () => {
       })
       const source = 'await tools.market.price()'
       await expect(bare.js.exec(source, { tools: ['js', 'market'] })).rejects.toThrow(
-        new Sandbox.HostError('denied'),
+        new Runtime.HostError('denied'),
       )
       expect(await view.js.exec(source, { tools: ['js'] })).toStrictEqual({
         logs: [],
@@ -437,28 +437,28 @@ describe('scope', () => {
         tools: [],
         languages: [],
       })
-      expect(() => disabled.scope({ tools: ['js'] })).toThrow(new Sandbox.HostError('denied'))
+      expect(() => disabled.scope({ tools: ['js'] })).toThrow(new Runtime.HostError('denied'))
       expect(() => view.scope({ tools: ['js', 'js'] })).toThrow(
-        new Sandbox.HostError('unsupported'),
+        new Runtime.HostError('unsupported'),
       )
       await expect(view.js.exec(source, { tools: [] })).rejects.toThrow(
-        new Sandbox.HostError('denied'),
+        new Runtime.HostError('denied'),
       )
-      await expect(disabled.js.exec(source)).rejects.toThrow(new Sandbox.HostError('denied'))
+      await expect(disabled.js.exec(source)).rejects.toThrow(new Runtime.HostError('denied'))
       await expect(
         // @ts-expect-error Reject unserved options before dispatch.
         view.js.exec('await tools.market.price()', { command: 'js' }),
-      ).rejects.toThrow(new Sandbox.HostError('unsupported'))
+      ).rejects.toThrow(new Runtime.HostError('unsupported'))
       expect(calls).toStrictEqual([21])
     } finally {
-      await sandbox.close()
+      await runtime.close()
     }
   })
 })
 
 describe('exec', () => {
   test('validates guest file requests before they reach the volume', async () => {
-    await using box = await Sandbox.create({ files: { '/work/a': 'hello' } })
+    await using box = await Runtime.create({ files: { '/work/a': 'hello' } })
     const run = await box.js.exec(`
       const fs = tools.fs
       const seen = []
@@ -542,10 +542,10 @@ describe('exec', () => {
 
   test('rejects malformed options and starts no work for an aborted signal', async () => {
     const calls: Json[] = []
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       tools: [tool({ name: 'log', actions: { add: (input) => calls.push(input) } })],
     })
-    const unsupported = new Sandbox.HostError('unsupported')
+    const unsupported = new Runtime.HostError('unsupported')
     // @ts-expect-error Untyped callers can pass a non-string source.
     await expect(box.js.exec(1)).rejects.toThrow(unsupported)
     // @ts-expect-error The signal must be an AbortSignal.
@@ -553,7 +553,7 @@ describe('exec', () => {
     // @ts-expect-error The listener must be a function.
     await expect(box.js.exec('', { onEvent: 1 })).rejects.toThrow(unsupported)
     await expect(box.scope({ tools: [] }).js.exec('text(1)')).rejects.toThrow(
-      new Sandbox.HostError('denied'),
+      new Runtime.HostError('denied'),
     )
     const events: CellEvent[] = []
     const result = await box.js.exec('await tools.log.add(1)', {
@@ -566,7 +566,7 @@ describe('exec', () => {
   })
 
   test('returns images between text in emission order', async () => {
-    await using box = await Sandbox.create()
+    await using box = await Runtime.create()
     const url = 'data:image/png;base64,AAAA'
     expect(
       await box.js.exec(`text('a'); image(${JSON.stringify(url)}, 'low'); text('b')`),
@@ -583,7 +583,7 @@ describe('exec', () => {
   })
 
   test('rejects object-first and duplicate source before execution', async () => {
-    await using owner = await Sandbox.create()
+    await using owner = await Runtime.create()
     const session = owner.js.session.create()
     const stale = { source: 'globalThis.ran = true', typescript: false } as const
     try {
@@ -606,18 +606,18 @@ describe('exec', () => {
   })
 
   test('runs fresh nested guests through a handler, a view and an automatic session', async () => {
-    const saved = Promise.withResolvers<() => Promise<Sandbox.Result>>()
+    const saved = Promise.withResolvers<() => Promise<Runtime.Result>>()
     const run = tool({
       name: 'run',
       actions: {
         async child(source: string, context) {
-          const start = () => context.sandbox.js.exec(source)
+          const start = () => context.runtime.js.exec(source)
           saved.resolve(start)
           return start()
         },
       },
     })
-    await using owner = await Sandbox.create({ tools: [run], files: { '/work/a': 'ok' } })
+    await using owner = await Runtime.create({ tools: [run], files: { '/work/a': 'ok' } })
     const child = `text(typeof globalThis.outer); text((await tools.fs.readText({path:'a'})).text)`
     const receipt = {
       status: 'ok',
@@ -676,7 +676,7 @@ describe('exec', () => {
   test('validates nested options before siblings run and shares the action budget', async () => {
     let count = 0
     const counter = tool({ name: 'counter', actions: { tick: () => ++count } })
-    await using owner = await Sandbox.create({ tools: [counter] })
+    await using owner = await Runtime.create({ tools: [counter] })
     for (const options of ['{ signal: {} }', '{ limits: {fuel: 0} }', '{tools: [42]}']) {
       const source = `await Promise.all([tools.counter.tick(), tools.js.exec('', ${options})])`
       expect((await owner.js.exec(source)).status).toBe('failed')
@@ -701,14 +701,14 @@ describe('exec', () => {
       actions: {
         async enter(left: number, context) {
           const source = left ? `text(await tools.bridge.enter(${left - 1}))` : 'text(42)'
-          const child = await context.sandbox.js.exec(source)
+          const child = await context.runtime.js.exec(source)
           if (child.status === 'limited') return child.limit
           const event = child.output[0]
           return event?.type === 'text' ? event.text : 'failed'
         },
       },
     })
-    await using owner = await Sandbox.create({ tools: [bridge] })
+    await using owner = await Runtime.create({ tools: [bridge] })
     expect(await owner.bridge.enter(7)).toBe('42')
     expect(await owner.bridge.enter(8)).toBe('operations')
   })
@@ -719,14 +719,14 @@ describe('exec', () => {
       actions: {
         async fill(_, context) {
           for (let i = 0; i < 17; i++) {
-            const result = await context.sandbox.js.exec(`text('x'.repeat(1048576))`)
+            const result = await context.runtime.js.exec(`text('x'.repeat(1048576))`)
             if (result.status !== 'ok') return { i, result }
           }
           return null
         },
       },
     })
-    await using owner = await Sandbox.create({ tools: [bridge] })
+    await using owner = await Runtime.create({ tools: [bridge] })
     expect(await owner.bridge.fill(null)).toStrictEqual({
       i: 16,
       result: { status: 'limited', limit: 'outputBytes', logs: [], output: [], stored: {} },
@@ -753,7 +753,7 @@ describe('exec', () => {
         },
       },
     })
-    await using owner = await Sandbox.create({ tools: [gate] })
+    await using owner = await Runtime.create({ tools: [gate] })
     const branch = owner.scope({})
     const run = branch.js.exec(`await tools.js.exec('await tools.gate.hold()')`)
     const signal = await waiting.promise
@@ -765,12 +765,12 @@ describe('exec', () => {
 
   test('stops at the cumulative action limit before dispatching a partial batch', async () => {
     let count = 0
-    await using sandbox = await Sandbox.create({
+    await using runtime = await Runtime.create({
       tools: [tool({ name: 'counter', actions: { next: () => ++count } })],
     })
     for (const n of [256, 255]) {
       count = 0
-      const result = await sandbox.js.exec(`
+      const result = await runtime.js.exec(`
           for (let i = 0; i < ${n}; i++) await tools.counter.next()
           text('before')
           try {
@@ -791,12 +791,12 @@ describe('exec', () => {
 
   test('checks pending calls before dispatch and keeps prior output', async () => {
     let count = 0
-    const sandbox = await Sandbox.create({
+    const runtime = await Runtime.create({
       tools: [tool({ name: 'counter', actions: { next: () => ++count } })],
     })
     try {
       expect(
-        await sandbox.js.exec(
+        await runtime.js.exec(
           `text(1);await Promise.all(Array.from({length:257},()=>tools.counter.next()))`,
         ),
       ).toStrictEqual({
@@ -807,7 +807,7 @@ describe('exec', () => {
         stored: {},
       })
       expect(
-        await sandbox.js.exec(
+        await runtime.js.exec(
           `text(Math.max(...await Promise.all(Array.from({length:256},()=>tools.counter.next()))))`,
         ),
       ).toStrictEqual({
@@ -817,16 +817,16 @@ describe('exec', () => {
         stored: {},
       })
     } finally {
-      await sandbox.close()
+      await runtime.close()
     }
   })
 
   test('each run starts with fresh globals on the host clock and a fresh seed', async () => {
-    await using sandbox = await Sandbox.create({ tools: [javascript()] })
+    await using runtime = await Runtime.create({ tools: [javascript()] })
     const source = 'text([typeof x, Date.now(), Math.random()]); globalThis.x = 1'
     const before = Date.now()
     const read = async () => {
-      const [item] = (await sandbox.js.exec(source)).output
+      const [item] = (await runtime.js.exec(source)).output
       return item?.type === 'text' ? JSON.parse(item.text) : []
     }
     const [first, second] = [await read(), await read()]
@@ -838,9 +838,9 @@ describe('exec', () => {
   })
 
   test('fires timers in fresh and nested runs, and drops an unfired timer', async () => {
-    await using sandbox = await Sandbox.create({ tools: [javascript()] })
+    await using runtime = await Runtime.create({ tools: [javascript()] })
     expect(
-      await sandbox.js.exec(`
+      await runtime.js.exec(`
         setTimeout(() => text('late'), 50)
         await new Promise((resolve) => setTimeout(resolve, 1))
         text('fired')
@@ -861,22 +861,22 @@ describe('exec', () => {
     })
   })
 
-  test('every run reads the sandbox clock and random sources', async () => {
-    await using sandbox = await Sandbox.create({
+  test('every run reads the runtime clock and random sources', async () => {
+    await using runtime = await Runtime.create({
       clock: { monotonic: () => 22, wall: () => 111 },
       random: { bytes: (n) => new Uint8Array(n), number: () => 0.25 },
       tools: [javascript({ lib: ['node'] })],
     })
     const source = 'text([Date.now(), new Date().getTime(), performance.now(), Math.random()])'
     const output = [{ text: '[111,111,0,0.25]', type: 'text' }]
-    expect(await sandbox.js.exec(source)).toStrictEqual({
+    expect(await runtime.js.exec(source)).toStrictEqual({
       logs: [],
       output,
       status: 'ok',
       stored: {},
     })
-    expect(sandbox.js.spawn(source).state.events).toStrictEqual(output)
-    const session = sandbox.js.session.create()
+    expect(runtime.js.spawn(source).state.events).toStrictEqual(output)
+    const session = runtime.js.session.create()
     try {
       expect(await session.exec(source)).toStrictEqual({
         logs: [],
@@ -887,31 +887,31 @@ describe('exec', () => {
     } finally {
       session.close()
     }
-    const nested = await sandbox.js
+    const nested = await runtime.js
       .exec(`const child = await tools.js.exec(${JSON.stringify(source)})
       text(child.output[0].text)`)
     expect(nested.output).toStrictEqual(output)
   })
 
   test('never rounds a cell budget up or down to unlimited', async () => {
-    await using small = await Sandbox.create({ limits: { fuel: 19_999 }, tools: [javascript()] })
+    await using small = await Runtime.create({ limits: { fuel: 19_999 }, tools: [javascript()] })
     const source = 'text(42)'
     expect((await small.js.exec(source)).status).toBe('ok')
     const limit = expect.objectContaining({ code: 'limit' })
     expect(() => small.js.spawn(source)).toThrow(limit)
     expect(() => small.js.session.create()).toThrow(limit)
 
-    await using sandbox = await Sandbox.create({
+    await using runtime = await Runtime.create({
       limits: { fuel: 20_000 },
       tools: [javascript()],
     })
-    expect(sandbox.js.spawn(source).state.status).toBe('ok')
+    expect(runtime.js.spawn(source).state.status).toBe('ok')
   })
 
   test('distinguishes guest exceptions from real fuel and heap limits', async () => {
-    const sandbox = await Sandbox.create({ limits: { fuel: 100_000 }, tools: [javascript()] })
+    const runtime = await Runtime.create({ limits: { fuel: 100_000 }, tools: [javascript()] })
     try {
-      const view = sandbox.scope({ limits: { memoryBytes: 2 << 20 } })
+      const view = runtime.scope({ limits: { memoryBytes: 2 << 20 } })
       for (const limits of [
         { fuel: 0 },
         { fuel: 100_001 },
@@ -919,7 +919,7 @@ describe('exec', () => {
         { memoryBytes: (2 << 20) + 1 },
       ])
         await expect(view.js.exec('text(1)', { limits })).rejects.toThrow(
-          new Sandbox.HostError('limit'),
+          new Runtime.HostError('limit'),
         )
       // A guest exception that imitates a limit message stays a failure with its own text.
       for (const [source, message] of [
@@ -945,12 +945,12 @@ describe('exec', () => {
         { limit: 'memoryBytes', logs: [], output: [], status: 'limited', stored: {} },
       )
     } finally {
-      await sandbox.close()
+      await runtime.close()
     }
   })
 
   test('grows the heap past its first size up to memoryBytes, and reuses it', async () => {
-    await using sandbox = await Sandbox.create({ tools: [javascript()] })
+    await using runtime = await Runtime.create({ tools: [javascript()] })
     // Decoding base64 allocates twice in one instruction. About 8 MB of live arrays and a
     // 12 MiB store follow, past the heap's first few MiB.
     const source = `const decoded = Uint8Array.fromBase64('AAAA'.repeat(1 << 20))
@@ -960,10 +960,10 @@ describe('exec', () => {
       bytes[bytes.length - 1] = 7
       text([rows.length, rows[1999][499], bytes.at(-1), decoded.length])`
     for (let run = 0; run < 2; run++)
-      expect((await sandbox.js.exec(source)).output).toStrictEqual([
+      expect((await runtime.js.exec(source)).output).toStrictEqual([
         { text: '[2000,1999,7,3145728]', type: 'text' },
       ])
-    expect(await sandbox.js.exec(source, { limits: { memoryBytes: 8 << 20 } })).toStrictEqual({
+    expect(await runtime.js.exec(source, { limits: { memoryBytes: 8 << 20 } })).toStrictEqual({
       limit: 'memoryBytes',
       logs: [],
       output: [],
@@ -987,7 +987,7 @@ describe('tool', () => {
       name: 'bytes',
       sync: true,
     })
-    await using box = await Sandbox.create({ tools: [javascript({ lib: ['node'] }), bytes] })
+    await using box = await Runtime.create({ tools: [javascript({ lib: ['node'] }), bytes] })
     const run = await box.js.exec(`
       const first = tools.bytes.put('a')
       const second = tools.bytes.put('b')
@@ -1013,7 +1013,7 @@ describe('tool', () => {
       session.close()
     }
     expect(saved).toStrictEqual(['a', 'b', 'host', 'd'])
-    await using plain = await Sandbox.create({ tools: [javascript(), bytes] })
+    await using plain = await Runtime.create({ tools: [javascript(), bytes] })
     const refused = await plain.js.exec(`tools.bytes.put('e')`)
     expect(refused).toMatchObject({
       error: { message: 'TypeError: bytes.put is synchronous and needs the web or node library' },
@@ -1041,7 +1041,7 @@ describe('action', () => {
       },
       name: 'market',
     })
-    await using box = await Sandbox.create({ tools: [market] })
+    await using box = await Runtime.create({ tools: [market] })
     const run = await box.js.exec(`
       const reasons = []
       for (const input of [{ symbol: 'A', units: 2 }, { symbol: 'A', units: 1.5 }, { units: 2 }]) {
@@ -1101,17 +1101,17 @@ describe('declarations', () => {
       },
       name: 'slack',
     })
-    await using sandbox = await Sandbox.create({ tools: [slack, search()] })
+    await using runtime = await Runtime.create({ tools: [slack, search()] })
     const guest = `const found = await search('post message')
 const page = await tools.search({ limit: 1, namespace: 'slack', offset: 1 })
 const next: number | undefined = page.next?.offset
 text([found.items[0]?.signature, page.items.map((item) => item.path), page.remaining, next])`
     const header = 'export {}\ndeclare function text(value: unknown): void\n'
-    expect(check(await sandbox.declarations(), header + guest)).toBe('ok')
-    expect(check(await sandbox.declarations(), `${header}await search({ query: 1 })`)).toContain(
+    expect(check(await runtime.declarations(), header + guest)).toBe('ok')
+    expect(check(await runtime.declarations(), `${header}await search({ query: 1 })`)).toContain(
       'TS2322',
     )
-    const run = await sandbox.js.exec(guest)
+    const run = await runtime.js.exec(guest)
     expect(run.output).toStrictEqual([
       {
         text:
@@ -1121,15 +1121,15 @@ text([found.items[0]?.signature, page.items.map((item) => item.path), page.remai
       },
     ])
     // A view without the name leaves `search` to the host, and a custom tool cannot take it.
-    const narrow = sandbox.scope({ tools: ['js', 'slack'] })
+    const narrow = runtime.scope({ tools: ['js', 'slack'] })
     expect((await narrow.js.exec('await search()')).status).toBe('failed')
     await expect(
-      Sandbox.create({ tools: [tool({ actions: { a: () => 1 }, name: 'search' }), search()] }),
-    ).rejects.toThrow(new Sandbox.HostError('unsupported'))
+      Runtime.create({ tools: [tool({ actions: { a: () => 1 }, name: 'search' }), search()] }),
+    ).rejects.toThrow(new Runtime.HostError('unsupported'))
   })
 
   test('declare the guest API a real cell runs, and a type checker rejects a wrong call', async () => {
-    await using sandbox = await Sandbox.create({
+    await using runtime = await Runtime.create({
       tools: [
         tool({
           actions: {
@@ -1143,7 +1143,7 @@ text([found.items[0]?.signature, page.items.map((item) => item.path), page.remai
         }),
       ],
     })
-    const declarations = await sandbox.declarations()
+    const declarations = await runtime.declarations()
     expect(declarations).toContain(`  market: {
     /** Returns the price of \`units\` units. */
     quote(input: { units: number; }): Promise<unknown>;
@@ -1185,7 +1185,7 @@ text(JSON.stringify([window.text, edited.status, written.status, { mode, nlink, 
   quote, target]))
 `
     expect(check(declarations, header + guest)).toBe('ok')
-    expect(await sandbox.js.exec(guest)).toStrictEqual({
+    expect(await runtime.js.exec(guest)).toStrictEqual({
       logs: [],
       output: [
         {
@@ -1222,7 +1222,7 @@ await tools.fs.readText(1)
   })
 
   test('declare only granted tools, and an action without a schema takes any input', async () => {
-    await using sandbox = await Lite.create({
+    await using runtime = await Lite.create({
       tools: [
         tool({ actions: { price: () => 21 }, name: 'market' }),
         tool({
@@ -1232,7 +1232,7 @@ await tools.fs.readText(1)
         }),
       ],
     })
-    expect(await sandbox.declarations()).toBe(`declare const tools: {
+    expect(await runtime.declarations()).toBe(`declare const tools: {
   market: {
     price(input?: unknown): Promise<unknown>;
   };
@@ -1242,7 +1242,7 @@ await tools.fs.readText(1)
   };
 };
 `)
-    const view = sandbox.scope({ tools: ['music'] })
+    const view = runtime.scope({ tools: ['music'] })
     expect(await view.declarations()).toBe(`declare const tools: {
   music: {
     /** Plays. */
@@ -1250,7 +1250,7 @@ await tools.fs.readText(1)
   };
 };
 `)
-    expect(await sandbox.scope({ tools: [] }).declarations()).toBe('declare const tools: {};\n')
+    expect(await runtime.scope({ tools: [] }).declarations()).toBe('declare const tools: {};\n')
     // 127 nested arrays is serde_json's limit, which the shared renderer keeps.
     const nested = (depth: number): unknown[] => {
       const root: unknown[] = []
@@ -1270,7 +1270,7 @@ await tools.fs.readText(1)
       [126, 'resolves'],
       [127, 'rejects'],
     ] as const) {
-      // The core renders each schema when the sandbox opens, so a deep one refuses creation.
+      // The core renders each schema when the runtime opens, so a deep one refuses creation.
       const nesting = Lite.create({
         tools: [
           tool({
@@ -1282,25 +1282,25 @@ await tools.fs.readText(1)
       if (outcome === 'resolves') {
         await using created = await nesting
         await expect(created.declarations()).resolves.toContain('quote(input: ')
-      } else await expect(nesting).rejects.toThrow(new Sandbox.HostError('unsupported'))
+      } else await expect(nesting).rejects.toThrow(new Runtime.HostError('unsupported'))
     }
     await expect(
       Lite.create({ tools: [tool({ actions: { price: () => 21 }, name: 'declarations' })] }),
-    ).rejects.toThrow(new Sandbox.HostError('unsupported'))
+    ).rejects.toThrow(new Runtime.HostError('unsupported'))
   })
 })
 
 describe('close', () => {
   test('owner disposal invalidates sessions and suspended cells, even through saved methods', async () => {
-    const sandbox = await Sandbox.create({ tools: [javascript()] })
-    const { spawn, session } = sandbox.js
+    const runtime = await Runtime.create({ tools: [javascript()] })
+    const { spawn, session } = runtime.js
     const cell = spawn('await tools.wait()')
     const realm = session.create()
     const turn = realm.spawn('await tools.wait()')
     expect(cell.state.status).toBe('waiting')
     expect(turn.state.status).toBe('waiting')
-    expect('session' in sandbox.scope({}).js).toBe(false)
-    await sandbox.close()
+    expect('session' in runtime.scope({}).js).toBe(false)
+    await runtime.close()
     expect(() => spawn('')).toThrow('closed')
     expect(() => session.create()).toThrow('closed')
     expect(() => cell.snapshot()).toThrow('closed')
@@ -1310,13 +1310,13 @@ describe('close', () => {
 
   test('await using revokes a view when its owner leaves scope', async () => {
     async function openView() {
-      await using sandbox = await Sandbox.create({ tools: [javascript()] })
-      return sandbox.scope({})
+      await using runtime = await Runtime.create({ tools: [javascript()] })
+      return runtime.scope({})
     }
 
     const view = await openView()
     expect(Symbol.asyncDispose in view).toBe(false)
-    await expect(view.js.exec('text(1)')).rejects.toThrow(new Sandbox.HostError('closed'))
+    await expect(view.js.exec('text(1)')).rejects.toThrow(new Runtime.HostError('closed'))
   })
 
   test('cancel interrupts one wait, close interrupts the other and revokes all views', async () => {
@@ -1324,7 +1324,7 @@ describe('close', () => {
     // The two runs reach the tool in either order, so each keys its signal by name.
     const signals: Record<string, AbortSignal> = {}
     const aborted = () => [signals.one?.aborted, signals.two?.aborted]
-    const sandbox = await Sandbox.create({
+    const runtime = await Runtime.create({
       tools: [
         tool({
           name: 'gate',
@@ -1340,22 +1340,22 @@ describe('close', () => {
         }),
       ],
     })
-    const view = sandbox.scope({})
+    const view = runtime.scope({})
     const controller = new AbortController()
     try {
       const one = view.js.exec("await tools.gate.hold('one')", { signal: controller.signal })
-      const two = sandbox.js.exec("await tools.gate.hold('two')")
+      const two = runtime.js.exec("await tools.gate.hold('two')")
       await started.promise
       controller.abort()
       expect(await one).toStrictEqual({ logs: [], output: [], status: 'cancelled', stored: {} })
       expect(aborted()).toStrictEqual([true, false])
-      await sandbox.close()
+      await runtime.close()
       expect(await two).toStrictEqual({ logs: [], output: [], status: 'cancelled', stored: {} })
       expect(aborted()).toStrictEqual([true, true])
-      await expect(view.js.exec('')).rejects.toThrow(new Sandbox.HostError('closed'))
-      expect(() => view.scope({})).toThrow(new Sandbox.HostError('closed'))
+      await expect(view.js.exec('')).rejects.toThrow(new Runtime.HostError('closed'))
+      expect(() => view.scope({})).toThrow(new Runtime.HostError('closed'))
     } finally {
-      await sandbox.close()
+      await runtime.close()
     }
   })
 })

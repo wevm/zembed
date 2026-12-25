@@ -1,5 +1,5 @@
 /** Register embedded tools without starting a cell. @module */
-import { type Exec, HostError, type Result } from '../Sandbox.js'
+import { type Exec, HostError, type Result } from '../Runtime.js'
 import type { CellOptions, Json } from '../Cell.js'
 import type { Backend, Files } from '../Files.js'
 
@@ -15,7 +15,7 @@ export type Invocation = {
    */
   readonly operationId: string
   /** Scoped actions without owner or session methods. */
-  readonly sandbox: {
+  readonly runtime: {
     /** Run a fresh guest within the caller's grants, limits and lifetime. */
     readonly js: {
       /** Return a fresh execution receipt without exposing session controls. */
@@ -36,7 +36,7 @@ type Handler = { run(input: Json, context: Invocation): Json | Promise<Json> }['
  */
 export type Action = Handler | Definition
 
-/** An action with the description and schema that `Sandbox.declarations` reads. */
+/** An action with the description and schema that `Runtime.declarations` reads. */
 export type Definition = {
   /** The doc comment above the action's declaration. */
   readonly description?: string | undefined
@@ -50,7 +50,7 @@ export type Definition = {
 export type Tool = {
   /** Actions share the tool's grant. */
   readonly actions: Readonly<Record<string, Action>>
-  /** Unique namespace on the sandbox. */
+  /** Unique namespace on the runtime. */
   readonly name: string
   /**
    * Guests call each action without `await` and read its value at once. A handler must
@@ -64,11 +64,11 @@ export type Tool = {
  * Capture a tool without granting host resources to its callers. Each action is a handler or
  * a `{ description, input, run }` object. `run` receives the output of its `input` schema. A
  * mismatch rejects the call with the schema's issues, each after its path, such as
- * `units: Invalid input: expected int, received number`. `Sandbox.declarations` writes the
+ * `units: Invalid input: expected int, received number`. `Runtime.declarations` writes the
  * description as a doc comment and the schema's Standard JSON Schema as the input's type.
  * @example
  * ```ts
- * import { Sandbox } from 'zembed'
+ * import { Runtime } from 'zembed'
  * import { tool } from 'zembed/tools'
  * import { z } from 'zod'
  * const market = tool({
@@ -82,8 +82,8 @@ export type Tool = {
  *     },
  *   },
  * })
- * await using sandbox = await Sandbox.create({ tools: [market] })
- * await sandbox.market.quote(2)
+ * await using runtime = await Runtime.create({ tools: [market] })
+ * await runtime.market.quote(2)
  * ```
  */
 export function tool<const name extends string, const schemas, const shapes>(
@@ -96,7 +96,7 @@ export function tool<const name extends string, const schemas, const shapes>(
 export declare namespace tool {
   /**
    * Each action's schema types its `run` input, and each action keeps its own type for the
-   * sandbox's methods. Both maps share the action names.
+   * runtime's methods. Both maps share the action names.
    */
   type Actions<schemas, shapes> = {
     readonly [key in keyof schemas]:
@@ -114,7 +114,7 @@ export declare namespace tool {
   type Options<name extends string, schemas, shapes> = {
     /** Actions share the tool's grant. */
     readonly actions: Actions<schemas, shapes>
-    /** Unique namespace on the sandbox. */
+    /** Unique namespace on the runtime. */
     readonly name: name
     /** Guests call each action without `await`. @default false */
     readonly sync?: boolean | undefined
@@ -123,7 +123,7 @@ export declare namespace tool {
   type ReturnType<name extends string, shapes> = {
     /** Actions share the tool's grant. */
     readonly actions: shapes
-    /** Unique namespace on the sandbox. */
+    /** Unique namespace on the runtime. */
     readonly name: name
     /** Guests call each action without `await`. */
     readonly sync?: boolean | undefined
@@ -192,7 +192,7 @@ export type Filesystem = {
    * fails with `EBUSY`. Creation rejects `mounts` with `backend` or a store.
    */
   readonly mounts?: Readonly<Record<string, Backend>> | undefined
-  /** Optional precompiled core module for a sandbox without JavaScript. */
+  /** Optional precompiled core module for a runtime without JavaScript. */
   readonly module?: WebAssembly.Module
   /** Direct workspace namespace. */
   readonly name: 'fs'
@@ -202,10 +202,10 @@ export type Filesystem = {
  * Expose private files to the harness. Guests can read and write text within their grants.
  * @example
  * ```ts
- * import { Sandbox } from 'zembed/lite'
+ * import { Runtime } from 'zembed/lite'
  * import { fs } from 'zembed/tools'
- * await using sandbox = await Sandbox.create({ tools: [fs()] })
- * await sandbox.fs.writeText({ path: 'log', text: 'ready' })
+ * await using runtime = await Runtime.create({ tools: [fs()] })
+ * await runtime.fs.writeText({ path: 'log', text: 'ready' })
  * ```
  */
 export function fs(options: fs.Options = {}): Filesystem {
@@ -239,10 +239,10 @@ export type Shell = {
  * script's edits commit in one swap before its result or wait reaches the host.
  * @example
  * ```ts
- * import { Sandbox } from 'zembed'
+ * import { Runtime } from 'zembed'
  * import { sh } from 'zembed/tools'
- * await using sandbox = await Sandbox.create({ tools: [sh()] })
- * await sandbox.sh.exec('printf 21 | wc -c')
+ * await using runtime = await Runtime.create({ tools: [sh()] })
+ * await runtime.sh.exec('printf 21 | wc -c')
  * ```
  */
 export function sh(): Shell {
@@ -261,10 +261,10 @@ export type Python = {
  * `tools.py.exec`. With a store, a source's edits commit as the shell's do.
  * @example
  * ```ts
- * import { Sandbox } from 'zembed'
+ * import { Runtime } from 'zembed'
  * import { python } from 'zembed/tools'
- * await using sandbox = await Sandbox.create({ tools: [python()] })
- * await sandbox.py.exec('print(6 * 7)')
+ * await using runtime = await Runtime.create({ tools: [python()] })
+ * await runtime.py.exec('print(6 * 7)')
  * ```
  */
 export function python(): Python {
@@ -283,12 +283,12 @@ export type Search = {
  * let scripts find the rest. A custom tool named `search` beside it throws `unsupported`.
  * @example
  * ```ts
- * import { Sandbox } from 'zembed'
+ * import { Runtime } from 'zembed'
  * import { search, tool } from 'zembed/tools'
- * await using sandbox = await Sandbox.create({
+ * await using runtime = await Runtime.create({
  *   tools: [tool({ actions: { post: () => 'sent' }, name: 'slack' }), search()],
  * })
- * await sandbox.js.exec('return (await search("post")).items[0].path')
+ * await runtime.js.exec('return (await search("post")).items[0].path')
  * ```
  */
 export function search(): Search {
@@ -296,7 +296,7 @@ export function search(): Search {
 }
 
 /**
- * Send one HTTPS request and return its response without following redirects. The sandbox
+ * Send one HTTPS request and return its response without following redirects. The runtime
  * builds each `Request` with `redirect: 'manual'` and `credentials: 'omit'`, so `fetch` fits.
  */
 export type Transport = (request: Request) => Promise<Response>
@@ -305,23 +305,23 @@ export type Transport = (request: Request) => Promise<Response>
 export type Network = {
   /** Guest namespace, which `scope({ tools })` can drop. */
   readonly name: 'net'
-  /** The only way a request leaves the sandbox. */
+  /** The only way a request leaves the runtime. */
   readonly transport: Transport
 }
 
 /**
- * Let guest `fetch` reach the hosts in `permissions.net` through `transport`. The sandbox
+ * Let guest `fetch` reach the hosts in `permissions.net` through `transport`. The runtime
  * checks each hop, including every redirect, before the transport sees it. Requires the
  * `web` or `node` library.
  * @example
  * ```ts
- * import { Sandbox } from 'zembed'
+ * import { Runtime } from 'zembed'
  * import { javascript, network } from 'zembed/tools'
- * await using sandbox = await Sandbox.create({
+ * await using runtime = await Runtime.create({
  *   permissions: { net: ['api.example.org'] },
  *   tools: [javascript({ lib: ['web'] }), network({ transport: fetch })],
  * })
- * await sandbox.js.exec('text(await (await fetch("https://api.example.org/price")).text())')
+ * await runtime.js.exec('text(await (await fetch("https://api.example.org/price")).text())')
  * ```
  */
 export function network(options: network.Options): Network {
@@ -350,15 +350,15 @@ export type JavaScript = {
 }
 
 /**
- * Install the built-in JavaScript interpreter. Unsupported image options throw `Sandbox.HostError`.
+ * Install the built-in JavaScript interpreter. Unsupported image options throw `Runtime.HostError`.
  * @example
  * ```ts
  * // Run without host tools.
- * import { Sandbox } from 'zembed'
+ * import { Runtime } from 'zembed'
  * import { javascript } from 'zembed/tools'
  *
- * await using sandbox = await Sandbox.create({ tools: [javascript()] })
- * await sandbox.js.exec('text(6 * 7)')
+ * await using runtime = await Runtime.create({ tools: [javascript()] })
+ * await runtime.js.exec('text(6 * 7)')
  * ```
  */
 export function javascript(options: javascript.Options = {}): JavaScript {
@@ -390,8 +390,8 @@ export declare namespace javascript {
     /**
      * Intl locale files beyond English, keyed by the tag each file's header names, such as
      * `{ de: await readFile(new URL(import.meta.resolve('zembed/intl/de.zint'))) }`. The
-     * sandbox copies each file into its module's memory once. A locale without a file formats
-     * in English. `Sandbox.create` throws `invalid-locale` for a damaged file, a file of
+     * runtime copies each file into its module's memory once. A locale without a file formats
+     * in English. `Runtime.create` throws `invalid-locale` for a damaged file, a file of
      * another tag or a tag given twice. Snapshots bind each tag and SHA-256, so a restore with
      * other, missing or extra files throws `stale-snapshot`, whose message names the tag,
      * such as `locale de differs`. Only `lib: ['esnext.intl']` formats with them. The native

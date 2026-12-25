@@ -1,4 +1,4 @@
-//! Links the sandbox core's static C library. A released crate downloads the library its
+//! Links the runtime core's static C library. A released crate downloads the library its
 //! release published for the Cargo target and checks it against the SHA-256 in
 //! `cores.sha256`. A checkout without a pinned library builds the core from source with Zig.
 //!

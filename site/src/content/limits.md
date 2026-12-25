@@ -14,18 +14,18 @@ flowchart LR
 |`fuel`|Interpreter work|100 million units|10 billion units|
 |`memoryBytes`|The guest heap|64 MiB|64 MiB|
 
-Set limits on the sandbox, lower them on a [view](#scopes), then lower them again for one run. Fuel counts work, not time, so a slow tool costs nothing.
+Set limits on the runtime, lower them on a [view](#scopes), then lower them again for one run. Fuel counts work, not time, so a slow tool costs nothing.
 
 **Example: stop a busy wait.** The loop never awaits. One run caps its fuel at 100,000 units.
 
 ```ts
 // Cap one run's fuel and stop a loop that never awaits.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 
 // [!code highlight:7]
-const result = await sandbox.js.exec(
+const result = await runtime.js.exec(
   `
   let ready = false
   while (!ready) {}
@@ -41,7 +41,7 @@ if (result.status === 'limited') console.log(result.limit) // fuel
 var diag: sdk.Diagnostics = .init(init.gpa);
 defer diag.deinit();
 
-try std.testing.expectError(error.Limited, sandbox.js.exec(
+try std.testing.expectError(error.Limited, runtime.js.exec(
     \\let ready = false
     \\while (!ready) {}
 , .{
@@ -54,14 +54,14 @@ std.debug.print("{s}\n", .{@tagName(diag.limit.?)}); // fuel
 ```rust
 // Cap one run's fuel and stop a loop that never awaits.
 // [!code highlight:10]
-let result = sandbox
+let result = runtime
     .js
     .exec_with(
         "
     let ready = false
     while (!ready) {}
 ",
-        sandbox::Exec::default().fuel(100_000),
+        runtime::Exec::default().fuel(100_000),
     )
     .await;
 
@@ -72,7 +72,7 @@ assert_eq!(result.unwrap_err().to_string(), "run limited: fuel");
 // Cap one run's fuel and stop a loop that never awaits.
 do {
   // [!code highlight:6]
-  _ = try await sandbox.js.exec(
+  _ = try await runtime.js.exec(
     """
     let ready = false
     while (!ready) {}
@@ -91,15 +91,15 @@ The run stops and reports `fuel`.
 
 ```ts
 // Stop a hung build script at the fuel of its cell.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { javascript, sh } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [javascript(), sh()],
 })
 
 // [!code highlight:8]
-const result = await sandbox.js.exec(
+const result = await runtime.js.exec(
   `
   const build = await tools.sh.exec('while :; do :; done').catch(e => e.message)
   const lint = await tools.sh.exec('echo clean')
@@ -113,7 +113,7 @@ console.log(result.output) // [{ type: 'text', text: 'Limit clean\n' }]
 ```zig
 // Stop a hung build script at the fuel of its cell.
 // [!code highlight:5]
-var result = try sandbox.js.exec(
+var result = try runtime.js.exec(
     \\const build = await tools.sh.exec('while :; do :; done').catch(e => e.message)
     \\const lint = await tools.sh.exec('echo clean')
     \\text(build + ' ' + lint.stdout)
@@ -125,7 +125,7 @@ std.debug.print("{s}", .{result.output[0].text}); // Limit clean
 ```rust
 // Stop a hung build script at the fuel of its cell.
 // [!code highlight:10]
-let result = sandbox
+let result = runtime
     .js
     .exec_with(
         "
@@ -133,7 +133,7 @@ let result = sandbox
     const lint = await tools.sh.exec('echo clean')
     text(build + ' ' + lint.stdout)
 ",
-        sandbox::Exec::default().fuel(2_000_000),
+        runtime::Exec::default().fuel(2_000_000),
     )
     .await?;
 let Some(Output::Text(text)) = result.output.first() else {
@@ -146,7 +146,7 @@ assert_eq!(text, "Limit clean\n");
 ```swift
 // Stop a hung build script at the fuel of its cell.
 // [!code highlight:7]
-let result = try await sandbox.js.exec(
+let result = try await runtime.js.exec(
   """
   const build = await tools.sh.exec('while :; do :; done').catch(e => e.message)
   const lint = await tools.sh.exec('echo clean')
@@ -166,33 +166,33 @@ The build fails with `Limit`, and the lint runs on the fuel the cell kept.
 
 ```ts
 // Cancel a stuck run, then start the next one.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 const stop = new AbortController()
 
 // [!code highlight:4]
-const stuck = sandbox.js.exec('while (true) {}', {
+const stuck = runtime.js.exec('while (true) {}', {
   signal: stop.signal,
 })
 stop.abort()
 
-const next = await sandbox.js.exec("text('ready')")
+const next = await runtime.js.exec("text('ready')")
 console.log((await stuck).status, next.output)
 // cancelled [{ text: 'ready', type: 'text' }]
 ```
 
 ```zig
 // Cancel a stuck run, then start the next one.
-var stuck = try init.io.concurrent(sdk.Sandbox.JavaScript.exec, .{
-    sandbox.js, "while (true) {}", .{},
+var stuck = try init.io.concurrent(sdk.Runtime.JavaScript.exec, .{
+    runtime.js, "while (true) {}", .{},
 });
 if (stuck.cancel(init.io)) |finished| { // [!code highlight:4]
     var result = finished;
     result.deinit();
 } else |err| if (err != error.Canceled) return err;
 
-var next = try sandbox.js.exec("text('ready')", .{});
+var next = try runtime.js.exec("text('ready')", .{});
 defer next.deinit();
 std.debug.print("{s}\n", .{next.output[0].text}); // ready
 ```
@@ -201,15 +201,15 @@ std.debug.print("{s}\n", .{next.output[0].text}); // ready
 // Cancel a stuck run, then start the next one.
 // A ready future cancels the run at its first check.
 // [!code highlight:7]
-let stuck = sandbox
+let stuck = runtime
     .js
     .exec_with(
         "while (true) {}",
-        sandbox::Exec::default().cancel(std::future::ready(())),
+        runtime::Exec::default().cancel(std::future::ready(())),
     )
     .await;
 
-let next = sandbox.js.exec("text('ready')").await?;
+let next = runtime.js.exec("text('ready')").await?;
 assert!(matches!(stuck, Err(zembed::RunError::Cancelled { .. })));
 assert_eq!(next.output, [zembed::Output::Text("ready".into())]);
 ```
@@ -218,10 +218,10 @@ assert_eq!(next.output, [zembed::Output::Text("ready".into())]);
 // Cancel a stuck run, then start the next one.
 // A cancelled task stops the run at its first check.
 // [!code highlight:2]
-let stuck = Task { try await sandbox.js.exec("while (true) {}") }
+let stuck = Task { try await runtime.js.exec("while (true) {}") }
 stuck.cancel()
 
-let next = try await sandbox.js.exec("text('ready')")
+let next = try await runtime.js.exec("text('ready')")
 guard case .failure(RunError.cancelled) = await stuck.result else {
   fatalError("expected a cancelled run")
 }

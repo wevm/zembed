@@ -4,21 +4,21 @@ import * as Abi from '../internal/Abi.js'
 import type * as Live from '../Live.js'
 
 /**
- * A GitHub repository, read-only, that the sandbox serves itself. `Sandbox.create` pins the
+ * A GitHub repository, read-only, that the runtime serves itself. `Runtime.create` pins the
  * ref's commit and loads the file list with one recursive Git Trees call, so listings stay
  * synchronous. Each file loads on its first read from the pinned commit, checked against its
  * blob SHA. Edits stay in the private tree, and `changes` reports the commit as `version`.
  * @example
  * ```ts
  * // Read a repository's README through a mount.
- * import { Sandbox } from 'zembed'
+ * import { Runtime } from 'zembed'
  * import { github } from 'zembed/backends'
  * import { fs } from 'zembed/tools'
  *
- * await using sandbox = await Sandbox.create({
+ * await using runtime = await Runtime.create({
  *   tools: [fs({ mounts: { '/repo': github({ owner: 'wevm', repo: 'viem' }) } })],
  * })
- * await sandbox.fs.readFile('/repo/README.md', 'utf8')
+ * await runtime.fs.readFile('/repo/README.md', 'utf8')
  * ```
  */
 export function github(options: github.Options): Backend {
@@ -26,7 +26,7 @@ export function github(options: github.Options): Backend {
   if (typeof owner !== 'string' || !owner || typeof repo !== 'string' || !repo)
     throw new TypeError('github() takes an owner and a repo')
   const refuse = () => {
-    throw new Error('the sandbox serves this repository')
+    throw new Error('the runtime serves this repository')
   }
   return { list: refuse, read: refuse, repository: { ...options }, stat: refuse }
 }
@@ -39,19 +39,19 @@ export declare namespace github {
 
 /**
  * A live mount over an outside worker that owns its files, revisions and effect journal. Guest
- * calls never reach it. `sandbox.fs.claim(mount)` returns a session whose effects carry stable
+ * calls never reach it. `runtime.fs.claim(mount)` returns a session whose effects carry stable
  * IDs, so a retry returns the saved reply instead of running the effect again.
  * @example
  * ```ts
  * // Append to a workspace file through a claim.
- * import { Sandbox } from 'zembed'
+ * import { Runtime } from 'zembed'
  * import { live } from 'zembed/backends'
  * import { fs } from 'zembed/tools'
  *
- * await using sandbox = await Sandbox.create({
+ * await using runtime = await Runtime.create({
  *   tools: [fs({ mounts: { '/w': live({ maxBytes: 1024, worker }) } })],
  * })
- * const session = await sandbox.fs.claim('/w')
+ * const session = await runtime.fs.claim('/w')
  * await session.execute({ bytes: new TextEncoder().encode('A'), id: 'a', op: 'append', path: '/w/log' })
  * ```
  */

@@ -1,11 +1,11 @@
-// Let the sandbox run its own tools and answer only the calls the harness owns.
+// Let the runtime run its own tools and answer only the calls the harness owns.
 import Zembed
 
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(tools: [javascript(), tool("weather").action("today") { _, _ in "sunny" }]))
 
-// The sandbox supplies `weather`, so `next` runs it. `approve` reaches the harness.
-let cell = try sandbox.js.spawn(
+// The runtime supplies `weather`, so `next` runs it. `approve` reaches the harness.
+let cell = try runtime.js.spawn(
   """
   const sky = await tools.weather.today()
   const ok = await tools.approve({ plan: 'picnic', sky })

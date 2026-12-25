@@ -148,7 +148,7 @@ public protocol LiveWorker: Sendable {
   func binding() async throws -> LiveBinding
   /// Verifies the binding and grants, fences every older epoch and returns a positive epoch.
   /// The default throws `LiveError.unsupported`, and the core then issues epochs and fences
-  /// older sessions of this sandbox itself. `expected` is nil for a mount without a binding.
+  /// older sessions of this runtime itself. `expected` is nil for a mount without a binding.
   func claim(_ expected: LiveBinding?, grants: LiveGrants) async throws -> UInt32
   /// Checks the epoch, binding and grants within the effect's transaction.
   func execute(epoch: UInt32, _ request: LiveRequest) async throws -> LiveReply
@@ -218,7 +218,7 @@ public struct Live: Backend {
     }
   }
 
-  /// The decision a worker applies within its transaction, as the sandbox core computes it.
+  /// The decision a worker applies within its transaction, as the runtime core computes it.
   public static func decide(_ observation: LiveObservation) -> LiveAction {
     let flags =
       (observation.binding ? 1 : 0) | (observation.epoch ? 2 : 0) | (observation.exact ? 4 : 0)

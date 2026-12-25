@@ -1,6 +1,6 @@
 # Shell
 
-The shell runs bash scripts on the sandbox's [private files](#files) with its own parser and utilities.
+The shell runs bash scripts on the runtime's [private files](#files) with its own parser and utilities.
 
 ```mermaid
 flowchart LR
@@ -16,16 +16,16 @@ Register it with `sh()`. A script runs as `sh -c SCRIPT` runs in bash 5.3 and re
 
 ```ts
 // Run a pipeline on the private files.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { sh } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   files: { '/work/app.log': 'ok\nERROR disk\nok\nERROR net\n' },
   tools: [sh()],
 })
 
 // [!code highlight:3]
-const result = await sandbox.sh.exec(
+const result = await runtime.sh.exec(
   'grep ERROR app.log | sort > errors.txt; wc -l < errors.txt',
 )
 console.log(result) // { exitCode: 0, stderr: '', stdout: '2\n' }
@@ -33,17 +33,17 @@ console.log(result) // { exitCode: 0, stderr: '', stdout: '2\n' }
 
 ```zig
 // Run a pipeline on the private files.
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .files = &.{.{
         .path = "/work/app.log",
         .data = "ok\nERROR disk\nok\nERROR net\n",
     }},
     .tools = &.{sdk.sh()},
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
 // [!code highlight:3]
-var result = try sandbox.sh.exec(
+var result = try runtime.sh.exec(
     "grep ERROR app.log | sort > errors.txt; wc -l < errors.txt",
 );
 defer result.deinit();
@@ -52,8 +52,8 @@ std.debug.print("{s}", .{result.stdout}); // 2
 
 ```rust
 // Run a pipeline on the private files.
-let sandbox = Sandbox::create(
-    sandbox::Create::default().tools(vec![sandbox::sh()]).files(
+let runtime = Runtime::create(
+    runtime::Create::default().tools(vec![runtime::sh()]).files(
         vec![(
             "/work/app.log".into(),
             b"ok\nERROR disk\nok\nERROR net\n".to_vec(),
@@ -62,7 +62,7 @@ let sandbox = Sandbox::create(
 )?;
 
 // [!code highlight:4]
-let result = sandbox.sh.exec(
+let result = runtime.sh.exec(
     "grep ERROR app.log | sort > errors.txt; wc -l < errors.txt",
 ).await?;
 assert_eq!(result.stdout, "2\n");
@@ -70,37 +70,37 @@ assert_eq!(result.stdout, "2\n");
 
 ```swift
 // Run a pipeline on the private files.
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(tools: [sh()], files: [
     ("/work/app.log", Array("ok\nERROR disk\nok\nERROR net\n".utf8))
   ]))
 
 // [!code highlight:2]
-let result = try await sandbox.sh.exec(
+let result = try await runtime.sh.exec(
   "grep ERROR app.log | sort > errors.txt; wc -l < errors.txt")
 precondition(result.stdout == "2\n")
 ```
 
-The script prints `2` and writes `errors.txt`, which `sandbox.fs` and later runs read.
+The script prints `2` and writes `errors.txt`, which `runtime.fs` and later runs read.
 
 **Unknown commands.** `sh.exec()` prints `command not found` and returns status 127. A [manual cell](#manual) from `sh.spawn()` yields `sh.command` with `argv`, `cwd`, `env` and `stdin`. The harness resolves `{ status, stdout?, stderr? }`, which pipes and redirects consume as command output.
 
 **Inspect before running.** `sh.inspect()` parses a script and runs nothing. Each command reports its `kind`: `builtin`, `function`, `utility`, `tool`, `unknown` or `dynamic`. `runnable` holds when every command can run here.
 
-**Example: decide where a script runs.** No utility of the sandbox provides `deploy`.
+**Example: decide where a script runs.** No utility of the runtime provides `deploy`.
 
 ```ts
 // Inspect a script before it runs.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { fs, sh } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   files: { '/work/app.log': 'ok\nERROR disk\nok\nERROR net\n' },
   tools: [fs(), sh()],
 })
 
 // [!code highlight:3]
-const report = await sandbox.sh.inspect(
+const report = await runtime.sh.inspect(
   'grep -c ERROR app.log && deploy --env prod',
 )
 const kinds = report.commands.map((command) => command.kind)
@@ -109,17 +109,17 @@ console.log(kinds, report.runnable) // [ 'utility', 'unknown' ] false
 
 ```zig
 // Inspect a script before it runs.
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .files = &.{.{
         .path = "/work/app.log",
         .data = "ok\nERROR disk\nok\nERROR net\n",
     }},
     .tools = &.{ sdk.fs(.{}), sdk.sh() },
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
 // [!code highlight:3]
-var inspection = try sandbox.sh.inspect(
+var inspection = try runtime.sh.inspect(
     "grep -c ERROR app.log && deploy --env prod",
 );
 defer inspection.deinit();
@@ -131,9 +131,9 @@ std.debug.print("{}\n", .{report.runnable()}); // false
 
 ```rust
 // Inspect a script before it runs.
-let sandbox = Sandbox::create(
-    sandbox::Create::default()
-        .tools(vec![sandbox::fs(), sandbox::sh()])
+let runtime = Runtime::create(
+    runtime::Create::default()
+        .tools(vec![runtime::fs(), runtime::sh()])
         .files(vec![(
             "/work/app.log".into(),
             b"ok\nERROR disk\nok\nERROR net\n".to_vec(),
@@ -141,26 +141,26 @@ let sandbox = Sandbox::create(
 )?;
 
 // [!code highlight:3]
-let report = sandbox
+let report = runtime
     .sh
     .inspect("grep -c ERROR app.log && deploy --env prod")?;
 let kinds: Vec<_> =
     report.commands.iter().map(|c| c.kind).collect();
 let expected =
-    [sandbox::CommandKind::Utility, sandbox::CommandKind::Unknown];
+    [runtime::CommandKind::Utility, runtime::CommandKind::Unknown];
 assert_eq!(kinds, expected);
 assert!(!report.runnable);
 ```
 
 ```swift
 // Inspect a script before it runs.
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(tools: [fs(), sh()], files: [
     ("/work/app.log", Array("ok\nERROR disk\nok\nERROR net\n".utf8))
   ]))
 
 // [!code highlight:2]
-let report = try sandbox.sh.inspect(
+let report = try runtime.sh.inspect(
   "grep -c ERROR app.log && deploy --env prod")
 precondition(report.commands.map(\.kind) == [.utility, .unknown])
 precondition(!report.runnable)

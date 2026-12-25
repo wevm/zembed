@@ -5,7 +5,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import type * as Sandbox from './Sandbox.js'
+import type * as Runtime from './Runtime.js'
 import * as Store from './sqlite.ts'
 
 type Edit = {
@@ -29,14 +29,14 @@ const edit: Edit = {
   newText: 'X', oldText: 'A', sequence: 1,
 }
 
-async function stage(store: Sandbox.Store, text: string) {
+async function stage(store: Runtime.Store, text: string) {
   const data = Buffer.from(text)
   const digest = Store.digest(data)
   await store.writeBlock({ data, digest, id })
   return digest
 }
 
-async function load(store: Sandbox.Store) {
+async function load(store: Runtime.Store) {
   const current = await store.load(id)
   assert.ok(current)
   const head: Head = JSON.parse(Buffer.from(current.head).toString())
@@ -45,7 +45,7 @@ async function load(store: Sandbox.Store) {
 }
 
 // Each caller owns one slot. The next sequence acknowledges the previous result.
-async function submit(store: Sandbox.Store, request: Edit & { cut?: string }) {
+async function submit(store: Runtime.Store, request: Edit & { cut?: string }) {
   const { caller, file, newText, oldText, sequence } = request
   const { head, text, token } = await load(store)
   const saved = head.slots[caller]

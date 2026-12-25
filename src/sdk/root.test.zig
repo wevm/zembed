@@ -8,7 +8,7 @@ const host = @import("test_host.zig");
 const testing = std.testing;
 const gpa = testing.allocator;
 const io = testing.io;
-const Sandbox = sdk.Sandbox;
+const Runtime = sdk.Runtime;
 const expect = testing.expect;
 const expectEqual = testing.expectEqual;
 const expectEqualStrings = testing.expectEqualStrings;
@@ -26,7 +26,7 @@ test {
 
 const default_limits = .{ .fuel = 100_000_000, .memory_bytes = 64 << 20 };
 
-fn expectDefaults(capabilities: Sandbox.Capabilities) !void {
+fn expectDefaults(capabilities: Runtime.Capabilities) !void {
     try expectEqualStrings("/work", capabilities.cwd.?);
     const roots = capabilities.permissions.?;
     try expectEqual(1, roots.read.len);
@@ -41,11 +41,11 @@ fn expectDefaults(capabilities: Sandbox.Capabilities) !void {
 }
 
 test "create: shares default tools with guests without widening views" {
-    const choices = [_][]const Sandbox.Tool{
+    const choices = [_][]const Runtime.Tool{
         &.{}, &.{sdk.fs(.{})}, &.{ sdk.javascript(.{}), sdk.fs(.{}) },
     };
     for (choices) |tools| {
-        var box = try Sandbox.create(gpa, io, .{ .tools = tools });
+        var box = try Runtime.create(gpa, io, .{ .tools = tools });
         defer box.deinit();
         try expectDefaults(box.capabilities);
         try expectEqual(0, box.capabilities.tools.len);
@@ -55,7 +55,7 @@ test "create: shares default tools with guests without widening views" {
         try expectEqual(0, disabled.capabilities.languages.len);
         try expect(disabled.capabilities.permissions == null);
         var buf: [8]u8 = undefined;
-        const read: Sandbox.Files.Read = .{ .path = "x", .buffer = &buf };
+        const read: Runtime.Files.Read = .{ .path = "x", .buffer = &buf };
         try expectError(error.Denied, disabled.fs.readFile(read));
         try expectError(error.Denied, disabled.scope(.{ .tools = &.{"fs"} }));
         try expectExecError(error.Denied, disabled.js.exec("text(1)", .{}));
@@ -63,19 +63,19 @@ test "create: shares default tools with guests without widening views" {
 }
 
 test "create: grants 100 million units of fuel unless the host raises it to 10 billion" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     try expectEqual(100_000_000, box.capabilities.limits.fuel);
     try expectError(error.Limit, box.scope(.{ .limits = .{ .fuel = 100_000_001 } }));
-    var busy = try Sandbox.create(gpa, io, .{ .limits = .{ .fuel = 10_000_000_000 } });
+    var busy = try Runtime.create(gpa, io, .{ .limits = .{ .fuel = 10_000_000_000 } });
     defer busy.deinit();
     try expectEqual(10_000_000_000, busy.capabilities.limits.fuel);
-    const over: Sandbox.Create = .{ .limits = .{ .fuel = 10_000_000_001 } };
-    try expectError(error.Limit, Sandbox.create(gpa, io, over));
+    const over: Runtime.Create = .{ .limits = .{ .fuel = 10_000_000_001 } };
+    try expectError(error.Limit, Runtime.create(gpa, io, over));
 }
 
 test "create: lite installs only the named tools" {
-    var empty = try Sandbox.createLite(gpa, io, .{});
+    var empty = try Runtime.createLite(gpa, io, .{});
     defer empty.deinit();
     try expect(empty.capabilities.cwd == null);
     try expect(empty.capabilities.permissions == null);
@@ -90,7 +90,7 @@ test "create: lite installs only the named tools" {
     // A view of a volume needs the volume.
     try expectError(error.Unsupported, empty.scope(.{ .cwd = "/work" }));
 
-    var js = try Sandbox.createLite(gpa, io, .{ .tools = &.{sdk.javascript(.{})} });
+    var js = try Runtime.createLite(gpa, io, .{ .tools = &.{sdk.javascript(.{})} });
     defer js.deinit();
     try expect(js.capabilities.permissions == null);
     var diag = sdk.Diagnostics.init(gpa);
@@ -100,7 +100,7 @@ test "create: lite installs only the named tools" {
     }));
     try expectEqualStrings("fs.readFile", diag.tool.?);
 
-    var files = try Sandbox.createLite(gpa, io, .{
+    var files = try Runtime.createLite(gpa, io, .{
         .tools = &.{sdk.fs(.{})},
         .files = &.{.{ .path = "/work/a", .data = "A" }},
     });
@@ -111,16 +111,16 @@ test "create: lite installs only the named tools" {
 }
 
 test "create: rejects duplicate tools and unsupported options" {
-    const Case = struct { options: Sandbox.Create, lite: bool = false };
-    const actions = &[_]Sandbox.Action{.{ .name = "price", .run = host.price }};
-    const bad = &[_]Sandbox.Action{.{ .name = "", .run = host.price }};
-    const twice = &[_]Sandbox.Action{
+    const Case = struct { options: Runtime.Create, lite: bool = false };
+    const actions = &[_]Runtime.Action{.{ .name = "price", .run = host.price }};
+    const bad = &[_]Runtime.Action{.{ .name = "", .run = host.price }};
+    const twice = &[_]Runtime.Action{
         .{ .name = "price", .run = host.price },
         .{ .name = "price", .run = host.price },
     };
     var store = try sdk.stores.memory(gpa, io);
     defer store.deinit();
-    const backend: Sandbox.Filesystem.Backend = undefined;
+    const backend: Runtime.Filesystem.Backend = undefined;
     const cases = [_]Case{
         .{ .options = .{ .tools = &.{ sdk.javascript(.{}), sdk.javascript(.{}) } } },
         .{ .options = .{ .tools = &.{ sdk.fs(.{}), sdk.fs(.{}) } } },
@@ -152,41 +152,41 @@ test "create: rejects duplicate tools and unsupported options" {
     };
     for (cases) |case| {
         const result = if (case.lite)
-            Sandbox.createLite(gpa, io, case.options)
+            Runtime.createLite(gpa, io, case.options)
         else
-            Sandbox.create(gpa, io, case.options);
+            Runtime.create(gpa, io, case.options);
         try expectError(error.Unsupported, result);
     }
-    try expectError(error.Unsupported, Sandbox.restore(gpa, io, .{}));
-    try expectError(error.Unsupported, Sandbox.restoreLite(gpa, io, .{ .store = &store }));
-    try expectError(error.Unsupported, Sandbox.restore(gpa, io, .{
+    try expectError(error.Unsupported, Runtime.restore(gpa, io, .{}));
+    try expectError(error.Unsupported, Runtime.restoreLite(gpa, io, .{ .store = &store }));
+    try expectError(error.Unsupported, Runtime.restore(gpa, io, .{
         .store = &store,
         .files = &.{.{ .path = "/work/a", .data = "" }},
     }));
-    try expectError(error.InvalidPath, Sandbox.create(gpa, io, .{
+    try expectError(error.InvalidPath, Runtime.create(gpa, io, .{
         .permissions = .{ .read = &.{"/work\x00/tmp"} },
     }));
 }
 
 test "create: links only the libraries of the image" {
-    const supported: []const Sandbox.Library = if (config.node)
+    const supported: []const Runtime.Library = if (config.node)
         &.{ .esnext, .web, .node, .@"esnext.intl", .@"esnext.temporal" }
     else
         &.{.esnext};
     for (supported) |library| {
-        var box = try Sandbox.create(gpa, io, .{
+        var box = try Runtime.create(gpa, io, .{
             .tools = &.{sdk.javascript(.{ .lib = &.{library} })},
         });
         box.deinit();
     }
-    const missing: []const Sandbox.Library = if (config.node)
+    const missing: []const Runtime.Library = if (config.node)
         &.{}
     else
         &.{ .web, .node, .@"esnext.intl", .@"esnext.temporal" };
-    for (missing) |library| try expectError(error.Unsupported, Sandbox.create(gpa, io, .{
+    for (missing) |library| try expectError(error.Unsupported, Runtime.create(gpa, io, .{
         .tools = &.{sdk.javascript(.{ .lib = &.{library} })},
     }));
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     const want = if (config.node) "function|object" else "undefined|undefined";
     try host.expectRun(box.js, "text([typeof require, typeof process].join('|'))", want);
@@ -194,11 +194,11 @@ test "create: links only the libraries of the image" {
 
 test "create: adds Intl and Temporal to the image that links them" {
     if (!config.intl) return error.SkipZigTest;
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{sdk.javascript(.{ .lib = &.{ .node, .@"esnext.intl" } })},
     });
     defer box.deinit();
-    // Expected values follow ECMA-402 and the Temporal proposal for the UTC epoch. A sandbox
+    // Expected values follow ECMA-402 and the Temporal proposal for the UTC epoch. A runtime
     // given no locale files formats de-DE in English, its fallback locale.
     var run = try box.js.exec(
         \\const date = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'long' })
@@ -210,19 +210,19 @@ test "create: adds Intl and Temporal to the image that links them" {
     try host.expectOnly(run, "January 1, 1970|1,234.5|2027-01-01|a/b");
 }
 
-test "images: add a locale beyond the default to a runtime image" {
+test "images: add a locale beyond the default to a setup image" {
     if (!config.intl) return error.SkipZigTest;
     const image = try sdk.images.build(gpa, .{ .scripts = &.{@embedFile("intl_de")} });
     defer gpa.free(image);
-    var german = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{
+    var german = try Runtime.create(gpa, io, .{ .tools = &.{sdk.javascript(.{
         .image = image,
         .locales = &.{.{ .tag = "de", .bytes = localeFile("de") }},
     })} });
     defer german.deinit();
-    var english = try Sandbox.create(gpa, io, .{});
+    var english = try Runtime.create(gpa, io, .{});
     defer english.deinit();
     // Expected values follow ECMA-402 and CLDR's de data: phonebook order sorts ä as ae. A
-    // sandbox serves English and the locales its host supplies, so the plain one formats
+    // runtime serves English and the locales its host supplies, so the plain one formats
     // English, as ResolveLocale's fallback to the default locale does, and the root order
     // sorts ä before ad.
     const probe =
@@ -237,7 +237,7 @@ test "images: add a locale beyond the default to a runtime image" {
 }
 
 /// Every locale file, as a host supplies them.
-fn allLocales(list: *[intl_locales.all.len]Sandbox.Locale) []const Sandbox.Locale {
+fn allLocales(list: *[intl_locales.all.len]Runtime.Locale) []const Runtime.Locale {
     inline for (intl_locales.all, 0..) |file, i| list[i] = .{ .tag = file[0], .bytes = file[1] };
     std.debug.assert(list.len > 1);
     return list;
@@ -252,11 +252,11 @@ fn localeFile(comptime tag: []const u8) []const u8 {
 test "create: formats a supplied locale and binds it into snapshots" {
     if (!config.intl) return error.SkipZigTest;
     const de = localeFile("de");
-    const german: []const Sandbox.Tool = &.{sdk.javascript(.{
+    const german: []const Runtime.Tool = &.{sdk.javascript(.{
         .lib = &.{.@"esnext.intl"},
         .locales = &.{.{ .tag = "de", .bytes = de }},
     })};
-    var box = try Sandbox.create(gpa, io, .{ .tools = german });
+    var box = try Runtime.create(gpa, io, .{ .tools = german });
     defer box.deinit();
     // CLDR's de data groups thousands with a period and marks decimals with a comma.
     var bytes: std.Io.Writer.Allocating = .init(gpa);
@@ -269,7 +269,7 @@ test "create: formats a supplied locale and binds it into snapshots" {
         try host.expectEvent(cell.state().events, 0, "1.234,5|de-DE");
         try snapshotOf(&cell, &bytes);
     }
-    var same = try Sandbox.create(gpa, io, .{ .tools = german });
+    var same = try Runtime.create(gpa, io, .{ .tools = german });
     defer same.deinit();
     var restored = try same.js.restore(bytes.written());
     defer restored.deinit();
@@ -280,31 +280,31 @@ test "create: formats a supplied locale and binds it into snapshots" {
     defer gpa.free(edited);
     edited[edited.len - 1] ^= 1;
     std.crypto.hash.sha2.Sha256.hash(edited[96..], edited[40..][0..32], .{});
-    var changed = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{
+    var changed = try Runtime.create(gpa, io, .{ .tools = &.{sdk.javascript(.{
         .lib = &.{.@"esnext.intl"},
         .locales = &.{.{ .tag = "de", .bytes = edited }},
     })} });
     defer changed.deinit();
     try expectError(error.StaleSnapshot, changed.js.restore(bytes.written()));
     try expectEqualStrings("locale de differs", changed.localeRefusal());
-    // A sandbox without the file refuses the snapshot and names the locale it lacks.
-    var plain = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .lib = &.{.@"esnext.intl"} })} });
+    // A runtime without the file refuses the snapshot and names the locale it lacks.
+    var plain = try Runtime.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .lib = &.{.@"esnext.intl"} })} });
     defer plain.deinit();
     try expectError(error.StaleSnapshot, plain.js.restore(bytes.written()));
     try expectEqualStrings("locale de missing", plain.localeRefusal());
     try host.expectRun(plain.js, "text([new Intl.NumberFormat('de-DE').format(1234.5), " ++
         "Intl.NumberFormat.supportedLocalesOf('de-DE').length].join('|'))", "1,234.5|0");
-    // A file under another tag's key fails creation, so no sandbox serves it as that locale.
-    const mislabeled: Sandbox.Create = .{ .tools = &.{sdk.javascript(.{
+    // A file under another tag's key fails creation, so no runtime serves it as that locale.
+    const mislabeled: Runtime.Create = .{ .tools = &.{sdk.javascript(.{
         .lib = &.{.@"esnext.intl"},
         .locales = &.{.{ .tag = "fr", .bytes = de }},
     })} };
-    try expectError(error.InvalidLocale, Sandbox.create(gpa, io, mislabeled));
+    try expectError(error.InvalidLocale, Runtime.create(gpa, io, mislabeled));
 }
 
-/// A snapshot of a cell waiting on `tools.price` in a sandbox with `locales`.
-fn priceSnapshot(locales: []const Sandbox.Locale, bytes: *std.Io.Writer.Allocating) !void {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{localeTool(locales)} });
+/// A snapshot of a cell waiting on `tools.price` in a runtime with `locales`.
+fn priceSnapshot(locales: []const Runtime.Locale, bytes: *std.Io.Writer.Allocating) !void {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{localeTool(locales)} });
     defer box.deinit();
     const source = if (config.intl)
         "text(new Intl.NumberFormat('de-DE').format(await tools.price()))"
@@ -316,14 +316,14 @@ fn priceSnapshot(locales: []const Sandbox.Locale, bytes: *std.Io.Writer.Allocati
 }
 
 /// The JavaScript tool with `locales`, on the Intl image where the suite links it.
-fn localeTool(locales: []const Sandbox.Locale) Sandbox.Tool {
-    const intl: []const Sandbox.Library = &.{.@"esnext.intl"};
+fn localeTool(locales: []const Runtime.Locale) Runtime.Tool {
+    const intl: []const Runtime.Library = &.{.@"esnext.intl"};
     return sdk.javascript(.{ .lib = if (config.intl) intl else &.{}, .locales = locales });
 }
 
-/// Restores `bytes` in a sandbox with `locales` and returns its refusal, or "" once it resumes.
-fn refusalUnder(locales: []const Sandbox.Locale, bytes: []const u8, out: *[32]u8) ![]const u8 {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{localeTool(locales)} });
+/// Restores `bytes` in a runtime with `locales` and returns its refusal, or "" once it resumes.
+fn refusalUnder(locales: []const Runtime.Locale, bytes: []const u8, out: *[32]u8) ![]const u8 {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{localeTool(locales)} });
     defer box.deinit();
     var cell = box.js.restore(bytes) catch |err| switch (err) {
         error.StaleSnapshot => {
@@ -344,10 +344,10 @@ test "create: serves the built-in locales natively and binds them as the same fi
     // The build lists the same tags in the same order (src/intl/tags.zig through build.zig).
     try expectEqual(intl_locales.all.len, sdk.locales.builtin.len);
     inline for (intl_locales.all, 0..) |file, i| try expectEqualStrings(file[0], sdk.locales.builtin[i].tag);
-    var list: [intl_locales.all.len]Sandbox.Locale = undefined;
+    var list: [intl_locales.all.len]Runtime.Locale = undefined;
     const by_hand = allLocales(&list);
     if (config.intl) {
-        var box = try Sandbox.create(gpa, io, .{ .tools = &.{localeTool(sdk.locales.builtin)} });
+        var box = try Runtime.create(gpa, io, .{ .tools = &.{localeTool(sdk.locales.builtin)} });
         defer box.deinit();
         try host.expectRun(box.js, "const f = new Intl.NumberFormat('de-DE')\n" ++
             "text([f.format(1234.5), f.resolvedOptions().locale,\n" ++
@@ -363,9 +363,9 @@ test "create: serves the built-in locales natively and binds them as the same fi
     defer hand.deinit();
     try priceSnapshot(by_hand, &hand);
     try expectEqualStrings("", try refusalUnder(sdk.locales.builtin, hand.written(), &buffer));
-    // The tags sort with `ar` first, so a sandbox with fewer files misses it first.
+    // The tags sort with `ar` first, so a runtime with fewer files misses it first.
     try expectEqualStrings("locale ar missing", try refusalUnder(&.{}, shortcut.written(), &buffer));
-    const de: []const Sandbox.Locale = &.{.{ .tag = "de", .bytes = localeFile("de") }};
+    const de: []const Runtime.Locale = &.{.{ .tag = "de", .bytes = localeFile("de") }};
     try expectEqualStrings("locale ar missing", try refusalUnder(de, shortcut.written(), &buffer));
     // One built-in entry in a list of its own binds as its file by hand.
     const at = for (sdk.locales.builtin, 0..) |entry, i| {
@@ -399,8 +399,8 @@ fn departs(list: []const u8, id: []const u8) bool {
 
 test "create: formats numbers, plurals, locales, collation and dates as Node does" {
     if (!config.intl) return error.SkipZigTest;
-    var list: [intl_locales.all.len]Sandbox.Locale = undefined;
-    var box = try Sandbox.create(gpa, io, .{
+    var list: [intl_locales.all.len]Runtime.Locale = undefined;
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{sdk.javascript(.{ .lib = &.{ .node, .@"esnext.intl" }, .locales = allLocales(&list) })},
         .limits = .{ .fuel = 10_000_000_000 },
     });
@@ -441,8 +441,8 @@ test "create: formats numbers, plurals, locales, collation and dates as Node doe
     try expectEqual(0, failed);
 }
 
-test "create: keeps tools under sandbox so no tool name clashes with a global" {
-    var box = try Sandbox.create(gpa, io, .{
+test "create: keeps tools under runtime so no tool name clashes with a global" {
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{sdk.tool(.{
             .name = "fetch",
             .actions = &.{.{ .name = "get", .run = host.price }},
@@ -467,10 +467,10 @@ test "create: runs typed source unless JavaScript opts out" {
         \\await tools.fs.writeText({ path: 'n', text: String(n * 2) })
         \\text((await tools.fs.readText({ path: 'n' })).text)
     ;
-    var owner = try Sandbox.create(gpa, io, .{});
+    var owner = try Runtime.create(gpa, io, .{});
     defer owner.deinit();
     try host.expectRun(owner.js, source, "42");
-    var plain = try Sandbox.create(gpa, io, .{
+    var plain = try Runtime.create(gpa, io, .{
         .tools = &.{sdk.javascript(.{ .typescript = false })},
     });
     defer plain.deinit();
@@ -481,7 +481,7 @@ test "create: runs typed source unless JavaScript opts out" {
 test "create: narrows variables and hosts but cannot add one" {
     var site: Site = .{};
     defer site.sent.deinit(gpa);
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .env = &.{ .{ .name = "NODE_ENV", .value = "test" }, .{ .name = "SECRET", .value = "x" } },
         .permissions = .{ .net = &.{ "api.example.org", "cdn.example.org" } },
         .tools = &.{ sdk.javascript(.{}), sdk.network(.{ .context = &site, .send = Site.send }) },
@@ -512,7 +512,7 @@ test "create: narrows variables and hosts but cannot add one" {
 const Site = struct {
     sent: std.ArrayList(u8) = .empty,
 
-    fn send(context: ?*anyopaque, _: std.Io, hop: Sandbox.Network.Hop) std.Io.Cancelable!Sandbox.Network.Reply {
+    fn send(context: ?*anyopaque, _: std.Io, hop: Runtime.Network.Hop) std.Io.Cancelable!Runtime.Network.Reply {
         const self: *Site = @ptrCast(@alignCast(context.?));
         self.sent.print(gpa, "{s}\n", .{hop.url}) catch return .{ .message = "Tool failed" };
         const prefix = "https://api.example.org";
@@ -542,7 +542,7 @@ const Site = struct {
 test "network: checks every hop against the grant before the transport sees it" {
     var site: Site = .{};
     defer site.sent.deinit(gpa);
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .permissions = .{ .net = &.{"api.example.org"} },
         .tools = &.{ sdk.javascript(.{}), sdk.network(.{ .context = &site, .send = Site.send }) },
     });
@@ -595,7 +595,7 @@ test "network: checks every hop against the grant before the transport sees it" 
 test "network: git pushes only to a repository on the volume, never through the transport" {
     var site: Site = .{};
     defer site.sent.deinit(gpa);
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .permissions = .{ .net = &.{"api.example.org"} },
         .tools = &.{ sdk.fs(.{}), sdk.sh(), sdk.network(.{ .context = &site, .send = Site.send }) },
     });
@@ -629,7 +629,7 @@ test "network: saves each hop of a named run and never resends a lost reply" {
     defer site.sent.deinit(gpa);
     var store = try sdk.stores.memory(gpa, io);
     defer store.deinit();
-    const options: Sandbox.Create = .{
+    const options: Runtime.Create = .{
         .store = &store,
         .permissions = .{ .net = &.{"api.example.org"} },
         .tools = &.{sdk.network(.{ .context = &site, .send = Site.send })},
@@ -643,7 +643,7 @@ test "network: saves each hop of a named run and never resends a lost reply" {
     ;
     const hop = "https://api.example.org/hop\nhttps://api.example.org/price\n";
     const all = hop ++ "https://api.example.org/lost\n";
-    var first = try Sandbox.create(gpa, io, options);
+    var first = try Runtime.create(gpa, io, options);
     try host.expectRun(first.js, source, "21,Tool failed");
     var named = try first.js.exec(source, .{ .id = "job-1" });
     defer named.deinit();
@@ -654,7 +654,7 @@ test "network: saves each hop of a named run and never resends a lost reply" {
     defer again.deinit();
     try expectEqualStrings("21,Uncertain", again.output[0].text);
     // The receipts live in the head, so a new owner after takeover reads the same ones.
-    var second = try Sandbox.restore(gpa, io, options);
+    var second = try Runtime.restore(gpa, io, options);
     defer second.deinit();
     // The takeover fences the first owner's receipts with its files: neither commits again.
     const price = "text(await tools.net.fetch({ url: 'https://api.example.org/price' }).catch((e) => e.message))";
@@ -672,7 +672,7 @@ test "network: saves each hop of a named run and never resends a lost reply" {
     try expectEqualStrings("Conflict", other.output[0].text);
     try expectEqualStrings(all ++ all, site.sent.items);
     try expectExecError(error.Unsupported, second.js.exec(price, .{ .id = "a\nb" }));
-    var volatile_box = try Sandbox.create(gpa, io, .{ .tools = options.tools });
+    var volatile_box = try Runtime.create(gpa, io, .{ .tools = options.tools });
     defer volatile_box.deinit();
     // Without a store the name only starts operation IDs, so the run sends again.
     var unstored = try volatile_box.js.exec(price, .{ .id = "job-1" });
@@ -695,14 +695,14 @@ test "network: a new owner settles a lost reply only from evidence, never by res
     defer store.deinit();
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const options: Sandbox.Create = .{
+    const options: Runtime.Create = .{
         .store = &store,
         .permissions = .{ .net = &.{"api.example.org"} },
         .tools = &.{sdk.network(.{ .context = &site, .send = Site.send })},
     };
     const source = "text(await tools.net.fetch({ url: 'https://api.example.org/lost' })" ++
         ".then((r) => r.body, (e) => e.message))";
-    var first = try Sandbox.create(gpa, io, options);
+    var first = try Runtime.create(gpa, io, options);
     try host.expectRun(first.js, source, "Tool failed");
     var lost = try first.js.exec(source, .{ .id = "job-1" });
     defer lost.deinit();
@@ -713,7 +713,7 @@ test "network: a new owner settles a lost reply only from evidence, never by res
     try expectError(error.Denied, first.net.reconcile(&job1, null));
     first.deinit();
 
-    var second = try Sandbox.restore(gpa, io, options);
+    var second = try Runtime.restore(gpa, io, options);
     const listed = try second.net.uncertain(arena.allocator());
     try expectEqual(1, listed.len);
     try expectEqualStrings(&job1, listed[0].id);
@@ -736,7 +736,7 @@ test "network: a new owner settles a lost reply only from evidence, never by res
     second.deinit();
 
     // Evidence that a request never left releases it, and only then may a run send it again.
-    var third = try Sandbox.restore(gpa, io, options);
+    var third = try Runtime.restore(gpa, io, options);
     defer third.deinit();
     const left = try third.net.uncertain(arena.allocator());
     try expectEqual(1, left.len);
@@ -760,7 +760,7 @@ const Quote = struct {
     }
 };
 
-fn expectScript(view: Sandbox.Shell, source: []const u8, code: u8, stdout: []const u8, stderr: []const u8) !void {
+fn expectScript(view: Runtime.Shell, source: []const u8, code: u8, stdout: []const u8, stderr: []const u8) !void {
     var result = try view.exec(source);
     defer result.deinit();
     try expectEqualStrings(stdout, result.stdout);
@@ -769,7 +769,7 @@ fn expectScript(view: Sandbox.Shell, source: []const u8, code: u8, stdout: []con
 }
 
 test "sh: runs pipelines and redirections on the private files" {
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh() },
         .files = &.{.{ .path = "/work/names", .data = "Zoe\nAda\n" }},
     });
@@ -790,7 +790,7 @@ test "sh: runs pipelines and redirections on the private files" {
 }
 
 test "sh: inspect reports each command and its verdicts without running any" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
     defer box.deinit();
     // `./ls` names a utility only in /bin, and the write grant ends at /work.
     var inspection = try box.sh.inspect(
@@ -823,12 +823,12 @@ test "sh: inspect reports each command and its verdicts without running any" {
 }
 
 test "sh: inspect reports python -c as spawn and exec run it" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh(), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh(), sdk.python() } });
     defer box.deinit();
     // A Python write may create `./python3`, so the host's command comes first.
     const source = "python3 -V || python3 -c 'print(6 * 7)'";
-    // Spawn sends `python3 -V`, an option the sandbox does not take, to the host, and runs
-    // `python3 -c` in the sandbox.
+    // Spawn sends `python3 -V`, an option the runtime does not take, to the host, and runs
+    // `python3 -c` in the runtime.
     var spawned = try box.sh.inspect(source, .{});
     defer spawned.deinit();
     try expectEqual(.unknown, spawned.report.commands[0].kind);
@@ -852,7 +852,7 @@ test "sh: inspect reports python -c as spawn and exec run it" {
 }
 
 test "sh: keeps the per-command variables through a grown variable table" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
     defer box.deinit();
     // One `eval` fills the table, so `export` of a name it holds grows it and moves every entry.
     const source = "x=1; for i in $(seq 1 60); do eval \"v$i=1\"; export x; echo; done | wc -l";
@@ -860,7 +860,7 @@ test "sh: keeps the per-command variables through a grown variable table" {
 }
 
 test "sh: reports failed commands as bash does" {
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.fs(.{}), sdk.sh() },
         .files = &.{
             .{ .path = "/work/log", .data = "" },
@@ -892,7 +892,7 @@ test "sh: reports failed commands as bash does" {
 }
 
 test "sh: every command, subshell and nested run sees the view's variables and directory" {
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() },
         .files = &.{.{ .path = "/work/app/src/main.c", .data = "int main;\n" }},
         .cwd = "/work/app",
@@ -923,7 +923,7 @@ test "sh: every command, subshell and nested run sees the view's variables and d
 }
 
 test "sh: every redirection checks the view's write grant when it opens" {
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.fs(.{}), sdk.sh() },
         .files = &.{
             .{ .path = "/work/app/out", .data = "" },
@@ -959,7 +959,7 @@ test "sh: every redirection checks the view's write grant when it opens" {
 }
 
 test "sh: a write past the volume's file cap fails with EFBIG and the script goes on" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
     defer box.deinit();
     const data = try gpa.alloc(u8, 9 << 20);
     defer gpa.free(data);
@@ -970,7 +970,7 @@ test "sh: a write past the volume's file cap fails with EFBIG and the script goe
 }
 
 test "sh: a pipe holds an eighth of the view's memory and a run past it fails at the bound" {
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh() },
     });
     defer box.deinit();
@@ -1014,7 +1014,7 @@ test "sh: a pipe holds an eighth of the view's memory and a run past it fails at
 }
 
 test "sh: a loop parks on a full pipe while its reader takes each line" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
     defer box.deinit();
     // At 16 MiB a pipe holds 2 MiB, and the loop writes 4 MiB of 1 KiB lines.
     const view = try box.scope(.{ .limits = .{ .memory_bytes = 16 << 20 } });
@@ -1038,7 +1038,7 @@ test "sh: a loop parks on a full pipe while its reader takes each line" {
 }
 
 test "sh: seq, yes and cat park mid-stream on a full pipe" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
     defer box.deinit();
     // At 16 MiB a pipe holds 2 MiB. Each writer sends 2,100 lines of 1,001 bytes, and the
     // reader checks that every number follows the one before, so a resume that repeats or
@@ -1059,7 +1059,7 @@ test "sh: seq, yes and cat park mid-stream on a full pipe" {
 }
 
 test "sh: wc, head and grep read a pipe as it fills" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
     defer box.deinit();
     // At 16 MiB a pipe holds 2 MiB, and each stream below is larger. `cat` reads a file in
     // 262,144-byte chunks, which split the 6-byte lines `ab cd` mid-word.
@@ -1076,7 +1076,7 @@ test "sh: wc, head and grep read a pipe as it fills" {
     try expectScript(view.sh, "seq 1 1000000 | grep -q 999999; echo $?", 0, "0\n", "");
 }
 
-fn expectPython(view: Sandbox.Python, source: []const u8, code: u8, stdout: []const u8, stderr: []const u8) !void {
+fn expectPython(view: Runtime.Python, source: []const u8, code: u8, stdout: []const u8, stderr: []const u8) !void {
     var result = try view.exec(source, .{});
     defer result.deinit();
     try expectEqualStrings(stdout, result.stdout);
@@ -1085,7 +1085,7 @@ fn expectPython(view: Sandbox.Python, source: []const u8, code: u8, stdout: []co
 }
 
 test "py: a nested interpreter spends its parent's fuel and memory" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     const view = try box.scope(.{ .limits = .{ .fuel = 5_000_000, .memory_bytes = 32 << 20 } });
     // Each start pays for the realm image it copies, so the loop ends on the parent's fuel.
@@ -1110,7 +1110,7 @@ const sh_rounds = "i=0; while [ $i -lt 40000 ]; do i=$((i+1)); done";
 const py_rounds = "for i in range(110000): pass";
 
 test "nested: a cell's shell and Python runs share its fuel" {
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() },
     });
     defer box.deinit();
@@ -1149,7 +1149,7 @@ test "nested: a cell's shell and Python runs share its fuel" {
 }
 
 test "nested: a script past its bound rejects with Limit and its cell continues" {
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() },
     });
     defer box.deinit();
@@ -1164,7 +1164,7 @@ test "nested: a script past its bound rejects with Limit and its cell continues"
 }
 
 test "nested: shell and Python levels count toward the depth bound of 16" {
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .limits = .{ .fuel = 10_000_000_000 },
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() },
     });
@@ -1206,7 +1206,7 @@ const Stopper = struct {
     fn spin(ctx: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         const self: *Stopper = @ptrCast(@alignCast(ctx.?));
         self.gate.started.set(io);
-        const name = if (call.sandbox.py.exec("while True: pass", .{})) |result| blk: {
+        const name = if (call.runtime.py.exec("while True: pass", .{})) |result| blk: {
             var ran = result;
             ran.deinit();
             break :blk "ran";
@@ -1219,7 +1219,7 @@ const Stopper = struct {
 
 test "nested: revoking a view stops a script deep in its call tree" {
     var stopper: Stopper = .{};
-    var owner = try Sandbox.create(gpa, io, .{
+    var owner = try Runtime.create(gpa, io, .{
         .limits = .{ .fuel = 10_000_000_000 },
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.python(), sdk.tool(.{
             .name = "job",
@@ -1230,7 +1230,7 @@ test "nested: revoking a view stops a script deep in its call tree" {
     const parent = try owner.scope(.{});
     const child = try parent.scope(.{});
     // The child cell starts a nested cell, whose handler runs Python on its view.
-    var active = try io.concurrent(Sandbox.Scoped.exec, .{
+    var active = try io.concurrent(Runtime.Scoped.exec, .{
         child.js, "await tools.js.exec('await tools.job.spin()')", .{},
     });
     defer if (active.cancel(io)) |run| {
@@ -1249,7 +1249,7 @@ test "nested: a script entered in its cell charges its reply to the call tree" {
     // fit 127 rounds, and the 128th admits its input but rejects its reply with `Limit`. An
     // automatic run answers each script from the machine, and a manual cell runs it in the
     // cell, so both paths charge the same tree.
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .limits = .{ .fuel = 10_000_000_000 },
         .tools = &.{ sdk.javascript(.{}), sdk.sh() },
     });
@@ -1276,7 +1276,7 @@ test "nested: a script entered in its cell charges its reply to the call tree" {
 test "nested: a shell's python -c spends the shell's fuel" {
     // One Python loop fits in the 1,000,000 fuel of a manual shell, but three cannot, since
     // each costs more than 400,000 and pays from the same budget.
-    var view = try Sandbox.create(gpa, io, .{
+    var view = try Runtime.create(gpa, io, .{
         .limits = .{ .fuel = 1_000_000 },
         .tools = &.{ sdk.fs(.{}), sdk.sh(), sdk.python() },
     });
@@ -1290,7 +1290,7 @@ test "nested: a shell's python -c spends the shell's fuel" {
 }
 
 test "py: runs on the files JavaScript and the shell see" {
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() },
         .files = &.{.{ .path = "/work/names", .data = "Zoe\nAda\n" }},
     });
@@ -1334,7 +1334,7 @@ test "py: runs on the files JavaScript and the shell see" {
 }
 
 test "py: checks file grants at each call" {
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.fs(.{}), sdk.python() },
         .files = &.{
             .{ .path = "/work/log", .data = "" },
@@ -1395,7 +1395,7 @@ test "py: checks file grants at each call" {
 }
 
 test "py: guests run Python with their own view" {
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.python() },
         .files = &.{.{ .path = "/work/prices.csv", .data = "apple,3\npear,5\n" }},
     });
@@ -1418,7 +1418,7 @@ test "py: guests run Python with their own view" {
 }
 
 test "sh: guests run scripts as sh.exec does with their own view" {
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh() },
         .files = &.{.{ .path = "/work/log", .data = "A\n" }},
     });
@@ -1440,7 +1440,7 @@ test "sh: guests run scripts as sh.exec does with their own view" {
 }
 
 test "py: a frame that Python refers to outlives its return" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A returning frame at the heap top gives its cell back. Each collection moves a dead
     // traceback off a frame that `own` or `caller` refers to, and the later calls reuse any
@@ -1472,7 +1472,7 @@ test "py: a frame that Python refers to outlives its return" {
 }
 
 test "py: comprehensions run inline in their frame as CPython 3.12 runs them" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // PEP 709 restores the outer `i` after an exception, gives each lambda a fresh cell, hides
     // `k` and `__class__` from the class, shows only the comprehension's names to a class's
@@ -1507,7 +1507,7 @@ test "py: comprehensions run inline in their frame as CPython 3.12 runs them" {
 }
 
 test "py: a frame reports the line of a store while its setter runs" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The caller stands at `P().v = 1` on line 6, not at the next statement, as CPython
     // 3.14.7 printed.
@@ -1523,7 +1523,7 @@ test "py: a frame reports the line of a store while its setter runs" {
 }
 
 test "py: set operators compare keys through their __eq__" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // Each operator finds an equal key through `K.__eq__`, as CPython 3.15 printed, including
     // one inside a tuple key.
@@ -1541,7 +1541,7 @@ test "py: set operators compare keys through their __eq__" {
 }
 
 test "py: csv reads a quoted field across lines of a file opened with newline=''" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     // The record keeps the field's \r\n and counts both of its lines, and strict mode refuses
     // a character after a closing quote, as CPython 3.15 printed.
@@ -1561,7 +1561,7 @@ test "py: csv reads a quoted field across lines of a file opened with newline=''
 }
 
 test "py: operators, hashes, properties and generators enter Python frames directly" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // Each dunder runs in its own frame with no prelude frame between. NotImplemented
     // resumes the protocol, a hash result converts as `slot_tp_hash` converts it, a property
@@ -1618,7 +1618,7 @@ test "py: operators, hashes, properties and generators enter Python frames direc
 }
 
 test "py: cached sites, quick instructions and native sorts keep CPython's results" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // One attribute site reads three classes, a fused `super()` refuses a foreign receiver,
     // a dict probe defers to a key's Python `__eq__`, a builtin class call runs a Python
@@ -1684,7 +1684,7 @@ test "py: cached sites, quick instructions and native sorts keep CPython's resul
 }
 
 test "py: native sorts order str and tuple keys by their prefixes as CPython does" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // 300 seeded sorts of strs that share seven bytes or hold NULs, numbers of every kind
     // with -0.0, and tuples of zero to three items, each forward and reversed. CPython 3.14
@@ -1722,7 +1722,7 @@ test "py: native sorts order str and tuple keys by their prefixes as CPython doe
 }
 
 test "py: upper and lower map latin-1 text sixteen bytes at a time as CPython does" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // 400 seeded strs mix ASCII, Latin-1 letters with µ, ß, ÿ, × and ÷, CJK, a four-byte
     // character and fullwidth letters, so chunks end inside sequences and fall back. CPython
@@ -1745,7 +1745,7 @@ test "py: upper and lower map latin-1 text sixteen bytes at a time as CPython do
 }
 
 test "py: inline attributes keep their order when an instance takes a dict" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // Instances leave their inline values through a delete, a key out of the shared order and
     // a write through `__dict__` before a class change. One keeps an attribute inline that
@@ -1784,7 +1784,7 @@ test "py: inline attributes keep their order when an instance takes a dict" {
 }
 
 test "py: small dicts call __eq__ in CPython's order and 200,000 records fit 64 MiB" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     const view = try box.scope(.{ .limits = .{ .fuel = 100_000_000, .memory_bytes = 64 << 20 } });
     // Keys of one hash meet `__eq__` in probe order. An insert after a delete takes the
@@ -1835,7 +1835,7 @@ test "py: small dicts call __eq__ in CPython's order and 200,000 records fit 64 
 }
 
 test "py: repeated concatenation keeps every string it made" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // Each `s += t` past 64 bytes appends to a shared buffer. Two strings that extend one
     // kept prefix must not overwrite each other, and a collection must keep the buffer. The
@@ -1857,7 +1857,7 @@ test "py: repeated concatenation keeps every string it made" {
 }
 
 test "py: str methods keep CPython's results on their native paths" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // Case mapping writes in one pass and gives back unused bytes, replace and split count
     // before they write, and short needles scan for their last byte. ASCII and other text
@@ -1884,7 +1884,7 @@ test "py: str methods keep CPython's results on their native paths" {
 }
 
 test "py: builtins carry CPython's docstrings, text signatures and help" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // Docstrings and text signatures come from the table of CPython's, keyed by the class that
     // defines each native, so an instance, a subclass and a bound method find the same record.
@@ -1910,7 +1910,7 @@ test "py: builtins carry CPython's docstrings, text signatures and help" {
 }
 
 test "py: split keeps the rest's trailing space and formats keep CPython's text" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // After maxsplit pieces, the rest keeps its trailing whitespace. Percent formats of nan
     // and inf keep the percent sign, and `_x` groups hexadecimal letters. A `%` width of 30
@@ -1928,7 +1928,7 @@ test "py: split keeps the rest's trailing space and formats keep CPython's text"
 }
 
 test "py: enumerate, tuple sorts, tuple heaps and min and max match CPython" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // CPython 3.13 printed this output. The native enumerate, the tuple-key sort, the heap
     // natives over tuples and `minmax_fast` each meet a case they hand to Python too.
@@ -1982,7 +1982,7 @@ test "py: enumerate, tuple sorts, tuple heaps and min and max match CPython" {
 }
 
 test "py: dunder protocols and Counter call methods as CPython does" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // CPython 3.13 printed this output: each method once, in the protocol's order, and two
     // `__eq__` calls for a repeated Counter key, one for the lookup and one for the store.
@@ -2041,7 +2041,7 @@ test "py: dunder protocols and Counter call methods as CPython does" {
 }
 
 test "py: big integers keep CPython's results on 64-bit limbs" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // Divisors with all-ones and high-bit limbs reach algorithm D's corrections, and each sign
     // pair floors. A seed of 101 bits takes four 32-bit key words, as CPython splits it, and
@@ -2083,7 +2083,7 @@ test "py: big integers keep CPython's results on 64-bit limbs" {
 }
 
 test "py: throw enters the innermost await and return awaits __aexit__" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The thrown KeyError runs the inner coroutine's `finally` before the outer `except`,
     // and the return awaits `__aexit__`, as CPython 3.14 and 3.15 printed.
@@ -2117,7 +2117,7 @@ test "py: throw enters the innermost await and return awaits __aexit__" {
 }
 
 test "py: a loop's generator turns StopIteration into RuntimeError and throw ends yield from" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The loop reports the RuntimeError of PEP 479, and the StopIteration that the
     // subiterator's `throw` raises ends the `yield from` with its value, as CPython printed.
@@ -2145,9 +2145,9 @@ test "py: a loop's generator turns StopIteration into RuntimeError and throw end
 }
 
 test "py: asyncio orders wakeups, cancellations and timeouts as CPython does" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
-    // Sleeps pass on the sandbox clock. The lost exception reaches the handler right after
+    // Sleeps pass on the runtime clock. The lost exception reaches the handler right after
     // its task's step, as CPython 3.14 and 3.15 printed.
     try expectPython(box.py,
         \\import asyncio
@@ -2189,7 +2189,7 @@ test "py: asyncio orders wakeups, cancellations and timeouts as CPython does" {
 }
 
 test "py: csv reads and writes rows and warnings records a deprecation" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A quoted field keeps its comma, QUOTE_NONNUMERIC quotes strings and None, and the
     // deprecated `__version__` reaches `warnings`. CPython 3.15 printed this output.
@@ -2212,7 +2212,7 @@ test "py: csv reads and writes rows and warnings records a deprecation" {
 }
 
 test "py: tokenize lexes f-strings and a warning prints its source line" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     // linecache reads the module through `tokenize.open`, so the warning shows line 3. The
     // tokens split the f-string at its replacement field. CPython 3.15 printed this output.
@@ -2249,7 +2249,7 @@ test "py: tokenize lexes f-strings and a warning prints its source line" {
 }
 
 test "py: a source that starts with a byte order mark compiles" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The lexer starts past the mark, in exec and in eval mode. CPython 3.15 printed this.
     try expectPython(box.py,
@@ -2259,7 +2259,7 @@ test "py: a source that starts with a byte order mark compiles" {
 }
 
 test "py: a merge retried after a collection, spec quotes, comprehension yields and weakrefs" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // `dict(**kw)` collects mid-merge and runs again, so it must not see its own keys. A spec
     // field may quote a brace, a comprehension rejects `yield`, an array extends by itself,
@@ -2304,7 +2304,7 @@ test "py: a merge retried after a collection, spec quotes, comprehension yields 
 }
 
 test "py: print follows a replaced sys.stdout and stat tells files apart" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     // Two files have two inode numbers, so `samefile` holds only for one, and `utime` sets the
     // volume's times. CPython 3.15 printed this.
@@ -2324,7 +2324,7 @@ test "py: print follows a replaced sys.stdout and stat tells files apart" {
 }
 
 test "py: putenv leaves the startup environ, chmod sets the mode and stdout keeps one buffer" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     // `posix.environ` is the snapshot that `os.environ` wraps and deletes from, so `putenv`
     // leaves it alone. CPython 3.15 printed this.
@@ -2339,7 +2339,7 @@ test "py: putenv leaves the startup environ, chmod sets the mode and stdout keep
 }
 
 test "py: a descriptor reads its range and writes inside a file" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     // A read takes only the bytes from the descriptor's position, and a write before the end
     // replaces bytes in place. CPython 3.15 printed this.
@@ -2357,7 +2357,7 @@ test "py: a descriptor reads its range and writes inside a file" {
 }
 
 test "py: a file object has a descriptor and sees writes through others" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     // A file opened by `open` answers `fileno`, writes after another descriptor truncated it,
     // and an unlinked descriptor keeps its bytes. CPython 3.15 printed this.
@@ -2384,7 +2384,7 @@ test "py: a file object has a descriptor and sees writes through others" {
 }
 
 test "py: posix makes links and sets modes on the volume" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     // Symbolic and hard links, `chmod` and the umask reach the volume's entries. CPython 3.15
     // printed this.
@@ -2411,7 +2411,7 @@ test "py: posix makes links and sets modes on the volume" {
 }
 
 test "py: _lzma reads and writes xz streams and binascii codes base85" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The xz stream is CPython 3.15's `lzma.compress(b'hello')`, and a changed byte fails its
     // check. CPython 3.15 printed this.
@@ -2433,7 +2433,7 @@ test "py: _lzma reads and writes xz streams and binascii codes base85" {
 }
 
 test "py: putenv leaves posix.environ and format takes self as a field" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // `putenv` changes the environment a child receives, not the copy taken at start. CPython
     // 3.15 printed this.
@@ -2446,7 +2446,7 @@ test "py: putenv leaves posix.environ and format takes self as a field" {
 }
 
 test "py: marshal signs code after its hash module becomes unimportable" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // `marshal` loads its hash with itself, as CPython's C marshal needs no import. CPython
     // 3.15 printed this.
@@ -2458,7 +2458,7 @@ test "py: marshal signs code after its hash module becomes unimportable" {
 }
 
 test "py: posix resolves a relative path against a directory descriptor" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // Each call names its file relative to `orders`, not the working directory. CPython 3.15
     // printed this.
@@ -2478,7 +2478,7 @@ test "py: posix resolves a relative path against a directory descriptor" {
 }
 
 test "py: stdin reports that it has read no newlines" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A `TextIOWrapper` reports `newlines` as None before it reads one. CPython 3.15 printed
     // this.
@@ -2486,7 +2486,7 @@ test "py: stdin reports that it has read no newlines" {
 }
 
 test "py: posix reads at an offset, keeps inheritance and checks its arguments" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // `pread` leaves the position at the end of the write. CPython 3.15 printed this.
     try expectPython(box.py,
@@ -2506,7 +2506,7 @@ test "py: posix reads at an offset, keeps inheritance and checks its arguments" 
 }
 
 test "py: _bz2 reads libbzip2's streams and writes its own" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The stream is CPython 3.15's `bz2.compress(b'hello')`, and a changed byte of its block
     // CRC fails the check. CPython 3.15 printed this.
@@ -2528,7 +2528,7 @@ test "py: _bz2 reads libbzip2's streams and writes its own" {
 }
 
 test "py: a file keeps its bytes name and truncate extends it" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // `truncate` at a position past the end fills the gap with zeros. CPython 3.15 printed
     // this.
@@ -2542,7 +2542,7 @@ test "py: a file keeps its bytes name and truncate extends it" {
 }
 
 test "py: a class declared global takes a module's qualified name" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // pickle finds such a class by its name in the module. CPython 3.15 printed this.
     try expectPython(box.py,
@@ -2556,7 +2556,7 @@ test "py: a class declared global takes a module's qualified name" {
 }
 
 test "py: a text file reports the default chunk size" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // CPython 3.15 printed this.
     try expectPython(box.py,
@@ -2566,7 +2566,7 @@ test "py: a text file reports the default chunk size" {
 }
 
 test "py: a text file writes its newline and binary mode refuses one" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // CPython 3.15 printed this.
     try expectPython(box.py,
@@ -2581,7 +2581,7 @@ test "py: a text file writes its newline and binary mode refuses one" {
 }
 
 test "py: a docstring loses its common indentation" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The compiler expands tabs and strips the margin. CPython 3.15 printed this.
     try expectPython(box.py,
@@ -2596,7 +2596,7 @@ test "py: a docstring loses its common indentation" {
 }
 
 test "py: a read of stdin that collects keeps its input" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     const view = try box.scope(.{ .limits = .{ .memory_bytes = 32 << 20 } });
     // The garbage fills the heap, so the string of 1 MiB collects before it exists, and the
@@ -2618,7 +2618,7 @@ test "py: a read of stdin that collects keeps its input" {
 }
 
 test "py: a MemoryError that cannot unwind ends the run" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     const view = try box.scope(.{ .limits = .{ .memory_bytes = 16 << 20 } });
     // Each RecursionError keeps the one before it as its context, so the chain fills the
@@ -2638,7 +2638,7 @@ test "py: a MemoryError that cannot unwind ends the run" {
 }
 
 test "py: a comparison of a float and a big int that collects keeps its order" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     const view = try box.scope(.{ .limits = .{ .memory_bytes = 16 << 20 } });
     // Each comparison makes an int of the float's integer part, so the garbage lands a
@@ -2654,7 +2654,7 @@ test "py: a comparison of a float and a big int that collects keeps its order" {
 }
 
 test "py: a sequence iterator and a private method pickle by their state" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A str iterator reports its index in characters, and a list iterator ends below 0.
     try expectPython(box.py,
@@ -2679,7 +2679,7 @@ test "py: a sequence iterator and a private method pickle by their state" {
 }
 
 test "py: an unpacking names its value and a global class qualifies at module level" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // CPython 3.15 words both unpacking errors as "Value after", and interns equal names.
     try expectPython(box.py,
@@ -2707,7 +2707,7 @@ test "py: an unpacking names its value and a global class qualifies at module le
 }
 
 test "py: a str subclass key with its own hash passes, merges and compares" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A keyword of a str subclass keeps working in a call, and a merge runs its `__eq__`.
     try expectPython(box.py,
@@ -2731,10 +2731,10 @@ test "py: a str subclass key with its own hash passes, merges and compares" {
 }
 
 test "py: close ends a run between slices" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
-    var active = try io.concurrent(Sandbox.Python.exec, .{
-        box.py, "open('started', 'w').close()\nwhile True: pass", Sandbox.Python.Input{},
+    var active = try io.concurrent(Runtime.Python.exec, .{
+        box.py, "open('started', 'w').close()\nwhile True: pass", Runtime.Python.Input{},
     });
     defer if (active.cancel(io)) |result| {
         var owned = result;
@@ -2754,11 +2754,11 @@ test "py: close ends a run between slices" {
 }
 
 test "sh: close ends a run between slices" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
     defer box.deinit();
     // The fuel lasts seconds, so a run that held the owner to its end fails the reads below.
     const view = try box.scope(.{ .limits = .{ .fuel = 100_000_000 } });
-    var active = try io.concurrent(Sandbox.Shell.exec, .{ view.sh, ": > started; while :; do :; done" });
+    var active = try io.concurrent(Runtime.Shell.exec, .{ view.sh, ": > started; while :; do :; done" });
     defer if (active.cancel(io)) |result| {
         var owned = result;
         owned.deinit();
@@ -2775,7 +2775,7 @@ test "sh: close ends a run between slices" {
 }
 
 test "registration: grants the named tool and nothing else" {
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{sdk.tool(.{
             .name = "market",
             .actions = &.{
@@ -2826,7 +2826,7 @@ test "registration: grants the named tool and nothing else" {
 
 test "search: ranks the view's custom actions as OpenCode ranks its catalog" {
     const actions = struct {
-        const slack = [_]Sandbox.Action{
+        const slack = [_]Runtime.Action{
             .{
                 .name = "post_message",
                 .description = "Posts a message to a channel.",
@@ -2839,7 +2839,7 @@ test "search: ranks the view's custom actions as OpenCode ranks its catalog" {
             .{ .name = "accept_invite_link", .description = "Joins a channel.", .run = host.echo },
             .{ .name = "join", .description = "Joins a channel.", .run = host.echo },
         };
-        const mail = [_]Sandbox.Action{
+        const mail = [_]Runtime.Action{
             .{
                 .name = "send_message",
                 .description = "Sends an email message.",
@@ -2854,18 +2854,18 @@ test "search: ranks the view's custom actions as OpenCode ranks its catalog" {
             },
         };
         // A camel-case name counts its words for the brevity boost, as a snake-case one does.
-        const crm = [_]Sandbox.Action{
+        const crm = [_]Runtime.Action{
             .{ .name = "findContact", .description = "Finds a person.", .run = host.echo },
             .{ .name = "lookup", .description = "Finds a person.", .run = host.echo },
         };
-        const terminal = [_]Sandbox.Action{.{
+        const terminal = [_]Runtime.Action{.{
             .name = "run",
             .description = "Runs a command.",
             .schema = "{\"type\":\"object\",\"properties\":{\"command\":{}}}",
             .run = host.echo,
         }};
     };
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{
         sdk.tool(.{ .name = "slack", .actions = &actions.slack }),
         sdk.tool(.{ .name = "mail", .actions = &actions.mail }),
         sdk.tool(.{ .name = "terminal", .actions = &actions.terminal }),
@@ -2943,15 +2943,15 @@ test "search: ranks the view's custom actions as OpenCode ranks its catalog" {
 
     // `tools.search` cannot name both the guest's search and a custom tool.
     const own = sdk.tool(.{ .name = "search", .actions = &actions.terminal });
-    try expectError(error.Unsupported, Sandbox.createLite(gpa, io, .{ .tools = &.{ own, sdk.search() } }));
-    try expectError(error.Unsupported, Sandbox.createLite(gpa, io, .{ .tools = &.{ sdk.search(), sdk.search() } }));
-    var mine = try Sandbox.create(gpa, io, .{ .tools = &.{own} });
+    try expectError(error.Unsupported, Runtime.createLite(gpa, io, .{ .tools = &.{ own, sdk.search() } }));
+    try expectError(error.Unsupported, Runtime.createLite(gpa, io, .{ .tools = &.{ sdk.search(), sdk.search() } }));
+    var mine = try Runtime.create(gpa, io, .{ .tools = &.{own} });
     defer mine.deinit();
     try host.expectRun(mine.js, "text(await tools.search.run(7))", "7");
 }
 
 test "declarations: declares only granted tools and refuses schemas that are not JSON" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.tool(.{
         .name = "market",
         .actions = &.{.{
             .name = "price",
@@ -2991,18 +2991,18 @@ test "declarations: declares only granted tools and refuses schemas that are not
         break :deep &nested;
     };
     for ([_][]const u8{ "{", "{} x", "[" ++ deep ++ "]" }) |schema| {
-        try expectError(error.Unsupported, Sandbox.createLite(gpa, io, .{ .tools = &.{sdk.tool(.{
+        try expectError(error.Unsupported, Runtime.createLite(gpa, io, .{ .tools = &.{sdk.tool(.{
             .name = "market",
             .actions = &.{.{ .name = "price", .schema = schema, .run = host.price }},
         })} }));
     }
     // 127 nested arrays is serde_json's limit, which the renderer keeps.
-    var deepest = try Sandbox.createLite(gpa, io, .{ .tools = &.{sdk.tool(.{
+    var deepest = try Runtime.createLite(gpa, io, .{ .tools = &.{sdk.tool(.{
         .name = "market",
         .actions = &.{.{ .name = "price", .schema = deep, .run = host.price }},
     })} });
     deepest.deinit();
-    try expectError(error.Unsupported, Sandbox.createLite(gpa, io, .{ .tools = &.{sdk.tool(.{
+    try expectError(error.Unsupported, Runtime.createLite(gpa, io, .{ .tools = &.{sdk.tool(.{
         .name = "declarations",
         .actions = &.{.{ .name = "price", .run = host.price }},
     })} }));
@@ -3172,7 +3172,7 @@ test "declarations: renders each JSON Schema keyword as Codex renders a tool's a
 
 test "scope: revokes descendants during a wait without affecting a sibling" {
     var gate: host.Gate = .{};
-    var owner = try Sandbox.create(gpa, io, .{
+    var owner = try Runtime.create(gpa, io, .{
         .files = &.{.{ .path = "/work/n", .data = "A" }},
         .tools = &.{sdk.tool(.{
             .name = "job",
@@ -3183,7 +3183,7 @@ test "scope: revokes descendants during a wait without affecting a sibling" {
     const parent = try owner.scope(.{});
     const child = try parent.scope(.{});
     const sibling = try owner.scope(.{});
-    var active = try io.concurrent(Sandbox.Scoped.exec, .{
+    var active = try io.concurrent(Runtime.Scoped.exec, .{
         child.js, "await tools.job.hold()", .{},
     });
     defer if (active.cancel(io)) |run| {
@@ -3205,14 +3205,14 @@ test "scope: revokes descendants during a wait without affecting a sibling" {
 }
 
 const Saved = struct {
-    view: ?Sandbox.View = null,
+    view: ?Runtime.View = null,
     buffer: [16]u8 = undefined,
 
     // Read a file through the caller's grant, then keep the view past the call.
     fn load(ctx: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         const self: *Saved = @ptrCast(@alignCast(ctx.?));
-        self.view = call.sandbox;
-        const data = call.sandbox.fs.readFile(.{ .path = "data", .buffer = &self.buffer }) catch |err|
+        self.view = call.runtime;
+        const data = call.runtime.fs.readFile(.{ .path = "data", .buffer = &self.buffer }) catch |err|
             return .{ .message = @errorName(err) };
         return .{ .value = data };
     }
@@ -3220,7 +3220,7 @@ const Saved = struct {
 
 test "scope: passes the caller's file grants only for the lifetime of the invocation" {
     var saved: Saved = .{};
-    var owner = try Sandbox.create(gpa, io, .{
+    var owner = try Runtime.create(gpa, io, .{
         .files = &.{.{ .path = "/work/data", .data = "21" }},
         .tools = &.{sdk.tool(.{
             .name = "report",
@@ -3251,7 +3251,7 @@ const Budget = struct {
     fn batch(ctx: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         const self: *Budget = @ptrCast(@alignCast(ctx.?));
         for (0..300) |_| {
-            _ = call.sandbox.invoke(.{ .name = "leaf.tick" }) catch |err| switch (err) {
+            _ = call.runtime.invoke(.{ .name = "leaf.tick" }) catch |err| switch (err) {
                 error.Canceled => return error.Canceled,
                 error.Limit => break,
                 else => return .{ .message = @errorName(err) },
@@ -3264,7 +3264,7 @@ const Budget = struct {
     // Recurse through the action until the depth bound refuses.
     fn depth(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         if (call.id > 17) return .{ .message = "Unbounded" };
-        return call.sandbox.invoke(.{ .name = call.name, .id = call.id + 1 }) catch |err| {
+        return call.runtime.invoke(.{ .name = call.name, .id = call.id + 1 }) catch |err| {
             if (err == error.Canceled) return error.Canceled;
             if (err == error.Limit) return .{ .value = "16" };
             return .{ .message = @errorName(err) };
@@ -3274,7 +3274,7 @@ const Budget = struct {
     // Write until the run's call budget refuses.
     fn files(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         for (0..300) |i| {
-            _ = call.sandbox.fs.writeFile(.{ .path = "budget", .data = "x" }) catch |err| {
+            _ = call.runtime.fs.writeFile(.{ .path = "budget", .data = "x" }) catch |err| {
                 if (i == 255 and err == error.Limit) return .{ .value = "255" };
                 return .{ .message = @errorName(err) };
             };
@@ -3285,7 +3285,7 @@ const Budget = struct {
 
 test "scope: charges siblings and descendants against one call budget" {
     var budget: Budget = .{};
-    var owner = try Sandbox.create(gpa, io, .{ .tools = &.{
+    var owner = try Runtime.create(gpa, io, .{ .tools = &.{
         sdk.tool(.{ .name = "batch", .actions = &.{
             .{ .name = "run", .run = Budget.batch, .context = &budget },
             .{ .name = "depth", .run = Budget.depth },
@@ -3313,7 +3313,7 @@ test "scope: charges siblings and descendants against one call budget" {
 test "scope: captures registration and checks a whole batch before dispatch" {
     var counter: host.Counter = .{};
     var names = [_][]const u8{ "market", "js" };
-    var owner = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+    var owner = try Runtime.create(gpa, io, .{ .tools = &.{sdk.tool(.{
         .name = "market",
         .actions = &.{.{ .name = "price", .run = host.Counter.tick, .context = &counter }},
     })} });
@@ -3349,13 +3349,13 @@ test "scope: captures registration and checks a whole batch before dispatch" {
 }
 
 test "scope: narrows limits and roots, never widens them" {
-    var owner = try Sandbox.create(gpa, io, .{
+    var owner = try Runtime.create(gpa, io, .{
         .limits = .{ .fuel = 100_000 },
         .files = &.{.{ .path = "/work/src/x", .data = "A" }},
     });
     defer owner.deinit();
     try expectEqual(100_000, owner.capabilities.limits.fuel);
-    const cases = [_]@FieldType(Sandbox.Scope, "limits"){
+    const cases = [_]@FieldType(Runtime.Scope, "limits"){
         .{ .fuel = 0 },
         .{ .fuel = 100_001 },
         .{ .memory_bytes = (2 << 20) - 1 },
@@ -3381,7 +3381,7 @@ test "scope: narrows limits and roots, never widens them" {
 
 test "scope: holds revoked action slots until each callback settles" {
     var slots: Slots = .{};
-    var owner = try Sandbox.createLite(gpa, io, .{ .tools = &.{sdk.tool(.{
+    var owner = try Runtime.createLite(gpa, io, .{ .tools = &.{sdk.tool(.{
         .name = "jobs",
         .actions = &.{
             .{ .name = "wait", .run = Slots.wait, .context = &slots },
@@ -3416,7 +3416,7 @@ const Slots = struct {
         return .{ .value = "1" };
     }
 
-    fn start(self: *Slots, view: Sandbox.View) std.Io.Cancelable!void {
+    fn start(self: *Slots, view: Runtime.View) std.Io.Cancelable!void {
         std.debug.assert(view.capabilities.tools.len == 1);
         _ = view.invoke(.{ .name = "jobs.wait" }) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
@@ -3427,7 +3427,7 @@ const Slots = struct {
 };
 
 test "exec: each run starts with fresh globals and fires timers" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     const source = "text([typeof x, Date.now() > 1.7e12, performance.now() < 1e4]); globalThis.x = 1";
     for (0..2) |_| try host.expectRun(box.js, source, "[\"undefined\",true,true]");
@@ -3484,8 +3484,8 @@ const fixed = struct {
     }
 };
 
-test "exec: every run reads the sandbox clock and random sources" {
-    var box = try Sandbox.create(gpa, io, .{
+test "exec: every run reads the runtime clock and random sources" {
+    var box = try Runtime.create(gpa, io, .{
         .clock = .{ .wall = fixed.wall, .monotonic = fixed.monotonic },
         .random = .{ .number = fixed.number, .bytes = fixed.bytes },
     });
@@ -3506,14 +3506,14 @@ test "exec: every run reads the sandbox clock and random sources" {
     try host.expectRun(box.js, nested, "[111,0.25]");
     // Without a number source, bytes 1..8 split as little-endian 0x04030201 >> 5 and
     // 0x08070605 >> 6, over 2^53.
-    var drawn = try Sandbox.create(gpa, io, .{ .random = .{ .bytes = fixed.counting } });
+    var drawn = try Runtime.create(gpa, io, .{ .random = .{ .bytes = fixed.counting } });
     defer drawn.deinit();
     try host.expectRun(drawn.js, "text(Math.random())", "0.015670895810106167");
     if (!config.node) return;
     // Web crypto reads the random source's bytes. A failed draw throws in the guest.
     const draw = "text(crypto.getRandomValues(new Uint8Array(2)).join())";
     try host.expectRun(box.js, draw, "17,17");
-    var broken = try Sandbox.create(gpa, io, .{
+    var broken = try Runtime.create(gpa, io, .{
         .random = .{ .bytes = fixed.broken },
     });
     defer broken.deinit();
@@ -3521,18 +3521,18 @@ test "exec: every run reads the sandbox clock and random sources" {
     try host.expectRun(broken.js, guarded, "invalid");
     // A failed draw for a number reads as 0.
     try host.expectRun(broken.js, "text(Math.random())", "0");
-    var entropy = try Sandbox.create(gpa, io, .{});
+    var entropy = try Runtime.create(gpa, io, .{});
     defer entropy.deinit();
     try host.expectRun(entropy.js, "text(require('node:crypto').randomBytes(4).length)", "4");
 }
 
 test "exec: distinguishes guest exceptions from real fuel and heap limits" {
-    var box = try Sandbox.create(gpa, io, .{ .limits = .{ .fuel = 100_000 } });
+    var box = try Runtime.create(gpa, io, .{ .limits = .{ .fuel = 100_000 } });
     defer box.deinit();
     // The Intl realm alone exceeds the 2 MiB floor of a scope.
     const heap: u32 = if (config.intl) 64 << 20 else 2 << 20;
     const view = try box.scope(.{ .limits = .{ .memory_bytes = heap } });
-    const bad = [_]@FieldType(Sandbox.Exec, "limits"){
+    const bad = [_]@FieldType(Runtime.Exec, "limits"){
         .{ .fuel = 0 },
         .{ .fuel = 100_001 },
         .{ .memory_bytes = (2 << 20) - 1 },
@@ -3562,12 +3562,12 @@ test "exec: distinguishes guest exceptions from real fuel and heap limits" {
     try expectEqual(sdk.Limit.memory_bytes, diag.limit.?);
     try host.expectText(diag.output, 0, "0");
     // A cell budget never rounds to unlimited.
-    var small = try Sandbox.create(gpa, io, .{ .limits = .{ .fuel = 19_999 } });
+    var small = try Runtime.create(gpa, io, .{ .limits = .{ .fuel = 19_999 } });
     defer small.deinit();
     try host.expectRun(small.js, "text(42)", "42");
     try expectError(error.Limit, small.js.spawn("text(42)", .{}));
     try expectError(error.Limit, small.js.session.create(.{}));
-    var enough = try Sandbox.create(gpa, io, .{ .limits = .{ .fuel = 20_000 } });
+    var enough = try Runtime.create(gpa, io, .{ .limits = .{ .fuel = 20_000 } });
     defer enough.deinit();
     var cell = try enough.js.spawn("text(42)", .{});
     defer cell.deinit();
@@ -3577,8 +3577,8 @@ test "exec: distinguishes guest exceptions from real fuel and heap limits" {
 test "exec: every small fuel budget ends ok or with the fuel limit" {
     // The prelude records a call in its list and then in the event order. A stop between the
     // two, at 528 fuel on the default image, failed with InvalidReport. A stop in the binding
-    // of the image's host, from 17 to 22 fuel, failed with "sandbox initialization failed".
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{
+    // of the image's host, from 17 to 22 fuel, failed with "runtime initialization failed".
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{
         sdk.javascript(.{}),
         sdk.tool(.{ .name = "market", .actions = &.{.{ .name = "price", .run = host.price }} }),
     } });
@@ -3604,7 +3604,7 @@ test "exec: every small fuel budget ends ok or with the fuel limit" {
 
 test "exec: stops at the cumulative action limit before dispatching a partial batch" {
     var counter: host.Counter = .{};
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.tool(.{
         .name = "counter",
         .actions = &.{.{ .name = "next", .run = host.Counter.tick, .context = &counter }},
     })} });
@@ -3632,7 +3632,7 @@ test "exec: stops at the cumulative action limit before dispatching a partial ba
 
 test "exec: runs nested guests through the guest wire and validates their options" {
     var counter: host.Counter = .{};
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .files = &.{.{ .path = "/work/a", .data = "ok" }},
         .tools = &.{sdk.tool(.{
             .name = "counter",
@@ -3685,7 +3685,7 @@ test "exec: runs nested guests through the guest wire and validates their option
     try expectEqual(0, counter.load());
 }
 
-test "exec: nests guests on a runtime image within the default memory" {
+test "exec: nests guests on a setup image within the default memory" {
     // The image's code and strings stay shared, so a nested realm fits the 64 MiB tree on Intl.
     // A tagged template's site is an object constant, which keeps its code mutable.
     const hello = "globalThis.hello = () => String.raw`Hallo`;";
@@ -3698,7 +3698,7 @@ test "exec: nests guests on a runtime image within the default memory" {
     defer gpa.free(shifted);
     @memcpy(shifted[4..], image);
     const tool = sdk.javascript(.{ .image = shifted[4..] });
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{tool} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{tool} });
     defer box.deinit();
     const value = "text(hello() + JSON.stringify(await tools.js.exec('2*21')))";
     try host.expectRun(box.js, value, "Hallo{\"status\":\"ok\",\"output\":[],\"logs\":[],\"stored\":{},\"value\":42}");
@@ -3712,7 +3712,7 @@ const Bridge = struct {
         const self: *Bridge = @ptrCast(@alignCast(ctx.?));
         var diag = sdk.Diagnostics.init(testing.allocator);
         defer diag.deinit();
-        var run = call.sandbox.js.exec(call.input[1 .. call.input.len - 1], .{
+        var run = call.runtime.js.exec(call.input[1 .. call.input.len - 1], .{
             .diagnostics = &diag,
             .context = "{\"n\":1}",
         }) catch |err| {
@@ -3728,7 +3728,7 @@ const Bridge = struct {
 
 test "exec: charges every nested action level, including calls back into JavaScript" {
     var bridge: Bridge = .{};
-    var box = try Sandbox.create(gpa, io, .{ .limits = .{ .fuel = 20_000_000 }, .tools = &.{sdk.tool(.{
+    var box = try Runtime.create(gpa, io, .{ .limits = .{ .fuel = 20_000_000 }, .tools = &.{sdk.tool(.{
         .name = "bridge",
         .actions = &.{.{ .name = "enter", .run = Bridge.enter, .context = &bridge }},
     })} });
@@ -3748,7 +3748,7 @@ test "exec: charges every nested action level, including calls back into JavaScr
 test "exec: bounds output across reports and keeps messages out of the result" {
     // The Intl realm and 16 MiB of text exceed the 64 MiB heap before the output bound.
     if (config.intl) return error.SkipZigTest;
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.tool(.{
         .name = "t",
         .actions = &.{.{ .name = "echo", .run = host.echo }},
     })} });
@@ -3794,7 +3794,7 @@ test "exec: bounds output across reports and keeps messages out of the result" {
 }
 
 test "exec: returns a top-level return's value, or else the last expression's" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.tool(.{
         .name = "t",
         .actions = &.{.{ .name = "echo", .run = host.echo }},
     })} });
@@ -3849,7 +3849,7 @@ test "exec: returns a top-level return's value, or else the last expression's" {
 }
 
 test "exec: reports Codex's output helpers, notices and console lines in order" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     var log: host.Log = .{};
     var run = try box.js.exec(
@@ -3889,7 +3889,7 @@ test "exec: reports Codex's output helpers, notices and console lines in order" 
 
 test "exec: lets the host cancel a CPU-bound guest and a tool that never answers" {
     var gate: host.Gate = .{};
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.tool(.{
         .name = "gate",
         .actions = &.{.{ .name = "hold", .run = host.Gate.hold, .context = &gate }},
     })} });
@@ -3897,14 +3897,14 @@ test "exec: lets the host cancel a CPU-bound guest and a tool that never answers
     var diag = sdk.Diagnostics.init(gpa);
     defer diag.deinit();
     try expectExecError(error.Failed, box.js.exec("throw 1", .{ .diagnostics = &diag }));
-    var spin = try io.concurrent(Sandbox.JavaScript.exec, .{
-        box.js, "for(;;){}", Sandbox.Exec{ .diagnostics = &diag },
+    var spin = try io.concurrent(Runtime.JavaScript.exec, .{
+        box.js, "for(;;){}", Runtime.Exec{ .diagnostics = &diag },
     });
     try expectError(error.Canceled, spin.cancel(io));
     // Caller cancellation leaves the previous diagnostics unchanged.
     try expectEqualStrings("1", diag.failure.?.message);
-    var wait = try io.concurrent(Sandbox.JavaScript.exec, .{
-        box.js, "await tools.gate.hold()", Sandbox.Exec{},
+    var wait = try io.concurrent(Runtime.JavaScript.exec, .{
+        box.js, "await tools.gate.hold()", Runtime.Exec{},
     });
     try gate.entered(io);
     try expectError(error.Canceled, wait.cancel(io));
@@ -3914,7 +3914,7 @@ test "exec: lets the host cancel a CPU-bound guest and a tool that never answers
 
 test "close: invalidates views, sessions and suspended cells" {
     var gate: host.Gate = .{};
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.tool(.{
         .name = "gate",
         .actions = &.{.{ .name = "hold", .run = host.Gate.hold, .context = &gate }},
     })} });
@@ -3926,8 +3926,8 @@ test "close: invalidates views, sessions and suspended cells" {
     defer session.deinit();
     var turn = try session.spawn("await tools.wait()", .{});
     defer turn.deinit();
-    var active = try io.concurrent(Sandbox.JavaScript.exec, .{
-        box.js, "await tools.gate.hold()", Sandbox.Exec{},
+    var active = try io.concurrent(Runtime.JavaScript.exec, .{
+        box.js, "await tools.gate.hold()", Runtime.Exec{},
     });
     defer if (active.cancel(io)) |run| {
         var owned = run;
@@ -3965,7 +3965,7 @@ fn snapshotOf(cell: *sdk.Cell, bytes: *std.Io.Writer.Allocating) !void {
 }
 
 test "manual scripts: pipe, substitution, conditional and append across a checkpoint" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.sh(), sdk.fs(.{}) } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.sh(), sdk.fs(.{}) } });
     defer box.deinit();
     const source =
         \\echo once >> notes
@@ -4016,7 +4016,7 @@ test "manual scripts: pipe, substitution, conditional and append across a checkp
 }
 
 test "manual scripts: restore a Python tool through shell and JavaScript" {
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python() },
     });
     defer box.deinit();
@@ -4053,7 +4053,7 @@ test "manual scripts: restore a Python tool through shell and JavaScript" {
 }
 
 test "py.command: a manual cell yields a script whose import the machine lacks" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     // The scan reaches the import in a function and the one a ValueError handler guards.
     // Neither `json` nor `os.path` escalates, and no guest code runs before the call.
@@ -4117,7 +4117,7 @@ test "py.command: a manual cell yields a script whose import the machine lacks" 
 }
 
 test "py.command: a caught import and a module on the volume run in the cell" {
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.fs(.{}), sdk.python() },
         .files = &.{
             .{ .path = "/work/utils.py", .data = "def total(xs):\n    return sum(xs)\n" },
@@ -4153,7 +4153,7 @@ test "py.command: a caught import and a module on the volume run in the cell" {
 }
 
 test "py.command: exec raises ModuleNotFoundError and a declined call runs the script" {
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.fs(.{}), sdk.sh(), sdk.python() },
     });
     defer box.deinit();
@@ -4188,7 +4188,7 @@ test "py.command: exec raises ModuleNotFoundError and a declined call runs the s
 }
 
 test "checkpoint: preserve child realms, sibling reply order and the parent wait" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     const source =
         \\const observe = name => tools.js.exec(`
@@ -4212,7 +4212,7 @@ test "checkpoint: preserve child realms, sibling reply order and the parent wait
     const saved = try cell.checkpoint();
     defer gpa.free(saved);
     for ([_]bool{ false, true }) |reverse| {
-        var next = try Sandbox.create(gpa, io, .{});
+        var next = try Runtime.create(gpa, io, .{});
         defer next.deinit();
         var resumed = try next.js.restoreCheckpoint(saved, &.{
             .{ .resolve = .{ .id = if (reverse) b.id else a.id, .value = "7" } },
@@ -4235,7 +4235,7 @@ fn reseal(bytes: []u8) void {
 }
 
 test "checkpoint: refuse another release's format, spec version and fingerprint by name" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.javascript(.{}), sdk.sh() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.javascript(.{}), sdk.sh() } });
     defer box.deinit();
     var order = try box.js.spawn("return 48 + await tools.freight('Lisbon')", .{});
     defer order.deinit();
@@ -4292,7 +4292,7 @@ test "checkpoint: refuse another release's format, spec version and fingerprint 
 }
 
 test "checkpoint: restore the yielded wait, order, timer policy, result and answer cursor" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     var cell = try box.js.spawn(
         \\text('draft'); console.log('one'); store('stage', 1)
@@ -4340,7 +4340,7 @@ test "checkpoint: restore the yielded wait, order, timer policy, result and answ
 }
 
 test "checkpoint: a restart drops uncommitted writes and keeps guarded observations" {
-    var first = try Sandbox.create(gpa, io, .{
+    var first = try Runtime.create(gpa, io, .{
         .files = &.{.{ .path = "/work/log", .data = "report:" }},
     });
     defer first.deinit();
@@ -4360,7 +4360,7 @@ test "checkpoint: a restart drops uncommitted writes and keeps guarded observati
     try expectEqualStrings("\"report:P!\"", (try cell.next()).?.pending[0].input);
     try expectError(error.StaleSnapshot, first.js.restoreCheckpoint(saved, &.{}));
 
-    var next = try Sandbox.create(gpa, io, .{});
+    var next = try Runtime.create(gpa, io, .{});
     defer next.deinit();
     var resumed = try next.js.restoreCheckpoint(saved, &.{
         .{ .resolve = .{ .id = id, .value = "\"P\"" } },
@@ -4375,7 +4375,7 @@ test "checkpoint: a restart drops uncommitted writes and keeps guarded observati
 test "checkpoint: takeover fences the old cell and a later append invalidates the wait" {
     var store = try sdk.stores.memory(gpa, io);
     defer store.deinit();
-    var box = try Sandbox.create(gpa, io, .{ .store = &store });
+    var box = try Runtime.create(gpa, io, .{ .store = &store });
     defer box.deinit();
     var cell = try box.js.spawn(
         \\await tools.build(); await tools.fs.appendFile('log', 'P'); await tools.review()
@@ -4384,7 +4384,7 @@ test "checkpoint: takeover fences the old cell and a later append invalidates th
     try expect(try cell.next() != null);
     const bytes = try cell.checkpoint();
     defer gpa.free(bytes);
-    var next = try Sandbox.restore(gpa, io, .{ .store = &store });
+    var next = try Runtime.restore(gpa, io, .{ .store = &store });
     defer next.deinit();
     try expectError(error.OwnershipLost, cell.checkpoint());
     // A duplicate can open the same checkpoint before the first copy advances the root.
@@ -4406,7 +4406,7 @@ test "checkpoint: takeover fences the old cell and a later append invalidates th
 }
 
 test "spawn: distinguishes missing inputs from null and orders every effect" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .typescript = false })} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .typescript = false })} });
     defer box.deinit();
     var cell = try box.js.spawn(
         \\text('before')
@@ -4445,7 +4445,7 @@ test "spawn: distinguishes missing inputs from null and orders every effect" {
 }
 
 test "spawn: reuse keeps the buffer but resets the realm on repeated source" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{})} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
     const source =
         \\text(typeof globalThis.leak + ':' + typeof load('key') + ':' + ALL_TOOLS[0]);
@@ -4470,7 +4470,7 @@ test "spawn: reuse keeps the buffer but resets the realm on repeated source" {
 test "spawn: validates inputs, limits and storage before the cell starts" {
     // The Intl realm alone needs most of the 64 MiB default.
     const heap: u64 = if (config.intl) 64 << 20 else 16 << 20;
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.javascript(.{
         .limits = .{ .memory_bytes = heap, .max_checks = 4 },
         .storage_bytes = 64,
     })} });
@@ -4520,9 +4520,9 @@ test "spawn: validates inputs, limits and storage before the cell starts" {
 }
 
 test "spawn: a deterministic cell keeps its clock floor and draws from its seed" {
-    // The sandbox clock reads 111, so the clock starts at 1000 and moves only with `now`, never
+    // The runtime clock reads 111, so the clock starts at 1000 and moves only with `now`, never
     // backwards. The random source would draw 0.25, which a deterministic cell never reads.
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .clock = .{ .wall = fixed.wall, .monotonic = fixed.monotonic },
         .random = .{ .number = fixed.number, .bytes = fixed.bytes },
     });
@@ -4567,7 +4567,7 @@ test "spawn: a deterministic cell keeps its clock floor and draws from its seed"
     try other.resolve(.{ .id = other.state().pending[0].id, .now = 2500 });
     try other.resolve(.{ .id = other.state().pending[0].id });
     try expect(!std.mem.eql(u8, straight, other.state().events[0].output.text));
-    var real = try Sandbox.create(gpa, io, .{});
+    var real = try Runtime.create(gpa, io, .{});
     defer real.deinit();
     var live = try real.js.spawn("await tools.wait(); text(Date.now() > 1e12)", .{});
     defer live.deinit();
@@ -4596,7 +4596,7 @@ const Stepper = struct {
 
 test "spawn: a deterministic cell records its clock reads and replays them in order" {
     var clock: Stepper = .{};
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .clock = .{ .context = &clock, .wall = Stepper.wall, .monotonic = Stepper.monotonic },
     });
     defer box.deinit();
@@ -4654,7 +4654,7 @@ test "spawn: a deterministic cell records its clock reads and replays them in or
         try expectError(error.Diverged, box.js.spawn(source, .{ .deterministic = seeded, .answers = bad, .id = "replay-1" }));
 
     // On the host's real clock, a busy wait ends and adds about one reading per millisecond.
-    var real = try Sandbox.create(gpa, io, .{});
+    var real = try Runtime.create(gpa, io, .{});
     defer real.deinit();
     const wait =
         \\const t = Date.now()
@@ -4680,7 +4680,7 @@ test "spawn: a deterministic cell records its clock reads and replays them in or
 }
 
 test "spawn: a replay's first stop reports the held values, with stores after the last answer" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     const seeded: sdk.Deterministic = .{ .seed = 3, .started_at = 1000 };
     // The tape ends with a settle, then the run stores, writes and waits again.
@@ -4731,7 +4731,7 @@ test "spawn: a replay's first stop reports the held values, with stores after th
 
 test "spawn: next runs supplied tools and timers and returns only the host's calls" {
     var counter: host.Counter = .{};
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.tool(.{
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.tool(.{
         .name = "math",
         .actions = &.{
             .{ .name = "price", .run = host.price },
@@ -4776,7 +4776,7 @@ test "spawn: next runs supplied tools and timers and returns only the host's cal
 
 test "spawn: replays a deterministic cell from its answers or returns Diverged" {
     // The clock reads 111, below every `now`, so both runs read the same time.
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .clock = .{ .wall = fixed.wall, .monotonic = fixed.monotonic },
         .tools = &.{ sdk.javascript(.{}), sdk.tool(.{
             .name = "math",
@@ -4875,7 +4875,7 @@ const Music = struct {
 // replay answers them from the tape, and the action runs only past its end.
 fn replaySync(seeded: sdk.Deterministic) !void {
     var music: Music = .{};
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.tool(.{
         .name = "music",
         .sync = true,
         .actions = &.{.{ .name = "track", .run = Music.track, .context = &music }},
@@ -4954,7 +4954,7 @@ test "tools: an action receives the values of the promises in its input" {
         .name = "market",
         .actions = &.{.{ .name = "quote", .run = Quotes.quote, .context = &quotes }},
     });
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{market} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{market} });
     defer box.deinit();
     // An unawaited call's promise passes as an input, as models often write it.
     var result = try box.js.exec(
@@ -4972,7 +4972,7 @@ test "tools: an action receives the values of the promises in its input" {
     // Only the Node image carries the bridge that synchronous tools need.
     if (!config.node) return;
     var music: Music = .{};
-    var sync_box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+    var sync_box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.tool(.{
         .name = "music",
         .sync = true,
         .actions = &.{.{ .name = "track", .run = Music.track, .context = &music }},
@@ -4993,7 +4993,7 @@ test "tools: an action receives the values of the promises in its input" {
 test "sync: a manual cell waits on an unsupplied sync call and resumes at the call" {
     if (!config.node) return error.SkipZigTest;
     var music: Music = .{};
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.javascript(.{}), sdk.tool(.{
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.javascript(.{}), sdk.tool(.{
         .name = "music",
         .sync = true,
         .actions = &.{.{ .name = "track", .run = Music.track, .context = &music }},
@@ -5049,7 +5049,7 @@ test "sync: a manual cell waits on an unsupplied sync call and resumes at the ca
 }
 
 test "spawn: next needs an answer each pass, and manual timers stay with the host" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.javascript(.{}), sdk.tool(.{
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.javascript(.{}), sdk.tool(.{
         .name = "math",
         .actions = &.{.{ .name = "price", .run = host.price }},
     }) } });
@@ -5111,7 +5111,7 @@ test "spawn: next needs an answer each pass, and manual timers stay with the hos
 }
 
 test "restore: recovers pending calls without repeating effects" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     var bytes: std.Io.Writer.Allocating = .init(gpa);
     defer bytes.deinit();
@@ -5138,13 +5138,13 @@ test "restore: recovers pending calls without repeating effects" {
     // The checksum holds, but another realm image wrote the bytes: that is a stale snapshot.
     const image = try sdk.images.build(gpa, .{ .scripts = &.{"globalThis.rate = 2"} });
     defer gpa.free(image);
-    var other = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .image = image })} });
+    var other = try Runtime.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .image = image })} });
     defer other.deinit();
     try expectError(error.StaleSnapshot, other.js.restore(bytes.written()));
 }
 
 test "restore: reports values stored before the snapshot and keeps them in the result" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     var bytes: std.Io.Writer.Allocating = .init(gpa);
     defer bytes.deinit();
@@ -5178,7 +5178,7 @@ test "restore: reports values stored before the snapshot and keeps them in the r
 }
 
 test "restore: recovers an older call when a paused thaw reaches its next wait" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     var bytes: std.Io.Writer.Allocating = .init(gpa);
     defer bytes.deinit();
@@ -5234,7 +5234,7 @@ fn proceedAll(cell: *sdk.Cell) !void {
 }
 
 test "restore: respects a tighter fuel ceiling and the restore heap" {
-    var wide = try Sandbox.create(gpa, io, .{});
+    var wide = try Runtime.create(gpa, io, .{});
     defer wide.deinit();
     var bytes: std.Io.Writer.Allocating = .init(gpa);
     defer bytes.deinit();
@@ -5243,19 +5243,19 @@ test "restore: respects a tighter fuel ceiling and the restore heap" {
         defer cell.deinit();
         try snapshotOf(&cell, &bytes);
     }
-    var tight = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .limits = .{ .max_checks = 1 } })} });
+    var tight = try Runtime.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .limits = .{ .max_checks = 1 } })} });
     defer tight.deinit();
     var limited = try tight.js.restore(bytes.written());
     defer limited.deinit();
     try limited.resolve(.{ .id = 1 });
     try expectEqual(sdk.Limit.fuel, limited.state().limit.?);
-    var sliced = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .limits = .{ .slice = 1000 } })} });
+    var sliced = try Runtime.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .limits = .{ .slice = 1000 } })} });
     defer sliced.deinit();
     var paused = try sliced.js.restore(bytes.written());
     defer paused.deinit();
     try paused.resolve(.{ .id = 1 });
     try expectEqual(sdk.Status.paused, paused.state().status);
-    var small = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .restore_memory_bytes = 1 << 10 })} });
+    var small = try Runtime.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .restore_memory_bytes = 1 << 10 })} });
     defer small.deinit();
     try expectError(error.OutOfMemory, small.js.restore(bytes.written()));
 }
@@ -5281,7 +5281,7 @@ const Listeners = struct {
 };
 
 test "sessions: delivers effects before tools and detaches each registration independently" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.tool(.{
         .name = "market",
         .actions = &.{.{ .name = "price", .run = host.echo }},
     })} });
@@ -5332,7 +5332,7 @@ const Detach = struct {
 };
 
 test "sessions: a listener that detaches itself leaves the next one in the same delivery" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     var session = try box.js.session.create(.{});
     defer session.deinit();
@@ -5350,7 +5350,7 @@ test "sessions: scopes the host and narrows tools for one turn" {
     var log: host.Log = .{};
     var other: host.Log = .{};
     var counter: host.Counter = .{};
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{
         sdk.javascript(.{ .on_event = host.Log.hook, .context = &log }),
         sdk.tool(.{ .name = "market", .actions = &.{.{ .name = "price", .run = host.Counter.tick, .context = &counter }} }),
         sdk.tool(.{ .name = "rates", .actions = &.{.{ .name = "base", .run = host.price }} }),
@@ -5385,7 +5385,7 @@ const Silent = struct {
 };
 
 test "sessions: keeps a closure and storage across languages, waits and idle checkpoints" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.tool(.{
         .name = "math",
         .actions = &.{.{ .name = "add", .run = host.echo }},
     })} });
@@ -5419,7 +5419,7 @@ test "sessions: keeps a closure and storage across languages, waits and idle che
 }
 
 test "sessions: restores outstanding work without replay and retires old handles" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     var bytes: std.Io.Writer.Allocating = .init(gpa);
     defer bytes.deinit();
@@ -5463,7 +5463,7 @@ test "sessions: restores outstanding work without replay and retires old handles
 }
 
 test "sessions: resumes a paused turn and recovers from guest errors" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     var bytes: std.Io.Writer.Allocating = .init(gpa);
     defer bytes.deinit();
@@ -5509,7 +5509,7 @@ test "sessions: resumes a paused turn and recovers from guest errors" {
 
 test "sessions: requires a checkpoint after cancellation during a tool wait" {
     var gate: host.Gate = .{};
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.tool(.{
         .name = "gate",
         .actions = &.{.{ .name = "hold", .run = host.Gate.hold, .context = &gate }},
     })} });
@@ -5524,7 +5524,7 @@ test "sessions: requires a checkpoint after cancellation during a tool wait" {
 }
 
 test "sessions: bounds reports and reports a host hook's cancellation" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .max_report_bytes = 4096 })} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .max_report_bytes = 4096 })} });
     defer box.deinit();
     var session = try box.js.session.create(.{});
     defer session.deinit();
@@ -5541,7 +5541,7 @@ test "sessions: bounds reports and reports a host hook's cancellation" {
     try expectExecError(error.Limited, oversized);
     try expectEqual(sdk.Limit.output_bytes, diag.limit.?);
     try expectError(error.ReportLimit, box.js.spawn("text('x'.repeat(8192))", .{}));
-    var cancel = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .on_event = Refuse.hook })} });
+    var cancel = try Runtime.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .on_event = Refuse.hook })} });
     defer cancel.deinit();
     var refused = try cancel.js.session.create(.{});
     defer refused.deinit();
@@ -5555,7 +5555,7 @@ const Refuse = struct {
 };
 
 test "zembed:cell: attaches immutable context to one cell and hides it from children" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     var cell = try box.js.spawn(
         \\import * as cell from 'zembed:cell'
@@ -5594,7 +5594,7 @@ test "zembed:cell: attaches immutable context to one cell and hides it from chil
 }
 
 test "zembed:cell: delivers ordered messages as events and keeps them out of the result" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     var session = try box.js.session.create(.{});
     defer session.deinit();
@@ -5614,7 +5614,7 @@ test "zembed:cell: delivers ordered messages as events and keeps them out of the
 }
 
 test "zembed:cell: hands each byte handle to one cell once" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     const take =
         \\import * as cell from 'zembed:cell'
@@ -5667,7 +5667,7 @@ test "zembed:cell: hands each byte handle to one cell once" {
 }
 
 test "exec: keeps the output written before a fuel stop" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     var diag = sdk.Diagnostics.init(gpa);
     defer diag.deinit();
@@ -5699,7 +5699,7 @@ const Operations = struct {
     // Record, then call the leaf twice under the caller's ID.
     fn nest(ctx: ?*anyopaque, io_: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         _ = try record(ctx, io_, call);
-        for (0..2) |_| _ = call.sandbox.invoke(.{ .name = "ops.leaf" }) catch |err| switch (err) {
+        for (0..2) |_| _ = call.runtime.invoke(.{ .name = "ops.leaf" }) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             else => return .{ .message = @errorName(err) },
         };
@@ -5718,7 +5718,7 @@ const assert = std.debug.assert;
 
 test "operation ids: the run's id, then each enclosing call number, stable across a checkpoint" {
     var ops: Operations = .{};
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{ .name = "ops", .actions = &.{
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.tool(.{ .name = "ops", .actions = &.{
         .{ .name = "leaf", .run = Operations.record, .context = &ops },
         .{ .name = "nest", .run = Operations.nest, .context = &ops },
     } })} });
@@ -5747,7 +5747,7 @@ test "operation ids: the run's id, then each enclosing call number, stable acros
     try expectEqualStrings("turn-8/2/1", ids[1]);
     const saved = try cell.checkpoint();
     defer gpa.free(saved);
-    var next = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{ .name = "ops", .actions = &.{
+    var next = try Runtime.create(gpa, io, .{ .tools = &.{sdk.tool(.{ .name = "ops", .actions = &.{
         .{ .name = "leaf", .run = Operations.record, .context = &ops },
         .{ .name = "nest", .run = Operations.nest, .context = &ops },
     } })} });
@@ -5767,7 +5767,7 @@ test "operation ids: the run's id, then each enclosing call number, stable acros
 }
 
 test "py: an exception thrown into a generator chains to its handled exception" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The delegate holds no exception, so the throw chains to its delegator's KeyError.
     try expectPython(box.py,
@@ -5787,7 +5787,7 @@ test "py: an exception thrown into a generator chains to its handled exception" 
 }
 
 test "py: a throw chains only to an exception its generators handle" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The caller's KeyError(1) is not the generator's, so KeyError(2) keeps no context. The
     // three-argument form warns and checks its value and traceback.
@@ -5830,7 +5830,7 @@ test "py: a throw chains only to an exception its generators handle" {
 }
 
 test "py: atexit callbacks run when the program ends" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The callbacks run last registered first, after `sys.exit`, which keeps its status.
     try expectPython(box.py,
@@ -5843,7 +5843,7 @@ test "py: atexit callbacks run when the program ends" {
 }
 
 test "py: select and poll wake when another thread makes a socket readable" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The writer sleeps first, so each wait blocks until the writer thread runs.
     try expectPython(box.py,
@@ -5867,7 +5867,7 @@ test "py: select and poll wake when another thread makes a socket readable" {
 }
 
 test "py: each thread reads and sets its own context variables" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The worker sets the variable and then waits, so the main thread reads it while the
     // worker's context would still be current if the two threads shared one.
@@ -5900,7 +5900,7 @@ test "py: each thread reads and sets its own context variables" {
 }
 
 test "py: a finalizer that closes a socket runs before every thread waits" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // CPython runs `__del__` at `del`, which closes `b` and ends the reader's `recv`. Here a
     // collection runs the finalizer once every thread waits.
@@ -5923,7 +5923,7 @@ test "py: a finalizer that closes a socket runs before every thread waits" {
 }
 
 test "py: except* splits a group among its clauses and raises the rest again" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A clause that raises again keeps the group's shape, and a new exception joins the rest.
     try expectPython(box.py,
@@ -5960,7 +5960,7 @@ test "py: except* splits a group among its clauses and raises the rest again" {
 }
 
 test "py: a child reads its stdin after the parent writes it" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The waiting thread lets the main one write and close the child's stdin first, and the
     // child reads bytes that are not UTF-8. A full non-blocking pipe stops a write short.
@@ -6002,7 +6002,7 @@ test "py: a child reads its stdin after the parent writes it" {
 }
 
 test "py: epoll reports an edge-triggered socket once per rising event" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The second poll finds no new edge, and `fromfd` shares the interest list.
     try expectPython(box.py,
@@ -6022,7 +6022,7 @@ test "py: epoll reports an edge-triggered socket once per rising event" {
 }
 
 test "py: a nested interpreter's flags follow its options and environment" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     // `-E` hides PYTHONDEVMODE, and `-I` isolates the child and keeps its path safe.
     try expectPython(box.py,
@@ -6037,7 +6037,7 @@ test "py: a nested interpreter's flags follow its options and environment" {
 }
 
 test "py: a UDP datagram past 65,507 bytes fails with EMSGSIZE" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The largest IPv4 payload still arrives whole.
     try expectPython(box.py,
@@ -6053,7 +6053,7 @@ test "py: a UDP datagram past 65,507 bytes fails with EMSGSIZE" {
 }
 
 test "py: a class's private parameters and locals bind under their mangled names" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A keyword-only default keeps the mangled name its parameter binds.
     try expectPython(box.py,
@@ -6066,7 +6066,7 @@ test "py: a class's private parameters and locals bind under their mangled names
 }
 
 test "py: _operator._compare_digest stays unbound on a class" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // `test_hmac` stores it as a class attribute and calls it through `self`.
     try expectPython(box.py,
@@ -6078,7 +6078,7 @@ test "py: _operator._compare_digest stays unbound on a class" {
 }
 
 test "py: str() and format() call a subclass's own __str__" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // An empty spec formats through `str`, and `object.__str__` reads `__repr__`.
     try expectPython(box.py,
@@ -6094,7 +6094,7 @@ test "py: str() and format() call a subclass's own __str__" {
 }
 
 test "py: del on a class runs its metaclass's __delattr__" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A missing class attribute reports the class as a type object.
     try expectPython(box.py,
@@ -6113,7 +6113,7 @@ test "py: del on a class runs its metaclass's __delattr__" {
 }
 
 test "py: a method descriptor binds through __get__" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // `enum` treats a member that shadows `str.title` as a descriptor only when it has one.
     try expectPython(box.py,
@@ -6127,7 +6127,7 @@ test "py: a method descriptor binds through __get__" {
 }
 
 test "py: vars() without arguments returns a class body's namespace" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A store through the result defines a class attribute.
     try expectPython(box.py,
@@ -6139,7 +6139,7 @@ test "py: vars() without arguments returns a class body's namespace" {
 }
 
 test "py: type.__setattr__ through a metaclass hook sets __qualname__" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // `EnumType.__setattr__` defers to `super().__setattr__`, which writes the class's field.
     try expectPython(box.py,
@@ -6154,7 +6154,7 @@ test "py: type.__setattr__ through a metaclass hook sets __qualname__" {
 }
 
 test "py: str() checks the types of its encoding and errors" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // Both checks run before any decoding.
     try expectPython(box.py,
@@ -6168,7 +6168,7 @@ test "py: str() checks the types of its encoding and errors" {
 }
 
 test "py: a set subclass orders against a set by its keys" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A subclass's instance is no builtin, so the comparison runs through set's own dunders.
     try expectPython(box.py,
@@ -6179,7 +6179,7 @@ test "py: a set subclass orders against a set by its keys" {
 }
 
 test "py: printf-style %a, %r and float conversions match ascii() and format()" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The native path formats these, and the prelude keeps the flags it lacks.
     try expectPython(box.py,
@@ -6190,7 +6190,7 @@ test "py: printf-style %a, %r and float conversions match ascii() and format()" 
 }
 
 test "py: _lzma writes LZMA1 as liblzma does and runs delta and x86 filter chains" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // Three literals and the end marker match liblzma's bytes, which find no match to code.
     try expectPython(box.py,
@@ -6214,7 +6214,7 @@ test "py: _lzma writes LZMA1 as liblzma does and runs delta and x86 filter chain
 }
 
 test "py: appending text to a file of other bytes leaves them unread" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     // zipfile's tests append text to an archive, whose bytes are no UTF-8.
     try expectPython(box.py,
@@ -6226,7 +6226,7 @@ test "py: appending text to a file of other bytes leaves them unread" {
 }
 
 test "py: getattr takes a str subclass name that hashes as str" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A base's `__hash__` marks the class, though `str.__hash__` comes first, as in StrEnum.
     try expectPython(box.py,
@@ -6245,7 +6245,7 @@ test "py: getattr takes a str subclass name that hashes as str" {
 }
 
 test "py: operator.index refuses an object without __index__ with a TypeError" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The type's `__index__` decides, so None raises no AttributeError.
     try expectPython(box.py,
@@ -6261,7 +6261,7 @@ test "py: operator.index refuses an object without __index__ with a TypeError" {
 }
 
 test "py: _hashlib computes HMAC, PBKDF2 and scrypt, and its types refuse attributes" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The key of 100 bytes passes MD5's block, so HMAC hashes it first.
     try expectPython(box.py,
@@ -6289,7 +6289,7 @@ test "py: _hashlib computes HMAC, PBKDF2 and scrypt, and its types refuse attrib
 }
 
 test "py: mmap maps a file through to its bytes and keeps an anonymous map in memory" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     // A shared map writes the file at once, so the file shows the change before close.
     try expectPython(box.py,
@@ -6319,7 +6319,7 @@ test "py: mmap maps a file through to its bytes and keeps an anonymous map in me
 }
 
 test "py: str and bytes split from the right, check arity and bound their searches" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // Bytes count no 0x1C as whitespace and no \v as a line break, where str counts both.
     try expectPython(box.py,
@@ -6349,7 +6349,7 @@ test "py: str and bytes split from the right, check arity and bound their search
 }
 
 test "py: bytearray repeats and appends in place, and bytes parse and print hex as CPython" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // An object with __index__ stands for a byte, and %T names a class by module.
     try expectPython(box.py,
@@ -6382,7 +6382,7 @@ test "py: bytearray repeats and appends in place, and bytes parse and print hex 
 }
 
 test "py: open refuses a trailing slash on a path that names no directory" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     // shutil.copyfile turns the IsADirectoryError of a missing directory into FileNotFoundError.
     try expectPython(box.py,
@@ -6396,7 +6396,7 @@ test "py: open refuses a trailing slash on a path that names no directory" {
 }
 
 test "py: unicodedata finds a name by its hash and raises CPython's errors for other arguments" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // Lookups ignore case, and aliases and computed names bypass the index.
     try expectPython(box.py,
@@ -6421,7 +6421,7 @@ test "py: unicodedata finds a name by its hash and raises CPython's errors for o
 }
 
 test "py: unicodedata and str.isidentifier read XID_Start and XID_Continue" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // Each character pairs its XID_Start bit with its XID_Continue bit.
     try expectPython(box.py,
@@ -6439,7 +6439,7 @@ test "py: unicodedata and str.isidentifier read XID_Start and XID_Continue" {
 }
 
 test "py: unicodedata, fsum and bisect take their native paths with CPython's results" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // Names resume a scan in order, a lookup prefers the name index, and errors match CPython.
     try expectPython(box.py,
@@ -6476,7 +6476,7 @@ test "py: unicodedata, fsum and bisect take their native paths with CPython's re
 }
 
 test "py: _queue offers a SimpleQueue and _uuid reports no system generator" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A get that finds nothing raises Empty at once, after its timeout, or for a bad timeout.
     try expectPython(box.py,
@@ -6500,7 +6500,7 @@ test "py: _queue offers a SimpleQueue and _uuid reports no system generator" {
 // Lane C: the runtime, introspection and tools.
 
 test "py: unpacking, list and join of a tuple subclass follow its __iter__" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     try expectPython(box.py,
         \\class Pair(tuple):
@@ -6514,7 +6514,7 @@ test "py: unpacking, list and join of a tuple subclass follow its __iter__" {
 }
 
 test "py: class and mapping patterns bind their sub-patterns and the rest" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     try expectPython(box.py,
         \\class Point:
@@ -6535,7 +6535,7 @@ test "py: class and mapping patterns bind their sub-patterns and the rest" {
 }
 
 test "py: compile and exec decode bytes by their PEP 263 declaration" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     try expectPython(box.py,
         \\exec(b'# -*- coding: latin-1 -*-\nprint(ascii("\xe9t\xe9"))\n')
@@ -6556,7 +6556,7 @@ test "py: compile and exec decode bytes by their PEP 263 declaration" {
 }
 
 test "py: a socket's descriptor answers posix.get_inheritable and posix.get_blocking" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     try expectPython(box.py,
         \\import _socket, posix
@@ -6570,7 +6570,7 @@ test "py: a socket's descriptor answers posix.get_inheritable and posix.get_bloc
 }
 
 test "py: a class's dict holds the shared __dict__ and __weakref__ descriptors" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The methods' stores through `self` become `__static_attributes__`, sorted.
     try expectPython(box.py,
@@ -6598,7 +6598,7 @@ test "py: a class's dict holds the shared __dict__ and __weakref__ descriptors" 
 }
 
 test "py: a metaclass's data descriptors take a class's stores" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     // `type.__annotate__` and `type.__text_signature__` are data descriptors too.
     try expectPython(box.py,
@@ -6628,7 +6628,7 @@ test "py: a metaclass's data descriptors take a class's stores" {
 }
 
 test "py: the real interval timer interrupts a blocking recv, send and sleep" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A full stream blocks the send, and a handler that returns lets the sleep go on.
     try expectPython(box.py,
@@ -6660,7 +6660,7 @@ test "py: the real interval timer interrupts a blocking recv, send and sleep" {
 }
 
 test "py: sendmsg passes descriptors and IPv6 hop limits, and recvmsg truncates them" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A buffer of CMSG_LEN(4) holds one of two passed descriptors and sets MSG_CTRUNC.
     try expectPython(box.py,
@@ -6697,7 +6697,7 @@ test "py: sendmsg passes descriptors and IPv6 hop limits, and recvmsg truncates 
 }
 
 test "py: _socket checks its arguments and descriptors, and answers IPv4 on an IPv6 listener" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A TCP send after the peer closed succeeds once, and the next raises EPIPE.
     try expectPython(box.py,
@@ -6768,7 +6768,7 @@ test "py: _socket checks its arguments and descriptors, and answers IPv4 on an I
 }
 
 test "py: a failed lookup names its attribute and object, and identifiers normalize to NFKC" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The prelude's call of `__getattr__` leaves no traceback entry, as C code leaves none.
     try expectPython(box.py,
@@ -6797,7 +6797,7 @@ test "py: a failed lookup names its attribute and object, and identifiers normal
 }
 
 test "py: isinstance reads a proxy's __class__, and special methods bind through __get__" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A signal the run sends itself runs its handler, and keyword names normalize to NFKC.
     try expectPython(box.py,
@@ -6837,7 +6837,7 @@ test "py: isinstance reads a proxy's __class__, and special methods bind through
 }
 
 test "py: a failed module lookup or from import names its likely cause" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A spec still initializing marks a circular import, and a missing `__import__` refuses.
     try expectPython(box.py,
@@ -6897,7 +6897,7 @@ test "py: a failed module lookup or from import names its likely cause" {
 }
 
 test "py: object.__new__, slots and three-argument pow check their types as CPython does" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // Duplicate bases and extra arguments refuse, and a subclass's own methods take over.
     try expectPython(box.py,
@@ -6951,7 +6951,7 @@ test "py: object.__new__, slots and three-argument pow check their types as CPyt
 }
 
 test "py: containers refuse hashing, empty tuples are shared and set subclasses compare" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // `Hashable` reads `list.__hash__`, and a set subclass compares by its keys.
     try expectPython(box.py,
@@ -6982,7 +6982,7 @@ test "py: containers refuse hashing, empty tuples are shared and set subclasses 
 }
 
 test "py: a call reports keyword errors before extra positional arguments" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The count of extra positional arguments names the keyword-only arguments passed too.
     try expectPython(box.py,
@@ -7011,7 +7011,7 @@ test "py: a call reports keyword errors before extra positional arguments" {
 }
 
 test "py: a method descriptor binds through __get__ and names a wrong receiver" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A slot wrapper and a method word a wrong receiver differently, as in CPython.
     try expectPython(box.py,
@@ -7037,7 +7037,7 @@ test "py: a method descriptor binds through __get__ and names a wrong receiver" 
 }
 
 test "py: deleting a function's defaults leaves None" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A delete stores None, as CPython's `func_set_defaults` does.
     try expectPython(box.py,
@@ -7054,7 +7054,7 @@ test "py: deleting a function's defaults leaves None" {
 // Lane A: the compiler, code objects and tracing.
 
 test "py: class and mapping patterns bind their parts and refuse conflicting names" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The checks run before any code is emitted, as CPython's compiler runs them.
     try expectPython(box.py,
@@ -7078,7 +7078,7 @@ test "py: class and mapping patterns bind their parts and refuse conflicting nam
 }
 
 test "py: a type alias evaluates lazily and a docstring is a flagged constant" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // A comment ends a field's line in a single-quoted f-string, and `=` drops it.
     try expectPython(box.py,
@@ -7094,7 +7094,7 @@ test "py: a type alias evaluates lazily and a docstring is a flagged constant" {
 }
 
 test "py: a lazy import binds a placeholder that the first read imports" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The read replaces the binding, and `lazy` is refused outside module level (PEP 810).
     try expectPython(box.py,
@@ -7123,7 +7123,7 @@ test "py: a lazy import binds a placeholder that the first read imports" {
 }
 
 test "py: setrecursionlimit refuses a limit below the depth and bounds recursion" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // CPython raises when the new limit does not exceed the current depth.
     try expectPython(box.py,
@@ -7155,7 +7155,7 @@ test "py: setrecursionlimit refuses a limit below the depth and bounds recursion
 }
 
 test "py: an invalid target or keyword reports CPython's syntax message" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // Each message is the one CPython 3.15 reports for the source.
     try expectPython(box.py,
@@ -7182,7 +7182,7 @@ test "py: an invalid target or keyword reports CPython's syntax message" {
 }
 
 test "py: an annotation scope in a class reads the class's names" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // Annotations and type parameter scopes read the class namespace first (PEP 649, PEP 695).
     try expectPython(box.py,
@@ -7223,9 +7223,9 @@ test "py: an annotation scope in a class reads the class's names" {
 }
 
 test "py: a future import keeps annotations as their source text" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
-    // The names stay unevaluated, so an undefined one raises nothing (PEP 563). The sandbox's
+    // The names stay unevaluated, so an undefined one raises nothing (PEP 563). The runtime's
     // library has no `__future__`, so the source supplies the module the statement imports.
     try expectPython(box.py,
         \\import sys, types
@@ -7246,7 +7246,7 @@ test "py: a future import keeps annotations as their source text" {
 }
 
 test "py: a SyntaxError reports the offset CPython reports" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // Each offset is the one CPython 3.15 reports, a 1-based column of the line.
     try expectPython(box.py,
@@ -7270,7 +7270,7 @@ test "py: a SyntaxError reports the offset CPython reports" {
 }
 
 test "py: deleting a class's missing attribute names it and the class for suggestions" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     try expectPython(box.py,
         \\class M(type): pass
@@ -7285,7 +7285,7 @@ test "py: deleting a class's missing attribute names it and the class for sugges
 }
 
 test "py: indentation errors end at -1 and codec handlers check an error's real type" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     try expectPython(box.py,
         \\import _codecs
@@ -7308,7 +7308,7 @@ test "py: indentation errors end at -1 and codec handlers check an error's real 
 // Lane S: the packed standard library and `python3` scripts in the shell.
 
 test "py: the packed standard library runs datetime, functools, typing, dataclasses and email" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // The expected lines are CPython 3.15's output for the same script.
     try expectPython(box.py,
@@ -7348,7 +7348,7 @@ test "py: the packed standard library runs datetime, functools, typing, dataclas
 }
 
 test "py: a dict or set finds a key with a Python hash by its hash, not by equality alone" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     // CPython 3.15 prints these: an equal key with another hash is absent.
     try expectPython(box.py,
@@ -7366,7 +7366,7 @@ test "py: a dict or set finds a key with a Python hash by its hash, not by equal
 }
 
 test "py: pathlib from the packed standard library walks the volume" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
     try expectPython(box.py,
         \\from pathlib import Path
@@ -7389,7 +7389,7 @@ test "py: pathlib from the packed standard library walks the volume" {
 }
 
 test "py: argparse, decimal, logging, enum and textwrap come from the packed library" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     try expectPython(box.py,
         \\import argparse, enum, logging, sys, textwrap
@@ -7419,7 +7419,7 @@ test "py: argparse, decimal, logging, enum and textwrap come from the packed lib
 }
 
 test "py: the shell runs python3 scripts, stdin and modules as CPython's command line does" {
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.fs(.{}), sdk.sh(), sdk.python() },
         .files = &.{
             .{ .path = "/work/tools/greet.py", .data =
@@ -7516,7 +7516,7 @@ test "py: the shell runs python3 scripts, stdin and modules as CPython's command
 // Lane PI: interpreter gaps that numpy and pandas hit.
 
 test "py: struct packs into and unpacks from any buffer, as CPython's buffer protocol" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // CPython 3.15 prints these: a view with an offset, an array and a `__buffer__` class.
     try expectPython(box.py,
@@ -7552,7 +7552,7 @@ test "py: struct packs into and unpacks from any buffer, as CPython's buffer pro
 }
 
 test "py: collections, weakref, os and builtin generics subscript to a generic alias" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // CPython 3.15 prints these. A subclass of `ChainMap[K, V]` is pandas' `DeepChainMap`.
     try expectPython(box.py,
@@ -7580,7 +7580,7 @@ test "py: collections, weakref, os and builtin generics subscript to a generic a
 }
 
 test "py: a ModuleType subclass's __getattr__ answers after the module's own lookup" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // CPython 3.15 prints these: the PEP 562 hook in the module's dict answers first.
     try expectPython(box.py,
@@ -7620,7 +7620,7 @@ test "py: a ModuleType subclass's __getattr__ answers after the module's own loo
 }
 
 test "py: a lazy module takes the module class back at its first read" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // `_LazyModule.__getattribute__` sets `__class__` to `module`, a built-in class, which
     // CPython allows between ModuleType classes and refuses for any other.
@@ -7648,7 +7648,7 @@ test "py: a lazy module takes the module class back at its first read" {
 }
 
 test "py: unittest is CPython's package, with case, util and mock" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // CPython 3.15 prints these, with the filter the script applies to its own report.
     try expectPython(box.py,
@@ -7706,7 +7706,7 @@ test "py: unittest is CPython's package, with case, util and mock" {
 }
 
 test "py: ctypes holds the simple C types and their sizes, without foreign calls" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
     // CPython 3.15 prints these on x86_64 Linux. pandas imports ctypes unconditionally.
     try expectPython(box.py,

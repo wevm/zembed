@@ -4,15 +4,15 @@ mod support;
 
 use std::{sync::Arc, thread};
 use support::{Block, wait};
-use zembed::{Error, Output, Sandbox, json, sandbox};
+use zembed::{Error, Output, Runtime, json, runtime};
 
 #[test]
-fn private_namespace_entry_types() -> Result<(), sandbox::HostError> {
-    use sandbox::{
+fn private_namespace_entry_types() -> Result<(), runtime::HostError> {
+    use runtime::{
         HostError,
         files::{Dirent, FileType, Mode},
     };
-    let owner = Sandbox::new()?;
+    let owner = Runtime::new()?;
     let fs = &owner.fs;
     fs.mkdir(b"src/docs", true).block()?;
     assert_eq!(fs.mkdir(b"src", false).block(), Err(HostError::Exists));
@@ -42,8 +42,8 @@ fn private_namespace_entry_types() -> Result<(), sandbox::HostError> {
 
 #[test]
 fn private_namespace_and_guest_edits() -> Result<(), Box<dyn std::error::Error>> {
-    use sandbox::HostError;
-    let owner = Sandbox::new()?;
+    use runtime::HostError;
+    let owner = Runtime::new()?;
     let fs = &owner.fs;
     let result = wait(owner.js.exec(
         r"
@@ -111,9 +111,9 @@ fn parent(path: &str) -> &str {
     }
 }
 
-impl sandbox::files::backend::Backend for Memory {
-    fn read(&self, path: &str) -> Result<Vec<u8>, sandbox::files::backend::Failure> {
-        use sandbox::files::backend::Failure;
+impl runtime::files::backend::Backend for Memory {
+    fn read(&self, path: &str) -> Result<Vec<u8>, runtime::files::backend::Failure> {
+        use runtime::files::backend::Failure;
         match self.map().get(path) {
             Some(Some(data)) => Ok(data.clone()),
             Some(None) => Err(Failure::IsDirectory),
@@ -121,7 +121,7 @@ impl sandbox::files::backend::Backend for Memory {
         }
     }
 
-    fn write(&self, path: &str, data: &[u8]) -> Result<(), sandbox::files::backend::Failure> {
+    fn write(&self, path: &str, data: &[u8]) -> Result<(), runtime::files::backend::Failure> {
         self.map().insert(path.into(), Some(data.to_vec()));
         Ok(())
     }
@@ -129,8 +129,8 @@ impl sandbox::files::backend::Backend for Memory {
     fn list(
         &self,
         path: &str,
-    ) -> Result<Vec<sandbox::files::backend::Entry>, sandbox::files::backend::Failure> {
-        use sandbox::files::backend::{Entry, Kind};
+    ) -> Result<Vec<runtime::files::backend::Entry>, runtime::files::backend::Failure> {
+        use runtime::files::backend::{Entry, Kind};
         let map = self.map();
         Ok(map
             .iter()
@@ -149,8 +149,8 @@ impl sandbox::files::backend::Backend for Memory {
     fn stat(
         &self,
         path: &str,
-    ) -> Result<sandbox::files::backend::Stat, sandbox::files::backend::Failure> {
-        use sandbox::files::backend::{Failure, Kind, Stat};
+    ) -> Result<runtime::files::backend::Stat, runtime::files::backend::Failure> {
+        use runtime::files::backend::{Failure, Kind, Stat};
         if path == "/" {
             return Ok(Stat {
                 kind: Kind::Directory,
@@ -171,17 +171,17 @@ impl sandbox::files::backend::Backend for Memory {
         }
     }
 
-    fn mkdir(&self, path: &str) -> Result<(), sandbox::files::backend::Failure> {
+    fn mkdir(&self, path: &str) -> Result<(), runtime::files::backend::Failure> {
         self.map().insert(path.into(), None);
         Ok(())
     }
 
-    fn remove(&self, path: &str) -> Result<(), sandbox::files::backend::Failure> {
+    fn remove(&self, path: &str) -> Result<(), runtime::files::backend::Failure> {
         self.map().remove(path);
         Ok(())
     }
 
-    fn rename(&self, source: &str, target: &str) -> Result<(), sandbox::files::backend::Failure> {
+    fn rename(&self, source: &str, target: &str) -> Result<(), runtime::files::backend::Failure> {
         let mut map = self.map();
         let prefix = format!("{source}/");
         let moved: Vec<String> = map
@@ -200,12 +200,12 @@ impl sandbox::files::backend::Backend for Memory {
 
 #[test]
 fn backend_appears_at_a_chosen_root() -> Result<(), Box<dyn std::error::Error>> {
-    use sandbox::HostError;
+    use runtime::HostError;
     // A backend can appear at the host's own path. A private tree cannot move.
     let moved = Arc::new(Memory::default());
-    let repo = Sandbox::create(sandbox::Create {
+    let repo = Runtime::create(runtime::Create {
         files: vec![("/project/seed".into(), b"21".to_vec())],
-        tools: vec![sandbox::Tool::from(sandbox::FsOptions {
+        tools: vec![runtime::Tool::from(runtime::FsOptions {
             backend: Some(moved.clone()),
             root: Some("/project".into()),
             ..Default::default()
@@ -226,8 +226,8 @@ fn backend_appears_at_a_chosen_root() -> Result<(), Box<dyn std::error::Error>> 
         repo.fs.read_file(b"/work/out", None).block(),
         Err(HostError::Denied)
     );
-    let private = Sandbox::create(sandbox::Create {
-        tools: vec![sandbox::Tool::from(sandbox::FsOptions {
+    let private = Runtime::create(runtime::Create {
+        tools: vec![runtime::Tool::from(runtime::FsOptions {
             root: Some("/project".into()),
             ..Default::default()
         })],
@@ -240,22 +240,22 @@ fn backend_appears_at_a_chosen_root() -> Result<(), Box<dyn std::error::Error>> 
 /// A repository that serves reads only, with its commit.
 struct Repository(Memory);
 
-impl sandbox::files::backend::Backend for Repository {
-    fn read(&self, path: &str) -> Result<Vec<u8>, sandbox::files::backend::Failure> {
+impl runtime::files::backend::Backend for Repository {
+    fn read(&self, path: &str) -> Result<Vec<u8>, runtime::files::backend::Failure> {
         self.0.read(path)
     }
 
     fn list(
         &self,
         path: &str,
-    ) -> Result<Vec<sandbox::files::backend::Entry>, sandbox::files::backend::Failure> {
+    ) -> Result<Vec<runtime::files::backend::Entry>, runtime::files::backend::Failure> {
         self.0.list(path)
     }
 
     fn stat(
         &self,
         path: &str,
-    ) -> Result<sandbox::files::backend::Stat, sandbox::files::backend::Failure> {
+    ) -> Result<runtime::files::backend::Stat, runtime::files::backend::Failure> {
         self.0.stat(path)
     }
 
@@ -270,7 +270,7 @@ impl sandbox::files::backend::Backend for Repository {
 
 #[test]
 fn read_only_mounts_keep_edits_in_the_private_tree() -> Result<(), Box<dyn std::error::Error>> {
-    use sandbox::{HostError, files::Mode};
+    use runtime::{HostError, files::Mode};
     let repo = Arc::new(Repository(Memory::default()));
     for (path, value) in [
         ("/a.ts", Some(b"A".to_vec())),
@@ -280,15 +280,15 @@ fn read_only_mounts_keep_edits_in_the_private_tree() -> Result<(), Box<dyn std::
     ] {
         repo.0.map().insert(path.into(), value);
     }
-    let mount = |repo: &Arc<Repository>| -> sandbox::Tool {
-        let repo: Arc<dyn sandbox::files::backend::Backend> = repo.clone();
-        sandbox::FsOptions {
+    let mount = |repo: &Arc<Repository>| -> runtime::Tool {
+        let repo: Arc<dyn runtime::files::backend::Backend> = repo.clone();
+        runtime::FsOptions {
             mounts: vec![("/repo".into(), repo)],
             ..Default::default()
         }
         .into()
     };
-    let owner = Sandbox::create(sandbox::Create {
+    let owner = Runtime::create(runtime::Create {
         cwd: Some("/repo".into()),
         tools: vec![mount(&repo)],
         ..Default::default()
@@ -309,7 +309,7 @@ fn read_only_mounts_keep_edits_in_the_private_tree() -> Result<(), Box<dyn std::
     let changes = fs.changes("/repo").block()?;
     assert_eq!(
         changes,
-        sandbox::files::Changes {
+        runtime::files::Changes {
             deleted: ["/docs", "/manual/guide.md", "/old.ts"]
                 .map(str::to_owned)
                 .into(),
@@ -325,8 +325,8 @@ fn read_only_mounts_keep_edits_in_the_private_tree() -> Result<(), Box<dyn std::
         }
     );
     assert_eq!(fs.changes("/work").block(), Err(HostError::NotFound));
-    // Another sandbox over the same backend reaches the same view by applying the edits.
-    let copy = Sandbox::create(sandbox::Create {
+    // Another runtime over the same backend reaches the same view by applying the edits.
+    let copy = Runtime::create(runtime::Create {
         tools: vec![mount(&repo)],
         ..Default::default()
     })?;
@@ -335,7 +335,7 @@ fn read_only_mounts_keep_edits_in_the_private_tree() -> Result<(), Box<dyn std::
     let version = Some("c0ffee".to_owned());
     assert_eq!(
         copy.fs.apply("/repo", &changes, &base).block()?,
-        sandbox::files::Applied::Committed {
+        runtime::files::Applied::Committed {
             paths: [
                 "/a.ts",
                 "/docs",
@@ -355,7 +355,7 @@ fn read_only_mounts_keep_edits_in_the_private_tree() -> Result<(), Box<dyn std::
         Vec::<Vec<u8>>::new()
     );
     assert_eq!(copy.fs.read_file_utf8(b"/repo/new/guide.md").block()?, "G");
-    // A Hand that changed a file this sandbox changed since the base gets a conflict.
+    // A Hand that changed a file this runtime changed since the base gets a conflict.
     copy.fs
         .write_file(b"/repo/a.ts", b"C", Mode::Upsert)
         .block()?;
@@ -364,7 +364,7 @@ fn read_only_mounts_keep_edits_in_the_private_tree() -> Result<(), Box<dyn std::
     hand.files.insert("/b.ts".into(), b"E".to_vec());
     assert_eq!(
         copy.fs.apply("/repo", &hand, &changes).block()?,
-        sandbox::files::Applied::Conflict {
+        runtime::files::Applied::Conflict {
             paths: vec!["/a.ts".into()],
             version,
         }
@@ -382,21 +382,21 @@ fn read_only_mounts_keep_edits_in_the_private_tree() -> Result<(), Box<dyn std::
 /// stamped one second before the epoch.
 struct Stamped;
 
-impl sandbox::files::backend::Backend for Stamped {
-    fn read(&self, path: &str) -> Result<Vec<u8>, sandbox::files::backend::Failure> {
+impl runtime::files::backend::Backend for Stamped {
+    fn read(&self, path: &str) -> Result<Vec<u8>, runtime::files::backend::Failure> {
         match path {
             "/q.sql" => Ok(b"select 1;".to_vec()),
             "/alias" => Ok(b"q.sql".to_vec()),
             "/deep/c.sql" => Ok(b"select 2;".to_vec()),
-            _ => Err(sandbox::files::backend::Failure::NotFound),
+            _ => Err(runtime::files::backend::Failure::NotFound),
         }
     }
 
     fn list(
         &self,
         path: &str,
-    ) -> Result<Vec<sandbox::files::backend::Entry>, sandbox::files::backend::Failure> {
-        use sandbox::files::backend::{Entry, Kind};
+    ) -> Result<Vec<runtime::files::backend::Entry>, runtime::files::backend::Failure> {
+        use runtime::files::backend::{Entry, Kind};
         let entry = |name: &str, kind| Entry {
             name: name.into(),
             kind,
@@ -408,21 +408,21 @@ impl sandbox::files::backend::Backend for Stamped {
                 entry("q.sql", Kind::File),
             ]),
             "/deep" => Ok(vec![entry("c.sql", Kind::File)]),
-            _ => Err(sandbox::files::backend::Failure::NotFound),
+            _ => Err(runtime::files::backend::Failure::NotFound),
         }
     }
 
     fn stat(
         &self,
         path: &str,
-    ) -> Result<sandbox::files::backend::Stat, sandbox::files::backend::Failure> {
-        use sandbox::files::backend::{Kind, Stat};
+    ) -> Result<runtime::files::backend::Stat, runtime::files::backend::Failure> {
+        use runtime::files::backend::{Kind, Stat};
         use std::time::{Duration, UNIX_EPOCH};
         let kind = match path {
             "/" | "/deep" => Kind::Directory,
             "/alias" => Kind::Symlink,
             "/q.sql" | "/deep/c.sql" => Kind::File,
-            _ => return Err(sandbox::files::backend::Failure::NotFound),
+            _ => return Err(runtime::files::backend::Failure::NotFound),
         };
         let modified = if path == "/deep" {
             UNIX_EPOCH.checked_sub(Duration::from_secs(1))
@@ -445,15 +445,15 @@ impl sandbox::files::backend::Backend for Stamped {
 #[test]
 fn read_only_mounts_keep_backend_metadata_links_and_moves() -> Result<(), Box<dyn std::error::Error>>
 {
-    let mount = || -> sandbox::Tool {
-        let tree: Arc<dyn sandbox::files::backend::Backend> = Arc::new(Stamped);
-        sandbox::FsOptions {
+    let mount = || -> runtime::Tool {
+        let tree: Arc<dyn runtime::files::backend::Backend> = Arc::new(Stamped);
+        runtime::FsOptions {
             mounts: vec![("/repo".into(), tree)],
             ..Default::default()
         }
         .into()
     };
-    let owner = Sandbox::create(sandbox::Create {
+    let owner = Runtime::create(runtime::Create {
         cwd: Some("/repo".into()),
         tools: vec![mount()],
         ..Default::default()
@@ -472,12 +472,12 @@ fn read_only_mounts_keep_backend_metadata_links_and_moves() -> Result<(), Box<dy
     fs.rename(b"deep", b"inner").block()?;
     assert_eq!(
         fs.read_file_utf8(b"latest").block(),
-        Err(sandbox::HostError::NotFound)
+        Err(runtime::HostError::NotFound)
     );
     let changes = fs.changes("/repo").block()?;
     assert_eq!(
         changes,
-        sandbox::files::Changes {
+        runtime::files::Changes {
             deleted: vec!["/deep".into()],
             files: [("/q.sql".to_owned(), b"select 1;".to_vec())].into(),
             links: [("/latest".to_owned(), "deep/c.sql".to_owned())].into(),
@@ -487,7 +487,7 @@ fn read_only_mounts_keep_backend_metadata_links_and_moves() -> Result<(), Box<dy
         }
     );
     // A Hand over the same backend reaches the same view, modes and links included.
-    let hand = Sandbox::create(sandbox::Create {
+    let hand = Runtime::create(runtime::Create {
         cwd: Some("/repo".into()),
         tools: vec![mount()],
         ..Default::default()
@@ -515,9 +515,9 @@ impl Remote {
     }
 }
 
-impl sandbox::files::backend::Backend for Remote {
-    fn call(&self, request: &sandbox::files::backend::Request) -> sandbox::files::backend::Answer {
-        use sandbox::files::backend::{Answer, Failure, Request};
+impl runtime::files::backend::Backend for Remote {
+    fn call(&self, request: &runtime::files::backend::Request) -> runtime::files::backend::Answer {
+        use runtime::files::backend::{Answer, Failure, Request};
         let call = match request {
             Request::Read(path) => format!("read {path}"),
             Request::Write(path, _) => format!("write {path}"),
@@ -550,7 +550,7 @@ impl sandbox::files::backend::Backend for Remote {
 
 #[test]
 fn backends_that_answer_later_run_each_call_once() -> Result<(), Box<dyn std::error::Error>> {
-    use sandbox::HostError;
+    use runtime::HostError;
     let remote = Arc::new(Remote::default());
     for (path, data) in [("/a.ts", "A"), ("/c.ts", "C"), ("/d.ts", "D")] {
         remote
@@ -558,16 +558,16 @@ fn backends_that_answer_later_run_each_call_once() -> Result<(), Box<dyn std::er
             .map()
             .insert(path.into(), Some(data.as_bytes().to_vec()));
     }
-    let backend: Arc<dyn sandbox::files::backend::Backend> = remote.clone();
-    let owner = Sandbox::create(sandbox::Create {
+    let backend: Arc<dyn runtime::files::backend::Backend> = remote.clone();
+    let owner = Runtime::create(runtime::Create {
         cwd: Some("/repo".into()),
         tools: vec![
-            sandbox::FsOptions {
+            runtime::FsOptions {
                 mounts: vec![("/repo".into(), backend)],
                 ..Default::default()
             }
             .into(),
-            sandbox::javascript(),
+            runtime::javascript(),
         ],
         ..Default::default()
     })?;
@@ -575,7 +575,7 @@ fn backends_that_answer_later_run_each_call_once() -> Result<(), Box<dyn std::er
     remote.calls().clear();
     owner
         .fs
-        .write_file(b"b.ts", b"B", sandbox::files::Mode::Upsert)
+        .write_file(b"b.ts", b"B", runtime::files::Mode::Upsert)
         .block()?;
     let calls = remote.calls().clone();
     assert_eq!(
@@ -623,7 +623,7 @@ fn backends_that_answer_later_run_each_call_once() -> Result<(), Box<dyn std::er
 #[test]
 fn github_repositories_pin_and_preload_at_an_async_create() -> Result<(), Box<dyn std::error::Error>>
 {
-    use sandbox::{
+    use runtime::{
         HostError,
         files::{
             Mode,
@@ -694,10 +694,10 @@ fn github_repositories_pin_and_preload_at_an_async_create() -> Result<(), Box<dy
         },
         fetcher(&asked),
     );
-    let owner = wait(Sandbox::create_async(sandbox::Create {
+    let owner = wait(Runtime::create_async(runtime::Create {
         cwd: Some("/repo".into()),
         tools: vec![
-            sandbox::FsOptions {
+            runtime::FsOptions {
                 mounts: vec![("/repo".into(), Arc::new(repo))],
                 ..Default::default()
             }
@@ -743,9 +743,9 @@ fn github_repositories_pin_and_preload_at_an_async_create() -> Result<(), Box<dy
         },
         fetcher(&missing),
     );
-    let refused = wait(Sandbox::create_async(sandbox::Create {
+    let refused = wait(Runtime::create_async(runtime::Create {
         tools: vec![
-            sandbox::FsOptions {
+            runtime::FsOptions {
                 mounts: vec![("/gone".into(), Arc::new(gone))],
                 ..Default::default()
             }
@@ -766,8 +766,8 @@ fn github_repositories_pin_and_preload_at_an_async_create() -> Result<(), Box<dy
         )]
     );
     // A store keeps the edits, and a restore pins again and shows them over the same commit.
-    let store = sandbox::Store::memory()?;
-    let stored = |asked: &Asked| -> sandbox::Create {
+    let store = runtime::Store::memory()?;
+    let stored = |asked: &Asked| -> runtime::Create {
         let repository = Repository {
             owner: "wevm".into(),
             repo: "demo".into(),
@@ -775,10 +775,10 @@ fn github_repositories_pin_and_preload_at_an_async_create() -> Result<(), Box<dy
             ..Default::default()
         };
         let repo = zembed::backends::github(repository, fetcher(asked));
-        sandbox::Create {
+        runtime::Create {
             store: Some(store.clone()),
             tools: vec![
-                sandbox::FsOptions {
+                runtime::FsOptions {
                     mounts: vec![("/repo".into(), Arc::new(repo))],
                     ..Default::default()
                 }
@@ -788,15 +788,15 @@ fn github_repositories_pin_and_preload_at_an_async_create() -> Result<(), Box<dy
         }
     };
     let kept: Asked = Arc::default();
-    let empty = wait(Sandbox::restore_async(stored(&kept)));
+    let empty = wait(Runtime::restore_async(stored(&kept)));
     assert_eq!(empty.err(), Some(HostError::NotFound));
-    let first = wait(Sandbox::create_lite_async(stored(&kept)))?;
+    let first = wait(Runtime::create_lite_async(stored(&kept)))?;
     first
         .fs
         .write_file(b"/repo/README.md", b"kept", Mode::Upsert)
         .block()?;
     drop(first);
-    let again = wait(Sandbox::restore_lite_async(stored(&kept)))?;
+    let again = wait(Runtime::restore_lite_async(stored(&kept)))?;
     assert_eq!(again.fs.read_file_utf8(b"/repo/README.md").block()?, "kept");
     let pins = urls(&kept);
     let trees = pins
@@ -809,26 +809,26 @@ fn github_repositories_pin_and_preload_at_an_async_create() -> Result<(), Box<dy
 
 #[test]
 fn mounts_route_each_path_to_its_longest_match() -> Result<(), Box<dyn std::error::Error>> {
-    use sandbox::HostError;
+    use runtime::HostError;
     let app = Arc::new(Memory::default());
     let docs = Arc::new(Memory::default());
     app.map().insert("/a.ts".into(), Some(b"A".to_vec()));
-    let mounts = |app: &Arc<Memory>, docs: &Arc<Memory>| -> sandbox::Tool {
-        let app: Arc<dyn sandbox::files::backend::Backend> = app.clone();
-        let docs: Arc<dyn sandbox::files::backend::Backend> = docs.clone();
-        sandbox::FsOptions {
+    let mounts = |app: &Arc<Memory>, docs: &Arc<Memory>| -> runtime::Tool {
+        let app: Arc<dyn runtime::files::backend::Backend> = app.clone();
+        let docs: Arc<dyn runtime::files::backend::Backend> = docs.clone();
+        runtime::FsOptions {
             mounts: vec![("/repos/app".into(), app), ("/repos/app/docs".into(), docs)],
             ..Default::default()
         }
         .into()
     };
-    let refused = Sandbox::create(sandbox::Create {
-        store: Some(sandbox::Store::memory()?),
+    let refused = Runtime::create(runtime::Create {
+        store: Some(runtime::Store::memory()?),
         tools: vec![mounts(&app, &docs)],
         ..Default::default()
     });
     assert!(matches!(refused, Err(HostError::Unsupported)));
-    let owner = Sandbox::create(sandbox::Create {
+    let owner = Runtime::create(runtime::Create {
         cwd: Some("/repos/app".into()),
         files: vec![("/work/seed".into(), b"S".to_vec())],
         tools: vec![mounts(&app, &docs)],
@@ -836,7 +836,7 @@ fn mounts_route_each_path_to_its_longest_match() -> Result<(), Box<dyn std::erro
     })?;
     let fs = &owner.fs;
     assert_eq!(fs.read_file_utf8(b"a.ts").block()?, "A");
-    fs.write_file(b"docs/guide.md", b"D", sandbox::files::Mode::Upsert)
+    fs.write_file(b"docs/guide.md", b"D", runtime::files::Mode::Upsert)
         .block()?;
     assert_eq!(docs.get("/guide.md"), Some(Some(b"D".to_vec())));
     assert_eq!(
@@ -862,7 +862,7 @@ fn mounts_route_each_path_to_its_longest_match() -> Result<(), Box<dyn std::erro
     );
     // `/repos/app` never serves `/repos/application`, and no path falls through.
     assert_eq!(
-        fs.write_file(b"/repos/application", b"x", sandbox::files::Mode::Upsert)
+        fs.write_file(b"/repos/application", b"x", runtime::files::Mode::Upsert)
             .block(),
         Err(HostError::Denied)
     );
@@ -889,31 +889,31 @@ struct Noted {
 }
 
 #[cfg(feature = "node")]
-impl sandbox::files::backend::Backend for Noted {
-    fn read(&self, path: &str) -> Result<Vec<u8>, sandbox::files::backend::Failure> {
+impl runtime::files::backend::Backend for Noted {
+    fn read(&self, path: &str) -> Result<Vec<u8>, runtime::files::backend::Failure> {
         self.memory.read(path)
     }
 
     fn list(
         &self,
         path: &str,
-    ) -> Result<Vec<sandbox::files::backend::Entry>, sandbox::files::backend::Failure> {
+    ) -> Result<Vec<runtime::files::backend::Entry>, runtime::files::backend::Failure> {
         self.memory.list(path)
     }
 
     fn stat(
         &self,
         path: &str,
-    ) -> Result<sandbox::files::backend::Stat, sandbox::files::backend::Failure> {
+    ) -> Result<runtime::files::backend::Stat, runtime::files::backend::Failure> {
         self.memory.stat(path)
     }
 
     fn change(
         &self,
-        request: &sandbox::files::backend::Request,
+        request: &runtime::files::backend::Request,
         operation: &str,
-    ) -> sandbox::files::backend::Answer {
-        use sandbox::files::backend::Request;
+    ) -> runtime::files::backend::Answer {
+        use runtime::files::backend::Request;
         let noted = match request {
             Request::Write(path, _) => format!("{operation} write {path}"),
             Request::Mkdir(path) => format!("{operation} mkdir {path}"),
@@ -930,16 +930,16 @@ impl sandbox::files::backend::Backend for Noted {
 #[cfg(feature = "node")]
 #[test]
 fn backend_change_carries_the_operation_id() -> Result<(), Box<dyn std::error::Error>> {
-    use sandbox::files::backend::Backend;
+    use runtime::files::backend::Backend;
     let noted = Arc::new(Noted::default());
     let backend: Arc<dyn Backend> = noted.clone();
-    let owner = Sandbox::create(sandbox::Create {
+    let owner = Runtime::create(runtime::Create {
         tools: vec![
-            sandbox::Tool::from(sandbox::FsOptions {
+            runtime::Tool::from(runtime::FsOptions {
                 backend: Some(backend),
                 ..Default::default()
             }),
-            sandbox::javascript(),
+            runtime::javascript(),
         ],
         ..Default::default()
     })?;
@@ -960,7 +960,7 @@ fn backend_change_carries_the_operation_id() -> Result<(), Box<dyn std::error::E
     // A host's own call is outside any journaled call.
     owner
         .fs
-        .write_file(b"e", b"5", sandbox::files::Mode::Upsert)
+        .write_file(b"e", b"5", runtime::files::Mode::Upsert)
         .block()?;
     let seen = noted
         .seen
@@ -981,22 +981,22 @@ fn backend_change_carries_the_operation_id() -> Result<(), Box<dyn std::error::E
 
 #[test]
 fn backend_replaces_the_private_tree() -> Result<(), Box<dyn std::error::Error>> {
-    use sandbox::{HostError, files::backend::Backend};
+    use runtime::{HostError, files::backend::Backend};
     let memory = Arc::new(Memory::default());
     let backend: Arc<dyn Backend> = memory.clone();
     let tool = |backend: &Arc<dyn Backend>| {
-        sandbox::Tool::from(sandbox::FsOptions {
+        runtime::Tool::from(runtime::FsOptions {
             backend: Some(Arc::clone(backend)),
             ..Default::default()
         })
     };
-    let refused = Sandbox::create(sandbox::Create {
-        store: Some(sandbox::Store::memory()?),
+    let refused = Runtime::create(runtime::Create {
+        store: Some(runtime::Store::memory()?),
         tools: vec![tool(&backend)],
         ..Default::default()
     });
     assert!(matches!(refused, Err(HostError::Unsupported)));
-    let owner = Sandbox::create(sandbox::Create {
+    let owner = Runtime::create(runtime::Create {
         files: vec![("/work/seed".into(), b"S".to_vec())],
         tools: vec![tool(&backend)],
         ..Default::default()
@@ -1032,7 +1032,7 @@ fn backend_replaces_the_private_tree() -> Result<(), Box<dyn std::error::Error>>
     assert_eq!(memory.get("/copy/docs"), Some(None));
     assert_eq!(memory.get("/binary"), Some(Some(vec![111, 107, 0, 255])));
     assert!(memory.map().keys().all(|key| !key.starts_with("/work")));
-    // A write the storage makes outside the sandbox reaches the next read.
+    // A write the storage makes outside the runtime reaches the next read.
     memory
         .map()
         .insert("/seed".into(), Some(b"outside".to_vec()));
@@ -1055,12 +1055,12 @@ fn backend_replaces_the_private_tree() -> Result<(), Box<dyn std::error::Error>>
 #[cfg(feature = "node")]
 #[test]
 fn private_node_workspace_follows_the_view() -> Result<(), Box<dyn std::error::Error>> {
-    let owner = Sandbox::new()?;
+    let owner = Runtime::new()?;
     owner.fs.mkdir(b"dir", false).block()?;
     owner.fs.append_file(b"other", b"hidden").block()?;
-    let view = owner.scope(sandbox::Scope {
+    let view = owner.scope(runtime::Scope {
         cwd: Some("/work/dir".into()),
-        permissions: Some(sandbox::files::Permissions {
+        permissions: Some(runtime::files::Permissions {
             read: Some(vec!["/work/dir".into()]),
             write: Some(vec!["/work/dir".into()]),
             ..Default::default()
@@ -1110,16 +1110,16 @@ fn private_node_workspace_follows_the_view() -> Result<(), Box<dyn std::error::E
 }
 
 #[test]
-fn private_volume_transcript() -> Result<(), sandbox::HostError> {
-    use sandbox::files::{Commit, Permissions, Target};
-    let sandbox = Sandbox::create_lite(sandbox::Create {
+fn private_volume_transcript() -> Result<(), runtime::HostError> {
+    use runtime::files::{Commit, Permissions, Target};
+    let runtime = Runtime::create_lite(runtime::Create {
         files: vec![("/work/log".into(), b"A".to_vec())],
-        tools: vec![sandbox::fs()],
+        tools: vec![runtime::fs()],
         ..Default::default()
     })?;
-    assert_eq!(sandbox.capabilities().languages, Vec::<String>::new());
-    assert!(matches!(sandbox.js.spawn("text(1)"), Err(Error::Denied)));
-    let reader = sandbox.scope(sandbox::Scope {
+    assert_eq!(runtime.capabilities().languages, Vec::<String>::new());
+    assert!(matches!(runtime.js.spawn("text(1)"), Err(Error::Denied)));
+    let reader = runtime.scope(runtime::Scope {
         permissions: Some(Permissions {
             read: Some(vec!["/work".into()]),
             ..Default::default()
@@ -1127,20 +1127,20 @@ fn private_volume_transcript() -> Result<(), sandbox::HostError> {
         ..Default::default()
     })?;
     let first = reader
-        .scope(sandbox::Scope::default())?
+        .scope(runtime::Scope::default())?
         .fs
         .read_text("log", None)
         .block()?;
     assert_eq!(first.text, "A");
     assert_eq!(
         reader.fs.edit(&first.file, "A", "X", false).block(),
-        Err(sandbox::HostError::Denied)
+        Err(runtime::HostError::Denied)
     );
     assert_eq!(
         reader.fs.append_file(b"log", b"B").block(),
-        Err(sandbox::HostError::Denied)
+        Err(runtime::HostError::Denied)
     );
-    let bare = reader.scope(sandbox::Scope {
+    let bare = reader.scope(runtime::Scope {
         permissions: Some(Permissions {
             read: Some(vec![]),
             write: Some(vec![]),
@@ -1150,32 +1150,32 @@ fn private_volume_transcript() -> Result<(), sandbox::HostError> {
     })?;
     assert_eq!(
         bare.fs.read_text("log", None).block(),
-        Err(sandbox::HostError::Denied)
+        Err(runtime::HostError::Denied)
     );
     assert!(matches!(
-        reader.scope(sandbox::Scope {
+        reader.scope(runtime::Scope {
             permissions: Some(Permissions {
                 write: Some(vec!["/work".into()]),
                 ..Default::default()
             }),
             ..Default::default()
         }),
-        Err(sandbox::HostError::Denied)
+        Err(runtime::HostError::Denied)
     ));
     assert_eq!(reader.fs.read_text("log", None).block()?, first);
-    let peer = sandbox.scope(sandbox::Scope::default())?;
+    let peer = runtime.scope(runtime::Scope::default())?;
     assert!(matches!(
         peer.fs.append_file(b"/work/log", b"B").block()?,
         Commit::Committed { .. }
     ));
     assert_eq!(
-        sandbox.fs.edit(&first.file, "A", "X", false).block()?,
+        runtime.fs.edit(&first.file, "A", "X", false).block()?,
         Commit::Conflict
     );
     let second = reader.fs.read_text("log", None).block()?;
     assert_eq!(second.text, "AB");
     assert_ne!(first.file.version, second.file.version);
-    let fresh = sandbox.fs.edit(&second.file, "A", "X", false).block()?;
+    let fresh = runtime.fs.edit(&second.file, "A", "X", false).block()?;
     assert_eq!(reader.fs.read_file(b"log", None).block()?, b"XB");
     let current = reader.fs.read_text("log", None).block()?;
     assert!(current.file.whole);
@@ -1186,12 +1186,12 @@ fn private_volume_transcript() -> Result<(), sandbox::HostError> {
             version: current.file.version
         }
     );
-    let reset = sandbox
+    let reset = runtime
         .fs
         .write_text(Target::File(&current.file), "A")
         .block()?;
     assert_eq!(
-        sandbox.fs.edit(&first.file, "A", "X", false).block()?,
+        runtime.fs.edit(&first.file, "A", "X", false).block()?,
         Commit::Conflict
     );
     let reverted = reader.fs.read_text("log", None).block()?;
@@ -1204,53 +1204,53 @@ fn private_volume_transcript() -> Result<(), sandbox::HostError> {
         }
     );
     assert!(matches!(
-        sandbox
+        runtime
             .fs
             .write_text(Target::Path("lines"), "A\nA")
             .block()?,
         Commit::Committed { .. }
     ));
     assert_eq!(
-        sandbox.fs.write_text(Target::Path("lines"), "B").block()?,
+        runtime.fs.write_text(Target::Path("lines"), "B").block()?,
         Commit::Conflict
     );
     let line = reader.fs.read_text("lines", Some((2, 1))).block()?;
     assert!(!line.file.whole);
     assert!(!line.truncated);
     assert!(matches!(
-        sandbox.fs.edit(&line.file, "A", "X", false).block()?,
+        runtime.fs.edit(&line.file, "A", "X", false).block()?,
         Commit::Committed { .. }
     ));
     assert_eq!(reader.fs.read_text("lines", None).block()?.text, "A\nX");
-    sandbox.close();
+    runtime.close();
     assert_eq!(
         reader.fs.read_text("log", None).block(),
-        Err(sandbox::HostError::Closed)
+        Err(runtime::HostError::Closed)
     );
     Ok(())
 }
 
 #[test]
-fn private_reads_own_split_ranges_through_eof() -> Result<(), sandbox::HostError> {
-    use sandbox::files::Mode;
+fn private_reads_own_split_ranges_through_eof() -> Result<(), runtime::HostError> {
+    use runtime::files::Mode;
     // Split one scalar across two 192 KiB slabs. The last read requests more than remains.
     let prefix = "x".repeat((192 << 10) - 2);
     let contents = format!("{prefix}🦀\nlast");
-    let sandbox = Sandbox::create_lite(sandbox::Create {
+    let runtime = Runtime::create_lite(runtime::Create {
         files: vec![("/work/data".into(), contents.as_bytes().to_vec())],
-        tools: vec![sandbox::fs()],
+        tools: vec![runtime::fs()],
         ..Default::default()
     })?;
-    let text = sandbox.fs.read_text("data", Some((1, 1))).block()?;
-    let bytes = sandbox
+    let text = runtime.fs.read_text("data", Some((1, 1))).block()?;
+    let bytes = runtime
         .fs
         .read_file(b"data", Some((prefix.len() as u64, u32::MAX)))
         .block()?;
-    sandbox
+    runtime
         .fs
         .write_file(b"data", b"short", Mode::Replace)
         .block()?;
-    sandbox.close();
+    runtime.close();
     assert_eq!(bytes, "🦀\nlast".as_bytes());
     assert_eq!(text.text, format!("{prefix}🦀\n"));
     assert_eq!(text.file.end_byte, (192 << 10) + 3);
@@ -1258,40 +1258,40 @@ fn private_reads_own_split_ranges_through_eof() -> Result<(), sandbox::HostError
 }
 
 #[test]
-fn private_writers_share_one_version() -> Result<(), sandbox::HostError> {
-    use sandbox::files::{Commit, Mode};
-    let sandbox = Sandbox::create(sandbox::Create {
-        tools: vec![sandbox::fs(), sandbox::javascript()],
+fn private_writers_share_one_version() -> Result<(), runtime::HostError> {
+    use runtime::files::{Commit, Mode};
+    let runtime = Runtime::create(runtime::Create {
+        tools: vec![runtime::fs(), runtime::javascript()],
         ..Default::default()
     })?;
-    sandbox
+    runtime
         .fs
         .write_file(b"log", b"start", Mode::Create)
         .block()?;
-    let before = sandbox.fs.read_text("log", None).block()?;
-    let a = sandbox.scope(sandbox::Scope::default())?;
-    let b = sandbox.scope(sandbox::Scope::default())?;
+    let before = runtime.fs.read_text("log", None).block()?;
+    let a = runtime.scope(runtime::Scope::default())?;
+    let b = runtime.scope(runtime::Scope::default())?;
     let (one, two) = thread::scope(|s| {
         let first = s.spawn(|| a.fs.edit(&before.file, "start", "left", false).block());
         let other = b.fs.edit(&before.file, "start", "right", false).block();
         (first.join(), other)
     });
-    let one = one.map_err(|_| sandbox::HostError::Unsupported)??;
+    let one = one.map_err(|_| runtime::HostError::Unsupported)??;
     let two = two?;
     let text = match (one, two) {
         (Commit::Committed { .. }, Commit::Conflict) => "left",
         (Commit::Conflict, Commit::Committed { .. }) => "right",
-        _ => return Err(sandbox::HostError::Unsupported),
+        _ => return Err(runtime::HostError::Unsupported),
     };
-    assert_eq!(sandbox.fs.read_text("log", None).block()?.text, text);
+    assert_eq!(runtime.fs.read_text("log", None).block()?.text, text);
     Ok(())
 }
 
 #[test]
 fn guest_file_requests_are_validated_before_the_volume() -> Result<(), Box<dyn std::error::Error>> {
     // The sequence and its results follow the TypeScript suite's guest request table.
-    let owner = Sandbox::create(
-        sandbox::Create::default().files(vec![("/work/a".into(), b"hello".to_vec())]),
+    let owner = Runtime::create(
+        runtime::Create::default().files(vec![("/work/a".into(), b"hello".to_vec())]),
     )?;
     let run = wait(owner.js.exec(
         r"
@@ -1428,7 +1428,7 @@ const GUEST_ACTIONS: &str = r"
 
 #[test]
 fn guest_file_actions_match_the_rust_api() -> Result<(), Box<dyn std::error::Error>> {
-    let owner = Sandbox::new()?;
+    let owner = Runtime::new()?;
     let run = wait(owner.js.exec(GUEST_ACTIONS))?;
     let failed = "E:Tool failed";
     let expected = json!([
@@ -1477,7 +1477,7 @@ fn guest_file_actions_match_the_rust_api() -> Result<(), Box<dyn std::error::Err
     // A name that is not UTF-8 has no guest form, so listings refuse it.
     owner
         .fs
-        .write_file(b"\xff", b"", sandbox::files::Mode::Create)
+        .write_file(b"\xff", b"", runtime::files::Mode::Create)
         .block()?;
     let names = wait(owner.js.exec(
         "for (const f of [() => tools.fs.readdir('.'), () => tools.fs.glob('*'),
@@ -1489,17 +1489,17 @@ fn guest_file_actions_match_the_rust_api() -> Result<(), Box<dyn std::error::Err
 }
 
 #[test]
-fn observations_check_machine_freshness_range_and_coverage() -> Result<(), sandbox::HostError> {
-    use sandbox::{
+fn observations_check_machine_freshness_range_and_coverage() -> Result<(), runtime::HostError> {
+    use runtime::{
         HostError,
         files::{Commit, File, Target},
     };
     // The cases follow the TypeScript suite's observation checks.
     let create = || {
-        Sandbox::create(
-            sandbox::Create::default()
+        Runtime::create(
+            runtime::Create::default()
                 .files(vec![("/work/a".into(), b"aaa\naaa".to_vec())])
-                .tools(vec![sandbox::fs()]),
+                .tools(vec![runtime::fs()]),
         )
     };
     let (os, other) = (create()?, create()?);
@@ -1562,13 +1562,13 @@ fn observations_check_machine_freshness_range_and_coverage() -> Result<(), sandb
 }
 
 #[test]
-fn binary_ranges_are_owned_and_text_is_strict() -> Result<(), sandbox::HostError> {
-    use sandbox::{
+fn binary_ranges_are_owned_and_text_is_strict() -> Result<(), runtime::HostError> {
+    use runtime::{
         HostError,
         files::{Commit, Mode},
     };
     // The cases follow the TypeScript suite's readFile checks.
-    let os = Sandbox::create(sandbox::Create::default().tools(vec![sandbox::fs()]))?;
+    let os = Runtime::create(runtime::Create::default().tools(vec![runtime::fs()]))?;
     let path = [255];
     let Commit::Committed { paths, .. } = os
         .fs
@@ -1620,16 +1620,16 @@ fn binary_ranges_are_owned_and_text_is_strict() -> Result<(), sandbox::HostError
 }
 
 #[test]
-fn malformed_paths_seeds_and_roots_fail_before_changes() -> Result<(), sandbox::HostError> {
-    use sandbox::{
+fn malformed_paths_seeds_and_roots_fail_before_changes() -> Result<(), runtime::HostError> {
+    use runtime::{
         HostError,
         files::{Permissions, Target},
     };
     let seeded = |files: Vec<(String, Vec<u8>)>| {
-        Sandbox::create(
-            sandbox::Create::default()
+        Runtime::create(
+            runtime::Create::default()
                 .files(files)
-                .tools(vec![sandbox::fs()]),
+                .tools(vec![runtime::fs()]),
         )
     };
     assert!(matches!(
@@ -1659,7 +1659,7 @@ fn malformed_paths_seeds_and_roots_fail_before_changes() -> Result<(), sandbox::
         Err(HostError::NotFound)
     );
     let read = |roots: Vec<String>| {
-        os.scope(sandbox::Scope {
+        os.scope(runtime::Scope {
             permissions: Some(Permissions {
                 read: Some(roots),
                 ..Default::default()
@@ -1676,7 +1676,7 @@ fn malformed_paths_seeds_and_roots_fail_before_changes() -> Result<(), sandbox::
     let two = read(vec!["/work/a".into(), "/work/b".into()])?;
     assert_eq!(
         two.capabilities().permissions,
-        Some(sandbox::files::Roots {
+        Some(runtime::files::Roots {
             read: vec!["/work/a".into(), "/work/b".into()],
             write: vec![],
         })
@@ -1685,10 +1685,10 @@ fn malformed_paths_seeds_and_roots_fail_before_changes() -> Result<(), sandbox::
 }
 
 #[test]
-fn write_past_the_file_limit_keeps_the_old_observation() -> Result<(), sandbox::HostError> {
-    use sandbox::{HostError, files::Commit};
+fn write_past_the_file_limit_keeps_the_old_observation() -> Result<(), runtime::HostError> {
+    use runtime::{HostError, files::Commit};
     // A file holds at most 16 MiB, as in the TypeScript suite.
-    let os = Sandbox::create(sandbox::Create::default().tools(vec![sandbox::fs()]))?;
+    let os = Runtime::create(runtime::Create::default().tools(vec![runtime::fs()]))?;
     os.fs
         .append_file(b"limit", "a\n".repeat(8 << 20).as_bytes())
         .block()?;
@@ -1718,18 +1718,18 @@ fn write_past_the_file_limit_keeps_the_old_observation() -> Result<(), sandbox::
 }
 
 #[test]
-fn an_absolute_observation_survives_a_change_of_directory() -> Result<(), sandbox::HostError> {
-    use sandbox::{HostError, files::Commit};
-    let os = Sandbox::create(
-        sandbox::Create::default()
+fn an_absolute_observation_survives_a_change_of_directory() -> Result<(), runtime::HostError> {
+    use runtime::{HostError, files::Commit};
+    let os = Runtime::create(
+        runtime::Create::default()
             .files(vec![
                 ("/work/a/log".into(), b"A".to_vec()),
                 ("/work/b/log".into(), b"B".to_vec()),
             ])
-            .tools(vec![sandbox::fs()]),
+            .tools(vec![runtime::fs()]),
     )?;
     let cwd = |path: &str| {
-        os.scope(sandbox::Scope {
+        os.scope(runtime::Scope {
             cwd: Some(path.into()),
             ..Default::default()
         })
@@ -1750,54 +1750,54 @@ fn an_absolute_observation_survives_a_change_of_directory() -> Result<(), sandbo
 
 /// Reports one stat below the root, lists an invalid name and refuses every other call.
 struct Refusing {
-    stat: Result<sandbox::files::backend::Stat, sandbox::files::backend::Failure>,
-    failure: sandbox::files::backend::Failure,
+    stat: Result<runtime::files::backend::Stat, runtime::files::backend::Failure>,
+    failure: runtime::files::backend::Failure,
 }
 
-impl sandbox::files::backend::Backend for Refusing {
-    fn read(&self, path: &str) -> Result<Vec<u8>, sandbox::files::backend::Failure> {
+impl runtime::files::backend::Backend for Refusing {
+    fn read(&self, path: &str) -> Result<Vec<u8>, runtime::files::backend::Failure> {
         // The bridge must contain a backend that panics.
         assert_ne!(path, "/panic", "backend panic");
         Err(self.failure)
     }
 
-    fn write(&self, _: &str, _: &[u8]) -> Result<(), sandbox::files::backend::Failure> {
+    fn write(&self, _: &str, _: &[u8]) -> Result<(), runtime::files::backend::Failure> {
         Err(self.failure)
     }
 
     fn list(
         &self,
         _: &str,
-    ) -> Result<Vec<sandbox::files::backend::Entry>, sandbox::files::backend::Failure> {
-        Ok(vec![sandbox::files::backend::Entry {
+    ) -> Result<Vec<runtime::files::backend::Entry>, runtime::files::backend::Failure> {
+        Ok(vec![runtime::files::backend::Entry {
             name: "a/b".into(),
-            kind: sandbox::files::backend::Kind::File,
+            kind: runtime::files::backend::Kind::File,
         }])
     }
 
     fn stat(
         &self,
         _: &str,
-    ) -> Result<sandbox::files::backend::Stat, sandbox::files::backend::Failure> {
+    ) -> Result<runtime::files::backend::Stat, runtime::files::backend::Failure> {
         self.stat
     }
 
-    fn mkdir(&self, _: &str) -> Result<(), sandbox::files::backend::Failure> {
+    fn mkdir(&self, _: &str) -> Result<(), runtime::files::backend::Failure> {
         Err(self.failure)
     }
 
-    fn remove(&self, _: &str) -> Result<(), sandbox::files::backend::Failure> {
+    fn remove(&self, _: &str) -> Result<(), runtime::files::backend::Failure> {
         Err(self.failure)
     }
 
-    fn rename(&self, _: &str, _: &str) -> Result<(), sandbox::files::backend::Failure> {
+    fn rename(&self, _: &str, _: &str) -> Result<(), runtime::files::backend::Failure> {
         Err(self.failure)
     }
 }
 
 #[test]
-fn backend_refusals_keep_their_kind() -> Result<(), sandbox::HostError> {
-    use sandbox::{
+fn backend_refusals_keep_their_kind() -> Result<(), runtime::HostError> {
+    use runtime::{
         HostError,
         files::{
             Mode,
@@ -1805,10 +1805,10 @@ fn backend_refusals_keep_their_kind() -> Result<(), sandbox::HostError> {
         },
     };
     let serve = |stat, failure| {
-        let backend: Arc<dyn sandbox::files::backend::Backend> =
+        let backend: Arc<dyn runtime::files::backend::Backend> =
             Arc::new(Refusing { stat, failure });
-        Sandbox::create_lite(sandbox::Create::default().tools(vec![
-            sandbox::FsOptions {
+        Runtime::create_lite(runtime::Create::default().tools(vec![
+            runtime::FsOptions {
                 backend: Some(backend),
                 ..Default::default()
             }
@@ -1897,12 +1897,12 @@ struct StatOnly {
     read_only: bool,
 }
 
-impl sandbox::files::backend::Backend for StatOnly {
+impl runtime::files::backend::Backend for StatOnly {
     fn stat(
         &self,
         path: &str,
-    ) -> Result<sandbox::files::backend::Stat, sandbox::files::backend::Failure> {
-        use sandbox::files::backend::{Failure, Kind, Stat};
+    ) -> Result<runtime::files::backend::Stat, runtime::files::backend::Failure> {
+        use runtime::files::backend::{Failure, Kind, Stat};
         match path {
             "/" | "/d" => Ok(Stat {
                 kind: Kind::Directory,
@@ -1923,12 +1923,12 @@ impl sandbox::files::backend::Backend for StatOnly {
 }
 
 #[test]
-fn backend_defaults_refuse_what_a_backend_leaves_out() -> Result<(), sandbox::HostError> {
-    use sandbox::{HostError, files::Mode};
-    let mount = |read_only| -> Result<Sandbox, sandbox::HostError> {
-        let backend: Arc<dyn sandbox::files::backend::Backend> = Arc::new(StatOnly { read_only });
-        Sandbox::create_lite(sandbox::Create::default().tools(vec![
-            sandbox::FsOptions {
+fn backend_defaults_refuse_what_a_backend_leaves_out() -> Result<(), runtime::HostError> {
+    use runtime::{HostError, files::Mode};
+    let mount = |read_only| -> Result<Runtime, runtime::HostError> {
+        let backend: Arc<dyn runtime::files::backend::Backend> = Arc::new(StatOnly { read_only });
+        Runtime::create_lite(runtime::Create::default().tools(vec![
+            runtime::FsOptions {
                 mounts: vec![("/repo".into(), backend)],
                 ..Default::default()
             }
@@ -1961,9 +1961,9 @@ fn backend_defaults_refuse_what_a_backend_leaves_out() -> Result<(), sandbox::Ho
     assert_eq!(changes.directories, ["/m"]);
     assert_eq!(changes.version, None);
     // A backend without `stat` fails every lookup under its mount as storage.
-    let blank: Arc<dyn sandbox::files::backend::Backend> = Arc::new(Blank);
-    let empty = Sandbox::create_lite(sandbox::Create::default().tools(vec![
-        sandbox::FsOptions {
+    let blank: Arc<dyn runtime::files::backend::Backend> = Arc::new(Blank);
+    let empty = Runtime::create_lite(runtime::Create::default().tools(vec![
+        runtime::FsOptions {
             mounts: vec![("/repo".into(), blank)],
             ..Default::default()
         }
@@ -1979,12 +1979,12 @@ fn backend_defaults_refuse_what_a_backend_leaves_out() -> Result<(), sandbox::Ho
 // Leaves every method to the trait's defaults.
 struct Blank;
 
-impl sandbox::files::backend::Backend for Blank {}
+impl runtime::files::backend::Backend for Blank {}
 
 #[cfg(feature = "node")]
 #[test]
 fn node_fs_maps_each_request_to_the_private_volume() -> Result<(), Box<dyn std::error::Error>> {
-    let owner = Sandbox::new()?;
+    let owner = Runtime::new()?;
     // These bytes encode to base64 with every symbol class: letters, digits, `+` and `/`.
     let run = wait(owner.js.exec(
         r"
@@ -2016,12 +2016,12 @@ fn node_fs_maps_each_request_to_the_private_volume() -> Result<(), Box<dyn std::
     );
     assert_eq!(
         owner.fs.access(b"n/m").block(),
-        Err(sandbox::HostError::NotFound)
+        Err(runtime::HostError::NotFound)
     );
     // A listing with a name that is not UTF-8 has no Node form.
     owner
         .fs
-        .write_file(b"n/\xff", b"", sandbox::files::Mode::Create)
+        .write_file(b"n/\xff", b"", runtime::files::Mode::Create)
         .block()?;
     let refused = wait(owner.js.exec(
         "try { require('node:fs').readdirSync('n'); text('listed') } catch { text('refused') }",
@@ -2075,7 +2075,7 @@ const GUEST_ERRORS: &str = r"
 
 #[test]
 fn guest_file_errors_name_their_code() -> Result<(), Box<dyn std::error::Error>> {
-    let owner = Sandbox::create(sandbox::Create::default().files(vec![
+    let owner = Runtime::create(runtime::Create::default().files(vec![
         ("/work/f".into(), b"x".to_vec()),
         ("/work/d/e".into(), b"e".to_vec()),
     ]))?;
@@ -2101,7 +2101,7 @@ fn guest_file_errors_name_their_code() -> Result<(), Box<dyn std::error::Error>>
 #[test]
 fn node_requests_outside_the_protocol_are_denied() -> Result<(), Box<dyn std::error::Error>> {
     let owner =
-        Sandbox::create(sandbox::Create::default().files(vec![("/work/f".into(), b"x".to_vec())]))?;
+        Runtime::create(runtime::Create::default().files(vec![("/work/f".into(), b"x".to_vec())]))?;
     // The bridge throws one message for every malformed request and every one the policy
     // declines. A volume failure answers its Node code, and a read outside the grants answers
     // that nothing is there, so `existsSync` returns false.
@@ -2132,7 +2132,7 @@ fn node_requests_outside_the_protocol_are_denied() -> Result<(), Box<dyn std::er
     Ok(())
 }
 
-/// A fixed sandbox clock: 2023-11-14T22:13:20Z.
+/// A fixed runtime clock: 2023-11-14T22:13:20Z.
 const NOW: f64 = 1_700_000_000_000.0;
 
 fn fixed_clock() -> zembed::Clock {
@@ -2143,12 +2143,12 @@ fn fixed_clock() -> zembed::Clock {
 }
 
 #[test]
-fn metadata_stamps_the_clock_and_links_stay_inside_grants() -> Result<(), sandbox::HostError> {
-    use sandbox::{
+fn metadata_stamps_the_clock_and_links_stay_inside_grants() -> Result<(), runtime::HostError> {
+    use runtime::{
         HostError,
         files::{Dirent, FileType, Mode, Permissions, Stat},
     };
-    let owner = Sandbox::create(sandbox::Create {
+    let owner = Runtime::create(runtime::Create {
         clock: Some(fixed_clock()),
         files: vec![("/work/secret/key".into(), b"k".to_vec())],
         ..Default::default()
@@ -2211,7 +2211,7 @@ fn metadata_stamps_the_clock_and_links_stay_inside_grants() -> Result<(), sandbo
     fs.symlink(b"../../etc/passwd", b"pub/etc").block()?;
     fs.symlink(b"sub", b"pub/dir").block()?;
     // A link never reaches past the view's grant or the volume's root.
-    let view = owner.scope(sandbox::Scope {
+    let view = owner.scope(runtime::Scope {
         permissions: Some(Permissions {
             read: Some(vec!["/work/pub".into()]),
             write: Some(vec!["/work/pub".into()]),
@@ -2260,15 +2260,15 @@ fn metadata_stamps_the_clock_and_links_stay_inside_grants() -> Result<(), sandbo
 
 #[test]
 fn metadata_survives_a_store() -> Result<(), Box<dyn std::error::Error>> {
-    use sandbox::files::{Commit, FileType, Mode, Target};
-    let store = sandbox::Store::memory()?;
-    let options = || sandbox::Create {
+    use runtime::files::{Commit, FileType, Mode, Target};
+    let store = runtime::Store::memory()?;
+    let options = || runtime::Create {
         clock: Some(fixed_clock()),
         store: Some(store.clone()),
         ..Default::default()
     };
     {
-        let owner = Sandbox::create(options())?;
+        let owner = Runtime::create(options())?;
         let fs = &owner.fs;
         fs.write_file(b"run.sh", b"echo one\n", Mode::Upsert)
             .block()?;
@@ -2280,7 +2280,7 @@ fn metadata_survives_a_store() -> Result<(), Box<dyn std::error::Error>> {
         fs.link(b"run.sh", b"bin/hard").block()?;
         fs.chown(b"bin/hard", 7, 8).block()?;
     }
-    let next = Sandbox::restore(options())?;
+    let next = Runtime::restore(options())?;
     let fs = &next.fs;
     let stat = fs.stat(b"bin/run").block()?;
     assert_eq!(
@@ -2314,7 +2314,7 @@ fn metadata_survives_a_store() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(feature = "node")]
 #[test]
 fn node_fs_sees_the_metadata_and_stamps_the_cell_clock() -> Result<(), Box<dyn std::error::Error>> {
-    let owner = Sandbox::create(sandbox::Create {
+    let owner = Runtime::create(runtime::Create {
         clock: Some(fixed_clock()),
         files: vec![("/work/a".into(), b"hi".to_vec())],
         ..Default::default()
@@ -2354,7 +2354,7 @@ fn node_fs_sees_the_metadata_and_stamps_the_cell_clock() -> Result<(), Box<dyn s
         (0o100_600, 5, 6, 1000.0, 2000.0)
     );
     // A deterministic cell stamps its own clock, which a replay repeats. The clock never reads
-    // earlier than `started_at`, which is past the sandbox clock.
+    // earlier than `started_at`, which is past the runtime clock.
     let cell = owner.js.spawn_with(
         "require('fs').writeFileSync('e', 'x')",
         zembed::SpawnOptions {
@@ -2373,7 +2373,7 @@ fn node_fs_sees_the_metadata_and_stamps_the_cell_clock() -> Result<(), Box<dyn s
 #[cfg(feature = "node")]
 #[test]
 fn guest_metadata_actions_and_node_refusals() -> Result<(), Box<dyn std::error::Error>> {
-    let owner = Sandbox::new()?;
+    let owner = Runtime::new()?;
     // The guest's utimes reads seconds, and 0o100755 and 0o120777 are 33261 and 41471.
     let run = wait(owner.js.exec(
         r"

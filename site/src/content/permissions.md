@@ -11,19 +11,19 @@ flowchart LR
 
 `read` and `write` list absolute path roots, `/work` by default. Naming either replaces both. `env` keeps the named [variables](#environment), and `net` lists exact HTTPS hosts for the [network](#network) tool.
 
-Pass permissions to `Sandbox.create` and narrow them on a [view](#scopes). They never install a tool. A refused path or host throws inside the script, and the run continues.
+Pass permissions to `Runtime.create` and narrow them on a [view](#scopes). They never install a tool. A refused path or host throws inside the script, and the run continues.
 
 **Example: allow one output file.** The script may write only `/work/report.txt`, so its notes write throws.
 
 ```ts
 // Write the report, then try to write notes beside it.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   permissions: { read: ['/work'], write: ['/work/report.txt'] }, // [!code highlight]
 })
 
-const result = await sandbox.js.exec(`
+const result = await runtime.js.exec(`
   await tools.fs.writeFile('report.txt', 'Sales up 4%')
   try {
     await tools.fs.writeFile('notes.txt', 'draft')
@@ -37,15 +37,15 @@ console.log(result.status, result.output)
 
 ```zig
 // Write the report, then try to write notes beside it.
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .permissions = .{
         .read = &.{"/work"},
         .write = &.{"/work/report.txt"}, // [!code highlight]
     },
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
-var result = try sandbox.js.exec(
+var result = try runtime.js.exec(
     \\await tools.fs.writeFile('report.txt', 'Sales up 4%')
     \\try {
     \\  await tools.fs.writeFile('notes.txt', 'draft')
@@ -60,8 +60,8 @@ std.debug.print("{s}\n", .{result.output[0].text});
 
 ```rust
 // Write the report, then try to write notes beside it.
-let sandbox = Sandbox::create(sandbox::Create {
-    permissions: Some(sandbox::files::Permissions {
+let runtime = Runtime::create(runtime::Create {
+    permissions: Some(runtime::files::Permissions {
         read: Some(vec!["/work".into()]),
         write: Some(vec!["/work/report.txt".into()]), // [!code highlight]
         ..Default::default()
@@ -69,7 +69,7 @@ let sandbox = Sandbox::create(sandbox::Create {
     ..Default::default()
 })?;
 
-let result = sandbox
+let result = runtime
     .js
     .exec(
         "
@@ -91,12 +91,12 @@ assert_eq!(
 ```swift
 // Write the report, then try to write notes beside it.
 // [!code highlight:4]
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(
     permissions: Permissions(
       read: ["/work"], write: ["/work/report.txt"])))
 
-let result = try await sandbox.js.exec(
+let result = try await runtime.js.exec(
   """
   await tools.fs.writeFile('report.txt', 'Sales up 4%')
   try {
@@ -114,17 +114,17 @@ The report write succeeds, and the script prints `notes.txt refused`.
 
 ```ts
 // Keep one host on a view, then ask for the other again.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { network } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   permissions: {
     net: ['prices.example.com', 'images.example.com'],
   },
   tools: [network({ transport: fetch })],
 })
 
-const pricing = sandbox.scope({
+const pricing = runtime.scope({
   permissions: { net: ['prices.example.com'] },
 })
 try {
@@ -133,22 +133,22 @@ try {
     permissions: { net: ['images.example.com'] },
   })
 } catch (error) {
-  if (error instanceof Sandbox.HostError) console.log(error.code)
+  if (error instanceof Runtime.HostError) console.log(error.code)
   // denied
 }
 ```
 
 ```zig
 // Keep one host on a view. `Http.send` wraps the application's HTTP client.
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .permissions = .{
         .net = &.{ "prices.example.com", "images.example.com" },
     },
     .tools = &.{sdk.network(.{ .send = Http.send })},
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
-const pricing = try sandbox.scope(.{
+const pricing = try runtime.scope(.{
     .permissions = .{ .net = &.{"prices.example.com"} },
 });
 // [!code highlight:3]
@@ -159,42 +159,42 @@ try std.testing.expectError(error.Denied, pricing.scope(.{
 
 ```rust
 // Keep one host on a view. `http::send` wraps the application's HTTP client.
-let hosts = |names: &[&str]| sandbox::files::Permissions {
+let hosts = |names: &[&str]| runtime::files::Permissions {
     net: Some(names.iter().map(|name| name.to_string()).collect()),
     ..Default::default()
 };
-let sandbox = Sandbox::create(sandbox::Create {
+let runtime = Runtime::create(runtime::Create {
     permissions: Some(hosts(&[
         "prices.example.com",
         "images.example.com",
     ])),
-    tools: vec![sandbox::network(http::send)],
+    tools: vec![runtime::network(http::send)],
     ..Default::default()
 })?;
 
-let pricing = sandbox.scope(sandbox::Scope {
+let pricing = runtime.scope(runtime::Scope {
     permissions: Some(hosts(&["prices.example.com"])),
     ..Default::default()
 })?;
 assert!(matches!(
     // [!code highlight:4]
-    pricing.scope(sandbox::Scope {
+    pricing.scope(runtime::Scope {
         permissions: Some(hosts(&["images.example.com"])),
         ..Default::default()
     }),
-    Err(sandbox::HostError::Denied)
+    Err(runtime::HostError::Denied)
 ));
 ```
 
 ```swift
 // Keep one host on a view. `send` wraps an HTTP client.
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(
     tools: [network(send)],
     permissions: Permissions(
       net: ["prices.example.com", "images.example.com"])))
 
-let pricing = try sandbox.scope(
+let pricing = try runtime.scope(
   Scope(permissions: Permissions(net: ["prices.example.com"])))
 do {
   // [!code highlight:2]

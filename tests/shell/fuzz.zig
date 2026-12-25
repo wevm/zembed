@@ -1,6 +1,6 @@
 //! The shell's fuzz targets: the parser, the interpreter and each language or utility that
 //! reads bytes a script supplies. Every input runs through `shell.process` on a fresh
-//! private volume, as a sandbox runs a script, so a target reaches its parser the way a
+//! private volume, as a runtime runs a script, so a target reaches its parser the way a
 //! caller does.
 //!
 //! An input holds up to three parts split by NUL bytes. The first is the script for the

@@ -5,18 +5,18 @@ use std::{
     pin::pin,
     task::{Context, Poll, Waker},
 };
-use zembed::{Sandbox, Status, json};
+use zembed::{Runtime, Status, json};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let mut session = sandbox.js.new_session()?;
+    let runtime = Runtime::new()?;
+    let mut session = runtime.js.new_session()?;
     let mut turn = session.spawn("const count = await tools.count()")?;
     let checkpoint = turn.snapshot()?;
     drop(turn);
     drop(session);
 
     // Restore the original call rather than dispatching it again.
-    let mut resumed = sandbox.js.session().restore(&checkpoint)?;
+    let mut resumed = runtime.js.session().restore(&checkpoint)?;
     let mut active = resumed.current().ok_or("missing turn")?;
     let id = active.state().pending.first().ok_or("missing call")?.id();
     assert_eq!(active.resolve(id, 41)?.status, Status::Ok);

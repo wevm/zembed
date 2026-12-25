@@ -1,10 +1,10 @@
 # Tools
 
-Tools decide what an agent can do inside a sandbox.
+Tools decide what an agent can do inside a runtime.
 
 ```mermaid
 flowchart LR
-  host["Host<br/>sandbox.tool.action()"] --> handler["One handler"]
+  host["Host<br/>runtime.tool.action()"] --> handler["One handler"]
   guest["Script<br/>tools.tool.action()"] --> handler
 ```
 
@@ -23,18 +23,18 @@ A tool is a named namespace of actions. The host and its scripts call an action 
 
 ```ts
 // Register one action, then call it from the host and a script.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [tool({ name: 'market', actions: { price: () => 21 } })],
 })
 
 // [!code highlight:1]
-console.log(await sandbox.market.price()) // 21
+console.log(await runtime.market.price()) // 21
 
 // [!code highlight:3]
-const result = await sandbox.js.exec(
+const result = await runtime.js.exec(
   'text(2 * await tools.market.price())',
 )
 console.log(result.output) // [{ text: '42', type: 'text' }]
@@ -47,19 +47,19 @@ const Market = struct {
         return .{ .value = "21" };
     }
 };
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{sdk.tool(.{
         .name = "market",
         .actions = &.{.{ .name = "price", .run = Market.price }},
     })},
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
-const answer = try sandbox.invoke(.{ .name = "market.price" }); // [!code highlight]
+const answer = try runtime.invoke(.{ .name = "market.price" }); // [!code highlight]
 std.debug.print("{s}\n", .{answer.value}); // 21
 
 // [!code highlight:4]
-var result = try sandbox.js.exec(
+var result = try runtime.js.exec(
     "text(2 * await tools.market.price())",
     .{},
 );
@@ -69,8 +69,8 @@ std.debug.print("{s}\n", .{result.output[0].text}); // 42
 
 ```rust
 // Register one action, then call it from the host and a script.
-let sandbox = Sandbox::with_tool(
-    sandbox::tool("market")
+let runtime = Runtime::with_tool(
+    runtime::tool("market")
         .action("price", |_, _: zembed::Value| async {
             Ok(zembed::json!(21))
         }),
@@ -78,11 +78,11 @@ let sandbox = Sandbox::with_tool(
 
 // [!code highlight:2]
 let price =
-    sandbox.invoke("market.price", zembed::json!(null)).await?;
+    runtime.invoke("market.price", zembed::json!(null)).await?;
 assert_eq!(price, zembed::json!(21));
 
 // [!code highlight:4]
-let result = sandbox
+let result = runtime
     .js
     .exec("text(2 * await tools.market.price())")
     .await?;
@@ -91,56 +91,56 @@ assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 
 ```swift
 // Register one action, then call it from the host and a script.
-let sandbox = try await Sandbox.with(
+let runtime = try await Runtime.with(
   tool("market").action("price") { _, _ in 21 })
 
-let price = try await sandbox.invoke("market.price") // [!code highlight]
+let price = try await runtime.invoke("market.price") // [!code highlight]
 precondition(price == 21)
 
 // [!code highlight:2]
-let result = try await sandbox.js.exec(
+let result = try await runtime.js.exec(
   "text(2 * await tools.market.price())")
 precondition(result.output == [.text("42")])
 ```
 
 The host reads `21`, and the script prints the quote, `42`.
 
-**Each entry replaces one default.** `Sandbox.create()` installs `js` and `fs`, and a `tools` entry replaces the default of the same name. The lite entry point installs only the listed tools.
+**Each entry replaces one default.** `Runtime.create()` installs `js` and `fs`, and a `tools` entry replaces the default of the same name. The lite entry point installs only the listed tools.
 
-**Example: store files without an interpreter.** A lite sandbox installs only the filesystem, so no JavaScript image loads.
+**Example: store files without an interpreter.** A lite runtime installs only the filesystem, so no JavaScript image loads.
 
 ```ts
 // Install only the filesystem from the lite entry point.
-import { Sandbox } from 'zembed/lite'
+import { Runtime } from 'zembed/lite'
 import { fs } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({ tools: [fs()] }) // [!code highlight]
+await using runtime = await Runtime.create({ tools: [fs()] }) // [!code highlight]
 
-await sandbox.fs.writeText('todo.txt', 'ship docs')
-const todo = await sandbox.fs.readFile('todo.txt', 'utf8')
+await runtime.fs.writeText('todo.txt', 'ship docs')
+const todo = await runtime.fs.readFile('todo.txt', 'utf8')
 
-console.log(sandbox.capabilities.languages, todo) // [] ship docs
+console.log(runtime.capabilities.languages, todo) // [] ship docs
 ```
 
 ```zig
 // Install only the filesystem from the lite entry point.
-var sandbox = try sdk.Sandbox.createLite(init.gpa, init.io, .{ // [!code highlight:3]
+var runtime = try sdk.Runtime.createLite(init.gpa, init.io, .{ // [!code highlight:3]
     .tools = &.{sdk.fs(.{})},
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
-_ = try sandbox.fs.writeText(.{
+_ = try runtime.fs.writeText(.{
     .target = .{ .path = "todo.txt" },
     .text = "ship docs",
 });
 var buf: [16]u8 = undefined;
-const todo = try sandbox.fs.readFile(.{
+const todo = try runtime.fs.readFile(.{
     .path = "todo.txt",
     .buffer = &buf,
 });
 
 std.debug.print("{d} {s}\n", .{
-    sandbox.capabilities.languages.len,
+    runtime.capabilities.languages.len,
     todo,
 });
 // 0 ship docs
@@ -149,58 +149,58 @@ std.debug.print("{d} {s}\n", .{
 ```rust
 // Install only the filesystem from the lite entry point.
 // [!code highlight:3]
-let sandbox = Sandbox::create_lite(
-    sandbox::Create::default().tools(vec![sandbox::fs()]),
+let runtime = Runtime::create_lite(
+    runtime::Create::default().tools(vec![runtime::fs()]),
 )?;
 
-sandbox
+runtime
     .fs
     .write_text(
-        sandbox::files::Target::Path("todo.txt"),
+        runtime::files::Target::Path("todo.txt"),
         "ship docs",
     )
     .await?;
 
-assert!(sandbox.capabilities().languages.is_empty());
+assert!(runtime.capabilities().languages.is_empty());
 assert_eq!(
-    sandbox.fs.read_file(b"todo.txt", None).await?,
+    runtime.fs.read_file(b"todo.txt", None).await?,
     b"ship docs"
 );
 ```
 
 ```swift
 // Install only the filesystem from the lite entry point.
-let sandbox = try await Sandbox.createLite(Create(tools: [fs()])) // [!code highlight]
+let runtime = try await Runtime.createLite(Create(tools: [fs()])) // [!code highlight]
 
-_ = try await sandbox.fs.writeText("todo.txt", "ship docs")
+_ = try await runtime.fs.writeText("todo.txt", "ship docs")
 
-let languages = try sandbox.capabilities().languages
-let todo = try await sandbox.fs.readFile("todo.txt")
+let languages = try runtime.capabilities().languages
+let todo = try await runtime.fs.readFile("todo.txt")
 precondition(languages.isEmpty && todo == Array("ship docs".utf8))
 ```
 
-The sandbox lists no languages and reads back `ship docs`.
+The runtime lists no languages and reads back `ship docs`.
 
 **Example: add the Node library beside a custom tool.** The list configures JavaScript and adds `market`, and the default filesystem stays.
 
 ```ts
 // Replace the default JavaScript and add a custom tool.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { javascript, tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [
     javascript({ lib: ['node'] }), // [!code highlight:2]
     tool({ name: 'market', actions: { price: () => 21 } }),
   ],
 })
 
-await sandbox.js.exec(`
+await runtime.js.exec(`
   const price = await tools.market.price()
   require('node:fs').writeFileSync('price.txt', String(price))
 `)
 
-console.log(await sandbox.fs.readFile('price.txt', 'utf8')) // 21
+console.log(await runtime.fs.readFile('price.txt', 'utf8')) // 21
 ```
 
 ```zig
@@ -211,7 +211,7 @@ const Market = struct {
         return .{ .value = "21" };
     }
 };
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{
         sdk.javascript(.{ .lib = &.{.node} }), // [!code highlight:5]
         sdk.tool(.{
@@ -220,16 +220,16 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
         }),
     },
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
-var run = try sandbox.js.exec(
+var run = try runtime.js.exec(
     \\const price = await tools.market.price()
     \\require('node:fs').writeFileSync('price.txt', String(price))
 , .{});
 defer run.deinit();
 
 var buf: [8]u8 = undefined;
-const price = try sandbox.fs.readFile(.{
+const price = try runtime.fs.readFile(.{
     .path = "price.txt",
     .buffer = &buf,
 });
@@ -239,21 +239,21 @@ std.debug.print("{s}\n", .{price}); // 21
 ```rust
 // Replace the default JavaScript and add a custom tool.
 // Enable the node feature.
-let sandbox =
-    Sandbox::create(sandbox::Create::default().tools(vec![
+let runtime =
+    Runtime::create(runtime::Create::default().tools(vec![
         // [!code highlight:9]
-        sandbox::JavaScriptOptions {
-            lib: vec![sandbox::Library::Node],
+        runtime::JavaScriptOptions {
+            lib: vec![runtime::Library::Node],
             ..Default::default()
         }
         .into(),
-        sandbox::tool("market")
+        runtime::tool("market")
             .action("price", |_, _: zembed::Value| async {
                 Ok(zembed::json!(21))
             }),
     ]))?;
 
-sandbox
+runtime
     .js
     .exec(
         "
@@ -263,26 +263,26 @@ sandbox
     )
     .await?;
 
-assert_eq!(sandbox.fs.read_file(b"price.txt", None).await?, b"21");
+assert_eq!(runtime.fs.read_file(b"price.txt", None).await?, b"21");
 ```
 
 ```swift
 // Replace the default JavaScript and add a custom tool.
 // Build the xcframework with -Dlib=node.
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(tools: [
     // [!code highlight:2]
     javascript(JavaScriptOptions(lib: [.node])),
     tool("market").action("price") { _, _ in 21 },
   ]))
 
-_ = try await sandbox.js.exec(
+_ = try await runtime.js.exec(
   """
   const price = await tools.market.price()
   require('node:fs').writeFileSync('price.txt', String(price))
   """)
 
-let price = try await sandbox.fs.readFile("price.txt")
+let price = try await runtime.fs.readFile("price.txt")
 precondition(price == Array("21".utf8))
 ```
 

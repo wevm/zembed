@@ -10,9 +10,9 @@ The module is pure. It reads no clock, opens no file and allocates nothing. Ever
 
 **Native builds embed every file, and Wasm modules embed English alone.** `data.Embedded(true)` holds the 59 locale files and `locale.zint` (7,952,918 bytes) in read-only data. `data.Embedded(false)` holds `en`, the five `en-*` files and `locale.zint` (872,358 bytes). Every build embeds `collation.zint` (300,492 bytes) and `zones.zint` (247,732 bytes) once, beside them, and only the Intl modules link any of them. A bare native cell, `zembed-cell` and the image builder format over every embedded file.
 
-**A sandbox serves English and the files its host supplies.** `data.Set` reads a supplied file first and an embedded English file second, on every target, so native and Wasm sandboxes format alike. A host supplies each file under the tag its header names, as `javascript({ locales: { de } })` in TypeScript. `data.check` rejects a damaged header or directory, another kind, a body whose SHA-256 differs from the header's, and another tag.
+**A runtime serves English and the files its host supplies.** `data.Set` reads a supplied file first and an embedded English file second, on every target, so native and Wasm runtimes format alike. A host supplies each file under the tag its header names, as `javascript({ locales: { de } })` in TypeScript. `data.check` rejects a damaged header or directory, another kind, a body whose SHA-256 differs from the header's, and another tag.
 
-**A native sandbox can name every embedded file.** `data.Builtin` lists the 59 locale files as supplied files, which the SDKs offer as `locales.builtin`. A build with the formatter borrows each file in place, and one without holds each 96-byte header, which binds snapshots alike. Wasm modules lack the files, so they lack the list.
+**A native runtime can name every embedded file.** `data.Builtin` lists the 59 locale files as supplied files, which the SDKs offer as `locales.builtin`. A build with the formatter borrows each file in place, and one without holds each 96-byte header, which binds snapshots alike. Wasm modules lack the files, so they lack the list.
 
 **The list skips `data.check`.** A comptime pass checks each header's magic, version, kind and tag, and `zig build tidy` checks each body against its header's SHA-256. A snapshot then binds each tag and sum as supplying the file by hand does.
 
@@ -20,7 +20,7 @@ The module is pure. It reads no clock, opens no file and allocates nothing. Ever
 
 **A snapshot binds the set.** It ends with each supplied tag and SHA-256. A restore under other, missing or extra files refuses with `StaleSnapshot`, and its message names the first cause: `locale de-DE differs`, `locale de-DE missing` or `locale fr extra`.
 
-**A supplied file costs its size once per sandbox.** The sandbox copies each file into its memory at creation, and every cell reads that copy. The 53 non-English files take 578 to 377,776 bytes, 133,595 on average, and `de.zint` takes 237,076. Han collation orders and date tables make `zh.zint` the largest.
+**A supplied file costs its size once per runtime.** The runtime copies each file into its memory at creation, and every cell reads that copy. The 53 non-English files take 578 to 377,776 bytes, 133,595 on average, and `de.zint` takes 237,076. Han collation orders and date tables make `zh.zint` the largest.
 
 | Offset | Field |
 | --- | --- |

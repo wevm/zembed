@@ -4,20 +4,20 @@ use std::{
     error::Error,
     io::{self, Write},
 };
-use zembed::{Output, Sandbox, sandbox};
+use zembed::{Output, Runtime, runtime};
 
 fn main() -> Result<(), Box<dyn Error>> {
     support::block_on(run())
 }
 
 async fn run() -> Result<(), Box<dyn Error>> {
-    let sandbox = Sandbox::create(
-        sandbox::Create::default().tools(vec![sandbox::javascript(), sandbox::sh()]),
+    let runtime = Runtime::create(
+        runtime::Create::default().tools(vec![runtime::javascript(), runtime::sh()]),
     )?;
 
     // Each script borrows half the fuel its cell holds, so the hung build stops at its loan
     // and the cell keeps the rest for the lint.
-    let result = sandbox
+    let result = runtime
         .js
         .exec_with(
             "
@@ -25,7 +25,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     const lint = await tools.sh.exec('echo clean')
     text(build + ' ' + lint.stdout)
 ",
-            sandbox::Exec::default().fuel(2_000_000),
+            runtime::Exec::default().fuel(2_000_000),
         )
         .await?;
     let Some(Output::Text(text)) = result.output.first() else {

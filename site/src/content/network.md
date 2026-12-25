@@ -22,10 +22,10 @@ Register the transport with `network()`. Guest `fetch` needs the `web` or `node`
 
 ```ts
 // Register a transport, then fetch through it from a script.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { javascript, network } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   permissions: { net: ['api.example.org'] },
   tools: [
     javascript({ lib: ['web'] }),
@@ -33,7 +33,7 @@ await using sandbox = await Sandbox.create({
   ],
 })
 
-const result = await sandbox.js.exec(`
+const result = await runtime.js.exec(`
   const res = await fetch('https://api.example.org/price')
   text(2 * Number(await res.text()))
 `)
@@ -43,22 +43,22 @@ console.log(result.output) // [{ type: 'text', text: '42' }]
 ```zig
 // Register a transport, then fetch through it from a script.
 const Price = struct {
-    fn send(_: ?*anyopaque, _: std.Io, hop: sdk.Sandbox.Network.Hop) std.Io.Cancelable!sdk.Sandbox.Network.Reply {
+    fn send(_: ?*anyopaque, _: std.Io, hop: sdk.Runtime.Network.Hop) std.Io.Cancelable!sdk.Runtime.Network.Reply {
         const body = hop.allocator.dupe(u8, "21") catch return .{ .message = "Tool failed" };
         return .{ .response = .{ .status = 200, .body = body } };
     }
 };
 
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .permissions = .{ .net = &.{"api.example.org"} },
     .tools = &.{
         sdk.javascript(.{ .lib = &.{.web} }),
         sdk.network(.{ .send = Price.send }), // [!code highlight]
     },
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
-var result = try sandbox.js.exec(
+var result = try runtime.js.exec(
     \\const res = await fetch('https://api.example.org/price')
     \\text(2 * Number(await res.text()))
 , .{});
@@ -69,10 +69,10 @@ std.debug.print("{s}\n", .{result.output[0].text}); // 42
 ```rust
 // Register a transport, then fetch through it from a script.
 use zembed::net::Response;
-use zembed::sandbox::{JavaScriptOptions, Library};
+use zembed::runtime::{JavaScriptOptions, Library};
 
-let sandbox = Sandbox::create(sandbox::Create {
-    permissions: Some(sandbox::files::Permissions {
+let runtime = Runtime::create(runtime::Create {
+    permissions: Some(runtime::files::Permissions {
         net: Some(vec!["api.example.org".into()]),
         ..Default::default()
     }),
@@ -83,7 +83,7 @@ let sandbox = Sandbox::create(sandbox::Create {
         }
         .into(),
         // [!code highlight:7]
-        sandbox::network(|_| async {
+        runtime::network(|_| async {
             Ok(Response {
                 status: 200,
                 location: None,
@@ -94,7 +94,7 @@ let sandbox = Sandbox::create(sandbox::Create {
     ..Default::default()
 })?;
 
-let result = sandbox
+let result = runtime
     .js
     .exec(
         "const res = await fetch('https://api.example.org/price')
@@ -106,7 +106,7 @@ assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 
 ```swift
 // Register a transport, then fetch through it from a script.
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(
     tools: [
       javascript(JavaScriptOptions(lib: [.web])),
@@ -117,7 +117,7 @@ let sandbox = try await Sandbox.create(
     ],
     permissions: Permissions(net: ["api.example.org"])))
 
-let result = try await sandbox.js.exec(
+let result = try await runtime.js.exec(
   """
   const res = await fetch('https://api.example.org/price')
   text(2 * Number(await res.text()))
@@ -127,7 +127,7 @@ precondition(result.output == [.text("42")])
 
 The transport sees one request, and the script prints `42`.
 
-**A store keeps network receipts.** Name a run with `id`, and each hop saves under that name and its position. The sandbox claims a hop before sending and saves the reply before the script reads it.
+**A store keeps network receipts.** Name a run with `id`, and each hop saves under that name and its position. The runtime claims a hop before sending and saves the reply before the script reads it.
 
 |Store holds|Rerun|
 |---|---|
@@ -140,7 +140,7 @@ The transport sees one request, and the script prints `42`.
 
 ```ts
 // Save the hop under a name, then replay it on a new owner.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { memory } from 'zembed/stores'
 import { javascript, network } from 'zembed/tools'
 
@@ -157,11 +157,11 @@ const options = {
 }
 const job = `text(await (await fetch('https://api.example.org/price')).text())`
 
-await using first = await Sandbox.create(options)
+await using first = await Runtime.create(options)
 await first.js.exec(job, { id: 'job-1' }) // [!code highlight]
 await first.close()
 
-await using second = await Sandbox.restore(options)
+await using second = await Runtime.restore(options)
 const result = await second.js.exec(job, { id: 'job-1' }) // [!code highlight]
 console.log(result.output, sent) // [{ type: 'text', text: '21' }] 1
 ```
@@ -170,7 +170,7 @@ console.log(result.output, sent) // [{ type: 'text', text: '21' }] 1
 // Save the hop under a name, then replay it on a new owner.
 var store = try sdk.stores.memory(init.gpa, init.io);
 defer store.deinit();
-const options: sdk.Sandbox.Create = .{
+const options: sdk.Runtime.Create = .{
     .store = &store,
     .permissions = .{ .net = &.{"api.example.org"} },
     .tools = &.{
@@ -180,12 +180,12 @@ const options: sdk.Sandbox.Create = .{
 };
 const job = "text(await (await fetch('https://api.example.org/price')).text())";
 
-var first = try sdk.Sandbox.create(init.gpa, init.io, options);
+var first = try sdk.Runtime.create(init.gpa, init.io, options);
 var sent = try first.js.exec(job, .{ .id = "job-1" }); // [!code highlight]
 sent.deinit();
 first.deinit();
 
-var second = try sdk.Sandbox.restore(init.gpa, init.io, options);
+var second = try sdk.Runtime.restore(init.gpa, init.io, options);
 defer second.deinit();
 var result = try second.js.exec(job, .{ .id = "job-1" }); // [!code highlight]
 defer result.deinit();
@@ -194,24 +194,24 @@ std.debug.print("{s}\n", .{result.output[0].text}); // 21
 
 ```rust
 // Replay a named hop. `web()` and `price` are the library and transport above.
-let store = sandbox::Store::memory()?;
-let options = || sandbox::Create {
+let store = runtime::Store::memory()?;
+let options = || runtime::Create {
     store: Some(store.clone()),
-    permissions: Some(sandbox::files::Permissions {
+    permissions: Some(runtime::files::Permissions {
         net: Some(vec!["api.example.org".into()]),
         ..Default::default()
     }),
-    tools: vec![web(), sandbox::network(price)],
+    tools: vec![web(), runtime::network(price)],
     ..Default::default()
 };
 let job = "text(await (await fetch('https://api.example.org/price')).text())";
 
-let first = Sandbox::create(options())?;
-let named = || sandbox::Exec::default().id("job-1");
+let first = Runtime::create(options())?;
+let named = || runtime::Exec::default().id("job-1");
 first.js.exec_with(job, named()).await?; // [!code highlight]
 drop(first);
 
-let second = Sandbox::restore(options())?;
+let second = Runtime::restore(options())?;
 let result = second.js.exec_with(job, named()).await?; // [!code highlight]
 assert_eq!(result.output, [zembed::Output::Text("21".into())]);
 ```
@@ -229,19 +229,19 @@ let job = """
   text(await (await fetch('https://api.example.org/price')).text())
   """
 
-let first = try await Sandbox.create(options)
+let first = try await Runtime.create(options)
 _ = try await first.js.exec(job, Exec(id: "job-1")) // [!code highlight]
 first.close()
 
-let second = try await Sandbox.restore(options)
+let second = try await Runtime.restore(options)
 let result = try await second.js.exec(job, Exec(id: "job-1")) // [!code highlight]
 precondition(result.output == [.text("21")])
 ```
 
 The second owner prints `21`, and the transport counts one request.
 
-**Settle a lost reply from evidence.** `sandbox.net.uncertain()` lists older owners' open claims. `sandbox.net.reconcile(id, reply)` saves the confirmed reply, and `null` releases a request that never arrived.
+**Settle a lost reply from evidence.** `runtime.net.uncertain()` lists older owners' open claims. `runtime.net.reconcile(id, reply)` saves the confirmed reply, and `null` releases a request that never arrived.
 
 > **A transport carries authority**
 >
-> The transport runs with the host's authority. The sandbox checks the URL, but the transport chooses headers, proxies and certificates.
+> The transport runs with the host's authority. The runtime checks the URL, but the transport chooses headers, proxies and certificates.

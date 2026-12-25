@@ -1,11 +1,11 @@
 # Zig SDK
 
-The Zig SDK runs the sandbox natively on the application's allocator and `Io`.
+The Zig SDK runs Zembed natively on the application's allocator and `Io`.
 
 The build links one JavaScript image, chosen with `lib` and `intl`. Create returns `error.Unsupported` for a library the build lacks.
 
 ```zig
-// build.zig: link the Node library into the executable's sandbox.
+// build.zig: link the Node library into the executable's runtime.
 const zembed = b.dependency("zembed", .{
     .target = target,
     .optimize = optimize,
@@ -14,15 +14,15 @@ const zembed = b.dependency("zembed", .{
 exe.root_module.addImport("sdk", zembed.module("sdk"));
 ```
 
-**Ownership.** Each `Run` and `Diagnostics` owns its output until `deinit`. Every active call finishes before `sandbox.deinit()`.
+**Ownership.** Each `Run` and `Diagnostics` owns its output until `deinit`. Every active call finishes before `runtime.deinit()`.
 
-**Actions.** An action receives JSON text in `Invocation.input` and returns `.{ .value = json }`, or `.{ .message = text }` to throw. Its `context` pointer stays valid until the sandbox is freed. Actions can run concurrently and must honor cancellation through `Io`.
+**Actions.** An action receives JSON text in `Invocation.input` and returns `.{ .value = json }`, or `.{ .message = text }` to throw. Its `context` pointer stays valid until the runtime is freed. Actions can run concurrently and must honor cancellation through `Io`.
 
 **Example: record orders through a context.** The action reaches host state through its context pointer.
 
 ```zig
 // Record orders in host state through the action's context.
-// The ledger outlives the sandbox, so the action can borrow it.
+// The ledger outlives the runtime, so the action can borrow it.
 const Ledger = struct {
     orders: u32 = 0,
     fn record(context: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
@@ -33,7 +33,7 @@ const Ledger = struct {
 };
 
 var ledger: Ledger = .{};
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{sdk.tool(.{
         .name = "ledger",
         .actions = &.{.{
@@ -43,9 +43,9 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
         }},
     })},
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
-var result = try sandbox.js.exec(
+var result = try runtime.js.exec(
     \\await tools.ledger.record('lamp')
     \\await tools.ledger.record('desk')
 , .{});

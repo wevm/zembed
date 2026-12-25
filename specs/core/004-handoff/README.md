@@ -15,8 +15,8 @@ survives the driver, including when the old driver merely paused.
 
 ### The durable head
 
-`Sandbox.create()` starts fresh in memory. `Sandbox.create({ store })` requires an absent head for
-the tenant's `default` machine. `Sandbox.restore({ store })` claims that same machine.
+`Runtime.create()` starts fresh in memory. `Runtime.create({ store })` requires an absent head for
+the tenant's `default` machine. `Runtime.restore({ store })` claims that same machine.
 Both calls accept an explicit [machine ID](../005-store/README.md#machine-identity).
 
 A memory store supports handoff only while that store survives. The SDK recovers private files
@@ -134,7 +134,7 @@ them. A stream observer can receive an event twice.
 ### Mounts on restore
 
 For a machine with mounts, pass `store`, the same `mounts` and explicit `permissions` to
-`Sandbox.restore`. The host can supply new adapters. Before claiming the head, match the table by virtual
+`Runtime.restore`. The host can supply new adapters. Before claiming the head, match the table by virtual
 path, authenticated tenant, provider, workspace and incarnation. Never match by position,
 file contents or revision.
 
@@ -157,7 +157,7 @@ lacks a complete continuation, return `not-checkpointable` and keep the owner ac
 snapshot cannot stand in for a shell or Python stack. After release, old waits fail with
 `ownership-lost`. Old `close()` releases only local state.
 
-`Sandbox.restore` validates tenant, instance, providers, images, blocks and references first. Version
+`Runtime.restore` validates tenant, instance, providers, images, blocks and references first. Version
 the machine envelope separately from each program snapshot. Validate both before claiming
 ownership. Bind services by identity, never by position. Rebuild shared objects once
 before attaching their aliases. Reject a missing binding or an incompatible adapter before
@@ -186,7 +186,7 @@ calls by name and arguments alone.
 
 ### Recovery order
 
-`sandbox.getJob({ id })` recovers the live handle or its retained receipt. Reconcile the journal before
+`runtime.getJob({ id })` recovers the live handle or its retained receipt. Reconcile the journal before
 new dispatch. Consult provider evidence only for the exact saved operation. Apply the first
 matching row to a validated head.
 
@@ -285,7 +285,7 @@ node specs/core/005-store/dst/order.ts
 The [SQLite probe](dst/head.ts) kills the publisher during staging, after staging, after each
 uncommitted update and after commit. The first four cuts preserve `old` with no receipt.
 The last preserves all 262,147 replacement bytes and exit 7. This checks one storage protocol,
-not a running `Sandbox` or a power failure.
+not a running `Runtime` or a power failure.
 
 The [delivery probe](../005-store/dst/order.ts) kills the driver after SQLite saves a real
 cell snapshot, three fixture replies and a cursor. Six orders, three cursor positions and
@@ -347,7 +347,7 @@ receipt, require `uncertain` and leave `42B` intact.
 
 - [Cell snapshots](../../javascript/015-snapshots/README.md) and [restore validation](../../javascript/030-restore-validation/README.md)
 - [Fresh run results](../001-execution/README.md#results) and [private references](../003-files/README.md)
-- [Sandbox identity and effects](../../javascript/032-sandbox/README.md)
+- [Sandboxed identity and effects](../../javascript/032-sandbox/README.md)
 
 [edit]: ../005-store/README.md#private-edit-receipts
 [monty]: https://github.com/pydantic/monty/blob/c0204f9134d40db27d68cf91c537e2864ede50ec/crates/monty/src/run_progress.rs#L33-L51

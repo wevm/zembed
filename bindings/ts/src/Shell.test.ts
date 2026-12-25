@@ -2,14 +2,14 @@
  * Run shell scripts on the private files through the owner and narrower views.
  * @module
  */
-import { Sandbox, type Shell } from 'zembed'
-import { Sandbox as Lite } from 'zembed/lite'
+import { Runtime, type Shell } from 'zembed'
+import { Runtime as Lite } from 'zembed/lite'
 import { fs, javascript, python, sh, tool } from 'zembed/tools'
 
 describe('spawn', () => {
   test('pipes the registered quote into a pending command exactly once across restore', async () => {
     const quotes: string[] = []
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       tools: [
         sh(),
         tool({
@@ -42,7 +42,7 @@ describe('spawn', () => {
 
 describe('inspect', () => {
   test('reports each command and its verdicts without running any', async () => {
-    await using box = await Sandbox.create({ tools: [fs(), sh()] })
+    await using box = await Runtime.create({ tools: [fs(), sh()] })
     // `./ls` names a utility only in /bin, and the write grant ends at /work.
     const report = await box.sh.inspect(
       'cd /bin && ./ls -a\ngrep --bogus x /work/a.txt > /etc/out\ndeploy',
@@ -76,7 +76,7 @@ describe('inspect', () => {
       .sh.inspect('true')
       .then(
         () => 'ran',
-        (error: Sandbox.HostError) => error.code,
+        (error: Runtime.HostError) => error.code,
       )
     expect(refused).toBe('denied')
   })
@@ -84,10 +84,10 @@ describe('inspect', () => {
 
 describe('inspect python', () => {
   test('reports python -c as spawn and exec run it', async () => {
-    await using box = await Sandbox.create({ tools: [fs(), sh(), python()] })
+    await using box = await Runtime.create({ tools: [fs(), sh(), python()] })
     const source = "python3 -V || python3 -c 'print(6 * 7)'"
-    // Spawn sends `python3 -V`, an option the sandbox does not take, to the host and runs
-    // `python3 -c` in the sandbox.
+    // Spawn sends `python3 -V`, an option the runtime does not take, to the host and runs
+    // `python3 -c` in the runtime.
     const kinds = (report: Shell.Inspection) => report.commands.map((command) => command.kind)
     expect(kinds(await box.sh.inspect(source))).toStrictEqual(['unknown', 'utility'])
     const cell = box.sh.spawn(source)
@@ -110,7 +110,7 @@ describe('inspect python', () => {
 
 describe('exec', () => {
   test('runs pipelines and redirections on the private files', async () => {
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       files: { '/work/names': 'Zoe\nAda\n' },
       tools: [javascript(), fs(), sh()],
     })
@@ -150,14 +150,14 @@ describe('exec', () => {
   })
 
   test('reports failed commands as bash does', async () => {
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       files: { '/work/log': '', '/work/secret/key': 'k' },
       tools: [fs(), sh()],
     })
     const code = (promise: Promise<unknown>) =>
       promise.then(
         () => 'ran',
-        (error: Sandbox.HostError) => error.code,
+        (error: Runtime.HostError) => error.code,
       )
     // No host PATH: an unknown command exits 127 after the append ran, as `bash -c` does.
     expect(await box.sh.exec('printf A >> log; cargo build')).toStrictEqual({
@@ -197,7 +197,7 @@ describe('exec', () => {
 
   test('lets timers run between slices and stops at close', async () => {
     // The default fuel lasts seconds, so a run that held the host fires no timer first.
-    const box = await Sandbox.create({ tools: [sh()] })
+    const box = await Runtime.create({ tools: [sh()] })
     let ticks = 0
     const ticker = setInterval(() => {
       ticks += 1

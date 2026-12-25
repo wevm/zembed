@@ -6,8 +6,8 @@ use std::{
     task::{Context, Poll, Waker},
 };
 use zembed::{
-    Call, Error, Event, ExecOptions, Incompatibility, Output, RunError, Sandbox, SpawnOptions,
-    State, Status, TurnLimits, TurnOptions, json, sandbox,
+    Call, Error, Event, ExecOptions, Incompatibility, Output, RunError, Runtime, SpawnOptions,
+    State, Status, TurnLimits, TurnOptions, json, runtime,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -52,14 +52,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if source.as_deref() == Some("--python") {
         // Python reads and writes the seeded file with `x` on stdin.
-        let sandbox = Sandbox::create(
-            sandbox::Create::default()
-                .tools(vec![sandbox::fs(), sandbox::python()])
+        let runtime = Runtime::create(
+            runtime::Create::default()
+                .tools(vec![runtime::fs(), runtime::python()])
                 .files(vec![("/work/data.txt".into(), b"3\n4\n".to_vec())]),
         )?;
-        let result = block(sandbox.py.exec(
+        let result = block(runtime.py.exec(
             &args.next().ok_or("missing source")?,
-            &sandbox::PythonOptions::default().stdin("x"),
+            &runtime::PythonOptions::default().stdin("x"),
         ))?;
         let line = format!("{}|{}|{}", result.exit_code, result.stdout, result.stderr);
         out.write_all(line.as_bytes())?;
@@ -101,10 +101,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--github") {
         return github(&mut out);
     }
-    let sandbox = Sandbox::new()?;
+    let runtime = Runtime::new()?;
     let slice = args.next();
     if source.as_deref() == Some("--drain") {
-        let mut cell = sandbox.js.spawn(&slice.ok_or("missing source")?)?;
+        let mut cell = runtime.js.spawn(&slice.ok_or("missing source")?)?;
         let order = args.next().ok_or("missing order")?;
         let mut ids = order.split(',');
         let first = ids.next().ok_or("missing id")?.parse::<u32>()?;
@@ -126,9 +126,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // timers fire on an alarm thread, so the run waits for wakes instead of polling.
         let mut line = String::new();
         let run = block(
-            sandbox.js.exec_with(
+            runtime.js.exec_with(
                 &slice.ok_or("missing source")?,
-                sandbox::Exec::default()
+                runtime::Exec::default()
                     .context(json!({"n": 21}))
                     .bytes("input", [1, 2, 3])
                     .on_event(|event| {
@@ -152,7 +152,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if source.as_deref() == Some("--nested") {
-        let run = block(sandbox.js.exec(&slice.ok_or("missing source")?))?;
+        let run = block(runtime.js.exec(&slice.ok_or("missing source")?))?;
         let Some(Output::Text(text)) = run.output.first() else {
             return Err("expected a successful text result".into());
         };
@@ -173,19 +173,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     if source.as_deref() == Some("--loop") {
-        return looped(&sandbox, &slice.ok_or("missing source")?, &input, &mut out);
+        return looped(&runtime, &slice.ok_or("missing source")?, &input, &mut out);
     }
     if source.as_deref() == Some("--replay") {
-        return replayed(&sandbox, &slice.ok_or("missing source")?, &input, &mut out);
+        return replayed(&runtime, &slice.ok_or("missing source")?, &input, &mut out);
     }
     if let Some(next) = args.next() {
         if source.as_deref() == Some("--admission") {
-            return admission(&sandbox, &slice.ok_or("missing source")?, &next);
+            return admission(&runtime, &slice.ok_or("missing source")?, &next);
         }
         let mut session = if input.is_empty() {
-            sandbox.js.new_session()?
+            runtime.js.new_session()?
         } else {
-            sandbox.js.session().restore(&input)?
+            runtime.js.session().restore(&input)?
         };
         let turn = session.spawn_with(
             if input.is_empty() {
@@ -231,7 +231,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .collect::<Result<Vec<u8>, _>>()?;
             options = options.bytes(name, data);
         }
-        let mut cell = sandbox
+        let mut cell = runtime
             .js
             .spawn_with(source.as_deref().ok_or("missing source")?, options)?;
         describe(cell.state(), &mut out)?;
@@ -239,7 +239,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.write_all(&cell.snapshot()?)?;
         return Ok(());
     }
-    let mut cell = sandbox.js.restore(&input)?;
+    let mut cell = runtime.js.restore(&input)?;
     // A deterministic scenario settles each call at this time.
     let now: Option<f64> = std::env::var("ZEMBED_NOW")
         .ok()
@@ -273,7 +273,7 @@ fn library(
     names: impl Iterator<Item = String>,
     out: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use sandbox::Library;
+    use runtime::Library;
     let lib = names
         .map(|name| match name.as_str() {
             "esnext" => Ok(Library::Esnext),
@@ -284,11 +284,11 @@ fn library(
             _ => Err("unknown library"),
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let machine = match Sandbox::with_tool(sandbox::JavaScriptOptions {
+    let machine = match Runtime::with_tool(runtime::JavaScriptOptions {
         lib,
         ..Default::default()
     }) {
-        Err(sandbox::HostError::Unsupported) => return Ok(write!(out, "unsupported")?),
+        Err(runtime::HostError::Unsupported) => return Ok(write!(out, "unsupported")?),
         other => other?,
     };
     let run = block(machine.js.exec("text(typeof Intl)"))?;
@@ -309,7 +309,7 @@ fn build_image(
     });
     match built {
         Ok(image) => Ok(out.write_all(&image)?),
-        Err(sandbox::HostError::ImageSetup(text)) => Ok(write!(out, "{text}")?),
+        Err(runtime::HostError::ImageSetup(text)) => Ok(write!(out, "{text}")?),
         Err(error) => Err(error.into()),
     }
 }
@@ -318,11 +318,11 @@ fn build_image(
 fn run_image(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let mut image = Vec::new();
     io::stdin().read_to_end(&mut image)?;
-    let machine = match Sandbox::with_tool(sandbox::JavaScriptOptions {
+    let machine = match Runtime::with_tool(runtime::JavaScriptOptions {
         image: Some(image.into()),
         ..Default::default()
     }) {
-        Err(sandbox::HostError::InvalidImage) => return Ok(write!(out, "invalid")?),
+        Err(runtime::HostError::InvalidImage) => return Ok(write!(out, "invalid")?),
         other => other?,
     };
     let run = block(machine.js.exec(source))?;
@@ -332,14 +332,14 @@ fn run_image(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::erro
     Ok(write!(out, "{text}")?)
 }
 
-// Create a sandbox with the locale files ZEMBED_LOCALES names as `tag=path` pairs, or with the
+// Create a runtime with the locale files ZEMBED_LOCALES names as `tag=path` pairs, or with the
 // built-in locales when it reads `builtin`. Without input, snapshot a cell waiting on a call and
 // print `ok`, a line feed and the snapshot. With input, restore it and print `ok` or
 // `stale-snapshot:` and the refusal. A refused file prints `invalid-locale`.
 fn locales(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let pairs = std::env::var("ZEMBED_LOCALES").unwrap_or_default();
     let locales = if pairs == "builtin" {
-        sandbox::Locales::builtin()
+        runtime::Locales::builtin()
     } else {
         let mut files = std::collections::BTreeMap::new();
         for pair in pairs.split(',').filter(|pair| !pair.is_empty()) {
@@ -350,11 +350,11 @@ fn locales(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut input = Vec::new();
     io::stdin().read_to_end(&mut input)?;
-    let machine = match Sandbox::with_tool(sandbox::JavaScriptOptions {
+    let machine = match Runtime::with_tool(runtime::JavaScriptOptions {
         locales,
         ..Default::default()
     }) {
-        Err(sandbox::HostError::InvalidLocale) => return Ok(write!(out, "invalid-locale")?),
+        Err(runtime::HostError::InvalidLocale) => return Ok(write!(out, "invalid-locale")?),
         other => other?,
     };
     if input.is_empty() {
@@ -371,7 +371,7 @@ fn locales(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
 
 // A fresh run, a manual cell and a session turn read the same fixed sources.
 fn sources(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         clock: Some(zembed::Clock {
             wall: std::sync::Arc::new(|| 1234.0),
             monotonic: std::sync::Arc::new(|| 17.0),
@@ -383,19 +383,19 @@ fn sources(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::error:
                 true
             }),
         }),
-        tools: vec![sandbox::JavaScriptOptions::default().into()],
-        ..sandbox::Create::default()
+        tools: vec![runtime::JavaScriptOptions::default().into()],
+        ..runtime::Create::default()
     })?;
     let text = |output: &[Output]| match output.first() {
         Some(Output::Text(text)) => Ok(text.clone()),
         _ => Err("expected text"),
     };
-    let fresh = block(sandbox.js.exec(source))?;
-    let cell = sandbox.js.spawn(source)?;
+    let fresh = block(runtime.js.exec(source))?;
+    let cell = runtime.js.spawn(source)?;
     let Some(Event::Output(manual)) = cell.state().events.first() else {
         return Err("expected manual output".into());
     };
-    let mut session = sandbox.js.new_session()?;
+    let mut session = runtime.js.new_session()?;
     let turn = block(session.exec(source))?;
     write!(
         out,
@@ -414,13 +414,13 @@ fn incompatible(
     saved: &[u8],
     out: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::create(
-        sandbox::Create::default().tools(vec![sandbox::javascript(), sandbox::sh()]),
+    let runtime = Runtime::create(
+        runtime::Create::default().tools(vec![runtime::javascript(), runtime::sh()]),
     )?;
     let restored = if language == "sh" {
-        sandbox.sh.restore_checkpoint(saved, &[])
+        runtime.sh.restore_checkpoint(saved, &[])
     } else {
-        sandbox.js.restore_checkpoint(saved, &[])
+        runtime.js.restore_checkpoint(saved, &[])
     };
     let reason = match restored {
         Ok(_) => "resumed".to_owned(),
@@ -439,19 +439,19 @@ fn manual(
     saved: &[u8],
     out: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::create(sandbox::Create::default().tools(vec![
-        sandbox::javascript(),
-        sandbox::fs(),
-        sandbox::sh(),
-        sandbox::python(),
+    let runtime = Runtime::create(runtime::Create::default().tools(vec![
+        runtime::javascript(),
+        runtime::fs(),
+        runtime::sh(),
+        runtime::python(),
     ]))?;
     let mut cell = match (language, saved.is_empty()) {
-        ("js", true) => sandbox.js.spawn(source)?,
-        ("sh", true) => sandbox.sh.spawn(source)?,
-        ("py", true) => sandbox.py.spawn(source)?,
-        ("js", false) => sandbox.js.restore_checkpoint(saved, &[])?,
-        ("sh", false) => sandbox.sh.restore_checkpoint(saved, &[])?,
-        ("py", false) => sandbox.py.restore_checkpoint(saved, &[])?,
+        ("js", true) => runtime.js.spawn(source)?,
+        ("sh", true) => runtime.sh.spawn(source)?,
+        ("py", true) => runtime.py.spawn(source)?,
+        ("js", false) => runtime.js.restore_checkpoint(saved, &[])?,
+        ("sh", false) => runtime.sh.restore_checkpoint(saved, &[])?,
+        ("py", false) => runtime.py.restore_checkpoint(saved, &[])?,
         _ => return Err("unknown language".into()),
     };
     let wait = block(cell.next())?.ok_or("missing wait")?;
@@ -481,15 +481,15 @@ fn manual(
 
 // Start a cell with `next` and checkpoint it, or restore one and answer each pass with 42.
 fn looped(
-    sandbox: &Sandbox,
+    runtime: &Runtime,
     source: &str,
     input: &[u8],
     out: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut cell = if input.is_empty() {
-        sandbox.js.spawn(source)?
+        runtime.js.spawn(source)?
     } else {
-        sandbox.js.restore_checkpoint(
+        runtime.js.restore_checkpoint(
             input,
             &[
                 zembed::Reply::Reject {
@@ -530,7 +530,7 @@ fn looped(
 // Replay the TypeScript answers in stdin, settle each remaining call with 42, then print the
 // answers the replayed cell recorded in their JSON form.
 fn replayed(
-    sandbox: &Sandbox,
+    runtime: &Runtime,
     source: &str,
     input: &[u8],
     out: &mut impl Write,
@@ -541,7 +541,7 @@ fn replayed(
         .deterministic(seed.parse()?, started.parse()?)
         .answers(serde_json::from_slice(input)?)
         .id("replay-1");
-    let mut cell = sandbox.js.spawn_with(source, options)?;
+    let mut cell = runtime.js.spawn_with(source, options)?;
     describe(cell.state(), out)?;
     for _ in 0..64 {
         let Some(id) = cell.state().pending.last().map(Call::id) else {
@@ -574,11 +574,11 @@ fn block<F: Future>(future: F) -> F::Output {
 }
 
 fn admission(
-    sandbox: &Sandbox,
+    runtime: &Runtime,
     source: &str,
     script: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut session = sandbox.js.new_session()?;
+    let mut session = runtime.js.new_session()?;
     let denied = block(session.exec_with(
         source,
         ExecOptions {
@@ -588,7 +588,7 @@ fn admission(
     ));
     assert_eq!(
         denied,
-        Err(RunError::Host(sandbox::HostError::Driver(Error::Denied)))
+        Err(RunError::Host(runtime::HostError::Driver(Error::Denied)))
     );
     let allowed = block(session.exec_with(
         source,
@@ -612,22 +612,22 @@ fn admission(
     let after = block(session.exec("text(load('checkpoint'))"))?;
     assert_eq!(after.output, [Output::Text("42".into())]);
 
-    let result = block(sandbox.js.exec(script));
+    let result = block(runtime.js.exec(script));
     assert_eq!(
         result,
         Err(RunError::Limited {
-            limit: sandbox::Limit::Operations,
+            limit: runtime::Limit::Operations,
             output: vec![Output::Text("before".into())],
             logs: vec![],
             stored: Box::default(),
         })
     );
     let probe = block(
-        sandbox
+        runtime
             .fs
-            .write_file(b"partial", b"ok", sandbox::files::Mode::Create),
+            .write_file(b"partial", b"ok", runtime::files::Mode::Create),
     )?;
-    assert!(matches!(probe, sandbox::files::Commit::Committed { .. }));
+    assert!(matches!(probe, runtime::files::Commit::Committed { .. }));
     Ok(())
 }
 
@@ -663,14 +663,14 @@ fn describe(state: &State, out: &mut impl Write) -> io::Result<()> {
 
 // The shared declaration case of tests/sdk/parity.ts: two custom tools and a network grant.
 fn declarations(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::create_lite(sandbox::Create {
-        permissions: Some(sandbox::files::Permissions {
+    let runtime = Runtime::create_lite(runtime::Create {
+        permissions: Some(runtime::files::Permissions {
             net: Some(vec!["api.example.org".into()]),
-            ..sandbox::files::Permissions::default()
+            ..runtime::files::Permissions::default()
         }),
         tools: vec![
-                sandbox::network(|_| async { Err("Unreachable".into()) }),
-                sandbox::tool("market")
+                runtime::network(|_| async { Err("Unreachable".into()) }),
+                runtime::tool("market")
                     .action("quote", |_, _: zembed::Value| async { Ok(json!(null)) })
                     .description("Returns the price of `units` units.\nRounds to cents.")
                     .schema(
@@ -680,47 +680,47 @@ fn declarations(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> 
 },"required":["units"]}"#,
                     )
                     .action("ping", |_, _: zembed::Value| async { Ok(json!(null)) }),
-                sandbox::tool("music")
+                runtime::tool("music")
                     .sync_action("track", |_: zembed::Value| Ok(json!(null)))
                     .description("Plays */ now")
                     .schema(r##"{"$ref":"#/$defs/Label","enum":["A"],"$defs":{"Label":{"type":"string"}}}"##),
-                sandbox::search(),
+                runtime::search(),
         ],
-        ..sandbox::Create::default()
+        ..runtime::Create::default()
     })?;
-    write!(out, "{}", sandbox.declarations()?)?;
+    write!(out, "{}", runtime.declarations()?)?;
     Ok(())
 }
 
 // The shared inspection case of tests/sdk/parity.ts: a file, a tool and a network grant.
 fn inspect(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::create(
-        sandbox::Create {
-            permissions: Some(sandbox::files::Permissions {
+    let runtime = Runtime::create(
+        runtime::Create {
+            permissions: Some(runtime::files::Permissions {
                 net: Some(vec!["api.example.org".into()]),
-                ..sandbox::files::Permissions::default()
+                ..runtime::files::Permissions::default()
             }),
             tools: vec![
-                sandbox::fs(),
-                sandbox::sh(),
-                sandbox::python(),
-                sandbox::network(|_| async { Err("Unreachable".into()) }),
-                sandbox::tool("market")
+                runtime::fs(),
+                runtime::sh(),
+                runtime::python(),
+                runtime::network(|_| async { Err("Unreachable".into()) }),
+                runtime::tool("market")
                     .action("quote", |_, _: zembed::Value| async { Ok(json!(null)) }),
             ],
-            ..sandbox::Create::default()
+            ..runtime::Create::default()
         }
         .files(vec![("/work/a.txt".into(), b"beta\n".to_vec())]),
     )?;
     // Spawn's verdicts, then exec's.
-    let spawned = summary(sandbox.sh.inspect(source)?);
-    let exec = sandbox::Inspect { exec: true };
-    let executed = summary(sandbox.sh.inspect_with(source, exec)?);
+    let spawned = summary(runtime.sh.inspect(source)?);
+    let exec = runtime::Inspect { exec: true };
+    let executed = summary(runtime.sh.inspect_with(source, exec)?);
     write!(out, "{spawned}\n{executed}")?;
     Ok(())
 }
 
-fn summary(report: sandbox::Inspection) -> String {
+fn summary(report: runtime::Inspection) -> String {
     let mut parts = vec![format!("{} {}", report.complete, report.runnable)];
     for c in report.commands {
         let reason = c
@@ -760,13 +760,13 @@ fn summary(report: sandbox::Inspection) -> String {
 struct Later {
     files: std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
     calls: std::sync::Mutex<Vec<String>>,
-    /// Keeps writes in the sandbox's private tree, as a backend without write methods does.
+    /// Keeps writes in the runtime's private tree, as a backend without write methods does.
     read_only: bool,
     /// The revision a checkpoint binds, if any.
     version: Option<String>,
 }
 
-impl sandbox::files::backend::Backend for Later {
+impl runtime::files::backend::Backend for Later {
     fn read_only(&self) -> bool {
         self.read_only
     }
@@ -775,8 +775,8 @@ impl sandbox::files::backend::Backend for Later {
         self.version.clone()
     }
 
-    fn call(&self, request: &sandbox::files::backend::Request) -> sandbox::files::backend::Answer {
-        use sandbox::files::backend::{Answer, Entry, Failure, Kind, Reply, Request, Stat};
+    fn call(&self, request: &runtime::files::backend::Request) -> runtime::files::backend::Answer {
+        use runtime::files::backend::{Answer, Entry, Failure, Kind, Reply, Request, Stat};
         // A known revision answers at once, which a checkpoint's binding needs.
         if let (Request::Version, Some(version)) = (request, &self.version) {
             return Answer::Now(Ok(Reply::Version(Some(version.clone()))));
@@ -858,7 +858,7 @@ impl sandbox::files::backend::Backend for Later {
 // A GitHub repository at an async create, against replies written by hand from GitHub's REST
 // and raw APIs. Every answer lands later, as an async HTTP client's would.
 fn github(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    use sandbox::files::backend::{Answer, Reply, Repository};
+    use runtime::files::backend::{Answer, Reply, Repository};
     use std::sync::{Arc, Mutex, PoisonError};
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let api = "https://api.github.com/repos/wevm/demo";
@@ -904,8 +904,8 @@ fn github(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
             Answer::Later(Box::pin(async move { Ok(reply) }))
         }
     };
-    let mount = |path: &str, repository: Repository| -> sandbox::Tool {
-        sandbox::FsOptions {
+    let mount = |path: &str, repository: Repository| -> runtime::Tool {
+        runtime::FsOptions {
             mounts: vec![(
                 path.into(),
                 Arc::new(zembed::backends::github(repository, fetch(&asked))),
@@ -921,14 +921,14 @@ fn github(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
         preload: vec!["*.md".into()],
         ..Default::default()
     };
-    let sandbox = block(Sandbox::create_async(sandbox::Create {
+    let runtime = block(Runtime::create_async(runtime::Create {
         cwd: Some("/repo".into()),
         tools: vec![mount("/repo", repo)],
         ..Default::default()
     }))?;
-    let readme = block(sandbox.fs.read_file_utf8(b"README.md"))?;
-    let a = block(sandbox.fs.read_file_utf8(b"src/a.ts"))?;
-    let version = block(sandbox.fs.changes("/repo"))?
+    let readme = block(runtime.fs.read_file_utf8(b"README.md"))?;
+    let a = block(runtime.fs.read_file_utf8(b"src/a.ts"))?;
+    let version = block(runtime.fs.changes("/repo"))?
         .version
         .unwrap_or_default();
     let gone = Repository {
@@ -937,12 +937,12 @@ fn github(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
         token: Some("t0k".into()),
         ..Default::default()
     };
-    let refused = block(Sandbox::create_async(sandbox::Create {
+    let refused = block(Runtime::create_async(runtime::Create {
         tools: vec![mount("/gone", gone)],
         ..Default::default()
     }));
     let code = match refused {
-        Err(sandbox::HostError::NotFound) => "not-found",
+        Err(runtime::HostError::NotFound) => "not-found",
         Err(_) => "other",
         Ok(_) => "none",
     };
@@ -968,33 +968,33 @@ fn async_backend(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>>
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(path.into(), text.into());
     }
-    let backend: std::sync::Arc<dyn sandbox::files::backend::Backend> = later.clone();
-    let sandbox = Sandbox::create(sandbox::Create {
+    let backend: std::sync::Arc<dyn runtime::files::backend::Backend> = later.clone();
+    let runtime = Runtime::create(runtime::Create {
         cwd: Some("/repo".into()),
         tools: vec![
-            sandbox::javascript(),
-            sandbox::FsOptions {
+            runtime::javascript(),
+            runtime::FsOptions {
                 mounts: vec![("/repo".into(), backend)],
                 ..Default::default()
             }
             .into(),
         ],
-        ..sandbox::Create::default()
+        ..runtime::Create::default()
     })?;
-    let read = block(sandbox.fs.read_file_utf8(b"a.ts"))?;
+    let read = block(runtime.fs.read_file_utf8(b"a.ts"))?;
     block(
-        sandbox
+        runtime
             .fs
-            .write_file(b"b.ts", b"B", sandbox::files::Mode::Upsert),
+            .write_file(b"b.ts", b"B", runtime::files::Mode::Upsert),
     )?;
-    let guest = block(sandbox.js.exec(
+    let guest = block(runtime.js.exec(
         "text(await tools.fs.readFile('b.ts', 'utf8') + await tools.fs.readFile('c.ts', 'utf8'))",
     ))?;
     let Some(Output::Text(text)) = guest.output.first() else {
         return Err("expected text".into());
     };
-    let locked = match block(sandbox.fs.stat(b"locked")) {
-        Err(sandbox::HostError::Busy) => "busy".to_owned(),
+    let locked = match block(runtime.fs.stat(b"locked")) {
+        Err(runtime::HostError::Busy) => "busy".to_owned(),
         other => format!("{other:?}"),
     };
     let calls = later
@@ -1009,28 +1009,28 @@ fn async_backend(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>>
 // Shell and Python commit to a store without a checkpoint, a takeover fences the old owner,
 // and a shell wait resumes in the new owner under its journaled operation ID.
 fn stored_scripts(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    let store = sandbox::Store::memory()?;
-    let create = || sandbox::Create {
+    let store = runtime::Store::memory()?;
+    let create = || runtime::Create {
         store: Some(store.clone()),
         tools: vec![
-            sandbox::javascript(),
-            sandbox::sh(),
-            sandbox::python(),
-            sandbox::fs(),
+            runtime::javascript(),
+            runtime::sh(),
+            runtime::python(),
+            runtime::fs(),
         ],
-        ..sandbox::Create::default()
+        ..runtime::Create::default()
     };
-    let old = Sandbox::create(create())?;
+    let old = Runtime::create(create())?;
     block(old.sh.exec("printf 120 >> n"))?;
     block(old.py.exec(
         "v = int(open('n').read())\nopen('n', 'w').write(str(v + 8))",
-        &sandbox::PythonOptions::default(),
+        &runtime::PythonOptions::default(),
     ))?;
     let mut order = old.sh.spawn_with(
         "printf A >> log; hand build; cat n log",
-        sandbox::ScriptOptions {
+        runtime::ScriptOptions {
             id: Some("turn-1".into()),
-            ..sandbox::ScriptOptions::default()
+            ..runtime::ScriptOptions::default()
         },
     )?;
     let wait = block(order.next())?.ok_or("missing wait")?;
@@ -1040,14 +1040,14 @@ fn stored_scripts(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>
     let operation = operation_id.clone();
     let checkpoint = order.checkpoint()?;
     // The old owner dies at the pending action without closing.
-    let next = Sandbox::restore(create())?;
+    let next = Runtime::restore(create())?;
     let read = block(next.js.exec("text(await tools.fs.readFile('n', 'utf8'))"))?;
     let Some(Output::Text(n)) = read.output.first() else {
         return Err("expected text".into());
     };
     let fenced = matches!(
         block(old.sh.exec("printf 9 >> n")),
-        Err(sandbox::HostError::OwnershipLost)
+        Err(runtime::HostError::OwnershipLost)
     );
     let mut resumed = next.sh.restore_checkpoint(&checkpoint, &[])?;
     let again = block(resumed.next())?.ok_or("missing wait")?;
@@ -1089,8 +1089,8 @@ struct Ledger {
     seen: std::sync::Mutex<Vec<String>>,
 }
 
-impl sandbox::files::backend::Backend for Ledger {
-    fn read(&self, path: &str) -> Result<Vec<u8>, sandbox::files::backend::Failure> {
+impl runtime::files::backend::Backend for Ledger {
+    fn read(&self, path: &str) -> Result<Vec<u8>, runtime::files::backend::Failure> {
         let files = self
             .files
             .lock()
@@ -1099,14 +1099,14 @@ impl sandbox::files::backend::Backend for Ledger {
             .get(path)
             .cloned()
             .flatten()
-            .ok_or(sandbox::files::backend::Failure::NotFound)
+            .ok_or(runtime::files::backend::Failure::NotFound)
     }
 
     fn list(
         &self,
         path: &str,
-    ) -> Result<Vec<sandbox::files::backend::Entry>, sandbox::files::backend::Failure> {
-        use sandbox::files::backend::{Entry, Kind};
+    ) -> Result<Vec<runtime::files::backend::Entry>, runtime::files::backend::Failure> {
+        use runtime::files::backend::{Entry, Kind};
         let files = self
             .files
             .lock()
@@ -1135,8 +1135,8 @@ impl sandbox::files::backend::Backend for Ledger {
     fn stat(
         &self,
         path: &str,
-    ) -> Result<sandbox::files::backend::Stat, sandbox::files::backend::Failure> {
-        use sandbox::files::backend::{Failure, Kind, Stat};
+    ) -> Result<runtime::files::backend::Stat, runtime::files::backend::Failure> {
+        use runtime::files::backend::{Failure, Kind, Stat};
         if path == "/" {
             return Ok(Stat {
                 kind: Kind::Directory,
@@ -1163,10 +1163,10 @@ impl sandbox::files::backend::Backend for Ledger {
 
     fn change(
         &self,
-        request: &sandbox::files::backend::Request,
+        request: &runtime::files::backend::Request,
         operation: &str,
-    ) -> sandbox::files::backend::Answer {
-        use sandbox::files::backend::{Answer, Failure, Reply, Request};
+    ) -> runtime::files::backend::Answer {
+        use runtime::files::backend::{Answer, Failure, Reply, Request};
         let mut files = self
             .files
             .lock()
@@ -1204,19 +1204,19 @@ impl sandbox::files::backend::Backend for Ledger {
 /// makes it, and a host's own call carries none.
 fn operation_ids(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let ledger = std::sync::Arc::new(Ledger::default());
-    let backend: std::sync::Arc<dyn sandbox::files::backend::Backend> = ledger.clone();
-    let sandbox = Sandbox::create(sandbox::Create {
+    let backend: std::sync::Arc<dyn runtime::files::backend::Backend> = ledger.clone();
+    let runtime = Runtime::create(runtime::Create {
         tools: vec![
-            sandbox::FsOptions {
+            runtime::FsOptions {
                 backend: Some(backend),
                 ..Default::default()
             }
             .into(),
-            sandbox::javascript(),
+            runtime::javascript(),
         ],
-        ..sandbox::Create::default()
+        ..runtime::Create::default()
     })?;
-    let mut cell = sandbox.js.spawn_with(
+    let mut cell = runtime.js.spawn_with(
         concat!(
             "await tools.fs.writeFile({ path: 'b', data: '2' })\n",
             "await tools.fs.mkdir({ path: 'd' })\n",
@@ -1228,9 +1228,9 @@ fn operation_ids(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>>
         return Err("expected the cell to finish".into());
     }
     block(
-        sandbox
+        runtime
             .fs
-            .write_file(b"e", b"5", sandbox::files::Mode::Upsert),
+            .write_file(b"e", b"5", runtime::files::Mode::Upsert),
     )?;
     let seen = ledger
         .seen
@@ -1259,24 +1259,24 @@ fn blocked_sync(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> 
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert("/a.ts".into(), b"A".to_vec());
-    let create = || -> sandbox::Create {
-        let backend: std::sync::Arc<dyn sandbox::files::backend::Backend> = later.clone();
-        sandbox::Create {
+    let create = || -> runtime::Create {
+        let backend: std::sync::Arc<dyn runtime::files::backend::Backend> = later.clone();
+        runtime::Create {
             cwd: Some("/repo".into()),
             tools: vec![
-                sandbox::javascript(),
-                sandbox::FsOptions {
+                runtime::javascript(),
+                runtime::FsOptions {
                     mounts: vec![("/repo".into(), backend)],
                     ..Default::default()
                 }
                 .into(),
-                sandbox::tool("ledger").sync_action("total", |(): ()| Ok(json!(42))),
+                runtime::tool("ledger").sync_action("total", |(): ()| Ok(json!(42))),
             ],
-            ..sandbox::Create::default()
+            ..runtime::Create::default()
         }
     };
-    let sandbox = Sandbox::create(create())?;
-    let mut cell = sandbox.js.spawn_with(
+    let runtime = Runtime::create(create())?;
+    let mut cell = runtime.js.spawn_with(
         concat!(
             "const fs = require('node:fs')\n",
             "fs.appendFileSync('/work/log', 'w')\n",
@@ -1305,7 +1305,7 @@ fn blocked_sync(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> 
     };
     let (tool, operation) = (tool.clone(), operation_id.clone());
     let checkpoint = cell.checkpoint()?;
-    let next = Sandbox::create(create())?;
+    let next = Runtime::create(create())?;
     let mut resumed = next.js.restore_checkpoint(&checkpoint, &[])?;
     let again = block(resumed.next())?.ok_or("missing wait")?;
     let Some(Call::Tool {
@@ -1341,28 +1341,28 @@ fn lazy_script(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(path.into(), text.into());
     }
-    let backend: std::sync::Arc<dyn sandbox::files::backend::Backend> = later.clone();
-    let sandbox = Sandbox::create(sandbox::Create {
+    let backend: std::sync::Arc<dyn runtime::files::backend::Backend> = later.clone();
+    let runtime = Runtime::create(runtime::Create {
         cwd: Some("/repo".into()),
         tools: vec![
-            sandbox::javascript(),
-            sandbox::sh(),
-            sandbox::python(),
-            sandbox::FsOptions {
+            runtime::javascript(),
+            runtime::sh(),
+            runtime::python(),
+            runtime::FsOptions {
                 mounts: vec![("/repo".into(), backend)],
                 ..Default::default()
             }
             .into(),
         ],
-        ..sandbox::Create::default()
+        ..runtime::Create::default()
     })?;
     let shell = block(
-        sandbox
+        runtime
             .sh
             .exec("echo sh >> /work/log; cat a.ts; nosuch; echo $? >> /work/log"),
     )?;
     // A guest's nested shell and Python wait on the unloaded file as the host's do.
-    let guest = block(sandbox.js.exec(concat!(
+    let guest = block(runtime.js.exec(concat!(
         "const s = await tools.sh.exec('cat a.ts; nosuch'); ",
         "const p = await tools.py.exec(\"print(open('c.ts').read(), end='')\"); ",
         "text(s.stdout + s.exitCode + p.stdout)",
@@ -1370,11 +1370,11 @@ fn lazy_script(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let Some(Output::Text(text)) = guest.output.first() else {
         return Err("expected text".into());
     };
-    let py = block(sandbox.py.exec(
+    let py = block(runtime.py.exec(
         "open('/work/log', 'a').write('py\\n')\nprint(open('c.ts').read() + input(), end='')",
-        &sandbox::PythonOptions::default().stdin("!"),
+        &runtime::PythonOptions::default().stdin("!"),
     ))?;
-    let log = block(sandbox.fs.read_file_utf8(b"/work/log"))?;
+    let log = block(runtime.fs.read_file_utf8(b"/work/log"))?;
     let calls = later
         .calls
         .lock()
@@ -1398,7 +1398,7 @@ fn lazy_script(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
 /// read-only file, a pipe at its bound and one byte past it, the same narrowing in the view's
 /// nested script, and git's refusal of a URL remote.
 fn shell_bounds(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         cwd: Some("/work/app".into()),
         env: [("STAGE", "prod"), ("TOKEN", "t0")]
             .into_iter()
@@ -1408,15 +1408,15 @@ fn shell_bounds(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> 
             ("/work/app/README".into(), Vec::new()),
             ("/work/etc/hosts".into(), b"kept\n".to_vec()),
         ],
-        tools: vec![sandbox::javascript(), sandbox::fs(), sandbox::sh()],
-        ..sandbox::Create::default()
+        tools: vec![runtime::javascript(), runtime::fs(), runtime::sh()],
+        ..runtime::Create::default()
     })?;
-    let view = sandbox.scope(sandbox::Scope {
-        limits: sandbox::Limits {
+    let view = runtime.scope(runtime::Scope {
+        limits: runtime::Limits {
             memory_bytes: Some(16 << 20),
             ..Default::default()
         },
-        permissions: Some(sandbox::files::Permissions {
+        permissions: Some(runtime::files::Permissions {
             env: Some(vec!["STAGE".into()]),
             read: Some(vec!["/work/app".into(), "/work/etc".into()]),
             write: Some(vec!["/work/app".into()]),
@@ -1434,7 +1434,7 @@ fn shell_bounds(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> 
     )?;
     let over = match block(view.sh.exec("echo >> at; cat at | tail -c 4194304 | wc -c")) {
         Ok(_) => "ran",
-        Err(sandbox::HostError::Limit) => "limit",
+        Err(runtime::HostError::Limit) => "limit",
         Err(error) => return Err(error.into()),
     };
     let stream = block(view.sh.exec(concat!(
@@ -1443,7 +1443,7 @@ fn shell_bounds(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> 
     )))?;
     let whole = match block(view.sh.exec("seq 1 2000000 | tail -c 2097152 | wc -c")) {
         Ok(_) => "ran",
-        Err(sandbox::HostError::Limit) => "limit",
+        Err(runtime::HostError::Limit) => "limit",
         Err(error) => return Err(error.into()),
     };
     let nested = block(view.js.exec(concat!(
@@ -1482,22 +1482,22 @@ fn shell_bounds(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> 
 /// `--nested-budget` in tests/sdk/parity.ts describes.
 fn nested_budget(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     const LOOP: &str = "i=0; while [ $i -lt 40000 ]; do i=$((i+1)); done";
-    let sandbox = Sandbox::create(sandbox::Create {
-        limits: sandbox::Limits {
+    let runtime = Runtime::create(runtime::Create {
+        limits: runtime::Limits {
             fuel: Some(10_000_000_000),
             ..Default::default()
         },
         tools: vec![
-            sandbox::javascript(),
-            sandbox::fs(),
-            sandbox::sh(),
-            sandbox::python(),
+            runtime::javascript(),
+            runtime::fs(),
+            runtime::sh(),
+            runtime::python(),
         ],
-        ..sandbox::Create::default()
+        ..runtime::Create::default()
     })?;
     let scoped = |fuel: u64| {
-        sandbox.scope(sandbox::Scope {
-            limits: sandbox::Limits {
+        runtime.scope(runtime::Scope {
+            limits: runtime::Limits {
                 fuel: Some(fuel),
                 ..Default::default()
             },
@@ -1508,7 +1508,7 @@ fn nested_budget(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>>
     for fuel in [400_000, 1_000_000] {
         alone.push(match block(scoped(fuel)?.sh.exec(LOOP)) {
             Ok(_) => "ok",
-            Err(sandbox::HostError::Limit) => "limit",
+            Err(runtime::HostError::Limit) => "limit",
             Err(error) => return Err(error.into()),
         });
     }
@@ -1520,7 +1520,7 @@ fn nested_budget(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>>
          const d = await tools.sh.exec('echo $((6 * 7))').then(r => r.stdout.trim(), why)\n\
          text([a, b, c, d].join('/'))"
     )))?;
-    let depth = block(sandbox.js.exec(concat!(
+    let depth = block(runtime.js.exec(concat!(
         "const chain = `import * as cell from 'zembed:cell'\n",
         "const c = cell.context\n",
         "if (c.n > 0) {\n",
@@ -1549,21 +1549,21 @@ fn nested_budget(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>>
 /// The shared metadata case: a read-only backend's modes, times and links, a lazy rename, a
 /// link into the private tree and the edits that report them.
 fn mount_metadata(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    use sandbox::{HostError, files::Mode};
+    use runtime::{HostError, files::Mode};
     use std::sync::{Arc, atomic::Ordering};
     let tree = Arc::new(Tree::default());
-    let backend: Arc<dyn sandbox::files::backend::Backend> = tree.clone();
-    let box_ = Sandbox::create(sandbox::Create {
+    let backend: Arc<dyn runtime::files::backend::Backend> = tree.clone();
+    let box_ = Runtime::create(runtime::Create {
         cwd: Some("/repo".into()),
         tools: vec![
-            sandbox::sh(),
-            sandbox::FsOptions {
+            runtime::sh(),
+            runtime::FsOptions {
                 mounts: vec![("/repo".into(), backend)],
                 ..Default::default()
             }
             .into(),
         ],
-        ..sandbox::Create::default()
+        ..runtime::Create::default()
     })?;
     let fs = &box_.fs;
     let q = block(fs.stat(b"sql/q.sql"))?;
@@ -1645,8 +1645,8 @@ impl Tree {
             .map(|(_, data)| *data)
     }
 
-    fn kind(path: &str) -> sandbox::files::backend::Kind {
-        use sandbox::files::backend::Kind;
+    fn kind(path: &str) -> runtime::files::backend::Kind {
+        use runtime::files::backend::Kind;
         if Self::DIRECTORIES.contains(&path) {
             Kind::Directory
         } else if path == "/latest" {
@@ -1664,24 +1664,24 @@ impl Tree {
     }
 }
 
-impl sandbox::files::backend::Backend for Tree {
-    fn read(&self, path: &str) -> Result<Vec<u8>, sandbox::files::backend::Failure> {
+impl runtime::files::backend::Backend for Tree {
+    fn read(&self, path: &str) -> Result<Vec<u8>, runtime::files::backend::Failure> {
         self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Self::file(path)
             .map(|data| data.as_bytes().to_vec())
-            .ok_or(sandbox::files::backend::Failure::NotFound)
+            .ok_or(runtime::files::backend::Failure::NotFound)
     }
     fn list(
         &self,
         path: &str,
-    ) -> Result<Vec<sandbox::files::backend::Entry>, sandbox::files::backend::Failure> {
+    ) -> Result<Vec<runtime::files::backend::Entry>, runtime::files::backend::Failure> {
         let names = Self::DIRECTORIES[1..]
             .iter()
             .copied()
             .chain(Self::FILES.iter().map(|(name, _)| *name));
         Ok(names
             .filter(|name| Self::parent(name) == path)
-            .map(|name| sandbox::files::backend::Entry {
+            .map(|name| runtime::files::backend::Entry {
                 name: name[name.rfind('/').unwrap_or(0) + 1..].into(),
                 kind: Self::kind(name),
             })
@@ -1690,8 +1690,8 @@ impl sandbox::files::backend::Backend for Tree {
     fn stat(
         &self,
         path: &str,
-    ) -> Result<sandbox::files::backend::Stat, sandbox::files::backend::Failure> {
-        use sandbox::files::backend::{Failure, Stat};
+    ) -> Result<runtime::files::backend::Stat, runtime::files::backend::Failure> {
+        use runtime::files::backend::{Failure, Stat};
         if !Self::DIRECTORIES.contains(&path) && Self::file(path).is_none() {
             return Err(Failure::NotFound);
         }
@@ -1720,27 +1720,27 @@ impl sandbox::files::backend::Backend for Tree {
 /// The shared handoff case's backend: one file `/main` at "A", revision "A", read-only.
 struct Pinned;
 
-impl sandbox::files::backend::Backend for Pinned {
-    fn read(&self, path: &str) -> Result<Vec<u8>, sandbox::files::backend::Failure> {
+impl runtime::files::backend::Backend for Pinned {
+    fn read(&self, path: &str) -> Result<Vec<u8>, runtime::files::backend::Failure> {
         match path {
             "/main" => Ok(b"A".to_vec()),
-            _ => Err(sandbox::files::backend::Failure::NotFound),
+            _ => Err(runtime::files::backend::Failure::NotFound),
         }
     }
     fn list(
         &self,
         _: &str,
-    ) -> Result<Vec<sandbox::files::backend::Entry>, sandbox::files::backend::Failure> {
-        Ok(vec![sandbox::files::backend::Entry {
+    ) -> Result<Vec<runtime::files::backend::Entry>, runtime::files::backend::Failure> {
+        Ok(vec![runtime::files::backend::Entry {
             name: "main".into(),
-            kind: sandbox::files::backend::Kind::File,
+            kind: runtime::files::backend::Kind::File,
         }])
     }
     fn stat(
         &self,
         path: &str,
-    ) -> Result<sandbox::files::backend::Stat, sandbox::files::backend::Failure> {
-        use sandbox::files::backend::{Failure, Kind, Stat};
+    ) -> Result<runtime::files::backend::Stat, runtime::files::backend::Failure> {
+        use runtime::files::backend::{Failure, Kind, Stat};
         match path {
             "/" => Ok(Stat {
                 kind: Kind::Directory,
@@ -1764,22 +1764,22 @@ impl sandbox::files::backend::Backend for Pinned {
 }
 
 fn handoff(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    use sandbox::files::{Applied, Mode};
+    use runtime::files::{Applied, Mode};
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let mount = || -> sandbox::Tool {
-        sandbox::FsOptions {
+    let mount = || -> runtime::Tool {
+        runtime::FsOptions {
             mounts: vec![("/repo".into(), std::sync::Arc::new(Pinned))],
             ..Default::default()
         }
         .into()
     };
     let (leaf, nest) = (seen.clone(), seen.clone());
-    let brain = Sandbox::create(sandbox::Create {
+    let brain = Runtime::create(runtime::Create {
         cwd: Some("/repo".into()),
         tools: vec![
-            sandbox::javascript(),
+            runtime::javascript(),
             mount(),
-            sandbox::tool("ops")
+            runtime::tool("ops")
                 .action("leaf", move |call, _: zembed::Value| {
                     lock(&leaf).push(call.operation_id.clone());
                     async { Ok(json!(1)) }
@@ -1787,23 +1787,23 @@ fn handoff(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
                 .action("nest", move |call, _: zembed::Value| {
                     lock(&nest).push(call.operation_id.clone());
                     async move {
-                        call.sandbox
+                        call.runtime
                             .invoke("ops.leaf", json!(null))
                             .await
                             .map_err(|e| e.to_string().into())
                     }
                 }),
         ],
-        ..sandbox::Create::default()
+        ..runtime::Create::default()
     })?;
-    let hand = Sandbox::create(sandbox::Create {
+    let hand = Runtime::create(runtime::Create {
         cwd: Some("/repo".into()),
         tools: vec![mount()],
-        ..sandbox::Create::default()
+        ..runtime::Create::default()
     })?;
     block(brain.js.exec_with(
         r#"await tools.ops.leaf(); await tools.js.exec("await tools.ops.leaf()"); await tools.ops.nest()"#,
-        sandbox::Exec::default().id("turn-1"),
+        runtime::Exec::default().id("turn-1"),
     ))?;
     let shown = |applied: Applied| {
         let (status, paths, version) = match applied {
@@ -1846,20 +1846,20 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 fn rules(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         tools: vec![
-            sandbox::javascript(),
-            sandbox::tool("t").action("a", |_, _: zembed::Value| async {
+            runtime::javascript(),
+            runtime::tool("t").action("a", |_, _: zembed::Value| async {
                 Err(zembed::ActionError::from("Limit"))
             }),
         ],
-        ..sandbox::Create::default()
+        ..runtime::Create::default()
     })?;
-    match block(sandbox.invoke("t.a", json!(null))) {
-        Err(sandbox::HostError::Action(error)) => write!(out, "message:action:{error}|")?,
+    match block(runtime.invoke("t.a", json!(null))) {
+        Err(runtime::HostError::Action(error)) => write!(out, "message:action:{error}|")?,
         other => write!(out, "message:{other:?}|")?,
     }
-    let mut cell = sandbox.js.spawn("text(1)")?;
+    let mut cell = runtime.js.spawn("text(1)")?;
     while block(cell.next())?.is_some() {}
     write!(out, "result:")?;
     for _ in 0..2 {
@@ -1869,30 +1869,30 @@ fn rules(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
         };
         write!(out, "{text},")?;
     }
-    let stored = Sandbox::create(sandbox::Create {
-        store: Some(sandbox::Store::memory()?),
-        ..sandbox::Create::default()
+    let stored = Runtime::create(runtime::Create {
+        store: Some(runtime::Store::memory()?),
+        ..runtime::Create::default()
     })?;
     write!(out, "|id:{}|", stored.id.as_deref().unwrap_or("none"))?;
-    let mixed = Sandbox::create(sandbox::Create {
+    let mixed = Runtime::create(runtime::Create {
         tools: vec![
-            sandbox::tool("m")
+            runtime::tool("m")
                 .action("a", |_, _: zembed::Value| async { Ok(json!(null)) })
                 .sync_action("b", |_: zembed::Value| Ok(json!(null))),
         ],
-        ..sandbox::Create::default()
+        ..runtime::Create::default()
     });
     match mixed {
-        Err(sandbox::HostError::Unsupported) => write!(out, "mixed:unsupported|")?,
+        Err(runtime::HostError::Unsupported) => write!(out, "mixed:unsupported|")?,
         Err(error) => write!(out, "mixed:{error:?}|")?,
         Ok(_) => write!(out, "mixed:created|")?,
     }
     let names = [
-        (sandbox::Library::Esnext, "esnext"),
-        (sandbox::Library::EsnextIntl, "esnext.intl"),
-        (sandbox::Library::EsnextTemporal, "esnext.temporal"),
-        (sandbox::Library::Node, "node"),
-        (sandbox::Library::Web, "web"),
+        (runtime::Library::Esnext, "esnext"),
+        (runtime::Library::EsnextIntl, "esnext.intl"),
+        (runtime::Library::EsnextTemporal, "esnext.temporal"),
+        (runtime::Library::Node, "node"),
+        (runtime::Library::Web, "web"),
     ];
     let linked: Vec<&str> = names
         .iter()
@@ -1905,11 +1905,11 @@ fn rules(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
 
 /// A cell limit outside 0 to 2^32 - 1, which the core refuses, as tests/sdk/parity.ts checks.
 fn cell_limits(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::create(sandbox::Create {
-        tools: vec![sandbox::javascript()],
-        ..sandbox::Create::default()
+    let runtime = Runtime::create(runtime::Create {
+        tools: vec![runtime::javascript()],
+        ..runtime::Create::default()
     })?;
-    let attempt = |slice: u64| match sandbox
+    let attempt = |slice: u64| match runtime
         .js
         .spawn_with("text(1)", SpawnOptions::default().slice(slice))
     {
@@ -1928,14 +1928,14 @@ fn cell_limits(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
 
 /// The core refuses a host's file time that is not finite or lies past the year 2262.
 fn file_times(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::create(
-        sandbox::Create::default()
-            .tools(vec![sandbox::fs()])
+    let runtime = Runtime::create(
+        runtime::Create::default()
+            .tools(vec![runtime::fs()])
             .files(vec![("/work/a".into(), b"a".to_vec())]),
     )?;
-    let attempt = |ms: f64| match block(sandbox.fs.utimes(b"a", ms, 0.0)) {
+    let attempt = |ms: f64| match block(runtime.fs.utimes(b"a", ms, 0.0)) {
         Ok(()) => "ok",
-        Err(sandbox::HostError::InvalidRange) => "refused",
+        Err(runtime::HostError::InvalidRange) => "refused",
         Err(_) => "other",
     };
     let line = [f64::NAN, 9.3e12, 9.2e12].map(attempt).join(",");
@@ -1947,48 +1947,48 @@ fn file_times(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
 /// table: a file status, an image, a policy, a limit, a snapshot, two cell-only statuses, a
 /// spawn and a restore below the heap floor, and a finished cell's snapshot.
 fn error_names(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::create(
-        sandbox::Create::default()
-            .tools(vec![sandbox::fs(), sandbox::javascript()])
+    let runtime = Runtime::create(
+        runtime::Create::default()
+            .tools(vec![runtime::fs(), runtime::javascript()])
             .files(vec![
                 ("/work/a".into(), b"a".to_vec()),
                 ("/work/b".into(), b"b".to_vec()),
             ]),
     )?;
-    let policy = sandbox::JavaScriptOptions {
+    let policy = runtime::JavaScriptOptions {
         limits: zembed::Limits {
             memory_bytes: Some(1 << 19),
             ..zembed::Limits::default()
         },
-        ..sandbox::JavaScriptOptions::default()
+        ..runtime::JavaScriptOptions::default()
     };
-    let mut done = sandbox.js.spawn("text(1)")?;
-    let mut waiting = sandbox.js.spawn("text(await tools.a())")?;
+    let mut done = runtime.js.spawn("text(1)")?;
+    let mut waiting = runtime.js.spawn("text(await tools.a())")?;
     let snapshot = waiting.snapshot()?;
     let floor = zembed::Limits {
         memory_bytes: Some((1 << 20) - 1),
         ..zembed::Limits::default()
     };
     let names = [
-        block(sandbox.fs.read_text("missing", None))
+        block(runtime.fs.read_text("missing", None))
             .map(drop)
             .map_err(name),
-        block(sandbox.fs.copy_file(b"a", b"b", true)).map_err(name),
+        block(runtime.fs.copy_file(b"a", b"b", true)).map_err(name),
         zembed::image::validate(b"not an image").map_err(name),
-        Sandbox::with_tool(policy).map(drop).map_err(name),
-        (sandbox
+        Runtime::with_tool(policy).map(drop).map_err(name),
+        (runtime
             .js
             .spawn_with("text(1)", SpawnOptions::default().slice(1 << 32)))
         .map(drop)
         .map_err(name),
-        sandbox
+        runtime
             .js
             .restore(b"not a snapshot")
             .map(drop)
             .map_err(name),
         done.proceed().map(drop).map_err(name),
         done.resolve(1, json!(null)).map(drop).map_err(name),
-        (sandbox.js.spawn_with(
+        (runtime.js.spawn_with(
             "text(1)",
             SpawnOptions {
                 limits: floor,
@@ -1997,7 +1997,7 @@ fn error_names(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
         ))
         .map(drop)
         .map_err(name),
-        sandbox
+        runtime
             .js
             .restore_with_limits(&snapshot, floor)
             .map(drop)
@@ -2012,14 +2012,14 @@ fn error_names(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
 /// A call from inside a host callback reaches the core, which refuses it as busy, so the
 /// callback's thread never waits on its own lock.
 fn reentrant(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    let holder = std::sync::Arc::new(std::sync::OnceLock::<Sandbox>::new());
+    let holder = std::sync::Arc::new(std::sync::OnceLock::<Runtime>::new());
     let seen = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
     let (inner, noted) = (std::sync::Arc::clone(&holder), std::sync::Arc::clone(&seen));
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         clock: Some(zembed::Clock {
             wall: std::sync::Arc::new(move || {
-                if let Some(sandbox) = inner.get() {
-                    let named = sandbox.js.spawn("text(1)").map(drop).map_err(name);
+                if let Some(runtime) = inner.get() {
+                    let named = runtime.js.spawn("text(1)").map(drop).map_err(name);
                     let mut slot = noted
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2029,12 +2029,12 @@ fn reentrant(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
             }),
             monotonic: std::sync::Arc::new(|| 1.0),
         }),
-        tools: vec![sandbox::javascript()],
-        ..sandbox::Create::default()
+        tools: vec![runtime::javascript()],
+        ..runtime::Create::default()
     })?;
-    let sandbox = holder.get_or_init(|| sandbox);
+    let runtime = holder.get_or_init(|| runtime);
     // A manual cell runs its first slice inside `spawn`, which holds the step lock.
-    let cell = sandbox.js.spawn("text(Date.now())")?;
+    let cell = runtime.js.spawn("text(Date.now())")?;
     let text = match cell.state().events.first() {
         Some(Event::Output(Output::Text(text))) => text.clone(),
         _ => String::new(),
@@ -2056,15 +2056,15 @@ fn name(error: impl std::fmt::Debug) -> String {
 
 /// A run whose signal already fired ends with the core's cancelled result.
 fn cancelled_run(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::create(sandbox::Create {
-        tools: vec![sandbox::javascript()],
-        ..sandbox::Create::default()
+    let runtime = Runtime::create(runtime::Create {
+        tools: vec![runtime::javascript()],
+        ..runtime::Create::default()
     })?;
-    let run = block(sandbox.js.exec_with(
+    let run = block(runtime.js.exec_with(
         "text('started')",
-        sandbox::Exec {
+        runtime::Exec {
             cancel: Some(Box::pin(std::future::ready(()))),
-            ..sandbox::Exec::default()
+            ..runtime::Exec::default()
         },
     ));
     let line = match run {
@@ -2080,8 +2080,8 @@ fn cancelled_run(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>>
 
 /// Dropping a waiting turn closes its session in the core.
 fn abandoned_turn(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let mut session = sandbox.js.new_session()?;
+    let runtime = Runtime::new()?;
+    let mut session = runtime.js.new_session()?;
     let turn = session.spawn("text(await tools.ask('a'))")?;
     assert_eq!(turn.state().status, Status::Waiting);
     drop(turn);
@@ -2104,36 +2104,36 @@ struct Journal {
 #[derive(Default)]
 struct JournalState {
     epoch: u32,
-    file: sandbox::files::live::Reply,
-    entries: Vec<(sandbox::files::live::Request, sandbox::files::live::Reply)>,
+    file: runtime::files::live::Reply,
+    entries: Vec<(runtime::files::live::Request, runtime::files::live::Reply)>,
     calls: Vec<String>,
 }
 
-impl sandbox::files::live::Worker for Journal {
-    fn binding(&self) -> sandbox::files::live::Answer<sandbox::files::live::Binding> {
-        sandbox::files::live::Answer::Later(Box::pin(async { Ok(journal_binding()) }))
+impl runtime::files::live::Worker for Journal {
+    fn binding(&self) -> runtime::files::live::Answer<runtime::files::live::Binding> {
+        runtime::files::live::Answer::Later(Box::pin(async { Ok(journal_binding()) }))
     }
 
     fn claim(
         &self,
-        _: Option<&sandbox::files::live::Binding>,
-        grants: sandbox::files::live::Grants,
-    ) -> sandbox::files::live::Answer<u32> {
+        _: Option<&runtime::files::live::Binding>,
+        grants: runtime::files::live::Grants,
+    ) -> runtime::files::live::Answer<u32> {
         let mut state = self.lock();
         let (read, write, max) = (grants.read, grants.write, grants.max_bytes);
         state.calls.push(format!("claim {read} {write} {max}"));
         state.epoch += 1;
         let epoch = state.epoch;
-        sandbox::files::live::Answer::Later(Box::pin(async move { Ok(epoch) }))
+        runtime::files::live::Answer::Later(Box::pin(async move { Ok(epoch) }))
     }
 
     fn execute(
         &self,
         epoch: u32,
-        request: &sandbox::files::live::Request,
-    ) -> sandbox::files::live::Answer<sandbox::files::live::Reply> {
+        request: &runtime::files::live::Request,
+    ) -> runtime::files::live::Answer<runtime::files::live::Reply> {
         let result = self.effect(epoch, request);
-        sandbox::files::live::Answer::Later(Box::pin(async move { result }))
+        runtime::files::live::Answer::Later(Box::pin(async move { result }))
     }
 }
 
@@ -2147,9 +2147,9 @@ impl Journal {
     fn effect(
         &self,
         epoch: u32,
-        request: &sandbox::files::live::Request,
-    ) -> Result<sandbox::files::live::Reply, sandbox::files::live::Refusal> {
-        use sandbox::files::live::{Op, Refusal, Reply};
+        request: &runtime::files::live::Request,
+    ) -> Result<runtime::files::live::Reply, runtime::files::live::Refusal> {
+        use runtime::files::live::{Op, Refusal, Reply};
         let mut state = self.lock();
         let op = format!("{:?}", request.op).to_lowercase();
         state
@@ -2186,8 +2186,8 @@ impl Journal {
     }
 }
 
-fn journal_binding() -> sandbox::files::live::Binding {
-    sandbox::files::live::Binding {
+fn journal_binding() -> runtime::files::live::Binding {
+    runtime::files::live::Binding {
         tenant: "team".into(),
         provider: "local".into(),
         workspace: "project".into(),
@@ -2197,17 +2197,17 @@ fn journal_binding() -> sandbox::files::live::Binding {
 
 // A live mount's claims, fencing and saved replies, as the TypeScript case records them.
 fn live(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    use sandbox::files::live::{Op, Reply, Request};
+    use runtime::files::live::{Op, Reply, Request};
     use std::sync::Arc;
     let journal = Journal::default();
     journal.lock().file = Reply {
         bytes: b"A".to_vec(),
         revision: 1,
     };
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         tools: vec![
-            sandbox::javascript(),
-            sandbox::FsOptions {
+            runtime::javascript(),
+            runtime::FsOptions {
                 mounts: vec![(
                     "/w".into(),
                     Arc::new(
@@ -2220,7 +2220,7 @@ fn live(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
         ],
         ..Default::default()
     })?;
-    let code = |result: Result<Reply, sandbox::HostError>| match result {
+    let code = |result: Result<Reply, runtime::HostError>| match result {
         Ok(_) => "none".to_owned(),
         Err(error) => format!("{error:?}").to_lowercase(),
     };
@@ -2239,10 +2239,10 @@ fn live(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
         expected_revision: None,
     };
     let guest =
-        block(sandbox.js.exec(
+        block(runtime.js.exec(
             "try { await tools.fs.readFile('/w/log', 'utf8') } catch (e) { text(e.message) }",
         ))?;
-    let first = block(sandbox.fs.claim("/w"))?;
+    let first = block(runtime.fs.claim("/w"))?;
     let one = shown(&block(first.execute(&append("b", "B")))?);
     let stale = code(block(first.execute(&Request {
         id: "stale".into(),
@@ -2250,7 +2250,7 @@ fn live(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
         expected_revision: Some(1),
         ..append("stale", "X")
     })));
-    let second = block(sandbox.fs.claim("/w"))?;
+    let second = block(runtime.fs.claim("/w"))?;
     let fenced = code(block(first.execute(&append("b", "B"))));
     let bulk = block(second.bulk(&[append("c", "C"), append("b", "B")]))?
         .iter()
@@ -2258,8 +2258,8 @@ fn live(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
         .collect::<Vec<_>>()
         .join(",");
     let reused = code(block(second.execute(&append("b", "D"))));
-    let reader = sandbox.scope(sandbox::Scope {
-        permissions: Some(sandbox::files::Permissions {
+    let reader = runtime.scope(runtime::Scope {
+        permissions: Some(runtime::files::Permissions {
             read: Some(vec!["/w".into()]),
             write: Some(Vec::new()),
             ..Default::default()
@@ -2276,9 +2276,9 @@ fn live(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let calls = journal.lock().calls.join(",");
     // A worker with only `execute` takes the core's epochs, and the core fences the old session.
     let epochs = Plain::default();
-    let plain = Sandbox::create(sandbox::Create {
+    let plain = Runtime::create(runtime::Create {
         tools: vec![
-            sandbox::FsOptions {
+            runtime::FsOptions {
                 mounts: vec![(
                     "/x".into(),
                     Arc::new(zembed::backends::live(16, epochs.clone())),
@@ -2317,18 +2317,18 @@ fn live(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
 #[derive(Clone, Default)]
 struct Plain(std::sync::Arc<std::sync::Mutex<Vec<u32>>>);
 
-impl sandbox::files::live::Worker for Plain {
+impl runtime::files::live::Worker for Plain {
     fn execute(
         &self,
         epoch: u32,
-        _: &sandbox::files::live::Request,
-    ) -> sandbox::files::live::Answer<sandbox::files::live::Reply> {
+        _: &runtime::files::live::Request,
+    ) -> runtime::files::live::Answer<runtime::files::live::Reply> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(epoch);
-        sandbox::files::live::Answer::Later(Box::pin(async {
-            Ok(sandbox::files::live::Reply {
+        runtime::files::live::Answer::Later(Box::pin(async {
+            Ok(runtime::files::live::Reply {
                 bytes: b"A".to_vec(),
                 revision: 1,
             })

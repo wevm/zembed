@@ -1,6 +1,6 @@
 //! The shell's place in a core built without it. The SDK refuses the `sh` tool when this module
 //! stands in for `root.zig`, so neither `process` nor `Running` runs. JavaScript hosts link
-//! it into the core module that sandboxes without `sh` load.
+//! it into the core module that runtimes without `sh` load.
 const std = @import("std");
 const volume = @import("files");
 const Bytes = []const u8;

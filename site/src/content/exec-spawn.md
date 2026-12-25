@@ -9,7 +9,7 @@ flowchart LR
   pending -->|"harness resolves"| resumed["Run resumes"]
 ```
 
-A tool passed to `Sandbox.create` is supplied, and so are the defaults `js` and `fs`. A tool without a handler, or one a [view](#scopes) leaves out, is missing.
+A tool passed to `Runtime.create` is supplied, and so are the defaults `js` and `fs`. A tool without a handler, or one a [view](#scopes) leaves out, is missing.
 
 |The guest calls|`exec`|`spawn` with `for await`|
 |---|---|---|
@@ -17,20 +17,20 @@ A tool passed to `Sandbox.create` is supplied, and so are the defaults `js` and 
 |A missing tool|Stops with `denied`|Yields it in `state.pending`|
 |`setTimeout`|Fires it|Fires it, unless `timers` is `manual`|
 
-**Example: stop at a missing tool with `exec`.** The sandbox supplies `weather` but not `approve`.
+**Example: stop at a missing tool with `exec`.** The runtime supplies `weather` but not `approve`.
 
 ```ts
-// Run a script whose second tool the sandbox lacks.
-import { Sandbox } from 'zembed'
+// Run a script whose second tool the runtime lacks.
+import { Runtime } from 'zembed'
 import { tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [
     tool({ name: 'weather', actions: { today: () => 'sunny' } }),
   ],
 })
 
-const result = await sandbox.js.exec(`
+const result = await runtime.js.exec(`
   text(await tools.weather.today())
   text(await tools.approve({ plan: 'picnic' }))`)
 
@@ -41,24 +41,24 @@ if (result.status === 'denied')
 ```
 
 ```zig
-// Run a script whose second tool the sandbox lacks.
+// Run a script whose second tool the runtime lacks.
 const Weather = struct {
     fn today(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         return .{ .value = "\"sunny\"" };
     }
 };
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{sdk.tool(.{
         .name = "weather",
         .actions = &.{.{ .name = "today", .run = Weather.today }},
     })},
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 var diag: sdk.Diagnostics = .init(init.gpa);
 defer diag.deinit();
 
 // [!code highlight:4]
-try std.testing.expectError(error.Denied, sandbox.js.exec(
+try std.testing.expectError(error.Denied, runtime.js.exec(
     \\text(await tools.weather.today())
     \\text(await tools.approve({ plan: 'picnic' }))
 , .{ .diagnostics = &diag }));
@@ -67,15 +67,15 @@ std.debug.print("{s} {s}\n", .{ diag.tool.?, diag.output[0].text });
 ```
 
 ```rust
-// Run a script whose second tool the sandbox lacks.
-let sandbox = Sandbox::with_tool(
-    sandbox::tool("weather")
+// Run a script whose second tool the runtime lacks.
+let runtime = Runtime::with_tool(
+    runtime::tool("weather")
         .action("today", |_, _: zembed::Value| async {
             Ok(zembed::json!("sunny"))
         }),
 )?;
 
-let result = sandbox
+let result = runtime
     .js
     .exec(
         "text(await tools.weather.today())
@@ -95,12 +95,12 @@ assert_eq!(
 ```
 
 ```swift
-// Run a script whose second tool the sandbox lacks.
-let sandbox = try await Sandbox.with(
+// Run a script whose second tool the runtime lacks.
+let runtime = try await Runtime.with(
   tool("weather").action("today") { _, _ in "sunny" })
 
 do {
-  _ = try await sandbox.js.exec(
+  _ = try await runtime.js.exec(
     """
     text(await tools.weather.today())
     text(await tools.approve({ plan: 'picnic' }))
@@ -117,16 +117,16 @@ The run prints `sunny`, then stops with `denied`, names `approve` in `tool` and 
 **Example: answer the missing tool with `spawn`.** The loop runs `weather` itself and yields only `approve`.
 
 ```ts
-// Run the same script and answer the call the sandbox lacks.
-import { Sandbox } from 'zembed'
+// Run the same script and answer the call the runtime lacks.
+import { Runtime } from 'zembed'
 import { tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [
     tool({ name: 'weather', actions: { today: () => 'sunny' } }),
   ],
 })
-const cell = sandbox.js.spawn(`
+const cell = runtime.js.spawn(`
   text(await tools.weather.today())
   text(await tools.approve({ plan: 'picnic' }))`)
 
@@ -143,8 +143,8 @@ console.log(cell.result?.output)
 ```
 
 ```zig
-// Run the same script and answer the call the sandbox lacks.
-var cell = try sandbox.js.spawn(
+// Run the same script and answer the call the runtime lacks.
+var cell = try runtime.js.spawn(
     \\text(await tools.weather.today())
     \\text(await tools.approve({ plan: 'picnic' }))
 , .{});
@@ -165,8 +165,8 @@ std.debug.print("{s} {s}\n", .{ run.output[0].text, run.output[1].text });
 ```
 
 ```rust
-// Run the same script and answer the call the sandbox lacks.
-let mut cell = sandbox.js.spawn(
+// Run the same script and answer the call the runtime lacks.
+let mut cell = runtime.js.spawn(
     "text(await tools.weather.today())
      text(await tools.approve({ plan: 'picnic' }))",
 )?;
@@ -184,8 +184,8 @@ let run = cell.result().ok_or("no result")??;
 ```
 
 ```swift
-// Run the same script and answer the call the sandbox lacks.
-let cell = try sandbox.js.spawn(
+// Run the same script and answer the call the runtime lacks.
+let cell = try runtime.js.spawn(
   """
   text(await tools.weather.today())
   text(await tools.approve({ plan: 'picnic' }))
@@ -205,7 +205,7 @@ The harness answers `true`, and the result holds `sunny`, then `true`.
 
 **A session turn rejects a missing tool inside the guest.** The guest can catch the error, and the turn continues.
 
-**Use `exec` when the sandbox owns every tool.** Use `spawn` when the harness keeps its own checks or needs a [snapshot](#snapshots).
+**Use `exec` when the runtime owns every tool.** Use `spawn` when the harness keeps its own checks or needs a [snapshot](#snapshots).
 
 > **Manual cells**
 >

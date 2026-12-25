@@ -3,7 +3,7 @@
 use crate::{
     Error, Event, Failure, Log, LogLevel, Output, Stored, TurnOptions, Value,
     native::Job,
-    sandbox::{HostError, Invocation, Limit, Shared},
+    runtime::{HostError, Invocation, Limit, Shared},
 };
 use std::{
     collections::{BTreeMap, VecDeque},

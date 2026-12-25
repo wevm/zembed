@@ -74,13 +74,13 @@ func library(_ names: [String]) async throws {
     guard let entry = Library(rawValue: name) else { throw ParityError("unknown library") }
     return entry
   }
-  let sandbox: Sandbox
+  let runtime: Runtime
   do {
-    sandbox = try await Sandbox.create(Create(tools: [javascript(JavaScriptOptions(lib: lib))]))
+    runtime = try await Runtime.create(Create(tools: [javascript(JavaScriptOptions(lib: lib))]))
   } catch HostError.unsupported {
     return write("unsupported")
   }
-  write(try firstText(try await sandbox.js.exec("text(typeof Intl)").output))
+  write(try firstText(try await runtime.js.exec("text(typeof Intl)").output))
 }
 
 // Write the image of the setup scripts, or the build error and its message.
@@ -94,16 +94,16 @@ func buildImage(_ scripts: [String]) throws {
 
 // Run one fresh source on the image from stdin, or report that create refused the image.
 func runImage(_ source: String) async throws {
-  let sandbox: Sandbox
+  let runtime: Runtime
   do {
-    sandbox = try await Sandbox.create(Create(tools: [javascript(JavaScriptOptions(image: stdin()))]))
+    runtime = try await Runtime.create(Create(tools: [javascript(JavaScriptOptions(image: stdin()))]))
   } catch HostError.invalidImage {
     return write("invalid")
   }
-  write(try firstText(try await sandbox.js.exec(source).output))
+  write(try firstText(try await runtime.js.exec(source).output))
 }
 
-// Create a sandbox with the locale files ZEMBED_LOCALES names as `tag=path` pairs, or with the
+// Create a runtime with the locale files ZEMBED_LOCALES names as `tag=path` pairs, or with the
 // built-in locales when it reads `builtin`. Without input, snapshot a cell waiting on a call and
 // print `ok`, a line feed and the snapshot. With input, restore it and print `ok` or
 // `stale-snapshot:` and the refusal. A refused file prints `invalid-locale`.
@@ -117,19 +117,19 @@ func locales() async throws {
   }
   let chosen = pairs == "builtin" ? Locales.builtin : Locales(files)
   let input = stdin()
-  let sandbox: Sandbox
+  let runtime: Runtime
   do {
-    sandbox = try await Sandbox.create(Create(tools: [javascript(JavaScriptOptions(locales: chosen))]))
+    runtime = try await Runtime.create(Create(tools: [javascript(JavaScriptOptions(locales: chosen))]))
   } catch HostError.invalidLocale {
     return write("invalid-locale")
   }
   if input.isEmpty {
-    let cell = try sandbox.js.spawn("text(await tools.a(1))")
+    let cell = try runtime.js.spawn("text(await tools.a(1))")
     write("ok\n")
     return write(try cell.snapshot())
   }
   do {
-    _ = try sandbox.js.restore(input)
+    _ = try runtime.js.restore(input)
     write("ok")
   } catch HostError.staleSnapshot(let refusal) {
     write("stale-snapshot:\(refusal)")
@@ -138,25 +138,25 @@ func locales() async throws {
 
 // A fresh run, a manual cell and a session turn read the same fixed sources.
 func sources(_ source: String) async throws {
-  let sandbox = try await Sandbox.create(
+  let runtime = try await Runtime.create(
     Create(
       tools: [javascript()], clock: Clock(wall: { 1234 }, monotonic: { 17 }),
       random: Random(number: { 0.25 }) { bytes in
         for index in bytes.indices { bytes[index] = 9 }
         return true
       }))
-  let fresh = try await sandbox.js.exec(source)
-  guard case .output(let manual)? = try sandbox.js.spawn(source).state.events.first else {
+  let fresh = try await runtime.js.exec(source)
+  guard case .output(let manual)? = try runtime.js.spawn(source).state.events.first else {
     throw ParityError("expected manual output")
   }
-  let turn = try await sandbox.js.session.create().exec(source)
+  let turn = try await runtime.js.session.create().exec(source)
   write([try firstText(fresh.output), try firstText([manual]), try firstText(turn.output)].joined(separator: "|"))
 }
 
 // A fresh run takes context and bytes and reports its messages through the hook.
-func fresh(_ sandbox: Sandbox, _ source: String) async throws {
+func fresh(_ runtime: Runtime, _ source: String) async throws {
   let line = Line()
-  let run = try await sandbox.js.exec(
+  let run = try await runtime.js.exec(
     source,
     Exec(context: ["n": 21], bytes: ["input": [1, 2, 3]]) { event in
       if case .message(let name, let data) = event { line.add("message:\(name):\(data.text)|") }
@@ -169,12 +169,12 @@ func fresh(_ sandbox: Sandbox, _ source: String) async throws {
 }
 
 func manual(_ language: String, _ source: String, _ saved: [UInt8]) async throws {
-  let sandbox = try await Sandbox.create(Create(tools: [javascript(), fs(), sh(), python()]))
+  let runtime = try await Runtime.create(Create(tools: [javascript(), fs(), sh(), python()]))
   let cell: Cell
   switch language {
-  case "js": cell = try saved.isEmpty ? sandbox.js.spawn(source) : sandbox.js.restore(checkpoint: saved)
-  case "sh": cell = try saved.isEmpty ? sandbox.sh.spawn(source) : sandbox.sh.restore(checkpoint: saved)
-  case "py": cell = try saved.isEmpty ? sandbox.py.spawn(source) : sandbox.py.restore(checkpoint: saved)
+  case "js": cell = try saved.isEmpty ? runtime.js.spawn(source) : runtime.js.restore(checkpoint: saved)
+  case "sh": cell = try saved.isEmpty ? runtime.sh.spawn(source) : runtime.sh.restore(checkpoint: saved)
+  case "py": cell = try saved.isEmpty ? runtime.py.spawn(source) : runtime.py.restore(checkpoint: saved)
   default: throw ParityError("unknown language")
   }
   guard let wait = try await cell.next(), wait.pending.count == 1,
@@ -197,9 +197,9 @@ func manual(_ language: String, _ source: String, _ saved: [UInt8]) async throws
 
 // Restore another release's checkpoint and print the reason the SDK names for its refusal.
 func incompatible(_ language: String, _ saved: [UInt8]) async throws {
-  let sandbox = try await Sandbox.create(Create(tools: [javascript(), sh()]))
+  let runtime = try await Runtime.create(Create(tools: [javascript(), sh()]))
   do {
-    _ = try language == "sh" ? sandbox.sh.restore(checkpoint: saved) : sandbox.js.restore(checkpoint: saved)
+    _ = try language == "sh" ? runtime.sh.restore(checkpoint: saved) : runtime.js.restore(checkpoint: saved)
     write("resumed")
   } catch HostError.incompatible(let reason) {
     switch reason {
@@ -211,8 +211,8 @@ func incompatible(_ language: String, _ saved: [UInt8]) async throws {
 }
 
 // Start a cell with `next` and checkpoint it, or restore one and answer each pass with 42.
-func looped(_ sandbox: Sandbox, _ source: String, _ input: [UInt8]) async throws {
-  let cell = try input.isEmpty ? sandbox.js.spawn(source) : sandbox.js.restore(
+func looped(_ runtime: Runtime, _ source: String, _ input: [UInt8]) async throws {
+  let cell = try input.isEmpty ? runtime.js.spawn(source) : runtime.js.restore(
     checkpoint: input, replies: [.reject(3, "late"), .resolve(2, 42)])
   while let state = try await cell.next() {
     write(describe(state))
@@ -234,9 +234,9 @@ func looped(_ sandbox: Sandbox, _ source: String, _ input: [UInt8]) async throws
 
 // Replay the TypeScript answers in stdin, settle each remaining call with 42, then print the
 // answers the replayed cell recorded in their JSON form.
-func replayed(_ sandbox: Sandbox, _ source: String, _ input: [UInt8]) throws {
+func replayed(_ runtime: Runtime, _ source: String, _ input: [UInt8]) throws {
   guard let answers = Json(parsing: Data(input))?.array else { throw ParityError("bad answers") }
-  let cell = try sandbox.js.spawn(
+  let cell = try runtime.js.spawn(
     source,
     SpawnOptions(deterministic: try seeded(), answers: try answers.map(Answer.init(json:)), id: "replay-1"))
   var line = describe(cell.state)
@@ -247,8 +247,8 @@ func replayed(_ sandbox: Sandbox, _ source: String, _ input: [UInt8]) throws {
   write(line + "\n" + Json.array(try cell.takeAnswers().map(\.json)).text + "\n")
 }
 
-func admission(_ sandbox: Sandbox, _ source: String, _ script: String) async throws {
-  let session = try sandbox.js.session.create()
+func admission(_ runtime: Runtime, _ source: String, _ script: String) async throws {
+  let session = try runtime.js.session.create()
   do {
     _ = try await session.exec(source, TurnOptions(tools: []))
     throw ParityError("expected a denied turn")
@@ -266,19 +266,19 @@ func admission(_ sandbox: Sandbox, _ source: String, _ script: String) async thr
     throw ParityError("expected the kept write")
   }
   do {
-    _ = try await sandbox.js.exec(script)
+    _ = try await runtime.js.exec(script)
     throw ParityError("expected an operations limit")
   } catch RunError.limited(let limit, let output, let logs, let stored) {
     guard limit == .operations, output == [.text("before")], logs.isEmpty, stored.isEmpty else {
       throw ParityError("unexpected limit \(limit) \(output)")
     }
   }
-  guard try await sandbox.fs.writeText("partial", "ok").isCommitted else { throw ParityError("expected a commit") }
+  guard try await runtime.fs.writeText("partial", "ok").isCommitted else { throw ParityError("expected a commit") }
 }
 
 // The shared declaration case of tests/sdk/parity.ts: two custom tools and a network grant.
 func declarations() async throws {
-  let sandbox = try await Sandbox.createLite(
+  let runtime = try await Runtime.createLite(
     Create(
       tools: [
         network { _ in throw ToolError("Unreachable") },
@@ -300,12 +300,12 @@ func declarations() async throws {
         search(),
       ],
       permissions: Permissions(net: ["api.example.org"])))
-  write(try sandbox.declarations())
+  write(try runtime.declarations())
 }
 
 // The shared inspection case of tests/sdk/parity.ts: a file, a tool and a network grant.
 func inspect(_ source: String) async throws {
-  let sandbox = try await Sandbox.create(
+  let runtime = try await Runtime.create(
     Create(
       tools: [
         fs(), sh(), python(), network { _ in throw ToolError("Unreachable") },
@@ -314,8 +314,8 @@ func inspect(_ source: String) async throws {
       files: [("/work/a.txt", Array("beta\n".utf8))],
       permissions: Permissions(net: ["api.example.org"])))
   // Spawn's verdicts, then exec's.
-  let spawned = summary(try sandbox.sh.inspect(source))
-  let executed = summary(try sandbox.sh.inspect(source, exec: true))
+  let spawned = summary(try runtime.sh.inspect(source))
+  let executed = summary(try runtime.sh.inspect(source, exec: true))
   write("\(spawned)\n\(executed)")
 }
 
@@ -331,15 +331,15 @@ func summary(_ report: Inspection) -> String {
   return line
 }
 
-func session(_ sandbox: Sandbox, _ source: String, _ slice: UInt64, _ next: String, _ input: [UInt8]) throws {
-  let session = try input.isEmpty ? sandbox.js.session.create() : sandbox.js.session.restore(input)
+func session(_ runtime: Runtime, _ source: String, _ slice: UInt64, _ next: String, _ input: [UInt8]) throws {
+  let session = try input.isEmpty ? runtime.js.session.create() : runtime.js.session.restore(input)
   let turn = try session.spawn(
     input.isEmpty ? source : next, TurnOptions(typescript: input.isEmpty, slice: slice))
   write(describe(turn.state) + "\n")
   if input.isEmpty { write(try session.snapshot()) }
 }
 
-func cell(_ sandbox: Sandbox, _ source: String, _ slice: UInt64, _ input: [UInt8]) throws {
+func cell(_ runtime: Runtime, _ source: String, _ slice: UInt64, _ input: [UInt8]) throws {
   if input.isEmpty {
     var options = SpawnOptions(slice: slice)
     if let context = env("ZEMBED_CONTEXT") { options.context = Json(parsing: context) }
@@ -356,11 +356,11 @@ func cell(_ sandbox: Sandbox, _ source: String, _ slice: UInt64, _ input: [UInt8
         return byte
       }
     }
-    let cell = try sandbox.js.spawn(source, options)
+    let cell = try runtime.js.spawn(source, options)
     write(describe(cell.state) + "\n")
     return write(try cell.snapshot())
   }
-  let cell = try sandbox.js.restore(input)
+  let cell = try runtime.js.restore(input)
   // A deterministic scenario settles each call at this time.
   let now = env("ZEMBED_NOW").flatMap(Double.init)
   var line = describe(cell.state)
@@ -380,26 +380,26 @@ func cell(_ sandbox: Sandbox, _ source: String, _ slice: UInt64, _ input: [UInt8
 
 // The core-owned rules case of tests/sdk/parity.ts, as the Rust worker writes it.
 func rules() async throws {
-  let sandbox = try await Sandbox.create(
+  let runtime = try await Runtime.create(
     Create(tools: [javascript(), tool("t").action("a") { _, _ in throw ToolError("Limit") }]))
   var line = ""
   do {
-    _ = try await sandbox.invoke("t.a")
+    _ = try await runtime.invoke("t.a")
     line += "message:none|"
   } catch HostError.action(let message) {
     line += "message:action:\(message)|"
   }
-  let cell = try sandbox.js.spawn("text(1)")
+  let cell = try runtime.js.spawn("text(1)")
   while try await cell.next() != nil {}
   line += "result:"
   for _ in 0..<2 {
     guard case .success(let run)? = cell.result() else { throw ParityError("no result") }
     line += try firstText(run.output) + ","
   }
-  let stored = try await Sandbox.create(Create(store: try Store.memory()))
+  let stored = try await Runtime.create(Create(store: try Store.memory()))
   line += "|id:\(stored.id ?? "none")|"
   do {
-    _ = try await Sandbox.create(
+    _ = try await Runtime.create(
       Create(tools: [
         tool("m").action("a") { _, _ in .null }.syncAction("b") { _ in .null }
       ]))
@@ -415,24 +415,24 @@ func rules() async throws {
 // The core's text for a failed call, as tests/sdk/parity.ts checks it. A thrown error that is
 // not a `ToolError` is a failure without a message.
 func failedCalls() async throws {
-  let sandbox = try await Sandbox.create(
+  let runtime = try await Runtime.create(
     Create(tools: [
       javascript(),
       tool("t")
         .action("fail") { _, _ in throw ParityError("private") }
         .action("late") { _, _ in throw ToolError("late") },
     ]))
-  let run = try await sandbox.js.exec(
+  let run = try await runtime.js.exec(
     "text([await tools.t.fail().catch((e) => e.message), await tools.t.late().catch((e) => e.message)])")
   write("failed:\(try firstText(run.output))|")
 }
 
 // A cell limit outside 0 to 2^32 - 1, which the core refuses, as tests/sdk/parity.ts checks.
 func cellLimits() async throws {
-  let sandbox = try await Sandbox.create(Create(tools: [javascript()]))
+  let runtime = try await Runtime.create(Create(tools: [javascript()]))
   let attempt = { (slice: UInt64) -> String in
     do {
-      _ = try sandbox.js.spawn("text(1)", SpawnOptions(slice: slice))
+      _ = try runtime.js.spawn("text(1)", SpawnOptions(slice: slice))
       return "ok"
     } catch HostError.limit {
       return "limit"
@@ -447,19 +447,19 @@ func cellLimits() async throws {
 func reentrant() async throws {
   final class Holder: @unchecked Sendable {
     let lock = NSLock()
-    var sandbox: Sandbox?
+    var runtime: Runtime?
     var seen: String?
   }
   let holder = Holder()
-  let sandbox = try await Sandbox.create(
+  let runtime = try await Runtime.create(
     Create(
       tools: [javascript()],
       clock: Clock(
         wall: {
-          if let sandbox = holder.lock.withLock({ holder.sandbox }) {
+          if let runtime = holder.lock.withLock({ holder.runtime }) {
             var named = "ok"
             do {
-              _ = try sandbox.js.spawn("text(1)")
+              _ = try runtime.js.spawn("text(1)")
             } catch {
               named = String("\(error)".prefix { $0 != "(" })
             }
@@ -467,9 +467,9 @@ func reentrant() async throws {
           }
           return 77
         }, monotonic: { 1 })))
-  holder.lock.withLock { holder.sandbox = sandbox }
-  // A manual cell runs its first slice inside `spawn`, during the sandbox's call.
-  let cell = try sandbox.js.spawn("text(Date.now())")
+  holder.lock.withLock { holder.runtime = runtime }
+  // A manual cell runs its first slice inside `spawn`, during the runtime's call.
+  let cell = try runtime.js.spawn("text(Date.now())")
   guard case .output(.text(let text))? = cell.state.events.first else { throw ParityError("no text") }
   write("reentrant:\(text),\(holder.lock.withLock { holder.seen ?? "" })|")
 }
@@ -478,9 +478,9 @@ func reentrant() async throws {
 // a file status, an image, a policy, a limit, a snapshot, two cell-only statuses, a spawn and a
 // restore below the heap floor, and a finished cell's snapshot.
 func errorNames() async throws {
-  let sandbox = try await Sandbox.create(
+  let runtime = try await Runtime.create(
     Create(tools: [fs(), javascript()], files: [("/work/a", Array("a".utf8)), ("/work/b", Array("b".utf8))]))
-  let done = try sandbox.js.spawn("text(1)")
+  let done = try runtime.js.spawn("text(1)")
   func name(_ run: () async throws -> Void) async -> String {
     do {
       try await run()
@@ -490,32 +490,32 @@ func errorNames() async throws {
     }
   }
   var names: [String] = []
-  names.append(await name { _ = try await sandbox.fs.readText("missing") })
-  names.append(await name { try await sandbox.fs.copyFile("a", to: "b", exclusive: true) })
+  names.append(await name { _ = try await runtime.fs.readText("missing") })
+  names.append(await name { try await runtime.fs.copyFile("a", to: "b", exclusive: true) })
   names.append(await name { try Images.validate(Array("not an image".utf8)) })
   names.append(
     await name {
-      _ = try await Sandbox.create(Create(tools: [javascript(JavaScriptOptions(memoryBytes: 1 << 19))]))
+      _ = try await Runtime.create(Create(tools: [javascript(JavaScriptOptions(memoryBytes: 1 << 19))]))
     })
-  names.append(await name { _ = try sandbox.js.spawn("text(1)", SpawnOptions(slice: 1 << 32)) })
-  names.append(await name { _ = try sandbox.js.restore(Array("not a snapshot".utf8)) })
+  names.append(await name { _ = try runtime.js.spawn("text(1)", SpawnOptions(slice: 1 << 32)) })
+  names.append(await name { _ = try runtime.js.restore(Array("not a snapshot".utf8)) })
   names.append(await name { try done.proceed() })
   names.append(await name { try done.resolve(1) })
-  let waiting = try sandbox.js.spawn("text(await tools.a())")
+  let waiting = try runtime.js.spawn("text(await tools.a())")
   let snapshot = try waiting.snapshot()
-  names.append(await name { _ = try sandbox.js.spawn("text(1)", SpawnOptions(memoryBytes: (1 << 20) - 1)) })
-  names.append(await name { _ = try sandbox.js.restore(snapshot, memoryBytes: (1 << 20) - 1) })
+  names.append(await name { _ = try runtime.js.spawn("text(1)", SpawnOptions(memoryBytes: (1 << 20) - 1)) })
+  names.append(await name { _ = try runtime.js.restore(snapshot, memoryBytes: (1 << 20) - 1) })
   names.append(await name { _ = try done.snapshot() })
   write("errors:\(names.joined(separator: ","))|")
 }
 
 // The core refuses a host's file time that is not finite or lies past the year 2262.
 func fileTimes() async throws {
-  let sandbox = try await Sandbox.create(Create(tools: [fs()], files: [("/work/a", Array("a".utf8))]))
+  let runtime = try await Runtime.create(Create(tools: [fs()], files: [("/work/a", Array("a".utf8))]))
   var results: [String] = []
   for seconds in [Double.nan, 9.3e9, 9.2e9] {
     do {
-      try await sandbox.fs.utimes("a", atime: seconds, mtime: 0)
+      try await runtime.fs.utimes("a", atime: seconds, mtime: 0)
       results.append("ok")
     } catch HostError.invalidRange {
       results.append("refused")
@@ -528,11 +528,11 @@ func fileTimes() async throws {
 
 // A run whose task is already cancelled ends with the core's cancelled result.
 func cancelledRun() async throws {
-  let sandbox = try await Sandbox.create(Create(tools: [javascript()]))
+  let runtime = try await Runtime.create(Create(tools: [javascript()]))
   let task = Task { () -> String in
     withUnsafeCurrentTask { $0?.cancel() }
     do {
-      _ = try await sandbox.js.exec("text('started')")
+      _ = try await runtime.js.exec("text('started')")
       return "ok"
     } catch RunError.cancelled {
       return "cancelled"
@@ -545,8 +545,8 @@ func cancelledRun() async throws {
 
 // Releasing a waiting turn closes its session in the core.
 func abandonedTurn() async throws {
-  let sandbox = try await Sandbox.create(Create(tools: [javascript()]))
-  let session = try sandbox.js.session.create()
+  let runtime = try await Runtime.create(Create(tools: [javascript()]))
+  let session = try runtime.js.session.create()
   do {
     let turn = try session.spawn("text(await tools.ask('a'))")
     guard turn.state.status == .waiting else { throw ParityError("expected a wait") }
@@ -569,7 +569,7 @@ final class CellBox: @unchecked Sendable { var cell: Cell? }
 /// Files that answer each request after a wait and log each request, as parity.ts's do.
 final class Later: AsyncBackend, @unchecked Sendable {
   private let lock = NSLock()
-  /// Keeps writes in the sandbox's private tree, as a backend without write methods does.
+  /// Keeps writes in the runtime's private tree, as a backend without write methods does.
   let isReadOnly: Bool
   /// The revision a checkpoint binds, if any.
   let revision: String?
@@ -617,31 +617,31 @@ final class Later: AsyncBackend, @unchecked Sendable {
 
 func asyncBackend() async throws {
   let later = Later()
-  let sandbox = try await Sandbox.create(Create(tools: [javascript(), fs(mounts: ["/repo": later])], cwd: "/repo"))
-  let read = try await sandbox.fs.readFile("a.ts", encoding: "utf8")
-  try await sandbox.fs.writeFile("b.ts", "B")
-  let guest = try await sandbox.js.exec(
+  let runtime = try await Runtime.create(Create(tools: [javascript(), fs(mounts: ["/repo": later])], cwd: "/repo"))
+  let read = try await runtime.fs.readFile("a.ts", encoding: "utf8")
+  try await runtime.fs.writeFile("b.ts", "B")
+  let guest = try await runtime.js.exec(
     "text(await tools.fs.readFile('b.ts', 'utf8') + await tools.fs.readFile('c.ts', 'utf8'))")
   let text = try firstText(guest.output)
   var locked = "none"
-  do { _ = try await sandbox.fs.stat("locked") } catch HostError.busy { locked = "busy" }
+  do { _ = try await runtime.fs.stat("locked") } catch HostError.busy { locked = "busy" }
   write("a:\(read)|guest:\(text)|locked:\(locked)|calls:\(later.calls.joined(separator: ","))")
 }
 
 func lazyScript() async throws {
   let later = Later(readOnly: true)
-  let sandbox = try await Sandbox.create(
+  let runtime = try await Runtime.create(
     Create(tools: [javascript(), sh(), python(), fs(mounts: ["/repo": later])], cwd: "/repo"))
-  let shell = try await sandbox.sh.exec("echo sh >> /work/log; cat a.ts; nosuch; echo $? >> /work/log")
+  let shell = try await runtime.sh.exec("echo sh >> /work/log; cat a.ts; nosuch; echo $? >> /work/log")
   // A guest's nested shell and Python wait on the unloaded file as the host's do.
-  let guest = try await sandbox.js.exec(
+  let guest = try await runtime.js.exec(
     #"const s = await tools.sh.exec('cat a.ts; nosuch'); "#
       + #"const p = await tools.py.exec("print(open('c.ts').read(), end='')"); "#
       + #"text(s.stdout + s.exitCode + p.stdout)"#)
   let text = try firstText(guest.output)
-  let py = try await sandbox.py.exec(
+  let py = try await runtime.py.exec(
     "open('/work/log', 'a').write('py\\n')\nprint(open('c.ts').read() + input(), end='')", stdin: "!")
-  let log = try await sandbox.fs.readFile("/work/log", encoding: "utf8")
+  let log = try await runtime.fs.readFile("/work/log", encoding: "utf8")
   let flat = { (text: String) in text.replacingOccurrences(of: "\n", with: "/") }
   write(
     "sh:\(shell.exitCode):\(flat(shell.stdout)):\(flat(shell.stderr))|guest:\(text)|py:\(py.exitCode):\(flat(py.stdout))"
@@ -707,15 +707,15 @@ final class Ledger: Backend, @unchecked Sendable {
 // it, and a host's own call carries none.
 func operationIDs() async throws {
   let ledger = Ledger()
-  let sandbox = try await Sandbox.create(Create(tools: [fs(backend: ledger), javascript()]))
-  let cell = try sandbox.js.spawn(
+  let runtime = try await Runtime.create(Create(tools: [fs(backend: ledger), javascript()]))
+  let cell = try runtime.js.spawn(
     """
     await tools.fs.writeFile({ path: 'b', data: '2' })
     await tools.fs.mkdir({ path: 'd' })
     await tools.fs.rename({ path: 'b', dest: 'd/b' })
     """, SpawnOptions(id: "turn-1"))
   guard try await cell.next() == nil else { throw ParityError("expected the cell to finish") }
-  _ = try await sandbox.fs.writeFile("e", "5")
+  _ = try await runtime.fs.writeFile("e", "5")
   write("changes:\(ledger.seen.joined(separator: ","))")
 }
 
@@ -728,8 +728,8 @@ func blockedSync() async throws {
   let tools = [
     javascript(), fs(mounts: ["/repo": later]), tool("ledger").syncAction("total") { _ in .number(42) },
   ]
-  let sandbox = try await Sandbox.create(Create(tools: tools, cwd: "/repo"))
-  let cell = try sandbox.js.spawn(
+  let runtime = try await Runtime.create(Create(tools: tools, cwd: "/repo"))
+  let cell = try runtime.js.spawn(
     """
     const fs = require('node:fs')
     fs.appendFileSync('/work/log', 'w')
@@ -744,7 +744,7 @@ func blockedSync() async throws {
   guard let wait = try await cell.next(), case .tool(_, let name, _, _, let operation) = wait.pending.first
   else { throw ParityError("expected a blocked call") }
   let checkpoint = try cell.checkpoint()
-  let next = try await Sandbox.create(Create(tools: tools, cwd: "/repo"))
+  let next = try await Runtime.create(Create(tools: tools, cwd: "/repo"))
   let resumed = try next.js.restore(checkpoint: checkpoint)
   guard let again = try await resumed.next(), case .tool(let id, _, _, _, let resumedId) = again.pending.first
   else { throw ParityError("expected the blocked call") }
@@ -760,12 +760,12 @@ func blockedSync() async throws {
 // and one byte past it, the same narrowing in the view's nested script, and git's refusal of a
 // URL remote.
 func shellBounds() async throws {
-  let sandbox = try await Sandbox.create(
+  let runtime = try await Runtime.create(
     Create(
       tools: [javascript(), fs(), sh()], files: [("/work/app/README", []), ("/work/etc/hosts", Array("kept\n".utf8))],
       cwd: "/work/app",
       env: ["STAGE": "prod", "TOKEN": "t0"]))
-  let view = try sandbox.scope(
+  let view = try runtime.scope(
     Scope(
       permissions: Permissions(read: ["/work/app", "/work/etc"], write: ["/work/app"], env: ["STAGE"]),
       memoryBytes: 16 << 20))
@@ -809,18 +809,18 @@ func shellBounds() async throws {
 // its 2,000,000 fuel, and a script sits one level below its cell.
 func nestedBudget() async throws {
   let loop = "i=0; while [ $i -lt 40000 ]; do i=$((i+1)); done"
-  let sandbox = try await Sandbox.create(
+  let runtime = try await Runtime.create(
     Create(tools: [javascript(), fs(), sh(), python()], fuel: 10_000_000_000))
   let alone = { (fuel: UInt64) async throws -> String in
     do {
-      _ = try await sandbox.scope(Scope(fuel: fuel)).sh.exec(loop)
+      _ = try await runtime.scope(Scope(fuel: fuel)).sh.exec(loop)
       return "ok"
     } catch HostError.limit {
       return "limit"
     }
   }
   let nested = try firstText(
-    try await sandbox.scope(Scope(fuel: 2_000_000)).js.exec(
+    try await runtime.scope(Scope(fuel: 2_000_000)).js.exec(
       #"""
       const why = e => e.message
       const a = await tools.sh.exec('while :; do :; done').catch(why)
@@ -832,7 +832,7 @@ func nestedBudget() async throws {
     ).output)
   // Each cell in the chain starts a copy of itself one level down and passes up its text.
   let depth = try firstText(
-    try await sandbox.js.exec(
+    try await runtime.js.exec(
       #"""
       const chain = `import * as cell from 'zembed:cell'
       const c = cell.context
@@ -855,7 +855,7 @@ func nestedBudget() async throws {
 func storedScripts() async throws {
   let store = try Store.memory()
   let tools = [javascript(), sh(), python(), fs()]
-  let old = try await Sandbox.create(Create(store: store, tools: tools))
+  let old = try await Runtime.create(Create(store: store, tools: tools))
   _ = try await old.sh.exec("printf 120 >> n")
   _ = try await old.py.exec("v = int(open('n').read())\nopen('n', 'w').write(str(v + 8))")
   let order = try old.sh.spawn("printf A >> log; hand build; cat n log", ScriptOptions(id: "turn-1"))
@@ -863,7 +863,7 @@ func storedScripts() async throws {
   else { throw ParityError("expected one command") }
   let checkpoint = try order.checkpoint()
   // The old owner dies at the pending action without closing.
-  let next = try await Sandbox.restore(Create(store: store, tools: tools))
+  let next = try await Runtime.restore(Create(store: store, tools: tools))
   let n = try firstText(try await next.js.exec("text(await tools.fs.readFile('n', 'utf8'))").output)
   var fenced = false
   do {
@@ -916,11 +916,11 @@ func handoff() async throws {
     }
     .action("nest") { call, _ in
       seen.add(call.operationId)
-      return try await call.sandbox.invoke("ops.leaf")
+      return try await call.runtime.invoke("ops.leaf")
     }
-  let brain = try await Sandbox.create(
+  let brain = try await Runtime.create(
     Create(tools: [javascript(), fs(mounts: ["/repo": Pinned()]), ops], cwd: "/repo"))
-  let hand = try await Sandbox.create(Create(tools: [fs(mounts: ["/repo": Pinned()])], cwd: "/repo"))
+  let hand = try await Runtime.create(Create(tools: [fs(mounts: ["/repo": Pinned()])], cwd: "/repo"))
   _ = try await brain.js.exec(
     #"await tools.ops.leaf(); await tools.js.exec("await tools.ops.leaf()"); await tools.ops.nest()"#,
     Exec(id: "turn-1"))
@@ -989,24 +989,24 @@ final class Tree: Backend, @unchecked Sendable {
 
 func mountMetadata() async throws {
   let tree = Tree()
-  let sandbox = try await Sandbox.create(Create(tools: [sh(), fs(mounts: ["/repo": tree])], cwd: "/repo"))
-  let q = try await sandbox.fs.stat("sql/q.sql")
-  let link = try await sandbox.fs.lstat("latest").mode
-  let target = try await sandbox.fs.readlink("latest")
-  let content = try await sandbox.fs.readFile("latest", encoding: "utf8")
-  try await sandbox.fs.chmod("sql/q.sql", mode: 0o600)
-  let chmod = try await sandbox.fs.stat("sql/q.sql").mode
+  let runtime = try await Runtime.create(Create(tools: [sh(), fs(mounts: ["/repo": tree])], cwd: "/repo"))
+  let q = try await runtime.fs.stat("sql/q.sql")
+  let link = try await runtime.fs.lstat("latest").mode
+  let target = try await runtime.fs.readlink("latest")
+  let content = try await runtime.fs.readFile("latest", encoding: "utf8")
+  try await runtime.fs.chmod("sql/q.sql", mode: 0o600)
+  let chmod = try await runtime.fs.stat("sql/q.sql").mode
   tree.lock.withLock { tree.reads = 0 }
-  try await sandbox.fs.rename("sql", to: "queries")
+  try await runtime.fs.rename("sql", to: "queries")
   let before = tree.lock.withLock { tree.reads }
-  _ = try await sandbox.fs.readFile("queries/deep/c.sql", encoding: "utf8")
-  try await sandbox.fs.writeFile("/work/todo", "ship")
-  try await sandbox.fs.symlink("/work/todo", path: "todo")
-  let todo = try await sandbox.fs.readFile("todo", encoding: "utf8")
+  _ = try await runtime.fs.readFile("queries/deep/c.sql", encoding: "utf8")
+  try await runtime.fs.writeFile("/work/todo", "ship")
+  try await runtime.fs.symlink("/work/todo", path: "todo")
+  let todo = try await runtime.fs.readFile("todo", encoding: "utf8")
   var exdev = "none"
-  do { try await sandbox.fs.rename("queries", to: "/work/q") } catch HostError.crossDevice { exdev = "cross-device" }
-  let shell = try await sandbox.sh.exec("mv queries/deep queries/inner && ls queries")
-  let edits = try await sandbox.fs.changes("/repo")
+  do { try await runtime.fs.rename("queries", to: "/work/q") } catch HostError.crossDevice { exdev = "cross-device" }
+  let shell = try await runtime.sh.exec("mv queries/deep queries/inner && ls queries")
+  let edits = try await runtime.fs.changes("/repo")
   let octal = { (n: UInt32) in String(n, radix: 8) }
   let after = tree.lock.withLock { tree.reads }
   let parts = [
@@ -1052,13 +1052,13 @@ func githubRepository() async throws {
     return replies[url].map { (200, $0) } ?? (404, Array("Not Found".utf8))
   }
   let repo = GitHub(Repository(owner: "wevm", repo: "demo", ref: "main", preload: ["*.md"]), fetch: fetch)
-  let sandbox = try await Sandbox.create(Create(tools: [fs(mounts: ["/repo": repo])], cwd: "/repo"))
-  let readme = try await sandbox.fs.readFile("README.md", encoding: "utf8")
-  let a = try await sandbox.fs.readFile("src/a.ts", encoding: "utf8")
-  let version = try await sandbox.fs.changes("/repo").version ?? ""
+  let runtime = try await Runtime.create(Create(tools: [fs(mounts: ["/repo": repo])], cwd: "/repo"))
+  let readme = try await runtime.fs.readFile("README.md", encoding: "utf8")
+  let a = try await runtime.fs.readFile("src/a.ts", encoding: "utf8")
+  let version = try await runtime.fs.changes("/repo").version ?? ""
   let gone = GitHub(Repository(owner: "wevm", repo: "gone", token: "t0k"), fetch: fetch)
   var code = "none"
-  do { _ = try await Sandbox.create(Create(tools: [fs(mounts: ["/gone": gone])])) } catch HostError.notFound {
+  do { _ = try await Runtime.create(Create(tools: [fs(mounts: ["/gone": gone])])) } catch HostError.notFound {
     code = "not-found"
   } catch { code = "other" }
   let log = asked.lock.withLock { asked.log.joined(separator: ",") }
@@ -1101,7 +1101,7 @@ actor ParityJournal: LiveWorker {
 // A live mount's claims, fencing and saved replies, as the TypeScript case records them.
 func liveMount() async throws {
   let journal = ParityJournal()
-  let sandbox = try await Sandbox.create(
+  let runtime = try await Runtime.create(
     Create(tools: [
       javascript(), fs(mounts: ["/w": live(binding: ParityJournal.identity, maxBytes: 16, worker: journal)]),
     ]))
@@ -1115,24 +1115,24 @@ func liveMount() async throws {
   }
   let shown = { (reply: LiveReply) in "\(String(decoding: reply.bytes, as: UTF8.self))@\(reply.revision)" }
   let append = { (id: String, text: String) in LiveRequest(id: id, path: "/w/log", op: .append, bytes: Array(text.utf8)) }
-  let guest = try await sandbox.js.exec(
+  let guest = try await runtime.js.exec(
     "try { await tools.fs.readFile('/w/log', 'utf8') } catch (e) { text(e.message) }")
-  let first = try await sandbox.fs.claim("/w")
+  let first = try await runtime.fs.claim("/w")
   let one = shown(try await first.execute(append("b", "B")))
   let stale = await code {
     try await first.execute(LiveRequest(id: "stale", path: "/w/log", op: .replace, bytes: [88], expectedRevision: 1))
   }
-  let second = try await sandbox.fs.claim("/w")
+  let second = try await runtime.fs.claim("/w")
   let fenced = await code { try await first.execute(append("b", "B")) }
   let bulk = try await second.bulk([append("c", "C"), append("b", "B")]).map(shown).joined(separator: ",")
   let reused = await code { try await second.execute(append("b", "D")) }
-  let reader = try sandbox.scope(Scope(permissions: Permissions(read: ["/w"], write: [])))
+  let reader = try runtime.scope(Scope(permissions: Permissions(read: ["/w"], write: [])))
   let session = try await reader.fs.claim("/w")
   let denied = await code { try await session.execute(append("e", "E")) }
   let calls = await journal.calls.joined(separator: ",")
   // A worker with only `execute` takes the core's epochs, and the core fences the old session.
   let epochs = ParityPlain()
-  let plain = try await Sandbox.create(
+  let plain = try await Runtime.create(
     Create(tools: [fs(mounts: ["/x": live(maxBytes: 16, worker: epochs)])]))
   let old = try await plain.fs.claim("/x")
   let current = try await plain.fs.claim("/x")
@@ -1158,7 +1158,7 @@ actor ParityPlain: LiveWorker {
 func busy() async throws {
   let box = CellBox()
   let line = Line()
-  let sandbox = try await Sandbox.create(
+  let runtime = try await Runtime.create(
     Create(tools: [
       javascript(),
       tool("t").action("wait") { _, _ in
@@ -1171,7 +1171,7 @@ func busy() async throws {
         return 1
       },
     ]))
-  box.cell = try sandbox.js.spawn("text(await tools.t.wait())")
+  box.cell = try runtime.js.spawn("text(await tools.t.wait())")
   while try await box.cell?.next() != nil {}
   write(line.value)
 }
@@ -1199,9 +1199,9 @@ case "--incompatible": try await incompatible(rest[0], stdin())
 case "--busy": try await busy()
 case "--python":
   // Python reads and writes the seeded file with `x` on stdin.
-  let sandbox = try await Sandbox.create(
+  let runtime = try await Runtime.create(
     Create(tools: [fs(), python()], files: [("/work/data.txt", Array("3\n4\n".utf8))]))
-  let result = try await sandbox.py.exec(rest.first ?? "", stdin: "x")
+  let result = try await runtime.py.exec(rest.first ?? "", stdin: "x")
   write("\(result.exitCode)|\(result.stdout)|\(result.stderr)")
 case "--inspect": try await inspect(rest.first ?? "")
 case "--async-backend": try await asyncBackend()
@@ -1216,11 +1216,11 @@ case "--handoff": try await handoff()
 case "--mount-metadata": try await mountMetadata()
 case "--stored-scripts": try await storedScripts()
 default:
-  let sandbox = try await Sandbox.create()
+  let runtime = try await Runtime.create()
   guard let second = rest.first else { throw ParityError("missing slice") }
   switch mode {
   case "--drain":
-    let cell = try sandbox.js.spawn(second)
+    let cell = try runtime.js.spawn(second)
     let ids = rest[1].split(separator: ",").compactMap { UInt32($0) }
     guard let first = ids.first else { throw ParityError("missing id") }
     let retained = try cell.resolve(first, .number(Double(first)))
@@ -1230,20 +1230,20 @@ default:
     } catch HostError.unknownCall {}
     for id in ids.dropFirst() { try cell.resolve(id, .number(Double(id))) }
     write(describe(retained) + describe(cell.state))
-  case "--fresh": try await fresh(sandbox, second)
-  case "--nested": write(try firstText(try await sandbox.js.exec(second).output))
+  case "--fresh": try await fresh(runtime, second)
+  case "--nested": write(try firstText(try await runtime.js.exec(second).output))
   default:
     let input = stdin()
     switch mode {
-    case "--loop": try await looped(sandbox, second, input)
-    case "--replay": try replayed(sandbox, second, input)
-    case "--admission": try await admission(sandbox, second, rest.count > 1 ? rest[1] : "")
+    case "--loop": try await looped(runtime, second, input)
+    case "--replay": try replayed(runtime, second, input)
+    case "--admission": try await admission(runtime, second, rest.count > 1 ? rest[1] : "")
     default:
       guard let slice = UInt64(second) else { throw ParityError("bad slice") }
       if rest.count > 1 {
-        try session(sandbox, mode, slice, rest[1], input)
+        try session(runtime, mode, slice, rest[1], input)
       } else {
-        try cell(sandbox, mode, slice, input)
+        try cell(runtime, mode, slice, input)
       }
     }
   }

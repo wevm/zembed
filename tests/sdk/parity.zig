@@ -22,7 +22,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len == 2 and std.mem.eql(u8, args[1], "--shell-bounds")) return shellBounds(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--nested-budget")) return nestedBudget(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--locales")) return locales(init);
-    var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
+    var box = try sdk.Runtime.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
     if (args.len == 4 and std.mem.eql(u8, args[1], "--drain"))
         return drain(init, box, args[2], args[3]);
@@ -96,7 +96,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 // Zig borrows a report until the next step, so record the first wait before advancing.
-fn drain(init: std.process.Init, box: sdk.Sandbox, source: []const u8, order: []const u8) !void {
+fn drain(init: std.process.Init, box: sdk.Runtime, source: []const u8, order: []const u8) !void {
     var cell = try box.js.spawn(source, .{});
     defer cell.deinit();
     var buffer: [4096]u8 = undefined;
@@ -120,7 +120,7 @@ fn drain(init: std.process.Init, box: sdk.Sandbox, source: []const u8, order: []
 }
 
 fn manual(init: std.process.Init, lang: []const u8, source: []const u8, saved: []const u8) !void {
-    var box = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var box = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() },
     });
     defer box.deinit();
@@ -158,7 +158,7 @@ fn manual(init: std.process.Init, lang: []const u8, source: []const u8, saved: [
 
 // Restore another release's checkpoint and print the reason the SDK names for its refusal.
 fn incompatible(init: std.process.Init, lang: []const u8, saved: []const u8) !void {
-    var box = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var box = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.sh() },
     });
     defer box.deinit();
@@ -180,7 +180,7 @@ fn incompatible(init: std.process.Init, lang: []const u8, saved: []const u8) !vo
 }
 
 // Start a cell with `next` and checkpoint it, or restore one and answer each pass with 42.
-fn loop(init: std.process.Init, box: sdk.Sandbox, source: []const u8, input: []const u8) !void {
+fn loop(init: std.process.Init, box: sdk.Runtime, source: []const u8, input: []const u8) !void {
     var cell = if (input.len == 0)
         try box.js.spawn(source, .{})
     else
@@ -212,7 +212,7 @@ fn loop(init: std.process.Init, box: sdk.Sandbox, source: []const u8, input: []c
 }
 
 // Replay the TypeScript answers in stdin, then settle each remaining call with 42.
-fn replay(init: std.process.Init, box: sdk.Sandbox, source: []const u8, input: []const u8) !void {
+fn replay(init: std.process.Init, box: sdk.Runtime, source: []const u8, input: []const u8) !void {
     const arena = init.arena.allocator();
     const answers = try parseAnswers(arena, input);
     var cell = try box.js.spawn(source, .{
@@ -296,7 +296,7 @@ fn runImage(init: std.process.Init, source: []const u8) !void {
     var stdin = std.Io.File.stdin().readerStreaming(init.io, &.{});
     const image = try stdin.interface.allocRemaining(init.arena.allocator(), .limited(256 << 20));
     const out = std.Io.File.stdout();
-    var box = sdk.Sandbox.create(init.gpa, init.io, .{
+    var box = sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{sdk.javascript(.{ .image = image })},
     }) catch |err| switch (err) {
         error.InvalidImage => return out.writeStreamingAll(init.io, "invalid"),
@@ -317,11 +317,11 @@ fn runImage(init: std.process.Init, source: []const u8) !void {
 // Report whether the linked image holds every named library, then run one check of it.
 fn library(init: std.process.Init, names: []const [:0]const u8) !void {
     const arena = init.arena.allocator();
-    const lib = try arena.alloc(sdk.Sandbox.Library, names.len);
-    for (names, lib) |name, *item| item.* = std.meta.stringToEnum(sdk.Sandbox.Library, name) orelse
+    const lib = try arena.alloc(sdk.Runtime.Library, names.len);
+    for (names, lib) |name, *item| item.* = std.meta.stringToEnum(sdk.Runtime.Library, name) orelse
         return error.UnknownLibrary;
     const out = std.Io.File.stdout();
-    var box = sdk.Sandbox.create(init.gpa, init.io, .{
+    var box = sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{sdk.javascript(.{ .lib = lib })},
     }) catch |err| switch (err) {
         error.Unsupported => return out.writeStreamingAll(init.io, "unsupported"),
@@ -336,7 +336,7 @@ fn library(init: std.process.Init, names: []const [:0]const u8) !void {
 
 // A fresh run takes context and bytes and reports its messages through the event hook.
 fn fresh(init: std.process.Init, source: []const u8) !void {
-    var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
+    var box = try sdk.Runtime.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
     var buffer: [4096]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
@@ -363,7 +363,7 @@ fn fresh(init: std.process.Init, source: []const u8) !void {
 
 // Python reads and writes the seeded file with `x` on stdin and prints `code|stdout|stderr`.
 fn python(init: std.process.Init, source: []const u8) !void {
-    var box = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var box = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{ sdk.fs(.{}), sdk.python() },
         .files = &.{.{ .path = "/work/data.txt", .data = "3\n4\n" }},
     });
@@ -378,7 +378,7 @@ fn python(init: std.process.Init, source: []const u8) !void {
 
 // The shared inspection case of tests/sdk/parity.ts: a file, a tool and a network grant.
 fn inspect(init: std.process.Init, source: []const u8) !void {
-    var box = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var box = try sdk.Runtime.create(init.gpa, init.io, .{
         .permissions = .{ .net = &.{"api.example.org"} },
         .tools = &.{
             sdk.fs(.{}),
@@ -403,7 +403,7 @@ fn inspect(init: std.process.Init, source: []const u8) !void {
     try out.flush();
 }
 
-fn summarize(out: *std.Io.Writer, report: @FieldType(sdk.Sandbox.Shell.Inspection, "report")) !void {
+fn summarize(out: *std.Io.Writer, report: @FieldType(sdk.Runtime.Shell.Inspection, "report")) !void {
     try out.print("{} {}", .{ report.complete, report.runnable() });
     for (report.commands) |c| {
         try out.print(";{d} {s} {t} ", .{ c.line, c.name orelse "-", c.kind });
@@ -440,7 +440,7 @@ fn handles(arena: std.mem.Allocator, text: []const u8) ![]const sdk.Bytes {
 
 // A fresh run, a manual cell and a session turn read the same fixed sources.
 fn sources(init: std.process.Init, source: []const u8) !void {
-    var box = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var box = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{sdk.javascript(.{})},
         .clock = .{ .wall = wall, .monotonic = monotonic },
         .random = .{ .number = number, .bytes = fill },
@@ -482,7 +482,7 @@ fn fill(_: ?*anyopaque, bytes: []u8) bool {
 
 fn admission(
     gpa: std.mem.Allocator,
-    box: sdk.Sandbox,
+    box: sdk.Runtime,
     source: []const u8,
     script: []const u8,
 ) !void {
@@ -551,14 +551,14 @@ fn ignore(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.An
 fn refuse(
     _: ?*anyopaque,
     _: std.Io,
-    _: sdk.Sandbox.Network.Hop,
-) std.Io.Cancelable!sdk.Sandbox.Network.Reply {
+    _: sdk.Runtime.Network.Hop,
+) std.Io.Cancelable!sdk.Runtime.Network.Reply {
     return .{ .message = "Unreachable" };
 }
 
 // The shared declaration case of tests/sdk/parity.ts: two custom tools and a network grant.
 fn declarations(init: std.process.Init) !void {
-    var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+    var box = try sdk.Runtime.createLite(init.gpa, init.io, .{
         .permissions = .{ .net = &.{"api.example.org"} },
         .tools = &.{
             sdk.network(.{ .send = refuse }),
@@ -660,7 +660,7 @@ fn live(init: std.process.Init) !void {
     const L = sdk.live;
     const arena = init.arena.allocator();
     var journal: Journal = .{ .arena = arena };
-    var box = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var box = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{ .mounts = &.{.{ .path = "/w", .live = .{
             .binding = Journal.binding,
             .max_bytes = 16,
@@ -699,7 +699,7 @@ fn live(init: std.process.Init) !void {
     const denied = code((try reader.fs.claim("/w")).execute(arena, append("e", "E")));
     // A worker with only `execute` takes the core's epochs, and the core fences the old session.
     var epochs: Plain = .{};
-    var plain = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var plain = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/x", .live = .{
             .binding = Journal.binding,
             .max_bytes = 16,
@@ -729,7 +729,7 @@ fn live(init: std.process.Init) !void {
 
 // The shared handoff case's backend: one file `/main` at "A", revision "A", read-only.
 const Pinned = struct {
-    const Fs = sdk.Sandbox.Filesystem;
+    const Fs = sdk.Runtime.Filesystem;
 
     fn read(_: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Fs.Failure!void {
         if (!std.mem.eql(u8, path, "/main")) return error.NotFound;
@@ -780,7 +780,7 @@ const Seen = struct {
 
     fn nest(ctx: ?*anyopaque, io: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         _ = try leaf(ctx, io, call);
-        _ = call.sandbox.invoke(.{ .name = "ops.leaf" }) catch |err| switch (err) {
+        _ = call.runtime.invoke(.{ .name = "ops.leaf" }) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             else => return .{ .message = @errorName(err) },
         };
@@ -791,8 +791,8 @@ const Seen = struct {
 fn handoff(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     var seen: Seen = .{ .arena = arena };
-    const mounts: []const sdk.Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = Pinned.backend }};
-    var brain = try sdk.Sandbox.create(init.gpa, init.io, .{ .cwd = "/repo", .tools = &.{
+    const mounts: []const sdk.Runtime.Filesystem.Mount = &.{.{ .path = "/repo", .backend = Pinned.backend }};
+    var brain = try sdk.Runtime.create(init.gpa, init.io, .{ .cwd = "/repo", .tools = &.{
         sdk.javascript(.{}),
         sdk.fs(.{ .mounts = mounts }),
         sdk.tool(.{ .name = "ops", .actions = &.{
@@ -801,7 +801,7 @@ fn handoff(init: std.process.Init) !void {
         } }),
     } });
     defer brain.deinit();
-    var hand = try sdk.Sandbox.create(init.gpa, init.io, .{ .cwd = "/repo", .tools = &.{sdk.fs(.{ .mounts = mounts })} });
+    var hand = try sdk.Runtime.create(init.gpa, init.io, .{ .cwd = "/repo", .tools = &.{sdk.fs(.{ .mounts = mounts })} });
     defer hand.deinit();
     var run = try brain.js.exec(
         \\await tools.ops.leaf(); await tools.js.exec("await tools.ops.leaf()"); await tools.ops.nest()
@@ -832,7 +832,7 @@ fn handoff(init: std.process.Init) !void {
 fn mountMetadata(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     var tree: Tree = .{};
-    var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .cwd = "/repo", .tools = &.{
+    var box = try sdk.Runtime.create(init.gpa, init.io, .{ .cwd = "/repo", .tools = &.{
         sdk.sh(),
         sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = tree.backend() }} }),
     } });
@@ -889,7 +889,7 @@ fn mountMetadata(init: std.process.Init) !void {
 // The metadata case's backend: `/sql` at 0o750 with `q.sql` at 0o755 and `deep/c.sql`, and a
 // link `/latest` to `sql/q.sql`, each stamped at 1,700,000,000,000 ms.
 const Tree = struct {
-    const Fs = sdk.Sandbox.Filesystem;
+    const Fs = sdk.Runtime.Filesystem;
     const files = [_][2][]const u8{
         .{ "/latest", "sql/q.sql" },
         .{ "/sql/deep/c.sql", "select 2;" },
@@ -956,8 +956,8 @@ fn storedScripts(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     var store = try sdk.stores.memory(init.gpa, init.io);
     defer store.deinit();
-    const tools: []const sdk.Sandbox.Tool = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{}) };
-    var old = try sdk.Sandbox.create(init.gpa, init.io, .{ .store = &store, .tools = tools });
+    const tools: []const sdk.Runtime.Tool = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{}) };
+    var old = try sdk.Runtime.create(init.gpa, init.io, .{ .store = &store, .tools = tools });
     defer old.deinit();
     var appended = try old.sh.exec("printf 120 >> n");
     appended.deinit();
@@ -970,7 +970,7 @@ fn storedScripts(init: std.process.Init) !void {
     const checkpoint = try order.checkpoint();
     defer init.gpa.free(checkpoint);
     // The old owner dies at the pending action without closing.
-    var next = try sdk.Sandbox.restore(init.gpa, init.io, .{ .store = &store, .tools = tools });
+    var next = try sdk.Runtime.restore(init.gpa, init.io, .{ .store = &store, .tools = tools });
     defer next.deinit();
     var read = try next.js.exec("text(await tools.fs.readFile('n', 'utf8'))", .{});
     defer read.deinit();
@@ -1000,7 +1000,7 @@ fn storedScripts(init: std.process.Init) !void {
 /// Writable storage that records each change's operation ID. It holds `/b`, then `/d/b`
 /// under the directory `/d`, and `/e`, which is all the case writes.
 const Ledger = struct {
-    const Fs = sdk.Sandbox.Filesystem;
+    const Fs = sdk.Runtime.Filesystem;
     operation: []const u8 = "",
     seen: std.ArrayList(u8) = .empty,
     gpa: std.mem.Allocator,
@@ -1095,7 +1095,7 @@ const Ledger = struct {
 // makes it, and a host's own call carries none.
 fn operationIds(init: std.process.Init) !void {
     var ledger: Ledger = .{ .gpa = init.arena.allocator() };
-    var box = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var box = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{ sdk.fs(.{ .backend = ledger.backend() }), sdk.javascript(.{}) },
     });
     defer box.deinit();
@@ -1114,7 +1114,7 @@ fn operationIds(init: std.process.Init) !void {
 /// A read-only mount holding `/a.ts`, whose first stat and first read of it answer `Pending`,
 /// as a backend whose answers land later does.
 const Lazy = struct {
-    const Fs = sdk.Sandbox.Filesystem;
+    const Fs = sdk.Runtime.Filesystem;
     pending: u32 = 1,
     stat_pending: u32 = 1,
 
@@ -1170,13 +1170,13 @@ const Lazy = struct {
 fn blockedSync(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     var lazy: Lazy = .{};
-    const mounts = [_]sdk.Sandbox.Filesystem.Mount{.{ .path = "/repo", .backend = lazy.backend() }};
-    const tools = [_]sdk.Sandbox.Tool{ sdk.javascript(.{}), sdk.fs(.{ .mounts = &mounts }), sdk.tool(.{
+    const mounts = [_]sdk.Runtime.Filesystem.Mount{.{ .path = "/repo", .backend = lazy.backend() }};
+    const tools = [_]sdk.Runtime.Tool{ sdk.javascript(.{}), sdk.fs(.{ .mounts = &mounts }), sdk.tool(.{
         .name = "ledger",
         .sync = true,
         .actions = &.{.{ .name = "total", .run = ledgerTotal }},
     }) };
-    var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &tools, .cwd = "/repo" });
+    var box = try sdk.Runtime.create(init.gpa, init.io, .{ .tools = &tools, .cwd = "/repo" });
     defer box.deinit();
     var cell = try box.js.spawn(
         \\const fs = require('node:fs')
@@ -1196,7 +1196,7 @@ fn blockedSync(init: std.process.Init) !void {
     const operation = try arena.dupe(u8, wait.operation_id);
     const checkpoint = try cell.checkpoint();
     defer init.gpa.free(checkpoint);
-    var next = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &tools, .cwd = "/repo" });
+    var next = try sdk.Runtime.create(init.gpa, init.io, .{ .tools = &tools, .cwd = "/repo" });
     defer next.deinit();
     var resumed = try next.js.restoreCheckpoint(checkpoint, &.{});
     defer resumed.deinit();
@@ -1220,7 +1220,7 @@ fn ledgerTotal(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!s
 // guest's nested script meets the same narrowing, and git refuses a URL remote.
 fn shellBounds(init: std.process.Init) !void {
     const arena = init.arena.allocator();
-    var box = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var box = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh() },
         .files = &.{
             .{ .path = "/work/app/README", .data = "" },
@@ -1291,7 +1291,7 @@ fn shellBounds(init: std.process.Init) !void {
 fn nestedBudget(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const counter = "i=0; while [ $i -lt 40000 ]; do i=$((i+1)); done";
-    var box = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var box = try sdk.Runtime.create(init.gpa, init.io, .{
         .limits = .{ .fuel = 10_000_000_000 },
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() },
     });
@@ -1338,12 +1338,12 @@ fn nestedBudget(init: std.process.Init) !void {
 }
 
 // An `apply` outcome as every SDK's case prints it: status, paths, then the revision.
-fn shown(applied: sdk.Sandbox.Files.Applied) Shown {
+fn shown(applied: sdk.Runtime.Files.Applied) Shown {
     return .{ .applied = applied };
 }
 
 const Shown = struct {
-    applied: sdk.Sandbox.Files.Applied,
+    applied: sdk.Runtime.Files.Applied,
 
     pub fn format(self: Shown, w: *std.Io.Writer) std.Io.Writer.Error!void {
         try w.writeAll(@tagName(self.applied.status));
@@ -1379,13 +1379,13 @@ const Plain = struct {
     }
 };
 
-// Create a sandbox with the locale files ZEMBED_LOCALES names as `tag=path` pairs, or with the
+// Create a runtime with the locale files ZEMBED_LOCALES names as `tag=path` pairs, or with the
 // built-in locales when it reads `builtin`. Without input, snapshot a cell waiting on a call, and
 // print `ok`, a line feed and the snapshot. With input, restore it and print `ok` or
 // `stale-snapshot:` and the core's refusal. A refused file prints `invalid-locale`.
 fn locales(init: std.process.Init) !void {
     const arena = init.arena.allocator();
-    var list: std.ArrayList(sdk.Sandbox.Locale) = .empty;
+    var list: std.ArrayList(sdk.Runtime.Locale) = .empty;
     const named = init.environ_map.get("ZEMBED_LOCALES") orelse "";
     const builtin = std.mem.eql(u8, named, "builtin");
     var pairs = std.mem.tokenizeScalar(u8, if (builtin) "" else named, ',');
@@ -1399,7 +1399,7 @@ fn locales(init: std.process.Init) !void {
     var buffer: [4096]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     const out = &stdout.interface;
-    var box = sdk.Sandbox.create(init.gpa, init.io, .{
+    var box = sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{sdk.javascript(.{ .locales = if (builtin) sdk.locales.builtin else list.items })},
     }) catch |err| switch (err) {
         error.InvalidLocale => {

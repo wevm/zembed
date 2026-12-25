@@ -1,11 +1,11 @@
 // Answer an agent's pandas script from the harness, as a Hand on the host would.
 import Zembed
 
-let sandbox = try await Sandbox.create(
+let runtime = try await Runtime.create(
   Create(tools: [fs(), python()], files: [
     ("/work/sales.csv", Array("region,total\neast,5\nwest,7\neast,7\n".utf8))
   ]))
-let report = try sandbox.py.spawn(
+let report = try runtime.py.spawn(
   """
   import pandas as pd
   sales = pd.read_csv('sales.csv')

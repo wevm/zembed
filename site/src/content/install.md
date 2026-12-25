@@ -1,6 +1,6 @@
 # Getting started
 
-Install one SDK, create a sandbox and run a script that sends its answer back with `text`.
+Install one SDK, create a runtime and run a script that sends its answer back with `text`.
 
 TypeScript needs Node.js 23.6, or 24 for `await using`. Zig needs Zig 0.17.1 on `PATH`. Rust links a [prebuilt core](#rust-sdk), and Swift needs Swift 6 and Xcode 16.
 
@@ -23,12 +23,12 @@ cargo add --git https://github.com/wevm/zembed --tag v0.34.1 zembed
 
 ```ts
 // Run one script. Save as main.ts and run `node main.ts`.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 
 // [!code highlight:3]
-const result = await sandbox.js.exec(
+const result = await runtime.js.exec(
   'const prices = [12, 30]; text(prices[0] + prices[1])',
 )
 console.log(result.status, result.output)
@@ -41,11 +41,11 @@ const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
-    defer sandbox.deinit();
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{});
+    defer runtime.deinit();
 
     // [!code highlight:4]
-    var result = try sandbox.js.exec(
+    var result = try runtime.js.exec(
         "const prices = [12, 30]; text(prices[0] + prices[1])",
         .{},
     );
@@ -56,13 +56,13 @@ pub fn main(init: std.process.Init) !void {
 
 ```rust
 // Run one script on the application's executor.
-use zembed::{Sandbox, sandbox};
+use zembed::{Runtime, runtime};
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
+    let runtime = Runtime::new()?;
 
     // [!code highlight:6]
-    let result = sandbox
+    let result = runtime
         .js
         .exec(
             "const prices = [12, 30]; text(prices[0] + prices[1])",
@@ -77,17 +77,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 // Run one script as top-level code in main.swift.
 import Zembed
 
-let sandbox = try await Sandbox.create()
+let runtime = try await Runtime.create()
 
 // [!code highlight:2]
-let result = try await sandbox.js.exec(
+let result = try await runtime.js.exec(
   "const prices = [12, 30]; text(prices[0] + prices[1])")
 precondition(result.output == [.text("42")])
 ```
 
 The [result](#errors) reports `ok` with one text item, `42`.
 
-**Later tabs run inside these programs.** Zig tabs run inside this `main`, Rust tabs inside `run`, and Swift tabs in `main.swift`. Each assumes this `sandbox` unless it creates its own.
+**Later tabs run inside these programs.** Zig tabs run inside this `main`, Rust tabs inside `run`, and Swift tabs in `main.swift`. Each assumes this `runtime` unless it creates its own.
 
 > **Host and guest**
 >

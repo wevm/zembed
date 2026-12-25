@@ -473,7 +473,7 @@ pub const Roots = struct {
 pub const Result = struct { status: u8, limited: ?Limit = null };
 pub const Limit = enum { fuel, memory };
 
-/// The host's file system, as a sandbox volume answers it. Paths are absolute.
+/// The host's file system, as a runtime volume answers it. Paths are absolute.
 pub const Files = struct {
     context: *anyopaque,
     /// Read a whole file into `out`, or report why not.
@@ -763,7 +763,7 @@ pub const Vm = struct {
     /// The environment of a nested run, as `KEY=VALUE` strings, and how deep it nests.
     env: []const []const u8 = &.{},
     nest: u8 = 0,
-    /// The run's level in the sandbox's call tree, which its nested runs extend. The tree
+    /// The run's level in the runtime's call tree, which its nested runs extend. The tree
     /// holds at most 16 levels below its root across JavaScript, the shell and Python.
     level: u8 = 0,
     /// A nested run's stderr goes to its stdout, as `stderr=STDOUT` asks.

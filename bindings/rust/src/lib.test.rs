@@ -9,8 +9,8 @@ use std::sync::{
 use support::wait;
 use zembed::{
     Answer, Call, Clock, Deterministic, Error, Event, ExecOptions, Incompatibility, Limits, Output,
-    Refusal, Reply, RunError, SPEC_VERSION, Sandbox, SessionOptions, SpawnOptions, Status, Timers,
-    Value, json, sandbox,
+    Refusal, Reply, RunError, Runtime, SPEC_VERSION, SessionOptions, SpawnOptions, Status, Timers,
+    Value, json, runtime,
 };
 
 // A clock that reads 41, below each test's `startedAt` and every `now`.
@@ -23,12 +23,12 @@ fn low_clock() -> Clock {
 
 #[test]
 fn reuse_discards_guest_state_and_preserves_order() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let prior = sandbox
+    let runtime = Runtime::new()?;
+    let prior = runtime
         .js
         .spawn("globalThis.x=7; store('n',9); await tools.left(3)")?;
     assert_eq!(prior.state().status, Status::Waiting);
-    let mut next = sandbox.js.spawn_reusing(
+    let mut next = runtime.js.spawn_reusing(
         "store('n',typeof x+typeof load('n')); text(await tools.right(4))",
         SpawnOptions::default().id("turn-1"),
         Some(prior),
@@ -55,7 +55,7 @@ fn reuse_discards_guest_state_and_preserves_order() -> Result<(), Box<dyn std::e
         next.resolve(1, 42)?.events,
         [Event::Output(Output::Text("42".into()))]
     );
-    let limited = sandbox.js.spawn_reusing(
+    let limited = runtime.js.spawn_reusing(
         "for (let i=0;i<100;i++) text(i)",
         SpawnOptions::default().slice(1),
         Some(next),
@@ -66,11 +66,11 @@ fn reuse_discards_guest_state_and_preserves_order() -> Result<(), Box<dyn std::e
 
 #[test]
 fn drain_single_effects_across_reuse() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
+    let runtime = Runtime::new()?;
     let mut previous = None;
     for label in ["é", "😃"] {
         let tools = serde_json::value::to_raw_value(&json!([label]))?;
-        let mut cell = sandbox.js.spawn_reusing(
+        let mut cell = runtime.js.spawn_reusing(
             r#"store('k', await tools['a"b']({label: ALL_TOOLS[0]}))"#,
             SpawnOptions::default().all_tools(&tools).id("turn-2"),
             previous,
@@ -103,8 +103,8 @@ fn drain_single_effects_across_reuse() -> Result<(), Box<dyn std::error::Error>>
 
 #[test]
 fn batch_reads_inputs_that_look_like_fields() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let mut cell = sandbox.js.spawn_with(
+    let runtime = Runtime::new()?;
+    let mut cell = runtime.js.spawn_with(
         r#"const p = [tools.a('}],"omitted":true'), tools.b(5), tools.c(), tools.d({s: 'é\n'})]
         text(JSON.stringify(await Promise.all(p)))"#,
         SpawnOptions::default().id("turn-9"),
@@ -139,8 +139,8 @@ fn batch_reads_inputs_that_look_like_fields() -> Result<(), Box<dyn std::error::
 
 #[test]
 fn settle_one_call_and_keep_the_rest() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let mut cell = sandbox.js.spawn_with(
+    let runtime = Runtime::new()?;
+    let mut cell = runtime.js.spawn_with(
         r"const [a, b, c] = [tools.a(1), tools.b(2), tools.c(3)]
         text(`a=${await a}`)
         text(`${await b},${await c}`)",
@@ -183,8 +183,8 @@ fn settle_one_call_and_keep_the_rest() -> Result<(), Box<dyn std::error::Error>>
 
 #[test]
 fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let mut cell = sandbox.js.spawn_with(
+    let runtime = Runtime::new()?;
+    let mut cell = runtime.js.spawn_with(
         r"
             const n: number = load('n'); text(n); store('n', n+1);
             const a = tools.a({n}); yield_control();
@@ -233,9 +233,9 @@ fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(cell.resolve(2, json!(null)), Err(Error::UnknownCall));
     let mut snapshot = cell.snapshot()?;
     drop(cell);
-    let mut cell = sandbox.js.restore(&snapshot)?;
+    let mut cell = runtime.js.restore(&snapshot)?;
     snapshot.pop();
-    assert!(matches!(sandbox.js.restore(&snapshot), Err(Error::Restore)));
+    assert!(matches!(runtime.js.restore(&snapshot), Err(Error::Restore)));
     // A raw snapshot holds no run name, so the restored calls carry no operation ID.
     let unnamed = |call: &Call| match call.clone() {
         Call::Tool {
@@ -275,12 +275,12 @@ fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn restore_reports_stored_values_and_keeps_them_in_the_result()
 -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let mut cell = sandbox.js.spawn_with(
+    let runtime = Runtime::new()?;
+    let mut cell = runtime.js.spawn_with(
         "store('k', 'kept'); store('n', 1); text(await tools.wait()); store('n', 2)",
         SpawnOptions::default().timers(Timers::Manual),
     )?;
-    let mut restored = sandbox.js.restore(&cell.snapshot()?)?;
+    let mut restored = runtime.js.restore(&cell.snapshot()?)?;
     let mut seen = vec![];
     while let Some(state) = wait(restored.next())? {
         seen.push(state.events.clone());
@@ -303,7 +303,7 @@ fn restore_reports_stored_values_and_keeps_them_in_the_result()
 }
 
 #[test]
-fn restore_binds_the_sandbox_locale_files() -> Result<(), Box<dyn std::error::Error>> {
+fn restore_binds_the_runtime_locale_files() -> Result<(), Box<dyn std::error::Error>> {
     // The relabeled file keeps de's body, so its SHA-256 still matches its header.
     let de: std::sync::Arc<[u8]> = include_bytes!("../../../src/intl/data/de.zint")
         .as_slice()
@@ -315,7 +315,7 @@ fn restore_binds_the_sandbox_locale_files() -> Result<(), Box<dyn std::error::Er
         .ok_or("short file")?
         .copy_from_slice(b"de-AT");
     let with = |files: &[(&str, &std::sync::Arc<[u8]>)]| {
-        Sandbox::with_tool(sandbox::JavaScriptOptions {
+        Runtime::with_tool(runtime::JavaScriptOptions {
             locales: files
                 .iter()
                 .map(|(tag, data)| ((*tag).to_owned(), std::sync::Arc::clone(data)))
@@ -342,19 +342,19 @@ fn restore_binds_the_sandbox_locale_files() -> Result<(), Box<dyn std::error::Er
     // A file under another tag's key, or with a body its SHA-256 no longer matches, fails.
     assert!(matches!(
         with(&[("fr", &de)]),
-        Err(sandbox::HostError::InvalidLocale)
+        Err(runtime::HostError::InvalidLocale)
     ));
     *other.last_mut().ok_or("empty file")? ^= 1;
     let damaged: std::sync::Arc<[u8]> = other.into();
     assert!(matches!(
         with(&[("de-AT", &damaged)]),
-        Err(sandbox::HostError::InvalidLocale)
+        Err(runtime::HostError::InvalidLocale)
     ));
     builtin_locales_bind_as_their_files(&snapshot)
 }
 
 // The built-in locales bind a snapshot as the 59 files of src/intl/data supplied by hand do,
-// in both directions. `german` is a snapshot of a sandbox given de alone.
+// in both directions. `german` is a snapshot of a runtime given de alone.
 fn builtin_locales_bind_as_their_files(german: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/intl/data");
     let mut files = std::collections::BTreeMap::new();
@@ -370,36 +370,36 @@ fn builtin_locales_bind_as_their_files(german: &[u8]) -> Result<(), Box<dyn std:
         }
     }
     assert_eq!(files.len(), 59);
-    let make = |locales: sandbox::Locales| {
+    let make = |locales: runtime::Locales| {
         let lib = if cfg!(feature = "intl") {
-            vec![sandbox::Library::EsnextIntl]
+            vec![runtime::Library::EsnextIntl]
         } else {
             Vec::new()
         };
-        Sandbox::with_tool(sandbox::JavaScriptOptions {
+        Runtime::with_tool(runtime::JavaScriptOptions {
             lib,
             locales,
             ..Default::default()
         })
     };
-    let restore = |locales: sandbox::Locales, snapshot: &[u8]| -> Result<String, Error> {
+    let restore = |locales: runtime::Locales, snapshot: &[u8]| -> Result<String, Error> {
         match make(locales).map_err(|_| Error::Open)?.js.restore(snapshot) {
             Ok(_) => Ok(String::new()),
             Err(error @ Error::StaleSnapshot(_)) => Ok(error.to_string()),
             Err(error) => Err(error),
         }
     };
-    let by_hand = || sandbox::Locales::from(files.clone());
+    let by_hand = || runtime::Locales::from(files.clone());
     // A map, an array of pairs and an iterator build the same files, and none is the shortcut.
     let de = files.get("de").ok_or("no de file")?.clone();
-    let pairs = sandbox::Locales::from([("de".to_owned(), de.clone())]);
-    let collected: sandbox::Locales = [("de".to_owned(), de)].into_iter().collect();
+    let pairs = runtime::Locales::from([("de".to_owned(), de.clone())]);
+    let collected: runtime::Locales = [("de".to_owned(), de)].into_iter().collect();
     assert_eq!(pairs, collected);
     assert_eq!(collected.files().keys().collect::<Vec<_>>(), ["de"]);
     assert!(!by_hand().is_builtin());
-    assert!(sandbox::Locales::builtin().is_builtin());
-    assert!(sandbox::Locales::builtin().files().is_empty());
-    let builtin = make(sandbox::Locales::builtin())?;
+    assert!(runtime::Locales::builtin().is_builtin());
+    assert!(runtime::Locales::builtin().files().is_empty());
+    let builtin = make(runtime::Locales::builtin())?;
     if cfg!(feature = "intl") {
         // CLDR's de data groups thousands with a period and marks decimals with a comma.
         let run = wait(
@@ -415,14 +415,14 @@ fn builtin_locales_bind_as_their_files(german: &[u8]) -> Result<(), Box<dyn std:
         .spawn("text(await tools.price())")?
         .snapshot()?;
     assert_eq!(restore(by_hand(), &shortcut)?, "");
-    assert_eq!(restore(sandbox::Locales::builtin(), &hand)?, "");
-    // The tags sort with `ar` first, so a sandbox with fewer files misses it first.
+    assert_eq!(restore(runtime::Locales::builtin(), &hand)?, "");
+    // The tags sort with `ar` first, so a runtime with fewer files misses it first.
     assert_eq!(
-        restore(sandbox::Locales::default(), &shortcut)?,
+        restore(runtime::Locales::default(), &shortcut)?,
         "locale ar missing"
     );
     assert_eq!(
-        restore(sandbox::Locales::builtin(), german)?,
+        restore(runtime::Locales::builtin(), german)?,
         "locale ar extra"
     );
     Ok(())
@@ -430,11 +430,11 @@ fn builtin_locales_bind_as_their_files(german: &[u8]) -> Result<(), Box<dyn std:
 
 #[test]
 fn checkpoint_delivers_replies_in_journal_order() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         clock: Some(low_clock()),
         ..Default::default()
     })?;
-    let mut cell = sandbox.js.spawn_with(
+    let mut cell = runtime.js.spawn_with(
         "const first = tools.first().catch(e => e.message), second = tools.second()
          const winner = await Promise.race([first, second])
          return [winner, await first, await second, Date.now()]",
@@ -464,7 +464,7 @@ fn checkpoint_delivers_replies_in_journal_order() -> Result<(), Box<dyn std::err
             now: Some(1010.0),
         },
     ];
-    let mut resumed = sandbox.js.restore_checkpoint(&saved, &replies)?;
+    let mut resumed = runtime.js.restore_checkpoint(&saved, &replies)?;
     assert_eq!(resumed.resolve(second, 0), Err(Error::Busy));
     assert!(wait(resumed.next())?.is_none());
     let result = resumed.result().ok_or("missing result")??;
@@ -477,8 +477,8 @@ fn checkpoint_delivers_replies_in_journal_order() -> Result<(), Box<dyn std::err
 #[test]
 fn restore_refuses_another_checkpoint_format_before_running()
 -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let mut cell = sandbox
+    let runtime = Runtime::new()?;
+    let mut cell = runtime
         .js
         .spawn("return 48 + await tools.freight('Lisbon')")?;
     let id = wait(cell.next())?
@@ -490,11 +490,11 @@ fn restore_refuses_another_checkpoint_format_before_running()
     assert_eq!(saved.get(4..8), Some(&SPEC_VERSION.to_le_bytes()[..]));
     let format = saved.get_mut(3).ok_or("short checkpoint")?;
     *format = b'4';
-    let refused = sandbox.js.restore_checkpoint(&saved, &[]).err();
+    let refused = runtime.js.restore_checkpoint(&saved, &[]).err();
     assert_eq!(refused, Some(Error::Incompatible(Incompatibility::Format)));
     let format = saved.get_mut(3).ok_or("short checkpoint")?;
     *format = b'5';
-    let mut resumed = sandbox.js.restore_checkpoint(&saved, &[])?;
+    let mut resumed = runtime.js.restore_checkpoint(&saved, &[])?;
     resumed.resolve(id, 7)?;
     assert!(wait(resumed.next())?.is_none());
     assert_eq!(
@@ -506,7 +506,7 @@ fn restore_refuses_another_checkpoint_format_before_running()
 
 #[test]
 fn deterministic_cells_repeat_across_a_restore() -> Result<(), Box<dyn std::error::Error>> {
-    // The sandbox clock reads 41, so the clock starts at 1000 and moves only with `now`, never
+    // The runtime clock reads 41, so the clock starts at 1000 and moves only with `now`, never
     // backwards.
     const SOURCE: &str = "
         const before = [Date.now(), performance.now(), Math.random()]
@@ -521,11 +521,11 @@ fn deterministic_cells_repeat_across_a_restore() -> Result<(), Box<dyn std::erro
         }),
         ..Default::default()
     };
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         clock: Some(low_clock()),
         ..Default::default()
     })?;
-    let mut straight = sandbox.js.spawn_with(SOURCE, seeded())?;
+    let mut straight = runtime.js.spawn_with(SOURCE, seeded())?;
     straight.resolve_at(1, json!(null), 2500.0)?;
     let first = straight.resolve_at(2, json!(null), 500.0)?.events.clone();
     let [Event::Output(Output::Text(text))] = first.as_slice() else {
@@ -538,11 +538,11 @@ fn deterministic_cells_repeat_across_a_restore() -> Result<(), Box<dyn std::erro
         Some([json!(2500), json!(1500)].as_slice())
     );
     // A restore keeps the clock and the generator, so the rest of the run repeats.
-    let mut cell = sandbox.js.spawn_with(SOURCE, seeded())?;
+    let mut cell = runtime.js.spawn_with(SOURCE, seeded())?;
     cell.resolve_at(1, json!(null), 2500.0)?;
     let snapshot = cell.snapshot()?;
     drop(cell);
-    let mut restored = sandbox.js.restore(&snapshot)?;
+    let mut restored = runtime.js.restore(&snapshot)?;
     assert_eq!(restored.resolve_at(2, json!(null), 500.0)?.events, first);
     let zero = SpawnOptions {
         deterministic: Some(Deterministic {
@@ -551,7 +551,7 @@ fn deterministic_cells_repeat_across_a_restore() -> Result<(), Box<dyn std::erro
         }),
         ..Default::default()
     };
-    assert!(matches!(sandbox.js.spawn_with("", zero), Err(Error::Limit)));
+    assert!(matches!(runtime.js.spawn_with("", zero), Err(Error::Limit)));
     Ok(())
 }
 
@@ -566,7 +566,7 @@ fn deterministic_cells_record_clock_reads_and_replay_them() -> Result<(), Box<dy
         let n = counted.fetch_add(1, Ordering::SeqCst) + 1;
         1000.0 + f64::from(n) * 0.5
     });
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         clock: Some(Clock {
             wall,
             monotonic: Arc::new(|| 0.0),
@@ -589,7 +589,7 @@ text(JSON.stringify([t, Date.now(), p, a]))";
         max_checks: Some(1000),
         ..Limits::default()
     };
-    let mut cell = sandbox
+    let mut cell = runtime
         .js
         .spawn_with(source, SpawnOptions { limits, ..seeded() })?;
     let first = cell.take_answers();
@@ -608,7 +608,7 @@ text(JSON.stringify([t, Date.now(), p, a]))";
     );
     assert_eq!(reads.load(Ordering::SeqCst), 6);
     // The replay returns the stored readings without reading the clock.
-    let mut again = sandbox
+    let mut again = runtime
         .js
         .spawn_with(source, seeded().answers(first.clone()))?;
     assert_eq!(again.state().status, Status::Waiting);
@@ -624,11 +624,11 @@ text(JSON.stringify([t, Date.now(), p, a]))";
         json!([clocked(json!([[1000, 0]]))]),
     ] {
         let answers: Vec<Answer> = serde_json::from_value(bad)?;
-        let spawned = sandbox.js.spawn_with(source, seeded().answers(answers));
+        let spawned = runtime.js.spawn_with(source, seeded().answers(answers));
         assert_eq!(spawned.err(), Some(Error::Diverged));
     }
     // On the host's real clock, a busy wait ends and adds about one reading per millisecond.
-    let real = Sandbox::new()?;
+    let real = Runtime::new()?;
     let mut busy = real.js.spawn_with(
         "const t = Date.now(); let n = 0; while (Date.now() - t < 20) n++; text(n)",
         seeded(),
@@ -667,8 +667,8 @@ text(JSON.stringify([t, Date.now(), p, a]))";
 
 #[test]
 fn paused_restore_recovers_outstanding_sibling() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let mut cell = sandbox.js.spawn_with(
+    let runtime = Runtime::new()?;
+    let mut cell = runtime.js.spawn_with(
         "store('j', 'before'); store('k', 'before'); text('once'); const b=tools.b();
              await tools.a(); for(let i=0;i<5000;i++){} store('k', 'after'); text(await b)",
         SpawnOptions::default().slice(1000),
@@ -676,7 +676,7 @@ fn paused_restore_recovers_outstanding_sibling() -> Result<(), Box<dyn std::erro
     assert_eq!(cell.state().status, Status::Waiting);
     assert_eq!(cell.resolve(2, json!(null))?.status, Status::Paused);
     assert_eq!(cell.state().events, Vec::<Event>::new());
-    let mut restored = sandbox.js.restore(&cell.snapshot()?)?;
+    let mut restored = runtime.js.restore(&cell.snapshot()?)?;
     assert_eq!(restored.state().status, Status::Paused);
     for _ in 0..256 {
         if restored.proceed()?.status != Status::Paused {
@@ -710,8 +710,8 @@ fn paused_restore_recovers_outstanding_sibling() -> Result<(), Box<dyn std::erro
 
 #[test]
 fn cell_context_stays_with_one_cell() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let cell = sandbox.js.spawn_with(
+    let runtime = Runtime::new()?;
+    let cell = runtime.js.spawn_with(
         "import * as cell from 'zembed:cell'
         text([cell.context.root, Object.isFrozen(cell.context.tags), Object.keys(cell)])",
         SpawnOptions::default().context(json!({"root": "/", "tags": ["a"]})),
@@ -722,7 +722,7 @@ fn cell_context_stays_with_one_cell() -> Result<(), Box<dyn std::error::Error>> 
             r#"["/",true,["context","emit","bytes"]]"#.into()
         ))]
     );
-    let mut session = sandbox
+    let mut session = runtime
         .js
         .session()
         .create(SessionOptions::default().context(json!({"n": 21})))?;
@@ -735,7 +735,7 @@ fn cell_context_stays_with_one_cell() -> Result<(), Box<dyn std::error::Error>> 
     assert_eq!(turn.output, [Output::Text(r#"[42,"undefined"]"#.into())]);
     // The serialized context may fill 1 MiB, quotes included, and no more.
     let length = "import * as cell from 'zembed:cell'; text(cell.context.length)";
-    let full = sandbox.js.spawn_with(
+    let full = runtime.js.spawn_with(
         length,
         SpawnOptions::default().context(json!("x".repeat((1 << 20) - 2))),
     )?;
@@ -744,7 +744,7 @@ fn cell_context_stays_with_one_cell() -> Result<(), Box<dyn std::error::Error>> 
         [Event::Output(Output::Text(((1 << 20) - 2).to_string()))]
     );
     assert!(matches!(
-        sandbox.js.spawn_with(
+        runtime.js.spawn_with(
             length,
             SpawnOptions::default().context(json!("x".repeat((1 << 20) - 1))),
         ),
@@ -755,8 +755,8 @@ fn cell_context_stays_with_one_cell() -> Result<(), Box<dyn std::error::Error>> 
 
 #[test]
 fn cell_messages_arrive_as_events_outside_output() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let mut session = sandbox.js.new_session()?;
+    let runtime = Runtime::new()?;
+    let mut session = runtime.js.new_session()?;
     let mut seen = Vec::new();
     let turn = wait(session.exec_with(
         "import * as cell from 'zembed:cell'
@@ -776,7 +776,7 @@ fn cell_messages_arrive_as_events_outside_output() -> Result<(), Box<dyn std::er
 
 #[test]
 fn cell_bytes_are_taken_once() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
+    let runtime = Runtime::new()?;
     let take = "import * as cell from 'zembed:cell'
         const first = cell.bytes.take('input')
         let again = 'taken'
@@ -789,18 +789,18 @@ fn cell_bytes_are_taken_once() -> Result<(), Box<dyn std::error::Error>> {
         vec![255, 1],
         (0..=255).collect::<Vec<u8>>(),
     ] {
-        let cell = sandbox
+        let cell = runtime
             .js
             .spawn_with(take, SpawnOptions::default().bytes("input", data.clone()))?;
         let expected = format!("[{},\"refused\"]", json!(data));
         assert_eq!(cell.state().events, [Event::Output(Output::Text(expected))]);
     }
-    let other = sandbox.js.spawn(take)?;
+    let other = runtime.js.spawn(take)?;
     assert_eq!(other.state().status, Status::Failed);
     let size = "import * as cell from 'zembed:cell'; text(cell.bytes.take('x').length)";
     let over = SpawnOptions::default().bytes("x", vec![0; 8 << 20]);
     assert!(matches!(
-        sandbox.js.spawn_with(size, over),
+        runtime.js.spawn_with(size, over),
         Err(Error::Limit)
     ));
     let mut many = SpawnOptions::default();
@@ -808,7 +808,7 @@ fn cell_bytes_are_taken_once() -> Result<(), Box<dyn std::error::Error>> {
         many = many.bytes(i.to_string(), vec![]);
     }
     assert!(matches!(
-        sandbox.js.spawn_with(size, many),
+        runtime.js.spawn_with(size, many),
         Err(Error::Limit)
     ));
     Ok(())
@@ -816,31 +816,31 @@ fn cell_bytes_are_taken_once() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 fn a_closed_owner_refuses_every_cell_step() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let mut waiting = sandbox.js.spawn("await tools.a()")?;
-    let mut paused = sandbox.js.spawn_with(
+    let runtime = Runtime::new()?;
+    let mut waiting = runtime.js.spawn("await tools.a()")?;
+    let mut paused = runtime.js.spawn_with(
         "for (let i = 0; i < 5000; i++) {}",
         SpawnOptions::default().slice(1000),
     )?;
     assert_eq!(paused.state().status, Status::Paused);
     let snapshot = waiting.snapshot()?;
-    sandbox.close();
+    runtime.close();
     assert_eq!(waiting.resolve(1, json!(null)), Err(Error::Closed));
     assert_eq!(paused.proceed(), Err(Error::Closed));
     assert_eq!(waiting.snapshot(), Err(Error::Closed));
-    assert!(matches!(sandbox.js.spawn(""), Err(Error::Closed)));
-    assert!(matches!(sandbox.js.restore(&snapshot), Err(Error::Closed)));
+    assert!(matches!(runtime.js.spawn(""), Err(Error::Closed)));
+    assert!(matches!(runtime.js.restore(&snapshot), Err(Error::Closed)));
     Ok(())
 }
 
 #[test]
 fn settlement_and_restore_check_their_preconditions() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let mut done = sandbox.js.spawn("text(1)")?;
+    let runtime = Runtime::new()?;
+    let mut done = runtime.js.spawn("text(1)")?;
     assert_eq!(done.state().status, Status::Ok);
     assert_eq!(done.resolve(1, json!(null)), Err(Error::UnknownCall));
     assert_eq!(done.reject(1, "no"), Err(Error::UnknownCall));
-    let mut cell = sandbox.js.spawn("text(await tools.a())")?;
+    let mut cell = runtime.js.spawn("text(await tools.a())")?;
     let snapshot = cell.snapshot()?;
     // The engine reserves at least 1 MiB of heap and never rounds a ceiling up.
     let floor = Limits {
@@ -848,10 +848,10 @@ fn settlement_and_restore_check_their_preconditions() -> Result<(), Box<dyn std:
         ..Limits::default()
     };
     assert!(matches!(
-        sandbox.js.restore_with_limits(&snapshot, floor),
+        runtime.js.restore_with_limits(&snapshot, floor),
         Err(Error::Limit)
     ));
-    let mut larger = sandbox.js.restore_with_limits(
+    let mut larger = runtime.js.restore_with_limits(
         &snapshot,
         Limits {
             memory_bytes: Some(32 << 20),
@@ -867,24 +867,24 @@ fn settlement_and_restore_check_their_preconditions() -> Result<(), Box<dyn std:
 
 #[test]
 fn spawn_options_select_language_budget_and_heap() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
+    let runtime = Runtime::new()?;
     // Cells erase types by default, and a module that opts out parses as JavaScript.
-    let typed = sandbox.js.spawn("const n: number = 2; text(n)")?;
+    let typed = runtime.js.spawn("const n: number = 2; text(n)")?;
     assert_eq!(
         typed.state().events,
         [Event::Output(Output::Text("2".into()))]
     );
-    let plain = sandbox.js.spawn_with(
+    let plain = runtime.js.spawn_with(
         "const n: number = 2; text(n)",
         SpawnOptions::default().typescript(false),
     )?;
     assert_eq!(plain.state().status, Status::Failed);
     // One check allows 20,000 fuel, which this loop exceeds.
-    let spent = sandbox.js.spawn_with(
+    let spent = runtime.js.spawn_with(
         "for (let i = 0; i < 100000; i++) {}",
         SpawnOptions::default().max_checks(1),
     )?;
-    assert_eq!(spent.state().status, Status::Limited(sandbox::Limit::Fuel));
+    assert_eq!(spent.state().status, Status::Limited(runtime::Limit::Fuel));
     // About 4 MB of doubles fit the default heap but not a 2 MiB one.
     let array = "const a = new Array(500000).fill(0.5); text(a.length)";
     let small = SpawnOptions {
@@ -894,12 +894,12 @@ fn spawn_options_select_language_budget_and_heap() -> Result<(), Box<dyn std::er
         },
         ..SpawnOptions::default()
     };
-    let heap = sandbox.js.spawn_with(array, small)?;
+    let heap = runtime.js.spawn_with(array, small)?;
     assert_eq!(
         heap.state().status,
-        Status::Limited(sandbox::Limit::MemoryBytes)
+        Status::Limited(runtime::Limit::MemoryBytes)
     );
-    let roomy = sandbox.js.spawn(array)?;
+    let roomy = runtime.js.spawn(array)?;
     assert_eq!(
         roomy.state().events,
         [Event::Output(Output::Text("500000".into()))]
@@ -910,21 +910,21 @@ fn spawn_options_select_language_budget_and_heap() -> Result<(), Box<dyn std::er
 #[test]
 fn oversized_snapshots_and_reports_fail_with_their_limit() -> Result<(), Box<dyn std::error::Error>>
 {
-    let sandbox = Sandbox::new()?;
+    let runtime = Runtime::new()?;
     // A snapshot holds at most 8 MiB, and one report at most 16 MiB.
-    let mut large = sandbox
+    let mut large = runtime
         .js
         .spawn("globalThis.keep = Array.from({ length: 3 << 19 }, Math.random); await tools.a()")?;
     assert_eq!(large.state().status, Status::Waiting);
     assert_eq!(large.snapshot(), Err(Error::Limit));
     assert!(matches!(
-        sandbox.js.spawn("text('x'.repeat(17 << 20))"),
+        runtime.js.spawn("text('x'.repeat(17 << 20))"),
         Err(Error::ReportLimit)
     ));
     assert_eq!(
-        wait(sandbox.js.exec("text('x'.repeat(17 << 20))")),
+        wait(runtime.js.exec("text('x'.repeat(17 << 20))")),
         Err(zembed::RunError::Limited {
-            limit: sandbox::Limit::OutputBytes,
+            limit: runtime::Limit::OutputBytes,
             output: vec![],
             stored: Box::default(),
             logs: vec![],
@@ -978,11 +978,11 @@ fn next_runs_supplied_tools_and_timers_and_returns_only_host_calls()
 -> Result<(), Box<dyn std::error::Error>> {
     let ticks = Arc::new(AtomicU32::new(0));
     let counter = Arc::clone(&ticks);
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         tools: vec![
-            sandbox::javascript(),
-            sandbox::fs(),
-            sandbox::tool("math")
+            runtime::javascript(),
+            runtime::fs(),
+            runtime::tool("math")
                 .action("price", |_, _: Value| async { Ok(json!(21)) })
                 .action("tick", move |_, _: Value| {
                     let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
@@ -996,7 +996,7 @@ fn next_runs_supplied_tools_and_timers_and_returns_only_host_calls()
         const child = await tools.js.exec('text(6 * 7)', { tools: ['js'] })
         text(JSON.stringify([t, a, b, await tools.math.price(), child.output[0].text]))";
     let want = vec![Output::Text(r#"["timer",1,"B",21,"42"]"#.into())];
-    let mut cell = sandbox.js.spawn(source)?;
+    let mut cell = runtime.js.spawn(source)?;
     let mut snapshot = vec![];
     let mut passes = 0;
     while let Some(state) = wait(cell.next())? {
@@ -1015,7 +1015,7 @@ fn next_runs_supplied_tools_and_timers_and_returns_only_host_calls()
     assert_eq!(cell.result().ok_or("no result")??.output, want);
     assert_eq!(ticks.load(Ordering::SeqCst), 1);
     // The snapshot holds no supplied call in flight, so the restored cell runs each one once.
-    let mut restored = sandbox.js.restore(&snapshot)?;
+    let mut restored = runtime.js.restore(&snapshot)?;
     while let Some(state) = wait(restored.next())? {
         let id = state.pending.first().ok_or("no call")?.id();
         restored.resolve(id, "B")?;
@@ -1029,11 +1029,11 @@ fn next_runs_supplied_tools_and_timers_and_returns_only_host_calls()
 fn replay_repeats_a_deterministic_cell_or_reports_divergence()
 -> Result<(), Box<dyn std::error::Error>> {
     // The clock reads 41, below every `now`, so both runs read the same time.
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         clock: Some(low_clock()),
         tools: vec![
-            sandbox::javascript(),
-            sandbox::tool("math").action("price", |_, input: Value| async move {
+            runtime::javascript(),
+            runtime::tool("math").action("price", |_, input: Value| async move {
                 Ok(json!(input.as_f64().unwrap_or(0.0) * 21.0))
             }),
         ],
@@ -1050,7 +1050,7 @@ text(JSON.stringify([r, a, e, b, Date.now(), await tools.ask('end')]))";
             .deterministic(7, 1000.0)
             .id("turn-7")
     };
-    let mut cell = sandbox.js.spawn_with(source, seeded())?;
+    let mut cell = runtime.js.spawn_with(source, seeded())?;
     let mut answers = vec![];
     let mut pass = 0;
     while let Some(state) = wait(cell.next())? {
@@ -1082,7 +1082,7 @@ text(JSON.stringify([r, a, e, b, Date.now(), await tools.ask('end')]))";
         ])
     );
     let stored: Vec<Answer> = serde_json::from_str(&serde_json::to_string(&answers)?)?;
-    let mut again = sandbox
+    let mut again = runtime
         .js
         .spawn_with(source, seeded().answers(stored.clone()).id("turn-4"))?;
     assert_eq!(again.state().status, Status::Waiting);
@@ -1142,23 +1142,23 @@ text(JSON.stringify([r, a, e, b, Date.now(), await tools.ask('end')]))";
     });
     extra.extend(stored.first().cloned());
     for bad in [changed, moved, extra] {
-        let spawned = sandbox.js.spawn_with(source, seeded().answers(bad));
+        let spawned = runtime.js.spawn_with(source, seeded().answers(bad));
         assert_eq!(spawned.err(), Some(Error::Diverged));
     }
     // Without the run's ID, a replay would issue fresh operation IDs for calls a Hand has seen.
-    let unnamed = sandbox.js.spawn_with(
+    let unnamed = runtime.js.spawn_with(
         source,
         SpawnOptions::default()
             .deterministic(7, 1000.0)
             .answers(stored.clone()),
     );
     assert_eq!(unnamed.err(), Some(Error::Diverged));
-    let unseeded = sandbox
+    let unseeded = runtime
         .js
         .spawn_with(source, SpawnOptions::default().answers(stored));
     assert_eq!(unseeded.err(), Some(Error::Limit));
     // A cell without a seed records nothing.
-    let mut plain = sandbox.js.spawn("await tools.ask('x')")?;
+    let mut plain = runtime.js.spawn("await tools.ask('x')")?;
     plain.resolve(1, Value::Null)?;
     assert_eq!(plain.take_answers(), [] as [Answer; 0]);
     // Only the web feature's bridge carries synchronous tools.
@@ -1175,9 +1175,9 @@ fn replay_sync(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let tracks = Arc::new(AtomicU32::new(0));
     let counted = Arc::clone(&tracks);
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         tools: vec![
-            sandbox::tool("music").sync_action("track", move |input: String| {
+            runtime::tool("music").sync_action("track", move |input: String| {
                 counted.fetch_add(1, Ordering::SeqCst);
                 if input.is_empty() {
                     return Err("empty".into());
@@ -1200,7 +1200,7 @@ text(JSON.stringify([k, a, f, b, tools.music.track('hat')]))";
         })
     };
     let ended = Some(r#"["kick!",1,"Tool failed",2,"hat!"]"#.to_owned());
-    let mut cell = sandbox.js.spawn_with(source, seeded())?;
+    let mut cell = runtime.js.spawn_with(source, seeded())?;
     cell.resolve(1, 1)?;
     let answers = cell.take_answers();
     assert_eq!(text(&cell.resolve(2, 2)?.events), ended);
@@ -1219,7 +1219,7 @@ text(JSON.stringify([k, a, f, b, tools.music.track('hat')]))";
         ])
     );
     let stored: Vec<Answer> = serde_json::from_str(&serde_json::to_string(&answers)?)?;
-    let mut again = sandbox
+    let mut again = runtime
         .js
         .spawn_with(source, seeded().answers(stored.clone()))?;
     assert_eq!(again.state().pending.first().map(Call::id), Some(2));
@@ -1255,7 +1255,7 @@ text(JSON.stringify([k, a, f, b, tools.music.track('hat')]))";
     let unasked = vec![kick.clone(), kick.clone(), asked.clone()];
     let late = vec![kick, asked, end];
     for bad in [snare, missing, unasked, late] {
-        let spawned = sandbox.js.spawn_with(source, seeded().answers(bad));
+        let spawned = runtime.js.spawn_with(source, seeded().answers(bad));
         assert_eq!(spawned.err(), Some(Error::Diverged));
     }
     assert_eq!(tracks.load(Ordering::SeqCst), 4);
@@ -1265,24 +1265,24 @@ text(JSON.stringify([k, a, f, b, tools.music.track('hat')]))";
 #[test]
 fn next_needs_an_answer_each_pass_and_leaves_manual_timers_to_the_host()
 -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         tools: vec![
-            sandbox::javascript(),
-            sandbox::tool("math").action("price", |_, _: Value| async { Ok(json!(21)) }),
+            runtime::javascript(),
+            runtime::tool("math").action("price", |_, _: Value| async { Ok(json!(21)) }),
         ],
         ..Default::default()
     })?;
-    let mut stuck = sandbox.js.spawn("await tools.other()")?;
+    let mut stuck = runtime.js.spawn("await tools.other()")?;
     assert!(wait(stuck.next())?.is_some());
     assert!(stuck.result().is_none());
     assert_eq!(wait(stuck.next()).err(), Some(Error::Unanswered));
     assert_eq!(stuck.resolve(1, 1).err(), Some(Error::Closed));
     assert_eq!(stuck.snapshot().err(), Some(Error::Closed));
     // A host that drives the cell by hand still answers supplied calls itself.
-    let mut hand = sandbox.js.spawn("text(await tools.math.price())")?;
+    let mut hand = runtime.js.spawn("text(await tools.math.price())")?;
     let events = &hand.resolve(1, 3)?.events;
     assert_eq!(events, &[Event::Output(Output::Text("3".into()))]);
-    let mut timed = sandbox.js.spawn_with(
+    let mut timed = runtime.js.spawn_with(
         "await new Promise(r => setTimeout(r, 1)); text('fired')",
         SpawnOptions::default().timers(Timers::Manual),
     )?;
@@ -1295,7 +1295,7 @@ fn next_needs_an_answer_each_pass_and_leaves_manual_timers_to_the_host()
     let run = timed.result().ok_or("no result")??;
     assert_eq!(run.output, [Output::Text("fired".into())]);
     // A host that owns time decides how long a cell with nothing pending waits.
-    let mut idle = sandbox.js.spawn_with(
+    let mut idle = runtime.js.spawn_with(
         "await new Promise(() => {})",
         SpawnOptions::default().timers(Timers::Manual),
     )?;
@@ -1304,10 +1304,10 @@ fn next_needs_an_answer_each_pass_and_leaves_manual_timers_to_the_host()
     assert_eq!(quiet.error, None);
     let snapshot = idle.snapshot()?;
     // The restored cell keeps waiting, though restore leaves timers automatic.
-    let thawed = sandbox.js.restore(&snapshot)?;
+    let thawed = runtime.js.restore(&snapshot)?;
     assert_eq!(thawed.state().status, Status::Waiting);
     assert_eq!(thawed.state().pending, []);
-    let mut failing = sandbox
+    let mut failing = runtime
         .js
         .spawn("text(await tools.math.price()); throw new Error('boom')")?;
     assert!(wait(failing.next())?.is_none());
@@ -1321,8 +1321,8 @@ fn next_needs_an_answer_each_pass_and_leaves_manual_timers_to_the_host()
 
 #[test]
 fn a_cell_state_holds_its_value_once_the_run_ends() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
-    let mut cell = sandbox.js.spawn_with(
+    let runtime = Runtime::new()?;
+    let mut cell = runtime.js.spawn_with(
         "console.log('wait'); const n = await tools.a(); notify('got'); return { n }",
         SpawnOptions::default().id("turn-5"),
     )?;
@@ -1345,17 +1345,17 @@ fn a_cell_state_holds_its_value_once_the_run_ends() -> Result<(), Box<dyn std::e
         ]
     );
     // A restored cell reports its value after the answer, as the original does.
-    let mut cell = sandbox.js.restore(&cell.snapshot()?)?;
+    let mut cell = runtime.js.restore(&cell.snapshot()?)?;
     let state = cell.resolve(1, json!(7))?;
     assert_eq!(state.status, Status::Ok);
     assert_eq!(state.events, [Event::Notice("got".into())]);
     assert_eq!(state.value, Some(json!({"n": 7})));
     // A value JSON refuses fails the cell and leaves no value.
-    let cell = sandbox.js.spawn("10n")?;
+    let cell = runtime.js.spawn("10n")?;
     assert_eq!(cell.state().status, Status::Failed);
     assert_eq!(cell.state().value, None);
     // The `next` loop returns the logs and the value with its result.
-    let mut cell = sandbox
+    let mut cell = runtime
         .js
         .spawn("console.log(await tools.read({ path: 'a' })); 6 * 7")?;
     while let Some(state) = wait(cell.next())? {
@@ -1380,10 +1380,10 @@ fn a_cell_state_holds_its_value_once_the_run_ends() -> Result<(), Box<dyn std::e
 #[test]
 fn json_keeps_the_guests_key_order() -> Result<(), Box<dyn std::error::Error>> {
     // Unsorted keys catch a sorted map in a pending input, a resolve value and an answer.
-    let sandbox = Sandbox::create(sandbox::Create::default())?;
+    let runtime = Runtime::create(runtime::Create::default())?;
     let source = "const v = await tools.lookup({z: 1, a: 2}); text(JSON.stringify(v))";
     let options = SpawnOptions::default().deterministic(1, 1_797_292_800_000.0);
-    let mut cell = sandbox.js.spawn_with(source, options)?;
+    let mut cell = runtime.js.spawn_with(source, options)?;
     let Some(Call::Tool { input, .. }) = cell.state().pending.first() else {
         return Err("expected the lookup call".into());
     };
@@ -1401,7 +1401,7 @@ fn json_keeps_the_guests_key_order() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 fn spawn_seeds_stored_values_and_keeps_write_order() -> Result<(), Box<dyn std::error::Error>> {
     // `z` before `y` catches a sorted map, and 100 bytes cross the 64-byte room.
-    let sandbox = Sandbox::create(sandbox::Create::default())?;
+    let runtime = Runtime::create(runtime::Create::default())?;
     let mut stored = zembed::Stored::new();
     stored.insert("b".into(), json!(1));
     stored.insert("a".into(), json!(2));
@@ -1411,7 +1411,7 @@ fn spawn_seeds_stored_values_and_keeps_write_order() -> Result<(), Box<dyn std::
         storage_bytes: Some(64),
         ..Default::default()
     };
-    let mut cell = sandbox.js.spawn_with(source, options)?;
+    let mut cell = runtime.js.spawn_with(source, options)?;
     assert!(wait(cell.next())?.is_none());
     let run = cell.result().ok_or("expected a result")??;
     assert_eq!(serde_json::to_string(&run.stored)?, r#"{"z":1,"y":2}"#);
@@ -1419,7 +1419,7 @@ fn spawn_seeds_stored_values_and_keeps_write_order() -> Result<(), Box<dyn std::
         storage_bytes: Some(64),
         ..Default::default()
     };
-    let mut cell = sandbox.js.spawn_with("store('k', 'x'.repeat(100))", full)?;
+    let mut cell = runtime.js.spawn_with("store('k', 'x'.repeat(100))", full)?;
     assert!(wait(cell.next())?.is_none());
     assert!(matches!(cell.result(), Some(Err(RunError::Failed { .. }))));
     Ok(())

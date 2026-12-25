@@ -24,7 +24,7 @@
 | Lowest CPU | 66 | 2 | 5 |
 | Lowest peak RSS | 52 | 1 | 20 |
 
-Script time excludes process start and sandbox creation, except on native bash,
+Script time excludes process start and runtime creation, except on native bash,
 dash and psh, which run each script as a process. `fails` marks a result that
 differs from bash 5.3 or a run over 60 s. `n/a` marks a shell without the syntax.
 

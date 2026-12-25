@@ -13,7 +13,7 @@ const Slack = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{
             sdk.tool(.{ .name = "slack", .actions = &.{
                 .{
@@ -30,10 +30,10 @@ pub fn main(init: std.process.Init) !void {
             sdk.search(),
         },
     });
-    defer sandbox.deinit();
+    defer runtime.deinit();
 
     // The script ranks the actions by its words and reads the best one's path.
-    var result = try sandbox.js.exec(
+    var result = try runtime.js.exec(
         \\const { items } = await search('post a message')
         \\text(items[0].path)
     , .{});

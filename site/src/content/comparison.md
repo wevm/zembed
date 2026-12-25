@@ -19,7 +19,7 @@ These tables compare Zembed's JavaScript engine and filesystem with alternatives
 
 | Filesystem | Read UTF-8 text | Write by path | List and move |
 | :--- | :--- | :--- | :--- |
-| [Zembed](https://github.com/wevm/zembed/blob/934955c/bindings/ts/src/Files.ts) `sandbox.fs` | `readText(path)` returns `text` and `file` | `writeText(path, text)` creates, or replaces an observed file at its version | `readdir`, `rename` |
+| [Zembed](https://github.com/wevm/zembed/blob/934955c/bindings/ts/src/Files.ts) `runtime.fs` | `readText(path)` returns `text` and `file` | `writeText(path, text)` creates, or replaces an observed file at its version | `readdir`, `rename` |
 | [AgentOS 0.4.9](https://unpkg.com/@rivet-dev/agentos-core@0.4.9/dist/agent-os.d.ts) `os.filesystem` | Decode the bytes from `readFile(path)` | `writeFile(path, text)` creates or replaces | `readdir`, `move` |
 | [just-bash 3.6.4](https://unpkg.com/just-bash@3.6.4/dist/fs/in-memory-fs/in-memory-fs.d.ts) `InMemoryFs` | `readFile(path, 'utf8')` | `writeFile(path, text)` creates or replaces | `readdir`, `mv` |
 | [Node 26.13.1 VFS](https://github.com/nodejs/node/blob/v26.13.1/doc/api/vfs.md) `create().promises` | `readFile(path, 'utf8')` | `writeFile(path, text)` creates or replaces | `readdir`, `rename` |

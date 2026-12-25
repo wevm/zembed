@@ -20,10 +20,10 @@ Each turn has its own output and fuel. A session runs one turn at a time, and a 
 
 ```ts
 // The second turn reads the cart the first turn built.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
-const session = sandbox.js.session.create()
+await using runtime = await Runtime.create()
+const session = runtime.js.session.create()
 
 await session.exec(`globalThis.cart = ['tea']`) // [!code highlight]
 // [!code highlight:3]
@@ -35,7 +35,7 @@ console.log(receipt.output) // [{ text: 'tea + jam', type: 'text' }]
 
 ```zig
 // The second turn reads the cart the first turn built.
-var session = try sandbox.js.session.create(.{});
+var session = try runtime.js.session.create(.{});
 defer session.deinit();
 
 var first = try session.exec("globalThis.cart = ['tea']", .{}); // [!code highlight]
@@ -52,7 +52,7 @@ std.debug.print("{s}\n", .{receipt.output[0].text}); // tea + jam
 
 ```rust
 // The second turn reads the cart the first turn built.
-let mut session = sandbox.js.new_session()?;
+let mut session = runtime.js.new_session()?;
 
 session.exec("globalThis.cart = ['tea']").await?; // [!code highlight]
 // [!code highlight:3]
@@ -68,7 +68,7 @@ assert_eq!(
 
 ```swift
 // The second turn reads the cart the first turn built.
-let session = try sandbox.js.session.create()
+let session = try runtime.js.session.create()
 
 _ = try await session.exec("globalThis.cart = ['tea']") // [!code highlight]
 // [!code highlight:2]
@@ -86,17 +86,17 @@ The second turn emits `tea + jam`.
 
 ```ts
 // Snapshot a closure and its counter, then restore them.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
-const session = sandbox.js.session.create()
+await using runtime = await Runtime.create()
+const session = runtime.js.session.create()
 await session.exec(
   'let last = 41; globalThis.nextTicket = () => ++last',
 )
 const snapshot = session.snapshot() // [!code highlight]
 session.close()
 
-const resumed = sandbox.js.session.restore({ snapshot }) // [!code highlight]
+const resumed = runtime.js.session.restore({ snapshot }) // [!code highlight]
 const ticket = await resumed.exec('text(nextTicket())')
 console.log(ticket.output) // [{ text: '42', type: 'text' }]
 ```
@@ -106,7 +106,7 @@ console.log(ticket.output) // [{ text: '42', type: 'text' }]
 var bytes: std.Io.Writer.Allocating = .init(init.gpa);
 defer bytes.deinit();
 {
-    var session = try sandbox.js.session.create(.{});
+    var session = try runtime.js.session.create(.{});
     defer session.deinit();
     var first = try session.exec(
         "let last = 41; globalThis.nextTicket = () => ++last",
@@ -116,7 +116,7 @@ defer bytes.deinit();
     try session.snapshot(&bytes.writer); // [!code highlight]
 }
 
-var resumed = try sandbox.js.session.restore(bytes.written()); // [!code highlight]
+var resumed = try runtime.js.session.restore(bytes.written()); // [!code highlight]
 defer resumed.deinit();
 var ticket = try resumed.exec("text(nextTicket())", .{});
 defer ticket.deinit();
@@ -126,14 +126,14 @@ std.debug.print("{s}\n", .{ticket.output[0].text}); // 42
 
 ```rust
 // Snapshot a closure and its counter, then restore them.
-let mut session = sandbox.js.new_session()?;
+let mut session = runtime.js.new_session()?;
 session
     .exec("let last = 41; globalThis.nextTicket = () => ++last")
     .await?;
 let bytes = session.snapshot()?; // [!code highlight]
 drop(session);
 
-let mut resumed = sandbox.js.session().restore(&bytes)?; // [!code highlight]
+let mut resumed = runtime.js.session().restore(&bytes)?; // [!code highlight]
 let ticket = resumed.exec("text(nextTicket())").await?;
 
 assert_eq!(ticket.output, [zembed::Output::Text("42".into())]);
@@ -141,12 +141,12 @@ assert_eq!(ticket.output, [zembed::Output::Text("42".into())]);
 
 ```swift
 // Snapshot a closure and its counter, then restore them.
-let session = try sandbox.js.session.create()
+let session = try runtime.js.session.create()
 _ = try await session.exec(
   "let last = 41; globalThis.nextTicket = () => ++last")
 let bytes = try session.snapshot() // [!code highlight]
 
-let resumed = try sandbox.js.session.restore(bytes) // [!code highlight]
+let resumed = try runtime.js.session.restore(bytes) // [!code highlight]
 let ticket = try await resumed.exec("text(nextTicket())")
 
 precondition(ticket.output == [.text("42")])
@@ -160,11 +160,11 @@ The first restored turn emits ticket `42`.
 
 ```ts
 // Seed two keys, change one, and merge the turn's writes.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 const saved = { currency: 'EUR', invoices: 41 }
-const session = sandbox.js.session.create({ stored: saved }) // [!code highlight]
+const session = runtime.js.session.create({ stored: saved }) // [!code highlight]
 
 const turn = await session.exec(
   `store('invoices', load('invoices') + 1)`,
@@ -176,7 +176,7 @@ console.log({ ...saved, ...turn.stored }) // [!code highlight]
 ```zig
 // Seed two keys, change one, and read the turn's writes.
 // [!code highlight:4]
-var session = try sandbox.js.session.create(.{ .stored = &.{
+var session = try runtime.js.session.create(.{ .stored = &.{
     .{ .key = "currency", .value = "\"EUR\"" },
     .{ .key = "invoices", .value = "41" },
 } });
@@ -203,7 +203,7 @@ let mut saved: Stored = [
 .into_iter()
 .collect();
 // [!code highlight:4]
-let mut session = sandbox
+let mut session = runtime
     .js
     .session()
     .create(SessionOptions::default().stored(saved.clone()))?;
@@ -220,7 +220,7 @@ println!("{}", json!(saved)); // {"currency":"EUR","invoices":42}
 // Seed two keys, change one, and merge the turn's writes.
 var saved: [String: Json] = ["currency": "EUR", "invoices": 41]
 // [!code highlight:2]
-let session = try sandbox.js.session.create(
+let session = try runtime.js.session.create(
   SessionOptions(stored: saved))
 
 let turn = try await session.exec(

@@ -4,7 +4,7 @@
 const std = @import("std");
 const sdk = @import("sdk");
 const assert = std.debug.assert;
-const Sandbox = sdk.Sandbox;
+const Runtime = sdk.Runtime;
 
 const counts = [_]u32{ 32, 64, 128, 256 };
 const samples = 5;
@@ -19,7 +19,7 @@ fn source(buf: []u8, language: Language, n: u32) ![]const u8 {
     };
 }
 
-fn spawn(box: *Sandbox, language: Language, text: []const u8, options: sdk.ScriptOptions) !sdk.Cell {
+fn spawn(box: *Runtime, language: Language, text: []const u8, options: sdk.ScriptOptions) !sdk.Cell {
     return switch (language) {
         .sh => box.sh.spawn(text, options),
         .py => box.py.spawn(text, options),
@@ -27,7 +27,7 @@ fn spawn(box: *Sandbox, language: Language, text: []const u8, options: sdk.Scrip
 }
 
 // Answer each wait in turn, then return the cell's answers, which the caller frees.
-fn record(box: *Sandbox, language: Language, text: []const u8, n: u32) !sdk.Cell.Answers {
+fn record(box: *Runtime, language: Language, text: []const u8, n: u32) !sdk.Cell.Answers {
     var cell = try spawn(box, language, text, .{ .deterministic = seed });
     defer cell.deinit();
     const reply = if (language == .sh) "{\"status\":0}" else "\"ok\"";
@@ -49,7 +49,7 @@ pub fn main(init: std.process.Init) !void {
     try out.writeAll("| :--- | ---: | ---: | ---: |\n");
     for ([_]Language{ .sh, .py }) |language| {
         for (counts) |n| {
-            var box = try Sandbox.create(init.gpa, init.io, .{ .tools = &.{ sdk.sh(), sdk.python() } });
+            var box = try Runtime.create(init.gpa, init.io, .{ .tools = &.{ sdk.sh(), sdk.python() } });
             defer box.deinit();
             var buf: [128]u8 = undefined;
             const text = try source(&buf, language, n);

@@ -214,7 +214,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-// The sandbox core's C ABI (specs/core/006-host-abi). Options, events, work, states and
+// The runtime core's C ABI (specs/core/006-host-abi). Options, events, work, states and
 // results cross as JSON in the TypeScript SDK's shapes. Each call returns a status above.
 
 // Bytes the caller lends for the length of one call.
@@ -222,8 +222,8 @@ typedef struct { const uint8_t *ptr; size_t len; } zembed_str;
 // Bytes the core allocated for the caller, who frees them with zembed_free.
 typedef struct { uint8_t *ptr; size_t len; } zembed_buf;
 
-// A sandbox or one of its scoped views.
-typedef struct zembed_sandbox zembed_sandbox;
+// A runtime or one of its scoped views.
+typedef struct zembed_runtime zembed_runtime;
 typedef struct zembed_session zembed_session;
 typedef struct zembed_live zembed_live;
 typedef struct zembed_store zembed_store;
@@ -232,7 +232,7 @@ typedef struct zembed_sink zembed_sink;
 typedef struct zembed_job zembed_job;
 
 // Synchronous sources. A null reader keeps the core's default. The core calls them on the
-// thread that steps a job, and the context outlives the sandbox.
+// thread that steps a job, and the context outlives the runtime.
 typedef struct {
   uint32_t size;
   void *context;
@@ -254,26 +254,26 @@ typedef struct {
   uint32_t files_len;
 } zembed_host;
 
-int32_t zembed_sandbox_create(zembed_str options, const zembed_host *host, zembed_sandbox **out);
-int32_t zembed_sandbox_open(zembed_str options, const zembed_host *host, zembed_store *store, zembed_sandbox **out);
+int32_t zembed_runtime_create(zembed_str options, const zembed_host *host, zembed_runtime **out);
+int32_t zembed_runtime_open(zembed_str options, const zembed_host *host, zembed_store *store, zembed_runtime **out);
 int32_t zembed_store_memory(zembed_store **out);
 int32_t zembed_store_open(const char *path, const uint8_t *key, zembed_store **out);
 uint8_t *zembed_sink_reserve(zembed_sink *sink, uint32_t len);
 void zembed_store_release(zembed_store *store);
-int32_t zembed_sandbox_capabilities(zembed_sandbox *view, zembed_buf *out);
-int32_t zembed_sandbox_scope(zembed_sandbox *view, zembed_str options, zembed_sandbox **out);
-void zembed_sandbox_revoke(zembed_sandbox *view);
-void zembed_sandbox_close(zembed_sandbox *sandbox);
-void zembed_sandbox_release(zembed_sandbox *view);
-// The sandbox's store id as a JSON string, or null without a store.
-int32_t zembed_sandbox_id(zembed_sandbox *view, zembed_buf *out);
+int32_t zembed_runtime_capabilities(zembed_runtime *view, zembed_buf *out);
+int32_t zembed_runtime_scope(zembed_runtime *view, zembed_str options, zembed_runtime **out);
+void zembed_runtime_revoke(zembed_runtime *view);
+void zembed_runtime_close(zembed_runtime *runtime);
+void zembed_runtime_release(zembed_runtime *view);
+// The runtime's store id as a JSON string, or null without a store.
+int32_t zembed_runtime_id(zembed_runtime *view, zembed_buf *out);
 // Why the last restore refused its snapshot's locales, such as "locale fr extra", or empty.
-int32_t zembed_sandbox_refusal(zembed_sandbox *view, zembed_buf *out);
-int32_t zembed_sandbox_declarations(zembed_sandbox *view, zembed_buf *out);
-int32_t zembed_sandbox_fs(zembed_sandbox *view, zembed_str action, zembed_str input, zembed_buf *out);
+int32_t zembed_runtime_refusal(zembed_runtime *view, zembed_buf *out);
+int32_t zembed_runtime_declarations(zembed_runtime *view, zembed_buf *out);
+int32_t zembed_runtime_fs(zembed_runtime *view, zembed_str action, zembed_str input, zembed_buf *out);
 // The owner's network receipts: "uncertain" lists lost hops, "reconcile" settles one.
-int32_t zembed_sandbox_net(zembed_sandbox *sandbox, zembed_str action, zembed_str input, zembed_buf *out);
-int32_t zembed_sandbox_fs_bytes(zembed_sandbox *view, zembed_str action, zembed_str input, zembed_str data, zembed_buf *out);
+int32_t zembed_runtime_net(zembed_runtime *runtime, zembed_str action, zembed_str input, zembed_buf *out);
+int32_t zembed_runtime_fs_bytes(zembed_runtime *view, zembed_str action, zembed_str input, zembed_str data, zembed_buf *out);
 // A host allocation a binary read fills. The core asks once, for the exact length, and
 // `allocate` must not reenter the core.
 typedef struct { void *context; uint8_t *(*allocate)(void *context, uint32_t len); } zembed_reserve;
@@ -292,39 +292,39 @@ typedef struct {
   uint32_t size, type, mode, nlink, uid, gid;
 } zembed_stat;
 // File calls with no JSON. A read or listing with a reservation copies into it once.
-// Without one, `out` borrows the volume's bytes until the next call on the sandbox, which
+// Without one, `out` borrows the volume's bytes until the next call on the runtime, which
 // only a single-threaded host can rely on. `length` UINT32_MAX reads to the end. A write's
 // `mode` is 0 to create or replace, 1 to create, 2 to replace and 3 to append.
-int32_t zembed_sandbox_fs_read(zembed_sandbox *view, zembed_str path, uint64_t offset, uint32_t length, const zembed_reserve *reserve, zembed_str *out);
-int32_t zembed_sandbox_fs_write(zembed_sandbox *view, uint32_t mode, zembed_str path, zembed_str data, zembed_commit *out);
-int32_t zembed_sandbox_fs_stat(zembed_sandbox *view, zembed_str path, uint32_t follow, zembed_stat *out);
-int32_t zembed_sandbox_fs_readdir(zembed_sandbox *view, zembed_str path, const zembed_reserve *reserve, zembed_str *out);
+int32_t zembed_runtime_fs_read(zembed_runtime *view, zembed_str path, uint64_t offset, uint32_t length, const zembed_reserve *reserve, zembed_str *out);
+int32_t zembed_runtime_fs_write(zembed_runtime *view, uint32_t mode, zembed_str path, zembed_str data, zembed_commit *out);
+int32_t zembed_runtime_fs_stat(zembed_runtime *view, zembed_str path, uint32_t follow, zembed_stat *out);
+int32_t zembed_runtime_fs_readdir(zembed_runtime *view, zembed_str path, const zembed_reserve *reserve, zembed_str *out);
 // Runs a shell script as `sh -c`, in a job that zembed_job_step drives. A read of an
 // unloaded lazy file reports a "load" work item. Without a lazy mount each step runs one
 // slice and reports "slice", and a close between steps ends the job with Closed. The
 // result is {exitCode, stderr, stdout}.
-int32_t zembed_sandbox_sh(zembed_sandbox *view, zembed_str source, zembed_job **out);
+int32_t zembed_runtime_sh(zembed_runtime *view, zembed_str source, zembed_job **out);
 // Reports each command a shell script can run, without running any, as JSON
 // {complete, runnable, syntax, commands}. Each command has {line, name, argv, kind,
 // reason, options, paths, urls}. `kind` is builtin, function, utility, tool, unknown,
 // dynamic or redirection. `exec` is 0 for spawn's verdicts and 1 for exec's, where a tool
 // or `python -c` is unknown.
-int32_t zembed_sandbox_sh_inspect(zembed_sandbox *view, zembed_str source, uint32_t exec, zembed_buf *out);
-// Runs Python as `python -c`, as zembed_sandbox_sh runs a script. `options` is JSON
+int32_t zembed_runtime_sh_inspect(zembed_runtime *view, zembed_str source, uint32_t exec, zembed_buf *out);
+// Runs Python as `python -c`, as zembed_runtime_sh runs a script. `options` is JSON
 // {"stdin", "argv"}, both optional, or empty.
-int32_t zembed_sandbox_py(zembed_sandbox *view, zembed_str source, zembed_str options, zembed_job **out);
-int32_t zembed_sandbox_exec(zembed_sandbox *view, zembed_str source, zembed_str options, zembed_job **out);
-int32_t zembed_sandbox_invoke(zembed_sandbox *view, zembed_str name, zembed_str input, zembed_job **out);
+int32_t zembed_runtime_py(zembed_runtime *view, zembed_str source, zembed_str options, zembed_job **out);
+int32_t zembed_runtime_exec(zembed_runtime *view, zembed_str source, zembed_str options, zembed_job **out);
+int32_t zembed_runtime_invoke(zembed_runtime *view, zembed_str name, zembed_str input, zembed_job **out);
 // Spawn options select language "js" (default), "sh" or "py". Scripts accept stdin, argv,
 // deterministic and answers. Only JavaScript supports raw snapshot restore.
-int32_t zembed_sandbox_spawn(zembed_sandbox *sandbox, zembed_str source, zembed_str options, zembed_job **out);
-int32_t zembed_sandbox_spawn_reusing(zembed_sandbox *sandbox, zembed_str source, zembed_str options, zembed_job *previous, zembed_job **out);
-int32_t zembed_sandbox_restore(zembed_sandbox *sandbox, zembed_str snapshot, zembed_str options, zembed_job **out);
+int32_t zembed_runtime_spawn(zembed_runtime *runtime, zembed_str source, zembed_str options, zembed_job **out);
+int32_t zembed_runtime_spawn_reusing(zembed_runtime *runtime, zembed_str source, zembed_str options, zembed_job *previous, zembed_job **out);
+int32_t zembed_runtime_restore(zembed_runtime *runtime, zembed_str snapshot, zembed_str options, zembed_job **out);
 // Restore a checkpoint with the same language. Step delivers replies in order.
 // Replies are a JSON array of {id, value or message, now?}, or empty.
-int32_t zembed_sandbox_restore_checkpoint(zembed_sandbox *sandbox, zembed_str language, zembed_str checkpoint, zembed_str replies, zembed_job **out);
-int32_t zembed_session_create(zembed_sandbox *sandbox, zembed_str options, zembed_session **out);
-int32_t zembed_session_restore(zembed_sandbox *sandbox, zembed_str snapshot, zembed_str options, zembed_session **out);
+int32_t zembed_runtime_restore_checkpoint(zembed_runtime *runtime, zembed_str language, zembed_str checkpoint, zembed_str replies, zembed_job **out);
+int32_t zembed_session_create(zembed_runtime *runtime, zembed_str options, zembed_session **out);
+int32_t zembed_session_restore(zembed_runtime *runtime, zembed_str snapshot, zembed_str options, zembed_session **out);
 int32_t zembed_session_exec(zembed_session *session, zembed_str source, zembed_str options, zembed_job **out);
 int32_t zembed_session_spawn(zembed_session *session, zembed_str source, zembed_str options, zembed_job **out);
 int32_t zembed_session_snapshot(zembed_session *session, zembed_buf *out);
@@ -365,9 +365,9 @@ int32_t zembed_images_check(zembed_str image);
 // Keeps a backend's late answer to a request it answered Pending. `op` holds the place
 // in bits 8 and up, as the callback received it. It may land before the callback returns
 // Pending. An unawaited answer fails UnknownCall.
-int32_t zembed_backend_answer(zembed_sandbox *sandbox, uint32_t op, zembed_str path, zembed_str arg, uint32_t code, zembed_str reply);
+int32_t zembed_backend_answer(zembed_runtime *runtime, uint32_t op, zembed_str path, zembed_str arg, uint32_t code, zembed_str reply);
 // Claims the live mount at `mount` for the view. Each claim fences the earlier ones.
-int32_t zembed_live_claim(zembed_sandbox *view, zembed_str mount, zembed_live **out);
+int32_t zembed_live_claim(zembed_runtime *view, zembed_str mount, zembed_live **out);
 // Runs effects in order and stops at the first failure. Each request is its op, expected
 // revision, ID length, path length and byte count as little-endian u32s, then the ID,
 // path and bytes. Each reply is its revision and length as u32s, then its bytes.

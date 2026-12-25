@@ -1,4 +1,4 @@
-//! The guest's `search`: it ranks a sandbox's custom tool actions for a query, so a harness
+//! The guest's `search`: it ranks a runtime's custom tool actions for a query, so a harness
 //! can declare a few tools to its model and let scripts find the rest.
 //!
 //! Ranking follows OpenCode's Code Mode catalog search (`rank` in

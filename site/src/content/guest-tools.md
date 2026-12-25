@@ -21,12 +21,12 @@ Guest code reaches each granted tool under the global `tools`, or imports it fro
 
 ```ts
 // Run a child script, then read the file it wrote.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 
 // [!code highlight:6]
-const result = await sandbox.js.exec(`
+const result = await runtime.js.exec(`
   const child = 'await tools.fs.writeFile("price.txt", "21")'
   await tools.js.exec(child)
   const price = await tools.fs.readFile('price.txt', 'utf8')
@@ -37,11 +37,11 @@ console.log(result.output) // [{ text: '42', type: 'text' }]
 
 ```zig
 // Run a child script, then read the file it wrote.
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
-defer sandbox.deinit();
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{});
+defer runtime.deinit();
 
 // [!code highlight:6]
-var result = try sandbox.js.exec(
+var result = try runtime.js.exec(
     \\const child = 'await tools.fs.writeFile("price.txt", "21")'
     \\await tools.js.exec(child)
     \\const price = await tools.fs.readFile('price.txt', 'utf8')
@@ -53,10 +53,10 @@ std.debug.print("{s}\n", .{result.output[0].text}); // 42
 
 ```rust
 // Run a child script, then read the file it wrote.
-let sandbox = Sandbox::new()?;
+let runtime = Runtime::new()?;
 
 // [!code highlight:11]
-let result = sandbox
+let result = runtime
     .js
     .exec(
         r#"
@@ -72,10 +72,10 @@ assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 
 ```swift
 // Run a child script, then read the file it wrote.
-let sandbox = try await Sandbox.create()
+let runtime = try await Runtime.create()
 
 // [!code highlight:7]
-let result = try await sandbox.js.exec(
+let result = try await runtime.js.exec(
   """
   const child = 'await tools.fs.writeFile("price.txt", "21")'
   await tools.js.exec(child)
@@ -91,15 +91,15 @@ The parent prints `42`. The child printed nothing, so only the total crosses bac
 
 ```ts
 // Import the granted tools by name in a script.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [tool({ name: 'market', actions: { price: () => 21 } })],
 })
 
 // [!code highlight:6]
-const result = await sandbox.js.exec(`
+const result = await runtime.js.exec(`
   import { fs, market } from 'zembed'
   await fs.writeFile('price.txt', String(await market.price()))
   const price = await fs.readFile('price.txt', 'utf8')
@@ -116,16 +116,16 @@ const Market = struct {
         return .{ .value = "21" };
     }
 };
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{sdk.tool(.{
         .name = "market",
         .actions = &.{.{ .name = "price", .run = Market.price }},
     })},
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 
 // [!code highlight:6]
-var result = try sandbox.js.exec(
+var result = try runtime.js.exec(
     \\import { fs, market } from 'zembed'
     \\await fs.writeFile('price.txt', String(await market.price()))
     \\const price = await fs.readFile('price.txt', 'utf8')
@@ -137,15 +137,15 @@ std.debug.print("{s}\n", .{result.output[0].text}); // [true,"21"]
 
 ```rust
 // Import the granted tools by name in a script.
-let sandbox = Sandbox::with_tool(
-    sandbox::tool("market")
+let runtime = Runtime::with_tool(
+    runtime::tool("market")
         .action("price", |_, _: zembed::Value| async {
             Ok(zembed::json!(21))
         }),
 )?;
 
 // [!code highlight:11]
-let result = sandbox
+let result = runtime
     .js
     .exec(
         "
@@ -164,11 +164,11 @@ assert_eq!(
 
 ```swift
 // Import the granted tools by name in a script.
-let sandbox = try await Sandbox.with(
+let runtime = try await Runtime.with(
   tool("market").action("price") { _, _ in 21 })
 
 // [!code highlight:7]
-let result = try await sandbox.js.exec(
+let result = try await runtime.js.exec(
   """
   import { fs, market } from 'zembed'
   await fs.writeFile('price.txt', String(await market.price()))
@@ -184,15 +184,15 @@ The script prints `[true,"21"]`, since the import and the global name the same t
 
 ```ts
 // Keep only JavaScript for this run, then call the market tool.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [tool({ name: 'market', actions: { price: () => 21 } })],
 })
 
 // [!code highlight:4]
-const result = await sandbox.js.exec(
+const result = await runtime.js.exec(
   "text('start'); text(await tools.market.price())",
   { tools: ['js'] },
 )
@@ -209,17 +209,17 @@ const Market = struct {
         return .{ .value = "21" };
     }
 };
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{sdk.tool(.{
         .name = "market",
         .actions = &.{.{ .name = "price", .run = Market.price }},
     })},
 });
-defer sandbox.deinit();
+defer runtime.deinit();
 var diag: sdk.Diagnostics = .init(init.gpa);
 defer diag.deinit();
 
-try std.testing.expectError(error.Denied, sandbox.js.exec(
+try std.testing.expectError(error.Denied, runtime.js.exec(
     "text('start'); text(await tools.market.price())",
     .{
         .tools = &.{"js"}, // [!code highlight]
@@ -232,19 +232,19 @@ std.debug.print("{s} {s}\n", .{ diag.tool.?, diag.output[0].text });
 
 ```rust
 // Keep only JavaScript for this run, then call the market tool.
-let sandbox = Sandbox::with_tool(
-    sandbox::tool("market")
+let runtime = Runtime::with_tool(
+    runtime::tool("market")
         .action("price", |_, _: zembed::Value| async {
             Ok(zembed::json!(21))
         }),
 )?;
 
 // [!code highlight:7]
-let result = sandbox
+let result = runtime
     .js
     .exec_with(
         "text('start'); text(await tools.market.price())",
-        sandbox::Exec::default().tools(vec!["js".into()]),
+        runtime::Exec::default().tools(vec!["js".into()]),
     )
     .await;
 
@@ -260,12 +260,12 @@ assert_eq!(
 
 ```swift
 // Keep only JavaScript for this run, then call the market tool.
-let sandbox = try await Sandbox.with(
+let runtime = try await Runtime.with(
   tool("market").action("price") { _, _ in 21 })
 
 do {
   // [!code highlight:3]
-  _ = try await sandbox.js.exec(
+  _ = try await runtime.js.exec(
     "text('start'); text(await tools.market.price())",
     Exec(tools: ["js"]))
 } catch let RunError.denied(tool, output, _, _) {

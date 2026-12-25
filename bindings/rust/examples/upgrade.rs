@@ -1,29 +1,29 @@
 //! Quote an order again when another release wrote its checkpoint.
 mod support;
 use std::io::{self, Write};
-use zembed::{Error, Incompatibility, Sandbox, json};
+use zembed::{Error, Incompatibility, Runtime, json};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     support::block_on(run())
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
+    let runtime = Runtime::new()?;
     let order = "const subtotal = 48
                  return subtotal + await tools.freight('Lisbon')";
     let mut checkpoint = {
-        let mut saved = sandbox.js.spawn(order)?;
+        let mut saved = runtime.js.spawn(order)?;
         saved.next().await?;
         saved.checkpoint()?
     };
     // The format byte the previous release wrote.
     *checkpoint.get_mut(3).ok_or("short checkpoint")? = b'4';
 
-    let restored = sandbox.js.restore_checkpoint(&checkpoint, &[]);
+    let restored = runtime.js.restore_checkpoint(&checkpoint, &[]);
     let mut resumed = match restored {
         Err(Error::Incompatible(reason @ Incompatibility::Format)) => {
             writeln!(io::stdout(), "{reason:?}")?; // Format
-            sandbox.js.spawn(order)?
+            runtime.js.spawn(order)?
         }
         other => other?,
     };

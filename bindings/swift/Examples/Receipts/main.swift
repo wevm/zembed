@@ -36,8 +36,8 @@ final class Ledger: Backend, @unchecked Sendable {
 }
 
 let ledger = Ledger()
-let sandbox = try await Sandbox.create(Create(tools: [javascript(), fs(backend: ledger)]))
-_ = try sandbox.js.spawn(
+let runtime = try await Runtime.create(Create(tools: [javascript(), fs(backend: ledger)]))
+_ = try runtime.js.spawn(
   "require('node:fs').writeFileSync('invoice', 'paid')", SpawnOptions(id: "turn-7"))
 precondition(ledger.receipts == ["turn-7#1 /invoice"])
 print("turn-7#1 /invoice")

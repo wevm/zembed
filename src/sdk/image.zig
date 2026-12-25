@@ -1,4 +1,4 @@
-//! Runtime images: the linked realm after trusted setup scripts ran once. A sandbox that
+//! Setup images: the linked realm after trusted setup scripts ran once. A runtime that
 //! registers `javascript(.{ .image = bytes })` starts every cell from it, so cells skip the
 //! setup. The bytes match the TypeScript and Rust SDKs, so a host can build an image once and
 //! ship it to the others with the same library.

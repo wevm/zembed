@@ -14,7 +14,7 @@ sequenceDiagram
   Two-->>Host: waits at same call
 ```
 
-Pass `deterministic: { seed, startedAt }` to `spawn`. `Math.random()` and `crypto` draw from `seed`. `Date` and `performance.now()` read the sandbox's clock in whole milliseconds, and the clock never runs backwards. `resolve({ id, value, now })` raises the clock to `now` before the guest reads the answer.
+Pass `deterministic: { seed, startedAt }` to `spawn`. `Math.random()` and `crypto` draw from `seed`. `Date` and `performance.now()` read the runtime's clock in whole milliseconds, and the clock never runs backwards. `resolve({ id, value, now })` raises the clock to `now` before the guest reads the answer.
 
 `cell.takeAnswers()` returns each call settled since the last take, including the loop's answers to supplied tools. Pass them to `spawn` as `answers` with the same source, seed and `id`. The new cell stops where the first run waited. A different call, a missing call or an early end fails with `diverged`.
 
@@ -22,9 +22,9 @@ Pass `deterministic: { seed, startedAt }` to `spawn`. `Math.random()` and `crypt
 
 ```ts
 // Replay a seeded cell and publish the same note.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 
 const source = `
   const id = Math.random().toString(36).slice(2, 8)
@@ -32,7 +32,7 @@ const source = `
   await tools.publish(\`\${version} \${id} \${new Date().toISOString()}\`)`
 const deterministic = { seed: 7, startedAt: Date.UTC(2026, 11, 15) } // [!code highlight]
 
-const first = sandbox.js.spawn(source, {
+const first = runtime.js.spawn(source, {
   deterministic,
   id: 'release-1',
 })
@@ -41,7 +41,7 @@ const note = pending.find((call) => call.type === 'tool')?.input
 const answers = first.takeAnswers()
 first.close()
 
-const again = sandbox.js.spawn(source, {
+const again = runtime.js.spawn(source, {
   answers,
   deterministic,
   id: 'release-1',
@@ -58,14 +58,14 @@ console.log(replayed?.input === note) // true
 // [!code highlight:1]
 const seeded: sdk.Deterministic = .{ .seed = 7, .started_at = 1797292800000 };
 
-var first = try sandbox.js.spawn(source, .{ .deterministic = seeded, .id = "release-1" });
+var first = try runtime.js.spawn(source, .{ .deterministic = seeded, .id = "release-1" });
 defer first.deinit();
 try first.resolve(.{ .id = 1, .value = "\"1.4.0\"" });
 const note = first.state().pending[0].input;
 var answers = first.takeAnswers();
 defer answers.deinit();
 
-var again = try sandbox.js.spawn(source, .{ .deterministic = seeded, .answers = answers.items, .id = "release-1" });
+var again = try runtime.js.spawn(source, .{ .deterministic = seeded, .answers = answers.items, .id = "release-1" });
 defer again.deinit();
 // again.state().pending[0].input equals note: "1.4.0 tj1ffa ..."
 ```
@@ -79,13 +79,13 @@ let seeded = || {
         .id("release-1")
 };
 
-let mut first = sandbox.js.spawn_with(SOURCE, seeded())?;
+let mut first = runtime.js.spawn_with(SOURCE, seeded())?;
 let state = first.resolve(1, json!("1.4.0"))?;
 let note = waiting(&state.pending)?;
 let answers = first.take_answers();
 
 let again =
-    sandbox.js.spawn_with(SOURCE, seeded().answers(answers))?;
+    runtime.js.spawn_with(SOURCE, seeded().answers(answers))?;
 assert_eq!(waiting(&again.state().pending)?, note);
 // "1.4.0 tj1ffa ..."
 ```
@@ -94,12 +94,12 @@ assert_eq!(waiting(&again.state().pending)?, note);
 // Replay a seeded cell and publish the same note.
 let seeded = Deterministic(seed: 7, startedAt: 1_797_292_800_000) // [!code highlight]
 
-let first = try sandbox.js.spawn(
+let first = try runtime.js.spawn(
   source, SpawnOptions(deterministic: seeded, id: "release-1"))
 let note = try first.resolve(1, "1.4.0").pending.first
 let answers = try first.takeAnswers()
 
-let again = try sandbox.js.spawn(
+let again = try runtime.js.spawn(
   source,
   SpawnOptions(
     deterministic: seeded, answers: answers, id: "release-1"))
@@ -117,9 +117,9 @@ Each program prints `1.4.0 tj1ffa`, and the replay publishes the same note. A di
 
 ```ts
 // Replay stored answers in a new cell.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 
 const source = `
   const id = Math.random().toString(36).slice(2, 8)
@@ -128,7 +128,7 @@ const source = `
   text(ok ? \`ship \${version} \${id}\` : 'hold')`
 const deterministic = { seed: 7, startedAt: Date.UTC(2026, 11, 15) }
 
-const first = sandbox.js.spawn(source, {
+const first = runtime.js.spawn(source, {
   deterministic,
   id: 'release-1',
 })
@@ -136,7 +136,7 @@ first.resolve({ id: 1, value: '1.4.0' })
 const stored = JSON.stringify(first.takeAnswers()) // [!code highlight]
 first.close()
 
-const cell = sandbox.js.spawn(source, {
+const cell = runtime.js.spawn(source, {
   answers: JSON.parse(stored), // [!code highlight]
   deterministic,
   id: 'release-1',
@@ -147,13 +147,13 @@ console.log(cell.resolve({ id: 2, value: true }).events)
 
 ```zig
 // Replay stored answers in a new cell.
-var first = try sandbox.js.spawn(source, .{ .deterministic = seeded, .id = "release-1" });
+var first = try runtime.js.spawn(source, .{ .deterministic = seeded, .id = "release-1" });
 try first.resolve(.{ .id = 1, .value = "\"1.4.0\"" });
 var answers = first.takeAnswers(); // [!code highlight]
 defer answers.deinit();
 first.deinit();
 
-var cell = try sandbox.js.spawn(source, .{ .deterministic = seeded, .answers = answers.items, .id = "release-1" }); // [!code highlight]
+var cell = try runtime.js.spawn(source, .{ .deterministic = seeded, .answers = answers.items, .id = "release-1" }); // [!code highlight]
 defer cell.deinit();
 try cell.resolve(.{ .id = cell.state().pending[0].id, .value = "true" });
 // ship 1.4.0 tj1ffa
@@ -161,21 +161,21 @@ try cell.resolve(.{ .id = cell.state().pending[0].id, .value = "true" });
 
 ```rust
 // Replay stored answers in a new cell.
-let mut first = sandbox.js.spawn_with(SOURCE, seeded())?;
+let mut first = runtime.js.spawn_with(SOURCE, seeded())?;
 first.resolve(1, json!("1.4.0"))?;
 let stored = serde_json::to_string(&first.take_answers())?; // [!code highlight]
 drop(first);
 
 let answers: Vec<Answer> = serde_json::from_str(&stored)?;
 let mut cell =
-    sandbox.js.spawn_with(SOURCE, seeded().answers(answers))?; // [!code highlight]
+    runtime.js.spawn_with(SOURCE, seeded().answers(answers))?; // [!code highlight]
 let state = cell.resolve(2, true)?;
 // [Output(Text("ship 1.4.0 tj1ffa"))]
 ```
 
 ```swift
 // Replay stored answers in a new cell.
-let first = try sandbox.js.spawn(
+let first = try runtime.js.spawn(
   source, SpawnOptions(deterministic: seeded, id: "release-1"))
 try first.resolve(1, "1.4.0")
 let stored = try Json.array(first.takeAnswers().map(\.json)).text // [!code highlight]
@@ -183,7 +183,7 @@ let stored = try Json.array(first.takeAnswers().map(\.json)).text // [!code high
 let answers = try (Json(parsing: stored)?.array ?? [])
   .map(Answer.init(json:))
 // [!code highlight:4]
-let cell = try sandbox.js.spawn(
+let cell = try runtime.js.spawn(
   source,
   SpawnOptions(
     deterministic: seeded, answers: answers, id: "release-1"))

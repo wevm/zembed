@@ -4,24 +4,24 @@ use std::{
     error::Error,
     io::{self, Write},
 };
-use zembed::{Output, Sandbox, json, sandbox};
+use zembed::{Output, Runtime, json, runtime};
 
 fn main() -> Result<(), Box<dyn Error>> {
     support::block_on(run())
 }
 
 async fn run() -> Result<(), Box<dyn Error>> {
-    let sandbox = Sandbox::create(sandbox::Create::default().tools(vec![
-        sandbox::tool("slack")
+    let runtime = Runtime::create(runtime::Create::default().tools(vec![
+        runtime::tool("slack")
             .action("list_users", |_, _: zembed::Value| async { Ok(json!(["ada"])) })
             .description("Lists the workspace's users.")
             .action("post_message", |_, _: zembed::Value| async { Ok(json!("sent")) })
             .description("Posts a message to a channel."),
-        sandbox::search(),
+        runtime::search(),
     ]))?;
 
     // The script ranks the actions by its words and reads the best one's path.
-    let result = sandbox
+    let result = runtime
         .js
         .exec("const { items } = await search('post a message')\ntext(items[0].path)")
         .await?;

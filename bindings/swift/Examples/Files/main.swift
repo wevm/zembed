@@ -1,30 +1,30 @@
 // Edit one observed file without starting an interpreter, then read its metadata.
 import Zembed
 
-let sandbox = try await Sandbox.createLite(Create(tools: [fs()], files: [("/work/price.txt", Array("19".utf8))]))
-let price = try await sandbox.fs.readText("price.txt")
-let commit = try await sandbox.fs.edit(price.file, oldText: "19", newText: "21")
+let runtime = try await Runtime.createLite(Create(tools: [fs()], files: [("/work/price.txt", Array("19".utf8))]))
+let price = try await runtime.fs.readText("price.txt")
+let commit = try await runtime.fs.edit(price.file, oldText: "19", newText: "21")
 precondition(commit.isCommitted)
-let bytes = try await sandbox.fs.readFile("price.txt")
+let bytes = try await runtime.fs.readFile("price.txt")
 precondition(bytes == Array("21".utf8))
-try await sandbox.fs.mkdir("archive")
-try await sandbox.fs.copyFile("price.txt", to: "archive/price.txt")
-try await sandbox.fs.cp("archive", to: "backup", recursive: true)
-let names = try await sandbox.fs.readdirWithFileTypes("backup")
+try await runtime.fs.mkdir("archive")
+try await runtime.fs.copyFile("price.txt", to: "archive/price.txt")
+try await runtime.fs.cp("archive", to: "backup", recursive: true)
+let names = try await runtime.fs.readdirWithFileTypes("backup")
 precondition(names == [Dirent(name: "price.txt", type: .file)])
-let copied = try await sandbox.fs.stat("archive/price.txt")
+let copied = try await runtime.fs.stat("archive/price.txt")
 precondition(copied.size == 2)
-try await sandbox.fs.rm("archive", recursive: true)
-try await sandbox.fs.rmdir("backup", recursive: true)
+try await runtime.fs.rm("archive", recursive: true)
+try await runtime.fs.rmdir("backup", recursive: true)
 
 // The volume keeps modes, times and links, as `ls -l` and `test -x` read them.
-try await sandbox.fs.chmod("price.txt", mode: 0o600)
-try await sandbox.fs.utimes("price.txt", atime: 0, mtime: 1)
-try await sandbox.fs.symlink("price.txt", path: "latest")
-try await sandbox.fs.link("price.txt", path: "copy.txt")
-let stat = try await sandbox.fs.stat("latest")
+try await runtime.fs.chmod("price.txt", mode: 0o600)
+try await runtime.fs.utimes("price.txt", atime: 0, mtime: 1)
+try await runtime.fs.symlink("price.txt", path: "latest")
+try await runtime.fs.link("price.txt", path: "copy.txt")
+let stat = try await runtime.fs.stat("latest")
 precondition(stat.mode == 0o100_600 && stat.mtimeMs == 1000 && stat.nlink == 2)
-let link = try await sandbox.fs.lstat("latest")
+let link = try await runtime.fs.lstat("latest")
 precondition(link.type == .symlink)
 print(stat.mode, stat.mtimeMs, stat.nlink)
 
@@ -39,14 +39,14 @@ let repo = GitHub(Repository(owner: "wevm", repo: "demo", ref: pinned, preload: 
   }
   return url.hasSuffix("/README.md") ? (200, Array("hi\n".utf8)) : (404, [])
 }
-let mounted = try await Sandbox.createLite(Create(tools: [fs(mounts: ["/repo": repo])]))
+let mounted = try await Runtime.createLite(Create(tools: [fs(mounts: ["/repo": repo])]))
 let readme = try await mounted.fs.readFile("/repo/README.md", encoding: "utf8")
 try await mounted.fs.writeFile("/repo/README.md", "edited")
 let edits = try await mounted.fs.changes("/repo")
 precondition(readme == "hi\n" && edits.version == pinned)
 
 // A Hand starts from the Brain's edits, and its reply lands against that base, all or none.
-let hand = try await Sandbox.createLite(Create(tools: [fs(mounts: ["/repo": repo])]))
+let hand = try await Runtime.createLite(Create(tools: [fs(mounts: ["/repo": repo])]))
 _ = try await hand.fs.apply("/repo", edits, base: try await hand.fs.changes("/repo"))
 try await hand.fs.writeFile("/repo/NOTES.md", "tested")
 let applied = try await mounted.fs.apply("/repo", try await hand.fs.changes("/repo"), base: edits)
@@ -67,7 +67,7 @@ actor Notes: LiveWorker {
 
 // A live mount leaves a file to one outside worker. A claim fences older sessions, and a retry
 // with the same ID returns the saved reply instead of appending twice.
-let shared = try await Sandbox.createLite(
+let shared = try await Runtime.createLite(
   Create(tools: [fs(mounts: ["/notes": live(maxBytes: 1024, worker: Notes())])]))
 let session = try await shared.fs.claim("/notes")
 let note = LiveRequest(id: "note-1", path: "/notes/log", op: .append, bytes: Array("done\n".utf8))

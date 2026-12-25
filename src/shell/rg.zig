@@ -1377,7 +1377,7 @@ fn jsonTarget(st: *State, t: Target, data: Bytes) Error!void {
     total.with_match += f.with_match;
 }
 
-/// The elapsed time a `--json` message reports. The sandbox's clock does not advance.
+/// The elapsed time a `--json` message reports. The runtime's clock does not advance.
 const elapsed = "{\"secs\":0,\"nanos\":0,\"human\":\"0.000000s\"}";
 
 /// Writes one line as a `--json` match or context message.

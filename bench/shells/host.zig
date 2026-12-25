@@ -2,9 +2,9 @@
 //!
 //! bench-shell-host DIR SCRIPT REPORT [RUNS]
 //!
-//! Each run creates a sandbox with `sh()` and an `fs` backend that shows DIR at `/work`, then
-//! runs SCRIPT with `sandbox.sh.exec` at the SDK's ceilings: 10 billion fuel and a 64 MiB heap.
-//! The backend is read-only, so the sandbox keeps the script's edits in its overlay and DIR
+//! Each run creates a runtime with `sh()` and an `fs` backend that shows DIR at `/work`, then
+//! runs SCRIPT with `runtime.sh.exec` at the SDK's ceilings: 10 billion fuel and a 64 MiB heap.
+//! The backend is read-only, so the runtime keeps the script's edits in its overlay and DIR
 //! stays unchanged, as a native shell's copy would. It reads a file when the script does.
 //! DIR `-` mounts nothing and starts in an empty private `/work`. The first run's stdout and
 //! stderr go to this process's, and its status becomes the exit code. REPORT receives one line
@@ -37,7 +37,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const empty = std.mem.eql(u8, args[1], "-");
     const dir = if (empty) undefined else try cwd.openDir(io, args[1], .{});
     var disk: Disk = .{ .io = io, .dir = dir };
-    const tools: []const sdk.Sandbox.Tool = if (empty)
+    const tools: []const sdk.Runtime.Tool = if (empty)
         &.{sdk.sh()}
     else
         &.{ sdk.sh(), sdk.fs(.{ .backend = disk.backend() }) };
@@ -49,19 +49,19 @@ pub fn main(init: std.process.Init.Minimal) !void {
     for (0..runs) |run| {
         const start = now(io);
         // The allocator `zembed-cell` ships with, not the checking one ReleaseSafe hands `main`.
-        var sandbox = try sdk.Sandbox.create(std.heap.smp_allocator, io, .{
+        var runtime = try sdk.Runtime.create(std.heap.smp_allocator, io, .{
             .limits = .{ .fuel = 10_000_000_000 },
             .tools = tools,
         });
-        defer sandbox.deinit();
+        defer runtime.deinit();
         const created = now(io);
-        var result = try sandbox.sh.exec(script);
+        var result = try runtime.sh.exec(script);
         defer result.deinit();
         const done = now(io);
         try report.writer.print("{d} {d}\n", .{ created - start, done - created });
         if (run != 0) continue;
         status = result.exit_code;
-        // A single run writes its streams before its sandbox goes, so they need no copy.
+        // A single run writes its streams before its runtime goes, so they need no copy.
         if (runs == 1) {
             try finish(io, init.environ, args[3], report.written(), result.stdout, result.stderr);
             continue;
@@ -93,14 +93,14 @@ fn finish(
 }
 
 /// A read-only backend over one host directory. Each call opens the entry it names, so the
-/// sandbox reads only what the script touches, and the host's page cache holds the bytes.
+/// runtime reads only what the script touches, and the host's page cache holds the bytes.
 const Disk = struct {
     io: std.Io,
     dir: std.Io.Dir,
-    const Failure = sdk.Sandbox.Filesystem.Failure;
-    const Entries = sdk.Sandbox.Filesystem.Entries;
+    const Failure = sdk.Runtime.Filesystem.Failure;
+    const Entries = sdk.Runtime.Filesystem.Entries;
 
-    fn backend(self: *Disk) sdk.Sandbox.Filesystem.Backend {
+    fn backend(self: *Disk) sdk.Runtime.Filesystem.Backend {
         return .{ .context = self, .read = read, .list = list, .stat = stat };
     }
 
@@ -156,7 +156,7 @@ const Disk = struct {
         }
     }
 
-    fn stat(context: ?*anyopaque, path: []const u8) Failure!sdk.Sandbox.Filesystem.Stat {
+    fn stat(context: ?*anyopaque, path: []const u8) Failure!sdk.Runtime.Filesystem.Stat {
         const self = from(context);
         const st = self.dir.statFile(self.io, relative(path), .{}) catch |err| return failure(err);
         return switch (st.kind) {

@@ -12,10 +12,10 @@ const Operation = enum {
 };
 
 const Store = struct {
-    box: sdk.Sandbox,
+    box: sdk.Runtime,
 
     pub fn init(process: std.process.Init) !Store {
-        return .{ .box = try sdk.Sandbox.createLite(process.gpa, process.io, .{
+        return .{ .box = try sdk.Runtime.createLite(process.gpa, process.io, .{
             .tools = &.{sdk.fs(.{})},
             .files = &.{.{ .path = workload.path, .data = "" }},
         }) };
@@ -57,13 +57,13 @@ pub fn main(init: std.process.Init) !void {
         try workload.fill(data);
         const line = data[0..64];
         const expected = data[size - 128 ..][0..64];
-        var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+        var box = try sdk.Runtime.createLite(init.gpa, init.io, .{
             .tools = &.{sdk.fs(.{})},
             .files = &.{.{ .path = "/work/log", .data = data }},
         });
         defer box.deinit();
         var buf: [65]u8 = undefined;
-        const window: sdk.Sandbox.Files.Lines = .{
+        const window: sdk.Runtime.Files.Lines = .{
             .path = "log",
             .buffer = buf[0..64],
             .start_line = size / 64 - 1,
@@ -112,9 +112,9 @@ pub fn main(init: std.process.Init) !void {
 // Include the first text lookup. Deferring indexing must not hide work from the benchmark.
 fn replaceAndRead(
     io: std.Io,
-    box: *sdk.Sandbox,
+    box: *sdk.Runtime,
     data: []u8,
-    window: sdk.Sandbox.Files.Lines,
+    window: sdk.Runtime.Files.Lines,
 ) !void {
     const count = (8 << 20) / @as(u32, @intCast(data.len)) + 1;
     const expected = data[data.len - 128 ..][0..64];

@@ -15,7 +15,7 @@ pub struct Request {
 pub struct Response {
     /// HTTP status code.
     pub status: u16,
-    /// The `Location` header. The sandbox follows it only after a 301, 302, 303, 307 or 308.
+    /// The `Location` header. The runtime follows it only after a 301, 302, 303, 307 or 308.
     pub location: Option<String>,
     /// Response bytes. A body over 1 MiB rejects the request with `Limit`.
     pub body: Vec<u8>,

@@ -1,6 +1,6 @@
-//! Builds runtime images from trusted setup scripts and checks them before a sandbox runs one.
+//! Builds setup images from trusted setup scripts and checks them before a runtime runs one.
 use crate::native;
-use crate::sandbox::HostError;
+use crate::runtime::HostError;
 
 /// Options for [`build`].
 #[derive(Debug, Clone, Default)]
@@ -12,7 +12,7 @@ pub struct BuildOptions {
 }
 
 /// Run setup scripts once on this build's linked realm and return the result as an image.
-/// Each sandbox that sets `JavaScriptOptions::image` starts every cell from it.
+/// Each runtime that sets `JavaScriptOptions::image` starts every cell from it.
 ///
 /// # Errors
 /// Returns [`HostError::ImageSetup`] when a script throws, fails to parse, reads the clock or

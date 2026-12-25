@@ -1,8 +1,8 @@
-/** Answer a synchronous call that the sandbox does not supply, while the cell waits inside it. @module */
-import { Sandbox } from 'zembed'
+/** Answer a synchronous call that the runtime does not supply, while the cell waits inside it. @module */
+import { Runtime } from 'zembed'
 import { javascript, tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [
     javascript({ lib: ['web'] }),
     tool({ name: 'ledger', sync: true, actions: { total: () => 42 } }),
@@ -10,7 +10,7 @@ await using sandbox = await Sandbox.create({
 })
 
 // The guest reads the approval without `await`, so the cell stops inside the call.
-const cell = sandbox.js.spawn(`
+const cell = runtime.js.spawn(`
   const approved = tools.ledger.approve('coffee')
   text(approved ? tools.ledger.total() : 0)
 `)

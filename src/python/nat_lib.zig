@@ -132,7 +132,7 @@ fn errno(err: vm_mod.FileError) Value {
     return Value.small(code).?;
 }
 
-/// A machine without files denies every path, as a sandbox without `fs` does.
+/// A machine without files denies every path, as a runtime without `fs` does.
 fn filesOf(vm: *Vm) ?vm_mod.Files {
     return vm.files;
 }

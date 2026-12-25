@@ -2,17 +2,17 @@
 
 use std::sync::Arc;
 
-use crate::sandbox::files::backend::{Answer, Backend, Failure, Repository, Request};
-use crate::sandbox::files::live::{Live, Worker};
+use crate::runtime::files::backend::{Answer, Backend, Failure, Repository, Request};
+use crate::runtime::files::live::{Live, Worker};
 
 /// Performs one GET: the URL and its headers in order. Return [`Answer::Later`] to answer from
 /// an async HTTP client.
 pub type Fetch = dyn Fn(&str, &[(String, String)]) -> Answer + Send + Sync;
 
-/// A GitHub repository that the sandbox serves itself, read-only. An async create pins the
+/// A GitHub repository that the runtime serves itself, read-only. An async create pins the
 /// ref's commit and loads the file list with one recursive Git Trees call, then each file
 /// loads on its first read from the pinned commit, checked against its blob SHA. `fetch`
-/// sends each request and answers with [`crate::sandbox::files::backend::Reply::Response`].
+/// sends each request and answers with [`crate::runtime::files::backend::Reply::Response`].
 #[derive(Clone)]
 pub struct GitHub {
     repository: Repository,
@@ -20,7 +20,7 @@ pub struct GitHub {
 }
 
 /// A GitHub repository for `fs`, fetched through `fetch`. Create refuses an empty owner or
-/// repo with [`crate::sandbox::HostError::Unsupported`].
+/// repo with [`crate::runtime::HostError::Unsupported`].
 pub fn github(
     repository: Repository,
     fetch: impl Fn(&str, &[(String, String)]) -> Answer + Send + Sync + 'static,
@@ -49,7 +49,7 @@ impl Backend for GitHub {
 }
 
 /// A live mount over `worker`. Each request body and reply holds at most `max_bytes`, and
-/// create refuses a cap of zero or above 16 MiB with [`crate::sandbox::HostError::Limit`].
+/// create refuses a cap of zero or above 16 MiB with [`crate::runtime::HostError::Limit`].
 /// [`Live::binding`] adds the identity the worker must report.
 pub fn live(max_bytes: u32, worker: impl Worker + 'static) -> Live {
     Live {

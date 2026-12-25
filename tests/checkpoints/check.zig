@@ -47,7 +47,7 @@ const scenarios = [_]Scenario{
         .result = "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"55\\n\"}",
     },
     .{
-        // The checkpoint carries the private volume, which the restoring sandbox installs.
+        // The checkpoint carries the private volume, which the restoring runtime installs.
         .name = "files",
         .language = .js,
         .source = "await tools.fs.writeFile('order.txt', 'draft')\n" ++
@@ -75,16 +75,16 @@ fn expected(bytes: []const u8) error{NotACheckpoint}!Outcome {
     return .resumed;
 }
 
-fn open(gpa: std.mem.Allocator, io: std.Io) !sdk.Sandbox {
+fn open(gpa: std.mem.Allocator, io: std.Io) !sdk.Runtime {
     // A checkpoint binds the grants it ran under, fuel among them. The v1 fixtures ran at
     // 10 billion units, the default before it fell to 100 million, so the host pins that grant.
-    return sdk.Sandbox.create(gpa, io, .{
+    return sdk.Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() },
         .limits = .{ .fuel = 10_000_000_000 },
     });
 }
 
-fn restore(box: *sdk.Sandbox, language: Language, bytes: []const u8) sdk.Error!sdk.Cell {
+fn restore(box: *sdk.Runtime, language: Language, bytes: []const u8) sdk.Error!sdk.Cell {
     return switch (language) {
         .js => box.js.restoreCheckpoint(bytes, &.{}),
         .sh => box.sh.restoreCheckpoint(bytes, &.{}),

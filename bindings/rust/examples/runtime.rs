@@ -8,18 +8,18 @@ use std::{
     task::{Context, Poll, Wake},
     thread::{self, Thread},
 };
-use zembed::{Sandbox, json, sandbox};
+use zembed::{Runtime, json, runtime};
 
 fn main() -> Result<(), Box<dyn Error>> {
     block_on(price())
 }
 
 async fn price() -> Result<(), Box<dyn Error>> {
-    let sandbox = Sandbox::with_tool(
-        sandbox::tool("market").action("price", |_, _: zembed::Value| async { Ok(json!(21)) }),
+    let runtime = Runtime::with_tool(
+        runtime::tool("market").action("price", |_, _: zembed::Value| async { Ok(json!(21)) }),
     )?;
     let view =
-        sandbox.scope(sandbox::Scope::default().tools(vec!["js".into(), "market".into()]))?;
+        runtime.scope(runtime::Scope::default().tools(vec!["js".into(), "market".into()]))?;
     assert_eq!(view.capabilities().permissions, None);
 
     // The last expression is the answer. A guest exception or denial returns a RunError.
@@ -29,7 +29,7 @@ async fn price() -> Result<(), Box<dyn Error>> {
             "const n: number = await tools.market.price();
              const child = await tools.js.exec(`2 * ${n}`, {tools: ['js']});
              child.value",
-            sandbox::Exec::default().fuel(100_000),
+            runtime::Exec::default().fuel(100_000),
         )
         .await?;
     assert_eq!(run.value, Some(json!(42)));
@@ -38,7 +38,7 @@ async fn price() -> Result<(), Box<dyn Error>> {
     view.revoke();
     assert_eq!(
         view.fs.read_text("price", None).await,
-        Err(sandbox::HostError::Closed)
+        Err(runtime::HostError::Closed)
     );
     Ok(())
 }

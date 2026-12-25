@@ -22,10 +22,10 @@ flowchart LR
 
 ```ts
 // An observation stays valid until its own file changes.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
-const fs = sandbox.fs
+await using runtime = await Runtime.create()
+const fs = runtime.fs
 await fs.writeText('price.txt', '21')
 const { file } = await fs.readText('price.txt')
 await fs.writeText('notes.txt', 'unrelated')
@@ -38,9 +38,9 @@ console.log(first.status, second.status) // committed conflict
 
 ```zig
 // An observation stays valid until its own file changes.
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
-defer sandbox.deinit();
-const fs = &sandbox.fs;
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{});
+defer runtime.deinit();
+const fs = &runtime.fs;
 var buffer: [64]u8 = undefined;
 _ = try fs.writeText(.{
     .target = .{ .path = "price.txt" },
@@ -72,9 +72,9 @@ std.debug.print("{t} {t}\n", .{ first, second });
 
 ```rust
 // An observation stays valid until its own file changes.
-use zembed::sandbox::files::{Commit, Target};
-let sandbox = Sandbox::new()?;
-let fs = &sandbox.fs;
+use zembed::runtime::files::{Commit, Target};
+let runtime = Runtime::new()?;
+let fs = &runtime.fs;
 fs.write_text(Target::Path("price.txt"), "21").await?;
 let read = fs.read_text("price.txt", None).await?;
 fs.write_text(Target::Path("notes.txt"), "unrelated")
@@ -91,8 +91,8 @@ assert!(matches!(
 
 ```swift
 // An observation stays valid until its own file changes.
-let sandbox = try await Sandbox.create()
-let fs = sandbox.fs
+let runtime = try await Runtime.create()
+let fs = runtime.fs
 _ = try await fs.writeText("price.txt", "21")
 let read = try await fs.readText("price.txt")
 _ = try await fs.writeText("notes.txt", "unrelated")

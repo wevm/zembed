@@ -11,7 +11,7 @@ import * as child from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { Sandbox } from '../../bindings/ts/dist/index.js'
+import { Runtime } from '../../bindings/ts/dist/index.js'
 import { javascript } from '../../bindings/ts/dist/tools/index.js'
 
 const call = { id: 1, input: '42', name: 'append', type: 'tool' } as const
@@ -40,7 +40,7 @@ function append(file: string, input: string) {
 
 async function crash(seed: number) {
   const { cut } = schedule(seed)
-  await using machine = await Sandbox.create({ tools: [javascript()] })
+  await using machine = await Runtime.create({ tools: [javascript()] })
   const cell = machine.js.spawn(`text(await tools.append('42'))`, { id: 'crash' })
   const named = { ...call, operationId: 'crash/1' }
   assert.deepEqual(cell.state, { events: [named], pending: [named], status: 'waiting' })
@@ -69,7 +69,7 @@ async function resume(dir: string, seed: number, host: (typeof hosts)[number]) {
     return JSON.parse(events) as unknown[]
   }
   const file = path.join(dir, 'log')
-  await using machine = await Sandbox.create({ tools: [javascript()] })
+  await using machine = await Runtime.create({ tools: [javascript()] })
   const cell = machine.js.restore({ snapshot: fs.readFileSync(path.join(dir, 'snapshot')) })
   try {
     assert.deepEqual(cell.state, { events: [], pending: [call], status: 'waiting' })

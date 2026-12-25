@@ -8,7 +8,7 @@
 //! stderr, the exception CPython reported, counts as its own score.
 //!
 //! `tests/python/groups.txt` names the cases left out, each with its reason: cases CPython
-//! skips, cases whose CPython output is not reproducible, and cases that need what a sandbox
+//! skips, cases whose CPython output is not reproducible, and cases that need what a runtime
 //! never offers. Every other case counts toward the headline, "matches CPython 3.15: N/M".
 //! Workers run the cases in child processes, so a crash fails one case and the run goes on.
 //! `tests/python/expected-failures.txt` lists every failing case. The run fails when a case

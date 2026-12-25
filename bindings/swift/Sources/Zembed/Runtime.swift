@@ -49,7 +49,7 @@ public struct Random: Sendable {
   }
 }
 
-/// Private files that outlive a sandbox. Keep the store until every sandbox on it closes.
+/// Private files that outlive a runtime. Keep the store until every runtime on it closes.
 public final class Store: @unchecked Sendable {
   let raw: OpaquePointer
 
@@ -104,7 +104,7 @@ public struct Capabilities: Sendable, Equatable {
   }
 }
 
-/// A sandbox's tools, files, grants and sources.
+/// A runtime's tools, files, grants and sources.
 public struct Create: Sendable {
   /// Keeps private files, edit receipts and network receipts across `restore`.
   public var store: Store? = nil
@@ -193,7 +193,7 @@ public struct Scope: Sendable {
 /// Options of one fresh run.
 public struct Exec: Sendable {
   /// Names this run. Every operation ID of its calls starts with it, and a rerun on a stored
-  /// sandbox returns saved `fetch` replies. Defaults to 16 random hex digits, or to an ID under
+  /// runtime returns saved `fetch` replies. Defaults to 16 random hex digits, or to an ID under
   /// the calling action's `operationId`.
   public var id: String? = nil
   /// Immutable JSON for this run alone, read as `context` from `zembed:cell`.
@@ -235,7 +235,7 @@ func handles(_ bytes: [String: [UInt8]]) -> Json {
   .object(JsonObject(bytes.sorted { $0.key < $1.key }.map { ($0.key, .string(Base64.encode($0.value))) }))
 }
 
-/// The C ABI's view of the host: synchronous actions, the clock and random sources. The sandbox
+/// The C ABI's view of the host: synchronous actions, the clock and random sources. The runtime
 /// keeps it alive, and the core reaches it through its address.
 final class HostBox: @unchecked Sendable {
   let sync: [String: SyncHandler]
@@ -321,7 +321,7 @@ final class HostBox: @unchecked Sendable {
   }
 }
 
-// What every view of one sandbox shares: its handlers, transport and the drivers to wake on close.
+// What every view of one runtime shares: its handlers, transport and the drivers to wake on close.
 final class Shared: @unchecked Sendable {
   let host: HostBox
   let actions: [String: ActionHandler]
@@ -369,9 +369,9 @@ final class Shared: @unchecked Sendable {
 final class Handle: @unchecked Sendable {
   let raw: OpaquePointer
   let shared: Shared
-  /// The owner handle outlives every view, since each view's run borrows the sandbox.
+  /// The owner handle outlives every view, since each view's run borrows the runtime.
   let owner: Handle?
-  /// The owner keeps its store until the sandbox goes.
+  /// The owner keeps its store until the runtime goes.
   let store: Store?
 
   init(raw: OpaquePointer, shared: Shared, owner: Handle?, store: Store? = nil) {
@@ -382,9 +382,9 @@ final class Handle: @unchecked Sendable {
   }
 
   deinit {
-    // An answer that lands after the owner goes finds no sandbox.
+    // An answer that lands after the owner goes finds no runtime.
     if owner == nil { shared.host.loads.close() }
-    zembed_sandbox_release(raw)
+    zembed_runtime_release(raw)
   }
 
   /// Runs `call` again, up to the bound, while it waits on backend answers.
@@ -401,8 +401,8 @@ final class Handle: @unchecked Sendable {
   }
 }
 
-/// An embeddable JavaScript sandbox with scoped tools and limits.
-public final class Sandbox: @unchecked Sendable {
+/// An embeddable JavaScript runtime with scoped tools and limits.
+public final class Runtime: @unchecked Sendable {
   let handle: Handle
   /// Fresh runs, cells and sessions.
   public let js: JavaScript
@@ -417,36 +417,36 @@ public final class Sandbox: @unchecked Sendable {
   /// The machine's name in the store, or nil without one.
   public let id: String?
 
-  /// Creates a sandbox, then prepares each GitHub repository: pins its commit, loads its file
+  /// Creates a runtime, then prepares each GitHub repository: pins its commit, loads its file
   /// list and loads its preloaded files. Creation throws for invalid registrations, refused
   /// images and a missing repository.
-  public static func create(_ options: Create = Create()) async throws -> Sandbox {
-    try await Sandbox(options, lite: false, restore: false).prepared(options)
+  public static func create(_ options: Create = Create()) async throws -> Runtime {
+    try await Runtime(options, lite: false, restore: false).prepared(options)
   }
 
-  /// Opens the sandbox's stored files, then prepares each GitHub repository.
-  public static func restore(_ options: Create) async throws -> Sandbox {
-    try await Sandbox(options, lite: false, restore: true).prepared(options)
+  /// Opens the runtime's stored files, then prepares each GitHub repository.
+  public static func restore(_ options: Create) async throws -> Runtime {
+    try await Runtime(options, lite: false, restore: true).prepared(options)
   }
 
-  /// Creates a sandbox without the lazy libraries, then prepares each GitHub repository.
-  public static func createLite(_ options: Create = Create()) async throws -> Sandbox {
-    try await Sandbox(options, lite: true, restore: false).prepared(options)
+  /// Creates a runtime without the lazy libraries, then prepares each GitHub repository.
+  public static func createLite(_ options: Create = Create()) async throws -> Runtime {
+    try await Runtime(options, lite: true, restore: false).prepared(options)
   }
 
   /// Opens the stored files without the lazy libraries, then prepares each GitHub repository.
-  public static func restoreLite(_ options: Create) async throws -> Sandbox {
-    try await Sandbox(options, lite: true, restore: true).prepared(options)
+  public static func restoreLite(_ options: Create) async throws -> Runtime {
+    try await Runtime(options, lite: true, restore: true).prepared(options)
   }
 
   // A synchronous open already prepared each repository whose fetch answered at once.
-  private func prepared(_ options: Create) async throws -> Sandbox {
+  private func prepared(_ options: Create) async throws -> Runtime {
     if options.repositories { try await fs.call("prepare", .object([:])) }
     return self
   }
 
-  /// A sandbox with one tool besides JavaScript.
-  public static func with(_ tool: Tool) async throws -> Sandbox {
+  /// A runtime with one tool besides JavaScript.
+  public static func with(_ tool: Tool) async throws -> Runtime {
     try await create(Create(tools: [tool]))
   }
 
@@ -466,7 +466,7 @@ public final class Sandbox: @unchecked Sendable {
         host.files = list.baseAddress
         host.files_len = UInt32(list.count)
         return Core.with(options.json(lite: lite, restore: restore).text) { text in
-          zembed_sandbox_open(text, &host, options.store?.raw, &raw)
+          zembed_runtime_open(text, &host, options.store?.raw, &raw)
         }
       }
     }
@@ -478,18 +478,18 @@ public final class Sandbox: @unchecked Sendable {
     sh = Shell(handle: handle)
     py = Python(handle: handle)
     net = Net(handle: handle)
-    let named = try Core.buffer { zembed_sandbox_id(raw, $0) }
+    let named = try Core.buffer { zembed_runtime_id(raw, $0) }
     if case .string(let name) = Json(parsing: Data(named)) { id = name } else { id = nil }
   }
 
-  /// A narrower view of this sandbox.
+  /// A narrower view of this runtime.
   public func scope(_ options: Scope) throws -> View {
     try View.scope(handle, options)
   }
 
-  /// The TypeScript declaration of the tools the sandbox grants.
+  /// The TypeScript declaration of the tools the runtime grants.
   public func declarations() throws -> String {
-    String(decoding: try Core.buffer { zembed_sandbox_declarations(handle.raw, $0) }, as: UTF8.self)
+    String(decoding: try Core.buffer { zembed_runtime_declarations(handle.raw, $0) }, as: UTF8.self)
   }
 
   /// Invokes a qualified action such as `market.price` with this view's grants.
@@ -500,17 +500,17 @@ public final class Sandbox: @unchecked Sendable {
 
   /// The effective grants of this view.
   public func capabilities() throws -> Capabilities {
-    Capabilities(Json(parsing: Data(try Core.buffer { zembed_sandbox_capabilities(handle.raw, $0) })) ?? .null)
+    Capabilities(Json(parsing: Data(try Core.buffer { zembed_runtime_capabilities(handle.raw, $0) })) ?? .null)
   }
 
   /// Stops every run and refuses later calls.
   public func close() {
-    zembed_sandbox_close(handle.raw)
+    zembed_runtime_close(handle.raw)
     handle.shared.wakeAll()
   }
 }
 
-/// A scoped view of a sandbox, such as an action's invocation view.
+/// A scoped view of a runtime, such as an action's invocation view.
 public struct View: Sendable {
   let handle: Handle
   public let js: Scoped
@@ -528,7 +528,7 @@ public struct View: Sendable {
 
   static func scope(_ parent: Handle, _ options: Scope) throws -> View {
     var raw: OpaquePointer?
-    let status = Core.with(options.json.text) { zembed_sandbox_scope(parent.raw, $0, &raw) }
+    let status = Core.with(options.json.text) { zembed_runtime_scope(parent.raw, $0, &raw) }
     try Core.check(status)
     return View(handle: Handle(raw: raw!, shared: parent.shared, owner: parent.owner ?? parent))
   }
@@ -540,7 +540,7 @@ public struct View: Sendable {
 
   /// The TypeScript declaration of the tools this view grants.
   public func declarations() throws -> String {
-    String(decoding: try Core.buffer { zembed_sandbox_declarations(handle.raw, $0) }, as: UTF8.self)
+    String(decoding: try Core.buffer { zembed_runtime_declarations(handle.raw, $0) }, as: UTF8.self)
   }
 
   /// Invokes a qualified action such as `market.price` with this view's grants.
@@ -551,12 +551,12 @@ public struct View: Sendable {
 
   /// The effective grants of this view.
   public func capabilities() throws -> Capabilities {
-    Capabilities(Json(parsing: Data(try Core.buffer { zembed_sandbox_capabilities(handle.raw, $0) })) ?? .null)
+    Capabilities(Json(parsing: Data(try Core.buffer { zembed_runtime_capabilities(handle.raw, $0) })) ?? .null)
   }
 
   /// Closes this view and its descendants, leaving siblings and the owner live.
   public func revoke() {
-    zembed_sandbox_revoke(handle.raw)
+    zembed_runtime_revoke(handle.raw)
     handle.shared.wakeAll()
   }
 }
@@ -575,7 +575,7 @@ public struct Shell: Sendable {
   /// Runs `source` to its end as `sh -c` runs it.
   public func exec(_ source: String) async throws -> ShellResult {
     let json = try await Script.run(handle) { job in
-      Core.with(source) { text in zembed_sandbox_sh(handle.raw, text, &job) }
+      Core.with(source) { text in zembed_runtime_sh(handle.raw, text, &job) }
     }
     return ShellResult(
       exitCode: UInt8(json["exitCode"]?.number ?? 0), stdout: json["stdout"]?.string ?? "",
@@ -588,7 +588,7 @@ public struct Shell: Sendable {
   /// `sh` throws `denied`.
   public func inspect(_ source: String, exec: Bool = false) throws -> Inspection {
     let bytes = try Core.with(source) { text in
-      try Core.buffer { zembed_sandbox_sh_inspect(handle.raw, text, exec ? 1 : 0, $0) }
+      try Core.buffer { zembed_runtime_sh_inspect(handle.raw, text, exec ? 1 : 0, $0) }
     }
     return try JSONDecoder().decode(Inspection.self, from: Data(bytes))
   }
@@ -613,7 +613,7 @@ public struct Inspection: Sendable, Equatable, Decodable {
   }
 
   /// What runs a command. `utility` includes `python -c` when spawn runs Python in the
-  /// sandbox. `unknown` is the host: `spawn` sends it as `sh.command`, and
+  /// runtime. `unknown` is the host: `spawn` sends it as `sh.command`, and
   /// `exec` ends it with status 127. `dynamic` is a command only a run can resolve.
   public enum Kind: String, Sendable, Decodable {
     case builtin, function, utility, tool, unknown, dynamic, redirection
@@ -674,7 +674,7 @@ public struct Python: Sendable {
     let options = Json.object(["stdin": .string(stdin), "argv": .array(argv.map { .string($0) })]).text
     let json = try await Script.run(handle) { job in
       Core.with(source) { text in
-        Core.with(options) { input in zembed_sandbox_py(handle.raw, text, input, &job) }
+        Core.with(options) { input in zembed_runtime_py(handle.raw, text, input, &job) }
       }
     }
     return PythonResult(
@@ -730,7 +730,7 @@ public struct Net: Sendable {
   /// and a network tool.
   public func uncertain() throws -> [Uncertain] {
     let bytes = try Core.with("uncertain") { action in
-      try Core.with("") { input in try Core.buffer { zembed_sandbox_net(handle.raw, action, input, $0) } }
+      try Core.with("") { input in try Core.buffer { zembed_runtime_net(handle.raw, action, input, $0) } }
     }
     guard case .array(let items) = Json(parsing: Data(bytes)) else { throw HostError.corrupt }
     return items.map(Uncertain.init)
@@ -750,7 +750,7 @@ public struct Net: Sendable {
     let input = Json.object(["id": .string(id), "reply": settled])
     _ = try Core.with("reconcile") { action in
       try Core.with(input.text) { input in
-        try Core.buffer { zembed_sandbox_net(handle.raw, action, input, $0) }
+        try Core.buffer { zembed_runtime_net(handle.raw, action, input, $0) }
       }
     }
   }
@@ -782,7 +782,7 @@ enum Invoker {
   static func invoke(_ handle: Handle, _ name: String, _ input: Json?) async throws -> Json {
     var job: OpaquePointer?
     let status = Core.with(name) { text in
-      Core.with(input?.text ?? "") { zembed_sandbox_invoke(handle.raw, text, $0, &job) }
+      Core.with(input?.text ?? "") { zembed_runtime_invoke(handle.raw, text, $0, &job) }
     }
     if let error = hostError(status) { throw error }
     defer { zembed_job_release(job!) }

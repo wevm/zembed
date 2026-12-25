@@ -10,7 +10,7 @@ const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Digest = volume.storage.Digest;
 const Writer = std.Io.Writer;
-/// The deepest level of the sandbox's call tree, `max_depth` in src/abi/contract.zon.
+/// The deepest level of the runtime's call tree, `max_depth` in src/abi/contract.zon.
 const max_depth = 16;
 
 pub const Language = enum { sh, py };
@@ -95,7 +95,7 @@ pub const Pass = struct {
     access: volume.Access,
     fuel: u64,
     memory: u32,
-    /// The run's level in the sandbox's call tree. A `python -c` in the shell runs one level
+    /// The run's level in the runtime's call tree. A `python -c` in the shell runs one level
     /// below it, and no run goes past `max_depth`.
     depth: u8 = 0,
     /// The fuel the run had left when it ended or stopped, which its lender takes back.

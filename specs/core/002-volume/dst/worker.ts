@@ -9,7 +9,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { Sandbox } from '../../../../bindings/ts/dist/index.js'
+import { Runtime } from '../../../../bindings/ts/dist/index.js'
 import { javascript } from '../../../../bindings/ts/dist/tools/index.js'
 
 // The edit replaces just the A. An earlier B survives. A later B invalidates the edit.
@@ -64,7 +64,7 @@ async function prepare(view: Observation, useNative: boolean) {
     }
   }
 
-  await using machine = await Sandbox.create({ tools: [javascript()] })
+  await using machine = await Runtime.create({ tools: [javascript()] })
   const cell = machine.js.spawn(source, { id: 'edit' })
   try {
     assert.deepEqual(cell.state.pending, [
@@ -134,7 +134,7 @@ async function recover(db: DatabaseSync, plan: Schedule) {
     // The Wasm SDK requests ordered events. The native driver must preserve that choice.
     assert.deepEqual(done, { status: 1, report: { calls: [], order: 'o', output } })
   } else {
-    await using machine = await Sandbox.create({ tools: [javascript()] })
+    await using machine = await Runtime.create({ tools: [javascript()] })
     const cell = machine.js.restore({ snapshot: saved.snapshot })
     try {
       assert.deepEqual(cell.state.events, [])

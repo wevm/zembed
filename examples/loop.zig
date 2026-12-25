@@ -1,16 +1,16 @@
-//! Let the sandbox run its own tools and answer only the calls the harness owns.
+//! Let the runtime run its own tools and answer only the calls the harness owns.
 const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{ .tools = &.{
         sdk.javascript(.{}),
         sdk.tool(.{ .name = "weather", .actions = &.{.{ .name = "today", .run = today }} }),
     } });
-    defer sandbox.deinit();
+    defer runtime.deinit();
 
-    // The sandbox supplies `weather`, so `next` runs it. `approve` reaches the harness.
-    var cell = try sandbox.js.spawn(
+    // The runtime supplies `weather`, so `next` runs it. `approve` reaches the harness.
+    var cell = try runtime.js.spawn(
         \\const sky = await tools.weather.today()
         \\const ok = await tools.approve({ plan: 'picnic', sky })
         \\text(ok ? 'picnic is on' : 'stay in')

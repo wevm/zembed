@@ -30,7 +30,7 @@
     // promise and the prelude's `settled`) took it from 879,397 to 881,324 bytes.
     // The prelude's global `search` took it to 881,475.
     .wasm_bytes = 881_500,
-    // Only the typed cell builds runtime images (`zcc_image_build`). Freezing a runtime
+    // Only the typed cell builds setup images (`zcc_image_build`). Freezing a runtime
     // image's code and strings (`gc.partitionImage`) took it from 889,477 to 890,328 bytes.
     // Heap write marks, heap growth and the LZMA decoder took the typed cell to 891,541 bytes.
     // Host buffers at the heap's 16 bytes, with the built image moved to one, took it to
@@ -39,17 +39,18 @@
     // growth and row tracing, as above, to 901,831.
     // Waiting for promises in a tool call's input, as above, took it from 901,831 to 903,749.
     // The prelude's global `search` took it to 903,899.
-    .typed_wasm_bytes = 903_900,
+    // The `runtime` spelling of the cell's messages took it to 903,903.
+    .typed_wasm_bytes = 904_000,
     // The esnext core module with Intl and Temporal, which the TypeScript SDK loads only on
     // request. Its realm holds 50 MiB of heap, with the English date patterns already parsed.
-    // The whole sandbox core around the realm took it from 7,051,486 to 7,441,889 bytes. The
+    // The whole runtime core around the realm took it from 7,051,486 to 7,441,889 bytes. The
     // GitHub backend and `prepare` took it to 7,516,168 bytes, as in the core module below,
     // and live mounts to 7,527,017 bytes. The volume's sorted name index took it from
     // 7,537,265 to 7,540,746 bytes. Backend modes, times, links and directory redirects in the
     // overlay took it from 7,544,967 to 7,568,149 bytes. The job delta ABI and ordered
     // slots below took it from 7,570,375 to 7,572,112 bytes.
     .intl_wasm_bytes = 7_573_000,
-    // The sandbox core for JavaScript hosts: engine, both parsers, volume, store, tools, cells
+    // The runtime core for JavaScript hosts: engine, both parsers, volume, store, tools, cells
     // and declarations in one module, 1,277,905 bytes packed when it replaced the TypeScript
     // host's separate cell, filesystem, store and declaration modules. Mounts, read-only
     // overlays with `changes` and `apply`, and the late backend answer table took it from
@@ -88,7 +89,7 @@
     // The file bridge's direct read reply and token checks (643d1450) took it to 1,437,325.
     // The core's text for a failed tool or fetch, and strict cell options with the InvalidPolicy
     // and InvalidLimit statuses, which moved those rules out of the SDKs, took it to 1,435,789.
-    // Sandbox option checks, zembed_job_cancel, session lending, the reentrancy mark and the
+    // Runtime option checks, zembed_job_cancel, session lending, the reentrancy mark and the
     // store's bounds and exchange outcomes, moved out of the SDKs the same way, took it to
     // 1,437,156. With the file bridge's direct read reply beside them, the core measured
     // 1,441,170. The bitmap collector, as in the cell above, took it to 1,445,983, and the

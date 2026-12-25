@@ -1,13 +1,13 @@
 /** Install only the tools the host selects. @module */
-export { createLite as create, HostError, restoreLite as restore } from '../Sandbox.js'
+export { createLite as create, HostError, restoreLite as restore } from '../Runtime.js'
 export type {
   Block,
   Capabilities,
   Exec,
   Limits,
-  Sandbox,
   Result,
+  Runtime,
   Scope,
   Store,
   View,
-} from '../Sandbox.js'
+} from '../Runtime.js'

@@ -5,13 +5,13 @@
  * result leaves it. A refused proposal fences the cache.
  * @module
  */
-import type { Block, Store } from '../Sandbox.js'
-import { HostError } from '../Sandbox.js'
+import type { Block, Store } from '../Runtime.js'
+import { HostError } from '../Runtime.js'
 import * as Abi from './Abi.js'
 import type * as Core from './Core.js'
 import * as Failure from './Failure.js'
 
-/** One sandbox's store driver. */
+/** One runtime's store driver. */
 export type Driver = ReturnType<typeof open>
 
 /** Opens the core's cache for `store` in `core`. */
@@ -219,7 +219,7 @@ export function open(core: Core.Instance, store: Store) {
   return {
     defer,
     fill,
-    /** The store IDs whose heads the core checks before each call of the sandbox `handle`. */
+    /** The store IDs whose heads the core checks before each call of the runtime `handle`. */
     heads(handle: number) {
       const { bytes } = core.buffer((out) => exports.zembed_store_heads(handle, out))
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)

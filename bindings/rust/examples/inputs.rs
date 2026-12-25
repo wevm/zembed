@@ -1,12 +1,12 @@
 //! Attach JSON context and single-use bytes to one cell, and receive its messages as events.
 use std::io::{self, Write};
-use zembed::{Event, Output, Sandbox, SpawnOptions, json};
+use zembed::{Event, Output, Runtime, SpawnOptions, json};
 
 fn main() -> io::Result<()> {
-    let sandbox = Sandbox::new().map_err(io::Error::other)?;
+    let runtime = Runtime::new().map_err(io::Error::other)?;
 
     // The source stays fixed. Only the context changes between cells.
-    let cell = sandbox
+    let cell = runtime
         .js
         .spawn_with(
             "import * as cell from 'zembed:cell'

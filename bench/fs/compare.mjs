@@ -47,10 +47,10 @@ async function open(name, files) {
     // The SDK compiled to JavaScript, as the package ships, with the shell bench's layout.
     const root = process.env.ZEMBED_BENCH_TS
     if (!root) throw new Error('ZEMBED_BENCH_TS names the compiled TypeScript SDK')
-    const { Sandbox } = await import(path.join(root, 'src/index.js'))
+    const { Runtime } = await import(path.join(root, 'src/index.js'))
     const { fs: tool } = await import(path.join(root, 'src/tools/index.js'))
-    const sandbox = await Sandbox.create({ files: Object.fromEntries(files), tools: [tool()] })
-    return sandbox.fs
+    const runtime = await Runtime.create({ files: Object.fromEntries(files), tools: [tool()] })
+    return runtime.fs
   }
   if (name === 'node-vfs') {
     const vfs = (await import('node:vfs')).create()
@@ -75,7 +75,7 @@ async function open(name, files) {
     }
   }
   if (name === 'tmpfs') {
-    // The kernel's own memory file system, outside any sandbox, through node:fs.
+    // The kernel's own memory file system, outside any runtime, through node:fs.
     const root = fs.mkdtempSync('/dev/shm/zembed-fs-')
     process.on('exit', () => fs.rmSync(root, { force: true, recursive: true }))
     const real = fs.promises

@@ -15,7 +15,7 @@
 const std = @import("std");
 const sdk = @import("sdk");
 const assert = std.debug.assert;
-const Sandbox = sdk.Sandbox;
+const Runtime = sdk.Runtime;
 const Allocator = std.mem.Allocator;
 
 const effects = 4;
@@ -37,7 +37,7 @@ const World = struct {
     /// Requests sent since the last release, which the provider's log holds.
     logged: [effects]u32 = @splat(0),
 
-    fn send(context: ?*anyopaque, _: std.Io, hop: Sandbox.Network.Hop) std.Io.Cancelable!Sandbox.Network.Reply {
+    fn send(context: ?*anyopaque, _: std.Io, hop: Runtime.Network.Hop) std.Io.Cancelable!Runtime.Network.Reply {
         const self: *World = @ptrCast(@alignCast(context.?));
         const prefix = "https://api.example.org/e";
         assert(std.mem.startsWith(u8, hop.url, prefix));
@@ -62,7 +62,7 @@ fn reply(k: u8) []const u8 {
     return replies[k];
 }
 
-const Owner = struct { box: Sandbox, generation: u64 };
+const Owner = struct { box: Runtime, generation: u64 };
 
 /// What the seeds reached, so a run shows that each kill point and refusal occurred.
 const Totals = struct {
@@ -83,7 +83,7 @@ const Sim = struct {
     random: std.Random,
     trace: bool,
     world: *World,
-    options: Sandbox.Create,
+    options: Runtime.Create,
     owners: [max_owners]?Owner = @splat(null),
     /// The head's generation.
     head: u64 = 1,
@@ -189,7 +189,7 @@ fn takeover(sim: *Sim) !void {
     const slot = for (sim.owners, 0..) |owner, i| {
         if (owner == null) break @as(u8, @intCast(i));
     } else return;
-    const box = try Sandbox.restore(sim.gpa, sim.io, sim.options);
+    const box = try Runtime.restore(sim.gpa, sim.io, sim.options);
     sim.head += 1;
     sim.owners[slot] = .{ .box = box, .generation = sim.head };
     sim.totals.takeovers += 1;
@@ -236,7 +236,7 @@ fn list(sim: *Sim, slot: u8) !void {
 fn settle(sim: *Sim, slot: u8, k: u8) !void {
     const owner = &sim.owners[slot].?;
     const arrived = sim.world.logged[k] > 0;
-    const answer: ?Sandbox.Net.Reply = if (arrived) .{ .status = 200, .body = evidence[k] } else null;
+    const answer: ?Runtime.Net.Reply = if (arrived) .{ .status = 200, .body = evidence[k] } else null;
     const settled = owner.box.net.reconcile(&effectId(k), answer);
     sim.say("settle e{d} on owner {d}", .{ k, slot });
     const Refusal = error{ OwnershipLost, NotFound, AlreadyExists, Denied };
@@ -265,7 +265,7 @@ fn settle(sim: *Sim, slot: u8, k: u8) !void {
 }
 
 fn schedule(sim: *Sim) !void {
-    sim.owners[0] = .{ .box = try Sandbox.create(sim.gpa, sim.io, sim.options), .generation = 1 };
+    sim.owners[0] = .{ .box = try Runtime.create(sim.gpa, sim.io, sim.options), .generation = 1 };
     defer for (&sim.owners) |*owner| if (owner.*) |*live| {
         live.box.deinit();
         owner.* = null;

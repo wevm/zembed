@@ -4,22 +4,22 @@ use std::{
     error::Error,
     io::{self, Write},
 };
-use zembed::{Sandbox, sandbox};
+use zembed::{Runtime, runtime};
 
 fn main() -> Result<(), Box<dyn Error>> {
     support::block_on(run())
 }
 
 async fn run() -> Result<(), Box<dyn Error>> {
-    let sandbox = Sandbox::create(sandbox::Create::default().tools(vec![sandbox::sh()]).files(
+    let runtime = Runtime::create(runtime::Create::default().tools(vec![runtime::sh()]).files(
         vec![(
             "/work/app.log".into(),
             b"ok\nERROR disk\nok\nERROR net\n".to_vec(),
         )],
     ))?;
 
-    // The shell and its utilities run in the sandbox. No command reaches the host.
-    let result = sandbox
+    // The shell and its utilities run in the runtime. No command reaches the host.
+    let result = runtime
         .sh
         .exec("grep ERROR app.log | sort > errors.txt; wc -l < errors.txt")
         .await?;

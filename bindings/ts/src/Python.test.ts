@@ -2,19 +2,19 @@
  * Run Python on the private files through the owner, narrower views and guests.
  * @module
  */
-import { Sandbox } from 'zembed'
-import { Sandbox as Lite } from 'zembed/lite'
+import { Runtime } from 'zembed'
+import { Runtime as Lite } from 'zembed/lite'
 import { fs, javascript, python, sh } from 'zembed/tools'
 
 const code = (promise: Promise<unknown>) =>
   promise.then(
     () => 'ran',
-    (error: Sandbox.HostError) => error.code,
+    (error: Runtime.HostError) => error.code,
   )
 
 describe('exec', () => {
   test('runs on the files JavaScript and the shell see', async () => {
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       files: { '/work/names': 'Zoe\nAda\n' },
       tools: [javascript(), fs(), sh(), python()],
     })
@@ -45,7 +45,7 @@ describe('exec', () => {
   })
 
   test('checks file grants at each call', async () => {
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       files: { '/work/log': '', '/work/secret/key': 'k' },
       tools: [fs(), python()],
     })
@@ -84,7 +84,7 @@ describe('exec', () => {
 
   test('lets timers run between slices and stops at close', async () => {
     // The fuel lasts seconds, so a run that held the host fires no timer before its end.
-    const box = await Sandbox.create({ limits: { fuel: 200_000_000 }, tools: [python()] })
+    const box = await Runtime.create({ limits: { fuel: 200_000_000 }, tools: [python()] })
     let ticks = 0
     const ticker = setInterval(() => {
       ticks += 1
@@ -97,7 +97,7 @@ describe('exec', () => {
   })
 
   test('serves guests through tools.py.exec', async () => {
-    await using box = await Sandbox.create({
+    await using box = await Runtime.create({
       files: { '/work/prices.csv': 'apple,3\npear,5\n' },
       tools: [javascript(), fs(), python()],
     })
@@ -115,7 +115,7 @@ describe('exec', () => {
 
 describe('spawn', () => {
   test('yields a script whose import the machine lacks as py.command', async () => {
-    await using box = await Sandbox.create({ tools: [fs(), python()] })
+    await using box = await Runtime.create({ tools: [fs(), python()] })
     const source = "open('log', 'w').write('ran')\nimport numpy as np\nprint(np.ones(2))"
     const cell = box.py.spawn(source)
     const wait = await cell.next()

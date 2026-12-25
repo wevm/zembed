@@ -1,12 +1,12 @@
 /**
- * Declare a sandbox's tools in TypeScript for a model or a host's type checker.
+ * Declare a runtime's tools in TypeScript for a model or a host's type checker.
  * @module
  */
-import { Sandbox } from 'zembed/lite'
+import { Runtime } from 'zembed/lite'
 import { tool } from 'zembed/tools'
 import { z } from 'zod'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [
     tool({
       actions: {
@@ -22,4 +22,4 @@ await using sandbox = await Sandbox.create({
 })
 
 // Each action's schema becomes its input type, and its description a doc comment.
-process.stdout.write(await sandbox.declarations())
+process.stdout.write(await runtime.declarations())

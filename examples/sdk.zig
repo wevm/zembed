@@ -3,26 +3,26 @@ const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{sdk.tool(.{
             .name = "test",
             .actions = &.{.{ .name = "echo", .run = echo }},
         })},
         .limits = .{ .fuel = 60_000 },
     });
-    defer sandbox.deinit();
+    defer runtime.deinit();
 
     // The snapshot carries the promise, not the host's answer.
     var bytes: std.Io.Writer.Allocating = .init(init.gpa);
     defer bytes.deinit();
     {
-        var cell = try sandbox.js.spawn("const n: number = await tools[ALL_TOOLS[0]](); text(n)", .{
+        var cell = try runtime.js.spawn("const n: number = await tools[ALL_TOOLS[0]](); text(n)", .{
             .all_tools = "[\"lookup\"]",
         });
         defer cell.deinit();
         try cell.snapshot(&bytes.writer);
     }
-    var restored = try sandbox.js.restore(bytes.written());
+    var restored = try runtime.js.restore(bytes.written());
     defer restored.deinit();
     const call = restored.state().pending[0];
     if (!std.mem.eql(u8, call.tool, "lookup")) return error.Unexpected;
@@ -31,7 +31,7 @@ pub fn main(init: std.process.Init) !void {
     if (restored.state().status != .ok) return error.Unexpected;
 
     // The driver settles both calls and fires the timer before the module returns.
-    var session = try sandbox.js.session.create(.{
+    var session = try runtime.js.session.create(.{
         .stored = &.{.{ .key = "a", .value = "40" }},
     });
     defer session.deinit();
@@ -47,9 +47,9 @@ pub fn main(init: std.process.Init) !void {
     , .{ .limits = .{ .max_checks = 2 } });
     defer result.deinit();
     if (result.stored.len != 3) return error.Unexpected;
-    try checkScope(sandbox, init);
-    try events(sandbox);
-    try sessions(sandbox, init);
+    try checkScope(runtime, init);
+    try events(runtime);
+    try sessions(runtime, init);
     try privateFiles(init, std.mem.eql(u8, result.stored[1].value, "true"));
     try network(init);
     try syncTool(init);
@@ -67,7 +67,7 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn privateFiles(init: std.process.Init, node: bool) !void {
-    var box = try sdk.Sandbox.create(init.gpa, init.io, .{});
+    var box = try sdk.Runtime.create(init.gpa, init.io, .{});
     defer box.deinit();
     var edited = try box.js.exec(
         \\import { fs } from 'zembed'
@@ -121,7 +121,7 @@ fn privateFiles(init: std.process.Init, node: bool) !void {
     }));
 }
 
-fn events(sandbox: sdk.Sandbox) !void {
+fn events(runtime: sdk.Runtime) !void {
     const Log = struct {
         bytes: [8]u8 = undefined,
         len: u32 = 0,
@@ -139,7 +139,7 @@ fn events(sandbox: sdk.Sandbox) !void {
         }
     };
     var log: Log = .{};
-    var session = try sandbox.js.session.create(.{});
+    var session = try runtime.js.session.create(.{});
     defer session.deinit();
 
     // Listen to the call and its output without replacing the echo tool.
@@ -155,12 +155,12 @@ fn events(sandbox: sdk.Sandbox) !void {
     if (!std.mem.eql(u8, log.bytes[0..log.len], "Babb")) return error.Unexpected;
 }
 
-fn sessions(sandbox: sdk.Sandbox, init: std.process.Init) !void {
+fn sessions(runtime: sdk.Runtime, init: std.process.Init) !void {
     var bytes: std.Io.Writer.Allocating = .init(init.gpa);
     defer bytes.deinit();
     {
         // The closure survives the exception, including the increment before the throw.
-        var session = try sandbox.js.session.create(.{});
+        var session = try runtime.js.session.create(.{});
         defer session.deinit();
         var diag = sdk.Diagnostics.init(init.gpa);
         defer diag.deinit();
@@ -185,7 +185,7 @@ fn sessions(sandbox: sdk.Sandbox, init: std.process.Init) !void {
     }
 
     // Settle the original echo call without dispatching it again.
-    var session = try sandbox.js.session.restore(bytes.written());
+    var session = try runtime.js.session.restore(bytes.written());
     defer session.deinit();
     var turn = session.current() orelse return error.Unexpected;
     defer turn.deinit();
@@ -205,7 +205,7 @@ fn sessions(sandbox: sdk.Sandbox, init: std.process.Init) !void {
     if (!std.mem.eql(u8, last.stored[0].value, "42")) return error.Unexpected;
     if (last.output.len != 1 or !std.mem.eql(u8, last.output[0].text, "40"))
         return error.Unexpected;
-    try recover(sandbox, &session, init.gpa);
+    try recover(runtime, &session, init.gpa);
     var buffer: [128]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     try stdout.interface.print("session: {s} to {s}\n", .{
@@ -214,7 +214,7 @@ fn sessions(sandbox: sdk.Sandbox, init: std.process.Init) !void {
     try stdout.interface.flush();
 }
 
-fn recover(sandbox: sdk.Sandbox, session: *sdk.Session, gpa: std.mem.Allocator) !void {
+fn recover(runtime: sdk.Runtime, session: *sdk.Session, gpa: std.mem.Allocator) !void {
     // A turn cannot lift the machine cap. Exhaustion requires an explicit restore.
     var bytes: std.Io.Writer.Allocating = .init(gpa);
     defer bytes.deinit();
@@ -231,7 +231,7 @@ fn recover(sandbox: sdk.Sandbox, session: *sdk.Session, gpa: std.mem.Allocator) 
         return error.Unexpected;
     } else |err| if (err != error.SessionUnavailable) return err;
 
-    var restored = try sandbox.js.session.restore(bytes.written());
+    var restored = try runtime.js.session.restore(bytes.written());
     defer restored.deinit();
     if (restored.current() != null) return error.Unexpected;
     var turn = try restored.spawn("try { await tools.echo(next()) } catch { text(next()) }", .{
@@ -251,26 +251,26 @@ fn recover(sandbox: sdk.Sandbox, session: *sdk.Session, gpa: std.mem.Allocator) 
 // A synchronous tool answers during the guest's step, so the guest reads its value at once.
 // Only web and Node images carry the bridge it needs.
 fn syncTool(init: std.process.Init) !void {
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{sdk.tool(.{
             .name = "bytes",
             .sync = true,
             .actions = &.{.{ .name = "size", .run = size }},
         })},
     });
-    defer sandbox.deinit();
+    defer runtime.deinit();
     const source =
         \\let failed
         \\try { tools.bytes.size(1) } catch (error) { failed = error.message }
         \\text(JSON.stringify([tools.bytes.size('abc'), failed]))
     ;
-    var probe = try sandbox.js.exec("text(typeof __zembedHost)", .{});
+    var probe = try runtime.js.exec("text(typeof __zembedHost)", .{});
     defer probe.deinit();
     if (!std.mem.eql(u8, probe.output[0].text, "function")) {
-        try std.testing.expectError(error.Failed, sandbox.js.exec(source, .{}));
+        try std.testing.expectError(error.Failed, runtime.js.exec(source, .{}));
         return;
     }
-    var result = try sandbox.js.exec(source, .{});
+    var result = try runtime.js.exec(source, .{});
     defer result.deinit();
     try std.testing.expectEqualStrings("[3,\"Tool failed\"]", result.output[0].text);
 }
@@ -278,18 +278,18 @@ fn syncTool(init: std.process.Init) !void {
 // A manual cell's synchronous call that no action answers stops the cell inside the call.
 // The host answers it as an asynchronous call, and the call returns at the same point.
 fn syncWait(init: std.process.Init) !void {
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{sdk.tool(.{
             .name = "ledger",
             .sync = true,
             .actions = &.{.{ .name = "total", .run = total }},
         })},
     });
-    defer sandbox.deinit();
-    var probe = try sandbox.js.exec("text(typeof __zembedHost)", .{});
+    defer runtime.deinit();
+    var probe = try runtime.js.exec("text(typeof __zembedHost)", .{});
     defer probe.deinit();
     if (!std.mem.eql(u8, probe.output[0].text, "function")) return;
-    var cell = try sandbox.js.spawn(
+    var cell = try runtime.js.spawn(
         \\const approved = tools.ledger.approve('coffee')
         \\text(approved ? tools.ledger.total() : 0)
     , .{});
@@ -306,18 +306,18 @@ fn syncWait(init: std.process.Init) !void {
 // applies it once.
 fn receipts(init: std.process.Init) !void {
     var ledger: Ledger = .{};
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{ .backend = ledger.backend() }) },
     });
-    defer sandbox.deinit();
-    var cell = try sandbox.js.spawn("require('node:fs').writeFileSync('invoice', 'paid')", .{ .id = "turn-7" });
+    defer runtime.deinit();
+    var cell = try runtime.js.spawn("require('node:fs').writeFileSync('invoice', 'paid')", .{ .id = "turn-7" });
     defer cell.deinit();
     try std.testing.expectEqualStrings("turn-7#1 /invoice\n", ledger.receipts.buffered());
 }
 
 /// One file's storage, which applies a change only once per operation ID and path.
 const Ledger = struct {
-    const Fs = sdk.Sandbox.Filesystem;
+    const Fs = sdk.Runtime.Filesystem;
     operation: []const u8 = "",
     buffer: [256]u8 = undefined,
     receipts: std.Io.Writer = .fixed(&.{}),
@@ -396,18 +396,18 @@ fn echo(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.A
     return .{ .value = call.input };
 }
 
-// Web and Node images read the sandbox's random source. Only Node exposes process.env.
+// Web and Node images read the runtime's random source. Only Node exposes process.env.
 // The workspace contains two files. A scope that reads only the first cannot see the second.
 fn workspace(init: std.process.Init, node: bool) !void {
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
         .random = .{ .number = random, .bytes = fill },
         .env = &.{ .{ .name = "MODE", .value = "demo" }, .{ .name = "EXTRA", .value = "1" } },
         .tools = &.{sdk.javascript(.{})},
     });
-    defer sandbox.deinit();
+    defer runtime.deinit();
     if (node) {
-        _ = try sandbox.fs.writeFile(.{ .path = "public", .data = "hi" });
-        _ = try sandbox.fs.writeFile(.{ .path = "public2", .data = "no" });
+        _ = try runtime.fs.writeFile(.{ .path = "public", .data = "hi" });
+        _ = try runtime.fs.writeFile(.{ .path = "public2", .data = "no" });
     }
     const web = "if (Math.random() !== 0.25) throw Error('Missing provider')\n";
     const files =
@@ -416,7 +416,7 @@ fn workspace(init: std.process.Init, node: bool) !void {
         \\if (fs.readFileSync('/work/public', 'utf8') !== 'hi') throw Error()
         \\if (fs.existsSync('/work/public2')) throw Error()
     ;
-    const reader = try sandbox.scope(.{ .permissions = .{
+    const reader = try runtime.scope(.{ .permissions = .{
         .read = &.{"/work/public"},
         .write = &.{},
     } });
@@ -434,7 +434,7 @@ fn workspace(init: std.process.Init, node: bool) !void {
     defer result.deinit();
     if (!node) return;
     // A scope keeps only the named variables and cannot add one the owner lacks.
-    const narrow = try sandbox.scope(.{ .permissions = .{ .env = &.{"MODE"} } });
+    const narrow = try runtime.scope(.{ .permissions = .{ .env = &.{"MODE"} } });
     if (narrow.capabilities.env.len != 1) return error.Unexpected;
     var fresh = try narrow.js.exec("text([process.env.MODE, process.env.EXTRA ?? null])", .{});
     defer fresh.deinit();
@@ -445,23 +445,23 @@ fn workspace(init: std.process.Init, node: bool) !void {
 
 // A net-only scope narrows hosts and keeps file roots. It cannot add a host.
 fn network(init: std.process.Init) !void {
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
         .permissions = .{ .net = &.{ "api.example.org", "cdn.example.org" } },
         .tools = &.{sdk.network(.{ .send = offline })},
     });
-    defer sandbox.deinit();
-    try std.testing.expectEqual(2, sandbox.capabilities.net.len);
-    try std.testing.expectEqualStrings("/work", sandbox.capabilities.permissions.?.write[0]);
-    const narrow = try sandbox.scope(.{ .permissions = .{ .net = &.{"api.example.org"} } });
+    defer runtime.deinit();
+    try std.testing.expectEqual(2, runtime.capabilities.net.len);
+    try std.testing.expectEqualStrings("/work", runtime.capabilities.permissions.?.write[0]);
+    const narrow = try runtime.scope(.{ .permissions = .{ .net = &.{"api.example.org"} } });
     try std.testing.expectEqual(1, narrow.capabilities.net.len);
     try std.testing.expectEqualStrings("/work", narrow.capabilities.permissions.?.write[0]);
     const wider = narrow.scope(.{ .permissions = .{ .net = &.{"cdn.example.org"} } });
     try std.testing.expectError(error.Denied, wider);
-    const bad = sdk.Sandbox.create(init.gpa, init.io, .{ .permissions = .{ .net = &.{"Bad"} } });
+    const bad = sdk.Runtime.create(init.gpa, init.io, .{ .permissions = .{ .net = &.{"Bad"} } });
     try std.testing.expectError(error.Unsupported, bad);
 }
 
-fn offline(_: ?*anyopaque, _: std.Io, _: sdk.Sandbox.Network.Hop) std.Io.Cancelable!sdk.Sandbox.Network.Reply {
+fn offline(_: ?*anyopaque, _: std.Io, _: sdk.Runtime.Network.Hop) std.Io.Cancelable!sdk.Runtime.Network.Reply {
     return .{ .message = "Offline" };
 }
 
@@ -474,16 +474,16 @@ fn fill(_: ?*anyopaque, bytes: []u8) bool {
     return true;
 }
 
-fn checkScope(sandbox: sdk.Sandbox, init: std.process.Init) !void {
+fn checkScope(runtime: sdk.Runtime, init: std.process.Init) !void {
     // A turn cannot restore actions the session removed.
-    var bare = try sandbox.js.session.create(.{ .host = .{} });
+    var bare = try runtime.js.session.create(.{ .host = .{} });
     defer bare.deinit();
     try std.testing.expectError(error.CapabilityDenied, bare.exec("await tools.test.echo(1)", .{
         .host = .{ .actions = true },
     }));
 
     // An empty host removes the inherited tool. Zero cannot lift the machine budget.
-    var session = try sandbox.js.session.create(.{});
+    var session = try runtime.js.session.create(.{});
     defer session.deinit();
     var scoped = try session.exec(
         "try { await tools.test.echo(1) } catch { text('denied') }",
@@ -502,7 +502,7 @@ fn checkScope(sandbox: sdk.Sandbox, init: std.process.Init) !void {
     try std.testing.expectEqual(sdk.Limit.fuel, diag.limit.?);
 
     // A checkpoint from a larger machine must respect this machine's fuel cap.
-    var unrestricted = try sdk.Sandbox.create(init.gpa, init.io, .{
+    var unrestricted = try sdk.Runtime.create(init.gpa, init.io, .{
         .tools = &.{sdk.javascript(.{})},
     });
     defer unrestricted.deinit();
@@ -516,7 +516,7 @@ fn checkScope(sandbox: sdk.Sandbox, init: std.process.Init) !void {
         defer cell.deinit();
         try cell.snapshot(&bytes.writer);
     }
-    var resumed = try sandbox.js.restore(bytes.written());
+    var resumed = try runtime.js.restore(bytes.written());
     defer resumed.deinit();
     try resumed.resolve(.{ .id = resumed.state().pending[0].id });
     if (resumed.state().status != .limited) return error.Unexpected;

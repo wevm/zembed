@@ -5,7 +5,7 @@ import Foundation
 /// action returns.
 public struct Invocation: Sendable {
   /// The caller's grants, through which the action can read files or start a nested run.
-  public let sandbox: View
+  public let runtime: View
   /// The call's id within its cell.
   public let id: UInt32
   /// The qualified `tool.action` name.
@@ -63,7 +63,7 @@ public struct JavaScriptOptions: Sendable {
   public var typescript: Bool = true
   /// Libraries the guest needs. Creation throws `HostError.unsupported` for one the build lacks.
   public var lib: [Library] = []
-  /// A runtime image from `Images.build`, which every cell restores.
+  /// A setup image from `Images.build`, which every cell restores.
   public var image: [UInt8]? = nil
   /// Ceilings for manual cells and sessions, which their own options can only lower.
   public var memoryBytes: UInt64? = nil
@@ -105,7 +105,7 @@ public struct Locales: Sendable, Equatable, ExpressibleByDictionaryLiteral {
   /// Every locale the native core embeds, all 59 files of `src/intl/data`. The core reads them
   /// in place, with no copy across the boundary and no SHA-256 at creation, and binds each tag
   /// and SHA-256 into snapshots as supplying the same files does. A snapshot taken with them
-  /// restores in a TypeScript sandbox given those 59 files, which the Wasm core needs, since it
+  /// restores in a TypeScript runtime given those 59 files, which the Wasm core needs, since it
   /// embeds English alone.
   public static let builtin: Locales = Locales(files: [:], isBuiltin: true)
 
@@ -132,7 +132,7 @@ struct ActionSpec: Sendable {
   var sync: SyncHandler? = nil
 }
 
-/// A tool a sandbox registers: JavaScript, files, the shell, Python, the network, search or
+/// A tool a runtime registers: JavaScript, files, the shell, Python, the network, search or
 /// custom actions.
 public struct Tool: Sendable {
   enum Kind: Sendable {
@@ -216,7 +216,7 @@ public struct Tool: Sendable {
       return .object(fields)
     case .fs(let root, let backend, let mounts):
       let given = backend.map { [$0] } ?? mounts.map(\.backend)
-      // A backend without its change calls is read-only, and the sandbox keeps its edits.
+      // A backend without its change calls is read-only, and the runtime keeps its edits.
       let readOnly = given.indices.filter { given[$0].isReadOnly && given[$0].live == nil }
       // A live mount's worker answers only the claim's calls. Each takes four binding parts.
       let live = given.indices.compactMap { place in given[place].live.map { (place, $0) } }
@@ -310,7 +310,7 @@ public func search() -> Tool {
   Tool(kind: .search)
 }
 
-/// Guest `fetch` through `transport`, checked against the sandbox's `net` grant at every hop.
+/// Guest `fetch` through `transport`, checked against the runtime's `net` grant at every hop.
 public func network(_ transport: @escaping Transport) -> Tool {
   Tool(kind: .network(transport))
 }

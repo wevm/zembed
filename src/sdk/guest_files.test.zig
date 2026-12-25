@@ -7,7 +7,7 @@ const host = @import("test_host.zig");
 const testing = std.testing;
 const gpa = testing.allocator;
 const io = testing.io;
-const Sandbox = sdk.Sandbox;
+const Runtime = sdk.Runtime;
 const expect = testing.expect;
 const expectEqual = testing.expectEqual;
 const expectEqualStrings = testing.expectEqualStrings;
@@ -15,7 +15,7 @@ const expectError = testing.expectError;
 const expectExecError = host.expectExecError;
 
 test "guest: lists, copies, moves and removes private files" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     try host.expectRun(box.js,
         \\const fs = tools.fs
@@ -45,7 +45,7 @@ test "guest: lists, copies, moves and removes private files" {
         "\"/work/dir\",\"ENOENT\"]");
 }
 
-// A fixed sandbox clock: 2023-11-14T22:13:20Z.
+// A fixed runtime clock: 2023-11-14T22:13:20Z.
 const clock = struct {
     const now = 1_700_000_000_000;
 
@@ -58,8 +58,8 @@ const clock = struct {
     }
 };
 
-test "metadata: stamps the sandbox clock and stores modes, owners, times and links" {
-    var box = try Sandbox.create(gpa, io, .{
+test "metadata: stamps the runtime clock and stores modes, owners, times and links" {
+    var box = try Runtime.create(gpa, io, .{
         .clock = .{ .wall = clock.wall, .monotonic = clock.monotonic },
         .files = &.{.{ .path = "/work/secret/key", .data = "k" }},
     });
@@ -132,7 +132,7 @@ test "metadata: survives a store and keeps guarded edits working" {
     var store = try sdk.stores.memory(gpa, io);
     defer store.deinit();
     {
-        var box = try Sandbox.create(gpa, io, .{
+        var box = try Runtime.create(gpa, io, .{
             .clock = .{ .wall = clock.wall, .monotonic = clock.monotonic },
             .files = &.{.{ .path = "/work/run.sh", .data = "echo one\n" }},
             .store = &store,
@@ -146,7 +146,7 @@ test "metadata: survives a store and keeps guarded edits working" {
         try box.fs.link(.{ .path = "run.sh", .dest = "bin/hard" });
         try box.fs.chown(.{ .path = "bin/hard", .uid = 7, .gid = 8 });
     }
-    var next = try Sandbox.restore(gpa, io, .{
+    var next = try Runtime.restore(gpa, io, .{
         .clock = .{ .wall = clock.wall, .monotonic = clock.monotonic },
         .store = &store,
     });
@@ -173,7 +173,7 @@ test "metadata: survives a store and keeps guarded edits working" {
 }
 
 test "guest: reads and writes with flags, encodings, ranges and observations" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     try host.expectRun(box.js,
         \\const fs = tools.fs
@@ -210,7 +210,7 @@ test "guest: reads and writes with flags, encodings, ranges and observations" {
 }
 
 test "guest: decodes invalid UTF-8 as replacement characters like Node" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     // Each maximal invalid subpart becomes one U+FFFD, as Node's Buffer decodes it:
     // C3 | E0 | 80 | ED | A0 | 80 | F0 90 80 | F4 | 90 | 80 | 80 | FF | C0 | 80 | C1 | BF
@@ -233,7 +233,7 @@ test "guest: decodes invalid UTF-8 as replacement characters like Node" {
 }
 
 test "guest: refuses reads past the view's memory and malformed requests" {
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     const big = try gpa.alloc(u8, (2 << 20) + 1);
     defer gpa.free(big);
@@ -267,7 +267,7 @@ test "guest: refuses reads past the view's memory and malformed requests" {
 
 test "node: serves fs and fs/promises from the private volume and follows the turn's grant" {
     if (!config.node) return error.SkipZigTest;
-    var box = try Sandbox.create(gpa, io, .{ .files = &.{.{ .path = "/work/price", .data = "21" }} });
+    var box = try Runtime.create(gpa, io, .{ .files = &.{.{ .path = "/work/price", .data = "21" }} });
     defer box.deinit();
     try host.expectRun(box.js,
         \\const node = require('node:fs')
@@ -301,7 +301,7 @@ test "node: serves fs and fs/promises from the private volume and follows the tu
 
 test "node: sees the volume's metadata and stamps the cell's clock" {
     if (!config.node) return error.SkipZigTest;
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .clock = .{ .wall = clock.wall, .monotonic = clock.monotonic },
         .files = &.{.{ .path = "/work/a", .data = "hi" }},
     });
@@ -309,7 +309,7 @@ test "node: sees the volume's metadata and stamps the cell's clock" {
     try box.fs.chmod(.{ .path = "a", .mode = 0o755 });
     try box.fs.symlink(.{ .target = "a", .path = "l" });
     try box.fs.link(.{ .path = "a", .dest = "b" });
-    // 0o100755 and 0o120777 are 33261 and 41471, and the sandbox clock reads 1.7e12.
+    // 0o100755 and 0o120777 are 33261 and 41471, and the runtime clock reads 1.7e12.
     try host.expectRun(box.js,
         \\const fs = require('node:fs')
         \\const s = fs.statSync('l'), l = fs.lstatSync('l')
@@ -330,7 +330,7 @@ test "node: sees the volume's metadata and stamps the cell's clock" {
     try expectEqual(1000, stat.atime_ms);
     try expectEqual(2000, stat.mtime_ms);
     // A deterministic cell stamps its own clock, which a replay repeats. The clock never reads
-    // earlier than `started_at`, which is past the sandbox clock's 1.7e12.
+    // earlier than `started_at`, which is past the runtime clock's 1.7e12.
     var cell = try box.js.spawn("require('fs').writeFileSync('e', 'x')", .{
         .deterministic = .{ .seed = 1, .started_at = 1_800_000_000_000 },
     });
@@ -340,7 +340,7 @@ test "node: sees the volume's metadata and stamps the cell's clock" {
 
 test "node: replay reads the original file and never repeats a synchronous append" {
     if (!config.node) return error.SkipZigTest;
-    var box = try Sandbox.create(gpa, io, .{});
+    var box = try Runtime.create(gpa, io, .{});
     defer box.deinit();
     _ = try box.fs.writeFile(.{ .path = "log", .data = "A" });
     const source =
@@ -372,11 +372,11 @@ test "node: commits synchronous writes to a stored volume" {
     var store = try sdk.stores.memory(gpa, io);
     defer store.deinit();
     {
-        var box = try Sandbox.create(gpa, io, .{ .store = &store });
+        var box = try Runtime.create(gpa, io, .{ .store = &store });
         defer box.deinit();
         try host.expectRun(box.js, "require('fs').writeFileSync('n', 'saved'); text(1)", "1");
     }
-    var next = try Sandbox.restore(gpa, io, .{ .store = &store });
+    var next = try Runtime.restore(gpa, io, .{ .store = &store });
     defer next.deinit();
     var buf: [8]u8 = undefined;
     try expectEqualStrings("saved", try next.fs.readFile(.{ .path = "n", .buffer = &buf }));
@@ -422,7 +422,7 @@ const Memory = struct {
         self.entries.deinit(gpa);
     }
 
-    fn put(self: *Memory, path: []const u8, value: []const u8) Sandbox.Filesystem.Failure!void {
+    fn put(self: *Memory, path: []const u8, value: []const u8) Runtime.Filesystem.Failure!void {
         const owned = if (value.ptr == directory.ptr) value else gpa.dupe(u8, value) catch
             return error.Storage;
         const slot = self.entries.getOrPut(gpa, path) catch return error.Storage;
@@ -432,7 +432,7 @@ const Memory = struct {
         slot.value_ptr.* = owned;
     }
 
-    fn read(ctx: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Sandbox.Filesystem.Failure!void {
+    fn read(ctx: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Runtime.Filesystem.Failure!void {
         const self = get(ctx);
         self.calls += 1;
         self.reads += 1;
@@ -447,7 +447,7 @@ const Memory = struct {
         out.writeAll(value) catch return error.Storage;
     }
 
-    fn write(ctx: ?*anyopaque, path: []const u8, data: []const u8) Sandbox.Filesystem.Failure!void {
+    fn write(ctx: ?*anyopaque, path: []const u8, data: []const u8) Runtime.Filesystem.Failure!void {
         try get(ctx).note("write", path);
         return get(ctx).put(path, data);
     }
@@ -456,11 +456,11 @@ const Memory = struct {
         get(ctx).operation = id;
     }
 
-    fn note(self: *Memory, op: []const u8, path: []const u8) Sandbox.Filesystem.Failure!void {
+    fn note(self: *Memory, op: []const u8, path: []const u8) Runtime.Filesystem.Failure!void {
         self.changes.print(gpa, "{s} {s} {s}\n", .{ self.operation, op, path }) catch return error.Storage;
     }
 
-    fn list(ctx: ?*anyopaque, path: []const u8, out: *Sandbox.Filesystem.Entries) Sandbox.Filesystem.Failure!void {
+    fn list(ctx: ?*anyopaque, path: []const u8, out: *Runtime.Filesystem.Entries) Runtime.Filesystem.Failure!void {
         for (get(ctx).entries.keys(), get(ctx).entries.values()) |key, value| {
             const slash = std.mem.lastIndexOfScalar(u8, key, '/').?;
             const parent = if (slash == 0) "/" else key[0..slash];
@@ -469,12 +469,12 @@ const Memory = struct {
         }
     }
 
-    fn kindOf(self: *Memory, path: []const u8, value: []const u8) Sandbox.Filesystem.Kind {
+    fn kindOf(self: *Memory, path: []const u8, value: []const u8) Runtime.Filesystem.Kind {
         if (value.ptr == directory.ptr) return .directory;
         return if (self.links.contains(path)) .link else .file;
     }
 
-    fn stat(ctx: ?*anyopaque, path: []const u8) Sandbox.Filesystem.Failure!Sandbox.Filesystem.Stat {
+    fn stat(ctx: ?*anyopaque, path: []const u8) Runtime.Filesystem.Failure!Runtime.Filesystem.Stat {
         const self = get(ctx);
         if (self.offline) return error.Storage;
         if (!std.mem.eql(u8, path, "/")) self.calls += 1;
@@ -489,17 +489,17 @@ const Memory = struct {
         return .{ .kind = kind, .size = size, .mode = self.modes.get(path), .mtime = self.mtime };
     }
 
-    fn mkdir(ctx: ?*anyopaque, path: []const u8) Sandbox.Filesystem.Failure!void {
+    fn mkdir(ctx: ?*anyopaque, path: []const u8) Runtime.Filesystem.Failure!void {
         try get(ctx).note("mkdir", path);
         return get(ctx).put(path, directory);
     }
 
-    fn remove(ctx: ?*anyopaque, path: []const u8) Sandbox.Filesystem.Failure!void {
+    fn remove(ctx: ?*anyopaque, path: []const u8) Runtime.Filesystem.Failure!void {
         try get(ctx).note("remove", path);
         return drop(get(ctx), path);
     }
 
-    fn rename(ctx: ?*anyopaque, from: []const u8, to: []const u8) Sandbox.Filesystem.Failure!void {
+    fn rename(ctx: ?*anyopaque, from: []const u8, to: []const u8) Runtime.Filesystem.Failure!void {
         const self = get(ctx);
         try self.note("rename", from);
         const value = self.entries.get(from) orelse return error.NotFound;
@@ -507,13 +507,13 @@ const Memory = struct {
         try drop(self, from);
     }
 
-    fn drop(self: *Memory, path: []const u8) Sandbox.Filesystem.Failure!void {
+    fn drop(self: *Memory, path: []const u8) Runtime.Filesystem.Failure!void {
         const entry = self.entries.fetchOrderedRemove(path) orelse return error.NotFound;
         gpa.free(entry.key);
         if (entry.value.ptr != directory.ptr) gpa.free(entry.value);
     }
 
-    fn backend(self: *Memory) Sandbox.Filesystem.Backend {
+    fn backend(self: *Memory) Runtime.Filesystem.Backend {
         return .{
             .context = self,
             .read = read,
@@ -531,7 +531,7 @@ const Memory = struct {
 test "backend: serves host files, guest tools.fs and Node fs from one backend" {
     var memory: Memory = .{};
     defer memory.deinit();
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .files = &.{.{ .path = "/work/seed", .data = "S" }},
         .tools = &.{sdk.fs(.{ .backend = memory.backend() })},
     });
@@ -551,7 +551,7 @@ test "backend: serves host files, guest tools.fs and Node fs from one backend" {
     defer run.deinit();
     try host.expectOnly(run, "[[\"b\",\"docs\"],\"S\"]");
     try expectEqualStrings(if (config.node) "guest+node" else "guest", memory.entries.get("/src/b").?);
-    // A write outside the sandbox reaches the next read.
+    // A write outside the runtime reaches the next read.
     try memory.put("/seed", "outside");
     var buf: [16]u8 = undefined;
     try expectEqualStrings("outside", try box.fs.readFile(.{ .path = "seed", .buffer = &buf }));
@@ -575,17 +575,17 @@ test "backend: a ranged read continues from one fetch and a read from the start 
     var memory: Memory = .{};
     defer memory.deinit();
     try memory.put("/log", "abcdefgh");
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.fs(.{ .backend = memory.backend() })} });
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.fs(.{ .backend = memory.backend() })} });
     defer box.deinit();
     var buf: [4]u8 = undefined;
     try expectEqualStrings("abcd", try box.fs.readFile(.{ .path = "log", .buffer = &buf }));
     try expectEqualStrings("efgh", try box.fs.readFile(.{ .path = "log", .offset = 4, .buffer = &buf }));
     try expectEqual(1, memory.reads);
-    // A change outside the sandbox reaches the next read from the start.
+    // A change outside the runtime reaches the next read from the start.
     try memory.put("/log", "ABCDEFGH");
     try expectEqualStrings("ABCD", try box.fs.readFile(.{ .path = "log", .buffer = &buf }));
     try expectEqualStrings("EFGH", try box.fs.readFile(.{ .path = "log", .offset = 4, .buffer = &buf }));
-    // A write through the sandbox reaches the next read at any offset.
+    // A write through the runtime reaches the next read at any offset.
     _ = try box.fs.writeFile(.{ .path = "log", .data = "12345678" });
     try expectEqualStrings("5678", try box.fs.readFile(.{ .path = "log", .offset = 4, .buffer = &buf }));
 }
@@ -598,7 +598,7 @@ test "backend: head, tail and sed read a large file in chunks from one fetch" {
     defer lines.deinit(gpa);
     for (1..100_001) |n| try lines.print(gpa, "{d}\n", .{n});
     try memory.put("/n", lines.items);
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.sh(), sdk.fs(.{ .backend = memory.backend() }) },
     });
     defer box.deinit();
@@ -617,7 +617,7 @@ test "backend: each change carries the operation ID of the guest call that makes
     if (!config.node) return error.SkipZigTest;
     var memory: Memory = .{};
     defer memory.deinit();
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{ .backend = memory.backend() }) },
     });
     defer box.deinit();
@@ -655,7 +655,7 @@ test "mounts: a failed lookup cannot release a fallback command to the host" {
     read_only.mkdir = null;
     read_only.remove = null;
     read_only.rename = null;
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.sh(), sdk.fs(.{ .mounts = &.{.{
             .path = "/repo",
             .backend = read_only,
@@ -675,7 +675,7 @@ test "backend: keeps /tmp private even at a root of /tmp" {
     if (!config.node) return error.SkipZigTest;
     var memory: Memory = .{};
     defer memory.deinit();
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{sdk.fs(.{ .backend = memory.backend(), .root = "/tmp" })},
     });
     defer box.deinit();
@@ -697,7 +697,7 @@ test "backend: keeps its root when the owner restores a session" {
     if (!config.node) return error.SkipZigTest;
     var memory: Memory = .{};
     defer memory.deinit();
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .files = &.{.{ .path = "/project/seed", .data = "21" }},
         .tools = &.{sdk.fs(.{ .backend = memory.backend(), .root = "/project" })},
     });
@@ -726,7 +726,7 @@ test "mounts: route each path to its longest whole-segment mount beside the tree
     var docs: Memory = .{};
     defer docs.deinit();
     try app.put("/a.ts", "A");
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .files = &.{.{ .path = "/work/seed", .data = "S" }},
         .tools = &.{sdk.fs(.{ .mounts = &.{
             .{ .path = "/repos/app", .backend = app.backend() },
@@ -755,7 +755,7 @@ test "mounts: route each path to its longest whole-segment mount beside the tree
     // A copy across mounts reads one side and writes the other.
     try box.fs.copyFile(.{ .path = "docs/guide.md", .dest = "/work/guide.md" });
     try expectEqualStrings("D", try box.fs.readFile(.{ .path = "/work/guide.md", .buffer = &buf }));
-    const exclusive: Sandbox.Files.CopyFile = .{ .path = "a.ts", .dest = "/work/seed", .exclusive = true };
+    const exclusive: Runtime.Files.CopyFile = .{ .path = "a.ts", .dest = "/work/seed", .exclusive = true };
     try expectError(error.Exists, box.fs.copyFile(exclusive));
     // A mount point, and any directory that holds one, never moves or goes. A directory
     // above every grant refuses first.
@@ -791,19 +791,19 @@ test "mounts: route each path to its longest whole-segment mount beside the tree
 test "mounts: exclude a lone backend and a store" {
     var memory: Memory = .{};
     defer memory.deinit();
-    const mounts: []const Sandbox.Filesystem.Mount = &.{
+    const mounts: []const Runtime.Filesystem.Mount = &.{
         .{ .path = "/repo", .backend = memory.backend() },
     };
-    try expectError(error.Unsupported, Sandbox.create(gpa, io, .{
+    try expectError(error.Unsupported, Runtime.create(gpa, io, .{
         .tools = &.{sdk.fs(.{ .backend = memory.backend(), .mounts = mounts })},
     }));
     var store = try sdk.stores.memory(gpa, io);
     defer store.deinit();
-    try expectError(error.Unsupported, Sandbox.create(gpa, io, .{
+    try expectError(error.Unsupported, Runtime.create(gpa, io, .{
         .store = &store,
         .tools = &.{sdk.fs(.{ .mounts = mounts })},
     }));
-    try expectError(error.InvalidPath, Sandbox.create(gpa, io, .{
+    try expectError(error.InvalidPath, Runtime.create(gpa, io, .{
         .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/", .backend = memory.backend() }} })},
     }));
 }
@@ -861,15 +861,15 @@ const Gate = struct {
     fn close(_: *anyopaque) void {}
 };
 
-fn versioned(comptime text: []const u8) *const fn (?*anyopaque, *std.Io.Writer) Sandbox.Filesystem.Failure!void {
+fn versioned(comptime text: []const u8) *const fn (?*anyopaque, *std.Io.Writer) Runtime.Filesystem.Failure!void {
     return struct {
-        fn version(_: ?*anyopaque, out: *std.Io.Writer) Sandbox.Filesystem.Failure!void {
+        fn version(_: ?*anyopaque, out: *std.Io.Writer) Runtime.Filesystem.Failure!void {
             out.writeAll(text) catch return error.Storage;
         }
     }.version;
 }
 
-fn readOnly(memory: *Memory, comptime version: []const u8) Sandbox.Filesystem.Backend {
+fn readOnly(memory: *Memory, comptime version: []const u8) Runtime.Filesystem.Backend {
     var lower = memory.backend();
     lower.write = null;
     lower.mkdir = null;
@@ -879,7 +879,7 @@ fn readOnly(memory: *Memory, comptime version: []const u8) Sandbox.Filesystem.Ba
     return lower;
 }
 
-fn readBack(box: *Sandbox, path: []const u8, buf: []u8) []const u8 {
+fn readBack(box: *Runtime, path: []const u8, buf: []u8) []const u8 {
     return box.fs.readFile(.{ .path = path, .buffer = buf }) catch |err| @errorName(err);
 }
 
@@ -887,8 +887,8 @@ test "lazy files: a script waits on an unloaded file, and a replay never loads i
     var repo: Memory = .{};
     defer repo.deinit();
     try repo.put("/a.txt", "lazy\n");
-    const mounts: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
-    var box = try Sandbox.create(gpa, io, .{
+    const mounts: []const Runtime.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = mounts }) },
         .cwd = "/repo",
     });
@@ -917,13 +917,13 @@ test "lazy files: a script waits on an unloaded file, and a replay never loads i
         try expectEqual(0, repo.pending);
         var answers = cell.takeAnswers();
         defer answers.deinit();
-        // A fresh sandbox whose backend never answers replays the run from its answers.
+        // A fresh runtime whose backend never answers replays the run from its answers.
         var other: Memory = .{};
         defer other.deinit();
         try other.put("/a.txt", "lazy\n");
         other.pending = std.math.maxInt(u32);
-        const replayed: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&other, "A") }};
-        var next = try Sandbox.create(gpa, io, .{
+        const replayed: []const Runtime.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&other, "A") }};
+        var next = try Runtime.create(gpa, io, .{
             .tools = &.{ sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = replayed }) },
             .cwd = "/repo",
         });
@@ -946,8 +946,8 @@ test "lazy files: a synchronous Node read waits on its backend and replays witho
     var repo: Memory = .{};
     defer repo.deinit();
     try repo.put("/a.txt", "lazy\n");
-    const mounts: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
-    var box = try Sandbox.create(gpa, io, .{
+    const mounts: []const Runtime.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{ .mounts = mounts }) },
         .cwd = "/repo",
     });
@@ -988,8 +988,8 @@ test "lazy files: a synchronous Node read waits on its backend and replays witho
     var other: Memory = .{};
     defer other.deinit();
     other.pending = std.math.maxInt(u32);
-    const silent: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&other, "A") }};
-    var next = try Sandbox.create(gpa, io, .{
+    const silent: []const Runtime.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&other, "A") }};
+    var next = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{ .mounts = silent }) },
         .cwd = "/repo",
     });
@@ -1006,8 +1006,8 @@ test "lazy files: exec waits on an unloaded file and repeats no write" {
     try repo.put("/a.txt", "lazy\n");
     try repo.put("/b.txt", "nested\n");
     try repo.put("/c.txt", "manual\n");
-    const mounts: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
-    var box = try Sandbox.create(gpa, io, .{
+    const mounts: []const Runtime.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = mounts }) },
         .cwd = "/repo",
     });
@@ -1099,15 +1099,15 @@ test "lazy files: a revocation or cancellation stops a script inside its pass" {
         var proceed: std.Io.Event = .unset;
         repo.opened = &opened;
         repo.proceed = &proceed;
-        const mounts: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
-        var box = try Sandbox.create(gpa, io, .{
+        const mounts: []const Runtime.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
+        var box = try Runtime.create(gpa, io, .{
             .limits = .{ .fuel = 10_000_000_000 },
             .tools = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = mounts }) },
             .cwd = "/repo",
         });
         defer box.deinit();
         const view = try box.scope(.{});
-        var active = try io.concurrent(Sandbox.Scoped.exec, .{ view.js, case.source, .{} });
+        var active = try io.concurrent(Runtime.Scoped.exec, .{ view.js, case.source, .{} });
         defer if (active.cancel(io)) |run| {
             var owned = run;
             owned.deinit();
@@ -1133,10 +1133,10 @@ test "apply: merges a Hand's edits against its base, all or none" {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const mounts: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
-    var brain = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.fs(.{ .mounts = mounts })}, .cwd = "/repo" });
+    const mounts: []const Runtime.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
+    var brain = try Runtime.create(gpa, io, .{ .tools = &.{sdk.fs(.{ .mounts = mounts })}, .cwd = "/repo" });
     defer brain.deinit();
-    var hand = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.fs(.{ .mounts = mounts })}, .cwd = "/repo" });
+    var hand = try Runtime.create(gpa, io, .{ .tools = &.{sdk.fs(.{ .mounts = mounts })}, .cwd = "/repo" });
     defer hand.deinit();
     _ = try brain.fs.writeFile(.{ .path = "main", .data = "brain-v1" });
     _ = try brain.fs.writeFile(.{ .path = "new", .data = "new" });
@@ -1183,17 +1183,17 @@ test "apply: a store commits every file in one head swap" {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const mounts: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
+    const mounts: []const Runtime.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
     var memory = try sdk.stores.memory(gpa, io);
     defer memory.deinit();
     var gate: Gate = .{ .inner = &memory };
     var gated = gate.store();
-    const edits: Sandbox.Files.Changes = .{
+    const edits: Runtime.Files.Changes = .{
         .version = "A",
         .files = &.{ .{ .path = "/a", .data = "new" }, .{ .path = "/b", .data = "new" } },
     };
     {
-        var box = try Sandbox.create(gpa, io, .{ .store = &gated, .tools = &.{sdk.fs(.{ .mounts = mounts })} });
+        var box = try Runtime.create(gpa, io, .{ .store = &gated, .tools = &.{sdk.fs(.{ .mounts = mounts })} });
         defer box.deinit();
         const base = try box.fs.changes(arena, "/repo");
         // Refuse every swap after the next one, as a crash after one commit would.
@@ -1202,13 +1202,13 @@ test "apply: a store commits every file in one head swap" {
         try expectEqual(gate.allowed, gate.swaps);
         // With no swap left, a second apply fails and fences the owner. The store keeps
         // both files as the first apply left them.
-        const second: Sandbox.Files.Changes = .{
+        const second: Runtime.Files.Changes = .{
             .version = "A",
             .files = &.{ .{ .path = "/a", .data = "third" }, .{ .path = "/b", .data = "third" } },
         };
         try expectError(error.Storage, box.fs.apply(arena, "/repo", .{ .changes = second, .base = edits }));
     }
-    var next = try Sandbox.restore(gpa, io, .{ .store = &memory, .tools = &.{sdk.fs(.{ .mounts = mounts })} });
+    var next = try Runtime.restore(gpa, io, .{ .store = &memory, .tools = &.{sdk.fs(.{ .mounts = mounts })} });
     defer next.deinit();
     var buf: [16]u8 = undefined;
     try expectEqualStrings("new", readBack(&next, "/repo/a", &buf));
@@ -1231,11 +1231,11 @@ test "mounts: keep backend modes, times and links, and rename a base directory l
     var notes: Memory = .{};
     defer notes.deinit();
     try notes.put("/todo", "ship\n");
-    const mounts: []const Sandbox.Filesystem.Mount = &.{
+    const mounts: []const Runtime.Filesystem.Mount = &.{
         .{ .path = "/repo", .backend = readOnly(&repo, "A") },
         .{ .path = "/notes", .backend = notes.backend() },
     };
-    var box = try Sandbox.create(gpa, io, .{
+    var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.sh(), sdk.fs(.{ .mounts = mounts }) },
         .cwd = "/repo",
     });
@@ -1328,7 +1328,7 @@ test "mounts: keep backend modes, times and links, and rename a base directory l
     try expectEqualStrings("/sql/deep", edits.moved[1].from);
     try expectEqualStrings("/queries/deeper", edits.moved[1].to);
     // A Hand on the same backend applies them and shows the same tree without loading it.
-    var hand = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.fs(.{ .mounts = mounts })}, .cwd = "/repo" });
+    var hand = try Runtime.create(gpa, io, .{ .tools = &.{sdk.fs(.{ .mounts = mounts })}, .cwd = "/repo" });
     defer hand.deinit();
     const start = try hand.fs.changes(arena, "/repo");
     repo.reads = 0;
@@ -1357,8 +1357,8 @@ test "mounts: a directory moved below a deletion still shows the backend's files
     try repo.put("/src", Memory.directory);
     try repo.put("/src/a", "A");
     try repo.put("/src/b", "B");
-    const mounts: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.fs(.{ .mounts = mounts })}, .cwd = "/repo" });
+    const mounts: []const Runtime.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.fs(.{ .mounts = mounts })}, .cwd = "/repo" });
     defer box.deinit();
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
@@ -1387,7 +1387,7 @@ test "mounts: a directory moved below a deletion still shows the backend's files
     try expectEqualStrings("/src", edits.moved[0].from);
     try expectEqualStrings("/old/src", edits.moved[0].to);
     // A Hand applies the deletion, the move and the directory in the order `Changes` names.
-    var hand = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.fs(.{ .mounts = mounts })}, .cwd = "/repo" });
+    var hand = try Runtime.create(gpa, io, .{ .tools = &.{sdk.fs(.{ .mounts = mounts })}, .cwd = "/repo" });
     defer hand.deinit();
     const start = try hand.fs.changes(arena, "/repo");
     try expectEqual(.committed, (try hand.fs.apply(arena, "/repo", .{ .changes = edits, .base = start })).status);

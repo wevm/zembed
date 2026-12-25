@@ -1,6 +1,6 @@
 # Checkpoints and snapshots
 
-A checkpoint saves a cell at a wait, so another sandbox can restore it and continue.
+A checkpoint saves a cell at a wait, so another runtime can restore it and continue.
 
 ```mermaid
 flowchart LR
@@ -17,10 +17,10 @@ flowchart LR
 
 ```ts
 // Save the order before requesting freight.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
-using order = sandbox.js.spawn(`
+await using runtime = await Runtime.create()
+using order = runtime.js.spawn(`
   const subtotal = 48
   return subtotal + await tools.freight('Lisbon')`)
 
@@ -28,7 +28,7 @@ const { id } = (await order.next())!.pending[0]!
 const checkpoint = await order.checkpoint() // [!code highlight]
 
 // [!code highlight:4]
-using resumed = sandbox.js.restore({
+using resumed = runtime.js.restore({
   checkpoint,
   replies: [{ id, value: 7 }],
 })
@@ -40,10 +40,10 @@ if (result?.status === 'ok') console.log(result.value) // 55
 
 ```zig
 // Save the order before requesting freight.
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
-defer sandbox.deinit();
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{});
+defer runtime.deinit();
 const id, const checkpoint = save: {
-    var order = try sandbox.js.spawn(
+    var order = try runtime.js.spawn(
         \\const subtotal = 48
         \\return subtotal + await tools.freight('Lisbon')
     , .{});
@@ -54,7 +54,7 @@ const id, const checkpoint = save: {
 defer init.gpa.free(checkpoint);
 
 // [!code highlight:3]
-var resumed = try sandbox.js.restoreCheckpoint(checkpoint, &.{
+var resumed = try runtime.js.restoreCheckpoint(checkpoint, &.{
     .{ .resolve = .{ .id = id, .value = "7" } },
 });
 defer resumed.deinit();
@@ -67,11 +67,11 @@ try std.testing.expectEqualStrings("55", result.value.?);
 
 ```rust
 // Save the order before requesting freight.
-use zembed::{Reply, Sandbox, json};
+use zembed::{Reply, Runtime, json};
 
-let sandbox = Sandbox::new()?;
+let runtime = Runtime::new()?;
 let (id, checkpoint) = {
-    let mut order = sandbox.js.spawn(
+    let mut order = runtime.js.spawn(
         "const subtotal = 48
          return subtotal + await tools.freight('Lisbon')",
     )?;
@@ -81,7 +81,7 @@ let (id, checkpoint) = {
 };
 
 // [!code highlight:8]
-let mut resumed = sandbox.js.restore_checkpoint(
+let mut resumed = runtime.js.restore_checkpoint(
     &checkpoint,
     &[Reply::Resolve {
         id,
@@ -99,11 +99,11 @@ assert_eq!(result.value, Some(json!(55)));
 // Save the order before requesting freight.
 import Zembed
 
-let sandbox = try await Sandbox.create()
+let runtime = try await Runtime.create()
 let id: UInt32
 let checkpoint: [UInt8]
 do {
-  let order = try sandbox.js.spawn("""
+  let order = try runtime.js.spawn("""
     const subtotal = 48
     return subtotal + await tools.freight('Lisbon')
     """)
@@ -112,7 +112,7 @@ do {
 }
 
 // [!code highlight:3]
-let resumed = try sandbox.js.restore(
+let resumed = try runtime.js.restore(
   checkpoint: checkpoint, replies: [.resolve(id, 7)]
 )
 _ = try await resumed.next()
@@ -123,7 +123,7 @@ precondition(result.value == 55)
 
 The first `next()` delivers the quote, and the order totals `55`. Without replies, `next()` returns the original calls.
 
-**Restore into a fresh sandbox with the same tools, grants and mounts.** Without a store, the checkpoint carries the private files. A different workspace, mount version or tool declaration fails with `stale-snapshot`. Capture outside a wait fails with `not-paused`.
+**Restore into a fresh runtime with the same tools, grants and mounts.** Without a store, the checkpoint carries the private files. A different workspace, mount version or tool declaration fails with `stale-snapshot`. Capture outside a wait fails with `not-paused`.
 
 **Save the outer cell.** When a shell or Python child waits, the outer `next()` returns its request. Answer the distinct IDs in the outer `pending` list.
 
@@ -131,13 +131,13 @@ The first `next()` delivers the quote, and the order totals `55`. Without replie
 
 ```ts
 // Quote the destination without passing the carrier the order.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { python, sh } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [sh(), python()],
 })
-using order = sandbox.sh.spawn(`
+using order = runtime.sh.spawn(`
   python -c 'print(48 + int(tools.freight("Lisbon")))'`)
 
 for await (const state of order) {
@@ -156,11 +156,11 @@ console.log(order.result?.value?.stdout.trim()) // 55
 
 ```zig
 // Quote the destination without passing the carrier the order.
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
     .tools = &.{ sdk.sh(), sdk.python() },
 });
-defer sandbox.deinit();
-var order = try sandbox.sh.spawn(
+defer runtime.deinit();
+var order = try runtime.sh.spawn(
     \\python -c 'print(48 + int(tools.freight("Lisbon")))'
 , .{});
 defer order.deinit();
@@ -183,13 +183,13 @@ try std.testing.expectEqualStrings(
 
 ```rust
 // Quote the destination without passing the carrier the order.
-use zembed::{Call, Sandbox, sandbox};
+use zembed::{Call, Runtime, runtime};
 
-let sandbox = Sandbox::create(
-    sandbox::Create::default()
-        .tools(vec![sandbox::sh(), sandbox::python()]),
+let runtime = Runtime::create(
+    runtime::Create::default()
+        .tools(vec![runtime::sh(), runtime::python()]),
 )?;
-let mut order = sandbox.sh.spawn(
+let mut order = runtime.sh.spawn(
     r#"python -c 'print(48 + int(tools.freight("Lisbon")))'"#,
 )?;
 
@@ -216,8 +216,8 @@ assert_eq!(
 // Quote the destination without passing the carrier the order.
 import Zembed
 
-let sandbox = try await Sandbox.create(Create(tools: [sh(), python()]))
-let order = try sandbox.sh.spawn("""
+let runtime = try await Runtime.create(Create(tools: [sh(), python()]))
+let order = try runtime.sh.spawn("""
   python -c 'print(48 + int(tools.freight("Lisbon")))'
   """)
 
@@ -236,22 +236,22 @@ precondition(result.value?["stdout"] == "55\n")
 
 Python adds the quote to the subtotal, and the shell prints `55`.
 
-**Exchange edits at a live wait.** On a [read-only mount](#backends), apply a Hand's edits with `sandbox.fs.apply('/repo', edits, { base })` before answering. `apply` changes every file or none, and a conflict leaves the sandbox as it was.
+**Exchange edits at a live wait.** On a [read-only mount](#backends), apply a Hand's edits with `runtime.fs.apply('/repo', edits, { base })` before answering. `apply` changes every file or none, and a conflict leaves the runtime as it was.
 
 **Example: approve a refund after restore.** The original cell closes while it waits, and the restored copy receives the approval.
 
 ```ts
 // Save a waiting cell, close it, and answer its call after restore.
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
-const original = sandbox.js.spawn(
+await using runtime = await Runtime.create()
+const original = runtime.js.spawn(
   `text(await tools.approve('refund 1042'))`,
 )
 const snapshot = original.snapshot() // [!code highlight]
 original.close()
 
-const resumed = sandbox.js.restore({ snapshot }) // [!code highlight]
+const resumed = runtime.js.restore({ snapshot }) // [!code highlight]
 const call = resumed.state.pending[0]!
 
 const state = resumed.resolve({ id: call.id, value: 'approved' })
@@ -264,7 +264,7 @@ console.log(state.status, state.events)
 var bytes: std.Io.Writer.Allocating = .init(init.gpa);
 defer bytes.deinit();
 {
-    var original = try sandbox.js.spawn(
+    var original = try runtime.js.spawn(
         "text(await tools.approve('refund 1042'))",
         .{},
     );
@@ -272,7 +272,7 @@ defer bytes.deinit();
     try original.snapshot(&bytes.writer); // [!code highlight]
 }
 
-var resumed = try sandbox.js.restore(bytes.written()); // [!code highlight]
+var resumed = try runtime.js.restore(bytes.written()); // [!code highlight]
 defer resumed.deinit();
 const call = resumed.state().pending[0];
 
@@ -284,13 +284,13 @@ std.debug.print("{s}\n", .{resumed.state().events[0].output.text});
 ```rust
 // Save a waiting cell, close it, and answer its call after restore.
 use zembed::{Event, Output};
-let mut original = sandbox
+let mut original = runtime
     .js
     .spawn("text(await tools.approve('refund 1042'))")?;
 let bytes = original.snapshot()?; // [!code highlight]
 drop(original);
 
-let mut resumed = sandbox.js.restore(&bytes)?; // [!code highlight]
+let mut resumed = runtime.js.restore(&bytes)?; // [!code highlight]
 let id = resumed.state().pending[0].id();
 
 let state = resumed.resolve(id, "approved")?;
@@ -303,11 +303,11 @@ assert_eq!(
 ```swift
 // Save a waiting cell, release it, then answer after restore.
 // [!code highlight:3]
-let bytes = try sandbox.js
+let bytes = try runtime.js
   .spawn("text(await tools.approve('refund 1042'))")
   .snapshot()
 
-let resumed = try sandbox.js.restore(bytes) // [!code highlight]
+let resumed = try runtime.js.restore(bytes) // [!code highlight]
 let id = resumed.state.pending[0].id
 
 let state = try resumed.resolve(id, "approved")

@@ -5,12 +5,12 @@ use std::{
     pin::pin,
     task::{Context, Poll, Waker},
 };
-use zembed::{Output, Sandbox, SessionOptions, sandbox};
+use zembed::{Output, Runtime, SessionOptions, runtime};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut js = sandbox::JavaScriptOptions::default();
+    let mut js = runtime::JavaScriptOptions::default();
     js.limits.max_checks = Some(10);
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         env: [
             ("LABEL".into(), "hello".into()),
             ("OTHER".into(), "private".into()),
@@ -18,18 +18,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .into(),
         tools: vec![
             js.into(),
-            sandbox::tool("market").action("echo", |_, value| async move { Ok(value) }),
+            runtime::tool("market").action("echo", |_, value| async move { Ok(value) }),
         ],
         ..Default::default()
     })?;
-    let mut session = sandbox.js.session().create(SessionOptions::default())?;
+    let mut session = runtime.js.session().create(SessionOptions::default())?;
     let turn = block(session.exec("text(await tools.market.echo('hello'))"))??;
     assert_eq!(turn.output, [Output::Text("hello".into())]);
     // A scope keeps only LABEL, so Node runs read no other variable.
     #[cfg(feature = "node")]
     {
-        let view = sandbox.scope(sandbox::Scope {
-            permissions: Some(sandbox::files::Permissions {
+        let view = runtime.scope(runtime::Scope {
+            permissions: Some(runtime::files::Permissions {
                 env: Some(vec!["LABEL".into()]),
                 ..Default::default()
             }),

@@ -1,9 +1,9 @@
 # 005. Durable store
 
-**`Sandbox.Store` persists immutable blocks and atomically selects one machine head.**
+**`Runtime.Store` persists immutable blocks and atomically selects one machine head.**
 
 The SDK restores private files, guarded edit receipts and network receipts. Jobs, live mounts
-and browser persistence remain proposals. JavaScript starts fresh after `Sandbox.restore`.
+and browser persistence remain proposals. JavaScript starts fresh after `Runtime.restore`.
 
 ## Motivation
 
@@ -15,9 +15,9 @@ cannot authorize a second send.
 
 ### Machine identity
 
-`Sandbox.create()` starts fresh in memory. Pass `store` to recover private `/work`
-across owners. With a store, `Sandbox.create` and `Sandbox.restore` select `default` within its tenant
-unless the host specifies `id`. The owner exposes the resolved name as read-only `sandbox.id`.
+`Runtime.create()` starts fresh in memory. Pass `store` to recover private `/work`
+across owners. With a store, `Runtime.create` and `Runtime.restore` select `default` within its tenant
+unless the host specifies `id`. The owner exposes the resolved name as read-only `runtime.id`.
 
 Each machine in a shared store has its own `/work` and receipts. Use the same machine ID,
 working directory and file grants for creation and restore. A new claim invalidates the old
@@ -25,9 +25,9 @@ owner's file access. It cannot cancel an external operation.
 
 | Call | Selected machine | Guard |
 | --- | --- | --- |
-| `Sandbox.create()` | A new private tree on every call | No store, ID or restore handle. |
-| `Sandbox.create({ store })` | `default` | Create only. An existing machine returns `already-exists`. |
-| `Sandbox.restore({ store })` | `default` | Claim only. Absence returns `not-found`, even with one named machine. |
+| `Runtime.create()` | A new private tree on every call | No store, ID or restore handle. |
+| `Runtime.create({ store })` | `default` | Create only. An existing machine returns `already-exists`. |
+| `Runtime.restore({ store })` | `default` | Claim only. Absence returns `not-found`, even with one named machine. |
 | Either call with `{ id, store }` | Exactly `id` | Apply the same guard to that name only. |
 
 Resolve the ID before any adapter call. Reject an empty or malformed string, `null` or an ID
@@ -59,7 +59,7 @@ those commits, reconcile by effect ID. Never infer success from a head swap or r
 
 ### Built-in stores
 
-The [`zembed/stores` factories](../../../bindings/ts/src/stores/index.ts) live in the host. Importing `Sandbox` adds
+The [`zembed/stores` factories](../../../bindings/ts/src/stores/index.ts) live in the host. Importing `Runtime` adds
 no database driver to the engine or Wasm image. All stores use the same four operations.
 The lifetime of the backing data determines which failures a machine can survive.
 
@@ -81,7 +81,7 @@ Keep blocking SQLite calls off the driver loop. A lock holder may need that loop
 the lock. Bound waits by the remaining deadline. Retry a lock refusal only when the transaction
 could not have committed.
 
-`sandbox.close()` never deletes a machine or closes a shared store. After the last owner stops,
+`runtime.close()` never deletes a machine or closes a shared store. After the last owner stops,
 the host closes its SQLite connection or calls `store.close()` on the IndexedDB adapter.
 On `versionchange`, close old browser connections. Reopen and validate before another claim.
 
@@ -99,7 +99,7 @@ in the first set of factories.
 
 ### Four operations
 
-The [adapter types](../../../bindings/ts/src/Sandbox.ts) describe the host boundary. The driver owns the checkpoint
+The [adapter types](../../../bindings/ts/src/Runtime.ts) describe the host boundary. The driver owns the checkpoint
 format and recovery decisions. The store sees opaque bytes and tokens. Use the same semantics
 in Zig, Rust and TypeScript.
 
@@ -342,7 +342,7 @@ following separate SQLite experiments define release checks for the production a
 
 The [test adapter](dst/sqlite.ts) trusts local fixtures and keeps two witnesses per instance.
 These checks cover process loss with a surviving database. They do not cover a production
-`Sandbox`, power loss, rollback, replication, remote fencing or portable shell and Python stacks.
+`Runtime`, power loss, rollback, replication, remote fencing or portable shell and Python stacks.
 
 ## References
 

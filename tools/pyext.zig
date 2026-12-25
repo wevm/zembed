@@ -3,7 +3,7 @@
 //!
 //! DIR holds the extensions' build directories, SITE the pure-Python packages (numpy, pandas,
 //! dateutil, tzdata and six), and TESTS the upstream trees of numpy and pandas, whose test
-//! directories the packages in SITE lack. The tool seeds one sandbox with those files and
+//! directories the packages in SITE lack. The tool seeds one runtime with those files and
 //! `tests/python/ext/runner.py`, then runs each test module of `modules.txt` in a fresh
 //! Python run, which prints one line per test.
 //!
@@ -27,7 +27,7 @@ const Bytes = []const u8;
 
 const Str = extern struct { ptr: ?[*]const u8, len: usize };
 const Buf = extern struct { ptr: ?[*]u8 = null, len: usize = 0 };
-const Sandbox = opaque {};
+const Runtime = opaque {};
 const Job = opaque {};
 const Host = extern struct {
     size: u32,
@@ -39,10 +39,10 @@ const Host = extern struct {
     sync_tool: ?*const anyopaque = null,
     backend: ?*const anyopaque = null,
 };
-extern fn zembed_sandbox_create(options: Str, host: *const Host, out: *?*Sandbox) i32;
-extern fn zembed_sandbox_py(view: *Sandbox, source: Str, options: Str, out: *?*Job) i32;
-extern fn zembed_sandbox_fs(view: *Sandbox, action: Str, input: Str, out: *Buf) i32;
-extern fn zembed_sandbox_fs_bytes(view: *Sandbox, action: Str, input: Str, data: Str, out: *Buf) i32;
+extern fn zembed_runtime_create(options: Str, host: *const Host, out: *?*Runtime) i32;
+extern fn zembed_runtime_py(view: *Runtime, source: Str, options: Str, out: *?*Job) i32;
+extern fn zembed_runtime_fs(view: *Runtime, action: Str, input: Str, out: *Buf) i32;
+extern fn zembed_runtime_fs_bytes(view: *Runtime, action: Str, input: Str, data: Str, out: *Buf) i32;
 extern fn zembed_job_step(job: *Job, out: *Buf) i32;
 extern fn zembed_job_result(job: *Job, out: *Buf) i32;
 extern fn zembed_free(buf: Buf) void;
@@ -64,7 +64,7 @@ fn str(b: Bytes) Str {
 const Seeder = struct {
     io: std.Io,
     arena: Allocator,
-    sandbox: *Sandbox,
+    runtime: *Runtime,
     made: std.StringHashMapUnmanaged(void) = .empty,
 
     /// Write `data` at `/work/site/rel`, making its directory once.
@@ -75,12 +75,12 @@ const Seeder = struct {
             try s.made.put(s.arena, try s.arena.dupe(u8, dir), {});
             const input = try s.arena.print("{{\"path\":\"/work/site/{s}\",\"recursive\":true}}", .{dir});
             var out: Buf = .{};
-            _ = zembed_sandbox_fs(s.sandbox, str("mkdir"), str(input), &out);
+            _ = zembed_runtime_fs(s.runtime, str("mkdir"), str(input), &out);
             zembed_free(out);
         }
         const input = try s.arena.print("{{\"path\":\"/work/site/{s}\"}}", .{rel});
         var out: Buf = .{};
-        const code = zembed_sandbox_fs_bytes(s.sandbox, str("writeFile"), str(input), str(data), &out);
+        const code = zembed_runtime_fs_bytes(s.runtime, str("writeFile"), str(input), str(data), &out);
         zembed_free(out);
         if (code != 0) return error.Seed;
     }
@@ -127,7 +127,7 @@ const Outcome = struct {
 
 /// Run one test module in a fresh Python run and return what it printed, with a closing
 /// line that names its exit code.
-fn runModule(arena: Allocator, sandbox: *Sandbox, module: Bytes) !Bytes {
+fn runModule(arena: Allocator, runtime: *Runtime, module: Bytes) !Bytes {
     assert(module.len > 0);
     const source = try arena.print(
         \\import sys
@@ -135,7 +135,7 @@ fn runModule(arena: Allocator, sandbox: *Sandbox, module: Bytes) !Bytes {
         \\exec(compile(open("/work/runner.py").read(), "/work/runner.py", "exec"), {{"__name__": "__main__", "lines_path": "/work/lines.txt"}})
     , .{module});
     var job: ?*Job = null;
-    if (zembed_sandbox_py(sandbox, str(source), str(""), &job) != 0) return error.Py;
+    if (zembed_runtime_py(runtime, str(source), str(""), &job) != 0) return error.Py;
     var steps: u64 = 0;
     while (steps < max_steps) : (steps += 1) {
         var progress: Buf = .{};
@@ -150,7 +150,7 @@ fn runModule(arena: Allocator, sandbox: *Sandbox, module: Bytes) !Bytes {
         // A run that hit its fuel or memory limit returns no output, so the lines the runner
         // also wrote to a file score the tests that finished before it.
         var lines: Buf = .{};
-        const code = zembed_sandbox_fs_bytes(sandbox, str("readFile"), str("{\"path\":\"/work/lines.txt\"}"), str(""), &lines);
+        const code = zembed_runtime_fs_bytes(runtime, str("readFile"), str("{\"path\":\"/work/lines.txt\"}"), str(""), &lines);
         defer zembed_free(lines);
         const text = if (code == 0 and lines.ptr != null) try arena.dupe(u8, lines.ptr.?[0..lines.len]) else "";
         return arena.print("{s}\n\x1eDONE no result, a limit stopped the run\n", .{text});
@@ -165,23 +165,23 @@ fn runModule(arena: Allocator, sandbox: *Sandbox, module: Bytes) !Bytes {
     return arena.print("{s}\n\x1eDONE exit {d} {s}\n", .{ parsed.stdout, parsed.exitCode, flat });
 }
 
-/// The child's side: seed a sandbox, run one module and write its lines to `out_path`.
+/// The child's side: seed a runtime, run one module and write its lines to `out_path`.
 /// numpy's extension initializes once per process, so each module runs in its own process.
 fn childMain(io: std.Io, arena: Allocator, root: Bytes, site: Bytes, trees: Bytes, module: Bytes, out_path: Bytes) !void {
     const host: Host = .{ .size = @sizeOf(Host) };
-    var sandbox: ?*Sandbox = null;
-    if (zembed_sandbox_create(str(options_json), &host, &sandbox) != 0) return error.Create;
-    var seeder: Seeder = .{ .io = io, .arena = arena, .sandbox = sandbox.? };
+    var runtime: ?*Runtime = null;
+    if (zembed_runtime_create(str(options_json), &host, &runtime) != 0) return error.Create;
+    var seeder: Seeder = .{ .io = io, .arena = arena, .runtime = runtime.? };
     var seeded: u32 = 0;
     for (packages) |p| seeded += try seeder.tree(site, p, &anyFile);
     for ([_]Bytes{ "numpy", "pandas" }) |p| seeded += try seeder.tree(trees, p, &testFile);
     assert(seeded > 0);
     const runner = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ root, "runner.py" }), arena, .limited(1 << 20));
     var out_buf: Buf = .{};
-    const code = zembed_sandbox_fs_bytes(sandbox.?, str("writeFile"), str("{\"path\":\"/work/runner.py\"}"), str(runner), &out_buf);
+    const code = zembed_runtime_fs_bytes(runtime.?, str("writeFile"), str("{\"path\":\"/work/runner.py\"}"), str(runner), &out_buf);
     zembed_free(out_buf);
     if (code != 0) return error.Seed;
-    const text = try runModule(arena, sandbox.?, module);
+    const text = try runModule(arena, runtime.?, module);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = out_path, .data = text });
 }
 

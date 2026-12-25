@@ -1,23 +1,23 @@
-//! Let the sandbox run its own tools and answer only the calls the harness owns.
+//! Let the runtime run its own tools and answer only the calls the harness owns.
 mod support;
 use std::io::{self, Write};
-use zembed::{Call, Output, Sandbox, Value, json, sandbox};
+use zembed::{Call, Output, Runtime, Value, json, runtime};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     support::block_on(run())
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::create(sandbox::Create {
+    let runtime = Runtime::create(runtime::Create {
         tools: vec![
-            sandbox::javascript(),
-            sandbox::tool("weather").action("today", |_, _: Value| async { Ok(json!("sunny")) }),
+            runtime::javascript(),
+            runtime::tool("weather").action("today", |_, _: Value| async { Ok(json!("sunny")) }),
         ],
         ..Default::default()
     })?;
 
-    // The sandbox supplies `weather`, so `next` runs it. `approve` reaches the harness.
-    let mut cell = sandbox.js.spawn(
+    // The runtime supplies `weather`, so `next` runs it. `approve` reaches the harness.
+    let mut cell = runtime.js.spawn(
         "const sky = await tools.weather.today()
          const ok = await tools.approve({ plan: 'picnic', sky })
          text(ok ? 'picnic is on' : 'stay in')",

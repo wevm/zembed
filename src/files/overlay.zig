@@ -52,7 +52,7 @@ pub const Overlay = struct {
     /// Publishes each edit of the private volume, as a store's owner does. Null keeps edits
     /// in memory only.
     commit: ?Commit = null,
-    /// The sandbox clock the mounting volume sent last, which stamps private edits.
+    /// The runtime clock the mounting volume sent last, which stamps private edits.
     now: i64 = 0,
     /// Paths for the calls that run on every lookup. A stack buffer of that size costs a
     /// 4 KiB fill per call in ReleaseSafe. Each function owns its buffers, and none of them

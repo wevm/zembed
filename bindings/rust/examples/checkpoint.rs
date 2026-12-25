@@ -1,15 +1,15 @@
 //! Resume an order when its freight quote arrives.
 mod support;
-use zembed::{Reply, Sandbox, json};
+use zembed::{Reply, Runtime, json};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     support::block_on(run())
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
+    let runtime = Runtime::new()?;
     let (id, checkpoint) = {
-        let mut order = sandbox.js.spawn(
+        let mut order = runtime.js.spawn(
             "const subtotal = 48
              return subtotal + await tools.freight('Lisbon')",
         )?;
@@ -18,7 +18,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         (id, order.checkpoint()?)
     };
 
-    let mut resumed = sandbox.js.restore_checkpoint(
+    let mut resumed = runtime.js.restore_checkpoint(
         &checkpoint,
         &[Reply::Resolve {
             id,

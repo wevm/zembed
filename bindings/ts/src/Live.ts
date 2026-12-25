@@ -62,7 +62,7 @@ export type Reply = {
 
 /**
  * The host's adapter to the authoritative journal. Each method may return a promise. Throw a
- * `Sandbox.HostError`, or any error whose `code` is `conflict`, `denied`, `fenced`, `invalid`,
+ * `Runtime.HostError`, or any error whose `code` is `conflict`, `denied`, `fenced`, `invalid`,
  * `limit`, `not-found`, `uncertain` or `unsupported`, and the caller receives that code. Any
  * other throw reports `unavailable`.
  */
@@ -71,7 +71,7 @@ export type Worker = {
   binding?: (() => Binding | Promise<Binding>) | undefined
   /**
    * Verify the binding and grants, fence every older epoch and return a positive epoch.
-   * Without it, the core issues epochs and fences older sessions of this sandbox itself. The
+   * Without it, the core issues epochs and fences older sessions of this runtime itself. The
    * expected binding is `undefined` for a mount without one.
    */
   claim?: ((expected: Binding | undefined, grants: Grants) => number | Promise<number>) | undefined
@@ -116,7 +116,7 @@ export type Action =
   | 'uncertain'
 
 /**
- * The decision a worker applies within its transaction, as the sandbox core computes it. An
+ * The decision a worker applies within its transaction, as the runtime core computes it. An
  * exact request matches the journal entry in full: path, operation, bytes and revision. Each
  * call loads the core module, so pass `module` to reuse a compiled one.
  * @example
@@ -158,7 +158,7 @@ export declare namespace decide {
     readonly epoch: boolean
     /** Whether the request matches the journal entry in full. */
     readonly exact: boolean
-    /** A compiled sandbox core module to reuse. */
+    /** A compiled runtime core module to reuse. */
     readonly module?: WebAssembly.Module | undefined
     /** The journal entry under the request's ID. */
     readonly record: Record

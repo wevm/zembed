@@ -1,5 +1,5 @@
 // Host storage through the Swift API: mounts beside the private tree, read-only backends whose
-// edits the sandbox keeps, and a store that keeps those edits across restore.
+// edits the runtime keeps, and a store that keeps those edits across restore.
 import Foundation
 import Testing
 import Zembed
@@ -96,24 +96,24 @@ final class Memory: Backend, @unchecked Sendable {
   let app = Memory(["/a.ts": "A"])
   let docs = Memory()
   await #expect(throws: HostError.unsupported) {
-    try await Sandbox.create(Create(store: try Store.memory(), tools: [fs(mounts: ["/repo": app])]))
+    try await Runtime.create(Create(store: try Store.memory(), tools: [fs(mounts: ["/repo": app])]))
   }
-  let sandbox = try await Sandbox.create(
+  let runtime = try await Runtime.create(
     Create(tools: [javascript(), fs(mounts: ["/repos/app": app, "/repos/app/docs": docs])], cwd: "/repos/app"))
-  #expect(try await sandbox.fs.readFile("a.ts", encoding: "utf8") == "A")
-  try await sandbox.fs.writeFile("docs/guide.md", "D")
+  #expect(try await runtime.fs.readFile("a.ts", encoding: "utf8") == "A")
+  try await runtime.fs.writeFile("docs/guide.md", "D")
   #expect(docs.text("/guide.md") == "D")
-  #expect(try await sandbox.fs.readdir("/repos/app") == ["a.ts", "docs"])
-  #expect(try await sandbox.fs.readdir("/") == ["repos", "work"])
+  #expect(try await runtime.fs.readdir("/repos/app") == ["a.ts", "docs"])
+  #expect(try await runtime.fs.readdir("/") == ["repos", "work"])
   // A rename across mounts fails before either side changes. A copy reads and writes.
-  await #expect(throws: HostError.crossDevice) { try await sandbox.fs.rename("a.ts", to: "/work/a.ts") }
-  try await sandbox.fs.copyFile("docs/guide.md", to: "/work/guide.md")
-  #expect(try await sandbox.fs.readFile("/work/guide.md", encoding: "utf8") == "D")
-  await #expect(throws: HostError.busy) { try await sandbox.fs.rm("docs", recursive: true) }
+  await #expect(throws: HostError.crossDevice) { try await runtime.fs.rename("a.ts", to: "/work/a.ts") }
+  try await runtime.fs.copyFile("docs/guide.md", to: "/work/guide.md")
+  #expect(try await runtime.fs.readFile("/work/guide.md", encoding: "utf8") == "D")
+  await #expect(throws: HostError.busy) { try await runtime.fs.rm("docs", recursive: true) }
   // `/repos/app` never serves `/repos/application`, and no path falls through.
-  await #expect(throws: HostError.denied) { try await sandbox.fs.writeFile("/repos/application", "x") }
+  await #expect(throws: HostError.denied) { try await runtime.fs.writeFile("/repos/application", "x") }
   #expect(app.paths == ["/a.ts"])
-  let run = try await sandbox.js.exec(
+  let run = try await runtime.js.exec(
     """
     const codes = []
     for (const call of [() => tools.fs.rename('a.ts', '/work/a.ts'),
@@ -145,11 +145,11 @@ final class Noted: Backend, @unchecked Sendable {
 
 @Test func eachChangeCarriesItsCallsOperationID() async throws {
   let noted = Noted()
-  let sandbox = try await Sandbox.create(Create(tools: [javascript(), fs(backend: noted)]))
+  let runtime = try await Runtime.create(Create(tools: [javascript(), fs(backend: noted)]))
   // A guest's `tools.fs` call takes its call's ID, and a host's own call carries none.
-  let cell = try sandbox.js.spawn("await tools.fs.writeFile({ path: 'b', data: '2' })", SpawnOptions(id: "turn-s"))
+  let cell = try runtime.js.spawn("await tools.fs.writeFile({ path: 'b', data: '2' })", SpawnOptions(id: "turn-s"))
   #expect(try await cell.next() == nil)
-  _ = try await sandbox.fs.writeFile("e", "5")
+  _ = try await runtime.fs.writeFile("e", "5")
   #expect(noted.seen == ["turn-s/1 write /b", " write /e"])
 }
 
@@ -198,21 +198,21 @@ final class Remote: AsyncBackend, @unchecked Sendable {
 @Test func asyncBackendsRunEachCallOnce() async throws {
   let remote = Remote(Memory(["/a.ts": "A", "/c.ts": "C", "/d.ts": "D"]))
   let node = Library.node.linked
-  let sandbox = try await Sandbox.create(
+  let runtime = try await Runtime.create(
     Create(tools: [javascript(JavaScriptOptions(lib: node ? [.node] : [])), fs(mounts: ["/repo": remote])], cwd: "/repo"))
-  #expect(try await sandbox.fs.readFile("a.ts", encoding: "utf8") == "A")
+  #expect(try await runtime.fs.readFile("a.ts", encoding: "utf8") == "A")
   remote.clear()
-  try await sandbox.fs.writeFile("b.ts", "B")
+  try await runtime.fs.writeFile("b.ts", "B")
   #expect(remote.calls.filter { $0 == "write /b.ts" }.count == 1)
   #expect(Set(remote.calls).count == remote.calls.count)
   #expect(remote.files.text("/b.ts") == "B")
   // A guest's async call waits for the answer.
-  let read = try await sandbox.js.exec("text(await tools.fs.readFile('c.ts', 'utf8'))")
+  let read = try await runtime.js.exec("text(await tools.fs.readFile('c.ts', 'utf8'))")
   #expect(read.output == [.text("C")])
   if node {
     // A loaded answer serves sync calls until the next change. A sync call on an unloaded
     // path waits inside the call, and its effect lands once.
-    let run = try await sandbox.js.exec(
+    let run = try await runtime.js.exec(
       """
       const node = require('node:fs')
       const out = [node.readFileSync('c.ts', 'utf8'), node.readFileSync('d.ts', 'utf8')]
@@ -225,34 +225,34 @@ final class Remote: AsyncBackend, @unchecked Sendable {
   }
   #expect(remote.calls.filter { $0 == "read /c.ts" }.count == 1)
   // A refusal that lands later reports its code, as one at once does.
-  await #expect(throws: HostError.busy) { try await sandbox.fs.stat("locked") }
+  await #expect(throws: HostError.busy) { try await runtime.fs.stat("locked") }
 }
 
 @Test func readOnlyMountsKeepEditsInThePrivateTree() async throws {
   let repo = Memory(["/a.ts": "A", "/old.ts": "O", "/docs/guide.md": "G"], readOnly: true, version: "c0ffee")
-  let sandbox = try await Sandbox.create(Create(tools: [fs(mounts: ["/repo": repo])], cwd: "/repo"))
-  try await sandbox.fs.writeFile("a.ts", "B")
-  try await sandbox.fs.rm("old.ts")
-  try await sandbox.fs.mkdir("new")
-  try await sandbox.fs.rename("docs/guide.md", to: "new/guide.md")
+  let runtime = try await Runtime.create(Create(tools: [fs(mounts: ["/repo": repo])], cwd: "/repo"))
+  try await runtime.fs.writeFile("a.ts", "B")
+  try await runtime.fs.rm("old.ts")
+  try await runtime.fs.mkdir("new")
+  try await runtime.fs.rename("docs/guide.md", to: "new/guide.md")
   // A directory the backend holds moves by redirect, so none of its files load.
-  try await sandbox.fs.rename("docs", to: "manual")
+  try await runtime.fs.rename("docs", to: "manual")
   #expect(repo.text("/a.ts") == "A")
   #expect(repo.text("/docs/guide.md") == "G")
-  #expect(try await sandbox.fs.readFile("a.ts", encoding: "utf8") == "B")
-  #expect(try await sandbox.fs.readdir(".") == ["a.ts", "manual", "new"])
-  await #expect(throws: HostError.notFound) { try await sandbox.fs.readFile("old.ts") }
-  let changes = try await sandbox.fs.changes("/repo")
+  #expect(try await runtime.fs.readFile("a.ts", encoding: "utf8") == "B")
+  #expect(try await runtime.fs.readdir(".") == ["a.ts", "manual", "new"])
+  await #expect(throws: HostError.notFound) { try await runtime.fs.readFile("old.ts") }
+  let changes = try await runtime.fs.changes("/repo")
   #expect(
     changes
       == Changes(
         deleted: ["/docs", "/manual/guide.md", "/old.ts"], directories: ["/new"],
         files: ["/a.ts": Array("B".utf8), "/new/guide.md": Array("G".utf8)], moved: ["/manual": "/docs"],
         version: "c0ffee"))
-  await #expect(throws: HostError.notFound) { try await sandbox.fs.changes("/work") }
+  await #expect(throws: HostError.notFound) { try await runtime.fs.changes("/work") }
 
-  // Another sandbox over the same backend reaches the same view by applying the edits.
-  let copy = try await Sandbox.create(Create(tools: [fs(mounts: ["/repo": repo])]))
+  // Another runtime over the same backend reaches the same view by applying the edits.
+  let copy = try await Runtime.create(Create(tools: [fs(mounts: ["/repo": repo])]))
   let base = try await copy.fs.changes("/repo")
   #expect(
     try await copy.fs.apply("/repo", changes, base: base)
@@ -261,7 +261,7 @@ final class Remote: AsyncBackend, @unchecked Sendable {
         version: "c0ffee"))
   #expect(try await copy.fs.readdir("/repo/manual") == [])
   #expect(try await copy.fs.readFile("/repo/new/guide.md", encoding: "utf8") == "G")
-  // A Hand that changed a file this sandbox changed since the base gets a conflict.
+  // A Hand that changed a file this runtime changed since the base gets a conflict.
   try await copy.fs.writeFile("/repo/a.ts", "C")
   var hand = changes
   hand.files["/a.ts"] = Array("D".utf8)
@@ -279,12 +279,12 @@ final class Remote: AsyncBackend, @unchecked Sendable {
   let store = try Store.memory()
   let options = Create(store: store, tools: [fs(mounts: ["/repo": repo])])
   do {
-    let first = try await Sandbox.create(options)
+    let first = try await Runtime.create(options)
     try await first.fs.writeFile("/repo/a.ts", "kept")
     try await first.fs.rm("/repo/old.ts")
     first.close()
   }
-  let next = try await Sandbox.restore(options)
+  let next = try await Runtime.restore(options)
   #expect(try await next.fs.readFile("/repo/a.ts", encoding: "utf8") == "kept")
   await #expect(throws: HostError.notFound) { try await next.fs.access("/repo/old.ts") }
   #expect(repo.text("/a.ts") == "A")
@@ -327,17 +327,17 @@ final class RecordedGitHub: @unchecked Sendable {
   let recorded = RecordedGitHub()
   let repo = GitHub(
     Repository(owner: "wevm", repo: "demo", ref: "main", preload: ["*.md"]), fetch: recorded.fetch)
-  let sandbox = try await Sandbox.create(Create(tools: [fs(mounts: ["/repo": repo])], cwd: "/repo"))
+  let runtime = try await Runtime.create(Create(tools: [fs(mounts: ["/repo": repo])], cwd: "/repo"))
   // Create pinned the commit, loaded the tree, and preloaded the README.
   let (api, raw, commit) = (RecordedGitHub.api, RecordedGitHub.raw, RecordedGitHub.commit)
   #expect(recorded.urls == ["\(api)/commits/main", "\(api)/git/trees/\(commit)?recursive=1", "\(raw)/README.md"])
-  #expect(try await sandbox.fs.readdir(".") == ["README.md", "src"])
-  #expect(try await sandbox.fs.readFile("README.md", encoding: "utf8") == "hi\n")
-  #expect(try await sandbox.fs.readFile("src/a.ts", encoding: "utf8") == "export const a = 1\n")
-  #expect(try await sandbox.fs.readFile("src/a.ts", encoding: "utf8") == "export const a = 1\n")
+  #expect(try await runtime.fs.readdir(".") == ["README.md", "src"])
+  #expect(try await runtime.fs.readFile("README.md", encoding: "utf8") == "hi\n")
+  #expect(try await runtime.fs.readFile("src/a.ts", encoding: "utf8") == "export const a = 1\n")
+  #expect(try await runtime.fs.readFile("src/a.ts", encoding: "utf8") == "export const a = 1\n")
   #expect(recorded.urls.count == 4)
-  try await sandbox.fs.writeFile("README.md", "edited")
-  let changes = try await sandbox.fs.changes("/repo")
+  try await runtime.fs.writeFile("README.md", "edited")
+  let changes = try await runtime.fs.changes("/repo")
   #expect(changes.version == commit)
   #expect(changes.files == ["/README.md": Array("edited".utf8)])
 
@@ -345,7 +345,7 @@ final class RecordedGitHub: @unchecked Sendable {
   let missing = RecordedGitHub()
   let gone = GitHub(Repository(owner: "wevm", repo: "gone", token: "t0k"), fetch: missing.fetch)
   await #expect(throws: HostError.notFound) {
-    try await Sandbox.create(Create(tools: [fs(mounts: ["/gone": gone])]))
+    try await Runtime.create(Create(tools: [fs(mounts: ["/gone": gone])]))
   }
   #expect(missing.urls == ["https://api.github.com/repos/wevm/gone/commits/HEAD"])
   #expect(missing.auths == ["Bearer t0k"])

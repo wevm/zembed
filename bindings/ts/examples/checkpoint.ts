@@ -1,15 +1,15 @@
 /** Resume an order when its freight quote arrives. @module */
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
-using order = sandbox.js.spawn(`
+await using runtime = await Runtime.create()
+using order = runtime.js.spawn(`
   const subtotal = 48
   return subtotal + await tools.freight('Lisbon')`)
 
 const { id } = (await order.next())!.pending[0]!
 const checkpoint = await order.checkpoint()
 
-using resumed = sandbox.js.restore({ checkpoint, replies: [{ id, value: 7 }] })
+using resumed = runtime.js.restore({ checkpoint, replies: [{ id, value: 7 }] })
 await resumed.next()
 
 const result = resumed.result

@@ -1,6 +1,6 @@
 # 008. Live mounts
 
-**One outside worker owns a live mount's files, revisions and effect journal, independently of the sandbox's private head.**
+**One outside worker owns a live mount's files, revisions and effect journal, independently of the runtime's private head.**
 
 ## Motivation
 
@@ -10,18 +10,18 @@ Restoring private files must never rewind another owner's workspace. A reply des
 
 ```text
 fs({ mounts: { '/w': live } })   guest and Node calls -> Denied
-sandbox.fs.claim('/w')  -> binding check -> worker.claim(binding, grants) -> epoch
+runtime.fs.claim('/w')  -> binding check -> worker.claim(binding, grants) -> epoch
 session.execute(effect) -> guard -> binding check -> worker.execute(epoch, effect)
                                                      | saved  -> original reply
                                                      | intent -> uncertain
                                                      | vacant -> conditional commit
 ```
 
-A live mount sits in `fs({ mounts })` beside backends, so one routing rule applies. A rename into or out of it fails with `EXDEV`, and removing its mount point fails with `EBUSY`. Guest calls, Node `fs` and the shell never reach the worker: each fails with `Denied`. Only the host's `sandbox.fs.claim(mount)` returns a session.
+A live mount sits in `fs({ mounts })` beside backends, so one routing rule applies. A rename into or out of it fails with `EXDEV`, and removing its mount point fails with `EBUSY`. Guest calls, Node `fs` and the shell never reach the worker: each fails with `Denied`. Only the host's `runtime.fs.claim(mount)` returns a session.
 
 Creation claims nothing. A claim compares tenant, provider, workspace and incarnation against the worker's binding before and after the worker advances the epoch. A revision change alone does not change identity. A worker must reject exhausted epochs without wrapping.
 
-A worker needs only `execute`, and the mount's binding is optional. A mount without a binding, a worker without `binding`, or one that answers it with `Unsupported` skips the identity check, and a claim then receives no expected binding. A worker without `claim` takes the core's epochs: the core counts past the last epoch it saw, refuses an exhausted counter with `Limit`, and fails an older session's effect with `Fenced` before it reaches the worker. That fencing holds within one sandbox. The core keeps each `Unsupported` answer per mount, so it asks each hook at most once.
+A worker needs only `execute`, and the mount's binding is optional. A mount without a binding, a worker without `binding`, or one that answers it with `Unsupported` skips the identity check, and a claim then receives no expected binding. A worker without `claim` takes the core's epochs: the core counts past the last epoch it saw, refuses an exhausted counter with `Limit`, and fails an older session's effect with `Fenced` before it reaches the worker. That fencing holds within one runtime. The core keeps each `Unsupported` answer per mount, so it asks each hook at most once.
 
 The claiming view's own permissions grant the mount. A read needs a read grant on the file. An append or a replacement needs read and write grants, since its reply holds the file's bytes. A view without the fs tool claims nothing. A scope only narrows permissions, and the mount's byte cap never grows.
 
@@ -35,7 +35,7 @@ A bulk call runs in order with stable per-file IDs and stops at the first failur
 
 A worker that answers later replies `Pending` through the backend callback, as an async fs backend does. The claim or effect fails with `Pending`, and the same call retried after the answer lands continues from the recorded answers. The worker sees each request once.
 
-A backend without change calls mounts under a copy-on-write overlay that keeps the sandbox's edits in memory. A directory made where the backend holds nothing is opaque, as a pure upper directory in Linux overlayfs. No lookup at or below it reaches the backend, so files the backend gains there later stay hidden. A copied-up directory still shows the backend's entries. A redirect below an opaque directory maps its own subtree to the backend.
+A backend without change calls mounts under a copy-on-write overlay that keeps the runtime's edits in memory. A directory made where the backend holds nothing is opaque, as a pure upper directory in Linux overlayfs. No lookup at or below it reaches the backend, so files the backend gains there later stay hidden. A copied-up directory still shows the backend's entries. A redirect below an opaque directory maps its own subtree to the backend.
 
 ## Laws and invariants
 

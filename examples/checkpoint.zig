@@ -3,10 +3,10 @@ const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
-    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
-    defer sandbox.deinit();
+    var runtime = try sdk.Runtime.create(init.gpa, init.io, .{});
+    defer runtime.deinit();
     const id, const checkpoint = save: {
-        var order = try sandbox.js.spawn(
+        var order = try runtime.js.spawn(
             \\const subtotal = 48
             \\return subtotal + await tools.freight('Lisbon')
         , .{});
@@ -16,7 +16,7 @@ pub fn main(init: std.process.Init) !void {
     };
     defer init.gpa.free(checkpoint);
 
-    var resumed = try sandbox.js.restoreCheckpoint(checkpoint, &.{
+    var resumed = try runtime.js.restoreCheckpoint(checkpoint, &.{
         .{ .resolve = .{ .id = id, .value = "7" } },
     });
     defer resumed.deinit();

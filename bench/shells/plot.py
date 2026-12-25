@@ -52,7 +52,7 @@ def medians(records):
         out[key] = {f: median(float(r[f]) for r in runs)
                     for f in ('wall_ms', 'cpu_ms', 'rss_kib', 'create_ms', 'exec_ms', 'warm_ms')}
         out[key]['runs'] = len(runs)
-        # Startup counts the sandbox's creation: the first run's, or the median later run's.
+        # Startup counts the runtime's creation: the first run's, or the median later run's.
         start = out[key]['create_ms'] + out[key]['exec_ms']
         out[key]['start_ms'] = out[key]['warm_ms'] or start
     return out
@@ -169,7 +169,7 @@ def main():
     print('# Shell benchmark medians')
     headline(info, meta)
     print()
-    print('Script time excludes process start and sandbox creation, except on native bash,')
+    print('Script time excludes process start and runtime creation, except on native bash,')
     print('dash and psh, which run each script as a process. `fails` marks a result that')
     print('differs from bash 5.3 or a run over 60 s. `n/a` marks a shell without the syntax.')
     groups = defaultdict(dict)

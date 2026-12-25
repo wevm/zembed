@@ -2,8 +2,8 @@
 //!
 //! bench-python-host SCRIPT
 //!
-//! Creates a sandbox with `python()` at the SDK's ceilings, 10 billion fuel and a 64 MiB heap,
-//! and runs SCRIPT with `sandbox.py.exec`. The script's stdout and stderr go to this process's,
+//! Creates a runtime with `python()` at the SDK's ceilings, 10 billion fuel and a 64 MiB heap,
+//! and runs SCRIPT with `runtime.py.exec`. The script's stdout and stderr go to this process's,
 //! and its status becomes the exit code. The runner times the process from spawn to exit.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -21,12 +21,12 @@ pub fn main(init: std.process.Init) !void {
     assert(source.len > 0);
 
     // The allocator `zembed-cell` ships with, not the checking one ReleaseSafe hands `main`.
-    var sandbox = try sdk.Sandbox.create(std.heap.smp_allocator, io, .{
+    var runtime = try sdk.Runtime.create(std.heap.smp_allocator, io, .{
         .limits = .{ .fuel = 10_000_000_000 },
         .tools = &.{sdk.python()},
     });
-    defer sandbox.deinit();
-    var result = try sandbox.py.exec(source, .{});
+    defer runtime.deinit();
+    var result = try runtime.py.exec(source, .{});
     defer result.deinit();
     assert(result.stdout.len + result.stderr.len <= result.bytes.len);
 

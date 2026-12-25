@@ -1,5 +1,5 @@
 //! Check guest `fetch` hops against exact HTTPS host grants and resolve redirects. The
-//! sandbox applies these rules before a transport sees a hop, as the TypeScript and Rust
+//! runtime applies these rules before a transport sees a hop, as the TypeScript and Rust
 //! hosts do. Only the authority decides a grant, so paths stay unnormalized.
 const std = @import("std");
 const assert = std.debug.assert;

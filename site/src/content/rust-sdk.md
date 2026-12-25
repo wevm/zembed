@@ -1,6 +1,6 @@
 # Rust SDK
 
-The Rust SDK runs the sandbox natively and on `wasm32-unknown-unknown`, with edition 2024.
+The Rust SDK runs Zembed natively and on `wasm32-unknown-unknown`, with edition 2024.
 
 Features choose what the build links. Creation returns `HostError::Unsupported` for a library in `JavaScriptOptions::lib` that the build lacks.
 
@@ -9,7 +9,7 @@ Features choose what the build links. Creation returns `HostError::Unsupported` 
 |`web`|The Web library, such as `TextEncoder`|
 |`node`|The Node library, which includes `web`|
 |`intl`|`Intl` and `Temporal`|
-|`sqlite`|`sandbox::Store::sqlite` for [persistence](#persistence)|
+|`sqlite`|`runtime::Store::sqlite` for [persistence](#persistence)|
 
 **Prebuilt cores.** The build script downloads the release's core for Linux, macOS 11 or Windows on x86-64 or ARM64. It checks the SHA-256 pinned in `cores.sha256`, and a mismatch fails the build.
 
@@ -33,12 +33,12 @@ ZEMBED_LIB_DIR=vendor/zembed cargo build --locked --offline --release
 
 ```rust
 // Register two actions on one tool, then await the run.
-use zembed::{Output, Sandbox, json, sandbox};
+use zembed::{Output, Runtime, json, runtime};
 
 async fn quote() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::with_tool(
+    let runtime = Runtime::with_tool(
         // [!code highlight:4]
-        sandbox::tool("market")
+        runtime::tool("market")
             .action("price", |_, _: zembed::Value| async {
                 Ok(json!(40))
             })
@@ -47,7 +47,7 @@ async fn quote() -> Result<(), Box<dyn std::error::Error>> {
             }),
     )?;
 
-    let run = sandbox
+    let run = runtime
         .js
         .exec(
             "
@@ -61,16 +61,16 @@ async fn quote() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
     assert_eq!(run.output, [Output::Text("42".into())]);
-    sandbox.close();
+    runtime.close();
     Ok(())
 }
 ```
 
-The script prints `42`. `sandbox.close()` stops any remaining runs.
+The script prints `42`. `runtime.close()` stops any remaining runs.
 
 ```sh
-# Run the sandbox example from the zembed checkout.
-cargo run --example sandbox
+# Run the runtime example from the zembed checkout.
+cargo run --example runtime
 ```
 
 > **More programs**

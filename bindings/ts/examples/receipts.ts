@@ -1,5 +1,5 @@
 /** Apply each backend change once, keyed on the operation ID of the guest call that made it. @module */
-import { Sandbox } from 'zembed'
+import { Runtime } from 'zembed'
 import { fs, javascript } from 'zembed/tools'
 
 const invoices = new Map<string, Uint8Array>()
@@ -8,7 +8,7 @@ const missing = () => {
   throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
 }
 
-await using sandbox = await Sandbox.create({
+await using runtime = await Runtime.create({
   tools: [
     javascript({ lib: ['node'] }),
     fs({
@@ -27,7 +27,7 @@ await using sandbox = await Sandbox.create({
   ],
 })
 
-const cell = sandbox.js.spawn(`require('node:fs').writeFileSync('invoice', 'paid')`, {
+const cell = runtime.js.spawn(`require('node:fs').writeFileSync('invoice', 'paid')`, {
   id: 'turn-7',
 })
 console.log([...receipts]) // [ 'turn-7#1 /invoice' ]

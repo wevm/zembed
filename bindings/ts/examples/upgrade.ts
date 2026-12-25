@@ -1,22 +1,22 @@
 /** Quote an order again when another release wrote its checkpoint. @module */
-import { Errors, Sandbox } from 'zembed'
+import { Errors, Runtime } from 'zembed'
 
-await using sandbox = await Sandbox.create()
+await using runtime = await Runtime.create()
 const order = `
   const subtotal = 48
   return subtotal + await tools.freight('Lisbon')`
-using saved = sandbox.js.spawn(order)
+using saved = runtime.js.spawn(order)
 await saved.next()
 const checkpoint = await saved.checkpoint()
 checkpoint[3] = 0x34 // The format byte the previous release wrote.
 
 using resumed = (() => {
   try {
-    return sandbox.js.restore({ checkpoint })
+    return runtime.js.restore({ checkpoint })
   } catch (error) {
     if (!(error instanceof Errors.IncompatibleError)) throw error
     console.log(error.reason) // format
-    return sandbox.js.spawn(order)
+    return runtime.js.spawn(order)
   }
 })()
 const { id } = (await resumed.next())!.pending[0]!

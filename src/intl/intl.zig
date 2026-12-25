@@ -40,7 +40,7 @@ const Spec = spec_mod.Spec;
 const Out = spec_mod.Out;
 
 /// The entry a bare native cell's `%Intl%` native calls, over every locale a native build
-/// embeds. Returns the reply's length in `out`, or null when `out` is too small. A sandbox's
+/// embeds. Returns the reply's length in `out`, or null when `out` is too small. A runtime's
 /// cell calls `callWith` over its `data.Set` instead.
 pub fn call(args: []const []const u8, out: []u8) ?u32 {
     return callWith(data.embedded, args, out);

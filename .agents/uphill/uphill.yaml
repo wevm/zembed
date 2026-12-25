@@ -122,7 +122,7 @@ wasm:
 
 shells:
   title: "Shells"
-  description: "Run shell scripts in Zembed's sandbox through the native Zig SDK: startup, interpreter work, agent tools, pipelines, and errors."
+  description: "Run shell scripts in Zembed's runtime through the native Zig SDK: startup, interpreter work, agent tools, pipelines, and errors."
   # `zig build shell-metrics` runs the cases bench/shells/cases.txt marks `metric`, each in a fresh
   # process, and checks stdout and status against bash 5.3. A case that differs writes no value. A
   # revision without the shell benchmark records nothing.
@@ -136,15 +136,15 @@ shells:
     else
       "${ZIG:-zig}" build shell-metrics -j4
     fi
-  # Sandbox creation and the script for a cold case, or the median later run for a warm one.
+  # Runtime creation and the script for a cold case, or the median later run for a warm one.
   shell-exec:
     title: "Shell execution"
-    description: "Run each shell workload within its budget. Create the sandbox and start the script without filling memory it does not use."
+    description: "Run each shell workload within its budget. Create the runtime and start the script without filling memory it does not use."
   # Spawn to exit of the host process, including seeding the fixture's files.
   shell-wall:
     title: "Shell wall time"
     weight: 0
-    description: "Bound each shell workload's time from spawn to exit, including the files the sandbox seeds."
+    description: "Bound each shell workload's time from spawn to exit, including the files the runtime seeds."
   shell-rss:
     title: "Shell peak RSS"
     varies: true

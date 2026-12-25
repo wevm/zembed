@@ -1,5 +1,5 @@
 //! A live mount: one outside worker owns the files below a mount point, their revisions and
-//! the effect journal, independently of the sandbox's private head (specs/core/008-mounts).
+//! the effect journal, independently of the runtime's private head (specs/core/008-mounts).
 //! A claim fences every older owner with a new epoch. Each effect carries a caller-stable ID,
 //! so a retry after a lost reply returns the saved reply instead of running twice.
 //!
@@ -10,7 +10,7 @@
 //! A worker may leave out `binding` and `claim`, or answer either with `Unsupported`. Without
 //! `binding`, the core skips the identity check. Without `claim`, the core issues each epoch
 //! and fences an older session before its effect reaches the worker, which then fences only
-//! within one sandbox. The core keeps each answer in the mount's `State`.
+//! within one runtime. The core keeps each answer in the mount's `State`.
 const std = @import("std");
 const files = @import("files");
 const core = files.live;
@@ -105,7 +105,7 @@ pub const Request = struct {
 /// The file after the effect, at the effect's original position.
 pub const Reply = struct { bytes: Bytes, revision: u32 };
 
-/// The host's adapter to the authoritative journal. The context outlives the sandbox.
+/// The host's adapter to the authoritative journal. The context outlives the runtime.
 pub const Worker = struct {
     context: ?*anyopaque = null,
     /// The identity on the current connection, allocated in the arena. Without it, the core
@@ -155,7 +155,7 @@ pub const State = struct {
 };
 
 /// The claiming view, checked at every step. `check` fails with `Closed` once the view or the
-/// sandbox closes, with `Denied` once it lacks the fs tool, and returns its rights on a path.
+/// runtime closes, with `Denied` once it lacks the fs tool, and returns its rights on a path.
 pub const Gate = struct {
     context: *anyopaque,
     check: *const fn (*anyopaque, Bytes) Error!core.Rights,
