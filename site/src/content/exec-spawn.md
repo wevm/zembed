@@ -83,13 +83,14 @@ let result = runtime
     )
     .await;
 
-// [!code highlight:8]
+// [!code highlight:9]
 assert_eq!(
     result,
     Err(zembed::RunError::Denied {
         tool: "approve".into(),
         output: vec![zembed::Output::Text("sunny".into())],
         stored: Box::default(),
+        logs: vec![],
     })
 );
 ```
@@ -203,9 +204,11 @@ precondition(run.output == [.text("sunny"), .text("true")])
 
 The harness answers `true`, and the result holds `sunny`, then `true`.
 
+**Scripts in other languages continue.** Under `exec`, Python raises an error the source can catch, and the shell returns status 127. Under `spawn`, both yield the call.
+
 **A session turn rejects a missing tool inside the guest.** The guest can catch the error, and the turn continues.
 
-**Use `exec` when the runtime owns every tool.** Use `spawn` when the harness keeps its own checks or needs a [snapshot](#snapshots).
+**Use `exec` when the runtime owns every tool.** Use `spawn` when the harness keeps its own checks, sends commands to a [hand](#hands) or needs a [snapshot](#snapshots).
 
 > **Manual cells**
 >

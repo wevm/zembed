@@ -5,12 +5,15 @@ The shell runs bash scripts on the runtime's [private files](#files) with its ow
 ```mermaid
 flowchart LR
   script["Script"] --> parser["Parser"]
-  parser --> utils["Built-in<br/>utilities"]
+  parser --> utils["Utilities<br/>grep, jq, python3"]
+  parser --> tools["Tools<br/>market.price"]
+  parser --> curl["curl"]
   utils --> files["Private files"]
-  parser -->|"unknown command"| harness["Harness"]
+  curl --> net["Network"]
+  parser -->|"other commands"| harness["Harness"]
 ```
 
-Register it with `sh()`. A script runs as `sh -c SCRIPT` runs in bash 5.3 and returns its exit code, stdout and stderr. The shell implements bash's grammar and builtins, and utilities such as `grep`, `sed`, `awk`, `jq`, `find`, `rg` and `git`. It never starts a host program.
+Register it with `sh()`. A script runs as `sh -c SCRIPT` runs in bash 5.3 and returns its exit code, stdout and stderr. The shell implements bash's grammar and builtins, and utilities such as `grep`, `sed`, `awk`, `jq`, `find`, `rg` and `git`. With [Python](#python) installed, `python3` runs in the same runtime.
 
 **Example: count the errors in a log.** The pipeline keeps the error lines, sorts them into a file and counts them.
 
@@ -83,7 +86,11 @@ precondition(result.stdout == "2\n")
 
 The script prints `2` and writes `errors.txt`, which `runtime.fs` and later runs read.
 
-**Unknown commands.** `sh.exec()` prints `command not found` and returns status 127. A [manual cell](#manual) from `sh.spawn()` yields `sh.command` with `argv`, `cwd`, `env` and `stdin`. The harness resolves `{ status, stdout?, stderr? }`, which pipes and redirects consume as command output.
+**Call tools.** A [custom tool](#custom-tools) is a command named after its action, such as `market.price tea`. It takes one argument, read as JSON, or as text when it is not JSON. Text prints as is, and any other result prints as JSON. A failed call prints its message and returns status 1.
+
+**Fetch.** With a [network](#network) tool, `curl` sends GET requests to the granted hosts. It takes `-f`, `-s`, `-S`, `-L` and `-o`, and refuses other options with status 2.
+
+**Unknown commands.** `sh.exec()` prints `command not found` and returns status 127. A [manual cell](#manual) from `sh.spawn()` yields `sh.command` with `argv`, `cwd`, `env` and `stdin`. `hostCommands` also sends [listed commands](#hands) that the runtime has, such as `grep`. The harness resolves `{ status, stdout?, stderr? }`, which pipes and redirects consume as command output.
 
 **Inspect before running.** `sh.inspect()` parses a script and runs nothing. Each command reports its `kind`: `builtin`, `function`, `utility`, `tool`, `unknown` or `dynamic`. `runnable` holds when every command can run here.
 
@@ -172,10 +179,10 @@ The kinds are `utility` and `unknown`, and `runnable` is false, so the harness s
 
 **Pipes stream.** A pipe holds up to an eighth of the view's memory, and a writer parks at 64 KiB. A reader that needs only a prefix, such as `head`, stops the writer. A reader that waits for the end fails at the memory bound, so a stream never ends early.
 
-**No network.** No utility reaches the network. `git push` reaches only a repository on the volume, and `curl` is not a command.
+**Git stays local.** `git push` reaches only a repository on the volume.
 
 **Conformance.** The [conformance score](https://github.com/wevm/zembed/blob/main/tests/shell/score.md) counts the Oils, brush and psh cases whose output matches bash 5.3.
 
-> **No host programs**
+> **Host programs**
 >
-> An unknown command can request a reply. Only the harness can decide to run a host process.
+> The runtime starts none. The harness can run an unknown command on a [hand](#hands) and answer the script.

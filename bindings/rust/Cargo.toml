@@ -4,7 +4,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
-description = "An embeddable runtime for agent code. Runs JavaScript, shell and Python inside your app, with access only to what you allow."
+description = "One embeddable runtime for agents, with JavaScript, a shell, Python, files, network and your app's own tools."
 repository = "https://github.com/wevm/zembed"
 links = "zembed"
 # The package links the release's prebuilt core, which build.rs checks against cores.sha256.

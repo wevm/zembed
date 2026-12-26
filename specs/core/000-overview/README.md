@@ -43,9 +43,10 @@ Zig engine and cell also work without `Runtime`.
 
 ### Hands
 
-A hand is a machine that runs commands for the agent. The runtime starts no host program. Under
-`spawn`, a command it lacks returns to the host as a pending `sh.command`. The host can run that
-command on a hand and settle the call with its output. [Durable handoff](../009-durability/README.md)
+A hand is a machine that runs commands for the agent. The runtime starts no host program. A
+custom tool's handler runs in the host and can send a hand any command. Under `spawn`, a
+command the runtime lacks, or one `hostCommands` lists, returns to the host as a pending
+`sh.command`. The host can run it on a hand and settle the call with its output. [Durable handoff](../009-durability/README.md)
 covers the hand's operation IDs and edits.
 
 ### State and lifetime

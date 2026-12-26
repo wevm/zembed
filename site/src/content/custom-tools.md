@@ -1,6 +1,6 @@
 # Custom tools
 
-A custom tool exposes application actions to the host and its scripts, one handler per action.
+A custom tool exposes application actions to the host and to scripts in every language, one handler per action.
 
 ```mermaid
 flowchart LR

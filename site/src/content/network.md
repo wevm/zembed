@@ -4,12 +4,12 @@ A script reaches the network only through a host transport, and only for hosts i
 
 ```mermaid
 flowchart LR
-  fetch["fetch"] --> grant["Grant check<br/>https, exact host"]
+  fetch["fetch · curl<br/>urllib.request"] --> grant["Grant check<br/>https, exact host"]
   grant --> transport["Host transport"]
   transport -->|"redirect, at most 5"| grant
 ```
 
-Register the transport with `network()`. Guest `fetch` needs the `web` or `node` [library](#libraries). The transport sends one hop and never follows a redirect itself.
+Register the transport with `network()`. JavaScript calls `fetch`, the [shell](#shell) runs `curl` and [Python](#python) uses `urllib.request`. `fetch` needs the `web` or `node` [library](#libraries). The transport sends one hop and never follows a redirect itself.
 
 |Check on every hop|Refusal|
 |---|---|

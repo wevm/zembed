@@ -2,7 +2,7 @@
 
 Follow the [Uphill rules](.agents/uphill/rules.md), which `uphill rules --write` rewrites from each metric's `description`: @.agents/uphill/rules.md
 
-Zembed is an embeddable runtime for agent code. `Runtime` runs JavaScript in a fresh cell with scoped tools and limits. The standalone engine does no I/O and takes every buffer from its host. The [machine overview](specs/core/000-overview/) separates the SDK from proposed contracts.
+Zembed is one embeddable runtime for agents. A `Runtime` holds JavaScript, a shell, Python, files, network and the application's own tools, and every language reaches the same ones. Permissions and limits are features of that runtime. A hand is a machine that runs commands for the agent. A tool can send it any command. Under `spawn`, the harness also receives each command the runtime lacks or `hostCommands` lists, and can run it on a hand. The standalone engine does no I/O and takes every buffer from its host. The [machine overview](specs/core/000-overview/) separates the SDK from proposed contracts.
 
 > **Keep lessons with their subject.** Update this file for workflow corrections and conventions in the same change. Put hard-won tool and environment facts in **Learned facts**. Keep design research with the [specs](#documents).
 

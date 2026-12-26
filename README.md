@@ -5,7 +5,7 @@
   </picture>
 </h1>
 
-<p align="center">An embeddable runtime for agent code. Runs JavaScript, shell and Python inside your app, with access only to what you allow.</p>
+<p align="center">One embeddable runtime for agents, with JavaScript, a shell, Python,<br>files, network and your app's own tools.</p>
 
 <p align="center">
   <a href="https://wevm.github.io/zembed/uphill/main/"><img alt="Uphill score" src="https://wevm.github.io/zembed/uphill/main/badges/score.svg"></a>
@@ -17,25 +17,31 @@
 
 ## Overview
 
-Zembed is a runtime for agent code that an agent harness embeds in its own process. It starts no host programs. The harness creates a runtime and decides what code inside it can reach.
+An agent harness embeds Zembed in its own process and runs the agent's scripts there.
 
-| A runtime holds | What it decides |
-| :--- | :--- |
-| [Tools](#tools) | What code can call: JavaScript, files, network and the application's own actions |
-| [Files](#filesystem) | A virtual filesystem that the application and its scripts share |
-| [Permissions](https://zembed.sh/docs/permissions) | Which paths, variables and hosts the tools reach |
-| [Limits](https://zembed.sh/docs/limits) | How much work and memory one run may use |
+```mermaid
+flowchart LR
+  harness["Harness"]
+  subgraph runtime["Runtime"]
+    scripts["Scripts"] --> files["Files · /work"]
+    scripts --> net["Network"]
+    scripts --> tools["Tools"]
+  end
+  harness --> scripts
+  tools -.->|"commands"| hand["Hand"]
+```
 
-Code runs in a runtime in two ways. `exec` runs a script to the end. `spawn` lets the harness drive the script and answer the calls the runtime cannot. [Exec and spawn](https://zembed.sh/docs/exec-spawn) shows both on one script.
+Every language reaches the same files, network and application tools in its own way.
 
-| | `exec` | `spawn` |
-| :--- | :--- | :--- |
-| Who drives the run | The runtime, to the end | The harness, with `for await` |
-| A tool the runtime supplies | Runs | Runs inside the loop |
-| A tool the runtime lacks | Fails the run with `denied` | Returns to the harness as a pending call |
-| Snapshot and replay | No | Yes |
+| | Read a file | Call a tool | Fetch a page |
+| :--- | :--- | :--- | :--- |
+| JavaScript | `tools.fs.readFile('a.txt')` | `tools.market.price('tea')` | `fetch(url)` |
+| Python | `open('a.txt').read()` | `tools.market.price('tea')` | `urllib.request.urlopen(url)` |
+| Shell | `cat a.txt` | `market.price tea` | `curl $url` |
 
-For example, the [JavaScript tool](#javascript) enables **Code Mode**. The agent writes one script that calls several tools, and only the result returns to the model.
+- **One script, whole task.** A JavaScript script can also run shell and Python scripts and return one result. This is **Code Mode**.
+- **Commands on a hand.** A [hand](https://zembed.sh/docs/hands) is a machine that runs commands for the agent. A tool can send it any command, from any language. With [`spawn`](https://zembed.sh/docs/exec-spawn), the harness can also run commands there that a script writes as usual.
+- **Permissions and limits.** The application sets which files, variables and hosts scripts [reach](https://zembed.sh/docs/permissions), and how much [work and memory](https://zembed.sh/docs/limits) a run uses.
 
 ## Quick Prompt
 
@@ -138,13 +144,13 @@ The Intl module formats English, and `javascript({ locales })` supplies other lo
 
 | Tool | Purpose | Status |
 | :--- | :--- | :---: |
-| [JavaScript](#javascript) | Run code and call other tools | ✅ |
+| [JavaScript](#javascript) | Run JavaScript and TypeScript | ✅ |
 | [Filesystem](#filesystem) | Access and use files in a virtual filesystem | ✅ |
 | [Custom tools](#custom-tools) | Expose application actions | 🔌 |
 | [Search](#search) | Let scripts find custom actions by words | 🔌 |
-| [Network](#network) | Let scripts fetch from granted hosts | 🔌 |
-| [Shell](#shell) | Run commands in a virtual shell | 🔌 |
-| [Python](#python) | Run Python on the private files | 🔌 |
+| [Network](#network) | Fetch from granted hosts | 🔌 |
+| [Shell](#shell) | Run bash scripts and utilities | 🔌 |
+| [Python](#python) | Run Python scripts | 🔌 |
 
 ✅ Included by default · 🔌 Register in the application
 
@@ -166,7 +172,7 @@ Guides: [libraries](https://zembed.sh/docs/libraries) · [images](https://zembed
 
 ### Filesystem
 
-The runtime holds a virtual filesystem that the application and its scripts share, starting in `/work`. Scripts use it through `tools.fs`, and the application reads and edits it without starting an interpreter.
+The runtime holds a virtual filesystem that the application and its scripts share, starting in `/work`. JavaScript uses it through `tools.fs`, Python through `open` and the shell through its commands. The application reads and edits it without starting an interpreter.
 
 ```ts
 import { Runtime } from 'zembed'
@@ -186,7 +192,7 @@ Guides: [files](https://zembed.sh/docs/files) · [edits](https://zembed.sh/docs/
 
 ### Custom tools
 
-Register an application action once and call it from both the host and the script.
+Register an application action once and call it from the host and from every language.
 
 ```ts
 import { Runtime } from 'zembed'
@@ -203,6 +209,8 @@ console.log(await runtime.market.price())
 const result = await runtime.js.exec('text(2 * await tools.market.price())')
 console.log(result.output)
 ```
+
+Python calls `tools.market.price()`, and the shell runs `market.price`. The [example](bindings/ts/examples/tools.ts) uses all three.
 
 Guides: [custom tools and declarations](https://zembed.sh/docs/custom-tools) · [install tools](https://zembed.sh/docs/install-tools)
 
@@ -230,7 +238,7 @@ Guides: [let scripts find the tools](https://zembed.sh/docs/custom-tools)
 
 ### Network
 
-Guest `fetch` reaches the hosts in `permissions.net` only through a transport the application registers. The runtime checks each hop, including every redirect, before the transport sees it.
+JavaScript's `fetch`, the shell's `curl` and Python's `urllib.request` reach the hosts in `permissions.net` through one transport the application registers. The runtime checks each hop, including every redirect, before the transport sees it.
 
 ```ts
 import { Runtime } from 'zembed'
@@ -254,7 +262,7 @@ Guides: [network](https://zembed.sh/docs/network)
 
 ### Shell
 
-Scripts run on the private files as `sh -c` runs them in bash 5.3, with the shell's own utilities, such as `sort`, `grep`, `sed`, `awk` and `jq`. No command reaches a host program, and an unknown one fails with status 127.
+Scripts run on the private files as `sh -c` runs them in bash 5.3, with the shell's own utilities, such as `sort`, `grep`, `sed`, `awk` and `jq`. A command the runtime lacks fails with status 127 under `exec`, and `spawn` lets the harness run it on a [hand](https://zembed.sh/docs/hands).
 
 ```ts
 import { Runtime } from 'zembed'
@@ -271,7 +279,7 @@ Guides: [shell](https://zembed.sh/docs/shell)
 
 ### Python
 
-Sources run on the private files as `python -c` runs them in CPython 3.14, with Zembed's own interpreter. `open` and `os` reach only the view's files, and guests run Python through `tools.py.exec`.
+Sources run on the private files as `python -c` runs them in CPython 3.14, with Zembed's own interpreter. JavaScript runs Python through `tools.py.exec`, and the shell runs `python3`.
 
 ```ts
 import { Runtime } from 'zembed'

@@ -1,7 +1,7 @@
 /** Shared metadata for the browser and agent representations. @module */
 export const description =
-  'An embeddable runtime for agent code. It runs JavaScript, shell and Python inside an ' +
-  'application, with access only to what the application allows.'
+  'One embeddable runtime for agents, with JavaScript, a shell, Python, files, network and ' +
+  "the application's own tools."
 
 /** The repository that owns the manual. */
 export const repository = 'https://github.com/wevm/zembed'

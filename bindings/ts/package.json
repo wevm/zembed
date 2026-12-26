@@ -25,7 +25,7 @@
   "name": "zembed",
   "version": "0.0.0",
   "license": "MIT OR Apache-2.0",
-  "description": "An embeddable runtime for agent code. Runs JavaScript, shell and Python inside your app, with access only to what you allow.",
+  "description": "One embeddable runtime for agents, with JavaScript, a shell, Python, files, network and your app's own tools.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/wevm/zembed.git",

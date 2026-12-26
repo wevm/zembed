@@ -6,6 +6,7 @@ Python runs sources on the runtime's [private files](#files) with Zembed's own i
 flowchart LR
   source["Source"] --> scan["Import scan"]
   scan -->|"bundled modules"| cell["Cell"]
+  cell --> shared["Files · tools<br/>network"]
   scan -->|"C extension"| harness["Harness<br/>py.command"]
 ```
 
@@ -98,6 +99,10 @@ precondition(result.stdout == "4.0\n")
 ```
 
 The source prints `4.0` and writes `total.txt`, which `runtime.fs` and the [shell](#shell) read.
+
+**Call tools.** The global `tools` holds the same [custom tools](#custom-tools) JavaScript calls, without `await`: `tools.market.price('tea')`. Inputs and results are Python values. A failed call raises `RuntimeError` with its message.
+
+**Fetch.** With a [network](#network) tool, `urllib.request.urlopen` sends HTTPS GET requests to the granted hosts. Other methods raise `URLError`.
 
 **Failures follow CPython.** An uncaught exception prints its traceback and exits with status 1. A path outside the view's grants raises `PermissionError`. A source that exhausts its fuel or memory fails with `limit`.
 
@@ -247,6 +252,6 @@ precondition(stdout == "region\neast    12\nwest     7\nName: total, dtype: int6
 
 The reply's stdout becomes the cell's result, and no line of the script ran in Zembed.
 
-> **No host Python**
+> **Host Python**
 >
-> The interpreter is part of Zembed's core, so a source never starts a host process. Only the harness decides where a yielded script runs.
+> The runtime starts none. The harness can run a yielded script on a [hand](#hands) with CPython.

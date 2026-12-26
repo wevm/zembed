@@ -1,6 +1,6 @@
 # Call tools from code
 
-A script calls the same tools as the host, so an agent chains several actions in one run.
+JavaScript, Python and shell scripts call the same tools as the host, so one run chains several actions.
 
 ```mermaid
 sequenceDiagram
@@ -15,7 +15,135 @@ sequenceDiagram
   S-->>M: printed text
 ```
 
-Guest code reaches each granted tool under the global `tools`, or imports it from `'zembed'`. No tool name becomes a global, except `search` from [`search()`](#custom-tools), which `tools.search` also calls. `tools.js.exec(source)` starts a child script with fresh globals and the caller's tools, limits and call tree.
+Every language calls the same handler with the same input.
+
+|Language|Call|
+|---|---|
+|JavaScript|`await tools.market.price('tea')`|
+|Python|`tools.market.price('tea')`|
+|Shell|`market.price tea`|
+
+**Example: call one tool from three languages.** Each script adds a price to the total in one file.
+
+```ts
+// Call one tool from the shell, Python and JavaScript.
+import { Runtime } from 'zembed'
+import { python, sh, tool } from 'zembed/tools'
+
+const price = (item: unknown) => (item === 'tea' ? 21 : 4)
+await using runtime = await Runtime.create({
+  tools: [
+    python(),
+    sh(),
+    tool({ actions: { price }, name: 'market' }),
+  ],
+})
+
+// Each script adds a price to the total in the shared file.
+await runtime.sh.exec('market.price tea > total.txt')
+await runtime.py.exec(`
+total = int(open("total.txt").read()) + tools.market.price("milk")
+open("total.txt", "w").write(str(total))
+`)
+const result = await runtime.js.exec(`
+  const total = await tools.fs.readFile('total.txt', 'utf8')
+  text(Number(total) + (await tools.market.price('tea')))
+`)
+console.log(result.output) // [{ type: 'text', text: '46' }]
+```
+
+```zig
+// Call one tool from the shell, Python and JavaScript.
+const Market = struct {
+    fn price(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        const tea = std.mem.eql(u8, call.input, "\"tea\"");
+        return .{ .value = if (tea) "21" else "4" };
+    }
+};
+var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
+    .tools = &.{ sdk.fs(.{}), sdk.javascript(.{}), sdk.python(), sdk.sh(), sdk.tool(.{
+        .name = "market",
+        .actions = &.{.{ .name = "price", .run = Market.price }},
+    }) },
+});
+defer runtime.deinit();
+
+// Each script adds a price to the total in the shared file.
+var shell = try runtime.sh.exec("market.price tea > total.txt");
+shell.deinit();
+var python = try runtime.py.exec(
+    \\total = int(open("total.txt").read()) + tools.market.price("milk")
+    \\open("total.txt", "w").write(str(total))
+, .{});
+python.deinit();
+var result = try runtime.js.exec(
+    \\const total = await tools.fs.readFile('total.txt', 'utf8')
+    \\text(Number(total) + (await tools.market.price('tea')))
+, .{});
+defer result.deinit();
+std.debug.print("{s}\n", .{result.output[0].text}); // 46
+```
+
+```rust
+// Call one tool from the shell, Python and JavaScript.
+let runtime =
+    Runtime::create(runtime::Create::default().tools(vec![
+        runtime::python(),
+        runtime::sh(),
+        runtime::tool("market").action(
+            "price",
+            |_, item: String| async move {
+                Ok(json!(if item == "tea" { 21 } else { 4 }))
+            },
+        ),
+    ]))?;
+
+// Each script adds a price to the total in the shared file.
+runtime.sh.exec("market.price tea > total.txt").await?;
+runtime
+    .py
+    .exec(
+        "total = int(open('total.txt').read()) + tools.market.price('milk')\n\
+         open('total.txt', 'w').write(str(total))",
+        &runtime::PythonOptions::default(),
+    )
+    .await?;
+let result = runtime
+    .js
+    .exec(
+        "const total = await tools.fs.readFile('total.txt', 'utf8')\n\
+         text(Number(total) + (await tools.market.price('tea')))",
+    )
+    .await?;
+assert_eq!(result.output, [Output::Text("46".into())]);
+```
+
+```swift
+// Call one tool from the shell, Python and JavaScript.
+let runtime = try await Runtime.create(
+  Create(tools: [
+    python(), sh(),
+    tool("market").action("price") { _, item in item.string == "tea" ? 21 : 4 },
+  ]))
+
+// Each script adds a price to the total in the shared file.
+_ = try await runtime.sh.exec("market.price tea > total.txt")
+_ = try await runtime.py.exec(
+  """
+  total = int(open("total.txt").read()) + tools.market.price("milk")
+  open("total.txt", "w").write(str(total))
+  """)
+let result = try await runtime.js.exec(
+  """
+  const total = await tools.fs.readFile('total.txt', 'utf8')
+  text(Number(total) + (await tools.market.price('tea')))
+  """)
+precondition(result.output == [.text("46")])
+```
+
+The script prints `46`: 21 for tea, 4 for milk and 21 for tea again.
+
+JavaScript reaches each granted tool under the global `tools`, or imports it from `'zembed'`. No tool name becomes a global, except `search` from [`search()`](#custom-tools), which `tools.search` also calls. `tools.js.exec(source)` starts a child script with fresh globals and the caller's tools, limits and call tree.
 
 **Example: share a file between a parent and a child.** The child saves a unit price, and the parent quotes two units.
 
@@ -254,6 +382,7 @@ assert_eq!(
         tool: "market.price".into(),
         output: vec![zembed::Output::Text("start".into())],
         stored: Box::default(),
+        logs: vec![],
     })
 );
 ```

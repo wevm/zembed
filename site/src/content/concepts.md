@@ -1,11 +1,11 @@
 # Core concepts
 
-A runtime owns tools, permissions and limits. A view narrows them, and a cell runs one script.
+A runtime holds the languages, files, network and tools that scripts share. A view narrows it, and a cell runs one script.
 
 ```mermaid
 flowchart LR
   subgraph runtime["Runtime"]
-    tools["Tools"]
+    tools["Tools<br/>js · sh · py · fs · net · custom"]
     perms["Permissions"]
     limits["Limits"]
   end

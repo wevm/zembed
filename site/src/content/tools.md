@@ -1,6 +1,6 @@
 # Tools
 
-Tools decide what an agent can do inside a runtime.
+Tools are what a runtime holds: languages, files, network and the application's own actions.
 
 ```mermaid
 flowchart LR
