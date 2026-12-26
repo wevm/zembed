@@ -769,8 +769,11 @@ fn host_commands(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::
     write!(
         out,
         "{} {}|",
-        input["argv"],
-        input["stdin"].as_str().ok_or("missing stdin")?
+        input.get("argv").ok_or("missing argv")?,
+        input
+            .get("stdin")
+            .and_then(|text| text.as_str())
+            .ok_or("missing stdin")?
     )?;
     let id = *id;
     cell.resolve(id, json!({ "status": 0, "stdout": "p\nq\n" }))?;
@@ -780,7 +783,14 @@ fn host_commands(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::
         .ok_or("missing result")??
         .value
         .ok_or("missing value")?;
-    write!(out, "{}", value["stdout"].as_str().ok_or("missing stdout")?)?;
+    write!(
+        out,
+        "{}",
+        value
+            .get("stdout")
+            .and_then(|text| text.as_str())
+            .ok_or("missing stdout")?
+    )?;
     Ok(())
 }
 
