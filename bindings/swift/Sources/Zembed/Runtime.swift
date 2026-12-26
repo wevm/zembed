@@ -583,9 +583,8 @@ public struct Shell: Sendable {
   }
 
   /// Reports each command `source` can run on the view, without running any, through the
-  /// parser that runs it. The verdicts follow `spawn` unless `exec` asks for `exec`'s, whose
-  /// host answers no command, so a tool or `python -c` is `unknown` there. A view without
-  /// `sh` throws `denied`.
+  /// parser that runs it. `spawn` and `exec` give the same verdicts. A view without `sh`
+  /// throws `denied`.
   public func inspect(_ source: String, exec: Bool = false) throws -> Inspection {
     let bytes = try Core.with(source) { text in
       try Core.buffer { zembed_runtime_sh_inspect(handle.raw, text, exec ? 1 : 0, $0) }
@@ -612,8 +611,8 @@ public struct Inspection: Sendable, Equatable, Decodable {
     public var token: String
   }
 
-  /// What runs a command. `utility` includes `python -c` when spawn runs Python in the
-  /// runtime. `unknown` is the host: `spawn` sends it as `sh.command`, and
+  /// What runs a command. `utility` includes Python on a view that grants it. `unknown` is
+  /// the host: `spawn` sends it as `sh.command`, and
   /// `exec` ends it with status 127. `dynamic` is a command only a run can resolve.
   public enum Kind: String, Sendable, Decodable {
     case builtin, function, utility, tool, unknown, dynamic, redirection

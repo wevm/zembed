@@ -4,7 +4,7 @@ possible. It makes this information available via function APIs.
 """
 
 # Ported from CPython 3.14's Lib/platform.py (PSF license) through RustPython's copy, trimmed
-# to what a sandbox can report. The machine has no `os.uname`, sockets or subprocesses, so
+# to what a runtime can report. The machine has no `os.uname`, sockets or subprocesses, so
 # uname() reports `sys.platform` and empty strings, as CPython does where those are missing.
 # Its libc is no file in the volume, so libc_ver() without an executable returns its defaults
 # where CPython would read `sys.executable`, and an executable it names is scanned for its

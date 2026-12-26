@@ -235,7 +235,8 @@ export type Shell = {
 
 /**
  * Install the shell and its utilities, such as `sort`, `grep`, `sed`, `awk` and `jq`. A script
- * reaches files only with `fs` in its view and never runs a host program. With a store, a
+ * reaches files with `fs` in its view, runs `python3` with `python()`, calls a custom tool by its
+ * name, as `market.price ACME`, and fetches with `curl` under `network()`. With a store, a
  * script's edits commit in one swap before its result or wait reaches the host.
  * @example
  * ```ts
@@ -256,9 +257,10 @@ export type Python = {
 }
 
 /**
- * Install Python. `open` and `os` reach files only with `fs` in its view, through the files the
- * host, JavaScript and the shell see, and no source reaches the host. Guests run it through
- * `tools.py.exec`. With a store, a source's edits commit as the shell's do.
+ * Install Python. `open` and `os` reach files with `fs` in its view, through the files the
+ * host, JavaScript and the shell see. A source calls a custom tool as `tools.market.price("ACME")`
+ * and fetches with `urllib.request` under `network()`. Guests run it through `tools.py.exec`.
+ * With a store, a source's edits commit as the shell's do.
  * @example
  * ```ts
  * import { Runtime } from 'zembed'
@@ -310,9 +312,9 @@ export type Network = {
 }
 
 /**
- * Let guest `fetch` reach the hosts in `permissions.net` through `transport`. The runtime
- * checks each hop, including every redirect, before the transport sees it. Requires the
- * `web` or `node` library.
+ * Let guests reach the hosts in `permissions.net` through `transport`: JavaScript's `fetch`,
+ * the shell's `curl` and Python's `urllib.request`. The runtime checks each hop, including every
+ * redirect, before the transport sees it. `fetch` requires the `web` or `node` library.
  * @example
  * ```ts
  * import { Runtime } from 'zembed'

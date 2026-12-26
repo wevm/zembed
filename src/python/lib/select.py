@@ -1,9 +1,9 @@
-"""The `select` module for a sandbox whose descriptors are regular files, pipes and socket pairs.
+"""The `select` module for a runtime whose descriptors are regular files, pipes and socket pairs.
 
 POSIX reports a regular file ready for reading and writing at once. An end of a socket pair
 or a pipe is readable when it holds bytes or its stream ended, as `_socket` and `posix`
 record. When nothing is ready, a wait runs the other threads until one makes a descriptor
-ready or the timeout passes on the sandbox clock. A wait without a timeout that no thread can
+ready or the timeout passes on the runtime clock. A wait without a timeout that no thread can
 end raises RuntimeError instead of hanging. `epoll` reports the readiness `poll` reports,
 and an edge-triggered registration reports a descriptor again only when a bit rises. A regular
 file refuses registration, as Linux's epoll refuses it.
@@ -187,7 +187,7 @@ def _open(fd):
 
 
 class epoll:
-    """An epoll object over the sandbox's descriptors. Its interest list lives under its
+    """An epoll object over the runtime's descriptors. Its interest list lives under its
     descriptor, so `fromfd` shares it, as the kernel's does."""
 
     def __init__(self, sizehint=-1, flags=0):

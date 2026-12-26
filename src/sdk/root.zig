@@ -1817,6 +1817,7 @@ const Caller = struct { lender: Lender, depth: u8 };
 
 // Each live script owns its journal independently of takeAnswers. Only the parent waiter
 // lives in the JavaScript heap. The driver sees its current leaf in place of that waiter.
+// An `exec` script that nothing checkpoints or replays keeps its interpreter in `live`.
 const Script = struct {
     arena: Arena,
     language: script.Language,
@@ -1825,6 +1826,11 @@ const Script = struct {
     observations: script.Journal = .{ .remaining = max_bytes },
     leaf: Call = undefined,
     kind: script.Kind = undefined,
+    live: ?*script.Live = null,
+    /// What `live` borrowed, which it repays when it ends.
+    budget: Runtime.Stepping.Budget = undefined,
+    /// The last step of `live` ended with its slice, not at a call.
+    sliced: bool = false,
 
     const Saved = struct {
         language: script.Language,
@@ -1841,19 +1847,35 @@ const Script = struct {
         const gpa = cell.view.allocator;
         const s = try gpa.create(Script);
         s.* = .{ .arena = .init(gpa), .language = lang, .parent = parent, .input = "" };
-        errdefer s.destroy();
+        errdefer s.destroy(cell);
         s.input = try s.arena.allocator().dupe(u8, input);
         try cell.scripts.append(gpa, s);
         return s;
     }
 
-    fn destroy(s: *Script) void {
+    fn destroy(s: *Script, cell: *Cell) void {
         const gpa = s.arena.child_allocator;
+        if (s.live) |running| {
+            s.repay(cell, running.fuelLeft());
+            running.destroy();
+        }
         s.arena.deinit();
         gpa.destroy(s);
     }
 
+    // The cell can have moved or ended since it lent, so a loan of its own goes back to where
+    // the cell is now, and a cell that ended without a tree has nothing left to repay.
+    fn repay(s: *Script, cell: *Cell, left: u64) void {
+        const from = s.budget.lender orelse return;
+        if (from == .tree) return s.budget.close(left);
+        const raw = &cell.raw.?;
+        const spent = s.budget.fuel - left;
+        if (raw.tree) |tree| return tree.repay(s.budget.loan, spent);
+        if (raw.run.phase == .waiting) raw.repay(s.budget.loan, spent);
+    }
+
     fn save(s: *Script) Saved {
+        assert(s.live == null);
         return .{
             .language = s.language,
             .parent = s.parent,
@@ -1932,9 +1954,7 @@ const Script = struct {
         fn registered(ctx: *anyopaque, name: []const u8) bool {
             const f: *Frame = @ptrCast(@alignCast(ctx));
             const view = f.cell.view;
-            var job: Runtime.Job = .{ .shared = view.shared, .policy = view.policy };
-            const route = job.action(.{ .id = 0, .tool = name, .input = "null" }) orelse return false;
-            return route == .custom;
+            return view.shared.answers(view.policy, name);
         }
 
         fn issue(
@@ -1947,7 +1967,13 @@ const Script = struct {
             const cell = f.cell;
             if (kind != .file) {
                 if (input.len > max_bytes) return error.Limit;
-                const call: Call = .{ .id = try cell.newLeaf(), .tool = name, .input = input };
+                const omitted = input.len == 0;
+                const call: Call = .{
+                    .id = try cell.newLeaf(),
+                    .tool = name,
+                    .input = if (omitted) "null" else input,
+                    .omitted = omitted,
+                };
                 if (try f.replayed(kind, call)) |reply| return reply;
                 try f.s.wait(cell, kind, call);
                 return null;
@@ -2010,6 +2036,13 @@ const Script = struct {
             return reply;
         }
 
+        const calls: Runtime.ScriptCalls = .{
+            .issue = issue,
+            .record = record,
+            .registered = registered,
+            .interrupted = interrupted,
+        };
+
         fn record(ctx: *anyopaque, reply: script.Reply) script.Error!void {
             const f: *Frame = @ptrCast(@alignCast(ctx));
             try f.s.observe(.file, f.file, reply);
@@ -2026,6 +2059,7 @@ const Script = struct {
         const view = cell.view;
         const shared = view.shared;
         const policy = view.policy;
+        if (s.live != null) return s.step(cell);
         var scratch = Arena.init(view.allocator);
         defer scratch.deinit();
         const parse = std.json.parseFromSliceLeaky;
@@ -2035,6 +2069,7 @@ const Script = struct {
             parse(script.Request, scratch.allocator(), s.input, .{}) catch return error.InvalidJson;
         // An automatic run's script yields no call to a host, so it runs as `exec` does.
         if (!cell.manual) input.exec = true;
+        if (input.exec == true and try s.begin(cell, input)) return s.step(cell);
         var frame: Frame = .{ .cell = cell, .s = s };
         shared.mutex.lockUncancelable(shared.io);
         defer shared.mutex.unlock(shared.io);
@@ -2050,27 +2085,11 @@ const Script = struct {
         // passes before it, so only the pass that ends keeps what it spent.
         const lender: ?Lender = if (cell.raw) |*raw| .{ .cell = raw } else try policy.lender();
         const caller: ?Caller = if (lender) |from| .{ .lender = from, .depth = policy.depth } else null;
-        const budget = try policy.scriptBudget(caller);
-        var pass: script.Pass = .{
-            .gpa = view.allocator,
-            .arena = scratch.allocator(),
-            .tree = tree,
-            .access = policy.access,
-            .fuel = budget.fuel,
-            .memory = budget.memory,
-            .depth = budget.depth,
-            .left = budget.fuel,
-            .env = try policy.exported(scratch.allocator()),
-            .environ = try policy.environ(scratch.allocator()),
-            .py = Runtime.contains(policy.grants.languages, "py"),
-            .unread = s.observations.history(),
-            .context = &frame,
-            .issue = Frame.issue,
-            .record = Frame.record,
-            .registered = Frame.registered,
-            .interrupted = Frame.interrupted,
-            .spawned = s.parent == null,
-        };
+        const budget = try policy.scriptBudget(caller, false);
+        var pass = try policy.scriptPass(scratch.allocator(), budget, &frame, Frame.calls);
+        pass.tree = tree;
+        pass.unread = s.observations.history();
+        pass.spawned = s.parent == null;
         const ran = pass.run(s.language, input);
         // A pass that stops at a wait runs again from the start, so it spends nothing yet.
         const waits = if (ran) |value| value == null else |_| false;
@@ -2086,6 +2105,66 @@ const Script = struct {
             .stderr = try kept.dupe(u8, streams.stderr),
         };
         return try kept.dupe(u8, value);
+    }
+
+    // Starts the script in place, or returns false for one that needs its journal: a tape
+    // replays the cell, and a lazy file's load repeats the operation that waited.
+    fn begin(s: *Script, cell: *Cell, input: script.Request) Error!bool {
+        assert(s.live == null);
+        assert(input.exec == true);
+        const view = cell.view;
+        const shared = view.shared;
+        const policy = view.policy;
+        shared.mutex.lockUncancelable(shared.io);
+        defer shared.mutex.unlock(shared.io);
+        if (policy.closedLocked()) return error.Closed;
+        if (cell.tape != null or shared.lazy(policy)) return false;
+        const lender: ?Lender = if (cell.raw) |*raw| .{ .cell = raw } else try policy.lender();
+        const caller: ?Caller = if (lender) |from| .{ .lender = from, .depth = policy.depth } else null;
+        const budget = try policy.scriptBudget(caller, true);
+        errdefer budget.close(budget.fuel);
+        var frame: Frame = .{ .cell = cell, .s = s };
+        const pass = try policy.scriptPass(s.arena.allocator(), budget, &frame, Frame.calls);
+        s.live = try policy.startLive(s.language, input, pass);
+        s.budget = budget;
+        return true;
+    }
+
+    // Runs the live script to its next call or its end. A root script stops after each slice,
+    // so its host keeps control. A nested one runs on, since its caller waits for it.
+    fn step(s: *Script, cell: *Cell) Error!?[]const u8 {
+        const running = s.live.?;
+        const shared = cell.view.shared;
+        var frame: Frame = .{ .cell = cell, .s = s };
+        running.pass.context = &frame;
+        s.sliced = false;
+        shared.mutex.lockUncancelable(shared.io);
+        defer shared.mutex.unlock(shared.io);
+        while (true) {
+            if (Frame.interrupted(&frame)) return error.Closed;
+            const reached = running.step();
+            if (reached catch null == .sliced) {
+                if (s.parent != null) continue;
+                s.sliced = true;
+                return null;
+            }
+            // The script's edits commit before its wait or result reaches the host.
+            try CellContext.commit(shared);
+            if (try reached == .waiting) return null;
+            var execution = try running.finish();
+            defer execution.deinit();
+            const kept = cell.scratch.allocator();
+            cell.streams = .{
+                .status = execution.exit_code,
+                .stdout = try kept.dupe(u8, execution.stdout),
+                .stderr = try kept.dupe(u8, execution.stderr),
+            };
+            return try std.json.Stringify.valueAlloc(kept, .{
+                .exitCode = execution.exit_code,
+                .stderr = execution.stderr,
+                .stdout = execution.stdout,
+            }, .{});
+        }
     }
 };
 
@@ -2509,6 +2588,12 @@ pub const Cell = struct {
             else => return err,
         };
         const streams = ran orelse {
+            if (s.sliced) {
+                assert(cell.raw == null);
+                cell.current = .{ .status = .paused };
+                cell.steps += 1;
+                return;
+            }
             const events = try cell.scratch.allocator().alloc(Event, 1);
             events[0] = .{ .call = s.leaf };
             cell.current = .{ .status = .waiting, .events = events };
@@ -2518,7 +2603,7 @@ pub const Cell = struct {
         const parent = s.parent;
         const at = std.mem.indexOfScalar(*Script, cell.scripts.items, s).?;
         _ = cell.scripts.orderedRemove(at);
-        s.destroy();
+        s.destroy(cell);
         if (parent) |id| {
             // A reply past the call tree's exchange rejects its call, as a machine's script does.
             const charged = failed or cell.job == null or cell.job.?.charge(streams.len, false);
@@ -2602,7 +2687,7 @@ pub const Cell = struct {
             tape.arena.deinit();
             cell.view.allocator.destroy(tape);
         }
-        for (cell.scripts.items) |s| s.destroy();
+        for (cell.scripts.items) |s| s.destroy(cell);
         cell.scripts.deinit(cell.view.allocator);
         if (cell.adapter) |adapter| {
             if (adapter.kept) |kept| cell.view.allocator.free(kept);
@@ -2890,7 +2975,11 @@ pub const Cell = struct {
         try cell.view.check();
         if (cell.closed()) return error.Closed;
         if (cell.manual) try cell.view.owner(if (cell.recovering) &cell.loop.?.job else null);
-        if (cell.raw == null) return error.NotPaused;
+        if (cell.raw == null) {
+            if (!has_scripts or cell.current.status != .paused) return error.NotPaused;
+            assert(cell.scripts.items.len == 1);
+            return cell.runScript(cell.scripts.items[0]);
+        }
         try cell.update(try cell.raw.?.proceed());
     }
 
@@ -2915,6 +3004,7 @@ pub const Cell = struct {
         try cell.view.check();
         if (cell.closed()) return error.Closed;
         if (cell.raw) |raw| if (raw.session) return error.Unsupported;
+        if (cell.hasLive()) return error.Unsupported;
         const loop = cell.loop orelse return error.NotPaused;
         if (cell.busy()) return error.Busy;
         // Answers a blocked cell holds settle only after its blocked call, outside any snapshot.
@@ -3430,6 +3520,23 @@ pub const Cell = struct {
         }
     };
 
+    /// Why an `exec` script that the loop stopped has no streams.
+    pub fn refusal(cell: *const Cell) Runtime.Admission {
+        const stop = (cell.loop orelse return error.Unsupported).job.stop orelse
+            return error.Unsupported;
+        return switch (stop) {
+            .limited => error.Limit,
+            .cancelled => error.Closed,
+            else => error.Unsupported,
+        };
+    }
+
+    /// Whether a script of the cell keeps its interpreter, which no checkpoint can hold.
+    fn hasLive(cell: *const Cell) bool {
+        for (cell.scripts.items) |s| if (s.live != null) return true;
+        return false;
+    }
+
     fn scriptAt(cell: *const Cell, id: u32) ?*Script {
         for (cell.scripts.items) |s| if (s.leaf.id == id) return s;
         return null;
@@ -3528,7 +3635,8 @@ pub const Cell = struct {
         };
         if (has_scripts) if (cell.scriptAt(id)) |s| {
             if (!failed) try s.kind.validate(cell.view.allocator, value);
-            try s.observe(s.kind, s.leaf, .{ .value = value, .failed = failed });
+            const answer: script.Reply = .{ .value = value, .failed = failed };
+            if (s.live) |running| try running.reply(answer) else try s.observe(s.kind, s.leaf, answer);
             try cell.consume(index);
             if (now) |time| if (cell.raw) |*raw| raw.advance(time);
             return cell.runScript(s);
@@ -4321,9 +4429,9 @@ pub fn tool(options: Runtime.Custom) Runtime.Tool {
     return .{ .custom = options };
 }
 
-/// Let guest `fetch` reach the hosts in `permissions.net` through `options.send`. The
-/// runtime checks each hop, including every redirect, before the transport sees it. Guests
-/// need a web or Node image. A host grant without this tool fails with `error.Unsupported`.
+/// Let guests reach the hosts in `permissions.net` through `options.send`: JavaScript's
+/// `fetch`, the shell's `curl` and Python's `urllib.request`. The runtime checks each hop,
+/// including every redirect, before the transport sees it. `fetch` needs a web or Node image. A host grant without this tool fails with `error.Unsupported`.
 pub fn network(options: Runtime.Network) Runtime.Tool {
     return .{ .net = options };
 }
@@ -4341,14 +4449,16 @@ pub fn fs(options: Runtime.Filesystem) Runtime.Tool {
     return .{ .fs = options };
 }
 
-/// Install the shell and its utilities. A script reaches files only with `fs` in its view,
-/// and never a host program. A runtime with a store refuses it with `error.Unsupported`.
+/// Install the shell and its utilities. A script reaches files with `fs` in its view, runs
+/// `python3` with Python installed, calls a custom tool by its name, as `market.price ACME`, and
+/// fetches with `curl` under a network tool. A runtime with a store refuses it with `error.Unsupported`.
 pub fn sh() Runtime.Tool {
     return .sh;
 }
 
-/// Install Python. A source reaches files only with `fs` in its view, through the same volume
-/// the host, JavaScript and the shell use. A core built without Python, and a runtime with a
+/// Install Python. A source reaches files with `fs` in its view, through the same volume the
+/// host, JavaScript and the shell use, calls a custom tool as `tools.market.price("ACME")`, and
+/// fetches with `urllib.request` under a network tool. A core built without Python, and a runtime with a
 /// store, refuse it with `error.Unsupported`.
 pub fn python() Runtime.Tool {
     return .py;
@@ -4742,6 +4852,27 @@ pub const Runtime = struct {
                 assert(run.shared == self);
                 if (run.policy.closedLocked()) run.wake.set(self.io);
             }
+        }
+
+        /// Whether the runtime answers the tool `name` of a script on `p` itself. A script
+        /// reaches files, commands and interpreters without `tools`, so those are not tools.
+        fn answers(self: *Shared, p: *const Policy, name: []const u8) bool {
+            var job: Job = .{ .shared = self, .policy = p };
+            const route = job.action(.{ .id = 0, .tool = name, .input = "null" }) orelse
+                return false;
+            return switch (route) {
+                .custom, .net, .search => true,
+                .files, .load, .exec, .script => false,
+            };
+        }
+
+        /// Whether a script of `p` can call a tool the runtime answers, and so can wait.
+        fn reaches(self: *const Shared, p: *const Policy) bool {
+            const names = p.grants.tools;
+            if (self.network != null and contains(names, "net")) return true;
+            if (self.search and contains(names, "search")) return true;
+            for (self.custom) |spec| if (contains(names, spec.name)) return true;
+            return false;
         }
 
         /// True when a script of `p` can wait on a lazy file. Only read-only mounts wait,
@@ -5579,9 +5710,8 @@ pub const Runtime = struct {
             return .{ .allocator = shared.allocator, .shared = shared, .policy = b.policy.?, .interpreter = lang };
         }
 
-        /// A cell that runs `request` as `exec` does, when a lazy file can make the run wait.
-        /// The cell journals each file operation, so a pass after a load repeats none of them.
-        /// Null when no mount can wait: the caller runs the script at once, with no journal.
+        /// A cell that runs `request` as `exec` does, when a tool or a lazy file can make the
+        /// run wait. Null when nothing can: the caller then runs the script at once.
         fn waiting(self: Link, lang: script.Language, request: script.Request) Admission!?Cell {
             assert(request.exec == true);
             if (!has_scripts) return null;
@@ -5594,7 +5724,7 @@ pub const Runtime = struct {
                 const p = b.policy.?;
                 if (p.closedLocked()) return error.Closed;
                 if (!contains(p.grants.languages, @tagName(lang))) return error.Denied;
-                if (!shared.lazy(p)) return null;
+                if (!shared.lazy(p) and !shared.reaches(p)) return null;
                 break :view .{ .allocator = shared.allocator, .shared = shared, .policy = p, .interpreter = lang };
             };
             assert(view.interpreter != null);
@@ -5747,8 +5877,9 @@ pub const Runtime = struct {
 
         /// The budget of a script this view runs, borrowed from `caller` or, on a handler's
         /// view, from `lender`. A handler's script also takes one of the run's calls, as its
-        /// `js.exec` does. The caller holds the owner's lock.
-        fn scriptBudget(self: *const Policy, caller: ?Caller) Error!Stepping.Budget {
+        /// `js.exec` does. A script that `keeps` its interpreter across waits leaves heap for
+        /// the cell and the handlers that run meanwhile. The caller holds the owner's lock.
+        fn scriptBudget(self: *const Policy, caller: ?Caller, keeps: bool) Error!Stepping.Budget {
             const limits = self.grants.limits;
             const from = if (caller) |c| c.lender else try self.lender() orelse
                 return .{ .fuel = limits.fuel, .memory = limits.memory_bytes };
@@ -5759,7 +5890,13 @@ pub const Runtime = struct {
                 if (meter.calls == max_pending) return error.Limit;
                 meter.calls += 1;
             }
-            const loan = try from.lend(limits);
+            var loan = try from.lend(limits);
+            if (keeps) {
+                var shared_limits = limits;
+                shared_limits.memory_bytes = @intCast(@max(loan.memory / 2, loan.memory -| kept_heap));
+                from.close(loan, 0);
+                loan = try from.lend(shared_limits);
+            }
             return .{
                 .fuel = loan.fuel,
                 .memory = @intCast(loan.memory),
@@ -5767,6 +5904,51 @@ pub const Runtime = struct {
                 .lender = from,
                 .loan = loan,
             };
+        }
+
+        /// What a waiting script leaves of the heap it could borrow, at most half of it.
+        const kept_heap = 8 << 20;
+
+        /// A run of a script on this view's files, variables and `budget`, whose calls `calls`
+        /// answers with `context`. `arena` holds the variables. The caller holds the lock.
+        fn scriptPass(
+            self: *const Policy,
+            arena: Allocator,
+            budget: Stepping.Budget,
+            context: *anyopaque,
+            calls: ScriptCalls,
+        ) Allocator.Error!script.Pass {
+            const shared = self.shared;
+            return .{
+                .gpa = shared.allocator,
+                .arena = arena,
+                .tree = if (self.files and shared.tree != null) &shared.tree.? else null,
+                .access = self.access,
+                .fuel = budget.fuel,
+                .memory = budget.memory,
+                .depth = budget.depth,
+                .left = budget.fuel,
+                .env = try self.exported(arena),
+                .environ = try self.environ(arena),
+                .py = sdk_python.available and contains(self.grants.languages, "py"),
+                .unread = &.{},
+                .context = context,
+                .issue = calls.issue,
+                .record = calls.record,
+                .registered = calls.registered,
+                .interrupted = calls.interrupted,
+            };
+        }
+
+        /// Starts a script in place, with the clocks and entropy an `exec` run reads.
+        fn startLive(self: *const Policy, lang: script.Language, input: script.Request, pass: script.Pass) Error!*script.Live {
+            const shared = self.shared;
+            var run = pass;
+            if (comptime sdk_python.available) {
+                run.time = shared.fileTime();
+                run.clock = .{ .context = shared, .clock = Shared.pythonClock, .entropy = Shared.pythonEntropy };
+            }
+            return script.Live.create(shared.allocator, lang, input, run);
         }
 
         fn narrow(self: Policy, gpa: Allocator, options: Scope) Admission!Policy {
@@ -5944,30 +6126,16 @@ pub const Runtime = struct {
             const p = b.policy.?;
             if (p.closedLocked()) return error.Closed;
             if (!contains(p.grants.languages, "sh")) return error.Denied;
-            const files = p.files and owner.tree != null;
-            var scratch = Arena.init(owner.allocator);
-            defer scratch.deinit();
-            const env = try p.exported(scratch.allocator());
-            const budget = try p.scriptBudget(caller);
-            errdefer budget.close(budget.fuel);
-            const running = try shell.Running.create(owner.allocator, .{
-                .argv = &.{ "-c", source },
-                .env = env,
-                .tree = if (files) &owner.tree.? else null,
-                .access = p.access,
-                .fuel = budget.fuel,
-                .memory = budget.memory,
-            });
-            return .{ .link = self.link, .run = .{ .sh = running }, .budget = budget };
+            return Stepping.start(self.link, .sh, .{ .source = source }, caller);
         }
 
         /// Reports each command `source` can run on this view, without running any. Each
         /// entry names what runs it: a builtin, a function, a utility, a registered tool, the
         /// host (`unknown`) or only a run (`dynamic`, with its reason). It also reports
         /// whether the utility takes its options and whether the grants allow each path and
-        /// URL. The verdicts follow `spawn` unless `options.exec` asks for `exec`'s, whose
-        /// host answers no command, so a tool or `python -c` is unknown there. The caller owns
-        /// the inspection and deinits it before the runtime.
+        /// URL. `spawn` and `exec` give the same verdicts. An `unknown` command goes to the
+        /// host in `spawn` and fails with status 127 in `exec`. The caller owns the inspection
+        /// and deinits it before the runtime.
         pub fn inspect(self: Shell, source: []const u8, options: Inspect) Admission!Inspection {
             const b = self.link.branch();
             const owner = b.shared;
@@ -5977,10 +6145,11 @@ pub const Runtime = struct {
             const p = b.policy.?;
             if (p.closedLocked()) return error.Closed;
             if (!contains(p.grants.languages, "sh")) return error.Denied;
+            // An unknown command stays unknown, whoever answers it.
+            _ = options.exec;
             const files = p.files and owner.tree != null;
             const limits = p.grants.limits;
             var job: Runtime.Job = .{ .shared = owner, .policy = p };
-            const spawned = !options.exec;
             const py = sdk_python.available and contains(p.grants.languages, "py");
             var scratch = Arena.init(owner.allocator);
             defer scratch.deinit();
@@ -5993,17 +6162,18 @@ pub const Runtime = struct {
                 .memory = limits.memory_bytes,
             }, source, .{
                 .context = &job,
-                .registered = if (spawned) registered else null,
+                .registered = registered,
                 .url = granted,
-                .python = spawned and py,
+                .python = py,
             });
             assert(job.policy == p);
             return inspection;
         }
 
-        /// Which entry point's verdicts `inspect` reports.
+        /// Which entry point runs the script.
         pub const Inspect = struct {
-            /// Report as `exec` runs the script: a command for the host fails with status 127.
+            /// Whether `exec` runs the script, where an `unknown` command fails with status
+            /// 127. The verdicts are the same either way.
             exec: bool = false,
         };
 
@@ -6011,13 +6181,11 @@ pub const Runtime = struct {
         /// C ABI's JSON.
         pub const Inspection = shell.Inspection;
 
-        /// Whether `name` routes to a tool the host registered on the view.
+        /// Whether the runtime answers the tool `name` on the view.
         fn registered(context: ?*anyopaque, name: []const u8) bool {
             const job: *Runtime.Job = @ptrCast(@alignCast(context.?));
             assert(name.len > 0);
-            const route = job.action(.{ .id = 0, .tool = name, .input = "null" }) orelse
-                return false;
-            return route == .custom;
+            return job.shared.answers(job.policy, name);
         }
 
         /// Whether the view's network grant names the host of `url`.
@@ -6028,15 +6196,22 @@ pub const Runtime = struct {
         }
     };
 
-    /// A shell or Python run with no journal, which runs one slice per `step`. Each slice
+    /// What answers a script's calls (`script.Pass`).
+    const ScriptCalls = struct {
+        issue: @FieldType(script.Pass, "issue"),
+        record: @FieldType(script.Pass, "record"),
+        registered: @FieldType(script.Pass, "registered"),
+        interrupted: @FieldType(script.Pass, "interrupted"),
+    };
+
+    /// A shell or Python run that calls no tool, which runs one slice per `step`. Each slice
     /// holds the owner's lock, and a close or revocation between slices ends the run with
     /// `error.Closed`, so a guest that never ends never holds the host.
     pub const Stepping = struct {
         link: Link,
-        run: union(enum) {
-            sh: *shell.Running,
-            py: if (sdk_python.available) *sdk_python.Running else void,
-        },
+        live: *script.Live,
+        /// Holds the run's variables.
+        arena: Arena,
         budget: Budget,
 
         /// The fuel, memory and level a run takes, and the loan they came from, if any.
@@ -6056,7 +6231,44 @@ pub const Runtime = struct {
             }
         };
 
-        const shell_steps = script.shell_steps;
+        // No tool answers, so no call leaves the script and nothing journals it.
+        const none = struct {
+            fn issue(_: *anyopaque, _: script.Kind, _: []const u8, _: []const u8) script.Error!?script.Reply {
+                unreachable;
+            }
+
+            fn record(_: *anyopaque, _: script.Reply) script.Error!void {
+                unreachable;
+            }
+
+            fn registered(_: *anyopaque, _: []const u8) bool {
+                return false;
+            }
+
+            fn interrupted(_: *anyopaque) bool {
+                return false;
+            }
+
+            const calls: ScriptCalls = .{
+                .issue = issue,
+                .record = record,
+                .registered = registered,
+                .interrupted = interrupted,
+            };
+        };
+
+        // The caller holds the owner's lock and checked the view's grants.
+        fn start(link: Link, lang: script.Language, input: script.Request, caller: ?Caller) Admission!Stepping {
+            const p = link.branch().policy.?;
+            const owner = p.shared;
+            const budget = try p.scriptBudget(caller, false);
+            errdefer budget.close(budget.fuel);
+            var arena = Arena.init(owner.allocator);
+            errdefer arena.deinit();
+            const pass = try p.scriptPass(arena.allocator(), budget, owner, none.calls);
+            const running = try p.startLive(lang, input, pass);
+            return .{ .link = link, .live = running, .arena = arena, .budget = budget };
+        }
 
         /// Runs one slice. Returns the result at the end, or null when the slice ran out.
         /// The caller owns the result.
@@ -6067,34 +6279,13 @@ pub const Runtime = struct {
             defer owner.mutex.unlock(owner.io);
             if (!self.link.valid()) return error.Closed;
             if (b.policy.?.closedLocked()) return error.Closed;
-            switch (self.run) {
-                .sh => |running| {
-                    if (!running.advance(shell_steps)) return null;
-                    try CellContext.commit(owner);
-                    var execution = try running.finish();
-                    // As a Python run that spends its fuel, a script that met a bound fails.
-                    if (execution.limited) {
-                        execution.deinit();
-                        return error.Limit;
-                    }
-                    assert(execution.stdout.len <= execution.storage.bytes.len);
-                    // The result takes the run's storage, which the owner's allocator holds and
-                    // both free raw, so a large output costs no second copy.
-                    assert(execution.storage.allocator.ptr == owner.allocator.ptr);
-                    return .{
-                        .exit_code = execution.exit_code,
-                        .stdout = execution.stdout,
-                        .stderr = execution.stderr,
-                        .bytes = execution.storage.bytes,
-                        .allocator = execution.storage.allocator,
-                    };
-                },
-                .py => |running| if (comptime sdk_python.available) {
-                    if (!running.advance()) return null;
-                    try CellContext.commit(owner);
-                    return try running.finish();
-                } else unreachable,
+            switch (try self.live.step()) {
+                .sliced => return null,
+                .waiting => unreachable,
+                .ended => {},
             }
+            try CellContext.commit(owner);
+            return try self.live.finish();
         }
 
         /// Steps to the end, releasing the owner's lock between slices.
@@ -6108,15 +6299,9 @@ pub const Runtime = struct {
 
         /// Frees the run, ended or not, and repays its loan with the fuel it left.
         pub fn deinit(self: *Stepping) void {
-            const left = switch (self.run) {
-                .sh => |running| running.fuelLeft(),
-                .py => |running| if (comptime sdk_python.available) running.fuelLeft() else unreachable,
-            };
-            self.budget.close(left);
-            switch (self.run) {
-                .sh => |running| running.destroy(),
-                .py => |running| if (comptime sdk_python.available) running.destroy(),
-            }
+            self.budget.close(self.live.fuelLeft());
+            self.live.destroy();
+            self.arena.deinit();
             self.* = undefined;
         }
     };
@@ -6140,7 +6325,8 @@ pub const Runtime = struct {
         };
     }
 
-    /// Runs an `exec` cell to its end. Its only calls are loads, which the loop runs.
+    /// Runs an `exec` cell to its end. Its calls are loads and the runtime's own tools, which
+    /// the loop runs.
     fn finished(gpa: Allocator, cell: *Cell) Admission!sdk_python.Execution {
         const state = cell.next() catch |err| return switch (err) {
             error.Canceled => error.Closed,
@@ -6148,7 +6334,7 @@ pub const Runtime = struct {
             else => |failure| failure,
         };
         if (state != null) return error.Unsupported;
-        return ownStreams(gpa, cell.streams orelse return error.Unsupported);
+        return ownStreams(gpa, cell.streams orelse return cell.refusal());
     }
 
     /// Sources run on the view's private files, with its file grants, fuel and memory.
@@ -6229,26 +6415,11 @@ pub const Runtime = struct {
             const p = b.policy.?;
             if (p.closedLocked()) return error.Closed;
             if (!contains(p.grants.languages, "py")) return error.Denied;
-            const files = p.files and owner.tree != null;
-            var scratch = Arena.init(owner.allocator);
-            defer scratch.deinit();
-            const env = try p.environ(scratch.allocator());
-            const budget = try p.scriptBudget(caller);
-            errdefer budget.close(budget.fuel);
-            const running = if (comptime !sdk_python.available) unreachable else try sdk_python.Running.create(owner.allocator, .{
+            return Stepping.start(self.link, .py, .{
                 .source = source,
-                .env = env,
-                .tree = if (files) &owner.tree.? else null,
-                .access = p.access,
-                .fuel = budget.fuel,
-                .memory = budget.memory,
-                .depth = budget.depth,
                 .stdin = options.stdin,
                 .argv = options.argv,
-                .time = owner.fileTime(),
-                .host = .{ .context = owner, .clock = Shared.pythonClock, .entropy = Shared.pythonEntropy },
-            });
-            return .{ .link = self.link, .run = .{ .py = running }, .budget = budget };
+            }, caller);
         }
     };
 
@@ -8133,6 +8304,11 @@ pub const Runtime = struct {
             const job = node.job;
             const cell = node.cell;
             const owner = m.loop != null and (node.parent == null or cell.manual);
+            // A waiting script holds up to half the cell's fuel, so the cell's next one starts
+            // when it ends and borrows from what is left, as if neither had waited.
+            var held: [max_pending]u32 = undefined;
+            var held_len: u32 = 0;
+            defer for (held[0..held_len]) |id| node.queued.appendAssumeCapacity(id);
             while (node.queued.items.len != 0) {
                 const id = node.queued.orderedRemove(0);
                 const index = cell.find(id) orelse continue;
@@ -8167,6 +8343,11 @@ pub const Runtime = struct {
                     defer gpa.free(message);
                     return m.answer(node, id, .{ .message = message });
                 };
+                if (has_scripts and route == .script and cell.hasLive()) {
+                    held[held_len] = id;
+                    held_len += 1;
+                    continue;
+                }
                 if (owner and !job.admit(call)) return m.end(node);
                 const settled = switch (route) {
                     .files => |op| try m.files(node, call, op),
@@ -8176,8 +8357,8 @@ pub const Runtime = struct {
                     },
                     .exec => try m.spawn(node, call, null),
                     .script => |lang| blk: {
-                        // The script enters the cell, so its loads wait as the cell's calls.
-                        if (has_scripts and m.lazy(job)) return cell.enter(index, lang);
+                        // The script enters the cell, so its calls and loads wait as the cell's.
+                        if (has_scripts and m.waits(job)) return cell.enter(index, lang);
                         break :blk try m.interpret(node, call, lang);
                     },
                     .net => try m.fetch(node, call),
@@ -8253,12 +8434,12 @@ pub const Runtime = struct {
             return true;
         }
 
-        fn lazy(m: *Machine, job: *Job) bool {
+        fn waits(m: *Machine, job: *Job) bool {
             const shared = m.shared;
             shared.mutex.lockUncancelable(shared.io);
             defer shared.mutex.unlock(shared.io);
             assert(job.shared == shared);
-            return shared.lazy(job.policy);
+            return shared.lazy(job.policy) or shared.reaches(job.policy);
         }
 
         fn interpret(m: *Machine, node: *Node, call: Call, lang: script.Language) (Error || Io.Cancelable)!bool {

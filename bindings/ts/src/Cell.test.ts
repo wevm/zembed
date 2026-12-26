@@ -631,18 +631,20 @@ describe('manual scripts', () => {
     }
   })
 
-  test('reports a non-text Python reply before another action can run', async () => {
-    const sent: string[] = []
+  test('passes a Python call any JSON result, as a JavaScript call receives', async () => {
+    const sent: unknown[] = []
     await using box = await Runtime.create({
       tools: [
         python(),
-        tool({ name: 'freight', actions: { quote: () => 7, send: () => sent.push('sent') } }),
+        tool({
+          name: 'freight',
+          actions: { quote: () => ({ days: 7 }), send: (input) => sent.push(input) },
+        }),
       ],
     })
-    const order = box.py.spawn(`tools.freight.send(tools.freight.quote('Lisbon'))`)
-    await expect(order.next()).rejects.toMatchObject({ code: 'invalid-json' })
-    expect(sent).toStrictEqual([])
-    order.close()
+    using order = box.py.spawn(`tools.freight.send(tools.freight.quote('Lisbon')['days'])`)
+    expect(await order.next()).toBeUndefined()
+    expect(sent).toStrictEqual([7])
   })
 
   test('settles registered Python actions once before yielding a Hand request', async () => {

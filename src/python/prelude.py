@@ -5752,8 +5752,20 @@ class _Tool:
     def __getattr__(self, name):
         return _Tool(self._path + "." + name if self._path else name)
 
-    def __call__(self, value=None):
-        return _native.tool(self._path, value)
+    def __call__(self, *args):
+        if len(args) > 1:
+            raise TypeError("%s() takes at most 1 argument (%d given)" % (self._path, len(args)))
+        if not args:
+            result = _native.tool(self._path, None)
+        elif type(args[0]) is str:
+            result = _native.tool(self._path, args[0])
+        else:
+            from json import dumps
+            result = _native.tool(self._path, dumps(args[0], allow_nan=False, separators=(",", ":")), True)
+        if type(result) is str:
+            return result
+        from json import loads
+        return loads(result)
 
 
 # The `tools` builtin, which the machine installs when it binds to a tool host (image.zig).

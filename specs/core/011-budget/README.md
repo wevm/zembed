@@ -37,8 +37,13 @@ what remains. A run that fails or stops keeps what it spent.
 
 The lender is the waiting cell, its tree if it shares one, or the tree of the cell that waits
 on a handler. An owner's own `sh.exec` and `py.exec` have no caller and spend the view's
-grant, as before. A manual cell's script runs in passes that repeat from its start, so a pass
-that stops at a wait repays all its fuel, and only the pass that ends keeps what it spent.
+grant, as before.
+
+A script that `exec` runs keeps its interpreter at a tool call. It holds its loan until it
+ends, and leaves up to 8 MiB of the heap it could borrow, at most half, for the cell and the
+handler. A cell's next script starts once the waiting one ends, so it borrows from the whole
+of what remains. A manual cell's script runs in passes that repeat from its start instead. A
+pass that stops at a wait repays all its fuel, and only the pass that ends keeps what it spent.
 
 A shell's processes spend one counter, which its subshells, pipelines, background jobs and
 command substitutions share. A `python -c` in the shell borrows half that counter and takes

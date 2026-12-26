@@ -1,4 +1,4 @@
-"""The `_socket` module for a sandbox without network access, as CPython's C module.
+"""The `_socket` module for a runtime whose sockets reach no other host, as CPython's C module.
 
 Sockets can be created, configured and closed, and the pure helpers (`inet_*`, `htons` and
 the rest) compute as CPython's do. `socketpair` connects two sockets in memory, which event
@@ -150,12 +150,12 @@ def _writable(fd):
 
 
 def _denied(what):
-    return PermissionError(_errno.EACCES, "%s: the sandbox has no network access" % what)
+    return PermissionError(_errno.EACCES, "%s: a socket reaches no other host, so fetch with urllib.request" % what)
 
 
 def _loopback(family, address, what):
     """The loopback form of an address, as a key and the address `getsockname` reports.
-    Any host off this machine raises PermissionError: the sandbox reaches no network."""
+    Any host off this machine raises PermissionError: only `urllib.request` reaches the network."""
     if family == AF_UNIX:
         if isinstance(address, str):
             path = address.encode("utf-8", "surrogateescape")

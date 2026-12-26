@@ -1,6 +1,6 @@
-"""The `resource` module for a sandbox: CPython's names on x86_64 Linux.
+"""The `resource` module for a runtime: CPython's names on x86_64 Linux.
 
-Limits read as unlimited, and setting one records it without enforcement, since the sandbox
+Limits read as unlimited, and setting one records it without enforcement, since the runtime
 applies its own limits. Usage reads as zeros apart from the page size."""
 
 import collections as _collections

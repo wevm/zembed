@@ -18,35 +18,36 @@ export type Result = {
 export type Shell = Scripts<Result> & {
   /**
    * Run a script to its end as `sh -c` runs it, with the view's file grants, fuel and
-   * memory. A failed command, an unknown one, malformed source and a path outside the grants
-   * end with bash's message and status, and no command ever reaches the host. A view without
-   * `sh` rejects with `denied`, and running out of fuel or memory rejects with `limit`.
+   * memory. A script calls a custom tool by its name, as `market.price ACME`, and fetches with
+   * `curl`. A failed command, an unknown one, malformed source and a path outside the grants
+   * end with bash's message and status. A view without `sh` rejects with `denied`, and running
+   * out of fuel or memory rejects with `limit`.
    */
   exec(source: string): Promise<Result>
   /**
    * Report each command a script can run on the view, without running any, through the
    * parser that runs it. A host reads the report to run the whole script here or send it
-   * elsewhere before it starts. The verdicts follow `spawn` unless `options.exec` asks for
-   * `exec`'s, whose host answers no command, so a tool or `python -c` is unknown there. A
-   * view without `sh` rejects with `denied`.
+   * elsewhere before it starts. `spawn` and `exec` give the same verdicts. A view without
+   * `sh` rejects with `denied`.
    */
   inspect(source: string, options?: Inspect): Promise<Inspection>
 }
 
-/** Which entry point's verdicts `inspect` reports. */
+/** Which entry point runs the script. */
 export type Inspect = {
   /**
-   * Report as `exec` runs the script, where a command for the host exits with status 127.
+   * Whether `exec` runs the script, where an `unknown` command ends with status 127. The
+   * verdicts are the same either way.
    * @default false
    */
   readonly exec?: boolean
 }
 
 /**
- * What runs a command: a builtin, a function of the script, a utility the shell provides or
- * `python -c` when `spawn` runs Python in the runtime, a registered tool, the host (`unknown`, which `spawn` sends as `sh.command` and `exec` ends
- * with status 127), or only a run (`dynamic`). `redirection` is a command of redirections
- * and assignments alone.
+ * What runs a command: a builtin, a function of the script, a utility the shell provides,
+ * which includes Python on a view that grants it, a registered tool, the host (`unknown`,
+ * which `spawn` sends as `sh.command` and `exec` ends with status 127), or only a run
+ * (`dynamic`). `redirection` is a command of redirections and assignments alone.
  */
 export type Kind =
   | 'builtin'

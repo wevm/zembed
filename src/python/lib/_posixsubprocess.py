@@ -1,7 +1,7 @@
-"""The `_posixsubprocess` module for a sandbox that starts no host processes.
+"""The `_posixsubprocess` module for a runtime that starts no host processes.
 
 `fork_exec` starts `sys.executable`, or a `python` program found along the search path, as a
-nested run of the interpreter in the same sandbox, which `posix` runs when the parent waits
+nested run of the interpreter in the same runtime, which `posix` runs when the parent waits
 for it or reads its output. Any other program is absent, so it raises FileNotFoundError, as
 `execve` reports a missing file."""
 

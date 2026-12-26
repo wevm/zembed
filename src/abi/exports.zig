@@ -843,9 +843,9 @@ export fn zembed_runtime_fs_readdir(
 }
 
 /// A job the host drives with `zembed_job_step`. Its result is `{exitCode, stderr, stdout}`.
-/// A read of an unloaded lazy file reports a `load`, and the run continues once it settles.
-/// With no lazy mount each step runs one slice and reports `slice` until the end, and a
-/// close between steps ends the job with `Closed`.
+/// A read of an unloaded lazy file reports a `load`, a call of one of the view's tools a
+/// `tool`, and a request a `fetch`. The run continues once it settles. Otherwise each step runs
+/// one slice and reports `slice` until the end. A close between steps ends the job with `Closed`.
 export fn zembed_runtime_sh(handle: *Handle, source: Str, out: *?*Job) i32 {
     if (handle.box.calling.held()) return comptime index("Busy");
     out.* = null;
@@ -1306,7 +1306,7 @@ fn step(job: *Job, out: *Io.Writer) !void {
     job.events.clearRetainingCapacity();
     job.count = 0;
     try out.writeByte(']');
-    // A shell or Python run has no host calls, so it never idles.
+    // The runtime answers every call of a shell or Python run, so it never idles.
     if (progress == .idle and job.exec) return error.Unsupported;
     if (progress == .idle and job.kind != .steps) {
         job.idle = true;
@@ -1318,7 +1318,8 @@ fn step(job: *Job, out: *Io.Writer) !void {
         switch (job.kind) {
             .steps => |steps| try steps.writeResult(&result.writer),
             else => if (job.exec) {
-                const streams = (try job.cell()).streams orelse return error.Unsupported;
+                const cell = try job.cell();
+                const streams = cell.streams orelse return cell.refusal();
                 try result.writer.writeAll(try streamsJson(job, streams.status, streams.stdout, streams.stderr));
             } else try (try job.cell()).writeResult(&result.writer),
         }

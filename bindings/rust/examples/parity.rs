@@ -65,6 +65,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.write_all(line.as_bytes())?;
         return Ok(());
     }
+    if source.as_deref() == Some("--shared") {
+        let language = args.next().ok_or("missing language")?;
+        return shared(&language, &args.next().ok_or("missing source")?, &mut out);
+    }
     if source.as_deref() == Some("--inspect") {
         return inspect(&args.next().ok_or("missing source")?, &mut out);
     }
@@ -689,6 +693,59 @@ fn declarations(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> 
         ..runtime::Create::default()
     })?;
     write!(out, "{}", runtime.declarations()?)?;
+    Ok(())
+}
+
+// One tool and one site that JavaScript, Python and the shell reach. Prints a cell's first text,
+// or a script's `code|stdout|stderr`.
+fn shared(
+    language: &str,
+    source: &str,
+    out: &mut impl Write,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let runtime = Runtime::create(runtime::Create {
+        permissions: Some(runtime::files::Permissions {
+            net: Some(vec!["api.example.org".into()]),
+            ..runtime::files::Permissions::default()
+        }),
+        tools: vec![
+            runtime::javascript(),
+            runtime::fs(),
+            runtime::sh(),
+            runtime::python(),
+            runtime::network(|request| async move {
+                let moved = request.url.ends_with("/hop");
+                Ok(zembed::net::Response {
+                    status: if moved { 307 } else { 200 },
+                    location: moved.then(|| "/price".into()),
+                    body: if moved { Vec::new() } else { b"21".to_vec() },
+                })
+            }),
+            runtime::tool("market").action("echo", |_, input: zembed::Value| async move {
+                if input == "no" {
+                    return Err("Refused".into());
+                }
+                Ok(input)
+            }),
+        ],
+        ..runtime::Create::default()
+    })?;
+    if language == "js" {
+        let run = block(runtime.js.exec(source))?;
+        let Some(Output::Text(text)) = run.output.first() else {
+            return Err("missing text".into());
+        };
+        write!(out, "{text}")?;
+        return Ok(());
+    }
+    let (code, stdout, stderr) = if language == "sh" {
+        let run = block(runtime.sh.exec(source))?;
+        (run.exit_code, run.stdout, run.stderr)
+    } else {
+        let run = block(runtime.py.exec(source, &runtime::PythonOptions::default()))?;
+        (run.exit_code, run.stdout, run.stderr)
+    };
+    write!(out, "{code}|{stdout}|{stderr}")?;
     Ok(())
 }
 

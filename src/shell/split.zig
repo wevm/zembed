@@ -21,6 +21,8 @@ pub const Report = real.Report;
 pub const InspectOptions = real.InspectOptions;
 pub const Kind = real.Kind;
 pub const pythonCommand = real.pythonCommand;
+pub const Curl = real.Curl;
+pub const curlCommand = real.curlCommand;
 pub const Inspection = real.Inspection;
 
 /// The layout the shell's unit checks on every run it starts.

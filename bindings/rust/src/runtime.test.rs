@@ -1545,7 +1545,7 @@ fn shell_inspect_reports_commands_without_running_them() -> Result<(), runtime::
 }
 
 #[test]
-fn shell_inspect_follows_spawn_or_exec_for_python() -> Result<(), runtime::HostError> {
+fn shell_inspects_and_runs_python_in_the_runtime() -> Result<(), runtime::HostError> {
     let owner = Runtime::create(runtime::Create::default().tools(vec![
         runtime::fs(),
         runtime::sh(),
@@ -1555,23 +1555,14 @@ fn shell_inspect_follows_spawn_or_exec_for_python() -> Result<(), runtime::HostE
     let kinds = |report: runtime::Inspection| -> Vec<runtime::CommandKind> {
         report.commands.iter().map(|c| c.kind).collect()
     };
-    // Spawn runs `python3 -c` in the runtime, and exec's host answers no command.
-    assert_eq!(
-        kinds(owner.sh.inspect(source)?),
-        [runtime::CommandKind::Unknown, runtime::CommandKind::Utility]
-    );
+    // Both entry points run `python3 -c` in the runtime, and neither takes `-V`.
+    let expected = [runtime::CommandKind::Unknown, runtime::CommandKind::Utility];
+    assert_eq!(kinds(owner.sh.inspect(source)?), expected);
     let exec = runtime::Inspect { exec: true };
+    assert_eq!(kinds(owner.sh.inspect_with(source, exec)?), expected);
     assert_eq!(
-        kinds(owner.sh.inspect_with(source, exec)?),
-        [runtime::CommandKind::Unknown, runtime::CommandKind::Unknown]
-    );
-    assert_eq!(
-        owner
-            .sh
-            .exec("python3 -c 'print(6 * 7)'")
-            .block()?
-            .exit_code,
-        127
+        owner.sh.exec("python3 -c 'print(6 * 7)'").block()?.stdout,
+        "42\n"
     );
     Ok(())
 }
@@ -1663,7 +1654,6 @@ fn python_checkpoint_keeps_prior_writes_after_taking_answers()
     let saved = cell.checkpoint()?;
     drop(cell);
     let mut resumed = owner.py.restore_checkpoint(&saved, &[])?;
-    assert_eq!(resumed.resolve(id, 7), Err(Error::InvalidJson));
     assert_eq!(resumed.take_answers(), [] as [zembed::Answer; 0]);
     resumed.resolve(id, "7")?;
     assert!(wait(resumed.next())?.is_none());
@@ -1687,14 +1677,14 @@ fn python_checkpoint_keeps_prior_writes_after_taking_answers()
 }
 
 #[test]
-fn python_checkpoint_stops_on_a_non_text_action_reply() -> Result<(), Box<dyn std::error::Error>> {
+fn python_checkpoint_passes_an_action_reply_as_a_value() -> Result<(), Box<dyn std::error::Error>> {
     let owner = Runtime::create(runtime::Create::default().tools(vec![
         runtime::python(),
         runtime::tool("freight").action("quote", |_, _: String| async { Ok(json!(7)) }),
     ]))?;
-    let mut cell = owner
-        .py
-        .spawn("tools.freight.quote(tools.city())\nopen('log', 'w').write('quoted')")?;
+    let mut cell = owner.py.spawn(
+        "total = tools.freight.quote(tools.city()) * 6\nopen('log', 'w').write(str(total))",
+    )?;
     let id = wait(cell.next())?
         .and_then(|state| state.pending.first())
         .ok_or("missing city")?
@@ -1703,11 +1693,8 @@ fn python_checkpoint_stops_on_a_non_text_action_reply() -> Result<(), Box<dyn st
     drop(cell);
     let mut resumed = owner.py.restore_checkpoint(&saved, &[])?;
     resumed.resolve(id, "Lisbon")?;
-    assert_eq!(wait(resumed.next()), Err(Error::InvalidJson));
-    assert_eq!(
-        owner.fs.read_file(b"log", None).block(),
-        Err(runtime::HostError::NotFound)
-    );
+    assert!(wait(resumed.next())?.is_none());
+    assert_eq!(owner.fs.read_file(b"log", None).block()?, b"42");
     Ok(())
 }
 

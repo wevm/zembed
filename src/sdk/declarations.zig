@@ -253,7 +253,10 @@ const js_declaration =
 
 const sh_declaration =
     \\  sh: {
-    \\    /** Runs `source` as `sh -c` runs it. A manual cell yields unknown commands to next(). */
+    \\    /**
+    \\     * Runs `source` as `sh -c` runs it. A command named as a tool, such as `market.price ACME`,
+    \\     * calls it with JSON or text. A manual cell yields unknown commands to next().
+    \\     */
     \\    exec(source: string): Promise<{
     \\      exitCode: number;
     \\      stderr: string;
@@ -266,7 +269,10 @@ const sh_declaration =
 /// `tools.py` as `py.exec` accepts its request and replies (`Job.python` in root.zig).
 const py_declaration =
     \\  py: {
-    \\    /** Runs `source` as `python -c` runs it, on the caller's files. */
+    \\    /**
+    \\     * Runs `source` as `python -c` runs it, on the caller's files. It calls the same `tools`,
+    \\     * as `tools.market.price("ACME")`.
+    \\     */
     \\    exec(source: string, options?: { argv?: string[]; stdin?: string }): Promise<{
     \\      exitCode: number;
     \\      stderr: string;

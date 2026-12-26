@@ -1,6 +1,8 @@
 //! A shell or Python pass reconstructs its local frames up to the next unanswered call.
 //! The journal supplies every prior file observation, including failed writes. A pass owns
 //! no interpreter heap between waits and never calls a host handler under the volume lock.
+//! `Live` runs an `exec` script instead, which keeps its frames in place at a wait, since no
+//! checkpoint can hold it.
 const std = @import("std");
 const volume = @import("files");
 const shell = @import("shell");
@@ -12,15 +14,17 @@ const Digest = volume.storage.Digest;
 const Writer = std.Io.Writer;
 /// The deepest level of the runtime's call tree, `max_depth` in src/abi/contract.zon.
 const max_depth = 16;
+const has_shell = !@hasDecl(shell, "unavailable");
+const PythonRun = if (python.available) *python.Running else void;
 
 pub const Language = enum { sh, py };
 pub const Request = struct {
     source: Bytes,
     stdin: Bytes = "",
     argv: []const Bytes = &.{},
-    /// Runs as `sh.exec` and `py.exec` do: an unknown command fails as in bash, and Python
-    /// has no tools, so the only calls are the loads a lazy file waits on. Null leaves the
-    /// field out of a spawned run's saved request.
+    /// Runs as `sh.exec` and `py.exec` do: an unknown command fails as in bash and an unknown
+    /// tool raises, so the only calls are the runtime's own tools and the loads a lazy file
+    /// waits on. Null leaves the field out of a spawned run's saved request.
     exec: ?bool = null,
 };
 pub const Reply = struct { value: Bytes, failed: bool = false };
@@ -31,7 +35,8 @@ pub const Error = error{ OutOfMemory, Limit, InvalidJson, Unsupported, Diverged,
 
 pub const Kind = enum {
     command,
-    text,
+    /// A tool's JSON input and result, whichever language calls it.
+    value,
     file,
     /// A wait on an unloaded file of a lazy mount, keyed by the file operation's digest.
     load,
@@ -53,7 +58,7 @@ pub const Kind = enum {
         const arena = scratch.allocator();
         const parse = std.json.parseFromSliceLeaky;
         switch (kind) {
-            .text => _ = parse(Bytes, arena, value, .{}) catch return error.InvalidJson,
+            .value => if (!try std.json.validate(arena, value)) return error.InvalidJson,
             .command => _ = parse(Command, arena, value, .{}) catch return error.InvalidJson,
             .load => if (!std.mem.eql(u8, value, "null")) return error.InvalidJson,
             .file => unreachable,
@@ -107,8 +112,10 @@ pub const Pass = struct {
     py: bool,
     unread: []const Journal.Effect,
     context: *anyopaque,
+    /// Starts a call. An empty input is one the script left out, which reads as `null`.
     issue: *const fn (*anyopaque, Kind, Bytes, Bytes) Error!?Reply,
     record: *const fn (*anyopaque, Reply) Error!void,
+    /// Whether the runtime answers a tool of this name itself.
     registered: *const fn (*anyopaque, Bytes) bool,
     /// True once a close, a revocation or a cancellation must end the pass. The pass asks
     /// after each slice of the shell or Python and then fails with `error.Closed`.
@@ -124,9 +131,26 @@ pub const Pass = struct {
     /// The root script of a cell, which `py.spawn` starts. Outside `exec`, its imports of
     /// modules the machine lacks yield the whole script as `py.command`.
     spawned: bool = false,
+    /// The clocks and entropy Python reads, and the time its writes stamp. A journaled pass
+    /// has none, so it repeats alike.
+    clock: if (python.available) ?python.Host else void = if (python.available) null else {},
+    time: i64 = 0,
+    /// Set by `Live`: a call keeps the script's frames, and the command or tool that made it
+    /// runs again once `answer` holds the reply.
+    live: bool = false,
+    /// True once the shell or Python must return to `Live` with its frames kept.
+    waiting: bool = false,
+    /// A call left through `issue` and has no reply yet.
+    asked: bool = false,
+    answer: ?Reply = null,
+    /// A `python3` the live shell runs, kept across its waits and slices.
+    nested: ?Nested = null,
+
+    const Nested = struct { running: PythonRun, lent: u64 };
 
     pub fn run(p: *Pass, language: Language, input: Request) Error!?Bytes {
         if (input.argv.len > python.max_argv) return error.Unsupported;
+        assert(!p.live);
         p.exec = input.exec orelse false;
         if (p.tree) |tree| {
             assert(tree.private);
@@ -137,7 +161,7 @@ pub const Pass = struct {
             tree.trace = null;
         };
         return switch (language) {
-            .sh => if (comptime @hasDecl(shell, "unavailable")) error.Unsupported else blk: {
+            .sh => if (comptime !has_shell) error.Unsupported else blk: {
                 var argv: [python.max_argv + 2]Bytes = undefined;
                 argv[0] = "-c";
                 argv[1] = input.source;
@@ -171,6 +195,18 @@ pub const Pass = struct {
     // Only the prefix from the start of this pass can replay. New observations belong
     // to the next pass, so a fresh write cannot become the answer to the next read.
     fn request(p: *Pass, kind: Kind, name: Bytes, input: Bytes) Error!?Reply {
+        if (p.live) {
+            if (p.answer) |reply| {
+                p.answer = null;
+                return reply;
+            }
+            assert(!p.asked);
+            const early = try p.issue(p.context, kind, name, input);
+            assert(early == null);
+            p.asked = true;
+            p.waiting = true;
+            return null;
+        }
         // The loads an operation waited on precede its observation, and the operation now
         // runs past them.
         if (kind == .file) {
@@ -179,7 +215,8 @@ pub const Pass = struct {
         }
         if (p.unread.len == 0) return p.issue(p.context, kind, name, input);
         const effect = p.unread[0];
-        if (!std.mem.eql(u8, &kind.key(name, input), &effect.key)) return error.Diverged;
+        const text = if (input.len == 0) "null" else input;
+        if (!std.mem.eql(u8, &kind.key(name, text), &effect.key)) return error.Diverged;
         p.unread = p.unread[1..];
         return effect.reply;
     }
@@ -198,6 +235,11 @@ pub const Pass = struct {
             .stderr = stderr,
             .stdout = stdout,
         }, .{});
+    }
+
+    // Ends the pass at a call with no reply yet. A live script waits in place instead.
+    fn pend(p: *Pass) void {
+        if (p.live) assert(p.waiting) else p.stop(null);
     }
 
     fn stop(p: *Pass, err: ?Error) void {
@@ -265,13 +307,36 @@ pub const Pass = struct {
 
     // A `python -c` the shell runs is one level below it. It borrows at most half the
     // calling process's fuel and pays what it spends, and its heap comes from the process's
-    // own budget, at most half of it, so the command stays within the script's bounds.
-    fn runPython(p: *Pass, command_run: python.Invocation, call: shell.Call) Error!python.Execution {
-        if (command_run.argv.len > python.max_argv) return error.Unsupported;
+    // own budget, at most half of it, so the command stays within the script's bounds. Null
+    // when a live run waits or its slice ended: the shell runs the command again to go on.
+    fn runPython(p: *Pass, call: shell.Call) Error!?python.Execution {
+        const nested = p.nested orelse try p.startPython(call);
+        p.nested = if (p.live) nested else null;
+        // A live run ends here on every path but its waits.
+        const running = nested.running;
+        const ended = while (!running.advance()) {
+            if (p.live) {
+                p.waiting = true;
+                return null;
+            }
+            if (p.interrupted(p.context)) break false;
+        } else true;
+        p.nested = null;
+        defer running.destroy();
+        const left = running.fuelLeft();
+        assert(left <= nested.lent);
+        call.fuel.* -= nested.lent - left;
+        // The shell's next slice ends the pass, as `run` does.
+        if (!ended) return error.Closed;
+        return try running.finish();
+    }
+
+    fn startPython(p: *Pass, call: shell.Call) Error!Nested {
+        var nested = try p.pythonInvocation(call);
+        if (nested.argv.len > python.max_argv) return error.Unsupported;
         if (p.depth >= max_depth) return error.Limit;
         const lent = call.fuel.* / 2;
         if (lent == 0) return error.Limit;
-        var nested = command_run;
         nested.fuel = lent;
         nested.depth = p.depth + 1;
         // The budget refuses a heap past what the process has free, so the heap halves
@@ -284,16 +349,7 @@ pub const Pass = struct {
                 error.Limit => return error.Limit,
             };
         } else return error.Limit;
-        defer running.destroy();
-        const ended = while (!running.advance()) {
-            if (p.interrupted(p.context)) break false;
-        } else true;
-        const left = running.fuelLeft();
-        assert(left <= lent);
-        call.fuel.* -= lent - left;
-        // The shell's next slice ends the pass, as `run` does.
-        if (!ended) return error.Closed;
-        return running.finish();
+        return .{ .running = running, .lent = lent };
     }
 
     // The run a `python3` command names, as CPython's command line reads it: `-c SOURCE`,
@@ -349,55 +405,86 @@ pub const Pass = struct {
             .fuel = p.fuel,
             .memory = p.memory,
             .depth = p.depth,
-            .tools = if (p.exec) null else .{ .context = p, .call = tool },
+            .time = p.time,
+            .host = p.clock,
+            .tools = .{ .context = p, .call = tool, .waiting = if (p.live) &p.waiting else null },
         };
     }
 
-    fn tool(ctx: *anyopaque, name: Bytes, arg: ?Bytes, failed: *bool) ?Bytes {
+    // Python passes JSON, or nothing for a call without an argument. It reads the JSON result
+    // or, with `failed` set, the message. Null ends the pass, or keeps a live run waiting.
+    fn tool(ctx: *anyopaque, name: Bytes, input: Bytes, failed: *bool) ?Bytes {
         const p: *Pass = @ptrCast(@alignCast(ctx));
         if (p.stopped) return null;
-        const input = std.json.Stringify.valueAlloc(p.arena, arg, .{}) catch {
-            p.stop(error.OutOfMemory);
-            return null;
-        };
-        const answer = p.request(.text, name, input) catch |err| {
+        const known = p.registered(p.context, name);
+        // A script cannot start another one or read files through `tools`. Only a spawned
+        // run's host can answer a name the runtime does not know.
+        if (!known and (p.exec or own(name))) {
+            failed.* = true;
+            return p.arena.print("Unknown tool: {s}", .{name}) catch {
+                p.stop(error.OutOfMemory);
+                return null;
+            };
+        }
+        const answer = p.request(.value, name, input) catch |err| {
             p.stop(err);
             return null;
         } orelse {
-            p.stop(null);
+            p.pend();
             return null;
         };
         failed.* = answer.failed;
+        if (!answer.failed) return answer.value;
         return std.json.parseFromSliceLeaky(Bytes, p.arena, answer.value, .{}) catch {
             p.stop(error.InvalidJson);
             return null;
         };
     }
 
+    // The capabilities a script reaches as its own files, commands and interpreter.
+    fn own(name: Bytes) bool {
+        const dot = std.mem.findScalar(u8, name, '.') orelse return false;
+        for ([_]Bytes{ "fs", "js", "py", "sh" }) |tool_name| {
+            if (std.mem.eql(u8, name[0..dot], tool_name)) return true;
+        }
+        return false;
+    }
+
     fn command(ctx: ?*anyopaque, call: shell.Call, out: *Writer, err: *Writer) ?u8 {
         const p: *Pass = @ptrCast(@alignCast(ctx.?));
         if (p.stopped) return 0;
-        // The shell then reports the unknown command as bash does.
-        if (p.exec) return null;
         return p.execute(call, out, err) catch |failure| {
             p.stop(if (failure == error.WriteFailed) error.Limit else @errorCast(failure));
             return 0;
         };
     }
 
-    fn execute(p: *Pass, call: shell.Call, out: *Writer, err: *Writer) (Error || Writer.Error)!u8 {
+    // Null when nothing answers the command, which the shell reports as bash does.
+    fn execute(p: *Pass, call: shell.Call, out: *Writer, err: *Writer) (Error || Writer.Error)!?u8 {
         const argv = call.argv;
         const name = argv[0];
         if (comptime python.available) {
             // `shell.inspect` reports these commands as utilities by the same function.
             if (p.py and shell.pythonCommand(argv)) {
-                var result = try p.runPython(try p.pythonInvocation(call), call);
+                var result = try p.runPython(call) orelse return 0;
                 defer result.deinit();
                 try err.writeAll(result.stderr);
                 try out.writeAll(result.stdout);
                 return result.exit_code;
             }
         }
+        if (p.registered(p.context, name)) return try p.callTool(call, out, err);
+        if (std.mem.eql(u8, name, "curl") and p.registered(p.context, "net.fetch")) {
+            switch (shell.curlCommand(argv)) {
+                .fetch => |curl| return try p.fetch(call, curl, out, err),
+                // A spawned run's host may have the whole program.
+                .unsupported => |option| if (p.exec) {
+                    try err.print("curl: option {s}: not supported here\n", .{option});
+                    return 2;
+                },
+            }
+        }
+        if (p.exec) return null;
         var data = Writer.Allocating.init(p.arena);
         const w = &data.writer;
         try w.print("{{\"argv\":{f},\"cwd\":{f},\"stdin\":{f},\"env\":{{", .{
@@ -408,9 +495,8 @@ pub const Pass = struct {
             try w.print("{f}:{f}", .{ std.json.fmt(entry.name, .{}), std.json.fmt(entry.value, .{}) });
         }
         try w.writeAll("}}");
-        const route = if (p.registered(p.context, name)) name else "sh.command";
-        const reply = try p.request(.command, route, data.written()) orelse {
-            p.stop(null);
+        const reply = try p.request(.command, "sh.command", data.written()) orelse {
+            p.pend();
             return 0;
         };
         if (reply.failed) {
@@ -424,6 +510,89 @@ pub const Pass = struct {
         try err.writeAll(result.stderr);
         try out.writeAll(result.stdout);
         return result.status;
+    }
+
+    // A tool named as a command takes the input JavaScript gives it: its one argument read as
+    // JSON or, when it is not JSON, as text. Text prints as it is, another result as JSON,
+    // and `null` prints nothing. A failure prints its message and ends with status 1.
+    fn callTool(p: *Pass, call: shell.Call, out: *Writer, err: *Writer) (Error || Writer.Error)!u8 {
+        const argv = call.argv;
+        assert(argv.len > 0);
+        // A loop that reads its lines from standard input keeps them.
+        call.unread.* = true;
+        if (argv.len > 2) {
+            try err.print("{s}: takes one argument, as JSON or text\n", .{argv[0]});
+            return 2;
+        }
+        const input = if (argv.len == 1) "" else if (try std.json.validate(p.arena, argv[1]))
+            argv[1]
+        else
+            try std.json.Stringify.valueAlloc(p.arena, argv[1], .{});
+        const reply = try p.request(.value, argv[0], input) orelse {
+            p.pend();
+            return 0;
+        };
+        if (reply.failed) {
+            const message = std.json.parseFromSliceLeaky(Bytes, p.arena, reply.value, .{}) catch
+                return error.InvalidJson;
+            try err.print("{s}: {s}\n", .{ argv[0], message });
+            return 1;
+        }
+        const value = std.mem.trim(u8, reply.value, " \t\r\n");
+        if (std.mem.eql(u8, value, "null")) return 0;
+        const text = if (value[0] != '"') value else std.json.parseFromSliceLeaky(Bytes, p.arena, value, .{}) catch
+            return error.InvalidJson;
+        try out.writeAll(text);
+        if (!std.mem.endsWith(u8, text, "\n")) try out.writeByte('\n');
+        return 0;
+    }
+
+    // `curl` sends its GET through `net.fetch`, so the view's hosts and redirect checks hold.
+    fn fetch(
+        p: *Pass,
+        call: shell.Call,
+        curl: shell.Curl,
+        out: *Writer,
+        err: *Writer,
+    ) (Error || Writer.Error)!u8 {
+        call.unread.* = true;
+        const input = try std.json.Stringify.valueAlloc(p.arena, .{ .url = curl.url }, .{});
+        const reply = try p.request(.value, "net.fetch", input) orelse {
+            p.pend();
+            return 0;
+        };
+        const parse = std.json.parseFromSliceLeaky;
+        const shown = !curl.silent or curl.show_error;
+        if (reply.failed) {
+            const message = parse(Bytes, p.arena, reply.value, .{}) catch return error.InvalidJson;
+            if (shown) try err.print("curl: (7) Failed to fetch {s}: {s}\n", .{ curl.url, message });
+            return 7;
+        }
+        const Response = struct { body: Bytes, status: u16 };
+        const response = parse(Response, p.arena, reply.value, .{}) catch return error.InvalidJson;
+        if (curl.fail and response.status >= 400) {
+            if (shown) try err.print("curl: (22) The requested URL returned error: {d}\n", .{response.status});
+            return 22;
+        }
+        const path = curl.output orelse {
+            try out.writeAll(response.body);
+            return 0;
+        };
+        if (std.mem.eql(u8, path, "/dev/null")) return 0;
+        const tree = p.tree orelse return unwritable(path, shown, err);
+        var access = p.access;
+        access.cwd = call.cwd;
+        _ = tree.apply(access, .{ .op = .upsert, .path = path, .a = response.body, .time = p.time }) catch |failure| {
+            if (failure == error.OutOfMemory) return error.OutOfMemory;
+            return unwritable(path, shown, err);
+        };
+        return 0;
+    }
+
+    fn unwritable(path: Bytes, shown: bool, err: *Writer) Writer.Error!u8 {
+        assert(path.len > 0);
+        if (shown) try err.print("curl: (23) Failure writing output to {s}\n", .{path});
+        return 23;
     }
 
     // The request digest covers binary payloads and the current directory. Absolute host
@@ -484,5 +653,135 @@ pub const Pass = struct {
             p.stop(err);
             return error.Busy;
         };
+    }
+};
+
+/// An `exec` script that keeps its frames at a wait. No checkpoint holds it, so it needs no
+/// journal: each step runs one slice, and a reply lets the call that asked for it go on.
+pub const Live = struct {
+    pass: Pass,
+    run: union(Language) {
+        sh: *shell.Running,
+        py: PythonRun,
+    },
+    /// Holds one round: the request of the last call, its reply and what reading both takes.
+    round: std.heap.ArenaAllocator,
+
+    pub const Step = enum { ended, sliced, waiting };
+
+    /// Starts a script with no slice run. `pass` keeps its variables until `destroy`, and its
+    /// `arena` is the run's own.
+    pub fn create(gpa: Allocator, language: Language, input: Request, pass: Pass) Error!*Live {
+        if (input.argv.len > python.max_argv) return error.Unsupported;
+        const l = try gpa.create(Live);
+        errdefer gpa.destroy(l);
+        l.* = .{ .pass = pass, .run = undefined, .round = .init(gpa) };
+        errdefer l.round.deinit();
+        const p = &l.pass;
+        p.arena = l.round.allocator();
+        p.live = true;
+        p.exec = true;
+        assert(p.unread.len == 0);
+        switch (language) {
+            .sh => if (comptime !has_shell) return error.Unsupported else {
+                assert(input.argv.len == 0);
+                l.run = .{ .sh = try shell.Running.create(gpa, .{
+                    .argv = &.{ "-c", input.source },
+                    .stdin = input.stdin,
+                    .env = p.env,
+                    .tree = p.tree,
+                    .access = p.access,
+                    .fuel = p.fuel,
+                    .memory = p.memory,
+                    .host = .{
+                        .context = p,
+                        .command = Pass.command,
+                        .stopped = &p.stopped,
+                        .waiting = &p.waiting,
+                    },
+                }) };
+            },
+            .py => if (comptime !python.available) return error.Unsupported else {
+                l.run = .{ .py = try python.Running.create(gpa, p.invocation(input, p.access.cwd)) };
+            },
+        }
+        return l;
+    }
+
+    /// Runs one slice. After `waiting`, `reply` must come before the next step.
+    pub fn step(l: *Live) Error!Step {
+        const p = &l.pass;
+        assert(!p.asked);
+        p.waiting = false;
+        const ended = switch (l.run) {
+            .sh => |running| if (comptime !has_shell) unreachable else running.advance(shell_steps),
+            .py => |running| if (comptime !python.available) unreachable else running.advance(),
+        };
+        if (p.failure) |err| return err;
+        if (ended) return .ended;
+        return if (p.asked) .waiting else .sliced;
+    }
+
+    /// Answers the call the script waits on.
+    pub fn reply(l: *Live, answer: Reply) Error!void {
+        const p = &l.pass;
+        assert(p.asked);
+        assert(p.answer == null);
+        // The call that asked reads its arguments again, so the last round can go.
+        _ = l.round.reset(.retain_capacity);
+        p.answer = .{ .value = try p.arena.dupe(u8, answer.value), .failed = answer.failed };
+        p.asked = false;
+    }
+
+    /// The execution of an ended script, which the caller owns.
+    pub fn finish(l: *Live) Error!python.Execution {
+        const execution = switch (l.run) {
+            .sh => |running| if (comptime !has_shell) unreachable else sh: {
+                var ran = try running.finish();
+                // As a Python run that spends its fuel, a script that met a bound fails.
+                if (ran.limited) {
+                    ran.deinit();
+                    return error.Limit;
+                }
+                // The result takes the run's storage, which the owner's allocator holds and
+                // both free raw, so a large output costs no second copy.
+                assert(ran.storage.allocator.ptr == l.pass.gpa.ptr);
+                break :sh python.Execution{
+                    .exit_code = ran.exit_code,
+                    .stdout = ran.stdout,
+                    .stderr = ran.stderr,
+                    .bytes = ran.storage.bytes,
+                    .allocator = ran.storage.allocator,
+                };
+            },
+            .py => |running| if (comptime !python.available) unreachable else try running.finish(),
+        };
+        assert(execution.stdout.len <= execution.bytes.len);
+        return execution;
+    }
+
+    /// The fuel the script has left, ended or not.
+    pub fn fuelLeft(l: *const Live) u64 {
+        const left = switch (l.run) {
+            .sh => |running| if (comptime !has_shell) unreachable else running.fuelLeft(),
+            .py => |running| if (comptime !python.available) unreachable else running.fuelLeft(),
+        };
+        // The shell pays for a `python3` when it ends, so a stopped one still owes its part.
+        const nested = l.pass.nested orelse return left;
+        const spent = if (comptime python.available) nested.lent - nested.running.fuelLeft() else unreachable;
+        assert(spent <= left);
+        return left - spent;
+    }
+
+    pub fn destroy(l: *Live) void {
+        // The nested run's heap comes from the shell's budget, so it goes first.
+        if (l.pass.nested) |nested| if (comptime python.available) nested.running.destroy();
+        switch (l.run) {
+            .sh => |running| if (comptime has_shell) running.destroy(),
+            .py => |running| if (comptime python.available) running.destroy(),
+        }
+        const gpa = l.pass.gpa;
+        l.round.deinit();
+        gpa.destroy(l);
     }
 };

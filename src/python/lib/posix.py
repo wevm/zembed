@@ -1,8 +1,8 @@
-"""The `posix` module over the sandbox volume, as CPython's C module, which `os` wraps.
+"""The `posix` module over the runtime volume, as CPython's C module, which `os` wraps.
 
 File descriptors index a table of open volume files. A read takes the file's bytes from the
 volume, and a write at the end appends, so another tool sees each write at once. Descriptors
-0, 1 and 2 are the run's stdin, stdout and stderr. The sandbox offers no processes, users or
+0, 1 and 2 are the run's stdin, stdout and stderr. The runtime offers no processes, users or
 signals, so those functions are absent and `os` treats them as missing."""
 
 import _native
@@ -253,7 +253,7 @@ def lstat(path, *, dir_fd=None):
 
 def access(path, mode, *, dir_fd=None, effective_ids=False, follow_symlinks=True):
     """Whether `path` exists. A directory is searchable, but no file is executable, since the
-    sandbox runs no programs but nested interpreters, which `_posixsubprocess` starts."""
+    runtime runs no programs but nested interpreters, which `_posixsubprocess` starts."""
     full = _at(path, dir_fd)
     if full == _EXECUTABLE:
         return not (mode & W_OK)
@@ -1066,7 +1066,7 @@ def waitstatus_to_exitcode(status):
 
 
 def system(command):
-    raise PermissionError(1, "Operation not permitted: the sandbox runs commands through tools.sh.exec")
+    raise PermissionError(1, "Operation not permitted: the runtime starts no programs")
 
 
 def _env_name(key):

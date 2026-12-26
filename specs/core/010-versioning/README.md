@@ -131,7 +131,7 @@ A call is its ID as `u32`, its tool and input strings, an omitted flag, and a ti
 its delay as `u32`. An answer is a call, the value string, a message flag and string, a time
 flag with an `f64`, a sync flag, and a `u32` count of clock readings, each an `f64` and a
 `u32`. A script is its language (0 shell, 1 Python), its parent call as `u32` (0 for none),
-its input string, its leaf call, its kind (0 command, 1 text, 2 file, 3 load) and its history:
+its input string, its leaf call, its kind (0 command, 1 value, 2 file, 3 load) and its history:
 a `u32` count of answer keys, each 32 bytes, a failed flag and the reply string.
 
 ### Order of checks

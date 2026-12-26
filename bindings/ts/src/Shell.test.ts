@@ -15,9 +15,9 @@ describe('spawn', () => {
         tool({
           name: 'freight',
           actions: {
-            quote: (input: { argv: string[] }) => {
-              quotes.push(input.argv.join(' '))
-              return { status: 0, stdout: '7\n' }
+            quote: (city: string) => {
+              quotes.push(city)
+              return 7
             },
           },
         }),
@@ -35,7 +35,7 @@ describe('spawn', () => {
     resumed.resolve({ id: wait!.pending[0]!.id, value: { status: 1 } })
     expect(await resumed.next()).toBeUndefined()
     expect(resumed.result?.value).toStrictEqual({ exitCode: 0, stderr: '', stdout: 'held\n' })
-    expect(quotes).toStrictEqual(['freight.quote Lisbon'])
+    expect(quotes).toStrictEqual(['Lisbon'])
     resumed.close()
   })
 })
@@ -99,12 +99,16 @@ describe('inspect python', () => {
     expect(await cell.next()).toBeUndefined()
     expect(cell.result?.value).toStrictEqual({ exitCode: 0, stderr: '', stdout: '42\n' })
     cell.close()
-    // Exec's host answers no command, so `python3 -c` exits with status 127 there.
+    // Exec runs `python3 -c` too, and its host answers no command, so `python3 -V` is missing.
     expect(kinds(await box.sh.inspect(source, { exec: true }))).toStrictEqual([
       'unknown',
-      'unknown',
+      'utility',
     ])
-    expect((await box.sh.exec("python3 -c 'print(6 * 7)'")).exitCode).toBe(127)
+    expect(await box.sh.exec(source)).toStrictEqual({
+      exitCode: 0,
+      stderr: 'sh: line 1: python3: command not found\n',
+      stdout: '42\n',
+    })
   })
 })
 

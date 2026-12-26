@@ -3,7 +3,7 @@
 Each thread keeps its own frame chain, and `_native.thread_switch` swaps the running chain
 between instructions. A thread runs until it blocks: on a lock, a join, a sleep, or a read
 that has no data yet. The scheduler then runs the next thread that can continue, in turn.
-When no thread can continue, the earliest timeout expires at once on the sandbox's clock
+When no thread can continue, the earliest timeout expires at once on the runtime's clock
 (`time` adds the waited seconds), and with no timeout left the waiting thread raises
 RuntimeError instead of hanging.
 """

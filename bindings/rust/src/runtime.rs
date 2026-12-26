@@ -90,16 +90,19 @@ impl From<FsOptions> for Tool {
 }
 
 /// Install the shell and its utilities, such as `sort`, `grep`, `sed`, `awk` and `jq`. A
-/// script reaches files only with `fs` in its view and never runs a host program. With a
-/// store, a script's edits commit in one swap before its result or wait reaches the host.
+/// script reaches files with `fs` in its view, runs `python3` with Python installed, calls a
+/// custom tool by its name, as `market.price ACME`, and fetches with `curl` under a network
+/// tool. With a store, a script's edits commit in one swap before its result or wait reaches
+/// the host.
 #[must_use]
 pub fn sh() -> Tool {
     Tool(ToolKind::Shell)
 }
 
-/// Install Python. `open` and `os` reach files only with `fs` in its view, through the files
-/// the host, JavaScript and the shell see, and no source reaches the host. Guests run it
-/// through `tools.py.exec`. With a store, a source's edits commit as the shell's do.
+/// Install Python. `open` and `os` reach files with `fs` in its view, through the files the
+/// host, JavaScript and the shell see. A source calls a custom tool as
+/// `tools.market.price("ACME")` and fetches with `urllib.request` under a network tool. Guests
+/// run it through `tools.py.exec`. With a store, a source's edits commit as the shell's do.
 #[must_use]
 pub fn python() -> Tool {
     Tool(ToolKind::Python)
@@ -114,9 +117,10 @@ pub fn search() -> Tool {
     Tool(ToolKind::Search)
 }
 
-/// Let guest `fetch` reach the hosts in `permissions.net` through `transport`. The runtime
-/// checks each hop, including every redirect, before the transport sees it, and follows at
-/// most five redirects. Guests need the `web` feature. A host grant without this tool fails
+/// Let guests reach the hosts in `permissions.net` through `transport`: JavaScript's `fetch`,
+/// the shell's `curl` and Python's `urllib.request`. The runtime checks each hop, including
+/// every redirect, before the transport sees it, and follows at most five redirects. `fetch`
+/// needs the `web` feature. A host grant without this tool fails
 /// creation as [`HostError::Unsupported`].
 pub fn network<F>(transport: impl Fn(crate::net::Request) -> F + Send + Sync + 'static) -> Tool
 where
@@ -1282,11 +1286,11 @@ impl ScriptOptions {
     }
 }
 
-/// Which entry point's verdicts [`Shell::inspect_with`] reports.
+/// Which entry point runs the script [`Shell::inspect_with`] reports on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Inspect {
-    /// Report as [`Shell::exec`] runs the script, where a command for the host exits with
-    /// status 127.
+    /// Whether [`Shell::exec`] runs the script, where an unknown command ends with status 127.
+    /// The verdicts are the same either way.
     pub exec: bool,
 }
 
@@ -1342,7 +1346,7 @@ pub enum CommandKind {
     Builtin,
     /// A function of the script.
     Function,
-    /// A utility the shell provides, or `python -c` when spawn runs Python in the runtime.
+    /// A utility the shell provides, or Python on a view that grants it.
     Utility,
     /// A tool the host registered.
     Tool,
@@ -1451,9 +1455,8 @@ impl Shell {
         self.inspect_with(source, Inspect::default())
     }
 
-    /// Report as [`Shell::inspect`] does, with the verdicts of the entry point `options`
-    /// names. [`Shell::exec`] answers no command for the host, so a tool or `python -c` is
-    /// [`CommandKind::Unknown`] there.
+    /// Report as [`Shell::inspect`] does, for the entry point `options` names. Both entry
+    /// points give the same verdicts.
     ///
     /// # Errors
     /// Returns [`HostError::Denied`] without `sh` in the view and [`HostError::Closed`]
@@ -1463,8 +1466,8 @@ impl Shell {
         serde_json::from_slice(&text).map_err(|_| HostError::Unsupported)
     }
 
-    /// Run one script on the view's files. The shell runs its utilities in the runtime and
-    /// never starts a host program.
+    /// Run one script on the view's files. The shell runs its utilities in the runtime, calls a
+    /// custom tool by its name, as `market.price ACME`, and fetches with `curl`.
     ///
     /// # Errors
     /// Returns [`HostError::Denied`] without `sh` in the view, [`HostError::Syntax`] for

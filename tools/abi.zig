@@ -412,15 +412,15 @@ const api =
     \\int32_t zembed_runtime_fs_stat(zembed_runtime *view, zembed_str path, uint32_t follow, zembed_stat *out);
     \\int32_t zembed_runtime_fs_readdir(zembed_runtime *view, zembed_str path, const zembed_reserve *reserve, zembed_str *out);
     \\// Runs a shell script as `sh -c`, in a job that zembed_job_step drives. A read of an
-    \\// unloaded lazy file reports a "load" work item. Without a lazy mount each step runs one
-    \\// slice and reports "slice", and a close between steps ends the job with Closed. The
-    \\// result is {exitCode, stderr, stdout}.
+    \\// unloaded lazy file reports a "load" work item, a call of one of the view's tools a "tool"
+    \\// and a request a "fetch". Otherwise each step runs one slice and reports "slice", and a close
+    \\// between steps ends the job with Closed. The result is {exitCode, stderr, stdout}.
     \\int32_t zembed_runtime_sh(zembed_runtime *view, zembed_str source, zembed_job **out);
     \\// Reports each command a shell script can run, without running any, as JSON
     \\// {complete, runnable, syntax, commands}. Each command has {line, name, argv, kind,
     \\// reason, options, paths, urls}. `kind` is builtin, function, utility, tool, unknown,
-    \\// dynamic or redirection. `exec` is 0 for spawn's verdicts and 1 for exec's, where a tool
-    \\// or `python -c` is unknown.
+    \\// dynamic or redirection. `exec` is 0 or 1, and spawn and exec give the same verdicts. An
+    \\// unknown command goes to the host in spawn and ends with status 127 in exec.
     \\int32_t zembed_runtime_sh_inspect(zembed_runtime *view, zembed_str source, uint32_t exec, zembed_buf *out);
     \\// Runs Python as `python -c`, as zembed_runtime_sh runs a script. `options` is JSON
     \\// {"stdin", "argv"}, both optional, or empty.

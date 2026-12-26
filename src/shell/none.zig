@@ -37,6 +37,28 @@ pub const Invocation = struct {
     access: volume.Access = .{},
     fuel: u64,
     memory: u64,
+    stdin: Bytes = "",
+    host: ?Host = null,
+};
+
+/// A command the real shell would offer its host.
+pub const Call = struct {
+    argv: []const Bytes,
+    cwd: Bytes,
+    stdin: Bytes,
+    env: []const Entry,
+    fuel: *u64,
+    gpa: Allocator,
+    memory: u32,
+    unread: *bool,
+};
+
+/// The host's side of a run that never starts.
+pub const Host = struct {
+    context: ?*anyopaque = null,
+    command: *const fn (?*anyopaque, Call, *std.Io.Writer, *std.Io.Writer) ?u8,
+    stopped: ?*const bool = null,
+    waiting: ?*const bool = null,
 };
 
 /// Refuses every script. Installation already refused the `sh` tool.
@@ -96,6 +118,11 @@ pub fn pythonCommand(argv: []const Bytes) bool {
     std.debug.assert(argv.len <= std.math.maxInt(u32));
     return false;
 }
+
+const curl = @import("curl.zig");
+/// The real shell's reading of a `curl` command, which no shell sends here.
+pub const Curl = curl.Curl;
+pub const curlCommand = curl.parse;
 
 /// The report that `inspect` never returns.
 pub const Report = struct {

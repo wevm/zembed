@@ -1,6 +1,6 @@
 """Clocks and calendar conversions, as CPython's `time` module.
 
-The host supplies the clocks. The sandbox has no time zone database, so local time is UTC.
+The host supplies the clocks. The runtime has no time zone database, so local time is UTC.
 `sleep` never blocks the host: other threads run, and the seconds that remain pass at once on
 the wall and monotonic clocks, which add every second slept.
 """

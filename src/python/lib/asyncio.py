@@ -1,18 +1,18 @@
-"""Asynchronous I/O, as CPython's `asyncio` package, for a sandbox without sockets.
+"""Asynchronous I/O, as CPython's `asyncio` package, for a runtime without sockets.
 
 The futures, tasks, locks, queues, timeouts, task groups and runners follow the pure-Python
 code of CPython 3.14's `asyncio` package (PSF license), read at RustPython's copy in
-`Lib/asyncio`, so task wakeups and cancellations run in CPython's order. The sandbox opens no
+`Lib/asyncio`, so task wakeups and cancellations run in CPython's order. The runtime opens no
 sockets, pipes or processes, so the loop keeps only ready callbacks and timers, and one
 module replaces the package. A path that holds CPython's package takes precedence.
 
-A wait for the next timer is a wait on the sandbox clock through `_thread`, which lets green
+A wait for the next timer is a wait on the runtime clock through `_thread`, which lets green
 threads run and makes the remaining seconds pass at once. A loop with no callback and no
 timer left raises RuntimeError instead of hanging. The machine counts no references, so a
 future whose exception nobody retrieved reports it when a collection finds it unreachable,
 and the loop runs one collection after the step that set such an exception. A task that the
 loop drops while pending reports nothing. `run_in_executor` and `to_thread` call the function
-at once, since the sandbox has no OS threads. The default exception handler writes its report
+at once, since the runtime has no OS threads. The default exception handler writes its report
 to stderr, as the `logging` module's last resort does, and event loop policies are absent.
 """
 

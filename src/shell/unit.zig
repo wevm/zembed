@@ -55,7 +55,7 @@ fn create(theirs: *const unit.Layout, allocator: *const Allocator, invocation: *
     var local = invocation.*;
     if (invocation.host) |host| {
         run.host = host;
-        local.host = .{ .context = run, .command = Run.command, .stopped = host.stopped };
+        local.host = .{ .context = run, .command = Run.command, .stopped = host.stopped, .waiting = host.waiting };
     }
     run.running = shell.Running.create(allocator.*, local) catch |err| {
         allocator.destroy(run);

@@ -63,6 +63,8 @@ pub const State = union(enum) {
     join: u32,
     /// A stop signal stopped it until SIGCONT.
     stopped: u8,
+    /// Its command waits for the host's answer, and so does every other process.
+    host,
     done,
 };
 
@@ -175,6 +177,13 @@ pub const Kernel = struct {
             p.sh.writesTo(main.sh.stderr);
         if (holds) k.end_ns = @max(k.end_ns, @max(k.start_ns, p.sh.clockNow()));
         assert(k.end_ns >= k.start_ns or !holds);
+    }
+
+    /// The process whose command waits for the host's answer, if any.
+    pub fn asking(k: *const Kernel) ?*Proc {
+        assert(k.procs.items.len <= max_procs);
+        for (k.procs.items) |p| if (p.state == .host) return p;
+        return null;
     }
 
     /// Returns a new pid, as a fork takes one.
@@ -971,15 +980,20 @@ fn nextJob(k: *Kernel, ppid: u32) u32 {
 }
 
 /// Runs every process until each ends or none can go on, or until the kernel's slice of
-/// steps runs out. Returns false at the end of the slice. Errors of the main process and
-/// bounds that any process meets return.
+/// steps runs out or a command waits for the host. Returns false then. Errors of the main
+/// process and bounds that any process meets return.
 pub fn schedule(sh: *Shell) Error!bool {
     const k = sh.kernel.?;
     var current: *Proc = sh.proc.?;
     assert(current.pid == main_pid);
+    // The host answers the call it was asked, so its process goes first.
+    var asked = k.asking();
+    if (asked) |p| p.state = .run;
     for (0..std.math.maxInt(u32)) |_| {
         refresh(k);
-        const p = pick(k, current) orelse {
+        const next = asked orelse pick(k, current);
+        asked = null;
+        const p = next orelse {
             if (wakeEarliest(k) or forceRead(k)) continue;
             return true;
         };
@@ -1001,6 +1015,7 @@ pub fn schedule(sh: *Shell) Error!bool {
             sh.abort();
             return true;
         };
+        if (p.state == .host) return false;
         if (p.sh.frames.items.len == p.sh.base) finish(k, p);
         if (k.steps) |left| if (left == 0) return false;
     }

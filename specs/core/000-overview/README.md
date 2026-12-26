@@ -1,11 +1,15 @@
 # 000. Runtime overview
 
-**A `Runtime` lets a host share tools and private files while restricting each caller's access and execution limits.**
+**A `Runtime` holds JavaScript, a shell, Python, private files, network and the host's own tools, and scripts in every language reach the same ones.**
 
 ## Motivation
 
-An agent may need to read a private file and call a price service without changing either.
-The host needs to stop that request without closing the workspace or interrupting another caller.
+An agent's scripts move between languages in one task. A shell filter writes a file, a Python
+script totals it, and a price service supplies a rate. Each language must find the same files
+and tools, inside the host's own process.
+
+The host needs to grant each caller a part of that runtime. It must stop one request without
+closing the workspace or interrupting another caller.
 
 ## Design
 
@@ -29,11 +33,20 @@ Host -> Runtime.create({ tools, files, limits }) -> owner
 
 - **[JavaScript](../../javascript/000-overview/README.md).** `runtime.js.exec` runs one module in a fresh cell. Only the owner can drive manual cells or keep a realm across session turns.
 - **[Filesystem](../002-volume/README.md#file-surfaces).** `runtime.fs` reads and changes private files without starting an interpreter. The host can seed `/work` at creation. No path names a host file.
-- **[Custom tools](../001-execution/README.md#tool-admission).** `tool()` registers named actions. Host code and guest JavaScript can call the same action. The handler runs with host authority and must enforce its own policy.
+- **[Shell](../../shell/000-overview/README.md) and [Python](../../python/000-overview/README.md).** `runtime.sh.exec` and `runtime.py.exec` run scripts on the same files. JavaScript starts them through `tools`, and the shell runs `python3`.
+- **Network.** `fetch`, `curl` and `urllib.request` send each request through the host's transport, after the same check against the view's hosts.
+- **[Custom tools](../001-execution/README.md#tool-admission).** `tool()` registers named actions. Host code and a script in any language can call the same action. The handler runs with host authority and must enforce its own policy.
 
 The host owns the agent loop, approvals and external effects. The SDK checks grants and
 [limits](../001-execution/README.md#limits), delivers calls and reports results. The standalone
 Zig engine and cell also work without `Runtime`.
+
+### Hands
+
+A hand is a machine that runs commands for the agent. The runtime starts no host program. Under
+`spawn`, a command it lacks returns to the host as a pending `sh.command`. The host can run that
+command on a hand and settle the call with its output. [Durable handoff](../009-durability/README.md)
+covers the hand's operation IDs and edits.
 
 ### State and lifetime
 
@@ -49,9 +62,8 @@ whether a handler committed an external write. Restoring a cell does not roll ba
 
 ### Proposals
 
-The [shell](../../shell/000-overview/README.md), [Python](../../python/000-overview/README.md),
-[live volumes](../002-volume/README.md#live-workspaces) and [execution handoff](../004-handoff/README.md)
-describe future behavior. Their models and experiments do not add SDK methods.
+[Live volumes](../002-volume/README.md#live-workspaces) and [execution handoff](../004-handoff/README.md)
+describe future behavior, as do the parts of the shell and Python chapters marked proposed. Their models and experiments do not add SDK methods.
 
 ## Laws and invariants
 

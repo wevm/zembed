@@ -291,13 +291,17 @@ public func fs(root: String? = nil, backend: (any Backend)? = nil, mounts: [Stri
   return Tool(kind: .fs(root: root, backend: backend, mounts: ordered))
 }
 
-/// The shell, which runs scripts on the private files. With a store, a script's edits commit in
-/// one swap before its result or wait reaches the host.
+/// The shell, which runs scripts on the private files. A script runs `python3` with `python()`,
+/// calls a custom tool by its name, as `market.price ACME`, and fetches with `curl` under a
+/// network tool. With a store, a script's edits commit in one swap before its result or wait
+/// reaches the host.
 public func sh() -> Tool {
   Tool(kind: .sh)
 }
 
-/// Python, which runs sources on the private files and serves guests as `tools.py.exec`.
+/// Python, which runs sources on the private files and serves guests as `tools.py.exec`. A
+/// source calls a custom tool as `tools.market.price("ACME")` and fetches with `urllib.request`
+/// under a network tool.
 /// With a store, a source's edits commit as the shell's do.
 public func python() -> Tool {
   Tool(kind: .py)
@@ -310,7 +314,8 @@ public func search() -> Tool {
   Tool(kind: .search)
 }
 
-/// Guest `fetch` through `transport`, checked against the runtime's `net` grant at every hop.
+/// Guest requests through `transport`, from JavaScript's `fetch`, the shell's `curl` and Python's
+/// `urllib.request`, checked against the runtime's `net` grant at every hop.
 public func network(_ transport: @escaping Transport) -> Tool {
   Tool(kind: .network(transport))
 }

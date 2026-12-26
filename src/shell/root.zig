@@ -5,6 +5,7 @@ const volume = @import("files");
 const utils = @import("utils");
 const interp = @import("interp.zig");
 const inspector = @import("inspect.zig");
+const curl = @import("curl.zig");
 const Bytes = []const u8;
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
@@ -142,6 +143,9 @@ pub const Report = inspector.Report;
 pub const InspectOptions = inspector.Options;
 pub const Kind = inspector.Kind;
 pub const pythonCommand = inspector.pythonCommand;
+/// What `curl` asks of a host with a network tool.
+pub const Curl = curl.Curl;
+pub const curlCommand = curl.parse;
 
 /// A report and the memory that holds it, which also holds a copy of the source.
 pub const Inspection = struct {

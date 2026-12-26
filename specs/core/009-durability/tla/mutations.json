@@ -96,8 +96,8 @@
       "id": "exec_unpublished",
       "breaks": "D2",
       "file": "src/sdk/root.zig",
-      "find": "                    if (!running.advance(shell_steps)) return null;\n                    try CellContext.commit(owner);\n",
-      "replace": "                    if (!running.advance(shell_steps)) return null;\n",
+      "find": "            try CellContext.commit(owner);\n            return try self.live.finish();",
+      "replace": "            return try self.live.finish();",
       "check": [
         "sim-durability"
       ]
@@ -115,8 +115,8 @@
       "id": "script_sliced",
       "breaks": "D3",
       "file": "src/sdk/root.zig",
-      "find": "                    if (!running.advance(shell_steps)) return null;\n                    try CellContext.commit(owner);",
-      "replace": "                    try CellContext.commit(owner);\n                    if (!running.advance(shell_steps)) return null;",
+      "find": "                .sliced => return null,\n                .waiting => unreachable,",
+      "replace": "                .sliced => {\n                    try CellContext.commit(owner);\n                    return null;\n                },\n                .waiting => unreachable,",
       "check": [
         "sim-durability"
       ]

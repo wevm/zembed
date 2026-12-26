@@ -1,4 +1,4 @@
-"""The operating system interface over the sandbox volume, as CPython's `os` module."""
+"""The operating system interface over the runtime volume, as CPython's `os` module."""
 
 import _native
 import posixpath as path
@@ -233,7 +233,7 @@ def getpid():
 
 def uname():
     """Return an object identifying the current operating system."""
-    # The sandbox's fixed identity lives in `posix`, which only this call loads.
+    # The runtime's fixed identity lives in `posix`, which only this call loads.
     import posix
     return posix.uname()
 
@@ -252,7 +252,7 @@ def urandom(size, /):
 
 
 def system(command):
-    raise NotImplementedError("os.system is not available in the sandbox: call tools.sh.exec")
+    raise NotImplementedError("os.system is not available: the runtime starts no programs")
 
 
 def fsencode(filename):

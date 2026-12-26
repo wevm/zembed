@@ -1,6 +1,6 @@
 """Fault reports, as CPython's `faulthandler` module.
 
-A sandbox has no fatal signals to catch, so enabling only records the state. Dumping a
+A runtime has no fatal signals to catch, so enabling only records the state. Dumping a
 traceback writes the current Python stack.
 """
 import sys

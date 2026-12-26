@@ -1728,11 +1728,75 @@ print(n, input(), open('out.txt').read())`,
   process.stdout.write(`Differential (${count}): Python files, stdin, exceptions and exit codes.\n`)
 }
 
+// Python and the shell call a custom tool and fetch through the transport as JavaScript does, on
+// an owner's own run and from a cell. The tool echoes its input and refuses "no". The transport
+// answers `/hop` with a redirect to `/price`, which holds 21.
+{
+  const shell = 'market.echo A; market.echo \'{"n":2}\'; market.echo; market.echo no; echo $?\n' +
+    'curl -sL https://api.example.org/hop; curl -sS https://evil.example/; echo $?\n' +
+    "python3 -c 'print(tools.market.echo([1]))'"
+  const source = `import urllib.request
+print(tools.market.echo("A"), tools.market.echo({"n": 2}), tools.market.echo())
+print(urllib.request.urlopen("https://api.example.org/hop").read())
+for call in (lambda: tools.market.echo("no"), lambda: urllib.request.urlopen("https://evil.example/")):
+    try: call()
+    except Exception as error: print(error)`
+  const shellOut = 'A\n{"n":2}\n1\n217\n[1]\n'
+  const pythonOut = "A {'n': 2} None\nb'21'\nRefused\n<urlopen error Denied>\n"
+  const nested = `const run = await Promise.all([tools.sh.exec(${JSON.stringify(shell)}), tools.py.exec(${JSON.stringify(source)})])
+text(JSON.stringify([await tools.market.echo('A'), ...run.map((r) => r.stdout)]))`
+  const runs = [
+    ['sh', shell, `0|${shellOut}|market.echo: Refused\ncurl: (7) Failed to fetch https://evil.example/: Denied\n`],
+    ['py', source, `0|${pythonOut}|`],
+    ['js', nested, JSON.stringify(['A', shellOut, pythonOut])],
+  ] as const
+  await using box = await Runtime.create({
+    permissions: { net: ['api.example.org'] },
+    tools: [
+      javascript(),
+      fs(),
+      sh(),
+      python(),
+      network({
+        transport: async (request) =>
+          request.url.endsWith('/hop')
+            ? new Response(null, { headers: { location: '/price' }, status: 307 })
+            : new Response('21'),
+      }),
+      tool({
+        actions: {
+          echo: (input) => {
+            if (input === 'no') throw new Errors.ActionError('Refused')
+            return input ?? null
+          },
+        },
+        name: 'market',
+      }),
+    ],
+  })
+  for (const [language, text, expected] of runs) {
+    const line = await (async () => {
+      if (language === 'js') {
+        const [item] = (await box.js.exec(text)).output
+        return item?.type === 'text' ? item.text : ''
+      }
+      const result = await box[language].exec(text)
+      return `${result.exitCode}|${result.stdout}|${result.stderr}`
+    })()
+    assert.equal(line, expected, language)
+    for (const path of Object.values(natives)) {
+      const answer = child.execFileSync(path, ['--shared', language, text], { encoding: 'utf8', input: '', timeout: 60000 })
+      assert.equal(answer, expected, `${language} on ${path}`)
+    }
+  }
+  process.stdout.write(`Differential (${count}): tools and requests from JavaScript, Python and the shell.\n`)
+}
+
 // Every SDK inspects one script through the core's shell parser, with no command run. The
 // expected lines are written by hand: `./ls` is a utility only in /bin, a function shadows `ls`,
 // GNU grep rejects `--bogus`, the write grant ends at /work, the network grant names one host,
-// spawn runs `python3 -c` in the runtime and sends tools to their hosts, exec answers neither,
-// and `eval` hides what it runs. The function body is dynamic too, since it may run after `eval`.
+// `spawn` and `exec` both run `python3 -c` and tools in the runtime, and `eval` hides what it
+// runs. The function body is dynamic too, since it may run after `eval`.
 {
   const source = [
     '(cd /bin && ./ls -a)',
@@ -1745,22 +1809,21 @@ print(n, input(), open('out.txt').read())`,
     'eval "$cmd"',
   ].join('\n')
   const urls = '[https://api.example.org/q=true,https://evil.example/q=false]'
-  const line = (tool: string, python: string) =>
-    [
-      'true false',
-      '1 cd builtin - - [] []',
-      '1 ./ls utility - true [] []',
-      '2 echo dynamic eval - [] []',
-      '2 ls function - - [] []',
-      '3 grep utility - false [] []',
-      '4 echo builtin - - [write:/etc/denied=false] []',
-      `5 market.quote ${tool} - - [] ${urls}`,
-      '6 deploy unknown - - [] []',
-      `7 python3 ${python} - - [] []`,
-      '8 eval builtin - - [] []',
-      '8 - dynamic eval - [] []',
-    ].join(';')
-  const expected = `${line('tool', 'utility')}\n${line('unknown', 'unknown')}`
+  const line = [
+    'true false',
+    '1 cd builtin - - [] []',
+    '1 ./ls utility - true [] []',
+    '2 echo dynamic eval - [] []',
+    '2 ls function - - [] []',
+    '3 grep utility - false [] []',
+    '4 echo builtin - - [write:/etc/denied=false] []',
+    `5 market.quote tool - - [] ${urls}`,
+    '6 deploy unknown - - [] []',
+    '7 python3 utility - - [] []',
+    '8 eval builtin - - [] []',
+    '8 - dynamic eval - [] []',
+  ].join(';')
+  const expected = `${line}\n${line}`
   await using box = await Runtime.create({
     files: { '/work/a.txt': 'beta\n' },
     permissions: { net: ['api.example.org'] },

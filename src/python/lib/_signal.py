@@ -1,6 +1,6 @@
 """Signal handlers, as CPython's `_signal` module.
 
-A sandbox receives no signals from outside. `raise_signal` and `pthread_kill` on the main
+A runtime receives no signals from outside. `raise_signal` and `pthread_kill` on the main
 thread run the handler at once. `alarm` and the real interval timer fire only while the main
 thread waits on a lock, a socket, a sleep or a select. Waiting for a signal blocks forever, so
 it raises instead.

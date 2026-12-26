@@ -539,10 +539,17 @@ pub const Host = struct {
 };
 pub const FileError = error{ NotFound, Exists, Denied, IsDirectory, NotDirectory, NotEmpty, NoSpace, OutOfMemory, Invalid, NotPermitted, Loop, CrossDevice, NameTooLong };
 
-/// A manual tool exchanges text. A missing answer ends this pass before the next instruction.
+/// The host's tools. `call` takes a name and the JSON input, empty when the call has no
+/// argument. It returns the JSON result or, with the flag set, a failure's message. A null
+/// answer ends this pass before the next instruction, unless `waiting` is set: the machine
+/// then pauses, and the next `run` asks again with the same call.
 pub const Tools = struct {
     context: *anyopaque,
-    call: *const fn (*anyopaque, []const u8, ?[]const u8, *bool) ?[]const u8,
+    call: *const fn (*anyopaque, []const u8, []const u8, *bool) ?[]const u8,
+    waiting: ?*const bool = null,
+
+    /// An answer whose instruction has not finished, since a collection can rerun it.
+    pub const Answer = struct { text: []const u8, failed: bool };
 };
 
 pub const Options = struct {
@@ -753,6 +760,9 @@ pub const Vm = struct {
     fuel: u64,
     files: ?Files,
     tools: ?Tools = null,
+    /// A tool call that waits for the host. Its instruction reruns before any other runs.
+    asking: bool = false,
+    answer: ?Tools.Answer = null,
     host: ?Host = null,
     /// The clock a run without a host reads, in nanoseconds.
     ticks: i64 = 0,
@@ -960,15 +970,18 @@ pub const Vm = struct {
             if (vm.done) |result| return .{ .done = result };
             if (vm.fuel == 0) return vm.limit(.fuel);
             if (vm.fuel <= floor) return .paused;
-            if (vm.preempt_slice != 0 and vm.fuel <= vm.preempt_at) vm.preempt();
-            if (vm.alarm_at != 0 and vm.fuel <= vm.alarm_at) vm.alarm();
+            // An answered call reruns first, or the code that ran between would take its answer.
+            const rerun = vm.asking;
+            vm.asking = false;
+            if (!rerun and vm.preempt_slice != 0 and vm.fuel <= vm.preempt_at) vm.preempt();
+            if (!rerun and vm.alarm_at != 0 and vm.fuel <= vm.alarm_at) vm.alarm();
             // A C call that grew the C heap collects between instructions, where C holds
             // nothing on its stack, and its finalizers run next.
             if (capi.enabled and !capi.awaitsRerun(vm) and capi.takePress(vm)) {
                 gc.collect(vm);
                 vm.collections += 1;
             }
-            if (vm.final_len != 0 and !vm.unwinding and
+            if (vm.final_len != 0 and !vm.unwinding and !rerun and
                 !(capi.enabled and capi.awaitsRerun(vm))) vm.finalize();
             const outcome = if (vm.unwinding) blk: {
                 const before = vm.fuel;
@@ -987,6 +1000,7 @@ pub const Vm = struct {
                     vm.repr_depth = 0;
                     // A C call that collected stored its result, so its instruction reruns.
                     if (capi.enabled and capi.rerun(vm)) break :blk false;
+                    if (vm.asking) return .paused;
                     break :blk !vm.collect();
                 }) {
                     // An unwind of the MemoryError that cannot allocate would raise it again

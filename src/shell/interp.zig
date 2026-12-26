@@ -448,6 +448,9 @@ pub const Host = struct {
     command: *const fn (?*anyopaque, HostCall, *std.Io.Writer, *std.Io.Writer) ?u8,
     /// A manual run stops all its processes before the next command or file effect.
     stopped: ?*const bool = null,
+    /// Set by `command` when its answer comes later. The whole script then returns with its
+    /// frames kept, and the next step asks `command` again with the same call.
+    waiting: ?*const bool = null,
 };
 pub const HostCall = struct {
     argv: []const Bytes,
@@ -461,6 +464,8 @@ pub const HostCall = struct {
     /// half the caller's, so the command's memory counts against the script's.
     gpa: Allocator,
     memory: u32,
+    /// Set by a host whose command leaves its standard input to the next reader.
+    unread: *bool,
 };
 
 const Program = struct {
@@ -6173,12 +6178,33 @@ pub const Shell = struct {
 
     fn callHost(sh: *Shell, index: u32, argv: []const Bytes) Error!bool {
         assert(sh.frames.items.len <= max_frames);
-        const host = sh.host orelse return false;
+        assert(sh.parking == null);
+        const mark: u32 = @intCast(sh.temp.end_index);
+        const status = try sh.askHost(argv) orelse return false;
+        if (sh.host.?.stopped) |stop| if (stop.*) return true;
+        if (sh.park(index, mark)) return true;
+        sh.finish(status);
+        assert(sh.frames.items.len <= index);
+        return true;
+    }
+
+    /// Asks a waiting host again, which phase 5 calls until the answer is there.
+    fn askAgain(sh: *Shell, argv: []const Bytes) Error!u8 {
+        assert(sh.unpark(askAgain) != null);
+        // The host took the command, so it never reports it missing.
+        return (try sh.askHost(argv)).?;
+    }
+
+    /// The status of the command the host ran, or null when the host lacks it. A host that
+    /// waits parks the frame, and the status then means nothing.
+    fn askHost(sh: *Shell, argv: []const Bytes) Error!?u8 {
+        assert(argv.len > 0);
+        const host = sh.host orelse return null;
         const a = sh.alloc();
         var out: std.Io.Writer.Allocating = .init(a);
         var err: std.Io.Writer.Allocating = .init(a);
-        const in = sh.env.fds[0];
         const pos: u32 = if (sh.input()) |i| i.pos else 0;
+        var unread = false;
         const call: HostCall = .{
             .argv = argv,
             .cwd = sh.env.cwd,
@@ -6187,23 +6213,25 @@ pub const Shell = struct {
             .fuel = sh.fuel,
             .gpa = sh.gpa,
             .memory = sh.memory / 2,
+            .unread = &unread,
         };
-        const status = host.command(host.context, call, &out.writer, &err.writer) orelse {
-            if (sh.input()) |i| i.pos = pos;
-            _ = in;
-            return false;
-        };
-        if (host.stopped) |stop| if (stop.*) return true;
-        if (sh.input()) |i| if (i.feed) {
+        const status = host.command(host.context, call, &out.writer, &err.writer);
+        const waits = if (host.waiting) |waiting| waiting.* else false;
+        if (sh.input()) |i| if (i.feed or unread or waits or status == null) {
             i.pos = pos;
         };
+        if (status == null) return null;
+        if (host.stopped) |stop| if (stop.*) return status;
+        if (waits) {
+            sh.parking = .{ .tool = askAgain, .argv = argv };
+            sh.proc.?.state = .host;
+            return status;
+        }
         // A host program's stderr is unbuffered and its stdout leaves at exit, as a
         // program's stdio does when stdout is no terminal.
         try sh.write(2, err.written());
         try sh.write(1, out.written());
-        sh.finish(status);
-        assert(sh.frames.items.len <= index);
-        return true;
+        return status;
     }
 
     fn utility(sh: *Shell, index: u32, argv: []const Bytes) Error!void {
@@ -7734,7 +7762,7 @@ pub const Process = struct {
             break :ended true;
         };
         self.ended = ended;
-        assert(self.ended or self.kernel.steps.? == 0);
+        assert(self.ended or self.kernel.steps.? == 0 or self.kernel.asking() != null);
         return ended;
     }
 

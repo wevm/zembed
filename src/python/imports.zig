@@ -622,7 +622,8 @@ fn find(vm: *Vm, name: []const u8) Err!?Found {
 const stdlib_blob = @embedFile("stdlib.bin");
 
 /// A packed module: whether it is a package, its source's length and its LZMA1 stream.
-const Packed = struct { package: bool, size: u32, data: []const u8 };
+/// `extra` follows the decoded source, for what the machine changes in the module.
+const Packed = struct { package: bool, size: u32, data: []const u8, extra: []const u8 = "" };
 
 /// The packed module `name`, or null. The records precede the streams, so the scan reads
 /// every record to find where the streams start.
@@ -648,7 +649,7 @@ fn packedModule(name: []const u8) ?Packed {
     assert(at + offset == blob.len);
     const r = match orelse return null;
     assert(r.offset + r.len <= offset);
-    return .{ .package = r.package, .size = r.size, .data = blob[at + r.offset ..][0..r.len] };
+    return .{ .package = r.package, .size = r.size, .data = blob[at + r.offset ..][0..r.len], .extra = if (std.mem.eql(u8, name, "urllib.request")) @embedFile("urllib_https.py") else "" };
 }
 
 /// A record of `stdlib.bin`: the module's flags, its source's length, and where its stream
@@ -659,7 +660,7 @@ const Record = struct { package: bool, size: u32, offset: usize, len: u32 };
 fn unpack(vm: *Vm, p: Packed) Err![]const u8 {
     assert(p.data.len > 0);
     try vm.charge(p.size / 64 + 1);
-    const out = vm.gpa.alloc(u8, p.size) catch return vm.raiseMsg(.MemoryError, "");
+    const out = vm.gpa.alloc(u8, p.size + p.extra.len) catch return vm.raiseMsg(.MemoryError, "");
     errdefer vm.gpa.free(out);
     var in: std.Io.Reader = .fixed(p.data);
     var w: std.Io.Writer = .fixed(out);
@@ -675,6 +676,7 @@ fn unpack(vm: *Vm, p: Packed) Err![]const u8 {
     d.reader.streamExact(&w, p.size) catch
         return vm.raiseMsg(.ImportError, "corrupt packed module");
     assert(w.end == p.size);
+    @memcpy(out[p.size..], p.extra);
     return out;
 }
 

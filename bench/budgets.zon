@@ -111,7 +111,9 @@
     // Guest `search` (field-weighted BM25 over the view's custom actions) took it to 1,471,814.
     // The search costs 8.8 KB: pdq sort took 14.5 KB more and per-term hash maps 2.5 KB more,
     // so it sorts with heap sort and numbers each word once.
-    .core_wasm_bytes = 1_472_000,
+    // One table of the tools a view answers, which every language's calls read, took it to
+    // 1,473,274.
+    .core_wasm_bytes = 1_474_000,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -172,7 +174,9 @@
     // `cp -r` that reuses each entry's lstat for its copy took it to 3,077,340.
     // Waiting for promises in a tool call's input took it from 3,077,340 to 3,079,178 bytes.
     // Guest `search`, as in the core module, took it to 3,088,712.
-    .core_sh_wasm_bytes = 3_088_800,
+    // Shell commands that call the application's tools, `curl` and `exec` scripts that keep their
+    // frames at a wait (`script.Live`) took it to 3,098,924.
+    .core_sh_wasm_bytes = 3_100_000,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -292,5 +296,6 @@
     // `cp -r` that reuses each entry's lstat, as in the shell module, took it to 6,213,138.
     // Waiting for promises in a tool call's input took it from 6,213,138 to 6,214,934 bytes.
     // Guest `search`, as in the core module, took it to 6,224,504.
+    // One script path for `exec` and `spawn`, as in the shell module, took it to 6,207,578.
     .core_py_wasm_bytes = 6_224_600,
 }

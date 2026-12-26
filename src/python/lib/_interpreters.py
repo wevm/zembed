@@ -1,4 +1,4 @@
-"""Interpreter primitives, as CPython's `_interpreters` module, for a sandbox with one interpreter.
+"""Interpreter primitives, as CPython's `_interpreters` module, for a runtime with one interpreter.
 
 The machine runs only its main interpreter, so the introspection functions report it alone,
 and `create` raises InterpreterError: a second interpreter needs an isolated realm with its
@@ -75,7 +75,7 @@ def is_running(id, *, restrict=False):
 
 
 def create(config="isolated", *, reqrefs=False):
-    raise InterpreterError("interpreter creation failed: the sandbox runs one interpreter")
+    raise InterpreterError("interpreter creation failed: the runtime runs one interpreter")
 
 
 def destroy(id, *, restrict=False):

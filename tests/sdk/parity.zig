@@ -8,6 +8,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len == 3 and std.mem.eql(u8, args[1], "--sources")) return sources(init, args[2]);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--fresh")) return fresh(init, args[2]);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--python")) return python(init, args[2]);
+    if (args.len == 4 and std.mem.eql(u8, args[1], "--shared")) return shared(init, args[2], args[3]);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--inspect")) return inspect(init, args[2]);
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--lib")) return library(init, args[2..]);
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--image-build")) return buildImage(init, args[2..]);
@@ -374,6 +375,54 @@ fn python(init: std.process.Init, source: []const u8) !void {
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     try stdout.interface.print("{d}|{s}|{s}", .{ result.exit_code, result.stdout, result.stderr });
     try stdout.interface.flush();
+}
+
+// One tool and one site that JavaScript, Python and the shell reach. Prints a cell's first text,
+// or a script's `code|stdout|stderr`.
+fn shared(init: std.process.Init, language: []const u8, source: []const u8) !void {
+    const Host = struct {
+        fn echo(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+            if (std.mem.eql(u8, call.input, "\"no\"")) return .{ .message = "Refused" };
+            return .{ .value = call.input };
+        }
+
+        fn send(
+            _: ?*anyopaque,
+            _: std.Io,
+            hop: sdk.Runtime.Network.Hop,
+        ) std.Io.Cancelable!sdk.Runtime.Network.Reply {
+            const moved = std.mem.endsWith(u8, hop.url, "/hop");
+            const bytes = hop.allocator.dupe(u8, if (moved) "/price" else "21") catch
+                return .{ .message = "Tool failed" };
+            if (moved) return .{ .response = .{ .status = 307, .location = bytes } };
+            return .{ .response = .{ .status = 200, .body = bytes } };
+        }
+    };
+    var box = try sdk.Runtime.create(init.gpa, init.io, .{
+        .permissions = .{ .net = &.{"api.example.org"} },
+        .tools = &.{
+            sdk.javascript(.{}),
+            sdk.fs(.{}),
+            sdk.sh(),
+            sdk.python(),
+            sdk.network(.{ .send = Host.send }),
+            sdk.tool(.{ .name = "market", .actions = &.{.{ .name = "echo", .run = Host.echo }} }),
+        },
+    });
+    defer box.deinit();
+    var buffer: [4096]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+    const out = &stdout.interface;
+    if (std.mem.eql(u8, language, "js")) {
+        var run = try box.js.exec(source, .{});
+        defer run.deinit();
+        try out.writeAll(run.output[0].text);
+        return out.flush();
+    }
+    var result = try if (std.mem.eql(u8, language, "sh")) box.sh.exec(source) else box.py.exec(source, .{});
+    defer result.deinit();
+    try out.print("{d}|{s}|{s}", .{ result.exit_code, result.stdout, result.stderr });
+    try out.flush();
 }
 
 // The shared inspection case of tests/sdk/parity.ts: a file, a tool and a network grant.

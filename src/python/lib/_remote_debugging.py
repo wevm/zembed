@@ -1,7 +1,7 @@
-"""The record types of CPython's `_remote_debugging` module, for a sandbox with one process.
+"""The record types of CPython's `_remote_debugging` module, for a runtime with one process.
 
 `asyncio.tools` builds its task trees from these struct sequences, which hold plain data. The
-sandbox runs no other process, so `RemoteUnwinder` raises PermissionError, as a denied
+runtime runs no other process, so `RemoteUnwinder` raises PermissionError, as a denied
 `process_vm_readv` does.
 """
 
@@ -51,5 +51,5 @@ class RemoteUnwinder:
     """RemoteUnwinder(pid): Inspect stack of a remote Python process."""
 
     def __init__(self, pid, *args, **kwargs):
-        raise PermissionError(_errno.EPERM, "the sandbox cannot inspect process %d" % pid)
+        raise PermissionError(_errno.EPERM, "the runtime cannot inspect process %d" % pid)
 

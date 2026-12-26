@@ -1083,22 +1083,58 @@ fn write(vm: *Vm, a: Args) Err!Value {
     return num.fromU64(vm, if (text.isStr(vm, s)) text.len(vm, s) else data.len);
 }
 
+/// `tool(name, input)`: call the host's tool with a str, or None for no argument. A third
+/// argument marks `input` as JSON. A text result returns as a str, any other as JSON bytes.
+/// Without arguments, `tool()` reports whether the machine has a tool host.
 fn tool(vm: *Vm, a: Args) Err!Value {
     if (a.count() == 0) return .boolean(vm.tools != null);
     const tools = vm.tools orelse return vm.raiseMsg(.RuntimeError, "No tool host");
     // Law X5: a tool call waits on the host, which a C frame on the stack cannot do.
     if (capi.enabled and capi.inC(vm)) return vm.raiseMsg(.RuntimeError, "a tool call cannot run inside a C extension");
-    if (a.count() != 2 or !text.isStr(vm, a.at(0))) return vm.typeError("Invalid tool", .{});
+    // A nested interpreter runs inside one instruction of its parent, which cannot pause.
+    if (vm.nest > 0 and tools.waiting != null) return vm.raiseMsg(.RuntimeError, "a tool call cannot run inside a Python subprocess");
+    if (a.count() < 2 or a.count() > 3 or !text.isStr(vm, a.at(0))) return vm.typeError("Invalid tool", .{});
     const arg = a.at(1);
     if (arg != .none and !text.isStr(vm, arg)) return vm.typeError("Expected text", .{});
-    const input = if (arg == .none) null else text.slice(vm, arg);
-    var failed = false;
-    const result = tools.call(tools.context, text.slice(vm, a.at(0)), input, &failed) orelse {
-        vm.done = .{ .status = 0 };
-        return .none;
+    var arena = std.heap.ArenaAllocator.init(vm.gpa);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    if (vm.answer == null) {
+        const input = if (arg == .none) "" else if (a.count() == 3) text.slice(vm, arg) else encoded: {
+            const plain = text.slice(vm, arg);
+            if (!std.unicode.utf8ValidateSlice(plain)) return vm.raiseMsg(.ValueError, "a tool takes text without lone surrogates");
+            break :encoded std.json.Stringify.valueAlloc(gpa, plain, .{}) catch return vm.raiseMsg(.MemoryError, "");
+        };
+        var failed = false;
+        const result = tools.call(tools.context, text.slice(vm, a.at(0)), input, &failed) orelse {
+            if (tools.waiting) |waiting| if (waiting.*) {
+                // The instruction reruns from its start, as after a collection.
+                vm.asking = true;
+                return error.NeedGc;
+            };
+            vm.done = .{ .status = 0 };
+            return .none;
+        };
+        vm.answer = .{ .text = result, .failed = failed };
+    }
+    // A collection below reruns the call, which must not reach the host again.
+    const answer = vm.answer.?;
+    if (answer.failed) {
+        const err = vm.raiseMsg(.RuntimeError, answer.text);
+        if (err != error.NeedGc) vm.answer = null;
+        return err;
+    }
+    const json = std.mem.trim(u8, answer.text, " \t\r\n");
+    assert(json.len > 0);
+    const value = if (json[0] != '"') try seq.newBytes(vm, json) else value: {
+        const plain = std.json.parseFromSliceLeaky([]const u8, gpa, json, .{}) catch {
+            vm.answer = null;
+            return vm.raiseMsg(.MemoryError, "");
+        };
+        break :value try text.newStr(vm, plain);
     };
-    if (failed) return vm.raiseMsg(.RuntimeError, result);
-    return text.newStr(vm, result);
+    vm.answer = null;
+    return value;
 }
 
 fn readStdin(vm: *Vm, a: Args) Err!Value {

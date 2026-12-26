@@ -1,6 +1,6 @@
 # SH-000. Shell and utilities
 
-**Zembed's shell runs its own parser, builtins and utilities on the caller's private files.** Direct commands, inspection, HTTP utilities, stored volumes and checkpoints remain proposed.
+**Zembed's shell runs its own parser, builtins and utilities on the caller's private files.** Direct commands, `wget`, remote Git and `curl` beyond GET remain proposed.
 
 ## Motivation
 
@@ -69,6 +69,23 @@ the same total. A deadline cannot replace a fuel meter.
 
 Check a utility at use, even when expansion supplies its name. A builtin must use the same
 resource checks as an external command. A missing command or denial never selects a host shell.
+
+### Tools and requests
+
+A custom tool that the view grants is a command named after its action, such as `market.price`.
+It takes at most one argument: JSON, or text when the argument is not JSON. The handler receives
+the input JavaScript would send, so `market.price ACME` equals `tools.market.price('ACME')`.
+Text prints as is, any other result prints as JSON, and `null` prints nothing. A failure prints
+`market.price: MESSAGE` on stderr and exits 1. More than one argument exits 2. The command
+leaves its standard input unread.
+
+`curl` sends GET requests through the network tool, with `-f`, `-s`, `-S`, `-L` and `-o`. Without
+`-L` it still follows redirects, since the runtime checks every hop itself. Another option exits
+2 under `exec`, and goes to the host as `sh.command` under `spawn`.
+
+A command that waits parks its process as a full pipe does. Jobs and pipelines keep their
+place, and no effect before the wait repeats. Under `spawn`, a checkpoint replays the script
+from its journal instead.
 
 ### Pipes and output
 

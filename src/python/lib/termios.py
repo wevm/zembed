@@ -1,4 +1,4 @@
-"""The `termios` module for a sandbox without terminals, as CPython's on x86_64 Linux.
+"""The `termios` module for a runtime without terminals, as CPython's on x86_64 Linux.
 
 Every descriptor is a file or a socket pair, so each call raises `termios.error` with ENOTTY,
 as for a descriptor that is not a terminal. The constants come from CPython 3.15."""

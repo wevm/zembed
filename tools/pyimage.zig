@@ -111,7 +111,7 @@ const Booted = struct {
     }
 };
 
-fn call(context: *anyopaque, name: []const u8, input: ?[]const u8, done: *bool) ?[]const u8 {
+fn call(context: *anyopaque, name: []const u8, input: []const u8, done: *bool) ?[]const u8 {
     _ = context;
     _ = name;
     _ = input;

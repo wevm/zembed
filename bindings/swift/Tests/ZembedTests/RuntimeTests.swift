@@ -137,13 +137,13 @@ final class Recorder: @unchecked Sendable {
   #expect(throws: HostError.denied) { try runtime.scope(Scope(tools: ["fs"])).sh.inspect("true") }
 }
 
-@Test func shellInspectFollowsSpawnOrExecForPython() async throws {
+@Test func shellInspectsAndRunsPythonInTheRuntime() async throws {
   let runtime = try await Runtime.create(Create(tools: [fs(), sh(), python()]))
   let source = "python3 -V || python3 -c 'print(6 * 7)'"
-  // Spawn runs `python3 -c` in the runtime, and exec's host answers no command.
+  // Both entry points run `python3 -c` in the runtime, and neither takes `-V`.
   #expect(try runtime.sh.inspect(source).commands.map(\.kind) == [.unknown, .utility])
-  #expect(try runtime.sh.inspect(source, exec: true).commands.map(\.kind) == [.unknown, .unknown])
-  #expect(try await runtime.sh.exec("python3 -c 'print(6 * 7)'").exitCode == 127)
+  #expect(try runtime.sh.inspect(source, exec: true).commands.map(\.kind) == [.unknown, .utility])
+  #expect(try await runtime.sh.exec("python3 -c 'print(6 * 7)'").stdout == "42\n")
 }
 
 @Test func manualTimersStayPendingForTheHost() async throws {

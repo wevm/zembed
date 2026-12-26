@@ -30,6 +30,18 @@ Charge work inside long operations and reserve space before allocation. Route im
 file access through the caller's view. List supported syntax, builtins and modules. Reject unsupported
 syntax before execution. Missing modules never trigger a host import or native extension load.
 
+### Tools and requests
+
+The global `tools` calls the custom tools the view grants, as `tools.market.price("ACME")`. A
+call takes at most one argument, which `json` encodes, and returns the decoded result. A failure
+raises `RuntimeError` with the tool's message. `urllib.request` sends HTTPS GET requests through
+the network tool and raises `URLError` for a refusal.
+
+A call that waits stops at its bytecode instruction, which runs again with the reply. Frames,
+threads and generators stay in place. A call inside a `subprocess` child raises `RuntimeError`,
+since the child runs within one instruction of its parent. Files, commands and interpreters are
+no `tools` in Python: use `open` and `subprocess`.
+
 ### Compatibility levels
 
 Publish support separately for each target and image. An interpreter can run a script without

@@ -1,6 +1,6 @@
 """The `_uuid` module, as CPython builds it without libuuid.
 
-The sandbox has no hardware address and no system UUID generator, so `uuid` derives time-based
+The runtime has no hardware address and no system UUID generator, so `uuid` derives time-based
 UUIDs from its own clock and random node.
 """
 

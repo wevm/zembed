@@ -844,11 +844,12 @@ test "sh: inspect reports python -c as spawn and exec run it" {
     var result = try cell.result(null);
     defer result.deinit();
     try expectEqualStrings("{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"42\\n\"}", result.value.?);
-    // Exec's host answers no command, so `python3 -c` fails with status 127 there.
+    // Exec runs `python3 -c` too, and its host answers no command, so `python3 -V` is missing.
     var executed = try box.sh.inspect(source, .{ .exec = true });
     defer executed.deinit();
-    try expectEqual(.unknown, executed.report.commands[1].kind);
-    try expectScript(box.sh, "python3 -c 'print(6 * 7)'", 127, "", "sh: line 1: python3: command not found\n");
+    try expectEqual(.unknown, executed.report.commands[0].kind);
+    try expectEqual(.utility, executed.report.commands[1].kind);
+    try expectScript(box.sh, source, 0, "42\n", "sh: line 1: python3: command not found\n");
 }
 
 test "sh: keeps the per-command variables through a grown variable table" {
@@ -2774,6 +2775,200 @@ test "sh: close ends a run between slices" {
     try expectError(error.Closed, active.await(io));
 }
 
+/// The input a handler got, with the calls it answered, so a repeated call shows.
+const Peer = struct {
+    log: std.ArrayList(u8) = .empty,
+
+    fn run(context: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        const self: *Peer = @ptrCast(@alignCast(context.?));
+        const omitted = if (call.omitted) "-" else call.input;
+        self.log.print(gpa, "{s} ", .{omitted}) catch return .{ .message = "Tool failed" };
+        if (std.mem.eql(u8, call.input, "\"refuse\"")) return .{ .message = "Refused" };
+        return .{ .value = call.input };
+    }
+};
+
+test "tools: JavaScript, Python and the shell call a tool with one input and result" {
+    var peer: Peer = .{};
+    defer peer.log.deinit(gpa);
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{
+        sdk.javascript(.{}),                                                                                     sdk.fs(.{}), sdk.sh(), sdk.python(),
+        sdk.tool(.{ .name = "market", .actions = &.{.{ .name = "price", .context = &peer, .run = Peer.run }} }),
+    } });
+    defer box.deinit();
+    const calls = "- \"ACME\" {\"n\":2} \"refuse\" ";
+    const js =
+        \\const out = []
+        \\for (const input of [[], ['ACME'], [{ n: 2 }], ['refuse']])
+        \\  out.push(await tools.market.price(...input).catch((e) => e.message))
+        \\text(JSON.stringify(out))
+    ;
+    try host.expectRun(box.js, js, "[null,\"ACME\",{\"n\":2},\"Refused\"]");
+    try expectEqualStrings(calls, peer.log.items);
+    const py =
+        \\out = [tools.market.price(), tools.market.price("ACME"), tools.market.price({"n": 2})]
+        \\try: tools.market.price("refuse")
+        \\except RuntimeError as e: out.append(str(e))
+        \\print(out)
+    ;
+    const sh =
+        \\market.price; market.price ACME | tr A-Z a-z; market.price '{"n":2}'
+        \\market.price refuse || echo "failed $?"
+    ;
+    const nested = "python3 - <<'EOF'\n" ++ py ++ "\nEOF";
+    const Run = struct { lang: enum { py, sh }, source: []const u8, out: []const u8, err: []const u8 = "" };
+    const listed = "[None, 'ACME', {'n': 2}, 'Refused']\n";
+    for ([_]Run{
+        .{ .lang = .py, .source = py, .out = listed },
+        .{ .lang = .sh, .source = sh, .out = "acme\n{\"n\":2}\nfailed 1\n", .err = "market.price: Refused\n" },
+        .{ .lang = .sh, .source = nested, .out = listed },
+    }) |run| {
+        peer.log.clearRetainingCapacity();
+        var result = try switch (run.lang) {
+            .py => box.py.exec(run.source, .{}),
+            .sh => box.sh.exec(run.source),
+        };
+        defer result.deinit();
+        try expectEqualStrings(run.err, result.stderr);
+        try expectEqualStrings(run.out, result.stdout);
+        // Each call reached the handler once, with the input JavaScript gave it.
+        try expectEqualStrings(calls, peer.log.items);
+        // A script that JavaScript starts waits in its cell and reports the same.
+        peer.log.clearRetainingCapacity();
+        const input = try std.json.Stringify.valueAlloc(gpa, run.source, .{});
+        defer gpa.free(input);
+        const from = try gpa.print("text((await tools.{t}.exec({s})).stdout)", .{ run.lang, input });
+        defer gpa.free(from);
+        try host.expectRun(box.js, from, run.out);
+        try expectEqualStrings(calls, peer.log.items);
+    }
+}
+
+test "tools: a waiting script keeps its place in loops, jobs, pipes and generators" {
+    var peer: Peer = .{};
+    defer peer.log.deinit(gpa);
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{
+        sdk.javascript(.{}),                                                                                     sdk.fs(.{}), sdk.sh(), sdk.python(),
+        sdk.tool(.{ .name = "market", .actions = &.{.{ .name = "price", .context = &peer, .run = Peer.run }} }),
+    } });
+    defer box.deinit();
+    // The loop's lines stay for `read`, a job's call and the main shell's do not cross, and
+    // each effect before a wait happens once.
+    const sh =
+        \\printf '1\n2\n3\n' | while read n; do echo "$n" >> log; echo "got $(market.price "$n")"; done
+        \\market.price '"job"' > job & market.price main; wait; cat job log | xargs -n1 market.price
+        \\python3 -c 'print(sum(tools.market.price(n) for n in range(4)))'; echo "$SECONDS"
+    ;
+    var ran = try box.sh.exec(sh);
+    defer ran.deinit();
+    try expectEqualStrings("", ran.stderr);
+    try expectEqualStrings("got 1\ngot 2\ngot 3\nmain\njob\n1\n2\n3\n6\n0\n", ran.stdout);
+    peer.log.clearRetainingCapacity();
+    // A sort key, a comprehension and a full heap all repeat the instruction that called.
+    const py =
+        \\import threading
+        \\seen = []
+        \\t = threading.Thread(target=lambda: seen.append(tools.market.price("thread")))
+        \\t.start(); t.join()
+        \\print(sorted([3, 1, 2], key=lambda n: -tools.market.price(n)), seen)
+        \\big = [tools.market.price("x" * 200000) for _ in range(60)]
+        \\print(sum(map(len, big)), list(map(tools.market.price, "ab")))
+    ;
+    const view = try box.scope(.{ .limits = .{ .memory_bytes = 24 << 20 } });
+    var listed = try view.py.exec(py, .{});
+    defer listed.deinit();
+    try expectEqualStrings("", listed.stderr);
+    try expectEqualStrings("[3, 2, 1] ['thread']\n12000000 ['a', 'b']\n", listed.stdout);
+    try expectEqual(66, std.mem.countScalar(u8, peer.log.items, ' '));
+    // Two scripts of one cell take turns, and each borrows as if the other never waited.
+    const turns =
+        \\const run = (n) => tools.sh.exec(`market.price ${n}; market.price ${n + 1}`)
+        \\const all = await Promise.all([run(1), tools.py.exec('print(tools.market.price(5))'), run(3)])
+        \\text(all.map((r) => r.stdout.trim().replace('\n', '-')).join())
+    ;
+    try host.expectRun(box.js, turns, "1-2,5,3-4");
+}
+
+test "tools: exec refuses what no tool answers and what a script reaches by itself" {
+    var peer: Peer = .{};
+    defer peer.log.deinit(gpa);
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{
+        sdk.fs(.{}),                                                                                             sdk.sh(), sdk.python(),
+        sdk.tool(.{ .name = "market", .actions = &.{.{ .name = "price", .context = &peer, .run = Peer.run }} }),
+    } });
+    defer box.deinit();
+    const py =
+        \\import subprocess, sys
+        \\for call in (lambda: tools.market.other(), lambda: tools.sh.exec("ls"), lambda: tools.fs.read("a"),
+        \\             lambda: tools.market.price(1, 2), lambda: tools.market.price(float("nan")), lambda: tools.market.price({1})):
+        \\    try: call()
+        \\    except Exception as e: print(type(e).__name__, e)
+        \\r = subprocess.run([sys.executable, "-c", "tools.market.price(1)"], capture_output=True)
+        \\print(r.stderr.decode().splitlines()[-1])
+    ;
+    var ran = try box.py.exec(py, .{});
+    defer ran.deinit();
+    try expectEqualStrings("", ran.stderr);
+    try expectEqualStrings("RuntimeError Unknown tool: market.other\n" ++
+        "RuntimeError Unknown tool: sh.exec\nRuntimeError Unknown tool: fs.read\n" ++
+        "TypeError market.price() takes at most 1 argument (2 given)\n" ++
+        "ValueError Out of range float values are not JSON compliant: nan\n" ++
+        "TypeError Object of type set is not JSON serializable\n" ++
+        "RuntimeError: a tool call cannot run inside a Python subprocess\n", ran.stdout);
+    var missing = try box.sh.exec("market.other; echo $?; market.price 1 2; echo $?; curl https://api.example.org; echo $?");
+    defer missing.deinit();
+    try expectEqualStrings("127\n2\n127\n", missing.stdout);
+    try expectEqual(0, peer.log.items.len);
+    // A narrower view loses the tool in every language.
+    const bare = try box.scope(.{ .tools = &.{ "sh", "py", "fs" } });
+    var narrowed = try bare.sh.exec("market.price 1; echo $?; python3 -c 'tools.market.price(1)' 2>&1 | tail -n1");
+    defer narrowed.deinit();
+    try expectEqualStrings("127\nRuntimeError: Unknown tool: market.price\n", narrowed.stdout);
+    // The bound on a run's calls ends the script as it ends a cell.
+    try expectError(error.Limit, box.sh.exec("for i in $(seq 300); do market.price $i; done"));
+    // A loop between two calls spends the script's fuel, so it ends.
+    const tight = try box.scope(.{ .limits = .{ .fuel = 200_000 } });
+    try expectError(error.Limit, tight.sh.exec("market.price 1; while :; do :; done"));
+    try expectError(error.Limit, tight.sh.exec("python3 -c 'tools.market.price(1)\nwhile True: pass'"));
+}
+
+test "network: Python and curl fetch as JavaScript does" {
+    var site: Site = .{};
+    defer site.sent.deinit(gpa);
+    var box = try Runtime.create(gpa, io, .{
+        .permissions = .{ .net = &.{"api.example.org"} },
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python(), sdk.network(.{ .context = &site, .send = Site.send }) },
+    });
+    defer box.deinit();
+    const py =
+        \\import urllib.request, urllib.error
+        \\with urllib.request.urlopen("https://api.example.org/hop") as r: print(r.status, r.reason, r.read())
+        \\for url in ("https://api.example.org/away", "https://evil.example.org/"):
+        \\    try: urllib.request.urlopen(url)
+        \\    except urllib.error.URLError as e: print(e)
+        \\try: urllib.request.urlopen("https://api.example.org/hop", data=b"x")
+        \\except urllib.error.URLError as e: print(e)
+        \\print(tools.net.fetch({"url": "https://api.example.org/price"}))
+    ;
+    var ran = try box.py.exec(py, .{});
+    defer ran.deinit();
+    try expectEqualStrings("", ran.stderr);
+    try expectEqualStrings("200 OK b'21'\n<urlopen error Denied>\n<urlopen error Denied>\n" ++
+        "<urlopen error only simple HTTPS GET requests are available>\n{'body': '21', 'status': 200}\n", ran.stdout);
+    const sh =
+        \\curl -fsSL https://api.example.org/hop; echo
+        \\mkdir d; cd d; curl -s -o out https://api.example.org/price; cat out; echo
+        \\curl -sS https://evil.example.org/; echo $?
+        \\curl -X POST https://api.example.org/price; echo $?
+    ;
+    var fetched = try box.sh.exec(sh);
+    defer fetched.deinit();
+    try expectEqualStrings("curl: (7) Failed to fetch https://evil.example.org/: Denied\n" ++
+        "curl: option -X: not supported here\n", fetched.stderr);
+    try expectEqualStrings("21\n21\n7\n2\n", fetched.stdout);
+    try expect(std.mem.find(u8, site.sent.items, "evil") == null);
+}
+
 test "registration: grants the named tool and nothing else" {
     var box = try Runtime.create(gpa, io, .{
         .tools = &.{sdk.tool(.{
@@ -4243,7 +4438,7 @@ test "checkpoint: refuse another release's format, spec version and fingerprint 
     const saved = try order.checkpoint();
     defer gpa.free(saved);
     try expectEqualStrings("ZCP5", saved[0..4]);
-    try expectEqual(7, sdk.spec_version);
+    try expectEqual(8, sdk.spec_version);
     try expectEqual(sdk.spec_version, std.mem.readInt(u32, saved[4..8], .little));
     try expectEqual(sdk.fingerprint, std.mem.readInt(u64, saved[8..16], .little));
     try expect(sdk.fingerprint != 0);

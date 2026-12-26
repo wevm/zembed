@@ -303,6 +303,35 @@ func declarations() async throws {
   write(try runtime.declarations())
 }
 
+// One tool and one site that JavaScript, Python and the shell reach. Prints a cell's first text,
+// or a script's `code|stdout|stderr`.
+func shared(_ language: String, _ source: String) async throws {
+  let runtime = try await Runtime.create(
+    Create(
+      tools: [
+        javascript(), fs(), sh(), python(),
+        network { request in
+          request.url.hasSuffix("/hop")
+            ? Response(status: 307, location: "/price")
+            : Response(status: 200, body: Array("21".utf8))
+        },
+        tool("market").action("echo") { _, input in
+          if input.string == "no" { throw ToolError("Refused") }
+          return input
+        },
+      ],
+      permissions: Permissions(net: ["api.example.org"])))
+  if language == "js" {
+    return write(try firstText(try await runtime.js.exec(source).output))
+  }
+  if language == "sh" {
+    let run = try await runtime.sh.exec(source)
+    return write("\(run.exitCode)|\(run.stdout)|\(run.stderr)")
+  }
+  let run = try await runtime.py.exec(source)
+  write("\(run.exitCode)|\(run.stdout)|\(run.stderr)")
+}
+
 // The shared inspection case of tests/sdk/parity.ts: a file, a tool and a network grant.
 func inspect(_ source: String) async throws {
   let runtime = try await Runtime.create(
@@ -1203,6 +1232,7 @@ case "--python":
     Create(tools: [fs(), python()], files: [("/work/data.txt", Array("3\n4\n".utf8))]))
   let result = try await runtime.py.exec(rest.first ?? "", stdin: "x")
   write("\(result.exitCode)|\(result.stdout)|\(result.stderr)")
+case "--shared": try await shared(rest[0], rest[1])
 case "--inspect": try await inspect(rest.first ?? "")
 case "--async-backend": try await asyncBackend()
 case "--lazy-script": try await lazyScript()

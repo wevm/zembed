@@ -25,6 +25,7 @@ const interp = @import("interp.zig");
 const expand = @import("expand.zig");
 const builtins = @import("builtins.zig");
 const utils = @import("utils");
+const curl = @import("curl.zig");
 const assert = std.debug.assert;
 /// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
 const max_len = std.math.maxInt(u32);
@@ -162,7 +163,7 @@ fn writeEntry(c: *const Entry, w: *std.Io.Writer) std.Io.Writer.Error!void {
 /// The host's answers about names and hosts that the shell cannot know.
 pub const Options = struct {
     context: ?*anyopaque = null,
-    /// Whether `name` is a tool the host registered, which `sh.command` would not receive.
+    /// Whether the runtime answers the tool `name`, which `sh.command` would not receive.
     registered: ?*const fn (?*anyopaque, Bytes) bool = null,
     /// Whether the network grant allows `url`. Null leaves URLs out of the report.
     url: ?*const fn (?*anyopaque, Bytes) bool = null,
@@ -1026,14 +1027,18 @@ const Inspector = struct {
         };
     }
 
-    /// What answers a command the shell sends to its host: Python in the runtime, a
-    /// registered tool, or the host itself. Python's verdict needs the arguments.
+    /// What answers a command the shell sends to its host: Python or `curl` in the runtime, a
+    /// registered tool, or the host itself. The first two verdicts need the arguments.
     fn hosted(ins: *const Inspector, name: Bytes, argv: ?[]const Bytes) Found {
         assert(name.len <= max_len);
         if (ins.options.python and (eql(name, "python") or eql(name, "python3"))) {
             const args = argv orelse return dynamic(.expansion);
             assert(eql(args[0], name));
             if (pythonCommand(args)) return .{ .kind = .utility };
+        }
+        if (eql(name, "curl") and ins.registered("net.fetch")) {
+            const args = argv orelse return dynamic(.expansion);
+            if (curl.parse(args) == .fetch) return .{ .kind = .utility };
         }
         return .{ .kind = if (ins.registered(name)) .tool else .unknown };
     }
