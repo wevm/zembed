@@ -176,7 +176,8 @@
     // Guest `search`, as in the core module, took it to 3,088,712.
     // Shell commands that call the application's tools, `curl` and `exec` scripts that keep their
     // frames at a wait (`script.Live`) took it to 3,098,924.
-    .core_sh_wasm_bytes = 3_100_000,
+    // `hostCommands`, which `sh.spawn` leaves to the host, took it to 3,100,143.
+    .core_sh_wasm_bytes = 3_101_000,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback

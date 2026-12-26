@@ -4210,6 +4210,72 @@ test "manual scripts: pipe, substitution, conditional and append across a checkp
     try expectScript(box.sh, "cat notes", 0, "once\n", "");
 }
 
+test "manual scripts: a listed command goes to the host though the runtime has it" {
+    var box = try Runtime.create(gpa, io, .{
+        .tools = &.{ sdk.fs(.{}), sdk.sh(), sdk.python() },
+        .files = &.{.{ .path = "/work/log", .data = "here\n" }},
+    });
+    defer box.deinit();
+    const names: []const []const u8 = &.{ "grep", "python3" };
+    // A pipe, `xargs` and an assignment reach the host, and `cat` and `wc` stay here. The second
+    // command runs after a restore, which keeps the list.
+    const source = "cat log | grep x | wc -l; echo a | xargs python3 -c 'print(1)'; X=1 grep y";
+    var cell = try box.sh.spawn(source, .{ .host_commands = names });
+    defer cell.deinit();
+    const first = (try cell.next()).?.pending[0];
+    try expectEqualStrings("sh.command", first.tool);
+    try expect(std.mem.containsAtLeast(u8, first.input, 1, "{\"argv\":[\"grep\",\"x\"]"));
+    try expect(std.mem.containsAtLeast(u8, first.input, 1, "\"stdin\":\"here\\n\""));
+    const saved = try cell.checkpoint();
+    defer gpa.free(saved);
+    var resumed = try box.sh.restoreCheckpoint(saved, &.{});
+    defer resumed.deinit();
+    const again = (try resumed.next()).?.pending[0];
+    try resumed.resolve(.{ .id = again.id, .value = "{\"status\":0,\"stdout\":\"p\\nq\\n\"}" });
+    const second = (try resumed.next()).?.pending[0];
+    try expect(std.mem.containsAtLeast(u8, second.input, 1, "[\"python3\",\"-c\",\"print(1)\",\"a\"]"));
+    try resumed.resolve(.{ .id = second.id, .value = "{\"status\":0,\"stdout\":\"far\\n\"}" });
+    const third = (try resumed.next()).?.pending[0];
+    try expect(std.mem.containsAtLeast(u8, third.input, 1, "\"X\":\"1\""));
+    try resumed.resolve(.{ .id = third.id, .value = "{\"status\":1}" });
+    try expect(try resumed.next() == null);
+    var result = try resumed.result(null);
+    defer result.deinit();
+    try expectEqualStrings("{\"exitCode\":1,\"stderr\":\"\",\"stdout\":\"2\\nfar\\n\"}", result.value.?);
+    // A function of the script, a builtin and `sh` come first, and an unlisted run keeps `grep`.
+    var own = try box.sh.spawn("grep() { echo mine; }; grep x; echo hi; sh -c 'echo in'", .{
+        .host_commands = &.{ "grep", "echo", "sh" },
+    });
+    defer own.deinit();
+    try expect(try own.next() == null);
+    try expectEqualStrings("{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"mine\\nhi\\nin\\n\"}", own.state().value.?);
+    try expectScript(box.sh, "grep -c here log", 0, "1\n", "");
+    // Both sides of the bound, and Python, which runs no commands.
+    const many: [65][]const u8 = @splat("grep");
+    var full = try box.sh.spawn("true", .{ .host_commands = many[0..64] });
+    full.deinit();
+    try expectError(error.Unsupported, box.sh.spawn("true", .{ .host_commands = &many }));
+    try expectError(error.Unsupported, box.py.spawn("1", .{ .host_commands = names }));
+}
+
+test "manual scripts: a listed command goes to the host before a tool or the network" {
+    var box = try Runtime.create(gpa, io, .{
+        .tools = &.{ sdk.sh(), sdk.network(.{ .send = Refuses.send }) },
+        .permissions = .{ .net = &.{"api.example.org"} },
+    });
+    defer box.deinit();
+    var cell = try box.sh.spawn("curl https://api.example.org/", .{ .host_commands = &.{"curl"} });
+    defer cell.deinit();
+    const wait = (try cell.next()).?;
+    try expectEqualStrings("sh.command", wait.pending[0].tool);
+}
+
+const Refuses = struct {
+    fn send(_: ?*anyopaque, _: std.Io, _: Runtime.Network.Hop) std.Io.Cancelable!Runtime.Network.Reply {
+        return .{ .message = "Refused" };
+    }
+};
+
 test "manual scripts: restore a Python tool through shell and JavaScript" {
     var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python() },

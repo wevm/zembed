@@ -39,6 +39,7 @@ pub const Invocation = struct {
     memory: u64,
     stdin: Bytes = "",
     host: ?Host = null,
+    hidden: []const Bytes = &.{},
 };
 
 /// A command the real shell would offer its host.

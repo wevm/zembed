@@ -1792,6 +1792,29 @@ text(JSON.stringify([await tools.market.echo('A'), ...run.map((r) => r.stdout)])
   process.stdout.write(`Differential (${count}): tools and requests from JavaScript, Python and the shell.\n`)
 }
 
+// A command listed in `hostCommands` leaves every SDK's shell as `sh.command`, though the
+// runtime provides it, and its output feeds the runtime's own `wc`.
+{
+  const source = 'printf "a\\n" | grep a | wc -l'
+  const expected = '["grep","a"] a\n|2\n'
+  await using box = await Runtime.create({ tools: [sh()] })
+  using cell = box.sh.spawn(source, { hostCommands: ['grep'] })
+  const [call] = (await cell.next())!.pending
+  assert.ok(call?.type === 'tool')
+  const input = call.input as { argv: string[]; stdin: string }
+  cell.resolve({ id: call.id, value: { status: 0, stdout: 'p\nq\n' } })
+  assert.equal(await cell.next(), undefined)
+  const result = cell.result
+  assert.ok(result?.status === 'ok')
+  const line = `${JSON.stringify(input.argv)} ${input.stdin}|${result.value?.stdout}`
+  assert.equal(line, expected)
+  for (const path of Object.values(natives)) {
+    const answer = child.execFileSync(path, ['--host-commands', source], { encoding: 'utf8', input: '', timeout: 60000 })
+    assert.equal(answer, expected, path)
+  }
+  process.stdout.write(`Differential (${count}): a listed shell command goes to the host.\n`)
+}
+
 // Every SDK inspects one script through the core's shell parser, with no command run. The
 // expected lines are written by hand: `./ls` is a utility only in /bin, a function shadows `ls`,
 // GNU grep rejects `--bogus`, the write grant ends at /work, the network grant names one host,

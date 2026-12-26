@@ -83,6 +83,10 @@ leaves its standard input unread.
 `-L` it still follows redirects, since the runtime checks every hop itself. Another option exits
 2 under `exec`, and goes to the host as `sh.command` under `spawn`.
 
+A host can list up to 64 `hostCommands` for a `spawn` run. PATH does not find a listed command in
+the runtime, so it goes to the host as an unknown one does. A function, a builtin and `sh` still
+come first. The saved request holds the list, so a restored run sends the same commands.
+
 A command that waits parks its process as a full pipe does. Jobs and pipelines keep their
 place, and no effect before the wait repeats. Under `spawn`, a checkpoint replays the script
 from its journal instead.

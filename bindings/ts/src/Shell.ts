@@ -2,7 +2,7 @@
  * Shell scripts on a runtime's private files.
  * @module
  */
-import type { Scripts } from './Cell.js'
+import type { ScriptOptions, Scripts } from './Cell.js'
 
 /** A finished script: its exit code and both streams. */
 export type Result = {
@@ -15,7 +15,7 @@ export type Result = {
 }
 
 /** The `sh` namespace of a runtime or view. */
-export type Shell = Scripts<Result> & {
+export type Shell = Scripts<Result, SpawnOptions> & {
   /**
    * Run a script to its end as `sh -c` runs it, with the view's file grants, fuel and
    * memory. A script calls a custom tool by its name, as `market.price ACME`, and fetches with
@@ -31,6 +31,17 @@ export type Shell = Scripts<Result> & {
    * `sh` rejects with `denied`.
    */
   inspect(source: string, options?: Inspect): Promise<Inspection>
+}
+
+/** Inputs for a manual shell run. */
+export type SpawnOptions = ScriptOptions & {
+  /**
+   * Commands that go to the host as `sh.command`, though the runtime provides them, such as
+   * `grep`. At most 64. A script still finds its own functions, a builtin such as `echo`, and
+   * `sh` first.
+   * @default []
+   */
+  hostCommands?: readonly string[]
 }
 
 /** Which entry point runs the script. */

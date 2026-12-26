@@ -380,11 +380,11 @@ export type Script<Streams> = Cell & {
 }
 
 /** Manual execution on the runtime owner. */
-export type Scripts<Streams> = {
+export type Scripts<Streams, Options extends ScriptOptions = ScriptOptions> = {
   /** Resume at the saved call without starting the interpreter or a tool. */
   restore(options: Recovery): Script<Streams>
   /** Run until a command or tool needs a reply. */
-  spawn(source: string, options?: ScriptOptions): Script<Streams>
+  spawn(source: string, options?: Options): Script<Streams>
 }
 
 /** Inputs for manual shell and Python runs. */

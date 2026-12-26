@@ -9,6 +9,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len == 3 and std.mem.eql(u8, args[1], "--fresh")) return fresh(init, args[2]);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--python")) return python(init, args[2]);
     if (args.len == 4 and std.mem.eql(u8, args[1], "--shared")) return shared(init, args[2], args[3]);
+    if (args.len == 3 and std.mem.eql(u8, args[1], "--host-commands")) return hostCommands(init, args[2]);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--inspect")) return inspect(init, args[2]);
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--lib")) return library(init, args[2..]);
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--image-build")) return buildImage(init, args[2..]);
@@ -423,6 +424,27 @@ fn shared(init: std.process.Init, language: []const u8, source: []const u8) !voi
     defer result.deinit();
     try out.print("{d}|{s}|{s}", .{ result.exit_code, result.stdout, result.stderr });
     try out.flush();
+}
+
+// Leaves `grep` to the host, answers it once and prints `argv stdin|stdout`.
+fn hostCommands(init: std.process.Init, source: []const u8) !void {
+    var box = try sdk.Runtime.create(init.gpa, init.io, .{ .tools = &.{sdk.sh()} });
+    defer box.deinit();
+    var cell = try box.sh.spawn(source, .{ .host_commands = &.{"grep"} });
+    defer cell.deinit();
+    const arena = init.arena.allocator();
+    const parse = std.json.parseFromSliceLeaky;
+    const call = (try cell.next()).?.pending[0];
+    const Input = struct { argv: []const []const u8, stdin: []const u8 };
+    const input = try parse(Input, arena, call.input, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
+    try cell.resolve(.{ .id = call.id, .value = "{\"status\":0,\"stdout\":\"p\\nq\\n\"}" });
+    std.debug.assert(try cell.next() == null);
+    const Output = struct { stdout: []const u8 };
+    const output = try parse(Output, arena, cell.state().value.?, .{ .ignore_unknown_fields = true });
+    var buffer: [1024]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+    try stdout.interface.print("{f} {s}|{s}", .{ std.json.fmt(input.argv, .{}), input.stdin, output.stdout });
+    try stdout.interface.flush();
 }
 
 // The shared inspection case of tests/sdk/parity.ts: a file, a tool and a network grant.

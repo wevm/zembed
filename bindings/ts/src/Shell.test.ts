@@ -38,6 +38,28 @@ describe('spawn', () => {
     expect(quotes).toStrictEqual(['Lisbon'])
     resumed.close()
   })
+
+  test('sends a listed command to the host though the runtime has it', async () => {
+    await using box = await Runtime.create({
+      files: { '/work/log': 'here\n' },
+      tools: [fs(), sh(), python()],
+    })
+    using cell = box.sh.spawn('cat log | grep x | wc -l', { hostCommands: ['grep'] })
+    const wait = await cell.next()
+    expect(wait?.pending).toMatchObject([
+      { name: 'sh.command', input: { argv: ['grep', 'x'], stdin: 'here\n' } },
+    ])
+    cell.resolve({ id: wait!.pending[0]!.id, value: { status: 0, stdout: 'p\nq\n' } })
+    expect(await cell.next()).toBeUndefined()
+    expect(cell.result?.value).toStrictEqual({ exitCode: 0, stderr: '', stdout: '2\n' })
+    expect(() => box.sh.spawn('true', { hostCommands: Array(65).fill('grep') })).toThrow(
+      expect.objectContaining({ code: 'unsupported' }),
+    )
+    // @ts-expect-error Python runs no commands.
+    expect(() => box.py.spawn('1', { hostCommands: ['grep'] })).toThrow(
+      expect.objectContaining({ code: 'unsupported' }),
+    )
+  })
 })
 
 describe('inspect', () => {

@@ -552,6 +552,7 @@ const SpawnJson = struct {
     language: []const u8 = "js",
     stdin: ?[]const u8 = null,
     argv: ?[]const []const u8 = null,
+    hostCommands: ?[]const []const u8 = null,
     allTools: ?Raw = null,
     context: ?Raw = null,
     bytes: ?Value = null,
@@ -604,12 +605,13 @@ pub fn spawn(box: *sdk.Runtime, arena: Allocator, source: []const u8, text: []co
             .answers = answers,
             .stdin = json.stdin orelse "",
             .argv = json.argv orelse &.{},
+            .host_commands = json.hostCommands orelse &.{},
             .id = json.id,
         };
         if (language == .sh) return box.sh.spawn(source, options);
         return box.py.spawn(source, options);
     }
-    if (json.stdin != null or json.argv != null) return error.Unsupported;
+    if (json.stdin != null or json.argv != null or json.hostCommands != null) return error.Unsupported;
     const limits = try cellLimits(json.limits, true);
     const all_tools = if (json.allTools) |raw| raw.text else "[]";
     const cell_context = if (json.context) |raw| raw.text else null;

@@ -284,6 +284,10 @@ extension Handle {
 public struct ScriptOptions: Sendable {
   public var stdin: String
   public var argv: [String]
+  /// Shell commands that go to the host as `sh.command`, though the runtime provides them, such
+  /// as `grep`. At most 64. A script still finds its own functions, a builtin such as `echo`,
+  /// and `sh` first. Python refuses them as unsupported.
+  public var hostCommands: [String]
   public var deterministic: Deterministic?
   public var answers: [Answer]
   /// Names the run, as `SpawnOptions.id` does.
@@ -291,9 +295,10 @@ public struct ScriptOptions: Sendable {
 
   public init(
     stdin: String = "", argv: [String] = [], deterministic: Deterministic? = nil, answers: [Answer] = [],
-    id: String? = nil
+    id: String? = nil, hostCommands: [String] = []
   ) {
     self.id = id
+    self.hostCommands = hostCommands
     self.stdin = stdin
     self.argv = argv
     self.deterministic = deterministic
@@ -303,7 +308,7 @@ public struct ScriptOptions: Sendable {
   func json(_ language: String) -> Json {
     var fields: JsonObject = [
       "language": .string(language), "stdin": .string(stdin), "argv": .array(argv.map(Json.string)),
-      "answers": .array(answers.map(\.json)),
+      "answers": .array(answers.map(\.json)), "hostCommands": .array(hostCommands.map(Json.string)),
     ]
     if let id { fields["id"] = .string(id) }
     if let deterministic {

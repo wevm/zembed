@@ -32,6 +32,7 @@ let package = Package(
     .executableTarget(name: "SessionExample", dependencies: ["Zembed"], path: "Examples/Session"),
     .executableTarget(name: "Shipping", dependencies: ["Zembed"], path: "Examples/Shipping"),
     .executableTarget(name: "StoreExample", dependencies: ["Zembed"], path: "Examples/Store"),
+    .executableTarget(name: "Hands", dependencies: ["Zembed"], path: "Examples/Hands"),
     .executableTarget(name: "Tools", dependencies: ["Zembed"], path: "Examples/Tools"),
     .executableTarget(name: "Upgrade", dependencies: ["Zembed"], path: "Examples/Upgrade"),
     .executableTarget(name: "Shell", dependencies: ["Zembed"], path: "Examples/Shell"),

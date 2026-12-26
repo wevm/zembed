@@ -1263,6 +1263,10 @@ pub struct ScriptOptions {
     pub argv: Vec<String>,
     /// Standard input for the script.
     pub stdin: String,
+    /// Shell commands that go to the host as `sh.command`, though the runtime provides them,
+    /// such as `grep`. At most 64. A script still finds its own functions, a builtin such as
+    /// `echo`, and `sh` first. Python refuses them with [`HostError::Unsupported`].
+    pub host_commands: Vec<String>,
     /// Record tool replies and file observations for replay.
     pub deterministic: Option<crate::Deterministic>,
     /// Replies to replay before the first wait.
@@ -1280,7 +1284,8 @@ impl ScriptOptions {
         });
         serde_json::json!({
             "language": language, "argv": self.argv, "stdin": self.stdin,
-            "deterministic": seed, "answers": self.answers, "id": self.id,
+            "hostCommands": self.host_commands, "deterministic": seed, "answers": self.answers,
+            "id": self.id,
         })
         .to_string()
     }

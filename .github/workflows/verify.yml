@@ -212,7 +212,7 @@ jobs:
           swift test
           for example in Cell Checkpoint Declarations Defaults Deterministic Events Files Images \
             Inputs Inspect Loop Pandas Persist Replay RuntimeExample SessionExample Shell \
-            StoreExample Tools Upgrade Budget Search; do
+            StoreExample Tools Upgrade Budget Search Hands; do
             .build/debug/$example > /dev/null
           done
 

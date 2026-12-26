@@ -1763,6 +1763,10 @@ pub const ScriptOptions = struct {
     answers: []const Cell.Answered = &.{},
     stdin: []const u8 = "",
     argv: []const []const u8 = &.{},
+    /// Shell commands that go to the host as `sh.command`, though the runtime provides them,
+    /// such as `grep`, at most 64. A script still finds its own functions, a builtin such as
+    /// `echo`, and `sh` first. Python refuses them with `error.Unsupported`.
+    host_commands: []const []const u8 = &.{},
     /// Names the run, as for `Options.id`.
     id: ?[]const u8 = null,
 };
@@ -2518,7 +2522,15 @@ pub const Cell = struct {
     job: ?*Runtime.Job = null,
 
     fn spawnScript(view: CellContext, source: []const u8, options: ScriptOptions) Error!Cell {
-        const request: script.Request = .{ .source = source, .stdin = options.stdin, .argv = options.argv };
+        const left = options.host_commands;
+        if (left.len > script.max_host_commands) return error.Unsupported;
+        if (left.len != 0 and view.interpreter != .sh) return error.Unsupported;
+        const request: script.Request = .{
+            .source = source,
+            .stdin = options.stdin,
+            .argv = options.argv,
+            .host_commands = if (left.len == 0) null else left,
+        };
         return spawnRequest(view, request, options);
     }
 

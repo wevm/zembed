@@ -69,6 +69,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let language = args.next().ok_or("missing language")?;
         return shared(&language, &args.next().ok_or("missing source")?, &mut out);
     }
+    if source.as_deref() == Some("--host-commands") {
+        return host_commands(&args.next().ok_or("missing source")?, &mut out);
+    }
     if source.as_deref() == Some("--inspect") {
         return inspect(&args.next().ok_or("missing source")?, &mut out);
     }
@@ -746,6 +749,38 @@ fn shared(
         (run.exit_code, run.stdout, run.stderr)
     };
     write!(out, "{code}|{stdout}|{stderr}")?;
+    Ok(())
+}
+
+// Leaves `grep` to the host, answers it once and prints `argv stdin|stdout`.
+fn host_commands(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let runtime = Runtime::create(runtime::Create::default().tools(vec![runtime::sh()]))?;
+    let mut cell = runtime.sh.spawn_with(
+        source,
+        runtime::ScriptOptions {
+            host_commands: vec!["grep".into()],
+            ..runtime::ScriptOptions::default()
+        },
+    )?;
+    let wait = block(cell.next())?.ok_or("missing wait")?;
+    let [Call::Tool { id, input, .. }] = wait.pending.as_slice() else {
+        return Err("expected one tool".into());
+    };
+    write!(
+        out,
+        "{} {}|",
+        input["argv"],
+        input["stdin"].as_str().ok_or("missing stdin")?
+    )?;
+    let id = *id;
+    cell.resolve(id, json!({ "status": 0, "stdout": "p\nq\n" }))?;
+    assert!(block(cell.next())?.is_none());
+    let value = cell
+        .result()
+        .ok_or("missing result")??
+        .value
+        .ok_or("missing value")?;
+    write!(out, "{}", value["stdout"].as_str().ok_or("missing stdout")?)?;
     Ok(())
 }
 

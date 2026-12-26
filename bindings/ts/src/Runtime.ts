@@ -1148,7 +1148,10 @@ function restoreCheckpoint(handle: Handle, options: Cell.Recovery & { language: 
   return cell(handle, job)
 }
 
-function scripts(handle: Handle, language: 'sh' | 'py'): Cell.Scripts<ShellTypes.Result> {
+function scripts(
+  handle: Handle,
+  language: 'sh' | 'py',
+): Cell.Scripts<ShellTypes.Result, ShellTypes.SpawnOptions> {
   return {
     restore(input) {
       policy(input, ['checkpoint', 'replies'])
@@ -1157,7 +1160,7 @@ function scripts(handle: Handle, language: 'sh' | 'py'): Cell.Scripts<ShellTypes
     spawn(source, options = {}) {
       live(handle)
       if (typeof source !== 'string') throw new HostError('invalid-text')
-      policy(options, ['answers', 'argv', 'deterministic', 'id', 'stdin'])
+      policy(options, ['answers', 'argv', 'deterministic', 'hostCommands', 'id', 'stdin'])
       const { deterministic } = options
       const json = JSON.stringify({
         ...options,

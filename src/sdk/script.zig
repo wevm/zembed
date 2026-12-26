@@ -12,6 +12,8 @@ const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Digest = volume.storage.Digest;
 const Writer = std.Io.Writer;
+/// The most commands one script leaves to the host.
+pub const max_host_commands = 64;
 /// The deepest level of the runtime's call tree, `max_depth` in src/abi/contract.zon.
 const max_depth = 16;
 const has_shell = !@hasDecl(shell, "unavailable");
@@ -26,6 +28,9 @@ pub const Request = struct {
     /// tool raises, so the only calls are the runtime's own tools and the loads a lazy file
     /// waits on. Null leaves the field out of a spawned run's saved request.
     exec: ?bool = null,
+    /// Commands a spawned shell script leaves to the host, though the runtime provides them.
+    /// Null leaves the field out of the saved request.
+    host_commands: ?[]const Bytes = null,
 };
 pub const Reply = struct { value: Bytes, failed: bool = false };
 /// A finished `exec` run's status and streams, which its caller reads without parsing JSON.
@@ -126,6 +131,8 @@ pub const Pass = struct {
     failure: ?Error = null,
     /// Set from the request, as `Request.exec` describes.
     exec: bool = false,
+    /// Set from the request, as `Request.host_commands` describes.
+    host_commands: []const Bytes = &.{},
     /// An `exec` run's result once it ends, in the arena.
     streams: ?Streams = null,
     /// The root script of a cell, which `py.spawn` starts. Outside `exec`, its imports of
@@ -152,6 +159,8 @@ pub const Pass = struct {
         if (input.argv.len > python.max_argv) return error.Unsupported;
         assert(!p.live);
         p.exec = input.exec orelse false;
+        p.host_commands = input.host_commands orelse &.{};
+        if (p.host_commands.len > max_host_commands) return error.Unsupported;
         if (p.tree) |tree| {
             assert(tree.private);
             assert(tree.trace == null);
@@ -172,6 +181,7 @@ pub const Pass = struct {
                     .env = p.env,
                     .tree = p.tree,
                     .access = p.access,
+                    .hidden = p.host_commands,
                     .fuel = p.fuel,
                     .memory = p.memory,
                     .host = .{ .context = p, .command = command, .stopped = &p.stopped },
@@ -463,6 +473,7 @@ pub const Pass = struct {
     fn execute(p: *Pass, call: shell.Call, out: *Writer, err: *Writer) (Error || Writer.Error)!?u8 {
         const argv = call.argv;
         const name = argv[0];
+        if (p.leaves(name)) return try p.ask(call, out, err);
         if (comptime python.available) {
             // `shell.inspect` reports these commands as utilities by the same function.
             if (p.py and shell.pythonCommand(argv)) {
@@ -485,6 +496,22 @@ pub const Pass = struct {
             }
         }
         if (p.exec) return null;
+        return try p.ask(call, out, err);
+    }
+
+    // Whether the request leaves the command `name` to the host.
+    fn leaves(p: *const Pass, name: Bytes) bool {
+        assert(p.host_commands.len <= max_host_commands);
+        assert(p.host_commands.len == 0 or !p.exec);
+        for (p.host_commands) |left| if (std.mem.eql(u8, left, name)) return true;
+        return false;
+    }
+
+    // Sends the command to the host as `sh.command`, which answers its status and streams.
+    fn ask(p: *Pass, call: shell.Call, out: *Writer, err: *Writer) (Error || Writer.Error)!u8 {
+        assert(!p.exec);
+        const argv = call.argv;
+        assert(argv.len > 0);
         var data = Writer.Allocating.init(p.arena);
         const w = &data.writer;
         try w.print("{{\"argv\":{f},\"cwd\":{f},\"stdin\":{f},\"env\":{{", .{
@@ -682,6 +709,7 @@ pub const Live = struct {
         p.live = true;
         p.exec = true;
         assert(p.unread.len == 0);
+        assert(input.host_commands == null);
         switch (language) {
             .sh => if (comptime !has_shell) return error.Unsupported else {
                 assert(input.argv.len == 0);

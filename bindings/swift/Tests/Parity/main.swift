@@ -332,6 +332,20 @@ func shared(_ language: String, _ source: String) async throws {
   write("\(run.exitCode)|\(run.stdout)|\(run.stderr)")
 }
 
+// Leaves `grep` to the host, answers it once and prints `argv stdin|stdout`.
+func hostCommands(_ source: String) async throws {
+  let runtime = try await Runtime.create(Create(tools: [sh()]))
+  let cell = try runtime.sh.spawn(source, ScriptOptions(hostCommands: ["grep"]))
+  guard let wait = try await cell.next(), case .tool(let id, _, let input, _, _) = wait.pending.first,
+    let argv = input["argv"], let stdin = input["stdin"]?.string
+  else { throw ParityError("expected one tool") }
+  _ = try cell.resolve(id, ["status": 0, "stdout": "p\nq\n"])
+  guard try await cell.next() == nil, let value = try cell.result()?.get().value,
+    let stdout = value["stdout"]?.string
+  else { throw ParityError("expected a result") }
+  write("\(argv.text) \(stdin)|\(stdout)")
+}
+
 // The shared inspection case of tests/sdk/parity.ts: a file, a tool and a network grant.
 func inspect(_ source: String) async throws {
   let runtime = try await Runtime.create(
@@ -1233,6 +1247,7 @@ case "--python":
   let result = try await runtime.py.exec(rest.first ?? "", stdin: "x")
   write("\(result.exitCode)|\(result.stdout)|\(result.stderr)")
 case "--shared": try await shared(rest[0], rest[1])
+case "--host-commands": try await hostCommands(rest.first ?? "")
 case "--inspect": try await inspect(rest.first ?? "")
 case "--async-backend": try await asyncBackend()
 case "--lazy-script": try await lazyScript()

@@ -48,6 +48,7 @@ run('bindings/ts/examples/os.ts')
 run('bindings/ts/examples/prefetch.ts')
 run('bindings/ts/examples/store.ts')
 run('bindings/ts/examples/tools.ts')
+run('bindings/ts/examples/hands.ts')
 
 // A runtime loads only the module its options select, so a files-only machine needs only the
 // default module.
