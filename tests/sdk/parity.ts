@@ -1819,7 +1819,8 @@ text(JSON.stringify([await tools.market.echo('A'), ...run.map((r) => r.stdout)])
 // expected lines are written by hand: `./ls` is a utility only in /bin, a function shadows `ls`,
 // GNU grep rejects `--bogus`, the write grant ends at /work, the network grant names one host,
 // `spawn` and `exec` both run `python3 -c` and tools in the runtime, and `eval` hides what it
-// runs. The function body is dynamic too, since it may run after `eval`.
+// runs. The function body is dynamic too, since it may run after `eval`. The last line leaves
+// `grep` and `python3` to the host, so both turn unknown and lose the option verdict.
 {
   const source = [
     '(cd /bin && ./ls -a)',
@@ -1846,7 +1847,10 @@ text(JSON.stringify([await tools.market.echo('A'), ...run.map((r) => r.stdout)])
     '8 eval builtin - - [] []',
     '8 - dynamic eval - [] []',
   ].join(';')
-  const expected = `${line}\n${line}`
+  const listed = line
+    .replace('grep utility - false', 'grep unknown - -')
+    .replace('python3 utility', 'python3 unknown')
+  const expected = `${line}\n${line}\n${listed}`
   await using box = await Runtime.create({
     files: { '/work/a.txt': 'beta\n' },
     permissions: { net: ['api.example.org'] },
@@ -1869,7 +1873,8 @@ text(JSON.stringify([await tools.market.echo('A'), ...run.map((r) => r.stdout)])
     ].join(';')
   const spawned = summary(await box.sh.inspect(source))
   const executed = summary(await box.sh.inspect(source, { exec: true }))
-  assert.equal(`${spawned}\n${executed}`, expected)
+  const left = summary(await box.sh.inspect(source, { hostCommands: ['grep', 'python3'] }))
+  assert.equal(`${spawned}\n${executed}\n${left}`, expected)
   for (const path of Object.values(natives))
     assert.equal(
       child.execFileSync(path, ['--inspect', source], { encoding: 'utf8', input: '', timeout: 60000 }),

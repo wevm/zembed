@@ -464,11 +464,16 @@ fn inspect(init: std.process.Init, source: []const u8) !void {
     var buffer: [4096]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     const out = &stdout.interface;
-    // Spawn's verdicts, then exec's.
-    for ([_]bool{ false, true }) |exec| {
-        var inspection = try box.sh.inspect(source, .{ .exec = exec });
+    // Spawn's verdicts, exec's, then spawn's with two commands left to the host.
+    const runs = [_]sdk.Runtime.Shell.Inspect{
+        .{},
+        .{ .exec = true },
+        .{ .host_commands = &.{ "grep", "python3" } },
+    };
+    for (runs, 0..) |options, i| {
+        var inspection = try box.sh.inspect(source, options);
         defer inspection.deinit();
-        if (exec) try out.writeByte('\n');
+        if (i != 0) try out.writeByte('\n');
         try summarize(out, inspection.report);
     }
     try out.flush();

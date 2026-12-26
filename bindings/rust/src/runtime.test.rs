@@ -1558,7 +1558,10 @@ fn shell_inspects_and_runs_python_in_the_runtime() -> Result<(), runtime::HostEr
     // Both entry points run `python3 -c` in the runtime, and neither takes `-V`.
     let expected = [runtime::CommandKind::Unknown, runtime::CommandKind::Utility];
     assert_eq!(kinds(owner.sh.inspect(source)?), expected);
-    let exec = runtime::Inspect { exec: true };
+    let exec = runtime::Inspect {
+        exec: true,
+        ..runtime::Inspect::default()
+    };
     assert_eq!(kinds(owner.sh.inspect_with(source, exec)?), expected);
     assert_eq!(
         owner.sh.exec("python3 -c 'print(6 * 7)'").block()?.stdout,

@@ -6157,8 +6157,11 @@ pub const Runtime = struct {
             const p = b.policy.?;
             if (p.closedLocked()) return error.Closed;
             if (!contains(p.grants.languages, "sh")) return error.Denied;
-            // An unknown command stays unknown, whoever answers it.
-            _ = options.exec;
+            // `exec` leaves no command to the host, so it takes no list. Without a list, an
+            // unknown command stays unknown, whoever answers it.
+            const left = options.host_commands;
+            if (left.len > script.max_host_commands) return error.Unsupported;
+            if (options.exec and left.len != 0) return error.Unsupported;
             const files = p.files and owner.tree != null;
             const limits = p.grants.limits;
             var job: Runtime.Job = .{ .shared = owner, .policy = p };
@@ -6170,6 +6173,7 @@ pub const Runtime = struct {
                 .env = try p.exported(scratch.allocator()),
                 .tree = if (files) &owner.tree.? else null,
                 .access = p.access,
+                .hidden = left,
                 .fuel = limits.fuel,
                 .memory = limits.memory_bytes,
             }, source, .{
@@ -6187,6 +6191,9 @@ pub const Runtime = struct {
             /// Whether `exec` runs the script, where an `unknown` command fails with status
             /// 127. The verdicts are the same either way.
             exec: bool = false,
+            /// The commands `ScriptOptions.host_commands` lists for the run, which report as
+            /// `unknown`. `exec` takes none, and refuses them with `error.Unsupported`.
+            host_commands: []const []const u8 = &.{},
         };
 
         /// What `inspect` reports, with the memory that holds it. `report.write` writes the

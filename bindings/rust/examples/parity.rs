@@ -814,11 +814,19 @@ fn inspect(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::error:
         }
         .files(vec![("/work/a.txt".into(), b"beta\n".to_vec())]),
     )?;
-    // Spawn's verdicts, then exec's.
+    // Spawn's verdicts, exec's, then spawn's with two commands left to the host.
     let spawned = summary(runtime.sh.inspect(source)?);
-    let exec = runtime::Inspect { exec: true };
+    let exec = runtime::Inspect {
+        exec: true,
+        ..runtime::Inspect::default()
+    };
     let executed = summary(runtime.sh.inspect_with(source, exec)?);
-    write!(out, "{spawned}\n{executed}")?;
+    let left = runtime::Inspect {
+        host_commands: vec!["grep".into(), "python3".into()],
+        ..runtime::Inspect::default()
+    };
+    let listed = summary(runtime.sh.inspect_with(source, left)?);
+    write!(out, "{spawned}\n{executed}\n{listed}")?;
     Ok(())
 }
 

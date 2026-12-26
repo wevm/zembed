@@ -1291,12 +1291,15 @@ impl ScriptOptions {
     }
 }
 
-/// Which entry point runs the script [`Shell::inspect_with`] reports on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// How the script [`Shell::inspect_with`] reports on runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Inspect {
     /// Whether [`Shell::exec`] runs the script, where an unknown command ends with status 127.
     /// The verdicts are the same either way.
     pub exec: bool,
+    /// The commands [`ScriptOptions::host_commands`] lists for the run, which report as
+    /// [`CommandKind::Unknown`]. With `exec`, a list is [`HostError::Unsupported`].
+    pub host_commands: Vec<String>,
 }
 
 /// What [`Shell::inspect`] reports of a script.
@@ -1460,14 +1463,18 @@ impl Shell {
         self.inspect_with(source, Inspect::default())
     }
 
-    /// Report as [`Shell::inspect`] does, for the entry point `options` names. Both entry
-    /// points give the same verdicts.
+    /// Report as [`Shell::inspect`] does, for a run with `options`.
     ///
     /// # Errors
-    /// Returns [`HostError::Denied`] without `sh` in the view and [`HostError::Closed`]
-    /// after close.
+    /// Returns [`HostError::Denied`] without `sh` in the view, [`HostError::Closed`] after
+    /// close and [`HostError::Unsupported`] for more than 64 host commands or any with `exec`.
     pub fn inspect_with(&self, source: &str, options: Inspect) -> Result<Inspection, HostError> {
-        let text = self.handle.sh_inspect(source, options.exec)?;
+        let Inspect {
+            exec,
+            host_commands,
+        } = options;
+        let options = serde_json::json!({ "exec": exec, "hostCommands": host_commands });
+        let text = self.handle.sh_inspect(source, &options.to_string())?;
         serde_json::from_slice(&text).map_err(|_| HostError::Unsupported)
     }
 

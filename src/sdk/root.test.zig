@@ -852,6 +852,45 @@ test "sh: inspect reports python -c as spawn and exec run it" {
     try expectScript(box.sh, source, 0, "42\n", "sh: line 1: python3: command not found\n");
 }
 
+test "sh: inspect reports a listed command as spawn sends it to the host" {
+    var box = try Runtime.create(gpa, io, .{
+        .tools = &.{ sdk.fs(.{}), sdk.sh(), sdk.python(), sdk.network(.{ .send = Refuses.send }) },
+        .permissions = .{ .net = &.{"api.example.org"} },
+    });
+    defer box.deinit();
+    const names: []const []const u8 = &.{ "grep", "python3", "curl", "wc", "echo" };
+    // The script's own `wc` and its builtins stay in the runtime though listed.
+    // No command writes to /, so none can put a file before a utility there.
+    const source = "cd /; wc() { :; }; wc; echo a; grep x; curl https://api.example.org/; python3 -c 1";
+    var plain = try box.sh.inspect(source, .{});
+    defer plain.deinit();
+    var listed = try box.sh.inspect(source, .{ .host_commands = names });
+    defer listed.deinit();
+    const Kind = @TypeOf(listed.report.commands[0].kind);
+    const before = [_]Kind{ .builtin, .builtin, .function, .builtin, .utility, .utility, .utility };
+    const after = [_]Kind{ .builtin, .builtin, .function, .builtin, .unknown, .unknown, .unknown };
+    try expectEqual(before.len, plain.report.commands.len);
+    try expectEqual(after.len, listed.report.commands.len);
+    for (before, plain.report.commands) |want, c| try expectEqual(want, c.kind);
+    for (after, listed.report.commands) |want, c| try expectEqual(want, c.kind);
+    // The run waits on the same three commands.
+    var cell = try box.sh.spawn(source, .{ .host_commands = names });
+    defer cell.deinit();
+    for ([_][]const u8{ "[\"grep\"", "[\"curl\"", "[\"python3\"" }) |argv| {
+        const call = (try cell.next()).?.pending[0];
+        try expectEqualStrings("sh.command", call.tool);
+        try expect(std.mem.containsAtLeast(u8, call.input, 1, argv));
+        try cell.resolve(.{ .id = call.id, .value = "{\"status\":0}" });
+    }
+    try expect(try cell.next() == null);
+    // `exec` leaves nothing to the host, and both sides of the bound match `spawn`.
+    try expectError(error.Unsupported, box.sh.inspect("grep x", .{ .exec = true, .host_commands = names }));
+    const many: [65][]const u8 = @splat("grep");
+    var full = try box.sh.inspect("true", .{ .host_commands = many[0..64] });
+    full.deinit();
+    try expectError(error.Unsupported, box.sh.inspect("true", .{ .host_commands = &many }));
+}
+
 test "sh: keeps the per-command variables through a grown variable table" {
     var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
     defer box.deinit();

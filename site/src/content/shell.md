@@ -92,7 +92,7 @@ The script prints `2` and writes `errors.txt`, which `runtime.fs` and later runs
 
 **Unknown commands.** `sh.exec()` prints `command not found` and returns status 127. A [manual cell](#manual) from `sh.spawn()` yields `sh.command` with `argv`, `cwd`, `env` and `stdin`. `hostCommands` also sends [listed commands](#hands) that the runtime has, such as `grep`. The harness resolves `{ status, stdout?, stderr? }`, which pipes and redirects consume as command output.
 
-**Inspect before running.** `sh.inspect()` parses a script and runs nothing. Each command reports its `kind`: `builtin`, `function`, `utility`, `tool`, `unknown` or `dynamic`. `runnable` holds when every command can run here.
+**Inspect before running.** `sh.inspect()` parses a script and runs nothing. Each command reports its `kind`: `builtin`, `function`, `utility`, `tool`, `unknown` or `dynamic`. `runnable` holds when every command can run here. With the `hostCommands` of a run, each listed command reports `unknown`.
 
 **Example: decide where a script runs.** No utility of the runtime provides `deploy`.
 
@@ -125,9 +125,10 @@ var runtime = try sdk.Runtime.create(init.gpa, init.io, .{
 });
 defer runtime.deinit();
 
-// [!code highlight:3]
+// [!code highlight:4]
 var inspection = try runtime.sh.inspect(
     "grep -c ERROR app.log && deploy --env prod",
+    .{},
 );
 defer inspection.deinit();
 const report = inspection.report;

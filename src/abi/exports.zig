@@ -867,13 +867,32 @@ export fn zembed_runtime_sh(handle: *Handle, source: Str, out: *?*Job) i32 {
     return 0;
 }
 
+/// The options of `zembed_runtime_sh_inspect` and `zembed_runtime_py`. One type, since each
+/// type `std.json` parses is its own code in the wasm modules.
+const ScriptJson = struct {
+    argv: []const []const u8 = &.{},
+    exec: bool = false,
+    hostCommands: []const []const u8 = &.{},
+    stdin: []const u8 = "",
+
+    fn parse(arena: std.mem.Allocator, text: []const u8) !ScriptJson {
+        if (text.len == 0) return .{};
+        return std.json.parseFromSliceLeaky(ScriptJson, arena, text, .{ .ignore_unknown_fields = true });
+    }
+};
+
 /// Writes the JSON report of each command `source` can run on the view, without running any.
-/// `exec` is 0 for `spawn`'s verdicts and 1 for `exec`'s.
-export fn zembed_runtime_sh_inspect(handle: *Handle, source: Str, exec: u32, out: *Buf) i32 {
+/// `options` is `{"exec":bool,"hostCommands":[string]}` with both fields optional, or empty.
+export fn zembed_runtime_sh_inspect(handle: *Handle, source: Str, options: Str, out: *Buf) i32 {
     if (handle.box.calling.held()) return comptime index("Busy");
-    if (exec > 1) return comptime index("Invalid");
-    const options: Runtime.Shell.Inspect = .{ .exec = exec == 1 };
-    var inspection = handle.shell().inspect(source.slice(), options) catch |err|
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const parsed = ScriptJson.parse(arena.allocator(), options.slice()) catch
+        return comptime index("InvalidJson");
+    var inspection = handle.shell().inspect(source.slice(), .{
+        .exec = parsed.exec,
+        .host_commands = parsed.hostCommands,
+    }) catch |err|
         return status(err);
     defer inspection.deinit();
     var writer = Io.Writer.Allocating.init(gpa);
@@ -888,13 +907,7 @@ export fn zembed_runtime_py(handle: *Handle, source: Str, options: Str, out: *?*
     if (handle.box.calling.held()) return comptime index("Busy");
     out.* = null;
     const job = newJob(handle.box) catch return comptime index("OutOfMemory");
-    const Options = struct { stdin: []const u8 = "", argv: []const []const u8 = &.{} };
-    const parsed: Options = if (options.slice().len == 0) .{} else std.json.parseFromSliceLeaky(
-        Options,
-        job.arena.allocator(),
-        options.slice(),
-        .{ .ignore_unknown_fields = true },
-    ) catch {
+    const parsed = ScriptJson.parse(job.arena.allocator(), options.slice()) catch {
         dropJob(job);
         return comptime index("InvalidJson");
     };

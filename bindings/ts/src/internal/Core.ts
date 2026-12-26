@@ -98,7 +98,7 @@ export type Exports = {
     out: number,
   ): number
   zembed_runtime_sh(view: number, source: number, out: number): number
-  zembed_runtime_sh_inspect(view: number, source: number, exec: number, out: number): number
+  zembed_runtime_sh_inspect(view: number, source: number, options: number, out: number): number
   zembed_runtime_py(view: number, source: number, options: number, out: number): number
   zembed_runtime_exec(view: number, source: number, options: number, out: number): number
   zembed_runtime_invoke(view: number, name: number, input: number, out: number): number

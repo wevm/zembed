@@ -51,6 +51,12 @@
       "replace": "        if (false and (eql(name, \"python\") or eql(name, \"python3\"))) {"
     },
     {
+      "id": "left_ignored",
+      "breaks": "covered: spawn sends a listed python3 to the host before the runtime's Python",
+      "find": "        for (ins.sh.hidden) |h| if (eql(h, name)) return .{ .kind = .unknown };",
+      "replace": "        for (ins.sh.hidden) |h| if (eql(h, name)) break;"
+    },
+    {
       "id": "python_in_exec",
       "breaks": "covered: exec has no host, so python -c is unknown there",
       "find": "        if (ins.options.python and (eql(name, \"python\") or eql(name, \"python3\"))) {",

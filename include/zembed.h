@@ -307,9 +307,11 @@ int32_t zembed_runtime_sh(zembed_runtime *view, zembed_str source, zembed_job **
 // Reports each command a shell script can run, without running any, as JSON
 // {complete, runnable, syntax, commands}. Each command has {line, name, argv, kind,
 // reason, options, paths, urls}. `kind` is builtin, function, utility, tool, unknown,
-// dynamic or redirection. `exec` is 0 or 1, and spawn and exec give the same verdicts. An
-// unknown command goes to the host in spawn and ends with status 127 in exec.
-int32_t zembed_runtime_sh_inspect(zembed_runtime *view, zembed_str source, uint32_t exec, zembed_buf *out);
+// dynamic or redirection. An unknown command goes to the host in spawn and ends with status
+// 127 in exec. `options` is JSON {"exec", "hostCommands"}, both optional, or empty.
+// `hostCommands` lists the commands spawn leaves to the host, which report as unknown.
+// With `exec` true, a list is refused as unsupported.
+int32_t zembed_runtime_sh_inspect(zembed_runtime *view, zembed_str source, zembed_str options, zembed_buf *out);
 // Runs Python as `python -c`, as zembed_runtime_sh runs a script. `options` is JSON
 // {"stdin", "argv"}, both optional, or empty.
 int32_t zembed_runtime_py(zembed_runtime *view, zembed_str source, zembed_str options, zembed_job **out);

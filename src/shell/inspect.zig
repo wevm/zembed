@@ -1028,9 +1028,12 @@ const Inspector = struct {
     }
 
     /// What answers a command the shell sends to its host: Python or `curl` in the runtime, a
-    /// registered tool, or the host itself. The first two verdicts need the arguments.
+    /// registered tool, or the host itself. The first two verdicts need the arguments. A
+    /// command the invocation hides goes to the host first, as `Pass.leaves` in
+    /// src/sdk/script.zig sends it.
     fn hosted(ins: *const Inspector, name: Bytes, argv: ?[]const Bytes) Found {
         assert(name.len <= max_len);
+        for (ins.sh.hidden) |h| if (eql(h, name)) return .{ .kind = .unknown };
         if (ins.options.python and (eql(name, "python") or eql(name, "python3"))) {
             const args = argv orelse return dynamic(.expansion);
             assert(eql(args[0], name));

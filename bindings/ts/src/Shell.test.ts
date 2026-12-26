@@ -104,6 +104,25 @@ describe('inspect', () => {
   })
 })
 
+describe('inspect hostCommands', () => {
+  test('reports a listed command as spawn sends it to the host', async () => {
+    await using box = await Runtime.create({ tools: [fs(), sh(), python()] })
+    const source = "echo a | grep a | wc -l; python3 -c 'print(1)'"
+    const kinds = async (options?: Shell.Inspect) =>
+      (await box.sh.inspect(source, options)).commands.map((command) => command.kind)
+    expect(await kinds()).toStrictEqual(['builtin', 'utility', 'utility', 'utility'])
+    expect(await kinds({ hostCommands: ['grep', 'python3'] })).toStrictEqual([
+      'builtin',
+      'unknown',
+      'utility',
+      'unknown',
+    ])
+    await expect(kinds({ exec: true, hostCommands: ['grep'] })).rejects.toMatchObject({
+      code: 'unsupported',
+    })
+  })
+})
+
 describe('inspect python', () => {
   test('reports python -c as spawn and exec run it', async () => {
     await using box = await Runtime.create({ tools: [fs(), sh(), python()] })

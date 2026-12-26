@@ -356,10 +356,11 @@ func inspect(_ source: String) async throws {
       ],
       files: [("/work/a.txt", Array("beta\n".utf8))],
       permissions: Permissions(net: ["api.example.org"])))
-  // Spawn's verdicts, then exec's.
+  // Spawn's verdicts, exec's, then spawn's with two commands left to the host.
   let spawned = summary(try runtime.sh.inspect(source))
   let executed = summary(try runtime.sh.inspect(source, exec: true))
-  write("\(spawned)\n\(executed)")
+  let listed = summary(try runtime.sh.inspect(source, hostCommands: ["grep", "python3"]))
+  write("\(spawned)\n\(executed)\n\(listed)")
 }
 
 func summary(_ report: Inspection) -> String {

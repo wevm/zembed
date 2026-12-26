@@ -85,7 +85,8 @@ leaves its standard input unread.
 
 A host can list up to 64 `hostCommands` for a `spawn` run. PATH does not find a listed command in
 the runtime, so it goes to the host as an unknown one does. A function, a builtin and `sh` still
-come first. The saved request holds the list, so a restored run sends the same commands.
+come first. The saved request holds the list, so a restored run sends the same commands. `inspect`
+takes the same list and reports each listed command as `unknown`.
 
 A command that waits parks its process as a full pipe does. Jobs and pipelines keep their
 place, and no effect before the wait repeats. Under `spawn`, a checkpoint replays the script

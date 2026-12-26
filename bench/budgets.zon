@@ -113,7 +113,8 @@
     // so it sorts with heap sort and numbers each word once.
     // One table of the tools a view answers, which every language's calls read, took it to
     // 1,473,274.
-    .core_wasm_bytes = 1_474_000,
+    // `hostCommands` in the options of `sh.spawn` and `sh.inspect` took it to 1,474,340.
+    .core_wasm_bytes = 1_475_000,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -176,7 +177,8 @@
     // Guest `search`, as in the core module, took it to 3,088,712.
     // Shell commands that call the application's tools, `curl` and `exec` scripts that keep their
     // frames at a wait (`script.Live`) took it to 3,098,924.
-    // `hostCommands`, which `sh.spawn` leaves to the host, took it to 3,100,143.
+    // `hostCommands`, which `sh.spawn` leaves to the host, took it to 3,100,143,
+    // and to 3,100,809 with `sh.inspect`.
     .core_sh_wasm_bytes = 3_101_000,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.

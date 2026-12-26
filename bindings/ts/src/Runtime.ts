@@ -1195,12 +1195,14 @@ function shell(handle: Handle): Namespaces['sh'] {
     async inspect(source, options = {}) {
       live(handle)
       if (typeof source !== 'string') throw new HostError('invalid-text')
-      keys(options, ['exec'])
-      const exec = options.exec === true ? 1 : 0
+      keys(options, ['exec', 'hostCommands'])
       const { core } = handle.machine
+      const json = JSON.stringify({ exec: options.exec, hostCommands: options.hostCommands })
       const { bytes, status } = await call(handle.machine, () =>
-        core.with([source], (text) =>
-          core.buffer((out) => core.exports.zembed_runtime_sh_inspect(handle.raw, text, exec, out)),
+        core.with([source, json], (text, input) =>
+          core.buffer((out) =>
+            core.exports.zembed_runtime_sh_inspect(handle.raw, text, input, out),
+          ),
         ),
       )
       check(status)

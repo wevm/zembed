@@ -241,7 +241,7 @@ The script's own functions, a builtin such as `echo`, and `sh` still run in the 
 
 **Files move with the harness.** A hand has its own files. With a project mounted read-only in the runtime, `runtime.fs.changes()` returns the script's edits to send to the hand. `runtime.fs.apply()` merges the edits a hand sends back. [Backends](#backends) covers both.
 
-**Choose before a script starts.** A harness can send a whole script to a hand instead. [`sh.inspect()`](#shell) reports which commands the runtime lacks.
+**Choose before a script starts.** A harness can send a whole script to a hand instead. [`sh.inspect()`](#shell) reports which commands go to the harness. It takes the same `hostCommands`.
 
 > **A hand runs with its own authority**
 >

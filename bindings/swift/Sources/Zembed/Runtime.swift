@@ -583,11 +583,19 @@ public struct Shell: Sendable {
   }
 
   /// Reports each command `source` can run on the view, without running any, through the
-  /// parser that runs it. `spawn` and `exec` give the same verdicts. A view without `sh`
-  /// throws `denied`.
-  public func inspect(_ source: String, exec: Bool = false) throws -> Inspection {
+  /// parser that runs it. `spawn` and `exec` give the same verdicts. `hostCommands` lists the
+  /// commands `ScriptOptions.hostCommands` leaves to the host, which report as `unknown`. A
+  /// view without `sh` throws `denied`, and a list with `exec` throws `unsupported`.
+  public func inspect(_ source: String, exec: Bool = false, hostCommands: [String] = []) throws
+    -> Inspection
+  {
+    let options = Json.object([
+      "exec": .bool(exec), "hostCommands": .array(hostCommands.map(Json.string)),
+    ])
     let bytes = try Core.with(source) { text in
-      try Core.buffer { zembed_runtime_sh_inspect(handle.raw, text, exec ? 1 : 0, $0) }
+      try Core.with(options.text) { options in
+        try Core.buffer { zembed_runtime_sh_inspect(handle.raw, text, options, $0) }
+      }
     }
     return try JSONDecoder().decode(Inspection.self, from: Data(bytes))
   }

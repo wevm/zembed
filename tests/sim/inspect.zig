@@ -12,6 +12,7 @@
 //!
 //! The sim inspects the script, then runs it once. An even seed runs as the SDK's `spawn`
 //! does, with a host that runs `python -c` in the runtime and answers the registered tools.
+//! Half the even seeds also leave the `left` utilities to the host, as `hostCommands` does.
 //! An odd seed runs as `exec` does, with no host, so every such command fails with status
 //! 127. The root declares `shell_dispatch`, so the interpreter reports the branch each
 //! command took (`Shell.dispatch`).
@@ -39,6 +40,8 @@ const max_blocks = 8;
 const access: files.Access = .{ .cwd = "/work", .read = "/work", .write = "/work" };
 /// Names the host answers as registered tools.
 const tools = [_]Bytes{ "deploy", "notify" };
+/// Commands the runtime provides that a leaving case sends to the host, whatever their arguments.
+const left = [_]Bytes{ "grep", "python3", "sort", "wc" };
 
 /// A command a run reached: the branch the interpreter took, its name and arguments.
 const Reach = struct { kind: shell.Reached, name: Bytes, args: []const Bytes };
@@ -65,6 +68,11 @@ pub const shell_dispatch = struct {
 
 fn reached_list() *std.ArrayList(Reach) {
     return &reached;
+}
+
+fn isLeft(name: Bytes) bool {
+    for (left) |l| if (std.mem.eql(u8, l, name)) return true;
+    return false;
 }
 
 fn isTool(name: Bytes) bool {
@@ -130,7 +138,8 @@ fn seed(volume: *files.Volume) !void {
 
 /// The invocation of `sh -c` with `argv`, which the caller owns for the run's lifetime.
 /// An `exec` run has no host, so every command for the host fails with status 127.
-fn invocation(volume: *files.Volume, argv: *const [2]Bytes, exec: bool) shell.Invocation {
+fn invocation(volume: *files.Volume, argv: *const [2]Bytes, exec: bool, leaves: bool) shell.Invocation {
+    assert(!exec or !leaves);
     assert(std.mem.eql(u8, argv[0], "-c"));
     assert(argv[1].len <= std.math.maxInt(u32));
     return .{
@@ -138,6 +147,7 @@ fn invocation(volume: *files.Volume, argv: *const [2]Bytes, exec: bool) shell.In
         .name = "bash",
         .tree = volume,
         .access = access,
+        .hidden = if (leaves) &left else &.{},
         .fuel = fuel,
         .memory = memory,
         .host = if (exec) null else .{ .command = answer },
@@ -200,6 +210,8 @@ const ExpectedPath = struct { path: Bytes, allowed: bool };
 const Case = struct {
     /// Whether the case runs as `exec` does, with no host, rather than as `spawn` does.
     exec: bool,
+    /// Whether the case leaves the `left` commands to the host.
+    leaves: bool,
     script: Bytes,
     dynamic: bool,
     commands: []const Expected,
@@ -388,6 +400,7 @@ fn generate(a: std.mem.Allocator, n: u64) !Case {
     assert(text.items.len > 0 or placed == 0);
     return .{
         .exec = n % 2 == 1,
+        .leaves = n % 4 == 2,
         .script = text.items,
         .dynamic = dyn,
         .commands = commands.items,
@@ -404,7 +417,7 @@ fn check(a: std.mem.Allocator, case: Case, totals: *Totals) !void {
         defer volume.deinit();
         try seed(&volume);
         const argv = [2]Bytes{ "-c", case.script };
-        const run = invocation(&volume, &argv, case.exec);
+        const run = invocation(&volume, &argv, case.exec, case.leaves);
         var inspection = try shell.inspect(gpa, run, case.script, inspectOptions(case.exec));
         defer inspection.deinit();
         reached_arena = a;
@@ -419,7 +432,7 @@ fn check(a: std.mem.Allocator, case: Case, totals: *Totals) !void {
         errdefer dump(a, &report);
         for (reached.items) |r| try covered(&report, case, r);
         if (!case.dynamic) try precise(&report);
-        for (case.commands) |e| try expected(&report, e);
+        for (case.commands) |e| if (!case.leaves or !isLeft(e.argv[0])) try expected(&report, e);
         for (case.paths) |p| try expectedPath(&report, p);
         totals.options += case.commands.len;
         totals.paths += case.paths.len;
@@ -438,22 +451,24 @@ fn dump(a: std.mem.Allocator, report: *const shell.Report) void {
 
 /// The kind inspection must report for a branch the interpreter took. A script or a path
 /// that names no utility is dynamic.
-fn kindOf(r: Reach) ?shell.Kind {
+fn kindOf(r: Reach, leaves: bool) ?shell.Kind {
     assert(r.name.len > 0 or r.kind == .missing);
     return switch (r.kind) {
         .function => .function,
         .builtin => .builtin,
         .utility => .utility,
-        .host => hostKind(r),
+        .host => hostKind(r, leaves),
         .missing => .unknown,
         .script, .path => null,
     };
 }
 
-/// The kind of a command the `spawn` host answered: Python, a registered tool, or the host.
-fn hostKind(r: Reach) shell.Kind {
+/// The kind of a command the `spawn` host answered: Python, a registered tool, or the host,
+/// which takes a left command before either.
+fn hostKind(r: Reach, leaves: bool) shell.Kind {
     assert(r.kind == .host);
     assert(r.name.len > 0);
+    if (leaves and isLeft(r.name)) return .unknown;
     if (python(r.name, r.args)) return .utility;
     return if (isTool(r.name)) .tool else .unknown;
 }
@@ -468,7 +483,7 @@ fn same(x: []const Bytes, y: []const Bytes) bool {
 
 /// A command the run reached has an entry of its name, kind and arguments, or a dynamic one.
 fn covered(report: *const shell.Report, case: Case, r: Reach) !void {
-    const want = kindOf(r);
+    const want = kindOf(r, case.leaves);
     assert(report.commands.len <= max_entries);
     var any_dynamic = false;
     for (report.commands) |e| {
@@ -538,7 +553,7 @@ fn show(gpa: std.mem.Allocator, script: Bytes, exec: bool) !void {
     defer volume.deinit();
     try seed(&volume);
     const argv = [2]Bytes{ "-c", script };
-    const run = invocation(&volume, &argv, exec);
+    const run = invocation(&volume, &argv, exec, false);
     var inspection = try shell.inspect(gpa, run, script, inspectOptions(exec));
     defer inspection.deinit();
     var out: std.Io.Writer.Allocating = .init(a);

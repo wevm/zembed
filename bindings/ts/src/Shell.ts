@@ -28,7 +28,7 @@ export type Shell = Scripts<Result, SpawnOptions> & {
    * Report each command a script can run on the view, without running any, through the
    * parser that runs it. A host reads the report to run the whole script here or send it
    * elsewhere before it starts. `spawn` and `exec` give the same verdicts. A view without
-   * `sh` rejects with `denied`.
+   * `sh` rejects with `denied`, and `hostCommands` with `exec` rejects with `unsupported`.
    */
   inspect(source: string, options?: Inspect): Promise<Inspection>
 }
@@ -44,7 +44,7 @@ export type SpawnOptions = ScriptOptions & {
   hostCommands?: readonly string[]
 }
 
-/** Which entry point runs the script. */
+/** How the inspected script runs. */
 export type Inspect = {
   /**
    * Whether `exec` runs the script, where an `unknown` command ends with status 127. The
@@ -52,6 +52,12 @@ export type Inspect = {
    * @default false
    */
   readonly exec?: boolean
+  /**
+   * The commands `spawn` leaves to the host through its own `hostCommands`, which report as
+   * `unknown`. `exec` takes none.
+   * @default []
+   */
+  readonly hostCommands?: readonly string[]
 }
 
 /**
