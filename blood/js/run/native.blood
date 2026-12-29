@@ -5,7 +5,7 @@ namespace js.run
 /// `sp`. Each special case commits its result and its fuel together, after the last operation that
 /// can fail.
 @inline(never)
-priv fn fast_native(mut vm: js.Vm, at: Regs, op: js.Op, sp: u32, callee: js.Value, this: js.Value, mut absent: [u32; 32]) -> Went {
+priv fn fast_native(mut vm: js.Vm, at: Regs, op: js.Op, sp: u32, callee: js.Value, this: js.Value, mut memo: Memo) -> Went {
     let method = op == .CallMethod
     let argc = vm.heap.bytes[at.ip + 1].to_u32()
     let args = sp - argc
@@ -104,7 +104,7 @@ priv fn fast_native(mut vm: js.Vm, at: Regs, op: js.Op, sp: u32, callee: js.Valu
             return .Reload
         }
     }
-    absent = [0; 32]
+    memo.lacks += 1
     native_call(mut vm, at, op, sp, callee)
 }
 

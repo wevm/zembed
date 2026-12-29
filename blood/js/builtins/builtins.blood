@@ -33,7 +33,7 @@ pub fn invoke_native(mut vm: js.Vm, callee: js.Value, this: js.Value, args: js.A
     js.UNDEFINED
 }
 
-pub fn own_native(mut vm: js.Vm, id: u32, args: js.Args) -> js.Value fails { js.Error } {
+pub fn own_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
     assert false
     js.UNDEFINED
 }

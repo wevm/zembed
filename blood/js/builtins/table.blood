@@ -510,7 +510,7 @@ pub fn len_of(id: u32) -> u32 { LENS[id.to_u64()].to_u32() }
 /// Runs native `id`, which sits past the specials.
 @inline(never)
 pub fn run_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
-    if id < 19 { return js.builtins.own_native(mut vm, id, args)? }
+    if id < 19 { return js.builtins.own_native(mut vm, id, this, args)? }
     if id < 25 { return js.bigint.native(mut vm, id, this, args)? }
     if id < 246 { return js.natives.native(mut vm, id, this, args)? }
     if id < 303 { return js.strings.native(mut vm, id, this, args)? }

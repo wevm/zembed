@@ -5,10 +5,51 @@
 // each instruction's operands and stack depth, and a frame starts only with room for its depth.
 namespace js.run
 
-/// A joined string of two others. Strings are immutable, and the table dies before a collection can
-/// reuse an offset.
+/// A joined string of two others, made in round `round`.
 @derive(Copy)
-priv struct Pair { left: u32, right: u32, joined: u32 }
+priv struct Pair { left: u32, right: u32, joined: u32, round: u64 }
+
+/// A key that Object.prototype lacked in round `round`.
+@derive(Copy)
+priv struct Lack { key: u32, round: u64 }
+
+/// What `fast` remembers between instructions. An entry counts only in its round, so a new round
+/// forgets them all without a write. Each entry of `fast` and each slow instruction starts one.
+///
+/// Strings are immutable, so `pairs` returns the joined string of a pair it saw, and dies before a
+/// collection can reuse an offset. Only a native or a slow instruction can change Object.prototype,
+/// so `absent` answers for the setter search of a plain store.
+priv struct Memo { joins: u64, lacks: u64, pairs: [Pair; 32], absent: [Lack; 32] }
+
+priv fn new_memo() -> Memo {
+    Memo {
+        joins: 0,
+        lacks: 0,
+        pairs: [Pair { left: 0, right: 0, joined: 0, round: 0 }; 32],
+        absent: [Lack { key: 0, round: 0 }; 32],
+    }
+}
+
+@inline(always)
+priv fn Memo.forget(mut m: Memo) {
+    m.joins += 1
+    m.lacks += 1
+}
+
+/// The opcode of each byte, where a byte past the last opcode is one that `step` rejects.
+priv const OPS: [js.Op; 256] = opcodes()
+
+priv fn opcodes() -> [js.Op; 256] {
+    let all: [js.Op; 256] = [js.Op.Debugger; 256]
+    for i: u32 in 0..js.OP_COUNT { all[i.to_u64()] = js.op_of(i.to_u8()) }
+    all
+}
+
+@inline(always)
+priv fn opcode(b: u8) -> js.Op { OPS[b.to_u64()] }
+
+@inline(always)
+priv fn is(v: js.Value, x: js.Value) -> bool { v.raw == x.raw }
 
 /// What a call of the last plain closure needs. A collection always leaves `fast`. Until then the
 /// closure's code and frame size stay fixed, even if a call changes its captured variables.
@@ -32,8 +73,9 @@ priv struct Callee {
 priv struct Guard { slot: u32, op: js.Op, limit: f64, result: u32, body: u32, cost: u32 }
 
 priv const NO_GUARD: Guard = Guard { slot: 0, op: .Nop, limit: 0.0, result: 0, body: 0, cost: 0 }
+/// Its value equals no callee.
 priv const NO_CALLEE: Callee = Callee {
-    value: js.UNDEFINED,
+    value: js.Value { raw: std.u64.MAX },
     code: 0,
     nslots: 0,
     nparams: 0,
@@ -115,8 +157,8 @@ priv fn hot_edge(mut edges: u32, is_generator: bool) -> bool {
 /// `to_bool`, with the booleans a comparison leaves tested before the call.
 @inline(always)
 priv fn truthy(vm: js.Vm, v: js.Value) -> bool {
-    if v == js.TRUE { return true }
-    if v == js.FALSE { return false }
+    if is(v, js.TRUE) { return true }
+    if is(v, js.FALSE) { return false }
     vm.to_bool(v)
 }
 
@@ -129,7 +171,6 @@ priv fn set_reg(mut vm: js.Vm, i: u64, v: js.Value) { vm.stack[i] = v }
 
 /// Constant `k` of the code whose constants start at `consts`.
 @inline(always)
-@overflow(wrap)
 priv fn literal(vm: js.Vm, consts: u64, k: u16) -> js.Value { value_word(vm, consts + k.to_u64() * 8) }
 
 /// Whether an allocation, a retry or an injected failure must take `step`.
@@ -138,8 +179,7 @@ priv fn holds_back(vm: js.Vm) -> bool { vm.heap.inject != 0 || vm.gc_retry || vm
 
 /// Dispatches until an instruction needs `step`, a jump needs a collection or fuel, or a native
 /// throws. It saves the pc and the live registers' end of the frame it stopped in.
-@overflow(wrap)
-priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32) -> Exit {
+priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32, mut memo: Memo) -> Exit {
     let at = current(mut vm)
     if vm.heap.bytes[at.ip] == js.Op.Ret.byte() && vm.frame().flags != 0 { return .Step }
     let last: Callee = NO_CALLEE
@@ -147,12 +187,10 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32) -> Exit {
     let owner: u32 = 0
     let capture: u16 = 0
     let captured: u32 = 0
-    // Only a native or a slow instruction can change Object.prototype during dispatch.
-    let absent: [u32; 32] = [0; 32]
-    let pairs: [Pair; 32] = [Pair { left: 0, right: 0, joined: 0 }; 32]
+    memo.forget()
     let exit: Exit = .Step
     while true {
-        let op = js.op_of(vm.heap.bytes[at.ip])
+        let op = opcode(vm.heap.bytes[at.ip])
         let sp = window_end(vm, at.len, at.base, at.code, at.ip)
         match op {
             .RegMath | .RegPair => {
@@ -163,7 +201,7 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32) -> Exit {
                 let b = reg(vm, at.base + j)
                 if !a.is_number() || !b.is_number() { break }
                 let end = at.ip + if pair { 7u64 } else { 4u64 }
-                let math = js.op_of(vm.heap.bytes[end - 1])
+                let math = opcode(vm.heap.bytes[end - 1])
                 let x = a.as_number()
                 let v = match math {
                     .Inc => js.Value.number(x + 1.0),
@@ -174,7 +212,7 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32) -> Exit {
             },
             .GetLoc => {
                 let v = reg(vm, at.base + u16_at(vm, at.ip + 1).to_u64())
-                if v == js.HOLE { break }
+                if is(v, js.HOLE) { break }
                 let next = at.ip + 3
                 let follow = vm.heap.bytes[next]
                 // Keep the receiver in a register through a chain of plain data loads. On a miss,
@@ -203,12 +241,12 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32) -> Exit {
                         end = next + 3
                     }
                     if y.is_number() {
-                        if simple(js.op_of(vm.heap.bytes[end]), v.as_number(), y.as_number()) is .Some(r) {
+                        if simple(opcode(vm.heap.bytes[end]), v.as_number(), y.as_number()) is .Some(r) {
                             at.ip = end + 1
                             // Leave the condition on the stack if the jump itself must pause.
-                            if vm.heap.bytes[at.ip] == js.Op.JumpFalse.byte() && vm.fuel != 0 && (r == js.TRUE || r == js.FALSE) {
+                            if vm.heap.bytes[at.ip] == js.Op.JumpFalse.byte() && vm.fuel != 0 && (is(r, js.TRUE) || is(r, js.FALSE)) {
                                 vm.fuel -= 1
-                                at.ip = after_jump(vm, at.ip, r == js.FALSE)
+                                at.ip = after_jump(vm, at.ip, is(r, js.FALSE))
                                 if vm.heap.bytes[at.ip] == js.Op.Jump.byte() && vm.fuel != 0 && i32_at(vm, at.ip + 1) == 0 {
                                     vm.fuel -= 1
                                     at.ip += 5
@@ -277,7 +315,7 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32) -> Exit {
                     cell = captured
                 }
                 let v = value_word(vm, cell.to_u64() + 48)
-                if v == js.HOLE { break }
+                if is(v, js.HOLE) { break }
                 set_reg(mut vm, sp, v)
                 at.ip += 3
                 // A captured callee and a numeric argument share one register window. Leave the call
@@ -286,7 +324,7 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32) -> Exit {
                     let input = reg(vm, at.base + u16_at(vm, at.ip + 1).to_u64())
                     if input.is_number() {
                         let y = vm.heap.bytes[at.ip + 4].to_i8().to_f64()
-                        if simple(js.op_of(vm.heap.bytes[at.ip + 5]), input.as_number(), y) is .Some(r) {
+                        if simple(opcode(vm.heap.bytes[at.ip + 5]), input.as_number(), y) is .Some(r) {
                             set_reg(mut vm, sp + 1, r)
                             at.ip += 6
                         }
@@ -296,7 +334,7 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32) -> Exit {
             .SetBox | .SetCap | .InitBox => {
                 let u = u16_at(vm, at.ip + 1)
                 let cell = if op == .SetCap { js.ops.cap_box(vm, u).payload() } else { reg(vm, at.base + u.to_u64()).payload() }
-                if op != .InitBox && value_word(vm, cell.to_u64() + 48) == js.HOLE { break }
+                if op != .InitBox && value_word(vm, cell.to_u64() + 48).raw == js.HOLE.raw { break }
                 vm.heap.set_value(cell, reg(vm, sp - 1))
                 at.ip += 3
             },
@@ -336,22 +374,28 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32) -> Exit {
                 at.ip += 1
             },
             .Pop => at.ip += 1,
-            .Add | .Sub | .Lt | .Le | .Gt | .Ge => {
+            .Sub => at.ip = binary_at(mut vm, .Sub, at.ip, sp) ?? break,
+            .Mul => at.ip = binary_at(mut vm, .Mul, at.ip, sp) ?? break,
+            .Lt => at.ip = binary_at(mut vm, .Lt, at.ip, sp) ?? break,
+            .Le => at.ip = binary_at(mut vm, .Le, at.ip, sp) ?? break,
+            .Gt => at.ip = binary_at(mut vm, .Gt, at.ip, sp) ?? break,
+            .Ge => at.ip = binary_at(mut vm, .Ge, at.ip, sp) ?? break,
+            .Add => {
                 let a = reg(vm, sp - 2)
                 let b = reg(vm, sp - 1)
                 if a.is_number() && b.is_number() {
-                    set_reg(mut vm, sp - 2, binary(op, a.as_number(), b.as_number()))
-                } else if op == .Add && a.is_string() && b.is_string() {
+                    set_reg(mut vm, sp - 2, js.Value.number(a.as_number() + b.as_number()))
+                } else if a.is_string() && b.is_string() {
                     if holds_back(vm) { break }
                     let left = a.payload()
                     let right = b.payload()
-                    let slot = ((left * 0x9E37_79B1 ^ right * 0x85EB_CA6B) >> 27).to_u64()
-                    let pair = pairs[slot]
-                    if pair.left != left || pair.right != right {
+                    let slot = pair_slot(left, right)
+                    let pair = memo.pairs[slot]
+                    if pair.left != left || pair.right != right || pair.round != memo.joins {
                         if vm.heap.str_len(left) + vm.heap.str_len(right) >= 1 << 30 { break }
                         let .Ok(joined) = try vm.heap.concat(left, right) else { break }
-                        pair = Pair { left, right, joined }
-                        pairs[slot] = pair
+                        pair = Pair { left, right, joined, round: memo.joins }
+                        memo.pairs[slot] = pair
                     }
                     set_reg(mut vm, sp - 2, js.Value.string(pair.joined))
                 } else {
@@ -359,7 +403,7 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32) -> Exit {
                 }
                 at.ip += 1
             },
-            .Mul | .Div | .Mod | .Band | .Bor | .Bxor | .Shl | .Sar | .Shr => {
+            .Div | .Mod | .Band | .Bor | .Bxor | .Shl | .Sar | .Shr => {
                 let a = reg(vm, sp - 2)
                 let b = reg(vm, sp - 1)
                 if !a.is_number() || !b.is_number() { break }
@@ -393,6 +437,15 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32) -> Exit {
                 let k = literal(vm, at.consts, u16_at(vm, at.ip + 1))
                 let .Some(v) = field(mut vm, at, b, k) else { break }
                 set_reg(mut vm, sp - 1, v)
+                at.ip += 3
+            },
+            .SetField => {
+                let v = reg(vm, sp - 1)
+                let k = literal(vm, at.consts, u16_at(vm, at.ip + 1))
+                if !write_field(mut vm, reg(vm, sp - 2), k, v) { break }
+                // It counts as a slow instruction, so a later `+` joins its strings again.
+                memo.forget()
+                set_reg(mut vm, sp - 2, v)
                 at.ip += 3
             },
             .GetGlobal => {
@@ -480,7 +533,7 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32) -> Exit {
                 let receiver = reg(vm, sp - 3)
                 if !write_element(mut vm, receiver, key, v) {
                     if key.is_string() {
-                        if !store_data(mut vm, receiver, key.payload(), v, mut absent) { break }
+                        if !store_data(mut vm, receiver, key.payload(), v, mut memo) { break }
                     } else {
                         if !key.is_number() || !js.typed.is_typed(vm, receiver) { break }
                         if numeric_element(mut vm, receiver, key, .Some(v)).is_none() { break }
@@ -507,7 +560,7 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32) -> Exit {
                         continue
                     }
                 }
-                if callee != last.value {
+                if callee.raw != last.value.raw {
                     if !callee.is_object() { break }
                     // Builtin callbacks use Function.call without adding a visible native frame.
                     // Borrow their argument registers without rewriting the caller on a miss.
@@ -517,10 +570,10 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32) -> Exit {
                         argc -= 1
                     }
                 }
-                if callee != last.value {
+                if callee.raw != last.value.raw {
                     match vm.obj(callee).class {
                         .Native => {
-                            let went = fast_native(mut vm, at, op, sp.to_u32(), callee, this, mut absent)
+                            let went = fast_native(mut vm, at, op, sp.to_u32(), callee, this, mut memo)
                             match went {
                                 .Landed => at.ip += 2,
                                 .Padded => at.ip += 12,
@@ -558,7 +611,7 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32) -> Exit {
                 // A guard that returns an argument needs neither locals nor a call frame.
                 let start: u64 = 0
                 let g = last.guard
-                let borrowed = callee != named
+                let borrowed = callee.raw != named.raw
                 if g.cost != 0 && g.slot.to_u64() < argc && vm.fuel >= g.cost.to_u64() {
                     let first = if borrowed { args + 1 } else { args }
                     let input = reg(vm, first + g.slot.to_u64())
@@ -656,8 +709,17 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32) -> Exit {
                 }
                 at.ip = dest
             },
-            .JumpFalse | .JumpTrue => {
-                let take = truthy(vm, reg(vm, sp - 1)) == (op == .JumpTrue)
+            .JumpFalse => {
+                let take = !truthy(vm, reg(vm, sp - 1))
+                if vm.fuel == 0 {
+                    exit = .OutOfFuel
+                    break
+                }
+                vm.fuel -= 1
+                at.ip = after_jump(vm, at.ip, take)
+            },
+            .JumpTrue => {
+                let take = truthy(vm, reg(vm, sp - 1))
                 if vm.fuel == 0 {
                     exit = .OutOfFuel
                     break
@@ -667,7 +729,7 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32) -> Exit {
             },
             .JumpFalseKeep | .JumpTrueKeep | .JumpNotUndefined => {
                 let v = reg(vm, sp - 1)
-                let take = if op == .JumpNotUndefined { v != js.UNDEFINED } else { truthy(vm, v) == (op == .JumpTrueKeep) }
+                let take = if op == .JumpNotUndefined { v.raw != js.UNDEFINED.raw } else { truthy(vm, v) == (op == .JumpTrueKeep) }
                 if vm.fuel == 0 {
                     exit = .OutOfFuel
                     break
@@ -684,17 +746,33 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32) -> Exit {
     exit
 }
 
+/// Runs binary operation `op` on the two registers below `sp` when both are numbers, and returns the
+/// next instruction.
+@inline(always)
+priv fn binary_at(mut vm: js.Vm, op: js.Op, ip: u64, sp: u64) -> Option<u64> {
+    let a = reg(vm, sp - 2)
+    let b = reg(vm, sp - 1)
+    if !a.is_number() || !b.is_number() { return .None }
+    set_reg(mut vm, sp - 2, binary(op, a.as_number(), b.as_number()))
+    .Some(ip + 1)
+}
+
 /// Where a jump at `ip` goes: its target when `take` holds, else the next instruction.
 @inline(always)
-@overflow(wrap)
 priv fn after_jump(vm: js.Vm, ip: u64, take: bool) -> u64 {
-    if take { ip + 5 + i32_at(vm, ip + 1).to_i64().to_u64() } else { ip + 5 }
+    let next = ip + 5
+    // A backward offset wraps around as a u64.
+    if take { next.wrapping_add(i32_at(vm, ip + 1).to_i64().to_u64()) } else { next }
 }
+
+/// Where the join table keeps the strings `left` and `right`.
+@inline(always)
+@overflow(wrap)
+priv fn pair_slot(left: u32, right: u32) -> u64 { ((left * 0x9E37_79B1 ^ right * 0x85EB_CA6B) >> 27).to_u64() }
 
 /// Stores `v`, the result of the instruction that ends at `ip`, in the local a `SetLoc` there names,
 /// or at stack index `sp`. Returns the next instruction.
 @inline(always)
-@overflow(wrap)
 priv fn store_result(mut vm: js.Vm, base: u64, ip: u64, sp: u64, v: js.Value) -> u64 {
     if vm.heap.bytes[ip] == js.Op.SetLoc.byte() {
         let slot = u16_at(vm, ip + 1).to_u64()

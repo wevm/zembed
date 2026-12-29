@@ -286,7 +286,7 @@ priv fn rem(x: f64, y: f64) -> f64 {
     rem_slow(x, y)
 }
 
-@inline(never)
+@cold
 priv fn rem_slow(x: f64, y: f64) -> f64 {
     let safe: f64 = 9007199254740992.0
     // Integers up to 2^53 take the exact integer remainder, which `fmod` reaches bit by bit. The
@@ -358,6 +358,7 @@ priv fn big_relational(mut vm: js.Vm, o: js.Op, a: js.Value, b: js.Value) -> boo
     let other = if a.is_bigint() { b } else { a }
     let found: Option<Ordering> = .None
     if other.is_string() {
+        vm.widen_units(other.payload())?
         if js.bigint.parse(mut vm, other.payload())? is .Some(parsed) { found = .Some(js.bigint.order(vm, big, parsed)) }
     } else {
         let x = vm.to_number(other)?

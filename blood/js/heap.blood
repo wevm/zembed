@@ -116,7 +116,7 @@ const CLASSES: [Class; 25] = [
     .Registry, .DomException, .Disposable, .ArrayBuffer, .Typed, .DataView,
 ]
 
-@inline
+@inline(always)
 pub fn class_of(b: u8) -> Class { CLASSES[b.to_u64()] }
 
 @inline
@@ -314,7 +314,7 @@ fn Heap.injected(mut h: Heap) -> bool {
 }
 
 /// Marks the realm pages that `len` bytes at `at` span, for a write.
-@inline
+@inline(always)
 pub fn Heap.mark(mut h: Heap, at: u32, len: u32) {
     if at < h.pinned && at >= h.frozen && len != 0 { h.mark_pages(at, len) }
 }
@@ -342,19 +342,19 @@ pub fn Heap.track(mut h: Heap, pinned: u32) {
     h.written_all = false
 }
 
-@inline
+@inline(always)
 pub fn Heap.u32_at(h: Heap, at: u32) -> u32 { std.bytes.load_u32_le(h.bytes, at.to_u64()) }
 
-@inline
+@inline(always)
 pub fn Heap.u64_at(h: Heap, at: u32) -> u64 { std.bytes.load_u64_le(h.bytes, at.to_u64()) }
 
-@inline
+@inline(always)
 pub fn Heap.put_u32(mut h: Heap, at: u32, x: u32) {
     h.mark(at, 4)
     std.bytes.store_u32_le_slice(mut h.bytes, at.to_u64(), x)
 }
 
-@inline
+@inline(always)
 pub fn Heap.put_u64(mut h: Heap, at: u32, x: u64) {
     h.mark(at, 8)
     std.bytes.store_u64_le_slice(mut h.bytes, at.to_u64(), x)
@@ -381,7 +381,7 @@ pub fn Heap.header(h: Heap, at: u32) -> Header {
 pub fn Heap.cell_size(h: Heap, at: u32) -> u32 { h.u32_at(at + 4) }
 
 /// A cell's `len`: a string's code units or a raw cell's used bytes.
-@inline
+@inline(always)
 pub fn Heap.cell_len(h: Heap, at: u32) -> u32 { h.u32_at(at + 12) }
 
 @inline
@@ -397,7 +397,7 @@ pub fn Heap.set_cell_flags(mut h: Heap, at: u32, flags: u8) {
 }
 
 /// Object `at`. The result is a copy, so read it again after any call that may write the cell.
-@inline
+@inline(always)
 pub fn Heap.obj(h: Heap, at: u32) -> Object {
     let from = at.to_u64()
     let b: [u8] = h.bytes[from..from + 64]
@@ -441,7 +441,7 @@ pub fn Heap.put_obj(mut h: Heap, at: u32, o: Object) {
     std.bytes.store_u32_le_slice(mut b, 60, o.pad2)
 }
 
-@inline
+@inline(always)
 pub fn Heap.class(h: Heap, at: u32) -> Class { class_of(h.bytes[at.to_u64() + 16]) }
 
 @inline
@@ -494,7 +494,7 @@ pub fn Heap.set_pad2(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 60, x) }
 
 /// The entries the property table of object `at` holds: the cell's room for an inline table, or
 /// `cap` for a props cell.
-@inline
+@inline(always)
 pub fn Heap.capacity(h: Heap, at: u32) -> u32 {
     let o = h.obj(at)
     if o.props != at + INLINE_PROPS { return o.cap }
@@ -502,7 +502,7 @@ pub fn Heap.capacity(h: Heap, at: u32) -> u32 {
 }
 
 /// Entry `i` of the property table at `props`, a props cell or an inline table.
-@inline
+@inline(always)
 pub fn Heap.prop(h: Heap, props: u32, i: u32) -> Prop {
     let from = props.to_u64() + 16 + i.to_u64() * 16
     let b: [u8] = h.bytes[from..from + 16]
@@ -513,7 +513,7 @@ pub fn Heap.prop(h: Heap, props: u32, i: u32) -> Prop {
     }
 }
 
-@inline
+@inline(always)
 pub fn Heap.put_prop(mut h: Heap, props: u32, i: u32, p: Prop) {
     let at = props + 16 + i * 16
     h.mark(at, 16)
@@ -578,7 +578,7 @@ pub fn Heap.put_code(mut h: Heap, at: u32, c: Code) {
 }
 
 /// A code cell's `flags`, without reading the rest of it.
-@inline
+@inline(always)
 pub fn Heap.code_flags(h: Heap, at: u32) -> u16 { std.bytes.load_u16_le(h.bytes, at.to_u64() + 42) }
 
 /// The payload of raw cell `at`, its whole capacity.
@@ -605,16 +605,16 @@ pub fn Heap.used(h: Heap, at: u32) -> [u8] {
 }
 
 /// Entry `i` of a raw cell of values.
-@inline
+@inline(always)
 pub fn Heap.value_at(h: Heap, cell: u32, i: u32) -> Value {
     Value { raw: std.bytes.load_u64_le(h.bytes, cell.to_u64() + 16 + i.to_u64() * 8) }
 }
 
-@inline
+@inline(always)
 pub fn Heap.put_value(mut h: Heap, cell: u32, i: u32, v: Value) { h.put_u64(cell + 16 + i * 8, v.raw) }
 
 /// Entry `i` of a raw cell of `u32`.
-@inline
+@inline(always)
 pub fn Heap.word_at(h: Heap, cell: u32, i: u32) -> u32 { h.u32_at(cell + 16 + i * 4) }
 
 @inline

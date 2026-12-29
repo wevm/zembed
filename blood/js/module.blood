@@ -245,7 +245,7 @@ priv fn fetch(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
     for i in 0..src.len() { vm.heap.bytes[cell.to_u64() + 16 + i] = src[i] }
     let meta: Vec<u8> = []
     let diag = js.compiler.Diagnostic {}
-    let compiled = try js.compiler.compile_module(mut vm, src, cell, key, mut diag, mut meta)
+    let compiled = try js.compiler.compile_module(mut vm, cell, key, mut diag, mut meta)
     let code: u32 = match compiled {
         .Ok(at) => at,
         .Err(.NeedGc) => fail .NeedGc,

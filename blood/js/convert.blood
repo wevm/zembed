@@ -542,16 +542,22 @@ fn Vm.loose_bigint(mut vm: Vm, x: Value, y: Value) -> bool fails { Error } {
     let other = if x.is_bigint() { y } else { x }
     if other.is_bigint() { return js.bigint.eq(vm, big, other) }
     if other.is_string() {
-        // Zig widens a narrow string into a scratch cell here. The cell keeps the heap top equal.
         let s = other.payload()
-        if !vm.heap.is_wide(s) {
-            let _ = vm.heap.raw_cell(RAW_BYTES, std.num.max(vm.heap.str_len(s), 1) * 2)?
-        }
+        vm.widen_units(s)?
         if js.bigint.parse(mut vm, s)? is .Some(parsed) { return js.bigint.eq(vm, big, parsed) }
         return false
     }
     let n = vm.to_number(other)?
     js.bigint.order_number(vm, big, n) is .Some(.Equal)
+}
+
+/// Copies the units of narrow string `s` into a scratch cell, as Zig reads them for StringToBigInt.
+/// The heap keeps the same bytes and top on both engines.
+pub fn Vm.widen_units(mut vm: Vm, s: u32) fails { Error } {
+    if vm.heap.is_wide(s) { return }
+    let n = vm.heap.str_len(s)
+    let cell = vm.heap.raw_cell(RAW_BYTES, std.num.max(n, 1) * 2)?
+    for i in 0..n.to_u64() { vm.heap.bytes[cell.to_u64() + 16 + i * 2] = vm.heap.bytes[s.to_u64() + 16 + i] }
 }
 
 /// SameValue: NaN equals NaN, and +0 differs from -0.

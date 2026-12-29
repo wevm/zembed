@@ -14,7 +14,6 @@ priv fn value_word(vm: js.Vm, at: u64) -> js.Value { js.Value { raw: std.bytes.l
 /// chain. It first tries the index where `find_own` last found the key, which objects of one shape
 /// share. `literal` is the heap offset of the constant that holds `key`, or 0.
 @inline
-@overflow(wrap)
 priv fn own_data(mut vm: js.Vm, base: js.Value, key: js.Value, literal: u64) -> Option<js.Value> {
     if !base.is_object() { return .None }
     let at = base.raw.to_u32()
@@ -36,6 +35,27 @@ priv fn own_data(mut vm: js.Vm, base: js.Value, key: js.Value, literal: u64) -> 
         }
     }
     own_data_slow(mut vm, at, key, literal)
+}
+
+/// Replaces own data property `key` of ordinary object `base` when the cached index holds it. The
+/// store runs no setter and allocates nothing.
+@inline(always)
+priv fn write_field(mut vm: js.Vm, base: js.Value, key: js.Value, v: js.Value) -> bool {
+    if !base.is_object() || vm.realm.converted != 0 || vm.heap.inject_hold { return false }
+    let from = base.raw.to_u32().to_u64()
+    let o: [u8] = vm.heap.bytes[from..from + 64]
+    // Class Plain, no lock and no bits.
+    if std.bytes.load_u32_le(o, 16) != 0 { return false }
+    let props = std.bytes.load_u32_le(o, 24)
+    let count = std.bytes.load_u32_le(o, 28)
+    let k = key.raw.to_u32()
+    let guess = vm.own_cache[js.own_slot(k, count).to_u64()]
+    if props == 0 || guess >= count { return false }
+    let at = props.to_u64() + 16 + guess.to_u64() * 16
+    let p: [u8] = vm.heap.bytes[at..at + 16]
+    if std.bytes.load_u32_le(p, 0) != k || std.bytes.load_u32_le(p, 4) != 0 { return false }
+    vm.heap.put_u64((at + 8).to_u32(), v.raw)
+    true
 }
 
 @inline(never)
@@ -65,8 +85,8 @@ priv fn own_data_slow(mut vm: js.Vm, at: u32, key: js.Value, literal: u64) -> Op
 }
 
 /// Writes own data property `k` of plain object `base`. Ordinary assignment needs no setter search
-/// when the only prototype lacks the key, which `absent` remembers.
-priv fn store_data(mut vm: js.Vm, base: js.Value, k: u32, v: js.Value, mut absent: [u32; 32]) -> bool {
+/// when the only prototype lacks the key, which `memo` remembers.
+priv fn store_data(mut vm: js.Vm, base: js.Value, k: u32, v: js.Value, mut memo: Memo) -> bool {
     if !base.is_object() || vm.heap.inject != 0 { return false }
     let at = base.payload()
     let o = vm.heap.obj(at)
@@ -74,9 +94,10 @@ priv fn store_data(mut vm: js.Vm, base: js.Value, k: u32, v: js.Value, mut absen
     let proto = vm.heap.obj(o.proto)
     if proto.proto != 0 || proto.class != .Plain { return false }
     let slot = (js.own_slot(k, 0) % 32).to_u64()
-    if absent[slot] != k {
+    let lack = memo.absent[slot]
+    if lack.key != k || lack.round != memo.lacks {
         if vm.find_own(o.proto, k).is_some() { return false }
-        absent[slot] = k
+        memo.absent[slot] = Lack { key: k, round: memo.lacks }
     }
     for i: u32 in 0..vm.prop_count(at) {
         let p = vm.heap.prop(o.props, i)
@@ -131,7 +152,7 @@ priv fn tool_call(mut vm: js.Vm, dst: u32, argc: u32) -> bool fails { js.Error }
     let args: [js.Value; 3] = [count, vm.heap.value_at(slots.a, 9), input]
     let spilled = vm.spilled
     let range = vm.spill(args)
-    let called = try js.builtins.own_native(mut vm, js.id.INTRINSICS_CELL_CALL, range)
+    let called = try js.builtins.own_native(mut vm, js.id.INTRINSICS_CELL_CALL, js.UNDEFINED, range)
     vm.spilled = spilled
     let v = match called {
         .Ok(x) => x,
@@ -152,11 +173,10 @@ priv fn tool_call(mut vm: js.Vm, dst: u32, argc: u32) -> bool fails { js.Error }
 /// takes that cell, so later lookups match by offset. Strings are immutable, so the two cells are
 /// interchangeable.
 @inline
-@overflow(wrap)
 priv fn inherited(mut vm: js.Vm, at: Regs, ip: u64, base: js.Value) -> Option<js.Value> {
     let code = at.code.to_u32()
     let pc = (ip - at.code).to_u32()
-    let slot = ((code * 0x9E37_79B1 + pc * 0x85EB_CA6B) >> 24).to_u64()
+    let slot = site_slot(code, pc)
     let site = vm.sites[slot]
     if site.code == code && site.pc == pc && site.epoch == vm.collections && (base.is_object() || base.is_string()) {
         let start = if base.is_object() { base.raw.to_u32() } else { vm.realm.string }
@@ -166,6 +186,11 @@ priv fn inherited(mut vm: js.Vm, at: Regs, ip: u64, base: js.Value) -> Option<js
     }
     inherited_slow(mut vm, at, ip, base, slot)
 }
+
+/// Where `Vm.sites` keeps the method site at `pc` of `code`.
+@inline(always)
+@overflow(wrap)
+priv fn site_slot(code: u32, pc: u32) -> u64 { ((code * 0x9E37_79B1 + pc * 0x85EB_CA6B) >> 24).to_u64() }
 
 @inline(never)
 priv fn inherited_slow(mut vm: js.Vm, at: Regs, ip: u64, base: js.Value, slot: u64) -> Option<js.Value> {
@@ -310,7 +335,6 @@ priv fn global_data(vm: js.Vm, key: js.Value) -> Option<js.Value> {
 /// The heap offset of the element number `k` names in array `base`'s buffer, when one is present, or
 /// 0. Both the logical length and the allocated capacity cover the slot.
 @inline
-@overflow(wrap)
 priv fn element_slot(vm: js.Vm, base: js.Value, k: js.Value) -> u64 {
     if !base.is_object() || !k.is_number() { return 0 }
     let from = base.raw.to_u32().to_u64()
@@ -328,7 +352,7 @@ priv fn element(vm: js.Vm, base: js.Value, k: js.Value) -> Option<js.Value> {
     let at = element_slot(vm, base, k)
     if at == 0 { return .None }
     let v = value_word(vm, at)
-    if v == js.HOLE { .None } else { .Some(v) }
+    if v.raw == js.HOLE.raw { .None } else { .Some(v) }
 }
 
 /// Replaces element `k` of array `base` in its buffer. A locked array's elements may be read-only,
@@ -336,7 +360,7 @@ priv fn element(vm: js.Vm, base: js.Value, k: js.Value) -> Option<js.Value> {
 @inline
 priv fn write_element(mut vm: js.Vm, base: js.Value, k: js.Value, v: js.Value) -> bool {
     let at = element_slot(vm, base, k)
-    if at == 0 || value_word(vm, at) == js.HOLE { return false }
+    if at == 0 || value_word(vm, at).raw == js.HOLE.raw { return false }
     if vm.heap.bytes[base.payload().to_u64() + 17] != 0 { return false }
     vm.heap.put_u64(at.to_u32(), v.raw)
     true

@@ -53,17 +53,16 @@ priv fn current(mut vm: js.Vm) -> Regs {
     frame_regs(mut vm, i)
 }
 
-@inline
+@inline(always)
 priv fn u16_at(vm: js.Vm, at: u64) -> u16 { std.bytes.load_u16_le(vm.heap.bytes, at) }
 
-@inline
+@inline(always)
 priv fn i32_at(vm: js.Vm, at: u64) -> i32 { std.bytes.load_i32_le(vm.heap.bytes, at) }
 
 /// The stack index past the live registers at the instruction `ip`. Branch offsets and source
 /// locations are independent of register width: the map holds one byte for each code byte, and 255
 /// marks a window too wide for it, which a third stream of `u32` holds.
-@inline
-@overflow(wrap)
+@inline(always)
 priv fn window_end(vm: js.Vm, len: u64, base: u64, code: u64, ip: u64) -> u64 {
     let n = vm.heap.bytes[ip + len]
     if n == 255 { return base + wide_window(vm, code + len * 2 + (ip - code) * 4) }
@@ -107,6 +106,7 @@ priv fn run_frames(mut vm: js.Vm, floor: u32) -> js.Status {
     let edges: u32 = if vm.fp > floor && vm.frame().pc != 0 { 60 } else { 0 }
     // The collections for the interrupted instruction's retries.
     let retry = js.gc.Retry {}
+    let memo = new_memo()
     while vm.fp > floor {
         // `fast` may enter and leave frames, so the bytecode is read again after it. Retry the
         // single interrupted instruction in `step`. Fast dispatch can otherwise run past its
@@ -115,7 +115,7 @@ priv fn run_frames(mut vm: js.Vm, floor: u32) -> js.Status {
             let home = vm.heap.obj(vm.frame().closure).pad2
             vm.select_realm(home)
         } else if !vm.gc_retry {
-            match fast(mut vm, floor, mut edges) {
+            match fast(mut vm, floor, mut edges, mut memo) {
                 .Step => {},
                 .Collect => {
                     js.gc.collect(mut vm)
