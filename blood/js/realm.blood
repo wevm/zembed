@@ -111,8 +111,8 @@ fn append(mut g: Vec<Vec<u8>>, k: Kind, data: [u8], at: u64) {
 }
 
 /// Writes the group that ends at heap offset `end`: its end, its columns' size, and the columns
-/// coded, each after its offset. Empties the columns.
-fn flush(mut out: Vec<u8>, mut g: Vec<Vec<u8>>, end: u32, limit: u64) {
+/// coded, each after its offset. Empties the columns. False for a group past `limit`.
+fn flush(mut out: Vec<u8>, mut g: Vec<Vec<u8>>, end: u32, limit: u64) -> bool {
     let raw: Vec<u8> = []
     let offset = COUNT * 4
     for j in 0..COUNT {
@@ -131,13 +131,14 @@ fn flush(mut out: Vec<u8>, mut g: Vec<Vec<u8>>, end: u32, limit: u64) {
         }
         g[j].clear()
     }
-    assert offset <= limit
+    if offset > limit { return false }
     // Large data tables contain long repeats. Avoid pricing every suffix of each run.
     let coded = if raw.len() > 1 << 20 { js.lz.compress(raw, 64) } else { js.lz.compress_image(raw) }
     out.push_u32_le(end)
     out.push_u32_le(offset.to_u32())
     out.push_u32_le(coded.len().to_u32())
     out.push_bytes(coded)
+    true
 }
 
 /// The kind each cell takes, by its offset over 16, and the code cells' references and text
@@ -178,7 +179,9 @@ fn classify(mut data: Vec<u8>) -> Vec<Kind> {
 
 /// Appends the coded heap `data` to `out`. `data` has the forwarding addresses and line
 /// positions of `js.engine.encode_stored_image`'s filter, and `encode` overwrites its code cells.
-pub fn encode(mut out: Vec<u8>, mut data: Vec<u8>) {
+/// Returns false when a group outgrows the realm's mutable part, where Zig's decoder keeps it.
+/// The heap is the build's own, and bytes that are no heap may trap.
+pub fn encode(mut out: Vec<u8>, mut data: Vec<u8>) -> bool {
     let kinds = classify(mut data)
     let len = data.len()
     let frozen = u32_at(data, 0).to_u64()
@@ -208,7 +211,7 @@ pub fn encode(mut out: Vec<u8>, mut data: Vec<u8>) {
         let strings_end = (prev == .String || prev == .Symbol) && k != .Symbol && k != .String
         let full = at - start + size + COUNT * 4 > limit
         if at != start && (full || at == frozen || k == .Code && prev != .Code || strings_end) {
-            flush(mut out, mut group, at.to_u32(), limit)
+            if !flush(mut out, mut group, at.to_u32(), limit) { return false }
             start = at
         }
         append(mut group, k, data, at)

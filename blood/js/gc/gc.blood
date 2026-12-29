@@ -19,9 +19,10 @@
 // its key is live otherwise, repeating until no entry marks more, and then clears the entries
 // whose keys died. A registry uses the same weak table for unregister tokens.
 //
-// Differences from Zig: the collector's reads and writes keep their bounds checks, and its
-// writes do not mark the realm's pages, since a host copies the whole realm back after a
-// collection (`Vm.collections`).
+// Differences from Zig: marking keeps the prototype of an array element with an inline table,
+// which `objectFields` in src/gc.zig skips, so Zig frees one that only such elements hold. The
+// collector's reads and writes keep their bounds checks, and its writes do not mark the realm's
+// pages, since a host copies the whole realm back after a collection (`Vm.collections`).
 namespace js.gc
 
 /// The fewest mark stack words a collection keeps past its bitmap and offset table.

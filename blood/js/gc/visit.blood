@@ -501,12 +501,13 @@ fn mark_array(mut vm: js.Vm, mut m: Marker, at: u32, a: u32) {
         let before = m.top
         value(mut vm, mut m, .Mark, a + 16 + i * 8)
         // An element with an inline table is traced at once, while it is in cache, and pushes
-        // only its own values.
+        // only its own prototype and values.
         if m.top == before { continue }
         let el = vm.marks[(stack + before).to_u64()]
         if vm.heap.u64_at(el).to_u8() != js.KIND_OBJECT { continue }
         if vm.heap.class(el) != .Plain || vm.heap.u32_at(el + PROPS) != el + js.INLINE_PROPS { continue }
         m.top = before
+        ref_at(mut vm, mut m, .Mark, el + PROTO)
         inline_props(mut vm, mut m, .Mark, el)
     }
 }

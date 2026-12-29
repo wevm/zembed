@@ -1,0 +1,311 @@
+// The loop and trace executors against a plain interpreter of the same bytecode. Both run whole
+// iterations only, so after any call the frame holds what the interpreter holds after the
+// iterations the call paid for.
+//
+// The cases with `%` and the bit operators wait on `js.ops.numeric`.
+namespace js.loop_tests
+
+priv const SLOTS: u64 = 6
+/// The pc of the loop test: the engine never starts a loop at pc 0.
+priv const START: u32 = 1
+
+/// Bytecode of one loop from `START` to its back edge at `end`, the constants it names, its
+/// locals and its fuel.
+@derive(std.Show)
+priv struct Case { bytes: Vec<u8>, end: u32, consts: Vec<f64>, locals: Vec<f64>, fuel: u64 }
+
+priv const FAST: [js.Op; 4] = [.Add, .Sub, .Mul, .Div]
+priv const MORE: [js.Op; 11] = [.Add, .Sub, .Mul, .Div, .Mod, .Band, .Bor, .Bxor, .Shl, .Sar, .Shr]
+priv const TRACED: [js.Op; 2] = [.Add, .Sub]
+priv const TESTS: [js.Op; 4] = [.Lt, .Le, .Gt, .Ge]
+
+/// Which executor runs, and on which operators.
+@derive(Copy, Eq)
+priv enum Mode { Loop, Bits, Trace }
+
+priv fn number(mut t: std.Tape) -> f64 {
+    match t.pick(8) {
+        0 => t.int_span(-1_000_000, 1_000_000).to_f64() / 8.0,
+        1 => 4294967296.0 + t.pick(1000).to_f64(),
+        2 => -0.0,
+        3 => if t.pick(4) == 0 { std.f64.NAN } else { 9007199254740991.0 },
+        _ => t.pick(200).to_f64(),
+    }
+}
+
+/// Pushes a register, a constant or a small literal.
+priv fn operand(mut t: std.Tape, mut b: Vec<u8>, mut consts: Vec<f64>) {
+    match t.pick(6) {
+        0 => {
+            b.push(js.Op.PushI8.byte())
+            b.push(t.pick(128).to_u8())
+        },
+        1 => {
+            b.push(js.Op.PushConst.byte())
+            b.push_u16_le(consts.len().to_u16())
+            consts.push(number(mut t))
+        },
+        _ => local(mut b, .GetLoc, t.pick(SLOTS)),
+    }
+}
+
+priv fn local(mut b: Vec<u8>, op: js.Op, slot: u64) {
+    b.push(op.byte())
+    b.push_u16_le(slot.to_u16())
+}
+
+/// Assigns an expression of up to three operands to a register other than the counter.
+priv fn assign(mut t: std.Tape, mut b: Vec<u8>, mut consts: Vec<f64>, mode: Mode) {
+    operand(mut t, mut b, mut consts)
+    for _ in 0..t.pick(3) {
+        operand(mut t, mut b, mut consts)
+        let op = match mode {
+            .Loop => FAST[t.pick(FAST.len())],
+            .Bits => MORE[t.pick(MORE.len())],
+            .Trace => TRACED[t.pick(TRACED.len())],
+        }
+        b.push(op.byte())
+    }
+    local(mut b, .SetLoc, 1 + t.pick(SLOTS - 1))
+}
+
+/// The start of a branch, whose offset `land` fills in.
+priv fn branch(mut b: Vec<u8>) -> u64 {
+    b.push(js.Op.JumpFalse.byte())
+    b.push_u32_le(0)
+    b.len()
+}
+
+priv fn land(mut b: Vec<u8>, from: u64) { b.put_u32_le(from - 4, (b.len() - from).to_u32()) }
+
+/// A loop that counts register 0 up or down, as the compiler lays one out: the test, the body, the
+/// step and the back edge. Traces also take branches.
+priv fn program(mut t: std.Tape, mode: Mode) -> Case {
+    let b: Vec<u8> = [js.Op.Nop.byte()]
+    let consts: Vec<f64> = []
+    let up = t.pick(4) != 0
+    local(mut b, .GetLoc, 0)
+    if t.bool() { local(mut b, .GetLoc, 1) } else { operand(mut t, mut b, mut consts) }
+    let which = t.pick(2)
+    let order = if mode == .Trace { if up { js.Op.Lt } else { js.Op.Gt } } else { TESTS[if up { which } else { 2 + which }] }
+    b.push(order.byte())
+    let exit = branch(mut b)
+    for _ in 0..1 + t.pick(3) {
+        if mode == .Trace && t.bool() {
+            operand(mut t, mut b, mut consts)
+            operand(mut t, mut b, mut consts)
+            b.push(js.Op.Lt.byte())
+            let skip = branch(mut b)
+            assign(mut t, mut b, mut consts, mode)
+            land(mut b, skip)
+        } else {
+            assign(mut t, mut b, mut consts, mode)
+        }
+    }
+    let step = if up { js.Op.Inc.byte() } else { js.Op.Dec.byte() }
+    if mode == .Trace || t.bool() {
+        b.push(js.Op.RegMath.byte())
+        b.push_u16_le(0)
+        b.push(step)
+    } else {
+        local(mut b, .GetLoc, 0)
+        b.push(step)
+    }
+    local(mut b, .SetLoc, 0)
+    let end = b.len().to_u32()
+    b.push(js.Op.Jump.byte())
+    b.push_u32_le((START.to_i64() - end.to_i64() - 5 & 0xFFFF_FFFF).to_u32())
+    land(mut b, exit)
+    b.push(js.Op.PushUndefined.byte())
+    b.push(js.Op.Ret.byte())
+    let locals: Vec<f64> = [t.pick(20).to_f64()]
+    for _ in 1..SLOTS { locals.push(number(mut t)) }
+    Case { bytes: b, end, consts, locals, fuel: t.pick(3000) }
+}
+
+/// What a call leaves: the fuel and the registers. A register's NaN has the bits a value gives it.
+@derive(Eq, std.Show)
+priv struct Result { fuel: u64, locals: Vec<u64> }
+
+priv fn state(fuel: u64, locals: Vec<f64>) -> Result {
+    let out: Vec<u64> = []
+    for x in locals { out.push(js.Value.number(x).raw) }
+    Result { fuel, locals: out }
+}
+
+/// Runs the case on the shipped executor.
+priv fn shipped(c: Case, mode: Mode) -> Result {
+    let vm = js.graph_tests.new_vm(4096)
+    let len = c.bytes.len().to_u32()
+    let code = js.graph_tests.raw(mut vm, js.RAW_BYTES, len * 2)
+    vm.heap.bytes.copy_from_slice(code.to_u64() + 16, c.bytes, 0, len.to_u64())
+    vm.heap.set_cell_len(code, len)
+    let consts = js.graph_tests.raw(mut vm, js.RAW_VALUES, c.consts.len().to_u32() * 8)
+    for i in 0..c.consts.len() { vm.heap.put_value(consts, i.to_u32(), js.Value.number(c.consts[i])) }
+    let cell = js.graph_tests.cell(mut vm, .Code, js.CODE_SIZE - 16)
+    let fields = vm.heap.code(cell)
+    fields.code = code
+    fields.consts = consts
+    fields.nslots = SLOTS.to_u16()
+    fields.stack = 8
+    vm.heap.put_code(cell, fields)
+    let closure = js.graph_tests.cell(mut vm, .Object, js.OBJECT_SIZE - 16)
+    vm.heap.set_class(closure, .Closure)
+    vm.heap.set_a(closure, cell)
+    let f = js.EMPTY_FRAME
+    f.closure = closure
+    f.code = cell
+    f.pc = c.end
+    f.base = 2
+    f.cached_code = code + 16
+    f.cached_len = len
+    f.cached_consts = consts + 16
+    f.epoch = vm.collections
+    vm.frames[0] = f
+    vm.fp = 1
+    vm.sp = 2 + SLOTS.to_u32()
+    for i in 0..SLOTS { vm.put(2 + i.to_u32(), js.Value.number(c.locals[i])) }
+    vm.fuel = c.fuel
+    let top = vm.heap.top
+    if mode == .Trace { js.trace.run(mut vm, START, c.end) } else { js.loop.run(mut vm, START, c.end) }
+    assert vm.heap.top == top
+    let out: Vec<u64> = []
+    for i in 0..SLOTS { out.push(vm.at(2 + i.to_u32()).raw) }
+    Result { fuel: vm.fuel, locals: out }
+}
+
+/// ToInt32, by the definition in ECMA-262 7.1.6.
+priv fn int32(x: f64) -> i64 {
+    if !(x.abs() < std.f64.INFINITY) { return 0 }
+    let m = x.trunc() % 4294967296.0
+    if m < 0.0 { m += 4294967296.0 }
+    if m >= 2147483648.0 { m -= 4294967296.0 }
+    m.to_i64()
+}
+
+priv fn apply(op: js.Op, x: f64, y: f64) -> f64 {
+    let a = int32(x)
+    let b = int32(y)
+    let unsigned = a & 0xFFFF_FFFF
+    match op {
+        .Add => x + y,
+        .Sub => x - y,
+        .Mul => x * y,
+        .Div => x / y,
+        .Mod => x % y,
+        .Band => (a & b).to_f64(),
+        .Bor => (a | b).to_f64(),
+        .Bxor => (a ^ b).to_f64(),
+        .Shl => int32((unsigned << (b & 31) & 0xFFFF_FFFF).to_f64()).to_f64(),
+        .Sar => (a >> (b & 31)).to_f64(),
+        .Shr => (unsigned >> (b & 31)).to_f64(),
+        .Lt => if x < y { 1.0 } else { 0.0 },
+        .Le => if x <= y { 1.0 } else { 0.0 },
+        .Gt => if x > y { 1.0 } else { 0.0 },
+        _ => {
+            assert op == .Ge
+            if x >= y { 1.0 } else { 0.0 }
+        },
+    }
+}
+
+/// Interprets one iteration from the test through the back edge, which each spend their polls.
+/// None when the test fails.
+priv fn iterate(c: Case, mut locals: Vec<f64>) -> Option<u64> {
+    let stack: Vec<f64> = []
+    let pc = START.to_u64()
+    let spent: u64 = 0
+    let tested = false
+    while pc < c.end.to_u64() {
+        let op = js.op_of(c.bytes[pc])
+        let next = pc + op.size().to_u64()
+        let n = stack.len()
+        if op.polls() { spent += 1 }
+        match op {
+            .GetLoc => stack.push(locals[std.bytes.load_u16_le(c.bytes, pc + 1).to_u64()]),
+            .PushConst => stack.push(c.consts[std.bytes.load_u16_le(c.bytes, pc + 1).to_u64()]),
+            .PushI8 => stack.push(c.bytes[pc + 1].to_f64()),
+            .SetLoc => {
+                locals[std.bytes.load_u16_le(c.bytes, pc + 1).to_u64()] = stack[n - 1]
+                stack.truncate(n - 1)
+            },
+            // The step reads its register and pushes one more or one less.
+            .RegMath => stack.push(locals[0] + (if js.op_of(c.bytes[pc + 3]) == .Inc { 1.0 } else { -1.0 })),
+            .Inc => { stack[n - 1] += 1.0 },
+            .Dec => { stack[n - 1] -= 1.0 },
+            .JumpFalse => {
+                if stack[n - 1] == 0.0 {
+                    if !tested { return .None }
+                    next += std.bytes.load_u32_le(c.bytes, pc + 1).to_u64()
+                }
+                tested = true
+                stack.truncate(n - 1)
+            },
+            _ => {
+                let r = apply(op, stack[n - 2], stack[n - 1])
+                stack.truncate(n - 2)
+                stack.push(r)
+            },
+        }
+        pc = next
+    }
+    assert stack.len() == 0
+    .Some(spent + 1)
+}
+
+@derive(Copy, Eq)
+priv enum Bug { None, Fuel, Register }
+
+/// Whether the interpreter reaches the executor's state after some whole iterations.
+priv fn reaches(c: Case, mode: Mode, bug: Bug) -> bool {
+    let got = shipped(c, mode)
+    match bug {
+        .None => {},
+        .Fuel => { got.fuel = std.num.max(got.fuel, 1) - 1 },
+        .Register => { got.locals[3] = got.locals[3] ^ 1 },
+    }
+    let locals = c.locals.clone()
+    let fuel = c.fuel
+    while fuel > got.fuel {
+        let .Some(spent) = iterate(c, mut locals) else { return false }
+        if spent > fuel { return false }
+        fuel -= spent
+    }
+    state(fuel, locals) == got
+}
+
+priv fn agrees(mode: Mode, bug: Bug, trials: u64) -> verify.Proof<()> {
+    verify.check(.{ name: "loop", seed: 80, trials, shrink_replays: 300 }) { mut t =>
+        reaches(program(mut t, mode), mode, bug)
+    }
+}
+
+/// How many of `n` random loops the executor runs at least one iteration of.
+priv fn taken(mode: Mode, n: u64) -> u64 {
+    let count: u64 = 0
+    for seed in 0..n {
+        let t = std.tape.fresh(seed)
+        let c = program(mut t, mode)
+        if shipped(c, mode).fuel != c.fuel { count += 1 }
+    }
+    count
+}
+
+test "a register loop leaves what the interpreter leaves" { agrees(.Loop, .None, 2000).assert_ok() }
+
+test "a register loop with every operator leaves what the interpreter leaves" {
+    agrees(.Bits, .None, 2000).assert_ok()
+}
+
+test "a trace leaves what the interpreter leaves" { agrees(.Trace, .None, 2000).assert_ok() }
+
+test "the executors run many of the loops" {
+    assert taken(.Loop, 200) > 40
+    assert taken(.Trace, 200) > 40
+}
+
+test "the loop check catches planted defects" {
+    verify.breaks("fuel", agrees(.Loop, .Fuel, 100), .{}).assert_caught()
+    verify.breaks("register", agrees(.Loop, .Register, 100), .{}).assert_caught()
+    verify.breaks("trace fuel", agrees(.Trace, .Fuel, 100), .{}).assert_caught()
+}

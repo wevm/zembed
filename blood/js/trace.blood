@@ -46,12 +46,16 @@ struct Trace {
     inputs: [u16; 16]
     stack: [u16; 128]
     sp: u32
-    nodes: [Node; 512]
-    values: [js.Value; 512]
-    order: [u16; 512]
+    /// `LIMIT` nodes at most, with their values. Vectors, since most loops have no trace and
+    /// clearing arrays of this size costs more than refusing one.
+    nodes: Vec<Node>
+    values: Vec<js.Value>
+    /// The nodes a replay computes again, in order.
+    order: Vec<u16>
     operations: u32
     next: u16
-    records: [Record; 32]
+    /// `MAX_RECORDS` at most.
+    records: Vec<Record>
     used: u16
     cost: u64
     charge: u64
@@ -89,12 +93,12 @@ priv fn run_block(mut vm: js.Vm, f: js.Frame, target: u32, len: u32, count: u32)
         inputs: [0; 16],
         stack: [0; 128],
         sp: 0,
-        nodes: [NO_NODE; 512],
-        values: [js.UNDEFINED; 512],
-        order: [0; 512],
+        nodes: Vec.with_capacity<Node>(LIMIT.to_u64()),
+        values: Vec.with_capacity<js.Value>(LIMIT.to_u64()),
+        order: [],
         operations: 0,
         next: 1,
-        records: [NO_RECORD; 32],
+        records: [],
         used: 0,
         cost: 1,
         charge: 0,
@@ -103,6 +107,8 @@ priv fn run_block(mut vm: js.Vm, f: js.Frame, target: u32, len: u32, count: u32)
         every: .None,
         props: 0,
     }
+    t.nodes.push(NO_NODE)
+    t.values.push(js.UNDEFINED)
     t.calls[0].closure = f.closure
     t.calls[0].code = f.cached_code + target
     t.calls[0].len = len
@@ -168,8 +174,9 @@ priv fn Trace.put_node(mut t: Trace, node: Node, value: js.Value) -> Option<u16>
     let r = t.next
     if r.to_u32() == LIMIT { return .None }
     t.next += 1
-    t.nodes[r.to_u64()] = node
-    t.values[r.to_u64()] = value
+    t.nodes.push(node)
+    t.values.push(value)
+    assert t.nodes.len() == t.next.to_u64()
     .Some(r)
 }
 
@@ -227,7 +234,7 @@ priv fn Trace.replay(mut t: Trace, mut vm: js.Vm) -> bool {
 
 priv fn Trace.dynamic(mut t: Trace, n: Node, initial: js.Value) -> Option<u16> {
     let .Some(dst) = t.put_node(n, initial) else { return .None }
-    t.order[t.operations.to_u64()] = dst
+    t.order.push(dst)
     t.operations += 1
     .Some(dst)
 }
@@ -266,6 +273,7 @@ priv fn Trace.object(mut t: Trace) -> Option<u16> {
     if t.used.to_u32() == MAX_RECORDS { return .None }
     let index = t.used
     t.used += 1
+    t.records.push(NO_RECORD)
     t.put_node(Node { op: .MakeObject, a: index, b: 0 }, js.HOLE)
 }
 

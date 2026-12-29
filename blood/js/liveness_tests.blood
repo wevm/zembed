@@ -1,0 +1,158 @@
+// The register solver against a search of the paths from the resume point: a register is live when
+// some path reads it before a write, or a handler's code does.
+namespace js.liveness_tests
+
+/// An instruction of a random program: its opcode byte, two registers and a target instruction.
+@derive(Copy, std.Show)
+priv struct Line { byte: u8, a: u32, b: u32, to: u64 }
+
+priv fn Line.op(x: Line) -> js.Op { js.op_of(x.byte) }
+
+@derive(std.Show)
+priv struct Case { lines: Vec<Line>, slots: u32, at: u64 }
+
+priv const OPS: [js.Op; 20] = [
+    .GetLoc, .GetLoc, .SetLoc, .SetLoc, .SetLoc, .NewBox, .GetBox, .SetBox, .CopyBox, .InitBox, .HoleSlot, .RegMath,
+    .Jump, .JumpFalse, .JumpFalse, .TryBegin, .TryFinally, .Ret, .Pop, .IterNext,
+]
+
+priv fn program(mut t: std.Tape) -> Case {
+    let n = t.uint_span(1, 28)
+    // Registers past 32 belong to the solver's second pass.
+    let slots = if t.bool() { 4 } else { 40 }
+    let lines: Vec<Line> = []
+    for _ in 0..n {
+        let op = OPS[t.pick(OPS.len())]
+        let a = t.pick(slots).to_u32()
+        let b = t.pick(slots).to_u32()
+        lines.push(Line { byte: op.byte(), a, b, to: t.pick(n) })
+    }
+    Case { lines, slots: slots.to_u32(), at: t.pick(n) }
+}
+
+/// Assembles the program into a code cell of `vm`, and returns the pc of each line.
+priv fn assemble(mut vm: js.Vm, c: Case) -> (u32, Vec<u32>) {
+    let pcs: Vec<u32> = []
+    let pc: u32 = 0
+    for x in c.lines {
+        pcs.push(pc)
+        pc += x.op().size()
+    }
+    let bytes: Vec<u8> = []
+    for x in c.lines {
+        bytes.push(x.op().byte())
+        let next = bytes.len().to_u32() + 4
+        match x.op().format() {
+            .I32 => bytes.push_u32_le((pcs[x.to].to_i64() - next.to_i64() & 0xFFFF_FFFF).to_u32()),
+            .U16 => bytes.push_u16_le(x.a.to_u16()),
+            _ => {
+                if x.op() == .RegMath {
+                    bytes.push(x.a.to_u8())
+                    bytes.push(x.b.to_u8())
+                    bytes.push(js.Op.Add.byte())
+                }
+            },
+        }
+    }
+    assert bytes.len() == pc
+    let code = js.graph_tests.raw(mut vm, js.RAW_BYTES, pc)
+    vm.heap.bytes.copy_from_slice(code.to_u64() + 16, bytes, 0, bytes.len())
+    vm.heap.set_cell_len(code, pc)
+    let at = js.graph_tests.cell(mut vm, .Code, js.CODE_SIZE - 16)
+    let c = js.Code {
+        code,
+        consts: 0,
+        caps: 0,
+        lines: 0,
+        name: 0,
+        nparams: 0,
+        nslots: c.slots.to_u16(),
+        ncaps: 0,
+        flags: 0,
+        stack: 0,
+        source: 0,
+        names: 0,
+        length: 0,
+        pos: 0,
+    }
+    vm.heap.put_code(at, c)
+    (at, pcs)
+}
+
+/// The registers `prune_stack` keeps, or `prune_cell` for a suspended frame.
+priv fn solved(c: Case, in_heap: bool) -> Vec<bool> {
+    let vm = js.graph_tests.new_vm(4096)
+    let text = js.Value.string(js.graph_tests.text(mut vm, "live"))
+    let (code, pcs) = assemble(mut vm, c)
+    let kept: Vec<bool> = []
+    if in_heap {
+        let cell = js.graph_tests.raw(mut vm, js.RAW_VALUES, (c.slots + 5) * 8)
+        for i in 0..c.slots + 5 { vm.heap.put_value(cell, i, text) }
+        js.liveness.prune_cell(mut vm, code, pcs[c.at], cell, 5, c.slots, 100)
+        for i in 0..c.slots { kept.push(vm.heap.value_at(cell, i + 5) == text) }
+    } else {
+        for i in 0..c.slots { vm.put(i + 3, text) }
+        js.liveness.prune_stack(mut vm, code, pcs[c.at], 3, c.slots)
+        for i in 0..c.slots { kept.push(vm.at(i + 3) == text) }
+    }
+    kept
+}
+
+/// Whether some path from line `from` reads register `r` before it writes it.
+priv fn live(c: Case, from: u64, r: u32) -> bool {
+    let seen: Vec<bool> = Vec.filled(c.lines.len(), false)
+    let work: Vec<u64> = [from]
+    let next: u64 = 0
+    // Each line enters the list at most twice more, so the walk ends.
+    while next < work.len() {
+        let i = work[next]
+        next += 1
+        if i >= c.lines.len() || seen[i] { continue }
+        seen[i] = true
+        let x = c.lines[i]
+        let reads = match x.op() {
+            .GetLoc | .GetBox | .SetBox | .CopyBox | .InitBox => x.a == r,
+            .RegMath => x.a == r || x.b == r,
+            _ => false,
+        }
+        if reads { return true }
+        let writes = match x.op() {
+            .SetLoc | .NewBox | .HoleSlot => x.a == r,
+            _ => false,
+        }
+        if writes { continue }
+        if x.op().format() == .I32 { work.push(x.to) }
+        if x.op() != .Jump && x.op() != .Ret { work.push(i + 1) }
+    }
+    false
+}
+
+priv fn searched(c: Case, handlers: bool) -> Vec<bool> {
+    let kept: Vec<bool> = []
+    for r in 0..c.slots {
+        let keep = live(c, c.at, r)
+        for x in c.lines {
+            // A return or a rejection can enter any handler, even before its try begins.
+            if handlers && (x.op() == .TryBegin || x.op() == .TryFinally) && live(c, x.to, r) { keep = true }
+        }
+        kept.push(keep)
+    }
+    kept
+}
+
+priv fn solver(in_heap: bool, handlers: bool) -> verify.Proof<()> {
+    verify.check_compare<Case, Vec<bool>>(
+        .{ name: "liveness", seed: 73, trials: 600 },
+        { mut t: std.Tape => program(mut t) },
+        { c: Case => solved(c, in_heap) },
+        { c: Case => searched(c, handlers) },
+    )
+}
+
+test "a collection keeps the registers a path can read" { solver(false, true).assert_ok() }
+
+test "a suspended frame keeps the registers a path can read" { solver(true, true).assert_ok() }
+
+test "the search catches a solver that treats handlers otherwise" {
+    verify.breaks("handlers", solver(false, false), .{}).assert_caught()
+}

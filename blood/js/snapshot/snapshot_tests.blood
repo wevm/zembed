@@ -1,0 +1,396 @@
+// Snapshots of random runs: a read gives back the state a write took and writes the same bytes
+// again, and no damaged snapshot makes the reader trap.
+namespace js.snapshot
+
+priv const NO_TEMPLATE: [u8; 0] = []
+
+// PushI8, SetLoc, GetLoc, PushConst, Add, Ret, and the register bound before each one.
+priv const PROGRAM: [(js.Op, u32, u32); 6] =
+    [(.PushI8, 5, 2), (.SetLoc, 1, 3), (.GetLoc, 0, 2), (.PushConst, 0, 3), (.Add, 0, 4), (.Ret, 0, 3)]
+/// The pc of the `Add`, where the frames of a test stop, and the registers in use there.
+priv const STOP: u32 = 11
+priv const USED: u32 = 4
+
+/// A code cell for `PROGRAM`, with two slots and room for four operands.
+priv fn code_cell(mut vm: js.Vm, name: u32) -> u32 {
+    let bytes: Vec<u8> = []
+    let map: Vec<u8> = []
+    for (op, x, bound) in PROGRAM {
+        bytes.push(op.byte())
+        map.push(bound.to_u8())
+        if op.size() == 2 { bytes.push(x.to_u8()) }
+        if op.size() == 3 { bytes.push_u16_le(x.to_u16()) }
+        for _ in 1..op.size() { map.push(255) }
+    }
+    let len = bytes.len().to_u32()
+    bytes.push_bytes(map)
+    let code = js.graph_tests.raw(mut vm, js.RAW_BYTES, len * 2)
+    vm.heap.bytes.copy_from_slice(code.to_u64() + 16, bytes, 0, bytes.len())
+    vm.heap.set_cell_len(code, len)
+    let consts = js.graph_tests.raw(mut vm, js.RAW_VALUES, 8)
+    vm.heap.set_cell_len(consts, 8)
+    vm.heap.put_value(consts, 0, js.Value.of_u32(7))
+    let caps = js.graph_tests.raw(mut vm, js.RAW_BYTES, 0)
+    let lines = js.graph_tests.raw(mut vm, js.RAW_BYTES, 8)
+    vm.heap.set_cell_len(lines, 8)
+    let names = js.graph_tests.raw(mut vm, js.RAW_VALUES, 16)
+    vm.heap.set_cell_len(names, 16)
+    for i: u32 in 0..2 { vm.heap.put_value(names, i, js.Value.string(name)) }
+    let at = js.graph_tests.cell(mut vm, .Code, js.CODE_SIZE - 16)
+    let c = js.Code {
+        code,
+        consts,
+        caps,
+        lines,
+        name,
+        nparams: 1,
+        nslots: 2,
+        ncaps: 0,
+        flags: 0,
+        stack: 4,
+        source: 1,
+        names,
+        length: 1,
+        pos: 0,
+    }
+    vm.heap.put_code(at, c)
+    at
+}
+
+priv fn object(mut vm: js.Vm, class: js.Class, a: u32, b: u32) -> u32 {
+    let at = js.graph_tests.cell(mut vm, .Object, js.OBJECT_SIZE - 16)
+    vm.heap.set_class(at, class)
+    vm.heap.set_a(at, a)
+    vm.heap.set_b(at, b)
+    vm.heap.set_value(at, js.UNDEFINED)
+    at
+}
+
+/// A suspended frame of `closure` that stopped at the `Add`.
+priv fn suspended_frame(mut vm: js.Vm, mut t: std.Tape, nodes: Vec<js.graph_tests.Node>, closure: u32, code: u32) -> u32 {
+    let values = js.graph_tests.raw(mut vm, js.RAW_VALUES, (5 + USED) * 8)
+    vm.heap.put_value(values, 0, js.Value.object(closure))
+    vm.heap.put_value(values, 1, js.Value.object(code))
+    for i in 2..5 + USED { vm.heap.put_value(values, i, js.graph_tests.any(mut t, nodes)) }
+    let words = js.graph_tests.raw(mut vm, js.RAW_BYTES, 16)
+    vm.heap.put_word(words, 0, STOP)
+    vm.heap.put_word(words, 1, USED)
+    object(mut vm, .Activation, values, words)
+}
+
+/// A run of a random graph: a realm, a frame or two, a handler and queued jobs. The cells of the
+/// graph up to a random one are the realm image, which `base` holds as it was before the run
+/// changed them.
+priv fn run_state(mut vm: js.Vm, mut t: std.Tape, count: u64) -> Vec<u8> {
+    let nodes = js.graph_tests.build(mut vm, mut t, count)
+    let base: Vec<u8> = []
+    if t.bool() {
+        vm.pinned = nodes[t.pick(nodes.len())].at
+        base.push_bytes(vm.heap.bytes[0..vm.pinned.to_u64()])
+        for c in nodes {
+            // Numbers, which any value slot of the image may hold.
+            if c.at < vm.pinned && c.shape == .Box { vm.heap.set_value(c.at, js.Value.of_u32(t.pick(99).to_u32())) }
+        }
+    }
+    let name = js.graph_tests.text(mut vm, "f")
+    let code = code_cell(mut vm, name)
+    let none = js.graph_tests.raw(mut vm, js.RAW_VALUES, 0)
+    let closure = object(mut vm, .Closure, code, none)
+    let promise = object(mut vm, .Promise, 0, 0)
+    vm.realm.global = object(mut vm, .Plain, 0, 0)
+    vm.realm.js = object(mut vm, .Plain, 0, 0)
+    vm.realm.str_return = name
+    vm.realm.host = closure
+    let suspended = suspended_frame(mut vm, mut t, nodes, closure, code)
+    vm.job_len = t.pick(4).to_u32()
+    vm.job_head = t.pick(vm.job_len.to_u64() + 1).to_u32()
+    if vm.job_len != 0 {
+        vm.jobs = js.graph_tests.raw(mut vm, js.RAW_VALUES, vm.job_len * 32)
+        for i in 0..vm.job_len {
+            let tag = t.pick(6).to_u32()
+            let target = if tag == 2 || tag == 3 { suspended } else { promise }
+            vm.heap.put_value(vm.jobs, i * 4, js.Value.object(closure))
+            vm.heap.put_value(vm.jobs, i * 4 + 1, js.graph_tests.any(mut t, nodes))
+            vm.heap.put_value(vm.jobs, i * 4 + 2, js.Value.object(target))
+            vm.heap.put_value(vm.jobs, i * 4 + 3, js.Value.of_u32(tag))
+        }
+    }
+    for _ in 0..t.pick(3) { enter(mut vm, mut t, nodes, closure, code) }
+    if vm.fp != 0 && t.bool() {
+        vm.paused = js.Paused { kind: .Call, floor: 0, base: vm.frames[0].ret_sp }
+    }
+    vm.exception = js.graph_tests.any(mut t, nodes)
+    vm.fuel = t.draw<u64>()
+    vm.now_ms = t.pick(1 << 40).to_f64()
+    vm.random_state = t.draw<u64>()
+    vm.exited = t.bool()
+    vm.via = t.pick(1 << 32).to_u32()
+    vm.sources[1] = js.Source { name: "main.js", text: t.bytes(60) }
+    base
+}
+
+/// A frame of `closure` that stopped at the `Add`, with an iterator's handler at times.
+priv fn enter(mut vm: js.Vm, mut t: std.Tape, nodes: Vec<js.graph_tests.Node>, closure: u32, code: u32) {
+    let base = vm.sp
+    let f = js.EMPTY_FRAME
+    f.closure = closure
+    f.code = code
+    f.pc = STOP
+    f.base = base
+    f.ret_sp = t.pick(base.to_u64() + 1).to_u32()
+    f.this = js.graph_tests.any(mut t, nodes)
+    f.handlers = vm.nh
+    f.flags = t.pick(256).to_u8()
+    for i in 0..USED { vm.put(base + i, js.graph_tests.any(mut t, nodes)) }
+    vm.sp = base + USED
+    vm.frames[vm.fp.to_u64()] = f
+    vm.fp += 1
+    if t.bool() {
+        vm.handlers[vm.nh.to_u64()] = js.Handler { kind: .Iter, pc: 0, sp: base + 2 }
+        vm.nh += 1
+    }
+}
+
+/// Everything a snapshot promises to keep, but the heap.
+priv fn scalars(vm: js.Vm) -> Vec<u64> {
+    let out: Vec<u64> = [
+        vm.heap.top.to_u64(), vm.pinned.to_u64(), vm.jobs.to_u64(), vm.job_head.to_u64(), vm.job_len.to_u64(),
+        vm.exception.raw, vm.fuel, vm.fuel_overdraft, vm.now_ms.to_bits(), vm.time_origin.to_bits(), vm.random_state,
+        if vm.exited { 1 } else { 0 }, vm.pending_derived.to_u64(), vm.via.to_u64(), vm.paused.floor.to_u64(),
+        vm.paused.base.to_u64(), if vm.paused.kind == .Call { 1 } else { 0 }, vm.sp.to_u64(), vm.fp.to_u64(), vm.nh.to_u64(),
+    ]
+    for x in vm.realm.to_words() { out.push(x.to_u64()) }
+    for v in vm.extra_roots { out.push(v.raw) }
+    for i in 0..vm.sp { out.push(vm.at(i).raw) }
+    for i in 0..vm.fp.to_u64() {
+        let f = vm.frames[i]
+        for x in [f.closure, f.code, f.pc, f.base, f.ret_sp, f.promise, f.derived, f.handlers, f.via, f.flags.to_u32()] {
+            out.push(x.to_u64())
+        }
+        for v in [f.this, f.rest, f.args, f.new_target] { out.push(v.raw) }
+    }
+    for i in 0..vm.nh.to_u64() { out.push(vm.handlers[i].pc.to_u64() * 4096 + vm.handlers[i].sp.to_u64()) }
+    out
+}
+
+@derive(Copy, Eq)
+priv enum Bug { None, Fuel, Byte, Slot }
+
+/// A VM whose heap holds the realm image `base`, for a snapshot of up to `count` cells.
+priv fn reader(base: [u8], count: u64) -> js.Vm {
+    let vm = if count < 10 { js.graph_tests.small_vm() } else { js.graph_tests.new_vm(4096) }
+    vm.heap.bytes.copy_from_slice(0, base, 0, base.len())
+    vm
+}
+
+priv fn round_trips(mut t: std.Tape, count: u64, bug: Bug) -> bool {
+    let vm = js.graph_tests.new_vm(4096)
+    let base = run_state(mut vm, mut t, count)
+    assert js.gc.verify(mut vm)
+    let bytes: Vec<u8> = []
+    write(mut bytes, vm, base)
+    let template = if t.bool() { base.clone() } else { [] }
+    let copy = reader(base, count)
+    let done = try read(mut copy, template, bytes)
+    if !(done is .Ok(_)) { return false }
+    match bug {
+        .None => {},
+        .Fuel => { copy.fuel = copy.fuel.wrapping_add(1) },
+        .Byte => { copy.heap.bytes[(copy.heap.top - 1).to_u64()] ^= 1 },
+        .Slot => { copy.realm.host = 0 },
+    }
+    let top = vm.heap.top.to_u64()
+    let old: [u8] = vm.heap.bytes[16..top]
+    if scalars(copy) != scalars(vm) || old != copy.heap.bytes[16..top] { return false }
+    if copy.sources[1].name != "main.js" || copy.sources[1].text != vm.sources[1].text { return false }
+    let again: Vec<u8> = []
+    write(mut again, copy, base)
+    again == bytes
+}
+
+priv fn trips(count: u64, trials: u64, bug: Bug) -> verify.Proof<()> {
+    verify.check(.{ name: "snapshot", seed: 74, trials, shrink_replays: 200 }) { mut t => round_trips(mut t, count, bug) }
+}
+
+test "a snapshot gives back the state it was written from" { trips(40, 800, .None).assert_ok() }
+
+test "a snapshot of a larger heap gives back its state" { trips(400, 60, .None).assert_ok() }
+
+test "the round trip catches planted defects" {
+    verify.breaks("fuel", trips(20, 100, .Fuel), .{}).assert_caught()
+    verify.breaks("byte", trips(20, 100, .Byte), .{}).assert_caught()
+    verify.breaks("slot", trips(20, 100, .Slot), .{}).assert_caught()
+}
+
+/// Whether `read` refuses a snapshot with one byte changed, whose checksum no longer fits.
+priv fn refuses(resealed: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "damage", seed: 75, trials: 400, shrink_replays: 100 }) { mut t =>
+        let vm = js.graph_tests.new_vm(4096)
+        let base = run_state(mut vm, mut t, 20)
+        let bytes: Vec<u8> = []
+        write(mut bytes, vm, base)
+        if t.pick(4) == 0 { bytes.truncate(t.pick(bytes.len())) } else {
+            let at = t.pick(bytes.len() - 8)
+            bytes[at] = bytes[at] ^ (1 + t.pick(255)).to_u8()
+        }
+        if resealed && bytes.len() >= 8 { seal(mut bytes) }
+        let copy = reader(base, 20)
+        let done = try read(mut copy, base, bytes)
+        done is .Err(.Bad)
+    }
+}
+
+test "a snapshot with a wrong checksum is refused" { refuses(false).assert_ok() }
+
+test "the refusal check catches a reader without a checksum" {
+    verify.breaks("resealed", refuses(true), .{}).assert_caught()
+}
+
+/// The first cell of `kind`, and of `class` when it is an object.
+priv fn find(vm: js.Vm, kind: u8, class: js.Class) -> u32 {
+    let at: u32 = 16
+    while at < vm.heap.top {
+        if vm.heap.header(at).kind == kind && (kind != js.KIND_OBJECT || vm.heap.class(at) == class) { return at }
+        at += vm.heap.cell_size(at)
+    }
+    assert false
+    0
+}
+
+/// A run with one field that its next instruction would trust. Forgery 0 changes nothing.
+priv fn unsound(n: u64) -> js.Vm {
+    let vm = js.graph_tests.new_vm(4096)
+    let t = std.tape.fresh(5)
+    let nodes = js.graph_tests.build(mut vm, mut t, 3)
+    let name = js.graph_tests.text(mut vm, "f")
+    let code = code_cell(mut vm, name)
+    let none = js.graph_tests.raw(mut vm, js.RAW_VALUES, 0)
+    let closure = object(mut vm, .Closure, code, none)
+    let promise = object(mut vm, .Promise, 0, 0)
+    vm.realm = js.Realm {}
+    vm.realm.global = object(mut vm, .Plain, 0, 0)
+    vm.realm.js = vm.realm.global
+    let suspended = suspended_frame(mut vm, mut t, nodes, closure, code)
+    vm.jobs = js.graph_tests.raw(mut vm, js.RAW_VALUES, 32)
+    vm.job_len = 1
+    vm.heap.put_value(vm.jobs, 0, js.Value.object(closure))
+    vm.heap.put_value(vm.jobs, 1, js.UNDEFINED)
+    vm.heap.put_value(vm.jobs, 2, js.Value.object(promise))
+    vm.heap.put_value(vm.jobs, 3, js.Value.of_u32(0))
+    enter(mut vm, mut t, nodes, closure, code)
+    let c = vm.heap.code(code)
+    match n {
+        1 => { c.source = 4 },
+        2 => { c.nparams = 3 },
+        3 => { c.stack = 1 },
+        4 => { c.consts = c.code },
+        5 => { vm.frames[0].pc = STOP - 1 },
+        6 => { vm.frames[0].closure = promise },
+        7 => { vm.heap.put_value(vm.jobs, 3, js.Value.of_u32(6)) },
+        8 => { vm.heap.put_value(vm.jobs, 2, js.Value.object(suspended)) },
+        9 => { vm.job_len = 2 },
+        10 => { vm.realm.global = name },
+        11 => { vm.realm.sym_iterator = name },
+        12 => { vm.heap.put_word(vm.heap.obj(suspended).b, 1, USED + 2) },
+        13 => { vm.heap.put_word(vm.heap.obj(suspended).b, 2, 1) },
+        14 => { vm.paused = js.Paused { kind: .Call, floor: 1, base: 0 } },
+        15 => { let _ = object(mut vm, .Native, 100_000, 0) },
+        16 => { vm.heap.bytes[(c.code + 16 + 5).to_u64()] = js.Op.Pop.byte() },
+        17 => { vm.heap.bytes[(c.code + 16 + 6).to_u64()] = 2 },
+        18 => { vm.heap.set_c(closure, 1) },
+        _ => {},
+    }
+    if n < 5 { vm.heap.put_code(code, c) }
+    vm
+}
+
+test "a run that would trust a bad field is refused" {
+    for n in 0..19u64 {
+        let vm = unsound(n)
+        let bytes: Vec<u8> = []
+        write(mut bytes, vm, NO_TEMPLATE)
+        let copy = reader(NO_TEMPLATE, 20)
+        let done = try read(mut copy, NO_TEMPLATE, bytes)
+        let right = if n == 0 { done is .Ok(_) } else { done is .Err(.Bad) }
+        std.test.assert_eq("forgery $n", right, true)
+    }
+}
+
+/// Replaces the checksum at the end.
+priv fn seal(mut bytes: Vec<u8>) {
+    let len = bytes.len() - 8
+    let sum = js.wyhash.hash(bytes[0..len], CHECKSUM_SEED)
+    bytes.put_u64_le(len, sum)
+}
+
+/// Changes a few words or bytes of `bytes[from..]`, as someone who forges a snapshot would.
+priv fn forge(mut t: std.Tape, mut bytes: Vec<u8>, from: u64) {
+    let len = bytes.len() - from
+    if len < 4 { return }
+    for _ in 0..1 + t.pick(4) {
+        let at = from + t.pick(len - 3)
+        let old = std.bytes.load_u32_le(bytes, at)
+        match t.pick(6) {
+            0 => bytes[at] = t.pick(256).to_u8(),
+            1 => bytes.put_u32_le(at, t.pick(1 << 32).to_u32()),
+            2 => bytes.put_u32_le(at, 0),
+            3 => bytes.put_u32_le(at, 0xFFFF_FFFF),
+            4 => bytes.put_u32_le(at / 4 * 4, old.wrapping_add(16)),
+            _ => bytes[at] = bytes[at] ^ (1u8 << t.pick(8).to_u8()),
+        }
+    }
+}
+
+/// `heap` as `js.lz` codes literals alone.
+priv fn literals(heap: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n = heap.len()
+    out.push((std.num.min(n, 15) * 16).to_u8())
+    if n >= 15 {
+        let rest = n - 15
+        while rest >= 255 {
+            out.push(255)
+            rest -= 255
+        }
+        out.push(rest.to_u8())
+    }
+    out.push_bytes(heap)
+    out
+}
+
+/// Reads a forged snapshot with a good checksum. What `read` accepts verifies and writes again.
+priv fn forged(mut t: std.Tape, count: u64) -> bool {
+    let vm = reader([], count)
+    let base = run_state(mut vm, mut t, count)
+    let bytes: Vec<u8> = []
+    write(mut bytes, vm, base)
+    if t.bool() {
+        forge(mut t, mut bytes, 8)
+    } else {
+        // Damage the heap behind its compression.
+        let coded = delta_encode(vm.heap.bytes[0..vm.heap.top.to_u64()], vm.pinned)
+        let packed = js.lz.compress(coded, 68)
+        bytes.truncate(bytes.len() - 12 - packed.len())
+        forge(mut t, mut coded, 0)
+        let plain = literals(coded)
+        bytes.push_u32_le(plain.len().to_u32())
+        bytes.push_bytes(plain)
+        bytes.push_u64_le(0)
+    }
+    seal(mut bytes)
+    let copy = reader(base, count)
+    let done = try read(mut copy, base, bytes)
+    if done is .Err(_) { return true }
+    if !js.gc.verify(mut copy) { return false }
+    let again: Vec<u8> = []
+    write(mut again, copy, base)
+    let third = reader(base, count)
+    let last = try read(mut third, base, again)
+    last is .Ok(_)
+}
+
+test "a forged snapshot is refused or read whole" (seed: u64, mut t: std.Tape) { assert forged(mut t, 6) }
+
+test "forged snapshots of larger heaps are refused or read whole" {
+    verify.check(.{ name: "forged", seed: 76, trials: 3000, shrink_replays: 200 }) { mut t => forged(mut t, 60) }.assert_ok()
+}

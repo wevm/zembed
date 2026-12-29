@@ -85,7 +85,7 @@ pub fn stored_image(vm: js.Vm, trailer: [u8]) -> Vec<u8> {
 
 /// The realm image a Wasm cell restores from `stored`, a stored `write_image`: the same header,
 /// then the heap filtered as `write_image` filters it and coded by `js.realm.encode`. None for
-/// bytes that hold no stored image.
+/// bytes that hold no stored image, and for a realm `js.realm.encode` refuses.
 pub fn encode_stored_image(stored: [u8]) -> Option<Vec<u8>> {
     let .Some(heap) = stored_heap(stored) else { return .None }
     let coded = heap.to_vec()
@@ -93,8 +93,7 @@ pub fn encode_stored_image(stored: [u8]) -> Option<Vec<u8>> {
     let out: Vec<u8> = []
     out.push_u32_le(IMAGE_MAGIC)
     out.push_bytes(stored[4..IMAGE_HEADER.to_u64()])
-    js.realm.encode(mut out, mut coded)
-    .Some(out)
+    if js.realm.encode(mut out, mut coded) { .Some(out) } else { .None }
 }
 
 /// Codes a heap's forwarding addresses and line tables as differences for LZ, or restores the
@@ -156,6 +155,8 @@ pub fn decode_image(bytes: [u8]) -> Option<Vec<u8>> {
     if bytes.len() < IMAGE_HEADER || std.bytes.load_u32_le(bytes, 0) != IMAGE_MAGIC { return .None }
     let top = std.bytes.load_u32_le(bytes, 8).to_u64()
     if top < 16 || top % 16 != 0 { return .None }
+    // A byte of LZ stands for at most 255 bytes, so a forged top allocates no more than that.
+    if top > bytes.len() * 256 { return .None }
     let heap = std.Vec.zeroed_u8(top)
     if !js.lz.decompress(bytes[IMAGE_HEADER.to_u64()..], mut heap.slice_mut(0, top)) { return .None }
     if !filter_image(mut heap, false) { return .None }
