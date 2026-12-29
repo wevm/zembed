@@ -1,0 +1,200 @@
+// Ports `Cell.Tree` of src/cell/cell.zig at 6818f0cd: the fuel and heap a tree of cells shares.
+//
+// Each suspended caller lends fuel to its children. All live heaps count against every enclosing
+// ceiling, except their frozen image, which the cells share. A node keeps a reference for each
+// holder until its last cell closes. specs/core/011-budget states the laws (B1 and B2), and
+// `budget_tests.blood` drives this code through the packet's model.
+//
+// Difference from Zig: the nodes live in one `Trees` value that the host owns and names nodes in
+// by index, where Zig counts references in heap nodes and locks each tree. The host holds its own
+// lock while it calls these functions, and holds none while a cell runs: `Trees.enter` lends a
+// cell its slice, and `Trees.leave` takes back what the slice left (`tree.blood`). `enter`
+// refuses while another cell of the tree runs, where Zig waits for the tree's `running` lock,
+// since a sibling that raced the slice would mistake its loan for live data.
+namespace cell.budget
+
+/// The most levels a run sits below its root.
+pub const MAX_DEPTH: u32 = 16
+
+/// A node of `Trees`, valid until its last reference goes.
+@derive(Copy, Eq, Show)
+pub struct Id { raw: u32 }
+
+/// Fuel and heap lent to a run the engine does not step, such as a nested shell or Python
+/// script, until `repay`.
+@derive(Copy, Eq, Show)
+pub struct Loan { fuel: u64, memory: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// The caller has no fuel to lend, or sits at the deepest level.
+    NoFuel
+}
+
+@derive(Copy)
+pub struct Node {
+    /// 0 for a free slot.
+    references: u32
+    parent: Option<Id>
+    /// The root's index, whose `running` guards the whole tree's slices.
+    root: Id
+    /// Whether a cell of the tree runs a slice. Read at the root.
+    running: bool
+    memory: u64
+    fuel: u64
+    depth: u32
+    /// The setup image each child restores, as `Limits.image`.
+    image: u64
+    /// The locales each child serves, as `Limits.locales`.
+    locales: u64
+}
+
+pub struct Trees {
+    priv nodes: Vec<Node>
+    priv max_depth: u32
+}
+
+pub fn Trees.new() -> Trees { Trees.with_depth(MAX_DEPTH) }
+
+/// Trees whose runs sit at most `max_depth` levels below their root.
+pub fn Trees.with_depth(max_depth: u32) -> Trees { Trees { nodes: [], max_depth } }
+
+/// A copy of node `id`.
+pub fn Trees.at(t: Trees, id: Id) -> Node {
+    let n = t.nodes[id.raw.to_u64()]
+    assert n.references > 0
+    n
+}
+
+/// How many nodes hold a reference.
+pub fn Trees.live(t: Trees) -> u64 {
+    let n: u64 = 0
+    for node in t.nodes { if node.references > 0 { n += 1 } }
+    n
+}
+
+/// A new root that lends `fuel` and `memory`, with one reference.
+pub fn Trees.root(mut t: Trees, memory: u64, fuel: u64, image: u64, locales: u64) -> Id {
+    t.add(.None, 0, memory, fuel, image, locales)
+}
+
+priv fn Trees.add(mut t: Trees, parent: Option<Id>, depth: u32, memory: u64, fuel: u64, image: u64, locales: u64) -> Id {
+    let slot = t.nodes.len()
+    for i in 0..t.nodes.len() {
+        if t.nodes[i].references == 0 {
+            slot = i
+            break
+        }
+    }
+    assert slot < 0xFFFF_FFFF
+    let id = Id { raw: slot.to_u32() }
+    let root = match parent {
+        .Some(p) => t.at(p).root,
+        .None => id,
+    }
+    let node = Node { references: 1, parent, root, running: false, memory, fuel, depth, image, locales }
+    if slot == t.nodes.len() { t.nodes.push(node) } else { t.nodes[slot] = node }
+    id
+}
+
+/// A node below `parent` with `memory` and `fuel` of its own, which came out of no other node
+/// here. The parent gains a reference. Refuses a level past the deepest one.
+pub fn Trees.join(mut t: Trees, parent: Id, memory: u64, fuel: u64) -> Id fails { Error } {
+    let p = t.at(parent)
+    if p.depth >= t.max_depth { fail .NoFuel }
+    t.retain(parent)
+    t.add(.Some(parent), p.depth + 1, memory, fuel, p.image, p.locales)
+}
+
+/// A child of `parent` for a new cell, and the heap it may take within every enclosing ceiling.
+/// It borrows at most half the fuel, which leaves fuel for settlement and other calls, and
+/// returns what it did not spend when it closes. Changes nothing when it fails.
+pub fn Trees.open(mut t: Trees, parent: Id, memory: u64, fuel: u64) -> (Id, u64) fails { Error } {
+    let lent = std.num.min(fuel, t.at(parent).fuel / 2)
+    if lent == 0 { fail .NoFuel }
+    let id = t.join(parent, memory, lent)?
+    t.nodes[parent.raw.to_u64()].fuel -= lent
+    let heap = t.resize(id, 0, memory)
+    (id, heap)
+}
+
+pub fn Trees.retain(mut t: Trees, id: Id) {
+    assert t.at(id).references > 0
+    t.nodes[id.raw.to_u64()].references += 1
+}
+
+/// Drops one reference. The last one returns the node's fuel to its parent and drops the
+/// reference the node held on it.
+pub fn Trees.release(mut t: Trees, id: Id) {
+    let at = id
+    // Each round frees a node one level up, so the loop runs at most once per level.
+    for _ in 0..=t.max_depth {
+        let node = t.at(at)
+        t.nodes[at.raw.to_u64()].references = node.references - 1
+        if node.references != 1 { return }
+        let .Some(parent) = node.parent else { return }
+        t.nodes[parent.raw.to_u64()].fuel += node.fuel
+        at = parent
+    }
+    assert false
+}
+
+/// Lends to a run outside the engine as `open` lends to a child cell: at most half the fuel, and
+/// heap within every enclosing ceiling. The caller counts the run's level, since a handler
+/// between two cells is a level the tree does not see.
+pub fn Trees.lend(mut t: Trees, id: Id, memory: u64, fuel: u64) -> Loan fails { Error } {
+    let node = t.at(id)
+    assert node.depth <= t.max_depth
+    let lent = std.num.min(fuel, node.fuel / 2)
+    if lent == 0 { fail .NoFuel }
+    t.nodes[id.raw.to_u64()].fuel -= lent
+    let heap = t.resize(id, 0, memory)
+    assert heap <= memory
+    Loan { fuel: lent, memory: heap }
+}
+
+/// Returns what a loan's run left: its unspent fuel and all its heap.
+pub fn Trees.repay(mut t: Trees, id: Id, loan: Loan, spent: u64) {
+    assert spent <= loan.fuel
+    assert t.at(id).references > 0
+    t.nodes[id.raw.to_u64()].fuel += loan.fuel - spent
+    let kept = t.resize(id, loan.memory, 0)
+    assert kept == 0
+}
+
+/// Moves a holder's heap from `old` bytes to `wanted`, or to the most that node `id` and every
+/// node above it leave. Returns the bytes it holds now.
+pub fn Trees.resize(mut t: Trees, id: Id, old: u64, wanted: u64) -> u64 {
+    let size = wanted
+    let next: Option<Id> = .Some(id)
+    while next is .Some(at) {
+        let node = t.at(at)
+        size = std.num.min(size, old + node.memory)
+        next = node.parent
+    }
+    next = .Some(id)
+    while next is .Some(at) {
+        let node = t.at(at)
+        t.nodes[at.raw.to_u64()].memory = node.memory + old - size
+        next = node.parent
+    }
+    size
+}
+
+/// Takes all the fuel of node `id` for one slice, or none while another cell of its tree runs.
+pub fn Trees.take(mut t: Trees, id: Id) -> Option<u64> {
+    let node = t.at(id)
+    let root = node.root.raw.to_u64()
+    if t.nodes[root].running { return .None }
+    t.nodes[root].running = true
+    t.nodes[id.raw.to_u64()].fuel = 0
+    .Some(node.fuel)
+}
+
+/// Ends the slice `take` started and returns the fuel it left.
+pub fn Trees.give(mut t: Trees, id: Id, left: u64) {
+    let root = t.at(id).root.raw.to_u64()
+    assert t.nodes[root].running
+    t.nodes[root].running = false
+    t.nodes[id.raw.to_u64()].fuel += left
+}

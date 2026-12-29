@@ -1,0 +1,395 @@
+// Models specs/core/011-budget/tla/Budget.tla at 6818f0cd and drives the shipped `Trees` along
+// every edge of it. The spec counts fuel and levels. A second walk checks the heap that loans
+// and child cells take against a list of holders.
+namespace cell.budget_tests
+
+priv const NODES: u64 = 4
+
+/// The variables of the spec, under its names. Run 0 is the root, and `parent` counts from 1.
+@derive(Copy, Eq, Hash)
+priv struct World {
+    live: [bool; 4]
+    used: [bool; 4]
+    parent: [u8; 4]
+    level: [u8; 4]
+    counter: [u8; 4]
+    held: [u8; 4]
+    loan: [u8; 4]
+    spent: u8
+}
+
+@derive(Copy, Eq, Show)
+priv enum Action {
+    Lend { from: u8, to: u8 }
+    Spend(u8)
+    Finish(u8)
+}
+
+/// The defects of the spec, and those of mutations.json in the code this package ports.
+@derive(Copy, Eq, Show)
+priv enum Bug { None, Reset, Overspend, Hop, LoanUnpaid, RepaySpent }
+
+@derive(Copy, Eq, Show)
+priv enum Law { TypeOk, Bounded, Shallow, NoDeepRun, NoSpentGrant }
+
+@derive(Copy)
+priv struct Config {
+    fuel: u8 = 8
+    max_depth: u8 = 2
+    bug: Bug = .None
+    law: Option<Law> = .None
+}
+
+priv fn first(c: Config) -> World {
+    let zero: [u8; 4] = [0; 4]
+    let grant: [u8; 4] = [c.fuel, 0, 0, 0]
+    let root = [true, false, false, false]
+    World { live: root, used: root, parent: zero, level: zero, counter: zero, held: grant, loan: grant, spent: 0 }
+}
+
+priv fn next(c: Config, s: World, a: Action) -> Option<World> {
+    let n = s
+    match a {
+        .Lend { from, to } => {
+            let p = from.to_u64()
+            let k = to.to_u64()
+            if !s.live[p] || s.used[k] || s.counter[p] >= c.max_depth { return .None }
+            let amount = if c.bug == .Reset { c.fuel } else { s.held[p] / 2 }
+            if amount == 0 { return .None }
+            if c.bug != .Reset { n.held[p] = s.held[p] - amount }
+            n.held[k] = amount
+            n.loan[k] = amount
+            n.live[k] = true
+            n.used[k] = true
+            n.parent[k] = from + 1
+            n.level[k] = s.level[p] + 1
+            n.counter[k] = if c.bug == .Hop { s.counter[p] } else { s.counter[p] + 1 }
+        },
+        .Spend(run) => {
+            let i = run.to_u64()
+            if !s.live[i] || s.held[i] == 0 { return .None }
+            n.held[i] = s.held[i] - 1
+            n.spent = s.spent + 1
+        },
+        .Finish(run) => {
+            let i = run.to_u64()
+            if !s.live[i] || run == 0 { return .None }
+            for j in 0..NODES { if s.live[j] && s.parent[j] == run + 1 { return .None } }
+            let back = if c.bug == .Overspend { s.loan[i] } else { s.held[i] }
+            let p = (s.parent[i] - 1).to_u64()
+            n.held[p] = s.held[p] + back
+            n.held[i] = 0
+            n.live[i] = false
+        },
+    }
+    .Some(n)
+}
+
+priv fn holds(c: Config, s: World, law: Law) -> bool {
+    match law {
+        .TypeOk => {
+            for i in 0..NODES { if s.live[i] && !s.used[i] { return false } }
+            true
+        },
+        // B1.
+        .Bounded => s.spent <= c.fuel,
+        // B2.
+        .Shallow => {
+            for i in 0..NODES { if s.live[i] && s.level[i] > c.max_depth { return false } }
+            true
+        },
+        .NoDeepRun => {
+            for i in 0..NODES { if s.live[i] && s.level[i] == c.max_depth { return false } }
+            true
+        },
+        .NoSpentGrant => s.spent < c.fuel,
+    }
+}
+
+impl verify.Named<Action> for Config {
+    fn action_name(_c: Self, a: Action) -> str { "$a" }
+}
+
+impl verify.Model<World, Action> for Config {
+    fn init(c: Self, mut out: Vec<World>) { out.push(first(c)) }
+
+    // Every action, so `conform` also asks the code to refuse the ones the spec does not enable.
+    fn actions(_c: Self, _s: World, mut out: Vec<Action>) {
+        for i: u8 in 0..4 {
+            for j: u8 in 0..4 { out.push(.Lend { from: i, to: j }) }
+            out.push(.Spend(i))
+            out.push(.Finish(i))
+        }
+    }
+
+    fn step(c: Self, s: World, a: Action) -> Option<World> { next(c, s, a) }
+
+    fn check(c: Self, s: World, mut broken: Vec<verify.FailureId>) {
+        for law in [Law.TypeOk, Law.Bounded, Law.Shallow] {
+            if c.law is .None && !holds(c, s, law) { broken.push(failure(law)) }
+        }
+        if c.law is .Some(law) && !holds(c, s, law) { broken.push(failure(law)) }
+    }
+}
+
+priv fn failure(law: Law) -> verify.FailureId {
+    verify.FailureId.invariant("$law", verify.FailureKind.Custom("law"))
+}
+
+/// How one run of the lab holds its fuel: a cell in a node, or a script on a loan. A script
+/// spends its loan as the root of its own tree, so a run it starts borrows from the loan.
+priv enum Holder {
+    Free
+    Node(cell.budget.Id)
+    Script { lender: cell.budget.Id, loan: cell.budget.Loan, own: cell.budget.Id }
+}
+
+/// The shipped `Trees` in the world of the spec. `scripts` runs every nested run on a loan.
+priv struct Lab {
+    config: Config
+    fault: Bug
+    scripts: bool
+    trees: cell.budget.Trees
+    holders: Vec<Holder>
+    world: World
+}
+
+priv fn Lab.new(config: Config, fault: Bug, scripts: bool) -> Lab {
+    // The planted hop admits one level more than the bound.
+    let depth = config.max_depth.to_u32() + (if fault == .Hop { 1u32 } else { 0u32 })
+    let trees = cell.budget.Trees.with_depth(depth)
+    let root = trees.root(1 << 30, config.fuel.to_u64(), 0, 0)
+    Lab {
+        config,
+        fault,
+        scripts,
+        trees: move trees,
+        holders: [Holder.Node(root), Holder.Free, Holder.Free, Holder.Free],
+        world: first(config),
+    }
+}
+
+/// The node whose fuel run `i` holds.
+priv fn Lab.node(lab: Lab, i: u64) -> Option<cell.budget.Id> {
+    match lab.holders[i] {
+        .Free => .None,
+        .Node(id) => .Some(id),
+        .Script { own, .. } => .Some(own),
+    }
+}
+
+impl verify.Sut<World, Action> for Lab {
+    fn reset(mut lab: Self) { lab = Lab.new(lab.config, lab.fault, lab.scripts) }
+
+    fn apply(mut lab: Self, a: Action) fails { verify.Refused } {
+        match a {
+            .Lend { from, to } => {
+                let p = from.to_u64()
+                let k = to.to_u64()
+                let .Some(id) = lab.node(p) else { fail verify.Refused {} }
+                if lab.world.used[k] { fail verify.Refused {} }
+                let before = lab.trees.at(id).fuel
+                let ask = std.u64.MAX
+                let holder: Holder = if lab.scripts {
+                    // A script's caller counts its level.
+                    let bound = lab.config.max_depth + (if lab.fault == .Hop { 1u8 } else { 0u8 })
+                    if lab.world.level[p] >= bound { fail verify.Refused {} }
+                    let loan = lab.trees.lend(id, 1 << 21, ask) catch { _ => fail verify.Refused {} }
+                    let own = lab.trees.root(loan.memory, loan.fuel, 0, 0)
+                    .Script { lender: id, loan, own }
+                } else {
+                    let opened = lab.trees.open(id, 1 << 21, ask) catch { _ => fail verify.Refused {} }
+                    .Node(opened.0)
+                }
+                let amount = before - lab.trees.at(id).fuel
+                if lab.fault == .LoanUnpaid || lab.fault == .Reset {
+                    // The caller keeps the fuel it lent.
+                    lab.trees.repay(id, cell.budget.Loan { fuel: amount, memory: 0 }, 0)
+                }
+                lab.holders[k] = move holder
+                lab.world.used[k] = true
+                lab.world.live[k] = true
+                lab.world.parent[k] = from + 1
+                lab.world.level[k] = lab.world.level[p] + 1
+                lab.world.counter[k] = lab.world.counter[p] + 1
+                lab.world.loan[k] = amount.to_u8()
+            },
+            .Spend(run) => {
+                let i = run.to_u64()
+                let .Some(id) = lab.node(i) else { fail verify.Refused {} }
+                let .Some(fuel) = lab.trees.take(id) else { fail verify.Refused {} }
+                // One cell of a tree runs at a time.
+                assert lab.trees.take(id) is .None
+                lab.trees.give(id, fuel.saturating_sub(1))
+                if fuel == 0 { fail verify.Refused {} }
+                lab.world.spent += 1
+            },
+            .Finish(run) => {
+                let i = run.to_u64()
+                if run == 0 || lab.node(i) is .None { fail verify.Refused {} }
+                for j in 0..NODES {
+                    if lab.world.live[j] && lab.world.parent[j] == run + 1 { fail verify.Refused {} }
+                }
+                match lab.holders[i] {
+                    .Free => (),
+                    .Node(id) => {
+                        if lab.fault == .Overspend || lab.fault == .RepaySpent {
+                            let spent = lab.world.loan[i].to_u64() - lab.trees.at(id).fuel
+                            lab.trees.repay(id, cell.budget.Loan { fuel: spent, memory: 0 }, 0)
+                        }
+                        lab.trees.resize(id, 1 << 21, 0)
+                        lab.trees.release(id)
+                    },
+                    .Script { lender, loan, own } => {
+                        let spent = loan.fuel - lab.trees.at(own).fuel
+                        if lab.fault == .Overspend || lab.fault == .RepaySpent { spent = 0 }
+                        lab.trees.release(own)
+                        lab.trees.repay(lender, loan, spent)
+                    },
+                }
+                lab.holders[i] = .Free
+                lab.world.live[i] = false
+            },
+        }
+    }
+
+    fn observe(lab: Self) -> World {
+        let w = lab.world
+        for i in 0..NODES {
+            w.held[i] = match lab.node(i) {
+                .Some(id) => lab.trees.at(id).fuel.to_u8(),
+                .None => 0,
+            }
+        }
+        w
+    }
+}
+
+test "the design keeps B1 and B2, and the trees follow it for cells and scripts: budget.cfg" {
+    let c = Config {}
+    let sp = verify.spec<Config, World, Action>(c)
+    let space = sp.explore(.{ name: "budget" })
+    assert space.states_len() == 26_070
+    for scripts in [false, true] {
+        let lab = Lab.new(c, .None, scripts)
+        sp.conform(space, mut lab, .{ name: "budget" })
+    }
+}
+
+test "each defect of the spec breaks its law, and each witness is reached" {
+    let checks: Vec<verify.BreakVerdict> = []
+    for pair in [
+        (Bug.Reset, Law.Bounded),
+        (Bug.Overspend, Law.Bounded),
+        (Bug.Hop, Law.Shallow),
+        (Bug.None, Law.NoDeepRun),
+        (Bug.None, Law.NoSpentGrant),
+    ] {
+        let c = Config { bug: pair.0, law: .Some(pair.1) }
+        let found = verify.spec<Config, World, Action>(c).try_explore(.{ name: "budget" }).verdict
+        checks.push(verify.breaks("${pair.0} ${pair.1}", found, op: .Some("${pair.1}")))
+    }
+    verify.assert_all_break(checks)
+}
+
+test "each defect around the shipped trees drifts from the spec" {
+    let c = Config {}
+    let sp = verify.spec<Config, World, Action>(c)
+    let space = sp.explore(.{ name: "budget" })
+    for fault in [Bug.Reset, Bug.Overspend, Bug.Hop, Bug.LoanUnpaid, Bug.RepaySpent] {
+        for scripts in [false, true] {
+            let lab = Lab.new(c, fault, scripts)
+            verify.breaks("$fault", sp.try_conform(space, mut lab, .{ name: "budget" }), .{}).assert_caught()
+        }
+    }
+}
+
+/// One holder of heap in the reference list: a node's cell, or a loan of a node.
+priv struct Hold { at: cell.budget.Id, size: u64, loan: Option<cell.budget.Loan> }
+
+/// Whether `id` is `above` or sits below it.
+priv fn below(t: cell.budget.Trees, id: cell.budget.Id, above: cell.budget.Id) -> bool {
+    let next: Option<cell.budget.Id> = .Some(id)
+    while next is .Some(at) {
+        if at == above { return true }
+        next = t.at(at).parent
+    }
+    false
+}
+
+/// Opens, resizes, lends, repays and closes at random, and checks after each step that every
+/// node's free heap is its ceiling less all heap held at or below it, and that no fuel appears.
+/// `leak` plants a repay that keeps the loan's heap.
+priv fn heap_walk(mut t: std.Tape, leak: bool) -> bool {
+    let trees = cell.budget.Trees.with_depth(3)
+    let fuel: u64 = 1 << 20
+    let root = trees.root(1000, fuel, 0, 0)
+    let ids: Vec<cell.budget.Id> = [root]
+    let ceilings: Vec<u64> = [1000]
+    let holds: Vec<Hold> = [Hold { at: root, size: 0, loan: .None }]
+    let spent: u64 = 0
+    for _ in 0..24 {
+        let i = t.pick(ids.len())
+        let id = ids[i]
+        let want = t.pick(1200)
+        match t.pick(4) {
+            0 => {
+                let opened = trees.open(id, want, 1 + t.pick(1000)) catch { _ => continue }
+                ids.push(opened.0)
+                ceilings.push(want)
+                holds.push(Hold { at: opened.0, size: opened.1, loan: .None })
+            },
+            1 => {
+                for h in mut holds {
+                    if h.at == id && h.loan is .None {
+                        let old = h.size
+                        h.size = trees.resize(id, old, want)
+                    }
+                }
+            },
+            2 => {
+                let loan = trees.lend(id, want, 1 + t.pick(1000)) catch { _ => continue }
+                holds.push(Hold { at: id, size: loan.memory, loan: .Some(loan) })
+            },
+            _ => {
+                let k = t.pick(holds.len())
+                let at = holds[k].at
+                let .Some(loan) = holds[k].loan else { continue }
+                let used = t.pick(loan.fuel + 1)
+                spent += used
+                let back = if leak { cell.budget.Loan { fuel: loan.fuel, memory: 0 } } else { loan }
+                trees.repay(at, back, used)
+                let _ = holds.swap_remove(k) catch { _ => return false }
+            },
+        }
+        let total = spent
+        for n in 0..ids.len() {
+            let node = trees.at(ids[n])
+            total += node.fuel
+            let used: u64 = 0
+            for h in holds { if below(trees, h.at, ids[n]) { used += h.size } }
+            if node.memory + used != ceilings[n] { return false }
+        }
+        for h in holds { if h.loan is .Some(loan) { total += loan.fuel } }
+        if total != fuel { return false }
+    }
+    true
+}
+
+test "every ceiling counts the heap held below it, and fuel is conserved" {
+    verify.property(seed: 11, trials: 400) { mut t => heap_walk(mut t, false) }
+    let leaked = verify.check(seed: 11, trials: 400) { mut t => heap_walk(mut t, true) }
+    verify.breaks("leak", leaked, .{}).assert_caught()
+}
+
+test "the last reference returns a node's fuel up the tree" {
+    let trees = cell.budget.Trees.new()
+    let root = trees.root(1 << 24, 1000, 7, 9)
+    let child = trees.open(root, 1 << 22, 400)?
+    let grand = trees.open(child.0, 1 << 22, 400)?
+    assert trees.at(grand.0).fuel == 200 && trees.at(grand.0).image == 7 && trees.at(grand.0).locales == 9
+    trees.release(child.0)
+    assert trees.live() == 3 && trees.at(root).fuel == 600
+    trees.release(grand.0)
+    assert trees.live() == 1 && trees.at(root).fuel == 1000
+}
