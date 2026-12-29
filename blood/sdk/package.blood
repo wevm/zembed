@@ -10,5 +10,5 @@ Package {
         Dep { name: "python" },
         Dep { name: "shell" },
     ]
-    test_deps: [Dep { name: "verify", source: .Blood }]
+    test_deps: [Dep { name: "realm" }, Dep { name: "verify", source: .Blood }]
 }
