@@ -1,0 +1,260 @@
+namespace js.bigint
+
+// A magnitude and a sign, the operand of an operation.
+@derive(Show)
+struct Integer { limbs: Vec<u32>, neg: bool }
+
+@derive(Show)
+struct Pair { a: Integer, b: Integer }
+
+fn machine() -> js.Vm {
+    js.Vm.new(js.Sizes { heap: 1 << 18, stack: 64, frames: 4, handlers: 4, marks: 64, regexp_scratch: 64 })
+}
+
+// Up to `max` limbs, often all ones, zeros or a single high bit, where carries and the quotient
+// correction of algorithm D run.
+fn whole(mut t: std.Tape, max: u64) -> Integer {
+    let limbs: Vec<u32> = []
+    let kind = t.pick(3)
+    for _ in 0..t.uint_span(0, max) {
+        limbs.push(if kind == 0 {
+            t.draw<u32>()
+        } else {
+            match t.pick(5) {
+                0 => 0,
+                1 => 1,
+                2 => 0xFFFF_FFFF,
+                3 => 0x8000_0000,
+                _ => t.draw<u32>(),
+            }
+        })
+    }
+    limbs.truncate(trimmed(limbs))
+    let neg = t.bool() && limbs.len() > 0
+    Integer { limbs, neg }
+}
+
+fn Integer.value(w: Integer, mut vm: js.Vm) -> js.Value fails { js.Error } { from_mag(mut vm, w.limbs, w.neg)? }
+
+fn passes(r: Result<bool, js.Error>) -> bool { r is .Ok(true) }
+
+fn ring(mut vm: js.Vm, x: Integer, y: Integer, z: Integer) -> bool fails { js.Error } {
+    let a = x.value(mut vm)?
+    let b = y.value(mut vm)?
+    let c = z.value(mut vm)?
+    let ab = binary(mut vm, .Add, a, b)?
+    let ba = binary(mut vm, .Add, b, a)?
+    let less = binary(mut vm, .Sub, ab, b)?
+    let mab = binary(mut vm, .Mul, a, b)?
+    let mba = binary(mut vm, .Mul, b, a)?
+    let mac = binary(mut vm, .Mul, a, c)?
+    let bc = binary(mut vm, .Add, b, c)?
+    let left = binary(mut vm, .Mul, a, bc)?
+    let right = binary(mut vm, .Add, mab, mac)?
+    let minus = negate(mut vm, a)?
+    let zero = binary(mut vm, .Add, a, minus)?
+    let up = step(mut vm, a, 1)?
+    let down = step(mut vm, up, -1)?
+    let not = bit_not(mut vm, a)?
+    let sum = binary(mut vm, .Add, not, up)?
+    eq(vm, ab, ba) && eq(vm, less, a) && eq(vm, mab, mba) && eq(vm, left, right) && is_zero(vm, zero) && !is_neg(vm, zero)
+        && eq(vm, down, a) && is_zero(vm, sum)
+}
+
+test "addition and multiplication form a ring" {
+    verify.property(seed: 1, trials: 800) { mut t =>
+        let vm = machine()
+        passes(try ring(mut vm, whole(mut t, 12), whole(mut t, 12), whole(mut t, 12)))
+    }
+}
+
+// Whether `q` and `r` are the quotient and remainder of `a` and `b`: a = q * b + r, r is smaller
+// than b, and r has the sign of a. Only one pair satisfies all three.
+fn divides(mut vm: js.Vm, a: js.Value, b: js.Value, q: js.Value, r: js.Value) -> bool fails { js.Error } {
+    let product = binary(mut vm, .Mul, q, b)?
+    let back = binary(mut vm, .Add, product, r)?
+    let size_r = if is_neg(vm, r) { negate(mut vm, r)? } else { r }
+    let size_b = if is_neg(vm, b) { negate(mut vm, b)? } else { b }
+    eq(vm, back, a) && order(vm, size_r, size_b) == .Less && (is_zero(vm, r) || is_neg(vm, r) == is_neg(vm, a))
+}
+
+// An `a` that is random, or next to a multiple of `b`.
+fn dividend(mut t: std.Tape, mut vm: js.Vm, b: js.Value) -> js.Value fails { js.Error } {
+    let a = whole(mut t, 14).value(mut vm)?
+    if t.bool() { return a }
+    let product = binary(mut vm, .Mul, a, b)?
+    match t.pick(3) {
+        0 => step(mut vm, product, 1)?,
+        1 => step(mut vm, product, -1)?,
+        _ => product,
+    }
+}
+
+fn division(mut t: std.Tape, extra: i32) -> bool fails { js.Error } {
+    let vm = machine()
+    let w = whole(mut t, 8)
+    if w.limbs.len() == 0 { w.limbs.push(3) }
+    let b = w.value(mut vm)?
+    let a = dividend(mut t, mut vm, b)?
+    let q = binary(mut vm, .Div, a, b)?
+    if extra != 0 && limb_count(vm, q) > 1 { q = step(mut vm, q, extra)? }
+    let r = binary(mut vm, .Mod, a, b)?
+    divides(mut vm, a, b, q, r)?
+}
+
+test "division satisfies a = q * b + r" {
+    verify.property(seed: 2, trials: 1500) { mut t => passes(try division(mut t, 0)) }
+}
+
+test "a quotient digit one too large is caught" {
+    let proof = verify.check(.{ name: "division", seed: 2, trials: 100 }) { mut t => passes(try division(mut t, 1)) }
+    verify.breaks("quotient", proof, .{}).assert_caught()
+}
+
+fn bits_agree(mut t: std.Tape) -> bool fails { js.Error } {
+    let vm = machine()
+    let a = whole(mut t, 8).value(mut vm)?
+    let b = whole(mut t, 8).value(mut vm)?
+    let and = binary(mut vm, .Band, a, b)?
+    let or = binary(mut vm, .Bor, a, b)?
+    let xor = binary(mut vm, .Bxor, a, b)?
+    let sum = binary(mut vm, .Add, a, b)?
+    let twice = binary(mut vm, .Add, and, or)?
+    let apart = binary(mut vm, .Sub, or, and)?
+    let k = t.pick(200)
+    let count = from_u64(mut vm, k, false)?
+    let two = from_u64(mut vm, 2, false)?
+    let scale = binary(mut vm, .Pow, two, count)?
+    let up = binary(mut vm, .Shl, a, count)?
+    let product = binary(mut vm, .Mul, a, scale)?
+    // A right shift floors: a = (a >> k) * 2^k + rest, with 0 <= rest < 2^k.
+    let down = binary(mut vm, .Sar, a, count)?
+    let whole_part = binary(mut vm, .Mul, down, scale)?
+    let rest = binary(mut vm, .Sub, a, whole_part)?
+    // The low k bits are that rest, and the signed form differs by 2^k or nothing.
+    let low = as_bits(mut vm, a, k, false)?
+    let signed = as_bits(mut vm, a, k, true)?
+    let gap = binary(mut vm, .Sub, low, signed)?
+    let half = if k > 0 && bits(vm, low) == k { eq(vm, gap, scale) } else { is_zero(vm, gap) }
+    eq(vm, sum, twice) && eq(vm, xor, apart) && eq(vm, up, product) && !is_neg(vm, rest) && order(vm, rest, scale) == .Less
+        && eq(vm, low, rest) && half
+}
+
+test "the bitwise operators agree with arithmetic" {
+    verify.property(seed: 3, trials: 1500) { mut t => passes(try bits_agree(mut t)) }
+}
+
+// A decimal number, least significant digit first: the schoolbook reference.
+fn decimal(limbs: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i = limbs.len() * 32
+    while i > 0 {
+        i -= 1
+        let carry = (limbs[i / 32] >> (i % 32).to_u32() & 1).to_u8()
+        for k in 0..out.len() {
+            let d = out[k] * 2 + carry
+            out[k] = d % 10
+            carry = d / 10
+        }
+        if carry > 0 { out.push(carry) }
+    }
+    out
+}
+
+fn slow_product(p: Pair) -> Vec<u8> {
+    let a = decimal(p.a.limbs)
+    let b = decimal(p.b.limbs)
+    let sums: Vec<u32> = Vec.filled(a.len() + b.len(), 0)
+    for i in 0..a.len() {
+        for j in 0..b.len() { sums[i + j] = sums[i + j] + a[i].to_u32() * b[j].to_u32() }
+    }
+    let digits: Vec<u8> = []
+    let carry: u32 = 0
+    for i in 0..sums.len() {
+        let x = sums[i] + carry
+        digits.push((x % 10).to_u8())
+        carry = x / 10
+    }
+    while digits.len() > 0 && digits[digits.len() - 1] == 0 { digits.truncate(digits.len() - 1) }
+    let out: Vec<u8> = []
+    if digits.len() == 0 {
+        out.push('0')
+        return out
+    }
+    if p.a.neg != p.b.neg { out.push('-') }
+    let i = digits.len()
+    while i > 0 {
+        i -= 1
+        out.push('0' + digits[i])
+    }
+    out
+}
+
+fn product(p: Pair) -> Vec<u8> fails { js.Error } {
+    let vm = machine()
+    let a = p.a.value(mut vm)?
+    let b = p.b.value(mut vm)?
+    let v = binary(mut vm, .Mul, a, b)?
+    let s = to_string(mut vm, v, 10)?
+    let out: Vec<u8> = []
+    out.push_bytes(vm.heap.narrow(s))
+    out
+}
+
+test "a product equals schoolbook decimal multiplication" (seed: u64) {
+    verify.compare<Pair, Vec<u8>>(
+        .{ name: "product", seed, trials: 100 },
+        { mut t: std.Tape => Pair { a: whole(mut t, 6), b: whole(mut t, 6) } },
+        { p: Pair => match move try product(p) { .Ok(x) => x, .Err(_) => [] } },
+        { p: Pair => slow_product(p) },
+    )
+}
+
+fn texts(mut t: std.Tape) -> bool fails { js.Error } {
+    let vm = machine()
+    let a = whole(mut t, 10).value(mut vm)?
+    let radix = t.uint_span(2, 36).to_u32()
+    let s = to_string(mut vm, a, radix)?
+    let from: u32 = if is_neg(vm, a) { 1 } else { 0 }
+    let whole_digits = digits(mut vm, s, from, vm.heap.str_len(s), radix, from == 1)?
+    if !(whole_digits is .Some(v) && eq(vm, v, a)) { return false }
+    let ten = to_string(mut vm, a, 10)?
+    let read = parse(mut vm, ten)?
+    if !(read is .Some(v) && eq(vm, v, a)) { return false }
+    // The nearest double of the value is the one its decimal text parses to.
+    let x = to_number(vm, a)
+    if x != js.number.from_string(vm.heap.units(ten)) { return false }
+    let b = from_number(mut vm, x)?
+    order_number(vm, b, x) == .Some(.Equal) && order_number(vm, a, x) == .Some(order(vm, a, b))
+}
+
+test "a value survives its text in any radix and orders with its double" {
+    verify.property(seed: 4, trials: 1500) { mut t => passes(try texts(mut t)) }
+}
+
+fn powers(mut t: std.Tape) -> bool fails { js.Error } {
+    let vm = machine()
+    let a = whole(mut t, 3).value(mut vm)?
+    let n = t.pick(12)
+    let e = from_u64(mut vm, n, false)?
+    let want = from_u64(mut vm, 1, false)?
+    for _ in 0..n { want = binary(mut vm, .Mul, want, a)? }
+    let got = binary(mut vm, .Pow, a, e)?
+    eq(vm, got, want)
+}
+
+test "a power equals repeated multiplication" {
+    verify.property(seed: 5, trials: 500) { mut t => passes(try powers(mut t)) }
+}
+
+test "parse takes any units" (seed: u64, mut t: std.Tape) {
+    let set = b"0123456789abcdefxXoObBn+- \t\xA0_."
+    let text: Vec<u8> = []
+    for _ in 0..t.pick(60) { text.push(set[t.pick(set.len())]) }
+    let vm = machine()
+    let s = vm.heap.latin1(text)?
+    let v = parse(mut vm, s)?
+    let x = js.number.from_string(vm.heap.units(s))
+    // Text that is a BigInt is a number too, and the same one.
+    if v is .Some(big) { assert to_number(vm, big) == x }
+}

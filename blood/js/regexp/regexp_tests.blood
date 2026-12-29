@@ -1,0 +1,489 @@
+namespace js.regexp
+
+// Each row holds a pattern, its flags, and the hexadecimal bytes of its program or the text of its
+// SyntaxError, as compile of src/regexp.zig at 6818f0cd returned them to a Zig program.
+const PROGRAMS: [(str, str, str); 22] = [
+    ("", "", "000100000100000000000000727a653100"),
+    ("a|b|cd", "", "000100002d00000000000000727a65310a1b0000000a0b0000000100610000000c060000000100620000000c0c00000001006300000001006400000000"),
+    ("(a+)*b", "i", "020202004600000000000000727a65311000001100000100000000ffffff7f2c000000120100090101080200140101000000ffffff7f060000000102410000000803001300000100000000c4ffffff01024200000000"),
+    ("\\d{2,3}?x", "", "000100002100000000000000727a6531140002000000030000000c00000004000100300000003900000001007800000000"),
+    ("(?<year>\\d+)-(?<m>[a-f]*)\\k<year>", "u", "100300004b00000007000000727a6531080200140301000000ffffff7f0c00000004000100300000003900000008030001002d000000080400140100000000ffffff7f0c0000000400010061000000660000000805000d0001010079656172006d00"),
+    ("(?<=ab(c))d(?!e)", "", "000200003300000000000000727a65310e00190000000803000101630000000802000101620000000101610000000f0100640000000e04070000000100650000000f00"),
+    ("[^\\w\\s-]+", "g", "010100009300000000000000727a6531140301000000ffffff7f840000000400100000000000080000000e0000001f000000210000002c0000002e0000002f0000003a000000400000005b0000005e00000060000000600000007b0000009f000000a10000007f16000081160000ff1f00000b200000272000002a2000002e200000302000005e20000060200000ff2f000001300000fefe000000ff0000ffff100000"),
+    ("[\\w--[a-f]]", "v", "800100002500000000000000727a6531040004003000000039000000410000005a0000005f0000005f000000670000007a00000000"),
+    ("[\\q{abc|d|}&&[\\q{abc}]]", "v", "800100001300000000000000727a653101006100000001006200000001006300000000"),
+    ("^(?i:x)$$.", "ms", "0c0100000d00000000000000727a653105080102580000000608020000"),
+    ("\\b\\B\\1(z)", "", "000200001500000000000000727a6531070007040d00010108020001007a00000008030000"),
+    ("(x){0}a+", "", "000200001500000000000000727a6531140301000000ffffff7f0600000001006100000000"),
+    ("(?:a|){2,}", "y", "200102003300000000000000727a65311000001100000102000000ffffff7f1f0000001201000a0b0000000100610000000c000000001300000102000000d1ffffff00"),
+    ("[\\u{1F600}-\\u{1F64F}]", "u", "100100000d00000000000000727a65310400010000f601004ff6010000"),
+    ("\\u017f", "iu", "120100000700000000000000727a653101025300000000"),
+    ("(", "", "expecting ')'"),
+    ("a**", "", "nothing to repeat"),
+    ("[b-a]", "", "invalid class range"),
+    ("\\u{110000}", "u", "invalid escape sequence in regular expression"),
+    ("(?<a>x)(?<a>y)", "", "duplicate group name"),
+    ("a{2,1}", "", "invalid repetition count"),
+    ("\\p{Foo}", "u", "unknown unicode property name"),
+]
+
+fn hex(bytes: [u8]) -> Vec<u8> {
+    let set = b"0123456789abcdef"
+    let out: Vec<u8> = []
+    for i in 0..bytes.len() {
+        out.push(set[(bytes[i] >> 4).to_u64()])
+        out.push(set[(bytes[i] & 15).to_u64()])
+    }
+    out
+}
+
+test "programs hold the bytes of the Zig engine" {
+    for i in 0..PROGRAMS.len() {
+        let row = PROGRAMS[i]
+        let flags = parse_flags(row.1) ?? Flags { bits: 0 }
+        let got: Vec<u8> = match move compile(js.Units.narrow(row.0), flags) {
+            .Ok(program) => hex(program),
+            .Err(text) => std.bytes.of_str(text),
+        }
+        assert std.bytes.eq(got, row.2)
+    }
+}
+
+test "flags parse once each and never u with v" {
+    assert parse_flags("dgimsuy") == .Some(Flags { bits: 127 })
+    assert parse_flags("v") == .Some(Flags { bits: UNICODE_SETS })
+    assert parse_flags("") == .Some(Flags { bits: 0 })
+    assert parse_flags("gg") == .None
+    assert parse_flags("uv") == .None
+    assert parse_flags("x") == .None
+}
+
+// A pattern as a tree, in one list with children named by their index.
+@derive(Copy)
+enum Node {
+    Empty
+    Char { c: u8 }
+    Any
+    Class { low: u8, high: u8, other: u8, invert: bool }
+    Start
+    End
+    Word { invert: bool }
+    Seq { a: u64, b: u64 }
+    Alt { a: u64, b: u64 }
+    Capture { group: u64, a: u64 }
+    Look { behind: bool, invert: bool, a: u64 }
+    Repeat { a: u64, min: u64, max: u64, greedy: bool }
+    // The group modulo the group count of the whole pattern, which no node knows yet.
+    Back { pick: u64 }
+}
+
+const MANY: u64 = 1000
+const LETTERS: [u8; 6] = b"abcAB\n"
+
+struct Tree { nodes: Vec<Node>, groups: u64, icase: bool, multiline: bool, dot_all: bool }
+
+fn Tree.add(mut r: Tree, n: Node) -> u64 {
+    r.nodes.push(n)
+    r.nodes.len() - 1
+}
+
+// Groups count by their opening parenthesis, so a group takes its number before its body.
+fn Tree.grow(mut r: Tree, mut t: std.Tape, depth: u64) -> u64 {
+    let kind = if depth == 0 { t.pick(7) } else { t.pick(16) }
+    match kind {
+        0 => r.add(.Char { c: LETTERS[t.pick(6)] }),
+        1 => r.add(.Char { c: LETTERS[t.pick(3)] }),
+        2 => r.add(.Any),
+        3 => {
+            let low = LETTERS[t.pick(3)]
+            r.add(.Class { low, high: low + t.pick(2).to_u8(), other: LETTERS[t.pick(6)], invert: t.bool() })
+        },
+        4 => r.add(if t.bool() { .Start } else { .End }),
+        5 => r.add(.Word { invert: t.bool() }),
+        6 => r.add(if t.bool() { .Empty } else { .Back { pick: t.pick(4) } }),
+        7 | 8 | 9 => {
+            let a = r.grow(mut t, depth - 1)
+            let b = r.grow(mut t, depth - 1)
+            r.add(.Seq { a, b })
+        },
+        10 => {
+            let a = r.grow(mut t, depth - 1)
+            let b = r.grow(mut t, depth - 1)
+            r.add(.Alt { a, b })
+        },
+        11 | 12 => {
+            r.groups += 1
+            let group = r.groups
+            let a = r.grow(mut t, depth - 1)
+            r.add(.Capture { group, a })
+        },
+        13 => {
+            let behind = t.bool()
+            let invert = t.bool()
+            let a = r.grow(mut t, depth - 1)
+            r.add(.Look { behind, invert, a })
+        },
+        _ => {
+            let a = r.grow(mut t, depth - 1)
+            let min = t.pick(3)
+            let max = if t.bool() { MANY } else { min + t.pick(3) }
+            r.add(.Repeat { a, min, max, greedy: t.bool() })
+        },
+    }
+}
+
+fn push_char(mut out: Vec<u8>, c: u8) {
+    if c == '\n' { out.push_bytes("\\n") } else { out.push(c) }
+}
+
+fn push_int(mut out: Vec<u8>, n: u64) { out.push_bytes(std.bytes.of_str("$n")) }
+
+fn Tree.write(r: Tree, at: u64, mut out: Vec<u8>) {
+    match r.nodes[at] {
+        .Empty => out.push_bytes("(?:)"),
+        .Char { c } => push_char(mut out, c),
+        .Any => out.push('.'),
+        .Class { low, high, other, invert } => {
+            out.push('[')
+            if invert { out.push('^') }
+            out.push(low)
+            out.push('-')
+            out.push(high)
+            push_char(mut out, other)
+            out.push(']')
+        },
+        .Start => out.push('^'),
+        .End => out.push('$'),
+        .Word { invert } => out.push_bytes(if invert { "\\B" } else { "\\b" }),
+        .Seq { a, b } => {
+            r.write(a, mut out)
+            r.write(b, mut out)
+        },
+        .Alt { a, b } => {
+            out.push_bytes("(?:")
+            r.write(a, mut out)
+            out.push('|')
+            r.write(b, mut out)
+            out.push(')')
+        },
+        .Capture { group: _, a } => {
+            out.push('(')
+            r.write(a, mut out)
+            out.push(')')
+        },
+        .Look { behind, invert, a } => {
+            out.push_bytes(if behind { "(?<" } else { "(?" })
+            out.push(if invert { '!' } else { '=' })
+            r.write(a, mut out)
+            out.push(')')
+        },
+        .Repeat { a, min, max, greedy } => {
+            // One character repeats bare, which compiles to another instruction than a group.
+            let bare = match r.nodes[a] {
+                .Char { .. } => true,
+                .Any => true,
+                .Class { .. } => true,
+                _ => false,
+            }
+            if !bare { out.push_bytes("(?:") }
+            r.write(a, mut out)
+            if !bare { out.push(')') }
+            out.push('{')
+            push_int(mut out, min)
+            out.push(',')
+            if max != MANY { push_int(mut out, max) }
+            out.push('}')
+            if !greedy { out.push('?') }
+        },
+        .Back { pick } => {
+            if r.groups == 0 { out.push_bytes("(?:)") } else {
+                out.push('\\')
+                push_int(mut out, 1 + pick % r.groups)
+                // Keeps a later digit out of the number.
+                out.push_bytes("(?:)")
+            }
+        },
+    }
+}
+
+// The reference matcher: every way a node matches from a state, in the order that ECMA-262's
+// backtracking tries them. `caps` holds a start and an end for each group, or -1.
+struct State { pos: u64, caps: Vec<i32> }
+
+fn State.twin(s: State) -> State { State { pos: s.pos, caps: s.caps.clone() } }
+
+struct Slow { left: u64, text: Vec<u8> }
+
+fn fold(c: u8, icase: bool) -> u8 { if icase && c >= 'a' && c <= 'z' { c - 32 } else { c } }
+
+fn word(text: [u8], i: u64) -> bool { i < text.len() && text[i] != '\n' }
+
+fn Tree.accepts(r: Tree, n: Node, c: u8) -> bool {
+    match n {
+        .Char { c: want } => fold(c, r.icase) == fold(want, r.icase),
+        .Any => r.dot_all || c != '\n',
+        .Class { low, high, other, invert } => {
+            let found = fold(c, r.icase) == fold(other, r.icase)
+            for x in low..high + 1 { found = found || fold(c, r.icase) == fold(x, r.icase) }
+            found != invert
+        },
+        _ => false,
+    }
+}
+
+fn Tree.ways(r: Tree, mut m: Slow, at: u64, s: State, back: bool) -> Vec<State> {
+    let out: Vec<State> = []
+    if m.left == 0 { return out }
+    m.left -= 1
+    let n = m.text.len()
+    match r.nodes[at] {
+        .Empty => out.push(s.twin()),
+        .Start => {
+            if s.pos == 0 || (r.multiline && m.text[s.pos - 1] == '\n') { out.push(s.twin()) }
+        },
+        .End => {
+            if s.pos == n || (r.multiline && m.text[s.pos] == '\n') { out.push(s.twin()) }
+        },
+        .Word { invert } => {
+            let left = s.pos > 0 && word(m.text, s.pos - 1)
+            if (left != word(m.text, s.pos)) != invert { out.push(s.twin()) }
+        },
+        .Seq { a, b } => {
+            let first = r.ways(mut m, if back { b } else { a }, s, back)
+            for i in 0..first.len() { out.append_move(r.ways(mut m, if back { a } else { b }, first[i], back)) }
+        },
+        .Alt { a, b } => {
+            out = r.ways(mut m, a, s, back)
+            out.append_move(r.ways(mut m, b, s, back))
+        },
+        .Capture { group, a } => {
+            out = r.ways(mut m, a, s, back)
+            for i in 0..out.len() {
+                let end = out[i].pos
+                out[i].caps[2 * group] = std.num.min(s.pos, end).to_i32()
+                out[i].caps[2 * group + 1] = std.num.max(s.pos, end).to_i32()
+            }
+        },
+        .Look { behind, invert, a } => {
+            let found = r.ways(mut m, a, s, behind)
+            if found.len() == 0 && invert { out.push(s.twin()) }
+            if found.len() > 0 && !invert { out.push(State { pos: s.pos, caps: found[0].caps.clone() }) }
+        },
+        .Repeat { a, min, max, greedy } => out = r.repeat(mut m, a, min, max, greedy, s, back),
+        .Back { pick } => {
+            if r.groups == 0 {
+                out.push(s.twin())
+                return out
+            }
+            let g = 1 + pick % r.groups
+            let from = s.caps[2 * g]
+            let len = if from < 0 { 0 } else { (s.caps[2 * g + 1] - from).to_u64() }
+            if if back { s.pos < len } else { n - s.pos < len } { return out }
+            let start = if back { s.pos - len } else { s.pos }
+            for i in 0..len {
+                if fold(m.text[start + i], r.icase) != fold(m.text[from.to_u64() + i], r.icase) { return out }
+            }
+            let next = s.twin()
+            next.pos = if back { start } else { start + len }
+            out.push(next)
+        },
+        _ => {
+            if if back { s.pos > 0 } else { s.pos < n } {
+                let i = if back { s.pos - 1 } else { s.pos }
+                if r.accepts(r.nodes[at], m.text[i]) {
+                    let next = s.twin()
+                    next.pos = if back { i } else { i + 1 }
+                    out.push(next)
+                }
+            }
+        },
+    }
+    out
+}
+
+// RepeatMatcher: an iteration starts with its groups unset, and one past `min` that matches
+// nothing fails.
+fn Tree.repeat(r: Tree, mut m: Slow, a: u64, min: u64, max: u64, greedy: bool, s: State, back: bool) -> Vec<State> {
+    let out: Vec<State> = []
+    if max == 0 {
+        out.push(s.twin())
+        return out
+    }
+    let fresh = s.twin()
+    r.unset(a, mut fresh.caps)
+    let deeper: Vec<State> = []
+    let once = r.ways(mut m, a, fresh, back)
+    for i in 0..once.len() {
+        if min == 0 && once[i].pos == s.pos { continue }
+        let less = if max == MANY { MANY } else { max - 1 }
+        deeper.append_move(r.repeat(mut m, a, if min == 0 { 0 } else { min - 1 }, less, greedy, once[i], back))
+    }
+    if min > 0 { return deeper }
+    if greedy {
+        deeper.push(s.twin())
+        return deeper
+    }
+    out.push(s.twin())
+    out.append_move(deeper)
+    out
+}
+
+fn Tree.unset(r: Tree, at: u64, mut caps: Vec<i32>) {
+    match r.nodes[at] {
+        .Seq { a, b } | .Alt { a, b } => {
+            r.unset(a, mut caps)
+            r.unset(b, mut caps)
+        },
+        .Capture { group, a } => {
+            caps[2 * group] = -1
+            caps[2 * group + 1] = -1
+            r.unset(a, mut caps)
+        },
+        .Look { a, .. } => r.unset(a, mut caps),
+        .Repeat { a, .. } => r.unset(a, mut caps),
+        _ => {},
+    }
+}
+
+// The first match at or after `start`: its captures, an empty list for no match, or none when the
+// reference gave up.
+fn Tree.search(r: Tree, root: u64, text: [u8], start: u64) -> Option<Vec<i32>> {
+    let m = Slow { left: 20000, text: text.to_vec() }
+    for at in start..text.len() + 1 {
+        let s = State { pos: at, caps: Vec.filled(2 * r.groups + 2, -1) }
+        let found = r.ways(mut m, root, s, false)
+        if m.left == 0 { return .None }
+        if found.len() > 0 {
+            found[0].caps[0] = at.to_i32()
+            found[0].caps[1] = found[0].pos.to_i32()
+            return .Some(found[0].caps.clone())
+        }
+    }
+    .Some([])
+}
+
+fn widened(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..text.len() {
+        out.push(text[i])
+        out.push(0)
+    }
+    out
+}
+
+fn fast(program: [u8], input: js.Units, start: u32, lead: Option<First>) -> Option<Vec<i32>> {
+    let caps: Vec<i32> = Vec.filled(2 * group_count(program).to_u64() + 2, 7)
+    let scratch: Vec<u8> = []
+    let steps: u64 = 1000000
+    match exec(program, input, start, lead, 1 << 20, mut caps, mut scratch, mut steps) {
+        .Match => .Some(caps),
+        .NoMatch => .Some([]),
+        _ => .None,
+    }
+}
+
+// Runs one random pattern on one random subject through the reference and the matcher, on narrow
+// and wide units and with and without the lead, which all agree. `bend` changes the subject.
+fn agrees(mut t: std.Tape, bend: bool) -> bool {
+    let r = Tree { nodes: [], groups: 0, icase: t.pick(4) == 0, multiline: t.pick(3) == 0, dot_all: t.pick(3) == 0 }
+    let root = r.grow(mut t, 4)
+    let pattern: Vec<u8> = []
+    r.write(root, mut pattern)
+    let text: Vec<u8> = []
+    for _ in 0..t.pick(9) { text.push(LETTERS[t.pick(6)]) }
+    let start = t.pick(text.len() + 1)
+    let bits = (if r.icase { IGNORE_CASE } else { 0 }) | (if r.multiline { MULTILINE } else { 0 }) | if r.dot_all { DOT_ALL } else { 0 }
+    let program: Vec<u8> = []
+    match move compile(js.Units.narrow(pattern), Flags { bits }) {
+        .Ok(p) => program = p,
+        .Err(_) => return false,
+    }
+    let want = r.search(root, text, start)
+    t.assume(want is .Some(_))
+    if want is .None { return true }
+    let lead = lead_of(program)
+    if bend && text.len() > 0 { text[0] = if text[0] == 'a' { 'b' } else { 'a' } }
+    let wide = widened(text)
+    fast(program, js.Units.narrow(text), start.to_u32(), lead) == want
+        && fast(program, js.Units.narrow(text), start.to_u32(), .None) == want
+        && fast(program, js.Units { bytes: wide, wide: true }, start.to_u32(), .None) == want
+}
+
+test "the matcher equals a naive backtracking reference" {
+    verify.property(seed: 1, trials: 40000) { mut t => agrees(mut t, false) }
+}
+
+test "a matcher that misreads the first unit is caught" {
+    let proof = verify.check(.{ name: "matcher", seed: 1, trials: 300 }) { mut t => agrees(mut t, true) }
+    verify.breaks("first unit", proof, .{}).assert_caught()
+}
+
+// Whether the code is a run of whole instructions whose jumps land on instructions, whose captures
+// and registers exist, and whose last instruction ends the match.
+fn well_formed(program: [u8]) -> bool {
+    let h = header_of(program)
+    let code = code_of(program, h)
+    let end = code.len().to_u32()
+    let starts: Vec<bool> = Vec.filled(code.len() + 1, false)
+    let targets: Vec<u32> = []
+    let pc: u32 = 0
+    let last = OP_MATCH
+    while pc < end {
+        starts[pc.to_u64()] = true
+        let len = instr_len(code, pc)
+        if len == 0 || len > end - pc { return false }
+        last = code[pc.to_u64()]
+        match last {
+            OP_SPLIT_NEXT | OP_SPLIT_GOTO | OP_GOTO => targets.push(target(code, pc + 1, pc + 5)),
+            OP_LOOK => targets.push(target(code, pc + 2, pc + 6)),
+            OP_LOOP_HEAD => {
+                if read_u16(code, pc + 1) + 2 > h.regs { return false }
+                targets.push(target(code, pc + 12, pc + 16))
+            },
+            OP_LOOP_TAIL => targets.push(target(code, pc + 8, pc + 12)),
+            OP_SAVE => {
+                if read_u16(code, pc + 1) >= 2 * h.groups { return false }
+            },
+            _ => {},
+        }
+        pc += len
+    }
+    for i in 0..targets.len() {
+        if targets[i] >= end || !starts[targets[i].to_u64()] { return false }
+    }
+    last == OP_MATCH
+}
+
+test "compile and exec take any pattern" (seed: u64, mut t: std.Tape) {
+    let pieces: [str; 40] = [
+        "(", ")", "(?:", "(?=", "(?<=", "(?<!", "(?<n>", "\\k<n>", "|", "[", "]", "[^", "-", "&&", "--", "\\q{ab|c}", "*", "+?",
+        "{2,3}", "{", "}", "a", "b-", "\\1", "\\12", "\\x6", "\\u0061", "\\u{61}", "\\c", "\\w", "\\S", "\\p{Lu}", "\\P{Nd}", "^", "$",
+        "\\b", ".", "(?i:", "\\", ",",
+    ]
+    let pattern: Vec<u8> = []
+    for _ in 0..t.pick(24) {
+        if t.pick(8) == 0 { pattern.push(t.pick(256).to_u8()) } else { pattern.push_bytes(pieces[t.pick(40)]) }
+    }
+    let wide = t.pick(8) == 0 && pattern.len() % 2 == 0
+    let flags = t.pick(256).to_u8()
+    if flags & 144 == 144 { flags = flags & 127 }
+    match move compile(js.Units { bytes: pattern, wide }, Flags { bits: flags }) {
+        .Err(text) => assert text.len() > 0,
+        .Ok(program) => {
+            assert well_formed(program)
+            let text = t.bytes(24)
+            let caps: Vec<i32> = Vec.filled(2 * group_count(program).to_u64() + 2, 7)
+            let scratch: Vec<u8> = []
+            let steps = t.pick(5000)
+            let limit = t.pick(4096).to_u32()
+            let start = t.pick(text.len() + 1).to_u32()
+            let input = js.Units { bytes: text, wide: t.bool() && text.len() % 2 == 0 }
+            let result = exec(program, input, start, lead_of(program), limit, mut caps, mut scratch, mut steps)
+            assert scratch.len() <= limit.to_u64()
+            if result == .Match {
+                assert caps[1] >= caps[0]
+                for i in 0..caps.len() { assert caps[i] >= -1 && caps[i] <= input.len().to_i32() }
+            }
+        },
+    }
+}
