@@ -1,10 +1,10 @@
 namespace js.compiler
 
-// CORPUS holds what src/compiler.zig at eafbc1c3 wrote, recorded by a Zig program that compiled
+// CORPUS holds what src/compiler.zig at 22157f2f wrote, recorded by a Zig program that compiled
 // each source on an empty heap: as a classic script, an async script with imports, a module, a
 // TypeScript module, and a module for a linker. A number is the FNV-1a hash of every heap byte
 // and then the linker's entries, or of `message@position` for a source it refused.
-const CORPUS: [(str, [u64; 5]); 103] = [
+const CORPUS: [(str, [u64; 5]); 111] = [
     ("var {a, b: [c, ...d], ...e} = f(), [g = 1] = h",
         [0x4cc0b6dc35eca154, 0x8f748248d9692d9d, 0xc014a802a4767c01, 0xc014a802a4767c01, 0xdd004ab8b77b9db0]),
     ("for (const [k, v] of m) { fns.push(() => k + v) }",
@@ -211,6 +211,22 @@ const CORPUS: [(str, [u64; 5]); 103] = [
         [0xd75d3a2560d034ea, 0x3023c399877db076, 0xf6fcc7a1e48e8b57, 0xf6fcc7a1e48e8b57, 0xa05921696d0572ae]),
     ("for (o[/]/.source] of xs) ; for (o[i++ / 5 + ']'] in xs) ;",
         [0x9c295e5f3a026463, 0x8ba3d96f28327559, 0x2720d26e3364f022, 0x2720d26e3364f022, 0x3ab934192980284c]),
+    ("try { x = i++ / 2; y = this.if / 3; z = o?.with(8) / 2 } catch {} for (; ; t = i-- / 2) ;",
+        [0xadb4d78719001472, 0x2594337a29902010, 0xc9855420523e2491, 0xc9855420523e2491, 0xa9d62abacca993ea]),
+    ("class H { #n = 4; run() { try { return this.#n / 2 } finally {} for (o[this.#n / 2] of [a]) ; } }",
+        [0x50099574f499572a, 0x32782ecf83f9c6a1, 0x862c06c4ff6e6579, 0x862c06c4ff6e6579, 0xb999acd21acadaac]),
+    ("[a = /]/, { b = /}\"/ }] = []; ([a = /[)]/]) => a; for (const { y = /}'/ } of xs) ;",
+        [0x3b792135391f4e91, 0x594f1987c22ebf3a, 0x386a69d7ee6a180a, 0x386a69d7ee6a180a, 0x208caf932eb206e9]),
+    ("[a = {} / 2, b = function () { if (1) /]/.test('') }] = []; for ([{} / 2, n][1].k of xs) ;",
+        [0x59e1d8a5a61ba323, 0xb1fd755aa818df6b, 0xe0b2947867927f99, 0xe0b2947867927f99, 0x15c37fafeaacf757]),
+    ("for (o[`$${i}` / 2] of xs) ; try { `$${a}` / 2; x\n++/]}/.lastIndex } catch {}",
+        [0xad5836872e45a970, 0x6979a369a22f41cc, 0x3b7f7c29e5a83a4f, 0x3b7f7c29e5a83a4f, 0x16effce91a2a3f6d]),
+    ("try { yield / 2 } catch {}",
+        [0xe7a3b3ca4f353bb0, 0xe7a3b3ca4f353bb0, 0xe7a3b3ca4f353bb0, 0xe7a3b3ca4f353bb0, 0xe7a3b3ca4f353bb0]),
+    ("[a = function () {} / 2] = []",
+        [0x04709591a024f722, 0x04709591a024f722, 0x04709591a024f722, 0x04709591a024f722, 0x04709591a024f722]),
+    ("try { public / 2; let_ / 3 } catch {}",
+        [0x96259106c67ddef9, 0x697caa0ba2e86751, 0x697caa0ba2e86751, 0x697caa0ba2e86751, 0x697caa0ba2e86751]),
 ]
 
 const FORMS: u64 = 5
