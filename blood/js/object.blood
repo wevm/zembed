@@ -1,0 +1,12 @@
+// Stub of the port of src/object.zig at 6818f0cd.
+namespace js.object
+
+pub fn has_own(mut vm: js.Vm, v: js.Value, k: u32) -> bool fails { js.Error } {
+    assert false
+    false
+}
+
+pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}

@@ -1,0 +1,835 @@
+// Ports the property operations of src/vm.zig at 6818f0cd.
+namespace js
+
+/// Property flags: hidden from enumeration, read-only, an accessor whose value is an `Accessor`
+/// object, or a private name (`#x`) that only private operations reach.
+pub const PROP_HIDDEN: u32 = 1
+pub const PROP_READONLY: u32 = 2
+pub const PROP_ACCESSOR: u32 = 4
+pub const PROP_PRIVATE: u32 = 8
+pub const PROP_NONCONFIG: u32 = 16
+/// A mapped arguments index holds the parameter's binding cell until it disconnects.
+pub const PROP_MAPPED: u32 = 32
+
+/// How many properties object `at` has in its table.
+@inline
+pub fn Vm.prop_count(vm: Vm, at: u32) -> u32 {
+    let o = vm.heap.obj(at)
+    if o.props == 0 { 0 } else { o.count }
+}
+
+/// Entry `i` of object `at`'s property table.
+@inline
+pub fn Vm.prop(vm: Vm, at: u32, i: u32) -> Prop {
+    let o = vm.heap.obj(at)
+    assert i < o.count
+    vm.heap.prop(o.props, i)
+}
+
+@inline
+pub fn Vm.put_prop(mut vm: Vm, at: u32, i: u32, p: Prop) {
+    let o = vm.heap.obj(at)
+    assert i < o.count
+    vm.heap.put_prop(o.props, i, p)
+}
+
+/// The value of data property `p`, through its binding cell for a mapped argument.
+@inline
+pub fn Vm.data_value(vm: Vm, p: Prop) -> Value {
+    if p.flags & PROP_MAPPED != 0 { vm.obj(p.value).value } else { p.value }
+}
+
+/// Separates layouts with different field counts. A hit still checks the key and flags.
+@inline
+@overflow(wrap)
+pub fn own_slot(k: u32, count: u32) -> u32 { ((k + count) * 0x9E37_79B1) >> 24 }
+
+/// The index of own property `k` of object `at`, not counting private names. Keys are unique
+/// within an object, so a guessed index whose entry has key `k` is the only match.
+@inline
+pub fn Vm.find_own(mut vm: Vm, at: u32, k: u32) -> Option<u32> {
+    let o = vm.heap.obj(at)
+    if o.props == 0 { return .None }
+    let guess = vm.own_cache[own_slot(k, o.count).to_u64()]
+    if guess < o.count {
+        let p = vm.heap.prop(o.props, guess)
+        if p.key == k && p.flags & PROP_PRIVATE == 0 && !vm.heap.is_sym(k) { return .Some(guess) }
+    }
+    vm.scan_own(at, k)
+}
+
+@inline(never)
+fn Vm.scan_own(mut vm: Vm, at: u32, k: u32) -> Option<u32> {
+    let o = vm.heap.obj(at)
+    let slot = own_slot(k, o.count).to_u64()
+    let guess = vm.own_cache[slot]
+    if guess < o.count {
+        let p = vm.heap.prop(o.props, guess)
+        if p.flags & PROP_PRIVATE == 0 && vm.heap.str_eq(p.key, k) { return .Some(guess) }
+    }
+    let end = o.count
+    if o.count >= 64 && o.class == .Plain {
+        if vm.array_index(k) is .Some(index) {
+            let start = vm.index_start(at, o)
+            if index < o.count - start {
+                let i = start + index
+                if vm.heap.prop(o.props, i).flags & PROP_PRIVATE == 0 { return .Some(i) }
+            }
+            end = start
+        }
+    }
+    for i in 0..end {
+        let p = vm.heap.prop(o.props, i)
+        if p.flags & PROP_PRIVATE != 0 { continue }
+        if vm.heap.str_eq(p.key, k) {
+            vm.own_cache[slot] = i
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Where the table's suffix of keys 0, 1, ... starts, in which each index names its slot. A
+/// deletion shifts entries, and a collection can reuse the owner's offset.
+fn Vm.index_start(mut vm: Vm, at: u32, o: Object) -> u32 {
+    let run = vm.indices
+    if run.owner != at || run.epoch != vm.collections {
+        run = IndexRun { owner: at, epoch: vm.collections, first: 0, end: 0 }
+    }
+    assert run.first <= run.end
+    assert run.end <= o.count
+    while run.end < o.count {
+        let key = vm.heap.prop(o.props, run.end).key
+        if !(vm.array_index(key) is .Some(x) && x == run.end - run.first) { run.first = run.end + 1 }
+        run.end += 1
+    }
+    vm.indices = run
+    run.first
+}
+
+/// The index of private name `k` (with its `#`) on object `at`.
+pub fn Vm.find_private(vm: Vm, at: u32, k: u32) -> Option<u32> {
+    for i in 0..vm.prop_count(at) {
+        let p = vm.prop(at, i)
+        if p.flags & PROP_PRIVATE != 0 && vm.heap.str_eq(p.key, k) { return .Some(i) }
+    }
+    .None
+}
+
+/// Defines own accessor `k` of `target`, keeping the other half of an accessor already there.
+pub fn Vm.define_accessor(
+    mut vm: Vm,
+    target: Value,
+    k: u32,
+    getter: Option<Value>,
+    setter: Option<Value>,
+    flags: u32,
+) fails { Error } {
+    assert target.is_object()
+    assert getter.is_some() || setter.is_some()
+    let at = target.payload()
+    let get = getter ?? UNDEFINED
+    let set: u32 = 0
+    if setter is .Some(s) && s != UNDEFINED { set = s.payload() }
+    // A private accessor's other half is a private property, which `find_own` skips.
+    let is_private = flags & PROP_PRIVATE != 0
+    let existing = if is_private { vm.find_private(at, k) } else { vm.find_own(at, k) }
+    if existing is .Some(i) {
+        let p = vm.prop(at, i)
+        if p.flags & PROP_ACCESSOR != 0 {
+            let old = vm.obj(p.value)
+            if getter.is_none() { get = old.value }
+            if setter.is_none() { set = old.a }
+        }
+    }
+    let acc = vm.new_object(0, .Accessor)?
+    vm.heap.set_value(acc.payload(), get)
+    vm.heap.set_a(acc.payload(), set)
+    let replaced = false
+    if is_private && existing is .Some(i) {
+        vm.put_prop(at, i, Prop { key: vm.prop(at, i).key, flags: flags | PROP_ACCESSOR, value: acc })
+        replaced = true
+    }
+    if !replaced { vm.set_own(target, k, acc, flags | PROP_ACCESSOR)? }
+    vm.heap.set_bits(at, vm.obj(target).bits | HAS_ACCESSOR)
+}
+
+/// The accessor or proxy that handles a write. An inherited typed array returns undefined for an
+/// absent numeric key: the write succeeds without a property on the receiver.
+pub fn Vm.find_setter(mut vm: Vm, base: Value, k: u32) -> Option<Value> {
+    let first = vm.proto_start(base)
+    let at = first
+    let depth: u32 = 0
+    while at != 0 && depth < MAX_CHAIN {
+        depth += 1
+        let o = vm.heap.obj(at)
+        // A proxy decides the assignment with its `set` trap, which the caller runs.
+        if o.class == .Proxy { return .Some(Value.object(at)) }
+        if o.class == .Typed {
+            if js.typed.numeric_key(vm, k) is .Some(x) {
+                if at != first && js.typed.valid_index(vm, Value.object(at), x).is_none() {
+                    return .Some(UNDEFINED)
+                }
+                return .None
+            }
+        }
+        // Array length and buffered elements are own data properties.
+        if o.class == .Array {
+            if vm.heap.str_is(k, "length") { return .None }
+            if vm.array_index(k) is .Some(i) {
+                if i < o.buffered() && vm.heap.value_at(o.a, i) != HOLE { return .None }
+            }
+        }
+        if o.bits & HAS_ACCESSOR != 0 || at == first {
+            if vm.find_own(at, k) is .Some(i) {
+                let p = vm.prop(at, i)
+                return if p.flags & PROP_ACCESSOR != 0 { .Some(p.value) } else { .None }
+            }
+        }
+        at = o.proto
+    }
+    .None
+}
+
+/// Where a property walk from `base` starts: the object itself, or a primitive's prototype.
+fn Vm.proto_start(vm: Vm, base: Value) -> u32 {
+    match base.tag() {
+        .Object => base.payload(),
+        .Number => vm.realm.number,
+        .String => vm.realm.string,
+        .Boolean => vm.realm.boolean,
+        .Symbol => vm.realm.symbol,
+        .BigInt => vm.realm.bigint,
+        .Undefined | .Null | .Hole => 0,
+    }
+}
+
+/// Defines or overwrites own data property `k` of `target`.
+pub fn Vm.set_own(mut vm: Vm, target: Value, k: u32, v: Value, flags: u32) fails { Error } {
+    let at = target.payload()
+    if vm.find_own(at, k) is .Some(i) {
+        vm.put_prop(at, i, Prop { key: vm.prop(at, i).key, flags, value: v })
+        return
+    }
+    let o = vm.heap.obj(at)
+    let room = vm.heap.capacity(at)
+    let props = o.props
+    if o.count == room {
+        let cap = std.num.max(4, room * 2)
+        props = vm.heap.raw_cell(RAW_PROPS, cap * PROP_SIZE)?
+        if o.count > 0 { vm.heap.move_bytes(props + 16, o.props + 16, o.count * PROP_SIZE) }
+        // An inline table's bytes become `value` and `d` again, which a collection reads.
+        if o.props == at + INLINE_PROPS {
+            vm.heap.set_value(at, UNDEFINED)
+            vm.heap.set_d(at, 0)
+            vm.heap.set_pad2(at, 0)
+        }
+        vm.heap.set_props(at, props)
+        vm.heap.set_cap(at, cap)
+    }
+    if at == vm.realm.object && vm.array_index(k).is_some() { vm.heap.set_bits(at, o.bits | INDEXED) }
+    vm.heap.set_count(at, o.count + 1)
+    assert o.count < vm.heap.capacity(at)
+    vm.heap.put_prop(props, o.count, Prop { key: k, flags, value: v })
+}
+
+/// Removes own property `k` of object `at`, keeping the order of the rest.
+pub fn Vm.delete_own(mut vm: Vm, at: u32, k: u32) {
+    let .Some(i) = vm.find_own(at, k) else { return }
+    let o = vm.heap.obj(at)
+    let from = o.props + 16 + i * PROP_SIZE
+    vm.heap.move_bytes(from, from + PROP_SIZE, (o.count - i - 1) * PROP_SIZE)
+    vm.heap.set_count(at, o.count - 1)
+    if vm.indices.owner == at { vm.indices.owner = 0 }
+}
+
+/// The array index a canonical numeric string names, as "7" but not "07" or "-1".
+pub fn Vm.array_index(vm: Vm, k: u32) -> Option<u32> {
+    let n = vm.heap.str_len(k)
+    if n == 0 || n > 10 { return .None }
+    let first = vm.heap.unit(k, 0)
+    if first < '0' || first > '9' { return .None }
+    if first == '0' && n > 1 { return .None }
+    if vm.heap.is_sym(k) { return .None }
+    let x: u64 = 0
+    for i in 0..n {
+        let u = vm.heap.unit(k, i)
+        if u < '0' || u > '9' { return .None }
+        x = x * 10 + (u - '0').to_u64()
+    }
+    if x >= 0xFFFF_FFFF { .None } else { .Some(x.to_u32()) }
+}
+
+/// What a property lookup found: a value, an accessor object whose getter yields it, or a proxy on
+/// the prototype chain, whose `get` trap only JavaScript runs.
+@derive(Copy)
+pub enum Found {
+    Value(Value)
+    Accessor(Value)
+    Proxy(Value)
+}
+
+/// `base[k]` for a string key, through the prototype chain. A native cannot run a getter written
+/// in JavaScript, so one that reaches such a getter throws. Natives that read arbitrary
+/// properties check `HAS_ACCESSOR` first and take their JavaScript path.
+pub fn Vm.get_prop(mut vm: Vm, base: Value, k: u32) -> Value fails { Error } {
+    match vm.lookup(base, k)? {
+        .Value(v) => v,
+        .Accessor(a) => {
+            let g = vm.obj(a).value
+            if g == UNDEFINED { return UNDEFINED }
+            if vm.obj(g).class == .Native { return vm.call_getter(g, base)? }
+            fail vm.throw_error(vm.realm.internal_error, "getter called from a native")
+        },
+        .Proxy(_) => fail vm.throw_error(vm.realm.internal_error, "proxy read from a native"),
+    }
+}
+
+/// `base.name` for an ASCII name.
+pub fn Vm.get_named(mut vm: Vm, base: Value, name: [u8]) -> Value fails { Error } {
+    let k = vm.key(name)?
+    vm.get_prop(base, k)?
+}
+
+/// Runs native getter `g` on `base` for a native that reads a property, and restores the running
+/// native's state after it.
+fn Vm.call_getter(mut vm: Vm, g: Value, base: Value) -> Value fails { Error } {
+    let native = vm.current_native
+    let in_native = vm.in_native
+    let constructing = vm.constructing
+    let via = vm.via
+    vm.constructing = false
+    // The native that reads the property shows below the getter in a stack trace.
+    if in_native { vm.push_via(vm.obj(native).a) }
+    let result = try js.builtins.invoke_native(mut vm, g, base, NO_ARGS)
+    vm.current_native = native
+    vm.in_native = in_native
+    vm.constructing = constructing
+    vm.via = via
+    match result {
+        .Ok(v) => {
+            assert vm.redirect == UNDEFINED
+            assert v != HOLE
+            v
+        },
+        .Err(e) => fail e,
+    }
+}
+
+/// The property key value of key cell `k`: a symbol or a string.
+pub fn Vm.key_value(vm: Vm, k: u32) -> Value {
+    if vm.heap.is_sym(k) { Value.symbol(k) } else { Value.string(k) }
+}
+
+/// The first proxy on `v`'s prototype chain, `v` itself included.
+pub fn Vm.chain_proxy(vm: Vm, v: Value) -> Option<Value> {
+    if !v.is_object() { return .None }
+    let at = v.payload()
+    let depth: u32 = 0
+    while at != 0 && depth < MAX_CHAIN {
+        depth += 1
+        let o = vm.heap.obj(at)
+        if o.class == .Proxy { return .Some(Value.object(at)) }
+        at = o.proto
+    }
+    .None
+}
+
+pub fn Vm.is_proxy(vm: Vm, v: Value) -> bool { vm.is_class(v, .Proxy) }
+
+/// `base[k]` through the prototype chain, reporting an accessor instead of calling it.
+pub fn Vm.lookup(mut vm: Vm, base: Value, k: u32) -> Found fails { Error } {
+    if base.is_nullish() {
+        fail vm.throw_key("cannot read property '", k, if base == NULL { "' of null" } else { "' of undefined" })
+    }
+    if base.is_string() {
+        if vm.heap.str_is(k, "length") { return .Value(Value.of_u32(vm.heap.str_len(base.payload()))) }
+        if vm.array_index(k) is .Some(i) { return .Value(vm.string_at(base.payload(), i)?) }
+    }
+    let at = vm.proto_start(base)
+    // String.prototype is a String object for "", whose only special own property is `length`,
+    // which a string base answered above.
+    let skip_special: u32 = if base.is_string() { at } else { 0 }
+    let depth: u32 = 0
+    while at != 0 && depth < MAX_CHAIN {
+        depth += 1
+        let class = vm.heap.class(at)
+        if class == .Proxy { return .Proxy(Value.object(at)) }
+        // A prototype's elements, `length` and function names count as its own properties too.
+        if class != .Plain && at != skip_special {
+            if vm.own_special(Value.object(at), k)? is .Some(v) { return .Value(v) }
+        }
+        if vm.find_own(at, k) is .Some(i) {
+            let p = vm.prop(at, i)
+            if p.flags & PROP_ACCESSOR != 0 { return .Accessor(p.value) }
+            return .Value(vm.data_value(p))
+        }
+        at = vm.heap.obj(at).proto
+    }
+    .Value(UNDEFINED)
+}
+
+/// Properties an object holds outside its property table: array elements and length, and a
+/// function's name and length.
+fn Vm.own_special(mut vm: Vm, base: Value, k: u32) -> Option<Value> fails { Error } {
+    let o = vm.obj(base)
+    match o.class {
+        .Array => {
+            if vm.array_index(k) is .Some(i) {
+                // A hole reads the property table, which holds attributed elements, and then the
+                // prototype chain.
+                if i >= o.buffered() { return .None }
+                let v = vm.heap.value_at(o.a, i)
+                return if v == HOLE { .None } else { .Some(v) }
+            }
+            if vm.heap.str_is(k, "length") { return .Some(Value.of_u32(o.b)) }
+            .None
+        },
+        // A numeric key of a typed array names an element or nothing, never a property.
+        .Typed => {
+            if js.typed.numeric_key(vm, k) is .Some(x) {
+                return .Some(js.typed.get_numeric(mut vm, base, x)?)
+            }
+            .None
+        },
+        .Box => {
+            if !o.value.is_string() { return .None }
+            let s = o.value.payload()
+            if vm.heap.str_is(k, "length") { return .Some(Value.of_u32(vm.heap.str_len(s))) }
+            if vm.array_index(k) is .Some(i) {
+                if i < vm.heap.str_len(s) { return .Some(vm.string_at(s, i)?) }
+            }
+            .None
+        },
+        .Closure => vm.closure_special(base, o, k)?,
+        .Native => {
+            if vm.find_own(base.payload(), k).is_some() || vm.meta_deleted(base, k) { return .None }
+            if o.a >= js.builtins.NATIVE_COUNT { return .None }
+            if vm.heap.str_is(k, "length") { return .Some(Value.of_u32(js.builtins.len_of(o.a))) }
+            if !vm.heap.str_is(k, "name") { return .None }
+            let name = native_name(js.builtins.path_of(o.a))
+            .Some(vm.text(name)?)
+        },
+        _ => .None,
+    }
+}
+
+fn Vm.closure_special(mut vm: Vm, base: Value, o: Object, k: u32) -> Option<Value> fails { Error } {
+    if vm.find_own(base.payload(), k).is_some() || vm.meta_deleted(base, k) { return .None }
+    let flags = vm.heap.code_flags(o.a)
+    let modern = CODE_ARROW | CODE_METHOD | CODE_GENERATOR | CODE_ASYNC
+    if flags & CODE_SLOPPY != 0 && flags & modern == 0 {
+        let arguments = vm.heap.str_is(k, "arguments")
+        if arguments || vm.heap.str_is(k, "caller") {
+            return .Some(vm.sloppy_caller(base.payload(), arguments))
+        }
+    }
+    let code = vm.heap.code(o.a)
+    if vm.heap.str_is(k, "name") { return .Some(Value.string(code.name)) }
+    if vm.heap.str_is(k, "length") { return .Some(Value.of_u32(code.length.to_u32())) }
+    if vm.heap.str_is(k, "prototype") && has_prototype(code.flags) {
+        return .Some(vm.make_prototype(base, code.flags)?)
+    }
+    .None
+}
+
+/// A sloppy function's `arguments` or `caller`, from its innermost frame.
+fn Vm.sloppy_caller(vm: Vm, closure: u32, arguments: bool) -> Value {
+    let i = vm.fp
+    while i > 0 {
+        i -= 1
+        if vm.frames[i.to_u64()].closure != closure { continue }
+        if arguments { return vm.frames[i.to_u64()].args }
+        while i > 0 {
+            i -= 1
+            let caller = vm.frames[i.to_u64()]
+            let flags = vm.heap.code_flags(caller.code)
+            if flags & CODE_EVAL != 0 { continue }
+            let hidden = CODE_GLOBAL_THIS | CODE_ASYNC | CODE_GENERATOR
+            if flags & CODE_SLOPPY_THIS == 0 || flags & hidden != 0 { return NULL }
+            return Value.object(caller.closure)
+        }
+    }
+    NULL
+}
+
+/// The `*_DELETED` bit of a function for key `k`, or 0 for another key.
+pub fn Vm.meta_bit(vm: Vm, k: u32) -> u16 {
+    if vm.heap.str_is(k, "name") { return NAME_DELETED }
+    if vm.heap.str_is(k, "length") { return LENGTH_DELETED }
+    0
+}
+
+/// Whether function `f`'s virtual `name` or `length` named `k` was deleted.
+pub fn Vm.meta_deleted(vm: Vm, f: Value, k: u32) -> bool {
+    let bit = vm.meta_bit(k)
+    bit != 0 && vm.obj(f).bits & bit != 0
+}
+
+/// Whether a closure of code with `flags` constructs: not an arrow, method or async function.
+pub fn is_constructor_code(flags: u16) -> bool {
+    flags & (CODE_ASYNC | CODE_ARROW | CODE_METHOD | CODE_GENERATOR) == 0
+}
+
+/// Whether a closure of code with `flags` has a `prototype`: a constructor or a generator.
+pub fn has_prototype(flags: u16) -> bool { is_constructor_code(flags) || flags & CODE_GENERATOR != 0 }
+
+/// The `prototype` of an ordinary function, made on first read with its `constructor`. A
+/// generator's inherits from the generator prototype and has no `constructor`.
+fn Vm.make_prototype(mut vm: Vm, f: Value, flags: u16) -> Value fails { Error } {
+    let previous = vm.realm.active
+    vm.select_realm(vm.obj(f).pad2)
+    let result = try vm.build_prototype(f, flags)
+    vm.select_realm(previous)
+    match result {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+}
+
+fn Vm.build_prototype(mut vm: Vm, f: Value, flags: u16) -> Value fails { Error } {
+    let is_generator = flags & CODE_GENERATOR != 0
+    let parent = if flags & CODE_ASYNC_GEN != 0 {
+        vm.realm.async_generator
+    } else if is_generator {
+        vm.realm.generator
+    } else {
+        vm.realm.object
+    }
+    let proto = vm.new_object(parent, .Plain)?
+    if !is_generator {
+        let k = vm.key("constructor")?
+        vm.set_own(proto, k, f, PROP_HIDDEN)?
+    }
+    let k = vm.key("prototype")?
+    vm.set_own(f, k, proto, PROP_HIDDEN | PROP_NONCONFIG)?
+    proto
+}
+
+/// The one-unit string at index `i` of string `s`, or undefined past its end.
+pub fn Vm.string_at(mut vm: Vm, s: u32, i: u32) -> Value fails { Error } {
+    if i >= vm.heap.str_len(s) { return UNDEFINED }
+    let u = vm.heap.unit(s, i)
+    let at = vm.heap.unit_string(u)?
+    Value.string(at)
+}
+
+/// Key `k` as UTF-8 for an error message, cut to `max` bytes.
+pub fn Vm.key_text(vm: Vm, k: u32, max: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    vm.heap.push_utf8(k, mut out)
+    if out.len() > max { out.truncate(max) }
+    out
+}
+
+/// `base[k] = v` for a string key.
+pub fn Vm.set_prop(mut vm: Vm, base: Value, k: u32, v: Value) fails { Error } { vm.write_prop(base, k, v, true)? }
+
+/// A sloppy assignment ignores a refused write, but still propagates conversion errors.
+pub fn Vm.write_prop(mut vm: Vm, base: Value, k: u32, v: Value, strict: bool) fails { Error } {
+    if !base.is_object() {
+        if !strict && !base.is_nullish() { return }
+        fail vm.primitive_set_error(base, k)
+    }
+    let at = base.payload()
+    let o = vm.heap.obj(at)
+    if o.class == .Typed {
+        if js.typed.numeric_key(vm, k) is .Some(x) { return js.typed.set_numeric(mut vm, base, x, v)? }
+    }
+    if o.class == .Array {
+        if vm.write_array_prop(base, o, k, v, strict)? { return }
+    }
+    // A boxed string's `length` and indices are read-only (ECMA-262 10.4.3).
+    if o.class == .Box && o.value.is_string() {
+        let n = vm.heap.str_len(o.value.payload())
+        let own = vm.heap.str_is(k, "length") || (vm.array_index(k) is .Some(i) && i < n)
+        if own { return vm.refuse_readonly(k, strict)? }
+    }
+    // A function's own `name` and `length` are read-only until redefined or deleted.
+    let is_fn = o.class == .Closure || o.class == .Native
+    let found = vm.find_own(at, k)
+    if is_fn && found.is_none() && vm.meta_bit(k) != 0 && !vm.meta_deleted(base, k) {
+        return vm.refuse_readonly(k, strict)?
+    }
+    if found is .Some(i) {
+        let p = vm.prop(at, i)
+        if p.flags & PROP_READONLY != 0 { return vm.refuse_readonly(k, strict)? }
+        // The interpreter calls setters itself. A native never reaches one.
+        if p.flags & PROP_ACCESSOR != 0 {
+            fail vm.throw_error(vm.realm.internal_error, "setter called from a native")
+        }
+        if p.flags & PROP_MAPPED != 0 {
+            vm.heap.set_value(p.value.payload(), v)
+        } else {
+            vm.put_prop(at, i, Prop { value: v, ..p })
+        }
+        return
+    }
+    // A lazy own prototype shadows GeneratorFunction.prototype's read-only property.
+    if o.class == .Closure && vm.heap.str_is(k, "prototype") && has_prototype(vm.heap.code_flags(o.a)) {
+        return vm.set_own(base, k, v, PROP_HIDDEN | PROP_NONCONFIG)?
+    }
+    if vm.inherited_readonly(o.proto, k) { return vm.refuse_readonly(k, strict)? }
+    if o.lock & LOCK_CLOSED != 0 {
+        if !strict { return }
+        fail vm.throw_type("object is not extensible")
+    }
+    vm.set_own(base, k, v, 0)?
+}
+
+/// Ignores a write to read-only property `k` in sloppy code, and throws in strict code.
+fn Vm.refuse_readonly(mut vm: Vm, k: u32, strict: bool) fails { Error } {
+    if strict { fail vm.throw_key("'", k, "' is read-only") }
+}
+
+/// Writes an index or the `length` of array `base`, and returns whether `k` names one.
+fn Vm.write_array_prop(mut vm: Vm, base: Value, o: Object, k: u32, v: Value, strict: bool) -> bool fails { Error } {
+    // An attributed element lives in the property table, which the caller writes.
+    let attributed = o.bits & INDEXED != 0 && vm.find_own(base.payload(), k).is_some()
+    if vm.array_index(k) is .Some(i) {
+        if attributed { return false }
+        if o.lock & LOCK_FROZEN != 0 {
+            vm.refuse_readonly(k, strict)?
+            return true
+        }
+        let present = i < o.buffered() && vm.heap.value_at(o.a, i) != HOLE
+        if !present && o.lock & LOCK_CLOSED != 0 {
+            if !strict { return true }
+            fail vm.throw_type("object is not extensible")
+        }
+        if !present && vm.inherited_readonly(o.proto, k) {
+            vm.refuse_readonly(k, strict)?
+            return true
+        }
+        if i >= o.b && o.bits & LENGTH_READONLY != 0 {
+            if !strict { return true }
+            fail vm.throw_type("'length' is read-only")
+        }
+        vm.set_index(base, i, v)?
+        return true
+    }
+    if !vm.heap.str_is(k, "length") { return false }
+    if o.lock & LOCK_FROZEN != 0 || o.bits & LENGTH_READONLY != 0 {
+        if !strict { return true }
+        fail vm.throw_type("'length' is read-only")
+    }
+    let n = vm.array_length(v)?
+    vm.set_array_length(base, n, strict)?
+    true
+}
+
+/// Whether the first property `k` on the chain from object `start` is a read-only data property,
+/// which an assignment may not shadow with an own one. A proxy decides for itself.
+fn Vm.inherited_readonly(mut vm: Vm, start: u32, k: u32) -> bool {
+    let at = start
+    let depth: u32 = 0
+    while at != 0 && depth < MAX_CHAIN {
+        depth += 1
+        let o = vm.heap.obj(at)
+        if o.class == .Proxy { return false }
+        if o.class == .Array {
+            if vm.array_index(k) is .Some(i) {
+                if i < o.buffered() && vm.heap.value_at(o.a, i) != HOLE { return o.lock & LOCK_FROZEN != 0 }
+            }
+        }
+        if vm.find_own(at, k) is .Some(i) { return vm.prop(at, i).flags & PROP_READONLY != 0 }
+        let is_fn = o.class == .Closure || o.class == .Native
+        if is_fn && vm.meta_bit(k) != 0 && !vm.meta_deleted(Value.object(at), k) { return true }
+        at = o.proto
+    }
+    false
+}
+
+/// Writes element `i` of array `a`, growing it with holes past its end. The caller checked that no
+/// attributed element in the property table holds index `i`.
+pub fn Vm.set_index(mut vm: Vm, a: Value, i: u32, v: Value) fails { Error } {
+    assert v != HOLE
+    assert i < 0xFFFF_FFFF
+    let at = a.payload()
+    let o = vm.heap.obj(at)
+    // A distant write costs one property, never a buffer proportional to the gap. The new length
+    // appears only after the property fits, since a collection runs the write again.
+    if i >= o.c {
+        if i.to_u64() >= o.c.to_u64() * 2 || i >= MAX_ELEMENTS || vm.sparse_buffer(a) {
+            let key = vm.number_string(i.to_f64())?
+            vm.set_own(a, key, v, 0)?
+            vm.heap.set_bits(at, vm.obj(a).bits | INDEXED)
+            if i >= o.b { vm.set_length(a, i + 1) }
+            return
+        }
+        vm.reserve(a, i + 1)?
+    }
+    let cell = vm.obj(a).a
+    if i < o.b {
+        let filled_last = i == o.b - 1 && vm.heap.value_at(cell, i) == HOLE
+        vm.heap.put_value(cell, i, v)
+        // A loop that fills `new Array(n)` ends at its last slot, so one scan there returns the
+        // array to the dense fast paths.
+        if filled_last { vm.settle_holes(a) }
+        return
+    }
+    // An append leaves no gap to clear and preserves the existing hole flag.
+    if i > o.b { vm.set_length(a, i) }
+    vm.heap.put_value(cell, i, v)
+    vm.heap.set_b(at, i + 1)
+}
+
+/// Whether less than a quarter of array `a`'s capacity holds values. A write at each power of two
+/// would otherwise double the buffer on every write.
+fn Vm.sparse_buffer(vm: Vm, a: Value) -> bool {
+    let o = vm.obj(a)
+    assert o.c >= 4
+    if o.bits & HOLEY == 0 { return o.b < o.c / 4 }
+    let filled: u32 = 0
+    for i in 0..o.buffered() {
+        if vm.heap.value_at(o.a, i) != HOLE { filled += 1 }
+    }
+    filled < o.c / 4
+}
+
+/// Clears array `a`'s `HOLEY` bit when no slot below its length holds a hole any more.
+pub fn Vm.settle_holes(mut vm: Vm, a: Value) {
+    let o = vm.obj(a)
+    if o.bits & HOLEY == 0 || o.b > o.c { return }
+    for i in 0..o.buffered() {
+        if vm.heap.value_at(o.a, i) == HOLE { return }
+    }
+    vm.heap.set_bits(a.payload(), o.bits & ~HOLEY)
+}
+
+/// ArraySetLength converts objects twice before it reads the current length descriptor.
+pub fn Vm.array_length(mut vm: Vm, v: Value) -> u32 fails { Error } {
+    let prim = if v.is_object() { vm.converted_or(v, 2)? } else { v }
+    let n = vm.to_number(prim)?
+    if n < 0.0 || n != n.trunc() || n > 4294967295.0 { fail vm.throw_range("invalid array length") }
+    n.to_u32()
+}
+
+/// ArraySetLength (ECMA-262 10.4.2.4) for a valid length `n`. Growing adds holes. Shrinking
+/// deletes elements from the end until one refuses, which keeps the length above it and throws.
+pub fn Vm.set_array_length(mut vm: Vm, a: Value, n: u32, strict: bool) fails { Error } {
+    let o = vm.obj(a)
+    if o.lock & LOCK_FROZEN != 0 || o.bits & LENGTH_READONLY != 0 {
+        fail vm.throw_type("'length' is read-only")
+    }
+    if n == o.b { return }
+    if n > o.b {
+        vm.set_length(a, n)
+        return
+    }
+    let keep = vm.last_fixed_element(a, n)
+    vm.delete_indexed_from(a, keep)
+    vm.heap.set_b(a.payload(), keep)
+    if keep > n && strict { fail vm.throw_type("could not delete property") }
+}
+
+/// The length array `a` keeps when it shrinks toward `n`: one past its last element at or above
+/// `n` that is not configurable, or `n`.
+fn Vm.last_fixed_element(vm: Vm, a: Value, n: u32) -> u32 {
+    let o = vm.obj(a)
+    let keep = n
+    if o.lock & LOCK_SEALED != 0 {
+        let i = o.buffered()
+        while i > n && vm.heap.value_at(o.a, i - 1) == HOLE { i -= 1 }
+        if i > n { keep = i }
+    }
+    if o.bits & INDEXED == 0 { return keep }
+    for j in 0..vm.prop_count(a.payload()) {
+        let p = vm.prop(a.payload(), j)
+        if vm.array_index(p.key) is .Some(i) {
+            if i >= keep && p.flags & PROP_NONCONFIG != 0 { keep = i + 1 }
+        }
+    }
+    keep
+}
+
+/// Deletes the attributed elements of array `a` at index `from` and above.
+fn Vm.delete_indexed_from(mut vm: Vm, a: Value, from: u32) {
+    if vm.obj(a).bits & INDEXED == 0 { return }
+    let at = a.payload()
+    let j = vm.prop_count(at)
+    while j > 0 {
+        j -= 1
+        let key = vm.prop(at, j).key
+        if vm.array_index(key) is .Some(i) {
+            if i >= from { vm.delete_own(at, key) }
+        }
+    }
+}
+
+/// Whether an append to a dense array meets no inherited setter. Object.prototype keeps the indexed
+/// flag after a deletion, which only sends later writes to ordinary lookup.
+@inline
+pub fn Vm.plain_append(vm: Vm) -> bool {
+    let a = vm.heap.obj(vm.realm.array)
+    let o = vm.heap.obj(vm.realm.object)
+    a.proto == vm.realm.object && o.proto == 0 && a.b == 0 && (a.bits | o.bits) & INDEXED == 0
+}
+
+/// Whether `v` is an array whose elements all sit in its buffer as writable, enumerable,
+/// configurable data, with a writable length.
+@inline
+pub fn Vm.dense_array(vm: Vm, v: Value) -> bool {
+    if !v.is_object() { return false }
+    let o = vm.obj(v)
+    o.class == .Array && o.bits & NOT_DENSE == 0
+}
+
+/// Element `i` of array `a`, below its length: the slot, or for a hole the property table's
+/// attributed element or the prototype chain's value.
+pub fn Vm.read_element(mut vm: Vm, a: Value, i: u32) -> Value fails { Error } {
+    let o = vm.obj(a)
+    assert i < o.b
+    let v = if i < o.c { vm.heap.value_at(o.a, i) } else { HOLE }
+    if v != HOLE { return v }
+    let k = vm.number_string(i.to_f64())?
+    vm.get_prop(a, k)?
+}
+
+/// `base[key]` for any key value.
+pub fn Vm.get_elem(mut vm: Vm, base: Value, k: Value) -> Value fails { Error } {
+    if k.is_number() {
+        let x = k.as_number()
+        if vm.is_class(base, .Array) {
+            let o = vm.obj(base)
+            if x >= 0.0 && x == x.trunc() && x < o.buffered().to_f64() {
+                let v = vm.heap.value_at(o.a, x.to_u32())
+                if v != HOLE { return v }
+            }
+        }
+        if base.is_string() && x >= 0.0 && x == x.trunc() && x < 4294967295.0 {
+            return vm.string_at(base.payload(), x.to_u32())?
+        }
+        // A number names an element of a typed array as its canonical string does.
+        if js.typed.is_typed(vm, base) { return js.typed.get_numeric(mut vm, base, x + 0.0)? }
+    }
+    let key = vm.to_key(k)?
+    vm.get_prop(base, key)?
+}
+
+pub fn Vm.set_elem(mut vm: Vm, base: Value, k: Value, v: Value) fails { Error } {
+    if k.is_number() {
+        let x = k.as_number()
+        if vm.is_class(base, .Array) && vm.obj(base).lock == 0 {
+            let o = vm.obj(base)
+            // Only a present element can skip the inherited property checks.
+            if x >= 0.0 && x == x.trunc() && x < o.buffered().to_f64() {
+                let i = x.to_u32()
+                if vm.heap.value_at(o.a, i) != HOLE { return vm.set_index(base, i, v)? }
+            }
+        }
+        // Adding zero turns -0 into the 0 that its key string names.
+        if js.typed.is_typed(vm, base) { return js.typed.set_numeric(mut vm, base, x + 0.0, v)? }
+    }
+    let key = vm.to_key(k)?
+    let strict = vm.heap.code_flags(vm.frame().code) & CODE_SLOPPY == 0
+    vm.write_prop(base, key, v, strict)?
+}
+
+fn Vm.primitive_set_error(mut vm: Vm, base: Value, k: u32) -> Error {
+    if base.is_nullish() {
+        let kind = if base == NULL { "' of null" } else { "' of undefined" }
+        return vm.throw_key("cannot set property '", k, kind)
+    }
+    vm.throw_key("cannot create property '", k, "' on ${type_name(base)}")
+}

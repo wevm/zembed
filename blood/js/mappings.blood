@@ -1,0 +1,12 @@
+// Stub of the port of src/mappings.zig at 6818f0cd.
+namespace js.mappings
+
+pub fn change_case(mut vm: js.Vm, s: u32, upper: bool) -> u32 fails { js.Error } {
+    assert false
+    0
+}
+
+pub fn normalize(mut vm: js.Vm, s: u32, compat: bool, composed: bool) -> u32 fails { js.Error } {
+    assert false
+    0
+}

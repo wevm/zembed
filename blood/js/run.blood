@@ -1,0 +1,46 @@
+// Stub of the port of src/run.zig at 6818f0cd.
+namespace js.run
+
+pub fn run(mut vm: js.Vm, floor: u32) -> js.Status {
+    assert false
+    .Done
+}
+
+pub fn call(mut vm: js.Vm, fn_at: u32, argc: u32, has_this: bool, is_new: bool, next: u32) fails { js.Error } {
+    assert false
+}
+
+pub fn construct(mut vm: js.Vm, callee: js.Value, new_target: js.Value, prototype: Option<js.Value>, ret_sp: u32, args: u32, argc: u32, next: u32) fails { js.Error } {
+    assert false
+}
+
+pub fn invoke(mut vm: js.Vm, callee: js.Value, receiver: js.Value, list: [js.Value], ret_sp: u32, next: u32, flags: u8) fails { js.Error } {
+    assert false
+}
+
+pub fn enter(mut vm: js.Vm, callee: js.Value, this: js.Value, ret_sp: u32, args: u32, argc: u32, flags: u8) fails { js.Error } {
+    assert false
+}
+
+pub fn do_return(mut vm: js.Vm, value: js.Value) fails { js.Error } {
+    assert false
+}
+
+pub fn is_async(vm: js.Vm, f: js.Frame) -> bool {
+    assert false
+    false
+}
+
+pub fn finish_frame(mut vm: js.Vm, value: js.Value) {
+    assert false
+}
+
+pub fn take_exception(mut vm: js.Vm) -> js.Value {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn unwind(mut vm: js.Vm, floor: u32) -> Option<js.Status> {
+    assert false
+    .None
+}

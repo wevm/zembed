@@ -1,0 +1,6 @@
+// Stub of the port of src/liveness.zig at 6818f0cd.
+namespace js.liveness
+
+pub fn prune(mut h: js.Heap, code: u32, resume_pc: u32, cell: u32, from: u32, n: u32) {
+    assert false
+}

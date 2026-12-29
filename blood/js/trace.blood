@@ -1,0 +1,6 @@
+// Stub of the port of src/trace.zig at 6818f0cd.
+namespace js.trace
+
+pub fn run(mut vm: js.Vm, target: u32, end: u32) {
+    assert false
+}

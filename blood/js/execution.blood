@@ -1,0 +1,29 @@
+// Stub of the port of src/execution.zig at 6818f0cd.
+namespace js.execution
+
+pub enum Outcome { Value(js.Value), Threw(js.Value), Syntax(js.compiler.Diagnostic), OutOfFuel, Exited, OutOfMemory }
+
+pub fn evaluate(mut vm: js.Vm, src: [u8], kind: js.compiler.Kind, source: u32) -> js.execution.Outcome {
+    assert false
+    .Exited
+}
+
+pub fn compile(mut vm: js.Vm, src: [u8], kind: js.compiler.Kind, source: u32) -> js.execution.Outcome {
+    assert false
+    .Exited
+}
+
+pub fn compile_deferred(mut vm: js.Vm, src: [u8]) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn call(mut vm: js.Vm, f: js.Value, this: js.Value, args: [js.Value]) -> js.execution.Outcome {
+    assert false
+    .Exited
+}
+
+pub fn finish(mut vm: js.Vm, floor: u32, base: u32) -> js.execution.Outcome {
+    assert false
+    .Exited
+}

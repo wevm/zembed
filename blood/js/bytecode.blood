@@ -1,0 +1,518 @@
+// Ports src/bytecode.zig at 6818f0cd: one byte of opcode, then little-endian operands of fixed
+// width. Each opcode's operand bytes and stack effect live in `INFOS`, which the compiler, the
+// interpreter and the verifier share.
+//
+// The `Ref*` opcodes name a declaration, not a slot. The compiler emits them while it parses and
+// rewrites each one once the function ends. No `Ref*` opcode survives compilation.
+namespace js
+
+/// The operand layout of an opcode.
+@derive(Copy, Eq)
+@repr(u8)
+pub enum Format {
+    None
+    U8
+    U16
+    I32
+    /// A u16 then a u8, such as a call's method name and its argument count.
+    U16U8
+}
+
+pub fn Format.width(f: Format) -> u32 {
+    match f {
+        .None => 0,
+        .U8 => 1,
+        .U16 => 2,
+        .I32 => 4,
+        .U16U8 => 3,
+    }
+}
+
+/// The opcodes, in the order of the Zig enum. A stored image records the numbers.
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum Op {
+    Nop
+    PushUndefined
+    /// An elision of an array literal, which `make_array` and `array_append` keep as a hole.
+    PushHole
+    PushNull
+    PushTrue
+    PushFalse
+    PushI8
+    PushConst
+    Pop
+    Dup
+    Dup2
+    Swap
+    /// `a b c` to `c a b`: the value under a member reference for postfix updates.
+    Rot3
+    /// `a b c d` to `d a b c`.
+    Rot4
+    GetLoc
+    SetLoc
+    GetBox
+    SetBox
+    InitBox
+    GetCap
+    SetCap
+    NewBox
+    CopyBox
+    BoxSlot
+    HoleSlot
+    RefGet
+    RefSet
+    RefInit
+    RefEntry
+    RefCopy
+    RefParam
+    RefThis
+    /// A placeholder that does nothing, the width of a slot operation.
+    Skip2
+    InitThis
+    JumpNotUndefined
+    ObjectRest
+    GetGlobal
+    SetGlobal
+    TypeofGlobal
+    GetField
+    SetField
+    GetElem
+    SetElem
+    GetMethod
+    GetMethodElem
+    DeleteField
+    DeleteElem
+    Call
+    CallMethod
+    CallSpread
+    New
+    NewSpread
+    Ret
+    Jump
+    JumpFalse
+    JumpTrue
+    JumpFalseKeep
+    JumpTrueKeep
+    JumpNullishKeep
+    JumpNotNullishKeep
+    /// Optional chaining: when the top is null or undefined, replace it with undefined and jump.
+    JumpNullishUndefined
+    Neg
+    Plus
+    Not
+    Bnot
+    Typeof
+    Inc
+    Dec
+    ToNumeric
+    ToString
+    Add
+    Sub
+    Mul
+    Div
+    Mod
+    Pow
+    Eq
+    Ne
+    Seq
+    Sne
+    Lt
+    Gt
+    Le
+    Ge
+    Band
+    Bor
+    Bxor
+    Shl
+    Sar
+    Shr
+    In
+    Instanceof
+    MakeArray
+    ArrayAppend
+    ArraySpread
+    MakeObject
+    DefineField
+    DefineElem
+    DefineMethod
+    CopyProps
+    /// `[cooked, raw]` to a tagged template's frozen strings array, with `raw` on it.
+    MakeTemplate
+    /// Pushes its target's address as a number, where a `finally_end` resumes a jump that
+    /// left a finally block's try.
+    PushResume
+    /// One step of a `for await` loop, named by its `u8` operand (`compiler.async_open` and
+    /// the rest): each replaces the value on top of the stack.
+    AsyncIter
+    /// `[obj, v]` to `[obj]`, with `v` as the prototype when it is an object or null.
+    SetProto
+    MakeClosure
+    MakeRegexp
+    Throw
+    ThrowConstAssign
+    TryBegin
+    TryFinally
+    TryEnd
+    /// The value a finally block rethrows or the completion it resumes, kept on the stack.
+    FinallyEnd
+    GetIter
+    IterNext
+    IterClose
+    ForIn
+    Await
+    RestArgs
+    GetArgs
+    ThisCheck
+    Debugger
+    /// `[heritage?] -> [ctor, proto]`: a class from constructor code constant `u16`. Flag 1 in
+    /// the `u8` means the parent and its prototype are on the stack.
+    MakeClass
+    /// `[obj, fn] -> [obj]`: defines member `u16` of a class or object literal. The `u8` is the
+    /// kind (0 method, 1 getter, 2 setter) plus 4 when the member is enumerable.
+    DefineMember
+    /// `[obj, key, fn] -> [obj]`: `define_member` with a computed key.
+    DefineMemberElem
+    /// `[ctor, proto]`: makes the field initializer from code constant `u16`.
+    SetFields
+    /// `[args] -> [obj]`: `super(args)` with `u8` arguments.
+    SuperCall
+    /// `[list] -> [obj]`: `super(...list)`.
+    SuperCallSpread
+    /// `[obj] -> [obj]`: binds `this` after `super(...)` and runs the field initializer.
+    SuperDone
+    /// `[key, base, this] -> [value]`: read through the saved base with a lexical receiver.
+    GetSuper
+    /// `[key, base, value, this] -> [value]`: write through the saved base.
+    SetSuper
+    /// `[key, base] -> abrupt`: deletion of a super property always throws.
+    DeleteSuper
+    /// Push the home object's current prototype.
+    SuperBase
+    /// `[parent] -> [parent, prototype]`: validate the constructor before the property read.
+    Heritage
+    /// `[receiver, key, value] -> [receiver]`: CreateDataPropertyOrThrow for a field.
+    DefinePublic
+    /// Name an anonymous function from the key below it, leaving both on the stack.
+    NameProperty
+    /// `[obj, key] -> [value]`: `obj.#name`, where `key` is the private name's symbol.
+    GetPrivate
+    /// `[obj, v, key] -> [v]`.
+    SetPrivate
+    /// `[obj, v, key] -> [obj]`.
+    DefinePrivate
+    /// `[obj, key] -> [bool]`: `#name in obj`.
+    HasPrivate
+    /// `[source, position] -> [source, position, value]`: the next value of an array pattern,
+    /// or undefined once the source is done.
+    IterValue
+    /// `[source, position] -> [source, position, array]`: the rest of an array pattern.
+    IterRest
+    /// `[v] -> [v]`: throws for null or undefined, as an object pattern does first.
+    ToObject
+    /// Saves a generator's frame once its parameters ran, and returns the generator.
+    GenStart
+    /// `[v] -> [sent]`: yields `v` and resumes with the value `next` sends.
+    Yield
+    /// `[v] -> [record, slot]`: `get_iter` through the iteration protocol for any iterable, as
+    /// `yield*` needs the iterator's own methods.
+    GetIterAll
+    /// `[record, slot] -> [value]`: one step of `yield*`, which runs again until the inner
+    /// iterator is done and leaves the value it finished with.
+    Delegate
+    /// `[] -> [list]`: the resources of a block's `using` declarations.
+    /// `[obj, fn, key] -> [obj]`: defines a private method or accessor of kind `u8` (0 method,
+    /// 1 getter, 2 setter), which an assignment cannot replace.
+    DefinePrivateAccessor
+    UsingNew
+    /// `[list, v] -> [v]`: adds `v` and its dispose method to the list, the async one when the
+    /// `u8` is 1 (`builtins.js` `usingAdd`).
+    UsingAdd
+    /// `[list, value, kind] -> [undefined or promise]`: disposes of the list's resources last
+    /// first, given a finally block's completion (`builtins.js` `usingDispose`).
+    UsingDispose
+    /// `[] -> [key]`: a new private name, a symbol described by string `u16`, which a class
+    /// makes once per evaluation (ECMA-262 15.7.14, ClassDefinitionEvaluation step 7).
+    NewPrivate
+    /// `[ctor, proto, fn] -> [ctor, proto, fn]`: makes `proto`, or `ctor` with `u8` 1, the
+    /// home object of method `fn`, which `super.name` starts from.
+    SetHome
+    /// Copies the frame's `new.target` into slot `u16`, as `init_this` copies `this`.
+    InitNewTarget
+    /// Creates global `var` binding `u16`, a name constant, as `undefined` when the global
+    /// object has no such property (ECMA-262 9.1.1.4.17, CreateGlobalVarBinding).
+    DeclareGlobal
+    /// `[v] -> []`: binds global function `u16`, a name constant, to `v`
+    /// (ECMA-262 9.1.1.4.18, CreateGlobalFunctionBinding).
+    DefineGlobal
+    /// `[v] -> [key]`: ToPropertyKey, a string or a symbol, for a computed class field's name.
+    ToPropertyKey
+    /// `[args] -> [r]`: calls the decorator step `u8` in `builtins.js` with the array `args`:
+    /// 0 starts a class's decoration, 1 applies a list, 2 runs a field's initializers, and 3
+    /// runs extra initializers.
+    Decorate
+    /// Copies capture `u16` of a linked module's closure, a box the linker made, into slot
+    /// `u16`, so the module's top-level bindings live in its environment.
+    EnvBox
+    /// `[specifier, options, referrer] -> [promise]`: `import()`, which `modules.js` serves.
+    ImportCall
+    /// Two frame indices and an arithmetic opcode. The result occupies the next temporary.
+    /// A following set_loc names its destination when a conversion must return through JS.
+    RegMath
+    /// A register pair with separate source positions. Keep the second read and operator
+    /// as continuations for uninitialized bindings and calls into JavaScript.
+    RegPair
+    /// A literal's next distinct data key, with space in the inline table.
+    InitField
+    /// Capture `next` before an assignment target can suspend or throw.
+    IterOpen
+    /// Duplicate a computed reference after converting an object key once.
+    DupRef
+    /// Validate every declaration before a script creates any bindings.
+    CheckVar
+    CheckFunction
+    CheckLexical
+    DeclareLet
+    DeclareConst
+    InitLexical
+    /// Remember resolution across a right-hand side that may create a global.
+    HasGlobal
+    ResolvedWrite
+    StrictEval
+    DeleteGlobal
+    ImportSource
+    ImportDefer
+    WithObject
+    WithHas
+    EvalEnvironment
+    MappedArgs
+    WithSet
+    ThrowCallTarget
+    WithGet
+    PushUnit
+    SuperConstructor
+    StrictSet
+}
+
+pub const OP_COUNT: u32 = 186
+
+/// An opcode's operands, its stack effect and whether it spends fuel. `dynamic` adds the
+/// operand to the values `pop` counts.
+@derive(Copy)
+pub struct Info { op: Op, format: Format, size: u8, pop: u8, push: u8, dynamic: bool = false, polls: bool = false }
+
+const INFOS: [Info; 186] = [
+    Info { op: .Nop, format: .None, size: 1, pop: 0, push: 0 },
+    Info { op: .PushUndefined, format: .None, size: 1, pop: 0, push: 1 },
+    Info { op: .PushHole, format: .None, size: 1, pop: 0, push: 1 },
+    Info { op: .PushNull, format: .None, size: 1, pop: 0, push: 1 },
+    Info { op: .PushTrue, format: .None, size: 1, pop: 0, push: 1 },
+    Info { op: .PushFalse, format: .None, size: 1, pop: 0, push: 1 },
+    Info { op: .PushI8, format: .U8, size: 2, pop: 0, push: 1 },
+    Info { op: .PushConst, format: .U16, size: 3, pop: 0, push: 1 },
+    Info { op: .Pop, format: .None, size: 1, pop: 1, push: 0 },
+    Info { op: .Dup, format: .None, size: 1, pop: 1, push: 2 },
+    Info { op: .Dup2, format: .None, size: 1, pop: 2, push: 4 },
+    Info { op: .Swap, format: .None, size: 1, pop: 2, push: 2 },
+    Info { op: .Rot3, format: .None, size: 1, pop: 3, push: 3 },
+    Info { op: .Rot4, format: .None, size: 1, pop: 4, push: 4 },
+    Info { op: .GetLoc, format: .U16, size: 3, pop: 0, push: 1 },
+    Info { op: .SetLoc, format: .U16, size: 3, pop: 1, push: 0 },
+    Info { op: .GetBox, format: .U16, size: 3, pop: 0, push: 1 },
+    Info { op: .SetBox, format: .U16, size: 3, pop: 1, push: 0 },
+    Info { op: .InitBox, format: .U16, size: 3, pop: 1, push: 0 },
+    Info { op: .GetCap, format: .U16, size: 3, pop: 0, push: 1 },
+    Info { op: .SetCap, format: .U16, size: 3, pop: 1, push: 0 },
+    Info { op: .NewBox, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .CopyBox, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .BoxSlot, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .HoleSlot, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .RefGet, format: .U16, size: 3, pop: 0, push: 1 },
+    Info { op: .RefSet, format: .U16, size: 3, pop: 1, push: 0 },
+    Info { op: .RefInit, format: .U16, size: 3, pop: 1, push: 0 },
+    Info { op: .RefEntry, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .RefCopy, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .RefParam, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .RefThis, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .Skip2, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .InitThis, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .JumpNotUndefined, format: .I32, size: 5, pop: 1, push: 1, polls: true },
+    Info { op: .ObjectRest, format: .U16, size: 3, pop: 1, push: 1, dynamic: true },
+    Info { op: .GetGlobal, format: .U16, size: 3, pop: 0, push: 1 },
+    Info { op: .SetGlobal, format: .U16, size: 3, pop: 1, push: 0 },
+    Info { op: .TypeofGlobal, format: .U16, size: 3, pop: 0, push: 1 },
+    Info { op: .GetField, format: .U16, size: 3, pop: 1, push: 1 },
+    Info { op: .SetField, format: .U16, size: 3, pop: 2, push: 1 },
+    Info { op: .GetElem, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .SetElem, format: .None, size: 1, pop: 3, push: 1 },
+    Info { op: .GetMethod, format: .U16, size: 3, pop: 1, push: 2 },
+    Info { op: .GetMethodElem, format: .None, size: 1, pop: 2, push: 2 },
+    Info { op: .DeleteField, format: .U16, size: 3, pop: 1, push: 1 },
+    Info { op: .DeleteElem, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Call, format: .U8, size: 2, pop: 1, push: 1, dynamic: true, polls: true },
+    Info { op: .CallMethod, format: .U8, size: 2, pop: 2, push: 1, dynamic: true, polls: true },
+    Info { op: .CallSpread, format: .None, size: 1, pop: 3, push: 1, polls: true },
+    Info { op: .New, format: .U8, size: 2, pop: 1, push: 1, dynamic: true, polls: true },
+    Info { op: .NewSpread, format: .None, size: 1, pop: 2, push: 1, polls: true },
+    Info { op: .Ret, format: .None, size: 1, pop: 1, push: 0 },
+    Info { op: .Jump, format: .I32, size: 5, pop: 0, push: 0, polls: true },
+    Info { op: .JumpFalse, format: .I32, size: 5, pop: 1, push: 0, polls: true },
+    Info { op: .JumpTrue, format: .I32, size: 5, pop: 1, push: 0, polls: true },
+    Info { op: .JumpFalseKeep, format: .I32, size: 5, pop: 1, push: 1, polls: true },
+    Info { op: .JumpTrueKeep, format: .I32, size: 5, pop: 1, push: 1, polls: true },
+    Info { op: .JumpNullishKeep, format: .I32, size: 5, pop: 1, push: 1, polls: true },
+    Info { op: .JumpNotNullishKeep, format: .I32, size: 5, pop: 1, push: 1, polls: true },
+    Info { op: .JumpNullishUndefined, format: .I32, size: 5, pop: 1, push: 1, polls: true },
+    Info { op: .Neg, format: .None, size: 1, pop: 1, push: 1 },
+    Info { op: .Plus, format: .None, size: 1, pop: 1, push: 1 },
+    Info { op: .Not, format: .None, size: 1, pop: 1, push: 1 },
+    Info { op: .Bnot, format: .None, size: 1, pop: 1, push: 1 },
+    Info { op: .Typeof, format: .None, size: 1, pop: 1, push: 1 },
+    Info { op: .Inc, format: .None, size: 1, pop: 1, push: 1 },
+    Info { op: .Dec, format: .None, size: 1, pop: 1, push: 1 },
+    Info { op: .ToNumeric, format: .None, size: 1, pop: 1, push: 1 },
+    Info { op: .ToString, format: .None, size: 1, pop: 1, push: 1 },
+    Info { op: .Add, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Sub, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Mul, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Div, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Mod, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Pow, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Eq, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Ne, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Seq, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Sne, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Lt, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Gt, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Le, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Ge, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Band, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Bor, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Bxor, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Shl, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Sar, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Shr, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .In, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .Instanceof, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .MakeArray, format: .U16, size: 3, pop: 0, push: 1, dynamic: true },
+    Info { op: .ArrayAppend, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .ArraySpread, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .MakeObject, format: .U8, size: 2, pop: 0, push: 1 },
+    Info { op: .DefineField, format: .U16, size: 3, pop: 2, push: 1 },
+    Info { op: .DefineElem, format: .None, size: 1, pop: 3, push: 1 },
+    Info { op: .DefineMethod, format: .U16, size: 3, pop: 2, push: 1 },
+    Info { op: .CopyProps, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .MakeTemplate, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .PushResume, format: .I32, size: 5, pop: 0, push: 1 },
+    Info { op: .AsyncIter, format: .U8, size: 2, pop: 1, push: 1 },
+    Info { op: .SetProto, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .MakeClosure, format: .U16, size: 3, pop: 0, push: 1 },
+    Info { op: .MakeRegexp, format: .U16, size: 3, pop: 0, push: 1 },
+    Info { op: .Throw, format: .None, size: 1, pop: 1, push: 0 },
+    Info { op: .ThrowConstAssign, format: .U16, size: 3, pop: 1, push: 1 },
+    Info { op: .TryBegin, format: .I32, size: 5, pop: 0, push: 0 },
+    Info { op: .TryFinally, format: .I32, size: 5, pop: 0, push: 0 },
+    Info { op: .TryEnd, format: .None, size: 1, pop: 0, push: 0 },
+    Info { op: .FinallyEnd, format: .None, size: 1, pop: 2, push: 0 },
+    Info { op: .GetIter, format: .None, size: 1, pop: 1, push: 2 },
+    Info { op: .IterNext, format: .I32, size: 5, pop: 0, push: 1 },
+    Info { op: .IterClose, format: .None, size: 1, pop: 2, push: 0 },
+    Info { op: .ForIn, format: .None, size: 1, pop: 1, push: 1 },
+    Info { op: .Await, format: .None, size: 1, pop: 1, push: 1 },
+    Info { op: .RestArgs, format: .U16, size: 3, pop: 0, push: 1 },
+    Info { op: .GetArgs, format: .None, size: 1, pop: 0, push: 1 },
+    Info { op: .ThisCheck, format: .None, size: 1, pop: 0, push: 0 },
+    Info { op: .Debugger, format: .None, size: 1, pop: 0, push: 0 },
+    Info { op: .MakeClass, format: .U16U8, size: 4, pop: 0, push: 2 },
+    Info { op: .DefineMember, format: .U16U8, size: 4, pop: 2, push: 1 },
+    Info { op: .DefineMemberElem, format: .U8, size: 2, pop: 3, push: 1 },
+    Info { op: .SetFields, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .SuperCall, format: .U8, size: 2, pop: 0, push: 1, dynamic: true, polls: true },
+    Info { op: .SuperCallSpread, format: .None, size: 1, pop: 1, push: 1, polls: true },
+    Info { op: .SuperDone, format: .None, size: 1, pop: 1, push: 1 },
+    Info { op: .GetSuper, format: .None, size: 1, pop: 3, push: 1 },
+    Info { op: .SetSuper, format: .None, size: 1, pop: 4, push: 1 },
+    Info { op: .DeleteSuper, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .SuperBase, format: .None, size: 1, pop: 0, push: 1 },
+    Info { op: .Heritage, format: .None, size: 1, pop: 1, push: 2 },
+    Info { op: .DefinePublic, format: .None, size: 1, pop: 3, push: 1 },
+    Info { op: .NameProperty, format: .None, size: 1, pop: 2, push: 2 },
+    Info { op: .GetPrivate, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .SetPrivate, format: .None, size: 1, pop: 3, push: 1 },
+    Info { op: .DefinePrivate, format: .None, size: 1, pop: 3, push: 1 },
+    Info { op: .HasPrivate, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .IterValue, format: .None, size: 1, pop: 0, push: 1 },
+    Info { op: .IterRest, format: .None, size: 1, pop: 0, push: 1 },
+    Info { op: .ToObject, format: .None, size: 1, pop: 1, push: 1 },
+    Info { op: .GenStart, format: .None, size: 1, pop: 0, push: 0 },
+    Info { op: .Yield, format: .None, size: 1, pop: 1, push: 1 },
+    Info { op: .GetIterAll, format: .None, size: 1, pop: 1, push: 2 },
+    Info { op: .Delegate, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .DefinePrivateAccessor, format: .U8, size: 2, pop: 3, push: 1 },
+    Info { op: .UsingNew, format: .None, size: 1, pop: 0, push: 1 },
+    Info { op: .UsingAdd, format: .U8, size: 2, pop: 2, push: 1 },
+    Info { op: .UsingDispose, format: .U8, size: 2, pop: 3, push: 1 },
+    Info { op: .NewPrivate, format: .U16, size: 3, pop: 0, push: 1 },
+    Info { op: .SetHome, format: .U8, size: 2, pop: 1, push: 1 },
+    Info { op: .InitNewTarget, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .DeclareGlobal, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .DefineGlobal, format: .U16, size: 3, pop: 1, push: 0 },
+    Info { op: .ToPropertyKey, format: .None, size: 1, pop: 1, push: 1 },
+    Info { op: .Decorate, format: .U8, size: 2, pop: 1, push: 1 },
+    Info { op: .EnvBox, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .ImportCall, format: .None, size: 1, pop: 3, push: 1 },
+    Info { op: .RegMath, format: .U16U8, size: 4, pop: 0, push: 1 },
+    Info { op: .RegPair, format: .U16, size: 3, pop: 0, push: 1 },
+    Info { op: .InitField, format: .U16, size: 3, pop: 2, push: 1 },
+    Info { op: .IterOpen, format: .None, size: 1, pop: 2, push: 2 },
+    Info { op: .DupRef, format: .None, size: 1, pop: 2, push: 4 },
+    Info { op: .CheckVar, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .CheckFunction, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .CheckLexical, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .DeclareLet, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .DeclareConst, format: .U16, size: 3, pop: 0, push: 0 },
+    Info { op: .InitLexical, format: .U16, size: 3, pop: 1, push: 0 },
+    Info { op: .HasGlobal, format: .U16, size: 3, pop: 0, push: 1 },
+    Info { op: .ResolvedWrite, format: .None, size: 1, pop: 2, push: 2 },
+    Info { op: .StrictEval, format: .U16, size: 3, pop: 1, push: 1 },
+    Info { op: .DeleteGlobal, format: .U16, size: 3, pop: 0, push: 1 },
+    Info { op: .ImportSource, format: .None, size: 1, pop: 3, push: 1 },
+    Info { op: .ImportDefer, format: .None, size: 1, pop: 3, push: 1 },
+    Info { op: .WithObject, format: .None, size: 1, pop: 1, push: 1 },
+    Info { op: .WithHas, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .EvalEnvironment, format: .None, size: 1, pop: 0, push: 1 },
+    Info { op: .MappedArgs, format: .None, size: 1, pop: 0, push: 1 },
+    Info { op: .WithSet, format: .None, size: 1, pop: 3, push: 1 },
+    Info { op: .ThrowCallTarget, format: .None, size: 1, pop: 1, push: 1 },
+    Info { op: .WithGet, format: .None, size: 1, pop: 2, push: 1 },
+    Info { op: .PushUnit, format: .U16, size: 3, pop: 0, push: 1 },
+    Info { op: .SuperConstructor, format: .None, size: 1, pop: 0, push: 1 },
+    Info { op: .StrictSet, format: .None, size: 1, pop: 3, push: 1 },
+]
+
+/// The opcode of byte `b`. The compiler and the snapshot validator admit no byte past the last
+/// opcode, and a byte past it traps.
+@inline
+pub fn op_of(b: u8) -> Op { INFOS[b.to_u64()].op }
+
+@inline
+pub fn Op.byte(op: Op) -> u8 { op.tag().to_u8() }
+
+@inline
+pub fn Op.info(op: Op) -> Info { INFOS[op.tag()] }
+
+/// Whether `op` costs one unit of fuel: a call, or a jump even when it falls through.
+@inline
+pub fn Op.polls(op: Op) -> bool { op.info().polls }
+
+@inline
+pub fn Op.format(op: Op) -> Format { op.info().format }
+
+@inline
+pub fn Op.size(op: Op) -> u32 { op.info().size.to_u32() }
+
+@inline
+pub fn read_u16(code: [u8], at: u32) -> u16 { std.bytes.load_u16_le(code, at.to_u64()) }
+
+@inline
+pub fn read_i32(code: [u8], at: u32) -> i32 { std.bytes.load_i32_le(code, at.to_u64()) }

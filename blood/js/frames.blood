@@ -1,0 +1,16 @@
+// Stub of the port of src/frames.zig at 6818f0cd.
+namespace js.frames
+
+pub fn suspend_frame(mut vm: js.Vm, f: js.Frame, pc: u32, end: u32) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn fits(vm: js.Vm, base: u32, code: u32, saved: u32) -> bool {
+    assert false
+    false
+}
+
+pub fn resume_frame(mut vm: js.Vm, activation: js.Value, flags: u8, derived: u32) fails { js.Error } {
+    assert false
+}

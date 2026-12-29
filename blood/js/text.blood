@@ -1,0 +1,300 @@
+// Ports the string cells of src/heap.zig at 6818f0cd.
+namespace js
+
+/// A string of `len` code units, narrow or wide, its units zero.
+@inline
+pub fn Heap.new_string(mut h: Heap, len: u32, is_wide: bool) -> u32 fails { Error } {
+    assert len <= 0x7FFF_FFFF
+    let at = h.alloc(.String, if is_wide { len * 2 } else { len })?
+    h.set_cell_len(at, len)
+    if is_wide { h.set_cell_flags(at, WIDE) }
+    at
+}
+
+@inline
+pub fn Heap.str_len(h: Heap, at: u32) -> u32 {
+    assert h.bytes[at.to_u64()] == KIND_STRING
+    h.cell_len(at)
+}
+
+@inline
+pub fn Heap.is_wide(h: Heap, at: u32) -> bool { h.cell_flags(at) & WIDE != 0 }
+
+/// The Latin-1 bytes of narrow string `at`.
+@inline
+pub fn Heap.narrow(h: Heap, at: u32) -> [u8] {
+    assert !h.is_wide(at)
+    let from = at.to_u64() + 16
+    h.bytes[from..from + h.str_len(at).to_u64()]
+}
+
+@inline
+pub fn Heap.narrow_mut(mut h: Heap, at: u32) -> [u8] {
+    assert !h.is_wide(at)
+    let len = h.str_len(at)
+    h.mark(at, 16 + len)
+    let from = at.to_u64() + 16
+    h.bytes.items.slice_mut(from, from + len.to_u64())
+}
+
+/// The bytes of string `at`'s units, two per unit for a wide string.
+@inline
+pub fn Heap.unit_bytes(h: Heap, at: u32) -> [u8] {
+    let len = h.str_len(at).to_u64()
+    let from = at.to_u64() + 16
+    h.bytes[from..from + if h.is_wide(at) { len * 2 } else { len }]
+}
+
+/// Code unit `i` of string `at`.
+@inline
+pub fn Heap.unit(h: Heap, at: u32, i: u32) -> u16 {
+    assert i < h.str_len(at)
+    let from = at.to_u64() + 16
+    if h.is_wide(at) { return std.bytes.load_u16_le(h.bytes, from + i.to_u64() * 2) }
+    h.bytes[from + i.to_u64()].to_u16()
+}
+
+/// Writes code unit `i` of string `at`, which the caller just allocated.
+@inline
+pub fn Heap.put_unit(mut h: Heap, at: u32, i: u32, u: u16) {
+    let from = at.to_u64() + 16
+    if h.is_wide(at) {
+        std.bytes.store_u16_le_slice(mut h.bytes, from + i.to_u64() * 2, u)
+    } else {
+        assert u < 256
+        h.bytes[from + i.to_u64()] = u.to_u8()
+    }
+}
+
+/// A string from ASCII or Latin-1 bytes. `text` lies outside the heap.
+pub fn Heap.latin1(mut h: Heap, text: [u8]) -> u32 fails { Error } {
+    let at = h.new_string(text.len().to_u32(), false)?
+    h.bytes.copy_from_slice(at.to_u64() + 16, text, 0, text.len())
+    at
+}
+
+/// A string from UTF-16 code units, stored narrow when every unit fits a byte.
+pub fn Heap.utf16(mut h: Heap, units: [u16]) -> u32 fails { Error } {
+    let is_wide = false
+    for u in units { is_wide = is_wide || u >= 0x100 }
+    let at = h.new_string(units.len().to_u32(), is_wide)?
+    let i: u32 = 0
+    for u in units {
+        h.put_unit(at, i, u)
+        i += 1
+    }
+    at
+}
+
+/// A one-unit string.
+pub fn Heap.unit_string(mut h: Heap, u: u16) -> u32 fails { Error } {
+    let at = h.new_string(1, u >= 0x100)?
+    h.put_unit(at, 0, u)
+    at
+}
+
+/// A string from UTF-8 bytes. Each byte of an invalid sequence decodes as U+FFFD. `text` lies
+/// outside the heap.
+pub fn Heap.utf8(mut h: Heap, text: [u8]) -> u32 fails { Error } {
+    if std.bytes.is_ascii(text) { return h.latin1(text)? }
+    let n: u32 = 0
+    let is_wide = false
+    let i: u64 = 0
+    while i < text.len() {
+        let d = decode_utf8(text, i, false)
+        n += if d.cp >= 0x10000 { 2 } else { 1 }
+        is_wide = is_wide || d.cp >= 0x100
+        i += d.len
+    }
+    let at = h.new_string(n, is_wide)?
+    let to: u32 = 0
+    i = 0
+    while i < text.len() {
+        let d = decode_utf8(text, i, false)
+        if d.cp >= 0x10000 {
+            let c = d.cp - 0x10000
+            h.put_unit(at, to, (0xD800 + (c >> 10)).to_u16())
+            h.put_unit(at, to + 1, (0xDC00 + (c & 0x3FF)).to_u16())
+            to += 2
+        } else {
+            h.put_unit(at, to, d.cp.to_u16())
+            to += 1
+        }
+        i += d.len
+    }
+    assert to == n
+    at
+}
+
+pub fn Heap.str_eq(h: Heap, a: u32, b: u32) -> bool {
+    if a == b { return true }
+    let n = h.str_len(a)
+    if n != h.str_len(b) { return false }
+    let flags = h.cell_flags(a) | h.cell_flags(b)
+    if flags & SYMBOL_FLAG != 0 { return false }
+    if flags & WIDE == 0 { return h.narrow(a).eq(h.narrow(b)) }
+    for i in 0..n {
+        if h.unit(a, i) != h.unit(b, i) { return false }
+    }
+    true
+}
+
+/// Whether string cell `at` is a symbol.
+@inline
+pub fn Heap.is_sym(h: Heap, at: u32) -> bool { h.cell_flags(at) & SYMBOL_FLAG != 0 }
+
+/// Whether string `at` equals the ASCII `text`. A symbol equals no text.
+pub fn Heap.str_is(h: Heap, at: u32, text: [u8]) -> bool {
+    if h.str_len(at).to_u64() != text.len() { return false }
+    let flags = h.cell_flags(at)
+    if flags & SYMBOL_FLAG != 0 { return false }
+    if flags & WIDE == 0 { return h.narrow(at).eq(text) }
+    for i in 0..text.len() {
+        if h.unit(at, i.to_u32()) != text[i].to_u16() { return false }
+    }
+    true
+}
+
+/// Orders two strings by code units, as `<` does.
+pub fn Heap.str_order(h: Heap, a: u32, b: u32) -> Ordering {
+    let na = h.str_len(a)
+    let nb = h.str_len(b)
+    for i in 0..std.num.min(na, nb) {
+        let x = h.unit(a, i)
+        let y = h.unit(b, i)
+        if x < y { return .Less }
+        if x > y { return .Greater }
+    }
+    na.cmp(nb)
+}
+
+pub fn Heap.concat(mut h: Heap, a: u32, b: u32) -> u32 fails { Error } {
+    let na = h.str_len(a)
+    let nb = h.str_len(b)
+    let is_wide = h.is_wide(a) || h.is_wide(b)
+    let at = h.new_string(na + nb, is_wide)?
+    h.copy_units(at, 0, a, 0, na)
+    h.copy_units(at, na, b, 0, nb)
+    at
+}
+
+/// Copies `n` units of `src` from `from` into `dst` at `to`. `dst` is wide when `src` is.
+pub fn Heap.copy_units(mut h: Heap, dst: u32, to: u32, src: u32, from: u32, n: u32) {
+    assert to + n <= h.str_len(dst)
+    assert from + n <= h.str_len(src)
+    let src_wide = h.is_wide(src)
+    if h.is_wide(dst) {
+        if src_wide {
+            h.move_bytes(dst + 16 + to * 2, src + 16 + from * 2, n * 2)
+        } else {
+            for i in 0..n {
+                let u = h.bytes[(src + 16 + from + i).to_u64()]
+                std.bytes.store_u16_le_slice(mut h.bytes, (dst + 16 + (to + i) * 2).to_u64(), u.to_u16())
+            }
+        }
+    } else {
+        assert !src_wide
+        h.move_bytes(dst + 16 + to, src + 16 + from, n)
+    }
+}
+
+pub fn Heap.substring(mut h: Heap, s: u32, from: u32, to: u32) -> u32 fails { Error } {
+    assert from <= to
+    assert to <= h.str_len(s)
+    let is_wide = false
+    if h.is_wide(s) {
+        for i in from..to { is_wide = is_wide || h.unit(s, i) >= 0x100 }
+    }
+    let at = h.new_string(to - from, is_wide)?
+    if is_wide || !h.is_wide(s) {
+        h.copy_units(at, 0, s, from, to - from)
+    } else {
+        for i in 0..to - from {
+            let u = h.unit(s, from + i)
+            h.put_unit(at, i, u)
+        }
+    }
+    at
+}
+
+/// Appends string `at` to `out` as UTF-8, with each lone surrogate as U+FFFD.
+pub fn Heap.push_utf8(h: Heap, at: u32, mut out: Vec<u8>) { h.push_text(at, false, mut out) }
+
+/// Appends string `at` to `out` as WTF-8, which keeps lone surrogates for the lexer.
+pub fn Heap.push_source(h: Heap, at: u32, mut out: Vec<u8>) { h.push_text(at, true, mut out) }
+
+fn Heap.push_text(h: Heap, at: u32, source: bool, mut out: Vec<u8>) {
+    let n = h.str_len(at)
+    if !h.is_wide(at) {
+        let bytes = h.narrow(at)
+        let start: u64 = 0
+        for i in 0..bytes.len() {
+            if bytes[i] < 0x80 { continue }
+            out.push_bytes(bytes[start..i])
+            push_code_point(mut out, bytes[i].to_u32())
+            start = i + 1
+        }
+        out.push_bytes(bytes[start..])
+        return
+    }
+    let i: u32 = 0
+    while i < n {
+        let u = h.unit(at, i).to_u32()
+        i += 1
+        if u < 0xD800 || u >= 0xE000 {
+            push_code_point(mut out, u)
+            continue
+        }
+        let next = if i < n { h.unit(at, i).to_u32() } else { 0 }
+        if u < 0xDC00 && next >= 0xDC00 && next < 0xE000 {
+            push_code_point(mut out, 0x10000 + ((u - 0xD800) << 10) + (next - 0xDC00))
+            i += 1
+        } else {
+            push_code_point(mut out, if source { u } else { 0xFFFD })
+        }
+    }
+}
+
+/// Appends `cp` in UTF-8's bit layout. A surrogate keeps its WTF-8 form.
+pub fn push_code_point(mut out: Vec<u8>, cp: u32) {
+    if cp < 0x80 {
+        out.push(cp.to_u8())
+    } else if cp < 0x800 {
+        out.push((0xC0 | (cp >> 6)).to_u8())
+        out.push((0x80 | (cp & 63)).to_u8())
+    } else if cp < 0x10000 {
+        out.push((0xE0 | (cp >> 12)).to_u8())
+        out.push((0x80 | ((cp >> 6) & 63)).to_u8())
+        out.push((0x80 | (cp & 63)).to_u8())
+    } else {
+        assert cp < 0x110000
+        out.push((0xF0 | (cp >> 18)).to_u8())
+        out.push((0x80 | ((cp >> 12) & 63)).to_u8())
+        out.push((0x80 | ((cp >> 6) & 63)).to_u8())
+        out.push((0x80 | (cp & 63)).to_u8())
+    }
+}
+
+/// A decoded code point and the bytes it took.
+@derive(Copy)
+pub struct Decoded { cp: u32, len: u64 }
+
+/// The code point at byte `at` of `text`. An invalid sequence decodes its first byte as U+FFFD.
+/// `source` admits surrogates, as WTF-8 does.
+pub fn decode_utf8(text: [u8], at: u64, source: bool) -> Decoded {
+    let bad = Decoded { cp: 0xFFFD, len: 1 }
+    let b = text[at].to_u32()
+    if b < 0x80 { return Decoded { cp: b, len: 1 } }
+    let n: u64 = if b & 0xE0 == 0xC0 { 2 } else if b & 0xF0 == 0xE0 { 3 } else if b & 0xF8 == 0xF0 { 4 } else { 0 }
+    if n == 0 || at + n > text.len() { return bad }
+    let cp = b & (0x7F >> n.to_u32())
+    for i in 1..n {
+        let c = text[at + i].to_u32()
+        if c & 0xC0 != 0x80 { return bad }
+        cp = (cp << 6) | (c & 0x3F)
+    }
+    let least: u32 = if n == 2 { 0x80 } else if n == 3 { 0x800 } else { 0x10000 }
+    if cp < least || cp > 0x10FFFF { return bad }
+    if !source && cp >= 0xD800 && cp < 0xE000 { return bad }
+    Decoded { cp, len: n }
+}

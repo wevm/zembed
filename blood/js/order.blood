@@ -1,0 +1,6 @@
+// Stub of the port of src/order.zig at 6818f0cd.
+namespace js.order
+
+pub fn apply(mut vm: js.Vm) {
+    assert false
+}

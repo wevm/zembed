@@ -1,0 +1,77 @@
+// Stub of the port of src/libm.zig at 6818f0cd.
+namespace js.libm
+
+pub fn exp(x: f64) -> f64 {
+    assert false
+    0.0
+}
+
+pub fn expm1(x: f64) -> f64 {
+    assert false
+    0.0
+}
+
+pub fn log1p(x: f64) -> f64 {
+    assert false
+    0.0
+}
+
+pub fn sinh(x: f64) -> f64 {
+    assert false
+    0.0
+}
+
+pub fn cosh(x: f64) -> f64 {
+    assert false
+    0.0
+}
+
+pub fn tanh(x: f64) -> f64 {
+    assert false
+    0.0
+}
+
+pub fn asinh(x: f64) -> f64 {
+    assert false
+    0.0
+}
+
+pub fn acosh(x: f64) -> f64 {
+    assert false
+    0.0
+}
+
+pub fn atanh(x: f64) -> f64 {
+    assert false
+    0.0
+}
+
+pub fn atan(x: f64) -> f64 {
+    assert false
+    0.0
+}
+
+pub fn asin(x: f64) -> f64 {
+    assert false
+    0.0
+}
+
+pub fn acos(x: f64) -> f64 {
+    assert false
+    0.0
+}
+
+pub fn pow(x: f64, y: f64) -> f64 {
+    assert false
+    0.0
+}
+
+pub fn hypot(x: f64, y: f64) -> f64 {
+    assert false
+    0.0
+}
+
+pub fn atan2(y: f64, x: f64) -> f64 {
+    assert false
+    0.0
+}

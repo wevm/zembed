@@ -1,0 +1,101 @@
+// Stub of the port of src/bigint.zig at 6818f0cd.
+namespace js.bigint
+
+pub fn is_neg(vm: js.Vm, v: js.Value) -> bool {
+    assert false
+    false
+}
+
+pub fn is_zero(vm: js.Vm, v: js.Value) -> bool {
+    assert false
+    false
+}
+
+pub fn charge(mut vm: js.Vm, cost: u64) fails { js.Error } {
+    assert false
+}
+
+pub fn from_int(mut vm: js.Vm, x: i64) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn from_number(mut vm: js.Vm, x: f64) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn to_number(vm: js.Vm, v: js.Value) -> f64 {
+    assert false
+    0.0
+}
+
+pub fn parse(mut vm: js.Vm, s: u32) -> Option<js.Value> fails { js.Error } {
+    assert false
+    .None
+}
+
+pub fn digits(mut vm: js.Vm, s: u32, from: u32, to: u32, radix: u32, neg: bool) -> Option<js.Value> fails { js.Error } {
+    assert false
+    .None
+}
+
+pub fn to_string(mut vm: js.Vm, v: js.Value, radix: u32) -> u32 fails { js.Error } {
+    assert false
+    0
+}
+
+pub fn eq(vm: js.Vm, a: js.Value, b: js.Value) -> bool {
+    assert false
+    false
+}
+
+pub fn order(vm: js.Vm, a: js.Value, b: js.Value) -> Ordering {
+    assert false
+    .Equal
+}
+
+pub fn order_number(vm: js.Vm, a: js.Value, x: f64) -> Option<Ordering> {
+    assert false
+    .None
+}
+
+pub fn hash(vm: js.Vm, v: js.Value) -> u64 {
+    assert false
+    0
+}
+
+pub fn negate(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn step(mut vm: js.Vm, v: js.Value, delta: i32) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn bit_not(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn binary(mut vm: js.Vm, o: js.Op, a: js.Value, b: js.Value) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn as_bits(mut vm: js.Vm, v: js.Value, n: u64, signed: bool) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn to_big_int(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}

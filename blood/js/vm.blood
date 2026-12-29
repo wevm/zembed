@@ -1,0 +1,750 @@
+// Ports the state of src/vm.zig at 6818f0cd: the VM, its frames, handlers and caches.
+//
+// The interpreter never recurses on the native stack for a JavaScript call. Frames live in a
+// bounded array and the dispatch loop returns to the host between any two instructions, so a run
+// stops on its fuel and continues later. An `await` copies its frame's slice of the stack into an
+// activation object in the heap, and a job resumes it.
+//
+// Difference from Zig: the engine calls no host function. A native that needs the clock, the
+// host's randomness, an image script or a synchronous reply records what it needs in `Vm.ask`
+// and fails with `NeedHost`. The run stops, the host answers in `Vm.answer`, and the instruction
+// runs again. Natives take their arguments as a range of stack slots (`Args`), since a slice of
+// the stack would forbid every write to the VM.
+namespace js
+
+/// The bit of a synchronous host reply's length that marks a blocked call.
+pub const SYNC_BLOCKED: u32 = 0x8000_0000
+/// The most elements an array buffers, so its element cell's byte size fits in a `u32`.
+pub const MAX_ELEMENTS: u32 = 0x1000_0000
+/// The longest prototype chain a lookup walks.
+pub const MAX_CHAIN: u32 = 10_000
+pub const TOO_DEEP: str = "Maximum call stack size exceeded"
+
+/// Why a run returned.
+@derive(Copy, Eq, Show)
+pub enum Status {
+    Done
+    Threw
+    OutOfFuel
+    Exited
+}
+
+/// What an instruction asked the host for.
+@derive(Copy, Eq, Show)
+pub enum Ask {
+    None
+    /// The wall clock, in milliseconds.
+    Wall
+    /// The monotonic clock, in milliseconds.
+    Monotonic
+    /// A number in [0, 1) for `Math.random`.
+    Random
+    /// A reply to the synchronous call in `Vm.request`.
+    Sync
+    /// The image's deferred script the string in `Vm.request` names, compiled to a closure.
+    ImageScript
+    /// An Intl reply to the argument list in `Vm.request`.
+    Intl
+    /// A child realm in `Vm.ask_value` before its initializers run.
+    ImageRealm
+}
+
+/// Which readings the host serves. A reading it lacks comes from `Vm.now_ms` or the seed.
+@derive(Copy)
+pub struct Serves {
+    wall: bool = false
+    monotonic: bool = false
+    random: bool = false
+    /// The readings come from a replay journal.
+    journal: bool = false
+    sync: bool = false
+    image: bool = false
+}
+
+/// A native's arguments: `n` slots of `Vm.stack` from `at`.
+@derive(Copy)
+pub struct Args { at: u32, n: u32 }
+
+pub const NO_ARGS: Args = Args { at: 0, n: 0 }
+
+/// The arguments from index `i` on.
+pub fn Args.from(a: Args, i: u32) -> Args {
+    if i >= a.n { NO_ARGS } else { Args { at: a.at + i, n: a.n - i } }
+}
+
+/// A frame's flags.
+pub const FRAME_RESUMED: u8 = 1
+pub const FRAME_HOST: u8 = 2
+pub const FRAME_JOB: u8 = 4
+pub const FRAME_CONSTRUCT: u8 = 8
+pub const FRAME_EXECUTOR: u8 = 16
+/// The frame's completion goes nowhere: a class's field initializer, or a setter.
+pub const FRAME_DISCARD: u8 = 32
+/// The frame runs an iterator's `return` while an exception unwinds, saved on the caller's stack
+/// just below the frame: the exception continues once the frame ends either way.
+pub const FRAME_RETHROW: u8 = 64
+/// The frame runs a generator's body, and `derived` holds the generator object.
+pub const FRAME_GENERATOR: u8 = 128
+
+/// Code flags, in `Code.flags`.
+pub const CODE_ASYNC: u16 = 1
+pub const CODE_ARROW: u16 = 2
+pub const CODE_REST: u16 = 4
+pub const CODE_METHOD: u16 = 8
+pub const CODE_CLASS: u16 = 16
+pub const CODE_DERIVED: u16 = 32
+pub const CODE_GENERATOR: u16 = 64
+/// The function has a name of its own, which identifies the constructor in diagnostics.
+pub const CODE_NAMED: u16 = 128
+/// The function reads `arguments`, so a call makes the object.
+pub const CODE_ARGUMENTS: u16 = 256
+/// An async generator: generator code whose `await` yields a marker.
+pub const CODE_ASYNC_GEN: u16 = 512
+/// A nullish `this` binds the global object and a primitive one its box, as in sloppy code.
+pub const CODE_SLOPPY_THIS: u16 = 1024
+/// An arrow needs the enclosing method's home object.
+pub const CODE_LEXICAL_SUPER: u16 = 2048
+/// A derived constructor shares its receiver box, or an arrow inherits its super call.
+pub const CODE_SHARED_THIS: u16 = 4096
+pub const CODE_GLOBAL_THIS: u16 = 8192
+pub const CODE_SLOPPY: u16 = 16384
+pub const CODE_EVAL: u16 = 32768
+
+@derive(Copy, Eq, Show)
+@repr(u8)
+pub enum PausedKind {
+    None
+    Call
+    Jobs
+}
+
+/// A run that stopped on its fuel: a host call whose frames start above `floor` and whose result
+/// goes to stack index `base`, or the job queue.
+@derive(Copy)
+pub struct Paused { kind: PausedKind, floor: u32, base: u32 }
+
+pub const NOT_PAUSED: Paused = Paused { kind: .None, floor: 0, base: 0 }
+
+/// The `Frame.epoch` of a frame whose cache is empty.
+pub const NO_EPOCH: u32 = 0xFFFF_FFFF
+
+@derive(Copy)
+pub struct Frame {
+    closure: u32
+    code: u32
+    pc: u32
+    /// The stack index of slot 0.
+    base: u32
+    /// Where the call's result goes when the frame returns.
+    ret_sp: u32
+    this: Value
+    rest: Value
+    /// The async function's result promise, or 0.
+    promise: u32
+    /// The promise a job's or a promise executor's completion settles, or 0.
+    derived: u32
+    /// The handler count when the frame started.
+    handlers: u32
+    /// The natives between this frame and its caller, as `Vm.via`.
+    via: u32
+    /// The `arguments` object of a function that reads it, until its prologue stores it.
+    args: Value
+    flags: u8
+    /// The constructor `new` named, for a frame that constructs, else undefined.
+    new_target: Value
+    /// Where the frame's bytecode and constants start in the heap, and the bytecode's length. The
+    /// cache holds while `epoch` equals `Vm.collections`. A snapshot writes it empty.
+    cached_code: u32
+    cached_len: u32
+    cached_consts: u32
+    epoch: u32
+}
+
+pub const EMPTY_FRAME: Frame = Frame {
+    closure: 0,
+    code: 0,
+    pc: 0,
+    base: 0,
+    ret_sp: 0,
+    this: UNDEFINED,
+    rest: UNDEFINED,
+    promise: 0,
+    derived: 0,
+    handlers: 0,
+    via: 0,
+    args: UNDEFINED,
+    flags: 0,
+    new_target: UNDEFINED,
+    cached_code: 0,
+    cached_len: 0,
+    cached_consts: 0,
+    epoch: NO_EPOCH,
+}
+
+/// What a handler does with a completion that leaves its range. An `Iter` handler closes the user
+/// iterator whose record sits at its `sp`, and has no `pc`.
+@derive(Copy, Eq, Show)
+@repr(u8)
+pub enum HandlerKind {
+    Catch
+    Finally
+    Iter
+}
+
+@derive(Copy)
+pub struct Handler { kind: HandlerKind, pc: u32, sp: u32 }
+
+/// A compiled source's name and text, for stack traces. A source with an empty name is the
+/// engine's own, and its frames stay out of traces.
+pub struct Source { name: str = "", text: Vec<u8> = [] }
+
+/// An agent the host parked at a fuel boundary. Its stack stays in the root set.
+pub struct Agent {
+    stack: Vec<Value>
+    sp: u32
+    frames: Vec<Frame>
+    fp: u32
+    handlers: Vec<Handler>
+    nh: u32
+    paused: Paused
+    exception: Value
+}
+
+pub const OWN_CACHE_SIZE: u32 = 256
+pub const SITE_COUNT: u32 = 256
+
+/// A method site's last lookup: the object its prototype walk started at, the object that held
+/// the key, the key's index there, and the key cell. An entry counts only in its epoch.
+@derive(Copy)
+pub struct Site { code: u32, pc: u32, start: u32, holder: u32, index: u32, key: u32, epoch: u32 }
+
+pub const EMPTY_SITE: Site = Site { code: 0, pc: 0, start: 0, holder: 0, index: 0, key: 0, epoch: 0 }
+
+/// Weak offsets of a regular expression's match spans in this collection epoch.
+@derive(Copy)
+pub struct MatchSpans {
+    epoch: u32
+    program: u32
+    subject: u32
+    spans: u32
+    used: u32
+    groups: u64
+    units: u64
+    steps: u64
+}
+
+pub const NO_SPANS: MatchSpans = MatchSpans {
+    epoch: 0,
+    program: 0,
+    subject: 0,
+    spans: 0,
+    used: 0,
+    groups: 0,
+    units: 0,
+    steps: 0,
+}
+
+/// A contiguous run of numeric properties in a large plain object's insertion order.
+@derive(Copy)
+pub struct IndexRun { owner: u32, epoch: u32, first: u32, end: u32 }
+
+/// A repeated JSON source reuses scalar tokens until the next collection.
+@derive(Copy)
+pub struct JsonTokens { epoch: u32, source: u32, cell: u32, count: u32 }
+
+/// The array a joined string came from, a weak candidate for `split`.
+@derive(Copy)
+pub struct Joined { epoch: u32, source: u32, array: u32 }
+
+/// Soft collection threshold in bytes above the pinned realm.
+pub const COLLECTION_WINDOW: u32 = 917_504
+/// Stack slots past `Vm.stack_len` that hold the arguments of a native called without a frame.
+pub const SPILL_SLOTS: u32 = 1024
+
+pub struct Vm {
+    heap: Heap
+    /// `stack_len` slots, then `SPILL_SLOTS` more that `Vm.spill` lends.
+    stack: Vec<Value>
+    stack_len: u32
+    spilled: u32
+    sp: u32
+    frames: Vec<Frame>
+    fp: u32
+    handlers: Vec<Handler>
+    nh: u32
+    realm: Realm
+    /// The job queue: a raw cell of `Value` groups, `job_head` of them done.
+    jobs: u32
+    job_head: u32
+    job_len: u32
+    exception: Value
+    fuel: u64
+    /// Fuel a native that cannot stop midway, a regular expression match, spends past `fuel`.
+    fuel_overdraft: u64
+    /// Fuel that natives which cannot stop midway spent. A snapshot does not keep it.
+    fuel_charged: u64
+    paused: Paused
+    agents: Vec<Agent>
+    transfer: Option<u32>
+    entry: Value
+    remaining: u64
+    /// The index where `find_own` last found each key cell, by a hash of the cell.
+    own_cache: [u32; 256]
+    indices: IndexRun
+    sites: [Site; 256]
+    /// Collector scratch: the mark stack.
+    marks: Vec<u32>
+    mark_top: u32
+    /// The most bytes of backtrack stack a regular expression match takes.
+    regexp_scratch: u32
+    regexp_cache: js.regexp.Cache
+    matches: [MatchSpans; 8]
+    next_match: u32
+    json_tokens: JsonTokens
+    joined: Joined
+    now_ms: f64
+    serves: Serves
+    ask: Ask
+    ask_value: Value
+    /// A clock reading or a random number, once the host answered.
+    answer: Option<f64>
+    /// The bytes of a synchronous or Intl call, and the host's reply once it answered.
+    request: Vec<u8>
+    reply: Option<Vec<u8>>
+    reply_blocked: bool
+    reply_value: Value
+    time_origin: f64
+    random_state: u64
+    /// A deterministic cell reads `now_ms` as its only clock and draws randomness from
+    /// `random_state`. The cell sets it after a thaw, so it is no snapshot scalar.
+    deterministic: bool
+    exited: bool
+    /// The last instruction failed with `NeedGc`, to detect a second failure.
+    gc_retry: bool
+    /// Values the host keeps alive across collections, such as the module's promise.
+    extra_roots: [Value; 4]
+    collections: u32
+    collect_after: u32
+    /// Whether the last collection kept more than four fifths of the heap.
+    grew: bool
+    /// Largest successful projection of heap use above the realm for a large buffer.
+    buffer_peak: u32
+    /// Aligned store size for a length constructor about to retry, or zero.
+    buffer_request: u32
+    /// Start of one free byte cell. Each collection discards the previous offset.
+    buffer_gap: u32
+    /// The top of the realm a restore wrote, or 0. A collection never moves a cell below it.
+    pinned: u32
+    /// Checks the heap's shape after each collection, in stress runs.
+    verify_heap: bool
+    /// The derived promise the next job or executor frame takes, set just before `run.enter`.
+    pending_derived: u32
+    current_native: Value
+    /// Natives that a call goes through before its frame starts, innermost in the low 16 bits,
+    /// each as its builtin index plus 1.
+    via: u32
+    /// The JavaScript function a native asked to run in its place, or undefined.
+    redirect: Value
+    /// The object an instruction that failed with `NeedJs` must convert, and the hint: 0 for
+    /// number, 1 for string, 2 for ArraySetLength. Read before anything allocates.
+    need_value: Value
+    need_hint: u8
+    /// How many `join_array` calls are converting arrays nested in each other.
+    join_depth: u32
+    in_native: bool
+    /// Whether the native running now was called with `new`.
+    constructing: bool
+    /// Whether the native running now was called by `super(...)`.
+    from_super: bool
+    sources: [Source; 4]
+    /// Whether Function constructors compile at run time. Without it they throw.
+    compiles: bool
+    /// Whether this build serves modules.
+    modules: bool
+}
+
+/// The sizes a host gives a VM.
+@derive(Copy)
+pub struct Sizes {
+    heap: u32
+    ceiling: u32 = 0
+    stack: u32
+    frames: u32
+    handlers: u32
+    marks: u32
+    regexp_scratch: u32
+}
+
+pub fn Vm.new(sizes: Sizes) -> Vm {
+    Vm {
+        heap: Heap.new(sizes.heap, sizes.ceiling),
+        stack: Vec.filled((sizes.stack + SPILL_SLOTS).to_u64(), UNDEFINED),
+        stack_len: sizes.stack,
+        spilled: 0,
+        sp: 0,
+        frames: Vec.filled(sizes.frames.to_u64(), EMPTY_FRAME),
+        fp: 0,
+        handlers: Vec.filled(sizes.handlers.to_u64(), Handler { kind: .Catch, pc: 0, sp: 0 }),
+        nh: 0,
+        realm: Realm {},
+        jobs: 0,
+        job_head: 0,
+        job_len: 0,
+        exception: UNDEFINED,
+        fuel: std.u64.MAX,
+        fuel_overdraft: 0,
+        fuel_charged: 0,
+        paused: NOT_PAUSED,
+        agents: [],
+        transfer: .None,
+        entry: UNDEFINED,
+        remaining: 0,
+        own_cache: [0; 256],
+        indices: IndexRun { owner: 0, epoch: 0, first: 0, end: 0 },
+        sites: [EMPTY_SITE; 256],
+        marks: Vec.filled(sizes.marks.to_u64(), 0),
+        mark_top: 0,
+        regexp_scratch: sizes.regexp_scratch,
+        regexp_cache: js.regexp.Cache.new(),
+        matches: [NO_SPANS; 8],
+        next_match: 0,
+        json_tokens: JsonTokens { epoch: 0, source: 0, cell: 0, count: 0 },
+        joined: Joined { epoch: 0, source: 0, array: 0 },
+        now_ms: 0.0,
+        serves: Serves {},
+        ask: .None,
+        ask_value: UNDEFINED,
+        answer: .None,
+        request: [],
+        reply: .None,
+        reply_blocked: false,
+        reply_value: UNDEFINED,
+        time_origin: 0.0,
+        random_state: 0x9E37_79B9_7F4A_7C15,
+        deterministic: false,
+        exited: false,
+        gc_retry: false,
+        extra_roots: [UNDEFINED; 4],
+        collections: 0,
+        collect_after: COLLECTION_WINDOW,
+        grew: false,
+        buffer_peak: 0,
+        buffer_request: 0,
+        buffer_gap: 0,
+        pinned: 0,
+        verify_heap: false,
+        pending_derived: 0,
+        current_native: UNDEFINED,
+        via: 0,
+        redirect: UNDEFINED,
+        need_value: UNDEFINED,
+        need_hint: 0,
+        join_depth: 0,
+        in_native: false,
+        constructing: false,
+        from_super: false,
+        sources: [Source {}, Source {}, Source {}, Source {}],
+        compiles: false,
+        modules: false,
+    }
+}
+
+/// The slot at stack index `i`.
+@inline
+pub fn Vm.at(vm: Vm, i: u32) -> Value { vm.stack[i.to_u64()] }
+
+@inline
+pub fn Vm.put(mut vm: Vm, i: u32, v: Value) { vm.stack[i.to_u64()] = v }
+
+/// Argument `i`, or undefined past the last one.
+@inline
+pub fn Vm.arg(vm: Vm, args: Args, i: u32) -> Value {
+    if i < args.n { vm.stack[(args.at + i).to_u64()] } else { UNDEFINED }
+}
+
+/// Copies `values` past the stack, where a native reads them as its arguments. The caller saves
+/// `Vm.spilled` before the call and restores it after the native returns.
+pub fn Vm.spill(mut vm: Vm, values: [Value]) -> Args {
+    let at = vm.stack_len + vm.spilled
+    let n = values.len().to_u32()
+    assert vm.spilled + n <= SPILL_SLOTS
+    for i in 0..values.len() { vm.stack[at.to_u64() + i] = values[i] }
+    vm.spilled += n
+    Args { at, n }
+}
+
+/// Moves `n` stack slots from `src` to `dst`, which may overlap.
+@inline
+pub fn Vm.move_slots(mut vm: Vm, dst: u32, src: u32, n: u32) {
+    vm.stack.copy_within(dst.to_u64(), src.to_u64(), n.to_u64())
+}
+
+/// Copies `n` stack slots from `src` into entries `to..` of a raw cell of values.
+pub fn Vm.store_slots(mut vm: Vm, cell: u32, to: u32, src: u32, n: u32) {
+    for i in 0..n { vm.heap.put_value(cell, to + i, vm.stack[(src + i).to_u64()]) }
+}
+
+/// Copies `n` entries `from..` of a raw cell of values into stack slots at `dst`.
+pub fn Vm.load_slots(mut vm: Vm, dst: u32, cell: u32, from: u32, n: u32) {
+    for i in 0..n { vm.stack[(dst + i).to_u64()] = vm.heap.value_at(cell, from + i) }
+}
+
+/// Publishes a result only after all fallible work on its operands succeeds.
+@inline
+pub fn Vm.land(mut vm: Vm, dst: u32, result: Value) {
+    assert dst < vm.stack_len
+    vm.stack[dst.to_u64()] = result
+    vm.sp = dst + 1
+}
+
+/// A copy of the current frame. Write a field through `vm.frames[vm.top_frame()]`.
+@inline
+pub fn Vm.frame(vm: Vm) -> Frame {
+    assert vm.fp > 0
+    vm.frames[(vm.fp - 1).to_u64()]
+}
+
+/// The index of the current frame in `Vm.frames`.
+@inline
+pub fn Vm.top_frame(vm: Vm) -> u64 {
+    assert vm.fp > 0
+    (vm.fp - 1).to_u64()
+}
+
+@inline
+pub fn Vm.set_pc(mut vm: Vm, pc: u32) {
+    let i = vm.top_frame()
+    vm.frames[i].pc = pc
+}
+
+pub fn Vm.realm_storage(mut vm: Vm) -> u32 fails { Error } {
+    vm.heap.raw_cell(RAW_VALUES, REALM_WORDS * 8)?
+}
+
+/// Writes the active realm to its cell. Inactive realms hold traced offsets, so a collection can
+/// move their intrinsics.
+pub fn Vm.save_realm(mut vm: Vm) {
+    let cell = if vm.realm.active == 0 { vm.realm.primary } else { vm.realm.active }
+    let words = vm.realm.to_words()
+    for i in 0..REALM_WORDS {
+        let at = words[i.to_u64()]
+        vm.heap.put_value(cell, i, if at == 0 { UNDEFINED } else { Value.object(at) })
+    }
+}
+
+/// Makes the realm in cell `target` active. 0 names the primary realm.
+@inline
+pub fn Vm.select_realm(mut vm: Vm, target: u32) {
+    if vm.realm.active != target { vm.switch_realm(target) }
+}
+
+@cold
+fn Vm.switch_realm(mut vm: Vm, target: u32) {
+    vm.save_realm()
+    let cell = if target == 0 { vm.realm.primary } else { target }
+    let words: [u32; 84] = [0; 84]
+    for i in 0..REALM_WORDS {
+        let v = vm.heap.value_at(cell, i)
+        words[i.to_u64()] = if v == UNDEFINED { 0 } else { v.payload() }
+    }
+    vm.realm = Realm.from_words(words)
+    assert vm.realm.active == target
+}
+
+/// Object `v`, a copy of its fields.
+@inline
+pub fn Vm.obj(vm: Vm, v: Value) -> Object {
+    assert v.is_object()
+    vm.heap.obj(v.payload())
+}
+
+/// Whether `v` is an object of class `c`.
+@inline
+pub fn Vm.is_class(vm: Vm, v: Value, c: Class) -> bool { v.is_object() && vm.heap.class(v.payload()) == c }
+
+/// Asks for slow path `name` of `builtins.js` to run in place of the current native, with the
+/// same `this` and arguments. A native returns this before it changes anything, when it would
+/// otherwise have to call JavaScript: a getter or a `toString`.
+pub fn Vm.slow_path(mut vm: Vm, name: [u8]) -> Value fails { Error } {
+    assert vm.realm.js != 0
+    let k = vm.key(name)?
+    let f = vm.get_prop(Value.object(vm.realm.js), k)?
+    assert vm.is_callable(f)
+    vm.redirect = f
+    HOLE
+}
+
+/// Throws `value`. Natives write `fail vm.throw_value(v)`.
+pub fn Vm.throw_value(mut vm: Vm, value: Value) -> Error {
+    vm.exception = value
+    .Throw
+}
+
+/// Throws a new error of the class whose prototype is `proto`, or reports the full heap.
+@cold
+pub fn Vm.throw_error(mut vm: Vm, proto: u32, message: [u8]) -> Error {
+    let e = vm.new_error(proto, message) catch {
+        e => return e,
+    }
+    vm.throw_value(e)
+}
+
+/// Throws a TypeError. A message past 256 bytes loses its end, as in Zig.
+@cold
+pub fn Vm.throw_type(mut vm: Vm, message: [u8]) -> Error {
+    let text = if message.len() > 256 { message[..256] } else { message }
+    vm.throw_error(vm.realm.type_error, text)
+}
+
+@cold
+pub fn Vm.throw_range(mut vm: Vm, message: [u8]) -> Error { vm.throw_error(vm.realm.range_error, message) }
+
+/// Throws a TypeError whose message holds key `k` between `before` and `after`.
+@cold
+pub fn Vm.throw_key(mut vm: Vm, before: [u8], k: u32, after: [u8]) -> Error {
+    let m: Vec<u8> = []
+    m.push_bytes(before)
+    m.push_bytes(vm.key_text(k, 128))
+    m.push_bytes(after)
+    vm.throw_type(m)
+}
+
+pub fn Vm.new_error(mut vm: Vm, proto: u32, message: [u8]) -> Value fails { Error } {
+    let msg = vm.heap.utf8(message)?
+    let e = vm.new_object(proto, .Err)?
+    let k = vm.key("message")?
+    vm.set_own(e, k, Value.string(msg), PROP_HIDDEN)?
+    let stack = vm.stack_trace(TraceOptions { native: true })?
+    vm.heap.set_value(e.payload(), Value.string(stack))
+    e
+}
+
+/// The string for an ASCII property name. Bind the result before passing it on (AGENTS.md,
+/// Known compiler bugs, #917).
+pub fn Vm.key(mut vm: Vm, name: [u8]) -> u32 fails { Error } { vm.heap.latin1(name)? }
+
+/// A string value from ASCII or Latin-1 text.
+pub fn Vm.text(mut vm: Vm, text: [u8]) -> Value fails { Error } {
+    let at = vm.heap.latin1(text)?
+    Value.string(at)
+}
+
+pub fn Vm.new_object(mut vm: Vm, proto: u32, class: Class) -> Value fails { Error } {
+    let at = vm.heap.alloc(.Object, OBJECT_SIZE - 16)?
+    vm.heap.bytes[at.to_u64() + 16] = class.byte()
+    std.bytes.store_u32_le_slice(mut vm.heap.bytes, at.to_u64() + 20, proto)
+    std.bytes.store_u64_le_slice(mut vm.heap.bytes, at.to_u64() + 48, UNDEFINED.raw)
+    if class == .Closure || class == .Native || class == .RegExp { vm.heap.set_pad2(at, vm.realm.active) }
+    Value.object(at)
+}
+
+/// A new plain object with an inline property table of `room` entries, or an ordinary one for no
+/// room.
+pub fn Vm.new_plain_object(mut vm: Vm, proto: u32, room: u32) -> Value fails { Error } {
+    assert room <= MAX_INLINE
+    if room == 0 { return vm.new_object(proto, .Plain)? }
+    // Every object cell holds a whole `Object`, so a table of one entry has room for two.
+    let table = INLINE_PROPS + room * PROP_SIZE
+    let at = vm.heap.alloc(.Object, std.num.max(OBJECT_SIZE - 16, table))?
+    std.bytes.store_u32_le_slice(mut vm.heap.bytes, at.to_u64() + 20, proto)
+    std.bytes.store_u32_le_slice(mut vm.heap.bytes, at.to_u64() + 24, at + INLINE_PROPS)
+    Value.object(at)
+}
+
+/// A new array of `n` elements, each undefined.
+pub fn Vm.new_array(mut vm: Vm, n: u32) -> Value fails { Error } {
+    if n > MAX_ELEMENTS { fail vm.throw_range("invalid array length") }
+    let cap = std.num.max(n, 4)
+    let elems = vm.heap.value_buffer(cap)?
+    vm.heap.fill_values(elems, 0, cap, UNDEFINED)
+    let a = vm.new_object(vm.realm.array, .Array)?
+    vm.heap.set_a(a.payload(), elems)
+    vm.heap.set_b(a.payload(), n)
+    vm.heap.set_c(a.payload(), cap)
+    a
+}
+
+/// How many elements of `array` have a buffer slot.
+@inline
+pub fn Vm.buffered(vm: Vm, array: Value) -> u32 { vm.obj(array).buffered() }
+
+/// Slot `i` of `array`'s element buffer, below `Vm.buffered`.
+@inline
+pub fn Vm.element(vm: Vm, array: Value, i: u32) -> Value {
+    let o = vm.obj(array)
+    assert i < o.buffered()
+    vm.heap.value_at(o.a, i)
+}
+
+@inline
+pub fn Vm.put_element(mut vm: Vm, array: Value, i: u32, v: Value) {
+    let o = vm.obj(array)
+    assert i < o.buffered()
+    vm.heap.put_value(o.a, i, v)
+}
+
+/// Makes room for array `a` to hold `n` elements. Allocates before it changes `a`.
+pub fn Vm.reserve(mut vm: Vm, a: Value, n: u32) fails { Error } {
+    let o = vm.obj(a)
+    if n <= o.c { return }
+    if n > MAX_ELEMENTS { fail vm.throw_range("invalid array length") }
+    let cap = std.num.min(std.num.max(n, o.c * 2), MAX_ELEMENTS)
+    assert cap >= n
+    let elems = vm.heap.value_buffer(cap)?
+    let old = o.buffered()
+    vm.heap.move_bytes(elems + 16, o.a + 16, old * 8)
+    vm.heap.fill_values(elems, old, cap, HOLE)
+    vm.heap.set_a(a.payload(), elems)
+    vm.heap.set_c(a.payload(), cap)
+}
+
+pub fn Vm.array_push(mut vm: Vm, a: Value, v: Value) fails { Error } {
+    let n = vm.obj(a).b
+    if n >= vm.obj(a).c { vm.reserve(a, n + 1)? }
+    vm.heap.put_value(vm.obj(a).a, n, v)
+    vm.heap.set_b(a.payload(), n + 1)
+}
+
+/// Grows array `a` to length `n` with holes, as an assignment past its end or to its `length`
+/// does.
+pub fn Vm.set_length(mut vm: Vm, a: Value, n: u32) {
+    let o = vm.obj(a)
+    assert n > o.b
+    vm.heap.fill_values(o.a, o.buffered(), std.num.min(n, o.c), HOLE)
+    vm.heap.set_bits(a.payload(), o.bits | HOLEY)
+    vm.heap.set_b(a.payload(), n)
+}
+
+/// Takes the host's answer to `ask`, or records the question and stops the run.
+pub fn Vm.ask_host(mut vm: Vm, ask: Ask) -> f64 fails { Error } {
+    let answer = vm.answer
+    vm.answer = .None
+    if answer is .Some(x) {
+        vm.ask = .None
+        return x
+    }
+    vm.ask = ask
+    fail .NeedHost
+}
+
+/// The time in milliseconds that `Date` reads. A deterministic cell keeps the latest reading in
+/// `now_ms`, so its clock never runs backwards.
+pub fn Vm.now(mut vm: Vm) -> f64 fails { Error } {
+    if !vm.serves.wall { return vm.now_ms }
+    let t = vm.ask_host(.Wall)?
+    if !vm.serves.journal {
+        assert !t.is_nan()
+        return t
+    }
+    let reading = if t.is_finite() && t >= 0.0 { t } else { 0.0 }
+    if !vm.deterministic { return reading }
+    if reading > vm.now_ms { vm.now_ms = reading }
+    vm.now_ms
+}
+
+/// Pushes native `id` onto the pending `via` chain, as the innermost one.
+@overflow(wrap)
+pub fn Vm.push_via(mut vm: Vm, id: u32) {
+    assert id < 0xFFFF
+    vm.via = (vm.via << 16) | (id + 1)
+}

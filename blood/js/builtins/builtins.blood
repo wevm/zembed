@@ -1,0 +1,81 @@
+// Stub of the port of src/builtins.zig at 6818f0cd.
+namespace js.builtins
+
+pub const CELL_SLOTS: u32 = 17
+pub const BLOCK_SLOT: u32 = 15
+pub const HOST_SLOT: u32 = 16
+
+pub fn arguments_object(mut vm: js.Vm, values: js.Args) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn gen_mode(id: u32) -> js.generator.Mode {
+    assert false
+    .Next
+}
+
+pub fn plain_native(id: u32) -> bool {
+    assert false
+    false
+}
+
+pub fn call_native(mut vm: js.Vm, callee: js.Value, this: js.Value, ret_sp: u32, args: u32, argc: u32, construct: bool, next: u32) fails { js.Error } {
+    assert false
+}
+
+pub fn invoke(mut vm: js.Vm, callee: js.Value, this: js.Value, ret_sp: u32, args: u32, argc: u32, construct: bool, next: u32, threaded: bool) fails { js.Error } {
+    assert false
+}
+
+pub fn invoke_native(mut vm: js.Vm, callee: js.Value, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn own_native(mut vm: js.Vm, id: u32, args: js.Args) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn resolving_functions(mut vm: js.Vm, p: js.Value) -> [js.Value; 2] fails { js.Error } {
+    assert false
+    [js.UNDEFINED; 2]
+}
+
+pub fn new_native(mut vm: js.Vm, id: u32) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn has_property(mut vm: js.Vm, base: js.Value, k: u32) -> bool fails { js.Error } {
+    assert false
+    false
+}
+
+pub fn assign(mut vm: js.Vm, target: js.Value, src: js.Value, skip: js.Args, assignment: bool) fails { js.Error } {
+    assert false
+}
+
+pub fn new_reg_exp(mut vm: js.Vm, program: js.Value, source: js.Value, flags: js.Value) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn setup(mut vm: js.Vm) fails { js.Error } {
+    assert false
+}
+
+pub fn root(mut vm: js.Vm, name: [u8]) -> Option<u32> {
+    assert false
+    .None
+}
+
+pub fn install_on(mut vm: js.Vm, target: js.Value, name: [u8], f: js.Value) fails { js.Error } {
+    assert false
+}
+
+pub fn global_object(mut vm: js.Vm, name: [u8]) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}

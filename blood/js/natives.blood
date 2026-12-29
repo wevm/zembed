@@ -1,0 +1,36 @@
+// Stub of the port of src/natives.zig at 6818f0cd.
+namespace js.natives
+
+pub fn setup_values(mut vm: js.Vm) fails { js.Error } {
+    assert false
+}
+
+pub fn function_realm(mut vm: js.Vm, function: js.Value) -> u32 fails { js.Error } {
+    assert false
+    0
+}
+
+pub fn proto_of(vm: js.Vm, v: js.Value) -> js.Value {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn rel_index(mut vm: js.Vm, v: js.Value, len: u32, default: u32) -> u32 fails { js.Error } {
+    assert false
+    0
+}
+
+pub fn dense_slice(mut vm: js.Vm, a: js.Value, args: js.Args) -> Option<js.Value> fails { js.Error } {
+    assert false
+    .None
+}
+
+pub fn can_adopt(mut vm: js.Vm, p: js.Value, then: js.Value) -> bool fails { js.Error } {
+    assert false
+    false
+}
+
+pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}

@@ -1,0 +1,11 @@
+// Stub of the port of src/errors.zig at 6818f0cd.
+namespace js.errors
+
+pub fn setup(mut vm: js.Vm) fails { js.Error } {
+    assert false
+}
+
+pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}

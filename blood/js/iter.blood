@@ -1,0 +1,55 @@
+// Stub of the port of src/iter.zig at 6818f0cd.
+namespace js.iter
+
+pub fn start(mut vm: js.Vm, end: u32, resume_at: u32) -> bool fails { js.Error } {
+    assert false
+    false
+}
+
+pub fn start_protocol(mut vm: js.Vm, end: u32, resume_at: u32) -> bool fails { js.Error } {
+    assert false
+    false
+}
+
+pub fn needs_protocol(mut vm: js.Vm, v: js.Value) -> bool fails { js.Error } {
+    assert false
+    false
+}
+
+pub fn iterable(mut vm: js.Vm, v: js.Value) -> bool {
+    assert false
+    false
+}
+
+pub fn for_in(mut vm: js.Vm, end: u32, resume_at: u32) -> bool fails { js.Error } {
+    assert false
+    false
+}
+
+pub fn own_keys(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn own_names(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn next(mut vm: js.Vm, source: js.Value, mut position: js.Value) -> Option<js.Value> fails { js.Error } {
+    assert false
+    .None
+}
+
+pub fn new_iter(mut vm: js.Vm, source: js.Value, mode: u32) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn append_all(mut vm: js.Vm, list: js.Value, source: js.Value) fails { js.Error } {
+    assert false
+}
+
+pub fn append_rest(mut vm: js.Vm, list: js.Value, source: js.Value, mut from: js.Value) fails { js.Error } {
+    assert false
+}

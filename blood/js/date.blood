@@ -1,0 +1,40 @@
+// Stub of the port of src/date.zig at 6818f0cd.
+namespace js.date
+
+pub fn make_time(year: f64, month: f64, day: f64, h: f64, m: f64, s: f64, ms: f64) -> f64 {
+    assert false
+    0.0
+}
+
+@derive(Copy)
+pub struct Parts { year: i64, month: i64, day: i64, weekday: i64, hour: i64, minute: i64, second: i64, ms: i64 }
+
+pub fn parts(t: f64) -> js.date.Parts {
+    assert false
+    js.date.Parts { year: 0, month: 0, day: 0, weekday: 0, hour: 0, minute: 0, second: 0, ms: 0 }
+}
+
+pub fn push_iso(mut out: Vec<u8>, t: f64) {
+    assert false
+}
+
+pub fn push_string(mut out: Vec<u8>, t: f64) {
+    assert false
+}
+
+pub fn push_date(mut out: Vec<u8>, t: f64) {
+    assert false
+}
+
+pub fn push_time(mut out: Vec<u8>, t: f64) {
+    assert false
+}
+
+pub fn push_utc(mut out: Vec<u8>, t: f64) {
+    assert false
+}
+
+pub fn parse(text: js.Units) -> f64 {
+    assert false
+    0.0
+}

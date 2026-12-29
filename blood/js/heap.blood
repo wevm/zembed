@@ -1,0 +1,674 @@
+// Ports src/heap.zig at 6818f0cd: one byte arena addressed by `u32` offsets.
+//
+// Every value the VM holds, from strings and objects to bytecode, lives in it, so the arena
+// bytes are the heap state of a run. Offset 0 denotes the absence of a cell. A cell starts with
+// a 16-byte header that holds its kind and its size, so the heap walks from the first cell to
+// `top`. Allocation bumps `top`. When the arena is full, `alloc` fails with `NeedGc`, and the VM
+// collects at its next safepoint and runs the instruction again. An instruction therefore
+// changes VM state only after its last allocation.
+//
+// Differences from Zig: the arena is a bounds-checked `Vec<u8>`, reads return copies of fields,
+// and writes go through setters that mark the realm's pages. The heap holds the frozen image
+// region itself on every host, where Zig maps it on Linux and resolves it in place elsewhere.
+namespace js
+
+@derive(Copy, Eq, Show)
+@repr(u8)
+pub enum Kind {
+    String
+    Object
+    Raw
+    Code
+}
+
+pub const KIND_STRING: u8 = 1
+pub const KIND_OBJECT: u8 = 2
+pub const KIND_RAW: u8 = 3
+pub const KIND_CODE: u8 = 4
+
+@inline
+pub fn Kind.byte(k: Kind) -> u8 {
+    match k {
+        .String => 1,
+        .Object => 2,
+        .Raw => 3,
+        .Code => 4,
+    }
+}
+
+/// The first 16 bytes of every cell. `size` counts the header and is a multiple of 16.
+/// `forward` and `mark` belong to the collector. `len` is a string's code units or a raw cell's
+/// used bytes.
+@derive(Copy)
+pub struct Header { kind: u8, flags: u8, mark: u8, pad: u8, size: u32, forward: u32, len: u32 }
+
+/// An object's `bits`: some own property is an accessor, so natives that read every property
+/// take their JavaScript path.
+pub const HAS_ACCESSOR: u16 = 1
+/// The object is a function's `arguments`.
+pub const IS_ARGUMENTS: u16 = 2
+/// The object is a `JSON.rawJSON` result.
+pub const IS_RAW_JSON: u16 = 4
+/// A function's virtual `name` or `length` was deleted.
+pub const NAME_DELETED: u16 = 8
+pub const LENGTH_DELETED: u16 = 16
+/// An array's elements may hold a hole, where no element exists.
+pub const HOLEY: u16 = 32
+/// Sparse and attributed elements live in the property table. Their buffer slot is a hole.
+pub const INDEXED: u16 = 64
+/// An array's `length` is not writable.
+pub const LENGTH_READONLY: u16 = 128
+/// An iterator record's `b` holds a cell, so a collection traces it.
+pub const B_CELL: u16 = 256
+/// The bits that send an array's natives to their JavaScript paths.
+pub const NOT_DENSE: u16 = 224
+
+/// A string's `flags`: its code units are 16 bits wide. Narrow strings hold Latin-1 bytes.
+pub const WIDE: u8 = 1
+/// The string cell is a symbol, and its text is the description. As a key it equals only itself.
+pub const SYMBOL_FLAG: u8 = 2
+/// `Symbol()` without a description.
+pub const NO_DESCRIPTION: u8 = 4
+
+/// What a raw cell holds, in its `flags`: bytes without references, `Value`s or `Prop`s.
+pub const RAW_BYTES: u8 = 0
+pub const RAW_VALUES: u8 = 1
+pub const RAW_PROPS: u8 = 2
+
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum Class {
+    Plain
+    Array
+    Closure
+    Native
+    Box
+    Err
+    Promise
+    Map
+    Set
+    Proxy
+    Iter
+    Activation
+    RegExp
+    Date
+    Accessor
+    Generator
+    WeakMap
+    WeakSet
+    WeakRef
+    Registry
+    DomException
+    /// A DisposableStack or AsyncDisposableStack: its kind in `b` (1 for async) and the record
+    /// `builtins.js` keeps its resources in, in `value`.
+    Disposable
+    /// An ArrayBuffer, a typed array or a DataView, with the fields `js/typed` names.
+    ArrayBuffer
+    Typed
+    DataView
+}
+
+pub const CLASS_COUNT: u8 = 25
+
+const CLASSES: [Class; 25] = [
+    .Plain, .Array, .Closure, .Native, .Box, .Err, .Promise, .Map, .Set, .Proxy, .Iter,
+    .Activation, .RegExp, .Date, .Accessor, .Generator, .WeakMap, .WeakSet, .WeakRef,
+    .Registry, .DomException, .Disposable, .ArrayBuffer, .Typed, .DataView,
+]
+
+@inline
+pub fn class_of(b: u8) -> Class { CLASSES[b.to_u64()] }
+
+@inline
+pub fn Class.byte(c: Class) -> u8 { c.tag().to_u8() }
+
+/// `Object.lock` bits. A closed object takes no new properties. A sealed or frozen array's
+/// elements are not configurable, and a frozen array's are not writable either.
+pub const LOCK_CLOSED: u8 = 1
+pub const LOCK_SEALED: u8 = 2
+pub const LOCK_FROZEN: u8 = 4
+
+/// The fields of an object cell past its header. `props` is a raw cell of `Prop`, `count` of
+/// them used and room for `cap`. An array keeps its elements cell in `a`, its length in `b` and
+/// its capacity in `c`. A closure keeps its code cell in `a`, its captures cell in `b` with `c`
+/// of them, its home object in `value`, and a class constructor its field initializer in `d`. A
+/// native keeps its builtin index in `a`. A box keeps its value in `value`. An accessor keeps
+/// its getter in `value` and its setter in `a`, or 0. `pad2` holds a function's realm.
+@derive(Copy)
+pub struct Object {
+    class: Class
+    lock: u8
+    bits: u16
+    proto: u32
+    props: u32
+    count: u32
+    cap: u32
+    a: u32
+    b: u32
+    c: u32
+    value: Value
+    d: u32
+    pad2: u32
+}
+
+/// The bytes of an object cell, header included.
+pub const OBJECT_SIZE: u32 = 64
+
+/// An array's logical length can exceed its capacity. The rest of the indices have no slot.
+@inline
+pub fn Object.buffered(o: Object) -> u32 {
+    assert o.class == .Array
+    if o.b < o.c { o.b } else { o.c }
+}
+
+/// An object whose `props` is its own offset plus `INLINE_PROPS` holds its property table in its
+/// own cell, from byte 32, over the fields a plain object leaves unused. The cell's size sets the
+/// table's capacity. Adding past the capacity moves the table to a props cell.
+pub const INLINE_PROPS: u32 = 16
+/// The most entries an inline table holds.
+pub const MAX_INLINE: u32 = 8
+
+@derive(Copy)
+pub struct Prop { key: u32, flags: u32, value: Value }
+
+pub const PROP_SIZE: u32 = 16
+
+/// A compiled function. `code` and `consts` are raw cells of bytecode and of `Value`. `caps` is
+/// a raw cell of `u32` capture descriptors: `local << 1` takes the parent frame's boxed slot, and
+/// `index << 1 | 1` the parent closure's capture. `lines` is a raw cell of `u32` pairs, a code
+/// offset and its source position. `text` is a bytes cell that holds the source of code compiled
+/// at run time, or 0 for code whose source is in the VM's `sources`.
+@derive(Copy)
+pub struct Code {
+    code: u32
+    consts: u32
+    caps: u32
+    lines: u32
+    name: u32
+    nparams: u16
+    nslots: u16
+    ncaps: u16
+    flags: u16
+    stack: u32
+    source: u32
+    names: u32
+    length: u16
+    pad: u16 = 0
+    pos: u32
+    text_start: u32 = 0
+    text_end: u32 = 0
+    text: u32 = 0
+    pad2: u32 = 0
+}
+
+pub const CODE_SIZE: u32 = 80
+
+/// Bytes held back from ordinary allocation, so an out-of-memory error and its stack still fit.
+pub const RESERVE: u32 = 65_536
+/// A recycle tracks the realm's writes in 4 KiB pages, up to 4 MiB past the frozen image.
+pub const WRITE_SHIFT: u32 = 12
+pub const WRITE_WORDS: u32 = 16
+/// Each step of a growable heap adds at least half its private bytes and ends on 64 KiB.
+pub const GROW_PAGE: u32 = 65_536
+
+pub struct Heap {
+    bytes: Vec<u8>
+    /// The most bytes the heap grows to, or 0 for a fixed heap.
+    ceiling: u32
+    /// The bytes below the private region, which growth steps leave out.
+    skip: u32
+    /// The size of the last allocation that found no room, or 0.
+    need: u32
+    /// Code and strings in the image form a closed graph with stable offsets below this one.
+    frozen: u32
+    /// The end of the realm a recycle restores, or 0 while no restore tracks writes.
+    pinned: u32
+    written: [u64; 16]
+    written_all: bool
+    top: u32
+    /// Where ordinary allocation stops: `RESERVE` short of the end, or the end while the VM
+    /// builds an out-of-memory error.
+    limit: u32
+    /// The state of a test's seeded failures, 0 for none (`tests/sim/zembed.zig`).
+    inject: u64
+    inject_odds: u32
+    inject_left: u32
+    /// Set by a collection and cleared by the next instruction that completes.
+    inject_hold: bool
+}
+
+/// A heap of `len` bytes that grows up to `ceiling`, or never for a ceiling of 0.
+pub fn Heap.new(len: u32, ceiling: u32) -> Heap {
+    assert len >= 4 * RESERVE
+    assert ceiling == 0 || ceiling >= len
+    Heap {
+        bytes: std.Vec.zeroed_u8(len.to_u64()),
+        ceiling,
+        skip: 0,
+        need: 0,
+        frozen: 0,
+        pinned: 0,
+        written: [0; 16],
+        written_all: false,
+        top: 16,
+        limit: len - RESERVE,
+        inject: 0,
+        inject_odds: 0,
+        inject_left: 0,
+        inject_hold: false,
+    }
+}
+
+@inline
+pub fn Heap.len(h: Heap) -> u32 { h.bytes.len().to_u32() }
+
+@inline
+pub fn align_up(x: u64, to: u64) -> u64 { (x + to - 1) / to * to }
+
+/// Grows a growable heap so cells up to `want` and the reserve fit, and returns whether they
+/// fit. A collection or a host calls it between instructions.
+pub fn Heap.expand(mut h: Heap, want: u64) -> bool {
+    let end = want + RESERVE.to_u64()
+    let len = h.bytes.len()
+    if end <= len { return true }
+    if h.ceiling == 0 || len >= h.ceiling.to_u64() { return false }
+    assert h.skip.to_u64() < len
+    let private = len - h.skip.to_u64()
+    let step = align_up(std.num.max(end, len + private / 2), GROW_PAGE.to_u64())
+    let next = std.num.min(step, h.ceiling.to_u64())
+    h.bytes.resize_u8(next, 0)
+    h.limit = next.to_u32() - RESERVE
+    end <= next
+}
+
+/// A new cell of `kind` with `payload` bytes after its header, zeroed.
+@inline
+pub fn Heap.alloc(mut h: Heap, kind: Kind, payload: u32) -> u32 fails { Error } {
+    let size = (payload.to_u64() + 31) & 0xFFFF_FFFF_FFFF_FFF0
+    let at = h.top
+    let end = at.to_u64() + size
+    if end > h.limit.to_u64() {
+        h.need = std.num.min(size, 0xFFFF_FFFF).to_u32()
+        fail .NeedGc
+    }
+    if h.inject != 0 && h.injected() { fail .NeedGc }
+    h.top = end.to_u32()
+    std.slice.fill(mut h.bytes.items.slice_mut(at.to_u64(), end), 0)
+    std.bytes.store_u64_le_slice(mut h.bytes, at.to_u64(), kind.byte().to_u64() | (size << 32))
+    at
+}
+
+@cold
+fn Heap.injected(mut h: Heap) -> bool {
+    if h.inject_hold || h.limit.to_u64() >= h.bytes.len() { return false }
+    let x = h.inject
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    h.inject = x
+    if x % 4096 >= h.inject_odds.to_u64() { return false }
+    assert h.inject_left > 0
+    h.inject_left -= 1
+    if h.inject_left == 0 { h.inject = 0 }
+    true
+}
+
+/// Marks the realm pages that `len` bytes at `at` span, for a write.
+@inline
+pub fn Heap.mark(mut h: Heap, at: u32, len: u32) {
+    if at < h.pinned && at >= h.frozen && len != 0 { h.mark_pages(at, len) }
+}
+
+@cold
+fn Heap.mark_pages(mut h: Heap, at: u32, len: u32) {
+    let first = (at - h.frozen) >> WRITE_SHIFT
+    let end = std.num.min(at + len, h.pinned)
+    let last = (end - 1 - h.frozen) >> WRITE_SHIFT
+    if last >= WRITE_WORDS * 64 {
+        h.written_all = true
+        return
+    }
+    for page in first..=last {
+        h.written[(page >> 6).to_u64()] |= 1u64 << (page & 63).to_u64()
+    }
+}
+
+/// Starts tracking writes to the realm below `pinned`, which a restore just copied.
+pub fn Heap.track(mut h: Heap, pinned: u32) {
+    assert pinned >= h.frozen
+    assert pinned <= h.top
+    h.pinned = pinned
+    h.written = [0; 16]
+    h.written_all = false
+}
+
+@inline
+pub fn Heap.u32_at(h: Heap, at: u32) -> u32 { std.bytes.load_u32_le(h.bytes, at.to_u64()) }
+
+@inline
+pub fn Heap.u64_at(h: Heap, at: u32) -> u64 { std.bytes.load_u64_le(h.bytes, at.to_u64()) }
+
+@inline
+pub fn Heap.put_u32(mut h: Heap, at: u32, x: u32) {
+    h.mark(at, 4)
+    std.bytes.store_u32_le_slice(mut h.bytes, at.to_u64(), x)
+}
+
+@inline
+pub fn Heap.put_u64(mut h: Heap, at: u32, x: u64) {
+    h.mark(at, 8)
+    std.bytes.store_u64_le_slice(mut h.bytes, at.to_u64(), x)
+}
+
+@inline
+pub fn Heap.header(h: Heap, at: u32) -> Header {
+    assert at != 0
+    assert at % 16 == 0
+    let from = at.to_u64()
+    let b: [u8] = h.bytes[from..from + 16]
+    Header {
+        kind: b[0],
+        flags: b[1],
+        mark: b[2],
+        pad: b[3],
+        size: std.bytes.load_u32_le(b, 4),
+        forward: std.bytes.load_u32_le(b, 8),
+        len: std.bytes.load_u32_le(b, 12),
+    }
+}
+
+@inline
+pub fn Heap.cell_size(h: Heap, at: u32) -> u32 { h.u32_at(at + 4) }
+
+/// A cell's `len`: a string's code units or a raw cell's used bytes.
+@inline
+pub fn Heap.cell_len(h: Heap, at: u32) -> u32 { h.u32_at(at + 12) }
+
+@inline
+pub fn Heap.cell_flags(h: Heap, at: u32) -> u8 { h.bytes[at.to_u64() + 1] }
+
+@inline
+pub fn Heap.set_cell_len(mut h: Heap, at: u32, len: u32) { h.put_u32(at + 12, len) }
+
+@inline
+pub fn Heap.set_cell_flags(mut h: Heap, at: u32, flags: u8) {
+    h.mark(at, 16)
+    h.bytes[at.to_u64() + 1] = flags
+}
+
+/// Object `at`. The result is a copy, so read it again after any call that may write the cell.
+@inline
+pub fn Heap.obj(h: Heap, at: u32) -> Object {
+    let from = at.to_u64()
+    let b: [u8] = h.bytes[from..from + 64]
+    assert b[0] == KIND_OBJECT
+    Object {
+        class: class_of(b[16]),
+        lock: b[17],
+        bits: std.bytes.load_u16_le(b, 18),
+        proto: std.bytes.load_u32_le(b, 20),
+        props: std.bytes.load_u32_le(b, 24),
+        count: std.bytes.load_u32_le(b, 28),
+        cap: std.bytes.load_u32_le(b, 32),
+        a: std.bytes.load_u32_le(b, 36),
+        b: std.bytes.load_u32_le(b, 40),
+        c: std.bytes.load_u32_le(b, 44),
+        value: Value { raw: std.bytes.load_u64_le(b, 48) },
+        d: std.bytes.load_u32_le(b, 56),
+        pad2: std.bytes.load_u32_le(b, 60),
+    }
+}
+
+/// Writes every field of object `at` back. An object with an inline table keeps properties in
+/// the bytes from `cap` on, so only the single-field setters may write such an object.
+@inline
+pub fn Heap.put_obj(mut h: Heap, at: u32, o: Object) {
+    h.mark(at, 64)
+    let from = at.to_u64()
+    let b: [u8] = h.bytes.items.slice_mut(from, from + 64)
+    b[16] = o.class.byte()
+    b[17] = o.lock
+    std.bytes.store_u16_le_slice(mut b, 18, o.bits)
+    std.bytes.store_u32_le_slice(mut b, 20, o.proto)
+    std.bytes.store_u32_le_slice(mut b, 24, o.props)
+    std.bytes.store_u32_le_slice(mut b, 28, o.count)
+    std.bytes.store_u32_le_slice(mut b, 32, o.cap)
+    std.bytes.store_u32_le_slice(mut b, 36, o.a)
+    std.bytes.store_u32_le_slice(mut b, 40, o.b)
+    std.bytes.store_u32_le_slice(mut b, 44, o.c)
+    std.bytes.store_u64_le_slice(mut b, 48, o.value.raw)
+    std.bytes.store_u32_le_slice(mut b, 56, o.d)
+    std.bytes.store_u32_le_slice(mut b, 60, o.pad2)
+}
+
+@inline
+pub fn Heap.class(h: Heap, at: u32) -> Class { class_of(h.bytes[at.to_u64() + 16]) }
+
+@inline
+pub fn Heap.set_class(mut h: Heap, at: u32, c: Class) {
+    h.mark(at, 64)
+    h.bytes[at.to_u64() + 16] = c.byte()
+}
+
+@inline
+pub fn Heap.set_lock(mut h: Heap, at: u32, lock: u8) {
+    h.mark(at, 64)
+    h.bytes[at.to_u64() + 17] = lock
+}
+
+@inline
+pub fn Heap.set_bits(mut h: Heap, at: u32, bits: u16) {
+    h.mark(at, 64)
+    std.bytes.store_u16_le_slice(mut h.bytes, at.to_u64() + 18, bits)
+}
+
+@inline
+pub fn Heap.set_proto(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 20, x) }
+
+@inline
+pub fn Heap.set_props(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 24, x) }
+
+@inline
+pub fn Heap.set_count(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 28, x) }
+
+@inline
+pub fn Heap.set_cap(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 32, x) }
+
+@inline
+pub fn Heap.set_a(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 36, x) }
+
+@inline
+pub fn Heap.set_b(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 40, x) }
+
+@inline
+pub fn Heap.set_c(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 44, x) }
+
+@inline
+pub fn Heap.set_value(mut h: Heap, at: u32, v: Value) { h.put_u64(at + 48, v.raw) }
+
+@inline
+pub fn Heap.set_d(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 56, x) }
+
+@inline
+pub fn Heap.set_pad2(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 60, x) }
+
+/// The entries the property table of object `at` holds: the cell's room for an inline table, or
+/// `cap` for a props cell.
+@inline
+pub fn Heap.capacity(h: Heap, at: u32) -> u32 {
+    let o = h.obj(at)
+    if o.props != at + INLINE_PROPS { return o.cap }
+    (h.cell_size(at) - 32) / PROP_SIZE
+}
+
+/// Entry `i` of the property table at `props`, a props cell or an inline table.
+@inline
+pub fn Heap.prop(h: Heap, props: u32, i: u32) -> Prop {
+    let from = props.to_u64() + 16 + i.to_u64() * 16
+    let b: [u8] = h.bytes[from..from + 16]
+    Prop {
+        key: std.bytes.load_u32_le(b, 0),
+        flags: std.bytes.load_u32_le(b, 4),
+        value: Value { raw: std.bytes.load_u64_le(b, 8) },
+    }
+}
+
+@inline
+pub fn Heap.put_prop(mut h: Heap, props: u32, i: u32, p: Prop) {
+    let at = props + 16 + i * 16
+    h.mark(at, 16)
+    let from = at.to_u64()
+    let b: [u8] = h.bytes.items.slice_mut(from, from + 16)
+    std.bytes.store_u32_le_slice(mut b, 0, p.key)
+    std.bytes.store_u32_le_slice(mut b, 4, p.flags)
+    std.bytes.store_u64_le_slice(mut b, 8, p.value.raw)
+}
+
+pub fn Heap.code(h: Heap, at: u32) -> Code {
+    let from = at.to_u64()
+    let b: [u8] = h.bytes[from..from + 80]
+    assert b[0] == KIND_CODE
+    Code {
+        code: std.bytes.load_u32_le(b, 16),
+        consts: std.bytes.load_u32_le(b, 20),
+        caps: std.bytes.load_u32_le(b, 24),
+        lines: std.bytes.load_u32_le(b, 28),
+        name: std.bytes.load_u32_le(b, 32),
+        nparams: std.bytes.load_u16_le(b, 36),
+        nslots: std.bytes.load_u16_le(b, 38),
+        ncaps: std.bytes.load_u16_le(b, 40),
+        flags: std.bytes.load_u16_le(b, 42),
+        stack: std.bytes.load_u32_le(b, 44),
+        source: std.bytes.load_u32_le(b, 48),
+        names: std.bytes.load_u32_le(b, 52),
+        length: std.bytes.load_u16_le(b, 56),
+        pad: std.bytes.load_u16_le(b, 58),
+        pos: std.bytes.load_u32_le(b, 60),
+        text_start: std.bytes.load_u32_le(b, 64),
+        text_end: std.bytes.load_u32_le(b, 68),
+        text: std.bytes.load_u32_le(b, 72),
+        pad2: std.bytes.load_u32_le(b, 76),
+    }
+}
+
+pub fn Heap.put_code(mut h: Heap, at: u32, c: Code) {
+    h.mark(at, 80)
+    let from = at.to_u64()
+    let b: [u8] = h.bytes.items.slice_mut(from, from + 80)
+    assert b[0] == KIND_CODE
+    std.bytes.store_u32_le_slice(mut b, 16, c.code)
+    std.bytes.store_u32_le_slice(mut b, 20, c.consts)
+    std.bytes.store_u32_le_slice(mut b, 24, c.caps)
+    std.bytes.store_u32_le_slice(mut b, 28, c.lines)
+    std.bytes.store_u32_le_slice(mut b, 32, c.name)
+    std.bytes.store_u16_le_slice(mut b, 36, c.nparams)
+    std.bytes.store_u16_le_slice(mut b, 38, c.nslots)
+    std.bytes.store_u16_le_slice(mut b, 40, c.ncaps)
+    std.bytes.store_u16_le_slice(mut b, 42, c.flags)
+    std.bytes.store_u32_le_slice(mut b, 44, c.stack)
+    std.bytes.store_u32_le_slice(mut b, 48, c.source)
+    std.bytes.store_u32_le_slice(mut b, 52, c.names)
+    std.bytes.store_u16_le_slice(mut b, 56, c.length)
+    std.bytes.store_u16_le_slice(mut b, 58, c.pad)
+    std.bytes.store_u32_le_slice(mut b, 60, c.pos)
+    std.bytes.store_u32_le_slice(mut b, 64, c.text_start)
+    std.bytes.store_u32_le_slice(mut b, 68, c.text_end)
+    std.bytes.store_u32_le_slice(mut b, 72, c.text)
+    std.bytes.store_u32_le_slice(mut b, 76, c.pad2)
+}
+
+/// A code cell's `flags`, without reading the rest of it.
+@inline
+pub fn Heap.code_flags(h: Heap, at: u32) -> u16 { std.bytes.load_u16_le(h.bytes, at.to_u64() + 42) }
+
+/// The payload of raw cell `at`, its whole capacity.
+@inline
+pub fn Heap.raw(h: Heap, at: u32) -> [u8] {
+    let from = at.to_u64()
+    h.bytes[from + 16..from + h.cell_size(at).to_u64()]
+}
+
+/// The payload of raw cell `at`, for a write.
+@inline
+pub fn Heap.raw_mut(mut h: Heap, at: u32) -> [u8] {
+    let size = h.cell_size(at)
+    h.mark(at, size)
+    let from = at.to_u64()
+    h.bytes.items.slice_mut(from + 16, from + size.to_u64())
+}
+
+/// The used bytes of raw cell `at`, as its `len` counts them.
+@inline
+pub fn Heap.used(h: Heap, at: u32) -> [u8] {
+    let from = at.to_u64() + 16
+    h.bytes[from..from + h.cell_len(at).to_u64()]
+}
+
+/// Entry `i` of a raw cell of values.
+@inline
+pub fn Heap.value_at(h: Heap, cell: u32, i: u32) -> Value {
+    Value { raw: std.bytes.load_u64_le(h.bytes, cell.to_u64() + 16 + i.to_u64() * 8) }
+}
+
+@inline
+pub fn Heap.put_value(mut h: Heap, cell: u32, i: u32, v: Value) { h.put_u64(cell + 16 + i * 8, v.raw) }
+
+/// Entry `i` of a raw cell of `u32`.
+@inline
+pub fn Heap.word_at(h: Heap, cell: u32, i: u32) -> u32 { h.u32_at(cell + 16 + i * 4) }
+
+@inline
+pub fn Heap.put_word(mut h: Heap, cell: u32, i: u32, x: u32) { h.put_u32(cell + 16 + i * 4, x) }
+
+/// Writes `v` to entries `from..to` of a raw cell of values.
+pub fn Heap.fill_values(mut h: Heap, cell: u32, from: u32, to: u32, v: Value) {
+    if from >= to { return }
+    h.mark(cell + 16 + from * 8, (to - from) * 8)
+    let i = cell.to_u64() + 16 + from.to_u64() * 8
+    let end = cell.to_u64() + 16 + to.to_u64() * 8
+    while i < end {
+        std.bytes.store_u64_le_slice(mut h.bytes, i, v.raw)
+        i += 8
+    }
+}
+
+/// Copies `count` bytes from offset `src` to offset `dst`, which may overlap.
+@inline
+pub fn Heap.move_bytes(mut h: Heap, dst: u32, src: u32, count: u32) {
+    h.mark(dst, count)
+    h.bytes.copy_within(dst.to_u64(), src.to_u64(), count.to_u64())
+}
+
+/// A raw cell of `bytes` bytes that holds `kind`, which tells the collector what to trace.
+@inline
+pub fn Heap.raw_cell(mut h: Heap, kind: u8, bytes: u32) -> u32 fails { Error } {
+    let at = h.alloc(.Raw, bytes)?
+    h.bytes[at.to_u64() + 1] = kind
+    at
+}
+
+/// A raw cell of `count` values. The caller fills every slot before it returns.
+@inline
+pub fn Heap.value_buffer(mut h: Heap, count: u32) -> u32 fails { Error } {
+    h.raw_cell(RAW_VALUES, count * 8)?
+}
+
+/// Writes a whole header over `at`.
+pub fn Heap.put_header(mut h: Heap, at: u32, x: Header) {
+    h.mark(at, 16)
+    let from = at.to_u64()
+    h.bytes[from] = x.kind
+    h.bytes[from + 1] = x.flags
+    h.bytes[from + 2] = x.mark
+    h.bytes[from + 3] = x.pad
+    std.bytes.store_u32_le_slice(mut h.bytes, from + 4, x.size)
+    std.bytes.store_u32_le_slice(mut h.bytes, from + 8, x.forward)
+    std.bytes.store_u32_le_slice(mut h.bytes, from + 12, x.len)
+}
+
+/// Keeps a gap walkable as unreferenced bytes until a store claims it or the next slide.
+pub fn Heap.gap(mut h: Heap, at: u32, size: u32) {
+    assert size >= 16
+    assert at + size <= h.top
+    h.put_header(at, Header { kind: KIND_RAW, flags: RAW_BYTES, mark: 0, pad: 0, size, forward: 0, len: 0 })
+}

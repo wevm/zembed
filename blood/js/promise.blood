@@ -1,0 +1,53 @@
+// Stub of the port of src/promise.zig at 6818f0cd.
+namespace js.promise
+
+pub fn create(mut vm: js.Vm) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn executor_resolved(vm: js.Vm, p: js.Value) -> bool {
+    assert false
+    false
+}
+
+pub fn needs_lookup(mut vm: js.Vm, v: js.Value) -> bool fails { js.Error } {
+    assert false
+    false
+}
+
+pub fn is_promise(vm: js.Vm, v: js.Value) -> bool {
+    assert false
+    false
+}
+
+pub fn to_promise(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn resolve(mut vm: js.Vm, p: js.Value, v: js.Value) fails { js.Error } {
+    assert false
+}
+
+pub fn reject(mut vm: js.Vm, p: js.Value, reason: js.Value) fails { js.Error } {
+    assert false
+}
+
+pub fn add_reaction(mut vm: js.Vm, p: js.Value, on_ok: js.Value, on_err: js.Value, target: js.Value, kind: u32) fails { js.Error } {
+    assert false
+}
+
+pub fn enqueue(mut vm: js.Vm, handler: js.Value, arg: js.Value, target: js.Value, tag: u32) fails { js.Error } {
+    assert false
+}
+
+pub fn run_jobs(mut vm: js.Vm) -> js.Status {
+    assert false
+    .Done
+}
+
+pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}

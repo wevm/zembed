@@ -1,0 +1,52 @@
+// Stub of the port of src/number.zig at 6818f0cd.
+namespace js.number
+
+pub fn push_number(mut out: Vec<u8>, x: f64) {
+    assert false
+}
+
+pub fn push_radix(mut out: Vec<u8>, x: f64, radix: u32) {
+    assert false
+}
+
+pub fn push_fixed(mut out: Vec<u8>, x: f64, digits: u32) {
+    assert false
+}
+
+pub fn push_precision(mut out: Vec<u8>, x: f64, precision: u32) {
+    assert false
+}
+
+pub fn push_exponential(mut out: Vec<u8>, x: f64, digits: Option<u32>) {
+    assert false
+}
+
+pub fn is_space(c: u16) -> bool {
+    assert false
+    false
+}
+
+pub fn from_string(text: js.Units) -> f64 {
+    assert false
+    0.0
+}
+
+pub fn parse_float(text: js.Units) -> f64 {
+    assert false
+    0.0
+}
+
+pub fn parse_int(text: js.Units, radix: i32) -> f64 {
+    assert false
+    0.0
+}
+
+pub fn to_uint32(x: f64) -> u32 {
+    assert false
+    0
+}
+
+pub fn to_int32(x: f64) -> i32 {
+    assert false
+    0
+}

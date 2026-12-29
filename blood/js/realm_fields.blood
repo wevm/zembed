@@ -1,0 +1,306 @@
+// Ports `Realm` of src/vm.zig at 6818f0cd.
+namespace js
+
+/// The object offsets of the realm's prototypes and constructors.
+@derive(Copy)
+@repr(C)
+pub struct Realm {
+    /// The primary realm uses zero as its function tag, including image functions.
+    primary: u32 = 0
+    active: u32 = 0
+    symbols: u32 = 0
+    global: u32 = 0
+    /// The declarative part of the global environment, separate from object properties.
+    lexical: u32 = 0
+    object: u32 = 0
+    function: u32 = 0
+    array: u32 = 0
+    string: u32 = 0
+    number: u32 = 0
+    boolean: u32 = 0
+    err: u32 = 0
+    type_error: u32 = 0
+    range_error: u32 = 0
+    syntax_error: u32 = 0
+    reference_error: u32 = 0
+    eval_error: u32 = 0
+    uri_error: u32 = 0
+    internal_error: u32 = 0
+    aggregate_error: u32 = 0
+    suppressed_error: u32 = 0
+    /// `DisposableStack.prototype` and `AsyncDisposableStack.prototype`.
+    disposable: u32 = 0
+    async_disposable: u32 = 0
+    promise: u32 = 0
+    map: u32 = 0
+    set: u32 = 0
+    weakmap: u32 = 0
+    weakset: u32 = 0
+    weakref: u32 = 0
+    registry: u32 = 0
+    regexp: u32 = 0
+    regexp_static: u32 = 0
+    /// The native iterator prototypes inherit from `iterator_proto`.
+    iterator: u32 = 0
+    map_iterator: u32 = 0
+    set_iterator: u32 = 0
+    /// %IteratorPrototype%: `Iterator.prototype`, which holds the iterator helpers.
+    iterator_proto: u32 = 0
+    /// %AsyncGeneratorPrototype%, whose own prototype is `async_iterator`.
+    async_generator: u32 = 0
+    /// %AsyncIteratorPrototype%.
+    async_iterator: u32 = 0
+    /// The prototype of generator objects, whose own prototype is `iterator`.
+    generator: u32 = 0
+    result_done: u32 = 0
+    result_value: u32 = 0
+    /// %GeneratorFunction.prototype%, %AsyncFunction.prototype%, and
+    /// %AsyncGeneratorFunction.prototype%: the prototypes of those kinds of closure.
+    generator_function: u32 = 0
+    async_function: u32 = 0
+    async_generator_function: u32 = 0
+    date: u32 = 0
+    /// %ThrowTypeError%, the accessor of `callee`, `caller`, and `arguments`.
+    thrower: u32 = 0
+    /// Arguments objects retain %Array.prototype.values% across prototype changes.
+    array_values: u32 = 0
+    /// The out-of-memory RangeError, allocated up front.
+    oom: u32 = 0
+    /// The value `exit()` throws, which no handler catches.
+    exit_mark: u32 = 0
+    /// The object of slow paths that `builtins.js` registers.
+    js: u32 = 0
+    /// The primitives that pending instructions converted in JavaScript, as an array of
+    /// `[frame count, pc, object, primitive]` groups, or 0 for none (`run.zig`, `NeedJs`).
+    converted: u32 = 0
+    symbol: u32 = 0
+    /// `BigInt.prototype`.
+    bigint: u32 = 0
+    /// The prototypes of ArrayBuffer, DataView, %TypedArray%, and each typed array kind
+    /// (`src/typed.zig`).
+    array_buffer: u32 = 0
+    data_view: u32 = 0
+    typed_array: u32 = 0
+    ta_int8: u32 = 0
+    ta_uint8: u32 = 0
+    ta_uint8c: u32 = 0
+    ta_int16: u32 = 0
+    ta_uint16: u32 = 0
+    ta_int32: u32 = 0
+    ta_uint32: u32 = 0
+    ta_float16: u32 = 0
+    ta_float32: u32 = 0
+    ta_float64: u32 = 0
+    ta_bigint64: u32 = 0
+    ta_biguint64: u32 = 0
+    /// The well-known symbols, as string cells flagged `symbol`.
+    sym_iterator: u32 = 0
+    sym_async_iterator: u32 = 0
+    sym_has_instance: u32 = 0
+    sym_to_primitive: u32 = 0
+    sym_to_string_tag: u32 = 0
+    sym_species: u32 = 0
+    sym_is_concat_spreadable: u32 = 0
+    /// `Symbol.for`'s registry: a plain object from key to symbol.
+    sym_registry: u32 = 0
+    /// The key `return`, made once so an unwind that closes an iterator allocates nothing.
+    str_return: u32 = 0
+    /// The empty string.
+    str_empty: u32 = 0
+    /// A value the host keeps in a realm image, such as a cell's compiled prelude, or 0.
+    host: u32 = 0
+    /// `Error.stackTraceLimit` in its `value` and `Error.prepareStackTrace` in its own
+    /// `prepare`, which no trace calls.
+    error_state: u32 = 0
+    /// `performance`, whose `timeOrigin` the host sets when a run starts.
+    performance: u32 = 0
+    /// `DOMException.prototype` is an Error object.
+    dom_exception: u32 = 0
+    /// The function `modules.js` returns, which loads, evaluates, and reads modules, or 0
+    /// before a host with modules enables them (`module.enable`).
+    modules: u32 = 0
+    /// Compiled scripts that install fresh builtins in every realm of this image.
+    initializers: u32 = 0
+}
+
+pub const REALM_WORDS: u32 = 84
+
+/// Each field in declaration order, which images, snapshots and saved realms store.
+pub fn Realm.to_words(r: Realm) -> [u32; 84] {
+    [
+        r.primary,
+        r.active,
+        r.symbols,
+        r.global,
+        r.lexical,
+        r.object,
+        r.function,
+        r.array,
+        r.string,
+        r.number,
+        r.boolean,
+        r.err,
+        r.type_error,
+        r.range_error,
+        r.syntax_error,
+        r.reference_error,
+        r.eval_error,
+        r.uri_error,
+        r.internal_error,
+        r.aggregate_error,
+        r.suppressed_error,
+        r.disposable,
+        r.async_disposable,
+        r.promise,
+        r.map,
+        r.set,
+        r.weakmap,
+        r.weakset,
+        r.weakref,
+        r.registry,
+        r.regexp,
+        r.regexp_static,
+        r.iterator,
+        r.map_iterator,
+        r.set_iterator,
+        r.iterator_proto,
+        r.async_generator,
+        r.async_iterator,
+        r.generator,
+        r.result_done,
+        r.result_value,
+        r.generator_function,
+        r.async_function,
+        r.async_generator_function,
+        r.date,
+        r.thrower,
+        r.array_values,
+        r.oom,
+        r.exit_mark,
+        r.js,
+        r.converted,
+        r.symbol,
+        r.bigint,
+        r.array_buffer,
+        r.data_view,
+        r.typed_array,
+        r.ta_int8,
+        r.ta_uint8,
+        r.ta_uint8c,
+        r.ta_int16,
+        r.ta_uint16,
+        r.ta_int32,
+        r.ta_uint32,
+        r.ta_float16,
+        r.ta_float32,
+        r.ta_float64,
+        r.ta_bigint64,
+        r.ta_biguint64,
+        r.sym_iterator,
+        r.sym_async_iterator,
+        r.sym_has_instance,
+        r.sym_to_primitive,
+        r.sym_to_string_tag,
+        r.sym_species,
+        r.sym_is_concat_spreadable,
+        r.sym_registry,
+        r.str_return,
+        r.str_empty,
+        r.host,
+        r.error_state,
+        r.performance,
+        r.dom_exception,
+        r.modules,
+        r.initializers,
+    ]
+}
+
+pub fn Realm.from_words(w: [u32]) -> Realm {
+    assert w.len() == 84
+    Realm {
+        primary: w[0],
+        active: w[1],
+        symbols: w[2],
+        global: w[3],
+        lexical: w[4],
+        object: w[5],
+        function: w[6],
+        array: w[7],
+        string: w[8],
+        number: w[9],
+        boolean: w[10],
+        err: w[11],
+        type_error: w[12],
+        range_error: w[13],
+        syntax_error: w[14],
+        reference_error: w[15],
+        eval_error: w[16],
+        uri_error: w[17],
+        internal_error: w[18],
+        aggregate_error: w[19],
+        suppressed_error: w[20],
+        disposable: w[21],
+        async_disposable: w[22],
+        promise: w[23],
+        map: w[24],
+        set: w[25],
+        weakmap: w[26],
+        weakset: w[27],
+        weakref: w[28],
+        registry: w[29],
+        regexp: w[30],
+        regexp_static: w[31],
+        iterator: w[32],
+        map_iterator: w[33],
+        set_iterator: w[34],
+        iterator_proto: w[35],
+        async_generator: w[36],
+        async_iterator: w[37],
+        generator: w[38],
+        result_done: w[39],
+        result_value: w[40],
+        generator_function: w[41],
+        async_function: w[42],
+        async_generator_function: w[43],
+        date: w[44],
+        thrower: w[45],
+        array_values: w[46],
+        oom: w[47],
+        exit_mark: w[48],
+        js: w[49],
+        converted: w[50],
+        symbol: w[51],
+        bigint: w[52],
+        array_buffer: w[53],
+        data_view: w[54],
+        typed_array: w[55],
+        ta_int8: w[56],
+        ta_uint8: w[57],
+        ta_uint8c: w[58],
+        ta_int16: w[59],
+        ta_uint16: w[60],
+        ta_int32: w[61],
+        ta_uint32: w[62],
+        ta_float16: w[63],
+        ta_float32: w[64],
+        ta_float64: w[65],
+        ta_bigint64: w[66],
+        ta_biguint64: w[67],
+        sym_iterator: w[68],
+        sym_async_iterator: w[69],
+        sym_has_instance: w[70],
+        sym_to_primitive: w[71],
+        sym_to_string_tag: w[72],
+        sym_species: w[73],
+        sym_is_concat_spreadable: w[74],
+        sym_registry: w[75],
+        str_return: w[76],
+        str_empty: w[77],
+        host: w[78],
+        error_state: w[79],
+        performance: w[80],
+        dom_exception: w[81],
+        modules: w[82],
+        initializers: w[83],
+    }
+}

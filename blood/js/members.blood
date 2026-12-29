@@ -1,0 +1,17 @@
+// Stub of the port of src/members.zig at 6818f0cd.
+namespace js.members
+
+pub fn op(mut vm: js.Vm, end: u32, o: js.Op, u: u16, extra: u8, next: u32) -> bool fails { js.Error } {
+    assert false
+    false
+}
+
+pub fn deliver(mut vm: js.Vm, found: js.Found, base: js.Value, k: u32, ret_sp: u32, next: u32) -> bool fails { js.Error } {
+    assert false
+    false
+}
+
+pub fn call_setter(mut vm: js.Vm, acc: js.Value, base: js.Value, v: js.Value, ret_sp: u32, next: u32) -> bool fails { js.Error } {
+    assert false
+    false
+}

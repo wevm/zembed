@@ -1,0 +1,47 @@
+// Stub of the port of src/generator.zig at 6818f0cd.
+namespace js.generator
+
+@derive(Copy)
+pub struct Return { sp: u32, next: u32, listed: bool }
+
+@derive(Copy, Eq)
+pub enum Mode { Next, Return, Throw }
+
+pub fn start(mut vm: js.Vm, next: u32) fails { js.Error } {
+    assert false
+}
+
+pub fn yield_value(mut vm: js.Vm, next: u32, dst: u32) fails { js.Error } {
+    assert false
+}
+
+pub fn save_yield(mut vm: js.Vm, next: u32, dst: u32) fails { js.Error } {
+    assert false
+}
+
+pub fn yield_raw(mut vm: js.Vm, pc: u32, r: js.Value, ready: u32) fails { js.Error } {
+    assert false
+}
+
+pub fn final_ret(vm: js.Vm) -> u32 {
+    assert false
+    0
+}
+
+pub fn complete(mut vm: js.Vm, value: js.Value) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn abandon(mut vm: js.Vm) {
+    assert false
+}
+
+pub fn next_frame(mut vm: js.Vm, this: js.Value, x: js.Value, at: js.generator.Return) -> bool {
+    assert false
+    false
+}
+
+pub fn resume_gen(mut vm: js.Vm, this: js.Value, mode: js.generator.Mode, x: js.Value, at: js.generator.Return, flags: u8) fails { js.Error } {
+    assert false
+}

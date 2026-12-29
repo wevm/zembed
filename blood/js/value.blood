@@ -1,0 +1,138 @@
+// Ports `Value` and the error set of src/heap.zig and src/vm.zig at 6818f0cd.
+//
+// Values are NaN-boxed in a `u64`: a double, or a tagged word whose top 16 bits are `0xFFF9`
+// with a tag in bits 32 to 47 and a payload in the low 32 bits. Arithmetic canonicalizes NaN,
+// so no double collides with a tagged word.
+namespace js
+
+/// Why an instruction or a native stopped.
+///
+/// `NeedGc`: the heap is full. The instruction changed nothing, so the loop collects and runs it
+/// again. `Throw`: `Vm.exception` holds the thrown value. `NeedJs`: an object's conversion to a
+/// primitive runs JavaScript, and the loop converts `Vm.need_value` first. `NeedHost`: the
+/// instruction waits on the host, through `Vm.ask` or a blocked synchronous call.
+@derive(Copy, Eq, Show)
+@repr(u8)
+pub enum Error {
+    NeedGc
+    Throw
+    NeedJs
+    NeedHost
+}
+
+@derive(Copy, Eq, Show)
+@repr(u8)
+pub enum Tag {
+    Number
+    Undefined
+    Null
+    Boolean
+    Hole
+    String
+    Object
+    Symbol
+    BigInt
+}
+
+/// A JavaScript value. `HOLE` marks a binding before its declaration runs (the TDZ).
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Value { raw: u64 }
+
+pub const UNDEFINED: Value = Value { raw: 0xFFF9_0000_0000_0000 }
+pub const NULL: Value = Value { raw: 0xFFF9_0001_0000_0000 }
+pub const FALSE: Value = Value { raw: 0xFFF9_0002_0000_0000 }
+pub const TRUE: Value = Value { raw: 0xFFF9_0002_0000_0001 }
+pub const HOLE: Value = Value { raw: 0xFFF9_0003_0000_0000 }
+
+const STRING_BITS: u64 = 0xFFF9_0004_0000_0000
+const OBJECT_BITS: u64 = 0xFFF9_0005_0000_0000
+const SYMBOL_BITS: u64 = 0xFFF9_0006_0000_0000
+const BIGINT_BITS: u64 = 0xFFF9_0007_0000_0000
+const CANONICAL_NAN: u64 = 0x7FF8_0000_0000_0000
+
+@inline
+pub fn Value.number(x: f64) -> Value {
+    if x != x { return Value { raw: CANONICAL_NAN } }
+    Value { raw: x.to_bits() }
+}
+
+@inline
+pub fn Value.of_u32(x: u32) -> Value { Value { raw: x.to_f64().to_bits() } }
+
+@inline
+pub fn Value.boolean(b: bool) -> Value { if b { TRUE } else { FALSE } }
+
+@inline
+pub fn Value.string(at: u32) -> Value {
+    assert at != 0
+    Value { raw: STRING_BITS | at.to_u64() }
+}
+
+@inline
+pub fn Value.object(at: u32) -> Value {
+    assert at != 0
+    Value { raw: OBJECT_BITS | at.to_u64() }
+}
+
+/// A symbol: a string cell flagged `SYMBOL_FLAG` that holds its description.
+@inline
+pub fn Value.symbol(at: u32) -> Value {
+    assert at != 0
+    Value { raw: SYMBOL_BITS | at.to_u64() }
+}
+
+/// A BigInt: a raw bytes cell of limbs.
+@inline
+pub fn Value.bigint(at: u32) -> Value {
+    assert at != 0
+    Value { raw: BIGINT_BITS | at.to_u64() }
+}
+
+@inline
+pub fn Value.is_number(v: Value) -> bool { v.raw >> 48 != 0xFFF9 }
+
+/// The double of a number. A tagged word traps.
+@inline
+pub fn Value.as_number(v: Value) -> f64 {
+    assert v.is_number()
+    std.f64.from_bits(v.raw)
+}
+
+@inline
+pub fn Value.tag(v: Value) -> Tag {
+    if v.is_number() { return .Number }
+    let t = (v.raw >> 32).to_u16()
+    match t {
+        0 => .Undefined,
+        1 => .Null,
+        2 => .Boolean,
+        3 => .Hole,
+        4 => .String,
+        5 => .Object,
+        6 => .Symbol,
+        _ => .BigInt,
+    }
+}
+
+/// The low 32 bits of a tagged word: a heap offset, or a boolean's bit.
+@inline
+pub fn Value.payload(v: Value) -> u32 {
+    assert !v.is_number()
+    v.raw.to_u32()
+}
+
+@inline
+pub fn Value.is_string(v: Value) -> bool { v.raw >> 32 == 0xFFF9_0004 }
+
+@inline
+pub fn Value.is_object(v: Value) -> bool { v.raw >> 32 == 0xFFF9_0005 }
+
+@inline
+pub fn Value.is_symbol(v: Value) -> bool { v.raw >> 32 == 0xFFF9_0006 }
+
+@inline
+pub fn Value.is_bigint(v: Value) -> bool { v.raw >> 32 == 0xFFF9_0007 }
+
+@inline
+pub fn Value.is_nullish(v: Value) -> bool { v == UNDEFINED || v == NULL }

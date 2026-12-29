@@ -1,0 +1,7 @@
+// Stub of the port of src/cellular.zig at 6818f0cd.
+namespace js.cellular
+
+pub fn native(mut vm: js.Vm, id: u32, args: js.Args) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}

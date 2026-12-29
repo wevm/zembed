@@ -1,0 +1,20 @@
+// Stub of the port of src/web.zig at 6818f0cd.
+namespace js.web
+
+pub fn setup(mut vm: js.Vm) fails { js.Error } {
+    assert false
+}
+
+pub fn start(mut vm: js.Vm) fails { js.Error } {
+    assert false
+}
+
+pub fn new_dom_exception(mut vm: js.Vm, name: u32, message: u32, native: bool) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}

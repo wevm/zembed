@@ -1,0 +1,12 @@
+// Stub of the port of src/lzma.zig at 6818f0cd.
+namespace js.lzma
+
+pub fn decompress(src: [u8], mut dst: [u8]) -> bool {
+    assert false
+    false
+}
+
+pub fn compress(src: [u8]) -> Option<Vec<u8>> {
+    assert false
+    .None
+}

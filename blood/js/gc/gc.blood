@@ -1,0 +1,35 @@
+// Stub of the port of src/gc.zig at 6818f0cd.
+namespace js.gc
+
+pub fn mark_words(len: u64, stack: u32) -> u64 {
+    assert false
+    0
+}
+
+pub fn partition_image(mut vm: js.Vm, mut scratch: Vec<u8>) -> u32 {
+    assert false
+    0
+}
+
+pub fn collect(mut vm: js.Vm) {
+    assert false
+}
+
+pub fn verify(mut vm: js.Vm) -> bool {
+    assert false
+    false
+}
+
+pub fn verify_heap(vm: js.Vm, shared: u32) -> bool {
+    assert false
+    false
+}
+
+/// Repeats a step that failed for memory while a growable heap still grows.
+@derive(Copy)
+pub struct Retry { rounds: u32 = 0 }
+
+pub fn Retry.round(mut retry: Retry, mut vm: js.Vm) -> bool {
+    assert false
+    false
+}

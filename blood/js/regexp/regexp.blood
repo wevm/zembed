@@ -1,0 +1,42 @@
+// Stub of the port of src/regexp.zig at 6818f0cd.
+namespace js.regexp
+
+@derive(Copy)
+pub struct Flags { bits: u8 }
+
+pub enum Exec { Match, NoMatch, OutOfScratch, OutOfSteps }
+
+/// Compiled leads and scratch that repeated matches of one program share.
+pub struct Cache { program: u32, epoch: u32 }
+
+pub fn parse_flags(text: [u8]) -> Option<js.regexp.Flags> {
+    assert false
+    .None
+}
+
+pub fn compile(pattern: js.Units, flags: js.regexp.Flags) -> Result<Vec<u8>, str> {
+    assert false
+    .Err("")
+}
+
+pub fn group_count(program: [u8]) -> u32 {
+    assert false
+    0
+}
+
+pub fn group_name(program: [u8], group: u32) -> Option<Vec<u8>> {
+    assert false
+    .None
+}
+
+pub fn flags_of(program: [u8]) -> js.regexp.Flags {
+    assert false
+    js.regexp.Flags { bits: 0 }
+}
+
+pub fn exec(program: [u8], input: js.Units, start: u32, mut captures: Vec<i32>, mut scratch: Vec<u8>, mut steps: u64) -> js.regexp.Exec {
+    assert false
+    .NoMatch
+}
+
+pub fn Cache.new() -> Cache { Cache { program: 0, epoch: 0 } }

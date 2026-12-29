@@ -1,0 +1,17 @@
+// Stub of the port of src/lz.zig at 6818f0cd.
+namespace js.lz
+
+pub fn compress_image(src: [u8]) -> Vec<u8> {
+    assert false
+    []
+}
+
+pub fn compress(src: [u8], budget: u32) -> Vec<u8> {
+    assert false
+    []
+}
+
+pub fn decompress(src: [u8], mut dst: [u8]) -> bool {
+    assert false
+    false
+}

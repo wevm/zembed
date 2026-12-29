@@ -1,0 +1,27 @@
+// The code units of a string, a view that number, date, URI and pattern code reads alike.
+// `Input` of src/number.zig and src/regexp.zig at 6818f0cd.
+namespace js
+
+/// Latin-1 bytes, or UTF-16 units in little-endian pairs.
+pub struct Units { bytes: [u8], wide: bool }
+
+/// The units of ASCII or Latin-1 `text`.
+pub fn Units.narrow(text: [u8]) -> Units { Units { bytes: text, wide: false } }
+
+@inline
+pub fn Units.len(u: Units) -> u32 { (if u.wide { u.bytes.len() / 2 } else { u.bytes.len() }).to_u32() }
+
+@inline
+pub fn Units.at(u: Units, i: u32) -> u16 {
+    if u.wide { std.bytes.load_u16_le(u.bytes, i.to_u64() * 2) } else { u.bytes[i.to_u64()].to_u16() }
+}
+
+/// Units `from..to`.
+pub fn Units.range(u: Units, from: u32, to: u32) -> Units {
+    let k: u64 = if u.wide { 2 } else { 1 }
+    Units { bytes: u.bytes[from.to_u64() * k..to.to_u64() * k], wide: u.wide }
+}
+
+/// The units of string cell `at`.
+@inline
+pub fn Heap.units(h: Heap, at: u32) -> Units { Units { bytes: h.unit_bytes(at), wide: h.is_wide(at) } }

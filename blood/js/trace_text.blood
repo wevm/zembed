@@ -1,0 +1,212 @@
+// Ports the stack traces of src/vm.zig at 6818f0cd.
+namespace js
+
+/// What a stack trace lists: the running native first, and where it starts.
+@derive(Copy)
+pub struct TraceOptions { native: bool = false, after: u32 = 0 }
+
+/// A `Code.pos` for a function without a source position, such as a class's field initializer.
+/// The frame reports line 0, column 0 until its first location.
+pub const NO_POS: u32 = 0xFFFF_FFFF
+
+/// The most bytes a trace writes before it cuts to its line limit.
+const TRACE_BYTES: u64 = 4096
+
+/// Whether code `c` came from the engine's own source.
+pub fn Vm.is_engine_code(vm: Vm, c: Code) -> bool {
+    c.text == 0 && vm.sources[(c.source % 4).to_u64()].name.is_empty()
+}
+
+/// The name of the source code `c` came from.
+pub fn Vm.source_name(vm: Vm, c: Code) -> str {
+    if c.text != 0 { return "<input>" }
+    vm.sources[(c.source % 4).to_u64()].name.clone()
+}
+
+/// The text of the source code `c` came from.
+pub fn Vm.source_text(vm: Vm, c: Code) -> [u8] {
+    if c.text != 0 { return vm.heap.used(c.text) }
+    vm.sources[(c.source % 4).to_u64()].text.view_of()
+}
+
+@derive(Copy)
+pub struct Position { line: u32, col: u32 }
+
+/// The line and column of byte `at` in `src`, both from 1.
+pub fn position_of(src: [u8], at: u32) -> Position {
+    let p = Position { line: 1, col: 1 }
+    for c in src[..std.num.min(at.to_u64(), src.len())] {
+        if c == '\n' {
+            p.line += 1
+            p.col = 1
+        } else {
+            p.col += 1
+        }
+    }
+    p
+}
+
+/// A text for the current call stack, one `    at name (<cell>:line:col)` line per frame, cut to
+/// `Error.stackTraceLimit` lines. With `native`, the running native and the natives in `via` come
+/// first. With `after`, the text starts below the innermost frame of that closure, and from the
+/// top when no frame runs it.
+pub fn Vm.stack_trace(mut vm: Vm, options: TraceOptions) -> u32 fails { Error } {
+    let limit = vm.trace_limit()?
+    if limit == 0 { return vm.key("")? }
+    let out: Vec<u8> = []
+    if options.native {
+        if vm.in_native { push_native(mut out, vm.obj(vm.current_native).a) }
+        push_via_lines(mut out, vm.via)
+    }
+    let i = vm.fp
+    if options.after != 0 {
+        let at = vm.fp
+        while at > 0 && vm.frames[(at - 1).to_u64()].closure != options.after { at -= 1 }
+        if at > 0 {
+            i = at - 1
+            push_via_lines(mut out, vm.frames[i.to_u64()].via)
+        }
+    }
+    while i > 0 && out.len() < TRACE_BYTES {
+        i -= 1
+        vm.push_frame_line(i, mut out)
+    }
+    if out.len() > TRACE_BYTES { out.truncate(TRACE_BYTES) }
+    let lines: u32 = 0
+    let end: u64 = 0
+    while end < out.len() && lines < limit {
+        if out[end] == '\n' { lines += 1 }
+        end += 1
+    }
+    vm.heap.utf8(out[..end])?
+}
+
+/// Writes frame `i`'s stack line and the natives it called through.
+fn Vm.push_frame_line(vm: Vm, i: u32, mut out: Vec<u8>) {
+    let f = vm.frames[i.to_u64()]
+    if f.code == 0 { return }
+    // The innermost frame's pc is still at the instruction that runs, and a caller's is past
+    // its call.
+    if i + 1 == vm.fp { f.pc += 1 }
+    let code = vm.heap.code(f.code)
+    if vm.is_engine_code(code) {
+        // A builtin written in JavaScript appears as a native function, and its helpers stay
+        // hidden.
+        if code.flags & CODE_METHOD == 0 { return }
+        out.push_str("    at ")
+        vm.heap.push_utf8(code.name, mut out)
+        out.push_str(" (native)\n")
+    } else {
+        vm.push_frame(f, code, mut out)
+    }
+    push_via_lines(mut out, f.via)
+}
+
+/// The line count `Error.stackTraceLimit` allows: its number, floored, from 0 to 64. An object
+/// reads as NaN rather than calling its `valueOf`.
+fn Vm.trace_limit(mut vm: Vm) -> u32 fails { Error } {
+    if vm.realm.error_state == 0 { return 64 }
+    let v = vm.heap.obj(vm.realm.error_state).value
+    let d = if v.is_number() {
+        v.as_number()
+    } else if v.is_object() {
+        std.f64.NAN
+    } else {
+        match try vm.to_number(v) {
+            .Ok(x) => x,
+            .Err(_) => std.f64.NAN,
+        }
+    }
+    if d.is_nan() { return 0 }
+    if d < 0.0 { return 0 }
+    if d >= 64.0 { 64 } else { d.to_u32() }
+}
+
+fn Vm.push_frame(vm: Vm, f: Frame, code: Code, mut out: Vec<u8>) {
+    out.push_str("    at ")
+    // A frame takes its function's `name` property, which a method with a computed key holds as
+    // its own.
+    let name = code.name
+    for i in 0..vm.prop_count(f.closure) {
+        let p = vm.prop(f.closure, i)
+        if p.flags & (PROP_PRIVATE | PROP_ACCESSOR) != 0 || !vm.heap.str_is(p.key, "name") { continue }
+        name = if p.value.is_string() { p.value.payload() } else { vm.realm.str_empty }
+    }
+    if vm.heap.str_len(name) == 0 { out.push_str("<anonymous>") } else { vm.heap.push_utf8(name, mut out) }
+    out.push_str(" (")
+    out.push_str(vm.source_name(code))
+    let at = vm.source_at(f, code)
+    // A class's field initializer opens at line 0, column 0. A throw before its first location
+    // reports that, and one in an initializer without locations reports column 1.
+    let p = if at == NO_POS {
+        Position { line: 0, col: if vm.heap.cell_len(code.lines) == 0 { 1 } else { 0 } }
+    } else {
+        position_of(vm.source_text(code), at)
+    }
+    out.push_str(":")
+    out.push_u64(p.line.to_u64())
+    out.push_str(":")
+    out.push_u64(p.col.to_u64())
+    out.push_str(")\n")
+}
+
+/// The source offset of frame `f`'s current instruction, from its line table.
+fn Vm.source_at(vm: Vm, f: Frame, code: Code) -> u32 {
+    let n = vm.heap.cell_len(code.lines) / 4
+    // Before its first location a function reports where it starts, and a function without
+    // locations reports column 1 of that line.
+    if n == 0 {
+        if code.pos == NO_POS { return NO_POS }
+        let src = vm.source_text(code)
+        let end = std.num.min(code.pos.to_u64(), src.len())
+        return if std.bytes.rfind_byte(src[..end], '\n') is .Some(nl) { nl.to_u32() + 1 } else { 0 }
+    }
+    let at = code.pos
+    let i: u32 = 0
+    // The pc points past the instruction, so the entry at or before pc - 1 covers it.
+    while i + 1 < n && vm.heap.word_at(code.lines, i) < f.pc {
+        at = vm.heap.word_at(code.lines, i + 1)
+        i += 2
+    }
+    at
+}
+
+/// The `name` of the native at `path`: its last part, `[Symbol.x]` for `@@x`, and empty for an
+/// internal one written `%Name%`, such as `%ThrowTypeError%`.
+pub fn native_name(path: str) -> str {
+    let b: [u8] = path
+    let from = if std.bytes.rfind_byte(b, '.') is .Some(dot) { dot + 1 } else { 0 }
+    let name: view str = path[from..]
+    // `%Name%` is an anonymous intrinsic, and `%Name` a named one that no global holds.
+    if name.starts_with("%") {
+        if name.ends_with("%") { return "" }
+        let rest: view str = name[1..]
+        return rest.to_owned()
+    }
+    if name.starts_with("get @@") {
+        let rest: view str = name[6..]
+        return "get [Symbol.$rest]"
+    }
+    if !name.starts_with("@@") { return name.to_owned() }
+    let rest: view str = name[2..]
+    "[Symbol.$rest]"
+}
+
+/// `    at name (native)` for builtin `id`.
+fn push_native(mut out: Vec<u8>, id: u32) {
+    let path = js.builtins.path_of(id)
+    // An intrinsic of `builtins.js` stays hidden as its helpers do. The bare `__intrinsics.` is
+    // `%ThrowTypeError%`, an anonymous native.
+    if path.starts_with("__intrinsics.") && path.len() > 13 { return }
+    let name = native_name(path)
+    out.push_str("    at ")
+    out.push_str(if name.is_empty() { "<anonymous>" } else { name })
+    out.push_str(" (native)\n")
+}
+
+fn push_via_lines(mut out: Vec<u8>, via: u32) {
+    if via == 0 { return }
+    push_native(mut out, (via & 0xFFFF) - 1)
+    let rest = via >> 16
+    if rest != 0 { push_native(mut out, (rest & 0xFFFF) - 1) }
+}

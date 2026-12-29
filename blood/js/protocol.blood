@@ -1,0 +1,63 @@
+// Stub of the port of src/protocol.zig at 6818f0cd.
+namespace js.protocol
+
+@derive(Copy)
+pub enum Step { Called, Value(js.Value), Done }
+
+pub fn is_user(vm: js.Vm, v: js.Value) -> bool {
+    assert false
+    false
+}
+
+pub fn direct_yield(mut vm: js.Vm, next: u32, dst: u32) -> bool fails { js.Error } {
+    assert false
+    false
+}
+
+pub fn advance_generator(mut vm: js.Vm, end: u32, pc: u32) -> Option<js.protocol.Step> {
+    assert false
+    .None
+}
+
+pub fn start(mut vm: js.Vm, end: u32, method: js.Value, next: u32) fails { js.Error } {
+    assert false
+}
+
+pub fn settle_opening(mut vm: js.Vm, end: u32, r: js.Value) -> bool fails { js.Error } {
+    assert false
+    false
+}
+
+pub fn step(mut vm: js.Vm, end: u32, pc: u32, list: Option<js.Value>) -> js.protocol.Step fails { js.Error } {
+    assert false
+    .Done
+}
+
+pub fn rest(mut vm: js.Vm, end: u32, pc: u32) -> bool fails { js.Error } {
+    assert false
+    false
+}
+
+pub fn close(mut vm: js.Vm, end: u32, pc: u32) -> bool fails { js.Error } {
+    assert false
+    false
+}
+
+pub fn return_method(mut vm: js.Vm, at: u32) -> js.Value fails { js.Error } {
+    assert false
+    js.UNDEFINED
+}
+
+pub fn close_for_return(mut vm: js.Vm, at: u32, m: js.Value, pc: u32) fails { js.Error } {
+    assert false
+}
+
+pub fn close_for_throw(mut vm: js.Vm, at: u32, exception: js.Value) -> bool {
+    assert false
+    false
+}
+
+pub fn delegate(mut vm: js.Vm, end: u32, pc: u32) -> bool fails { js.Error } {
+    assert false
+    false
+}
