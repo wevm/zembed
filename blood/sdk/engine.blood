@@ -1,0 +1,71 @@
+// How a cell meets the runtime: the layer that answers `cell.Host` for one engine call.
+//
+// Zig gives the engine an adapter's address and the tape's. Here the cell keeps both in a
+// `Bridge` behind a lock, and each engine call runs under the layer `Engine`, which borrows the
+// runtime and the bridge. The cell holds no lock while it runs guest code, so a clock or a
+// synchronous tool of the host may call the runtime.
+namespace sdk
+
+/// What the engine's questions share with the cell between its steps.
+pub struct Bridge {
+    /// What a deterministic cell recorded and replays. Another cell leaves it empty.
+    tape: Tape = Tape {}
+    /// The policy whose grants the cell's synchronous calls have.
+    policy: u32
+    /// A storage failure ends the host's step even if the guest catches the file exception.
+    failure: Option<Error> = .None
+    /// The synchronous tools this session turn keeps, by index into the owner's tools.
+    kept: Option<Vec<bool>> = .None
+    /// A manual cell's synchronous call that no action answers waits on the host. An automatic
+    /// cell denies it.
+    manual: bool = false
+    /// The cell's image reaches the private tree through `fs`.
+    files: bool = false
+    enabled: bool = true
+    /// The root run's id, which scopes the ids of the cell's file changes.
+    run_id: Vec<u8> = []
+}
+
+/// The names `cell.Host.read` receives.
+const RUNTIME_SOURCES: u64 = 0
+const TAPE_SOURCE: u64 = 1
+
+/// Milliseconds from nanoseconds, with their fraction.
+fn fine_ms(ns: i64) -> f64 { (ns / 1000000000).to_f64() * 1000.0 + (ns % 1000000000).to_f64() / 1000000.0 }
+
+/// A number in [0, 1) from the host's random source. 53 bits split as the TypeScript and Rust
+/// SDKs split them. The engine reads NaN as 0.
+fn drawn_number(direct: bool) -> f64 needs { Host } {
+    if direct { return Host.number() }
+    let .Some(raw) = Host.bytes(8) else { return std.f64.NAN }
+    if raw.len() < 8 { return std.f64.NAN }
+    let high = std.bytes.load_u32_le(raw, 0) >> 5
+    let low = std.bytes.load_u32_le(raw, 4) >> 6
+    (high.to_f64() * 67108864.0 + low.to_f64()) / 9007199254740992.0
+}
+
+layer Engine(rt: view Runtime, bridge: view Shared<Mutex<Bridge>>): cell.Host needs { Host, files.Host } {
+    fn wall_ms() -> f64 {
+        let ns = Host.now()
+        if ns < 0 { 0.0 } else { (ns / 1000000).to_f64() }
+    }
+
+    fn monotonic_ms() -> f64 { fine_ms(Host.awake()) }
+
+    fn seed() -> u64 {
+        let raw = Host.entropy(8)
+        std.bytes.load_u64_le(raw, 0)
+    }
+
+    fn read(context: u64, reading: cell.Reading) -> f64 {
+        if context == TAPE_SOURCE {
+            let clock = rt.setup.with { s => s.clock }
+            return bridge.with_mutex { mut b => b.tape.read(clock) }
+        }
+        match reading {
+            .Wall => Host.wall(),
+            .Monotonic => Host.monotonic(),
+            .Number => drawn_number(rt.setup.with { s => s.number }),
+        }
+    }
+}

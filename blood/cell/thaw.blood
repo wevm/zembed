@@ -148,6 +148,18 @@ fn thaw_as(limits: Limits, image: Image, bytes: [u8], session: bool) -> Cell fai
     c
 }
 
+/// Bounds the unspent budget a thawed cell brings by the one its limits set, both halves of it,
+/// and its slice by `slice`, where 0 sets no bound.
+pub fn Cell.clamp(mut c: Cell, slice: u64) {
+    c.vm.fuel = std.num.min(c.vm.fuel, c.fuel)
+    c.vm.fuel_overdraft = std.num.min(c.vm.fuel_overdraft, c.fuel - c.vm.fuel)
+    c.run.slice = if c.run.slice == 0 || slice == 0 {
+        std.num.max(c.run.slice, slice)
+    } else {
+        std.num.min(c.run.slice, slice)
+    }
+}
+
 /// Whether `v` is a whole number a call id can be.
 fn call_id(v: js.Value) -> bool {
     if !v.is_number() { return false }

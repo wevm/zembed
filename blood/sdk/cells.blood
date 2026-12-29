@@ -1,0 +1,248 @@
+// Ports the state of `Cell` of src/sdk/root.zig at 6818f0cd: the calls a cell waits on, and how
+// a stop of the engine becomes a status with events.
+//
+// A cell keeps its pending calls in slots, in issue order. A removal leaves a hole until half
+// the slots are dead, so a host that follows the cell reads each stop as a short edit (`Cursor`).
+namespace sdk
+
+/// A run a host drives: a manual cell, or the engine of a session.
+pub linear struct Cell {
+    rt: Runtime
+    bridge: Shared<Mutex<Bridge>>
+    /// The engine's cell, or none for a script at the root.
+    raw: Vec<cell.Cell>
+    policy: u32
+    /// The run's id, which starts every operation id of its calls.
+    run_id: Vec<u8> = []
+    /// A raw restore's run keeps no name, so its calls carry no operation id instead of a fresh
+    /// one that a host would take for a new operation.
+    unnamed: bool = false
+    /// A failed step used up an answer. Only a release remains valid.
+    poisoned: bool = false
+    calls: Vec<Call> = []
+    /// The ids of the slots do not rise.
+    reordered: bool = false
+    /// The retired slots, whose calls have no input.
+    removed: Vec<u32> = []
+    generation: u64 = 0
+    current: Current = Current { status: .Paused }
+    /// A thawed run stopped inside an instruction, so its next wait lists every call.
+    recover_pending: bool = false
+    manual: bool = false
+    /// The cell waits without a pending call instead of failing, and its first wait reports the
+    /// values it stored before the snapshot.
+    restored: bool = false
+    manual_timers: bool = false
+    /// The bridge holds a tape.
+    records: bool = false
+    /// Counts reports and settlements.
+    steps: u64 = 0
+    settled: u64 = 0
+}
+
+/// Where a reader of `Cell.delta` stopped. Only consecutive stops share slots.
+@derive(Copy)
+pub struct Cursor { generation: u64, steps: u64, slots: u64, removed: u64 }
+
+/// The edit since a cursor: the slots from `from` on, after the retired ones past `removed`. A
+/// whole read lists every pending call.
+@derive(Copy)
+pub struct Delta { from: u64 = 0, removed: Option<u64> = .None }
+
+fn Call.live(c: Call) -> bool { !c.input.is_empty() }
+
+pub fn Cell.pending_count(c: Cell) -> u64 { c.calls.len() - c.removed.len() }
+
+/// The slot of the call `id` that still waits.
+fn Cell.find(c: Cell, id: u32) -> Option<u64> {
+    let len = c.calls.len()
+    if len == 0 { return .None }
+    if c.reordered {
+        for i in 0..len { if c.calls[i].id == id && c.calls[i].live() { return .Some(i) } }
+        return .None
+    }
+    let first = c.calls[0].id
+    if id < first || id > c.calls[len - 1].id { return .None }
+    // The engine numbers calls in issue order, so a dense batch is an index. A compacted range
+    // can have gaps between ids.
+    let lo: u64 = 0
+    let hi = len
+    let at = std.num.min((id - first).to_u64(), hi - 1)
+    while lo < hi {
+        let here = c.calls[at].id
+        if here == id { return if c.calls[at].live() { .Some(at) } else { .None } }
+        if here < id { lo = at + 1 } else { hi = at }
+        at = lo + (hi - lo) / 2
+    }
+    .None
+}
+
+/// Drops the retired slots, which gives the rest new numbers.
+fn Cell.compact(mut c: Cell) {
+    if c.removed.is_empty() { return }
+    let kept: Vec<Call> = Vec.with_capacity<Call>(c.pending_count())
+    for call in move std.mem.replace(mut c.calls, []) { if call.live() { kept.push(move call) } }
+    if kept.len() < 2 { c.reordered = false }
+    c.calls = move kept
+    c.removed.clear()
+    c.generation += 1
+}
+
+fn Cell.remove(mut c: Cell, index: u64) {
+    assert c.calls[index].live()
+    c.calls[index].tool = []
+    c.calls[index].input = []
+    c.removed.push(index.to_u32())
+}
+
+/// Adds a call to the pending ones.
+fn Cell.remember(mut c: Cell, move call: Call) fails { Error } {
+    if !call.live() || c.find(call.id).is_some() { fail .InvalidJson }
+    // Retired slots wait for the next new call, so a drain keeps every report an edit.
+    // Compacting here keeps the slots within twice the live calls, plus one.
+    if !c.removed.is_empty() && c.removed.len() >= c.pending_count() { c.compact() }
+    if !c.calls.is_empty() && call.id <= c.calls[c.calls.len() - 1].id { c.reordered = true }
+    c.calls.push(move call)
+}
+
+fn Cell.raw_state(s: cell.State) -> Status {
+    match s {
+        .Waiting => .Waiting,
+        .Paused => .Paused,
+        .Done => .Ok,
+        .Failed => .Failed,
+    }
+}
+
+/// Reads the stop of an engine call. Once the engine took an answer, a failed report cannot
+/// leave the old wait live.
+fn Cell.update(mut c: Cell, stop: cell.State) needs { cell.Host } fails { Error } {
+    match try c.read_stop(stop) {
+        .Ok(_) => {},
+        .Err(e) => {
+            c.poisoned = true
+            c.current = Current { status: .Failed }
+            fail e
+        },
+    }
+}
+
+fn Cell.read_stop(mut c: Cell, stop: cell.State) needs { cell.Host } fails { Error } {
+    let failure = c.bridge.with_mutex { mut b => b.failure }
+    if failure is .Some(e) { fail e }
+    if c.records {
+        let lost = c.bridge.with_mutex { mut b => b.tape.lost }
+        if lost { fail .OutOfMemory }
+    }
+    c.steps += 1
+    c.current = Current { status: Cell.raw_state(stop) }
+    // A pause leaves the previous report in the engine's buffer.
+    if stop == .Paused { return }
+    let report = read_report(c.raw[0])?
+    if report.error is .Some(text) { c.current.error = .Some(failure_from(text)) }
+    if stop == .Done { c.current.value = std.mem.replace(mut report.value, .None) }
+    // The engine records a hard stop apart from the guest's exception text.
+    if stop == .Failed && c.raw[0].limit != .None {
+        c.current.status = .Limited
+        c.current.limit = .Some(if c.raw[0].limit == .Fuel { .Fuel } else { .MemoryBytes })
+        c.current.error = .None
+    }
+    let events = std.mem.replace(mut report.events, [])
+    if stop != .Waiting {
+        c.current.events = move events
+        return
+    }
+    if c.recover_pending {
+        // The engine cannot list its waits in the middle of an instruction.
+        let waiting = c.waiting_report()?
+        for call in move std.mem.replace(mut waiting.calls, []) { c.remember(move call)? }
+        c.recover_pending = false
+        if c.restored { events = recover_stores(waiting.stores, report.stores, move events) }
+    } else {
+        for id in report.cleared {
+            if c.find(id) is .Some(i) {
+                if c.calls[i].timer_ms.is_none() { fail .InvalidReport }
+                c.remove(i)
+            }
+        }
+        for call in move std.mem.replace(mut report.calls, []) {
+            if call.timer_ms.is_some() && among_ids(report.cleared, call.id) { continue }
+            c.remember(move call)?
+        }
+    }
+    c.current.events = move events
+    // A host that owns time, or a restored cell's host, decides how long an idle cell waits.
+    if c.pending_count() == 0 && !c.manual_timers && !c.restored {
+        c.current.status = .Failed
+        c.current.error = .Some(Failure { message: b"The cell waits without a pending call.".to_vec() })
+    }
+}
+
+fn among_ids(ids: Vec<u32>, id: u32) -> bool {
+    for x in ids { if x == id { return true } }
+    false
+}
+
+/// The report of every call and value the cell holds.
+fn Cell.waiting_report(mut c: Cell) -> Report needs { cell.Host } fails { Error } {
+    if !c.raw[0].write_waiting() { fail .InvalidReport }
+    read_report(c.raw[0])?
+}
+
+/// Puts the values a restored cell stored before its snapshot ahead of the report's events. A key
+/// the report writes again keeps only the report's later events.
+fn recover_stores(stored: Vec<Stored>, written: Vec<Stored>, move events: Vec<Event>) -> Vec<Event> {
+    let out: Vec<Event> = []
+    for entry in stored {
+        let again = false
+        for later in written { if later.key == entry.key { again = true } }
+        if !again { out.push(.Store(entry.clone())) }
+    }
+    for event in move events { out.push(move event) }
+    out
+}
+
+/// The edit since `cursor`, which moves to this stop. `None` removed slots mean a whole read.
+pub fn Cell.delta(mut c: Cell, mut cursor: Option<Cursor>) -> Delta {
+    let previous = cursor
+    cursor = .None
+    if c.current.status != .Waiting && c.current.status != .Paused { return Delta { from: c.calls.len() } }
+    let out = Delta {}
+    let edit = false
+    if previous is .Some(base) {
+        if c.generation == base.generation && c.steps - base.steps <= 1 {
+            out = Delta { from: base.slots, removed: .Some(base.removed) }
+            edit = true
+        }
+    }
+    if !edit { c.compact() }
+    cursor = .Some(Cursor {
+        generation: c.generation,
+        steps: c.steps,
+        slots: c.calls.len(),
+        removed: c.removed.len(),
+    })
+    out
+}
+
+fn Cell.closed(c: Cell) -> bool { c.poisoned }
+
+/// Gives back the runtime and the engine's memory.
+pub fn Cell.release(move c: Cell) {
+    let raw = c.surrender()
+    if raw is .Some(_) {}
+}
+
+/// Ends the cell and returns its engine, whose memory a new cell may take.
+pub fn Cell.surrender(move c: Cell) -> Option<cell.Cell> {
+    let Cell { rt, bridge, raw, .. } = move c
+    bridge.release_mutex()
+    let out: Option<cell.Cell> = .None
+    if move raw.try_pop() is .Some(last) {
+        let engine = move last
+        rt.core.with_mutex { mut core => engine.close(mut core.trees) }
+        out = .Some(move engine)
+    }
+    rt.release()
+    out
+}

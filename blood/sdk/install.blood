@@ -166,9 +166,10 @@ fn choose(move tools: Vec<Install>) -> Chosen fails { Error } {
 fn file_time(clock: bool) -> i64 needs { Host } { if clock { files.nanoseconds(Host.wall()) } else { Host.now() } }
 
 /// A backend that takes no changes shows through an overlay that keeps the edits.
-fn Core.writable(mut c: Core, lower: files.Backend) -> files.Backend fails { files.Error } {
+fn Core.writable(mut c: Core, lower: files.Backend, path: [u8]) -> files.Backend fails { files.Error } {
     if lower.writable { return lower }
     let made = c.tree.add_overlay(lower)?
+    c.overlay_paths.push(path.to_vec())
     c.initial.push(c.tree.overlays[c.tree.overlays.len() - 1].upper.revision)
     made
 }
@@ -176,11 +177,11 @@ fn Core.writable(mut c: Core, lower: files.Backend) -> files.Backend fails { fil
 /// The volume with its mounts and the seeded files.
 fn Core.build(mut c: Core, fs: Filesystem, seeds: Vec<Seed>, clock: bool) needs { Host, files.Host } fails { files.Error } {
     if fs.backend is .Some(remote) {
-        let backend = c.writable(remote)?
+        let backend = c.writable(remote, fs.root)?
         c.tree.set_root(fs.root, backend)?
     }
     for m in fs.mounts {
-        let backend = c.writable(m.backend)?
+        let backend = c.writable(m.backend, m.path)?
         c.tree.mount(m.path, backend)?
     }
     let top = c.tree.root.clone()

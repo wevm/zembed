@@ -73,7 +73,7 @@ fn Doc.digits(d: Doc, n: u32) -> [u8] fails { Refusal } {
 }
 
 /// An integer as Zig's `parseInt` reads it: a sign, and underscores between digits.
-fn read_unsigned(s: [u8]) -> Option<u64> {
+pub fn read_unsigned(s: [u8]) -> Option<u64> {
     let negative = !s.is_empty() && s[0] == '-'
     let digits = if negative || (!s.is_empty() && s[0] == '+') { s[1..] } else { s }
     if digits.is_empty() || digits[0] == '_' || digits[digits.len() - 1] == '_' { return .None }

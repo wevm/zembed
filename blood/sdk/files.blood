@@ -118,13 +118,8 @@ fn Core.overlay_at(mut c: Core, who: Caller, mount: [u8], op: files.Operation) -
     if who.closed || c.ended(who.view) { fail .Closed }
     if !c.policies[who.view.to_u64()].files { fail .Denied }
     let found: Option<u64> = .None
-    for m in c.tree.mounts {
-        if m.path == mount { if m.backend.source is .Overlay(i) { found = .Some(i.to_u64()) } }
-    }
-    if c.tree.mounts.is_empty() || found.is_none() {
-        // A lone backend at the root may show through an overlay too.
-        fail .NotFound
-    }
+    for i in 0..c.overlay_paths.len() { if c.overlay_paths[i] == mount { found = .Some(i) } }
+    if found is .None { fail .NotFound }
     let access = c.policies[who.view.to_u64()].access.view()
     match try c.tree.apply(access, files.Request { op, path: mount, whole: true }) {
         .Ok(_) => {},

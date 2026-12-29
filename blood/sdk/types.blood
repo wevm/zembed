@@ -31,6 +31,8 @@ pub const DEFAULT_FUEL: u64 = 100000000
 pub const MAX_FUEL: u64 = 10000000000
 const DEFAULT_MEMORY: u32 = 67108864
 const MIB: u64 = 1048576
+/// The longest report a cell may write, in bytes.
+const MAX_REPORT: u64 = 16777216
 
 /// The program that embeds the runtime.
 pub service Host {
@@ -251,8 +253,12 @@ pub struct Core {
     trees: cell.budget.Trees
     /// The machine that stamps file versions, drawn on first use.
     identity: Option<[u8; 16]> = .None
-    /// The revision each overlay's private volume started from.
+    /// The path each of the volume's overlays mounts at, and the revision its private volume
+    /// started from.
+    overlay_paths: Vec<Vec<u8>> = []
     initial: Vec<u32> = []
+    /// Why the last restore refused its snapshot's locales, or empty.
+    refusal: Vec<u8> = []
     /// Host handlers a run waits on.
     pending: u32 = 0
 }
