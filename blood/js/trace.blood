@@ -1,6 +1,652 @@
-// Stub of the port of src/trace.zig at 6818f0cd.
+// Ports src/trace.zig at 6818f0cd: guarded register blocks for loops that call pure closures. Each
+// operation names its operands. A block lives only until the next side exit. The heap never holds
+// a trace.
 namespace js.trace
 
+const SLOTS: u32 = 16
+const LIMIT: u32 = 512
+const MAX_DEPTH: u32 = 12
+const MAX_RECORDS: u32 = 32
+const MAX_FIELDS: u32 = 8
+const MAX_STACK: u32 = 128
+
+/// One value of the trace. `a` and `b` name earlier nodes, and node 0 none.
+@derive(Copy)
+struct Node { op: js.Op, a: u16, b: u16, key: u32 = 0 }
+
+const NO_NODE: Node = Node { op: .Nop, a: 0, b: 0 }
+
+@derive(Copy)
+struct Field { key: u32, value: u16 }
+
+/// A virtual object literal.
+@derive(Copy)
+struct Record { len: u32, fields: [Field; 8] }
+
+const NO_RECORD: Record = Record { len: 0, fields: [Field { key: 0, value: 0 }; 8] }
+
+/// An inlined call. `code` and `consts` are the heap offsets of its bytecode and constants.
+@derive(Copy)
+struct Call {
+    closure: u32
+    code: u32
+    len: u32
+    consts: u32
+    pc: u32
+    base: u32
+    stack: u32
+    locals: [u16; 16]
+}
+
+const NO_CALL: Call = Call { closure: 0, code: 0, len: 0, consts: 0, pc: 0, base: 0, stack: 0, locals: [0; 16] }
+
+struct Trace {
+    calls: [Call; 12]
+    depth: u32
+    inputs: [u16; 16]
+    stack: [u16; 128]
+    sp: u32
+    /// `LIMIT` nodes at most, with their values. Vectors, since most loops have no trace and
+    /// clearing arrays of this size costs more than refusing one.
+    nodes: Vec<Node>
+    values: Vec<js.Value>
+    /// The nodes a replay computes again, in order.
+    order: Vec<u16>
+    operations: u32
+    next: u16
+    /// `MAX_RECORDS` at most.
+    records: Vec<Record>
+    used: u16
+    cost: u64
+    charge: u64
+    box: Option<u16>
+    row: Option<u16>
+    every: Option<js.array_loop.Every>
+    /// The property table of the row that `every` passes to the predicate.
+    props: u32
+}
+
+/// Runs the loop at `target..end` of the current frame's code, whole iterations only. Keeps one
+/// iteration in reserve: its ordinary instructions reconstruct every virtual local before a guard
+/// miss, a fuel stop or a loop exit.
+@inline(never)
 pub fn run(mut vm: js.Vm, target: u32, end: u32) {
-    assert false
+    if end - target > 384 || vm.heap.inject != 0 || vm.gc_retry || vm.heap.inject_hold { return }
+    if vm.realm.converted != 0 || vm.fuel < 32 { return }
+    // Reserve the final ordinary pass: at most one 128-unit string per node and 32 records
+    // including both property table growths. No other accepted op allocates.
+    let reserve = LIMIT * 272 + MAX_RECORDS * 512
+    if vm.heap.limit < vm.heap.top || vm.heap.limit - vm.heap.top < reserve { return }
+    let f = vm.frame()
+    let count = vm.heap.code(f.code).nslots.to_u32()
+    if count > SLOTS { return }
+    // Scratch records cannot escape: only numeric locals cross a trace boundary.
+    let top = vm.heap.top
+    run_block(mut vm, f, target, end - target, count)
+    vm.heap.top = top
+}
+
+priv fn run_block(mut vm: js.Vm, f: js.Frame, target: u32, len: u32, count: u32) {
+    let t = Trace {
+        calls: [NO_CALL; 12],
+        depth: 0,
+        inputs: [0; 16],
+        stack: [0; 128],
+        sp: 0,
+        nodes: Vec.with_capacity<Node>(LIMIT.to_u64()),
+        values: Vec.with_capacity<js.Value>(LIMIT.to_u64()),
+        order: [],
+        operations: 0,
+        next: 1,
+        records: [],
+        used: 0,
+        cost: 1,
+        charge: 0,
+        box: .None,
+        row: .None,
+        every: .None,
+        props: 0,
+    }
+    t.nodes.push(NO_NODE)
+    t.values.push(js.UNDEFINED)
+    t.calls[0].closure = f.closure
+    t.calls[0].code = f.cached_code + target
+    t.calls[0].len = len
+    t.calls[0].consts = f.cached_consts
+    t.calls[0].base = f.base
+    for i in 0..count {
+        let v = vm.at(f.base + i)
+        if !v.is_number() { continue }
+        let .Some(r) = t.put_node(Node { op: .GetLoc, a: 0, b: 0 }, v) else { return }
+        t.calls[0].locals[i.to_u64()] = r
+        t.inputs[i.to_u64()] = r
+    }
+    if !t.record(mut vm) { return }
+    if t.cost > vm.fuel / 2 || t.operations == 0 { return }
+    if t.box is .Some(_) && t.every is .None { return }
+    let outputs = t.calls[0].locals
+    // Only numbers carry between iterations. A virtual record can be dead at the head, but a later
+    // iteration cannot read it before its defining store.
+    if !t.carries_numbers(outputs) { return }
+    let pending: [js.Value; 16] = [js.UNDEFINED; 16]
+    let left = std.num.min(vm.fuel, t.cost * 65536)
+    let pending_cost: u64 = 0
+    while left >= t.cost {
+        if !t.replay(mut vm) || left < t.charge { break }
+        if !t.carries_numbers(outputs) { return }
+        if pending_cost != 0 {
+            for i in 0..SLOTS.to_u64() {
+                if t.inputs[i] != 0 { vm.stack[f.base.to_u64() + i] = pending[i] }
+            }
+            vm.fuel -= pending_cost
+        }
+        pending_cost = t.charge
+        for i in 0..SLOTS.to_u64() {
+            if t.inputs[i] != 0 { pending[i] = t.values[outputs[i].to_u64()] }
+        }
+        for i in 0..SLOTS.to_u64() {
+            if t.inputs[i] != 0 { t.values[t.inputs[i].to_u64()] = pending[i] }
+        }
+        left -= t.charge
+    }
+    assert vm.fuel >= t.cost
+    assert vm.fp > 0
+}
+
+/// Whether each local that entered the loop as a number leaves the iteration as one.
+@inline
+priv fn Trace.carries_numbers(t: Trace, outputs: [u16; 16]) -> bool {
+    for i in 0..SLOTS.to_u64() {
+        if t.inputs[i] == 0 { continue }
+        let r = outputs[i].to_u64()
+        if r == 0 || !t.values[r].is_number() { return false }
+    }
+    true
+}
+
+@inline
+priv fn Trace.value(t: Trace, r: u16) -> js.Value { t.values[r.to_u64()] }
+
+@inline
+priv fn Trace.op(t: Trace, r: u16) -> js.Op { t.nodes[r.to_u64()].op }
+
+priv fn Trace.put_node(mut t: Trace, node: Node, value: js.Value) -> Option<u16> {
+    let r = t.next
+    if r.to_u32() == LIMIT { return .None }
+    t.next += 1
+    t.nodes.push(node)
+    t.values.push(value)
+    assert t.nodes.len() == t.next.to_u64()
+    .Some(r)
+}
+
+priv fn Trace.constant(mut t: Trace, value: js.Value) -> Option<u16> {
+    if value == js.HOLE { return .None }
+    t.put_node(Node { op: .PushConst, a: 0, b: 0 }, value)
+}
+
+priv fn Trace.push(mut t: Trace, node: Option<u16>) -> bool {
+    let .Some(r) = node else { return false }
+    if r == 0 || t.sp == MAX_STACK { return false }
+    t.stack[t.sp.to_u64()] = r
+    t.sp += 1
+    true
+}
+
+priv fn Trace.pop(mut t: Trace) -> u16 {
+    assert t.sp > t.calls[t.depth.to_u64()].stack
+    t.sp -= 1
+    t.stack[t.sp.to_u64()]
+}
+
+/// Runs the recorded operations again on the current inputs, or returns false at a guard miss.
+/// `charge` holds the fuel the iteration owes.
+priv fn Trace.replay(mut t: Trace, mut vm: js.Vm) -> bool {
+    t.charge = t.cost
+    for k in 0..t.operations {
+        let dst = t.order[k.to_u64()].to_u64()
+        let n = t.nodes[dst]
+        if n.op == .CallMethod {
+            let r = n.a.to_u64()
+            for i in 0..t.records[r].len {
+                let v = t.value(t.records[r].fields[i.to_u64()].value)
+                vm.heap.put_u64(t.props + 24 + i * js.PROP_SIZE, v.raw)
+            }
+            let .Some(every) = t.every else { return false }
+            let charge = t.charge
+            let .Some(v) = js.array_loop.every(mut vm, every, mut charge) else { return false }
+            t.charge = charge
+            t.values[dst] = v
+        } else if n.op == .Jump {
+            if vm.to_bool(t.value(n.a)) {
+                t.charge += 1
+                t.values[dst] = t.value(n.b)
+            } else {
+                t.values[dst] = t.values[n.key.to_u64()]
+            }
+        } else {
+            let .Some(v) = evaluate(vm, n, t.value(n.a), t.value(n.b)) else { return false }
+            t.values[dst] = v
+        }
+    }
+    true
+}
+
+priv fn Trace.dynamic(mut t: Trace, n: Node, initial: js.Value) -> Option<u16> {
+    let .Some(dst) = t.put_node(n, initial) else { return .None }
+    t.order.push(dst)
+    t.operations += 1
+    .Some(dst)
+}
+
+priv fn Trace.emit(mut t: Trace, vm: js.Vm, n: Node) -> Option<u16> {
+    let a = t.value(n.a)
+    let b = t.value(n.b)
+    if a == js.HOLE || b == js.HOLE { return .None }
+    let .Some(value) = evaluate(vm, n, a, b) else { return .None }
+    if t.op(n.a) == .PushConst && t.op(n.b) == .PushConst { return t.constant(value) }
+    t.dynamic(n, value)
+}
+
+priv fn Trace.binary(mut t: Trace, vm: js.Vm, op: js.Op, a: u16, b: u16) -> Option<u16> {
+    if a == 0 || b == 0 { return .None }
+    // A concatenation of known strings cannot call JavaScript. Leave it virtual only if no
+    // operation observes its contents, including on an untaken error path.
+    if op == .Add && t.is_text(a) && t.is_text(b) {
+        let len = t.text_len(vm, a) + t.text_len(vm, b)
+        if len > 128 { return .None }
+        return t.put_node(Node { op: .ToString, a, b, key: len }, js.HOLE)
+    }
+    t.emit(vm, Node { op, a, b })
+}
+
+priv fn Trace.is_text(t: Trace, r: u16) -> bool {
+    t.op(r) == .ToString || (t.op(r) == .PushConst && t.value(r).is_string())
+}
+
+priv fn Trace.text_len(t: Trace, vm: js.Vm, r: u16) -> u32 {
+    if t.op(r) == .ToString { return t.nodes[r.to_u64()].key }
+    vm.heap.str_len(t.value(r).payload())
+}
+
+priv fn Trace.object(mut t: Trace) -> Option<u16> {
+    if t.used.to_u32() == MAX_RECORDS { return .None }
+    let index = t.used
+    t.used += 1
+    t.records.push(NO_RECORD)
+    t.put_node(Node { op: .MakeObject, a: index, b: 0 }, js.HOLE)
+}
+
+/// Adds field `k` to virtual object `obj`. A store through `[k]` also requires that no prototype
+/// sees it.
+priv fn Trace.store(mut t: Trace, mut vm: js.Vm, obj: u16, k: js.Value, r: u16, init: bool) -> bool {
+    if t.op(obj) != .MakeObject || !k.is_string() { return false }
+    let index = t.nodes[obj.to_u64()].a.to_u64()
+    let len = t.records[index].len
+    if len == MAX_FIELDS { return false }
+    let key = k.payload()
+    if !init {
+        let proto = vm.heap.obj(vm.realm.object)
+        if proto.proto != 0 || proto.class != .Plain { return false }
+        if vm.find_own(vm.realm.object, key) is .Some(_) { return false }
+    }
+    for i in 0..len {
+        if vm.heap.str_eq(t.records[index].fields[i.to_u64()].key, key) { return false }
+    }
+    t.records[index].fields[len.to_u64()] = Field { key, value: r }
+    t.records[index].len = len + 1
+    true
+}
+
+priv fn Trace.field(mut t: Trace, mut vm: js.Vm, obj: u16, k: js.Value) -> Option<u16> {
+    if !k.is_string() { return .None }
+    let key = k.payload()
+    if t.op(obj) == .MakeObject {
+        let index = t.nodes[obj.to_u64()].a.to_u64()
+        for i in 0..t.records[index].len {
+            let f = t.records[index].fields[i.to_u64()]
+            if vm.heap.str_eq(f.key, key) { return .Some(f.value) }
+        }
+        return .None
+    }
+    let v = t.value(obj)
+    if v.is_string() && vm.heap.str_is(key, "length") { return t.emit(vm, Node { op: .ToNumeric, a: obj, b: obj }) }
+    if !v.is_object() { return .None }
+    let o = vm.obj(v)
+    if o.class == .Array && vm.heap.str_is(key, "length") {
+        if t.op(obj) != .PushConst { return .None }
+        return t.constant(js.Value.of_u32(o.b))
+    }
+    if o.class != .Plain || o.bits != 0 { return .None }
+    let .Some(index) = vm.find_own(v.payload(), key) else { return .None }
+    let p = vm.heap.prop(o.props, index)
+    if p.flags != 0 || index >= 65536 { return .None }
+    let .Some(slot) = t.constant(js.Value.of_u32(index)) else { return .None }
+    t.emit(vm, Node { op: .GetField, a: obj, b: slot, key: p.key })
+}
+
+priv fn Trace.element(mut t: Trace, mut vm: js.Vm, method: bool) -> bool {
+    let key = t.pop()
+    let obj = t.pop()
+    if method && !t.push(.Some(obj)) { return false }
+    if t.value(key).is_number() {
+        let r = t.emit(vm, Node { op: .GetElem, a: obj, b: key })
+        return t.push(r)
+    }
+    if t.op(key) != .PushConst { return false }
+    let r = t.field(mut vm, obj, t.value(key))
+    t.push(r)
+}
+
+priv fn Trace.enter(mut t: Trace, vm: js.Vm, method: bool, argc: u32) -> bool {
+    let parent = t.calls[t.depth.to_u64()]
+    if t.depth + 1 == MAX_DEPTH || (vm.fp + t.depth).to_u64() >= vm.frames.len() { return false }
+    let args = t.sp - argc
+    let callee = t.stack[(args - 1).to_u64()]
+    let v = t.value(callee)
+    if t.op(callee) != .PushConst || !vm.is_class(v, .Closure) { return false }
+    let c = vm.heap.code(vm.obj(v).a)
+    if c.flags & ~(js.CODE_ARROW | js.CODE_NAMED) != 0 { return false }
+    if c.nslots.to_u32() > SLOTS || c.nparams.to_u32() != argc { return false }
+    let outer = vm.heap.code(if t.depth == 0 { vm.frame().code } else { vm.heap.obj(parent.closure).a })
+    let base = parent.base + outer.nslots.to_u32() + args - parent.stack
+    if base + c.nslots.to_u32() + c.stack + 16 >= vm.stack_len { return false }
+    t.sp = args - 1 - (if method { 1 } else { 0 })
+    t.depth += 1
+    let at = t.depth.to_u64()
+    t.calls[at] = Call {
+        closure: v.payload(),
+        code: c.code + 16,
+        len: vm.heap.cell_len(c.code),
+        consts: c.consts + 16,
+        pc: 0,
+        base,
+        stack: t.sp,
+        locals: [0; 16],
+    }
+    for i in 0..argc.to_u64() { t.calls[at].locals[i] = t.stack[args.to_u64() + i] }
+    true
+}
+
+/// Records `array.every(callback)`, where local `slot` holds the array and `callback` is a closure
+/// literal that captures the iteration's row.
+priv fn Trace.callback(mut t: Trace, mut vm: js.Vm, slot: u32) -> bool {
+    let f = t.calls[0]
+    if t.depth != 0 || t.every is .Some(_) { return false }
+    if f.pc + 8 > f.len { return false }
+    let b = f.code + f.pc
+    if opcode(vm, b) != .GetMethod || opcode(vm, b + 3) != .MakeClosure { return false }
+    if opcode(vm, b + 6) != .CallMethod || byte(vm, b + 7) != 1 { return false }
+    let .Some(obj) = t.row else { return false }
+    let r = t.nodes[obj.to_u64()].a
+    let len = t.records[r.to_u64()].len
+    if len == 0 { return false }
+    for i in 0..len.to_u64() {
+        if t.value(t.records[r.to_u64()].fields[i].value) == js.HOLE { return false }
+    }
+    let .Ok(row) = try vm.new_plain_object(vm.realm.object, len) else { return false }
+    vm.heap.set_count(row.payload(), len)
+    t.props = vm.obj(row).props
+    for i in 0..len { vm.heap.put_u32(t.props + 16 + i * js.PROP_SIZE, t.records[r.to_u64()].fields[i.to_u64()].key) }
+    let .Ok(box) = try js.ops.new_box(mut vm, row) else { return false }
+    let array = vm.at(f.base + slot)
+    let key = constant_at(vm, f, half(vm, b + 1))
+    let code = constant_at(vm, f, half(vm, b + 4))
+    let .Some(box_slot) = t.box else { return false }
+    let .Some(every) = js.array_loop.prepare(mut vm, array, key, code, box_slot, box) else { return false }
+    t.every = .Some(every)
+    t.calls[0].pc += 8
+    let result = t.dynamic(Node { op: .CallMethod, a: r, b: 0 }, js.FALSE)
+    t.push(result)
+}
+
+/// What `select` made of a forward branch.
+@derive(Copy, Eq)
+priv enum Selected { No, Yes, Miss }
+
+/// Selects between two pure arms. Only the first arm jumps over the second one.
+priv fn Trace.select(mut t: Trace, vm: js.Vm, condition: u16, by: i32) -> Selected {
+    let d = t.depth.to_u64()
+    let f = t.calls[d]
+    let b = f.code + f.pc
+    let left = f.len - f.pc
+    if by == 8 && left >= 11 && opcode(vm, b) == .PushConst && opcode(vm, b + 3) == .Jump && delta(vm, b + 4) == 3 && opcode(vm, b + 8) == .PushConst {
+        let .Some(yes) = t.constant(constant_at(vm, f, half(vm, b + 1))) else { return .Miss }
+        let .Some(no) = t.constant(constant_at(vm, f, half(vm, b + 9))) else { return .Miss }
+        t.calls[d].pc += 11
+        let r = t.dynamic(Node { op: .Jump, a: condition, b: yes, key: no.to_u32() }, t.value(yes))
+        return if t.push(r) { .Yes } else { .Miss }
+    }
+    if by > 12 && left >= 12 && opcode(vm, b) == .RegMath && opcode(vm, b + 3) == .Inc && opcode(vm, b + 4) == .SetLoc {
+        let slot = byte(vm, b + 1)
+        if half(vm, b + 5) != slot.to_u32() || opcode(vm, b + 7) != .Jump { return .No }
+        if delta(vm, b + 8).to_i64() + 12 != by.to_i64() || by.to_u32() > left { return .No }
+        let old = f.locals[slot.to_u64()]
+        let .Some(inc) = t.binary(vm, .Inc, old, old) else { return .Miss }
+        let node = Node { op: .Jump, a: condition, b: inc, key: old.to_u32() }
+        let .Some(r) = t.dynamic(node, t.value(old)) else { return .Miss }
+        t.calls[d].locals[slot.to_u64()] = r
+        t.calls[d].pc += by.to_u32()
+        return .Yes
+    }
+    .No
+}
+
+priv fn Trace.jump(mut t: Trace, vm: js.Vm, op: js.Op, at: u32) -> bool {
+    let d = t.depth.to_u64()
+    let by = delta(vm, t.calls[d].code + at)
+    if op != .Jump {
+        let r = if op == .JumpTrueKeep { t.stack[(t.sp - 1).to_u64()] } else { t.pop() }
+        let v = t.value(r)
+        if v == js.HOLE { return false }
+        if op == .JumpFalse {
+            match t.select(vm, r, by) {
+                .Yes => return true,
+                .Miss => return false,
+                .No => {},
+            }
+        }
+        if v != js.TRUE && v != js.FALSE { return false }
+        let head: js.Op = if v == js.TRUE { .JumpTrue } else { .JumpFalse }
+        if t.emit(vm, Node { op: head, a: r, b: r }) is .None { return false }
+        if (op == .JumpFalse) != (v == js.FALSE) { return true }
+    }
+    let pc = t.calls[d].pc.to_i64() + by.to_i64()
+    if pc < 0 || pc > t.calls[d].len.to_i64() { return false }
+    t.calls[d].pc = pc.to_u32()
+    true
+}
+
+/// Records one iteration, following the branches that the current values take.
+priv fn Trace.record(mut t: Trace, mut vm: js.Vm) -> bool {
+    for _ in 0..2048u32 {
+        let d = t.depth.to_u64()
+        let pc = t.calls[d].pc
+        let code = t.calls[d].code
+        if pc == t.calls[d].len { return t.depth == 0 && t.sp == 0 }
+        let op = opcode(vm, code + pc)
+        let at = pc + 1
+        t.calls[d].pc = pc + op.size()
+        if op.polls() { t.cost += 1 }
+        let u = if op.size() >= 3 { half(vm, code + at) } else { 0 }
+        if !t.instruction(mut vm, op, d, at, u) { return false }
+    }
+    false
+}
+
+priv fn Trace.instruction(mut t: Trace, mut vm: js.Vm, op: js.Op, d: u64, at: u32, u: u32) -> bool {
+    match op {
+        .GetLoc | .RegPair => {
+            let r = t.calls[d].locals[u.to_u64()]
+            if r == 0 { t.callback(mut vm, u) } else { t.push(.Some(r)) }
+        },
+        .NewBox => {
+            if t.depth != 0 || t.box is .Some(_) { return false }
+            if t.calls[d].locals[u.to_u64()] != 0 { return false }
+            t.box = .Some(u.to_u16())
+            true
+        },
+        .InitBox => {
+            if t.depth != 0 || t.box != .Some(u.to_u16()) || t.row is .Some(_) { return false }
+            let r = t.pop()
+            t.row = .Some(r)
+            t.op(r) == .MakeObject
+        },
+        .SetLoc => {
+            if t.depth == 0 && t.box is .Some(_) { if t.inputs[u.to_u64()] == 0 { return false } }
+            let r = t.pop()
+            t.calls[d].locals[u.to_u64()] = r
+            true
+        },
+        .GetCap => {
+            let box = vm.heap.value_at(vm.heap.obj(t.calls[d].closure).b, u)
+            let r = t.constant(vm.obj(box).value)
+            t.push(r)
+        },
+        .PushConst => t.push_constant(constant_at(vm, t.calls[d], u)),
+        .PushI8 => t.push_constant(js.Value.number(byte(vm, t.calls[d].code + at).to_i8().to_f64())),
+        .PushTrue => t.push_constant(js.TRUE),
+        .PushFalse => t.push_constant(js.FALSE),
+        .PushNull => t.push_constant(js.NULL),
+        .Pop => {
+            t.pop()
+            true
+        },
+        .GetField => {
+            let obj = t.pop()
+            let r = t.field(mut vm, obj, constant_at(vm, t.calls[d], u))
+            t.push(r)
+        },
+        .GetElem | .GetMethodElem => t.element(mut vm, op == .GetMethodElem),
+        .MakeObject => {
+            let r = t.object()
+            t.push(r)
+        },
+        .InitField => {
+            let r = t.pop()
+            t.store(mut vm, t.stack[(t.sp - 1).to_u64()], constant_at(vm, t.calls[d], u), r, true)
+        },
+        .SetElem => {
+            let r = t.pop()
+            let key = t.pop()
+            if t.op(key) != .PushConst { return false }
+            let obj = t.pop()
+            t.store(mut vm, obj, t.value(key), r, false) && t.push(.Some(r))
+        },
+        .Call | .CallMethod => t.enter(vm, op == .CallMethod, byte(vm, t.calls[d].code + at).to_u32()),
+        .Ret => {
+            if t.depth == 0 || t.sp != t.calls[d].stack + 1 { return false }
+            t.depth -= 1
+            true
+        },
+        .JumpFalse | .JumpTrueKeep | .Jump => t.jump(vm, op, at),
+        _ => t.arithmetic(vm, op, d, at),
+    }
+}
+
+priv fn Trace.push_constant(mut t: Trace, v: js.Value) -> bool {
+    let r = t.constant(v)
+    t.push(r)
+}
+
+priv fn Trace.arithmetic(mut t: Trace, vm: js.Vm, op: js.Op, d: u64, at: u32) -> bool {
+    let here = t.calls[d].code + at
+    match op {
+        .RegMath => {
+            let a = t.calls[d].locals[byte(vm, here).to_u64()]
+            let b = t.calls[d].locals[byte(vm, here + 1).to_u64()]
+            let r = t.binary(vm, opcode(vm, here + 2), a, b)
+            t.push(r)
+        },
+        .Add | .Sub | .Mod | .Lt | .Gt | .Seq | .Sne => {
+            let b = t.pop()
+            let a = t.pop()
+            let r = t.binary(vm, op, a, b)
+            t.push(r)
+        },
+        .Not => {
+            let a = t.pop()
+            let r = t.binary(vm, op, a, a)
+            t.push(r)
+        },
+        .Typeof => {
+            if at + 4 > t.calls[d].len || opcode(vm, here) != .PushConst { return false }
+            let compare = opcode(vm, here + 3)
+            if compare != .Seq && compare != .Sne { return false }
+            let k = constant_at(vm, t.calls[d], half(vm, here + 1))
+            let r = t.pop()
+            let v = t.value(r)
+            if !k.is_string() || v == js.HOLE { return false }
+            if !vm.heap.str_is(k.payload(), vm.type_of(v)) { return false }
+            t.calls[d].pc += 4
+            let tag = if v.is_number() { 0 } else { (v.raw >> 32).to_u32() }
+            if t.emit(vm, Node { op: .Typeof, a: r, b: r, key: tag }) is .None { return false }
+            t.push_constant(js.Value.boolean(compare == .Seq))
+        },
+        _ => false,
+    }
+}
+
+@inline
+priv fn byte(vm: js.Vm, at: u32) -> u8 { vm.heap.bytes[at.to_u64()] }
+
+@inline
+priv fn opcode(vm: js.Vm, at: u32) -> js.Op { js.op_of(byte(vm, at)) }
+
+@inline
+priv fn half(vm: js.Vm, at: u32) -> u32 { std.bytes.load_u16_le(vm.heap.bytes, at.to_u64()).to_u32() }
+
+@inline
+priv fn delta(vm: js.Vm, at: u32) -> i32 { std.bytes.load_i32_le(vm.heap.bytes, at.to_u64()) }
+
+@inline
+priv fn constant_at(vm: js.Vm, f: Call, i: u32) -> js.Value { js.Value { raw: vm.heap.u64_at(f.consts + i * 8) } }
+
+/// The result of node `n` on `a` and `b`, or nothing when its guard fails.
+@inline
+priv fn evaluate(vm: js.Vm, n: Node, a: js.Value, b: js.Value) -> Option<js.Value> {
+    match n.op {
+        .GetElem => {
+            if !a.is_object() || !b.is_number() { return .None }
+            let o = vm.obj(a)
+            let i = b.as_number()
+            if o.class != .Array { return .None }
+            if !(i >= 0.0 && i < o.buffered().to_f64() && i.trunc() == i) { return .None }
+            let v = vm.heap.value_at(o.a, i.to_u32())
+            return if v == js.HOLE { .None } else { .Some(v) }
+        },
+        .GetField => {
+            if !a.is_object() { return .None }
+            let o = vm.obj(a)
+            let i = b.as_number().to_u32()
+            if o.class != .Plain || o.bits != 0 || i >= o.count { return .None }
+            let p = vm.heap.prop(o.props, i)
+            return if p.key == n.key && p.flags == 0 { .Some(p.value) } else { .None }
+        },
+        .Typeof => {
+            if n.key == 0 { return if a.is_number() { .Some(js.TRUE) } else { .None } }
+            if a.is_number() || a.raw >> 32 != n.key.to_u64() { return .None }
+            if a.is_object() && vm.obj(a).class != .Plain { return .None }
+            return .Some(js.TRUE)
+        },
+        .ToNumeric => return if a.is_string() { .Some(js.Value.of_u32(vm.heap.str_len(a.payload()))) } else { .None },
+        .JumpTrue => return if a == js.TRUE { .Some(js.TRUE) } else { .None },
+        .JumpFalse => return if a == js.FALSE { .Some(js.FALSE) } else { .None },
+        .Seq | .Sne => return .Some(js.Value.boolean(vm.strict_equals(a, b) == (n.op == .Seq))),
+        .Not => return .Some(js.Value.boolean(!vm.to_bool(a))),
+        _ => {},
+    }
+    if !a.is_number() || !b.is_number() { return .None }
+    let x = a.as_number()
+    let y = b.as_number()
+    match n.op {
+        .Add => .Some(js.Value.number(x + y)),
+        .Sub => .Some(js.Value.number(x - y)),
+        .Mod => .Some(js.Value.number(js.ops.numeric(.Mod, x, y))),
+        .Inc => .Some(js.Value.number(x + 1.0)),
+        .Dec => .Some(js.Value.number(x - 1.0)),
+        .Lt => .Some(js.Value.boolean(x < y)),
+        .Gt => .Some(js.Value.boolean(x > y)),
+        _ => .None,
+    }
 }

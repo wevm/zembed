@@ -1,35 +1,424 @@
-// Stub of the port of src/gc.zig at 6818f0cd.
+// Ports src/gc.zig at 6818f0cd: the collection, its offset table and its slide. `visit.blood`
+// holds the marker's state and the field visits, and `verify.blood` the heap check.
+//
+// Mark-compact collection of the heap (sliding, with a mark bitmap): mark from the roots into a
+// bitmap that covers every 16 bytes of a live cell, sum the live bytes per bitmap word into an
+// offset table, then visit the live cells in address order once. That visit rewrites each cell's
+// references through the table and slides each run of adjacent live cells down with one move. No
+// pass reads a dead cell above the realm. A typed array retry can leave one gap before a live
+// store. New buffers can use that space until the next collection. The live cells keep their
+// relative order.
+//
+// It runs only between instructions, where every live value is in a root: the stack, the frames,
+// the realm, the job queue, the pending exception, and `extra_roots`. The caller's fixed `marks`
+// buffer holds the bitmap, the table, and the mark stack (`mark_words`). When the stack
+// overflows, the table's words record each cell marked but not queued, and marking finishes by
+// tracing those, so no input makes it allocate. Marking writes no header.
+//
+// A WeakMap or WeakSet holds its entries as ephemerons. Marking keeps an entry's value only once
+// its key is live otherwise, repeating until no entry marks more, and then clears the entries
+// whose keys died. A registry uses the same weak table for unregister tokens.
+//
+// Differences from Zig: marking keeps the prototype of an array element with an inline table,
+// which `objectFields` in src/gc.zig skips, so Zig frees one that only such elements hold. The
+// collector's reads and writes keep their bounds checks, and its writes do not mark the realm's
+// pages, since a host copies the whole realm back after a collection (`Vm.collections`).
 namespace js.gc
 
+/// The fewest mark stack words a collection keeps past its bitmap and offset table.
+const MIN_STACK: u32 = 64
+
+/// The `u32` words a heap of `len` bytes needs in `Vm.marks`: a bitmap word per 512 bytes, an
+/// offset table word per bitmap word, and `stack` words of mark stack. A longer stack only spares
+/// the collector rescans when it overflows. A growable heap needs the words of its ceiling.
 pub fn mark_words(len: u64, stack: u32) -> u64 {
-    assert false
-    0
+    assert stack >= MIN_STACK
+    assert len <= 0xFFFF_FFFF
+    2 * ((len >> 9) + 1) + stack.to_u64()
 }
 
+/// At image build time, partitions a compact heap by reachability from code and strings. Returns
+/// how many reached cells stay mutable because they reach an object, which the linked images
+/// refuse. `scratch` holds `heap.top` bytes.
 pub fn partition_image(mut vm: js.Vm, mut scratch: Vec<u8>) -> u32 {
-    assert false
-    0
+    assert vm.pinned == 0
+    let top = vm.heap.top
+    assert scratch.len() == top.to_u64()
+    let m = begin_mark(mut vm)
+    let at: u32 = 16
+    while at < top {
+        let kind = vm.heap.header(at).kind
+        if kind == js.KIND_CODE || kind == js.KIND_STRING { visit(mut vm, mut m, .Mark, at) }
+        at += vm.heap.cell_size(at)
+    }
+    finish(mut vm, mut m)
+    let mutable = demote_mutable(mut vm, mut m)
+    let next: u32 = 16
+    // Keep like payloads inside the image codec's 64 KiB search window. Code follows its raw
+    // line tables so the image filter can delta encode their positions.
+    let groups: [u8; 4] = [js.KIND_STRING, js.KIND_RAW, js.KIND_CODE, js.KIND_OBJECT]
+    for g in 0..4 {
+        let group = groups[g]
+        at = 16
+        while at < top {
+            let h = vm.heap.header(at)
+            let kind = if marked(vm, m, at) { h.kind } else { js.KIND_OBJECT }
+            if kind == group {
+                put(mut vm, at + 8, next)
+                next += h.size
+            }
+            at += h.size
+        }
+        if group == js.KIND_CODE { std.bytes.store_u32_le_slice(mut scratch, 0, next) }
+    }
+    assert next == top
+    for i in 4..16 { scratch[i] = 0 }
+    roots(mut vm, mut m, .Relink)
+    at = 16
+    while at < top {
+        fields(mut vm, mut m, .Relink, at)
+        vm.heap.bytes[at.to_u64() + 2] = 0
+        let h = vm.heap.header(at)
+        scratch.copy_from_slice(h.forward.to_u64(), vm.heap.bytes, at.to_u64(), h.size.to_u64())
+        at += h.size
+    }
+    vm.heap.bytes.copy_from_slice(0, scratch, 0, top.to_u64())
+    assert verify(mut vm)
+    mutable
 }
+
+@inline
+fn sat_add(a: u32, b: u32) -> u32 { std.num.min(a.to_u64() + b.to_u64(), 0xFFFF_FFFF).to_u32() }
+
+@inline
+fn sat_sub(a: u32, b: u32) -> u32 { if a > b { a - b } else { 0 } }
 
 pub fn collect(mut vm: js.Vm) {
-    assert false
+    let need = vm.heap.need
+    vm.heap.need = 0
+    // A growable heap under its collection budget grows in place of a collection, so it collects
+    // when a heap of its ceiling would. That keeps `collections` and the reuse that depends on
+    // it.
+    if need != 0 && sat_add(vm.heap.top - vm.pinned, need) <= vm.collect_after {
+        let want = sat_add(vm.heap.top, need).to_u64()
+        if vm.heap.expand(want) { return }
+    }
+    compact_heap(mut vm)
+    // After a collection, a growable heap makes room for the failed allocation. It grows toward
+    // the next collection's budget only as the cell allocates.
+    let want = sat_add(vm.heap.top, need).to_u64()
+    let _ = vm.heap.expand(want)
+    assert vm.heap.need == 0
+    // An out-of-memory error and its stack can stay live in the reserve past `limit`.
+    assert vm.heap.top <= vm.heap.len()
 }
 
-pub fn verify(mut vm: js.Vm) -> bool {
-    assert false
-    false
-}
-
-pub fn verify_heap(vm: js.Vm, shared: u32) -> bool {
-    assert false
-    false
-}
-
-/// Repeats a step that failed for memory while a growable heap still grows.
+/// One retry loop after failed allocations. A retry can allocate more than once and run short
+/// again, so each round asks for room for what the last retry allocated as well. `top` is the
+/// heap's top when the last retry started, or none before the first collection.
 @derive(Copy)
-pub struct Retry { rounds: u32 = 0 }
+pub struct Retry { top: Option<u32> = .None }
 
+/// Collects after a failed allocation and returns whether a growable heap now has room for the
+/// retry. The room a retry asks for grows with each round that runs short, and stops at the
+/// heap's ceiling, so a loop that retries while this holds is bounded.
 pub fn Retry.round(mut retry: Retry, mut vm: js.Vm) -> bool {
-    assert false
-    false
+    // A nested collection can lower the top during a retry, so what it allocated saturates at
+    // zero.
+    if retry.top is .Some(top) { vm.heap.need = sat_add(vm.heap.need, sat_sub(vm.heap.top, top)) }
+    let need = vm.heap.need
+    collect(mut vm)
+    retry.top = .Some(vm.heap.top)
+    assert vm.heap.need == 0
+    vm.heap.ceiling != 0 && vm.heap.top.to_u64() + need.to_u64() <= vm.heap.limit.to_u64()
+}
+
+fn compact_heap(mut vm: js.Vm) {
+    vm.mark_top = 0
+    for i in 0..vm.fp {
+        let f = vm.frames[i.to_u64()]
+        let n = vm.sp - f.base
+        js.liveness.prune_stack(mut vm, f.code, f.pc, f.base, n)
+    }
+    let m = begin_mark(mut vm)
+    roots(mut vm, mut m, .Mark)
+    finish(mut vm, mut m)
+    // Each round marks at least one cell or ends, so the rounds are bounded by the heap.
+    while ephemerons(mut vm, mut m) { finish(mut vm, mut m) }
+    clear_dead(mut vm, mut m)
+    if m.sparse != 0 { compact(mut vm, mut m) }
+    let before = vm.heap.top - vm.pinned
+    vm.buffer_gap = 0
+    let live = build_table(mut vm, mut m)
+    let retry = vm.buffer_request != 0
+    vm.buffer_request = 0
+    roots(mut vm, mut m, .Update)
+    relocate(mut vm, mut m)
+    assert vm.heap.top == live
+    // A rotating live set can keep just over half the heap. Budget one replacement plus a
+    // quarter for temporaries. Grow faster only if less than a fifth died twice in a row, as a
+    // window still filling keeps most of its first heap, or before a large store's retry, which
+    // sizes the heap for the store.
+    let gap = if vm.buffer_gap == 0 { 0 } else { vm.heap.cell_size(vm.buffer_gap) }
+    let kept = live - vm.pinned - gap
+    let grew = kept > before - before / 5
+    let growth = if grew && (vm.grew || retry) {
+        std.num.min(kept.to_u64() * 4, 0xFFFF_FFFF).to_u32()
+    } else {
+        sat_add(kept, kept / 4)
+    }
+    vm.grew = grew
+    vm.collect_after = sat_add(kept, std.num.max(growth, js.COLLECTION_WINDOW))
+    vm.collections += 1
+    vm.heap.inject_hold = true
+    if vm.verify_heap { assert verify(mut vm) }
+}
+
+/// Unmarks each object that code reaches, such as a tagged template's site, then each traced
+/// cell that refers to an unmarked one, directly or through others. No collection traces the
+/// frozen region, so a frozen cell must never refer to a mutable one. Returns the count.
+fn demote_mutable(mut vm: js.Vm, mut m: Marker) -> u32 {
+    assert m.top == 0
+    assert m.words > 0
+    let top = vm.heap.top
+    let changed = true
+    let passes: u32 = 0
+    let count: u32 = 0
+    // Every pass but the last unmarks a cell, so the passes stay within the cell count.
+    while changed {
+        assert passes <= top / 16
+        changed = false
+        let at: u32 = 16
+        while at < top {
+            let h = vm.heap.header(at)
+            if marked(vm, m, at) {
+                m.bad = 0
+                if h.kind != js.KIND_OBJECT { fields(mut vm, mut m, .Taint, at) }
+                if h.kind == js.KIND_OBJECT || m.bad != 0 {
+                    fill(mut vm, at, h.size, false)
+                    changed = true
+                    count += 1
+                }
+            }
+            at += h.size
+        }
+        passes += 1
+    }
+    m.bad = 0
+    count
+}
+
+/// Marks the value of each weak entry whose key is marked. Whether it marked any cell.
+fn ephemerons(mut vm: js.Vm, mut m: Marker) -> bool {
+    assert m.top == 0
+    let at = m.weak
+    let progress = false
+    while at != 0 {
+        let o = vm.heap.obj(at)
+        if o.a != 0 {
+            for i in 0..o.b {
+                let k = vm.heap.value_at(o.a, i * 2)
+                if k == js.HOLE || !key_live(vm, m, k) { continue }
+                value(mut vm, mut m, .Mark, o.a + 16 + i * 16 + 8)
+                if m.top > 0 || m.overflow { progress = true }
+            }
+        }
+        at = vm.heap.obj(at).d
+    }
+    progress
+}
+
+/// Whether the key `k`, an object or a symbol, is marked.
+fn key_live(vm: js.Vm, m: Marker, k: js.Value) -> bool {
+    assert k != js.HOLE
+    if !k.is_object() && !k.is_symbol() { return true }
+    k.payload() < m.frozen || marked(vm, m, k.payload())
+}
+
+/// Drops the weak entries whose keys died and packs the rest at the front, since a weak table's
+/// order is never observable. Ends each table's link, as `d` holds no index now.
+fn clear_dead(mut vm: js.Vm, mut m: Marker) {
+    assert m.top == 0
+    let at = m.weak
+    let tables: u32 = 0
+    while at != 0 {
+        let o = vm.heap.obj(at)
+        put(mut vm, at + 56, 0)
+        if o.a != 0 {
+            let kept: u32 = 0
+            for i in 0..o.b {
+                let k = vm.heap.value_at(o.a, i * 2)
+                if k == js.HOLE || !key_live(vm, m, k) { continue }
+                let v = vm.heap.value_at(o.a, i * 2 + 1)
+                vm.heap.put_value(o.a, kept * 2, k)
+                vm.heap.put_value(o.a, kept * 2 + 1, v)
+                kept += 1
+            }
+            vm.heap.fill_values(o.a, kept * 2, o.b * 2, js.UNDEFINED)
+            put(mut vm, at + 40, kept)
+            put(mut vm, at + 44, kept)
+        }
+        tables += 1
+        at = o.d
+    }
+    assert tables <= vm.heap.top / js.OBJECT_SIZE
+    m.weak = 0
+}
+
+/// Drops the deleted entries of each sparse Map and Set, keeping insertion order. Each live
+/// iterator over one first moves its position past the same live entries. Every position into a
+/// collection's entries is an iterator's (`iter.start`), and natives hold one only within an
+/// instruction, so none is missed.
+fn compact(mut vm: js.Vm, mut m: Marker) {
+    let top = vm.heap.top
+    let at = std.num.max(16, m.frozen)
+    let live = next_live(vm, at)
+    while live < top {
+        at = live + vm.heap.cell_size(live)
+        move_iterator(mut vm, live)
+        live = next_live(vm, at)
+    }
+    assert at <= top
+    let c = m.sparse
+    while c != 0 {
+        let o = vm.heap.obj(c)
+        put(mut vm, c + 56, 0)
+        let kept: u32 = 0
+        for i in 0..o.b {
+            let k = vm.heap.value_at(o.a, i * 2)
+            if k == js.HOLE { continue }
+            let v = vm.heap.value_at(o.a, i * 2 + 1)
+            vm.heap.put_value(o.a, kept * 2, k)
+            vm.heap.put_value(o.a, kept * 2 + 1, v)
+            kept += 1
+        }
+        assert kept == o.c
+        vm.heap.fill_values(o.a, kept * 2, o.b * 2, js.UNDEFINED)
+        put(mut vm, c + 40, kept)
+        c = o.d
+    }
+    m.sparse = 0
+}
+
+/// Moves the position of cell `at`, if it is a built-in iterator over a sparse collection.
+fn move_iterator(mut vm: js.Vm, at: u32) {
+    if vm.heap.header(at).kind != js.KIND_OBJECT || vm.heap.class(at) != .Iter { return }
+    let it = vm.heap.obj(at)
+    // Modes 0 to 2 are built-in iterators, whose `b` is a position. A user record's mode starts
+    // at `protocol.USER_MIN`.
+    if it.c > 2 || !it.value.is_object() { return }
+    let src = vm.heap.obj(it.value.payload())
+    if (src.class != .Map && src.class != .Set) || !is_sparse(src) { return }
+    let kept: u32 = 0
+    for i in 0..std.num.min(it.b, src.b) {
+        if vm.heap.value_at(src.a, i * 2) != js.HOLE { kept += 1 }
+    }
+    put(mut vm, at + 40, kept)
+}
+
+/// Fills the offset table from the bitmap and returns the new top. A live cell below `base`
+/// keeps its offset, and sliding starts at `base`. For a buffer about to retry, the first large
+/// store that a gap of its own size or the request's would precede keeps its offset.
+fn build_table(mut vm: js.Vm, mut m: Marker) -> u32 {
+    let base = m.base
+    let top = vm.heap.top
+    assert base <= top
+    assert m.top == 0
+    m.stable = base
+    if base == top { return base }
+    let first = base >> 9
+    let last = (top - 1) >> 9
+    let word = vm.marks[first.to_u64()]
+    let below = word & low_mask((base >> 4) & 31)
+    vm.marks[(m.words + first).to_u64()] = base - 16 * below.popcount()
+    let to = base + 16 * (word & ~below).popcount()
+    // While every granule so far is live, no cell has moved.
+    let dense = (word | below) == 0xFFFF_FFFF || to == top
+    if !dense { m.stable = (first << 9) + 16 * (~(word | below)).trailing_zeros() }
+    for i in first + 1..last + 1 {
+        let w = vm.marks[i.to_u64()]
+        vm.marks[(m.words + i).to_u64()] = to
+        to += 16 * w.popcount()
+        if dense && w != 0xFFFF_FFFF {
+            dense = false
+            m.stable = (i << 9) + 16 * (~w).trailing_zeros()
+        }
+    }
+    if dense { m.stable = to }
+    m.stable = std.num.max(m.stable, base)
+    assert m.stable <= to
+    if m.store_count == 0 { return to }
+    // The lowest qualifying store wins, so one scan finds it without sorting.
+    let gap_cell = top
+    for i in 0..m.store_count {
+        let at = m.stores[i.to_u64()]
+        if at < base || at >= gap_cell { continue }
+        let dest = forward(vm, m, at)
+        let size = vm.heap.cell_size(at)
+        // A gap smaller than the live store forces another collection as sizes ramp up.
+        if at - dest < std.num.max(size, vm.buffer_request) { continue }
+        gap_cell = at
+    }
+    if gap_cell == top { return to }
+    vm.buffer_gap = forward(vm, m, gap_cell)
+    m.gap_cell = gap_cell
+    m.gap_extra = gap_cell - vm.buffer_gap
+    to + m.gap_extra
+}
+
+/// Rewrites the references of every live mutable cell through the offset table and clears its
+/// mark, then slides each run of adjacent live cells above `base` down with one move. A cell's
+/// rewrite reads only its own fields and the table, and each run moves only to bytes no later
+/// cell occupies, so one pass in address order does both. A dead cell below `base` stays where
+/// it is as a bytes cell, which holds no reference, so the heap stays walkable.
+fn relocate(mut vm: js.Vm, mut m: Marker) {
+    let at = std.num.max(16, m.frozen)
+    while at < m.base {
+        if marked(vm, m, at) {
+            update_fields(mut vm, mut m, at)
+        } else {
+            vm.heap.bytes[at.to_u64()] = js.KIND_RAW
+            vm.heap.bytes[at.to_u64() + 1] = js.RAW_BYTES
+            put(mut vm, at + 12, 0)
+        }
+        at += vm.heap.cell_size(at)
+    }
+    assert at == m.base
+    let top = vm.heap.top
+    let to = at
+    let run_from = at
+    let run_to = at
+    let run_len: u32 = 0
+    let live = next_live(vm, at)
+    while live < top {
+        let head = vm.heap.u64_at(live)
+        let size = (head >> 32).to_u32()
+        assert (head >> 16).to_u8() == 0
+        if head.to_u8() != js.KIND_STRING { update_fields(mut vm, mut m, live) }
+        if run_from + run_len != live || live == m.gap_cell {
+            slide(mut vm, run_to, run_from, run_len)
+            if live == m.gap_cell {
+                assert to == vm.buffer_gap
+                vm.heap.gap(to, live - to)
+                to = live
+            }
+            run_from = live
+            run_to = to
+            run_len = 0
+        }
+        run_len += size
+        to += size
+        at = live + size
+        live = next_live(vm, at)
+    }
+    slide(mut vm, run_to, run_from, run_len)
+    vm.heap.top = to
+    assert to % 16 == 0
+}
+
+/// Moves `len` bytes of adjacent cells from `from` down to `to`.
+fn slide(mut vm: js.Vm, to: u32, from: u32, len: u32) {
+    assert to <= from
+    assert from + len <= vm.heap.top
+    if to != from && len != 0 { vm.heap.bytes.copy_within(to.to_u64(), from.to_u64(), len.to_u64()) }
 }

@@ -1,0 +1,558 @@
+// Ports the marking context and the field visits of src/gc.zig at 6818f0cd.
+//
+// Each visit takes its `Mode` as a constant and inlines, so marking and updating compile to code
+// of their own, as Zig's comptime parameter gives. The other modes share one copy.
+namespace js.gc
+
+/// What a field visit does: mark the targets, rewrite them through the offset table, rewrite
+/// them through a cell's `forward` (an image's partition), check them, or taint the visiting
+/// cell.
+@derive(Copy, Eq)
+enum Mode { Mark, Update, Relink, Check, Taint }
+
+/// The state of one collection or check. `Vm.marks` holds the bitmap in its first `words` words,
+/// one bit per 16 bytes from offset 0, set over every 16 bytes of each marked cell, so a run of
+/// set bits is a run of adjacent live cells. The offset table follows, `words` long: for each
+/// bitmap word above `base`, the destination of the first 16 bytes it covers, less 16 for each
+/// live granule below `base` in the same word. The rest is the mark stack.
+struct Marker {
+    words: u32 = 0
+    /// The cells on the mark stack, and the most it holds.
+    top: u32 = 0
+    room: u32 = 0
+    overflow: bool = false
+    /// Whether the table holds the pending bits: one at the start of each cell marked while the
+    /// stack was full, which marking traces before the table is built.
+    pending: bool = false
+    bad: u32 = 0
+    /// The first weak table marking met, each linking to the next through its `d`, or 0.
+    weak: u32 = 0
+    /// The first Map or Set with enough deleted entries to compact, linked the same way.
+    sparse: u32 = 0
+    /// In a check, whether the bitmap holds a bit per cell start. Without it a check takes a
+    /// `TRACED` mark byte as a cell's start.
+    starts: bool = false
+    frozen: u32 = 0
+    /// Where sliding starts: cells below it keep their offsets.
+    base: u32 = 16
+    /// The end of the live cells from `base` on that precede the first dead one, which keep
+    /// their offsets too.
+    stable: u32 = 16
+    /// The live store that keeps its offset behind a free gap, and the gap's size.
+    gap_cell: u32 = 0xFFFF_FFFF
+    gap_extra: u32 = 0
+    /// Large live byte stores in marking order, the candidates for `gap_cell`.
+    stores: [u32; 4]
+    store_count: u32 = 0
+}
+
+/// A header's `mark` in a check without a starts bitmap. The bitmap alone records which cells
+/// are live in a collection.
+const TRACED: u8 = 2
+
+/// Writes `x` at heap offset `at`, without marking the realm's pages.
+@inline(always)
+fn put(mut vm: js.Vm, at: u32, x: u32) { std.bytes.store_u32_le_slice(mut vm.heap.bytes, at.to_u64(), x) }
+
+/// The bits below bit `n` of a word, for `n` below 32.
+@inline(always)
+fn low_mask(n: u32) -> u32 { (1u32 << n) - 1 }
+
+@inline(always)
+fn marked(vm: js.Vm, m: Marker, at: u32) -> bool {
+    vm.marks[(at >> 9).to_u64()] >> ((at >> 4) & 31) & 1 != 0
+}
+
+/// The offset a live cell at `at` slides to.
+@inline(always)
+fn forward(vm: js.Vm, m: Marker, at: u32) -> u32 {
+    if at < m.stable { return at }
+    let w = (at >> 9).to_u64()
+    let below = vm.marks[w] & low_mask((at >> 4) & 31)
+    let to = vm.marks[m.words.to_u64() + w] + 16 * below.popcount()
+    if at >= m.gap_cell { to + m.gap_extra } else { to }
+}
+
+/// The first live cell at or past `from`, a cell boundary, or the top when none is below it.
+@inline
+fn next_live(vm: js.Vm, from: u32) -> u32 {
+    let top = vm.heap.top
+    if from >= top { return top }
+    let last = (top - 1) >> 9
+    let w = from >> 9
+    let word = vm.marks[w.to_u64()] & ~low_mask((from >> 4) & 31)
+    while word == 0 {
+        if w >= last { return top }
+        w += 1
+        word = vm.marks[w.to_u64()]
+    }
+    std.num.min(top, (w << 9) + (word.trailing_zeros() << 4))
+}
+
+/// Sets or clears the bits of the 16-byte granules a cell of `size` bytes at `at` spans.
+@inline
+fn fill(mut vm: js.Vm, at: u32, size: u32, set: bool) {
+    assert size >= 16
+    let g = at >> 4
+    let n = size >> 4
+    let off = g & 31
+    // Most cells span granules of one word.
+    if off + n < 32 {
+        fill_word(mut vm, g >> 5, low_mask(n) << off, set)
+        return
+    }
+    fill_words(mut vm, g, g + n, set)
+}
+
+@inline
+fn fill_word(mut vm: js.Vm, w: u32, mask: u32, set: bool) {
+    let i = w.to_u64()
+    if set { vm.marks[i] |= mask } else { vm.marks[i] &= ~mask }
+}
+
+@inline(never)
+fn fill_words(mut vm: js.Vm, from: u32, end: u32, set: bool) {
+    let g = from
+    while g < end {
+        let off = g & 31
+        let n = std.num.min(32 - off, end - g)
+        let mask = if n == 32 { 0xFFFF_FFFF } else { low_mask(n) << off }
+        fill_word(mut vm, g >> 5, mask, set)
+        g += n
+    }
+}
+
+/// A context for marking: the bitmap cleared over the mutable heap, the table after it, and the
+/// mark stack in the rest of `Vm.marks`.
+fn begin_mark(mut vm: js.Vm) -> Marker {
+    // The bitmap and the table cover the whole heap, so the stack holds the words a host sized
+    // it for. Only the words up to the top need clearing.
+    let len = vm.heap.bytes.len()
+    let words = (len >> 9) + 1
+    assert vm.marks.len() >= mark_words(len, MIN_STACK)
+    std.slice.fill(mut vm.marks.slice_mut((vm.heap.frozen >> 9).to_u64(), (vm.heap.top >> 9).to_u64() + 1), 0)
+    Marker {
+        words: words.to_u32(),
+        room: (vm.marks.len() - 2 * words).to_u32(),
+        frozen: vm.heap.frozen,
+        base: std.num.max(vm.pinned, 16),
+        stores: [0; 4],
+    }
+}
+
+/// Visits every root reference.
+fn roots(mut vm: js.Vm, mut m: Marker, mode: Mode) {
+    for i in 0..vm.sp.to_u64() {
+        let v = root_value(mut vm, mut m, mode, vm.stack[i])
+        vm.stack[i] = v
+    }
+    for i in 0..vm.fp.to_u64() {
+        let f = vm.frames[i]
+        trace_frame(mut vm, mut m, mode, mut f)
+        vm.frames[i] = f
+    }
+    for a in 0..vm.agents.len() {
+        for i in 0..vm.agents[a].sp.to_u64() {
+            let v = root_value(mut vm, mut m, mode, vm.agents[a].stack[i])
+            vm.agents[a].stack[i] = v
+        }
+        for i in 0..vm.agents[a].fp.to_u64() {
+            let f = vm.agents[a].frames[i]
+            trace_frame(mut vm, mut m, mode, mut f)
+            vm.agents[a].frames[i] = f
+        }
+        let e = root_value(mut vm, mut m, mode, vm.agents[a].exception)
+        vm.agents[a].exception = e
+    }
+    let entry = root_value(mut vm, mut m, mode, vm.entry)
+    vm.entry = entry
+    let words = vm.realm.to_words()
+    for i in 0..words.len() {
+        let at = root(mut vm, mut m, mode, words[i])
+        words[i] = at
+    }
+    vm.realm = js.Realm.from_words(words)
+    let jobs = root(mut vm, mut m, mode, vm.jobs)
+    vm.jobs = jobs
+    let derived = root(mut vm, mut m, mode, vm.pending_derived)
+    vm.pending_derived = derived
+    let exception = root_value(mut vm, mut m, mode, vm.exception)
+    vm.exception = exception
+    let native = root_value(mut vm, mut m, mode, vm.current_native)
+    vm.current_native = native
+    for i in 0..vm.extra_roots.len() {
+        let v = root_value(mut vm, mut m, mode, vm.extra_roots[i])
+        vm.extra_roots[i] = v
+    }
+}
+
+fn trace_frame(mut vm: js.Vm, mut m: Marker, mode: Mode, mut f: js.Frame) {
+    f.closure = root(mut vm, mut m, mode, f.closure)
+    f.code = root(mut vm, mut m, mode, f.code)
+    f.this = root_value(mut vm, mut m, mode, f.this)
+    f.rest = root_value(mut vm, mut m, mode, f.rest)
+    f.args = root_value(mut vm, mut m, mode, f.args)
+    f.new_target = root_value(mut vm, mut m, mode, f.new_target)
+    f.promise = root(mut vm, mut m, mode, f.promise)
+    f.derived = root(mut vm, mut m, mode, f.derived)
+}
+
+/// Visits one root reference out of line, and returns the offset that replaces it.
+@inline(never)
+fn root(mut vm: js.Vm, mut m: Marker, mode: Mode, at: u32) -> u32 {
+    if at == 0 { return 0 }
+    target(mut vm, mut m, mode, at)
+}
+
+/// Visits one root value out of line, as `root` does.
+@inline(never)
+fn root_value(mut vm: js.Vm, mut m: Marker, mode: Mode, v: js.Value) -> js.Value {
+    if mode == .Check {
+        check_value(mut vm, mut m, v)
+        return v
+    }
+    if !is_cell(v) { return v }
+    let at = root(mut vm, mut m, mode, v.payload())
+    js.Value { raw: (v.raw & 0xFFFF_FFFF_0000_0000) | at.to_u64() }
+}
+
+/// Whether `v` names a cell: a string, an object, a symbol or a BigInt.
+@inline(always)
+fn is_cell(v: js.Value) -> bool { v.raw >> 34 == 0x3FFE_4001 }
+
+/// Visits the nonzero reference `at`, and returns the offset that replaces it.
+@inline(always)
+fn target(mut vm: js.Vm, mut m: Marker, mode: Mode, at: u32) -> u32 {
+    match mode {
+        .Mark => {
+            if at >= m.frozen && !marked(vm, m, at) { mark_cell(mut vm, mut m, at) }
+            at
+        },
+        .Update => forward(vm, m, at),
+        .Relink => vm.heap.header(at).forward,
+        .Check => {
+            let ok = at % 16 == 0 && at >= 16 && at < vm.heap.top && cell_start(vm, m, at)
+            if !ok { m.bad += 1 }
+            at
+        },
+        .Taint => {
+            if !marked(vm, m, at) { m.bad += 1 }
+            at
+        },
+    }
+}
+
+/// Visits a reference the caller read, for the modes that rewrite none.
+@inline(always)
+fn visit(mut vm: js.Vm, mut m: Marker, mode: Mode, at: u32) {
+    if at != 0 { let _ = target(mut vm, mut m, mode, at) }
+}
+
+/// Visits the reference at heap offset `at`.
+@inline(always)
+fn ref_at(mut vm: js.Vm, mut m: Marker, mode: Mode, at: u32) {
+    let x = vm.heap.u32_at(at)
+    if x == 0 { return }
+    let to = target(mut vm, mut m, mode, x)
+    if (mode == .Update || mode == .Relink) && to != x { put(mut vm, at, to) }
+}
+
+/// Visits the value at heap offset `at`.
+@inline(always)
+fn value(mut vm: js.Vm, mut m: Marker, mode: Mode, at: u32) {
+    let v = js.Value { raw: vm.heap.u64_at(at) }
+    if mode == .Check {
+        check_value(mut vm, mut m, v)
+        return
+    }
+    if !is_cell(v) { return }
+    let x = v.raw.to_u32()
+    if x == 0 { return }
+    let to = target(mut vm, mut m, mode, x)
+    // The offset is the value's low half.
+    if (mode == .Update || mode == .Relink) && to != x { put(mut vm, at, to) }
+}
+
+/// Marks a mutable cell no earlier visit marked, and queues it unless it holds no reference.
+@inline(never)
+fn mark_cell(mut vm: js.Vm, mut m: Marker, at: u32) {
+    assert at >= m.frozen
+    let head = vm.heap.u64_at(at)
+    let kind = head.to_u8()
+    let flags = (head >> 8).to_u8()
+    let size = (head >> 32).to_u32()
+    fill(mut vm, at, size, true)
+    // Only symbols can act as weak keys among leaves. Keep those on the stack so `ephemerons`
+    // detects progress when a value makes another key live.
+    if kind == js.KIND_STRING && flags & js.SYMBOL_FLAG == 0 { return }
+    if kind == js.KIND_RAW && flags == js.RAW_BYTES {
+        // A store that may keep its offset behind a gap for a buffer about to retry.
+        if vm.buffer_request != 0 && size >= js.COLLECTION_WINDOW && m.store_count < 4 {
+            m.stores[m.store_count.to_u64()] = at
+            m.store_count += 1
+        }
+        return
+    }
+    if m.top < m.room {
+        vm.marks[(2 * m.words + m.top).to_u64()] = at
+        m.top += 1
+        return
+    }
+    defer_cell(mut vm, mut m, at)
+}
+
+/// Records a marked cell in the table's pending bits, since the mark stack is full.
+@inline(never)
+fn defer_cell(mut vm: js.Vm, mut m: Marker, at: u32) {
+    let table = m.words.to_u64()
+    if !m.pending { std.slice.fill(mut vm.marks.slice_mut(table, table + (vm.heap.top >> 9).to_u64() + 1), 0) }
+    m.pending = true
+    m.overflow = true
+    vm.marks[table + (at >> 9).to_u64()] |= 1u32 << ((at >> 4) & 31)
+}
+
+/// Traces every marked cell, rescanning the marked cells after the mark stack overflowed.
+fn finish(mut vm: js.Vm, mut m: Marker) {
+    drain(mut vm, mut m)
+    while m.overflow {
+        m.overflow = false
+        rescan(mut vm, mut m)
+        drain(mut vm, mut m)
+    }
+    assert m.top == 0
+}
+
+fn drain(mut vm: js.Vm, mut m: Marker) {
+    let stack = 2 * m.words
+    while m.top > 0 {
+        m.top -= 1
+        let at = vm.marks[(stack + m.top).to_u64()]
+        mark_fields(mut vm, mut m, at)
+    }
+}
+
+/// Traces each cell marked while the mark stack was full, clearing its pending bit.
+fn rescan(mut vm: js.Vm, mut m: Marker) {
+    assert m.pending
+    assert m.top == 0
+    let table = m.words.to_u64()
+    for w in 0..(vm.heap.top >> 9) + 1 {
+        let i = table + w.to_u64()
+        while vm.marks[i] != 0 {
+            let word = vm.marks[i]
+            vm.marks[i] = word & (word - 1)
+            mark_fields(mut vm, mut m, (w << 9) + (word.trailing_zeros() << 4))
+        }
+    }
+}
+
+@inline(never)
+fn mark_fields(mut vm: js.Vm, mut m: Marker, at: u32) { visit_fields(mut vm, mut m, .Mark, at) }
+
+@inline(never)
+fn update_fields(mut vm: js.Vm, mut m: Marker, at: u32) { visit_fields(mut vm, mut m, .Update, at) }
+
+/// `visit_fields` for the modes no collection runs.
+@inline(never)
+fn fields(mut vm: js.Vm, mut m: Marker, mode: Mode, at: u32) { visit_fields(mut vm, mut m, mode, at) }
+
+/// Visits the references a cell holds.
+@inline(always)
+fn visit_fields(mut vm: js.Vm, mut m: Marker, mode: Mode, at: u32) {
+    let head = vm.heap.u64_at(at)
+    let end = at + (head >> 32).to_u32()
+    match head.to_u8() {
+        3 => match (head >> 8).to_u8() {
+            0 => {},
+            1 => {
+                let i = at + 16
+                while i < end {
+                    value(mut vm, mut m, mode, i)
+                    i += 8
+                }
+            },
+            2 => {
+                let i = at + 16
+                while i < end {
+                    ref_at(mut vm, mut m, mode, i)
+                    value(mut vm, mut m, mode, i + 8)
+                    i += 16
+                }
+            },
+            _ => { assert false },
+        },
+        4 => {
+            ref_at(mut vm, mut m, mode, at + 16)
+            ref_at(mut vm, mut m, mode, at + 20)
+            ref_at(mut vm, mut m, mode, at + 24)
+            ref_at(mut vm, mut m, mode, at + 28)
+            ref_at(mut vm, mut m, mode, at + 32)
+            ref_at(mut vm, mut m, mode, at + 52)
+            ref_at(mut vm, mut m, mode, at + 72)
+        },
+        2 => object_fields(mut vm, mut m, mode, at),
+        1 => {},
+        _ => { assert false },
+    }
+}
+
+/// Marks a raw cell an object owns without tracing it, as its owner traces it in place.
+fn mark_owned(mut vm: js.Vm, m: Marker, at: u32) {
+    assert at >= m.frozen
+    assert !marked(vm, m, at)
+    let size = vm.heap.cell_size(at)
+    fill(mut vm, at, size, true)
+}
+
+// The offsets of an object's fields in its cell (`js.Object`).
+const PROTO: u32 = 20
+const PROPS: u32 = 24
+const COUNT: u32 = 28
+const A: u32 = 36
+const B: u32 = 40
+const C: u32 = 44
+const VALUE: u32 = 48
+const D: u32 = 56
+const REALM: u32 = 60
+
+@inline(always)
+fn object_fields(mut vm: js.Vm, mut m: Marker, mode: Mode, at: u32) {
+    let updating = mode == .Update || mode == .Relink
+    let class = vm.heap.class(at)
+    if class == .Closure || class == .Native || class == .RegExp { ref_at(mut vm, mut m, mode, at + REALM) }
+    ref_at(mut vm, mut m, mode, at + PROTO)
+    let props = vm.heap.u32_at(at + PROPS)
+    if props != 0 && props == at + js.INLINE_PROPS {
+        inline_props(mut vm, mut m, mode, at)
+        return
+    }
+    ref_at(mut vm, mut m, mode, at + PROPS)
+    if mode == .Check { check_tables(vm, mut m, at) }
+    value(mut vm, mut m, mode, at + VALUE)
+    match class {
+        .Array => {
+            let a = vm.heap.u32_at(at + A)
+            if mode == .Mark && a >= m.frozen && a != 0 {
+                mark_array(mut vm, mut m, at, a)
+            } else {
+                ref_at(mut vm, mut m, mode, at + A)
+            }
+        },
+        .Accessor | .DomException | .ArrayBuffer => ref_at(mut vm, mut m, mode, at + A),
+        // Marking keeps a weak table's entries cell without tracing it (`ephemerons`).
+        .WeakMap | .WeakSet | .Registry => {
+            if mode == .Mark {
+                let a = vm.heap.u32_at(at + A)
+                if a >= m.frozen && a != 0 { mark_owned(mut vm, m, a) }
+                put(mut vm, at + D, m.weak)
+                m.weak = at
+            } else {
+                ref_at(mut vm, mut m, mode, at + A)
+                if updating { put(mut vm, at + D, 0) }
+            }
+        },
+        .Map | .Set => {
+            ref_at(mut vm, mut m, mode, at + A)
+            if mode == .Mark && is_sparse(vm.heap.obj(at)) {
+                put(mut vm, at + D, m.sparse)
+                m.sparse = at
+            }
+            // The hash index (`natives.zig`, `index_min`) is never marked, so it is garbage
+            // after this collection, and the moved keys hash anew: the next lookup builds it.
+            if updating { put(mut vm, at + D, 0) }
+        },
+        .Promise => {
+            ref_at(mut vm, mut m, mode, at + A)
+            ref_at(mut vm, mut m, mode, at + D)
+        },
+        .Closure => {
+            ref_at(mut vm, mut m, mode, at + A)
+            ref_at(mut vm, mut m, mode, at + B)
+            ref_at(mut vm, mut m, mode, at + D)
+        },
+        .Proxy | .Activation | .RegExp => {
+            if mode == .Mark && class == .Activation { prune_activation(mut vm, m, at) }
+            ref_at(mut vm, mut m, mode, at + A)
+            ref_at(mut vm, mut m, mode, at + B)
+        },
+        // An async generator's request queue (`__intrinsics.asyncState`).
+        .Generator => ref_at(mut vm, mut m, mode, at + D),
+        .Iter => {
+            ref_at(mut vm, mut m, mode, at + A)
+            ref_at(mut vm, mut m, mode, at + D)
+            if vm.heap.obj(at).bits & js.B_CELL != 0 { ref_at(mut vm, mut m, mode, at + B) }
+        },
+        .Plain | .Native | .Box | .Err | .Date | .WeakRef | .Disposable | .Typed | .DataView => {},
+    }
+}
+
+/// Marks the elements cell `a` of the array at `at` and its values. Slots at and past an
+/// array's length are dead, though shrinking left their values: marking clears them and traces
+/// the rest, so a popped value can die.
+fn mark_array(mut vm: js.Vm, mut m: Marker, at: u32, a: u32) {
+    mark_owned(mut vm, m, a)
+    let o = vm.heap.obj(at)
+    let slots = (vm.heap.cell_size(a) - 16) / 8
+    assert o.c <= slots
+    let used = o.buffered()
+    vm.heap.fill_values(a, used, slots, js.HOLE)
+    let stack = 2 * m.words
+    for i in 0..used {
+        let before = m.top
+        value(mut vm, mut m, .Mark, a + 16 + i * 8)
+        // An element with an inline table is traced at once, while it is in cache, and pushes
+        // only its own prototype and values.
+        if m.top == before { continue }
+        let el = vm.marks[(stack + before).to_u64()]
+        if vm.heap.u64_at(el).to_u8() != js.KIND_OBJECT { continue }
+        if vm.heap.class(el) != .Plain || vm.heap.u32_at(el + PROPS) != el + js.INLINE_PROPS { continue }
+        m.top = before
+        ref_at(mut vm, mut m, .Mark, el + PROTO)
+        inline_props(mut vm, mut m, .Mark, el)
+    }
+}
+
+/// Clears the dead slots of a suspended frame before its values are marked. The free end of the
+/// mark stack holds the solver's sets.
+fn prune_activation(mut vm: js.Vm, m: Marker, at: u32) {
+    let o = vm.heap.obj(at)
+    let code = vm.heap.value_at(o.a, 1).payload()
+    let pc = vm.heap.word_at(o.b, 0)
+    let n = vm.heap.word_at(o.b, 1)
+    js.liveness.prune_cell(mut vm, code, pc, o.a, 5, n, 2 * m.words + m.top)
+}
+
+/// Visits a plain object's inline property table (`js.INLINE_PROPS`), which moves with the
+/// object, so updating points `props` at the object's new offset. A table that overruns its
+/// cell, as a forged snapshot could hold, fails the check and is not read.
+@inline(always)
+fn inline_props(mut vm: js.Vm, mut m: Marker, mode: Mode, at: u32) {
+    let count = vm.heap.u32_at(at + COUNT)
+    let fits = vm.heap.class(at) == .Plain && count.to_u64() * 16 + 32 <= vm.heap.cell_size(at).to_u64()
+    if !fits {
+        assert mode == .Check
+        m.bad += 1
+        return
+    }
+    let i = at + 32
+    let end = i + count * 16
+    while i < end {
+        ref_at(mut vm, mut m, mode, i)
+        value(mut vm, mut m, mode, i + 8)
+        i += 16
+    }
+    if mode == .Update {
+        let to = forward(vm, m, at)
+        put(mut vm, at + PROPS, to + js.INLINE_PROPS)
+    } else if mode == .Relink {
+        put(mut vm, at + PROPS, vm.heap.header(at).forward + js.INLINE_PROPS)
+    }
+}
+
+/// Whether Map or Set `o` holds enough deleted entries to compact: at least 16, and at least as
+/// many as live ones, so a collection pays for each compaction with the deletes before it.
+fn is_sparse(o: js.Object) -> bool {
+    assert o.class == .Map || o.class == .Set
+    assert o.c <= o.b
+    o.a != 0 && o.b - o.c >= 16 && o.b - o.c >= o.c
+}

@@ -1,13 +1,482 @@
-// Stub of the port of src/snapshot.zig at 6818f0cd.
+// Ports src/snapshot.zig at 6818f0cd. `restore.blood` holds the checks of src/restore.zig.
+//
+// Snapshots of a running realm: everything a run needs to go on in another process, written
+// between two instructions. That is the heap, the realm, the stack, the frames, the handlers,
+// the job queue, the fuel, and the sources the code cells name. Because the interpreter keeps
+// every frame in host buffers and returns between any two instructions, a snapshot here can also
+// hold a run that stopped on its fuel, mid-call.
+//
+// The bytes are little-endian words, each field written by its type, so a snapshot moves between
+// targets and between the Zig and the Blood engine. Heap cells address each other by offset. A
+// snapshot holds no pointer: the host's clocks and buffers come from `read`'s caller.
+//
+// The heap goes out in two parts. Below `pinned`, where a collection never moves a cell, only the
+// 16-byte runs that differ from the realm image travel, since the reader restores that image
+// first. Above it, each cell's payload is the word-wise difference from the last cell with the
+// same header, then LZ77 (`js.lz`): a run's objects repeat their shape, so their differences
+// repeat.
+//
+// A snapshot comes back from outside the process. Its Wyhash is unkeyed, so it detects damage but
+// anyone can forge a snapshot with a fresh one. Before any instruction runs, `read` checks each
+// count and offset against the buffers and the heap with `js.gc.verify_decoding`. `valid` then
+// checks the realm's fields, the job queue, natives, programs and resume points. These checks
+// refuse the forgeries the fuzz targets found, but they do not prove every invariant of a forged
+// heap, so a host authenticates a snapshot it did not write.
+//
+// What it leaves out, since no run reads it between instructions: the collector's mark stack, the
+// regular expression scratch, the dispatch cache, and the native call state, which is empty
+// whenever no native runs.
+//
+// Differences from Zig: `read` copies the sources out of the snapshot, and a source name that is
+// not UTF-8 loses its invalid bytes. A host has no pages to commit ahead, so `readPopulated` has
+// no counterpart.
 namespace js.snapshot
 
+pub const MAGIC: u32 = 0x7A6A_7372
+pub const VERSION: u32 = 13
+/// The seed of the checksum at the end of a snapshot, and of the realm image's.
+const CHECKSUM_SEED: u64 = 0x7A6A73
+
+/// `Stale` marks bytes that pass the checksum but come from another snapshot version or realm
+/// image, so another build wrote them. `Bad` marks every other refusal.
 @derive(Copy, Eq, Show)
 pub enum ReadError { OutOfMemory, Bad, Stale }
 
+/// Appends a snapshot of `vm` to `out`. Runs only between instructions: no native runs and no
+/// collection is due. `base` is the realm heap the host restored, `vm.pinned` bytes, or empty.
 pub fn write(mut out: Vec<u8>, vm: js.Vm, base: [u8]) {
-    assert false
+    assert !vm.in_native
+    assert !vm.gc_retry
+    assert vm.redirect == js.UNDEFINED
+    assert base.len() == vm.pinned
+    let start = out.len()
+    out.push_u32_le(MAGIC)
+    out.push_u32_le(VERSION)
+    out.push_u32_le(vm.heap.top)
+    out.push_u32_le(vm.sp)
+    out.push_u32_le(vm.fp)
+    out.push_u32_le(vm.nh)
+    out.push_u32_le(vm.jobs)
+    out.push_u32_le(vm.job_head)
+    out.push_u32_le(vm.job_len)
+    out.push_u64_le(vm.exception.raw)
+    out.push_u64_le(vm.fuel)
+    out.push_u64_le(vm.fuel_overdraft)
+    out.push_u64_le(vm.now_ms.to_bits())
+    out.push_u64_le(vm.time_origin.to_bits())
+    out.push_u64_le(vm.random_state)
+    out.push_byte(if vm.exited { 1 } else { 0 })
+    out.push_u32_le(vm.pending_derived)
+    out.push_u32_le(vm.via)
+    out.push_u32_le(vm.pinned)
+    out.push_byte(paused_byte(vm.paused.kind))
+    out.push_u32_le(vm.paused.floor)
+    out.push_u32_le(vm.paused.base)
+    for w in vm.realm.to_words() { out.push_u32_le(w) }
+    for v in vm.extra_roots { out.push_u64_le(v.raw) }
+    for i in 0..vm.sources.len() {
+        let name: [u8] = vm.sources[i].name
+        out.push_u32_le(name.len().to_u32())
+        out.push_bytes(name)
+        out.push_u32_le(vm.sources[i].text.len().to_u32())
+        out.push_bytes(vm.sources[i].text)
+    }
+    for i in 0..vm.sp { out.push_u64_le(vm.at(i).raw) }
+    for i in 0..vm.fp { write_frame(mut out, vm.frames[i.to_u64()]) }
+    for i in 0..vm.nh {
+        let h = vm.handlers[i.to_u64()]
+        out.push_byte(handler_byte(h.kind))
+        out.push_u32_le(h.pc)
+        out.push_u32_le(h.sp)
+    }
+    out.push_u64_le(js.wyhash.hash(base, CHECKSUM_SEED))
+    write_realm(mut out, vm.heap.bytes[0..vm.pinned.to_u64()], base, vm.heap.frozen)
+    write_rest(mut out, vm.heap.bytes[0..vm.heap.top.to_u64()], vm.pinned)
+    let sum = js.wyhash.hash(out.view_of()[start..], CHECKSUM_SEED)
+    out.push_u64_le(sum)
 }
 
+@inline
+fn paused_byte(kind: js.PausedKind) -> u8 {
+    match kind {
+        .None => 0,
+        .Call => 1,
+        .Jobs => 2,
+    }
+}
+
+@inline
+fn handler_byte(kind: js.HandlerKind) -> u8 {
+    match kind {
+        .Catch => 0,
+        .Finally => 1,
+        .Iter => 2,
+    }
+}
+
+/// Writes a frame without its code cache, which the engine rebuilds.
+fn write_frame(mut out: Vec<u8>, f: js.Frame) {
+    out.push_u32_le(f.closure)
+    out.push_u32_le(f.code)
+    out.push_u32_le(f.pc)
+    out.push_u32_le(f.base)
+    out.push_u32_le(f.ret_sp)
+    out.push_u64_le(f.this.raw)
+    out.push_u64_le(f.rest.raw)
+    out.push_u32_le(f.promise)
+    out.push_u32_le(f.derived)
+    out.push_u32_le(f.handlers)
+    out.push_u32_le(f.via)
+    out.push_u64_le(f.args.raw)
+    out.push_byte(f.flags)
+    out.push_u64_le(f.new_target.raw)
+}
+
+@inline
+fn same(a: [u8], b: [u8], at: u64) -> bool {
+    std.bytes.load_u64_le(a, at) == std.bytes.load_u64_le(b, at)
+        && std.bytes.load_u64_le(a, at + 8) == std.bytes.load_u64_le(b, at + 8)
+}
+
+/// Writes the runs of 16-byte blocks where the pinned heap differs from `base`: their count, then
+/// each one's offset, length, and bytes.
+fn write_realm(mut out: Vec<u8>, heap: [u8], base: [u8], frozen: u32) {
+    assert heap.len() == base.len()
+    assert heap.len() % 16 == 0
+    let count_at = out.len()
+    out.push_u32_le(0)
+    let count: u32 = 0
+    let end = heap.len()
+    let at = frozen.to_u64()
+    while true {
+        while at < end && same(heap, base, at) { at += 16 }
+        if at >= end { break }
+        let from = at
+        while at < end && !same(heap, base, at) { at += 16 }
+        out.push_u32_le(from.to_u32())
+        out.push_u32_le((at - from).to_u32())
+        out.push_bytes(heap[from..at])
+        count += 1
+    }
+    out.put_u32_le(count_at, count)
+}
+
+/// Writes the heap from `pinned` to its top, delta coded (`delta_encode`) and compressed, after
+/// its compressed length.
+fn write_rest(mut out: Vec<u8>, heap: [u8], pinned: u32) {
+    assert heap.len() % 16 == 0
+    let coded = delta_encode(heap, pinned)
+    let packed = js.lz.compress(coded, 68)
+    out.push_u32_le(packed.len().to_u32())
+    out.push_bytes(packed)
+}
+
+/// The table of the last cell seen with each header, by hash. Both coders update it for every
+/// cell in heap order and check a hit's header, so they pick the same earlier cell.
+const SLOTS: u64 = 1024
+
+/// The slot of the cell at `at`: its kind, flags and size.
+@inline
+@overflow(wrap)
+fn slot(heap: [u8], at: u64) -> u64 {
+    let key = std.bytes.load_u16_le(heap, at).to_u32()
+    (((key ^ std.bytes.load_u32_le(heap, at + 4)) * 2_654_435_761) >> 22).to_u64()
+}
+
+/// The earlier cell slot `s` of `last` holds for the header of `at`, if its header matches,
+/// else 0.
+@inline
+fn earlier(heap: [u8], last: [u32; 1024], s: u64, at: u64) -> u64 {
+    let prev = last[s].to_u64()
+    if prev == 0 { return 0 }
+    assert prev < at
+    let same_kind = std.bytes.load_u16_le(heap, prev) == std.bytes.load_u16_le(heap, at)
+    if same_kind && std.bytes.load_u32_le(heap, prev + 4) == std.bytes.load_u32_le(heap, at + 4) { prev } else { 0 }
+}
+
+/// The heap from `pinned` on: each cell with its header as is and its payload as the word-wise
+/// difference from the last cell with the same header, when there is one.
+fn delta_encode(heap: [u8], pinned: u32) -> Vec<u8> {
+    let from = pinned.to_u64()
+    if from != 0 { assert from >= 16 }
+    assert from <= heap.len()
+    let out: Vec<u8> = Vec.with_capacity<u8>(heap.len() - from)
+    out.push_bytes(heap[from..])
+    let last: [u32; 1024] = [0; 1024]
+    let at = std.num.max(from, 16)
+    while at < heap.len() {
+        let size = std.bytes.load_u32_le(heap, at + 4).to_u64()
+        assert size >= 16
+        assert size % 16 == 0
+        let s = slot(heap, at)
+        let prev = earlier(heap, last, s, at)
+        if prev != 0 {
+            let old: [u8] = heap[prev..prev + size]
+            let now: [u8] = heap[at..at + size]
+            subtract(mut out.slice_mut(at - from, at - from + size), now, old)
+        }
+        last[s] = at.to_u32()
+        at += size
+    }
+    assert at == heap.len()
+    out
+}
+
+/// Writes `now - old` past the header, in `u32` lanes that wrap independently. A cell consists
+/// of whole 16-byte blocks.
+@overflow(wrap)
+fn subtract(mut dst: [u8], now: [u8], old: [u8]) {
+    let i: u64 = 16
+    while i < now.len() {
+        std.bytes.store_u32_le_slice(mut dst, i, std.bytes.load_u32_le(now, i) - std.bytes.load_u32_le(old, i))
+        i += 4
+    }
+}
+
+/// Undoes each delta during the verifier's first walk, and records the cells `valid` checks in
+/// `Vm.marks` past the verifier's bitmap. If the index fills, `rest` holds the first cell it
+/// left out, and `valid` checks the remaining cells in address order.
+pub struct Decoder {
+    last: [u32; 1024]
+    /// Where the index starts in `Vm.marks`, and how many entries it has room for.
+    index: u32
+    room: u32
+    count: u32 = 0
+    rest: u32
+}
+
+pub fn Decoder.new(index: u32, room: u32, rest: u32) -> Decoder {
+    Decoder { last: [0; 1024], index, room, rest }
+}
+
+pub fn Decoder.decode(mut d: Decoder, mut vm: js.Vm, at: u32) -> bool {
+    let from = at.to_u64()
+    let kind = vm.heap.bytes[from]
+    let size = vm.heap.cell_size(at)
+    if at < vm.pinned {
+        if size > vm.pinned - at { return false }
+    } else {
+        let s = slot(vm.heap.bytes, from)
+        let prev = earlier(vm.heap.bytes, d.last, s, from)
+        d.last[s] = at
+        if prev != 0 { add_words(mut vm.heap.bytes, from, prev, size.to_u64()) }
+    }
+    if !checked_later(vm, at, kind, size) { return true }
+    if d.count < d.room {
+        vm.marks[(d.index + d.count).to_u64()] = at
+        d.count += 1
+    } else {
+        d.rest = std.num.min(d.rest, at)
+    }
+    true
+}
+
+/// Whether `valid` checks the cell at `at`: code, activations, closures and mutable natives.
+fn checked_later(vm: js.Vm, at: u32, kind: u8, size: u32) -> bool {
+    if kind == js.KIND_CODE { return true }
+    if kind != js.KIND_OBJECT || size < js.OBJECT_SIZE { return false }
+    let class = vm.heap.bytes[at.to_u64() + 16]
+    class == js.Class.Activation.byte() || class == js.Class.Closure.byte()
+        || at >= vm.heap.frozen && class == js.Class.Native.byte()
+}
+
+/// Adds the payload of the cell at `prev` to the one at `at`, in `u32` lanes that wrap.
+@overflow(wrap)
+fn add_words(mut heap: Vec<u8>, at: u64, prev: u64, size: u64) {
+    let i: u64 = 16
+    while i < size {
+        let x = std.bytes.load_u32_le(heap, at + i) + std.bytes.load_u32_le(heap, prev + i)
+        std.bytes.store_u32_le_slice(mut heap, at + i, x)
+        i += 4
+    }
+}
+
+struct Reader { bytes: [u8], at: u64 = 0 }
+
+fn Reader.slice(mut r: Reader, n: u64) -> [u8] from { r } fails { ReadError } {
+    if n > r.bytes.len() - r.at { fail .Bad }
+    let from = r.at
+    r.at += n
+    r.bytes[from..from + n]
+}
+
+@inline
+fn Reader.byte(mut r: Reader) -> u8 fails { ReadError } {
+    if r.at >= r.bytes.len() { fail .Bad }
+    r.at += 1
+    r.bytes[r.at - 1]
+}
+
+@inline
+fn Reader.word(mut r: Reader) -> u32 fails { ReadError } {
+    if r.bytes.len() - r.at < 4 { fail .Bad }
+    r.at += 4
+    std.bytes.load_u32_le(r.bytes, r.at - 4)
+}
+
+@inline
+fn Reader.long(mut r: Reader) -> u64 fails { ReadError } {
+    if r.bytes.len() - r.at < 8 { fail .Bad }
+    r.at += 8
+    std.bytes.load_u64_le(r.bytes, r.at - 8)
+}
+
+fn Reader.value(mut r: Reader) -> js.Value fails { ReadError } {
+    let raw = r.long()?
+    js.Value { raw }
+}
+
+fn Reader.frame(mut r: Reader) -> js.Frame fails { ReadError } {
+    let f = js.EMPTY_FRAME
+    f.closure = r.word()?
+    f.code = r.word()?
+    f.pc = r.word()?
+    f.base = r.word()?
+    f.ret_sp = r.word()?
+    f.this = r.value()?
+    f.rest = r.value()?
+    f.promise = r.word()?
+    f.derived = r.word()?
+    f.handlers = r.word()?
+    f.via = r.word()?
+    f.args = r.value()?
+    f.flags = r.byte()?
+    f.new_target = r.value()?
+    f
+}
+
+fn Reader.handler(mut r: Reader) -> js.Handler fails { ReadError } {
+    let kind = r.byte()?
+    let pc = r.word()?
+    let sp = r.word()?
+    let h = js.Handler { kind: .Catch, pc, sp }
+    match kind {
+        0 => {},
+        1 => { h.kind = .Finally },
+        2 => { h.kind = .Iter },
+        _ => { fail .Bad },
+    }
+    h
+}
+
+/// Rebuilds the run in snapshot `bytes` in `vm`, whose heap, stack, frames, handlers and marks a
+/// host sized. The host restores the realm image into the heap first, as `write`'s `base`, and
+/// passes it as `template`, or empty when it has none. The host then sets its clocks and its
+/// sources again. After a failure `vm` holds no run.
 pub fn read(mut vm: js.Vm, template: [u8], bytes: [u8]) fails { ReadError } {
-    fail .Bad
+    if bytes.len() < 8 { fail .Bad }
+    let body: [u8] = bytes[..bytes.len() - 8]
+    if js.wyhash.hash(body, CHECKSUM_SEED) != std.bytes.load_u64_le(bytes, body.len()) { fail .Bad }
+    let r = Reader { bytes: body }
+    let magic = r.word()?
+    if magic != MAGIC { fail .Bad }
+    let version = r.word()?
+    if version != VERSION { fail .Stale }
+    let top = r.word()?
+    js.engine.reset(mut vm)
+    read_scalars(mut vm, mut r)?
+    if vm.sp > vm.stack_len || vm.fp.to_u64() > vm.frames.len() { fail .OutOfMemory }
+    if vm.nh.to_u64() > vm.handlers.len() { fail .OutOfMemory }
+    for i in 0..vm.sp {
+        let v = r.value()?
+        vm.put(i, v)
+    }
+    for i in 0..vm.fp.to_u64() {
+        let f = r.frame()?
+        vm.frames[i] = f
+    }
+    for i in 0..vm.nh.to_u64() {
+        let h = r.handler()?
+        vm.handlers[i] = h
+    }
+    if top < 16 || top > vm.heap.limit || top % 16 != 0 { fail .OutOfMemory }
+    let pinned = vm.pinned
+    if !js.engine.bind(mut vm.heap, template, pinned) { fail .Stale }
+    read_heap(mut vm, mut r, template, top)?
+    vm.heap.top = top
+    if r.at != body.len() { fail .Bad }
+    if vm.job_head > vm.job_len || vm.realm.global == 0 { fail .Bad }
+    let room = vm.marks.len().to_u32()
+    let words = std.num.min((top / 16 + 31) / 32, room)
+    let decoder = Decoder.new(words, room - words, top)
+    if !js.gc.verify_decoding(mut vm, mut decoder) { fail .Bad }
+    if !valid(vm, decoder) { fail .Bad }
+    assert vm.heap.top == top
+}
+
+fn read_scalars(mut vm: js.Vm, mut r: Reader) fails { ReadError } {
+    vm.sp = r.word()?
+    vm.fp = r.word()?
+    vm.nh = r.word()?
+    vm.jobs = r.word()?
+    vm.job_head = r.word()?
+    vm.job_len = r.word()?
+    vm.exception = r.value()?
+    vm.fuel = r.long()?
+    vm.fuel_overdraft = r.long()?
+    let now = r.long()?
+    vm.now_ms = std.f64.from_bits(now)
+    let origin = r.long()?
+    vm.time_origin = std.f64.from_bits(origin)
+    vm.random_state = r.long()?
+    let exited = r.byte()?
+    vm.exited = exited != 0
+    vm.pending_derived = r.word()?
+    vm.via = r.word()?
+    vm.pinned = r.word()?
+    let kind = r.byte()?
+    let paused = js.NOT_PAUSED
+    match kind {
+        0 => {},
+        1 => { paused.kind = .Call },
+        2 => { paused.kind = .Jobs },
+        _ => { fail .Bad },
+    }
+    paused.floor = r.word()?
+    paused.base = r.word()?
+    vm.paused = paused
+    let words: [u32; 84] = [0; 84]
+    for i in 0..words.len() {
+        let w = r.word()?
+        words[i] = w
+    }
+    vm.realm = js.Realm.from_words(words)
+    for i in 0..vm.extra_roots.len() {
+        let v = r.value()?
+        vm.extra_roots[i] = v
+    }
+    for i in 0..vm.sources.len() {
+        let n = r.word()?
+        let name = std.text.from_utf8_lossy(r.slice(n.to_u64())?)
+        let len = r.word()?
+        let text = r.slice(len.to_u64())?.to_vec()
+        vm.sources[i] = js.Source { name, text }
+    }
+}
+
+/// Reads what `write_realm` and `write_rest` wrote into the heap below `top`, whose first
+/// `pinned` bytes hold the realm image the caller restored.
+fn read_heap(mut vm: js.Vm, mut r: Reader, template: [u8], top: u32) fails { ReadError } {
+    let pinned = vm.pinned
+    if pinned > top || pinned % 16 != 0 { fail .Bad }
+    let base_sum = r.long()?
+    let sum = if template.len() == 0 {
+        js.wyhash.hash(vm.heap.bytes[0..pinned.to_u64()], CHECKSUM_SEED)
+    } else {
+        js.wyhash.hash(template, CHECKSUM_SEED)
+    }
+    // Another realm image, sized or built otherwise, means another build wrote the snapshot.
+    if sum != base_sum { fail .Stale }
+    let runs = r.word()?
+    // Each run takes at least eight bytes of the snapshot, so the loop ends with its input.
+    for _ in 0..runs {
+        let start = r.word()?
+        let len = r.word()?
+        if start < vm.heap.frozen || start % 16 != 0 || len > pinned || start > pinned - len { fail .Bad }
+        let run = r.slice(len.to_u64())?
+        vm.heap.bytes.copy_from_slice(start.to_u64(), run, 0, len.to_u64())
+    }
+    let packed_len = r.word()?
+    let packed = r.slice(packed_len.to_u64())?
+    if !js.lz.decompress(packed, mut vm.heap.bytes.slice_mut(pinned.to_u64(), top.to_u64())) { fail .Bad }
 }

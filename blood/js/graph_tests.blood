@@ -1,0 +1,479 @@
+// What the tests of the collector, snapshots and images share: random object graphs in a small
+// heap, and a walk of the graph that knows the format of the cells but nothing of the collector.
+namespace js.graph_tests
+
+pub const HEAP: u32 = 262_144
+
+/// A VM with room for `stack` cells on the collector's mark stack.
+pub fn new_vm(stack: u32) -> js.Vm {
+    js.Vm.new(js.Sizes {
+        heap: HEAP,
+        stack: 64,
+        frames: 4,
+        handlers: 4,
+        marks: js.gc.mark_words(HEAP.to_u64(), stack).to_u32(),
+        regexp_scratch: 64,
+    })
+}
+
+/// A VM for a test the interpreter runs, which copies the heap often: 8 KB past the reserve.
+pub fn small_vm() -> js.Vm {
+    let vm = new_vm(64)
+    let len = js.RESERVE + 8192
+    vm.heap.bytes = std.Vec.zeroed_u8(len.to_u64())
+    vm.heap.limit = 8192
+    vm
+}
+
+/// What a cell of a random graph is.
+@derive(Copy, Eq)
+pub enum Shape { Text, Symbol, BigInt, Inline, Plain, Array, Box, Map, Set, WeakMap, WeakSet, Iter, Promise, Proxy, Buffer }
+
+priv const SHAPES: [Shape; 20] = [
+    .Text, .Symbol, .Symbol, .BigInt, .Inline, .Inline, .Plain, .Plain, .Array, .Array, .Box, .Map, .Set, .WeakMap,
+    .WeakMap, .WeakSet, .Iter, .Promise, .Proxy, .Buffer,
+]
+
+/// A cell of the graph, with the raw cell it owns and how many entries that one holds.
+@derive(Copy)
+pub struct Node { shape: Shape, at: u32, side: u32, n: u32 }
+
+fn Node.is_object(c: Node) -> bool {
+    match c.shape {
+        .Text | .Symbol | .BigInt => false,
+        _ => true,
+    }
+}
+
+pub fn Node.value(c: Node) -> js.Value {
+    match c.shape {
+        .Text => js.Value.string(c.at),
+        .Symbol => js.Value.symbol(c.at),
+        .BigInt => js.Value.bigint(c.at),
+        _ => js.Value.object(c.at),
+    }
+}
+
+/// A new cell. The graphs stay far below the size of the heap.
+pub fn cell(mut vm: js.Vm, kind: js.Kind, payload: u32) -> u32 {
+    match try vm.heap.alloc(kind, payload) {
+        .Ok(at) => at,
+        .Err(_) => {
+            assert false
+            0
+        },
+    }
+}
+
+pub fn raw(mut vm: js.Vm, kind: u8, bytes: u32) -> u32 {
+    let at = cell(mut vm, .Raw, bytes)
+    vm.heap.bytes[at.to_u64() + 1] = kind
+    at
+}
+
+/// A string cell of Latin-1 `text`.
+pub fn text(mut vm: js.Vm, text: [u8]) -> u32 {
+    let at = cell(mut vm, .String, text.len().to_u32())
+    vm.heap.bytes.copy_from_slice(at.to_u64() + 16, text, 0, text.len())
+    vm.heap.set_cell_len(at, text.len().to_u32())
+    at
+}
+
+/// The most entries of a shape's own table.
+priv fn most(shape: Shape) -> u64 {
+    match shape {
+        .Inline => 9,
+        .Plain => 7,
+        .Array => 12,
+        .Map | .Set => 40,
+        .WeakMap | .WeakSet => 6,
+        .Buffer => 50,
+        _ => 1,
+    }
+}
+
+priv fn allocate(mut vm: js.Vm, mut t: std.Tape, shape: Shape) -> Node {
+    let n = t.pick(most(shape)).to_u32()
+    match shape {
+        .Text | .Symbol => {
+            let at = text(mut vm, t.bytes(20))
+            if shape == .Symbol { vm.heap.set_cell_flags(at, js.SYMBOL_FLAG) }
+            return Node { shape, at, side: 0, n }
+        },
+        .BigInt => {
+            let at = raw(mut vm, js.RAW_BYTES, 8)
+            vm.heap.set_cell_len(at, 8)
+            vm.heap.put_word(at, 0, t.pick(1 << 32).to_u32())
+            return Node { shape, at, side: 0, n }
+        },
+        .Inline => {
+            let at = cell(mut vm, .Object, std.num.max(48, 16 + n * 16))
+            return Node { shape, at, side: 0, n }
+        },
+        _ => {},
+    }
+    // The owned cell sits before or after its owner.
+    let first = t.bool()
+    let side = if first { table(mut vm, shape, n) } else { 0 }
+    let at = cell(mut vm, .Object, js.OBJECT_SIZE - 16)
+    if !first { side = table(mut vm, shape, n) }
+    Node { shape, at, side, n }
+}
+
+priv fn table(mut vm: js.Vm, shape: Shape, n: u32) -> u32 {
+    if n == 0 { return 0 }
+    match shape {
+        .Plain => raw(mut vm, js.RAW_PROPS, n * js.PROP_SIZE),
+        .Array => raw(mut vm, js.RAW_VALUES, n * 8),
+        .Map | .Set | .WeakMap | .WeakSet => raw(mut vm, js.RAW_VALUES, n * 16),
+        .Buffer => raw(mut vm, js.RAW_BYTES, n),
+        _ => 0,
+    }
+}
+
+/// A value: usually a cell of the graph.
+pub fn any(mut t: std.Tape, nodes: Vec<Node>) -> js.Value {
+    match t.pick(8) {
+        0 => js.Value.of_u32(t.pick(1000).to_u32()),
+        1 => js.TRUE,
+        _ => nodes[t.pick(nodes.len())].value(),
+    }
+}
+
+priv fn object(mut t: std.Tape, nodes: Vec<Node>) -> u32 {
+    let c = nodes[t.pick(nodes.len())]
+    if c.is_object() { c.at } else { 0 }
+}
+
+priv fn key(mut t: std.Tape, nodes: Vec<Node>, or: u32) -> u32 {
+    let c = nodes[t.pick(nodes.len())]
+    if c.shape == .Text || c.shape == .Symbol { c.at } else { or }
+}
+
+priv fn class(shape: Shape) -> js.Class {
+    match shape {
+        .Array => .Array,
+        .Box => .Box,
+        .Map => .Map,
+        .Set => .Set,
+        .WeakMap => .WeakMap,
+        .WeakSet => .WeakSet,
+        .Iter => .Iter,
+        .Promise => .Promise,
+        .Proxy => .Proxy,
+        .Buffer => .ArrayBuffer,
+        _ => .Plain,
+    }
+}
+
+/// Fills the fields of `c` with references to cells of `nodes`. `name` is a string cell.
+priv fn link(mut vm: js.Vm, mut t: std.Tape, nodes: Vec<Node>, c: Node, name: u32) {
+    if !c.is_object() { return }
+    let o = js.Object {
+        class: class(c.shape),
+        lock: 0,
+        bits: 0,
+        proto: object(mut t, nodes),
+        props: 0,
+        count: 0,
+        cap: 0,
+        a: c.side,
+        b: 0,
+        c: 0,
+        value: js.UNDEFINED,
+        d: 0,
+        pad2: 0,
+    }
+    match c.shape {
+        .Inline => {
+            o.props = c.at + js.INLINE_PROPS
+            o.count = c.n
+            // The table covers an inline object's fields from `cap` on.
+            vm.heap.set_class(c.at, .Plain)
+            vm.heap.set_proto(c.at, o.proto)
+            vm.heap.set_props(c.at, o.props)
+            vm.heap.set_count(c.at, o.count)
+            for i in 0..c.n { put_property(mut vm, mut t, nodes, o.props, i, name) }
+            return
+        },
+        .Plain => {
+            o.a = 0
+            o.props = c.side
+            o.cap = c.n
+            o.count = if c.n == 0 { 0 } else { t.pick(c.n.to_u64() + 1).to_u32() }
+            for i in 0..o.count { put_property(mut vm, mut t, nodes, o.props, i, name) }
+        },
+        .Array => {
+            // An array that shrank left values past its length.
+            o.b = t.pick(16).to_u32()
+            o.c = c.n
+            for i in 0..c.n { vm.heap.put_value(c.side, i, any(mut t, nodes)) }
+        },
+        .Box => { o.value = any(mut t, nodes) },
+        .Map | .Set | .WeakMap | .WeakSet => {
+            let weak = c.shape == .WeakMap || c.shape == .WeakSet
+            let holes = 1 + t.pick(8)
+            o.b = c.n
+            for i in 0..c.n {
+                let k = if weak { weak_key(mut t, nodes) } else { any(mut t, nodes) }
+                let deleted = t.pick(8) >= holes
+                vm.heap.put_value(c.side, i * 2, if deleted { js.HOLE } else { k })
+                vm.heap.put_value(c.side, i * 2 + 1, if deleted { js.UNDEFINED } else { any(mut t, nodes) })
+                if !deleted && k != js.HOLE { o.c += 1 }
+            }
+        },
+        .Iter => {
+            // A built-in iterator over a Map or a Set, or a record that ended.
+            let from = nodes[t.pick(nodes.len())]
+            if from.shape == .Map || from.shape == .Set {
+                o.value = from.value()
+                o.b = t.pick(from.n.to_u64() + 1).to_u32()
+                o.c = t.pick(3).to_u32()
+            }
+        },
+        .Promise => {
+            o.a = object(mut t, nodes)
+            o.d = object(mut t, nodes)
+            o.value = any(mut t, nodes)
+        },
+        .Proxy => {
+            o.a = object(mut t, nodes)
+            o.b = object(mut t, nodes)
+        },
+        .Buffer => { o.b = c.n },
+        _ => {},
+    }
+    vm.heap.put_obj(c.at, o)
+}
+
+priv fn put_property(mut vm: js.Vm, mut t: std.Tape, nodes: Vec<Node>, props: u32, i: u32, name: u32) {
+    vm.heap.put_prop(props, i, js.Prop { key: key(mut t, nodes, name), flags: t.pick(8).to_u32(), value: any(mut t, nodes) })
+}
+
+priv fn weak_key(mut t: std.Tape, nodes: Vec<Node>) -> js.Value {
+    let c = nodes[t.pick(nodes.len())]
+    if c.shape == .Text || c.shape == .BigInt { js.HOLE } else { c.value() }
+}
+
+/// Builds up to `count` linked cells, and roots a few in the stack, an extra root and the realm.
+pub fn build(mut vm: js.Vm, mut t: std.Tape, count: u64) -> Vec<Node> {
+    let nodes: Vec<Node> = []
+    let name = text(mut vm, "name")
+    for _ in 0..1 + t.pick(count) {
+        let shape = SHAPES[t.pick(SHAPES.len())]
+        let c = allocate(mut vm, mut t, shape)
+        nodes.push(c)
+    }
+    for c in nodes { link(mut vm, mut t, nodes, c, name) }
+    vm.sp = t.pick(6).to_u32()
+    for i in 0..vm.sp { vm.put(i, any(mut t, nodes)) }
+    vm.extra_roots[1] = any(mut t, nodes)
+    vm.realm.object = object(mut t, nodes)
+    nodes
+}
+
+/// The heap offsets where cells start.
+pub fn starts(vm: js.Vm) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled((vm.heap.top / 16).to_u64(), false)
+    let at: u32 = 16
+    while at < vm.heap.top {
+        out[(at / 16).to_u64()] = true
+        at += vm.heap.cell_size(at)
+    }
+    out
+}
+
+/// One word of a cell's description: a reference or anything else.
+@derive(Copy)
+struct Word { refers: bool, x: u64 }
+
+/// A walk of the graph from the roots. Weak entries count once their keys do.
+pub struct Walk {
+    starts: Vec<bool>
+    /// The reached cells in the order met, and each one's place in it plus 1.
+    order: Vec<u32>
+    place: Vec<u32>
+}
+
+fn Walk.reached(w: Walk, at: u32) -> bool { at % 16 == 0 && (at / 16).to_u64() < w.place.len() && w.place[(at / 16).to_u64()] != 0 }
+
+fn Walk.meet(mut w: Walk, at: u32) {
+    let i = (at / 16).to_u64()
+    if at % 16 != 0 || i >= w.starts.len() || !w.starts[i] || w.place[i] != 0 { return }
+    w.order.push(at)
+    w.place[i] = w.order.len().to_u32()
+}
+
+fn is_ref(v: js.Value) -> bool { v.is_object() || v.is_string() || v.is_symbol() || v.is_bigint() }
+
+fn put_ref(mut out: Vec<Word>, at: u32) { out.push(Word { refers: at != 0, x: at.to_u64() }) }
+
+fn put_data(mut out: Vec<Word>, x: u32) { out.push(Word { refers: false, x: x.to_u64() }) }
+
+fn put_value(mut out: Vec<Word>, v: js.Value) {
+    if is_ref(v) {
+        out.push(Word { refers: false, x: v.raw >> 32 })
+        put_ref(mut out, v.payload())
+    } else {
+        out.push(Word { refers: false, x: v.raw })
+    }
+}
+
+/// Describes the cell at `at` by what a program can observe: a hole in a Map, a value past an
+/// array's length and a weak entry whose key no walk reached are not in it.
+fn describe(vm: js.Vm, w: Walk, at: u32, mut out: Vec<Word>) {
+    let head = vm.heap.header(at)
+    put_data(mut out, head.kind.to_u32() * 65536 + head.flags.to_u32() * 256 + head.mark.to_u32())
+    put_data(mut out, head.size)
+    put_data(mut out, head.len)
+    let bytes = head.kind == js.KIND_STRING || head.kind == js.KIND_RAW && head.flags == js.RAW_BYTES
+    if bytes {
+        let i = at + 16
+        while i < at + head.size {
+            put_data(mut out, vm.heap.u32_at(i))
+            i += 4
+        }
+    }
+    if head.kind != js.KIND_OBJECT { return }
+    if vm.heap.bytes[at.to_u64() + 16] >= js.CLASS_COUNT { return }
+    let o = vm.heap.obj(at)
+    put_data(mut out, o.class.byte().to_u32() * 65536 + o.bits.to_u32())
+    put_ref(mut out, o.proto)
+    let inside = o.props == at + js.INLINE_PROPS
+    if inside { put_data(mut out, 1) } else { put_ref(mut out, o.props) }
+    put_data(mut out, o.count)
+    if !inside { put_data(mut out, o.cap) }
+    let good = o.props == 0 || inside || o.props % 16 == 0 && o.props + 16 + o.count * 16 <= vm.heap.top
+    if good && o.props != 0 && o.count < 64 {
+        for i in 0..o.count {
+            let p = vm.heap.prop(o.props, i)
+            put_ref(mut out, p.key)
+            put_data(mut out, p.flags)
+            put_value(mut out, p.value)
+        }
+    }
+    if inside { return }
+    put_value(mut out, o.value)
+    match o.class {
+        .Array => {
+            put_ref(mut out, o.a)
+            put_data(mut out, o.b)
+            put_data(mut out, o.c)
+            for i in 0..o.buffered() { put_value(mut out, vm.heap.value_at(o.a, i)) }
+        },
+        .Map | .Set | .WeakMap | .WeakSet => entries(vm, w, o, mut out),
+        .Iter => {
+            put_data(mut out, o.c)
+            put_data(mut out, position(vm, o))
+        },
+        .Promise => {
+            put_ref(mut out, o.a)
+            put_ref(mut out, o.d)
+        },
+        .Proxy => {
+            put_ref(mut out, o.a)
+            put_ref(mut out, o.b)
+        },
+        .ArrayBuffer => {
+            put_ref(mut out, o.a)
+            put_data(mut out, o.b)
+        },
+        _ => {},
+    }
+}
+
+fn entries(vm: js.Vm, w: Walk, o: js.Object, mut out: Vec<Word>) {
+    put_ref(mut out, o.a)
+    let weak = o.class == .WeakMap || o.class == .WeakSet
+    let live: u32 = 0
+    for i in 0..o.b {
+        let k = vm.heap.value_at(o.a, i * 2)
+        if k == js.HOLE || weak && !w.reached(k.payload()) { continue }
+        put_value(mut out, k)
+        put_value(mut out, vm.heap.value_at(o.a, i * 2 + 1))
+        live += 1
+    }
+    put_data(mut out, live)
+}
+
+/// The live entries before a built-in iterator's position.
+fn position(vm: js.Vm, o: js.Object) -> u32 {
+    if !o.value.is_object() || o.value.payload() % 16 != 0 || o.value.payload() >= vm.heap.top { return o.b }
+    let from = vm.heap.obj(o.value.payload())
+    let n: u32 = 0
+    for i in 0..std.num.min(o.b, from.b) {
+        if vm.heap.value_at(from.a, i * 2) != js.HOLE { n += 1 }
+    }
+    n
+}
+
+fn roots(vm: js.Vm) -> Vec<Word> {
+    let out: Vec<Word> = []
+    for i in 0..vm.sp { put_value(mut out, vm.at(i)) }
+    for i in 0..vm.fp {
+        put_ref(mut out, vm.frames[i.to_u64()].closure)
+        put_ref(mut out, vm.frames[i.to_u64()].code)
+    }
+    for v in vm.extra_roots { put_value(mut out, v) }
+    for at in vm.realm.to_words() { put_ref(mut out, at) }
+    put_ref(mut out, vm.jobs)
+    put_value(mut out, vm.exception)
+    out
+}
+
+pub fn walk(vm: js.Vm) -> Walk {
+    let at = starts(vm)
+    let w = Walk { place: Vec.filled(at.len(), 0), starts: at, order: [] }
+    for r in roots(vm) {
+        if r.refers { w.meet(r.x.to_u32()) }
+    }
+    let settled: u64 = 0
+    // A weak entry can join late, so walk again from the first cell until nothing new comes.
+    while settled != w.order.len() {
+        settled = w.order.len()
+        let i: u64 = 0
+        while i < w.order.len() {
+            let words: Vec<Word> = []
+            describe(vm, w, w.order[i], mut words)
+            for x in words {
+                if x.refers { w.meet(x.x.to_u32()) }
+            }
+            i += 1
+        }
+    }
+    w
+}
+
+/// The bytes the reached cells take from heap offset `from` on.
+pub fn Walk.size(w: Walk, vm: js.Vm, from: u32) -> u32 {
+    let n: u32 = 0
+    for at in w.order {
+        if at >= from { n += vm.heap.cell_size(at) }
+    }
+    n
+}
+
+/// The graph without addresses: each reference is the place of its cell in the walk, so two
+/// heaps with equal answers hold isomorphic graphs.
+pub fn Walk.graph(w: Walk, vm: js.Vm) -> Vec<u64> {
+    let words = roots(vm)
+    for at in w.order { describe(vm, w, at, mut words) }
+    let out: Vec<u64> = []
+    for x in words {
+        if !x.refers {
+            out.push(x.x)
+        } else {
+            out.push(if w.reached(x.x.to_u32()) { w.place[x.x / 16].to_u64() } else { std.u64.MAX })
+        }
+    }
+    out
+}
+
+/// The places of the reached cells in address order.
+pub fn Walk.layout(w: Walk) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for p in w.place {
+        if p != 0 { out.push(p) }
+    }
+    out
+}

@@ -1,42 +1,166 @@
-// Stub of the port of src/zembed.zig at 6818f0cd.
+// Ports the host's surface of src/zembed.zig at 6818f0cd. `image.blood` holds its realm images,
+// and `builtins_js.blood`, `modules_js.blood` and `layout.blood` what Zig embeds or derives at
+// compile time.
+//
+// zembed is an embeddable JavaScript engine for durable execution. It does no I/O. The host makes
+// the `js.Vm` with every buffer up front (`js.Vm.new`), and the engine allocates outside the heap
+// only for what it returns, for compiler scratch and for a snapshot or an image.
+//
+// `init` builds a realm, `evaluate` compiles and runs a source, `call` calls a function, and
+// `run_jobs` drains the job queue. A JavaScript failure is an `Outcome`, never a Blood failure.
+//
+// Difference from Zig: a run that needs the host stops with `.Asking` and `Vm.ask` set. The host
+// answers it and calls `proceed`.
 namespace js.engine
 
-pub const STORED_HEAP_OFFSET: u32 = 32_768
-pub const IMAGE_VERSION: u32 = 15
-pub const IMAGE_HEADER: u32 = 360
-pub const LAYOUT: u64 = 0x300e972e2ecb7bbc
-
-pub fn run_jobs(mut vm: js.Vm) -> js.Status {
-    assert false
-    .Done
-}
-
-pub fn proceed(mut vm: js.Vm) -> js.execution.Outcome {
-    assert false
-    .OutOfMemory
-}
-
-pub fn stored_image(vm: js.Vm, trailer: [u8]) -> Vec<u8> {
-    assert false
-    []
-}
-
-pub fn stored_heap(bytes: [u8]) -> Option<[u8]> {
-    if bytes.len() < IMAGE_HEADER || std.bytes.load_u32_le(bytes, 0) != 0x7A6A_7373 { return .None }
-    let top = std.bytes.load_u32_le(bytes, 8).to_u64()
-    if bytes.len() != STORED_HEAP_OFFSET.to_u64() + top || top % 16 != 0 { return .None }
-    .Some(bytes[STORED_HEAP_OFFSET.to_u64()..])
-}
-
-pub enum Source {
-    Image
-    Copy([u8])
-    Held
-}
-
 @derive(Copy, Eq, Show)
-pub enum RestoreError { OutOfMemory, BadImage }
+pub enum InitError { OutOfMemory, BuiltinsFailed }
 
-pub fn restore(mut vm: js.Vm, bytes: [u8], heap: Source, template: [u8]) fails { RestoreError } {
-    fail .BadImage
+/// Builds a realm in `vm` and runs the JavaScript builtins.
+pub fn init(mut vm: js.Vm) fails { InitError } {
+    reset(mut vm)
+    match try js.builtins.setup(mut vm) {
+        .Ok(_) => {},
+        .Err(_) => { fail .OutOfMemory },
+    }
+    let outcome = js.execution.evaluate(mut vm, BUILTINS_JS, .Script, 0)
+    if !(outcome is .Value(_)) { fail .BuiltinsFailed }
+    js.order.apply(mut vm)
+    let name = vm.key("__intrinsics") catch {
+        _ => { fail .OutOfMemory },
+    }
+    let global = vm.realm.global
+    vm.delete_own(global, name)
+    assert vm.fp == 0
+}
+
+pub fn evaluate(mut vm: js.Vm, src: [u8], kind: js.compiler.Kind, source: u32) -> js.execution.Outcome {
+    js.execution.evaluate(mut vm, src, kind, source)
+}
+
+pub fn compile(mut vm: js.Vm, src: [u8], kind: js.compiler.Kind, source: u32) -> js.execution.Outcome {
+    js.execution.compile(mut vm, src, kind, source)
+}
+
+pub fn call(mut vm: js.Vm, f: js.Value, this: js.Value, args: [js.Value]) -> js.execution.Outcome {
+    js.execution.call(mut vm, f, this, args)
+}
+
+/// Runs queued jobs until the queue is empty.
+pub fn run_jobs(mut vm: js.Vm) -> js.Status {
+    assert vm.paused.kind == .None
+    let status = js.promise.run_jobs(mut vm)
+    if status == .OutOfFuel || status == .Asking { vm.paused = js.Paused { kind: .Jobs, floor: 0, base: 0 } }
+    status
+}
+
+/// Continues the call or job run that stopped on its fuel, with the fuel the host set since,
+/// exactly where it stopped. Returns what the stopped `call` or `run_jobs` would have returned:
+/// for jobs, `.Value` of undefined once the queue is empty.
+pub fn proceed(mut vm: js.Vm) -> js.execution.Outcome {
+    let paused = vm.paused
+    assert paused.kind != .None
+    vm.paused = js.NOT_PAUSED
+    if paused.kind == .Call { return js.execution.finish(mut vm, paused.floor, paused.base) }
+    // The job that stopped finishes first, then the queue drains as `run_jobs` drains it.
+    let status = js.run.run(mut vm, 0)
+    if status == .Done || status == .Threw { status = run_jobs(mut vm) }
+    match status {
+        .Done | .Threw => .Value(js.UNDEFINED),
+        .OutOfFuel | .Asking => {
+            vm.paused = js.Paused { kind: .Jobs, floor: 0, base: 0 }
+            if status == .Asking { .Asking } else { .OutOfFuel }
+        },
+        .Exited => .Exited,
+    }
+}
+
+/// Empties `vm` for a new realm or a snapshot. The buffers keep their sizes, the heap its growth,
+/// and the build its modules. The heap keeps its bytes, which `restore` and `js.snapshot.read`
+/// may already hold the realm in.
+pub fn reset(mut vm: js.Vm) {
+    vm.heap.need = 0
+    vm.heap.frozen = 0
+    vm.heap.pinned = 0
+    vm.heap.written = [0; 16]
+    vm.heap.written_all = false
+    vm.heap.top = 16
+    vm.heap.limit = vm.heap.len() - js.RESERVE
+    vm.heap.inject = 0
+    vm.heap.inject_odds = 0
+    vm.heap.inject_left = 0
+    vm.heap.inject_hold = false
+    vm.spilled = 0
+    vm.sp = 0
+    vm.fp = 0
+    vm.nh = 0
+    vm.realm = js.Realm {}
+    vm.jobs = 0
+    vm.job_head = 0
+    vm.job_len = 0
+    vm.exception = js.UNDEFINED
+    vm.fuel = std.u64.MAX
+    vm.fuel_overdraft = 0
+    vm.fuel_charged = 0
+    vm.paused = js.NOT_PAUSED
+    vm.agents = []
+    vm.transfer = .None
+    vm.entry = js.UNDEFINED
+    vm.remaining = 0
+    vm.own_cache = [0; 256]
+    vm.indices = js.IndexRun { owner: 0, epoch: 0, first: 0, end: 0 }
+    vm.sites = [js.EMPTY_SITE; 256]
+    vm.mark_top = 0
+    vm.regexp_cache = js.regexp.Cache.new()
+    vm.matches = [js.NO_SPANS; 8]
+    vm.next_match = 0
+    vm.json_tokens = js.JsonTokens { epoch: 0, source: 0, cell: 0, count: 0 }
+    vm.joined = js.Joined { epoch: 0, source: 0, array: 0 }
+    vm.now_ms = 0.0
+    vm.serves = js.Serves {}
+    vm.ask = .None
+    vm.ask_value = js.UNDEFINED
+    vm.answer = .None
+    vm.request = []
+    vm.reply = .None
+    vm.reply_blocked = false
+    vm.reply_value = js.UNDEFINED
+    vm.time_origin = 0.0
+    vm.random_state = 0x9E37_79B9_7F4A_7C15
+    vm.deterministic = false
+    vm.exited = false
+    vm.gc_retry = false
+    vm.extra_roots = [js.UNDEFINED; 4]
+    vm.collections = 0
+    vm.collect_after = js.COLLECTION_WINDOW
+    vm.grew = false
+    vm.buffer_peak = 0
+    vm.buffer_request = 0
+    vm.buffer_gap = 0
+    vm.pinned = 0
+    vm.verify_heap = false
+    vm.pending_derived = 0
+    vm.current_native = js.UNDEFINED
+    vm.via = 0
+    vm.redirect = js.UNDEFINED
+    vm.need_value = js.UNDEFINED
+    vm.need_hint = 0
+    vm.join_depth = 0
+    vm.in_native = false
+    vm.constructing = false
+    vm.from_super = false
+    vm.sources = [js.Source {}, js.Source {}, js.Source {}, js.Source {}]
+    vm.compiles = false
+}
+
+/// Makes the cells below the boundary `template` records frozen, for a realm of `pinned` bytes,
+/// and returns whether the template fits it. The heap holds the frozen cells itself. An empty
+/// template freezes none.
+pub fn bind(mut h: js.Heap, template: [u8], pinned: u32) -> bool {
+    if template.len() == 0 { return true }
+    if template.len() != pinned || pinned < 16 { return false }
+    let frozen = std.bytes.load_u32_le(template, 0)
+    if frozen > pinned || frozen % 16 != 0 { return false }
+    h.frozen = frozen
+    true
 }

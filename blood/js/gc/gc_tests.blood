@@ -1,0 +1,198 @@
+// The collector against `js.graph_tests`, which walks the same graph without it: a collection
+// keeps what the roots reach, frees the rest, and leaves a second one nothing to do.
+namespace js.gc
+
+/// A defect planted in the harness, which stands for one in the collector.
+@derive(Copy, Eq)
+priv enum Bug {
+    None
+    /// Marking misses a root.
+    LostRoot
+    /// The slide leaves a reference at its old offset.
+    StaleReference
+    /// A dead cell stays.
+    KeptGarbage
+    /// A weak entry outlives its key.
+    KeptEntry
+}
+
+/// Collects a random graph of up to `count` cells and checks it. The realm's part, below a
+/// random cell, stays in place.
+priv fn keeps_graph(mut t: std.Tape, stack: u32, count: u64, bug: Bug) -> bool {
+    let vm = js.graph_tests.new_vm(stack)
+    let nodes = js.graph_tests.build(mut vm, mut t, count)
+    if bug == .None && t.pick(3) == 0 { vm.pinned = nodes[t.pick(nodes.len())].at }
+    let floor = std.num.max(vm.pinned, 16)
+    let before = js.graph_tests.walk(vm)
+    let graph = before.graph(vm)
+    let layout = before.layout()
+    let size = before.size(vm, floor)
+    let fixed: Vec<u32> = []
+    for at in before.order {
+        if at < floor { fixed.push(at) }
+    }
+    let first = vm.at(0)
+    if bug == .LostRoot && vm.sp != 0 { vm.put(0, js.UNDEFINED) }
+    if bug == .KeptEntry { vm.extra_roots[3] = weak_key(vm, nodes) }
+    collect(mut vm)
+    plant(mut vm, bug, first, nodes)
+    let after = js.graph_tests.walk(vm)
+    if after.graph(vm) != graph || after.layout() != layout { return false }
+    if vm.heap.top != floor + size || !verify(mut vm) { return false }
+    let still: Vec<u32> = []
+    for at in after.order {
+        if at < floor { still.push(at) }
+    }
+    if still != fixed { return false }
+    // Nothing is left to free or to move.
+    let top = vm.heap.top
+    let bytes = vm.heap.bytes[0..top.to_u64()].to_vec()
+    collect(mut vm)
+    let same: [u8] = vm.heap.bytes[0..top.to_u64()]
+    vm.heap.top == top && same == bytes
+}
+
+/// The first key of a WeakMap.
+priv fn weak_key(vm: js.Vm, nodes: Vec<js.graph_tests.Node>) -> js.Value {
+    for c in nodes {
+        if c.shape != .WeakMap || c.n == 0 { continue }
+        let k = vm.heap.value_at(c.side, 0)
+        if k != js.HOLE { return k }
+    }
+    js.UNDEFINED
+}
+
+priv fn plant(mut vm: js.Vm, bug: Bug, first: js.Value, nodes: Vec<js.graph_tests.Node>) {
+    match bug {
+        .LostRoot => { if vm.sp != 0 { vm.put(0, first) } },
+        .StaleReference => { vm.realm.object = nodes[nodes.len() - 1].at },
+        .KeptGarbage => { let _ = js.graph_tests.text(mut vm, "dead") },
+        .KeptEntry => { vm.extra_roots[3] = js.UNDEFINED },
+        .None => {},
+    }
+}
+
+priv fn graphs(stack: u32, count: u64, trials: u64, bug: Bug) -> verify.Proof<()> {
+    verify.check(.{ name: "graph", seed: 71, trials, shrink_replays: 200 }) { mut t => keeps_graph(mut t, stack, count, bug) }
+}
+
+test "a collection keeps the reachable graph and frees the rest" { graphs(4096, 40, 1500, .None).assert_ok() }
+
+test "a collection of larger graphs keeps them" { graphs(4096, 500, 60, .None).assert_ok() }
+
+test "the graph check catches planted defects" {
+    verify.breaks("lost root", graphs(4096, 40, 300, .LostRoot), .{}).assert_caught()
+    verify.breaks("stale reference", graphs(4096, 40, 300, .StaleReference), .{}).assert_caught()
+    verify.breaks("kept garbage", graphs(4096, 40, 300, .KeptGarbage), .{}).assert_caught()
+    verify.breaks("kept entry", graphs(4096, 40, 300, .KeptEntry), .{}).assert_caught()
+}
+
+/// An array of `n` objects over a random graph, which queues more cells than `MIN_STACK` holds.
+priv fn wide(mut vm: js.Vm, mut t: std.Tape, n: u32) {
+    let nodes = js.graph_tests.build(mut vm, mut t, 120)
+    let items = js.graph_tests.raw(mut vm, js.RAW_VALUES, n * 8)
+    for i in 0..n {
+        let box = js.graph_tests.cell(mut vm, .Object, js.OBJECT_SIZE - 16)
+        vm.heap.set_class(box, .Box)
+        vm.heap.set_value(box, js.graph_tests.any(mut t, nodes))
+        vm.heap.put_value(items, i, js.Value.object(box))
+    }
+    let array = js.graph_tests.cell(mut vm, .Object, js.OBJECT_SIZE - 16)
+    vm.heap.set_class(array, .Array)
+    vm.heap.set_a(array, items)
+    vm.heap.set_b(array, n)
+    vm.heap.set_c(array, n)
+    vm.extra_roots[0] = js.Value.object(array)
+}
+
+/// Whether marking `vm` overflows its mark stack.
+priv fn overflows(mut vm: js.Vm) -> bool {
+    let m = begin_mark(mut vm)
+    roots(mut vm, mut m, .Mark)
+    finish(mut vm, mut m)
+    m.pending
+}
+
+priv fn overflowed(bug: Bug) -> verify.Proof<()> {
+    verify.check(.{ name: "overflow", seed: 72, trials: 150, shrink_replays: 60 }) { mut t =>
+        let small = js.graph_tests.new_vm(MIN_STACK)
+        let extra = t.pick(200).to_u32()
+        wide(mut small, mut t, 80 + extra)
+        let large = js.graph_tests.new_vm(1 << 14)
+        large.heap.bytes.copy_from_slice(0, small.heap.bytes, 0, small.heap.top.to_u64())
+        large.heap.top = small.heap.top
+        large.sp = small.sp
+        for i in 0..small.sp { large.put(i, small.at(i)) }
+        for i in 0..4u64 { large.extra_roots[i] = small.extra_roots[i] }
+        large.realm = small.realm.clone()
+        let graph = js.graph_tests.walk(small).graph(small)
+        collect(mut small)
+        collect(mut large)
+        if bug == .KeptGarbage { let _ = js.graph_tests.text(mut small, "dead") }
+        let top = small.heap.top.to_u64()
+        let a: [u8] = small.heap.bytes[0..top]
+        let same = small.heap.top == large.heap.top && a == large.heap.bytes[0..top]
+        same && js.graph_tests.walk(small).graph(small) == graph && overflows(mut small) && !overflows(mut large)
+    }
+}
+
+test "a mark stack that overflows marks the same cells" { overflowed(.None).assert_ok() }
+
+test "the overflow check catches a planted defect" {
+    verify.breaks("kept garbage", overflowed(.KeptGarbage), .{}).assert_caught()
+}
+
+/// `[{ __proto__: p, x: 1 }]`: only the element, which has its properties inline, holds `p`.
+test "a collection keeps the prototype of an array's inline element" {
+    let vm = js.graph_tests.new_vm(MIN_STACK)
+    let proto = js.graph_tests.cell(mut vm, .Object, js.OBJECT_SIZE - 16)
+    let name = js.graph_tests.text(mut vm, "x")
+    let el = js.graph_tests.cell(mut vm, .Object, 48)
+    vm.heap.set_proto(el, proto)
+    vm.heap.set_props(el, el + js.INLINE_PROPS)
+    vm.heap.set_count(el, 1)
+    vm.heap.put_prop(el + js.INLINE_PROPS, 0, js.Prop { key: name, flags: 0, value: js.TRUE })
+    let items = js.graph_tests.raw(mut vm, js.RAW_VALUES, 8)
+    vm.heap.put_value(items, 0, js.Value.object(el))
+    let array = js.graph_tests.cell(mut vm, .Object, js.OBJECT_SIZE - 16)
+    vm.heap.set_class(array, .Array)
+    vm.heap.set_a(array, items)
+    vm.heap.set_b(array, 1)
+    vm.heap.set_c(array, 1)
+    vm.extra_roots[0] = js.Value.object(array)
+    let top = vm.heap.top
+    collect(mut vm)
+    assert vm.heap.top == top
+    assert verify(mut vm)
+}
+
+/// A run asks for more than the heap has: `Retry` collects, and grows a heap that may grow.
+test "a growable heap grows until a failed allocation fits" {
+    let vm = js.Vm.new(js.Sizes {
+        heap: 262_144,
+        ceiling: 1 << 20,
+        stack: 64,
+        frames: 4,
+        handlers: 4,
+        marks: mark_words(1 << 20, MIN_STACK).to_u32(),
+        regexp_scratch: 64,
+    })
+    let keep = js.graph_tests.raw(mut vm, js.RAW_BYTES, 150_000)
+    vm.extra_roots[0] = js.Value.object(keep)
+    let retry = Retry {}
+    let rounds: u32 = 0
+    while true {
+        match try vm.heap.alloc(.Raw, 300_000) {
+            .Ok(_) => break,
+            .Err(_) => { assert retry.round(mut vm) },
+        }
+        rounds += 1
+        assert rounds < 8
+    }
+    assert vm.heap.len() <= 1 << 20
+    assert verify(mut vm)
+    let last = Retry {}
+    let refused = try vm.heap.alloc(.Raw, 2_000_000)
+    assert refused is .Err(_)
+    assert !last.round(mut vm)
+}

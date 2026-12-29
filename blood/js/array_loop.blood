@@ -1,0 +1,374 @@
+// Ports src/array_loop.zig at 6818f0cd: guarded execution of dense Array loops from builtins.js
+// (ECMA-262 23.1.3). As in the sort comparators, only pure callbacks can skip their frames. A miss
+// leaves the current iteration and every unfinished poll to ordinary dispatch.
+namespace js.array_loop
+
+/// Where each method's text starts in builtins.js. They match the realm's own code, never a method
+/// by its mutable JavaScript name.
+const EVERY_START: u32 = 3216
+const COPY_ITEMS_START: u32 = 7189
+const REDUCE_START: u32 = 4362
+const FILTER_START: u32 = 2466
+const MAP_START: u32 = 2209
+
+/// The code cell of closure `callback` when a loop may run it without a frame.
+priv fn ordinary(vm: js.Vm, callback: js.Value) -> Option<u32> {
+    if !vm.is_class(callback, .Closure) { return .None }
+    let code = vm.obj(callback).a
+    if is_plain(vm.heap.code(code)) { .Some(code) } else { .None }
+}
+
+priv fn is_plain(c: js.Code) -> bool {
+    c.flags & ~(js.CODE_ARROW | js.CODE_NAMED | js.CODE_METHOD) == 0 && c.nslots <= 8 && c.stack <= 8
+}
+
+priv fn calls_directly(mut vm: js.Vm, callback: js.Value, key: u32) -> bool {
+    let o = vm.obj(callback)
+    if o.proto != vm.realm.function || o.count != 0 { return false }
+    has_call(mut vm, key)
+}
+
+/// Whether `Function.prototype[key]` is still the built-in `call`.
+priv fn has_call(mut vm: js.Vm, key: u32) -> bool {
+    let at = vm.realm.function
+    let .Some(i) = vm.find_own(at, key) else { return false }
+    let p = vm.prop(at, i)
+    if p.flags & js.PROP_ACCESSOR != 0 || !vm.is_class(p.value, .Native) { return false }
+    vm.obj(p.value).a == js.id.SPECIAL_CALL
+}
+
+/// Own plain data property `key` of `obj`, or a string's `length`.
+priv fn data(mut vm: js.Vm, obj: js.Value, key: js.Value) -> Option<js.Value> {
+    if !key.is_string() { return .None }
+    if obj.is_string() && vm.heap.str_is(key.payload(), "length") {
+        return .Some(js.Value.of_u32(vm.heap.str_len(obj.payload())))
+    }
+    if !obj.is_object() { return .None }
+    let o = vm.obj(obj)
+    if o.class != .Plain || o.bits != 0 { return .None }
+    let .Some(i) = vm.find_own(obj.payload(), key.payload()) else { return .None }
+    let p = vm.prop(obj.payload(), i)
+    if p.flags != 0 { .None } else { .Some(p.value) }
+}
+
+@inline
+priv fn byte(vm: js.Vm, at: u32) -> u8 { vm.heap.bytes[at.to_u64()] }
+
+@inline
+priv fn half(vm: js.Vm, at: u32) -> u16 { std.bytes.load_u16_le(vm.heap.bytes, at.to_u64()) }
+
+/// A bounded expression of data loads, comparisons and tail calls. All temporaries stay private
+/// until the predicate returns, including its outstanding fuel charge in `cost`.
+priv fn predicate(mut vm: js.Vm, first: u32, captures: [js.Value], input: js.Value, mut cost: u64) -> Option<bool> {
+    let code = first
+    // 0 names `captures`, and any other value the captures cell of the closure a tail call reached.
+    let caps: u32 = 0
+    let arg = input
+    for call in 0..3 {
+        let c = vm.heap.code(code)
+        if c.nparams == 0 { return .None }
+        let start = c.code + 16
+        let end = start + vm.heap.cell_len(c.code)
+        if end - start > 64 { return .None }
+        let stack: [js.Value; 8] = [js.UNDEFINED; 8]
+        let sp: u64 = 0
+        let pc = start
+        let called = false
+        while pc < end && !called {
+            let op = js.op_of(byte(vm, pc))
+            let at = pc + 1
+            pc += op.size()
+            match op {
+                .GetLoc | .GetCap | .PushI8 | .PushConst => {
+                    let v = js.UNDEFINED
+                    match op {
+                        .GetLoc => {
+                            if half(vm, at) != 0 { return .None }
+                            v = arg
+                        },
+                        .GetCap => {
+                            let i = half(vm, at).to_u32()
+                            let box = if caps == 0 { captures[i.to_u64()] } else { vm.heap.value_at(caps, i) }
+                            if !box.is_object() { return .None }
+                            v = vm.obj(box).value
+                        },
+                        .PushConst => v = vm.heap.value_at(c.consts, half(vm, at).to_u32()),
+                        _ => v = js.Value.number(byte(vm, at).to_i8().to_f64()),
+                    }
+                    if v == js.HOLE { return .None }
+                    stack[sp] = v
+                    if op == .GetCap && pc + 4 <= end && byte(vm, pc) == js.Op.GetLoc.byte() && half(vm, pc + 1) == 0 {
+                        let load = js.op_of(byte(vm, pc + 3))
+                        if load == .GetElem || load == .GetMethodElem {
+                            let .Some(x) = data(mut vm, v, arg) else { return .None }
+                            if load == .GetMethodElem { sp += 1 }
+                            stack[sp] = x
+                            pc += 4
+                        }
+                    }
+                    sp += 1
+                },
+                .GetField => {
+                    let key = vm.heap.value_at(c.consts, half(vm, at).to_u32())
+                    let .Some(x) = data(mut vm, stack[sp - 1], key) else { return .None }
+                    stack[sp - 1] = x
+                },
+                .GetMethodElem | .GetElem => {
+                    let .Some(x) = data(mut vm, stack[sp - 2], stack[sp - 1]) else { return .None }
+                    if op == .GetElem { sp -= 1 }
+                    stack[sp - 1] = x
+                },
+                .Ge | .Lt | .Gt | .Le => {
+                    let x = stack[sp - 2]
+                    let y = stack[sp - 1]
+                    if !x.is_number() || !y.is_number() { return .None }
+                    let pass = compare(op, x.as_number(), y.as_number())
+                    if pc < end && byte(vm, pc) == js.Op.Ret.byte() { return .Some(pass) }
+                    sp -= 1
+                    stack[sp - 1] = js.Value.boolean(pass)
+                },
+                .JumpFalseKeep | .JumpTrueKeep => {
+                    let by = std.bytes.load_i32_le(vm.heap.bytes, at.to_u64())
+                    if by < 0 { return .None }
+                    cost += 1
+                    if vm.to_bool(stack[sp - 1]) == (op == .JumpTrueKeep) { pc += by.to_u32() }
+                },
+                .Pop => sp -= 1,
+                .Call | .CallMethod => {
+                    if byte(vm, at) != 1 || pc >= end || byte(vm, pc) != js.Op.Ret.byte() { return .None }
+                    let f = stack[sp - 2]
+                    let .Some(next) = ordinary(vm, f) else { return .None }
+                    code = next
+                    caps = vm.obj(f).b
+                    arg = stack[sp - 1]
+                    cost += 1
+                    called = true
+                },
+                .Ret => return .Some(vm.to_bool(stack[sp - 1])),
+                _ => return .None,
+            }
+        }
+        if !called { return .None }
+    }
+    .None
+}
+
+priv fn compare(op: js.Op, x: f64, y: f64) -> bool {
+    match op {
+        .Ge => x >= y,
+        .Lt => x < y,
+        .Le => x <= y,
+        _ => x > y,
+    }
+}
+
+/// A fresh callback cannot escape a pure predicate. This borrows its boxes until the call returns:
+/// `n` items of element cell `cell`, code cell `code` and its captured boxes.
+@derive(Copy)
+pub struct Every { cell: u32, n: u32, code: u32, caps: [js.Value; 8] }
+
+/// Checks a call `array.every(callback)`, where `callback` is the code of a closure literal, `key`
+/// the method's name, and `box` the fresh box of slot `slot`. `.None` leaves the closure
+/// instruction intact on a guard miss or short slice.
+pub fn prepare(mut vm: js.Vm, array: js.Value, key: js.Value, callback: js.Value, slot: u16, box: js.Value) -> Option<js.array_loop.Every> {
+    if !vm.dense_array(array) || (vm.fp + 4).to_u64() >= vm.frames.len() { return .None }
+    let receiver = vm.obj(array)
+    if receiver.count != 0 || receiver.proto != vm.realm.array { return .None }
+    let .Some(i) = vm.find_own(receiver.proto, key.payload()) else { return .None }
+    let p = vm.prop(receiver.proto, i)
+    if p.flags & js.PROP_ACCESSOR != 0 || !vm.is_class(p.value, .Closure) { return .None }
+    let c = vm.heap.code(vm.obj(p.value).a)
+    if c.source != 0 || c.code >= vm.pinned || c.text_start != EVERY_START { return .None }
+    if vm.realm.converted != 0 || vm.in_native { return .None }
+    if vm.heap.limit < vm.heap.top || vm.heap.limit - vm.heap.top < 256 { return .None }
+    let f = vm.frame()
+    if f.base + vm.heap.code(f.code).nslots.to_u32() + 128 >= vm.stack_len { return .None }
+    let n = receiver.buffered()
+    if n == 0 || n > 256 || c.nslots != 8 { return .None }
+    let code = vm.heap.code(callback.payload())
+    if !is_plain(code) || code.ncaps > 8 { return .None }
+    let call_key = vm.heap.value_at(c.consts, 0).payload()
+    if !has_call(mut vm, call_key) { return .None }
+    let caps: [js.Value; 8] = [js.UNDEFINED; 8]
+    for j: u32 in 0..code.ncaps.to_u32() {
+        let desc = vm.heap.word_at(code.caps, j)
+        if desc == std.u32.MAX { return .None }
+        let at = desc >> 1
+        caps[j.to_u64()] = if desc & 1 != 0 {
+            js.ops.cap_box(vm, at.to_u16())
+        } else if at == slot.to_u32() {
+            box
+        } else {
+            vm.at(f.base + at)
+        }
+    }
+    .Some(js.array_loop.Every { cell: receiver.a, n, code: callback.payload(), caps })
+}
+
+/// Runs the call that `prepare` checked and adds the fuel it owes to `charge`.
+pub fn every(mut vm: js.Vm, e: js.array_loop.Every, mut charge: u64) -> Option<js.Value> {
+    // Method call, default self, toObj, lengthOf and callable take 1 + 1 + 4 + 4 + 2 polls.
+    let cost: u64 = 12
+    let ncaps = vm.heap.code(e.code).ncaps.to_u64()
+    for i: u32 in 0..e.n {
+        // Loop test, presence, callback and its result. Only success takes the back edge.
+        cost += 4
+        let item = vm.heap.value_at(e.cell, i)
+        let .Some(pass) = predicate(mut vm, e.code, e.caps[..ncaps], item, mut cost) else { return .None }
+        if !pass {
+            charge += cost
+            return .Some(js.FALSE)
+        }
+        cost += 1
+    }
+    charge += cost + 1
+    .Some(js.TRUE)
+}
+
+/// A callback that applies one numeric operator to its first argument and a small integer.
+@derive(Copy)
+priv struct Math { op: js.Op, right: f64 }
+
+priv fn decode_math(vm: js.Vm, code: u32) -> Option<Math> {
+    let c = vm.heap.code(code)
+    let b = c.code + 16
+    if c.nparams == 0 || vm.heap.cell_len(c.code) < 7 { return .None }
+    if byte(vm, b) != js.Op.GetLoc.byte() || half(vm, b + 1) != 0 { return .None }
+    if byte(vm, b + 3) != js.Op.PushI8.byte() || byte(vm, b + 6) != js.Op.Ret.byte() { return .None }
+    let op = js.op_of(byte(vm, b + 5))
+    match op {
+        .Add | .Sub | .Mul | .Div | .Mod | .Band | .Bor | .Bxor | .Shl | .Sar | .Shr => {},
+        _ => return .None,
+    }
+    .Some(Math { op, right: byte(vm, b + 4).to_i8().to_f64() })
+}
+
+@inline
+priv fn apply(m: Math, x: f64) -> js.Value {
+    js.Value.number(if m.op == .Add { x + m.right } else { js.ops.numeric(m.op, x, m.right) })
+}
+
+/// Runs iterations of the loop at `target..end` of the current frame's code. The first ordinary
+/// iteration already ran the species constructor and validated the callback. A changed length, a
+/// sparse source or an exotic destination stays in JavaScript.
+pub fn resume_loop(mut vm: js.Vm, target: u32, end: u32) {
+    let frame = vm.frame()
+    let c = vm.heap.code(frame.code)
+    if c.source != 0 || c.code >= vm.pinned || vm.heap.inject != 0 || vm.realm.converted != 0 { return }
+    if (vm.fp + 2).to_u64() >= vm.frames.len() || frame.base + 128 >= vm.stack_len { return }
+    let body = c.code + 16 + target
+    if end - target < 8 || byte(vm, body) != js.Op.RegPair.byte() || byte(vm, body + 7) != js.Op.JumpFalse.byte() { return }
+    let index = half(vm, body + 1)
+    let bound = half(vm, body + 4)
+    let locals = frame.base
+    if c.text_start == COPY_ITEMS_START && c.nslots == 11 && index == 6 && bound == 1 {
+        copy_items(mut vm, locals)
+        return
+    }
+    if c.text_start == REDUCE_START && c.nslots == 8 && index == 6 && bound == 5 {
+        fold(mut vm, locals)
+        return
+    }
+    let filter = c.text_start == FILTER_START
+    if !filter && c.text_start != MAP_START { return }
+    let want_index: u16 = if filter { 9 } else { 8 }
+    let want_slots: u16 = if filter { 11 } else { 9 }
+    if bound != 6 || index != want_index || c.nslots != want_slots { return }
+    let call_key = vm.heap.value_at(c.consts, 0).payload()
+    map_items(mut vm, locals, filter, call_key)
+}
+
+/// The loop of `map`, or of `filter`.
+priv fn map_items(mut vm: js.Vm, locals: u32, filter: bool, call_key: u32) {
+    let callback = vm.at(locals)
+    let .Some(code) = ordinary(vm, callback) else { return }
+    let .Some(math) = decode_math(vm, code) else { return }
+    if !calls_directly(mut vm, callback, call_key) { return }
+    let src = vm.at(locals + 5)
+    let dst = vm.at(locals + 7)
+    if !vm.dense_array(src) || !dst.is_object() || src == dst { return }
+    let out = vm.obj(dst)
+    if out.class != .Array || out.lock != 0 || out.bits & (js.INDEXED | js.LENGTH_READONLY) != 0 { return }
+    let items = vm.obj(src)
+    let n = items.buffered()
+    if vm.at(locals + 6) != js.Value.of_u32(n) { return }
+    let index: u32 = if filter { 9 } else { 8 }
+    let i = vm.at(locals + index).as_number().to_u32()
+    let to = vm.at(locals + 8).as_number().to_u32()
+    let len = out.b
+    while i < n {
+        let v = vm.heap.value_at(items.a, i)
+        if !v.is_number() { break }
+        let result = apply(math, v.as_number())
+        let truth = result.as_number() != 0.0 && !result.as_number().is_nan()
+        let write = !filter || truth
+        // Map takes four polls and filter six. createData adds its two calls and branch.
+        let cost: u64 = (if filter { 6 } else { 4 }) + (if write { 3 } else { 0 })
+        if vm.fuel < cost { break }
+        if write {
+            if to >= out.c || to > len { break }
+            // No call can move the buffer. Only filling the last hole needs a density scan.
+            let last_hole = to + 1 == len && vm.heap.value_at(out.a, to) == js.HOLE
+            vm.heap.put_value(out.a, to, if filter { v } else { result })
+            to += 1
+            if to > len {
+                len = to
+                vm.heap.set_b(dst.payload(), len)
+            }
+            if last_hole { vm.settle_holes(dst) }
+        }
+        if filter { vm.put(locals + 10, v) }
+        vm.fuel -= cost
+        i += 1
+    }
+    vm.put(locals + index, js.Value.of_u32(i))
+    if filter { vm.put(locals + 8, js.Value.of_u32(to)) }
+}
+
+priv fn copy_items(mut vm: js.Vm, locals: u32) {
+    let src = vm.at(locals)
+    let dst = vm.at(locals + 4)
+    if !vm.dense_array(src) || !vm.dense_array(dst) { return }
+    let items = vm.obj(src)
+    let n = items.buffered()
+    if vm.at(locals + 1) != js.Value.of_u32(n) { return }
+    let i = vm.at(locals + 6).as_number().to_u32()
+    // Skip holes and undefined through the original loop. Each other item takes six control
+    // transfers including the back edge, and three polls in createData.
+    while i < n && vm.fuel >= 9 {
+        let out = vm.obj(dst)
+        if out.b >= out.c { break }
+        let v = vm.heap.value_at(items.a, i)
+        if v == js.UNDEFINED { break }
+        vm.heap.put_value(out.a, out.b, v)
+        vm.heap.set_b(dst.payload(), out.b + 1)
+        vm.put(locals + 7, v)
+        vm.fuel -= 9
+        i += 1
+    }
+    vm.put(locals + 6, js.Value.of_u32(i))
+}
+
+priv fn fold(mut vm: js.Vm, locals: u32) {
+    let .Some(code) = ordinary(vm, vm.at(locals)) else { return }
+    let c = vm.heap.code(code)
+    let src = vm.at(locals + 4)
+    if c.nparams < 2 || !vm.dense_array(src) || !vm.at(locals + 7).is_number() { return }
+    let b = c.code + 16
+    if vm.heap.cell_len(c.code) < 8 || byte(vm, b) != js.Op.RegPair.byte() || byte(vm, b + 7) != js.Op.Ret.byte() { return }
+    if half(vm, b + 1) != 0 || half(vm, b + 4) != 1 || byte(vm, b + 6) != js.Op.Add.byte() { return }
+    let items = vm.obj(src)
+    let n = items.buffered()
+    if vm.at(locals + 5) != js.Value.of_u32(n) { return }
+    let i = vm.at(locals + 6).as_number().to_u32()
+    let sum = vm.at(locals + 7).as_number()
+    while i < n && vm.fuel >= 4 {
+        let v = vm.heap.value_at(items.a, i)
+        if !v.is_number() { break }
+        sum += v.as_number()
+        vm.fuel -= 4
+        i += 1
+    }
+    vm.put(locals + 6, js.Value.of_u32(i))
+    vm.put(locals + 7, js.Value.number(sum))
+}

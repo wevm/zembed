@@ -1,0 +1,182 @@
+// Ports the reductions of src/loop.zig at 6818f0cd.
+namespace js.loop
+
+/// The whole number in `x` when it lies in `0..end` and `end` is a whole number below 2^31.
+fn starts_below(x: f64, end: f64) -> bool {
+    if !(x >= 0.0 && x < end && end <= 2147483647.0) { return false }
+    x.trunc() == x && end.trunc() == end
+}
+
+@inline
+fn item_at(vm: js.Vm, at: u32, i: u32) -> js.Value { js.Value { raw: vm.heap.u64_at(at + i * 8) } }
+
+/// Fuses a counted reduction when the induction variable alone selects each input. A whole slice
+/// can borrow the view: no operation in this block calls JavaScript, allocates or mutates it.
+fn reduce(mut vm: js.Vm, mut l: Block) -> bool {
+    let n = l.n
+    if n == 3 && l.projection.on { return reduce_field(mut vm, mut l) }
+    if n < 4 { return false }
+    let head = l.code[0]
+    let load = l.code[(n - 3).to_u64()]
+    let fold = l.code[(n - 2).to_u64()]
+    let inc = l.code[(n - 1).to_u64()]
+    let index = head.a
+    if head.op != .Lt || index.to_u32() >= FIRST_TEMP { return false }
+    if inc.a != index || inc.dst != index { return false }
+    if fold.op != .Add || fold.a != fold.dst || fold.b != load.dst { return false }
+    if fold.dst.to_u32() >= FIRST_TEMP || fold.dst == index || fold.dst == head.b { return false }
+    if load.dst.to_u32() < FIRST_TEMP { return false }
+    if !l.projection.on && (n != 4 || load.a != index) { return false }
+    let start = l.reg(index)
+    let end = l.reg(head.b)
+    if !starts_below(start, end) { return false }
+    let lo = start.to_u32()
+    let hi = end.to_u32()
+    if inc.op != .Inc {
+        if inc.op != .Add || inc.b == index || inc.b == fold.dst { return false }
+        if load.op != .GetElem || l.view != .Bytes { return false }
+        return stride_bytes(mut vm, l, lo, hi, index, inc.b, fold.dst)
+    }
+    let count = std.num.min((hi - lo).to_u64(), vm.fuel / l.cost).to_u32()
+    if count == 0 { return true }
+    let stop = lo + count
+    let sum = l.reg(fold.dst)
+    if l.projection.on {
+        if l.projection.index != index { return false }
+        let width = stop
+        if l.projection.period is .Some(slot) {
+            if slot == index || slot == fold.dst { return false }
+            let period = l.reg(slot)
+            if !(period >= 1.0 && period <= 32.0 && period == period.trunc()) { return false }
+            width = period.to_u32()
+        }
+        if width > l.projection.len { return false }
+        for k in 1..n - 2 {
+            let i = l.code[k.to_u64()]
+            if i.dst.to_u32() < FIRST_FIELD || i.a.to_u32() < FIRST_FIELD || i.b.to_u32() < FIRST_FIELD { return false }
+        }
+        // No call or store can change a data property during this reduction. Cache the projection,
+        // not the sum: additions must still round in iteration order.
+        if l.projection.period is .Some(_) {
+            let table: [f64; 32] = [0.0; 32]
+            for pos in 0..width {
+                if !l.load_fields(mut vm, item_at(vm, l.projection.at, pos)) { return true }
+                l.evaluate(1, n - 2)
+                table[pos.to_u64()] = l.reg(load.dst)
+            }
+            let at = lo % width
+            for _ in lo..stop {
+                sum += table[at.to_u64()]
+                at += 1
+                if at == width { at = 0 }
+            }
+        } else {
+            let pos = lo
+            while pos < stop {
+                if !l.load_fields(mut vm, item_at(vm, l.projection.at, pos)) {
+                    if pos == lo { return true }
+                    break
+                }
+                l.evaluate(1, n - 2)
+                sum += l.reg(load.dst)
+                pos += 1
+            }
+            stop = pos
+        }
+    } else if load.op == .GetElem {
+        if stop > l.view_len { return false }
+        if l.view == .Bytes {
+            let from = l.view_at.to_u64()
+            sum = sum_bytes(vm.heap.bytes[from + lo.to_u64()..from + stop.to_u64()], sum)
+        } else {
+            // A hole, accessor or coercion belongs to the original loop test.
+            let from = l.view_at.to_u64()
+            let items: [u8] = vm.heap.bytes[from + lo.to_u64() * 8..from + stop.to_u64() * 8]
+            let k: u64 = 0
+            while k < items.len() {
+                let item = js.Value { raw: std.bytes.load_u64_le(items, k) }
+                if !item.is_number() { break }
+                sum += item.as_number()
+                k += 8
+            }
+            stop = lo + (k / 8).to_u32()
+        }
+    } else {
+        if load.op != .Band || load.b == index || load.b == fold.dst { return false }
+        let mask = js.number.to_uint32(l.reg(load.b))
+        for i in lo..stop { sum += (i & mask).to_f64() }
+    }
+    assert stop <= hi
+    assert count.to_u64() <= vm.fuel / l.cost
+    l.put_local(mut vm, fold.dst.to_u32(), sum)
+    l.put_local(mut vm, index.to_u32(), stop.to_f64())
+    vm.fuel -= (stop - lo).to_u64() * l.cost
+    true
+}
+
+/// Sums one field of each item, forward or backward.
+priv fn reduce_field(mut vm: js.Vm, mut l: Block) -> bool {
+    let head = l.code[0]
+    let fold = l.code[1]
+    let step = l.code[2]
+    let p_index = l.projection.index
+    if l.projection.period is .Some(_) { return false }
+    if l.projection.count != 1 || p_index != head.a { return false }
+    if fold.op != .Add || fold.a != fold.dst || fold.b.to_u32() != FIRST_FIELD { return false }
+    if fold.dst.to_u32() >= FIRST_TEMP || fold.dst == p_index || fold.dst == head.b { return false }
+    if step.a != p_index || step.dst != p_index { return false }
+    let forward = step.op == .Inc && head.op == .Lt
+    if !forward && !(step.op == .Dec && head.op == .Ge) { return false }
+    let index = l.reg(p_index)
+    if index.trunc() != index { return false }
+    let end = l.reg(head.b)
+    let sum = l.reg(fold.dst)
+    let len = l.projection.len.to_f64()
+    let by: f64 = if forward { 1.0 } else { -1.0 }
+    while vm.fuel >= l.cost && index >= 0.0 && index < len {
+        if !(if forward { index < end } else { index >= end }) { break }
+        if !l.load_fields(mut vm, item_at(vm, l.projection.at, index.to_u32())) { break }
+        sum += l.regs[FIRST_FIELD.to_u64()]
+        index += by
+        vm.fuel -= l.cost
+    }
+    l.put_local(mut vm, p_index.to_u32(), index)
+    l.put_local(mut vm, fold.dst.to_u32(), sum)
+    true
+}
+
+/// Sums every `stride`th byte. Preserves the overshoot and rounds each addition.
+priv fn stride_bytes(mut vm: js.Vm, l: Block, lo: u32, hi: u32, index: u8, by: u8, dst: u8) -> bool {
+    let stride = l.reg(by)
+    if hi > l.view_len || !(stride >= 1.0 && stride <= 2147483647.0) { return false }
+    if stride.trunc() != stride { return false }
+    let step = stride.to_u32()
+    let pos = lo
+    let total = l.reg(dst)
+    let fuel = vm.fuel
+    while pos < hi && fuel >= l.cost {
+        total += vm.heap.bytes[(l.view_at + pos).to_u64()].to_f64()
+        fuel -= l.cost
+        pos += step
+    }
+    vm.fuel = fuel
+    if pos == lo { return true }
+    l.put_local(mut vm, index.to_u32(), pos.to_f64())
+    l.put_local(mut vm, dst.to_u32(), total)
+    true
+}
+
+/// `initial` plus each byte in turn. A 32-bit view contributes less than 2^40, so under 2^52 every
+/// partial sum of whole numbers is exact and one addition gives the same result. Fractional or
+/// large sums still round after each byte.
+fn sum_bytes(bytes: [u8], initial: f64) -> f64 {
+    if initial.abs() <= 4503599627370496.0 && initial.trunc() == initial {
+        assert bytes.len() <= 0xffffffff
+        let total: u64 = 0
+        for b in bytes { total = total.wrapping_add(b.to_u64()) }
+        return initial + total.to_f64()
+    }
+    let sum = initial
+    for b in bytes { sum += b.to_f64() }
+    sum
+}

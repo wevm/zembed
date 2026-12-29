@@ -1,0 +1,171 @@
+// Ports the generator exchange of src/loop.zig at 6818f0cd.
+namespace js.loop
+
+/// The caller's bytecode, `len` bytes from heap offset `at`, its constants' heap offset, the
+/// offset of the resuming instruction and the stack index of its first local.
+@derive(Copy)
+priv struct Caller { at: u32, len: u32, consts: u32, pc: u32, base: u32 }
+
+@inline
+priv fn Caller.has(c: Caller, vm: js.Vm, pc: u32, op: js.Op) -> bool { vm.heap.bytes[(c.at + pc).to_u64()] == op.byte() }
+
+@inline
+priv fn Caller.half(c: Caller, vm: js.Vm, pc: u32) -> u32 { half(vm, c.at + pc) }
+
+/// The key cell a u16 operand at `pc` names.
+@inline
+priv fn Caller.key(c: Caller, vm: js.Vm, pc: u32) -> js.Value {
+    js.Value { raw: vm.heap.u64_at(c.consts + c.half(vm, pc) * 8) }
+}
+
+/// Decodes a yield and its matching next as one numeric block. The caller must overwrite both
+/// temporary bindings before reading them. `reserve_last` leaves one complete exchange to
+/// dispatch, which materializes both objects before a pause or an exit.
+fn Block.exchange(mut l: Block, mut vm: js.Vm) -> bool {
+    let f = vm.frame()
+    if vm.fp < 2 || f.flags != js.FRAME_GENERATOR || f.handlers != vm.nh { return false }
+    if !l.has_literal || l.literal.slot != NO_SLOT || l.literal.array || l.literal.closure != 0 { return false }
+    if l.sp != 0 || l.boxed != .None { return false }
+    let gen = js.Value.object(f.derived)
+    let act = vm.obj(gen).value
+    if !act.is_object() || vm.realm.converted != 0 { return false }
+    let saved = vm.obj(act).b
+    let slots = vm.heap.code(f.code).nslots.to_u32()
+    if vm.heap.word_at(saved, 1) != slots || vm.heap.word_at(saved, 2) != 0 { return false }
+    if f.base + slots + 64 >= vm.stack_len { return false }
+    let outer = vm.frames[(vm.fp - 2).to_u64()]
+    if outer.epoch != vm.collections { return false }
+    let c = Caller { at: outer.cached_code, len: outer.cached_len, consts: outer.cached_consts, pc: outer.pc, base: outer.base }
+    let start = c.pc
+    let end = c.base + vm.heap.code(outer.code).nslots.to_u32()
+    if c.has(vm, start, .IterNext) {
+        if f.base != end + 1 || f.ret_sp != f.base { return false }
+        let record = vm.at(end)
+        if !js.protocol.is_user(vm, record) || vm.obj(record).value != gen { return false }
+        if l.pc >= l.len || !l.has(vm, l.pc, .Pop) { return false }
+        l.pc += 1
+        let at = start + js.Op.IterNext.size()
+        if !c.has(vm, at, .SetLoc) { return false }
+        if l.feedback(mut vm, c, c.half(vm, at + 1), at + 3) is .None { return false }
+        l.exchanged = true
+        l.has_literal = false
+        return true
+    }
+    if end != f.base { return false }
+    if start + 14 > c.len || !c.has(vm, start, .SetLoc) { return false }
+    let result = c.half(vm, start + 1)
+    if !c.has(vm, start + 3, .GetLoc) || c.half(vm, start + 4) != result { return false }
+    if !c.has(vm, start + 6, .GetField) || !c.has(vm, start + 9, .JumpFalse) { return false }
+    if !vm.heap.str_eq(c.key(vm, start + 7).payload(), vm.realm.result_done) { return false }
+    let resume = (start.to_i64() + 14 + delta(vm, c.at + start + 10)).to_u32()
+    l.cost += 1
+    let .Some(r) = l.feedback(mut vm, c, result, resume) else { return false }
+    if l.pc + 3 > l.len || !l.has(vm, l.pc, .SetLoc) { return false }
+    let dest = l.half(vm, l.pc + 1)
+    if dest >= FIRST_TEMP || !l.local(vm, dest).is_number() || l.n == LIMIT { return false }
+    l.pc += 3
+    l.emit(Inst { op: .SetLoc, a: r, b: r, dst: dest.to_u8() })
+    l.exchanged = true
+    l.has_literal = false
+    true
+}
+
+/// The register of field `key` of the yielded literal.
+priv fn Block.yielded(l: Block, vm: js.Vm, key: u32) -> Option<u8> {
+    for i in 0..l.literal.count.to_u64() {
+        if !vm.heap.str_eq(key, l.literal.keys[i]) { continue }
+        let r = l.literal.values[i]
+        return if r == ACCUMULATOR { .None } else { .Some(r) }
+    }
+    .None
+}
+
+/// Decodes the caller's code from `start` back to the instruction that resumes the generator.
+/// Returns the register it sends.
+priv fn Block.feedback(mut l: Block, mut vm: js.Vm, c: Caller, result: u32, start: u32) -> Option<u8> {
+    let pc = start
+    let send = NO_SLOT
+    let arg: u8 = 0
+    let iter = c.has(vm, c.pc, .IterNext)
+    for _ in 0..LIMIT {
+        if pc >= c.len || l.n >= LIMIT || l.sp >= LIMIT || l.next_reg >= 255 { return .None }
+        let op = opcode(vm, c.at + pc)
+        let at = pc + 1
+        pc += op.size()
+        let temp = l.next_reg.to_u8()
+        match op {
+            .Jump => {
+                pc = (pc.to_i64() + delta(vm, c.at + at)).to_u32()
+                l.cost += 1
+                if iter { return if pc != c.pc || l.sp != 0 || send == NO_SLOT { .None } else { .Some(arg) } }
+            },
+            .PushTrue => {
+                if pc >= c.len || !c.has(vm, pc, .JumpFalse) { return .None }
+                pc += js.Op.JumpFalse.size()
+                l.cost += 1
+            },
+            .GetLoc => {
+                let slot = c.half(vm, at)
+                if slot != result {
+                    if iter {
+                        let out = vm.at(c.base + slot)
+                        if !out.is_number() || l.accumulator != .None || send != NO_SLOT { return .None }
+                        l.accumulator = .Some(c.base + slot)
+                        l.regs[255] = out.as_number()
+                        l.push(ACCUMULATOR)
+                        continue
+                    }
+                    return if l.resumes(mut vm, c, slot, send, pc) { .Some(arg) } else { .None }
+                }
+                if !iter {
+                    if !c.has(vm, pc, .GetField) { return .None }
+                    if !vm.heap.str_eq(c.key(vm, pc + 1).payload(), vm.realm.result_value) { return .None }
+                    pc += 3
+                }
+                if pc + 3 > c.len || !c.has(vm, pc, .GetField) { return .None }
+                let .Some(r) = l.yielded(vm, c.key(vm, pc + 1).payload()) else { return .None }
+                l.push(r)
+                pc += 3
+            },
+            .PushI8 => {
+                l.regs[temp.to_u64()] = small(vm.heap.bytes[(c.at + at).to_u64()])
+                l.push(temp)
+                l.next_reg += 1
+            },
+            .SetLoc => {
+                if l.sp != 1 || send != NO_SLOT { return .None }
+                send = c.half(vm, at)
+                if send == result { return .None }
+                arg = l.stack[0]
+                if iter {
+                    if l.accumulator != .Some(c.base + send) { return .None }
+                    l.emit(Inst { op: .SetLoc, a: arg, b: arg, dst: ACCUMULATOR })
+                }
+                l.sp = 0
+            },
+            _ => {
+                if !is_binary(op) || l.sp < 2 { return .None }
+                l.sp -= 2
+                let s = l.sp.to_u64()
+                l.emit(Inst { op, a: l.stack[s], b: l.stack[s + 1], dst: temp })
+                l.push(temp)
+                l.next_reg += 1
+            },
+        }
+    }
+    .None
+}
+
+/// Whether the caller's code at `pc` calls the built-in `next` of this generator, which local
+/// `slot` holds, with local `send`.
+priv fn Block.resumes(mut l: Block, mut vm: js.Vm, c: Caller, slot: u32, send: u32, pc: u32) -> bool {
+    if slot == send || l.sp != 0 || pc + 8 != c.pc { return false }
+    if !c.has(vm, pc, .GetMethod) || !c.has(vm, pc + 3, .GetLoc) || c.half(vm, pc + 4) != send { return false }
+    if !c.has(vm, pc + 6, .CallMethod) || vm.heap.bytes[(c.at + pc + 7).to_u64()] != 1 { return false }
+    let receiver = vm.at(c.base + slot)
+    if receiver != js.Value.object(vm.frame().derived) { return false }
+    let .Some(method) = method_value(mut vm, receiver, c.key(vm, pc + 1)) else { return false }
+    if !vm.is_class(method, .Native) || vm.obj(method).a != js.id.SPECIAL_GEN_NEXT { return false }
+    l.cost += 1
+    true
+}

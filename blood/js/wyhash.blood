@@ -1,0 +1,57 @@
+// The Wyhash of Zig 0.17.1's `std.hash.Wyhash`, wangyi-fudan/wyhash final version 4. Snapshots,
+// image stamps and trees store these hashes, so both engines must agree on them. Blood's
+// `std.hash.wyhash` is another function with the same name.
+namespace js.wyhash
+
+const S0: u64 = 0xA076_1D64_78BD_642F
+const S1: u64 = 0xE703_7ED1_A0B4_28DB
+const S2: u64 = 0x8EBC_6AF0_9C88_C6E3
+const S3: u64 = 0x5899_65CC_7537_4CC3
+
+@inline
+priv fn mix(a: u64, b: u64) -> u64 { a.wrapping_mul(b) ^ a.mul_hi(b) }
+
+@inline
+priv fn word(b: [u8], at: u64) -> u64 { std.bytes.load_u64_le(b, at) }
+
+@inline
+priv fn half(b: [u8], at: u64) -> u64 { std.bytes.load_u32_le(b, at).to_u64() }
+
+/// The 64-bit hash of `bytes` under `seed`. It is not keyed against an attacker.
+pub fn hash(bytes: [u8], seed: u64) -> u64 {
+    let len = bytes.len()
+    let state = seed ^ mix(seed ^ S0, S1)
+    let a: u64 = 0
+    let b: u64 = 0
+    if len > 16 {
+        let i: u64 = 0
+        if len >= 48 {
+            let second = state
+            let third = state
+            while i + 48 < len {
+                let block: [u8] = bytes[i..i + 48]
+                state = mix(word(block, 0) ^ S1, word(block, 8) ^ state)
+                second = mix(word(block, 16) ^ S2, word(block, 24) ^ second)
+                third = mix(word(block, 32) ^ S3, word(block, 40) ^ third)
+                i += 48
+            }
+            state ^= second ^ third
+        }
+        while i + 16 < len {
+            state = mix(word(bytes, i) ^ S1, word(bytes, i + 8) ^ state)
+            i += 16
+        }
+        a = word(bytes, len - 16)
+        b = word(bytes, len - 8)
+    } else if len >= 4 {
+        let end = len - 4
+        let quarter = len >> 3 << 2
+        a = half(bytes, 0) << 32 | half(bytes, quarter)
+        b = half(bytes, end) << 32 | half(bytes, end - quarter)
+    } else if len > 0 {
+        a = bytes[0].to_u64() << 16 | bytes[len >> 1].to_u64() << 8 | bytes[len - 1].to_u64()
+    }
+    a ^= S1
+    b ^= state
+    mix(a.wrapping_mul(b) ^ S0 ^ len, a.mul_hi(b) ^ S1)
+}

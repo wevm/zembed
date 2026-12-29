@@ -1,0 +1,136 @@
+// Ports the heap check of src/gc.zig at 6818f0cd: every cell has a known kind and an aligned size
+// inside the heap, and every reference lands on the start of a cell. Stress runs call it after
+// each collection, and a thaw before anything runs.
+namespace js.gc
+
+/// Whether the heap is well formed: every cell sound and every reference on a cell's start.
+pub fn verify(mut vm: js.Vm) -> bool {
+    let d = js.snapshot.Decoder.new(0, 0, 0)
+    check_heap(mut vm, mut d, false)
+}
+
+/// `verify` for a heap a snapshot's reader filled. Decodes each payload after checking its
+/// extent, before checking its shape. The decoder records code and suspensions for a later pass
+/// once all references name cell starts.
+pub fn verify_decoding(mut vm: js.Vm, mut d: js.snapshot.Decoder) -> bool { check_heap(mut vm, mut d, true) }
+
+fn check_heap(mut vm: js.Vm, mut d: js.snapshot.Decoder, decoding: bool) -> bool {
+    let top = vm.heap.top
+    // A reference into a cell's payload can find a byte there that reads as `TRACED`, so a
+    // bitmap of the cell starts decides, where the mark buffer holds one.
+    let words = (top / 16 + 31) / 32
+    let starts = words.to_u64() <= vm.marks.len()
+    if !starts && vm.heap.frozen != 0 { return false }
+    if starts { std.slice.fill(mut vm.marks.slice_mut(0, words.to_u64()), 0) }
+    let at: u32 = 16
+    while at < top {
+        let h = vm.heap.header(at)
+        if h.size < 16 || h.size % 16 != 0 || h.size > top - at { return false }
+        if h.kind < 1 || h.kind > 4 { return false }
+        if decoding && !d.decode(mut vm, at) { return false }
+        if !cell_shape(h, vm.heap.bytes[at.to_u64()..at.to_u64() + h.size.to_u64()]) { return false }
+        if starts {
+            // With a bitmap the verifier need not dirty every heap page or walk it again.
+            if h.mark != 0 { return false }
+            vm.marks[(at / 512).to_u64()] |= 1u32 << (at / 16 % 32)
+        } else {
+            vm.heap.bytes[at.to_u64() + 2] = TRACED
+        }
+        at += h.size
+    }
+    let m = Marker { starts, stores: [0; 4] }
+    roots(mut vm, mut m, .Check)
+    at = 16
+    while at < top {
+        fields(mut vm, mut m, .Check, at)
+        at += vm.heap.cell_size(at)
+    }
+    if !starts {
+        at = 16
+        while at < top {
+            vm.heap.bytes[at.to_u64() + 2] = 0
+            at += vm.heap.cell_size(at)
+        }
+    }
+    m.bad == 0
+}
+
+/// Whether a cell's own fields fit its kind: an object or a code cell has room for its struct,
+/// and every tag the collector and the engine switch on is one they know. `cell` is the whole
+/// cell, its header first.
+fn cell_shape(h: js.Header, cell: [u8]) -> bool {
+    assert cell.len() == h.size
+    let payload = h.size - 16
+    match h.kind {
+        1 => h.len <= (if h.flags & js.WIDE != 0 { payload / 2 } else { payload }),
+        2 => h.size >= js.OBJECT_SIZE && cell[16] < js.CLASS_COUNT,
+        3 => h.flags <= js.RAW_PROPS && h.len <= payload,
+        _ => h.size >= js.CODE_SIZE,
+    }
+}
+
+@inline(never)
+fn check_value(mut vm: js.Vm, mut m: Marker, v: js.Value) {
+    // A value from a snapshot may carry any bits past the known tags.
+    if v.is_number() { return }
+    let tag = (v.raw >> 32).to_u16()
+    if tag > 7 {
+        m.bad += 1
+        return
+    }
+    if tag < 4 { return }
+    let at = v.payload()
+    // A string, an object, and a symbol always name a cell.
+    if at == 0 {
+        m.bad += 1
+        return
+    }
+    let bad = m.bad
+    visit(mut vm, mut m, .Check, at)
+    if m.bad != bad { return }
+    // A string or a symbol is a string cell, and a BigInt a raw bytes cell. An object value may
+    // also hold an engine's own raw or code cell, such as a closure's code in a constant.
+    let h = vm.heap.header(at)
+    if v.is_bigint() {
+        if h.kind != js.KIND_RAW || h.flags != js.RAW_BYTES || h.len % 4 != 0 || h.pad > 1 { m.bad += 1 }
+    } else if !v.is_object() && h.kind != js.KIND_STRING {
+        m.bad += 1
+    }
+}
+
+/// Whether a cell starts at `at`, below the heap's top, during a check.
+fn cell_start(vm: js.Vm, m: Marker, at: u32) -> bool {
+    assert at < vm.heap.top
+    assert at % 16 == 0
+    if !m.starts { return vm.heap.bytes[at.to_u64() + 2] == TRACED }
+    vm.marks[(at / 512).to_u64()] & (1u32 << (at / 16 % 32)) != 0
+}
+
+/// Checks that the tables of the object at `at` hold the entries its counts name. `Vm.prop`
+/// reads `count` entries past `props` without the cell's header, so a checked heap keeps them
+/// inside a props cell. A collection's `b` entries, `c` of them live, index its entries cell.
+fn check_tables(vm: js.Vm, mut m: Marker, at: u32) {
+    let o = vm.heap.obj(at)
+    if o.props != 0 && !props_fit(vm, o) { m.bad += 1 }
+    let table = match o.class {
+        .Map | .Set | .WeakMap | .WeakSet | .Registry => true,
+        _ => false,
+    }
+    if table && !entries_fit(vm, o) { m.bad += 1 }
+}
+
+fn entries_fit(vm: js.Vm, o: js.Object) -> bool {
+    if o.c > o.b { return false }
+    if o.a == 0 { return o.b == 0 }
+    if o.a % 16 != 0 || o.a < 16 || o.a >= vm.heap.top { return false }
+    let h = vm.heap.header(o.a)
+    if h.kind != js.KIND_RAW || h.flags != js.RAW_VALUES || h.size < 16 { return false }
+    o.b.to_u64() * 16 <= (h.size - 16).to_u64()
+}
+
+fn props_fit(vm: js.Vm, o: js.Object) -> bool {
+    if o.props % 16 != 0 || o.props < 16 || o.props >= vm.heap.top { return false }
+    let h = vm.heap.header(o.props)
+    if h.kind != js.KIND_RAW || h.flags != js.RAW_PROPS || h.size < 16 { return false }
+    o.count <= o.cap && o.cap.to_u64() * 16 <= (h.size - 16).to_u64()
+}

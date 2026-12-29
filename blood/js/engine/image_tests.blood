@@ -1,0 +1,137 @@
+// Realm images of random heaps: each form gives back the heap it was made from, and no damaged
+// image makes `decode_image` trap.
+namespace js.engine
+
+/// A random heap with code cells. The unused buffers are a mutable part of the realm large enough
+/// for each group of cells `js.realm.encode` codes.
+priv fn made(mut t: std.Tape, count: u64) -> js.Vm {
+    let vm = if count < 10 { js.graph_tests.small_vm() } else { js.graph_tests.new_vm(4096) }
+    for _ in 0..4 { let _ = js.graph_tests.raw(mut vm, js.RAW_BYTES, 256) }
+    let nodes = js.graph_tests.build(mut vm, mut t, count)
+    vm.realm.global = nodes[0].at
+    // Code with a line table, which both image codecs treat apart.
+    for i in 0..t.pick(4) {
+        let n = t.pick(12).to_u32()
+        let lines = js.graph_tests.raw(mut vm, js.RAW_BYTES, n * 8)
+        vm.heap.set_cell_len(lines, n * 8)
+        for k in 0..n * 2 { vm.heap.put_word(lines, k, t.pick(1000).to_u32()) }
+        let size = t.pick(40).to_u32()
+        let bytes = js.graph_tests.raw(mut vm, js.RAW_BYTES, size * 2)
+        vm.heap.set_cell_len(bytes, size)
+        for k in 0..size { vm.heap.bytes[(bytes + 16 + k).to_u64()] = js.Op.Nop.byte() }
+        let raw = js.graph_tests.raw(mut vm, js.RAW_BYTES, 0)
+        // A constant that is an object keeps the code out of the frozen part.
+        let consts = js.graph_tests.raw(mut vm, js.RAW_VALUES, 16)
+        vm.heap.set_cell_len(consts, 16)
+        for k: u32 in 0..2 { vm.heap.put_value(consts, k, js.graph_tests.any(mut t, nodes)) }
+        let code = js.graph_tests.cell(mut vm, .Code, js.CODE_SIZE - 16)
+        let c = js.Code {
+            code: bytes,
+            consts,
+            caps: raw,
+            lines,
+            name: 0,
+            nparams: 0,
+            nslots: 0,
+            ncaps: 0,
+            flags: 0,
+            stack: 0,
+            source: 0,
+            names: consts,
+            length: i.to_u16(),
+            pos: 0,
+        }
+        vm.heap.put_code(code, c)
+    }
+    vm
+}
+
+/// The heap of `vm` as an image build leaves it.
+priv fn partitioned(mut vm: js.Vm) -> Vec<u8> {
+    let scratch = std.Vec.zeroed_u8(vm.heap.top.to_u64())
+    let _ = js.gc.partition_image(mut vm, mut scratch)
+    vm.heap.bytes[0..vm.heap.top.to_u64()].to_vec()
+}
+
+/// Whether no cell below the frozen boundary refers past it, which is why no collection has to
+/// trace those cells.
+priv fn closed(vm: js.Vm) -> bool {
+    let frozen = vm.heap.u32_at(0)
+    let below = js.graph_tests.new_vm(4096)
+    if frozen <= 16 { return true }
+    below.heap.bytes.copy_from_slice(0, vm.heap.bytes, 0, frozen.to_u64())
+    below.heap.top = frozen
+    js.gc.verify(mut below)
+}
+
+@derive(Copy, Eq)
+priv enum Bug { None, Byte, Boundary }
+
+/// Runs one heap through the partition, the three image forms and `restore`.
+priv fn images(mut t: std.Tape, bug: Bug) -> bool {
+    let vm = made(mut t, 60)
+    let before = js.graph_tests.walk(vm).graph(vm)
+    let top = vm.heap.top
+    let heap = partitioned(mut vm)
+    if bug == .Boundary { vm.heap.bytes.put_u32_le(0, vm.heap.top) }
+    if vm.heap.top != top || !js.gc.verify(mut vm) || !closed(vm) { return false }
+    if js.graph_tests.walk(vm).graph(vm) != before { return false }
+    let packed = write_image(vm, false)
+    let .Some(plain) = decode_image(packed) else { return false }
+    if bug == .Byte { plain[plain.len() - 1] ^= 1 }
+    if plain != heap { return false }
+    let stored = write_image(vm, true)
+    let .Some(held) = stored_heap(stored) else { return false }
+    if held != heap { return false }
+    let .Some(small) = encode_stored_image(stored) else { return false }
+    let .Some(back) = js.realm.decode(small[IMAGE_HEADER.to_u64()..]) else { return false }
+    if back != heap { return false }
+    let copy = js.graph_tests.new_vm(4096)
+    let done = match t.pick(4) {
+        0 => try restore(mut copy, packed, .Image, []),
+        1 => try restore(mut copy, stored, .Image, heap),
+        2 => try restore(mut copy, small, .Copy(heap), heap),
+        _ => {
+            copy.heap.bytes.copy_from_slice(0, heap, 0, heap.len())
+            try restore(mut copy, stored, .Held, heap)
+        },
+    }
+    if !(done is .Ok(_)) || copy.pinned != top { return false }
+    let now: [u8] = copy.heap.bytes[0..top.to_u64()]
+    now == heap && copy.realm.to_words() == vm.realm.to_words()
+}
+
+priv fn trips(trials: u64, bug: Bug) -> verify.Proof<()> {
+    verify.check(.{ name: "image", seed: 77, trials, shrink_replays: 200 }) { mut t => images(mut t, bug) }
+}
+
+test "every form of an image gives back its heap" { trips(150, .None).assert_ok() }
+
+test "the image check catches planted defects" {
+    verify.breaks("byte", trips(100, .Byte), .{}).assert_caught()
+    verify.breaks("boundary", trips(100, .Boundary), .{}).assert_caught()
+}
+
+/// Decodes a damaged image. What comes back has the size its header names.
+priv fn damaged(mut t: std.Tape, small: bool) -> bool {
+    let vm = made(mut t, if small { 4 } else { 60 })
+    let bytes = write_image(vm, false)
+    for _ in 0..1 + t.pick(4) {
+        let at = if t.bool() { t.pick(24) } else { t.pick(bytes.len()) }
+        bytes[at] = if t.bool() { t.pick(256).to_u8() } else { bytes[at] ^ (1u8 << t.pick(8).to_u8()) }
+    }
+    if t.pick(4) == 0 { bytes.truncate(t.pick(bytes.len())) }
+    match decode_image(bytes) {
+        .Some(heap) => heap.len() == std.bytes.load_u32_le(bytes, 8),
+        .None => true,
+    }
+}
+
+test "a damaged image decodes to a heap of its size or to none" (seed: u64, mut t: std.Tape) {
+    assert damaged(mut t, true)
+}
+
+test "damaged images of larger heaps decode to their size or to none" {
+    verify.check(.{ name: "damaged", seed: 78, trials: 1200, shrink_replays: 200 }) { mut t => damaged(mut t, false) }
+        .assert_ok()
+}

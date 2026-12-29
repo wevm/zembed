@@ -1,0 +1,216 @@
+// Ports the realm images of src/zembed.zig at 6818f0cd.
+//
+// A realm image is a header of little-endian `u32` words, then the heap from offset 0 to its top.
+// The words are the magic, the format version, the heap top, the job queue's three fields, and
+// each field of `js.Realm` in declaration order. Heap cells address each other by offset, so the
+// image is the realm on any target. A build records one from a realm that `init` built, and
+// `restore` copies it, which skips running `builtins.js` for each realm. The heap's bytes follow
+// the words compressed (`js.lz`), or as they are in a stored image, whose magic is
+// `IMAGE_MAGIC_STORED`. A stored image is larger and restores with one copy: native cells embed
+// it, and a page that downloads its wasm does not.
+//
+// Difference from Zig: the heap holds the frozen region itself on every host. `restore` therefore
+// copies the whole image, or nothing when the heap already holds it (`Realm.Held`).
+namespace js.engine
+
+pub const IMAGE_MAGIC: u32 = 0x7A6A_7364
+pub const IMAGE_MAGIC_STORED: u32 = 0x7A6A_7373
+/// The offset of a stored image's heap, after its header and padding. A host that embeds the
+/// image at 16 KiB alignment holds the heap on whole pages, which it may map copy-on-write. The
+/// padding holds the compacted prelude.
+pub const STORED_HEAP_OFFSET: u32 = 32_768
+pub const IMAGE_VERSION: u32 = 15
+/// The bytes of the header: 6 words and the realm's 84 fields.
+pub const IMAGE_HEADER: u32 = 360
+
+/// `src` without each line's leading spaces and without whole-line `//` comments. A stored image
+/// keeps its prelude in the gap before `STORED_HEAP_OFFSET`, so an image's builder compiles and
+/// stores this form. The source must have no multi-line string or template.
+pub fn compact_source(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(src.len())
+    let first = true
+    let at: u64 = 0
+    while at <= src.len() {
+        let end = at
+        while end < src.len() && src[end] != '\n' { end += 1 }
+        let from = at
+        while from < end && src[from] == ' ' { from += 1 }
+        at = end + 1
+        if from + 2 <= end && src[from] == '/' && src[from + 1] == '/' { continue }
+        if !first { out.push_byte('\n') }
+        first = false
+        out.push_bytes(src[from..end])
+    }
+    out
+}
+
+fn push_header(mut out: Vec<u8>, vm: js.Vm, magic: u32) {
+    assert vm.fp == 0
+    assert vm.job_len == vm.job_head
+    out.push_u32_le(magic)
+    out.push_u32_le(IMAGE_VERSION)
+    out.push_u32_le(vm.heap.top)
+    out.push_u32_le(vm.jobs)
+    out.push_u32_le(vm.job_head)
+    out.push_u32_le(vm.job_len)
+    for w in vm.realm.to_words() { out.push_u32_le(w) }
+}
+
+/// The image of the realm `vm` holds, which `init` built and nothing has run on, compressed or
+/// stored.
+pub fn write_image(vm: js.Vm, stored: bool) -> Vec<u8> {
+    if stored { return stored_image(vm, "") }
+    let out: Vec<u8> = []
+    push_header(mut out, vm, IMAGE_MAGIC)
+    let coded = vm.heap.bytes[0..vm.heap.top.to_u64()].to_vec()
+    let ok = filter_image(mut coded, true)
+    assert ok
+    // The build pays for a longer search once. Each Wasm host loads the smaller image.
+    out.push_bytes(js.lz.compress(coded, 512))
+    out
+}
+
+/// The stored image of the realm `vm` holds, with `trailer` at the end of the padding before the
+/// heap. A setup image records its base there, at an offset that does not depend on the realm's
+/// fields.
+pub fn stored_image(vm: js.Vm, trailer: [u8]) -> Vec<u8> {
+    assert trailer.len() <= (STORED_HEAP_OFFSET - IMAGE_HEADER).to_u64()
+    let out: Vec<u8> = Vec.with_capacity<u8>((STORED_HEAP_OFFSET + vm.heap.top).to_u64())
+    push_header(mut out, vm, IMAGE_MAGIC_STORED)
+    out.resize_u8(STORED_HEAP_OFFSET.to_u64() - trailer.len(), 0)
+    out.push_bytes(trailer)
+    out.push_bytes(vm.heap.bytes[0..vm.heap.top.to_u64()])
+    out
+}
+
+/// The realm image a Wasm cell restores from `stored`, a stored `write_image`: the same header,
+/// then the heap filtered as `write_image` filters it and coded by `js.realm.encode`. None for
+/// bytes that hold no stored image, and for a realm `js.realm.encode` refuses.
+pub fn encode_stored_image(stored: [u8]) -> Option<Vec<u8>> {
+    let .Some(heap) = stored_heap(stored) else { return .None }
+    let coded = heap.to_vec()
+    if !filter_image(mut coded, true) { return .None }
+    let out: Vec<u8> = []
+    out.push_u32_le(IMAGE_MAGIC)
+    out.push_bytes(stored[4..IMAGE_HEADER.to_u64()])
+    if js.realm.encode(mut out, mut coded) { .Some(out) } else { .None }
+}
+
+/// Codes a heap's forwarding addresses and line tables as differences for LZ, or restores the
+/// exact bytes. After a collection each forwarding address equals its cell's offset, and line
+/// tables repeat distances more often than addresses. Returns false for bytes that are no heap.
+@overflow(wrap)
+fn filter_image(mut data: Vec<u8>, encode: bool) -> bool {
+    let len = data.len()
+    if len < 16 || len % 16 != 0 { return false }
+    let at: u64 = 16
+    while at < len {
+        let size = std.bytes.load_u32_le(data, at + 4).to_u64()
+        if size < 16 || size % 16 != 0 || size > len - at { return false }
+        let forward = std.bytes.load_u32_le(data, at + 8)
+        data.put_u32_le(at + 8, forward ^ at.to_u32())
+        if data[at] == js.KIND_CODE {
+            if size < js.CODE_SIZE { return false }
+            let lines = std.bytes.load_u32_le(data, at + 28).to_u64()
+            if lines > at - 16 { return false }
+            let from = lines + 16
+            let used = std.bytes.load_u32_le(data, lines + 12).to_u64()
+            if used > at - from || used % 8 != 0 { return false }
+            let pc: u32 = 0
+            let pos = std.bytes.load_u32_le(data, at + 60)
+            let i = from
+            while i < from + used {
+                let a = std.bytes.load_u32_le(data, i)
+                let b = std.bytes.load_u32_le(data, i + 4)
+                if encode {
+                    data.put_u32_le(i, a - pc)
+                    data.put_u32_le(i + 4, b - pos)
+                    pc = a
+                    pos = b
+                } else {
+                    pc += a
+                    pos += b
+                    data.put_u32_le(i, pc)
+                    data.put_u32_le(i + 4, pos)
+                }
+                i += 8
+            }
+        }
+        at += size
+    }
+    true
+}
+
+/// The heap a stored image holds, or none for a compressed or malformed image.
+pub fn stored_heap(bytes: [u8]) -> Option<[u8]> {
+    if bytes.len() < IMAGE_HEADER || std.bytes.load_u32_le(bytes, 0) != IMAGE_MAGIC_STORED { return .None }
+    let top = std.bytes.load_u32_le(bytes, 8).to_u64()
+    if bytes.len() != STORED_HEAP_OFFSET.to_u64() + top || top % 16 != 0 { return .None }
+    .Some(bytes[STORED_HEAP_OFFSET.to_u64()..])
+}
+
+/// The heap a compressed image holds, decoded, or none for any other bytes. `restore` takes it as
+/// `Realm.Copy`.
+pub fn decode_image(bytes: [u8]) -> Option<Vec<u8>> {
+    if bytes.len() < IMAGE_HEADER || std.bytes.load_u32_le(bytes, 0) != IMAGE_MAGIC { return .None }
+    let top = std.bytes.load_u32_le(bytes, 8).to_u64()
+    if top < 16 || top % 16 != 0 { return .None }
+    // A byte of LZ stands for at most 255 bytes, so a forged top allocates no more than that.
+    if top > bytes.len() * 256 { return .None }
+    let heap = std.Vec.zeroed_u8(top)
+    if !js.lz.decompress(bytes[IMAGE_HEADER.to_u64()..], mut heap.slice_mut(0, top)) { return .None }
+    if !filter_image(mut heap, false) { return .None }
+    .Some(heap)
+}
+
+/// Where `restore` takes the realm's heap from.
+pub enum Source {
+    /// The image itself: the heap of a stored one, or a compressed one's, decoded.
+    Image
+    /// Bytes an earlier `decode_image` or `js.realm.decode` of the same image returned.
+    Copy([u8])
+    /// `vm.heap` already holds the realm, as a host that copied back only the written pages left
+    /// it.
+    Held
+}
+
+@derive(Copy, Eq, Show)
+pub enum RestoreError { OutOfMemory, BadImage }
+
+/// Builds the realm of image `bytes` in `vm`. `template`, unless empty, is the realm's heap with
+/// its frozen boundary in the first word, and the collector then leaves the cells below that
+/// boundary alone.
+pub fn restore(mut vm: js.Vm, bytes: [u8], heap: Source, template: [u8]) fails { RestoreError } {
+    if bytes.len() < IMAGE_HEADER { fail .BadImage }
+    let stored = stored_heap(bytes)
+    if std.bytes.load_u32_le(bytes, 0) != IMAGE_MAGIC && stored is .None { fail .BadImage }
+    if std.bytes.load_u32_le(bytes, 4) != IMAGE_VERSION { fail .BadImage }
+    let top = std.bytes.load_u32_le(bytes, 8)
+    reset(mut vm)
+    if top > vm.heap.limit { fail .OutOfMemory }
+    let end = top.to_u64()
+    match heap {
+        .Held => {},
+        .Copy(realm) => {
+            if realm.len() != end { fail .BadImage }
+            vm.heap.bytes.copy_from_slice(0, realm, 0, end)
+        },
+        .Image => match stored {
+            .Some(realm) => { vm.heap.bytes.copy_from_slice(0, realm, 0, end) },
+            .None => {
+                let .Some(realm) = decode_image(bytes) else { fail .BadImage }
+                vm.heap.bytes.copy_from_slice(0, realm, 0, end)
+            },
+        },
+    }
+    if !bind(mut vm.heap, template, top) { fail .BadImage }
+    vm.heap.top = top
+    vm.pinned = top
+    vm.jobs = std.bytes.load_u32_le(bytes, 12)
+    vm.job_head = std.bytes.load_u32_le(bytes, 16)
+    vm.job_len = std.bytes.load_u32_le(bytes, 20)
+    let words: [u32; 84] = [0; 84]
+    for i in 0..words.len() { words[i] = std.bytes.load_u32_le(bytes, 24 + i * 4) }
+    vm.realm = js.Realm.from_words(words)
+    if vm.realm.global == 0 || top % 16 != 0 { fail .BadImage }
+}

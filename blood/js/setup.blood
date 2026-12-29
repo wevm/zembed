@@ -1,4 +1,14 @@
-// Stub of the port of src/setup.zig at 6818f0cd.
+// Ports src/setup.zig at 6818f0cd.
+//
+// Trusted setup scripts that a realm image records. An image's builder runs them on a fresh realm
+// at build time, and a cell runs them on a restored realm for a setup image. Each script runs once
+// as source 3, which has no text at runtime. Setup must stay deterministic: it fails on a clock
+// read, a random draw or a queued job, which every cell would repeat. At build time, a script that
+// starts with `// Realm initializer.` also runs for each realm the image creates.
+//
+// Difference from Zig: the engine calls no host function, so `run` serves the clock and random
+// questions itself, as Zig's `Probe.sources` does, and returns `.NeedHost` for the others. The
+// host answers `Vm.ask` and calls `proceed`.
 namespace js.setup
 
 @derive(Copy, Eq, Show)
@@ -12,28 +22,145 @@ pub enum Error {
     PendingJobs
 }
 
+/// The source id of setup scripts. Stack frames and Function.toString treat it as native.
+pub const SOURCE_ID: u32 = 3
+
+/// The fuel all scripts of one setup share. Warming the English date patterns of the Intl image
+/// takes more than 10 million units.
+pub const FUEL: u64 = 2_000_000_000
+
+/// The fuel all scripts of one setup image build share. It bounds the time a host spends on a
+/// script that never ends, about one second in Wasm.
 pub const RUNTIME_FUEL: u64 = 100_000_000
 
+/// The reads a setup made, and the state of the script that runs.
 pub struct Probe {
     clock: bool = false
     random: bool = false
     seed: u64 = 0
 }
 
+/// The stage a setup runs in. Only a build-time image keeps `// Realm initializer.` scripts for
+/// every cell, which the Intl image needs. A setup image runs them as plain scripts.
 @derive(Copy, Eq)
 pub enum Stage { Build, Runtime }
 
 @derive(Copy, Eq, Show)
-pub enum Progress { Done, NeedHost }
+pub enum Progress {
+    Done
+    /// The script waits on `Vm.ask`. The host answers it and calls `proceed`.
+    NeedHost
+}
 
+const INITIALIZER: str = "// Realm initializer.\n"
+
+/// Compiles and runs one script as source 3 on `vm`. `message` receives the syntax error or
+/// exception text.
 pub fn run(mut vm: js.Vm, script: [u8], mut probe: Probe, mut message: Vec<u8>, stage: Stage) -> Progress fails { Error } {
-    fail .ScriptFailed
+    assert vm.realm.host != 0
+    vm.serves.wall = true
+    vm.serves.monotonic = true
+    vm.serves.random = true
+    vm.serves.journal = true
+    probe.seed = vm.random_state
+    let compiled = js.execution.compile(mut vm, script, .Script, SOURCE_ID)
+    let .Value(closure) = compiled else {
+        settle(mut vm, compiled, probe, mut message)?
+        return .Done
+    }
+    if stage == .Build && script.starts_with(INITIALIZER) {
+        match try keep_initializer(mut vm, closure) {
+            .Ok(_) => {},
+            .Err(_) => { fail .OutOfMemory },
+        }
+    }
+    let global = js.Value.object(vm.realm.global)
+    let outcome = js.execution.call(mut vm, closure, global, [])
+    serve(mut vm, move outcome, mut probe, mut message)?
 }
 
+/// Continues a script that stopped with `.NeedHost`, once the host answered.
 pub fn proceed(mut vm: js.Vm, mut probe: Probe, mut message: Vec<u8>) -> Progress fails { Error } {
-    fail .ScriptFailed
+    let outcome = js.engine.proceed(mut vm)
+    serve(mut vm, move outcome, mut probe, mut message)?
 }
 
+fn keep_initializer(mut vm: js.Vm, closure: js.Value) fails { js.Error } {
+    if vm.realm.initializers == 0 {
+        let list = vm.new_array(0)?
+        vm.realm.initializers = list.payload()
+    }
+    vm.array_push(js.Value.object(vm.realm.initializers), closure)?
+}
+
+/// Answers the clock and random questions of a stopped script until it ends or asks for more.
+fn serve(mut vm: js.Vm, move first: js.execution.Outcome, mut probe: Probe, mut message: Vec<u8>) -> Progress fails { Error } {
+    let outcome = move first
+    while outcome is .Asking {
+        match vm.ask {
+            .Wall | .Monotonic => { probe.clock = true },
+            .Random => { probe.random = true },
+            _ => { return .NeedHost },
+        }
+        vm.answer = .Some(0.0)
+        outcome = js.engine.proceed(mut vm)
+    }
+    settle(mut vm, outcome, probe, mut message)?
+    .Done
+}
+
+/// Turns the outcome of a script into success or the reason it failed.
+fn settle(mut vm: js.Vm, outcome: js.execution.Outcome, probe: Probe, mut message: Vec<u8>) fails { Error } {
+    match outcome {
+        .Value(_) => {},
+        .Syntax(diagnostic) => {
+            message.push_bytes(diagnostic.message)
+            fail .InvalidScript
+        },
+        .OutOfMemory => { fail .OutOfMemory },
+        .OutOfFuel => { fail .SetupFuelExhausted },
+        .Threw(value) => {
+            push_message(mut vm, value, mut message)?
+            fail .ScriptFailed
+        },
+        .Exited | .Asking => { fail .ScriptFailed },
+    }
+    if vm.job_len != vm.job_head { fail .PendingJobs }
+    if probe.clock { fail .ClockDuringSetup }
+    if probe.random || vm.random_state != probe.seed { fail .RandomDuringSetup }
+}
+
+fn push_message(mut vm: js.Vm, value: js.Value, mut message: Vec<u8>) fails { Error } {
+    let text = value
+    if value.is_object() {
+        let name = vm.key("message") catch {
+            _ => { fail .OutOfMemory },
+        }
+        text = vm.get_prop(value, name) catch {
+            _ => js.UNDEFINED,
+        }
+    }
+    if text.is_string() { vm.heap.push_utf8(text.payload(), mut message) }
+}
+
+/// Drops the source positions of setup code, since source 3 has no text at runtime. Keeps the
+/// prelude, engine specializations and dynamically compiled sources intact.
 pub fn strip(mut vm: js.Vm) fails { Error } {
-    fail .OutOfMemory
+    let empty = vm.heap.raw_cell(js.RAW_BYTES, 0) catch {
+        _ => { fail .OutOfMemory },
+    }
+    let at: u32 = 16
+    while at < vm.heap.top {
+        if vm.heap.header(at).kind == js.KIND_CODE {
+            let c = vm.heap.code(at)
+            if c.source == SOURCE_ID && c.text == 0 {
+                c.pos = 0
+                c.text_start = 0
+                c.text_end = 0
+                c.lines = empty
+                vm.heap.put_code(at, c)
+            }
+        }
+        at += vm.heap.cell_size(at)
+    }
 }
