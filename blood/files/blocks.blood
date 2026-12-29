@@ -1,0 +1,539 @@
+// Ports `File` of src/files/blocks.zig at 6818f0cd: private file data, per specs/core/003-files.
+//
+// Only the volume owns pages. Prefix counts locate a byte or line without reading earlier
+// pages. A splice stages its boundary pages and the replacement before publication. Unchanged
+// suffix data stays in the same pages. Piece boundaries reach stored images, so each operation
+// packs and splits pages as Zig does.
+//
+// Zig streams an overwrite of 2 MiB or more past the cache and indexes it on the way. This port
+// copies it and indexes on the first text operation, which no caller can observe.
+namespace files
+
+/// Cumulative byte and newline counts relative to one movable origin. A splice near the front
+/// shifts the origin and the prefix instead of every later count. Both coordinates wrap, but
+/// their differences always fit within the file limit.
+@derive(Copy, Eq)
+pub struct Counts { bytes: u32 = 0, lines: u32 = 0 }
+
+@inline
+priv fn plus(a: Counts, b: Counts) -> Counts {
+    Counts { bytes: a.bytes.wrapping_add(b.bytes), lines: a.lines.wrapping_add(b.lines) }
+}
+
+@inline
+priv fn minus(a: Counts, b: Counts) -> Counts {
+    Counts { bytes: a.bytes.wrapping_sub(b.bytes), lines: a.lines.wrapping_sub(b.lines) }
+}
+
+@derive(Copy)
+pub struct Block { page: u32 = 0, stop: Counts = Counts {} }
+
+// A byte append can complete only the final scalar. The tail keeps that scalar's prefix across
+// pages and appends once the file has an index. A broken tail means more bytes cannot repair
+// the text.
+@derive(Copy)
+struct Tail { bytes: u32 = 0, len: u8 = 0, broken: bool = false }
+
+pub struct File {
+    revision: u32 = 0
+    /// Hard links share one file, and so its metadata.
+    meta: Meta = Meta {}
+    blocks: Vec<Block> = []
+    // Blocks before `head` are free slots that front edits fill.
+    head: u32 = 0
+    origin: Counts = Counts {}
+    indexed: bool = false
+    tail: Tail = Tail {}
+}
+
+/// Whether `data` is UTF-8 text.
+@inline
+pub fn valid_text(data: [u8]) -> bool { std.bytes.is_valid_utf8(data) }
+
+priv fn sequence_length(first: u8) -> u8 {
+    if first < 0x80 { 1 } else if first >= 0xC0 && first < 0xE0 { 2 } else if first >= 0xE0 && first < 0xF0 { 3 } else if first >= 0xF0 && first < 0xF8 { 4 } else { 0 }
+}
+
+priv fn extend_tail(tail: Tail, data: [u8]) -> Tail {
+    if tail.broken { return tail }
+    let from: u64 = 0
+    if tail.len != 0 {
+        let bytes: [u8; 4] = [0, 0, 0, 0]
+        std.bytes.store_u32_le_slice(mut bytes, 0, tail.bytes)
+        let width = sequence_length(bytes[0])
+        assert tail.len < width
+        let len = tail.len
+        while len < width && from < data.len() {
+            bytes[len.to_u64()] = data[from]
+            len += 1
+            from += 1
+        }
+        if len < width { return Tail { bytes: std.bytes.load_u32_le(bytes, 0), len } }
+        if !valid_text(bytes[0..width.to_u64()]) { return Tail { broken: true } }
+    }
+    let rest = data[from..]
+    if valid_text(rest) { return Tail {} }
+    let n: u64 = 1
+    while n <= 3 && n <= rest.len() {
+        let start = rest.len() - n
+        let width = sequence_length(rest[start]).to_u64()
+        if width == 0 {
+            n += 1
+            continue
+        }
+        if n >= width || !valid_text(rest[0..start]) { return Tail { broken: true } }
+        let bytes: [u8; 4] = [0, 0, 0, 0]
+        for i in 0..n { bytes[i] = rest[start + i] }
+        return Tail { bytes: std.bytes.load_u32_le(bytes, 0), len: n.to_u8() }
+    }
+    Tail { broken: true }
+}
+
+/// The blocks in use.
+@inline
+pub fn File.count(f: File) -> u32 { f.blocks.len().to_u32() - f.head }
+
+@inline
+priv fn stop_at(f: File, i: u32) -> Counts {
+    if i == 0 { f.origin } else { f.blocks[(f.head + i - 1).to_u64()].stop }
+}
+
+// The byte offset of block `i`, or the size when `i` is the count.
+@inline
+priv fn offset_at(f: File, i: u32) -> u32 { stop_at(f, i).bytes.wrapping_sub(f.origin.bytes) }
+
+@inline
+priv fn lines_at(f: File, i: u32) -> u32 { stop_at(f, i).lines.wrapping_sub(f.origin.lines) }
+
+@inline
+priv fn page_of(f: File, i: u32) -> u32 { f.blocks[(f.head + i).to_u64()].page }
+
+@inline
+priv fn length_at(f: File, i: u32) -> u32 { stop_at(f, i + 1).bytes.wrapping_sub(stop_at(f, i).bytes) }
+
+@inline
+pub fn File.size(f: File) -> u32 { offset_at(f, f.count()) }
+
+/// The bytes of block `i`.
+@inline
+pub fn File.piece(f: File, s: view Space, i: u32) -> [u8] from { s } { s.bytes(page_of(f, i), 0, length_at(f, i)) }
+
+pub fn File.discard(mut f: File, mut s: Space) {
+    assert s.live >= f.count()
+    s.live -= f.count()
+    release_pages(mut s, f.blocks, f.head.to_u64(), f.blocks.len())
+    f = File {}
+}
+
+pub fn File.truncate(mut f: File, mut s: Space, len: u32) fails { Error } {
+    if len > MAX_FILE { fail .Limit }
+    let size = f.size()
+    let kept = if len < size { len } else { size }
+    gather(f, mut s, 0, kept)
+    let data: Vec<u8> = []
+    std.mem.swap(mut data, mut s.scratch)
+    data.resize_u8(len.to_u64(), 0)
+    let done = try f.overwrite(mut s, data)
+    std.mem.swap(mut data, mut s.scratch)
+    match done {
+        .Ok(_) => (),
+        .Err(e) => fail e,
+    }
+    assert f.size() == len
+}
+
+// Copies `start..end` into the scratch.
+priv fn gather(f: File, mut s: Space, start: u32, end: u32) {
+    let out: Vec<u8> = []
+    std.mem.swap(mut out, mut s.scratch)
+    out.clear()
+    if start != end { push_range(f, s, start, end, mut out) }
+    std.mem.swap(mut out, mut s.scratch)
+}
+
+priv fn push_range(f: File, s: Space, start: u32, end: u32, mut out: Vec<u8>) {
+    let len = end - start
+    out.reserve(len.to_u64())
+    let i = locate_byte(f, start)
+    let pos = start
+    while pos < end {
+        let run = run_at(f, mut i, pos, end)
+        out.push_bytes(s.bytes(page_of(f, run.block), run.offset, run.len))
+        pos += run.len
+    }
+}
+
+@derive(Copy)
+struct Span { block: u32, offset: u32, len: u32 }
+
+// The longest run of adjacent pages from `pos` in block `i` to `end`. Moves `i` past it.
+@inline
+priv fn run_at(f: File, mut i: u32, pos: u32, end: u32) -> Span {
+    let block = i
+    let offset = pos - offset_at(f, i)
+    let page = page_of(f, i)
+    i += 1
+    let stop = offset_at(f, i)
+    // Only a page filled to its end adjoins the next, and slabs never adjoin.
+    while stop < end && (stop - pos + offset) & 4095 == 0 {
+        let want = page + ((stop - pos + offset) >> 12)
+        if page_of(f, i) != want || want & 63 == 0 { break }
+        i += 1
+        stop = offset_at(f, i)
+    }
+    Span { block, offset, len: (if stop < end { stop } else { end }) - pos }
+}
+
+/// Lends `start..end`. A borrow of one span returns the pages themselves, and one of several
+/// gathers them in the scratch.
+pub fn File.range(f: File, mut s: Space, start: u32, end: u32, output: Output) -> Data fails { Error } {
+    assert start <= end
+    match output {
+        .Borrow => {
+            if start == end { return .None }
+            let i = locate_byte(f, start)
+            let run = run_at(f, mut i, start, end)
+            if run.len == end - start {
+                return .Page { page: page_of(f, run.block), offset: run.offset, len: run.len }
+            }
+            gather(f, mut s, start, end)
+            .Scratch(end - start)
+        },
+        .Runs => list_runs(f, mut s, start, end),
+        .Within(most) => {
+            if start == end { return .None }
+            if end - start > most { fail .Limit }
+            list_runs(f, mut s, start, end)
+        },
+    }
+}
+
+priv fn list_runs(f: File, mut s: Space, start: u32, end: u32) -> Data {
+    s.runs.clear()
+    let i: u32 = if start == end { 0 } else { locate_byte(f, start) }
+    let pos = start
+    while pos < end {
+        let run = run_at(f, mut i, pos, end)
+        s.runs.push(.Page { page: page_of(f, run.block), offset: run.offset, len: run.len })
+        pos += run.len
+    }
+    .Runs
+}
+
+/// Adds a page that holds `data`. Preserves piece boundaries across a restore: packing at
+/// absolute offsets would change every later digest after one insertion near the front.
+pub fn File.restore_piece(mut f: File, mut s: Space, data: [u8]) fails { Error } {
+    let page = restored(mut f, mut s, data.len())?
+    write_page(mut s, page, 0, data)
+}
+
+priv fn restore_page(mut f: File, mut s: Space, from: u32, len: u32) fails { Error } {
+    let page = restored(mut f, mut s, len.to_u64())?
+    copy_page(mut s, page, 0, from, 0, len)
+}
+
+priv fn restored(mut f: File, mut s: Space, len: u64) -> u32 fails { Error } {
+    let size = f.size()
+    if s.live == MAX_PAGES || len == 0 || len > PAGE || len > (MAX_FILE - size).to_u64() { fail .Limit }
+    assert !f.indexed
+    assert f.head == 0
+    let page = take_page(mut s)
+    f.blocks.push(Block { page, stop: Counts { bytes: size + len.to_u32(), lines: 0 } })
+    s.live += 1
+    page
+}
+
+// The first block that ends past the zero-based `position`.
+priv fn locate_byte(f: File, position: u32) -> u32 {
+    let hi = f.count()
+    // A packed prefix has no holes. Short pages can only move the answer right.
+    let lo = position >> 12
+    if lo == hi || offset_at(f, lo + 1) > position { return lo }
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if offset_at(f, mid + 1) <= position { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn locate_line(f: File, position: u32) -> u32 {
+    let lo: u32 = 0
+    let hi = f.count()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if lines_at(f, mid + 1) <= position { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+pub fn File.line_count(f: File, s: Space) -> u32 {
+    let count = f.count()
+    if count == 0 { return 0 }
+    let last = f.piece(s, count - 1)
+    lines_at(f, count) + (if last[last.len() - 1] != '\n' { 1 } else { 0 })
+}
+
+/// The byte offset after `n` complete lines, or the size.
+pub fn File.after(f: File, s: Space, n: u32) -> u32 {
+    if n == 0 { return 0 }
+    let i = locate_line(f, n - 1)
+    if i == f.count() { return f.size() }
+    let data = f.piece(s, i)
+    let left = n - lines_at(f, i)
+    assert left > 0
+    if left == lines_at(f, i + 1) - lines_at(f, i) && data[data.len() - 1] == '\n' { return offset_at(f, i + 1) }
+    let base = page_of(f, i).to_u64() * RANKS
+    let bucket: u64 = 0
+    while s.ranks[base + bucket].to_u32() < left { bucket += 1 }
+    if bucket != 0 { left -= s.ranks[base + bucket - 1].to_u32() }
+    let pos = bucket * STRIDE
+    while left > 0 {
+        while data[pos] != '\n' { pos += 1 }
+        pos += 1
+        left -= 1
+    }
+    offset_at(f, i) + pos.to_u32()
+}
+
+priv fn index_file(mut f: File, mut s: Space) {
+    assert f.origin.bytes == 0 && f.origin.lines == 0
+    let tail = Tail {}
+    let breaks: u32 = 0
+    for i in 0..f.count() {
+        let page = page_of(f, i)
+        let len = length_at(f, i)
+        breaks += index_range(mut s, page, 0, len)
+        if !tail.broken { tail = extend_tail(tail, s.bytes(page, 0, len)) }
+        f.blocks[(f.head + i).to_u64()].stop.lines = breaks
+    }
+    f.tail = tail
+    f.indexed = true
+}
+
+/// Fails with `InvalidText` unless the file is UTF-8.
+pub fn File.check_text(mut f: File, mut s: Space) fails { Error } {
+    if !f.indexed { index_file(mut f, mut s) }
+    if f.tail.broken || f.tail.len != 0 { fail .InvalidText }
+}
+
+// Moves the blocks to the front of the table.
+priv fn compact(mut f: File) {
+    if f.head == 0 { return }
+    let n = f.count().to_u64()
+    f.blocks.copy_within(0, f.head.to_u64(), n)
+    f.blocks.truncate(n)
+    f.head = 0
+}
+
+pub fn File.overwrite(mut f: File, mut s: Space, data: [u8]) fails { Error } {
+    assert data.len() <= MAX_FILE.to_u64()
+    let len = data.len().to_u32()
+    let count = (len + 4095) >> 12
+    let old = f.count()
+    if count > old {
+        if s.live - old + count > MAX_PAGES { fail .Limit }
+        // Repeated front deletions followed by whole writes must not grow the head.
+        compact(mut f)
+        f.blocks.reserve((count - old).to_u64())
+        for _ in old..count {
+            let page = take_page(mut s)
+            f.blocks.push(Block { page })
+        }
+    } else {
+        let from = (f.head + count).to_u64()
+        release_pages(mut s, f.blocks, from, f.blocks.len())
+        f.blocks.truncate(from)
+    }
+    s.live = s.live - old + count
+    f.origin = Counts {}
+    // The first text operation counts the lines.
+    f.indexed = false
+    f.tail = Tail {}
+    let i: u32 = 0
+    while i < count {
+        let first = i
+        let page = page_of(f, i)
+        while i < count {
+            let end = if i + 1 == count { len } else { (i + 1) << 12 }
+            f.blocks[(f.head + i).to_u64()].stop = Counts { bytes: end, lines: 0 }
+            i += 1
+            if i == count { break }
+            let next = page_of(f, i)
+            if next != page + (i - first) || next & 63 == 0 { break }
+        }
+        let start = (first << 12).to_u64()
+        let end = stop_at(f, i).bytes.to_u64()
+        write_page(mut s, page, 0, data[start..end])
+    }
+}
+
+/// Whether `pos` starts a line or ends the file.
+pub fn File.boundary(f: File, s: Space, pos: u32) -> bool {
+    if pos == 0 || pos == f.size() { return true }
+    let i = locate_byte(f, pos - 1)
+    f.piece(s, i)[(pos - 1 - offset_at(f, i)).to_u64()] == '\n'
+}
+
+pub fn File.append(mut f: File, mut s: Space, data: [u8]) fails { Error } {
+    let n = f.count()
+    let size = f.size()
+    if data.len() > (MAX_FILE - size).to_u64() { fail .Limit }
+    if data.len() == 0 { return }
+    let from: u32 = if n > 0 { length_at(f, n - 1) } else { 4096 }
+    // No snapshot shares this private tail. Extending its unused space cannot change published
+    // bytes.
+    if data.len() <= PAGE - from.to_u64() {
+        let last = f.blocks.len() - 1
+        let page = f.blocks[last].page
+        write_page(mut s, page, from, data)
+        let len = data.len().to_u32()
+        let lines: u32 = if f.indexed { index_range(mut s, page, from, from + len) } else { 0 }
+        f.blocks[last].stop = plus(f.blocks[last].stop, Counts { bytes: len, lines })
+    } else {
+        f.splice(mut s, size, size, data)?
+    }
+    if f.indexed && !f.tail.broken { f.tail = extend_tail(f.tail, data) }
+}
+
+/// Replaces `old_len` bytes at `at`. A private page has one owner. An equal-width edit without
+/// line breaks leaves every index intact, so it touches only the matched bytes.
+pub fn File.edit(mut f: File, mut s: Space, at: u32, old: [u8], new: [u8]) fails { Error } {
+    assert old.len() > 0
+    let end = at + old.len().to_u32()
+    assert end <= f.size()
+    if old.len() == new.len() && !has_byte(old, '\n') && !has_byte(new, '\n') {
+        let i = locate_byte(f, at)
+        if end <= offset_at(f, i + 1) {
+            write_page(mut s, page_of(f, i), at - offset_at(f, i), new)
+            return
+        }
+    }
+    f.splice(mut s, at, end, new)?
+}
+
+@derive(Copy)
+struct Kept { page: u32 = 0, offset: u32 = 0, len: u32 = 0 }
+
+pub fn File.splice(mut f: File, mut s: Space, start: u32, end: u32, data: [u8]) fails { Error } {
+    let size = f.size()
+    assert start <= end
+    assert end <= size
+    if data.len() > (MAX_FILE - (size - (end - start))).to_u64() { fail .Limit }
+    let n = f.count()
+    let first = locate_byte(f, start)
+    if first > 0 && start == offset_at(f, first) && length_at(f, first - 1) < 4096 { first -= 1 }
+    let last: u32 = if end == 0 { 0 } else { locate_byte(f, end - 1) + 1 }
+    let base = offset_at(f, first)
+    let prefix = Kept {}
+    if base != start { prefix = Kept { page: page_of(f, first), offset: 0, len: start - base } }
+    let suffix = Kept {}
+    if offset_at(f, last) != end {
+        suffix = Kept { page: page_of(f, last - 1), offset: end - offset_at(f, last - 1), len: offset_at(f, last) - end }
+    }
+    // Pack a short neighbor so repeated one-byte growth never strands one page per edit.
+    let len = prefix.len + data.len().to_u32() + suffix.len
+    let neighbor = Kept {}
+    if last < n && len & 4095 != 0 && length_at(f, last) < 4096 {
+        neighbor = Kept { page: page_of(f, last), offset: 0, len: length_at(f, last) }
+        len += neighbor.len
+        last += 1
+    }
+    let count = (len + 4095) >> 12
+    let removed = last - first
+    if s.live - removed + count > MAX_PAGES { fail .Limit }
+
+    let stage = Stage { total: stop_at(f, first) }
+    let fresh: Vec<Block> = []
+    std.mem.swap(mut fresh, mut s.fresh)
+    fresh.clear()
+    stage_kept(mut stage, mut fresh, mut s, prefix)
+    stage_data(mut stage, mut fresh, mut s, data)
+    stage_kept(mut stage, mut fresh, mut s, suffix)
+    stage_kept(mut stage, mut fresh, mut s, neighbor)
+    assert fresh.len().to_u32() == count
+    let delta = minus(stage.total, stop_at(f, last))
+
+    let head = f.head
+    release_pages(mut s, f.blocks, (head + first).to_u64(), (head + last).to_u64())
+    let front = first + count < n - last && count <= head + removed
+    if front {
+        let moved = head + removed - count
+        f.blocks.copy_within(moved.to_u64(), head.to_u64(), first.to_u64())
+        f.head = moved
+    } else {
+        // Exhaust spare slots at both ends before growing the table.
+        if (head + n - removed + count).to_u64() > f.blocks.cap() { compact(mut f) }
+        make_room(mut f.blocks, (f.head + first).to_u64(), removed.to_u64(), count.to_u64())
+    }
+    let at = (f.head + first).to_u64()
+    for i in 0..fresh.len() { f.blocks[at + i] = fresh[i] }
+    std.mem.swap(mut fresh, mut s.fresh)
+    s.live = s.live - removed + count
+    if first + count < n - last {
+        f.origin = minus(f.origin, delta)
+        for i in f.head.to_u64()..at + count.to_u64() { f.blocks[i].stop = minus(f.blocks[i].stop, delta) }
+    } else if delta.bytes != 0 || delta.lines != 0 {
+        for i in at + count.to_u64()..f.blocks.len() { f.blocks[i].stop = plus(f.blocks[i].stop, delta) }
+    }
+}
+
+// Replaces `removed` slots at `at` with room for `count`.
+priv fn make_room(mut blocks: Vec<Block>, at: u64, removed: u64, count: u64) {
+    let tail = blocks.len() - at - removed
+    if count > removed {
+        for _ in removed..count { blocks.push(Block {}) }
+        blocks.copy_within(at + count, at + removed, tail)
+    } else if count < removed {
+        blocks.copy_within(at + count, at + removed, tail)
+        blocks.truncate(at + count + tail)
+    }
+}
+
+@derive(Copy)
+struct Stage { total: Counts, pos: u32 = 0 }
+
+// The next staged page with room, and its fill.
+@inline
+priv fn stage_page(stage: Stage, mut fresh: Vec<Block>, mut s: Space) -> u32 {
+    if stage.pos & 4095 == 0 {
+        let page = take_page(mut s)
+        fresh.push(Block { page })
+    }
+    fresh[fresh.len() - 1].page
+}
+
+@inline
+priv fn staged(mut stage: Stage, mut fresh: Vec<Block>, mut s: Space, page: u32, len: u32) {
+    let offset = stage.pos & 4095
+    let lines = index_range(mut s, page, offset, offset + len)
+    stage.total = plus(stage.total, Counts { bytes: len, lines })
+    stage.pos += len
+    let at = fresh.len() - 1
+    fresh[at].stop = stage.total
+}
+
+priv fn stage_data(mut stage: Stage, mut fresh: Vec<Block>, mut s: Space, data: [u8]) {
+    let at: u64 = 0
+    while at < data.len() {
+        let page = stage_page(stage, mut fresh, mut s)
+        let offset = stage.pos & 4095
+        let len = (4096 - offset).to_u64()
+        if len > data.len() - at { len = data.len() - at }
+        write_page(mut s, page, offset, data[at..at + len])
+        staged(mut stage, mut fresh, mut s, page, len.to_u32())
+        at += len
+    }
+}
+
+priv fn stage_kept(mut stage: Stage, mut fresh: Vec<Block>, mut s: Space, kept: Kept) {
+    let at: u32 = 0
+    while at < kept.len {
+        let page = stage_page(stage, mut fresh, mut s)
+        let offset = stage.pos & 4095
+        let len = 4096 - offset
+        if len > kept.len - at { len = kept.len - at }
+        copy_page(mut s, page, offset, kept.page, kept.offset + at, len)
+        staged(mut stage, mut fresh, mut s, page, len)
+        at += len
+    }
+}

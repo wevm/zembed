@@ -1,0 +1,493 @@
+// Ports the change records of src/files/overlay.zig at 6818f0cd: what an overlay changed, the
+// merge of a Hand's changes, and their staged apply.
+namespace files
+
+/// One mount's edits. Paths are absolute below the mount, and each list is sorted. Apply them in
+/// this order: the deletions outside every move's `to`, then the moves, then the other
+/// deletions, then directories, modes, files and links.
+pub struct Changes {
+    /// Each file the overlay wrote, with its bytes and permission bits.
+    files: Vec<ChangedFile> = []
+    /// Each directory the overlay made that the backend lacks.
+    directories: Vec<Vec<u8>> = []
+    /// Each path the overlay removed from the backend's view, with everything below it.
+    deleted: Vec<Vec<u8>> = []
+    /// Each symbolic link the overlay made, with its target.
+    links: Vec<ChangedLink> = []
+    /// Each directory whose permission bits differ from the backend's, or from 0o755 for a
+    /// directory the overlay made.
+    modes: Vec<ChangedMode> = []
+    /// Each directory a rename moved: the overlay shows the backend's `from` at `to`.
+    moved: Vec<Moved> = []
+    /// The revision the backend serves when the edits were read, or none.
+    version: Option<Vec<u8>> = .None
+}
+
+pub struct ChangedFile { path: Vec<u8>, data: Vec<u8>, mode: u32 = 0x1A4 }
+pub struct ChangedLink { path: Vec<u8>, target: Vec<u8> }
+pub struct ChangedMode { path: Vec<u8>, mode: u32 }
+pub struct Moved { from: Vec<u8>, to: Vec<u8> }
+
+/// The paths a Hand changed against its base, or the paths where the Hand and this overlay both
+/// changed the base differently. Both lists are sorted.
+pub struct Merge {
+    changed: Vec<Vec<u8>> = []
+    conflicts: Vec<Vec<u8>> = []
+    /// The backend's revision.
+    version: Option<Vec<u8>> = .None
+    /// Set when the backend's revision differs from the Hand's or the base's.
+    moved: bool = false
+}
+
+/// The backend's revision, or none when the backend names none.
+pub fn Overlay.lower_version(o: Overlay) -> Option<Vec<u8>> needs { Host } fails { Error } {
+    if !o.version { return .None }
+    let out: Vec<u8> = []
+    match try Host.version(o.lower, mut out) {
+        .Ok(_) => .Some(out),
+        .Err(e) => {
+            if e != .NotFound { fail e }
+            .None
+        },
+    }
+}
+
+/// The edits so far. A whiteout under a directory the volume made again lists the directory in
+/// `deleted` and `directories`, so applying deletions first, then directories, then files,
+/// rebuilds the same view.
+pub fn Overlay.changes(mut o: Overlay) -> Changes needs { Host } fails { Error } {
+    let out = Changes {}
+    let cells: Vec<Cell> = []
+    let i = names_next(o.upper.names, 0)
+    while i < o.upper.names.marks.len() {
+        cells.push(o.upper.names.cells[i])
+        i = names_next(o.upper.names, i + 1)
+    }
+    for cell in cells {
+        let key = slice_of(o.upper.text, cell.name).to_vec()
+        let dir = cell.slot >= DIR
+        if below(WHITEOUTS, key) {
+            if mark_slot(o, cell.slot) == .Whiteout { out.deleted.push(key[ROOT_LEN..].to_vec()) }
+            continue
+        }
+        if below(REDIRECTS, key) {
+            if dir { continue }
+            let pair = redirect_pair(mut o, key)?
+            out.moved.push(Moved { from: pair.lower, to: pair.shown })
+            continue
+        }
+        if !below(FILES, key) { continue }
+        let path = key[ROOT_LEN..].to_vec()
+        let own = edit(mut o, Request { op: .Lstat, path: key })?
+        let mode = own.meta.mode & PERMISSIONS
+        if dir {
+            let st = lower_stat(mut o, path, true)?
+            let base = DIRECTORY_PERMISSIONS
+            let made = true
+            if st is .Some(found) && found.kind == .Directory {
+                made = false
+                base = found.mode ?? DIRECTORY_PERMISSIONS
+            }
+            if made { out.directories.push(path.clone()) }
+            if mode != base { out.modes.push(ChangedMode { path, mode }) }
+            continue
+        }
+        let link = own.meta.is_link()
+        let op: Operation = if link { .Readlink } else { .Read }
+        let reply = edit(mut o, Request { op, path: key, end: TOP, output: .Runs })?
+        let data: Vec<u8> = []
+        o.upper.append_data(reply, mut data)
+        if link { out.links.push(ChangedLink { path, target: data }) } else { out.files.push(ChangedFile { path, data, mode }) }
+    }
+    out.files.sort_unstable_by { a, b => std.bytes.cmp(a.path, b.path) }
+    out.directories.sort_unstable_by { a, b => std.bytes.cmp(a, b) }
+    out.deleted.sort_unstable_by { a, b => std.bytes.cmp(a, b) }
+    out.links.sort_unstable_by { a, b => std.bytes.cmp(a.path, b.path) }
+    out.modes.sort_unstable_by { a, b => std.bytes.cmp(a.path, b.path) }
+    out.moved.sort_unstable_by { a, b => std.bytes.cmp(a.to, b.to) }
+    out.version = o.lower_version()?
+    out
+}
+
+priv fn valid(path: [u8]) fails { Error } {
+    if !is_plain(path) { fail .InvalidPath }
+}
+
+priv fn valid_record(record: Changes) fails { Error } {
+    for path in record.deleted { valid(path)? }
+    for path in record.directories { valid(path)? }
+    for file in record.files { valid(file.path)? }
+    for link in record.links { valid(link.path)? }
+    for entry in record.modes { valid(entry.path)? }
+    for m in record.moved {
+        valid(m.from)?
+        valid(m.to)?
+    }
+    for link in record.links {
+        if link.target.len() == 0 || link.target.len() > MAX_PATH { fail .InvalidPath }
+    }
+}
+
+// Whether a move's target holds `path` below it.
+priv fn moved_under(moved: [Moved], path: [u8]) -> bool {
+    for m in moved { if below(m.to, path) { return true } }
+    false
+}
+
+/// Edits the view as `record` describes, in the order `Changes` names. The backend never
+/// changes. A path that is not absolute and canonical, or names the root, fails with
+/// `InvalidPath` before any edit.
+pub fn Overlay.apply_changes(mut o: Overlay, record: Changes) needs { Host } fails { Error } {
+    valid_record(record)?
+    for pass in 0u32..2 {
+        if pass == 1 {
+            for m in record.moved { show_moved(mut o, m.to, m.from)? }
+        }
+        for path in record.deleted {
+            if moved_under(record.moved, path) != (pass == 1) { continue }
+            let st = lower_stat(mut o, path, true)?
+            edit_at(mut o, FILES, path, Request { op: .Remove, path: b"", whole: true, start: 1 })?
+            if st is .Some(_) { whiteout(mut o, path)? }
+        }
+    }
+    for path in record.directories { make_directories(mut o, path, true)? }
+    for entry in record.modes {
+        let slot = upper_slot(mut o, entry.path)?
+        if slot == ABSENT { make_directories(mut o, entry.path, true)? }
+        set_mode(mut o, entry.path, entry.mode)?
+    }
+    for file in record.files {
+        o.write(file.path, file.data)?
+        set_mode(mut o, file.path, file.mode)?
+    }
+    for link in record.links { make_link(mut o, link.path, link.target)? }
+}
+
+@derive(Copy, Eq)
+enum Shown {
+    Lower
+    Gone
+    Directory
+    File
+    Link
+    Moved
+}
+
+// What a record shows at one path. `Lower` shows the backend's entry, if any, and `Moved` the
+// backend's directory at the data. An opaque entry was made again under a deletion of the path
+// or a directory above it, so it hides whatever the backend holds below it.
+struct State {
+    kind: Shown
+    covered: bool = false
+    /// A file's bytes, a link's target or a move's source.
+    data: [u8] = b""
+    /// A file's permission bits, or a directory's when they changed.
+    mode: Option<u32> = .None
+}
+
+priv fn same_state(a: State, b: State) -> bool {
+    a.kind == b.kind && a.covered == b.covered && a.mode == b.mode && a.data == b.data
+}
+
+// Whether applying the state starts by removing the path and hiding the backend's.
+priv fn hides(s: State) -> bool { s.kind == .Gone || s.covered }
+
+// A record with the order of each list, so each lookup is a binary search. A record from
+// outside can name a path twice. The heap sort and the search below then pick Zig's entry.
+struct Sorted {
+    files: Vec<u32>
+    directories: Vec<u32>
+    deleted: Vec<u32>
+    links: Vec<u32>
+    modes: Vec<u32>
+    moved: Vec<u32>
+}
+
+priv fn order_by(n: u64, less: (u32, u32) -> bool) -> Vec<u32> {
+    let order: Vec<u32> = Vec.with_capacity(n)
+    for i in 0..n.to_u32() { order.push(i) }
+    heap_sort(mut order, less)
+    order
+}
+
+priv fn sorted_of(c: Changes) -> Sorted {
+    Sorted {
+        files: order_by(c.files.len()) { a, b => name_less(c.files[a.to_u64()].path, c.files[b.to_u64()].path) }
+        directories: order_by(c.directories.len()) { a, b => name_less(c.directories[a.to_u64()], c.directories[b.to_u64()]) }
+        deleted: order_by(c.deleted.len()) { a, b => name_less(c.deleted[a.to_u64()], c.deleted[b.to_u64()]) }
+        links: order_by(c.links.len()) { a, b => name_less(c.links[a.to_u64()].path, c.links[b.to_u64()].path) }
+        modes: order_by(c.modes.len()) { a, b => name_less(c.modes[a.to_u64()].path, c.modes[b.to_u64()].path) }
+        moved: order_by(c.moved.len()) { a, b => name_less(c.moved[a.to_u64()].to, c.moved[b.to_u64()].to) }
+    }
+}
+
+const NOWHERE: u64 = 0xFFFFFFFF
+
+// The binary search of Zig 0.17.1 (lib/std/sort.zig): the index in the record, or NOWHERE.
+priv fn search(order: [u32], compare: u64 -> Ordering) -> u64 {
+    let low: u64 = 0
+    let high = order.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        let at = order[mid].to_u64()
+        match compare(at) {
+            .Equal => return at,
+            .Greater => { low = mid + 1 },
+            .Less => { high = mid },
+        }
+    }
+    NOWHERE
+}
+
+priv fn moved_at(c: Changes, s: Sorted, path: [u8]) -> u64 { search(s.moved) { i => std.bytes.cmp(path, c.moved[i].to) } }
+
+priv fn deletes(c: Changes, s: Sorted, path: [u8]) -> bool {
+    search(s.deleted) { i => std.bytes.cmp(path, c.deleted[i]) } != NOWHERE
+}
+
+// Whether the record deletes `path` or a directory above it, below any move's target.
+priv fn covers(c: Changes, s: Sorted, path: [u8]) -> bool {
+    let end = path.len()
+    while end > 0 {
+        if deletes(c, s, path[0..end]) { return true }
+        end = last_slash(path[0..end])
+        if end > 0 && moved_at(c, s, path[0..end]) != NOWHERE { return false }
+    }
+    false
+}
+
+// A file, link or directory the record names wins over a deletion above it, since a record lists
+// deletions first and then the entries made again. Under a deletion it is opaque, so the
+// backend's entries below it stay hidden.
+priv fn state_at(c: Changes, s: Sorted, path: [u8]) -> State from { c } {
+    let source = moved_at(c, s, path)
+    if source != NOWHERE { return State { kind: .Moved, data: c.moved[source].from } }
+    let covered = covers(c, s, path)
+    let file = search(s.files) { i => std.bytes.cmp(path, c.files[i].path) }
+    if file != NOWHERE { return State { kind: .File, covered, data: c.files[file].data, mode: .Some(c.files[file].mode) } }
+    let link = search(s.links) { i => std.bytes.cmp(path, c.links[i].path) }
+    if link != NOWHERE { return State { kind: .Link, covered, data: c.links[link].target } }
+    let entry = search(s.modes) { i => std.bytes.cmp(path, c.modes[i].path) }
+    let mode: Option<u32> = if entry != NOWHERE { .Some(c.modes[entry].mode) } else { .None }
+    let made = search(s.directories) { i => std.bytes.cmp(path, c.directories[i]) }
+    if made != NOWHERE { return State { kind: .Directory, covered, mode } }
+    if covered { return State { kind: .Gone } }
+    State { kind: .Lower, mode }
+}
+
+priv fn collect(c: Changes, mut out: Vec<Vec<u8>>) {
+    for file in c.files { out.push(file.path.clone()) }
+    for path in c.directories { out.push(path.clone()) }
+    for path in c.deleted { out.push(path.clone()) }
+    for link in c.links { out.push(link.path.clone()) }
+    for entry in c.modes { out.push(entry.path.clone()) }
+    for m in c.moved { out.push(m.to.clone()) }
+}
+
+/// Compares a Hand's edits with the base it started from and with this overlay's own edits, path
+/// by path. A path the Hand left as the base showed it never changes, so a newer edit here
+/// survives. A path the base named and the Hand's edits omit returns to the backend's view, which
+/// drops a file the Hand removed. Changes nothing.
+pub fn Overlay.merge(mut o: Overlay, theirs: Changes, base: Changes) -> Merge needs { Host } fails { Error } {
+    valid_record(theirs)?
+    valid_record(base)?
+    let current = o.lower_version()?
+    if differs(theirs.version, current) || differs(base.version, current) { return Merge { version: current, moved: true } }
+    let own = o.changes()?
+    let t = sorted_of(theirs)
+    let b = sorted_of(base)
+    let s = sorted_of(own)
+    let paths: Vec<Vec<u8>> = []
+    collect(theirs, mut paths)
+    collect(base, mut paths)
+    collect(own, mut paths)
+    paths.sort_unstable_by { x, y => std.bytes.cmp(x, y) }
+    let out = Merge { version: current }
+    for i in 0..paths.len() {
+        if i != 0 && paths[i - 1] == paths[i] { continue }
+        let path: [u8] = paths[i]
+        let was = state_at(base, b, path)
+        let next = state_at(theirs, t, path)
+        if same_state(next, was) { continue }
+        let ours = state_at(own, s, path)
+        if same_state(ours, next) { continue }
+        if same_state(ours, was) { out.changed.push(path.to_vec()) } else { out.conflicts.push(path.to_vec()) }
+    }
+    out
+}
+
+priv fn differs(pin: Option<Vec<u8>>, current: Option<Vec<u8>>) -> bool {
+    match pin {
+        .None => false,
+        .Some(expected) => match current {
+            .None => true,
+            .Some(own) => own != expected,
+        },
+    }
+}
+
+/// Sets each path `merge` returned as changed to the state `theirs` shows, all at once. The edits
+/// go to a copy of the private volume, which replaces it only after every edit and the store's
+/// single commit succeed. Any failure leaves the old volume, and a failed commit also fences the
+/// store's owner, whose restore reads the old or new tree.
+pub fn Overlay.apply_merged(mut o: Overlay, theirs: Changes, changed: [Vec<u8>], note: [u8; 32]) needs { Host } fails { Error } {
+    let image: Vec<u8> = []
+    if (try pack(o.upper, mut image)) is .Err(_) { fail .Storage }
+    let staged = Volume.new()
+    match try unpack(mut staged, image) {
+        .Ok(used) => assert used == image.len(),
+        .Err(_) => fail .Storage,
+    }
+    // The helpers edit `upper`, so the copy stands in for it until the edits finish.
+    std.mem.swap(mut o.upper, mut staged)
+    let commits = o.commits
+    o.commits = false
+    let result = try stage_merge(mut o, theirs, changed, commits, note)
+    o.commits = commits
+    match result {
+        .Ok(_) => (),
+        .Err(e) => {
+            std.mem.swap(mut o.upper, mut staged)
+            fail e
+        },
+    }
+}
+
+priv fn stage_merge(mut o: Overlay, theirs: Changes, changed: [Vec<u8>], commits: bool, note: [u8; 32]) needs { Host } fails { Error } {
+    let t = sorted_of(theirs)
+    // Removals, whiteouts and moves come first, in path order, as in `apply_changes`, so a move
+    // shows its directory before a deletion below it.
+    for path in changed { clear_state(mut o, path, state_at(theirs, t, path))? }
+    for path in changed {
+        let next = state_at(theirs, t, path)
+        let dir = next.kind == .Directory || (next.kind == .Lower && next.mode is .Some(_))
+        if !dir { continue }
+        make_directories(mut o, path, true)?
+        if next.mode is .Some(mode) { set_mode(mut o, path, mode)? }
+    }
+    for path in changed {
+        let next = state_at(theirs, t, path)
+        if next.kind == .File {
+            o.write(path, next.data)?
+            set_mode(mut o, path, next.mode ?? FILE_PERMISSIONS)?
+        }
+        if next.kind == .Link { make_link(mut o, path, next.data)? }
+    }
+    if commits && (try Host.replace(o.lower, mut o.upper, note)) is .Err(e) {
+        if e == .OutOfMemory { fail e }
+        fail .Storage
+    }
+}
+
+// The first pass of a staged apply: drops what the path held and hides or moves the backend's.
+priv fn clear_state(mut o: Overlay, path: [u8], next: State) needs { Host } fails { Error } {
+    if next.kind == .Moved {
+        edit_at(mut o, FILES, path, Request { op: .Remove, path: b"", whole: true, start: 1 })?
+        show_moved(mut o, path, next.data)?
+        return
+    }
+    if next.kind == .Lower && next.mode is .Some(_) {
+        let slot = upper_slot(mut o, path)?
+        if slot < DIR { edit_at(mut o, FILES, path, Request { op: .Remove, path: b"", start: 1 })? }
+        drop_redirect(mut o, path)?
+        drop_marks(mut o, path)?
+        return
+    }
+    drop_redirect(mut o, path)?
+    if next.kind != .Lower && !hides(next) { return }
+    let st = lower_stat(mut o, path, true)?
+    edit_at(mut o, FILES, path, Request { op: .Remove, path: b"", whole: true, start: 1 })?
+    if !hides(next) {
+        drop_marks(mut o, path)?
+    } else if st is .Some(_) {
+        whiteout(mut o, path)?
+    }
+}
+
+/// The digest of one apply: the Hand's edits and the base, each list sorted, so the same
+/// journaled record names the same apply in any order. A record without links, modes, moves or
+/// changed file modes hashes as it did before those fields existed.
+pub fn fingerprint(theirs: Changes, base: Changes) -> [u8; 32] {
+    let hash = std.crypto.Sha256.new()
+    feed_record(mut hash, theirs)
+    feed_record(mut hash, base)
+    hash.finish()
+}
+
+priv fn feed_record(mut hash: std.crypto.Sha256, record: Changes) {
+    let s = sorted_of(record)
+    feed_u32(mut hash, s.files.len().to_u32())
+    feed_u32(mut hash, s.directories.len().to_u32())
+    feed_u32(mut hash, s.deleted.len().to_u32())
+    let extra = (s.links.len() + s.modes.len() + s.moved.len()).to_u32()
+    for i in s.files {
+        let file = record.files[i.to_u64()]
+        feed(mut hash, file.path)
+        feed(mut hash, file.data)
+        if file.mode != FILE_PERMISSIONS { extra += 1 }
+    }
+    for i in s.directories { feed(mut hash, record.directories[i.to_u64()]) }
+    for i in s.deleted { feed(mut hash, record.deleted[i.to_u64()]) }
+    match record.version {
+        .Some(version) => {
+            hash.update(b"\x01")
+            feed(mut hash, version)
+        },
+        .None => {
+            hash.update(b"\x00")
+            feed(mut hash, b"")
+        },
+    }
+    if extra == 0 { return }
+    feed_u32(mut hash, extra)
+    feed_u32(mut hash, s.links.len().to_u32())
+    feed_u32(mut hash, s.modes.len().to_u32())
+    feed_u32(mut hash, s.moved.len().to_u32())
+    for i in s.files {
+        let file = record.files[i.to_u64()]
+        if file.mode != FILE_PERMISSIONS {
+            feed(mut hash, file.path)
+            feed_mode(mut hash, file.mode)
+        }
+    }
+    for i in s.links {
+        feed(mut hash, record.links[i.to_u64()].path)
+        feed(mut hash, record.links[i.to_u64()].target)
+    }
+    for i in s.modes {
+        feed(mut hash, record.modes[i.to_u64()].path)
+        feed_mode(mut hash, record.modes[i.to_u64()].mode)
+    }
+    for i in s.moved {
+        feed(mut hash, record.moved[i.to_u64()].from)
+        feed(mut hash, record.moved[i.to_u64()].to)
+    }
+}
+
+priv fn feed(mut hash: std.crypto.Sha256, bytes: [u8]) {
+    let len: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    std.bytes.store_u64_le_slice(mut len, 0, bytes.len())
+    hash.update(len)
+    hash.update(bytes)
+}
+
+priv fn feed_u32(mut hash: std.crypto.Sha256, n: u32) { hash.update(le(n)) }
+
+priv fn feed_mode(mut hash: std.crypto.Sha256, mode: u32) { feed(mut hash, le(mode)) }
+
+priv fn le(n: u32) -> [u8; 4] {
+    let out: [u8; 4] = [0, 0, 0, 0]
+    std.bytes.store_u32_le_slice(mut out, 0, n)
+    out
+}
+
+/// The record of the last staged apply, if it is the private volume's last edit, so no edit
+/// followed it. `upper.data` lends its bytes.
+pub fn landed(mut upper: Volume) -> Option<Reply> {
+    try {
+        let st = upper.apply_private(Access {}, Request { op: .Stat, path: APPLIED_PATH })?
+        if st.revision != upper.revision { return .None }
+        let reply = upper.apply_private(Access {}, Request { op: .Read, path: APPLIED_PATH, end: TOP })?
+        .Some(reply)
+    } catch { _ => .None }
+}

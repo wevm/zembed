@@ -1,0 +1,277 @@
+// Ports the mounts of `Volume` in src/files/volume.zig at 6818f0cd: which target serves a path,
+// the directories above a mount, copies across mounts, and links that lead from one to another.
+namespace files
+
+@derive(Copy, Eq)
+enum Target {
+    Tree
+    /// A directory above a mount or the tree, or nothing.
+    Virtual
+    Mount(u32)
+}
+
+/// Replaces the tree with `backend` at `path`, a canonical absolute path other than `/`. Call
+/// before the first operation. The private tree always lives at /work.
+pub fn Volume.set_root(mut v: Volume, path: [u8], backend: Backend) fails { Error } {
+    assert v.mounts.len() == 0
+    v.mount(path, backend)?
+    v.root.clear()
+    v.root.push_bytes(path)
+    v.private = false
+}
+
+/// Shows `backend` at `path`, a canonical absolute path other than `/`, beside the tree. Call
+/// before the first operation. Two mounts never share a path.
+pub fn Volume.mount(mut v: Volume, path: [u8], backend: Backend) fails { Error } {
+    if !is_plain(path) || has_byte(path, '\\') { fail .InvalidPath }
+    if !backend.writable { fail .Unsupported }
+    if v.mounts.len() == MAX_MOUNTS { fail .Limit }
+    // Longest first, so the first mount that covers a path is its longest match.
+    let at: u64 = 0
+    for m in v.mounts {
+        if m.path == path { fail .Exists }
+        if m.path.len() >= path.len() { at += 1 }
+    }
+    let own: Vec<u8> = []
+    own.push_bytes(path)
+    v.mounts.push(Mount { path: move own, backend })
+    let i = v.mounts.len() - 1
+    while i > at {
+        v.mounts.swap(i, i - 1)
+        i -= 1
+    }
+}
+
+// The host behind a mount, which is the lower backend of an overlay.
+priv fn host_of(v: Volume, mount: u32) -> u32 {
+    match v.mounts[mount.to_u64()].backend.source {
+        .Host(id) => id,
+        .Overlay(i) => v.overlays[i.to_u64()].lower,
+    }
+}
+
+priv fn target_of(v: Volume, path: [u8]) -> Target {
+    for i in 0..v.mounts.len() {
+        if at_or_below(v.mounts[i].path, path) { return .Mount(i.to_u32()) }
+    }
+    if v.private && at_or_below(v.root, path) { .Tree } else { .Virtual }
+}
+
+// Whether `path` lies above a mount or the tree, as a directory that only lists them.
+priv fn above(v: Volume, path: [u8]) -> bool {
+    for m in v.mounts { if below(path, m.path) { return true } }
+    v.private && below(path, v.root)
+}
+
+// Whether removing or moving `path` would take a mount point with it.
+priv fn holds_mount(v: Volume, path: [u8]) -> bool {
+    for m in v.mounts { if at_or_below(path, m.path) { return true } }
+    false
+}
+
+@inline
+priv fn unwrap(result: Result<Reply, Error>) -> Reply fails { Error } {
+    match result {
+        .Ok(reply) => reply,
+        .Err(e) => fail e,
+    }
+}
+
+priv fn apply_once(mut v: Volume, access: Access, r: Request) -> Reply needs { Host } fails { Error } {
+    begin_request(mut v, r)
+    if r.op is .Scope {
+        check_scope(v, access, r)?
+        let found = directory_at(mut v, r.path)?
+        if !found { fail .NotFound }
+        return Reply {}
+    }
+    let cwd = access.cwd
+    if r.path.len() == 0 { fail .InvalidPath }
+    if names_here(r) {
+        return match target_of(v, cwd) {
+            .Tree => namespace_op(mut v, access, r, cwd)?,
+            .Virtual => virtual_path(mut v, access, r, cwd)?,
+            .Mount(i) => {
+                v.current = i
+                remote_namespace(mut v, access, r, cwd)?
+            },
+        }
+    }
+    if r.path[0] == '/' { return apply_path(mut v, access, r, r.path)? }
+    if is_guarded(r.op) || r.op is .Seed { fail .InvalidPath }
+    let buf = take_buf(mut v)
+    join(cwd, r.path, mut buf)?
+    let result = try apply_path(mut v, access, r, buf)
+    give(mut v, move buf)
+    unwrap(result)?
+}
+
+priv fn apply_path(mut v: Volume, access: Access, r: Request, path: [u8]) -> Reply needs { Host } fails { Error } {
+    let crossed = across(mut v, access, r, path)?
+    match crossed {
+        .Some(reply) => reply,
+        .None => routed(mut v, access, r, path)?,
+    }
+}
+
+// Checks a call that moves a mount point or names a second mount before either changes.
+priv fn across(mut v: Volume, access: Access, r: Request, source: [u8]) -> Option<Reply> needs { Host } fails { Error } {
+    if !v.private { return .None }
+    if r.op is .Remove | .Rename && holds_mount(v, source) {
+        absolute(source)?
+        if !allows(access.write, source) { fail .Denied }
+        fail .Busy
+    }
+    if !(r.op is .Rename | .Link | .Copy) || r.a.len() == 0 { return .None }
+    let dest = take_buf(mut v)
+    if r.a[0] == '/' {
+        dest.clear()
+        dest.push_bytes(r.a)
+    } else {
+        join(access.cwd, r.a, mut dest)?
+    }
+    absolute(dest)?
+    if r.op is .Rename && holds_mount(v, dest) {
+        if !allows(access.write, dest) { fail .Denied }
+        fail .Busy
+    }
+    if target_of(v, source) == target_of(v, dest) {
+        give(mut v, move dest)
+        return .None
+    }
+    if !allows(access.write, dest) { fail .Denied }
+    if r.op is .Copy {
+        let reply = copy_across(mut v, access, r, source, dest)?
+        return .Some(reply)
+    }
+    if !allows(access.write, source) { fail .Denied }
+    fail .CrossDevice
+}
+
+// A file copy across mounts reads the whole file and writes it on the far side. A directory
+// copy fails with `CrossDevice`.
+priv fn copy_across(mut v: Volume, access: Access, r: Request, source: [u8], dest: [u8]) -> Reply needs { Host } fails { Error } {
+    let st = routed(mut v, access, Request { op: .Stat, path: source, operation: r.operation }, source)?
+    if st.whole { fail .CrossDevice }
+    let bytes = routed(mut v, access, Request { op: .Read, path: source, end: TOP, operation: r.operation }, source)?
+    let data: Vec<u8> = []
+    v.append_data(bytes, mut data)
+    let op: Operation = if r.start & 1 != 0 { .Put } else { .Upsert }
+    let reply = routed(mut v, access, Request { op, path: dest, a: data, operation: r.operation }, dest)?
+    if reply.status == .Conflict { fail .Exists }
+    Reply { revision: reply.revision }
+}
+
+priv fn virtual_path(mut v: Volume, access: Access, r: Request, path: [u8]) -> Reply fails { Error } {
+    absolute(path)?
+    let known = above(v, path)
+    // Traversal needs the directories above a grant, which list only what leads to one.
+    if r.op is .Stat | .Lstat | .List && known && visible(access, path) { return above_directory(mut v, access, r, path)? }
+    permitted(access, r.op, path)?
+    if !known {
+        // Nothing exists outside the mounts and the tree, and nothing can be made there.
+        if r.op is .Glob { return Reply {} }
+        if r.op is .Remove && r.start & 1 != 0 { return Reply {} }
+        if writes_path(r.op) && !(r.op is .Remove) { fail .Denied }
+        fail .NotFound
+    }
+    match r.op {
+        .Stat | .Lstat | .List => above_directory(mut v, access, r, path)?,
+        .Glob => Reply {},
+        .Mkdir => {
+            if !r.whole { fail .Exists }
+            Reply {}
+        },
+        .Remove | .Rename => fail .Busy,
+        .Readlink => fail .InvalidPath,
+        .Read | .Text | .Append | .Overwrite | .Upsert | .Truncate => fail .IsDirectory,
+        _ => fail .Denied,
+    }
+}
+
+priv fn above_directory(mut v: Volume, access: Access, r: Request, path: [u8]) -> Reply fails { Error } {
+    if !(r.op is .List) {
+        let place = remote_name(mut v, path)?
+        return Reply { path: place, whole: true, meta: Meta.fresh(MODE_DIRECTORY | DIRECTORY_PERMISSIONS, v.now) }
+    }
+    let extra: Vec<u8> = []
+    let names: Vec<Item> = []
+    child_names(v, path, b"", mut names, mut extra)
+    let items: Vec<Item> = []
+    let full: Vec<u8> = []
+    for item in names {
+        join(path, item_text(b"", extra, item), mut full)?
+        if visible(access, full) { items.push(item) }
+    }
+    join_names(mut v.space, b"", extra, mut items, r.whole, r.output)?
+}
+
+// Whether `op` leaves every path as it was.
+priv fn observes(op: Operation) -> bool { op is .Read | .Text | .Stat | .Lstat | .List | .Glob | .Readlink }
+
+// A change at or above the cached file drops the copy.
+priv fn forget_changed(mut v: Volume, r: Request, start: [u8]) {
+    if !v.cached.valid || observes(r.op) { return }
+    let known: [u8] = v.cached.path
+    let touched = (start.len() != 0 && at_or_below(start, known)) || (r.a.len() != 0 && at_or_below(r.a, known))
+    if touched { v.cached.valid = false }
+}
+
+priv fn routed(mut v: Volume, access: Access, r: Request, start: [u8]) -> Reply needs { Host } fails { Error } {
+    let path = take_buf(mut v)
+    let next = take_buf(mut v)
+    v.hit.live = false
+    v.parent_hit.live = false
+    forget_changed(mut v, r, start)
+    path.clear()
+    path.push_bytes(start)
+    let result = try route(mut v, access, r, mut path, mut next)
+    give(mut v, move path)
+    give(mut v, move next)
+    unwrap(result)?
+}
+
+// A link may lead from the tree or a mount to another of them, so each hop routes the resolved
+// path again, within the hop bound of one resolution.
+priv fn route(mut v: Volume, access: Access, r: Request, mut path: Vec<u8>, mut next: Vec<u8>) -> Reply needs { Host } fails { Error } {
+    for _ in 0..MAX_HOPS + 1 {
+        match target_of(v, path) {
+            .Tree => {
+                if v.symlinks == 0 || !resolvable(r.op) { return tree_op(mut v, access, r, path)? }
+                follow(mut v, access, r, path, mut next)?
+                if target_of(v, next) is .Tree { return tree_op(mut v, access, r, next)? }
+            },
+            .Virtual => return virtual_path(mut v, access, r, path)?,
+            .Mount(i) => {
+                v.current = i
+                match v.mounts[i.to_u64()].backend.source {
+                    .Host(id) => {
+                        Host.clock(id, v.now)
+                        Host.operation(id, r.operation)
+                    },
+                    .Overlay(o) => { v.overlays[o.to_u64()].now = v.now },
+                }
+                if !resolvable(r.op) { return remote_path(mut v, access, r, path)? }
+                canonical(v.mounts[i.to_u64()].path, path)?
+                permitted(access, r.op, path)?
+                next.clear()
+                next.push_bytes(path)
+                remote_follow(mut v, mut next, follows_last(r))?
+                if target_of(v, next) == Target.Mount(i) { return remote_path(mut v, access, r, next)? }
+            },
+        }
+        std.mem.swap(mut path, mut next)
+    }
+    fail .Loop
+}
+
+priv fn directory_at(mut v: Volume, path: [u8]) -> bool needs { Host } fails { Error } {
+    match target_of(v, path) {
+        .Tree => is_dir(v, path),
+        .Virtual => above(v, path),
+        .Mount(i) => {
+            v.current = i
+            remote_directory_at(mut v, path)?
+        },
+    }
+}

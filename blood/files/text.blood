@@ -1,0 +1,213 @@
+// Ports the path and pattern functions of src/files/volume.zig at 6818f0cd.
+namespace files
+
+@inline
+priv fn has_byte(text: [u8], c: u8) -> bool { std.bytes.find_byte(text, 0, text.len(), c) < text.len() }
+
+// The index of the last `/`, which the caller knows is there.
+@inline
+priv fn last_slash(path: [u8]) -> u64 {
+    let i = path.len()
+    loop {
+        assert i > 0
+        i -= 1
+        if path[i] == '/' { return i }
+    }
+}
+
+// The first `/` at or after `from`, or the length.
+@inline
+priv fn next_slash(path: [u8], from: u64) -> u64 {
+    let i = from
+    while i < path.len() && path[i] != '/' { i += 1 }
+    i
+}
+
+@inline
+priv fn starts(text: [u8], prefix: [u8]) -> bool {
+    text.len() >= prefix.len() && text[..prefix.len()] == prefix
+}
+
+priv fn below(base: [u8], path: [u8]) -> bool {
+    if base.len() == 1 && base[0] == '/' { return path.len() > 1 && path[0] == '/' }
+    path.len() > base.len() && path[base.len()] == '/' && starts(path, base)
+}
+
+@inline
+priv fn at_or_below(base: [u8], path: [u8]) -> bool { path == base || below(base, path) }
+
+priv fn is_dots(part: [u8]) -> bool { part == b".." }
+
+priv fn canonical(root: [u8], path: [u8]) fails { Error } {
+    if path.len() > MAX_PATH { fail .Limit }
+    if !starts(path, root) { fail .Denied }
+    if path.len() == root.len() { return }
+    if path[root.len()] != '/' { fail .Denied }
+    if has_byte(path, '\0') { fail .InvalidPath }
+    components(path, root.len() + 1)?
+}
+
+priv fn components(path: [u8], from: u64) fails { Error } {
+    let at = from
+    while true {
+        let end = next_slash(path, at)
+        let len = end - at
+        if len == 0 { fail .InvalidPath }
+        if len <= 2 && path[at] == '.' {
+            if len == 1 { fail .InvalidPath }
+            if path[at + 1] == '.' { fail .Denied }
+        }
+        if end == path.len() { return }
+        at = end + 1
+    }
+}
+
+// Whether `path` is a mount point or a record's path: absolute, canonical and not `/`.
+priv fn is_plain(path: [u8]) -> bool {
+    if path.len() < 2 || path.len() > MAX_PATH || path[0] != '/' || has_byte(path, '\0') { return false }
+    try { components(path, 1)?; true } catch { _ => false }
+}
+
+// An absolute path in canonical form, or `/` itself.
+priv fn absolute(path: [u8]) fails { Error } {
+    if path.len() > MAX_PATH { fail .Limit }
+    if path.len() == 0 || path[0] != '/' { fail .Denied }
+    if path.len() == 1 { return }
+    canonical(b"", path)?
+}
+
+/// Whether one of `roots`, canonical paths separated by NUL, holds `path`.
+pub fn allows(roots: [u8], path: [u8]) -> bool {
+    if roots.len() == 0 { return false }
+    let at: u64 = 0
+    while at <= roots.len() {
+        let end = std.bytes.find_byte(roots, at, roots.len(), '\0')
+        let prefix = roots[at..end]
+        at = end + 1
+        if prefix.len() == 1 && prefix[0] == '/' && path.len() != 0 && path[0] == '/' { return true }
+        if !starts(path, prefix) { continue }
+        if path.len() == prefix.len() || path[prefix.len()] == '/' { return true }
+    }
+    false
+}
+
+// Whether a grant covers `path` or lies below it.
+priv fn visible(access: Access, path: [u8]) -> bool {
+    allows(access.read, path) || allows(access.write, path) || leads(access.read, path) || leads(access.write, path)
+}
+
+priv fn leads(roots: [u8], path: [u8]) -> bool {
+    let at: u64 = 0
+    while at < roots.len() {
+        let end = std.bytes.find_byte(roots, at, roots.len(), '\0')
+        if end > at && below(path, roots[at..end]) { return true }
+        at = end + 1
+    }
+    false
+}
+
+// `cwd` and `path` joined. The root joins without a second separator.
+priv fn join(cwd: [u8], path: [u8], mut out: Vec<u8>) fails { Error } {
+    if path.len() >= MAX_PATH || cwd.len() >= MAX_PATH - path.len() { fail .Limit }
+    out.clear()
+    if cwd.len() != 1 { out.push_bytes(cwd) }
+    out.push_byte('/')
+    out.push_bytes(path)
+}
+
+// A star consumes bytes within a component. A whole ** consumes path components.
+priv fn component(pattern: [u8], name: [u8], mut fuel: u32) -> bool fails { Error } {
+    let p: u64 = 0
+    let i: u64 = 0
+    let star: u64 = 0
+    let retry: u64 = 0
+    while i < name.len() {
+        if fuel == 0 { fail .Limit }
+        fuel -= 1
+        if p < pattern.len() && pattern[p] == '*' {
+            p += 1
+            star = p
+            retry = i
+        } else if p < pattern.len() && (pattern[p] == '?' || pattern[p] == name[i]) {
+            p += 1
+            i += 1
+        } else {
+            if star == 0 { return false }
+            p = star
+            retry += 1
+            i = retry
+        }
+    }
+    while p < pattern.len() && pattern[p] == '*' { p += 1 }
+    p == pattern.len()
+}
+
+/// Whether `name` matches `pattern`, where `*` and `?` stay within a component and a whole `**`
+/// spans components. Each step spends one unit of `fuel`, and none left fails with `Limit`.
+pub fn glob(pattern: [u8], name: [u8], mut fuel: u32) -> bool fails { Error } {
+    // An index past the end marks a splitter that returned its last part.
+    let done: u64 = 0xFFFFFFFFFFFF
+    let parts: u64 = 0
+    let names: u64 = 0
+    let starred = false
+    let star: u64 = 0
+    let retry: u64 = 0
+    while names != done {
+        let name_end = next_slash(name, names)
+        if parts != done {
+            let end = next_slash(pattern, parts)
+            let pat = pattern[parts..end]
+            parts = if end == pattern.len() { done } else { end + 1 }
+            if pat == b"**" {
+                starred = true
+                star = parts
+                retry = names
+                continue
+            }
+            let hit = component(pat, name[names..name_end], mut fuel)?
+            if hit {
+                names = if name_end == name.len() { done } else { name_end + 1 }
+                continue
+            }
+        }
+        if !starred || retry == done { return false }
+        parts = star
+        let end = next_slash(name, retry)
+        retry = if end == name.len() { done } else { end + 1 }
+        names = retry
+    }
+    while parts != done {
+        let end = next_slash(pattern, parts)
+        if pattern[parts..end] != b"**" { return false }
+        parts = if end == pattern.len() { done } else { end + 1 }
+    }
+    true
+}
+
+// The heap sort of Zig 0.17.1 (lib/std/sort.zig). It is not stable, and equal names keep the
+// order Zig leaves them in.
+priv fn heap_sort<T: std.Copy>(mut items: [T], less: (T, T) -> bool) {
+    let i = items.len() / 2
+    while i > 0 {
+        i -= 1
+        sift(mut items, i, items.len(), less)
+    }
+    i = items.len()
+    while i > 0 {
+        i -= 1
+        std.slice.swap(mut items, 0, i)
+        sift(mut items, 0, i, less)
+    }
+}
+
+priv fn sift<T: std.Copy>(mut items: [T], from: u64, end: u64, less: (T, T) -> bool) {
+    let cur = from
+    while true {
+        let child = cur * 2 + 1
+        if child >= end { return }
+        if child + 1 < end && less(items[child], items[child + 1]) { child += 1 }
+        if less(items[child], items[cur]) { return }
+        std.slice.swap(mut items, child, cur)
+        cur = child
+    }
+}

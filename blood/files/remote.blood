@@ -1,0 +1,792 @@
+// Ports the calls of `Volume` in src/files/volume.zig at 6818f0cd that a host backend serves.
+//
+// `v.current` names the mount. An overlay answers in the volume, and only what it asks of its
+// lower backend reaches the host.
+namespace files
+
+@inline
+priv fn mount_len(v: Volume) -> u64 { v.mounts[v.current.to_u64()].path.len() }
+
+@inline
+priv fn host_path(v: Volume, path: [u8]) -> [u8] from { path } {
+    let skip = mount_len(v)
+    if path.len() == skip { path[0..1] } else { path[skip..] }
+}
+
+priv fn backend_read(mut v: Volume, path: [u8], mut out: Vec<u8>) needs { Host } fails { Error } {
+    let host = host_path(v, path)
+    match v.mounts[v.current.to_u64()].backend.source {
+        .Host(id) => Host.read(id, host, mut out)?,
+        .Overlay(i) => v.overlays[i.to_u64()].read(host, mut out)?,
+    }
+}
+
+priv fn backend_stat(mut v: Volume, path: [u8]) -> Stat needs { Host } fails { Error } {
+    let host = host_path(v, path)
+    match v.mounts[v.current.to_u64()].backend.source {
+        .Host(id) => Host.stat(id, host)?,
+        .Overlay(i) => v.overlays[i.to_u64()].stat(host)?,
+    }
+}
+
+priv fn backend_write(mut v: Volume, path: [u8], data: [u8]) needs { Host } fails { Error } {
+    if data.len() > MAX_FILE.to_u64() { fail .Limit }
+    let host = host_path(v, path)
+    match v.mounts[v.current.to_u64()].backend.source {
+        .Host(id) => Host.write(id, host, data)?,
+        .Overlay(i) => v.overlays[i.to_u64()].write(host, data)?,
+    }
+}
+
+priv fn backend_mkdir(mut v: Volume, path: [u8]) needs { Host } fails { Error } {
+    let host = host_path(v, path)
+    match v.mounts[v.current.to_u64()].backend.source {
+        .Host(id) => Host.mkdir(id, host)?,
+        .Overlay(i) => v.overlays[i.to_u64()].mkdir(host)?,
+    }
+}
+
+priv fn backend_remove(mut v: Volume, path: [u8]) needs { Host } fails { Error } {
+    let host = host_path(v, path)
+    match v.mounts[v.current.to_u64()].backend.source {
+        .Host(id) => Host.remove(id, host)?,
+        .Overlay(i) => v.overlays[i.to_u64()].remove(host)?,
+    }
+}
+
+priv fn backend_symlink(mut v: Volume, target: [u8], path: [u8]) needs { Host } fails { Error } {
+    let host = host_path(v, path)
+    match v.mounts[v.current.to_u64()].backend.source {
+        .Host(id) => Host.symlink(id, target, host)?,
+        .Overlay(i) => v.overlays[i.to_u64()].symlink(target, host)?,
+    }
+}
+
+priv fn backend_list(mut v: Volume, path: [u8]) -> Entries needs { Host } fails { Error } {
+    let host = host_path(v, path)
+    let entries = Entries.new()
+    match v.mounts[v.current.to_u64()].backend.source {
+        .Host(id) => Host.list(id, host, mut entries)?,
+        .Overlay(i) => v.overlays[i.to_u64()].list(host, mut entries)?,
+    }
+    entries
+}
+
+// The bytes at `path`, within the read limit.
+priv fn remote_read(mut v: Volume, path: [u8]) -> Vec<u8> needs { Host } fails { Error } {
+    let out: Vec<u8> = []
+    backend_read(mut v, path, mut out)?
+    if out.len() > MAX_FILE.to_u64() { fail .Limit }
+    out
+}
+
+// Loads the backend file at `path`, which `size` describes, into the cache. The bytes stay
+// until the next fetch, so they last at least until the next request.
+priv fn remote_bytes(mut v: Volume, path: [u8], size: u64, r: Request) needs { Host } fails { Error } {
+    let c = v.cached.valid && r.op is .Read && r.start > 0 && v.cached.mount == v.current
+    if c && v.cached.data.len() == size && v.cached.path == path { return }
+    v.cached.valid = false
+    let out: Vec<u8> = []
+    std.mem.swap(mut out, mut v.cached.data)
+    out.clear()
+    let result = try backend_read(mut v, path, mut out)
+    std.mem.swap(mut out, mut v.cached.data)
+    match result {
+        .Ok(_) => (),
+        .Err(e) => fail e,
+    }
+    if v.cached.data.len() > MAX_FILE.to_u64() { fail .Limit }
+    v.cached.path.clear()
+    v.cached.path.push_bytes(path)
+    v.cached.mount = v.current
+    v.cached.valid = true
+}
+
+// A version names exact bytes, so an unchanged file keeps its version across calls.
+priv fn checksum(data: [u8]) -> u32 { std.hash.crc32(data) | 1 }
+
+// The entry for a request that can read it, so a file past the read limit refuses.
+priv fn remote_stat(mut v: Volume, path: [u8]) -> Option<Stat> needs { Host } fails { Error } {
+    let st = remote_entry(mut v, path)?
+    if st is .Some(found) && found.kind == .File && found.size > MAX_FILE.to_u64() { fail .Limit }
+    st
+}
+
+priv fn take_hit(mut hit: StatHit, path: [u8]) -> bool {
+    if !hit.live || hit.path != path { return false }
+    hit.live = false
+    true
+}
+
+priv fn set_hit(mut hit: StatHit, path: [u8], stat: Option<Stat>) {
+    hit.live = true
+    hit.path.clear()
+    hit.path.push_bytes(path)
+    hit.stat = stat
+}
+
+// The entry as `lstat` reports it. A blob's name lets `git` compare a file past the read limit,
+// which would otherwise look deleted.
+priv fn remote_entry(mut v: Volume, path: [u8]) -> Option<Stat> needs { Host } fails { Error } {
+    if path.len() == mount_len(v) { return .Some(Stat { kind: .Directory }) }
+    if take_hit(mut v.hit, path) { return v.hit.stat }
+    if take_hit(mut v.parent_hit, path) { return v.parent_hit.stat }
+    match try backend_stat(mut v, path) {
+        .Ok(st) => {
+            let most: u64 = if st.blob is .None { MAX_FILE.to_u64() } else { TOP.to_u64() }
+            if st.kind == .File && st.size > most { fail .Limit }
+            .Some(st)
+        },
+        .Err(e) => {
+            if e == .NotFound { return .None }
+            fail e
+        },
+    }
+}
+
+// The mount point and the directories above it are directories of the current mount.
+priv fn remote_directory_at(mut v: Volume, path: [u8]) -> bool needs { Host } fails { Error } {
+    if path.len() <= mount_len(v) { return true }
+    let st = remote_stat(mut v, path)?
+    st is .Some(found) && found.kind == .Directory
+}
+
+// Follows the links of a mount path in place, as Linux does: each link above the last component,
+// and the last one when `last` is set. The backend answers whole paths, so the walk asks about
+// components only after the whole path misses, from its parent up. The result may leave the
+// mount, and the caller routes it again.
+priv fn remote_follow(mut v: Volume, mut path: Vec<u8>, last: bool) needs { Host } fails { Error } {
+    let mounted = mount_len(v)
+    let hops: u32 = 0
+    // Each pass returns or replaces one of at most `MAX_HOPS` links.
+    while at_or_below(v.mounts[v.current.to_u64()].path, path) {
+        if path.len() == mounted { return }
+        let end = path.len()
+        let st = remote_entry(mut v, path)?
+        match st {
+            .Some(found) => {
+                if found.kind != .Link || !last {
+                    set_hit(mut v.hit, path, st)
+                    v.parent_hit.live = false
+                    return
+                }
+            },
+            .None => {
+                // The miss and the directory above it answer the request's own stats, such as
+                // the ones `remote_missing` makes, without asking the backend again.
+                set_hit(mut v.hit, path, .None)
+                v.parent_hit.live = false
+                while true {
+                    end = last_slash(path[0..end])
+                    if end <= mounted { return }
+                    let up = remote_stat(mut v, path[0..end])?
+                    match up {
+                        .None => (),
+                        .Some(found) => {
+                            if found.kind != .Link {
+                                set_hit(mut v.parent_hit, path[0..end], up)
+                                return
+                            }
+                            break
+                        },
+                    }
+                }
+            },
+        }
+        hops += 1
+        if hops > MAX_HOPS { fail .Loop }
+        let target = remote_read(mut v, path[0..end])?
+        if target.len() == 0 { fail .NotFound }
+        splice_link(mut path, end, target)?
+    }
+}
+
+// Replaces the link of `path` that ends at `end` by `target`, resolved against the link's
+// directory and normalized.
+priv fn splice_link(mut path: Vec<u8>, end: u64, target: [u8]) fails { Error } {
+    let out: Vec<u8> = Vec.with_capacity(path.len() + target.len())
+    if target[0] != '/' { push_parts(mut out, path[0..last_slash(path[0..end])])? }
+    push_parts(mut out, target)?
+    push_parts(mut out, path[end..])?
+    if out.len() == 0 { out.push_byte('/') }
+    std.mem.swap(mut path, mut out)
+}
+
+priv fn push_parts(mut out: Vec<u8>, text: [u8]) fails { Error } {
+    let at: u64 = 0
+    while at < text.len() {
+        let end = next_slash(text, at)
+        let part = text[at..end]
+        at = end + 1
+        if part.len() == 0 || part == b"." { continue }
+        if part == b".." {
+            if out.len() != 0 { out.truncate(last_slash(out)) }
+            continue
+        }
+        if out.len() + 1 + part.len() > MAX_PATH { fail .Limit }
+        out.push_byte('/')
+        out.push_bytes(part)
+    }
+}
+
+// Why the mount holds nothing at `path`. A directory above the path resolves every component
+// above it, so only a missing parent or one that is no directory needs the walk from the top.
+priv fn remote_missing(mut v: Volume, path: [u8]) -> Error needs { Host } {
+    try { walk_missing(mut v, path)? } catch { e => e }
+}
+
+priv fn walk_missing(mut v: Volume, path: [u8]) -> Error needs { Host } fails { Error } {
+    let parent = last_slash(path)
+    let mounted = mount_len(v)
+    if parent > mounted {
+        let st = remote_stat(mut v, path[0..parent])?
+        if st is .Some(found) && found.kind == .Directory { return .NotFound }
+    }
+    let at = next_slash(path, mounted + 1)
+    while at < path.len() {
+        let st = remote_stat(mut v, path[0..at])?
+        match st {
+            .None => return .NotFound,
+            .Some(found) => if found.kind != .Directory { return .NotDirectory },
+        }
+        at = next_slash(path, at + 1)
+    }
+    .NotFound
+}
+
+priv fn remote_name(mut v: Volume, path: [u8]) -> Place fails { Error } {
+    if path.len() > MAX_PATH { fail .Limit }
+    v.remote_path.clear()
+    v.remote_path.push_bytes(path)
+    .Remote
+}
+
+// Lends bytes the volume does not keep, by way of the scratch.
+priv fn emit(mut v: Volume, data: [u8], output: Output) -> Data fails { Error } {
+    match output {
+        .Within(most) => if data.len() > most.to_u64() { fail .Limit },
+        _ => (),
+    }
+    v.space.scratch.clear()
+    v.space.scratch.push_bytes(data)
+    lend_scratch(mut v.space, output)?
+}
+
+// Lends `from..to` of the cached file.
+priv fn lend_cached(mut v: Volume, from: u64, to: u64, output: Output) -> Data fails { Error } {
+    let data: Data = .Cached { from: from.to_u32(), to: to.to_u32() }
+    match output {
+        .Borrow => data,
+        .Within(most) => {
+            if to - from > most.to_u64() { fail .Limit }
+            data
+        },
+        .Runs => {
+            v.space.runs.clear()
+            if from != to { v.space.runs.push(data) }
+            .Runs
+        },
+    }
+}
+
+priv fn line_after(data: [u8], n: u32) -> u64 {
+    let at: u64 = 0
+    for _ in 0..n {
+        let i = std.bytes.find_byte(data, at, data.len(), '\n')
+        if i == data.len() { return i }
+        at = i + 1
+    }
+    at
+}
+
+priv fn remote_text(mut v: Volume, path: [u8], r: Request) -> Reply fails { Error } {
+    if r.start == 0 || r.end == 0 { fail .InvalidRange }
+    let data: [u8] = v.cached.data
+    if !valid_text(data) { fail .InvalidText }
+    let size = data.len()
+    let lines = std.bytes.count_byte(data, '\n').to_u32()
+    if size != 0 && data[size - 1] != '\n' { lines += 1 }
+    let skip = if r.start - 1 < lines { r.start - 1 } else { lines }
+    let count = if r.end < lines - skip { r.end } else { lines - skip }
+    let start = line_after(data, skip)
+    let end = line_after(data, skip + count)
+    let revision = checksum(data)
+    let lent = lend_cached(mut v, start, end, r.output)?
+    let place = remote_name(mut v, path)?
+    Reply { data: lent, path: place, revision, start: start.to_u32(), count, whole: start == 0 && end == size }
+}
+
+@inline
+priv fn line_boundary(data: [u8], pos: u64) -> bool { pos == 0 || pos == data.len() || data[pos - 1] == '\n' }
+
+// The file's next bytes after a change, in `next`.
+priv fn remote_change(current: [u8], r: Request, mut next: Vec<u8>) -> Status fails { Error } {
+    let size = current.len()
+    match r.op {
+        .Append => {
+            if r.a.len() > MAX_FILE.to_u64() - size { fail .Limit }
+            next.reserve(size + r.a.len())
+            next.push_bytes(current)
+            next.push_bytes(r.a)
+            return .Ok
+        },
+        .Truncate => {
+            if r.start > MAX_FILE { fail .Limit }
+            let want = r.start.to_u64()
+            next.push_bytes(current[0..(if want < size { want } else { size })])
+            next.resize_u8(want, 0)
+            return .Ok
+        },
+        .Overwrite | .Upsert => {
+            next.push_bytes(r.a)
+            return .Ok
+        },
+        _ => (),
+    }
+    let start = r.start.to_u64()
+    let end = r.end.to_u64()
+    if start > end || end > size { fail .InvalidRange }
+    if !line_boundary(current, start) || !line_boundary(current, end) { fail .InvalidRange }
+    let whole = start == 0 && end == size
+    if r.whole != whole || (!whole && !(r.op is .Edit)) { fail .InvalidRange }
+    if !valid_text(current) || !valid_text(r.a) || !valid_text(r.b) { fail .InvalidText }
+    if r.op is .Replace {
+        next.push_bytes(r.a)
+        return .Ok
+    }
+    if r.a.len() == 0 { fail .InvalidText }
+    let window = current[start..end]
+    let first = std.bytes.find(window, 0, window.len(), r.a)
+    if first == window.len() { return .NoMatch }
+    if !(r.op is .All) && std.bytes.find(window, first + r.a.len(), window.len(), r.a) != window.len() { return .Ambiguous }
+    next.push_bytes(current[0..start])
+    replace_all(window, r, MAX_FILE.to_u64() - (size - window.len()), mut next)?
+    next.push_bytes(current[end..])
+    .Ok
+}
+
+priv fn remote_parents(mut v: Volume, path: [u8]) needs { Host } fails { Error } {
+    let at = next_slash(path, mount_len(v) + 1)
+    while at < path.len() {
+        let st = remote_stat(mut v, path[0..at])?
+        match st {
+            .None => backend_mkdir(mut v, path[0..at])?,
+            .Some(found) => if found.kind != .Directory { fail .InvalidPath },
+        }
+        at = next_slash(path, at + 1)
+    }
+}
+
+priv fn remote_path(mut v: Volume, access: Access, r: Request, path: [u8]) -> Reply needs { Host } fails { Error } {
+    if is_namespace(r.op) { return remote_namespace(mut v, access, r, path)? }
+    let guarded = is_guarded(r.op)
+    canonical(v.mounts[v.current.to_u64()].path, path)?
+    let reading = r.op is .Read | .Text
+    if (reading || guarded) && !allows(access.read, path) { fail .Denied }
+    if !reading && !allows(access.write, path) { fail .Denied }
+    if path.len() == mount_len(v) {
+        if r.op is .Seed { fail .InvalidPath }
+        fail .IsDirectory
+    }
+    if r.a.len() > MAX_FILE.to_u64() || r.b.len() > MAX_FILE.to_u64() { fail .Limit }
+    if r.op is .Seed { remote_parents(mut v, path)? }
+    let st = remote_stat(mut v, path)?
+    if st is .Some(found) && found.kind == .Directory {
+        if guarded { return Reply { status: .Conflict } }
+        if r.op is .Seed { fail .InvalidPath }
+        fail .IsDirectory
+    }
+    if reading {
+        let size: u64 = 0
+        match st {
+            .Some(found) => { size = found.size },
+            .None => {
+                let e = remote_missing(mut v, path)
+                fail e
+            },
+        }
+        remote_bytes(mut v, path, size, r)?
+        if r.op is .Text { return remote_text(mut v, path, r)? }
+        let len = v.cached.data.len()
+        let from = if r.start < len { r.start.to_u64() } else { len }
+        let end = if r.end < len - from { from + r.end.to_u64() } else { len }
+        let data = lend_cached(mut v, from, end, r.output)?
+        return Reply { data }
+    }
+    if r.op is .Create && !valid_text(r.a) { fail .InvalidText }
+    if st is .Some(_) {
+        if r.op is .Seed { fail .InvalidPath }
+        if r.op is .Create | .Put { return Reply { status: .Conflict } }
+        let current = remote_read(mut v, path)?
+        if guarded && r.revision != checksum(current) { return Reply { status: .Conflict } }
+        let next: Vec<u8> = []
+        let status = remote_change(current, r, mut next)?
+        if status != .Ok { return Reply { status } }
+        backend_write(mut v, path, next)?
+        let place = remote_name(mut v, path)?
+        return Reply { path: place, revision: checksum(next) }
+    }
+    if guarded { return Reply { status: .Conflict } }
+    let ready = false
+    if !(r.op is .Overwrite | .Truncate) { ready = remote_directory_at(mut v, parent_of(path))? }
+    if !ready {
+        let e = remote_missing(mut v, path)
+        fail e
+    }
+    backend_write(mut v, path, r.a)?
+    let place = remote_name(mut v, path)?
+    Reply { path: place, revision: checksum(r.a) }
+}
+
+priv fn remote_namespace(mut v: Volume, access: Access, r: Request, path: [u8]) -> Reply needs { Host } fails { Error } {
+    if r.op is .Mkdtemp { return remote_temporary(mut v, access, path)? }
+    canonical(v.mounts[v.current.to_u64()].path, path)?
+    permitted(access, r.op, path)?
+    let at_root = path.len() == mount_len(v)
+    match r.op {
+        // A backend has no owners or hard links. Links and modes need its optional calls.
+        .Chown | .Link => fail .Unsupported,
+        .Chmod | .Utimes | .Symlink => return remote_meta(mut v, r, path)?,
+        .Glob => {
+            if at_root { return Reply {} }
+            return remote_glob(mut v, access, r, path)?
+        },
+        .List => {
+            let st = remote_known(mut v, path)?
+            if st.kind != .Directory { fail .NotDirectory }
+            return remote_enumerate(mut v, path, r)?
+        },
+        .Stat | .Lstat | .Readlink => return remote_describe(mut v, r, path)?,
+        .Mkdir => return remote_directory(mut v, access, path, r.whole)?,
+        _ => (),
+    }
+    if at_root { fail .Denied }
+    if !(r.op is .Copy) && at_or_below(path, access.anchor) { fail .Denied }
+    remote_transfer(mut v, access, r, path)?
+}
+
+// The entry at `path`, or the reason it names none.
+priv fn remote_known(mut v: Volume, path: [u8]) -> Stat needs { Host } fails { Error } {
+    let st = remote_stat(mut v, path)?
+    match st {
+        .Some(found) => found,
+        .None => {
+            let e = remote_missing(mut v, path)
+            fail e
+        },
+    }
+}
+
+priv fn remote_describe(mut v: Volume, r: Request, path: [u8]) -> Reply needs { Host } fails { Error } {
+    if path.len() == mount_len(v) {
+        if r.op is .Readlink { fail .InvalidPath }
+        let place = remote_name(mut v, path)?
+        return Reply { path: place, whole: true, meta: Meta.fresh(MODE_DIRECTORY | DIRECTORY_PERMISSIONS, v.now) }
+    }
+    let found = if r.op is .Lstat { remote_entry(mut v, path)? } else { remote_stat(mut v, path)? }
+    match found {
+        .None => {
+            let e = remote_missing(mut v, path)
+            fail e
+        },
+        .Some(st) => {
+            if r.op is .Readlink {
+                if st.kind != .Link { fail .InvalidPath }
+                let target = remote_read(mut v, path)?
+                let data = emit(mut v, target, r.output)?
+                return Reply { data }
+            }
+            let place = remote_name(mut v, path)?
+            let meta = stat_meta(v, st)
+            if st.kind == .Directory { return Reply { path: place, whole: true, meta } }
+            // A file's revision comes from its bytes, which only `Text` reads. A stat asks the
+            // backend for nothing more, so its reply carries the size alone.
+            Reply { path: place, count: st.size.to_u32(), meta, blob: st.blob }
+        },
+    }
+}
+
+// A backend's entry with the defaults for what it leaves out.
+priv fn stat_meta(v: Volume, st: Stat) -> Meta {
+    let (kind, own) = match st.kind {
+        .File => (MODE_FILE, FILE_PERMISSIONS),
+        .Directory => (MODE_DIRECTORY, DIRECTORY_PERMISSIONS),
+        .Link => (MODE_LINK, LINK_PERMISSIONS),
+    }
+    let mode = st.mode ?? own
+    let mtime = st.mtime ?? v.now
+    let meta = Meta.fresh(kind | (mode & PERMISSIONS), mtime)
+    meta.atime = st.atime ?? mtime
+    meta
+}
+
+// A mode, times or a new link through the backend's optional calls.
+priv fn remote_meta(mut v: Volume, r: Request, path: [u8]) -> Reply needs { Host } fails { Error } {
+    let backend = v.mounts[v.current.to_u64()].backend
+    let at_root = path.len() == mount_len(v)
+    if r.op is .Symlink {
+        if !backend.symlink { fail .Unsupported }
+        if at_root { fail .Exists }
+        if r.a.len() == 0 || r.a.len() > MAX_PATH || has_byte(r.a, '\0') { fail .InvalidPath }
+        let st = remote_stat(mut v, path)?
+        if st is .Some(_) { fail .Exists }
+        let ready = remote_directory_at(mut v, parent_of(path))?
+        if !ready {
+            let e = remote_missing(mut v, path)
+            fail e
+        }
+        backend_symlink(mut v, r.a, path)?
+    } else {
+        // A mount point keeps no metadata of its own.
+        if at_root { fail .Busy }
+        let host = host_path(v, path)
+        if r.op is .Chmod {
+            // A backend holds no named pipes.
+            if !backend.chmod || (r.whole && r.start & MODE_TYPE == MODE_FIFO) { fail .Unsupported }
+            let _ = remote_known(mut v, path)?
+            let mode = r.start & PERMISSIONS
+            match backend.source {
+                .Host(id) => Host.chmod(id, host, mode)?,
+                .Overlay(i) => v.overlays[i.to_u64()].chmod(host, mode)?,
+            }
+        } else {
+            if !backend.utimes { fail .Unsupported }
+            let _ = remote_known(mut v, path)?
+            match backend.source {
+                .Host(id) => Host.utimes(id, host, r.atime, r.mtime)?,
+                .Overlay(i) => v.overlays[i.to_u64()].utimes(host, r.atime, r.mtime)?,
+            }
+        }
+    }
+    let place = remote_name(mut v, path)?
+    Reply { path: place, revision: 1 }
+}
+
+priv fn remote_temporary(mut v: Volume, access: Access, prefix: [u8]) -> Reply needs { Host } fails { Error } {
+    if prefix.len() > MAX_PATH - 6 { fail .Limit }
+    let path: Vec<u8> = []
+    path.push_bytes(prefix)
+    path.push_bytes(b"000000")
+    v.revision = v.revision.wrapping_add(1)
+    for i in 0..MAX_ENTRIES {
+        stamp(mut path, v.revision.wrapping_add(i * 7919))
+        canonical(v.mounts[v.current.to_u64()].path, path)?
+        if !allows(access.write, path) { fail .Denied }
+        let st = remote_stat(mut v, path)?
+        if st is .None { return remote_directory(mut v, access, path, false)? }
+    }
+    fail .Limit
+}
+
+priv fn remote_directory(mut v: Volume, access: Access, path: [u8], recursive: bool) -> Reply needs { Host } fails { Error } {
+    let known = remote_stat(mut v, path)?
+    if known is .Some(st) {
+        if st.kind == .Directory && recursive { return Reply {} }
+        fail .Exists
+    }
+    let first = path.len()
+    while first > mount_len(v) {
+        let parent = path[0..last_slash(path[0..first])]
+        let st = remote_stat(mut v, parent)?
+        if st is .Some(found) {
+            if found.kind != .Directory { fail .NotDirectory }
+            break
+        }
+        if !recursive {
+            let e = remote_missing(mut v, path)
+            fail e
+        }
+        if !allows(access.write, parent) { fail .Denied }
+        first = parent.len()
+    }
+    let at = first
+    while true {
+        backend_mkdir(mut v, path[0..at])?
+        if at == path.len() { break }
+        at = next_slash(path, at + 1)
+    }
+    let place = remote_name(mut v, path)?
+    Reply { path: place, revision: 1 }
+}
+
+priv fn remote_enumerate(mut v: Volume, path: [u8], r: Request) -> Reply needs { Host } fails { Error } {
+    let entries = backend_list(mut v, path)?
+    let items: Vec<Item> = Vec.with_capacity(entries.items.len())
+    for item in entries.items {
+        let kind: u8 = match item.kind {
+            .Directory => 'd',
+            .Link => 'l',
+            .File => 'f',
+        }
+        items.push(Item { at: item.at, len: item.len, kind })
+    }
+    let extra: Vec<u8> = []
+    child_names(v, path, entries.names, mut items, mut extra)
+    join_names(mut v.space, entries.names, extra, mut items, r.whole, r.output)?
+}
+
+// Walks breadth first with a fixed entry budget. The backend owns no recursion.
+priv fn remote_glob(mut v: Volume, access: Access, r: Request, path: [u8]) -> Reply needs { Host } fails { Error } {
+    let mounted: Vec<u8> = v.mounts[v.current.to_u64()].path.clone()
+    let base: [u8] = if r.path[0] == '/' { mounted } else { access.cwd }
+    // Names stay relative to a working directory above the mount, as the pattern is.
+    let skip = if base.len() == 1 { 1 } else { base.len() + 1 }
+    let inside = at_or_below(mounted, base)
+    // Every path of the walk, one after another.
+    let paths: Vec<u8> = []
+    let queue: Vec<Name> = []
+    let found: Vec<Item> = []
+    if inside { paths.push_bytes(base) } else { paths.push_bytes(mounted) }
+    queue.push(Name { at: 0, len: paths.len().to_u32() })
+    let fuel = GLOB_FUEL
+    let seen: u32 = 0
+    let head: u64 = 0
+    while head < queue.len() {
+        let dir = queue[head]
+        head += 1
+        let entries = backend_list(mut v, slice_of(paths, dir))?
+        for i in 0..entries.items.len() {
+            seen += 1
+            if seen > MAX_ENTRIES { fail .Limit }
+            let child = push_child(mut paths, dir, entries.name(i))
+            if child.len.to_u64() > MAX_PATH { fail .Limit }
+            if entries.items[i].kind == .Directory { queue.push(child) }
+            let full = slice_of(paths, child)
+            if !allows(access.read, full) { continue }
+            let hit = glob(path[skip..], full[skip..], mut fuel)?
+            if hit { found.push(Item { at: child.at + skip.to_u32(), len: child.len - skip.to_u32(), kind: 'f' }) }
+        }
+    }
+    join_names(mut v.space, paths, b"", mut found, false, r.output)?
+}
+
+// Adds `dir/name` to the text and returns it.
+priv fn push_child(mut paths: Vec<u8>, dir: Name, name: [u8]) -> Name {
+    let at = paths.len()
+    paths.resize_u8(at + dir.len.to_u64(), 0)
+    paths.copy_within(at, dir.at.to_u64(), dir.len.to_u64())
+    paths.push_byte('/')
+    paths.push_bytes(name)
+    Name { at: at.to_u32(), len: (paths.len() - at).to_u32() }
+}
+
+priv fn remote_transfer(mut v: Volume, access: Access, r: Request, source: [u8]) -> Reply needs { Host } fails { Error } {
+    let removes = r.op is .Remove
+    let dest: Vec<u8> = []
+    if !removes {
+        if r.a.len() == 0 { fail .InvalidPath }
+        if r.a[0] == '/' { dest.push_bytes(r.a) } else { join(access.cwd, r.a, mut dest)? }
+        canonical(v.mounts[v.current.to_u64()].path, dest)?
+        if !allows(access.write, dest) || dest.len() == mount_len(v) { fail .Denied }
+    }
+    let known = remote_stat(mut v, source)?
+    if known is .None {
+        let e = remote_missing(mut v, source)
+        if removes && r.start & 1 != 0 && e == .NotFound { return Reply {} }
+        fail e
+    }
+    let dir = known is .Some(st) && st.kind == .Directory
+    if removes {
+        if !dir && r.start & 4 != 0 { fail .NotDirectory }
+        if dir && r.start & 2 != 0 { fail .IsDirectory }
+        if dir && !r.whole {
+            if r.start & 4 == 0 { fail .IsDirectory }
+            let entries = backend_list(mut v, source)?
+            if entries.items.len() != 0 { fail .NotEmpty }
+        }
+        remote_drop(mut v, source)?
+        return Reply { revision: 1 }
+    }
+    if r.op is .Copy && dir && (!r.whole || r.start & 2 == 0) { fail .IsDirectory }
+    if source == dest {
+        if r.op is .Rename { return Reply {} }
+        fail .Exists
+    }
+    if below(source, dest) || below(dest, source) { fail .InvalidPath }
+    let ready = remote_directory_at(mut v, parent_of(dest))?
+    if !ready {
+        let e = remote_missing(mut v, dest)
+        fail e
+    }
+    let there = remote_stat(mut v, dest)?
+    if there is .Some(target) {
+        if r.op is .Copy && r.start & 1 != 0 { fail .Exists }
+        if target.kind == .Directory && !dir { fail .IsDirectory }
+        if target.kind != .Directory && dir { fail .NotDirectory }
+        if r.op is .Rename && dir {
+            let entries = backend_list(mut v, dest)?
+            if entries.items.len() != 0 { fail .NotEmpty }
+        }
+    }
+    if r.op is .Copy {
+        remote_copy(mut v, source, dest)?
+        return Reply { revision: 1 }
+    }
+    let from = host_path(v, source)
+    let to = host_path(v, dest)
+    match v.mounts[v.current.to_u64()].backend.source {
+        .Host(id) => Host.rename(id, from, to)?,
+        .Overlay(i) => v.overlays[i.to_u64()].rename(from, to)?,
+    }
+    Reply { revision: 1 }
+}
+
+// The entries at and below `source`, parents before children, within a budget.
+struct Walk { paths: Vec<u8>, items: Vec<Name>, kinds: Vec<Kind> }
+
+priv fn remote_walk(mut v: Volume, source: [u8]) -> Walk needs { Host } fails { Error } {
+    let top = remote_known(mut v, source)?
+    let walk = Walk { paths: [], items: [Name { at: 0, len: source.len().to_u32() }], kinds: [top.kind] }
+    walk.paths.push_bytes(source)
+    let head: u64 = 0
+    while head < walk.items.len() {
+        let item = walk.items[head]
+        let kind = walk.kinds[head]
+        head += 1
+        if kind != .Directory { continue }
+        let entries = backend_list(mut v, slice_of(walk.paths, item))?
+        for i in 0..entries.items.len() {
+            if walk.items.len() >= MAX_ENTRIES.to_u64() { fail .Limit }
+            let child = push_child(mut walk.paths, item, entries.name(i))
+            if child.len.to_u64() > MAX_PATH { fail .Limit }
+            walk.items.push(child)
+            walk.kinds.push(entries.items[i].kind)
+        }
+    }
+    walk
+}
+
+priv fn remote_drop(mut v: Volume, source: [u8]) needs { Host } fails { Error } {
+    let walk = remote_walk(mut v, source)?
+    let i = walk.items.len()
+    while i > 0 {
+        i -= 1
+        backend_remove(mut v, slice_of(walk.paths, walk.items[i]))?
+    }
+}
+
+priv fn remote_copy(mut v: Volume, source: [u8], dest: [u8]) needs { Host } fails { Error } {
+    let walk = remote_walk(mut v, source)?
+    let target: Vec<u8> = []
+    for i in 0..walk.items.len() {
+        let path = slice_of(walk.paths, walk.items[i])
+        let suffix = path[source.len()..]
+        if suffix.len() > MAX_PATH - dest.len() { fail .Limit }
+        target.clear()
+        target.push_bytes(dest)
+        target.push_bytes(suffix)
+        if walk.kinds[i] == .Directory {
+            let st = remote_stat(mut v, target)?
+            if st is .None { backend_mkdir(mut v, target)? }
+            continue
+        }
+        let data = remote_read(mut v, path)?
+        if walk.kinds[i] == .Link {
+            // A copy keeps a link a link, as `cp -R` does.
+            if !v.mounts[v.current.to_u64()].backend.symlink { fail .Unsupported }
+            backend_symlink(mut v, data, target)?
+            continue
+        }
+        backend_write(mut v, target, data)?
+    }
+}

@@ -1,0 +1,267 @@
+// Ports the shared types of src/files/volume.zig and src/files/blocks.zig at 6818f0cd.
+//
+// # How the package meets its host
+//
+// `files.Volume` holds one tree in memory and does no I/O. `Volume.apply(access, request)` runs
+// each operation and returns a `Reply`, or fails with one `files.Error`.
+//
+// **Borrowed data.** Zig's reply lends slices of the volume. Here a `Reply` is a `Copy` value of
+// handles, and `v.data(reply)`, `v.path(reply)` and `v.run(i)` return views of the same bytes
+// without a copy. They stay valid until the next call that takes the volume by `mut`, which the
+// ownership checker enforces. `Output.Borrow` returns one contiguous view. `Output.Runs` lists
+// the spans instead, so a caller gathers them into its own buffer with one copy
+// (`v.copy_data`, `v.append_data`). `Output.Within(n)` is Zig's `buffer` of `n` bytes: a result
+// past it fails with `Limit`. Zig's `reserve` is `Runs`: read `v.runs_len()`, reserve, copy.
+//
+// **Host storage.** Zig passes a `Backend` of function pointers. Here `Host` is a service, so a
+// pure caller writes `needs { files.Host }` and the program provides the layer. Each call names
+// its backend by the number the owner chose for `Backend.host`. A host that answers later fails
+// with `Pending`: the call changed nothing the volume owns, and the caller repeats the same
+// request once the answer is there, as in Zig. A volume without mounts, traces or a store never
+// asks the host. `Volume.apply_private` serves it without the service.
+//
+// **Overlays.** The volume owns the overlays it mounts. `v.add_overlay(lower)` returns the
+// backend to mount, and `v.overlays[i].upper` is the private volume with the edits.
+//
+// **Stores.** `Image` proposes digested blocks and a sealed head, and the owner publishes them:
+// it reads `image.batch`, sends each `image.block(i, tree)` and the `image.head()`, then calls
+// `image.accept()`. An overlay with `commits` set sends each edit through `Host.commit`.
+//
+// Zig's native paths are the ones ported. The Wasm upload callback, the streaming stores past
+// 2 MiB and `split.zig`, which joins Zig compilation units, have no counterpart.
+namespace files
+
+pub const MAX_PATH: u64 = 4096
+pub const MAX_ROOTS: u64 = 8192
+pub const MAX_FILE: u32 = 16777216
+pub const MAX_ENTRIES: u32 = 16384
+pub const MAX_MOUNTS: u64 = 64
+/// Resolution follows at most this many symbolic links, as Linux does, then fails with `Loop`.
+pub const MAX_HOPS: u32 = 40
+/// The bytes of names one volume holds, in the tree and retired.
+const MAX_NAMES: u32 = 4194304
+const TOP: u32 = 4294967295
+
+/// The `st_mode` type bits of each entry kind.
+pub const MODE_TYPE: u32 = 0xF000
+pub const MODE_FILE: u32 = 0x8000
+pub const MODE_DIRECTORY: u32 = 0x4000
+pub const MODE_LINK: u32 = 0xA000
+pub const MODE_FIFO: u32 = 0x1000
+/// The permission bits, 0o7777.
+pub const PERMISSIONS: u32 = 0xFFF
+/// 0o644, 0o755 and 0o777.
+pub const FILE_PERMISSIONS: u32 = 0x1A4
+pub const DIRECTORY_PERMISSIONS: u32 = 0x1ED
+pub const LINK_PERMISSIONS: u32 = 0x1FF
+
+/// Every failure of the package. The first seventeen are `volume.zig`'s, and the last seven
+/// come only from a stored image or its owner.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    OutOfMemory
+    Limit
+    InvalidText
+    InvalidRange
+    Storage
+    Denied
+    InvalidPath
+    NotFound
+    Unsupported
+    NotDirectory
+    IsDirectory
+    NotEmpty
+    Exists
+    Loop
+    CrossDevice
+    Busy
+    /// A backend awaits an answer. The call changed nothing the volume owns, and the same
+    /// request repeated after the host's answer lands continues where it stopped.
+    Pending
+    AlreadyExists
+    Corrupt
+    Gap
+    Mismatch
+    OwnershipLost
+    Retired
+    Uncertain
+}
+
+/// Canonical roots separated by NUL. An empty list grants nothing.
+pub struct Access {
+    cwd: [u8] = b"/work"
+    read: [u8] = b"/work"
+    write: [u8] = b"/work"
+    /// A stored owner must reopen with its original working directory.
+    anchor: [u8] = b"/work"
+}
+
+/// In the wire order of the bridges.
+@derive(Copy, Eq, Show, std.EnumTag)
+pub enum Operation {
+    Scope
+    Seed
+    Read
+    Text
+    Append
+    Create
+    Replace
+    Edit
+    All
+    Put
+    Overwrite
+    Upsert
+    Stat
+    List
+    Mkdir
+    Rename
+    Remove
+    Copy
+    Truncate
+    Glob
+    Mkdtemp
+    /// `start` holds the permission bits. With `whole`, a regular file becomes the named pipe
+    /// that `start`'s type bits name, as `mkfifo` makes one.
+    Chmod
+    /// `atime` and `mtime` hold the new times. With `whole`, a final symbolic link takes them
+    /// itself instead of its target.
+    Utimes
+    /// `path` names the new link and `a` holds its target.
+    Symlink
+    Readlink
+    Lstat
+    /// `path` names the existing file and `a` the new name.
+    Link
+    /// `start` holds the user id and `end` the group id.
+    Chown
+}
+
+/// How a reply lends its bytes. The package's first comment describes each.
+@derive(Copy, Eq, Show)
+pub enum Output {
+    Borrow
+    Runs
+    Within(u32)
+}
+
+pub struct Request {
+    op: Operation
+    path: [u8]
+    a: [u8] = b""
+    b: [u8] = b""
+    revision: u32 = 0
+    start: u32 = 0
+    end: u32 = 0
+    whole: bool = false
+    output: Output = .Borrow
+    /// The host's clock in nanoseconds since the Unix epoch. Writes stamp it as the
+    /// modification time. None keeps the clock of the previous request.
+    time: Option<i64> = .None
+    atime: i64 = 0
+    mtime: i64 = 0
+    /// The operation ID of the guest call that makes this request, which `Host.operation`
+    /// receives. Empty outside a journaled call, such as a host's own call.
+    operation: [u8] = b""
+}
+
+@derive(Copy, Eq, Show)
+pub enum Status {
+    Ok
+    Conflict
+    NoMatch
+    Ambiguous
+}
+
+const STATUSES: [Status; 4] = [.Ok, .Conflict, .NoMatch, .Ambiguous]
+
+pub fn Status.code(s: Status) -> u32 {
+    match s {
+        .Ok => 0,
+        .Conflict => 1,
+        .NoMatch => 2,
+        .Ambiguous => 3,
+    }
+}
+
+/// Inode metadata. Times count nanoseconds since the Unix epoch on the host's clock.
+@derive(Copy, Eq, Show)
+pub struct Meta {
+    mode: u32 = 0x81A4
+    uid: u32 = 0
+    gid: u32 = 0
+    nlink: u32 = 1
+    atime: i64 = 0
+    mtime: i64 = 0
+    ctime: i64 = 0
+    birthtime: i64 = 0
+}
+
+/// A fresh entry of one kind, with every time at `now`.
+pub fn Meta.fresh(mode: u32, now: i64) -> Meta {
+    assert mode & MODE_TYPE != 0
+    assert mode & ~(MODE_TYPE | PERMISSIONS) == 0
+    let nlink: u32 = if mode & MODE_TYPE == MODE_DIRECTORY { 2 } else { 1 }
+    Meta { mode, nlink, atime: now, mtime: now, ctime: now, birthtime: now }
+}
+
+@inline
+pub fn Meta.is_link(m: Meta) -> bool { m.mode & MODE_TYPE == MODE_LINK }
+
+/// Text of the volume's name arena, which lasts until the volume goes.
+@derive(Copy, Eq, Show)
+pub struct Name { at: u32 = 0, len: u32 = 0 }
+
+/// Where a reply's bytes lie. `Volume.data` resolves it.
+@derive(Copy, Eq, Show)
+pub enum Data {
+    None
+    Page { page: u32, offset: u32, len: u32 }
+    Scratch(u32)
+    Cached { from: u32, to: u32 }
+    /// The spans `Volume.run` returns.
+    Runs
+    /// Bytes `Host.before` supplied.
+    Replayed
+}
+
+/// Where a reply's path lies. `Volume.path` resolves it.
+@derive(Copy, Eq, Show)
+pub enum Place {
+    None
+    Root
+    Name(Name)
+    Remote
+    Replayed
+}
+
+@derive(Copy)
+pub struct Reply {
+    status: Status = .Ok
+    data: Data = .None
+    path: Place = .None
+    revision: u32 = 0
+    start: u32 = 0
+    count: u32 = 0
+    whole: bool = false
+    /// `Stat` and `Lstat` describe the entry here.
+    meta: Meta = Meta {}
+    /// `Stat.blob` of a backend's entry that no edit changed.
+    blob: Option<[u8; 20]> = .None
+}
+
+/// Milliseconds as nanoseconds, exact for whole milliseconds. Times past the year 2262
+/// saturate, and NaN reads as 0.
+pub fn nanoseconds(ms: f64) -> i64 {
+    if ms.is_nan() { return 0 }
+    let clamped = ms.clamp(-9.2e12, 9.2e12)
+    let whole = clamped.trunc()
+    let part = ((clamped - whole) * 1000000.0).round()
+    whole.to_i64() * 1000000 + part.to_i64()
+}
+
+/// Nanoseconds as milliseconds, exact for whole milliseconds.
+pub fn milliseconds(ns: i64) -> f64 {
+    let whole = (ns / 1000000).to_f64()
+    let part = (ns % 1000000).to_f64()
+    whole + part / 1000000.0
+}

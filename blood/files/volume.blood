@@ -1,0 +1,784 @@
+// Ports the state and the request path of `Volume` in src/files/volume.zig at 6818f0cd.
+//
+// One in-memory /work tree beside host backends mounted at their own paths, or one host backend
+// in place of the tree. The owner serializes calls and binds versions to its identity. A path
+// reaches the mount whose path is its longest whole-segment prefix, then the tree. A directory
+// above a mount or the tree lists its children and holds nothing else. A rename or a link
+// across two of them fails with `CrossDevice`, and a mount point never moves or goes (`Busy`).
+// Specs core/002-volume and 003-files: a read and its revision are one observation.
+//
+// Names lie in one append-only arena, since a name outlives its removal. A directory's metadata
+// sits in a table that the name's slot indexes, so one lookup finds both. Buffers for joined and
+// resolved paths come from a small pool, so a warm request allocates nothing.
+namespace files
+
+const ABSENT: u32 = 0xFFFFFFFF
+/// A slot with this bit names a directory's metadata. The root directory is the first.
+const DIR: u32 = 0x80000000
+/// Marks copied slots in a staged table until their pages exist.
+const COPIED: u32 = 16384
+
+// The last backend file the volume read. `mount` served the bytes, and `valid` says whether
+// they still stand for `path`.
+struct Cached { mount: u32, path: Vec<u8>, data: Vec<u8>, valid: bool }
+
+// One stat that resolution read, by its path. No stat is a miss.
+struct StatHit { live: bool, path: Vec<u8>, stat: Option<Stat> }
+
+pub struct Volume {
+    space: Space
+    names: Names
+    // The bytes of every name.
+    text: Vec<u8>
+    retired: Vec<Name>
+    files: Vec<File>
+    dirs: Vec<Meta>
+    free_dirs: Vec<u32>
+    last: Name
+    last_slot: u32
+    revision: u32
+    /// The bytes of names charged to the owner. Borrowed names outlive removal and stay charged.
+    name_bytes: u32
+    /// Host backends by guest path, longest path first. Versions of their files come from a
+    /// checksum of each file's bytes.
+    mounts: Vec<Mount>
+    /// The overlays that `Source.Overlay` names.
+    overlays: Vec<Overlay>
+    /// Whether the in-memory tree serves `root`. A lone backend at `root` replaces it.
+    private: bool
+    // The mount the current request reaches.
+    current: u32
+    // A remote path in a reply lasts until the next call, as reply data does.
+    remote_path: Vec<u8>
+    /// Absolute guest path of the namespace. Only a backend can move it from /work.
+    root: Vec<u8>
+    /// The clock of the latest request that carried one, in nanoseconds since the Unix epoch.
+    now: i64
+    /// Symbolic links in the tree. Paths skip resolution while there are none.
+    symlinks: u32
+    /// Whether `Host.before` and `Host.after` surround each call.
+    traced: bool
+    replay: Option<Replay>
+    // The stats that resolution read for the path it returned and the directory above it. The
+    // next stat of each takes it once instead of asking the backend again.
+    hit: StatHit
+    parent_hit: StatHit
+    // The whole backend file the last read fetched, which reads after it at later offsets take.
+    // A read from offset 0 fetches again, so each new reader sees the backend's current bytes.
+    cached: Cached
+    // The names in byte order. `sorted` is current while `sorted_at` equals `changes`.
+    sorted: Vec<Name>
+    changes: u64
+    sorted_at: u64
+    // The count at the last listing. A second listing with no change between sorts.
+    listed_at: u64
+    pool: Vec<Vec<u8>>
+}
+
+priv fn hit_new() -> StatHit { StatHit { live: false, path: [], stat: .None } }
+
+pub fn Volume.new() -> Volume {
+    Volume {
+        space: Space.new()
+        names: names_new()
+        text: []
+        retired: []
+        files: []
+        dirs: [Meta.fresh(MODE_DIRECTORY | DIRECTORY_PERMISSIONS, 0)]
+        free_dirs: []
+        last: Name {}
+        last_slot: 0
+        revision: 1
+        name_bytes: 0
+        mounts: []
+        overlays: []
+        private: true
+        current: 0
+        remote_path: []
+        root: b"/work"
+        now: 0
+        symlinks: 0
+        traced: false
+        replay: .None
+        hit: hit_new()
+        parent_hit: hit_new()
+        cached: Cached { mount: 0, path: [], data: [], valid: false }
+        sorted: []
+        changes: 0
+        sorted_at: 0xFFFFFFFFFFFFFFFF
+        listed_at: 0xFFFFFFFFFFFFFFFF
+        pool: []
+    }
+}
+
+/// The reply's bytes, until the next call on the volume. Empty for `Data.Runs`.
+@inline
+pub fn Volume.data(v: Volume, reply: Reply) -> [u8] { v.bytes_of(reply.data) }
+
+@inline
+pub fn Volume.bytes_of(v: Volume, data: Data) -> [u8] {
+    match data {
+        .Page { page, offset, len } => v.space.bytes(page, offset, len),
+        .Scratch(len) => v.space.scratch[0..len.to_u64()],
+        .Cached { from, to } => v.cached.data[from.to_u64()..to.to_u64()],
+        .Replayed => match v.replay {
+            .Some(r) => r.data,
+            .None => b"",
+        },
+        .None | .Runs => b"",
+    }
+}
+
+/// The reply's path, until the next call on the volume.
+pub fn Volume.path(v: Volume, reply: Reply) -> [u8] {
+    match reply.path {
+        .None => b"",
+        .Root => v.root,
+        .Name(name) => slice_of(v.text, name),
+        .Remote => v.remote_path,
+        .Replayed => match v.replay {
+            .Some(r) => r.path,
+            .None => b"",
+        },
+    }
+}
+
+/// The spans of a reply with `Data.Runs`, in order.
+pub fn Volume.run_count(v: Volume) -> u64 { v.space.runs.len() }
+
+@inline
+pub fn Volume.run(v: Volume, i: u64) -> [u8] { v.bytes_of(v.space.runs[i]) }
+
+/// The bytes a reply holds, across its spans.
+pub fn Volume.data_len(v: Volume, reply: Reply) -> u64 {
+    if !(reply.data is .Runs) { return v.data(reply).len() }
+    let len: u64 = 0
+    for i in 0..v.run_count() { len += v.run(i).len() }
+    len
+}
+
+/// Appends the reply's bytes to `out`, with one copy whatever form they take.
+pub fn Volume.append_data(v: Volume, reply: Reply, mut out: Vec<u8>) {
+    if !(reply.data is .Runs) {
+        out.push_bytes(v.data(reply))
+        return
+    }
+    out.reserve(v.data_len(reply))
+    for i in 0..v.run_count() { out.push_bytes(v.run(i)) }
+}
+
+/// Copies the reply's bytes to the front of `out`, which holds them all, and returns their
+/// count.
+pub fn Volume.copy_data(v: Volume, reply: Reply, mut out: [u8]) -> u64 {
+    if !(reply.data is .Runs) {
+        let data = v.data(reply)
+        if data.len() == 0 { return 0 }
+        return std.slice.copy_bytes(mut out[0..data.len()], data)
+    }
+    let at: u64 = 0
+    for i in 0..v.run_count() {
+        let data = v.run(i)
+        std.slice.copy_bytes(mut out[at..at + data.len()], data)
+        at += data.len()
+    }
+    at
+}
+
+@inline
+priv fn take_buf(mut v: Volume) -> Vec<u8> {
+    match v.pool.try_pop() {
+        .Some(buf) => buf,
+        .None => Vec.with_capacity(256),
+    }
+}
+
+// A buffer that a failure drops costs the next request one allocation.
+@inline
+priv fn give(mut v: Volume, move buf: Vec<u8>) {
+    if v.pool.len() < 8 { v.pool.push(move buf) }
+}
+
+@derive(Copy)
+struct Found { name: Name, slot: u32 }
+
+@inline
+priv fn look(v: Volume, path: [u8]) -> Found {
+    let at = names_index(v.names, v.text, path)
+    if at == MISSING { return Found { name: Name {}, slot: ABSENT } }
+    let cell = v.names.cells[at]
+    Found { name: cell.name, slot: cell.slot }
+}
+
+@inline
+priv fn is_dir_slot(slot: u32) -> bool { slot >= DIR && slot != ABSENT }
+
+// The slot of the directory at `path`, or ABSENT.
+priv fn dir_slot(v: Volume, path: [u8]) -> u32 {
+    if path == v.root { return DIR }
+    let slot = look(v, path).slot
+    if is_dir_slot(slot) { slot } else { ABSENT }
+}
+
+@inline
+priv fn is_dir(v: Volume, path: [u8]) -> bool { dir_slot(v, path) != ABSENT }
+
+@inline
+priv fn dir_index(slot: u32) -> u64 { (slot & 0x7FFFFFFF).to_u64() }
+
+@inline
+priv fn parent_of(path: [u8]) -> [u8] { path[0..last_slash(path)] }
+
+// Fails when one more name exceeds the volume's limits, then makes room in the table.
+priv fn reserve_name(mut v: Volume, path: [u8]) fails { Error } {
+    if v.names.size >= MAX_ENTRIES || path.len() > (MAX_NAMES - v.name_bytes).to_u64() { fail .Limit }
+    names_reserve(mut v.names)
+}
+
+@inline
+priv fn push_text(mut v: Volume, path: [u8]) -> Name {
+    let name = Name { at: v.text.len().to_u32(), len: path.len().to_u32() }
+    v.text.push_bytes(path)
+    name
+}
+
+// Drops the newest name when no one can hold it.
+priv fn drop_text(mut v: Volume, name: Name) {
+    if (name.at + name.len).to_u64() == v.text.len() { v.text.truncate(name.at.to_u64()) }
+}
+
+priv fn add_name(mut v: Volume, path: [u8], slot: u32) -> Name {
+    let name = push_text(mut v, path)
+    v.changes += 1
+    names_put(mut v.names, name, hash_name(path), slot)
+    v.name_bytes += name.len
+    name
+}
+
+priv fn new_dir(mut dirs: Vec<Meta>, mut free: Vec<u32>, meta: Meta) -> u32 {
+    match free.try_pop() {
+        .Some(slot) => {
+            dirs[dir_index(slot)] = meta
+            slot
+        },
+        .None => {
+            dirs.push(meta)
+            DIR | (dirs.len() - 1).to_u32()
+        },
+    }
+}
+
+// Counts a new directory in its parent's links and stamps both.
+priv fn add_directory(mut v: Volume, path: [u8]) -> Name fails { Error } {
+    reserve_name(mut v, path)?
+    let parent = dir_index(dir_slot(v, parent_of(path)))
+    let slot = new_dir(mut v.dirs, mut v.free_dirs, Meta.fresh(MODE_DIRECTORY | DIRECTORY_PERMISSIONS, v.now))
+    let name = add_name(mut v, path, slot)
+    v.dirs[parent].nlink += 1
+    v.dirs[parent].mtime = v.now
+    v.dirs[parent].ctime = v.now
+    name
+}
+
+priv fn drop_directory(mut v: Volume, path: [u8]) {
+    v.changes += 1
+    let at = names_index(v.names, v.text, path)
+    let cell = v.names.cells[at]
+    assert is_dir_slot(cell.slot)
+    names_remove(mut v.names, at)
+    v.free_dirs.push(cell.slot)
+    let parent = dir_index(dir_slot(v, parent_of(path)))
+    v.dirs[parent].nlink -= 1
+    v.name_bytes -= cell.name.len
+    drop_text(mut v, cell.name)
+}
+
+@inline
+pub fn Volume.meta_at(v: Volume, slot: u32) -> Meta {
+    if slot >= DIR { v.dirs[dir_index(slot)] } else { v.files[slot.to_u64()].meta }
+}
+
+priv fn set_meta(mut v: Volume, slot: u32, meta: Meta) {
+    if slot >= DIR { v.dirs[dir_index(slot)] = meta } else { v.files[slot.to_u64()].meta = meta }
+}
+
+// A new or removed name changes its parent directory.
+priv fn touch_parent(mut v: Volume, path: [u8]) {
+    let slot = dir_slot(v, parent_of(path))
+    if slot == ABSENT { return }
+    v.dirs[dir_index(slot)].mtime = v.now
+    v.dirs[dir_index(slot)].ctime = v.now
+}
+
+// A read observes the literal path and the target. A write changes the target through it. An
+// edit, a rename or a link does both, since each can show bytes under another read grant.
+priv fn reads_path(op: Operation) -> bool {
+    match op {
+        .Read | .Text | .Stat | .List | .Glob | .Copy | .Lstat | .Readlink => true,
+        .Edit | .All | .Replace | .Rename | .Link => true,
+        _ => false,
+    }
+}
+
+priv fn writes_path(op: Operation) -> bool {
+    match op {
+        .Read | .Text | .Stat | .List | .Glob | .Copy | .Lstat | .Readlink => false,
+        _ => true,
+    }
+}
+
+// Operations on names and metadata, in `Operation` order from `Stat` on but for `Truncate`.
+priv fn is_namespace(op: Operation) -> bool {
+    match op {
+        .Scope | .Seed | .Read | .Text | .Append | .Create | .Replace | .Edit | .All | .Put => false,
+        .Overwrite | .Upsert | .Truncate => false,
+        _ => true,
+    }
+}
+
+// These operations act on a final link itself, never on its target. A utimes request with
+// `whole` sets the times of the link, as lutimes(3) and `touch -h` do.
+priv fn follows_last(r: Request) -> bool {
+    match r.op {
+        .Lstat | .Readlink | .Remove | .Rename | .Symlink | .Link | .Mkdir => false,
+        .Utimes => !r.whole,
+        _ => true,
+    }
+}
+
+// A seed restores names, and a pattern or a prefix names no entry yet.
+@inline
+priv fn resolvable(op: Operation) -> bool { !(op is .Seed | .Glob | .Mkdtemp) }
+
+@inline
+priv fn is_guarded(op: Operation) -> bool { op is .Edit | .All | .Replace }
+
+priv fn permitted(access: Access, op: Operation, path: [u8]) fails { Error } {
+    if reads_path(op) && !allows(access.read, path) { fail .Denied }
+    if writes_path(op) && !allows(access.write, path) { fail .Denied }
+}
+
+/// Refuses `op` on the canonical absolute `path` as the tree's grants refuse it, before any
+/// lookup. A static inspection of a script reports the same verdict.
+pub fn Volume.permits(v: Volume, access: Access, op: Operation, path: [u8]) fails { Error } {
+    canonical(v.root, path)?
+    permitted(access, op, path)?
+}
+
+// Both the literal path and its target must pass the grants, so a link never widens one.
+priv fn follow(mut v: Volume, access: Access, r: Request, path: [u8], mut out: Vec<u8>) fails { Error } {
+    v.permits(access, r.op, path)?
+    resolve(mut v, path, follows_last(r), mut out)?
+}
+
+// Follows every symbolic link in `path`, and its last component only when `last` is set. The
+// result may leave the root, which `canonical` then refuses.
+priv fn resolve(mut v: Volume, path: [u8], last: bool, mut out: Vec<u8>) fails { Error } {
+    let pending = take_buf(mut v)
+    let next = take_buf(mut v)
+    pending.clear()
+    pending.push_bytes(path[1..])
+    out.clear()
+    let at: u64 = 0
+    let hops: u32 = 0
+    // Each pass consumes one component or replaces one of at most `MAX_HOPS` links.
+    while at < pending.len() {
+        let cut = next_slash(pending, at)
+        let part: [u8] = pending[at..cut]
+        let rest = if cut < pending.len() { cut + 1 } else { cut }
+        if part.len() == 0 || part == b"." {
+            at = rest
+            continue
+        }
+        if part == b".." {
+            if out.len() != 0 { out.truncate(last_slash(out)) }
+            at = rest
+            continue
+        }
+        if out.len() + 1 + part.len() > MAX_PATH { fail .Limit }
+        let before = out.len()
+        out.push_byte('/')
+        out.push_bytes(part)
+        at = rest
+        let slot = look(v, out).slot
+        let more = rest < pending.len()
+        if slot >= DIR || !v.files[slot.to_u64()].meta.is_link() || (!more && !last) { continue }
+        hops += 1
+        if hops > MAX_HOPS { fail .Loop }
+        next.clear()
+        push_file(v, slot, mut next)
+        if next.len() == 0 { fail .NotFound }
+        let tail = if more { pending.len() - rest + 1 } else { 0 }
+        if next.len() + tail > MAX_PATH { fail .Limit }
+        out.truncate(if next[0] == '/' { 0 } else { before })
+        if more {
+            next.push_byte('/')
+            next.push_bytes(pending[rest..])
+        }
+        std.mem.swap(mut pending, mut next)
+        at = 0
+    }
+    if out.len() == 0 { out.push_byte('/') }
+    give(mut v, move pending)
+    give(mut v, move next)
+}
+
+priv fn push_file(v: Volume, slot: u32, mut out: Vec<u8>) {
+    let size = v.files[slot.to_u64()].size()
+    if size != 0 { push_range(v.files[slot.to_u64()], v.space, 0, size, mut out) }
+}
+
+// Why `path` names nothing: a file sits above it, or a name is absent.
+priv fn missing(v: Volume, path: [u8]) -> Error {
+    let at = next_slash(path, v.root.len() + 1)
+    while at < path.len() {
+        let slot = look(v, path[0..at]).slot
+        if slot == ABSENT { return .NotFound }
+        if slot < DIR { return .NotDirectory }
+        at = next_slash(path, at + 1)
+    }
+    .NotFound
+}
+
+/// Runs one request. Reply data lasts until the next call. The host answers for mounts.
+pub fn Volume.apply(mut v: Volume, access: Access, r: Request) -> Reply needs { Host } fails { Error } {
+    if v.mounts.len() == 0 && !v.traced { return v.apply_private(access, r)? }
+    apply_mounted(mut v, access, r)?
+}
+
+priv fn apply_mounted(mut v: Volume, access: Access, r: Request) -> Reply needs { Host } fails { Error } {
+    if v.traced {
+        match Host.before(access, r)? {
+            .Some(replay) => {
+                let reply = replay.reply
+                v.replay = .Some(replay)
+                return reply
+            },
+            .None => (),
+        }
+    }
+    let result = if v.mounts.len() == 0 { try v.apply_private(access, r) } else { try apply_once(mut v, access, r) }
+    if v.traced { Host.after(v, result)? }
+    let pending = result is .Err(.Pending)
+    for i in 0..v.mounts.len() { Host.attempt(host_of(v, i.to_u32()), pending) }
+    match result {
+        .Ok(reply) => reply,
+        .Err(e) => fail e,
+    }
+}
+
+/// Runs one request on a volume without mounts, which never asks the host.
+pub fn Volume.apply_private(mut v: Volume, access: Access, r: Request) -> Reply fails { Error } {
+    assert v.mounts.len() == 0
+    begin_request(mut v, r)
+    if r.op is .Scope {
+        check_scope(v, access, r)?
+        if !is_dir(v, r.path) { fail .NotFound }
+        return Reply {}
+    }
+    if r.path.len() == 0 { fail .InvalidPath }
+    if r.path[0] == '/' { return route_tree(mut v, access, r, r.path)? }
+    if names_here(r) { return namespace_op(mut v, access, r, access.cwd)? }
+    if is_guarded(r.op) || r.op is .Seed { fail .InvalidPath }
+    let buf = take_buf(mut v)
+    join(access.cwd, r.path, mut buf)?
+    let result = try route_tree(mut v, access, r, buf)
+    give(mut v, move buf)
+    match result {
+        .Ok(reply) => reply,
+        .Err(e) => fail e,
+    }
+}
+
+@inline
+priv fn begin_request(mut v: Volume, r: Request) {
+    match r.time {
+        .Some(time) => { v.now = time },
+        .None => (),
+    }
+}
+
+@inline
+priv fn names_here(r: Request) -> bool { r.path == b"." && r.op is .List | .Stat | .Lstat }
+
+// Checks that a narrower scope stays within the grants.
+priv fn check_scope(v: Volume, access: Access, r: Request) fails { Error } {
+    subset(v, access.read, r.a)?
+    subset(v, access.write, r.b)?
+    namespaced(v, r.path)?
+    if access.cwd != r.path && !allows(access.read, r.path) && !allows(access.write, r.path) { fail .Denied }
+}
+
+priv fn subset(v: Volume, roots: [u8], child: [u8]) fails { Error } {
+    if child.len() > MAX_ROOTS { fail .Limit }
+    if child.len() == 0 { return }
+    let at: u64 = 0
+    while at <= child.len() {
+        let end = std.bytes.find_byte(child, at, child.len(), '\0')
+        let path = child[at..end]
+        namespaced(v, path)?
+        if !allows(roots, path) { fail .Denied }
+        at = end + 1
+    }
+}
+
+// A path the namespace can name: in the tree or a mount, or a directory above one.
+priv fn namespaced(v: Volume, path: [u8]) fails { Error } {
+    if v.mounts.len() == 0 || !v.private {
+        canonical(v.root, path)?
+        return
+    }
+    absolute(path)?
+    if target_of(v, path) is .Virtual && !above(v, path) { fail .Denied }
+}
+
+@inline
+priv fn route_tree(mut v: Volume, access: Access, r: Request, path: [u8]) -> Reply fails { Error } {
+    if v.symlinks == 0 || !resolvable(r.op) { return tree_op(mut v, access, r, path)? }
+    let buf = take_buf(mut v)
+    follow(mut v, access, r, path, mut buf)?
+    let result = try tree_op(mut v, access, r, buf)
+    give(mut v, move buf)
+    match result {
+        .Ok(reply) => reply,
+        .Err(e) => fail e,
+    }
+}
+
+// One operation on the tree at a resolved path.
+priv fn tree_op(mut v: Volume, access: Access, r: Request, path: [u8]) -> Reply fails { Error } {
+    if is_namespace(r.op) { return namespace_op(mut v, access, r, path)? }
+    let guarded = is_guarded(r.op)
+    let hit = v.last.len != 0 && slice_of(v.text, v.last) == path
+    if !hit { canonical(v.root, path)? }
+    let reading = r.op is .Read | .Text
+    if (reading || guarded) && !allows(access.read, path) { fail .Denied }
+    if !reading && !allows(access.write, path) { fail .Denied }
+    if path.len() == v.root.len() {
+        if r.op is .Seed { fail .InvalidPath }
+        fail .IsDirectory
+    }
+    if r.a.len() > MAX_FILE.to_u64() || r.b.len() > MAX_FILE.to_u64() { fail .Limit }
+    if r.op is .Seed { seed_parents(mut v, path)? }
+    let found = Found { name: v.last, slot: v.last_slot }
+    if !hit {
+        found = look(v, path)
+        if is_dir_slot(found.slot) {
+            if guarded { return Reply { status: .Conflict } }
+            if r.op is .Seed { fail .InvalidPath }
+            fail .IsDirectory
+        }
+        if found.slot != ABSENT {
+            v.last = found.name
+            v.last_slot = found.slot
+        }
+    }
+    if reading {
+        if found.slot == ABSENT { fail missing(v, path) }
+        return read_file(mut v, found, r)?
+    }
+    if v.revision == TOP { fail .Limit }
+    if r.op is .Create && !valid_text(r.a) { fail .InvalidText }
+    let name = found.name
+    if found.slot != ABSENT {
+        if r.op is .Seed { fail .InvalidPath }
+        if r.op is .Create | .Put { return Reply { status: .Conflict } }
+        let at = found.slot.to_u64()
+        if guarded && r.revision != v.files[at].revision { return Reply { status: .Conflict } }
+        let status = change(mut v, at, r, false)?
+        if status != .Ok { return Reply { status } }
+        v.files[at].revision = v.revision + 1
+        v.files[at].meta.mtime = v.now
+        v.files[at].meta.ctime = v.now
+    } else {
+        if guarded { return Reply { status: .Conflict } }
+        if r.op is .Overwrite | .Truncate { fail missing(v, path) }
+        name = insert(mut v, path, r.a)?
+    }
+    v.revision += 1
+    Reply { path: .Name(name), revision: v.revision }
+}
+
+priv fn read_file(mut v: Volume, found: Found, r: Request) -> Reply fails { Error } {
+    let at = found.slot.to_u64()
+    if r.op is .Read {
+        let size = v.files[at].size()
+        let from = if r.start < size { r.start } else { size }
+        let end = if r.end < size - from { from + r.end } else { size }
+        let data = v.files[at].range(mut v.space, from, end, r.output)?
+        return Reply { data }
+    }
+    if r.start == 0 || r.end == 0 { fail .InvalidRange }
+    v.files[at].check_text(mut v.space)?
+    let lines = v.files[at].line_count(v.space)
+    let skip = if r.start - 1 < lines { r.start - 1 } else { lines }
+    let count = if r.end < lines - skip { r.end } else { lines - skip }
+    let start = v.files[at].after(v.space, skip)
+    let end = v.files[at].after(v.space, skip + count)
+    let whole = start == 0 && end == v.files[at].size()
+    let data = v.files[at].range(mut v.space, start, end, r.output)?
+    // Only a text observation needs a path and a revision, which a later edit names.
+    Reply { data, path: .Name(found.name), revision: v.files[at].revision, start, count, whole }
+}
+
+priv fn insert(mut v: Volume, path: [u8], data: [u8]) -> Name fails { Error } {
+    if !is_dir(v, parent_of(path)) { fail missing(v, path) }
+    reserve_name(mut v, path)?
+    let file = File { revision: v.revision + 1, meta: Meta.fresh(MODE_FILE | FILE_PERMISSIONS, v.now) }
+    file.overwrite(mut v.space, data)?
+    let slot = v.files.len().to_u32()
+    let name = add_name(mut v, path, slot)
+    v.files.push(move file)
+    touch_parent(mut v, path)
+    name
+}
+
+// The owner drops the entire tree on a failed seed.
+priv fn seed_parents(mut v: Volume, path: [u8]) fails { Error } {
+    let at = next_slash(path, v.root.len() + 1)
+    while at < path.len() {
+        let slot = look(v, path[0..at]).slot
+        if slot == ABSENT {
+            let _ = add_directory(mut v, path[0..at])?
+        } else if slot < DIR {
+            fail .InvalidPath
+        }
+        at = next_slash(path, at + 1)
+    }
+}
+
+// Changes the file at `at`. With `stored`, an edit detaches the changed pages even at equal
+// width, since a stored image still names the old ones.
+priv fn change(mut v: Volume, at: u64, r: Request, stored: bool) -> Status fails { Error } {
+    match r.op {
+        .Append => {
+            v.files[at].append(mut v.space, r.a)?
+            return .Ok
+        },
+        .Truncate => {
+            v.files[at].truncate(mut v.space, r.start)?
+            return .Ok
+        },
+        .Overwrite | .Upsert => {
+            v.files[at].overwrite(mut v.space, r.a)?
+            return .Ok
+        },
+        _ => (),
+    }
+    let size = v.files[at].size()
+    if r.start > r.end || r.end > size { fail .InvalidRange }
+    if !v.files[at].boundary(v.space, r.start) || !v.files[at].boundary(v.space, r.end) { fail .InvalidRange }
+    let whole = r.start == 0 && r.end == size
+    if r.whole != whole || (!whole && !(r.op is .Edit)) { fail .InvalidRange }
+    v.files[at].check_text(mut v.space)?
+    if !valid_text(r.a) || !valid_text(r.b) { fail .InvalidText }
+    if r.op is .Replace {
+        v.files[at].overwrite(mut v.space, r.a)?
+        return .Ok
+    }
+    if r.a.len() == 0 { fail .InvalidText }
+    let data = v.files[at].range(mut v.space, r.start, r.end, .Borrow)?
+    let next: Vec<u8> = []
+    let first: u64 = 0
+    let single = false
+    match replace_in(view_data(v.space, data), r, mut next)? {
+        .None => return .NoMatch,
+        .Many => return .Ambiguous,
+        .All => (),
+        .One(i) => {
+            first = i
+            single = true
+        },
+    }
+    if !single {
+        v.files[at].overwrite(mut v.space, next)?
+        return .Ok
+    }
+    let from = r.start + first.to_u32()
+    if stored {
+        v.files[at].splice(mut v.space, from, from + r.a.len().to_u32(), r.b)?
+    } else {
+        v.files[at].edit(mut v.space, from, r.a, r.b)?
+    }
+    .Ok
+}
+
+@derive(Copy)
+enum Match {
+    None
+    /// The only match, by its offset.
+    One(u64)
+    /// Several matches, which `All` replaced in the output.
+    All
+    Many
+}
+
+// Finds `r.a` in `window`, and writes the window with each match replaced when `All` has many.
+priv fn replace_in(window: [u8], r: Request, mut out: Vec<u8>) -> Match fails { Error } {
+    let size = window.len()
+    let step = r.a.len()
+    let first = std.bytes.find(window, 0, size, r.a)
+    if first == size { return .None }
+    if std.bytes.find(window, first + step, size, r.a) == size { return .One(first) }
+    if !(r.op is .All) { return .Many }
+    replace_all(window, r, MAX_FILE.to_u64(), mut out)?
+    .All
+}
+
+priv fn replace_all(window: [u8], r: Request, most: u64, mut out: Vec<u8>) fails { Error } {
+    let size = window.len()
+    let step = r.a.len()
+    let count: u64 = 0
+    let at = std.bytes.find(window, 0, size, r.a)
+    while at != size {
+        count += 1
+        at = std.bytes.find(window, at + step, size, r.a)
+    }
+    let len = size - count * step + count * r.b.len()
+    if len > most { fail .Limit }
+    out.reserve(len)
+    let from: u64 = 0
+    while from < size {
+        at = std.bytes.find(window, from, size, r.a)
+        out.push_bytes(window[from..at])
+        if at == size { return }
+        out.push_bytes(r.b)
+        from = at + step
+    }
+}
+
+/// Checks both rights of an edit, since a receipt is not a grant. Receipts exist only for
+/// stored machines, which keep the private /work tree.
+pub fn authorize_edit(access: Access, path: [u8]) fails { Error } {
+    canonical(b"/work", path)?
+    if !allows(access.read, path) || !allows(access.write, path) { fail .Denied }
+}
+
+/// The volume's own copy of `path`, which outlives the entry.
+pub fn Volume.receipt_name(mut v: Volume, path: [u8]) -> Name fails { Error } {
+    let found = look(v, path)
+    if found.slot != ABSENT { return found.name }
+    for name in v.retired { if slice_of(v.text, name) == path { return name } }
+    if path.len() > (MAX_NAMES - v.name_bytes).to_u64() { fail .Limit }
+    let name = push_text(mut v, path)
+    v.name_bytes += name.len
+    v.retired.push(name)
+    name
+}
+
+/// An edit on a stored file, which detaches the changed pages even at equal width.
+pub fn Volume.edit_stored(mut v: Volume, path: [u8], r: Request) -> Reply fails { Error } {
+    assert r.op is .Edit | .All
+    let found = look(v, path)
+    if found.slot >= DIR { return Reply { status: .Conflict } }
+    let at = found.slot.to_u64()
+    // An observation always names a target. Editing a link would rewrite where it points.
+    if v.files[at].meta.is_link() || r.revision != v.files[at].revision { return Reply { status: .Conflict } }
+    if v.revision == TOP { fail .Limit }
+    let status = change(mut v, at, r, true)?
+    if status != .Ok { return Reply { status } }
+    v.revision += 1
+    v.files[at].revision = v.revision
+    v.files[at].meta.mtime = v.now
+    v.files[at].meta.ctime = v.now
+    Reply { path: .Name(found.name), revision: v.revision }
+}
