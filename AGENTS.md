@@ -473,7 +473,10 @@ These bugs are open on 0.0.26, and most pass `blood check`. Write the safe form 
 - **Credit a design to the design.** On a test kernel, decoded and fused instructions ran at 0.69 and 0.70 times Zig ReleaseSafe. The same design in Zig ran at 0.55 and 0.50, so it does not show that Blood is faster.
 - **Read bytecode through plain checked slices.** A small interpreter kernel on Blood `dev` 45b62828a ran at 1.13 and 1.21 times Zig ReleaseSafe with unchecked reads. Zig with the same checks ran at 1.08 and 1.21. `Ptr.read_at` was slower, at 1.17 and 1.29, and eight-byte loads were within noise.
 - **Do not work around the shared dispatch jump.** `while true { match op }` compiles to one indirect jump. Editing the compiler's output to give each opcode its own jump reached 1.03 and 1.06 on that kernel, so the fix belongs in Blood.
-- **Build wasm with `--opt 3` and compare the size.** That kernel ran at 1.42 and 1.35 times Zig ReleaseSmall, and at 1.53 and 1.50 with `--opt z`.
+- **Build wasm with `--opt s --strip-blame --lto full`, then `wasm-opt -O2`.** The ported heap and strings took 13,567 bytes at `--opt s` and 17,263 at `--opt 3` with the same other flags. `--opt z` ignores `@inline(always)` (#10103), which slowed a tokenizer. `--strip-blame` drops source locations from trap messages.
+- **Build Linux programs for `x86_64-unknown-linux-musl`.** Zembed's Zig programs are static too. An empty static program started in 0.11 ms with 155 KB resident, against 0.59 ms and 1,564 KB with glibc and 0.17 ms and 428 KB in Zig.
+- **Measure copies on musl.** Its `memcpy` ran 2.6 to 6.7 times slower than Zig's, and it frees blocks of about 8 KB and up slowly (#9187). Reuse large buffers.
+- **Keep `u64` indexes in loops.** `u32` indexes ran 15% to 33% slower in two of three loops.
 - **Take one local view of the bytecode.** Repeated `s.byte(i)` on an owned `str` checks where the text lives each time (G:perf).
 - **Write SIMD with `std.simd` and a scalar tail** (G:perf). Put the three-line `Kernel`, `Reference` and `Test` comment above a tuned kernel (ST 1).
 - **Compare release builds on one machine, in alternating runs.** Zig ReleaseSafe is the rival, since both keep their checks.
