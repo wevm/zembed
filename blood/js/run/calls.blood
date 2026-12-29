@@ -6,10 +6,6 @@ const MAX_BOUND_DEPTH: u32 = 64
 /// The collections one abrupt settlement may run: each but the first grows the heap.
 const MAX_SETTLE_ATTEMPTS: u32 = 32
 
-/// Whether an instruction that failed with `e` runs again, so a caller undoes what it changed.
-@inline
-priv fn retries(e: js.Error) -> bool { e == .NeedGc || e == .NeedJs }
-
 /// Calls the function at stack index `fn_at`. The arguments follow the callee register. The result
 /// replaces the receiver or callee.
 pub fn call(mut vm: js.Vm, fn_at: u32, argc: u32, has_this: bool, is_new: bool, next: u32) fails { js.Error } {
@@ -269,7 +265,7 @@ pub fn invoke(mut vm: js.Vm, callee: js.Value, receiver: js.Value, list: [js.Val
     match try js.run.enter(mut vm, f, this, ret_sp, ret_sp, n, flags) {
         .Ok(_) => {},
         .Err(e) => {
-            if retries(e) {
+            if e.reruns() {
                 for i: u32 in 0..n { vm.put(ret_sp + i, saved[i.to_u64()]) }
                 vm.sp = sp
             }
@@ -383,7 +379,7 @@ priv fn call_spread(mut vm: js.Vm, end: u32, is_new: bool, next: u32) fails { js
     match try js.run.call(mut vm, end - 2, n, !is_new, is_new, next) {
         .Ok(_) => {},
         .Err(e) => {
-            if retries(e) {
+            if e.reruns() {
                 vm.put(end - 1, list)
                 vm.sp = end
             }
@@ -479,7 +475,7 @@ priv fn close_on_return(mut vm: js.Vm, h: u32) -> bool fails { js.Error } {
     match try js.protocol.close_for_return(mut vm, handler.sp, m, vm.frame().pc) {
         .Ok(_) => true,
         .Err(e) => {
-            if retries(e) { vm.nh = h + 1 }
+            if e.reruns() { vm.nh = h + 1 }
             fail e
         },
     }

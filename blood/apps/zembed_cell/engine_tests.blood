@@ -127,3 +127,43 @@ test "a thaw takes any bytes" (seed: u64, mut t: std.Tape) {
         thaw_any(image, t.bytes(400))
     }
 }
+
+/// Runs `source`, which waits on no call, and returns its report.
+priv fn report_of(source: str) -> str fails { cell.Error } {
+    let image = cell.Image { stored: realm.IMAGE, linked: realm.IMAGE, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    provide { Still } {
+        let c = cell.Cell.open(cell.Limits { seed: 1 }, image)?
+        let _ = c.start(image, cell.EMPTY_CONTEXT, source)
+        std.text.from_utf8_lossy(c.report())
+    }
+}
+
+test "a clock reading resumes a call the engine rewrote" {
+    // Each native reads the host's clock, so its instruction stops and runs again. The calls below
+    // move the stack first, and a rerun must find it as it was.
+    let source = "const at = 1700000000000, bad = []
+const cases = {
+  call: () => Date.now.call(null) === at,
+  apply: () => Date.now.apply(null, [1, 2]) === at,
+  bind: () => Date.now.bind(null)() === at,
+  spread: () => Date.now(...[1, 2]) === at,
+  construct: () => Reflect.construct(Date, []).getTime() === at,
+  parent: () => { class D extends Date { constructor() { super(...[]) } }; return new D().getTime() === at },
+  getter: () => Object.defineProperty({}, 'x', { get: Date.now }).x === at,
+  setter: () => { const o = Object.defineProperty({}, 'x', { set: Date.now }); return (o.x = 5) === 5 },
+  job: async () => (await Promise.resolve(1).then(Date.now)) === at,
+}
+for (const [name, f] of Object.entries(cases)) {
+  try { if (!(await f())) bad.push(name) } catch (e) { bad.push(name + ' ' + e) }
+}
+return 'bad: ' + bad"
+    let got = report_of(source)?
+    assert got == "{\"calls\":[],\"output\":[],\"value\":\"\\\"bad: \\\"\"}"
+}
+
+test "an instruction that reads the clock twice ends" {
+    let source = "const get = Date.now
+return Error.prototype.toString.call(Object.defineProperties({}, { name: { get }, message: { get } }))"
+    let got = report_of(source)?
+    assert got == "{\"calls\":[],\"output\":[],\"value\":\"\\\"1700000000000: 1700000000000\\\"\"}"
+}
