@@ -1,0 +1,1070 @@
+// Ports the decoder of src/loop.zig at 6818f0cd.
+namespace js.loop
+
+/// Whether the opcode byte at `pc` of the loop is `op`. The caller checks `pc` against `len`.
+@inline
+fn Block.has(l: Block, vm: js.Vm, pc: u32, op: js.Op) -> bool { vm.heap.bytes[(l.at + pc).to_u64()] == op.byte() }
+
+@inline
+fn Block.byte(l: Block, vm: js.Vm, pc: u32) -> u8 { vm.heap.bytes[(l.at + pc).to_u64()] }
+
+@inline
+fn half(vm: js.Vm, at: u32) -> u32 { std.bytes.load_u16_le(vm.heap.bytes, at.to_u64()).to_u32() }
+
+@inline
+fn delta(vm: js.Vm, at: u32) -> i64 { std.bytes.load_i32_le(vm.heap.bytes, at.to_u64()).to_i64() }
+
+@inline
+fn small(b: u8) -> f64 { b.to_i8().to_f64() }
+
+@inline
+fn Block.half(l: Block, vm: js.Vm, pc: u32) -> u32 { half(vm, l.at + pc) }
+
+/// Constant `i` of the loop's frame.
+@inline
+fn Block.constant(l: Block, vm: js.Vm, i: u32) -> js.Value { js.Value { raw: vm.heap.u64_at(l.consts + i * 8) } }
+
+@inline
+fn is_length(vm: js.Vm, key: js.Value) -> bool { key.is_string() && vm.heap.str_is(key.payload(), "length") }
+
+fn is_binary(op: js.Op) -> bool {
+    match op {
+        .Add | .Sub | .Mul | .Div | .Mod | .Band | .Bor | .Bxor | .Shl | .Sar | .Shr => true,
+        _ => false,
+    }
+}
+
+@inline
+fn Block.emit(mut l: Block, i: Inst) {
+    l.code[l.n.to_u64()] = i
+    l.n += 1
+}
+
+@inline
+fn Block.push(mut l: Block, r: u8) {
+    l.stack[l.sp.to_u64()] = r
+    l.sp += 1
+}
+
+/// The intrinsic length of typed array `v`, when `key` is `length` and nothing shadows the getter.
+/// Only the intrinsic getter can be hoisted. An own property, proxy or custom getter must observe
+/// each lookup, including the final test after the last iteration.
+pub fn view_length(mut vm: js.Vm, v: js.Value, key: js.Value) -> Option<f64> {
+    if !is_length(vm, key) { return .None }
+    let at = v.payload()
+    for depth in 0..3u32 {
+        if at == 0 { return .None }
+        let o = vm.heap.obj(at)
+        if depth != 0 && o.class != .Plain { return .None }
+        if vm.find_own(at, key.payload()) is .Some(i) {
+            let p = vm.heap.prop(o.props, i)
+            if p.flags & js.PROP_ACCESSOR == 0 { return .None }
+            let get = vm.obj(p.value).value
+            if !vm.is_class(get, .Native) { return .None }
+            if vm.obj(get).a != js.id.TYPED_ARRAY_PROTOTYPE_GET_LENGTH { return .None }
+            return .Some(js.typed.length(vm, v).to_f64())
+        }
+        at = o.proto
+    }
+    .None
+}
+
+/// What a call of `value` computes, when it is one pure expression.
+priv fn read_leaf(vm: js.Vm, value: js.Value, depth: u32, method: bool) -> Option<Leaf> {
+    if method && vm.is_class(value, .Native) && vm.obj(value).a == js.id.MATH_SQRT {
+        return .Some(Leaf { kind: .Sqrt, depth, method: true })
+    }
+    if !vm.is_class(value, .Closure) { return .None }
+    let cell = vm.obj(value).a
+    let c = vm.heap.code(cell)
+    if c.flags & ~(js.CODE_ARROW | js.CODE_METHOD | js.CODE_NAMED) != 0 { return .None }
+    if vm.fp.to_u64() >= vm.frames.len() { return .None }
+    let f = vm.frame()
+    let caller = vm.heap.code(f.code)
+    let top = f.base + caller.nslots.to_u32() + caller.stack
+    if top + c.nslots.to_u32() + c.stack + 16 >= vm.stack_len { return .None }
+    let b = c.code + 16
+    let len = vm.heap.cell_len(c.code)
+    let op = js.op_of(vm.heap.bytes[b.to_u64()])
+    if len <= op.size() { return .None }
+    // A factory returning a pure arithmetic closure cannot leak the box if its only consumer is
+    // another call. Preserve both calls' polls and frame bounds.
+    if op == .BoxSlot && c.nparams == 1 && len >= 7 && half(vm, b + 1) == 0 && opcode(vm, b + 3) == .MakeClosure && opcode(vm, b + 6) == .Ret {
+        let child = vm.heap.code(vm.heap.value_at(c.consts, half(vm, b + 4)).payload())
+        if child.nparams != 1 || child.ncaps != 1 || vm.heap.word_at(child.caps, 0) != 0 { return .None }
+        if child.flags & ~(js.CODE_ARROW | js.CODE_NAMED) != 0 { return .None }
+        if top + child.nslots.to_u32() + child.stack + 16 >= vm.stack_len { return .None }
+        let inner = child.code + 16
+        if vm.heap.cell_len(child.code) < 8 || opcode(vm, inner) != .GetCap || opcode(vm, inner + 3) != .GetLoc { return .None }
+        if half(vm, inner + 4) != 0 || opcode(vm, inner + 7) != .Ret { return .None }
+        let math = opcode(vm, inner + 6)
+        if !is_binary(math) { return .None }
+        return .Some(Leaf { kind: .Factory, depth, method, op: math })
+    }
+    if opcode(vm, b + op.size()) != .Ret {
+        if op != .GetLoc || c.nparams != 1 || len > LIMIT { return .None }
+        return .Some(Leaf { kind: .Fields, depth, method, index: cell })
+    }
+    match op {
+        .PushI8 => .Some(Leaf { kind: .Literal, depth, method, number: small(vm.heap.bytes[(b + 1).to_u64()]) }),
+        .PushConst => {
+            let v = vm.heap.value_at(c.consts, half(vm, b + 1))
+            if !v.is_number() { return .None }
+            .Some(Leaf { kind: .Literal, depth, method, number: v.as_number() })
+        },
+        .GetLoc => {
+            let slot = half(vm, b + 1)
+            if slot >= c.nparams.to_u32() { return .None }
+            .Some(Leaf { kind: .Parameter, depth, method, index: slot })
+        },
+        _ => .None,
+    }
+}
+
+@inline
+fn opcode(vm: js.Vm, at: u32) -> js.Op { js.op_of(vm.heap.bytes[at.to_u64()]) }
+
+/// The method `base[key]`. The receiver and its prototypes cannot change until the block exits.
+/// Accessors, proxies and computed names must stay in ordinary dispatch.
+fn method_value(mut vm: js.Vm, base: js.Value, key: js.Value) -> Option<js.Value> {
+    if !base.is_object() { return .None }
+    let at = base.payload()
+    for _ in 0..4u32 {
+        if at == 0 { return .None }
+        let link = vm.heap.obj(at)
+        if link.class != .Plain && link.class != .Generator { return .None }
+        if link.bits != 0 { return .None }
+        if vm.find_own(at, key.payload()) is .Some(i) {
+            let p = vm.heap.prop(link.props, i)
+            return if p.flags & js.PROP_ACCESSOR != 0 { .None } else { .Some(p.value) }
+        }
+        at = link.proto
+    }
+    .None
+}
+
+priv fn Block.bind_literal(mut l: Block, vm: js.Vm) -> bool {
+    if l.pc + 3 > l.len || !l.has(vm, l.pc, .SetLoc) { return false }
+    let slot = l.half(vm, l.pc + 1)
+    if slot >= FIRST_TEMP || !l.local(vm, slot).is_object() { return false }
+    l.literal.slot = slot
+    l.pc += 3
+    true
+}
+
+/// Decodes a use of the literal's own binding.
+priv fn Block.read_literal(mut l: Block, mut vm: js.Vm) -> bool {
+    if l.pc + 3 > l.len { return false }
+    let op = js.op_of(l.byte(vm, l.pc))
+    let arg = l.half(vm, l.pc + 1)
+    l.pc += 3
+    match op {
+        .Call => {
+            if l.byte(vm, l.pc - 2) != 0 { return false }
+            l.pc -= 1
+            l.literal.closure != 0 && l.inline_capture(vm, l.literal.closure)
+        },
+        .GetField => {
+            if l.literal.array { return false }
+            let key = l.constant(vm, arg).payload()
+            for i in 0..l.literal.count {
+                if l.literal.keys[i.to_u64()] == key {
+                    l.push(l.literal.values[i.to_u64()])
+                    return true
+                }
+            }
+            false
+        },
+        .PushI8 => {
+            let i = l.byte(vm, l.pc - 2).to_u32()
+            if !l.literal.array || i >= l.literal.count || !l.has(vm, l.pc - 1, .GetElem) { return false }
+            l.push(l.literal.values[i.to_u64()])
+            true
+        },
+        .SetCap | .GetCap => {
+            if l.sp != 0 || vm.obj(js.ops.cap_box(vm, arg.to_u16())).value == js.HOLE { return false }
+            if op == .SetCap {
+                l.published = true
+                return true
+            }
+            // No captured store may precede this comparison within an iteration.
+            if l.published || l.pc + 6 > l.len { return false }
+            if !l.has(vm, l.pc, .Sne) || !l.has(vm, l.pc + 1, .JumpFalse) { return false }
+            l.pc += 6
+            l.cost += 1
+            true
+        },
+        _ => false,
+    }
+}
+
+/// Runs a loop over a built-in array iterator, which holds its source and next index just below
+/// the item. Uses the register map even in a nested loop, where outer iterators occupy slots.
+priv fn Block.rows(mut l: Block, mut vm: js.Vm) {
+    let len = l.len
+    if len < 11 || !l.has(vm, 5, .SetLoc) || !l.has(vm, len - 3, .SetLoc) { return }
+    let row = l.half(vm, 6)
+    let f = vm.frame()
+    assert f.epoch == vm.collections
+    let end = window(vm, f.cached_code + f.cached_len, l.at - f.cached_code, f.cached_len)
+    let source = l.local(vm, end - 2)
+    let next = l.local(vm, end - 1)
+    if !vm.dense_array(source) || !next.is_number() { return }
+    let x = next.as_number()
+    let items = vm.obj(source)
+    if !(x >= 0.0 && x < items.b.to_f64()) || x != x.trunc() { return }
+    l.projection.on = true
+    l.projection.at = items.a + 16
+    l.projection.len = items.buffered()
+    l.pc = 8
+    if !l.row_expression(vm, row) { return }
+    if l.n == 0 || l.sp != 1 || l.projection.count == 0 { return }
+    let out = l.half(vm, l.pc + 1)
+    if row == out || out >= FIRST_TEMP || !l.local(vm, out).is_number() { return }
+    l.code[(l.n - 1).to_u64()].dst = out.to_u8()
+    let first = x.to_u32()
+    let stop = first + std.num.min(vm.fuel, (l.projection.len - first).to_u64()).to_u32()
+    let pos = first
+    // Only the back edge polls. A failed projection leaves the entire item to dispatch.
+    while pos < stop {
+        if !l.load_fields(mut vm, item_at(vm, l.projection.at, pos)) { break }
+        l.evaluate(0, l.n)
+        pos += 1
+    }
+    if pos == first { return }
+    vm.fuel -= (pos - first).to_u64()
+    let item = item_at(vm, l.projection.at, pos - 1)
+    vm.put(l.base + end - 1, js.Value.of_u32(pos))
+    vm.put(l.base + row, item)
+    l.put_local(mut vm, out, l.regs[out.to_u64()])
+}
+
+/// The register after the operands of the instruction at `pc`, from a code cell's register map at
+/// heap offset `map`: a byte per opcode byte, and a word for each past 254.
+@inline
+priv fn window(vm: js.Vm, map: u32, pc: u32, len: u32) -> u32 {
+    let near = vm.heap.bytes[(map + pc).to_u64()]
+    if near != 255 { return near.to_u32() }
+    vm.heap.u32_at(map + len + pc * 4)
+}
+
+priv fn Block.row_expression(mut l: Block, vm: js.Vm, row: u32) -> bool {
+    assert l.pc == 8
+    assert l.n == 0
+    let end = l.len - 3
+    while l.pc < end {
+        let op = js.op_of(l.byte(vm, l.pc))
+        let dst = (FIRST_TEMP + l.pc).to_u8()
+        l.pc += op.size()
+        if l.pc > end { return false }
+        match op {
+            .GetLoc => {
+                let slot = l.half(vm, l.pc - 2)
+                if slot != row {
+                    if slot >= FIRST_TEMP || !l.local(vm, slot).is_number() { return false }
+                    l.regs[slot.to_u64()] = l.local(vm, slot).as_number()
+                    l.push(slot.to_u8())
+                    continue
+                }
+                if l.pc + 3 > end || !l.has(vm, l.pc, .GetField) { return false }
+                let key = l.constant(vm, l.half(vm, l.pc + 1))
+                l.pc += 3
+                let length = l.pc + 3 <= end && l.has(vm, l.pc, .GetField)
+                if length {
+                    if !is_length(vm, l.constant(vm, l.half(vm, l.pc + 1))) { return false }
+                    l.pc += 3
+                }
+                let .Some(r) = l.projection.field(key.payload(), length) else { return false }
+                l.push(r)
+            },
+            .Add | .Sub | .Mul | .Div => {
+                if l.sp < 2 { return false }
+                l.sp -= 2
+                let at = l.sp.to_u64()
+                l.emit(Inst { op, a: l.stack[at], b: l.stack[at + 1], dst })
+                l.push(dst)
+            },
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// The register of a numeric field of plain object `v`. Aliases by address, not by receiver slot.
+/// No allocation or JavaScript call can move the field before the block flushes it, even when two
+/// locals name the same object.
+priv fn Block.data_field(mut l: Block, mut vm: js.Vm, v: js.Value) -> Option<u8> {
+    let dup = l.has(vm, l.pc, .Dup)
+    if dup {
+        if l.updating is .Some(_) { return .None }
+        if l.leaf is .Some(_) { return .None }
+        if l.sp != 0 { return .None }
+        l.pc += 1
+    }
+    if l.pc + 3 > l.len || !l.has(vm, l.pc, .GetField) { return .None }
+    let o = vm.obj(v)
+    if o.class != .Plain || o.lock != 0 || o.bits != 0 { return .None }
+    let name = l.half(vm, l.pc + 1)
+    let .Some(pos) = vm.find_own(v.payload(), l.constant(vm, name).payload()) else { return .None }
+    let p = vm.heap.prop(o.props, pos)
+    if p.flags != 0 || !p.value.is_number() { return .None }
+    let at = o.props + 16 + pos * js.PROP_SIZE + 8
+    let i: u32 = 0
+    while i < l.field_count && l.fields[i.to_u64()] != at { i += 1 }
+    if i == 8 { return .None }
+    if i == l.field_count {
+        l.fields[i.to_u64()] = at
+        l.field_count += 1
+        l.regs[(FIRST_FIELD + i).to_u64()] = p.value.as_number()
+    }
+    let r = (FIRST_FIELD + i).to_u8()
+    if dup { l.updating = .Some(Updating { key: name.to_u16(), register: r }) }
+    l.pc += 3
+    .Some(r)
+}
+
+/// Resolves a method of array or Map `v`. A balanced sequence never exposes its intermediate array
+/// length or elements. Resolves both methods before entering the block and requires spare
+/// capacity.
+priv fn Block.collection_method(mut l: Block, mut vm: js.Vm, v: js.Value) -> bool {
+    if l.leaf is .Some(_) { return false }
+    if l.n == 0 || l.pc + 3 > l.len { return false }
+    let o = vm.obj(v)
+    let map = o.class == .Map
+    if map {
+        if o.a == 0 || o.proto != vm.realm.map { return false }
+    } else if !vm.dense_array(v) || o.proto != vm.realm.array {
+        return false
+    }
+    if o.lock != 0 || o.count != 0 { return false }
+    if l.scratch_array != js.UNDEFINED && l.scratch_array != v { return false }
+    let key = l.constant(vm, l.half(vm, l.pc + 1)).payload()
+    let .Some(i) = vm.find_own(o.proto, key) else { return false }
+    let p = vm.prop(o.proto, i)
+    if p.flags & js.PROP_ACCESSOR != 0 || !vm.is_class(p.value, .Native) { return false }
+    let id = vm.obj(p.value).a
+    l.scratch_array = v
+    let fresh = l.output == js.UNDEFINED
+    let kind: LeafKind = .Sqrt
+    if id == js.id.ARRAY_PROTOTYPE_PUSH {
+        if map || !fresh || !vm.plain_append() { return false }
+        kind = .Push
+    } else if id == js.id.ARRAY_PROTOTYPE_POP {
+        if map { return false }
+        kind = .Pop
+    } else if id == js.id.MAP_PROTOTYPE_SET {
+        if !map || !fresh { return false }
+        kind = .Insert
+    } else if id == js.id.MAP_PROTOTYPE_DELETE {
+        if !map || l.output != v { return false }
+        kind = .Remove
+    } else {
+        return false
+    }
+    l.leaf = .Some(Leaf { kind, depth: l.sp, method: true })
+    l.pc += 3
+    true
+}
+
+/// The value a load instruction with its operand at `arg` reads, when reading it runs no
+/// JavaScript.
+priv fn Block.loaded(l: Block, mut vm: js.Vm, op: js.Op, arg: u32, slot: u32) -> Option<js.Value> {
+    match op {
+        .GetLoc => .Some(l.local(vm, slot)),
+        .GetCap => .Some(vm.obj(js.ops.cap_box(vm, slot.to_u16())).value),
+        .GetGlobal => {
+            if vm.realm.lexical != 0 { return .None }
+            let global = vm.realm.global
+            let .Some(i) = vm.find_own(global, l.constant(vm, l.half(vm, arg)).payload()) else { return .None }
+            let p = vm.prop(global, i)
+            if p.flags & js.PROP_ACCESSOR != 0 { .None } else { .Some(p.value) }
+        },
+        .PushConst => .Some(l.constant(vm, l.half(vm, arg))),
+        _ => .Some(js.Value.number(small(l.byte(vm, arg)))),
+    }
+}
+
+priv fn Block.load(mut l: Block, mut vm: js.Vm, op: js.Op, arg: u32, temp: u8) -> bool {
+    let slot = if op == .GetLoc || op == .GetCap { l.half(vm, arg) } else { 0 }
+    if slot >= FIRST_TEMP { return false }
+    if l.has_literal && op == .GetLoc && l.literal.slot == slot { return l.read_literal(mut vm) }
+    let .Some(v) = l.loaded(mut vm, op, arg, slot) else { return false }
+    let has_leaf = l.leaf is .Some(_)
+    let more = l.pc < l.len
+    if op == .PushConst && v.is_string() && l.has_literal {
+        if has_leaf { return l.prefix_field(vm, v.payload()) }
+        // Non-numeric metadata may accompany a yield if the receiver never reads it.
+        if l.sp == 0 && more && l.has(vm, l.pc, .InitField) {
+            l.stack[0] = ACCUMULATOR
+            l.sp = 1
+            return true
+        }
+    }
+    if op == .GetGlobal && (!v.is_object() || !more || !l.has(vm, l.pc, .GetMethod)) { return false }
+    let class: Option<js.Class> = if v.is_object() { .Some(vm.obj(v).class) } else { .None }
+    if op == .GetLoc && more && (class == .Some(.Array) || class == .Some(.Map)) && l.has(vm, l.pc, .GetMethod) {
+        return l.collection_method(mut vm, v)
+    }
+    if op == .GetCap || !v.is_number() {
+        if l.virtual { return false }
+        l.numeric_only = false
+    }
+    let r = temp
+    if v.is_number() {
+        if op == .GetLoc { r = slot.to_u8() }
+        l.regs[r.to_u64()] = v.as_number()
+        l.push(r)
+        return true
+    }
+    if class == .Some(.Array) {
+        if l.pc + 3 > l.len || l.height != 0 || l.output != js.UNDEFINED { return false }
+        if l.has(vm, l.pc, .GetField) {
+            if !is_length(vm, l.constant(vm, l.half(vm, l.pc + 1))) { return false }
+            l.regs[temp.to_u64()] = vm.obj(v).b.to_f64()
+            l.pc += 3
+        } else if has_leaf {
+            return l.project(vm, v)
+        } else if l.pc + 7 <= l.len && l.has(vm, l.pc, .GetLoc) && l.has(vm, l.pc + 3, .GetElem) && l.has(vm, l.pc + 4, .GetField) {
+            let index = l.half(vm, l.pc + 1)
+            if l.n != 1 || l.projection.on || l.view != .None { return false }
+            if index >= FIRST_TEMP || !l.local(vm, index).is_number() { return false }
+            let key = l.constant(vm, l.half(vm, l.pc + 5))
+            l.regs[index.to_u64()] = l.local(vm, index).as_number()
+            l.open_projection(vm, v, index, .None)
+            let .Some(field) = l.projection.field(key.payload(), false) else { return false }
+            r = field
+            l.pc += 7
+        } else if l.has(vm, l.pc, .GetLoc) && l.pc + 3 < l.len && l.has(vm, l.pc + 3, .GetElem) {
+            if !l.open_view(mut vm, v, temp) { return false }
+        } else {
+            return l.string_table(vm, v)
+        }
+    } else if js.typed.is_typed(vm, v) {
+        if !l.open_view(mut vm, v, temp) { return false }
+    } else if v.is_object() && more && (l.has(vm, l.pc, .Dup) || l.has(vm, l.pc, .GetField)) {
+        let .Some(field) = l.data_field(mut vm, v) else { return false }
+        r = field
+    } else {
+        if has_leaf || l.n == 0 || !more { return false }
+        let method = l.has(vm, l.pc, .GetMethod)
+        let callee = v
+        if method {
+            if l.pc + 3 > l.len { return false }
+            let key = l.constant(vm, l.half(vm, l.pc + 1))
+            let .Some(m) = method_value(mut vm, v, key) else { return false }
+            callee = m
+            l.pc += 3
+        }
+        l.leaf = read_leaf(vm, callee, l.sp, method)
+        return l.leaf is .Some(_)
+    }
+    l.push(r)
+    true
+}
+
+fn Block.open_projection(mut l: Block, vm: js.Vm, array: js.Value, index: u32, period: Option<u8>) {
+    let o = vm.obj(array)
+    l.projection.on = true
+    l.projection.at = o.a + 16
+    l.projection.len = o.buffered()
+    l.projection.index = index.to_u8()
+    l.projection.period = period
+}
+
+/// Decodes a record field that concatenates a literal prefix and a numeric local. Keeps the
+/// destination private until `append_record` can allocate every field in source order.
+priv fn Block.prefix_field(mut l: Block, vm: js.Vm, prefix: u32) -> bool {
+    assert l.literal.count <= MAX_KEYS
+    if vm.heap.inject_hold || vm.realm.converted != 0 { return false }
+    if l.sp != 0 || l.literal.count == MAX_KEYS || l.virtual { return false }
+    if vm.heap.is_wide(prefix) || vm.heap.str_len(prefix) > (1 << 30) - 32 { return false }
+    if l.len - l.pc < 7 || !l.has(vm, l.pc, .GetLoc) { return false }
+    if !l.has(vm, l.pc + 3, .Add) || !l.has(vm, l.pc + 4, .InitField) { return false }
+    let slot = l.half(vm, l.pc + 1)
+    if slot >= FIRST_TEMP || !l.local(vm, slot).is_number() { return false }
+    l.regs[slot.to_u64()] = l.local(vm, slot).as_number()
+    l.literal.prefix[l.literal.count.to_u64()] = prefix
+    l.stack[0] = slot.to_u8()
+    l.sp = 1
+    l.pc += 4
+    true
+}
+
+/// Starts a read of `array[..].length`. A dense immutable input can supply UTF-16 lengths
+/// directly. Bails out on holes, non-strings and large inputs before converting any element access
+/// to a length.
+priv fn Block.string_table(mut l: Block, vm: js.Vm, array: js.Value) -> bool {
+    if l.table_depth is .Some(_) { return false }
+    if l.n == 0 || l.view != .None { return false }
+    if l.projection.on || vm.heap.inject != 0 || vm.gc_retry { return false }
+    if l.strings != js.UNDEFINED {
+        if array != l.strings { return false }
+    } else {
+        let o = vm.obj(array)
+        if o.b == 0 || o.b > 32 || o.b > o.c { return false }
+        let room: u32 = if vm.heap.limit > vm.heap.top { vm.heap.limit - vm.heap.top } else { 0 }
+        room = if room > 32 { (room - 32) / 4 } else { 0 }
+        for i in 0..o.b {
+            let item = vm.heap.value_at(o.a, i)
+            if !item.is_string() { return false }
+            let len = vm.heap.str_len(item.payload())
+            if len > room { return false }
+            l.lengths[i.to_u64()] = len
+        }
+        l.strings = array
+    }
+    l.table_depth = .Some(l.sp)
+    true
+}
+
+priv fn Block.string_index(mut l: Block, vm: js.Vm) -> bool {
+    let .Some(depth) = l.table_depth else { return false }
+    if l.sp != depth + 1 || l.n < 2 || l.pc + 3 > l.len { return false }
+    let at = (l.n - 1).to_u64()
+    let mask = l.code[at]
+    if mask.op != .Band || mask.dst != l.stack[depth.to_u64()] || mask.b.to_u32() < FIRST_TEMP { return false }
+    // The mask must come from a constant rather than an intermediate result.
+    for k in 1..at {
+        if l.code[k].dst == mask.b { return false }
+    }
+    let m = js.number.to_uint32(l.reg(mask.b))
+    if m >= vm.obj(l.strings).b { return false }
+    l.code[at].op = .GetElem
+    l.code[at].b = m.to_u8()
+    l.table_depth = .None
+    if l.string_depth is .Some(first) {
+        if depth != first + 1 || !l.has(vm, l.pc, .Add) { return false }
+        if l.pc + 4 > l.len || l.n >= LIMIT { return false }
+        let dst = (FIRST_TEMP + l.pc).to_u8()
+        l.emit(Inst { op: .Add, a: l.stack[first.to_u64()], b: mask.dst, dst })
+        l.pc += 1
+        l.sp -= 1
+        l.stack[first.to_u64()] = dst
+        l.string_depth = .None
+    } else if !l.has(vm, l.pc, .GetField) {
+        l.string_depth = .Some(depth)
+        return true
+    }
+    if !l.has(vm, l.pc, .GetField) { return false }
+    if !is_length(vm, l.constant(vm, l.half(vm, l.pc + 1))) { return false }
+    l.pc += 3
+    true
+}
+
+priv fn Block.literal_op(mut l: Block, vm: js.Vm, op: js.Op, arg: u32) -> bool {
+    if l.exchanged || l.n == 0 || !l.numeric_only || vm.heap.inject != 0 || vm.gc_retry { return false }
+    if l.output != js.UNDEFINED || l.height != 0 { return false }
+    if op == .MakeObject && l.leaf is .Some(leaf) {
+        if leaf.depth != 0 || l.has_literal || l.virtual { return false }
+        if leaf.kind == .Insert && l.sp == 1 {
+            l.map_key = l.stack[0]
+            l.sp = 0
+        } else if leaf.kind != .Push || l.sp != 0 {
+            return false
+        }
+        l.has_literal = true
+        l.literal = new_literal(false)
+        return true
+    }
+    if op == .InitField {
+        if !l.has_literal || l.literal.slot != NO_SLOT || l.sp != 1 || l.literal.count >= MAX_KEYS { return false }
+        let at = l.literal.count.to_u64()
+        l.literal.keys[at] = l.constant(vm, l.half(vm, arg)).payload()
+        l.literal.values[at] = l.stack[0]
+        l.literal.count += 1
+        l.sp = 0
+        if l.pc < l.len && l.has(vm, l.pc, .SetLoc) { return l.reads_all() && l.bind_literal(vm) }
+        return true
+    }
+    if l.has_literal { return false }
+    l.virtual = true
+    l.has_literal = true
+    l.literal = new_literal(op == .MakeArray)
+    if op == .MakeClosure {
+        if l.sp != 0 || l.boxed == .None { return false }
+        l.literal.closure = l.constant(vm, l.half(vm, arg)).payload()
+        if vm.heap.code(l.literal.closure).ncaps != 1 { return false }
+    } else if op == .MakeArray {
+        let count = l.half(vm, arg)
+        if count > MAX_KEYS || count != l.sp { return false }
+        for i in 0..count.to_u64() { l.literal.values[i] = l.stack[i] }
+        l.literal.count = count
+        l.sp = 0
+    } else {
+        if l.sp != 0 { return false }
+        if l.byte(vm, arg) != 0 { return true }
+    }
+    l.bind_literal(vm)
+}
+
+/// Whether every field of the literal holds a register the block computes.
+priv fn Block.reads_all(l: Block) -> bool {
+    for i in 0..l.literal.count.to_u64() {
+        if l.literal.values[i] == ACCUMULATOR { return false }
+    }
+    true
+}
+
+/// Decodes a leaf that reads just the per-iteration binding. It needs neither a frame nor an
+/// environment until it escapes. Other captures, stores and calls require dispatch.
+priv fn Block.inline_capture(mut l: Block, vm: js.Vm, at: u32) -> bool {
+    let c = vm.heap.code(at)
+    if c.flags & ~(js.CODE_ARROW | js.CODE_NAMED) != 0 || c.ncaps != 1 { return false }
+    let .Some(index) = l.boxed else { return false }
+    if vm.heap.word_at(c.caps, 0) != index.to_u32() * 2 { return false }
+    let f = vm.frame()
+    let caller = vm.heap.code(f.code)
+    let top = f.base + caller.nslots.to_u32() + caller.stack
+    if vm.fp.to_u64() >= vm.frames.len() || top + c.nslots.to_u32() + c.stack + 16 >= vm.stack_len { return false }
+    let b = c.code + 16
+    let len = vm.heap.cell_len(c.code)
+    let depth = l.sp
+    let pc: u32 = 0
+    while pc < len && pc < LIMIT {
+        let op = opcode(vm, b + pc)
+        if l.sp == LIMIT || l.n == LIMIT || l.next_reg >= 256 { return false }
+        let r = l.next_reg.to_u8()
+        if op == .GetCap {
+            l.push(index)
+        } else if op == .PushI8 {
+            l.regs[r.to_u64()] = small(vm.heap.bytes[(b + pc + 1).to_u64()])
+            l.push(r)
+            l.next_reg += 1
+        } else if op == .Ret {
+            if l.sp != depth + 1 { return false }
+            l.cost += 1
+            return true
+        } else {
+            if !is_binary(op) || l.sp < depth + 2 { return false }
+            l.sp -= 2
+            let s = l.sp.to_u64()
+            l.emit(Inst { op, a: l.stack[s], b: l.stack[s + 1], dst: r })
+            l.push(r)
+            l.next_reg += 1
+        }
+        pc += op.size()
+    }
+    false
+}
+
+priv fn Block.box(mut l: Block, vm: js.Vm, op: js.Op, slot: u32) -> bool {
+    if slot >= FIRST_TEMP || !l.local(vm, slot).is_object() { return false }
+    let r = slot.to_u8()
+    if l.n == 0 {
+        if op != .GetBox || l.sp != 0 || l.boxed != .None { return false }
+        let value = vm.obj(l.local(vm, slot)).value
+        if !value.is_number() { return false }
+        l.boxed = .Some(r)
+        l.regs[slot.to_u64()] = value.as_number()
+        l.push(r)
+        return true
+    }
+    if l.boxed != .Some(r) || op != .CopyBox || l.sp != 0 { return false }
+    if l.pc + 7 != l.len || !l.virtual { return false }
+    if !l.has(vm, l.pc, .GetBox) || l.half(vm, l.pc + 1) != slot || !l.has(vm, l.pc + 3, .Inc) { return false }
+    if !l.has(vm, l.pc + 4, .SetBox) || l.half(vm, l.pc + 5) != slot { return false }
+    l.emit(Inst { op: .Inc, a: r, b: r, dst: r })
+    l.pc += 7
+    true
+}
+
+/// Inlines a pure arithmetic expression over one array element. The guard reads all fields before
+/// the first arithmetic instruction, so the array index must still be live.
+priv fn Block.project(mut l: Block, vm: js.Vm, array: js.Value) -> bool {
+    let .Some(leaf) = l.leaf else { return false }
+    if leaf.kind != .Fields || l.n != 1 || l.sp != leaf.depth { return false }
+    if l.projection.on || l.view != .None || l.pc + 6 > l.len { return false }
+    let pair = l.has(vm, l.pc, .RegPair)
+    if !pair && !l.has(vm, l.pc, .GetLoc) { return false }
+    let index = l.half(vm, l.pc + 1)
+    if index >= FIRST_TEMP || !l.local(vm, index).is_number() { return false }
+    let period: Option<u8> = .None
+    if pair {
+        if l.pc + 10 > l.len || !l.has(vm, l.pc + 6, .Mod) { return false }
+        let slot = l.half(vm, l.pc + 4)
+        if slot >= FIRST_TEMP || !l.local(vm, slot).is_number() { return false }
+        period = .Some(slot.to_u8())
+        l.regs[slot.to_u64()] = l.local(vm, slot).as_number()
+        l.pc += 4
+    }
+    if !l.has(vm, l.pc + 3, .GetElem) { return false }
+    if !l.has(vm, l.pc + 4, if leaf.method { .CallMethod } else { .Call }) || l.byte(vm, l.pc + 5) != 1 { return false }
+    if vm.obj(array).b == 0 { return false }
+    l.regs[index.to_u64()] = l.local(vm, index).as_number()
+    l.open_projection(vm, array, index, period)
+    let c = vm.heap.code(leaf.index)
+    let b = c.code + 16
+    let len = vm.heap.cell_len(c.code)
+    let pc: u32 = 0
+    let dst = FIRST_FIELD + 8
+    while pc < len {
+        let op = opcode(vm, b + pc)
+        match op {
+            .GetLoc => {
+                if half(vm, b + pc + 1) != 0 || pc + 6 > len { return false }
+                if opcode(vm, b + pc + 3) != .GetField || l.sp == LIMIT { return false }
+                let key = vm.heap.value_at(c.consts, half(vm, b + pc + 4))
+                let .Some(r) = l.projection.field(key.payload(), false) else { return false }
+                l.push(r)
+                pc += 6
+            },
+            .Add | .Sub | .Mul | .Div => {
+                if l.sp < leaf.depth + 2 || dst == 256 { return false }
+                l.sp -= 2
+                let s = l.sp.to_u64()
+                l.emit(Inst { op, a: l.stack[s], b: l.stack[s + 1], dst: dst.to_u8() })
+                l.push(dst.to_u8())
+                dst += 1
+                pc += 1
+            },
+            .Ret => {
+                if l.sp != leaf.depth + 1 { return false }
+                l.pc += 6
+                l.cost += 1
+                l.leaf = .None
+                return true
+            },
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Decodes an operand that no iteration changes.
+priv fn Block.invariant_number(mut l: Block, vm: js.Vm, index: u8) -> Option<f64> {
+    if l.pc + 2 > l.len { return .None }
+    let op = js.op_of(l.byte(vm, l.pc))
+    let arg = l.pc + 1
+    l.pc += op.size()
+    if l.pc > l.len { return .None }
+    let value = js.UNDEFINED
+    match op {
+        .PushI8 => return .Some(small(l.byte(vm, arg))),
+        .PushConst => value = l.constant(vm, l.half(vm, arg)),
+        .GetLoc => {
+            let slot = l.half(vm, arg)
+            if slot == index.to_u32() || slot >= FIRST_TEMP { return .None }
+            value = l.local(vm, slot)
+        },
+        _ => return .None,
+    }
+    if value.is_number() { .Some(value.as_number()) } else { .None }
+}
+
+/// Runs a loop that fills byte view `v`. A numeric assignment can repeat without dispatch only when
+/// the value and stride stay constant. Matches the entire remaining body before touching the view.
+priv fn Block.fill(mut l: Block, mut vm: js.Vm, v: js.Value, index: u8) {
+    let head = l.code[0]
+    if head.op != .Lt || head.a != index || l.sp != 0 || l.leaf is .Some(_) { return }
+    if l.field_count != 0 || l.has_literal || l.boxed != .None { return }
+    if js.typed.kind_of(vm, v) != .Uint8 || js.typed.is_immutable(vm, v) { return }
+    let .Some(span) = js.typed.span(vm, v) else { return }
+    let len = l.len
+    l.pc += 3
+    let .Some(x) = l.invariant_number(vm, index) else { return }
+    if l.pc >= len { return }
+    if !l.has(vm, l.pc, .SetElem) {
+        let .Some(y) = l.invariant_number(vm, index) else { return }
+        x += y
+        if l.pc >= len || !l.has(vm, l.pc, .Add) { return }
+        l.pc += 1
+    }
+    if l.pc + 9 > len || !l.has(vm, l.pc, .SetElem) || !l.has(vm, l.pc + 1, .Pop) { return }
+    if !l.has(vm, l.pc + 2, .GetLoc) && !l.has(vm, l.pc + 2, .RegPair) { return }
+    if l.half(vm, l.pc + 3) != index.to_u32() { return }
+    l.pc += 5
+    let inc = l.has(vm, l.pc, .Inc)
+    let stride = 1.0f64
+    if !inc {
+        let .Some(by) = l.invariant_number(vm, index) else { return }
+        stride = by
+    }
+    if l.pc + 4 != len || (!inc && !l.has(vm, l.pc, .Add)) { return }
+    if !l.has(vm, l.pc + 1, .SetLoc) || l.half(vm, l.pc + 2) != index.to_u32() { return }
+    let start = l.reg(index)
+    let end = l.reg(head.b)
+    if !starts_below(start, end) { return }
+    if !(stride >= 1.0 && stride <= 2147483647.0 && stride.trunc() == stride) { return }
+    let hi = end.to_u32()
+    if hi > span.bytes || vm.fuel < l.cost { return }
+    let byte = js.number.to_uint32(x).to_u8()
+    let lo = start.to_u32()
+    let step = stride.to_u32()
+    let count = std.num.min((1 + (hi - lo - 1) / step).to_u64(), vm.fuel / l.cost).to_u32()
+    let stop = lo + count * step
+    assert stop > lo
+    assert stop - step < hi
+    vm.heap.mark(span.at + lo, hi - lo)
+    let from = span.at.to_u64()
+    if step == 1 {
+        std.slice.fill(mut vm.heap.bytes.items.slice_mut(from + lo.to_u64(), from + stop.to_u64()), byte)
+    } else {
+        let pos = lo
+        while pos < stop {
+            vm.heap.bytes[from + pos.to_u64()] = byte
+            pos += step
+        }
+    }
+    vm.fuel -= count.to_u64() * l.cost
+    l.put_local(mut vm, index.to_u32(), stop.to_f64())
+}
+
+/// Decodes `v.length` or `v[i]` for an array or a typed array.
+priv fn Block.open_view(mut l: Block, mut vm: js.Vm, v: js.Value, temp: u8) -> bool {
+    if l.pc + 3 > l.len { return false }
+    let operand = l.half(vm, l.pc + 1)
+    if l.has(vm, l.pc, .GetField) {
+        let .Some(len) = view_length(mut vm, v, l.constant(vm, operand)) else { return false }
+        l.regs[temp.to_u64()] = len
+        l.pc += 3
+        return true
+    }
+    if !l.has(vm, l.pc, .GetLoc) || operand >= FIRST_TEMP { return false }
+    if l.projection.on || l.n != 1 || !l.local(vm, operand).is_number() { return false }
+    if l.pc + 3 >= l.len { return false }
+    if !l.has(vm, l.pc + 3, .GetElem) {
+        l.fill(mut vm, v, operand.to_u8())
+        return false
+    }
+    let o = vm.obj(v)
+    if o.class == .Array {
+        if o.b == 0 { return false }
+        l.view = .Items
+        l.view_at = o.a + 16
+        l.view_len = o.buffered()
+    } else {
+        let kind = js.typed.kind_of(vm, v)
+        if kind != .Uint8 && kind != .Uint8Clamped { return false }
+        let .Some(span) = js.typed.span(vm, v) else { return false }
+        l.view = .Bytes
+        l.view_at = span.at
+        l.view_len = span.bytes
+    }
+    l.emit(Inst { op: .GetElem, a: operand.to_u8(), b: 0, dst: temp })
+    l.pc += 4
+    true
+}
+
+/// Decodes the call that builds and stores the block's record.
+priv fn Block.call_record(mut l: Block, vm: js.Vm, leaf: Leaf, op: js.Op, argc: u32, temp: u8) -> bool {
+    if op != .CallMethod || l.virtual || l.literal.count == 0 || l.sp != 0 { return false }
+    if leaf.kind != .Insert && leaf.kind != .Push { return false }
+    if argc != (if leaf.kind == .Insert { 2 } else { 1 }) { return false }
+    if l.pc >= l.len || !l.has(vm, l.pc, .Pop) || !l.reads_all() { return false }
+    for k in 1..l.n {
+        if l.code[k.to_u64()].dst.to_u32() < FIRST_TEMP { return false }
+    }
+    std.mem.swap(mut l.record, mut l.literal)
+    l.output = l.scratch_array
+    let key = if leaf.kind == .Insert { l.map_key } else { 0 }
+    l.emit(Inst { op: .MakeObject, a: key, b: key, dst: temp })
+    l.pc += 1
+    l.cost += 1
+    l.leaf = .None
+    l.has_literal = false
+    true
+}
+
+/// Decodes `if (map.delete(k)) n++` as one instruction.
+priv fn Block.call_remove(mut l: Block, vm: js.Vm, argc: u32) -> bool {
+    if argc != 1 || l.sp != 0 || l.pc + 12 > l.len { return false }
+    let b = l.pc
+    if !l.has(vm, b, .JumpFalse) || delta(vm, l.at + b + 1) != 7 { return false }
+    if !l.has(vm, b + 5, .RegMath) || !l.has(vm, b + 8, .Inc) { return false }
+    let slot = l.byte(vm, b + 6)
+    if !l.has(vm, b + 9, .SetLoc) || l.half(vm, b + 10) != slot.to_u32() { return false }
+    if slot.to_u32() >= FIRST_TEMP || !l.local(vm, slot.to_u32()).is_number() { return false }
+    l.regs[slot.to_u64()] = l.local(vm, slot.to_u32()).as_number()
+    l.emit(Inst { op: .DeleteElem, a: l.stack[0], b: slot, dst: slot })
+    l.pc += 12
+    l.cost += 2
+    l.leaf = .None
+    true
+}
+
+/// Decodes a push whose value a later pop of the same iteration takes back.
+priv fn Block.call_push(mut l: Block, vm: js.Vm, argc: u32) -> bool {
+    let array = vm.obj(l.scratch_array)
+    if l.pc >= l.len || !l.has(vm, l.pc, .Pop) { return false }
+    if argc > 8 - l.height { return false }
+    if l.height + argc > array.c - array.b { return false }
+    for i in 0..argc { l.pushed[(l.height + i).to_u64()] = l.stack[(l.sp + i).to_u64()] }
+    l.height += argc
+    l.pc += 1
+    l.cost += 1
+    l.leaf = .None
+    true
+}
+
+priv fn Block.call(mut l: Block, vm: js.Vm, op: js.Op, argc: u32, temp: u8) -> bool {
+    let .Some(leaf) = l.leaf else { return false }
+    if l.has_literal { return l.call_record(vm, leaf, op, argc, temp) }
+    if leaf.method != (op == .CallMethod) || l.sp != leaf.depth + argc { return false }
+    l.sp = leaf.depth
+    let at = l.sp.to_u64()
+    match leaf.kind {
+        .Fields | .Insert => return false,
+        .Remove => return l.call_remove(vm, argc),
+        .Push => return l.call_push(vm, argc),
+        .Pop => {
+            if argc != 0 || l.height == 0 { return false }
+            l.height -= 1
+            l.stack[at] = l.pushed[l.height.to_u64()]
+        },
+        .Factory => {
+            if argc != 1 || vm.heap.inject != 0 || !js.loop.has_room(vm, 256) { return false }
+            l.leaf = .Some(Leaf { kind: .Bound, depth: l.sp, method: false, op: leaf.op, input: l.stack[at] })
+            l.cost += 1
+            return true
+        },
+        .Bound => {
+            if argc != 1 { return false }
+            l.emit(Inst { op: leaf.op, a: leaf.input, b: l.stack[at], dst: temp })
+            l.stack[at] = temp
+        },
+        .Sqrt => {
+            if argc != 1 { return false }
+            let a = l.stack[at]
+            l.emit(Inst { op: .CallMethod, a, b: a, dst: temp })
+            l.stack[at] = temp
+        },
+        .Literal => {
+            l.regs[temp.to_u64()] = leaf.number
+            l.stack[at] = temp
+        },
+        .Parameter => {
+            if leaf.index >= argc { return false }
+            l.stack[at] = l.stack[at + leaf.index.to_u64()]
+        },
+    }
+    l.sp += 1
+    l.cost += 1
+    l.leaf = .None
+    true
+}
+
+priv fn Block.store_field(mut l: Block, vm: js.Vm, arg: u32) -> bool {
+    let .Some(read) = l.updating else { return false }
+    if l.leaf is .Some(_) { return false }
+    if l.sp != 1 || l.n < 2 || l.pc >= l.len { return false }
+    if read.key.to_u32() != l.half(vm, arg) || !l.has(vm, l.pc, .Pop) { return false }
+    let at = (l.n - 1).to_u64()
+    let last = l.code[at]
+    if last.dst != l.stack[0] || last.dst.to_u32() < FIRST_TEMP || last.dst.to_u32() >= FIRST_FIELD { return false }
+    if last.a != read.register { return false }
+    l.code[at].dst = read.register
+    l.sp = 0
+    l.pc += 1
+    l.updating = .None
+    true
+}
+
+priv fn Block.store_local(mut l: Block, vm: js.Vm, slot: u32) -> bool {
+    if l.height != 0 { return false }
+    if l.has_literal {
+        if l.literal.slot == NO_SLOT { return false }
+        let dst = l.code[(l.n - 1).to_u64()].dst
+        for i in 0..l.literal.count.to_u64() {
+            let r = l.literal.values[i]
+            if r.to_u32() == slot || r == dst { return false }
+        }
+    }
+    if l.leaf is .Some(_) { return false }
+    if l.sp != 1 || l.n < 2 { return false }
+    let at = (l.n - 1).to_u64()
+    if l.stack[0] != l.code[at].dst || l.stack[0].to_u32() < FIRST_TEMP { return false }
+    if slot >= FIRST_TEMP || !l.local(vm, slot).is_number() { return false }
+    l.code[at].dst = slot.to_u8()
+    l.sp = 0
+    true
+}
+
+priv fn Block.math(mut l: Block, op: js.Op, temp: u8) -> bool {
+    let count: u32 = if op == .Inc || op == .Dec { 1 } else { 2 }
+    if l.n == 0 || l.sp < count { return false }
+    let b = l.stack[(l.sp - 1).to_u64()]
+    l.sp -= count
+    if l.table_depth is .Some(depth) { if l.sp < depth { return false } }
+    if l.string_depth is .Some(depth) { if l.sp <= depth { return false } }
+    if l.leaf is .Some(leaf) { if l.sp < leaf.depth { return false } }
+    l.emit(Inst { op, a: l.stack[l.sp.to_u64()], b, dst: temp })
+    l.push(temp)
+    true
+}
+
+/// Whether a loop that reads string lengths may hold `op`.
+priv fn Block.plain_with_strings(l: Block, op: js.Op) -> bool {
+    match op {
+        .GetLoc | .GetCap | .PushI8 | .PushConst | .GetElem | .RegMath | .Inc | .Dec => true,
+        .SetLoc => l.table_depth == .None && l.string_depth == .None,
+        _ => is_binary(op),
+    }
+}
+
+/// Decodes the loop into the block, or returns false. An array iterator's loop and a fill run here
+/// at once. Stores empty the expression stack, so no store may overwrite a local still in use.
+fn decode(mut vm: js.Vm, mut l: Block) -> bool {
+    assert l.len <= LIMIT
+    if l.len != 0 && l.has(vm, 0, .IterNext) {
+        l.rows(mut vm)
+        return false
+    }
+    while l.pc < l.len {
+        if l.n >= LIMIT { return false }
+        let op = js.op_of(l.byte(vm, l.pc))
+        if op == .RegPair { op = .GetLoc }
+        let temp = (FIRST_TEMP + l.pc).to_u8()
+        let arg = l.pc + 1
+        l.pc += op.size()
+        if l.pc > l.len { return false }
+        if l.strings != js.UNDEFINED && !l.plain_with_strings(op) { return false }
+        if op == .RegMath {
+            op = js.op_of(l.byte(vm, arg + 2))
+            let count: u32 = if op == .Inc || op == .Dec { 1 } else { 2 }
+            for i in 0..count {
+                let slot = l.byte(vm, arg + i)
+                if slot.to_u32() >= FIRST_TEMP { return false }
+                let v = l.local(vm, slot.to_u32())
+                if !v.is_number() { return false }
+                l.regs[slot.to_u64()] = v.as_number()
+                l.push(slot)
+            }
+        }
+        let ok = match op {
+            .Yield => l.exchange(mut vm),
+            .GetElem => l.string_index(vm),
+            .MakeObject | .MakeArray | .InitField | .MakeClosure => l.literal_op(vm, op, arg),
+            .GetBox | .CopyBox => l.box(vm, op, l.half(vm, arg)),
+            .Jump => {
+                l.cost += 1
+                delta(vm, l.at + arg) == 0
+            },
+            .GetLoc | .GetCap | .GetGlobal | .PushConst | .PushI8 => l.load(mut vm, op, arg, temp),
+            .SetField => l.store_field(vm, arg),
+            .Call | .CallMethod => l.call(vm, op, l.byte(vm, arg).to_u32(), temp),
+            .Lt | .Le | .Gt | .Ge => {
+                if l.n != 0 || l.sp != 2 || l.pc >= l.len || !l.has(vm, l.pc, .JumpFalse) { return false }
+                l.pc += js.Op.JumpFalse.size()
+                l.emit(Inst { op, a: l.stack[0], b: l.stack[1], dst: temp })
+                l.sp = 0
+                true
+            },
+            .Inc | .Dec | .Add | .Sub | .Mul | .Div | .Mod | .Band | .Bor | .Bxor | .Shl | .Sar | .Shr => l.math(op, temp),
+            .SetLoc => l.store_local(vm, l.half(vm, arg)),
+            _ => false,
+        }
+        if !ok { return false }
+    }
+    let output = l.output != js.UNDEFINED
+    let strings = l.strings != js.UNDEFINED
+    let reads = l.projection.on || l.view != .None
+    if l.height != 0 || l.updating is .Some(_) { return false }
+    if l.scratch_array != js.UNDEFINED && l.field_count != 0 { return false }
+    if output && (!l.numeric_only || l.virtual || l.boxed != .None) { return false }
+    if l.field_count > 0 && (reads || l.virtual || strings) { return false }
+    if l.table_depth != .None || l.string_depth != .None { return false }
+    if strings && reads { return false }
+    if l.boxed != .None && !l.virtual { return false }
+    if l.has_literal && l.literal.slot == NO_SLOT { return false }
+    l.n > 1 && l.sp == 0 && l.leaf is .None
+}

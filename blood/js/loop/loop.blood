@@ -1,0 +1,634 @@
+// Ports src/loop.zig at 6818f0cd: a register interpreter for hot loops over numeric locals. Each
+// operation names both inputs and the destination. The back edge decodes portable bytecode into a
+// temporary block. Only the frame slots survive an exit or pause. Snapshots never contain
+// borrowed views.
+namespace js.loop
+
+const LIMIT: u32 = 96
+const FIRST_TEMP: u32 = 128
+const FIRST_FIELD: u32 = 224
+/// The register of the caller's accumulator, and in a record the mark of a field nobody reads.
+const ACCUMULATOR: u8 = 255
+const MAX_KEYS: u32 = 8
+const NO_SLOT: u32 = 0xFFFF_FFFF
+
+@derive(Copy)
+struct Inst { op: js.Op, a: u8, b: u8, dst: u8 }
+
+const NO_INST: Inst = Inst { op: .Nop, a: 0, b: 0, dst: 0 }
+
+/// What the block reads elements from: `len` bytes or values from heap offset `at`.
+@derive(Copy, Eq)
+@repr(u8)
+enum ViewKind { None, Bytes, Items }
+
+/// The own data fields a block reads of one array element, `len` items from heap offset `at`.
+struct Projection {
+    on: bool
+    at: u32
+    len: u32
+    index: u8
+    period: Option<u8>
+    keys: [u32; 8]
+    lengths: [bool; 8]
+    count: u32
+}
+
+/// A record literal the block builds: the registers and keys of its fields, each with an optional
+/// string prefix.
+struct Literal {
+    array: bool
+    closure: u32
+    keys: [u32; 8]
+    values: [u8; 8]
+    prefix: [u32; 8]
+    count: u32
+    slot: u32
+}
+
+@derive(Copy, Eq)
+@repr(u8)
+enum LeafKind { Literal, Parameter, Fields, Sqrt, Push, Pop, Insert, Remove, Factory, Bound }
+
+/// A callee waiting for its arguments. Only pure expressions can borrow loop inputs. Keep the
+/// original call's fuel and frame limits even when it disappears.
+@derive(Copy)
+struct Leaf {
+    kind: LeafKind
+    depth: u32
+    method: bool
+    /// The value of a `Literal`.
+    number: f64 = 0.0
+    /// The index of a `Parameter`, or the code cell of `Fields`.
+    index: u32 = 0
+    /// The operator of a `Factory` or `Bound`, and the register a `Bound` closed over.
+    op: js.Op = .Nop
+    input: u8 = 0
+}
+
+/// A field that `dup`, a read and a store update in place.
+@derive(Copy)
+struct Updating { key: u16, register: u8 }
+
+/// A decoded loop and the state of its decoder. `at` is the heap offset of the loop's first
+/// opcode, `base` the stack index of the frame's first local, and `consts` the heap offset of its
+/// first constant.
+struct Block {
+    at: u32
+    len: u32
+    base: u32
+    consts: u32
+    code: [Inst; 96]
+    regs: [f64; 256]
+    n: u32
+    output: js.Value
+    record: Literal
+    /// Heap offsets of the values of the fields the loop updates.
+    fields: [u32; 8]
+    field_count: u32
+    /// The stack index of the caller's accumulator.
+    accumulator: Option<u32>
+    view: ViewKind
+    view_at: u32
+    view_len: u32
+    projection: Projection
+    virtual: bool
+    boxed: Option<u8>
+    lengths: [u32; 32]
+    /// The test and the back edge each spend one unit, as does each fall-through jump.
+    cost: u64
+    pc: u32
+    sp: u32
+    stack: [u8; 96]
+    leaf: Option<Leaf>
+    has_literal: bool
+    literal: Literal
+    map_key: u8
+    published: bool
+    numeric_only: bool
+    exchanged: bool
+    next_reg: u32
+    strings: js.Value
+    scratch_array: js.Value
+    pushed: [u8; 8]
+    height: u32
+    table_depth: Option<u32>
+    string_depth: Option<u32>
+    updating: Option<Updating>
+}
+
+fn new_literal(array: bool) -> Literal {
+    Literal { array, closure: 0, keys: [0; 8], values: [0; 8], prefix: [0; 8], count: 0, slot: NO_SLOT }
+}
+
+priv fn new_block(at: u32, len: u32, base: u32, consts: u32) -> Block {
+    Block {
+        at,
+        len,
+        base,
+        consts,
+        code: [NO_INST; 96],
+        regs: [0.0; 256],
+        n: 0,
+        output: js.UNDEFINED,
+        record: new_literal(false),
+        fields: [0; 8],
+        field_count: 0,
+        accumulator: .None,
+        view: .None,
+        view_at: 0,
+        view_len: 0,
+        projection: Projection { on: false, at: 0, len: 0, index: 0, period: .None, keys: [0; 8], lengths: [false; 8], count: 0 },
+        virtual: false,
+        boxed: .None,
+        lengths: [0; 32],
+        cost: 2,
+        pc: 0,
+        sp: 0,
+        stack: [0; 96],
+        leaf: .None,
+        has_literal: false,
+        literal: new_literal(false),
+        map_key: 0,
+        published: false,
+        numeric_only: true,
+        exchanged: false,
+        next_reg: FIRST_FIELD + 1,
+        strings: js.UNDEFINED,
+        scratch_array: js.UNDEFINED,
+        pushed: [0; 8],
+        height: 0,
+        table_depth: .None,
+        string_depth: .None,
+        updating: .None,
+    }
+}
+
+@inline
+fn Block.reg(l: Block, r: u8) -> f64 { l.regs[r.to_u64()] }
+
+@inline
+fn Block.set_reg(mut l: Block, r: u8, x: f64) { l.regs[r.to_u64()] = x }
+
+@inline
+fn Block.local(l: Block, vm: js.Vm, slot: u32) -> js.Value { vm.at(l.base + slot) }
+
+@inline
+fn Block.put_local(l: Block, mut vm: js.Vm, slot: u32, x: f64) { vm.put(l.base + slot, js.Value.number(x)) }
+
+/// The register of field `key`, or of its string length. `.None` when the block has no room.
+fn Projection.field(mut p: Projection, key: u32, length: bool) -> Option<u8> {
+    for i in 0..p.count {
+        if p.keys[i.to_u64()] != key { continue }
+        if p.lengths[i.to_u64()] != length { return .None }
+        return .Some((FIRST_FIELD + i).to_u8())
+    }
+    if p.count == MAX_KEYS { return .None }
+    p.keys[p.count.to_u64()] = key
+    p.lengths[p.count.to_u64()] = length
+    p.count += 1
+    .Some((FIRST_FIELD + p.count - 1).to_u8())
+}
+
+/// Loads the projected fields of `item`. Checks every key even on a cache hit. An accessor or hole
+/// resumes at the loop test, before any write or fuel charge for this iteration.
+@inline
+fn Block.load_fields(mut l: Block, mut vm: js.Vm, item: js.Value) -> bool {
+    if !item.is_object() { return false }
+    let at = item.payload()
+    let o = vm.heap.obj(at)
+    if o.class != .Plain || o.bits & js.IS_ARGUMENTS != 0 { return false }
+    for i in 0..l.projection.count {
+        let .Some(pos) = vm.find_own(at, l.projection.keys[i.to_u64()]) else { return false }
+        let p = vm.heap.prop(o.props, pos)
+        if p.flags & (js.PROP_ACCESSOR | js.PROP_PRIVATE) != 0 { return false }
+        let r = (FIRST_FIELD + i).to_u64()
+        if l.projection.lengths[i.to_u64()] {
+            if !p.value.is_string() { return false }
+            l.regs[r] = vm.heap.str_len(p.value.payload()).to_f64()
+            continue
+        }
+        if !p.value.is_number() { return false }
+        l.regs[r] = p.value.as_number()
+    }
+    true
+}
+
+/// Runs the arithmetic of `code[from..to]` over the registers.
+@inline
+fn Block.evaluate(mut l: Block, from: u32, to: u32) {
+    assert to <= LIMIT
+    for k in from..to {
+        let i = l.code[k.to_u64()]
+        let a = l.reg(i.a)
+        let b = l.reg(i.b)
+        l.regs[i.dst.to_u64()] = match i.op {
+            .Add => a + b,
+            .Sub => a - b,
+            .Mul => a * b,
+            _ => {
+                assert i.op == .Div
+                a / b
+            },
+        }
+    }
+}
+
+/// Executes the loop at `target..end` of the current frame's code, whole iterations only. The
+/// caller dispatches the original loop test again on return, including when the next iteration
+/// must pause in the body.
+@inline(never)
+pub fn run(mut vm: js.Vm, target: u32, end: u32) {
+    if end - target > LIMIT { return }
+    let f = vm.frame()
+    let l = new_block(f.cached_code + target, end - target, f.base, f.cached_consts)
+    if !decode(mut vm, mut l) { return }
+    let n = l.n
+    assert n > 1
+    assert n <= LIMIT
+    if l.virtual {
+        if !reserve_last(mut l, vm.fuel) { return }
+        // Never change a box that an earlier closure may still reference. Reserve the
+        // replacement and the final iteration's allocations before changing any local.
+        if !js.loop.has_room(vm, 256) { return }
+        if l.boxed is .Some(slot) {
+            match try js.ops.new_box(mut vm, js.UNDEFINED) {
+                .Ok(box) => vm.put(l.base + slot.to_u32(), box),
+                .Err(_) => return,
+            }
+        }
+    } else if l.view != .None || l.projection.on || (n == 4 && l.code[1].op == .Band) {
+        if reduce(mut vm, mut l) { return }
+        if l.view != .None || l.projection.on { return }
+    } else if n >= 3 && n <= 5 && fold_series(mut vm, l) {
+        return
+    } else if n == 3 && fold_counter(mut vm, l) {
+        return
+    }
+    iterate(mut vm, mut l)
+}
+
+/// Whether the heap holds `bytes` more below its limit.
+@inline
+fn has_room(vm: js.Vm, bytes: u32) -> bool {
+    vm.heap.limit >= vm.heap.top && vm.heap.limit - vm.heap.top >= bytes
+}
+
+priv fn iterate(mut vm: js.Vm, mut l: Block) {
+    let n = l.n
+    let head = l.code[0]
+    // A trailing counter update needs no dispatch or second operand on each back edge.
+    let last = l.code[(n - 1).to_u64()]
+    let increment = last.op == .Inc && last.dst == head.a && last.a == head.a
+    let stop = if increment { n - 1 } else { n }
+    let before = vm.fuel
+    let left = before
+    let cost = l.cost
+    let running = true
+    while running && left >= cost {
+        let x = l.reg(head.a)
+        let y = l.reg(head.b)
+        if !holds(head.op, x, y) { break }
+        for k in 1..stop {
+            let i = l.code[k.to_u64()]
+            let a = l.reg(i.a)
+            let r: f64 = match i.op {
+                .SetLoc => a,
+                .Inc => a + 1.0,
+                .Dec => a - 1.0,
+                .Add => a + l.reg(i.b),
+                .Sub => a - l.reg(i.b),
+                .Mul => a * l.reg(i.b),
+                .Div => a / l.reg(i.b),
+                .CallMethod => a.sqrt(),
+                // A record carries a key and a lookup carries a mask, not register operands.
+                .GetElem => l.lengths[(js.number.to_uint32(a) & i.b.to_u32()).to_u64()].to_f64(),
+                .MakeObject => {
+                    if !append_record(mut vm, l, i.a) {
+                        running = false
+                        break
+                    }
+                    continue
+                },
+                .DeleteElem => {
+                    let hit = map_native(mut vm, js.id.MAP_PROTOTYPE_DELETE, l.output, [js.Value.number(a)])
+                    if hit == js.TRUE { l.reg(i.b) + 1.0 } else { l.reg(i.b) }
+                },
+                _ => js.ops.numeric(i.op, a, l.reg(i.b)),
+            }
+            l.regs[i.dst.to_u64()] = r
+        }
+        if !running { break }
+        if increment { l.regs[head.a.to_u64()] += 1.0 }
+        left -= cost
+    }
+    if left == before { return }
+    vm.fuel = left
+    if l.accumulator is .Some(at) { vm.put(at, js.Value.number(l.regs[255])) }
+    for i in 0..l.field_count {
+        vm.heap.put_u64(l.fields[i.to_u64()], js.Value.number(l.regs[(FIRST_FIELD + i).to_u64()]).raw)
+    }
+    for k in 1..n {
+        let dst = l.code[k.to_u64()].dst
+        if dst.to_u32() >= FIRST_TEMP { continue }
+        let v = js.Value.number(l.reg(dst))
+        if l.boxed == .Some(dst) {
+            let box = l.local(vm, dst.to_u32()).payload()
+            vm.heap.set_value(box, v)
+        } else {
+            vm.put(l.base + dst.to_u32(), v)
+        }
+    }
+}
+
+@inline
+priv fn holds(op: js.Op, x: f64, y: f64) -> bool {
+    match op {
+        .Lt => x < y,
+        .Le => x <= y,
+        .Gt => x > y,
+        _ => {
+            assert op == .Ge
+            x >= y
+        },
+    }
+}
+
+/// Calls a Map native that cannot fail here: the decoder checked the receiver and the capacity.
+priv fn map_native(mut vm: js.Vm, id: u32, map: js.Value, values: [js.Value]) -> js.Value {
+    let spilled = vm.spilled
+    let args = vm.spill(values)
+    match try js.natives.native(mut vm, id, map, args) {
+        .Ok(v) => {
+            vm.spilled = spilled
+            v
+        },
+        .Err(_) => {
+            assert false
+            js.UNDEFINED
+        },
+    }
+}
+
+@inline
+priv fn whole(x: f64) -> bool { x.trunc() == x }
+
+/// `a * b % m`, for `a < m <= 2^53` and `b < 2^32`.
+priv fn mul_mod(a: u64, b: u64, m: u64) -> u64 {
+    let r: u64 = 0
+    for shift in [24u64, 16, 8, 0] {
+        r = (r * 256 + a * (b >> shift & 255)) % m
+    }
+    r
+}
+
+/// The factors `x`, `y` of `1 + 4 + .. + n * n`, below 2^62 and 2^33, for `n` below 2^31.
+priv fn square_sum(n: u64) -> (u64, u64) {
+    let a = n * (n + 1) / 2
+    let b = 2 * n + 1
+    if b % 3 == 0 { (a, b / 3) } else { (a / 3, b) }
+}
+
+/// Sums nonnegative integer terms over the whole iterations this slice can afford. Moving a
+/// remainder outside the sum requires every original multiply and add to be exact.
+priv fn fold_series(mut vm: js.Vm, l: Block) -> bool {
+    if l.field_count != 0 { return false }
+    let n = l.n.to_u64()
+    let head = l.code[0]
+    let index = head.a
+    let step = l.code[n - 1]
+    let last = l.code[n - 2]
+    let sum = last.dst
+    if head.op != .Lt && head.op != .Le { return false }
+    if step.op != .Inc || step.a != index || step.dst != index { return false }
+    if index.to_u32() >= FIRST_TEMP || sum.to_u32() >= FIRST_TEMP || index == sum { return false }
+    if head.b == index || head.b == sum { return false }
+    let mod = last.op == .Mod
+    if mod && (n < 4 || last.b == index || last.b == sum) { return false }
+    let pos = if mod { n - 3 } else { n - 2 }
+    let add = l.code[pos]
+    if add.op != .Add || add.a != sum { return false }
+    if mod && (add.dst.to_u32() < FIRST_TEMP || last.a != add.dst) { return false }
+    let factor = 1.0f64
+    let square = false
+    if pos == 2 {
+        let mul = l.code[1]
+        if mul.op != .Mul || mul.dst.to_u32() < FIRST_TEMP || add.b != mul.dst { return false }
+        if mul.a != index && mul.b != index { return false }
+        let other = if mul.a == index { mul.b } else { mul.a }
+        if other == sum { return false }
+        square = other == index
+        factor = l.reg(other)
+    } else if pos != 1 || add.b != index {
+        return false
+    }
+    let start = l.reg(index)
+    let end = l.reg(head.b)
+    let initial = l.reg(sum)
+    let divisor = if mod { l.reg(last.b) } else { 1.0 }
+    if !(start >= 1.0 && start < end && end <= 2147483647.0) { return false }
+    if !(initial >= 0.0 && initial <= 9007199254740992.0 && factor > 0.0 && factor <= 4294967295.0) { return false }
+    if !(divisor >= 1.0 && divisor <= 9007199254740992.0) { return false }
+    if !whole(start) || !whole(end) || !whole(initial) || !whole(factor) || !whole(divisor) { return false }
+    let distance = (end - start).to_u64()
+    if head.op == .Le { distance += 1 }
+    let count = std.num.min(distance, vm.fuel / l.cost)
+    if count == 0 { return false }
+    let lo = start.to_u64()
+    let hi = lo + count - 1
+    let scale = factor.to_u64()
+    let seed = initial.to_u64()
+    let m = divisor.to_u64()
+    let exact: u64 = 1 << 53
+    let total: u64 = 0
+    if mod {
+        // At most 31 bits of index and 32 of scale.
+        if hi * (if square { hi } else { scale }) + std.num.max(seed, m - 1) > exact { return false }
+        let terms: u64 = 0
+        if square {
+            let (a, b) = square_sum(hi)
+            let (c, d) = square_sum(lo - 1)
+            terms = (mul_mod(a % m, b, m) + m - mul_mod(c % m, d, m)) % m
+        } else {
+            terms = mul_mod((lo + hi) * count / 2 % m, scale, m)
+        }
+        total = (seed % m + terms) % m
+    } else {
+        if square {
+            // Each bound below proves a sum past 2^53. Under both, the sum fits in 58 bits, so
+            // the difference of the two wrapped series is exact.
+            if count > 1 << 19 { return false }
+            if lo * lo > exact / count { return false }
+            let (a, b) = square_sum(hi)
+            let (c, d) = square_sum(lo - 1)
+            total = a.wrapping_mul(b).wrapping_sub(c.wrapping_mul(d))
+        } else {
+            let half = (lo + hi) * count / 2
+            // An odd scale never halves: the product of the ends and the count is even.
+            if half > exact / scale { return false }
+            total = half * scale
+        }
+        total += seed
+        if total > exact { return false }
+    }
+    assert hi <= 0x7fffffff
+    assert count * l.cost <= vm.fuel
+    l.put_local(mut vm, sum.to_u32(), total.to_f64())
+    l.put_local(mut vm, index.to_u32(), (hi + 1).to_f64())
+    vm.fuel -= count * l.cost
+    true
+}
+
+/// Keeps the induction variable and accumulator in machine registers. Addition still rounds after
+/// every step, including when a fractional accumulator crosses the exact integer range.
+priv fn fold_counter(mut vm: js.Vm, l: Block) -> bool {
+    let head = l.code[0]
+    let fold = l.code[1]
+    let step = l.code[2]
+    let index = head.a
+    if index.to_u32() >= FIRST_TEMP || fold.dst.to_u32() >= FIRST_TEMP || fold.dst == index { return false }
+    if fold.dst == head.b || index == head.b { return false }
+    if step.a != index || step.dst != index { return false }
+    if fold.op != .Add || fold.a != fold.dst || fold.b != index { return false }
+    let forward = step.op == .Inc && (head.op == .Lt || head.op == .Le)
+    if !forward && !(step.op == .Dec && (head.op == .Gt || head.op == .Ge)) { return false }
+    let x = l.reg(index)
+    let end = l.reg(head.b)
+    if !(x.abs() <= 2147483647.0 && end.abs() <= 2147483647.0) { return false }
+    if !whole(x) || !whole(end) { return false }
+    let distance = if forward { end - x } else { x - end }
+    if distance < 0.0 { return false }
+    let inclusive = head.op == .Le || head.op == .Ge
+    let count = std.num.min(distance.to_u64() + (if inclusive { 1 } else { 0 }), vm.fuel / l.cost)
+    if count == 0 { return false }
+    let delta: f64 = if forward { 1.0 } else { -1.0 }
+    let sum = l.reg(fold.dst)
+    // Both endpoints lie within 2^31 - 1 of zero, so even an inclusive range fits in u32.
+    assert count <= 0xFFFF_FFFF
+    for _ in 0..count.to_u32() {
+        sum += x
+        x += delta
+    }
+    vm.fuel -= count * l.cost
+    l.put_local(mut vm, index.to_u32(), x)
+    l.put_local(mut vm, fold.dst.to_u32(), sum)
+    true
+}
+
+/// Appends the block's record to its output, a Map or an array, and returns whether it could.
+///
+/// Only temporaries precede the write. Return to ordinary dispatch before an allocation retry, a
+/// Map's capacity change or a collection. No borrowed register survives a move. An array grows
+/// here as `push` grows it, since allocation moves no cell.
+priv fn append_record(mut vm: js.Vm, l: Block, key: u8) -> bool {
+    let dst = l.output
+    if vm.heap.top - vm.pinned > vm.collect_after { return false }
+    let o = vm.obj(dst)
+    let map = o.class == .Map
+    if !map && o.b >= o.c {
+        if o.b >= js.MAX_ELEMENTS { return false }
+        match try vm.reserve(dst, o.b + 1) {
+            .Ok(_) => {},
+            .Err(_) => return false,
+        }
+        o = vm.obj(dst)
+    }
+    let capacity = if map { (vm.heap.cell_size(o.a) - 16) / 16 } else { o.c }
+    if o.b >= capacity { return false }
+    let top = vm.heap.top
+    let count = l.record.count
+    let row = js.UNDEFINED
+    match try vm.new_plain_object(vm.realm.object, count) {
+        .Ok(v) => row = v,
+        .Err(_) => return false,
+    }
+    let at = row.payload()
+    vm.heap.set_count(at, count)
+    assert at >= vm.pinned
+    let props = vm.heap.obj(at).props
+    for i in 0..count {
+        let pos = i.to_u64()
+        let x = l.reg(l.record.values[pos])
+        let prefix = l.record.prefix[pos]
+        let value = js.Value.number(x)
+        if prefix != 0 {
+            match prefixed(mut vm, prefix, x) {
+                .Some(v) => value = v,
+                .None => {
+                    // The row and all its strings remain private until the collection write.
+                    vm.heap.top = top
+                    return false
+                },
+            }
+        }
+        vm.heap.put_prop(props, i, js.Prop { key: l.record.keys[pos], flags: 0, value })
+    }
+    if map {
+        map_native(mut vm, js.id.MAP_PROTOTYPE_SET, dst, [js.Value.number(l.reg(key)), row])
+        return true
+    }
+    vm.heap.put_value(o.a, o.b, row)
+    vm.heap.set_b(dst.payload(), o.b + 1)
+    // Rows stay live through this loop. Allow one extra collection window for them, even if a
+    // later loop discards the whole array and starts another.
+    if vm.collect_after < 2 * js.COLLECTION_WINDOW { vm.collect_after += vm.heap.top - top }
+    true
+}
+
+/// `prefix` then the digits of integer `x`, in the single allocation of an ordinary
+/// concatenation. Other numbers need ordinary conversion.
+priv fn prefixed(mut vm: js.Vm, prefix: u32, x: f64) -> Option<js.Value> {
+    if !(x.abs() <= 9007199254740992.0) || !whole(x) { return .None }
+    let rest = x.abs().to_u64()
+    let digits: u32 = 1
+    let power: u64 = 10
+    while rest >= power {
+        digits += 1
+        power *= 10
+    }
+    assert digits <= 16
+    let negative = x < 0.0
+    let len = vm.heap.str_len(prefix)
+    assert len <= (1 << 30) - 32
+    let sign: u32 = if negative { 1 } else { 0 }
+    let size = len + sign + digits
+    let at: u32 = 0
+    match try vm.heap.new_string(size, false) {
+        .Ok(cell) => at = cell,
+        .Err(_) => return .None,
+    }
+    vm.heap.move_bytes(at + 16, prefix + 16, len)
+    let out = vm.heap.narrow_mut(at)
+    if negative { out[len.to_u64()] = 45 }
+    let p = size.to_u64()
+    for _ in 0..digits {
+        p -= 1
+        out[p] = (48 + rest % 10).to_u8()
+        rest /= 10
+    }
+    .Some(js.Value.string(at))
+}
+
+/// Leaves the last iteration to dispatch. It builds the last literal before any loop exit or fuel
+/// stop. Earlier iterations only use its scalar fields or compare its fresh identity with an older
+/// value.
+priv fn reserve_last(mut l: Block, fuel: u64) -> bool {
+    let head = l.code[0]
+    let index = head.a
+    let inc = l.code[(l.n - 1).to_u64()]
+    if head.op != .Lt || index.to_u32() >= FIRST_TEMP { return false }
+    if inc.op != .Inc || inc.dst != index || inc.a != index { return false }
+    for k in 1..l.n - 1 {
+        let dst = l.code[k.to_u64()].dst
+        if dst == index || dst == head.b { return false }
+    }
+    let start = l.reg(index)
+    let end = l.reg(head.b)
+    if !(start >= 0.0 && start < end && end <= 2147483647.0) { return false }
+    if !whole(start) || !whole(end) { return false }
+    let count = std.num.min((end - start).to_u64(), fuel / l.cost)
+    if count < 2 { return false }
+    l.code[0].b = FIRST_FIELD.to_u8()
+    l.regs[FIRST_FIELD.to_u64()] = start + (count - 1).to_f64()
+    true
+}
