@@ -1,0 +1,593 @@
+// Import and export declarations, dynamic `import`, and the entries a linker reads.
+namespace js.compiler
+
+@derive(Copy, Eq)
+pub enum Phase { Evaluation, Deferred, Source }
+
+/// A module request. `type_text` is `NONE` without a `type` attribute.
+@derive(Copy)
+pub struct Request { specifier: u32, type_text: u32, unsupported: bool, phase: Phase }
+
+/// `name` is `NONE` for an import of the namespace.
+@derive(Copy)
+pub struct ImportEntry { decl: u32, request: u32, name: u32 }
+
+@derive(Copy)
+pub struct PendingExport { name: u32, local: u32, at: u32 }
+
+@derive(Copy)
+pub struct LocalExport { name: u32, decl: u32 }
+
+/// `import_name` is `NONE` for a re-export of the namespace (`export * as name from`).
+@derive(Copy)
+pub struct IndirectExport { name: u32, request: u32, import_name: u32 }
+
+pub struct Meta {
+    /// Whether the source has an `import` or `export` declaration, so it needs a linker.
+    linked: bool = false
+    requests: Vec<Request> = []
+    imports: Vec<ImportEntry> = []
+    /// Local exports by name, which `resolve_exports` checks and sorts into the lists below.
+    pending: Vec<PendingExport> = []
+    locals: Vec<LocalExport> = []
+    indirect: Vec<IndirectExport> = []
+    stars: Vec<u32> = []
+    /// The hidden declaration that holds `import.meta`, once the source reads it, or `NONE`.
+    meta_decl: u32 = 0xFFFF_FFFF
+    /// The top level's function declarations, which the linker makes before any module runs.
+    functions: Vec<Hoisted> = []
+}
+
+/// A binding an import declaration makes: `name` is `NONE` when it binds the namespace.
+@derive(Copy)
+priv struct ImportBinding { local: u32, name: u32, at: u32 }
+
+/// An `import` or `export` declaration, which stands only as a module item, or an
+/// expression that starts with `import(` or `import.`.
+pub fn Compiler.module_item(mut c: Compiler, item: bool) fails { Error } {
+    let is_import = c.is("import")
+    if is_import && import_ahead(mut c) {
+        if !c.modules && !c.image_import { fail c.err(c.tok.start, "unsupported syntax") }
+        c.expression_statement()?
+        return
+    }
+    let allowed = if c.modules { c.is_module && item } else { item || (!c.image_import && c.is_module && c.scopes[c.s].parent == NIL) }
+    if !allowed { fail c.err(c.tok.start, "unsupported syntax") }
+    if c.typed && c.ts_module_item(is_import)? { return }
+    if is_import {
+        c.import_declaration()?
+    } else if c.modules {
+        c.export_declaration()?
+    } else {
+        fail c.err(c.tok.start, "unsupported syntax")
+    }
+}
+
+/// `import.meta`, which reads a hidden binding of the module's environment that the linker
+/// fills with the module's meta object (ECMA-262 13.3.12).
+pub fn Compiler.import_meta(mut c: Compiler) fails { Error } {
+    c.advance()?
+    c.expect(".")?
+    if c.is("defer") {
+        c.import_call(.ImportDefer)?
+        return
+    }
+    if c.is("source") {
+        c.import_call(.ImportSource)?
+        return
+    }
+    if !c.is_module || c.tok.kind != .Ident || !c.is("meta") { fail c.unexpected() }
+    c.advance()?
+    if c.meta.meta_decl == NONE {
+        let saved = c.exporting
+        c.exporting = false
+        let d = c.declare(c.funcs[0].body, IMPORT_META, .Const, c.tok.start)?
+        c.meta.meta_decl = d
+        c.exporting = saved
+    }
+    c.meta.linked = true
+    c.emit_ref(IMPORT_META, .Get)?
+}
+
+/// `import(specifier [, options])` (ECMA-262 13.3.10): `[specifier, options, referrer] ->
+/// [promise]`, where the referrer is the key of the module the call is in, or null.
+pub fn Compiler.import_call(mut c: Compiler, op: js.Op) fails { Error } {
+    c.advance()?
+    c.expect("(")?
+    if c.is(")") { fail c.unexpected() }
+    c.assignment()?
+    if c.eat(",")? && !c.is(")") {
+        c.assignment()?
+        c.eat(",")?
+    } else {
+        c.emit(.PushUndefined)
+    }
+    c.expect(")")?
+    if c.referrer != NONE { c.emit_text(.PushConst, c.referrer)? } else { c.emit(.PushNull) }
+    c.emit(op)
+}
+
+/// Whether `import` here starts `import(...)` or `import.meta`, not a declaration.
+priv fn import_ahead(mut c: Compiler) -> bool {
+    let saved = c.save()
+    let found = c.probe(saved) && (c.is("(") || c.is("."))
+    c.restore(saved)
+    found
+}
+
+/// Parse the bindings for a linker or image hook. Without either, record the failed load.
+pub fn Compiler.import_declaration(mut c: Compiler) fails { Error } {
+    if c.modules || c.image_import {
+        c.module_import()?
+        return
+    }
+    c.advance()?
+    while c.tok.kind != .String {
+        if c.tok.kind == .Eof { fail c.unexpected() }
+        c.advance()?
+    }
+    if c.import_from == NONE {
+        c.import_from = c.tok.start + 1
+        c.import_to = c.tok.end - 1
+    }
+    c.advance()?
+    c.semicolon()?
+}
+
+priv fn image_imports(mut c: Compiler, bindings: [ImportBinding]) fails { Error } {
+    assert c.image_import
+    assert c.at_top()
+    let text = c.string_token()?
+    let specifier = c.text_const(text)?
+    c.semicolon()?
+    if bindings.is_empty() { c.image_bindings.push(ImageBinding { specifier }) }
+    for b in bindings {
+        let decl = c.declare(c.s, b.local, .Const, b.at)?
+        let name = NONE
+        if b.name != NONE { name = c.text_const(b.name)? }
+        c.image_bindings.push(ImageBinding { specifier, name, decl })
+    }
+}
+
+pub fn Compiler.module_import(mut c: Compiler) fails { Error } {
+    if c.modules { c.meta.linked = true }
+    c.advance()?
+    if c.tok.kind == .String {
+        if !c.modules {
+            image_imports(mut c, [])?
+            return
+        }
+        c.module_request(.Evaluation)?
+        c.semicolon()?
+        return
+    }
+    let bindings: Vec<ImportBinding> = []
+    let deferred = c.is("defer") && c.next_is("*")
+    if deferred { c.advance()? }
+    if c.is("source") && !c.next_is(",") {
+        let saved = c.save()
+        c.advance()?
+        if c.next_is("from") {
+            let at = c.tok.start
+            let local = c.binding_name()?
+            import_from(mut c, [ImportBinding { local, name: DEFAULT, at }], .Source)?
+            return
+        }
+        c.restore(saved)
+    }
+    if !c.is("{") && !c.is("*") {
+        let at = c.tok.start
+        let local = c.binding_name()?
+        bindings.push(ImportBinding { local, name: DEFAULT, at })
+        if !c.eat(",")? {
+            import_from(mut c, bindings, .Evaluation)?
+            return
+        }
+        if !c.is("{") && !c.is("*") { fail c.unexpected() }
+    }
+    if c.eat("*")? {
+        c.expect_word("as")?
+        let at = c.tok.start
+        let local = c.binding_name()?
+        bindings.push(ImportBinding { local, name: NONE, at })
+    } else {
+        named_imports(mut c, mut bindings)?
+    }
+    import_from(mut c, bindings, if deferred { .Deferred } else { .Evaluation })?
+}
+
+/// `from 'specifier'` and the end of an import declaration, which binds `bindings` as
+/// immutable declarations of the module's top level.
+priv fn import_from(mut c: Compiler, bindings: [ImportBinding], phase: Phase) fails { Error } {
+    c.expect_word("from")?
+    if !c.modules {
+        if phase != .Evaluation { fail c.unexpected() }
+        image_imports(mut c, bindings)?
+        return
+    }
+    let request = c.module_request(phase)?
+    c.semicolon()?
+    for b in bindings {
+        let decl = c.declare(c.funcs[0].body, b.local, .Const, b.at)?
+        c.meta.imports.push(ImportEntry { decl, request, name: b.name })
+    }
+}
+
+/// `{ a, b as c, 'd' as e }` of an import declaration.
+priv fn named_imports(mut c: Compiler, mut bindings: Vec<ImportBinding>) fails { Error } {
+    c.expect("{")?
+    while !c.is("}") {
+        if c.tok.kind != .String && !c.next_is("as") {
+            let at = c.tok.start
+            let local = c.binding_name()?
+            bindings.push(ImportBinding { local, name: local, at })
+        } else {
+            let name = c.export_name()?
+            c.expect_word("as")?
+            let at = c.tok.start
+            let local = c.binding_name()?
+            bindings.push(ImportBinding { local, name, at })
+        }
+        if !c.eat(",")? { break }
+    }
+    c.expect("}")?
+}
+
+/// A contextual keyword, which may not contain escapes.
+pub fn Compiler.expect_word(mut c: Compiler, word: [u8]) fails { Error } {
+    if !c.eat_word(word)? { fail c.unexpected() }
+}
+
+pub fn Compiler.eat_word(mut c: Compiler, word: [u8]) -> bool fails { Error } {
+    if c.tok.kind != .Ident { return false }
+    c.eat(word)?
+}
+
+/// The string value of the string literal at the current token, after it.
+pub fn Compiler.string_token(mut c: Compiler) -> u32 fails { Error } {
+    if c.tok.kind != .String { fail c.unexpected() }
+    let s = c.string_value()?
+    c.advance()?
+    s
+}
+
+/// A ModuleExportName: an IdentifierName, or a string literal that holds no lone surrogate
+/// (ECMA-262 16.2.2.1, IsStringWellFormedUnicode).
+pub fn Compiler.export_name(mut c: Compiler) -> u32 fails { Error } {
+    if c.tok.kind != .String { return c.ident_name()? }
+    let at = c.tok.start
+    let s = c.string_token()?
+    let n = c.texts.len(s)
+    let i: u32 = 0
+    while i < n {
+        let u = c.texts.unit(s, i)
+        i += 1
+        if u < 0xD800 || u > 0xDFFF { continue }
+        let pair = u < 0xDC00 && i < n && c.texts.unit(s, i) >= 0xDC00 && c.texts.unit(s, i) <= 0xDFFF
+        if !pair { fail c.err(at, "invalid module export name") }
+        i += 1
+    }
+    s
+}
+
+/// The module specifier at the current token and its `with` clause: the index of the
+/// request, which repeats share (ECMA-262 16.2.1.3, ModuleRequests).
+pub fn Compiler.module_request(mut c: Compiler, phase: Phase) -> u32 fails { Error } {
+    let specifier = c.string_token()?
+    let request = Request { specifier, type_text: NONE, unsupported: false, phase }
+    if c.is("with") { attributes(mut c, mut request)? }
+    let n = c.meta.requests.len().to_u32()
+    for i in 0..n {
+        let r = c.meta.requests[i]
+        if r.specifier == specifier && r.unsupported == request.unsupported && r.phase == phase && r.type_text == request.type_text { return i }
+    }
+    if n.to_u64() >= MAX_INDEX { fail c.err(c.tok.start, "too many module requests") }
+    c.meta.requests.push(request)
+    n
+}
+
+/// `with { key: 'value', ... }`. zembed serves the `type` key, and a request with
+/// any other key fails when it loads.
+priv fn attributes(mut c: Compiler, mut request: Request) fails { Error } {
+    c.advance()?
+    c.expect("{")?
+    let keys: Vec<u32> = []
+    while !c.is("}") {
+        let at = c.tok.start
+        let key = EMPTY
+        if c.tok.kind == .String { key = c.string_token()? } else { key = c.ident_name()? }
+        if keys.contains(key) { fail c.err(at, "duplicate import attribute") }
+        keys.push(key)
+        c.expect(":")?
+        let value = c.string_token()?
+        if key == TYPE { request.type_text = value } else { request.unsupported = true }
+        if !c.eat(",")? { break }
+    }
+    c.expect("}")?
+}
+
+/// An `export` declaration (ECMA-262 16.2.3).
+pub fn Compiler.export_declaration(mut c: Compiler) fails { Error } {
+    assert c.modules
+    c.meta.linked = true
+    let start = c.tok.start
+    c.advance()?
+    if c.is("default") {
+        export_default(mut c)?
+        return
+    }
+    if c.eat("*")? {
+        if c.eat_word("as")? {
+            let name = c.export_name()?
+            c.expect_word("from")?
+            let request = c.module_request(.Evaluation)?
+            c.meta.indirect.push(IndirectExport { name, request, import_name: NONE })
+        } else {
+            c.expect_word("from")?
+            let request = c.module_request(.Evaluation)?
+            c.meta.stars.push(request)
+        }
+        c.semicolon()?
+        return
+    }
+    if c.is("{") {
+        export_list(mut c)?
+        return
+    }
+    c.exporting = true
+    exported_declaration(mut c)?
+    c.exporting = false
+    let names = std.mem.take(mut c.exported)
+    for n in names { c.meta.pending.push(PendingExport { name: n, local: n, at: start }) }
+}
+
+/// The declaration after `export`, whose top-level names `declare` collects.
+priv fn exported_declaration(mut c: Compiler) fails { Error } {
+    if c.tok.kind != .Ident { fail c.unexpected() }
+    if c.is("var") || c.is("let") || c.is("const") {
+        c.declaration()?
+        c.semicolon()?
+    } else if c.is("function") {
+        c.function_declaration(false, c.tok.start)?
+    } else if c.is("async") && c.is_async_function() {
+        let at = c.tok.start
+        c.advance()?
+        c.function_declaration(true, at)?
+    } else if c.is("class") {
+        c.class_declaration(false)?
+    } else {
+        fail c.unexpected()
+    }
+}
+
+/// `export default`: a hoisted function, a class, or an expression, bound to `*default*`
+/// when it has no name of its own (ECMA-262 16.2.3.7).
+priv fn export_default(mut c: Compiler) fails { Error } {
+    let start = c.tok.start
+    c.advance()?
+    let is_fn = c.is("function") || (c.is("async") && c.is_async_function())
+    if (is_fn || c.is("class")) && default_named(mut c) {
+        c.exporting = true
+        exported_declaration(mut c)?
+        c.exporting = false
+        let names = std.mem.take(mut c.exported)
+        assert names.len() == 1
+        c.meta.pending.push(PendingExport { name: DEFAULT, local: names[0], at: start })
+        return
+    }
+    let top = c.funcs[0].body
+    c.meta.pending.push(PendingExport { name: DEFAULT, local: DEFAULT_BINDING, at: start })
+    if is_fn {
+        let at = c.tok.start
+        let loc = c.tok.loc
+        let is_async = c.eat_word("async")?
+        let func = c.function(FnOptions { start: at, loc, kind: .Expression, is_async, name: DEFAULT })?
+        let decl = c.declare(top, DEFAULT_BINDING, .Function, start)?
+        c.scopes[c.s].hoisted.push(Hoisted { decl, func })
+        return
+    }
+    let d = c.declare(top, DEFAULT_BINDING, .Let, start)?
+    let is_class = c.is("class")
+    c.hint = .Some(Hint { name: DEFAULT, at: c.tok.start })
+    if is_class { c.class_expression(EMPTY, false)? } else { c.assignment()? }
+    c.hint = .None
+    c.emit_init(d)?
+    if !is_class { c.semicolon()? }
+}
+
+/// Whether the function or class at the current token has a name.
+priv fn default_named(mut c: Compiler) -> bool {
+    let saved = c.save()
+    let found = name_after_keyword(mut c, saved)
+    c.restore(saved)
+    found
+}
+
+priv fn name_after_keyword(mut c: Compiler, saved: Saved) -> bool {
+    if c.is("async") && !c.probe(saved) { return false }
+    if !c.probe(saved) { return false }
+    if c.is("*") && !c.probe(saved) { return false }
+    (c.tok.kind == .Ident && !c.is("extends")) || c.tok.kind == .EscapedIdent
+}
+
+/// An entry of an export list. `text` is the local name, or `NONE` when it names no binding.
+@derive(Copy)
+priv struct ExportEntry { local: u32, text: u32, name: u32, at: u32 }
+
+/// `export { a, b as c } [from 'm']`.
+priv fn export_list(mut c: Compiler) fails { Error } {
+    c.expect("{")?
+    let entries: Vec<ExportEntry> = []
+    while !c.is("}") {
+        let at = c.tok.start
+        let plain = c.plain_ident() || c.tok.kind == .EscapedIdent
+        let local = c.export_name()?
+        let name = local
+        if c.eat_word("as")? { name = c.export_name()? }
+        entries.push(ExportEntry { local, text: if plain { local } else { NONE }, name, at })
+        if !c.eat(",")? { break }
+    }
+    c.expect("}")?
+    if c.eat_word("from")? {
+        let request = c.module_request(.Evaluation)?
+        for e in entries { c.meta.indirect.push(IndirectExport { name: e.name, request, import_name: e.local }) }
+        c.semicolon()?
+        return
+    }
+    for e in entries {
+        if e.text == NONE || is_reserved(e.text) || (e.text == AWAIT && c.await_reserved()) {
+            fail c.err(e.at, "identifier expected")
+        }
+        c.meta.pending.push(PendingExport { name: e.name, local: e.text, at: e.at })
+    }
+    c.semicolon()?
+}
+
+/// Binds each local export to the top-level declaration it names, which must exist, and
+/// rejects an exported name that repeats (ECMA-262 16.2.1.1). A local export of an imported
+/// name re-exports the import (16.2.1.6.1 step 10), and of an imported namespace re-exports
+/// the namespace, as `export * as` does, so the two resolve alike.
+pub fn Compiler.resolve_exports(mut c: Compiler) fails { Error } {
+    let top = c.funcs[0].body
+    for i in 0..c.meta.pending.len() {
+        let e = c.meta.pending[i]
+        let d = c.named(top, e.local)
+        if d == NONE { fail c.err_name(e.at, "Export '", e.local, "' is not defined") }
+        let import = import_of(c, d)
+        if import != NONE {
+            let from = c.meta.imports[import]
+            c.meta.indirect.push(IndirectExport { name: e.name, request: from.request, import_name: from.name })
+        } else {
+            c.meta.locals.push(LocalExport { name: e.name, decl: d })
+        }
+    }
+    let seen: Map<u32, bool> = Map.new()
+    let repeats = false
+    for e in c.meta.locals {
+        repeats = repeats || seen.contains(e.name)
+        seen.insert(e.name, true)
+    }
+    for e in c.meta.indirect {
+        repeats = repeats || seen.contains(e.name)
+        seen.insert(e.name, true)
+    }
+    if repeats { fail c.err(0, "duplicate exported name") }
+}
+
+/// The first import entry that binds declaration `d`, or `NONE`.
+priv fn import_of(c: Compiler, d: u32) -> u32 {
+    for i in 0..c.meta.imports.len().to_u32() {
+        if c.meta.imports[i].decl == d { return i }
+    }
+    NONE
+}
+
+/// Writes the module's entries as `compile_module` describes them.
+pub fn Compiler.write_meta(c: Compiler, mut out: Vec<u8>) {
+    out.push_bytes("{\"requests\":[")
+    let sep = ""
+    for r in c.meta.requests {
+        out.push_bytes(sep)
+        sep = ","
+        out.push('[')
+        json_string(c, mut out, r.specifier)
+        out.push(',')
+        json_string(c, mut out, r.type_text)
+        out.push_bytes(if r.unsupported { ",true" } else { ",false" })
+        out.push_bytes(match r.phase {
+            .Evaluation => "]",
+            .Deferred => ",true]",
+            .Source => ",false,true]",
+        })
+    }
+    out.push_bytes("],\"imports\":[")
+    sep = ""
+    for e in c.meta.imports {
+        json_pair(mut out, sep, e.decl, e.request)
+        sep = ","
+        json_string(c, mut out, e.name)
+        out.push(']')
+    }
+    out.push_bytes("],\"locals\":[")
+    sep = ""
+    for e in c.meta.locals {
+        out.push_bytes(sep)
+        sep = ","
+        out.push('[')
+        json_string(c, mut out, e.name)
+        out.push(',')
+        out.push_u64(e.decl.to_u64())
+        out.push(']')
+    }
+    out.push_bytes("],\"indirect\":[")
+    sep = ""
+    for e in c.meta.indirect {
+        out.push_bytes(sep)
+        sep = ","
+        out.push('[')
+        json_string(c, mut out, e.name)
+        out.push(',')
+        out.push_u64(e.request.to_u64())
+        out.push(',')
+        json_string(c, mut out, e.import_name)
+        out.push(']')
+    }
+    out.push_bytes("],\"stars\":[")
+    sep = ""
+    for r in c.meta.stars {
+        out.push_bytes(sep)
+        sep = ","
+        out.push_u64(r.to_u64())
+    }
+    out.push_bytes("],\"env\":[")
+    write_env(c, mut out)
+    out.push_bytes("],\"tla\":")
+    out.push_bytes(if c.funcs[0].is_async { "true}" } else { "false}" })
+}
+
+/// Writes `[a,b,` after `sep`.
+priv fn json_pair(mut out: Vec<u8>, sep: str, a: u32, b: u32) {
+    out.push_bytes(sep)
+    out.push('[')
+    out.push_u64(a.to_u64())
+    out.push(',')
+    out.push_u64(b.to_u64())
+    out.push(',')
+}
+
+/// The `env` list of `write_meta`: each binding of the module's environment and how it starts.
+priv fn write_env(c: Compiler, mut out: Vec<u8>) {
+    let sep = ""
+    for d in c.scopes[c.funcs[0].body].decls {
+        let decl = c.funcs[0].decls[d]
+        if !is_env(c, decl) { continue }
+        let hoisted = NONE
+        for h in c.meta.functions { if h.decl == d && hoisted == NONE { hoisted = h.func } }
+        let kind: u32 = if import_of(c, d) != NONE { 3 } else if c.meta.meta_decl == d { 4 } else if hoisted != NONE { 2 } else if decl.kind == .Var { 1 } else { 0 }
+        json_pair(mut out, sep, d, kind)
+        sep = ","
+        out.push_u64((if hoisted == NONE { 0 } else { hoisted }).to_u64())
+        out.push(']')
+    }
+}
+
+/// Writes text `id` as a JSON string, each code unit outside printable ASCII as `\uXXXX`, so a
+/// lone surrogate survives `JSON.parse`. `NONE` writes `null`.
+priv fn json_string(c: Compiler, mut out: Vec<u8>, id: u32) {
+    if id == NONE {
+        out.push_bytes("null")
+        return
+    }
+    let hex: str = "0123456789abcdef"
+    out.push('"')
+    for i in 0..c.texts.len(id) {
+        let u = c.texts.unit(id, i)
+        if u >= 0x20 && u < 0x7F && u != '"' && u != '\\' {
+            out.push(u.to_u8())
+        } else {
+            out.push_bytes("\\u")
+            for k in 0u32..4 { out.push(hex.byte(((u >> (12 - k * 4)) & 15).to_u64())) }
+        }
+    }
+    out.push('"')
+}

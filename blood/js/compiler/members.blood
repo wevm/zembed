@@ -1,0 +1,682 @@
+// Member access, calls, `new`, and the primary expressions.
+namespace js.compiler
+
+/// A reference after its member accesses and calls.
+pub fn Compiler.call_member(mut c: Compiler) -> Target fails { Error } {
+    let t: Target = .Value
+    if c.is("new") { t = new_expression(mut c)? } else { t = c.primary()? }
+    // The jumps that skip the rest of an optional chain.
+    let chain = NONE
+    while true {
+        if c.typed {
+            if !c.tok.newline && c.is("!") {
+                let before = c.prev_end
+                c.advance()?
+                c.extend_hinted(before)
+                continue
+            }
+            if c.is("<") { c.ts_call_types()? }
+        }
+        if c.eat(".")? {
+            c.materialize(t)?
+            t = c.member()?
+        } else if c.eat("?.")? {
+            if c.typed && c.is("<") { c.ts_call_types()? }
+            if c.is("(") && !(t is .Value | .Name(_) | .CallResult) {
+                optional_method_call(mut c, t, mut chain)?
+                t = .Value
+                continue
+            }
+            c.materialize(t)?
+            let skip = c.emit_jump(.JumpNullishUndefined)
+            chain = c.link(chain, skip)
+            if c.is("(") {
+                call_args(mut c, false)?
+                t = .Value
+            } else if c.eat("[")? {
+                c.expression()?
+                c.expect("]")?
+                t = .Elem
+            } else {
+                t = c.member()?
+            }
+        } else if c.eat("[")? {
+            c.materialize(t)?
+            c.expression()?
+            c.expect("]")?
+            t = .Elem
+        } else if c.is("(") {
+            c.call(t)?
+            t = if c.sloppy() { .CallResult } else { .Value }
+        } else if c.tok.kind is .TemplateFull | .TemplateHead {
+            // ECMA-262 13.3.1.1: an optional chain is never a template's tag.
+            if chain != NONE { fail c.err(c.tok.start, "invalid optional chain tag") }
+            tagged_template(mut c, t)?
+            t = .Value
+        } else {
+            break
+        }
+    }
+    if chain == NONE { return t }
+    match t {
+        .Field(k) => .Optional(OptionalRef { field: k, exits: chain }),
+        .Elem => .Optional(OptionalRef { field: NONE, exits: chain }),
+        _ => {
+            c.materialize(t)?
+            c.patch_chain(chain, c.here())
+            .Value
+        },
+    }
+}
+
+/// `name` or `#name` after a member access's `.` or `?.`.
+pub fn Compiler.member(mut c: Compiler) -> Target fails { Error } {
+    if c.tok.kind != .PrivateName {
+        let k = c.member_name()?
+        return .Field(k)
+    }
+    let name = c.name()
+    c.use_private(name, c.tok.start)?
+    c.advance()?
+    .Private(name)
+}
+
+/// `o.m?.()` and `o[k]?.()`: calls the method with `o` as `this`, or skips the rest of the
+/// chain with `undefined` when the method is null or undefined.
+priv fn optional_method_call(mut c: Compiler, t: Target, mut chain: u32) fails { Error } {
+    c.callee(t)?
+    let depth = c.depth()
+    let call_jump = c.emit_jump(.JumpNotNullishKeep)
+    c.emit(.Pop)
+    c.emit(.Pop)
+    c.emit(.PushUndefined)
+    let skip = c.emit_jump(.Jump)
+    chain = c.link(chain, skip)
+    c.set_depth(depth)
+    c.patch(call_jump)
+    call_args(mut c, true)?
+    assert c.depth() + 1 == depth
+}
+
+pub fn Compiler.member_name(mut c: Compiler) -> u32 fails { Error } {
+    if !(c.tok.kind is .Ident | .EscapedIdent) { fail c.err(c.tok.start, "expecting field name") }
+    let name = c.name()
+    let key = c.text_const(name)?
+    c.advance()?
+    key
+}
+
+pub fn Compiler.call(mut c: Compiler, t: Target) fails { Error } {
+    let method = c.callee(t)?
+    if target_name(t) == EVAL && (!c.sloppy() || c.scopes[c.s].parent != NIL || c.eval_scope != 0) { eval_site(mut c)? }
+    call_args(mut c, method)?
+}
+
+/// Records a direct call of `eval`: a function that holds the caller's bindings and flags, which
+/// `capture_scope` fills as the scopes around the call close.
+priv fn eval_site(mut c: Compiler) fails { Error } {
+    let from = c.func
+    let site = c.new_func(from)?
+    let owner = from
+    while c.funcs[owner].is_arrow && c.funcs[owner].parent != NIL {
+        c.funcs[owner].lexical_super = true
+        owner = c.funcs[owner].parent
+    }
+    if !c.funcs[owner].is_initializer { c.use_arguments()? }
+    if c.funcs[owner].new_target_at != NONE { use_new_target(mut c, owner)? }
+    let is_initializer = c.funcs[owner].is_initializer
+    c.funcs[site].is_initializer = is_initializer
+    c.funcs[site].is_method = !is_initializer && (c.funcs[owner].is_method || c.funcs[owner].is_class)
+    if c.funcs[owner].is_derived || c.funcs[owner].lexical_call {
+        c.funcs[site].lexical_call = true
+        let current = from
+        while current != owner {
+            c.funcs[current].lexical_call = true
+            current = c.funcs[current].parent
+        }
+    }
+    c.funcs[site].non_strict = c.sloppy()
+    c.funcs[site].in_params = c.funcs[from].in_params
+    c.funcs[site].max_depth = 1
+    c.funcs[site].code.push(js.Op.PushUndefined.byte())
+    c.funcs[site].code.push(js.Op.Ret.byte())
+    c.scopes[c.s].eval_sites.push(site)
+    let k = c.add_const(.Func(site.to_u32()))?
+    c.emit_u16(.StrictEval, k)
+}
+
+/// Pushes the function a call on `t` calls, under its receiver for a method call. Returns
+/// whether the call is a method call.
+pub fn Compiler.callee(mut c: Compiler, t: Target) -> bool fails { Error } {
+    match t {
+        .Optional(r) => {
+            if r.field != NONE { c.emit_u16(.GetMethod, r.field) } else { c.emit(.GetMethodElem) }
+            let done = c.emit_jump(.Jump)
+            // A skipped chain left only undefined. Supply the missing receiver slot.
+            c.set_depth(c.depth() - 1)
+            c.patch_chain(r.exits, c.here())
+            c.emit(.PushUndefined)
+            c.patch(done)
+        },
+        .Field(k) => c.emit_u16(.GetMethod, k),
+        .Elem => c.emit(.GetMethodElem),
+        .Name(n) => {
+            if c.object_ref(n.name, .Get, true)? { return true }
+            c.materialize(t)?
+            return false
+        },
+        .Value | .CallResult => return false,
+        .Private(name) => {
+            c.emit(.Dup)
+            c.emit_ref(name, .Get)?
+            c.emit(.GetPrivate)
+        },
+        .SuperField => {
+            c.emit_ref(THIS, .Get)?
+            c.emit(.Rot3)
+            c.materialize(t)?
+        },
+    }
+    true
+}
+
+/// A range of the source.
+@derive(Copy)
+priv struct Range { from: u32, to: u32 }
+
+/// The characters of the template chunk at the current token.
+priv fn chunk_of(c: Compiler) -> Range {
+    let tail: u32 = if c.tok.kind == .TemplateFull { 1 } else { 2 }
+    Range { from: c.tok.start + 1, to: c.tok.end - tail }
+}
+
+/// The chunks of the template at the current token, without moving past it.
+priv fn template_chunks(mut c: Compiler) -> Vec<Range> fails { Error } {
+    let saved = c.save()
+    let chunks: Vec<Range> = []
+    while true {
+        chunks.push(chunk_of(c))
+        if c.tok.kind == .TemplateFull { break }
+        c.advance()?
+        c.skip_balanced()?
+        if !c.is("}") { fail c.unexpected() }
+        c.next_chunk()
+        if c.tok.kind == .Invalid { fail c.err(c.tok.start, c.tok.fault.text()) }
+    }
+    c.restore(saved)
+    chunks
+}
+
+/// All closures of one function share its template sites. Only the first visit builds
+/// the frozen arrays, but every visit evaluates the substitutions.
+priv fn tagged_template(mut c: Compiler, t: Target) fails { Error } {
+    let method = c.callee(t)?
+    c.mark(c.tok.loc)
+    let chunks = template_chunks(mut c)?
+    let n = chunks.len().to_u32()
+    if n > 255 { fail c.err(c.tok.start, "too many arguments") }
+    let site = c.add_const(.TemplateSite)?
+    let key = c.text_const(VALUE)?
+    c.emit_u16(.PushConst, site)
+    c.emit_u16(.GetField, key)
+    let hit = c.emit_jump(.JumpNotNullishKeep)
+    c.emit(.Pop)
+    c.emit_u16(.PushConst, site)
+    for r in chunks {
+        let units: Vec<u16> = []
+        let fault = decode_escapes(c.src[r.from.to_u64()..r.to.to_u64()], false, mut units)
+        if fault.is_empty() {
+            let id = c.texts.put_units(units)
+            c.emit_text(.PushConst, id)?
+        } else {
+            c.emit(.PushUndefined)
+        }
+    }
+    c.emit_u16(.MakeArray, n)
+    for r in chunks {
+        let id = raw_text(mut c, r)
+        c.emit_text(.PushConst, id)?
+    }
+    c.emit_u16(.MakeArray, n)
+    c.emit(.MakeTemplate)
+    c.emit_u16(.SetField, key)
+    c.patch(hit)
+    for _ in 1..n {
+        c.advance()?
+        c.expression()?
+        if !c.is("}") { fail c.unexpected() }
+        c.next_chunk()
+        assert c.tok.kind != .Invalid
+    }
+    assert c.tok.kind == .TemplateFull
+    c.advance()?
+    c.emit_u8(if method { .CallMethod } else { .Call }, n)
+}
+
+/// A template chunk's raw text, with each CRLF or CR as LF (ECMA-262 TRV).
+priv fn raw_text(mut c: Compiler, r: Range) -> u32 {
+    let out: Vec<u8> = []
+    push_lines(mut out, c.src[r.from.to_u64()..r.to.to_u64()])
+    c.texts.put_utf8(out)
+}
+
+/// Parses arguments and emits the call. A method call has the receiver under the function.
+priv fn call_args(mut c: Compiler, method: bool) fails { Error } {
+    let n = arguments(mut c, true)?
+    if n != NONE {
+        c.emit_u8(if method { .CallMethod } else { .Call }, n)
+        return
+    }
+    if !method {
+        c.emit(.PushUndefined)
+        c.emit(.Rot3)
+    }
+    c.emit(.CallSpread)
+}
+
+/// Parses `(args)`. Returns the count, or `NONE` when a spread made them one array on the
+/// stack.
+priv fn arguments(mut c: Compiler, marks: bool) -> u32 fails { Error } {
+    c.expect("(")?
+    if marks { c.mark(c.tok.loc) }
+    let n: u32 = 0
+    let spread = false
+    while !c.is(")") {
+        if c.eat("...")? {
+            if !spread { c.emit_u16(.MakeArray, n) }
+            spread = true
+            c.assignment()?
+            c.emit(.ArraySpread)
+        } else {
+            c.assignment()?
+            if spread { c.emit(.ArrayAppend) } else { n += 1 }
+        }
+        if n > 255 { fail c.err(c.tok.start, "too many arguments") }
+        if !c.is(")") { c.expect(",")? }
+    }
+    c.expect(")")?
+    if spread { NONE } else { n }
+}
+
+/// Keeps room in a function's prologue for `new.target`, which the first use fills: a binding
+/// the frame fills at entry, as `this` is filled. An arrow function has none, so it captures
+/// its parent's. Two `Skip2`s, which the peephole pass drops when nothing fills them.
+priv fn declare_new_target(mut c: Compiler) {
+    let f = c.func
+    assert !c.funcs[f].is_arrow
+    let at = c.here()
+    c.funcs[f].new_target_at = at
+    c.emit_u16(.Skip2, 0)
+    c.emit_u16(.Skip2, 0)
+}
+
+/// Declares `new.target` in function `f` on its first use, in the room its prologue keeps.
+priv fn use_new_target(mut c: Compiler, f: u64) fails { Error } {
+    assert !c.funcs[f].is_arrow
+    if c.funcs[f].new_target_decl != NONE { return }
+    let at = c.funcs[f].new_target_at
+    if at == NONE { fail c.err(c.tok.start, "unsupported syntax") }
+    let d = c.declare(c.funcs[f].body, NEW_TARGET, .This, c.tok.start)?
+    c.funcs[f].new_target_decl = d
+    assert op_at(c, f, at) == .Skip2
+    put_op(mut c, f, at, .RefThis)
+    put_operand(mut c, f, at + 1, d)
+    put_op(mut c, f, at + 3, .RefParam)
+    put_operand(mut c, f, at + 4, d)
+}
+
+/// `new.target` after its `.`.
+priv fn new_target(mut c: Compiler) fails { Error } {
+    if !c.is("target") { fail c.err(c.tok.start, "expecting target") }
+    let f = c.func
+    while f != NIL && c.funcs[f].is_arrow { f = c.funcs[f].parent }
+    if f != NIL && c.funcs[f].parent != NIL {
+        use_new_target(mut c, f)?
+    } else if !holds_cap(c, 0, NEW_TARGET) {
+        fail c.err(c.tok.start, "new.target only allowed within functions")
+    }
+    c.advance()?
+    c.emit_ref(NEW_TARGET, .Get)?
+}
+
+priv fn new_expression(mut c: Compiler) -> Target fails { Error } {
+    c.advance()?
+    if c.eat(".")? {
+        new_target(mut c)?
+        return .Value
+    }
+    c.mark(c.tok.loc)
+    // `import(...)` is no MemberExpression, so `new` takes none (ECMA-262 13.3).
+    if c.modules && c.is("import") {
+        let saved = c.save()
+        c.advance()?
+        if !c.is(".") || !c.next_is("meta") { fail c.err(c.tok.start, "invalid use of 'import'") }
+        c.restore(saved)
+    }
+    let t: Target = .Value
+    if c.is("new") { t = new_expression(mut c)? } else { t = c.primary()? }
+    while true {
+        if c.eat(".")? {
+            c.materialize(t)?
+            let k = c.member_name()?
+            t = .Field(k)
+        } else if c.eat("[")? {
+            c.materialize(t)?
+            c.expression()?
+            c.expect("]")?
+            t = .Elem
+        } else if c.tok.kind is .TemplateFull | .TemplateHead {
+            tagged_template(mut c, t)?
+            t = .Value
+        } else {
+            break
+        }
+    }
+    c.materialize(t)?
+    if c.typed && c.is("<") { c.ts_call_types()? }
+    if c.is("?.") { fail c.err(c.tok.start, "invalid optional chain in constructor") }
+    if !c.is("(") {
+        c.emit_u8(.New, 0)
+        return .Value
+    }
+    let n = arguments(mut c, false)?
+    if n != NONE { c.emit_u8(.New, n) } else { c.emit(.NewSpread) }
+    .Value
+}
+
+/// Whether an arrow function starts here: nothing when not, else whether it is async.
+pub fn Compiler.arrow_ahead(mut c: Compiler) -> Option<bool> fails { Error } {
+    if c.tok.kind != .Ident && !c.is("(") && !(c.typed && c.is("<")) { return .None }
+    let saved = c.save()
+    let found = arrow_after(mut c, saved)?
+    c.restore(saved)
+    found
+}
+
+/// What a failed lookahead from `saved` returns, without the error it caught.
+priv fn no_arrow(mut c: Compiler, saved: Saved) -> Option<bool> {
+    c.forget(saved)
+    .None
+}
+
+priv fn arrow_after(mut c: Compiler, saved: Saved) -> Option<bool> fails { Error } {
+    let is_async = false
+    if c.is("async") {
+        c.advance()?
+        if c.tok.newline { return .None }
+        if c.is("=>") { return .Some(false) }
+        is_async = true
+        if c.tok.kind != .Ident && !c.is("(") && !(c.typed && c.is("<")) { return .None }
+    }
+    if c.typed && c.is("<") {
+        if (try { c.ts_parameters()? }) is .Err(_) { return no_arrow(mut c, saved) }
+        if !c.is("(") { return .None }
+    }
+    let arrow: Option<bool> = .Some(is_async)
+    if c.tok.kind == .Ident {
+        if c.reserved_here() { return .None }
+        c.advance()?
+        return if c.is("=>") && !c.tok.newline { arrow } else { .None }
+    }
+    c.advance()?
+    while !c.is(")") {
+        if (try { c.skip_balanced()? }) is .Err(_) { return no_arrow(mut c, saved) }
+        if !c.is(",") && !c.is(")") { return .None }
+        if c.is(",") { c.advance()? }
+    }
+    c.advance()?
+    if c.typed && c.is(":") {
+        if (try { c.ts_annotation()? }) is .Err(_) { return no_arrow(mut c, saved) }
+        // In `q ? (a) : b => b`, the colon belongs to the conditional. A typed
+        // arrow in the first arm must leave another colon after its body.
+        if c.is("=>") && !c.tok.newline && c.arm_start == saved.tok.start {
+            c.advance()?
+            if (try { c.skip_until(.Colon)? }) is .Err(_) { return no_arrow(mut c, saved) }
+            return if c.is(":") { arrow } else { .None }
+        }
+    }
+    if c.is("=>") && !c.tok.newline { arrow } else { .None }
+}
+
+pub fn Compiler.primary(mut c: Compiler) -> Target fails { Error } {
+    match c.tok.kind {
+        .Number => {
+            let x = c.number_value()?
+            push_number(mut c, x)?
+            c.advance()?
+        },
+        .String => {
+            let id = c.string_value()?
+            // Leave space for names when a large literal fills the constant pool.
+            if c.texts.len(id) == 1 && c.funcs[c.func].consts.len() >= 1 << 15 {
+                c.emit_u16(.PushUnit, c.texts.unit(id, 0))
+            } else {
+                c.emit_text(.PushConst, id)?
+            }
+            c.advance()?
+        },
+        .TemplateFull | .TemplateHead => template(mut c)?,
+        .Punct => return punct_primary(mut c)?,
+        .Ident | .EscapedIdent => return ident_primary(mut c)?,
+        .BigInt => {
+            let limbs = c.bigint_value()?
+            c.bigints.push(limbs)
+            let k = c.add_const(.BigInt((c.bigints.len() - 1).to_u32()))?
+            c.emit_u16(.PushConst, k)
+            c.advance()?
+        },
+        _ => fail c.unexpected_in_expression(),
+    }
+    .Value
+}
+
+priv fn punct_primary(mut c: Compiler) -> Target fails { Error } {
+    let at = c.tok.start
+    if c.eat("(")? {
+        // A parenthesized anonymous function still takes the name an assignment gives.
+        c.move_hint(at)
+        return parenthesized(mut c)?
+    }
+    if c.is("[") {
+        c.array_literal()?
+    } else if c.is("{") {
+        c.object_literal()?
+    } else if c.is("/") || c.is("/=") {
+        c.regexp_literal()?
+    } else if c.is("@") {
+        c.decorators()?
+        if !c.is("class") { fail c.err(c.tok.start, "decorators must be followed by a class") }
+        // A decorated anonymous class still takes the name an assignment gives.
+        c.move_hint(at)
+        c.class_expression(EMPTY, true)?
+    } else {
+        fail c.unexpected_in_expression()
+    }
+    .Value
+}
+
+/// `( expression )` after its `(`. Parentheses around a lone reference keep it a reference,
+/// so `(a.b) = 1` assigns, `(o.m)()` calls with `o` as `this`, and `delete (this.#m)` fails
+/// (ECMA-262 13.2.9.1, ParenthesizedExpression evaluation).
+priv fn parenthesized(mut c: Compiler) -> Target fails { Error } {
+    let arrow = c.arrow_ahead()?
+    let plain = arrow is .None && !(c.funcs[c.func].is_generator && c.is("yield")) && !((c.is("[") || c.is("{")) && c.pattern_ahead())
+    if !plain {
+        c.expression()?
+        c.expect(")")?
+        return .Value
+    }
+    c.enter()?
+    let t = conditional(mut c)?
+    if c.is(")") {
+        c.leave()
+        c.advance()?
+        return match t {
+            .Name(n) => .Name(NameRef { name: n.name, at: n.at, grouped: true, resolved: n.resolved }),
+            _ => t,
+        }
+    }
+    assignment_rest(mut c, t)?
+    c.leave()
+    while c.eat(",")? {
+        c.emit(.Pop)
+        c.assignment()?
+    }
+    c.expect(")")?
+    .Value
+}
+
+priv fn ident_primary(mut c: Compiler) -> Target fails { Error } {
+    let t = c.tok
+    let name = c.name()
+    let plain = t.kind == .Ident
+    if !plain && c.reserved_name(name) { fail c.escaped_reserved() }
+    if name == AWAIT && c.await_reserved() {
+        fail c.err(t.start, if plain { "unexpected 'await' keyword" } else { "invalid use of 'await'" })
+    }
+    if plain && is_reserved(name) {
+        if keyword_primary(mut c)? is .Some(found) { return found }
+    } else if c.is("async") && c.is_async_function() {
+        c.advance()?
+        c.function_expression(FnOptions { start: t.start, loc: t.loc, kind: .Expression, is_async: true })?
+        return .Value
+    }
+    if plain && c.reserved_name(name) {
+        if c.is("import") {
+            if c.modules && c.next_is(".") {
+                c.import_meta()?
+                return .Value
+            }
+            if (c.modules || c.image_import) && c.next_is("(") {
+                c.import_call(.ImportCall)?
+                return .Value
+            }
+            fail c.err(t.start, "unsupported syntax")
+        }
+        fail c.unexpected_in_expression()
+    }
+    c.advance()?
+    .Name(NameRef { name, at: t.start })
+}
+
+/// An expression that starts with a reserved word, or nothing for a word that starts none.
+priv fn keyword_primary(mut c: Compiler) -> Option<Target> fails { Error } {
+    let t = c.tok
+    if c.is("true") || c.is("false") || c.is("null") {
+        let op: js.Op = if c.is("true") { .PushTrue } else if c.is("false") { .PushFalse } else { .PushNull }
+        c.advance()?
+        c.emit(op)
+        return .Some(.Value)
+    }
+    // `this` is a value, never an assignment target (ECMA-262 13.15.1, AssignmentTargetType).
+    if c.is("this") {
+        c.advance()?
+        c.mark(t.start)
+        c.emit_ref(THIS, .Get)?
+        return .Some(.Value)
+    }
+    if c.is("function") {
+        c.function_expression(FnOptions { start: t.start, loc: t.loc, kind: .Expression })?
+        return .Some(.Value)
+    }
+    if c.is("class") {
+        c.class_expression(EMPTY, false)?
+        return .Some(.Value)
+    }
+    if c.is("super") {
+        let found = super_expression(mut c)?
+        return .Some(found)
+    }
+    .None
+}
+
+/// `super(args)` in a derived class's constructor, or `super.name` in a method.
+priv fn super_expression(mut c: Compiler) -> Target fails { Error } {
+    let at = c.tok.start
+    c.advance()?
+    let f = c.func
+    let depth: u32 = 0
+    while c.funcs[f].is_arrow && c.funcs[f].parent != NIL && depth < 1_000 {
+        c.funcs[f].lexical_super = true
+        if c.is("(") { c.funcs[f].lexical_call = true }
+        f = c.funcs[f].parent
+        depth += 1
+    }
+    if c.is("(") {
+        super_call(mut c, f, at)?
+        return .Value
+    }
+    // ECMA-262 15.2.1 and 15.5.1: `super.x` needs a method, a constructor, a field
+    // initializer, or a static block, through any arrows.
+    if !c.funcs[f].is_method && !c.funcs[f].is_class && !c.funcs[f].is_initializer {
+        fail c.err(at, "'super' is only valid in a method")
+    }
+    // GetThisBinding precedes the key expression. GetSuperBase follows it, before coercion.
+    c.emit_ref(THIS, .Get)?
+    c.emit(.Pop)
+    if c.eat("[")? {
+        c.expression()?
+        c.expect("]")?
+    } else {
+        if !c.eat(".")? { fail c.err(at, "invalid use of 'super'") }
+        let k = c.member_name()?
+        c.emit_u16(.PushConst, k)
+    }
+    c.emit(.SuperBase)
+    .SuperField
+}
+
+/// `super(args)`, for the constructor `f` around it.
+priv fn super_call(mut c: Compiler, f: u64, at: u32) fails { Error } {
+    let shared = c.funcs[f].lexical_call
+    if !c.funcs[f].is_derived && !shared { fail c.err(at, "super() is only valid in a derived class constructor") }
+    c.emit(.SuperConstructor)
+    let n = arguments(mut c, true)?
+    if n != NONE { c.emit_u8(.SuperCall, n) } else { c.emit(.SuperCallSpread) }
+    c.emit(.SuperDone)
+    c.emit(.Swap)
+    c.emit(.Pop)
+    // The arguments may hold an eval that shares the receiver.
+    if c.funcs[f].lexical_call { return }
+    let this = c.funcs[f].this_decl
+    if c.func == f {
+        c.emit(.Dup)
+        c.emit_init(this)?
+    } else {
+        c.funcs[f].decls[this].used = true
+        c.funcs[f].decls[this].captured = true
+    }
+}
+
+priv fn push_number(mut c: Compiler, x: f64) fails { Error } {
+    let i = x.to_i64()
+    if i >= -128 && i <= 127 && i.to_f64().to_bits() == x.to_bits() {
+        c.emit_u8(.PushI8, i.to_u32() & 0xFF)
+        return
+    }
+    let k = c.number_const(x)?
+    c.emit_u16(.PushConst, k)
+}
+
+priv fn template(mut c: Compiler) fails { Error } {
+    let first = true
+    while true {
+        let at = c.tok.start
+        let r = chunk_of(c)
+        let is_tail = c.tok.kind == .TemplateFull
+        let id = c.decoded(r.from, r.to, at, false)?
+        if first || id != EMPTY {
+            c.emit_text(.PushConst, id)?
+            if !first { c.emit(.Add) }
+        }
+        first = false
+        c.advance()?
+        if is_tail { return }
+        c.expression()?
+        if !c.is("}") { fail c.unexpected() }
+        c.emit(.ToString)
+        c.emit(.Add)
+        c.next_chunk()
+        if c.tok.kind == .Invalid { fail c.err(c.tok.start, c.tok.fault.text()) }
+    }
+}

@@ -1,0 +1,190 @@
+// The text pool of one compilation. Each distinct text has one number, so a name, a string
+// constant and the key of a constant compare as integers.
+namespace js.compiler
+
+const NO_TEXT: u32 = 0xFFFF_FFFF
+
+/// The texts every compilation starts with, by number. The strict-mode reserved words come
+/// first, then the others, so one range check tells whether a name is reserved.
+const WORDS: [str; 71] = [
+    "", "yield", "let", "static", "implements", "interface", "package", "private", "protected",
+    "public", "break", "case", "catch", "class", "const", "continue", "debugger", "default",
+    "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function",
+    "if", "import", "in", "instanceof", "new", "null", "return", "super", "switch", "this",
+    "throw", "true", "try", "typeof", "var", "void", "while", "with", "eval", "arguments",
+    "await", "new.target", "%completion", "%using", "%item", "%async", "%open", "import.meta",
+    "*default*", "args", "v", "value", "done", "getter", "setter", "extras", "type",
+    "#constructor", "constructor", "prototype", "classExtras", "staticExtras", "instanceExtras",
+]
+
+const EMPTY: u32 = 0
+const YIELD: u32 = 1
+const LET: u32 = 2
+/// The last of the words that only strict code reserves.
+const PUBLIC: u32 = 9
+const DEFAULT: u32 = 17
+const THIS: u32 = 37
+/// The last reserved word.
+const WITH: u32 = 45
+const EVAL: u32 = 46
+const ARGUMENTS: u32 = 47
+const AWAIT: u32 = 48
+/// The name of the binding that holds a function's `new.target`, which no identifier can spell.
+const NEW_TARGET: u32 = 49
+const COMPLETION: u32 = 50
+const USING: u32 = 51
+const ITEM: u32 = 52
+const ASYNC: u32 = 53
+const OPEN: u32 = 54
+const IMPORT_META: u32 = 55
+/// The binding of an anonymous default export (ECMA-262 16.2.3.7, `*default*`).
+const DEFAULT_BINDING: u32 = 56
+const ARGS: u32 = 57
+const V: u32 = 58
+const VALUE: u32 = 59
+const DONE: u32 = 60
+const GETTER: u32 = 61
+const SETTER: u32 = 62
+const EXTRAS: u32 = 63
+const TYPE: u32 = 64
+const PRIVATE_CONSTRUCTOR: u32 = 65
+const CONSTRUCTOR: u32 = 66
+const PROTOTYPE: u32 = 67
+const CLASS_EXTRAS: u32 = 68
+const STATIC_EXTRAS: u32 = 69
+const INSTANCE_EXTRAS: u32 = 70
+
+/// Texts in a string cell's own form: Latin-1 bytes when every unit fits one, else UTF-16 units
+/// in little-endian pairs. So two texts are equal exactly when their form and bytes are.
+pub struct Texts {
+    bytes: Vec<u8>
+    /// Where each text starts in `bytes`, and one more for the end.
+    starts: Vec<u32>
+    wide: Vec<bool>
+    /// The string cell this compilation wrote for each text, or 0. The heap does not move while
+    /// it compiles.
+    cells: Vec<u32>
+    /// An open-addressing table of text numbers plus 1.
+    slots: Vec<u32>
+}
+
+pub fn Texts.new() -> Texts {
+    let t = Texts { bytes: Vec.with_capacity(4096), starts: [0], wide: [], cells: [], slots: Vec.filled(512, 0) }
+    for w in WORDS { t.put(w, false) }
+    t
+}
+
+pub fn Texts.count(t: Texts) -> u32 { t.wide.len().to_u32() }
+
+@inline
+pub fn Texts.data(t: Texts, id: u32) -> [u8] { t.bytes[t.starts[id].to_u64()..t.starts[id + 1].to_u64()] }
+
+/// The code units of text `id`.
+@inline
+pub fn Texts.len(t: Texts, id: u32) -> u32 {
+    let n = t.starts[id + 1] - t.starts[id]
+    if t.wide[id] { n / 2 } else { n }
+}
+
+@inline
+pub fn Texts.unit(t: Texts, id: u32, i: u32) -> u32 {
+    let at = t.starts[id]
+    if t.wide[id] { return std.bytes.load_u16_le(t.bytes, (at + i * 2).to_u64()).to_u32() }
+    t.bytes[at + i].to_u32()
+}
+
+/// The slot that holds the text, or the free slot where it belongs.
+priv fn slot_of(t: Texts, data: [u8], is_wide: bool) -> u64 {
+    let mask = t.slots.len() - 1
+    let i = std.hash.wyhash(data, if is_wide { 1 } else { 0 }) & mask
+    while true {
+        let id = t.slots[i]
+        if id == 0 { return i }
+        if t.wide[id - 1] == is_wide && t.data(id - 1).eq(data) { return i }
+        i = (i + 1) & mask
+    }
+    i
+}
+
+/// The number of a text, or `NO_TEXT` when no one put it.
+pub fn Texts.find(t: Texts, data: [u8]) -> u32 {
+    let id = t.slots[slot_of(t, data, false)]
+    if id == 0 { NO_TEXT } else { id - 1 }
+}
+
+/// The number of a text in a string cell's form.
+pub fn Texts.put(mut t: Texts, data: [u8], is_wide: bool) -> u32 {
+    let i = slot_of(t, data, is_wide)
+    if t.slots[i] != 0 { return t.slots[i] - 1 }
+    let id = t.wide.len().to_u32()
+    t.bytes.push_bytes(data)
+    t.starts.push(t.bytes.len().to_u32())
+    t.wide.push(is_wide)
+    t.cells.push(0)
+    t.slots[i] = id + 1
+    if (id + 1).to_u64() * 2 > t.slots.len() { grow(mut t) }
+    id
+}
+
+@cold
+priv fn grow(mut t: Texts) {
+    t.slots = Vec.filled(t.slots.len() * 2, 0)
+    for id in 0..t.wide.len().to_u32() {
+        let i = slot_of(t, t.data(id), t.wide[id])
+        t.slots[i] = id + 1
+    }
+}
+
+/// The number of a text of UTF-16 units.
+pub fn Texts.put_units(mut t: Texts, units: [u16]) -> u32 {
+    let is_wide = false
+    for u in units { is_wide = is_wide || u >= 0x100 }
+    let data: Vec<u8> = Vec.with_capacity(units.len() * if is_wide { 2 } else { 1 })
+    for u in units { if is_wide { data.push_u16_le(u) } else { data.push(u.to_u8()) } }
+    t.put(data, is_wide)
+}
+
+/// The number of the text that UTF-8 bytes spell. A surrogate keeps its WTF-8 form.
+pub fn Texts.put_utf8(mut t: Texts, text: [u8]) -> u32 {
+    if std.bytes.is_ascii(text) { return t.put(text, false) }
+    let units: Vec<u16> = []
+    push_units(mut units, text)
+    t.put_units(units)
+}
+
+/// Appends text `id` to `out` as UTF-8, for a message.
+pub fn Texts.push_utf8(t: Texts, id: u32, mut out: Vec<u8>) {
+    let n = t.len(id)
+    let i: u32 = 0
+    while i < n {
+        let u = t.unit(id, i)
+        i += 1
+        if u >= 0xD800 && u < 0xDC00 && i < n {
+            js.push_code_point(mut out, 0x10000 + ((u - 0xD800) << 10) + (t.unit(id, i) - 0xDC00))
+            i += 1
+        } else {
+            js.push_code_point(mut out, u)
+        }
+    }
+}
+
+/// Appends the UTF-16 units of UTF-8 bytes, which may hold WTF-8 surrogates.
+pub fn push_units(mut out: Vec<u16>, text: [u8]) {
+    let i: u64 = 0
+    while i < text.len() {
+        let d = js.decode_utf8(text, i, true)
+        push_unit_pair(mut out, d.cp)
+        i += d.len
+    }
+}
+
+/// Appends code point `cp` as one unit or a surrogate pair.
+@inline
+pub fn push_unit_pair(mut out: Vec<u16>, cp: u32) {
+    if cp < 0x10000 {
+        out.push(cp.to_u16())
+    } else {
+        out.push((0xD800 + ((cp - 0x10000) >> 10)).to_u16())
+        out.push((0xDC00 + ((cp - 0x10000) & 0x3FF)).to_u16())
+    }
+}

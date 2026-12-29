@@ -1,0 +1,348 @@
+// Token access, lookahead, names and syntax errors of the parser.
+namespace js.compiler
+
+/// Lexer and token state, saved to look ahead and restored after. `diag_clear` records whether
+/// no diagnostic was set at the save, which `forget` restores after a failed lookahead.
+@derive(Copy)
+pub struct Saved {
+    lex: js.lexer.Lexer
+    tok: js.lexer.Token
+    prev_end: u32
+    word: u32
+    diag_clear: bool
+}
+
+/// Where `skip_until` stops outside brackets, besides a closing bracket.
+@derive(Copy, Eq)
+pub enum Stop { Comma, Closing, Colon }
+
+/// The current token's bytes.
+@inline
+pub fn Compiler.raw(c: Compiler) -> [u8] { c.src[c.tok.start.to_u64()..c.tok.end.to_u64()] }
+
+@inline
+priv fn holds_escape(c: Compiler) -> bool { std.bytes.find_byte_opt(c.raw(), '\\') is .Some(_) }
+
+/// The text of the current token when it is a name, and `NO_TEXT` for any other token. A private
+/// name with escapes reads as its decoded text (ECMA-262 15.7.1, StringValue).
+pub fn Compiler.name(mut c: Compiler) -> u32 {
+    match c.tok.kind {
+        .EscapedIdent => c.word,
+        .Ident => c.texts.put_utf8(c.src[c.tok.start.to_u64()..c.tok.end.to_u64()]),
+        .PrivateName => if holds_escape(c) { c.word } else { c.texts.put_utf8(c.src[c.tok.start.to_u64()..c.tok.end.to_u64()]) },
+        _ => NO_TEXT,
+    }
+}
+
+/// The number of the current token's text when it is a name some code already named. A reserved
+/// word always is.
+@inline
+priv fn known(c: Compiler) -> u32 {
+    match c.tok.kind {
+        .EscapedIdent => c.word,
+        .Ident => c.texts.find(c.raw()),
+        _ => NO_TEXT,
+    }
+}
+
+@inline
+pub fn Compiler.is(c: Compiler, s: [u8]) -> bool {
+    let t = c.tok
+    (t.kind == .Punct || t.kind == .Ident) && (t.end - t.start).to_u64() == s.len() && js.lexer.has(c.src, t.start, s)
+}
+
+pub fn Compiler.advance(mut c: Compiler) fails { Error } {
+    if c.typed {
+        if c.type_work == 0 { fail c.err(c.tok.start, "type syntax too complex") }
+        c.type_work -= 1
+    }
+    c.prev_end = c.tok.end
+    c.tok = js.lexer.next(c.src, mut c.lex)
+    match c.tok.kind {
+        .Invalid => fail c.err(c.tok.start, c.tok.fault.text()),
+        .EscapedIdent => {
+            let name = decode_ident(mut c, c.tok.start, c.tok.end)?
+            c.word = c.texts.put_utf8(name)
+        },
+        .PrivateName => if holds_escape(c) {
+            let name = decode_ident(mut c, c.tok.start + 1, c.tok.end)?
+            let word: Vec<u8> = ['#']
+            word.push_bytes(name)
+            c.word = c.texts.put_utf8(word)
+        },
+        _ => {},
+    }
+}
+
+pub fn Compiler.eat(mut c: Compiler, s: [u8]) -> bool fails { Error } {
+    if !c.is(s) { return false }
+    c.advance()?
+    true
+}
+
+pub fn Compiler.expect(mut c: Compiler, s: [u8]) fails { Error } {
+    if c.eat(s)? { return }
+    fail c.unexpected()
+}
+
+/// Records a syntax error at the current token that names it between two parts.
+@cold
+pub fn Compiler.err_token(mut c: Compiler, before: [u8], after: [u8]) -> Error {
+    let m: Vec<u8> = []
+    m.push_bytes(before)
+    if c.tok.kind == .EscapedIdent || (c.tok.kind == .PrivateName && holds_escape(c)) {
+        c.texts.push_utf8(c.word, mut m)
+    } else {
+        m.push_bytes(c.raw())
+    }
+    m.push_bytes(after)
+    if m.len() > 256 { m.truncate(256) }
+    c.err(c.tok.start, m)
+}
+
+/// Reports an unexpected token at the current position.
+@cold
+pub fn Compiler.unexpected(mut c: Compiler) -> Error {
+    let at = c.tok.start
+    match c.tok.kind {
+        .Eof => c.err(at, "Unexpected end of input"),
+        .Number | .BigInt => c.err(at, "Unexpected number"),
+        .String => c.err(at, "Unexpected string"),
+        .TemplateFull | .TemplateHead => c.err(at, "Unexpected string template"),
+        .Regexp => c.err(at, "Unexpected regexp"),
+        .Ident | .EscapedIdent => if is_reserved(known(c)) {
+            c.err_token("Unexpected token '", "'")
+        } else {
+            c.err_token("Unexpected identifier '", "'")
+        },
+        _ => c.err_token("Unexpected token '", "'"),
+    }
+}
+
+/// The diagnostic for a reserved word written with escapes where a name is expected.
+@cold
+pub fn Compiler.escaped_reserved(mut c: Compiler) -> Error {
+    assert c.tok.kind == .EscapedIdent
+    c.err_token("'", "' is a reserved identifier")
+}
+
+/// The diagnostic for a token that cannot start an expression.
+@cold
+pub fn Compiler.unexpected_in_expression(mut c: Compiler) -> Error {
+    c.err_token("unexpected token in expression: '", "'")
+}
+
+pub fn Compiler.save(c: Compiler) -> Saved {
+    Saved { lex: c.lex, tok: c.tok, prev_end: c.prev_end, word: c.word, diag_clear: c.diag.message.is_empty() }
+}
+
+pub fn Compiler.restore(mut c: Compiler, s: Saved) {
+    c.lex = s.lex
+    c.tok = s.tok
+    c.prev_end = s.prev_end
+    c.word = s.word
+}
+
+/// Drops the diagnostic a failed lookahead from `s` set, so a later error reports itself.
+pub fn Compiler.forget(mut c: Compiler, s: Saved) {
+    if s.diag_clear { c.diag = Diagnostic {} }
+}
+
+/// Reads the next token of a lookahead from `s`. False when the token is invalid, which leaves
+/// no diagnostic.
+pub fn Compiler.probe(mut c: Compiler, s: Saved) -> bool {
+    match try c.advance() {
+        .Ok(_) => true,
+        .Err(_) => {
+            c.forget(s)
+            false
+        },
+    }
+}
+
+/// Whether the token after the current one is `s`.
+pub fn Compiler.next_is(mut c: Compiler, s: [u8]) -> bool {
+    let saved = c.save()
+    let found = c.probe(saved) && c.is(s)
+    c.restore(saved)
+    found
+}
+
+/// Whether a line terminator comes before the token after the current one.
+pub fn Compiler.next_newline(mut c: Compiler) -> bool {
+    let saved = c.save()
+    let found = c.probe(saved) && c.tok.newline
+    c.restore(saved)
+    found
+}
+
+/// Ends a statement: a semicolon, or automatic insertion before a newline, `}`, or the end.
+pub fn Compiler.semicolon(mut c: Compiler) fails { Error } {
+    if c.eat(";")? { return }
+    if c.is("}") || c.tok.kind == .Eof || c.tok.newline { return }
+    fail c.err(c.tok.start, "expecting ';'")
+}
+
+pub fn Compiler.ident_name(mut c: Compiler) -> u32 fails { Error } {
+    if !(c.tok.kind is .Ident | .EscapedIdent) { fail c.unexpected() }
+    let name = c.name()
+    c.advance()?
+    name
+}
+
+/// A binding identifier: an identifier that is not a reserved word.
+pub fn Compiler.binding_name(mut c: Compiler) -> u32 fails { Error } { c.binding_name_of(false)? }
+
+/// A binding identifier, which strict code may not name `eval` or `arguments`
+/// (ECMA-262 13.1.1), with the text for a parameter when `param` holds.
+pub fn Compiler.binding_name_of(mut c: Compiler, param: bool) -> u32 fails { Error } {
+    let name = known(c)
+    if c.reserved_name(name) {
+        fail if c.tok.kind == .EscapedIdent { c.escaped_reserved() } else { c.unexpected() }
+    }
+    if name == AWAIT && c.await_reserved() { fail c.err(c.tok.start, "invalid use of 'await'") }
+    if !c.sloppy() && strict_reserved(name) {
+        fail c.err(c.tok.start, if param { "invalid argument name in strict code" } else { "invalid variable name in strict mode" })
+    }
+    c.ident_name()?
+}
+
+/// A function's own name, held to `binding_name`'s rules, with the text for `eval` and
+/// `arguments`.
+pub fn Compiler.function_name(mut c: Compiler) -> u32 fails { Error } {
+    if !c.sloppy() && strict_reserved(known(c)) {
+        fail c.err(c.tok.start, "invalid function name in strict code")
+    }
+    c.binding_name()?
+}
+
+/// Whether the current token is an identifier that is not a reserved word of the grammar.
+pub fn Compiler.plain_ident(c: Compiler) -> bool { c.tok.kind == .Ident && !is_reserved(known(c)) }
+
+/// Whether the current token is a name that `reserved_name` accepts.
+pub fn Compiler.reserved_here(c: Compiler) -> bool { c.reserved_name(known(c)) }
+
+/// Skips tokens until a `,` or a closing bracket at depth 0, without consuming it.
+pub fn Compiler.skip_balanced(mut c: Compiler) fails { Error } { c.skip_until(.Comma)? }
+
+/// Only a colon outside brackets and nested conditionals can end a ternary arm.
+pub fn Compiler.skip_until(mut c: Compiler, stop: Stop) fails { Error } {
+    let depth: u32 = 0
+    let questions: u32 = 0
+    let prev_value = false
+    // Bit `d` holds whether a `/` after the bracket closing depth `d + 1` starts a regular
+    // expression: after the `)` of an `if`, `while`, `for`, or `with` head, or the `}` of a
+    // block. Brackets deeper than 64 fall back to the previous token's rule.
+    let regex_after: u64 = 0
+    let prev = js.lexer.Token {}
+    let started = false
+    while true {
+        let t = c.tok
+        if t.kind == .Eof { fail c.unexpected_in_expression() }
+        let closed_regex = false
+        if t.kind == .Punct {
+            let s = c.src[t.start]
+            let single = t.end - t.start == 1
+            let closes = single && (s == ')' || s == ']' || s == '}')
+            if depth == 0 && (closes || (single && s == ',' && stop != .Closing)) { return }
+            if depth == 0 && stop == .Colon && single {
+                if s == ';' { return }
+                if s == '?' { questions += 1 }
+                if s == ':' {
+                    if questions == 0 { return }
+                    questions -= 1
+                }
+            }
+            if c.typed && depth == 0 && stop == .Comma && prev_value && single && s == '<' {
+                c.ts_call_types()?
+                if c.tok.start != t.start { continue }
+            }
+            if s == '(' || s == '[' || s == '{' {
+                if depth < 64 {
+                    let bit: u64 = if opens_statement(c, prev, started, s) { 1 } else { 0 }
+                    regex_after = (regex_after & ~(1u64 << depth.to_u64())) | (bit << depth.to_u64())
+                }
+                depth += 1
+            }
+            if s == ')' || s == ']' || s == '}' {
+                depth -= 1
+                closed_regex = depth < 64 && ((regex_after >> depth.to_u64()) & 1) == 1
+            }
+            if s == '/' && !prev_value { c.tok = js.lexer.regexp(c.src, mut c.lex, t.start) }
+        }
+        if t.kind == .TemplateHead { c.skip_template()? }
+        prev_value = ends_value(c) && !closed_regex
+        prev = c.tok
+        started = true
+        c.advance()?
+    }
+}
+
+/// Whether bracket `open`, after token `prev`, closes before a statement: the head of an
+/// `if`, `while`, `for`, or `with`, or a block, which follows `)`, `{`, `}`, `;`, `=>`,
+/// `else`, `do`, `try`, or `finally`, or starts the skipped tokens.
+priv fn opens_statement(c: Compiler, prev: js.lexer.Token, started: bool, open: u8) -> bool {
+    if open == '[' { return false }
+    if !started { return open == '{' }
+    if prev.kind != .Ident && prev.kind != .Punct { return false }
+    let word = c.src[prev.start.to_u64()..prev.end.to_u64()]
+    if open == '(' {
+        return word.eq("if") || word.eq("while") || word.eq("for") || word.eq("with")
+    }
+    word.eq(")") || word.eq("{") || word.eq("}") || word.eq(";") || word.eq("=>") || word.eq("else") || word.eq("do") || word.eq("try") || word.eq("finally")
+}
+
+/// Reads the template chunk after a substitution's `}` into the current token.
+pub fn Compiler.next_chunk(mut c: Compiler) {
+    c.tok = js.lexer.template(c.src, mut c.lex)
+}
+
+pub fn Compiler.skip_template(mut c: Compiler) fails { Error } {
+    assert c.tok.kind == .TemplateHead
+    while true {
+        c.advance()?
+        c.skip_balanced()?
+        if !c.is("}") { fail c.unexpected() }
+        c.next_chunk()
+        if c.tok.kind == .Invalid { fail c.err(c.tok.start, c.tok.fault.text()) }
+        if c.tok.kind == .TemplateFull { return }
+    }
+}
+
+/// Whether the current token can end an expression, so a `/` after it divides.
+priv fn ends_value(c: Compiler) -> bool {
+    match c.tok.kind {
+        .Ident => !is_reserved(known(c)) || c.is("this") || c.is("null") || c.is("true") || c.is("false"),
+        .Number | .String | .TemplateFull | .Regexp | .BigInt | .EscapedIdent => true,
+        .Punct => c.is(")") || c.is("]") || c.is("}"),
+        _ => false,
+    }
+}
+
+/// Skips a block and its braces.
+pub fn Compiler.skip_block(mut c: Compiler) fails { Error } {
+    c.expect("{")?
+    c.skip_until(.Closing)?
+    c.expect("}")?
+}
+
+/// Read the directive prologue before validating a dynamic function's parameters.
+pub fn use_strict(src: [u8]) -> bool {
+    let lex = js.lexer.start(src, false)
+    let token = js.lexer.next(src, mut lex)
+    while token.kind == .String {
+        let strict = is_use_strict(src[token.start.to_u64()..token.end.to_u64()])
+        token = js.lexer.next(src, mut lex)
+        let text = src[token.start.to_u64()..token.end.to_u64()]
+        let semi = text.eq(";")
+        if !semi && !token.newline && token.kind != .Eof && !text.eq("}") { return false }
+        if strict { return true }
+        if semi { token = js.lexer.next(src, mut lex) }
+    }
+    false
+}
+
+/// Whether a string token is the directive `"use strict"`, written without escapes.
+priv fn is_use_strict(text: [u8]) -> bool {
+    text.len() == 12 && text[1..11].eq("use strict") && text[0] == text[11]
+}

@@ -1,0 +1,489 @@
+// Ports src/lexer.zig at 6818f0cd: tokens of JavaScript source in UTF-8.
+//
+// The compiler pulls one token at a time and may save and restore the lexer, which it does to
+// look past a parenthesis for `=>`. A slash after a token that ends an expression is division,
+// and elsewhere the compiler asks for a regular expression literal with `regexp`. Template
+// literals scan one chunk at a time with `template`. The compiler decodes literal values from
+// the token's bytes.
+//
+// Follows ECMA-262 clause 12 (lexical grammar). A non-ASCII identifier character must have the
+// Unicode property ID_Start, or after the first ID_Continue or be ZWNJ or ZWJ (12.7). Script
+// code accepts HTML-like comments (Annex B.1.1). Modules reject them.
+//
+// Difference from Zig: a function takes the source beside the lexer's position, so a saved
+// position is a small `Copy` value.
+namespace js.lexer
+
+@derive(Copy, Eq, Show)
+@repr(u8)
+pub enum Kind {
+    Eof
+    Ident
+    /// An identifier written with a `\u` escape, which never acts as a keyword.
+    EscapedIdent
+    PrivateName
+    Number
+    BigInt
+    String
+    /// A whole template with no substitution.
+    TemplateFull
+    /// The head of a template up to its first `${`.
+    TemplateHead
+    Regexp
+    Punct
+    Invalid
+}
+
+/// Why a token is invalid.
+@derive(Copy, Eq, Show)
+@repr(u8)
+pub enum Fault {
+    None
+    Comment
+    Character
+    PrivateName
+    Number
+    String
+    Regexp
+}
+
+/// The SyntaxError text of a fault.
+pub fn Fault.text(f: Fault) -> str {
+    match f {
+        .None => "",
+        .Comment => "unexpected end of comment",
+        .Character => "unexpected character",
+        .PrivateName => "invalid private name",
+        .Number => "invalid number literal",
+        .String => "unexpected end of string",
+        .Regexp => "unexpected end of regexp",
+    }
+}
+
+@derive(Copy)
+pub struct Token {
+    kind: Kind = .Eof
+    start: u32 = 0
+    end: u32 = 0
+    /// A line terminator came between this token and the one before.
+    newline: bool = false
+    fault: Fault = .None
+    /// The offset used for a token's column: `mark` minus its line's start. The mark is the
+    /// token's start for an identifier, and otherwise the end of the last run of white space or
+    /// comments, so tokens with no space between them share a column. On the first line the
+    /// lexer counts columns from 0 and clamps them to 1, so the offset there is one less.
+    loc: u32 = 0
+}
+
+/// A position in a source.
+@derive(Copy)
+pub struct Lexer {
+    at: u32 = 0
+    /// Where the last run of white space ended, or an identifier began.
+    mark: u32
+    /// Whether a line terminator came before `mark`.
+    past_first_line: bool = false
+    module: bool = false
+}
+
+pub fn start(src: [u8], module: bool) -> Lexer {
+    assert src.len() < 0xFFFF_FFFF
+    Lexer { mark: std.num.min(1, src.len()).to_u32(), module }
+}
+
+/// A 1-based line and column.
+@derive(Copy)
+pub struct Position { line: u32, col: u32 }
+
+/// The position of byte `at` of `src`.
+pub fn position(src: [u8], at: u32) -> Position {
+    let line: u32 = 1
+    let col: u32 = 1
+    for c in src[0..at.to_u64()] {
+        if c == '\n' {
+            line += 1
+            col = 1
+        } else {
+            col += 1
+        }
+    }
+    Position { line, col }
+}
+
+/// The byte at `at`, or 0 past the end.
+@inline
+priv fn peek(src: [u8], at: u32) -> u8 { if at.to_u64() < src.len() { src[at] } else { 0 } }
+
+pub fn next(src: [u8], mut lex: Lexer) -> Token {
+    let len = src.len().to_u32()
+    let before = lex.at
+    let newline = false
+    if !skip_space(src, mut lex, mut newline) { return invalid(src, mut lex, lex.at, .Comment) }
+    if newline { lex.past_first_line = true }
+    if lex.at != before { lex.mark = lex.at }
+    let from = lex.at
+    if from >= len { return Token { start: from, end: from, newline } }
+    let c = src[from]
+    let kind: Kind = .Punct
+    if is_ident_start(c) {
+        lex.mark = from
+        if c >= 0x80 && ident_unit(src, lex.at, true) == 0 { return invalid(src, mut lex, from, .Character) }
+        kind = ident(src, mut lex)
+    } else if c == '#' {
+        lex.at += 1
+        if lex.at >= len || (ident_unit(src, lex.at, true) == 0 && src[lex.at] != '\\') {
+            return invalid(src, mut lex, from, .PrivateName)
+        }
+        ident(src, mut lex)
+        kind = .PrivateName
+    } else if is_digit(c) || (c == '.' && is_digit(peek(src, from + 1))) {
+        kind = number(src, mut lex)
+        if kind == .Invalid { return invalid(src, mut lex, from, .Number) }
+    } else if c == '"' || c == '\'' {
+        if !string(src, mut lex, c) { return invalid(src, mut lex, from, .String) }
+        kind = .String
+    } else if c == '`' {
+        lex.at += 1
+        kind = template_chunk(src, mut lex)
+        if kind == .Invalid { return invalid(src, mut lex, from, .String) }
+    } else {
+        lex.at += punct_len(src, from)
+        if lex.at == from { return invalid(src, mut lex, from, .Character) }
+    }
+    let loc = if lex.past_first_line || lex.mark == 0 { lex.mark } else { lex.mark - 1 }
+    assert lex.at > from
+    assert loc <= from
+    Token { kind, start: from, end: lex.at, newline, loc }
+}
+
+/// Scans the template chunk after a `}` that closes a substitution. Returns `TemplateFull` for
+/// the tail (ending in a backtick) and `TemplateHead` for a middle (ending in `${`).
+pub fn template(src: [u8], mut lex: Lexer) -> Token {
+    assert lex.at > 0
+    let from = lex.at - 1
+    assert src[from] == '}'
+    let kind = template_chunk(src, mut lex)
+    if kind == .Invalid { return invalid(src, mut lex, from, .String) }
+    Token { kind, start: from, end: lex.at }
+}
+
+/// Scans a regular expression literal whose `/` starts at `from`.
+pub fn regexp(src: [u8], mut lex: Lexer, from: u32) -> Token {
+    assert src[from] == '/'
+    let len = src.len().to_u32()
+    lex.at = from + 1
+    let in_class = false
+    while true {
+        // ECMA-262 12.9.5: no line terminator appears in a regexp, escaped or not.
+        if lex.at >= len || line_terminator_len(src, lex.at) != 0 { return invalid(src, mut lex, from, .Regexp) }
+        let ch = src[lex.at]
+        lex.at += 1
+        if ch == '\\' {
+            if lex.at >= len || line_terminator_len(src, lex.at) != 0 { return invalid(src, mut lex, from, .Regexp) }
+            lex.at += 1
+        } else if ch == '[' {
+            in_class = true
+        } else if ch == ']' {
+            in_class = false
+        } else if ch == '/' && !in_class {
+            break
+        }
+    }
+    while lex.at < len {
+        let n = ident_unit(src, lex.at, false)
+        if n == 0 { break }
+        lex.at += n
+    }
+    Token { kind: .Regexp, start: from, end: lex.at }
+}
+
+@cold
+priv fn invalid(src: [u8], mut lex: Lexer, at: u32, fault: Fault) -> Token {
+    lex.at = src.len().to_u32()
+    Token { kind: .Invalid, start: at, end: at, fault }
+}
+
+/// Skips white space and comments. Sets `newline` when a line terminator was among them, and
+/// returns false for a comment without an end.
+priv fn skip_space(src: [u8], mut lex: Lexer, mut newline: bool) -> bool {
+    let len = src.len().to_u32()
+    let first = lex.at == 0
+    while lex.at < len {
+        let c = src[lex.at]
+        if c == '\n' || c == '\r' {
+            newline = true
+            lex.at += 1
+        } else if c == ' ' || c == '\t' || c == 0x0B || c == 0x0C {
+            lex.at += 1
+        } else if starts_line_comment(src, lex, c, first || newline) {
+            // A single-line comment ends at any line terminator (ECMA-262 12.4), and so does a
+            // hashbang comment (12.5).
+            while lex.at < len && line_terminator_len(src, lex.at) == 0 { lex.at += 1 }
+        } else if c == '/' && peek(src, lex.at + 1) == '*' {
+            let i = lex.at + 2
+            while !(peek(src, i) == '*' && peek(src, i + 1) == '/') {
+                if i >= len { return false }
+                if line_terminator_len(src, i) != 0 { newline = true }
+                i += 1
+            }
+            lex.at = i + 2
+        } else if c >= 0x80 {
+            let n = unicode_space(src, lex.at)
+            if n == 0 { break }
+            // U+202F counts as a line break here too.
+            if n == 3 && c == 0xE2 && src[lex.at + 1] == 0x80 && src[lex.at + 2] >= 0xA8 { newline = true }
+            lex.at += n
+        } else {
+            break
+        }
+    }
+    true
+}
+
+/// Whether a comment that ends with its line starts here: `//`, a script's `<!--` or a `-->`
+/// that starts a line, or a hashbang.
+@inline
+priv fn starts_line_comment(src: [u8], lex: Lexer, c: u8, line_start: bool) -> bool {
+    if c == '/' { return peek(src, lex.at + 1) == '/' }
+    if c == '#' { return lex.at == 0 && peek(src, 1) == '!' }
+    if lex.module { return false }
+    if c == '<' { return has(src, lex.at, "<!--") }
+    c == '-' && line_start && has(src, lex.at, "-->")
+}
+
+/// Whether `text` stands at byte `at` of `src`.
+@inline
+pub fn has(src: [u8], at: u32, text: [u8]) -> bool {
+    let from = at.to_u64()
+    from + text.len() <= src.len() && src[from..from + text.len()].eq(text)
+}
+
+/// The byte length of the line terminator at `at`, or 0: LF, CR, U+2028, U+2029.
+@inline
+pub fn line_terminator_len(src: [u8], at: u32) -> u32 {
+    let c = peek(src, at)
+    if c == '\n' || c == '\r' { return 1 }
+    if c != 0xE2 || peek(src, at + 1) != 0x80 { return 0 }
+    let last = peek(src, at + 2)
+    if last == 0xA8 || last == 0xA9 { 3 } else { 0 }
+}
+
+priv fn ident(src: [u8], mut lex: Lexer) -> Kind {
+    let len = src.len().to_u32()
+    let kind: Kind = .Ident
+    while lex.at < len {
+        if src[lex.at] == '\\' {
+            kind = .EscapedIdent
+            lex.at += 2
+            if peek(src, lex.at) == '{' {
+                while lex.at < len && src[lex.at] != '}' { lex.at += 1 }
+                lex.at += 1
+            } else {
+                lex.at += 4
+            }
+        } else {
+            let n = ident_unit(src, lex.at, false)
+            if n == 0 { break }
+            lex.at += n
+        }
+    }
+    lex.at = std.num.min(lex.at, len)
+    kind
+}
+
+/// The length of the code point at `at` when it starts an identifier (`first`) or continues
+/// one, or 0. A backslash is neither: `ident` scans escapes itself.
+@inline
+priv fn ident_unit(src: [u8], at: u32, first: bool) -> u32 {
+    let c = src[at]
+    if c < 0x80 {
+        if c == '\\' { return 0 }
+        return if is_ident_start(c) || (!first && is_digit(c)) { 1 } else { 0 }
+    }
+    wide_unit(src, at, first)
+}
+
+@cold
+priv fn wide_unit(src: [u8], at: u32, first: bool) -> u32 {
+    let d = js.decode_utf8(src, at.to_u64(), false)
+    if d.len == 1 { return 0 }
+    if ident_code_point(d.cp, first) { d.len.to_u32() } else { 0 }
+}
+
+/// Scans a numeric literal. Returns `Invalid` for a malformed one.
+priv fn number(src: [u8], mut lex: Lexer) -> Kind {
+    let from = lex.at
+    let kind = number_end(src, mut lex)
+    if kind == .Invalid { return kind }
+    assert lex.at > from
+    if separators_valid(src[from.to_u64()..lex.at.to_u64()]) { kind } else { .Invalid }
+}
+
+priv fn number_end(s: [u8], mut lex: Lexer) -> Kind {
+    let len = s.len().to_u32()
+    if s[lex.at] == '0' {
+        let base = peek(s, lex.at + 1) | 0x20
+        if base == 'x' || base == 'o' || base == 'b' {
+            lex.at += 2
+            let digits = lex.at
+            while lex.at < len && (is_alphanumeric(s[lex.at]) || s[lex.at] == '_') { lex.at += 1 }
+            if lex.at == digits { return .Invalid }
+            return if s[lex.at - 1] == 'n' { .BigInt } else { .Number }
+        }
+    }
+    skip_digits(s, mut lex)
+    let c = peek(s, lex.at)
+    if c == 'n' {
+        lex.at += 1
+        return .BigInt
+    }
+    if c == '.' {
+        lex.at += 1
+        skip_digits(s, mut lex)
+    }
+    if peek(s, lex.at) | 0x20 == 'e' {
+        lex.at += 1
+        let sign = peek(s, lex.at)
+        if sign == '+' || sign == '-' { lex.at += 1 }
+        if !is_digit(peek(s, lex.at)) { return .Invalid }
+        skip_digits(s, mut lex)
+    }
+    if lex.at < len && (s[lex.at] == '\\' || ident_unit(s, lex.at, true) != 0) { return .Invalid }
+    .Number
+}
+
+@inline
+priv fn skip_digits(s: [u8], mut lex: Lexer) {
+    while is_digit_or_sep(peek(s, lex.at)) { lex.at += 1 }
+}
+
+/// Scans a string literal. Returns false when it has no end.
+priv fn string(src: [u8], mut lex: Lexer, quote: u8) -> bool {
+    let len = src.len().to_u32()
+    lex.at += 1
+    while lex.at < len {
+        let c = src[lex.at]
+        lex.at += 1
+        if c == quote { return true }
+        if c == '\\' {
+            if peek(src, lex.at) == '\r' && peek(src, lex.at + 1) == '\n' { lex.at += 1 }
+            lex.at += 1
+        } else if c == '\n' || c == '\r' {
+            return false
+        }
+    }
+    false
+}
+
+/// Scans template characters after a backtick or a `}`, up to and including a backtick or a
+/// `${`. Returns `Invalid` when neither comes.
+priv fn template_chunk(src: [u8], mut lex: Lexer) -> Kind {
+    let len = src.len().to_u32()
+    while lex.at < len {
+        let c = src[lex.at]
+        lex.at += 1
+        if c == '`' { return .TemplateFull }
+        if c == '\\' {
+            lex.at += 1
+        } else if c == '$' && peek(src, lex.at) == '{' {
+            lex.at += 1
+            return .TemplateHead
+        }
+    }
+    .Invalid
+}
+
+/// The length of the longest punctuator at `at`, or 0.
+priv fn punct_len(s: [u8], at: u32) -> u32 {
+    let a = s[at]
+    let b = peek(s, at + 1)
+    let c = peek(s, at + 2)
+    if a == '{' || a == '}' || a == '(' || a == ')' || a == '[' || a == ']' { return 1 }
+    if a == ';' || a == ',' || a == '~' || a == ':' || a == '@' { return 1 }
+    if a == '.' { return if b == '.' && c == '.' { 3 } else { 1 } }
+    if a == '=' || a == '!' {
+        if b == '=' { return if c == '=' { 3 } else { 2 } }
+        return if a == '=' && b == '>' { 2 } else { 1 }
+    }
+    if a == '+' || a == '-' { return if b == a || b == '=' { 2 } else { 1 } }
+    if a == '/' || a == '%' || a == '^' { return if b == '=' { 2 } else { 1 } }
+    if a == '?' && b == '.' {
+        // `?.` followed by a digit is a conditional and a number, as in `a?.5:b`.
+        return if is_digit(c) { 1 } else { 2 }
+    }
+    if a == '*' || a == '&' || a == '|' || a == '?' || a == '<' || a == '>' {
+        if b == a {
+            if c == '=' { return 3 }
+            if a != '>' || c != '>' { return 2 }
+            return if peek(s, at + 3) == '=' { 4 } else { 3 }
+        }
+        return if b == '=' && a != '?' { 2 } else { 1 }
+    }
+    0
+}
+
+/// The byte length of the Unicode space or line terminator at `at`, or 0.
+priv fn unicode_space(s: [u8], at: u32) -> u32 {
+    let a = s[at]
+    let b = peek(s, at + 1)
+    if a == 0xC2 && b == 0xA0 { return 2 }
+    let c = peek(s, at + 2)
+    let found = match a {
+        0xEF => b == 0xBB && c == 0xBF,
+        0xE2 => (b == 0x80 && ((c >= 0x80 && c <= 0x8A) || c == 0xA8 || c == 0xA9 || c == 0xAF)) || (b == 0x81 && c == 0x9F),
+        0xE3 => b == 0x80 && c == 0x80,
+        0xE1 => b == 0x9A && c == 0x80,
+        _ => false,
+    }
+    if found { 3 } else { 0 }
+}
+
+@inline
+pub fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+@inline
+pub fn is_alphabetic(c: u8) -> bool { (c | 0x20) >= 'a' && (c | 0x20) <= 'z' }
+
+@inline
+priv fn is_alphanumeric(c: u8) -> bool { is_alphabetic(c) || is_digit(c) }
+
+@inline
+priv fn is_digit_or_sep(c: u8) -> bool { is_digit(c) || c == '_' }
+
+/// Whether each `_` in numeric literal `text` stands between two digits of its base, and none
+/// follows a leading 0 of a decimal literal (ECMA-262 12.9.3, NumericLiteralSeparator).
+priv fn separators_valid(text: [u8]) -> bool {
+    let len = text.len()
+    let prefixed = len > 1 && text[0] == '0' && is_alphabetic(text[1])
+    let from: u64 = if prefixed { 2 } else { 0 }
+    // `0_1`, `00_1`, and `08_1` are legacy forms, which take no separator.
+    let integer = !prefixed && len > 1 && text[0] == '0' && is_digit_or_sep(text[1])
+    for i in from..len {
+        let c = text[i]
+        if !is_digit_or_sep(c) { integer = false }
+        if c != '_' { continue }
+        if integer || i == from || i + 1 >= len { return false }
+        if !digit_of(prefixed, text[i - 1]) || !digit_of(prefixed, text[i + 1]) { return false }
+    }
+    true
+}
+
+/// Whether `c` is a digit next to which a separator may stand: a hex digit in a prefixed
+/// literal, a decimal digit in any other.
+priv fn digit_of(prefixed: bool, c: u8) -> bool {
+    is_digit(c) || (prefixed && (c | 0x20) >= 'a' && (c | 0x20) <= 'f')
+}
+
+@inline
+pub fn is_ident_start(c: u8) -> bool { is_alphabetic(c) || c == '_' || c == '$' || c == '\\' || c >= 0x80 }
+
+@inline
+pub fn is_ident_part(c: u8) -> bool { is_ident_start(c) || is_digit(c) }
+
+/// Whether the non-ASCII code point `cp` starts an identifier (`first`) or continues one
+/// (ECMA-262 12.7, IdentifierStartChar and IdentifierPartChar).
+pub fn ident_code_point(cp: u32, first: bool) -> bool {
+    assert cp >= 0x80
+    if first { return js.unicode.has("ID_Start", cp) }
+    cp == 0x200C || cp == 0x200D || js.unicode.has("ID_Continue", cp)
+}

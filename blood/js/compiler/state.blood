@@ -1,0 +1,483 @@
+// The records of one compilation: declarations, references, scopes and functions, and the
+// `Compiler` that holds them. A record lives in a `Vec` of the compiler, and others name it by
+// its index.
+namespace js.compiler
+
+pub const MAX_DEPTH: u32 = 256
+const NONE: u32 = 0xFFFF_FFFF
+/// The index of no function or scope.
+const NIL: u64 = 0xFFFF_FFFF_FFFF_FFFF
+const MAX_INDEX: u64 = 0xFFFF
+
+/// What a name declares. `Assign` declares nothing: a pattern in an assignment expression stores
+/// into each target instead. `Private` is a class's private name, a hidden binding of the class
+/// scope that holds the symbol its evaluation made.
+@derive(Copy, Eq)
+pub enum DeclKind { Let, Const, Var, Param, Function, This, Internal, Assign, Private }
+
+@derive(Copy)
+pub struct Decl {
+    name: u32
+    kind: DeclKind
+    ordinary_function: bool = false
+    function_name: bool = false
+    init_at: u32 = 0xFFFF_FFFF
+    captured: bool = false
+    used: bool = false
+    /// A binding in the realm's object or declarative environment instead of a frame slot.
+    global: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Access { Get, Set, Typeof, Base, Delete }
+
+@derive(Copy)
+pub struct Ref {
+    name: u32
+    access: Access
+    func: u64
+    /// The code offset of the placeholder, or `NONE` for a capture.
+    at: u32
+    /// For a capture moving outward, the index of the capture in `func`.
+    cap: u32 = 0
+    is_cap: bool = false
+    lhs: u32 = 0xFFFF_FFFF
+}
+
+@derive(Copy)
+pub struct Lookup { s: u64, env: u64, name: u32, skip: u32, miss: u32 }
+
+@derive(Copy)
+pub struct Hoisted { decl: u32, func: u32 }
+
+@derive(Copy)
+pub struct BlockFunction { block: u64, name: u32, store: u32 }
+
+pub struct Scope {
+    func: u64
+    parent: u64
+    /// Indices into the function's `decls`. `Compiler.names` finds one by its name.
+    decls: Vec<u32> = []
+    /// Indices into `Compiler.refs` waiting to resolve here.
+    refs: Vec<u32> = []
+    /// Code offset of the entry jump, or `NONE`.
+    entry: u32 = 0xFFFF_FFFF
+    hoisted: Vec<Hoisted> = []
+    block_functions: Vec<BlockFunction> = []
+    eval_sites: Vec<u64> = []
+    with_object: u32 = 0xFFFF_FFFF
+    eval_object: bool = false
+    /// Whether this scope is the function's outermost.
+    is_body: bool = false
+    /// Whether this scope holds the `var` and function declarations of a body whose parameters
+    /// have expressions, which ECMA-262 10.2.11 step 28 keeps apart from the parameters.
+    holds_vars: bool = false
+    /// A catch clause's parameter when it is one plain name, which a `var` in the clause may
+    /// repeat (ECMA-262 B.3.4), or `NONE`.
+    catch_param: u32 = 0xFFFF_FFFF
+}
+
+/// A class body's private names: those it declares, and those it uses, which must resolve in
+/// it or an enclosing class (ECMA-262 15.7.1, AllPrivateIdentifiersValid).
+pub struct Privates {
+    /// The class scope, which declares each private name's binding.
+    s: u64
+    declared: Vec<PrivateDecl> = []
+    used: Vec<PrivateUse> = []
+}
+
+/// `kind` is 0 for a field or method, 1 for a getter, and 2 for a setter.
+@derive(Copy)
+pub struct PrivateDecl { name: u32, kind: u32, is_static: bool }
+
+@derive(Copy)
+pub struct PrivateUse { name: u32, at: u32 }
+
+@derive(Copy)
+pub struct Cap {
+    name: u32
+    readonly: bool = false
+    function_name: bool = false
+    blocks_var: bool = false
+    catch_binding: bool = false
+    /// The parent's declaration (`from_cap` false) or the parent's capture index. `GLOBAL_CAP`
+    /// marks a capture that names a global.
+    source: u32 = 0
+    from_cap: bool = false
+    resolved: bool = false
+}
+
+const GLOBAL_CAP: u32 = 0xFFFF
+
+@derive(Copy)
+pub enum Const {
+    Number(f64)
+    TemplateSite
+    /// A BigInt literal's magnitude, an index into `Compiler.bigints`.
+    BigInt(u32)
+    Text(u32)
+    Func(u32)
+    /// A regular expression's program, an index into `Compiler.programs`.
+    Regexp(u32)
+}
+
+/// A loop, switch or labeled statement that `break` and `continue` leave.
+@derive(Copy)
+pub struct Loop {
+    /// Chains of jump operands to patch (`Compiler.links`).
+    breaks: u32 = 0xFFFF_FFFF
+    continues: u32 = 0xFFFF_FFFF
+    /// The operand stack depth to unwind to on `break` and `continue`.
+    depth: u32
+    /// The extra values a `continue` keeps, such as a for-of iterator.
+    keep: u32
+    tries: u32
+    /// The try blocks a `continue` stays inside, when more than a `break` leaves: a `for await`
+    /// loop runs inside the try blocks that close its iterator. `NONE` for `tries`.
+    continue_tries: u32 = 0xFFFF_FFFF
+    is_switch: bool = false
+    /// A labeled statement that is not a loop: only `break label` leaves it.
+    is_label: bool = false
+    /// The labels written before the statement, a range of `Compiler.labels`.
+    labels_from: u32
+    labels_to: u32
+}
+
+/// A try block. `finals` names the chain in `Compiler.finals` of the jumps into its finally
+/// block, or `NONE`.
+@derive(Copy)
+pub struct Try { finals: u32, depth: u32 }
+
+/// A jump operand to patch, and the next one of its chain.
+@derive(Copy)
+pub struct Link { jump: u32, next: u32 }
+
+pub struct Func {
+    parent: u64
+    index: u32
+    non_strict: bool = false
+    strict_region: bool = false
+    name: u32 = 0
+    code: Vec<u8> = []
+    consts: Vec<Const> = []
+    decls: Vec<Decl> = []
+    caps: Vec<Cap> = []
+    /// Pairs of a code offset and its source position.
+    lines: Vec<u32> = []
+    /// Indices into `Compiler.loops`, innermost last.
+    loops: Vec<u32> = []
+    tries: Vec<Try> = []
+    /// Labels read before a statement, which the next loop, switch, or labeled block takes.
+    labels: Vec<u32> = []
+    nparams: u32 = 0
+    is_arrow: bool = false
+    is_async: bool = false
+    /// Whether the parser is in the parameters of an arrow where `await` is reserved, which
+    /// take the enclosing `[Await]` (ECMA-262 15.3, `ArrowParameters[?Yield, ?Await]`).
+    await_head: bool = false
+    /// Whether `await` is no identifier here although the function is not async: in a class
+    /// static block (ECMA-262 15.7.1, ClassStaticBlockStatementList takes `[+Await]`), or in a
+    /// field initializer that takes the class's `[Await]`. An arrow's body takes `[~Await]`, so
+    /// an arrow inside a static block reads `await` as an identifier.
+    static_block: bool = false
+    /// Whether the parser is in the function's own parameters, where neither `yield` nor `await`
+    /// is an expression (ECMA-262 15.5.1 and 15.8.1, Contains YieldExpression).
+    in_params: bool = false
+    is_generator: bool = false
+    is_named: bool = false
+    /// Where the prologue keeps room for `arguments` (`GetArgs` and its init) or `NONE`, and the
+    /// declaration once a reference makes it.
+    args_at: u32 = 0xFFFF_FFFF
+    args_decl: u32 = 0xFFFF_FFFF
+    lookups: Vec<Lookup> = []
+    /// The prologue's room for `new.target`, which `use_new_target` fills, or `NONE`.
+    new_target_at: u32 = 0xFFFF_FFFF
+    new_target_decl: u32 = 0xFFFF_FFFF
+    has_rest: bool = false
+    /// Whether every parameter is a plain name without a default (IsSimpleParameterList).
+    simple: bool = true
+    /// A class's field initializer, where `arguments` is an early error (ECMA-262 15.7.1).
+    is_initializer: bool = false
+    is_method: bool = false
+    /// A class constructor, and one whose class has a heritage.
+    is_class: bool = false
+    is_derived: bool = false
+    lexical_super: bool = false
+    lexical_call: bool = false
+    length: u32 = 0
+    pos: u32 = 0
+    /// The function's source text, for `Function.prototype.toString`.
+    text_start: u32 = 0
+    text_end: u32 = 0
+    depth: u32 = 0
+    max_depth: u32 = 0
+    body: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    this_decl: u32 = 0xFFFF_FFFF
+    /// Where the code writes a capture with `SetCap`, which `patch_const_caps` turns into a
+    /// throw once the capture resolves to a `const`.
+    cap_writes: Vec<u32> = []
+    /// Where `typeof name` reads a capture with `GetCap`, which `globalize_cap` turns into
+    /// `TypeofGlobal`, so an undeclared global reads as `"undefined"`.
+    cap_typeofs: Vec<u32> = []
+}
+
+/// The name a function expression starting at `at` takes, from `const name = ...`.
+@derive(Copy)
+pub struct Hint { name: u32, at: u32 }
+
+/// The function that took a `Hint`'s name, which `named_value` keeps only when it is the whole
+/// value.
+@derive(Copy)
+pub struct Hinted { func: u64, end: u32 }
+
+/// CreateDynamicFunction's source (ECMA-262 20.2.1.1.1): one function.
+@derive(Copy)
+pub struct Dynamic {
+    is_async: bool
+    /// The offset of the `)` that the constructor wrote after the parameters, where the
+    /// parameter list must end, so the parameters and the body cannot close each other.
+    params_close: u32
+    /// Whether `this` binds as in sloppy code: the body has no `"use strict"` directive.
+    sloppy_this: bool
+}
+
+/// An image resolves constant keys at entry, after the host supplies the grants. `name` and
+/// `decl` are `NONE` for an import that binds nothing, and `name` for a namespace.
+@derive(Copy)
+pub struct ImageBinding { specifier: u32, name: u32 = 0xFFFF_FFFF, decl: u32 = 0xFFFF_FFFF }
+
+pub struct Compiler {
+    /// The source being read: the program's, or the short text of a default constructor or a
+    /// decorator's accessor while it compiles.
+    src: Vec<u8>
+    lex: js.lexer.Lexer
+    tok: js.lexer.Token = js.lexer.Token {}
+    prev_end: u32 = 0
+    /// Where the source last spells `eval`, or `NONE`: a function after it needs no environment
+    /// for an eval's declarations.
+    last_eval: u32 = 0xFFFF_FFFF
+    texts: Texts
+    funcs: Vec<Func> = []
+    scopes: Vec<Scope> = []
+    /// The current function and scope.
+    func: u64 = 0
+    s: u64 = 0
+    refs: Vec<Ref> = []
+    loops: Vec<Loop> = []
+    labels: Vec<u32> = []
+    finals: Vec<u32> = []
+    links: Vec<Link> = []
+    bigints: Vec<Vec<u32>> = []
+    programs: Vec<Vec<u8>> = []
+    /// Each named declaration's index, by its scope and name.
+    names: Map<u64, u32> = Map.new()
+    /// The `var` names declared inside a scope that live in an outer one, by scope and name, so
+    /// a later lexical declaration there can reject them (ECMA-262 14.2.1).
+    vars: Map<u64, u32> = Map.new()
+    /// Each string and number constant's index, by its function and text, so `add_const` shares
+    /// one constant per value without scanning the table. A number's text is its bits as four
+    /// units, so 0 and -0, and NaNs with other payloads, stay distinct. A number whose text
+    /// equals a string's is not shared.
+    shared: Map<u64, u32> = Map.new()
+    diag: Diagnostic = Diagnostic {}
+    nesting: u32 = 0
+    /// The source index each function records.
+    source: u32 = 0
+    /// Whether the build compiles ES modules for a linker (`Vm.modules`).
+    modules: bool = false
+    /// Without an image hook, the source range of the first unavailable module's name, which a
+    /// clean parse reports.
+    import_from: u32 = 0xFFFF_FFFF
+    import_to: u32 = 0
+    image_import: bool = false
+    image_bindings: Vec<ImageBinding> = []
+    is_module: bool = false
+    typed: bool = false
+    /// Where the first arm of a ternary starts: a return annotation there competes with its
+    /// colon.
+    arm_start: u32 = 0xFFFF_FFFF
+    for_separator: u32 = 0xFFFF_FFFF
+    /// Lookahead restores the lexer but never refunds its work.
+    type_work: u32 = 0
+    /// Half-open source interval where no `<` can start type arguments, even after rewind.
+    comparison_start: u32 = 0
+    comparison_end: u32 = 0
+    /// Whether this compiles a script, whose top-level `var` and function declarations become
+    /// properties of the global object.
+    is_script: bool = false
+    sloppy_eval: bool = false
+    eval_scope: u32 = 0
+    with_depth: u32 = 0
+    eval_environment: u32 = 0xFFFF_FFFF
+    /// The private names of each class body being parsed, innermost last.
+    privates: Vec<Privates> = []
+    /// The decoded text of the current token when it is an identifier with escapes.
+    word: u32 = 0
+    hint: Option<Hint> = .None
+    hinted: Option<Hinted> = .None
+    /// What a dynamic function's compilation checks, or nothing for other source.
+    dynamic: Option<Dynamic> = .None
+    /// The heap cell that holds the source of code compiled at run time, which each function
+    /// records for its text, or 0.
+    text_cell: u32 = 0
+    /// Whether the top function returns the value of the last expression statement it ran, as
+    /// eval code does.
+    completion: bool = false
+    /// Whether a cell's top-level statements set `%completion`: an expression statement sets its
+    /// value unless it assigns, and any other statement clears it, as IPython shows only a final
+    /// expression. Nested statements leave it alone, so a loop's body sets no value.
+    cell_value: bool = false
+    /// The token that starts the top-level statement being parsed in a cell.
+    top_start: u32 = 0
+    /// The nesting of a top-level expression statement's operands, and whether its last operand
+    /// at that nesting assigned.
+    top_nesting: u32 = 0
+    top_assigned: bool = false
+    /// A module's import and export entries, which `compile_module` writes for the linker.
+    meta: Meta = Meta {}
+    /// The names an `export` declaration binds at the module's top level, while it parses.
+    exporting: bool = false
+    exported: Vec<u32> = []
+    /// The key of the module being compiled, which `import()` resolves against.
+    referrer: u32 = 0xFFFF_FFFF
+    /// Whether the statement about to parse is a module item, where `import` and `export`
+    /// declarations may stand (ECMA-262 16.2, ModuleItem).
+    item: bool = false
+}
+
+/// The bytes of `text`.
+priv fn bytes_of(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(text)
+    out
+}
+
+/// The key of `name` in scope or function `at`.
+@inline
+priv fn key_of(at: u64, name: u32) -> u64 { (at << 32) | name.to_u64() }
+
+/// The declaration of `name` in scope `s`, or `NONE`.
+@inline
+pub fn Compiler.named(c: Compiler, s: u64, name: u32) -> u32 { c.names.get_cloned(key_of(s, name)) ?? NONE }
+
+@inline
+pub fn Compiler.declares(c: Compiler, s: u64, name: u32) -> bool { c.names.contains(key_of(s, name)) }
+
+/// Declaration `d` of the current function.
+@inline
+pub fn Compiler.decl(c: Compiler, d: u32) -> Decl { c.funcs[c.func].decls[d] }
+
+@inline
+pub fn Compiler.sloppy(c: Compiler) -> bool { c.funcs[c.func].non_strict }
+
+/// Whether the current scope is a function's outermost scope of a top function.
+@inline
+pub fn Compiler.at_top(c: Compiler) -> bool { c.funcs[c.func].parent == NIL }
+
+@inline
+pub fn Compiler.depth(c: Compiler) -> u32 { c.funcs[c.func].depth }
+
+@inline
+pub fn Compiler.set_depth(mut c: Compiler, depth: u32) { c.funcs[c.func].depth = depth }
+
+/// Whether a name starts with `%`, as hidden bindings do.
+@inline
+priv fn starts_hidden(c: Compiler, name: u32) -> bool { c.texts.unit(name, 0) == '%' }
+
+/// Whether a top-level declaration named `name` belongs to a module's environment.
+priv fn is_env_name(c: Compiler, name: u32) -> bool { name != EMPTY && !starts_hidden(c, name) }
+
+priv fn is_env(c: Compiler, decl: Decl) -> bool {
+    decl.kind is .Let | .Const | .Var | .Function && is_env_name(c, decl.name)
+}
+
+@inline
+priv fn is_reserved(name: u32) -> bool { name >= YIELD && name <= WITH }
+
+/// Whether strict code may not bind or assign `name`: `eval`, `arguments` or a reserved word.
+@inline
+priv fn strict_reserved(name: u32) -> bool { name >= YIELD && name <= ARGUMENTS }
+
+pub fn Compiler.reserved_name(c: Compiler, name: u32) -> bool {
+    if !is_reserved(name) { return false }
+    if name > PUBLIC || !c.sloppy() { return true }
+    if name != YIELD { return false }
+    let f: view Func = c.funcs[c.func]
+    f.is_generator || (f.is_arrow && f.in_params && f.parent != NIL && c.funcs[f.parent].is_generator)
+}
+
+/// Whether `await` is a keyword where the parser is: in a module or an async function
+/// (ECMA-262 13.1.1, the `[Await]` parameter).
+pub fn Compiler.await_reserved(c: Compiler) -> bool {
+    let f: view Func = c.funcs[c.func]
+    c.is_module || f.is_async || f.await_head || f.static_block
+}
+
+/// Records a syntax error and returns the error to fail with. The first one stays.
+@cold
+pub fn Compiler.err(mut c: Compiler, at: u32, message: [u8]) -> Error {
+    if c.diag.message.is_empty() {
+        c.diag.at = at
+        c.diag.bare = false
+        c.diag.message.push_bytes(message)
+    }
+    .Syntax
+}
+
+/// Records a syntax error the engine reports without a position.
+@cold
+pub fn Compiler.err_bare(mut c: Compiler, message: [u8]) -> Error {
+    if c.diag.message.is_empty() {
+        c.diag.at = 0
+        c.diag.bare = true
+        c.diag.message.push_bytes(message)
+    }
+    .Syntax
+}
+
+/// Records a syntax error that names text `name` between two parts. A message too long for 256
+/// bytes is cut.
+@cold
+pub fn Compiler.err_name(mut c: Compiler, at: u32, before: [u8], name: u32, after: [u8]) -> Error {
+    let m: Vec<u8> = []
+    m.push_bytes(before)
+    c.texts.push_utf8(name, mut m)
+    m.push_bytes(after)
+    if m.len() > 256 { m.truncate(256) }
+    c.err(at, m)
+}
+
+pub fn Compiler.enter(mut c: Compiler) fails { Error } {
+    c.nesting += 1
+    if c.nesting > MAX_DEPTH { fail c.err(c.tok.start, "too many nested expressions") }
+}
+
+@inline
+pub fn Compiler.leave(mut c: Compiler) {
+    assert c.nesting > 0
+    c.nesting -= 1
+}
+
+/// The number of a hidden name: `prefix` and a decimal number.
+pub fn Compiler.numbered(mut c: Compiler, prefix: [u8], n: u64) -> u32 {
+    let m: Vec<u8> = []
+    m.push_bytes(prefix)
+    m.push_u64(n)
+    c.texts.put(m, false)
+}
+
+/// Adds a jump operand to the chain that starts at `head`, and returns the chain's new start.
+pub fn Compiler.link(mut c: Compiler, head: u32, jump: u32) -> u32 {
+    c.links.push(Link { jump, next: head })
+    (c.links.len() - 1).to_u32()
+}
+
+/// Points each jump of the chain at `head` to `target`.
+pub fn Compiler.patch_chain(mut c: Compiler, head: u32, target: u32) {
+    let at = head
+    while at != NONE {
+        let l = c.links[at]
+        c.patch_to(l.jump, target)
+        at = l.next
+    }
+}

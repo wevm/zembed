@@ -1,0 +1,718 @@
+// Expressions: operators, assignments, and the references they read and write.
+namespace js.compiler
+
+/// A name an expression read. `grouped` holds inside parentheses, and `resolved` once the
+/// object environment that holds it is on the stack.
+@derive(Copy)
+pub struct NameRef { name: u32, at: u32, grouped: bool = false, resolved: bool = false }
+
+/// The unread end of an optional chain: a field's constant, or `NONE` for the element on the
+/// stack, and the chain of jumps that skip it.
+@derive(Copy)
+pub struct OptionalRef { field: u32, exits: u32 }
+
+/// What an expression left unread: a name, a field of the object on the stack, or an element
+/// of the object and key on the stack. A `Value` is already on the stack.
+@derive(Copy)
+pub enum Target {
+    Value
+    CallResult
+    Name(NameRef)
+    Field(u32)
+    Elem
+    /// Parentheses preserve the receiver, but end the short-circuit region.
+    Optional(OptionalRef)
+    /// `obj.#name`, with the object on the stack. The name resolves to the hidden binding that
+    /// holds its private symbol.
+    Private(u32)
+    /// The raw property key and the home object's prototype, in evaluation order.
+    SuperField
+}
+
+const PREC_NONE: u32 = 0
+const PREC_COALESCE: u32 = 1
+const PREC_OR: u32 = 2
+const PREC_AND: u32 = 3
+const PREC_BOR: u32 = 4
+const PREC_BXOR: u32 = 5
+const PREC_BAND: u32 = 6
+const PREC_EQUALITY: u32 = 7
+const PREC_RELATIONAL: u32 = 8
+const PREC_SHIFT: u32 = 9
+const PREC_ADDITIVE: u32 = 10
+const PREC_MULTIPLICATIVE: u32 = 11
+const PREC_EXPONENT: u32 = 12
+
+/// An operator's text, precedence and instruction. A short-circuit operator has `Nop`.
+priv struct BinOp { text: str, prec: u32, op: js.Op }
+
+const BINOPS: [BinOp; 25] = [
+    BinOp { text: "??", prec: PREC_COALESCE, op: .Nop },
+    BinOp { text: "||", prec: PREC_OR, op: .Nop },
+    BinOp { text: "&&", prec: PREC_AND, op: .Nop },
+    BinOp { text: "|", prec: PREC_BOR, op: .Bor },
+    BinOp { text: "^", prec: PREC_BXOR, op: .Bxor },
+    BinOp { text: "&", prec: PREC_BAND, op: .Band },
+    BinOp { text: "==", prec: PREC_EQUALITY, op: .Eq },
+    BinOp { text: "!=", prec: PREC_EQUALITY, op: .Ne },
+    BinOp { text: "===", prec: PREC_EQUALITY, op: .Seq },
+    BinOp { text: "!==", prec: PREC_EQUALITY, op: .Sne },
+    BinOp { text: "<", prec: PREC_RELATIONAL, op: .Lt },
+    BinOp { text: ">", prec: PREC_RELATIONAL, op: .Gt },
+    BinOp { text: "<=", prec: PREC_RELATIONAL, op: .Le },
+    BinOp { text: ">=", prec: PREC_RELATIONAL, op: .Ge },
+    BinOp { text: "instanceof", prec: PREC_RELATIONAL, op: .Instanceof },
+    BinOp { text: "in", prec: PREC_RELATIONAL, op: .In },
+    BinOp { text: "<<", prec: PREC_SHIFT, op: .Shl },
+    BinOp { text: ">>", prec: PREC_SHIFT, op: .Sar },
+    BinOp { text: ">>>", prec: PREC_SHIFT, op: .Shr },
+    BinOp { text: "+", prec: PREC_ADDITIVE, op: .Add },
+    BinOp { text: "-", prec: PREC_ADDITIVE, op: .Sub },
+    BinOp { text: "*", prec: PREC_MULTIPLICATIVE, op: .Mul },
+    BinOp { text: "/", prec: PREC_MULTIPLICATIVE, op: .Div },
+    BinOp { text: "%", prec: PREC_MULTIPLICATIVE, op: .Mod },
+    BinOp { text: "**", prec: PREC_EXPONENT, op: .Pow },
+]
+
+/// The compound assignment operators, whose `prec` no code reads.
+const COMPOUND: [BinOp; 12] = [
+    BinOp { text: "+=", prec: 0, op: .Add },
+    BinOp { text: "-=", prec: 0, op: .Sub },
+    BinOp { text: "*=", prec: 0, op: .Mul },
+    BinOp { text: "/=", prec: 0, op: .Div },
+    BinOp { text: "%=", prec: 0, op: .Mod },
+    BinOp { text: "**=", prec: 0, op: .Pow },
+    BinOp { text: "<<=", prec: 0, op: .Shl },
+    BinOp { text: ">>=", prec: 0, op: .Sar },
+    BinOp { text: ">>>=", prec: 0, op: .Shr },
+    BinOp { text: "&=", prec: 0, op: .Band },
+    BinOp { text: "|=", prec: 0, op: .Bor },
+    BinOp { text: "^=", prec: 0, op: .Bxor },
+]
+
+@inline
+priv fn is_name(t: Target) -> bool { t is .Name(_) }
+
+/// The name an anonymous function assigned to `t` takes, or `EMPTY`.
+@inline
+priv fn target_name(t: Target) -> u32 {
+    match t {
+        .Name(n) => n.name,
+        _ => EMPTY,
+    }
+}
+
+pub fn Compiler.expression(mut c: Compiler) fails { Error } {
+    c.assignment()?
+    while c.eat(",")? {
+        c.emit(.Pop)
+        c.assignment()?
+    }
+}
+
+/// Emits a use of `name` through the object environments around it. Object Environment Records
+/// resolve from inside out. The fallback remains a normal lexical reference, including when a
+/// closure outlives the `with` statement. False when no object environment can hold the name,
+/// which emits nothing.
+pub fn Compiler.object_ref(mut c: Compiler, name: u32, access: Access, method: bool) -> bool fails { Error } {
+    if c.with_depth == 0 { return false }
+    let exits = NONE
+    let depth = c.depth()
+    let s = c.s
+    while s != NIL {
+        let f = c.scopes[s].func
+        let parent = c.scopes[s].parent
+        let eval_object = c.scopes[s].eval_object
+        let id = c.named(s, name)
+        if id != NONE {
+            let kind = c.funcs[f].decls[id].kind
+            if parent != NIL || !eval_object || !c.funcs[f].non_strict || !(kind is .Var | .Function) { break }
+        }
+        let hidden = c.scopes[s].with_object
+        if hidden == NONE {
+            s = parent
+            continue
+        }
+        if c.funcs[f].parent == NIL && c.eval_scope != 0 && nearer_capture(c, f, hidden, name) { break }
+        let skip = NONE
+        if s != c.s { skip = c.emit_jump(.Jump) }
+        let key = c.text_const(name)?
+        c.emit_ref(hidden, .Get)?
+        c.emit_u16(.PushConst, key)
+        c.emit(.WithHas)
+        let miss = c.emit_jump(.JumpFalse)
+        if method && eval_object { c.emit(.PushUndefined) }
+        c.emit_ref(hidden, .Get)?
+        match access {
+            .Get | .Typeof => {
+                if method && !eval_object { c.emit(.Dup) }
+                c.emit_u16(.PushConst, key)
+                c.emit(.WithGet)
+            },
+            .Delete => c.emit_u16(.DeleteField, key),
+            .Set => {
+                c.emit(.Swap)
+                c.emit_u16(.PushConst, key)
+                c.emit(.WithSet)
+            },
+            .Base => {},
+        }
+        let exit = c.emit_jump(.Jump)
+        exits = c.link(exits, exit)
+        c.set_depth(depth)
+        c.patch(miss)
+        if skip != NONE {
+            let at = c.here()
+            c.funcs[c.func].lookups.push(Lookup { s: c.s, env: s, name, skip, miss: at })
+        }
+        s = parent
+    }
+    if exits == NONE { return false }
+    if method { c.emit(.PushUndefined) }
+    if access == .Set { c.emit(.Dup) }
+    if access == .Base { c.emit(.PushUndefined) } else { c.emit_ref(name, access)? }
+    c.patch_chain(exits, c.here())
+    true
+}
+
+/// Whether an eval's captures of function `f`, which arrive innermost first, hold `name` before
+/// the object environment `hidden`. A nearer local shadows the object.
+priv fn nearer_capture(c: Compiler, f: u64, hidden: u32, name: u32) -> bool {
+    for cap in c.funcs[f].caps {
+        if cap.name == hidden { return false }
+        if cap.name == name { return true }
+    }
+    false
+}
+
+/// Resolves a name before the getter or right-hand side can change the environment. An undefined
+/// base selects the ordinary lexical store, even if eval introduces a closer binding.
+pub fn Compiler.resolve_target(mut c: Compiler, t: Target) -> Target fails { Error } {
+    let .Name(n) = t else { return t }
+    let resolved = c.object_ref(n.name, .Base, false)?
+    .Name(NameRef { name: n.name, at: n.at, grouped: n.grouped, resolved })
+}
+
+/// Reads what `t` left unread onto the stack.
+pub fn Compiler.materialize(mut c: Compiler, t: Target) fails { Error } {
+    match t {
+        .Value | .CallResult => {},
+        .Optional(r) => {
+            if r.field != NONE { c.emit_u16(.GetField, r.field) } else { c.emit(.GetElem) }
+            c.patch_chain(r.exits, c.here())
+        },
+        .Name(n) => {
+            c.mark(n.at)
+            if !c.object_ref(n.name, .Get, false)? { c.emit_ref(n.name, .Get)? }
+        },
+        .Field(k) => c.emit_u16(.GetField, k),
+        .Elem => c.emit(.GetElem),
+        .Private(name) => {
+            c.emit_ref(name, .Get)?
+            c.emit(.GetPrivate)
+        },
+        .SuperField => {
+            c.emit_ref(THIS, .Get)?
+            c.emit(.GetSuper)
+        },
+    }
+}
+
+/// `yield value`, `yield`, or `yield* iterable`, which `Delegate` runs to the end.
+priv fn yield_expression(mut c: Compiler) fails { Error } {
+    if c.funcs[c.func].in_params { fail c.err(c.tok.start, "yield is not allowed in parameters") }
+    c.advance()?
+    // `yield` takes no `*` across a line break (ECMA-262 15.5, `[no LineTerminator here]`).
+    if !c.tok.newline && c.eat("*")? {
+        c.assignment()?
+        if c.funcs[c.func].is_async {
+            c.emit_u8(.AsyncIter, ASYNC_DELEGATE)
+            c.emit(.Yield)
+        } else {
+            c.emit(.GetIterAll)
+            c.emit(.Delegate)
+        }
+        return
+    }
+    let bare = c.tok.newline || c.tok.kind == .Eof || c.is(")") || c.is("]") || c.is("}") || c.is(",") || c.is(";") || c.is(":")
+    if bare { c.emit(.PushUndefined) } else { c.assignment()? }
+    c.emit(.Yield)
+}
+
+pub fn Compiler.assignment(mut c: Compiler) fails { Error } {
+    c.enter()?
+    assignment_body(mut c)?
+    c.leave()
+}
+
+priv fn assignment_body(mut c: Compiler) fails { Error } {
+    if c.arrow_ahead()? is .Some(is_async) {
+        let start = c.tok.start
+        let loc = c.tok.loc
+        if is_async { c.advance()? }
+        let k = c.function(FnOptions { start, loc, kind: .Arrow, is_async })?
+        c.emit_u16(.MakeClosure, k)
+        return
+    }
+    if c.funcs[c.func].is_generator && c.is("yield") {
+        yield_expression(mut c)?
+        return
+    }
+    let top = c.nesting == c.top_nesting
+    if (c.is("[") || c.is("{")) && c.pattern_ahead() {
+        if top { c.top_assigned = true }
+        c.pattern_assignment()?
+        return
+    }
+    let t = conditional(mut c)?
+    if top { c.top_assigned = c.tok.kind == .Punct && is_assign_op(c.raw()) }
+    assignment_rest(mut c, t)?
+}
+
+/// Whether `op` is `=`, a compound assignment, or a logical assignment.
+priv fn is_assign_op(op: [u8]) -> bool {
+    if op[op.len() - 1] != '=' { return false }
+    !(op.eq("==") || op.eq("===") || op.eq("!=") || op.eq("!==") || op.eq("<=") || op.eq(">="))
+}
+
+/// The compound operator at the current token, or an index past `COMPOUND`.
+priv fn compound_at(c: Compiler) -> u64 {
+    let i: u64 = 0
+    while i < COMPOUND.len() && !c.is(COMPOUND[i].text) { i += 1 }
+    i
+}
+
+/// The rest of an assignment expression after its left side `t`: an assignment operator and
+/// its right side, or nothing.
+priv fn assignment_rest(mut c: Compiler, t: Target) fails { Error } {
+    if c.tok.kind != .Punct || !is_assign_op(c.raw()) {
+        c.materialize(t)?
+        return
+    }
+    let compound = compound_at(c)
+    let is_plain = c.is("=")
+    let unreadable = t is .Value | .Optional(_)
+    // Annex B evaluates the call and throws before the right side runs.
+    if t is .CallResult && (is_plain || compound < COMPOUND.len()) {
+        c.advance()?
+        c.emit(.ThrowCallTarget)
+        c.emit(.Pop)
+        c.assignment()?
+        return
+    }
+    if is_plain {
+        c.advance()?
+        if unreadable { fail c.err(c.tok.start, "invalid assignment left-hand side") }
+        assign(mut c, t)?
+        return
+    }
+    if compound < COMPOUND.len() {
+        c.advance()?
+        if unreadable { fail c.err(c.tok.start, "invalid assignment left-hand side") }
+        let target = c.resolve_target(t)?
+        load_for_update(mut c, target)?
+        c.assignment()?
+        c.emit(COMPOUND[compound].op)
+        c.store(target)?
+        return
+    }
+    let kind = c.src[c.tok.start]
+    c.advance()?
+    if unreadable || t is .CallResult { fail c.err(c.tok.start, "invalid assignment left-hand side") }
+    let target = c.resolve_target(t)?
+    logical_assign(mut c, target, kind)?
+}
+
+/// `t = value` after the `=`.
+priv fn assign(mut c: Compiler, t: Target) fails { Error } {
+    if t is .Name(n) && c.with_depth == 0 && !c.sloppy() && !c.declares(c.s, n.name) {
+        // Strict code checks an undeclared name before the right side runs, once the
+        // reference resolves (`write_cells`).
+        let lhs = c.here()
+        c.emit_u16(.Skip2, 0)
+        c.set_depth(c.depth() + 1)
+        assigned_value(mut c, t)?
+        c.set_depth(c.depth() - 1)
+        c.store(t)?
+        let last = c.refs.len() - 1
+        c.refs[last].lhs = lhs
+        return
+    }
+    let target = c.resolve_target(t)?
+    assigned_value(mut c, t)?
+    c.store(target)?
+}
+
+/// The right side of an assignment to `t`, whose anonymous function takes an ungrouped name.
+priv fn assigned_value(mut c: Compiler, t: Target) fails { Error } {
+    match t {
+        .Name(n) => if n.grouped { c.assignment()? } else { c.named_value(n.name)? },
+        _ => c.assignment()?,
+    }
+}
+
+/// Duplicates a reference's object and key and reads it, for `+=` and `++`.
+priv fn load_for_update(mut c: Compiler, t: Target) fails { Error } {
+    match t {
+        .Name(n) => {
+            if !n.resolved {
+                c.materialize(t)?
+                return
+            }
+            let lexical = c.emit_jump(.JumpNullishKeep)
+            c.emit(.Dup)
+            c.emit_text(.PushConst, n.name)?
+            c.emit(.WithGet)
+            let done = c.emit_jump(.Jump)
+            c.patch(lexical)
+            c.set_depth(c.depth() - 1)
+            c.emit_ref(n.name, .Get)?
+            c.patch(done)
+        },
+        .Field(k) => {
+            c.emit(.Dup)
+            c.emit_u16(.GetField, k)
+        },
+        .Elem => {
+            c.emit(.DupRef)
+            c.emit(.GetElem)
+        },
+        .Private(name) => {
+            c.emit(.Dup)
+            c.emit_ref(name, .Get)?
+            c.emit(.GetPrivate)
+        },
+        .SuperField => {
+            c.emit(.Dup2)
+            c.materialize(t)?
+        },
+        _ => assert false,
+    }
+}
+
+/// Stores the value on top into the reference, leaving the value.
+pub fn Compiler.store(mut c: Compiler, t: Target) fails { Error } {
+    match t {
+        .Name(n) => store_name(mut c, n)?,
+        .Field(k) => if c.funcs[c.func].strict_region {
+            c.emit_u16(.PushConst, k)
+            c.emit(.Swap)
+            c.emit(.StrictSet)
+        } else {
+            c.emit_u16(.SetField, k)
+        },
+        .Elem => c.emit(if c.funcs[c.func].strict_region { .StrictSet } else { .SetElem }),
+        .Private(name) => {
+            c.emit_ref(name, .Get)?
+            c.emit(.SetPrivate)
+        },
+        .SuperField => {
+            c.emit_ref(THIS, .Get)?
+            c.emit(.SetSuper)
+        },
+        _ => assert false,
+    }
+}
+
+priv fn store_name(mut c: Compiler, n: NameRef) fails { Error } {
+    // Strict code assigns neither `eval` nor `arguments` (ECMA-262 13.15.1).
+    if !c.sloppy() && strict_reserved(n.name) { fail c.err(c.tok.start, "invalid lvalue in strict mode") }
+    if n.resolved {
+        c.emit(.Swap)
+        let lexical = c.emit_jump(.JumpNullishKeep)
+        c.emit(.Swap)
+        c.emit_text(.PushConst, n.name)?
+        c.emit(.WithSet)
+        let done = c.emit_jump(.Jump)
+        c.patch(lexical)
+        c.set_depth(c.depth() + 1)
+        c.emit(.Pop)
+        c.emit(.Dup)
+        c.emit_ref(n.name, .Set)?
+        c.patch(done)
+        return
+    }
+    if c.object_ref(n.name, .Set, false)? { return }
+    c.emit(.Dup)
+    c.mark(n.at)
+    c.emit_ref(n.name, .Set)?
+}
+
+/// The jump of a short-circuit operator that starts with byte `kind`.
+@inline
+priv fn short_circuit(kind: u8) -> js.Op {
+    match kind {
+        '?' => .JumpNotNullishKeep,
+        '|' => .JumpTrueKeep,
+        _ => .JumpFalseKeep,
+    }
+}
+
+priv fn logical_assign(mut c: Compiler, t: Target, kind: u8) fails { Error } {
+    load_for_update(mut c, t)?
+    let skip = c.emit_jump(short_circuit(kind))
+    c.emit(.Pop)
+    assigned_value(mut c, t)?
+    c.store(t)?
+    let depth = c.depth()
+    let done = c.emit_jump(.Jump)
+    c.patch(skip)
+    // The kept value sits above the reference's object and key, which it replaces.
+    let extra: u32 = match t {
+        .Name(n) => if n.resolved { 1 } else { 0 },
+        .Field(_) | .Private(_) => 1,
+        .Elem | .SuperField => 2,
+        _ => 0,
+    }
+    // The skip path starts with the reference and the kept value on the stack, where the
+    // store path ended with the value alone.
+    c.set_depth(depth + extra)
+    for _ in 0..extra {
+        c.emit(.Swap)
+        c.emit(.Pop)
+    }
+    c.patch(done)
+    assert c.depth() == depth
+}
+
+/// Whether a unary operator starts here, whose operand may not stand before `**`.
+priv fn is_unary_prefix(c: Compiler) -> bool {
+    match c.tok.kind {
+        .Punct => c.is("-") || c.is("+") || c.is("!") || c.is("~"),
+        .Ident => c.is("typeof") || c.is("void") || c.is("delete") || c.is("await"),
+        _ => false,
+    }
+}
+
+priv fn conditional(mut c: Compiler) -> Target fails { Error } {
+    let t = binary(mut c, PREC_NONE)?
+    if !c.is("?") { return t }
+    c.materialize(t)?
+    c.advance()?
+    let otherwise = c.emit_jump(.JumpFalse)
+    let outer = c.arm_start
+    if c.typed { c.arm_start = c.tok.start }
+    c.assignment()?
+    c.arm_start = outer
+    let done = c.emit_jump(.Jump)
+    c.set_depth(c.depth() - 1)
+    c.expect(":")?
+    c.patch(otherwise)
+    c.assignment()?
+    c.patch(done)
+    .Value
+}
+
+/// The operator at the current token, or an index past `BINOPS`.
+priv fn binop_at(c: Compiler) -> u64 {
+    if c.for_separator == c.tok.start || !(c.tok.kind is .Punct | .Ident) { return BINOPS.len() }
+    let i: u64 = 0
+    while i < BINOPS.len() && !c.is(BINOPS[i].text) { i += 1 }
+    i
+}
+
+/// `#name in obj`, a brand check (ECMA-262 13.10.1), whose right side binds as `in`'s does.
+priv fn private_in(mut c: Compiler, min: u32) -> Target fails { Error } {
+    let name = c.name()
+    c.use_private(name, c.tok.start)?
+    c.advance()?
+    if !c.is("in") || min >= PREC_RELATIONAL { fail c.unexpected() }
+    c.advance()?
+    let t = binary(mut c, PREC_RELATIONAL)?
+    c.materialize(t)?
+    c.emit_ref(name, .Get)?
+    c.emit(.HasPrivate)
+    .Value
+}
+
+priv fn binary(mut c: Compiler, min: u32) -> Target fails { Error } {
+    let prefixed = is_unary_prefix(c)
+    let t: Target = .Value
+    if c.tok.kind == .PrivateName { t = private_in(mut c, min)? } else { t = unary(mut c)? }
+    if prefixed && c.is("**") {
+        fail c.err(c.tok.start, "unparenthesized unary expression can't appear on the left-hand side of '**'")
+    }
+    // ECMA-262 13.13: `??` takes no unparenthesized `&&` or `||` on either side.
+    let coalesced = false
+    let logical = false
+    while true {
+        if c.typed && c.tok.kind == .Ident && !c.tok.newline && min < PREC_RELATIONAL && (c.is("as") || c.is("satisfies")) {
+            c.ts_assertion()?
+            continue
+        }
+        let i = binop_at(c)
+        if i == BINOPS.len() { break }
+        let b: view BinOp = BINOPS[i]
+        let right_assoc = b.prec == PREC_EXPONENT
+        if b.prec < min || (b.prec == min && !right_assoc) { break }
+        if b.prec == PREC_COALESCE { coalesced = true }
+        if b.prec == PREC_OR || b.prec == PREC_AND { logical = true }
+        if coalesced && logical { fail c.err(c.tok.start, "cannot mix ?? with && or ||") }
+        c.materialize(t)?
+        t = .Value
+        c.advance()?
+        if b.op == .Nop {
+            let skip = c.emit_jump(short_circuit(b.text.byte(0)))
+            c.emit(.Pop)
+            // The right side of `??` stops before `&&` and `||`, which this loop then refuses.
+            let right = binary(mut c, if b.prec == PREC_COALESCE { PREC_AND } else { b.prec })?
+            c.materialize(right)?
+            c.patch(skip)
+        } else {
+            if !right_assoc { c.mark(c.tok.loc) }
+            let right = binary(mut c, if right_assoc { b.prec - 1 } else { b.prec })?
+            c.materialize(right)?
+            c.emit(b.op)
+        }
+    }
+    t
+}
+
+/// Moves the hint for the value at `at` to the current token, for a function that a prefix
+/// such as `(` or a decorator comes before.
+pub fn Compiler.move_hint(mut c: Compiler, at: u32) {
+    if c.hint is .Some(h) && h.at == at { c.hint = .Some(Hint { name: h.name, at: c.tok.start }) }
+}
+
+priv fn unary(mut c: Compiler) -> Target fails { Error } {
+    c.enter()?
+    let t = unary_body(mut c)?
+    c.leave()
+    t
+}
+
+/// A unary operator's operand on the stack.
+priv fn operand(mut c: Compiler) fails { Error } {
+    c.advance()?
+    let t = unary(mut c)?
+    c.materialize(t)?
+}
+
+priv fn unary_body(mut c: Compiler) -> Target fails { Error } {
+    while c.typed && c.is("<") {
+        let start = c.tok.start
+        c.advance()?
+        c.ts_read()?
+        c.ts_close_angle()?
+        c.move_hint(start)
+    }
+    let start = c.tok.start
+    if c.tok.kind == .Punct {
+        if c.is("!") || c.is("-") || c.is("+") || c.is("~") {
+            let op: js.Op = match c.src[start] {
+                '!' => .Not,
+                '-' => .Neg,
+                '+' => .Plus,
+                _ => .Bnot,
+            }
+            operand(mut c)?
+            c.emit(op)
+            return .Value
+        }
+        if c.is("++") || c.is("--") { return prefix_step(mut c)? }
+    }
+    if c.tok.kind == .Ident {
+        if c.is("typeof") { return typeof_expression(mut c)? }
+        if c.is("void") {
+            operand(mut c)?
+            c.emit(.Pop)
+            c.emit(.PushUndefined)
+            return .Value
+        }
+        if c.is("delete") { return delete_expression(mut c)? }
+        if c.is("await") && c.funcs[c.func].is_async {
+            if c.funcs[c.func].in_params { fail c.err(start, "await is not allowed in parameters") }
+            operand(mut c)?
+            c.emit_await()
+            return .Value
+        }
+    }
+    postfix(mut c)?
+}
+
+/// `++target` or `--target`.
+priv fn prefix_step(mut c: Compiler) -> Target fails { Error } {
+    let op: js.Op = if c.is("++") { .Inc } else { .Dec }
+    c.advance()?
+    let t = unary(mut c)?
+    let target = c.resolve_target(t)?
+    match target {
+        .CallResult => {
+            c.emit(.ThrowCallTarget)
+            return .Value
+        },
+        .Value | .Optional(_) => fail c.err(c.tok.start, "invalid increment/decrement operand"),
+        _ => {},
+    }
+    load_for_update(mut c, target)?
+    c.emit(op)
+    c.store(target)?
+    .Value
+}
+
+priv fn typeof_expression(mut c: Compiler) -> Target fails { Error } {
+    c.advance()?
+    // An unresolvable reference reads as "undefined", also inside parentheses (13.5.3.1).
+    let t = unary(mut c)?
+    match t {
+        .Name(n) => {
+            c.mark(n.at)
+            if !c.object_ref(n.name, .Typeof, false)? { c.emit_ref(n.name, .Typeof)? }
+        },
+        _ => c.materialize(t)?,
+    }
+    c.emit(.Typeof)
+    .Value
+}
+
+priv fn delete_expression(mut c: Compiler) -> Target fails { Error } {
+    c.advance()?
+    let t = unary(mut c)?
+    match t {
+        .Field(k) => c.emit_u16(.DeleteField, k),
+        .Elem => c.emit(.DeleteElem),
+        .Optional(r) => {
+            if r.field != NONE { c.emit_u16(.DeleteField, r.field) } else { c.emit(.DeleteElem) }
+            c.patch_chain(r.exits, c.here())
+            // Strict delete either throws or succeeds, including a skipped chain.
+            c.emit(.Pop)
+            c.emit(.PushTrue)
+        },
+        .Name(n) => {
+            if !c.sloppy() { fail c.err(c.tok.start, "cannot delete a direct reference in strict mode") }
+            if !c.object_ref(n.name, .Delete, false)? { c.emit_ref(n.name, .Delete)? }
+        },
+        .Private(_) => fail c.err(c.tok.start, "cannot delete a private class field"),
+        .SuperField => c.emit(.DeleteSuper),
+        .Value | .CallResult => {
+            c.emit(.Pop)
+            c.emit(.PushTrue)
+        },
+    }
+    .Value
+}
+
+priv fn postfix(mut c: Compiler) -> Target fails { Error } {
+    let t = c.call_member()?
+    if c.tok.newline || !(c.is("++") || c.is("--")) { return t }
+    if t is .Value | .Optional(_) { fail c.err(c.tok.start, "invalid increment/decrement operand") }
+    let op: js.Op = if c.is("++") { .Inc } else { .Dec }
+    c.advance()?
+    if t is .CallResult {
+        c.emit(.ThrowCallTarget)
+        return .Value
+    }
+    let target = c.resolve_target(t)?
+    load_for_update(mut c, target)?
+    c.emit(.ToNumeric)
+    c.emit(.Dup)
+    match target {
+        .Name(n) => if n.resolved { c.emit(.Rot3) },
+        .Field(_) | .Private(_) => c.emit(.Rot3),
+        _ => c.emit(.Rot4),
+    }
+    c.emit(op)
+    c.store(target)?
+    c.emit(.Pop)
+    .Value
+}

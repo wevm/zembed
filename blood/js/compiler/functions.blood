@@ -1,0 +1,397 @@
+// Functions: declarations, expressions, parameters and bodies.
+namespace js.compiler
+
+@derive(Copy, Eq)
+pub enum FnKind { Declaration, Expression, Arrow, Method, Constructor }
+
+@derive(Copy)
+pub struct FnOptions {
+    start: u32
+    /// The start token's location (`Token.loc`).
+    loc: u32
+    kind: FnKind
+    object_method: bool = false
+    is_async: bool = false
+    is_generator: bool = false
+    is_derived: bool = false
+    forward_args: bool = false
+    name: u32 = 0
+    /// 1 for a getter, which takes no parameter, and 2 for a setter, which takes one.
+    accessor: u32 = 0
+}
+
+pub fn Compiler.function_declaration(mut c: Compiler, is_async: bool, start: u32) fails { Error } {
+    let loc = c.tok.loc
+    c.expect("function")?
+    let is_generator = c.eat("*")?
+    let at = c.tok.start
+    let name = c.function_name()?
+    if c.typed && !is_generator && c.ts_signature()? { return }
+    let k = c.function(FnOptions { start, loc, kind: .Declaration, is_async, is_generator, name })?
+    let ordinary = !is_async && !is_generator
+    let f = c.func
+    let s = c.s
+    let d = c.named(s, name)
+    if !(ordinary && c.sloppy() && d != NONE && c.funcs[f].decls[d].ordinary_function) {
+        d = c.declare(s, name, .Function, at)?
+    }
+    c.funcs[f].decls[d].ordinary_function = ordinary
+    c.scopes[s].hoisted.push(Hoisted { decl: d, func: k })
+    if !c.sloppy() || !ordinary || c.scopes[s].is_body || c.scopes[s].holds_vars { return }
+    let body = binding_scope(c, .Var)
+    c.emit_u16(.RefGet, d)
+    let store = c.here()
+    c.scopes[body].block_functions.push(BlockFunction { block: s, name, store })
+    c.emit(.Pop)
+    // Room for the store that `bind_block_function` writes.
+    let room: u32 = if c.scopes[body].parent == NIL && c.eval_environment != NONE { 7 } else { 2 }
+    for _ in 0..room { c.emit(.Nop) }
+}
+
+/// Compiles a function expression and pushes its closure. A named one sees its own name in a
+/// scope between the enclosing one and its body, bound to the closure (ECMA-262 15.2.5).
+pub fn Compiler.function_expression(mut c: Compiler, options: FnOptions) fails { Error } {
+    assert options.kind == .Expression
+    let saved = c.save()
+    c.expect("function")?
+    c.eat("*")?
+    let at = c.tok.start
+    let name = if c.tok.kind == .Ident { c.name() } else { NONE }
+    c.restore(saved)
+    if name == NONE {
+        let k = c.function(options)?
+        c.emit_u16(.MakeClosure, k)
+        return
+    }
+    let s = c.open_scope()
+    let d = c.declare(s, name, .Const, at)?
+    c.funcs[c.func].decls[d].function_name = true
+    let k = c.function(options)?
+    c.emit_u16(.MakeClosure, k)
+    c.emit(.Dup)
+    c.emit_init(d)?
+    c.close_scope()?
+}
+
+/// The name of a function expression at the current token, or `EMPTY`.
+priv fn expression_name(mut c: Compiler, options: FnOptions, is_generator: bool) -> u32 fails { Error } {
+    // A function expression's name takes the expression's own `[Await]`, not the
+    // enclosing one (ECMA-262 15.2, 15.5, and 15.8, BindingIdentifier of each).
+    let own_await = c.is("await") && !c.is_module && !options.is_async
+    if own_await || (c.sloppy() && !is_generator && c.is("yield")) {
+        let name = c.name()
+        c.advance()?
+        return name
+    }
+    if options.is_async && c.is("await") { fail c.err(c.tok.start, "invalid use of 'await'") }
+    if is_generator && c.is("yield") { fail c.err(c.tok.start, "invalid use of 'yield'") }
+    if c.tok.kind == .Ident { return c.function_name()? }
+    EMPTY
+}
+
+/// Compiles a function and returns its constant index in the enclosing function.
+pub fn Compiler.function(mut c: Compiler, options: FnOptions) -> u32 fails { Error } {
+    let is_generator = options.is_generator
+    let named = if options.kind == .Declaration { options.name } else { EMPTY }
+    if options.kind == .Expression {
+        c.expect("function")?
+        is_generator = c.eat("*")?
+        named = expression_name(mut c, options, is_generator)?
+    }
+    let parent = c.func
+    let parent_scope = c.s
+    let f = c.new_func(parent)?
+    let own_name = if options.name != EMPTY { options.name } else { named }
+    let hint = EMPTY
+    let hint_here = false
+    if c.hint is .Some(h) && h.at == options.start {
+        hint = h.name
+        hint_here = true
+    }
+    let took_hint = own_name == EMPTY && hint_here
+    set_traits(mut c, f, options, is_generator)
+    c.funcs[f].is_named = named != EMPTY
+    c.funcs[f].name = if own_name != EMPTY { own_name } else { hint }
+    c.hint = .None
+    c.func = f
+    let body = push_scope(mut c, f, parent_scope, true)
+    c.funcs[f].body = body
+    c.s = body
+    let params_at = c.tok.start
+    if c.typed && c.is("<") { c.ts_parameters()? }
+    function_head(mut c, f, body)?
+    if c.typed { c.ts_annotation()? }
+    c.funcs[f].await_head = false
+    // ECMA-262 15.4.1: a getter has no parameters and a setter has exactly one, not a rest.
+    let nparams = c.funcs[f].nparams
+    if options.accessor == 1 && nparams != 0 { fail c.err(params_at, "invalid getter") }
+    if options.accessor == 2 && (nparams != 1 || c.funcs[f].has_rest) { fail c.err(params_at, "invalid setter") }
+    if options.forward_args {
+        // A default derived constructor forwards the argument list without consulting @@iterator.
+        assert c.funcs[f].is_derived
+        assert c.funcs[f].has_rest
+        c.emit(.SuperConstructor)
+        c.emit_ref(ARGS, .Get)?
+        c.emit(.SuperCallSpread)
+        c.emit(.SuperDone)
+        c.emit(.Pop)
+        c.emit(.Pop)
+    }
+    function_body(mut c, f)?
+    if !c.funcs[f].non_strict && strict_reserved(named) {
+        fail c.err(options.start, "invalid function name in strict code")
+    }
+    c.funcs[f].text_end = c.prev_end
+    if took_hint { c.hinted = .Some(Hinted { func: f, end: c.prev_end }) }
+    let body_end = c.here()
+    c.close_scope()?
+    if c.scopes[body].eval_object { c.with_depth -= 1 }
+    final_ret(mut c, f, body_end)
+    c.finish(f)?
+    c.func = parent
+    c.s = parent_scope
+    c.add_const(.Func(f.to_u32()))?
+}
+
+/// A generator's `return` resumes at its code's final `Ret`, so one follows a body or `var`
+/// scope's entry block when the scope emitted one past `end`.
+priv fn final_ret(mut c: Compiler, f: u64, end: u32) {
+    if c.funcs[f].is_generator && c.here() != end { c.funcs[f].code.push(js.Op.Ret.byte()) }
+}
+
+/// Sets what function `f`, inside the current one, takes from its syntax.
+priv fn set_traits(mut c: Compiler, f: u64, options: FnOptions, is_generator: bool) {
+    let is_arrow = options.kind == .Arrow
+    let is_method = options.kind == .Method
+    let is_class = options.kind == .Constructor
+    c.funcs[f].is_arrow = is_arrow
+    c.funcs[f].is_method = is_method
+    c.funcs[f].is_class = is_class
+    c.funcs[f].non_strict = c.sloppy() && !is_class && (!is_method || options.object_method)
+    c.funcs[f].is_derived = options.is_derived
+    c.funcs[f].pos = options.loc
+    c.funcs[f].is_async = options.is_async
+    c.funcs[f].await_head = is_arrow && c.await_reserved()
+    c.funcs[f].is_generator = is_generator
+    c.funcs[f].text_start = options.start
+}
+
+/// Gives a sloppy function's body an environment for the declarations of a direct eval.
+/// Closures created before the eval must also observe its new bindings.
+priv fn prepare_eval(mut c: Compiler, body: u64) fails { Error } {
+    if !c.sloppy() || c.last_eval == NONE || c.last_eval < c.tok.start { return }
+    let name = c.numbered("%eval:", c.scopes[body].func)
+    let d = c.declare(body, name, .Internal, 0)?
+    c.scopes[body].with_object = name
+    c.scopes[body].eval_object = true
+    c.with_depth += 1
+    c.emit(.EvalEnvironment)
+    c.emit_init(d)?
+}
+
+/// Declares the parameters, emits the prologue and the defaults and patterns.
+priv fn function_head(mut c: Compiler, f: u64, body: u64) fails { Error } {
+    let is_arrow = c.funcs[f].is_arrow
+    if is_arrow && c.tok.kind == .Ident {
+        let at = c.tok.start
+        let name = c.binding_name_of(true)?
+        c.declare(body, name, .Param, at)?
+        c.funcs[f].nparams = 1
+        c.funcs[f].length = 1
+        c.emit_u16(.RefParam, 0)
+        c.scopes[body].entry = c.emit_jump(.Jump)
+        prepare_eval(mut c, body)?
+        return
+    }
+    c.expect("(")?
+    // A receiver annotation reserves no argument slot and does not affect length.
+    if c.typed && !is_arrow && !c.funcs[f].is_class && c.eat("this")? {
+        c.expect(":")?
+        c.ts_read()?
+        if !c.is(")") { c.expect(",")? }
+    }
+    let list = c.save()
+    declare_parameters(mut c, f, body)?
+    let n = c.funcs[f].nparams
+    if !is_arrow {
+        let this = c.declare(body, THIS, .This, c.tok.start)?
+        c.funcs[f].this_decl = this
+        c.emit_u16(.RefThis, this)
+        // A derived constructor with captured this receives its box from construct.
+        if !c.funcs[f].is_derived { c.emit_u16(.RefParam, this) }
+        declare_new_target(mut c)
+    }
+    for i in 0..n { c.emit_u16(.RefParam, i) }
+    c.scopes[body].entry = c.emit_jump(.Jump)
+    if !is_arrow {
+        // Room for `GetArgs` and its init, which a reference to `arguments` fills in and the
+        // peephole pass removes otherwise.
+        c.funcs[f].args_at = c.here()
+        c.emit_u16(.Skip2, 0)
+        c.emit(.Nop)
+    }
+    c.restore(list)
+    prepare_eval(mut c, body)?
+    initialize_parameters(mut c, f, body)?
+}
+
+/// Reads the parameter list once to declare each parameter's slot and count its length.
+priv fn declare_parameters(mut c: Compiler, f: u64, body: u64) fails { Error } {
+    let n: u32 = 0
+    let counting = true
+    let duplicate = false
+    while !c.is(")") {
+        let rest = c.eat("...")?
+        if rest {
+            c.funcs[f].has_rest = true
+            c.funcs[f].simple = false
+            counting = false
+        }
+        if counting { c.funcs[f].length = n }
+        let at = c.tok.start
+        if c.tok.kind == .Ident {
+            let name = c.binding_name_of(true)?
+            // Keep each argument slot, but resolve reads to the last occurrence.
+            if c.sloppy() && c.declares(body, name) {
+                c.names.remove(key_of(body, name))
+                duplicate = true
+            }
+            c.declare(body, name, .Param, at)?
+        } else {
+            c.declare(body, EMPTY, .Param, at)?
+            c.funcs[f].simple = false
+            c.skip_pattern()?
+        }
+        if c.typed { c.ts_parameter_type(rest)? }
+        // A rest parameter comes last, with no initializer or trailing comma (ECMA-262 15.1).
+        if rest && !c.is(")") { fail c.err(c.tok.start, "rest parameter must be last") }
+        if c.is("=") {
+            counting = false
+            c.funcs[f].simple = false
+            c.skip_balanced()?
+        }
+        if counting { c.funcs[f].length = n + 1 }
+        if !c.is(")") { c.expect(",")? }
+        n += 1
+    }
+    if duplicate && (!c.funcs[f].simple || c.funcs[f].is_arrow || c.funcs[f].is_method) {
+        fail c.err(c.tok.start, "duplicate parameter name")
+    }
+    c.funcs[f].nparams = n
+}
+
+priv fn initialize_parameters(mut c: Compiler, f: u64, body: u64) fails { Error } {
+    let n = c.funcs[f].nparams
+    let sources = hole_parameters(mut c, f, body, n)?
+    let i: u32 = 0
+    c.funcs[f].in_params = true
+    while !c.is(")") {
+        if i == n { fail c.unexpected() }
+        parameter(mut c, f, i, sources[i])?
+        i += 1
+    }
+    if i != n { fail c.unexpected() }
+    c.funcs[f].in_params = false
+    // A dynamic function's parameters end at the `)` its constructor wrote (`Dynamic`).
+    if c.dynamic is .Some(d) && c.funcs[f].parent == 0 && c.tok.start != d.params_close {
+        fail c.err(c.tok.start, "parameters end before the parameter list")
+    }
+    c.expect(")")?
+}
+
+/// In a list that is not simple, moves each argument into a hidden declaration and leaves its
+/// parameter uninitialized, so a default that reads a later parameter throws a ReferenceError
+/// (ECMA-262 10.2.11 step 26, IteratorBindingInitialization in order). Returns where each
+/// parameter's argument is. A rest parameter reads the frame's arguments itself.
+priv fn hole_parameters(mut c: Compiler, f: u64, body: u64, n: u32) -> Vec<u32> fails { Error } {
+    let sources: Vec<u32> = []
+    for i in 0..n { sources.push(i) }
+    if c.funcs[f].simple { return sources }
+    let holed = if c.funcs[f].has_rest { n - 1 } else { n }
+    for i in 0..holed {
+        let temp = c.declare(body, EMPTY, .Internal, 0)?
+        c.emit_u16(.RefGet, i)
+        c.emit_init(temp)?
+        c.emit(.PushHole)
+        c.emit_init(i)?
+        sources[i] = temp
+    }
+    sources
+}
+
+priv fn parameter(mut c: Compiler, f: u64, i: u32, source: u32) fails { Error } {
+    if c.eat("...")? {
+        c.emit_u16(.RestArgs, i)
+        c.emit_init(i)?
+    }
+    c.funcs[f].decls[i].used = true
+    if c.tok.kind == .Ident {
+        let name = c.binding_name()?
+        if c.typed { c.ts_parameter_type(false)? }
+        if c.is("=") {
+            c.emit_u16(.RefGet, source)
+            c.default_value(name)?
+            c.emit_init(i)?
+        } else if source != i {
+            c.emit_u16(.RefGet, source)
+            c.emit_init(i)?
+        }
+    } else {
+        c.emit_u16(.RefGet, source)
+        let pattern = c.save()
+        c.skip_pattern()?
+        if c.typed { c.ts_parameter_type(false)? }
+        if c.is("=") { c.default_value(EMPTY)? }
+        let after = c.save()
+        c.restore(pattern)
+        c.bind_pattern(.Let)?
+        c.restore(after)
+    }
+    if !c.is(")") { c.expect(",")? }
+}
+
+priv fn function_body(mut c: Compiler, f: u64) fails { Error } {
+    if c.funcs[f].is_arrow {
+        c.expect("=>")?
+        if !c.is("{") {
+            c.assignment()?
+            c.emit(.Ret)
+            return
+        }
+    }
+    c.expect("{")?
+    // ECMA-262 15.2.1: a body with a "use strict" directive needs simple parameters.
+    if c.tok.kind == .String && use_strict(c.src[c.tok.start.to_u64()..]) { strict_body(mut c, f)? }
+    // A generator returns its generator once the parameters ran, before the body.
+    if c.funcs[f].is_generator { c.emit(.GenStart) }
+    let apart = !c.funcs[f].simple
+    if apart {
+        let vars = c.open_scope()
+        c.scopes[vars].holds_vars = true
+    }
+    let loops = std.mem.take(mut c.funcs[f].loops)
+    c.statement_list()?
+    c.funcs[f].loops = loops
+    c.expect("}")?
+    c.emit(.PushUndefined)
+    c.emit(.Ret)
+    let end = c.here()
+    if apart { c.close_scope()? }
+    final_ret(mut c, f, end)
+    assert c.s == c.funcs[f].body
+}
+
+/// Makes function `f` strict for its `"use strict"` directive, and checks its parameters again.
+priv fn strict_body(mut c: Compiler, f: u64) fails { Error } {
+    if c.funcs[f].non_strict {
+        c.funcs[f].non_strict = false
+        for i in 0..c.funcs[f].nparams {
+            let name = c.funcs[f].decls[i].name
+            if strict_reserved(name) { fail c.err(c.tok.start, "invalid argument name in strict code") }
+            if name != EMPTY && c.named(c.funcs[f].body, name) != i { fail c.err(c.tok.start, "duplicate parameter name") }
+        }
+    }
+    if !c.funcs[f].simple {
+        fail c.err(c.tok.start, "\"use strict\" not allowed in function with default or destructuring parameter")
+    }
+}

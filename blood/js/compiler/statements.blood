@@ -1,0 +1,657 @@
+// Statements: lists, blocks, `using`, branches, labels, `try` and `switch`.
+namespace js.compiler
+
+pub fn Compiler.statement_list(mut c: Compiler) fails { Error } {
+    while !c.is("}") {
+        if c.tok.kind == .Eof { fail c.unexpected_in_expression() }
+        if c.using_ahead() != .None {
+            c.using_rest(false)?
+            return
+        }
+        c.statement()?
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Using { None, Sync, Async }
+
+/// Whether a `using` or `await using` declaration starts here: the keyword, then a binding
+/// name on the same line (Explicit Resource Management 14.3).
+pub fn Compiler.using_ahead(mut c: Compiler) -> Using {
+    if c.tok.kind != .Ident { return .None }
+    let is_await = c.is("await") && c.funcs[c.func].is_async
+    if !is_await && !c.is("using") { return .None }
+    let saved = c.save()
+    let found = using_after(mut c, saved, is_await)
+    c.restore(saved)
+    if !found { .None } else if is_await { .Async } else { .Sync }
+}
+
+priv fn using_after(mut c: Compiler, saved: Saved, is_await: bool) -> bool {
+    if is_await {
+        if !c.probe(saved) { return false }
+        if !c.is("using") || c.tok.newline { return false }
+    }
+    if !c.probe(saved) { return false }
+    if !c.plain_ident() || c.tok.newline { return false }
+    if c.is("in") || (!is_await && c.is("of") && !c.next_is("=")) { return false }
+    // `using await` binds no `await` where it is a keyword, so the statement fails as an
+    // expression (ECMA-262 13.1.1).
+    !(c.is("await") && c.await_reserved())
+}
+
+/// Compiles the rest of a statement list from its first `using` declaration: the statements
+/// run in a try block whose finally disposes of the resources the declarations add, last
+/// first, with the block's completion (`UsingDispose`).
+pub fn Compiler.using_rest(mut c: Compiler, top: bool) fails { Error } {
+    let frame = c.using_open()?
+    let is_async = false
+    // A module's top level runs to the end of its source, and its items stay module items.
+    while if top { c.tok.kind != .Eof } else { !c.is("}") } {
+        if c.tok.kind == .Eof { fail c.unexpected_in_expression() }
+        let kind = c.using_ahead()
+        if kind == .None {
+            c.item = top
+            c.statement()?
+            continue
+        }
+        is_async = is_async || kind == .Async
+        c.using_declaration(kind == .Async)?
+    }
+    c.using_close(frame, is_async)?
+}
+
+@derive(Copy)
+pub struct UsingFrame { finals: u32, finally_handler: u32, catch_handler: u32 }
+
+/// Opens a try block at the current depth. `finals` names its finally block's jumps, or `NONE`.
+priv fn push_try(mut c: Compiler, finals: u32, depth: u32) { c.funcs[c.func].tries.push(Try { finals, depth }) }
+
+priv fn pop_try(mut c: Compiler) {
+    let n = c.funcs[c.func].tries.len()
+    assert n > 0
+    c.funcs[c.func].tries.truncate(n - 1)
+}
+
+/// A new chain of jumps into a finally block.
+priv fn new_finals(mut c: Compiler) -> u32 {
+    c.finals.push(NONE)
+    (c.finals.len() - 1).to_u32()
+}
+
+/// Points the jumps of chain `finals` to the current offset.
+priv fn patch_finals(mut c: Compiler, finals: u32) { c.patch_chain(c.finals[finals], c.here()) }
+
+/// Declares the scope's resource list and opens the try block whose finally disposes of it.
+pub fn Compiler.using_open(mut c: Compiler) -> UsingFrame fails { Error } {
+    let list = c.declare(c.s, USING, .Let, c.tok.start)?
+    c.emit(.UsingNew)
+    c.emit_init(list)?
+    let finals = new_finals(mut c)
+    let finally_handler = c.emit_jump(.TryFinally)
+    push_try(mut c, finals, c.depth())
+    let catch_handler = c.emit_jump(.TryBegin)
+    push_try(mut c, NONE, c.depth())
+    UsingFrame { finals, finally_handler, catch_handler }
+}
+
+/// Closes the try block `using_open` opened, with the finally block that disposes.
+pub fn Compiler.using_close(mut c: Compiler, frame: UsingFrame, is_async: bool) fails { Error } {
+    pop_try(mut c)
+    c.emit(.TryEnd)
+    let over = c.emit_jump(.Jump)
+    c.patch(frame.catch_handler)
+    c.set_depth(c.depth() + 1)
+    c.emit(.Throw)
+    c.patch(over)
+    pop_try(mut c)
+    c.emit(.TryEnd)
+    c.emit(.PushUndefined)
+    c.emit_u8(.PushI8, 0)
+    c.patch(frame.finally_handler)
+    patch_finals(mut c, frame.finals)
+    // `[value, kind]` stays for `FinallyEnd`, and a copy goes to the disposal under the list.
+    c.emit(.Dup2)
+    c.emit_ref(USING, .Get)?
+    c.emit(.Rot3)
+    c.emit_u8(.UsingDispose, if is_async { 1 } else { 0 })
+    if is_async { c.emit_await() }
+    c.emit(.Pop)
+    c.emit(.FinallyEnd)
+}
+
+/// `using a = x, b = y` or `await using ...`: each value joins the block's resources, then
+/// binds as a `const`.
+pub fn Compiler.using_declaration(mut c: Compiler, is_async: bool) fails { Error } {
+    if is_async { c.advance()? }
+    c.advance()?
+    while true {
+        let at = c.tok.start
+        if !c.plain_ident() { fail c.err(at, "variable name expected") }
+        let name = c.name()
+        c.advance()?
+        if c.typed { c.ts_annotation()? }
+        if !c.eat("=")? { fail c.err(c.tok.start, "missing initializer for variable") }
+        c.emit_ref(USING, .Get)?
+        c.named_value(name)?
+        c.emit_u8(.UsingAdd, if is_async { 1 } else { 0 })
+        let d = c.declare(c.s, name, .Const, at)?
+        c.emit_init(d)?
+        if !c.eat(",")? { break }
+    }
+    c.semicolon()?
+}
+
+pub fn Compiler.statement(mut c: Compiler) fails { Error } {
+    c.enter()?
+    let depth = c.depth()
+    let item = c.item
+    c.item = false
+    if c.typed && c.ts_is_declaration() {
+        c.ts_declaration_item()?
+        c.leave()
+        return
+    }
+    if c.typed && c.is("abstract") && !c.next_newline() && c.next_is("class") { c.advance()? }
+    if c.is("@") {
+        // The decorators of a class declaration, evaluated before its heritage.
+        c.decorators()?
+        if !c.is("class") { fail c.err(c.tok.start, "decorators must be followed by a class") }
+        c.class_declaration(true)?
+    } else if c.tok.kind is .Ident | .EscapedIdent && !c.reserved_here() && c.next_is(":") {
+        labeled_statement(mut c)?
+    } else if c.tok.kind == .Ident {
+        keyword_statement(mut c, item)?
+    } else if c.eat(";")? {
+    } else if c.is("{") {
+        c.block()?
+    } else {
+        c.expression_statement()?
+    }
+    assert c.depth() == depth
+    c.leave()
+}
+
+/// A statement that starts with an identifier or a keyword.
+priv fn keyword_statement(mut c: Compiler, item: bool) fails { Error } {
+    if c.let_declaration() || c.is("const") || c.is("var") {
+        c.declaration()?
+        c.semicolon()?
+        return
+    }
+    if c.is("async") && c.is_async_function() {
+        let start = c.tok.start
+        c.advance()?
+        c.function_declaration(true, start)?
+        return
+    }
+    if !is_reserved(known(c)) {
+        c.expression_statement()?
+        return
+    }
+    if c.is("function") {
+        c.function_declaration(false, c.tok.start)?
+    } else if c.is("if") {
+        if_statement(mut c)?
+    } else if c.is("for") {
+        c.for_statement()?
+    } else if c.is("while") {
+        c.while_statement()?
+    } else if c.is("do") {
+        c.do_statement()?
+    } else if c.is("return") {
+        return_statement(mut c)?
+    } else if c.is("break") {
+        jump_statement(mut c, true)?
+    } else if c.is("continue") {
+        jump_statement(mut c, false)?
+    } else if c.is("throw") {
+        c.advance()?
+        if c.tok.newline { fail c.err(c.tok.start, "line terminator not allowed after throw") }
+        c.mark(c.tok.loc)
+        c.expression()?
+        c.emit(.Throw)
+        c.semicolon()?
+    } else if c.is("try") {
+        try_statement(mut c)?
+    } else if c.is("switch") {
+        switch_statement(mut c)?
+    } else if c.is("with") {
+        with_statement(mut c)?
+    } else if c.is("class") {
+        c.class_declaration(false)?
+    } else if c.is("import") || c.is("export") {
+        c.module_item(item)?
+    } else if c.is("debugger") {
+        c.advance()?
+        c.semicolon()?
+    } else {
+        c.expression_statement()?
+    }
+}
+
+priv fn with_statement(mut c: Compiler) fails { Error } {
+    if !c.sloppy() { fail c.err(c.tok.start, "invalid keyword: with") }
+    c.advance()?
+    c.expect("(")?
+    c.expression()?
+    c.expect(")")?
+    c.emit(.WithObject)
+    c.reset_completion()?
+    let s = c.open_scope()
+    let hidden = c.numbered("%with", c.tok.start.to_u64())
+    c.scopes[s].with_object = hidden
+    let d = c.declare(s, hidden, .Let, c.tok.start)?
+    c.emit_init(d)?
+    c.with_depth += 1
+    c.substatement()?
+    c.with_depth -= 1
+    c.close_scope()?
+}
+
+pub fn Compiler.expression_statement(mut c: Compiler) fails { Error } {
+    // The engine records a location at each expression statement, each identifier read, each
+    // call's first argument, each `new`, each binary operator's right side, and each `throw`.
+    let top = c.cell_value && c.at_top() && c.tok.start == c.top_start
+    if top {
+        c.top_nesting = c.nesting + 1
+        c.top_assigned = false
+    }
+    c.mark(c.tok.loc)
+    c.expression()?
+    // Eval code keeps the value of each expression statement of its top function.
+    if c.completion && c.at_top() {
+        c.emit_ref(COMPLETION, .Set)?
+    } else if top {
+        assert c.top_nesting != 0
+        if c.top_assigned {
+            c.emit(.Pop)
+            c.emit(.PushUndefined)
+        }
+        c.emit_ref(COMPLETION, .Set)?
+    } else {
+        c.emit(.Pop)
+    }
+    c.semicolon()?
+}
+
+/// Whether `async` here starts `async function` on one line.
+pub fn Compiler.is_async_function(mut c: Compiler) -> bool {
+    let saved = c.save()
+    let found = c.probe(saved) && !c.tok.newline && c.is("function")
+    c.restore(saved)
+    found
+}
+
+pub fn Compiler.block(mut c: Compiler) fails { Error } {
+    c.expect("{")?
+    if c.eat("}")? { return }
+    c.open_scope()
+    c.statement_list()?
+    c.close_scope()?
+    c.expect("}")?
+}
+
+// ECMA-262 UpdateEmpty, as in djs 21eda41a, compiler/stmt.rs. Reset outside the loop
+// so an empty iteration preserves the last value from an earlier iteration.
+pub fn Compiler.reset_completion(mut c: Compiler) fails { Error } {
+    if !c.completion || !c.at_top() { return }
+    c.emit(.PushUndefined)
+    c.emit_ref(COMPLETION, .Set)?
+}
+
+priv fn if_statement(mut c: Compiler) fails { Error } {
+    c.reset_completion()?
+    c.advance()?
+    c.expect("(")?
+    c.expression()?
+    c.expect(")")?
+    let skip = c.emit_jump(.JumpFalse)
+    if_branch(mut c)?
+    if c.is("else") {
+        c.advance()?
+        let over = c.emit_jump(.Jump)
+        c.patch(skip)
+        if_branch(mut c)?
+        c.patch(over)
+    } else {
+        c.patch(skip)
+    }
+}
+
+priv fn if_branch(mut c: Compiler) fails { Error } {
+    if !c.sloppy() || !c.is("function") || c.next_is("*") {
+        c.substatement()?
+        return
+    }
+    c.open_scope()
+    c.statement()?
+    c.close_scope()?
+}
+
+/// Whether a declaration starts here, which a single-statement context refuses (ECMA-262 14.6,
+/// 14.7, and 14.13): `let`, `const`, a function, a class, or an async function.
+priv fn declaration_starts(mut c: Compiler) -> bool {
+    if c.is("let") { return !c.sloppy() || c.next_is("[") }
+    if c.is("const") || c.is("function") || c.is("class") { return true }
+    c.is("async") && c.is_async_function()
+}
+
+const LEXICAL_IN_STATEMENT: str = "lexical declaration cannot appear in a single-statement context"
+
+/// A statement in the body of `if`, a loop, or a label: a lexical declaration needs a block.
+pub fn Compiler.substatement(mut c: Compiler) fails { Error } {
+    if c.sloppy() && c.tok.kind == .Ident && c.next_is(":") {
+        let saved = c.save()
+        while c.tok.kind == .Ident && c.next_is(":") {
+            c.advance()?
+            c.advance()?
+        }
+        if c.is("function") { fail c.err(c.tok.start, "invalid labelled function") }
+        c.restore(saved)
+    }
+    if declaration_starts(mut c) { fail c.err(c.tok.start, LEXICAL_IN_STATEMENT) }
+    c.open_scope()
+    if c.is("let") { c.expression_statement()? } else { c.statement()? }
+    c.close_scope()?
+}
+
+priv fn return_statement(mut c: Compiler) fails { Error } {
+    let is_async = c.funcs[c.func].is_async
+    // ECMA-262 15.7.1: a static block or field initializer is no function body for `return`.
+    // A cell's top level accepts one and returns its value, as djs's script bodies do.
+    let cell_top = c.at_top() && c.cell_value && is_async
+    if (c.at_top() && !cell_top) || c.funcs[c.func].is_initializer {
+        fail c.err(c.tok.start, "return not in a function")
+    }
+    c.advance()?
+    if c.is(";") || c.is("}") || c.tok.kind == .Eof || c.tok.newline {
+        c.emit(.PushUndefined)
+    } else {
+        c.expression()?
+        if is_async && c.funcs[c.func].is_generator { c.emit_await() }
+    }
+    c.emit(.Ret)
+    c.semicolon()?
+}
+
+/// Opens a loop, switch or labeled statement at the current depth, with the labels before it.
+pub fn Compiler.push_loop(mut c: Compiler, keep: u32) -> u32 {
+    let f = c.func
+    let labels_from = c.labels.len().to_u32()
+    let taken = std.mem.take(mut c.funcs[f].labels)
+    for l in taken { c.labels.push(l) }
+    let id = c.loops.len().to_u32()
+    c.loops.push(Loop {
+        depth: c.funcs[f].depth,
+        keep,
+        tries: c.funcs[f].tries.len().to_u32(),
+        labels_from,
+        labels_to: c.labels.len().to_u32(),
+    })
+    c.funcs[f].loops.push(id)
+    id
+}
+
+pub fn Compiler.pop_loop(mut c: Compiler, id: u32, continue_target: u32) {
+    let l = c.loops[id]
+    c.patch_chain(l.continues, continue_target)
+    c.patch_chain(l.breaks, c.here())
+    let n = c.funcs[c.func].loops.len()
+    assert c.funcs[c.func].loops[n - 1] == id
+    c.funcs[c.func].loops.truncate(n - 1)
+}
+
+priv fn has_label(c: Compiler, l: Loop, name: u32) -> bool {
+    for i in l.labels_from..l.labels_to { if c.labels[i] == name { return true } }
+    false
+}
+
+/// The index in the function's `loops` of the statement that `break` or `continue` leaves.
+priv fn jump_target(mut c: Compiler, is_break: bool, label: u32, label_at: u32) -> u64 fails { Error } {
+    let i = c.funcs[c.func].loops.len()
+    while i > 0 {
+        i -= 1
+        let l = c.loops[c.funcs[c.func].loops[i]]
+        if label != NONE {
+            if !has_label(c, l, label) { continue }
+            if !is_break && (l.is_switch || l.is_label) { fail c.err(c.tok.start, "continue must be inside loop") }
+            return i
+        }
+        if l.is_label { continue }
+        if is_break || !l.is_switch { return i }
+    }
+    if label != NONE { fail c.err(label_at, "break/continue label not found") }
+    fail c.err(c.tok.start, if is_break { "break must be inside loop or switch" } else { "continue must be inside loop" })
+}
+
+/// `break` or `continue`: unwinds the operand stack and the try blocks it leaves, running
+/// each `finally` on the way through a chain of returns from each.
+priv fn jump_statement(mut c: Compiler, is_break: bool) fails { Error } {
+    c.advance()?
+    let label = NONE
+    let label_at = c.tok.start
+    if c.plain_ident() && !c.tok.newline {
+        label = c.name()
+        c.advance()?
+    }
+    let i = jump_target(mut c, is_break, label, label_at)?
+    c.semicolon()?
+    let id = c.funcs[c.func].loops[i]
+    let l = c.loops[id]
+    let keep = if is_break { 0 } else { l.keep }
+    let depth = c.depth()
+    let left = close_loops(mut c, i, is_break)
+    let outer = if is_break || l.continue_tries == NONE { l.tries } else { l.continue_tries }
+    leave_tries(mut c, outer, left)
+    while c.depth() > l.depth + keep { c.emit(.Pop) }
+    let j = c.emit_jump(.Jump)
+    if is_break {
+        c.loops[id].breaks = c.link(l.breaks, j)
+    } else {
+        c.loops[id].continues = c.link(l.continues, j)
+    }
+    c.set_depth(depth)
+}
+
+/// Closes the iterator of each for-of loop that a jump to loop `target` leaves, innermost first,
+/// leaving the try blocks inside each one before it. A `continue` keeps the target's own.
+/// Returns how many try blocks stay entered.
+priv fn close_loops(mut c: Compiler, target: u64, is_break: bool) -> u32 {
+    let left = c.funcs[c.func].tries.len().to_u32()
+    let i = c.funcs[c.func].loops.len()
+    while i > target {
+        i -= 1
+        let l = c.loops[c.funcs[c.func].loops[i]]
+        if l.keep != 2 { continue }
+        if i == target && !is_break { break }
+        leave_tries(mut c, l.tries, left)
+        left = std.num.min(left, l.tries)
+        while c.depth() > l.depth + 2 { c.emit(.Pop) }
+        c.emit(.IterClose)
+    }
+    left
+}
+
+/// Leaves the try blocks from index `from` down to `outer`, running each `finally`.
+priv fn leave_tries(mut c: Compiler, outer: u32, from: u32) {
+    let t = from
+    while t > outer {
+        t -= 1
+        let entry = c.funcs[c.func].tries[t]
+        while c.depth() > entry.depth { c.emit(.Pop) }
+        c.emit(.TryEnd)
+        if entry.finals != NONE {
+            // The finally block's `FinallyEnd` jumps to the code after this jump. The address
+            // is a jump operand, so the peephole pass moves it with the code.
+            let resume_at = c.emit_jump(.PushResume)
+            c.emit_u8(.PushI8, 3)
+            let j = c.emit_jump(.Jump)
+            c.finals[entry.finals] = c.link(c.finals[entry.finals], j)
+            c.set_depth(c.depth() - 2)
+            c.patch(resume_at)
+        }
+    }
+}
+
+/// `name: statement`. A loop or switch takes the label itself, and any other statement runs
+/// inside a label-only entry that `break name` leaves.
+priv fn labeled_statement(mut c: Compiler) fails { Error } {
+    let name = c.name()
+    if name == AWAIT && c.await_reserved() { fail c.err(c.tok.start, "invalid use of 'await'") }
+    // ECMA-262 14.13.1 ContainsDuplicateLabels: a label never nests inside itself.
+    let nested = c.funcs[c.func].labels.contains(name)
+    for id in c.funcs[c.func].loops { nested = nested || has_label(c, c.loops[id], name) }
+    if nested { fail c.err(c.tok.start, "duplicate label") }
+    c.funcs[c.func].labels.push(name)
+    c.advance()?
+    c.expect(":")?
+    // ECMA-262 14.13.1: strict code has no labelled function declarations, and a label never
+    // takes a lexical declaration.
+    if c.is("function") {
+        if !c.sloppy() || c.next_is("*") { fail c.err(c.tok.start, "function declarations can't be labelled") }
+    } else if declaration_starts(mut c) {
+        fail c.err(c.tok.start, LEXICAL_IN_STATEMENT)
+    }
+    let takes = c.is("for") || c.is("while") || c.is("do") || c.is("switch") || (c.plain_ident() && c.next_is(":"))
+    if takes {
+        c.statement()?
+        return
+    }
+    let id = c.push_loop(0)
+    c.loops[id].is_label = true
+    if c.is("let") { c.expression_statement()? } else { c.statement()? }
+    c.pop_loop(id, c.here())
+}
+
+priv fn try_statement(mut c: Compiler) fails { Error } {
+    c.reset_completion()?
+    c.advance()?
+    let finals = new_finals(mut c)
+    // Look ahead for a finally clause to install its handler outside the catch.
+    let has_finally = finally_ahead(mut c)?
+    let finally_handler: u32 = 0
+    if has_finally {
+        finally_handler = c.emit_jump(.TryFinally)
+        push_try(mut c, finals, c.depth())
+    }
+    let catch_handler = c.emit_jump(.TryBegin)
+    push_try(mut c, NONE, c.depth())
+    c.block()?
+    pop_try(mut c)
+    c.emit(.TryEnd)
+    let over = c.emit_jump(.Jump)
+    c.patch(catch_handler)
+    c.set_depth(c.depth() + 1)
+    if c.is("catch") {
+        c.reset_completion()?
+        c.advance()?
+        catch_clause(mut c)?
+    } else {
+        c.emit(.Throw)
+    }
+    c.patch(over)
+    if !has_finally { return }
+    pop_try(mut c)
+    c.expect("finally")?
+    c.emit(.TryEnd)
+    c.emit(.PushUndefined)
+    c.emit_u8(.PushI8, 0)
+    c.patch(finally_handler)
+    patch_finals(mut c, finals)
+    // Only a normal exit from finally restores the try or catch value.
+    let save = c.completion && c.at_top()
+    if save {
+        c.emit_ref(COMPLETION, .Get)?
+        c.reset_completion()?
+    }
+    c.block()?
+    if save { c.emit_ref(COMPLETION, .Set)? }
+    c.emit(.FinallyEnd)
+}
+
+priv fn finally_ahead(mut c: Compiler) -> bool fails { Error } {
+    let saved = c.save()
+    c.skip_block()?
+    if c.is("catch") {
+        c.advance()?
+        if c.eat("(")? {
+            c.skip_until(.Closing)?
+            c.expect(")")?
+        }
+        c.skip_block()?
+    }
+    let found = c.is("finally")
+    c.restore(saved)
+    found
+}
+
+priv fn catch_clause(mut c: Compiler) fails { Error } {
+    let s = c.open_scope()
+    if c.eat("(")? {
+        let simple = c.tok.kind == .Ident
+        if simple {
+            let at = c.tok.start
+            let name = c.binding_name()?
+            let d = c.declare(s, name, .Let, at)?
+            c.emit_init(d)?
+        } else {
+            c.bind_pattern(.Let)?
+        }
+        if c.typed { c.ts_annotation()? }
+        if simple && c.scopes[s].decls.len() == 1 { c.scopes[s].catch_param = c.scopes[s].decls[0] }
+        c.expect(")")?
+        // A parameter initializer sees the catch bindings but not the block's declarations.
+        // Keep the names in scope to reject a lexical redeclaration in that block.
+        c.resolve_refs(s)?
+    } else {
+        c.emit(.Pop)
+    }
+    c.expect("{")?
+    c.statement_list()?
+    c.expect("}")?
+    c.close_scope()?
+}
+
+priv fn switch_statement(mut c: Compiler) fails { Error } {
+    c.reset_completion()?
+    c.advance()?
+    c.expect("(")?
+    c.expression()?
+    c.expect(")")?
+    c.expect("{")?
+    c.open_scope()
+    let id = c.push_loop(0)
+    c.loops[id].is_switch = true
+    let base = c.loops[id].depth
+    let next_test = c.emit_jump(.Jump)
+    let default_at = NONE
+    while !c.is("}") {
+        let into_body = c.emit_jump(.Jump)
+        if c.is("default") {
+            // ECMA-262 14.12: a CaseBlock has at most one DefaultClause.
+            if default_at != NONE { fail c.err(c.tok.start, "duplicate default clause") }
+            c.advance()?
+            default_at = c.here()
+        } else {
+            if !c.is("case") { fail c.unexpected() }
+            c.advance()?
+            c.patch(next_test)
+            c.set_depth(base)
+            c.emit(.Dup)
+            c.expression()?
+            c.emit(.Seq)
+            next_test = c.emit_jump(.JumpFalse)
+        }
+        c.expect(":")?
+        c.patch(into_body)
+        while !c.is("case") && !c.is("default") && !c.is("}") { c.statement()? }
+    }
+    let to_end = c.emit_jump(.Jump)
+    if default_at != NONE { c.patch_to(next_test, default_at) } else { c.patch(next_test) }
+    c.patch(to_end)
+    c.close_scope()?
+    c.expect("}")?
+    c.pop_loop(id, c.here())
+    c.emit(.Pop)
+}

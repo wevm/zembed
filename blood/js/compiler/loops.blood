@@ -1,0 +1,512 @@
+// Loops: `while`, `do`, and every form of `for`.
+namespace js.compiler
+
+pub fn Compiler.while_statement(mut c: Compiler) fails { Error } {
+    c.reset_completion()?
+    c.advance()?
+    let top = c.here()
+    c.expect("(")?
+    c.expression()?
+    c.expect(")")?
+    let exit = c.emit_jump(.JumpFalse)
+    let id = c.push_loop(0)
+    c.substatement()?
+    c.emit_loop(top)
+    c.patch(exit)
+    c.pop_loop(id, top)
+}
+
+pub fn Compiler.do_statement(mut c: Compiler) fails { Error } {
+    c.reset_completion()?
+    c.advance()?
+    let top = c.here()
+    let id = c.push_loop(0)
+    c.substatement()?
+    let next = c.here()
+    if !c.is("while") { fail c.unexpected() }
+    c.advance()?
+    c.expect("(")?
+    c.expression()?
+    c.expect(")")?
+    c.eat(";")?
+    let back = c.emit_jump(.JumpTrue)
+    c.patch_to(back, top)
+    c.pop_loop(id, next)
+}
+
+pub fn Compiler.for_statement(mut c: Compiler) fails { Error } {
+    c.reset_completion()?
+    let loc = c.tok.loc
+    c.advance()?
+    if c.is("await") {
+        if !c.funcs[c.func].is_async { fail c.err(c.tok.start, "unsupported syntax") }
+        c.advance()?
+        for_await(mut c, loc)?
+        return
+    }
+    c.expect("(")?
+    let head = c.open_scope()
+    for_head(mut c, head, loc)?
+    c.close_scope()?
+}
+
+/// The rest of a `for` statement after its `(`, in its own scope `head`.
+priv fn for_head(mut c: Compiler, head: u64, loc: u32) fails { Error } {
+    let start = c.save()
+    let using_kind = for_using_ahead(mut c)
+    if using_kind != .None {
+        if using_kind == .Async { c.advance()? }
+        c.advance()?
+        let binding = c.save()
+        c.ident_name()?
+        for_each_using(mut c, binding, using_kind == .Async, loc)?
+        return
+    }
+    let resource = c.using_ahead()
+    if resource != .None {
+        let frame = c.using_open()?
+        c.using_declaration(resource == .Async)?
+        for_classic(mut c, head)?
+        c.using_close(frame, resource == .Async)?
+        return
+    }
+    if c.let_declaration() || c.is("const") || c.is("var") {
+        if for_binding(mut c, start, head, loc)? { return }
+    } else if c.is("async") && c.arrow_ahead()? != .None {
+        for_init(mut c)?
+        for_classic(mut c, head)?
+        return
+    } else if c.tok.kind == .Ident && !c.reserved_here() {
+        let binding = c.save()
+        let is_async = c.is("async")
+        c.ident_name()?
+        // ECMA-262 14.7.5: `for (async of` is refused, for its likeness to an async arrow.
+        if is_async && c.is("of") { fail c.err(c.tok.start, "invalid for-of left-hand side") }
+        if c.is("of") || c.is("in") {
+            for_each(mut c, binding, .None, loc)?
+            return
+        }
+    }
+    c.restore(start)
+    // Any other target, such as `o[k]`, `a.b`, or `[x, y]`, ends at a top-level `of` or `in`.
+    let starts_let = c.is("let")
+    if for_target_ahead(mut c)? {
+        if starts_let && c.is("of") { fail c.err(c.tok.start, "invalid for-of left-hand side") }
+        for_each(mut c, start, .Some(.Assign), loc)?
+        return
+    }
+    c.restore(start)
+    for_init(mut c)?
+    for_classic(mut c, head)?
+}
+
+/// A `for` head that starts with `let`, `const` or `var`. False when its binding has no
+/// initializer, `of` or `in`, so the head is read again as a plain one.
+priv fn for_binding(mut c: Compiler, start: Saved, head: u64, loc: u32) -> bool fails { Error } {
+    let kind: DeclKind = if c.is("let") { .Let } else if c.is("const") { .Const } else { .Var }
+    c.advance()?
+    let binding = c.save()
+    c.skip_pattern()?
+    if c.is("=") {
+        c.advance()?
+        let init = c.save()
+        if !for_target_ahead(mut c)? || !c.is("in") {
+            c.restore(start)
+            for_init(mut c)?
+            for_classic(mut c, head)?
+            return true
+        }
+        if !c.sloppy() || kind != .Var || binding.tok.kind != .Ident {
+            fail c.err(c.tok.start, "invalid for-in initializer")
+        }
+        let previous = c.for_separator
+        c.for_separator = c.tok.start
+        c.restore(init)
+        let name = c.texts.put_utf8(c.src[binding.tok.start.to_u64()..binding.tok.end.to_u64()])
+        c.named_value(name)?
+        c.for_separator = previous
+        if !c.is("in") { fail c.unexpected() }
+        let end = c.save()
+        c.restore(binding)
+        c.bind_pattern(.Var)?
+        c.restore(end)
+        for_each(mut c, binding, .Some(.Var), loc)?
+        return true
+    }
+    if !c.is("of") && !c.is("in") { return false }
+    for_each(mut c, binding, .Some(kind), loc)?
+    true
+}
+
+priv fn for_init(mut c: Compiler) fails { Error } {
+    if c.eat(";")? { return }
+    if c.let_declaration() || c.is("const") || c.is("var") {
+        let start = c.save()
+        let previous = c.for_separator
+        while !for_target_ahead(mut c)? && c.is("=") { c.advance()? }
+        if c.is("in") { c.for_separator = c.tok.start }
+        c.restore(start)
+        c.declaration()?
+        c.expect(";")?
+        c.for_separator = previous
+        return
+    }
+    c.expression()?
+    c.emit(.Pop)
+    c.expect(";")?
+}
+
+/// Gives each binding of a `for` head a fresh box for the next iteration.
+priv fn copy_head(mut c: Compiler, head: u64, lets_only: bool) {
+    for i in 0..c.scopes[head].decls.len() {
+        let d = c.scopes[head].decls[i]
+        if !lets_only || c.decl(d).kind == .Let { c.emit_u16(.RefCopy, d) }
+    }
+}
+
+priv fn for_classic(mut c: Compiler, head: u64) fails { Error } {
+    // The first test already runs in a fresh iteration environment.
+    copy_head(mut c, head, true)
+    let top = c.here()
+    let exit = NONE
+    if !c.is(";") {
+        c.expression()?
+        exit = c.emit_jump(.JumpFalse)
+    }
+    c.expect(";")?
+    // With a test and an update, the compiler moves the update after the body, so the locations
+    // an error reports follow the same order. The update is parsed after the body here.
+    if exit != NONE && !c.is(")") {
+        for_update_last(mut c, head, top, exit)?
+        return
+    }
+    let to_body = c.emit_jump(.Jump)
+    let update = c.here()
+    copy_head(mut c, head, false)
+    if !c.is(")") {
+        c.expression()?
+        c.emit(.Pop)
+    }
+    c.expect(")")?
+    c.emit_loop(top)
+    c.patch(to_body)
+    let id = c.push_loop(0)
+    c.substatement()?
+    c.emit_loop(update)
+    if exit != NONE { c.patch(exit) }
+    c.pop_loop(id, update)
+}
+
+/// The body, then the update and the jump back to the test at `top`.
+priv fn for_update_last(mut c: Compiler, head: u64, top: u32, exit: u32) fails { Error } {
+    let update_at = c.save()
+    // The update may be a comma expression, so the scan stops only at the closing `)`.
+    c.skip_until(.Closing)?
+    c.expect(")")?
+    let id = c.push_loop(0)
+    c.substatement()?
+    let after = c.save()
+    let update = c.here()
+    c.restore(update_at)
+    copy_head(mut c, head, false)
+    c.expression()?
+    c.emit(.Pop)
+    if !c.is(")") { fail c.unexpected() }
+    c.restore(after)
+    c.emit_loop(top)
+    c.patch(exit)
+    c.pop_loop(id, update)
+    assert update > top
+}
+
+/// Whether the `for` head at the cursor holds an assignment target and then `of` or `in` at
+/// its top level, before any `;`. Leaves the cursor at that `of` or `in`.
+priv fn for_target_ahead(mut c: Compiler) -> bool fails { Error } {
+    let depth: u32 = 0
+    let consequent: u32 = 0
+    let after_dot = false
+    let first = true
+    while c.tok.kind != .Eof {
+        if depth == 0 && c.is("?") { consequent += 1 }
+        if depth == 0 && c.is(":") && consequent > 0 { consequent -= 1 }
+        if depth == 0 && consequent == 0 && !first && !after_dot && (c.is("of") || c.is("in")) { return true }
+        if depth == 0 && (c.is(";") || c.is(")") || c.is("=")) { return false }
+        // A closer without an opener is a syntax error the parse after this scan reports. The
+        // depth wraps below 0 there, so the scan runs on as it does inside brackets.
+        if c.is("[") || c.is("{") || c.is("(") { depth = depth.wrapping_add(1) }
+        if c.is("]") || c.is("}") || c.is(")") { depth = depth.wrapping_sub(1) }
+        after_dot = c.is(".") || c.is("?.")
+        if c.tok.kind == .TemplateHead { c.skip_template()? }
+        c.advance()?
+        first = false
+    }
+    false
+}
+
+/// Stores the value on the stack into a `for` head's target and pops it: a pattern, or a
+/// member or name that parentheses may wrap, as in `for ((o.p) of xs)`.
+priv fn for_assign(mut c: Compiler) fails { Error } {
+    if c.nested_target()? {
+        c.bind_pattern(.Assign)?
+        return
+    }
+    c.enter()?
+    let parens: u32 = 0
+    while c.eat("(")? { parens += 1 }
+    let t = c.call_member()?
+    for _ in 0..parens { c.expect(")")? }
+    match t {
+        .Name(_) => {},
+        .Field(_) | .Private(_) => c.emit(.Swap),
+        .Elem | .SuperField => {
+            c.emit(.Rot3)
+            c.emit(.Rot3)
+        },
+        .CallResult => {
+            c.emit(.ThrowCallTarget)
+            c.emit(.Pop)
+            c.emit(.Pop)
+            c.leave()
+            return
+        },
+        _ => fail c.err(c.tok.start, "invalid for in/of left hand-side"),
+    }
+    // The scan found `of` or `in`, but a head such as `a b of xs` holds more than a target.
+    if !c.is("of") && !c.is("in") {
+        fail c.err(c.tok.start, "expected 'of' or 'in' in for control expression")
+    }
+    c.store(t)?
+    c.emit(.Pop)
+    c.leave()
+}
+
+/// `for (binding of iterable)` and `for (binding in object)`. `binding` is the saved position
+/// of the pattern, which binds on each iteration in a fresh scope. `kind` is nothing for a
+/// plain name.
+priv fn for_each(mut c: Compiler, binding: Saved, kind: Option<DeclKind>, loc: u32) fails { Error } {
+    let is_of = c.is("of")
+    c.advance()?
+    if is_of { c.assignment()? } else { c.expression()? }
+    c.expect(")")?
+    if is_of {
+        c.emit(.GetIter)
+    } else {
+        // `ForIn` leaves the keys, and the position starts at 0.
+        c.emit(.ForIn)
+        c.emit_u8(.PushI8, 0)
+    }
+    let top = c.here()
+    let exit = c.emit_jump(.IterNext)
+    let body = c.save()
+    c.restore(binding)
+    let iteration = c.open_scope()
+    match kind {
+        .Some(k) => {
+            if k == .Assign { for_assign(mut c)? } else { c.bind_pattern(k)? }
+            // The right side captures distinct bindings that never leave the temporal dead zone.
+            if k is .Let | .Const { shadow_head(mut c, iteration, loc)? }
+        },
+        .None => {
+            let at = c.tok.start
+            let name = c.ident_name()?
+            if !c.sloppy() && strict_reserved(name) { fail c.err(at, "invalid lvalue in strict mode") }
+            c.emit_ref(name, .Set)?
+        },
+    }
+    c.restore(body)
+    let id = c.push_loop(2)
+    c.loops[id].depth -= 2
+    c.substatement()?
+    c.close_scope()?
+    c.emit_loop(top)
+    c.patch(exit)
+    // The engine records the `for` token's location where the loop closes its iterator.
+    if is_of { c.mark(loc) }
+    c.emit(.IterClose)
+    c.pop_loop(id, top)
+}
+
+/// Declares in the head's scope each name of the iteration's scope that the right side reads.
+priv fn shadow_head(mut c: Compiler, iteration: u64, loc: u32) fails { Error } {
+    let head = c.scopes[iteration].parent
+    let i: u64 = 0
+    while i < c.scopes[head].refs.len() {
+        let name = c.refs[c.scopes[head].refs[i]].name
+        if c.declares(iteration, name) && !c.declares(head, name) { c.declare(head, name, .Let, loc)? }
+        i += 1
+    }
+}
+
+/// Whether a `for` head starts `using name of` or `await using name of`.
+priv fn for_using_ahead(mut c: Compiler) -> Using {
+    let kind = c.using_ahead()
+    if kind == .None { return .None }
+    let saved = c.save()
+    let found = (kind != .Async || c.probe(saved)) && c.probe(saved) && c.probe(saved) && c.is("of")
+    c.restore(saved)
+    if found { kind } else { .None }
+}
+
+/// `for (using x of iterable)`: each value joins a resource list of its own iteration, which
+/// the iteration's finally block disposes of, as a block with `using x = value` would.
+priv fn for_each_using(mut c: Compiler, binding: Saved, is_async: bool, loc: u32) fails { Error } {
+    c.expect("of")?
+    c.assignment()?
+    c.expect(")")?
+    c.emit(.GetIter)
+    let top = c.here()
+    let exit = c.emit_jump(.IterNext)
+    let body = c.save()
+    let s = c.open_scope()
+    let item = c.declare(s, ITEM, .Let, loc)?
+    c.emit_init(item)?
+    let id = c.push_loop(2)
+    c.loops[id].depth -= 2
+    let frame = c.using_open()?
+    c.restore(binding)
+    let at = c.tok.start
+    let name = c.ident_name()?
+    c.emit_ref(USING, .Get)?
+    c.emit_ref(ITEM, .Get)?
+    c.emit_u8(.UsingAdd, if is_async { 1 } else { 0 })
+    let d = c.declare(s, name, .Const, at)?
+    c.emit_init(d)?
+    // The iterable sees an uninitialized binding distinct from the iteration's binding.
+    c.declare(c.scopes[s].parent, name, .Const, at)?
+    c.restore(body)
+    c.substatement()?
+    c.using_close(frame, is_async)?
+    c.close_scope()?
+    c.emit_loop(top)
+    c.patch(exit)
+    c.mark(loc)
+    c.emit(.IterClose)
+    c.pop_loop(id, top)
+}
+
+/// `for await (binding of iterable)`, compiled as ECMA-262's ForIn/OfBodyEvaluation with an
+/// async iterator. The loop runs inside a try block whose catch closes the iterator and throws
+/// again, and a finally block that closes it on `break` and `return`, awaiting `return()`.
+/// Running out of values leaves both blocks without closing. The iterator record lives in a
+/// hidden constant of the loop's head scope.
+priv fn for_await(mut c: Compiler, loc: u32) fails { Error } {
+    c.expect("(")?
+    let head = c.open_scope()
+    let kind: DeclKind = if c.is("let") { .Let } else if c.is("const") { .Const } else if c.is("var") { .Var } else { .Assign }
+    if kind != .Assign { c.advance()? }
+    let binding = c.save()
+    c.skip_pattern()?
+    if !c.is("of") { fail c.unexpected() }
+    c.advance()?
+    let marks = c.funcs[c.func].lines.len()
+    c.assignment()?
+    // The engine reports a bad step result at the last position the iterable recorded.
+    let end = c.funcs[c.func].lines.len()
+    let source_loc = if end > marks { c.funcs[c.func].lines[end - 1] } else { loc }
+    c.expect(")")?
+    // The engine reports a failure to open the iterator at the function's own position.
+    c.mark(c.funcs[c.func].pos)
+    c.emit_u8(.AsyncIter, ASYNC_OPEN)
+    let record = c.declare(head, ASYNC, .Const, loc)?
+    c.emit_init(record)?
+    let open = c.declare(head, OPEN, .Let, loc)?
+    c.emit_u8(.PushI8, 0)
+    c.emit_init(open)?
+    let base = c.depth()
+    let id = c.push_loop(0)
+    let finals = new_finals(mut c)
+    let finally_handler = c.emit_jump(.TryFinally)
+    push_try(mut c, finals, base)
+    let catch_handler = c.emit_jump(.TryBegin)
+    push_try(mut c, NONE, base)
+    c.loops[id].continue_tries = c.funcs[c.func].tries.len().to_u32()
+    let top = c.here()
+    c.emit_u8(.PushI8, 0)
+    c.emit_ref(OPEN, .Set)?
+    c.emit_ref(ASYNC, .Get)?
+    c.emit_u8(.AsyncIter, ASYNC_NEXT)
+    c.emit_await()
+    c.mark(source_loc)
+    c.emit_u8(.AsyncIter, ASYNC_CHECK)
+    c.emit(.Dup)
+    c.emit_text(.GetField, DONE)?
+    let done = c.emit_jump(.JumpTrue)
+    c.emit_text(.GetField, VALUE)?
+    c.emit_u8(.PushI8, 1)
+    c.emit_ref(OPEN, .Set)?
+    for_await_body(mut c, binding, kind)?
+    c.emit_loop(top)
+    c.patch(done)
+    c.set_depth(base + 1)
+    c.emit(.Pop)
+    pop_try(mut c)
+    c.emit(.TryEnd)
+    pop_try(mut c)
+    c.emit(.TryEnd)
+    let exit = c.emit_jump(.Jump)
+    for_await_close(mut c, UsingFrame { finals, finally_handler, catch_handler }, base, loc)?
+    c.patch(exit)
+    c.set_depth(base)
+    c.pop_loop(id, top)
+    c.close_scope()?
+}
+
+/// Binds the value on the stack in a fresh scope and compiles the loop body.
+priv fn for_await_body(mut c: Compiler, binding: Saved, kind: DeclKind) fails { Error } {
+    let depth = c.depth()
+    let body = c.save()
+    c.restore(binding)
+    c.open_scope()
+    c.bind_pattern(kind)?
+    c.restore(body)
+    c.substatement()?
+    c.close_scope()?
+    assert c.depth() + 1 == depth
+}
+
+/// The handlers of a `for await` loop: the catch closes the iterator, ignoring what closing
+/// throws, and throws the first exception again. The finally closes it and requires an object
+/// from `return()`.
+priv fn for_await_close(mut c: Compiler, frame: UsingFrame, base: u32, loc: u32) fails { Error } {
+    c.patch(frame.catch_handler)
+    c.set_depth(base + 1)
+    // A failure of `next()`, of awaiting it, or of reading its result closes nothing.
+    c.emit_ref(OPEN, .Get)?
+    let shut = c.emit_jump(.JumpFalse)
+    let inner = c.emit_jump(.TryBegin)
+    for_await_return(mut c, false, loc)?
+    c.emit(.TryEnd)
+    let rethrow = c.emit_jump(.Jump)
+    c.patch(inner)
+    c.set_depth(base + 2)
+    c.emit(.Pop)
+    c.patch(rethrow)
+    c.patch(shut)
+    c.emit(.TryEnd)
+    c.emit(.Throw)
+    c.patch(frame.finally_handler)
+    patch_finals(mut c, frame.finals)
+    c.set_depth(base + 2)
+    for_await_return(mut c, true, loc)?
+    c.emit(.FinallyEnd)
+    assert c.depth() == base
+}
+
+/// Calls the iterator's `return()` if it has one and awaits what it returns.
+priv fn for_await_return(mut c: Compiler, check: bool, loc: u32) fails { Error } {
+    let depth = c.depth()
+    c.emit_ref(ASYNC, .Get)?
+    c.emit_u8(.AsyncIter, ASYNC_RETURN)
+    c.emit(.Dup)
+    c.emit_ref(ASYNC, .Get)?
+    c.emit(.Seq)
+    let absent = c.emit_jump(.JumpTrue)
+    c.emit_await()
+    if check {
+        c.mark(loc)
+        c.emit_u8(.AsyncIter, ASYNC_OBJECT)
+    }
+    c.patch(absent)
+    c.emit(.Pop)
+    assert c.depth() == depth
+}

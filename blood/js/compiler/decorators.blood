@@ -1,0 +1,429 @@
+// Decorators and auto-accessors (TC39 2023-11).
+namespace js.compiler
+
+/// The key of a decorated element: a constant, the hidden binding of a computed key, or a
+/// private name.
+@derive(Copy)
+pub enum DecKey { Constant(u32), Hidden(u32), Private(u32) }
+
+/// A decorated class element, which the class decorates once its body is defined. Each name is
+/// a hidden binding, or `EMPTY`.
+@derive(Copy)
+pub struct DecElem {
+    /// `decApply`'s kind: 1 method, 2 getter, 3 setter, 4 auto-accessor, 5 field.
+    kind: u32
+    is_static: bool
+    key: DecKey
+    /// The decorator list.
+    decs: u32
+    /// A private method, or a private auto-accessor's getter.
+    value: u32 = 0
+    /// A private auto-accessor's setter.
+    value_set: u32 = 0
+    /// A field's or auto-accessor's record, by name and declaration.
+    rec: u32 = 0
+    rec_decl: u32 = 0
+}
+
+/// `@a.b @c.#d(args) @(e)`: pushes the array of receiver and decorator pairs, in source order
+/// (TC39 2023-11, Decorator). A member decorator's object is its receiver, as for a call.
+pub fn Compiler.decorators(mut c: Compiler) fails { Error } {
+    let n: u32 = 0
+    while c.is("@") {
+        if n >= 0xFFFE { fail c.err(c.tok.start, "too many decorators") }
+        decorator(mut c)?
+        n += 2
+    }
+    assert n > 0
+    c.emit_u16(.MakeArray, n)
+}
+
+/// One `@` DecoratorMemberExpression, DecoratorCallExpression, or `( Expression )`: a name,
+/// then `.x` and `.#x`, then at most one call. Pushes the receiver and the decorator.
+priv fn decorator(mut c: Compiler) fails { Error } {
+    let at = c.tok.start
+    c.advance()?
+    let t: Target = .Value
+    if c.is("(") {
+        // A parenthesized member expression keeps its object as the receiver, as a
+        // parenthesized callee does.
+        t = c.primary()?
+    } else if c.tok.kind == .EscapedIdent || (c.tok.kind == .Ident && !c.reserved_here()) {
+        t = c.primary()?
+        while c.eat(".")? {
+            c.materialize(t)?
+            t = c.member()?
+        }
+        if c.is("(") {
+            c.call(t)?
+            t = .Value
+        }
+    } else {
+        fail c.err(at, "invalid decorator")
+    }
+    if !c.callee(t)? {
+        c.emit(.PushUndefined)
+        c.emit(.Swap)
+    }
+}
+
+/// Calls the extra initializers of list `which` in decoration state `state` on the value on
+/// top of the stack, which stays (the decorators proposal, RunClassElementInitializers).
+priv fn emit_extras(mut c: Compiler, state: u32, which: u32) fails { Error } {
+    let depth = c.depth()
+    c.emit(.Dup)
+    c.emit_ref(state, .Get)?
+    c.emit_text(.PushConst, which)?
+    c.emit_u16(.MakeArray, 3)
+    c.emit_u8(.Decorate, 3)
+    c.emit(.Pop)
+    assert c.depth() == depth
+}
+
+/// Applies the class decorators to the class on top of the stack and replaces it with their
+/// result, then defines `Symbol.metadata` on it (the decorators proposal,
+/// ApplyDecoratorsToClassDefinition).
+priv fn decorate_class(mut c: Compiler, name: u32, decs: u32, state: u32) fails { Error } {
+    let depth = c.depth()
+    c.emit(.Dup)
+    if name != EMPTY { c.emit_text(.PushConst, name)? } else { c.emit(.PushUndefined) }
+    c.emit(.PushUndefined)
+    if decs != EMPTY { c.emit_ref(decs, .Get)? } else { c.emit(.PushUndefined) }
+    c.emit_ref(state, .Get)?
+    c.emit_u8(.PushI8, 0)
+    c.emit_u16(.MakeArray, 6)
+    c.emit_u8(.Decorate, 1)
+    c.emit(.Swap)
+    c.emit(.Pop)
+    assert c.depth() == depth
+}
+
+/// Creates the class's decoration state and applies the decorated elements' decorators, with
+/// the stack `[ctor, proto]` before and after: static non-fields, instance non-fields, static
+/// fields, then instance fields (the decorators proposal, ClassDefinitionEvaluation). Returns
+/// the state's hidden binding.
+priv fn decorate_elements(mut c: Compiler, s: u64, elems: [DecElem], derived: bool) -> u32 fails { Error } {
+    let depth = c.depth()
+    c.emit(.Swap)
+    c.emit(.Dup)
+    c.emit(if derived { .PushTrue } else { .PushFalse })
+    c.emit_u16(.MakeArray, 2)
+    c.emit_u8(.Decorate, 0)
+    let state = hidden_const(mut c, s, "%state")?
+    c.emit(.Swap)
+    for pass in 0u32..4 {
+        for e in elems {
+            if e.is_static != (pass & 1 == 0) || (e.kind == 5) != (pass >= 2) { continue }
+            decorate_one(mut c, e, state)?
+        }
+    }
+    assert c.depth() == depth
+    state
+}
+
+/// Applies one element's decorators and stores the result: a field's record, a private
+/// element's new function, or nothing for a public method, which `decApply` redefines.
+priv fn decorate_one(mut c: Compiler, e: DecElem, state: u32) fails { Error } {
+    let depth = c.depth()
+    let private = false
+    if e.is_static { c.emit(.Swap) }
+    match e.key {
+        .Private(name) => {
+            private = true
+            private_access(mut c, name, e.kind)?
+            c.emit_text(.PushConst, name)?
+        },
+        .Constant(k) => {
+            c.emit(.Dup)
+            c.emit_u16(.PushConst, k)
+        },
+        .Hidden(h) => {
+            c.emit(.Dup)
+            c.emit_ref(h, .Get)?
+        },
+    }
+    if e.value == EMPTY { c.emit(.PushUndefined) } else { c.emit_ref(e.value, .Get)? }
+    if e.value_set != EMPTY {
+        c.emit_ref(e.value_set, .Get)?
+        c.emit_u16(.MakeArray, 2)
+    }
+    c.emit_ref(e.decs, .Get)?
+    c.emit_ref(state, .Get)?
+    c.emit_u8(.PushI8, e.kind | (if e.is_static { 8u32 } else { 0 }) | (if private { 16u32 } else { 0 }))
+    c.emit_u16(.MakeArray, 6)
+    c.emit_u8(.Decorate, 1)
+    // A private element's hidden binding takes the decorated function. A public one's
+    // property already holds it.
+    if private && e.value_set != EMPTY {
+        store_field(mut c, GETTER, e.value)?
+        store_field(mut c, SETTER, e.value_set)?
+    }
+    if e.rec != EMPTY {
+        c.emit_init(e.rec_decl)?
+    } else if private {
+        c.emit_ref(e.value, .Set)?
+    } else {
+        c.emit(.Pop)
+    }
+    if e.is_static { c.emit(.Swap) }
+    assert c.depth() == depth
+}
+
+/// Stores property `field` of the record on top of the stack, which stays, in `binding`.
+priv fn store_field(mut c: Compiler, field: u32, binding: u32) fails { Error } {
+    c.emit(.Dup)
+    c.emit_text(.GetField, field)?
+    c.emit_ref(binding, .Set)?
+}
+
+/// Pushes `[get, set, has]` for private name `name`: arrows compiled from text, as the class's
+/// default constructor is, that read, write, and test it on an object. An element without a
+/// getter or setter has undefined in that place.
+priv fn private_access(mut c: Compiler, name: u32, kind: u32) fails { Error } {
+    let depth = c.depth()
+    let spelled: Vec<u8> = []
+    c.texts.push_utf8(name, mut spelled)
+    for i in 0u32..3 {
+        if (i == 0 && kind == 3) || (i == 1 && kind < 3) {
+            c.emit(.PushUndefined)
+            continue
+        }
+        let text: Vec<u8> = []
+        text.push_bytes(match i {
+            0 => "(o) => o.",
+            1 => "(o, v) => { o.",
+            _ => "(o) => ",
+        })
+        text.push_bytes(spelled)
+        text.push_bytes(match i {
+            0 => "",
+            1 => " = v }",
+            _ => " in o",
+        })
+        let k = function_of_text(mut c, move text, FnOptions { start: 0, loc: 0, kind: .Arrow })?
+        c.emit_u16(.MakeClosure, k)
+    }
+    c.emit_u16(.MakeArray, 3)
+    assert c.depth() == depth + 1
+}
+
+/// Has the instance or static initializer run its extra initializers once a decorated
+/// element of that placement exists, creating the initializer when the class has none. They
+/// run after the private methods install and before any field (the decorators proposal,
+/// InitializeInstanceElements and ClassDefinitionEvaluation).
+priv fn element_extras(mut c: Compiler, mut b: ClassBody, state: u32, is_static: bool) fails { Error } {
+    let found = false
+    for e in b.decorated { found = found || e.is_static == is_static }
+    if !found { return }
+    let saved = b.enter(mut c, is_static)?
+    go_back(mut c, saved)
+    if is_static { b.statics.extras = state } else { b.fields.extras = state }
+}
+
+/// Records a decorated method, getter, or setter of member `m`, with a private method's hidden
+/// binding in `value`. An undecorated one needs no record.
+priv fn record_decorated(mut b: ClassBody, m: Member, key: DecKey, value: u32) {
+    if m.decs == EMPTY { return }
+    b.decorated.push(DecElem { kind: m.kind + 1, is_static: m.is_static, key, decs: m.decs, value })
+}
+
+/// Keeps a decorated element's function, on top of the stack, in a hidden constant, and
+/// returns its name, or `EMPTY` for an undecorated element. A later element with the same key
+/// may replace the property, and the decorators still receive this function.
+priv fn keep_value(mut c: Compiler, s: u64, m: Member) -> u32 fails { Error } {
+    if m.decs == EMPTY { return EMPTY }
+    c.emit(.Dup)
+    hidden_const(mut c, s, "%value")?
+}
+
+/// Whether the current token is the `accessor` keyword, which a key on the same line follows,
+/// and moves past it if so.
+priv fn accessor_ahead(mut c: Compiler) -> bool {
+    if !c.is("accessor") || c.next_newline() { return false }
+    if c.next_is("(") || c.next_is("=") || c.next_is(";") || c.next_is("}") { return false }
+    (try { c.advance()? }) is .Ok(_)
+}
+
+/// The key of the field at the current token, as a decorator reads it, without moving past it.
+priv fn dec_key(mut c: Compiler) -> DecKey fails { Error } {
+    if c.tok.kind == .PrivateName { return .Private(c.name()) }
+    // A computed key's hidden binding comes once the key evaluates.
+    if c.is("[") { return .Hidden(EMPTY) }
+    let saved = c.save()
+    let k = c.property_key()?
+    c.restore(saved)
+    .Constant(k)
+}
+
+/// Records a decorated field or auto-accessor, whose record lives in a hidden constant of the
+/// class scope, and returns the record's name, or `EMPTY` for an undecorated element.
+priv fn field_record(mut c: Compiler, mut b: ClassBody, m: Member, key: DecKey, kind: u32) -> u32 fails { Error } {
+    if m.decs == EMPTY { return EMPTY }
+    let rec = c.numbered("%rec", next_decl(c))
+    let rec_decl = c.declare(b.scope, rec, .Const, c.tok.start)?
+    b.decorated.push(DecElem { kind, is_static: m.is_static, key, decs: m.decs, rec, rec_decl })
+    rec
+}
+
+/// Runs a decorated field's initializers on the value on top of the stack, above `this`.
+priv fn field_inits(mut c: Compiler, rec: u32) fails { Error } {
+    if rec == EMPTY { return }
+    let depth = c.depth()
+    c.emit_ref(rec, .Get)?
+    c.emit_ref(THIS, .Get)?
+    c.emit_u16(.MakeArray, 3)
+    c.emit_u8(.Decorate, 2)
+    assert c.depth() == depth
+}
+
+/// Runs a decorated field's extra initializers on `this`, after the field is defined.
+priv fn field_extras(mut c: Compiler, rec: u32) fails { Error } {
+    if rec == EMPTY { return }
+    let depth = c.depth()
+    c.emit_ref(THIS, .Get)?
+    c.emit_ref(rec, .Get)?
+    c.emit_text(.PushConst, EXTRAS)?
+    c.emit_u16(.MakeArray, 3)
+    c.emit_u8(.Decorate, 3)
+    c.emit(.Pop)
+    assert c.depth() == depth
+}
+
+/// An auto-accessor's key, and the hidden bindings of its getter and setter.
+@derive(Copy)
+priv struct Pair { key: DecKey, value: u32 = 0, value_set: u32 = 0 }
+
+/// `accessor x = v`: a private storage field and a getter and setter pair over it (the
+/// decorators proposal, ClassElementEvaluation of AutoAccessor). The storage's name starts
+/// with `#<`, which no source text can spell, so its getter and setter compile without text.
+priv fn auto_accessor(mut c: Compiler, mut b: ClassBody, m: Member) fails { Error } {
+    let spelled: Vec<u8> = []
+    spelled.push_bytes("#<accessor")
+    spelled.push_u64(next_decl(c))
+    spelled.push('>')
+    let storage = c.texts.put(spelled, false)
+    c.declare_private(storage, 0, m.is_static, c.tok.start)?
+    // The key's constant comes before the pair's, although the pair's own key replaces it.
+    dec_key(mut c)?
+    let label = if c.tok.kind is .Ident | .PrivateName { c.name() } else { EMPTY }
+    let get_name = accessor_name(mut c, 1, label)
+    let getter = accessor_func(mut c, storage, false, get_name)?
+    let set_name = accessor_name(mut c, 2, label)
+    let setter = accessor_func(mut c, storage, true, set_name)?
+    let pair = Pair { key: .Hidden(EMPTY) }
+    if c.tok.kind == .PrivateName {
+        pair = private_accessor(mut c, mut b, m, getter, setter)?
+    } else {
+        pair = public_accessor(mut c, b.scope, m, getter, setter)?
+    }
+    if c.typed { c.ts_field_type()? }
+    let rec = field_record(mut c, mut b, m, pair.key, 4)?
+    if rec != EMPTY {
+        let last = b.decorated.len() - 1
+        b.decorated[last].value = pair.value
+        b.decorated[last].value_set = pair.value_set
+    }
+    let saved = b.enter(mut c, m.is_static)?
+    c.emit_ref(THIS, .Get)?
+    if c.eat("=")? { c.assignment()? } else { c.emit(.PushUndefined) }
+    field_inits(mut c, rec)?
+    c.emit_ref(storage, .Get)?
+    c.emit(.DefinePrivate)
+    c.emit(.Pop)
+    field_extras(mut c, rec)?
+    go_back(mut c, saved)
+    c.semicolon()?
+}
+
+/// `accessor #x`: the pair as private accessors in hidden bindings, which the initializer
+/// installs as it installs private methods. A decorator may replace both.
+priv fn private_accessor(mut c: Compiler, mut b: ClassBody, m: Member, getter: u32, setter: u32) -> Pair fails { Error } {
+    let name = c.name()
+    let start = c.tok.start
+    if name == PRIVATE_CONSTRUCTOR { fail c.err(start, "invalid private name") }
+    let pair = Pair { key: .Private(name) }
+    for half in 1u32..3 {
+        c.declare_private(name, half, m.is_static, start)?
+        let hidden = c.numbered("%accessor", next_decl(c))
+        let d = c.declare(b.scope, hidden, if m.decs == EMPTY { .Const } else { .Let }, start)?
+        c.emit_u16(.MakeClosure, if half == 1 { getter } else { setter })
+        c.emit_init(d)?
+        b.install(mut c, m.is_static, PrivateMethod { method: hidden, name, kind: half })?
+        if half == 1 { pair.value = hidden } else { pair.value_set = hidden }
+    }
+    c.advance()?
+    pair
+}
+
+/// `accessor x` or `accessor [k]`: defines the pair on the prototype or the class, and
+/// returns the key a decorator reads. A decorated pair also stays in hidden constants.
+priv fn public_accessor(mut c: Compiler, s: u64, m: Member, getter: u32, setter: u32) -> Pair fails { Error } {
+    let depth = c.depth()
+    if m.is_static { c.emit(.Swap) }
+    let key: DecKey = .Hidden(EMPTY)
+    if c.eat("[")? {
+        c.assignment()?
+        c.expect("]")?
+        c.emit(.ToPropertyKey)
+        let name = hidden_const(mut c, c.s, "%key")?
+        key = .Hidden(name)
+    } else {
+        let at = c.tok.start
+        let named = key_text(mut c)?
+        if named == CONSTRUCTOR || (m.is_static && named == PROTOTYPE) { fail c.err(at, "invalid field name") }
+        let k = c.property_key()?
+        key = .Constant(k)
+    }
+    let pair = Pair { key }
+    for half in 1u32..3 {
+        if key is .Hidden(name) { c.emit_ref(name, .Get)? }
+        c.emit_u16(.MakeClosure, if half == 1 { getter } else { setter })
+        let value = keep_value(mut c, s, m)?
+        if half == 1 { pair.value = value } else { pair.value_set = value }
+        match key {
+            .Constant(k) => c.emit_u16_u8(.DefineMember, k, half),
+            _ => c.emit_u8(.DefineMemberElem, half),
+        }
+    }
+    if m.is_static { c.emit(.Swap) }
+    assert c.depth() == depth
+    pair
+}
+
+/// An auto-accessor's getter or setter over private name `storage`, built directly since no
+/// source text can name the storage.
+priv fn accessor_func(mut c: Compiler, storage: u32, is_set: bool, name: u32) -> u32 fails { Error } {
+    let saved = Swap { func: c.func, scope: c.s }
+    let f = c.new_func(c.func)?
+    c.funcs[f].is_method = true
+    c.funcs[f].pos = c.tok.loc
+    c.funcs[f].name = name
+    let body = push_scope(mut c, f, c.s, true)
+    c.funcs[f].body = body
+    c.func = f
+    c.s = body
+    if is_set {
+        c.declare(body, V, .Param, c.tok.start)?
+        c.funcs[f].nparams = 1
+        c.funcs[f].length = 1
+    }
+    declare_receiver(mut c, f, body)?
+    if is_set { c.emit_u16(.RefParam, 0) }
+    c.scopes[body].entry = c.emit_jump(.Jump)
+    c.emit_ref(THIS, .Get)?
+    if is_set { c.emit_ref(V, .Get)? }
+    c.emit_ref(storage, .Get)?
+    if is_set {
+        // A setter returns undefined, not the value it stores.
+        c.emit(.SetPrivate)
+        c.emit(.Pop)
+        c.emit(.PushUndefined)
+    } else {
+        c.emit(.GetPrivate)
+    }
+    c.emit(.Ret)
+    c.close_scope()?
+    c.finish(f)?
+    go_back(mut c, saved)
+    c.add_const(.Func(f.to_u32()))?
+}

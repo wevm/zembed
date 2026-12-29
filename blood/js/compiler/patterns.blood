@@ -1,0 +1,489 @@
+// Declarations and destructuring patterns.
+namespace js.compiler
+
+/// In a non-strict script `let` can also start an expression.
+pub fn Compiler.let_declaration(mut c: Compiler) -> bool {
+    if !c.is("let") { return false }
+    if !c.sloppy() { return true }
+    let saved = c.save()
+    let found = c.probe(saved) && (c.is("[") || c.is("{") || c.tok.kind == .EscapedIdent || (c.tok.kind == .Ident && !c.is("in") && !c.is("instanceof")))
+    c.restore(saved)
+    found
+}
+
+pub fn Compiler.declaration(mut c: Compiler) fails { Error } {
+    let kind: DeclKind = if c.is("let") { .Let } else if c.is("const") { .Const } else { .Var }
+    c.advance()?
+    while true {
+        let t = c.tok
+        let reserved = c.reserved_here()
+        if t.kind == .EscapedIdent && reserved { fail c.escaped_reserved() }
+        if t.kind is .Ident | .EscapedIdent && !reserved {
+            named_declaration(mut c, kind)?
+        } else if c.is("[") || c.is("{") {
+            pattern_declaration(mut c, kind)?
+        } else {
+            fail c.err(t.start, "variable name expected")
+        }
+        if !c.eat(",")? { break }
+    }
+}
+
+/// `name` or `name = init` of a declaration.
+priv fn named_declaration(mut c: Compiler, kind: DeclKind) fails { Error } {
+    let pattern = c.save()
+    let at = c.tok.start
+    let simple = c.tok.kind == .Ident
+    let name = c.name()
+    c.skip_pattern()?
+    if c.typed {
+        if !c.tok.newline && c.is("!") && c.next_is(":") { c.advance()? }
+        c.ts_annotation()?
+    }
+    if c.eat("=")? {
+        if kind == .Var && c.with_depth != 0 {
+            c.declare(binding_scope(c, kind), name, kind, at)?
+            let target = c.resolve_target(.Name(NameRef { name, at }))?
+            if simple { c.named_value(name)? } else { c.assignment()? }
+            c.store(target)?
+            c.emit(.Pop)
+            return
+        }
+        if simple { c.named_value(name)? } else { c.assignment()? }
+    } else if kind == .Const {
+        fail c.err(c.tok.start, "missing initializer for variable")
+    } else if kind == .Var {
+        // `var x` declares `x` and stores nothing, so an earlier value or argument stays.
+        // A new binding starts as undefined at the function's entry.
+        let after = c.save()
+        c.restore(pattern)
+        let bound = c.binding_name()?
+        c.declare(binding_scope(c, kind), bound, kind, at)?
+        c.restore(after)
+        return
+    } else {
+        c.emit(.PushUndefined)
+    }
+    let after = c.save()
+    c.restore(pattern)
+    c.bind_pattern(kind)?
+    c.restore(after)
+}
+
+/// For `[a, b] = init` or `{ a } = init`, emit the pattern before the initializer and join
+/// them with jumps. Error positions follow code order.
+priv fn pattern_declaration(mut c: Compiler, kind: DeclKind) fails { Error } {
+    let to_init = c.emit_jump(.Jump)
+    let assign = c.here()
+    let depth = c.depth() + 1
+    c.set_depth(depth)
+    let f = c.func
+    c.funcs[f].max_depth = std.num.max(c.funcs[f].max_depth, depth)
+    c.bind_pattern(kind)?
+    if c.typed { c.ts_annotation()? }
+    let done = c.emit_jump(.Jump)
+    if !c.is("=") { fail c.err(c.tok.start, "missing initializer for variable") }
+    c.advance()?
+    c.patch(to_init)
+    c.assignment()?
+    c.emit_loop(assign)
+    c.set_depth(c.depth() - 1)
+    c.patch(done)
+}
+
+/// Whether a pattern and then `=` start here, for a destructuring assignment.
+pub fn Compiler.pattern_ahead(mut c: Compiler) -> bool {
+    let saved = c.save()
+    let found = match try c.skip_pattern() {
+        .Ok(_) => c.is("="),
+        .Err(_) => {
+            c.forget(saved)
+            false
+        },
+    }
+    c.restore(saved)
+    found
+}
+
+/// `[a, b] = value` or `({ a } = value)`, laid out as `pattern_declaration` is, and leaving the
+/// value on the stack as the expression's result.
+pub fn Compiler.pattern_assignment(mut c: Compiler) fails { Error } {
+    let to_init = c.emit_jump(.Jump)
+    let assign = c.here()
+    c.set_depth(c.depth() + 1)
+    c.emit(.Dup)
+    c.bind_pattern(.Assign)?
+    let done = c.emit_jump(.Jump)
+    c.expect("=")?
+    c.patch(to_init)
+    c.set_depth(c.depth() - 1)
+    c.assignment()?
+    c.emit_loop(assign)
+    c.patch(done)
+}
+
+/// Skips a binding pattern, to evaluate its initializer before binding it.
+pub fn Compiler.skip_pattern(mut c: Compiler) fails { Error } {
+    if !c.is("[") && !c.is("{") {
+        c.binding_name()?
+        return
+    }
+    c.advance()?
+    let depth: u32 = 1
+    while depth > 0 {
+        if c.tok.kind == .Eof { fail c.unexpected() }
+        if c.is("[") || c.is("{") || c.is("(") { depth += 1 }
+        if c.is("]") || c.is("}") || c.is(")") { depth -= 1 }
+        if c.tok.kind == .TemplateHead { c.skip_template()? }
+        c.advance()?
+    }
+}
+
+/// The scope that a declaration of `kind` in the current scope binds in.
+priv fn binding_scope(c: Compiler, kind: DeclKind) -> u64 {
+    let s = c.s
+    if kind != .Var { return s }
+    while !c.scopes[s].is_body && !c.scopes[s].holds_vars { s = c.scopes[s].parent }
+    assert c.scopes[s].func == c.func
+    s
+}
+
+/// Annex B.3.4 hoists the var but assigns through the innermost catch parameter.
+priv fn bind_name(mut c: Compiler, name: u32, kind: DeclKind, at: u32) fails { Error } {
+    if kind is .Let | .Const && name == LET { fail c.err(at, "invalid lexical binding") }
+    let target = binding_scope(c, kind)
+    let d = c.declare(target, name, kind, at)?
+    if kind == .Var && c.object_ref(name, .Set, false)? {
+        c.emit(.Pop)
+        return
+    }
+    let s = c.s
+    while s != target {
+        let id = c.scopes[s].catch_param
+        if id != NONE && c.decl(id).name == name {
+            c.emit_u16(.RefSet, id)
+            return
+        }
+        s = c.scopes[s].parent
+    }
+    c.emit_init(d)?
+}
+
+/// Binds the value on the stack to a pattern, declaring its names as `kind`, and pops it.
+pub fn Compiler.bind_pattern(mut c: Compiler, kind: DeclKind) fails { Error } {
+    c.enter()?
+    if kind == .Assign && !c.nested_target()? {
+        assign_target(mut c)?
+    } else if c.is("[") {
+        array_pattern(mut c, kind)?
+    } else if c.is("{") {
+        object_pattern(mut c, kind)?
+    } else {
+        let at = c.tok.start
+        let name = c.binding_name_of(kind == .Param)?
+        bind_name(mut c, name, kind, at)?
+    }
+    c.leave()
+}
+
+/// Stores the value on the stack into the target an assignment pattern names, and pops it.
+priv fn assign_target(mut c: Compiler) fails { Error } {
+    let t = c.call_member()?
+    match t {
+        .Name(_) => {},
+        .Field(_) | .Private(_) => c.emit(.Swap),
+        .Elem | .SuperField => {
+            c.emit(.Rot3)
+            c.emit(.Rot3)
+        },
+        _ => fail c.err(c.tok.start, "invalid destructuring target"),
+    }
+    c.store(t)?
+    c.emit(.Pop)
+}
+
+/// A pattern inside a pattern. With a default, the compiler puts the pattern's code before the
+/// default's, as `pattern_declaration` does.
+priv fn nested_pattern(mut c: Compiler, kind: DeclKind) fails { Error } {
+    let start = c.save()
+    c.skip_pattern()?
+    let has_default = c.is("=")
+    c.restore(start)
+    if !has_default {
+        c.bind_pattern(kind)?
+        return
+    }
+    c.emit(.Dup)
+    c.emit(.PushUndefined)
+    c.emit(.Seq)
+    let to_default = c.emit_jump(.JumpTrue)
+    let assign = c.here()
+    c.bind_pattern(kind)?
+    let done = c.emit_jump(.Jump)
+    c.set_depth(c.depth() + 1)
+    c.expect("=")?
+    c.patch(to_default)
+    c.emit(.Pop)
+    c.assignment()?
+    c.emit_loop(assign)
+    c.set_depth(c.depth() - 1)
+    c.patch(done)
+}
+
+/// Compiles an assignment expression whose anonymous function or class takes `name`, only
+/// when the function is the whole value (ECMA-262 IsAnonymousFunctionDefinition). In
+/// `x = function () {}.name` and `x = (() => 0)()` the function keeps the empty name.
+pub fn Compiler.named_value(mut c: Compiler, name: u32) fails { Error } {
+    // A value nested in an outer one's, such as `x = (() => 0)({ k: v })`, keeps the outer's
+    // record for the outer's check.
+    let outer = c.hinted
+    c.hint = .Some(Hint { name, at: c.tok.start })
+    c.hinted = .None
+    c.assignment()?
+    c.hint = .None
+    let hinted = c.hinted
+    c.hinted = outer
+    let .Some(h) = hinted else { return }
+    if !only_parens(c.src[h.end.to_u64()..c.prev_end.to_u64()]) {
+        c.funcs[h.func].name = EMPTY
+    } else if name == EMPTY {
+        // A computed key lies just below the anonymous function on the stack.
+        c.emit(.NameProperty)
+    }
+}
+
+/// Whether `text` holds only closing parentheses, white space, and comments.
+priv fn only_parens(text: [u8]) -> bool {
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let b = text[i]
+        let next = if i + 1 < n { text[i + 1] } else { 0 }
+        if b == '/' && next == '*' {
+            i += 2
+            while i + 1 < n && !(text[i] == '*' && text[i + 1] == '/') { i += 1 }
+            if i + 1 >= n { return false }
+            i += 2
+        } else if b == '/' && next == '/' {
+            while i < n && text[i] != '\n' { i += 1 }
+        } else if b == ')' || b == ' ' || (b >= 9 && b <= 13) || b >= 0x80 {
+            i += 1
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+/// Compiles `= value` after a binding or target, which applies when the value is undefined. An
+/// anonymous function or class there takes `name` (ECMA-262 NamedEvaluation), unless empty.
+pub fn Compiler.default_value(mut c: Compiler, name: u32) fails { Error } {
+    if !c.eat("=")? { return }
+    let skip = c.emit_jump(.JumpNotUndefined)
+    c.emit(.Pop)
+    if name != EMPTY { c.named_value(name)? } else { c.assignment()? }
+    c.patch(skip)
+}
+
+/// Where a pattern's element reads its value from.
+@derive(Copy)
+priv enum Source { Step, Rest, Computed, Field(u32) }
+
+priv fn array_pattern(mut c: Compiler, kind: DeclKind) fails { Error } {
+    let loc = c.tok.loc
+    c.expect("[")?
+    // The pattern reads its source through the iteration protocol, as `for-of` does.
+    c.emit(.GetIter)
+    while !c.is("]") {
+        if c.eat(",")? {
+            c.emit(.IterValue)
+            c.emit(.Pop)
+            continue
+        }
+        if c.eat("...")? {
+            bind_element(mut c, kind, .Rest)?
+            break
+        }
+        bind_element(mut c, kind, .Step)?
+        if !c.is("]") { c.expect(",")? }
+    }
+    c.expect("]")?
+    // The engine records the `[` before it closes the iterator.
+    c.mark(loc)
+    c.emit(.IterClose)
+}
+
+/// A literal followed by a member access is a reference, not a nested pattern.
+pub fn Compiler.nested_target(mut c: Compiler) -> bool fails { Error } {
+    if !c.is("[") && !c.is("{") { return false }
+    let start = c.save()
+    c.skip_pattern()?
+    let found = !c.is(".") && !c.is("[") && !c.is("(")
+    c.restore(start)
+    found
+}
+
+/// Evaluate the reference before IteratorStep or GetV. Its base and unconverted key must
+/// survive a suspended getter or default without moving the iterator's handler slots.
+priv fn bind_element(mut c: Compiler, kind: DeclKind, source: Source) fails { Error } {
+    let is_rest = source is .Rest
+    let target: Option<Target> = .None
+    let saved: Vec<u32> = []
+    if kind == .Var && c.with_depth != 0 && c.tok.kind == .Ident && !is_rest {
+        let at = c.tok.start
+        let name = c.binding_name()?
+        c.declare(binding_scope(c, kind), name, kind, at)?
+        let t = c.resolve_target(.Name(NameRef { name, at }))?
+        if t is .Name(n) && n.resolved { save_operand(mut c, mut saved)? }
+        target = .Some(t)
+    } else if kind == .Assign && !c.nested_target()? {
+        // A plain identifier produces no code before the step that captures `next`.
+        if is_rest || source is .Step {
+            let simple = c.tok.kind == .Ident && (c.next_is(",") || c.next_is("]") || c.next_is("="))
+            if !simple { c.emit(.IterOpen) }
+        }
+        let t = c.call_member()?
+        let count: u32 = match t {
+            .Name(_) => 0,
+            .Field(_) | .Private(_) => 1,
+            .Elem | .SuperField => 2,
+            _ => fail c.err(c.tok.start, "invalid destructuring target"),
+        }
+        for _ in 0..count { save_operand(mut c, mut saved)? }
+        target = .Some(t)
+    }
+    match source {
+        .Step => c.emit(.IterValue),
+        .Rest => c.emit(.IterRest),
+        .Computed => c.emit(.GetElem),
+        .Field(k) => c.emit_u16(.GetField, k),
+    }
+    if target is .Some(t) {
+        if !is_rest { c.default_value(target_name(t))? }
+        while saved.try_pop() is .Some(slot) {
+            c.emit_u16(.RefGet, slot)
+            c.emit(.Swap)
+        }
+        c.store(t)?
+        c.emit(.Pop)
+        return
+    }
+    if is_rest {
+        c.bind_pattern(kind)?
+        return
+    }
+    if c.is("[") || c.is("{") {
+        nested_pattern(mut c, kind)?
+        return
+    }
+    let at = c.tok.start
+    let name = c.binding_name()?
+    c.default_value(name)?
+    bind_name(mut c, name, kind, at)?
+}
+
+/// Moves the operand on top of the stack into a hidden declaration, which joins `saved`.
+priv fn save_operand(mut c: Compiler, mut saved: Vec<u32>) fails { Error } {
+    let slot = c.declare(c.s, EMPTY, .Internal, 0)?
+    c.emit_init(slot)?
+    saved.push(slot)
+}
+
+/// Whether the object pattern after its `{` ends in a rest element.
+priv fn pattern_has_rest(mut c: Compiler) -> bool fails { Error } {
+    let saved = c.save()
+    let found = false
+    while !c.is("}") {
+        if c.is("...") {
+            found = true
+            break
+        }
+        c.skip_balanced()?
+        if !c.eat(",")? { break }
+    }
+    c.restore(saved)
+    found
+}
+
+/// Compiles an object pattern on the object on top of the stack. Before a rest element, each
+/// computed key stays on the stack under the object, and `ObjectRest` counts those keys in
+/// its high byte and the constant keys it pops in its low byte.
+priv fn object_pattern(mut c: Compiler, kind: DeclKind) fails { Error } {
+    c.expect("{")?
+    c.emit(.ToObject)
+    let has_rest = pattern_has_rest(mut c)?
+    let keys: Vec<u32> = []
+    let computed: u32 = 0
+    while !c.is("}") {
+        c.emit(.Dup)
+        if c.eat("...")? {
+            if keys.len() > 0xFF || computed > 0xFF { fail c.err(c.tok.start, "too many keys") }
+            for k in keys { c.emit_u16(.PushConst, k) }
+            c.emit_u16(.ObjectRest, keys.len().to_u32() | (computed << 8))
+            c.bind_pattern(kind)?
+            break
+        }
+        if c.eat("[")? {
+            c.assignment()?
+            c.expect("]")?
+            if kind == .Assign || has_rest || c.with_depth != 0 { c.emit(.ToPropertyKey) }
+            if has_rest {
+                // `obj obj key` to `key obj obj key`, which keeps the key for the rest.
+                c.emit(.Dup)
+                c.emit(.Rot4)
+                computed += 1
+            }
+            c.expect(":")?
+            bind_element(mut c, kind, .Computed)?
+        } else {
+            constant_member(mut c, kind, mut keys)?
+        }
+        if !c.is("}") { c.expect(",")? }
+    }
+    c.expect("}")?
+    c.emit(.Pop)
+    for _ in 0..computed { c.emit(.Pop) }
+}
+
+/// A member of an object pattern with a constant key, whose constant joins `keys`.
+priv fn constant_member(mut c: Compiler, kind: DeclKind, mut keys: Vec<u32>) fails { Error } {
+    let at = c.tok.start
+    let is_name = c.tok.kind == .Ident
+    let name = c.name()
+    let key = c.property_key()?
+    keys.push(key)
+    if c.eat(":")? {
+        bind_element(mut c, kind, .Field(key))?
+        return
+    }
+    c.emit_u16(.GetField, key)
+    if !is_name { fail c.unexpected() }
+    // The engine names every shorthand `eval` or `arguments` a destructuring target.
+    if !c.sloppy() && strict_reserved(name) { fail c.err(c.tok.start, "invalid destructuring target") }
+    // ECMA-262 14.3.3 and 13.15.5: a shorthand binds an identifier, never a
+    // reserved word, and `await` only where it is no keyword.
+    if c.reserved_name(name) || (name == AWAIT && c.await_reserved()) {
+        fail c.err(at, "invalid destructuring target")
+    }
+    c.default_value(name)?
+    if kind == .Assign {
+        c.store(.Name(NameRef { name, at }))?
+        c.emit(.Pop)
+    } else {
+        bind_name(mut c, name, kind, at)?
+    }
+}
+
+/// A property name: an identifier, string, or number, as a string constant.
+pub fn Compiler.property_key(mut c: Compiler) -> u32 fails { Error } {
+    let id = match c.tok.kind {
+        .Ident | .EscapedIdent => c.name(),
+        .String => c.string_value()?,
+        .Number => c.number_key()?,
+        .BigInt => c.bigint_key()?,
+        _ => fail c.unexpected(),
+    }
+    let key = c.text_const(id)?
+    c.advance()?
+    key
+}
