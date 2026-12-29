@@ -198,7 +198,6 @@ pub fn exec(
             if (f.span) |span| {
                 // The matcher spends a step on the repetition and one on the match.
                 if (steps.* < 2) return .out_of_steps;
-                assert(captures.len == 2);
                 const cap = at + @min(span.max, subject.len - at);
                 var end = at;
                 while (end < cap and f.set.isSet(bytes[end])) end += 1;
@@ -206,6 +205,8 @@ pub fn exec(
                     steps.* -= 2;
                     captures[0] = @intCast(at);
                     captures[1] = @intCast(end);
+                    // A group repeated zero times has no code, so the program may still count it.
+                    @memset(captures[2..], -1);
                     return .match;
                 }
                 steps.* -= 1;

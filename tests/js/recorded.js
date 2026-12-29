@@ -292,3 +292,21 @@ p(brace, quote, turns, marks)
 //= for (let x = ] | SyntaxError
 //= for (var x = };;) {} | SyntaxError
 //= } | ' | 4 | {"]":1,"[}\\]\"]":"k","1]":2}
+//@ regexp-zero-repeat-groups
+// A group repeated zero times matches nothing and stays undefined (ECMA-262 22.2.2.3.1), and it
+// still counts as a group beside a pattern that is one repetition.
+for (const r of [/(x){0}a+/, /a+(x){0}/, /(x){0,0}?(y){0}[a-c]{2,3}/, /(?:(x)y){0}a+/, /(?=(x)){0}a+/, /(?!(x)){0}a+/, /(?<n>x){0}a+/d]) {
+  const m = r.exec('baaa')
+  p(String(r), m.index, m[0], m.length, m.slice(1).every((g) => g === undefined))
+}
+p('baaXa'.replace(/(x){0}a+/g, '[$1$&]'), 'baaXa'.split(/(x){0}a+/).map(String).join())
+p([...'baaXa'.matchAll(/(x){0}a+/g)].map((m) => m[0] + m[1]), /(x){0}a+/.exec('b'))
+//= /(x){0}a+/ | 1 | aaa | 2 | true
+//= /a+(x){0}/ | 1 | aaa | 2 | true
+//= /(x){0,0}?(y){0}[a-c]{2,3}/ | 0 | baa | 3 | true
+//= /(?:(x)y){0}a+/ | 1 | aaa | 2 | true
+//= /(?=(x)){0}a+/ | 1 | aaa | 2 | true
+//= /(?!(x)){0}a+/ | 1 | aaa | 2 | true
+//= /(?<n>x){0}a+/d | 1 | aaa | 2 | true
+//= b[aa]X[a] | b,undefined,X,undefined,
+//= ["aaundefined","aundefined"] | null
