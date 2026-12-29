@@ -1,0 +1,1209 @@
+// Ports src/python/seq.zig at 540b43a6.
+//
+// Sequences and sets on the native path: subscripts and slices of lists, tuples, strings,
+// bytes and ranges, concatenation and repetition, membership, and the set algebra in the
+// order CPython's `setobject.c` builds its tables.
+namespace python.seq
+
+priv fn kind_of(vm: python.Vm, v: python.Value) -> Option<python.Kind> {
+    if !v.is_ref() {
+        return .None
+    }
+    .Some(vm.heap.kind(v.as_ref()))
+}
+
+pub fn new_bytes(mut vm: python.Vm, data: [u8]) -> python.Value fails { python.Error } {
+    let off = vm.heap.new_raw(.Bytes, vm.class(.Bytes), data.len().to_u32())?
+    vm.heap.put_bytes(vm.heap.data(off), data)
+    python.ref(off)
+}
+
+/// A bytes cell of `n` zero bytes for the caller to fill.
+pub fn new_bytes_len(mut vm: python.Vm, n: u64) -> python.Value fails { python.Error } {
+    if n > 4294967231 {
+        fail vm.raise_msg(.MemoryError, b"")
+    }
+    python.ref(vm.heap.new_raw(.Bytes, vm.class(.Bytes), n.to_u32())?)
+}
+
+pub fn new_bytearray(mut vm: python.Vm, cls: u32, data: [u8]) -> python.Value fails { python.Error } {
+    let buf = if data.len() == 0 { python.NONE } else { {
+            let r = vm.heap.new_raw(.Raw, 0, data.len().to_u32())?
+            vm.heap.put_bytes(vm.heap.data(r), data)
+            python.ref(r)
+        } }
+    // An instance of a subclass keeps its instance dict in a last cell, as a list's does.
+    let extra_dict = cls != vm.class(.Bytearray)
+    let ba = vm.heap.alloc_values(.Bytearray, cls, if extra_dict { 4 } else { 3 }, python.NONE)?
+    vm.heap.set(ba, 0, python.int(data.len().to_i64()))
+    vm.heap.set(ba, 1, buf)
+    if extra_dict {
+        vm.heap.set_flags(ba, vm.heap.flags(ba) | python.HAS_DICT)
+    }
+    assert vm.heap.values(ba).n >= 3
+    python.ref(ba)
+}
+
+/// Grows a bytearray's buffer to hold `need` bytes.
+pub fn bytearray_reserve(mut vm: python.Vm, ba: u32, need: u64) fails { python.Error } {
+    let buf = vm.heap.get(ba, 1)
+    let cap = if buf == python.NONE { 0 } else { vm.heap.data(buf.as_ref()).n }
+    if need <= cap.to_u64() {
+        return
+    }
+    let grown = need + (need >> 3) + 8
+    if grown > 4294967231 {
+        fail vm.raise_msg(.MemoryError, b"")
+    }
+    let r = vm.heap.new_raw(.Raw, 0, grown.to_u32())?
+    let old = bytes_of(vm, python.ref(ba))
+    vm.heap.copy_span(vm.heap.data(r).sub(0, old.n), old)
+    vm.heap.set(ba, 1, python.ref(r))
+}
+
+pub fn bytearray_set_len(mut vm: python.Vm, ba: u32, n: u64) {
+    vm.heap.set(ba, 0, python.int(n.to_i64()))
+}
+
+pub fn bytearray_extend(mut vm: python.Vm, ba: u32, other: python.Value) fails { python.Error } {
+    let n = bytes_of(vm, python.ref(ba)).n
+    let m = bytes_of(vm, other).n
+    if m == 0 {
+        return
+    }
+    bytearray_reserve(mut vm, ba, (n + m).to_u64())?
+    let src = bytes_of(vm, other)
+    let dst = vm.heap.data(vm.heap.get(ba, 1).as_ref())
+    vm.heap.copy_span(dst.sub(n, n + m), src)
+    bytearray_set_len(mut vm, ba, (n + m).to_u64())
+}
+
+pub fn bytes_concat(mut vm: python.Vm, a: python.Value, b: python.Value) -> python.Value fails { python.Error } {
+    let n = bytes_of(vm, a).n + bytes_of(vm, b).n
+    if kind_of(vm, a) == .Some(.Bytearray) {
+        let out = new_bytearray(mut vm, vm.class(.Bytearray), b"")?
+        bytearray_reserve(mut vm, out.as_ref(), n.to_u64())?
+        bytearray_extend(mut vm, out.as_ref(), a)?
+        bytearray_extend(mut vm, out.as_ref(), b)?
+        return out
+    }
+    let out = new_bytes_len(mut vm, n.to_u64())?
+    let d = vm.heap.data(out.as_ref())
+    let x = bytes_of(vm, a)
+    vm.heap.copy_span(d.sub(0, x.n), x)
+    vm.heap.copy_span(d.from(x.n), bytes_of(vm, b))
+    out
+}
+
+pub fn bytes_repeat(mut vm: python.Vm, a: python.Value, count: i64) -> python.Value fails { python.Error } {
+    let n: u64 = if count < 0 { 0 } else { count.to_u64() }
+    let unit = bytes_of(vm, a).n
+    // An exact bytes object repeated once is itself, as CPython returns it.
+    if n == 1 && kind_of(vm, a) == .Some(.Bytes) && python.object.class_of(vm, a) == vm.class(.Bytes) {
+        return a
+    }
+    let total = match try unit.to_u64().checked_mul(n) {
+        .Ok(v) => v,
+        .Err(_) => fail vm.raise_msg(.MemoryError, b""),
+    }
+    let is_array = kind_of(vm, a) == .Some(.Bytearray)
+    let out = if is_array { new_bytearray(mut vm, vm.class(.Bytearray), b"")? } else { new_bytes_len(mut vm, total)? }
+    if is_array {
+        bytearray_reserve(mut vm, out.as_ref(), total)?
+    }
+    let d = if is_array { if total == 0 { python.NO_BYTES } else { vm.heap.data(vm.heap.get(out.as_ref(), 1).as_ref()) } } else { vm.heap.data(out.as_ref()) }
+    let src = bytes_of(vm, a)
+    let i: u64 = 0
+    while i < n {
+        vm.heap.copy_span(d.sub((i * unit.to_u64()).to_u32(), ((i + 1) * unit.to_u64()).to_u32()), src)
+        i += 1
+    }
+    if is_array {
+        bytearray_set_len(mut vm, out.as_ref(), total)
+    }
+    out
+}
+
+pub fn write_bytes_repr(mut b: python.text.Buf, data: [u8]) fails { python.Error } {
+    let has_single = false
+    let has_double = false
+    for i1: u64 in 0..data.len() {
+        let c = data[i1]
+        if c == '\'' {
+            has_single = true
+        }
+        if c == '"' {
+            has_double = true
+        }
+    }
+    let q: u8 = if has_single && !has_double { '"' } else { '\'' }
+    b.byte('b')
+    b.byte(q)
+    for i2: u64 in 0..data.len() {
+        let c = data[i2]
+        match c {
+            '\\' => {
+                b.add(b"\\\\")
+            },
+            '\n' => {
+                b.add(b"\\n")
+            },
+            '\r' => {
+                b.add(b"\\r")
+            },
+            '\t' => {
+                b.add(b"\\t")
+            },
+            _ => {
+                if c == q {
+                    b.byte('\\')
+                    b.byte(c)
+                } else if c < 0x20 || c >= 0x7f {
+                    let msg3 = python.cat([b"\\x", python.digits(c.to_u64(), 16, 2)])
+                    b.add(msg3)
+                } else {
+                    b.byte(c)
+                }
+            },
+        }
+    }
+    b.byte(q)
+}
+
+// Repetition and concatenation.
+
+pub fn repeat_str(mut vm: python.Vm, s: python.Value, count: i64) -> python.Value fails { python.Error } {
+    let n: u64 = if count < 0 { 0 } else { count.to_u64() }
+    let unit = python.text.slice(vm, s).n
+    if n == 0 || unit == 0 {
+        return python.text.new_str(mut vm, b"")?
+    }
+    if n == 1 && python.text.is_exact_str(vm, s) {
+        return s
+    }
+    let total = match try unit.to_u64().checked_mul(n) {
+        .Ok(v) => v,
+        .Err(_) => fail vm.raise_msg(.OverflowError, b"repeated string is too long"),
+    }
+    if total > 4294967231 {
+        fail vm.raise_msg(.MemoryError, b"")
+    }
+    let chars = python.text.len(vm, s).to_u64() * n
+    let cell = vm.heap.alloc(.Str, vm.class(.Str), (40 + total).to_u32())?
+    let st = cell
+    vm.heap.set_str_len(st, total.to_u32())
+    vm.heap.set_chars(st, chars.to_u32())
+    vm.heap.set_hash(st, 0)
+    let out = vm.heap.text(cell)
+    let src = python.text.slice(vm, s)
+    let i: u64 = 0
+    while i < n {
+        vm.heap.copy_span(out.sub((i * unit.to_u64()).to_u32(), ((i + 1) * unit.to_u64()).to_u32()), src)
+        i += 1
+    }
+    python.ref(cell)
+}
+
+pub fn concat(mut vm: python.Vm, a: python.Value, b: python.Value) -> python.Value fails { python.Error } {
+    let na = python.must(python.coll.fast_items(vm, a)?).n
+    let nb = python.must(python.coll.fast_items(vm, b)?).n
+    if kind_of(vm, a) == .Some(.Tuple) {
+        if nb == 0 && python.object.class_of(vm, a) == vm.class(.Tuple) {
+            return a
+        }
+        if na == 0 && python.object.class_of(vm, b) == vm.class(.Tuple) {
+            return b
+        }
+        let t = vm.heap.alloc_values(.Tuple, vm.class(.Tuple), na + nb, python.NONE)?
+        let v = vm.heap.values(t)
+        vm.heap.copy_vals(v.sub(0, na), python.must(python.coll.fast_items(vm, a)?))
+        vm.heap.copy_vals(v.from(na), python.must(python.coll.fast_items(vm, b)?))
+        return python.ref(t)
+    }
+    let l = python.coll.new_list(mut vm, python.Vals { at: 0, n: 0 })?
+    // An empty list has no item array to copy into.
+    if na + nb == 0 {
+        return l
+    }
+    python.coll.list_reserve(mut vm, l.as_ref(), na + nb)?
+    let arr = vm.heap.values(vm.heap.get(l.as_ref(), python.coll.L_ITEMS).as_ref())
+    vm.heap.copy_vals(arr.sub(0, na), python.must(python.coll.fast_items(vm, a)?))
+    vm.heap.copy_vals(arr.sub(na, na + nb), python.must(python.coll.fast_items(vm, b)?))
+    vm.heap.set(l.as_ref(), python.coll.L_LEN, python.int((na + nb).to_i64()))
+    l
+}
+
+pub fn repeat(mut vm: python.Vm, a: python.Value, count: i64) -> python.Value fails { python.Error } {
+    let n: u64 = if count < 0 { 0 } else { count.to_u64() }
+    let unit = python.must(python.coll.fast_items(vm, a)?).n
+    let total = match try unit.to_u64().checked_mul(n) {
+        .Ok(v) => v,
+        .Err(_) => fail vm.raise_msg(.MemoryError, b""),
+    }
+    if total > 536870903 {
+        fail vm.raise_msg(.MemoryError, b"")
+    }
+    if kind_of(vm, a) == .Some(.Tuple) {
+        if n == 1 && python.object.class_of(vm, a) == vm.class(.Tuple) {
+            return a
+        }
+        if total == 0 {
+            return python.object.new_tuple(mut vm, python.Vals { at: 0, n: 0 })?
+        }
+        let t = vm.heap.alloc_values(.Tuple, vm.class(.Tuple), total.to_u32(), python.NONE)?
+        let v = vm.heap.values(t)
+        let src = python.must(python.coll.fast_items(vm, a)?)
+        let i: u64 = 0
+        while i < n {
+            vm.heap.copy_vals(v.sub((i * unit.to_u64()).to_u32(), ((i + 1) * unit.to_u64()).to_u32()), src)
+            i += 1
+        }
+        return python.ref(t)
+    }
+    let l = python.coll.new_list(mut vm, python.Vals { at: 0, n: 0 })?
+    if total == 0 {
+        return l
+    }
+    python.coll.list_reserve(mut vm, l.as_ref(), total.to_u32())?
+    let arr = vm.heap.values(vm.heap.get(l.as_ref(), python.coll.L_ITEMS).as_ref())
+    let src = python.must(python.coll.fast_items(vm, a)?)
+    let i: u64 = 0
+    while i < n {
+        vm.heap.copy_vals(arr.sub((i * unit.to_u64()).to_u32(), ((i + 1) * unit.to_u64()).to_u32()), src)
+        i += 1
+    }
+    vm.heap.set(l.as_ref(), python.coll.L_LEN, python.int(total.to_i64()))
+    l
+}
+
+/// Repeats bytearray `ba` `count` times in place, as `*=` does.
+pub fn bytearray_repeat_in_place(mut vm: python.Vm, ba: u32, count: i64) fails { python.Error } {
+    let n: u64 = if count < 0 { 0 } else { count.to_u64() }
+    let unit = bytes_of(vm, python.ref(ba)).n
+    let total = match try unit.to_u64().checked_mul(n) {
+        .Ok(v) => v,
+        .Err(_) => fail vm.raise_msg(.MemoryError, b""),
+    }
+    if total > 4294967231 {
+        fail vm.raise_msg(.MemoryError, b"")
+    }
+    if total == 0 {
+        return bytearray_set_len(mut vm, ba, 0)
+    }
+    bytearray_reserve(mut vm, ba, total)?
+    let d = vm.heap.data(vm.heap.get(ba, 1).as_ref())
+    let i: u64 = 1
+    while i < n {
+        vm.heap.copy_span(d.sub((i * unit.to_u64()).to_u32(), ((i + 1) * unit.to_u64()).to_u32()), d.sub(0, unit))
+        i += 1
+    }
+    bytearray_set_len(mut vm, ba, total)
+    assert bytes_of(vm, python.ref(ba)).n.to_u64() == total
+}
+
+pub fn list_repeat_in_place(mut vm: python.Vm, l: u32, count: i64) fails { python.Error } {
+    let n: u64 = if count < 0 { 0 } else { count.to_u64() }
+    let unit = python.coll.list_len(vm, l)
+    if n == 0 {
+        return python.coll.list_set_len(mut vm, l, 0)
+    }
+    let total = match try unit.to_u64().checked_mul(n) {
+        .Ok(v) => v,
+        .Err(_) => fail vm.raise_msg(.MemoryError, b""),
+    }
+    if total > 536870903 {
+        fail vm.raise_msg(.MemoryError, b"")
+    }
+    // An empty list stays empty, and has no item array to copy within.
+    if total == 0 {
+        return
+    }
+    python.coll.list_reserve(mut vm, l, total.to_u32())?
+    let arr = vm.heap.values(vm.heap.get(l, python.coll.L_ITEMS).as_ref())
+    let i: u64 = 1
+    while i < n {
+        vm.heap.copy_vals(arr.sub((i * unit.to_u64()).to_u32(), ((i + 1) * unit.to_u64()).to_u32()), arr.sub(0, unit))
+        i += 1
+    }
+    vm.heap.set(l, python.coll.L_LEN, python.int(total.to_i64()))
+}
+
+// Indices and slices.
+
+/// An index from an int or bool, or null for other types. A huge int raises IndexError.
+pub fn index_arg(mut vm: python.Vm, k: python.Value) -> Option<i64> fails { python.Error } {
+    if k.is_small() {
+        return .Some(k.as_small())
+    }
+    if k.is_bool() {
+        return .Some(python.bit(k == python.TRUE).to_i64())
+    }
+    if !python.num.is_int(vm, k) {
+        return .None
+    }
+    match python.num.to_i64(vm, k) {
+        .Some(v) => .Some(v),
+        .None => fail vm.raise_msg(.IndexError, b"cannot fit 'int' into an index-sized integer"),
+    }
+}
+
+@derive(Copy)
+pub struct Range {
+    start: i64
+    stop: i64
+    step: i64
+    len: u64
+}
+
+priv fn slice_bound(mut vm: python.Vm, v: python.Value) -> Option<i64> fails { python.Error } {
+    if v == python.NONE {
+        return .None
+    }
+    // Bounds clamp to half the i64 range, as CPython clamps to `PY_SSIZE_T_MAX`, so negating
+    // a step or adding a length cannot overflow.
+    let limit: i64 = 4611686018427387903
+    if v.is_small() {
+        return .Some(std.num.clamp(v.as_small(), -limit, limit))
+    }
+    if v.is_bool() {
+        return .Some(python.bit(v == python.TRUE).to_i64())
+    }
+    if python.num.is_int(vm, v) {
+        let x = match python.num.to_i64(vm, v) {
+            .Some(v) => v,
+            .None => if python.num.is_negative(vm, v) { -limit } else { limit },
+        }
+        return .Some(std.num.clamp(x, -limit, limit))
+    }
+    fail vm.type_error(b"slice indices must be integers or have an __index__ method")
+}
+
+/// The indices a slice selects from a sequence of `n` items, as `PySlice_AdjustIndices`.
+pub fn slice_indices(mut vm: python.Vm, slice_off: u32, n: u64) -> Range fails { python.Error } {
+    let f = vm.heap.values(slice_off)
+    let step = match slice_bound(mut vm, vm.heap.at(f, 2))? {
+        .Some(v) => v,
+        .None => 1,
+    }
+    if step == 0 {
+        fail vm.raise_msg(.ValueError, b"slice step cannot be zero")
+    }
+    let start = slice_bound(mut vm, vm.heap.at(f, 0))?
+    let stop = slice_bound(mut vm, vm.heap.at(f, 1))?
+    adjust_indices(start, stop, step, n)
+}
+
+/// The indices of a slice with bounds `start` and `stop`, null for None, and a step that is
+/// not zero, over `n` items. Each bound lies within half the i64 range, as `sliceBound`
+/// clamps it, so no sum overflows.
+pub fn adjust_indices(start_bound: Option<i64>, stop_bound: Option<i64>, step: i64, n: u64) -> Range {
+    assert step != 0
+    assert n <= 0x7fffffffffffffff
+    let length: i64 = n.to_i64()
+    let start: i64 = 0
+    let stop: i64 = 0
+    if start_bound is .Some(s) {
+        start = s
+        if start < 0 {
+            start += length
+            if start < 0 {
+                start = if step < 0 { -1 } else { 0 }
+            }
+        } else if start >= length {
+            start = if step < 0 { length - 1 } else { length }
+        }
+    } else {
+        start = if step < 0 { length - 1 } else { 0 }
+    }
+    if stop_bound is .Some(s) {
+        stop = s
+        if stop < 0 {
+            stop += length
+            if stop < 0 {
+                stop = if step < 0 { -1 } else { 0 }
+            }
+        } else if stop >= length {
+            stop = if step < 0 { length - 1 } else { length }
+        }
+    } else {
+        stop = if step < 0 { -1 } else { length }
+    }
+    let count: i64 = 0
+    if step < 0 {
+        if stop < start {
+            count = (start - stop - 1) / -step + 1
+        }
+    } else if start < stop {
+        count = (stop - start - 1) / step + 1
+    }
+    Range { start, stop, step, len: count.to_u64() }
+}
+
+priv fn is_slice(vm: python.Vm, k: python.Value) -> bool {
+    kind_of(vm, k) == .Some(.Slice)
+}
+
+priv fn normalize(mut vm: python.Vm, i: i64, n: u64, what: [u8]) -> u64 fails { python.Error } {
+    let length: i64 = n.to_i64()
+    let j = if i < 0 { i + length } else { i }
+    if j < 0 || j >= length {
+        let msg1 = python.cat([what, b" index out of range"])
+        fail vm.raise_fmt(.IndexError, msg1)
+    }
+    j.to_u64()
+}
+
+priv fn bad_index(mut vm: python.Vm, o: python.Value, k: python.Value) -> python.Error {
+    let msg1 = python.cat([vm.heap.view(python.object.type_name(vm, o)), b" indices must be integers or slices, not ", vm.heap.view(python.object.type_name(vm, k))])
+    vm.type_error(msg1)
+}
+
+/// `o[k]` for a builtin container, or null when Python must handle it.
+pub fn native_get_item(mut vm: python.Vm, o: python.Value, k: python.Value) -> Option<python.Value> fails { python.Error } {
+    let .Some(kind) = kind_of(vm, o) else { return .None }
+    match kind {
+        .List | .Tuple => {
+            let what = if kind == .List { b"list"[..] } else { b"tuple"[..] }
+            if index_arg(mut vm, k)? is .Some(i) {
+                let items = python.must(python.coll.fast_items(vm, o)?)
+                return .Some(vm.heap.at(items, normalize(mut vm, i, items.n.to_u64(), what)?.to_u32()))
+            }
+            if is_slice(vm, k) {
+                return .Some(slice_seq(mut vm, o, k.as_ref())?)
+            }
+            if !python.ops.is_builtin(vm, k) {
+                return .None
+            }
+            fail bad_index(mut vm, o, k)
+        },
+        .Str => {
+            if index_arg(mut vm, k)? is .Some(i) {
+                let n = python.text.len(vm, o)
+                let at = normalize(mut vm, i, n.to_u64(), b"string")?
+                let start = python.text.byte_offset(vm, o, at.to_u32())
+                let bytes = python.text.slice(vm, o)
+                return .Some(python.text.new_str_from_heap(mut vm, o, start, start + python.text.cp_len(vm.heap.byte(bytes, start.to_u32())))?)
+            }
+            if is_slice(vm, k) {
+                return .Some(slice_str(mut vm, o, k.as_ref())?)
+            }
+            if !python.ops.is_builtin(vm, k) {
+                return .None
+            }
+            let msg1 = python.cat([b"string indices must be integers, not '", vm.heap.view(python.object.type_name(vm, k)), b"'"])
+            fail vm.type_error(msg1)
+        },
+        .Bytes | .Bytearray => {
+            if index_arg(mut vm, k)? is .Some(i) {
+                let data = bytes_of(vm, o)
+                let what = if kind == .Bytes { b"index"[..] } else { b"bytearray index"[..] }
+                let length: i64 = data.n.to_i64()
+                let j = if i < 0 { i + length } else { i }
+                if j < 0 || j >= length {
+                    if kind == .Bytes {
+                        fail vm.raise_msg(.IndexError, b"index out of range")
+                    }
+                    let msg2 = python.cat([what, b" out of range"])
+                    fail vm.raise_fmt(.IndexError, msg2)
+                }
+                return .Some(python.int(vm.heap.byte(data, j.to_u32()).to_i64()))
+            }
+            if is_slice(vm, k) {
+                return .Some(slice_bytes(mut vm, o, k.as_ref())?)
+            }
+            if !python.ops.is_builtin(vm, k) {
+                return .None
+            }
+            let what = if kind == .Bytes { b"byte"[..] } else { b"bytearray"[..] }
+            let msg3 = python.cat([what, b" indices must be integers or slices, not ", vm.heap.view(python.object.type_name(vm, k))])
+            fail vm.type_error(msg3)
+        },
+        .Dict => {
+            let .Some(h) = python.ops.hash_of(mut vm, k)? else { return .None }
+            vm.eq_deferred = false
+            if python.coll.dict_get_hashed(mut vm, o.as_ref(), k, h)? is .Some(v) {
+                return .Some(v)
+            }
+            if vm.eq_deferred {
+                return .None
+            }
+            let v4 = vm.vals([k])
+            fail vm.raise_with(.KeyError, v4)
+        },
+        .Range => return range_get_item(mut vm, o, k)?,
+        .Class => return .None,
+        _ => return .None,
+    }
+}
+
+priv fn slice_seq(mut vm: python.Vm, o: python.Value, s: u32) -> python.Value fails { python.Error } {
+    let n = python.must(python.coll.fast_items(vm, o)?).n
+    let r = slice_indices(mut vm, s, n.to_u64())?
+    let out: python.Value = python.NONE
+    if kind_of(vm, o) == .Some(.Tuple) {
+        if r.step == 1 && r.len == n.to_u64() && python.object.class_of(vm, o) == vm.class(.Tuple) {
+            return o
+        }
+        if r.len == 0 {
+            return python.object.new_tuple(mut vm, python.Vals { at: 0, n: 0 })?
+        }
+        let t = vm.heap.alloc_values(.Tuple, vm.class(.Tuple), r.len.to_u32(), python.NONE)?
+        out = python.ref(t)
+        let dst = vm.heap.values(t)
+        let src = python.must(python.coll.fast_items(vm, o)?)
+        for j: u64 in 0..r.len {
+            vm.heap.put(dst, j.to_u32(), vm.heap.at(src, (r.start + j.to_i64() * r.step).to_u32()))
+        }
+        return out
+    }
+    let l = python.coll.new_list(mut vm, python.Vals { at: 0, n: 0 })?
+    if r.len == 0 {
+        return l
+    }
+    python.coll.list_reserve(mut vm, l.as_ref(), r.len.to_u32())?
+    let dst = vm.heap.values(vm.heap.get(l.as_ref(), python.coll.L_ITEMS).as_ref())
+    let src = python.must(python.coll.fast_items(vm, o)?)
+    for j: u64 in 0..r.len {
+        vm.heap.put(dst, j.to_u32(), vm.heap.at(src, (r.start + j.to_i64() * r.step).to_u32()))
+    }
+    vm.heap.set(l.as_ref(), python.coll.L_LEN, python.int(r.len.to_i64()))
+    l
+}
+
+priv fn slice_str(mut vm: python.Vm, o: python.Value, s: u32) -> python.Value fails { python.Error } {
+    let n = python.text.len(vm, o)
+    let r = slice_indices(mut vm, s, n.to_u64())?
+    if r.len == 0 {
+        return python.text.new_str(mut vm, b"")?
+    }
+    let bytes = python.text.slice(vm, o)
+    if r.step == 1 {
+        if r.len == n.to_u64() && python.text.is_exact_str(vm, o) {
+            return o
+        }
+        let ascii = bytes.n == n
+        let a: u64 = if ascii { r.start.to_u64() } else { python.text.offset_in(vm.heap.view(bytes), r.start.to_u32()) }
+        let b: u64 = if ascii { (r.start + r.len.to_i64()).to_u64() } else { a + python.text.offset_in(vm.heap.view(bytes.from(a.to_u32())), r.len.to_u32()) }
+        return python.text.new_str_from_heap(mut vm, o, a, b)?
+    }
+    let b = python.text.Buf.init(vm)
+    let ascii = bytes.n == n
+    for j: u64 in 0..r.len {
+        let ci: u64 = (r.start + j.to_i64() * r.step).to_u64()
+        let bytes_now = python.text.slice(vm, o)
+        let at = if ascii { ci } else { python.text.offset_in(vm.heap.view(bytes_now), ci.to_u32()) }
+        b.add(vm.heap.view(bytes_now.sub(at.to_u32(), (at + python.text.cp_len(vm.heap.byte(bytes_now, at.to_u32()))).to_u32())))
+    }
+    let r1 = b.to_str(mut vm)?
+    b.deinit()
+    r1
+}
+
+priv fn slice_bytes(mut vm: python.Vm, o: python.Value, s: u32) -> python.Value fails { python.Error } {
+    let n = bytes_of(vm, o).n
+    let r = slice_indices(mut vm, s, n.to_u64())?
+    let b = python.text.Buf.init(vm)
+    for j: u64 in 0..r.len {
+        b.byte(vm.heap.byte(bytes_of(vm, o), (r.start + j.to_i64() * r.step).to_u32()))
+    }
+    if kind_of(vm, o) == .Some(.Bytearray) {
+        let r1 = new_bytearray(mut vm, vm.class(.Bytearray), b.items())?
+        b.deinit()
+        return r1
+    }
+    let r2 = new_bytes(mut vm, b.items())?
+    b.deinit()
+    r2
+}
+
+priv fn range_get_item(mut vm: python.Vm, o: python.Value, k: python.Value) -> Option<python.Value> fails { python.Error } {
+    let f = vm.heap.values(o.as_ref())
+    if index_arg(mut vm, k)? is .Some(i) {
+        let .Some(start) = python.num.to_i64(vm, vm.heap.at(f, 0)) else { return .None }
+        let .Some(step) = python.num.to_i64(vm, vm.heap.at(f, 2)) else { return .None }
+        let .Some(n) = python.num.to_i64(vm, vm.heap.at(f, 3)) else { return .None }
+        let j = if i < 0 { i + n } else { i }
+        if j < 0 || j >= n {
+            fail vm.raise_msg(.IndexError, b"range object index out of range")
+        }
+        return .Some(python.num.from_i64(mut vm, start.wrapping_add(j.wrapping_mul(step)))?)
+    }
+    if is_slice(vm, k) {
+        let .Some(start) = python.num.to_i64(vm, vm.heap.at(f, 0)) else { return .None }
+        let .Some(step) = python.num.to_i64(vm, vm.heap.at(f, 2)) else { return .None }
+        let .Some(n) = python.num.to_i64(vm, vm.heap.at(f, 3)) else { return .None }
+        let r = slice_indices(mut vm, k.as_ref(), n.to_u64())?
+        // As CPython, the new stop comes from the slice's stop, not from its length.
+        return .Some(new_range(mut vm, start + r.start * step, start + r.stop * step, step * r.step)?)
+    }
+    if !python.ops.is_builtin(vm, k) {
+        return .None
+    }
+    let msg1 = python.cat([b"range indices must be integers or slices, not ", vm.heap.view(python.object.type_name(vm, k))])
+    fail vm.type_error(msg1)
+}
+
+/// The length of a range, which fits 64 bits without a sign for all bounds and steps.
+priv fn range_len(start: i64, stop: i64, step: i64) -> u64 {
+    assert step != 0
+    if step > 0 && start < stop { return (stop.to_u64().wrapping_sub(start.to_u64()) - 1) / python.abs(step) + 1 }
+    if step < 0 && start > stop { return (start.to_u64().wrapping_sub(stop.to_u64()) - 1) / python.abs(step) + 1 }
+    0
+}
+
+pub fn new_range(mut vm: python.Vm, start: i64, stop: i64, step: i64) -> python.Value fails { python.Error } {
+    let r = vm.heap.alloc_values(.Range, vm.class(.Range), 4, python.NONE)?
+    let f = vm.heap.values(r)
+    vm.heap.put(f, 0, python.num.from_i64(mut vm, start)?)
+    vm.heap.put(f, 1, python.num.from_i64(mut vm, stop)?)
+    vm.heap.put(f, 2, python.num.from_i64(mut vm, step)?)
+    let n = range_len(start, stop, step)
+    // A length past i64 stays as a big int, which `len()` then refuses as CPython does.
+    vm.heap.put(f, 3, if n <= 0x7fffffffffffffff { python.num.from_i64(mut vm, n.to_i64())? } else { python.num.from_u64(mut vm, n)? })
+    python.ref(r)
+}
+
+/// `o[k] = v` for a builtin container. Returns false when Python must handle it.
+pub fn native_set_item(mut vm: python.Vm, o: python.Value, k: python.Value, v: python.Value) -> bool fails { python.Error } {
+    let .Some(kind) = kind_of(vm, o) else { return false }
+    match kind {
+        .List => {
+            if index_arg(mut vm, k)? is .Some(i) {
+                let items = python.coll.list_items(vm, o.as_ref())
+                let at = match try normalize(mut vm, i, items.n.to_u64(), b"list assignment") {
+                    .Ok(v) => v,
+                    .Err(_) => fail vm.raise_msg(.IndexError, b"list assignment index out of range"),
+                }
+                vm.heap.put(items, at.to_u32(), v)
+                return true
+            }
+            if is_slice(vm, k) {
+                return list_set_slice(mut vm, o.as_ref(), k.as_ref(), v)?
+            }
+            if !python.ops.is_builtin(vm, k) {
+                return false
+            }
+            fail bad_index(mut vm, o, k)
+        },
+        .Dict => {
+            let .Some(h) = python.ops.hash_of(mut vm, k)? else { return false }
+            return python.coll.dict_set_if_native(mut vm, o.as_ref(), k, v, h)?
+        },
+        .Bytearray => {
+            if index_arg(mut vm, k)? is .Some(i) {
+                let data = bytes_of(vm, o)
+                let at = match try normalize(mut vm, i, data.n.to_u64(), b"bytearray") {
+                    .Ok(v) => v,
+                    .Err(_) => fail vm.raise_msg(.IndexError, b"bytearray index out of range"),
+                }
+                let b = byte_value(mut vm, v)?
+                vm.heap.put_byte(bytes_of(vm, o), at.to_u32(), b)
+                return true
+            }
+            return bytearray_set_slice(mut vm, o, k, v)?
+        },
+        .Tuple | .Str | .Bytes | .Range | .Frozenset => {
+            let msg1 = python.cat([b"'", vm.heap.view(python.object.type_name(vm, o)), b"' object does not support item assignment"])
+            fail vm.type_error(msg1)
+        },
+        _ => return false,
+    }
+}
+
+/// `ba[start:stop] = data` natively when the bounds are small ints or None, the step is 1,
+/// and `data` is a bytes or another bytearray, as a stream's writes assign. Returns false
+/// and changes nothing for every other case, which the prelude's `_ba_setitem` handles.
+pub fn bytearray_set_slice(mut vm: python.Vm, ba_v: python.Value, key: python.Value, data: python.Value) -> bool fails { python.Error } {
+    if !key.is_ref() || vm.heap.kind(key.as_ref()) != .Slice {
+        return false
+    }
+    if !data.is_ref() || data == ba_v {
+        return false
+    }
+    let data_kind = vm.heap.kind(data.as_ref())
+    if data_kind != .Bytes && data_kind != .Bytearray {
+        return false
+    }
+    let f = vm.heap.values(key.as_ref())
+    let xs2 = f.sub(0, 3)
+    for i1: u32 in 0..xs2.n {
+        let bound = vm.heap.at(xs2, i1)
+        if bound != python.NONE && !bound.is_small() {
+            return false
+        }
+    }
+    if vm.heap.at(f, 2) != python.NONE && vm.heap.at(f, 2).as_small() != 1 {
+        return false
+    }
+    let target = ba_v.as_ref()
+    if vm.heap.kind(target) != .Bytearray {
+        return false
+    }
+    let n = bytes_of(vm, ba_v).n
+    let start_bound: Option<i64> = if vm.heap.at(f, 0) == python.NONE { .None } else { .Some(vm.heap.at(f, 0).as_small()) }
+    let stop_bound: Option<i64> = if vm.heap.at(f, 1) == python.NONE { .None } else { .Some(vm.heap.at(f, 1).as_small()) }
+    let r = adjust_indices(start_bound, stop_bound, 1, n.to_u64())
+    let start: u64 = r.start.to_u64()
+    let stop: u64 = std.num.max(r.start, r.stop).to_u64()
+    assert stop <= n.to_u64()
+    let m = bytes_of(vm, data).n
+    let len = n.to_u64() - (stop - start) + m.to_u64()
+    // The reserve is the only allocation, so a collection it needs reruns an unchanged call.
+    bytearray_reserve(mut vm, target, len)?
+    if len > 0 {
+        let d = vm.heap.data(vm.heap.get(target, 1).as_ref())
+        vm.heap.copy_span(d.sub((start + m.to_u64()).to_u32(), len.to_u32()), d.sub(stop.to_u32(), n))
+        vm.heap.copy_span(d.sub(start.to_u32(), (start + m.to_u64()).to_u32()), bytes_of(vm, data))
+    }
+    bytearray_set_len(mut vm, target, len)
+    true
+}
+
+pub fn byte_value(mut vm: python.Vm, v: python.Value) -> u8 fails { python.Error } {
+    if python.num.is_int(vm, v) && !v.is_small() && !v.is_bool() && python.num.to_i64(vm, v).is_none() {
+        fail vm.raise_msg(.ValueError, b"byte must be in range(0, 256)")
+    }
+    let .Some(i) = index_arg(mut vm, v)? else { { let msg1 = python.cat([b"'", vm.heap.view(python.object.type_name(vm, v)), b"' object cannot be interpreted as an integer"])
+            fail vm.type_error(msg1) } }
+    if i < 0 || i > 255 {
+        fail vm.raise_msg(.ValueError, b"byte must be in range(0, 256)")
+    }
+    i.to_u8()
+}
+
+priv fn list_set_slice(mut vm: python.Vm, l: u32, s: u32, v: python.Value) -> bool fails { python.Error } {
+    let .Some(src_items) = python.coll.iter_items(mut vm, v)? else { return false }
+    let n = python.coll.list_len(vm, l)
+    let r = slice_indices(mut vm, s, n.to_u64())?
+    let m: u32 = src_items.n
+    // Copy the source first: it may be the list itself.
+    let copy_ = python.object.new_tuple(mut vm, src_items)?
+    if r.step != 1 {
+        if m.to_u64() != r.len {
+            let msg1 = python.cat([b"attempt to assign sequence of size ", python.dec(m.to_u64()), b" to extended slice of size ", python.dec(r.len)])
+            fail vm.raise_fmt(.ValueError, msg1)
+        }
+        let items = python.coll.list_items(vm, l)
+        let src = python.object.tuple_items(vm, copy_.as_ref())
+        for j: u64 in 0..r.len {
+            vm.heap.put(items, (r.start + j.to_i64() * r.step).to_u32(), vm.heap.at(src, j.to_u32()))
+        }
+        return true
+    }
+    let lo: u32 = r.start.to_u32()
+    let hi: u32 = std.num.max(r.start, r.stop).to_u32()
+    let new_len = n - (hi - lo) + m
+    // An empty list may have no items cell yet, and an empty assignment needs none.
+    if n == 0 && m == 0 {
+        return true
+    }
+    python.coll.list_reserve(mut vm, l, new_len)?
+    let arr = vm.heap.values(vm.heap.get(l, python.coll.L_ITEMS).as_ref())
+    if m > hi - lo {
+        vm.heap.copy_vals(arr.sub(lo + m, new_len), arr.sub(hi, n))
+    } else if m < hi - lo {
+        vm.heap.copy_vals(arr.sub(lo + m, new_len), arr.sub(hi, n))
+    }
+    vm.heap.copy_vals(arr.sub(lo, lo + m), python.object.tuple_items(vm, copy_.as_ref()))
+    if new_len < n {
+        vm.heap.fill_vals(arr.sub(new_len, n), python.NONE)
+    }
+    vm.heap.set(l, python.coll.L_LEN, python.int(new_len.to_i64()))
+    true
+}
+
+/// `del o[k]` for a builtin container. Returns false when Python must handle it.
+pub fn native_del_item(mut vm: python.Vm, o: python.Value, k: python.Value) -> bool fails { python.Error } {
+    let .Some(kind) = kind_of(vm, o) else { return false }
+    match kind {
+        .List => {
+            let l = o.as_ref()
+            if index_arg(mut vm, k)? is .Some(i) {
+                let n = python.coll.list_len(vm, l)
+                let at: u32 = (match try normalize(mut vm, i, n.to_u64(), b"list assignment") {
+                        .Ok(v) => v,
+                        .Err(_) => fail vm.raise_msg(.IndexError, b"list assignment index out of range"),
+                    }).to_u32()
+                let arr = python.coll.list_items(vm, l)
+                vm.heap.copy_vals(arr.sub(at, n - 1), arr.sub(at + 1, n))
+                python.coll.list_set_len(mut vm, l, n - 1)
+                return true
+            }
+            if is_slice(vm, k) {
+                let n = python.coll.list_len(vm, l)
+                let r = slice_indices(mut vm, k.as_ref(), n.to_u64())?
+                if r.len == 0 {
+                    return true
+                }
+                let arr = python.coll.list_items(vm, l)
+                let w: u32 = 0
+                let idx: u32 = 0
+                let next_del: i64 = if r.step > 0 { r.start } else { r.start + (r.len - 1).to_i64() * r.step }
+                let astep: i64 = python.abs(r.step).to_i64()
+                let deleted: u64 = 0
+                while idx < n {
+                    if deleted < r.len && idx.to_i64() == next_del {
+                        deleted += 1
+                        next_del = next_del.saturating_add(astep)
+                        idx += 1
+                        continue
+                    }
+                    vm.heap.put(arr, w, vm.heap.at(arr, idx))
+                    w += 1
+                    idx += 1
+                }
+                python.coll.list_set_len(mut vm, l, w)
+                return true
+            }
+            if !python.ops.is_builtin(vm, k) {
+                return false
+            }
+            fail bad_index(mut vm, o, k)
+        },
+        .Dict => {
+            let .Some(h) = python.ops.hash_of(mut vm, k)? else { return false }
+            vm.eq_deferred = false
+            if !python.coll.dict_delete_hashed(mut vm, o.as_ref(), k, h)? {
+                if vm.eq_deferred {
+                    return false
+                }
+                let v1 = vm.vals([k])
+                fail vm.raise_with(.KeyError, v1)
+            }
+            return true
+        },
+        .Bytearray => {
+            if index_arg(mut vm, k)? is .Some(i) {
+                let data = bytes_of(vm, o)
+                let at = match try normalize(mut vm, i, data.n.to_u64(), b"bytearray") {
+                    .Ok(v) => v,
+                    .Err(_) => fail vm.raise_msg(.IndexError, b"bytearray index out of range"),
+                }
+                vm.heap.copy_span(data.sub(at.to_u32(), data.n - 1), data.from((at + 1).to_u32()))
+                bytearray_set_len(mut vm, o.as_ref(), (data.n - 1).to_u64())
+                return true
+            }
+            return false
+        },
+        .Tuple | .Str | .Bytes | .Range => {
+            let msg2 = python.cat([b"'", vm.heap.view(python.object.type_name(vm, o)), b"' object doesn't support item deletion"])
+            fail vm.type_error(msg2)
+        },
+        _ => return false,
+    }
+}
+
+/// The kinds of tuple items that `tupleLess` orders without Python: ints, bools and floats
+/// other than NaN, which compare exactly as floats since a small int has 44 bits, and exact
+/// strs, which compare by code point as their UTF-8 bytes do.
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum ScalarKind {
+    Num
+    Str
+}
+
+const SCALAR_KIND_ALL: [ScalarKind; 2] = [.Num, .Str]
+
+/// The ScalarKind whose tag is `i`.
+pub fn scalar_kind_at(i: u32) -> ScalarKind { SCALAR_KIND_ALL[i] }
+
+/// The kind of a tuple item that `tupleLess` orders natively, or null.
+pub fn scalar_kind(vm: python.Vm, v: python.Value) -> Option<ScalarKind> {
+    if v.is_small() || v.is_bool() {
+        return .Some(.Num)
+    }
+    if v.is_float() {
+        return if v.as_float().is_nan() { .None } else { .Some(.Num) }
+    }
+    if python.text.is_exact_str(vm, v) {
+        return .Some(.Str)
+    }
+    .None
+}
+
+/// Whether `v` is an exact tuple, which no `__lt__` or `__eq__` override can reach.
+pub fn is_exact_tuple(vm: python.Vm, v: python.Value) -> bool {
+    if !v.is_ref() {
+        return false
+    }
+    vm.heap.kind(v.as_ref()) == .Tuple && python.object.class_of(vm, v) == vm.class(.Tuple)
+}
+
+/// A small int, bool or float as an `f64`, as `tupleLess` compares numbers of one kind.
+pub fn scalar_num(v: python.Value) -> f64 {
+    assert !v.is_ref()
+    if v.is_float() {
+        return v.as_float()
+    }
+    if v.is_bool() {
+        return if v == python.TRUE { 1.0 } else { 0.0 }
+    }
+    v.as_small().to_f64()
+}
+
+/// `x < y` for two exact tuples, as CPython's tuple comparison decides it: the first pair of
+/// items that differ under `==` decides by `<`, and else the shorter tuple is less. Returns
+/// null when a compared pair is not two scalars of one `ScalarKind`, so Python must decide.
+/// No pair of these scalars runs Python code or raises, so the order has no side effects.
+pub fn tuple_less(vm: python.Vm, x: python.Value, y: python.Value) -> Option<bool> {
+    assert is_exact_tuple(vm, x)
+    assert is_exact_tuple(vm, y)
+    let xs = python.object.tuple_items(vm, x.as_ref())
+    let ys = python.object.tuple_items(vm, y.as_ref())
+    let n = std.num.min(xs.n, ys.n)
+    let xs2 = xs.sub(0, n)
+    let xs3 = ys.sub(0, n)
+    for i1: u32 in 0..xs2.n {
+        let a = vm.heap.at(xs2, i1)
+        let b = vm.heap.at(xs3, i1)
+        let .Some(ka) = scalar_kind(vm, a) else { return .None }
+        if scalar_kind(vm, b) != .Some(ka) {
+            return .None
+        }
+        if ka == .Str {
+            let o = std.bytes.cmp(vm.heap.view(vm.heap.text(a.as_ref())), vm.heap.view(vm.heap.text(b.as_ref())))
+            if o != .Equal {
+                return .Some(o == .Less)
+            }
+            continue
+        }
+        if a.is_small() && b.is_small() {
+            if a.as_small() != b.as_small() {
+                return .Some(a.as_small() < b.as_small())
+            }
+            continue
+        }
+        let fa = scalar_num(a)
+        let fb = scalar_num(b)
+        if fa != fb {
+            return .Some(fa < fb)
+        }
+    }
+    .Some(xs.n < ys.n)
+}
+
+/// `item in container` for a builtin container, or null when Python must decide.
+pub fn native_contains(mut vm: python.Vm, container: python.Value, item: python.Value) -> Option<bool> fails { python.Error } {
+    let .Some(kind) = kind_of(vm, container) else { return .None }
+    match kind {
+        .List | .Tuple => {
+            let i: u64 = 0
+            loop {
+                let items = python.must(python.coll.fast_items(vm, container)?)
+                if i >= items.n.to_u64() {
+                    return .Some(false)
+                }
+                if vm.heap.at(items, i.to_u32()) == item {
+                    return .Some(true)
+                }
+                let .Some(eq) = python.ops.eq_native(mut vm, vm.heap.at(items, i.to_u32()), item)? else { return .None }
+                if eq {
+                    return .Some(true)
+                }
+                i += 1
+            }
+        },
+        .Str => {
+            if !python.text.is_str(vm, item) {
+                let msg1 = python.cat([b"'in <string>' requires string as left operand, not ", vm.heap.view(python.object.type_name(vm, item))])
+                fail vm.type_error(msg1)
+            }
+            return .Some(python.search.find(vm.heap.view(python.text.slice(vm, container)), vm.heap.view(python.text.slice(vm, item)), 0).is_some())
+        },
+        .Bytes | .Bytearray => {
+            let data = bytes_of(vm, container)
+            if python.num.is_int(vm, item) && !item.is_small() && !item.is_bool() && python.num.to_i64(vm, item).is_none() {
+                fail vm.raise_msg(.ValueError, b"byte must be in range(0, 256)")
+            }
+            if index_arg(mut vm, item)? is .Some(b) {
+                if b < 0 || b > 255 {
+                    fail vm.raise_msg(.ValueError, b"byte must be in range(0, 256)")
+                }
+                return .Some(std.bytes.find_byte_opt(vm.heap.view(data), b.to_u8()).is_some())
+            }
+            let ik = kind_of(vm, item)
+            if ik == .Some(.Bytes) || ik == .Some(.Bytearray) {
+                return .Some(python.search.find(vm.heap.view(data), vm.heap.view(bytes_of(vm, item)), 0).is_some())
+            }
+            // An instance may export a buffer, which `bytes.__contains__` reads in Python.
+            if ik == .Some(.Instance) {
+                return .None
+            }
+            let msg2 = python.cat([b"a bytes-like object is required, not '", vm.heap.view(python.object.type_name(vm, item)), b"'"])
+            fail vm.type_error(msg2)
+        },
+        .Dict => {
+            let .Some(h) = python.ops.hash_of(mut vm, item)? else { return .None }
+            vm.eq_deferred = false
+            if python.coll.dict_get_hashed(mut vm, container.as_ref(), item, h)?.is_some() {
+                return .Some(true)
+            }
+            return if vm.eq_deferred { .None } else { .Some(false) }
+        },
+        .Set | .Frozenset => {
+            if python.coll.set_python_keys(vm, container.as_ref()) {
+                return .None
+            }
+            let .Some(h) = match try python.ops.hash_of(mut vm, item) {
+                .Ok(v) => v,
+                .Err(e) => {
+                    // A set as a key of another set tests as a frozenset, as CPython does.
+                    if e == python.Error.Raise && kind_of(vm, item) == .Some(.Set) {
+                        vm.roots.exc = python.NONE
+                        let fs = frozen_copy(mut vm, item.as_ref())?
+                        let fh = python.must(python.ops.hash_of(mut vm, fs)?)
+                        return .Some(python.coll.set_find(mut vm, container.as_ref(), fs, fh)?.is_some())
+                    }
+                    fail e
+                },
+            } else { return .None }
+            return .Some(python.coll.set_find(mut vm, container.as_ref(), item, h)?.is_some())
+        },
+        .View => {
+            let which = vm.heap.get(container.as_ref(), 1).as_small()
+            let d = vm.heap.get(container.as_ref(), 0)
+            if which == 0 {
+                return native_contains(mut vm, d, item)?
+            }
+            return .None
+        },
+        .Range => {
+            if !(item.is_small() || item.is_bool() || kind_of(vm, item) == .Some(.Bigint)) {
+                return .None
+            }
+            let f = vm.heap.values(container.as_ref())
+            let .Some(start) = python.num.to_i64(vm, vm.heap.at(f, 0)) else { return .None }
+            let .Some(stop) = python.num.to_i64(vm, vm.heap.at(f, 1)) else { return .None }
+            let .Some(step) = python.num.to_i64(vm, vm.heap.at(f, 2)) else { return .None }
+            let .Some(x) = python.num.to_i64(vm, item) else { return .Some(false) }
+            if step > 0 && (x < start || x >= stop) {
+                return .Some(false)
+            }
+            if step < 0 && (x > start || x <= stop) {
+                return .Some(false)
+            }
+            return .Some((if step > 0 { x.to_u64().wrapping_sub(start.to_u64()) } else { start.to_u64().wrapping_sub(x.to_u64()) }) % python.abs(step) == 0)
+        },
+        _ => return .None,
+    }
+}
+
+pub fn frozen_copy(mut vm: python.Vm, s: u32) -> python.Value fails { python.Error } {
+    let out = python.coll.new_set_cls(mut vm, vm.class(.Frozenset), true, false)?
+    python.coll.set_merge(mut vm, out.as_ref(), s)?
+    out
+}
+
+// Set algebra.
+
+priv fn new_like(mut vm: python.Vm, a: python.Value) -> python.Value fails { python.Error } {
+    let frozen = kind_of(vm, a) == .Some(.Frozenset)
+    python.coll.new_set_cls(mut vm, vm.class(if frozen { .Frozenset } else { .Set }), frozen, false)?
+}
+
+pub fn set_op(mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value) -> Option<python.Value> fails { python.Error } {
+    assert python.coll.sets_native(vm, a.as_ref(), b.as_ref())
+    match op {
+        .Or => {
+            let out = new_like(mut vm, a)?
+            python.coll.set_merge(mut vm, out.as_ref(), a.as_ref())?
+            if a != b {
+                python.coll.set_merge(mut vm, out.as_ref(), b.as_ref())?
+            }
+            return .Some(out)
+        },
+        .And => {
+            let out = new_like(mut vm, a)?
+            if a == b {
+                python.coll.set_merge(mut vm, out.as_ref(), a.as_ref())?
+                return .Some(out)
+            }
+            let big = a.as_ref()
+            let small = b.as_ref()
+            if python.coll.set_len(vm, small) > python.coll.set_len(vm, big) {
+                std.mem.swap(mut big, mut small)
+            }
+            let it = python.coll.SetIter { s: small }
+            while it.next(vm) is .Some(e) {
+                if python.coll.set_find(mut vm, big, e.key, e.hash)?.is_some() {
+                    python.coll.set_add_hashed(mut vm, out.as_ref(), e.key, e.hash)?
+                }
+            }
+            return .Some(out)
+        },
+        .Sub => {
+            let so = a.as_ref()
+            let other = b.as_ref()
+            if python.coll.set_len(vm, so) >> 2 > python.coll.set_len(vm, other) {
+                let out = new_like(mut vm, a)?
+                python.coll.set_merge(mut vm, out.as_ref(), so)?
+                set_difference_in_place(mut vm, out.as_ref(), other)?
+                return .Some(out)
+            }
+            let out = new_like(mut vm, a)?
+            let it = python.coll.SetIter { s: so }
+            while it.next(vm) is .Some(e) {
+                if python.coll.set_find(mut vm, other, e.key, e.hash)?.is_none() {
+                    python.coll.set_add_hashed(mut vm, out.as_ref(), e.key, e.hash)?
+                }
+            }
+            return .Some(out)
+        },
+        .Xor => {
+            let out = new_like(mut vm, a)?
+            python.coll.set_merge(mut vm, out.as_ref(), b.as_ref())?
+            set_symmetric_in_place(mut vm, out.as_ref(), a.as_ref())?
+            return .Some(out)
+        },
+        _ => return .None,
+    }
+}
+
+pub fn set_intersect_in_place(mut vm: python.Vm, s: u32, other: u32) fails { python.Error } {
+    let r = python.must(set_op(mut vm, .And, python.ref(s), python.ref(other))?)
+    python.coll.set_replace(mut vm, s, r.as_ref())
+}
+
+pub fn set_difference_in_place(mut vm: python.Vm, s: u32, other_in: u32) fails { python.Error } {
+    if s == other_in {
+        return python.coll.set_clear(mut vm, s)?
+    }
+    let other = other_in
+    if python.coll.set_len(vm, other) >> 3 > python.coll.set_len(vm, s) {
+        other = python.must(set_op(mut vm, .And, python.ref(s), python.ref(other))?).as_ref()
+    }
+    let it = python.coll.SetIter { s: other }
+    while it.next(vm) is .Some(e) {
+        let _ = python.coll.set_discard_hashed(mut vm, s, e.key, e.hash)?
+    }
+    python.coll.set_shrink_dummies(mut vm, s)?
+}
+
+pub fn set_symmetric_in_place(mut vm: python.Vm, s: u32, other: u32) fails { python.Error } {
+    if s == other {
+        return python.coll.set_clear(mut vm, s)?
+    }
+    let it = python.coll.SetIter { s: other }
+    while it.next(vm) is .Some(e) {
+        if !python.coll.set_discard_hashed(mut vm, s, e.key, e.hash)? {
+            python.coll.set_add_hashed(mut vm, s, e.key, e.hash)?
+        }
+    }
+}
+
+
+/// The bytes of a bytes or bytearray value.
+pub fn bytes_of(vm: python.Vm, v0: python.Value) -> python.Span {
+    let v = if kind_of(vm, v0) == .Some(.Boxed) { vm.heap.get(v0.as_ref(), 0) } else { v0 }
+    let off = v.as_ref()
+    match vm.heap.kind(off) {
+        .Bytes => vm.heap.data(off),
+        .Bytearray => {
+            let buf = vm.heap.get(off, 1)
+            if buf == python.NONE { return python.NO_BYTES }
+            vm.heap.data(buf.as_ref()).sub(0, vm.heap.get(off, 0).as_small().to_u32())
+        },
+        _ => python.NO_BYTES,
+    }
+}

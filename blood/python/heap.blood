@@ -141,7 +141,7 @@ pub const SPILL_BYTES: u32 = 1 << 20
 /// leaves about 2 MB live, so a small script touches about 6 MB of the arena. A collection's cost
 /// follows its live cells and the cells allocated since the last one, so a smaller room adds
 /// collections of small heaps at little cost.
-const INITIAL_LIMIT: u32 = 4 << 20
+pub const INITIAL_LIMIT: u32 = 4 << 20
 const LEAST_ROOM: u64 = 4 << 20
 
 pub struct Heap {
@@ -190,6 +190,9 @@ pub fn Heap.new(len: u32) -> Heap {
         spill: len,
     }
 }
+
+/// A heap without an arena, for the machine's field while a collection holds its heap.
+pub fn Heap.none() -> Heap { Heap { bytes: [], end: HEAP_FIRST, top: HEAP_FIRST, limit: HEAP_FIRST, spill: HEAP_FIRST } }
 
 // The accessors of single words.
 
@@ -627,31 +630,30 @@ pub fn Heap.negative(h: Heap, at: u32) -> u32 { h.u32_at(at + 28) }
 @inline(always)
 pub fn Heap.set_negative(mut h: Heap, at: u32, n: u32) { h.put_u32(at + 28, n) }
 
-/// A copy of an integer's limbs.
-pub fn Heap.limbs(h: Heap, at: u32) -> Vec<u64> {
-    let n = h.big_len(at)
-    let out: Vec<u64> = Vec.with_capacity(n.to_u64())
-    for i in 0..n { out.push(h.u64_at(at + BIG_SIZE + i * 8)) }
-    out
+/// The limbs of the integer cell at `at`.
+@inline
+pub fn Heap.limbs(h: Heap, at: u32) -> Limbs { Limbs { at: at + BIG_SIZE, n: h.big_len(at) } }
+
+/// Limb `i` of `l`.
+@inline(always)
+pub fn Heap.limb(h: Heap, l: Limbs, i: u32) -> u64 {
+    assert i < l.n
+    h.u64_at(l.at + i * 8)
 }
 
 @inline(always)
-pub fn Heap.limb(h: Heap, at: u32, i: u32) -> u64 {
-    assert i < h.big_len(at)
-    h.u64_at(at + BIG_SIZE + i * 8)
+pub fn Heap.put_limb(mut h: Heap, l: Limbs, i: u32, x: u64) {
+    assert i < l.n
+    h.put_u64(l.at + i * 8, x)
 }
 
-@inline(always)
-pub fn Heap.put_limb(mut h: Heap, at: u32, i: u32, x: u64) {
-    assert i < h.big_len(at)
-    h.put_u64(at + BIG_SIZE + i * 8, x)
+/// Copies `src` over `dst`, which may overlap it.
+pub fn Heap.copy_limbs(mut h: Heap, dst: Limbs, src: Limbs) {
+    assert dst.n == src.n
+    h.bytes.copy_within(dst.at.to_u64(), src.at.to_u64(), dst.n.to_u64() * 8)
 }
 
-/// Writes `limbs` over the start of an integer cell's limbs.
-pub fn Heap.put_limbs(mut h: Heap, at: u32, limbs: [u64]) {
-    assert limbs.len() <= h.big_len(at).to_u64()
-    for i: u32 in 0..limbs.len().to_u32() { h.put_u64(at + BIG_SIZE + i * 8, limbs[i]) }
-}
+pub fn Heap.fill_limbs(mut h: Heap, l: Limbs, x: u64) { for i in 0..l.n { h.put_limb(l, i, x) } }
 
 /// Allocates an integer cell of `count` limbs, zeroed, for the caller to fill and trim.
 pub fn Heap.new_big(mut h: Heap, cls: u32, count: u32, negative: bool) -> u32 fails { Error } {

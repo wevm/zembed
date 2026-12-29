@@ -636,8 +636,9 @@ priv fn Parser.type_params(mut p: Parser) -> python.List<python.ast.TypeParam> f
                 if prev.default.is_none() {
                     continue
                 }
-                let fmt = b"non-default type parameter '{s}' follows default type parameter"
-                fail p.fail_(b"")
+                fail p.fail_(python.cat([
+                    b"non-default type parameter '", p.a.view(name), b"' follows default type parameter",
+                ]))
             }
         }
         list.push(python.ast.TypeParam { name, kind, bound, default, line: line.line, span: p.span_from(line) })

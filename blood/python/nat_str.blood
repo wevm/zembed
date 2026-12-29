@@ -1,0 +1,18 @@
+// Will port src/python/nat_str.zig at 540b43a6.
+namespace python.nat_str
+
+/// Runs the native at `id` among this file's entries.
+pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    fail python.natives.missing(mut vm, id, a)
+}
+
+/// `fmt % args` for the common specs, or null to leave the rest to the prelude's `_percent`:
+/// flags `-` and `0`, a width, and the conversions `s`, `d`, `i`, `x`, `X` and `o` on exact
+/// strings and ints, with exactly as many items as specs. The result equals `_percent`'s.
+///
+/// Not ported yet: it leaves every format to `_percent`.
+pub fn percent_fast(mut vm: python.Vm, fmt: python.Value, args: python.Value) -> Option<python.Value> fails { python.Error } {
+    assert python.text.is_str(vm, fmt)
+    assert args != python.EMPTY
+    .None
+}

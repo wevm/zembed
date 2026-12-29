@@ -1,0 +1,606 @@
+// Ports src/python/gc.zig at 540b43a6.
+//
+// The collector: mark from the machine's roots, assign each live cell its new offset, update
+// every reference, then slide live cells down in heap order. A collection runs only between
+// instructions, so no native holds an offset across it.
+//
+// Only the first pass, the sweep, reads every cell. It links each run of dead cells to the
+// live cell after it, so the later passes read live cells and one header per run of garbage.
+//
+// A minor collection treats the cells below `Heap.old` as live roots that keep their
+// offsets. It reads them once in heap order, marks the young cells they refer to and records
+// those slots, then marks, sweeps and slides only the young cells. A cell becomes old when it
+// survives its second collection, so a temporary that is live at one collection dies young.
+// A full collection runs when a retry follows a collection, when `gc.collect()` asks for
+// one, and when old cells fill half the room the last full collection left, so an old cell
+// that dies lives at most until the next full collection.
+//
+// Differences from Zig: the C API's passes are not ported, and `mark_roots` and `fix_roots` list
+// the roots where Zig walks them with one generic function.
+namespace python.gc
+
+/// The mark stack grows up from the start of `stack`, and the slots a minor collection
+/// records grow down from its end.
+struct Marker {
+    stack: Vec<u32>
+    /// Cells below it are old: a minor collection neither marks nor moves them.
+    floor: u32 = python.HEAP_FIRST
+    len: u32 = 0
+    overflow: bool = false
+    /// Recorded slots at the end of `stack`, each the byte offset of an old value that refers
+    /// to a young cell, with `WEAK_SLOT` set for a weak cell's referent. With `CLASS_SLOT`
+    /// set, it is an old cell whose class is young, as `__class__` assignment can leave it.
+    /// With `LINK_SLOT` set, it is an old string view whose buffer is young.
+    slots: u32 = 0
+    /// A slot found no room, so the fix pass reads every old cell instead.
+    slots_lost: bool = false
+}
+
+@inline
+priv fn Marker.room(m: Marker) -> bool { (m.len + m.slots).to_u64() != m.stack.len() }
+
+@inline
+priv fn Marker.mark(mut m: Marker, mut h: python.Heap, offset: u32) {
+    if offset < m.floor { return }
+    if h.mark(offset) != 0 { return }
+    h.set_mark(offset, 1)
+    if !m.room() {
+        m.overflow = true
+        return
+    }
+    m.stack[m.len] = offset
+    m.len += 1
+}
+
+priv fn Marker.record(mut m: Marker, slot: u32, tag: u32) {
+    assert slot % 8 == 0
+    assert tag <= LINK_SLOT
+    // Slots take at most half the stack, so marking keeps room to make progress.
+    if !m.room() || m.slots.to_u64() >= m.stack.len() / 2 {
+        m.slots_lost = true
+        return
+    }
+    m.slots += 1
+    m.stack[m.stack.len() - m.slots.to_u64()] = slot | tag
+}
+
+@inline
+priv fn Marker.mark_value(mut m: Marker, mut h: python.Heap, v: python.Value) {
+    if v.is_ref() { m.mark(mut h, v.as_ref()) }
+}
+
+priv fn Marker.scan(mut m: Marker, mut h: python.Heap, offset: u32) {
+    m.mark(mut h, h.cls(offset))
+    // A string view keeps its buffer, and every other cell's link is 0.
+    m.mark(mut h, h.link(offset))
+    let kind = h.kind(offset)
+    if !kind.traced() || kind == .Weakcell { return }
+    let live = live_values(h, offset)
+    for i in 0..live.n { m.mark_value(mut h, h.at(live, i)) }
+}
+
+priv fn Marker.drain(mut m: Marker, mut h: python.Heap) {
+    while m.len > 0 {
+        m.len -= 1
+        m.scan(mut h, m.stack[m.len])
+    }
+}
+
+/// Drain the mark stack, and after an overflow rescan marked cells until no mark is lost.
+priv fn Marker.mark_all(mut m: Marker, mut h: python.Heap) {
+    m.drain(mut h)
+    let rounds: u32 = 0
+    while m.overflow && rounds < 1 << 20 {
+        rounds += 1
+        m.overflow = false
+        let off = m.floor
+        while off < h.top {
+            if h.mark(off) != 0 {
+                m.scan(mut h, off)
+                m.drain(mut h)
+            }
+            off += h.size(off)
+        }
+    }
+    assert !m.overflow
+    assert m.len == 0
+}
+
+/// The roots that hold a cell's offset, or 0 for none.
+priv fn mark_roots(vm: python.Vm, mut m: Marker, mut h: python.Heap) {
+    let r = vm.roots
+    for off in [r.frame, r.builtins, r.modules, r.interned, r.prelude, r.empty_tuple, r.sys, r.empty_str] {
+        m.mark(mut h, off)
+    }
+    for v in [r.exc, r.handled, r.tail_callee, r.tail_args, r.tail_kwargs, r.memory_error, r.recursion_error,
+        r.switch_save, r.switch_load, r.preempt_fn, r.preempt_globals, r.alarm_fn] {
+        m.mark_value(mut h, v)
+    }
+    for off in r.classes { m.mark(mut h, off) }
+    for off in r.names { m.mark(mut h, off) }
+    for off in r.chars { m.mark(mut h, off) }
+    for v in r.scratch { m.mark_value(mut h, v) }
+    for v in vm.extra_roots { m.mark_value(mut h, v) }
+    for i in 0..vm.final_len { m.mark(mut h, vm.final_queue[i]) }
+}
+
+/// Points every root at its cell's new offset.
+priv fn fix_roots(mut vm: python.Vm, p: Plan) {
+    vm.roots.frame = p.root(vm.heap, vm.roots.frame)
+    vm.roots.builtins = p.root(vm.heap, vm.roots.builtins)
+    vm.roots.modules = p.root(vm.heap, vm.roots.modules)
+    vm.roots.interned = p.root(vm.heap, vm.roots.interned)
+    vm.roots.prelude = p.root(vm.heap, vm.roots.prelude)
+    vm.roots.empty_tuple = p.root(vm.heap, vm.roots.empty_tuple)
+    vm.roots.sys = p.root(vm.heap, vm.roots.sys)
+    vm.roots.empty_str = p.root(vm.heap, vm.roots.empty_str)
+    vm.roots.exc = p.value(vm.heap, vm.roots.exc)
+    vm.roots.handled = p.value(vm.heap, vm.roots.handled)
+    vm.roots.tail_callee = p.value(vm.heap, vm.roots.tail_callee)
+    vm.roots.tail_args = p.value(vm.heap, vm.roots.tail_args)
+    vm.roots.tail_kwargs = p.value(vm.heap, vm.roots.tail_kwargs)
+    vm.roots.memory_error = p.value(vm.heap, vm.roots.memory_error)
+    vm.roots.recursion_error = p.value(vm.heap, vm.roots.recursion_error)
+    vm.roots.switch_save = p.value(vm.heap, vm.roots.switch_save)
+    vm.roots.switch_load = p.value(vm.heap, vm.roots.switch_load)
+    vm.roots.preempt_fn = p.value(vm.heap, vm.roots.preempt_fn)
+    vm.roots.preempt_globals = p.value(vm.heap, vm.roots.preempt_globals)
+    vm.roots.alarm_fn = p.value(vm.heap, vm.roots.alarm_fn)
+    for i in 0..vm.roots.classes.len() { vm.roots.classes[i] = p.root(vm.heap, vm.roots.classes[i]) }
+    for i in 0..vm.roots.names.len() { vm.roots.names[i] = p.root(vm.heap, vm.roots.names[i]) }
+    for i in 0..vm.roots.chars.len() { vm.roots.chars[i] = p.root(vm.heap, vm.roots.chars[i]) }
+    for i in 0..vm.roots.scratch.len() { vm.roots.scratch[i] = p.value(vm.heap, vm.roots.scratch[i]) }
+    for i in 0..vm.extra_roots.len() { vm.extra_roots[i] = p.value(vm.heap, vm.extra_roots[i]) }
+    for i in 0..vm.final_len { vm.final_queue[i] = p.root(vm.heap, vm.final_queue[i]) }
+}
+
+/// The values of a traced cell that hold live data. A frame's slots above its stack
+/// pointer hold popped values, which are garbage.
+@inline
+priv fn live_values(h: python.Heap, off: u32) -> python.Vals {
+    let all_ = h.values(off)
+    if h.kind(off) != .Frame { return all_ }
+    let sp = h.at(all_, python.F_SP).as_small()
+    assert sp >= 0
+    all_.sub(0, sp.to_u32())
+}
+
+/// Empties the values of the traced cell at `off` above its `live` ones.
+@inline
+priv fn empty_rest(mut h: python.Heap, off: u32, live: python.Vals) {
+    let all_ = h.values(off)
+    if live.n < all_.n { h.fill_vals(all_.from(live.n), python.EMPTY) }
+}
+
+const WEAK_SLOT: u32 = 1
+const CLASS_SLOT: u32 = 2
+const LINK_SLOT: u32 = 4
+
+/// The outcome of the sweep. Every cell below `fixed` is live and keeps its offset, so a
+/// reference below it needs no lookup, and the slide starts there. The passes start at
+/// `start`, the first young cell.
+@derive(Copy)
+struct Plan {
+    start: u32
+    to: u32
+    /// The new offset of the first cell allocated after the last collection: the cells below
+    /// it have survived two collections and become old.
+    old: u32
+    fixed: u32
+    skips: bool
+}
+
+@inline(always)
+priv fn Plan.forward(p: Plan, h: python.Heap, offset: u32) -> u32 {
+    if offset < p.fixed { return offset }
+    h.forward(offset)
+}
+
+priv fn Plan.root(p: Plan, h: python.Heap, offset: u32) -> u32 { if offset == 0 { 0 } else { p.forward(h, offset) } }
+
+@inline
+priv fn Plan.value(p: Plan, h: python.Heap, v: python.Value) -> python.Value {
+    if v.is_ref() { python.ref(p.forward(h, v.as_ref())) } else { v }
+}
+
+/// Clear a live weak cell whose referent no mark reached. Marks are complete by then, and
+/// the cells below `fixed` are live though their marks are already cleared.
+priv fn Plan.clear_dead(p: Plan, mut h: python.Heap, cell: u32) {
+    let v = h.get(cell, 0)
+    if !v.is_ref() || v.as_ref() < p.fixed { return }
+    if h.mark(v.as_ref()) == 0 { h.set(cell, 0, python.NONE) }
+}
+
+/// The offset of the cell after a dead cell at `off`. After a sweep that resurrected
+/// nothing, the first dead cell of each run of dead cells holds in `forward` the offset of
+/// the next live cell, so the later passes step over a whole run of garbage at once.
+@inline
+priv fn Plan.skip_dead(p: Plan, h: python.Heap, off: u32) -> u32 {
+    assert h.mark(off) == 0
+    let next = if p.skips { h.forward(off) } else { off + h.size(off) }
+    assert next > off
+    next
+}
+
+/// Collect at an allocation failure. `pressure` asks for a full collection: a retry that
+/// failed after a collection, or a call of `gc.collect()`.
+pub fn collect_for(mut vm: python.Vm, pressure: bool) {
+    // A minor collection cannot make room for an allocation of half the room.
+    if pressure || vm.heap.full_due || vm.heap.old <= python.HEAP_FIRST || vm.heap.wanted > vm.heap.room / 2 {
+        return collect(mut vm)
+    }
+    collect_cells(mut vm, true)
+    vm.heap.minor = true
+    // A minor collection that left too little room for the refused allocation gives way to a
+    // full one, so the retry finds the room that a full collection alone leaves.
+    if vm.heap.free() < vm.heap.wanted { return collect(mut vm) }
+    vm.heap.wanted = 0
+    // Survivors that fill half the room of the last full collection call for the next one.
+    vm.heap.full_due = vm.heap.free() < vm.heap.room / 2
+    assert vm.heap.old <= vm.heap.top
+}
+
+/// A full collection, which moves and frees every cell.
+pub fn collect(mut vm: python.Vm) {
+    collect_cells(mut vm, false)
+    vm.heap.minor = false
+    vm.heap.old = vm.heap.top
+    vm.heap.relimit()
+    vm.heap.room = vm.heap.free()
+    vm.heap.full_due = false
+}
+
+priv fn collect_cells(mut vm: python.Vm, minor: bool) {
+    // Cells move, so cached class lookups name stale offsets.
+    vm.attr_epoch = vm.attr_epoch.wrapping_add(1)
+    vm.move_epoch = vm.move_epoch.wrapping_add(1)
+    vm.tail_frame = 0
+    // The kept frames are garbage, which this collection frees or, below `old`, keeps dead.
+    vm.heap.frames = [0; 16]
+    let m = Marker { stack: std.mem.take(mut vm.marks) }
+    if minor { scan_old(mut vm.heap, mut m) }
+    // The heap leaves the machine while the roots are read, since both are its parts.
+    let h = std.mem.replace(mut vm.heap, python.Heap.none())
+    mark_roots(vm, mut m, mut h)
+    m.mark_all(mut h)
+    std.mem.swap(mut vm.heap, mut h)
+    let plan = sweep(mut vm, mut m)
+    // A resurrection can mark cells the sweep passed as dead, so offsets are assigned again
+    // and the later passes walk every cell.
+    if !plan.skips { plan.to = assign_forward(mut vm.heap, plan.start) }
+    if minor && m.slots_lost { fix_old(mut vm.heap, plan) } else { fix_slots(mut vm.heap, plan, m) }
+    fix_references(mut vm.heap, plan)
+    fix_roots(mut vm, plan)
+    let old_top = vm.heap.top
+    slide(mut vm.heap, plan)
+    vm.heap.top = plan.to
+    vm.heap.old = plan.old
+    vm.heap.aged = plan.to
+    assert vm.heap.top <= old_top
+    // Lookups during the collection cached offsets from before the slide.
+    vm.attr_epoch = vm.attr_epoch.wrapping_add(1)
+    vm.move_epoch = vm.move_epoch.wrapping_add(1)
+    vm.marks = std.mem.take(mut m.stack)
+}
+
+/// Read each old cell once as a root: mark the young cells it refers to and record their
+/// slots. A weak cell's referent is recorded, not marked. Popped frame slots are emptied, as
+/// the fix pass empties them in a full collection. Leaves the floor at the first young offset, which
+/// a cell allocated over a reclaimed frame can push past `Heap.old`.
+priv fn scan_old(mut h: python.Heap, mut m: Marker) {
+    m.floor = h.old
+    let off = python.HEAP_FIRST
+    while off < m.floor && off < h.top {
+        if h.cls(off) >= m.floor {
+            m.mark(mut h, h.cls(off))
+            m.record(off, CLASS_SLOT)
+        }
+        // A string view's buffer can be younger than the view.
+        if h.link(off) >= m.floor {
+            m.mark(mut h, h.link(off))
+            m.record(off, LINK_SLOT)
+        }
+        let kind = h.kind(off)
+        if kind.traced() {
+            let live = live_values(h, off)
+            empty_rest(mut h, off, live)
+            let weak = kind == .Weakcell
+            for i in 0..live.n {
+                let v = h.at(live, i)
+                if !v.is_ref() || v.as_ref() < m.floor { continue }
+                if !weak { m.mark(mut h, v.as_ref()) }
+                m.record(live.at + i * 8, if weak { WEAK_SLOT } else { 0 })
+            }
+        }
+        off += h.size(off)
+    }
+    assert off <= h.top
+    m.floor = off
+}
+
+/// Point each recorded old slot at its young referent's new offset, or clear a weak one
+/// whose referent died.
+priv fn fix_slots(mut h: python.Heap, p: Plan, m: Marker) {
+    for i in m.stack.len() - m.slots.to_u64()..m.stack.len() {
+        let slot = m.stack[i]
+        let at = slot & 0xFFFF_FFF8
+        if slot & CLASS_SLOT != 0 {
+            assert h.cls(at) >= p.start
+            h.set_cls(at, p.forward(h, h.cls(at)))
+            continue
+        }
+        if slot & LINK_SLOT != 0 {
+            assert h.link(at) >= p.start
+            h.set_link(at, p.forward(h, h.link(at)))
+            continue
+        }
+        let target = h.value(at).as_ref()
+        assert target >= p.start
+        let dead = slot & WEAK_SLOT != 0 && h.mark(target) == 0
+        h.put_value(at, if dead { python.NONE } else { python.ref(p.forward(h, target)) })
+    }
+}
+
+/// Fix every young reference of the old cells, when the recorded slots overflowed.
+priv fn fix_old(mut h: python.Heap, p: Plan) {
+    let off = python.HEAP_FIRST
+    while off < p.start {
+        if h.cls(off) >= p.start { h.set_cls(off, p.forward(h, h.cls(off))) }
+        if h.link(off) >= p.start { h.set_link(off, p.forward(h, h.link(off))) }
+        let kind = h.kind(off)
+        if kind.traced() {
+            let live = live_values(h, off)
+            for i in 0..live.n {
+                let v = h.at(live, i)
+                if !v.is_ref() || v.as_ref() < p.start { continue }
+                let dead = kind == .Weakcell && h.mark(v.as_ref()) == 0
+                h.put(live, i, if dead { python.NONE } else { python.ref(p.forward(h, v.as_ref())) })
+            }
+        }
+        off += h.size(off)
+    }
+    assert off == p.start
+}
+
+/// Walk every cell once in heap order: queue each unreachable object that needs a finalizer
+/// and keep it alive with all it reaches, assign each live cell its new offset, and link
+/// each run of dead cells to the live cell after it. A full queue leaves the rest for a
+/// later collection.
+priv fn sweep(mut vm: python.Vm, mut m: Marker) -> Plan {
+    let start = m.floor
+    let finder = Finder {}
+    vm.final_deferred = false
+    let resurrected = false
+    let to = start
+    let run: u32 = 0
+    let fixed: Option<u32> = .None
+    let old: Option<u32> = .None
+    let off = start
+    let top = vm.heap.top
+    while off < top {
+        if old.is_none() && off >= vm.heap.aged { old = .Some(to) }
+        let size = vm.heap.size(off)
+        assert size >= python.HEADER_SIZE
+        if vm.heap.mark(off) == 0 && finder.needs_(mut vm, off) {
+            // A full queue keeps the object alive unqueued, as CPython never frees an object
+            // before its finalizer runs.
+            if vm.final_len < 256 {
+                vm.heap.set_flags(off, vm.heap.flags(off) | python.FINALIZED)
+                vm.final_queue[vm.final_len] = off
+                vm.final_len += 1
+            } else {
+                vm.final_deferred = true
+            }
+            m.mark(mut vm.heap, off)
+            m.mark_all(mut vm.heap)
+            resurrected = true
+        }
+        if vm.heap.mark(off) != 0 {
+            if run != 0 { vm.heap.set_forward(run, off) }
+            run = 0
+            vm.heap.set_forward(off, to)
+            to += size
+        } else if run == 0 {
+            run = off
+            if fixed.is_none() { fixed = .Some(off) }
+        }
+        off += size
+    }
+    if run != 0 { vm.heap.set_forward(run, top) }
+    assert off == top
+    assert to <= top
+    // Offsets change when a resurrection assigns them again, so no cell becomes old then.
+    if resurrected { return Plan { start, to, old: start, fixed: start, skips: false } }
+    Plan { start, to, old: old.unwrap_or(to), fixed: fixed.unwrap_or(top), skips: true }
+}
+
+/// Assign new offsets in heap order to the marked cells from `start`, and return the new top.
+priv fn assign_forward(mut h: python.Heap, start: u32) -> u32 {
+    let to = start
+    let off = start
+    while off < h.top {
+        if h.mark(off) != 0 {
+            h.set_forward(off, to)
+            to += h.size(off)
+        }
+        off += h.size(off)
+    }
+    assert off == h.top
+    assert to <= h.top
+    to
+}
+
+/// Point every reference of each live cell at its referent's new offset, clear dead weak
+/// referents, and empty the popped slots of frames. A cell below `fixed` stays where it is,
+/// so its mark clears here and the slide skips it.
+priv fn fix_references(mut h: python.Heap, p: Plan) {
+    let off = p.start
+    while off < h.top {
+        if h.mark(off) == 0 {
+            off = p.skip_dead(h, off)
+            continue
+        }
+        if h.cls(off) != 0 { h.set_cls(off, p.forward(h, h.cls(off))) }
+        if h.link(off) != 0 { h.set_link(off, p.forward(h, h.link(off))) }
+        let kind = h.kind(off)
+        if kind == .Weakcell { p.clear_dead(mut h, off) }
+        if kind.traced() {
+            let live = live_values(h, off)
+            for i in 0..live.n {
+                let v = h.at(live, i)
+                if v.is_ref() { h.put(live, i, python.ref(p.forward(h, v.as_ref()))) }
+            }
+            empty_rest(mut h, off, live)
+        }
+        if off < p.fixed {
+            assert h.forward(off) == off
+            h.set_mark(off, 0)
+            h.set_forward(off, 0)
+        }
+        off += h.size(off)
+    }
+    assert off == h.top
+}
+
+/// Slide each live cell down to its new offset in heap order and clear its mark. A cell
+/// never moves up, so a copy never overwrites a cell the walk has not reached.
+priv fn slide(mut h: python.Heap, p: Plan) {
+    let off = p.fixed
+    let top = h.top
+    // Live cells that sit next to each other move together, so each run of them costs one
+    // copy. A run keeps the distance between its old and new offsets.
+    let run_from = off
+    let run_to = off
+    let run_len: u32 = 0
+    while off < top {
+        if h.mark(off) == 0 {
+            off = p.skip_dead(h, off)
+            continue
+        }
+        let size = h.size(off)
+        let dest = h.forward(off)
+        assert dest <= off
+        h.set_mark(off, 0)
+        h.set_forward(off, 0)
+        if run_len != 0 && run_from + run_len == off {
+            // Cells that sat next to each other land next to each other.
+            assert run_to + run_len == dest
+            run_len += size
+        } else {
+            move_run(mut h, run_to, run_from, run_len)
+            run_from = off
+            run_to = dest
+            run_len = size
+        }
+        off += size
+    }
+    move_run(mut h, run_to, run_from, run_len)
+    assert off == top
+}
+
+/// Moves `len` bytes from `from_` down to `to`, where the ranges may overlap.
+priv fn move_run(mut h: python.Heap, to: u32, from_: u32, len: u32) {
+    assert to <= from_
+    assert from_ + len <= h.top
+    if len == 0 || to == from_ { return }
+    h.copy_span(python.Span { at: to, n: len }, python.Span { at: from_, n: len })
+}
+
+/// Decides whether an unreachable cell needs a finalizer, with a memo of recent classes.
+struct Finder {
+    classes: [u32; 16] = [0; 16]
+    del: [bool; 16] = [false; 16]
+    len: u32 = 0
+}
+
+priv fn Finder.needs_(mut f: Finder, mut vm: python.Vm, off: u32) -> bool {
+    let cls = vm.heap.cls(off)
+    if cls == 0 || vm.heap.flags(off) & python.FINALIZED != 0 { return false }
+    if vm.heap.kind(off) == .Generator {
+        return suspended_in_try(vm, off) || hooked_open(vm, off) || unawaited(vm, off)
+    }
+    if python.object.is_builtin_class(vm, cls) { return false }
+    for i in 0..f.len {
+        if f.classes[i] == cls { return f.del[i] }
+    }
+    let del = defines_del(mut vm, cls)
+    if f.len < 16 {
+        f.classes[f.len] = cls
+        f.del[f.len] = del
+        f.len += 1
+    }
+    del
+}
+
+/// Whether a class's MRO defines `__del__`. A lookup that would run Python finds none.
+priv fn defines_del(mut vm: python.Vm, cls: u32) -> bool {
+    if vm.heap.kind(cls) != .Class { return false }
+    let mro = python.object.mro(vm, cls)
+    let name = python.ref(vm.roots.names[python.Name.Del.tag()])
+    for i in 0..mro.n {
+        let d = vm.heap.get(vm.heap.at(mro, i).as_ref(), python.K_DICT).as_ref()
+        match try python.coll.dict_get(mut vm, d, name) {
+            .Ok(found) => { if found.is_some() { return true } },
+            .Err(_) => return false,
+        }
+    }
+    false
+}
+
+priv fn state_is(vm: python.Vm, g: u32, state: i64) -> bool {
+    vm.heap.get(g, python.call.G_STATE) == python.int(state)
+}
+
+/// Whether a coroutine never started, so its finalizer warns that it was never awaited.
+priv fn unawaited(vm: python.Vm, g: u32) -> bool {
+    vm.heap.cls(g) == vm.class(.Coroutine) && state_is(vm, g, python.call.CREATED)
+}
+
+/// Whether an async generator that ran its firstiter hook has not finished.
+priv fn hooked_open(vm: python.Vm, g: u32) -> bool {
+    vm.heap.flags(g) & python.HOOKED != 0 && !state_is(vm, g, python.call.CLOSED)
+}
+
+/// Whether a generator is suspended inside a `try` or `with` block, so closing it runs code.
+priv fn suspended_in_try(vm: python.Vm, g: u32) -> bool {
+    if !state_is(vm, g, python.call.SUSPENDED) { return false }
+    let frame = vm.heap.get(g, python.call.G_FRAME)
+    frame.is_ref() && vm.frame_int(frame.as_ref(), python.F_BP) > 0
+}
+
+/// Check the heap's structure: cells tile the heap and every live reference points at a cell.
+/// A frame's slots above its stack pointer hold popped values, which a collection neither
+/// traces nor moves. Returns false on the first broken cell. For tests.
+pub fn verify(vm: python.Vm) -> bool {
+    let h = vm.heap
+    let off = python.HEAP_FIRST
+    let cells: u32 = 0
+    while off < h.top {
+        let size = h.size(off)
+        if size < python.HEADER_SIZE || size % 8 != 0 || off + size > h.top { return false }
+        if h.mark(off) != 0 || h.forward(off) != 0 { return false }
+        off += size
+        cells += 1
+    }
+    if off != h.top { return false }
+    off = python.HEAP_FIRST
+    while off < h.top {
+        let kind = h.kind(off)
+        if h.cls(off) != 0 && !in_heap(h, h.cls(off)) { return false }
+        let link = h.link(off)
+        if link != 0 && (kind != .Str || !in_heap(h, link) || h.kind(link) != .Raw) { return false }
+        if kind.traced() {
+            let live = live_values(h, off)
+            for i in 0..live.n {
+                let v = h.at(live, i)
+                if v.is_ref() && !in_heap(h, v.as_ref()) { return false }
+            }
+        }
+        off += h.size(off)
+    }
+    cells > 0
+}
+
+priv fn in_heap(h: python.Heap, offset: u32) -> bool {
+    offset >= python.HEAP_FIRST && offset < h.top && offset % 8 == 0
+}

@@ -212,6 +212,9 @@ pub fn parse_float(s: [u8]) -> Option<f64> {
 @derive(Copy, Eq)
 pub struct Span { at: u32, n: u32 }
 
+/// Empty text, whose type a bare `python.NOTHING[..]` leaves open.
+pub const NOTHING: [u8; 0] = []
+
 pub const NO_BYTES: Span = Span { at: 0, n: 0 }
 
 @inline(always)
@@ -269,6 +272,67 @@ pub fn Words.sub(v: Words, i: u32, j: u32) -> Words {
     assert i <= j
     assert j <= v.n
     Words { at: v.at + i * 4, n: j - i }
+}
+
+/// The limbs of a magnitude in the heap or in its spill area, least significant first.
+@derive(Copy)
+pub struct Limbs { at: u32, n: u32 }
+
+@inline
+pub fn Limbs.from(v: Limbs, i: u32) -> Limbs {
+    assert i <= v.n
+    Limbs { at: v.at + i * 8, n: v.n - i }
+}
+
+@inline
+pub fn Limbs.sub(v: Limbs, i: u32, j: u32) -> Limbs {
+    assert i <= j
+    assert j <= v.n
+    Limbs { at: v.at + i * 8, n: j - i }
+}
+
+/// `x` times 2 to the power `e`, rounded once.
+pub fn ldexp(x: f64, e: i32) -> f64 {
+    let y = x
+    let n = e
+    while n > 1023 {
+        y *= std.f64.from_bits(0x7FE0_0000_0000_0000)
+        n -= 1023
+        if n > 4000 { n = 4000 }
+    }
+    // Each step but the last keeps a normal number normal, so only the last one rounds.
+    while n < -1022 {
+        y *= std.f64.from_bits(0x0360_0000_0000_0000)
+        n += 969
+        if n < -4000 { n = -4000 }
+    }
+    y * std.f64.from_bits((n + 1023).to_u64() << 52)
+}
+
+/// The significand of `x` in [0.5, 1) with its sign, and the exponent. Zero, infinity and NaN
+/// return themselves with 0.
+pub fn frexp(x: f64) -> (f64, i32) {
+    let bits = x.to_bits()
+    let e = (bits >> 52 & 0x7FF).to_i32()
+    if e == 0x7FF || x == 0.0 { return (x, 0) }
+    if e == 0 {
+        let (m, n) = frexp_normal(x * std.f64.from_bits(0x43F0_0000_0000_0000))
+        return (m, n - 64)
+    }
+    frexp_normal(x)
+}
+
+priv fn frexp_normal(x: f64) -> (f64, i32) {
+    let bits = x.to_bits()
+    let e = (bits >> 52 & 0x7FF).to_i32()
+    (std.f64.from_bits(bits & 0x800F_FFFF_FFFF_FFFF | 0x3FE0_0000_0000_0000), e - 1022)
+}
+
+/// `s` with its ASCII letters in lower case.
+pub fn lower(s: [u8]) -> Vec<u8> {
+    let out = s.to_vec()
+    for i in 0..out.len() { out[i] = ascii_lower(out[i]) }
+    out
 }
 
 /// Stands where Zig has `unreachable`: it traps.

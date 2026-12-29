@@ -1,0 +1,146 @@
+// Ports src/python/root.zig at 540b43a6.
+//
+// The Python machine's surface. `Machine.new` restores the builtins and the prelude, `start`
+// compiles a source as `__main__`, and `run` executes up to a slice of fuel and reports whether the
+// run paused, asks its host a question or ended. The machine performs no I/O: `vm.question` states
+// what it needs, `vm.answer` replies, and output collects in `vm.stdout` and `vm.stderr`.
+namespace python
+
+pub struct Machine { vm: Vm }
+
+/// A machine that starts from the linked image, so the prelude spends none of the fuel.
+pub fn Machine.new(move options: Options) -> Machine fails { python.image.StartError } {
+    let fuel = options.fuel
+    let m = Machine { vm: Vm.new(options) }
+    python.image.start(mut m.vm)?
+    m.vm.fuel = fuel
+    assert m.vm.roots.frame == 0
+    m
+}
+
+/// A machine that ran the prelude, without the image or the host's bindings.
+pub fn Machine.boot(move options: Options) -> Machine fails { python.image.StartError } {
+    let fuel = options.fuel
+    let m = Machine { vm: Vm.new(options) }
+    python.image.boot(mut m.vm)?
+    m.vm.fuel = fuel
+    m
+}
+
+/// A machine from an image that `write_image` wrote, without the host's bindings.
+pub fn Machine.restore(move options: Options, image: [u8]) -> Machine fails { python.image.StartError } {
+    let fuel = options.fuel
+    let m = Machine { vm: Vm.new(options) }
+    python.image.restore(mut m.vm, image)?
+    m.vm.fuel = fuel
+    m
+}
+
+/// The machine's startup image. The machine must not have started a source.
+pub fn Machine.write_image(m: Machine) -> Vec<u8> { python.image.write(m.vm) }
+
+/// A machine whose heap holds nothing.
+pub fn Vm.new(move o: Options) -> Vm {
+    Vm {
+        heap: Heap.new(o.memory),
+        marks: Vec.filled(o.marks.to_u64(), 0),
+        a: Arena.new(),
+        fuel: o.fuel,
+        host: Exchange { serves: o.serves },
+        stdin: o.stdin,
+        cwd: o.cwd,
+        argv: o.argv,
+        env: o.env,
+    }
+}
+
+/// Compiles `source` as the `__main__` module. A syntax error reports when the run starts.
+/// Returns false when the heap has no room.
+pub fn Machine.start(mut m: Machine, source: [u8], filename: [u8]) -> bool {
+    for _ in 0..2 {
+        match try m.begin(source, filename) {
+            .Ok(_) => return true,
+            .Err(.NeedGc) => python.gc.collect(mut m.vm),
+            .Err(_) => return false,
+        }
+    }
+    false
+}
+
+priv fn Machine.begin(mut m: Machine, source: [u8], filename: [u8]) fails { Error } {
+    m.set_sys(filename)?
+    m.vm.start(source, filename)?
+}
+
+priv fn Machine.set_sys(mut m: Machine, filename: [u8]) fails { Error } {
+    let argv = python.coll.new_list(mut m.vm, Vals { at: 0, n: 0 })?
+    for i in 0..m.vm.argv.len() {
+        let arg = m.vm.argv[i].clone()
+        let s = python.text.new_str(mut m.vm, arg)?
+        python.coll.list_append(mut m.vm, argv.as_ref(), s)?
+    }
+    let argv_name = python.text.intern(mut m.vm, b"argv")?
+    python.coll.dict_set(mut m.vm, m.vm.roots.sys, argv_name, argv)?
+    let dir = python.imports.dirname(filename).to_vec()
+    if dir.len() == 0 { dir = m.vm.cwd.clone() }
+    let first = python.text.new_str(mut m.vm, dir)?
+    let items = m.vm.vals([first])
+    let path = python.coll.new_list(mut m.vm, items)?
+    let path_name = python.text.intern(mut m.vm, b"path")?
+    python.coll.dict_set(mut m.vm, m.vm.roots.sys, path_name, path)?
+}
+
+/// The top-level modules that the import statements of `source` name and the machine cannot
+/// import. Call it after `start`, which sets `sys.path`, and before `run`. A lookup that asks the
+/// host or raises counts as importable, so the run reports the failure itself.
+pub fn Machine.missing_modules(mut m: Machine, source: [u8]) -> Vec<Vec<u8>> {
+    let missing: Vec<Vec<u8>> = []
+    for name in python.imports.imported(source) {
+        if !m.importable(name) { missing.push(name.clone()) }
+    }
+    assert m.vm.roots.exc == NONE
+    missing
+}
+
+priv fn Machine.importable(mut m: Machine, name: [u8]) -> bool {
+    for _ in 0..2 {
+        match try python.imports.importable(mut m.vm, name) {
+            .Ok(v) => return v,
+            .Err(.NeedGc) => python.gc.collect(mut m.vm),
+            .Err(.Raise) => {
+                m.vm.roots.exc = NONE
+                return true
+            },
+            .Err(_) => return true,
+        }
+    }
+    true
+}
+
+/// Runs up to `slice` units of fuel.
+pub fn Machine.run(mut m: Machine, slice: u64) -> Stop { m.vm.run(slice) }
+
+/// A running frame, for a sampling profiler that reads the stack between slices.
+pub struct Caller { file: Vec<u8>, name: Vec<u8>, line: u32 }
+
+/// The running frames, innermost first, at most `max` of them.
+pub fn Machine.frames(m: Machine, max: u64) -> Vec<Caller> {
+    let out: Vec<Caller> = []
+    let f = m.vm.roots.frame
+    while f != 0 && out.len() < max {
+        let c = m.vm.code_of(f)
+        out.push(Caller {
+            file: m.vm.heap.view(python.text.slice(m.vm, m.vm.heap.get(c, C_FILENAME))).to_vec(),
+            name: m.vm.heap.view(python.text.slice(m.vm, m.vm.heap.get(c, C_QUALNAME))).to_vec(),
+            line: m.vm.line_of(f),
+        })
+        let back = m.vm.heap.get(f, F_BACK)
+        f = if back == NONE { 0 } else { back.as_ref() }
+    }
+    out
+}
+
+/// Checks the heap's structure, for the simulation.
+pub fn Machine.verify(m: Machine) -> bool { python.gc.verify(m.vm) }
+
+pub fn Machine.collect(mut m: Machine) { python.gc.collect(mut m.vm) }

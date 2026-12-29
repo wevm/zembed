@@ -1,0 +1,664 @@
+// Ports src/python/slots.zig at 540b43a6.
+//
+// Slots: the member descriptors that a class's `__slots__` defines, and the storage of
+// their values. An instance of the plain object layout keeps each slot in a value cell after
+// its dict cell. Other layouts keep slot values in a dict that `__dict__` leaves out: an
+// exception's attribute dict, or the dict cell of a class without instance dicts.
+namespace python.slots
+
+// Member descriptor fields. Field 0 is the dict cell of the instance layout, always empty.
+pub const M_NAME: u32 = 1
+pub const M_OBJCLASS: u32 = 2
+/// The value cell of the slot in an instance, or 0 for a slot kept in a dict.
+pub const M_INDEX: u32 = 3
+pub const M_DOC: u32 = 4
+pub const M_COUNT: u32 = 5
+
+/// The most slots one class statement may declare.
+pub const MAX_SLOTS: u32 = 256
+
+
+
+
+/// `tp_name(cls)`: the name messages print for `cls`, which is a C type's dotted name and
+/// otherwise its `__name__`.
+priv fn tp_name(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let cls = a.at(vm, 0)
+    if !python.object.is_class(vm, cls) {
+        fail vm.type_error(b"tp_name() needs a class")
+    }
+    vm.heap.get(cls.as_ref(), python.K_NAME)
+}
+
+/// `weakrefable(cls)`: whether instances of `cls` accept weak references. A class whose
+/// `__slots__` leaves out `__weakref__` refuses them, and so does `object`.
+priv fn weakrefable(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let cls = a.at(vm, 0)
+    if !python.object.is_class(vm, cls) {
+        fail vm.type_error(b"weakrefable() needs a class")
+    }
+    if cls.as_ref() == vm.class(.Object) {
+        return python.FALSE
+    }
+    let l = python.object.layout(vm, cls.as_ref())
+    python.boolean(l & python.BUILTIN_CLASS != 0 || l & python.WEAKREFABLE != 0)
+}
+
+/// Whether `v` is a member descriptor.
+pub fn is_member(vm: python.Vm, v: python.Value) -> bool {
+    if !v.is_ref() {
+        return false
+    }
+    if vm.heap.kind(v.as_ref()) != .Instance {
+        return false
+    }
+    vm.heap.cls(v.as_ref()) == vm.class(.MemberDescriptor)
+}
+
+/// The number of slot cells an instance of `cls` keeps after its dict cell.
+pub fn slot_count(vm: python.Vm, cls: u32) -> u32 {
+    let l: u64 = python.object.layout(vm, cls).to_u64()
+    let n: u32 = (l >> python.SLOT_SHIFT & 0xffff).to_u32()
+    assert n <= 0xffff
+    n
+}
+
+/// Whether instances of `a` and `b` share a layout: the same slot cells under the same names,
+/// and both or neither with instance dicts, as `__class__` assignment requires.
+pub fn same_layout(mut vm: python.Vm, a: u32, b: u32) -> bool fails { python.Error } {
+    let la = python.object.layout(vm, a)
+    let lb = python.object.layout(vm, b)
+    if (la ^ lb) & python.INSTANCE_DICT != 0 {
+        return false
+    }
+    if slot_count(vm, a) != slot_count(vm, b) {
+        return false
+    }
+    // Equal counts make a match of every member of `a` a one-to-one map onto those of `b`.
+    let xs2 = python.object.mro(vm, a)
+    for i1: u32 in 0..xs2.n {
+        let c = vm.heap.at(xs2, i1)
+        let it = python.coll.DictIter.init(vm, vm.heap.get(c.as_ref(), python.K_DICT).as_ref())
+        while it.next(vm) is .Some(entry) {
+            if !is_member(vm, entry.value) {
+                continue
+            }
+            let index = vm.heap.get(entry.value.as_ref(), M_INDEX)
+            if index == python.int(0) {
+                continue
+            }
+            let .Some(other) = python.object.lookup_class(mut vm, b, entry.key)? else { return false }
+            if !is_member(vm, other) {
+                return false
+            }
+            if vm.heap.get(other.as_ref(), M_INDEX) != index {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn member_name(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let d = receiver(mut vm, a)?
+    vm.heap.get(d, M_NAME)
+}
+
+priv fn member_objclass(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let d = receiver(mut vm, a)?
+    vm.heap.get(d, M_OBJCLASS)
+}
+
+priv fn member_doc(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let d = receiver(mut vm, a)?
+    vm.heap.get(d, M_DOC)
+}
+
+priv fn member_qualname(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let d = receiver(mut vm, a)?
+    let cls = vm.heap.get(d, M_OBJCLASS).as_ref()
+    let qual = python.text.slice(vm, vm.heap.get(cls, python.K_QUALNAME))
+    let b = python.text.Buf.init(vm)
+    let msg1 = python.cat([vm.heap.view(qual), b".", vm.heap.view(python.text.slice(vm, vm.heap.get(d, M_NAME)))])
+    b.add(msg1)
+    let r2 = b.to_str(mut vm)?
+    b.deinit()
+    r2
+}
+
+priv fn member_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let d = receiver(mut vm, a)?
+    let cls = vm.heap.get(d, M_OBJCLASS).as_ref()
+    let b = python.text.Buf.init(vm)
+    let name = python.text.slice(vm, vm.heap.get(d, M_NAME))
+    let msg1 = python.cat([b"<member '", vm.heap.view(name), b"' of '", vm.heap.view(python.object.class_name(vm, cls)), b"' objects>"])
+    b.add(msg1)
+    let r2 = b.to_str(mut vm)?
+    b.deinit()
+    r2
+}
+
+priv fn member_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    fail vm.type_error(b"cannot create 'member_descriptor' instances")
+}
+
+/// `member.__get__(obj, type=None)`: the slot's value, or the descriptor for a class.
+priv fn member_get(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let d = receiver(mut vm, a)?
+    if a.count() < 2 {
+        let msg1 = python.cat([b"__get__ expected at least 1 argument, got ", python.dec(a.count() - 1)])
+        fail vm.type_error(msg1)
+    }
+    let obj = a.at(vm, 1)
+    if obj == python.NONE {
+        let owner = if a.count() > 2 { a.at(vm, 2) } else { python.NONE }
+        if owner == python.NONE {
+            fail vm.type_error(b"__get__(None, None) is invalid")
+        }
+        return python.ref(d)
+    }
+    get(mut vm, d, obj)?
+}
+
+priv fn member_set(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let d = receiver(mut vm, a)?
+    if a.count() != 3 {
+        let msg1 = python.cat([b"expected 2 arguments, got ", python.dec(a.count().saturating_sub(1))])
+        fail vm.type_error(msg1)
+    }
+    set(mut vm, d, a.at(vm, 1), a.at(vm, 2))?
+    python.NONE
+}
+
+priv fn member_delete(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let d = receiver(mut vm, a)?
+    if a.count() != 2 {
+        let msg1 = python.cat([b"expected 1 argument, got ", python.dec(a.count().saturating_sub(1))])
+        fail vm.type_error(msg1)
+    }
+    set(mut vm, d, a.at(vm, 1), python.EMPTY)?
+    python.NONE
+}
+
+/// The member descriptor a native receives as its first argument.
+priv fn receiver(mut vm: python.Vm, a: python.call.Args) -> u32 fails { python.Error } {
+    if a.count() == 0 {
+        fail vm.type_error(b"descriptor needs an argument")
+    }
+    let self_ = a.at(vm, 0)
+    if !is_member(vm, self_) {
+        let shown = python.object.type_name(vm, self_)
+        let msg1 = python.cat([b"descriptor for 'member_descriptor' objects doesn't apply to a '", vm.heap.view(shown), b"' object"])
+        fail vm.type_error(msg1)
+    }
+    assert is_member(vm, self_)
+    self_.as_ref()
+}
+
+/// Rejects an object that is not an instance of the class that defines the member.
+priv fn check(mut vm: python.Vm, d: u32, obj: python.Value) fails { python.Error } {
+    let cls = vm.heap.get(d, M_OBJCLASS).as_ref()
+    if python.object.is_instance(vm, obj, cls) && obj.is_ref() {
+        return
+    }
+    let name = python.text.slice(vm, vm.heap.get(d, M_NAME))
+    let msg1 = python.cat([b"descriptor '", vm.heap.view(name), b"' for '", vm.heap.view(python.object.class_name(vm, cls)), b"' objects doesn't apply to a '", vm.heap.view(python.object.type_name(vm, obj)), b"' object"])
+    fail vm.type_error(msg1)
+}
+
+/// The value cell that member `d` reads and writes in instances of `cls`, or null when the
+/// member keeps its value in a dict or does not apply to `cls`. Attribute caches keyed by
+/// `cls` read the cell without the member's checks.
+pub fn cell_index(vm: python.Vm, d: u32, cls: u32) -> Option<u32> {
+    assert is_member(vm, python.ref(d))
+    let owner = vm.heap.get(d, M_OBJCLASS)
+    if !owner.is_ref() || !python.object.is_subclass(vm, cls, owner.as_ref()) {
+        return .None
+    }
+    let index: u32 = vm.heap.get(d, M_INDEX).as_small().to_u32()
+    if index == 0 || index > slot_count(vm, cls) {
+        return .None
+    }
+    assert index < python.object.inline_base(vm, cls)
+    .Some(index)
+}
+
+/// The dict that holds the slot values of an object of a layout without slot cells. Creates
+/// it when `create` is set, and returns null when it does not exist yet.
+priv fn hidden_dict(mut vm: python.Vm, obj: u32, create: bool) -> Option<u32> fails { python.Error } {
+    let hd = obj
+    if vm.heap.kind(hd) == .Exception {
+        if create {
+            return .Some(python.object.exc_attrs(mut vm, obj)?)
+        }
+        let v = vm.heap.get(obj, python.object.EX_ATTRS)
+        return if v.is_ref() { .Some(v.as_ref()) } else { .None }
+    }
+    if vm.heap.flags(hd) & python.HAS_DICT == 0 {
+        return .None
+    }
+    let all_ = vm.heap.values(obj)
+    let v = vm.heap.at(all_, all_.n - 1)
+    if v.is_ref() {
+        return .Some(v.as_ref())
+    }
+    if !create {
+        return .None
+    }
+    let fresh = python.coll.new_dict(mut vm, 0)?
+    let again = vm.heap.values(obj)
+    vm.heap.put(again, again.n - 1, fresh)
+    assert fresh.is_ref()
+    .Some(fresh.as_ref())
+}
+
+/// The value of the member's slot in `obj`, or empty when it is unset.
+priv fn load(mut vm: python.Vm, d: u32, obj: u32) -> python.Value fails { python.Error } {
+    let index: u32 = vm.heap.get(d, M_INDEX).as_small().to_u32()
+    if index > 0 {
+        let all_ = vm.heap.values(obj)
+        assert vm.heap.kind(obj) == .Instance
+        if index >= all_.n {
+            return python.EMPTY
+        }
+        return vm.heap.at(all_, index)
+    }
+    let .Some(dict) = hidden_dict(mut vm, obj, false)? else { return python.EMPTY }
+    match python.coll.dict_get(mut vm, dict, vm.heap.get(d, M_NAME))? {
+        .Some(v) => v,
+        .None => python.EMPTY,
+    }
+}
+
+/// The member's value in `obj`, as `obj.name` reads it.
+pub fn get(mut vm: python.Vm, d: u32, obj: python.Value) -> python.Value fails { python.Error } {
+    assert is_member(vm, python.ref(d))
+    check(mut vm, d, obj)?
+    let v = load(mut vm, d, obj.as_ref())?
+    if v != python.EMPTY {
+        return v
+    }
+    let name = python.text.slice(vm, vm.heap.get(d, M_NAME))
+    // CPython names the type in full, its module first unless that is `builtins` or
+    // `__main__`, as its `%T` format does.
+    let cls = python.object.class_of(vm, obj)
+    let qual = vm.heap.get(cls, python.K_QUALNAME)
+    let shown = if python.text.is_str(vm, qual) { python.text.slice(vm, qual) } else { python.object.class_name(vm, cls) }
+    let module = match python.coll.dict_get(mut vm, vm.heap.get(cls, python.K_DICT).as_ref(), vm.name(.Module))? {
+        .Some(v) => v,
+        .None => python.NONE,
+    }
+    if python.text.is_str(vm, module) {
+        let mod_name = python.text.slice(vm, module)
+        if !std.bytes.eq(vm.heap.view(mod_name), b"builtins") && !std.bytes.eq(vm.heap.view(mod_name), b"__main__") {
+            let msg1 = python.cat([b"'", vm.heap.view(mod_name), b".", vm.heap.view(shown), b"' object has no attribute '", vm.heap.view(name), b"'"])
+            fail vm.raise_fmt(.AttributeError, msg1)
+        }
+    }
+    let msg2 = python.cat([b"'", vm.heap.view(shown), b"' object has no attribute '", vm.heap.view(name), b"'"])
+    fail vm.raise_fmt(.AttributeError, msg2)
+}
+
+/// Stores `value` in the member's slot of `obj`, or clears the slot when `value` is empty.
+pub fn set(mut vm: python.Vm, d: u32, obj: python.Value, value: python.Value) fails { python.Error } {
+    assert is_member(vm, python.ref(d))
+    check(mut vm, d, obj)?
+    let off = obj.as_ref()
+    let name = vm.heap.get(d, M_NAME)
+    if value == python.EMPTY && load(mut vm, d, off)? == python.EMPTY {
+        let msg1 = vm.heap.view(python.text.slice(vm, name)).to_vec()
+        fail vm.raise_msg(.AttributeError, msg1)
+    }
+    let index: u32 = vm.heap.get(d, M_INDEX).as_small().to_u32()
+    if index > 0 {
+        let all_ = vm.heap.values(off)
+        if index >= all_.n {
+            fail vm.type_error(b"slot layout mismatch")
+        }
+        vm.heap.put(all_, index, value)
+        return
+    }
+    let dict = match hidden_dict(mut vm, off, true)? {
+        .Some(v) => v,
+        .None => {
+            fail vm.type_error(b"slot layout mismatch")
+        },
+    }
+    if value == python.EMPTY {
+        let _ = python.coll.dict_delete(mut vm, dict, name)?
+    } else {
+        python.coll.dict_set(mut vm, dict, name, value)?
+    }
+}
+
+/// What a class inherits from its bases: instance dicts, weak references and slot cells.
+@derive(Copy)
+pub struct Inherited {
+    dict: bool = false
+    weak: bool = false
+    /// The slot cells of the base that declares the most, `solid`.
+    count: u32 = 0
+    solid: u32 = 0
+}
+
+priv fn inherit(mut vm: python.Vm, bases: python.Vals) -> Inherited fails { python.Error } {
+    let out = Inherited {}
+    for i1: u32 in 0..bases.n {
+        let b = vm.heap.at(bases, i1)
+        let cls = b.as_ref()
+        let l = python.object.layout(vm, cls)
+        out.dict = out.dict || l & python.INSTANCE_DICT != 0
+        out.weak = out.weak || l & python.WEAKREFABLE != 0
+        let n = slot_count(vm, cls)
+        if n == 0 {
+            continue
+        }
+        let solid = solid_base(vm, cls)
+        // Two bases conflict unless the solid base of one derives from that of the other.
+        if out.count == 0 || python.object.is_subclass(vm, solid, out.solid) {
+            out.count = n
+            out.solid = solid
+        } else if !python.object.is_subclass(vm, out.solid, solid) {
+            fail vm.type_error(b"multiple bases have instance lay-out conflict")
+        }
+    }
+    assert out.count == 0 || out.solid != 0
+    out
+}
+
+/// The nearest ancestor of `cls` that added its last slot cells, as CPython's `solid_base`:
+/// classes with empty `__slots__` below it share its layout.
+priv fn solid_base(vm: python.Vm, cls: u32) -> u32 {
+    let n = slot_count(vm, cls)
+    let solid = cls
+    let xs2 = python.object.mro(vm, cls)
+    for i1: u32 in 0..xs2.n {
+        let c = vm.heap.at(xs2, i1)
+        if slot_count(vm, c.as_ref()) == n && python.object.is_subclass(vm, solid, c.as_ref()) {
+            solid = c.as_ref()
+        }
+    }
+    assert slot_count(vm, solid) == n
+    solid
+}
+
+priv fn flags_of(dict: bool, weak: bool, count: u32) -> i64 {
+    let flags: i64 = count.to_i64() << python.SLOT_SHIFT.to_i64()
+    if dict {
+        flags |= python.INSTANCE_DICT
+    }
+    if weak {
+        flags |= python.WEAKREFABLE
+    }
+    assert flags >= 0
+    flags
+}
+
+/// Whether `type.__new__` must first turn the namespace's `__slots__` into a tuple, as for
+/// a generator or a set.
+pub fn needs_tuple(mut vm: python.Vm, ns: u32) -> bool fails { python.Error } {
+    let .Some(spec) = python.coll.dict_get(mut vm, ns, vm.name(.Slots))? else { return false }
+    if python.text.is_str(vm, spec) || !spec.is_ref() {
+        return !python.text.is_str(vm, spec)
+    }
+    match vm.heap.kind(spec.as_ref()) {
+        .Tuple | .List | .Dict => false,
+        _ => true,
+    }
+}
+
+/// The layout flags of a new class `cls` named `name`: instance dicts, weak references and
+/// slot cells. Installs a member descriptor in `d` for each name in its `__slots__`.
+pub fn class_layout(mut vm: python.Vm, cls: u32, name: python.Value, bases: python.Vals, d: u32, kind: python.Kind) -> i64 fails { python.Error } {
+    let info = inherit(mut vm, bases)?
+    if info.count > 0 && kind != .Instance {
+        fail vm.type_error(b"multiple bases have instance lay-out conflict")
+    }
+    let spec = match python.coll.dict_get(mut vm, d, vm.name(.Slots))? {
+        .Some(v) => v,
+        .None => {
+            // A base that already holds a dict or weak references keeps its descriptor, as
+            // exceptions and modules do, and a var-sized base takes no weak references.
+            let no_dict = kind == .Exception || kind == .Module || kind == .Class
+            let no_weak = kind == .Module || kind == .Class || var_sized(vm, bases)?
+            add_descriptors(mut vm, d, !info.dict && !no_dict, !info.weak && !no_weak)?
+            return flags_of(true, true, info.count)
+        },
+    }
+    let v1 = vm.room(256)
+    let names = collect(mut vm, spec, v1)?
+    let add_dict = false
+    let add_weak = false
+    let real: u32 = 0
+    for i2: u32 in 0..names.n {
+        let n = vm.heap.at(names, i2)
+        if !python.text.is_str(vm, n) {
+            let shown = python.object.type_name(vm, n)
+            let msg3 = python.cat([b"__slots__ items must be strings, not '", vm.heap.view(shown), b"'"])
+            fail vm.type_error(msg3)
+        }
+        let s = python.text.slice(vm, n)
+        if !python.nat_ucd.is_identifier(vm.heap.view(s)) {
+            fail vm.type_error(b"__slots__ must be identifiers")
+        }
+        if std.bytes.eq(vm.heap.view(s), b"__dict__") {
+            if info.dict || add_dict {
+                fail vm.type_error(b"__dict__ slot disallowed: we already got one")
+            }
+            add_dict = true
+        } else if std.bytes.eq(vm.heap.view(s), b"__weakref__") {
+            if info.weak || add_weak {
+                fail vm.type_error(b"__weakref__ slot disallowed: we already got one")
+            }
+            add_weak = true
+        } else {
+            real += 1
+        }
+    }
+    if real > 0 {
+        check_var_sized(mut vm, bases)?
+    }
+    let first: u32 = if kind == .Instance { 1 + info.count } else { 0 }
+    let added = install(mut vm, Install { cls, d, name, names, first })?
+    let count = info.count + (if kind == .Instance { added } else { 0 })
+    add_descriptors(mut vm, d, add_dict, add_weak)?
+    flags_of(info.dict || add_dict, info.weak || add_weak, count)
+}
+
+/// Puts the shared `__dict__` and `__weakref__` descriptors in a new class's dict, as
+/// `type.__new__` does for a class that adds an instance dict or weak references. Classes
+/// that the prelude builds before it defines the descriptors go without them.
+struct Shared { add: bool, key: Vec<u8>, name: Vec<u8> }
+
+priv fn add_descriptors(mut vm: python.Vm, d: u32, dict: bool, weak: bool) fails { python.Error } {
+    let pairs = [Shared { add: dict, key: b"_dict_descr", name: b"__dict__" }, Shared { add: weak, key: b"_weakref_descr", name: b"__weakref__" }]
+    for i1: u64 in 0..pairs.len() {
+        let pair = pairs[i1]
+        if !pair.add {
+            continue
+        }
+        let t2 = python.text.intern(mut vm, pair.key)?
+        let found = python.coll.dict_get(mut vm, vm.roots.prelude, t2)?
+        let .Some(descr) = found else { continue }
+        assert descr.is_ref()
+        // A namespace's own `__dict__` or `__weakref__` stays, as `type_add_getset` keeps it.
+        let name = python.text.intern(mut vm, pair.name)?
+        if python.coll.dict_get(mut vm, d, name)?.is_some() {
+            continue
+        }
+        python.coll.dict_set(mut vm, d, name, descr)?
+    }
+}
+
+/// Whether a base's instances vary in size, as an int, tuple or bytes subclass's do.
+priv fn var_sized(vm: python.Vm, bases: python.Vals) -> bool fails { python.Error } {
+    for i1: u32 in 0..bases.n {
+        let b = vm.heap.at(bases, i1)
+        let cls = b.as_ref()
+        if python.object.is_subclass(vm, cls, vm.class(.Int)) {
+            return true
+        }
+        if python.object.is_subclass(vm, cls, vm.class(.Tuple)) {
+            return true
+        }
+        if python.object.is_subclass(vm, cls, vm.class(.Bytes)) {
+            return true
+        }
+    }
+    assert bases.n > 0
+    false
+}
+
+/// Rejects named slots on a subclass of a type whose instances vary in size.
+priv fn check_var_sized(mut vm: python.Vm, bases: python.Vals) fails { python.Error } {
+    for i1: u32 in 0..bases.n {
+        let b = vm.heap.at(bases, i1)
+        let cls = b.as_ref()
+        let varsized = python.object.is_subclass(vm, cls, vm.class(.Int)) || python.object.is_subclass(vm, cls, vm.class(.Bytes))
+        if !varsized {
+            continue
+        }
+        let shown = python.object.class_name(vm, cls)
+        let msg2 = python.cat([b"arbitrary __slots__ not supported for subtype of '", vm.heap.view(shown), b"'"])
+        fail vm.type_error(msg2)
+    }
+}
+
+/// The names of a `__slots__` value, copied into `buf`.
+priv fn collect(mut vm: python.Vm, spec: python.Value, buf: python.Vals) -> python.Vals fails { python.Error } {
+    if python.text.is_str(vm, spec) {
+        vm.heap.put(buf, 0, spec)
+        return buf.sub(0, 1)
+    }
+    if !spec.is_ref() {
+        let msg1 = python.cat([b"'", vm.heap.view(python.object.type_name(vm, spec)), b"' object is not iterable"])
+        fail vm.type_error(msg1)
+    }
+    let n: u32 = 0
+    match vm.heap.kind(spec.as_ref()) {
+        .Tuple | .List => {
+            let items = python.must(python.coll.fast_items(vm, spec)?)
+            if items.n > MAX_SLOTS {
+                fail vm.type_error(b"too many __slots__")
+            }
+            vm.heap.copy_vals(buf.sub(0, items.n), items)
+            n = items.n
+        },
+        .Dict => {
+            let it = python.coll.DictIter.init(vm, spec.as_ref())
+            while it.next(vm) is .Some(entry) {
+                if n == MAX_SLOTS {
+                    fail vm.type_error(b"too many __slots__")
+                }
+                vm.heap.put(buf, n, entry.key)
+                n += 1
+            }
+        },
+        _ => {
+            let msg2 = python.cat([b"'", vm.heap.view(python.object.type_name(vm, spec)), b"' object is not iterable"])
+            fail vm.type_error(msg2)
+        },
+    }
+    assert n <= MAX_SLOTS
+    buf.sub(0, n)
+}
+
+/// `__x` in class `C` becomes `_C__x`, as the compiler mangles private names.
+priv fn mangle(mut vm: python.Vm, class_name: python.Value, n: python.Value) -> python.Value fails { python.Error } {
+    let s = python.text.slice(vm, n)
+    let private = std.bytes.starts_with(vm.heap.view(s), b"__") && !std.bytes.ends_with(vm.heap.view(s), b"__") && std.bytes.find_byte_opt(vm.heap.view(s), '.').is_none()
+    let stripped = python.trim_start(vm.heap.view(python.text.slice(vm, class_name)), b"_")
+    if !private || stripped.len() == 0 {
+        return python.text.intern_value(mut vm, n)?
+    }
+    let b = python.text.Buf.init(vm)
+    let msg1 = python.cat([b"_", stripped, vm.heap.view(s)])
+    b.add(msg1)
+    let out = b.to_str(mut vm)?
+    assert python.text.is_str(vm, out)
+    let r2 = python.text.intern_value(mut vm, out)?
+    b.deinit()
+    r2
+}
+
+@derive(Copy)
+pub struct Install {
+    cls: u32
+    /// The new class's dict.
+    d: u32
+    /// The value cell of the first new slot, or 0 when slot values live in a dict.
+    first: u32
+    name: python.Value
+    names: python.Vals
+}
+
+/// Adds a member descriptor for each slot name, in sorted order as CPython assigns slot
+/// cells, and returns how many it added.
+priv fn install(mut vm: python.Vm, options: Install) -> u32 fails { python.Error } {
+    let mangled: [python.Value; 256] = [python.NONE; 256]
+    let n: u32 = 0
+    for i1: u32 in 0..options.names.n {
+        let raw = vm.heap.at(options.names, i1)
+        let s = python.text.slice(vm, raw)
+        if std.bytes.eq(vm.heap.view(s), b"__dict__") || std.bytes.eq(vm.heap.view(s), b"__weakref__") {
+            continue
+        }
+        let key = mangle(mut vm, options.name, raw)?
+        // Insertion sort keeps the names ordered, which `max_slots` bounds.
+        let at = n
+        while at > 0 {
+            let prev = python.text.slice(vm, mangled[at - 1])
+            if std.bytes.cmp(vm.heap.view(prev), vm.heap.view(python.text.slice(vm, key))) != .Greater {
+                break
+            }
+            mangled[at] = mangled[at - 1]
+            at -= 1
+        }
+        mangled[at] = key
+        n += 1
+    }
+    let d = options.d
+    let xs3 = mangled[..n.to_u64()]
+    for i2: u64 in 0..xs3.len() {
+        let key = xs3[i2]
+        if python.coll.dict_get(mut vm, d, key)?.is_some() {
+            let shown = python.text.slice(vm, key)
+            let fmt = b"'{s}' in __slots__ conflicts with class variable"
+            fail vm.raise_fmt(.ValueError, b"")
+        }
+    }
+    let base = options.first
+    let xs4 = mangled[..n.to_u64()]
+    for i: u64 in 0..xs4.len() {
+        let key = xs4[i]
+        let cls = vm.class(.MemberDescriptor)
+        let member = vm.heap.alloc_values(.Instance, cls, M_COUNT, python.NONE)?
+        let f = vm.heap.values(member)
+        vm.heap.put(f, 0, python.EMPTY)
+        vm.heap.put(f, M_NAME, key)
+        vm.heap.put(f, M_OBJCLASS, python.ref(options.cls))
+        vm.heap.put(f, M_INDEX, python.int((if base == 0 { 0 } else { base + i.to_u32() }).to_i64()))
+        // CPython 3.15 reports no doc for a member, even from a `__slots__` dict.
+        vm.heap.put(f, M_DOC, python.NONE)
+        python.coll.dict_set(mut vm, d, key, python.ref(member))?
+    }
+    n
+}
+
+/// Runs the native at `id` among this file's entries.
+pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    match id {
+        0 => member_new(mut vm, a)?,
+        1 => member_get(mut vm, a)?,
+        2 => member_set(mut vm, a)?,
+        3 => member_delete(mut vm, a)?,
+        4 => member_repr(mut vm, a)?,
+        5 => member_name(mut vm, a)?,
+        6 => member_qualname(mut vm, a)?,
+        7 => member_objclass(mut vm, a)?,
+        8 => member_doc(mut vm, a)?,
+        9 => weakrefable(mut vm, a)?,
+        10 => tp_name(mut vm, a)?,
+        _ => python.unreachable(),
+    }
+}

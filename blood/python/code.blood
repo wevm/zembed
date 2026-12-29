@@ -218,6 +218,37 @@ pub struct Layout {
     ncells: u32
 }
 
+/// The layout in the raw cell bytes at `at`.
+@inline
+pub fn load_layout(vm: python.Vm, at: u32) -> Layout {
+    let a = vm.heap.u64_at(at)
+    let b = vm.heap.u64_at(at + 8)
+    let c = vm.heap.u64_at(at + 16)
+    let d = vm.heap.u64_at(at + 24)
+    Layout {
+        locals_base: a.to_u32(),
+        cells_base: (a >> 32).to_u32(),
+        stack_base: b.to_u32(),
+        frame_size: (b >> 32).to_u32(),
+        argcount: c.to_u32(),
+        kwonly: (c >> 32).to_u32(),
+        flags: d.to_u32(),
+        ncells: (d >> 32).to_u32(),
+    }
+}
+
+@inline(always)
+pub fn layout_stack_base(vm: python.Vm, at: u32) -> u32 { vm.heap.u32_at(at + 8) }
+
+@inline(always)
+pub fn layout_frame_size(vm: python.Vm, at: u32) -> u32 { vm.heap.u32_at(at + 12) }
+
+/// Writes `l` to the raw cell bytes at `at`.
+pub fn store_layout(mut vm: python.Vm, at: u32, l: Layout) {
+    let words = [l.locals_base, l.cells_base, l.stack_base, l.frame_size, l.argcount, l.kwonly, l.flags, l.ncells]
+    for i: u32 in 0..8 { vm.heap.put_u32(at + i * 4, words[i]) }
+}
+
 /// The binary operators, in the order `operator` names their dunders.
 @derive(Copy, Eq, Show, std.EnumTag)
 @repr(u8)

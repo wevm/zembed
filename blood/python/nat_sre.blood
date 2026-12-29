@@ -1,0 +1,7 @@
+// Will port src/python/nat_sre.zig at 540b43a6.
+namespace python.nat_sre
+
+/// Runs the native at `id` among this file's entries.
+pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    fail python.natives.missing(mut vm, id, a)
+}

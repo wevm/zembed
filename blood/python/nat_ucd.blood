@@ -11,3 +11,21 @@ pub fn lookup_key(raw: [u8], sequences: bool) -> Option<Found> {
     let _ = sequences
     .None
 }
+
+/// The interned string of an identifier in its NFKC form. The stub leaves the text as it is.
+pub fn identifier(mut vm: python.Vm, s: [u8]) -> python.Value fails { python.Error } { python.text.intern(mut vm, s)? }
+
+/// Whether `s` is an identifier. The stub takes each character past ASCII as a letter.
+pub fn is_identifier(s: [u8]) -> bool {
+    if s.len() == 0 || python.is_digit(s[0]) { return false }
+    for c in s { if !python.is_alphanumeric(c) && c != '_' && c < 0x80 { return false } }
+    true
+}
+
+/// The decomposition table the natives parse on first use.
+pub struct Table {}
+
+/// Runs the native at `id` among this file's entries.
+pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    fail python.natives.missing(mut vm, id, a)
+}
