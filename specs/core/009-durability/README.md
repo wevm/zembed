@@ -58,6 +58,23 @@ Brain sends the ID it journaled.
 | A call inside the run's second call, a `js.exec` | `turn-7/2/1` |
 | An action's own first call, under call 3 | `turn-7/3/1` |
 
+### The Hand's receipt
+
+A Hand commits the operation ID and input before it starts a command, and the outcome after it
+ends. A repeated ID then returns the saved outcome, and another input under that ID is refused.
+
+```text
+ Hand: claim ID -> run command -> save outcome -> reply
+          [kill A]        [kill B]        [kill C]
+ A, B: claim without outcome -> `uncertain`, never a second run
+ C:    outcome saved         -> the same reply, no second run
+```
+
+Kills A and B leave the same record, so no protocol between Brain and Hand can tell them apart.
+D1 therefore holds as at most once. Only the command's own effects settle it, or an effect that
+commits in one transaction with the receipt. The harness owns both, since Zembed runs no
+process. [`brain-crash.ts`](../../../tests/sdk/brain-crash.ts) kills a real command at each point.
+
 ### Apply
 
 `fs.apply(mount, changes, { base })` compares the Hand's result, its base and the current files

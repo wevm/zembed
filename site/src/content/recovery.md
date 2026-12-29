@@ -20,6 +20,17 @@ flowchart LR
 |`answered`|Restore and deliver the recorded reply.|
 |Final result|Return it without a runtime.|
 
+**The Hand keeps its own receipts.** Save each operation ID with its input before the command starts, and its outcome after it ends. Zembed issues the same `operationId` after a restore, so a resent request finds its receipt.
+
+|Receipt on the Hand|Answer to the same operation ID|
+|---|---|
+|None|Save the claim, then run the command.|
+|Outcome saved|Return the outcome. Run nothing.|
+|Claim only|Stop with `uncertain`. The command may have run.|
+|Another input|Refuse with `mismatch`.|
+
+**No receipt closes the last gap.** A Hand can die after a command takes effect and before it saves the outcome. Check the effect itself, such as the release or the row, then record what happened. Rerun only commands that are safe to repeat, such as a build.
+
 **A store commits files separately.** If the Brain crashes after a guest appends a line, the old checkpoint fails with `stale-snapshot`. Check the committed file first, since restarting the source could append the line twice.
 
 **A checkpoint resumes only on a matching release.** A mismatched byte `format`, `spec-version` or engine `fingerprint` throws `incompatible` before the guest runs. Zembed never migrates a checkpoint, so finish the run with the old release or replay it.

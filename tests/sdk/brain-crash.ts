@@ -8,7 +8,9 @@ import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import * as Brain from '../../bindings/ts/examples/brain.ts'
 import * as Journal from '../../bindings/ts/examples/support/Journal.ts'
+import { Runtime } from '../../bindings/ts/src/index.ts'
 import * as Stores from '../../bindings/ts/src/stores/index.ts'
+import { sh } from '../../bindings/ts/src/tools/index.ts'
 
 const source = 'const port = Number("0") || 3000'
 const patch = { oldText: '|| 3000', newText: '?? 3000' }
@@ -159,10 +161,79 @@ async function lostReceipt() {
   assert.equal(requests.length, 1)
 }
 
-const [cut, dir] = process.argv.slice(2)
-if (dir) await run(dir, fs.readFileSync(0), cut)
+// Send a script's host command to a Hand that runs it as a process. The Brain keeps the wait and
+// the Hand keeps the receipt, so a kill loses neither.
+async function command(dir: string, keys: Buffer, cut?: string) {
+  const kill = (at: string) => {
+    if (cut === at) process.kill(process.pid, 'SIGKILL')
+  }
+  using receipts = new DatabaseSync(path.join(dir, 'hand.db'))
+  const hand = Journal.service(Stores.sqlite(receipts, { key: keys.subarray(0, 32) }), async ({ input }) => {
+    const { argv } = input as { argv: string[] }
+    kill('claimed')
+    const { status, stdout } = child.spawnSync(argv[0]!, argv.slice(1), { cwd: dir, encoding: 'utf8' })
+    kill('ran')
+    return { value: { status, stdout } }
+  })
+  await using box = await Runtime.create({ tools: [sh()] })
+  const file = path.join(dir, 'wait')
+  const saved = fs.existsSync(file) && fs.readFileSync(file)
+  using script = saved
+    ? box.sh.restore({ checkpoint: saved })
+    : box.sh.spawn(`node -e "fs.appendFileSync('effects', 'R'); console.log('built')" | tr a-z A-Z`, {
+        id: 'turn-7',
+      })
+  const [call] = (saved ? script.state : (await script.next())!).pending
+  assert.ok(call?.type === 'tool')
+  // A restored wait names the same operation, which is what lets the Hand find its receipt.
+  const operation = path.join(dir, 'operation')
+  if (saved) assert.equal(call.operationId, fs.readFileSync(operation, 'utf8'))
+  else {
+    fs.writeFileSync(operation, call.operationId, { flush: true })
+    fs.writeFileSync(file, await script.checkpoint(), { flush: true })
+  }
+  kill('waiting')
+  const { answer } = await hand.execute({ input: call.input, operationId: call.operationId })
+  kill('replied')
+  assert.ok('value' in answer)
+  script.resolve({ id: call.id, value: answer.value })
+  await script.next()
+  assert.ok(script.result?.status === 'ok')
+  return script.result.value
+}
+
+async function hand(cut: string) {
+  using dir = fs.mkdtempDisposableSync(path.join(os.tmpdir(), 'command-'))
+  const keys = crypto.randomBytes(64)
+  const worker = child.spawnSync(process.execPath, [
+    ...process.execArgv, import.meta.filename, cut, dir.path, 'command',
+  ], { input: keys, timeout: 20_000 })
+  assert.ifError(worker.error)
+  assert.equal(worker.signal, 'SIGKILL', worker.stderr.toString())
+  const effects = () => {
+    const file = path.join(dir.path, 'effects')
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
+  }
+  // Between the claim and the receipt, only the command's own effects tell whether it ran.
+  if (cut === 'claimed' || cut === 'ran') {
+    for (let retry = 0; retry < 2; retry++)
+      await assert.rejects(command(dir.path, keys), { code: 'uncertain' })
+    assert.equal(effects(), cut === 'ran' ? 'R' : '')
+  } else {
+    const result = { exitCode: 0, stderr: '', stdout: 'BUILT\n' }
+    assert.deepEqual(await command(dir.path, keys), result)
+    assert.deepEqual(await command(dir.path, keys), result)
+    assert.equal(effects(), 'R')
+  }
+  process.stdout.write(`command ${cut}: ${effects() || 'no run'}\n`)
+}
+
+const [cut, dir, mode] = process.argv.slice(2)
+if (dir && mode === 'command') await command(dir, fs.readFileSync(0), cut)
+else if (dir) await run(dir, fs.readFileSync(0), cut)
 else {
   for (const point of cuts) await crash(point)
+  for (const point of ['waiting', 'claimed', 'ran', 'replied']) await hand(point)
   await race()
   await lostReceipt()
 }
