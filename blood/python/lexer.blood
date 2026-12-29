@@ -70,8 +70,8 @@ pub fn Lexer.init(a: python.Arena, src: python.Text) -> Lexer {
 
 pub fn Lexer.fail_(mut l: Lexer, mut a: python.Arena, message: [u8]) -> python.Error {
     if l.message.n == 0 {
-        let s1 = a.text(message)
-        l.message = s1
+        let text = a.text(message)
+        l.message = text
         l.error_line = l.line
         l.error_col = l.col_of(std.num.min(l.pos, l.src.n)) + 1
     }
@@ -253,8 +253,8 @@ priv fn Lexer.indent_to(mut l: Lexer, mut a: python.Arena, col: u32) -> Option<T
         count += 1
     }
     if l.indents[l.levels - 1] != col {
-        let s1 = a.text(b"unindent does not match any outer indentation level")
-        l.message = s1
+        let text = a.text(b"unindent does not match any outer indentation level")
+        l.message = text
         l.error_line = l.line
         fail .IndentationError
     }
@@ -296,8 +296,8 @@ priv fn Lexer.incompatible(mut a: python.Arena, word: python.Text) -> Option<Vec
         return .None
     }
     let seen: [bool; 26] = [false; 26]
-    for i1: u32 in 0..word.n {
-        let c = a.byte(word, i1)
+    for i: u32 in 0..word.n {
+        let c = a.byte(word, i)
         let lower = python.ascii_lower(c)
         if std.bytes.find_byte_opt(b"rbfut", lower).is_none() {
             return .None
@@ -316,9 +316,9 @@ priv fn Lexer.incompatible(mut a: python.Arena, word: python.Text) -> Option<Vec
     let s7 = a.text(b"'b' and 't' prefixes are incompatible")
     let s8 = a.text(b"'f' and 't' prefixes are incompatible")
     let messages = [s2, s3, s4, s5, s6, s7, s8]
-    for i9: u64 in 0..pairs.len() {
-        let pair = pairs[i9]
-        let message = messages[i9]
+    for i: u64 in 0..pairs.len() {
+        let pair = pairs[i]
+        let message = messages[i]
         if seen[pair[0] - 'a'] && seen[pair[1] - 'a'] {
             return .Some(a.view(message).to_vec())
         }
@@ -357,8 +357,8 @@ priv fn Lexer.string(mut l: Lexer, mut a: python.Arena, start: u32) -> Token fai
     let prefix = l.src.sub(start, l.pos)
     let raw = false
     let kind: u8 = 0
-    for i1: u32 in 0..prefix.n {
-        let c = a.byte(prefix, i1)
+    for i: u32 in 0..prefix.n {
+        let c = a.byte(prefix, i)
         match python.ascii_lower(c) {
             'r' => {
                 raw = true
@@ -388,7 +388,9 @@ priv fn Lexer.string(mut l: Lexer, mut a: python.Arena, start: u32) -> Token fai
 
 /// Scans a string body to its closing quotes. `kind` is the `f` or `t` of a formatted
 /// string, or 0.
-priv fn Lexer.string_body(mut l: Lexer, mut a: python.Arena, q: u8, triple: bool, raw: bool, kind: u8) fails { python.Error } {
+priv fn Lexer.string_body(
+    mut l: Lexer, mut a: python.Arena, q: u8, triple: bool, raw: bool, kind: u8,
+) fails { python.Error } {
     let fmt = kind != 0
     let braces: u32 = 0
     // Brackets open in the outermost field's expression, and whether its spec began.
@@ -396,7 +398,10 @@ priv fn Lexer.string_body(mut l: Lexer, mut a: python.Arena, q: u8, triple: bool
     let spec = false
     loop {
         if l.pos >= l.src.n {
-            fail l.fail_(mut a, if triple { b"unterminated triple-quoted string literal"[..] } else { b"unterminated string literal"[..] })
+            fail l.fail_(
+                mut a,
+                if triple { b"unterminated triple-quoted string literal"[..] } else { b"unterminated string literal"[..] },
+            )
         }
         let c = a.byte(l.src, l.pos)
         if braces > 0 && !spec && c == '#' {
@@ -421,9 +426,9 @@ priv fn Lexer.string_body(mut l: Lexer, mut a: python.Arena, q: u8, triple: bool
                     // An unterminated string that opens with the outer quotes means the field
                     // lacks its `}`, as CPython's tokenizer reports.
                     if c == q && inner_triple == triple && std.bytes.starts_with(a.view(l.message), b"unterminated") {
-                        l.message = if kind == 't' { let s1 = a.text(b"t-string: expecting '}'")
-                            s1 } else { let s2 = a.text(b"f-string: expecting '}'")
-                            s2 }
+                        l.message = if kind == 't' { let text = a.text(b"t-string: expecting '}'")
+                            text } else { let text = a.text(b"f-string: expecting '}'")
+                            text }
                     }
                     fail e
                 },
@@ -550,8 +555,7 @@ priv fn Lexer.keyword_follows(l: Lexer, mut a: python.Arena) -> bool {
     let s7 = a.text(b"or")
     let s8 = a.text(b"not")
     let words = [s1, s2, s3, s4, s5, s6, s7, s8]
-    for i9: u64 in 0..words.len() {
-        let w = words[i9]
+    for w in words {
         if std.bytes.starts_with(a.view(rest), a.view(w)) {
             return true
         }
@@ -567,19 +571,20 @@ priv fn Lexer.digits(mut l: Lexer, a: python.Arena) {
 }
 
 pub const LEXER_THREE: [[u8]; 6] = [b"**=", b"//=", b">>=", b"<<=", b"...", b"!="]
-pub const LEXER_TWO: [[u8]; 19] = [b"**", b"//", b">>", b"<<", b"<=", b">=", b"==", b"!=", b"->", b"+=", b"-=", b"*=", b"/=", b"%=", b"&=", b"|=", b"^=", b"@=", b":="]
+pub const LEXER_TWO: [[u8]; 19] = [
+    b"**", b"//", b">>", b"<<", b"<=", b">=", b"==", b"!=", b"->", b"+=", b"-=", b"*=", b"/=", b"%=", b"&=", b"|=",
+    b"^=", b"@=", b":=",
+]
 priv fn Lexer.operator(mut l: Lexer, mut a: python.Arena) -> Token fails { python.Error } {
     let start = l.pos
     let rest = l.src.from(l.pos)
-    for i1: u64 in 0..LEXER_THREE.len() {
-        let op = LEXER_THREE[i1]
+    for op in LEXER_THREE {
         if std.bytes.starts_with(a.view(rest), op) {
             l.pos += op.len().to_u32()
             return l.token(.Op, start)
         }
     }
-    for i2: u64 in 0..LEXER_TWO.len() {
-        let op = LEXER_TWO[i2]
+    for op in LEXER_TWO {
         if std.bytes.starts_with(a.view(rest), op) {
             l.pos += 2
             return l.token(.Op, start)

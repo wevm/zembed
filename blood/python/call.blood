@@ -31,9 +31,9 @@ pub fn Args.at(a: Args, vm: python.Vm, i: u64) -> python.Value {
 }
 
 pub fn Args.kwarg(a: Args, vm: python.Vm, key: [u8]) -> Option<python.Value> {
-    for i1: u32 in 0..a.names.n {
-        let n = vm.heap.at(a.names, i1)
-        let v = vm.heap.at(a.kw, i1)
+    for i: u32 in 0..a.names.n {
+        let n = vm.heap.at(a.names, i)
+        let v = vm.heap.at(a.kw, i)
         if std.bytes.eq(vm.heap.view(python.text.slice(vm, n)), key) {
             return .Some(v)
         }
@@ -56,7 +56,9 @@ pub const G_EXC: u32 = 4
 pub const G_COUNT: u32 = 5
 
 /// Call with arguments on the stack and keyword names in a tuple, or None.
-pub fn prepare_stack(mut vm: python.Vm, callee: python.Value, self_: python.Value, args: python.Vals, names: python.Value) -> python.Outcome fails { python.Error } {
+pub fn prepare_stack(
+    mut vm: python.Vm, callee: python.Value, self_: python.Value, args: python.Vals, names: python.Value,
+) -> python.Outcome fails { python.Error } {
     if names == python.NONE {
         return prepare_with(mut vm, callee, self_, Args { pos: args })?
     }
@@ -66,13 +68,17 @@ pub fn prepare_stack(mut vm: python.Vm, callee: python.Value, self_: python.Valu
 }
 
 /// Call with keywords in a dict, or None.
-pub fn prepare(mut vm: python.Vm, callee: python.Value, self_: python.Value, args: python.Vals, kwargs: python.Value) -> python.Outcome fails { python.Error } {
+pub fn prepare(
+    mut vm: python.Vm, callee: python.Value, self_: python.Value, args: python.Vals, kwargs: python.Value,
+) -> python.Outcome fails { python.Error } {
     if kwargs == python.NONE {
         return prepare_with(mut vm, callee, self_, Args { pos: args })?
     }
     if !kwargs.is_ref() || vm.heap.kind(kwargs.as_ref()) != .Dict {
-        let msg1 = python.cat([b"Value after ** must be a mapping, not ", vm.heap.view(python.object.type_name(vm, kwargs))])
-        fail vm.type_error(msg1)
+        let message = python.cat([
+            b"Value after ** must be a mapping, not ", vm.heap.view(python.object.type_name(vm, kwargs)),
+        ])
+        fail vm.type_error(message)
     }
     let n = python.coll.dict_len(vm, kwargs.as_ref())
     let v2 = vm.room(256)
@@ -94,7 +100,9 @@ pub fn prepare(mut vm: python.Vm, callee: python.Value, self_: python.Value, arg
 
 /// `self` followed by `pos`, in `buf` when it fits, else in a fresh tuple's items. A heap
 /// slice stays put until the instruction ends, since a failed allocation retries it whole.
-pub fn prepend(mut vm: python.Vm, buf: python.Vals, self_: python.Value, pos: python.Vals) -> python.Vals fails { python.Error } {
+pub fn prepend(
+    mut vm: python.Vm, buf: python.Vals, self_: python.Value, pos: python.Vals,
+) -> python.Vals fails { python.Error } {
     assert self_ != python.EMPTY
     let out = scratch(mut vm, buf, pos.n + 1)?
     vm.heap.put(out, 0, self_)
@@ -114,7 +122,9 @@ pub fn scratch(mut vm: python.Vm, buf: python.Vals, n: u32) -> python.Vals fails
     out
 }
 
-pub fn prepare_with(mut vm: python.Vm, callee: python.Value, self_: python.Value, a: Args) -> python.Outcome fails { python.Error } {
+pub fn prepare_with(
+    mut vm: python.Vm, callee: python.Value, self_: python.Value, a: Args,
+) -> python.Outcome fails { python.Error } {
     if !callee.is_ref() {
         fail not_callable(mut vm, callee)
     }
@@ -154,7 +164,9 @@ pub fn prepare_with(mut vm: python.Vm, callee: python.Value, self_: python.Value
         .Class => return call_class(mut vm, off, self_, a)?,
         .Staticmethod => return prepare_with(mut vm, vm.heap.get(off, 0), self_, a)?,
         _ => {
-            let .Some(method) = python.object.lookup_special(mut vm, callee, vm.name(.Call))? else { fail not_callable(mut vm, callee) }
+            let .Some(method) = python.object.lookup_special(
+                mut vm, callee, vm.name(.Call),
+            )? else { fail not_callable(mut vm, callee) }
             if self_ != python.EMPTY {
                 let buf: [python.Value; 64] = [python.NONE; 64]
                 let v3 = vm.vals(buf)
@@ -167,8 +179,8 @@ pub fn prepare_with(mut vm: python.Vm, callee: python.Value, self_: python.Value
 }
 
 priv fn not_callable(mut vm: python.Vm, callee: python.Value) -> python.Error {
-    let msg1 = python.cat([b"'", vm.heap.view(python.object.type_name(vm, callee)), b"' object is not callable"])
-    vm.type_error(msg1)
+    let message = python.cat([b"'", vm.heap.view(python.object.type_name(vm, callee)), b"' object is not callable"])
+    vm.type_error(message)
 }
 
 /// `type.__call__(cls, ...)`: `__new__` then `__init__`, skipping a metaclass `__call__`.
@@ -179,14 +191,16 @@ pub fn call_class_direct(mut vm: python.Vm, cls: u32, a: Args) -> python.Outcome
 priv fn call_class(mut vm: python.Vm, cls: u32, self_: python.Value, a: Args) -> python.Outcome fails { python.Error } {
     assert self_ == python.EMPTY || true
     if self_ != python.EMPTY {
-        let v1 = vm.room(64)
-        let pos = prepend(mut vm, v1, self_, a.pos)?
+        let args = vm.room(64)
+        let pos = prepend(mut vm, args, self_, a.pos)?
         return call_class(mut vm, cls, python.EMPTY, Args { pos, names: a.names, kw: a.kw })?
     }
     call_class_inner(mut vm, cls, a, true)?
 }
 
-priv fn call_class_inner(mut vm: python.Vm, cls: u32, a: Args, use_meta: bool) -> python.Outcome fails { python.Error } {
+priv fn call_class_inner(
+    mut vm: python.Vm, cls: u32, a: Args, use_meta: bool,
+) -> python.Outcome fails { python.Error } {
     if cls == vm.class(.Type) && a.pos.n == 1 && a.names.n == 0 {
         return .Value(python.ref(python.object.class_of(vm, vm.heap.at(a.pos, 0))))
     }
@@ -213,9 +227,12 @@ priv fn call_class_inner(mut vm: python.Vm, cls: u32, a: Args, use_meta: bool) -
             }
         }
     }
-    let .Some(new) = python.object.lookup_class(mut vm, cls, vm.name(.New))? else { fail vm.raise_msg(.TypeError, b"cannot create instances") }
+    let .Some(new) = python.object.lookup_class(
+        mut vm, cls, vm.name(.New),
+    )? else { fail vm.raise_msg(.TypeError, b"cannot create instances") }
     let init = python.object.lookup_class(mut vm, cls, vm.name(.Init))?
-    let new_native = new.is_ref() && vm.heap.kind(new.as_ref()) == .Native || new.is_ref() && vm.heap.kind(new.as_ref()) == .Staticmethod && is_native(vm, vm.heap.get(new.as_ref(), 0))
+    let new_native = new.is_ref() && vm.heap.kind(new.as_ref()) == .Native || new.is_ref()
+        && vm.heap.kind(new.as_ref()) == .Staticmethod && is_native(vm, vm.heap.get(new.as_ref(), 0))
     if !new_native {
         let v2 = vm.vals([python.ref(cls), python.object.new_tuple(mut vm, a.pos)?, kw_dict(mut vm, a)?])
         return vm.prelude_call(b"_type_call", v2)?
@@ -289,9 +306,9 @@ pub fn kw_dict(mut vm: python.Vm, a: Args) -> python.Value fails { python.Error 
         return python.NONE
     }
     let d = python.coll.new_dict(mut vm, a.names.n)?
-    for i1: u32 in 0..a.names.n {
-        let n = vm.heap.at(a.names, i1)
-        let v = vm.heap.at(a.kw, i1)
+    for i: u32 in 0..a.names.n {
+        let n = vm.heap.at(a.names, i)
+        let v = vm.heap.at(a.kw, i)
         kw_set(mut vm, d.as_ref(), n, v)?
     }
     d
@@ -314,7 +331,9 @@ priv fn qualname(vm: python.Vm, func: u32) -> python.Span {
 }
 
 /// Bind arguments to a fresh frame for `func`. A generator function returns its generator.
-pub fn call_function(mut vm: python.Vm, func: u32, self_: python.Value, a: Args) -> python.Outcome fails { python.Error } {
+pub fn call_function(
+    mut vm: python.Vm, func: u32, self_: python.Value, a: Args,
+) -> python.Outcome fails { python.Error } {
     // The prelude's helpers are native code in CPython, so only the machine's bound holds
     // them, and a call of one at the limit `sys.setrecursionlimit` set still works.
     if vm.depth >= vm.recursion_limit {
@@ -329,7 +348,13 @@ pub fn call_function(mut vm: python.Vm, func: u32, self_: python.Value, a: Args)
     make_cells(mut vm, func, c, frame)?
     let flags: u32 = vm.code_int(c, python.C_FLAGS)
     if flags & (python.code.FLAGS_GENERATOR | python.code.FLAGS_COROUTINE | python.code.FLAGS_ASYNC_GENERATOR) != 0 {
-        let cls: python.Cls = if flags & python.code.FLAGS_COROUTINE != 0 { .Coroutine } else if flags & python.code.FLAGS_ASYNC_GENERATOR != 0 { .AsyncGenerator } else { .Generator }
+        let cls: python.Cls = if flags & python.code.FLAGS_COROUTINE != 0 {
+            .Coroutine
+        } else if flags & python.code.FLAGS_ASYNC_GENERATOR != 0 {
+            .AsyncGenerator
+        } else {
+            .Generator
+        }
         let g = vm.heap.alloc_values(.Generator, vm.class(cls), G_COUNT, python.NONE)?
         vm.heap.set(g, G_FRAME, python.ref(frame))
         vm.heap.set(g, G_NAME, vm.heap.get(func, python.FN_NAME))
@@ -397,9 +422,9 @@ priv fn bind(mut vm: python.Vm, func: u32, c: u32, frame: u32, self_: python.Val
         let n = npos.saturating_sub(argcount)
         let t = if n == 0 { python.object.new_tuple(mut vm, python.Vals { at: 0, n: 0 })? } else { {
                 let r = vm.heap.alloc_values(.Tuple, vm.class(.Tuple), n, python.NONE)?
-                let xs1 = vm.heap.values(r)
-                for i: u32 in 0..xs1.n {
-                    vm.heap.put_value(xs1.slot(i), a.at(vm, (argcount + i).to_u64()))
+                let items = vm.heap.values(r)
+                for i: u32 in 0..items.n {
+                    vm.heap.put_value(items.slot(i), a.at(vm, (argcount + i).to_u64()))
                 }
                 python.ref(r)
             } }
@@ -419,26 +444,36 @@ priv fn bind(mut vm: python.Vm, func: u32, c: u32, frame: u32, self_: python.Val
         if index is .Some(i) {
             let dest = vm.heap.values(frame).slot(base + i)
             if vm.heap.value(dest) != python.EMPTY {
-                let msg3 = python.cat([vm.heap.view(qualname(vm, func)), b"() got multiple values for argument '", vm.heap.view(python.text.slice(vm, key)), b"'"])
-                fail vm.type_error(msg3)
+                let message = python.cat([
+                    vm.heap.view(qualname(vm, func)), b"() got multiple values for argument '",
+                    vm.heap.view(python.text.slice(vm, key)), b"'",
+                ])
+                fail vm.type_error(message)
             }
             vm.heap.put_value(dest, value)
         } else if kwdict is .Some(d) {
             kw_set(mut vm, d, key, value)?
         } else if find_param(vm, c, key, 0, posonly).is_some() {
-            let msg4 = python.cat([vm.heap.view(qualname(vm, func)), b"() got some positional-only arguments passed as keyword arguments: '", vm.heap.view(python.text.slice(vm, key)), b"'"])
-            fail vm.type_error(msg4)
+            let message = python.cat([
+                vm.heap.view(qualname(vm, func)),
+                b"() got some positional-only arguments passed as keyword arguments: '",
+                vm.heap.view(python.text.slice(vm, key)), b"'",
+            ])
+            fail vm.type_error(message)
         } else {
-            let msg5 = python.cat([vm.heap.view(qualname(vm, func)), b"() got an unexpected keyword argument '", vm.heap.view(python.text.slice(vm, key)), b"'"])
-            fail vm.type_error(msg5)
+            let message = python.cat([
+                vm.heap.view(qualname(vm, func)), b"() got an unexpected keyword argument '",
+                vm.heap.view(python.text.slice(vm, key)), b"'",
+            ])
+            fail vm.type_error(message)
         }
     }
     // Keyword errors come before extra positional arguments, as in CPython's frame setup.
     if npos > argcount && flags & python.code.FLAGS_VARARGS == 0 {
         let kwonly_given: u32 = 0
-        let xs7 = vm.heap.values(frame).sub(base + argcount, base + argcount + kwonly)
-        for i6: u32 in 0..xs7.n {
-            let v = vm.heap.at(xs7, i6)
+        let items = vm.heap.values(frame).sub(base + argcount, base + argcount + kwonly)
+        for i6: u32 in 0..items.n {
+            let v = vm.heap.at(items, i6)
             kwonly_given += python.bit(v != python.EMPTY)
         }
         fail too_many(mut vm, func, c, TooMany { given: npos, kwonly_given })
@@ -450,9 +485,9 @@ priv fn find_param(vm: python.Vm, c: u32, key: python.Value, from_: u32, to: u32
     let names = python.object.tuple_items(vm, vm.heap.get(c, python.C_VARNAMES).as_ref())
     // A keyword the compiler interned is the parameter's own string, so identity decides
     // most calls before any text compares.
-    let xs2 = names.sub(from_, to)
-    for i1: u32 in 0..xs2.n {
-        let name = vm.heap.at(xs2, i1)
+    let items = names.sub(from_, to)
+    for i1: u32 in 0..items.n {
+        let name = vm.heap.at(items, i1)
         let at = from_ + i1
         if name == key {
             return .Some(at)
@@ -469,7 +504,9 @@ priv fn find_param(vm: python.Vm, c: u32, key: python.Value, from_: u32, to: u32
     .None
 }
 
-priv fn fill_defaults(mut vm: python.Vm, func: u32, c: u32, frame: u32, argcount: u32, kwonly: u32) fails { python.Error } {
+priv fn fill_defaults(
+    mut vm: python.Vm, func: u32, c: u32, frame: u32, argcount: u32, kwonly: u32,
+) fails { python.Error } {
     let base = vm.locals_base(c)
     let defaults = vm.heap.get(func, python.FN_DEFAULTS)
     let nd: u32 = if defaults == python.NONE { 0 } else { python.object.tuple_len(vm, defaults.as_ref()) }
@@ -518,11 +555,18 @@ priv fn missing_args(mut vm: python.Vm, func: u32, c: u32, missing: [u32], kind:
     let buf: [u8; 512] = [0; 512]
     let w = python.Fixed.new(buf.len())
     let plural = if missing.len() == 1 { python.NOTHING[..] } else { b"s"[..] }
-    w.add(python.cat([vm.heap.view(qualname(vm, func)), b"() missing ", python.dec(missing.len()), b" required ", kind, b" argument", plural, b": "]))
+    w.add(python.cat([
+        vm.heap.view(qualname(vm, func)), b"() missing ", python.dec(missing.len()), b" required ", kind, b" argument",
+        plural, b": ",
+    ]))
     for n in 0..missing.len() {
         let i = missing[n]
         if n > 0 {
-            let sep = if n + 1 == missing.len() { if missing.len() > 2 { b", and "[..] } else { b" and "[..] } } else { b", "[..] }
+            let sep = if n + 1 == missing.len() {
+                if missing.len() > 2 { b", and "[..] } else { b" and "[..] }
+            } else {
+                b", "[..]
+            }
             w.add(sep)
         }
         w.add(python.cat([b"'", vm.heap.view(python.text.slice(vm, varname(vm, c, i))), b"'"]))
@@ -543,14 +587,21 @@ priv fn too_many(mut vm: python.Vm, func: u32, c: u32, n: TooMany) -> python.Err
     assert n.given > argcount
     let defaults = vm.heap.get(func, python.FN_DEFAULTS)
     let nd: u32 = if defaults == python.NONE { 0 } else { python.object.tuple_len(vm, defaults.as_ref()) }
-    let sig_buf: [u8; 48] = [0; 48]
-    let sig = if nd > 0 { python.cat([b"from ", python.dec((argcount - nd).to_u64()), b" to ", python.dec(argcount.to_u64())]) } else { python.cat([python.dec(argcount.to_u64())]) }
+    let sig = if nd > 0 { python.cat([
+        b"from ", python.dec((argcount - nd).to_u64()), b" to ", python.dec(argcount.to_u64()),
+    ]) } else { python.cat([python.dec(argcount.to_u64())]) }
     let plural = if nd > 0 || argcount != 1 { b"s"[..] } else { python.NOTHING[..] }
-    let kw_buf: [u8; 96] = [0; 96]
-    let kw: Vec<u8> = if n.kwonly_given == 0 { [] } else { python.cat([b" positional argument", if n.given != 1 { b"s"[..] } else { python.NOTHING[..] }, b" (and ", python.dec(n.kwonly_given.to_u64()), b" keyword-only argument", if n.kwonly_given != 1 { b"s"[..] } else { python.NOTHING[..] }, b")"]) }
+    let kw: Vec<u8> = if n.kwonly_given == 0 { [] } else { python.cat([
+        b" positional argument", if n.given != 1 { b"s"[..] } else { python.NOTHING[..] }, b" (and ",
+        python.dec(n.kwonly_given.to_u64()), b" keyword-only argument",
+        if n.kwonly_given != 1 { b"s"[..] } else { python.NOTHING[..] }, b")",
+    ]) }
     let was = if n.given == 1 && n.kwonly_given == 0 { b"was"[..] } else { b"were"[..] }
-    let msg1 = python.cat([vm.heap.view(qualname(vm, func)), b"() takes ", sig, b" positional argument", plural, b" but ", python.dec(n.given.to_u64()), kw, b" ", was, b" given"])
-    vm.type_error(msg1)
+    let message = python.cat([
+        vm.heap.view(qualname(vm, func)), b"() takes ", sig, b" positional argument", plural, b" but ",
+        python.dec(n.given.to_u64()), kw, b" ", was, b" given",
+    ])
+    vm.type_error(message)
 }
 
 priv fn make_cells(mut vm: python.Vm, func: u32, c: u32, frame: u32) fails { python.Error } {
@@ -605,8 +656,8 @@ pub fn resume_gen(mut vm: python.Vm, g: u32, value: python.Value) -> Option<u32>
         CREATED => {
             if value != python.NONE {
                 let what = gen_word(vm, g)
-                let msg1 = python.cat([b"can't send non-None value to a just-started ", what])
-                fail vm.type_error(msg1)
+                let message = python.cat([b"can't send non-None value to a just-started ", what])
+                fail vm.type_error(message)
             }
         },
         _ => {
@@ -703,9 +754,11 @@ pub fn generator_return(mut vm: python.Vm, value: python.Value) fails { python.E
     if mode == .GenCall {
         // Build the StopIteration before leaving, so a failed allocation retries the return.
         let cls: python.Cls = if is_async { .StopAsyncIteration } else { .StopIteration }
-        let e = if value == python.NONE || is_async { python.object.new_exception(mut vm, vm.class(cls), python.Vals { at: 0, n: 0 })? } else { let x2 = vm.class(cls)
-            let v1 = vm.vals([value])
-            python.object.new_exception(mut vm, x2, v1)? }
+        let e = if value == python.NONE || is_async { python.object.new_exception(
+            mut vm, vm.class(cls), python.Vals { at: 0, n: 0 },
+        )? } else { let key = vm.class(cls)
+            let args = vm.vals([value])
+            python.object.new_exception(mut vm, key, args)? }
         finish_gen(mut vm, frame, g)
         fail vm.throw(e)
     }
@@ -720,8 +773,8 @@ pub fn generator_return(mut vm: python.Vm, value: python.Value) fails { python.E
         if mode == .Iternext {
             vm.commit(1, python.Vals { at: 0, n: 0 }, here)
         } else {
-            let v3 = vm.vals([value])
-            vm.commit(1, v3, here)
+            let args = vm.vals([value])
+            vm.commit(1, args, here)
         }
         return vm.trace_enter(report, arg)
     }
@@ -730,12 +783,12 @@ pub fn generator_return(mut vm: python.Vm, value: python.Value) fails { python.E
             vm.commit(1, python.Vals { at: 0, n: 0 }, arg)
         },
         .Send => {
-            let v4 = vm.vals([value])
-            vm.commit(1, v4, arg)
+            let args = vm.vals([value])
+            vm.commit(1, args, arg)
         },
         _ => {
-            let v5 = vm.vals([value])
-            vm.commit(0, v5, vm.frame_int(vm.roots.frame, python.F_PC))
+            let args = vm.vals([value])
+            vm.commit(0, args, vm.frame_int(vm.roots.frame, python.F_PC))
         },
     }
 }
@@ -754,16 +807,16 @@ pub fn generator_raised(mut vm: python.Vm, frame: u32) fails { python.Error } {
     let g = gen_of(vm, frame)
     let e = vm.roots.exc
     let stop = python.object.is_instance(vm, e, vm.class(.StopIteration))
-    let async_stop = python.object.class_of(vm, python.ref(g)) == vm.class(.AsyncGenerator) && python.object.is_instance(vm, e, vm.class(.StopAsyncIteration))
+    let async_stop = python.object.class_of(vm, python.ref(g)) == vm.class(.AsyncGenerator)
+        && python.object.is_instance(vm, e, vm.class(.StopAsyncIteration))
     if stop || async_stop {
         let kind = gen_word(vm, g)
-        let buf: [u8; 96] = [0; 96]
         let what = if async_stop { b"StopAsyncIteration"[..] } else { b"StopIteration"[..] }
         let msg = python.cat([kind, b" raised ", what])
         let s = python.text.new_str(mut vm, msg)?
-        let x2 = vm.class(.RuntimeError)
-        let v1 = vm.vals([s])
-        let err = python.object.new_exception(mut vm, x2, v1)?
+        let value = vm.class(.RuntimeError)
+        let args = vm.vals([s])
+        let err = python.object.new_exception(mut vm, value, args)?
         python.object.set_cause(mut vm, err, e)?
         vm.roots.exc = err
     }
@@ -775,26 +828,28 @@ pub fn send(mut vm: python.Vm, target: u32, next: u32) fails { python.Error } {
     let it = vm.peek(2)
     let value = vm.peek(1)
     if it.is_ref() && vm.heap.kind(it.as_ref()) == .Generator {
-        let .Some(frame) = resume_gen(mut vm, it.as_ref(), value)? else { { let v1 = vm.vals([python.NONE])
-                return vm.commit(2, v1, target) } }
+        let .Some(frame) = resume_gen(mut vm, it.as_ref(), value)? else { { let args = vm.vals([python.NONE])
+                return vm.commit(2, args, target) } }
         vm.commit(1, python.Vals { at: 0, n: 0 }, next)
         vm.enter(frame, .Send, target)
         return
     }
-    let outcome: python.Outcome = if value == python.NONE { python.ops.next(mut vm, it)? } else { let x3 = vm.name(.Send)
-        let v2 = vm.vals([value])
-        call_method_by_name(mut vm, it, x3, v2)? } catch {
+    let outcome: python.Outcome = if value == python.NONE { python.ops.next(
+        mut vm, it,
+    )? } else { let key = vm.name(.Send)
+        let args = vm.vals([value])
+        call_method_by_name(mut vm, it, key, args)? } catch {
         python.Error.TailCall => vm.prepare_tail()?,
         e => fail e,
     }
     match outcome {
         .Value(v) => {
             if v == python.EMPTY {
-                let v4 = vm.vals([python.NONE])
-                return vm.commit(2, v4, target)
+                let args = vm.vals([python.NONE])
+                return vm.commit(2, args, target)
             }
-            let v5 = vm.vals([v])
-            vm.commit(1, v5, next)
+            let args = vm.vals([v])
+            vm.commit(1, args, next)
         },
         .Frame(f) => {
             vm.commit(1, python.Vals { at: 0, n: 0 }, next)
@@ -804,12 +859,17 @@ pub fn send(mut vm: python.Vm, target: u32, next: u32) fails { python.Error } {
     }
 }
 
-pub fn call_method_by_name(mut vm: python.Vm, receiver: python.Value, key: python.Value, args: python.Vals) -> python.Outcome fails { python.Error } {
+pub fn call_method_by_name(
+    mut vm: python.Vm, receiver: python.Value, key: python.Value, args: python.Vals,
+) -> python.Outcome fails { python.Error } {
     let m = match python.object.lookup_special(mut vm, receiver, key)? {
         .Some(v) => v,
         .None => {
-            let msg1 = python.cat([b"'", vm.heap.view(python.object.type_name(vm, receiver)), b"' object has no attribute '", vm.heap.view(python.text.slice(vm, key)), b"'"])
-            fail vm.type_error(msg1)
+            let message = python.cat([
+                b"'", vm.heap.view(python.object.type_name(vm, receiver)), b"' object has no attribute '",
+                vm.heap.view(python.text.slice(vm, key)), b"'",
+            ])
+            fail vm.type_error(message)
         },
     }
     prepare(mut vm, m, python.EMPTY, args, python.NONE)?

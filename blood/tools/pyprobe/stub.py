@@ -51,7 +51,7 @@ def main():
 {checks}    return e.func(vm, a);
 }}
 
-fn missing(vm: *Vm, id: usize, a: *const Args) Err {{
+fn missing(vm: *Vm, id: usize, a: Args) Err {{
     return vm.raiseFmt(.NotImplementedError, "native {{d}} of {{d}} arguments is not ported", .{{ id, a.count() }});
 }}
 """)

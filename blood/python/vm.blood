@@ -169,7 +169,26 @@ const CLS_TEXT: [str; 124] = [
 /// The name Zig gives the class, which is the Python name of an exception.
 pub fn Cls.name(x: Cls) -> str { CLS_TEXT[x.tag()] }
 
-const CLS_ALL: [Cls; 124] = [.Object, .Type, .Int, .Bool, .Float, .Complex, .Str, .Bytes, .Bytearray, .List, .Tuple, .Dict, .Set, .Frozenset, .NoneType, .NotImplementedType, .Ellipsis, .Function, .BuiltinFunction, .Method, .Module, .Code, .Cell, .Frame, .Generator, .Coroutine, .AsyncGenerator, .AsyncGenWrapped, .Range, .Slice, .Property, .Staticmethod, .Classmethod, .Super, .Iterator, .DictKeys, .DictValues, .DictItems, .Traceback, .Memoryview, .ListIterator, .TupleIterator, .StrIterator, .BytesIterator, .RangeIterator, .DictKeyiterator, .DictValueiterator, .DictItemiterator, .SetIterator, .ListReverseiterator, .Enumerate, .MethodDescriptor, .MemberDescriptor, .GetsetDescriptor, .BaseException, .BaseExceptionGroup, .GeneratorExit, .KeyboardInterrupt, .SystemExit, .Exception, .ArithmeticError, .FloatingPointError, .OverflowError, .ZeroDivisionError, .AssertionError, .AttributeError, .BufferError, .EOFError, .ExceptionGroup, .ImportError, .ModuleNotFoundError, .ImportCycleError, .LookupError, .IndexError, .KeyError, .MemoryError, .NameError, .UnboundLocalError, .OSError, .FileExistsError, .FileNotFoundError, .IsADirectoryError, .NotADirectoryError, .PermissionError, .TimeoutError, .BlockingIOError, .ChildProcessError, .InterruptedError, .ProcessLookupError, .ConnectionError, .BrokenPipeError, .ConnectionAbortedError, .ConnectionRefusedError, .ConnectionResetError, .ReferenceError, .RuntimeError, .NotImplementedError, .RecursionError, .PythonFinalizationError, .StopAsyncIteration, .StopIteration, .SyntaxError, .IndentationError, .TabError, .IncompleteInputError, .SystemError, .TypeError, .ValueError, .UnicodeError, .UnicodeDecodeError, .UnicodeEncodeError, .UnicodeTranslateError, .Warning, .BytesWarning, .DeprecationWarning, .EncodingWarning, .FutureWarning, .ImportWarning, .PendingDeprecationWarning, .ResourceWarning, .RuntimeWarning, .SyntaxWarning, .UnicodeWarning, .UserWarning]
+const CLS_ALL: [Cls; 124] = [
+    .Object, .Type, .Int, .Bool, .Float, .Complex, .Str, .Bytes, .Bytearray, .List, .Tuple, .Dict, .Set, .Frozenset,
+    .NoneType, .NotImplementedType, .Ellipsis, .Function, .BuiltinFunction, .Method, .Module, .Code, .Cell, .Frame,
+    .Generator, .Coroutine, .AsyncGenerator, .AsyncGenWrapped, .Range, .Slice, .Property, .Staticmethod, .Classmethod,
+    .Super, .Iterator, .DictKeys, .DictValues, .DictItems, .Traceback, .Memoryview, .ListIterator, .TupleIterator,
+    .StrIterator, .BytesIterator, .RangeIterator, .DictKeyiterator, .DictValueiterator, .DictItemiterator, .SetIterator,
+    .ListReverseiterator, .Enumerate, .MethodDescriptor, .MemberDescriptor, .GetsetDescriptor, .BaseException,
+    .BaseExceptionGroup, .GeneratorExit, .KeyboardInterrupt, .SystemExit, .Exception, .ArithmeticError,
+    .FloatingPointError, .OverflowError, .ZeroDivisionError, .AssertionError, .AttributeError, .BufferError, .EOFError,
+    .ExceptionGroup, .ImportError, .ModuleNotFoundError, .ImportCycleError, .LookupError, .IndexError, .KeyError,
+    .MemoryError, .NameError, .UnboundLocalError, .OSError, .FileExistsError, .FileNotFoundError, .IsADirectoryError,
+    .NotADirectoryError, .PermissionError, .TimeoutError, .BlockingIOError, .ChildProcessError, .InterruptedError,
+    .ProcessLookupError, .ConnectionError, .BrokenPipeError, .ConnectionAbortedError, .ConnectionRefusedError,
+    .ConnectionResetError, .ReferenceError, .RuntimeError, .NotImplementedError, .RecursionError,
+    .PythonFinalizationError, .StopAsyncIteration, .StopIteration, .SyntaxError, .IndentationError, .TabError,
+    .IncompleteInputError, .SystemError, .TypeError, .ValueError, .UnicodeError, .UnicodeDecodeError,
+    .UnicodeEncodeError, .UnicodeTranslateError, .Warning, .BytesWarning, .DeprecationWarning, .EncodingWarning,
+    .FutureWarning, .ImportWarning, .PendingDeprecationWarning, .ResourceWarning, .RuntimeWarning, .SyntaxWarning,
+    .UnicodeWarning, .UserWarning,
+]
 
 /// The Cls whose tag is `i`.
 pub fn cls_at(i: u32) -> Cls { CLS_ALL[i] }
@@ -242,7 +261,10 @@ pub enum Mode {
     Capi
 }
 
-const MODE_ALL: [Mode; 16] = [.Call, .Discard, .Init, .Redo, .Iternext, .Send, .GenCall, .Top, .Import, .Report, .Method, .Negate, .Jump, .First, .Hash, .Capi]
+const MODE_ALL: [Mode; 16] = [
+    .Call, .Discard, .Init, .Redo, .Iternext, .Send, .GenCall, .Top, .Import, .Report, .Method, .Negate, .Jump, .First,
+    .Hash, .Capi,
+]
 
 /// The Mode whose tag is `i`.
 pub fn mode_at(i: u32) -> Mode { MODE_ALL[i] }
@@ -457,7 +479,17 @@ const NAME_TEXT: [str; 105] = [
 /// The text of the interned name.
 pub fn Name.name(x: Name) -> str { NAME_TEXT[x.tag()] }
 
-const NAME_ALL: [Name; 105] = [.Init, .New, .Name, .Qualname, .Module, .Doc, .Dict, .Class, .Call, .Repr, .Str, .Hash, .Eq, .Ne, .Lt, .Le, .Gt, .Ge, .Iter, .Next, .Len, .Bool, .Getitem, .Setitem, .Delitem, .Contains, .Getattr, .Getattribute, .Setattr, .Delattr, .Get, .Set, .Delete, .Enter, .Exit, .Aenter, .Aexit, .Await, .Aiter, .Anext, .Index, .Int, .Float, .Complex, .Format, .Main, .Builtins, .File, .Classcell, .Annotations, .InitSubclass, .SetName, .MroEntries, .Prepare, .Slots, .Missing, .Reversed, .Abs, .Neg, .Pos, .Invert, .Round, .Trunc, .Floor, .Ceil, .ClassGetitem, .Instancecheck, .Subclasscheck, .MatchArgs, .Path, .All, .Package, .Spec, .Loader, .Firstlineno, .StaticAttributes, .Bytes, .Buffer, .LengthHint, .Weakref, .Objclass, .SelfName, .Func, .Wrapped, .Isabstractmethod, .Abstractmethods, .OrigBases, .TypeParams, .Args, .Value, .PlainName, .Keys, .Items, .Send, .Throw, .Close, .Write, .Flush, .Debug, .Sizeof, .Del, .Import, .BuildClass, .Fast, .NextSlow]
+const NAME_ALL: [Name; 105] = [
+    .Init, .New, .Name, .Qualname, .Module, .Doc, .Dict, .Class, .Call, .Repr, .Str, .Hash, .Eq, .Ne, .Lt, .Le, .Gt,
+    .Ge, .Iter, .Next, .Len, .Bool, .Getitem, .Setitem, .Delitem, .Contains, .Getattr, .Getattribute, .Setattr,
+    .Delattr, .Get, .Set, .Delete, .Enter, .Exit, .Aenter, .Aexit, .Await, .Aiter, .Anext, .Index, .Int, .Float,
+    .Complex, .Format, .Main, .Builtins, .File, .Classcell, .Annotations, .InitSubclass, .SetName, .MroEntries,
+    .Prepare, .Slots, .Missing, .Reversed, .Abs, .Neg, .Pos, .Invert, .Round, .Trunc, .Floor, .Ceil, .ClassGetitem,
+    .Instancecheck, .Subclasscheck, .MatchArgs, .Path, .All, .Package, .Spec, .Loader, .Firstlineno, .StaticAttributes,
+    .Bytes, .Buffer, .LengthHint, .Weakref, .Objclass, .SelfName, .Func, .Wrapped, .Isabstractmethod, .Abstractmethods,
+    .OrigBases, .TypeParams, .Args, .Value, .PlainName, .Keys, .Items, .Send, .Throw, .Close, .Write, .Flush, .Debug,
+    .Sizeof, .Del, .Import, .BuildClass, .Fast, .NextSlow,
+]
 
 /// The Name whose tag is `i`.
 pub fn name_at(i: u32) -> Name { NAME_ALL[i] }
@@ -1058,7 +1090,9 @@ priv fn Vm.quick_op(mut vm: Vm, mut r: Regs, op: python.code.Op, arg: u32, next:
             if !Vm.names_are_globals_in(vm, vals) {
                 return .None
             }
-            vm.heap.put(vals, r.s, match vm.cached_global(Vm.ref_of(vm.heap.at(vals, F_GLOBALS)), r.code_off(vm), r.pc) {
+            vm.heap.put(vals, r.s, match vm.cached_global(Vm.ref_of(vm.heap.at(
+                vals, F_GLOBALS,
+            )), r.code_off(vm), r.pc) {
                     .Some(v) => v,
                     .None => return .None,
                 })
@@ -1068,12 +1102,16 @@ priv fn Vm.quick_op(mut vm: Vm, mut r: Regs, op: python.code.Op, arg: u32, next:
             if op == .StoreName && !Vm.names_are_globals_in(vm, vals) {
                 return .None
             }
-            let .Some(slot) = vm.cached_slot(Vm.ref_of(vm.heap.at(vals, F_GLOBALS)), r.code_off(vm), r.pc) else { return .None }
+            let .Some(slot) = vm.cached_slot(Vm.ref_of(vm.heap.at(
+                vals, F_GLOBALS,
+            )), r.code_off(vm), r.pc) else { return .None }
             r.s -= 1
             vm.heap.put_value(slot, vm.heap.at(vals, r.s))
         },
         .LoadGlobal => {
-            vm.heap.put(vals, r.s, match vm.cached_global(Vm.ref_of(vm.heap.at(vals, F_GLOBALS)), r.code_off(vm), r.pc) {
+            vm.heap.put(vals, r.s, match vm.cached_global(Vm.ref_of(vm.heap.at(
+                vals, F_GLOBALS,
+            )), r.code_off(vm), r.pc) {
                     .Some(v) => v,
                     .None => return .None,
                 })
@@ -1109,13 +1147,17 @@ priv fn Vm.quick_op(mut vm: Vm, mut r: Regs, op: python.code.Op, arg: u32, next:
         },
         .BinaryOp | .InplaceOp => {
             let o: python.code.BinOp = python.code.bin_op_at(arg.to_u8().to_u32())
-            let .Some(v) = python.num_fast.binary(o, vm.heap.at(vals, r.s - 2), vm.heap.at(vals, r.s - 1)) else { return .None }
+            let .Some(v) = python.num_fast.binary(o, vm.heap.at(
+                vals, r.s - 2,
+            ), vm.heap.at(vals, r.s - 1)) else { return .None }
             r.s -= 1
             vm.heap.put(vals, r.s - 1, v)
         },
         .CompareOp => {
             let o: python.code.CmpOp = python.code.cmp_op_at(arg.to_u8().to_u32())
-            let .Some(v) = python.num_fast.compare(o, vm.heap.at(vals, r.s - 2), vm.heap.at(vals, r.s - 1)) else { return .None }
+            let .Some(v) = python.num_fast.compare(o, vm.heap.at(
+                vals, r.s - 2,
+            ), vm.heap.at(vals, r.s - 1)) else { return .None }
             r.s -= 1
             vm.heap.put(vals, r.s - 1, v)
         },
@@ -1127,7 +1169,9 @@ priv fn Vm.quick_op(mut vm: Vm, mut r: Regs, op: python.code.Op, arg: u32, next:
                 })
         },
         .ContainsOp => {
-            let .Some(found) = vm.quick_contains(vm.heap.at(vals, r.s - 1), vm.heap.at(vals, r.s - 2)) else { return .None }
+            let .Some(found) = vm.quick_contains(vm.heap.at(
+                vals, r.s - 1,
+            ), vm.heap.at(vals, r.s - 2)) else { return .None }
             r.s -= 1
             vm.heap.put(vals, r.s - 1, boolean(found != (arg == 1)))
         },
@@ -1370,9 +1414,9 @@ priv fn Vm.quick_super(mut vm: Vm, mut r: Regs, argc: u32) -> bool {
     let order = python.object.mro(vm, python.object.class_of(vm, obj))
     let at: u32 = 0
     while at < order.n && vm.heap.at(order, at) != class_value { at += 1 }
-    let xs2 = order.from(std.num.min(at + 1, order.n))
-    let found = for i1: u32 in 0..xs2.n {
-        let base = vm.heap.at(xs2, i1)
+    let items = order.from(std.num.min(at + 1, order.n))
+    let found = for i1: u32 in 0..items.n {
+        let base = vm.heap.at(items, i1)
         let d = vm.heap.at(vm.cell_values(Vm.ref_of(base)), K_DICT)
         if (match try python.coll.dict_get(mut vm, Vm.ref_of(d), key) {
                 .Ok(v) => v,
@@ -1503,8 +1547,8 @@ priv fn Vm.quick_slice_get(mut vm: Vm, o: Value, b: SliceBounds) -> Option<Value
         let dst = vm.cell_values(Vm.ref_of(items))
         let at = range.start
         let xs2 = dst.sub(0, n)
-        for i1: u32 in 0..xs2.n {
-            vm.heap.put_value(xs2.slot(i1), vm.heap.at(src, at.to_u32()))
+        for i: u32 in 0..xs2.n {
+            vm.heap.put_value(xs2.slot(i), vm.heap.at(src, at.to_u32()))
             at += range.step
         }
     }
@@ -1559,8 +1603,8 @@ priv fn Vm.quick_slice_set(mut vm: Vm, l: Value, v: Value, b: SliceBounds) -> bo
             return false
         }
         let at = range.start
-        for i1: u32 in 0..src.n {
-            let x = vm.heap.at(src, i1)
+        for i: u32 in 0..src.n {
+            let x = vm.heap.at(src, i)
             vm.heap.put(arr, at.to_u32(), x)
             at += range.step
         }
@@ -1751,8 +1795,8 @@ priv fn Vm.quick_enter(mut vm: Vm, mut r: Regs, func: u32, site: CallSite) -> bo
     if lay.ncells > 8 {
         return false
     }
-    for i1 in 0..lay.ncells {
-        cells[i1] = match try vm.heap.alloc_values(.Cell, vm.class(.Cell), 1, EMPTY) {
+    for i in 0..lay.ncells {
+        cells[i] = match try vm.heap.alloc_values(.Cell, vm.class(.Cell), 1, EMPTY) {
             .Ok(v) => v,
             .Err(_) => {
                 vm.heap.top = saved_top
@@ -1954,9 +1998,9 @@ priv fn Vm.quick_property(mut vm: Vm, mut r: Regs, next: u32) -> bool {
         return false
     }
     let args = [obj]
-    let x2 = Vm.ref_of(fget)
+    let value = Vm.ref_of(fget)
     let v1 = vm.vals(args)
-    vm.quick_enter(mut r, x2, CallSite { base: r.s - 1, next, args: v1 })
+    vm.quick_enter(mut r, value, CallSite { base: r.s - 1, next, args: v1 })
 }
 
 /// A `for_iter` over an exact generator, resumed as `forIter` resumes it through
@@ -2128,7 +2172,8 @@ pub fn Vm.traceable(vm: Vm, frame: u32) -> bool {
     if std.bytes.eq(vm.heap.view(t), b"<prelude>") {
         return false
     }
-    std.bytes.find_byte_opt(vm.heap.view(t), '/').is_some() || t.n > 0 && vm.heap.byte(t, 0) == '<' || std.bytes.ends_with(vm.heap.view(t), b".py")
+    std.bytes.find_byte_opt(vm.heap.view(t), '/').is_some() || t.n > 0 && vm.heap.byte(t, 0) == '<'
+        || std.bytes.ends_with(vm.heap.view(t), b".py")
 }
 
 /// One instruction under tracing: report the frame's call, a new line or a return before
@@ -2179,7 +2224,10 @@ priv fn Vm.trace_event(mut vm: Vm, frame: u32) -> bool fails { Error } {
     }
     let leaves = op == .ReturnValue || op == .ReturnConst || op == .YieldValue
     if leaves && flags & TRACED_RET == 0 {
-        let value = if op == .ReturnConst { vm.heap.at(python.object.tuple_items(vm, vm.heap.get(c, C_CONSTS).as_ref()), python.code.read_arg(vm.heap.view(bytes), pc)) } else { vm.peek(1) }
+        let value = if op == .ReturnConst { vm.heap.at(
+            python.object.tuple_items(vm, vm.heap.get(c, C_CONSTS).as_ref()),
+            python.code.read_arg(vm.heap.view(bytes), pc),
+        ) } else { vm.peek(1) }
         if !vm.trace_emit(frame, b"return", value)? {
             return false
         }
@@ -2232,8 +2280,8 @@ priv fn Vm.trace_emit(mut vm: Vm, frame: u32, event: [u8], arg: Value) -> bool f
     vm.trace_event = event.to_vec()
     let f = vm.prelude_value(b"_trace_event")?
     let ev = python.text.intern(mut vm, event)?
-    let v1 = vm.vals([ref(frame), ev, arg])
-    let outcome = python.call.prepare(mut vm, f, EMPTY, v1, NONE)?
+    let args = vm.vals([ref(frame), ev, arg])
+    let outcome = python.call.prepare(mut vm, f, EMPTY, args, NONE)?
     match outcome {
         .Frame(d) => {
             vm.heap.set_flags(frame, vm.heap.flags(frame) | ESCAPED)
@@ -2285,8 +2333,8 @@ priv fn Vm.trace_exception(mut vm: Vm, frame: u32, event: [u8]) -> bool fails { 
     vm.trace_event = event.to_vec()
     let f = vm.prelude_value(b"_trace_exception")?
     let ev = python.text.intern(mut vm, event)?
-    let v1 = vm.vals([ref(frame), vm.roots.exc, ev])
-    let outcome = python.call.prepare(mut vm, f, EMPTY, v1, NONE)?
+    let args = vm.vals([ref(frame), vm.roots.exc, ev])
+    let outcome = python.call.prepare(mut vm, f, EMPTY, args, NONE)?
     match outcome {
         .Frame(d) => {
             vm.heap.set_flags(frame, vm.heap.flags(frame) | (TRACED_EXC | ESCAPED))
@@ -2342,8 +2390,8 @@ pub fn Vm.commit(mut vm: Vm, pop: u32, push: Vals, next: u32) {
     let s: u32 = must(python.num_fast.small_of(vm.heap.at(v, F_SP))).to_u32()
     s -= pop
     assert s + push.n <= v.n
-    for i1: u32 in 0..push.n {
-        let item = vm.heap.at(push, i1)
+    for i: u32 in 0..push.n {
+        let item = vm.heap.at(push, i)
         vm.heap.put(v, s, item)
         s += 1
     }
@@ -2352,8 +2400,8 @@ pub fn Vm.commit(mut vm: Vm, pop: u32, push: Vals, next: u32) {
 }
 
 pub fn Vm.push1(mut vm: Vm, pop: u32, value: Value, next: u32) {
-    let v1 = vm.vals([value])
-    vm.commit(pop, v1, next)
+    let args = vm.vals([value])
+    vm.commit(pop, args, next)
 }
 
 /// The local of a local variable instruction, whose operand indexes the frame's values.
@@ -2549,14 +2597,14 @@ priv fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc
         .LoadAttr => {
             let key = vm.name_at(c, arg)
             vm.remember_attr(vm.peek(1), key, c, pc)?
-            let o1 = try python.object.get_attr(mut vm, vm.peek(1), key)
-            vm.dispatch(1, o1, next, pc)?
+            let outcome = try python.object.get_attr(mut vm, vm.peek(1), key)
+            vm.dispatch(1, outcome, next, pc)?
         },
         .StoreAttr => {
             let key = vm.name_at(c, arg)
             let obj = vm.peek(1)
-            let o2 = try python.object.set_attr(mut vm, obj, key, vm.peek(2))
-            vm.dispatch_void(2, o2, next)?
+            let outcome = try python.object.set_attr(mut vm, obj, key, vm.peek(2))
+            vm.dispatch_void(2, outcome, next)?
             // After the store the key is in the dict, so the next store at this site can
             // write the entry in place. A store that raised or ran Python leaves no site.
             if vm.roots.frame == frame && vm.frame_int(frame, F_PC) == next && !vm.unwinding {
@@ -2564,24 +2612,26 @@ priv fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc
             }
         },
         .DeleteAttr => {
-            let o3 = try python.object.del_attr(mut vm, vm.peek(1), vm.name_at(c, arg))
-            vm.dispatch_void(1, o3, next)?
+            let outcome = try python.object.del_attr(mut vm, vm.peek(1), vm.name_at(c, arg))
+            vm.dispatch_void(1, outcome, next)?
         },
         .LoadMethod => {
             vm.load_method(vm.name_at(c, arg), Site { code: c, pc, next })?
         },
         .BinaryOp | .InplaceOp => {
             let o: python.code.BinOp = python.code.bin_op_at(arg.to_u8().to_u32())
-            let o4 = try python.ops.binary(mut vm, o, vm.peek(2), vm.peek(1), op == .InplaceOp)
-            vm.dispatch(2, o4, next, pc)?
+            let outcome = try python.ops.binary(mut vm, o, vm.peek(2), vm.peek(1), op == .InplaceOp)
+            vm.dispatch(2, outcome, next, pc)?
         },
         .UnaryOp => {
-            let o5 = try python.ops.unary(mut vm, python.code.unary_op_at(arg.to_u8().to_u32()), vm.peek(1))
-            vm.dispatch(1, o5, next, pc)?
+            let outcome = try python.ops.unary(mut vm, python.code.unary_op_at(arg.to_u8().to_u32()), vm.peek(1))
+            vm.dispatch(1, outcome, next, pc)?
         },
         .CompareOp => {
-            let o6 = try python.ops.compare(mut vm, python.code.cmp_op_at(arg.to_u8().to_u32()), vm.peek(2), vm.peek(1))
-            vm.dispatch(2, o6, next, pc)?
+            let outcome = try python.ops.compare(
+                mut vm, python.code.cmp_op_at(arg.to_u8().to_u32()), vm.peek(2), vm.peek(1),
+            )
+            vm.dispatch(2, outcome, next, pc)?
         },
         .IsOp => {
             let same = python.ops.identical(vm, vm.peek(2), vm.peek(1))
@@ -2591,20 +2641,22 @@ priv fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc
             vm.contains_op(arg == 1, next, pc)?
         },
         .BinarySubscr => {
-            let o7 = try python.ops.get_item(mut vm, vm.peek(2), vm.peek(1))
-            vm.dispatch(2, o7, next, pc)?
+            let outcome = try python.ops.get_item(mut vm, vm.peek(2), vm.peek(1))
+            vm.dispatch(2, outcome, next, pc)?
         },
         .StoreSubscr => {
-            let o8 = try python.ops.set_item(mut vm, vm.peek(2), vm.peek(1), vm.peek(3))
-            vm.dispatch_void(3, o8, next)?
+            let outcome = try python.ops.set_item(mut vm, vm.peek(2), vm.peek(1), vm.peek(3))
+            vm.dispatch_void(3, outcome, next)?
         },
         .DeleteSubscr => {
-            let o9 = try python.ops.del_item(mut vm, vm.peek(2), vm.peek(1))
-            vm.dispatch_void(2, o9, next)?
+            let outcome = try python.ops.del_item(mut vm, vm.peek(2), vm.peek(1))
+            vm.dispatch_void(2, outcome, next)?
         },
         .BuildSlice => {
             let items = vm.top(arg)
-            let s = python.object.new_slice(mut vm, vm.heap.at(items, 0), vm.heap.at(items, 1), if arg == 3 { vm.heap.at(items, 2) } else { NONE })?
+            let s = python.object.new_slice(
+                mut vm, vm.heap.at(items, 0), vm.heap.at(items, 1), if arg == 3 { vm.heap.at(items, 2) } else { NONE },
+            )?
             vm.push1(arg, s, next)
         },
         .BuildTuple => {
@@ -2616,12 +2668,12 @@ priv fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc
             vm.push1(arg, l, next)
         },
         .BuildSet => {
-            let o10 = try python.coll.new_set_from(mut vm, vm.top(arg))
-            vm.dispatch(arg, o10, next, pc)?
+            let outcome = try python.coll.new_set_from(mut vm, vm.top(arg))
+            vm.dispatch(arg, outcome, next, pc)?
         },
         .BuildMap => {
-            let o11 = try python.coll.new_dict_from(mut vm, vm.top(2 * arg))
-            vm.dispatch(2 * arg, o11, next, pc)?
+            let outcome = try python.coll.new_dict_from(mut vm, vm.top(2 * arg))
+            vm.dispatch(2 * arg, outcome, next, pc)?
         },
         .BuildString => {
             let s = python.text.join(mut vm, vm.top(arg))?
@@ -2632,28 +2684,28 @@ priv fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc
             vm.commit(1, Vals { at: 0, n: 0 }, next)
         },
         .SetAdd => {
-            let o12 = try python.coll.set_add_value(mut vm, vm.peek(arg + 1), vm.peek(1))
-            vm.dispatch_void(1, o12, next)?
+            let outcome = try python.coll.set_add_value(mut vm, vm.peek(arg + 1), vm.peek(1))
+            vm.dispatch_void(1, outcome, next)?
         },
         .MapAdd => {
-            let o13 = try python.coll.dict_set_value(mut vm, vm.peek(arg + 2), vm.peek(2), vm.peek(1))
-            vm.dispatch_void(2, o13, next)?
+            let outcome = try python.coll.dict_set_value(mut vm, vm.peek(arg + 2), vm.peek(2), vm.peek(1))
+            vm.dispatch_void(2, outcome, next)?
         },
         .ListExtend => {
-            let o14 = try python.coll.star_extend_value(mut vm, vm.peek(arg + 1), vm.peek(1))
-            vm.dispatch_void(1, o14, next)?
+            let outcome = try python.coll.star_extend_value(mut vm, vm.peek(arg + 1), vm.peek(1))
+            vm.dispatch_void(1, outcome, next)?
         },
         .SetUpdate => {
-            let o15 = try python.coll.set_update_value(mut vm, vm.peek(arg + 1), vm.peek(1))
-            vm.dispatch_void(1, o15, next)?
+            let outcome = try python.coll.set_update_value(mut vm, vm.peek(arg + 1), vm.peek(1))
+            vm.dispatch_void(1, outcome, next)?
         },
         .DictUpdate => {
-            let o16 = try python.coll.dict_update_value(mut vm, vm.peek(arg + 1), vm.peek(1))
-            vm.dispatch_void(1, o16, next)?
+            let outcome = try python.coll.dict_update_value(mut vm, vm.peek(arg + 1), vm.peek(1))
+            vm.dispatch_void(1, outcome, next)?
         },
         .DictMerge => {
-            let o17 = try python.coll.dict_merge_value(mut vm, vm.peek(2), vm.peek(1))
-            vm.dispatch_void(1, o17, next)?
+            let outcome = try python.coll.dict_merge_value(mut vm, vm.peek(2), vm.peek(1))
+            vm.dispatch_void(1, outcome, next)?
         },
         .ListToTuple => {
             let t = python.object.new_tuple(mut vm, python.coll.list_items(vm, vm.peek(1).as_ref()))?
@@ -2665,8 +2717,8 @@ priv fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc
             let n: u32 = if has_spec { 2 } else { 1 }
             let value = vm.peek(n)
             let spec = if has_spec { vm.peek(1) } else { NONE }
-            let o18 = try python.text.format_value(mut vm, value, conv, spec)
-            vm.dispatch(n, o18, next, pc)?
+            let outcome = try python.text.format_value(mut vm, value, conv, spec)
+            vm.dispatch(n, outcome, next, pc)?
         },
         .UnpackSequence => {
             vm.unpack(arg, .None, next, pc)?
@@ -2689,8 +2741,8 @@ priv fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc
             vm.commit(1, Vals { at: 0, n: 0 }, if vm.peek(1) != NONE { arg } else { next })
         },
         .GetIter => {
-            let o19 = try python.ops.iter(mut vm, vm.peek(1))
-            vm.dispatch(1, o19, next, pc)?
+            let outcome = try python.ops.iter(mut vm, vm.peek(1))
+            vm.dispatch(1, outcome, next, pc)?
         },
         .ForIter => {
             vm.for_iter(arg, next)?
@@ -2712,12 +2764,12 @@ priv fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc
             vm.push1(arg.popcount() + 1, f, next)
         },
         .LoadBuildClass => {
-            let t20 = vm.build_class(frame)?
-            vm.push1(0, t20, next)
+            let item = vm.build_class(frame)?
+            vm.push1(0, item, next)
         },
         .SetupClass => {
-            let o21 = try python.object.setup_class(vm, vm.peek(1))
-            vm.dispatch(0, o21, next, pc)?
+            let outcome = try python.object.setup_class(vm, vm.peek(1))
+            vm.dispatch(0, outcome, next, pc)?
         },
         .ReturnValue => {
             vm.return_value(vm.peek(1))?
@@ -2733,20 +2785,20 @@ priv fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc
             vm.push1(1, ref(w), next)
         },
         .GetYieldFromIter => {
-            let o22 = try python.ops.yield_from_iter(mut vm, vm.peek(1))
-            vm.dispatch(1, o22, next, pc)?
+            let outcome = try python.ops.yield_from_iter(mut vm, vm.peek(1))
+            vm.dispatch(1, outcome, next, pc)?
         },
         .GetAwaitable => {
-            let o23 = try python.ops.awaitable(mut vm, vm.peek(1))
-            vm.dispatch(1, o23, next, pc)?
+            let outcome = try python.ops.awaitable(mut vm, vm.peek(1))
+            vm.dispatch(1, outcome, next, pc)?
         },
         .GetAiter => {
-            let o24 = try python.ops.aiter(mut vm, vm.peek(1))
-            vm.dispatch(1, o24, next, pc)?
+            let outcome = try python.ops.aiter(mut vm, vm.peek(1))
+            vm.dispatch(1, outcome, next, pc)?
         },
         .GetAnext => {
-            let o25 = try python.ops.anext(mut vm, vm.peek(1))
-            vm.dispatch(0, o25, next, pc)?
+            let outcome = try python.ops.anext(mut vm, vm.peek(1))
+            vm.dispatch(0, outcome, next, pc)?
         },
         .Send => {
             python.call.send(mut vm, arg, next)?
@@ -2777,19 +2829,21 @@ priv fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc
             vm.commit(1, Vals { at: 0, n: 0 }, next)
         },
         .CheckExcMatch => {
-            let o27 = try python.object.exc_match_keep(mut vm, vm.peek(2), vm.peek(1))
-            vm.dispatch(1, o27, next, pc)?
+            let outcome = try python.object.exc_match_keep(mut vm, vm.peek(2), vm.peek(1))
+            vm.dispatch(1, outcome, next, pc)?
         },
         .CheckEgMatch => {
             let helper = if arg == 0 { b"_eg_match"[..] } else { b"_eg_reraise"[..] }
             let v28 = vm.vals([vm.peek(2), vm.peek(1)])
-            let o29 = try vm.prelude_call(helper, v28)
-            vm.dispatch(2, o29, next, pc)?
+            let outcome = try vm.prelude_call(helper, v28)
+            vm.dispatch(2, outcome, next, pc)?
         },
         .ExcArgs => {
             let e = vm.peek(arg)
             let t = ref(python.object.class_of(vm, e))
-            let tb = if e.is_ref() && vm.heap.kind(e.as_ref()) == .Exception { vm.heap.get(e.as_ref(), 1) } else { NONE }
+            let tb = if e.is_ref() && vm.heap.kind(e.as_ref()) == .Exception { vm.heap.get(
+                e.as_ref(), 1,
+            ) } else { NONE }
             let v30 = vm.vals([t, e, tb])
             vm.commit(0, v30, next)
         },
@@ -2814,27 +2868,29 @@ priv fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc
         },
         .ImportName => {
             let module = vm.name_at(c, arg & python.code.IMPORT_NAME_MASK)
-            let o31 = if arg & (python.code.IMPORT_LAZY | python.code.IMPORT_ELIGIBLE) != 0 {
-                try python.imports.lazy_import_name(mut vm, frame, module, vm.peek(1), vm.peek(2), arg & python.code.IMPORT_LAZY != 0)
+            let outcome = if arg & (python.code.IMPORT_LAZY | python.code.IMPORT_ELIGIBLE) != 0 {
+                try python.imports.lazy_import_name(
+                    mut vm, frame, module, vm.peek(1), vm.peek(2), arg & python.code.IMPORT_LAZY != 0,
+                )
             } else {
                 try python.imports.import_name(mut vm, frame, module, vm.peek(1), vm.peek(2))
             }
-            vm.dispatch(2, o31, next, pc)?
+            vm.dispatch(2, outcome, next, pc)?
         },
         .ImportFrom => {
-            let o32 = try python.imports.import_from(mut vm, vm.peek(1), vm.name_at(c, arg))
-            vm.dispatch(0, o32, next, pc)?
+            let outcome = try python.imports.import_from(mut vm, vm.peek(1), vm.name_at(c, arg))
+            vm.dispatch(0, outcome, next, pc)?
         },
         .ImportStar => {
-            let o33 = try python.imports.import_star(mut vm, vm.names_dict(frame), vm.peek(1))
-            vm.dispatch_void(1, o33, next)?
+            let outcome = try python.imports.import_star(mut vm, vm.names_dict(frame), vm.peek(1))
+            vm.dispatch_void(1, outcome, next)?
         },
         .LoadAssertionError => {
             vm.push1(0, ref(vm.class(.AssertionError)), next)
         },
         .GetLen => {
-            let o34 = try python.ops.len_value(mut vm, vm.peek(1))
-            vm.dispatch(0, o34, next, pc)?
+            let outcome = try python.ops.len_value(mut vm, vm.peek(1))
+            vm.dispatch(0, outcome, next, pc)?
         },
         .MatchMapping => {
             vm.push1(0, boolean(python.object.is_mapping(mut vm, vm.peek(1))), next)
@@ -2844,14 +2900,14 @@ priv fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc
         },
         .MatchKeys => {
             let v35 = vm.vals([vm.peek(2), vm.peek(1)])
-            let o36 = try vm.prelude_call(b"_match_keys", v35)
-            vm.dispatch(0, o36, next, pc)?
+            let outcome = try vm.prelude_call(b"_match_keys", v35)
+            vm.dispatch(0, outcome, next, pc)?
         },
         .MatchClass => {
             let n = int(arg.to_i64())
             let v37 = vm.vals([vm.peek(3), vm.peek(2), n, vm.peek(1)])
-            let o38 = try vm.prelude_call(b"_match_class", v37)
-            vm.dispatch(3, o38, next, pc)?
+            let outcome = try vm.prelude_call(b"_match_class", v37)
+            vm.dispatch(3, outcome, next, pc)?
         },
         .GeneratorCheck => {
             vm.commit(0, Vals { at: 0, n: 0 }, next)
@@ -3081,8 +3137,8 @@ pub fn Vm.tail_call(mut vm: Vm, callee: Value, args: Vals, kwargs: Value) -> Err
 pub fn Vm.prelude_value(mut vm: Vm, key: [u8]) -> Value fails { Error } {
     match vm.prelude_find(key)? {
         .Some(v) => v,
-        .None => { let msg1 = cat([b"prelude helper ", key, b" missing"])
-            fail vm.raise_fmt(.SystemError, msg1) },
+        .None => { let message = cat([b"prelude helper ", key, b" missing"])
+            fail vm.raise_fmt(.SystemError, message) },
     }
 }
 
@@ -3120,8 +3176,8 @@ priv fn Vm.truth_or_call(mut vm: Vm, v: Value, pc: u32) -> bool fails { Error } 
     if python.ops.fast_truth(vm, v) is .Some(t) {
         return t
     }
-    let v1 = vm.vals([v])
-    let outcome = vm.prelude_call(b"_truth", v1)?
+    let args = vm.vals([v])
+    let outcome = vm.prelude_call(b"_truth", args)?
     match outcome {
         .Value(r) => return r == TRUE,
         .Frame(f) => {
@@ -3277,7 +3333,9 @@ priv fn Vm.remember_global(mut vm: Vm, globals: u32, site: Site, key: Value) fai
     if ge == NONE {
         return
     }
-    let entry = GlobalEntry { epoch: vm.move_epoch, code: site.code, pc: site.pc, key, globals, entries: ge.as_ref(), at: IN_BUILTINS }
+    let entry = GlobalEntry {
+        epoch: vm.move_epoch, code: site.code, pc: site.pc, key, globals, entries: ge.as_ref(), at: IN_BUILTINS,
+    }
     if python.coll.dict_index(mut vm, globals, key)? is .Some(at) {
         if vm.heap.at(python.coll.entries(vm, globals), at * 3 + 1) != key {
             return
@@ -3398,7 +3456,9 @@ priv fn Vm.remember_attr(mut vm: Vm, obj: Value, key: Value, c: u32, pc: u32) fa
     if vm.attr_epoch != epoch {
         return
     }
-    vm.claim_attr_sites(c, pc, plain.cls, AttrSite { epoch, code: c, pc, key, cls: plain.cls, at: plain.at, base: plain.base, where_: plain.where_ })
+    vm.claim_attr_sites(c, pc, plain.cls, AttrSite {
+        epoch, code: c, pc, key, cls: plain.cls, at: plain.at, base: plain.base, where_: plain.where_,
+    })
 }
 
 /// The value slot of the instance attribute a `store_attr` at `pc` wrote before, when the
@@ -3465,7 +3525,9 @@ priv fn Vm.remember_store(mut vm: Vm, obj: Value, key: Value, c: u32, pc: u32) f
     if vm.attr_epoch != epoch {
         return
     }
-    vm.claim_attr_sites(c, pc, plain.cls, AttrSite { epoch, code: c, pc, key, cls: plain.cls, at: plain.at, base: plain.base, where_: plain.where_ })
+    vm.claim_attr_sites(c, pc, plain.cls, AttrSite {
+        epoch, code: c, pc, key, cls: plain.cls, at: plain.at, base: plain.base, where_: plain.where_,
+    })
 }
 
 /// Record the method a `load_method` at `pc` found, with the inline attribute count below
@@ -3499,7 +3561,9 @@ priv fn Vm.remember_method(mut vm: Vm, receiver: Value, key: Value, method: Valu
         return
     }
     assert unshadowed <= keys.n
-    vm.claim_method_sites(site.code, site.pc, cls, MethodSite { epoch, code: site.code, pc: site.pc, key, owner: cls, at: unshadowed, method })
+    vm.claim_method_sites(site.code, site.pc, cls, MethodSite {
+        epoch, code: site.code, pc: site.pc, key, owner: cls, at: unshadowed, method,
+    })
 }
 
 /// The `at` of a method site whose receiver is a container of an exact builtin class.
@@ -3510,7 +3574,9 @@ priv fn Vm.remember_builtin_method(mut vm: Vm, receiver: Value, key: Value, meth
     let hd = vm.cell_header(Vm.ref_of(receiver))
     assert vm.heap.kind(hd) != .Instance
     let plain = match vm.heap.kind(hd) {
-        .Str | .Bytes | .Tuple | .List | .Dict | .Set | .Frozenset => python.object.is_builtin_class(vm, vm.heap.cls(hd)),
+        .Str | .Bytes | .Tuple | .List | .Dict | .Set | .Frozenset => python.object.is_builtin_class(
+            vm, vm.heap.cls(hd),
+        ),
         _ => false,
     }
     if !plain || vm.heap.flags(hd) & HAS_DICT != 0 {
@@ -3525,7 +3591,9 @@ priv fn Vm.remember_builtin_method(mut vm: Vm, receiver: Value, key: Value, meth
     if vm.attr_epoch != epoch {
         return
     }
-    vm.claim_method_sites(site.code, site.pc, vm.heap.cls(hd), MethodSite { epoch, code: site.code, pc: site.pc, key, owner: vm.heap.cls(hd), at: VM_BUILTIN_AT, method })
+    vm.claim_method_sites(site.code, site.pc, vm.heap.cls(hd), MethodSite {
+        epoch, code: site.code, pc: site.pc, key, owner: vm.heap.cls(hd), at: VM_BUILTIN_AT, method,
+    })
 }
 
 /// Whether `v` is a `lazy_import` that a read must import first (PEP 810).
@@ -3547,8 +3615,8 @@ pub fn Vm.is_lazy_import(mut vm: Vm, v: Value) -> bool fails { Error } {
 priv fn Vm.reify_read(mut vm: Vm, ns: u32, key: Value, lazy: Value, next: u32) fails { Error } {
     assert ns != 0
     assert lazy.is_ref()
-    let v1 = vm.vals([ref(ns), key, lazy])
-    let outcome = vm.prelude_call(b"_lazy_reify", v1) catch {
+    let args = vm.vals([ref(ns), key, lazy])
+    let outcome = vm.prelude_call(b"_lazy_reify", args) catch {
         Error.TailCall => vm.prepare_tail()?,
         e => fail e,
     }
@@ -3578,8 +3646,8 @@ priv fn Vm.load_global(mut vm: Vm, frame: u32, key: Value, site: Site) fails { E
     }
     // Globals of a dict subclass answer through `__getitem__`, so `__missing__` applies.
     if vm.heap.cls(globals) != vm.class(.Dict) {
-        let v1 = vm.vals([ref(globals), key])
-        let outcome: Outcome = vm.prelude_call(b"_load_global", v1) catch {
+        let args = vm.vals([ref(globals), key])
+        let outcome: Outcome = vm.prelude_call(b"_load_global", args) catch {
             Error.TailCall => vm.prepare_tail()?,
             e => fail e,
         }
@@ -3680,8 +3748,8 @@ priv fn Vm.store_name(mut vm: Vm, frame: u32, key: Value, site: Site) fails { Er
         return vm.commit(1, Vals { at: 0, n: 0 }, next)
     }
     // A metaclass `__prepare__` namespace runs its own `__setitem__`.
-    let o1 = try python.ops.set_item(mut vm, ref(ns), key, vm.peek(1))
-    vm.dispatch_void(1, o1, next)?
+    let outcome = try python.ops.set_item(mut vm, ref(ns), key, vm.peek(1))
+    vm.dispatch_void(1, outcome, next)?
 }
 
 priv fn Vm.load_method(mut vm: Vm, key: Value, site: Site) fails { Error } {
@@ -3690,8 +3758,8 @@ priv fn Vm.load_method(mut vm: Vm, key: Value, site: Site) fails { Error } {
     let epoch = vm.attr_epoch
     if python.object.lookup_method(mut vm, receiver, key)? is .Some(method) {
         vm.remember_method(receiver, key, method, site, epoch)
-        let v1 = vm.vals([method, receiver])
-        vm.commit(1, v1, next)
+        let args = vm.vals([method, receiver])
+        vm.commit(1, args, next)
         return
     }
     // A method through `super` passes its receiver without a bound method, and charges
@@ -3699,8 +3767,8 @@ priv fn Vm.load_method(mut vm: Vm, key: Value, site: Site) fails { Error } {
     if receiver.is_ref() && vm.heap.kind(receiver.as_ref()) == .Super {
         if python.object.super_method(mut vm, receiver, key)? is .Some(pair) {
             vm.charge(1)?
-            let v2 = vm.vals(pair)
-            vm.commit(1, v2, next)
+            let args = vm.vals(pair)
+            vm.commit(1, args, next)
             return
         }
     }
@@ -3711,8 +3779,8 @@ priv fn Vm.load_method(mut vm: Vm, key: Value, site: Site) fails { Error } {
     match outcome {
         .Value(v) => {
             vm.remember_module_attr(receiver, key, site)?
-            let v3 = vm.vals([v, EMPTY])
-            vm.commit(1, v3, next)
+            let args = vm.vals([v, EMPTY])
+            vm.commit(1, args, next)
         },
         .Frame(f) => {
             vm.commit(1, Vals { at: 0, n: 0 }, next)
@@ -3737,7 +3805,9 @@ priv fn Vm.remember_module_attr(mut vm: Vm, receiver: Value, key: Value, site: S
     if vm.heap.at(python.coll.entries(vm, d), at * 3 + 1) != key {
         return
     }
-    vm.claim_method_sites(site.code, site.pc, d, MethodSite { epoch: vm.attr_epoch, code: site.code, pc: site.pc, key, owner: d, entries: Vm.ref_of(ev), at })
+    vm.claim_method_sites(site.code, site.pc, d, MethodSite {
+        epoch: vm.attr_epoch, code: site.code, pc: site.pc, key, owner: d, entries: Vm.ref_of(ev), at,
+    })
 }
 
 /// A `load_method` that a site answers: a module's attribute, which charges as `getAttr`
@@ -3865,8 +3935,8 @@ priv fn Vm.unpack(mut vm: Vm, before: u32, after: Option<u32>, next: u32, pc: u3
                 out[n] = vm.heap.at(again, j)
                 n += 1
             }
-            let v1 = vm.vals(out[..n.to_u64()])
-            return vm.commit(1, v1, next)
+            let args = vm.vals(out[..n.to_u64()])
+            return vm.commit(1, args, next)
         }
         // The items replace the sequence on the stack, last item deepest, as `commit`
         // would push them. Nothing allocates, so `items` stays in place.
@@ -3888,12 +3958,12 @@ priv fn Vm.unpack(mut vm: Vm, before: u32, after: Option<u32>, next: u32, pc: u3
 priv fn Vm.prelude_unpack(mut vm: Vm, before: u32, after: Option<u32>, next: u32, pc: u32) fails { Error } {
     // The prelude turns the iterable into a list. The instruction then runs again on it.
     let a = if after is .Some(x) { int(x.to_i64()) } else { NONE }
-    let v1 = vm.vals([vm.peek(1), int(before.to_i64()), a])
-    let outcome = vm.prelude_call(b"_unpack", v1)?
+    let args = vm.vals([vm.peek(1), int(before.to_i64()), a])
+    let outcome = vm.prelude_call(b"_unpack", args)?
     match outcome {
         .Value(v) => {
-            let v2 = vm.vals([v])
-            vm.commit(1, v2, pc)
+            let args = vm.vals([v])
+            vm.commit(1, args, pc)
         },
         .Frame(f) => {
             vm.commit(1, Vals { at: 0, n: 0 }, pc)
@@ -3905,15 +3975,17 @@ priv fn Vm.prelude_unpack(mut vm: Vm, before: u32, after: Option<u32>, next: u32
 
 priv fn Vm.unpack_error(mut vm: Vm, got: u64, want: u32, star: bool) -> Error {
     if star {
-        let msg1 = cat([b"not enough values to unpack (expected at least ", dec(want.to_u64()), b", got ", dec(got), b")"])
-        return vm.raise_fmt(.ValueError, msg1)
+        let message = cat([
+            b"not enough values to unpack (expected at least ", dec(want.to_u64()), b", got ", dec(got), b")",
+        ])
+        return vm.raise_fmt(.ValueError, message)
     }
     if got > want.to_u64() {
-        let msg2 = cat([b"too many values to unpack (expected ", dec(want.to_u64()), b", got ", dec(got), b")"])
-        return vm.raise_fmt(.ValueError, msg2)
+        let message = cat([b"too many values to unpack (expected ", dec(want.to_u64()), b", got ", dec(got), b")"])
+        return vm.raise_fmt(.ValueError, message)
     }
-    let msg3 = cat([b"not enough values to unpack (expected ", dec(want.to_u64()), b", got ", dec(got), b")"])
-    vm.raise_fmt(.ValueError, msg3)
+    let message = cat([b"not enough values to unpack (expected ", dec(want.to_u64()), b", got ", dec(got), b")"])
+    vm.raise_fmt(.ValueError, message)
 }
 
 priv fn Vm.for_iter(mut vm: Vm, target: u32, next: u32) fails { Error } {
@@ -3946,7 +4018,11 @@ priv fn Vm.call_op(mut vm: Vm, argc: u32, names: Option<u32>, next: u32) fails {
     let args = all_.sub(1, 1 + argc)
     if names.is_none() && argc == 1 && callee == ref(vm.class(.Int)) {
         // `int(s)` for a short decimal string, as `call.callClassInner` reads it.
-        let s = if python.text.is_exact_str(vm, vm.heap.at(args, 0)) { vm.heap.view(python.text.slice(vm, vm.heap.at(args, 0))) } else { python.NOTHING[..] }
+        let s = if python.text.is_exact_str(vm, vm.heap.at(args, 0)) {
+            vm.heap.view(python.text.slice(vm, vm.heap.at(args, 0)))
+        } else {
+            python.NOTHING[..]
+        }
         if python.num.small_decimal(s) is .Some(n) {
             if small(n) is .Some(v) {
                 vm.charge(1)?
@@ -3964,7 +4040,9 @@ priv fn Vm.call_op(mut vm: Vm, argc: u32, names: Option<u32>, next: u32) fails {
             return
         }
     }
-    let outcome = python.call.prepare_stack(mut vm, callee, EMPTY, args, if names is .Some(n) { ref(n) } else { NONE }) catch {
+    let outcome = python.call.prepare_stack(
+        mut vm, callee, EMPTY, args, if names is .Some(n) { ref(n) } else { NONE },
+    ) catch {
         Error.TailCall => vm.prepare_tail()?,
         e => fail e,
     }
@@ -4009,8 +4087,8 @@ priv fn Vm.call_native(mut vm: Vm, callee: Value, receiver: Value, args: Vals, a
     let self_ = if bound != EMPTY { bound } else { receiver }
     let v = python.natives.call(mut vm, index, python.call.Args { self_, pos: args }) catch {
         Error.TailCall => {
-            let t1 = vm.prepare_tail()?
-            vm.finish_call(at.pop, t1, at.next)?
+            let item = vm.prepare_tail()?
+            vm.finish_call(at.pop, item, at.next)?
             return true
         },
         e => fail e,
@@ -4038,7 +4116,11 @@ priv fn Vm.call_builtin_class(mut vm: Vm, callee: Value, args: Vals, at: Commit)
     if vm.class_sites[i1].epoch != vm.attr_epoch || vm.class_sites[i1].cls != cls {
         let epoch = vm.attr_epoch
         let .Some(found) = python.object.lookup_class(mut vm, cls, vm.name(.New))? else { return false }
-        let new = if found.is_ref() && vm.heap.kind(vm.cell_header(Vm.ref_of(found))) == .Staticmethod { vm.heap.at(vm.cell_values(Vm.ref_of(found)), 0) } else { found }
+        let new = if found.is_ref() && vm.heap.kind(vm.cell_header(Vm.ref_of(found))) == .Staticmethod {
+            vm.heap.at(vm.cell_values(Vm.ref_of(found)), 0)
+        } else {
+            found
+        }
         if !new.is_ref() || vm.heap.kind(vm.cell_header(Vm.ref_of(new))) != .Native {
             return false
         }
@@ -4047,7 +4129,9 @@ priv fn Vm.call_builtin_class(mut vm: Vm, callee: Value, args: Vals, at: Commit)
             if !i.is_ref() || vm.heap.kind(vm.cell_header(Vm.ref_of(i))) != .Native {
                 return false
             }
-            if !python.natives.is_object_init(must(python.num_fast.small_of(vm.heap.at(vm.cell_values(Vm.ref_of(i)), 0))).to_u32()) {
+            if !python.natives.is_object_init(must(python.num_fast.small_of(vm.heap.at(
+                vm.cell_values(Vm.ref_of(i)), 0,
+            ))).to_u32()) {
                 // A metaclass with its own `__init__` finishes in the prelude.
                 if python.object.is_subclass(vm, cls, vm.class(.Type)) {
                     return false
@@ -4062,10 +4146,12 @@ priv fn Vm.call_builtin_class(mut vm: Vm, callee: Value, args: Vals, at: Commit)
     }
     assert vm.heap.kind(vm.cell_header(Vm.ref_of(vm.class_sites[i1].new))) == .Native
     let init = vm.class_sites[i1].init
-    let instance = python.natives.construct(mut vm, vm.class_sites[i1].new, cls, python.call.Args { pos: args }, init == EMPTY) catch {
+    let instance = python.natives.construct(
+        mut vm, vm.class_sites[i1].new, cls, python.call.Args { pos: args }, init == EMPTY,
+    ) catch {
         Error.TailCall => {
-            let t2 = vm.prepare_tail()?
-            vm.finish_call(at.pop, t2, at.next)?
+            let item = vm.prepare_tail()?
+            vm.finish_call(at.pop, item, at.next)?
             return true
         },
         e => fail e,
@@ -4130,15 +4216,21 @@ priv fn Vm.before_with(mut vm: Vm, next: u32) fails { Error } {
     let exit = match python.object.lookup_special(mut vm, mgr, vm.name(.Exit))? {
         .Some(v) => v,
         .None => {
-            let msg1 = cat([b"'", vm.heap.view(python.object.type_name(vm, mgr)), b"' object does not support the context manager protocol"])
-            fail vm.raise_fmt(.TypeError, msg1)
+            let message = cat([
+                b"'", vm.heap.view(python.object.type_name(vm, mgr)),
+                b"' object does not support the context manager protocol",
+            ])
+            fail vm.raise_fmt(.TypeError, message)
         },
     }
     let enter = match python.object.lookup_special(mut vm, mgr, vm.name(.Enter))? {
         .Some(v) => v,
         .None => {
-            let msg2 = cat([b"'", vm.heap.view(python.object.type_name(vm, mgr)), b"' object does not support the context manager protocol (missed __enter__ method)"])
-            fail vm.raise_fmt(.TypeError, msg2)
+            let message = cat([
+                b"'", vm.heap.view(python.object.type_name(vm, mgr)),
+                b"' object does not support the context manager protocol (missed __enter__ method)",
+            ])
+            fail vm.raise_fmt(.TypeError, message)
         },
     }
     let outcome = python.call.prepare(mut vm, enter, EMPTY, Vals { at: 0, n: 0 }, NONE) catch {
@@ -4147,13 +4239,13 @@ priv fn Vm.before_with(mut vm: Vm, next: u32) fails { Error } {
     }
     match outcome {
         .Value(v) => {
-            let v3 = vm.vals([exit, v])
-            vm.commit(1, v3, next)
+            let args = vm.vals([exit, v])
+            vm.commit(1, args, next)
         },
         .None => python.unreachable(),
         .Frame(f) => {
-            let v4 = vm.vals([exit])
-            vm.commit(1, v4, next)
+            let args = vm.vals([exit])
+            vm.commit(1, args, next)
             vm.enter(f, .Call, 0)
         },
     }
@@ -4164,15 +4256,21 @@ priv fn Vm.before_async_with(mut vm: Vm, next: u32) fails { Error } {
     let exit = match python.object.lookup_special(mut vm, mgr, vm.name(.Aexit))? {
         .Some(v) => v,
         .None => {
-            let msg1 = cat([b"'", vm.heap.view(python.object.type_name(vm, mgr)), b"' object does not support the asynchronous context manager protocol"])
-            fail vm.raise_fmt(.TypeError, msg1)
+            let message = cat([
+                b"'", vm.heap.view(python.object.type_name(vm, mgr)),
+                b"' object does not support the asynchronous context manager protocol",
+            ])
+            fail vm.raise_fmt(.TypeError, message)
         },
     }
     let enter = match python.object.lookup_special(mut vm, mgr, vm.name(.Aenter))? {
         .Some(v) => v,
         .None => {
-            let msg2 = cat([b"'", vm.heap.view(python.object.type_name(vm, mgr)), b"' object does not support the asynchronous context manager protocol"])
-            fail vm.raise_fmt(.TypeError, msg2)
+            let message = cat([
+                b"'", vm.heap.view(python.object.type_name(vm, mgr)),
+                b"' object does not support the asynchronous context manager protocol",
+            ])
+            fail vm.raise_fmt(.TypeError, message)
         },
     }
     let outcome = python.call.prepare(mut vm, enter, EMPTY, Vals { at: 0, n: 0 }, NONE) catch {
@@ -4181,13 +4279,13 @@ priv fn Vm.before_async_with(mut vm: Vm, next: u32) fails { Error } {
     }
     match outcome {
         .Value(v) => {
-            let v3 = vm.vals([exit, v])
-            vm.commit(1, v3, next)
+            let args = vm.vals([exit, v])
+            vm.commit(1, args, next)
         },
         .None => python.unreachable(),
         .Frame(f) => {
-            let v4 = vm.vals([exit])
-            vm.commit(1, v4, next)
+            let args = vm.vals([exit])
+            vm.commit(1, args, next)
             vm.enter(f, .Call, 0)
         },
     }
@@ -4195,8 +4293,8 @@ priv fn Vm.before_async_with(mut vm: Vm, next: u32) fails { Error } {
 
 priv fn Vm.with_exit(mut vm: Vm, next: u32) fails { Error } {
     let exit = vm.peek(1)
-    let v1 = vm.vals([NONE, NONE, NONE])
-    let outcome = python.call.prepare(mut vm, exit, EMPTY, v1, NONE) catch {
+    let args = vm.vals([NONE, NONE, NONE])
+    let outcome = python.call.prepare(mut vm, exit, EMPTY, args, NONE) catch {
         Error.TailCall => vm.prepare_tail()?,
         e => fail e,
     }
@@ -4237,9 +4335,9 @@ priv fn Vm.raise_op(mut vm: Vm, n: u32) fails { Error } {
     let instance = python.object.make_exception(mut vm, exc)?
     if instance == EMPTY {
         // Instantiating a class needs its constructor to run first.
-        let v1 = vm.vals([exc, if cause == EMPTY { NONE } else { cause }, boolean(cause != EMPTY)])
-        let o2 = try vm.prelude_call(b"_raise_from", v1)
-        return vm.dispatch(0, o2, vm.frame_int(vm.roots.frame, F_PC), 0)?
+        let args = vm.vals([exc, if cause == EMPTY { NONE } else { cause }, boolean(cause != EMPTY)])
+        let outcome = try vm.prelude_call(b"_raise_from", args)
+        return vm.dispatch(0, outcome, vm.frame_int(vm.roots.frame, F_PC), 0)?
     }
     if cause != EMPTY {
         python.object.set_cause(mut vm, instance, cause)?
@@ -4268,8 +4366,11 @@ pub fn Vm.raise_with(mut vm: Vm, cls: Cls, args: Vals) -> Error {
 /// The UnboundLocalError of a local variable instruction, whose operand is `index`.
 priv fn Vm.unbound_local(mut vm: Vm, c: u32, index: u32) -> Error {
     let n = vm.heap.at(python.object.tuple_items(vm, vm.heap.get(c, C_VARNAMES).as_ref()), index - vm.locals_base(c))
-    let msg1 = cat([b"cannot access local variable '", vm.heap.view(python.text.slice(vm, n)), b"' where it is not associated with a value"])
-    vm.raise_fmt(.UnboundLocalError, msg1)
+    let message = cat([
+        b"cannot access local variable '", vm.heap.view(python.text.slice(vm, n)),
+        b"' where it is not associated with a value",
+    ])
+    vm.raise_fmt(.UnboundLocalError, message)
 }
 
 /// The name of the cell or free variable `index` of code `c`.
@@ -4289,12 +4390,18 @@ priv fn Vm.unbound_deref(mut vm: Vm, c: u32, index: u32) -> Error {
     let ncells = python.object.tuple_len(vm, cells)
     if index < ncells {
         let n = vm.heap.at(python.object.tuple_items(vm, cells), index)
-        let msg1 = cat([b"cannot access local variable '", vm.heap.view(python.text.slice(vm, n)), b"' where it is not associated with a value"])
-        return vm.raise_fmt(.UnboundLocalError, msg1)
+        let message = cat([
+            b"cannot access local variable '", vm.heap.view(python.text.slice(vm, n)),
+            b"' where it is not associated with a value",
+        ])
+        return vm.raise_fmt(.UnboundLocalError, message)
     }
     let n = vm.heap.at(python.object.tuple_items(vm, vm.heap.get(c, C_FREEVARS).as_ref()), index - ncells)
-    let msg2 = cat([b"cannot access free variable '", vm.heap.view(python.text.slice(vm, n)), b"' where it is not associated with a value in enclosing scope"])
-    vm.raise_fmt(.NameError, msg2)
+    let message = cat([
+        b"cannot access free variable '", vm.heap.view(python.text.slice(vm, n)),
+        b"' where it is not associated with a value in enclosing scope",
+    ])
+    vm.raise_fmt(.NameError, message)
 }
 
 // Returns and unwinding.
@@ -4314,8 +4421,10 @@ pub fn Vm.deliver(mut vm: Vm, frame: u32, value: Value) fails { Error } {
     let back = vm.heap.get(frame, F_BACK)
     // Validate before popping: an `__init__` that returned a value raises in its frame.
     if mode == .Init && value != NONE {
-        let msg1 = cat([b"__init__() should return None, not '", vm.heap.view(python.object.type_name(vm, value)), b"'"])
-        fail vm.raise_fmt(.TypeError, msg1)
+        let message = cat([b"__init__() should return None, not '", vm.heap.view(python.object.type_name(
+            vm, value,
+        )), b"'"])
+        fail vm.raise_fmt(.TypeError, message)
     }
     if mode == .Top || mode == .Report {
         let status = if mode == .Report { vm.report_status } else { 0 }
@@ -4386,8 +4495,8 @@ priv fn Vm.deliver_protocol(mut vm: Vm, frame: u32, mode: Mode, value: Value) fa
     } else if python.ops.hash_result(mut vm, value)? is .Some(hv) {
         result = hv
     } else {
-        let v1 = vm.vals([value])
-        let outcome = vm.prelude_call(b"_hash_result", v1)?
+        let args = vm.vals([value])
+        let outcome = vm.prelude_call(b"_hash_result", args)?
         assert outcome is .Frame(_)
         helper = outcome.as_frame()
     }
@@ -4462,8 +4571,8 @@ priv fn Vm.unwind(mut vm: Vm) fails { Error } {
         }
         vm.set_frame_int(frame, F_SP, level)
         vm.unwinding = false
-        let v1 = vm.vals([vm.roots.exc])
-        vm.commit(0, v1, handler.to_u32())
+        let args = vm.vals([vm.roots.exc])
+        vm.commit(0, args, handler.to_u32())
         vm.roots.exc = NONE
         return
     }
@@ -4512,8 +4621,8 @@ priv fn Vm.unwind_frame(mut vm: Vm, frame: u32) fails { Error } {
         vm.unwinding = false
         vm.roots.exc = NONE
         let value = python.object.stop_value(mut vm, e)
-        let v1 = vm.vals([value])
-        return vm.commit(1, v1, arg)
+        let args = vm.vals([value])
+        return vm.commit(1, args, arg)
     }
     // The caller adds its own traceback entry as the exception passes through.
 }
@@ -4532,8 +4641,8 @@ priv fn Vm.uncaught(mut vm: Vm, e: Value) fails { Error } {
         return vm.dispatch_exit(e, hooks)?
     }
     vm.report_status = 1
-    let v1 = vm.vals([e])
-    let outcome = vm.prelude_call(b"_report", v1) catch {
+    let args = vm.vals([e])
+    let outcome = vm.prelude_call(b"_report", args) catch {
         Error.NeedGc => {
             vm.reraise = true
             fail .NeedGc
@@ -4588,8 +4697,8 @@ priv fn Vm.dispatch_exit(mut vm: Vm, e: Value, hooks: Option<u32>) fails { Error
         vm.exit_hooks_ran = false
     }
     vm.report_status = 1
-    let v1 = vm.vals([code_value])
-    let outcome = vm.prelude_call(b"_report_exit", v1)?
+    let args = vm.vals([code_value])
+    let outcome = vm.prelude_call(b"_report_exit", args)?
     vm.roots.frame = 0
     match outcome {
         .Frame(f) => {
@@ -4653,8 +4762,8 @@ priv fn Vm.syntax_at_top(mut vm: Vm) fails { Error } {
     // A syntax error in the main source reports as CPython reports it, then ends the run.
     let e = vm.roots.exc
     vm.roots.exc = NONE
-    let v1 = vm.vals([e])
-    let outcome = vm.prelude_call(b"_report", v1)?
+    let args = vm.vals([e])
+    let outcome = vm.prelude_call(b"_report", args)?
     match outcome {
         .Frame(f) => {
             vm.roots.frame = 0
@@ -5065,7 +5174,9 @@ pub fn Vm.static_key(mut vm: Vm, key: [u8]) -> u32 fails { Error } {
     let pair = (hash >> 59).to_u32() * 2
     for i in pair..pair + 2 {
         let e = vm.static_keys[i]
-        if e.epoch == vm.move_epoch && e.hash == hash && std.bytes.eq(vm.heap.view(vm.heap.text(Vm.ref_of(e.name))), key) {
+        if e.epoch == vm.move_epoch && e.hash == hash && std.bytes.eq(
+            vm.heap.view(vm.heap.text(Vm.ref_of(e.name))), key,
+        ) {
             return i
         }
     }
@@ -5458,7 +5569,9 @@ priv fn Vm.step1(mut vm: Vm) fails { Error } {
 /// `call.newFrame` and `call.bind` build it with mode `call`, or null when the heap needs
 /// a collection, which the slow path then runs.
 @inline
-priv fn Vm.push_frame(mut vm: Vm, c: u32, lay: python.code.Layout, globals: Value, args: Vals, defaults: Vals) -> Option<u32> {
+priv fn Vm.push_frame(
+    mut vm: Vm, c: u32, lay: python.code.Layout, globals: Value, args: Vals, defaults: Vals,
+) -> Option<u32> {
     let count = lay.frame_size
     let size = HEADER_SIZE + count * 8
     let cls = vm.roots.classes[Cls.Frame.tag()]
@@ -5630,12 +5743,12 @@ pub fn Vm.dispatch(mut vm: Vm, pop: u32, result: std.Result<Outcome, Error>, nex
             if vm.frame_int(f, F_MODE) == Mode.First.tag().to_u32() {
                 assert pop == 2
                 vm.commit(0, Vals { at: 0, n: 0 }, next)
-                let t1 = vm.frame_int(f, F_ARG)
-                return vm.enter(f, .First, t1)
+                let item = vm.frame_int(f, F_ARG)
+                return vm.enter(f, .First, item)
             }
             vm.commit(pop, Vals { at: 0, n: 0 }, next)
-            let t2 = vm.prepared_mode(f)
-            vm.enter(f, t2, 0)
+            let item = vm.prepared_mode(f)
+            vm.enter(f, item, 0)
         },
     }
 }

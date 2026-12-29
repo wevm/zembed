@@ -112,7 +112,7 @@ fn runs(out: *Writer, pack: []const u8, start: usize, args: []const [:0]const u8
 }
 
 fn hashOf(m: *const python.Machine) u64 {
-    return std.hash.Wyhash.hash(0, m.vm.heap.memory[0..m.vm.heap.top]);
+    return std.hash.Wyhash.hash(0, m.vm.heap.bytes[0..m.vm.heap.top]);
 }
 
 fn texts(out: *Writer, name: []const u8, list: []const []const u8) !void {

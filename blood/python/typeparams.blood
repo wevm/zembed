@@ -45,21 +45,21 @@ priv fn Builder.call(mut b: Builder, func: u32, args: python.List<u32>) -> u32 f
 
 /// `.tp.<n>`, a helper of the `_typing` module.
 priv fn Builder.typing(mut b: Builder, n: python.Text) -> u32 fails { python.Error } {
-    let s1 = b.a.text(b".tp")
-    let t2 = b.name(s1)?
-    b.attr(t2, n)?
+    let text = b.a.text(b".tp")
+    let item = b.name(text)?
+    b.attr(item, n)?
 }
 
 priv fn Builder.assign(mut b: Builder, target: u32, value: u32) -> u32 fails { python.Error } {
     let targets = [target]
-    let l1 = b.a.list_ids(targets)
-    b.stmt(.Assign(python.ast.StmtAssign { targets: l1, value }))?
+    let list = b.a.list_ids(targets)
+    b.stmt(.Assign(python.ast.StmtAssign { targets: list, value }))?
 }
 
 /// `lambda format=1, /: body`, an evaluator that `_typing` calls on first use.
 priv fn Builder.evaluator(mut b: Builder, body: Option<u32>) -> u32 fails { python.Error } {
-    let .Some(e) = body else { { let s1 = b.a.text(b"_unset")
-            return b.typing(s1)? } }
+    let .Some(e) = body else { { let text = b.a.text(b"_unset")
+            return b.typing(text)? } }
     let args = b.format_only()?
     b.expr(.Lambda(python.ast.ExprLambda { args, body: b.guard(e)?, evaluator: true }))?
 }
@@ -67,10 +67,10 @@ priv fn Builder.evaluator(mut b: Builder, body: Option<u32>) -> u32 fails { pyth
 /// The parameters `(format=1, /)` of an evaluator, as CPython compiles them.
 priv fn Builder.format_only(mut b: Builder) -> u32 fails { python.Error } {
     let args = b.a.new_arguments()
-    let s1 = b.a.text(b"1")
-    let one = b.expr(.Constant(.Int(s1)))?
-    let s2 = b.a.text(b"format")
-    let l3 = b.a.list_args([python.ast.Arg { name: s2, line: b.line }])
+    let text = b.a.text(b"1")
+    let one = b.expr(.Constant(.Int(text)))?
+    let text = b.a.text(b"format")
+    let l3 = b.a.list_args([python.ast.Arg { name: text, line: b.line }])
     let l4 = b.a.list_ids([one])
     b.a.arguments[args] = python.ast.Arguments { posonly: l3, defaults: l4 }
     assert b.a.arguments[args].defaults.n == 1
@@ -80,15 +80,15 @@ priv fn Builder.format_only(mut b: Builder) -> u32 fails { python.Error } {
 /// `body if format <= 2 else .tp._not_implemented()`: formats past
 /// VALUE_WITH_FAKE_GLOBALS raise NotImplementedError, which `annotationlib` emulates.
 priv fn Builder.guard(mut b: Builder, body: u32) -> u32 fails { python.Error } {
-    let s1 = b.a.text(b"2")
-    let two = b.expr(.Constant(.Int(s1)))?
-    let s2 = b.a.text(b"format")
+    let text = b.a.text(b"2")
+    let two = b.expr(.Constant(.Int(text)))?
+    let text = b.a.text(b"format")
     let l3 = b.a.list_cmp_ops([.Le])
     let l4 = b.a.list_ids([two])
-    let cond = b.expr(.Compare(python.ast.ExprCompare { left: b.name(s2)?, ops: l3, rights: l4 }))?
-    let s5 = b.a.text(b"_not_implemented")
-    let t6 = b.typing(s5)?
-    let refuse = b.call(t6, python.List { at: 0, n: 0 })?
+    let cond = b.expr(.Compare(python.ast.ExprCompare { left: b.name(text)?, ops: l3, rights: l4 }))?
+    let text = b.a.text(b"_not_implemented")
+    let item = b.typing(text)?
+    let refuse = b.call(item, python.List { at: 0, n: 0 })?
     assert b.a.exprs[cond].kind is .Compare(_)
     b.expr(.IfExp(python.ast.ExprIfExp { cond, body, else_body: refuse }))?
 }
@@ -101,32 +101,32 @@ priv fn make_param(mut b: Builder, mut out: Vec<u32>, param: python.ast.TypePara
             let constraints = if param.bound is .Some(e) { b.a.exprs[e].kind is .Tuple(_) } else { false }
             let bound = b.evaluator(if constraints { .None } else { param.bound })?
             let cons = b.evaluator(if constraints { param.bound } else { .None })?
-            let s1 = b.a.text(b"_make_typevar")
-            let t2 = b.typing(s1)?
-            let l3 = b.a.list_ids([n, bound, cons])
-            b.call(t2, l3)?
+            let text = b.a.text(b"_make_typevar")
+            let item = b.typing(text)?
+            let list = b.a.list_ids([n, bound, cons])
+            b.call(item, list)?
         },
         .Typevartuple => {
-            let s4 = b.a.text(b"_make_typevartuple")
-            let t5 = b.typing(s4)?
-            let l6 = b.a.list_ids([n])
-            b.call(t5, l6)?
+            let text = b.a.text(b"_make_typevartuple")
+            let item = b.typing(text)?
+            let list = b.a.list_ids([n])
+            b.call(item, list)?
         },
         .Paramspec => {
-            let s7 = b.a.text(b"_make_paramspec")
-            let t8 = b.typing(s7)?
-            let l9 = b.a.list_ids([n])
-            b.call(t8, l9)?
+            let text = b.a.text(b"_make_paramspec")
+            let item = b.typing(text)?
+            let list = b.a.list_ids([n])
+            b.call(item, list)?
         },
     }
-    let t10 = b.name(param.name)?
-    out.push(b.assign(t10, value)?)
+    let item = b.name(param.name)?
+    out.push(b.assign(item, value)?)
     if param.default is .Some(d) {
-        let s11 = b.a.text(b"_set_typeparam_default")
-        let set = b.typing(s11)?
+        let text = b.a.text(b"_set_typeparam_default")
+        let set = b.typing(text)?
         let ev = b.evaluator(.Some(d))?
-        let l12 = b.a.list_ids([b.name(param.name)?, ev])
-        let apply = b.call(set, l12)?
+        let list = b.a.list_ids([b.name(param.name)?, ev])
+        let apply = b.call(set, list)?
         out.push(b.stmt(.Expr(apply))?)
     }
     assert out.len() > 0
@@ -135,21 +135,23 @@ priv fn make_param(mut b: Builder, mut out: Vec<u32>, param: python.ast.TypePara
 /// `Generic[T, *Ts, P]` over the parameters, the base a generic class gains.
 priv fn generic_base(mut b: Builder, params: python.List<python.ast.TypeParam>) -> u32 fails { python.Error } {
     let items: Vec<u32> = []
-    for i1: u32 in 0..params.n {
-        let param = b.a.type_params[params.at + i1]
+    for i: u32 in 0..params.n {
+        let param = b.a.type_params[params.at + i]
         let n = b.name(param.name)?
         let item = if param.kind == .Typevartuple { b.expr(.Starred(n))? } else { n }
         items.push(item)
     }
-    let l2 = b.a.list_ids(items)
-    let index = b.expr(.Tuple(l2))?
-    let s3 = b.a.text(b"Generic")
-    b.expr(.Subscript(python.ast.ExprSubscript { value: b.typing(s3)?, index }))?
+    let list = b.a.list_ids(items)
+    let index = b.expr(.Tuple(list))?
+    let text = b.a.text(b"Generic")
+    b.expr(.Subscript(python.ast.ExprSubscript { value: b.typing(text)?, index }))?
 }
 
 /// Wraps the function or class `inner`, parsed without decorators, in its annotation scope,
 /// and returns the statement that binds its name to the decorated result.
-pub fn wrap(mut a: python.Arena, params: python.List<python.ast.TypeParam>, inner: u32, decorators: python.List<u32>) -> u32 fails { python.Error } {
+pub fn wrap(
+    mut a: python.Arena, params: python.List<python.ast.TypeParam>, inner: u32, decorators: python.List<u32>,
+) -> u32 fails { python.Error } {
     assert params.n > 0
     let line_ = a.stmts[inner].line
     let b = Builder { a: std.mem.replace(mut a, python.Arena.new()), line: line_ }
@@ -159,13 +161,13 @@ pub fn wrap(mut a: python.Arena, params: python.List<python.ast.TypeParam>, inne
         _ => python.unreachable(),
     }
     let body: Vec<u32> = []
-    let s1 = b.a.text(b"__import__")
-    let t2 = b.name(s1)?
-    let s3 = b.a.text(b"_typing")
-    let l4 = b.a.list_ids([b.str(s3)?])
-    let import = b.call(t2, l4)?
-    let s5 = b.a.text(b".tp")
-    let t6 = b.name(s5)?
+    let text = b.a.text(b"__import__")
+    let t2 = b.name(text)?
+    let text = b.a.text(b"_typing")
+    let list = b.a.list_ids([b.str(text)?])
+    let import = b.call(t2, list)?
+    let text = b.a.text(b".tp")
+    let t6 = b.name(text)?
     body.push(b.assign(t6, import)?)
     let names: Vec<u32> = []
     for i7: u32 in 0..params.n {
@@ -173,10 +175,10 @@ pub fn wrap(mut a: python.Arena, params: python.List<python.ast.TypeParam>, inne
         make_param(mut b, mut body, param)?
         names.push(b.name(param.name)?)
     }
-    let l8 = b.a.list_ids(names)
-    let tuple = b.expr(.Tuple(l8))?
-    let s9 = b.a.text(b".type_params")
-    let t10 = b.name(s9)?
+    let list = b.a.list_ids(names)
+    let tuple = b.expr(.Tuple(list))?
+    let text = b.a.text(b".type_params")
+    let t10 = b.name(text)?
     body.push(b.assign(t10, tuple)?)
     body.push(inner)
     match b.a.stmts[inner].kind {
@@ -184,34 +186,34 @@ pub fn wrap(mut a: python.Arena, params: python.List<python.ast.TypeParam>, inne
             let bases: Vec<u32> = Vec.filled((c.bases.n + 1).to_u64(), 0)
             for i in 0..c.bases.n { bases[i] = b.a.ids[c.bases.at + i] }
             bases[c.bases.n] = generic_base(mut b, params)?
-            let l11 = b.a.list_ids(bases)
+            let list = b.a.list_ids(bases)
             let class = c
-            class.bases = l11
-            let s12 = b.a.text(b"__type_params__")
-            let t13 = b.name(s12)?
-            let s14 = b.a.text(b".type_params")
-            let t15 = b.name(s14)?
+            class.bases = list
+            let text = b.a.text(b"__type_params__")
+            let t13 = b.name(text)?
+            let text = b.a.text(b".type_params")
+            let t15 = b.name(text)?
             let own = b.assign(t13, t15)?
             let cbody: Vec<u32> = Vec.filled((c.body.n + 1).to_u64(), 0)
             cbody[0] = own
             for i in 0..c.body.n { cbody[i + 1] = b.a.ids[c.body.at + i] }
-            let l16 = b.a.list_ids(cbody)
-            class.body = l16
+            let list = b.a.list_ids(cbody)
+            class.body = list
             b.a.stmts[inner].kind = .Class(class)
         },
         _ => {
             let t17 = b.name(inner_name)?
-            let s18 = b.a.text(b"__type_params__")
-            let target = b.attr(t17, s18)?
-            let s19 = b.a.text(b".type_params")
-            let t20 = b.name(s19)?
+            let text = b.a.text(b"__type_params__")
+            let target = b.attr(t17, text)?
+            let text = b.a.text(b".type_params")
+            let t20 = b.name(text)?
             body.push(b.assign(target, t20)?)
         },
     }
     let t21: python.ast.StmtKind = .Return(.Some(b.name(inner_name)?))
     body.push(b.stmt(t21)?)
-    let l22 = b.a.list_ids(body)
-    let r = bind(mut b, inner_name, l22, decorators)?
+    let list = b.a.list_ids(body)
+    let r = bind(mut b, inner_name, list, decorators)?
     a = b.a
     r
 }
@@ -219,69 +221,78 @@ pub fn wrap(mut a: python.Arena, params: python.List<python.ast.TypeParam>, inne
 /// Lowers `type name[params] = value` to a call of its annotation scope, which defines the
 /// function that computes the value and returns `_typing._make_typealias` over it. The value
 /// evaluates on first access, as CPython's does.
-pub fn alias(mut a: python.Arena, name: python.Text, params: python.List<python.ast.TypeParam>, value: u32, line: u32) -> u32 fails { python.Error } {
+pub fn alias(
+    mut a: python.Arena, name: python.Text, params: python.List<python.ast.TypeParam>, value: u32, line: u32,
+) -> u32 fails { python.Error } {
     assert name.n > 0
     assert line >= 1
     let line_ = line
     let b = Builder { a: std.mem.replace(mut a, python.Arena.new()), line: line_ }
     let body: Vec<u32> = []
-    let s1 = b.a.text(b"__import__")
-    let t2 = b.name(s1)?
-    let s3 = b.a.text(b"_typing")
-    let l4 = b.a.list_ids([b.str(s3)?])
-    let import = b.call(t2, l4)?
-    let s5 = b.a.text(b".tp")
-    let t6 = b.name(s5)?
-    body.push(b.assign(t6, import)?)
+    let text = b.a.text(b"__import__")
+    let item = b.name(text)?
+    let text = b.a.text(b"_typing")
+    let list = b.a.list_ids([b.str(text)?])
+    let import = b.call(item, list)?
+    let text = b.a.text(b".tp")
+    let item = b.name(text)?
+    body.push(b.assign(item, import)?)
     let names: Vec<u32> = []
-    for i7: u32 in 0..params.n {
-        let param = b.a.type_params[params.at + i7]
+    for i: u32 in 0..params.n {
+        let param = b.a.type_params[params.at + i]
         make_param(mut b, mut body, param)?
         names.push(b.name(param.name)?)
     }
-    let t8: python.ast.StmtKind = .Return(.Some(b.guard(value)?))
-    let ret = b.stmt(t8)?
-    let l9 = b.a.list_ids([ret])
-    body.push(b.stmt(.Function(python.ast.StmtFunction { name, args: b.format_only()?, body: l9, decorators: python.List { at: 0, n: 0 }, returns: .None, is_async: false, evaluator: true }))?)
-    let tuple = if params.n > 0 { let l10 = b.a.list_ids(names)
-        b.expr(.Tuple(l10))? } else { b.expr(.Constant(.None))? }
-    let s11 = b.a.text(b"_make_typealias")
-    let t12 = b.typing(s11)?
-    let l13 = b.a.list_ids([b.str(name)?, tuple, b.name(name)?])
-    let make = b.call(t12, l13)?
+    let item: python.ast.StmtKind = .Return(.Some(b.guard(value)?))
+    let ret = b.stmt(item)?
+    let list = b.a.list_ids([ret])
+    body.push(b.stmt(.Function(python.ast.StmtFunction {
+        name, args: b.format_only()?, body: list, decorators: python.List { at: 0, n: 0 }, returns: .None,
+        is_async: false, evaluator: true,
+    }))?)
+    let tuple = if params.n > 0 { let list = b.a.list_ids(names)
+        b.expr(.Tuple(list))? } else { b.expr(.Constant(.None))? }
+    let text = b.a.text(b"_make_typealias")
+    let item = b.typing(text)?
+    let list = b.a.list_ids([b.str(name)?, tuple, b.name(name)?])
+    let make = b.call(item, list)?
     body.push(b.stmt(.Return(.Some(make)))?)
-    let l14 = b.a.list_ids(body)
-    let r = bind(mut b, name, l14, python.List { at: 0, n: 0 })?
+    let list = b.a.list_ids(body)
+    let r = bind(mut b, name, list, python.List { at: 0, n: 0 })?
     a = b.a
     r
 }
 
 /// `def <scope>(): ...`, then `name = decorators(<scope>())`, then `del <scope>`, in an
 /// `if True:` block that holds the three statements.
-priv fn bind(mut b: Builder, inner_name: python.Text, body: python.List<u32>, decorators: python.List<u32>) -> u32 fails { python.Error } {
+priv fn bind(
+    mut b: Builder, inner_name: python.Text, body: python.List<u32>, decorators: python.List<u32>,
+) -> u32 fails { python.Error } {
     let scope_name = python.cat([SCOPE_PREFIX, b.a.view(inner_name), b">"])
     let args = b.a.new_arguments()
     b.a.arguments[args] = python.ast.Arguments {}
-    let s1 = b.a.text(scope_name)
-    let def = b.stmt(.Function(python.ast.StmtFunction { name: s1, args, body, decorators: python.List { at: 0, n: 0 }, returns: .None, is_async: false }))?
-    let s2 = b.a.text(scope_name)
-    let t3 = b.name(s2)?
-    let value = b.call(t3, python.List { at: 0, n: 0 })?
+    let text = b.a.text(scope_name)
+    let def = b.stmt(.Function(python.ast.StmtFunction {
+        name: text, args, body, decorators: python.List { at: 0, n: 0 }, returns: .None, is_async: false,
+    }))?
+    let text = b.a.text(scope_name)
+    let item = b.name(text)?
+    let value = b.call(item, python.List { at: 0, n: 0 })?
     let i = decorators.n
     while i > 0 {
-        let x5 = b.a.ids[decorators.at + (i - 1)]
-        let l4 = b.a.list_ids([value])
-        value = b.call(x5, l4)?
+        let key = b.a.ids[decorators.at + (i - 1)]
+        let list = b.a.list_ids([value])
+        value = b.call(key, list)?
         i -= 1
     }
-    let t6 = b.name(inner_name)?
-    let store = b.assign(t6, value)?
-    let s7 = b.a.text(scope_name)
-    let l8 = b.a.list_ids([b.name(s7)?])
-    let del = b.stmt(.Delete(l8))?
+    let item = b.name(inner_name)?
+    let store = b.assign(item, value)?
+    let text = b.a.text(scope_name)
+    let list = b.a.list_ids([b.name(text)?])
+    let del = b.stmt(.Delete(list))?
     let block = [def, store, del]
     let cond = b.expr(.Constant(.True))?
-    let l9 = b.a.list_ids(block)
-    b.stmt(.If(python.ast.StmtIf { cond, body: l9, else_body: python.List { at: 0, n: 0 } }))?
+    let list = b.a.list_ids(block)
+    b.stmt(.If(python.ast.StmtIf { cond, body: list, else_body: python.List { at: 0, n: 0 } }))?
 }
 

@@ -58,20 +58,20 @@ pub fn add(mut vm: python.Vm, out: python.Limbs, a: python.Limbs, b: python.Limb
     let carry: u64 = 0
     let xs2 = long.sub(0, short.n)
     let xs3 = out.sub(0, short.n)
-    for i1: u32 in 0..short.n {
-        let y = vm.heap.limb(short, i1)
-        let x = vm.heap.limb(xs2, i1)
+    for i: u32 in 0..short.n {
+        let y = vm.heap.limb(short, i)
+        let x = vm.heap.limb(xs2, i)
         let s1 = add_over(x, y)
         let s2 = add_over(s1.0, carry)
-        vm.heap.put_limb(xs3, i1, s2.0)
+        vm.heap.put_limb(xs3, i, s2.0)
         carry = s1.1 | s2.1
     }
     let xs5 = long.from(short.n)
     let xs6 = out.sub(short.n, long.n)
-    for i4: u32 in 0..xs5.n {
-        let x = vm.heap.limb(xs5, i4)
+    for i: u32 in 0..xs5.n {
+        let x = vm.heap.limb(xs5, i)
         let s = add_over(x, carry)
-        vm.heap.put_limb(xs6, i4, s.0)
+        vm.heap.put_limb(xs6, i, s.0)
         carry = s.1
     }
     vm.heap.put_limb(out, long.n, carry)
@@ -87,20 +87,20 @@ pub fn sub(mut vm: python.Vm, out: python.Limbs, a: python.Limbs, b: python.Limb
     let xs2 = b.sub(0, nb)
     let xs3 = a.sub(0, nb)
     let xs4 = out.sub(0, nb)
-    for i1: u32 in 0..xs2.n {
-        let y = vm.heap.limb(xs2, i1)
-        let x = vm.heap.limb(xs3, i1)
+    for i: u32 in 0..xs2.n {
+        let y = vm.heap.limb(xs2, i)
+        let x = vm.heap.limb(xs3, i)
         let d1 = sub_over(x, y)
         let d2 = sub_over(d1.0, borrow)
-        vm.heap.put_limb(xs4, i1, d2.0)
+        vm.heap.put_limb(xs4, i, d2.0)
         borrow = d1.1 | d2.1
     }
     let xs6 = a.from(nb)
     let xs7 = out.sub(nb, a.n)
-    for i5: u32 in 0..xs6.n {
-        let x = vm.heap.limb(xs6, i5)
+    for i: u32 in 0..xs6.n {
+        let x = vm.heap.limb(xs6, i)
         let d = sub_over(x, borrow)
-        vm.heap.put_limb(xs7, i5, d.0)
+        vm.heap.put_limb(xs7, i, d.0)
         borrow = d.1
     }
     assert borrow == 0
@@ -111,11 +111,11 @@ pub fn sub(mut vm: python.Vm, out: python.Limbs, a: python.Limbs, b: python.Limb
 pub fn mul_small(mut vm: python.Vm, out: python.Limbs, a: python.Limbs, f: u64) {
     assert out.n >= a.n + 1
     let carry: u64 = 0
-    let xs2 = out.sub(0, a.n)
-    for i1: u32 in 0..a.n {
-        let x = vm.heap.limb(a, i1)
+    let items = out.sub(0, a.n)
+    for i: u32 in 0..a.n {
+        let x = vm.heap.limb(a, i)
         let t = mul_add(x, f, carry, 0)
-        vm.heap.put_limb(xs2, i1, t.lo)
+        vm.heap.put_limb(items, i, t.lo)
         carry = t.hi
     }
     vm.heap.put_limb(out, a.n, carry)
@@ -128,10 +128,10 @@ priv fn mul_add_row(mut vm: python.Vm, acc: python.Limbs, a: python.Limbs, f: u6
     assert acc.n == a.n
     assert f != 0
     let carry: u64 = 0
-    for i1: u32 in 0..a.n {
-        let x = vm.heap.limb(a, i1)
-        let t = mul_add(x, f, vm.heap.limb(acc, i1), carry)
-        vm.heap.put_limb(acc, i1, t.lo)
+    for i: u32 in 0..a.n {
+        let x = vm.heap.limb(a, i)
+        let t = mul_add(x, f, vm.heap.limb(acc, i), carry)
+        vm.heap.put_limb(acc, i, t.lo)
         carry = t.hi
     }
     carry
@@ -148,9 +148,9 @@ pub fn mul(mut vm: python.Vm, out: python.Limbs, a: python.Limbs, b: python.Limb
         return vm.heap.fill_limbs(out, 0)
     }
     mul_small(mut vm, out, long, vm.heap.limb(short, 0))
-    let xs2 = short.from(1)
-    for i1: u32 in 0..xs2.n {
-        let x = vm.heap.limb(xs2, i1)
+    let items = short.from(1)
+    for i1: u32 in 0..items.n {
+        let x = vm.heap.limb(items, i1)
         let i = 1 + i1
         if x == 0 {
             continue
@@ -162,9 +162,9 @@ pub fn mul(mut vm: python.Vm, out: python.Limbs, a: python.Limbs, b: python.Limb
 /// Multiply in place by a factor and add a term. Returns the carry out.
 pub fn mul_add_small(mut vm: python.Vm, m: python.Limbs, factor: u64, term: u64) -> u64 {
     let carry: u64 = term
-    for i1: u32 in 0..m.n {
-        let t = mul_add(vm.heap.limb(m, i1), factor, carry, 0)
-        vm.heap.put_limb(m, i1, t.lo)
+    for i: u32 in 0..m.n {
+        let t = mul_add(vm.heap.limb(m, i), factor, carry, 0)
+        vm.heap.put_limb(m, i, t.lo)
         carry = t.hi
     }
     assert m.n == 0 || carry <= factor
@@ -239,7 +239,9 @@ pub fn shl(mut vm: python.Vm, out: python.Limbs, m: python.Limbs, shift: u64) {
     let back: u32 = 64 - bits
     for i: u32 in 0..m.n {
         let x = vm.heap.limb(m, i)
-        vm.heap.put_limb(out, (i.to_u64() + limbs).to_u32(), vm.heap.limb(out, (i.to_u64() + limbs).to_u32()) | x << bits)
+        vm.heap.put_limb(out, (i.to_u64() + limbs).to_u32(), vm.heap.limb(
+            out, (i.to_u64() + limbs).to_u32(),
+        ) | x << bits)
         vm.heap.put_limb(out, (i.to_u64() + limbs + 1).to_u32(), x >> back)
     }
 }
@@ -252,9 +254,9 @@ pub fn shr(mut vm: python.Vm, out: python.Limbs, m: python.Limbs, shift: u64) ->
     assert out.n.to_u64() + limbs >= trimmed(vm, m).to_u64() || shift / 64 >= m.n.to_u64()
     vm.heap.fill_limbs(out, 0)
     let lost = false
-    let xs2 = m.sub(0, limbs.to_u32())
-    for i1: u32 in 0..xs2.n {
-        let x = vm.heap.limb(xs2, i1)
+    let items = m.sub(0, limbs.to_u32())
+    for i1: u32 in 0..items.n {
+        let x = vm.heap.limb(items, i1)
         if x != 0 {
             lost = true
         }
@@ -287,10 +289,10 @@ priv fn shl_limbs(mut vm: python.Vm, dst: python.Limbs, src: python.Limbs, s: u3
     }
     let back: u32 = 64 - s
     let carry: u64 = 0
-    let xs2 = dst.sub(0, src.n)
-    for i1: u32 in 0..src.n {
-        let x = vm.heap.limb(src, i1)
-        vm.heap.put_limb(xs2, i1, x << s | carry)
+    let items = dst.sub(0, src.n)
+    for i: u32 in 0..src.n {
+        let x = vm.heap.limb(src, i)
+        vm.heap.put_limb(items, i, x << s | carry)
         carry = x >> back
     }
     carry
@@ -301,14 +303,14 @@ priv fn sub_mul(mut vm: python.Vm, u: python.Limbs, v: python.Limbs, qhat: u64) 
     assert u.n == v.n + 1
     assert v.n > 0
     let carry: u64 = 0
-    let xs2 = u.sub(0, v.n)
-    for i1: u32 in 0..v.n {
-        let y = vm.heap.limb(v, i1)
+    let items = u.sub(0, v.n)
+    for i: u32 in 0..v.n {
+        let y = vm.heap.limb(v, i)
         // The product plus the carry is at most 2^64 (2^64 - 1), so its high limb plus a
         // borrow never passes one limb.
         let p = mul_add(qhat, y, carry, 0)
-        let d = sub_over(vm.heap.limb(xs2, i1), p.lo)
-        vm.heap.put_limb(xs2, i1, d.0)
+        let d = sub_over(vm.heap.limb(items, i), p.lo)
+        vm.heap.put_limb(items, i, d.0)
         carry = p.hi + d.1
     }
     let top = sub_over(vm.heap.limb(u, v.n), carry)
@@ -321,12 +323,12 @@ priv fn add_back(mut vm: python.Vm, u: python.Limbs, v: python.Limbs) {
     assert u.n == v.n + 1
     assert v.n > 0
     let carry: u64 = 0
-    let xs2 = u.sub(0, v.n)
-    for i1: u32 in 0..v.n {
-        let y = vm.heap.limb(v, i1)
-        let s1 = add_over(vm.heap.limb(xs2, i1), y)
+    let items = u.sub(0, v.n)
+    for i: u32 in 0..v.n {
+        let y = vm.heap.limb(v, i)
+        let s1 = add_over(vm.heap.limb(items, i), y)
         let s2 = add_over(s1.0, carry)
-        vm.heap.put_limb(xs2, i1, s2.0)
+        vm.heap.put_limb(items, i, s2.0)
         carry = s1.1 | s2.1
     }
     vm.heap.put_limb(u, v.n, vm.heap.limb(u, v.n).wrapping_add(carry))
@@ -352,18 +354,20 @@ priv fn div_one_limb(mut vm: python.Vm, q: python.Limbs, r: python.Limbs, a: pyt
     assert nb >= 2
     assert a.n == nb || a.n == nb + 1
     let s: u32 = vm.heap.limb(b, nb - 1).leading_zeros().to_u32()
-    let top = (norm_limb(vm, a, (nb - 2).to_u64(), s), norm_limb(vm, a, (nb - 1).to_u64(), s), norm_limb(vm, a, nb.to_u64(), s))
+    let top = (norm_limb(vm, a, (nb - 2).to_u64(), s), norm_limb(vm, a, (nb - 1).to_u64(), s), norm_limb(
+        vm, a, nb.to_u64(), s,
+    ))
     let vtop = norm_limb(vm, b, (nb - 1).to_u64(), s)
     let qhat = estimate(top, vtop, norm_limb(vm, b, (nb - 2).to_u64(), s), reciprocal(vtop))
     let carry: u64 = 0
     let xs2 = a.sub(0, nb)
     let xs3 = r.sub(0, nb)
-    for i1: u32 in 0..b.n {
-        let y = vm.heap.limb(b, i1)
-        let x = vm.heap.limb(xs2, i1)
+    for i: u32 in 0..b.n {
+        let y = vm.heap.limb(b, i)
+        let x = vm.heap.limb(xs2, i)
         let p = mul_add(qhat, y, carry, 0)
         let d = sub_over(x, p.lo)
-        vm.heap.put_limb(xs3, i1, d.0)
+        vm.heap.put_limb(xs3, i, d.0)
         carry = p.hi + d.1
     }
     let a_top: u64 = if a.n > nb { vm.heap.limb(a, nb) } else { 0 }
@@ -374,11 +378,11 @@ priv fn div_one_limb(mut vm: python.Vm, q: python.Limbs, r: python.Limbs, a: pyt
         qhat -= 1
         let c: u64 = 0
         let xs5 = r.sub(0, nb)
-        for i4: u32 in 0..b.n {
-            let y = vm.heap.limb(b, i4)
-            let s1 = add_over(vm.heap.limb(xs5, i4), y)
+        for i: u32 in 0..b.n {
+            let y = vm.heap.limb(b, i)
+            let s1 = add_over(vm.heap.limb(xs5, i), y)
             let s2 = add_over(s1.0, c)
-            vm.heap.put_limb(xs5, i4, s2.0)
+            vm.heap.put_limb(xs5, i, s2.0)
             c = s1.1 | s2.1
         }
         rest = rest.wrapping_add(c)
@@ -389,7 +393,9 @@ priv fn div_one_limb(mut vm: python.Vm, q: python.Limbs, r: python.Limbs, a: pyt
 
 /// Knuth's algorithm D: q = a / b, r = a % b. `q` holds len(a) - len(b) + 1 limbs, `r` holds
 /// len(b) limbs, and `scratch` holds len(a) + len(b) + 1 limbs. b must be nonzero.
-pub fn divmod(mut vm: python.Vm, q: python.Limbs, r: python.Limbs, a_in: python.Limbs, b_in: python.Limbs, scratch: python.Limbs) {
+pub fn divmod(
+    mut vm: python.Vm, q: python.Limbs, r: python.Limbs, a_in: python.Limbs, b_in: python.Limbs, scratch: python.Limbs,
+) {
     let na = trimmed(vm, a_in)
     let nb = trimmed(vm, b_in)
     assert nb > 0
@@ -418,13 +424,16 @@ pub fn divmod(mut vm: python.Vm, q: python.Limbs, r: python.Limbs, a_in: python.
     let j: u64 = (na - nb + 1).to_u64()
     while j > 0 {
         j -= 1
-        let top = (vm.heap.limb(u, (j + nb.to_u64() - 2).to_u32()), vm.heap.limb(u, (j + nb.to_u64() - 1).to_u32()), vm.heap.limb(u, (j + nb.to_u64()).to_u32()))
+        let top = (
+            vm.heap.limb(u, (j + nb.to_u64() - 2).to_u32()), vm.heap.limb(u, (j + nb.to_u64() - 1).to_u32()),
+            vm.heap.limb(u, (j + nb.to_u64()).to_u32()),
+        )
         let qhat = estimate(top, vm.heap.limb(v, nb - 1), vm.heap.limb(v, nb - 2), recip)
-        let at1 = j.to_u32()
-        if sub_mul(mut vm, u.sub(at1, at1 + (nb + 1)), v, qhat) {
+        let at = j.to_u32()
+        if sub_mul(mut vm, u.sub(at, at + (nb + 1)), v, qhat) {
             qhat -= 1
-            let at2 = j.to_u32()
-            add_back(mut vm, u.sub(at2, at2 + (nb + 1)), v)
+            let at = j.to_u32()
+            add_back(mut vm, u.sub(at, at + (nb + 1)), v)
         }
         vm.heap.put_limb(q, j.to_u32(), qhat)
     }

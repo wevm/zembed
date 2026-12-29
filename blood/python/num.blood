@@ -355,8 +355,12 @@ pub fn true_div(mut vm: python.Vm, a: Int, b: Int) -> f64 fails { python.Error }
     }
     // Scale so the quotient has 55 or 56 bits, divide, and keep a sticky bit.
     let shift: i64 = 55 - (na.to_i64() - nb.to_i64())
-    let num_mag = if shift > 0 { vm.heap.new_raw(.Raw, 0, ((a.mag.n.to_u64() + shift.to_u64() / 64 + 2) * 8).to_u32())? } else { 0 }
-    let den_mag = if shift < 0 { vm.heap.new_raw(.Raw, 0, ((b.mag.n.to_u64() + (-shift).to_u64() / 64 + 2) * 8).to_u32())? } else { 0 }
+    let num_mag = if shift > 0 { vm.heap.new_raw(
+        .Raw, 0, ((a.mag.n.to_u64() + shift.to_u64() / 64 + 2) * 8).to_u32(),
+    )? } else { 0 }
+    let den_mag = if shift < 0 { vm.heap.new_raw(
+        .Raw, 0, ((b.mag.n.to_u64() + (-shift).to_u64() / 64 + 2) * 8).to_u32(),
+    )? } else { 0 }
     let numer = if shift > 0 { {
             let s = limbs_of_raw(vm, num_mag)
             python.bigint.shl(mut vm, s, a.mag, shift.to_u64())
@@ -375,7 +379,9 @@ pub fn true_div(mut vm: python.Vm, a: Int, b: Int) -> f64 fails { python.Error }
     let scell = vm.heap.new_raw(.Raw, 0, (nn + dn + 2) * 8)?
     let q = limbs_of_raw(vm, qcell)
     let r = limbs_of_raw(vm, rcell)
-    python.bigint.divmod(mut vm, q.sub(0, nn - dn + 1), r.sub(0, dn), numer.sub(0, nn), denom.sub(0, dn), limbs_of_raw(vm, scell))
+    python.bigint.divmod(mut vm, q.sub(
+        0, nn - dn + 1,
+    ), r.sub(0, dn), numer.sub(0, nn), denom.sub(0, dn), limbs_of_raw(vm, scell))
     let sticky = python.bigint.trimmed(vm, r) != 0
     let qv: u64 = vm.heap.limb(q, 0)
     let qbits: i64 = (64 - qv.leading_zeros()).to_i64()
@@ -439,7 +445,6 @@ pub fn from_float(mut vm: python.Vm, x: f64) -> python.Value fails { python.Erro
 /// `str(i)`.
 pub fn int_str(mut vm: python.Vm, v: python.Value) -> python.Value fails { python.Error } {
     if v.is_small() {
-        let tmp: [u8; 24] = [0; 24]
         let s = python.cat([python.dec_i(v.as_small())])
         return python.text.new_str_chars(mut vm, s, s.len().to_u32())?
     }
@@ -451,9 +456,9 @@ pub fn int_str(mut vm: python.Vm, v: python.Value) -> python.Value fails { pytho
         b.byte('-')
     }
     write_decimal(mut vm, mut b, v)?
-    let r1 = b.to_str(mut vm)?
+    let result = b.to_str(mut vm)?
     b.deinit()
-    r1
+    result
 }
 
 /// The value of a base-10 literal of at most 18 ASCII digits with an optional sign and ASCII
@@ -476,8 +481,7 @@ pub fn small_decimal(s0: [u8]) -> Option<i64> {
         return .None
     }
     let n: i64 = 0
-    for i1: u64 in 0..digits.len() {
-        let c = digits[i1]
+    for c in digits {
         if c < '0' || c > '9' {
             return .None
         }
@@ -527,8 +531,7 @@ pub fn parse_int(mut vm: python.Vm, s0: [u8], base0: u32) -> Option<python.Value
     if base == 0 {
         base = 10
         if s.len() > 1 && s[0] == '0' {
-            for i1: u64 in 0..s.len() {
-                let c = s[i1]
+            for c in s {
                 if c != '0' && c != '_' {
                     return .None
                 }
@@ -540,8 +543,7 @@ pub fn parse_int(mut vm: python.Vm, s0: [u8], base0: u32) -> Option<python.Value
     }
     let digits: u64 = 0
     let prev_us = false
-    for i2: u64 in 0..s.len() {
-        let c = s[i2]
+    for c in s {
         if c == '_' {
             if prev_us {
                 return .None
@@ -560,8 +562,11 @@ pub fn parse_int(mut vm: python.Vm, s0: [u8], base0: u32) -> Option<python.Value
         digits += 1
     }
     if base == 10 && digits > MAX_STR_DIGITS.to_u64() {
-        let msg3 = python.cat([b"Exceeds the limit (4300 digits) for integer string conversion: value has ", python.dec(digits), b" digits; use sys.set_int_max_str_digits() to increase the limit"])
-        fail vm.raise_fmt(.ValueError, msg3)
+        let message = python.cat([
+            b"Exceeds the limit (4300 digits) for integer string conversion: value has ", python.dec(digits),
+            b" digits; use sys.set_int_max_str_digits() to increase the limit",
+        ])
+        fail vm.raise_fmt(.ValueError, message)
     }
     // Accumulate into a cell sized for the digits: each digit adds at most 6 bits.
     let limbs = digits * 6 / 64 + 2
@@ -572,8 +577,7 @@ pub fn parse_int(mut vm: python.Vm, s0: [u8], base0: u32) -> Option<python.Value
     // Gather digits into one limb while base^k fits, then fold the chunk in with one pass.
     let chunk: u64 = 0
     let scale: u64 = 1
-    for i4: u64 in 0..s.len() {
-        let c = s[i4]
+    for c in s {
         if c == '_' {
             continue
         }
@@ -630,7 +634,9 @@ priv fn write_shortest(mut b: python.text.Buf, x: f64, add_dot_0: bool) fails { 
 
 /// Lays out digits with a decimal point position, in fixed notation when
 /// -4 < decpt <= threshold and scientific otherwise.
-priv fn layout(mut b: python.text.Buf, digits: [u8], decpt: i32, threshold: i32, add_dot_0: bool, alternate: bool, e_char: u8) fails { python.Error } {
+priv fn layout(
+    mut b: python.text.Buf, digits: [u8], decpt: i32, threshold: i32, add_dot_0: bool, alternate: bool, e_char: u8,
+) fails { python.Error } {
     if decpt > -4 && decpt <= threshold {
         if decpt <= 0 {
             b.add(b"0.")
@@ -660,16 +666,16 @@ priv fn layout(mut b: python.text.Buf, digits: [u8], decpt: i32, threshold: i32,
         b.byte('.')
     }
     let e = decpt - 1
-    let msg1 = python.cat([[e_char], [if e < 0 { '-' } else { '+' }], python.digits(python.abs(e.to_i64()), 10, 2)])
-    b.add(msg1)
+    let message = python.cat([[e_char], [if e < 0 { '-' } else { '+' }], python.digits(python.abs(e.to_i64()), 10, 2)])
+    b.add(message)
 }
 
 pub fn float_repr(mut vm: python.Vm, x: f64) -> python.Value fails { python.Error } {
     let b = python.text.Buf.init(vm)
     write_float_repr(mut b, x)?
-    let r1 = b.to_str(mut vm)?
+    let result = b.to_str(mut vm)?
     b.deinit()
-    r1
+    result
 }
 
 /// Writes the digits of a value scaled by 10^p as a fixed-point number with `p` decimals.
@@ -691,7 +697,9 @@ priv fn write_fixed(mut b: python.text.Buf, d: [u8], p: u32, alternate: bool) fa
 }
 
 /// Formats a float for a spec kind of e, f, g, %, r or 0 (no kind). Writes no sign.
-priv fn format_abs(mut vm: python.Vm, mut b: python.text.Buf, ax: f64, kind: u8, precision: Option<u64>, alternate: bool) fails { python.Error } {
+priv fn format_abs(
+    mut vm: python.Vm, mut b: python.text.Buf, ax: f64, kind: u8, precision: Option<u64>, alternate: bool,
+) fails { python.Error } {
     let upper = kind == 'E' || kind == 'F' || kind == 'G'
     let lower = python.ascii_lower(kind)
     if !ax.is_finite() {
@@ -741,8 +749,8 @@ priv fn format_abs(mut vm: python.Vm, mut b: python.text.Buf, ax: f64, kind: u8,
                     b.byte('.')
                 }
                 b.repeat('0', p.to_u64())
-                let msg1 = python.cat([[e_char], b"+00"])
-                return b.add(msg1)
+                let message = python.cat([[e_char], b"+00"])
+                return b.add(message)
             }
             let r = round_sig(ax, p + 1)
             b.byte(r.digits[0])
@@ -750,8 +758,10 @@ priv fn format_abs(mut vm: python.Vm, mut b: python.text.Buf, ax: f64, kind: u8,
                 b.byte('.')
             }
             b.add(r.digits[1..])
-            let msg2 = python.cat([[e_char], [if r.exp < 0 { '-' } else { '+' }], python.digits(python.abs(r.exp.to_i64()), 10, 2)])
-            b.add(msg2)
+            let message = python.cat([[e_char], [if r.exp < 0 { '-' } else { '+' }], python.digits(
+                python.abs(r.exp.to_i64()), 10, 2,
+            )])
+            b.add(message)
         },
         'g' | 'n' | 0 => {
             if lower == 0 && precision.is_none() {
@@ -813,22 +823,24 @@ pub fn format(mut vm: python.Vm, v: python.Value, spec_text: [u8]) -> Option<pyt
     let b = python.text.Buf.init(vm)
     if is_float(vm, v) {
         format_float(mut vm, mut b, float_of(vm, v), spec, spec_text.len() == 0)?
-        let r1: Option<python.Value> = .Some(b.to_str(mut vm)?)
+        let result: Option<python.Value> = .Some(b.to_str(mut vm)?)
         b.deinit()
-        return r1
+        return result
     }
     if !is_int(vm, v) {
-        let r2: Option<python.Value> = .None
+        let result: Option<python.Value> = .None
         b.deinit()
-        return r2
+        return result
     }
     format_int(mut vm, mut b, v, spec)?
-    let r3: Option<python.Value> = .Some(b.to_str(mut vm)?)
+    let result: Option<python.Value> = .Some(b.to_str(mut vm)?)
     b.deinit()
-    r3
+    result
 }
 
-pub fn format_float(mut vm: python.Vm, mut b: python.text.Buf, x: f64, spec: python.text.Spec, empty: bool) fails { python.Error } {
+pub fn format_float(
+    mut vm: python.Vm, mut b: python.text.Buf, x: f64, spec: python.text.Spec, empty: bool,
+) fails { python.Error } {
     if empty {
         return write_shortest(mut b, x, true)?
     }
@@ -837,13 +849,13 @@ pub fn format_float(mut vm: python.Vm, mut b: python.text.Buf, x: f64, spec: pyt
 
         },
         _ => {
-            let msg1 = python.cat([b"Unknown format code '", [spec.kind], b"' for object of type 'float'"])
-            fail vm.raise_fmt(.ValueError, msg1)
+            let message = python.cat([b"Unknown format code '", [spec.kind], b"' for object of type 'float'"])
+            fail vm.raise_fmt(.ValueError, message)
         },
     }
     if spec.kind == 'n' && spec.grouping != 0 {
-        let msg2 = python.cat([b"Cannot specify '", [spec.grouping], b"' with 'n'."])
-        fail vm.raise_fmt(.ValueError, msg2)
+        let message = python.cat([b"Cannot specify '", [spec.grouping], b"' with 'n'."])
+        fail vm.raise_fmt(.ValueError, message)
     }
     let body = python.text.Buf.init(vm)
     format_abs(mut vm, mut body, x.abs(), spec.kind, spec.precision, spec.alternate)?
@@ -863,18 +875,20 @@ pub fn format_float(mut vm: python.Vm, mut b: python.text.Buf, x: f64, spec: pyt
     body.deinit()
 }
 
-pub fn format_int(mut vm: python.Vm, mut b: python.text.Buf, v: python.Value, spec: python.text.Spec) fails { python.Error } {
+pub fn format_int(
+    mut vm: python.Vm, mut b: python.text.Buf, v: python.Value, spec: python.text.Spec,
+) fails { python.Error } {
     match spec.kind {
         'e' | 'E' | 'f' | 'F' | 'g' | 'G' | '%' => {
-            let t1 = to_float(mut vm, v)?
-            return format_float(mut vm, mut b, t1, spec, false)?
+            let item = to_float(mut vm, v)?
+            return format_float(mut vm, mut b, item, spec, false)?
         },
         0 | 'd' | 'n' | 'b' | 'o' | 'x' | 'X' | 'c' => {
 
         },
         _ => {
-            let msg2 = python.cat([b"Unknown format code '", [spec.kind], b"' for object of type 'int'"])
-            fail vm.raise_fmt(.ValueError, msg2)
+            let message = python.cat([b"Unknown format code '", [spec.kind], b"' for object of type 'int'"])
+            fail vm.raise_fmt(.ValueError, message)
         },
     }
     if spec.precision.is_some() {
@@ -899,9 +913,9 @@ pub fn format_int(mut vm: python.Vm, mut b: python.text.Buf, v: python.Value, sp
                 fail vm.raise_msg(.OverflowError, b"%c arg not in range(0x110000)")
             }
             body.cp(cp.to_u32())
-            let r3 = write_number(mut vm, mut b, spec, false, b"", body.items(), false)?
+            let result = write_number(mut vm, mut b, spec, false, b"", body.items(), false)?
             body.deinit()
-            return r3
+            return result
         },
         'b' | 'o' | 'x' | 'X' => {
             let base: u8 = match spec.kind {
@@ -911,8 +925,8 @@ pub fn format_int(mut vm: python.Vm, mut b: python.text.Buf, v: python.Value, sp
             }
             write_base(mut vm, mut body, v, base)?
             if spec.kind == 'X' {
-                for i4: u64 in 0..body.list.len() {
-                    body.list[i4] = python.ascii_upper(body.list[i4])
+                for i: u64 in 0..body.list.len() {
+                    body.list[i] = python.ascii_upper(body.list[i])
                 }
             }
             if spec.alternate {
@@ -933,7 +947,10 @@ pub fn format_int(mut vm: python.Vm, mut b: python.text.Buf, v: python.Value, sp
 }
 
 /// Writes a number with its sign, prefix, grouping and padding.
-priv fn write_number(mut vm: python.Vm, mut b: python.text.Buf, spec: python.text.Spec, negative: bool, prefix: [u8], body: [u8], digits_body: bool) fails { python.Error } {
+priv fn write_number(
+    mut vm: python.Vm, mut b: python.text.Buf, spec: python.text.Spec, negative: bool, prefix: [u8], body: [u8],
+    digits_body: bool,
+) fails { python.Error } {
     let sign = if negative { b"-"[..] } else { match spec.sign {
             '+' => b"+"[..],
             ' ' => b" "[..],
@@ -973,9 +990,9 @@ priv fn write_number(mut vm: python.Vm, mut b: python.text.Buf, spec: python.tex
     }
     if spec.grouping != 0 && int_end > 0 {
         if spec.grouping == ',' && group == 4 {
-            let msg1 = python.cat([b"Cannot specify ',' with '", [spec.kind], b"'."])
-            let msg2 = python.cat([b"Cannot specify ',' with '", [spec.kind], b"'."])
-            fail vm.raise_fmt(.ValueError, msg2)
+            let message = python.cat([b"Cannot specify ',' with '", [spec.kind], b"'."])
+            let message = python.cat([b"Cannot specify ',' with '", [spec.kind], b"'."])
+            fail vm.raise_fmt(.ValueError, message)
         }
         let digits = body[..int_end]
         let padded = python.text.Buf.init(vm)
@@ -1050,15 +1067,15 @@ pub fn round_float(mut vm: python.Vm, x: f64, ndigits: i64) -> f64 fails { pytho
     let d = round_scaled(x.abs(), n)
     let b = python.text.Buf.init(vm)
     b.add(d)
-    let msg1 = python.cat([b"e", python.dec_i((-n).to_i64())])
-    b.add(msg1)
+    let message = python.cat([b"e", python.dec_i((-n).to_i64())])
+    b.add(message)
     let r = python.must(python.parse_float(b.items()))
     if r.is_infinite() {
         fail vm.raise_msg(.OverflowError, b"rounded value too large to represent")
     }
-    let r2 = r.copysign(x)
+    let result = r.copysign(x)
     b.deinit()
-    r2
+    result
 }
 
 /// Parses `float(text)`. Returns null when it is malformed.
@@ -1097,9 +1114,9 @@ pub fn parse_float(vm: python.Vm, s0: [u8]) -> Option<f64> fails { python.Error 
         }
         if c == '_' {
             if j == 0 || j + 1 >= rest.len() || !python.is_digit(rest[j - 1]) || !python.is_digit(rest[j + 1]) {
-                let r1: Option<f64> = .None
+                let result: Option<f64> = .None
                 b.deinit()
-                return r1
+                return result
             }
             j += 1
             continue
@@ -1118,33 +1135,33 @@ pub fn parse_float(vm: python.Vm, s0: [u8]) -> Option<f64> fails { python.Error 
                 b.byte(rest[j])
             }
             if j + 1 >= rest.len() || !python.is_digit(rest[j + 1]) {
-                let r2: Option<f64> = .None
+                let result: Option<f64> = .None
                 b.deinit()
-                return r2
+                return result
             }
             j += 1
             continue
         }
-        let r3: Option<f64> = .None
+        let result: Option<f64> = .None
         b.deinit()
-        return r3
+        return result
     }
     if digits == 0 {
-        let r4: Option<f64> = .None
+        let result: Option<f64> = .None
         b.deinit()
-        return r4
+        return result
     }
     let x = match python.parse_float(b.items()) {
         .Some(v) => v,
         .None => {
-            let r5: Option<f64> = .None
+            let result: Option<f64> = .None
             b.deinit()
-            return r5
+            return result
         },
     }
-    let r6 = if negative { .Some(-x) } else { .Some(x) }
+    let result = if negative { .Some(-x) } else { .Some(x) }
     b.deinit()
-    r6
+    result
 }
 
 // Float arithmetic with Python's semantics.
@@ -1187,7 +1204,13 @@ pub fn view_(mut vm: python.Vm, v0: python.Value) -> Option<Int> {
         if vm.heap.kind(off) != .Bigint { return .None }
         return .Some(Int { neg: vm.heap.negative(off) != 0, mag: vm.heap.limbs(off) })
     }
-    let i: i64 = if v.is_small() { v.as_small() } else if v.is_bool() { python.bit(v == python.TRUE).to_i64() } else { return .None }
+    let i: i64 = if v.is_small() {
+        v.as_small()
+    } else if v.is_bool() {
+        python.bit(v == python.TRUE).to_i64()
+    } else {
+        return .None
+    }
     let mag = vm.limbs_room(1)
     vm.heap.put_limb(mag, 0, python.abs(i))
     .Some(Int { neg: i < 0, mag })

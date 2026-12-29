@@ -19,24 +19,24 @@ pub struct Literal {
 pub fn message(mut a: python.Arena, err: python.Error) -> python.Text {
     match err {
         python.Error.OutOfMemory => {
-            let s1 = a.text(b"out of memory")
-            s1
+            let text = a.text(b"out of memory")
+            text
         },
         python.Error.BadEscape => {
-            let s2 = a.text(b"(unicode error) 'unicodeescape' codec can't decode bytes: truncated escape")
-            s2
+            let text = a.text(b"(unicode error) 'unicodeescape' codec can't decode bytes: truncated escape")
+            text
         },
         python.Error.NonAscii => {
-            let s3 = a.text(b"bytes can only contain ASCII literal characters")
-            s3
+            let text = a.text(b"bytes can only contain ASCII literal characters")
+            text
         },
         python.Error.BadName => {
-            let s4 = a.text(b"(unicode error) 'unicodeescape' codec can't decode bytes: unknown Unicode character name")
-            s4
+            let text = a.text(b"(unicode error) 'unicodeescape' codec can't decode bytes: unknown Unicode character name")
+            text
         },
         python.Error.BadCodePoint => {
-            let s5 = a.text(b"(unicode error) 'unicodeescape' codec can't decode bytes: illegal Unicode character")
-            s5
+            let text = a.text(b"(unicode error) 'unicodeescape' codec can't decode bytes: illegal Unicode character")
+            text
         },
         _ => python.unreachable(),
     }
@@ -68,8 +68,8 @@ pub fn bad_code_point_at(a: python.Arena, body: python.Text) -> Option<u32> {
 /// Splits a string token into its prefix flags and body.
 pub fn split(mut a: python.Arena, token: python.Text) -> Literal {
     let i: u32 = 0
-    let s1 = a.text(b"")
-    let lit = Literal { raw: false, bytes: false, fmt: false, body: s1 }
+    let text = a.text(b"")
+    let lit = Literal { raw: false, bytes: false, fmt: false, body: text }
     while a.byte(token, i) != '"' && a.byte(token, i) != '\'' {
         match python.ascii_lower(a.byte(token, i)) {
             'r' => {
@@ -154,9 +154,9 @@ priv fn hex_value(a: python.Arena, s: python.Text, start: u32, count: u32) -> u3
         fail .BadEscape
     }
     let v: u32 = 0
-    let xs2 = s.sub(start, start + count)
-    for i1: u32 in 0..xs2.n {
-        let d = a.byte(xs2, i1)
+    let items = s.sub(start, start + count)
+    for i: u32 in 0..items.n {
+        let d = a.byte(items, i)
         v = v * 16 + (match python.char_to_digit(d, 16) {
                 .Some(v) => v,
                 .None => fail .BadEscape,
@@ -206,8 +206,8 @@ priv fn escape(a: python.Arena, lit: Literal, s: python.Text, i: u32, mut out: V
         return j
     }
     if c == 'x' {
-        let t1 = hex_value(a, s, i + 1, 2)?
-        put(a, lit, mut out, t1)?
+        let item = hex_value(a, s, i + 1, 2)?
+        put(a, lit, mut out, item)?
         return i + 3
     }
     if !lit.bytes && (c == 'u' || c == 'U') {

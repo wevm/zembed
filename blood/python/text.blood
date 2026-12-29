@@ -120,7 +120,9 @@ pub fn new_str_chars(mut vm: python.Vm, bytes: [u8], chars: u32) -> python.Value
 
 /// A string copied from bytes that may live in the heap. The copy happens after the
 /// allocation, so moving bytes stay valid.
-pub fn new_str_from_heap(mut vm: python.Vm, owner: python.Value, start: u64, end: u64) -> python.Value fails { python.Error } {
+pub fn new_str_from_heap(
+    mut vm: python.Vm, owner: python.Value, start: u64, end: u64,
+) -> python.Value fails { python.Error } {
     let n = end - start
     if n == 0 {
         return new_str(mut vm, b"")?
@@ -201,8 +203,8 @@ priv fn intern_find(vm: python.Vm, table: u32, bytes: [u8], h: i64) -> Option<py
 pub fn join(mut vm: python.Vm, items: python.Vals) -> python.Value fails { python.Error } {
     let total: u64 = 0
     let chars: u64 = 0
-    for i1: u32 in 0..items.n {
-        let it = vm.heap.at(items, i1)
+    for i: u32 in 0..items.n {
+        let it = vm.heap.at(items, i)
         let st = cell_of(vm, it)
         total += vm.heap.str_len(st).to_u64()
         chars += vm.heap.chars(st).to_u64()
@@ -216,8 +218,8 @@ pub fn join(mut vm: python.Vm, items: python.Vals) -> python.Value fails { pytho
     let cell = new_blank(mut vm, total, chars)?
     let out = vm.heap.text(cell)
     let at: u64 = 0
-    for i2: u32 in 0..items.n {
-        let it = vm.heap.at(items, i2)
+    for i: u32 in 0..items.n {
+        let it = vm.heap.at(items, i)
         let b = vm.heap.text(cell_of(vm, it))
         vm.heap.copy_span(out.sub(at.to_u32(), (at + b.n.to_u64()).to_u32()), b)
         at += b.n.to_u64()
@@ -245,12 +247,12 @@ pub fn concat(mut vm: python.Vm, a: python.Value, b: python.Value) -> python.Val
     }
     let total = a_bytes.n + b_bytes.n
     if total.to_u64() < VIEW_MIN || !is_exact_str(vm, a) {
-        let v1 = vm.vals([a, b])
-        return join(mut vm, v1)?
+        let args = vm.vals([a, b])
+        return join(mut vm, args)?
     }
     if total > 2147483647 {
-        let v2 = vm.vals([a, b])
-        return join(mut vm, v2)?
+        let args = vm.vals([a, b])
+        return join(mut vm, args)?
     }
     let chars = len(vm, a) + len(vm, b)
     let buffer = vm.heap.link(a.as_ref())
@@ -351,8 +353,7 @@ pub fn hash_bytes(bytes: [u8]) -> i64 {
         return 0
     }
     let s = SipHash {}
-    for i1: u64 in 0..bytes.len() {
-        let b = bytes[i1]
+    for b in bytes {
         s.byte(b)
     }
     fix_hash(s.finish())
@@ -373,8 +374,8 @@ pub fn hash_text(bytes: [u8]) -> i64 {
         let s = SipHash {}
         i = 0
         while i < bytes.len() {
-            let t1 = next_cp(bytes, mut i).to_u8()
-            s.byte(t1)
+            let item = next_cp(bytes, mut i).to_u8()
+            s.byte(item)
         }
         return fix_hash(s.finish())
     }
@@ -398,7 +399,11 @@ pub fn hash_str(mut vm: python.Vm, off: u32) -> i64 {
     if vm.heap.flags(off) & python.HASHED != 0 {
         return vm.heap.hash(s)
     }
-    let h = if vm.heap.str_len(s) == vm.heap.chars(s) { hash_bytes(vm.heap.view(vm.heap.text(off))) } else { hash_text(vm.heap.view(vm.heap.text(off))) }
+    let h = if vm.heap.str_len(s) == vm.heap.chars(s) {
+        hash_bytes(vm.heap.view(vm.heap.text(off)))
+    } else {
+        hash_text(vm.heap.view(vm.heap.text(off)))
+    }
     vm.heap.set_hash(s, h)
     vm.heap.set_flags(off, vm.heap.flags(off) | python.HASHED)
     h
@@ -461,8 +466,7 @@ pub fn is_printable(c: u32) -> bool {
 pub fn write_repr(mut b: Buf, bytes: [u8], ascii_only: bool) fails { python.Error } {
     let has_single = false
     let has_double = false
-    for i1: u64 in 0..bytes.len() {
-        let c = bytes[i1]
+    for c in bytes {
         if c == '\'' {
             has_single = true
         }
@@ -497,14 +501,14 @@ pub fn write_repr(mut b: Buf, bytes: [u8], ascii_only: bool) fails { python.Erro
                 } else if !ascii_only && c >= 0x80 && is_printable(c) {
                     b.cp(c)
                 } else if c < 0x100 {
-                    let msg2 = python.cat([b"\\x", python.digits(c.to_u64(), 16, 2)])
-                    b.add(msg2)
+                    let message = python.cat([b"\\x", python.digits(c.to_u64(), 16, 2)])
+                    b.add(message)
                 } else if c < 0x10000 {
-                    let msg3 = python.cat([b"\\u", python.digits(c.to_u64(), 16, 4)])
-                    b.add(msg3)
+                    let message = python.cat([b"\\u", python.digits(c.to_u64(), 16, 4)])
+                    b.add(message)
                 } else {
-                    let msg4 = python.cat([b"\\U", python.digits(c.to_u64(), 16, 8)])
-                    b.add(msg4)
+                    let message = python.cat([b"\\U", python.digits(c.to_u64(), 16, 8)])
+                    b.add(message)
                 }
             },
         }
@@ -515,9 +519,9 @@ pub fn write_repr(mut b: Buf, bytes: [u8], ascii_only: bool) fails { python.Erro
 pub fn repr_of(mut vm: python.Vm, v: python.Value) -> python.Value fails { python.Error } {
     let b = Buf.init(vm)
     write_repr(mut b, vm.heap.view(slice(vm, v)), false)?
-    let r1 = b.to_str(mut vm)?
+    let result = b.to_str(mut vm)?
     b.deinit()
-    r1
+    result
 }
 
 /// `ascii()` of a string's repr: non-ASCII code points escaped.
@@ -529,19 +533,19 @@ pub fn ascii_escape(mut vm: python.Vm, s: [u8]) -> python.Value fails { python.E
         if c < 0x80 {
             b.byte(c.to_u8())
         } else if c < 0x100 {
-            let msg1 = python.cat([b"\\x", python.digits(c.to_u64(), 16, 2)])
-            b.add(msg1)
+            let message = python.cat([b"\\x", python.digits(c.to_u64(), 16, 2)])
+            b.add(message)
         } else if c < 0x10000 {
-            let msg2 = python.cat([b"\\u", python.digits(c.to_u64(), 16, 4)])
-            b.add(msg2)
+            let message = python.cat([b"\\u", python.digits(c.to_u64(), 16, 4)])
+            b.add(message)
         } else {
-            let msg3 = python.cat([b"\\U", python.digits(c.to_u64(), 16, 8)])
-            b.add(msg3)
+            let message = python.cat([b"\\U", python.digits(c.to_u64(), 16, 8)])
+            b.add(message)
         }
     }
-    let r4 = b.to_str(mut vm)?
+    let result = b.to_str(mut vm)?
     b.deinit()
-    r4
+    result
 }
 
 // The format specification mini-language.
@@ -684,8 +688,8 @@ pub fn format_str(mut vm: python.Vm, s: [u8], spec_text: [u8]) -> python.Value f
     }
     let spec = parse_spec(mut vm, spec_text)?
     if spec.kind != 0 && spec.kind != 's' {
-        let msg1 = python.cat([b"Unknown format code '", [spec.kind], b"' for object of type 'str'"])
-        fail vm.raise_fmt(.ValueError, msg1)
+        let message = python.cat([b"Unknown format code '", [spec.kind], b"' for object of type 'str'"])
+        fail vm.raise_fmt(.ValueError, message)
     }
     if spec.sign != 0 {
         fail vm.raise_msg(.ValueError, b"Sign not allowed in string format specifier")
@@ -709,13 +713,15 @@ pub fn format_str(mut vm: python.Vm, s: [u8], spec_text: [u8]) -> python.Value f
         sp.fill = '0'
     }
     pad(mut b, sp, body, '<')?
-    let r2 = b.to_str(mut vm)?
+    let result = b.to_str(mut vm)?
     b.deinit()
-    r2
+    result
 }
 
 /// `format_value`: an f-string field. Conversion 1 is `!s`, 2 `!r` and 3 `!a`.
-pub fn format_value(mut vm: python.Vm, value: python.Value, conv: u8, spec: python.Value) -> python.Outcome fails { python.Error } {
+pub fn format_value(
+    mut vm: python.Vm, value: python.Value, conv: u8, spec: python.Value,
+) -> python.Outcome fails { python.Error } {
     if conv == 0 && spec == python.NONE && is_exact_str(vm, value) {
         return .Value(value)
     }
@@ -738,8 +744,8 @@ pub fn format_value(mut vm: python.Vm, value: python.Value, conv: u8, spec: pyth
             }
         }
     }
-    let v4 = vm.vals([value, python.int(conv.to_i64()), spec])
-    vm.prelude_call(b"_format_value", v4)?
+    let args = vm.vals([value, python.int(conv.to_i64()), spec])
+    vm.prelude_call(b"_format_value", args)?
 }
 
 // Searching.
@@ -766,9 +772,11 @@ pub fn is_digit_cp(c: u32) -> bool {
         return true
     }
     // Other decimal digit blocks: Arabic-Indic, Devanagari, fullwidth and others.
-    let starts: [u32; 19] = [0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xe50, 0xed0, 0xf20, 0x1040, 0x17e0, 0x1810, 0xff10]
-    for i1: u64 in 0..starts.len() {
-        let s = starts[i1]
+    let starts: [u32; 19] = [
+        0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xe50, 0xed0, 0xf20, 0x1040,
+        0x17e0, 0x1810, 0xff10,
+    ]
+    for s in starts {
         if c >= s && c < s + 10 {
             return true
         }
@@ -780,9 +788,11 @@ pub fn digit_value(c: u32) -> Option<u8> {
     if c >= '0' && c <= '9' {
         return .Some((c - '0').to_u8())
     }
-    let starts: [u32; 19] = [0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xe50, 0xed0, 0xf20, 0x1040, 0x17e0, 0x1810, 0xff10]
-    for i1: u64 in 0..starts.len() {
-        let s = starts[i1]
+    let starts: [u32; 19] = [
+        0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xe50, 0xed0, 0xf20, 0x1040,
+        0x17e0, 0x1810, 0xff10,
+    ]
+    for s in starts {
         if c >= s && c < s + 10 {
             return .Some((c - s).to_u8())
         }

@@ -70,8 +70,12 @@ priv fn spec(c: python.Cls) -> Spec {
         .Range => Spec { name: "range", bases: OBJECT.to_vec(), kind: .Range, public: true },
         .Slice => Spec { name: "slice", bases: OBJECT.to_vec(), kind: .Slice, public: true },
         .Property => Spec { name: "property", bases: OBJECT.to_vec(), kind: .Property, final: false, public: true },
-        .Staticmethod => Spec { name: "staticmethod", bases: OBJECT.to_vec(), kind: .Staticmethod, final: false, public: true },
-        .Classmethod => Spec { name: "classmethod", bases: OBJECT.to_vec(), kind: .Classmethod, final: false, public: true },
+        .Staticmethod => Spec {
+            name: "staticmethod", bases: OBJECT.to_vec(), kind: .Staticmethod, final: false, public: true,
+        },
+        .Classmethod => Spec {
+            name: "classmethod", bases: OBJECT.to_vec(), kind: .Classmethod, final: false, public: true,
+        },
         .Super => Spec { name: "super", bases: OBJECT.to_vec(), kind: .Super, final: false, public: true },
         .Iterator => Spec { name: "iterator", bases: OBJECT.to_vec(), kind: .Iterator },
         .DictKeys => Spec { name: "dict_keys", bases: OBJECT.to_vec(), kind: .View },
@@ -130,8 +134,7 @@ pub fn init(mut vm: python.Vm) fails { python.Error } {
     let type_cls = vm.class(.Type)
     for i in 0..python.CLASS_COUNT { vm.heap.set_cls(vm.roots.classes[i], type_cls) }
     // Hashing and lookups read layouts, so they precede the first string.
-    for i2: u64 in 0..python.CLS_ALL.len() {
-        let c = python.CLS_ALL[i2]
+    for c in python.CLS_ALL {
         vm.heap.set(vm.class(c), python.K_LAYOUT, python.int(layout_of(spec(c))))
     }
     vm.roots.interned = python.coll.new_dict(mut vm, 64)?.as_ref()
@@ -146,8 +149,7 @@ pub fn init(mut vm: python.Vm) fails { python.Error } {
         vm.roots.names[i] = python.text.intern(mut vm, n.name())?.as_ref()
     }
     let builtins_name = python.text.intern(mut vm, b"builtins")?
-    for i3: u64 in 0..python.CLS_ALL.len() {
-        let c = python.CLS_ALL[i3]
+    for c in python.CLS_ALL {
         fill_class(mut vm, c, builtins_name)?
     }
     vm.roots.builtins = python.coll.new_dict(mut vm, 256)?.as_ref()
@@ -156,45 +158,46 @@ pub fn init(mut vm: python.Vm) fails { python.Error } {
     vm.roots.modules = python.coll.new_dict(mut vm, 32)?.as_ref()
     let native_dict = python.coll.new_dict(mut vm, 128)?.as_ref()
     install_natives(mut vm, native_dict)?
-    for i4: u64 in 0..python.CLS_ALL.len() {
-        let c = python.CLS_ALL[i4]
+    for c in python.CLS_ALL {
         if spec(c).public {
-            python.coll.dict_set(mut vm, vm.roots.builtins, vm.heap.get(vm.class(c), python.K_NAME), python.ref(vm.class(c)))?
+            python.coll.dict_set(mut vm, vm.roots.builtins, vm.heap.get(
+                vm.class(c), python.K_NAME,
+            ), python.ref(vm.class(c)))?
         }
     }
     let b = new_module(mut vm, b"builtins", vm.roots.builtins)?
     let sys = new_module(mut vm, b"sys", vm.roots.sys)?
     let native = new_module(mut vm, b"_native", native_dict)?
-    let t5 = python.text.intern(mut vm, b"None")?
-    python.coll.dict_set(mut vm, vm.roots.builtins, t5, python.NONE)?
-    let t6 = python.text.intern(mut vm, b"Ellipsis")?
-    python.coll.dict_set(mut vm, vm.roots.builtins, t6, python.ELLIPSIS)?
-    let t7 = python.text.intern(mut vm, b"NotImplemented")?
-    python.coll.dict_set(mut vm, vm.roots.builtins, t7, python.NOT_IMPLEMENTED)?
-    let t8 = python.text.intern(mut vm, b"True")?
-    python.coll.dict_set(mut vm, vm.roots.builtins, t8, python.TRUE)?
-    let t9 = python.text.intern(mut vm, b"False")?
-    python.coll.dict_set(mut vm, vm.roots.builtins, t9, python.FALSE)?
+    let item = python.text.intern(mut vm, b"None")?
+    python.coll.dict_set(mut vm, vm.roots.builtins, item, python.NONE)?
+    let item = python.text.intern(mut vm, b"Ellipsis")?
+    python.coll.dict_set(mut vm, vm.roots.builtins, item, python.ELLIPSIS)?
+    let item = python.text.intern(mut vm, b"NotImplemented")?
+    python.coll.dict_set(mut vm, vm.roots.builtins, item, python.NOT_IMPLEMENTED)?
+    let item = python.text.intern(mut vm, b"True")?
+    python.coll.dict_set(mut vm, vm.roots.builtins, item, python.TRUE)?
+    let item = python.text.intern(mut vm, b"False")?
+    python.coll.dict_set(mut vm, vm.roots.builtins, item, python.FALSE)?
     python.coll.dict_set(mut vm, vm.roots.builtins, vm.name(.Debug), python.TRUE)?
-    let t10 = python.text.intern(mut vm, b"modules")?
-    python.coll.dict_set(mut vm, vm.roots.sys, t10, python.ref(vm.roots.modules))?
+    let item = python.text.intern(mut vm, b"modules")?
+    python.coll.dict_set(mut vm, vm.roots.sys, item, python.ref(vm.roots.modules))?
     python.coll.dict_set(mut vm, native_dict, builtins_name, b)?
-    let t11 = python.text.intern(mut vm, b"sys")?
-    python.coll.dict_set(mut vm, native_dict, t11, sys)?
-    let t12 = python.text.intern(mut vm, b"prelude")?
-    python.coll.dict_set(mut vm, native_dict, t12, python.ref(vm.roots.prelude))?
-    let t13 = python.text.intern(mut vm, b"_native")?
-    python.coll.dict_set(mut vm, vm.roots.modules, t13, native)?
+    let item = python.text.intern(mut vm, b"sys")?
+    python.coll.dict_set(mut vm, native_dict, item, sys)?
+    let item = python.text.intern(mut vm, b"prelude")?
+    python.coll.dict_set(mut vm, native_dict, item, python.ref(vm.roots.prelude))?
+    let item = python.text.intern(mut vm, b"_native")?
+    python.coll.dict_set(mut vm, vm.roots.modules, item, native)?
     python.coll.dict_set(mut vm, vm.roots.prelude, vm.name(.Name), builtins_name)?
     python.coll.dict_set(mut vm, vm.roots.prelude, vm.name(.Builtins), b)?
-    let t14 = python.text.intern(mut vm, b"_native")?
-    python.coll.dict_set(mut vm, vm.roots.prelude, t14, native)?
+    let item = python.text.intern(mut vm, b"_native")?
+    python.coll.dict_set(mut vm, vm.roots.prelude, item, native)?
     let _ = python.text.new_str(mut vm, b"")?
     vm.roots.memory_error = python.object.new_exception(mut vm, vm.class(.MemoryError), python.Vals { at: 0, n: 0 })?
     let rec = python.text.new_str(mut vm, b"maximum recursion depth exceeded")?
-    let x16 = vm.class(.RecursionError)
-    let v15 = vm.vals([rec])
-    vm.roots.recursion_error = python.object.new_exception(mut vm, x16, v15)?
+    let value = vm.class(.RecursionError)
+    let args = vm.vals([rec])
+    vm.roots.recursion_error = python.object.new_exception(mut vm, value, args)?
 }
 
 priv fn fill_class(mut vm: python.Vm, c: python.Cls, module: python.Value) fails { python.Error } {
@@ -206,13 +209,13 @@ priv fn fill_class(mut vm: python.Vm, c: python.Cls, module: python.Value) fails
         let base = s.bases[i]
         bases[i] = python.ref(vm.class(base))
     }
-    let v1 = vm.vals(bases[..s.bases.len()])
-    let bases_tuple = python.object.new_tuple(mut vm, v1)?
+    let args = vm.vals(bases[..s.bases.len()])
+    let bases_tuple = python.object.new_tuple(mut vm, args)?
     let d = python.coll.new_dict(mut vm, 8)?
     let layout = layout_of(s)
-    let mro = if s.bases.len() == 0 { let v2 = vm.vals([python.ref(cls)])
-        python.object.new_tuple(mut vm, v2)? } else { let v3 = vm.vals(bases[..s.bases.len()])
-        python.object.compute_mro(mut vm, cls, v3)? }
+    let mro = if s.bases.len() == 0 { let args = vm.vals([python.ref(cls)])
+        python.object.new_tuple(mut vm, args)? } else { let args = vm.vals(bases[..s.bases.len()])
+        python.object.compute_mro(mut vm, cls, args)? }
     let v = vm.heap.values(cls)
     vm.heap.put(v, python.K_NAME, name)
     vm.heap.put(v, python.K_QUALNAME, name)
@@ -253,8 +256,8 @@ priv fn new_module(mut vm: python.Vm, name: [u8], d: u32) -> python.Value fails 
     let n = python.text.intern(mut vm, name)?
     python.coll.dict_set(mut vm, d, vm.name(.Name), n)?
     python.coll.dict_set(mut vm, d, vm.name(.Doc), python.NONE)?
-    let t1 = python.text.intern(mut vm, b"")?
-    python.coll.dict_set(mut vm, d, vm.name(.Package), t1)?
+    let item = python.text.intern(mut vm, b"")?
+    python.coll.dict_set(mut vm, d, vm.name(.Package), item)?
     python.coll.dict_set(mut vm, d, vm.name(.Spec), python.NONE)?
     python.coll.dict_set(mut vm, d, vm.name(.Loader), python.NONE)?
     python.coll.dict_set(mut vm, vm.roots.modules, n, python.ref(m))?
@@ -337,10 +340,10 @@ pub fn main_module(mut vm: python.Vm, filename: [u8]) -> python.Value fails { py
     let d = python.coll.new_dict(mut vm, 16)?.as_ref()
     let m = new_module(mut vm, b"__main__", d)?
     python.coll.dict_set(mut vm, d, vm.name(.Package), python.NONE)?
-    let x2 = vm.name(.Builtins)
+    let value = vm.name(.Builtins)
     let t1 = python.text.intern(mut vm, b"builtins")?
     let t3 = python.must(python.coll.dict_get(mut vm, vm.roots.modules, t1)?)
-    python.coll.dict_set(mut vm, d, x2, t3)?
+    python.coll.dict_set(mut vm, d, value, t3)?
     if filename.len() > 0 && filename[0] != '<' {
         let t4 = python.text.new_str(mut vm, filename)?
         python.coll.dict_set(mut vm, d, vm.name(.File), t4)?

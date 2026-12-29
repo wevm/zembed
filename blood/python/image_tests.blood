@@ -58,6 +58,8 @@ test "an image with a changed bit is refused" {
 }
 
 test "a restore without the hash is caught" {
-    let proof = verify.check(.{ name: "damage", seed: 5, trials: 60, shrink_replays: 20 }) { mut t => refuses(mut t, true) }
+    let proof = verify.check(.{ name: "damage", seed: 5, trials: 60, shrink_replays: 20 }) { mut t => refuses(
+        mut t, true,
+    ) }
     verify.breaks("no hash", proof, .{}).assert_caught()
 }

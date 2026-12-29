@@ -240,7 +240,9 @@ pub fn Arena.list_comprehensions(mut a: Arena, xs: [python.ast.Comprehension]) -
     List { at, n: xs.len().to_u32() }
 }
 
-pub fn Arena.list_comprehensions_into(a: Arena, l: List<python.ast.Comprehension>, mut out: Vec<python.ast.Comprehension>) {
+pub fn Arena.list_comprehensions_into(
+    a: Arena, l: List<python.ast.Comprehension>, mut out: Vec<python.ast.Comprehension>,
+) {
     for i in l.at..l.at + l.n { out.push(a.comprehensions[i]) }
 }
 

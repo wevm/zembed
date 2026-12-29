@@ -191,7 +191,9 @@ priv fn full(mut t: std.Tape, marks: u32, count: u64, bug: Bug) -> bool {
         .KeptGarbage => { let _ = placed(try vm.heap.new_raw(.Raw, 0, 8)) },
         .KeptWeak => {
             for v in vm.roots.scratch {
-                if dying != 0 && v.is_ref() && vm.heap.kind(v.as_ref()) == .Weakcell { vm.heap.set(v.as_ref(), 0, python.TRUE) }
+                if dying != 0 && v.is_ref() && vm.heap.kind(v.as_ref()) == .Weakcell { vm.heap.set(
+                    v.as_ref(), 0, python.TRUE,
+                ) }
             }
         },
         .None => {},
@@ -242,4 +244,6 @@ priv fn ages(trials: u64, bug: Bug) -> verify.Proof<()> {
 
 test "minor collections keep the reachable graph" { ages(400, .None).assert_ok() }
 
-test "the age check catches a stale reference" { verify.breaks("stale reference", ages(100, .StaleReference), .{}).assert_caught() }
+test "the age check catches a stale reference" { verify.breaks("stale reference", ages(
+    100, .StaleReference,
+), .{}).assert_caught() }

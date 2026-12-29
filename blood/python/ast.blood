@@ -39,7 +39,9 @@ pub enum BinOp {
     Bitand
 }
 
-const BIN_OP_ALL: [BinOp; 13] = [.Add, .Sub, .Mul, .Matmul, .Div, .Floordiv, .Mod, .Pow, .Lshift, .Rshift, .Bitor, .Bitxor, .Bitand]
+const BIN_OP_ALL: [BinOp; 13] = [
+    .Add, .Sub, .Mul, .Matmul, .Div, .Floordiv, .Mod, .Pow, .Lshift, .Rshift, .Bitor, .Bitxor, .Bitand,
+]
 
 /// The BinOp whose tag is `i`.
 pub fn bin_op_at(i: u32) -> BinOp { BIN_OP_ALL[i] }

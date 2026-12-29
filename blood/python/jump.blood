@@ -180,8 +180,8 @@ priv fn Model.step(mut m: Model, bytes: [u8], pc: u32) {
         },
         .SetupFinally => {
             let level = if st < 0 { 0 } else { depth(st) }
-            let t1 = m.node(bl, arg.to_i64(), level)
-            m.set(next, st, t1)
+            let item = m.node(bl, arg.to_i64(), level)
+            m.set(next, st, item)
             m.set(arg, push(st, EXCEPT), bl)
         },
         .PopBlock | .PopExcept => {
@@ -190,8 +190,8 @@ priv fn Model.step(mut m: Model, bytes: [u8], pc: u32) {
         },
         .PushExcInfo => {
             let level = if st <= 0 { 0 } else { depth(st) - 1 }
-            let t2 = m.node(bl, -1, level)
-            m.set(next, push(st, EXCEPT), t2)
+            let item = m.node(bl, -1, level)
+            m.set(next, push(st, EXCEPT), item)
         },
         .ReturnValue | .ReturnConst | .Raise | .Reraise => {
 
@@ -258,16 +258,19 @@ pub fn set_line(mut vm: python.Vm, frame: u32, line: i64, commit: bool) -> u32 f
     let starts: Vec<Option<u32>> = Vec.filled(bytes.n.to_u64(), .None)
     line_starts(vm, c, mut starts)
     let best_line: Option<u32> = .None
-    for i2: u64 in 0..starts.len() {
-        let s = starts[i2]
+    for s in starts {
         let .Some(l) = s else { continue }
         if l.to_i64() >= line && (best_line.is_none() || l < python.must(best_line)) {
             best_line = .Some(l)
         }
     }
-    let .Some(new_line) = best_line else { { let msg3 = python.cat([b"line ", python.dec_i(line), b" comes after the current code block"])
+    let .Some(new_line) = best_line else { { let msg3 = python.cat([
+        b"line ", python.dec_i(line), b" comes after the current code block",
+    ])
             fail vm.raise_fmt(.ValueError, msg3) } }
-    let m = Model { stacks: Vec.filled(bytes.n.to_u64(), UNINITIALIZED), blocks: Vec.filled(bytes.n.to_u64(), 0), nodes: [], work: [] }
+    let m = Model { stacks: Vec.filled(bytes.n.to_u64(), UNINITIALIZED), blocks: Vec.filled(
+        bytes.n.to_u64(), 0,
+    ), nodes: [], work: [] }
     let _ = m.node(0, 0, 0)
     let bytes_4 = vm.heap.view(bytes).to_vec()
     m.run(bytes_4)
@@ -287,7 +290,13 @@ pub fn set_line(mut vm: python.Vm, frame: u32, line: i64, commit: bool) -> u32 f
                 target = .Some(Target { pc: i.to_u32(), line: new_line, stack: to, block: m.blocks[i] })
             }
         } else if !refused {
-            message = if start == OVERFLOWED { "stack to deep to analyze" } else if start == UNINITIALIZED { "can't jump from unreachable code" } else { explain(to) }
+            message = if start == OVERFLOWED {
+                "stack to deep to analyze"
+            } else if start == UNINITIALIZED {
+                "can't jump from unreachable code"
+            } else {
+                explain(to)
+            }
             refused = start >= 0
         }
     }
@@ -309,13 +318,13 @@ priv fn unbound_locals(mut vm: python.Vm, frame: u32, c: u32, bind: bool) -> u32
     assert layout.locals_base <= layout.cells_base
     let locals = vm.frame_values(frame).sub(layout.locals_base, layout.cells_base)
     let n: u32 = 0
-    for i1: u32 in 0..locals.n {
-        if vm.heap.value(locals.slot(i1)) != python.EMPTY {
+    for i: u32 in 0..locals.n {
+        if vm.heap.value(locals.slot(i)) != python.EMPTY {
             continue
         }
         n += 1
         if bind {
-            vm.heap.put_value(locals.slot(i1), python.NONE)
+            vm.heap.put_value(locals.slot(i), python.NONE)
         }
     }
     n

@@ -56,7 +56,9 @@ test "parentheses that restate precedence change nothing" {
 }
 
 test "operators that group the wrong way are caught" {
-    let proof = verify.check(.{ name: "grouping", seed: 31, trials: 100, shrink_replays: 200 }) { mut t => grouped(mut t, true) }
+    let proof = verify.check(.{
+        name: "grouping", seed: 31, trials: 100, shrink_replays: 200,
+    }) { mut t => grouped(mut t, true) }
     verify.breaks("right grouping", proof, .{}).assert_caught()
 }
 

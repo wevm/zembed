@@ -115,7 +115,15 @@ pub fn ascii_upper(c: u8) -> u8 { if c >= 'a' && c <= 'z' { c - 32 } else { c } 
 
 /// The value of digit `c` in `base`, or none.
 pub fn char_to_digit(c: u8, base: u8) -> Option<u8> {
-    let v: u8 = if is_digit(c) { c - '0' } else if c >= 'a' && c <= 'z' { c - 'a' + 10 } else if c >= 'A' && c <= 'Z' { c - 'A' + 10 } else { return .None }
+    let v: u8 = if is_digit(c) {
+        c - '0'
+    } else if c >= 'a' && c <= 'z' {
+        c - 'a' + 10
+    } else if c >= 'A' && c <= 'Z' {
+        c - 'A' + 10
+    } else {
+        return .None
+    }
     if v >= base { .None } else { .Some(v) }
 }
 
@@ -187,7 +195,17 @@ pub fn push_n<T: std.Copy>(mut v: Vec<T>, move x: T, n: u64) { for _ in 0..n { v
 
 /// The length of the UTF-8 sequence that starts with `b`, or 0 for a byte that starts none.
 pub fn utf8_len(b: u8) -> u64 {
-    if b < 0x80 { 1 } else if b >= 0xC0 && b < 0xE0 { 2 } else if b >= 0xE0 && b < 0xF0 { 3 } else if b >= 0xF0 && b < 0xF8 { 4 } else { 0 }
+    if b < 0x80 {
+        1
+    } else if b >= 0xC0 && b < 0xE0 {
+        2
+    } else if b >= 0xE0 && b < 0xF0 {
+        3
+    } else if b >= 0xF0 && b < 0xF8 {
+        4
+    } else {
+        0
+    }
 }
 
 /// The code point of a whole UTF-8 sequence, or none for a malformed one.

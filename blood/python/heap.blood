@@ -192,7 +192,9 @@ pub fn Heap.new(len: u32) -> Heap {
 }
 
 /// A heap without an arena, for the machine's field while a collection holds its heap.
-pub fn Heap.none() -> Heap { Heap { bytes: [], end: HEAP_FIRST, top: HEAP_FIRST, limit: HEAP_FIRST, spill: HEAP_FIRST } }
+pub fn Heap.none() -> Heap { Heap {
+    bytes: [], end: HEAP_FIRST, top: HEAP_FIRST, limit: HEAP_FIRST, spill: HEAP_FIRST,
+} }
 
 // The accessors of single words.
 

@@ -11,7 +11,9 @@ pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value f
 /// strings and ints, with exactly as many items as specs. The result equals `_percent`'s.
 ///
 /// Not ported yet: it leaves every format to `_percent`.
-pub fn percent_fast(mut vm: python.Vm, fmt: python.Value, args: python.Value) -> Option<python.Value> fails { python.Error } {
+pub fn percent_fast(
+    mut vm: python.Vm, fmt: python.Value, args: python.Value,
+) -> Option<python.Value> fails { python.Error } {
     assert python.text.is_str(vm, fmt)
     assert args != python.EMPTY
     .None
