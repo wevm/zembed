@@ -26,6 +26,8 @@ pub struct Pass {
     taken: bool = false
     /// Set when a pass fails. Only a release remains valid.
     broken: bool = false
+    /// The revision of the volume at the last idle pass.
+    revision: Option<u64> = .None
 }
 
 fn Pass.begin(mut p: Pass) {
@@ -63,7 +65,7 @@ pub fn Machine.advance_cell(mut m: Machine, image: cell.Image) -> Progress needs
     m.start()?
     if m.pass.broken { fail .Closed }
     if m.pass.done { return .Done }
-    m.rt.check_owner()?
+    m.rt.check_owner(m.nodes[0].cell.recovering)?
     match try m.run_pass(image) {
         .Ok(progress) => progress,
         .Err(e) => {
@@ -80,6 +82,7 @@ fn Machine.run_pass(mut m: Machine, image: cell.Image) -> Progress needs { Host,
             .None => m.resolve_call(reply.id, reply.value, reply.now)?,
         }
     }
+    if m.nodes[0].cell.recovering is .Some(_) { for i in 0..m.nodes.len() { if m.nodes[i].seen != m.nodes[i].cell.steps { m.nodes[0].cell.recovering = .None } } }
     m.pass.begin()
     let progress = m.step(image)?
     if progress == .Done { m.pass.done = true }
@@ -90,6 +93,7 @@ fn Machine.run_pass(mut m: Machine, image: cell.Image) -> Progress needs { Host,
         m.expose()?
         m.list_calls()
         m.pass.yielded = .Some(settled)
+        m.pass.revision = m.rt.core.with_mutex { mut c => c.revision() }
         m.pass.returned = true
     }
     progress
@@ -239,7 +243,7 @@ fn Machine.settle_call(mut m: Machine, id: u32, value: [u8], text: Option<[u8]>,
 /// before a later sibling can win the same race. No new host work starts until the next pass.
 fn Machine.settle_child(mut m: Machine, i: u64, local: u32, value: [u8], text: Option<[u8]>, now: Option<f64>) needs { Host, files.Host } fails { Error } {
     if m.nodes[0].cell.current.status != .Waiting { fail .UnknownCall }
-    m.rt.check_owner()?
+    m.rt.check_owner(m.nodes[0].cell.recovering)?
     let before = m.nodes[i].cell.settled
     if (try m.settle_local(i, local, value, text, now)) is .Err(e) {
         if m.nodes[i].cell.settled != before || m.nodes[i].cell.poisoned { m.pass.broken = true }
@@ -255,13 +259,17 @@ fn Machine.settle_child(mut m: Machine, i: u64, local: u32, value: [u8], text: O
         if m.collect(at) && goes_on { break }
         let parent = m.nodes[at].parent ?? 0
         m.end(at)
+        m.nodes[0].cell.mark_revision()
         if (try m.sweep()) is .Err(e) {
             m.pass.broken = true
             fail e
         }
         number = parent
     }
+    m.nodes[0].cell.mark_revision()
 }
+
+fn Cell.mark_revision(c: Cell) { if c.recovering is .Some(meter) { c.rt.core.with_mutex { mut core => core.mark_revision(meter) } } }
 
 /// Continues a paused manual cell with its next slice.
 pub fn Machine.proceed_cell(mut m: Machine) needs { Host, files.Host } fails { Error } {

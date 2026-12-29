@@ -206,8 +206,13 @@ fn owner_error(e: files.Error) -> Error {
 /// Whether a store keeps the private files.
 fn Runtime.keeps(rt: Runtime) -> bool { rt.setup.with { s => s.stored } }
 
-/// Fails unless this runtime still holds every head it opened.
-fn Runtime.check_owner(rt: Runtime) needs { Host } fails { Error } {
+/// Fails unless this runtime still holds every head it opened, and the volume is as the restored
+/// run `recovering` left it.
+fn Runtime.check_owner(rt: Runtime, recovering: Option<u32>) needs { Host } fails { Error } {
+    if recovering is .Some(meter) {
+        let done = rt.core.with_mutex { mut c => try c.check_recovery(meter) }
+        if done is .Err(e) { fail e }
+    }
     if !rt.keeps() { return }
     let result = rt.core.with_mutex { mut c => {
         let own: Result<(), files.Error> = if c.stored.is_empty() { .Ok(()) } else { try c.stored[0].check_current() }

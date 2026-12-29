@@ -29,7 +29,7 @@ fn Cell.settle(mut c: Cell, id: u32, value: [u8], message: Option<[u8]>, now: Op
     c.check()?
     if c.current.status != .Waiting { fail .UnknownCall }
     let .Some(index) = c.find(id) else { fail .UnknownCall }
-    if c.manual { c.rt.check_owner()? }
+    if c.manual { c.rt.check_owner(c.recovering)? }
     // The answer enters the tape before the step, whose synchronous calls follow it.
     let at: u64 = 0
     if c.records {
@@ -48,6 +48,7 @@ fn Cell.settle(mut c: Cell, id: u32, value: [u8], message: Option<[u8]>, now: Op
     c.enter()
     let result = provide { Engine(c.rt, c.bridge) } { try c.answer(index, id, value, message.is_some()) }
     c.leave()
+    if c.settled != before { c.mark_revision() }
     if result is .Err(e) {
         if c.records && c.settled == before { c.bridge.with_mutex { mut b => b.tape.answers.truncate(at) } }
         fail e
@@ -74,7 +75,7 @@ fn Cell.list_waits(mut c: Cell) needs { cell.Host } fails { Error } {
 /// Continues a paused cell with its next slice.
 pub fn Cell.proceed(mut c: Cell) needs { Host, files.Host } fails { Error } {
     c.check()?
-    if c.manual { c.rt.check_owner()? }
+    if c.manual { c.rt.check_owner(c.recovering)? }
     c.enter()
     let result = provide { Engine(c.rt, c.bridge) } { try c.next_slice() }
     c.leave()
@@ -130,17 +131,19 @@ fn Runtime.take_locales(rt: Runtime, saved: [u8]) -> [u8] from { saved } fails {
 /// Opens the cell a snapshot holds, with a heap size and tighter budgets within the runtime's
 /// ceilings. It issues no call again, and the view's grants apply.
 pub fn Runtime.restore(rt: Runtime, policy: u64, image: cell.Image, saved: [u8], request: Limits) -> Cell needs { Host, files.Host } fails { Error } {
-    let c = move rt.restore_cell(policy, image, saved, request, false)?
+    let base = rt.setup.with { s => s.script.limits }
+    let c = move rt.thaw_cell(policy, base, image, saved, request, false)?
     c.manual = true
     c.unnamed = true
     move c
 }
 
-fn Runtime.restore_cell(rt: Runtime, policy: u64, image: cell.Image, saved: [u8], request: Limits, session: bool) -> Cell needs { Host, files.Host } fails { Error } {
-    let granted = rt.granted(policy)?
+/// Thaws a cell within the limits of `base`.
+fn Runtime.thaw_cell(rt: Runtime, policy: u64, base: Limits, image: cell.Image, saved: [u8], request: Limits, session: bool) -> Cell needs { Host, files.Host } fails { Error } {
+    let _ = rt.granted(policy)?
     let bytes = rt.take_locales(saved)?
     // An unset check count leaves the snapshot's budget under the runtime's ceiling.
-    let limits = granted.limits.effective(Limits { max_checks: .Some(request.max_checks ?? 0), seed: .None, ..request })?
+    let limits = base.effective(Limits { max_checks: .Some(request.max_checks ?? 0), seed: .None, ..request })?
     let thawed = if session { try cell.Cell.thaw_session(limits, image, bytes) } else { try cell.Cell.thaw(limits, image, bytes) }
     let raw = match move thawed {
         .Ok(raw) => move raw,

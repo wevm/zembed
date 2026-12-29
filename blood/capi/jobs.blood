@@ -262,6 +262,61 @@ pub fn job_snapshot(job: u64, reply: u64) -> i32 {
     } }
 }
 
+/// Writes the last clean wait with the driver's state, its nested runs and the volume.
+@export("zb_job_checkpoint")
+pub fn job_checkpoint(job: u64, reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let j = job_of(job)
+        if j.kind != .Cell {
+            put_back(job, move j)
+            return sdk.Error.Unsupported.status()
+        }
+        let out: Vec<u8> = []
+        let done: Result<(), sdk.Error> = match move try j.open() {
+            .Ok(opened) => {
+                let o = move opened
+                let taken = provide { Program(j.home.host), Storage(j.home.host) } {
+                    provide { sdk.Served(j.home.remotes) } { j.home.image.with { own => try o.m.checkpoint(realm_of(own, realm.IMAGE), mut out) } }
+                }
+                j.shut(move o)
+                taken
+            },
+            .Err(e) => .Err(e),
+        }
+        put_back(job, move j)
+        if done is .Err(e) { return e.cell_status() }
+        give(reply, out)
+    } }
+}
+
+/// Opens the cell a checkpoint holds. Its first step delivers the replies in order.
+@export("zb_restore_checkpoint")
+pub fn restore_checkpoint(view: u64, language: [u8], checkpoint: [u8], replies: [u8], mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let made = provide { Program(v.host), Storage(v.host) } {
+            provide { sdk.Served(v.remotes) } { v.image.with { own => try resumed(v, realm_of(own, realm.IMAGE), language, checkpoint, replies) } }
+        }
+        match move made {
+            .Ok(m) => box_job(Job { kind: .Cell, cells: [move m], home: move v }, mut out),
+            .Err(e) => {
+                v.drop()
+                e.cell_status()
+            },
+        }
+    } }
+}
+
+fn resumed(v: View, image: cell.Image, language: [u8], checkpoint: [u8], replies: [u8]) -> sdk.Machine needs { sdk.Host, files.Host } fails { sdk.Error } {
+    if !v.owner { fail .Unsupported }
+    let script = language == b"sh" || language == b"py"
+    if language != b"js" && !script { fail .Unsupported }
+    let queued = sdk.parse_deliveries(replies)?
+    // No interpreter of scripts runs in this build.
+    if script { fail .CapabilityDenied }
+    v.rt.restore_checkpoint(v.policy, image, checkpoint, move queued)?
+}
+
 /// Every host refuses a snapshot past the shared bound, as the cell process does.
 fn snapshotted(reply: u64, out: [u8]) -> i32 needs { Shim } { if out.len() > cell.MAX_SNAPSHOT_BYTES { sdk.Error.Limit.status() } else { give(reply, out) } }
 

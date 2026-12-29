@@ -40,6 +40,8 @@ pub linear struct Cell {
     settled: u64 = 0
     /// The next number a nested run's call takes.
     next_leaf: u32 = 2147483648
+    /// The meter of a restored run that guards the volume through the first step after a reply.
+    recovering: Option<u32> = .None
 }
 
 /// Where a reader of `Cell.delta` stopped. Only consecutive stops share slots.

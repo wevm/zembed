@@ -33,14 +33,16 @@ fn Core.guest_changes(mut c: Core, who: Caller, apply: bool, d: sdk.json.Doc, mu
         push_applied(false, merged.conflicts, merged.version, mut out)
         return
     }
+    let before = c.revision()
+    let note = files.fingerprint(theirs, base)
     if merged.changed.is_empty() {
         c.attempted(at, false)
     } else {
-        let note = files.fingerprint(theirs, base)
         let result = try c.tree.overlays[at].apply_merged(theirs, merged.changed, note)
         c.attempted(at, result is .Err(.Pending))
         if result is .Err(e) { fail file_error(e) }
     }
+    c.adopt_apply(who.view, before, note)
     push_applied(true, merged.changed, merged.version, mut out)
 }
 

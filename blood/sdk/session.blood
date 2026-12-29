@@ -38,8 +38,8 @@ pub fn Runtime.open_session(rt: Runtime, policy: u64, image: cell.Image, move op
 /// Opens the session a snapshot holds, under the same or tighter limits. Its waiting calls
 /// belong to the turn that `current` names.
 pub fn Runtime.restore_session(rt: Runtime, policy: u64, image: cell.Image, saved: [u8], request: Limits) -> Session needs { Host, files.Host } fails { Error } {
-    let c = move rt.restore_cell(policy, image, saved, request, true)?
     let base = rt.setup.with { s => s.script.limits }
+    let c = move rt.thaw_cell(policy, base, image, saved, request, true)?
     Session { rt: rt.share(), held: [manual_machine(move c)], policy, limits: base }
 }
 

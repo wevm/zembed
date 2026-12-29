@@ -40,6 +40,12 @@ pub fn Cell.snapshot(mut c: Cell, image: Image, mut out: Vec<u8>) fails { Snapsh
     c.snapshot_branch(image, mut out)?
 }
 
+/// Whether the cell belongs to a session, whose snapshots `Cell.thaw_session` reads.
+pub fn Cell.in_session(c: Cell) -> bool { c.session }
+
+/// Whether answers wait outside the heap, which no snapshot can carry.
+pub fn Cell.holds_answers(c: Cell) -> bool { !c.deferred.is_empty() }
+
 /// Writes one cell of a tree. The enclosing checkpoint must preserve every sibling, waiter and
 /// fuel loan together.
 pub fn Cell.snapshot_branch(mut c: Cell, image: Image, mut out: Vec<u8>) fails { SnapshotError } {

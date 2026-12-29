@@ -513,6 +513,16 @@ int32_t zembed_runtime_restore(zembed_runtime *runtime, zembed_str snapshot, zem
   return code != 0 ? code : job_of(raw, runtime->host, out);
 }
 
+int32_t zembed_runtime_restore_checkpoint(zembed_runtime *runtime, zembed_str language, zembed_str checkpoint, zembed_str replies,
+                                          zembed_job **out) {
+  REFUSE_HELD(runtime->host);
+  *out = NULL;
+  uint64_t raw = 0;
+  int32_t code = zb_restore_checkpoint(runtime->raw, STR(language), STR(checkpoint), STR(replies), &raw);
+  CHECK();
+  return code != 0 ? code : job_of(raw, runtime->host, out);
+}
+
 void zembed_job_release(zembed_job *job) {
   zb_job_release(job->raw);
   CHECK();
@@ -558,6 +568,13 @@ int32_t zembed_job_proceed(zembed_job *job) {
 int32_t zembed_job_snapshot(zembed_job *job, zembed_buf *out) {
   REFUSE_HELD(job->host);
   int32_t code = zb_job_snapshot(job->raw, address_of(out));
+  CHECK();
+  return code;
+}
+
+int32_t zembed_job_checkpoint(zembed_job *job, zembed_buf *out) {
+  REFUSE_HELD(job->host);
+  int32_t code = zb_job_checkpoint(job->raw, address_of(out));
   CHECK();
   return code;
 }
@@ -771,20 +788,6 @@ int32_t zembed_runtime_py(zembed_runtime *view, zembed_str source, zembed_str op
   REFUSE_HELD(view->host);
   *out = NULL;
   return ZEMBED_STATUS_DENIED;
-}
-
-int32_t zembed_runtime_restore_checkpoint(zembed_runtime *runtime, zembed_str language, zembed_str checkpoint, zembed_str replies,
-                                          zembed_job **out) {
-  (void)language, (void)checkpoint, (void)replies;
-  REFUSE_HELD(runtime->host);
-  *out = NULL;
-  return ZEMBED_STATUS_UNSUPPORTED;
-}
-
-int32_t zembed_job_checkpoint(zembed_job *job, zembed_buf *out) {
-  (void)out;
-  REFUSE_HELD(job->host);
-  return ZEMBED_STATUS_UNSUPPORTED;
 }
 
 int32_t zembed_live_claim(zembed_runtime *view, zembed_str mount, zembed_live **out) {

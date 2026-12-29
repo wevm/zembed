@@ -134,15 +134,7 @@ fn Machine.spawn(mut m: Machine, i: u64, call: Call, image: cell.Image) -> bool 
         .Started(started) => {
             let c = move started
             c.manual_timers = m.nodes[i].cell.manual_timers
-            let number = m.numbers
-            m.numbers += 1
-            let parent = m.nodes[i].number
-            m.nodes.push(Node { number, job: move job, cell: move c, parent: .Some(parent), call: call.id })
-            let token = m.rt.core.with_mutex { mut core =>
-                core.tokens += 1
-                core.tokens
-            }
-            m.flights.push(Flight { token, node: .Some(parent), id: call.id, kind: .Child(number) })
+            m.add_child(i, call.id, move job, move c)
             false
         },
     }

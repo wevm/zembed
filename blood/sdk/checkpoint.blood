@@ -1,0 +1,543 @@
+// Ports `Checkpoint`, `Cell.checkpoint` and `Cell.queue` of src/sdk/root.zig at 6818f0cd.
+//
+// A checkpoint adds the driver's state to the snapshots of a cell and its nested runs. It binds
+// the view's grants, the host's tools and the revisions of the volume, so a restore refuses a
+// runtime another program configured or another run changed. The checksum detects damage, not
+// substitution: the host authenticates the bytes.
+namespace sdk
+
+/// The magic and the format version, an ASCII digit (specs/core/010-versioning).
+const CHECKPOINT_MAGIC: [u8; 4] = b"ZCP5"
+const SPEC_VERSION: u32 = 8
+/// The magic, the spec version, the fingerprint and the frame count.
+const CHECKPOINT_HEADER: u64 = 20
+/// The record a staged apply leaves in its overlay: the root and revision it replaced, then the
+/// apply's digest.
+const LANDED_BYTES: u64 = 68
+
+/// A run that resumed over a volume another program could still change. The volume must keep this
+/// revision until the run's first step.
+struct Recovery {
+    meter: u32
+    policy: u64
+    revision: Option<u64>
+    /// The digest of the one apply past the checkpoint's root, which the run must repeat.
+    landed: Option<[u8; 32]> = .None
+}
+
+/// The count of changes of the volume and its overlays, or none without files.
+fn Core.revision(c: Core) -> Option<u64> {
+    if !c.has_tree { return .None }
+    let total = c.tree.revision.to_u64()
+    for i in 0..c.tree.overlays.len() { total += (c.tree.overlays[i].upper.revision - c.initial[i]).to_u64() }
+    .Some(total)
+}
+
+/// Appends the values and action signatures in declaration order.
+fn Setup.push_bindings(s: Setup, mut out: Vec<u8>) {
+    push_le32(mut out, s.env.len().to_u32())
+    for v in s.env {
+        push_block(mut out, v.name)
+        push_block(mut out, v.value)
+    }
+    push_le32(mut out, s.tools.len().to_u32())
+    for t in s.tools {
+        push_block(mut out, t.name)
+        push_flag(mut out, t.sync)
+        push_le32(mut out, t.actions.len().to_u32())
+        for a in t.actions {
+            push_block(mut out, a.name)
+            push_flag(mut out, a.schema.is_some())
+            if a.schema is .Some(schema) { push_block(mut out, schema) }
+        }
+    }
+}
+
+fn Owner.push_root(o: Owner, mut out: Vec<u8>) needs { Host } fails { Error } {
+    o.check_current() catch { e => { fail owner_error(e) } }
+    out.push_bytes(o.image.machine)
+    out.push_bytes(o.image.binding)
+    out.push_bytes(o.image.root)
+    push_le32(mut out, o.image.revision)
+}
+
+/// The digest of everything a checkpoint depends on. A takeover changes the token, not the
+/// committed roots. With `before`, the overlay at that index binds the root its last staged apply
+/// replaced.
+fn Runtime.bind(rt: Runtime, mut c: Core, policy: u64, before: Option<u64>) -> [u8; 32] needs { Host, files.Host } fails { Error } {
+    if rt.is_closed() || c.ended(policy) { fail .Closed }
+    let out: Vec<u8> = []
+    c.policies[slot_of(policy)].grants.write(mut out)
+    rt.setup.with { s => s.push_bindings(mut out) }
+    if !c.has_tree { return files.digest(out) }
+    if !c.tree.private || c.tree.mounts.len() != c.overlay_paths.len() { fail .Unsupported }
+    if !c.stored.is_empty() {
+        c.commit_scripts()?
+        c.stored[0].push_root(mut out)?
+    }
+    for i in 0..c.overlay_paths.len() {
+        push_block(mut out, c.overlay_paths[i])
+        let version = try c.tree.overlays[i].lower_version()
+        c.attempted(i, false)
+        match version {
+            .Err(_) => { fail .Storage },
+            .Ok(.Some(name)) => {
+                if name.is_empty() { fail .Unsupported }
+                push_block(mut out, name)
+            },
+            .Ok(.None) => { fail .Unsupported },
+        }
+        if c.stored.is_empty() { continue }
+        let record: Vec<u8> = []
+        if before == .Some(i) {
+            let found = files.landed(mut c.tree.overlays[i].upper)
+            if found is .Some(reply) { record = c.tree.overlays[i].upper.data(reply).to_vec() }
+            if record.len() != LANDED_BYTES { fail .StaleSnapshot }
+        }
+        let place = c.tree.overlays[i].lower
+        let done = rt.remotes.with_mutex { mut all =>
+            let at = all.at(place)
+            try all.all[at].owner[0].push_overlay_root(record, mut out)
+        }
+        if done is .Err(e) { fail e }
+    }
+    files.digest(out)
+}
+
+fn Owner.push_overlay_root(o: Owner, record: [u8], mut out: Vec<u8>) needs { Host } fails { Error } {
+    if record.is_empty() { return o.push_root(mut out)? }
+    o.check_current() catch { e => { fail owner_error(e) } }
+    out.push_bytes(o.image.machine)
+    out.push_bytes(o.image.binding)
+    out.push_bytes(record[..36])
+}
+
+/// The digest of the one staged apply that moved an overlay's stored root past the checkpoint's.
+/// Each overlay whose last edit is such an apply is tried alone, so the result names exactly one
+/// apply, which the restored run must apply again.
+fn Runtime.landed(rt: Runtime, mut c: Core, policy: u64, binding: [u8; 32]) -> [u8; 32] needs { Host, files.Host } fails { Error } {
+    if c.has_tree && !c.stored.is_empty() {
+        for i in 0..c.overlay_paths.len() {
+            let found = files.landed(mut c.tree.overlays[i].upper)
+            let .Some(reply) = found else { continue }
+            let record = c.tree.overlays[i].upper.data(reply).to_vec()
+            if record.len() != LANDED_BYTES { continue }
+            if rt.bind(mut c, policy, .Some(i))? != binding { continue }
+            let note: [u8; 32] = [0; 32]
+            for k in 0..32 { note[k] = record[36 + k] }
+            return note
+        }
+    }
+    fail .StaleSnapshot
+}
+
+/// The edits of a runtime without a store, or none when nothing changed: the machine, then each
+/// volume.
+fn Core.capture(mut c: Core) -> Vec<u8> needs { Host } fails { Error } {
+    let out: Vec<u8> = []
+    if !c.stored.is_empty() || !c.has_tree || c.revision() == .Some(1) { return out }
+    out.push_bytes(c.machine())
+    for i in 0..c.tree.overlays.len() + 1 {
+        if i == 0 { pack_tree(c.tree, mut out)? } else { pack_tree(c.tree.overlays[i - 1].upper, mut out)? }
+    }
+    out
+}
+
+fn pack_tree(tree: files.Volume, mut out: Vec<u8>) fails { Error } {
+    let size = out.len()
+    for i in 0..tree.files.len() { size += tree.files[i].size().to_u64() }
+    if size > cell.MAX_SNAPSHOT_BYTES { fail .Limit }
+    files.pack(tree, mut out) catch { e => { fail if e == .OutOfMemory { Error.OutOfMemory } else { Error.Limit } } }
+    if out.len() > cell.MAX_SNAPSHOT_BYTES { fail .Limit }
+}
+
+/// Replaces every volume of a fresh runtime at once. The runtime keeps its mounts, and the saved
+/// machine keeps the guest's guarded file observations valid.
+fn Core.install(mut c: Core, bytes: [u8]) fails { Error } {
+    if bytes.len() < 16 { fail .InvalidSnapshot }
+    let trees: Vec<files.Volume> = []
+    let at: u64 = 16
+    for _ in 0..c.tree.overlays.len() + 1 {
+        let tree = files.Volume.new()
+        at += files.unpack(mut tree, bytes[at..]) catch { e => { fail if e == .OutOfMemory { Error.OutOfMemory } else { Error.InvalidSnapshot } } }
+        trees.push(move tree)
+    }
+    if at != bytes.len() { fail .InvalidSnapshot }
+    for i in 0..c.initial.len() { if trees[i + 1].revision < c.initial[i] || !files.valid_upper(trees[i + 1]) { fail .InvalidSnapshot } }
+    let machine: [u8; 16] = [0; 16]
+    for i in 0..16 { machine[i] = bytes[i] }
+    c.identity = .Some(machine)
+    std.mem.swap(mut c.tree.mounts, mut trees[0].mounts)
+    std.mem.swap(mut c.tree.overlays, mut trees[0].overlays)
+    std.mem.swap(mut c.tree, mut trees[0])
+    for i in 0..c.initial.len() { std.mem.swap(mut c.tree.overlays[i].upper, mut trees[i + 1]) }
+}
+
+/// Appends the last clean wait, with the gathered result and the unread answers.
+pub fn Machine.checkpoint(mut m: Machine, image: cell.Image, mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    m.rt.granted(m.nodes[0].cell.policy)?
+    if m.nodes[0].cell.poisoned || (m.looped && m.pass.broken) { fail .Closed }
+    if m.nodes[0].cell.raw[0].in_session() { fail .Unsupported }
+    if !m.looped { fail .NotPaused }
+    if m.busy() { fail .Busy }
+    // Answers a blocked cell holds settle only after its blocked call, outside any snapshot.
+    if m.nodes[0].cell.raw[0].holds_answers() { fail .Busy }
+    let settled = m.nodes[0].cell.settled
+    if m.nodes[0].cell.current.status != .Waiting || !m.pass.returned || m.pass.yielded != .Some(settled) { fail .NotPaused }
+    let revision = m.pass.revision
+    let policy = m.nodes[0].cell.policy
+    let saved = m.rt.core.with_mutex { mut c => try m.rt.freeze(mut c, policy, revision) }
+    let (binding, workspace) = match saved {
+        .Ok(pair) => pair,
+        .Err(e) => { fail e },
+    }
+    let start = out.len()
+    out.push_bytes(CHECKPOINT_MAGIC)
+    push_le32(mut out, SPEC_VERSION)
+    push_le64(mut out, image.fingerprint())
+    push_le32(mut out, m.nodes.len().to_u32())
+    for i in 0..m.nodes.len() { m.save_frame(i, image, binding, if i == 0 { workspace.view_of() } else { "" }, start, mut out)? }
+    let sum = files.digest(out[start..])
+    out.push_bytes(sum)
+}
+
+fn Runtime.freeze(rt: Runtime, mut c: Core, policy: u64, revision: Option<u64>) -> ([u8; 32], Vec<u8>) needs { Host, files.Host } fails { Error } {
+    if c.revision() != revision { fail .StaleSnapshot }
+    let binding = rt.bind(mut c, policy, .None)?
+    (binding, c.capture()?)
+}
+
+fn Machine.save_frame(mut m: Machine, i: u64, image: cell.Image, binding: [u8; 32], workspace: [u8], start: u64, mut out: Vec<u8>) fails { Error } {
+    m.nodes[i].cell.compact()
+    let root = i == 0
+    let meter = m.nodes[i].job.meter.to_u64()
+    let (loan, calls, bytes, remaining) = m.rt.core.with_mutex { mut c =>
+        let tree = if root { c.meters[meter].tree } else { m.nodes[i].job.tree }
+        let loan: Option<u64> = match tree {
+            .Some(id) => .Some(c.trees.at(id).fuel),
+            .None => .None,
+        }
+        // A nested run charges the root's meter, so its own stays new.
+        if root { (loan, c.meters[meter].calls, c.meters[meter].bytes, c.meters[meter].remaining) } else { (loan, 0u32, 0u64, MAX_OUTPUT) }
+    }
+    let f = Frame {
+        binding,
+        workspace: workspace.to_vec(),
+        run: if root { m.nodes[0].cell.run_id.clone() } else { [] },
+        parent: if m.nodes[i].parent is .Some(p) { m.at(p).to_u32() } else { 0 },
+        call: m.nodes[i].call,
+        loan,
+        links: m.nodes[i].links.clone(),
+        next_leaf: m.nodes[i].cell.next_leaf,
+        deterministic: m.nodes[i].cell.records,
+        memory: m.nodes[i].cell.raw[0].ceiling().to_u32(),
+        manual_timers: m.nodes[i].cell.manual_timers,
+        settled: m.nodes[i].cell.settled,
+        calls,
+        bytes,
+        remaining: remaining.to_u32(),
+        output: m.nodes[i].outcome.output.clone(),
+        logs: m.nodes[i].outcome.logs.clone(),
+        stored: m.nodes[i].outcome.stored.clone(),
+    }
+    for call in m.nodes[i].cell.calls { f.pending.push(call.id) }
+    if f.deterministic { f.answers = m.nodes[i].cell.bridge.with_mutex { mut b => b.tape.answers.clone() } }
+    f.push(mut out)
+    let at = out.len()
+    if at - start > cell.MAX_SNAPSHOT_BYTES { fail .Limit }
+    push_le32(mut out, 0)
+    m.nodes[i].cell.raw[0].snapshot_branch(image, mut out) catch { _ => { fail .Limit } }
+    if out.len() - start + 32 > cell.MAX_SNAPSHOT_BYTES { fail .Limit }
+    let size = (out.len() - at - 4).to_u32()
+    std.bytes.store_u32_le_slice(mut out, at, size)
+}
+
+/// Refuses bytes another release wrote before it reads the rest. The format decides where the
+/// checksum lies, so it comes first. Returns the frame count.
+fn check_checkpoint(data: [u8], image: cell.Image) -> u32 fails { Error } {
+    if data.len() < 4 || data[..3] != CHECKPOINT_MAGIC[..3] { fail .InvalidSnapshot }
+    if data[3] != CHECKPOINT_MAGIC[3] { fail .IncompatibleFormat }
+    if data.len() < CHECKPOINT_HEADER + 32 || data.len() > cell.MAX_SNAPSHOT_BYTES { fail .InvalidSnapshot }
+    let end = data.len() - 32
+    let sum = files.digest(data[..end])
+    if data[end..] != sum { fail .InvalidSnapshot }
+    if std.bytes.load_u32_le(data, 4) != SPEC_VERSION { fail .IncompatibleSpecVersion }
+    let recorded = std.bytes.load_u64_le(data, 8)
+    if recorded != 0 && recorded != image.fingerprint() { fail .IncompatibleFingerprint }
+    std.bytes.load_u32_le(data, 16)
+}
+
+/// Opens the cell a checkpoint holds with its nested runs. The first step delivers `replies` in
+/// order, before any other work.
+pub fn Runtime.restore_checkpoint(rt: Runtime, policy: u64, image: cell.Image, data: [u8], move replies: Vec<Delivery>) -> Machine needs { Host, files.Host } fails { Error } {
+    rt.granted(policy)?
+    let count = check_checkpoint(data, image)?
+    let r = FrameReader { data: data[CHECKPOINT_HEADER..data.len() - 32].to_vec() }
+    let saved = r.frame()?
+    if count == 0 || count - 1 > saved.calls { fail .InvalidSnapshot }
+    if saved.call != 0 || saved.parent != 0 || !saved.links.is_empty() { fail .InvalidSnapshot }
+    if !saved.run.is_empty() && !valid_name_text(saved.run) { fail .InvalidSnapshot }
+    // A checkpoint records the fingerprint exactly when one of its frames holds a realm.
+    if std.bytes.load_u64_le(data, 8) == 0 || saved.vm.is_empty() { fail .InvalidSnapshot }
+    let base = rt.setup.with { s => s.script.limits }
+    let c = move rt.open_frame(policy, base, image, saved)?
+    if saved.run.is_empty() { c.unnamed = true } else { c.set_name(saved.run) }
+    let m = manual_machine(move c)
+    match try m.rebuild(image, saved, count, mut r, move replies) {
+        .Ok(_) => move m,
+        .Err(e) => {
+            m.release()
+            fail e
+        },
+    }
+}
+
+/// The cell of one frame, which waits on the calls the frame lists.
+fn Runtime.open_frame(rt: Runtime, policy: u64, base: Limits, image: cell.Image, f: Frame) -> Cell needs { Host, files.Host } fails { Error } {
+    if f.calls > MAX_PENDING || f.bytes > MAX_EXCHANGE || f.remaining.to_u64() > MAX_OUTPUT { fail .InvalidSnapshot }
+    if f.settled > std.u32.MAX.to_u64() { fail .InvalidSnapshot }
+    if f.next_leaf < FIRST_LEAF || f.next_leaf > LEAF_END { fail .InvalidSnapshot }
+    if f.pending.len() > MAX_PENDING.to_u64() { fail .InvalidSnapshot }
+    let c = move rt.thaw_cell(policy, base, image, f.vm, Limits { memory_bytes: .Some(f.memory.to_u64()) }, false)?
+    match try c.take_frame(f) {
+        .Ok(_) => move c,
+        .Err(e) => {
+            c.release()
+            fail e
+        },
+    }
+}
+
+fn Cell.take_frame(mut c: Cell, f: Frame) fails { Error } {
+    if c.current.status != .Waiting || c.records != f.deterministic { fail .InvalidSnapshot }
+    c.next_leaf = f.next_leaf
+    // A sibling can advance more than once. Its new leaf follows all older calls, whatever the
+    // order in which the parent started its children.
+    c.compact()
+    if c.calls.len() != f.pending.len() { fail .InvalidSnapshot }
+    for i in 0..f.pending.len() {
+        let at = c.find(f.pending[i]) ?? { fail .InvalidSnapshot }
+        if at < i { fail .InvalidSnapshot }
+        if at != i {
+            c.calls.swap(i, at)
+            c.reordered = true
+        }
+    }
+    c.current.events = []
+    c.restored = false
+    c.manual = true
+    c.bridge.with_mutex { mut b => { b.manual = true } }
+    c.manual_timers = f.manual_timers
+    c.settled = f.settled
+}
+
+/// Restores the driver's state of the root, then each nested run under its waiting parent.
+fn Machine.rebuild(mut m: Machine, image: cell.Image, saved: Frame, count: u32, mut r: FrameReader, move replies: Vec<Delivery>) needs { Host, files.Host } fails { Error } {
+    m.start()?
+    m.recover_node(0, saved)?
+    let meter = m.nodes[0].job.meter.to_u64()
+    let available = m.nodes[0].job.grants.fuel
+    if saved.loan is .Some(fuel) {
+        if fuel > available { fail .InvalidSnapshot }
+        available -= fuel
+        m.rt.core.with_mutex { mut c =>
+            c.meters[meter].tree = .Some(c.trees.root(c.meters[meter].memory.to_u64(), fuel, image.id, 0))
+            c.meters[meter].owns = true
+        }
+    }
+    // The policy comes from the parent that waits, never from a serialized grant.
+    while m.nodes.len().to_u32() < count {
+        let f = r.frame()?
+        if f.parent.to_u64() >= m.nodes.len() || !f.workspace.is_empty() || !f.run.is_empty() { fail .InvalidSnapshot }
+        let loan = f.loan ?? { fail .InvalidSnapshot }
+        if loan > available || saved.loan.is_none() { fail .InvalidSnapshot }
+        available -= loan
+        if f.binding != saved.binding || f.vm.is_empty() { fail .InvalidSnapshot }
+        m.adopt(f.parent.to_u64(), image, f)?
+    }
+    if r.left() != 0 { fail .InvalidSnapshot }
+    m.check_links()?
+    m.expose()?
+    if !replies.is_empty() { m.queue_replies(move replies)? }
+    let policy = m.nodes[0].cell.policy
+    let own = m.nodes[0].job.meter
+    let tied = m.rt.core.with_mutex { mut c => try m.rt.attach(mut c, policy, own, saved) }
+    match tied {
+        .Ok(recovers) => { if recovers { m.nodes[0].cell.recovering = .Some(own) } },
+        .Err(e) => { fail e },
+    }
+}
+
+fn Machine.recover_node(mut m: Machine, i: u64, f: Frame) fails { Error } {
+    // Skips the saved report on the first pass, with its command lookup. The first settlement
+    // makes the next report eligible.
+    m.nodes[i].seen = m.nodes[i].cell.steps
+    if f.links.len() > f.pending.len() { fail .InvalidSnapshot }
+    if i == 0 {
+        let meter = m.nodes[0].job.meter.to_u64()
+        m.rt.core.with_mutex { mut c =>
+            c.meters[meter].calls = f.calls
+            c.meters[meter].bytes = f.bytes
+            c.meters[meter].remaining = f.remaining.to_u64()
+        }
+    }
+    m.nodes[i].links = f.links.clone()
+    m.nodes[i].outcome.output = f.output.clone()
+    m.nodes[i].outcome.logs = f.logs.clone()
+    for entry in f.stored {
+        if !sdk.json.valid(entry.value) { fail .InvalidSnapshot }
+        m.nodes[i].outcome.store(entry)
+    }
+    for a in f.answers {
+        if !m.nodes[i].cell.records || !sdk.json.valid(a.call.input) || !sdk.json.valid(a.value) { fail .InvalidSnapshot }
+        m.nodes[i].cell.bridge.with_mutex { mut b =>
+            if a.clock.is_empty() { b.tape.keep(a.clone()) } else { b.tape.answers.push(Answered { clock: a.clock.clone() }) }
+        }
+    }
+}
+
+/// Joins a nested run to the call of node `i` that waits for it.
+fn Machine.adopt(mut m: Machine, i: u64, image: cell.Image, f: Frame) needs { Host, files.Host } fails { Error } {
+    let index = m.nodes[i].cell.find(f.call) ?? { fail .InvalidSnapshot }
+    if m.nodes[i].cell.calls[index].tool != b"js.exec" || m.flying(m.nodes[i].number, f.call) { fail .InvalidSnapshot }
+    let input = m.nodes[i].cell.calls[index].input.clone()
+    let (job, parent_tree) = match move try m.nested_job(i, f.call, input) {
+        .Ok(made) => move made,
+        .Err(e) => { fail if e == .OutOfMemory { Error.OutOfMemory } else { Error.InvalidSnapshot } },
+    }
+    let fuel = f.loan ?? 0
+    if fuel > job.grants.fuel || f.memory > job.grants.memory_bytes {
+        m.rt.leave_job(job)
+        fail .InvalidSnapshot
+    }
+    let opened = try m.rt.open_frame(job.policy, Limits {}, image, f)
+    match move opened {
+        .Ok(made) => {
+            let c = move made
+            let joined = m.rt.core.with_mutex { mut core => try c.raw[0].rejoin(mut core.trees, parent_tree, job.grants.memory_bytes.to_u64(), fuel) }
+            if joined is .Err(_) {
+                c.release()
+                m.rt.leave_job(job)
+                fail .InvalidSnapshot
+            }
+            job.tree = c.raw[0].tree
+            m.add_child(i, f.call, move job, move c)
+            m.recover_node(m.nodes.len() - 1, f)?
+        },
+        .Err(e) => {
+            m.rt.leave_job(job)
+            fail e
+        },
+    }
+}
+
+/// The job of the run that `input` asks for under node `i`, and the budget it borrows from.
+fn Machine.nested_job(mut m: Machine, i: u64, call: u32, input: [u8]) -> (Job, cell.budget.Id) fails { Error } {
+    if m.nodes[i].job.depth >= MAX_DEPTH { fail .InvalidSnapshot }
+    let Request { policy: child, .. } = move m.rt.request_for(m.nodes[i].job, input)?
+    let tree = m.rt.core.with_mutex { mut c => c.tree_of(m.nodes[i].job) } ?? { fail .InvalidSnapshot }
+    child.depth = m.nodes[i].job.depth + 1
+    child.meter = .Some(m.nodes[i].job.meter)
+    child.parent_tree = .Some(tree)
+    child.scope = m.operation(i, call)
+    (m.rt.enter_job(move child), tree)
+}
+
+/// Adds the nested run of node `i`'s call, whose flight ends when the run does.
+fn Machine.add_child(mut m: Machine, i: u64, call: u32, move job: Job, move c: Cell) {
+    let number = m.numbers
+    m.numbers += 1
+    let parent = m.nodes[i].number
+    m.nodes.push(Node { number, job: move job, cell: move c, parent: .Some(parent), call })
+    let token = m.rt.core.with_mutex { mut core =>
+        core.tokens += 1
+        core.tokens
+    }
+    m.flights.push(Flight { token, node: .Some(parent), id: call, kind: .Child(number) })
+}
+
+/// Fails unless each call a nested run waits on has exactly one number the root shows.
+fn Machine.check_links(m: Machine) fails { Error } {
+    let seen: Vec<u32> = []
+    for i in 1..m.nodes.len() {
+        let count: u64 = 0
+        for call in m.nodes[i].cell.calls {
+            if !call.live() || m.flying(m.nodes[i].number, call.id) { continue }
+            count += 1
+            let shown: Option<u32> = .None
+            for l in m.nodes[i].links { if l.local == call.id && shown.is_none() { shown = .Some(l.id) } }
+            let id = shown ?? { fail .InvalidSnapshot }
+            if id < FIRST_LEAF || id >= m.nodes[0].cell.next_leaf || among_ids(seen, id) { fail .InvalidSnapshot }
+            seen.push(id)
+        }
+        if m.nodes[i].links.len() != count { fail .InvalidSnapshot }
+    }
+}
+
+/// Checks the whole suffix of replies against the saved wait before any guest code or write.
+fn Machine.queue_replies(mut m: Machine, move replies: Vec<Delivery>) fails { Error } {
+    let pending = m.pending_calls()
+    if replies.len() > pending.len() { fail .UnknownCall }
+    let seen: Vec<u32> = []
+    for reply in replies {
+        let known = false
+        for call in pending { if call.id == reply.id { known = true } }
+        if !known || among_ids(seen, reply.id) { fail .UnknownCall }
+        seen.push(reply.id)
+        match reply.message {
+            .Some(text) => { if !std.bytes.is_valid_utf8(text) { fail .InvalidJson } },
+            .None => { if !sdk.json.valid(reply.value) { fail .InvalidJson } },
+        }
+    }
+    m.pass.begin()
+    m.pass.replies = move replies
+}
+
+/// Ties a restored run to the volume. A fresh runtime may take the entire record only after every
+/// other check, while no other run uses it. A live volume never rolls back. Returns whether the
+/// run guards the volume until its first step.
+fn Runtime.attach(rt: Runtime, mut c: Core, policy: u64, meter: u32, saved: Frame) -> bool needs { Host, files.Host } fails { Error } {
+    // A stored overlay may hold one committed apply past the checkpoint's root.
+    let landed: Option<[u8; 32]> = if rt.bind(mut c, policy, .None)? == saved.binding { .None } else { .Some(rt.landed(mut c, policy, saved.binding)?) }
+    if !c.has_tree || !c.stored.is_empty() {
+        if !saved.workspace.is_empty() { fail .StaleSnapshot }
+    } else if c.revision() != .Some(1) {
+        if c.capture()? != saved.workspace { fail .StaleSnapshot }
+    } else if !saved.workspace.is_empty() {
+        if c.active != 1 || c.pending != 0 { fail .Busy }
+        c.install(saved.workspace)?
+    }
+    if !c.has_tree { return false }
+    c.recoveries.push(Recovery { meter, policy, revision: c.revision(), landed })
+    true
+}
+
+/// Fails when the volume changed since the run `meter` resumed.
+fn Core.check_recovery(c: Core, meter: u32) fails { Error } {
+    for r in c.recoveries {
+        if r.meter != meter { continue }
+        if r.landed.is_some() || r.revision != c.revision() { fail .StaleSnapshot }
+    }
+}
+
+/// The run `meter` changed the volume itself.
+fn Core.mark_revision(mut c: Core, meter: u32) {
+    let now = c.revision()
+    for r in mut c.recoveries { if r.meter == meter { r.revision = now } }
+}
+
+/// Only the sole driver of the view can adopt a Hand's edit it started from. An unrelated write
+/// must still invalidate the checkpoint.
+fn Core.adopt_apply(mut c: Core, view: u64, before: Option<u64>, note: [u8; 32]) {
+    if c.active != 1 { return }
+    let now = c.revision()
+    for r in mut c.recoveries {
+        if r.policy != view || r.revision != before { continue }
+        // A restore over a landed apply resumes only once the same apply repeats.
+        if r.landed is .Some(own) {
+            if own != note { continue }
+            r.landed = .None
+        }
+        r.revision = now
+    }
+}

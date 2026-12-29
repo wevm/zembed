@@ -35,6 +35,9 @@ int32_t zb_job_resolve(uint64_t job, uint32_t id, const uint8_t *value, size_t v
 int32_t zb_job_reject(uint64_t job, uint32_t id, const uint8_t *message, size_t message_len, double now);
 int32_t zb_job_proceed(uint64_t job);
 int32_t zb_job_snapshot(uint64_t job, uint64_t reply);
+int32_t zb_job_checkpoint(uint64_t job, uint64_t reply);
+int32_t zb_restore_checkpoint(uint64_t view, const uint8_t *language, size_t language_len, const uint8_t *checkpoint,
+                              size_t checkpoint_len, const uint8_t *replies, size_t replies_len, uint64_t *out);
 int32_t zb_job_answers(uint64_t job, uint64_t reply);
 int32_t zb_declarations(uint64_t view, uint64_t reply);
 int32_t zb_exec(uint64_t view, const uint8_t *source, size_t source_len, const uint8_t *options, size_t options_len, uint64_t *out);

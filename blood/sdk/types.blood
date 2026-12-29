@@ -282,6 +282,8 @@ pub struct Core {
     initial: Vec<u32> = []
     /// Why the last restore refused its snapshot's locales, or empty.
     refusal: Vec<u8> = []
+    /// The restored runs that guard the volume.
+    recoveries: Vec<Recovery> = []
     /// Host handlers a run waits on.
     pending: u32 = 0
     /// The runs that hold a meter.

@@ -39,6 +39,8 @@ pub struct Job {
     tree: Option<cell.budget.Id> = .None
     /// The run made its policy, which ends with it.
     owns_policy: bool = false
+    /// The run answers another run's `js.exec` call.
+    nested: bool = false
     /// The run's grants, which no call changes.
     grants: Capabilities
     files: bool = false
@@ -62,12 +64,14 @@ fn Runtime.enter_job(rt: Runtime, move p: Policy) -> Job {
     let files = p.files
     let depth = p.depth
     let given = p.meter
+    // A nested run belongs to its root, so an owner counts both as one driver.
+    let nested = !p.scope.is_empty()
     let (policy, meter) = rt.core.with_mutex { mut c =>
-        c.active += 1
+        if !nested { c.active += 1 }
         let meter = given ?? c.add_meter(Meter { fuel: grants.fuel, memory: grants.memory_bytes })
         (c.keep(move p), meter)
     }
-    Job { policy, meter, entered: true, owns_meter: given.is_none(), owns_policy: true, grants: move grants, files, depth }
+    Job { policy, meter, entered: true, owns_meter: given.is_none(), owns_policy: true, nested, grants: move grants, files, depth }
 }
 
 /// A run under the owner's own policy `id`, as a manual cell's loop is.
@@ -84,9 +88,12 @@ fn Runtime.borrow_job(rt: Runtime, id: u64) -> Job {
 fn Runtime.leave_job(rt: Runtime, job: Job) {
     if !job.entered { return }
     rt.core.with_mutex { mut c =>
-        c.active -= 1
+        if !job.nested { c.active -= 1 }
         if job.owns_policy { c.forget(job.policy) }
-        if job.owns_meter { c.drop_meter(job.meter) }
+        if job.owns_meter {
+            c.drop_meter(job.meter)
+            c.recoveries.retain({ r => r.meter != job.meter })
+        }
     }
 }
 
