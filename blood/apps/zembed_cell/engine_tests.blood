@@ -49,7 +49,8 @@ priv fn whole_run(image: cell.Image, slice: u64, thaw: bool) -> Vec<u8> needs { 
 }
 
 test "slices and a thaw change nothing a host sees" {
-    let image = cell.Image { stored: realm.IMAGE, linked: realm.IMAGE, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    let linked: view realm.Aligned = realm.IMAGE
+    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
     provide { Still } {
         let plain = whole_run(image, 0, false)?
         assert plain.len() > 40
@@ -60,7 +61,8 @@ test "slices and a thaw change nothing a host sees" {
 }
 
 test "a recycled cell runs as a fresh one" {
-    let image = cell.Image { stored: realm.IMAGE, linked: realm.IMAGE, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    let linked: view realm.Aligned = realm.IMAGE
+    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
     provide { Still } {
         let fresh: Vec<u8> = []
         let c = started(image, 0)?
@@ -79,7 +81,8 @@ test "a recycled cell runs as a fresh one" {
 }
 
 test "a clock the cell answers costs no fuel" {
-    let image = cell.Image { stored: realm.IMAGE, linked: realm.IMAGE, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    let linked: view realm.Aligned = realm.IMAGE
+    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
     provide { Still } {
         let fuels: Vec<u64> = []
         for source in ["return Date.now()", "return Date.UTC(1)", "Date.now(); return Date.now()"] {
@@ -107,7 +110,8 @@ priv fn thaw_any(image: cell.Image, bytes: [u8]) needs { cell.Host } {
 }
 
 test "a thaw takes any bytes" (seed: u64, mut t: std.Tape) {
-    let image = cell.Image { stored: realm.IMAGE, linked: realm.IMAGE, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    let linked: view realm.Aligned = realm.IMAGE
+    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
     provide { Still } {
         let c = started(image, 0)?
         let bytes: Vec<u8> = []

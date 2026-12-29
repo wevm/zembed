@@ -92,7 +92,7 @@ priv fn read_leaf(vm: js.Vm, value: js.Value, depth: u32, method: bool) -> Optio
     let cell = vm.obj(value).a
     let c = vm.heap.code(cell)
     if c.flags & ~(js.CODE_ARROW | js.CODE_METHOD | js.CODE_NAMED) != 0 { return .None }
-    if vm.fp.to_u64() >= vm.frames.len() { return .None }
+    if vm.fp >= vm.frame_limit { return .None }
     let f = vm.frame()
     let caller = vm.heap.code(f.code)
     let top = f.base + caller.nslots.to_u32() + caller.stack
@@ -540,7 +540,7 @@ priv fn Block.inline_capture(mut l: Block, vm: js.Vm, at: u32) -> bool {
     let f = vm.frame()
     let caller = vm.heap.code(f.code)
     let top = f.base + caller.nslots.to_u32() + caller.stack
-    if vm.fp.to_u64() >= vm.frames.len() || top + c.nslots.to_u32() + c.stack + 16 >= vm.stack_len { return false }
+    if vm.fp >= vm.frame_limit || top + c.nslots.to_u32() + c.stack + 16 >= vm.stack_len { return false }
     let b = c.code + 16
     let len = vm.heap.cell_len(c.code)
     let depth = l.sp

@@ -167,7 +167,7 @@ fn sort_compare(vm: js.Vm) -> Option<SortCompare> {
     let c = vm.heap.code(vm.obj(cmp).a)
     if c.flags & ~(js.CODE_ARROW | js.CODE_METHOD | js.CODE_NAMED) != 0 { return .None }
     if c.nparams != 2 || c.stack > SORT_DEPTH { return .None }
-    if vm.fp.to_u64() >= vm.frames.len() { return .None }
+    if vm.fp >= vm.frame_limit { return .None }
     if vm.sp - 2 + c.nslots.to_u32() + c.stack + 16 >= vm.stack_len { return .None }
     let len = vm.heap.cell_len(c.code)
     if len > 96 { return .None }

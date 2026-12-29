@@ -391,6 +391,7 @@ blood/workspace.blood   members and the compiler pin
 blood/js/               the engine: values, heap, compiler, dispatch, builtins (pure)
 blood/cell/             the run protocol and the cell on the engine (pure)
 blood/files/            the volume, blocks and overlay (pure)
+blood/pages/            the host's page mapping, commit and release, in C
 blood/sh/               the shell and its utilities (pure)
 blood/py/               the Python interpreter (pure)
 blood/runtime/          the Runtime: tools, sessions, stores, journal
@@ -416,6 +417,10 @@ blood/apps/             the programs: zembed-cell and the oracle tools
 
 - **The heap is a `Vec<u8>` addressed by `u32` offsets.** Read and write fields through typed accessors over `std.bytes.load_*_le` and `store_*_le_slice`. The cell layout stays byte for byte the Zig layout, so images and snapshots cross between the cores.
 - **No `std.Unsafe` outside `capi` and `apps`.** Blood's repository allows none (BA, Zero `unsafe`). **Probed:** a property loop ran in 1.74 s on a bounds-checked `Vec<u8>` and in 1.96 to 2.11 s through `MutPtr`, 400 million steps on one orb.
+- **`blood/pages` is the one library that declares `ffi`.** Its C maps the realm from the program's file, commits heap pages ahead of the top and releases them, and takes whole slices, so no caller needs `std.Unsafe`. Add no second one.
+- **Pure packages reach a system call through a service.** A library cannot `provide` an extern service (`provide it at the root`), so `js` sets `Vm.ask`, `cell` calls `cell.Host`, and the program's layer calls `pages.Sys`. A program that provides it declares `ffi: Ffi {}`.
+- **Keep a buffer's unused pages untouched.** `Vec.filled` takes zeroed pages from the system only for a scalar zero, and fills a vector of structs. **Probed:** filling the VM's stack, frames and handlers touched 225 pages for each cell. Hold bits as `Vec<u64>`, or reserve with `with_capacity` and push.
+- **Borrow an aligned constant as a view.** `@repr(C) @align(4096)` places a constant struct, and `let v: view T = CONST` keeps its address. `CONST.field` alone passes a copy at another address. Without `@repr(C)` the compiler reorders the fields.
 - **Pass state down as `mut vm: Vm`.** There are no mutable globals (G:ffi, Exports). A handle that lives between C calls is a `std.hot.try_box_new_shared` box behind an opaque `u64`.
 - **Copy scalars out before a mutation.** A live view blocks writes to its place (G:ownership, rule 4). Offsets are `Copy`, so read the offset, end the view, then write.
 - **Borrow first, move second, clone last** (G:ownership, Clone ladder). `v.get(i)`, `Map.get`, `Vec.slice` and `Vec.filter` clone. Use `v[i]`, `get_view`, range slices and `retain`.

@@ -240,12 +240,23 @@ pub struct Heap {
     inject_hold: bool
 }
 
+/// The bytes an allocator and `Vec` keep before and after a heap's.
+const HEAP_EXTRA: u64 = 36
+/// `len` zero bytes, which the system fills in as the heap touches them. Past the allocator's own
+/// bytes the block ends on a page, and musl then starts it at a fixed offset in its first page,
+/// as glibc always does. A host can lay an image out at that offset and map its pages here.
+pub fn zeroed_heap(len: u32) -> Vec<u8> {
+    let bytes = std.Vec.zeroed_u8(align_up(len.to_u64() + HEAP_EXTRA, 4096) - HEAP_EXTRA)
+    bytes.truncate(len.to_u64())
+    bytes
+}
+
 /// A heap of `len` bytes that grows up to `ceiling`, or never for a ceiling of 0.
 pub fn Heap.new(len: u32, ceiling: u32) -> Heap {
     assert len >= 4 * RESERVE
     assert ceiling == 0 || ceiling >= len
     Heap {
-        bytes: std.Vec.zeroed_u8(len.to_u64()),
+        bytes: zeroed_heap(len),
         end: len,
         ceiling,
         skip: 0,

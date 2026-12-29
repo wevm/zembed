@@ -1,0 +1,121 @@
+// Drives the C behind `pages.Sys` on a constant of the test program. The bytes a call leaves must
+// be the ones a plain copy or a plain fill leaves, on every system.
+namespace pages.pages_tests
+
+priv const PAGE: u64 = 4096
+priv const LEN: u64 = 21_000
+
+/// Five pages and a tail. No two pages hold the same bytes, so a wrong page never compares equal.
+priv fn pattern() -> [u8; 21000] {
+    let out: [u8; 21000] = [0; 21000]
+    for i in 0..21000u64 { out[i] = ((i * 31 + (i / 4096) * 57 + 1) % 256).to_u8() }
+    out
+}
+
+@repr(C) @align(4096)
+priv struct Aligned { offset: [u8; 16], bytes: [u8; 21000] }
+priv const IMAGE: Aligned = Aligned { offset: [0; 16], bytes: pattern() }
+
+priv fn memory(pages: u64) -> Vec<u8> { std.Vec.zeroed_u8(pages * PAGE) }
+
+/// Maps `image` at the first place in `to` that starts at the image's offset in a page, and
+/// returns the place. An allocator chooses where `to` starts.
+priv fn map_somewhere(mut to: Vec<u8>, image: [u8]) -> Option<u64> needs { pages.Sys } {
+    for i in 0..PAGE / 16 {
+        let len = to.len()
+        match pages.Sys.map(mut to.slice_mut(i * 16, len), image) {
+            1 => return .Some(i * 16),
+            0 => {},
+            _ => {
+                assert false
+            },
+        }
+    }
+    .None
+}
+
+test "a mapped image is the image, and a write stays private" {
+    provide { pages.Sys } {
+        let image: view Aligned = IMAGE
+        let a = memory(16)
+        let b = memory(16)
+        let at = map_somewhere(mut a, image.bytes)
+        assert at.is_some() == (pages.Sys.serves() == 1)
+        let .Some(from) = at else { return }
+        assert a[from..from + LEN] == image.bytes[0..LEN]
+        for i in 0..a.len() { assert i >= from && i < from + LEN || a[i] == 0 }
+        for i in from..from + LEN { a[i] = 0xEE }
+        let .Some(other) = map_somewhere(mut b, image.bytes) else {
+            assert false
+            return
+        }
+        assert b[other..other + LEN] == image.bytes[0..LEN]
+        assert image.bytes[0..LEN] == pattern()[0..LEN]
+    }
+}
+
+test "an image that no file holds is left to the caller" {
+    provide { pages.Sys } {
+        let image: view Aligned = IMAGE
+        let built = memory(8)
+        built.copy_from_slice(0, image.bytes, 0, LEN)
+        let to = memory(16)
+        // Memory of the process is in no segment of the program, whatever its offset in a page.
+        assert map_somewhere(mut to, built[0..LEN]) is .None
+        // An image longer than the memory, one without a whole page, and an empty one.
+        let short = memory(5)
+        assert map_somewhere(mut short, image.bytes) is .None
+        assert map_somewhere(mut to, image.bytes[0..4096]) is .None
+        assert map_somewhere(mut to, "") is .None
+        for b in to { assert b == 0 }
+        for b in short { assert b == 0 }
+    }
+}
+
+test "a commit keeps the bytes" (seed: u64, mut t: std.Tape) {
+    provide { pages.Sys } {
+        let bytes = memory(64)
+        for i in 0..bytes.len() / 509 { bytes[i * 509] = (i % 251 + 1).to_u8() }
+        let was = bytes.clone()
+        let from = t.pick(bytes.len())
+        let end = from + t.pick(bytes.len() - from + 1)
+        pages.Sys.commit(mut bytes.slice_mut(from, end))
+        assert bytes == was
+    }
+}
+
+/// Whether `bytes` holds zeros on the whole pages of `from..end`, and `was` elsewhere. `start` is
+/// where the first page boundary lies.
+priv fn released(bytes: [u8], was: [u8], start: u64, from: u64, end: u64) -> bool {
+    let first = if from <= start { start } else { start + (from - start + PAGE - 1) / PAGE * PAGE }
+    let last = if end < start { 0 } else { start + (end - start) / PAGE * PAGE }
+    for i in 0..bytes.len() {
+        let want: u8 = if i >= first && i < last { 0 } else { was[i] }
+        if bytes[i] != want { return false }
+    }
+    true
+}
+
+test "a release clears whole pages and nothing beside them" (seed: u64, mut t: std.Tape) {
+    provide { pages.Sys } {
+        if pages.Sys.serves() == 0 { return }
+        let bytes = memory(16)
+        for i in 0..bytes.len() { bytes[i] = (i % 251 + 1).to_u8() }
+        let was = bytes.clone()
+        // The first page boundary, which a release of everything shows.
+        let probe = bytes.clone()
+        assert pages.Sys.release(mut probe) == 1
+        let start: u64 = 0
+        while probe[start] != 0 { start += 1 }
+        assert start < PAGE
+        let from = t.pick(bytes.len())
+        let end = from + t.pick(bytes.len() - from + 1)
+        assert pages.Sys.release(mut bytes.slice_mut(from, end)) == 1
+        // The clone can start elsewhere in its page, so the boundary comes from `bytes` itself.
+        let again = was.clone()
+        let _ = pages.Sys.release(mut again)
+        let shift: u64 = 0
+        while shift < PAGE && !released(bytes, was, shift, from, end) { shift += 1 }
+        assert shift < PAGE
+    }
+}

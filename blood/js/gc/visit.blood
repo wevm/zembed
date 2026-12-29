@@ -143,8 +143,8 @@ fn begin_mark(mut vm: js.Vm) -> Marker {
 /// Visits every root reference.
 fn roots(mut vm: js.Vm, mut m: Marker, mode: Mode) {
     for i in 0..vm.sp.to_u64() {
-        let v = root_value(mut vm, mut m, mode, vm.stack[i])
-        vm.stack[i] = v
+        let v = root_value(mut vm, mut m, mode, js.Value { raw: vm.stack[i] })
+        vm.stack[i] = v.raw
     }
     for i in 0..vm.fp.to_u64() {
         let f = vm.frames[i]

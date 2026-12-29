@@ -571,7 +571,7 @@ priv fn append_record(mut vm: js.Vm, l: Block, key: u8) -> bool {
     vm.heap.set_b(dst.payload(), o.b + 1)
     // Rows stay live through this loop. Allow one extra collection window for them, even if a
     // later loop discards the whole array and starts another.
-    if vm.collect_after < 2 * js.COLLECTION_WINDOW { vm.collect_after += vm.heap.top - top }
+    if vm.collect_after < 2 * js.COLLECTION_WINDOW { vm.set_collect_after(vm.collect_after + (vm.heap.top - top)) }
     true
 }
 

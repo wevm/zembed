@@ -168,7 +168,7 @@ fn compact_heap(mut vm: js.Vm) {
         sat_add(kept, kept / 4)
     }
     vm.grew = grew
-    vm.collect_after = sat_add(kept, std.num.max(growth, js.COLLECTION_WINDOW))
+    vm.set_collect_after(sat_add(kept, std.num.max(growth, js.COLLECTION_WINDOW)))
     vm.collections += 1
     vm.heap.inject_hold = true
     if vm.verify_heap { assert verify(mut vm) }

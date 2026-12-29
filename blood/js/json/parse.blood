@@ -632,7 +632,7 @@ priv fn finish(mut vm: js.Vm, p: Parser, v: js.Value) -> js.Value fails { js.Err
         vm.json_tokens.count = p.recorded
         // Leave space to replay the tape before collection discards it.
         let after = (vm.heap.top - vm.pinned).saturating_add(js.COLLECTION_WINDOW)
-        vm.collect_after = std.num.max(vm.collect_after, after)
+        vm.set_collect_after(std.num.max(vm.collect_after, after))
     }
     v
 }
