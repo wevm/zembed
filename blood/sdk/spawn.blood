@@ -173,6 +173,7 @@ fn Runtime.prepare(rt: Runtime, granted: Granted, options: Spawn, split: bool) -
 /// Starts `source` as a cell of the view `policy`, which the caller drives. `previous` is the
 /// engine of a cell that ended, whose memory the new cell takes when the limits agree.
 pub fn Runtime.spawn(rt: Runtime, policy: u64, image: cell.Image, source: [u8], move options: Spawn, move previous: Option<cell.Cell>) -> Cell needs { Host, files.Host } fails { Error } {
+    rt.check_owner()?
     if !options.answers.is_empty() {
         if options.deterministic is .None { fail .Limit }
         // A replay must issue the recorded run's operation ids, so it repeats the run's name.

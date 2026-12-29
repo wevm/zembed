@@ -97,7 +97,7 @@ pub fn open(options: [u8], host: u64, serves: u32, slots: u32, mut out: u64) -> 
     provide { std.Unsafe } { provide { Shim } {
         let remotes = Shared.new_mutex(sdk.Remotes {})
         let made = provide { Program(host), Storage(host) } {
-            provide { sdk.Served(remotes) } { try opened(options, host, serves, slots) }
+            provide { sdk.Served(remotes) } { try opened(options, host, serves, slots, remotes) }
         }
         match move made {
             .Ok(pair) => {
@@ -114,7 +114,7 @@ pub fn open(options: [u8], host: u64, serves: u32, slots: u32, mut out: u64) -> 
     } }
 }
 
-fn opened(options: [u8], host: u64, serves: u32, slots: u32) -> (sdk.Runtime, Vec<u8>) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
+fn opened(options: [u8], host: u64, serves: u32, slots: u32, remotes: Shared<Mutex<sdk.Remotes>>) -> (sdk.Runtime, Vec<u8>) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
     let named: Vec<sdk.Slot> = []
     let create = sdk.parse_create(options, serves & SERVES_FILES != 0, slots, mut named)?
     for item in named {
@@ -123,13 +123,14 @@ fn opened(options: [u8], host: u64, serves: u32, slots: u32) -> (sdk.Runtime, Ve
         create.files[item.at].data = move data
     }
     create.clock = serves & SERVES_CLOCK != 0
+    create.store = serves & SERVES_STORE != 0
     create.random = serves & SERVES_BYTES != 0
     create.number = serves & SERVES_NUMBER != 0
     let image = std.mem.replace(mut create.image, [])
     if !image.is_empty() {
         cell.check_image(realm_of("", realm.IMAGE), image) catch { e => { fail if e == .OutOfMemory { sdk.Error.OutOfMemory } else { sdk.Error.InvalidImage } } }
     }
-    let rt = sdk.create(move create)?
+    let rt = sdk.create(move create, remotes)?
     (move rt, move image)
 }
 
@@ -137,7 +138,7 @@ fn opened(options: [u8], host: u64, serves: u32, slots: u32) -> (sdk.Runtime, Ve
 pub fn scope(view: u64, options: [u8], mut out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim } {
         let v = view_of(view)
-        let made = provide { Storage(v.host) } { provide { sdk.Served(v.remotes) } { try scoped(v, options) } }
+        let made = provide { Program(v.host), Storage(v.host) } { provide { sdk.Served(v.remotes) } { try scoped(v, options) } }
         match made {
             .Ok(policy) => {
                 v.policy = policy

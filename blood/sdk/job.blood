@@ -15,6 +15,9 @@ const MAX_OUTPUT: u64 = 16777216
 /// The budgets of one run's call tree.
 pub struct Meter {
     calls: u32 = 0
+    /// The named run whose fetch calls the journal counts across the whole call tree.
+    run: Option<Vec<u8>> = .None
+    fetches: u32 = 0
     bytes: u64 = 0
     /// The output the tree may still report.
     remaining: u64 = MAX_OUTPUT

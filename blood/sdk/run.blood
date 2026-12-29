@@ -62,6 +62,8 @@ pub fn Runtime.begin(rt: Runtime, id: u64, image: cell.Image, source: [u8], move
     // Only the owner's views name a run.
     if options.id is .Some(name) { if metered || !valid_run(name) { fail .Unsupported } }
     let job = rt.enter_job(move policy)
+    // Only a store journals the run's fetch hops.
+    if options.id is .Some(name) { if rt.keeps() { rt.core.with_mutex { mut c => { c.meters[job.meter.to_u64()].run = .Some(name.clone()) } } } }
     if metered {
         if (try rt.admit_run(mut job, wire_size(source, options))) is .Err(e) {
             rt.leave_job(job)

@@ -18,6 +18,7 @@ extern service Shim {
     fn answer(host: u64, mut out: [u8]) = "zbs_answer"
     fn backend(host: u64, op: u32, path: [u8], arg: [u8], mut sink: u64, mut len: u64) -> u32 = "zbs_backend"
     fn reply(sink: u64, mut out: [u8]) = "zbs_reply"
+    fn store(host: u64) -> u64 = "zbs_store"
     fn slot(host: u64, slot: u32) -> u64 = "zbs_slot"
     fn slot_copy(host: u64, slot: u32, mut out: [u8]) = "zbs_slot_copy"
     fn give(reply: u64, bytes: [u8]) -> u32 = "zbs_give"
@@ -36,6 +37,7 @@ const SERVES_CLOCK: u32 = 1
 const SERVES_NUMBER: u32 = 2
 const SERVES_BYTES: u32 = 4
 const SERVES_FILES: u32 = 8
+const SERVES_STORE: u32 = 16
 
 layer Program(host: u64): sdk.Host needs { Shim } {
     fn now() -> i64 { Shim.now() }
@@ -70,6 +72,17 @@ layer Program(host: u64): sdk.Host needs { Shim } {
 
     fn pause() { Shim.pause() }
     fn linked() -> sdk.Library { sdk.Library {} }
+    fn store_key() -> [u8; 32] { vault_key(Shim.store(host)) }
+    fn store_load(id: [u8]) -> Option<sdk.Head> fails { files.Error } { vault_load(Shim.store(host), id)? }
+    fn store_read(id: [u8], digest: [u8; 32]) -> Vec<u8> fails { files.Error } { vault_read(Shim.store(host), id, digest)? }
+
+    fn store_write(id: [u8], image: files.Image, tree: files.Volume, from: u64, to: u64) fails { files.Error } {
+        vault_write(Shim.store(host), id, image, tree, from, to)?
+    }
+
+    fn store_exchange(id: [u8], expected: u64, image: files.Image, tree: files.Volume, from: u64) -> sdk.Exchange fails { files.Error } {
+        vault_exchange(Shim.store(host), id, expected, image, tree, from)?
+    }
 }
 
 layer Storage(host: u64): sdk.Backends needs { Shim } {

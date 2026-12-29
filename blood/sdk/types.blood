@@ -55,8 +55,19 @@ pub service Host {
     fn sync_tool(name: [u8], input: [u8]) -> Answer;
     /// Lets another thread run while this one waits for a budget another cell uses.
     fn pause();
-    /// The digest that names the linked engine and realm.
+    /// What the linked image serves.
     fn linked() -> Library;
+    /// The key that authenticates the heads of the runtime's store. A runtime calls this and the
+    /// store calls below only when it opened with a store.
+    fn store_key() -> [u8; 32] { [0; 32] }
+    fn store_load(id: [u8]) -> Option<Head> fails { files.Error } { fail .Storage }
+    /// The block `digest` of the machine `id`, or `Corrupt` when the store lacks it.
+    fn store_read(id: [u8], digest: [u8; 32]) -> Vec<u8> fails { files.Error } { fail .Storage }
+    /// Keeps the blocks `from` to `to` of the image's proposal over `tree`.
+    fn store_write(id: [u8], image: files.Image, tree: files.Volume, from: u64, to: u64) fails { files.Error } { fail .Storage }
+    /// Replaces the head whose token is `expected` with the image's, and keeps the blocks from
+    /// `from` on with it.
+    fn store_exchange(id: [u8], expected: u64, image: files.Image, tree: files.Volume, from: u64) -> Exchange fails { files.Error } { fail .Storage }
 }
 
 /// What the linked image serves.
@@ -245,6 +256,8 @@ pub struct Setup {
     clock: bool = false
     random: bool = false
     number: bool = false
+    /// The host's store keeps the private files.
+    stored: bool = false
     /// The owner's own policy.
     root: u64 = 0
 }
@@ -259,6 +272,8 @@ pub struct Core {
     meters: Vec<Meter> = []
     spare_meters: Vec<u32> = []
     trees: cell.budget.Trees
+    /// The store's owner of the private files, or empty without a store.
+    stored: Vec<Owner> = []
     /// The machine that stamps file versions, drawn on first use.
     identity: Option<[u8; 16]> = .None
     /// The path each of the volume's overlays mounts at, and the revision its private volume
@@ -280,18 +295,21 @@ pub linear struct Runtime {
     setup: Shared<Setup>
     core: Shared<Mutex<Core>>
     closed: Shared<Atomic<bool>>
+    /// The answers of the host's file storage, and the owners of stored overlays.
+    remotes: Shared<Mutex<Remotes>>
 }
 
 pub fn Runtime.share(rt: Runtime) -> Runtime {
-    Runtime { setup: rt.setup.share(), core: rt.core.share(), closed: rt.closed.share() }
+    Runtime { setup: rt.setup.share(), core: rt.core.share(), closed: rt.closed.share(), remotes: rt.remotes.share() }
 }
 
 /// Gives this share back. The last one frees the runtime.
 pub fn Runtime.release(move rt: Runtime) {
-    let Runtime { setup, core, closed } = move rt
+    let Runtime { setup, core, closed, remotes } = move rt
     setup.release()
     core.release_mutex()
     closed.release_atomic()
+    remotes.release_mutex()
 }
 
 /// Refuses every later call of the runtime and its views.

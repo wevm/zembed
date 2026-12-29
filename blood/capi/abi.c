@@ -45,8 +45,10 @@ typedef struct {
   atomic_uint calling;
   // The reply of the last synchronous action, which stays valid until the next one.
   zembed_str answer;
+  zembed_store *store;
 } zb_host;
 
+struct zembed_store { uint64_t raw; };
 struct zembed_runtime { uint64_t raw; zb_host *host; bool owner; };
 struct zembed_job { uint64_t raw; zb_host *host; };
 struct zembed_session { uint64_t raw; zb_host *host; };
@@ -244,6 +246,8 @@ uint8_t *zembed_sink_reserve(zembed_sink *sink, uint32_t len) {
   return start;
 }
 
+uint64_t zbs_store(uint64_t host) { return of(host)->store->raw; }
+
 uint64_t zbs_slot(uint64_t host, uint32_t slot) {
   const zembed_str *file = &of(host)->host.files[slot];
   return file->ptr == NULL ? 0 : file->len;
@@ -351,13 +355,13 @@ int32_t zembed_runtime_create(zembed_str options, const zembed_host *host, zembe
 
 int32_t zembed_runtime_open(zembed_str options, const zembed_host *host, zembed_store *store, zembed_runtime **out) {
   *out = NULL;
-  if (store != NULL) return ZEMBED_STATUS_UNSUPPORTED;
   zb_host *h = calloc(1, sizeof(zb_host));
   if (h == NULL) return ZEMBED_STATUS_OUT_OF_MEMORY;
   // A host built against an older header passes a shorter record, whose missing fields read as
   // null.
   if (host != NULL) memcpy(&h->host, host, host->size < sizeof(zembed_host) ? host->size : sizeof(zembed_host));
-  uint32_t serves = 0;
+  h->store = store;
+  uint32_t serves = store != NULL ? ZB_STORE : 0;
   if (h->host.wall != NULL && h->host.monotonic != NULL) serves |= ZB_CLOCK;
   if (h->host.bytes != NULL) serves |= ZB_BYTES;
   if (h->host.bytes != NULL && h->host.number != NULL) serves |= ZB_NUMBER;
@@ -407,9 +411,9 @@ int32_t zembed_runtime_capabilities(zembed_runtime *view, zembed_buf *out) {
 }
 
 int32_t zembed_runtime_id(zembed_runtime *view, zembed_buf *out) {
-  // Only a store names a runtime.
-  (void)view;
-  return zbs_give(address_of(out), (const uint8_t *)"null", 4) ? 0 : ZEMBED_STATUS_OUT_OF_MEMORY;
+  int32_t code = zb_id(view->raw, address_of(out));
+  CHECK();
+  return code;
 }
 
 int32_t zembed_runtime_refusal(zembed_runtime *view, zembed_buf *out) {
@@ -688,6 +692,47 @@ void zembed_session_release(zembed_session *session) {
   free(session);
 }
 
+// The owner's network receipts.
+int32_t zembed_runtime_net(zembed_runtime *view, zembed_str action, zembed_str input, zembed_buf *out) {
+  REFUSE_HELD(view->host);
+  if (!view->owner) return ZEMBED_STATUS_DENIED;
+  int32_t code = zb_net(view->raw, STR(action), STR(input), address_of(out));
+  CHECK();
+  return code;
+}
+
+// Stores.
+
+static int32_t store_of(const uint8_t *key, uint32_t external, zembed_store **out) {
+  *out = NULL;
+  zembed_store *store = malloc(sizeof(zembed_store));
+  if (store == NULL) return ZEMBED_STATUS_OUT_OF_MEMORY;
+  uint8_t drawn[32];
+  if (key == NULL) zbs_entropy(drawn, sizeof(drawn));
+  int32_t code = zb_store_open(key == NULL ? drawn : key, 32, external, &store->raw);
+  CHECK();
+  if (code != 0) {
+    free(store);
+    return code;
+  }
+  *out = store;
+  return 0;
+}
+
+// A path opens SQLite, which this build does not link.
+int32_t zembed_store_open(const char *path, const uint8_t *key, zembed_store **out) {
+  *out = NULL;
+  return path != NULL ? ZEMBED_STATUS_UNSUPPORTED : store_of(key, 0, out);
+}
+
+int32_t zembed_store_memory(zembed_store **out) { return store_of(NULL, 0, out); }
+
+void zembed_store_release(zembed_store *store) {
+  zb_store_release(store->raw);
+  CHECK();
+  free(store);
+}
+
 int32_t zembed_live_decide(uint32_t flags, uint32_t record) {
   int32_t action = zb_live_decide(flags, record);
   CHECK();
@@ -695,12 +740,6 @@ int32_t zembed_live_decide(uint32_t flags, uint32_t record) {
 }
 
 // What the core does not serve yet refuses, so every host links.
-
-int32_t zembed_runtime_net(zembed_runtime *view, zembed_str action, zembed_str input, zembed_buf *out) {
-  (void)action, (void)input, (void)out;
-  REFUSE_HELD(view->host);
-  return view->owner ? ZEMBED_STATUS_UNSUPPORTED : ZEMBED_STATUS_DENIED;
-}
 
 // A build without interpreters grants neither language.
 int32_t zembed_runtime_sh(zembed_runtime *view, zembed_str source, zembed_job **out) {
@@ -736,19 +775,6 @@ int32_t zembed_job_checkpoint(zembed_job *job, zembed_buf *out) {
   REFUSE_HELD(job->host);
   return ZEMBED_STATUS_UNSUPPORTED;
 }
-
-int32_t zembed_store_open(const char *path, const uint8_t *key, zembed_store **out) {
-  (void)path, (void)key;
-  *out = NULL;
-  return ZEMBED_STATUS_UNSUPPORTED;
-}
-
-int32_t zembed_store_memory(zembed_store **out) {
-  *out = NULL;
-  return ZEMBED_STATUS_UNSUPPORTED;
-}
-
-void zembed_store_release(zembed_store *store) { (void)store; }
 
 int32_t zembed_live_claim(zembed_runtime *view, zembed_str mount, zembed_live **out) {
   (void)view, (void)mount;

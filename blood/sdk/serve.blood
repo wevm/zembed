@@ -256,14 +256,46 @@ fn Machine.fetch(mut m: Machine, i: u64, call: Call) -> bool needs { Host, files
         if field != NONE { if d.kind(field) == .String { url = .Some(d.string_of(field).to_vec()) } }
     }
     match move url {
-        .Some(to) => m.hop(i, call.id, Fetch { url: move to })?,
+                .Some(to) => {
+            let receipt = m.rt.receipt(m.nodes[i].job)
+            m.hop(i, call.id, Fetch { url: move to, receipt: move receipt })?
+        },
         .None => m.fetched(i, call.id, message("Denied"))?,
     }
 }
 
-/// Each hop passes the grant before the transport sees it.
+fn Fetch.effect(state: Fetch, r: Receipt) -> sdk.journal.Effect {
+    sdk.journal.Effect { run: r.run.clone(), sequence: r.sequence, hop: state.hop, url: state.url.clone() }
+}
+
+/// Each hop passes the grant before the transport sees it. A claimed hop goes out once.
 fn Machine.hop(mut m: Machine, i: u64, id: u32, move state: Fetch) -> bool needs { Host, files.Host } fails { Error } {
-    if state.hop >= MAX_HOPS || !sdk.net.granted(state.url, m.nodes[i].job.grants.net) { return m.fetched(i, id, message("Denied"))? }
+    loop {
+        if state.hop >= MAX_HOPS || !sdk.net.granted(state.url, m.nodes[i].job.grants.net) { return m.fetched(i, id, message("Denied"))? }
+        if state.receipt is .None { break }
+        // The runtime's lock orders receipt commits with file commits on one head.
+        let claimed: sdk.journal.Claim = match state.receipt {
+            .Some(r) => m.rt.core.with_mutex { mut c => c.claim_hop(state.effect(r)) },
+            .None => .Fresh,
+        }
+        let refused = match claimed {
+            .Fresh => { break },
+            .Saved(saved) => {
+                if saved.location is .Some(to) {
+                    state.url = sdk.net.resolve(state.url, to)
+                    state.hop += 1
+                    continue
+                }
+                return m.fetched(i, id, .Value(sdk.net.response(saved.status, saved.body)))?
+            },
+            .Conflict => "Conflict",
+            .Limit => "Limit",
+            .Uncertain => "Uncertain",
+            // A newer owner claimed the head, so this hop never left.
+            .Fenced => "OwnershipLost",
+        }
+        return m.fetched(i, id, message(refused))?
+    }
     let url = state.url.clone()
     let number = m.nodes[i].number
     m.issue(number, id, .Fetch(move state), .Fetch(move url))
@@ -272,8 +304,20 @@ fn Machine.hop(mut m: Machine, i: u64, id: u32, move state: Fetch) -> bool needs
 
 /// A redirect moves to the next hop. Any other reply is the guest's response.
 fn Machine.landed(mut m: Machine, i: u64, id: u32, move state: Fetch, status: u32, location: Vec<u8>, body: Vec<u8>) needs { Host, files.Host } fails { Error } {
-    if sdk.net.redirects(status) && !location.is_empty() {
-        let next = Fetch { url: sdk.net.resolve(state.url, location), hop: state.hop + 1 }
+    let moved = sdk.net.redirects(status) && !location.is_empty()
+    // The reply to a hop is saved before the guest sees it.
+    if state.receipt is .Some(r) {
+        if moved || body.len() <= sdk.net.MAX_BODY {
+            let reply = sdk.journal.Outcome { status, location: if moved { .Some(location.clone()) } else { .None }, body: if moved { [] } else { body.clone() } }
+            let kept = m.rt.core.with_mutex { mut c => c.finish_hop(state.effect(r), reply) }
+            if !kept {
+                let _ = m.fetched(i, id, message("Uncertain"))?
+                return
+            }
+        }
+    }
+    if moved {
+        let next = Fetch { url: sdk.net.resolve(state.url, location), hop: state.hop + 1, receipt: std.mem.replace(mut state.receipt, .None) }
         let _ = m.hop(i, id, move next)?
         return
     }

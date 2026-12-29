@@ -36,6 +36,8 @@ pub struct Create {
     scope: Scope = Scope {}
     env: Vec<Variable> = []
     id: Option<Vec<u8>> = .None
+    /// The host keeps the private files in a store.
+    store: bool = false
     /// Install only the tools the options name.
     lite: bool = false
     /// Claim a stored volume.
@@ -193,12 +195,12 @@ fn Core.build(mut c: Core, fs: Filesystem, seeds: Vec<Seed>, clock: bool) needs 
     }
 }
 
-/// Makes a runtime. Its caller releases the share.
-pub fn create(move options: Create) -> Runtime needs { Host, files.Host } fails { Error } {
-    let Create { tools, files: seeds, scope, env, id, lite, restore, clock, random, number, .. } = move options
+/// Makes a runtime whose `files.Host` keeps its answers in `remotes`. Its caller releases the
+/// share.
+pub fn create(move options: Create, remotes: Shared<Mutex<Remotes>>) -> Runtime needs { Host, files.Host } fails { Error } {
+    let Create { tools, files: seeds, scope, env, id, store, lite, restore, clock, random, number, .. } = move options
     if restore && !seeds.is_empty() { fail .Unsupported }
-    // Only a store keeps an id or a claim, and no store reaches this package yet.
-    if restore || id.is_some() { fail .Unsupported }
+    if (restore || id.is_some()) && !store { fail .Unsupported }
     let chosen = choose(move tools)?
     let hosts: Vec<Vec<u8>> = match scope.permissions {
         .Some(p) => p.net ?? [],
@@ -211,9 +213,11 @@ pub fn create(move options: Create) -> Runtime needs { Host, files.Host } fails 
         if chosen.fs.is_none() { chosen.fs = .Some(Filesystem {}) }
     }
     let Chosen { js, fs, custom, net, sh, py, search } = move chosen
-    if fs.is_none() && !seeds.is_empty() { fail .Unsupported }
+    if fs.is_none() && (store || !seeds.is_empty()) { fail .Unsupported }
     if fs is .Some(f) {
-        if !f.mounts.is_empty() && f.backend.is_some() { fail .Unsupported }
+        if f.backend.is_some() && (store || !f.mounts.is_empty()) { fail .Unsupported }
+        // A store keeps only a read-only mount's edits. A writable backend keeps no receipts.
+        if store { for m in f.mounts { if m.backend.writable { fail .Unsupported } } }
         if f.backend.is_none() && f.root != b"/work" { fail .Unsupported }
     }
     if js is .Some(j) {
@@ -225,6 +229,7 @@ pub fn create(move options: Create) -> Runtime needs { Host, files.Host } fails 
     if fs is .Some(f) {
         core.has_tree = true
         core.build(f, seeds, clock) catch { e => { fail file_error(e) } }
+        if store { core.open_stored(id ?? b"default".to_vec(), restore, scope, remotes)? }
     }
     let variables = environment(env)?
     check_hosts(hosts)?
@@ -254,6 +259,7 @@ pub fn create(move options: Create) -> Runtime needs { Host, files.Host } fails 
     let own = Scope { fuel: .Some(scope.fuel ?? DEFAULT_FUEL), ..move scope }
     let root = core.scope(false, 0, own)?
     let options = js ?? JavaScript {}
+    core.publish_stored()?
     let script = configure(core.policies[slot_of(root)].grants, options)
     let setup = Setup {
         tools: move custom,
@@ -266,9 +272,10 @@ pub fn create(move options: Create) -> Runtime needs { Host, files.Host } fails 
         clock,
         random,
         number,
+        stored: store,
         root,
     }
-    Runtime { setup: Shared.new(move setup), core: Shared.new_mutex(move core), closed: Shared.new_atomic(false) }
+    Runtime { setup: Shared.new(move setup), core: Shared.new_mutex(move core), closed: Shared.new_atomic(false), remotes: remotes.share() }
 }
 
 /// The limits a cell inherits: the tool's within the owner's grants.

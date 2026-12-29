@@ -341,15 +341,15 @@ fn Core.guest_text(mut c: Core, who: Caller, shape: Shape, name: [u8], d: sdk.js
     let new = bytes_at(d, f[1])?
     let old = bytes_at(d, f[2])?
     let op: files.Operation = if bool_at(d, f[3], false)? { .All } else { .Edit }
+    let by = who.clone()
     if f[4] != sdk.json.NONE_INDEX { if !d.is_null(f[4]) {
         let g = d.fields(f[4], ["stream", "sequence"], false) catch { e => { fail refused(e) } }
-        let _ = bytes_at(d, d.required(g[0]) catch { e => { fail refused(e) } })?
-        let _ = u32_at(d, d.required(g[1]) catch { e => { fail refused(e) } }, 0)?
-        // Only a stored runtime keeps receipts.
-        fail .Unsupported
+        let stream = bytes_at(d, d.required(g[0]) catch { e => { fail refused(e) } })?
+        let sequence = u32_at(d, d.required(g[1]) catch { e => { fail refused(e) } }, 0)?
+        by.ticket = .Some(Retry { stream, sequence })
     } }
     let path = seen.path.clone()
-    let result = c.change(who, files.Request { op, path, a: old, b: new }, .Some(move seen))?
+    let result = c.change(by, files.Request { op, path, a: old, b: new }, .Some(move seen))?
     push_commit(shape, result, mut out)
 }
 

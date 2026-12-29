@@ -63,6 +63,7 @@ pub fn Machine.advance_cell(mut m: Machine, image: cell.Image) -> Progress needs
     m.start()?
     if m.pass.broken { fail .Closed }
     if m.pass.done { return .Done }
+    m.rt.check_owner()?
     match try m.run_pass(image) {
         .Ok(progress) => progress,
         .Err(e) => {
@@ -238,6 +239,7 @@ fn Machine.settle_call(mut m: Machine, id: u32, value: [u8], text: Option<[u8]>,
 /// before a later sibling can win the same race. No new host work starts until the next pass.
 fn Machine.settle_child(mut m: Machine, i: u64, local: u32, value: [u8], text: Option<[u8]>, now: Option<f64>) needs { Host, files.Host } fails { Error } {
     if m.nodes[0].cell.current.status != .Waiting { fail .UnknownCall }
+    m.rt.check_owner()?
     let before = m.nodes[i].cell.settled
     if (try m.settle_local(i, local, value, text, now)) is .Err(e) {
         if m.nodes[i].cell.settled != before || m.nodes[i].cell.poisoned { m.pass.broken = true }

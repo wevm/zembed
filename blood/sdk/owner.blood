@@ -1,0 +1,240 @@
+// Ports `Owner` of src/sdk/stores.zig and the store parts of `Runtime.install`, `Shared` and
+// `CellContext` of src/sdk/root.zig at 6818f0cd.
+//
+// One owner proposes a new head for each change of its volume and serves nothing the store did
+// not acknowledge (specs/core/005-store). A refused or lost proposal leaves the image pending,
+// which fences the owner until a new claim reads the committed head. The runtime's own volume
+// has its owner in `Core`. An overlay's owner lives beside the backend it covers, in `Remotes`,
+// since `files.Host.commit` runs while the volume is in use.
+namespace sdk
+
+pub struct Owner { id: Vec<u8>, token: u64 = 0, image: files.Image }
+
+/// Opens the owner of `tree` under `id`. A claim reads the stored volume into the empty `tree`.
+/// Otherwise the store must not hold the id. The caller publishes the proposal.
+fn Owner.open(id: [u8], nonce: [u8; 16], access: files.Access, mut tree: files.Volume, claim: bool) -> Owner needs { Host, files.Host } fails { files.Error } {
+    let o = Owner { id: id.to_vec(), image: files.Image.new(Host.store_key(), nonce, id, access)? }
+    if claim {
+        o.rebuild(mut tree)?
+    } else {
+        if Host.store_load(id)? is .Some(_) { fail .AlreadyExists }
+        o.image.create(tree)?
+    }
+    let _ = tree.apply(files.Access {}, files.Request { op: .Scope, path: access.cwd, a: access.read, b: access.write })?
+    o
+}
+
+fn Owner.rebuild(mut o: Owner, mut tree: files.Volume) needs { Host } fails { files.Error } {
+    let .Some(head) = Host.store_load(o.id)? else { fail .NotFound }
+    if head.token == 0 { fail .Corrupt }
+    o.image.begin(head.bytes)?
+    loop {
+        let .Some(key) = o.image.need else { break }
+        let data = Host.store_read(o.id, key)?
+        o.image.feed(mut tree, data)?
+    }
+    o.token = head.token
+}
+
+/// Fails unless this owner still holds the committed head.
+fn Owner.check_current(o: Owner) needs { Host } fails { files.Error } {
+    if o.image.pending != 0 { fail .OwnershipLost }
+    let .Some(head) = Host.store_load(o.id)? else { fail .OwnershipLost }
+    if o.token != head.token { fail .OwnershipLost }
+}
+
+/// Sends the pending proposal, its blocks before its head.
+fn Owner.publish(mut o: Owner, tree: files.Volume) needs { Host } fails { files.Error } {
+    if o.image.pending == 0 { return }
+    let from: u64 = 0
+    while o.image.batch.len() - from > files.MAX_BATCH.to_u64() {
+        Host.store_write(o.id, o.image, tree, from, from + files.MAX_BATCH.to_u64())?
+        from += files.MAX_BATCH.to_u64()
+    }
+    match Host.store_exchange(o.id, o.token, o.image, tree, from)? {
+        .Stored(token) => {
+            if token == 0 || token == o.token { fail .Uncertain }
+            o.token = token
+        },
+        .Conflict | .Replayed => { fail if o.token == 0 { files.Error.AlreadyExists } else { files.Error.OwnershipLost } },
+        .Uncertain => { fail .Uncertain },
+    }
+    o.image.accept()
+}
+
+/// Publishes every edit a script made to `tree` since the last head in one swap, so a kill leaves
+/// all of them or none (009-durability D3).
+fn Owner.sync(mut o: Owner, tree: files.Volume) needs { Host } fails { files.Error } {
+    if tree.revision == o.image.revision { return }
+    assert tree.revision > o.image.revision
+    o.check_current()?
+    o.image.create(tree)?
+    assert o.image.revision == tree.revision
+    o.publish(tree)?
+}
+
+fn Owner.apply(mut o: Owner, mut tree: files.Volume, access: files.Access, r: files.Request, ticket: Option<files.Ticket>) -> files.Reply needs { Host, files.Host } fails { files.Error } {
+    // A script between slices may have left edits that this commit must carry whole.
+    o.sync(tree)?
+    o.check_current()?
+    let result = o.image.apply(mut tree, access, r, ticket)?
+    o.publish(tree)?
+    result
+}
+
+/// Publishes a staged volume in one swap. Its last edit records the root and revision it replaces
+/// and the apply's digest, so a checkpoint bound to the old root can resume after this one apply.
+fn Owner.replace(mut o: Owner, mut upper: files.Volume, note: [u8; 32]) needs { Host } fails { files.Error } {
+    o.check_current()?
+    let record: Vec<u8> = o.image.root.to_vec()
+    push_le32(mut record, o.image.revision)
+    record.push_bytes(note)
+    provide { files.Host.None } { upper.apply(files.Access {}, files.Request { op: .Upsert, path: files.APPLIED_PATH, a: record })? }
+    o.image.create(upper)?
+    o.publish(upper)?
+}
+
+/// A store that answers only between core calls refuses each head it lacks with `Gap`. The open
+/// loads every head it reads before it changes anything, so one refusal names them all, and a
+/// retry finds no proposal of the refused open.
+fn Core.preload(c: Core, id: [u8]) needs { Host } fails { files.Error } {
+    let names: Vec<Vec<u8>> = [id.to_vec(), sdk.journal.legacy_name(id)]
+    for path in c.overlay_paths { names.push(mount_id(id, path)) }
+    let gap = false
+    for name in names {
+        match try Host.store_load(name) {
+            .Ok(_) => {},
+            .Err(.Gap) => { gap = true },
+            .Err(e) => { fail e },
+        }
+    }
+    if gap { fail .Gap }
+}
+
+/// Each overlay keeps its edits under its own head: the runtime's id, a unit separator and the
+/// mount's path.
+fn mount_id(id: [u8], path: [u8]) -> Vec<u8> {
+    let out = id.to_vec()
+    out.push_bytes("\x1fmount:")
+    out.push_bytes(path)
+    out
+}
+
+/// Claims or creates the stored volume and its overlays. The volume's own proposal waits for
+/// `publish_stored`.
+fn Core.open_stored(mut c: Core, id: [u8], claim: bool, scope: Scope, remotes: Shared<Mutex<Remotes>>) needs { Host, files.Host } fails { Error } {
+    if (try c.preload(id)) is .Err(e) { fail file_error(e) }
+    let cwd: [u8] = if scope.cwd is .Some(path) { path } else { "/work" }
+    let read = b"/work".to_vec()
+    let write = b"/work".to_vec()
+    if scope.permissions is .Some(p) {
+        if p.read.is_some() || p.write.is_some() {
+            read = join_roots(p.read ?? [])?
+            write = join_roots(p.write ?? [])?
+        }
+    }
+    let machine = c.machine()
+    let owner = match try Owner.open(id, machine, files.Access { cwd, read, write }, mut c.tree, claim) {
+        .Ok(o) => o,
+        .Err(e) => { fail file_error(e) },
+    }
+    c.identity = .Some(owner.image.machine)
+    c.stored.push(owner)
+    if (try c.stored[0].adopt()) is .Err(e) { fail file_error(e) }
+    if (try c.store_overlays(id, claim, remotes)) is .Err(e) { fail file_error(e) }
+}
+
+/// Every overlay restores before any publishes: a store that answers between core calls refuses
+/// a missing block with `Gap`, and a claim published before that refusal would reach the store
+/// from an open that failed.
+fn Core.store_overlays(mut c: Core, id: [u8], claim: bool, remotes: Shared<Mutex<Remotes>>) needs { Host } fails { files.Error } {
+    let machine = c.machine()
+    let opened: Vec<Owner> = []
+    for i in 0..c.overlay_paths.len() {
+        let name = mount_id(id, c.overlay_paths[i])
+        if name.len() > 512 + files.MAX_PATH { fail .Limit }
+        let made = provide { files.Host.None } { try Owner.open(name, machine, files.Access {}, mut c.tree.overlays[i].upper, claim) }
+        // A mount that a stored runtime did not have starts empty.
+        if claim && made is .Err(.NotFound) {
+            made = provide { files.Host.None } { try Owner.open(name, machine, files.Access {}, mut c.tree.overlays[i].upper, false) }
+        }
+        match made {
+            .Ok(o) => opened.push(o),
+            .Err(e) => { fail e },
+        }
+    }
+    for i in 0..opened.len() {
+        opened[i].publish(c.tree.overlays[i].upper)?
+        c.tree.overlays[i].commits = true
+        let place = c.tree.overlays[i].lower
+        let own = std.mem.replace(mut opened[i], Owner { id: [], image: opened[i].image.clone() })
+        remotes.with_mutex { mut all => {
+            let at = all.at(place)
+            all.all[at].owner = [move own]
+        } }
+    }
+}
+
+/// Publishes the first head of a new or claimed volume once the runtime is whole.
+fn Core.publish_stored(mut c: Core) needs { Host } fails { Error } {
+    if c.stored.is_empty() { return }
+    if (try c.stored[0].publish(c.tree)) is .Err(e) { fail file_error(e) }
+}
+
+/// Publishes a script's edits before its result, wait or checkpoint leaves the runtime. A fenced
+/// owner fails here (009-durability D1, D2, D3).
+fn Core.commit_scripts(mut c: Core) needs { Host } fails { Error } {
+    if c.stored.is_empty() { return }
+    match try c.stored[0].sync(c.tree) {
+        .Ok(_) => {},
+        .Err(.Limit) => { fail .Limit },
+        .Err(e) => { fail owner_error(e) },
+    }
+}
+
+/// A cell call reports a lost owner by its name and any other refusal as `Storage`.
+fn owner_error(e: files.Error) -> Error {
+    match e {
+        .OwnershipLost => .OwnershipLost,
+        .Uncertain => .Uncertain,
+        .Corrupt => .Corrupt,
+        .OutOfMemory => .OutOfMemory,
+        _ => .Storage,
+    }
+}
+
+/// Whether a store keeps the private files.
+fn Runtime.keeps(rt: Runtime) -> bool { rt.setup.with { s => s.stored } }
+
+/// Fails unless this runtime still holds every head it opened.
+fn Runtime.check_owner(rt: Runtime) needs { Host } fails { Error } {
+    if !rt.keeps() { return }
+    let result = rt.core.with_mutex { mut c => {
+        let own: Result<(), files.Error> = if c.stored.is_empty() { .Ok(()) } else { try c.stored[0].check_current() }
+        if own is .Ok(_) { rt.remotes.with_mutex { mut all => try all.check_owners() } } else { own }
+    } }
+    if result is .Err(e) { fail owner_error(e) }
+}
+
+fn Remotes.check_owners(all: Remotes) needs { Host } fails { files.Error } {
+    for r in all.all { for o in r.owner { o.check_current()? } }
+}
+
+/// The store id of the runtime's volume, or none without a store.
+pub fn Runtime.store_id(rt: Runtime) -> Option<Vec<u8>> {
+    rt.core.with_mutex { mut c => if c.stored.is_empty() { .None } else { .Some(c.stored[0].id.clone()) } }
+}
+
+/// Appends the store ids whose heads the owners check before each call, each after its length: the
+/// machine's, then each overlay's.
+pub fn Runtime.push_heads(rt: Runtime, mut out: Vec<u8>) {
+    let .Some(own) = rt.store_id() else { return }
+    push_le32(mut out, own.len().to_u32())
+    out.push_bytes(own)
+    let paths = rt.core.with_mutex { mut c => c.overlay_paths.clone() }
+    for path in paths {
+        let id = mount_id(own, path)
+        push_le32(mut out, id.len().to_u32())
+        out.push_bytes(id)
+    }
+}

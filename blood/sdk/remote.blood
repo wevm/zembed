@@ -65,6 +65,8 @@ pub struct Remote {
     changes: u64 = 0
     /// The current request's operation id.
     operation: Vec<u8> = []
+    /// The store's owner of the overlay above this backend, or empty.
+    owner: Vec<Owner> = []
 }
 
 pub struct Remotes { all: Vec<Remote> = [] }
@@ -231,7 +233,7 @@ fn read_stat(b: [u8]) -> files.Stat fails { files.Error } {
 }
 
 /// The volume's backends, each forwarded to the host.
-pub layer Served(remotes: view Shared<Mutex<Remotes>>): files.Host needs { Backends } {
+pub layer Served(remotes: view Shared<Mutex<Remotes>>): files.Host needs { Backends, Host } {
     fn read(id: u32, path: [u8], mut out: Vec<u8>) fails { files.Error } {
         // The remote keeps a reply whole, so bytes already in `out` stay apart from it.
         if out.is_empty() { return request(remotes, id, OP_READ, path, "", mut out)? }
@@ -288,8 +290,22 @@ pub layer Served(remotes: view Shared<Mutex<Remotes>>): files.Host needs { Backe
         }
     }
 
-    fn commit(id: u32, mut upper: files.Volume, request: files.Request) -> files.Reply fails { files.Error } { fail .Storage }
-    fn replace(id: u32, mut upper: files.Volume, note: [u8; 32]) fails { files.Error } { fail .Storage }
+    fn commit(id: u32, mut upper: files.Volume, request: files.Request) -> files.Reply fails { files.Error } {
+        remotes.with_mutex { mut all => {
+            let i = all.at(id)
+            if all.all[i].owner.is_empty() { fail .Storage }
+            provide { files.Host.None } { all.all[i].owner[0].apply(mut upper, files.Access {}, request, .None)? }
+        } }
+    }
+
+    fn replace(id: u32, mut upper: files.Volume, note: [u8; 32]) fails { files.Error } {
+        remotes.with_mutex { mut all => {
+            let i = all.at(id)
+            if all.all[i].owner.is_empty() { fail .Storage }
+            all.all[i].owner[0].replace(mut upper, note)?
+        } }
+    }
+
     fn before(access: files.Access, request: files.Request) -> Option<files.Replay> fails { files.Error } { .None }
     fn after(volume: files.Volume, result: Result<files.Reply, files.Error>) fails { files.Error } {}
 }

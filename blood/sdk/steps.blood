@@ -29,6 +29,7 @@ fn Cell.settle(mut c: Cell, id: u32, value: [u8], message: Option<[u8]>, now: Op
     c.check()?
     if c.current.status != .Waiting { fail .UnknownCall }
     let .Some(index) = c.find(id) else { fail .UnknownCall }
+    if c.manual { c.rt.check_owner()? }
     // The answer enters the tape before the step, whose synchronous calls follow it.
     let at: u64 = 0
     if c.records {
@@ -73,6 +74,7 @@ fn Cell.list_waits(mut c: Cell) needs { cell.Host } fails { Error } {
 /// Continues a paused cell with its next slice.
 pub fn Cell.proceed(mut c: Cell) needs { Host, files.Host } fails { Error } {
     c.check()?
+    if c.manual { c.rt.check_owner()? }
     c.enter()
     let result = provide { Engine(c.rt, c.bridge) } { try c.next_slice() }
     c.leave()

@@ -1,0 +1,179 @@
+// Ports the store exports of src/abi/exports.zig at 6818f0cd. A `zembed_store` keeps a box here.
+// Every runtime on the store shares it, and each call holds the box for its own time only.
+namespace capi
+
+struct Vault {
+    key: [u8; 32]
+    memory: sdk.Memory = sdk.Memory {}
+    /// The cache of a store whose tenant lives in a JavaScript host.
+    external: Vec<sdk.External> = []
+}
+
+fn take_vault(raw: u64) -> Vault needs { Shim } {
+    loop {
+        if move std.hot.try_box_take<Vault>(raw) is .Some(taken) { return move taken }
+        Shim.pause()
+    }
+}
+
+fn put_vault(raw: u64, move v: Vault) { if move std.hot.try_box_put(raw, move v) is .Some(_) { assert false } }
+
+fn vault_key(raw: u64) -> [u8; 32] needs { Shim } {
+    let v = take_vault(raw)
+    let key = v.key
+    put_vault(raw, move v)
+    key
+}
+
+fn vault_load(raw: u64, id: [u8]) -> Option<sdk.Head> needs { Shim } fails { files.Error } {
+    let v = take_vault(raw)
+    let found: Result<Option<sdk.Head>, files.Error> = if v.external.is_empty() { .Ok(v.memory.load(id)) } else { try v.external[0].load(id) }
+    put_vault(raw, move v)
+    match move found {
+        .Ok(head) => move head,
+        .Err(e) => { fail e },
+    }
+}
+
+fn vault_read(raw: u64, id: [u8], digest: [u8; 32]) -> Vec<u8> needs { Shim } fails { files.Error } {
+    let v = take_vault(raw)
+    let found = if v.external.is_empty() { try v.memory.read(id, digest) } else { try v.external[0].read(id, digest) }
+    put_vault(raw, move v)
+    match move found {
+        .Ok(data) => move data,
+        .Err(e) => { fail e },
+    }
+}
+
+fn vault_write(raw: u64, id: [u8], image: files.Image, tree: files.Volume, from: u64, to: u64) needs { Shim } fails { files.Error } {
+    let v = take_vault(raw)
+    let done = if v.external.is_empty() { try v.memory.write(id, image, tree, from, to) } else { try v.external[0].write(id, image, tree, from, to) }
+    put_vault(raw, move v)
+    if done is .Err(e) { fail e }
+}
+
+fn vault_exchange(raw: u64, id: [u8], expected: u64, image: files.Image, tree: files.Volume, from: u64) -> sdk.Exchange needs { Shim } fails { files.Error } {
+    let v = take_vault(raw)
+    let done = if v.external.is_empty() { try v.memory.exchange(id, expected, image, tree, from) } else { try v.external[0].exchange(id, expected, image, tree, from) }
+    put_vault(raw, move v)
+    match done {
+        .Ok(answer) => answer,
+        .Err(e) => { fail e },
+    }
+}
+
+/// Opens a store under `key`: in this process, or the cache of a JavaScript host's store.
+@export("zb_store_open")
+pub fn store_open(key: [u8], external: u32, mut out: u64) -> i32 {
+    provide { std.Unsafe } {
+        let own: [u8; 32] = [0; 32]
+        for i in 0..32 { own[i] = key[i] }
+        let v = Vault { key: own }
+        if external != 0 { v.external.push(sdk.External {}) }
+        match move std.hot.try_box_new_shared<Vault>(move v) {
+            .Ok(raw) => {
+                out = raw
+                0
+            },
+            .Err(_) => sdk.Error.OutOfMemory.status(),
+        }
+    }
+}
+
+@export("zb_store_release")
+pub fn store_release(raw: u64) { provide { std.Unsafe } { let _ = move std.hot.try_box_into_inner<Vault>(raw) } }
+
+/// Feeds the head of `id`, or its absence when `token` is 0.
+@export("zb_store_head")
+pub fn store_head(raw: u64, id: [u8], token: u64, bytes: [u8], present: u32) -> i32 {
+    if id.is_empty() || (present != 0 && token == 0) { return sdk.Error.Unsupported.status() }
+    if present != 0 && bytes.len() > files.MAX_HEAD { return sdk.Error.Corrupt.status() }
+    provide { std.Unsafe } { provide { Shim } {
+        let v = take_vault(raw)
+        v.external[0].feed_head(id, if present != 0 { .Some(sdk.Head { token, bytes: bytes.to_vec() }) } else { .None })
+        put_vault(raw, move v)
+    } }
+    0
+}
+
+@export("zb_store_block")
+pub fn store_block(raw: u64, data: [u8]) -> i32 {
+    if data.len() > files.MAX_BLOCK { return sdk.Error.Corrupt.status() }
+    provide { std.Unsafe } { provide { Shim } {
+        let v = take_vault(raw)
+        v.external[0].feed_block(data)
+        put_vault(raw, move v)
+    } }
+    0
+}
+
+/// Writes the reads that refused, or takes the outbox. Writes nothing when there is none.
+@export("zb_store_take")
+pub fn store_take(raw: u64, outbox: u32, reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = take_vault(raw)
+        let out: Vec<u8> = []
+        if outbox != 0 { out = v.external[0].take_outbox() } else { v.external[0].push_misses(mut out) }
+        put_vault(raw, move v)
+        if out.is_empty() { return 0 }
+        give(reply, out)
+    } }
+}
+
+@export("zb_store_fence")
+pub fn store_fence(raw: u64) {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = take_vault(raw)
+        v.external[0].fenced = true
+        put_vault(raw, move v)
+    } }
+}
+
+@export("zb_store_heads")
+pub fn store_heads(view: u64, reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let out: Vec<u8> = []
+        v.rt.push_heads(mut out)
+        v.drop()
+        give(reply, out)
+    } }
+}
+
+@export("zb_store_prefetch")
+pub fn store_prefetch(view: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let done = provide { Program(v.host) } { try v.rt.prefetch() }
+        v.drop()
+        code_of(done)
+    } }
+}
+
+/// Writes the runtime's store id as a JSON string, or `null` without a store.
+@export("zb_id")
+pub fn id(view: u64, reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let own = v.rt.store_id()
+        v.drop()
+        let out: Vec<u8> = []
+        match own {
+            .Some(text) => sdk.json.push_text(mut out, text),
+            .None => out.push_bytes("null"),
+        }
+        give(reply, out)
+    } }
+}
+
+@export("zb_net")
+pub fn net(view: u64, action: [u8], input: [u8], reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let out: Vec<u8> = []
+        let done = provide { Program(v.host) } { try v.rt.net_action(action, input, mut out) }
+        v.drop()
+        if done is .Err(e) { return e.status() }
+        give(reply, out)
+    } }
+}

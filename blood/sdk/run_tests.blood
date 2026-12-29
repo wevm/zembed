@@ -22,7 +22,14 @@ priv fn realm_image(stored: [u8]) -> cell.Image from { stored } { cell.Image { s
 
 priv fn test_runtime() -> Runtime needs { Host, files.Host } fails { Error } {
     let named: Vec<Slot> = []
-    sdk.create(parse_create(TOOLS, false, 0, mut named)?)?
+    let options = parse_create(TOOLS, false, 0, mut named)?
+    let remotes = Shared.new_mutex(Remotes {})
+    let made = try sdk.create(move options, remotes)
+    remotes.release_mutex()
+    match move made {
+        .Ok(rt) => move rt,
+        .Err(e) => { fail e },
+    }
 }
 
 /// Drives a run to its end. Each tool call echoes its input, and each timer fires.

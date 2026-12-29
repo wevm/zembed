@@ -42,7 +42,7 @@ pub linear struct Node {
 }
 
 /// A fetch call across its hops. It holds one admission until it answers.
-struct Fetch { url: Vec<u8>, hop: u32 = 0 }
+struct Fetch { url: Vec<u8>, hop: u32 = 0, receipt: Option<Receipt> = .None }
 
 enum FlightKind {
     Timer

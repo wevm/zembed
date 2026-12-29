@@ -9,6 +9,7 @@
 #define ZB_NUMBER 2u
 #define ZB_BYTES 4u
 #define ZB_FILES 8u
+#define ZB_STORE 16u
 
 int32_t zb_open(const uint8_t *options, size_t options_len, uint64_t host, uint32_t serves, uint32_t slots, uint64_t *out);
 int32_t zb_scope(uint64_t view, const uint8_t *options, size_t options_len, uint64_t *out);
@@ -57,5 +58,16 @@ int32_t zb_live_decide(uint32_t flags, uint32_t record);
 int32_t zb_libraries(uint64_t reply);
 int32_t zb_images_check(const uint8_t *image, size_t image_len);
 int32_t zb_images_build(const uint8_t *scripts, size_t scripts_len, uint64_t reply);
+
+int32_t zb_store_open(const uint8_t *key, size_t key_len, uint32_t external, uint64_t *out);
+void zb_store_release(uint64_t store);
+int32_t zb_store_head(uint64_t store, const uint8_t *id, size_t id_len, uint64_t token, const uint8_t *bytes, size_t len, uint32_t present);
+int32_t zb_store_block(uint64_t store, const uint8_t *data, size_t len);
+int32_t zb_store_take(uint64_t store, uint32_t outbox, uint64_t reply);
+void zb_store_fence(uint64_t store);
+int32_t zb_store_heads(uint64_t view, uint64_t reply);
+int32_t zb_store_prefetch(uint64_t view);
+int32_t zb_id(uint64_t view, uint64_t reply);
+int32_t zb_net(uint64_t view, const uint8_t *action, size_t action_len, const uint8_t *input, size_t input_len, uint64_t reply);
 
 #endif
