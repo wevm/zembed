@@ -1,0 +1,107 @@
+// Ports the `Number`, `Boolean` and `Error.prototype` natives of src/natives.zig at 6818f0cd.
+namespace js.natives
+
+/// Runs a native from `Number.isFinite` to `Error.prototype.toString`.
+fn number_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let v = vm.arg(args, 0)
+    match id {
+        js.id.NUMBER_IS_FINITE => js.Value.boolean(v.is_number() && v.as_number().is_finite()),
+        js.id.NUMBER_IS_INTEGER => js.Value.boolean(is_integer(v)),
+        js.id.NUMBER_IS_NA_N => js.Value.boolean(v.is_number() && v.as_number().is_nan()),
+        js.id.NUMBER_IS_SAFE_INTEGER =>
+            js.Value.boolean(is_integer(v) && v.as_number().abs() <= 9007199254740991.0),
+        js.id.NUMBER_PROTOTYPE_TO_STRING => {
+            let x = this_number(mut vm, this)?
+            let radix = if v == js.UNDEFINED { 10.0 } else { digits_arg(mut vm, v)? }
+            if radix < 2.0 || radix > 36.0 {
+                fail vm.throw_range("toString() radix argument must be between 2 and 36")
+            }
+            if radix == 10.0 { return plain_number(mut vm, x)? }
+            let out: Vec<u8> = []
+            js.number.push_radix(mut out, x, radix.to_u32())
+            vm.text(out)?
+        },
+        js.id.NUMBER_PROTOTYPE_TO_FIXED => {
+            let x = this_number(mut vm, this)?
+            let d = digits_arg(mut vm, v)?
+            let digits = digits_range(mut vm, d, 0.0)?
+            let out: Vec<u8> = []
+            js.number.push_fixed(mut out, x, digits)
+            vm.text(out)?
+        },
+        js.id.NUMBER_PROTOTYPE_TO_PRECISION => {
+            let x = this_number(mut vm, this)?
+            if v == js.UNDEFINED { return plain_number(mut vm, x)? }
+            let d = digits_arg(mut vm, v)?
+            if !x.is_finite() { return plain_number(mut vm, x)? }
+            let digits = digits_range(mut vm, d, 1.0)?
+            let out: Vec<u8> = []
+            js.number.push_precision(mut out, x, digits)
+            vm.text(out)?
+        },
+        js.id.NUMBER_PROTOTYPE_TO_EXPONENTIAL => {
+            let x = this_number(mut vm, this)?
+            let d = digits_arg(mut vm, v)?
+            if !x.is_finite() { return plain_number(mut vm, x)? }
+            let digits: Option<u32> = .None
+            if v != js.UNDEFINED { digits = .Some(digits_range(mut vm, d, 0.0)?) }
+            let out: Vec<u8> = []
+            js.number.push_exponential(mut out, x, digits)
+            vm.text(out)?
+        },
+        js.id.NUMBER_PROTOTYPE_VALUE_OF => {
+            let x = this_number(mut vm, this)?
+            js.Value.number(x)
+        },
+        js.id.NUMBER_PROTOTYPE_TO_LOCALE_STRING => {
+            // Without Intl, `toLocaleString` uses the number's `toString`.
+            let x = this_number(mut vm, this)?
+            plain_number(mut vm, x)?
+        },
+        js.id.BOOLEAN_PROTOTYPE_TO_STRING => {
+            let b = this_boolean(mut vm, this)?
+            vm.text(if b == js.TRUE { "true" } else { "false" })?
+        },
+        js.id.BOOLEAN_PROTOTYPE_VALUE_OF => this_boolean(mut vm, this)?,
+        _ => {
+            assert id == js.id.ERROR_PROTOTYPE_TO_STRING
+            if !this.is_object() { fail vm.throw_type("not an object") }
+            if vm.error_needs_js(this)? { return vm.slow_path("toString")? }
+            let s = vm.error_string(this)?
+            js.Value.string(s)
+        },
+    }
+}
+
+fn is_integer(v: js.Value) -> bool {
+    v.is_number() && v.as_number().is_finite() && v.as_number().trunc() == v.as_number()
+}
+
+fn plain_number(mut vm: js.Vm, x: f64) -> js.Value fails { js.Error } {
+    let s = vm.number_string(x)?
+    js.Value.string(s)
+}
+
+fn this_number(mut vm: js.Vm, this: js.Value) -> f64 fails { js.Error } {
+    if this.is_number() { return this.as_number() }
+    if vm.is_class(this, .Box) && vm.obj(this).value.is_number() { return vm.obj(this).value.as_number() }
+    fail vm.throw_type("not a number")
+}
+
+fn this_boolean(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    let v = if vm.is_class(this, .Box) { vm.obj(this).value } else { this }
+    if v == js.TRUE || v == js.FALSE { return v }
+    fail vm.throw_type("not a boolean")
+}
+
+/// ToIntegerOrInfinity of a digits argument (ECMA-262 21.1.3.3, 21.1.3.2, 21.1.3.5).
+fn digits_arg(mut vm: js.Vm, v: js.Value) -> f64 fails { js.Error } {
+    if v == js.UNDEFINED { return 0.0 }
+    let d = vm.to_number(v)?.trunc()
+    if d.is_nan() { 0.0 } else { d }
+}
+
+fn digits_range(mut vm: js.Vm, d: f64, lo: f64) -> u32 fails { js.Error } {
+    if d < lo || d > 100.0 { fail vm.throw_range("invalid number of digits") }
+    d.to_u32()
+}

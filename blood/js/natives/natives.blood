@@ -1,0 +1,157 @@
+// Ports the table and the constants of src/natives.zig at 6818f0cd.
+//
+// Natives for the global functions, `Object`, `Array`, `Number`, `Boolean`, `Math`, the error
+// constructors, `Map`, `Set`, `Proxy`, `Date`, and the Promise statics that call nothing.
+namespace js.natives
+
+const NO_NULLISH: str = "Cannot convert undefined or null to object"
+
+/// Constants: `NaN`, `Infinity`, `undefined`, `globalThis`, and the `Math` and `Number` values.
+pub fn setup_values(mut vm: js.Vm) fails { js.Error } {
+    let fixed = js.PROP_HIDDEN | js.PROP_READONLY | js.PROP_NONCONFIG
+    let g = js.Value.object(vm.realm.global)
+    js.builtins.set_named(mut vm, g, "NaN", js.Value.number(std.f64.NAN), fixed)?
+    js.builtins.set_named(mut vm, g, "Infinity", js.Value.number(std.f64.INFINITY), fixed)?
+    js.builtins.set_named(mut vm, g, "undefined", js.UNDEFINED, fixed)?
+    js.builtins.set_named(mut vm, g, "globalThis", g, js.PROP_HIDDEN)?
+    let math = js.builtins.global_object(mut vm, "Math")?
+    let constants: [(str, u64); 8] = [
+        ("PI", 0x4009_21FB_5444_2D18),
+        ("E", 0x4005_BF0A_8B14_5769),
+        ("LN2", 0x3FE6_2E42_FEFA_39EF),
+        ("LN10", 0x4002_6BB1_BBB5_5516),
+        ("LOG2E", 0x3FF7_1547_652B_82FE),
+        ("LOG10E", 0x3FDB_CB7B_1526_E50E),
+        ("SQRT2", 0x3FF6_A09E_667F_3BCD),
+        ("SQRT1_2", 0x3FE6_A09E_667F_3BCD),
+    ]
+    for c in constants {
+        js.builtins.set_named(mut vm, math, c.0, js.Value.number(std.f64.from_bits(c.1)), fixed)?
+    }
+    let ctor = js.builtins.global_object(mut vm, "Number")?
+    let numbers: [(str, u64); 8] = [
+        ("MAX_SAFE_INTEGER", 0x433F_FFFF_FFFF_FFFF),
+        ("MIN_SAFE_INTEGER", 0xC33F_FFFF_FFFF_FFFF),
+        ("EPSILON", 0x3CB0_0000_0000_0000),
+        ("MAX_VALUE", 0x7FEF_FFFF_FFFF_FFFF),
+        ("MIN_VALUE", 1),
+        ("POSITIVE_INFINITY", 0x7FF0_0000_0000_0000),
+        ("NEGATIVE_INFINITY", 0xFFF0_0000_0000_0000),
+        ("NaN", 0x7FF8_0000_0000_0000),
+    ]
+    for c in numbers {
+        js.builtins.set_named(mut vm, ctor, c.0, js.Value.number(std.f64.from_bits(c.1)), fixed)?
+    }
+}
+
+/// Whether `v` is the native function `id`.
+fn is_native(vm: js.Vm, v: js.Value, id: u32) -> bool { vm.is_class(v, .Native) && vm.obj(v).a == id }
+
+/// Runs native `id` of this module.
+pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    if id < js.id.OBJECT_KEYS { return global(mut vm, id, args)? }
+    if id < js.id.ARRAY_FROM { return object_native(mut vm, id, this, args)? }
+    if id < js.id.NUMBER_IS_FINITE { return array_native(mut vm, id, this, args)? }
+    if id < js.id.MATH_ABS { return number_native(mut vm, id, this, args)? }
+    if id < js.id.MAP_PROTOTYPE_GET { return math_native(mut vm, id, args)? }
+    if id < js.id.PROMISE_RESOLVE { return collection_native(mut vm, id, this, args)? }
+    if id < js.id.DATE_NOW { return promise_native(mut vm, id, this, args)? }
+    date_native(mut vm, id, this, args)?
+}
+
+/// Runs a constructor, a global function, or an intrinsic that stands before `Object.keys`.
+fn global(mut vm: js.Vm, id: u32, args: js.Args) -> js.Value fails { js.Error } {
+    let v = vm.arg(args, 0)
+    match id {
+        js.id.OBJECT => {
+            if vm.from_super || v.is_nullish() { return vm.new_object(vm.realm.object, .Plain)? }
+            if v.is_object() { v } else { vm.box(v)? }
+        },
+        js.id.FUNCTION | js.id.GENERATOR_FUNCTION | js.id.ASYNC_FUNCTION | js.id.ASYNC_GENERATOR_FUNCTION =>
+            function_ctor(mut vm, id, args)?,
+        js.id.ARRAY => array_ctor(mut vm, args)?,
+        js.id.STRING => string_ctor(mut vm, args)?,
+        js.id.NUMBER => number_ctor(mut vm, args)?,
+        js.id.BOOLEAN => {
+            let b = js.Value.boolean(vm.to_bool(v))
+            if vm.constructing { vm.box(b)? } else { b }
+        },
+        js.id.MAP | js.id.SET | js.id.WEAK_MAP | js.id.WEAK_SET => collection_ctor(mut vm, id, v)?,
+        js.id.ITERATOR => iterator_ctor(mut vm)?,
+        js.id.WEAK_REF => weak_ref_ctor(mut vm, v)?,
+        js.id.FINALIZATION_REGISTRY => registry_ctor(mut vm, v)?,
+        js.id.DATE => date_ctor(mut vm, args)?,
+        js.id.ERROR => {
+            if v.is_object() || vm.arg(args, 1).is_object() { return vm.slow_path("Error")? }
+            new_error_of(mut vm, vm.realm.err, args)?
+        },
+        js.id.TYPE_ERROR => new_error_of(mut vm, vm.realm.type_error, args)?,
+        js.id.RANGE_ERROR => new_error_of(mut vm, vm.realm.range_error, args)?,
+        js.id.SYNTAX_ERROR => new_error_of(mut vm, vm.realm.syntax_error, args)?,
+        js.id.REFERENCE_ERROR => new_error_of(mut vm, vm.realm.reference_error, args)?,
+        js.id.EVAL_ERROR => new_error_of(mut vm, vm.realm.eval_error, args)?,
+        js.id.URI_ERROR => new_error_of(mut vm, vm.realm.uri_error, args)?,
+        js.id.INTERNAL_ERROR => new_error_of(mut vm, vm.realm.internal_error, args)?,
+        js.id.AGGREGATE_ERROR => aggregate_error_ctor(mut vm, args)?,
+        js.id.INTRINSICS_AGGREGATE => {
+            // `Promise.any` rejects with an AggregateError with no message and no stack.
+            let e = vm.new_object(vm.realm.aggregate_error, .Err)?
+            js.builtins.set_named(mut vm, e, "errors", v, js.PROP_HIDDEN)?
+            e
+        },
+        js.id.SUPPRESSED_ERROR => suppressed_error_ctor(mut vm, args)?,
+        js.id.DISPOSABLE_STACK => disposable_ctor(mut vm, 0)?,
+        js.id.ASYNC_DISPOSABLE_STACK => disposable_ctor(mut vm, 1)?,
+        js.id.INTRINSICS_DISPOSABLE => disposable_of(mut vm, v, vm.arg(args, 1) == js.TRUE)?,
+        js.id.INTRINSICS_CONVERTED => converted_of(mut vm, args)?,
+        js.id.INTRINSICS_SORT_START => sort_start(mut vm, v)?,
+        js.id.INTRINSICS_SORT_STEP => sort_step(mut vm, v, vm.arg(args, 1)),
+        js.id.INTRINSICS_RESERVE => reserve_room(mut vm, v, vm.arg(args, 1))?,
+        js.id.PROXY => {
+            if !vm.constructing { fail vm.throw_type("must be called with new") }
+            js.proxy.make(mut vm, v, vm.arg(args, 1))?
+        },
+        js.id.PARSE_INT => {
+            let s = vm.to_str(v)?
+            let radix: i32 = 0
+            if vm.arg(args, 1) != js.UNDEFINED {
+                let r = vm.to_number(vm.arg(args, 1))?
+                radix = js.number.to_int32(r)
+            }
+            js.Value.number(js.number.parse_int(vm.heap.units(s), radix))
+        },
+        js.id.EVAL | js.id.EVAL_SCRIPT | js.id.INTRINSICS_COMPILE_REALM | js.id.INTRINSICS_EVAL_SCRIPT | js.id.STRICT_EVAL =>
+            global_eval(mut vm, id, v)?,
+        js.id.TRANSFER_AGENT => transfer_agent(mut vm, v, vm.arg(args, 1))?,
+        js.id.INTRINSICS_REALM => create_realm(mut vm, v, vm.arg(args, 1))?,
+        js.id.INTRINSICS_REALM_PROTOTYPE => realm_prototype(mut vm, v, vm.arg(args, 1), vm.arg(args, 2))?,
+        js.id.INTRINSICS_FOREIGN_ARRAY =>
+            js.Value.boolean(is_native(vm, v, js.id.ARRAY) && vm.obj(v).pad2 != vm.realm.active),
+        js.id.IS_HTMLDDA => {
+            // The host's HTML collection returns null for an empty lookup.
+            if args.n == 0 || v.is_string() && vm.heap.str_len(v.payload()) == 0 { js.NULL } else { js.UNDEFINED }
+        },
+        js.id.PARSE_FLOAT => {
+            let s = vm.to_str(v)?
+            js.Value.number(js.number.parse_float(vm.heap.units(s)))
+        },
+        js.id.IS_NA_N => {
+            let x = vm.to_number(v)?
+            js.Value.boolean(x.is_nan())
+        },
+        js.id.IS_FINITE => {
+            let x = vm.to_number(v)?
+            js.Value.boolean(x.is_finite())
+        },
+        js.id.QUEUE_MICROTASK => {
+            if !vm.is_callable(v) { fail vm.throw_type("not a function") }
+            js.promise.enqueue(mut vm, v, js.UNDEFINED, js.UNDEFINED, 0)?
+            js.UNDEFINED
+        },
+        _ => {
+            // `exit()` throws the mark no handler catches, which ends the cell successfully.
+            assert id == js.id.INTRINSICS_EXIT
+            fail vm.throw_value(js.Value.object(vm.realm.exit_mark))
+        },
+    }
+}

@@ -1,0 +1,164 @@
+// Ports the `Date` natives of src/natives.zig at 6818f0cd.
+namespace js.natives
+
+/// The largest distance of a time from the epoch, in milliseconds (ECMA-262 21.4.1.1).
+const MAX_TIME: f64 = 8640000000000000.0
+
+/// Runs a native from `Date.now` to `Date.prototype.setUTCMilliseconds`.
+fn date_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    match id {
+        js.id.DATE_NOW => {
+            let t = vm.now()?
+            return js.Value.number(t)
+        },
+        js.id.DATE_PARSE => {
+            let s = vm.to_str(vm.arg(args, 0))?
+            return js.Value.number(js.date.parse(vm.heap.units(s)))
+        },
+        js.id.DATE_UTC => {
+            let t = time_from_parts(mut vm, args)?
+            return js.Value.number(t)
+        },
+        js.id.DATE_PROTOTYPE_TO_JSON => return vm.slow_path("dateJSON")?,
+        _ => (),
+    }
+    if !vm.is_class(this, .Date) { fail vm.throw_type("not a Date object") }
+    let t = vm.obj(this).value.as_number()
+    if id >= js.id.DATE_PROTOTYPE_SET_FULL_YEAR {
+        return date_setter(mut vm, this, t, (id - js.id.DATE_PROTOTYPE_SET_FULL_YEAR) / 2, args)?
+    }
+    if id >= js.id.DATE_PROTOTYPE_GET_FULL_YEAR {
+        return date_getter(t, (id - js.id.DATE_PROTOTYPE_GET_FULL_YEAR) / 2)
+    }
+    match id {
+        js.id.DATE_PROTOTYPE_GET_TIME | js.id.DATE_PROTOTYPE_VALUE_OF => js.Value.number(t),
+        js.id.DATE_PROTOTYPE_SET_TIME => {
+            let x = vm.to_number(vm.arg(args, 0))?
+            let clipped = js.Value.number(clip(x))
+            vm.heap.set_value(this.payload(), clipped)
+            clipped
+        },
+        js.id.DATE_PROTOTYPE_GET_TIMEZONE_OFFSET => js.Value.number(if t.is_nan() { t } else { 0.0 }),
+        _ => {
+            let out: Vec<u8> = []
+            match id {
+                js.id.DATE_PROTOTYPE_TO_ISO_STRING => {
+                    if !t.is_finite() { fail vm.throw_range("invalid time value") }
+                    js.date.push_iso(mut out, t)
+                },
+                js.id.DATE_PROTOTYPE_TO_STRING => js.date.push_string(mut out, t),
+                js.id.DATE_PROTOTYPE_TO_DATE_STRING => js.date.push_date(mut out, t),
+                js.id.DATE_PROTOTYPE_TO_TIME_STRING => js.date.push_time(mut out, t),
+                _ => {
+                    assert id == js.id.DATE_PROTOTYPE_TO_UTC_STRING
+                    js.date.push_utc(mut out, t)
+                },
+            }
+            vm.text(out)?
+        },
+    }
+}
+
+/// TimeClip (ECMA-262 21.4.1.31).
+fn clip(t: f64) -> f64 { if t.is_finite() && t.abs() <= MAX_TIME { t.trunc() + 0.0 } else { std.f64.NAN } }
+
+fn new_date(mut vm: js.Vm, t: f64) -> js.Value fails { js.Error } {
+    let d = vm.new_object(vm.realm.date, .Date)?
+    vm.heap.set_value(d.payload(), js.Value.number(t))
+    d
+}
+
+fn date_ctor(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    if !vm.constructing {
+        let t = vm.now()?
+        let out: Vec<u8> = []
+        js.date.push_string(mut out, t)
+        return vm.text(out)?
+    }
+    let v = vm.arg(args, 0)
+    if args.n == 0 {
+        let t = vm.now()?
+        return new_date(mut vm, t)?
+    }
+    if args.n > 1 {
+        let t = time_from_parts(mut vm, args)?
+        return new_date(mut vm, t)?
+    }
+    if vm.is_class(v, .Date) { return new_date(mut vm, vm.obj(v).value.as_number())? }
+    if v.is_object() { return vm.slow_path("dateFromObject")? }
+    if v.is_string() {
+        let t = js.date.parse(vm.heap.units(v.payload()))
+        return new_date(mut vm, t)?
+    }
+    let x = vm.to_number(v)?
+    new_date(mut vm, clip(x))?
+}
+
+fn time_from_parts(mut vm: js.Vm, args: js.Args) -> f64 fails { js.Error } {
+    let p: [f64; 7] = [std.f64.NAN, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+    for i in 0..std.num.min(args.n, 7) {
+        let x = vm.to_number(vm.arg(args, i))?
+        p[i.to_u64()] = x
+    }
+    let year = p[0].trunc()
+    if year >= 0.0 && year <= 99.0 { p[0] = 1900.0 + year }
+    js.date.make_time(p[0], p[1], p[2], p[3], p[4], p[5], p[6])
+}
+
+/// The field of time `t` that the getter at place `field` reads. Local time is UTC here.
+fn date_getter(t: f64, field: u32) -> js.Value {
+    if !t.is_finite() { return js.Value.number(std.f64.NAN) }
+    let p = js.date.parts(t)
+    let x = match field {
+        0 => p.year,
+        1 => p.month,
+        2 => p.day,
+        3 => p.weekday,
+        4 => p.hour,
+        5 => p.minute,
+        6 => p.second,
+        _ => p.ms,
+    }
+    js.Value.number(x.to_f64())
+}
+
+/// The most arguments each setter takes, and its slow path in `builtins.js`.
+const SETTERS: [(u32, str); 7] = [
+    (3, "setFullYear"),
+    (2, "setMonth"),
+    (1, "setDate"),
+    (4, "setHours"),
+    (3, "setMinutes"),
+    (2, "setSeconds"),
+    (1, "setMilliseconds"),
+]
+
+/// `setFullYear` and the rest: each replaces the fields its arguments give from `first`, in the
+/// order year, month, day, hours, minutes, seconds, milliseconds. Local time is UTC here.
+fn date_setter(mut vm: js.Vm, this: js.Value, t: f64, first: u32, args: js.Args) -> js.Value fails { js.Error } {
+    let given = std.num.min(args.n, SETTERS[first.to_u64()].0)
+    for i in 0..given {
+        if vm.arg(args, i).is_object() { return vm.slow_path(SETTERS[first.to_u64()].1)? }
+    }
+    let n = std.num.max(given, 1)
+    let values: [f64; 4] = [0.0; 4]
+    for i in 0..n {
+        let x = vm.to_number(vm.arg(args, i))?
+        values[i.to_u64()] = x
+    }
+    if t.is_nan() && first != 0 { return js.Value.number(t) }
+    let p = js.date.parts(if t.is_nan() { 0.0 } else { t })
+    let f: [f64; 7] = [
+        p.year.to_f64(),
+        p.month.to_f64(),
+        p.day.to_f64(),
+        p.hour.to_f64(),
+        p.minute.to_f64(),
+        p.second.to_f64(),
+        p.ms.to_f64(),
+    ]
+    for i in 0..n { f[(first + i).to_u64()] = values[i.to_u64()] }
+    let out = js.Value.number(js.date.make_time(f[0], f[1], f[2], f[3], f[4], f[5], f[6]))
+    vm.heap.set_value(this.payload(), out)
+    out
+}

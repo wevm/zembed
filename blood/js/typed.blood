@@ -1,6 +1,9 @@
 // Stub of the port of src/typed.zig at 6818f0cd.
 namespace js.typed
 
+pub const BUFFER_RESIZABLE: u32 = 1
+pub const VIEW_TRACKING: u32 = 1
+
 @derive(Copy, Eq)
 @repr(u8)
 pub enum Kind { Int8, Uint8, Uint8Clamped, Int16, Uint16, Int32, Uint32, Float16, Float32, Float64, BigInt64, BigUint64 }

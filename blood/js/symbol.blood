@@ -1,21 +1,187 @@
-// Stub of the port of src/symbol.zig at 6818f0cd.
+// Ports src/symbol.zig at 6818f0cd.
+//
+// Symbols: `Symbol()`, `Symbol.for`, the well-known symbols, and symbol-keyed properties. A
+// symbol is a string cell flagged `SYMBOL_FLAG` that holds its description, so a property
+// table keys it like a string, and `Heap.str_eq` makes it equal only itself.
 namespace js.symbol
 
+const NOT_OBJECT: str = "Cannot convert undefined or null to object"
+
+/// The well-known symbols in enumeration order. `keep` stores those a realm field holds.
+const WELL_KNOWN: [str; 16] = [
+    "toPrimitive",
+    "iterator",
+    "match",
+    "matchAll",
+    "replace",
+    "search",
+    "split",
+    "toStringTag",
+    "isConcatSpreadable",
+    "hasInstance",
+    "species",
+    "unscopables",
+    "asyncIterator",
+    "dispose",
+    "asyncDispose",
+    // Decorators use this symbol as their metadata key.
+    "metadata",
+]
+
+/// Stores well-known symbol `i` in its realm field, or nowhere when only `Symbol` holds it.
+fn keep(mut vm: js.Vm, i: u64, s: u32) {
+    match i {
+        0 => vm.realm.sym_to_primitive = s,
+        1 => vm.realm.sym_iterator = s,
+        7 => vm.realm.sym_to_string_tag = s,
+        8 => vm.realm.sym_is_concat_spreadable = s,
+        9 => vm.realm.sym_has_instance = s,
+        10 => vm.realm.sym_species = s,
+        12 => vm.realm.sym_async_iterator = s,
+        _ => (),
+    }
+}
+
+/// Makes the well-known symbols, the registry, and `Symbol.prototype[Symbol.toPrimitive]`. A
+/// child realm shares the symbols of the first.
 pub fn setup(mut vm: js.Vm) fails { js.Error } {
-    assert false
+    let ctor = js.builtins.global_object(mut vm, "Symbol")?
+    let fixed = js.PROP_HIDDEN | js.PROP_READONLY | js.PROP_NONCONFIG
+    for i in 0..WELL_KNOWN.len() {
+        let name = WELL_KNOWN[i]
+        let s = well_known(mut vm, name)?
+        keep(mut vm, i, s)
+        js.builtins.set_named(mut vm, ctor, name, js.Value.symbol(s), fixed)?
+    }
+    vm.realm.symbols = ctor.payload()
+    if vm.realm.sym_registry == 0 {
+        let registry = vm.new_object(0, .Plain)?
+        vm.realm.sym_registry = registry.payload()
+    }
+    let f = js.builtins.new_native(mut vm, js.id.SYMBOL_PROTOTYPE_SYM_TO_PRIMITIVE)?
+    let proto = js.Value.object(vm.realm.symbol)
+    vm.set_own(proto, vm.realm.sym_to_primitive, f, js.PROP_HIDDEN | js.PROP_READONLY)?
+    assert vm.realm.sym_iterator != 0
 }
 
+fn well_known(mut vm: js.Vm, name: str) -> u32 fails { js.Error } {
+    if vm.realm.symbols == 0 {
+        let desc = vm.key("Symbol.$name")?
+        return make(mut vm, .Some(desc))?
+    }
+    let k = vm.key(name)?
+    let s = vm.get_prop(js.Value.object(vm.realm.symbols), k)?
+    s.payload()
+}
+
+/// A new symbol whose description is a copy of string `desc`, or none.
 pub fn make(mut vm: js.Vm, desc: Option<u32>) -> u32 fails { js.Error } {
-    assert false
-    0
+    let .Some(d) = desc else {
+        let s = vm.heap.new_string(0, false)?
+        vm.heap.set_cell_flags(s, vm.heap.cell_flags(s) | js.SYMBOL_FLAG | js.NO_DESCRIPTION)
+        return s
+    }
+    let n = vm.heap.str_len(d)
+    let s = vm.heap.new_string(n, vm.heap.is_wide(d))?
+    vm.heap.copy_units(s, 0, d, 0, n)
+    vm.heap.set_cell_flags(s, vm.heap.cell_flags(s) | js.SYMBOL_FLAG)
+    s
 }
 
+/// `Symbol(description)` as text: `Symbol(description)`.
 pub fn text(mut vm: js.Vm, sym: js.Value) -> u32 fails { js.Error } {
-    assert false
-    0
+    assert sym.is_symbol()
+    let open = vm.key("Symbol(")?
+    let copy = describe(mut vm, sym)?
+    let head = vm.heap.concat(open, copy)?
+    let close = vm.key(")")?
+    vm.heap.concat(head, close)?
+}
+
+/// The description of `sym` as a string of its own.
+fn describe(mut vm: js.Vm, sym: js.Value) -> u32 fails { js.Error } {
+    let s = sym.payload()
+    let copy = vm.heap.substring(s, 0, vm.heap.str_len(s))?
+    vm.heap.set_cell_flags(copy, vm.heap.cell_flags(copy) & ~(js.SYMBOL_FLAG | js.NO_DESCRIPTION))
+    copy
 }
 
 pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
-    assert false
+    let v = vm.arg(args, 0)
+    match id {
+        js.id.SYMBOL => {
+            if vm.constructing { fail vm.throw_type("not a constructor") }
+            let desc: Option<u32> = .None
+            if v != js.UNDEFINED { desc = .Some(vm.to_str(v)?) }
+            let s = make(mut vm, desc)?
+            js.Value.symbol(s)
+        },
+        js.id.SYMBOL_FOR => symbol_for(mut vm, v)?,
+        js.id.SYMBOL_KEY_FOR => key_for(mut vm, v)?,
+        js.id.SYMBOL_PROTOTYPE_TO_STRING => {
+            let sym = this_symbol(mut vm, this)?
+            let s = text(mut vm, sym)?
+            js.Value.string(s)
+        },
+        js.id.SYMBOL_PROTOTYPE_VALUE_OF | js.id.SYMBOL_PROTOTYPE_SYM_TO_PRIMITIVE => this_symbol(mut vm, this)?,
+        js.id.OBJECT_GET_OWN_PROPERTY_SYMBOLS => own_symbols(mut vm, v)?,
+        js.id.SYMBOL_PROTOTYPE_GET_DESCRIPTION => {
+            let sym = this_symbol(mut vm, this)?
+            if vm.heap.cell_flags(sym.payload()) & js.NO_DESCRIPTION != 0 { return js.UNDEFINED }
+            let s = describe(mut vm, sym)?
+            js.Value.string(s)
+        },
+        js.id.STRING_PROTOTYPE_SYM_ITERATOR => string_iterator(mut vm, this)?,
+        _ => {
+            assert id == js.id.ITERATOR_PROTOTYPE_SYM_ITERATOR
+            this
+        },
+    }
+}
+
+fn symbol_for(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
+    let k = vm.to_str(v)?
+    let registry = vm.realm.sym_registry
+    if vm.find_own(registry, k) is .Some(i) { return vm.prop(registry, i).value }
+    let s = make(mut vm, .Some(k))?
+    vm.set_own(js.Value.object(registry), k, js.Value.symbol(s), 0)?
+    js.Value.symbol(s)
+}
+
+fn key_for(mut vm: js.Vm, s: js.Value) -> js.Value fails { js.Error } {
+    if !s.is_symbol() { fail vm.throw_type("not a symbol") }
+    let registry = vm.realm.sym_registry
+    for i in 0..vm.prop_count(registry) {
+        let p = vm.prop(registry, i)
+        if p.value == s { return js.Value.string(p.key) }
+    }
     js.UNDEFINED
+}
+
+fn this_symbol(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    if this.is_symbol() { return this }
+    if vm.is_class(this, .Box) && vm.obj(this).value.is_symbol() { return vm.obj(this).value }
+    fail vm.throw_type("not a symbol")
+}
+
+fn own_symbols(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
+    if v.is_nullish() { fail vm.throw_type(NOT_OBJECT) }
+    let list = vm.new_array(0)?
+    if !v.is_object() { return list }
+    for i in 0..vm.prop_count(v.payload()) {
+        let p = vm.prop(v.payload(), i)
+        if p.flags & js.PROP_PRIVATE != 0 || !vm.heap.is_sym(p.key) { continue }
+        vm.array_push(list, js.Value.symbol(p.key))?
+    }
+    list
+}
+
+fn string_iterator(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    if this.is_nullish() { fail vm.throw_type(NOT_OBJECT) }
+    let s = vm.to_str(this)?
+    let k = vm.key("stringIteratorProto")?
+    let proto = vm.get_prop(js.Value.object(vm.realm.js), k)?
+    let it = js.iter.new_iter(mut vm, js.Value.string(s), 1)?
+    vm.heap.set_proto(it.payload(), proto.payload())
+    it
 }

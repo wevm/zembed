@@ -22,3 +22,35 @@ pub fn compile(mut vm: js.Vm, src: [u8], kind: js.compiler.Kind, source: u32, mo
     assert false
     0
 }
+
+/// What CreateDynamicFunction's source (ECMA-262 20.2.1.1.1), one function, needs besides itself.
+@derive(Copy)
+pub struct Dynamic {
+    is_async: bool
+    /// The offset of the `)` that the constructor wrote after the parameters, where the
+    /// parameter list must end, so the parameters and the body cannot close each other.
+    params_close: u32
+    /// Whether `this` binds as in sloppy code: the body has no `"use strict"` directive.
+    sloppy_this: bool
+    /// The heap cell that holds the source, which each function records for its text.
+    text: u32
+}
+
+/// Compiles the source of a dynamic function and returns the function's code cell.
+pub fn compile_function(mut vm: js.Vm, src: [u8], source: u32, mut diag: js.compiler.Diagnostic, dynamic: js.compiler.Dynamic) -> u32 fails { js.compiler.Error } {
+    assert false
+    0
+}
+
+/// Compiles indirect eval or a host script whose source sits in cell `text`. Strict eval passes
+/// its scope's closure code in `eval_scope`, else 0.
+pub fn compile_eval(mut vm: js.Vm, src: [u8], mut diag: js.compiler.Diagnostic, text: u32, script: bool, eval_scope: u32) -> u32 fails { js.compiler.Error } {
+    assert false
+    0
+}
+
+/// Whether the directive prologue of `src` holds `"use strict"`.
+pub fn use_strict(src: [u8]) -> bool {
+    assert false
+    false
+}

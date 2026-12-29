@@ -1,21 +1,128 @@
-// Stub of the port of src/proxy.zig at 6818f0cd.
+// Ports src/proxy.zig at 6818f0cd.
+//
+// Proxy objects: creation, revocation, and the intrinsics `builtins.js` runs their internal
+// methods with (ECMA-262 10.5).
+// A proxy keeps its target in `a`, its handler in `b`, and in `c` whether it is callable. It
+// has no prototype and no properties of its own: every property operation on it goes to
+// JavaScript (`proxyGet`, `proxySet`, and the rest in `builtins.js`). A revoked proxy has a
+// target and handler of 0 and keeps `c`.
 namespace js.proxy
 
+/// A new proxy of `target` and `handler`. It joins the objects a setter search visits
+/// (`HAS_ACCESSOR`), so an assignment through a prototype chain finds it.
 pub fn make(mut vm: js.Vm, target: js.Value, handler: js.Value) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    if !target.is_object() || !handler.is_object() { fail vm.throw_type("not an object") }
+    let p = vm.new_object(0, .Proxy)?
+    let at = p.payload()
+    vm.heap.set_a(at, target.payload())
+    vm.heap.set_b(at, handler.payload())
+    vm.heap.set_c(at, if vm.is_callable(target) { 1 } else { 0 })
+    vm.heap.set_bits(at, vm.obj(p).bits | js.HAS_ACCESSOR)
+    p
 }
 
+/// Installs `Function.prototype[Symbol.hasInstance]`, which no path names.
 pub fn setup(mut vm: js.Vm) fails { js.Error } {
-    assert false
-}
-
-pub fn is_constructor(vm: js.Vm, v: js.Value) -> bool {
-    assert false
-    false
+    let f = js.builtins.new_native(mut vm, js.id.FUNCTION_PROTOTYPE_SYM_HAS_INSTANCE)?
+    let fixed = js.PROP_HIDDEN | js.PROP_READONLY | js.PROP_NONCONFIG
+    assert vm.realm.sym_has_instance != 0
+    vm.set_own(js.Value.object(vm.realm.function), vm.realm.sym_has_instance, f, fixed)?
 }
 
 pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
-    assert false
+    let v = vm.arg(args, 0)
+    match id {
+        js.id.PROXY_REVOCABLE => revocable(mut vm, v, vm.arg(args, 1))?,
+        js.id.PROXY_REVOKE => revoke(mut vm),
+        js.id.INTRINSICS_PROXY_PARTS => proxy_parts(mut vm, v)?,
+        js.id.INTRINSICS_IS_PROXY => js.Value.boolean(vm.is_proxy(v)),
+        js.id.INTRINSICS_IS_CONSTRUCTOR => js.Value.boolean(is_constructor(vm, v)),
+        js.id.INTRINSICS_CHAIN_HAS_PROXY => js.Value.boolean(vm.chain_proxy(v).is_some()),
+        // Only the realm's own methods may read the bound target, receiver and arguments.
+        js.id.INTRINSICS_BOUND_DATA => if is_bound(vm, v) { vm.obj(v).value } else { js.UNDEFINED },
+        _ => {
+            assert id == js.id.FUNCTION_PROTOTYPE_SYM_HAS_INSTANCE
+            has_instance(mut vm, this, v)?
+        },
+    }
+}
+
+/// `Proxy.revocable(target, handler)`: `{ proxy, revoke }`, where `revoke` keeps the proxy in
+/// its `value` until it runs.
+fn revocable(mut vm: js.Vm, target: js.Value, handler: js.Value) -> js.Value fails { js.Error } {
+    let p = make(mut vm, target, handler)?
+    let r = js.builtins.new_native(mut vm, js.id.PROXY_REVOKE)?
+    vm.heap.set_value(r.payload(), p)
+    let out = vm.new_object(vm.realm.object, .Plain)?
+    js.builtins.set_named(mut vm, out, "proxy", p, 0)?
+    js.builtins.set_named(mut vm, out, "revoke", r, 0)?
+    assert vm.obj(out).count == 2
+    out
+}
+
+fn revoke(mut vm: js.Vm) -> js.Value {
+    let f = vm.current_native
+    let p = vm.obj(f).value
+    if p == js.UNDEFINED { return js.UNDEFINED }
+    assert vm.is_proxy(p)
+    vm.heap.set_a(p.payload(), 0)
+    vm.heap.set_b(p.payload(), 0)
+    vm.heap.set_value(f.payload(), js.UNDEFINED)
     js.UNDEFINED
+}
+
+/// `[target, handler]` of proxy `p`, or a TypeError once it is revoked.
+fn proxy_parts(mut vm: js.Vm, p: js.Value) -> js.Value fails { js.Error } {
+    assert vm.is_proxy(p)
+    if vm.obj(p).a == 0 { fail vm.throw_type("revoked proxy") }
+    let pair = vm.new_array(2)?
+    vm.put_element(pair, 0, js.Value.object(vm.obj(p).a))
+    vm.put_element(pair, 1, js.Value.object(vm.obj(p).b))
+    pair
+}
+
+/// Whether `v` is a function that `bind` made.
+fn is_bound(vm: js.Vm, v: js.Value) -> bool {
+    vm.is_class(v, .Native) && vm.obj(v).a == js.id.SPECIAL_BOUND
+}
+
+/// Whether `v` has a [[Construct]]: a closure of constructor code, a constructor native, a
+/// bound function of one, or a proxy of one.
+pub fn is_constructor(vm: js.Vm, v: js.Value) -> bool {
+    let f = v
+    for _ in 0..js.MAX_CHAIN {
+        if !f.is_object() { return false }
+        let o = vm.obj(f)
+        match o.class {
+            .Closure => {
+                let flags = vm.heap.code_flags(o.a)
+                return js.is_constructor_code(flags) || flags & js.CODE_CLASS != 0
+            },
+            .Proxy => {
+                if o.a == 0 { return o.c != 0 }
+                f = js.Value.object(o.a)
+            },
+            .Native => {
+                if o.a != js.id.SPECIAL_BOUND { return js.builtins.constructs(o.a) }
+                f = vm.element(o.value, 0)
+            },
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// `Function.prototype[Symbol.hasInstance](v)`: OrdinaryHasInstance, natively for a plain
+/// function and a value whose chain holds no proxy, else in `builtins.js`.
+fn has_instance(mut vm: js.Vm, this: js.Value, v: js.Value) -> js.Value fails { js.Error } {
+    if !vm.is_callable(this) { return js.FALSE }
+    if vm.is_proxy(this) || is_bound(vm, this) || vm.chain_proxy(v).is_some() {
+        return vm.slow_path("hasInstance")?
+    }
+    if !v.is_object() { return js.FALSE }
+    let k = vm.key("prototype")?
+    let found = vm.lookup(this, k)?
+    let .Value(proto) = found else { return vm.slow_path("hasInstance")? }
+    if !proto.is_object() { fail vm.throw_type("operand 'prototype' property is not an object") }
+    js.Value.boolean(vm.proto_chain_has(v, proto.payload()))
 }

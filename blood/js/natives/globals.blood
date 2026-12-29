@@ -1,0 +1,111 @@
+// Ports the primitive, error and resource constructors of src/natives.zig at 6818f0cd.
+namespace js.natives
+
+fn string_ctor(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let v = vm.arg(args, 0)
+    if v.is_symbol() && !vm.constructing {
+        let s = js.symbol.text(mut vm, v)?
+        return js.Value.string(s)
+    }
+    if args.n > 0 && !v.is_number() {
+        if vm.needs_js(v)? { return vm.slow_path(if vm.constructing { "stringObject" } else { "str" })? }
+    }
+    let s = if args.n == 0 { vm.key("")? } else { vm.to_str(v)? }
+    if vm.constructing { vm.box(js.Value.string(s))? } else { js.Value.string(s) }
+}
+
+fn number_ctor(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let v = vm.arg(args, 0)
+    if !vm.constructing && args.n > 0 {
+        if vm.needs_js(v)? { return vm.slow_path("Number")? }
+    }
+    let prim = if vm.is_class(v, .Box) { vm.obj(v).value } else { v }
+    let x: f64 = 0.0
+    if args.n > 0 {
+        // Number(value) converts a BigInt by its value (ECMA-262 21.1.1.1).
+        x = if prim.is_bigint() { js.bigint.to_number(vm, prim) } else { vm.to_number(v)? }
+    }
+    if vm.constructing { vm.box(js.Value.number(x))? } else { js.Value.number(x) }
+}
+
+fn new_error_of(mut vm: js.Vm, proto: u32, args: js.Args) -> js.Value fails { js.Error } {
+    assert proto != 0
+    let msg = vm.arg(args, 0)
+    let e = vm.new_object(proto, .Err)?
+    if msg != js.UNDEFINED {
+        let k = vm.key("message")?
+        let text = vm.to_str(msg)?
+        vm.set_own(e, k, js.Value.string(text), js.PROP_HIDDEN)?
+    }
+    let options = vm.arg(args, 1)
+    if options.is_object() {
+        let probe = vm.key("cause")?
+        if js.builtins.has_property(mut vm, options, probe)? {
+            let k = vm.key("cause")?
+            let cause = vm.get_named(options, "cause")?
+            vm.set_own(e, k, cause, js.PROP_HIDDEN)?
+        }
+    }
+    let stack = vm.stack_trace(js.TraceOptions {})?
+    vm.heap.set_value(e.payload(), js.Value.string(stack))
+    e
+}
+
+/// `new AggregateError(errors, message, options)`: the message and options come after the
+/// errors, which the error holds as an array.
+fn aggregate_error_ctor(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let errors = vm.arg(args, 0)
+    if js.iter.needs_protocol(mut vm, errors)? { return vm.slow_path("AggregateError")? }
+    let list = vm.new_array(0)?
+    js.iter.append_all(mut vm, list, errors)?
+    let e = new_error_of(mut vm, vm.realm.aggregate_error, args.from(1))?
+    js.builtins.set_named(mut vm, e, "errors", list, js.PROP_HIDDEN)?
+    e
+}
+
+/// `new SuppressedError(error, suppressed, message, options)` (Explicit Resource Management
+/// 11.1): `error` and `suppressed` follow the message.
+fn suppressed_error_ctor(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let e = new_error_of(mut vm, vm.realm.suppressed_error, args.from(2))?
+    js.builtins.set_named(mut vm, e, "error", vm.arg(args, 0), js.PROP_HIDDEN)?
+    js.builtins.set_named(mut vm, e, "suppressed", vm.arg(args, 1), js.PROP_HIDDEN)?
+    e
+}
+
+/// `new DisposableStack()` (kind 0) and `new AsyncDisposableStack()` (kind 1): an empty stack
+/// whose record, `{ disposed, list }`, `builtins.js` reads through `__intrinsics.disposable`.
+fn disposable_ctor(mut vm: js.Vm, kind: u32) -> js.Value fails { js.Error } {
+    if !vm.constructing { fail vm.throw_type("Constructor requires 'new'") }
+    let proto = if kind == 0 { vm.realm.disposable } else { vm.realm.async_disposable }
+    let record = vm.new_object(vm.realm.object, .Plain)?
+    js.builtins.set_named(mut vm, record, "disposed", js.FALSE, 0)?
+    let k = vm.key("list")?
+    let list = vm.new_array(0)?
+    vm.set_own(record, k, list, 0)?
+    let s = vm.new_object(proto, .Disposable)?
+    vm.heap.set_b(s.payload(), kind)
+    vm.heap.set_value(s.payload(), record)
+    s
+}
+
+/// `__intrinsics.disposable(o, is_async)`: the record of stack `o`, or a TypeError.
+fn disposable_of(mut vm: js.Vm, o: js.Value, is_async: bool) -> js.Value fails { js.Error } {
+    let kind = if is_async { 1 } else { 0 }
+    if !vm.is_class(o, .Disposable) || vm.obj(o).b != kind {
+        fail vm.throw_type(if is_async { "AsyncDisposableStack object expected" } else { "DisposableStack object expected" })
+    }
+    assert vm.obj(o).value.is_object()
+    vm.obj(o).value
+}
+
+/// `__intrinsics.converted(depth, pc, o, p)`: records primitive `p` for object `o`, which the
+/// instruction at `pc` of the frame at count `depth` reads when it runs again (`js.run`).
+fn converted_of(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    assert args.n >= 4
+    assert vm.arg(args, 2).is_object()
+    assert !vm.arg(args, 3).is_object()
+    let list = if vm.realm.converted != 0 { js.Value.object(vm.realm.converted) } else { vm.new_array(0)? }
+    for i: u32 in 0..4 { vm.array_push(list, vm.arg(args, i))? }
+    vm.realm.converted = list.payload()
+    js.UNDEFINED
+}

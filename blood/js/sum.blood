@@ -1,7 +1,169 @@
-// Stub of the port of src/sum.zig at 6818f0cd.
+// Ports src/sum.zig at 6818f0cd.
+//
+// The exact sum behind `Math.sumPrecise`. Every finite double is an
+// integer multiple of 2^-1074 below 2^1024, so a two's complement integer of 34 limbs holds
+// any sum of up to 2^63 of them exactly, and one rounding at the end gives the result.
+// `builtins.js` iterates the argument and passes this native an array of numbers.
 namespace js.sum
 
+const LIMBS: u32 = 34
+const MANTISSA: u64 = 0xF_FFFF_FFFF_FFFF
+
+@derive(Copy, Eq)
+enum State { MinusZero, Finite, Infinity, MinusInfinity, Nan }
+
+struct Sum { acc: [u64; 34], state: State }
+
+fn Sum.new() -> Sum { Sum { acc: [0; 34], state: .MinusZero } }
+
+@overflow(wrap)
+fn Sum.add(mut s: Sum, d: f64) {
+    let a = d.to_bits()
+    let negative = a >> 63 != 0
+    let e = (a >> 52 & 0x7FF).to_u32()
+    let m = a & MANTISSA
+    if e == 0x7FF {
+        s.state = if m != 0 { .Nan } else { infinity(s.state, negative) }
+        return
+    }
+    if e == 0 && m == 0 {
+        if s.state == .MinusZero && !negative { s.state = .Finite }
+        return
+    }
+    if s.state != .MinusZero && s.state != .Finite { return }
+    s.state = .Finite
+    if e != 0 { m = m | 1 << 52 }
+    let shift = if e == 0 { 0 } else { e - 1 }
+    let p = (shift / 64).to_u64()
+    let bits = (shift % 64).to_u64()
+    let low = m << bits
+    let high = if bits == 0 { 0 } else { m >> (64 - bits) }
+    if negative { s.subtract(p, low, high) } else { s.plus(p, low, high) }
+}
+
+/// Adds `low` to limb `p` and `high` to the next one, and carries on from there.
+@overflow(wrap)
+fn Sum.plus(mut s: Sum, p: u64, low: u64, high: u64) {
+    let carry: u64 = 0
+    for i in p..LIMBS.to_u64() {
+        let y = if i == p { low } else { if i == p + 1 { high } else { 0 } }
+        if i > p + 1 && carry == 0 { return }
+        let x = s.acc[i] + y
+        let next: u64 = if x < y { 1 } else { 0 }
+        let z = x + carry
+        if z < x { next = 1 }
+        s.acc[i] = z
+        carry = next
+    }
+}
+
+@overflow(wrap)
+fn Sum.subtract(mut s: Sum, p: u64, low: u64, high: u64) {
+    let borrow: u64 = 0
+    for i in p..LIMBS.to_u64() {
+        let y = if i == p { low } else { if i == p + 1 { high } else { 0 } }
+        if i > p + 1 && borrow == 0 { return }
+        let old = s.acc[i]
+        let x = old - y
+        let next: u64 = if old < y { 1 } else { 0 }
+        let z = x - borrow
+        if x < borrow { next = 1 }
+        s.acc[i] = z
+        borrow = next
+    }
+}
+
+/// The sum rounded to the nearest double, ties to even.
+@overflow(wrap)
+fn Sum.result(s: Sum) -> f64 {
+    match s.state {
+        .MinusZero => return -0.0,
+        .Infinity => return std.f64.INFINITY,
+        .MinusInfinity => return -std.f64.INFINITY,
+        .Nan => return std.f64.NAN,
+        .Finite => (),
+    }
+    let acc = s.acc
+    let negative = acc[33] >> 63 != 0
+    if negative {
+        let carry: u64 = 1
+        for i in 0..acc.len() {
+            let x = ~acc[i] + carry
+            if x != 0 { carry = 0 }
+            acc[i] = x
+        }
+    }
+    let n = LIMBS
+    while n > 0 && acc[(n - 1).to_u64()] == 0 { n -= 1 }
+    // A finite sum of zero is +0, as the proposal specifies.
+    if n == 0 { return 0.0 }
+    let sign: u64 = if negative { 1 << 63 } else { 0 }
+    if n == 1 && acc[0] <= MANTISSA { return std.f64.from_bits(sign | acc[0]) }
+    std.f64.from_bits(sign | normal(acc, n))
+}
+
+fn infinity(state: State, negative: bool) -> State {
+    if state == .Nan { return .Nan }
+    if state == .MinusInfinity && !negative { return .Nan }
+    if state == .Infinity && negative { return .Nan }
+    if negative { .MinusInfinity } else { .Infinity }
+}
+
+/// The exponent and mantissa bits of the magnitude in `acc[0..n]`, whose top limb is nonzero.
+@overflow(wrap)
+fn normal(acc: [u64], n: u32) -> u64 {
+    assert n > 0
+    let p = (n - 1).to_u64()
+    let m = acc[p]
+    assert m != 0
+    let shift = m.leading_zeros()
+    let e = n * 64 - shift.to_u32() - 52
+    if shift != 0 {
+        m = m << shift
+        if p > 0 {
+            p -= 1
+            let low = 64 - shift
+            let rest: u64 = if acc[p] & ((1 << low) - 1) != 0 { 1 } else { 0 }
+            m = m | acc[p] >> low | rest
+        }
+    }
+    if m & 0x3FF == 0 {
+        while p > 0 {
+            p -= 1
+            if acc[p] != 0 {
+                m = m | 1
+                break
+            }
+        }
+    }
+    let r = m + 0x3FF + (m >> 11 & 1)
+    let over: u64 = if r < m { 1 << 53 } else { 0 }
+    m = r >> 11 | over
+    if m >> 53 != 0 {
+        m = m >> 1
+        e += 1
+    }
+    if e >= 2047 { return 0x7FF0_0000_0000_0000 }
+    e.to_u64() << 52 | m & MANTISSA
+}
+
+/// The exact sum of `list`, rounded once.
+pub fn exact(list: [f64]) -> f64 {
+    let s = Sum.new()
+    for x in list { s.add(x) }
+    s.result()
+}
+
+/// `sumExact(list)`: the exact sum of an array of numbers, rounded once.
 pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    assert id == js.id.INTRINSICS_SUM_EXACT
+    let list = vm.arg(args, 0)
+    assert vm.is_class(list, .Array)
+    let s = Sum.new()
+    for i in 0..vm.buffered(list) {
+        let v = vm.element(list, i)
+        if !v.is_number() { fail vm.throw_type("not a number") }
+        s.add(v.as_number())
+    }
+    js.Value.number(s.result())
 }

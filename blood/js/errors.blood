@@ -1,11 +1,87 @@
-// Stub of the port of src/errors.zig at 6818f0cd.
+// Ports src/errors.zig at 6818f0cd.
+//
+// Error stacks: `Error.prototype.stack`, `Error.captureStackTrace`, `Error.stackTraceLimit`,
+// and `Error.prepareStackTrace`. An error keeps its stack text in its `value`, which the
+// getter on `Error.prototype` reads, so an error has no own `stack` until code sets one.
+//
+// No trace calls `Error.prepareStackTrace`, because a trace
+// starts inside the interpreter or a native, where no JavaScript may run. The accessor keeps
+// the value it was set to. A `stackTraceLimit` object reads as NaN instead of through its
+// `valueOf`.
 namespace js.errors
 
+/// Makes the object that holds `Error.stackTraceLimit`, 10 at first.
 pub fn setup(mut vm: js.Vm) fails { js.Error } {
-    assert false
+    let state = vm.new_object(0, .Plain)?
+    vm.heap.set_value(state.payload(), js.Value.of_u32(10))
+    vm.realm.error_state = state.payload()
+    js.builtins.set_named(mut vm, state, "prepare", js.UNDEFINED, js.PROP_HIDDEN)?
 }
 
 pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
-    assert false
+    let v = vm.arg(args, 0)
+    match id {
+        js.id.ERROR_CAPTURE_STACK_TRACE => return capture(mut vm, v, vm.arg(args, 1))?,
+        js.id.ERROR_PROTOTYPE_GET_STACK => return get_stack(mut vm, this)?,
+        js.id.ERROR_PROTOTYPE_SET_STACK => return set_stack(mut vm, this, v)?,
+        _ => (),
+    }
+    if this.is_nullish() { fail vm.throw_type("not an object") }
+    assert vm.realm.error_state != 0
+    let state = js.Value.object(vm.realm.error_state)
+    match id {
+        js.id.ERROR_GET_STACK_TRACE_LIMIT => vm.obj(state).value,
+        js.id.ERROR_SET_STACK_TRACE_LIMIT => {
+            vm.heap.set_value(state.payload(), v)
+            js.UNDEFINED
+        },
+        js.id.ERROR_GET_PREPARE_STACK_TRACE => {
+            let k = vm.key("prepare")?
+            vm.get_prop(state, k)?
+        },
+        _ => {
+            assert id == js.id.ERROR_SET_PREPARE_STACK_TRACE
+            js.builtins.set_named(mut vm, state, "prepare", v, js.PROP_HIDDEN)?
+            js.UNDEFINED
+        },
+    }
+}
+
+fn get_stack(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    if !this.is_object() { fail vm.throw_type("not an object") }
+    if !vm.is_class(this, .Err) { return js.UNDEFINED }
+    let stack = vm.obj(this).value
+    assert stack == js.UNDEFINED || stack.is_string()
+    stack
+}
+
+fn set_stack(mut vm: js.Vm, this: js.Value, v: js.Value) -> js.Value fails { js.Error } {
+    if !this.is_object() { fail vm.throw_type("not an object") }
+    if !v.is_string() { fail vm.throw_type("Error.prototype.stack setter expects a string") }
+    let at = this.payload()
+    if at == vm.realm.err { fail vm.throw_type("Error.prototype.stack setter called on the home object") }
+    let k = vm.key("stack")?
+    let o = vm.obj(this)
+    if o.class == .Proxy || o.bits & js.HAS_ACCESSOR != 0 { return vm.slow_path("setStack")? }
+    if vm.find_own(at, k).is_none() {
+        if o.lock & js.LOCK_CLOSED != 0 { fail vm.throw_type("object is not extensible") }
+        vm.set_own(this, k, v, 0)?
+    } else {
+        vm.set_prop(this, k, v)?
+    }
+    assert vm.find_own(at, k).is_some()
+    js.UNDEFINED
+}
+
+/// `Error.captureStackTrace(target, filter)`: an own `stack` on `target` that lists the frames
+/// below the innermost call of `filter`, or every frame when no call of it runs.
+fn capture(mut vm: js.Vm, target: js.Value, filter: js.Value) -> js.Value fails { js.Error } {
+    if !target.is_object() { fail vm.throw_type("not an object") }
+    let after = if vm.is_class(filter, .Closure) { filter.payload() } else { 0 }
+    let stack = vm.stack_trace(js.TraceOptions { after })?
+    js.builtins.set_named(mut vm, target, "stack", js.Value.string(stack), js.PROP_HIDDEN)?
+    // A second key cell, which later offsets in the heap count on.
+    let k = vm.key("stack")?
+    assert vm.find_own(target.payload(), k).is_some()
     js.UNDEFINED
 }

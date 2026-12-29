@@ -1,12 +1,563 @@
-// Stub of the port of src/object.zig at 6818f0cd.
+// Ports src/object.zig at 6818f0cd.
+//
+// Property attributes, extensibility, and prototypes: `Object.defineProperty` and its
+// descriptor, `freeze`, `seal`, `preventExtensions`, and `setPrototypeOf`. A property keeps
+// its attributes in `Prop.flags` (`PROP_HIDDEN`, `PROP_READONLY`, `PROP_NONCONFIG`), and an
+// object its extensibility in `Object.lock`. Array elements have no flags of their own, so
+// `LOCK_SEALED` and `LOCK_FROZEN` stand for the attributes of all of them.
+//
+// ECMA-262's ValidateAndApplyPropertyDescriptor governs changes to descriptors.
+// The virtual properties of functions, arrays, and
+// boxed strings (`length`, `name`, indices) report their attributes but cannot be
+// redefined.
 namespace js.object
 
+const NO_NULLISH: str = "Cannot convert undefined or null to object"
+const CLOSED: str = "object is not extensible"
+
+/// What one own property is: its value or accessor, and its flags. Virtual properties come
+/// with their property flags.
+@derive(Copy)
+pub struct Own { value: js.Value, flags: u32 }
+
+/// Whether object `v` has own property `k`, real or virtual.
 pub fn has_own(mut vm: js.Vm, v: js.Value, k: u32) -> bool fails { js.Error } {
-    assert false
-    false
+    let found = own(mut vm, v, k)?
+    found.is_some()
+}
+
+/// Own property `k` of object `v`, real or virtual, or none.
+pub fn own(mut vm: js.Vm, v: js.Value, k: u32) -> Option<Own> fails { js.Error } {
+    let o = vm.obj(v)
+    // A typed array's element is writable, enumerable, and configurable, unless its buffer is
+    // immutable, and another numeric key names no property at all.
+    if o.class == .Typed {
+        if js.typed.numeric_key(vm, k) is .Some(x) { return own_typed(mut vm, v, x)? }
+    }
+    if o.class == .Array {
+        // A hole is no element, and an attributed element sits in the property table.
+        if vm.array_index(k) is .Some(i) {
+            if i < o.buffered() && vm.element(v, i) != js.HOLE {
+                return .Some(Own { value: vm.element(v, i), flags: element_flags(o.lock) })
+            }
+        }
+        if vm.heap.str_is(k, "length") {
+            let fixed = o.lock & js.LOCK_FROZEN != 0 || o.bits & js.LENGTH_READONLY != 0
+            let flags = js.PROP_HIDDEN | js.PROP_NONCONFIG | if fixed { js.PROP_READONLY } else { 0 }
+            return .Some(Own { value: js.Value.of_u32(o.b), flags })
+        }
+    }
+    if vm.find_own(v.payload(), k) is .Some(i) {
+        let p = vm.prop(v.payload(), i)
+        if p.flags & js.PROP_PRIVATE != 0 { return .None }
+        return .Some(Own { value: vm.data_value(p), flags: p.flags })
+    }
+    if o.class == .Closure || o.class == .Native { return own_function(mut vm, v, k)? }
+    if o.class == .Box && o.value.is_string() { return own_unit(mut vm, o.value.payload(), k)? }
+    .None
+}
+
+fn own_typed(mut vm: js.Vm, v: js.Value, x: f64) -> Option<Own> fails { js.Error } {
+    let .Some(i) = js.typed.valid_index(vm, v, x) else { return .None }
+    let at = match js.typed.span(vm, v) {
+        .Some(s) => s.at,
+        .None => 0,
+    }
+    let value = js.typed.load(mut vm, js.typed.kind_of(vm, v), at, i)?
+    .Some(Own { value, flags: if js.typed.is_immutable(vm, v) { js.PROP_READONLY | js.PROP_NONCONFIG } else { 0 } })
+}
+
+/// Every array element has these flags.
+fn element_flags(lock: u8) -> u32 {
+    let flags: u32 = 0
+    if lock & js.LOCK_SEALED != 0 { flags = flags | js.PROP_NONCONFIG }
+    if lock & js.LOCK_FROZEN != 0 { flags = flags | js.PROP_READONLY }
+    flags
+}
+
+/// The `length` and `name` of function `v`, and the `prototype` a constructor makes on first read.
+fn own_function(mut vm: js.Vm, v: js.Value, k: u32) -> Option<Own> fails { js.Error } {
+    let o = vm.obj(v)
+    let is_meta = vm.meta_bit(k) != 0 && !vm.meta_deleted(v, k)
+    let is_proto = o.class == .Closure && vm.heap.str_is(k, "prototype")
+    if !is_meta && !is_proto { return .None }
+    let value = vm.get_prop(v, k)?
+    if is_proto {
+        if value == js.UNDEFINED { return .None }
+        // A constructor's own `prototype` now exists, writable and not configurable.
+        let .Some(i) = vm.find_own(v.payload(), k) else { return .None }
+        let p = vm.prop(v.payload(), i)
+        return .Some(Own { value: vm.data_value(p), flags: p.flags })
+    }
+    let fixed = js.PROP_HIDDEN | js.PROP_READONLY
+    .Some(Own { value, flags: if o.lock & js.LOCK_SEALED != 0 { fixed | js.PROP_NONCONFIG } else { fixed } })
+}
+
+/// The `length` and the indices of a boxed string `s`.
+fn own_unit(mut vm: js.Vm, s: u32, k: u32) -> Option<Own> fails { js.Error } {
+    if vm.heap.str_is(k, "length") {
+        let flags = js.PROP_HIDDEN | js.PROP_READONLY | js.PROP_NONCONFIG
+        return .Some(Own { value: js.Value.of_u32(vm.heap.str_len(s)), flags })
+    }
+    let .Some(i) = vm.array_index(k) else { return .None }
+    if i >= vm.heap.str_len(s) { return .None }
+    let value = vm.string_at(s, i)?
+    .Some(Own { value, flags: js.PROP_READONLY | js.PROP_NONCONFIG })
 }
 
 pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
-    assert false
+    let v = vm.arg(args, 0)
+    match id {
+        js.id.OBJECT_SET_PROTOTYPE_OF => set_prototype_of(mut vm, v, vm.arg(args, 1))?,
+        js.id.OBJECT_DEFINE_PROPERTY => define_property(mut vm, args)?,
+        js.id.OBJECT_IS_EXTENSIBLE => js.Value.boolean(v.is_object() && vm.obj(v).lock & js.LOCK_CLOSED == 0),
+        js.id.OBJECT_PREVENT_EXTENSIONS => set_lock(mut vm, v, js.LOCK_CLOSED, 0)?,
+        js.id.OBJECT_GET_OWN_PROPERTY_DESCRIPTOR => descriptor(mut vm, v, vm.arg(args, 1))?,
+        js.id.OBJECT_SEAL => set_lock(mut vm, v, js.LOCK_CLOSED | js.LOCK_SEALED, js.PROP_NONCONFIG)?,
+        js.id.OBJECT_FREEZE => {
+            let all = js.LOCK_CLOSED | js.LOCK_SEALED | js.LOCK_FROZEN
+            set_lock(mut vm, v, all, js.PROP_NONCONFIG | js.PROP_READONLY)?
+        },
+        js.id.OBJECT_IS_SEALED => js.Value.boolean(locked(vm, v, js.PROP_NONCONFIG)),
+        js.id.OBJECT_IS_FROZEN => js.Value.boolean(locked(vm, v, js.PROP_NONCONFIG | js.PROP_READONLY)),
+        js.id.OBJECT_PROTOTYPE_IS_PROTOTYPE_OF => is_prototype_of(mut vm, this, v)?,
+        js.id.OBJECT_PROTOTYPE_GET_PROTO => {
+            if this.is_nullish() { fail vm.throw_type(NO_NULLISH) }
+            if vm.is_proxy(this) { return vm.slow_path("getProto")? }
+            js.natives.proto_of(vm, this)
+        },
+        js.id.OBJECT_PROTOTYPE_SET_PROTO => {
+            if this.is_nullish() { fail vm.throw_type(NO_NULLISH) }
+            if !this.is_object() || !v.is_object() && v != js.NULL { return js.UNDEFINED }
+            if vm.is_proxy(this) { return vm.slow_path("setProto")? }
+            set_proto_of(mut vm, this, v)?
+            js.UNDEFINED
+        },
+        js.id.OBJECT_PROTOTYPE_DEFINE_GETTER => define_half(mut vm, this, v, vm.arg(args, 1), false)?,
+        js.id.OBJECT_PROTOTYPE_DEFINE_SETTER => define_half(mut vm, this, v, vm.arg(args, 1), true)?,
+        js.id.OBJECT_PROTOTYPE_LOOKUP_GETTER => lookup_half(mut vm, this, v, false)?,
+        js.id.OBJECT_PROTOTYPE_LOOKUP_SETTER => lookup_half(mut vm, this, v, true)?,
+        js.id.OBJECT_PROTOTYPE_PROPERTY_IS_ENUMERABLE => property_is_enumerable(mut vm, this, v)?,
+        _ => {
+            assert id == js.id.INTRINSICS_CREATE_DATA
+            create_data(mut vm, v, vm.arg(args, 1), vm.arg(args, 2))?
+        },
+    }
+}
+
+/// `Object.getOwnPropertyDescriptor(o, k)`.
+fn descriptor(mut vm: js.Vm, v: js.Value, key: js.Value) -> js.Value fails { js.Error } {
+    if v.is_nullish() { fail vm.throw_type(NO_NULLISH) }
+    let k = vm.to_key(key)?
+    let o = if v.is_string() { vm.box(v)? } else { v }
+    if !o.is_object() { return js.UNDEFINED }
+    let found = own(mut vm, o, k)?
+    match found {
+        .Some(p) => from_own(mut vm, p)?,
+        .None => js.UNDEFINED,
+    }
+}
+
+/// The descriptor object for `p`.
+pub fn from_own(mut vm: js.Vm, p: Own) -> js.Value fails { js.Error } {
+    let d = vm.new_object(vm.realm.object, .Plain)?
+    if p.flags & js.PROP_ACCESSOR != 0 {
+        let acc = vm.obj(p.value)
+        let set = if acc.a == 0 { js.UNDEFINED } else { js.Value.object(acc.a) }
+        js.builtins.set_named(mut vm, d, "get", acc.value, 0)?
+        js.builtins.set_named(mut vm, d, "set", set, 0)?
+    } else {
+        js.builtins.set_named(mut vm, d, "value", p.value, 0)?
+        js.builtins.set_named(mut vm, d, "writable", js.Value.boolean(p.flags & js.PROP_READONLY == 0), 0)?
+    }
+    js.builtins.set_named(mut vm, d, "enumerable", js.Value.boolean(p.flags & js.PROP_HIDDEN == 0), 0)?
+    js.builtins.set_named(mut vm, d, "configurable", js.Value.boolean(p.flags & js.PROP_NONCONFIG == 0), 0)?
+    assert vm.obj(d).count == 4
+    d
+}
+
+/// A property descriptor as `defineProperty` reads it: each field, when present.
+@derive(Copy)
+struct Desc {
+    value: Option<js.Value> = .None
+    writable: Option<bool> = .None
+    get: Option<js.Value> = .None
+    set: Option<js.Value> = .None
+    enumerable: Option<bool> = .None
+    configurable: Option<bool> = .None
+}
+
+fn Desc.is_accessor(d: Desc) -> bool { d.get.is_some() || d.set.is_some() }
+
+/// Whether a descriptor field is present and equal to `want`.
+fn says(field: Option<bool>, want: bool) -> bool { field is .Some(b) && b == want }
+
+/// ToPropertyDescriptor.
+fn read_desc(mut vm: js.Vm, from: js.Value) -> Desc fails { js.Error } {
+    if !from.is_object() { fail vm.throw_type("not an object") }
+    let d = Desc {}
+    d.enumerable = flag_field(mut vm, from, "enumerable")?
+    d.configurable = flag_field(mut vm, from, "configurable")?
+    d.value = field(mut vm, from, "value")?
+    d.writable = flag_field(mut vm, from, "writable")?
+    d.get = field(mut vm, from, "get")?
+    if d.get is .Some(f) && f != js.UNDEFINED && !vm.is_callable(f) { fail vm.throw_type("Getter must be a function") }
+    d.set = field(mut vm, from, "set")?
+    if d.set is .Some(f) && f != js.UNDEFINED && !vm.is_callable(f) { fail vm.throw_type("Setter must be a function") }
+    if d.is_accessor() && (d.value.is_some() || d.writable.is_some()) {
+        fail vm.throw_type("Invalid property descriptor. Cannot both specify accessors and a value or writable attribute")
+    }
+    d
+}
+
+fn field(mut vm: js.Vm, from: js.Value, name: [u8]) -> Option<js.Value> fails { js.Error } {
+    let k = vm.key(name)?
+    if !js.builtins.has_property(mut vm, from, k)? { return .None }
+    let v = vm.get_prop(from, k)?
+    .Some(v)
+}
+
+fn flag_field(mut vm: js.Vm, from: js.Value, name: [u8]) -> Option<bool> fails { js.Error } {
+    let v = field(mut vm, from, name)?
+    if v is .Some(x) { .Some(vm.to_bool(x)) } else { .None }
+}
+
+fn define_property(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let target = vm.arg(args, 0)
+    let from = vm.arg(args, 2)
+    if !target.is_object() { fail vm.throw_type("not an object") }
+    if !plain_chain(mut vm, from)? { return vm.slow_path("definePlain")? }
+    let k = vm.to_key(vm.arg(args, 1))?
+    let d = read_desc(mut vm, from)?
+    if js.typed.is_typed(vm, target) && d.value is .Some(v) {
+        if vm.needs_js(v)? {
+            if js.typed.numeric_key(vm, k) is .Some(x) {
+                // Check the index and flags before JavaScript converts the value.
+                define_typed(mut vm, target, x, Desc { value: .None, ..d })?
+                return vm.slow_path("defineTyped")?
+            }
+        }
+    }
+    define(mut vm, target, k, d)?
+    target
+}
+
+/// `__intrinsics.createData(o, k, v)`: CreateDataPropertyOrThrow (ECMA-262 7.3.7), which
+/// `builtins.js` calls for each element an Array method creates, without a descriptor object.
+/// It returns false for a proxy, whose trap only JavaScript calls.
+fn create_data(mut vm: js.Vm, target: js.Value, key: js.Value, v: js.Value) -> js.Value fails { js.Error } {
+    if !target.is_object() { fail vm.throw_type("not an object") }
+    let o = vm.obj(target)
+    if o.class == .Proxy { return js.FALSE }
+    // An integer index on an array with no indexed own properties and no lock takes the
+    // default descriptor straight into the buffer, as `define_element` would, without turning
+    // the index into a key string.
+    if o.class == .Array && key.is_number() && o.bits & js.INDEXED == 0 && o.lock == 0 {
+        let x = key.as_number()
+        if x >= 0.0 && x < 4294967295.0 && x == x.trunc() {
+            let i = x.to_u32()
+            if i < o.b || o.bits & js.LENGTH_READONLY == 0 {
+                vm.set_index(target, i, v)?
+                return js.TRUE
+            }
+        }
+    }
+    let k = vm.to_key(key)?
+    let yes: Option<bool> = .Some(true)
+    define(mut vm, target, k, Desc { value: .Some(v), writable: yes, enumerable: yes, configurable: yes })?
+    js.TRUE
+}
+
+/// Whether a native can read descriptor `v`'s fields: none is a JavaScript getter and no proxy
+/// is on its chain, since `get_prop` runs only native getters.
+fn plain_chain(mut vm: js.Vm, v: js.Value) -> bool fails { js.Error } {
+    if !v.is_object() { return true }
+    let names: [str; 6] = ["enumerable", "configurable", "value", "writable", "get", "set"]
+    for name in names {
+        let k = vm.key(name)?
+        match vm.lookup(v, k)? {
+            .Value(_) => (),
+            .Accessor(a) => {
+                let g = vm.obj(a).value
+                if g != js.UNDEFINED && !vm.is_class(g, .Native) { return false }
+            },
+            .Proxy(_) => return false,
+        }
+    }
+    true
+}
+
+/// ValidateAndApplyPropertyDescriptor on `target[k]`, throwing where it fails.
+fn define(mut vm: js.Vm, target: js.Value, k: u32, d: Desc) fails { js.Error } {
+    let class = vm.obj(target).class
+    if class == .Typed {
+        if js.typed.numeric_key(vm, k) is .Some(x) { return define_typed(mut vm, target, x, d)? }
+    }
+    if class == .Array {
+        if vm.array_index(k) is .Some(i) { return define_element(mut vm, target, k, i, d)? }
+        if vm.heap.str_is(k, "length") { return define_length(mut vm, target, d)? }
+    }
+    let current = own(mut vm, target, k)?
+    ordinary(mut vm, target, k, d, current)?
+}
+
+/// ArraySetLength (ECMA-262 10.4.2.4) through a descriptor: the length stays a data property
+/// that is not enumerable or configurable, and a non-writable one stays fixed.
+fn define_length(mut vm: js.Vm, target: js.Value, d: Desc) fails { js.Error } {
+    // ArraySetLength converts the value before it validates the descriptor, so a bad length
+    // throws its RangeError even on a descriptor that is refused.
+    let new_len: Option<u32> = .None
+    if d.value is .Some(v) { new_len = .Some(vm.array_length(v)?) }
+    let o = vm.obj(target)
+    if d.is_accessor() || says(d.configurable, true) || says(d.enumerable, true) { fail refuse(mut vm) }
+    let fixed = o.bits & js.LENGTH_READONLY != 0 || o.lock & js.LOCK_FROZEN != 0
+    if fixed && says(d.writable, true) { fail refuse(mut vm) }
+    if new_len is .Some(len) {
+        if fixed && len != o.b { fail refuse(mut vm) }
+        if !fixed {
+            let done = try vm.set_array_length(target, len, true)
+            if done is .Err(e) {
+                // A shrink that stopped at a fixed element still applies writable: false.
+                if e == .Throw && says(d.writable, false) { fix_length(mut vm, target) }
+                fail e
+            }
+        }
+    }
+    if says(d.writable, false) { fix_length(mut vm, target) }
+}
+
+fn fix_length(mut vm: js.Vm, a: js.Value) { vm.heap.set_bits(a.payload(), vm.obj(a).bits | js.LENGTH_READONLY) }
+
+/// ValidateAndApplyPropertyDescriptor on ordinary property `k` of `target`, which `current`
+/// describes or which does not exist.
+fn ordinary(mut vm: js.Vm, target: js.Value, k: u32, d: Desc, current: Option<Own>) fails { js.Error } {
+    if current.is_none() && vm.obj(target).lock & js.LOCK_CLOSED != 0 { fail vm.throw_type(CLOSED) }
+    let old = current ?? Own { value: js.UNDEFINED, flags: DEFAULTS }
+    if current.is_some() { validate(mut vm, old, d)? }
+    let was_accessor = old.flags & js.PROP_ACCESSOR != 0
+    let flags = old.flags & ~(js.PROP_HIDDEN | js.PROP_NONCONFIG)
+    if !(d.enumerable ?? (old.flags & js.PROP_HIDDEN == 0)) { flags = flags | js.PROP_HIDDEN }
+    if !(d.configurable ?? (old.flags & js.PROP_NONCONFIG == 0)) { flags = flags | js.PROP_NONCONFIG }
+    if d.is_accessor() {
+        flags = flags & ~(js.PROP_READONLY | js.PROP_ACCESSOR | js.PROP_MAPPED)
+        return vm.define_accessor(target, k, d.get, d.set, flags)?
+    }
+    if was_accessor && d.value.is_none() && d.writable.is_none() { return vm.set_own(target, k, old.value, flags)? }
+    flags = flags & ~js.PROP_ACCESSOR
+    let writable = d.writable ?? (!was_accessor && old.flags & js.PROP_READONLY == 0)
+    flags = if writable { flags & ~js.PROP_READONLY } else { flags | js.PROP_READONLY }
+    let value = d.value ?? if was_accessor { js.UNDEFINED } else { old.value }
+    if flags & js.PROP_MAPPED != 0 {
+        let found = vm.find_own(target.payload(), k)
+        assert found.is_some()
+        let i = found ?? 0
+        let p = vm.prop(target.payload(), i)
+        vm.heap.set_value(p.value.payload(), value)
+        if writable { return vm.put_prop(target.payload(), i, js.Prop { flags, ..p }) }
+        flags = flags & ~js.PROP_MAPPED
+    }
+    vm.set_own(target, k, value, flags)?
+}
+
+/// The flags of a property that a descriptor creates: not enumerable, writable, or
+/// configurable unless it says so.
+const DEFAULTS: u32 = js.PROP_HIDDEN | js.PROP_READONLY | js.PROP_NONCONFIG
+
+/// The changes a non-configurable property refuses.
+fn validate(mut vm: js.Vm, old: Own, d: Desc) fails { js.Error } {
+    if old.flags & js.PROP_NONCONFIG == 0 { return }
+    if says(d.configurable, true) || says(d.enumerable, old.flags & js.PROP_HIDDEN != 0) { fail refuse(mut vm) }
+    let was_accessor = old.flags & js.PROP_ACCESSOR != 0
+    if d.is_accessor() != was_accessor && (d.is_accessor() || d.value.is_some() || d.writable.is_some()) {
+        fail refuse(mut vm)
+    }
+    if was_accessor {
+        let acc = vm.obj(old.value)
+        let set = if acc.a == 0 { js.UNDEFINED } else { js.Value.object(acc.a) }
+        if d.get is .Some(g) && g != acc.value { fail refuse(mut vm) }
+        if d.set is .Some(s) && s != set { fail refuse(mut vm) }
+        return
+    }
+    if old.flags & js.PROP_READONLY == 0 { return }
+    if says(d.writable, true) { fail refuse(mut vm) }
+    if d.value is .Some(v) && !vm.same_value(v, old.value) { fail refuse(mut vm) }
+}
+
+fn refuse(mut vm: js.Vm) -> js.Error { vm.throw_type("property is not configurable") }
+
+/// `defineProperty` on array index `i`, whose key is `k`. An element that keeps the default
+/// attributes stays in the element buffer. Any other moves to the property table and leaves a
+/// hole.
+fn define_element(mut vm: js.Vm, target: js.Value, k: u32, i: u32, d: Desc) fails { js.Error } {
+    let o = vm.obj(target)
+    if o.bits & js.INDEXED != 0 && vm.find_own(target.payload(), k).is_some() {
+        let current = own(mut vm, target, k)?
+        return ordinary(mut vm, target, k, d, current)?
+    }
+    let present = i < o.buffered() && vm.element(target, i) != js.HOLE
+    if !present && o.lock & js.LOCK_CLOSED != 0 { fail vm.throw_type(CLOSED) }
+    if i >= o.b && o.bits & js.LENGTH_READONLY != 0 { fail refuse(mut vm) }
+    let old: Option<Own> = .None
+    if present { old = .Some(Own { value: vm.element(target, i), flags: element_flags(o.lock) }) }
+    if old is .Some(cur) { validate(mut vm, cur, d)? }
+    let was_default = old is .Some(cur) && cur.flags == 0
+    let kept = (d.writable ?? was_default) && (d.enumerable ?? was_default) && (d.configurable ?? was_default)
+    if !d.is_accessor() && kept && o.lock == 0 {
+        let v = d.value ?? if present { vm.element(target, i) } else { js.UNDEFINED }
+        return vm.set_index(target, i, v)?
+    }
+    // Publish the length and clear any buffer slot only once the descriptor fits.
+    ordinary(mut vm, target, k, d, old)?
+    if i >= o.b { vm.set_length(target, i + 1) }
+    if present { vm.put_element(target, i, js.HOLE) }
+    vm.heap.set_bits(target.payload(), vm.obj(target).bits | js.INDEXED)
+}
+
+/// [[DefineOwnProperty]] of a typed array for a numeric key (ECMA-262 10.4.5.3): the element
+/// must exist, and the descriptor may only keep it a writable, enumerable, configurable value.
+fn define_typed(mut vm: js.Vm, target: js.Value, x: f64, d: Desc) fails { js.Error } {
+    let .Some(i) = js.typed.valid_index(vm, target, x) else {
+        fail vm.throw_type("out-of-bound index in typed array")
+    }
+    let refused = says(d.configurable, false) || says(d.enumerable, false) || says(d.writable, false)
+    if refused || d.is_accessor() { fail vm.throw_type("invalid descriptor flags") }
+    if d.value is .Some(v) { js.typed.set_numeric(mut vm, target, i.to_f64(), v)? }
+}
+
+/// Closes object `v` and puts `prop_flags` on its properties, for `lock` of its elements.
+fn set_lock(mut vm: js.Vm, v: js.Value, lock: u8, prop_flags: u32) -> js.Value fails { js.Error } {
+    if !v.is_object() { return v }
+    let at = v.payload()
+    let o = vm.obj(v)
+    let elements = false
+    if o.class == .Typed {
+        // Sealing or freezing makes each element non-configurable, which a typed array refuses.
+        let fixed_shared = o.d & js.typed.VIEW_TRACKING == 0 && js.typed.shared(vm, o.value)
+        if !fixed_shared && vm.obj(o.value).d & js.typed.BUFFER_RESIZABLE != 0 {
+            fail vm.throw_type("resizable typed array")
+        }
+        elements = js.typed.length(vm, v) > 0
+    }
+    // SetIntegrityLevel prevents extensions before it tries to change any descriptors.
+    vm.heap.set_lock(at, o.lock | js.LOCK_CLOSED)
+    if elements && prop_flags != 0 { fail vm.throw_type("invalid descriptor flags") }
+    for i in 0..vm.prop_count(at) {
+        let p = vm.prop(at, i)
+        if p.flags & js.PROP_PRIVATE != 0 { continue }
+        if prop_flags & js.PROP_READONLY != 0 && p.flags & js.PROP_MAPPED != 0 {
+            p.value = vm.data_value(p)
+            p.flags = p.flags & ~js.PROP_MAPPED
+        }
+        p.flags = p.flags | prop_flags & js.PROP_NONCONFIG
+        if p.flags & js.PROP_ACCESSOR == 0 { p.flags = p.flags | prop_flags & js.PROP_READONLY }
+        vm.put_prop(at, i, p)
+    }
+    vm.heap.set_lock(at, o.lock | js.LOCK_CLOSED | lock)
+    v
+}
+
+/// Whether `v` is closed and every own property has `flags`: `PROP_NONCONFIG` for sealed,
+/// and `PROP_READONLY` too for frozen, which an accessor needs not have.
+fn locked(vm: js.Vm, v: js.Value, flags: u32) -> bool {
+    if !v.is_object() { return true }
+    let o = vm.obj(v)
+    if o.lock & js.LOCK_CLOSED == 0 { return false }
+    if o.class == .Array && o.b > 0 && element_flags(o.lock) & flags != flags { return false }
+    if o.class == .Typed && js.typed.length(vm, v) > 0 { return false }
+    for i in 0..vm.prop_count(v.payload()) {
+        let p = vm.prop(v.payload(), i)
+        if p.flags & js.PROP_PRIVATE != 0 { continue }
+        let need = if p.flags & js.PROP_ACCESSOR != 0 { flags & ~js.PROP_READONLY } else { flags }
+        if p.flags & need != need { return false }
+    }
+    true
+}
+
+fn set_prototype_of(mut vm: js.Vm, v: js.Value, proto: js.Value) -> js.Value fails { js.Error } {
+    if v.is_nullish() || !proto.is_object() && proto != js.NULL { fail vm.throw_type("not an object") }
+    if v.is_object() { set_proto_of(mut vm, v, proto)? }
+    v
+}
+
+/// Sets the prototype of object `v` to `proto`, an object or null (ECMA-262 OrdinarySetPrototypeOf).
+fn set_proto_of(mut vm: js.Vm, v: js.Value, proto: js.Value) fails { js.Error } {
+    assert proto.is_object() || proto == js.NULL
+    let p = if proto.is_object() { proto.payload() } else { 0 }
+    let o = vm.obj(v)
+    if o.proto == p { return }
+    if v.payload() == vm.realm.object {
+        fail vm.throw_type("'Immutable prototype object 'Object.prototype' cannot have their prototype set'")
+    }
+    if o.lock & js.LOCK_CLOSED != 0 { fail vm.throw_type(CLOSED) }
+    if chain_holds(vm, p, v.payload()) { fail vm.throw_type("circular prototype chain") }
+    vm.heap.set_proto(v.payload(), p)
+}
+
+/// Whether the prototype chain from object `start`, itself included, holds object `want`.
+fn chain_holds(vm: js.Vm, start: u32, want: u32) -> bool {
+    let at = start
+    let depth: u32 = 0
+    while at != 0 && depth < js.MAX_CHAIN {
+        if at == want { return true }
+        at = vm.heap.obj(at).proto
+        depth += 1
+    }
+    false
+}
+
+/// `__defineGetter__` and `__defineSetter__` (ECMA-262 B.2.2.2): an enumerable, configurable
+/// accessor half on `this`.
+fn define_half(mut vm: js.Vm, this: js.Value, key: js.Value, f: js.Value, setter: bool) -> js.Value fails { js.Error } {
+    if this.is_nullish() { fail vm.throw_type(NO_NULLISH) }
+    if !vm.is_callable(f) {
+        fail vm.throw_type(if setter { "Setter must be a function" } else { "Getter must be a function" })
+    }
+    if !this.is_object() { return js.UNDEFINED }
+    if vm.is_proxy(this) { return vm.slow_path(if setter { "defineSetter" } else { "defineGetter" })? }
+    let k = vm.to_key(key)?
+    let d = Desc { enumerable: .Some(true), configurable: .Some(true) }
+    if setter { d.set = .Some(f) } else { d.get = .Some(f) }
+    define(mut vm, this, k, d)?
     js.UNDEFINED
+}
+
+/// `__lookupGetter__` and `__lookupSetter__` (ECMA-262 B.2.2.4): the accessor half that `this`
+/// or its prototypes hold for the key, or undefined.
+fn lookup_half(mut vm: js.Vm, this: js.Value, key: js.Value, setter: bool) -> js.Value fails { js.Error } {
+    if this.is_nullish() { fail vm.throw_type(NO_NULLISH) }
+    if vm.chain_proxy(this).is_some() {
+        return vm.slow_path(if setter { "lookupSetter" } else { "lookupGetter" })?
+    }
+    let k = vm.to_key(key)?
+    let at = if this.is_object() { this } else { js.natives.proto_of(vm, this) }
+    let depth: u32 = 0
+    while at.is_object() && depth < js.MAX_CHAIN {
+        let found = own(mut vm, at, k)?
+        if found is .Some(p) {
+            if p.flags & js.PROP_ACCESSOR == 0 { return js.UNDEFINED }
+            let acc = vm.obj(p.value)
+            if !setter { return acc.value }
+            return if acc.a == 0 { js.UNDEFINED } else { js.Value.object(acc.a) }
+        }
+        at = js.natives.proto_of(vm, at)
+        depth += 1
+    }
+    js.UNDEFINED
+}
+
+fn is_prototype_of(mut vm: js.Vm, this: js.Value, v: js.Value) -> js.Value fails { js.Error } {
+    if !v.is_object() { return js.FALSE }
+    if this.is_nullish() { fail vm.throw_type(NO_NULLISH) }
+    if !this.is_object() { return js.FALSE }
+    js.Value.boolean(chain_holds(vm, vm.obj(v).proto, this.payload()))
+}
+
+fn property_is_enumerable(mut vm: js.Vm, this: js.Value, key: js.Value) -> js.Value fails { js.Error } {
+    if key.is_object() { return vm.slow_path("propertyIsEnumerable")? }
+    let k = vm.to_key(key)?
+    if this.is_nullish() { fail vm.throw_type(NO_NULLISH) }
+    let receiver = if this.is_string() { vm.box(this)? } else { this }
+    if !receiver.is_object() { return js.FALSE }
+    let found = own(mut vm, receiver, k)?
+    js.Value.boolean(found is .Some(p) && p.flags & js.PROP_HIDDEN == 0)
 }

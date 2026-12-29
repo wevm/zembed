@@ -1,0 +1,434 @@
+// Ports the `Array` natives of src/natives.zig at 6818f0cd.
+namespace js.natives
+
+/// Runs a native from `Array.from` to `Array.prototype.flat`.
+fn array_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    match id {
+        // `Array.from` calls its mapping function and the iteration protocol, so it runs in
+        // JavaScript: `from` in builtins.js.
+        js.id.ARRAY_FROM => vm.slow_path("from")?,
+        js.id.ARRAY_OF => {
+            // Another constructor as the receiver, such as a subclass, builds the result in
+            // JavaScript.
+            if !is_native(vm, this, js.id.ARRAY) { return vm.slow_path("arrayOf")? }
+            array_of(mut vm, args)?
+        },
+        js.id.ARRAY_PROTOTYPE_PUSH => push(mut vm, this, args)?,
+        js.id.ARRAY_PROTOTYPE_POP => pop(mut vm, this)?,
+        js.id.ARRAY_PROTOTYPE_SHIFT => shift(mut vm, this)?,
+        js.id.ARRAY_PROTOTYPE_UNSHIFT => unshift(mut vm, this, args)?,
+        js.id.ARRAY_PROTOTYPE_SLICE => array_slice(mut vm, this, args)?,
+        js.id.ARRAY_PROTOTYPE_SPLICE => splice(mut vm, this, args)?,
+        js.id.ARRAY_PROTOTYPE_CONCAT => concat(mut vm, this, args)?,
+        js.id.ARRAY_PROTOTYPE_JOIN => join(mut vm, this, vm.arg(args, 0))?,
+        js.id.ARRAY_PROTOTYPE_TO_STRING => vm.slow_path("arrayToString")?,
+        js.id.ARRAY_PROTOTYPE_REVERSE => reverse(mut vm, this)?,
+        js.id.ARRAY_PROTOTYPE_INDEX_OF => index_of(mut vm, this, vm.arg(args, 0), vm.arg(args, 1))?,
+        js.id.ARRAY_PROTOTYPE_LAST_INDEX_OF => last_index_of(mut vm, this, args)?,
+        js.id.ARRAY_PROTOTYPE_INCLUDES => includes(mut vm, this, vm.arg(args, 0), vm.arg(args, 1))?,
+        js.id.ARRAY_PROTOTYPE_AT => array_at(mut vm, this, vm.arg(args, 0))?,
+        js.id.ARRAY_PROTOTYPE_FILL => fill(mut vm, this, args)?,
+        js.id.ARRAY_PROTOTYPE_KEYS => iterate(mut vm, this, "arrayKeys", 0)?,
+        js.id.ARRAY_PROTOTYPE_VALUES => iterate(mut vm, this, "arrayValues", 1)?,
+        js.id.ARRAY_PROTOTYPE_ENTRIES => iterate(mut vm, this, "arrayEntries", 2)?,
+        _ => {
+            assert id == js.id.ARRAY_PROTOTYPE_FLAT
+            flat(mut vm, this, vm.arg(args, 0))?
+        },
+    }
+}
+
+fn array_ctor(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    if args.n == 1 && vm.arg(args, 0).is_number() {
+        let n = vm.array_length(vm.arg(args, 0))?
+        // `new Array(n)` has length n and no elements.
+        let a = vm.new_array(0)?
+        if n > 0 { vm.set_length(a, n) }
+        return a
+    }
+    array_of(mut vm, args)?
+}
+
+fn array_of(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let a = vm.new_array(args.n)?
+    vm.store_slots(vm.obj(a).a, 0, args.at, args.n)
+    a
+}
+
+/// Whether `v` is a dense array whose prototype is the realm's `Array.prototype`. A subclass's
+/// instance takes the generic path, which reads its `Symbol.species`.
+fn realm_array(vm: js.Vm, v: js.Value) -> bool { vm.dense_array(v) && vm.obj(v).proto == vm.realm.array }
+
+/// Whether a method that writes can work on `this` directly. Locked arrays need the generic
+/// path: a method can make no writes, or fail partway through.
+fn open_array(vm: js.Vm, this: js.Value) -> bool { realm_array(vm, this) && vm.obj(this).lock == 0 }
+
+/// Copies `n` elements from index `from` of the buffer of `src` to index `to` of that of `dst`.
+fn copy_elements(mut vm: js.Vm, dst: js.Value, to: u32, src: js.Value, from: u32, n: u32) {
+    assert to + n <= vm.obj(dst).c
+    assert from + n <= vm.obj(src).c
+    vm.heap.move_bytes(vm.obj(dst).a + 16 + to * 8, vm.obj(src).a + 16 + from * 8, n * 8)
+}
+
+/// Sets the length of dense array `a` to `n`, all of it within the buffer, and returns `n`.
+fn grown(mut vm: js.Vm, a: js.Value, n: u32) -> js.Value {
+    assert n <= vm.obj(a).c
+    vm.heap.set_b(a.payload(), n)
+    js.Value.of_u32(n)
+}
+
+fn push(mut vm: js.Vm, a: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    if !vm.plain_append() || !realm_array(vm, a) { return vm.slow_path("arrayPush")? }
+    let o = vm.obj(a)
+    if o.lock & js.LOCK_CLOSED != 0 {
+        if args.n == 0 { return vm.slow_path("arrayPush")? }
+        fail vm.throw_type("object is not extensible")
+    }
+    if args.n == 1 {
+        vm.array_push(a, vm.arg(args, 0))?
+        return js.Value.of_u32(o.b + 1)
+    }
+    vm.reserve(a, o.b + args.n)?
+    vm.store_slots(vm.obj(a).a, o.b, args.at, args.n)
+    grown(mut vm, a, o.b + args.n)
+}
+
+fn pop(mut vm: js.Vm, a: js.Value) -> js.Value fails { js.Error } {
+    if !realm_array(vm, a) { return vm.slow_path("arrayPop")? }
+    let o = vm.obj(a)
+    if o.lock & js.LOCK_SEALED != 0 {
+        if o.b == 0 { return vm.slow_path("arrayPop")? }
+        fail vm.throw_type("could not delete property")
+    }
+    if o.b == 0 { return js.UNDEFINED }
+    vm.heap.set_b(a.payload(), o.b - 1)
+    vm.heap.value_at(o.a, o.b - 1)
+}
+
+fn shift(mut vm: js.Vm, a: js.Value) -> js.Value fails { js.Error } {
+    if !open_array(vm, a) { return vm.slow_path("arrayShift")? }
+    let n = vm.obj(a).b
+    if n == 0 { return js.UNDEFINED }
+    let first = vm.element(a, 0)
+    copy_elements(mut vm, a, 0, a, 1, n - 1)
+    vm.heap.set_b(a.payload(), n - 1)
+    first
+}
+
+fn unshift(mut vm: js.Vm, a: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    if !vm.plain_append() || !open_array(vm, a) { return vm.slow_path("arrayUnshift")? }
+    let n = vm.obj(a).b
+    vm.reserve(a, n + args.n)?
+    copy_elements(mut vm, a, args.n, a, 0, n)
+    vm.store_slots(vm.obj(a).a, 0, args.at, args.n)
+    grown(mut vm, a, n + args.n)
+}
+
+/// A relative index argument clamped to `[0, len]`, as slice and splice read them.
+pub fn rel_index(mut vm: js.Vm, v: js.Value, len: u32, default: u32) -> u32 fails { js.Error } {
+    if v == js.UNDEFINED { return default }
+    let x = vm.to_number(v)?.trunc()
+    if x.is_nan() { return 0 }
+    let n = len.to_f64()
+    if x >= n { return len }
+    if x >= 0.0 { return x.to_u32() }
+    if n + x <= 0.0 { 0 } else { (n + x).to_u32() }
+}
+
+fn array_slice(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let out = dense_slice(mut vm, this, args)?
+    match out {
+        .Some(a) => a,
+        .None => vm.slow_path("arraySlice")?,
+    }
+}
+
+/// Fast dispatch can copy the slots only when no getter or conversion can run JavaScript.
+pub fn dense_slice(mut vm: js.Vm, a: js.Value, args: js.Args) -> Option<js.Value> fails { js.Error } {
+    if !realm_array(vm, a) || !plain_species(mut vm, a) { return .None }
+    if vm.arg(args, 0).is_object() || vm.arg(args, 1).is_object() { return .None }
+    let len = vm.obj(a).b
+    let from = rel_index(mut vm, vm.arg(args, 0), len, 0)?
+    let to = rel_index(mut vm, vm.arg(args, 1), len, len)?
+    let n = if to > from { to - from } else { 0 }
+    let out = vm.new_array(n)?
+    copy_elements(mut vm, out, 0, a, from, n)
+    .Some(out)
+}
+
+fn splice(mut vm: js.Vm, a: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    if !open_array(vm, a) || !vm.plain_append() || !plain_species(mut vm, a) { return vm.slow_path("arraySplice")? }
+    if vm.arg(args, 0).is_object() || vm.arg(args, 1).is_object() { return vm.slow_path("arraySplice")? }
+    let len = vm.obj(a).b
+    let start = rel_index(mut vm, vm.arg(args, 0), len, 0)?
+    let count = if args.n == 0 { 0 } else { len - start }
+    if args.n > 1 {
+        let x = vm.to_number(vm.arg(args, 1))?.trunc()
+        if x.is_nan() || x < 0.0 {
+            count = 0
+        } else {
+            if x < count.to_f64() { count = x.to_u32() }
+        }
+    }
+    let items = args.from(2)
+    let removed = vm.new_array(count)?
+    vm.reserve(a, len - count + items.n)?
+    copy_elements(mut vm, removed, 0, a, start, count)
+    copy_elements(mut vm, a, start + items.n, a, start + count, len - start - count)
+    vm.store_slots(vm.obj(a).a, start, items.at, items.n)
+    vm.heap.set_b(a.payload(), len - count + items.n)
+    removed
+}
+
+/// Whether concat copies array `v`'s slots as they are, and fill writes them: a realm array
+/// without attributed elements. ECMA-262 reads and writes a hole through the prototype chain,
+/// so the caller also checks the prototypes for elements.
+fn slot_copy(vm: js.Vm, v: js.Value) -> bool {
+    if !v.is_object() { return false }
+    let o = vm.obj(v)
+    o.class == .Array && o.proto == vm.realm.array && o.bits & (js.INDEXED | js.LENGTH_READONLY) == 0
+}
+
+/// Whether `concat` on `this` and `args` observes nothing of JavaScript: `this` and each
+/// object argument are realm arrays with no own named properties, `Array.prototype` keeps the
+/// realm's Array with its native species, and no prototype holds `Symbol.isConcatSpreadable`
+/// (ECMA-262 23.1.3.2, ArraySpeciesCreate and IsConcatSpreadable).
+fn concat_plain(mut vm: js.Vm, this: js.Value, args: js.Args) -> bool fails { js.Error } {
+    if !slot_copy(vm, this) || vm.obj(this).count != 0 { return false }
+    for i in 0..args.n {
+        let v = vm.arg(args, i)
+        if !v.is_object() { continue }
+        if !slot_copy(vm, v) || vm.obj(v).count != 0 { return false }
+    }
+    // A hole reads through the prototypes, so they must hold no element for it to stay one.
+    // Not every hole sets the `HOLEY` bit, so the check runs for every array.
+    if proto_has_index(vm, vm.realm.array) || proto_has_index(vm, vm.realm.object) { return false }
+    if vm.heap.obj(vm.realm.array).proto != vm.realm.object { return false }
+    if !plain_species(mut vm, this) { return false }
+    assert vm.realm.sym_is_concat_spreadable != 0
+    let spread = vm.lookup(this, vm.realm.sym_is_concat_spreadable)?
+    spread is .Value(v) && v == js.UNDEFINED
+}
+
+/// ArraySpeciesCreate can allocate directly only for the realm's original species.
+fn plain_species(mut vm: js.Vm, this: js.Value) -> bool {
+    assert vm.is_class(this, .Array)
+    assert vm.obj(this).proto == vm.realm.array
+    if vm.obj(this).count != 0 { return false }
+    // Cache the slot, never its value. This avoids allocating a constructor key per slice.
+    let proto = vm.realm.array
+    let n = vm.prop_count(proto)
+    let slot = js.own_slot(proto, n).to_u64()
+    let i = vm.own_cache[slot]
+    if i >= n || !vm.heap.str_is(vm.prop(proto, i).key, "constructor") {
+        i = 0
+        while i < n && !vm.heap.str_is(vm.prop(proto, i).key, "constructor") { i += 1 }
+        if i == n { return false }
+        vm.own_cache[slot] = i
+    }
+    let p = vm.prop(proto, i)
+    if p.flags & (js.PROP_PRIVATE | js.PROP_ACCESSOR) != 0 { return false }
+    if !is_native(vm, p.value, js.id.ARRAY) { return false }
+    let at = p.value.payload()
+    let .Some(j) = vm.find_own(at, vm.realm.sym_species) else { return false }
+    let species = vm.prop(at, j)
+    species.flags & js.PROP_ACCESSOR != 0
+        && is_native(vm, vm.obj(species.value).value, js.id.SPECIES_GET_SYM_SPECIES)
+}
+
+/// Whether prototype object `at` has an own property whose key is an array index. An array,
+/// as `Array.prototype` is, keeps its elements apart from its properties.
+fn proto_has_index(vm: js.Vm, at: u32) -> bool {
+    assert at != 0
+    let o = vm.heap.obj(at)
+    if o.class == .Array {
+        if o.bits & js.INDEXED != 0 { return true }
+        for i in 0..o.buffered() {
+            if vm.heap.value_at(o.a, i) != js.HOLE { return true }
+        }
+    }
+    for i in 0..vm.prop_count(at) {
+        let p = vm.prop(at, i)
+        if p.flags & js.PROP_PRIVATE != 0 { continue }
+        if vm.array_index(p.key).is_some() { return true }
+    }
+    false
+}
+
+fn concat(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    if !concat_plain(mut vm, this, args)? { return vm.slow_path("arrayConcat")? }
+    let total = vm.obj(this).b.to_u64()
+    let holey = vm.obj(this).bits & js.HOLEY != 0
+    for i in 0..args.n {
+        let v = vm.arg(args, i)
+        if v.is_object() {
+            holey = holey || vm.obj(v).bits & js.HOLEY != 0
+            total += vm.obj(v).b.to_u64()
+        } else {
+            total += 1
+        }
+    }
+    if total > 0xFFFF_FFFF { fail vm.throw_range("invalid array length") }
+    let out = vm.new_array(if holey { 0 } else { total.to_u32() })?
+    if holey && total > 0 { vm.set_length(out, total.to_u32()) }
+    let at: u32 = 0
+    for i in 0..args.n + 1 {
+        let v = if i == 0 { this } else { vm.arg(args, i - 1) }
+        if !v.is_object() {
+            vm.set_index(out, at, v)?
+            at += 1
+            continue
+        }
+        let n = vm.buffered(v)
+        if holey {
+            for j in 0..n {
+                let item = vm.element(v, j)
+                if item != js.HOLE { vm.set_index(out, at + j, item)? }
+            }
+        } else {
+            copy_elements(mut vm, out, at, v, 0, n)
+        }
+        at += vm.obj(v).b
+    }
+    assert at == total
+    out
+}
+
+fn join(mut vm: js.Vm, a: js.Value, by: js.Value) -> js.Value fails { js.Error } {
+    if !realm_array(vm, a) { return vm.slow_path("join")? }
+    for i in 0..vm.buffered(a) {
+        if vm.needs_js(vm.element(a, i))? { return vm.slow_path("join")? }
+    }
+    let sep = if by == js.UNDEFINED { vm.key(",")? } else { vm.to_str(by)? }
+    let s = vm.join_array(a, sep)?
+    js.Value.string(s)
+}
+
+fn reverse(mut vm: js.Vm, a: js.Value) -> js.Value fails { js.Error } {
+    if !open_array(vm, a) { return vm.slow_path("arrayReverse")? }
+    let cell = vm.obj(a).a
+    let n = vm.buffered(a)
+    for i in 0..n / 2 {
+        let v = vm.heap.value_at(cell, i)
+        vm.heap.put_value(cell, i, vm.heap.value_at(cell, n - 1 - i))
+        vm.heap.put_value(cell, n - 1 - i, v)
+    }
+    a
+}
+
+const NOT_FOUND: js.Value = js.Value { raw: 0xBFF0_0000_0000_0000 }
+
+fn index_of(mut vm: js.Vm, a: js.Value, x: js.Value, from: js.Value) -> js.Value fails { js.Error } {
+    if !realm_array(vm, a) { return vm.slow_path("arrayIndexOf")? }
+    let len = vm.obj(a).b
+    if len == 0 { return NOT_FOUND }
+    if from.is_object() { return vm.slow_path("arrayIndexOf")? }
+    let start = rel_index(mut vm, from, len, 0)?
+    let cell = vm.obj(a).a
+    for i in start..len {
+        if vm.strict_equals(vm.heap.value_at(cell, i), x) { return js.Value.of_u32(i) }
+    }
+    NOT_FOUND
+}
+
+/// `lastIndexOf(x, from)`: a `from` that is present, even undefined, starts the search there.
+fn last_index_of(mut vm: js.Vm, a: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    if !realm_array(vm, a) { return vm.slow_path("arrayLastIndexOf")? }
+    let len = vm.obj(a).b.to_f64()
+    if len == 0.0 { return NOT_FOUND }
+    if vm.arg(args, 1).is_object() { return vm.slow_path("arrayLastIndexOf")? }
+    let n = len - 1.0
+    if args.n > 1 {
+        let x = vm.to_number(vm.arg(args, 1))?
+        n = if x.is_nan() { 0.0 } else { x.trunc() }
+    }
+    let start = if n >= 0.0 { std.num.min(n, len - 1.0) } else { len + n }
+    if start < 0.0 { return NOT_FOUND }
+    let cell = vm.obj(a).a
+    let i = (start + 1.0).to_u32()
+    while i > 0 {
+        i -= 1
+        if vm.strict_equals(vm.heap.value_at(cell, i), vm.arg(args, 0)) { return js.Value.of_u32(i) }
+    }
+    NOT_FOUND
+}
+
+fn includes(mut vm: js.Vm, a: js.Value, x: js.Value, from: js.Value) -> js.Value fails { js.Error } {
+    if !realm_array(vm, a) { return vm.slow_path("arrayIncludes")? }
+    let len = vm.obj(a).b
+    if len == 0 { return js.FALSE }
+    if from.is_object() { return vm.slow_path("arrayIncludes")? }
+    let start = rel_index(mut vm, from, len, 0)?
+    let cell = vm.obj(a).a
+    for i in start..len {
+        if vm.same_value_zero(vm.heap.value_at(cell, i), x) { return js.TRUE }
+    }
+    js.FALSE
+}
+
+fn array_at(mut vm: js.Vm, a: js.Value, i: js.Value) -> js.Value fails { js.Error } {
+    if !realm_array(vm, a) { return vm.slow_path("arrayAt")? }
+    if i.is_object() { return vm.slow_path("arrayAt")? }
+    let len = vm.obj(a).b.to_f64()
+    let x = vm.to_number(i)?.trunc()
+    if x.is_nan() { x = 0.0 }
+    if x < 0.0 { x = x + len }
+    if x < 0.0 || x >= len { return js.UNDEFINED }
+    vm.element(a, x.to_u32())
+}
+
+fn fill(mut vm: js.Vm, a: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    // A holey array without attributed elements fills its slots, as `new Array(n).fill(v)` does.
+    let plain = slot_copy(vm, a) && vm.obj(a).lock == 0 && vm.plain_append()
+    if !plain || vm.arg(args, 1).is_object() || vm.arg(args, 2).is_object() { return vm.slow_path("arrayFill")? }
+    let len = vm.obj(a).b
+    let from = rel_index(mut vm, vm.arg(args, 1), len, 0)?
+    let to = rel_index(mut vm, vm.arg(args, 2), len, len)?
+    if to > from {
+        if from > vm.obj(a).c { return vm.slow_path("arrayFill")? }
+        vm.reserve(a, to)?
+        vm.heap.fill_values(vm.obj(a).a, from, to, vm.arg(args, 0))
+    }
+    vm.settle_holes(a)
+    a
+}
+
+/// Both native iterator kinds check the live length at each step.
+fn native_source(vm: js.Vm, v: js.Value) -> bool {
+    if !v.is_object() { return false }
+    let o = vm.obj(v)
+    o.class == .Typed || o.class == .Array && o.bits & js.HAS_ACCESSOR == 0
+}
+
+fn iterate(mut vm: js.Vm, this: js.Value, slow: [u8], mode: u32) -> js.Value fails { js.Error } {
+    if !native_source(vm, this) { return vm.slow_path(slow)? }
+    js.iter.new_iter(mut vm, this, mode)?
+}
+
+fn flat(mut vm: js.Vm, a: js.Value, levels: js.Value) -> js.Value fails { js.Error } {
+    if !realm_array(vm, a) || !plain_species(mut vm, a) || levels.is_object() { return vm.slow_path("arrayFlat")? }
+    let d: f64 = 1.0
+    if levels != js.UNDEFINED { d = vm.to_number(levels)?.trunc() }
+    if d > 32.0 { return vm.slow_path("arrayFlat")? }
+    let depth = if d > 0.0 { d.to_u32() } else { 0 }
+    let current = a
+    while depth > 0 {
+        depth -= 1
+        let out = vm.new_array(0)?
+        let nested = false
+        for i in 0..vm.obj(current).b {
+            let e = vm.element(current, i)
+            if vm.is_proxy(e) { return vm.slow_path("arrayFlat")? }
+            if !vm.is_class(e, .Array) {
+                vm.array_push(out, e)?
+                continue
+            }
+            if !vm.dense_array(e) { return vm.slow_path("arrayFlat")? }
+            nested = true
+            for j in 0..vm.obj(e).b { vm.array_push(out, vm.element(e, j))? }
+        }
+        current = out
+        if !nested { break }
+    }
+    if current == a { array_slice(mut vm, a, js.NO_ARGS)? } else { current }
+}

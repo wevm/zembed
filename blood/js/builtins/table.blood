@@ -502,6 +502,41 @@ const LENS: [u8; 472] = [
     1, 1, 2, 2, 1, 3, 1, 3, 3, 1, 1, 1, 1, 6, 2, 2, 3, 1, 1, 1, 2, 1,
 ]
 
+/// For each native, 1 plus its index in `PROXY_PATHS`, or 0.
+const PROXY_SLOTS: [u8; 472] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 5, 6, 7, 0, 8, 0, 10, 14, 0, 0, 21, 23,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 4, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 0, 0, 0, 0, 9, 13, 15, 16, 12,
+    17, 18, 19, 20, 24, 0, 0, 0, 0, 0, 0, 22, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]
+
+/// The bit of each native that has a [[Construct]], outside the allocation path of every `new`.
+const CONSTRUCTORS: [u32; 15] = [
+    0xFE080008, 0x1077FFFF, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00400000, 0x00000000, 0x08000000, 0x40000000, 0x20008000,
+    0xFFE00000, 0x00000081, 0x00000000,
+]
+
+/// The index in `PROXY_PATHS` of native `id`, plus 1, or 0.
+@inline
+pub fn proxy_slot(id: u32) -> u8 { PROXY_SLOTS[id.to_u64()] }
+
+/// Whether native `id` constructs: its path is a global name, or names an intrinsic such as
+/// `%GeneratorFunction` without the closing `%`.
+pub fn constructs(id: u32) -> bool { CONSTRUCTORS[(id / 32).to_u64()] >> id % 32 & 1 != 0 }
+
 /// The path of native `id`, or an empty text for a native without one.
 pub fn path_of(id: u32) -> str { PATHS[id.to_u64()].clone() }
 
@@ -510,7 +545,7 @@ pub fn len_of(id: u32) -> u32 { LENS[id.to_u64()].to_u32() }
 /// Runs native `id`, which sits past the specials.
 @inline(never)
 pub fn run_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
-    if id < 19 { return js.builtins.own_native(mut vm, id, args)? }
+    if id < 19 { return js.builtins.own_native(mut vm, id, this, args)? }
     if id < 25 { return js.bigint.native(mut vm, id, this, args)? }
     if id < 246 { return js.natives.native(mut vm, id, this, args)? }
     if id < 303 { return js.strings.native(mut vm, id, this, args)? }

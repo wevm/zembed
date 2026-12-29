@@ -1,0 +1,307 @@
+// Ports the merge sort of src/natives.zig at 6818f0cd.
+//
+// `builtins.js`'s `mergeSort` drives a stable bottom-up merge sort with `sort_step`. A state
+// array holds `SORT_HEAD` registers and then a buffer as long as the items. Each pass merges
+// between the items and that buffer. No native calls back into the interpreter.
+namespace js.natives
+
+/// The slots of a sort's state array before its buffer: the operands of the pending
+/// comparison, the merge's registers, and the items array.
+const SORT_A: u32 = 0
+const SORT_B: u32 = 1
+const SORT_REGS: u32 = 2
+const SORT_ITEMS: u32 = 11
+const SORT_HEAD: u32 = 12
+
+/// The merge's registers in slot order from `SORT_REGS`: the width of a run, the bounds of the
+/// two runs, the next item of each and of the destination, which side the items lie on, and
+/// whether a comparison's result is due.
+@derive(Copy)
+struct Merge { width: u32, lo: u32, mid: u32, hi: u32, i: u32, j: u32, k: u32, from: u32, pending: u32 }
+
+/// `__intrinsics.reserve(list, source)`: room in `builtins.js`'s own array `list` for the
+/// elements of `source` when it is a dense array, whose buffer holds that many values, so the
+/// appends that follow grow `list` once. A sparse array, whose holes the copy skips, a proxy,
+/// or any other value reserves nothing, and `list`'s length and contents stay as they were.
+fn reserve_room(mut vm: js.Vm, list: js.Value, source: js.Value) -> js.Value fails { js.Error } {
+    assert vm.is_class(list, .Array)
+    if vm.dense_array(source) { vm.reserve(list, vm.obj(list).b + vm.obj(source).b)? }
+    js.UNDEFINED
+}
+
+/// `__intrinsics.sortStart(items)`: the state of a sort of the dense array `items`.
+fn sort_start(mut vm: js.Vm, items: js.Value) -> js.Value fails { js.Error } {
+    assert vm.is_class(items, .Array)
+    let n = vm.obj(items).b
+    // `new_array` refuses a length past its bound, so `n` stays far below 2^32.
+    let st = vm.new_array(SORT_HEAD + n)?
+    assert vm.buffered(items) == n
+    vm.put_element(st, SORT_ITEMS, items)
+    let one = std.num.min(n, 1)
+    let first = Merge { width: 1, lo: 0, mid: one, hi: std.num.min(n, 2), i: 0, j: one, k: 0, from: 0, pending: 0 }
+    save_merge(mut vm, vm.obj(st).a, first)
+    st
+}
+
+fn save_merge(mut vm: js.Vm, cells: u32, m: Merge) {
+    let regs: [u32; 9] = [m.width, m.lo, m.mid, m.hi, m.i, m.j, m.k, m.from, m.pending]
+    for i: u32 in 0..9 { vm.heap.put_value(cells, SORT_REGS + i, js.Value.of_u32(regs[i.to_u64()])) }
+}
+
+fn sort_reg(vm: js.Vm, cells: u32, i: u32) -> u32 { vm.heap.value_at(cells, SORT_REGS + i).as_number().to_u32() }
+
+fn load_merge(vm: js.Vm, cells: u32) -> Merge {
+    Merge {
+        width: sort_reg(vm, cells, 0),
+        lo: sort_reg(vm, cells, 1),
+        mid: sort_reg(vm, cells, 2),
+        hi: sort_reg(vm, cells, 3),
+        i: sort_reg(vm, cells, 4),
+        j: sort_reg(vm, cells, 5),
+        k: sort_reg(vm, cells, 6),
+        from: sort_reg(vm, cells, 7),
+        pending: sort_reg(vm, cells, 8),
+    }
+}
+
+/// `__intrinsics.sortStep(state, r)`: applies `r`, the pending comparison's result as a
+/// number, then merges until the next comparison that needs JavaScript. It returns true with
+/// the operands in slots 0 and 1, or false once sorted, with the array cut to the sorted items.
+/// A negative `r` takes the right operand first (ECMA-262 23.1.3.30.2), and NaN orders as 0.
+fn sort_step(mut vm: js.Vm, st: js.Value, r: js.Value) -> js.Value {
+    assert vm.is_class(st, .Array)
+    assert vm.buffered(st) >= SORT_HEAD
+    let n = vm.buffered(st) - SORT_HEAD
+    let cells = vm.obj(st).a
+    // A collection between steps may move the items, so their cells are read on each step.
+    let items = vm.element(st, SORT_ITEMS)
+    assert vm.buffered(items) == n
+    let m = load_merge(vm, cells)
+    // Byte offsets of the two sides' first values.
+    let src = vm.obj(items).a + 16
+    let dst = cells + 16 + SORT_HEAD * 8
+    if m.from != 0 { std.mem.swap(mut src, mut dst) }
+    // Below SORT_HEAD the last comparison's registers survive past the new length, in
+    // snapshot bytes. Leave short sorts and the rest of a declined sort to mergeSort.
+    let cmp: Option<SortCompare> = .None
+    if m.pending == 0 && n >= SORT_HEAD { cmp = sort_compare(vm) }
+    while m.width < n {
+        while m.i < m.mid && m.j < m.hi {
+            let left = js.Value { raw: vm.heap.u64_at(src + m.i * 8) }
+            let right = js.Value { raw: vm.heap.u64_at(src + m.j * 8) }
+            let before = false
+            if cmp is .Some(c) {
+                let .Some(first) = right_first(mut vm, c, right, left) else { break }
+                before = first
+            } else {
+                if m.pending == 0 { break }
+                m.pending = 0
+                before = r.is_number() && r.as_number() < 0.0
+            }
+            if before { m.j += 1 } else { m.i += 1 }
+            vm.heap.put_u64(dst + m.k * 8, if before { right.raw } else { left.raw })
+            m.k += 1
+        }
+        if m.i < m.mid && m.j < m.hi {
+            // Save the pending pair and the registers before a comparator that might collect.
+            vm.heap.put_value(cells, SORT_A, js.Value { raw: vm.heap.u64_at(src + m.j * 8) })
+            vm.heap.put_value(cells, SORT_B, js.Value { raw: vm.heap.u64_at(src + m.i * 8) })
+            m.pending = 1
+            save_merge(mut vm, cells, m)
+            return js.TRUE
+        }
+        // At most one run has a tail, and the other buffer holds its destination.
+        let tail = if m.i < m.mid { m.i } else { m.j }
+        let end = if m.i < m.mid { m.mid } else { m.hi }
+        assert end - tail == m.hi - m.k
+        vm.heap.move_bytes(dst + m.k * 8, src + tail * 8, (end - tail) * 8)
+        m.lo = m.hi
+        if m.lo >= n {
+            // The pass is done: the buffer becomes the source of the next, twice as wide.
+            m.from = 1 - m.from
+            std.mem.swap(mut src, mut dst)
+            m.width = m.width * 2
+            m.lo = 0
+        }
+        m.mid = std.num.min(m.lo + m.width, n)
+        m.hi = std.num.min(m.lo + m.width * 2, n)
+        m.i = m.lo
+        m.j = m.mid
+        m.k = m.lo
+    }
+    // The sorted items move to the front, which lies before the buffer or in another array.
+    vm.heap.move_bytes(cells + 16, src, n * 8)
+    vm.heap.set_b(st.payload(), n)
+    js.FALSE
+}
+
+/// The pure numeric part of a comparator. Nothing here allocates or calls JavaScript.
+/// An unsupported operation, even halfway through a comparison, leaves its pair and fuel
+/// untouched for `mergeSort`. The bytecode and constants last only until this native returns.
+@derive(Copy)
+struct SortCompare {
+    /// The comparator's bytecode in the heap, and its length.
+    at: u32
+    len: u32
+    consts: u32
+    /// The stack index of the locals of `mergeSort`.
+    locals: u32
+    cost: u32
+    /// The comparator returns the difference of its arguments.
+    difference: bool
+}
+
+/// The most values a comparator's stack holds.
+const SORT_DEPTH: u32 = 8
+
+/// The comparator that the running `mergeSort` holds, when it may be a pure one.
+fn sort_compare(vm: js.Vm) -> Option<SortCompare> {
+    // Only builtins.js's mergeSort(items, cmp) can call this intrinsic. Its other slots
+    // hold st, r and x. The comparator and sortStep both take two arguments.
+    let f = vm.frame()
+    let caller = vm.heap.code(f.code)
+    if caller.source != 0 || caller.nparams != 2 || caller.nslots != 5 { return .None }
+    assert vm.sp == f.base + 5 + 3
+    let cmp = vm.at(f.base + 1)
+    if !vm.is_class(cmp, .Closure) { return .None }
+    let c = vm.heap.code(vm.obj(cmp).a)
+    if c.flags & ~(js.CODE_ARROW | js.CODE_METHOD | js.CODE_NAMED) != 0 { return .None }
+    if c.nparams != 2 || c.stack > SORT_DEPTH { return .None }
+    if vm.fp.to_u64() >= vm.frames.len() { return .None }
+    if vm.sp - 2 + c.nslots.to_u32() + c.stack + 16 >= vm.stack_len { return .None }
+    let len = vm.heap.cell_len(c.code)
+    if len > 96 { return .None }
+    // From one sortStep call to the next, the number path takes every poll in the
+    // loop. The skipped `+x` arm and the return contain no calls or jumps.
+    let body = vm.heap.used(caller.code)
+    let pc = f.pc
+    let cost: u32 = 0
+    while pc.to_u64() < body.len() {
+        let op = js.op_of(body[pc.to_u64()])
+        if op.polls() { cost += 1 }
+        pc += op.size()
+    }
+    assert cost >= 2
+    let bytes = vm.heap.used(c.code)
+    let difference = len >= 8
+        && js.op_of(bytes[0]) == .RegPair
+        && js.read_u16(bytes, 1) == 0
+        && js.read_u16(bytes, 4) == 1
+        && js.op_of(bytes[6]) == .Sub
+        && js.op_of(bytes[7]) == .Ret
+    .Some(SortCompare { at: c.code + 16, len, consts: c.consts, locals: f.base, cost, difference })
+}
+
+/// Whether the right operand `a` comes before the left one `b`, or none when JavaScript decides.
+@inline
+fn right_first(mut vm: js.Vm, c: SortCompare, a: js.Value, b: js.Value) -> Option<bool> {
+    if !c.difference || !a.is_number() || !b.is_number() { return compare(mut vm, c, a, b) }
+    if vm.fuel < c.cost.to_u64() { return .None }
+    .Some(finish(mut vm, c, c.cost, a.as_number() - b.as_number()))
+}
+
+/// Charges a comparison and leaves its result where `mergeSort` keeps it.
+@inline
+fn finish(mut vm: js.Vm, c: SortCompare, cost: u32, x: f64) -> bool {
+    vm.fuel -= cost.to_u64()
+    let r = js.Value.number(x)
+    vm.put(c.locals + 3, r)
+    vm.put(c.locals + 4, r)
+    x < 0.0
+}
+
+/// Only an own data property of a plain object can skip the interpreter's lookup.
+fn sort_field(mut vm: js.Vm, v: js.Value, k: u32) -> js.Value {
+    if !v.is_object() { return js.HOLE }
+    let o = vm.obj(v)
+    if o.class != .Plain || o.bits & js.IS_ARGUMENTS != 0 { return js.HOLE }
+    let n = vm.prop_count(v.payload())
+    let i = vm.own_cache[js.own_slot(k, o.count).to_u64()]
+    if i >= n || vm.heap.prop(o.props, i).key != k {
+        let .Some(found) = vm.find_own(v.payload(), k) else { return js.HOLE }
+        i = found
+    }
+    let p = vm.heap.prop(o.props, i)
+    if p.flags & (js.PROP_ACCESSOR | js.PROP_PRIVATE) != 0 { js.HOLE } else { p.value }
+}
+
+/// Runs the comparator on `a` and `b`: whether its result is negative, or none for a step it
+/// leaves to the interpreter.
+fn compare(mut vm: js.Vm, c: SortCompare, a: js.Value, b: js.Value) -> Option<bool> {
+    let stack: [f64; 9] = [0.0; 9]
+    let sp: u64 = 0
+    let pc: u32 = 0
+    let cost = c.cost
+    // Only forward branches over tie breakers. Each step consumes at least one byte.
+    while pc < c.len {
+        let op = js.op_of(vm.heap.bytes[(c.at + pc).to_u64()])
+        let at = (c.at + pc + 1).to_u64()
+        pc += op.size()
+        match op {
+            .RegMath => {
+                let x = vm.heap.bytes[at]
+                let y = vm.heap.bytes[at + 1]
+                if x > 1 || y > 1 || !a.is_number() || !b.is_number() { return .None }
+                let left = if x == 0 { a.as_number() } else { b.as_number() }
+                let right = if y == 0 { a.as_number() } else { b.as_number() }
+                let .Some(z) = arithmetic(js.op_of(vm.heap.bytes[at + 2]), left, right) else { return .None }
+                stack[sp] = z
+                sp += 1
+            },
+            .GetLoc | .RegPair => {
+                let slot = std.bytes.load_u16_le(vm.heap.bytes, at)
+                if slot > 1 { return .None }
+                let v = if slot == 0 { a } else { b }
+                if pc < c.len && js.op_of(vm.heap.bytes[(c.at + pc).to_u64()]) == .GetField {
+                    let i = std.bytes.load_u16_le(vm.heap.bytes, (c.at + pc + 1).to_u64())
+                    v = sort_field(mut vm, v, vm.heap.value_at(c.consts, i.to_u32()).payload())
+                    pc += js.Op.GetField.size()
+                }
+                if !v.is_number() { return .None }
+                stack[sp] = v.as_number()
+                sp += 1
+            },
+            .PushI8 => {
+                stack[sp] = vm.heap.bytes[at].to_i8().to_f64()
+                sp += 1
+            },
+            .PushConst => {
+                let v = vm.heap.value_at(c.consts, std.bytes.load_u16_le(vm.heap.bytes, at).to_u32())
+                if !v.is_number() { return .None }
+                stack[sp] = v.as_number()
+                sp += 1
+            },
+            .Add | .Sub | .Mul | .Div | .Mod => {
+                let .Some(z) = arithmetic(op, stack[sp - 2], stack[sp - 1]) else { return .None }
+                stack[sp - 2] = z
+                sp -= 1
+            },
+            .JumpTrueKeep => {
+                let delta = std.bytes.load_i32_le(vm.heap.bytes, at)
+                if delta < 0 { return .None }
+                let x = stack[sp - 1]
+                if x != 0.0 && !x.is_nan() { pc += delta.to_u32() }
+                cost += 1
+            },
+            .Pop => sp -= 1,
+            .Ret => {
+                if vm.fuel < cost.to_u64() { return .None }
+                return .Some(finish(mut vm, c, cost, stack[sp - 1]))
+            },
+            _ => return .None,
+        }
+    }
+    .None
+}
+
+/// The result of arithmetic operation `op`, or none for another one.
+fn arithmetic(op: js.Op, x: f64, y: f64) -> Option<f64> {
+    match op {
+        .Add => .Some(x + y),
+        .Sub => .Some(x - y),
+        .Mul => .Some(x * y),
+        .Div => .Some(x / y),
+        .Mod => .Some(js.ops.numeric(.Mod, x, y)),
+        _ => .None,
+    }
+}
