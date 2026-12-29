@@ -253,8 +253,10 @@ fn index_cell(mut vm: js.Vm, c: js.Value) -> u32 {
     let slots = entry_room(vm, o) * 2
     assert slots & (slots - 1) == 0
     if o.d != 0 && o.d % 16 == 0 && o.d.to_u64() + 16 <= vm.heap.top.to_u64() {
-        let h = vm.heap.header(o.d)
-        if h.kind == js.KIND_RAW && h.flags == js.RAW_BYTES && h.size == 16 + slots * 4 { return o.d }
+        // The header's first word without its mark: the kind, the flags and the size.
+        let head = vm.heap.u64_at(o.d) & 0xFFFF_FFFF_0000_FFFF
+        let want = js.KIND_RAW.to_u64() | js.RAW_BYTES.to_u64() << 8 | (16 + slots * 4).to_u64() << 32
+        if head == want { return o.d }
     }
     let cell = vm.heap.raw_cell(js.RAW_BYTES, slots * 4) catch {
         _ => return 0,

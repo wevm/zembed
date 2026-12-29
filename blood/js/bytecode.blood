@@ -490,12 +490,33 @@ const INFOS: [Info; 186] = [
     Info { op: .StrictSet, format: .None, size: 1, pop: 3, push: 1 },
 ]
 
+/// The opcode and the size of each byte, one per entry, for loops that decode bytes.
+const OPS: [Op; 186] = opcodes()
+const SIZES: [u8; 186] = sizes()
+
+priv fn opcodes() -> [Op; 186] {
+    let all: [Op; 186] = [Op.Debugger; 186]
+    for i in 0..186u64 { all[i] = INFOS[i].op }
+    all
+}
+
+priv fn sizes() -> [u8; 186] {
+    let all: [u8; 186] = [0; 186]
+    for i in 0..186u64 { all[i] = INFOS[i].size }
+    all
+}
+
 /// The opcode of byte `b`. The compiler and the snapshot validator admit no byte past the last
 /// opcode, and a byte past it traps.
-@inline
-pub fn op_of(b: u8) -> Op { INFOS[b.to_u64()].op }
+@inline(always)
+pub fn op_of(b: u8) -> Op { OPS[b.to_u64()] }
 
-@inline
+/// The bytes of the instruction that starts with byte `b`. After `op_of`, it need not wait for the
+/// opcode that load returns, as `Op.size` does.
+@inline(always)
+pub fn size_of(b: u8) -> u32 { SIZES[b.to_u64()].to_u32() }
+
+@inline(always)
 pub fn Op.byte(op: Op) -> u8 { op.tag().to_u8() }
 
 @inline(always)
@@ -508,8 +529,8 @@ pub fn Op.polls(op: Op) -> bool { op.info().polls }
 @inline(always)
 pub fn Op.format(op: Op) -> Format { op.info().format }
 
-@inline
-pub fn Op.size(op: Op) -> u32 { op.info().size.to_u32() }
+@inline(always)
+pub fn Op.size(op: Op) -> u32 { SIZES[op.tag()].to_u32() }
 
 @inline(always)
 pub fn read_u16(code: [u8], at: u32) -> u16 { std.bytes.load_u16_le(code, at.to_u64()) }

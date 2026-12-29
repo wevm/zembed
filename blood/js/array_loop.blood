@@ -77,7 +77,7 @@ priv fn predicate(mut vm: js.Vm, first: u32, captures: [js.Value], input: js.Val
         while pc < end && !called {
             let op = js.op_of(byte(vm, pc))
             let at = pc + 1
-            pc += op.size()
+            pc += js.size_of(byte(vm, pc))
             match op {
                 .GetLoc | .GetCap | .PushI8 | .PushConst => {
                     let v = js.UNDEFINED
