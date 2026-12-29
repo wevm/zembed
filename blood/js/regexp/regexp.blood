@@ -1,42 +1,100 @@
-// Stub of the port of src/regexp.zig at 6818f0cd.
+// Stub of the port of src/regexp.zig at 6818f0cd. js/strings calls each function here.
 namespace js.regexp
 
-@derive(Copy)
+/// The flags of a regular expression, one bit each in the order of `parse_flags`.
+@derive(Copy, Eq)
 pub struct Flags { bits: u8 }
 
+pub const GLOBAL: u8 = 1
+pub const IGNORE_CASE: u8 = 2
+pub const MULTILINE: u8 = 4
+pub const DOT_ALL: u8 = 8
+pub const UNICODE: u8 = 16
+pub const STICKY: u8 = 32
+pub const HAS_INDICES: u8 = 64
+pub const UNICODE_SETS: u8 = 128
+
+/// Whether one of the flags in `mask` is set.
+@inline
+pub fn Flags.has(f: Flags, mask: u8) -> bool { f.bits & mask != 0 }
+
+/// The outcome of `exec`.
+@derive(Copy, Eq, Show)
 pub enum Exec { Match, NoMatch, OutOfScratch, OutOfSteps }
 
-/// Compiled leads and scratch that repeated matches of one program share.
-pub struct Cache { program: u32, epoch: u32 }
+/// The repetition bounds of a program that is one greedy repetition of a character test, as
+/// `/\d+/`, whose match from a start is the run of bytes of `First.set` there, capped at `max`.
+@derive(Copy, Eq)
+pub struct Span { min: u32, max: u32 }
 
+/// What a match must start with: a byte of `set`, bit `b & 63` of word `b >> 6`, and when
+/// `word_start` holds, no word byte before it.
+@derive(Copy)
+pub struct First { set: [u64; 4], word_start: bool, span: Option<Span> }
+
+/// What repeated matches share. `lead` belongs to the program in heap cell `program` while
+/// `epoch` equals `Vm.collections`, and `js.strings` computes it again otherwise. `scratch` keeps
+/// its storage from one `exec` to the next, and its bytes mean nothing between them.
+pub struct Cache { program: u32, epoch: u32, lead: Option<First>, scratch: Vec<u8> }
+
+/// An empty cache. Offset 0 names no program.
+pub fn Cache.new() -> Cache { Cache { program: 0, epoch: 0, lead: .None, scratch: [] } }
+
+/// The flags a flags string such as "gi" names, or none for an unknown or repeated flag, and for
+/// `u` together with `v`.
 pub fn parse_flags(text: [u8]) -> Option<js.regexp.Flags> {
     assert false
     .None
 }
 
+/// The program of a pattern: plain bytes with no offsets into the heap. An error holds the
+/// SyntaxError's text.
 pub fn compile(pattern: js.Units, flags: js.regexp.Flags) -> Result<Vec<u8>, str> {
     assert false
     .Err("")
 }
 
+/// The number of capture groups of a program, not counting group 0.
 pub fn group_count(program: [u8]) -> u32 {
     assert false
     0
 }
 
+/// The UTF-8 name of a named group, or none for an unnamed or unknown group.
 pub fn group_name(program: [u8], group: u32) -> Option<Vec<u8>> {
     assert false
     .None
 }
 
+/// The flags a program was compiled with.
 pub fn flags_of(program: [u8]) -> js.regexp.Flags {
     assert false
     js.regexp.Flags { bits: 0 }
 }
 
-pub fn exec(program: [u8], input: js.Units, start: u32, mut captures: Vec<i32>, mut scratch: Vec<u8>, mut steps: u64) -> js.regexp.Exec {
+/// What a match of `program` must start with on a Latin-1 subject, or none when `exec` must try
+/// every position, as for a sticky expression.
+pub fn lead_of(program: [u8]) -> Option<js.regexp.First> {
+    assert false
+    .None
+}
+
+/// Runs `program` on `input` from code unit `start`. On a match, `captures[2 * i]` and
+/// `captures[2 * i + 1]` hold group i's start and end, or -1 when it did not take part.
+/// `captures` holds `2 * (group_count + 1)` entries. `lead` is the program's `lead_of`. `scratch`
+/// holds the loop registers and the backtrack stack. It grows on demand, and `exec` returns
+/// `OutOfScratch` exactly where a buffer of `limit` bytes would be full. `steps` drops by one per
+/// matcher step, and `exec` returns `OutOfSteps` when it reaches 0.
+pub fn exec(
+    program: [u8],
+    input: js.Units,
+    start: u32,
+    lead: Option<js.regexp.First>,
+    limit: u32,
+    mut captures: Vec<i32>,
+    mut scratch: Vec<u8>,
+    mut steps: u64,
+) -> js.regexp.Exec {
     assert false
     .NoMatch
 }
-
-pub fn Cache.new() -> Cache { Cache { program: 0, epoch: 0 } }

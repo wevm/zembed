@@ -1,12 +1,317 @@
-// Stub of the port of src/mappings.zig at 6818f0cd.
+// Ports src/mappings.zig at 6818f0cd: Unicode 17.0 default case conversion and UAX #15
+// normalization for strings.
+//
+// `tools/unicode.zig` writes six tables. Each directory indexes blocks of 32 mappings by first
+// key and byte offset. Within a block, keys and outputs use delta varints.
 namespace js.mappings
 
-pub fn change_case(mut vm: js.Vm, s: u32, upper: bool) -> u32 fails { js.Error } {
-    assert false
+const LOWER: u64 = 0
+const UPPER: u64 = 1
+const CLASS: u64 = 2
+const CANONICAL: u64 = 3
+const COMPATIBILITY: u64 = 4
+const PAIRS: u64 = 5
+
+/// U+FDFA has the longest decomposition in Unicode 17.
+const SEQUENCE: u32 = 18
+
+@inline
+priv fn word(pos: u32) -> u32 { std.bytes.load_u32_le(MAPPINGS, pos.to_u64()) }
+
+@inline
+priv fn block_key(pos: u32) -> u64 { std.bytes.load_u64_le(MAPPINGS, pos.to_u64()) }
+
+@inline
+priv fn varint(mut pos: u32) -> u64 {
+    let result: u64 = 0
+    let shift: u64 = 0
+    while true {
+        assert shift <= 42
+        let b = MAPPINGS[pos.to_u64()].to_u64()
+        pos += 1
+        result |= (b & 127) << shift
+        if b < 128 { return result }
+        shift += 7
+    }
+    result
+}
+
+/// Writes the mapping of `key` in `table` to `out` and returns its length, 0 for none.
+priv fn lookup(table: u64, key: u64, mut out: [u32; 18]) -> u32 {
+    let index = table.to_u32() * 4
+    let base = word(index)
+    let end = word(index + 4)
+    let lo: u32 = 0
+    let hi = word(base)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if block_key(base + 4 + mid * 12) <= key { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { return 0 }
+    let entry = base + 4 + (lo - 1) * 12
+    let current = block_key(entry)
+    let pos = word(entry + 8)
+    let cp: u32 = 0
+    assert current <= key
+    assert pos < end
+    for _ in 0u32..32 {
+        if pos == end { break }
+        let gap = varint(mut pos)
+        current += gap >> 1
+        if current > key { break }
+        let n: u32 = if gap & 1 == 0 { 1 } else { varint(mut pos).to_u32() }
+        assert n <= SEQUENCE
+        for i in 0..n {
+            let delta = varint(mut pos).to_u32()
+            cp = cp.wrapping_add((delta >> 1) ^ 0u32.wrapping_sub(delta & 1))
+            out[i.to_u64()] = cp
+        }
+        if current == key { return n }
+    }
     0
 }
 
+/// Reads string `s` by code points from unit `i`. A lone surrogate reads as itself.
+@derive(Copy)
+struct Input { s: u32, i: u32 = 0 }
+
+@inline
+priv fn next_point(vm: js.Vm, mut from: Input) -> Option<u32> {
+    let n = vm.heap.str_len(from.s)
+    if from.i == n { return .None }
+    let high = vm.heap.unit(from.s, from.i).to_u32()
+    from.i += 1
+    if high < 0xD800 || high >= 0xDC00 || from.i == n { return .Some(high) }
+    let low = vm.heap.unit(from.s, from.i).to_u32()
+    if low < 0xDC00 || low >= 0xE000 { return .Some(high) }
+    from.i += 1
+    .Some(0x10000 + (high - 0xD800) * 1024 + low - 0xDC00)
+}
+
+/// Counts units while `at` is 0, and then writes them to string `at`.
+@derive(Copy)
+struct Output { at: u32 = 0, n: u32 = 0, wide: bool = false }
+
+priv fn allocate(mut vm: js.Vm, mut out: Output) fails { js.Error } {
+    if out.n > 0x7FFF_FFFF { fail js.Error.NeedGc }
+    out.at = vm.heap.new_string(out.n, out.wide)?
+    out.n = 0
+}
+
+@inline
+priv fn put(mut vm: js.Vm, mut out: Output, cp: u32) {
+    assert cp <= 0x10FFFF
+    out.wide = out.wide || cp >= 256
+    if out.at != 0 {
+        if cp < 65536 {
+            vm.heap.put_unit(out.at, out.n, cp.to_u16())
+        } else {
+            vm.heap.put_unit(out.at, out.n, (0xD800 + ((cp - 65536) >> 10)).to_u16())
+            vm.heap.put_unit(out.at, out.n + 1, (0xDC00 + (cp & 1023)).to_u16())
+        }
+    }
+    out.n = out.n.saturating_add(if cp < 65536 { 1 } else { 2 })
+}
+
+@inline
+priv fn is_surrogate(u: u16, first: u16) -> bool { u >= first && u - first < 1024 }
+
+/// Whether the nearest point before or after `from` that is not Case_Ignorable has Cased.
+/// Final_Sigma ignores Case_Ignorable even for points that also have Cased.
+priv fn adjacent_cased(vm: js.Vm, from: Input, before: bool) -> bool {
+    let at = from
+    while true {
+        let end = at.i
+        if before {
+            if end == 0 { return false }
+            at.i -= 1
+            if at.i != 0 && is_surrogate(vm.heap.unit(at.s, at.i), 0xDC00) {
+                if is_surrogate(vm.heap.unit(at.s, at.i - 1), 0xD800) { at.i -= 1 }
+            }
+        }
+        let start = at.i
+        let .Some(cp) = next_point(vm, mut at) else { return false }
+        if !js.unicode.has("Case_Ignorable", cp) { return js.unicode.has("Cased", cp) }
+        if before { at.i = start }
+        assert at.i != end
+    }
+    false
+}
+
+pub fn change_case(mut vm: js.Vm, s: u32, upper: bool) -> u32 fails { js.Error } {
+    let out = Output {}
+    let seq: [u32; 18] = [0; 18]
+    let table = if upper { UPPER } else { LOWER }
+    for pass in 0u32..2 {
+        if pass == 1 { allocate(mut vm, mut out)? }
+        let from = Input { s }
+        while next_point(vm, mut from) is .Some(cp) {
+            if !upper && cp == 0x3A3 {
+                let is_final = adjacent_cased(vm, Input { s, i: from.i - 1 }, true) && !adjacent_cased(vm, from, false)
+                if is_final {
+                    put(mut vm, mut out, 0x3C2)
+                    continue
+                }
+            }
+            let n = lookup(table, cp.to_u64(), mut seq)
+            if n == 0 { put(mut vm, mut out, cp) }
+            for i in 0..n { put(mut vm, mut out, seq[i.to_u64()]) }
+        }
+    }
+    assert out.n == vm.heap.str_len(out.at)
+    out.at
+}
+
+/// Writes the full decomposition of `cp` to `seq` and returns its length.
+priv fn decompose(cp: u32, compat: bool, mut seq: [u32; 18]) -> u32 {
+    seq[0] = cp
+    let n: u32 = 1
+    let i: u32 = 0
+    let sub: [u32; 18] = [0; 18]
+    // Expand the current point until it is a leaf of the UCD decomposition tree.
+    while i < n {
+        let p = seq[i.to_u64()]
+        if p >= 0xAC00 && p - 0xAC00 < 11172 {
+            let syllable = p - 0xAC00
+            assert n == 1
+            seq[0] = 0x1100 + syllable / 588
+            seq[1] = 0x1161 + syllable / 28 % 21
+            seq[2] = 0x11A7 + syllable % 28
+            return if syllable % 28 == 0 { 2 } else { 3 }
+        }
+        let count = lookup(CANONICAL, p.to_u64(), mut sub)
+        if count == 0 && compat { count = lookup(COMPATIBILITY, p.to_u64(), mut sub) }
+        if count == 0 {
+            i += 1
+            continue
+        }
+        assert n + count - 1 <= SEQUENCE
+        let j = n
+        while j > i + 1 {
+            j -= 1
+            seq[(j + count - 1).to_u64()] = seq[j.to_u64()]
+        }
+        for k in 0..count { seq[(i + k).to_u64()] = sub[k.to_u64()] }
+        n += count - 1
+    }
+    n
+}
+
+priv fn combine(a: u32, b: u32) -> Option<u32> {
+    if a >= 0x1100 && a - 0x1100 < 19 && b >= 0x1161 && b - 0x1161 < 21 {
+        return .Some(0xAC00 + (a - 0x1100) * 588 + (b - 0x1161) * 28)
+    }
+    if a >= 0xAC00 && a - 0xAC00 < 11172 && b >= 0x11A8 && b - 0x11A8 < 27 {
+        if (a - 0xAC00) % 28 == 0 { return .Some(a + b - 0x11A7) }
+    }
+    let seq: [u32; 18] = [0; 18]
+    if lookup(PAIRS, (a.to_u64() << 21) | b.to_u64(), mut seq) == 0 { return .None }
+    .Some(seq[0])
+}
+
+// A point in a heap cell is a word: the code point in the low 24 bits and its canonical
+// combining class above them.
+
+/// Composes the `count` points of raw cell `cell` in place and returns how many remain.
+priv fn compose(mut vm: js.Vm, cell: u32, count: u32) -> u32 {
+    let n: u32 = 0
+    let starter: Option<u32> = .None
+    let previous: u32 = 0
+    for i in 0..count {
+        let p = vm.heap.word_at(cell, i)
+        let class = p >> 24
+        if previous == 0 || previous < class {
+            if starter is .Some(at) {
+                let base = vm.heap.word_at(cell, at)
+                if combine(base & 0xFF_FFFF, p & 0xFF_FFFF) is .Some(joined) {
+                    vm.heap.put_word(cell, at, (base & 0xFF00_0000) | joined)
+                    continue
+                }
+            }
+        }
+        previous = class
+        if class == 0 { starter = .Some(n) }
+        vm.heap.put_word(cell, n, p)
+        n += 1
+    }
+    n
+}
+
+/// Orders each run of combining marks by class. A stable counting sort keeps a long run linear in
+/// its length.
+priv fn order(mut vm: js.Vm, cell: u32, count: u32) fails { js.Error } {
+    let start: u32 = 0
+    while start < count {
+        let end = start + 1
+        let sorted = true
+        while end < count {
+            let class = vm.heap.word_at(cell, end) >> 24
+            if class == 0 { break }
+            if class < vm.heap.word_at(cell, end - 1) >> 24 { sorted = false }
+            end += 1
+        }
+        if !sorted { sort_run(mut vm, cell, start, end)? }
+        start = end
+    }
+}
+
+priv fn sort_run(mut vm: js.Vm, cell: u32, start: u32, end: u32) fails { js.Error } {
+    let len = end - start
+    let temp = vm.heap.raw_cell(js.RAW_BYTES, len * 4)?
+    vm.heap.move_bytes(temp + 16, cell + 16 + start * 4, len * 4)
+    let indices: [u32; 256] = [0; 256]
+    for i in 0..len { indices[(vm.heap.word_at(temp, i) >> 24).to_u64()] += 1 }
+    let pos = start
+    for class in 0u64..256 {
+        let n = indices[class]
+        indices[class] = pos
+        pos += n
+    }
+    assert pos == end
+    for i in 0..len {
+        let p = vm.heap.word_at(temp, i)
+        let class = (p >> 24).to_u64()
+        vm.heap.put_word(cell, indices[class], p)
+        indices[class] += 1
+    }
+}
+
 pub fn normalize(mut vm: js.Vm, s: u32, compat: bool, composed: bool) -> u32 fails { js.Error } {
-    assert false
-    0
+    // Latin-1 contains neither combining marks nor characters that change under NFC.
+    if composed && !compat && !vm.heap.is_wide(s) { return s }
+    let seq: [u32; 18] = [0; 18]
+    let from = Input { s }
+    let n: u32 = 0
+    while next_point(vm, mut from) is .Some(cp) { n = n.saturating_add(decompose(cp, compat, mut seq)) }
+    if n == 0 { return s }
+    if n > 0x3FFF_FFFF { fail js.Error.NeedGc }
+    let cell = vm.heap.raw_cell(js.RAW_BYTES, n * 4)?
+    from.i = 0
+    let i: u32 = 0
+    let cc: [u32; 18] = [0; 18]
+    while next_point(vm, mut from) is .Some(cp) {
+        let len = decompose(cp, compat, mut seq)
+        for j in 0..len {
+            let p = seq[j.to_u64()]
+            let class: u32 = if lookup(CLASS, p.to_u64(), mut cc) == 0 { 0 } else { cc[0] }
+            assert class < 256
+            vm.heap.put_word(cell, i, p | (class << 24))
+            i += 1
+        }
+    }
+    assert i == n
+    order(mut vm, cell, n)?
+    let count = if composed { compose(mut vm, cell, n) } else { n }
+    let out = Output {}
+    for k in 0..count {
+        let p = vm.heap.word_at(cell, k)
+        put(mut vm, mut out, p & 0xFF_FFFF)
+    }
+    allocate(mut vm, mut out)?
+    for k in 0..count {
+        let p = vm.heap.word_at(cell, k)
+        put(mut vm, mut out, p & 0xFF_FFFF)
+    }
+    assert out.n == vm.heap.str_len(out.at)
+    out.at
 }

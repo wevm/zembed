@@ -1,0 +1,619 @@
+// Ports the `RegExp` natives of src/strings.zig at 6818f0cd and the string methods that take a
+// pattern. A RegExp keeps its compiled program in `a`, its flags string in `b`, its source in
+// `value`, and `lastIndex` as an own property. Matching runs on the program of js/regexp with the
+// VM's scratch limit and its fuel. Replacement callbacks run in `builtins.js`, which reads the
+// matches from `__intrinsics.matches`.
+namespace js.strings
+
+/// The bytes a separator scan reads at a time in Zig's x86-64 and arm64 builds. Only a separator
+/// within whole blocks reuses a joined array's string, which decides the heap's layout.
+const SPLIT_BLOCK: u32 = 16
+
+/// `RegExp(pattern, flags)`: compiles the pattern at run time. An object pattern takes the slow
+/// path of `builtins.js`, which runs IsRegExp and reads a RegExp-like object's `source` and
+/// `flags` (ECMA-262 22.2.4.1).
+priv fn regexp_ctor(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let pattern = vm.arg(args, 0)
+    if pattern.is_object() { return vm.slow_path(if vm.constructing { "RegExpNew" } else { "RegExpCall" })? }
+    compile_pattern(mut vm, pattern, vm.arg(args, 1))?
+}
+
+/// The RegExp of a primitive pattern and flags, each an empty string when undefined.
+priv fn compile_pattern(mut vm: js.Vm, pattern: js.Value, flags: js.Value) -> js.Value fails { js.Error } {
+    let source = if pattern == js.UNDEFINED { vm.key("")? } else { vm.to_str(pattern)? }
+    let flags_s = if flags == js.UNDEFINED { vm.key("")? } else { vm.to_str(flags)? }
+    compile_reg_exp(mut vm, source, flags_s)?
+}
+
+/// The RegExp of string `source` under the flags string `flags_s`, or a SyntaxError.
+pub fn compile_reg_exp(mut vm: js.Vm, source: u32, flags_s: u32) -> js.Value fails { js.Error } {
+    let flag_text = vm.key_text(flags_s, 16)
+    let .Some(flags) = js.regexp.parse_flags(flag_text) else {
+        fail vm.throw_error(vm.realm.syntax_error, "invalid regular expression flags")
+    }
+    // A single Unicode escape can contain millions of leading zeroes.
+    if vm.heap.str_len(source) > 32 << 20 {
+        fail vm.throw_error(vm.realm.syntax_error, "regular expression too long")
+    }
+    let program: Vec<u8> = []
+    match move js.regexp.compile(vm.heap.units(source), flags) {
+        .Ok(p) => program = p,
+        .Err(text) => fail vm.throw_error(vm.realm.syntax_error, text),
+    }
+    let len = program.len()
+    let cell = vm.heap.raw_cell(js.RAW_BYTES, len.to_u32())?
+    vm.heap.bytes.copy_from_slice(cell.to_u64() + 16, program, 0, len)
+    vm.heap.set_cell_len(cell, len.to_u32())
+    js.builtins.new_reg_exp(mut vm, js.Value.object(cell), js.Value.string(source), js.Value.string(flags_s))?
+}
+
+@inline
+priv fn is_reg_exp(vm: js.Vm, v: js.Value) -> bool { vm.is_class(v, .RegExp) }
+
+/// The program of RegExp `r`.
+@inline
+priv fn program_of(vm: js.Vm, r: js.Value) -> [u8] { vm.heap.used(vm.obj(r).a) }
+
+@inline
+priv fn flags_of(vm: js.Vm, r: js.Value) -> js.regexp.Flags { js.regexp.flags_of(program_of(vm, r)) }
+
+/// The capture groups of RegExp `r`, group 0 included.
+@inline
+priv fn groups_of(vm: js.Vm, r: js.Value) -> u32 { js.regexp.group_count(program_of(vm, r)) + 1 }
+
+/// Room for the captures of `groups` groups.
+priv fn capture_room(groups: u32) -> Vec<i32> { Vec.filled((groups * 2).to_u64(), -1) }
+
+/// `RegExp.prototype.source` escapes line breaks and `/` outside a class.
+priv fn get_source(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    if !this.is_object() { fail vm.throw_type("not an object") }
+    if this.payload() == vm.realm.regexp { return vm.text("(?:)")? }
+    if !is_reg_exp(vm, this) { fail vm.throw_type("RegExp object expected") }
+    let p = vm.obj(this).value.payload()
+    let n = vm.heap.str_len(p)
+    if n == 0 { return vm.text("(?:)")? }
+    // Zig escapes a longer source only with the compiler's allocator.
+    if n > 1365 && !vm.compiles { fail vm.throw_range("regular expression too long") }
+    let units = escaped_source(vm.heap.units(p))
+    let at = vm.heap.utf16(units)?
+    js.Value.string(at)
+}
+
+priv fn escaped_source(text: js.Units) -> Vec<u16> {
+    let n = text.len()
+    let out: Vec<u16> = Vec.with_capacity(n.to_u64() + 8)
+    let in_class = false
+    let i: u32 = 0
+    while i < n {
+        let c = text.at(i)
+        i += 1
+        if c == '\\' && i < n {
+            let next = text.at(i)
+            if next == '\n' || next == '\r' || next == 0x2028 || next == 0x2029 {
+                c = next
+                i += 1
+            }
+        }
+        if c == 0x2028 || c == 0x2029 {
+            out.push('\\')
+            out.push('u')
+            out.push('2')
+            out.push('0')
+            out.push('2')
+            out.push(if c == 0x2028 { '8' } else { '9' })
+            continue
+        }
+        let c2: Option<u16> = .None
+        match c {
+            '\\' => {
+                if i < n {
+                    c2 = .Some(text.at(i))
+                    i += 1
+                }
+            },
+            ']' => { in_class = false },
+            '[' => {
+                if !in_class {
+                    if i < n && text.at(i) == ']' {
+                        c2 = .Some(']')
+                        i += 1
+                    }
+                    in_class = true
+                }
+            },
+            '\n' => {
+                c = '\\'
+                c2 = .Some('n')
+            },
+            '\r' => {
+                c = '\\'
+                c2 = .Some('r')
+            },
+            '/' => {
+                if !in_class {
+                    c = '\\'
+                    c2 = .Some('/')
+                }
+            },
+            _ => {},
+        }
+        out.push(c)
+        if c2 is .Some(u) { out.push(u) }
+    }
+    out
+}
+
+const FLAG_NAMES: [str; 8] = [
+    "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky",
+]
+const FLAG_LETTERS: [u8; 8] = b"dgimsuvy"
+
+/// `RegExp.prototype.flags`: each flag property read in turn, as ECMA-262 defines it.
+priv fn get_flags(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    if !this.is_object() { fail vm.throw_type("not an object") }
+    let out: Vec<u8> = []
+    for i in 0u64..8 {
+        let v = vm.get_named(this, FLAG_NAMES[i])?
+        if vm.to_bool(v) { out.push(FLAG_LETTERS[i]) }
+    }
+    vm.text(out)?
+}
+
+/// The getter of one flag: its bit for a RegExp, undefined on `RegExp.prototype`.
+priv fn get_flag(mut vm: js.Vm, this: js.Value, flag: u8) -> js.Value fails { js.Error } {
+    if !this.is_object() { fail vm.throw_type("not an object") }
+    if !is_reg_exp(vm, this) {
+        if this.payload() == vm.realm.regexp { return js.UNDEFINED }
+        fail vm.throw_type("RegExp object expected")
+    }
+    js.Value.boolean(flags_of(vm, this).has(flag))
+}
+
+/// `RegExp.prototype.compile(pattern, flags)`: compiles anew into `this` and resets `lastIndex`.
+priv fn compile_native(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    if !is_reg_exp(vm, this) { fail vm.throw_type("RegExp object expected") }
+    let old = vm.obj(this)
+    if old.c != 0 || old.pad2 != vm.realm.active { fail vm.throw_type("RegExp object expected") }
+    let pattern = vm.arg(args, 0)
+    let flags = vm.arg(args, 1)
+    let fresh = pattern
+    if is_reg_exp(vm, pattern) {
+        if flags != js.UNDEFINED { fail vm.throw_type("flags must be undefined") }
+    } else {
+        fresh = compile_pattern(mut vm, pattern, flags)?
+    }
+    let from = vm.obj(fresh)
+    let at = this.payload()
+    vm.heap.set_a(at, from.a)
+    vm.heap.set_b(at, from.b)
+    vm.heap.set_value(at, from.value)
+    let k = last_index_key(mut vm)?
+    vm.set_prop(this, k, num(0))?
+    this
+}
+
+priv fn this_reg_exp(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    if !is_reg_exp(vm, this) { fail vm.throw_type("not a RegExp") }
+    this
+}
+
+/// `__intrinsics.regexpStatics()`: the array the realm's legacy accessors read, which the
+/// bootstrap retains in them.
+priv fn regexp_statics(mut vm: js.Vm) -> js.Value fails { js.Error } {
+    // Input, original input, the whole match, nine captures and the last capture.
+    let slots = vm.new_array(24)?
+    vm.realm.regexp_static = slots.payload()
+    slots
+}
+
+priv fn remember_match(mut vm: js.Vm, r: js.Value, s: u32, captures: [i32]) {
+    if vm.realm.regexp_static == 0 { return }
+    let slots = js.Value.object(vm.realm.regexp_static)
+    if vm.obj(r).c != 0 {
+        vm.put_element(slots, 0, js.NULL)
+        return
+    }
+    let n = captures.len()
+    assert n >= 2
+    vm.put_element(slots, 0, js.Value.string(s))
+    vm.put_element(slots, 1, js.Value.string(s))
+    // Keep offsets rather than copying the input on each match in a global search.
+    for i in 0u64..22 {
+        let j = if i >= 20 && n >= 4 { n - 2 + i % 2 } else { i }
+        let offset: i32 = if j < n { captures[j] } else { -1 }
+        vm.put_element(slots, i.to_u32() + 2, js.Value.number(offset.to_f64()))
+    }
+}
+
+/// Runs `r` on `s` from `start` and fills the capture pairs on a match.
+priv fn run(mut vm: js.Vm, r: js.Value, s: u32, start: u32, mut captures: Vec<i32>) -> bool fails { js.Error } {
+    // A regular expression step costs one unit of fuel. A match cannot stop midway, so it may
+    // spend the host's overdraft past a slice's fuel.
+    let allowed = vm.fuel.saturating_add(vm.fuel_overdraft)
+    let steps = allowed
+    let cell = vm.obj(r).a
+    if vm.regexp_cache.program != cell || vm.regexp_cache.epoch != vm.collections {
+        vm.regexp_cache.program = cell
+        vm.regexp_cache.epoch = vm.collections
+        vm.regexp_cache.lead = js.regexp.lead_of(vm.heap.used(cell))
+    }
+    let lead = vm.regexp_cache.lead
+    let limit = vm.regexp_scratch
+    let result = js.regexp.exec(
+        vm.heap.used(cell),
+        vm.heap.units(s),
+        start,
+        lead,
+        limit,
+        mut captures,
+        mut vm.regexp_cache.scratch,
+        mut steps,
+    )
+    assert steps <= allowed
+    charge_match(mut vm, allowed - steps)
+    match result {
+        .Match => {
+            remember_match(mut vm, r, s, captures)
+            true
+        },
+        .NoMatch => false,
+        .OutOfScratch => fail vm.throw_range("stack overflow"),
+        .OutOfSteps => {
+            vm.fuel = 0
+            vm.fuel_overdraft = 0
+            fail vm.throw_range("the cell ran past its step budget")
+        },
+    }
+}
+
+priv fn charge_match(mut vm: js.Vm, spent: u64) {
+    let from_overdraft = spent.saturating_sub(vm.fuel)
+    vm.fuel = vm.fuel.saturating_sub(spent)
+    vm.fuel_overdraft -= from_overdraft
+    vm.fuel_charged = vm.fuel_charged.saturating_add(spent)
+}
+
+@inline
+priv fn last_index_key(mut vm: js.Vm) -> u32 fails { js.Error } { vm.key("lastIndex")? }
+
+/// Sets `r.lastIndex` to 0.
+priv fn reset_last_index(mut vm: js.Vm, r: js.Value) fails { js.Error } {
+    let k = last_index_key(mut vm)?
+    vm.set_prop(r, k, num(0))?
+}
+
+/// RegExpBuiltinExec: the match array, or null. Honors and updates `lastIndex` for global and
+/// sticky expressions.
+pub fn exec_raw(mut vm: js.Vm, r: js.Value, s: u32) -> js.Value fails { js.Error } {
+    let moves = flags_of(vm, r).has(js.regexp.GLOBAL | js.regexp.STICKY)
+    let start: u32 = 0
+    let k = last_index_key(mut vm)?
+    // ECMA-262 22.2.7.2 reads and converts `lastIndex` before it looks at the flags.
+    let li_value = vm.get_prop(r, k)?
+    let li = position(mut vm, li_value)?
+    if moves {
+        let n = vm.heap.str_len(s)
+        if li > n.to_f64() {
+            vm.set_prop(r, k, num(0))?
+            return js.NULL
+        }
+        start = clamped(li, n)
+    }
+    let caps = capture_room(groups_of(vm, r))
+    if !run(mut vm, r, s, start, mut caps)? {
+        if moves { vm.set_prop(r, k, num(0))? }
+        return js.NULL
+    }
+    let result = match_array(mut vm, r, s, caps)?
+    if moves { vm.set_prop(r, k, js.Value.number(caps[1].to_f64()))? }
+    result
+}
+
+/// The text of a capture pair, or undefined for a group that did not take part.
+priv fn capture_text(mut vm: js.Vm, s: u32, lo: i32, hi: i32) -> js.Value fails { js.Error } {
+    if lo < 0 { return js.UNDEFINED }
+    sub(mut vm, s, lo.to_u32(), hi.to_u32())?
+}
+
+priv fn set_named(mut vm: js.Vm, target: js.Value, name: [u8], v: js.Value) fails { js.Error } {
+    let k = vm.key(name)?
+    vm.set_own(target, k, v, 0)?
+}
+
+priv fn match_array(mut vm: js.Vm, r: js.Value, s: u32, caps: [i32]) -> js.Value fails { js.Error } {
+    let program = vm.obj(r).a
+    let groups = (caps.len() / 2).to_u32()
+    let a = vm.new_array(groups)?
+    for i in 0..groups {
+        let v = capture_text(mut vm, s, caps[(i * 2).to_u64()], caps[(i * 2 + 1).to_u64()])?
+        vm.put_element(a, i, v)
+    }
+    set_named(mut vm, a, "index", js.Value.number(caps[0].to_f64()))?
+    set_named(mut vm, a, "input", js.Value.string(s))?
+    let named = named_groups(mut vm, program, a, groups)?
+    set_named(mut vm, a, "groups", named)?
+    if js.regexp.flags_of(vm.heap.used(program)).has(js.regexp.HAS_INDICES) {
+        set_indices(mut vm, program, a, caps)?
+    }
+    a
+}
+
+/// An object with the elements of `list` that belong to the program's named groups, or undefined
+/// when it names none.
+priv fn named_groups(mut vm: js.Vm, program: u32, list: js.Value, groups: u32) -> js.Value fails { js.Error } {
+    let named = js.UNDEFINED
+    for i in 1..groups {
+        let .Some(name) = js.regexp.group_name(vm.heap.used(program), i) else { continue }
+        if named == js.UNDEFINED { named = vm.new_object(0, .Plain)? }
+        set_group(mut vm, named, name, vm.element(list, i))?
+    }
+    named
+}
+
+/// Sets group `name` of `named` to `v`. Of groups that share a name in separate alternatives, the
+/// one that took part gives the value, so an undefined capture keeps an earlier one (ECMA-262
+/// 22.2.7.6, step 33).
+priv fn set_group(mut vm: js.Vm, named: js.Value, name: [u8], v: js.Value) fails { js.Error } {
+    let k = vm.heap.utf8(name)?
+    if v == js.UNDEFINED && vm.find_own(named.payload(), k).is_some() { return }
+    vm.set_own(named, k, v, 0)?
+}
+
+/// The `indices` of a match under the `d` flag: each capture's `[start, end]`, or undefined for
+/// one that did not take part, with the named groups' pairs in `groups` (ECMA-262, 22.2.7.8,
+/// MakeMatchIndicesIndexPairArray).
+priv fn set_indices(mut vm: js.Vm, program: u32, a: js.Value, caps: [i32]) fails { js.Error } {
+    let groups = (caps.len() / 2).to_u32()
+    let indices = vm.new_array(groups)?
+    for i in 0..groups {
+        let lo = caps[(i * 2).to_u64()]
+        if lo < 0 { continue }
+        let pair = vm.new_array(2)?
+        vm.put_element(pair, 0, js.Value.number(lo.to_f64()))
+        vm.put_element(pair, 1, js.Value.number(caps[(i * 2 + 1).to_u64()].to_f64()))
+        vm.put_element(indices, i, pair)
+    }
+    let named = named_groups(mut vm, program, indices, groups)?
+    set_named(mut vm, indices, "groups", named)?
+    set_named(mut vm, a, "indices", indices)?
+}
+
+priv fn exec_native(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let r = this_reg_exp(mut vm, this)?
+    let s = vm.to_str(vm.arg(args, 0))?
+    exec_raw(mut vm, r, s)?
+}
+
+/// The pattern argument as a RegExp, compiling a string with `flags` as `match` does.
+priv fn as_reg_exp(mut vm: js.Vm, pattern: js.Value, flags: [u8]) -> js.Value fails { js.Error } {
+    if is_reg_exp(vm, pattern) { return pattern }
+    let source = if pattern == js.UNDEFINED { vm.key("(?:)")? } else { vm.to_str(pattern)? }
+    let flags_s = vm.key(flags)?
+    compile_reg_exp(mut vm, source, flags_s)?
+}
+
+priv fn match_native(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    let r = as_reg_exp(mut vm, vm.arg(args, 0), "")?
+    let flags = flags_of(vm, r)
+    if !flags.has(js.regexp.GLOBAL) { return exec_raw(mut vm, r, s)? }
+    // Only the text of each match survives, so no match array is necessary.
+    let caps = capture_room(groups_of(vm, r))
+    let out = vm.new_array(0)?
+    let n = vm.heap.str_len(s)
+    let start: u32 = 0
+    while start <= n {
+        if !run(mut vm, r, s, start, mut caps)? { break }
+        let lo = caps[0].to_u32()
+        let hi = caps[1].to_u32()
+        let text = sub(mut vm, s, lo, hi)?
+        vm.array_push(out, text)?
+        start = if hi == lo { advance(vm, s, hi, flags) } else { hi }
+    }
+    reset_last_index(mut vm, r)?
+    if vm.obj(out).b == 0 { js.NULL } else { out }
+}
+
+/// The index after an empty match at `i`: past a whole surrogate pair under the `u` or `v` flag,
+/// as ECMA-262's AdvanceStringIndex says, where one code unit would land inside the pair and the
+/// matcher would align back to the same match.
+priv fn advance(vm: js.Vm, s: u32, i: u32, flags: js.regexp.Flags) -> u32 {
+    let n = vm.heap.str_len(s)
+    assert i <= n
+    if !flags.has(js.regexp.UNICODE | js.regexp.UNICODE_SETS) || i + 1 >= n { return i + 1 }
+    let hi = vm.heap.unit(s, i)
+    let lo = vm.heap.unit(s, i + 1)
+    if hi >= 0xD800 && hi <= 0xDBFF && lo >= 0xDC00 && lo <= 0xDFFF { return i + 2 }
+    i + 1
+}
+
+/// Every match of `r` in `s` from code unit `from`, as match arrays, stepping past empty matches.
+/// `match` and `replace` reset `r.lastIndex` after, and `matchAll` leaves it, since it runs on a
+/// copy (ECMA-262, 22.1.3.14).
+priv fn all_matches(mut vm: js.Vm, r: js.Value, s: u32, from: u32, reset: bool) -> js.Value fails { js.Error } {
+    let caps = capture_room(groups_of(vm, r))
+    let flags = flags_of(vm, r)
+    let out = vm.new_array(0)?
+    let n = vm.heap.str_len(s)
+    let start = from
+    while start <= n {
+        if !run(mut vm, r, s, start, mut caps)? { break }
+        let m = match_array(mut vm, r, s, caps)?
+        vm.array_push(out, m)?
+        let end = caps[1].to_u32()
+        start = if caps[0] == caps[1] { advance(vm, s, end, flags) } else { end }
+    }
+    if reset { reset_last_index(mut vm, r)? }
+    out
+}
+
+priv fn match_all(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    let pattern = vm.arg(args, 0)
+    if is_reg_exp(vm, pattern) && !flags_of(vm, pattern).has(js.regexp.GLOBAL) {
+        fail vm.throw_type("matchAll must be called with a global RegExp")
+    }
+    let r = as_reg_exp(mut vm, pattern, "g")?
+    let k = last_index_key(mut vm)?
+    let li = vm.get_prop(r, k)?
+    let x = position(mut vm, li)?
+    let list = all_matches(mut vm, r, s, clamped(x, vm.heap.str_len(s) + 1), false)?
+    js.iter.new_iter(mut vm, list, 1)?
+}
+
+priv fn search(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    let r = as_reg_exp(mut vm, vm.arg(args, 0), "")?
+    let caps = capture_room(groups_of(vm, r))
+    if !run(mut vm, r, s, 0, mut caps)? { return js.Value.number(-1.0) }
+    js.Value.number(caps[0].to_f64())
+}
+
+priv fn split(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    let sep = vm.arg(args, 0)
+    let limit_v = vm.arg(args, 1)
+    let limit: u32 = 0xFFFF_FFFF
+    if limit_v != js.UNDEFINED {
+        let x = vm.to_number(limit_v)?
+        limit = js.number.to_uint32(x)
+    }
+    let out = vm.new_array(0)?
+    if limit == 0 { return out }
+    if sep == js.UNDEFINED {
+        vm.array_push(out, js.Value.string(s))?
+        return out
+    }
+    if is_reg_exp(vm, sep) { return split_reg_exp(mut vm, s, sep, limit, out)? }
+    let d = vm.to_str(sep)?
+    let n = vm.heap.str_len(s)
+    let m = vm.heap.str_len(d)
+    if m == 0 {
+        for i in 0..std.num.min(n, limit) {
+            let unit = vm.string_at(s, i)?
+            vm.array_push(out, unit)?
+        }
+        return out
+    }
+    if m == 1 && n >= SPLIT_BLOCK && n < js.MAX_ELEMENTS && limit > n && !vm.heap.is_wide(s) && !vm.heap.is_wide(d) {
+        return split_byte(mut vm, s, vm.heap.narrow(d)[0], out)?
+    }
+    let from: u32 = 0
+    while find(vm, s, d, from) is .Some(i) {
+        if vm.obj(out).b >= limit { return out }
+        let part = sub(mut vm, s, from, i)?
+        vm.array_push(out, part)?
+        from = i + m
+    }
+    if vm.obj(out).b < limit {
+        let part = sub(mut vm, s, from, n)?
+        vm.array_push(out, part)?
+    }
+    out
+}
+
+/// Splits narrow string `s` at a single byte, which never overlaps itself. Counts it to reserve
+/// the entire array. A string that a join just made takes the pieces of the array it came from.
+priv fn split_byte(mut vm: js.Vm, s: u32, sep: u8, out: js.Value) -> js.Value fails { js.Error } {
+    let n = vm.heap.str_len(s)
+    let count = std.bytes.count_byte(vm.heap.narrow(s), sep).to_u32() + 1
+    vm.reserve(out, count)?
+    let parts: u32 = 0
+    let part_count: u32 = 0
+    if vm.joined.epoch == vm.collections && vm.joined.source == s {
+        let array = vm.heap.obj(vm.joined.array)
+        parts = array.a
+        part_count = array.buffered()
+    }
+    let whole = n / SPLIT_BLOCK * SPLIT_BLOCK
+    let from: u32 = 0
+    for i in 0..count {
+        let end = std.bytes.find_byte(vm.heap.narrow(s), from.to_u64(), n.to_u64(), sep).to_u32()
+        let piece = js.UNDEFINED
+        if i < part_count && end < whole { piece = same_piece(vm, vm.heap.value_at(parts, i), s, from, end) }
+        if piece == js.UNDEFINED { piece = sub(mut vm, s, from, end)? }
+        vm.array_push(out, piece)?
+        from = end + 1
+    }
+    assert from == n + 1
+    out
+}
+
+/// `candidate` when it is a narrow string of the units `from..end` of narrow string `s`, else
+/// undefined.
+priv fn same_piece(vm: js.Vm, candidate: js.Value, s: u32, from: u32, end: u32) -> js.Value {
+    if !candidate.is_string() || vm.heap.is_wide(candidate.payload()) { return js.UNDEFINED }
+    let piece = vm.heap.narrow(s)[from.to_u64()..end.to_u64()]
+    if vm.heap.narrow(candidate.payload()).eq(piece) { candidate } else { js.UNDEFINED }
+}
+
+priv fn split_reg_exp(mut vm: js.Vm, s: u32, r: js.Value, limit: u32, out: js.Value) -> js.Value fails { js.Error } {
+    let groups = groups_of(vm, r)
+    let caps = capture_room(groups)
+    let n = vm.heap.str_len(s)
+    let flags = flags_of(vm, r)
+    if n == 0 {
+        if !run(mut vm, r, s, 0, mut caps)? { vm.array_push(out, js.Value.string(s))? }
+        return out
+    }
+    let p: u32 = 0
+    let q: u32 = 0
+    while q < n {
+        if !run(mut vm, r, s, q, mut caps)? { break }
+        let start = caps[0].to_u32()
+        let end = caps[1].to_u32()
+        if end == start && start == q && end == p {
+            q = advance(vm, s, q, flags)
+            continue
+        }
+        if start >= n { break }
+        if end == p {
+            q = advance(vm, s, start, flags)
+            continue
+        }
+        let part = sub(mut vm, s, p, start)?
+        vm.array_push(out, part)?
+        if vm.obj(out).b >= limit { return out }
+        for g in 1..groups {
+            let text = capture_text(mut vm, s, caps[(g * 2).to_u64()], caps[(g * 2 + 1).to_u64()])?
+            vm.array_push(out, text)?
+            if vm.obj(out).b >= limit { return out }
+        }
+        p = end
+        q = if end == start { advance(vm, s, end, flags) } else { end }
+    }
+    let part = sub(mut vm, s, p, n)?
+    vm.array_push(out, part)?
+    out
+}
+
+/// The natives past the `String` ones that take no pattern.
+priv fn pattern_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    match id {
+        js.id.REG_EXP => regexp_ctor(mut vm, args)?,
+        js.id.STRING_PROTOTYPE_SPLIT => split(mut vm, this, args)?,
+        js.id.STRING_PROTOTYPE_MATCH => match_native(mut vm, this, args)?,
+        js.id.STRING_PROTOTYPE_MATCH_ALL => match_all(mut vm, this, args)?,
+        js.id.STRING_PROTOTYPE_SEARCH => search(mut vm, this, args)?,
+        js.id.REG_EXP_PROTOTYPE_EXEC => exec_native(mut vm, this, args)?,
+        js.id.REG_EXP_PROTOTYPE_TEST => {
+            let m = exec_native(mut vm, this, args)?
+            js.Value.boolean(m != js.NULL)
+        },
+        js.id.REG_EXP_PROTOTYPE_COMPILE => compile_native(mut vm, this, args)?,
+        js.id.REG_EXP_PROTOTYPE_GET_FLAGS => get_flags(mut vm, this)?,
+        js.id.REG_EXP_PROTOTYPE_GET_SOURCE => get_source(mut vm, this)?,
+        js.id.REG_EXP_PROTOTYPE_GET_GLOBAL => get_flag(mut vm, this, js.regexp.GLOBAL)?,
+        js.id.REG_EXP_PROTOTYPE_GET_IGNORE_CASE => get_flag(mut vm, this, js.regexp.IGNORE_CASE)?,
+        js.id.REG_EXP_PROTOTYPE_GET_MULTILINE => get_flag(mut vm, this, js.regexp.MULTILINE)?,
+        js.id.REG_EXP_PROTOTYPE_GET_DOT_ALL => get_flag(mut vm, this, js.regexp.DOT_ALL)?,
+        js.id.REG_EXP_PROTOTYPE_GET_UNICODE => get_flag(mut vm, this, js.regexp.UNICODE)?,
+        js.id.REG_EXP_PROTOTYPE_GET_UNICODE_SETS => get_flag(mut vm, this, js.regexp.UNICODE_SETS)?,
+        js.id.REG_EXP_PROTOTYPE_GET_STICKY => get_flag(mut vm, this, js.regexp.STICKY)?,
+        js.id.REG_EXP_PROTOTYPE_GET_HAS_INDICES => get_flag(mut vm, this, js.regexp.HAS_INDICES)?,
+        js.id.INTRINSICS_REPLACE => replace_native(mut vm, args)?,
+        js.id.INTRINSICS_MATCHES => matches(mut vm, vm.arg(args, 0), vm.arg(args, 1), vm.arg(args, 2))?,
+        js.id.INTRINSICS_REGEXP_STATICS => regexp_statics(mut vm)?,
+        _ => guard_native(mut vm, id, args)?,
+    }
+}

@@ -1,0 +1,140 @@
+// Ports the natives of src/strings.zig at 6818f0cd that let `builtins.js` tell a RegExp or a
+// prototype in its original state: `regexpKind`, `regexpOriginal`, `replaceArgs`, `propGuard`
+// and `guardHolds`.
+namespace js.strings
+
+/// `__intrinsics.regexpKind(v)`: 0 for a value that is no RegExp object, 2 for one whose prototype
+/// is the realm's `RegExp.prototype` and whose sole own property is a writable number `lastIndex`,
+/// and 1 for any other.
+priv fn regexp_kind(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let v = vm.arg(args, 0)
+    if !is_reg_exp(vm, v) { return num(0) }
+    let o = vm.obj(v)
+    if o.proto != vm.realm.regexp || o.count != 1 { return num(1) }
+    let p = vm.prop(v.payload(), 0)
+    if p.flags & (js.PROP_READONLY | js.PROP_ACCESSOR | js.PROP_PRIVATE) != 0 { return num(1) }
+    if !p.value.is_number() { return num(1) }
+    let k = last_index_key(mut vm)?
+    if vm.heap.str_eq(p.key, k) { num(2) } else { num(1) }
+}
+
+/// `__intrinsics.regexpOriginal(r)`: RegExp `r`'s [[OriginalSource]] and [[OriginalFlags]], as an
+/// array of two strings.
+priv fn regexp_original(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let r = this_reg_exp(mut vm, vm.arg(args, 0))?
+    let out = vm.new_array(2)?
+    let o = vm.obj(r)
+    vm.put_element(out, 0, o.value)
+    vm.put_element(out, 1, js.Value.string(o.b))
+    out
+}
+
+/// `__intrinsics.replaceArgs(m, s)`: the arguments of a replacement function for match array `m` of
+/// string `s`: the match and its captures, its index, `s`, and its groups if any (ECMA-262
+/// 22.1.3.19.1).
+priv fn replace_args(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let m = vm.arg(args, 0)
+    if !vm.is_class(m, .Array) { fail vm.throw_type("not an array") }
+    let index = vm.get_named(m, "index")?
+    let groups = vm.get_named(m, "groups")?
+    let n = vm.obj(m).b
+    let extra: u32 = if groups == js.UNDEFINED { 2 } else { 3 }
+    let out = vm.new_array(n + extra)?
+    assert n <= vm.buffered(m)
+    vm.heap.move_bytes(vm.obj(out).a + 16, vm.obj(m).a + 16, n * 8)
+    vm.put_element(out, n, index)
+    vm.put_element(out, n + 1, vm.arg(args, 1))
+    if extra == 3 { vm.put_element(out, n + 2, groups) }
+    out
+}
+
+/// The four values a guard keeps for a property: its key, its flags, and its value and undefined,
+/// or an accessor's getter and setter.
+@derive(Copy)
+struct Entry { key: js.Value, flags: js.Value, first: js.Value, second: js.Value }
+
+priv fn entry_of(vm: js.Vm, p: js.Prop) -> Entry {
+    let e = Entry { key: js.Value.string(p.key), flags: num(p.flags), first: p.value, second: js.UNDEFINED }
+    if p.flags & js.PROP_ACCESSOR != 0 {
+        let acc = vm.obj(p.value)
+        assert acc.class == .Accessor
+        e.first = acc.value
+        if acc.a != 0 { e.second = js.Value.object(acc.a) }
+    }
+    e
+}
+
+priv fn put_entry(mut vm: js.Vm, guard: js.Value, i: u32, e: Entry) {
+    vm.put_element(guard, i * 4, e.key)
+    vm.put_element(guard, i * 4 + 1, e.flags)
+    vm.put_element(guard, i * 4 + 2, e.first)
+    vm.put_element(guard, i * 4 + 3, e.second)
+}
+
+priv fn entry_holds(vm: js.Vm, guard: js.Value, i: u32, e: Entry) -> bool {
+    vm.element(guard, i * 4) == e.key
+        && vm.element(guard, i * 4 + 1) == e.flags
+        && vm.element(guard, i * 4 + 2) == e.first
+        && vm.element(guard, i * 4 + 3) == e.second
+}
+
+/// `__intrinsics.propGuard(o)`: an array of the key, flags, and value of each own property of `o`,
+/// with an accessor's getter and setter in place of its value. `guard_holds` compares a later state
+/// with it, so a builtin can tell that nothing replaced the methods it relies on.
+priv fn prop_guard(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let o = vm.arg(args, 0)
+    if !o.is_object() { fail vm.throw_type("not an object") }
+    let count = vm.prop_count(o.payload())
+    let out = vm.new_array(count * 4)?
+    for i in 0..count {
+        let e = entry_of(vm, vm.prop(o.payload(), i))
+        put_entry(mut vm, out, i, e)
+    }
+    out
+}
+
+/// `__intrinsics.guardHolds(o, guard)`: whether the own properties of `o` are those that
+/// `prop_guard` recorded, with the same flags and values.
+priv fn guard_holds(mut vm: js.Vm, args: js.Args) -> bool {
+    let o = vm.arg(args, 0)
+    let guard = vm.arg(args, 1)
+    assert vm.obj(guard).class == .Array
+    let count = vm.prop_count(o.payload())
+    if vm.obj(guard).b != count * 4 { return false }
+    for i in 0..count {
+        let e = entry_of(vm, vm.prop(o.payload(), i))
+        if !entry_holds(vm, guard, i, e) { return guard_moved(mut vm, guard, o.payload(), count) }
+    }
+    true
+}
+
+/// `guard_holds` once the properties differ from the guard in order: `order.apply` moves the
+/// realm's properties into the recorded order after `builtins.js` takes its guards. The same set of
+/// properties holds the guard, which then takes their order, so the next check runs in order again.
+priv fn guard_moved(mut vm: js.Vm, guard: js.Value, at: u32, count: u32) -> bool {
+    for i in 0..count {
+        let e = entry_of(vm, vm.prop(at, i))
+        let j: u32 = 0
+        while j < count && !entry_holds(vm, guard, j, e) { j += 1 }
+        if j == count { return false }
+    }
+    // Keys are distinct, so a match for each property is a permutation of the guard.
+    for i in 0..count {
+        let e = entry_of(vm, vm.prop(at, i))
+        put_entry(mut vm, guard, i, e)
+    }
+    true
+}
+
+priv fn guard_native(mut vm: js.Vm, id: u32, args: js.Args) -> js.Value fails { js.Error } {
+    match id {
+        js.id.INTRINSICS_REGEXP_KIND => regexp_kind(mut vm, args)?,
+        js.id.INTRINSICS_REGEXP_ORIGINAL => regexp_original(mut vm, args)?,
+        js.id.INTRINSICS_REPLACE_ARGS => replace_args(mut vm, args)?,
+        js.id.INTRINSICS_PROP_GUARD => prop_guard(mut vm, args)?,
+        _ => {
+            assert id == js.id.INTRINSICS_GUARD_HOLDS
+            js.Value.boolean(guard_holds(mut vm, args))
+        },
+    }
+}
