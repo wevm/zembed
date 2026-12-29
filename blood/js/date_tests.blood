@@ -1,0 +1,187 @@
+namespace js.date
+
+// The constants hold what src/date.zig at 6818f0cd returned, written by a Zig program that called
+// its public functions. A row of WRITTEN holds the ISO, string, date, time and UTC texts.
+const PARSED: [(str, u64); 29] = [
+    ("2024-02-29", 0x4278df2292800000),
+    ("2024-02-30", 0x4278df74f8400000),
+    ("2023-02-29T00:00Z", 0x427869a77fc00000),
+    ("2024-02-29T23:59:60Z", 0x7ff8000000000000),
+    ("2024-12-31T24:00:00Z", 0x427941f297c00000),
+    ("2024-12-31T24:00:01Z", 0x7ff8000000000000),
+    ("+275760-09-13T00:00:00Z", 0x433eb208c2dc0000),
+    ("+275760-09-13T00:00:00.001Z", 0x7ff8000000000000),
+    ("-271821-04-20T00:00:00Z", 0xc33eb208c2dc0000),
+    ("-000000-01-01T00:00:00Z", 0x7ff8000000000000),
+    ("0000-01-01", 0xc2cc453782300000),
+    ("2020-01-01T10:20", 0x4276f609e8880000),
+    ("2020-01-01T10:20:30.123456+05:30", 0x4276f5f70de6b000),
+    ("Thu, 01 Jan 1970 00:00:00 GMT", 0x0000000000000000),
+    ("Tue Mar 01 2022 10:00:00 GMT+0100 (CET)", 0x4277f44b53280000),
+    ("Mar 7, 2021 5:06 PM", 0x427780da720c0000),
+    ("7 March 2021", 0x4277809fbcc00000),
+    ("3/7/2021", 0x4277809fbcc00000),
+    ("3/7/21", 0x4277809fbcc00000),
+    ("3/7/70", 0x41f4ebd5c0000000),
+    ("2021/3/7 12:00", 0x427780c8efa00000),
+    ("Sat, 12 Aug 95 13:30 EST", 0x426785f2ba880000),
+    ("12 Aug 1995 13:30 -0730", 0x42678603e5100000),
+    ("2020", 0x4276f5e66e800000),
+    ("2020-13-01", 0x7ff8000000000000),
+    ("garbage", 0x7ff8000000000000),
+    ("", 0x7ff8000000000000),
+    ("1", 0x426c78f4e6800000),
+    ("Jan 1 2000 (x (y) z) 11:00", 0x426b8da57d700000),
+]
+const WRITTEN: [(f64, str); 10] = [
+    (0.0, "1970-01-01T00:00:00.000Z|Thu Jan 01 1970 00:00:00 GMT+0000|Thu Jan 01 1970|00:00:00 GMT+0000|Thu, 01 Jan 1970 00:00:00 GMT"),
+    (-1.0, "1969-12-31T23:59:59.999Z|Wed Dec 31 1969 23:59:59 GMT+0000|Wed Dec 31 1969|23:59:59 GMT+0000|Wed, 31 Dec 1969 23:59:59 GMT"),
+    (951782400000.0, "2000-02-29T00:00:00.000Z|Tue Feb 29 2000 00:00:00 GMT+0000|Tue Feb 29 2000|00:00:00 GMT+0000|Tue, 29 Feb 2000 00:00:00 GMT"),
+    (-62198755200000.0, "-000001-01-01T00:00:00.000Z|Fri Jan 01 -0001 00:00:00 GMT+0000|Fri Jan 01 -0001|00:00:00 GMT+0000|Fri, 01 Jan -0001 00:00:00 GMT"),
+    (-62167219200000.0, "0000-01-01T00:00:00.000Z|Sat Jan 01 0000 00:00:00 GMT+0000|Sat Jan 01 0000|00:00:00 GMT+0000|Sat, 01 Jan 0000 00:00:00 GMT"),
+    (253402300800000.0, "+010000-01-01T00:00:00.000Z|Sat Jan 01 10000 00:00:00 GMT+0000|Sat Jan 01 10000|00:00:00 GMT+0000|Sat, 01 Jan 10000 00:00:00 GMT"),
+    (8640000000000000.0, "+275760-09-13T00:00:00.000Z|Sat Sep 13 275760 00:00:00 GMT+0000|Sat Sep 13 275760|00:00:00 GMT+0000|Sat, 13 Sep 275760 00:00:00 GMT"),
+    (-8640000000000000.0, "-271821-04-20T00:00:00.000Z|Tue Apr 20 -271821 00:00:00 GMT+0000|Tue Apr 20 -271821|00:00:00 GMT+0000|Tue, 20 Apr -271821 00:00:00 GMT"),
+    (1609459199999.0, "2020-12-31T23:59:59.999Z|Thu Dec 31 2020 23:59:59 GMT+0000|Thu Dec 31 2020|23:59:59 GMT+0000|Thu, 31 Dec 2020 23:59:59 GMT"),
+    (-86400000.0, "1969-12-31T00:00:00.000Z|Wed Dec 31 1969 00:00:00 GMT+0000|Wed Dec 31 1969|00:00:00 GMT+0000|Wed, 31 Dec 1969 00:00:00 GMT"),
+]
+
+const DAY: i64 = 86400000
+const LAST_DAY: i64 = 100000000
+
+test "texts parse as in the Zig engine" {
+    for i in 0..PARSED.len() {
+        let x = parse(js.Units.narrow(PARSED[i].0))
+        assert (if x != x { 0x7ff8000000000000 } else { x.to_bits() }) == PARSED[i].1
+    }
+}
+
+test "times print as in the Zig engine" {
+    for i in 0..WRITTEN.len() {
+        let t = WRITTEN[i].0
+        let out: Vec<u8> = []
+        push_iso(mut out, t)
+        out.push('|')
+        push_string(mut out, t)
+        out.push('|')
+        push_date(mut out, t)
+        out.push('|')
+        push_time(mut out, t)
+        out.push('|')
+        push_utc(mut out, t)
+        assert std.bytes.eq(out, WRITTEN[i].1)
+    }
+}
+
+fn is_leap(y: i64) -> bool { (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 }
+
+const COMMON_YEAR: [i64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+// The reference calendar: walks whole years and then months from 1970, by the Gregorian rule. The
+// calendar repeats after 400 years of 146,097 days, which skips most of the walk.
+fn walk(t: i64) -> Parts {
+    let ms = t % DAY
+    if ms < 0 { ms += DAY }
+    let days = (t - ms) / DAY
+    let weekday = ((days % 7) + 7 + 4) % 7
+    let year = 1970 + days / 146097 * 400
+    days %= 146097
+    while days < 0 {
+        year -= 1
+        days += if is_leap(year) { 366 } else { 365 }
+    }
+    while days >= if is_leap(year) { 366 } else { 365 } {
+        days -= if is_leap(year) { 366 } else { 365 }
+        year += 1
+    }
+    let month: u64 = 0
+    while true {
+        let n = COMMON_YEAR[month] + if month == 1 && is_leap(year) { 1 } else { 0 }
+        if days < n { break }
+        days -= n
+        month += 1
+    }
+    Parts {
+        year, month: month.to_i64(), day: days + 1, weekday,
+        hour: ms / 3600000, minute: ms / 60000 % 60, second: ms / 1000 % 60, ms: ms % 1000,
+    }
+}
+
+// Any time value, or one next to the first moment of a day.
+fn time(mut t: std.Tape) -> i64 {
+    let day = if t.bool() { t.int_span(-LAST_DAY, LAST_DAY) } else { t.int_span(-800000, 100000) }
+    let ms = if t.bool() { t.int_span(0, DAY - 1) } else { t.int_span(-2, 2) }
+    std.num.max(std.num.min(day * DAY + ms, LAST_DAY * DAY), -LAST_DAY * DAY)
+}
+
+test "parts equal a walk over the calendar" (seed: u64) {
+    verify.compare<i64, Parts>(
+        .{ name: "parts", seed, trials: 400 },
+        { mut t: std.Tape => time(mut t) },
+        { x: i64 => parts(x.to_f64()) },
+        { x: i64 => walk(x) },
+    )
+}
+
+fn joined(p: Parts) -> f64 {
+    make_time(p.year.to_f64(), p.month.to_f64(), p.day.to_f64(), p.hour.to_f64(), p.minute.to_f64(), p.second.to_f64(), p.ms.to_f64())
+}
+
+test "make_time restores the time its parts came from" {
+    verify.property(seed: 1, trials: 3000) { mut t =>
+        let x = time(mut t).to_f64()
+        joined(parts(x)) == x
+    }
+}
+
+test "make_time carries every field" {
+    verify.property(seed: 2, trials: 2000) { mut t =>
+        // Months carry into years, and each smaller field is a plain sum.
+        let year = t.int_span(-2000, 4000)
+        let month = t.int_span(-50, 50)
+        let f: [i64; 5] = [0; 5]
+        for i in 0..5 { f[i] = t.int_span(-5000, 5000) }
+        let whole = year * 12 + month
+        let m = (whole % 12 + 12) % 12
+        let first = make_time(((whole - m) / 12).to_f64(), m.to_f64(), 1.0, 0.0, 0.0, 0.0, 0.0)
+        let sum = (f[0] - 1) * DAY + f[1] * 3600000 + f[2] * 60000 + f[3] * 1000 + f[4]
+        make_time(year.to_f64(), month.to_f64(), f[0].to_f64(), f[1].to_f64(), f[2].to_f64(), f[3].to_f64(), f[4].to_f64())
+            == first + sum.to_f64()
+    }
+}
+
+test "each written text parses back" {
+    verify.property(seed: 3, trials: 2000) { mut t =>
+        let x = time(mut t)
+        let ms = (x % 1000 + 1000) % 1000
+        let iso: Vec<u8> = []
+        push_iso(mut iso, x.to_f64())
+        if parse(js.Units.narrow(iso)) != x.to_f64() { return false }
+        // The other forms drop the milliseconds and, before year 0, the ISO sign rules.
+        if parts(x.to_f64()).year < 0 { return true }
+        let string: Vec<u8> = []
+        push_string(mut string, x.to_f64())
+        let utc: Vec<u8> = []
+        push_utc(mut utc, x.to_f64())
+        parse(js.Units.narrow(string)) == (x - ms).to_f64() && parse(js.Units.narrow(utc)) == (x - ms).to_f64()
+    }
+}
+
+test "a calendar without the 400 year rule is caught" {
+    let proof = verify.check(.{ name: "calendar", seed: 1, trials: 500 }) { mut t =>
+        let p = parts(time(mut t).to_f64())
+        // The planted bug: year 2000 counts as a common year, so its days shift by one.
+        let shift = if p.year % 400 == 0 && p.month > 1 { 1.0 } else { 0.0 }
+        parts(joined(p) + shift * DAY.to_f64()) == p
+    }
+    verify.breaks("leap", proof, .{}).assert_caught()
+}
+
+test "parse takes any units" (seed: u64, mut t: std.Tape) {
+    let set = b"0123456789+-:.,/() TZGMTUCJanFebMarSunPMam\t"
+    let text: Vec<u8> = []
+    let any = t.pick(4) == 0
+    for _ in 0..t.pick(50) { text.push(if any { t.pick(256).to_u8() } else { set[t.pick(set.len())] }) }
+    let x = parse(js.Units { bytes: text, wide: any && text.len() % 2 == 0 })
+    assert x != x || (x == x.trunc() && x.abs() <= 8.64e15)
+}
