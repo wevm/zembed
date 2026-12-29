@@ -1,0 +1,72 @@
+// Ports bench/cell_snap.zig at 6818f0cd.
+//
+// `cell-snap` writes and resumes snapshots of a cell, for the snapshot rows of bench/cells.zig:
+//
+// cell-snap write SOURCE OUT   runs the cell in SOURCE to its first wait and writes OUT
+// cell-snap resume IN          thaws IN, settles call 1 with `1`, and prints the cell's report
+//
+// It exits 1 when the cell does not stop where the command expects.
+namespace cell_snap
+
+layer SystemHost: cell.Host needs { std.sys.Clock } {
+    fn wall_ms() -> f64 { (std.sys.Clock.wall().ns / 1_000_000).to_f64() }
+    fn monotonic_ms() -> f64 { std.sys.Clock.now().to_f64() / 1_000_000.0 }
+    /// Only a cell without a seed asks, and `write` names one.
+    fn seed() -> u64 { std.sys.Clock.now() }
+}
+
+@derive(Copy)
+enum Fault { Usage, File, Cell }
+
+fn write(image: cell.Image, source: str, out: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let text = std.sys.Fs.read(source) catch { _ => { fail .File } }
+    let bytes: Vec<u8> = []
+    provide { SystemHost } {
+        let c = cell.Cell.open(cell.Limits { seed: 1 }, image) catch { _ => { fail .Cell } }
+        if c.start(image, cell.EMPTY_CONTEXT, text) != .Waiting { return stopped(c)? }
+        c.snapshot(image, mut bytes) catch { _ => { fail .Cell } }
+    }
+    assert bytes.len() > 10
+    std.sys.Fs.write(out, bytes) catch { _ => { fail .File } }
+}
+
+fn resume(image: cell.Image, path: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let bytes = std.sys.Fs.read(path) catch { _ => { fail .File } }
+    provide { SystemHost } {
+        let c = cell.Cell.thaw(cell.Limits {}, image, bytes) catch { _ => { fail .Cell } }
+        let state = c.resolve(1, "1", false) catch { _ => { fail .Cell } }
+        if state != .Done { return stopped(c)? }
+        let line = c.report().to_vec()
+        line.push('\n')
+        std.sys.Stdio.write_out(line) catch { _ => { fail .File } }
+    }
+}
+
+fn stopped(c: cell.Cell) needs { std.sys.Stdio } fails { Fault } {
+    std.sys.Stdio.eprintln("cell-snap: the cell stopped elsewhere: ${std.text.from_utf8_lossy(c.report())}")
+    fail .Cell
+}
+
+fn run() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let args = std.os.args()
+    let image = cell.Image {
+        stored: realm.IMAGE,
+        linked: realm.IMAGE,
+        engine: realm.ENGINE,
+        prelude: realm.PRELUDE,
+    }
+    if args.len() == 3 && args[0] == "write" { return write(image, args[1], args[2])? }
+    if args.len() == 2 && args[0] == "resume" { return resume(image, args[1])? }
+    fail .Usage
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match try run() {
+        .Ok(_) => 0,
+        .Err(.Usage) => {
+            std.sys.Stdio.eprintln("usage: cell-snap write SOURCE OUT | cell-snap resume IN")
+            2
+        },
+        .Err(_) => 1,
+    }
+}

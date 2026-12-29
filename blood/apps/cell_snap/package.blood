@@ -1,0 +1,7 @@
+/// The program `cell-snap` of the benchmarks: it writes and resumes one cell's snapshot.
+Package {
+    name: "cell_snap"
+    entry: "cell_snap.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+    deps: [Dep { name: "cell" }, Dep { name: "realm" }]
+}
