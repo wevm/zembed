@@ -326,3 +326,19 @@ p(new Error('m').stack.split('\n').length)
 //= TypeError |  |  |  | true
 //= TypeError |  |  |  | true
 //= 2
+//@ catch-block-functions
+// A catch clause enters with the exception on the stack, under the functions its block hoists.
+for (const f of [
+  () => { try {} catch (e) { function p() {} } },
+  () => { try {} catch { function p() {} } },
+  () => { try { throw 1 } catch (e) { return q(); function q() { return e } } },
+  () => { try { throw 2 } catch { return q(); function q() { return 'q' } } },
+  () => { try { throw { a: 3 } } catch ({ a }) { return q() + r(); function q() { return a } function r() { return 'r' } } },
+  () => { try { throw 4 } catch (e) { try { throw 5 } catch (d) { return q(); function q() { return [e, d] } } } },
+]) p(String(f()))
+//= undefined
+//= undefined
+//= 1
+//= q
+//= 3r
+//= 4,5

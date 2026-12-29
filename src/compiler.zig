@@ -124,6 +124,8 @@ const Scope = struct {
     refs: std.ArrayList(u32) = .empty,
     /// Code offset of the entry jump, or `none`.
     entry: u32 = none,
+    /// The stack depth at the scope's entry, where the entry block runs. A body's is empty.
+    depth: u32 = 0,
     hoisted: std.ArrayList(Hoisted) = .empty,
     block_functions: std.ArrayList(BlockFunction) = .empty,
     eval_sites: std.ArrayList(*Func) = .empty,
@@ -627,7 +629,7 @@ pub const Compiler = struct {
 
     pub fn openScope(c: *Compiler, is_body: bool) Error!*Scope {
         const s = try c.alloc().create(Scope);
-        s.* = .{ .func = c.func, .parent = c.scope, .is_body = is_body };
+        s.* = .{ .func = c.func, .parent = c.scope, .depth = c.func.depth, .is_body = is_body };
         // A body scope's entry jump comes after the parameter prologue, which its caller emits.
         if (!is_body) s.entry = try c.emitJump(.jump);
         c.scope = s;
@@ -1132,6 +1134,9 @@ pub const Compiler = struct {
         }
         const over = try c.emitJump(.jump);
         c.patch(s.entry);
+        // A catch clause enters with the exception on the stack and closes without it.
+        const depth = c.func.depth;
+        c.func.depth = s.depth;
         // Link before even declaring session globals. A missing export leaves no bindings.
         for (imports) |binding| {
             try c.emitU16(.push_const, binding.specifier);
@@ -1147,6 +1152,8 @@ pub const Compiler = struct {
             if (imports[i].decl) |d| try c.emitInit(d);
         }
         try c.emitLoop(s.entry + 4);
+        assert(c.func.depth == s.depth);
+        c.func.depth = depth;
         c.patch(over);
     }
 
