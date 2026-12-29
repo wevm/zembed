@@ -689,6 +689,49 @@ pub fn Doc.to_text(d: Doc, n: u32) -> Vec<u8> {
     out
 }
 
+/// The text of the member `key` in the object that starts the valid JSON text `s`, or none.
+pub fn member(s: [u8], key: [u8]) -> Option<[u8]> from { s } {
+    let i = skip_space(s, 0) + 1
+    while i < s.len() {
+        i = skip_space(s, i)
+        if s[i] != '"' { return .None }
+        let (end, _) = string_end(s, i + 1)?
+        let found = s[i + 1..end] == key
+        // Past the colon.
+        let from = skip_space(s, skip_space(s, end + 1) + 1)
+        i = value_end(s, from)
+        if found {
+            let to = i
+            while to > from && (s[to - 1] == ' ' || s[to - 1] == '\n' || s[to - 1] == '\t' || s[to - 1] == '\r') { to -= 1 }
+            return .Some(s[from..to])
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Where the value at `from` ends: its comma, or the bracket that closes what holds it.
+fn value_end(s: [u8], from: u64) -> u64 {
+    let depth: u64 = 0
+    let i = from
+    while i < s.len() {
+        let b = s[i]
+        if b == '"' {
+            let .Some((end, _)) = string_end(s, i + 1) else { return s.len() }
+            i = end + 1
+            continue
+        }
+        if b == '{' || b == '[' { depth += 1 }
+        if b == '}' || b == ']' {
+            if depth == 0 { return i }
+            depth -= 1
+        }
+        if b == ',' && depth == 0 { return i }
+        i += 1
+    }
+    i
+}
+
 // ## Base64
 
 const ALPHABET: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"

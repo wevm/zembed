@@ -1,0 +1,17 @@
+/// The runtime core as a C library: the symbols of `include/zembed.h` over `sdk`. `abi.c` defines
+/// each symbol and calls the host. `blood build capi --emit staticlib` makes the archive.
+Package {
+    name: "capi"
+    caps: []
+    deps: [
+        Dep { name: "cell" },
+        Dep { name: "files" },
+        Dep { name: "js" },
+        Dep { name: "realm" },
+        Dep { name: "sdk" },
+    ]
+    ffi: Ffi {
+        symbols: ["zb_*", "zbs_*"]
+        common: Link { c_sources: ["abi.c"], c_flags: ["-O2"] }
+    }
+}

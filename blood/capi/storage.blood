@@ -1,0 +1,133 @@
+// The file calls of the C ABI: JSON actions, and the binary calls without JSON.
+namespace capi
+
+@export("zb_fs")
+pub fn fs(view: u64, binary: u32, action: [u8], input: [u8], data: [u8], reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let out: Vec<u8> = []
+        let done = provide { Program(v.host), Storage(v.host) } {
+            provide { sdk.Served(v.remotes) } { try v.rt.file_action(v.policy, binary != 0, action, input, data, mut out) }
+        }
+        v.drop()
+        if done is .Err(e) { return e.status() }
+        give(reply, out)
+    } }
+}
+
+/// Copies the reply's bytes once into the host's allocation, or lends the volume's own bytes,
+/// which stay in place until the next call on the runtime.
+fn deliver(tree: files.Volume, reply: files.Reply, reserve: u64, out: u64) needs { Shim } fails { sdk.Error } {
+    if reserve == 0 {
+        assert !(reply.data is .Runs)
+        Shim.lend(out, tree.data(reply))
+        return
+    }
+    let len = tree.data_len(reply)
+    if len == 0 { return }
+    let to = Shim.reserve(reserve, len.to_u32())
+    if to == 0 { fail .OutOfMemory }
+    if reply.data is .Runs {
+        let at = to
+        for i in 0..tree.run_count() {
+            Shim.put(at, tree.run(i))
+            at += tree.run(i).len()
+        }
+    } else {
+        Shim.put(to, tree.data(reply))
+    }
+    Shim.view_at(out, to, len)
+}
+
+fn read_window(mut c: sdk.Core, who: sdk.Caller, path: [u8], offset: u64, length: u32, reserve: u64, out: u64) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
+    let reply = c.file(who, files.Request {
+        op: .Read,
+        path,
+        start: std.num.min(offset, files.MAX_FILE.to_u64()).to_u32(),
+        end: std.num.min(length, files.MAX_FILE),
+        output: if reserve == 0 { .Borrow } else { .Runs },
+    })?
+    deliver(c.tree, reply, reserve, out)?
+}
+
+@export("zb_fs_read")
+pub fn fs_read(view: u64, path: [u8], offset: u64, length: u32, reserve: u64, out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let who = v.rt.caller(v.policy)
+        let done = provide { Program(v.host), Storage(v.host) } {
+            provide { sdk.Served(v.remotes) } {
+                v.rt.core.with_mutex { mut c => try read_window(mut c, who, path, offset, length, reserve, out) }
+            }
+        }
+        v.drop()
+        code_of(done)
+    } }
+}
+
+fn read_names(mut c: sdk.Core, who: sdk.Caller, path: [u8], reserve: u64, out: u64) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
+    let reply = c.file(who, files.Request { op: .List, path })?
+    if !std.bytes.is_valid_utf8(c.tree.data(reply)) { fail .InvalidText }
+    deliver(c.tree, reply, reserve, out)?
+}
+
+@export("zb_fs_readdir")
+pub fn fs_readdir(view: u64, path: [u8], reserve: u64, out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let who = v.rt.caller(v.policy)
+        let done = provide { Program(v.host), Storage(v.host) } {
+            provide { sdk.Served(v.remotes) } { v.rt.core.with_mutex { mut c => try read_names(mut c, who, path, reserve, out) } }
+        }
+        v.drop()
+        code_of(done)
+    } }
+}
+
+fn write_file(mut c: sdk.Core, who: sdk.Caller, mode: u32, path: [u8], data: [u8], out: u64) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
+    let op: files.Operation = match mode {
+        0 => .Upsert,
+        1 => .Put,
+        2 => .Overwrite,
+        _ => .Append,
+    }
+    let made = c.change(who, files.Request { op, path, a: data }, .None)?
+    let status: u32 = match made.status {
+        .Ok => 0,
+        .Conflict => 1,
+        .NoMatch => 2,
+        .Ambiguous => 3,
+    }
+    Shim.commit(out, status, made.version.revision, made.version.machine, made.path)
+}
+
+@export("zb_fs_write")
+pub fn fs_write(view: u64, mode: u32, path: [u8], data: [u8], out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let who = v.rt.caller(v.policy)
+        let done = provide { Program(v.host), Storage(v.host) } {
+            provide { sdk.Served(v.remotes) } { v.rt.core.with_mutex { mut c => try write_file(mut c, who, mode, path, data, out) } }
+        }
+        v.drop()
+        code_of(done)
+    } }
+}
+
+fn read_stat(mut c: sdk.Core, who: sdk.Caller, path: [u8], follow: bool, out: u64) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
+    let s = c.stat(who, path, follow)?
+    Shim.stat(out, s.atime, s.mtime, s.ctime, s.birthtime, s.size, s.kind, s.mode, s.nlink, s.uid, s.gid)
+}
+
+@export("zb_fs_stat")
+pub fn fs_stat(view: u64, path: [u8], follow: u32, out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let who = v.rt.caller(v.policy)
+        let done = provide { Program(v.host), Storage(v.host) } {
+            provide { sdk.Served(v.remotes) } { v.rt.core.with_mutex { mut c => try read_stat(mut c, who, path, follow != 0, out) } }
+        }
+        v.drop()
+        code_of(done)
+    } }
+}

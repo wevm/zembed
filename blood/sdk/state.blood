@@ -1,0 +1,173 @@
+// Ports `writeState`, `writeEvent` and `writeCall` of src/abi/wire.zig at 6818f0cd: a cell's
+// state as JSON in the TypeScript SDK's shapes.
+namespace sdk
+
+/// Appends a call. `run` starts the operation id of a tool call that names none, or is empty.
+fn push_call(mut out: Vec<u8>, call: Call, run: [u8]) {
+    if call.timer_ms is .Some(delay) {
+        out.push_bytes("{\"type\":\"timer\",\"id\":")
+        sdk.json.push_u64(mut out, call.id.to_u64())
+        out.push_bytes(",\"delayMs\":")
+        sdk.json.push_u64(mut out, delay.to_u64())
+        out.push('}')
+        return
+    }
+    out.push_bytes("{\"type\":\"tool\",\"id\":")
+    sdk.json.push_u64(mut out, call.id.to_u64())
+    out.push_bytes(",\"name\":")
+    sdk.json.push_text(mut out, call.tool)
+    out.push_bytes(",\"input\":")
+    out.push_bytes(call.input)
+    if call.omitted { out.push_bytes(",\"omitted\":true") }
+    if !call.operation_id.is_empty() {
+        out.push_bytes(",\"operationId\":")
+        sdk.json.push_text(mut out, call.operation_id)
+    } else if !run.is_empty() {
+        let id = run.to_vec()
+        id.push('/')
+        sdk.json.push_u64(mut id, call.id.to_u64())
+        out.push_bytes(",\"operationId\":")
+        sdk.json.push_text(mut out, id)
+    }
+    out.push('}')
+}
+
+fn push_output(mut out: Vec<u8>, item: Output) {
+    match item {
+        .Text(text) => {
+            out.push_bytes("{\"type\":\"text\",\"text\":")
+            sdk.json.push_text(mut out, text)
+        },
+        .Image { url, detail } => {
+            out.push_bytes("{\"type\":\"image\",\"dataUrl\":")
+            sdk.json.push_text(mut out, url)
+            out.push_bytes(",\"detail\":")
+            sdk.json.push_text(mut out, detail)
+        },
+        .Audio(url) => {
+            out.push_bytes("{\"type\":\"audio\",\"dataUrl\":")
+            sdk.json.push_text(mut out, url)
+        },
+    }
+    out.push('}')
+}
+
+/// Appends one event in the TypeScript SDK's `CellEvent` shape.
+pub fn push_event(mut out: Vec<u8>, event: Event, run: [u8]) {
+    match event {
+        .Call(call) => push_call(mut out, call, run),
+        .Output(item) => push_output(mut out, item),
+        .Store(entry) => {
+            out.push_bytes("{\"type\":\"store\",\"key\":")
+            sdk.json.push_text(mut out, entry.key)
+            out.push_bytes(",\"value\":")
+            out.push_bytes(entry.value)
+            out.push('}')
+        },
+        .Cleared(id) => {
+            out.push_bytes("{\"type\":\"timer-cleared\",\"id\":")
+            sdk.json.push_u64(mut out, id.to_u64())
+            out.push('}')
+        },
+        .Message { name, data } => {
+            out.push_bytes("{\"type\":\"message\",\"name\":")
+            sdk.json.push_text(mut out, name)
+            out.push_bytes(",\"data\":")
+            if data.is_empty() { out.push_bytes("null") } else { out.push_bytes(data) }
+            out.push('}')
+        },
+        .Log { level, text } => {
+            out.push_bytes("{\"type\":\"log\",\"level\":\"")
+            out.push_bytes(LEVELS[level.tag()])
+            out.push_bytes("\",\"text\":")
+            sdk.json.push_text(mut out, text)
+            out.push('}')
+        },
+        .Notice(text) => {
+            out.push_bytes("{\"type\":\"notice\",\"text\":")
+            sdk.json.push_text(mut out, text)
+            out.push('}')
+        },
+        .Yield => { out.push_bytes("{\"type\":\"yield\"}") },
+    }
+}
+
+const LIMIT_NAMES: [str; 4] = ["fuel", "memoryBytes", "operations", "outputBytes"]
+
+/// Appends the cell's state: every pending call, or the edit that `Cell.delta` returned.
+pub fn Cell.push_state(c: Cell, edit: Delta, mut out: Vec<u8>) {
+    let s: view Current = c.current
+    out.push_bytes("{\"status\":\"")
+    out.push_bytes(STATUS_NAMES[s.status.tag()])
+    out.push_bytes("\",")
+    if edit.removed is .Some(from) {
+        out.push_bytes("\"removed\":[")
+        for i in from..c.removed.len() {
+            if i != from { out.push(',') }
+            sdk.json.push_u64(mut out, c.removed[i].to_u64())
+        }
+        out.push_bytes("],")
+    }
+    out.push_bytes("\"pending\":[")
+    let start = out.len()
+    let live = s.status == .Waiting || s.status == .Paused
+    let listed: u64 = 0
+    if live {
+        for i in edit.from..c.calls.len() {
+            if !c.calls[i].live() { continue }
+            if listed != 0 { out.push(',') }
+            push_call(mut out, c.calls[i], c.run_id)
+            listed += 1
+        }
+    }
+    let end = out.len()
+    out.push_bytes("],\"events\":[")
+    if live && listed != 0 && c.repeats(edit.from, listed) {
+        // The events write the same calls, so they take the pending list's bytes.
+        let at = out.len()
+        out.resize_u8(at + (end - start), 0)
+        out.copy_within(at, start, end - start)
+    } else {
+        for i in 0..s.events.len() {
+            if i != 0 { out.push(',') }
+            push_event(mut out, s.events[i], c.run_id)
+        }
+    }
+    out.push(']')
+    if s.value is .Some(value) {
+        out.push_bytes(",\"value\":")
+        out.push_bytes(value)
+    }
+    if s.error is .Some(failure) {
+        out.push_bytes(",\"error\":{\"message\":")
+        sdk.json.push_text(mut out, failure.message)
+        if failure.stack is .Some(stack) {
+            out.push_bytes(",\"stack\":")
+            sdk.json.push_text(mut out, stack)
+        }
+        out.push('}')
+    }
+    if s.limit is .Some(kind) {
+        let name = match kind {
+            .Fuel => LIMIT_NAMES[0],
+            .MemoryBytes => LIMIT_NAMES[1],
+            .Operations => LIMIT_NAMES[2],
+            .OutputBytes => LIMIT_NAMES[3],
+        }
+        out.push_bytes(",\"limit\":\"")
+        out.push_bytes(name)
+        out.push('"')
+    }
+    out.push('}')
+}
+
+/// Whether the events are exactly the `listed` calls from slot `from` on, in order. One report
+/// writes both, so equal ids mean equal calls.
+fn Cell.repeats(c: Cell, from: u64, listed: u64) -> bool {
+    if c.current.events.len() != listed || c.calls.len() - from != listed { return false }
+    for i in 0..listed {
+        let .Call(made) = c.current.events[i] else { return false }
+        if made.id != c.calls[from + i].id { return false }
+    }
+    true
+}

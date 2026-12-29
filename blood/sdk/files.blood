@@ -127,3 +127,12 @@ fn Core.overlay_at(mut c: Core, who: Caller, mount: [u8], op: files.Operation) -
     }
     found ?? 0
 }
+
+/// Runs the host's file action `name` with JSON `input`, and appends the reply. A binary action
+/// takes its bytes in `data`, or replies with the file's bytes.
+pub fn Runtime.file_action(rt: Runtime, view: u32, binary: bool, name: [u8], input: [u8], data: [u8], mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    let who = rt.caller(view)
+    let shape = Shape { host: true, binary, size: files.MAX_FILE }
+    let done = rt.core.with_mutex { mut c => try c.guest_call(who, shape, name, input, data, mut out) }
+    if done is .Err(e) { fail e }
+}

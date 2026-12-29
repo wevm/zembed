@@ -43,6 +43,8 @@ pub struct Create {
     clock: bool = false
     random: bool = false
     number: bool = false
+    /// The setup image its cells restore, or empty for the linked one. The caller keeps it.
+    image: Vec<u8> = []
 }
 
 fn is_alpha(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
@@ -193,7 +195,7 @@ fn Core.build(mut c: Core, fs: Filesystem, seeds: Vec<Seed>, clock: bool) needs 
 
 /// Makes a runtime. Its caller releases the share.
 pub fn create(move options: Create) -> Runtime needs { Host, files.Host } fails { Error } {
-    let Create { tools, files: seeds, scope, env, id, lite, restore, clock, random, number } = move options
+    let Create { tools, files: seeds, scope, env, id, lite, restore, clock, random, number, .. } = move options
     if restore && !seeds.is_empty() { fail .Unsupported }
     // Only a store keeps an id or a claim, and no store reaches this package yet.
     if restore || id.is_some() { fail .Unsupported }

@@ -268,3 +268,9 @@ fn Policy.tool_names(p: Policy) -> Vec<Vec<u8>> {
     for name in p.grants.tools { out.push(name.clone()) }
     out
 }
+
+/// The owner's own view.
+pub fn Runtime.root(rt: Runtime) -> u32 { rt.setup.with { s => s.root } }
+
+/// Why the last restore refused its snapshot's locales, or empty.
+pub fn Runtime.refusal(rt: Runtime) -> Vec<u8> { rt.core.with_mutex { mut c => c.refusal.clone() } }

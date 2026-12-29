@@ -69,3 +69,14 @@ layer Engine(rt: view Runtime, bridge: view Shared<Mutex<Bridge>>): cell.Host ne
         }
     }
 }
+
+/// The system's clocks and entropy alone, for a cell that no runtime owns.
+pub layer Plain: cell.Host needs { Host } {
+    fn wall_ms() -> f64 { whole_ms(false) }
+    fn monotonic_ms() -> f64 { fine_ms(Host.awake()) }
+
+    fn seed() -> u64 {
+        let raw = Host.entropy(8)
+        std.bytes.load_u64_le(raw, 0)
+    }
+}

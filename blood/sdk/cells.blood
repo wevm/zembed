@@ -246,3 +246,7 @@ pub fn Cell.surrender(move c: Cell) -> Option<cell.Cell> {
     rt.release()
     out
 }
+
+/// Whether a new cell may take the engine: it is an independent cell of this runtime, never
+/// replayed, thawed or poisoned.
+pub fn Cell.lends(c: Cell) -> bool { !c.records && !c.restored && !c.poisoned }
