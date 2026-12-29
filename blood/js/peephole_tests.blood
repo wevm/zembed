@@ -1,0 +1,396 @@
+namespace js.peephole
+
+// A program of balanced bytecode, with what the passes take beside it.
+@derive(Show)
+struct Program { code: Vec<u8>, lines: Vec<u32>, slots: u32, high: u32 }
+
+// A value of the reference machine: a number, a text that converts to one, or a hole.
+@derive(Copy, Eq, Show)
+struct Cell { x: i64, text: bool = false, hole: bool = false }
+
+// What a program does that JavaScript can observe, with the source position it reports.
+@derive(Copy, Eq, Show)
+struct Event { kind: u32, x: i64, source: u32 }
+
+const CONVERT: u32 = 1
+const THROW: u32 = 2
+const STORE: u32 = 3
+const RETURN: u32 = 4
+const SLOT: u32 = 5
+
+struct Run { events: Vec<Event>, ended: bool, bound: bool }
+
+@derive(Copy)
+struct Step { op: js.Op, arg: u32 = 0, depth: u32 }
+
+fn pick_op(mut t: std.Tape, ops: [js.Op]) -> js.Op { ops[t.pick(ops.len())] }
+
+fn slot(mut t: std.Tape, slots: u32) -> u32 {
+    let near = t.pick(3).to_u32()
+    if slots > 256 && t.pick(4) == 0 { 256 + near } else { near }
+}
+
+fn add(mut out: Vec<Step>, mut depth: u32, op: js.Op, arg: u32) {
+    let info = op.info()
+    out.push(Step { op, arg, depth })
+    depth = depth - info.pop.to_u32() + info.push.to_u32()
+}
+
+// Appends one of the shapes the pass rewrites, or a single instruction.
+fn push_shape(mut t: std.Tape, mut out: Vec<Step>, slots: u32, depth: u32) -> u32 {
+    let d = depth
+    let math: [js.Op; 4] = [.Add, .Sub, .Mul, .Lt]
+    let step: [js.Op; 2] = [.Inc, .Dec]
+    match t.pick(if d > 0 { 13 } else { 5 }) {
+        0 => add(mut out, mut d, .PushI8, t.pick(8).to_u32()),
+        1 => {
+            add(mut out, mut d, .GetLoc, slot(mut t, slots))
+            add(mut out, mut d, .GetLoc, slot(mut t, slots))
+            add(mut out, mut d, pick_op(mut t, math), 0)
+            if t.bool() { add(mut out, mut d, .SetLoc, slot(mut t, slots)) }
+        },
+        2 => {
+            add(mut out, mut d, .GetLoc, slot(mut t, slots))
+            add(mut out, mut d, pick_op(mut t, step), 0)
+            add(mut out, mut d, .SetLoc, slot(mut t, slots))
+        },
+        3 => add(mut out, mut d, .Jump, 0),
+        4 => add(mut out, mut d, if t.bool() { .Nop } else { .Skip2 }, 0),
+        5 => {
+            add(mut out, mut d, .Dup, 0)
+            add(mut out, mut d, if t.bool() { .SetLoc } else { .SetGlobal }, slot(mut t, slots))
+            add(mut out, mut d, .Pop, 0)
+        },
+        6 => {
+            add(mut out, mut d, .ToNumeric, 0)
+            add(mut out, mut d, .Dup, 0)
+            add(mut out, mut d, pick_op(mut t, step), 0)
+            add(mut out, mut d, .SetLoc, slot(mut t, slots))
+            add(mut out, mut d, .Pop, 0)
+        },
+        7 => {
+            add(mut out, mut d, .ToNumeric, 0)
+            add(mut out, mut d, pick_op(mut t, step), 0)
+        },
+        8 => add(mut out, mut d, pick_op(mut t, [.JumpFalse, .JumpTrue]), 0),
+        9 => add(mut out, mut d, pick_op(mut t, [.JumpFalseKeep, .JumpTrueKeep]), 0),
+        10 => add(mut out, mut d, pick_op(mut t, [.Dup, .Pop, .ToNumeric, .Inc, .Dec, .Neg]), 0),
+        11 => add(mut out, mut d, if t.bool() { .SetLoc } else { .SetGlobal }, slot(mut t, slots)),
+        _ => add(mut out, mut d, if d > 1 { pick_op(mut t, [.Swap, .Sub, .Gt]) } else { .Dup }, 0),
+    }
+    d
+}
+
+// Draws a program whose operand stack balances on every path. Each jump lands on any
+// instruction that expects the depth it leaves, also inside a shape.
+fn program(mut t: std.Tape) -> Program {
+    let slots: u32 = match t.pick(4) {
+        0 => 300,
+        1 => 252,
+        _ => 3,
+    }
+    let steps: Vec<Step> = []
+    let depth: u32 = 0
+    for _ in 0..t.uint_span(1, 14) { depth = push_shape(mut t, mut steps, slots, depth) }
+    steps.push(Step { op: .PushI8, arg: 1, depth })
+    steps.push(Step { op: .Ret, depth: depth + 1 })
+    let at: Vec<u32> = []
+    let size: u32 = 0
+    let high: u32 = 0
+    for s in steps {
+        at.push(size)
+        size += s.op.size()
+        high = std.num.max(high, s.depth)
+    }
+    let code: Vec<u8> = []
+    let lines: Vec<u32> = [0, 1]
+    // A conversion and the step after it report one position in compiled code.
+    let converting = false
+    for i in 0..steps.len() {
+        let s = steps[i]
+        converting = converting && s.op is .Dup | .Nop | .Skip2 | .Inc | .Dec
+        if i > 0 && !converting && t.pick(3) == 0 {
+            lines.push(at[i])
+            lines.push(i.to_u32() + 1)
+        }
+        converting = s.op == .ToNumeric || (converting && !(s.op is .Inc | .Dec))
+        code.push(s.op.byte())
+        match s.op.format() {
+            .None => {},
+            .U8 => code.push(s.arg.to_u8()),
+            .I32 => {
+                let info = s.op.info()
+                let want = s.depth - info.pop.to_u32() + info.push.to_u32()
+                let fit: Vec<u32> = []
+                for j in 0..steps.len() {
+                    if steps[j].depth == want { fit.push(at[j]) }
+                }
+                let to = fit[t.pick(fit.len())]
+                code.push_u32_le((to.to_i64() - at[i].to_i64() - 5).to_u32())
+            },
+            _ => code.push_u16_le(s.arg.to_u16()),
+        }
+    }
+    Program { code, lines, slots, high }
+}
+
+fn source_of(lines: [u32], pc: u32) -> u32 {
+    let source: u32 = 0
+    let i: u64 = 0
+    while i < lines.len() && lines[i] <= pc {
+        source = lines[i + 1]
+        i += 2
+    }
+    source
+}
+
+// Converts `v` and records it. A text whose number divides by 4 throws instead.
+fn number(mut r: Run, v: Cell, source: u32) -> i64 {
+    if !v.text { return v.x }
+    let throws = v.x % 4 == 0
+    r.events.push(Event { kind: if throws { THROW } else { CONVERT }, x: v.x, source })
+    if throws { r.ended = true }
+    v.x
+}
+
+fn math(mut r: Run, op: js.Op, a: Cell, b: Cell, source: u32) -> Cell {
+    let x = number(mut r, a, source)
+    if r.ended { return a }
+    let y = number(mut r, b, source)
+    Cell {
+        x: match op {
+            .Add => (x + y) % 1000,
+            .Sub => (x - y) % 1000,
+            .Mul => (x * y) % 1000,
+            .Lt => if x < y { 1 } else { 0 },
+            .Gt => if x > y { 1 } else { 0 },
+            _ => 0,
+        },
+    }
+}
+
+fn read(mut r: Run, slots: [Cell], i: u64, source: u32) -> Cell {
+    if slots[i].hole {
+        r.events.push(Event { kind: THROW, x: 0, source })
+        r.ended = true
+    }
+    slots[i]
+}
+
+// Runs `code` one instruction at a time for at most `fuel` steps. `bound` stays true while the
+// register map names the depth of each instruction that runs.
+fn execute(p: Program, code: [u8], lines: [u32], map: [u8], fuel: u32) -> Run {
+    let r = Run { events: [], ended: false, bound: true }
+    let slots: Vec<Cell> = Vec.filled(p.slots.to_u64(), Cell { x: 3 })
+    slots[1] = Cell { x: 6, text: true }
+    slots[2] = Cell { x: 0, hole: true }
+    if p.slots > 256 { slots[256] = Cell { x: 8, text: true } }
+    let stack: Vec<Cell> = []
+    let len = code.len().to_u32()
+    let pc: u32 = 0
+    for _ in 0..fuel {
+        if r.ended || pc >= len { break }
+        let op = js.op_of(code[pc])
+        let source = source_of(lines, pc)
+        if js.registers.window(map, 0, pc, len) != p.slots + stack.len().to_u32() { r.bound = false }
+        let next = pc + op.size()
+        let arg = if op.format() == .U16 { js.read_u16(code, pc + 1).to_u32() } else { 0 }
+        if op.format() == .I32 {
+            let taken = match op {
+                .Jump => true,
+                .JumpFalse => pop(mut stack).x == 0,
+                .JumpTrue => pop(mut stack).x != 0,
+                .JumpFalseKeep => top(stack).x == 0,
+                _ => top(stack).x != 0,
+            }
+            if taken { next = (pc.to_i64() + 5 + js.read_i32(code, pc + 1).to_i64()).to_u32() }
+        }
+        match op {
+            .PushI8 => stack.push(Cell { x: code[pc + 1].to_i64(), text: code[pc + 1] > 4 }),
+            .Dup => stack.push(top(stack)),
+            .Pop => { stack.try_pop() },
+            .GetLoc | .RegPair => stack.push(read(mut r, slots, arg.to_u64(), source)),
+            .SetLoc => slots[arg] = pop(mut stack),
+            .SetGlobal => {
+                let v = pop(mut stack)
+                r.events.push(Event { kind: if v.text { STORE + 16 } else { STORE }, x: v.x, source })
+            },
+            .Swap => {
+                let b = pop(mut stack)
+                let a = pop(mut stack)
+                stack.push(b)
+                stack.push(a)
+            },
+            .ToNumeric => {
+                let v = pop(mut stack)
+                stack.push(Cell { x: number(mut r, v, source) })
+            },
+            .Inc | .Dec | .Neg => {
+                let v = pop(mut stack)
+                stack.push(unary(mut r, op, v, source))
+            },
+            .Add | .Sub | .Mul | .Lt | .Gt => {
+                let b = pop(mut stack)
+                let a = pop(mut stack)
+                stack.push(math(mut r, op, a, b, source))
+            },
+            .RegMath => {
+                let inner = js.op_of(code[pc + 3])
+                let a = read(mut r, slots, code[pc + 1].to_u64(), source)
+                if r.ended { break }
+                if inner is .Inc | .Dec {
+                    stack.push(unary(mut r, inner, a, source))
+                } else {
+                    let b = read(mut r, slots, code[pc + 2].to_u64(), source)
+                    if r.ended { break }
+                    stack.push(math(mut r, inner, a, b, source))
+                }
+            },
+            .Ret => {
+                r.events.push(Event { kind: RETURN, x: pop(mut stack).x, source })
+                for v in slots { r.events.push(Event { kind: SLOT, x: v.x, source: if v.text { 1 } else { 0 } }) }
+                r.ended = true
+            },
+            _ => {},
+        }
+        pc = next
+    }
+    r
+}
+
+// The last value, or 0 for an empty stack, which only altered code reaches.
+fn top(stack: [Cell]) -> Cell { if stack.len() > 0 { stack[stack.len() - 1] } else { Cell { x: 0 } } }
+
+fn pop(mut stack: Vec<Cell>) -> Cell { stack.try_pop() ?? Cell { x: 0 } }
+
+fn unary(mut r: Run, op: js.Op, v: Cell, source: u32) -> Cell {
+    let x = number(mut r, v, source)
+    Cell { x: match op { .Inc => x + 1, .Dec => x - 1, _ => 0 - x } }
+}
+
+@derive(Copy, Eq)
+enum Bug { None, StaleLines, LongJump, SwappedRegisters, LowBound }
+
+// Alters what the passes returned the way a wrong pass would.
+fn plant(bug: Bug, p: Program, mut code: Vec<u8>, mut lines: Vec<u32>, mut map: Vec<u8>) {
+    match bug {
+        .None => {},
+        .StaleLines => {
+            lines.clear()
+            for x in p.lines { lines.push(x) }
+        },
+        .LowBound => { if map[0] > 0 { map[0] -= 1 } },
+        _ => {
+            let pc: u32 = 0
+            while pc.to_u64() < code.len() {
+                let op = js.op_of(code[pc])
+                if bug == .LongJump && op.format() == .I32 {
+                    let to = target_of(code, pc)
+                    let skip = js.op_of(code[to]).size()
+                    set_target(mut code, pc, to + skip)
+                    break
+                }
+                if bug == .SwappedRegisters && op == .RegMath {
+                    let a = code[pc + 1]
+                    code[pc + 1] = code[pc + 2]
+                    code[pc + 2] = a
+                }
+                pc += op.size()
+            }
+        },
+    }
+}
+
+// Whether the optimized program does what the program it came from does, step for step.
+fn agrees(p: Program, bug: Bug) -> bool {
+    let code = p.code.clone()
+    let lines = p.lines.clone()
+    optimize(mut code, mut lines)
+    let .Some(before) = js.registers.lower(p.code, p.slots, p.high) else { return false }
+    let .Some(after) = js.registers.lower(code, p.slots, p.high) else { return false }
+    plant(bug, p, mut code, mut lines, mut after)
+    let slow = execute(p, p.code, p.lines, before, 300)
+    let fast = execute(p, code, lines, after, 300)
+    if !slow.bound || !fast.bound || code.len() > p.code.len() { return false }
+    if slow.ended { return fast.ended && slow.events.eq(fast.events) }
+    // A loop that never ends: the optimized program goes at least as far in as many steps.
+    let n = slow.events.len()
+    fast.events.len() >= n && slow.events[0..n].eq(fast.events[0..n])
+}
+
+test "optimized code does what the code it came from does" {
+    verify.property(seed: 11, trials: 6000) { mut t =>
+        let p = program(mut t)
+        t.show("program", p)
+        agrees(p, .None)
+    }
+}
+
+test "the comparison catches a wrong pass" {
+    let bugs: [(str, Bug); 4] = [
+        ("stale lines", .StaleLines),
+        ("long jump", .LongJump),
+        ("swapped registers", .SwappedRegisters),
+        ("low bound", .LowBound),
+    ]
+    for (name, bug) in bugs {
+        let proof = verify.check(.{ name: "peephole", seed: 11, trials: 6000 }) { mut t => agrees(program(mut t), bug) }
+        verify.breaks(name, proof, .{}).assert_caught()
+    }
+}
+
+// The opcodes of `code`, in order.
+fn ops(code: [u8]) -> Vec<js.Op> {
+    let out: Vec<js.Op> = []
+    let pc: u64 = 0
+    while pc < code.len() {
+        let op = js.op_of(code[pc])
+        out.push(op)
+        pc += op.size().to_u64()
+    }
+    out
+}
+
+fn assemble(steps: [(js.Op, u32)]) -> Vec<u8> {
+    let code: Vec<u8> = []
+    for (op, arg) in steps {
+        code.push(op.byte())
+        for i in 0..op.format().width() { code.push((arg >> (i * 8) & 0xFF).to_u8()) }
+    }
+    code
+}
+
+test "each pattern shrinks to its short form" {
+    let cases: [(Vec<(js.Op, u32)>, Vec<js.Op>)] = [
+        ([(.PushI8, 1), (.Dup, 0), (.SetLoc, 0), (.Pop, 0)], [.PushI8, .SetLoc]),
+        ([(.GetBox, 0), (.ToNumeric, 0), (.Dup, 0), (.Inc, 0), (.SetBox, 0), (.Pop, 0)], [.GetBox, .Inc, .SetBox]),
+        ([(.GetLoc, 0), (.GetLoc, 1), (.Add, 0), (.SetLoc, 0)], [.RegMath, .SetLoc]),
+        ([(.GetLoc, 0), (.GetLoc, 256), (.Add, 0), (.SetLoc, 0)], [.GetLoc, .GetLoc, .Add, .SetLoc]),
+        ([(.GetLoc, 255), (.Inc, 0), (.SetLoc, 255)], [.RegMath, .SetLoc]),
+        ([(.Jump, 3), (.Skip2, 0), (.Nop, 0)], []),
+    ]
+    for (steps, want) in cases {
+        // Each case ends in a return, and the last one jumps to it.
+        let code = assemble(steps)
+        code.push(js.Op.PushUndefined.byte())
+        code.push(js.Op.Ret.byte())
+        let lines: Vec<u32> = [0, 0]
+        optimize(mut code, mut lines)
+        let expected: Vec<js.Op> = []
+        for op in want { expected.push(op) }
+        expected.push(.PushUndefined)
+        expected.push(.Ret)
+        assert ops(code) == expected
+    }
+}
+
+test "code whose stack does not balance has no register map" {
+    let pop = assemble([(.Pop, 0), (.PushNull, 0), (.Ret, 0)])
+    assert js.registers.lower(pop, 0, 4) is .None
+    // One path reaches the return with a value more than the other.
+    let join = assemble([(.PushNull, 0), (.PushTrue, 0), (.JumpTrue, 1), (.PushNull, 0), (.Ret, 0)])
+    assert js.registers.lower(join, 0, 4) is .None
+    let deep = assemble([(.PushNull, 0), (.PushNull, 0), (.Pop, 0), (.Ret, 0)])
+    assert js.registers.lower(deep, 0, 1) is .None
+    assert js.registers.lower(deep, 0, 2) is .Some(_)
+}

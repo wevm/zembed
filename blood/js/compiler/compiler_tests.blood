@@ -1,0 +1,427 @@
+namespace js.compiler
+
+// CORPUS holds what src/compiler.zig at 6818f0cd wrote, recorded by a Zig program that compiled
+// each source on an empty heap: as a classic script, an async script with imports, a module, a
+// TypeScript module, and a module for a linker. A number is the FNV-1a hash of every heap byte
+// and then the linker's entries, or of `message@position` for a source it refused.
+const CORPUS: [(str, [u64; 5]); 95] = [
+    ("var {a, b: [c, ...d], ...e} = f(), [g = 1] = h",
+        [0x4cc0b6dc35eca154, 0x8f748248d9692d9d, 0xc014a802a4767c01, 0xc014a802a4767c01, 0xdd004ab8b77b9db0]),
+    ("for (const [k, v] of m) { fns.push(() => k + v) }",
+        [0x4fd81db733288f45, 0x9abf31363faad814, 0x72bcbeb03fc1eda5, 0x72bcbeb03fc1eda5, 0xa9366ca3180def31]),
+    ("for (let i = 0; i < 3; i++) { fns.push(() => i); if (i) continue; break }",
+        [0x5b7772235430df5c, 0x667f278244f408e3, 0x649be63fb8e5bb1b, 0x649be63fb8e5bb1b, 0x0ddc1ad67e53b1fd]),
+    ("for (var x = 1 in y) z",
+        [0xa4b8c27dec1c95ad, 0x7bd8228ae194e6b1, 0x7bd8228ae194e6b1, 0x7bd8228ae194e6b1, 0x7bd8228ae194e6b1]),
+    ("label: for (;;) { for (;;) continue label }",
+        [0xcebd25d94d8f6d3e, 0x678b64d8fd85529c, 0x4d96a0cec3b8b273, 0x4d96a0cec3b8b273, 0xdcc725695d8e004b]),
+    ("a: { b: { break a } }",
+        [0x67dd7fd5bd17d879, 0x867d2928d1a8df8a, 0xcc9f2f2d80e937aa, 0xcc9f2f2d80e937aa, 0x919e1b1fd25c6c40]),
+    ("try { f() } catch ({message}) { g(message) } finally { h() }",
+        [0xc24acbd4780f6ac4, 0xe756183012483614, 0x0aa01f25395d1252, 0x0aa01f25395d1252, 0xae494915867c4ab1]),
+    ("function f(a, b = a, ...c) { return arguments.length + new.target }",
+        [0x1a1938d750837cbd, 0x862c57f5c092eda5, 0xb7ea5e3648cabe9a, 0xb7ea5e3648cabe9a, 0x46d0d4cdd1921d45]),
+    ("function f(a, a) { 'use strict' }",
+        [0x7918bd91653b84c2, 0x098661dcbde82eda, 0x098661dcbde82eda, 0x098661dcbde82eda, 0x098661dcbde82eda]),
+    ("function f(a = 1) { 'use strict' }",
+        [0xb76c0c3269b5873b, 0xb76c0c3269b5873b, 0xb76c0c3269b5873b, 0xb76c0c3269b5873b, 0xb76c0c3269b5873b]),
+    ("class A extends B { #x = 1; static #y; get #z() { return this.#x } set #z(v) {} static { this.#y = super.q } constructor() { super(...arguments); eval('super.x') } [k] = 1; 'constructor'() {} }",
+        [0x72ba1c271d89a0b7, 0x72ba1c271d89a0b7, 0x72ba1c271d89a0b7, 0x72ba1c271d89a0b7, 0x72ba1c271d89a0b7]),
+    ("class A { accessor x = 1; static accessor #y = 2; @d accessor [z] }",
+        [0xa845b9750380bc66, 0xfe676986c2bc6fa2, 0x60ed3cfe11bc5386, 0x60ed3cfe11bc5386, 0xf429ee982d117c0f]),
+    ("@d1 @d2(1) class A { @d m() {} @d static #p() {} @d f = 1; @d get g() {} @d accessor h = 1 }",
+        [0x46a55998b0e9bff0, 0x91a6fff7b4c78fdb, 0x3111ac581f8b9c39, 0x3111ac581f8b9c39, 0xc0054ffe0d22ada0]),
+    ("x = class { }; y = () => {}; z = (function () {}); w = (class {}).name; ({ a: () => 1, [b]: () => 2, 'c-d': function () {} })",
+        [0x26904b5b116b58aa, 0xc3f0e56d775a37f0, 0x90900ad6c50bf2b5, 0x90900ad6c50bf2b5, 0xd8aa280ac961eb9e]),
+    ("async function f() { for await (const x of y) { if (x) break; await z } await using a = b; }",
+        [0xebf9509689dc5737, 0x3c0e4f6fb918b418, 0x4a1adffa474443f4, 0x4a1adffa474443f4, 0x53d3a3462c378649]),
+    ("{ using x = a, y = b; f(x) }",
+        [0x31d9c814cbd07035, 0xb26b14a94968b4db, 0x59de46380a354af6, 0x59de46380a354af6, 0x2855bea7904aa4ea]),
+    ("for (using x of y) z(x)",
+        [0xb375a67fb1226332, 0xfdf6f1fc1ef7a9ec, 0x653a00bf51bcd70a, 0x653a00bf51bcd70a, 0x18420eb5225f7750]),
+    ("async function* g() { yield* h(); yield await 1; return 2 }",
+        [0x085bc9d083955fe9, 0xe9fc7d629629bbbb, 0x4be7b1a0f59bd65b, 0x4be7b1a0f59bd65b, 0xed875a57facc5952]),
+    ("function* g() { try { yield 1 } finally { yield 2 } const x = yield }",
+        [0x0642dad8f406fd1a, 0x8d041d6d11d43edd, 0xe79cd80625eeff00, 0xe79cd80625eeff00, 0x92ce2b0c2aa39888]),
+    ("a?.b?.[c]?.(d)?.e; delete a?.b; a.b?.(); a?.b`x`",
+        [0x7fcbb4e29b302d84, 0x7fcbb4e29b302d84, 0x7fcbb4e29b302d84, 0x7fcbb4e29b302d84, 0x7fcbb4e29b302d84]),
+    ("f`a$${1}b\\u{zz}c`; `a$${`b$${c}`}d`",
+        [0x4c9f29f715efb032, 0x7c7271759bc0a462, 0x3242ba71db274f30, 0x3242ba71db274f30, 0x2abede78662658c9]),
+    ("x ??= () => {}; y ||= 1; z &&= 2; a.b ??= c; a[b] ||= c",
+        [0xcf1cb3a235c321f4, 0xe41a9dbb2fb0a28d, 0x696875f0b3019e57, 0x696875f0b3019e57, 0xcc5581a73cd3ed13]),
+    ("0777 + 08 + 0b11 + 0o17 + 1_000 + .5 + 1e400 + 123456789012345678901234567890n + 0xffn",
+        [0x3cf3a098b03a546e, 0xbc258720b9136ade, 0xbc258720b9136ade, 0xbc258720b9136ade, 0xbc258720b9136ade]),
+    ("'\\x41\\u0042\\u{1F600}\\101\\0\\",
+        [0xd9c2af70cc656969, 0xd9c2af70cc656969, 0xd9c2af70cc656969, 0xd9c2af70cc656969, 0xd9c2af70cc656969]),
+    ("z'",
+        [0xd9c2ae70cc6567b6, 0xd9c2ae70cc6567b6, 0xd9c2ae70cc6567b6, 0xd9c2ae70cc6567b6, 0xd9c2ae70cc6567b6]),
+    ("with (o) { x = 1; x += 2; x++; delete x; typeof x; f(); x ??= 3; var y = 4; [x] = z }",
+        [0x575b93e27a5cf6c6, 0x78a9e2cb7178992d, 0x78a9e2cb7178992d, 0x78a9e2cb7178992d, 0x78a9e2cb7178992d]),
+    ("if (a) function f() {} else function g() {}",
+        [0x44957b25b14a32f2, 0xd1e505a425e11bdd, 0xd1e505a425e11bdd, 0xd1e505a425e11bdd, 0xd1e505a425e11bdd]),
+    ("{ function f() {} function f() {} } f()",
+        [0xb44df28ed07094ee, 0x098ccedcbded53bf, 0x098ccedcbded53bf, 0x098ccedcbded53bf, 0x098ccedcbded53bf]),
+    ("switch (x) { case 1: let a; break; default: b(() => a); case 2: }",
+        [0x9c329d2b7f9324fb, 0xf27f32672d802cf8, 0x8f9759e0e7dfc8e8, 0x8f9759e0e7dfc8e8, 0x321f5916253bebf5]),
+    ("import a, { b as c, default as d } from 'x' with { type: 'json' }; import * as ns from 'y'; export { a, c as 'str' }; export * from 'z'; export * as q from 'w'; export default class {}; export let r = import.meta.url; import defer * as t from 'u'; import source s from 'v'; await import('k')",
+        [0xbaf195aa8132d083, 0x1e9f9629935af885, 0x1e9f9629935af885, 0x1e9f9629935af885, 0x47fbca7f40c29f78]),
+    ("export default function () {}; export function f() {} export const { m, n: [o] } = p",
+        [0xbaf195aa8132d083, 0xbaf195aa8132d083, 0xbaf195aa8132d083, 0xbaf195aa8132d083, 0x5762f24864ace906]),
+    ("export { x }; export { x as y }",
+        [0xbaf195aa8132d083, 0xbaf195aa8132d083, 0xbaf195aa8132d083, 0xbaf195aa8132d083, 0xb5364ffcfdb28946]),
+    ("export const a = 1; export { a }",
+        [0xbaf195aa8132d083, 0xbaf195aa8132d083, 0xbaf195aa8132d083, 0xbaf195aa8132d083, 0x27fb55427c215c48]),
+    ("(a, b) => { let a }; (a) => { var a }; ({ a = 1 } = b); ([a.b, c[d], ...e.f] = g)",
+        [0xeb4390a167722d5a, 0xeb4390a167722d5a, 0xeb4390a167722d5a, 0xeb4390a167722d5a, 0xeb4390a167722d5a]),
+    ("x = async (a) => await a; async x => x; async () => { await 0 }; async (x)",
+        [0x1e7a6d8421fad5a9, 0x50913cdb98391174, 0x54bf5034bf9a370f, 0x54bf5034bf9a370f, 0x573da46f9c695a1f]),
+    ("let async; async = 1; var yield_ = 1; let let_ = 2",
+        [0x836aa05e5739f0a6, 0x969709ebdf3ce14a, 0xabfdb80a70d6b39a, 0xabfdb80a70d6b39a, 0x89d2e115a2a8a970]),
+    ("(function f() { f = 1; return f }); (function f() { 'use strict'; f = 1 })",
+        [0x5020510a0e2b3c0d, 0x5924dccd44c5935b, 0x010de558e24c9e06, 0x010de558e24c9e06, 0xe03cf3bfc432f906]),
+    ("const c = 1; c = 2; () => { c = 3 }",
+        [0xadafcc5a6da27388, 0xdf4575cd7b627ade, 0x1fc7657963d612e5, 0x1fc7657963d612e5, 0x7b115926f197ccaa]),
+    ("undeclared = f(); 'use strict'",
+        [0x7dfa68602078a677, 0x48a511734d4ea6d5, 0xa50f613752177312, 0xa50f613752177312, 0x09fa7b54ace32860]),
+    ("function f() { eval('x'); return () => { var y; eval(y); { let z; eval(z) } } }",
+        [0x712e9a215fc3f537, 0x2742b2b75c8422d5, 0x8ef0ad93e3f43ff7, 0x8ef0ad93e3f43ff7, 0x2d1a5fb2bdd0ef00]),
+    ("var o = { m() { return super.x + super[y]; }, get a() { super.z = 1; return () => super.w++ } }",
+        [0xe0374a79a6b0e105, 0x92057ae894ff4956, 0x839e70446c4496e7, 0x839e70446c4496e7, 0xfadd1422ebb9881d]),
+    ("a = b ? (c) : d => e; a = b ? (c) => d : e",
+        [0xfde03ee81f9afe01, 0x3b8b2465617a261d, 0xa5780fd6475aeab9, 0xa5780fd6475aeab9, 0xb4904788fa73f63a]),
+    ("type T = { a: number, b?: (x: string) => void }; let x: T = y as T; interface I<T> extends J { [k: string]: T }; function f<T>(this: A, a?: T, ...b: T[]): a is T { return <T>a! }",
+        [0x7644263e7a28cf20, 0x7644263e7a28cf20, 0x7644263e7a28cf20, 0x90493d5b8111cab9, 0x7644263e7a28cf20]),
+    ("declare module 'x' { export let y: number } abstract class A<T> implements B { private readonly x: T = 1; abstract y(): void; constructor(public z?) { super() } declare q: string; static override m<T>(a: T): void {} }",
+        [0x7644333e7a28e537, 0x7644333e7a28e537, 0x7644333e7a28e537, 0x4bc6d6f335ac4d18, 0x7644333e7a28e537]),
+    ("let a = f<number>(1); let b = new Map<string, Array<Array<number>>>(); a < b < c > d; g<x>`t`; q ? (a): b => c : d",
+        [0x1e9c0d299357d9e3, 0x1e9c0d299357d9e3, 0x1e9c0d299357d9e3, 0x1306d15f2f77c999, 0x1e9c0d299357d9e3]),
+    ("import type { A } from 'a'; import { type B } from 'b'; export type { C }; import type D from 'd'; enum E { A }",
+        [0xbaf195aa8132d083, 0x372a99a2180e2a9b, 0xdb5c13b989610fde, 0x4b0024e5300f3ae3, 0x372a99a2180e2a9b]),
+    ("let x = y satisfies { [K in keyof T as `a$${K}`]?: T[K] extends infer U ? U : never }",
+        [0x1ea9a429936364d4, 0x1ea9a429936364d4, 0x1ea9a429936364d4, 0x42f1ce8178f5a7d7, 0x1ea9a429936364d4]),
+    ("async () => { for await (x.y of z) { continue } outer: for await (const [q] of r) { for (const a of b) { try { continue outer } finally { c() } } } }",
+        [0x032944486a9a30e3, 0x032944486a9a30e3, 0x032944486a9a30e3, 0x032944486a9a30e3, 0x032944486a9a30e3]),
+    ("for (var i = 0, n = 2; i < n; i++, n--) ; for (;;) ; do x(); while (y) z()",
+        [0x090c16dc519c06d9, 0x17e81043db983bf3, 0xb9b18d6226bd6614, 0xb9b18d6226bd6614, 0x69569222ecb615bf]),
+    ("for (let of of ofs) ; for (let in o) ; for (async of []) ; ",
+        [0x361a6b4a1108c22e, 0xd52061377285818a, 0xd52061377285818a, 0xd52061377285818a, 0xd52061377285818a]),
+    ("for (async of => {}; false;) ;",
+        [0x0bee9c4c2497736d, 0x37c1d45919ac82f2, 0x1905587aae6bcd51, 0x1905587aae6bcd51, 0x68ba88181382f810]),
+    ("while (1) { try { break } finally { try { continue } finally { f() } } }",
+        [0xa26b281e26a24b63, 0xc67d854aa0876b2f, 0x0a809e44d7880da6, 0x0a809e44d7880da6, 0x65f9e85324df3b11]),
+    ("function f({ a, ...r }, [b] = [], { c: { d } = {} } = {}) { return () => a + b + d + r }",
+        [0xdaeb1e075c9df8a7, 0x1a393504b89c8c52, 0xba810d95d2d4e423, 0xba810d95d2d4e423, 0x2a391e0ecb0a8cf8]),
+    ("let \\u0061b = 1; ab; var \\u{62}c; \\u0069f (x); v\\u0061r y",
+        [0x9aa1ef1af58e7155, 0x9aa1ef1af58e7155, 0x9aa1ef1af58e7155, 0x9aa1ef1af58e7155, 0x9aa1ef1af58e7155]),
+    ("\"\\u{110000}\"",
+        [0x9ef48b08761fbe54, 0x9ef48b08761fbe54, 0x9ef48b08761fbe54, 0x9ef48b08761fbe54, 0x9ef48b08761fbe54]),
+    ("\"abc",
+        [0xd9c2af70cc656969, 0xd9c2af70cc656969, 0xd9c2af70cc656969, 0xd9c2af70cc656969, 0xd9c2af70cc656969]),
+    ("`abc",
+        [0xd9c2af70cc656969, 0xd9c2af70cc656969, 0xd9c2af70cc656969, 0xd9c2af70cc656969, 0xd9c2af70cc656969]),
+    ("1..toString(); 1.a; 0x; 3in x",
+        [0x5360d3f3f32072c0, 0x5360d3f3f32072c0, 0x5360d3f3f32072c0, 0x5360d3f3f32072c0, 0x5360d3f3f32072c0]),
+    ("a ?? b || c",
+        [0x1d158d6d921a73b8, 0x1d158d6d921a73b8, 0x1d158d6d921a73b8, 0x1d158d6d921a73b8, 0x1d158d6d921a73b8]),
+    ("-a ** b; (-a) ** b; a ** b ** c",
+        [0xeaad66736e205395, 0xeaad66736e205395, 0xeaad66736e205395, 0xeaad66736e205395, 0xeaad66736e205395]),
+    ("new a.b.c(d).e; new (f())(); new x; new new y()(); new a?.b()",
+        [0xa95c80a2bb35d35b, 0xa95c80a2bb35d35b, 0xa95c80a2bb35d35b, 0xa95c80a2bb35d35b, 0xa95c80a2bb35d35b]),
+    ("new.target",
+        [0x66a11e32f06d68c8, 0x66a11e32f06d68c8, 0x66a11e32f06d68c8, 0x66a11e32f06d68c8, 0x66a11e32f06d68c8]),
+    ("await 1; yield 1",
+        [0x7644293e7a28d439, 0x95374205237d9786, 0x95374205237d9786, 0x95374205237d9786, 0x95374205237d9786]),
+    ("return 1",
+        [0xfe3cf14d8a62378e, 0x97d3b08ca1f2b4c8, 0xbd9faabe562cc326, 0xbd9faabe562cc326, 0xfe3cf14d8a62378e]),
+    ("<!-- html comment",
+        [0x83768532c5d88541, 0xdd0dfcf7f2961aad, 0xdda138a01b7cc222, 0x69c8430ef9c117f1, 0xdda138a01b7cc222]),
+    ("--> also",
+        [0x83768532c5d88541, 0x23fe9dbf8700836e, 0x50a7368e2171a6fa, 0x50a7368e2171a6fa, 0x50a7368e2171a6fa]),
+    ("x\n--> comment",
+        [0x7dc13815128bd00c, 0x66fc8f6092dfe13c, 0x50a7308e21719cc8, 0x50a7308e21719cc8, 0x50a7308e21719cc8]),
+    ("#!/usr/bin/env node\nx",
+        [0x3eca71f36d6b0918, 0x28a9c744d54b7804, 0x0e93f9bd45cb84a8, 0x0e93f9bd45cb84a8, 0x46718d0adb3700a6]),
+    ("var a = 1; let a",
+        [0x10cbaf3e656c18c6, 0x10cbaf3e656c18c6, 0x10cbaf3e656c18c6, 0x10cbaf3e656c18c6, 0x10cbaf3e656c18c6]),
+    ("let b; { var b }",
+        [0x098661dcbde82eda, 0x098661dcbde82eda, 0x098661dcbde82eda, 0x098661dcbde82eda, 0x098661dcbde82eda]),
+    ("try {} catch (e) { let e } ",
+        [0x098961dcbdea64b1, 0x098961dcbdea64b1, 0x098961dcbdea64b1, 0x098961dcbdea64b1, 0x098961dcbdea64b1]),
+    ("try {} catch (e) { var e = 1; for (var e of []) ; }",
+        [0x219fddfe48f4f51a, 0xe3ecd94fba35ad73, 0x50d5a9bb42b791d5, 0x50d5a9bb42b791d5, 0xcbbeb2f13eecd549]),
+    ("({ a: 1, a: 2, b: 3, 'c': 4, d: 5, e: 6, f: 7, g: 8, h: 9, i: 10 })",
+        [0x1ed7634a27efdd2f, 0x9b20c9f2dede5c7f, 0xdce224e35aa6c98b, 0xdce224e35aa6c98b, 0x8ea46c01d9c3e6f6]),
+    ("function f() { return { a: arguments } } function g() { var arguments; return arguments } function h(arguments) {} ",
+        [0x0f2c2cf38db594b7, 0xe44b95102eaf62e8, 0xe44b95102eaf62e8, 0xe44b95102eaf62e8, 0xe44b95102eaf62e8]),
+    ("var f = function (a, b) { arguments[0] = 1; return a }; var g = (a) => arguments",
+        [0x153e9dafbbe8595e, 0x4a18749df85e60f0, 0xfacc6520334294d8, 0xfacc6520334294d8, 0xcb1408f7b1b56314]),
+    ("x = { async: 1, get: 2, set: 3, static: 4, await: 5, async get() {}, get get() {}, set set(v) {} }",
+        [0x1a0e3aaba394e8b1, 0xfc3231f696ba617b, 0x1937584b1805b141, 0x1937584b1805b141, 0x6bbc23a1f82a4276]),
+    ("class C { static async *gen() {} static get; set; async; static; static static; get a() {} static x = () => this; static { var z; { let z } await } }",
+        [0xb6c1c400503f8d86, 0xb6c1c400503f8d86, 0xb6c1c400503f8d86, 0x7af03726cd4d6dfc, 0xb6c1c400503f8d86]),
+    ("class C { constructor() {} constructor() {} }",
+        [0xb5c4804ad47c4b29, 0xb5c4804ad47c4b29, 0xb5c4804ad47c4b29, 0xb5c4804ad47c4b29, 0xb5c4804ad47c4b29]),
+    ("class C { #a; #a } class D { get #a() {} set #a(v) {} } class E { m() { this.#q } }",
+        [0x9d341083518efd3e, 0x9d341083518efd3e, 0x9d341083518efd3e, 0x9d341083518efd3e, 0x9d341083518efd3e]),
+    ("class A { static { arguments } x = arguments } ",
+        [0xa4d8926c2b42490a, 0xa4d8926c2b42490a, 0xa4d8926c2b42490a, 0xa4d8926c2b42490a, 0xa4d8926c2b42490a]),
+    ("class A { static prototype() {} } class B { static 'prototype' = 1 } class C { get constructor() {} }",
+        [0x6fca28330680ee54, 0x6fca28330680ee54, 0x6fca28330680ee54, 0x6fca28330680ee54, 0x6fca28330680ee54]),
+    ("typeof x; typeof (y); void 0; !a; ~b; +c; -d; delete e.f; delete g[h]; delete i; delete this",
+        [0x3fb23ba3e76120ce, 0xe3b9e56700fd6e03, 0xe3b9e56700fd6e03, 0xe3b9e56700fd6e03, 0xe3b9e56700fd6e03]),
+    ("(a, b); (a.b) = 1; (a) = () => {}; [(a)] = b; ((a)) => 1",
+        [0x2335022874e05764, 0x2335022874e05764, 0x2335022874e05764, 0x2335022874e05764, 0x2335022874e05764]),
+    ("f() = 1; f()++; ++f(); f() += g(); for (f() of x) ; ",
+        [0x4d9ab0cf7d24fc69, 0x134568312e458e2d, 0x134568312e458e2d, 0x134568312e458e2d, 0x134568312e458e2d]),
+    ("break; continue",
+        [0x1933bb63792219e4, 0x1933bb63792219e4, 0x1933bb63792219e4, 0x1933bb63792219e4, 0x1933bb63792219e4]),
+    ("switch (a) { default: default: }",
+        [0x94d863f5d56e119c, 0x94d863f5d56e119c, 0x94d863f5d56e119c, 0x94d863f5d56e119c, 0x94d863f5d56e119c]),
+    ("if (a) let b; while (a) const c = 1; label: function f() {} label: class {}",
+        [0x1ea9a52993636687, 0xd1e505a425e11bdd, 0xd1e505a425e11bdd, 0xd1e505a425e11bdd, 0xd1e505a425e11bdd]),
+    ("function f() { 'use strict'; with (a) b } ",
+        [0x813ef7b1cfe6de9a, 0x813ef7b1cfe6de9a, 0x813ef7b1cfe6de9a, 0x813ef7b1cfe6de9a, 0x813ef7b1cfe6de9a]),
+    ("import('x'); import.meta; import.defer('x'); new import('x'); import x from 'y'",
+        [0xbaf195aa8132d083, 0xdb4e80b989558bb9, 0xbaf195aa8132d083, 0xbaf195aa8132d083, 0xddb7a74b27c14b61]),
+    ("let undefined; var NaN; let eval; ",
+        [0x7f2d57492bfe7006, 0xe45915102ebac6c4, 0xe45915102ebac6c4, 0xe45915102ebac6c4, 0xe45915102ebac6c4]),
+    ("\"use strict\"; let static; eval = 1; arguments++; 010; delete x; ({ eval } = {})",
+        [0x43f45e7a1984f185, 0x43f45e7a1984f185, 0x43f45e7a1984f185, 0x43f45e7a1984f185, 0x43f45e7a1984f185]),
+    ("() => { try {} catch (e) { function p() {} } }",
+        [0x44a16bba7af0772b, 0x44a16bba7af0772b, 0x44a16bba7af0772b, 0x44a16bba7af0772b, 0x44a16bba7af0772b]),
+    ("() => { try { f() } catch (e) { function p() {} } }",
+        [0x44a16bba7af0772b, 0x44a16bba7af0772b, 0x44a16bba7af0772b, 0x44a16bba7af0772b, 0x44a16bba7af0772b]),
+    ("for (] of x) ;",
+        [0xbbfec2a120ef6c1c, 0xbbfec2a120ef6c1c, 0xbbfec2a120ef6c1c, 0xbbfec2a120ef6c1c, 0xbbfec2a120ef6c1c]),
+    ("({ __proto__: null, a, get b() { return 1 }, set b(v) {}, async *c() {}, ...d })",
+        [0x11d31010a41439e1, 0xfe5d09507cb5ef69, 0x0290b1b0956acbf2, 0x0290b1b0956acbf2, 0x05bb939db77ca494]),
+]
+
+const FORMS: u64 = 5
+
+fn machine() -> js.Vm { sized_machine(1 << 20) }
+
+fn sized_machine(heap: u32) -> js.Vm {
+    js.Vm.new(js.Sizes { heap, stack: 64, frames: 4, handlers: 4, marks: 64, regexp_scratch: 64 })
+}
+
+fn reset(mut vm: js.Vm) {
+    let top = vm.heap.top.to_u64()
+    std.slice.fill(mut vm.heap.bytes.items.slice_mut(0, top), 0)
+    vm.heap.top = 16
+}
+
+// Compiles `src` in one of the corpus's forms on the heap as it is.
+fn build(mut vm: js.Vm, src: [u8], form: u64, mut diag: Diagnostic, mut meta: Vec<u8>) -> u32 fails { Error } {
+    vm.modules = form == 4
+    match form {
+        0 => compile(mut vm, src, .ClassicScript, 7, false, mut diag)?,
+        1 => compile(mut vm, src, .AsyncScript, 7, true, mut diag)?,
+        2 => compile(mut vm, src, .Module, 7, false, mut diag)?,
+        3 => compile(mut vm, src, .TypescriptModule, 7, false, mut diag)?,
+        _ => {
+            let text = byte_cell(mut vm, src)?
+            compile_module(mut vm, text, "dir/key.js", mut diag, mut meta)?
+        },
+    }
+}
+
+fn fnv(from: u64, bytes: [u8]) -> u64 {
+    let h = from
+    for b in bytes { h = (h ^ b.to_u64()).wrapping_mul(0x100000001b3) }
+    h
+}
+
+test "compiled sources match the Zig engine's heaps and errors" {
+    let vm = machine()
+    let seed: u64 = 0xcbf29ce484222325
+    let wrong: Vec<str> = []
+    for (src, hashes) in CORPUS {
+        for form in 0..FORMS {
+            reset(mut vm)
+            let diag = Diagnostic {}
+            let meta: Vec<u8> = []
+            let got = match try build(mut vm, src, form, mut diag, mut meta) {
+                .Ok(_) => fnv(fnv(seed, vm.heap.bytes[0..vm.heap.top.to_u64()]), meta),
+                .Err(e) => {
+                    assert e == .Syntax
+                    let text = "@${diag.at}"
+                    fnv(fnv(seed, diag.message), text)
+                },
+            }
+            if got != hashes[form] { wrong.push("form $form of $src") }
+        }
+    }
+    assert "$wrong" == "[]"
+}
+
+// What the operand of an opcode names.
+@derive(Copy, Eq)
+enum Names { Nothing, Text, Any, Function, Bytes, Slot, Capture }
+
+fn names(op: js.Op) -> Names {
+    match op {
+        .GetGlobal | .SetGlobal | .TypeofGlobal | .GetField | .SetField | .GetMethod | .DeleteField => .Text,
+        .DefineField | .DefineMethod | .DeclareGlobal | .DefineGlobal | .CheckVar | .CheckFunction => .Text,
+        .CheckLexical | .DeclareLet | .DeclareConst | .InitLexical | .HasGlobal | .DeleteGlobal => .Text,
+        .NewPrivate | .InitField | .ThrowConstAssign | .DefineMember => .Text,
+        .PushConst => .Any,
+        .MakeClosure | .MakeClass | .SetFields | .StrictEval => .Function,
+        .MakeRegexp => .Bytes,
+        .GetLoc | .SetLoc | .GetBox | .SetBox | .InitBox | .NewBox | .CopyBox | .BoxSlot => .Slot,
+        .HoleSlot | .InitThis | .InitNewTarget | .EnvBox | .RegPair => .Slot,
+        .GetCap | .SetCap => .Capture,
+        _ => .Nothing,
+    }
+}
+
+fn before_finish(op: js.Op) -> bool {
+    op is .RefGet | .RefSet | .RefInit | .RefEntry | .RefCopy | .RefParam | .RefThis | .Skip2 | .Nop
+}
+
+// The operands the instruction at `pc` pops.
+fn inputs(code: [u8], pc: u32) -> u32 {
+    let op = js.op_of(code[pc])
+    let info = op.info()
+    let n = info.pop.to_u32()
+    if info.dynamic { n += if op == .MakeArray { js.read_u16(code, pc + 1).to_u32() } else { code[pc + 1].to_u32() } }
+    if op == .MakeClass && code[pc + 3] != 0 { n + 2 } else { n }
+}
+
+// The register bound of the instruction at `pc` in the map after `len` opcode bytes, or
+// 0xFFFF_FFFF for an instruction no path reaches.
+fn bound(cell: [u8], len: u32, high: u32, pc: u32) -> u32 {
+    let near = cell[len + pc].to_u32()
+    if near < 255 { return near }
+    let far = if high < 255 { 0 } else { std.bytes.load_u32_le(cell, (len * 2 + pc * 4).to_u64()) }
+    if far == 0 { 0xFFFF_FFFF } else { far }
+}
+
+// The first way in which the code cell at `at` is malformed, or an empty text. `length` is its
+// source's length. The register map is a certificate: each instruction it marks as reachable
+// must pass the depth it claims on to every instruction that can run next.
+fn defect(h: js.Heap, at: u32, length: u64) -> str {
+    if h.header(at).kind != js.KIND_CODE { return "no code cell" }
+    let c = h.code(at)
+    let code = h.used(c.code)
+    let len = code.len().to_u32()
+    let slots = c.nslots.to_u32()
+    let high = slots + c.stack
+    let cell = h.raw(c.code)
+    if cell.len() < (len + js.registers.size(len, high)).to_u64() { return "no room for the register map" }
+    let starts: Vec<bool> = Vec.filled(code.len(), false)
+    let pc: u32 = 0
+    while pc < len {
+        if code[pc].to_u32() >= js.OP_COUNT { return "an unknown opcode" }
+        starts[pc] = true
+        pc += js.op_of(code[pc]).size()
+    }
+    if pc != len { return "a cut instruction" }
+    if len == 0 || bound(cell, len, high, 0) != slots { return "a wrong first bound" }
+    let consts = h.cell_len(c.consts) / 8
+    pc = 0
+    while pc < len {
+        let op = js.op_of(code[pc])
+        if before_finish(op) { return "an opcode of the parse" }
+        let next = pc + op.size()
+        let to: i64 = if op.format() == .I32 { next.to_i64() + js.read_i32(code, pc + 1).to_i64() } else { 0 }
+        // Code no path reaches may jump to the end.
+        let now = bound(cell, len, high, pc)
+        let past = to == len.to_i64() && now == 0xFFFF_FFFF
+        if to < 0 || (!past && (to >= len.to_i64() || !starts[to.to_u64()])) { return "a jump into nothing" }
+        let arg = if op.size() >= 3 && op.format() != .I32 { js.read_u16(code, pc + 1).to_u32() } else { 0 }
+        let bad = operand_defect(h, c, op, arg, consts)
+        if bad.len() > 0 { return bad }
+        if op == .RegMath && (code[pc + 1].to_u32() >= slots || code[pc + 2].to_u32() >= slots) { return "a register out of range" }
+        if now != 0xFFFF_FFFF {
+            let pops = inputs(code, pc)
+            if now > high || now < slots + pops { return "a bound out of range" }
+            let after = now - pops + op.info().push.to_u32()
+            let landing = match op {
+                .TryBegin => now + 1,
+                .TryFinally => now + 2,
+                .IterNext | .PushResume => now,
+                _ => after,
+            }
+            if op.format() == .I32 && bound(cell, len, high, to.to_u32()) != landing { return "a wrong bound at a jump's target" }
+            let ends = op is .Ret | .Throw | .ThrowConstAssign | .Jump
+            if !ends && (next >= len || bound(cell, len, high, next) != after) { return "a wrong bound" }
+        }
+        pc = next
+    }
+    let words = h.cell_len(c.lines) / 4
+    if words % 2 != 0 { return "half a line entry" }
+    for i in 0..words / 2 {
+        let entry = h.word_at(c.lines, i * 2)
+        if entry > len || (entry < len && !starts[entry]) { return "a line entry inside an instruction" }
+        if i > 0 && entry <= h.word_at(c.lines, i * 2 - 2) { return "line entries out of order" }
+        if h.word_at(c.lines, i * 2 + 1).to_u64() > length { return "a line entry past the source" }
+    }
+    if h.cell_len(c.names) / 8 != slots + c.ncaps.to_u32() { return "a wrong count of names" }
+    for i in 0..slots + c.ncaps.to_u32() {
+        if !h.value_at(c.names, i).is_string() { return "a name that is no string" }
+    }
+    if c.nparams > c.nslots || c.length > c.nparams { return "a wrong count of parameters" }
+    if c.text_start > c.text_end || c.text_end.to_u64() > length { return "a text past the source" }
+    ""
+}
+
+fn operand_defect(h: js.Heap, c: js.Code, op: js.Op, arg: u32, consts: u32) -> str {
+    let kind = names(op)
+    match kind {
+        .Nothing => return "",
+        .Slot => return if arg < c.nslots.to_u32() { "" } else { "a slot out of range" },
+        .Capture => return if arg < c.ncaps.to_u32() { "" } else { "a capture out of range" },
+        _ => {},
+    }
+    if arg >= consts { return "a constant out of range" }
+    let k = h.value_at(c.consts, arg)
+    match kind {
+        .Text => if k.is_string() { "" } else { "a name that is no string" },
+        .Bytes => if k.is_object() && h.header(k.payload()).kind == js.KIND_RAW { "" } else { "no regular expression" },
+        .Function => {
+            if !k.is_object() || h.header(k.payload()).kind != js.KIND_CODE { return "no function" }
+            let inner = h.code(k.payload())
+            for i in 0..inner.ncaps.to_u32() {
+                let from = h.word_at(inner.caps, i)
+                if from == 0xFFFF_FFFF { continue }
+                let count = if from & 1 != 0 { c.ncaps } else { c.nslots }
+                if from >> 1 >= count.to_u32() { return "a capture of nothing" }
+            }
+            ""
+        },
+        _ => "",
+    }
+}
+
+// The first defect of any code cell in the heap, with the count of cells seen.
+fn heap_defect(h: js.Heap, length: u64, mut cells: u32) -> str {
+    let at: u32 = 16
+    while at < h.top {
+        if h.header(at).kind == js.KIND_CODE {
+            cells += 1
+            let bad = defect(h, at, length)
+            if bad.len() > 0 { return bad }
+        }
+        at += h.cell_size(at)
+    }
+    if at == h.top { "" } else { "a heap with a gap" }
+}
+
+test "every compiled source is well formed" {
+    let vm = machine()
+    let cells: u32 = 0
+    let wrong: Vec<str> = []
+    for (src, _) in CORPUS {
+        for form in 0..FORMS {
+            reset(mut vm)
+            let diag = Diagnostic {}
+            let meta: Vec<u8> = []
+            if (try build(mut vm, src, form, mut diag, mut meta)) is .Err(_) { continue }
+            let bad = heap_defect(vm.heap, src.len(), mut cells)
+            if bad.len() > 0 { wrong.push("$bad in form $form of $src") }
+        }
+    }
+    assert "$wrong" == "[]"
+    assert cells > 500
+}
