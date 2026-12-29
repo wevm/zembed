@@ -796,7 +796,9 @@ priv fn container(mut vm: js.Vm, p: Parser, from: u32, is_array: bool) -> js.Val
 struct Building { object: js.Value, props: u32, count: u32, seen: u64 }
 
 /// A plain object with room for `pairs` members, at least one. A small object holds its members
-/// inline, a larger one in a props cell of exact size.
+/// inline, a larger one in a props cell of exact size. Inlined, as the processor cannot forward the
+/// stores of the result's fields to a wider load.
+@inline(always)
 priv fn open_object(mut vm: js.Vm, pairs: u32) -> Building fails { js.Error } {
     let is_inline = pairs <= js.MAX_INLINE
     let o = vm.new_plain_object(vm.realm.object, if is_inline { pairs } else { 0 })?

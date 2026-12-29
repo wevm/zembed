@@ -102,14 +102,9 @@ struct Matcher {
     pos: u32
 }
 
-/// Finds the first match at or after `start`, or at `start` only when `sticky`. `lead` skips
-/// positions of a Latin-1 subject whose first test must fail, without an attempt.
-fn Matcher.scan(mut m: Matcher, start: u32, sticky: bool, lead: Option<First>) -> Exec {
-    let at = m.s.align_start(start)
-    if lead is .Some(first) {
-        assert !sticky
-        return m.scan_lead(at, first)
-    }
+/// Finds the first match at or after `start`, or at `start` only when `sticky`.
+fn Matcher.scan(mut m: Matcher, start: u32, sticky: bool) -> Exec {
+    let at = start
     let skips = m.s.wide && !m.s.pairs && !sticky
     while true {
         if skips { at = m.skip_wide(at) }
@@ -125,6 +120,8 @@ fn Matcher.scan(mut m: Matcher, start: u32, sticky: bool, lead: Option<First>) -
     .NoMatch
 }
 
+/// Finds the first match at or after `start` of a Latin-1 subject. `first` skips positions whose
+/// first test must fail, without an attempt.
 fn Matcher.scan_lead(mut m: Matcher, start: u32, first: First) -> Exec {
     let at = start
     let len = m.s.len

@@ -237,20 +237,18 @@ priv fn walk(
     while levels.len() > 0 {
         if sink.failed { return .Written }
         let depth = levels.len()
-        let level = levels[depth - 1]
-        let member = next_child(mut vm, mut level, options, gap_str, depth.to_u32(), mut sink)?
-        levels[depth - 1] = level
+        let member = next_child(mut vm, mut levels[depth - 1], options, gap_str, depth.to_u32(), mut sink)?
         match member {
             .Done => {
-                close(mut vm, level, options, gap_str, depth.to_u32() - 1, mut sink)
+                close(mut vm, levels[depth - 1], options, gap_str, depth.to_u32() - 1, mut sink)
                 levels.truncate(depth - 1)
             },
             .Retry => return .Retry,
             .Full => return .Written,
             .Child(v) => {
                 if depth >= MAX_WRITE_DEPTH { fail vm.throw_range(js.TOO_DEEP) }
-                for l in levels {
-                    if l.v == v { fail vm.throw_type("circular reference") }
+                for i in 0..depth {
+                    if levels[i].v == v { fail vm.throw_type("circular reference") }
                 }
                 let inner = open(mut vm, v, options, mut sink)?
                 levels.push(inner)
@@ -473,6 +471,9 @@ priv fn quoted_escape(mut vm: js.Vm, u: u16, mut sink: Sink) {
     }
 }
 
+/// Starts container `v`. Inlined, its result needs no memory between a write of its fields and a
+/// wider read of them.
+@inline(always)
 priv fn open(mut vm: js.Vm, v: js.Value, options: js.json.Options, mut sink: Sink) -> Level fails { js.Error } {
     let o = vm.obj(v)
     if o.class == .Array {
