@@ -27,6 +27,9 @@ pub enum Status {
     Threw
     OutOfFuel
     Exited
+    /// An instruction waits for the host's answer to `Vm.ask`. It spent no fuel. The host answers
+    /// and continues the run as after `OutOfFuel`, and the instruction runs again.
+    Asking
 }
 
 /// What an instruction asked the host for.

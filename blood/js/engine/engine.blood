@@ -9,8 +9,8 @@
 // `init` builds a realm, `evaluate` compiles and runs a source, `call` calls a function, and
 // `run_jobs` drains the job queue. A JavaScript failure is an `Outcome`, never a Blood failure.
 //
-// Difference from Zig: a run that needs the host stops as if out of fuel with `Vm.ask` set. The
-// host answers it and calls `proceed`.
+// Difference from Zig: a run that needs the host stops with `.Asking` and `Vm.ask` set. The host
+// answers it and calls `proceed`.
 namespace js.engine
 
 @derive(Copy, Eq, Show)
@@ -50,7 +50,7 @@ pub fn call(mut vm: js.Vm, f: js.Value, this: js.Value, args: [js.Value]) -> js.
 pub fn run_jobs(mut vm: js.Vm) -> js.Status {
     assert vm.paused.kind == .None
     let status = js.promise.run_jobs(mut vm)
-    if status == .OutOfFuel { vm.paused = js.Paused { kind: .Jobs, floor: 0, base: 0 } }
+    if status == .OutOfFuel || status == .Asking { vm.paused = js.Paused { kind: .Jobs, floor: 0, base: 0 } }
     status
 }
 
@@ -67,9 +67,9 @@ pub fn proceed(mut vm: js.Vm) -> js.execution.Outcome {
     if status == .Done || status == .Threw { status = run_jobs(mut vm) }
     match status {
         .Done | .Threw => .Value(js.UNDEFINED),
-        .OutOfFuel => {
+        .OutOfFuel | .Asking => {
             vm.paused = js.Paused { kind: .Jobs, floor: 0, base: 0 }
-            .OutOfFuel
+            if status == .Asking { .Asking } else { .OutOfFuel }
         },
         .Exited => .Exited,
     }

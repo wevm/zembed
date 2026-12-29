@@ -89,10 +89,10 @@ pub fn write(mut out: Vec<u8>, vm: js.Vm, base: [u8]) {
         out.push_u32_le(h.pc)
         out.push_u32_le(h.sp)
     }
-    out.push_u64_le(std.hash.wyhash(base, CHECKSUM_SEED))
+    out.push_u64_le(js.wyhash.hash(base, CHECKSUM_SEED))
     write_realm(mut out, vm.heap.bytes[0..vm.pinned.to_u64()], base, vm.heap.frozen)
     write_rest(mut out, vm.heap.bytes[0..vm.heap.top.to_u64()], vm.pinned)
-    let sum = std.hash.wyhash(out.view_of()[start..], CHECKSUM_SEED)
+    let sum = js.wyhash.hash(out.view_of()[start..], CHECKSUM_SEED)
     out.push_u64_le(sum)
 }
 
@@ -366,7 +366,7 @@ fn Reader.handler(mut r: Reader) -> js.Handler fails { ReadError } {
 pub fn read(mut vm: js.Vm, template: [u8], bytes: [u8]) fails { ReadError } {
     if bytes.len() < 8 { fail .Bad }
     let body: [u8] = bytes[..bytes.len() - 8]
-    if std.hash.wyhash(body, CHECKSUM_SEED) != std.bytes.load_u64_le(bytes, body.len()) { fail .Bad }
+    if js.wyhash.hash(body, CHECKSUM_SEED) != std.bytes.load_u64_le(bytes, body.len()) { fail .Bad }
     let r = Reader { bytes: body }
     let magic = r.word()?
     if magic != MAGIC { fail .Bad }
@@ -461,9 +461,9 @@ fn read_heap(mut vm: js.Vm, mut r: Reader, template: [u8], top: u32) fails { Rea
     if pinned > top || pinned % 16 != 0 { fail .Bad }
     let base_sum = r.long()?
     let sum = if template.len() == 0 {
-        std.hash.wyhash(vm.heap.bytes[0..pinned.to_u64()], CHECKSUM_SEED)
+        js.wyhash.hash(vm.heap.bytes[0..pinned.to_u64()], CHECKSUM_SEED)
     } else {
-        std.hash.wyhash(template, CHECKSUM_SEED)
+        js.wyhash.hash(template, CHECKSUM_SEED)
     }
     // Another realm image, sized or built otherwise, means another build wrote the snapshot.
     if sum != base_sum { fail .Stale }

@@ -29,9 +29,9 @@ const RAW: u64 = 11
 const OTHER: u64 = 12
 const COUNT: u64 = 13
 
-/// The fields of a code cell that name its raw cells and its name, in their order: `code`,
-/// `consts`, `caps`, `lines` and `name`.
-const BLOCKS: [u64; 5] = [16, 20, 24, 28, 32]
+/// The fields of a code cell that name its raw cells: `code`,
+/// `consts`, `caps`, `lines` and `names`.
+const BLOCKS: [u64; 5] = [16, 20, 24, 28, 52]
 
 /// What an instruction adds to the register window, for the next one's expected depth.
 @inline

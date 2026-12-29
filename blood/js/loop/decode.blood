@@ -49,14 +49,14 @@ fn Block.push(mut l: Block, r: u8) {
 /// The intrinsic length of typed array `v`, when `key` is `length` and nothing shadows the getter.
 /// Only the intrinsic getter can be hoisted. An own property, proxy or custom getter must observe
 /// each lookup, including the final test after the last iteration.
-pub fn view_length(mut vm: js.Vm, v: js.Value, key: js.Value) -> Option<f64> {
+pub fn view_length(vm: js.Vm, v: js.Value, key: js.Value) -> Option<f64> {
     if !is_length(vm, key) { return .None }
     let at = v.payload()
     for depth in 0..3u32 {
         if at == 0 { return .None }
         let o = vm.heap.obj(at)
         if depth != 0 && o.class != .Plain { return .None }
-        if vm.find_own(at, key.payload()) is .Some(i) {
+        if known_own(vm, o, key.payload()) is .Some(i) {
             let p = vm.heap.prop(o.props, i)
             if p.flags & js.PROP_ACCESSOR == 0 { return .None }
             let get = vm.obj(p.value).value
@@ -65,6 +65,20 @@ pub fn view_length(mut vm: js.Vm, v: js.Value, key: js.Value) -> Option<f64> {
             return .Some(js.typed.length(vm, v).to_f64())
         }
         at = o.proto
+    }
+    .None
+}
+
+/// The index of own property `k` of object `o`, as `Vm.find_own` returns it without storing its
+/// guess.
+@inline
+priv fn known_own(vm: js.Vm, o: js.Object, k: u32) -> Option<u32> {
+    if o.props == 0 { return .None }
+    let guess = vm.own_cache[js.own_slot(k, o.count).to_u64()]
+    if guess < o.count && vm.heap.prop(o.props, guess).key == k { return .Some(guess) }
+    for i in 0..o.count {
+        let p = vm.heap.prop(o.props, i)
+        if p.flags & js.PROP_PRIVATE == 0 && vm.heap.str_eq(p.key, k) { return .Some(i) }
     }
     .None
 }
@@ -814,7 +828,7 @@ priv fn Block.open_view(mut l: Block, mut vm: js.Vm, v: js.Value, temp: u8) -> b
     if l.pc + 3 > l.len { return false }
     let operand = l.half(vm, l.pc + 1)
     if l.has(vm, l.pc, .GetField) {
-        let .Some(len) = view_length(mut vm, v, l.constant(vm, operand)) else { return false }
+        let .Some(len) = view_length(vm, v, l.constant(vm, operand)) else { return false }
         l.regs[temp.to_u64()] = len
         l.pc += 3
         return true

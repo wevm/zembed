@@ -96,7 +96,7 @@ fn keep_initializer(mut vm: js.Vm, closure: js.Value) fails { js.Error } {
 /// Answers the clock and random questions of a stopped script until it ends or asks for more.
 fn serve(mut vm: js.Vm, move first: js.execution.Outcome, mut probe: Probe, mut message: Vec<u8>) -> Progress fails { Error } {
     let outcome = move first
-    while outcome is .OutOfFuel && vm.ask != .None {
+    while outcome is .Asking {
         match vm.ask {
             .Wall | .Monotonic => { probe.clock = true },
             .Random => { probe.random = true },
@@ -123,7 +123,7 @@ fn settle(mut vm: js.Vm, outcome: js.execution.Outcome, probe: Probe, mut messag
             push_message(mut vm, value, mut message)?
             fail .ScriptFailed
         },
-        .Exited => { fail .ScriptFailed },
+        .Exited | .Asking => { fail .ScriptFailed },
     }
     if vm.job_len != vm.job_head { fail .PendingJobs }
     if probe.clock { fail .ClockDuringSetup }

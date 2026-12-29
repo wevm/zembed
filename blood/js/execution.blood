@@ -1,7 +1,7 @@
 // Stub of the port of src/execution.zig at 6818f0cd.
 namespace js.execution
 
-pub enum Outcome { Value(js.Value), Threw(js.Value), Syntax(js.compiler.Diagnostic), OutOfFuel, Exited, OutOfMemory }
+pub enum Outcome { Value(js.Value), Threw(js.Value), Syntax(js.compiler.Diagnostic), OutOfFuel, Exited, OutOfMemory, Asking }
 
 pub fn evaluate(mut vm: js.Vm, src: [u8], kind: js.compiler.Kind, source: u32) -> js.execution.Outcome {
     assert false
