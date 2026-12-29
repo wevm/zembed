@@ -1,0 +1,425 @@
+// The operators of src/ops.zig at 6818f0cd.
+namespace js.ops
+
+/// The name `builtins.js` gives operator `o`.
+priv fn op_name(o: js.Op) -> str {
+    match o {
+        .Neg => "neg",
+        .Plus => "plus",
+        .Inc => "inc",
+        .Dec => "dec",
+        .ToNumeric => "to_numeric",
+        .Sub => "sub",
+        .Mul => "mul",
+        .Div => "div",
+        .Mod => "mod",
+        .Pow => "pow",
+        .Band => "band",
+        .Bor => "bor",
+        .Bxor => "bxor",
+        .Shl => "shl",
+        .Sar => "sar",
+        .Shr => "shr",
+        .Eq => "eq",
+        .Ne => "ne",
+        .Lt => "lt",
+        .Gt => "gt",
+        .Le => "le",
+        .Ge => "ge",
+        _ => "bnot",
+    }
+}
+
+priv fn call_unary(mut vm: js.Vm, end: u32, o: js.Op, next: u32) -> bool fails { js.Error } {
+    let name = vm.key(op_name(o))?
+    let args: [js.Value; 2] = [js.Value.string(name), vm.at(end - 1)]
+    js.ops.call_slow(mut vm, "unary", args, end - 1, next)?
+}
+
+priv fn values(mut vm: js.Vm, end: u32, o: js.Op, u: u16, next: u32) -> bool fails { js.Error } {
+    match o {
+        .Neg | .Plus | .Inc | .Dec | .ToNumeric => {
+            let top = vm.at(end - 1)
+            if vm.needs_js(top)? { return call_unary(mut vm, end, o, next)? }
+            let v = unbox(vm, top)
+            if v.is_bigint() {
+                let r = match o {
+                    .Neg => js.bigint.negate(mut vm, v)?,
+                    .Inc => js.bigint.step(mut vm, v, 1)?,
+                    .Dec => js.bigint.step(mut vm, v, -1)?,
+                    .Plus => fail vm.throw_type("bigint argument with unary +"),
+                    _ => v,
+                }
+                vm.put(end - 1, r)
+                return false
+            }
+            let x = vm.to_number(top)?
+            vm.put(end - 1, js.Value.number(match o {
+                .Neg => std.f64.from_bits(x.to_bits() ^ 0x8000_0000_0000_0000),
+                .Inc => x + 1.0,
+                .Dec => x - 1.0,
+                _ => x,
+            }))
+        },
+        .Not => vm.put(end - 1, js.Value.boolean(!vm.to_bool(vm.at(end - 1)))),
+        .Bnot => {
+            let top = vm.at(end - 1)
+            if vm.needs_js(top)? { return call_unary(mut vm, end, o, next)? }
+            let v = unbox(vm, top)
+            if v.is_bigint() {
+                let r = js.bigint.bit_not(mut vm, v)?
+                vm.put(end - 1, r)
+                return false
+            }
+            let x = vm.to_number(top)?
+            vm.put(end - 1, js.Value.number((~js.number.to_int32(x)).to_f64()))
+        },
+        .ToPropertyKey => {
+            let v = vm.at(end - 1)
+            if v.is_object() { return js.ops.call_slow(mut vm, "propertyKey", [v], end - 1, next)? }
+            if !v.is_string() && !v.is_symbol() {
+                let k = vm.to_key(v)?
+                vm.put(end - 1, vm.key_value(k))
+            }
+        },
+        .Typeof => {
+            let s = vm.key(vm.type_of(vm.at(end - 1)))?
+            vm.put(end - 1, js.Value.string(s))
+        },
+        .ToString => {
+            let v = vm.at(end - 1)
+            if vm.needs_js(v)? { return js.ops.call_slow(mut vm, "str", [v], end - 1, next)? }
+            if !v.is_string() {
+                let s = vm.to_str(v)?
+                vm.put(end - 1, js.Value.string(s))
+            }
+        },
+        .Add => {
+            let args: [js.Value; 2] = [vm.at(end - 2), vm.at(end - 1)]
+            if either_needs_js(mut vm, args[0], args[1])? {
+                return js.ops.call_slow(mut vm, "add", args, end - 2, next)?
+            }
+            add(mut vm, end)?
+        },
+        .Sub | .Mul | .Div | .Mod | .Pow | .Band | .Bor | .Bxor | .Shl | .Sar | .Shr
+        | .Eq | .Ne | .Lt | .Gt | .Le | .Ge => {
+            let a = vm.at(end - 2)
+            let b = vm.at(end - 1)
+            if either_needs_js(mut vm, a, b)? {
+                let name = vm.key(op_name(o))?
+                let args: [js.Value; 3] = [js.Value.string(name), a, b]
+                return js.ops.call_slow(mut vm, "binary", args, end - 2, next)?
+            }
+            match o {
+                .Eq | .Ne | .Lt | .Gt | .Le | .Ge => compare(mut vm, end, o)?,
+                _ => arith(mut vm, end, o)?,
+            }
+        },
+        .Seq | .Sne => compare(mut vm, end, o)?,
+        .In => return in_op(mut vm, end, next)?,
+        .Instanceof => return instance_of(mut vm, end, next)?,
+        _ => return build(mut vm, end, o, u, next)?,
+    }
+    false
+}
+
+priv fn either_needs_js(mut vm: js.Vm, a: js.Value, b: js.Value) -> bool fails { js.Error } {
+    if vm.needs_js(a)? { return true }
+    vm.needs_js(b)?
+}
+
+priv fn add(mut vm: js.Vm, end: u32) fails { js.Error } {
+    let a = vm.at(end - 2)
+    let b = vm.at(end - 1)
+    if a.is_number() && b.is_number() {
+        vm.land(end - 2, js.Value.number(a.as_number() + b.as_number()))
+        return
+    }
+    if concat_int(mut vm, end, a, b)? { return }
+    let pa = primitive(mut vm, a)?
+    let pb = primitive(mut vm, b)?
+    if pa.is_string() || pb.is_string() {
+        let sa = vm.to_str(pa)?
+        let sb = vm.to_str(pb)?
+        // The engine caps a string at 2^30 - 1 code units.
+        if vm.heap.str_len(sa).to_u64() + vm.heap.str_len(sb).to_u64() > js.MAX_STRING {
+            fail vm.throw_error(vm.realm.internal_error, "string too long")
+        }
+        let s = vm.heap.concat(sa, sb)?
+        vm.land(end - 2, js.Value.string(s))
+        return
+    }
+    if pa.is_bigint() || pb.is_bigint() {
+        let r = big_arith(mut vm, .Add, pa, pb)?
+        vm.land(end - 2, r)
+        return
+    }
+    let x = vm.to_number(pa)?
+    let y = vm.to_number(pb)?
+    vm.land(end - 2, js.Value.number(x + y))
+}
+
+/// `s + x` or `x + s` for a narrow string `s` and an integer `x` of at most 2^53, written into one
+/// cell, where `to_str` would first make a string of `x`'s digits. Returns false for any other
+/// operands, which `add` converts as before.
+priv fn concat_int(mut vm: js.Vm, end: u32, a: js.Value, b: js.Value) -> bool fails { js.Error } {
+    let num_first = a.is_number()
+    let s = if num_first { b } else { a }
+    let n = if num_first { a } else { b }
+    if !s.is_string() || !n.is_number() { return false }
+    let x = n.as_number()
+    if !(x.abs() <= 9007199254740992.0) || x != x.trunc() { return false }
+    let k = s.payload()
+    if vm.heap.is_wide(k) { return false }
+    let len = vm.heap.str_len(k)
+    if len > (1 << 30) - 32 { return false }
+    // An integer of at most 2^53 prints as its decimal digits, as Number::toString does.
+    let digits: [u8; 24] = [0; 24]
+    let at: u64 = 24
+    let rest = x.abs().to_u64()
+    while true {
+        at -= 1
+        digits[at] = (rest % 10).to_u8() + '0'
+        rest /= 10
+        if rest == 0 { break }
+    }
+    if x < 0.0 {
+        at -= 1
+        digits[at] = '-'
+    }
+    let count = (24 - at).to_u32()
+    let cell = vm.heap.new_string(len + count, false)?
+    let from = cell + 16
+    let digits_at = if num_first { from } else { from + len }
+    vm.heap.move_bytes(if num_first { from + count } else { from }, k + 16, len)
+    for i: u32 in 0..count { vm.heap.bytes[(digits_at + i).to_u64()] = digits[at + i.to_u64()] }
+    vm.land(end - 2, js.Value.string(cell))
+    true
+}
+
+/// The primitive inside a boxed primitive, or `v`.
+priv fn unbox(vm: js.Vm, v: js.Value) -> js.Value {
+    if vm.is_class(v, .Box) { vm.obj(v).value } else { v }
+}
+
+/// An operator with a BigInt operand: both must be BigInts (ECMA-262 13.15.3
+/// ApplyStringOrNumericBinaryOperator), and a BigInt meets a number only to throw.
+priv fn big_arith(mut vm: js.Vm, o: js.Op, a: js.Value, b: js.Value) -> js.Value fails { js.Error } {
+    if !a.is_bigint() || !b.is_bigint() {
+        // A symbol throws its own error, as ToNumeric reaches it first.
+        if a.is_symbol() || b.is_symbol() { fail vm.throw_type("cannot convert symbol to number") }
+        fail vm.throw_type("cannot convert BigInt to number")
+    }
+    js.bigint.binary(mut vm, o, a, b)?
+}
+
+/// ToPrimitive for `+`: a boxed primitive becomes its primitive, a Date or any other object its
+/// string, and others stay.
+priv fn primitive(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
+    if !v.is_object() { return v }
+    let o = vm.obj(v)
+    if o.class == .Box { return o.value }
+    let s = vm.to_str(v)?
+    js.Value.string(s)
+}
+
+priv fn arith(mut vm: js.Vm, end: u32, o: js.Op) fails { js.Error } {
+    let a = vm.at(end - 2)
+    let b = vm.at(end - 1)
+    let ua = unbox(vm, a)
+    let ub = unbox(vm, b)
+    if ua.is_bigint() || ub.is_bigint() {
+        let r = big_arith(mut vm, o, ua, ub)?
+        vm.land(end - 2, r)
+        return
+    }
+    let x = vm.to_number(a)?
+    let y = vm.to_number(b)?
+    vm.land(end - 2, js.Value.number(if o == .Pow { js.ops.pow(x, y) } else { js.ops.numeric(o, x, y) }))
+}
+
+/// ToInt32, with the values that already are one tested first.
+@inline
+priv fn int32(x: f64) -> i32 {
+    let i = x.to_i32()
+    if i.to_f64() == x { i } else { js.number.to_int32(x) }
+}
+
+/// Number operator `o` on numbers, other than `**`, which the dispatch loop also runs without
+/// leaving it.
+@inline
+pub fn numeric(o: js.Op, x: f64, y: f64) -> f64 {
+    match o {
+        .Sub => x - y,
+        .Mul => x * y,
+        .Div => x / y,
+        .Mod => rem(x, y),
+        _ => bitwise(o, x, y),
+    }
+}
+
+@inline
+priv fn bitwise(o: js.Op, x: f64, y: f64) -> f64 {
+    let a = int32(x)
+    let b = int32(y)
+    match o {
+        .Band => (a & b).to_f64(),
+        .Bor => (a | b).to_f64(),
+        .Bxor => (a ^ b).to_f64(),
+        .Shl => (a.to_u32() << (b.to_u32() & 31)).to_i32().to_f64(),
+        .Sar => (a >> (b & 31)).to_f64(),
+        _ => {
+            assert o == .Shr
+            (a.to_u32() >> (b.to_u32() & 31)).to_f64()
+        },
+    }
+}
+
+/// The `%` of two numbers (ECMA-262 6.1.6.1.6 Number::remainder).
+@inline
+priv fn rem(x: f64, y: f64) -> f64 {
+    // Non-negative integers below 2^32 take the integer remainder. A dividend of -0 has a sign to
+    // keep, so its bits must be those of the converted integer.
+    let i = x.to_u32()
+    let j = y.to_u32()
+    if i.to_f64().to_bits() == x.to_bits() && j.to_f64() == y && j != 0 { return (i % j).to_f64() }
+    rem_slow(x, y)
+}
+
+@cold
+priv fn rem_slow(x: f64, y: f64) -> f64 {
+    let safe: f64 = 9007199254740992.0
+    // Integers up to 2^53 take the exact integer remainder, which `fmod` reaches bit by bit. The
+    // result keeps the dividend's sign, so a zero from a negative dividend is -0.
+    if x.abs() <= safe && y.abs() <= safe && y != 0.0 && x.trunc() == x && y.trunc() == y {
+        let r = x.to_i64() % y.to_i64()
+        return if r == 0 { std.f64.copysign(0.0, x) } else { r.to_f64() }
+    }
+    if y == 0.0 { return std.f64.NAN }
+    if x.is_nan() || y.is_nan() || !x.is_finite() { return std.f64.NAN }
+    if !y.is_finite() { return x }
+    x % y
+}
+
+pub fn pow(x: f64, y: f64) -> f64 {
+    if y.is_nan() { return std.f64.NAN }
+    if x.abs() == 1.0 && !y.is_finite() { return std.f64.NAN }
+    js.libm.pow(x, y)
+}
+
+priv fn compare(mut vm: js.Vm, end: u32, o: js.Op) fails { js.Error } {
+    let a = vm.at(end - 2)
+    let b = vm.at(end - 1)
+    let r = match o {
+        .Seq => vm.strict_equals(a, b),
+        .Sne => !vm.strict_equals(a, b),
+        .Eq => vm.loose_equals(a, b)?,
+        .Ne => {
+            let eq = vm.loose_equals(a, b)?
+            !eq
+        },
+        _ => relational(mut vm, o, a, b)?,
+    }
+    vm.land(end - 2, js.Value.boolean(r))
+}
+
+priv fn holds(o: js.Op, order: Ordering) -> bool {
+    match o {
+        .Lt => order == .Less,
+        .Gt => order == .Greater,
+        .Le => order != .Greater,
+        _ => {
+            assert o == .Ge
+            order != .Less
+        },
+    }
+}
+
+priv fn relational(mut vm: js.Vm, o: js.Op, a: js.Value, b: js.Value) -> bool fails { js.Error } {
+    let pa = primitive(mut vm, a)?
+    let pb = primitive(mut vm, b)?
+    if pa.is_string() && pb.is_string() { return holds(o, vm.heap.str_order(pa.payload(), pb.payload())) }
+    if pa.is_bigint() || pb.is_bigint() { return big_relational(mut vm, o, pa, pb)? }
+    let x = vm.to_number(pa)?
+    let y = vm.to_number(pb)?
+    match o {
+        .Lt => x < y,
+        .Gt => x > y,
+        .Le => x <= y,
+        _ => x >= y,
+    }
+}
+
+/// IsLessThan with a BigInt operand: a string converts with StringToBigInt, where text that is no
+/// integer compares as undefined, and anything else by its number value, exactly.
+priv fn big_relational(mut vm: js.Vm, o: js.Op, a: js.Value, b: js.Value) -> bool fails { js.Error } {
+    if a.is_bigint() && b.is_bigint() { return holds(o, js.bigint.order(vm, a, b)) }
+    let big = if a.is_bigint() { a } else { b }
+    let other = if a.is_bigint() { b } else { a }
+    let found: Option<Ordering> = .None
+    if other.is_string() {
+        vm.widen_units(other.payload())?
+        if js.bigint.parse(mut vm, other.payload())? is .Some(parsed) { found = .Some(js.bigint.order(vm, big, parsed)) }
+    } else {
+        let x = vm.to_number(other)?
+        found = js.bigint.order_number(vm, big, x)
+    }
+    let .Some(order) = found else { return false }
+    if a.is_bigint() { return holds(o, order) }
+    holds(o, match order {
+        .Less => .Greater,
+        .Equal => .Equal,
+        .Greater => .Less,
+    })
+}
+
+priv fn in_op(mut vm: js.Vm, end: u32, next: u32) -> bool fails { js.Error } {
+    let base = vm.at(end - 1)
+    if !base.is_object() { fail vm.throw_type("invalid 'in' operand") }
+    // An index below an array's length that holds a value is an own element, so the answer needs no
+    // key string. A hole or an index past the end may be on the prototype chain.
+    let ki = vm.at(end - 2)
+    if ki.is_number() && present_element(vm, base, ki) {
+        vm.land(end - 2, js.TRUE)
+        return false
+    }
+    let k = vm.to_key(ki)?
+    if vm.chain_proxy(base).is_some() {
+        return js.ops.call_slow(mut vm, "proxyHas", [vm.key_value(k), base], end - 2, next)?
+    }
+    let found = js.builtins.has_property(mut vm, base, k)?
+    vm.land(end - 2, js.Value.boolean(found))
+    false
+}
+
+/// `v instanceof ctor`: the prototype walk when `ctor` is a plain function that inherits
+/// `Function.prototype[Symbol.hasInstance]`, and `builtins.js`'s `instanceOf` otherwise, which runs
+/// a custom `Symbol.hasInstance`, a bound function's target, and a proxy's traps.
+priv fn instance_of(mut vm: js.Vm, end: u32, next: u32) -> bool fails { js.Error } {
+    let v = vm.at(end - 2)
+    let ctor = vm.at(end - 1)
+    if instance_needs_js(mut vm, v, ctor)? {
+        return js.ops.call_slow(mut vm, "instanceOf", [v, ctor], end - 2, next)?
+    }
+    let k = vm.key("prototype")?
+    let proto = vm.get_prop(ctor, k)?
+    if v.is_object() && !proto.is_object() {
+        fail vm.throw_type("operand 'prototype' property is not an object")
+    }
+    let r = v.is_object() && vm.proto_chain_has(v, proto.payload())
+    vm.land(end - 2, js.Value.boolean(r))
+    false
+}
+
+priv fn instance_needs_js(mut vm: js.Vm, v: js.Value, ctor: js.Value) -> bool fails { js.Error } {
+    if !vm.is_callable(ctor) { return true }
+    let o = vm.obj(ctor)
+    if o.class == .Proxy { return true }
+    if o.class == .Native && o.a == js.id.SPECIAL_BOUND { return true }
+    if vm.chain_proxy(v).is_some() { return true }
+    let .Value(h) = vm.lookup(ctor, vm.realm.sym_has_instance)? else { return true }
+    if !vm.is_class(h, .Native) || vm.obj(h).a != js.id.FUNCTION_PROTOTYPE_SYM_HAS_INSTANCE { return true }
+    let k = vm.key("prototype")?
+    let found = vm.lookup(ctor, k)?
+    !(found is .Value(_))
+}

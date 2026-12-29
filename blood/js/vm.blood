@@ -52,6 +52,13 @@ pub enum Ask {
     Intl
     /// A child realm in `Vm.ask_value` before its initializers run.
     ImageRealm
+    /// The key of the module `Vm.request` names: a little-endian `u32` length, the specifier of
+    /// that many bytes, then the referrer's key, or one zero byte for the entry. The host answers
+    /// 1 with the key in `Vm.reply`, or 0 when nothing resolves.
+    ModuleKey
+    /// The source of the module whose key is `Vm.request`. The host answers 1 with the source in
+    /// `Vm.reply`, or 0 when the module has none.
+    ModuleSource
 }
 
 /// Which readings the host serves. A reading it lacks comes from `Vm.now_ms` or the seed.
@@ -66,6 +73,8 @@ pub struct Serves {
     image: bool = false
     /// The host formats Intl calls.
     intl: bool = false
+    /// The host resolves and loads modules.
+    loader: bool = false
 }
 
 /// A native's arguments: `n` slots of `Vm.stack` from `at`.

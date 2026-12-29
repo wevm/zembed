@@ -1,0 +1,394 @@
+// The promise core against `specs/javascript/011-promises/tla/Jobs.tla`: the same world, laws and
+// planted bugs. Script code registers up to `r` reactions on `n` promises and settles them, and the
+// host drains the job queue between scripts. `Spec.conform` then drives every edge of the model
+// through `js.promise`, and offers each settled promise a second settlement, which must do nothing.
+namespace js.promise.tests
+
+/// A promise's state, or the handler a reaction ran.
+priv const PENDING: u8 = 0
+priv const FULFILLED: u8 = 1
+priv const REJECTED: u8 = 2
+
+/// The model's variables. Promises and reactions count from 0, and `owner` is `NOBODY` before a
+/// reaction is registered. `ran`, `handler` and `enq` are history.
+@derive(Eq, Hash)
+priv struct State {
+    state: Vec<u8>
+    regs: Vec<Vec<u8>>
+    owner: Vec<u8>
+    next: u8
+    queue: Vec<u8>
+    ran: Vec<u8>
+    handler: Vec<u8>
+    enq: Vec<u8>
+}
+
+priv const NOBODY: u8 = 255
+
+@derive(Copy, Eq, Hash)
+priv enum Act { Then(u8), Settle { p: u8, to: u8 }, Drain, Rest }
+
+@derive(Copy, Eq)
+priv enum Bug { None, SettleTwice, WrongHandler, Lifo, DropLast, StuckQueue }
+
+@derive(Copy)
+priv struct Jobs { n: u8, r: u8, bug: Bug }
+
+impl verify.Named<Act> for Jobs {
+    fn action_name(_m: Self, a: Act) -> str {
+        match a {
+            .Then(_) => "then",
+            .Settle { .. } => "settle",
+            .Drain => "drain",
+            .Rest => "rest",
+        }
+    }
+}
+
+priv fn settled(s: State, r: u64) -> bool { s.owner[r] != NOBODY && s.state[s.owner[r].to_u64()] != PENDING }
+
+impl verify.Model<State, Act> for Jobs {
+    fn init(m: Self, mut out: Vec<State>) {
+        out.push(State {
+            state: Vec.filled(m.n.to_u64(), PENDING),
+            regs: Vec.filled(m.n.to_u64(), []),
+            owner: Vec.filled(m.r.to_u64(), NOBODY),
+            next: 0,
+            queue: [],
+            ran: [],
+            handler: Vec.filled(m.r.to_u64(), PENDING),
+            enq: [],
+        })
+    }
+
+    fn actions(m: Self, s: State, mut out: Vec<Act>) {
+        for p in 0..m.n {
+            if s.next < m.r { out.push(.Then(p)) }
+            out.push(.Settle { p, to: FULFILLED })
+            out.push(.Settle { p, to: REJECTED })
+        }
+        if s.queue.len() > 0 && (m.bug != .StuckQueue || s.queue.len() > 1) { out.push(.Drain) }
+        out.push(.Rest)
+    }
+
+    fn step(m: Self, s: State, a: Act) -> Option<State> {
+        let t = s.clone()
+        match a {
+            .Then(p) => {
+                t.owner[s.next.to_u64()] = p
+                t.next += 1
+                if s.state[p.to_u64()] == PENDING {
+                    t.regs[p.to_u64()].push(s.next)
+                } else {
+                    t.queue.push(s.next)
+                    t.enq.push(s.next)
+                }
+            },
+            .Settle { p, to } => {
+                if s.state[p.to_u64()] != PENDING && m.bug != .SettleTwice { return .None }
+                t.state[p.to_u64()] = to
+                let waiting = s.regs[p.to_u64()].clone()
+                for r in waiting { t.enq.push(r) }
+                if m.bug == .Lifo { waiting.reverse() }
+                if m.bug == .DropLast && waiting.len() > 0 { waiting.truncate(waiting.len() - 1) }
+                for r in waiting { t.queue.push(r) }
+                t.regs[p.to_u64()] = []
+            },
+            .Drain => {
+                for r in s.queue {
+                    let kept = s.state[s.owner[r.to_u64()].to_u64()] == FULFILLED
+                    t.ran.push(r)
+                    t.handler[r.to_u64()] = if kept != (m.bug == .WrongHandler) { FULFILLED } else { REJECTED }
+                }
+                t.queue = []
+            },
+            .Rest => {},
+        }
+        .Some(t)
+    }
+
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        // J2: a reaction runs at most once, after its promise settled, with that state's handler.
+        for i in 0..s.ran.len() {
+            let r = s.ran[i].to_u64()
+            let again = false
+            for j in 0..i { again = again || s.ran[j] == s.ran[i] }
+            if again || !settled(s, r) || s.handler[r] != s.state[s.owner[r].to_u64()] {
+                broken.push(verify.FailureId.invariant("RunsOnceAfterSettle", .Custom("law")))
+                break
+            }
+        }
+        // J4: a reaction of a settled promise ran or is queued. A lost one also breaks J3, so this
+        // law reports first.
+        let order = s.ran.clone()
+        for r in s.queue { order.push(r) }
+        for r in 0..s.owner.len() {
+            if settled(s, r) && !order.contains(r.to_u8()) {
+                broken.push(verify.FailureId.invariant("NoLostReaction", .Custom("law")))
+                break
+            }
+        }
+        // J3: jobs run in the order they were queued, and a promise queues its reactions in the
+        // order they were registered.
+        if order != s.enq { broken.push(verify.FailureId.invariant("InOrder", .Custom("law"))) }
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Moment { Due(u8), Ran(u8) }
+
+@derive(Copy, Eq, Hash)
+priv enum Law { Drain }
+
+impl verify.Temporal<State, Act, Moment, Law> for Jobs {
+    fn holds(_m: Self, p: Moment, s: State) -> bool {
+        match p {
+            .Due(r) => settled(s, r.to_u64()),
+            .Ran(r) => s.ran.contains(r),
+        }
+    }
+    fn law(_m: Self, a: Act) -> Option<Law> { if a == .Drain { .Some(.Drain) } else { .None } }
+    // J5: every reaction of a settled promise runs, when the host keeps draining.
+    fn properties(m: Self, mut props: Vec<verify.Property<Moment>>, mut fair: Vec<verify.Fairness<Law>>) {
+        for r in 0..m.r { props.push(.LeadsTo { trigger: .Due(r), response: .Ran(r) }) }
+        fair.push(.Weak { law: .Drain })
+    }
+}
+
+/// J1: whether no step changes the state of a settled promise. It reads two states, so `check`
+/// cannot state it.
+priv fn settles_once(m: Jobs, space: verify.Space<State, Act, verify.Exact<Jobs, State>>) -> bool {
+    let acts: Vec<Act> = []
+    for i in 0..space.states_len() {
+        let .Some(s) = space.get_cloned(i) else { return false }
+        acts.clear()
+        verify.Model.actions(m, s, mut acts)
+        for a in acts {
+            let .Some(t) = verify.Model.step(m, s, a) else { continue }
+            for p in 0..s.state.len() {
+                if s.state[p] != PENDING && t.state[p] != s.state[p] { return false }
+            }
+        }
+    }
+    true
+}
+
+test "Jobs.tla: every law holds over TLC's 515 states" {
+    let m = Jobs { n: 2, r: 3, bug: .None }
+    let sp = verify.spec<Jobs, State, Act>(m)
+    let space = sp.explore(.{ name: "jobs" })
+    assert space.states_len() == 515
+    // TLC generates 1,650 states. It counts the initial state, and a drain of two jobs or more
+    // twice, since both sides of the `Bug # "stuck_queue"` disjunction then hold.
+    let twice: u64 = 0
+    for i in 0..space.states_len() {
+        if space.get_cloned(i) is .Some(s) && s.queue.len() > 1 { twice += 1 }
+    }
+    assert space.generated_edges() + 1 + twice == 1650
+    assert settles_once(m, space)
+    sp.liveness(space, .{ name: "jobs" })
+}
+
+test "Jobs.tla: each planted bug breaks its law" {
+    let bugs: [(Bug, str); 3] = [(.WrongHandler, "RunsOnceAfterSettle"), (.Lifo, "InOrder"), (.DropLast, "NoLostReaction")]
+    for (bug, law) in bugs {
+        let found = verify.spec<Jobs, State, Act>(Jobs { n: 2, r: 3, bug }).try_explore(.{ name: "jobs" })
+        verify.breaks(law.clone(), found.verdict.clone(), op: .Some(law.clone())).assert_caught()
+    }
+    let twice = Jobs { n: 2, r: 3, bug: .SettleTwice }
+    let walked = verify.spec<Jobs, State, Act>(twice).try_explore(.{ name: "jobs" })
+    assert !settles_once(twice, walked.space)
+    let stuck = verify.spec<Jobs, State, Act>(Jobs { n: 2, r: 3, bug: .StuckQueue })
+    let walked = stuck.try_explore(.{ name: "jobs" })
+    verify.breaks("EveryReactionRuns", stuck.try_liveness(walked.space, .{ name: "jobs" }), .{}).assert_caught()
+}
+
+/// A defect planted beside the engine, which leaves the heap or the queue as one in `js.promise`
+/// would.
+@derive(Copy, Eq)
+priv enum Damage {
+    None
+    /// A settled promise takes another settlement.
+    Reopens
+    /// Reactions swap their handlers.
+    Swapped
+    /// The oldest reaction moves last.
+    Reversed
+    /// The last reaction is lost.
+    Lost
+    /// The last job never runs.
+    Stuck
+}
+
+/// Promises `p0..`, their settling functions, and reactions that log twice their number, plus one
+/// for the reject handler.
+priv const PRELUDE: str = "
+globalThis.log = []; globalThis.ps = []; const ends = [];
+for (let i = 0; i < 3; i++) ps.push(new Promise((a, b) => { ends.push([a, b]) }));
+globalThis.react = (p, r) => {
+  const f = () => { log.push(2 * r) }, g = () => { log.push(2 * r + 1) };
+  f.r = r; g.r = r; ps[p].then(f, g) };
+globalThis.settle = (p, k) => { ends[p][k](k * 10 + p) };
+"
+
+/// The engine, and what it showed after the last action.
+priv struct Engine { w: js.run.world_tests.World, m: Jobs, damage: Damage, owner: Vec<u8>, seen: State }
+
+priv fn Engine.new(m: Jobs, damage: Damage) -> Engine {
+    let starts: Vec<State> = []
+    verify.Model.init(m, mut starts)
+    Engine { w: js.run.world_tests.world(PRELUDE), m, damage, owner: [], seen: starts[0].clone() }
+}
+
+priv fn Engine.promise(mut e: Engine, p: u8) -> u32 {
+    let list = e.w.global("ps")
+    let v = e.w.get(list, "$p")
+    assert js.promise.is_promise(e.w.vm, v)
+    v.payload()
+}
+
+priv fn Engine.number(mut e: Engine, v: js.Value, name: str) -> u32 {
+    let x = e.w.get(v, name)
+    assert x.is_number()
+    x.as_number().to_u32()
+}
+
+priv fn Engine.call(mut e: Engine, name: str, a: u8, b: u8) {
+    let f = e.w.global(name)
+    let args: [js.Value; 2] = [js.Value.of_u32(a.to_u32()), js.Value.of_u32(b.to_u32())]
+    let out = js.engine.call(mut e.w.vm, f, js.UNDEFINED, args)
+    assert out is .Value(_)
+}
+
+/// Reads the model's variables out of the engine: each promise's state and waiting reactions, the
+/// queued jobs, and the log.
+priv fn Engine.read(mut e: Engine) -> State {
+    let s = State {
+        state: [], regs: [], owner: Vec.filled(e.m.r.to_u64(), NOBODY), next: e.owner.len().to_u8(), queue: [],
+        ran: [], handler: Vec.filled(e.m.r.to_u64(), PENDING), enq: [],
+    }
+    for i in 0..e.owner.len() { s.owner[i] = e.owner[i] }
+    for p in 0..e.m.n {
+        let at = e.promise(p)
+        let o = e.w.vm.heap.obj(at)
+        s.state.push(o.b.to_u8())
+        let list: Vec<u8> = []
+        for i in 0..o.c {
+            let f = e.w.vm.heap.value_at(o.a, i * 4)
+            list.push(e.number(f, "r").to_u8())
+        }
+        s.regs.push(list)
+    }
+    let log = e.w.global("log")
+    for i in 0..e.number(log, "length") {
+        let x = e.number(log, "$i")
+        s.ran.push((x / 2).to_u8())
+        s.enq.push((x / 2).to_u8())
+        s.handler[(x / 2).to_u64()] = if x % 2 == 0 { FULFILLED } else { REJECTED }
+    }
+    for i in e.w.vm.job_head..e.w.vm.job_len {
+        let f = e.w.vm.heap.value_at(e.w.vm.jobs, i * 4)
+        let r = e.number(f, "r").to_u8()
+        s.queue.push(r)
+        s.enq.push(r)
+    }
+    s
+}
+
+/// Damages the reactions that wait on the promise at `at`.
+priv fn Engine.damage_reactions(mut e: Engine, at: u32) {
+    let o = e.w.vm.heap.obj(at)
+    if e.damage == .Reopens { e.w.vm.heap.set_b(at, 0) }
+    if o.c == 0 { return }
+    match e.damage {
+        .Lost => e.w.vm.heap.set_c(at, o.c - 1),
+        .Swapped => {
+            for i in 0..o.c {
+                let f = e.w.vm.heap.value_at(o.a, i * 4)
+                let g = e.w.vm.heap.value_at(o.a, i * 4 + 1)
+                e.w.vm.heap.put_value(o.a, i * 4, g)
+                e.w.vm.heap.put_value(o.a, i * 4 + 1, f)
+            }
+        },
+        .Reversed => {
+            for k: u32 in 0..4 {
+                let x = e.w.vm.heap.value_at(o.a, k)
+                let y = e.w.vm.heap.value_at(o.a, (o.c - 1) * 4 + k)
+                e.w.vm.heap.put_value(o.a, k, y)
+                e.w.vm.heap.put_value(o.a, (o.c - 1) * 4 + k, x)
+            }
+        },
+        _ => {},
+    }
+}
+
+impl verify.Sut<State, Act> for Engine {
+    fn reset(mut e: Self) {
+        e.w.back()
+        e.owner = []
+        e.seen = e.read()
+    }
+
+    fn apply(mut e: Self, a: Act) fails { verify.Refused } {
+        match a {
+            .Then(p) => {
+                let r = e.owner.len().to_u8()
+                e.owner.push(p)
+                e.call("react", p, r)
+            },
+            .Settle { p, to } => {
+                let at = e.promise(p)
+                let before = e.w.vm.heap.obj(at)
+                e.damage_reactions(at)
+                if e.damage == .Reopens && before.b != 0 {
+                    let done = try js.promise.reject(mut e.w.vm, js.Value.object(at), js.UNDEFINED)
+                    assert done is .Ok(_)
+                }
+                e.call("settle", p, to - 1)
+                if before.b != 0 {
+                    // A settling function keeps its own flag, so the core's guard needs a call too.
+                    let v = js.Value.object(e.promise(p))
+                    let kept = try js.promise.resolve(mut e.w.vm, v, js.NULL)
+                    let again = try js.promise.reject(mut e.w.vm, v, js.NULL)
+                    assert kept is .Ok(_) && again is .Ok(_)
+                }
+                let now = e.read()
+                let at = e.promise(p)
+                if before.b != 0 && now == e.seen && e.w.vm.heap.obj(at).value == before.value {
+                    fail verify.Refused {}
+                }
+            },
+            .Drain => {
+                if e.damage == .Stuck { e.w.vm.job_len -= 1 }
+                let status = js.engine.run_jobs(mut e.w.vm)
+                assert status == .Done
+            },
+            .Rest => {},
+        }
+        e.seen = e.read()
+    }
+
+    fn observe(e: Self) -> State { e.seen.clone() }
+}
+
+test "js.promise follows every edge of Jobs.tla" {
+    let m = Jobs { n: 2, r: 3, bug: .None }
+    let sp = verify.spec<Jobs, State, Act>(m)
+    let space = sp.explore(.{ name: "jobs" })
+    let engine = Engine.new(m, .None)
+    sp.conform(space, mut engine, .{ name: "jobs" })
+}
+
+test "a damaged promise leaves the model" {
+    let m = Jobs { n: 2, r: 3, bug: .None }
+    let sp = verify.spec<Jobs, State, Act>(m)
+    let space = sp.explore(.{ name: "jobs" })
+    let engine = Engine.new(m, .None)
+    let damages: [(str, Damage); 5] = [
+        ("reopens", .Reopens), ("swapped", .Swapped), ("reversed", .Reversed), ("lost", .Lost), ("stuck", .Stuck),
+    ]
+    for (name, damage) in damages {
+        engine.damage = damage
+        verify.breaks(name, sp.try_conform(space, mut engine, .{ name: "jobs" }), .{}).assert_caught()
+    }
+}

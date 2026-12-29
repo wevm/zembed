@@ -1,0 +1,223 @@
+// The global environment's opcodes of src/ops.zig at 6818f0cd.
+namespace js.ops
+
+/// Runs global opcode `o` on `name`, its constant.
+priv fn global_op(mut vm: js.Vm, end: u32, o: js.Op, name: js.Value, next: u32) -> bool fails { js.Error } {
+    match o {
+        .GetGlobal => return get_global(mut vm, end, name, false, next)?,
+        .TypeofGlobal => return get_global(mut vm, end, name, true, next)?,
+        .SetGlobal => return set_global(mut vm, end, name, next)?,
+        .DeleteGlobal => {
+            let k = name.payload()
+            let g = vm.realm.global
+            let removable = lexical(mut vm, k).is_none()
+            if removable && vm.find_own(g, k) is .Some(i) {
+                removable = vm.prop(g, i).flags & js.PROP_NONCONFIG == 0
+            }
+            if removable { vm.delete_own(g, k) }
+            vm.land(end, js.Value.boolean(removable))
+        },
+        .StrictEval => strict_eval(mut vm, end, name)?,
+        .HasGlobal => return has_global(mut vm, end, name, next)?,
+        .ResolvedWrite => {
+            let ref = vm.at(end - 2)
+            if ref.is_string() { fail missing_global(mut vm, ref) }
+            vm.put(end - 2, vm.at(end - 1))
+        },
+        .CheckVar | .CheckFunction | .CheckLexical => check_global(mut vm, name.payload(), o)?,
+        .DeclareLet | .DeclareConst => {
+            if vm.realm.lexical == 0 {
+                let env = vm.new_object(0, .Plain)?
+                vm.realm.lexical = env.payload()
+            }
+            let flags = if o == .DeclareConst { js.PROP_READONLY } else { 0 }
+            vm.set_own(js.Value.object(vm.realm.lexical), name.payload(), js.HOLE, flags)?
+        },
+        .InitLexical => {
+            let .Some(i) = lexical(mut vm, name.payload()) else { fail vm.throw_type("missing binding") }
+            if vm.prop(vm.realm.lexical, i).value != js.HOLE { fail vm.throw_type("binding already initialized") }
+            let v = vm.at(end - 1)
+            write_value(mut vm, vm.realm.lexical, i, v)
+            vm.sp = end - 1
+        },
+        .DeclareGlobal => {
+            // CreateGlobalVarBinding (ECMA-262 9.1.1.4.17): an absent global becomes a new
+            // `undefined` property, and a present one keeps its value.
+            let g = vm.realm.global
+            if vm.find_own(g, name.payload()).is_none() {
+                vm.set_own(js.Value.object(g), name.payload(), js.UNDEFINED, global_flags(vm))?
+            }
+        },
+        .DefineGlobal => define_global(mut vm, end, name.payload())?,
+        _ => assert false,
+    }
+    false
+}
+
+/// Replaces the value of entry `i` of object `at`'s property table.
+@inline
+priv fn write_value(mut vm: js.Vm, at: u32, i: u32, value: js.Value) {
+    let p = vm.prop(at, i)
+    vm.put_prop(at, i, js.Prop { key: p.key, flags: p.flags, value })
+}
+
+/// The index of `k` in the declarative part of the global environment.
+priv fn lexical(mut vm: js.Vm, k: u32) -> Option<u32> {
+    let env = vm.realm.lexical
+    if env == 0 { return .None }
+    vm.find_own(env, k)
+}
+
+priv fn strict_eval(mut vm: js.Vm, end: u32, name: js.Value) fails { js.Error } {
+    let f = vm.at(end - 1)
+    if !vm.is_class(f, .Native) { return }
+    let o = vm.obj(f)
+    if o.pad2 != vm.realm.active || o.a != js.id.EVAL { return }
+    let eval = js.builtins.new_native(mut vm, js.id.STRICT_EVAL)?
+    let scope = js.ops.make_closure(mut vm, name)?
+    vm.heap.set_value(eval.payload(), scope)
+    vm.put(end - 1, eval)
+}
+
+priv fn has_global(mut vm: js.Vm, end: u32, name: js.Value, next: u32) -> bool fails { js.Error } {
+    let k = name.payload()
+    let g = vm.realm.global
+    let proto = vm.heap.obj(g).proto
+    let declared = lexical(mut vm, k).is_some()
+    if proto != 0 && vm.heap.class(proto) == .Proxy && !declared && vm.find_own(g, k).is_none() {
+        return js.ops.call_slow(mut vm, "resolveGlobal", [js.Value.object(proto), name], end, next)?
+    }
+    let found = declared
+    if !found { found = js.builtins.has_property(mut vm, js.Value.object(g), k)? }
+    vm.land(end, if found { js.TRUE } else { name })
+    false
+}
+
+/// GlobalDeclarationInstantiation validates the entire list before it mutates the realm.
+priv fn check_global(mut vm: js.Vm, k: u32, o: js.Op) fails { js.Error } {
+    let g = vm.realm.global
+    let own = vm.find_own(g, k)
+    let flags: u32 = if own is .Some(i) { vm.prop(g, i).flags } else { 0 }
+    let restricted = flags & js.PROP_NONCONFIG != 0
+    if lexical(mut vm, k).is_some() || (o == .CheckLexical && restricted) {
+        fail vm.throw_error(vm.realm.syntax_error, "invalid redefinition of global identifier")
+    }
+    if o == .CheckLexical { return }
+    let fixed = js.PROP_HIDDEN | js.PROP_READONLY | js.PROP_ACCESSOR
+    if (own.is_none() && vm.heap.obj(g).lock & js.LOCK_CLOSED != 0)
+        || (o == .CheckFunction && restricted && flags & fixed != 0) {
+        fail vm.throw_type("cannot declare global binding")
+    }
+}
+
+/// Only indirect eval creates deletable global bindings.
+priv fn global_flags(vm: js.Vm) -> u32 {
+    if code_flags(vm) & js.CODE_EVAL != 0 { 0 } else { js.PROP_NONCONFIG }
+}
+
+/// A global read. An accessor runs its getter as `get_field` does, with the global as receiver.
+priv fn get_global(mut vm: js.Vm, end: u32, name: js.Value, is_typeof: bool, next: u32) -> bool fails { js.Error } {
+    let k = name.payload()
+    if lexical(mut vm, k) is .Some(i) {
+        let v = vm.prop(vm.realm.lexical, i).value
+        if v == js.HOLE { fail vm.throw_error(vm.realm.reference_error, "uninitialized binding") }
+        vm.land(end, v)
+        return false
+    }
+    let g = vm.realm.global
+    if vm.find_own(g, k) is .Some(i) {
+        let p = vm.prop(g, i)
+        let found: js.Found = if p.flags & js.PROP_ACCESSOR != 0 { .Accessor(p.value) } else { .Value(p.value) }
+        return js.members.deliver(mut vm, found, js.Value.object(g), k, end, next)?
+    }
+    let proto = vm.heap.obj(g).proto
+    if proto != 0 {
+        if vm.heap.class(proto) == .Proxy {
+            let args: [js.Value; 3] = [js.Value.object(proto), name, js.Value.boolean(is_typeof)]
+            return js.ops.call_slow(mut vm, "readGlobal", args, end, next)?
+        }
+        if js.builtins.has_property(mut vm, js.Value.object(proto), k)? {
+            let found = vm.lookup(js.Value.object(proto), k)?
+            return js.members.deliver(mut vm, found, js.Value.object(g), k, end, next)?
+        }
+    }
+    if is_typeof {
+        vm.land(end, js.UNDEFINED)
+        return false
+    }
+    fail missing_global(mut vm, name)
+}
+
+@cold
+priv fn missing_global(mut vm: js.Vm, name: js.Value) -> js.Error {
+    let text = vm.key_text(name.payload(), 128)
+    text.push_bytes(" is not defined")
+    vm.throw_error(vm.realm.reference_error, text)
+}
+
+/// A global write. A setter runs as `set_field` runs one, and its result is discarded, since
+/// `set_global` pops the value.
+priv fn set_global(mut vm: js.Vm, end: u32, name: js.Value, next: u32) -> bool fails { js.Error } {
+    let k = name.payload()
+    let v = vm.at(end - 1)
+    if lexical(mut vm, k) is .Some(i) {
+        let p = vm.prop(vm.realm.lexical, i)
+        if p.value == js.HOLE { fail vm.throw_error(vm.realm.reference_error, "uninitialized binding") }
+        if p.flags & js.PROP_READONLY != 0 { fail vm.throw_type("assignment to constant") }
+        write_value(mut vm, vm.realm.lexical, i, v)
+        vm.sp = end - 1
+        return false
+    }
+    let g = js.Value.object(vm.realm.global)
+    let strict = strict_code(vm)
+    match vm.find_own(g.payload(), k) {
+        .Some(i) => {
+            let p = vm.prop(g.payload(), i)
+            if p.flags & js.PROP_ACCESSOR != 0 {
+                let setter = vm.obj(p.value).a
+                if setter == 0 { fail vm.throw_type("no setter for property") }
+                js.run.invoke(mut vm, js.Value.object(setter), g, [v], end - 1, next, js.FRAME_DISCARD)?
+                return true
+            }
+        },
+        .None => {
+            if vm.find_setter(g, k) is .Some(acc) {
+                if vm.is_proxy(acc) {
+                    let write = vm.key("writeGlobal")?
+                    let f = vm.get_prop(js.Value.object(vm.realm.js), write)?
+                    let args: [js.Value; 4] = [acc, name, v, js.Value.boolean(strict)]
+                    js.run.invoke(mut vm, f, js.UNDEFINED, args, end - 1, next, js.FRAME_DISCARD)?
+                    return true
+                }
+                if acc.is_object() && vm.obj(acc).a != 0 {
+                    let setter = js.Value.object(vm.obj(acc).a)
+                    js.run.invoke(mut vm, setter, g, [v], end - 1, next, js.FRAME_DISCARD)?
+                    return true
+                }
+            }
+            if strict {
+                let present = js.builtins.has_property(mut vm, g, k)?
+                if !present { fail missing_global(mut vm, name) }
+            }
+        },
+    }
+    vm.write_prop(g, k, v, strict)?
+    vm.sp = end - 1
+    false
+}
+
+/// CreateGlobalFunctionBinding preserves the attributes of a non-configurable property. No user
+/// code runs between the declaration checks and the hoisted initializers.
+priv fn define_global(mut vm: js.Vm, end: u32, k: u32) fails { js.Error } {
+    let g = vm.realm.global
+    let v = vm.at(end - 1)
+    if vm.find_own(g, k) is .Some(i) {
+        if vm.prop(g, i).flags & js.PROP_NONCONFIG != 0 {
+            write_value(mut vm, g, i, v)
+            vm.sp = end - 1
+            return
+        }
+    }
+    vm.set_own(js.Value.object(g), k, v, global_flags(vm))?
+    vm.sp = end - 1
+}

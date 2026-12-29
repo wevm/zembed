@@ -1,53 +1,364 @@
-// Stub of the port of src/promise.zig at 6818f0cd.
+// Ports src/promise.zig at 6818f0cd: promises, the job queue, and async resumption.
+//
+// A promise keeps its state in `b` (0 pending, 1 fulfilled, 2 rejected), its result in `value`,
+// and its reactions in the raw cell `a`, `c` of them, four values each: the fulfill handler, the
+// reject handler, the derived promise or activation, and the kind (0 for `then`, 1 for `await`).
+//
+// A job is four values in the queue: a handler, an argument, a target, and a tag. Tags 0 and 1
+// run a `then` handler for a fulfillment or a rejection and settle the derived promise with its
+// result. Tags 2 and 3 resume an activation with a value or an exception. Tag 4 resolves a
+// promise with a thenable by calling its `then`. Tag 5 does the same for a thenable whose `then`
+// only JavaScript can read, a getter or a proxy, and reads it in that job, where ECMA-262
+// 27.2.1.3.2 reads it during resolution. Deferring the getter by one job lets the engine read it
+// in a JavaScript frame without delaying the `then` call.
 namespace js.promise
 
 pub fn create(mut vm: js.Vm) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    vm.new_object(vm.realm.promise, .Promise)?
 }
 
+/// Whether the resolving functions `new Promise` gave its executor already ran, which the
+/// promise's `d` names. A promise from elsewhere has no such pair.
 pub fn executor_resolved(vm: js.Vm, p: js.Value) -> bool {
-    assert false
-    false
+    assert js.promise.is_promise(vm, p)
+    let box = vm.obj(p).d
+    box != 0 && vm.heap.obj(box).b != 0
 }
 
+/// Accessors and proxies require a JavaScript frame before the resolving call returns.
 pub fn needs_lookup(mut vm: js.Vm, v: js.Value) -> bool fails { js.Error } {
-    assert false
-    false
-}
-
-pub fn is_promise(vm: js.Vm, v: js.Value) -> bool {
-    assert false
-    false
-}
-
-pub fn to_promise(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
-}
-
-pub fn resolve(mut vm: js.Vm, p: js.Value, v: js.Value) fails { js.Error } {
-    assert false
-}
-
-pub fn reject(mut vm: js.Vm, p: js.Value, reason: js.Value) fails { js.Error } {
-    assert false
-}
-
-pub fn add_reaction(mut vm: js.Vm, p: js.Value, on_ok: js.Value, on_err: js.Value, target: js.Value, kind: u32) fails { js.Error } {
-    assert false
-}
-
-pub fn enqueue(mut vm: js.Vm, handler: js.Value, arg: js.Value, target: js.Value, tag: u32) fails { js.Error } {
-    assert false
-}
-
-pub fn run_jobs(mut vm: js.Vm) -> js.Status {
-    assert false
-    .Done
+    if !v.is_object() { return false }
+    let k = vm.key("then")?
+    let found = vm.lookup(v, k)?
+    !(found is .Value(_))
 }
 
 pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
-    assert false
+    assert id == js.id.INTRINSICS_RESOLVE_THEN
+    resolve_then(mut vm, args)?
+}
+
+/// Finishes a JavaScript lookup without reading the thenable's property a second time.
+fn resolve_then(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    assert args.n == 4
+    let p = vm.arg(args, 0)
+    let thenable = vm.arg(args, 1)
+    let then = vm.arg(args, 2)
+    assert js.promise.is_promise(vm, p)
+    if vm.obj(p).b != 0 { return js.UNDEFINED }
+    if vm.arg(args, 3) == js.TRUE {
+        js.promise.reject(mut vm, p, then)?
+    } else if vm.is_callable(then) {
+        js.promise.enqueue(mut vm, thenable, then, p, 4)?
+    } else {
+        settle(mut vm, p, 1, thenable)?
+    }
     js.UNDEFINED
+}
+
+@inline
+pub fn is_promise(vm: js.Vm, v: js.Value) -> bool { vm.is_class(v, .Promise) }
+
+/// PromiseResolve: `v` when it is a promise, else a new promise resolved with it.
+pub fn to_promise(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
+    if js.promise.is_promise(vm, v) { return v }
+    let p = js.promise.create(mut vm)?
+    js.promise.resolve(mut vm, p, v)?
+    p
+}
+
+/// Resolves `p` with `v`: adopts a thenable through a job, else fulfills.
+pub fn resolve(mut vm: js.Vm, p: js.Value, v: js.Value) fails { js.Error } {
+    if vm.obj(p).b != 0 { return }
+    if v == p {
+        let e = vm.new_error(vm.realm.type_error, "promise self resolution")?
+        js.promise.reject(mut vm, p, e)?
+        return
+    }
+    if v.is_object() {
+        let k = vm.key("then")?
+        let then = match vm.lookup(v, k)? {
+            .Value(t) => t,
+            .Accessor(a) => {
+                let g = vm.obj(a).value
+                if g != js.UNDEFINED && vm.obj(g).class != .Native {
+                    js.promise.enqueue(mut vm, v, js.UNDEFINED, p, 5)?
+                    return
+                }
+                let again = vm.key("then")?
+                vm.get_prop(v, again)?
+            },
+            .Proxy(_) => {
+                js.promise.enqueue(mut vm, v, js.UNDEFINED, p, 5)?
+                return
+            },
+        }
+        if vm.is_callable(then) {
+            js.promise.enqueue(mut vm, v, then, p, 4)?
+            return
+        }
+    }
+    settle(mut vm, p, 1, v)?
+}
+
+pub fn reject(mut vm: js.Vm, p: js.Value, reason: js.Value) fails { js.Error } {
+    if vm.obj(p).b != 0 { return }
+    settle(mut vm, p, 2, reason)?
+}
+
+/// Sets `p`'s state and queues its reactions. Allocates every job before it changes `p`.
+fn settle(mut vm: js.Vm, p: js.Value, state: u32, v: js.Value) fails { js.Error } {
+    assert js.promise.is_promise(vm, p)
+    let o = vm.obj(p)
+    assert o.b == 0
+    reserve_jobs(mut vm, o.c)?
+    for i: u32 in 0..o.c {
+        let on_ok = vm.heap.value_at(o.a, i * 4)
+        let on_err = vm.heap.value_at(o.a, i * 4 + 1)
+        let target = vm.heap.value_at(o.a, i * 4 + 2)
+        let kind = vm.heap.value_at(o.a, i * 4 + 3).as_number().to_u32()
+        push_job(mut vm, reaction_handler(on_ok, on_err, state, kind), v, target, reaction_tag(state, kind))
+    }
+    let at = p.payload()
+    vm.heap.set_b(at, state)
+    vm.heap.set_value(at, v)
+    vm.heap.set_c(at, 0)
+    vm.heap.set_a(at, 0)
+}
+
+/// Registers a reaction on promise `p`, or queues it when `p` has settled.
+pub fn add_reaction(mut vm: js.Vm, p: js.Value, on_ok: js.Value, on_err: js.Value, target: js.Value, kind: u32) fails { js.Error } {
+    let o = vm.obj(p)
+    if o.b != 0 {
+        js.promise.enqueue(mut vm, reaction_handler(on_ok, on_err, o.b, kind), o.value, target, reaction_tag(o.b, kind))?
+        return
+    }
+    let cap: u32 = if o.a == 0 { 0 } else { (vm.heap.cell_size(o.a) - 16) / 32 }
+    let cell = o.a
+    if o.c == cap {
+        cell = vm.heap.raw_cell(js.RAW_VALUES, std.num.max(2, cap * 2) * 32)?
+        if o.a != 0 { vm.heap.move_bytes(cell + 16, o.a + 16, o.c * 32) }
+        vm.heap.set_a(p.payload(), cell)
+    }
+    put_group(mut vm, cell, o.c, on_ok, on_err, target, kind)
+    vm.heap.set_c(p.payload(), o.c + 1)
+}
+
+/// Writes group `i` of a cell of reactions or jobs.
+fn put_group(mut vm: js.Vm, cell: u32, i: u32, a: js.Value, b: js.Value, c: js.Value, tag: u32) {
+    vm.heap.put_value(cell, i * 4, a)
+    vm.heap.put_value(cell, i * 4 + 1, b)
+    vm.heap.put_value(cell, i * 4 + 2, c)
+    vm.heap.put_value(cell, i * 4 + 3, js.Value.of_u32(tag))
+}
+
+/// The job tag for a reaction of `kind` (0 `then`, 1 `await`, 2 adoption) to `state`.
+fn reaction_tag(state: u32, kind: u32) -> u32 {
+    assert state == 1 || state == 2
+    assert kind <= 2
+    if kind == 1 { state + 1 } else { state - 1 }
+}
+
+fn reaction_handler(on_ok: js.Value, on_err: js.Value, state: u32, kind: u32) -> js.Value {
+    assert state == 1 || state == 2
+    if kind != 0 { return js.UNDEFINED }
+    if state == 1 { on_ok } else { on_err }
+}
+
+fn reserve_jobs(mut vm: js.Vm, n: u32) fails { js.Error } {
+    assert vm.job_head <= vm.job_len
+    let used = vm.job_len - vm.job_head
+    let cap: u32 = if vm.jobs == 0 { 0 } else { (vm.heap.cell_size(vm.jobs) - 16) / 32 }
+    if vm.job_len + n <= cap { return }
+    let fresh_cap = std.num.max(16, (used + n) * 2)
+    let cell = vm.heap.raw_cell(js.RAW_VALUES, fresh_cap * 32)?
+    if used > 0 { vm.heap.move_bytes(cell + 16, vm.jobs + 16 + vm.job_head * 32, used * 32) }
+    vm.jobs = cell
+    vm.job_head = 0
+    vm.job_len = used
+    assert vm.job_len + n <= fresh_cap
+}
+
+fn push_job(mut vm: js.Vm, handler: js.Value, arg: js.Value, target: js.Value, tag: u32) {
+    assert tag <= 5
+    assert vm.jobs != 0
+    let i = vm.job_len
+    put_group(mut vm, vm.jobs, i, handler, arg, target, tag)
+    vm.job_len = i + 1
+}
+
+pub fn enqueue(mut vm: js.Vm, handler: js.Value, arg: js.Value, target: js.Value, tag: u32) fails { js.Error } {
+    reserve_jobs(mut vm, 1)?
+    push_job(mut vm, handler, arg, target, tag)
+}
+
+/// Runs queued jobs until none is left. Returns early when the fuel runs out, `exit()` runs, or
+/// the host must answer `Vm.ask`.
+pub fn run_jobs(mut vm: js.Vm) -> js.Status {
+    assert vm.fp == 0
+    let retried = false
+    let retry = js.gc.Retry {}
+    while vm.job_head < vm.job_len {
+        // A job that needs a collection runs again after it, and spends its fuel once.
+        let fuel = vm.fuel
+        let overdraft = vm.fuel_overdraft
+        let charged = vm.fuel_charged
+        let head = vm.job_head
+        let status: js.Status = match try run_job(mut vm) {
+            .Ok(s) => s,
+            .Err(.NeedGc) => {
+                if retried && vm.heap.ceiling == 0 { return .Threw }
+                vm.fuel = fuel
+                vm.fuel_overdraft = overdraft
+                vm.fuel_charged = charged
+                // A collection that made room on a growable heap allows another retry.
+                let room = retry.round(mut vm)
+                if !room && retried { return .Threw }
+                retried = true
+                continue
+            },
+            .Err(e) => {
+                if e == .NeedJs { vm.conversion_error() }
+                if e == .NeedHost { vm.host_call_error() }
+                // A job that threw before it entered a frame is consumed, or the loop would run
+                // it again without spending fuel.
+                if vm.fp == 0 && vm.job_head == head {
+                    vm.job_head += 1
+                    .Threw
+                } else {
+                    match js.run.unwind(mut vm, 0) {
+                        .Some(s) => s,
+                        .None => js.run.run(mut vm, 0),
+                    }
+                }
+            },
+        }
+        retried = false
+        retry = js.gc.Retry {}
+        if status == .OutOfFuel || status == .Exited || status == .Asking { return status }
+    }
+    vm.job_head = 0
+    vm.job_len = 0
+    .Done
+}
+
+fn run_job(mut vm: js.Vm) -> js.Status fails { js.Error } {
+    let i = vm.job_head * 4
+    let handler = vm.heap.value_at(vm.jobs, i)
+    let arg = vm.heap.value_at(vm.jobs, i + 1)
+    let target = vm.heap.value_at(vm.jobs, i + 2)
+    let tag = vm.heap.value_at(vm.jobs, i + 3).as_number().to_u32()
+    match tag {
+        0 | 1 => {
+            if !vm.is_callable(handler) {
+                if tag == 0 { js.promise.resolve(mut vm, target, arg)? } else { js.promise.reject(mut vm, target, arg)? }
+                vm.job_head += 1
+                return .Done
+            }
+            call_job(mut vm, handler, js.UNDEFINED, [arg], target)?
+        },
+        2 | 3 => {
+            js.frames.resume_frame(mut vm, target, js.FRAME_RESUMED, 0)?
+            vm.job_head += 1
+            if tag == 2 {
+                let sp = vm.sp
+                vm.land(sp, arg)
+            } else {
+                vm.exception = arg
+                if js.run.unwind(mut vm, 0) is .Some(status) { return status }
+            }
+            js.run.run(mut vm, 0)
+        },
+        4 => {
+            if js.natives.can_adopt(mut vm, handler, arg)? {
+                js.promise.add_reaction(mut vm, handler, js.UNDEFINED, js.UNDEFINED, target, 2)?
+                vm.job_head += 1
+                return .Done
+            }
+            thenable_job(mut vm, handler, arg, target, true)?
+        },
+        _ => {
+            assert tag == 5
+            thenable_job(mut vm, handler, arg, target, false)?
+        },
+    }
+}
+
+/// Tag 4 supplies an already resolved method. Tag 5 defers the lookup to JavaScript.
+fn thenable_job(mut vm: js.Vm, thenable: js.Value, then: js.Value, target: js.Value, has_method: bool) -> js.Status fails { js.Error } {
+    let fns = js.builtins.resolving_functions(mut vm, target)?
+    let k = vm.key("thenableJob")?
+    let f = vm.get_prop(js.Value.object(vm.realm.js), k)?
+    assert vm.is_callable(f)
+    let args: [js.Value; 5] = [thenable, fns[0], fns[1], target, then]
+    if has_method {
+        call_job(mut vm, f, js.UNDEFINED, args, js.UNDEFINED)?
+    } else {
+        call_job(mut vm, f, js.UNDEFINED, args[..4], js.UNDEFINED)?
+    }
+}
+
+/// Calls `handler` as a job whose completion settles `derived` (when it is a promise).
+fn call_job(mut vm: js.Vm, handler: js.Value, this: js.Value, args: [js.Value], derived: js.Value) -> js.Status fails { js.Error } {
+    let o = vm.obj(handler)
+    // A native other than a resolving function may redirect to a JavaScript path, as `String` does
+    // for an object, and a special one, such as a bound function, needs the call path
+    // `invoke_native` lacks. A JavaScript frame calls it, which settles `derived` as any handler's
+    // frame does.
+    let resolving = o.a == js.id.SPECIAL_RESOLVE_FN || o.a == js.id.SPECIAL_REJECT_FN || o.a == js.id.SPECIAL_ALL_ELEMENT
+    if o.class == .Native && !resolving {
+        assert args.len() <= 4
+        let k = vm.key("applyHandler")?
+        let f = vm.get_prop(js.Value.object(vm.realm.js), k)?
+        assert vm.is_callable(f)
+        let call_args: [js.Value; 6] = [js.UNDEFINED; 6]
+        call_args[0] = handler
+        call_args[1] = this
+        for i in 0..args.len() { call_args[2 + i] = args[i] }
+        return call_direct(mut vm, f, js.UNDEFINED, call_args[..2 + args.len()], derived)?
+    }
+    call_direct(mut vm, handler, this, args, derived)?
+}
+
+/// `call_job` for a handler that `invoke_native` or a frame can run.
+fn call_direct(mut vm: js.Vm, handler: js.Value, this: js.Value, args: [js.Value], derived: js.Value) -> js.Status fails { js.Error } {
+    if vm.obj(handler).class == .Native {
+        // Only a resolving function or a `Promise.all` element function reaches here, and a second
+        // call of one changes nothing, so the job stays queued until `derived` settles: a
+        // settlement that needs a collection runs the whole job again instead of leaving `derived`
+        // pending.
+        let spilled = vm.spilled
+        let range = vm.spill(args)
+        let called = try js.builtins.invoke_native(mut vm, handler, this, range)
+        vm.spilled = spilled
+        match called {
+            .Ok(result) => {
+                assert vm.redirect == js.UNDEFINED
+                if derived.is_object() { js.promise.resolve(mut vm, derived, result)? }
+            },
+            .Err(e) => {
+                if e == .NeedJs { vm.conversion_error() }
+                if e == .NeedGc { fail e }
+                // The derived promise rejects, as for a JavaScript handler.
+                if derived.is_object() { js.promise.reject(mut vm, derived, vm.exception)? }
+            },
+        }
+        vm.job_head += 1
+        return .Done
+    }
+    let base = vm.sp
+    let n = args.len().to_u32()
+    vm.put(base, handler)
+    for i in 0..args.len() { vm.put(base + 1 + i.to_u32(), args[i]) }
+    vm.sp = base + 1 + n
+    vm.pending_derived = if derived.is_object() { derived.payload() } else { 0 }
+    match try js.run.enter(mut vm, handler, this, base, base + 1, n, js.FRAME_JOB) {
+        .Ok(_) => {},
+        .Err(e) => {
+            vm.sp = base
+            fail e
+        },
+    }
+    vm.job_head += 1
+    js.run.run(mut vm, 0)
 }

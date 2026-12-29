@@ -1,55 +1,479 @@
-// Stub of the port of src/iter.zig at 6818f0cd.
+// Ports src/iter.zig at 6818f0cd: iteration without `Symbol.iterator` over arrays, strings by code
+// point, Maps, Sets, and the iterator objects their `keys`, `values`, and `entries` return.
+//
+// `get_iter` leaves an object and a position on the stack, and `iter_next` reads the next value or
+// jumps out. An iterator object keeps its source in `value`, its position in `b`, and its mode in
+// `c`: 0 keys, 1 values, 2 entries. An iterable whose `Symbol.iterator` is not the built-in one
+// goes through the protocol in `protocol.blood`.
 namespace js.iter
 
+const ZERO: js.Value = js.Value { raw: 0 }
+
+/// `[v]` to `[source, position]`, or to a user record whose first call runs. Returns true while
+/// that call runs, and the frame resumes at `resume_at`.
 pub fn start(mut vm: js.Vm, end: u32, resume_at: u32) -> bool fails { js.Error } {
-    assert false
-    false
+    let v = vm.at(end - 1)
+    if js.iter.iterable(mut vm, v) {
+        // A Map or Set walks through an iterator object, so every position into a collection's
+        // entries sits where the collector can move it.
+        if vm.is_class(v, .Map) || vm.is_class(v, .Set) {
+            let mode: u32 = if vm.obj(v).class == .Map { 2 } else { 1 }
+            let it = js.iter.new_iter(mut vm, v, mode)?
+            vm.put(end - 1, it)
+        }
+        vm.land(end, ZERO)
+        return false
+    }
+    js.iter.start_protocol(mut vm, end, resume_at)?
 }
 
+/// `v[Symbol.iterator]`, or for a value whose chain holds a proxy or whose method is behind a
+/// getter, `builtins.js`'s `proxyIterator`, which reads it in JavaScript when the protocol calls
+/// it.
+fn iterator_method(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
+    assert !v.is_nullish()
+    match vm.lookup(v, vm.realm.sym_iterator)? {
+        .Value(m) => m,
+        _ => {
+            let k = vm.key("proxyIterator")?
+            vm.get_prop(js.Value.object(vm.realm.js), k)?
+        },
+    }
+}
+
+/// `[v]` to a user record for any iterable, built-in or not, whose first call runs. The frame
+/// resumes at `resume_at`.
 pub fn start_protocol(mut vm: js.Vm, end: u32, resume_at: u32) -> bool fails { js.Error } {
-    assert false
-    false
+    let v = vm.at(end - 1)
+    if v.is_nullish() { fail not_iterable(mut vm, v) }
+    let method = iterator_method(mut vm, v)?
+    if !vm.is_callable(method) { fail not_iterable(mut vm, v) }
+    js.protocol.start(mut vm, end, method, resume_at)?
+    true
 }
 
+/// Whether iterating `v` needs the protocol: it has a `Symbol.iterator` method that is not the
+/// built-in one. A native that iterates takes its slow path then.
 pub fn needs_protocol(mut vm: js.Vm, v: js.Value) -> bool fails { js.Error } {
-    assert false
-    false
+    if v.is_nullish() || js.iter.iterable(mut vm, v) { return false }
+    match vm.lookup(v, vm.realm.sym_iterator)? {
+        .Value(m) => vm.is_callable(m),
+        // A getter or a trap runs in JavaScript, so the slow path reads the method.
+        _ => true,
+    }
 }
 
+/// Whether `v` iterates natively: a string, array, Map, Set, or built-in iterator whose
+/// `Symbol.iterator` is still the built-in one.
 pub fn iterable(mut vm: js.Vm, v: js.Value) -> bool {
-    assert false
-    false
+    let id = js.id.STRING_PROTOTYPE_SYM_ITERATOR
+    if !v.is_string() {
+        if !v.is_object() { return false }
+        let o = vm.obj(v)
+        match o.class {
+            .Array => {
+                // An accessor element runs only in JavaScript.
+                if o.bits & js.HAS_ACCESSOR != 0 { return false }
+                id = js.id.ARRAY_PROTOTYPE_VALUES
+            },
+            .Typed => id = js.id.TYPED_ARRAY_PROTOTYPE_VALUES,
+            .Map => id = js.id.MAP_PROTOTYPE_ENTRIES,
+            .Set => id = js.id.SET_PROTOTYPE_VALUES,
+            .Iter => {
+                if js.protocol.is_user(vm, v) { return false }
+                id = js.id.ITERATOR_PROTOTYPE_SYM_ITERATOR
+            },
+            _ => return false,
+        }
+    }
+    let .Ok(.Value(m)) = try vm.lookup(v, vm.realm.sym_iterator) else { return false }
+    vm.is_class(m, .Native) && vm.obj(m).a == id
 }
 
+/// `[keys, 0]` for `for-in`: the enumerable own keys of an object, none for null or undefined.
 pub fn for_in(mut vm: js.Vm, end: u32, resume_at: u32) -> bool fails { js.Error } {
-    assert false
+    let v = vm.at(end - 1)
+    if for_in_needs_js(vm, v) {
+        let k = vm.key("forInKeys")?
+        let f = vm.get_prop(js.Value.object(vm.realm.js), k)?
+        js.run.invoke(mut vm, f, js.UNDEFINED, [v], end - 1, resume_at, 0)?
+        return true
+    }
+    let keys = if v.is_object() { js.iter.own_keys(mut vm, v)? } else { vm.new_array(0)? }
+    // Keep the source alive to skip keys deleted before their turn.
+    if v.is_object() { vm.heap.set_value(keys.payload(), v) }
+    vm.put(end - 1, keys)
     false
 }
 
-pub fn own_keys(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+/// Whether `for-in` over `v` needs `builtins.js`'s `forInKeys`: a string's indices, a proxy's
+/// traps, or an enumerable property on the prototype chain, which the native walk leaves out.
+fn for_in_needs_js(vm: js.Vm, v: js.Value) -> bool {
+    if v.is_string() { return true }
+    if !v.is_object() { return false }
+    let first = vm.obj(v)
+    if first.class == .Proxy { return true }
+    let at = first.proto
+    let depth: u32 = 0
+    while at != 0 && depth < js.MAX_CHAIN {
+        depth += 1
+        let o = vm.heap.obj(at)
+        if o.class == .Proxy || (o.class == .Array && o.b > 0) { return true }
+        if o.class == .Typed && js.typed.length(vm, js.Value.object(at)) > 0 { return true }
+        if o.class == .Box && o.value.is_string() { return true }
+        for i: u32 in 0..vm.prop_count(at) {
+            let p = vm.heap.prop(o.props, i)
+            if p.flags & (js.PROP_HIDDEN | js.PROP_PRIVATE) == 0 && !vm.heap.is_sym(p.key) { return true }
+        }
+        at = o.proto
+    }
+    false
 }
 
-pub fn own_names(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+/// The enumerable own string keys of `v` in property order: array indices, integer keys in
+/// ascending order, then the rest in insertion order.
+pub fn own_keys(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } { keys_of(mut vm, v, false)? }
+
+/// Every own string key of `v`, hidden ones too, as `Object.getOwnPropertyNames` lists them.
+/// Private names stay out.
+pub fn own_names(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } { keys_of(mut vm, v, true)? }
+
+fn keys_of(mut vm: js.Vm, v: js.Value, hidden: bool) -> js.Value fails { js.Error } {
+    let skip = if hidden { js.PROP_PRIVATE } else { js.PROP_HIDDEN }
+    let at = v.payload()
+    let o = vm.obj(v)
+    let string_box = o.class == .Box && o.value.is_string()
+    let n: u32 = 0
+    if o.class == .Array { n = o.buffered() }
+    if o.class == .Typed { n = js.typed.length(vm, v) }
+    if string_box { n = vm.heap.str_len(o.value.payload()) }
+    let list = vm.new_array(0)?
+    let is_fn = o.class == .Closure || o.class == .Native
+    for i: u32 in 0..n {
+        if o.class == .Array && vm.heap.value_at(o.a, i) == js.HOLE { continue }
+        let s = vm.number_string(i.to_f64())?
+        vm.array_push(list, js.Value.string(s))?
+    }
+    let dense = vm.obj(list).b
+    let ints: u32 = 0
+    for i: u32 in 0..vm.prop_count(at) {
+        let p = vm.prop(at, i)
+        if p.flags & skip != 0 { continue }
+        if vm.array_index(p.key).is_none() { continue }
+        vm.array_push(list, js.Value.string(p.key))?
+        ints += 1
+    }
+    sort_index_keys(mut vm, vm.obj(list).a, dense, ints)
+    // An array's attributed elements fill holes between its other indices.
+    if o.class == .Array && ints > 0 && dense > 0 { merge_index_keys(mut vm, list, dense)? }
+    // A function's own names follow its integer keys, as every object's integer keys come first.
+    if is_fn { function_names(mut vm, v, list, hidden)? }
+    // An array's or string box's `length` follows its indices and precedes its other keys.
+    if hidden && (o.class == .Array || string_box) {
+        let k = vm.key("length")?
+        vm.array_push(list, js.Value.string(k))?
+    }
+    let j: u32 = 0
+    while j < vm.prop_count(at) {
+        let p = vm.prop(at, j)
+        j += 1
+        if p.flags & skip != 0 || vm.heap.is_sym(p.key) { continue }
+        if vm.array_index(p.key).is_some() { continue }
+        // A function lists its `length` and `name` first, unless it deleted them.
+        if is_fn && vm.meta_bit(p.key) != 0 && !vm.meta_deleted(v, p.key) { continue }
+        if o.class == .Closure && vm.heap.str_is(p.key, "prototype") { continue }
+        vm.array_push(list, js.Value.string(p.key))?
+    }
+    list
 }
 
+/// The names a function lists first: `length`, `name`, and a closure's `prototype`, which a
+/// constructor or generator makes on first read.
+fn function_names(mut vm: js.Vm, f: js.Value, list: js.Value, hidden: bool) fails { js.Error } {
+    let o = vm.obj(f)
+    // A deleted `length` or `name` is gone, and one redefined in place keeps its position.
+    for i in 0..2 {
+        let key = vm.key(if i == 0 { "length" } else { "name" })?
+        if vm.meta_deleted(f, key) { continue }
+        if !hidden {
+            let .Some(at) = vm.find_own(f.payload(), key) else { continue }
+            if vm.prop(f.payload(), at).flags & js.PROP_HIDDEN != 0 { continue }
+        }
+        vm.array_push(list, js.Value.string(key))?
+    }
+    if !hidden || o.class != .Closure { return }
+    let k = vm.key("prototype")?
+    let has = js.has_prototype(vm.heap.code_flags(o.a)) || vm.find_own(f.payload(), k).is_some()
+    if has { vm.array_push(list, js.Value.string(k))? }
+}
+
+/// The array index that key `v` spells.
+fn index_of(vm: js.Vm, v: js.Value) -> u32 {
+    let .Some(i) = vm.array_index(v.payload()) else {
+        assert false
+        return 0
+    }
+    i
+}
+
+/// Merges the two ascending runs of index keys in `list`, before and from `mid`, into one.
+fn merge_index_keys(mut vm: js.Vm, list: js.Value, mid: u32) fails { js.Error } {
+    let total = vm.obj(list).b
+    assert mid <= total
+    let merged = vm.new_array(total)?
+    let keys = vm.obj(list).a
+    let out = vm.obj(merged).a
+    let a: u32 = 0
+    let b = mid
+    for k: u32 in 0..total {
+        let take_a = b >= total || (a < mid && index_of(vm, vm.heap.value_at(keys, a)) < index_of(vm, vm.heap.value_at(keys, b)))
+        let from = if take_a { a } else { b }
+        vm.heap.put_value(out, k, vm.heap.value_at(keys, from))
+        if take_a { a += 1 } else { b += 1 }
+    }
+    assert a == mid
+    assert b == total
+    vm.heap.move_bytes(keys + 16, out + 16, total * 8)
+}
+
+/// Sorts the `n` index keys from slot `from` of element cell `cell`.
+fn sort_index_keys(mut vm: js.Vm, cell: u32, from: u32, n: u32) {
+    // Insertion sort: integer-keyed objects in cells hold few such keys.
+    let i: u32 = 1
+    while i < n {
+        let j = from + i
+        while j > from {
+            let x = vm.heap.value_at(cell, j - 1)
+            let y = vm.heap.value_at(cell, j)
+            if index_of(vm, x) <= index_of(vm, y) { break }
+            vm.heap.put_value(cell, j - 1, y)
+            vm.heap.put_value(cell, j, x)
+            j -= 1
+        }
+        i += 1
+    }
+}
+
+/// The next value of `source` at `position`, advancing it, or `.None` at the end.
 pub fn next(mut vm: js.Vm, source: js.Value, mut position: js.Value) -> Option<js.Value> fails { js.Error } {
-    assert false
+    let at = position.as_number().to_u32()
+    if source.is_string() {
+        let s = source.payload()
+        let n = vm.heap.str_len(s)
+        if at >= n { return .None }
+        let u = vm.heap.unit(s, at)
+        let width: u32 = 1
+        if u >= 0xD800 && u < 0xDC00 && at + 1 < n {
+            let low = vm.heap.unit(s, at + 1)
+            if low >= 0xDC00 && low < 0xE000 { width = 2 }
+        }
+        let piece = vm.heap.substring(s, at, at + width)?
+        position = js.Value.of_u32(at + width)
+        return .Some(js.Value.string(piece))
+    }
+    let o = vm.obj(source)
+    match o.class {
+        .Array => {
+            let i = at
+            while i < o.b {
+                let v = vm.read_element(source, i)?
+                i += 1
+                if o.value.is_object() && v.is_string() {
+                    let present = js.object.has_own(mut vm, o.value, v.payload())?
+                    if !present { continue }
+                }
+                position = js.Value.of_u32(i)
+                return .Some(v)
+            }
+            .None
+        },
+        .Map => collection_next(mut vm, source, mut position, 2)?,
+        .Set => collection_next(mut vm, source, mut position, 1)?,
+        .Iter => iter_next(mut vm, source)?,
+        .Typed => {
+            let .Some(s) = js.typed.span(vm, source) else { fail vm.throw_type(DETACHED) }
+            if at >= s.len { return .None }
+            let v = js.typed.load(mut vm, js.typed.kind_of(vm, source), s.at, at)?
+            position = js.Value.of_u32(at + 1)
+            .Some(v)
+        },
+        _ => .None,
+    }
+}
+
+const DETACHED: str = "ArrayBuffer is detached or resized"
+
+/// A new array of `a` and `b`.
+fn pair(mut vm: js.Vm, a: js.Value, b: js.Value) -> js.Value fails { js.Error } {
+    let p = vm.new_array(2)?
+    let cell = vm.obj(p).a
+    vm.heap.put_value(cell, 0, a)
+    vm.heap.put_value(cell, 1, b)
+    p
+}
+
+/// The next live entry of a Map or Set at `position`, as `mode` gives it.
+fn collection_next(mut vm: js.Vm, source: js.Value, mut position: js.Value, mode: u32) -> Option<js.Value> fails { js.Error } {
+    let at = position.as_number().to_u32()
+    let o = vm.obj(source)
+    while at < o.b {
+        let k = vm.heap.value_at(o.a, at * 2)
+        let entry = vm.heap.value_at(o.a, at * 2 + 1)
+        at += 1
+        if k == js.HOLE { continue }
+        let v = if o.class == .Set { k } else { entry }
+        let result = match mode {
+            0 => k,
+            1 => v,
+            _ => pair(mut vm, k, v)?,
+        }
+        position = js.Value.of_u32(at)
+        return .Some(result)
+    }
     .None
 }
 
+/// The next value of iterator `it`. An iterator that returned `.None` drops its source and stays
+/// done, also when its source grows later (ECMA-262, 23.1.5.1 and 24.1.5.1).
+fn iter_next(mut vm: js.Vm, it: js.Value) -> Option<js.Value> fails { js.Error } {
+    let r = iter_step(mut vm, it)?
+    if r.is_none() { vm.heap.set_value(it.payload(), js.UNDEFINED) }
+    r
+}
+
+fn iter_step(mut vm: js.Vm, it: js.Value) -> Option<js.Value> fails { js.Error } {
+    let o = vm.obj(it)
+    let source = o.value
+    if source == js.UNDEFINED { return .None }
+    let mode = o.c
+    let at = o.b
+    if vm.is_class(source, .Array) {
+        if at >= vm.obj(source).b { return .None }
+        let v = if mode == 0 { js.UNDEFINED } else { vm.read_element(source, at)? }
+        let result = match mode {
+            0 => js.Value.of_u32(at),
+            1 => v,
+            _ => pair(mut vm, js.Value.of_u32(at), v)?,
+        }
+        vm.heap.set_b(it.payload(), at + 1)
+        return .Some(result)
+    }
+    if js.typed.is_typed(vm, source) { return typed_step(mut vm, it, source, mode)? }
+    let position = js.Value.of_u32(at)
+    let r = if source.is_string() {
+        js.iter.next(mut vm, source, mut position)?
+    } else {
+        collection_next(mut vm, source, mut position, mode)?
+    }
+    vm.heap.set_b(it.payload(), position.as_number().to_u32())
+    r
+}
+
+/// The next step of an array iterator over a typed array, which throws once the array is out of
+/// bounds, as %ArrayIteratorPrototype%.next does (ECMA-262 23.1.5.1).
+fn typed_step(mut vm: js.Vm, it: js.Value, source: js.Value, mode: u32) -> Option<js.Value> fails { js.Error } {
+    let .Some(s) = js.typed.span(vm, source) else { fail vm.throw_type(DETACHED) }
+    let at = vm.obj(it).b
+    if at >= s.len { return .None }
+    let index = js.Value.of_u32(at)
+    let result = index
+    if mode != 0 {
+        result = js.typed.load(mut vm, js.typed.kind_of(vm, source), s.at, at)?
+        if mode != 1 { result = pair(mut vm, index, result)? }
+    }
+    vm.heap.set_b(it.payload(), at + 1)
+    .Some(result)
+}
+
+/// A new iterator over `source` in `mode`.
 pub fn new_iter(mut vm: js.Vm, source: js.Value, mode: u32) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    let proto = vm.realm.iterator
+    // The brand must compare equal across realms, unlike the prototype pointer.
+    let brand: u32 = 0
+    if vm.is_class(source, .Map) {
+        proto = vm.realm.map_iterator
+        brand = 1
+    } else if vm.is_class(source, .Set) {
+        proto = vm.realm.set_iterator
+        brand = 2
+    }
+    let it = vm.new_object(proto, .Iter)?
+    let at = it.payload()
+    // Keep the brand after exhaustion or a change to the public prototype.
+    vm.heap.set_a(at, proto)
+    vm.heap.set_pad2(at, brand)
+    vm.heap.set_value(at, source)
+    vm.heap.set_c(at, mode)
+    it
 }
 
+/// Appends every value `source` yields to array `list`.
 pub fn append_all(mut vm: js.Vm, list: js.Value, source: js.Value) fails { js.Error } {
-    assert false
+    if !js.iter.iterable(mut vm, source) { fail not_iterable(mut vm, source) }
+    let position = ZERO
+    js.iter.append_rest(mut vm, list, source, mut position)?
 }
 
+/// Appends what is left of `source` from `from` to `list`, and moves `from` to the end. A failure
+/// leaves the list, the position, and an iterator's own state as they were.
 pub fn append_rest(mut vm: js.Vm, list: js.Value, source: js.Value, mut from: js.Value) fails { js.Error } {
-    assert false
+    // Copy an iterator's position so a retry after a collection starts from the same place.
+    let position = from
+    let before = vm.obj(list).b
+    let is_iter = vm.is_class(source, .Iter)
+    let saved: u32 = if is_iter { vm.obj(source).b } else { 0 }
+    match try append_values(mut vm, list, source, mut position) {
+        .Ok(_) => from = position,
+        .Err(e) => {
+            vm.heap.set_b(list.payload(), before)
+            if is_iter { vm.heap.set_b(source.payload(), saved) }
+            fail e
+        },
+    }
+}
+
+fn append_values(mut vm: js.Vm, list: js.Value, source: js.Value, mut position: js.Value) fails { js.Error } {
+    // An array, a Map, a Set, or an iterator over one says how many values remain at most, so the
+    // list grows once instead of doubling.
+    let room = remaining(vm, source, position)
+    if room > 0 {
+        let want = vm.obj(list).b.to_u64() + room.to_u64()
+        vm.reserve(list, std.num.min(want, js.MAX_ELEMENTS.to_u64()).to_u32())?
+    }
+    while true {
+        let .Some(v) = js.iter.next(mut vm, source, mut position)? else { return }
+        vm.array_push(list, v)?
+    }
+}
+
+/// At most how many values `source` yields from `position`, or 0 when it is not known.
+fn remaining(vm: js.Vm, source: js.Value, position: js.Value) -> u32 {
+    if !source.is_object() { return 0 }
+    let o = vm.obj(source)
+    let inner = source
+    let from = position.as_number().to_u32()
+    match o.class {
+        .Array | .Map | .Set => {},
+        .Iter => {
+            inner = o.value
+            from = o.b
+        },
+        _ => return 0,
+    }
+    if !inner.is_object() { return 0 }
+    let s = vm.obj(inner)
+    match s.class {
+        .Array => if from < s.b { s.b - from } else { 0 },
+        // A collection's live count bounds what is left of it.
+        .Map | .Set => s.c,
+        _ => 0,
+    }
+}
+
+/// The diagnostic for iterating `v`: reading `Symbol.iterator` of null or undefined fails first,
+/// and any other value has no iterator.
+fn not_iterable(mut vm: js.Vm, v: js.Value) -> js.Error {
+    if v == js.NULL { return vm.throw_type("cannot read property 'Symbol.iterator' of null") }
+    if v == js.UNDEFINED { return vm.throw_type("cannot read property 'Symbol.iterator' of undefined") }
+    vm.throw_type("value is not iterable")
 }

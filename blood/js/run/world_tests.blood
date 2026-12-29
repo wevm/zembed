@@ -1,0 +1,97 @@
+// The realm the interpreter, promise and module tests run on: one `js.engine.init` for each test,
+// kept as an image that every trial restores.
+namespace js.run.world_tests
+
+pub const HEAP: u32 = 4 << 20
+
+pub fn new_vm() -> js.Vm {
+    js.Vm.new(js.Sizes {
+        heap: HEAP,
+        stack: 4096,
+        frames: 256,
+        handlers: 256,
+        marks: js.gc.mark_words(HEAP.to_u64(), 16384).to_u32(),
+        regexp_scratch: 4096,
+    })
+}
+
+/// A VM and the image that `back` returns it to.
+pub struct World { pub vm: js.Vm, pub image: Vec<u8> }
+
+/// A realm that ran `prelude`.
+pub fn world(prelude: str) -> World {
+    let vm = new_vm()
+    vm.fuel = std.u64.MAX
+    let made = try js.engine.init(mut vm)
+    assert made is .Ok(_)
+    let w = World { vm, image: [] }
+    w.script(prelude)
+    w.keep()
+    w
+}
+
+/// Takes the realm as it is for the state `back` returns to.
+pub fn World.keep(mut w: World) {
+    assert js.engine.run_jobs(mut w.vm) == .Done
+    js.gc.collect(mut w.vm)
+    w.image = js.engine.write_image(w.vm, true)
+}
+
+/// Returns the realm to the state `keep` took, with full fuel.
+pub fn World.back(mut w: World) {
+    let made = try js.engine.restore(mut w.vm, w.image, .Image, b"")
+    assert made is .Ok(_)
+    w.vm.fuel = std.u64.MAX
+    w.vm.fuel_overdraft = 0
+    w.vm.fuel_charged = 0
+}
+
+/// Runs `source` as a script that must return.
+pub fn World.script(mut w: World, source: str) -> js.Value { w.run(source, .Script) }
+
+pub fn World.run(mut w: World, source: str, kind: js.compiler.Kind) -> js.Value {
+    let out = js.engine.evaluate(mut w.vm, std.bytes.of_str(source), kind, 3)
+    let .Value(v) = out else {
+        assert false
+        return js.UNDEFINED
+    }
+    v
+}
+
+/// Property `name` of `v`.
+pub fn World.get(mut w: World, v: js.Value, name: str) -> js.Value {
+    let .Ok(k) = try w.vm.key(name) else { return js.UNDEFINED }
+    match try w.vm.get_prop(v, k) {
+        .Ok(x) => x,
+        .Err(_) => js.UNDEFINED,
+    }
+}
+
+pub fn World.global(mut w: World, name: str) -> js.Value {
+    let g = js.Value.object(w.vm.realm.global)
+    w.get(g, name)
+}
+
+/// The text of a string, a number, a boolean or undefined.
+pub fn text(vm: js.Vm, v: js.Value) -> str {
+    if v.is_string() {
+        let out: Vec<u8> = []
+        vm.heap.push_utf8(v.payload(), mut out)
+        return std.text.from_utf8_lossy(out)
+    }
+    if v.is_number() {
+        let x = v.as_number()
+        return if x == x.trunc() && x.abs() < 1e15 { "${x.to_i64()}" } else { "$x" }
+    }
+    if v == js.TRUE { return "true" }
+    if v == js.FALSE { return "false" }
+    if v == js.UNDEFINED { "undefined" } else { "?" }
+}
+
+test "a realm from its image runs scripts" {
+    let w = world("globalThis.one = 1")
+    w.back()
+    w.script("globalThis.two = one + 1")
+    let v = w.global("two")
+    assert text(w.vm, v) == "2"
+}

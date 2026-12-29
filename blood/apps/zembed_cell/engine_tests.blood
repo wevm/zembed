@@ -48,7 +48,6 @@ priv fn whole_run(image: cell.Image, slice: u64, thaw: bool) -> Vec<u8> needs { 
     seen
 }
 
-@skip("needs the ports of js.engine and js.snapshot")
 test "slices and a thaw change nothing a host sees" {
     let image = cell.Image { stored: realm.IMAGE, linked: realm.IMAGE, engine: realm.ENGINE, prelude: realm.PRELUDE }
     provide { Still } {
@@ -60,7 +59,6 @@ test "slices and a thaw change nothing a host sees" {
     }
 }
 
-@skip("needs the ports of js.engine and js.snapshot")
 test "a recycled cell runs as a fresh one" {
     let image = cell.Image { stored: realm.IMAGE, linked: realm.IMAGE, engine: realm.ENGINE, prelude: realm.PRELUDE }
     provide { Still } {
@@ -80,7 +78,6 @@ test "a recycled cell runs as a fresh one" {
     }
 }
 
-@skip("needs the ports of js.engine and js.snapshot")
 test "a clock the cell answers costs no fuel" {
     let image = cell.Image { stored: realm.IMAGE, linked: realm.IMAGE, engine: realm.ENGINE, prelude: realm.PRELUDE }
     provide { Still } {
@@ -109,7 +106,6 @@ priv fn thaw_any(image: cell.Image, bytes: [u8]) needs { cell.Host } {
     let _ = try c.snapshot(image, mut again)
 }
 
-@skip("needs the ports of js.engine and js.snapshot")
 test "a thaw takes any bytes" (seed: u64, mut t: std.Tape) {
     let image = cell.Image { stored: realm.IMAGE, linked: realm.IMAGE, engine: realm.ENGINE, prelude: realm.PRELUDE }
     provide { Still } {

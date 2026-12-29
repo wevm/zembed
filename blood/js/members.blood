@@ -1,17 +1,431 @@
-// Stub of the port of src/members.zig at 6818f0cd.
+// Ports src/members.zig at 6818f0cd: classes, accessors, and private names for `js.run`: the
+// opcodes that build a class, define its members, run `super`, and read and write `#names`, and
+// the getter and setter calls that property reads and writes make. A getter or setter runs in a
+// frame of its own, so the instruction that reached it returns true: it moved the pc itself.
+//
+// A class constructor is a closure whose code carries `CODE_CLASS`, and `CODE_DERIVED` when the
+// class has a heritage. Its home object, which `super.name` starts from, is in the closure's
+// `value`. Its field initializer, a method that defines each instance field on `this`, is in its
+// `d`, and runs before the constructor body of a base class or right after `super(...)` returns in
+// a derived one.
 namespace js.members
 
+@inline
+priv fn constant(vm: js.Vm, k: u16) -> js.Value {
+    vm.heap.value_at(vm.heap.u32_at(vm.frame().code + 20), k.to_u32())
+}
+
+@inline
+priv fn code_flags(vm: js.Vm) -> u16 { vm.heap.code_flags(vm.frame().code) }
+
+/// Runs a class or private-name opcode. `u` is the `u16` operand and `extra` the `u8` one. Returns
+/// true when it moved the pc itself.
 pub fn op(mut vm: js.Vm, end: u32, o: js.Op, u: u16, extra: u8, next: u32) -> bool fails { js.Error } {
-    assert false
+    match o {
+        .Heritage => {
+            let h = vm.at(end - 1)
+            if h == js.NULL {
+                vm.land(end, js.NULL)
+                return false
+            }
+            if !js.proxy.is_constructor(vm, h) { fail vm.throw_type("parent class must be constructor") }
+            let k = vm.key("prototype")?
+            let found = vm.lookup(h, k)?
+            return js.members.deliver(mut vm, found, h, k, end, next)?
+        },
+        .MakeClass => make_class(mut vm, end, constant(vm, u), extra & 1 != 0)?,
+        .NameProperty => {
+            let f = vm.at(end - 1)
+            let k = vm.key("name")?
+            if vm.find_own(f.payload(), k).is_none() {
+                let name = vm.to_key(vm.at(end - 2))?
+                name_method(mut vm, f, name, 0)?
+            }
+        },
+        .DefineMember => {
+            let k = constant(vm, u).payload()
+            let method = vm.at(end - 1)
+            let name = vm.heap.code(vm.obj(method).a).name
+            if vm.heap.str_len(name) == 0 { name_method(mut vm, method, k, extra & 3)? }
+            define_member(mut vm, vm.at(end - 2), k, method, extra)?
+            vm.sp = end - 1
+        },
+        .DefineMemberElem => {
+            let k = vm.to_key(vm.at(end - 2))?
+            let method = vm.at(end - 1)
+            name_method(mut vm, method, k, extra & 3)?
+            define_member(mut vm, vm.at(end - 3), k, method, extra)?
+            vm.sp = end - 2
+        },
+        .SetFields => {
+            let init = js.ops.make_closure(mut vm, constant(vm, u))?
+            vm.heap.set_value(init.payload(), vm.at(end - 1))
+            vm.heap.set_d(vm.at(end - 2).payload(), init.payload())
+        },
+        .SuperConstructor => {
+            let parent = vm.obj(constructor(vm).closure).proto
+            vm.land(end, if parent == 0 { js.NULL } else { js.Value.object(parent) })
+        },
+        .SuperCall => return super_call(mut vm, end, extra.to_u32(), next)?,
+        .SuperCallSpread => return super_spread(mut vm, end, next)?,
+        .SuperDone => return super_done(mut vm, end, next)?,
+        .SuperBase => {
+            let home = vm.heap.obj(vm.frame().closure).value
+            if !home.is_object() { fail vm.throw_type("super is not available") }
+            let proto = vm.obj(home).proto
+            vm.land(end, if proto == 0 { js.NULL } else { js.Value.object(proto) })
+        },
+        .GetSuper => return get_super(mut vm, end, next)?,
+        .SetSuper => {
+            let name = if code_flags(vm) & js.CODE_SLOPPY == 0 { "superSet" } else { "superSetLoose" }
+            let args: [js.Value; 4] = [vm.at(end - 4), vm.at(end - 3), vm.at(end - 2), vm.at(end - 1)]
+            return js.ops.call_slow(mut vm, name, args, end - 4, next)?
+        },
+        .DeleteSuper => fail vm.throw_error(vm.realm.reference_error, "cannot delete super property"),
+        .DefinePublic => {
+            let target = vm.at(end - 3)
+            let k = vm.to_key(vm.at(end - 2))?
+            let t = vm.obj(target)
+            if t.class != .Plain || t.lock != 0 || vm.find_own(target.payload(), k).is_some() {
+                let args: [js.Value; 3] = [target, vm.at(end - 2), vm.at(end - 1)]
+                return js.ops.call_slow(mut vm, "publicField", args, end - 3, next)?
+            }
+            vm.set_own(target, k, vm.at(end - 1), 0)?
+            vm.sp = end - 2
+        },
+        .GetPrivate => return get_private(mut vm, end, private_key(vm, end), next)?,
+        .SetPrivate => return set_private(mut vm, end, private_key(vm, end), next)?,
+        .DefinePrivateAccessor => define_private_accessor(mut vm, end, extra)?,
+        .DefinePrivate => {
+            let k = private_key(vm, end)
+            let target = vm.at(end - 3)
+            // PrivateFieldAdd (ECMA-262 7.3.31): a second definition on one object throws.
+            if vm.obj(target).lock & js.LOCK_CLOSED != 0 { fail vm.throw_type("object is not extensible") }
+            if vm.find_private(target.payload(), k).is_some() {
+                fail vm.throw_type("private class field is already defined")
+            }
+            vm.set_own(target, k, vm.at(end - 2), js.PROP_PRIVATE | js.PROP_HIDDEN)?
+            vm.sp = end - 2
+        },
+        .HasPrivate => {
+            let v = vm.at(end - 2)
+            if !v.is_object() { fail vm.throw_type("invalid 'in' operand") }
+            let found = vm.find_private(v.payload(), private_key(vm, end)).is_some()
+            vm.land(end - 2, js.Value.boolean(found))
+        },
+        .NewPrivate => {
+            let name = js.symbol.make(mut vm, .Some(constant(vm, u).payload()))?
+            vm.land(end, js.Value.symbol(name))
+        },
+        .SetHome => {
+            let f = vm.at(end - 1)
+            assert f.is_object()
+            vm.heap.set_value(f.payload(), vm.at(if extra == 1 { end - 3 } else { end - 2 }))
+        },
+        _ => assert false,
+    }
     false
 }
 
-pub fn deliver(mut vm: js.Vm, found: js.Found, base: js.Value, k: u32, ret_sp: u32, next: u32) -> bool fails { js.Error } {
-    assert false
-    false
+/// `[heritage?] -> [ctor, proto]`. Allocates the constructor, the prototype, and both links before
+/// it changes the stack, so a collection can run the instruction again.
+priv fn make_class(mut vm: js.Vm, end: u32, code: js.Value, has_heritage: bool) fails { js.Error } {
+    let proto_parent = vm.realm.object
+    let ctor_parent = vm.realm.function
+    if has_heritage {
+        let h = vm.at(end - 2)
+        if h == js.NULL {
+            proto_parent = 0
+        } else {
+            let p = vm.at(end - 1)
+            if p != js.NULL && !p.is_object() { fail vm.throw_type("parent prototype must be an object or null") }
+            proto_parent = if p == js.NULL { 0 } else { p.payload() }
+            ctor_parent = h.payload()
+        }
+    }
+    let ctor = js.ops.make_closure(mut vm, code)?
+    let proto = vm.new_object(proto_parent, .Plain)?
+    let ctor_key = vm.key("constructor")?
+    vm.set_own(proto, ctor_key, ctor, js.PROP_HIDDEN)?
+    let proto_key = vm.key("prototype")?
+    vm.set_own(ctor, proto_key, proto, js.PROP_HIDDEN | js.PROP_READONLY | js.PROP_NONCONFIG)?
+    vm.heap.set_proto(ctor.payload(), ctor_parent)
+    vm.heap.set_value(ctor.payload(), proto)
+    let dst = if has_heritage { end - 2 } else { end }
+    vm.put(dst, ctor)
+    vm.land(dst + 1, proto)
 }
 
+/// Gives a method with a computed key its name (ECMA-262 SetFunctionName): the key, a symbol's
+/// description in brackets, and `get ` or `set ` before an accessor's.
+priv fn name_method(mut vm: js.Vm, f: js.Value, k: u32, kind: u8) fails { js.Error } {
+    assert f.is_object()
+    assert kind < 3
+    let name = k
+    if vm.heap.is_sym(k) {
+        name = vm.heap.utf8("")?
+        if vm.heap.cell_flags(k) & js.NO_DESCRIPTION == 0 {
+            let len = vm.heap.str_len(k)
+            let text = vm.heap.substring(k, 0, len)?
+            let flags = vm.heap.cell_flags(text)
+            vm.heap.set_cell_flags(text, flags & ~js.SYMBOL_FLAG)
+            let open = vm.key("[")?
+            let head = vm.heap.concat(open, text)?
+            let shut = vm.key("]")?
+            name = vm.heap.concat(head, shut)?
+        }
+    }
+    if kind != 0 {
+        let prefix = vm.key(if kind == 1 { "get " } else { "set " })?
+        name = vm.heap.concat(prefix, name)?
+    }
+    let key = vm.key("name")?
+    vm.set_own(f, key, js.Value.string(name), js.PROP_HIDDEN | js.PROP_READONLY)?
+}
+
+/// Defines a method, getter, or setter `f` as `obj[k]`, with `obj` as its home object.
+priv fn define_member(mut vm: js.Vm, obj: js.Value, k: u32, f: js.Value, kind: u8) fails { js.Error } {
+    assert obj.is_object()
+    assert f.is_object()
+    let flags = if kind & 4 != 0 { 0 } else { js.PROP_HIDDEN }
+    if vm.find_own(obj.payload(), k) is .Some(i) {
+        if vm.prop(obj.payload(), i).flags & js.PROP_NONCONFIG != 0 {
+            fail vm.throw_type("property is not configurable")
+        }
+    }
+    vm.heap.set_value(f.payload(), obj)
+    match kind & 3 {
+        0 => vm.set_own(obj, k, f, flags)?,
+        1 => vm.define_accessor(obj, k, .Some(f), .None, flags)?,
+        _ => {
+            assert kind & 3 == 2
+            vm.define_accessor(obj, k, .None, .Some(f), flags)?
+        },
+    }
+}
+
+@derive(Copy)
+priv struct Constructor { closure: js.Value, new_target: js.Value, this: js.Value }
+
+/// The constructor call `super` belongs to, which an arrow reads from its context.
+priv fn constructor(vm: js.Vm) -> Constructor {
+    let f = vm.frame()
+    let closure = js.Value.object(f.closure)
+    if code_flags(vm) & js.CODE_ARROW == 0 {
+        return Constructor { closure, new_target: f.new_target, this: f.this }
+    }
+    let context = vm.heap.obj(vm.obj(closure).d)
+    assert context.buffered() == 3
+    let this = vm.heap.value_at(context.a, 2)
+    assert this.is_object()
+    Constructor { closure: vm.heap.value_at(context.a, 0), new_target: vm.heap.value_at(context.a, 1), this }
+}
+
+/// `super(args)`: constructs the parent class with the lexical `new.target`.
+priv fn super_call(mut vm: js.Vm, end: u32, argc: u32, next: u32) -> bool fails { js.Error } {
+    let f = constructor(vm)
+    let at = end - argc
+    let p = vm.at(at - 1)
+    if !p.is_object() || !js.proxy.is_constructor(vm, p) { fail vm.throw_type("parent class must be constructor") }
+    if vm.is_proxy(p) || vm.is_proxy(f.new_target) {
+        let args = js.ops.literal_array(mut vm, js.Args { at, n: argc })?
+        let list: [js.Value; 3] = [p, args, f.new_target]
+        return js.ops.call_slow(mut vm, "constructParent", list, at, next)?
+    }
+    if vm.obj(p).class == .Native {
+        vm.from_super = true
+        let called = try js.builtins.call_native(mut vm, p, js.UNDEFINED, at, at, argc, true, next)
+        vm.from_super = false
+        if called is .Err(e) { fail e }
+        return true
+    }
+    js.run.construct(mut vm, p, f.new_target, .None, at, at, argc, next)?
+    true
+}
+
+priv fn super_spread(mut vm: js.Vm, end: u32, next: u32) -> bool fails { js.Error } {
+    let list = vm.at(end - 1)
+    let o = vm.obj(list)
+    let n = o.b
+    if end + n + 16 >= vm.stack_len { fail vm.throw_range(js.TOO_DEEP) }
+    let base = end - 1
+    vm.load_slots(base, o.a, 0, n)
+    vm.sp = base + n
+    // A collection runs the instruction again, so it must find the list where it left it.
+    match try super_call(mut vm, base + n, n, next) {
+        .Ok(moved) => moved,
+        .Err(e) => {
+            if e == .NeedGc || e == .NeedJs {
+                vm.put(base, list)
+                vm.sp = base + 1
+            }
+            fail e
+        },
+    }
+}
+
+/// Binds `this` to the object `super(...)` returned, gives an object a native parent made the
+/// prototype `new.target` names, and runs the class's field initializer on it.
+priv fn super_done(mut vm: js.Vm, end: u32, next: u32) -> bool fails { js.Error } {
+    let obj = vm.at(end - 1)
+    let f = constructor(vm)
+    let shared = code_flags(vm) & js.CODE_SHARED_THIS != 0
+    let bound = if shared { vm.obj(f.this).value } else { vm.frame().this }
+    if bound != js.HOLE { fail vm.throw_error(vm.realm.reference_error, "this can be initialized only once") }
+    let init = vm.obj(f.closure).d
+    let parent = vm.at(end - 2)
+    if vm.obj(parent).class == .Native && obj.is_object() && !vm.is_proxy(f.new_target) {
+        let k = vm.key("prototype")?
+        let proto = vm.get_prop(f.new_target, k)?
+        // Annex B disables legacy RegExp features at construction, independent of later prototype
+        // changes. RegExp reserves c for this marker.
+        if vm.obj(obj).class == .RegExp { vm.heap.set_c(obj.payload(), 1) }
+        if proto.is_object() { vm.heap.set_proto(obj.payload(), proto.payload()) }
+    }
+    if shared {
+        vm.heap.set_value(f.this.payload(), obj)
+    } else {
+        let i = vm.top_frame()
+        vm.frames[i].this = obj
+    }
+    if init == 0 || !obj.is_object() { return false }
+    js.run.enter(mut vm, js.Value.object(init), obj, end, end, 0, js.FRAME_DISCARD)?
+    vm.frames[(vm.fp - 2).to_u64()].pc = next
+    true
+}
+
+/// `super.name`: reads `name` from the home object's prototype with `this` as the receiver.
+priv fn get_super(mut vm: js.Vm, end: u32, next: u32) -> bool fails { js.Error } {
+    let base = vm.at(end - 2)
+    if base == js.NULL { fail vm.throw_type("super base is null") }
+    let key = vm.at(end - 3)
+    let this = vm.at(end - 1)
+    if key.is_object() {
+        let args: [js.Value; 3] = [key, base, this]
+        return js.ops.call_slow(mut vm, "superGet", args, end - 3, next)?
+    }
+    let k = vm.to_key(key)?
+    let found = vm.lookup(base, k)?
+    js.members.deliver(mut vm, found, this, k, end - 3, next)?
+}
+
+/// Places what a lookup found at stack index `ret_sp`: its value, or the result of calling its
+/// getter on `receiver`. Returns true when a getter frame now runs.
+pub fn deliver(mut vm: js.Vm, found: js.Found, receiver: js.Value, k: u32, ret_sp: u32, next: u32) -> bool fails { js.Error } {
+    match found {
+        .Value(v) => {
+            vm.land(ret_sp, v)
+            false
+        },
+        .Proxy(p) => {
+            let name = vm.key("proxyGet")?
+            let f = vm.get_prop(js.Value.object(vm.realm.js), name)?
+            let args: [js.Value; 3] = [p, vm.key_value(k), receiver]
+            js.run.invoke(mut vm, f, js.UNDEFINED, args, ret_sp, next, 0)?
+            true
+        },
+        .Accessor(a) => {
+            let getter = vm.obj(a).value
+            if getter == js.UNDEFINED {
+                vm.land(ret_sp, js.UNDEFINED)
+                return false
+            }
+            js.run.invoke(mut vm, getter, receiver, [], ret_sp, next, 0)?
+            true
+        },
+    }
+}
+
+/// `base[k] = v` through a setter, for stack `[..., v]` at `vm.sp`: the setter runs with the stack
+/// `[v]` below its frame, which keeps `v` as the assignment's value.
 pub fn call_setter(mut vm: js.Vm, acc: js.Value, base: js.Value, v: js.Value, ret_sp: u32, next: u32) -> bool fails { js.Error } {
-    assert false
+    let setter = vm.obj(acc).a
+    if setter == 0 {
+        if code_flags(vm) & js.CODE_SLOPPY == 0 { fail vm.throw_type("no setter for property") }
+        vm.land(ret_sp, v)
+        return false
+    }
+    // The assignment's result replaces the receiver. A call that needs a collection runs the
+    // instruction again, which reads the receiver there (`zig build sim -Dseed=1047`).
+    let receiver = vm.at(ret_sp)
+    vm.put(ret_sp, v)
+    match try js.run.invoke(mut vm, js.Value.object(setter), base, [v], ret_sp + 1, next, js.FRAME_DISCARD) {
+        .Ok(_) => true,
+        .Err(e) => {
+            if e == .NeedGc || e == .NeedJs { vm.put(ret_sp, receiver) }
+            fail e
+        },
+    }
+}
+
+/// The private name on top of the stack: a symbol that `new_private` made.
+priv fn private_key(vm: js.Vm, end: u32) -> u32 {
+    let k = vm.at(end - 1)
+    assert k.is_symbol()
+    k.payload()
+}
+
+priv fn define_private_accessor(mut vm: js.Vm, end: u32, kind: u8) fails { js.Error } {
+    let k = private_key(vm, end)
+    let flags = js.PROP_PRIVATE | js.PROP_HIDDEN
+    let f = vm.at(end - 2)
+    // A getter and setter pair defines one name in two halves.
+    let target = vm.at(end - 3)
+    if vm.obj(target).lock & js.LOCK_CLOSED != 0 { fail vm.throw_type("object is not extensible") }
+    if vm.find_private(target.payload(), k) is .Some(i) {
+        let old = vm.prop(target.payload(), i)
+        let taken = kind == 0 || old.flags & js.PROP_ACCESSOR == 0
+        if !taken {
+            let pair = vm.obj(old.value)
+            taken = (kind == 1 && pair.value != js.UNDEFINED) || (kind == 2 && pair.a != 0)
+        }
+        if taken { fail vm.throw_type("private method is already defined") }
+    }
+    match kind {
+        0 => vm.set_own(target, k, f, flags | js.PROP_READONLY)?,
+        1 => vm.define_accessor(target, k, .Some(f), .None, flags)?,
+        _ => vm.define_accessor(target, k, .None, .Some(f), flags)?,
+    }
+    vm.sp = end - 2
+}
+
+priv fn private_slot(mut vm: js.Vm, obj: js.Value, k: u32) -> u32 fails { js.Error } {
+    if obj.is_object() {
+        if vm.find_private(obj.payload(), k) is .Some(i) { return i }
+    }
+    fail vm.throw_key("invalid brand on object ", k, "")
+}
+
+/// `[obj] -> [obj.#k]`: a field's or method's value, or its getter's result in a frame of its own.
+/// Returns true when the getter runs.
+priv fn get_private(mut vm: js.Vm, end: u32, k: u32, next: u32) -> bool fails { js.Error } {
+    let obj = vm.at(end - 2)
+    let i = private_slot(mut vm, obj, k)?
+    let p = vm.prop(obj.payload(), i)
+    if p.flags & js.PROP_ACCESSOR == 0 {
+        vm.land(end - 2, p.value)
+        return false
+    }
+    let getter = vm.obj(p.value).value
+    // The engine reports a missing getter with its read-only message.
+    if getter == js.UNDEFINED { fail vm.throw_key("'", k, "' is read-only") }
+    js.run.invoke(mut vm, getter, obj, [], end - 2, next, 0)?
+    true
+}
+
+/// `[obj, v] -> [v]`: writes a field, or calls a setter in a frame of its own. A method and an
+/// accessor without a setter are read-only. Returns true when the setter runs.
+priv fn set_private(mut vm: js.Vm, end: u32, k: u32, next: u32) -> bool fails { js.Error } {
+    let obj = vm.at(end - 3)
+    let v = vm.at(end - 2)
+    let i = private_slot(mut vm, obj, k)?
+    let p = vm.prop(obj.payload(), i)
+    if p.flags & js.PROP_ACCESSOR != 0 {
+        if vm.obj(p.value).a == 0 { fail vm.throw_key("'", k, "' is read-only") }
+        return js.members.call_setter(mut vm, p.value, obj, v, end - 3, next)?
+    }
+    if p.flags & js.PROP_READONLY != 0 { fail vm.throw_key("'", k, "' is read-only") }
+    vm.put_prop(obj.payload(), i, js.Prop { key: p.key, flags: p.flags, value: v })
+    vm.land(end - 3, v)
     false
 }

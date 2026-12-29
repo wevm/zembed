@@ -1,0 +1,954 @@
+// The threaded dispatch loop of src/run.zig at 6818f0cd.
+//
+// `fast` runs the instructions that need no retry and no exception, and leaves every other one, and
+// each miss of a guard, to `step` with the pc and the live registers intact. The verifier bounds
+// each instruction's operands and stack depth, and a frame starts only with room for its depth.
+namespace js.run
+
+/// A joined string of two others, made in round `round`.
+@derive(Copy)
+priv struct Pair { left: u32, right: u32, joined: u32, round: u64 }
+
+/// A key that Object.prototype lacked in round `round`.
+@derive(Copy)
+priv struct Lack { key: u32, round: u64 }
+
+/// What `fast` remembers between instructions. An entry counts only in its round, so a new round
+/// forgets them all without a write. Each entry of `fast` and each slow instruction starts one.
+///
+/// Strings are immutable, so `pairs` returns the joined string of a pair it saw, and dies before a
+/// collection can reuse an offset. Only a native or a slow instruction can change Object.prototype,
+/// so `absent` answers for the setter search of a plain store.
+priv struct Memo { joins: u64, lacks: u64, pairs: [Pair; 32], absent: [Lack; 32] }
+
+priv fn new_memo() -> Memo {
+    Memo {
+        joins: 0,
+        lacks: 0,
+        pairs: [Pair { left: 0, right: 0, joined: 0, round: 0 }; 32],
+        absent: [Lack { key: 0, round: 0 }; 32],
+    }
+}
+
+@inline(always)
+priv fn Memo.forget(mut m: Memo) {
+    m.joins += 1
+    m.lacks += 1
+}
+
+/// The opcode of each byte, where a byte past the last opcode is one that `step` rejects.
+priv const OPS: [js.Op; 256] = opcodes()
+
+priv fn opcodes() -> [js.Op; 256] {
+    let all: [js.Op; 256] = [js.Op.Debugger; 256]
+    for i: u32 in 0..js.OP_COUNT { all[i.to_u64()] = js.op_of(i.to_u8()) }
+    all
+}
+
+@inline(always)
+priv fn opcode(b: u8) -> js.Op { OPS[b.to_u64()] }
+
+@inline(always)
+priv fn is(v: js.Value, x: js.Value) -> bool { v.raw == x.raw }
+
+/// What a call of the last plain closure needs. A collection always leaves `fast`. Until then the
+/// closure's code and frame size stay fixed, even if a call changes its captured variables.
+@derive(Copy)
+priv struct Callee {
+    value: js.Value
+    code: u32
+    nslots: u32
+    nparams: u32
+    depth: u32
+    bytes: u32
+    len: u32
+    consts: u32
+    guard: Guard
+}
+
+/// A leading comparison that returns an argument, which can run before frame setup. The slow arm
+/// enters at the branch target with an empty operand stack. On a type miss or a short slice the
+/// original instructions run, so a pause still records a complete frame. A `cost` of 0 is no guard.
+@derive(Copy)
+priv struct Guard { slot: u32, op: js.Op, limit: f64, result: u32, body: u32, cost: u32 }
+
+priv const NO_GUARD: Guard = Guard { slot: 0, op: .Nop, limit: 0.0, result: 0, body: 0, cost: 0 }
+/// Its value equals no callee.
+priv const NO_CALLEE: Callee = Callee {
+    value: js.Value { raw: std.u64.MAX },
+    code: 0,
+    nslots: 0,
+    nparams: 0,
+    depth: 0,
+    bytes: 0,
+    len: 0,
+    consts: 0,
+    guard: NO_GUARD,
+}
+
+/// The code flags of a closure whose call `fast` leaves to `step`: its frame allocates, binds
+/// `this`, or throws on entry.
+priv const EXCLUDED: u16 = js.CODE_ASYNC | js.CODE_REST | js.CODE_CLASS | js.CODE_GENERATOR
+    | js.CODE_ASYNC_GEN | js.CODE_ARGUMENTS | js.CODE_SLOPPY_THIS | js.CODE_GLOBAL_THIS
+priv const SUSPENDS: u16 = js.CODE_ASYNC | js.CODE_GENERATOR | js.CODE_ASYNC_GEN
+
+/// How a call of a native left `fast_native`: a miss for `step`, a result in place with the pc
+/// still at the call, a result that also covers the pad call after it, another frame or pc to load,
+/// a stop at the call, or a frame `step` must run.
+@derive(Copy, Eq)
+@repr(u8)
+priv enum Went { Miss, Landed, Padded, Reload, OutOfFuel, Thrown, Left }
+
+priv fn guard_of(vm: js.Vm, code: u64, len: u64, nparams: u32) -> Guard {
+    let b: [u8] = vm.heap.bytes[code..code + len]
+    if b[0] != js.Op.GetLoc.byte() || b[3] != js.Op.PushI8.byte() { return NO_GUARD }
+    let op = js.op_of(b[5])
+    match op {
+        .Lt | .Le | .Gt | .Ge => {},
+        _ => return NO_GUARD,
+    }
+    if b[6] != js.Op.JumpFalse.byte() || b[11] != js.Op.GetLoc.byte() { return NO_GUARD }
+    let input = std.bytes.load_u16_le(b, 1).to_u32()
+    let result = std.bytes.load_u16_le(b, 12).to_u32()
+    if input >= nparams || result >= nparams { return NO_GUARD }
+    let end: i64 = 14
+    let jump = b[14] == js.Op.Jump.byte()
+    if jump { end = 19 + std.bytes.load_i32_le(b, 15).to_i64() }
+    if b[end.to_u64()] != js.Op.Ret.byte() { return NO_GUARD }
+    let body = (11 + std.bytes.load_i32_le(b, 7).to_i64()).to_u32()
+    assert body.to_u64() < len
+    Guard { slot: input, op, limit: b[4].to_i8().to_f64(), result, body, cost: if jump { 2 } else { 1 } }
+}
+
+/// The value of a comparison or an operation that can take an immediate in place of a register.
+@inline(always)
+priv fn simple(op: js.Op, x: f64, y: f64) -> Option<js.Value> {
+    match op {
+        .Lt => .Some(js.Value.boolean(x < y)),
+        .Le => .Some(js.Value.boolean(x <= y)),
+        .Gt => .Some(js.Value.boolean(x > y)),
+        .Ge => .Some(js.Value.boolean(x >= y)),
+        .Add => .Some(js.Value.number(x + y)),
+        .Sub => .Some(js.Value.number(x - y)),
+        .Mul => .Some(js.Value.number(x * y)),
+        .Mod => .Some(js.Value.number(js.ops.numeric(.Mod, x, y))),
+        _ => .None,
+    }
+}
+
+/// Binary numeric operation `op` of two numbers.
+@inline(always)
+priv fn binary(op: js.Op, x: f64, y: f64) -> js.Value {
+    match simple(op, x, y) {
+        .Some(v) => v,
+        .None => js.Value.number(js.ops.numeric(op, x, y)),
+    }
+}
+
+/// Counts a back edge, and returns whether the loop is worth a probe for a register loop.
+@inline
+priv fn hot_edge(mut edges: u32, is_generator: bool) -> bool {
+    assert edges < 61
+    edges += 1
+    if edges == 61 { edges = 0 }
+    edges == 0 || (edges == 1 && is_generator)
+}
+
+/// `to_bool`, with the booleans a comparison leaves tested before the call.
+@inline(always)
+priv fn truthy(vm: js.Vm, v: js.Value) -> bool {
+    if is(v, js.TRUE) { return true }
+    if is(v, js.FALSE) { return false }
+    vm.to_bool(v)
+}
+
+/// The stack slot at `i`.
+@inline(always)
+priv fn reg(vm: js.Vm, i: u64) -> js.Value { vm.stack[i] }
+
+@inline(always)
+priv fn set_reg(mut vm: js.Vm, i: u64, v: js.Value) { vm.stack[i] = v }
+
+/// Constant `k` of the code whose constants start at `consts`.
+@inline(always)
+priv fn literal(vm: js.Vm, consts: u64, k: u16) -> js.Value { value_word(vm, consts + k.to_u64() * 8) }
+
+/// Whether an allocation, a retry or an injected failure must take `step`.
+@inline(always)
+priv fn holds_back(vm: js.Vm) -> bool { vm.heap.inject != 0 || vm.gc_retry || vm.heap.inject_hold }
+
+/// Dispatches until an instruction needs `step`, a jump needs a collection or fuel, or a native
+/// throws. It saves the pc and the live registers' end of the frame it stopped in.
+priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32, mut memo: Memo) -> Exit {
+    let at = current(mut vm)
+    if vm.heap.bytes[at.ip] == js.Op.Ret.byte() && vm.frame().flags != 0 { return .Step }
+    let last: Callee = NO_CALLEE
+    // Captures keep the same box until a collection. Its value can change on every call.
+    let owner: u32 = 0
+    let capture: u16 = 0
+    let captured: u32 = 0
+    memo.forget()
+    let exit: Exit = .Step
+    while true {
+        let op = opcode(vm.heap.bytes[at.ip])
+        let sp = window_end(vm, at.len, at.base, at.code, at.ip)
+        match op {
+            .RegMath | .RegPair => {
+                let pair = op == .RegPair
+                let i = if pair { u16_at(vm, at.ip + 1).to_u64() } else { vm.heap.bytes[at.ip + 1].to_u64() }
+                let j = if pair { u16_at(vm, at.ip + 4).to_u64() } else { vm.heap.bytes[at.ip + 2].to_u64() }
+                let a = reg(vm, at.base + i)
+                let b = reg(vm, at.base + j)
+                if !a.is_number() || !b.is_number() { break }
+                let end = at.ip + if pair { 7u64 } else { 4u64 }
+                let math = opcode(vm.heap.bytes[end - 1])
+                let x = a.as_number()
+                let v = match math {
+                    .Inc => js.Value.number(x + 1.0),
+                    .Dec => js.Value.number(x - 1.0),
+                    _ => binary(math, x, b.as_number()),
+                }
+                at.ip = store_result(mut vm, at.base, end, sp, v)
+            },
+            .GetLoc => {
+                let v = reg(vm, at.base + u16_at(vm, at.ip + 1).to_u64())
+                if is(v, js.HOLE) { break }
+                let next = at.ip + 3
+                let follow = vm.heap.bytes[next]
+                // Keep the receiver in a register through a chain of plain data loads. On a miss,
+                // materialize only the receiver of the first unresolved read.
+                if follow == js.Op.GetField.byte() {
+                    let receiver = v
+                    let ip = next
+                    while vm.heap.bytes[ip] == js.Op.GetField.byte() {
+                        let cell = at.consts + u16_at(vm, ip + 1).to_u64() * 8
+                        let .Some(x) = own_data(mut vm, receiver, value_word(vm, cell), cell) else { break }
+                        receiver = x
+                        ip += 3
+                    }
+                    at.ip = store_result(mut vm, at.base, ip, sp, receiver)
+                    continue
+                }
+                // A local and a small immediate can feed one operation without two pushes.
+                if v.is_number() {
+                    let y = js.UNDEFINED
+                    let end = next
+                    if follow == js.Op.PushI8.byte() {
+                        y = js.Value.number(vm.heap.bytes[next + 1].to_i8().to_f64())
+                        end = next + 2
+                    } else if follow == js.Op.PushConst.byte() {
+                        y = literal(vm, at.consts, u16_at(vm, next + 1))
+                        end = next + 3
+                    }
+                    if y.is_number() {
+                        if simple(opcode(vm.heap.bytes[end]), v.as_number(), y.as_number()) is .Some(r) {
+                            at.ip = end + 1
+                            // Leave the condition on the stack if the jump itself must pause.
+                            if vm.heap.bytes[at.ip] == js.Op.JumpFalse.byte() && vm.fuel != 0 && (is(r, js.TRUE) || is(r, js.FALSE)) {
+                                vm.fuel -= 1
+                                at.ip = after_jump(vm, at.ip, is(r, js.FALSE))
+                                if vm.heap.bytes[at.ip] == js.Op.Jump.byte() && vm.fuel != 0 && i32_at(vm, at.ip + 1) == 0 {
+                                    vm.fuel -= 1
+                                    at.ip += 5
+                                }
+                            } else {
+                                set_reg(mut vm, sp, r)
+                            }
+                            continue
+                        }
+                    }
+                }
+                set_reg(mut vm, sp, v)
+                at.ip = next
+            },
+            .SetLoc => {
+                let v = reg(vm, sp - 1)
+                set_reg(mut vm, at.base + u16_at(vm, at.ip + 1).to_u64(), v)
+                at.ip += 3
+            },
+            .PushI8 => {
+                set_reg(mut vm, sp, js.Value.number(vm.heap.bytes[at.ip + 1].to_i8().to_f64()))
+                at.ip += 2
+            },
+            .PushConst => {
+                let v = literal(vm, at.consts, u16_at(vm, at.ip + 1))
+                set_reg(mut vm, sp, v)
+                at.ip += 3
+            },
+            .InitThis => {
+                let this = vm.frames[vm.top_frame()].this
+                set_reg(mut vm, at.base + u16_at(vm, at.ip + 1).to_u64(), this)
+                at.ip += 3
+            },
+            .PushUndefined => {
+                set_reg(mut vm, sp, js.UNDEFINED)
+                at.ip += 1
+            },
+            .PushHole => {
+                set_reg(mut vm, sp, js.HOLE)
+                at.ip += 1
+            },
+            .PushNull => {
+                set_reg(mut vm, sp, js.NULL)
+                at.ip += 1
+            },
+            .PushTrue => {
+                set_reg(mut vm, sp, js.TRUE)
+                at.ip += 1
+            },
+            .PushFalse => {
+                set_reg(mut vm, sp, js.FALSE)
+                at.ip += 1
+            },
+            .GetBox | .GetCap => {
+                let u = u16_at(vm, at.ip + 1)
+                let cell: u32 = 0
+                if op == .GetBox {
+                    cell = reg(vm, at.base + u.to_u64()).payload()
+                } else {
+                    let closure = vm.frames[vm.top_frame()].closure
+                    if owner != closure || capture != u {
+                        captured = js.ops.cap_box(vm, u).payload()
+                        owner = closure
+                        capture = u
+                    }
+                    cell = captured
+                }
+                let v = value_word(vm, cell.to_u64() + 48)
+                if is(v, js.HOLE) { break }
+                set_reg(mut vm, sp, v)
+                at.ip += 3
+                // A captured callee and a numeric argument share one register window. Leave the call
+                // itself to dispatch, which can still pause before spending its fuel.
+                if vm.heap.bytes[at.ip] == js.Op.GetLoc.byte() && vm.heap.bytes[at.ip + 3] == js.Op.PushI8.byte() {
+                    let input = reg(vm, at.base + u16_at(vm, at.ip + 1).to_u64())
+                    if input.is_number() {
+                        let y = vm.heap.bytes[at.ip + 4].to_i8().to_f64()
+                        if simple(opcode(vm.heap.bytes[at.ip + 5]), input.as_number(), y) is .Some(r) {
+                            set_reg(mut vm, sp + 1, r)
+                            at.ip += 6
+                        }
+                    }
+                }
+            },
+            .SetBox | .SetCap | .InitBox => {
+                let u = u16_at(vm, at.ip + 1)
+                let cell = if op == .SetCap { js.ops.cap_box(vm, u).payload() } else { reg(vm, at.base + u.to_u64()).payload() }
+                if op != .InitBox && value_word(vm, cell.to_u64() + 48).raw == js.HOLE.raw { break }
+                vm.heap.set_value(cell, reg(vm, sp - 1))
+                at.ip += 3
+            },
+            .Not => {
+                let v = reg(vm, sp - 1)
+                set_reg(mut vm, sp - 1, js.Value.boolean(!truthy(vm, v)))
+                at.ip += 1
+            },
+            .Seq | .Sne => {
+                let same = vm.strict_equals(reg(vm, sp - 2), reg(vm, sp - 1))
+                set_reg(mut vm, sp - 2, js.Value.boolean(same == (op == .Seq)))
+                at.ip += 1
+            },
+            .Typeof => {
+                // `typeof v === 'name'` compares the type's name with the literal, so it allocates
+                // no string for the name.
+                if at.ip + 4 >= at.code + at.len || vm.heap.bytes[at.ip + 1] != js.Op.PushConst.byte() { break }
+                let check = vm.heap.bytes[at.ip + 4]
+                if check != js.Op.Seq.byte() && check != js.Op.Sne.byte() { break }
+                let name = literal(vm, at.consts, u16_at(vm, at.ip + 2))
+                if !name.is_string() { break }
+                let same = vm.heap.str_is(name.payload(), vm.type_of(reg(vm, sp - 1)))
+                set_reg(mut vm, sp - 1, js.Value.boolean(same == (check == js.Op.Seq.byte())))
+                at.ip += 5
+            },
+            .Dup => {
+                let v = reg(vm, sp - 1)
+                set_reg(mut vm, sp, v)
+                at.ip += 1
+            },
+            .DupRef => {
+                let k = reg(vm, sp - 1)
+                if k.is_object() { break }
+                let o = reg(vm, sp - 2)
+                set_reg(mut vm, sp, o)
+                set_reg(mut vm, sp + 1, k)
+                at.ip += 1
+            },
+            .Pop => at.ip += 1,
+            .Sub => at.ip = binary_at(mut vm, .Sub, at.ip, sp) ?? break,
+            .Mul => at.ip = binary_at(mut vm, .Mul, at.ip, sp) ?? break,
+            .Lt => at.ip = binary_at(mut vm, .Lt, at.ip, sp) ?? break,
+            .Le => at.ip = binary_at(mut vm, .Le, at.ip, sp) ?? break,
+            .Gt => at.ip = binary_at(mut vm, .Gt, at.ip, sp) ?? break,
+            .Ge => at.ip = binary_at(mut vm, .Ge, at.ip, sp) ?? break,
+            .Add => {
+                let a = reg(vm, sp - 2)
+                let b = reg(vm, sp - 1)
+                if a.is_number() && b.is_number() {
+                    set_reg(mut vm, sp - 2, js.Value.number(a.as_number() + b.as_number()))
+                } else if a.is_string() && b.is_string() {
+                    if holds_back(vm) { break }
+                    let left = a.payload()
+                    let right = b.payload()
+                    let slot = pair_slot(left, right)
+                    let pair = memo.pairs[slot]
+                    if pair.left != left || pair.right != right || pair.round != memo.joins {
+                        if vm.heap.str_len(left) + vm.heap.str_len(right) >= 1 << 30 { break }
+                        let .Ok(joined) = try vm.heap.concat(left, right) else { break }
+                        pair = Pair { left, right, joined, round: memo.joins }
+                        memo.pairs[slot] = pair
+                    }
+                    set_reg(mut vm, sp - 2, js.Value.string(pair.joined))
+                } else {
+                    break
+                }
+                at.ip += 1
+            },
+            .Div | .Mod | .Band | .Bor | .Bxor | .Shl | .Sar | .Shr => {
+                let a = reg(vm, sp - 2)
+                let b = reg(vm, sp - 1)
+                if !a.is_number() || !b.is_number() { break }
+                set_reg(mut vm, sp - 2, js.Value.number(js.ops.numeric(op, a.as_number(), b.as_number())))
+                at.ip += 1
+            },
+            .Inc | .Dec | .ToNumeric => {
+                let v = reg(vm, sp - 1)
+                if !v.is_number() { break }
+                if op == .Inc { set_reg(mut vm, sp - 1, js.Value.number(v.as_number() + 1.0)) }
+                if op == .Dec { set_reg(mut vm, sp - 1, js.Value.number(v.as_number() - 1.0)) }
+                at.ip += 1
+            },
+            .MakeObject | .MakeArray | .MakeClosure | .CopyBox | .BoxSlot | .NewBox => {
+                if !build_value(mut vm, op, at, sp) { break }
+                at.ip += op.size().to_u64()
+            },
+            .InitField => {
+                let target = reg(vm, sp - 2).payload()
+                let count = vm.heap.u32_at(target + 28)
+                let props = vm.heap.u32_at(target + 24)
+                assert props == target + js.INLINE_PROPS
+                assert count < vm.heap.capacity(target)
+                let k = literal(vm, at.consts, u16_at(vm, at.ip + 1)).payload()
+                vm.heap.set_count(target, count + 1)
+                vm.heap.put_prop(props, count, js.Prop { key: k, flags: 0, value: reg(vm, sp - 1) })
+                at.ip += 3
+            },
+            .GetField => {
+                let b = reg(vm, sp - 1)
+                let k = literal(vm, at.consts, u16_at(vm, at.ip + 1))
+                let .Some(v) = field(mut vm, at, b, k) else { break }
+                set_reg(mut vm, sp - 1, v)
+                at.ip += 3
+            },
+            .SetField => {
+                let v = reg(vm, sp - 1)
+                let k = literal(vm, at.consts, u16_at(vm, at.ip + 1))
+                if !write_field(mut vm, reg(vm, sp - 2), k, v) { break }
+                // It counts as a slow instruction, so a later `+` joins its strings again.
+                memo.forget()
+                set_reg(mut vm, sp - 2, v)
+                at.ip += 3
+            },
+            .GetGlobal => {
+                let k = literal(vm, at.consts, u16_at(vm, at.ip + 1))
+                let .Some(v) = global_data(vm, k) else { break }
+                set_reg(mut vm, sp, v)
+                at.ip += 3
+            },
+            .GetMethod => {
+                let receiver = reg(vm, sp - 1)
+                let k = literal(vm, at.consts, u16_at(vm, at.ip + 1))
+                if tool_method(vm, receiver, k) is .Some(m) {
+                    set_reg(mut vm, sp, m)
+                    at.ip += 3
+                    continue
+                }
+                let .Some(method) = inherited(mut vm, at, at.ip, receiver) else { break }
+                // A zero-argument call has no intervening evaluations. A fuel stop still
+                // materializes the resolved method before the call instruction.
+                if vm.heap.bytes[at.ip + 3] == js.Op.CallMethod.byte() && vm.heap.bytes[at.ip + 4] == 0 {
+                    if pop_now(mut vm, receiver, method) is .Some(v) {
+                        set_reg(mut vm, sp - 1, v)
+                        at.ip += 5
+                        continue
+                    }
+                }
+                set_reg(mut vm, sp, method)
+                at.ip += 3
+            },
+            .IterNext | .IterValue => {
+                // A dense array uses the same source and index as `GetElem`. Only advance after a
+                // hit. Holes, the end and user iterators still need the full step.
+                let index = reg(vm, sp - 1)
+                let source = reg(vm, sp - 2)
+                let v = match element(vm, source, index) {
+                    .Some(x) => x,
+                    .None => {
+                        if vm.heap.inject != 0 || vm.realm.converted != 0 { break }
+                        let pc = (at.ip - at.code).to_u32()
+                        match js.protocol.advance_generator(mut vm, sp.to_u32(), pc) {
+                            .Some(.Called) => at = current(mut vm),
+                            .Some(.Value(item)) => {
+                                set_reg(mut vm, sp, item)
+                                at.ip += op.size().to_u64()
+                            },
+                            .Some(.Done) => assert false,
+                            .None => break,
+                        }
+                        continue
+                    },
+                }
+                // A for-in list still matches a plain object's unchanged property order.
+                let owner_value = vm.obj(source).value
+                if owner_value.is_object() {
+                    let i = index.as_number().to_u32()
+                    let subject = owner_value.payload()
+                    if i >= vm.prop_count(subject) || !v.is_string() { break }
+                    if vm.prop(subject, i).key != v.payload() { break }
+                }
+                set_reg(mut vm, sp - 1, js.Value.number(index.as_number() + 1.0))
+                set_reg(mut vm, sp, v)
+                at.ip += op.size().to_u64()
+            },
+            .In => {
+                if element(vm, reg(vm, sp - 1), reg(vm, sp - 2)).is_none() { break }
+                set_reg(mut vm, sp - 2, js.TRUE)
+                at.ip += 1
+            },
+            .GetElem | .GetMethodElem => {
+                let receiver = reg(vm, sp - 2)
+                let key = reg(vm, sp - 1)
+                let v = match element(vm, receiver, key) {
+                    .Some(x) => x,
+                    .None => {
+                        let .Some(x) = keyed(mut vm, receiver, key) else { break }
+                        x
+                    },
+                }
+                set_reg(mut vm, if op == .GetElem { sp - 2 } else { sp - 1 }, v)
+                at.ip += 1
+            },
+            .SetElem => {
+                let v = reg(vm, sp - 1)
+                let key = reg(vm, sp - 2)
+                let receiver = reg(vm, sp - 3)
+                if !write_element(mut vm, receiver, key, v) {
+                    if key.is_string() {
+                        if !store_data(mut vm, receiver, key.payload(), v, mut memo) { break }
+                    } else {
+                        if !key.is_number() || !js.typed.is_typed(vm, receiver) { break }
+                        if numeric_element(mut vm, receiver, key, .Some(v)).is_none() { break }
+                    }
+                }
+                set_reg(mut vm, sp - 3, v)
+                at.ip += 1
+            },
+            .Call | .CallMethod => {
+                // A call of a plain closure pushes its frame here: one with no `arguments`, rest
+                // parameter, or `this` to box, so entering allocates nothing and cannot fail.
+                let method = op == .CallMethod
+                let argc = vm.heap.bytes[at.ip + 1].to_u64()
+                let fn_at = sp - argc - 1
+                let ret_sp = if method { fn_at - 1 } else { fn_at }
+                let args = fn_at + 1
+                let named = reg(vm, fn_at)
+                let callee = named
+                let this = if method { reg(vm, ret_sp) } else { js.UNDEFINED }
+                if method && vm.extra_roots[3].is_object() {
+                    let .Ok(ran) = try tool_call(mut vm, ret_sp.to_u32(), argc.to_u32()) else { break }
+                    if ran {
+                        at.ip += 2
+                        continue
+                    }
+                }
+                if callee.raw != last.value.raw {
+                    if !callee.is_object() { break }
+                    // Builtin callbacks use Function.call without adding a visible native frame.
+                    // Borrow their argument registers without rewriting the caller on a miss.
+                    if argc > 0 && method && borrows(vm, callee, this) {
+                        callee = this
+                        this = reg(vm, args)
+                        argc -= 1
+                    }
+                }
+                if callee.raw != last.value.raw {
+                    match vm.obj(callee).class {
+                        .Native => {
+                            let went = fast_native(mut vm, at, op, sp.to_u32(), callee, this, mut memo)
+                            match went {
+                                .Landed => at.ip += 2,
+                                .Padded => at.ip += 12,
+                                .Reload => at = current(mut vm),
+                                .Miss => break,
+                                .OutOfFuel => {
+                                    exit = .OutOfFuel
+                                    break
+                                },
+                                .Thrown => {
+                                    exit = .Thrown
+                                    break
+                                },
+                                .Left => return .Step,
+                            }
+                            continue
+                        },
+                        .Closure => {
+                            let o = vm.obj(callee)
+                            if vm.heap.code_flags(o.a) & EXCLUDED != 0 { break }
+                            last = decode(vm, callee, o.a)
+                        },
+                        _ => break,
+                    }
+                }
+                // Keep short traces intact. Deep calls share portable dispatch's frame reuse.
+                if vm.fp >= 32 && returns_call(vm, at, (at.ip + 2 - at.code).to_u32()) { break }
+                if vm.fp.to_u64() >= vm.frames.len() { break }
+                if args + (last.nslots + last.depth).to_u64() + 16 >= vm.stack_len.to_u64() { break }
+                if vm.fuel == 0 {
+                    exit = .OutOfFuel
+                    break
+                }
+                vm.fuel -= 1
+                // A guard that returns an argument needs neither locals nor a call frame.
+                let start: u64 = 0
+                let g = last.guard
+                let borrowed = callee.raw != named.raw
+                if g.cost != 0 && g.slot.to_u64() < argc && vm.fuel >= g.cost.to_u64() {
+                    let first = if borrowed { args + 1 } else { args }
+                    let input = reg(vm, first + g.slot.to_u64())
+                    if input.is_number() {
+                        if simple(g.op, input.as_number(), g.limit) == .Some(js.TRUE) {
+                            vm.fuel -= g.cost.to_u64()
+                            let v = if g.result.to_u64() < argc { reg(vm, first + g.result.to_u64()) } else { js.UNDEFINED }
+                            set_reg(mut vm, ret_sp, v)
+                            at.ip += 2
+                            continue
+                        }
+                        vm.fuel -= 1
+                        start = g.body.to_u64()
+                    }
+                }
+                if borrowed {
+                    vm.stack.copy_within(args, args + 1, argc)
+                    set_reg(mut vm, ret_sp, this)
+                    set_reg(mut vm, fn_at, callee)
+                }
+                let i = argc
+                while i < last.nslots.to_u64() {
+                    set_reg(mut vm, args + i, if i < last.nparams.to_u64() { js.UNDEFINED } else { js.HOLE })
+                    i += 1
+                }
+                let top = vm.fp.to_u64()
+                vm.frames[top - 1].pc = (at.ip + 2 - at.code).to_u32()
+                vm.frames[top] = js.Frame {
+                    closure: callee.payload(),
+                    code: last.code,
+                    base: args.to_u32(),
+                    ret_sp: ret_sp.to_u32(),
+                    this,
+                    handlers: vm.nh,
+                    via: vm.via,
+                    cached_code: last.bytes,
+                    cached_len: last.len,
+                    cached_consts: last.consts,
+                    epoch: vm.collections,
+                    ..js.EMPTY_FRAME
+                }
+                vm.fp += 1
+                at = Regs {
+                    code: last.bytes.to_u64(),
+                    len: last.len.to_u64(),
+                    consts: last.consts.to_u64(),
+                    base: args,
+                    ip: last.bytes.to_u64() + start,
+                }
+            },
+            .Await => {
+                if vm.realm.converted != 0 || vm.heap.inject_hold { break }
+                let .Some(v) = settled_now(vm, reg(vm, sp - 1)) else { break }
+                set_reg(mut vm, sp - 1, v)
+                at.ip += 1
+            },
+            .Yield => {
+                if vm.frame().flags != js.FRAME_GENERATOR || vm.fp - 1 <= floor || vm.heap.inject != 0 || vm.realm.converted != 0 {
+                    break
+                }
+                if !fast_yield(mut vm, at, sp.to_u32()) { break }
+                at = current(mut vm)
+            },
+            .Ret => {
+                // A plain frame returns here: no handler, flag, or async result to settle, and a
+                // caller above `floor` to resume.
+                let top = vm.fp.to_u64()
+                assert top > 0
+                let f: js.Frame = vm.frames[top - 1]
+                if f.flags != 0 || vm.nh != f.handlers || vm.fp - 1 <= floor { break }
+                if last.code != f.code && vm.heap.code_flags(f.code) & SUSPENDS != 0 { break }
+                let v = reg(vm, sp - 1)
+                set_reg(mut vm, f.ret_sp.to_u64(), v)
+                vm.fp -= 1
+                at = frame_regs(mut vm, top - 2)
+            },
+            .Jump => {
+                if vm.fuel == 0 {
+                    exit = .OutOfFuel
+                    break
+                }
+                vm.fuel -= 1
+                let dest = after_jump(vm, at.ip, true)
+                if dest < at.ip {
+                    // The loop has consumed its temporaries. Leave dispatch before moving cells.
+                    if vm.heap.top - vm.pinned > vm.collect_after {
+                        at.ip = dest
+                        exit = .Collect
+                        break
+                    }
+                    let flags = vm.frames[vm.top_frame()].flags
+                    if hot_edge(mut edges, flags == js.FRAME_GENERATOR) {
+                        run_loops(mut vm, (dest - at.code).to_u32(), (at.ip - at.code).to_u32(), sp.to_u32(), mut edges)
+                    }
+                }
+                at.ip = dest
+            },
+            .JumpFalse => {
+                let take = !truthy(vm, reg(vm, sp - 1))
+                if vm.fuel == 0 {
+                    exit = .OutOfFuel
+                    break
+                }
+                vm.fuel -= 1
+                at.ip = after_jump(vm, at.ip, take)
+            },
+            .JumpTrue => {
+                let take = truthy(vm, reg(vm, sp - 1))
+                if vm.fuel == 0 {
+                    exit = .OutOfFuel
+                    break
+                }
+                vm.fuel -= 1
+                at.ip = after_jump(vm, at.ip, take)
+            },
+            .JumpFalseKeep | .JumpTrueKeep | .JumpNotUndefined => {
+                let v = reg(vm, sp - 1)
+                let take = if op == .JumpNotUndefined { v.raw != js.UNDEFINED.raw } else { truthy(vm, v) == (op == .JumpTrueKeep) }
+                if vm.fuel == 0 {
+                    exit = .OutOfFuel
+                    break
+                }
+                vm.fuel -= 1
+                at.ip = after_jump(vm, at.ip, take)
+            },
+            _ => break,
+        }
+    }
+    vm.sp = window_end(vm, at.len, at.base, at.code, at.ip).to_u32()
+    let top = vm.top_frame()
+    vm.frames[top].pc = (at.ip - at.code).to_u32()
+    exit
+}
+
+/// Runs binary operation `op` on the two registers below `sp` when both are numbers, and returns the
+/// next instruction.
+@inline(always)
+priv fn binary_at(mut vm: js.Vm, op: js.Op, ip: u64, sp: u64) -> Option<u64> {
+    let a = reg(vm, sp - 2)
+    let b = reg(vm, sp - 1)
+    if !a.is_number() || !b.is_number() { return .None }
+    set_reg(mut vm, sp - 2, binary(op, a.as_number(), b.as_number()))
+    .Some(ip + 1)
+}
+
+/// Where a jump at `ip` goes: its target when `take` holds, else the next instruction.
+@inline(always)
+priv fn after_jump(vm: js.Vm, ip: u64, take: bool) -> u64 {
+    let next = ip + 5
+    // A backward offset wraps around as a u64.
+    if take { next.wrapping_add(i32_at(vm, ip + 1).to_i64().to_u64()) } else { next }
+}
+
+/// Where the join table keeps the strings `left` and `right`.
+@inline(always)
+@overflow(wrap)
+priv fn pair_slot(left: u32, right: u32) -> u64 { ((left * 0x9E37_79B1 ^ right * 0x85EB_CA6B) >> 27).to_u64() }
+
+/// Stores `v`, the result of the instruction that ends at `ip`, in the local a `SetLoc` there names,
+/// or at stack index `sp`. Returns the next instruction.
+@inline(always)
+priv fn store_result(mut vm: js.Vm, base: u64, ip: u64, sp: u64, v: js.Value) -> u64 {
+    if vm.heap.bytes[ip] == js.Op.SetLoc.byte() {
+        let slot = u16_at(vm, ip + 1).to_u64()
+        set_reg(mut vm, base + slot, v)
+        return ip + 3
+    }
+    set_reg(mut vm, sp, v)
+    ip
+}
+
+/// What a call of plain closure `callee`, whose code is `code`, needs.
+@inline(never)
+priv fn decode(vm: js.Vm, callee: js.Value, code: u32) -> Callee {
+    let c = vm.heap.code(code)
+    let bytes = c.code + 16
+    let len = vm.heap.cell_len(c.code)
+    let nparams = c.nparams.to_u32()
+    Callee {
+        value: callee,
+        code,
+        nslots: c.nslots.to_u32(),
+        nparams,
+        depth: c.stack,
+        bytes,
+        len,
+        consts: c.consts + 16,
+        guard: guard_of(vm, bytes.to_u64(), len.to_u64(), nparams),
+    }
+}
+
+/// Runs the register loops that may cover the loop from pc `target` to its back edge at pc `end`.
+@inline(never)
+priv fn run_loops(mut vm: js.Vm, target: u32, end: u32, sp: u32, mut edges: u32) {
+    let before = vm.fuel
+    let f = vm.frame()
+    if f.code < vm.pinned { js.array_loop.resume_loop(mut vm, target, end) }
+    js.loop.run(mut vm, target, end)
+    if vm.fuel != before {
+        edges = 60
+        return
+    }
+    if f.flags != 0 && f.flags != js.FRAME_HOST { return }
+    if sp == f.base + vm.heap.code(f.code).nslots.to_u32() { js.trace.run(mut vm, target, end) }
+}
+
+/// The literal of `op`, or its box, at the window's end `sp`. Neither allocation can enter
+/// JavaScript, and the items stay live until the literal replaces them. A failure leaves the heap as
+/// it was, for `step` to collect.
+@inline(never)
+priv fn build_value(mut vm: js.Vm, op: js.Op, at: Regs, sp: u64) -> bool {
+    if holds_back(vm) { return false }
+    let u = u16_at(vm, at.ip + 1)
+    match op {
+        .CopyBox | .BoxSlot | .NewBox => {
+            let slot = at.base + u.to_u64()
+            let old = reg(vm, slot)
+            let initial = match op {
+                .CopyBox => vm.obj(old).value,
+                .BoxSlot => old,
+                _ => js.HOLE,
+            }
+            let .Ok(b) = try js.ops.new_box(mut vm, initial) else { return false }
+            set_reg(mut vm, slot, b)
+        },
+        .MakeObject => {
+            let room = std.num.min(vm.heap.bytes[at.ip + 1].to_u32(), js.MAX_INLINE)
+            let .Ok(o) = try vm.new_plain_object(vm.realm.object, room) else { return false }
+            set_reg(mut vm, sp, o)
+        },
+        .MakeClosure => {
+            let top = vm.heap.top
+            let code = literal(vm, at.consts, u)
+            let .Ok(f) = try js.ops.make_closure(mut vm, code) else {
+                vm.heap.top = top
+                return false
+            }
+            set_reg(mut vm, sp, f)
+        },
+        _ => {
+            let n = u.to_u32()
+            let start = sp.to_u32() - n
+            let top = vm.heap.top
+            let .Ok(a) = try js.ops.literal_array(mut vm, js.Args { at: start, n }) else {
+                vm.heap.top = top
+                return false
+            }
+            vm.put(start, a)
+        },
+    }
+    true
+}
+
+/// Property `k` of `base` for the `GetField` at `at.ip`.
+@inline(always)
+priv fn field(mut vm: js.Vm, at: Regs, base: js.Value, k: js.Value) -> Option<js.Value> {
+    if base.is_object() { return own_data(mut vm, base, k, 0) }
+    if base.is_string() && vm.heap.str_is(k.payload(), "length") {
+        return .Some(js.Value.of_u32(vm.heap.str_len(base.payload())))
+    }
+    inherited(mut vm, at, at.ip, base)
+}
+
+/// Property `key` of `receiver`, a string key or the index of a typed array.
+@inline(never)
+priv fn keyed(mut vm: js.Vm, receiver: js.Value, key: js.Value) -> Option<js.Value> {
+    if key.is_string() { return own_data(mut vm, receiver, key, 0) }
+    if !key.is_number() || !js.typed.is_typed(vm, receiver) { return .None }
+    numeric_element(mut vm, receiver, key, .None)
+}
+
+/// Whether a native may run here without the call path's bookkeeping.
+@inline
+priv fn quiet(vm: js.Vm) -> bool {
+    vm.fuel != 0 && vm.realm.converted == 0 && !vm.heap.inject_hold && !vm.in_native && vm.redirect == js.UNDEFINED
+}
+
+/// Whether `callee` is `Function.prototype.call` on closure `this` in the engine's own source.
+@inline
+priv fn borrows(vm: js.Vm, callee: js.Value, this: js.Value) -> bool {
+    let at = callee.payload().to_u64()
+    if vm.heap.bytes[at + 16] != js.Class.Native.byte() || vm.heap.u32_at(callee.payload() + 36) != js.id.SPECIAL_CALL {
+        return false
+    }
+    vm.heap.code(vm.frame().code).source == 0 && vm.is_class(this, .Closure)
+}
+
+/// An array whose methods act on its buffer alone, or 0.
+@inline
+priv fn own_array(vm: js.Vm, v: js.Value) -> u32 {
+    if !vm.dense_array(v) { return 0 }
+    let o = vm.obj(v)
+    if o.lock != 0 || o.proto != vm.realm.array { return 0 }
+    v.payload()
+}
+
+/// Runs a call of `Array.prototype.pop` on a dense array with elements, with its fuel.
+@inline(never)
+priv fn pop_now(mut vm: js.Vm, receiver: js.Value, method: js.Value) -> Option<js.Value> {
+    if !quiet(vm) || !vm.is_class(method, .Native) || vm.obj(method).a != js.id.ARRAY_PROTOTYPE_POP { return .None }
+    pop_last(mut vm, receiver)
+}
+
+priv fn pop_last(mut vm: js.Vm, receiver: js.Value) -> Option<js.Value> {
+    let array = own_array(vm, receiver)
+    if array == 0 { return .None }
+    let o = vm.heap.obj(array)
+    if o.b == 0 { return .None }
+    vm.heap.set_b(array, o.b - 1)
+    vm.fuel -= 1
+    .Some(vm.heap.value_at(o.a, o.b - 1))
+}
+
+/// Yields to the caller's pending iterator step without an iterator result, or through one. The
+/// current frame changes, and the caller's pc is past what it completed.
+@inline(never)
+priv fn fast_yield(mut vm: js.Vm, at: Regs, sp: u32) -> bool {
+    let next = (at.ip - at.code).to_u32() + js.Op.Yield.size()
+    let f = vm.frame()
+    vm.set_pc(next - js.Op.Yield.size())
+    vm.sp = sp
+    let caller = (vm.fp - 2).to_u64()
+    let parent = frame_regs(mut vm, caller)
+    let pending = js.op_of(vm.heap.bytes[parent.ip])
+    if (pending == .IterNext || pending == .IterValue)
+        && (f.ret_sp + 1).to_u64() == window_end(vm, parent.len, parent.base, parent.code, parent.ip) {
+        let .Ok(done) = try js.protocol.direct_yield(mut vm, next, sp - 1) else { return false }
+        if done {
+            vm.frames[caller].pc += pending.size()
+            return true
+        }
+    }
+    match try js.generator.yield_value(mut vm, next, sp - 1) {
+        .Ok(_) => true,
+        .Err(e) => {
+            assert e == .NeedGc
+            false
+        },
+    }
+}

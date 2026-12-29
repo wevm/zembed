@@ -20,7 +20,7 @@ pub enum ImageError { OutOfMemory, InvalidImage }
 pub fn Image.fingerprint(image: Image) -> u64 {
     let sum: Vec<u8> = []
     sum.push_u64_le(image.engine)
-    std.hash.wyhash(sum, js.engine.LAYOUT)
+    js.wyhash.hash(sum, js.engine.LAYOUT)
 }
 
 fn Image.library_word(image: Image) -> u32 { image.lib | if image.intl { 4 } else { 0 } }
@@ -35,8 +35,8 @@ pub fn check_image(linked: Image, bytes: [u8]) fails { ImageError } {
     if std.bytes.load_u32_le(bytes, at + 8) != STAMP_MAGIC { fail .InvalidImage }
     if std.bytes.load_u64_le(bytes, at) != linked.fingerprint() { fail .InvalidImage }
     if std.bytes.load_u32_le(bytes, at + 12) != linked.library_word() { fail .InvalidImage }
-    if std.hash.wyhash(heap, STAMP_SEED) != std.bytes.load_u64_le(bytes, at + 24) { fail .InvalidImage }
-    if std.hash.wyhash(linked.template(), STAMP_SEED) != std.bytes.load_u64_le(bytes, at + 16) { fail .InvalidImage }
+    if js.wyhash.hash(heap, STAMP_SEED) != std.bytes.load_u64_le(bytes, at + 24) { fail .InvalidImage }
+    if js.wyhash.hash(linked.template(), STAMP_SEED) != std.bytes.load_u64_le(bytes, at + 16) { fail .InvalidImage }
 }
 
 /// The stamp of an image whose heap is `heap`.
@@ -45,8 +45,8 @@ fn stamp(linked: Image, heap: [u8]) -> Vec<u8> {
     out.push_u64_le(linked.fingerprint())
     out.push_u32_le(STAMP_MAGIC)
     out.push_u32_le(linked.library_word())
-    out.push_u64_le(std.hash.wyhash(linked.template(), STAMP_SEED))
-    out.push_u64_le(std.hash.wyhash(heap, STAMP_SEED))
+    out.push_u64_le(js.wyhash.hash(linked.template(), STAMP_SEED))
+    out.push_u64_le(js.wyhash.hash(heap, STAMP_SEED))
     assert out.len() == STAMP_SIZE
     out
 }

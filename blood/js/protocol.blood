@@ -1,63 +1,556 @@
-// Stub of the port of src/protocol.zig at 6818f0cd.
+// Ports src/protocol.zig at 6818f0cd: the iteration protocol for user iterables, objects whose
+// `Symbol.iterator` method returns an iterator with `next`, and optionally `return`. Natives never
+// call JavaScript, so each call runs in a frame, and the instruction that asked for it runs again
+// once it returns.
+//
+// `get_iter` replaces the iterable with a record, an `Iter` object in a user state, and keeps the
+// stack shape `[record, slot]` that the built-in iterables use. A call's result lands in `slot`,
+// and the record's state says which call it answers. The record keeps the iterable or iterator in
+// `value`, the method to call next in `a`, and a rest list in `d`.
+//
+// `get_iter` also pushes a handler of kind `Iter`, so a `return` or an exception that leaves the
+// loop or pattern closes the iterator, as ECMA-262 IteratorClose requires. Getters and proxy traps
+// run in frames. The record keeps the result live across a read.
 namespace js.protocol
 
+/// The lowest user state. Built-in iterators keep their modes, 0 to 2, in the same field.
+const USER_MIN: u32 = 4
+/// The `Symbol.iterator` method's result, the iterator, is in the slot.
+const USER_OPENING: u32 = 4
+/// The iterator is in `value`, its `next` method in `a`, or 0 when it has none.
+const USER_READY: u32 = 5
+/// The result of `next` is in the slot.
+const USER_STEPPING: u32 = 6
+const USER_DONE: u32 = 7
+/// The result of `return` is in the slot.
+const USER_CLOSING: u32 = 8
+/// A JavaScript getter of the result's `done` or `value` ran, and its value is in the slot. The
+/// record's `b` holds the result object, flagged `B_CELL`.
+const USER_GETTING_DONE: u32 = 9
+const USER_GETTING_VALUE: u32 = 10
+const USER_GETTING_NEXT: u32 = 11
+const RETURNING_DONE: u32 = 12
+const RETURNING_VALUE: u32 = 13
+
+const ZERO: js.Value = js.Value { raw: 0 }
+
+/// What one step of a user iterator produced. `Called`: a call runs in a frame, and the
+/// instruction runs again when it returns.
 @derive(Copy)
 pub enum Step { Called, Value(js.Value), Done }
 
+/// Whether an instruction that failed with `e` runs again, so a caller undoes what it changed.
+@inline
+fn retries(e: js.Error) -> bool { e == .NeedGc || e == .NeedJs }
+
+@inline
+fn state_of(vm: js.Vm, r: js.Value) -> u32 { vm.heap.obj(r.payload()).c }
+
+@inline
+fn set_state(mut vm: js.Vm, r: js.Value, state: u32) { vm.heap.set_c(r.payload(), state) }
+
+/// Keeps result object `res` in the record's `b`, where a collection traces it.
+fn hold_result(mut vm: js.Vm, r: js.Value, res: js.Value) {
+    vm.heap.set_b(r.payload(), res.payload())
+    let bits = vm.obj(r).bits
+    vm.heap.set_bits(r.payload(), bits | js.B_CELL)
+}
+
+fn drop_result(mut vm: js.Vm, r: js.Value) {
+    vm.heap.set_b(r.payload(), 0)
+    let bits = vm.obj(r).bits
+    vm.heap.set_bits(r.payload(), bits & ~js.B_CELL)
+}
+
+/// Whether `v` is a user iterator record.
 pub fn is_user(vm: js.Vm, v: js.Value) -> bool {
-    assert false
-    false
+    if !v.is_object() { return false }
+    let o = vm.obj(v)
+    o.class == .Iter && o.c >= USER_MIN
 }
 
+/// The caller consumes both properties of the fresh iterator result without exposing it.
 pub fn direct_yield(mut vm: js.Vm, next: u32, dst: u32) -> bool fails { js.Error } {
-    assert false
-    false
+    let f = vm.frame()
+    let slot = f.ret_sp
+    if slot == 0 { return false }
+    let r = vm.at(slot - 1)
+    if !js.protocol.is_user(vm, r) { return false }
+    let o = vm.obj(r)
+    if o.c != USER_STEPPING || o.value != js.Value.object(f.derived) { return false }
+    let value = vm.at(dst)
+    js.generator.save_yield(mut vm, next, dst)?
+    vm.nh = f.handlers
+    vm.fp -= 1
+    set_state(mut vm, r, USER_READY)
+    vm.put(slot, ZERO)
+    vm.put(slot + 1, value)
+    true
 }
 
+/// Resumes only the next method captured when the iterator opened. A delegated yield can return an
+/// arbitrary result, so this checks its own data descriptors before consuming it.
 pub fn advance_generator(mut vm: js.Vm, end: u32, pc: u32) -> Option<js.protocol.Step> {
-    assert false
-    .None
+    let r = vm.at(end - 2)
+    if !js.protocol.is_user(vm, r) { return .None }
+    let o = vm.obj(r)
+    if o.c == USER_READY {
+        if o.a == 0 || vm.in_native { return .None }
+        let method = vm.heap.obj(o.a)
+        if method.class != .Native || method.a != js.id.SPECIAL_GEN_NEXT { return .None }
+        let at = js.generator.Return { sp: end - 1, next: pc, listed: false }
+        if !js.generator.next_frame(mut vm, o.value, js.UNDEFINED, at) { return .None }
+        set_state(mut vm, r, USER_STEPPING)
+        return .Some(.Called)
+    }
+    if o.c != USER_STEPPING { return .None }
+    let result = vm.at(end - 1)
+    if !result.is_object() { return .None }
+    let obj = vm.obj(result)
+    if obj.class != .Plain || obj.bits != 0 || obj.count != 2 { return .None }
+    let value = vm.heap.prop(obj.props, 0)
+    let done = vm.heap.prop(obj.props, 1)
+    if value.key != vm.realm.result_value || done.key != vm.realm.result_done { return .None }
+    if value.flags != 0 || done.flags != 0 || done.value != js.FALSE { return .None }
+    set_state(mut vm, r, USER_READY)
+    vm.put(end - 1, ZERO)
+    .Some(.Value(value.value))
 }
 
+/// `[iterable]` to `[record, slot]` with a handler, and calls the iterable's `method`, its result
+/// landing in the slot. The caller resumes at `next`.
 pub fn start(mut vm: js.Vm, end: u32, method: js.Value, next: u32) fails { js.Error } {
-    assert false
+    let v = vm.at(end - 1)
+    assert vm.is_callable(method)
+    if vm.nh.to_u64() >= vm.handlers.len() { fail vm.throw_range("too many nested try blocks") }
+    let r = vm.new_object(vm.realm.iterator, .Iter)?
+    vm.heap.set_value(r.payload(), v)
+    vm.heap.set_a(r.payload(), method.payload())
+    vm.heap.set_c(r.payload(), USER_OPENING)
+    vm.put(end - 1, r)
+    vm.land(end, ZERO)
+    vm.handlers[vm.nh.to_u64()] = js.Handler { kind: .Iter, pc: 0, sp: end - 1 }
+    vm.nh += 1
+    match try js.run.invoke(mut vm, method, v, [], end, next, 0) {
+        .Ok(_) => {},
+        .Err(e) => {
+            if retries(e) {
+                // Restore `[iterable]` so the instruction runs again from the start.
+                vm.nh -= 1
+                vm.sp = end
+                vm.put(end - 1, v)
+            }
+            fail e
+        },
+    }
 }
 
+/// Takes the iterator from the slot once `Symbol.iterator`'s method returned it.
 pub fn settle_opening(mut vm: js.Vm, end: u32, r: js.Value) -> bool fails { js.Error } {
-    assert false
+    let state = state_of(vm, r)
+    if state == USER_OPENING {
+        let it = vm.at(end - 1)
+        if !it.is_object() { fail refuse(mut vm, r, "not an object") }
+        let k = vm.key("next")?
+        let found = vm.lookup(it, k)?
+        let pc = vm.frame().pc
+        let called = js.members.deliver(mut vm, found, it, k, end - 1, pc)?
+        vm.heap.set_value(r.payload(), it)
+        set_state(mut vm, r, USER_GETTING_NEXT)
+        if called { return true }
+    } else if state != USER_GETTING_NEXT {
+        return false
+    }
+    let next_fn = vm.at(end - 1)
+    let method = if vm.is_callable(next_fn) { next_fn.payload() } else { 0 }
+    vm.heap.set_a(r.payload(), method)
+    set_state(mut vm, r, USER_READY)
+    vm.put(end - 1, ZERO)
     false
 }
 
+/// Advances the record at `end - 2` by one value. A call resumes at `pc`, the instruction itself.
+/// A value goes onto `list` instead when one is given, before the state changes, so a collection
+/// that interrupts the push repeats nothing.
 pub fn step(mut vm: js.Vm, end: u32, pc: u32, list: Option<js.Value>) -> js.protocol.Step fails { js.Error } {
-    assert false
+    let r = vm.at(end - 2)
+    assert js.protocol.is_user(vm, r)
+    if js.protocol.settle_opening(mut vm, end, r)? { return .Called }
+    let o = vm.obj(r)
+    if o.c == USER_READY {
+        if o.a == 0 { fail refuse(mut vm, r, "not a function") }
+        call_into(mut vm, end, r, js.Value.object(o.a), pc, USER_STEPPING)?
+        return .Called
+    }
+    if o.c == USER_STEPPING || o.c == USER_GETTING_DONE || o.c == USER_GETTING_VALUE {
+        return finish_step(mut vm, end, r, list, pc)?
+    }
+    assert o.c == USER_DONE
     .Done
 }
 
+/// Calls `f` on the record's iterator with no arguments, its result landing in the slot, and moves
+/// the record to `state`. A collection that interrupts the call leaves the state as it was.
+fn call_into(mut vm: js.Vm, end: u32, r: js.Value, f: js.Value, pc: u32, state: u32) fails { js.Error } {
+    let before = state_of(vm, r)
+    assert state > before
+    set_state(mut vm, r, state)
+    let it = vm.obj(r).value
+    match try js.run.invoke(mut vm, f, it, [], end - 1, pc, 0) {
+        .Ok(_) => {},
+        .Err(e) => {
+            if retries(e) { set_state(mut vm, r, before) }
+            fail e
+        },
+    }
+}
+
+/// Throws a TypeError with `msg` and ends the record. A collection that interrupts the throw leaves
+/// the record as it was, so the step that runs again throws once more.
+fn refuse(mut vm: js.Vm, r: js.Value, msg: [u8]) -> js.Error {
+    assert js.protocol.is_user(vm, r)
+    let e = vm.throw_type(msg)
+    if e == .Throw { set_state(mut vm, r, USER_DONE) }
+    e
+}
+
+/// Reads `done` and `value` from the result of `next` in the slot. A JavaScript getter of either
+/// runs in a frame, and the step resumes at `pc` with its value in the slot.
+fn finish_step(mut vm: js.Vm, end: u32, r: js.Value, list: Option<js.Value>, pc: u32) -> js.protocol.Step fails { js.Error } {
+    let state = state_of(vm, r)
+    if state == USER_STEPPING {
+        let res = vm.at(end - 1)
+        if !res.is_object() { fail refuse(mut vm, r, "iterator must return an object") }
+        let read = read_or_call(mut vm, end, r, res, "done", pc, USER_GETTING_DONE)?
+        let .Some(done) = read else { return .Called }
+        return after_done(mut vm, end, r, res, done, list, pc)?
+    }
+    let got = vm.at(end - 1)
+    let res = js.Value.object(vm.obj(r).b)
+    assert vm.obj(r).bits & js.B_CELL != 0
+    let out = if state == USER_GETTING_DONE {
+        try after_done(mut vm, end, r, res, got, list, pc)
+    } else {
+        try take_value(mut vm, end, r, got, list)
+    }
+    match out {
+        .Ok(step) => {
+            // A `value` getter that started holds the result in `b` again.
+            if state_of(vm, r) != USER_GETTING_VALUE { drop_result(mut vm, r) }
+            step
+        },
+        .Err(e) => {
+            // The step runs again from the getter's value, so put the record back as it was.
+            if retries(e) {
+                set_state(mut vm, r, state)
+                hold_result(mut vm, r, res)
+            }
+            fail e
+        },
+    }
+}
+
+fn after_done(mut vm: js.Vm, end: u32, r: js.Value, res: js.Value, done: js.Value, list: Option<js.Value>, pc: u32) -> js.protocol.Step fails { js.Error } {
+    assert res.is_object()
+    if vm.to_bool(done) {
+        set_state(mut vm, r, USER_DONE)
+        vm.put(end - 1, ZERO)
+        return .Done
+    }
+    set_state(mut vm, r, USER_STEPPING)
+    let read = read_or_call(mut vm, end, r, res, "value", pc, USER_GETTING_VALUE)?
+    let .Some(v) = read else { return .Called }
+    take_value(mut vm, end, r, v, list)?
+}
+
+fn take_value(mut vm: js.Vm, end: u32, r: js.Value, v: js.Value, list: Option<js.Value>) -> js.protocol.Step fails { js.Error } {
+    assert js.protocol.is_user(vm, r)
+    if list is .Some(l) { vm.array_push(l, v)? }
+    set_state(mut vm, r, USER_READY)
+    vm.put(end - 1, ZERO)
+    .Value(v)
+}
+
+/// `res[name]`, or `.None` while its JavaScript getter runs in a frame that returns into the slot
+/// and moves the record to `state`. A collection that interrupts the call leaves the record as it
+/// was.
+fn read_or_call(mut vm: js.Vm, end: u32, r: js.Value, res: js.Value, name: [u8], pc: u32, state: u32) -> Option<js.Value> fails { js.Error } {
+    assert res.is_object()
+    assert state_of(vm, r) == USER_STEPPING
+    let key = vm.key(name)?
+    let found = vm.lookup(res, key)?
+    if found is .Value(v) { return .Some(v) }
+    if found is .Accessor(a) && vm.obj(a).value == js.UNDEFINED { return .Some(js.UNDEFINED) }
+    let called = js.members.deliver(mut vm, found, res, key, end - 1, pc)?
+    assert called
+    set_state(mut vm, r, state)
+    hold_result(mut vm, r, res)
+    .None
+}
+
+fn helper(mut vm: js.Vm, name: [u8]) -> js.Value fails { js.Error } {
+    let k = vm.key(name)?
+    vm.get_prop(js.Value.object(vm.realm.js), k)?
+}
+
+/// Appends the rest of the record's values to its rest list, then leaves the list on the stack.
+/// Returns true while a call runs.
 pub fn rest(mut vm: js.Vm, end: u32, pc: u32) -> bool fails { js.Error } {
-    assert false
+    let r = vm.at(end - 2)
+    assert js.protocol.is_user(vm, r)
+    if vm.obj(r).d == 0 {
+        let fresh = vm.new_array(0)?
+        vm.heap.set_d(r.payload(), fresh.payload())
+    }
+    let list = js.Value.object(vm.obj(r).d)
+    while true {
+        match js.protocol.step(mut vm, end, pc, .Some(list))? {
+            .Called => return true,
+            .Value(_) => {},
+            .Done => break,
+        }
+    }
+    vm.heap.set_d(r.payload(), 0)
+    vm.land(end, list)
     false
 }
 
+/// `iter_close` on a user record: drops its handler and calls the iterator's `return` unless the
+/// iteration ended. Returns true while `return` runs.
 pub fn close(mut vm: js.Vm, end: u32, pc: u32) -> bool fails { js.Error } {
-    assert false
-    false
+    let r = vm.at(end - 2)
+    assert js.protocol.is_user(vm, r)
+    if state_of(vm, r) == USER_CLOSING {
+        if !vm.at(end - 1).is_object() { fail refuse(mut vm, r, "not an object") }
+        set_state(mut vm, r, USER_DONE)
+        vm.sp = end - 2
+        return false
+    }
+    if js.protocol.settle_opening(mut vm, end, r)? { return true }
+    let m = js.UNDEFINED
+    if state_of(vm, r) == USER_READY {
+        m = match vm.lookup(vm.obj(r).value, vm.realm.str_return)? {
+            .Value(v) => v,
+            _ => helper(mut vm, "iteratorClose")?,
+        }
+    }
+    drop_handler(mut vm, end - 2)
+    if m.is_nullish() {
+        set_state(mut vm, r, USER_DONE)
+        vm.sp = end - 2
+        return false
+    }
+    if !vm.is_callable(m) { fail refuse(mut vm, r, "not a function") }
+    call_into(mut vm, end, r, m, pc, USER_CLOSING)?
+    true
 }
 
+/// Drops the `Iter` handler of the record at stack index `at` when it is the innermost one.
+/// Running this again after a collection finds it gone and does nothing.
+fn drop_handler(mut vm: js.Vm, at: u32) {
+    if vm.nh <= vm.frame().handlers { return }
+    let h = vm.handlers[(vm.nh - 1).to_u64()]
+    if h.kind != .Iter || h.sp != at { return }
+    vm.nh -= 1
+}
+
+/// The `return` method a `return` statement calls for the record at stack index `at`, or undefined
+/// when the iteration ended or the iterator has none.
 pub fn return_method(mut vm: js.Vm, at: u32) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    let r = vm.at(at)
+    if !js.protocol.is_user(vm, r) || state_of(vm, r) != USER_READY { return js.UNDEFINED }
+    let found = vm.lookup(vm.obj(r).value, vm.realm.str_return)?
+    if found is .Value(v) && v.is_nullish() { return js.UNDEFINED }
+    helper(mut vm, "iteratorClose")?
 }
 
+/// Calls `m`, the iterator's `return`, for the record at stack index `at` while a `return`
+/// statement runs, discarding its result. The frame resumes at `pc`.
 pub fn close_for_return(mut vm: js.Vm, at: u32, m: js.Value, pc: u32) fails { js.Error } {
-    assert false
+    let r = vm.at(at)
+    assert js.protocol.is_user(vm, r)
+    set_state(mut vm, r, USER_DONE)
+    let it = vm.obj(r).value
+    let sp = vm.sp
+    match try js.run.invoke(mut vm, m, it, [], sp, pc, js.FRAME_DISCARD) {
+        .Ok(_) => {},
+        .Err(e) => {
+            if retries(e) { set_state(mut vm, r, USER_READY) }
+            fail e
+        },
+    }
 }
 
+/// Closes the record at stack index `at` while `exception` unwinds: calls the iterator's `return`
+/// in a frame that throws `exception` again when it ends. Returns true when that frame runs, and
+/// false when the unwind goes on at once.
 pub fn close_for_throw(mut vm: js.Vm, at: u32, exception: js.Value) -> bool {
-    assert false
+    let r = vm.at(at)
+    if !js.protocol.is_user(vm, r) || state_of(vm, r) != USER_READY { return false }
+    set_state(mut vm, r, USER_DONE)
+    let it = vm.obj(r).value
+    let method = try {
+        match vm.lookup(it, vm.realm.str_return)? {
+            .Value(v) => v,
+            _ => helper(mut vm, "iteratorClose")?,
+        }
+    }
+    let .Ok(m) = method else { return false }
+    if !vm.is_callable(m) { return false }
+    vm.land(at, exception)
+    let fp = vm.fp
+    let sp = vm.sp
+    let pc = vm.frame().pc
+    match try js.run.invoke(mut vm, m, it, [], sp, pc, js.FRAME_DISCARD | js.FRAME_RETHROW) {
+        .Ok(_) => {},
+        .Err(_) => {
+            vm.exception = exception
+            vm.sp = at
+            return false
+        },
+    }
+    if vm.fp > fp { return true }
+    // A native `return` already ran, and its result went nowhere.
+    vm.sp = at
+    assert vm.fp == fp
     false
 }
 
+/// One step of `yield*` on the record at `end - 2`, whose slot holds the value the generator
+/// received and whose `b` holds how: 0 `next`, 1 `return`, 2 `throw`. Calls the inner iterator's
+/// method of that name, yields its result object as it is, and runs again when the generator
+/// resumes. Returns false once the inner iterator is done, leaving the value it finished with.
 pub fn delegate(mut vm: js.Vm, end: u32, pc: u32) -> bool fails { js.Error } {
-    assert false
+    let r = vm.at(end - 2)
+    assert js.protocol.is_user(vm, r)
+    let state = state_of(vm, r)
+    if state == USER_OPENING || state == USER_GETTING_NEXT {
+        if js.protocol.settle_opening(mut vm, end, r)? { return true }
+        vm.put(end - 1, js.UNDEFINED)
+    }
+    if state_of(vm, r) == USER_READY { return delegate_call(mut vm, end, r, pc)? }
+    delegate_result(mut vm, end, r, pc)?
+}
+
+fn delegate_call(mut vm: js.Vm, end: u32, r: js.Value, pc: u32) -> bool fails { js.Error } {
+    let mode = vm.obj(r).b
+    let received = vm.at(end - 1)
+    let it = vm.obj(r).value
+    let m = match mode {
+        0 => {
+            let a = vm.obj(r).a
+            if a == 0 { js.UNDEFINED } else { js.Value.object(a) }
+        },
+        1 => match vm.lookup(it, vm.realm.str_return)? {
+            .Value(v) => v,
+            _ => helper(mut vm, "delegateReturn")?,
+        },
+        _ => throw_method(mut vm, it, r)?,
+    }
+    if mode == 1 && m.is_nullish() {
+        set_state(mut vm, r, USER_DONE)
+        drop_handler(mut vm, end - 2)
+        return return_from(mut vm, end, received)
+    }
+    if !vm.is_callable(m) { fail refuse(mut vm, r, "not a function") }
+    set_state(mut vm, r, USER_STEPPING)
+    let called = match gen_method(vm, m) {
+        .Some(gen_mode) => {
+            // The engine lists a generator method that `yield*` calls in stack traces.
+            let at = js.generator.Return { sp: end - 1, next: pc, listed: true }
+            try js.generator.resume_gen(mut vm, it, gen_mode, received, at, 0)
+        },
+        .None => try js.run.invoke(mut vm, m, it, [received], end - 1, pc, 0),
+    }
+    match called {
+        .Ok(_) => true,
+        .Err(e) => {
+            if retries(e) { set_state(mut vm, r, USER_READY) }
+            fail e
+        },
+    }
+}
+
+/// A missing throw method closes the iterator before the TypeError. Without a close method the
+/// error belongs to the delegating frame itself.
+fn throw_method(mut vm: js.Vm, it: js.Value, r: js.Value) -> js.Value fails { js.Error } {
+    let k = vm.key("throw")?
+    if vm.lookup(it, k)? is .Value(v) {
+        if !v.is_nullish() { return v }
+        if vm.lookup(it, vm.realm.str_return)? is .Value(c) {
+            if c.is_nullish() { fail refuse(mut vm, r, "iterator does not have a throw method") }
+        }
+    }
+    helper(mut vm, "delegateThrow")?
+}
+
+/// The generator method that `m` is, if it is one.
+fn gen_method(vm: js.Vm, m: js.Value) -> Option<js.generator.Mode> {
+    let o = vm.obj(m)
+    if o.class != .Native { return .None }
+    match o.a {
+        js.id.SPECIAL_GEN_NEXT => .Some(.Next),
+        js.id.SPECIAL_GEN_RETURN => .Some(.Return),
+        js.id.SPECIAL_GEN_THROW => .Some(.Throw),
+        _ => .None,
+    }
+}
+
+fn delegate_result(mut vm: js.Vm, end: u32, r: js.Value, pc: u32) -> bool fails { js.Error } {
+    let o = vm.obj(r)
+    let state = o.c
+    let slot = vm.at(end - 1)
+    let res = if state == USER_STEPPING { slot } else { js.Value.object(o.b) }
+    if !res.is_object() { fail refuse(mut vm, r, "not an object") }
+    // A getter needs `b` for its receiver, so its continuation encodes the return mode.
+    let returning = if state == USER_STEPPING { o.b == 1 } else { state == RETURNING_DONE || state == RETURNING_VALUE }
+    let got_value = state == USER_GETTING_VALUE || state == RETURNING_VALUE
+    let done_state = if returning { RETURNING_DONE } else { USER_GETTING_DONE }
+    let done = if got_value { js.TRUE } else { slot }
+    if state == USER_STEPPING {
+        let read = read_or_call(mut vm, end, r, res, "done", pc, done_state)?
+        let .Some(x) = read else { return true }
+        done = x
+    }
+    if !vm.to_bool(done) {
+        vm.put(end - 1, res)
+        match try js.generator.yield_raw(mut vm, pc, r, USER_READY) {
+            .Ok(_) => {},
+            .Err(e) => {
+                vm.put(end - 1, slot)
+                fail e
+            },
+        }
+        drop_result(mut vm, r)
+        return true
+    }
+    set_state(mut vm, r, USER_STEPPING)
+    let v = slot
+    if !got_value {
+        let value_state = if returning { RETURNING_VALUE } else { USER_GETTING_VALUE }
+        match try read_or_call(mut vm, end, r, res, "value", pc, value_state) {
+            .Ok(.Some(x)) => v = x,
+            .Ok(.None) => return true,
+            .Err(e) => {
+                set_state(mut vm, r, state)
+                fail e
+            },
+        }
+    }
+    drop_result(mut vm, r)
+    set_state(mut vm, r, USER_DONE)
+    drop_handler(mut vm, end - 2)
+    if returning { return return_from(mut vm, end, v) }
+    vm.put(end - 2, v)
+    vm.sp = end - 1
     false
+}
+
+/// Returns `v` from the generator, through its `finally` blocks, from its final `ret`.
+fn return_from(mut vm: js.Vm, end: u32, v: js.Value) -> bool {
+    vm.put(end - 2, v)
+    vm.sp = end - 1
+    let pc = js.generator.final_ret(vm)
+    vm.set_pc(pc)
+    true
 }

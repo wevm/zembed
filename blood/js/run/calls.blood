@@ -1,0 +1,650 @@
+// The call, construct, return, await, and throw paths of src/run.zig at 6818f0cd.
+namespace js.run
+
+/// The longest chain of bound functions an accessor or iterator call unwraps.
+const MAX_BOUND_DEPTH: u32 = 64
+/// The collections one abrupt settlement may run: each but the first grows the heap.
+const MAX_SETTLE_ATTEMPTS: u32 = 32
+
+/// Whether an instruction that failed with `e` runs again, so a caller undoes what it changed.
+@inline
+priv fn retries(e: js.Error) -> bool { e == .NeedGc || e == .NeedJs }
+
+/// Calls the function at stack index `fn_at`. The arguments follow the callee register. The result
+/// replaces the receiver or callee.
+pub fn call(mut vm: js.Vm, fn_at: u32, argc: u32, has_this: bool, is_new: bool, next: u32) fails { js.Error } {
+    assert fn_at + 1 + argc == vm.sp
+    let ret_sp = if has_this { fn_at - 1 } else { fn_at }
+    let callee = vm.at(fn_at)
+    let this = if has_this { vm.at(ret_sp) } else { js.UNDEFINED }
+    if !vm.is_callable(callee) {
+        // The engine names a constructor only when the callee is an object.
+        fail vm.throw_type(if is_new && callee.is_object() { "not a constructor" } else { "not a function" })
+    }
+    if !is_new && vm.obj(callee).class == .Proxy { callee = untrapped(vm, callee) }
+    let o = vm.obj(callee)
+    if o.class == .Native {
+        js.builtins.call_native(mut vm, callee, this, ret_sp, fn_at + 1, argc, is_new, next)?
+        return
+    }
+    if o.class == .Proxy {
+        call_proxy(mut vm, callee, this, ret_sp, fn_at + 1, argc, is_new, next)?
+        return
+    }
+    if is_new {
+        js.run.construct(mut vm, callee, callee, .None, ret_sp, fn_at + 1, argc, next)?
+        return
+    }
+    let parent = vm.frame()
+    let class_code = vm.heap.code_flags(o.a) & js.CODE_CLASS != 0
+    let excluded = js.CODE_ASYNC | js.CODE_GENERATOR | js.CODE_ASYNC_GEN | js.CODE_SLOPPY_THIS | js.CODE_SLOPPY | js.CODE_GLOBAL_THIS
+    let tail = false
+    if vm.fp >= 32 && parent.flags == 0 && parent.handlers == vm.nh && !class_code && vm.heap.code_flags(parent.code) & excluded == 0 {
+        let at = current(mut vm)
+        tail = returns_call(vm, at, next)
+    }
+    js.run.enter(mut vm, callee, this, ret_sp, fn_at + 1, argc, 0)?
+    // Only move slots after entry succeeds. A collection retries the original call.
+    if tail {
+        let child = vm.frame()
+        let n = vm.sp - child.base
+        assert parent.base <= child.base
+        vm.move_slots(parent.base, child.base, n)
+        child.base = parent.base
+        child.ret_sp = parent.ret_sp
+        vm.frames[(vm.fp - 2).to_u64()] = child
+        vm.sp = parent.base + n
+        vm.fp -= 1
+        return
+    }
+    let caller = (vm.fp - 2).to_u64()
+    let pc = vm.frames[caller].pc
+    vm.frames[caller].pc = next
+    // The engine throws this inside the constructor's frame, so its stack names the class.
+    if class_code {
+        let previous = vm.realm.active
+        vm.select_realm(o.pad2)
+        let e = vm.throw_type("class constructors must be invoked with 'new'")
+        if e == .NeedGc {
+            // Retry the call, never the constructor body. Entry left the arguments intact.
+            vm.fp -= 1
+            vm.sp = fn_at + 1 + argc
+            vm.frames[caller].pc = pc
+        }
+        vm.select_realm(previous)
+        fail e
+    }
+}
+
+/// Whether the code at `next` returns at once. Conditional expressions can end a tail call with a
+/// jump to the common return.
+priv fn returns_call(vm: js.Vm, at: Regs, next: u32) -> bool {
+    let pc = next.to_u64()
+    while pc < at.len {
+        let b = vm.heap.bytes[at.code + pc]
+        if b != js.Op.Jump.byte() { return b == js.Op.Ret.byte() }
+        let delta = i32_at(vm, at.code + pc + 1)
+        if delta < 0 { return false }
+        pc += 5 + delta.to_u64()
+    }
+    false
+}
+
+/// The closure a call of proxy `p` reaches through proxies whose handlers lack `apply`, as [[Call]]
+/// calls the target when the trap is undefined (ECMA-262 10.5.12), or `p` itself. A revoked proxy,
+/// a handler that `proxyCall` must read, or a native target keeps `p`, since a native such as
+/// `eval` must not see a direct call. The check runs no JavaScript.
+priv fn untrapped(vm: js.Vm, p: js.Value) -> js.Value {
+    let callee = p
+    // A chain of more than 64 proxies takes `proxyCall`, whose nesting the stack bounds.
+    for depth: u32 in 0..=64 {
+        let o = vm.obj(callee)
+        if o.class == .Closure { return callee }
+        if depth == 64 || o.class != .Proxy || o.a == 0 || !lacks_apply(vm, o.b) { return p }
+        callee = js.Value.object(o.a)
+    }
+    p
+}
+
+/// Whether `handler` and its prototypes are ordinary objects without an own `apply`. Any `apply`,
+/// even one holding undefined, and any exotic object return false.
+priv fn lacks_apply(vm: js.Vm, handler: u32) -> bool {
+    assert handler != 0
+    let at = handler
+    let depth: u32 = 0
+    while at != 0 {
+        if depth == js.MAX_CHAIN { return false }
+        depth += 1
+        let o = vm.heap.obj(at)
+        if o.class != .Plain { return false }
+        for i: u32 in 0..vm.prop_count(at) {
+            let p = vm.heap.prop(o.props, i)
+            if p.flags & js.PROP_PRIVATE != 0 { continue }
+            if vm.heap.str_is(p.key, "apply") { return false }
+        }
+        at = o.proto
+    }
+    true
+}
+
+/// A new array of the `n` stack slots from `at`.
+priv fn argument_list(mut vm: js.Vm, at: u32, n: u32) -> js.Value fails { js.Error } {
+    let list = vm.new_array(n)?
+    vm.store_slots(vm.obj(list).a, 0, at, n)
+    list
+}
+
+/// Function `name` of `builtins.js`.
+priv fn slow_function(mut vm: js.Vm, name: [u8]) -> js.Value fails { js.Error } {
+    let k = vm.key(name)?
+    vm.get_prop(js.Value.object(vm.realm.js), k)?
+}
+
+/// Calls or constructs proxy `p` through `builtins.js`'s `proxyCall` or `proxyConstruct`, with its
+/// `argc` arguments, which start at stack index `args`, as an array.
+priv fn call_proxy(mut vm: js.Vm, p: js.Value, this: js.Value, ret_sp: u32, args: u32, argc: u32, is_new: bool, next: u32) fails { js.Error } {
+    let list = argument_list(mut vm, args, argc)?
+    let f = slow_function(mut vm, if is_new { "proxyConstruct" } else { "proxyCall" })?
+    let call_args: [js.Value; 3] = if is_new { [p, list, p] } else { [p, this, list] }
+    js.run.invoke(mut vm, f, js.UNDEFINED, call_args, ret_sp, next, 0)?
+}
+
+/// `new callee(args)` for a closure, with `new_target` naming the prototype of a base class's
+/// object. The `argc` arguments start at stack index `args`, and the result lands at `ret_sp`. It
+/// allocates before it pushes a frame, so a collection can run the instruction again.
+pub fn construct(mut vm: js.Vm, callee: js.Value, new_target: js.Value, prototype: Option<js.Value>, ret_sp: u32, args: u32, argc: u32, next: u32) fails { js.Error } {
+    let o = vm.obj(callee)
+    let flags = vm.heap.code_flags(o.a)
+    if !js.is_constructor_code(flags) {
+        if flags & js.CODE_NAMED == 0 { fail vm.throw_type("not a constructor") }
+        fail vm.throw_key("", vm.heap.code(o.a).name, " is not a constructor")
+    }
+    let derived = flags & js.CODE_DERIVED != 0
+    let this = js.HOLE
+    if derived {
+        if flags & js.CODE_SHARED_THIS != 0 { this = js.ops.new_box(mut vm, js.HOLE)? }
+    } else {
+        let proto = match prototype {
+            .Some(p) => p,
+            .None => {
+                let k = vm.key("prototype")?
+                vm.get_prop(new_target, k)?
+            },
+        }
+        let parent = if proto.is_object() { proto.payload() } else { default_parent(mut vm, new_target)? }
+        this = vm.new_object(parent, .Plain)?
+    }
+    js.run.enter(mut vm, callee, this, ret_sp, args, argc, js.FRAME_CONSTRUCT)?
+    let top = vm.top_frame()
+    vm.frames[top].new_target = new_target
+    vm.frames[top - 1].pc = next
+    if derived || o.d == 0 { return }
+    let sp = vm.sp
+    js.run.enter(mut vm, js.Value.object(o.d), this, sp, sp, 0, js.FRAME_DISCARD)?
+}
+
+/// `Object.prototype` of the realm `new_target` belongs to.
+priv fn default_parent(mut vm: js.Vm, new_target: js.Value) -> u32 fails { js.Error } {
+    let previous = vm.realm.active
+    let home = js.natives.function_realm(mut vm, new_target)?
+    vm.select_realm(home)
+    let parent = vm.realm.object
+    vm.select_realm(previous)
+    parent
+}
+
+/// Calls `callee` on `receiver` with `list`, at most four values, its result landing at stack index
+/// `ret_sp` unless `flags` holds `FRAME_DISCARD`, and the caller resuming at `next`. For getters
+/// and setters.
+pub fn invoke(mut vm: js.Vm, callee: js.Value, receiver: js.Value, list: [js.Value], ret_sp: u32, next: u32, flags: u8) fails { js.Error } {
+    let n = list.len().to_u32()
+    assert n <= 4
+    let f = callee
+    let this = receiver
+    let args: [js.Value; 4] = [js.UNDEFINED; 4]
+    for i in 0..list.len() { args[i] = list[i] }
+    // A bound function calls its target with its own `this` and its arguments first.
+    let depth: u32 = 0
+    while vm.is_class(f, .Native) && vm.obj(f).a == js.id.SPECIAL_BOUND {
+        if depth >= MAX_BOUND_DEPTH { fail vm.throw_range(js.TOO_DEEP) }
+        depth += 1
+        let data = vm.obj(vm.obj(f).value)
+        let bound = data.buffered() - 2
+        if bound + n > 4 { fail vm.throw_range("too many arguments") }
+        let i = n
+        while i > 0 {
+            i -= 1
+            args[(bound + i).to_u64()] = args[i.to_u64()]
+        }
+        for j: u32 in 0..bound { args[j.to_u64()] = vm.heap.value_at(data.a, 2 + j) }
+        n += bound
+        f = vm.heap.value_at(data.a, 0)
+        this = vm.heap.value_at(data.a, 1)
+    }
+    if vm.obj(f).class == .Native {
+        let id = vm.obj(f).a
+        if id == js.id.SPECIAL_GEN_NEXT || id == js.id.SPECIAL_GEN_RETURN || id == js.id.SPECIAL_GEN_THROW {
+            let mode: js.generator.Mode = if id == js.id.SPECIAL_GEN_NEXT {
+                .Next
+            } else if id == js.id.SPECIAL_GEN_RETURN {
+                .Return
+            } else {
+                .Throw
+            }
+            let x = if n > 0 { args[0] } else { js.UNDEFINED }
+            let at = js.generator.Return { sp: ret_sp, next, listed: false }
+            js.generator.resume_gen(mut vm, this, mode, x, at, flags)?
+            return
+        }
+        let spilled = vm.spilled
+        let range = vm.spill(args[..n.to_u64()])
+        let called = try js.builtins.invoke_native(mut vm, f, this, range)
+        vm.spilled = spilled
+        match called {
+            .Ok(r) => {
+                // A native that asked for its slow path runs that JavaScript function in its place.
+                if vm.redirect == js.UNDEFINED {
+                    vm.sp = ret_sp
+                    if flags & js.FRAME_DISCARD == 0 { vm.land(ret_sp, r) }
+                    vm.set_pc(next)
+                    return
+                }
+            },
+            .Err(e) => fail e,
+        }
+        f = vm.redirect
+        vm.redirect = js.UNDEFINED
+        assert vm.is_class(f, .Closure)
+    }
+    if ret_sp + n + 16 >= vm.stack_len { fail vm.throw_range(js.TOO_DEEP) }
+    let saved: [js.Value; 4] = [js.UNDEFINED; 4]
+    let sp = vm.sp
+    for i: u32 in 0..n {
+        saved[i.to_u64()] = vm.at(ret_sp + i)
+        vm.put(ret_sp + i, args[i.to_u64()])
+    }
+    vm.sp = ret_sp + n
+    // A frame that needs a collection runs the caller's instruction again, which reads the slots
+    // the arguments took.
+    match try js.run.enter(mut vm, f, this, ret_sp, ret_sp, n, flags) {
+        .Ok(_) => {},
+        .Err(e) => {
+            if retries(e) {
+                for i: u32 in 0..n { vm.put(ret_sp + i, saved[i.to_u64()]) }
+                vm.sp = sp
+            }
+            fail e
+        },
+    }
+    vm.frames[(vm.fp - 2).to_u64()].pc = next
+}
+
+/// Pushes a frame for closure `callee` whose `argc` arguments start at stack index `args`.
+pub fn enter(mut vm: js.Vm, callee: js.Value, this: js.Value, ret_sp: u32, args: u32, argc: u32, flags: u8) fails { js.Error } {
+    let target = callee
+    let self_value = this
+    let n = argc
+    if vm.obj(callee).class == .Proxy {
+        // A callback or a getter reaches a callable proxy here: `builtins.js`'s `proxyCall` runs
+        // in its place, on its arguments rewritten as `[p, this, list]`.
+        target = wrap_proxy(mut vm, callee, this, args, argc, flags)?
+        self_value = js.UNDEFINED
+        n = 3
+    }
+    let previous = vm.realm.active
+    vm.select_realm(vm.obj(target).pad2)
+    let entered = try enter_closure(mut vm, target, self_value, ret_sp, args, n, flags)
+    vm.select_realm(previous)
+    if entered is .Err(e) { fail e }
+}
+
+priv fn wrap_proxy(mut vm: js.Vm, p: js.Value, this: js.Value, args: u32, argc: u32, flags: u8) -> js.Value fails { js.Error } {
+    assert flags & js.FRAME_CONSTRUCT == 0
+    if args + 3 >= vm.stack_len { fail vm.throw_range(js.TOO_DEEP) }
+    let list = argument_list(mut vm, args, argc)?
+    let f = slow_function(mut vm, "proxyCall")?
+    vm.put(args, p)
+    vm.put(args + 1, this)
+    vm.put(args + 2, list)
+    vm.sp = args + 3
+    f
+}
+
+priv fn enter_closure(mut vm: js.Vm, callee: js.Value, this: js.Value, ret_sp: u32, args: u32, argc: u32, flags: u8) fails { js.Error } {
+    let code = vm.obj(callee).a
+    let c = vm.heap.code(code)
+    let nslots = c.nslots.to_u32()
+    let nparams = c.nparams.to_u32()
+    if vm.fp.to_u64() >= vm.frames.len() || args + nslots + c.stack + 16 >= vm.stack_len {
+        fail vm.throw_range(js.TOO_DEEP)
+    }
+    let bound_this = bind_this(mut vm, c.flags, this)?
+    let rest = js.UNDEFINED
+    if c.flags & js.CODE_REST != 0 {
+        let first = nparams - 1
+        rest = argument_list(mut vm, args + first, if argc > first { argc - first } else { 0 })?
+    }
+    let args_obj = js.UNDEFINED
+    if c.flags & (js.CODE_ARGUMENTS | js.CODE_SLOPPY_THIS) != 0 {
+        args_obj = js.builtins.arguments_object(mut vm, js.Args { at: args, n: argc })?
+    }
+    let promise_at: u32 = 0
+    if c.flags & js.CODE_ASYNC != 0 {
+        let p = js.promise.create(mut vm)?
+        promise_at = p.payload()
+    }
+    let derived = if flags & (js.FRAME_JOB | js.FRAME_EXECUTOR) != 0 { vm.pending_derived } else { 0 }
+    let i = argc
+    while i < nslots {
+        vm.put(args + i, if i < nparams { js.UNDEFINED } else { js.HOLE })
+        i += 1
+    }
+    vm.sp = args + nslots
+    vm.frames[vm.fp.to_u64()] = js.Frame {
+        closure: callee.payload(),
+        code,
+        pc: 0,
+        base: args,
+        ret_sp,
+        this: bound_this,
+        rest,
+        promise: promise_at,
+        derived,
+        handlers: vm.nh,
+        via: vm.via,
+        args: args_obj,
+        flags,
+        ..js.EMPTY_FRAME
+    }
+    vm.fp += 1
+}
+
+/// The `this` a frame of code with `flags` binds. A dynamic function in sloppy mode binds a nullish
+/// `this` to the global object and a primitive one to its box (ECMA-262 10.2.1.2,
+/// OrdinaryCallBindThis).
+priv fn bind_this(mut vm: js.Vm, flags: u16, this: js.Value) -> js.Value fails { js.Error } {
+    if flags & (js.CODE_GLOBAL_THIS | js.CODE_EVAL | js.CODE_SLOPPY_THIS) == 0 { return this }
+    if flags & js.CODE_GLOBAL_THIS != 0 { return js.Value.object(vm.realm.global) }
+    if flags & js.CODE_EVAL != 0 { return vm.frame().this }
+    if this.is_object() || this == js.HOLE { return this }
+    if this.is_nullish() { return js.Value.object(vm.realm.global) }
+    vm.box(this)?
+}
+
+priv fn call_spread(mut vm: js.Vm, end: u32, is_new: bool, next: u32) fails { js.Error } {
+    let list = vm.at(end - 1)
+    let o = vm.obj(list)
+    let n = o.b
+    if end + n + 16 >= vm.stack_len { fail vm.throw_range(js.TOO_DEEP) }
+    assert o.buffered() == n
+    vm.load_slots(end - 1, o.a, 0, n)
+    vm.sp = end - 1 + n
+    // A call that needs a collection runs this instruction again, which reads the list.
+    match try js.run.call(mut vm, end - 2, n, !is_new, is_new, next) {
+        .Ok(_) => {},
+        .Err(e) => {
+            if retries(e) {
+                vm.put(end - 1, list)
+                vm.sp = end
+            }
+            fail e
+        },
+    }
+}
+
+/// Returns `value` from the current frame, through any `finally` blocks of the frame.
+pub fn do_return(mut vm: js.Vm, value: js.Value) fails { js.Error } {
+    let f = vm.frame()
+    while find_finally(vm, f.handlers) is .Some(h) {
+        let handler = vm.handlers[h.to_u64()]
+        if handler.kind == .Iter {
+            if close_on_return(mut vm, h)? { return }
+            continue
+        }
+        vm.nh = h
+        vm.put(handler.sp, value)
+        vm.land(handler.sp + 1, js.Value.of_u32(2))
+        vm.set_pc(handler.pc)
+        return
+    }
+    let is_generator = f.flags & js.FRAME_GENERATOR != 0
+    let result = if is_generator { js.generator.complete(mut vm, value)? } else { value }
+    if f.flags & js.FRAME_RETHROW != 0 {
+        // An iterator's `return` ran while an exception unwound: the exception goes on.
+        js.run.finish_frame(mut vm, result)
+        let e = js.run.take_exception(mut vm)
+        fail vm.throw_value(e)
+    }
+    if is_generator {
+        js.run.finish_frame(mut vm, result)
+        return
+    }
+    let completion = value
+    if js.run.is_async(vm, f) {
+        completion = js.Value.object(f.promise)
+        js.promise.resolve(mut vm, completion, value)?
+    }
+    if f.derived != 0 && f.flags & js.FRAME_JOB != 0 {
+        js.promise.resolve(mut vm, js.Value.object(f.derived), completion)?
+    }
+    // A constructor's result is the object it returned, or else its `this`.
+    if f.flags & js.FRAME_CONSTRUCT != 0 && !value.is_object() {
+        let receiver = constructed(mut vm, f, value)?
+        js.run.finish_frame(mut vm, receiver)
+        return
+    }
+    js.run.finish_frame(mut vm, value)
+}
+
+/// The object that constructor frame `f` made, when its body returned no object.
+priv fn constructed(mut vm: js.Vm, f: js.Frame, value: js.Value) -> js.Value fails { js.Error } {
+    let flags = if f.code != 0 { vm.heap.code_flags(f.code) } else { 0 }
+    let derived = flags & js.CODE_DERIVED != 0
+    // Constructor result checks occur outside the body's catch clauses.
+    vm.nh = f.handlers
+    if derived {
+        let caller = if vm.fp > 1 { vm.frames[(vm.fp - 2).to_u64()].closure } else { 0 }
+        vm.select_realm(if caller == 0 { 0 } else { vm.heap.obj(caller).pad2 })
+        if value != js.UNDEFINED {
+            fail vm.throw_type("derived class constructor must return an object or undefined")
+        }
+    }
+    let shared = derived && flags & js.CODE_SHARED_THIS != 0
+    let receiver = if shared { vm.obj(f.this).value } else { f.this }
+    if receiver == js.HOLE { fail vm.throw_error(vm.realm.reference_error, "this is not initialized") }
+    receiver
+}
+
+pub fn is_async(vm: js.Vm, f: js.Frame) -> bool { f.code != 0 && vm.heap.code_flags(f.code) & js.CODE_ASYNC != 0 }
+
+/// The index of the innermost handler from `first` on that a `return` runs: a `finally`, or an
+/// iterator to close.
+priv fn find_finally(vm: js.Vm, first: u32) -> Option<u32> {
+    let h = vm.nh
+    while h > first {
+        h -= 1
+        if vm.handlers[h.to_u64()].kind != .Catch { return .Some(h) }
+    }
+    .None
+}
+
+/// The close call returns to the same pc. This keeps its completion registers in place, even when
+/// another iterator or a pending finally separates them from the record.
+priv fn close_on_return(mut vm: js.Vm, h: u32) -> bool fails { js.Error } {
+    let handler = vm.handlers[h.to_u64()]
+    let m = js.protocol.return_method(mut vm, handler.sp)?
+    vm.nh = h
+    if m == js.UNDEFINED { return false }
+    assert vm.sp > handler.sp + 2
+    match try js.protocol.close_for_return(mut vm, handler.sp, m, vm.frame().pc) {
+        .Ok(_) => true,
+        .Err(e) => {
+            if retries(e) { vm.nh = h + 1 }
+            fail e
+        },
+    }
+}
+
+/// Pops the current frame and delivers its completion `value` to whoever entered it.
+pub fn finish_frame(mut vm: js.Vm, value: js.Value) {
+    let f = vm.frame()
+    finish_quiet(mut vm)
+    if f.flags & (js.FRAME_JOB | js.FRAME_DISCARD) != 0 { return }
+    if f.flags & js.FRAME_EXECUTOR != 0 {
+        vm.land(f.ret_sp, js.Value.object(f.derived))
+        return
+    }
+    if js.run.is_async(vm, f) {
+        if f.flags & js.FRAME_RESUMED == 0 { vm.land(f.ret_sp, js.Value.object(f.promise)) }
+        return
+    }
+    vm.land(f.ret_sp, value)
+}
+
+/// Pops the current frame without a completion.
+priv fn finish_quiet(mut vm: js.Vm) {
+    let f = vm.frame()
+    vm.nh = f.handlers
+    vm.sp = f.ret_sp
+    vm.fp -= 1
+}
+
+/// The exception that the iterator close call saved in the register immediately below its return
+/// destination.
+pub fn take_exception(mut vm: js.Vm) -> js.Value {
+    assert vm.sp > 0
+    vm.sp -= 1
+    vm.at(vm.sp)
+}
+
+priv fn finally_end(mut vm: js.Vm, end: u32, next: u32) fails { js.Error } {
+    let kind = vm.at(end - 1).as_number()
+    let value = vm.at(end - 2)
+    if kind == 2.0 {
+        js.run.do_return(mut vm, value)?
+        return
+    }
+    vm.sp = end - 2
+    vm.set_pc(if kind == 0.0 || kind == 1.0 { next } else { value.as_number().to_u32() })
+    if kind == 1.0 { fail vm.throw_value(value) }
+}
+
+/// `await`: the result replaces the awaited value in the same register.
+priv fn do_await(mut vm: js.Vm, dst: u32, next: u32) fails { js.Error } {
+    if settled_now(vm, vm.at(dst)) is .Some(v) {
+        vm.put(dst, v)
+        vm.set_pc(next)
+        return
+    }
+    let awaited = js.promise.to_promise(mut vm, vm.at(dst))?
+    // Adoption may already have queued a call to `then`. A collection during suspension must retry
+    // with that promise instead of adopting the original value again.
+    vm.put(dst, awaited)
+    let activation = js.frames.suspend_frame(mut vm, vm.frame(), next, dst)?
+    js.promise.add_reaction(mut vm, awaited, js.UNDEFINED, js.UNDEFINED, activation, 1)?
+    let fresh = vm.frame()
+    // A job's handler that awaits completes the job with its promise now.
+    if fresh.derived != 0 && fresh.flags & js.FRAME_JOB != 0 {
+        js.promise.resolve(mut vm, js.Value.object(fresh.derived), js.Value.object(fresh.promise))?
+    }
+    js.run.finish_frame(mut vm, js.UNDEFINED)
+}
+
+/// The value an `await` of `v` resumes with at once, or `.None` when it must suspend. A frame that a
+/// job resumed is the only frame on the stack, so its suspension returns to `run_jobs`. With the
+/// queue empty, the job that resumes it would be the next one to run, and no other code runs
+/// between. A fulfilled promise or a primitive resumes with its value then, so the frame continues
+/// without the activation, the reaction, and the job (ECMA-262 27.7.5.3 Await).
+priv fn settled_now(vm: js.Vm, v: js.Value) -> Option<js.Value> {
+    if vm.fp != 1 || vm.frames[0].flags != js.FRAME_RESUMED || vm.frames[0].derived != 0 { return .None }
+    if vm.job_head != vm.job_len { return .None }
+    if !v.is_object() { return .Some(v) }
+    let o = vm.obj(v)
+    if o.class != .Promise || o.b != 1 { return .None }
+    assert o.value != js.HOLE
+    .Some(o.value)
+}
+
+/// Unwinds to the innermost handler for `Vm.exception`. Returns a status when the exception leaves
+/// the floor's frames.
+pub fn unwind(mut vm: js.Vm, floor: u32) -> Option<js.Status> {
+    let exception = vm.exception
+    if exception.is_object() && exception.payload() == vm.realm.exit_mark {
+        vm.exited = true
+        while vm.fp > floor { finish_quiet(mut vm) }
+        return .Some(.Exited)
+    }
+    while vm.fp > floor {
+        let f = vm.frame()
+        if vm.nh > f.handlers {
+            vm.nh -= 1
+            let h = vm.handlers[vm.nh.to_u64()]
+            if h.kind == .Iter {
+                if js.protocol.close_for_throw(mut vm, h.sp, exception) { return .None }
+                continue
+            }
+            vm.land(h.sp, exception)
+            if h.kind == .Finally { vm.land(h.sp + 1, js.Value.of_u32(1)) }
+            vm.set_pc(h.pc)
+            return .None
+        }
+        if f.flags & js.FRAME_GENERATOR != 0 { js.generator.abandon(mut vm) }
+        if f.flags & js.FRAME_RETHROW != 0 {
+            // The iterator's `return` threw: the exception it interrupted wins.
+            finish_quiet(mut vm)
+            exception = js.run.take_exception(mut vm)
+            vm.exception = exception
+            continue
+        }
+        if settle_abrupt(mut vm, exception) { return .None }
+        finish_quiet(mut vm)
+        if f.flags & js.FRAME_HOST != 0 { return .Some(.Threw) }
+    }
+    .Some(.Threw)
+}
+
+/// Ends a frame that threw where a promise takes the exception: an async function, a job, or a
+/// promise executor. Returns whether it did.
+priv fn settle_abrupt(mut vm: js.Vm, exception: js.Value) -> bool {
+    let f = vm.frame()
+    let is_async = js.run.is_async(vm, f)
+    let settles = f.flags & (js.FRAME_JOB | js.FRAME_EXECUTOR) != 0 && f.derived != 0
+    if !is_async && !settles { return false }
+    // A rejection whose jobs need a collection collects and runs again, as an instruction does:
+    // skipped, it would leave the code that awaits the promise pending with an empty queue. The
+    // frame and `Vm.exception` keep both promises and the exception through the collection, which
+    // may move them. Only a rejection that still cannot allocate after a collection, or past the
+    // heap's growth, lets the exception keep unwinding.
+    vm.exception = exception
+    let retry = js.gc.Retry {}
+    for attempt in 0..MAX_SETTLE_ATTEMPTS {
+        match try reject_abrupt(mut vm, is_async, settles) {
+            .Ok(_) => {
+                js.run.finish_frame(mut vm, js.UNDEFINED)
+                return true
+            },
+            .Err(e) => {
+                if e != .NeedGc { return false }
+                let room = retry.round(mut vm)
+                if !room && attempt > 0 { return false }
+            },
+        }
+    }
+    false
+}
+
+/// Rejects the promise a frame that threw settles with `Vm.exception`. Each step allocates its jobs
+/// before it settles, and a settled promise ignores a second settlement, so a step that failed runs
+/// again whole.
+priv fn reject_abrupt(mut vm: js.Vm, is_async: bool, settles: bool) fails { js.Error } {
+    let f = vm.frame()
+    let exception = vm.exception
+    if is_async {
+        js.promise.reject(mut vm, js.Value.object(f.promise), exception)?
+        if settles && f.flags & js.FRAME_JOB != 0 {
+            js.promise.resolve(mut vm, js.Value.object(f.derived), js.Value.object(f.promise))?
+        }
+    } else if !js.promise.executor_resolved(vm, js.Value.object(f.derived)) {
+        js.promise.reject(mut vm, js.Value.object(f.derived), exception)?
+    }
+}

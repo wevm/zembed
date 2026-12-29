@@ -516,9 +516,7 @@ priv fn from_primitive(mut vm: js.Vm, p: js.Value, message: [u8]) -> js.Value fa
     if p.is_string() {
         let s = p.payload()
         // The scratch cell of a narrow string's units keeps the heap top equal to Zig's.
-        if !vm.heap.is_wide(s) {
-            let _ = vm.heap.raw_cell(js.RAW_BYTES, std.num.max(vm.heap.str_len(s), 1) * 2)?
-        }
+        vm.widen_units(s)?
         if parse(mut vm, s)? is .Some(v) { return v }
         let proto = vm.realm.syntax_error
         fail vm.throw_error(proto, "invalid BigInt literal")

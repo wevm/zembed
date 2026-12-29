@@ -1,0 +1,163 @@
+// The native calls that `fast` of src/run.zig at 6818f0cd makes without leaving dispatch.
+namespace js.run
+
+/// Runs the `Call` or `CallMethod` of native `callee` at `at.ip`, whose arguments end at stack index
+/// `sp`. Each special case commits its result and its fuel together, after the last operation that
+/// can fail.
+@inline(never)
+priv fn fast_native(mut vm: js.Vm, at: Regs, op: js.Op, sp: u32, callee: js.Value, this: js.Value, mut memo: Memo) -> Went {
+    let method = op == .CallMethod
+    let argc = vm.heap.bytes[at.ip + 1].to_u32()
+    let args = sp - argc
+    let ret_sp = if method { args - 2 } else { args - 1 }
+    let id = vm.obj(callee).a
+    if quiet(vm) {
+        let whole = vm.heap.inject == 0
+        if whole && method && this.is_object() && vm.is_class(this, .Map) {
+            match id {
+                js.id.MAP_PROTOTYPE_SET | js.id.MAP_PROTOTYPE_GET | js.id.MAP_PROTOTYPE_HAS | js.id.MAP_PROTOTYPE_DELETE => {
+                    let .Ok(v) = try js.builtins.run_native(mut vm, id, this, js.Args { at: args, n: argc }) else { return .Miss }
+                    return landed(mut vm, ret_sp, v)
+                },
+                _ => {},
+            }
+        }
+        match id {
+            // A primitive has no thenable lookup. Keep the promise allocation and fuel.
+            js.id.PROMISE_RESOLVE => {
+                if whole && method && argc == 1 && !vm.at(args).is_object() && vm.is_class(this, .Native) && vm.obj(this).a == js.id.PROMISE {
+                    let x = vm.at(args)
+                    let .Ok(p) = try js.promise.to_promise(mut vm, x) else { return .Miss }
+                    return landed(mut vm, ret_sp, p)
+                }
+            },
+            js.id.INTRINSICS_CREATE_DATA => {
+                if whole && argc == 3 && create_index(vm, vm.at(args), vm.at(args + 1)) {
+                    let i = vm.at(args + 1).as_number().to_u32()
+                    // Filling the last hole restores dense methods and their fuel cost.
+                    let .Ok(_) = try vm.set_index(vm.at(args), i, vm.at(args + 2)) else { return .Miss }
+                    return landed(mut vm, ret_sp, js.TRUE)
+                }
+            },
+            js.id.ARRAY_PROTOTYPE_SLICE => {
+                if whole && method {
+                    for i: u32 in 0..std.num.min(argc, 2) {
+                        let v = vm.at(args + i)
+                        if !v.is_number() && v != js.UNDEFINED { return .Miss }
+                    }
+                    let .Ok(.Some(v)) = try js.natives.dense_slice(mut vm, this, js.Args { at: args, n: argc }) else { return .Miss }
+                    return landed(mut vm, ret_sp, v)
+                }
+            },
+            js.id.ARRAY_PROTOTYPE_POP => {
+                if method && own_array(vm, this) != 0 {
+                    let .Some(v) = pop_last(mut vm, this) else { return .Miss }
+                    vm.put(ret_sp, v)
+                    return .Landed
+                }
+            },
+            js.id.ARRAY_PROTOTYPE_PUSH => {
+                let array = if method { own_array(vm, this) } else { 0 }
+                if array != 0 {
+                    let o = vm.heap.obj(array)
+                    if argc == 0 || argc > o.c - o.b || !vm.plain_append() { return .Miss }
+                    vm.store_slots(o.a, o.b, args, argc)
+                    vm.heap.set_b(array, o.b + argc)
+                    return landed(mut vm, ret_sp, js.Value.of_u32(o.b + argc))
+                }
+            },
+            js.id.STRING_PROTOTYPE_PAD_START | js.id.STRING_PROTOTYPE_PAD_END => {
+                if whole && argc == 2 && this.is_string() && vm.at(args).is_number() && vm.at(args + 1).is_string()
+                    && vm.at(args).as_number() <= 1_073_741_823.0 {
+                    let .Ok(v) = try js.builtins.run_native(mut vm, id, this, js.Args { at: args, n: argc }) else { return .Miss }
+                    return landed(mut vm, ret_sp, v)
+                }
+            },
+            js.id.STRING => {
+                if argc == 1 && vm.at(args).is_number() {
+                    let x = vm.at(args).as_number()
+                    if vm.fuel >= 2 && whole && vm.heap.bytes[at.ip + 2] == js.Op.GetMethod.byte() {
+                        if padded_number(mut vm, at, at.ip + 2, x) is .Some(v) {
+                            vm.put(ret_sp, v)
+                            vm.fuel -= 2
+                            return .Padded
+                        }
+                    }
+                    let .Ok(s) = try vm.number_string(x) else { return .Miss }
+                    return landed(mut vm, ret_sp, js.Value.string(s))
+                }
+            },
+            js.id.STRING_PROTOTYPE_INCLUDES => {
+                if argc == 1 && method && this.is_string() && vm.at(args).is_string() {
+                    let hit = js.strings.find(vm, this.payload(), vm.at(args).payload(), 0).is_some()
+                    return landed(mut vm, ret_sp, js.Value.boolean(hit))
+                }
+            },
+            _ => {},
+        }
+    }
+    if method && id == js.id.SPECIAL_GEN_NEXT && vm.fuel != 0 && !vm.in_native && vm.realm.converted == 0 {
+        let to = js.generator.Return { sp: ret_sp, next: (at.ip - at.code).to_u32() + 2, listed: true }
+        let x = if argc == 0 { js.UNDEFINED } else { vm.at(args) }
+        if js.generator.next_frame(mut vm, this, x, to) {
+            vm.fuel -= 1
+            return .Reload
+        }
+    }
+    memo.lacks += 1
+    native_call(mut vm, at, op, sp, callee)
+}
+
+/// Publishes `v` as the call's result and spends the call's fuel.
+@inline
+priv fn landed(mut vm: js.Vm, ret_sp: u32, v: js.Value) -> Went {
+    vm.put(ret_sp, v)
+    vm.fuel -= 1
+    .Landed
+}
+
+/// Whether CreateDataProperty of index `x` on `v` only writes the buffer. It ignores inherited
+/// setters. A hole in the destination may be filled, but an attributed index needs the full
+/// descriptor path.
+priv fn create_index(vm: js.Vm, v: js.Value, x: js.Value) -> bool {
+    if !v.is_object() || !x.is_number() { return false }
+    let o = vm.obj(v)
+    if o.class != .Array || o.lock != 0 || o.bits & (js.INDEXED | js.LENGTH_READONLY) != 0 { return false }
+    let i = x.as_number()
+    i >= 0.0 && i <= o.buffered().to_f64() && i == i.trunc()
+}
+
+/// Runs a call of native `callee`, as `step` runs it. A special or a proxy path, a collection, or a
+/// conversion goes back to `step`, and a throw to `run`'s unwind.
+priv fn native_call(mut vm: js.Vm, at: Regs, op: js.Op, sp: u32, callee: js.Value) -> Went {
+    if !js.builtins.plain_native(vm.obj(callee).a) { return .Miss }
+    if vm.fuel == 0 { return .OutOfFuel }
+    let argc = vm.heap.bytes[at.ip + 1].to_u32()
+    let fn_at = sp - argc - 1
+    assert vm.at(fn_at) == callee
+    let ret_sp = if op == .CallMethod { fn_at - 1 } else { fn_at }
+    let this = if op == .CallMethod { vm.at(ret_sp) } else { js.UNDEFINED }
+    // `step` would meet the call with its pc and the arguments on the stack.
+    let pc = (at.ip - at.code).to_u32()
+    vm.set_pc(pc)
+    vm.sp = sp
+    let depth = vm.fp
+    let before = spent(vm)
+    vm.fuel -= 1
+    match try js.builtins.invoke(mut vm, callee, this, ret_sp, fn_at + 1, argc, false, pc + 2, true) {
+        .Ok(_) => {},
+        .Err(.Throw) => return .Thrown,
+        .Err(_) => {
+            // A collection, a conversion or the host's answer runs the call again through `step`,
+            // which spends the fuel then.
+            refund(mut vm, before)
+            return .Miss
+        },
+    }
+    // What `run` clears after a step that completes.
+    if vm.realm.converted != 0 { forget(mut vm, depth, pc) }
+    vm.gc_retry = false
+    vm.heap.inject_hold = false
+    // A native that redirected to JavaScript entered its frame, which `step` runs.
+    if vm.fp != depth { .Left } else { .Reload }
+}
