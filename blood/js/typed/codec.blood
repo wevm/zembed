@@ -1,0 +1,332 @@
+// The base64 and hex methods of Uint8Array.
+namespace js.typed
+
+const BASE64: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+const BASE64_URL: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+const HEX: [u8; 16] = b"0123456789abcdef"
+
+/// The most bytes that text may take.
+const MAX_TEXT: u64 = (1 << 30) - 1
+
+/// How a decode treats a last group of fewer than four digits.
+@derive(Copy, Eq)
+enum LastChunk {
+    Loose
+    Strict
+    StopBeforePartial
+}
+
+@derive(Copy)
+struct Base64Options { url: bool = false, last: LastChunk = .Loose, omit_padding: bool = false }
+
+priv fn codec_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    match id {
+        js.id.UINT8_ARRAY_FROM_BASE64 => from_text(mut vm, args, false)?,
+        js.id.UINT8_ARRAY_FROM_HEX => from_text(mut vm, args, true)?,
+        js.id.UINT8_ARRAY_PROTOTYPE_TO_BASE64 => to_base64(mut vm, this, args)?,
+        js.id.UINT8_ARRAY_PROTOTYPE_TO_HEX => to_hex(mut vm, this)?,
+        js.id.UINT8_ARRAY_PROTOTYPE_SET_FROM_BASE64 => set_from_text(mut vm, this, args, false)?,
+        _ => {
+            assert id == js.id.UINT8_ARRAY_PROTOTYPE_SET_FROM_HEX
+            set_from_text(mut vm, this, args, true)?
+        },
+    }
+}
+
+priv fn this_uint8(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    if !is_typed(vm, this) || kind_of(vm, this) != .Uint8 { fail vm.throw_type("not a Uint8Array") }
+    this
+}
+
+/// Option `name` of `options`, as a data property holds it.
+priv fn option(mut vm: js.Vm, options: js.Value, name: [u8]) -> js.Value fails { js.Error } {
+    let k = vm.key(name)?
+    vm.get_prop(options, k)?
+}
+
+/// Reads `alphabet`, `lastChunkHandling`, and `omitPadding` from an options argument. Returns none
+/// when reading one runs JavaScript.
+priv fn base64_options(
+    mut vm: js.Vm,
+    options: js.Value,
+    last: bool,
+    omit: bool,
+) -> Option<Base64Options> fails { js.Error } {
+    let out = Base64Options {}
+    if options == js.UNDEFINED { return .Some(out) }
+    if !options.is_object() { fail vm.throw_type("options must be an object") }
+    for name in ["alphabet", "lastChunkHandling", "omitPadding"] {
+        // Options use exact strings or ToBoolean. No option calls ToPrimitive.
+        let k = vm.key(name)?
+        match vm.lookup(options, k)? {
+            .Value(_) => {},
+            .Accessor(_) | .Proxy(_) => return .None,
+        }
+    }
+    let alphabet = option(mut vm, options, "alphabet")?
+    if alphabet != js.UNDEFINED {
+        if !alphabet.is_string() { fail vm.throw_type("expected string for alphabet") }
+        if vm.heap.str_is(alphabet.payload(), "base64url") {
+            out.url = true
+        } else if !vm.heap.str_is(alphabet.payload(), "base64") {
+            fail vm.throw_type("invalid alphabet")
+        }
+    }
+    if last {
+        let v = option(mut vm, options, "lastChunkHandling")?
+        if v != js.UNDEFINED {
+            if !v.is_string() { fail vm.throw_type("expected string for lastChunkHandling") }
+            if vm.heap.str_is(v.payload(), "strict") {
+                out.last = .Strict
+            } else if vm.heap.str_is(v.payload(), "stop-before-partial") {
+                out.last = .StopBeforePartial
+            } else if !vm.heap.str_is(v.payload(), "loose") {
+                fail vm.throw_type("invalid lastChunkHandling option")
+            }
+        }
+    }
+    if omit {
+        let v = option(mut vm, options, "omitPadding")?
+        out.omit_padding = vm.to_bool(v)
+    }
+    .Some(out)
+}
+
+priv fn to_base64(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let ta = this_uint8(mut vm, this)?
+    let .Some(options) = base64_options(mut vm, vm.arg(args, 0), false, true)? else {
+        return vm.slow_path("toBase64")?
+    }
+    let .Some(s) = span(vm, ta) else { fail out_of_bounds(mut vm) }
+    let full = 4 * ((s.len.to_u64() + 2) / 3)
+    if full > MAX_TEXT { fail vm.throw_range("output too large") }
+    let rem = s.len % 3
+    let pad = if rem == 0 { 0 } else { 3 - rem }
+    let out = vm.heap.new_string(full.to_u32() - if options.omit_padding { pad } else { 0 }, false)?
+    let digits = if options.url { BASE64_URL } else { BASE64 }
+    let from = s.at.to_u64()
+    let whole = from + (s.len - rem).to_u64()
+    let to = out.to_u64() + 16
+    while from < whole {
+        let x = (vm.heap.bytes[from].to_u64() << 16) | (vm.heap.bytes[from + 1].to_u64() << 8)
+            | vm.heap.bytes[from + 2].to_u64()
+        vm.heap.bytes[to] = digits[x >> 18]
+        vm.heap.bytes[to + 1] = digits[(x >> 12) & 63]
+        vm.heap.bytes[to + 2] = digits[(x >> 6) & 63]
+        vm.heap.bytes[to + 3] = digits[x & 63]
+        from += 3
+        to += 4
+    }
+    if rem == 0 { return js.Value.string(out) }
+    let x = vm.heap.bytes[from].to_u64() << 16
+    if rem == 2 { x |= vm.heap.bytes[from + 1].to_u64() << 8 }
+    vm.heap.bytes[to] = digits[x >> 18]
+    vm.heap.bytes[to + 1] = digits[(x >> 12) & 63]
+    if rem == 2 { vm.heap.bytes[to + 2] = digits[(x >> 6) & 63] }
+    if !options.omit_padding {
+        for i in 0..pad.to_u64() { vm.heap.bytes[to + 3 - i] = '=' }
+    }
+    js.Value.string(out)
+}
+
+priv fn to_hex(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    let ta = this_uint8(mut vm, this)?
+    let .Some(s) = span(vm, ta) else { fail out_of_bounds(mut vm) }
+    if s.len.to_u64() * 2 > MAX_TEXT { fail vm.throw_range("output too large") }
+    let out = vm.heap.new_string(s.len * 2, false)?
+    let to = out.to_u64() + 16
+    for i in 0..s.len.to_u64() {
+        let b = vm.heap.bytes[s.at.to_u64() + i].to_u64()
+        vm.heap.bytes[to + i * 2] = HEX[b >> 4]
+        vm.heap.bytes[to + i * 2 + 1] = HEX[b & 15]
+    }
+    js.Value.string(out)
+}
+
+/// A string to decode: the heap offset of its units, their count and their width.
+@derive(Copy)
+struct Text { base: u64, len: u32, wide: bool }
+
+priv fn text_at(h: js.Heap, s: u32) -> Text { Text { base: s.to_u64() + 16, len: h.str_len(s), wide: h.is_wide(s) } }
+
+@inline
+priv fn unit_of(h: js.Heap, t: Text, i: u32) -> u16 {
+    if t.wide { return std.bytes.load_u16_le(h.bytes, t.base + i.to_u64() * 2) }
+    h.bytes[t.base + i.to_u64()].to_u16()
+}
+
+/// What a decode read and wrote. None stands for input that is not valid.
+@derive(Copy)
+struct Progress { read: u32, written: u32 }
+
+/// The value of base64 digit `c`, or 255.
+@inline
+priv fn base64_value(c: u16, url: bool) -> u32 {
+    if c >= 'A' && c <= 'Z' { return (c - 'A').to_u32() }
+    if c >= 'a' && c <= 'z' { return (c - 'a').to_u32() + 26 }
+    if c >= '0' && c <= '9' { return (c - '0').to_u32() + 52 }
+    if c == (if url { '-' } else { '+' }) { return 62 }
+    if c == (if url { '_' } else { '/' }) { return 63 }
+    255
+}
+
+priv fn skip_space(h: js.Heap, t: Text, from: u32) -> u32 {
+    let i = from
+    while i < t.len {
+        let c = unit_of(h, t, i)
+        if c != ' ' && c != '\t' && c != '\n' && c != 12 && c != '\r' { break }
+        i += 1
+    }
+    i
+}
+
+/// FromBase64 over code units into the `room` bytes at `dst`: whole groups first, then padding, a
+/// partial last group by `last`, and a stop where `dst` is full.
+priv fn from_base64(
+    mut h: js.Heap,
+    t: Text,
+    dst: u32,
+    room: u32,
+    options: Base64Options,
+) -> Option<Progress> {
+    if room == 0 { return .Some(Progress { read: 0, written: 0 }) }
+    let done = Progress { read: 0, written: 0 }
+    let to = dst.to_u64()
+    let acc: u32 = 0
+    let seen: u32 = 0
+    let i: u32 = 0
+    loop {
+        i = skip_space(h, t, i)
+        if i == t.len {
+            if seen == 0 { return .Some(Progress { read: t.len, written: done.written }) }
+            if options.last == .StopBeforePartial { return .Some(done) }
+            if options.last == .Strict || seen == 1 { return .None }
+            break
+        }
+        let c = unit_of(h, t, i)
+        i += 1
+        if c == '=' {
+            if seen < 2 { return .None }
+            i = skip_space(h, t, i)
+            if seen == 2 {
+                if i == t.len { return if options.last == .StopBeforePartial { .Some(done) } else { Option<Progress>.None } }
+                if unit_of(h, t, i) != '=' { return .None }
+                i = skip_space(h, t, i + 1)
+            }
+            if i != t.len { return .None }
+            let mask: u32 = if seen == 2 { 0xF } else { 0x3 }
+            if options.last == .Strict && acc & mask != 0 { return .None }
+            break
+        }
+        let v = base64_value(c, options.url)
+        if v == 255 { return .None }
+        let left = room - done.written
+        if (left == 1 && seen == 2) || (left == 2 && seen == 3) { return .Some(done) }
+        acc = (acc << 6) | v
+        seen += 1
+        if seen == 4 {
+            let at = to + done.written.to_u64()
+            h.bytes[at] = (acc >> 16).to_u8()
+            h.bytes[at + 1] = (acc >> 8).to_u8()
+            h.bytes[at + 2] = acc.to_u8()
+            done = Progress { read: i, written: done.written + 3 }
+            acc = 0
+            seen = 0
+            if done.written >= room { return .Some(done) }
+        }
+    }
+    let at = to + done.written.to_u64()
+    if seen == 2 {
+        h.bytes[at] = (acc >> 4).to_u8()
+    } else {
+        h.bytes[at] = (acc >> 10).to_u8()
+        h.bytes[at + 1] = (acc >> 2).to_u8()
+    }
+    .Some(Progress { read: t.len, written: done.written + seen - 1 })
+}
+
+/// The value of hex digit `c`, or 255.
+@inline
+priv fn nibble(c: u16) -> u8 {
+    if c >= '0' && c <= '9' { return (c - '0').to_u8() }
+    if c >= 'a' && c <= 'f' { return (c - 'a').to_u8() + 10 }
+    if c >= 'A' && c <= 'F' { return (c - 'A').to_u8() + 10 }
+    255
+}
+
+priv fn from_hex(mut h: js.Heap, t: Text, dst: u32, room: u32) -> Option<Progress> {
+    if t.len % 2 != 0 { return .None }
+    let n = std.num.min(t.len / 2, room)
+    for i in 0..n {
+        let high = nibble(unit_of(h, t, i * 2))
+        let low = nibble(unit_of(h, t, i * 2 + 1))
+        if high == 255 || low == 255 { return .None }
+        h.bytes[(dst + i).to_u64()] = (high << 4) | low
+    }
+    .Some(Progress { read: n * 2, written: n })
+}
+
+/// Decodes string `s` into the `room` bytes at `dst`, or throws a SyntaxError.
+priv fn decode(
+    mut vm: js.Vm,
+    s: u32,
+    dst: u32,
+    room: u32,
+    hex: bool,
+    options: Base64Options,
+) -> Progress fails { js.Error } {
+    let text = text_at(vm.heap, s)
+    vm.heap.mark(dst, room)
+    let done = if hex {
+        from_hex(mut vm.heap, text, dst, room)
+    } else {
+        from_base64(mut vm.heap, text, dst, room, options)
+    }
+    match done {
+        .Some(p) => p,
+        .None => {
+            let message = if hex { "invalid hex string" } else { "invalid base64 string" }
+            fail vm.throw_error(vm.realm.syntax_error, message)
+        },
+    }
+}
+
+/// The options a decode reads: none for hex, and else the second argument's.
+priv fn decode_options(mut vm: js.Vm, args: js.Args, hex: bool) -> Option<Base64Options> fails { js.Error } {
+    if hex { return .Some(Base64Options {}) }
+    base64_options(mut vm, vm.arg(args, 1), true, false)?
+}
+
+/// `Uint8Array.fromBase64` and `Uint8Array.fromHex`: a new array of the decoded bytes.
+priv fn from_text(mut vm: js.Vm, args: js.Args, hex: bool) -> js.Value fails { js.Error } {
+    if vm.constructing { fail vm.throw_type("not a constructor") }
+    let s = vm.arg(args, 0)
+    if !s.is_string() { fail vm.throw_type("expected string") }
+    let .Some(options) = decode_options(mut vm, args, hex)? else { return vm.slow_path("fromBase64")? }
+    let n = vm.heap.str_len(s.payload())
+    let cap = if hex { n / 2 + 1 } else { n / 4 * 3 + 3 }
+    let scratch = vm.heap.raw_cell(js.RAW_BYTES, cap)?
+    let done = decode(mut vm, s.payload(), scratch + 16, cap, hex, options)?
+    let out = new_typed(mut vm, .Uint8, done.written.to_u64())?
+    vm.heap.move_bytes(first_byte(vm, out), scratch + 16, done.written)
+    out
+}
+
+/// `setFromBase64` and `setFromHex`: decodes into this array and reports `{ read, written }`.
+priv fn set_from_text(mut vm: js.Vm, this: js.Value, args: js.Args, hex: bool) -> js.Value fails { js.Error } {
+    let ta = this_uint8(mut vm, this)?
+    if is_immutable(vm, ta) { fail immutable(mut vm) }
+    let s = vm.arg(args, 0)
+    if !s.is_string() { fail vm.throw_type("expected string") }
+    let .Some(options) = decode_options(mut vm, args, hex)? else { return vm.slow_path("setFromBase64")? }
+    let .Some(to) = span(vm, ta) else { fail out_of_bounds(mut vm) }
+    let result = vm.new_object(vm.realm.object, .Plain)?
+    let read = vm.key("read")?
+    let written = vm.key("written")?
+    vm.set_own(result, read, num(0), 0)?
+    vm.set_own(result, written, num(0), 0)?
+    let done = decode(mut vm, s.payload(), to.at, to.len, hex, options)?
+    vm.set_own(result, read, num(done.read), 0)?
+    vm.set_own(result, written, num(done.written), 0)?
+    result
+}

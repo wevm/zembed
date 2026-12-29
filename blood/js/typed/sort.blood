@@ -1,0 +1,326 @@
+// The unstable pattern-defeating quicksort of Zig 0.17.1's std.sort.pdqContext. Two NaNs with
+// different bits compare equal, so the exact order of swaps is visible in the sorted bytes.
+namespace js.typed
+
+/// The elements being sorted: their kind and the heap offset of the first.
+@derive(Copy)
+struct Items { kind: js.typed.Kind, at: u32 }
+
+/// Whether element `i` sorts before element `j`: ascending numeric order, -0 before +0 and NaN
+/// last.
+priv fn less(h: js.Heap, s: Items, i: u32, j: u32) -> bool {
+    let size = s.kind.size()
+    let a = read_bits(h, size, s.at + i * size)
+    let b = read_bits(h, size, s.at + j * size)
+    match s.kind {
+        .BigInt64 => a.to_i64() < b.to_i64(),
+        .BigUint64 => a < b,
+        _ => {
+            let x = number_of(s.kind, a)
+            let y = number_of(s.kind, b)
+            if x < y { return true }
+            if x.is_nan() { return false }
+            if y.is_nan() { return true }
+            if x != y { return false }
+            x.to_bits() >> 63 > y.to_bits() >> 63
+        },
+    }
+}
+
+priv fn swap(mut h: js.Heap, s: Items, i: u32, j: u32) {
+    let size = s.kind.size()
+    let a = read_bits(h, size, s.at + i * size)
+    let b = read_bits(h, size, s.at + j * size)
+    write_bits(mut h, size, s.at + i * size, b)
+    write_bits(mut h, size, s.at + j * size, a)
+}
+
+@derive(Copy)
+struct SortRange { a: u32, b: u32, limit: u32, leftmost: bool, balanced: bool, partitioned: bool }
+
+/// Slices of up to this length get sorted with insertion sort.
+const MAX_INSERTION: u32 = 24
+
+/// Sorts `n` elements in place. The stack holds the larger half of each partition, so it never
+/// holds more than log2(n) ranges.
+priv fn sort_elements(mut h: js.Heap, s: Items, n: u32) {
+    if n < 2 { return }
+    let stack: Vec<SortRange> = []
+    stack.push(
+        SortRange { a: 0, b: n, limit: 31 - n.leading_zeros(), leftmost: true, balanced: true, partitioned: true },
+    )
+    while stack.len() > 0 {
+        let range = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        sort_range(mut h, s, range, mut stack)
+    }
+}
+
+/// Sorts `range`, and leaves the larger half of each partition on `stack`.
+priv fn sort_range(mut h: js.Heap, s: Items, first: SortRange, mut stack: Vec<SortRange>) {
+    let r = first
+    loop {
+        let len = r.b - r.a
+        if len <= MAX_INSERTION {
+            insertion(mut h, s, r.a, r.b, r.leftmost)
+            return
+        }
+        // After too many bad pivots, heapsort bounds the worst case.
+        if r.limit == 0 {
+            heap_sort(mut h, s, r.a, r.b)
+            return
+        }
+        if !r.balanced {
+            break_patterns(mut h, s, r.a, r.b)
+            r.limit -= 1
+        }
+        let swaps = choose_pivot(mut h, s, r.a, r.b)
+        let pivot = r.a + len / 4 * 2
+        let increasing = swaps == 0
+        if swaps == MAX_PIVOT_SWAPS {
+            reverse_range(mut h, s, r.a, r.b)
+            pivot = (r.b - 1) - (pivot - r.a)
+            increasing = true
+        }
+        if r.balanced && r.partitioned && increasing {
+            if partial_insertion(mut h, s, r.a, r.b) { return }
+        }
+        // A pivot equal to its predecessor is the smallest element of the slice.
+        if r.a > 0 && !less(h, s, r.a - 1, pivot) {
+            r.a = partition_equal(mut h, s, r.a, r.b, pivot)
+            continue
+        }
+        let (mid, was_partitioned) = partition(mut h, s, r.a, r.b, pivot)
+        let left = SortRange { a: r.a, b: mid, balanced: true, partitioned: was_partitioned, ..r }
+        let right = SortRange { a: mid + 1, b: r.b, leftmost: false, ..left }
+        let left_len = mid - r.a
+        let right_len = r.b - (mid + 1)
+        let was_balanced = std.num.min(left_len, right_len) >= len / 8
+        if left_len < right_len {
+            stack.push(SortRange { balanced: was_balanced, ..right })
+            r = left
+        } else {
+            stack.push(SortRange { balanced: was_balanced, ..left })
+            r = right
+        }
+    }
+}
+
+/// Sorts `a..b` by insertion. Without `guarded`, the element before `a` is no greater than any of
+/// the range, so the walk down stops there by itself.
+priv fn insertion(mut h: js.Heap, s: Items, a: u32, b: u32, guarded: bool) {
+    let i = a + 1
+    while i < b {
+        let j = i
+        while (!guarded || j > a) && less(h, s, j, j - 1) {
+            swap(mut h, s, j, j - 1)
+            j -= 1
+        }
+        i += 1
+    }
+}
+
+const BLOCK_SIZE: u32 = 64
+
+/// Partitions `a..b` into elements less than the one at `pivot`, then the others. Returns the
+/// pivot's new place and whether the range was already partitioned.
+priv fn partition(mut h: js.Heap, s: Items, a: u32, b: u32, pivot: u32) -> (u32, bool) {
+    swap(mut h, s, a, pivot)
+    let i = a + 1
+    let j = b - 1
+    while i <= j && less(h, s, i, a) { i += 1 }
+    while i <= j && !less(h, s, j, a) { j -= 1 }
+    if i > j {
+        swap(mut h, s, j, a)
+        return (j, true)
+    }
+    swap(mut h, s, i, j)
+    i += 1
+    j -= 1
+    let offsets_l: [u8; 64] = [0; 64]
+    let offsets_r: [u8; 64] = [0; 64]
+    let base_l = i
+    let base_r = j
+    let num_l: u32 = 0
+    let num_r: u32 = 0
+    let start_l: u32 = 0
+    let start_r: u32 = 0
+    while i <= j {
+        let unknown = j + 1 - i
+        let left_split: u32 = 0
+        if num_l == 0 { left_split = std.num.min(BLOCK_SIZE, if num_r == 0 { unknown / 2 } else { unknown }) }
+        let right_split: u32 = 0
+        if num_r == 0 { right_split = std.num.min(BLOCK_SIZE, unknown - left_split) }
+        for k in 0..left_split {
+            offsets_l[num_l.to_u64()] = k.to_u8()
+            if !less(h, s, i + k, a) { num_l += 1 }
+        }
+        i += left_split
+        for k in 0..right_split {
+            offsets_r[num_r.to_u64()] = k.to_u8()
+            if less(h, s, j - k, a) { num_r += 1 }
+        }
+        j -= right_split
+        let num = std.num.min(num_l, num_r)
+        for m in 0..num {
+            let l = base_l + offsets_l[(start_l + m).to_u64()].to_u32()
+            let r = base_r - offsets_r[(start_r + m).to_u64()].to_u32()
+            swap(mut h, s, l, r)
+        }
+        num_l -= num
+        num_r -= num
+        start_l += num
+        start_r += num
+        if num_l == 0 {
+            start_l = 0
+            base_l = i
+        }
+        if num_r == 0 {
+            start_r = 0
+            base_r = j
+        }
+    }
+    if num_l > 0 {
+        while num_l > 0 {
+            num_l -= 1
+            swap(mut h, s, base_l + offsets_l[(start_l + num_l).to_u64()].to_u32(), j)
+            j -= 1
+        }
+        i = j + 1
+    }
+    if num_r > 0 {
+        while num_r > 0 {
+            num_r -= 1
+            swap(mut h, s, base_r - offsets_r[(start_r + num_r).to_u64()].to_u32(), i)
+            i += 1
+        }
+        j = i - 1
+    }
+    swap(mut h, s, j, a)
+    (j, false)
+}
+
+/// Partitions `a..b`, which holds nothing less than the pivot, into the elements equal to it and
+/// those greater. Returns where the greater ones start.
+priv fn partition_equal(mut h: js.Heap, s: Items, a: u32, b: u32, pivot: u32) -> u32 {
+    swap(mut h, s, a, pivot)
+    let i = a + 1
+    let j = b - 1
+    loop {
+        while i <= j && !less(h, s, a, i) { i += 1 }
+        while i <= j && less(h, s, a, j) { j -= 1 }
+        if i > j { return i }
+        swap(mut h, s, i, j)
+        i += 1
+        j -= 1
+    }
+}
+
+/// Shifts up to five out-of-order elements into place. Returns whether that sorted the range.
+@cold
+priv fn partial_insertion(mut h: js.Heap, s: Items, a: u32, b: u32) -> bool {
+    let i = a + 1
+    for _ in 0u32..5 {
+        while i < b && !less(h, s, i, i - 1) { i += 1 }
+        if i == b { return true }
+        // Shifting costs more than it saves on a short range.
+        if b - a < 50 { return false }
+        swap(mut h, s, i, i - 1)
+        if i - a >= 2 {
+            let j = i - 1
+            while j > a && less(h, s, j, j - 1) {
+                swap(mut h, s, j, j - 1)
+                j -= 1
+            }
+        }
+        if b - i >= 2 {
+            let j = i + 1
+            while j < b && less(h, s, j, j - 1) {
+                swap(mut h, s, j, j - 1)
+                j += 1
+            }
+        }
+    }
+    false
+}
+
+/// Scatters three elements around the middle with an xorshift64 sequence seeded by the length.
+@cold
+priv fn break_patterns(mut h: js.Heap, s: Items, a: u32, b: u32) {
+    let len = b - a
+    if len < 8 { return }
+    let rand = len.to_u64()
+    let mask = 0xFFFF_FFFF_FFFF_FFFFu64 >> (rand - 1).leading_zeros()
+    let first = a + len / 4 * 2 - 1
+    for i in first..first + 3 {
+        rand ^= rand << 13
+        rand ^= rand >> 7
+        rand ^= rand << 17
+        let other = (rand & mask).to_u32()
+        if other >= len { other -= len }
+        swap(mut h, s, i, a + other)
+    }
+}
+
+/// The swaps that `choose_pivot` makes on a range in descending order.
+const MAX_PIVOT_SWAPS: u32 = 12
+
+/// Moves a median to the middle of `a..b`, at `a + len / 4 * 2`, and returns the swaps it took.
+priv fn choose_pivot(mut h: js.Heap, s: Items, a: u32, b: u32) -> u32 {
+    let quarter = (b - a) / 4
+    let i = a + quarter
+    let j = a + quarter * 2
+    let k = a + quarter * 3
+    let swaps: u32 = 0
+    if b - a >= 50 {
+        for m in [i, j, k] { swaps += sort3(mut h, s, m - 1, m, m + 1) }
+    }
+    swaps + sort3(mut h, s, i, j, k)
+}
+
+priv fn sort3(mut h: js.Heap, s: Items, a: u32, b: u32, c: u32) -> u32 {
+    swap_down(mut h, s, a, b) + swap_down(mut h, s, b, c) + swap_down(mut h, s, a, b)
+}
+
+/// Puts elements `a` and `b` in order, and returns the swaps it took.
+priv fn swap_down(mut h: js.Heap, s: Items, a: u32, b: u32) -> u32 {
+    if !less(h, s, b, a) { return 0 }
+    swap(mut h, s, b, a)
+    1
+}
+
+priv fn reverse_range(mut h: js.Heap, s: Items, a: u32, b: u32) {
+    let i = a
+    let j = b
+    while i + 1 < j {
+        j -= 1
+        swap(mut h, s, i, j)
+        i += 1
+    }
+}
+
+priv fn heap_sort(mut h: js.Heap, s: Items, a: u32, b: u32) {
+    let i = a + (b - a) / 2
+    while i > a {
+        i -= 1
+        sift_down(mut h, s, a, i, b)
+    }
+    i = b
+    while i > a {
+        i -= 1
+        swap(mut h, s, a, i)
+        sift_down(mut h, s, a, a, i)
+    }
+}
+
+priv fn sift_down(mut h: js.Heap, s: Items, a: u32, target: u32, b: u32) {
+    let at = target
+    loop {
+        let child = (at - a) * 2 + a + 1
+        if child >= b { return }
+        if child + 1 < b && less(h, s, child, child + 1) { child += 1 }
+        if less(h, s, child, at) { return }
+        swap(mut h, s, child, at)
+        at = child
+    }
+}

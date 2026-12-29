@@ -1,0 +1,454 @@
+// ArrayBuffer, the views over one, and DataView.
+namespace js.typed
+
+priv fn store_size(cap: u64) -> u32 {
+    assert cap <= MAX_BYTES
+    js.align_up(cap + 16, 16).to_u32()
+}
+
+/// A new ArrayBuffer of `len` zero bytes, resizable up to `max` when given.
+pub fn new_buffer(mut vm: js.Vm, len: u64, max: Option<u64>) -> js.Value fails { js.Error } {
+    let cap = max ?? len
+    assert len <= cap
+    if cap > MAX_BYTES { fail vm.throw_range("invalid array buffer length") }
+    // Retry a constructor before it commits a large store. At the next loop edge both stores may
+    // need to move. A direct host call to a native method has no retry.
+    let large = vm.constructing && cap >= js.COLLECTION_WINDOW.to_u64()
+    let used = vm.heap.top - vm.pinned
+    let projected = used.to_u64() + cap
+    // Reuse space that prior stores already occupied before sliding another live buffer.
+    let size = store_size(cap)
+    let gap = vm.buffer_gap
+    let reuse = large && gap != 0 && vm.heap.cell_size(gap) >= size
+    if !reuse && large && !vm.gc_retry && used >= js.COLLECTION_WINDOW
+        && projected > std.num.max(vm.collect_after, vm.buffer_peak).to_u64() {
+        // A growable heap makes room for the store after the collection.
+        vm.heap.need = size
+        fail .NeedGc
+    }
+    let cell = gap
+    if reuse {
+        let left = vm.heap.cell_size(gap) - size
+        vm.buffer_gap = if left == 0 { 0 } else { gap + size }
+        if left != 0 { vm.heap.gap(gap + size, left) }
+        vm.heap.put_u32(gap + 4, size)
+        zero(mut vm, gap + 16, size - 16)
+    } else {
+        cell = vm.heap.raw_cell(js.RAW_BYTES, cap.to_u32())?
+    }
+    let b = vm.new_object(vm.realm.array_buffer, .ArrayBuffer)?
+    if large {
+        if !reuse { vm.buffer_peak = std.num.max(vm.buffer_peak, projected.to_u32()) }
+        let after = (vm.heap.top - vm.pinned).saturating_add(js.COLLECTION_WINDOW)
+        vm.collect_after = std.num.max(vm.collect_after, after)
+    }
+    let at = b.payload()
+    vm.heap.set_a(at, cell)
+    vm.heap.set_b(at, len.to_u32())
+    vm.heap.set_c(at, cap.to_u32())
+    if max.is_some() { vm.heap.set_d(at, BUFFER_RESIZABLE) }
+    b
+}
+
+priv fn zero(mut vm: js.Vm, at: u32, n: u32) {
+    vm.heap.mark(at, n)
+    std.slice.fill(mut vm.heap.bytes.items.slice_mut(at.to_u64(), (at + n).to_u64()), 0)
+}
+
+pub fn shared(vm: js.Vm, value: js.Value) -> bool {
+    vm.is_class(value, .ArrayBuffer) && vm.obj(value).d & BUFFER_SHARED != 0
+}
+
+/// The natives of `__intrinsics` that `builtins.js` builds its half of these classes on.
+priv fn intrinsic(mut vm: js.Vm, id: u32, args: js.Args) -> js.Value fails { js.Error } {
+    let v = vm.arg(args, 0)
+    match id {
+        // Only the realm's constructor can brand a fresh buffer, before a view can observe it.
+        js.id.INTRINSICS_SHARE_BUFFER => {
+            let b = this_buffer(mut vm, v)?
+            vm.heap.set_d(b.payload(), vm.obj(b).d | BUFFER_SHARED)
+            b
+        },
+        js.id.INTRINSICS_IS_SHARED => js.Value.boolean(shared(vm, v)),
+        js.id.INTRINSICS_IS_BUFFER => js.Value.boolean(vm.is_class(v, .ArrayBuffer)),
+        js.id.INTRINSICS_SHARED_INFO => {
+            if !shared(vm, v) { fail vm.throw_type("SharedArrayBuffer object expected") }
+            let o = vm.obj(v)
+            let which = vm.arg(args, 1)
+            if which == js.TRUE { return js.Value.boolean(o.d & BUFFER_RESIZABLE != 0) }
+            num(if which == js.FALSE { o.c } else { o.b })
+        },
+        js.id.INTRINSICS_GROW_BUFFER => grow_buffer(mut vm, v, vm.arg(args, 1))?,
+        js.id.INTRINSICS_TYPED_LENGTH => typed_length(mut vm, v, vm.arg(args, 1))?,
+        js.id.INTRINSICS_SUBARRAY_ARGS => subarray_args(mut vm, args)?,
+        _ => {
+            assert id == js.id.INTRINSICS_TYPED_KIND
+            to_string_tag(mut vm, v)?
+        },
+    }
+}
+
+priv fn grow_buffer(mut vm: js.Vm, b: js.Value, to: js.Value) -> js.Value fails { js.Error } {
+    assert shared(vm, b)
+    let len = to_index(mut vm, to)?
+    let o = vm.obj(b)
+    assert o.d & BUFFER_RESIZABLE != 0
+    if len < o.b.to_u64() || len > o.c.to_u64() { fail vm.throw_range("invalid array buffer length") }
+    // The backing store starts zeroed and a shared buffer cannot shrink.
+    vm.heap.set_b(b.payload(), len.to_u32())
+    js.UNDEFINED
+}
+
+priv fn this_buffer(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    if !vm.is_class(this, .ArrayBuffer) || shared(vm, this) { fail vm.throw_type("ArrayBuffer object expected") }
+    this
+}
+
+priv fn detached(mut vm: js.Vm) -> js.Error { vm.throw_type("ArrayBuffer is detached") }
+
+priv fn immutable(mut vm: js.Vm) -> js.Error { vm.throw_type("ArrayBuffer is immutable") }
+
+priv fn buffer_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    match id {
+        js.id.ARRAY_BUFFER => return buffer_constructor(mut vm, args)?,
+        js.id.ARRAY_BUFFER_IS_VIEW => {
+            let v = vm.arg(args, 0)
+            return js.Value.boolean(vm.is_class(v, .Typed) || vm.is_class(v, .DataView))
+        },
+        // The `this` that each constructor's species getter returns.
+        js.id.SPECIES_GET_SYM_SPECIES => return this,
+        _ => {},
+    }
+    let b = this_buffer(mut vm, this)?
+    let o = vm.obj(b)
+    match id {
+        js.id.ARRAY_BUFFER_PROTOTYPE_GET_BYTE_LENGTH => num(o.b),
+        js.id.ARRAY_BUFFER_PROTOTYPE_GET_MAX_BYTE_LENGTH => {
+            if o.d & BUFFER_DETACHED != 0 { return num(0) }
+            num(if o.d & BUFFER_RESIZABLE != 0 { o.c } else { o.b })
+        },
+        js.id.ARRAY_BUFFER_PROTOTYPE_GET_RESIZABLE => js.Value.boolean(o.d & BUFFER_RESIZABLE != 0),
+        js.id.ARRAY_BUFFER_PROTOTYPE_GET_DETACHED => js.Value.boolean(o.d & BUFFER_DETACHED != 0),
+        js.id.ARRAY_BUFFER_PROTOTYPE_GET_IMMUTABLE => js.Value.boolean(o.d & BUFFER_IMMUTABLE != 0),
+        js.id.ARRAY_BUFFER_PROTOTYPE_RESIZE => resize(mut vm, b, vm.arg(args, 0))?,
+        js.id.ARRAY_BUFFER_PROTOTYPE_SLICE => slice_buffer(mut vm, b, args, false)?,
+        js.id.ARRAY_BUFFER_PROTOTYPE_SLICE_TO_IMMUTABLE => slice_buffer(mut vm, b, args, true)?,
+        js.id.ARRAY_BUFFER_PROTOTYPE_TRANSFER => transfer(mut vm, b, vm.arg(args, 0), .Keep)?,
+        js.id.ARRAY_BUFFER_PROTOTYPE_TRANSFER_TO_IMMUTABLE => transfer(mut vm, b, vm.arg(args, 0), .Immutable)?,
+        _ => {
+            assert id == js.id.ARRAY_BUFFER_PROTOTYPE_TRANSFER_TO_FIXED_LENGTH
+            transfer(mut vm, b, vm.arg(args, 0), .Fixed)?
+        },
+    }
+}
+
+/// `new ArrayBuffer(length, options)`, with `options.maxByteLength` for a resizable one.
+priv fn buffer_constructor(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    if !vm.constructing { fail vm.throw_type("must be called with new") }
+    let options = vm.arg(args, 1)
+    let slow = vm.needs_js(vm.arg(args, 0))?
+    if !slow { slow = max_needs_js(mut vm, options)? }
+    if slow { return vm.slow_path("ArrayBuffer")? }
+    let len = to_index(mut vm, vm.arg(args, 0))?
+    let max = Option<u64>.None
+    if options.is_object() {
+        let k = vm.key("maxByteLength")?
+        let m = vm.get_prop(options, k)?
+        if m != js.UNDEFINED {
+            let x = to_integer(mut vm, m)?
+            if x < 0 || len.to_i64() > x || x > 9007199254740991 {
+                fail vm.throw_range("invalid array buffer max length")
+            }
+            max = .Some(x.to_u64())
+        }
+    }
+    new_buffer(mut vm, len, max)?
+}
+
+/// Whether reading `options.maxByteLength` would run JavaScript: a getter or a proxy, or a value
+/// whose conversion to a primitive runs JavaScript.
+priv fn max_needs_js(mut vm: js.Vm, options: js.Value) -> bool fails { js.Error } {
+    if !options.is_object() { return false }
+    let k = vm.key("maxByteLength")?
+    match vm.lookup(options, k)? {
+        .Value(v) => vm.needs_js(v)?,
+        .Accessor(a) => {
+            let getter = vm.obj(a).value
+            getter != js.UNDEFINED && vm.obj(getter).class != .Native
+        },
+        .Proxy(_) => true,
+    }
+}
+
+/// `resize(newLength)`: moves the length within the cell, which holds the maximum, and zeroes bytes
+/// that come back into view.
+priv fn resize(mut vm: js.Vm, b: js.Value, to: js.Value) -> js.Value fails { js.Error } {
+    if vm.obj(b).d & BUFFER_IMMUTABLE != 0 { fail immutable(mut vm) }
+    if vm.needs_js(to)? { return vm.slow_path("bufferResize")? }
+    let len = to_integer(mut vm, to)?
+    let o = vm.obj(b)
+    if o.d & BUFFER_DETACHED != 0 { fail detached(mut vm) }
+    if o.d & BUFFER_RESIZABLE == 0 { fail vm.throw_type("array buffer is not resizable") }
+    if len < 0 || len > o.c.to_i64() { fail vm.throw_range("invalid array buffer length") }
+    let n = len.to_u32()
+    if n > o.b { zero(mut vm, o.a + 16 + o.b, n - o.b) }
+    vm.heap.set_b(b.payload(), n)
+    js.UNDEFINED
+}
+
+/// What a `transfer` makes: the same sort of buffer, a fixed one, or an immutable one.
+@derive(Copy, Eq)
+enum Transfer {
+    Keep
+    Fixed
+    Immutable
+}
+
+/// `transfer`, `transferToFixedLength`, and `transferToImmutable`: a new buffer that takes the
+/// bytes, and this one detached. A resizable buffer's `transfer` keeps its maximum.
+priv fn transfer(mut vm: js.Vm, b: js.Value, to: js.Value, mode: Transfer) -> js.Value fails { js.Error } {
+    if vm.needs_js(to)? {
+        return vm.slow_path(
+            match mode {
+                .Keep => "bufferTransfer",
+                .Fixed => "bufferTransferFixed",
+                .Immutable => "bufferTransferImmutable",
+            },
+        )?
+    }
+    let len = if to == js.UNDEFINED { vm.obj(b).b.to_u64() } else { to_index(mut vm, to)? }
+    let o = vm.obj(b)
+    if o.d & BUFFER_IMMUTABLE != 0 { fail immutable(mut vm) }
+    if o.d & BUFFER_DETACHED != 0 { fail detached(mut vm) }
+    let max = Option<u64>.None
+    if mode == .Keep && o.d & BUFFER_RESIZABLE != 0 {
+        if len > o.c.to_u64() { fail vm.throw_type("invalid array buffer length") }
+        max = .Some(o.c.to_u64())
+    }
+    let out = new_buffer(mut vm, len, max)?
+    vm.heap.move_bytes(vm.obj(out).a + 16, o.a + 16, std.num.min(o.b.to_u64(), len).to_u32())
+    if mode == .Immutable { vm.heap.set_d(out.payload(), BUFFER_IMMUTABLE) }
+    detach(mut vm, b)
+    out
+}
+
+/// DetachArrayBuffer: the buffer drops its bytes, and every view of it reads as out of bounds.
+pub fn detach(mut vm: js.Vm, b: js.Value) {
+    assert vm.is_class(b, .ArrayBuffer)
+    vm.heap.set_a(b.payload(), 0)
+    vm.heap.set_b(b.payload(), 0)
+    vm.heap.set_d(b.payload(), vm.obj(b).d | BUFFER_DETACHED)
+}
+
+/// `slice(start, end)` and `sliceToImmutable(start, end)`: a copy of the bytes in between. A species
+/// constructor other than ArrayBuffer itself makes the copy in `builtins.js`.
+priv fn slice_buffer(
+    mut vm: js.Vm,
+    b: js.Value,
+    args: js.Args,
+    to_immutable: bool,
+) -> js.Value fails { js.Error } {
+    if vm.obj(b).d & BUFFER_DETACHED != 0 { fail detached(mut vm) }
+    if args_need_js(mut vm, args, 0)? {
+        return vm.slow_path(if to_immutable { "bufferSliceImmutable" } else { "bufferSlice" })?
+    }
+    if !to_immutable {
+        let id = native_species(mut vm, b, js.id.ARRAY_BUFFER)?
+        if id != Option<u32>.Some(js.id.ARRAY_BUFFER) { return vm.slow_path("bufferSlice")? }
+    }
+    let len = vm.obj(b).b
+    let start = relative(mut vm, vm.arg(args, 0), len, 0)?
+    let end = relative(mut vm, vm.arg(args, 1), len, len)?
+    let n = end.saturating_sub(start)
+    let out = new_buffer(mut vm, n.to_u64(), .None)?
+    vm.heap.move_bytes(vm.obj(out).a + 16, vm.obj(b).a + 16 + start, n)
+    if to_immutable { vm.heap.set_d(out.payload(), BUFFER_IMMUTABLE) }
+    out
+}
+
+/// SpeciesConstructor(`o`, default) when it is a native constructor: `o.constructor`, or
+/// `default_id` when that is undefined, whose `Symbol.species` is still the native getter. None when
+/// JavaScript decides it or it names another function, which `builtins.js` then calls.
+priv fn native_species(mut vm: js.Vm, o: js.Value, default_id: u32) -> Option<u32> fails { js.Error } {
+    let k = vm.key("constructor")?
+    let c = match vm.lookup(o, k)? {
+        .Value(c) => c,
+        .Accessor(_) | .Proxy(_) => return .None,
+    }
+    if c == js.UNDEFINED { return .Some(default_id) }
+    if !vm.is_class(c, .Native) || vm.obj(c).pad2 != vm.realm.active { return .None }
+    match vm.lookup(c, vm.realm.sym_species)? {
+        .Accessor(a) => {
+            let g = vm.obj(a).value
+            if !vm.is_class(g, .Native) || vm.obj(g).a != js.id.SPECIES_GET_SYM_SPECIES { return .None }
+            .Some(vm.obj(c).a)
+        },
+        .Value(_) | .Proxy(_) => .None,
+    }
+}
+
+/// A view of `kind` over `buffer` from byte `offset`: `len` elements, or every element to the
+/// buffer's end when `len` is none, which follows a resizable buffer as it grows.
+pub fn view_on(
+    mut vm: js.Vm,
+    kind: js.typed.Kind,
+    buffer: js.Value,
+    offset: u64,
+    len: Option<u64>,
+) -> js.Value fails { js.Error } {
+    let size = kind.size().to_u64()
+    let b = vm.obj(buffer)
+    let end = b.b.to_u64()
+    if b.d & BUFFER_DETACHED != 0 { fail detached(mut vm) }
+    if offset % size != 0 || offset > end { fail vm.throw_range("invalid offset") }
+    let tracking = false
+    let n: u64 = 0
+    if len is .Some(l) {
+        if offset + l * size > end { fail vm.throw_range("invalid length") }
+        n = l
+    } else {
+        tracking = b.d & BUFFER_RESIZABLE != 0
+        if !tracking && end % size != 0 { fail vm.throw_range("invalid length") }
+        n = (end - offset) / size
+    }
+    let ta = vm.new_object(kind_proto(vm, kind), .Typed)?
+    set_view(mut vm, ta, buffer, offset.to_u32(), n.to_u32(), tracking)
+    vm.heap.set_c(ta.payload(), kind.tag().to_u32())
+    ta
+}
+
+priv fn set_view(mut vm: js.Vm, view: js.Value, buffer: js.Value, offset: u32, len: u32, tracking: bool) {
+    let at = view.payload()
+    vm.heap.set_value(at, buffer)
+    vm.heap.set_a(at, offset)
+    vm.heap.set_b(at, len)
+    if tracking { vm.heap.set_d(at, VIEW_TRACKING) }
+}
+
+/// A new typed array of `len` zero elements on a buffer of its own.
+pub fn new_typed(mut vm: js.Vm, kind: js.typed.Kind, len: u64) -> js.Value fails { js.Error } {
+    let size = kind.size().to_u64()
+    if len > MAX_BYTES / size { fail vm.throw_range("invalid array buffer length") }
+    let buffer = new_buffer(mut vm, len * size, .None)?
+    view_on(mut vm, kind, buffer, 0, .Some(len))?
+}
+
+/// The DataView accessor kinds in the order of their natives, which leave out the clamped kind, and
+/// the names that `builtins.js` files their slow paths under.
+const VIEW_KINDS: [js.typed.Kind; 11] = [
+    .Int8, .Uint8, .Int16, .Uint16, .Int32, .Uint32, .Float16, .Float32, .Float64, .BigInt64, .BigUint64,
+]
+const VIEW_NAMES: [str; 11] = [
+    "Int8",
+    "Uint8",
+    "Int16",
+    "Uint16",
+    "Int32",
+    "Uint32",
+    "Float16",
+    "Float32",
+    "Float64",
+    "BigInt64",
+    "BigUint64",
+]
+
+priv fn view_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    if id == js.id.DATA_VIEW { return view_constructor(mut vm, args)? }
+    if !vm.is_class(this, .DataView) { fail vm.throw_type("not a DataView") }
+    match id {
+        js.id.DATA_VIEW_PROTOTYPE_GET_BUFFER => vm.obj(this).value,
+        js.id.DATA_VIEW_PROTOTYPE_GET_BYTE_LENGTH => {
+            let .Some(n) = view_length(vm, this) else { fail out_of_bounds(mut vm) }
+            num(n)
+        },
+        js.id.DATA_VIEW_PROTOTYPE_GET_BYTE_OFFSET => {
+            if view_length(vm, this).is_none() { fail out_of_bounds(mut vm) }
+            num(vm.obj(this).a)
+        },
+        _ => {
+            let i = id - js.id.DATA_VIEW_PROTOTYPE_GET_INT8
+            let n = (i / 2).to_u64()
+            if i % 2 == 0 { return view_get(mut vm, this, args, n)? }
+            view_set(mut vm, this, args, n)?
+        },
+    }
+}
+
+/// `new DataView(buffer, byteOffset, byteLength)`.
+priv fn view_constructor(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    if !vm.constructing { fail vm.throw_type("must be called with new") }
+    let buffer = vm.arg(args, 0)
+    if !vm.is_class(buffer, .ArrayBuffer) { fail vm.throw_type("ArrayBuffer object expected") }
+    if args_need_js(mut vm, args, 1)? { return vm.slow_path("DataView")? }
+    let offset = to_index(mut vm, vm.arg(args, 1))?
+    let b = vm.obj(buffer)
+    if b.d & BUFFER_DETACHED != 0 { fail detached(mut vm) }
+    if offset > b.b.to_u64() { fail vm.throw_range("invalid byteOffset") }
+    let len = b.b.to_u64() - offset
+    let tracking = false
+    if vm.arg(args, 2) == js.UNDEFINED {
+        tracking = b.d & BUFFER_RESIZABLE != 0
+    } else {
+        let l = to_index(mut vm, vm.arg(args, 2))?
+        if l > len { fail vm.throw_range("invalid byteLength") }
+        len = l
+    }
+    let dv = vm.new_object(vm.realm.data_view, .DataView)?
+    set_view(mut vm, dv, buffer, offset.to_u32(), len.to_u32(), tracking)
+    dv
+}
+
+/// A DataView's byte length now, or none when its buffer is detached or too short for it.
+priv fn view_length(vm: js.Vm, dv: js.Value) -> Option<u32> {
+    let o = vm.obj(dv)
+    let b = vm.obj(o.value)
+    if b.d & BUFFER_DETACHED != 0 || o.a > b.b { return .None }
+    if o.d & VIEW_TRACKING != 0 { return .Some(b.b - o.a) }
+    if o.a.to_u64() + o.b.to_u64() > b.b.to_u64() { return .None }
+    .Some(o.b)
+}
+
+/// The heap offset of the `size` bytes that `getX` and `setX` reach at `pos`.
+priv fn view_bytes(mut vm: js.Vm, dv: js.Value, pos: u64, size: u32) -> u32 fails { js.Error } {
+    let o = vm.obj(dv)
+    let b = vm.obj(o.value)
+    if b.d & BUFFER_DETACHED != 0 { fail detached(mut vm) }
+    let len = if o.d & VIEW_TRACKING != 0 { b.b.saturating_sub(o.a) } else { o.b }
+    if pos + size.to_u64() > len.to_u64() { fail vm.throw_range("out of bound") }
+    if view_length(vm, dv).is_none() { fail vm.throw_type("out of bound") }
+    b.a + 16 + o.a + pos.to_u32()
+}
+
+/// The low `size` bytes of `bits` in reverse order.
+@inline
+priv fn reverse_bits(bits: u64, size: u32) -> u64 { bits.swap_bytes() >> (64 - size.to_u64() * 8) }
+
+/// `getX(byteOffset, littleEndian)` for accessor kind `i`, big-endian by default.
+priv fn view_get(mut vm: js.Vm, dv: js.Value, args: js.Args, i: u64) -> js.Value fails { js.Error } {
+    if vm.needs_js(vm.arg(args, 0))? { return vm.slow_path("dvGet${VIEW_NAMES[i]}")? }
+    let kind = VIEW_KINDS[i]
+    let pos = to_index(mut vm, vm.arg(args, 0))?
+    let little = vm.to_bool(vm.arg(args, 1))
+    let at = view_bytes(mut vm, dv, pos, kind.size())?
+    let bits = read_bits(vm.heap, kind.size(), at)
+    value_of(mut vm, kind, if little { bits } else { reverse_bits(bits, kind.size()) })?
+}
+
+/// `setX(byteOffset, value, littleEndian)` for accessor kind `i`.
+priv fn view_set(mut vm: js.Vm, dv: js.Value, args: js.Args, i: u64) -> js.Value fails { js.Error } {
+    if is_immutable(vm, dv) { fail immutable(mut vm) }
+    let kind = VIEW_KINDS[i]
+    let slow = vm.needs_js(vm.arg(args, 0))?
+    let pos: u64 = 0
+    if !slow {
+        pos = to_index(mut vm, vm.arg(args, 0))?
+        slow = vm.needs_js(vm.arg(args, 1))?
+    }
+    if slow { return vm.slow_path("dvSet${VIEW_NAMES[i]}")? }
+    let v = coerce(mut vm, kind, vm.arg(args, 1))?
+    let little = vm.to_bool(vm.arg(args, 2))
+    let at = view_bytes(mut vm, dv, pos, kind.size())?
+    let bits = bits_of(vm, kind, v)
+    write_bits(mut vm.heap, kind.size(), at, if little { bits } else { reverse_bits(bits, kind.size()) })
+    js.UNDEFINED
+}

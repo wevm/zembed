@@ -1,0 +1,452 @@
+// Ports src/typed.zig at 6818f0cd: ArrayBuffer, the twelve typed array kinds behind %TypedArray%,
+// and DataView. A buffer's bytes are one raw cell in the heap, so a snapshot carries them with
+// the rest of the run. Callback methods (`map`, `filter`, `from`, and the rest) are JavaScript in
+// `builtins.js`, as Array's are. The immutable ArrayBuffer proposal governs copies and writes:
+// `sliceToImmutable` and `slice` accept an immutable source, and assigning an element of an
+// immutable view throws in strict code. A NaN stored in a float array has the bits of the engine's
+// one canonical NaN, since values are NaN-boxed. ECMA-262 leaves those bits to the implementation.
+//
+// An ArrayBuffer keeps its bytes cell in `a` (0 once detached), its byte length in `b`, its
+// maximum byte length in `c`, and `BUFFER_*` flags in `d`. A resizable buffer's cell holds its
+// maximum, so resizing never moves a view's bytes. A typed array keeps its buffer in `value`, its
+// byte offset in `a`, its fixed length in `b`, its kind in `c`, and `VIEW_TRACKING` in `d` when
+// its length follows a resizable buffer. A DataView keeps its buffer in `value`, its byte offset
+// in `a`, its byte length in `b`, and `VIEW_TRACKING` in `d`.
+//
+// This file holds the kinds, their elements and the native dispatch. buffer.blood holds buffers
+// and DataView, elements.blood the methods, sort.blood the sort and codec.blood base64 and hex.
+namespace js.typed
+
+pub const BUFFER_RESIZABLE: u32 = 1
+pub const BUFFER_DETACHED: u32 = 2
+pub const BUFFER_IMMUTABLE: u32 = 4
+pub const BUFFER_SHARED: u32 = 8
+pub const VIEW_TRACKING: u32 = 1
+
+/// The buffer limit is 2 GiB. The heap may impose a smaller bound.
+const MAX_BYTES: u64 = 0x7FFF_FFFF
+
+/// The largest integer that every smaller one's double is exact below.
+const MAX_SAFE: f64 = 9007199254740991.0
+
+/// The typed array kinds in the order of `[Symbol.toStringTag]` names.
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum Kind {
+    Int8
+    Uint8
+    Uint8Clamped
+    Int16
+    Uint16
+    Int32
+    Uint32
+    Float16
+    Float32
+    Float64
+    BigInt64
+    BigUint64
+}
+
+const KINDS: [Kind; 12] = [
+    .Int8, .Uint8, .Uint8Clamped, .Int16, .Uint16, .Int32, .Uint32, .Float16, .Float32, .Float64, .BigInt64, .BigUint64,
+]
+
+const SIZES: [u8; 12] = [1, 1, 1, 2, 2, 4, 4, 2, 4, 8, 8, 8]
+
+/// Each kind's constructor name, which is also its `Symbol.toStringTag`.
+const NAMES: [str; 12] = [
+    "Int8Array",
+    "Uint8Array",
+    "Uint8ClampedArray",
+    "Int16Array",
+    "Uint16Array",
+    "Int32Array",
+    "Uint32Array",
+    "Float16Array",
+    "Float32Array",
+    "Float64Array",
+    "BigInt64Array",
+    "BigUint64Array",
+]
+
+pub fn kind_from(i: u32) -> js.typed.Kind { KINDS[i.to_u64()] }
+
+/// The bytes of one element.
+@inline
+pub fn Kind.size(k: js.typed.Kind) -> u32 { SIZES[k.tag()].to_u32() }
+
+@inline
+pub fn Kind.is_big(k: js.typed.Kind) -> bool { k == .BigInt64 || k == .BigUint64 }
+
+/// The realm's prototype for kind `k`.
+priv fn kind_proto(vm: js.Vm, k: js.typed.Kind) -> u32 {
+    match k {
+        .Int8 => vm.realm.ta_int8,
+        .Uint8 => vm.realm.ta_uint8,
+        .Uint8Clamped => vm.realm.ta_uint8c,
+        .Int16 => vm.realm.ta_int16,
+        .Uint16 => vm.realm.ta_uint16,
+        .Int32 => vm.realm.ta_int32,
+        .Uint32 => vm.realm.ta_uint32,
+        .Float16 => vm.realm.ta_float16,
+        .Float32 => vm.realm.ta_float32,
+        .Float64 => vm.realm.ta_float64,
+        .BigInt64 => vm.realm.ta_bigint64,
+        .BigUint64 => vm.realm.ta_biguint64,
+    }
+}
+
+@inline
+pub fn is_typed(vm: js.Vm, v: js.Value) -> bool { vm.is_class(v, .Typed) }
+
+@inline
+pub fn kind_of(vm: js.Vm, ta: js.Value) -> js.typed.Kind {
+    assert is_typed(vm, ta)
+    KINDS[vm.obj(ta).c.to_u64()]
+}
+
+/// A view's place in its buffer now: `at` is the heap offset of its first byte, `bytes` the bytes
+/// of its elements, and `len` their count. An allocation moves no cell, so a span outlives one.
+@derive(Copy)
+pub struct Span { at: u32, bytes: u32, len: u32 }
+
+/// The span of typed array `ta`, or none when the buffer is detached or has shrunk below the view,
+/// which ECMA-262 calls out of bounds.
+@inline
+pub fn span(vm: js.Vm, ta: js.Value) -> Option<js.typed.Span> {
+    let o = vm.obj(ta)
+    assert o.class == .Typed
+    let buf = vm.obj(o.value)
+    if buf.d & BUFFER_DETACHED != 0 || o.a > buf.b { return .None }
+    let size = SIZES[o.c.to_u64()].to_u32()
+    let len = if o.d & VIEW_TRACKING != 0 { (buf.b - o.a) / size } else { o.b }
+    if o.a.to_u64() + len.to_u64() * size.to_u64() > buf.b.to_u64() { return .None }
+    .Some(js.typed.Span { at: buf.a + 16 + o.a, bytes: len * size, len })
+}
+
+/// The length a typed array reports: 0 when out of bounds.
+pub fn length(vm: js.Vm, ta: js.Value) -> u32 { if span(vm, ta) is .Some(s) { s.len } else { 0 } }
+
+/// ValidateTypedArray: `v` is a typed array in bounds, or a TypeError.
+pub fn validate(mut vm: js.Vm, v: js.Value) -> js.typed.Span fails { js.Error } {
+    let ta = this_typed(mut vm, v)?
+    span(vm, ta) ?? fail out_of_bounds(mut vm)
+}
+
+priv fn this_typed(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    if !is_typed(vm, this) { fail vm.throw_type("not a TypedArray") }
+    this
+}
+
+priv fn out_of_bounds(mut vm: js.Vm) -> js.Error { vm.throw_type("ArrayBuffer is detached or resized") }
+
+pub fn is_immutable(vm: js.Vm, view: js.Value) -> bool { vm.obj(vm.obj(view).value).d & BUFFER_IMMUTABLE != 0 }
+
+/// The little-endian integer of `size` bytes at heap offset `at`.
+@inline
+priv fn read_bits(h: js.Heap, size: u32, at: u32) -> u64 {
+    let from = at.to_u64()
+    match size {
+        1 => h.bytes[from].to_u64(),
+        2 => std.bytes.load_u16_le(h.bytes, from).to_u64(),
+        4 => std.bytes.load_u32_le(h.bytes, from).to_u64(),
+        _ => std.bytes.load_u64_le(h.bytes, from),
+    }
+}
+
+/// Writes the low `size` bytes of `bits` at heap offset `at`, little-endian.
+@inline
+priv fn write_bits(mut h: js.Heap, size: u32, at: u32, bits: u64) {
+    h.mark(at, size)
+    let to = at.to_u64()
+    match size {
+        1 => h.bytes[to] = bits.to_u8(),
+        2 => std.bytes.store_u16_le_slice(mut h.bytes, to, bits.to_u16()),
+        4 => std.bytes.store_u32_le_slice(mut h.bytes, to, bits.to_u32()),
+        _ => std.bytes.store_u64_le_slice(mut h.bytes, to, bits),
+    }
+}
+
+/// The number that `bits` hold for number kind `k`.
+@inline
+priv fn number_of(k: js.typed.Kind, bits: u64) -> f64 {
+    match k {
+        .Int8 => bits.to_i8().to_f64(),
+        .Uint8 | .Uint8Clamped | .Uint16 | .Uint32 => bits.to_f64(),
+        .Int16 => bits.to_i16().to_f64(),
+        .Int32 => bits.to_i32().to_f64(),
+        .Float16 => f16.from_bits(bits.to_u16()).to_f64(),
+        .Float32 => f32.from_bits(bits.to_u32()).to_f64(),
+        _ => f64.from_bits(bits),
+    }
+}
+
+/// The bits that number kind `k` stores for `x`.
+@inline
+priv fn number_bits(k: js.typed.Kind, x: f64) -> u64 {
+    match k {
+        .Uint8Clamped => clamp(x).to_u64(),
+        // Half precision stores the canonical NaN as 0x7C01.
+        .Float16 => if x.is_nan() { 0x7C01 } else { x.to_f16().to_bits().to_u64() },
+        .Float32 => x.to_f32().to_bits().to_u64(),
+        .Float64 => x.to_bits(),
+        _ => js.number.to_uint32(x).to_u64(),
+    }
+}
+
+/// ToUint8Clamp: NaN is 0, and a tie rounds to the even neighbor.
+priv fn clamp(x: f64) -> u8 {
+    if !(x > 0.0) { return 0 }
+    if x >= 255.0 { return 255 }
+    let f = x.floor()
+    let d = x - f
+    let i = f.to_u8()
+    if d > 0.5 || (d == 0.5 && i % 2 == 1) { i + 1 } else { i }
+}
+
+/// The value that `bits` hold for kind `k`: a number, or a BigInt for the 64-bit kinds.
+@inline
+priv fn value_of(mut vm: js.Vm, k: js.typed.Kind, bits: u64) -> js.Value fails { js.Error } {
+    match k {
+        .BigInt64 => {
+            let negative = bits >> 63 != 0
+            from_magnitude(mut vm, if negative { bits.wrapping_neg() } else { bits }, negative)?
+        },
+        .BigUint64 => from_magnitude(mut vm, bits, false)?,
+        _ => js.Value.number(number_of(k, bits)),
+    }
+}
+
+/// The bits that kind `k` stores for `v`, already a number for the number kinds or a BigInt for
+/// the 64-bit kinds.
+@inline
+priv fn bits_of(vm: js.Vm, k: js.typed.Kind, v: js.Value) -> u64 {
+    if k.is_big() { low64(vm, v) } else { number_bits(k, v.as_number()) }
+}
+
+/// Element `i` of the elements at `at` as `k` stores it.
+@inline
+pub fn load(mut vm: js.Vm, k: js.typed.Kind, at: u32, i: u32) -> js.Value fails { js.Error } {
+    let size = k.size()
+    let bits = read_bits(vm.heap, size, at + i * size)
+    value_of(mut vm, k, bits)?
+}
+
+/// Stores `v`, already converted by `coerce`, as element `i` of the elements at `at`.
+@inline
+pub fn store(mut vm: js.Vm, k: js.typed.Kind, at: u32, i: u32, v: js.Value) {
+    let size = k.size()
+    let bits = bits_of(vm, k, v)
+    write_bits(mut vm.heap, size, at + i * size, bits)
+}
+
+pub fn from_u64(mut vm: js.Vm, x: u64) -> js.Value fails { js.Error } { from_magnitude(mut vm, x, false)? }
+
+/// The BigInt of magnitude `x`, negative when `negative`. Its cell holds 32-bit limbs, their byte
+/// count in `len` and the sign in `pad`.
+priv fn from_magnitude(mut vm: js.Vm, x: u64, negative: bool) -> js.Value fails { js.Error } {
+    let limbs: u32 = if x == 0 { 0 } else if x >> 32 == 0 { 1 } else { 2 }
+    let at = vm.heap.raw_cell(js.RAW_BYTES, std.num.max(limbs, 1) * 4)?
+    std.bytes.store_u64_le_slice(mut vm.heap.bytes, at.to_u64() + 16, x)
+    vm.heap.set_cell_len(at, limbs * 4)
+    if negative { vm.heap.bytes[at.to_u64() + 3] = 1 }
+    js.Value.bigint(at)
+}
+
+/// How many 32-bit limbs BigInt `v` has.
+@inline
+priv fn limb_count(vm: js.Vm, v: js.Value) -> u32 {
+    assert v.is_bigint()
+    vm.heap.cell_len(v.payload()) / 4
+}
+
+@inline
+priv fn is_negative(vm: js.Vm, v: js.Value) -> bool { vm.heap.bytes[v.payload().to_u64() + 3] == 1 }
+
+/// The low 64 bits of a BigInt's magnitude.
+priv fn magnitude(vm: js.Vm, v: js.Value) -> u64 {
+    match limb_count(vm, v) {
+        0 => 0,
+        1 => vm.heap.word_at(v.payload(), 0).to_u64(),
+        _ => vm.heap.u64_at(v.payload() + 16),
+    }
+}
+
+/// The low 64 bits of BigInt `v` in two's complement, as BigInt64 and BigUint64 store it.
+pub fn low64(vm: js.Vm, v: js.Value) -> u64 {
+    let x = magnitude(vm, v)
+    if is_negative(vm, v) { x.wrapping_neg() } else { x }
+}
+
+/// Whether BigInt `x` lies in the range of 64-bit kind `k`.
+priv fn fits(vm: js.Vm, k: js.typed.Kind, x: js.Value) -> bool {
+    if limb_count(vm, x) > 2 { return false }
+    let m = magnitude(vm, x)
+    if k == .BigUint64 { return !is_negative(vm, x) }
+    // Only -2^63 has 64 bits and fits a signed 64-bit integer.
+    m < 1u64 << 63 || (m == 1u64 << 63 && is_negative(vm, x))
+}
+
+/// The value an element of `k` takes from primitive `v`: ToNumber, or ToBigInt for the 64-bit
+/// kinds. The caller converts an object first, since that may run JavaScript.
+pub fn coerce(mut vm: js.Vm, k: js.typed.Kind, v: js.Value) -> js.Value fails { js.Error } {
+    if k.is_big() { return js.bigint.to_big_int(mut vm, v)? }
+    if v.is_number() { return v }
+    let x = vm.to_number(v)?
+    js.Value.number(x)
+}
+
+/// CanonicalNumericIndexString for a key of a typed array: the number a key names when its text is
+/// the number's own text, or "-0". None for any other key.
+pub fn numeric_key(vm: js.Vm, k: u32) -> Option<f64> {
+    if vm.heap.is_sym(k) { return .None }
+    let n = vm.heap.str_len(k)
+    if n == 0 || n > 32 { return .None }
+    let c = vm.heap.unit(k, 0)
+    if !(c >= '0' && c <= '9') && c != '-' && c != 'I' && c != 'N' { return .None }
+    let text: Vec<u8> = []
+    for i in 0..n {
+        let u = vm.heap.unit(k, i)
+        if u > 0x7F { return .None }
+        text.push(u.to_u8())
+    }
+    if n == 2 && c == '-' && text[1] == '0' { return .Some(-0.0) }
+    let x = js.number.from_string(js.Units.narrow(text))
+    let own: Vec<u8> = []
+    js.number.push_number(mut own, x)
+    if own.eq(text) { .Some(x) } else { .None }
+}
+
+/// The element index a numeric key names in `ta` now, or none.
+pub fn valid_index(vm: js.Vm, ta: js.Value, x: f64) -> Option<u32> {
+    if x != x.trunc() || x < 0.0 || x.is_nan() { return .None }
+    if x == 0.0 && x.to_bits() != 0 { return .None }
+    if x >= length(vm, ta).to_f64() { return .None }
+    .Some(x.to_u32())
+}
+
+/// `ta[k]` for a numeric key: the element, or undefined for an index the array lacks.
+pub fn get_numeric(mut vm: js.Vm, ta: js.Value, x: f64) -> js.Value fails { js.Error } {
+    let .Some(i) = valid_index(vm, ta, x) else { return js.UNDEFINED }
+    let .Some(s) = span(vm, ta) else { return js.UNDEFINED }
+    let k = kind_of(vm, ta)
+    load(mut vm, k, s.at, i)?
+}
+
+/// `ta[k] = v` for a numeric key and a primitive `v`. An index the array lacks takes nothing, after
+/// `v` converts, as TypedArraySetElement orders it. An immutable view refuses.
+pub fn set_numeric(mut vm: js.Vm, ta: js.Value, x: f64, v: js.Value) fails { js.Error } {
+    let kind = kind_of(vm, ta)
+    let e = coerce(mut vm, kind, v)?
+    let .Some(i) = valid_index(vm, ta, x) else { return }
+    if is_immutable(vm, ta) {
+        let text: Vec<u8> = ['\'']
+        js.number.push_number(mut text, x)
+        text.push_str("' is read-only")
+        fail vm.throw_type(text)
+    }
+    let .Some(s) = span(vm, ta) else { return }
+    store(mut vm, kind, s.at, i, e)
+}
+
+/// ToIndex (ECMA-262 7.1.22) for a primitive: an integer in `[0, 2^53 - 1]`.
+pub fn to_index(mut vm: js.Vm, v: js.Value) -> u64 fails { js.Error } {
+    if v == js.UNDEFINED { return 0 }
+    let x = vm.to_number(v)?
+    let t = if x.is_nan() { 0.0 } else { x.trunc() }
+    if t < 0.0 || t > MAX_SAFE { fail vm.throw_range("invalid array index") }
+    t.to_u64()
+}
+
+/// ToIntegerOrInfinity clamped into `[-2^53, 2^53]`, which keeps relative indices exact.
+priv fn to_integer(mut vm: js.Vm, v: js.Value) -> i64 fails { js.Error } {
+    let x = vm.to_number(v)?
+    if x.is_nan() { return 0 }
+    x.trunc().clamp(-9007199254740992.0, 9007199254740992.0).to_i64()
+}
+
+/// A relative index argument resolved against `len` and clamped to `[0, len]`.
+priv fn relative(mut vm: js.Vm, v: js.Value, len: u32, default: u32) -> u32 fails { js.Error } {
+    if v == js.UNDEFINED { return default }
+    let x = to_integer(mut vm, v)?
+    let n = len.to_i64()
+    (if x < 0 { std.num.max(0, n + x) } else { std.num.min(x, n) }).to_u32()
+}
+
+/// Whether any argument from `first` on converts to a primitive through JavaScript.
+priv fn args_need_js(mut vm: js.Vm, args: js.Args, first: u32) -> bool fails { js.Error } {
+    for i in first..args.n {
+        if vm.needs_js(vm.arg(args, i))? { return true }
+    }
+    false
+}
+
+@inline
+priv fn num(x: u32) -> js.Value { js.Value.of_u32(x) }
+
+pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    if id < js.id.TYPED_ARRAY { return buffer_native(mut vm, id, this, args)? }
+    if id < js.id.INT8_ARRAY { return element_native(mut vm, id, this, args)? }
+    if id <= js.id.BIG_UINT64_ARRAY { return construct(mut vm, kind_from(id - js.id.INT8_ARRAY), args)? }
+    if id < js.id.DATA_VIEW { return codec_native(mut vm, id, this, args)? }
+    if id < js.id.INTRINSICS_SHARE_BUFFER { return view_native(mut vm, id, this, args)? }
+    intrinsic(mut vm, id, args)?
+}
+
+/// Links the constructors and prototypes after `builtins.setup` installed the table: each kind's
+/// constructor inherits from %TypedArray% and its prototype from %TypedArray%.prototype, with
+/// `BYTES_PER_ELEMENT` on both.
+pub fn setup(mut vm: js.Vm) fails { js.Error } {
+    let fixed = js.PROP_HIDDEN | js.PROP_READONLY | js.PROP_NONCONFIG
+    let shared_proto = vm.realm.typed_array
+    let base = js.builtins.new_native(mut vm, js.id.TYPED_ARRAY)?
+    link(mut vm, base, shared_proto)?
+    let getter = js.builtins.new_native(mut vm, js.id.SPECIES_GET_SYM_SPECIES)?
+    vm.define_accessor(base, vm.realm.sym_species, .Some(getter), .None, js.PROP_HIDDEN)?
+    for i in 0u32..12 {
+        let kind = kind_from(i)
+        let ctor = js.builtins.global_object(mut vm, NAMES[i.to_u64()])?
+        let proto = kind_proto(vm, kind)
+        vm.heap.set_proto(ctor.payload(), base.payload())
+        vm.heap.set_proto(proto, shared_proto)
+        link(mut vm, ctor, proto)?
+        let size = num(kind.size())
+        for target in [ctor, js.Value.object(proto)] {
+            let k = vm.key("BYTES_PER_ELEMENT")?
+            vm.set_own(target, k, size, fixed)?
+        }
+    }
+    let typed = js.Value.object(shared_proto)
+    let tag = js.builtins.new_native(mut vm, js.id.TYPED_ARRAY_PROTOTYPE_GET_SYM_TO_STRING_TAG)?
+    vm.define_accessor(typed, vm.realm.sym_to_string_tag, .Some(tag), .None, js.PROP_HIDDEN)?
+    let values_key = vm.key("values")?
+    let values = vm.get_prop(typed, values_key)?
+    vm.set_own(typed, vm.realm.sym_iterator, values, js.PROP_HIDDEN)?
+    let array_key = vm.key("toString")?
+    let to_string = vm.get_prop(js.Value.object(vm.realm.array), array_key)?
+    let to_string_key = vm.key("toString")?
+    vm.set_own(typed, to_string_key, to_string, js.PROP_HIDDEN)?
+    for name in ["ArrayBuffer", "DataView"] {
+        let ctor = js.builtins.global_object(mut vm, name)?
+        let .Some(proto) = js.builtins.root(mut vm, name) else {
+            assert false
+            return
+        }
+        link(mut vm, ctor, proto)?
+    }
+    let buffer_ctor = js.builtins.global_object(mut vm, "ArrayBuffer")?
+    vm.define_accessor(buffer_ctor, vm.realm.sym_species, .Some(getter), .None, js.PROP_HIDDEN)?
+    for (proto, name) in [(vm.realm.array_buffer, "ArrayBuffer"), (vm.realm.data_view, "DataView")] {
+        let text = vm.text(name)?
+        vm.set_own(js.Value.object(proto), vm.realm.sym_to_string_tag, text, js.PROP_HIDDEN | js.PROP_READONLY)?
+    }
+}
+
+/// Sets `ctor.prototype` and `proto.constructor`.
+priv fn link(mut vm: js.Vm, ctor: js.Value, proto: u32) fails { js.Error } {
+    let fixed = js.PROP_HIDDEN | js.PROP_READONLY | js.PROP_NONCONFIG
+    let prototype = vm.key("prototype")?
+    vm.set_own(ctor, prototype, js.Value.object(proto), fixed)?
+    let constructor = vm.key("constructor")?
+    vm.set_own(js.Value.object(proto), constructor, ctor, js.PROP_HIDDEN)?
+}
