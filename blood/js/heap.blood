@@ -213,6 +213,9 @@ pub const GROW_PAGE: u32 = 65_536
 
 pub struct Heap {
     bytes: Vec<u8>
+    /// Where the heap ends for the running slice: its whole length, or less while a tree of cells
+    /// lends it less.
+    end: u32
     /// The most bytes the heap grows to, or 0 for a fixed heap.
     ceiling: u32
     /// The bytes below the private region, which growth steps leave out.
@@ -243,6 +246,7 @@ pub fn Heap.new(len: u32, ceiling: u32) -> Heap {
     assert ceiling == 0 || ceiling >= len
     Heap {
         bytes: std.Vec.zeroed_u8(len.to_u64()),
+        end: len,
         ceiling,
         skip: 0,
         need: 0,
@@ -260,7 +264,7 @@ pub fn Heap.new(len: u32, ceiling: u32) -> Heap {
 }
 
 @inline
-pub fn Heap.len(h: Heap) -> u32 { h.bytes.len().to_u32() }
+pub fn Heap.len(h: Heap) -> u32 { h.end }
 
 @inline
 pub fn align_up(x: u64, to: u64) -> u64 { (x + to - 1) / to * to }
@@ -277,7 +281,8 @@ pub fn Heap.expand(mut h: Heap, want: u64) -> bool {
     let step = align_up(std.num.max(end, len + private / 2), GROW_PAGE.to_u64())
     let next = std.num.min(step, h.ceiling.to_u64())
     h.bytes.resize_u8(next, 0)
-    h.limit = next.to_u32() - RESERVE
+    h.end = next.to_u32()
+    h.limit = h.end - RESERVE
     end <= next
 }
 
@@ -300,7 +305,7 @@ pub fn Heap.alloc(mut h: Heap, kind: Kind, payload: u32) -> u32 fails { Error } 
 
 @cold
 fn Heap.injected(mut h: Heap) -> bool {
-    if h.inject_hold || h.limit.to_u64() >= h.bytes.len() { return false }
+    if h.inject_hold || h.limit >= h.end { return false }
     let x = h.inject
     x ^= x << 13
     x ^= x >> 7

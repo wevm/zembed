@@ -1,0 +1,13 @@
+// Stub of the port of src/snapshot.zig at 6818f0cd.
+namespace js.snapshot
+
+@derive(Copy, Eq, Show)
+pub enum ReadError { OutOfMemory, Bad, Stale }
+
+pub fn write(mut out: Vec<u8>, vm: js.Vm, base: [u8]) {
+    assert false
+}
+
+pub fn read(mut vm: js.Vm, template: [u8], bytes: [u8]) fails { ReadError } {
+    fail .Bad
+}

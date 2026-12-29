@@ -12,3 +12,5 @@ vendor/rustpython
 /bindings/swift/.build/
 /bindings/swift/.swiftpm/
 zig-pkg/
+# The realm image a Blood program links (blood/tools/realm/realm.zig).
+/blood/realm/image.blood

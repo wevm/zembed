@@ -1,0 +1,9 @@
+/// The program `zembed-cell`, which runs cells in their own process. It links the generated
+/// package `realm`.
+Package {
+    name: "zembed_cell"
+    entry: "zembed_cell.main"
+    caps: [.Clock, .Env, .Random, .Stdio]
+    deps: [Dep { name: "cell" }, Dep { name: "js" }, Dep { name: "realm" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

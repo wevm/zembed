@@ -1,0 +1,6 @@
+/// The realm image a program links. `blood/tools/realm/realm.zig` writes `image.blood`, which git
+/// ignores: its header states the command.
+Package {
+    name: "realm"
+    caps: []
+}

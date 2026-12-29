@@ -7,8 +7,8 @@
 //
 // Difference from Zig: the nodes live in one `Trees` value that the host owns and names nodes in
 // by index, where Zig counts references in heap nodes and locks each tree. The host holds its own
-// lock while it calls these functions, and holds none while a cell runs: `Trees.enter` lends a
-// cell its slice, and `Trees.leave` takes back what the slice left (`tree.blood`). `enter`
+// lock while it calls these functions, and holds none while a cell runs: `Cell.enter` lends a
+// cell its slice, and `Cell.leave` takes back what the slice left (`tree.blood`). `enter`
 // refuses while another cell of the tree runs, where Zig waits for the tree's `running` lock,
 // since a sibling that raced the slice would mistake its loan for live data.
 namespace cell.budget

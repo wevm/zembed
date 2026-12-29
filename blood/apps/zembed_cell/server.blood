@@ -1,0 +1,162 @@
+// The protocol of `zembed-cell`, as src/cell/main.zig at 6818f0cd serves it, without the process
+// around it: a request line in, a completion line out.
+namespace zembed_cell
+
+struct Running { id: Vec<u8>, cell: cell.Cell }
+
+/// The cells of one process.
+pub struct Server {
+    limits: cell.Limits
+    /// In the order they started.
+    running: Vec<Running> = []
+    /// The last cell that ended, which the next cell reuses (`cell.Cell.recycle`), so a process
+    /// that runs cells one after another restores the realm into memory it already holds.
+    idle: Option<cell.Cell> = .None
+    /// No cell of this protocol shares its budget, so the trees stay empty.
+    trees: cell.budget.Trees
+}
+
+pub fn Server.new(limits: cell.Limits) -> Server { Server { limits, trees: cell.budget.Trees.new() } }
+
+/// What a request leads to: a report line for the cell at an index, an error line, or nothing.
+enum Step {
+    Ran { at: u64, state: cell.State }
+    Refused(str)
+    Silent
+}
+
+/// Serves request `line` and appends the reply to `out`, if it has one. Fails only when a fresh
+/// cell finds no memory, which ends the process.
+pub fn Server.serve(mut s: Server, image: cell.Image, line: [u8], mut out: Vec<u8>) needs { cell.Host } fails { cell.Error } {
+    let request = match try read_request(line) {
+        .Ok(read) => read,
+        .Err(_) => return push_reply(mut out, 2, "{\"error\":\"the cell's request is not JSON\"}", ""),
+    }
+    let snapshot = request.snapshot
+    match s.step(image, line, request)? {
+        .Silent => {},
+        .Refused(report) => push_reply(mut out, 2, report, ""),
+        .Ran { at, state } => {
+            let text = if snapshot && state == .Waiting { encode_snapshot(mut s.running[at].cell, image) } else { [] }
+            let full: [u8] = "{\"error\":\"out of memory\"}"
+            let written = s.running[at].cell.report()
+            push_reply(mut out, state.byte(), if written.is_empty() { full } else { written }, text)
+            if state != .Waiting { s.retire(at) }
+        },
+    }
+}
+
+fn Server.step(mut s: Server, image: cell.Image, line: [u8], request: Request) -> Step needs { cell.Host } fails { cell.Error } {
+    if request.drop is .Some(id) {
+        if s.find(id) is .Some(at) { s.retire(at) }
+        return .Silent
+    }
+    let .Some(id) = request.id else { return .Refused("{\"error\":\"the cell's request has no id\"}") }
+    if request.thaw is .Some(encoded) {
+        let .Some(thawed) = thaw(s.limits, image, encoded) else {
+            return .Refused("{\"error\":\"the cell could not thaw\"}")
+        }
+        s.running.push(Running { id: id.clone(), cell: move thawed })
+        return .Ran { at: s.running.len() - 1, state: .Waiting }
+    }
+    if request.source is .Some(source) {
+        let .Some(language) = language_of(request) else {
+            return .Refused("{\"error\":\"unsupported cell language\"}")
+        }
+        let started = s.fresh(image)?
+        s.running.push(Running { id: id.clone(), cell: move started })
+        let at = s.running.len() - 1
+        let context: [u8] = match request.context {
+            .Some(given) => given,
+            .None => cell.EMPTY_CONTEXT,
+        }
+        return .Ran { at, state: s.running[at].cell.start_with_language(image, context, source, language) }
+    }
+    let .Some(at) = s.find(id) else { return .Refused("{\"error\":\"the cell is not running\"}") }
+    let value = settled_value(line)
+    if request.call is .None || value is .None {
+        return .Refused("{\"error\":\"the cell's request names no call\"}")
+    }
+    match try s.running[at].cell.resolve(request.call ?? 0, value ?? "", request.failed) {
+        .Ok(state) => .Ran { at, state },
+        .Err(_) => .Refused("{\"error\":\"the cell has no such call waiting\"}"),
+    }
+}
+
+fn language_of(request: Request) -> Option<cell.Language> {
+    let .Some(name) = request.language else { return .Some(.Js) }
+    let js_name: [u8] = "js"
+    let ts_name: [u8] = "ts"
+    if name == js_name { return .Some(.Js) }
+    if name == ts_name { .Some(.Ts) } else { .None }
+}
+
+fn Server.find(s: Server, id: [u8]) -> Option<u64> {
+    for i in 0..s.running.len() {
+        if s.running[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// A fresh cell: the idle one recycled, or a new one when there is none or it fails.
+fn Server.fresh(mut s: Server, image: cell.Image) -> cell.Cell needs { cell.Host } fails { cell.Error } {
+    if std.mem.replace(mut s.idle, .None) is .Some(last) {
+        let c = move last
+        if (try c.recycle(mut s.trees, image)) is .Ok(_) { return c }
+    }
+    cell.Cell.open(s.limits, image)?
+}
+
+/// Ends the running cell at `at`. It stays as the idle one unless another cell is idle.
+fn Server.retire(mut s: Server, at: u64) {
+    if s.running.try_remove(at) is .Some(ended) {
+        let c = ended.cell
+        if s.idle is .None {
+            s.idle = .Some(move c)
+        } else {
+            c.close(mut s.trees)
+        }
+    }
+}
+
+/// One completion line. `report` is a JSON object, and `snapshot` base64 text or empty.
+pub fn push_reply(mut out: Vec<u8>, status: u8, report: [u8], snapshot: [u8]) {
+    assert report.len() >= 2
+    assert report[report.len() - 1] == '}'
+    out.push_bytes("{\"status\":")
+    out.push_u64(status.to_u64())
+    out.push_bytes(",\"report\":")
+    out.push_bytes(report)
+    if !snapshot.is_empty() {
+        out.push_bytes(",\"snapshot\":\"")
+        out.push_bytes(snapshot)
+        out.push('"')
+    }
+    out.push_bytes("}\n")
+}
+
+/// A waiting cell's snapshot as base64, or empty when the cell cannot write one or when it passes
+/// `cell.MAX_SNAPSHOT_BYTES`.
+fn encode_snapshot(mut c: cell.Cell, image: cell.Image) -> Vec<u8> {
+    let raw: Vec<u8> = []
+    if (try c.snapshot(image, mut raw)) is .Err(_) { return [] }
+    if raw.len() > cell.MAX_SNAPSHOT_BYTES { return [] }
+    let text = std.Vec.zeroed_u8(std.enc.base64_encoded_len(raw.len(), .Standard))
+    let len = std.enc.base64_encode_into(raw, .Standard, mut text.slice_mut(0, text.len()))
+    assert len == text.len()
+    text
+}
+
+/// A cell thawed from base64 snapshot `encoded`, whose report lists every call it waits on, or
+/// none when the text or the snapshot is refused.
+fn thaw(limits: cell.Limits, image: cell.Image, encoded: [u8]) -> Option<cell.Cell> needs { cell.Host } {
+    let bytes = match try std.enc.base64_decode_vec_with(encoded, .Standard, .Strict) {
+        .Ok(bytes) => bytes,
+        .Err(_) => return .None,
+    }
+    let c = match try cell.Cell.thaw(limits, image, bytes) {
+        .Ok(thawed) => thawed,
+        .Err(_) => return .None,
+    }
+    if c.write_waiting() { .Some(c) } else { .None }
+}
