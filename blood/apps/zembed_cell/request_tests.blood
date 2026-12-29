@@ -1,0 +1,300 @@
+// Checks the protocol of src/cell/main.zig at 6818f0cd around the engine: its request lines and
+// its replies. The rows of `LINES` are answers of the Zig program's parser.
+namespace zembed_cell.request_tests
+
+/// What a line asks, as a test names it.
+priv struct Wanted {
+    id: Option<str> = .None
+    drop: Option<str> = .None
+    source: Option<str> = .None
+    language: Option<str> = .None
+    context: Option<str> = .None
+    call: Option<u32> = .None
+    failed: bool = false
+    snapshot: bool = false
+    thaw: Option<str> = .None
+}
+
+priv const SPACES: [str; 4] = ["", "", " ", "\t\r\n "]
+
+priv fn space(mut t: std.Tape) -> str { SPACES[t.pick(4)] }
+
+/// `text` as a JSON string, each character by one of the spellings JSON has for it.
+priv fn push_text(mut t: std.Tape, mut out: Vec<u8>, text: str) {
+    let spelled: Vec<u8> = []
+    for b in std.bytes.of_str(text) {
+        if b < 32 || b == '"' || b == '\\' || (b < 128 && t.pick(8) == 0) {
+            spelled.push_bytes("\\u00")
+            spelled.push_hex(b.to_u64(), 2, if t.bool() { .Lower } else { .Upper })
+        } else {
+            spelled.push(b)
+        }
+    }
+    out.push('"')
+    out.push_bytes(spelled)
+    out.push('"')
+}
+
+/// Values an unknown field may hold.
+priv const OTHERS: [str; 8] = [
+    "null",
+    "true",
+    "-0.5e+10",
+    "\"\\ud83d\\ude00\\/\"",
+    "[]",
+    "{}",
+    "[[1,{\"a\":[]}],\"]\"]",
+    "{\"id\":{\"id\":\"}\"},\"call\":[7]}",
+]
+
+priv const OTHER_NAMES: [str; 3] = ["ids", "", "Call"]
+
+/// One field, named and spelled.
+priv struct Member { name: str, value: Vec<u8> }
+
+priv fn maybe_text(mut t: std.Tape, mut members: Vec<Member>, move name: str) -> Option<str> {
+    match t.pick(4) {
+        0 => {
+            let value: Vec<u8> = []
+            let text = t.utf8(10)
+            push_text(mut t, mut value, text)
+            members.push(Member { name, value })
+            .Some(text)
+        },
+        1 => {
+            // An array of bytes stands for a string too.
+            let value: Vec<u8> = []
+            let text = t.ascii(6)
+            value.push('[')
+            let i: u64 = 0
+            for b in std.bytes.of_str(text) {
+                if i != 0 { value.push(',') }
+                value.push_u64(b.to_u64())
+                i += 1
+            }
+            value.push(']')
+            members.push(Member { name, value })
+            .Some(text)
+        },
+        2 => {
+            if name != "language" {
+                let value: Vec<u8> = []
+                value.push_bytes("null")
+                members.push(Member { name, value })
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn maybe_flag(mut t: std.Tape, mut members: Vec<Member>, move name: str) -> bool {
+    let set = t.bool()
+    if set || t.bool() {
+        let value: Vec<u8> = []
+        value.push_bytes(if set { "true" } else { "false" })
+        members.push(Member { name, value })
+    }
+    set
+}
+
+/// Spells a random request, its fields in any order among unknown ones.
+priv fn request_line(mut t: std.Tape, mut line: Vec<u8>) -> Wanted {
+    let members: Vec<Member> = []
+    let want = Wanted {
+        id: maybe_text(mut t, mut members, "id"),
+        drop: maybe_text(mut t, mut members, "drop"),
+        source: maybe_text(mut t, mut members, "source"),
+        language: maybe_text(mut t, mut members, "language"),
+        context: maybe_text(mut t, mut members, "context"),
+        failed: maybe_flag(mut t, mut members, "failed"),
+        snapshot: maybe_flag(mut t, mut members, "snapshot"),
+        thaw: maybe_text(mut t, mut members, "thaw"),
+    }
+    if t.bool() {
+        let call = t.pick(1 << 32)
+        let value: Vec<u8> = []
+        let quote = t.bool()
+        if quote { value.push('"') }
+        value.push_u64(call)
+        value.push_bytes([ "", ".0", "e0", ".00E+00" ][t.pick(4)])
+        if quote { value.push('"') }
+        members.push(Member { name: "call", value })
+        want.call = .Some(call.to_u32())
+    }
+    for i in 0..t.pick(3) {
+        let value: Vec<u8> = []
+        value.push_bytes(OTHERS[t.pick(OTHERS.len())])
+        members.push(Member { name: OTHER_NAMES[i], value })
+    }
+    line.push_bytes(space(mut t))
+    line.push('{')
+    let first = true
+    while !members.is_empty() {
+        let member = members.swap_remove(t.pick(members.len())) catch { _ => break }
+        if !first { line.push(',') }
+        first = false
+        line.push_bytes(space(mut t))
+        push_text(mut t, mut line, member.name)
+        line.push_bytes(space(mut t))
+        line.push(':')
+        line.push_bytes(space(mut t))
+        line.push_bytes(member.value)
+        line.push_bytes(space(mut t))
+    }
+    line.push_bytes(space(mut t))
+    line.push('}')
+    line.push_bytes(space(mut t))
+    want
+}
+
+priv fn same(got: Option<Vec<u8>>, want: Option<str>) -> bool {
+    match got {
+        .None => want is .None,
+        .Some(bytes) => {
+            let .Some(text) = want else { return false }
+            let expected: [u8] = text
+            bytes == expected
+        },
+    }
+}
+
+priv fn agrees(got: zembed_cell.Request, want: Wanted) -> bool {
+    same(got.id, want.id) && same(got.drop, want.drop) && same(got.source, want.source)
+        && same(got.language, want.language) && same(got.context, want.context) && got.call == want.call
+        && got.failed == want.failed && got.snapshot == want.snapshot && same(got.thaw, want.thaw)
+}
+
+/// Whether a random line reads as what it asks. `drop` plants a lost `snapshot`, and `twice` a
+/// field that appears again, which the parser must refuse.
+priv fn line_reads(mut t: std.Tape, lose: bool) -> bool {
+    let line: Vec<u8> = []
+    let want = request_line(mut t, mut line)
+    if lose { want.snapshot = false }
+    match try zembed_cell.read_request(line) {
+        .Ok(got) => agrees(got, want),
+        .Err(_) => false,
+    }
+}
+
+test "a request reads as the fields it spells, in any order and spelling" {
+    verify.property(seed: 41, trials: 2000) { mut t => line_reads(mut t, false) }
+    let lost = verify.check(seed: 41, trials: 2000) { mut t => line_reads(mut t, true) }
+    verify.breaks("lost", lost, .{}).assert_caught()
+}
+
+test "a line cut anywhere, or with more after it, is no request" {
+    verify.property(seed: 42, trials: 500) { mut t =>
+        let line: Vec<u8> = []
+        let _ = request_line(mut t, mut line)
+        let end = line.len()
+        while line[end - 1] != '}' { end -= 1 }
+        let cut = (try zembed_cell.read_request(line[0..t.pick(end)])) is .Err(_)
+        line.push_bytes(["x", "{}", ",", "}"][t.pick(4)])
+        cut && (try zembed_cell.read_request(line)) is .Err(_)
+    }
+}
+
+/// Lines the Zig parser takes, with the call it reads, or refuses.
+priv const LINES: [(str, bool, u32); 24] = [
+    ("{\"call\":7}", true, 7),
+    ("{\"call\":\"7\"}", true, 7),
+    ("{\"call\":\"+7\"}", true, 7),
+    ("{\"call\":\"1_0\"}", true, 10),
+    ("{\"call\":\"_1\"}", false, 0),
+    ("{\"call\":7.0}", true, 7),
+    ("{\"call\":70e-1}", true, 7),
+    ("{\"call\":7.5}", false, 0),
+    ("{\"call\":-0}", true, 0),
+    ("{\"call\":-1}", false, 0),
+    ("{\"call\":4294967295}", true, 4_294_967_295),
+    ("{\"call\":4294967296}", false, 0),
+    ("{\"call\":1e400}", false, 0),
+    ("{\"call\":01}", false, 0),
+    ("{\"call\":1,\"call\":1}", false, 0),
+    ("{\"call\":1,\"x\":1,\"x\":1}", true, 1),
+    ("{\"call\":1,}", false, 0),
+    ("{\"call\":1} ", true, 1),
+    ("{\"id\":[1,256],\"call\":1}", false, 0),
+    ("{\"id\":\"\\ud800\",\"call\":1}", false, 0),
+    ("{\"id\":\"a\tb\",\"call\":1}", false, 0),
+    ("{\"language\":null,\"call\":1}", false, 0),
+    ("{\"failed\":0,\"call\":1}", false, 0),
+    ("[1]", false, 0),
+]
+
+test "the lines of the Zig program's parser read alike" {
+    for row in LINES {
+        match try zembed_cell.read_request(row.0) {
+            .Ok(got) => assert row.1 && got.call == .Some(row.2),
+            .Err(_) => assert !row.1,
+        }
+    }
+}
+
+/// The bytes that steer the parser.
+priv const MARKS: str = "{}[]\",:\\eE+-.0u"
+
+test "the parser takes any bytes" (seed: u64, mut t: std.Tape) {
+    let line: Vec<u8> = []
+    if t.pick(4) == 0 {
+        line = t.bytes(64)
+    } else {
+        let _ = request_line(mut t, mut line)
+        for _ in 0..1 + t.pick(3) {
+            let at = t.pick(line.len())
+            match t.pick(3) {
+                0 => { line[at] = t.pick(256).to_u8() },
+                1 => { line[at] = MARKS.byte(t.pick(15)) },
+                _ => line.truncate(at + 1),
+            }
+        }
+    }
+    let _ = zembed_cell.settled_value(line)
+    let .Ok(first) = try zembed_cell.read_request(line) else { return }
+    // Space around a request changes nothing it asks.
+    let padded: Vec<u8> = [' ']
+    padded.push_bytes(line)
+    padded.push('\n')
+    let .Ok(second) = try zembed_cell.read_request(padded) else {
+        assert false
+        return
+    }
+    assert first.id == second.id && first.call == second.call && first.thaw == second.thaw
+}
+
+/// Reads a settle line's value back. The value holds the text that ends it as one of its strings.
+priv fn settles(mut t: std.Tape, first: bool) -> bool {
+    let value: Vec<u8> = []
+    push_text(mut t, mut value, t.utf8(8))
+    if t.bool() {
+        value.clear()
+        value.push_bytes("{\"a\":1,\"value\":2,\"failed\":false}")
+    }
+    let line: Vec<u8> = []
+    line.push_bytes("{\"id\":\"c\",\"call\":3,\"value\":")
+    line.push_bytes(value)
+    line.push_bytes(",\"failed\":true}")
+    let got = if first {
+        let start = std.bytes.find(line, 0, line.len(), ",\"value\":") + 9
+        line[start..std.bytes.find(line, 0, line.len(), ",\"failed\":")]
+    } else {
+        zembed_cell.settled_value(line) ?? ""
+    }
+    got == value[..]
+}
+
+test "a call settles with the bytes between its value and the last failed" {
+    verify.property(seed: 43, trials: 500) { mut t => settles(mut t, false) }
+    let first = verify.check(seed: 43, trials: 500) { mut t => settles(mut t, true) }
+    verify.breaks("first", first, .{}).assert_caught()
+    assert zembed_cell.settled_value("{\"id\":1,\"value\":,\"failed\":true}") is .None
+}
+
+test "a reply is one line" {
+    let out: Vec<u8> = []
+    zembed_cell.push_reply(mut out, 1, "{}", "")
+    zembed_cell.push_reply(mut out, 0, "{\"calls\":[]}", "QUI=")
+    let want: [u8] = "{\"status\":1,\"report\":{}}\n{\"status\":0,\"report\":{\"calls\":[]},\"snapshot\":\"QUI=\"}\n"
+    assert out == want
+}

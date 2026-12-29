@@ -174,7 +174,7 @@ fn Cell.roots_valid(c: Cell) -> bool {
     if e.id == js.UNDEFINED { return true }
     if !e.tool.is_string() || !e.pairs.is_object() || !call_id(e.id) { return false }
     if c.vm.is_class(e.pairs, .Promise) { return e.input == js.UNDEFINED || e.input.is_string() }
-    PACKED_CALLS && c.batch_valid(e)
+    js.cellular.PACKED_CALLS && c.batch_valid(e)
 }
 
 /// Whether a packed batch holds an input and a promise for each call that waits, and counts them.

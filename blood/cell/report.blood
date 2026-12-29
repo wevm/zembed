@@ -8,9 +8,6 @@ namespace cell
 
 /// Whether a report of one effect takes the compact tuple form, which only the SDK reads.
 const TUPLE_REPORTS: bool = false
-/// Whether the engine groups a contiguous run of calls to one tool in slots 2 and 3. It must
-/// equal the choice of the native behind `__intrinsics.cellCall`.
-const PACKED_CALLS: bool = false
 
 /// The one effect of a report, borrowed from the stopped VM until the next entry: a call's tool
 /// and input, or a stored key and value, as offsets of ASCII strings. The JSON report still sets
@@ -273,7 +270,7 @@ fn Cell.run_report(mut c: Cell, success: bool) -> bool needs { Host } {
     if e.mixed == js.TRUE || !plain { return c.prelude_report("report") }
     let call = e.calls()
     let store = e.stores()
-    if PACKED_CALLS && call && e.input.is_number() {
+    if js.cellular.PACKED_CALLS && call && e.input.is_number() {
         // A store after the last call requires the full event order.
         if store { return c.prelude_report("report") }
         c.report_bytes.clear()
@@ -312,7 +309,7 @@ fn Cell.prelude_report(mut c: Cell, name: [u8]) -> bool needs { Host } {
 /// Sets the report to every call the cell waits on (`__zc.waiting()`), for a host that thawed the
 /// cell and lost the reports before its snapshot. False when the cell does not wait or the report
 /// cannot be written. It runs JavaScript, so a snapshot after it differs from the one the cell
-/// thawed from.
+/// thawed from. It spends no budget, so a cell of a tree takes no `enter` around it.
 pub fn Cell.write_waiting(mut c: Cell) -> bool needs { Host } {
     if c.run.phase != .Waiting && c.run.phase != .Blocked { return false }
     let fuel = c.vm.fuel

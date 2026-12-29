@@ -49,10 +49,12 @@ pub service Host {
     /// Runs the synchronous call `request` of the cell bound to `context`. An empty reply refuses
     /// it, and the engine refuses one longer than 1 MiB.
     fn sync(context: u64, request: [u8]) -> Reply { Reply {} }
-    /// The source of the image's deferred script that `request` names, or none.
+    /// The source of the image's deferred script whose index `request` holds in decimal, or none.
     fn image_script(request: [u8]) -> Option<Vec<u8>> { .None }
     /// The Intl formatter's reply to `request` over the locale files `locales` names, or none.
-    /// The formatter is pure, so a collection that repeats the call repeats nothing.
+    /// `request` holds each argument as a little-endian `u32` length and its UTF-8 bytes. The
+    /// engine refuses a reply longer than 1 MiB. The formatter is pure, so a collection that
+    /// repeats the call repeats nothing.
     fn format(locales: u64, request: [u8]) -> Option<Vec<u8>> { .None }
 }
 

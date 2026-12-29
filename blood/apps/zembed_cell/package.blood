@@ -1,5 +1,6 @@
 /// The program `zembed-cell`, which runs cells in their own process. It links the generated
-/// package `realm`.
+/// package `realm`. A static build starts fastest, as the Zig program's does:
+/// `blood build apps/zembed_cell --release --target x86_64-unknown-linux-musl`.
 Package {
     name: "zembed_cell"
     entry: "zembed_cell.main"

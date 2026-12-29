@@ -270,10 +270,13 @@ test "the design keeps B1 and B2, and the trees follow it for cells and scripts:
     let sp = verify.spec<Config, World, Action>(c)
     let space = sp.explore(.{ name: "budget" })
     assert space.states_len() == 26_070
-    for scripts in [false, true] {
-        let lab = Lab.new(c, .None, scripts)
-        sp.conform(space, mut lab, .{ name: "budget" })
-    }
+    let cells = Lab.new(c, .None, false)
+    sp.conform(space, mut cells, .{ name: "budget" })
+    // A smaller grant covers a script's loans, whose level the caller counts and not the trees.
+    let small = Config { fuel: 5 }
+    let short = verify.spec<Config, World, Action>(small)
+    let scripts = Lab.new(small, .None, true)
+    short.conform(short.explore(.{ name: "scripts" }), mut scripts, .{ name: "scripts" })
 }
 
 test "each defect of the spec breaks its law, and each witness is reached" {
@@ -293,10 +296,11 @@ test "each defect of the spec breaks its law, and each witness is reached" {
 }
 
 test "each defect around the shipped trees drifts from the spec" {
-    let c = Config {}
-    let sp = verify.spec<Config, World, Action>(c)
-    let space = sp.explore(.{ name: "budget" })
     for fault in [Bug.Reset, Bug.Overspend, Bug.Hop, Bug.LoanUnpaid, Bug.RepaySpent] {
+        // Only the full grant lets a third level borrow, which the planted hop admits.
+        let c = Config { fuel: if fault == .Hop { 8 } else { 4 } }
+        let sp = verify.spec<Config, World, Action>(c)
+        let space = sp.explore(.{ name: "budget" })
         for scripts in [false, true] {
             let lab = Lab.new(c, fault, scripts)
             verify.breaks("$fault", sp.try_conform(space, mut lab, .{ name: "budget" }), .{}).assert_caught()

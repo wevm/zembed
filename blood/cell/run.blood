@@ -329,7 +329,7 @@ priv struct Waiter { promise: js.Value, pair: Option<u32> }
 /// The fast slots' call `id`, or none when the prelude holds it.
 fn Cell.waiter(c: Cell, id: u32) -> Option<Waiter> {
     let first = c.slot(0)
-    if PACKED_CALLS && c.slot(2).is_number() && first != js.UNDEFINED {
+    if js.cellular.PACKED_CALLS && c.slot(2).is_number() && first != js.UNDEFINED {
         let pairs = c.slot(3)
         let at = id.to_f64() - first.as_number()
         if at < 0.0 || at >= (c.vm.buffered(pairs) / 2).to_f64() { return .None }
